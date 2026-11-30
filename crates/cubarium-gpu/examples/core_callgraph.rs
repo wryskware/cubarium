@@ -351,7 +351,7 @@ fn main() -> Result<()> {
     let json = args.iter().any(|a| a == "--json");
     let stores = args.iter().any(|a| a == "--stores");
     let loop_returns = args.iter().any(|a| a == "--loop-returns");
-    let mut spec = [false; 12];
+    let mut spec = [false; 13];
     for (i, c) in bits.chars().enumerate() {
         spec[i] = c == '1';
     }

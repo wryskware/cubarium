@@ -1,0 +1,388 @@
+//! **RF-LIFE: what the plant pass draws under `FEED_LIFE`** (plan §2.4). After an expansion,
+//! [`LifeFeed::record_draw`] fills the per-slot planes the plant pass reads beside
+//! [`LifeOut`]'s cells (each slot's tip from its instance's wind fields, its `t0`, its candle
+//! curve's gain and its captured fade starts) and the indirect draw's instance count (the
+//! expansion's total, copied on the GPU). The render core draws it
+//! ([`super::render_core::RenderCore::set_life_draw`]).
+
+use anyhow::Result;
+use bytemuck::{Pod, Zeroable};
+
+use super::{ColourParams, Gpu, LifeFeed, LifeOut, Staging, WG, bind, grid, storage, uniform};
+use crate::plants::Breeze;
+
+/// The breeze the plants sway in this frame: today's [`Breeze`] at `seconds` (the clock
+/// `plants::tips_into` is given) with `rain` (drizzle, shower, downpour) falling.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LifeWind {
+    pub breeze: Breeze,
+    pub seconds: f64,
+    pub rain: [f32; 3],
+}
+
+/// `life_colour.wgsl`'s `Wind`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
+struct WindUniform {
+    width: f32,
+    env_now: f32,
+    flutter_now: f32,
+    peak_now: f32,
+    period: f32,
+    rise: f32,
+    hold: f32,
+    fall: f32,
+    flutter: f32,
+    flutter_s: f32,
+    peak_vary: f32,
+    peak_s: f32,
+    sweeps: f32,
+    waves: f32,
+    rain: f32,
+    on: u32,
+}
+
+impl WindUniform {
+    fn of(w: &LifeWind, width: u32) -> WindUniform {
+        let b = &w.breeze;
+        let on = b.period_s > 0.0 && w.seconds.is_finite();
+        let turn = |period: f64| if period > 0.0 && on { (w.seconds / period).rem_euclid(1.0) as f32 } else { 0.0 };
+        WindUniform {
+            width: width as f32,
+            env_now: if on { w.seconds.rem_euclid(b.period_s) as f32 } else { 0.0 },
+            flutter_now: turn(b.flutter_s),
+            peak_now: turn(b.peak_s),
+            period: b.period_s as f32,
+            rise: b.rise_s as f32,
+            hold: b.hold_s as f32,
+            fall: b.fall_s as f32,
+            flutter: b.flutter as f32,
+            flutter_s: b.flutter_s as f32,
+            peak_vary: b.peak_vary as f32,
+            peak_s: b.peak_s as f32,
+            sweeps: b.sweeps as f32,
+            waves: b.flutter_waves as f32,
+            rain: (1.0 + b.shower_gain * f64::from(w.rain[1]) + b.storm_gain * f64::from(w.rain[2])) as f32,
+            on: u32::from(on),
+        }
+    }
+}
+
+/// `rcore_plant_feed.wgsl`'s `LifeDrawParams`: the colour table's place in the rows buffer,
+/// its rows, the keys it maps, the colour fade and the slot planes' stride.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
+pub(crate) struct DrawParams {
+    pub base: u32,
+    pub rows: u32,
+    pub keys: u32,
+    pub fade: f32,
+    pub slot_cap: u32,
+    pub _pad: [u32; 3],
+}
+
+/// **What the plant pass draws under `FEED_LIFE`**, from one [`LifeFeed::record_draw`]:
+/// - `out`: the expansion ([`LifeOut`]: cells, keys, previous keys, the colour table);
+/// - `slots`: six planes of `out.slot_cap` words, starting with each slot's tip (voxels, signed, as
+///   `plants::tips_into`'s), its `t0`, its candle curve's gain and its captured fade starts'
+///   first row plus one (bits), then its range base and count-tree entry. Fine models
+///   bind the first plane directly for their plant tips;
+/// - `params`: the plant pass's `LifeDrawParams` uniform;
+/// - `args`: the indirect draw (36 vertices, one instance a cell, every cell the expansion
+///   wrote);
+/// - `clock`: the frame clock the cells' times count on (the plant pass's `t.x`), and
+///   `grow_s`, how long a cell takes to arrive or leave (its `t.y`).
+#[derive(Clone, Debug)]
+pub struct LifeDraw {
+    pub out: LifeOut,
+    pub slots: wgpu::Buffer,
+    pub params: wgpu::Buffer,
+    pub args: wgpu::Buffer,
+    pub clock: f32,
+    pub grow_s: f32,
+}
+
+/// [`LifeFeed::record_draw`]'s buffers and pipeline, made on first use.
+#[derive(Clone)]
+pub(super) struct DrawState {
+    planes: wgpu::Buffer,
+    cap: u32,
+    directory_revision: Option<u64>,
+    colour: wgpu::Buffer,
+    wind: wgpu::Buffer,
+    params: wgpu::Buffer,
+    args: wgpu::Buffer,
+    pipeline: wgpu::ComputePipeline,
+}
+
+impl DrawState {
+    fn new(gpu: &Gpu) -> Result<DrawState> {
+        let module = gpu.cached_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("life colour"),
+            source: wgpu::ShaderSource::Wgsl(super::COLOUR_WGSL.into()),
+        });
+        let pipeline = crate::pipeline_cache::compute_pipeline(
+            &gpu.device,
+            &wgpu::ComputePipelineDescriptor {
+                label: Some("slot_planes"),
+                layout: None,
+                module: &module,
+                entry_point: Some("slot_planes"),
+                compilation_options: Default::default(),
+                cache: gpu.disk_pipeline_cache(),
+            },
+        );
+        let args = super::filled(
+            gpu,
+            "life draw arguments",
+            bytemuck::cast_slice(&[36u32, 0, 0, 0]),
+            wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
+        )?;
+        Ok(DrawState {
+            planes: storage(gpu, "life slot planes", 16, wgpu::BufferUsages::empty()),
+            cap: 0,
+            directory_revision: None,
+            colour: uniform(gpu, "life draw colour params", std::mem::size_of::<ColourParams>() as u64),
+            wind: uniform(gpu, "life draw wind", std::mem::size_of::<WindUniform>() as u64),
+            params: uniform(gpu, "life draw params", std::mem::size_of::<DrawParams>() as u64),
+            args,
+            pipeline,
+        })
+    }
+}
+
+impl LifeFeed {
+    /// **What the plant pass draws** at frame-clock `clock` (seconds on the feed's clock, as
+    /// the records' `t0`), with the plants swaying in `wind` and each candle curve's gain in
+    /// `gains` (index 0 steady; [`LifeFeed::record_glow`]'s). Record after
+    /// [`LifeFeed::record_expand`] each frame the plant pass draws.
+    pub fn record_draw(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, clock: f32, wind: &LifeWind, gains: &[f32]) -> Result<LifeDraw> {
+        if self.draw.is_none() {
+            self.draw = Some(DrawState::new(gpu)?);
+        }
+        let colour = self.colour_params(clock, 0.0, gains);
+        let out = self.out();
+        let width = self.dims.0;
+        let d = self.draw.as_mut().expect("made above");
+        if d.cap != out.slot_cap {
+            d.cap = out.slot_cap;
+            d.planes = storage(gpu, "life slot planes", u64::from(6 * d.cap.max(1)) * 4, wgpu::BufferUsages::empty());
+        }
+        let params = DrawParams {
+            base: out.row_base,
+            rows: colour.rows,
+            keys: colour.keys,
+            fade: colour.fade,
+            slot_cap: out.slot_cap,
+            _pad: [0; 3],
+        };
+        let mut staging = Staging::default();
+        staging.put(bytemuck::bytes_of(&colour), &d.colour);
+        staging.put(bytemuck::bytes_of(&WindUniform::of(wind, width)), &d.wind);
+        staging.put(bytemuck::bytes_of(&params), &d.params);
+        staging.record(gpu, encoder)?;
+        encoder.copy_buffer_to_buffer(&out.offsets, u64::from(out.slots) * 4, &d.args, 4, 4);
+        if d.directory_revision != Some(out.revision) {
+            let bytes = u64::from(d.cap) * 4;
+            encoder.copy_buffer_to_buffer(&out.offsets, 0, &d.planes, 4 * bytes, bytes);
+            encoder.copy_buffer_to_buffer(&out.offsets, 3 * bytes + 4, &d.planes, 5 * bytes, bytes);
+            d.directory_revision = Some(out.revision);
+        }
+        if out.slots > 0 {
+            let group = self.pass_groups.bind(
+                gpu,
+                &d.pipeline,
+                "life slot planes",
+                &[
+                    (0, &d.colour),
+                    (4, &self.instances),
+                    (8, &self.offsets),
+                    (11, &d.planes),
+                    (12, &d.wind),
+                ],
+            );
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("life slot planes"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&d.pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            let (x, y) = grid(out.slots, WG);
+            pass.dispatch_workgroups(x, y, 1);
+        }
+        Ok(LifeDraw {
+            out,
+            slots: d.planes.clone(),
+            params: d.params.clone(),
+            args: d.args.clone(),
+            clock,
+            grow_s: self.timing.grow_s.max(0.0),
+        })
+    }
+}
+
+/// What the plant pass shades for one expanded cell ([`probe_shown_cells`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShownCell {
+    /// The cell the shade reads back from the visibility sample of this cell (`None`: the
+    /// sample reads as empty).
+    pub cell: Option<u32>,
+    /// That cell's colour as it shows at the draw's clock, of its own part (wood for a trunk,
+    /// heart for a heart, crown otherwise).
+    pub colour: [f32; 3],
+    /// Its row's emission (before its candle curve's gain).
+    pub emit: [f32; 3],
+}
+
+const PROBE_WGSL: &str = r#"
+const FEED_LIFE = true;
+
+@group(0) @binding(0) var<storage, read> cells: array<vec4<u32>>;
+@group(0) @binding(1) var<storage, read> tips: array<f32>;
+@group(0) @binding(2) var<storage, read> lifeKeys: array<u32>;
+@group(0) @binding(3) var<storage, read> lifePrevKeys: array<u32>;
+@group(0) @binding(4) var<storage, read> rows: array<Row>;
+@group(0) @binding(5) var<storage, read> rowOf: array<u32>;
+struct LifeDrawParams {
+    base: u32,
+    rows: u32,
+    keys: u32,
+    fade: f32,
+    slot_cap: u32,
+    _pad0: u32,
+    _pad1: u32,
+    _pad2: u32,
+}
+@group(0) @binding(6) var<uniform> lifeDraw: LifeDrawParams;
+struct Probe {
+    first: u32,
+    n: u32,
+    now: f32,
+    total: u32,
+}
+@group(0) @binding(7) var<uniform> probe: Probe;
+@group(0) @binding(8) var<storage, read_write> shown: array<vec4<f32>>;
+
+// Resolve a compact diagnostic ordinal through the same tip directory as the draw.
+fn probeAddress(ordinal: u32) -> u32 {
+    let cap = lifeDraw.slot_cap;
+    var slot = 0u;
+    var left = ordinal;
+    for (var bit = cap; bit > 0u; bit >>= 1u) {
+        let next = slot + bit;
+        if (next <= cap) {
+            let count = bitcast<u32>(tips[5u * cap + next - 1u]);
+            if (count <= left) {
+                slot = next;
+                left -= count;
+            }
+        }
+    }
+    return bitcast<u32>(tips[4u * cap + slot]) + left;
+}
+
+@compute @workgroup_size(64)
+fn probe_main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
+    let k = gid.x + gid.y * groups.x * 64u;
+    if (k >= probe.n) { return; }
+    let ordinal = probe.first + k;
+    let i = probeAddress(ordinal);
+    // The visibility pass's sample of cell i (texel bits 0: face 0's corner texel), read back
+    // as the shade reads it.
+    let s = plantIdPack(i + 1u, 0u, 1234.5);
+    if (plantIdEmpty(s) || plantIdCell(s) == 0u) {
+        shown[2u * k] = vec4(0.0, 0.0, 0.0, bitcast<f32>(0xFFFFFFFFu));
+        shown[2u * k + 1u] = vec4(0.0);
+        return;
+    }
+    let j = plantIdCell(s) - 1u;
+    let c = cells[j];
+    // `rcore_plant_feed.wgsl`'s lifeColours for cell j.
+    let slot = c.y & 0x7FFFFu;
+    let cap = lifeDraw.slot_cap;
+    let t0 = tips[cap + slot];
+    let fromAt = bitcast<u32>(tips[3u * cap + slot]);
+    let view = RowView(lifeDraw.base, lifeDraw.rows, lifeDraw.keys, lifeDraw.fade);
+    let row = shownRow(view, lifeKeys[j], lifePrevKeys[j], fromAt, t0, probe.now);
+    let part = (c.w >> 24u) & 7u;
+    var col = row.crown;
+    if (part == 1u) { col = row.wood; }
+    if (part == 3u) { col = row.heart; }
+    shown[2u * k] = vec4(col.rgb, bitcast<f32>(select(0xFFFFFFFFu, ordinal, i == j)));
+    shown[2u * k + 1u] = vec4(row.emit.rgb, 0.0);
+}
+"#;
+
+/// **What the plant pass resolves for each of the first `cells` cells of `draw`** (a
+/// diagnostic and the tests' probe, RF-W5-COLOUR): each cell's visibility sample packed and
+/// read back by the plant pass's own words (`rcore_plant_id.wgsl`), then the cell that names
+/// coloured through the colour table bound as the plant pass binds it (`life_rows.wgsl`'s
+/// `shownRow` at the draw's clock). Waits for the device.
+pub fn probe_shown_cells(gpu: &Gpu, draw: &LifeDraw, cells: u32) -> Result<Vec<ShownCell>> {
+    let source = format!(
+        "{}\n{}\n{}",
+        include_str!("../../shaders/rcore_plant_id.wgsl"),
+        include_str!("../../shaders/life_rows.wgsl"),
+        PROBE_WGSL
+    );
+    let module = gpu.cached_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("life shown probe"),
+        source: wgpu::ShaderSource::Wgsl(source.into()),
+    });
+    let pipeline = crate::pipeline_cache::compute_pipeline(
+        &gpu.device,
+        &wgpu::ComputePipelineDescriptor {
+            label: Some("life shown probe"),
+            layout: None,
+            module: &module,
+            entry_point: Some("probe_main"),
+            compilation_options: Default::default(),
+            cache: gpu.disk_pipeline_cache(),
+        },
+    );
+    const CHUNK: u32 = 1 << 20;
+    let out = storage(gpu, "life shown probe out", u64::from(CHUNK) * 32, wgpu::BufferUsages::empty());
+    let params = crate::wgpu_backend::upload::buffer(gpu, "life shown probe params", 16, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
+    let mut shown = Vec::with_capacity(cells as usize);
+    let mut first = 0u32;
+    while first < cells {
+        let n = (cells - first).min(CHUNK);
+        gpu.queue.write_buffer(&params, 0, bytemuck::cast_slice(&[first, n, draw.clock.to_bits(), 0]));
+        let group = bind(
+            gpu,
+            &pipeline,
+            "life shown probe",
+            &[
+                (0, &draw.out.cells),
+                (1, &draw.slots),
+                (2, &draw.out.keys),
+                (3, &draw.out.prev_keys),
+                (4, &draw.out.rows),
+                (5, &draw.out.row_of),
+                (6, &draw.params),
+                (7, &params),
+                (8, &out),
+            ],
+        );
+        let mut encoder = gpu.encoder("life shown probe");
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("life shown probe"), timestamp_writes: None });
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            let (x, y) = grid(n, WG);
+            pass.dispatch_workgroups(x, y, 1);
+        }
+        gpu.queue.submit([encoder.finish()]);
+        let words = super::read_words(gpu, &out, u64::from(n) * 32)?;
+        for w in words.chunks_exact(8) {
+            let f = |k: usize| f32::from_bits(w[k]);
+            shown.push(ShownCell {
+                cell: (w[3] != u32::MAX).then_some(w[3]),
+                colour: [f(0), f(1), f(2)],
+                emit: [f(4), f(5), f(6)],
+            });
+        }
+        first += n;
+    }
+    Ok(shown)
+}

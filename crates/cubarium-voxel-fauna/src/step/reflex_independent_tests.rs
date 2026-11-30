@@ -427,6 +427,9 @@ mod local_queries {
 
     fn roamer(world: &World, x: i64, z: u32, ashore: bool, large: bool) -> Fauna {
         let mut config = (*snail(world, x, z).config).clone();
+        // These are the exact local-scan tests, including arbitrary same-tick views.
+        // M5's timed facts and walk-distance fallback have their own water_fields tests.
+        config.maps.water_fields = false;
         let phys = &mut config.founders[Founder::RippleSnail.index()];
         phys.amphibious.as_mut().unwrap().roam_search_m = 3.0 * V;
         phys.adult_length_m = if large { 3.0 * V } else { V / 2.0 };

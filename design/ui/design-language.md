@@ -62,6 +62,7 @@ The palette is round 1's, and it hasn't been reviewed on its own.
 | accent | #42C5F8 | focus, live numbers, charts |
 | hot | #F25BDB | selection, rules, kicker line |
 | warm | #FDA243 | paused / warnings |
+| bad | #FF4F6E | blocked and refused, nothing else (Wrysk, 2026-11-23) |
 | labels | #A595D8 | fact and section labels |
 | tabs | #E6DEFF on rgba(11,5,37,.88) | menu tabs |
 | line | rgba(176,55,196,.32) | inner boxes, dividers |
@@ -129,9 +130,149 @@ A 3 px notched cyan line sits 6 px outside the focused thing, with an 18 px cyan
     - From a pause-menu shortcut, the world runs while the page is open, unless the player paused it with Select or P.
     - Back in the pause menu, it's paused again.
 
+- **The plan view uses cyber-native frames.** Wrysk, 2026-11-23, on round 5's three plan view layouts (side panel,
+  bottom bar, cyber-native frames): "yeah i really like the cyber-frames".
+  - Translucent bracket frames, no dithered panels in this view: the tabs (Build, Beacons, Orders) along the top, the
+    tool list in a frame on the left, the picked tool's settings in a frame on the right under the telemetry.
+  - Mockup: `design/ui/round5/index.html`, plan view option C; all three side by side in
+    `art/gen/runs/ui-round5-2026-10-26/sheets/cyber-layout-abc.png` (not in git).
+  - Open, not yet asked: the scanner corner (a minimap or scan readout, not designed).
+  - Built 2026-11-26 (`game/ui/colony/plan_view.tscn`). Tab, or the HUD's Plan view, Build (1) and Beacon (2)
+    rows, opens it; Tab or Esc leaves. Keys inside, a working choice and not Wrysk's pick: Build 1–5 for the
+    buildings and 6–0 for the plan pieces, Beacons 1–3 for the jobs. The mockup's letter keys clashed with the
+    camera (W, D) and the field guide (G).
+  - The picture behind the frames is the render core's plan mode. Wrysk, 2026-11-26, on its three treatments
+    (captures in `art/gen/runs/cyber-render-2026-11-26/`, not in git): "i like C with but with a bit more of the
+    shading from B" = the dark solid forms, with some of the volumetric treatment's shading: 50 % as a working
+    value ("i like 50%"), to be tuned once seen in game ("somewhere between 25 and 50 might be a better final value").
+    Record: `design/art-direction/cyber-model.md`.
+- **Bracket frames sit on an 82 % dark backing.** Wrysk, 2026-11-23, on round 5's three backing values (A 66 % as
+  the mockup had it, B 82 %, C 94 % near solid): "B".
+  - Every bracket frame in the plan view and the colony HUD: an 82 % wash of the frame dark (rgba(5,3,20,.82)); the
+    dim frames 80 %. The terrain still shows as a tint behind a frame, and text over bright or busy ground reads.
+  - Mockup: `design/ui/round5/index.html`, frame backing B (now its default); the three values side by side in
+    `art/gen/runs/ui-round5-2026-10-26/sheets/backing-f.png` (not in git).
+
+- **The colony HUD is the rail layout, in cyber frames.** Wrysk, 2026-11-23, on round 5's second HUD round (D cyber
+  dock, E calm corners, F rail): "i think i prefer F". Earlier the same day: "im leaning towards the cyber look but
+  like its definitely a little too busy", and "i dont love the colonist chips; i think a table format like in C is
+  better, particularly because it can then be scrollable or even later sorted by various things".
+  - At rest: the tools frame top left, the clock top right, a narrow rail down the right with every colonist's id,
+    job and trouble mark, and the AI log as one line at the bottom right.
+  - Picking a colonist slides the rail out to the full table (id, doing, hunger, rest, fear, mark). The animal
+    panel and order card show only while something is picked; the log opens to its last lines on demand.
+  - Mockup: `design/ui/round5/index.html`, HUD option F; sheets `art/gen/runs/ui-round5-2026-10-26/sheets/
+    hud-def-rest.png` and `hud-def-busy.png` (not in git).
+  - Open: sorting the table (a proposal on the mockup), the keys that open the log and the rail, the size of the
+    need dots at 1080p, and how the rail scrolls past about 18 colonists.
+
+- **Bracket frames sit outside the box.** Wrysk, 2026-11-25: "B looks better to me. i think the purple ui blends
+  too much into the landscape". On the HUD and the plan view the corner brackets are drawn 6 px outside the box
+  (3 px lines, 18 px long; 14 px and dimmer on the dim frames), and the backing stays the 82 % dark one, not the
+  map editor's purple.
+  - Neighbouring frames need about 30 px between them so their brackets don't touch.
+  - Mockup: `design/ui/round5/index.html`, the "Bracket position" switch (A on the corners, B this, C on purple);
+    side by side in `art/gen/runs/ui-round5-2026-10-26/sheets/brackets-outside-closeup.png` and
+    `brackets-outside.png` (not in git).
+- **The Colonists page is a table with a detail panel.** Wrysk, 2026-11-23, on round 5's three Colonists page
+  layouts (A table + detail, B rows open in place, C roster cards): "i think A is best". The page answers Wrysk's
+  earlier "probably going to need to have a Colonists page/manu somewhere anyway to manage them outside of just
+  getting a quick status view".
+  - Left: the full colonist table (id, doing, order, carrying, hunger, rest, fear, status), scrolling under a fixed
+    header. Right: the picked colonist's panel: order and progress, carrying, needs, last latrine visit, its lines
+    from the AI log, and Follow.
+  - Mockup: `design/ui/round5/index.html`, Colonists page option A; all three side by side in
+    `art/gen/runs/ui-round5-2026-10-26/sheets/colonists-abc.png` (not in git).
+  - Not in the game, and still proposals on the mockup: sorting by a column, temperament, Rename and Priorities.
+  - Its home is a fourth tab, Colonists, in the tabbed page (Field guide, Populations, Colonists, Settings), plus a
+    shortcut: the HUD rail's header or a key opens the tabbed page straight onto it with the picked colonist
+    selected. Wrysk, 2026-11-23, on tab only / own screen from the HUD / tab plus shortcut: "C works". The key is
+    not chosen.
+
+- **The Populations tab is a table with a detail panel.** Wrysk, 2026-11-25/26. On round 5's first three
+  proposals: "A is good, except that its probably important to also keep a view where you can see all the
+  populations at once. i dont liek C because the scales differ. cards arent great either if we start having more
+  species. but something more like B with a detail view when clicking the card could be good". Then, from D rows
+  with the detail beside them, E small cards that open the detail, and F small cards with the detail beside them:
+  "D".
+  - Left: every species as a row under a fixed header, grouped Animals then Plants: colour mark, name, count
+    now, change over the span, and a small bar chart on that species' own scale. The span (6 h, 1 day, 10 days)
+    is set once for the page. The list scrolls.
+  - Right: the picked species' detail: its role and name, the count large with adults and juveniles, a tall count
+    chart over the span, born today, died today with causes, what it eats most and what eats it.
+  - No chart puts several species on one scale.
+  - Proposals, not in the game: sorting by a column.
+  - Mockup: `design/ui/round5/index.html`, Populations D; side by side in
+    `art/gen/runs/ui-round5-2026-10-26/sheets/populations-def.png` (D, E, F) and `populations-abc.png` (not in
+    git).
+
+- **The main screen is the title on the world.** Wrysk, 2026-11-26, on round 5's three main screens (A the hub
+  centred as built, B the hub with a worlds list, C the title on the world): "yeah C looks good".
+  - The world shows undimmed. A large title sits over it at the top left, the hub's buttons (Continue, Load, New
+    world, Map editor, Settings, Quit) are in a dark box under it, and a card at the bottom right shows the save
+    that Continue opens: its picture, name, day, colonists and when it was saved.
+  - Open: the line under the title (the mockup's is a placeholder), and what the card shows with no save.
+  - Mockup: `design/ui/round5/index.html`, main screen C; side by side in
+    `art/gen/runs/ui-round5-2026-10-26/sheets/title-abc.png` (not in git).
+
+- **A tool button is a list row with a keycap.** Wrysk, 2026-11-23, on round 5's three tool buttons (A chip + key,
+  B glyph tile, C list row): "i like C the most too i think. B is great but C keeps the shortcut keys more readable
+  which i think is more important for a game like this, especially if we implement controller use".
+  - A row holds a glyph, the tool's name and its key in a keycap at the right. The selected tool uses the
+    selected-row look (the hot bar at the left and the dithered row). A locked tool is dimmed and has no keycap.
+  - Used for the HUD's tools (Brush, Plan view, Build, Beacon) and the plan view's buildings and plan pieces.
+  - The readable key is the reason for the pick: keep the keycap at full size wherever a tool is listed, and leave
+    room for a controller prompt in the same place.
+  - Mockup: `design/ui/round5/index.html`, tool buttons C (now its default); the three side by side in
+    `art/gen/runs/ui-round5-2026-10-26/sheets/tools-abc-closeup.png` and `tools-abc.png` (not in git).
+
+- **Blocked and refused are a red X.** Wrysk, 2026-11-23, on round 5's three marks (A hot pink X, B a new red X,
+  C warm "!"): "B".
+  - The red is a new token, bad, #FF4F6E, used only for these two states: a plan that can't be built (its outline,
+    its X and the word on its tag) and a colonist who won't take an order (the X in the table and rail, and the
+    mark over the colonist in the world).
+  - Hot stays selection and warm stays Paused, warnings and pending plans, so neither can be read as "this can't
+    happen".
+  - Mockup: `design/ui/round5/index.html`, blocked mark B (now its default); the three side by side in
+    `art/gen/runs/ui-round5-2026-10-26/sheets/marks-abc-closeup.png` and `marks-abc.png` (not in git).
+
+- **The map editor is floating pieces with a folding panel.** Wrysk, 2026-11-23, on round 5's three map editor looks
+  (A as today, B the bottom bar in the shared parts, C floating pieces): "sure do C. probably should use consistent
+  UI motifs though".
+  - The full-width bottom bar becomes two boxes at the bottom left: the stage with its tools (list rows with
+    keycaps), and the brush size with Undo and Redo. The tabbed panel at the top right is narrower. Tab folds the
+    panel, and a box at the bottom right keeps the warning count while it is folded.
+  - The panel shows the state chips, the warning as one warm notice row, Rebuild / Add water, Pause and speed, and
+    the world's water as one big number. The books and dev lines leave the panel (dev numbers go to the dev menu).
+  - Consistent motifs ("probably should", a leaning): option D in the mockup draws the same layout in the bracket
+    frames of the HUD and the plan view. On C against D Wrysk said "theres elements of both that are nice. idk tbh.
+    like id do something in between maybe?", so the frame style of these pieces is open. Three in-between options
+    are in the mockup: E dithered fill with corner brackets, F the panel as C and the small boxes as D, G bracket
+    frames on a purple backing.
+  - On those (2026-11-24): "i feel like theyre all missing something, or a little off. not sure i love the
+    brackets. maybe they need to be offset like fully outer borders?" Three more options draw the frame outside the
+    box with a 6 px gap, on G's purple backing: H corner brackets only, I a full line, J a dim full line with
+    bright corners.
+  - Frame style (Wrysk, 2026-11-24, "i think i prefer H"): the corner brackets sit outside the box with a 6 px
+    gap (3 px lines, 18 px long, cyan), on a purple backing (rgba(29,13,80,.86)), and the tab strip is inside
+    the panel. Neighbouring frames need about 30 px between them so their brackets don't touch.
+  - Backing (Wrysk, 2026-11-25, "yeah K i guess. now H looks a bit better cuz the haze but maybe lets keep it
+    consistent"): the 82 % dark backing of the HUD and the plan view replaces H's purple one, so the three
+    screens share one frame and one backing (see "Bracket frames sit outside the box" above). Wrysk noted that
+    the purple looked a bit better over this hazy scene; consistency decided it. Mockup option K; side by side
+    in `sheets/mapeditor-backing-closeup.png` and `sheets/mapeditor-backing.png`.
+  - Mockup: `design/ui/round5/index.html`, map editor C to J; side by side in
+    `art/gen/runs/ui-round5-2026-10-26/sheets/mapeditor-outside-closeup.png` and `mapeditor-outside.png` (C, G, H,
+    I, J), `mapeditor-between.png` and `mapeditor-between-closeup.png` (C to G), A to C in `mapeditor-abc.png`
+    (not in git).
+
 - At 23 px the Lanternjaw entry is taller than the panel. The entry scrolls and fades out at the bottom, and the buttons stay fixed below it.
 - Prey chips wrap to four rows. The real screen needs a decision on long entries.
 - The species list scrolls under a fixed search box, with the same fade, and focus keeps the selected row in view. Wrysk: "i think the compendium area definitely needs scrolling cuz it overflowed easily".
+
+- **No F keys.** Wrysk, 2026-11-26: "can we not use the F keys? i dont have any keyboards that have them, and
+  prefer better hotkeys." No function is bound to F1–F12. Keys sit on the main block (letters, digits,
+  punctuation), clear of the camera's W, A, S, D. The keys in the mockups are proposals.
 
 ## Godot notes
 
@@ -152,7 +293,10 @@ These come from `round2/godot/specimen.gd`.
 
 ## Not designed yet
 
-- The populations / viewer metrics screen.
+- Buildings and designations in the world. Wrysk, 2026-11-26: "im worried about just a simple text glyph ui.
+  i think we should invest some time in making 3d/voxel models of the things we are buidling to put into the
+  world as well." Today's marks are text glyphs on the screen and the buildings are interim blocks. Models are
+  wanted; none is designed or picked yet.
 - Long field-guide entries.
 - Palette review.
 - Sound.

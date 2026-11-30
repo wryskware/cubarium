@@ -20,20 +20,24 @@
 //! a cell and its nearer neighbour: the water body's `stop` row and the water top's
 //! `nearer_owns`, both of which the shader evaluates the same way the CPU does.
 //!
-//! # What crosses the bus, per tick
+//! # Main world inputs
 //!
 //! | what | format | size at 128×48×24 |
 //! |---|---|---|
 //! | one texel per voxel: material + plant part, free water, pore water, plant style | `R8G8B8A8_UINT` 3D | 576 KiB |
 //! | the roof-gap table (`build_roof`), voxels to the nearest solid above | `R8_UINT` 3D | 144 KiB |
-//! | the frame's plant styles: wood, crown, heart in linear light | `R32G32B32A32_SFLOAT` 3×256 | 12 KiB |
+//! | the frame's plant styles: wood, crown, heart, emission in linear light | `R32G32B32A32_SFLOAT` 4×256 | 16 KiB |
 //!
 //! The roof table is a texture rather than a column walk in the shader because the walk
 //! costs up to `height` fetches per shaded face and the table costs one; both are
 //! implemented ([`VoxelParams::roof_from_texture`]) and the measurement is in the report.
-//! Nothing here is per **frame**: a frame is one draw of one full-screen triangle, so the
-//! render rate is free of the tick rate and the raster can be any `px_per_voxel` over the
-//! same upload.
+//! Changed bricks carry voxel edits; the six slow planes (roof, styles, glyphs, sky, canopy
+//! and glow) are keyed, with box uploads for known roof and sky changes. Recording copies
+//! the staging store through mapped upload buffers. With sliced whole uploads enabled,
+//! volumes over 32 MiB go into a back texture over several frames, then flip in one GPU copy.
+//! The slab walk is a full-screen triangle; plant, figure, weather and bloom passes may
+//! follow it, with per-frame uniforms, poses, emitter colours and geometry. The render rate
+//! stays independent of the tick rate.
 //!
 //! # The packing
 //!
@@ -92,11 +96,11 @@ pub struct EmitCell {
     pub vine: Option<((u8, u8), f32)>,
     /// CELL-SHRINK: a plant cell's grow-in size (`0..=1`) while it arrives or leaves through
     /// the plant pass, which weights the light it casts on the rest of the world: its AO
-    /// crease and its sun shadow (`world.glsl`'s `plantSize`). `None` casts it whole.
+    /// crease and its sun shadow (`world.wgsl`'s `plantSize`). `None` casts it whole.
     pub plant: Option<f32>,
     /// CELL-SHRINK: on a crown cell beside a cell of its crown that is arriving or leaving,
     /// the share (`0..=1`) of its outline edge on that side (left, right) drawn: one less
-    /// the neighbour's size (`world.glsl`'s `crownEdge`). `None` draws the edge as the
+    /// the neighbour's size (`world.wgsl`'s `crownEdge`). `None` draws the edge as the
     /// cell's glyph has it. Not carried beside a vine cell's old tile.
     pub edge: [Option<f32>; 2],
 }
@@ -140,7 +144,7 @@ pub const EDGE_STEPS: f32 = 254.0;
 /// An emitter table entry's fourth word: bit 31 set when the entry carries no emission;
 /// a vine cell's old tile in bits 0..16 (`b`, then `a`) and its share, `1..=255` of 255, in
 /// bits 16..24 (0: no old tile); a plant cell's size in bits 24..31 ([`PLANT_STEPS`]).
-/// `world.glsl`'s `cellEmit`, `cellVineFrom` and `plantSize` read it.
+/// `world.wgsl`'s `entryEmit`, `entryVineFrom`, `plantSize` and `crownEdge` read it.
 pub fn emit_word(c: &EmitCell) -> u32 {
     let mut w = if c.emits { 0 } else { 1 << 31 };
     if let Some(((b, a), share)) = c.vine {
@@ -202,16 +206,17 @@ pub(crate) fn emit_view(cap: u32, cells: &[EmitCell]) -> u32 {
 }
 
 /// The emitter table's hash of `key` (a texture index plus one) into `cap` entries, a power
-/// of two: `world.glsl`'s `emitHash`.
+/// of two: the initial slot computed in `world.wgsl`'s `cellEntry`.
 #[inline]
 pub fn emit_hash(key: u32, cap: u32) -> u32 {
     key.wrapping_mul(0x9E37_79B1) >> (32 - cap.trailing_zeros()).min(31) & (cap - 1)
 }
 
 /// Lay `cells` out as the shader reads them: `cap` entries (the smallest power of two at
-/// least twice their number, at least 64, at most [`EMIT_TABLE`]), each `(key, rg, b·on, 0)`
-/// with `key` the texture index plus one (0: empty) and the colour as half floats. A cell
-/// that finds no free entry within [`EMIT_PROBE`] is left out. Returns `cap` (0: none).
+/// least twice their number, at least 64, at most [`EMIT_TABLE`]), each `(key, rg, b·on, word)`
+/// with `word` from [`emit_word`], `key` the texture index plus one (0: empty), and the colour
+/// as half floats. A cell that finds no free entry within [`EMIT_PROBE`] is left out.
+/// Returns `cap` (0: none).
 pub fn emit_table(cells: &[EmitCell], out: &mut Vec<[u32; 4]>) -> u32 {
     out.clear();
     if cells.is_empty() {
@@ -1317,7 +1322,7 @@ impl VoxelParams {
     }
 
     /// The canopy image's extent: two RGBA16Uint texels per column, `(x, 2z)` and `(x, 2z+1)`.
-    pub(crate) fn canopy_extent(&self) -> (u32, u32) {
+    pub fn canopy_extent(&self) -> (u32, u32) {
         if self.lit {
             (self.width, self.depth * (CANOPY_STEPS as u32 / 2))
         } else {
@@ -2037,6 +2042,12 @@ mod upload_stats_tests {
     }
 }
 
+/// Whether `n` changed bricks of a volume of `bricks` bricks (`texels` texels) go up as the
+/// whole volume instead ([`write_upload`]): past a quarter of the bricks.
+pub fn bricks_go_whole(n: usize, bricks: usize, texels: usize) -> bool {
+    n * 4 > bricks || n * BRICK_TEXELS > texels
+}
+
 /// Write what `owed` says the images lack from `master` (texture order) into a staging
 /// buffer's `voxels`, and say what it carries in `carried`. The whole volume when it is
 /// owed, or when the owed bricks are over a quarter of them. `voxels` ends as long as what
@@ -2050,9 +2061,7 @@ pub fn write_upload(
     voxels: &mut Vec<VoxelTexel>,
     carried: &mut Carried,
 ) {
-    let whole = owed.full()
-        || owed.list().len() * 4 > owed.bricks()
-        || owed.list().len() * BRICK_TEXELS > master.len();
+    let whole = owed.full() || bricks_go_whole(owed.list().len(), owed.bricks(), master.len());
     voxels.clear();
     if whole {
         voxels.extend_from_slice(master);
@@ -2265,6 +2274,16 @@ impl StagingRing {
         frame
     }
 
+    /// RB-UNTANGLE-3: a frame is being recorded that leaves the waiting pack waiting (it
+    /// carries a slice of that pack's whole volume into a back image, not the pack): it takes
+    /// a slot only.
+    pub fn record_keeping_pack(&mut self) -> Recorded {
+        let packed = self.packed.take();
+        let frame = self.record();
+        self.packed = packed;
+        frame
+    }
+
     /// The oldest recorded frame has completed on the GPU. Frames retire in the order
     /// they were submitted, so the oldest is always the one that finished.
     pub fn retire(&mut self) -> Option<Recorded> {
@@ -2468,6 +2487,18 @@ impl SlowPlanes {
         let regions = std::array::from_fn(|p| if write[p] { self.span(p, held[p], keys[p]) } else { None });
         self.buffers[buffer] = keys.map(Some);
         (write, regions)
+    }
+
+    /// RB-UNTANGLE: the keys `buffer` holds (`u64::MAX` for none).
+    pub fn held_keys(&self, buffer: usize) -> [u64; SLOW_PLANES] {
+        self.buffers[buffer].map(|k| k.unwrap_or(u64::MAX))
+    }
+
+    /// RB-UNTANGLE: which planes [`SlowPlanes::pack`] into `buffer` under `keys` would name to
+    /// write, without taking it.
+    pub fn would_write(&self, buffer: usize, keys: [u64; SLOW_PLANES]) -> [bool; SLOW_PLANES] {
+        let held = self.buffers[buffer];
+        std::array::from_fn(|p| held[p] != Some(keys[p]))
     }
 
     /// `buffer` holds `key` for `plane` after all: a plane whose content is known only
@@ -2928,6 +2959,34 @@ pub(crate) mod tests {
         ring.packed(first);
         assert_eq!(ring.record().staging, Some(first));
         assert_eq!(ring.in_flight(), 1);
+    }
+
+    /// RB-UNTANGLE-3: a frame carrying a slice of a waiting whole volume takes a slot and
+    /// leaves the pack waiting (its buffer still the pack's, not the frame's); the frame
+    /// carrying the last slice takes it. Rejects a slice frame that takes the pack (the
+    /// volume would never flip) or a pack buffer handed to another pack meanwhile.
+    #[test]
+    fn a_slice_frame_leaves_the_pack_waiting() {
+        let mut ring = StagingRing::new(STAGING_RING);
+        let i = ring.for_pack().expect("free");
+        ring.packed(i);
+        let slice = ring.record_keeping_pack();
+        assert_eq!(slice.staging, None);
+        assert_eq!(ring.waiting(), Some(i), "the slice frame took the pack");
+        assert_eq!(ring.for_pack(), Some(i), "the waiting pack's buffer handed to a new pack");
+        ring.retire();
+        let last = ring.record();
+        assert_eq!(last.staging, Some(i));
+        assert_eq!(ring.waiting(), None);
+    }
+
+    /// Whether brick uploads go whole: past a quarter of the bricks, or more texels than the
+    /// volume (a tiny volume), never at a quarter.
+    #[test]
+    fn bricks_go_whole_past_a_quarter() {
+        assert!(!bricks_go_whole(4, 16, 1 << 20));
+        assert!(bricks_go_whole(5, 16, 1 << 20));
+        assert!(bricks_go_whole(1, 16, BRICK_TEXELS - 1));
     }
 
     /// A frame the presenter never took is discarded, and the upload it carried is owed

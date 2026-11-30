@@ -79,7 +79,7 @@ pub enum AnimalDraw {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PlantDraw {
-    /// Voxels of the world's texture, still, as ever (the default until Wrysk picks).
+    /// Voxels of the world's texture, still, as ever (the enum's fallback; the config uses models).
     #[default]
     Stamped,
     /// The plant pass (`cubarium_gpu::plants`): every plant cell a model voxel, swaying in
@@ -717,6 +717,7 @@ impl FigureModels {
             return Some(id);
         }
         if cells.is_empty()
+            || cells.len() > cubarium_gpu::figures::MAX_VOXELS.saturating_sub(self.voxels.len())
             || cells.iter().any(|c| c.offset.iter().any(|&o| !(-120..=120).contains(&o)))
         {
             return None;
@@ -1720,10 +1721,8 @@ impl FigureTrack {
             self.cur = None;
             self.live.clear();
         }
-        if self.cur.as_ref().is_some_and(|c| c.tick == tick) {
-            // The same tick again (a pack retried): its specs replace it.
-            self.cur = None;
-        }
+        // A paused edit replaces the endpoint and keeps the preceding distinct tick.
+        let replace = self.cur.as_ref().is_some_and(|c| c.tick == tick);
         let started = self.cur.is_some() || self.prev.is_some();
         let index = specs.iter().enumerate().map(|(i, s)| (s.key, i)).collect();
         let snap = Snap { tick, specs: specs.to_vec(), index };
@@ -1772,7 +1771,9 @@ impl FigureTrack {
             }
             l.gone.is_none_or(|g| now_s - g < fade)
         });
-        self.prev = self.cur.take();
+        if !replace {
+            self.prev = self.cur.take();
+        }
         self.cur = Some(snap);
     }
 

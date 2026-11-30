@@ -26,6 +26,20 @@ const SIZE: (u32, u32) = (96, 64);
 #[path = "hosted_frame_dig_path_tests.rs"]
 mod dig_path;
 
+/// RB-UNTANGLE: frames after packets prepared off the presenter and adopted.
+#[path = "hosted_frame_split_tests.rs"]
+mod split;
+
+#[path = "hosted_frame_rb_untangle_tests.rs"]
+mod rb_untangle;
+
+#[path = "hosted_frame_rb3_independent_tests.rs"]
+mod rb3_gpu;
+
+/// STEP4-MEASURE-TESTS: the presenter's one counted frame.
+#[path = "hosted_count_tests.rs"]
+mod count;
+
 fn bare() -> (Flora, Fauna) {
     (Flora::new(FloraConfig::default()), Fauna::new(FaunaConfig::default()))
 }
@@ -269,7 +283,7 @@ fn an_edit_reaches_the_next_async_frame_as_a_fresh_renderer_draws_it() {
 // --- the eye kept above the terrain ---------------------------------------------------------------
 
 /// A hosted renderer on a small lit presentation config of its own.
-fn host(name: &str) -> Hosted {
+pub(super) fn host(name: &str) -> Hosted {
     let dir = std::env::temp_dir().join(format!("cubarium-frame-tests-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let config = dir.join("still.toml");
@@ -674,17 +688,44 @@ rig = "off"
         }
     }
 
+    /// The animal controls a frame was drawn with: the highlighted animal and the motion.
+    type Drawn = (Option<u64>, Option<FigureMotion>);
+
+    /// The first frame drawn with the controls `now`, set after frames drawn with `before`.
+    /// Frames are read back asynchronously ([`HostedFrame::motion`]): one still in flight
+    /// when a control changed is handed over after the change, so the frames taken ahead of
+    /// the one wanted may only be `before`'s. A frame handed over is not one drawn after the
+    /// last call; the frame says what it was drawn with.
+    fn frame_drawn_with(host: &Hosted, before: Drawn, now: Drawn) -> HostedFrame {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            assert!(Instant::now() < deadline, "a frame drawn with {now:?} arrives");
+            let frame = next_frame(host);
+            let drawn = (frame.highlight, frame.motion);
+            if drawn == now {
+                return frame;
+            }
+            assert_eq!(
+                drawn, before,
+                "a frame taken after a control change is drawn with the controls before it or after"
+            );
+            host.recycle(frame);
+        }
+    }
+
     fn motion_round_trip(name: &str, core_only: bool, topology: Topology) {
         let (host, _) = fixture(name, core_only, topology);
         let core = core_only || topology == Topology::Torus;
         let first = next_frame(&host);
         assert_eq!(first.free, core, "exercise the intended drawing path");
+        assert_eq!(first.motion, Some(FIRST), "the first frame uses the viewer's motion");
         assert_eq!(
             host.figure_motion(),
             (Some(FIRST), Some(FIRST)),
             "the first frame uses the viewer's motion"
         );
         let stats = host.stats();
+        let mut before = FIRST;
         // Change one field at a time: forwarding just movement or just subpixel
         // cannot satisfy this contract. Expected values come from each request.
         for motion in [
@@ -702,11 +743,12 @@ rig = "off"
             },
         ] {
             host.set_figure_motion(motion);
-            let frame = next_frame(&host);
+            let frame = frame_drawn_with(&host, (None, Some(before)), (None, Some(motion)));
+            before = motion;
             assert_eq!(
                 host.figure_motion(),
                 (Some(motion), Some(motion)),
-                "the next frame uses {motion:?}"
+                "a frame drawn after the change uses {motion:?}"
             );
             assert_eq!(
                 (frame.free, frame.generation, frame.tick),
@@ -739,11 +781,13 @@ rig = "off"
     #[test]
     fn fixed_view_motion_still_reaches_drawn_frames() {
         let (host, _) = fixture("fixed", false, Topology::Ring);
-        assert!(!next_frame(&host).free, "exercise the fixed view");
+        let first = next_frame(&host);
+        assert!(!first.free, "exercise the fixed view");
+        assert_eq!(first.motion, Some(FIRST));
         assert_eq!(host.figure_motion(), (Some(FIRST), Some(FIRST)));
         let changed = FigureMotion { movement: Movement::Smooth, subpixel: true };
         host.set_figure_motion(changed);
-        assert!(!next_frame(&host).free);
+        assert!(!frame_drawn_with(&host, (None, Some(FIRST)), (None, Some(changed))).free);
         assert_eq!(host.figure_motion(), (Some(changed), Some(changed)));
     }
 
@@ -752,15 +796,17 @@ rig = "off"
         let (host, id) = fixture("highlight", true, Topology::Ring);
         let plain = next_frame(&host);
         assert!(plain.free, "exercise the core path");
+        assert_eq!((plain.highlight, plain.motion), (None, Some(FIRST)));
         let stats = host.stats();
         // A selection outside this world's single animal changes no model data.
         // It still owes a frame: this isolates the highlight in the redraw key
         // from a content-version change caused by brightening a real figure.
-        host.set_highlight(Some(id.checked_add(1).unwrap()));
-        let absent = next_frame(&host);
+        let other = Some(id.checked_add(1).unwrap());
+        host.set_highlight(other);
+        let absent = frame_drawn_with(&host, (None, Some(FIRST)), (other, Some(FIRST)));
         assert_eq!(absent.rgba, plain.rgba, "an absent animal changes no pixels");
         host.set_highlight(Some(id));
-        let highlighted = next_frame(&host);
+        let highlighted = frame_drawn_with(&host, (other, Some(FIRST)), (Some(id), Some(FIRST)));
         assert_eq!(highlighted.generation, plain.generation);
         assert_eq!(highlighted.tick, plain.tick);
         assert_eq!(
@@ -776,7 +822,7 @@ rig = "off"
             "highlight_mix = 1 must brighten some animal pixels"
         );
         host.set_highlight(None);
-        let cleared = next_frame(&host);
+        let cleared = frame_drawn_with(&host, (Some(id), Some(FIRST)), (None, Some(FIRST)));
         assert_eq!(
             cleared.rgba, plain.rgba,
             "clearing restores the same still picture"

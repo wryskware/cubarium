@@ -1,0 +1,69 @@
+[gd_scene format=3]
+
+[ext_resource type="Theme" path="res://ui/neon/neon_theme.tres" id="1_theme"]
+[ext_resource type="Script" path="res://ui/populations/population_row.gd" id="2_row"]
+[ext_resource type="Script" path="res://ui/neon/neon_label.gd" id="3_label"]
+[ext_resource type="Script" path="res://ui/neon/neon_bar_chart.gd" id="4_bars"]
+
+[node name="PopulationRow" type="BaseButton"]
+custom_minimum_size = Vector2(0, 40)
+offset_right = 772.0
+offset_bottom = 40.0
+size_flags_horizontal = 3
+theme = ExtResource("1_theme")
+theme_type_variation = &"ListRow"
+theme_override_constants/min_height = 40
+toggle_mode = true
+script = ExtResource("2_row")
+
+[node name="Content" type="HBoxContainer" parent="."]
+layout_mode = 0
+mouse_filter = 2
+theme_override_constants/separation = 14
+
+[node name="Swatch" type="ColorRect" parent="Content"]
+custom_minimum_size = Vector2(10, 10)
+layout_mode = 2
+size_flags_vertical = 4
+mouse_filter = 2
+color = Color(0.5686275, 0.40784314, 0.6313726, 1)
+
+[node name="Name" type="Label" parent="Content"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_type_variation = &"SmallText"
+text = "Lanternjaw"
+vertical_alignment = 1
+script = ExtResource("3_label")
+look = &"SmallText"
+pressed_look = &"SmallTextSelected"
+
+[node name="Count" type="Label" parent="Content"]
+custom_minimum_size = Vector2(70, 0)
+layout_mode = 2
+theme_type_variation = &"ChromeLabel"
+theme_override_colors/font_color = Color(0.96862745, 0.9411765, 1, 1)
+text = "7"
+horizontal_alignment = 2
+vertical_alignment = 1
+uppercase = true
+
+[node name="Change" type="Label" parent="Content"]
+custom_minimum_size = Vector2(96, 0)
+layout_mode = 2
+theme_type_variation = &"ChromeLabel"
+text = "+3"
+horizontal_alignment = 2
+vertical_alignment = 1
+uppercase = true
+
+[node name="Spark" type="Control" parent="Content"]
+custom_minimum_size = Vector2(190, 27)
+layout_mode = 2
+size_flags_vertical = 4
+mouse_filter = 2
+script = ExtResource("4_bars")
+values = PackedFloat32Array(5, 5, 6, 5, 6, 6, 7, 6, 6, 7, 8, 7, 7, 8, 8, 7, 8, 9, 8, 8, 9, 8, 8, 9, 9, 8, 8, 9, 9, 7)
+bar_alpha = 0.5
+baseline = 4.0
+px_per_unit = 5.0

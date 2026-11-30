@@ -22,7 +22,7 @@
 //!
 //! The shape-aware GRU runtime itself lives in `crates/cubarium-search`: it plugs in as
 //! a `Controller` whose `drive` runs one GRU forward step over the observation and wraps
-//! the three outputs in [`Response::Logits`], keeping its hidden state as its private
+//! the manifest's outputs in [`Response::Logits`], keeping its hidden state as its private
 //! memory and clearing it in `reset` when a fresh episode starts.
 
 use serde::{Deserialize, Serialize};
@@ -505,6 +505,13 @@ impl FounderControllers {
 
     /// Whether a body's controller reads its v3 blocks ([`Controller::reads_tail`]); false
     /// with no controller.
+    /// Whether any controller in the table reads the v3 tail ([`Controller::reads_tail`]):
+    /// with none (every live heuristic answers no) and no tap, nothing a tick encodes for the
+    /// tail is read, and the stage skips building it (SIM-SMALL).
+    pub fn any_reads_tail(&self) -> bool {
+        self.entries.iter().any(|e| e.1.reads_tail())
+    }
+
     pub fn reads_tail(&self, id: u64) -> bool {
         self.entries
             .binary_search_by_key(&id, |e| e.0)

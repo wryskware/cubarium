@@ -317,6 +317,9 @@ fn feeding_heals() {
     edit_tac(&mut f, |t| t.desperate_s = f64::INFINITY);
     f.config_mut().predation.wound_heal_per_s = 10.0;
     f.config_mut().predation.heal_cost = 0.01;
+    // The fed reserve stands at a quarter of the cap: no healing floor here (CARE-COSTS's
+    // floor is its own rule, tested in tests/it/heal_floor.rs).
+    f.config_mut().predation.heal_reserve_floor = 0.0;
     let a = animal(&f, h);
     let prey = calf(&mut f, &w, a.pose.x + 6.0, a.pose.z);
     sample(&mut f, &w, h, &[prey]);

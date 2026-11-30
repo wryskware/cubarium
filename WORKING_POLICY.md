@@ -64,16 +64,23 @@ engineering. Iteration speed is priority one. Clean code, fast and dirty process
   commit.
 - **The commit message is the report.** No evidence tables, no report file per
   package unless Wrysk asks. Briefs stay short.
-- **Astra review rounds are opt-in**: only when Wrysk says a thread should use
-  that workflow. Never route work to Astra on your own; it is not a lane in the
-  model routing. When asked, run it through codex-lane: `dispatch` with
-  `model: "gpt-6-astra"`, effort `high` (`xhigh` for the hardest reviews), and a
-  self-contained brief. Astra is for adversarial review of the most complex
-  work, for research, and for reviewing research; not for implementation. A
-  review brief says: read-only, don't edit or commit (this workspace runs
-  codex-lane under `danger-full-access`), and return findings ranked by
-  severity, each with its evidence. A research job may write its report to
-  `design/7_Research/astra-<topic>-<date>.md`.
+- **Astra is a work lane too; Sol first.** Wrysk, 2026-11-23: "i would use astra
+  for some work too now, but sol is more efficient. but the way quotas work is
+  that im having a lot of extra each week so i think we can start taking better
+  advantage of load balacing." Astra got smarter (Wrysk the same day: "smarter
+  than opus by a bit now") and runs at the same effort levels as Opus.
+  - Sol stays the default Codex worker. Astra may take implementation,
+    debugging and design work of the kind that would get `opus-high`, through
+    codex-lane `dispatch` with `model: "astra"` at the effort Opus would get.
+  - Quota is left over every week: spread work across Opus, Sol and Astra by
+    the quota line (the lane furthest below its pace), instead of saving a lane.
+  - **Astra review rounds stay opt-in**: only when Wrysk says a thread should
+    use that workflow, or under a standing go. Effort `high` (`xhigh` for the
+    hardest reviews) and a self-contained brief. A review brief says: read-only,
+    don't edit or commit (this workspace runs codex-lane under
+    `danger-full-access`), and return findings ranked by severity, each with its
+    evidence. A research job may write its report to
+    `design/7_Research/astra-<topic>-<date>.md`.
 - **Worlds and snapshots are disposable.** Do not ask whether it is OK to reset
   a world; reset, redeploy, delete run output freely. Nothing on the cube or
   the panel is a production run.
@@ -120,6 +127,20 @@ keep working. labd's cache is `/build/labd`: reflinks only work within one files
   worktree automatically except the sweep's slow backstop below, and every worktree left
   behind keeps a 5 to 100+ GB target (Wrysk, 2026-10-24: /build filled with 26 merged trees).
   To protect a worktree from the sweep's merged-tree pass, touch `.keep-worktree` in it.
+- **Delete every worktree as soon as it's done, not only merged ones.** That covers parked
+  branches, probes once read, Codex trees and labd study slots.
+  - Wrysk, 2026-10-31: "we need to be deleting worktrees! theres absolutely no reason we ahve to
+    be using up 80% of the drive with build junk". 191 trees had piled up, /build had no
+    unallocated space left, and builds stalled.
+  - A branch keeps the work, so a worktree is only a cache. Never keep one "for later timing".
+  - Untracked files worth keeping (reports, tables, small logs, pictures Wrysk was given) go to
+    `/archive/keep/<project>/<YYYY-MM-DD>-<topic>/` before the tree is removed. Everything else
+    in the tree is trash. Wrysk: "make like a new folder ... for files that wont be tracked but
+    the agent wants to persist past worktree removal. anything else we should consider leftover
+    trash" / "put them on the /archive drive".
+  - More than about 20 worktrees means a sweep is overdue.
+  - Measure space with `btrfs filesystem usage /build`. Each target is a subvolume, so `du -x`
+    misses it.
 - **Never `cp -a target <worktree>/target`.** It copies the symlink, and two trees then share
   one target with stale rlibs. `rustc-gentle` refuses to compile into a target whose
   `.wrysk-tree` marker names another tree. A
@@ -230,7 +251,9 @@ and build job goes through `scripts/lab/lab submit SPEC`.
 
 ### GPU lanes — Wrysk, 2026-10-23
 
-`gpu = true` (or `gpu = "5090"`) selects the desktop's RTX 5090, one task at a time.
+`gpu = true` (or `gpu = "5090"`) selects the desktop's RTX 5090: exclusive by default; small jobs
+may share it with `gpu_share = true` and a declared `vram_gb` peak; timing runs are always exclusive
+(Wrysk, 2026-11-02: "fix").
 `gpu = "5080"` selects the display GPU and must declare a positive `vram_gb` peak budget.
 labd sets the selected device's `MESA_VK_DEVICE_SELECT` and refuses a conflicting spec env.
 Each named lane holds its slot even while paused or frozen. Timing work needing a quiet GPU

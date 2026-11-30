@@ -15,7 +15,7 @@ import tempfile
 from types import SimpleNamespace
 import tomllib
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from labkit import census_resume, library
@@ -109,6 +109,8 @@ class ForkLibraryIndependentTests(unittest.TestCase):
                 values[key] = tomllib.loads("value=" + value)["value"]
             elif arg.startswith("water_deadband="):
                 values["world.free_flow_deadband"] = float(arg.split("=", 1)[1])
+            elif arg.startswith("water_backend="):
+                values["world.water_backend"] = arg.split("=", 1)[1]
             elif arg.startswith("water_sleep="):
                 values["world.water_sleep.enabled"] = arg.endswith("=on")
         dump(target, values)
@@ -233,7 +235,7 @@ class ForkLibraryIndependentTests(unittest.TestCase):
             if unit.endswith("a60"):
                 expected.append("set=flora.rate=7")
             actual = json.loads(self.kind.fork_args(job, name, unit).read_text())
-            self.assertCountEqual(actual, expected)
+            self.assertCountEqual(actual, expected + ["water_backend=cpu"])
             expanded = census_resume.expand(task.argv)
             self.assertCountEqual([a for a in expanded if a.startswith("set=")], expected)
             self.assertEqual(task.argv[:2], ["{python}", "{lab}/census_resume.py"])
@@ -258,7 +260,122 @@ class ForkLibraryIndependentTests(unittest.TestCase):
             for unit in job.spec["seed_list"]:
                 args = json.loads(self.kind.fork_args(job, name, unit).read_text())
                 self.assertCountEqual([a for a in args if not a.startswith("set=")],
-                                      ["water_sleep=on", "water_deadband=0.25"])
+                                      ["water_sleep=on", "water_deadband=0.25", "water_backend=cpu"])
+
+    def gpu_job(self):
+        # Binaries before GPU-WATER-DEFAULT omit the CPU variant; tip differs only in backend.
+        self.fresh["tip"] = dict(self.fresh["main"], **{"world.water_backend": "gpu"})
+        spec = self.spec(expect=["world.water_backend"])
+        spec["arms"]["tip"]["gpu"] = "5090"
+        return self.job(spec)
+
+    def test_water_backend_is_per_arm_and_expect_proves_the_difference(self):
+        job = self.gpu_job()
+        self.assertIsNone(self.preflight(job))
+        manifest = json.loads((job.out / "ab.json").read_text())
+        self.assertEqual(manifest["diff"]["tip"], {"world.water_backend": ["cpu", "gpu"]})
+        for name in self.fresh:
+            wanted = "gpu" if name == "tip" else "cpu"
+            for unit in job.spec["seed_list"]:
+                extra = json.loads(self.kind.fork_args(job, name, unit).read_text())
+                self.assertEqual([a for a in extra if a.startswith("water_backend=")], [f"water_backend={wanted}"])
+                self.assertFalse(any(a.startswith("set=world.") for a in extra))
+        views = self.early_views(job)
+        for view in views:
+            expanded = census_resume.expand(view.task.argv)
+            wanted = "gpu" if view.task.meta["arm"] == "tip" else "cpu"
+            self.assertIn(f"water_backend={wanted}", expanded)
+        self.assertIsInstance(self.progress(job, views), Spawn)
+        tip = next(v for v in views if v.task.meta["arm"] == "tip")
+        dump(tip.out / "params.toml", self.fresh["main"])
+        result = self.progress(job, views)
+        self.assertIsInstance(result, Abort)
+        self.assertIn("world.water_backend", result.reason)
+
+    def test_gpu_arm_reserves_5090_for_early_and_continuation_tasks(self):
+        job = self.gpu_job()
+        self.assertIsNone(self.preflight(job))
+        views = self.early_views(job)
+        continuation = self.progress(job, views)
+        self.assertIsInstance(continuation, Spawn)
+        for tasks in ([v.task for v in views], continuation.tasks):
+            self.assertEqual([t.meta["arm"] for t in tasks], ["main", "tip"] * 4)
+            for task in tasks:
+                if task.meta["arm"] == "tip":
+                    self.assertEqual(task.gpu, "5090")
+                    self.assertTrue(task.gpu_share)
+                    self.assertEqual(task.vram_gb, 1)
+                    self.assertEqual(task.env["MESA_VK_DEVICE_SELECT"], "10de:2b85!")
+                    self.assertEqual(task.env["CUBARIUM_GPU"], "5090")
+                    self.assertEqual(task.env["CUBARIUM_WATER_GPU"], "on")
+                else:
+                    self.assertFalse(task.gpu)
+                    self.assertFalse(task.gpu_share)
+                    self.assertIsNone(task.vram_gb)
+                    self.assertEqual(task.env, {})
+
+    def test_parameter_probe_disables_gpu_even_when_inherited_env_enables_it(self):
+        target = self.root / "probe.toml"
+        dump(target, SAVED)
+        process = Mock(pid=999999999)
+        process.poll.return_value = None
+        with patch.dict(ab.abtool.os.environ, {"CUBARIUM_WATER_GPU": "on"}), \
+                patch.object(ab.abtool.subprocess, "Popen", return_value=process) as popen:
+            data = ab.abtool.parameter_probe(["fake-census"], target, self.root / "probe.log")
+        self.assertIn("world", data)
+        self.assertEqual(popen.call_args.kwargs["env"]["CUBARIUM_WATER_GPU"], "off")
+        process.terminate.assert_called_once()
+
+    def test_gpu_water_without_lane_is_refused_before_load_probes(self):
+        job = self.gpu_job()
+        del job.spec["arms"]["tip"]["gpu"]
+        result = self.preflight(job)
+        self.assertIsInstance(result, Abort)
+        self.assertIn('GPU water requires gpu = "5090"', result.reason)
+        self.assertFalse(any(a.startswith("load=") for command in self.probes for a in command))
+
+    def both_gpu_job(self):
+        # GPU-WATER-DEFAULT: the default backend is GPU, so both arms resolve to it.
+        for name in self.fresh:
+            self.fresh[name] = dict(self.fresh[name], **{"world.water_backend": "gpu"})
+        return self.job(self.spec())
+
+    def test_arms_both_on_gpu_water_without_the_lane_run_alike_on_the_cpu(self):
+        job = self.both_gpu_job()
+        self.assertIsNone(self.preflight(job))
+        for view in self.early_views(job):
+            self.assertFalse(view.task.gpu)
+            self.assertNotEqual(view.task.env.get("CUBARIUM_WATER_GPU"), "on")
+
+    def test_one_gpu_arm_on_the_lane_needs_every_gpu_arm_on_it(self):
+        job = self.both_gpu_job()
+        job.spec["arms"]["tip"]["gpu"] = "5090"
+        result = self.preflight(job)
+        self.assertIsInstance(result, Abort)
+        self.assertIn('arm main: GPU water requires gpu = "5090"', result.reason)
+
+    def test_display_gpu_is_refused_even_for_pinned_arms(self):
+        spec = self.spec()
+        spec["arms"]["tip"]["gpu"] = "5080"
+        with self.assertRaisesRegex(SpecError, 'gpu must be "5090"'):
+            self.kind.validate(spec, self.ctx)
+
+    def test_water_backend_exception_does_not_allow_other_arm_world_changes(self):
+        for key, value in (("world.width", 23), ("world.water_sleep.enabled", True),
+                           ("world.free_flow_deadband", 0.75)):
+            with self.subTest(key=key):
+                job = self.gpu_job()
+                self.fresh["tip"][key] = value
+                result = self.preflight(job)
+                self.assertIsInstance(result, Abort)
+                self.assertIn("differ in world config", result.reason)
+                self.assertIn(key, result.reason)
+
+    def test_absent_cpu_backend_overrides_a_gpu_library_save(self):
+        grown = dict(SAVED, **{"world.water_backend": "gpu"})
+        fresh = {"main": dict(SAVED), "tip": dict(grown)}
+        self.assertEqual(library.world_check(fresh, grown),
+                         {"main": ["water_backend=cpu"], "tip": ["water_backend=gpu"]})
 
     def test_tripwire_rejects_each_independent_identity_mismatch(self):
         job = self.job()

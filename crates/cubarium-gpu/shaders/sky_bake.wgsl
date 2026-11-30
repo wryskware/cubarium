@@ -41,37 +41,10 @@ fn isSolid(x: i32, y: u32, z: u32) -> bool {
     return ((solid[i >> 5u] >> (i & 31u)) & 1u) != 0u;
 }
 
-fn escapes(r: u32, x: i32, fy: i32, z: i32) -> bool {
-    let s = rays[r];
-    let h = i32(p.h);
-    let d = i32(p.d);
-    for (var k = 0u; k < s.y; k++) {
-        let o = steps[s.x + k];
-        let sy = fy + o.y;
-        if (sy >= h) { return true; }
-        var sz = z + o.z;
-        if (sz < 0 || sz >= d) {
-            if (p.wrapZ == 0u) { return true; }
-            sz = ((sz % d) + d) % d;
-        }
-        if (sy > p.top) { return true; }
-        if (isSolid(x + o.x, u32(sy), u32(sz))) { return false; }
-    }
-    return false;
-}
-
+// The fan's march (`escapes`, `cellByte`) is `sky_fan.wgsl`, appended to this source: the
+// resident bake (`sky_resident.wgsl`) shares it.
 fn cell(i: u32) -> u32 {
-    let x = i % p.w;
-    let y = (i / p.w) % p.h;
-    let z = i / (p.w * p.h);
-    if (isSolid(i32(x), y, z)) { return 0u; }
-    let foot = i32(max(y, 1u) - 1u);
-    if (p.top < 0 || foot >= p.top) { return 255u; }
-    var mask = 0u;
-    for (var r = 0u; r < 17u; r++) {
-        if (escapes(r, i32(x), foot, i32(z))) { mask |= 1u << r; }
-    }
-    return (lut[mask >> 2u] >> ((mask & 3u) * 8u)) & 255u;
+    return cellByte(i % p.w, (i / p.w) % p.h, i / (p.w * p.h));
 }
 
 @compute @workgroup_size(64)

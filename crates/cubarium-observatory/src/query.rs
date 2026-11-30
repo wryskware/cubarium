@@ -5,7 +5,8 @@
 //!
 //! Everything here reads; nothing here steps, edits or caches world state. Each function
 //! is O(animals + stands + ground sites), plus O(wet cells) for the standing water — never
-//! a walk over every voxel — so a host can call them while it holds the world.
+//! a walk over every voxel while the wet-cell index is available. Without it, standing
+//! water falls back to `World::pooled_m3`, which scans the free-water array.
 
 use cubarium_voxel::weather::{DayMode, RainMode};
 use cubarium_voxel::{DT, Landform, World};
@@ -133,6 +134,11 @@ pub struct WorldClock {
     pub day_length_s: f64,
     /// The day, counted from 1: the cycle's days since the world began at its start hour.
     pub day: i64,
+    /// Where in a day the day count starts, `0..1`: the cycle's start hour (0 for a local or
+    /// off clock). `day = floor(day_start + sim_elapsed_s / day_length_s) + 1`, so an event's
+    /// day follows from its tick in every clock mode (the sun's phase need not).
+    #[serde(default)]
+    pub day_start: f64,
     /// Where in the day, `0..1`: 0 midnight, 0.5 noon. Noon with the clock off.
     pub day_phase: f64,
     /// The same on a 24-hour dial, `0..24`.
@@ -176,6 +182,7 @@ pub fn clock(world: &World) -> WorldClock {
         .to_string(),
         day_length_s: day_s,
         day,
+        day_start: start,
         day_phase: phase,
         hour,
         time_of_day: format!("{:02}:{:02}", (minutes / 60) % 24, minutes % 60),
@@ -682,10 +689,16 @@ pub struct AnimalDetail {
 /// [`AnimalDetail`] of the living body `id`, or `None` when no body of that id lives.
 pub fn animal(fauna: &Fauna, id: u64) -> Option<AnimalDetail> {
     let view = fauna.view();
-    let a = view.animal(id)?;
-    let tick = view.tick;
+    Some(animal_detail(fauna, view.animal(id)?))
+}
+
+/// [`animal`] for a body already in hand (one of `fauna`'s): a publication walks every body
+/// and need not look each one up again by id.
+pub fn animal_detail(fauna: &Fauna, a: &Animal) -> AnimalDetail {
+    let id = a.id;
+    let tick = fauna.view().tick;
     let den = a.pack.and_then(|m| fauna.packs().iter().find(|p| p.id == m.pack)).map(|p| [p.den.x, p.den.y, p.den.z]);
-    Some(AnimalDetail {
+    AnimalDetail {
         row: animal_row(fauna, a),
         reserve: a.reserve,
         mineral: a.mineral,
@@ -706,5 +719,5 @@ pub fn animal(fauna: &Fauna, id: u64) -> Option<AnimalDetail> {
         native: a.reproduction.native,
         den,
         pup: a.pack.is_some_and(|p| p.pup),
-    })
+    }
 }

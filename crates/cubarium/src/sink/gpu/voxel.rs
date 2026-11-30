@@ -85,6 +85,9 @@ mod fast_preview_tests;
 #[path = "hosted.rs"]
 pub mod hosted;
 
+#[path = "plan_cells.rs"]
+mod plan_cells;
+
 /// Shader pipelines compiled in the background ahead of need.
 #[path = "warm.rs"]
 pub mod warm;
@@ -94,7 +97,24 @@ pub mod warm;
 pub mod snapshot;
 mod plants;
 pub use plants::PlantSlot;
-use snapshot::{Hint, Mirror, PackSnapshot};
+use snapshot::{Hint, Mirror, PackSnapshot, WaterHint};
+
+/// RENDER-FEED: the field producer, water and pore changes as lane records (RF-ENCODE).
+#[path = "feed.rs"]
+pub mod feed;
+
+/// RENDER-FEED: the encoder, a version's changes as lists for the GPU-resident world (RF-ENCODE).
+#[path = "encode.rs"]
+pub mod encode;
+
+/// RENDER-FEED: the presenter's GPU world, composed from the encoder's lists (RF-SWITCH).
+#[path = "feed_world.rs"]
+mod feed_world;
+
+/// RB-UNTANGLE: the live world's pack prepares off the presenter; the presenter adopts.
+#[path = "prepared.rs"]
+mod prepared;
+use prepared::CoreShape;
 
 /// Capacity for the sim driver, the bio leg's coordinator, the pack and presenter.
 /// This bounds both automatic sim pools before they are initialized; explicit worker
@@ -205,6 +225,7 @@ pub struct VoxelGpuSink<T: SinkTarget = GpuTarget> {
     /// beside the walk: built on the first [`Self::render_core`] call, and the content
     /// version its bricks were built from.
     core: Option<(cubarium_gpu::wgpu_backend::render_core::RenderCore, Option<u64>)>,
+    plan_cells: plan_cells::PresenterPlan,
     /// Turns a tick's world into texels.
     packer: Packer,
     capture: Option<PathBuf>,
@@ -276,20 +297,32 @@ pub struct VoxelGpuSink<T: SinkTarget = GpuTarget> {
     /// FINE-ON: why the fine models could not be read, once tried (drawn without them, never
     /// retried a frame).
     fine_unavailable: Option<String>,
-    /// FINE-SKIN-APP: the frondgrazer's rig's pose driver, when it is drawn rigged (model 0).
-    fine_poses: Option<cubarium_gpu::fine_pose::PoseDriver>,
-    /// FINE-RIG Arm LIVE's source: the same rig, for drawing model 0 by its mesh.
+    /// SHREDDER-APP: each fine animal species and its model in the fine scene (the static
+    /// frondgrazer or a rigged species), once loaded.
+    fine_species: Vec<(cubarium_voxel_fauna::Founder, usize)>,
+    /// The fine bloomcrown's model in the fine scene, when the static models loaded.
+    fine_plant_model: Option<usize>,
+    /// FINE-SKIN-APP, SHREDDER-APP: each rigged species' pose driver.
+    fine_rigged: Vec<FineRigged>,
+    /// FINE-RIG Arm LIVE's source: the frondgrazer's rig, for drawing its model by its mesh.
     fine_live: Option<cubarium_gpu::wgpu_backend::render_core::FineLive>,
     /// LIVE-WARM-2: LIVE's arm being made on a warm-up thread for the fine pass that asked
     /// ([`warm::live_arm`]), until it is handed over.
     fine_live_arm: Option<warm::LiveArmSlot>,
-    /// The fine frondgrazers' drawn places (world voxels x, z) at the last figure move.
-    fine_seen: Vec<(u64, [f32; 2])>,
+    /// The fine animals' drawn places (world voxels x, z) at the last figure move.
+    fine_seen: Vec<(u64, cubarium_voxel_fauna::Founder, [f32; 2])>,
     fine_turn: bool,
     fine_exponent: f32,
     fine_emission: bool,
     fine_voxel_m: f64,
     fine_started: Instant,
+    /// MODELS-SHADOW: whether the fine models cast into the core's sun map (a capture's A/B;
+    /// on by default).
+    fine_shadows: bool,
+    /// MODELS-WORLD: the buildings' settings, their candidates once loaded (on a thread of
+    /// their own, [`Buildings`]), the standing buildings the colony last published, the cells
+    /// the drawn models stand in for this frame, and a count that moves with any of them.
+    buildings: Buildings,
     /// The animal drawn highlighted, and how far toward white.
     figure_highlight: Option<(u64, f32)>,
     /// The last frame's figures, for picking.
@@ -314,6 +347,15 @@ pub struct VoxelGpuSink<T: SinkTarget = GpuTarget> {
     /// The ground-cover field drawn as tufts when a live view carries it
     /// ([`crate::voxel::tufts`]); a snapshot carries them among its stands already.
     tufts: crate::voxel::tufts::Tufts,
+    /// RB-UNTANGLE: the pack runs on a thread of its own and this sink adopts its packets
+    /// ([`Self::split_pack_side`]); `None` while this sink packs for itself.
+    split: Option<prepared::Split>,
+    /// RENDER-FEED (RF-SWITCH): a hosted live world's GPU world ([`Self::open_feed`]): it
+    /// composes the volume and owns the roof and sky planes; `None` for every other sink
+    /// (the fixed renderer, the tools), which keep today's texel path.
+    feed_world: Option<feed_world::FeedWorld>,
+    /// Cumulative model library of the most recent independent pose and its uploaded prefix.
+    feed_figures: Option<(Arc<crate::voxel::figure::FigureModels>, usize)>,
 }
 
 /// The run loop's pack beside the step ([`VoxelGpuSink::pack_beside`]): the copier, the
@@ -436,31 +478,8 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                 Emission::of(cfg),
             )
         };
-        packer.effects = crate::voxel::effects::Effects::new(cfg.particles.clone(), cfg.light.emit_fade_s);
-        packer.animals.set_hunker_s(cfg.hunker_s);
-        packer.animals.set_idle_actions(cfg.figures.idle.clone());
-        packer.animals.set_meal_flash(cfg.meal_flash);
-        packer.animals.set_condition_fade_s(cfg.light.colour_fade_s);
+        packer.configure(cfg, &params);
         let models_on = cfg.figures.animals == AnimalDraw::Models;
-        packer.figures = models_on;
-        packer.figure_models.set_rig_drawn(cfg.figures.rig != RigDraw::Off);
-        packer.stands.set_foliage_fade_s(cfg.foliage_fade_s);
-        packer.stands.set_plant_turn(cfg.plants.turn);
-        if cfg.figures.plants == PlantDraw::Models {
-            // The stamp switches foliage states at once; the plant pass grows the change in
-            // over `foliage_fade_s` instead of the stamp's cell-by-cell swap.
-            packer.stands.set_foliage_fade_s(0.0);
-            if !params.lit {
-                packer.stands.track_owners();
-            }
-            packer.plants = Some(plants::PlantTracker::new(
-                cfg.plants.clone(),
-                cfg.foliage_fade_s,
-                params.width,
-                params.height,
-                params.depth,
-            ));
-        }
         // SKY-PLANES: whole sky planes bake on this renderer's device.
         if let Some(l) = packer.light.as_mut() {
             l.worker = SkyWorker::spawn_on(gpu.clone(), cfg.light.sky_bake_cell_steps);
@@ -472,7 +491,9 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             fine_config: cfg.render.fine.clone(),
             fine_models: None,
             fine_unavailable: None,
-            fine_poses: None,
+            fine_species: Vec::new(),
+            fine_plant_model: None,
+            fine_rigged: Vec::new(),
             fine_live: None,
             fine_live_arm: None,
             fine_seen: Vec::new(),
@@ -481,6 +502,8 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             fine_emission: cfg.light.emission,
             fine_voxel_m: cfg.sim.world.voxel_m,
             fine_started: Instant::now(),
+            fine_shadows: true,
+            buildings: Buildings::new(cfg.render.buildings.clone()),
             figure_highlight: None,
             figure_pick: Arc::new(FigurePick::default()),
             figure_tick: None,
@@ -491,6 +514,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             renderer,
             target,
             core: None,
+            plan_cells: Default::default(),
             packer,
             capture: options.capture,
             water_hz: cfg.light.water_hz,
@@ -533,6 +557,9 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             last_phases: Vec::new(),
             behind: None,
             tufts: Default::default(),
+            split: None,
+            feed_world: None,
+            feed_figures: None,
         })
     }
 
@@ -558,8 +585,20 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         self.packer.glyphs = vec![0; p.glyph_bytes()];
         let used = appearance::atlas_len(p.s, p.rise);
         appearance::write_atlas(p.s, p.rise, &mut self.packer.glyphs[..used]);
-        let models = self.packer.figure_models.voxels();
-        next.put_figure_models(0, &models);
+        match &self.feed_figures {
+            Some((models, _)) => next.put_figure_models(0, &models.voxels()),
+            None => next.put_figure_models(0, &self.packer.figure_models.voxels()),
+        };
+        if self.split.is_some() {
+            // RB-UNTANGLE-2: a split sink's packer is the presenter's twin (no planes, stands,
+            // animals or palette of its own: a one-cell world's). The new renderer takes the
+            // complete prepared state the old one's store holds (the last packet adopted),
+            // its own glyphs (they follow the projection) and the texels.
+            self.stage_replacement(&mut next);
+            next.set_water_visible(self.packer.wet);
+            if let Some(sv) = &mut self.sunvis { sv.restore(&mut next); }
+            return Ok(next);
+        }
         let mut keys = [0; SLOW_PLANES];
         keys[PLANE_ROOF] = self.packer.roof_key;
         keys[PLANE_GLYPHS] = GLYPHS_KEY;
@@ -597,15 +636,236 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         Ok(next)
     }
 
-    pub(super) fn replace_renderer(&mut self, next: VoxelRenderer) {
+    /// RB-UNTANGLE-2: stage `next` (a replacement renderer) from what this sink's renderer's
+    /// store holds: every slow plane at its key (the glyphs this sink's own, at
+    /// [`GLYPHS_KEY`]), the newest style and pose tables, emit curves and plant list, and the
+    /// whole volume from the presenter's texels. Planes are copied only at equal sizes (the
+    /// world's, not the projection's); a store never staged leaves `next` blank but for the
+    /// texels and glyphs, and the next packet's planes ([`prepared::Refused::PlanesMissing`]).
+    fn stage_replacement(&mut self, next: &mut VoxelRenderer) {
+        let p = next.params();
+        let stored = self.renderer.stored();
+        let mut keys = stored.as_ref().map_or([u64::MAX; SLOW_PLANES], |s| s.keys);
+        keys[PLANE_GLYPHS] = GLYPHS_KEY;
+        let front = &self.packer.delta.master;
+        let glyphs = &self.packer.glyphs;
+        next.stage(keys, |out| {
+            out.owed.mark_full();
+            if let Some(s) = &stored {
+                if let (Some(dst), Some(src)) = (out.plants, s.plants) {
+                    dst.clone_from(src);
+                }
+                *out.poses = *s.poses;
+                let n = out.styles.len().min(s.styles.len());
+                out.styles[..n].copy_from_slice(&s.styles[..n]);
+                *out.emit_curves = *s.emit_curves;
+                *out.styles_key = s.keys[PLANE_STYLES];
+            }
+            let from: [&[u8]; 5] = match &stored {
+                Some(s) => [s.roof, glyphs, s.sky, s.canopy, s.glow],
+                None => [&[], glyphs, &[], &[], &[]],
+            };
+            for (i, (dst, src)) in [out.roof, out.glyphs, out.sky, out.canopy, out.glow].into_iter().zip(from).enumerate() {
+                let plane = [PLANE_ROOF, PLANE_GLYPHS, PLANE_SKY, PLANE_CANOPY, PLANE_GLOW][i];
+                if out.write[plane] && dst.len() == src.len() {
+                    dst.copy_from_slice(src);
+                }
+            }
+            cubarium_gpu::voxel::write_upload(front, p.width, p.height, p.depth, out.owed, out.voxels, out.carried);
+        });
+    }
+
+    pub(super) fn replace_renderer(&mut self, mut next: VoxelRenderer) {
+        // RB-UNTANGLE-3: a split sink's renderers take whole volumes in slices.
+        next.set_sliced_whole(self.split.is_some());
+        // RENDER-FEED: the GPU world draws into the new renderer's planes, composed again.
+        if let Some(f) = self.feed_world.as_mut()
+            && let Err(e) = f.rebind(&self.gpu, &mut next)
+        {
+            eprintln!("cubarium voxel: the GPU world could not take the new renderer: {e:#}");
+        }
+        // RB-UNTANGLE-4 (pre-split, Astra): the free camera's core reads the new renderer's
+        // volume from now on (never the destroyed one's), its bricks rebuilt whole at its next
+        // upload.
+        if let Some((core, built)) = self.core.as_mut() {
+            core.rebind(&self.gpu, &next);
+            *built = None;
+        }
         let mut old = std::mem::replace(&mut self.renderer, next);
         old.destroy(&self.gpu);
         self.figure_tick = None;
     }
 
+    /// **RENDER-FEED: this hosted live world's volume is composed on the GPU** (RF-SWITCH
+    /// checkpoint 2): the GPU world is made over this renderer (its volume, and where the
+    /// device can, its roof and sky planes), and when the sky is resident the packer bakes
+    /// none (no `SkyWorker`, no read-back, never waiting for light). Call it before the world
+    /// is staged and before the pack side splits off. `cfg` is the presentation's config,
+    /// `world` the world's own (a hosted config's `sim.world` is not it). Where the GPU world cannot be made
+    /// (a device without the limits), today's texel path stays and this says why.
+    pub(super) fn open_feed(&mut self, cfg: &VoxelConfig, world: &cubarium_voxel::Config) -> Result<()> {
+        let fan = super::light::fan_steps(world);
+        let tables = fan.as_ref().map(|f| cubarium_gpu::wgpu_backend::sky_bake::SkyBakeTables {
+            steps: &f.steps,
+            rays: &f.rays,
+            lut: &f.lut,
+            wrap_z: world.wrap().wrap_z,
+        });
+        let e = Emission::of(cfg);
+        let glow = cubarium_gpu::wgpu_backend::life_feed::GlowParams { gain: if e.on { e.glow } else { 0.0 }, reach: e.reach };
+        let feed = feed_world::FeedWorld::new(&self.gpu, &mut self.renderer, world, encode::life_timing(cfg), glow, cfg.plants.bend_exponent as f32, tables)?;
+        if feed.sky_resident() {
+            self.packer.feed_sky();
+        }
+        self.feed_world = Some(feed);
+        Ok(())
+    }
+
+    /// RENDER-FEED: the GPU world takes `e`'s mark style table now (an install, before its
+    /// world is staged: the first pack's style plane is then the encoder's).
+    pub(super) fn feed_styles(&mut self, e: &encode::Encoded) {
+        if let Some(f) = self.feed_world.as_mut() {
+            f.set_styles(e);
+        }
+    }
+
+    /// **RF-SWITCH 4c: stage a fed world at its install with no CPU pack** (plan §4.6): the
+    /// GPU world composes the whole volume from the install's whole lists, so the renderer's
+    /// first pack carries nothing of it (taken as whole: the GPU world's volume counts as up).
+    /// What the first frame reads beside it is set here: the glyph plane (this sink's own,
+    /// of its projection), the style plane and emit curves (the GPU world's mark table, from
+    /// [`Self::feed_styles`]), no poses or plant list (animals publish separately, plants ride the lists), the
+    /// weather, the fog floor and the column tops the pack side patches from. The roof, sky,
+    /// canopy and glow are the GPU world's ([`Self::feeds_all`]) and never go up from the
+    /// store. False when the renderer had no staging buffer (never at an install).
+    pub(super) fn stage_fed(&mut self, view: &VoxelView<'_>) -> bool {
+        if !self.renderer.can_stage() {
+            self.packs_skipped += 1;
+            return false;
+        }
+        let started = Instant::now();
+        let p = self.renderer.params();
+        let (tops, floor) = super::weather::column_tops(view);
+        self.tops = (Some(view.terrain_version), tops);
+        self.renderer.set_fog_floor(floor);
+        let atmosphere = if p.sky_gradient && view.atmosphere_m3 > 0.0 { (view.atmosphere_m3 as f32 / 1.5).clamp(0.1, 1.0) } else { 0.0 };
+        let raining = view.is_raining() && self.weather_preview.is_none();
+        let rain_tick = if p.sky_gradient && (raining || self.force_rain) { view.tick as f32 } else { 0.0 };
+        self.renderer.update_weather(atmosphere, rain_tick);
+        if self.weather_preview.is_none() {
+            let mut w = view.weather;
+            if self.force_rain && w.mode == cubarium_voxel::weather::RainMode::Clear {
+                w.mode = cubarium_voxel::weather::RainMode::Shower;
+                w.rain_m_per_s = cubarium_gpu::weather::R0;
+            }
+            let tops = &self.tops.1;
+            self.renderer.set_weather(super::weather::weather_of(&w, |x, z| super::weather::top_of(tops, p.width, x, z)));
+        }
+        // The GPU world holds the water.
+        self.renderer.set_water_visible(true);
+        let mut keys = [0; SLOW_PLANES];
+        keys[PLANE_GLYPHS] = GLYPHS_KEY;
+        let marks = self.feed_world.as_ref().map(|f| f.mark_styles());
+        let glyphs = &self.packer.glyphs;
+        self.renderer.stage(keys, |out| {
+            out.carried.full = true;
+            out.carried.bricks.clear();
+            if out.write[PLANE_GLYPHS] && out.glyphs.len() == glyphs.len() {
+                out.glyphs.copy_from_slice(glyphs);
+            }
+            if let Some((styles, curves, key)) = marks {
+                let n = styles.len().min(out.styles.len());
+                out.styles[..n].copy_from_slice(&styles[..n]);
+                out.styles[n..].fill(VoxelStyle::default());
+                *out.emit_curves = *curves;
+                *out.styles_key = key;
+            }
+        });
+        self.ticks_staged += 1;
+        self.staged_tick = Some(view.tick);
+        let ms = started.elapsed().as_secs_f64() * 1e3;
+        self.pack_ms += ms;
+        self.last_pack_ms = ms;
+        true
+    }
+
+    /// A cheap snapshot of the pick pages bound by the submitted draw.
+    pub(super) fn feed_picks(&self) -> Option<cubarium_gpu::wgpu_backend::life_feed::PlantPickMap> {
+        Some(self.feed_world.as_ref()?.life_draw()?.out.picks)
+    }
+
+    /// Whether this sink's volume is the GPU world's ([`Self::open_feed`]).
+    pub(super) fn feeds(&self) -> bool {
+        self.feed_world.is_some()
+    }
+
+    /// RF-SWITCH 4b: the GPU world's last timed frame ([`feed_world::FeedWorld::take_times`]),
+    /// once.
+    pub(super) fn feed_times(&mut self) -> Option<feed_world::FeedTimes> {
+        let period = self.gpu.queue.get_timestamp_period();
+        self.feed_world.as_mut()?.take_times(period)
+    }
+
+    /// RF-SWITCH 4b: whether the GPU world makes every plane the pack made (the volume, the
+    /// roof, the sky on the lit tier, the plants' canopy, glow and emitters): only then does
+    /// the hosted pack stop packing. A device without `R8Uint` storage keeps the roof and the
+    /// sky on today's path, and with them the packer.
+    pub(super) fn feeds_all(&self) -> bool {
+        let f = self.renderer.feed_planes();
+        self.feeds() && f.volume && f.roof && (f.sky || !self.renderer.params().lit) && f.life
+    }
+
+    /// RENDER-FEED: no frame is shown yet: the GPU world is loading, or holds a carried
+    /// version it has not applied.
+    pub(super) fn feed_withholds(&self) -> bool {
+        self.feed_world.as_ref().is_some_and(|f| f.withholds())
+    }
+
+    /// RENDER-FEED: the GPU world wants frames whether or not anything moved (the load, the
+    /// compose's leftover, the sky bake).
+    pub fn feed_owed(&self) -> bool {
+        self.feed_world.as_ref().is_some_and(|f| f.owed())
+    }
+
+    /// **RENDER-FEED: one frame of the GPU world** (`feed_world`'s header), recorded and
+    /// submitted before the frame's own draw: `carried` when this frame's upload carried the
+    /// renderer's waiting pack (the flip). A whole sky bake landing eases in as a fresh sky
+    /// plane did.
+    pub(super) fn feed_frame(&mut self, carried: bool) -> Result<()> {
+        self.feed_frame_after(carried, &mut None)
+    }
+
+    pub(super) fn feed_frame_after(&mut self, carried: bool, uploads: &mut Option<wgpu::CommandBuffer>) -> Result<()> {
+        let Some(feed) = self.feed_world.as_mut() else { return Ok(()) };
+        let core = self.core.as_mut().map(|(c, _)| c);
+        if carried || (feed.fine_next.is_none() && feed.fine_plants.is_none() && feed.withholds()) {
+            feed.fine_next.clone_from(&self.packer.fed_plants);
+        }
+        let f = feed.frame(&self.gpu, &mut self.renderer, core, carried, self.clock_s, uploads)?;
+        if f.sky_swapped && self.sky_fade_s > 0.0 && self.frames > 0 {
+            self.renderer.set_sky_lift(1.0);
+            self.sky_fade = Some(self.presenter_now.unwrap_or_else(Instant::now));
+        }
+        Ok(())
+    }
+
     /// Resident compiled-pipeline reuse counters for this sink's device.
     pub fn pipeline_cache_stats(&self) -> cubarium_gpu::pipeline_cache::Stats {
         self.gpu.pipeline_cache_stats()
+    }
+
+    /// Replace the colony plan and its highlighted cells beside the volume, including
+    /// before the first frame creates its render core.
+    pub fn set_colony_plan_marks(&mut self, marks: &cubarium_voxel_sim::colony::ColonyMarks, highlight: &[[u32; 3]]) {
+        self.update_plan_marks(Arc::new(marks.clone()), Arc::from(highlight));
+    }
+
+    fn update_plan_marks(&mut self, marks: Arc<cubarium_voxel_sim::colony::ColonyMarks>, highlight: Arc<[[u32; 3]]>) -> bool {
+        let changed = self.plan_cells.update(marks, highlight);
+        if changed && let Some((core, _)) = self.core.as_mut() {
+            self.plan_cells.apply(core);
+        }
+        changed
     }
 
     /// The render path switch's free-camera side: the newest finished frame's world drawn
@@ -627,11 +887,15 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             None => {
                 // Pipelines compiled ahead (`super::warm`, RCG-WARM) when there are some for
                 // this world; otherwise compiled here, on the calling thread.
-                let core = match warm::core_for(&self.renderer) {
+                let mut core = match warm::core_for(&self.renderer) {
                     warm::CoreWarm::Ready(pipes) => RenderCore::with_pipelines(&self.gpu, &self.renderer, &pipes)?,
                     _ => RenderCore::new(&self.gpu, &self.renderer)?,
                 };
                 core.sky_cut().set_cell_steps(self.sky_cut_cell_steps);
+                if let Some(f) = self.feed_world.as_ref() {
+                    core.set_life_draw(f.life_draw());
+                }
+                self.plan_cells.apply(&mut core);
                 self.core = Some((core, version));
             }
             Some((core, built)) if *built != version => {
@@ -643,17 +907,99 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             }
             Some(_) => {}
         }
-        self.prepare_fine(size)?;
+        self.prepare_fine(size, view)?;
         let (core, _) = self.core.as_mut().unwrap();
         let now = self.presenter_now.unwrap_or_else(Instant::now);
         core.set_presentation_seconds(Some(now.saturating_duration_since(self.opened).as_secs_f64()));
         mesh_frame_inputs(core, &self.gpu, &self.renderer, &self.packer.delta.master, look)?;
+        // MODELS-WORLD: the cells the drawn building models stand in for leave the meshes.
+        core.set_hidden_cells(&self.gpu, &self.buildings.hidden)?;
         core.render(&self.gpu, &self.renderer, view, look, size)
+    }
+
+    /// MODELS-WORLD: the buildings' settings in force.
+    pub fn buildings_config(&self) -> &crate::voxel::buildings::BuildingsConfig {
+        &self.buildings.config
+    }
+
+    /// MODELS-WORLD: the buildings' settings from the next frame on (a candidate switched
+    /// cross-fades; drawing them off leaves today's picture).
+    pub fn set_buildings_config(&mut self, config: crate::voxel::buildings::BuildingsConfig) {
+        if config != self.buildings.config {
+            if config.models_dir != self.buildings.config.models_dir {
+                self.buildings.reset();
+            }
+            self.buildings.config = config;
+            self.buildings.revision += 1;
+        }
+    }
+
+    /// MODELS-WORLD: the standing buildings and beacons to draw (the colony's newest marks).
+    pub fn set_standing(&mut self, list: Vec<crate::voxel::buildings::Standing>) {
+        if list != self.buildings.standing {
+            self.buildings.standing = list;
+            self.buildings.revision += 1;
+        }
+    }
+
+    /// MODELS-SHADOW: take the building candidates if their loader has finished since (a
+    /// cheap look, no wait): the revision moves when they come in, so a still camera over a
+    /// paused world draws them once. Nothing while none are loading.
+    pub fn poll_buildings(&mut self) {
+        if self.buildings.config.enabled {
+            self.buildings.poll();
+        }
+    }
+
+    /// MODELS-WORLD: moves whenever what the buildings draw may change.
+    pub fn buildings_revision(&self) -> u64 {
+        self.buildings.revision
+    }
+
+    /// MODELS-WORLD: the loaded candidates (`None` until they are), and why they could not
+    /// be, once tried.
+    pub fn buildings_library(&self) -> (Option<&crate::voxel::buildings::Library>, Option<&str>) {
+        (self.buildings.lib.as_deref(), self.buildings.unavailable.as_deref())
+    }
+
+    /// MODELS-WORLD: wait (at most `limit`) for the candidates to load (captures and tests;
+    /// the app never waits: the buildings appear when they are in).
+    pub fn wait_buildings(&mut self, limit: Duration) -> bool {
+        let t = Instant::now();
+        self.buildings.start(self.fine_voxel_m);
+        while t.elapsed() < limit {
+            self.buildings.poll();
+            if self.buildings.lib.is_some() || self.buildings.unavailable.is_some() {
+                return self.buildings.lib.is_some();
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        false
     }
 
     /// The same fine trial setting for the desktop and the hosted Godot session.
     pub fn set_fine_enabled(&mut self, enabled: bool) {
         self.fine_config.enabled = enabled;
+    }
+
+    /// SHREDDER-APP, a capture's A/B: the fine rigs in force from the next frame on (the
+    /// fine models reload and the pass starts afresh; the old form's fields are dropped).
+    pub fn set_fine_rigs(&mut self, rigs: std::collections::BTreeMap<String, crate::voxel::FineRig>) -> Result<()> {
+        self.fine_config.rigs = rigs;
+        self.fine_config.rig_dir = None;
+        self.fine_config.rig_per_world = None;
+        self.fine_models = None;
+        self.fine_unavailable = None;
+        self.fine_species.clear();
+        self.fine_rigged.clear();
+        self.fine_plant_model = None;
+        self.fine_live = None;
+        if let Some((core, _)) = &mut self.core {
+            if core.fine_stats().is_some() {
+                core.set_fine(&self.gpu, &self.renderer, None)?;
+            }
+        }
+        Ok(())
     }
 
     /// The fine models' detail (FINE-SKIN-APP): a fine voxel's size on screen in 1080-row
@@ -684,9 +1030,19 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         if let Some((core, _)) = &mut self.core { core.set_fine_indexed(on); }
     }
 
+    /// MODELS-SHADOW, a capture's A/B: the fine models cast their shadow (the default) or not.
+    pub fn set_fine_shadows(&mut self, on: bool) {
+        self.fine_shadows = on;
+    }
+
     /// What the free camera's last frame drew of the fine trial (`None`: no fine pass).
     pub fn fine_stats(&self) -> Option<cubarium_gpu::wgpu_backend::render_core::FineStats> {
         self.core.as_ref().and_then(|(core, _)| core.fine_stats())
+    }
+
+    /// The fine pass's device bytes (its models, entries and bone rows; `None`: no fine pass).
+    pub fn fine_buffer_bytes(&self) -> Option<u64> {
+        self.core.as_ref().and_then(|(core, _)| core.fine_buffer_bytes())
     }
 
     /// The fine trial's settings in force.
@@ -697,8 +1053,8 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
     /// Whether the fine pass's last frame left something moving on a still camera: a level
     /// fading, or a rigged animal walking, grazing or changing clip.
     pub fn fine_animating(&self) -> bool {
-        self.fine_config.enabled
-            && (self.fine_poses.as_ref().is_some_and(|p| p.animating())
+        (self.fine_config.enabled || self.buildings.config.enabled)
+            && (self.fine_rigged.iter().any(|r| r.driver.animating())
                 || self.core.as_ref().and_then(|(core, _)| core.fine_stats()).is_some_and(|s| s.fading > 0))
     }
 
@@ -711,61 +1067,121 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         }
     }
 
-    fn prepare_fine(&mut self, size: (u32, u32)) -> Result<()> {
+    fn prepare_fine(&mut self, size: (u32, u32), view: &cubarium_gpu::wgpu_backend::render_core::CoreView) -> Result<()> {
         use cubarium_gpu::wgpu_backend::render_core::FineScene;
         let Some((core, _)) = &mut self.core else { return Ok(()) };
-        if !self.fine_config.enabled {
+        let animals_on = self.fine_config.enabled;
+        let buildings_on = self.buildings.config.enabled;
+        if !animals_on {
+            for r in &mut self.fine_rigged { r.driver.reset(); }
+        }
+        if !animals_on && !buildings_on {
             if core.fine_stats().is_some() { core.set_fine(&self.gpu, &self.renderer, None)?; }
-            if let Some(p) = &mut self.fine_poses { p.reset(); }
+            self.buildings.hidden.clear();
             return Ok(());
         }
-        if self.fine_models.is_none() {
-            if self.fine_unavailable.is_some() {
-                return Ok(());
-            }
-            let loaded = (|| -> Result<_> {
-                let models = crate::voxel::fine::load(&self.fine_config, self.fine_emission, self.fine_voxel_m)?
-                    .context("fine models")?;
-                Ok((models, crate::voxel::fine::load_rig(&self.fine_config, self.fine_voxel_m)?))
-            })();
+        // MODELS-WORLD: the buildings' candidates load on a thread of their own, once; until
+        // they are in (or if they cannot be) the buildings keep today's picture.
+        if buildings_on {
+            self.buildings.start(self.fine_voxel_m);
+            self.buildings.poll();
+        }
+        if animals_on && self.fine_models.is_none() && self.fine_unavailable.is_none() {
+            use cubarium_voxel_fauna::Founder;
+            self.fine_species.clear();
+            self.fine_rigged.clear();
+            self.fine_plant_model = None;
+            self.fine_live = None;
             // FINE-ON (Wrysk 2026-10-25: the app draws them by default): models this checkout
             // lacks (they live in the main checkout's ignored art/gen/runs/) leave the animals as
             // they were, said once, rather than failing the frame.
-            let (mut models, rigged) = match loaded {
-                Ok(l) => l,
+            let mut models = match crate::voxel::fine::load(&self.fine_config, self.fine_emission, self.fine_voxel_m)
+                .and_then(|m| m.context("fine models"))
+            {
+                Ok(m) => {
+                    // The static frondgrazer (model 0) and the bloomcrown (model 1).
+                    self.fine_species.push((Founder::Browser, 0));
+                    self.fine_plant_model = Some(1);
+                    m
+                }
                 Err(e) => {
                     eprintln!("cubarium: the fine models are unavailable, drawing without them: {e:#}");
-                    self.fine_unavailable = Some(format!("{e:#}"));
-                    return Ok(());
+                    Vec::new()
                 }
             };
-            // A rigged frondgrazer (FINE-SKIN-APP) in place of its static model.
-            if let Some((rig, model)) = rigged {
-                let p = self.renderer.params();
-                let wrap = [Some(p.width as f32), p.wrap_z.then_some(p.depth as f32)];
-                self.fine_poses = Some(cubarium_gpu::fine_pose::PoseDriver::new(&rig, self.fine_voxel_m as f32, wrap));
-                self.fine_live = Some(cubarium_gpu::wgpu_backend::render_core::FineLive { model: 0, rig: Arc::new(rig), unit_m: self.fine_voxel_m as f32 });
-                models[0] = model;
+            // SHREDDER-APP: a rig per species (FINE-SKIN-APP's frondgrazer in place of its
+            // static model); one that cannot load leaves its species as it was, said once.
+            let p = self.renderer.params();
+            let wrap = [Some(p.width as f32), p.wrap_z.then_some(p.depth as f32)];
+            let unit_m = self.fine_voxel_m as f32;
+            for (name, loaded) in crate::voxel::fine::load_rigs(&self.fine_config, self.fine_voxel_m) {
+                let l = match loaded {
+                    Ok(l) => l,
+                    Err(e) => {
+                        eprintln!("cubarium: the {name}'s fine rig is unavailable, drawing it without: {e:#}");
+                        continue;
+                    }
+                };
+                let model = match self.fine_species.iter().find(|s| s.0 == l.founder) {
+                    Some(&(_, i)) => {
+                        models[i] = l.model;
+                        i
+                    }
+                    None => {
+                        models.push(l.model);
+                        self.fine_species.push((l.founder, models.len() - 1));
+                        models.len() - 1
+                    }
+                };
+                let driver = cubarium_gpu::fine_pose::PoseDriver::with_clips(&l.rig, unit_m, wrap, &l.clips);
+                // LIVE draws the frondgrazer's mesh (its frame unshifted) alone; other
+                // species keep SKIN.
+                if l.founder == Founder::Browser && l.offset == [0.0; 3] {
+                    self.fine_live = Some(cubarium_gpu::wgpu_backend::render_core::FineLive { model, rig: Arc::new(l.rig), unit_m });
+                }
+                self.fine_rigged.push(FineRigged { founder: l.founder, offset: l.offset, driver });
             }
-            self.fine_models = Some(models);
+            if models.is_empty() {
+                self.fine_unavailable = Some("no fine models or rigs loaded".into());
+            } else {
+                self.fine_models = Some(models);
+            }
         }
+        // The scene's models: the animals' and the bloomcrown's (when they loaded), then every
+        // building candidate. The buildings arriving later replace the pass's models in place.
+        let animal_models = self.fine_models.as_ref().map_or(0, Vec::len);
+        let building_models = self.buildings.lib.as_ref().map_or(0, |l| l.models.len());
         let Some((core, _)) = &mut self.core else { return Ok(()) };
+        let scene_models = || -> Vec<cubarium_gpu::fine::Model> {
+            let mut m = self.fine_models.clone().unwrap_or_default();
+            if let Some(lib) = &self.buildings.lib {
+                m.extend(lib.models.iter().cloned());
+            }
+            m
+        };
         if core.fine_stats().is_none() {
             core.set_fine(&self.gpu, &self.renderer, Some(FineScene {
-                models: self.fine_models.as_ref().unwrap().clone(), live: self.fine_live.clone(), ..FineScene::default()
+                models: scene_models(), live: self.fine_live.clone(), ..FineScene::default()
             }))?;
-            if let Some(p) = &mut self.fine_poses {
-                // A fresh pass: the next frame starts every body afresh, at rest.
-                p.reset();
+            // A fresh pass: the next frame starts every body afresh, at rest.
+            for r in &mut self.fine_rigged { r.driver.reset(); }
+        } else if core.fine_models().map_or(0, <[_]>::len) != animal_models + building_models {
+            core.set_fine_models(&self.gpu, scene_models())?;
+            // The animals' models came or went before the buildings': every index moved, so
+            // nothing fades from a model that is now another's.
+            if self.buildings.offset != animal_models {
+                core.forget_fine_levels();
             }
         }
+        self.buildings.offset = animal_models;
+        core.set_fine_appear(self.buildings.config.ease_s);
         // LIVE-WARM: LIVE's pipelines compile in the background as soon as a rig is loaded and
         // the fine pass is on, whatever the style (no device memory to speak of). LIVE-WARM-2:
         // the arm's buffers (~122 MiB) and the rig's upload are made on a warm-up thread too,
         // once LIVE is first asked for, so a session that stays SKIN holds none of it. Until
         // the arm is handed, a switch to LIVE keeps drawing SKIN, then cross-fades (the first
         // switch stalled 0.74 s on the frame, then 20 ms with the pipelines ahead).
-        if core.fine_wants_live_arm() {
+        if animals_on && core.fine_wants_live_arm() {
             let pipes = warm::live_for(&self.gpu, &self.renderer);
             let asked = crate::voxel::fine::style(&self.fine_config) == cubarium_gpu::fine::FineStyle::Live;
             let mut arm = None;
@@ -789,33 +1205,49 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         let now = self.presenter_now.unwrap_or_else(Instant::now).saturating_duration_since(self.fine_started).as_secs_f64();
         let look = self.pose_look();
         let mut rows = Vec::new();
-        let animals: Vec<(u64, Option<(u32, u32)>)> = match &mut self.fine_poses {
-            Some(driver) => {
-                let eating: rustc_hash::FxHashMap<u64, bool> = self.packer.fine_animals.iter().copied().collect();
-                let seen: Vec<_> = self.fine_seen.iter()
-                    .map(|&(id, pos)| cubarium_gpu::fine_pose::Seen { id, pos, eating: eating.get(&id).copied().unwrap_or(false) })
-                    .collect();
-                driver.step(now, &seen, &look);
-                let n = driver.bones() as u32;
-                self.packer.fine_animals.iter().map(|&(id, _)| {
-                    let pose = driver.rows(id, &look).map(|r| {
-                        let first = rows.len() as u32;
-                        rows.extend(r);
-                        (first, n)
-                    });
-                    (id, pose)
-                }).collect()
-            }
-            None => self.packer.fine_animals.iter().map(|&(id, _)| (id, None)).collect(),
+        let animals = if animals_on && self.fine_models.is_some() {
+            pose_fine_animals(&mut self.fine_rigged, &self.fine_species, &self.packer.fine_animals, &self.fine_seen, now, &look, &mut rows)
+        } else {
+            Vec::new()
         };
-        let plants = self.packer.plants.as_ref().map(|p| p.slots()).unwrap_or_default();
-        let plants: Vec<_> = plants.into_iter().filter(|s| self.packer.fine_bloomcrowns.contains(&s.stand)).map(|s| (s, if self.fine_turn { crate::voxel::model::plant_quarter(s.stand) } else { 0 })).collect();
-        let instances = crate::voxel::fine::instances(&self.fine_config, &animals, &plants, self.fine_exponent);
+        // RF-SWITCH: where the plant pass draws the GPU world's instances, the tips the fine
+        // pass reads are its per-slot planes: a fine plant is indexed by its instance slot.
+        // RF-SWITCH 4b: a fed pack sends them so (the encoder's slots, no plant tracker).
+        let by_slot = self.feed_world.as_ref().filter(|_| self.core.as_ref().is_some_and(|(c, _)| c.feeds_life()));
+        // RF-SWITCH 4b: a fine plant is drawn once. Where the plant pass will not cull this
+        // view (the cull off, or more laps than it lists) it draws every cell, the fine
+        // plants' too: the fine pass then draws none.
+        let culls = self.core.as_ref().is_some_and(|(c, _)| c.culls_life(view));
+        let plants: Vec<_> = match by_slot.and_then(|f| f.fine_plants.as_ref()) {
+            _ if by_slot.is_some() && !culls => Vec::new(),
+            Some(fed) => fed.iter().map(|&s| (s, if self.fine_turn { crate::voxel::model::plant_quarter(s.stand) } else { 0 })).collect(),
+            None => self.packer.plants.as_ref().map(|p| p.slots()).unwrap_or_default()
+                .into_iter()
+                .filter(|s| self.packer.fine_bloomcrowns.contains(&s.stand))
+                .filter_map(|mut s| {
+                    if let Some(f) = by_slot {
+                        s.plant = f.slot_of_stand(s.stand)?;
+                    }
+                    Some((s, if self.fine_turn { crate::voxel::model::plant_quarter(s.stand) } else { 0 }))
+                })
+                .collect(),
+        };
+        let plants = if animals_on && self.fine_models.is_some() { plants } else { Vec::new() };
+        let mut instances = crate::voxel::fine::instances(&crate::voxel::FineConfig { enabled: true, ..self.fine_config.clone() }, &animals, &plants, self.fine_plant_model, self.fine_exponent);
+        // MODELS-WORLD: each standing building as its subject's candidate, after the animals'.
+        self.buildings.hidden.clear();
+        if let Some(lib) = self.buildings.lib.clone() {
+            let (list, hidden) = crate::voxel::buildings::instances(&self.buildings.standing, &lib, &self.buildings.config, animal_models);
+            self.buildings.missing(&lib);
+            instances.extend(list);
+            self.buildings.hidden = hidden;
+        }
         let Some((core, _)) = &mut self.core else { return Ok(()) };
         core.set_fine_instances(instances, cubarium_gpu::fine::LodLook {
             target_px: self.fine_config.target_px(size.1), ..Default::default()
         }, None);
         core.set_fine_poses(rows);
+        core.set_fine_shadows(self.fine_shadows);
         core.set_fine_style(crate::voxel::fine::style(&self.fine_config));
         core.set_fine_clock(now);
         Ok(())
@@ -977,6 +1409,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                 clock_s: self.clock_s,
                 weather_preview: self.weather_preview.is_some(),
                 force_rain: self.force_rain,
+                marks: self.feed_world.as_ref().map(|f| f.mark_styles()),
             },
             &mut self.mirror,
         )
@@ -1076,6 +1509,10 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
     /// The weather eases on it (`cubarium_gpu::weather`); a preview
     /// ([`Self::set_weather_preview`]) sets the weather here, every frame, from its script.
     pub fn set_clock(&mut self, tick: u64, fraction: f64) {
+        self.set_clocks(tick, fraction, tick as f64 + fraction.clamp(0.0, 1.0));
+    }
+
+    fn set_clocks(&mut self, tick: u64, fraction: f64, pose_tick: f64) -> u64 {
         self.clock_s = (tick as f64 + fraction) / f64::from(cubarium_voxel::TICK_HZ);
         if let Some((preview, start)) = &mut self.weather_preview {
             let hz = f64::from(cubarium_voxel::TICK_HZ);
@@ -1111,7 +1548,9 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         // The world's clock; the presenter times its emitters on the fauna layer's.
         let frame = self.packer.effects.frame_world(self.clock_s);
         self.renderer.set_particles(&frame.packet());
-        self.move_figures(tick as f64 + fraction.clamp(0.0, 1.0));
+        let before_figures = self.renderer.content_version();
+        self.move_figures(pose_tick);
+        before_figures
     }
 
     /// The figures at clock `t` (ticks) to the renderer, and to picking. The lit tier moves
@@ -1126,11 +1565,17 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             }
             self.figure_tick = Some(tick);
         }
-        let (frame, figures) = track.frame(t, self.figure_highlight, &self.packer.figure_models);
+        let models = self.feed_figures.as_ref().map_or(&self.packer.figure_models, |(m, _)| m.as_ref());
+        let (frame, figures) = track.frame(t, self.figure_highlight, models);
+        // Frame-tagged picks retain the same model cells the frame drew.
+        let voxels = models.voxels();
         self.fine_seen.clear();
-        if self.fine_config.enabled && !self.packer.fine_animals.is_empty() {
-            let ids: rustc_hash::FxHashSet<u64> = self.packer.fine_animals.iter().map(|a| a.0).collect();
-            self.fine_seen.extend(frame.figures.iter().filter(|f| ids.contains(&f.id)).map(|f| (f.id, [f.a.pos[0], f.a.pos[2]])));
+        if self.fine_config.enabled && !self.fine_rigged.is_empty() && !self.packer.fine_animals.is_empty() {
+            let rigged: rustc_hash::FxHashMap<u64, cubarium_voxel_fauna::Founder> = self.packer.fine_animals.iter()
+                .filter(|a| self.fine_rigged.iter().any(|r| r.founder == a.founder))
+                .map(|a| (a.id, a.founder))
+                .collect();
+            self.fine_seen.extend(frame.figures.iter().filter_map(|f| Some((f.id, *rigged.get(&f.id)?, [f.a.pos[0], f.a.pos[2]]))));
         }
         self.renderer.set_figures(frame);
         self.figure_pick = Arc::new(FigurePick {
@@ -1139,7 +1584,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             base: p.base + self.renderer.view_y(),
             width: p.width,
             figures,
-            voxels: self.packer.figure_models.voxels(),
+            voxels,
         });
     }
 
@@ -1295,7 +1740,11 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
     /// Always false in the flat tier. A capture that must show the finished light stages
     /// again until this is false.
     pub fn light_pending(&self) -> bool {
-        self.packer.light_pending() || self.sunvis.as_ref().is_some_and(|s| s.pending())
+        let packer = match &self.split {
+            Some(s) => s.light_pending,
+            None => self.packer.light_pending(),
+        };
+        packer || self.sunvis.as_ref().is_some_and(|s| s.pending())
     }
 
     /// Wait up to `timeout` for the lit tier's sky plane being computed off this thread,
@@ -1529,7 +1978,6 @@ impl VoxelGpuSink<GpuTarget> {
         Some(since.line(seconds, &self.gpu.name))
     }
 
-    /// Draw one frame of whatever was last staged, and present it.
     /// Draw the founding frame: whatever is staged — an empty world, before the real one
     /// exists — under a sky at [`crate::voxel::present::founding_pulse`]'s brightness.
     ///
@@ -1542,6 +1990,7 @@ impl VoxelGpuSink<GpuTarget> {
         self.render()
     }
 
+    /// Draw one frame of whatever was last staged, and present it.
     pub fn render(&mut self) -> Result<()> {
         if self.awaiting_light
             && let Some(since) = self.founding_since
@@ -1698,8 +2147,8 @@ impl<T: SinkTarget> Drop for VoxelGpuSink<T> {
         // A frame's save still running (`warm::save_soon`) ends first, so none outlives a
         // process that exits after dropping its sink.
         cubarium_gpu::pipeline_cache::join_saves();
-        // DRIVER-MEM: the shared device of headless and hosted sinks (`warm::shared_gpu`) is
-        // never dropped, so `Gpu`'s own save at drop never runs for it. The pipelines this
+        // DRIVER-MEM: the shared device of headless and hosted sinks (`warm::shared_gpu`) can
+        // outlive this sink, so `Gpu`'s own save at drop need not run here. The pipelines this
         // sink compiled reach the next process (and spare it the cold compile's minute and its
         // driver memory) only through this save, which writes only when the cache grew.
         warm::save_here(&self.gpu, "the renderer's drop");
@@ -1753,7 +2202,16 @@ struct Stager<'a> {
     clock_s: f64,
     weather_preview: bool,
     force_rain: bool,
+    /// RENDER-FEED: the GPU world's mark style table, which the style plane holds instead of
+    /// the packer's palette (the GPU world composes with the encoder's slots).
+    marks: Option<(&'a [VoxelStyle], &'a [u8; cubarium_gpu::voxel::MAX_STYLES], u64)>,
 }
+
+#[cfg(test)]
+thread_local!(
+    /// RF-SWITCH 4c (tests): the CPU packs ([`Stager::stage`]) run on this thread.
+    pub(super) static CPU_PACKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) }
+);
 
 impl Stager<'_> {
     /// [`VoxelGpuSink::stage_world`]'s pack: see there.
@@ -1769,6 +2227,8 @@ impl Stager<'_> {
             *self.last_pack_ms = 0.0;
             return false;
         }
+        #[cfg(test)]
+        CPU_PACKS.with(|c| c.set(c.get() + 1));
         super::pack_timer::start();
         let p = self.renderer.params();
         // The candles' light at the frame clock's time (the tick's, before a clock is set).
@@ -1802,7 +2262,7 @@ impl Stager<'_> {
                 eprintln!("cubarium voxel: restoring the sky after founding: {e:#}");
             }
         }
-        if let Some(track) = self.figure_track.as_mut() {
+        if !self.packer.published_poses && let Some(track) = self.figure_track.as_mut() {
             let (first, cells) = self.packer.figure_models.pending();
             if !cells.is_empty() {
                 if !self.renderer.put_figure_models(first, cells) {
@@ -1819,8 +2279,27 @@ impl Stager<'_> {
         for (plane, from, to, boxes) in packer.plane_notes.drain(..) {
             self.renderer.note_plane_change(plane, from, to, boxes);
         }
+        let marks = self.marks;
         self.renderer.stage(slow, |out| {
-            packer.fill_with(view, p.width, p.height, p.depth, out, hint)
+            let Some((feed_styles, feed_curves, feed_key)) = marks else {
+                return packer.fill_with(view, p.width, p.height, p.depth, out, hint);
+            };
+            // RF-SWITCH: the GPU world composes marks with the encoder's style slots, so the
+            // style plane and emit curves are its table, never the packer's palette.
+            let VoxelStaging { plants, voxels, roof, styles, glyphs, sky, canopy, glow, poses, emit_curves, write, regions, owed, carried, styles_key } = out;
+            packer.fill_with(
+                view,
+                p.width,
+                p.height,
+                p.depth,
+                VoxelStaging { plants, voxels, roof, styles: &mut *styles, glyphs, sky, canopy, glow, poses, emit_curves: &mut *emit_curves, write, regions, owed, carried, styles_key: &mut *styles_key },
+                hint,
+            );
+            let n = feed_styles.len().min(styles.len());
+            styles[..n].copy_from_slice(&feed_styles[..n]);
+            styles[n..].fill(VoxelStyle::default());
+            *emit_curves = *feed_curves;
+            *styles_key = feed_key;
         });
         lap!("stage");
         let atmosphere = if p.sky_gradient && view.atmosphere_m3 > 0.0 {
@@ -1879,14 +2358,14 @@ impl Stager<'_> {
 ///
 /// **The full pack.** Every voxel once, in the world's own order, for material and water;
 /// then only the cells a stand or an animal stamped, in texture order; then the vine's
-/// tile cells. It is what a first tick, a terrain edit or another world packs, and what
+/// tile cells. It is what a first tick, an unpatched terrain edit or another world packs, and what
 /// the oracle packer ([`Packer::full_only`]) packs every tick.
 ///
 /// **The change-only pack** (the live one). The packer keeps the texels it last packed
 /// (`master`, texture order) and the style table as a persistent [`Palette`], so a texel
 /// whose drawing did not change keeps its bytes and its slot. Each tick it gathers the
 /// cells something may have changed in — free water (the world's wet set and the cells
-/// that were wet), pore water (a diff over the porous runs), the stands' dirty cells and
+/// that were wet), pore water (a diff over the soil columns' pore bytes), the stands' dirty cells and
 /// their crown neighbours, the plant cells under canopy columns that moved, the animals'
 /// cells before and after, the vine's cells when its key moved — composes each one
 /// exactly as the full pack would, and marks the brick of every texel that changed. Only
@@ -1908,11 +2387,16 @@ struct Packer {
     /// Animals drawn as models by the model pass (H2) rather than stamped here: the grid
     /// then holds carcasses and specimens alone, and the animals become `figure_specs`.
     figures: bool,
+    published_poses: bool,
     figure_models: FigureModels,
     figure_specs: Vec<Spec>,
-    /// FINE-VOXEL trial: the adult frondgrazers drawn fine, and whether each is eating.
-    fine_animals: Vec<(u64, bool)>,
+    /// FINE-VOXEL trial, SHREDDER-APP: the adults that may be drawn fine (every lineage's;
+    /// the presenter draws those whose species has a fine model), and whether each is eating.
+    fine_animals: Vec<FineAnimal>,
     fine_bloomcrowns: Vec<u64>,
+    /// RF-SWITCH 4b: the fine bloomcrowns as the encoder's instances (`plant` is the slot),
+    /// when a fed pack sent them; `None`: the plant tracker's slots ([`Packer::plants`]).
+    fed_plants: Option<Vec<PlantSlot>>,
     /// A capture's own cells for some animals, by id, in place of their baked model
     /// ([`VoxelGpuSink::set_figure_cells`]; the FEED-RIG flipbook arm).
     figure_cells: rustc_hash::FxHashMap<u64, Arc<Vec<crate::voxel::model::ModelCell>>>,
@@ -1963,6 +2447,9 @@ struct Packer {
     /// The terrain changes packed since the free camera's core last took them
     /// ([`Packer::take_core_terrain`]): what its slicer sky fan recasts.
     core_terrain: CoreTerrain,
+    /// RB-UNTANGLE: where mesh classes changed since the free camera's core last took them
+    /// ([`Packer::take_core_shape`]): the only tiles whose meshes it brings up again.
+    core_shape: CoreShape,
     /// Bumped every time `roof` is rebuilt: the key its plane is uploaded under.
     roof_key: u64,
     /// SKY-PLANES: the roof's and the sky's changes since the renderer last took them, as
@@ -2019,6 +2506,10 @@ struct Packer {
     style_fades: StyleFades,
     vine_fades: VineFades,
     fade_now: f64,
+    /// RB-PACK-3-STYLES: a cap on the slots [`StyleFades::begin`] is given, so a test can make
+    /// swaps contend for room on a small world as they do on a large one.
+    #[cfg(test)]
+    style_room_cap: Option<usize>,
     /// The cells whose colour or tile swap began this pack, as voxels drawn at (a flush
     /// vine's rock face, not its air cell): for captures.
     switched: Vec<u32>,
@@ -2027,6 +2518,8 @@ struct Packer {
     vine_restarted: Vec<u32>,
     /// The change-only pack's state.
     delta: Delta,
+    /// RB-PACK: the stands start again from nothing every pack ([`Packer::full_only`]).
+    stands_from_nothing: bool,
 }
 
 /// What the change-only pack keeps between ticks.
@@ -2035,17 +2528,29 @@ struct Delta {
     /// The texels last packed, texture order, and which of them draw with a style slot.
     master: Vec<VoxelTexel>,
     keyed: Vec<u64>,
-    /// The next fill packs in full (first tick, terrain edit, another world).
+    /// The next fill packs in full (first tick, unpatched terrain edit, another world).
     full: bool,
-    /// The texels whose free water was not zero, texture order; the wet set's cells.
-    wet: Vec<u32>,
+    /// RB-PACK: a bit per texel whose packed free-water byte is not zero (kept wherever
+    /// `master` is written), and how many; the wet set's cells (scratch).
+    wet_bits: Vec<u64>,
+    wet_count: usize,
     wet_cells: Vec<usize>,
-    /// The porous runs of the terrain, `(world index, texture index, length)`, and the
-    /// pore byte each of their cells was packed with.
-    porous: Vec<(u32, u32, u32)>,
-    pore: Vec<u8>,
-    /// Where each porous run's bytes start in `pore`.
-    porous_at: Vec<u32>,
+    /// RB-PACK: per terrain column `z · width + x`, the pore bytes its rows were packed
+    /// with, as the soil's own row ranges ([`cubarium_voxel::soil::Soil::column_fills`],
+    /// ascending; a row no range covers packed `pore_byte(0)`), and where each column's
+    /// ranges start in `pore_segs` (one more entry at the end).
+    pore_segs: Vec<PoreSeg>,
+    pore_at: Vec<u32>,
+    /// Scratch: a column's ranges read again, the next lists when a column's ranges moved,
+    /// and a bit per column to read again this pack.
+    pore_scratch: Vec<PoreSeg>,
+    pore_next: Vec<PoreSeg>,
+    pore_next_at: Vec<u32>,
+    pore_cols: Vec<u64>,
+    /// RB-PACK: the free and pore water journals' keys at the last fill, for a view that
+    /// has them (a live world's): the next fill compares only the bricks changed since.
+    free_key: Option<(u64, u64)>,
+    soil_key: Option<(u64, u64)>,
     /// Last tick's animal cells, texture order.
     animals: Vec<u32>,
     /// This tick's cells to compose, and a bit per texel so each is listed once.
@@ -2060,10 +2565,64 @@ struct Delta {
     overflowed: Vec<u32>,
     /// DIG-PATH: the texels whose material a terrain patch changed, composed this pack.
     terrain_cells: Vec<u32>,
-    /// Scratch for the porous runs a terrain patch rebuilds (the lists swap with these).
-    porous_spare: Vec<(u32, u32, u32)>,
-    pore_spare: Vec<u8>,
-    porous_at_spare: Vec<u32>,
+    /// RB-UNTANGLE (Astra flaw 4): the 8³ bricks where a texel's mesh class changed this
+    /// pack (terrain, or a stamped plant or animal part: `mesher::class_of`), and whether the
+    /// last fill was full (every class may have changed).
+    shape: Vec<u32>,
+    last_full: bool,
+}
+
+/// RB-PACK: one row range of a column's pore bytes ([`Delta::pore_segs`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PoreSeg {
+    lo: u32,
+    hi: u32,
+    b: u8,
+}
+
+/// RB-PACK: column `col`'s pore ranges, as `view`'s soil reads them, onto `out` (nothing
+/// for a view without soil: every row fills 0).
+fn pore_column(view: &VoxelView<'_>, col: usize, out: &mut Vec<PoreSeg>) {
+    if let Some(soil) = view.soil() {
+        soil.column_fills(&view.config.materials, col, |lo, hi, fill| out.push(PoreSeg { lo, hi, b: pore_byte(fill) }));
+    }
+}
+
+/// RB-PACK: `mark(lo, hi)` for every maximal row range where columns `old` and `new`
+/// ([`PoreSeg`] lists) hold different bytes; a row neither covers is `zero`.
+fn pore_diff(old: &[PoreSeg], new: &[PoreSeg], zero: u8, mut mark: impl FnMut(u32, u32)) {
+    fn piece(s: &[PoreSeg], i: &mut usize, y: u32, zero: u8) -> (u8, u32) {
+        while *i < s.len() && s[*i].hi < y {
+            *i += 1;
+        }
+        match s.get(*i) {
+            Some(g) if g.lo <= y => (g.b, g.hi),
+            Some(g) => (zero, g.lo - 1),
+            None => (zero, u32::MAX),
+        }
+    }
+    let (mut i, mut j, mut y) = (0, 0, 0u32);
+    loop {
+        let (bo, eo) = piece(old, &mut i, y, zero);
+        let (bn, en) = piece(new, &mut j, y, zero);
+        let end = eo.min(en);
+        if bo != bn {
+            mark(y, end);
+        }
+        if end == u32::MAX {
+            break;
+        }
+        y = end + 1;
+    }
+}
+
+#[inline]
+fn mark_in(bits: &mut [u64], list: &mut Vec<u32>, i: u32) {
+    let (w, b) = ((i / 64) as usize, 1u64 << (i % 64));
+    if bits[w] & b == 0 {
+        bits[w] |= b;
+        list.push(i);
+    }
 }
 
 /// The terrain changes the packs made since the free camera's core last took them.
@@ -2093,74 +2652,6 @@ pub struct TerrainPack {
 }
 
 impl Delta {
-    /// DIG-PATH: rebuild the porous runs of world rows `rows` (`y · depth + z`, ascending)
-    /// from `view`'s materials, every other row's runs and bytes kept. A cell porous before
-    /// and after keeps the byte it was packed with; a cell newly porous takes its pore byte
-    /// now (its material changed, so it is composed this pack anyway).
-    fn repor_rows(&mut self, view: &VoxelView<'_>, rows: &[usize]) {
-        let c = view.config;
-        let (wu, hu, du) = (c.width as usize, c.height as usize, c.depth as usize);
-        let mats = &c.materials;
-        let mut porous = std::mem::take(&mut self.porous_spare);
-        let mut pore = std::mem::take(&mut self.pore_spare);
-        let mut at = std::mem::take(&mut self.porous_at_spare);
-        porous.clear();
-        pore.clear();
-        at.clear();
-        let old = &self.porous;
-        let old_at = &self.porous_at;
-        let old_pore = &self.pore;
-        let bytes_from = |j: usize| if j < old.len() { old_at[j] as usize } else { old_pore.len() };
-        // Copy runs `a..b` whole, their byte offsets moved to the new list's.
-        let copy = |porous: &mut Vec<(u32, u32, u32)>, pore: &mut Vec<u8>, at: &mut Vec<u32>, a: usize, b: usize| {
-            if a >= b {
-                return;
-            }
-            let (lo, hi) = (bytes_from(a), bytes_from(b));
-            let shift = pore.len() as i64 - lo as i64;
-            porous.extend_from_slice(&old[a..b]);
-            at.extend(old_at[a..b].iter().map(|&k| (i64::from(k) + shift) as u32));
-            pore.extend_from_slice(&old_pore[lo..hi]);
-        };
-        let mut held: Vec<Option<u8>> = vec![None; wu];
-        let mut j = 0;
-        for &r in rows {
-            let (lo, hi) = (r * wu, (r + 1) * wu);
-            let k = j + old[j..].partition_point(|&(src, _, _)| (src as usize) < lo);
-            copy(&mut porous, &mut pore, &mut at, j, k);
-            let k2 = k + old[k..].partition_point(|&(src, _, _)| (src as usize) < hi);
-            held.fill(None);
-            for q in k..k2 {
-                let (src, _, len) = old[q];
-                let b = old_at[q] as usize;
-                for e in 0..len as usize {
-                    held[src as usize - lo + e] = Some(old_pore[b + e]);
-                }
-            }
-            let (y, z) = (r / du, r % du);
-            let dst = (z * hu + y) * wu;
-            let mut x = 0;
-            while x < wu {
-                if mats.pore_capacity(view.material[lo + x]) > 0.0 {
-                    let start = x;
-                    while x < wu && mats.pore_capacity(view.material[lo + x]) > 0.0 {
-                        x += 1;
-                    }
-                    porous.push(((lo + start) as u32, (dst + start) as u32, (x - start) as u32));
-                    at.push(pore.len() as u32);
-                    pore.extend((start..x).map(|x| held[x].unwrap_or_else(|| pore_byte(view.pore(lo + x)))));
-                } else {
-                    x += 1;
-                }
-            }
-            j = k2;
-        }
-        copy(&mut porous, &mut pore, &mut at, j, old.len());
-        self.porous_spare = std::mem::replace(&mut self.porous, porous);
-        self.pore_spare = std::mem::replace(&mut self.pore, pore);
-        self.porous_at_spare = std::mem::replace(&mut self.porous_at, at);
-    }
-
     #[inline]
     fn mark(&mut self, i: u32) {
         let (w, b) = ((i / 64) as usize, 1u64 << (i % 64));
@@ -2170,35 +2661,153 @@ impl Delta {
         }
     }
 
-    /// Compare porous run `j`'s cells `lo..hi` (world indices, inside the run) against the
-    /// bytes they were packed with, and mark every texel whose byte moved.
-    fn pore_run(&mut self, view: &VoxelView<'_>, j: usize, lo: usize, hi: usize) {
-        let (src, dst, _) = self.porous[j];
-        let (src, dst) = (src as usize, dst as usize);
-        let k = self.porous_at[j] as usize;
-        let mut run = [0u8; 512];
-        let mut at = lo;
-        while at < hi {
-            let n = (hi - at).min(run.len());
-            for (q, b) in run[..n].iter_mut().enumerate() {
-                *b = pore_byte(view.pore(at + q));
+    /// RB-PACK: keep [`Delta::wet_bits`] for texel `i` now packed as `t`.
+    #[inline]
+    fn set_wet(&mut self, i: usize, t: VoxelTexel) {
+        let (w, b) = (i / 64, 1u64 << (i % 64));
+        let was = self.wet_bits[w] & b != 0;
+        let now = t.0[1] != 0;
+        if was != now {
+            self.wet_bits[w] ^= b;
+            if now {
+                self.wet_count += 1;
+            } else {
+                self.wet_count -= 1;
             }
-            let off = at - src;
-            let held = &mut self.pore[k + off..k + off + n];
-            if held != &run[..n] {
-                for j in 0..n {
-                    if held[j] != run[j] {
-                        held[j] = run[j];
-                        let i = (dst + off + j) as u32;
-                        let (wd, bit) = ((i / 64) as usize, 1u64 << (i % 64));
-                        if self.dirty_bits[wd] & bit == 0 {
-                            self.dirty_bits[wd] |= bit;
-                            self.dirty.push(i);
-                        }
+        }
+    }
+
+    /// RB-PACK: [`Delta::wet_bits`] and its count from `master` whole.
+    fn wet_from_master(&mut self) {
+        self.wet_bits.clear();
+        self.wet_bits.resize(self.master.len().div_ceil(64), 0);
+        self.wet_count = 0;
+        for (k, chunk) in self.master.chunks(64).enumerate() {
+            let mut word = 0u64;
+            for (j, t) in chunk.iter().enumerate() {
+                if t.0[1] != 0 {
+                    word |= 1 << j;
+                }
+            }
+            self.wet_count += word.count_ones() as usize;
+            self.wet_bits[k] = word;
+        }
+    }
+
+    /// RB-PACK: every column's pore ranges read whole, nothing marked (a full fill packed
+    /// every texel from the same view).
+    fn pore_rebuild(&mut self, view: &VoxelView<'_>) {
+        let c = view.config;
+        let plane = c.width as usize * c.depth as usize;
+        self.pore_segs.clear();
+        self.pore_at.clear();
+        self.pore_at.push(0);
+        for col in 0..plane {
+            pore_column(view, col, &mut self.pore_segs);
+            self.pore_at.push(self.pore_segs.len() as u32);
+        }
+        self.pore_cols.clear();
+        self.pore_cols.resize(plane.div_ceil(64), 0);
+    }
+
+    /// RB-PACK: read the pore ranges of every column (`all`) or of the columns
+    /// [`Delta::pore_cols`] names again, mark every texel whose byte moved, and keep the
+    /// rest. Returns how many columns it read.
+    fn pore_update(&mut self, view: &VoxelView<'_>, all: bool) -> usize {
+        let c = view.config;
+        let (wu, hu, du) = (c.width as usize, c.height as usize, c.depth as usize);
+        let plane = wu * du;
+        if self.pore_at.len() != plane + 1 {
+            self.pore_rebuild(view);
+            return plane;
+        }
+        let zero = pore_byte(0.0);
+        let Delta { pore_segs, pore_at, pore_scratch: pore_col, pore_next, pore_next_at, pore_cols, dirty, dirty_bits, .. } = self;
+        let mut mark = |col: usize, old: &[PoreSeg], new: &[PoreSeg]| {
+            let (x, z) = (col % wu, col / wu);
+            pore_diff(old, new, zero, |lo, hi| {
+                for y in lo as usize..(hi as usize + 1).min(hu) {
+                    mark_in(dirty_bits, dirty, ((z * hu + y) * wu + x) as u32);
+                }
+            });
+        };
+        let mut read = 0;
+        // Each column read again in place while its ranges keep their rows (the soil's
+        // layout held); the lists are laid out again only when some column's moved.
+        let mut moved = false;
+        let mut each = |col: usize, pore_segs: &mut Vec<PoreSeg>, moved: &mut bool| {
+            pore_col.clear();
+            pore_column(view, col, pore_col);
+            let (a, b) = (pore_at[col] as usize, pore_at[col + 1] as usize);
+            let old = &mut pore_segs[a..b];
+            if old.len() == pore_col.len() && old.iter().zip(pore_col.iter()).all(|(o, n)| (o.lo, o.hi) == (n.lo, n.hi)) {
+                if *old != pore_col[..] {
+                    mark(col, old, pore_col);
+                    old.copy_from_slice(pore_col);
+                }
+                false
+            } else {
+                mark(col, old, pore_col);
+                *moved = true;
+                true
+            }
+        };
+        if all {
+            for col in 0..plane {
+                if each(col, pore_segs, &mut moved) {
+                    pore_cols[col / 64] |= 1 << (col % 64);
+                }
+            }
+            read = plane;
+        } else {
+            for k in 0..pore_cols.len() {
+                let mut word = std::mem::take(&mut pore_cols[k]);
+                while word != 0 {
+                    let col = k * 64 + word.trailing_zeros() as usize;
+                    word &= word - 1;
+                    read += 1;
+                    if each(col, pore_segs, &mut moved) {
+                        pore_cols[col / 64] |= 1 << (col % 64);
                     }
                 }
             }
-            at += n;
+        }
+        if moved {
+            // The columns left marked are the ones whose ranges moved: read them into the
+            // lists laid out again.
+            pore_next.clear();
+            pore_next_at.clear();
+            pore_next_at.push(0);
+            for col in 0..plane {
+                if pore_cols[col / 64] & (1 << (col % 64)) != 0 {
+                    pore_column(view, col, pore_next);
+                } else {
+                    pore_next.extend_from_slice(&pore_segs[pore_at[col] as usize..pore_at[col + 1] as usize]);
+                }
+                pore_next_at.push(pore_next.len() as u32);
+            }
+            std::mem::swap(pore_segs, pore_next);
+            std::mem::swap(pore_at, pore_next_at);
+        }
+        pore_cols.fill(0);
+        read
+    }
+
+    /// RB-PACK: read the columns of brick column `(bx, bz)` again at this fill.
+    fn pore_brick_cols(&mut self, bx: usize, bz: usize, w: usize, d: usize) {
+        let k = cubarium_gpu::voxel::BRICK as usize;
+        for z in bz * k..(bz * k + k).min(d) {
+            for x in bx * k..(bx * k + k).min(w) {
+                self.pore_read_again(z * w + x);
+            }
+        }
+    }
+
+    /// RB-PACK: read column `col`'s pore ranges again at the next change-only fill.
+    #[inline]
+    fn pore_read_again(&mut self, col: usize) {
+        if let Some(w) = self.pore_cols.get_mut(col / 64) {
+            *w |= 1 << (col % 64);
         }
     }
 
@@ -2242,7 +2851,6 @@ pub(crate) struct Emission {
 }
 
 impl Emission {
-    #[cfg(test)]
     pub(crate) const OFF: Emission = Emission {
         on: false,
         glow: 0.0,
@@ -2324,6 +2932,88 @@ const GLYPHS_KEY: u64 = 0;
 /// style it draws with, if any.
 type Composed = (VoxelTexel, Option<StyleKey>);
 
+/// FINE-VOXEL trial: the bloomcrowns drawn fine (ripe, at full fruit), into `out`.
+pub(super) fn fine_bloomcrowns(flora: FloraView<'_>, out: &mut Vec<u64>) {
+    use cubarium_voxel_flora::{CropStage, Species};
+    out.clear();
+    out.extend(flora.stands.iter().filter(|s| {
+        s.species == Species::Bloomcrown
+            && crate::voxel::fruit::FruitDraw::of(s, flora.config.species(s.species)) == crate::voxel::fruit::FruitDraw::new(CropStage::Ripe, 1.0, 1.0)
+    }).map(|s| s.id));
+}
+
+/// SHREDDER-APP: an adult that may be drawn fine: its lineage, and whether the sim has it
+/// eating (`Cropping` on its bite's tick, or its controller holding a feed between bites).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FineAnimal {
+    pub id: u64,
+    pub founder: cubarium_voxel_fauna::Founder,
+    pub eating: bool,
+}
+
+/// FINE-VOXEL trial, SHREDDER-APP: every adult (its founder's model's largest bin in
+/// `models`) of every lineage, its lineage and whether it is eating, into `out`. Which of them
+/// are drawn fine is the presenter's (the species with a fine model).
+pub(super) fn fine_animals(fauna: FaunaView<'_>, models: Option<&ModelLibrary>, out: &mut Vec<FineAnimal>) {
+    out.clear();
+    let Some(lib) = models else { return };
+    out.extend(fauna.animals.iter()
+        .filter_map(|a| {
+            let founder = a.founder?;
+            let model = lib.animal(founder)?;
+            let length = fauna.config.founder(founder).body_at(a.body).length_m;
+            crate::voxel::model::nearest(model.bins.iter().map(|b| b.length_m), length)
+                .is_some_and(|i| i + 1 == model.bins.len())
+                // Eating: its bite's tick (`Cropping`) or holding still to feed between bites
+                // (the controller's feed held; the sim marks only the due tick `Cropping`).
+                .then_some(FineAnimal { id: a.id, founder, eating: a.state == cubarium_voxel_fauna::State::Cropping || a.founder_state.held.feed > 0.0 })
+        }));
+}
+
+/// SHREDDER-APP: the fine figures this frame: each of `animals` whose species has a model in
+/// `species`, with that model and, when its species is rigged, its pose (rows appended to
+/// `rows`, its own species' driver stepped with that species' bodies `seen` alone).
+fn pose_fine_animals(
+    rigged: &mut [FineRigged],
+    species: &[(cubarium_voxel_fauna::Founder, usize)],
+    animals: &[FineAnimal],
+    seen: &[(u64, cubarium_voxel_fauna::Founder, [f32; 2])],
+    now: f64,
+    look: &cubarium_gpu::fine_pose::PoseLook,
+    rows: &mut Vec<cubarium_gpu::frig::Rows>,
+) -> Vec<(u64, usize, Option<(u32, u32)>)> {
+    let mut posed: rustc_hash::FxHashMap<u64, (u32, u32)> = rustc_hash::FxHashMap::default();
+    let eating: rustc_hash::FxHashMap<u64, bool> = animals.iter().map(|a| (a.id, a.eating)).collect();
+    for r in rigged {
+        let mine: Vec<_> = seen.iter()
+            .filter(|s| s.1 == r.founder)
+            .map(|&(id, _, pos)| cubarium_gpu::fine_pose::Seen { id, pos, eating: eating.get(&id).copied().unwrap_or(false) })
+            .collect();
+        r.driver.step(now, &mine, look);
+        let n = r.driver.bones() as u32;
+        for a in animals.iter().filter(|a| a.founder == r.founder) {
+            if let Some(mut pose) = r.driver.rows(a.id, look) {
+                crate::voxel::fine::shift_rows(&mut pose, r.offset);
+                posed.insert(a.id, (rows.len() as u32, n));
+                rows.extend(pose);
+            }
+        }
+    }
+    animals.iter().filter_map(|a| {
+        let &(_, model) = species.iter().find(|s| s.0 == a.founder)?;
+        Some((a.id, model, posed.get(&a.id).copied()))
+    }).collect()
+}
+
+/// SHREDDER-APP: a rigged species in the fine scene and its poses (its model is its
+/// `fine_species` entry's).
+struct FineRigged {
+    founder: cubarium_voxel_fauna::Founder,
+    /// Its chain's shift from the rig's frame (`render.fine.rigs.<lineage>.offset`).
+    offset: [f32; 3],
+    driver: cubarium_gpu::fine_pose::PoseDriver,
+}
+
 impl Packer {
     /// `tiles`: the vine tile atlas is loaded, so the latticevine is drawn as the tile
     /// layer; otherwise it is plain voxel cells in the stands' grid.
@@ -2369,15 +3059,19 @@ impl Packer {
             style_fades: StyleFades::new(emission.colour_fade_s),
             vine_fades: VineFades::new(emission.colour_fade_s),
             fade_now: 0.0,
+            #[cfg(test)]
+            style_room_cap: None,
             switched: Vec::new(),
             vine_restarted: Vec::new(),
             animals,
             models,
             figures: false,
+            published_poses: false,
             figure_models: FigureModels::default(),
             figure_specs: Vec::new(),
             fine_animals: Vec::new(),
             fine_bloomcrowns: Vec::new(),
+            fed_plants: None,
             figure_cells: Default::default(),
             figure_emitters: Vec::new(),
             specimens: Vec::new(),
@@ -2399,6 +3093,7 @@ impl Packer {
             tops_patch: None,
             last_terrain: TerrainPack::default(),
             core_terrain: CoreTerrain::Nothing,
+            core_shape: CoreShape::Nothing,
             roof_key: 0,
             plane_notes: Vec::new(),
             glyphs,
@@ -2437,6 +3132,37 @@ impl Packer {
                 full: true,
                 ..Delta::default()
             },
+            stands_from_nothing: false,
+        }
+    }
+
+    /// What the sink's packer takes from `cfg` beside [`Packer::new`]: the effects, the
+    /// animals' draw settings, figures, the foliage fade and the plant pass. The oracle's
+    /// packers take it too (RB-PACK), so they pack as the app packs.
+    fn configure(&mut self, cfg: &VoxelConfig, params: &VoxelParams) {
+        self.effects = crate::voxel::effects::Effects::new(cfg.particles.clone(), cfg.light.emit_fade_s);
+        self.animals.set_hunker_s(cfg.hunker_s);
+        self.animals.set_idle_actions(cfg.figures.idle.clone());
+        self.animals.set_meal_flash(cfg.meal_flash);
+        self.animals.set_condition_fade_s(cfg.light.colour_fade_s);
+        self.figures = cfg.figures.animals == AnimalDraw::Models;
+        self.figure_models.set_rig_drawn(cfg.figures.rig != RigDraw::Off);
+        self.stands.set_foliage_fade_s(cfg.foliage_fade_s);
+        self.stands.set_plant_turn(cfg.plants.turn);
+        if cfg.figures.plants == PlantDraw::Models {
+            // The stamp switches foliage states at once; the plant pass grows the change in
+            // over `foliage_fade_s` instead of the stamp's cell-by-cell swap.
+            self.stands.set_foliage_fade_s(0.0);
+            if !params.lit {
+                self.stands.track_owners();
+            }
+            self.plants = Some(plants::PlantTracker::new(
+                cfg.plants.clone(),
+                cfg.foliage_fade_s,
+                params.width,
+                params.height,
+                params.depth,
+            ));
         }
     }
 
@@ -2446,9 +3172,18 @@ impl Packer {
         std::mem::take(&mut self.core_terrain)
     }
 
+    /// Where mesh classes changed since the free camera's core last took them.
+    fn take_core_shape(&mut self) -> CoreShape {
+        std::mem::take(&mut self.core_shape)
+    }
+
     fn full_only(mut self) -> Packer {
         self.incremental = false;
-        self.stands.set_incremental(false);
+        // RB-PACK: the stands from nothing every pack, by the change-only rebuild's own
+        // rebuild from nothing (`stand_delta`: what the full rebuild places, one style per
+        // thing drawn). The full rebuild takes a style per stamp and stops drawing once a
+        // wide world's run past the cap (65 535): on World 5 its seed marks went missing.
+        self.stands_from_nothing = true;
         self
     }
 
@@ -2527,6 +3262,26 @@ impl Packer {
         self.light.as_ref().is_some_and(|l| !l.current)
     }
 
+    /// **RENDER-FEED: the sky is the GPU world's** (RF-SWITCH): no plane is baked or read back
+    /// here (the hosted `SkyWorker` goes), and the light is never waited for. The sky plane in
+    /// packets stays the open sky, which the renderer no longer uploads.
+    pub(super) fn feed_sky(&mut self) {
+        if let Some(l) = self.light.as_mut() {
+            l.bake = false;
+            l.current = true;
+            l.worker = SkyWorker::none();
+        }
+    }
+
+    /// P-32: wait up to `timeout` for the sky plane being computed, without packing ([`VoxelGpuSink::wait_sky`]
+    /// for a bare packer): true once it has finished (the next pack takes it in) or when none is awaited.
+    fn wait_sky(&mut self, timeout: Duration) -> bool {
+        match self.light.as_mut() {
+            Some(l) if !l.current => l.worker.wait(timeout),
+            _ => true,
+        }
+    }
+
     /// Everything that is not a write into the staging buffer: the plant and animal
     /// grids, the roof if the terrain moved, and in the lit tier the canopy, the terrain
     /// handed to the sky's thread if it moved, the sky plane if one has arrived, and the
@@ -2555,12 +3310,14 @@ impl Packer {
         self.switched.clear();
         // Round 3: the slots the swaps' blends may take this pack (`StyleFades`).
         let free = MAX_STYLES.saturating_sub(self.palette.live() + STYLE_FADE_ROOM);
+        #[cfg(test)]
+        let free = self.style_room_cap.map_or(free, |cap| free.min(cap));
         self.style_fades.begin(candle_s, free);
         self.vine_fades.begin(candle_s);
         let restarted = &mut self.vine_restarted;
         restarted.clear();
         self.vine_fades.retire(candle_s, |c| restarted.push(c));
-        // The terrain first: a moved terrain (or another world) packs in full.
+        // The terrain first: detect a change before trying the patch or full path below.
         let same_snapshot = hint.terrain.zip(self.roof_snapshot.as_ref())
             .is_some_and(|(a, b)| Arc::ptr_eq(a, b));
         let terrain_moved = self.roof_version != Some(view.terrain_version)
@@ -2612,51 +3369,44 @@ impl Packer {
             self.last_terrain.ms = terrain_at.elapsed().as_secs_f64() * 1e3;
         }
         lap!("terrain");
+        if self.stands_from_nothing {
+            self.stands.reset_incremental();
+        }
+        let stamped_fauna = (!self.published_poses).then_some(fauna);
         match self.models.as_deref() {
             Some(lib) => {
                 self.stands.rebuild_with(view, flora, lib);
                 lap!("stands");
-                if self.figures {
+                // RB-PACK-2: the stand styles held, against the strip's 65,535 cap.
+                count!("#stand styles", self.stands.style_count());
+                if self.figures && !self.published_poses {
                     self.animals.rebuild_without_living(view, fauna);
                 } else {
-                    self.animals.rebuild_with(view, Some(fauna), lib);
+                    self.animals.rebuild_with(view, stamped_fauna, lib);
                 }
                 self.animals.stamp_specimens(view, lib, &self.specimens);
             }
             None => {
                 self.stands.rebuild(view, flora);
-                if self.figures {
+                if self.figures && !self.published_poses {
                     self.animals.rebuild_without_living(view, fauna);
                 } else {
-                    self.animals.rebuild(view, Some(fauna));
+                    self.animals.rebuild(view, stamped_fauna);
                 }
             }
         }
         self.animals.stamp_carcasses(view, &flora, fauna.config);
         lap!("animals");
         if let Some(t) = &mut self.plants {
+            // The full pack gathers every plant cell every pack.
+            t.set_whole(!self.incremental);
             let delta = &self.delta;
             t.detect(view, flora, &self.stands, &delta.master, |i| delta.is_keyed(i), &mut self.palette, view.tick, candle_s);
             lap!("plant changes");
         }
-        self.fine_bloomcrowns.clear();
-        self.fine_bloomcrowns.extend(flora.stands.iter().filter(|s| {
-            use cubarium_voxel_flora::{Species, CropStage};
-            s.species == Species::Bloomcrown && crate::voxel::fruit::FruitDraw::of(s, flora.config.species(s.species))
-                == crate::voxel::fruit::FruitDraw::new(CropStage::Ripe, 1.0, 1.0)
-        }).map(|s| s.id));
-        if self.figures {
-            self.fine_animals.clear();
-            self.fine_animals.extend(fauna.animals.iter()
-                .filter(|a| {
-                    use cubarium_voxel_fauna::Founder;
-                    if a.founder != Some(Founder::Browser) { return false; }
-                    let Some(model) = self.models.as_deref().and_then(|l| l.animal(Founder::Browser)) else { return false; };
-                    let length = fauna.config.founder(Founder::Browser).body_at(a.body).length_m;
-                    crate::voxel::model::nearest(model.bins.iter().map(|b| b.length_m), length)
-                        .is_some_and(|i| i + 1 == model.bins.len())
-                })
-                .map(|a| (a.id, a.state == cubarium_voxel_fauna::State::Cropping)));
+        fine_bloomcrowns(flora, &mut self.fine_bloomcrowns);
+        if self.figures && !self.published_poses {
+            fine_animals(fauna, self.models.as_deref(), &mut self.fine_animals);
             figure::specs(&self.animals, view, fauna, self.models.as_deref(), &self.figure_cells, &mut self.figure_models, &mut self.figure_specs);
             self.figure_emitters.clear();
             if self.light.as_ref().is_some_and(|l| l.emission.on) {
@@ -2724,8 +3474,10 @@ impl Packer {
             let crowns = |x, z| stands.crowns_in_column(x, z);
             self.delta.canopy_cols.clear();
             if self.incremental {
-                let before = l.canopy_plane.clone();
-                let moved = l.canopy.update(flora, &mut l.canopy_plane).to_vec();
+                // RB-PACK: the stands whose values held keep their discs; the key moves when a
+                // byte of the plane did.
+                let moved = l.canopy.update(flora, &mut l.canopy_plane, stands.unchanged()).to_vec();
+                let wrote = l.canopy.wrote();
                 // Columns whose crown count may have moved: those under a dirty stand cell.
                 let (w, h) = (view.config.width as usize, view.config.height as usize);
                 let mut cols = moved;
@@ -2737,7 +3489,7 @@ impl Packer {
                 cols.sort_unstable();
                 cols.dedup();
                 l.canopy.recount(cols.iter().copied(), crowns);
-                if l.canopy_plane != before {
+                if wrote {
                     l.canopy_key += 1;
                 }
                 self.delta.canopy_cols = cols;
@@ -3254,7 +4006,7 @@ impl Packer {
             }
             // CELL-SHRINK: a plant cell leaving through the plant pass's grow-in stays in the
             // volume while it shrinks (the walk passes it; the plant pass draws it), so the
-            // AO crease and the shadow it casts fade with its size (`world.glsl`'s
+            // AO crease and the shadow it casts fade with its size (`world.wgsl`'s
             // `plantSize`). Only in dry air nothing else claims: water would have the walk
             // draw it, and a vine cell takes the air.
             if let Some(t) = &self.plants
@@ -3269,7 +4021,7 @@ impl Packer {
         }
         let stands = &self.stands;
         // CELL-SHRINK: an edge toward a crown cell still growing in stays drawn, faded by its
-        // size (`world.glsl`'s `crownEdge`), until it has grown.
+        // size (`world.wgsl`'s `crownEdge`), until it has grown.
         let arriving = |dx: u32| {
             self.plants
                 .as_ref()
@@ -3364,8 +4116,19 @@ impl Packer {
     fn fill_with(&mut self, view: &VoxelView<'_>, w: u32, h: u32, d: u32, mut out: VoxelStaging<'_>, hint: Hint<'_>) {
         self.keys_tick += 1;
         let full = !(self.incremental && !self.delta.full);
+        self.delta.last_full = full;
+        // RB-UNTANGLE-2: this pack's shape bricks alone. A sink packing for itself never
+        // cleared them, so a dig's bricks were marked again by every later pack.
+        self.delta.shape.clear();
         if self.incremental && !self.delta.full {
             self.fill_delta(view, w, h, d, hint);
+            let mut shape = std::mem::take(&mut self.delta.shape);
+            shape.sort_unstable();
+            shape.dedup();
+            if !shape.is_empty() {
+                self.core_shape.merge(CoreShape::Bricks(shape.clone()));
+            }
+            self.delta.shape = shape;
             for &(i, _, _) in &self.delta.changed {
                 let i = i as usize;
                 let (x, y, z) = (i % w as usize, (i / w as usize) % h as usize, i / (w as usize * h as usize));
@@ -3373,6 +4136,8 @@ impl Packer {
             }
         } else {
             self.fill_full(view, w, h, d);
+            self.delta.shape.clear();
+            self.core_shape = CoreShape::Whole;
             out.owed.mark_full();
             lap!("full pack");
         }
@@ -3425,8 +4190,8 @@ impl Packer {
     /// **DIG-PATH**: bring what the pack keeps of the terrain to `view`'s where the change
     /// record says it moved, instead of packing in full: the cells of the dirty 8^3 bricks
     /// whose material changed (against `roof_materials`) are composed this pack (their
-    /// bricks alone uploaded), the roof columns over them and the porous rows through them
-    /// rebuilt, the glow's air counts moved by their solidity flips. The sky plane's bake
+    /// bricks alone uploaded), the roof columns over them rebuilt and the pore bytes of the columns through them read
+    /// again, the glow's air counts moved by their solidity flips. The sky plane's bake
     /// starts again as on a full pack (its worker re-bakes locally, SKY-BAKE-LOCAL); the
     /// stands restamp only what the flips reach (DIG-512, [`Packer::stand_patch`]), and the
     /// weather's column tops are read again in the changed columns alone. Returns the bricks and changed cells, or `None` when the edit cannot be
@@ -3569,11 +4334,12 @@ impl Packer {
             self.roof_key += 1;
         }
         lap!("patch roof");
-        // The porous runs of each row through a changed cell.
-        let mut rows: Vec<usize> = changed.iter().map(|&(src, _)| src / wu).collect();
-        rows.dedup();
-        self.delta.repor_rows(view, &rows);
-        lap!("patch pores");
+        // RB-PACK: the pore ranges of each column through a changed cell (its soil was laid
+        // out again) are read at the fill.
+        let plane = wu * c.depth as usize;
+        for &(src, _) in &changed {
+            self.delta.pore_read_again(src % plane);
+        }
         // The terrain's readers on other threads and in the lit tier.
         let flips: Vec<(u32, u32, u32, bool)> = changed
             .iter()
@@ -3607,14 +4373,30 @@ impl Packer {
 
     /// The full pack into `master`, and everything the change-only pack keeps reset to it.
     fn fill_full(&mut self, view: &VoxelView<'_>, w: u32, h: u32, d: u32) {
+        // The plants and animals' cells, in texture order: composed below, over the terrain.
+        self.overlay.clear();
+        let index = |(x, y, z): (u32, u32, u32)| VoxelStaging::index(w, h, x, y, z) as u32;
+        self.overlay.extend(self.stands.cells().map(index));
+        self.overlay.extend(self.animals.cells().map(index));
+        self.overlay.extend(
+            self.ease_holds.iter().filter(|(_, h)| matches!(h, Hold::Ghost(..))).map(|(&c, _)| c),
+        );
+        if let Some(t) = &mut self.plants {
+            self.overlay.extend(t.ghost_cells());
+            t.take_held(|_| {});
+        }
+        self.ease_dirty.clear();
+        self.overlay.sort_unstable();
+        self.overlay.dedup();
         // GLOW-EASE round 2: what each plant cell drew, for a colour swap to start from, as
-        // the change-only pack would read it, before the table is emptied.
+        // the change-only pack would read it, before the table is emptied. RB-PACK-3-STYLES:
+        // every cell composed below (a plant's ghost too), as the change-only pack reads
+        // every cell it composes.
         let mut held_keys: rustc_hash::FxHashMap<u32, StyleKey> = Default::default();
         if self.style_fades.on() && !self.delta.master.is_empty() {
-            for (x, y, z) in self.stands.cells() {
-                let i = VoxelStaging::index(w, h, x, y, z);
-                if let Some(k) = self.held_key(i) {
-                    held_keys.insert(i as u32, k);
+            for &i in &self.overlay {
+                if let Some(k) = self.held_key(i as usize) {
+                    held_keys.insert(i, k);
                 }
             }
         }
@@ -3640,21 +4422,8 @@ impl Packer {
         }
         self.delta.keyed.fill(0);
         // Then the plants and animals, only where they stand, in texture order.
-        self.overlay.clear();
-        let index = |(x, y, z): (u32, u32, u32)| VoxelStaging::index(w, h, x, y, z) as u32;
-        self.overlay.extend(self.stands.cells().map(index));
-        self.overlay.extend(self.animals.cells().map(index));
-        self.overlay.extend(
-            self.ease_holds.iter().filter(|(_, h)| matches!(h, Hold::Ghost(..))).map(|(&c, _)| c),
-        );
-        if let Some(t) = &mut self.plants {
-            self.overlay.extend(t.ghost_cells());
-            t.take_held(|_| {});
-        }
-        self.ease_dirty.clear();
-        self.overlay.sort_unstable();
-        self.overlay.dedup();
         let overlay = std::mem::take(&mut self.overlay);
+        let mut composed = Vec::new();
         for &i in &overlay {
             let i = i as usize;
             if let Some((mut t, key)) = self.overlay(view, i, w, h) {
@@ -3664,7 +4433,14 @@ impl Packer {
                 t.0[3] = slot;
                 self.delta.master[i] = t;
                 self.delta.set_keyed(i, keyed);
+                composed.push(i as u32);
             }
+        }
+        // RB-PACK-3-STYLES: a cell drawn by nothing this pack (its plant gone) ends its swap,
+        // as the change-only pack ends it when it composes the cell (`faded_key`). Kept, it
+        // drew its stale blend if a plant came back to it, and held a group's slots.
+        if self.style_fades.cells().next().is_some() {
+            self.style_fades.retain(|c| composed.binary_search(&c).is_ok());
         }
         self.overlay = overlay;
         // The vines last, into the air cells nothing else claimed.
@@ -3679,34 +4455,13 @@ impl Packer {
         }
         // What the change-only pack diffs against from here.
         let delta = &mut self.delta;
-        delta.wet.clear();
-        delta
-            .wet
-            .extend(delta.master.iter().enumerate().filter(|(_, t)| t.0[1] != 0).map(|(i, _)| i as u32));
-        self.wet = !delta.wet.is_empty();
-        delta.porous.clear();
-        delta.porous_at.clear();
-        delta.pore.clear();
-        for y in 0..hu {
-            for z in 0..du {
-                let row = (y * du + z) * wu;
-                let mut x = 0;
-                while x < wu {
-                    if mats.pore_capacity(view.material[row + x]) > 0.0 {
-                        let start = x;
-                        while x < wu && mats.pore_capacity(view.material[row + x]) > 0.0 {
-                            x += 1;
-                        }
-                        let dst = (z * hu + y) * wu + start;
-                        delta.porous.push(((row + start) as u32, dst as u32, (x - start) as u32));
-                        delta.porous_at.push(delta.pore.len() as u32);
-                        delta.pore.extend((start..x).map(|x| pore_byte(view.pore(row + x))));
-                    } else {
-                        x += 1;
-                    }
-                }
-            }
-        }
+        // RB-PACK: the journals' keys for what was just read whole (a view without them
+        // leaves `None`: its next change-only pack compares everything).
+        delta.free_key = view.free_water_key();
+        delta.soil_key = view.soil_water_key();
+        delta.wet_from_master();
+        self.wet = delta.wet_count > 0;
+        delta.pore_rebuild(view);
         delta.animals.clear();
         delta.animals.extend(self.animals.cells().map(index));
     }
@@ -3733,73 +4488,137 @@ impl Packer {
                 delta.mark(i);
             }
         }
-        // Free water: the cells that hold it now and the cells that held it.
-        let wet = std::mem::take(&mut delta.wet);
-        let mut cells = std::mem::take(&mut delta.wet_cells);
-        let trusted = match hint.wet {
-            Some(wet) => {
-                cells.clear();
-                cells.extend_from_slice(wet);
+        // RB-PACK: what each water channel's journal says changed since this packer last
+        // read it: the hint's bricks (a snapshot's), or the view's own journal (a live
+        // world's), else everything. The keys move to what is read now.
+        let (bw, bh) = (w.div_ceil(cubarium_gpu::voxel::BRICK), h.div_ceil(cubarium_gpu::voxel::BRICK));
+        let unbrick = |b: u32| ((b % bw) as usize, ((b / bw) % bh) as usize, (b / (bw * bh)) as usize);
+        let journal = |key: Option<(u64, u64)>, ask: fn(&VoxelView<'_>, (u64, u64)) -> Option<cubarium_voxel::water_journal::TileChanges>| {
+            key.and_then(|k| ask(view, k))
+        };
+        let free_ch = match hint.free {
+            WaterHint::Ask => journal(delta.free_key, |v, k| v.free_water_changes_since(k)),
+            _ => None,
+        };
+        let soil_ch = match hint.pore {
+            WaterHint::Ask => journal(delta.soil_key, |v, k| v.soil_water_changes_since(k)),
+            _ => None,
+        };
+        count!("#soil journal", soil_ch.as_ref().map_or(-1.0, |c| c.len() as f64));
+        count!("#free journal", free_ch.as_ref().map_or(-1.0, |c| c.len() as f64));
+        // The free-water bricks' cells are read only while fewer than the cells wet now and
+        // before (rain rewrites every wet brick each tick: the wet set is then cheaper).
+        let wet_now = delta.wet_count;
+        let free_ch = free_ch.filter(|c| !c.is_dense() && c.len() * cubarium_gpu::voxel::BRICK.pow(3) as usize <= wet_now);
+        let soil_ch = soil_ch.filter(|c| !c.is_dense());
+        delta.free_key = match &free_ch {
+            Some(ch) => Some(ch.key()),
+            None => view.free_water_key(),
+        };
+        delta.soil_key = match &soil_ch {
+            Some(ch) => Some(ch.key()),
+            None => view.soil_water_key(),
+        };
+        // Free water: the cells of the changed bricks; or the cells that hold it now and the
+        // cells that held it.
+        let mut free_bricks: Vec<(usize, usize, usize)> = Vec::new();
+        let by_bricks = match (hint.free, &free_ch) {
+            (WaterHint::Bricks(b), _) => {
+                free_bricks.extend(b.iter().map(|&b| unbrick(b)));
                 true
             }
-            None => view.wet_cells(&mut cells),
+            (WaterHint::Ask, Some(ch)) => {
+                free_bricks.extend(ch.iter().map(|(x, y, z)| (x as usize, y as usize, z as usize)));
+                true
+            }
+            _ => false,
         };
-        if trusted {
-            for &src in &cells {
-                let i = tex(src);
-                if water_byte(view.free[src]) != delta.master[i as usize].0[1] {
-                    delta.mark(i);
-                }
-            }
-        } else {
-            // No trusted wet set (a world loaded and not yet stepped): look at every cell.
-            for src in 0..view.free.len() {
-                let i = tex(src);
-                if water_byte(view.free[src]) != delta.master[i as usize].0[1] {
-                    delta.mark(i);
-                }
-                if view.free[src] > 0.0 {
-                    cells.push(src);
-                }
-            }
-        }
-        for &i in &wet {
-            let i = i as usize;
-            let (x, rest) = (i % wu, i / wu);
-            let (y, z) = (rest % hu, rest / hu);
-            let src = (y * du + z) * wu + x;
-            if water_byte(view.free[src]) != delta.master[i].0[1] {
-                delta.mark(i as u32);
-            }
-        }
-        delta.wet_cells = cells;
-        lap!("free water");
-        // Pore water: the porous runs against the bytes they were packed with, a run's bytes
-        // worked out together and compared whole first. A snapshot's pack compares only the
-        // ranges its sweep moved ([`snapshot`]).
-        match hint.pore {
-            None => {
-                for j in 0..delta.porous.len() {
-                    let (src, _, len) = delta.porous[j];
-                    delta.pore_run(view, j, src as usize, src as usize + len as usize);
-                }
-            }
-            Some(ranges) => {
-                for &(start, len) in ranges {
-                    let end = start + len;
-                    // The first run that ends past `start`: runs are in world order.
-                    let first = delta.porous.partition_point(|&(src, _, l)| (src + l) as usize <= start);
-                    for j in first..delta.porous.len() {
-                        let (src, _, l) = delta.porous[j];
-                        let (src, l) = (src as usize, l as usize);
-                        if src >= end {
-                            break;
+        let mut cells = std::mem::take(&mut delta.wet_cells);
+        if by_bricks {
+            let bk = cubarium_gpu::voxel::BRICK as usize;
+            for &(bx, by, bz) in &free_bricks {
+                let (x0, x1) = (bx * bk, (bx * bk + bk).min(wu));
+                for y in by * bk..(by * bk + bk).min(hu) {
+                    for z in bz * bk..(bz * bk + bk).min(du) {
+                        let (src, dst) = ((y * du + z) * wu, (z * hu + y) * wu);
+                        for x in x0..x1 {
+                            if water_byte(view.free[src + x]) != delta.master[dst + x].0[1] {
+                                delta.mark((dst + x) as u32);
+                            }
                         }
-                        delta.pore_run(view, j, src.max(start), (src + l).min(end));
                     }
                 }
             }
+            count!("#free bricks", free_bricks.len());
+        } else {
+            let trusted = match hint.wet {
+                Some(wet) => {
+                    cells.clear();
+                    cells.extend_from_slice(wet);
+                    true
+                }
+                None => view.wet_cells(&mut cells),
+            };
+            if trusted {
+                for &src in &cells {
+                    let i = tex(src);
+                    if water_byte(view.free[src]) != delta.master[i as usize].0[1] {
+                        delta.mark(i);
+                    }
+                }
+            } else {
+                // No trusted wet set (a world loaded and not yet stepped): look at every cell.
+                for src in 0..view.free.len() {
+                    let i = tex(src);
+                    if water_byte(view.free[src]) != delta.master[i as usize].0[1] {
+                        delta.mark(i);
+                    }
+                }
+            }
+            // The texels that held water.
+            for k in 0..delta.wet_bits.len() {
+                let mut word = delta.wet_bits[k];
+                while word != 0 {
+                    let i = k * 64 + word.trailing_zeros() as usize;
+                    word &= word - 1;
+                    let (x, rest) = (i % wu, i / wu);
+                    let (y, z) = (rest % hu, rest / hu);
+                    let src = (y * du + z) * wu + x;
+                    if water_byte(view.free[src]) != delta.master[i].0[1] {
+                        delta.mark(i as u32);
+                    }
+                }
+            }
+            count!("#free bricks", -1.0);
         }
+        delta.wet_cells = cells;
+        lap!("free water");
+        // Pore water: the columns of the bricks the soil's journal names (a snapshot's hint
+        // or the view's own), else every column, read again against the bytes they were
+        // packed with.
+        let all = match (hint.pore, &soil_ch) {
+            (WaterHint::Bricks(bricks), _) => {
+                for &b in bricks {
+                    let (bx, _, bz) = unbrick(b);
+                    delta.pore_brick_cols(bx, bz, wu, du);
+                }
+                count!("#pore bricks", bricks.len());
+                false
+            }
+            (WaterHint::Ask, Some(ch)) => {
+                for (bx, _, bz) in ch.iter() {
+                    delta.pore_brick_cols(bx as usize, bz as usize, wu, du);
+                }
+                count!("#pore bricks", ch.len());
+                false
+            }
+            _ => {
+                count!("#pore bricks", -1.0);
+                true
+            }
+        };
+        let read = delta.pore_update(view, all);
+        count!("#pore columns", read);
         lap!("pore water");
         // The stands' dirty cells and their neighbours along x, whose silhouette glyph
         // reads them.
@@ -3866,8 +4685,13 @@ impl Packer {
         }
 
         lap!("animal+vine cells");
-        // Compose each, and keep what changed.
-        let dirty = std::mem::take(&mut self.delta.dirty);
+        // Compose each, and keep what changed. RB-PACK-3-STYLES: in texture order, as the
+        // full pack composes: swaps short of style slots start first come
+        // (`StyleFades::draw`), so the order picks which start this pack.
+        let mut dirty = std::mem::take(&mut self.delta.dirty);
+        if self.style_fades.on() {
+            dirty.sort_unstable();
+        }
         let mut changed = std::mem::take(&mut self.delta.changed);
         changed.clear();
         for &i in &dirty {
@@ -3914,6 +4738,12 @@ impl Packer {
         for k in 0..changed.len() {
             let (i, mut t, key) = changed[k];
             let iu = i as usize;
+            // RB-UNTANGLE: a change of mesh class (terrain or a stamped part) is a shape change;
+            // water, wetness and colour never are.
+            if mesher_class(self.delta.master[iu]) != mesher_class(t) {
+                let (x, y, z) = cell_xyz(i, w, h);
+                self.delta.shape.push(cubarium_gpu::voxel::brick_of(w, h, x, y, z));
+            }
             if key.is_some() {
                 let (slot, keyed) = self.acquire(i, key);
                 t.0[3] = slot;
@@ -3921,6 +4751,7 @@ impl Packer {
             } else {
                 self.delta.set_keyed(iu, false);
             }
+            self.delta.set_wet(iu, t);
             self.delta.master[iu] = t;
         }
         self.delta.dirty = dirty;
@@ -3932,21 +4763,15 @@ impl Packer {
             self.delta.overflowed.dedup();
         }
         lap!("palette");
-        // The wet list for next tick: every texel with free water is in the wet set (or in
-        // the full scan's list when the set was not trusted).
-        let delta = &mut self.delta;
-        let mut still_wet = wet;
-        still_wet.clear();
-        for &src in &delta.wet_cells {
-            let i = tex(src);
-            if delta.master[i as usize].0[1] != 0 {
-                still_wet.push(i);
-            }
-        }
-        delta.wet = still_wet;
-        self.wet = !delta.wet.is_empty();
-        lap!("wet list");
+        // RB-PACK: the wet texels are kept as `master` is written (`Delta::set_wet`).
+        self.wet = self.delta.wet_count > 0;
     }
+}
+
+/// The mesh primary's class of a texel ([`cubarium_gpu::wgpu_backend::mesh_core::mesher::class_of`]).
+#[inline]
+fn mesher_class(t: VoxelTexel) -> u8 {
+    cubarium_gpu::wgpu_backend::mesh_core::mesher::class_of(t.0)
 }
 
 /// Whether a texel draws a plant (a part, not an animal's): what a colour swap fades.
@@ -4340,7 +5165,7 @@ pub fn check(proj: Projection) -> Result<()> {
 /// on: off, the sun is marched even on a device opened with ray queries.
 pub(crate) fn sun_allowed(look: cubarium_gpu::wgpu_backend::render_core::CoreLook) -> cubarium_gpu::wgpu_backend::render_core::CoreLook {
     use cubarium_gpu::wgpu_backend::render_core::{CoreLook, SunPath};
-    if look.sun == SunPath::Hardware && !cubarium_gpu::wgpu_backend::ray_queries_allowed() {
+    if look.sun.hardware() && !cubarium_gpu::wgpu_backend::ray_queries_allowed() {
         CoreLook { sun: SunPath::March, ..look }
     } else {
         look
@@ -4365,7 +5190,7 @@ pub(crate) fn mesh_frame_inputs(
     // DIG-PATH (D5): queued, never waited on; the frame's submission orders the writes.
     let remesh = core.sync_meshes_queued(gpu, renderer, cells)?;
     #[cfg(feature = "rtx")]
-    if look.sun == cubarium_gpu::wgpu_backend::render_core::SunPath::Hardware
+    if look.sun.hardware()
         && !core.hardware_sun_ready()
         && let Some(p) = warm::hardware_sun_for(gpu, core.mesh_pipelines())
     {
@@ -5273,6 +6098,66 @@ mod tests {
         assert_eq!(still.copied, [false; SLOW_PLANES], "and no plane");
     }
 
+    /// **RB-UNTANGLE (Astra flaw 4): a pack says why a texel changed.** Only a change of a
+    /// cell's mesh class (terrain, or a stamped part) is a shape change; water poured on the
+    /// ground changes texels and no class. Worked by hand: water added at (12, 6, 3), an air
+    /// cell over the soil step (soil reaches y = 3 + z = 6 only at z = 3; y 7 is air), changes
+    /// that cell's water byte and its class stays 0; rock set at (24, 12, 3) (air: the roof is
+    /// at y 9, z 0..2) makes it terrain, so its 8³ brick, and that brick alone, is a shape
+    /// change. Rejects water marked as shape, a terrain edit not marked, or a mark elsewhere.
+    #[test]
+    fn a_water_change_is_no_shape_change_and_a_terrain_edit_is() {
+        let c = config();
+        let mut rig = Rig::new(&c);
+        let mut world = world(&c);
+        let flora = Flora::new(FloraConfig::default());
+        let fauna = Fauna::new(FaunaConfig::default());
+        rig.tick(&world, &flora, &fauna, "first");
+        assert!(rig.packer.delta.last_full, "the first pack is full");
+        assert_eq!(rig.packer.take_core_shape(), CoreShape::Whole, "a full pack may change every class");
+        rig.tick(&world, &flora, &fauna, "still");
+        assert!(rig.packer.delta.shape.is_empty(), "nothing moved, no shape: {:?}", rig.packer.delta.shape);
+        world.apply(Command::AddWater { x: 12, y: 7, z: 3, volume_m3: c.voxel_volume() });
+        rig.tick(&world, &flora, &fauna, "water");
+        assert!(!rig.packer.delta.last_full, "a water change packs change-only");
+        assert!(!rig.packer.delta.changed.is_empty(), "the water changed some texel");
+        assert!(rig.packer.delta.shape.is_empty(), "water alone is no shape change: {:?}", rig.packer.delta.shape);
+        assert_eq!(rig.packer.take_core_shape(), CoreShape::Nothing, "nothing for the core's meshes");
+        set(&mut world, 24, 12, 3, Material::Rock);
+        rig.tick(&world, &flora, &fauna, "rock");
+        let brick = cubarium_gpu::voxel::brick_of(c.width, c.height, 24, 12, 3);
+        assert_eq!(rig.packer.delta.shape, vec![brick], "the new rock's brick alone is a shape change");
+        assert_eq!(rig.packer.take_core_shape(), CoreShape::Bricks(vec![brick]));
+    }
+
+    /// **RB-UNTANGLE-2 (Astra P2.6): a shape mark retires with the pack that made it.** A sink
+    /// packing for itself (no pack thread): rock set at (24, 12, 3) (air before) is a shape
+    /// change in its brick; the core takes it. Then water alone is poured at
+    /// (12, 7, 3) and packed: the core is handed no shape at all, not the dig's brick again;
+    /// and a pack where nothing moved hands nothing either. Rejects old shape marks reissued by
+    /// later packs (every region ever dug reclassed on every appearance change).
+    #[test]
+    fn a_dig_s_shape_mark_is_not_reissued_by_a_later_water_pack() {
+        let c = config();
+        let mut rig = Rig::new(&c);
+        let mut world = world(&c);
+        let flora = Flora::new(FloraConfig::default());
+        let fauna = Fauna::new(FaunaConfig::default());
+        rig.tick(&world, &flora, &fauna, "first");
+        let _ = rig.packer.take_core_shape();
+        set(&mut world, 24, 12, 3, Material::Rock);
+        rig.tick(&world, &flora, &fauna, "dig");
+        let brick = cubarium_gpu::voxel::brick_of(c.width, c.height, 24, 12, 3);
+        assert_eq!(rig.packer.take_core_shape(), CoreShape::Bricks(vec![brick]), "the edit's brick");
+        world.apply(Command::AddWater { x: 12, y: 7, z: 3, volume_m3: c.voxel_volume() });
+        rig.tick(&world, &flora, &fauna, "water");
+        assert!(!rig.packer.delta.changed.is_empty(), "the water changed some texel");
+        assert_eq!(rig.packer.take_core_shape(), CoreShape::Nothing, "the dig's mark came back with the water's pack");
+        assert!(rig.packer.delta.shape.is_empty(), "this pack's own shape list kept the old brick");
+        rig.tick(&world, &flora, &fauna, "still");
+        assert_eq!(rig.packer.take_core_shape(), CoreShape::Nothing, "a still pack reissued a mark");
+    }
+
     /// A frame displaced after a newer pack was made, in the order the presenters make it:
     /// record A, pack B, displace A, record, run. Nothing either pack changed is lost —
     /// first with A carrying bricks, then with A the first pack, carrying the whole volume.
@@ -5411,10 +6296,9 @@ mod tests {
     }
 
     /// The scripted world, packed live by one packer and through snapshots (copied, taken
-    /// into a mirror, packed from its views) by another: with the sweep at 1 the two draw
-    /// the same texels after every tick; with a longer sweep the free water still agrees
-    /// every tick, and once the sweep has gone round with the world standing still,
-    /// everything does.
+    /// into a mirror, packed from its views) by another: the two draw the same texels after
+    /// every tick. RB-PACK: whatever `pore_sweep` says (the knob is no longer read: the
+    /// snapshot carries the bricks the soil's journal names), pore water included.
     fn snapshot_against_live(sweep: u32, models: bool, figures: bool) {
         let c = config();
         let lib = models.then(|| super::tests::models(&c));
@@ -5457,11 +6341,11 @@ mod tests {
             plants.step(&mut world);
             beast = grazer(&world, 3 + i64::from(t / 2), 1);
             let what = format!("sweep {sweep}, tick {t}");
-            pack_both(&world, &plants, &beast, &what, sweep > 1);
+            pack_both(&world, &plants, &beast, &what, false);
         }
-        // The world stands still while the sweep goes round once more.
+        // The world standing still changes nothing.
         for k in 0..sweep {
-            pack_both(&world, &plants, &beast, &format!("sweep {sweep}, standing {k}"), k + 1 < sweep);
+            pack_both(&world, &plants, &beast, &format!("sweep {sweep}, standing {k}"), false);
         }
     }
 
@@ -5523,7 +6407,12 @@ mod tests {
             same_texels(&whole.packer, &live.packer, &format!("{what}, live"), false);
             same_texels(&whole.packer, &snapped.packer, &format!("{what}, snapshot"), false);
             assert!(whole.packer.roof == live.packer.roof && whole.packer.roof == snapped.packer.roof, "{what}: the roof table differs");
-            assert_eq!(whole.packer.delta.porous, live.packer.delta.porous, "{what}: the porous runs differ");
+            // The pore bytes the change-only packer holds per column are what reading every
+            // column now gives (an edit relays a column's soil).
+            let (held, at) = (live.packer.delta.pore_segs.clone(), live.packer.delta.pore_at.clone());
+            let mut fresh = Delta::default();
+            fresh.pore_rebuild(&world.view());
+            assert!(held == fresh.pore_segs && at == fresh.pore_at, "{what}: the held pore bytes differ from the soil's");
         }
     }
 
@@ -5566,38 +6455,48 @@ mod tests {
         snapshot_against_live(1, true, true);
     }
 
+    /// Was: a swept snapshot keeps free water current and catches up on pore water. The
+    /// requirement now: a snapshot's pack draws every texel as the live pack does every
+    /// tick, whatever the sweep knob says.
     #[test]
     fn a_swept_snapshot_keeps_free_water_current_and_catches_up_on_pore_water() {
         snapshot_against_live(4, false, false);
         snapshot_against_live(7, true, false);
     }
 
-    /// A snapshot filled again before any mirror took it in keeps the pore windows it
-    /// carried: none of the grid is skipped.
+    /// A snapshot filled again before any mirror took it in keeps every change it carried
+    /// (was: keeps the pore windows it carried): the mirror's pack after five fills, only
+    /// the last taken in, draws what a live pack of the world draws.
     #[test]
     fn a_snapshot_refilled_before_it_is_taken_loses_no_pore_window() {
         let c = config();
-        let world = world(&c);
+        let mut world = world(&c);
         let (plants, beast) = (Flora::new(FloraConfig::default()), Fauna::new(FaunaConfig::default()));
+        let (mut live, mut snapped) = (Side::new(&c, None, false), Side::new(&c, None, false));
         let mut copier = snapshot::SnapshotCopier::new(5);
         let mut snap = PackSnapshot::default();
         let mut mirror = Mirror::default();
+        let take = |snapped: &mut Side, mirror: &mut Mirror, snap: &mut PackSnapshot| {
+            mirror.apply(snap);
+            {
+                let (view, flora, fauna) = mirror.views(snap);
+                snapped.pack(&view, flora, fauna, mirror.hint(snap));
+            }
+            mirror.packed();
+        };
         // The first fill is whole; take it in.
         copier.fill(&world.view(), plants.view(), beast.view(), &mut snap);
-        mirror.apply(&mut snap);
-        mirror.packed();
-        // Five fills, only the last taken in: the windows of all five arrive.
-        for _ in 0..5 {
+        take(&mut snapped, &mut mirror, &mut snap);
+        // Five ticks of water in different places, each filled, only the last taken in.
+        let v = c.voxel_volume();
+        for t in 0..5i64 {
+            world.apply(Command::AddWater { x: 2 + 5 * t, y: 12, z: t as u32 % c.depth, volume_m3: v * 0.5 });
+            world.step_with(1);
             copier.fill(&world.view(), plants.view(), beast.view(), &mut snap);
         }
-        mirror.apply(&mut snap);
-        let owed = mirror.hint(&snap).pore.expect("windows, not the whole grid").to_vec();
-        let n = world.view().material.len();
-        let mut seen = vec![false; n];
-        for (start, len) in owed {
-            seen[start..start + len].iter_mut().for_each(|s| *s = true);
-        }
-        assert!(seen.iter().all(|&s| s), "five windows of a five-tick sweep cover the grid");
+        take(&mut snapped, &mut mirror, &mut snap);
+        live.pack(&world.view(), plants.view(), beast.view(), Hint::default());
+        same_texels(&live.packer, &snapped.packer, "five fills, one taken", false);
     }
 }
 
@@ -5607,11 +6506,14 @@ impl cubarium_voxel::memory::HeapBytes for Delta {
         use cubarium_voxel::memory::child;
         r.vec(&child(path, "master"), &self.master);
         r.vec(&child(path, "keyed"), &self.keyed);
-        r.vec(&child(path, "wet"), &self.wet);
+        r.vec(&child(path, "wet_bits"), &self.wet_bits);
         r.vec(&child(path, "wet_cells"), &self.wet_cells);
-        r.vec(&child(path, "porous"), &self.porous);
-        r.vec(&child(path, "pore"), &self.pore);
-        r.vec(&child(path, "porous_at"), &self.porous_at);
+        r.vec(&child(path, "pore_segs"), &self.pore_segs);
+        r.vec(&child(path, "pore_at"), &self.pore_at);
+        r.vec(&child(path, "pore_scratch"), &self.pore_scratch);
+        r.vec(&child(path, "pore_next"), &self.pore_next);
+        r.vec(&child(path, "pore_next_at"), &self.pore_next_at);
+        r.vec(&child(path, "pore_cols"), &self.pore_cols);
         r.vec(&child(path, "animals"), &self.animals);
         r.vec(&child(path, "dirty"), &self.dirty);
         r.vec(&child(path, "dirty_bits"), &self.dirty_bits);
@@ -5619,9 +6521,6 @@ impl cubarium_voxel::memory::HeapBytes for Delta {
         r.vec(&child(path, "changed"), &self.changed);
         r.vec(&child(path, "overflowed"), &self.overflowed);
         r.vec(&child(path, "terrain_cells"), &self.terrain_cells);
-        r.vec(&child(path, "porous_spare"), &self.porous_spare);
-        r.vec(&child(path, "pore_spare"), &self.pore_spare);
-        r.vec(&child(path, "porous_at_spare"), &self.porous_at_spare);
     }
 }
 
@@ -5770,5 +6669,156 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
     /// and opaque driver allocations. This is explicitly a lower bound, not VRAM.
     pub fn device_storage_lower_bound(&self) -> u64 {
         self.renderer.device_storage_lower_bound()
+    }
+}
+
+/// MODELS-WORLD: the sink's building models (see [`VoxelGpuSink::set_standing`]).
+struct Buildings {
+    config: crate::voxel::buildings::BuildingsConfig,
+    lib: Option<Arc<crate::voxel::buildings::Library>>,
+    loading: Option<std::sync::mpsc::Receiver<Result<crate::voxel::buildings::Library>>>,
+    unavailable: Option<String>,
+    standing: Vec<crate::voxel::buildings::Standing>,
+    hidden: Vec<[u32; 3]>,
+    /// The candidates already said to be missing (each said once, loudly).
+    said: std::collections::HashSet<String>,
+    revision: u64,
+    /// The animals' models before the buildings' in the fine scene.
+    offset: usize,
+}
+
+impl Buildings {
+    fn new(config: crate::voxel::buildings::BuildingsConfig) -> Buildings {
+        Buildings { config, lib: None, loading: None, unavailable: None, standing: Vec::new(), hidden: Vec::new(), said: Default::default(), revision: 0, offset: 0 }
+    }
+
+    /// Load again from the start (another folder).
+    fn reset(&mut self) {
+        self.lib = None;
+        self.loading = None;
+        self.unavailable = None;
+        self.said.clear();
+    }
+
+    /// Start loading the candidates on a thread of their own, once.
+    fn start(&mut self, voxel_m: f64) {
+        if self.lib.is_some() || self.loading.is_some() || self.unavailable.is_some() {
+            return;
+        }
+        let dir = self.config.models_dir.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let spawned = std::thread::Builder::new().name("building models".into()).spawn(move || {
+            let t = Instant::now();
+            let lib = crate::voxel::buildings::load(&dir, voxel_m);
+            if let Ok(l) = &lib {
+                eprintln!("cubarium: {} building models from {} in {:.2} s", l.models.len(), dir.display(), t.elapsed().as_secs_f64());
+            }
+            let _ = tx.send(lib);
+        });
+        match spawned {
+            Ok(_) => self.loading = Some(rx),
+            Err(e) => self.unavailable = Some(format!("no thread to load the building models on: {e}")),
+        }
+    }
+
+    /// Take the candidates once they are in.
+    fn poll(&mut self) {
+        let Some(rx) = &self.loading else { return };
+        match rx.try_recv() {
+            Ok(Ok(lib)) => {
+                for (name, why) in &lib.failed {
+                    eprintln!("cubarium: building model {name} did not load (its buildings keep today's picture): {why}");
+                }
+                self.lib = Some(Arc::new(lib));
+                self.loading = None;
+                self.revision += 1;
+            }
+            Ok(Err(e)) => {
+                eprintln!("cubarium: the building models are unavailable (the buildings keep today's picture): {e:#}");
+                self.unavailable = Some(format!("{e:#}"));
+                self.loading = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.unavailable = Some("the building models' loader stopped".into());
+                self.loading = None;
+            }
+        }
+    }
+
+    /// Say once, loudly, each configured candidate that cannot draw.
+    fn missing(&mut self, lib: &crate::voxel::buildings::Library) {
+        for subject in crate::voxel::buildings::Subject::ALL {
+            let name = self.config.candidate(subject);
+            if lib.index(subject, name).is_none() && self.said.insert(format!("{}={name}", subject.name())) {
+                eprintln!(
+                    "cubarium: no building model {name:?} for the {} (candidates: {}); its buildings keep today's picture",
+                    subject.name(),
+                    lib.names(subject).join(", ")
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod fine_rig_tests {
+    use super::{FineAnimal, FineRigged, pose_fine_animals};
+    use cubarium_gpu::fine_pose::{Act, PoseClips, PoseDriver, PoseLook};
+    use cubarium_voxel_fauna::Founder;
+
+    /// SHREDDER-APP: each species' bodies reach their own rig. Two synthetic rigs (the second
+    /// names its eating clip `cropping` and sits half a voxel back), a body of each eating and
+    /// one of a species with no fine model: each rigged body gets its own species' model index,
+    /// is posed by its own species' driver alone (eating plays that rig's own eating clip), its
+    /// rows shifted by its own offset; the body without a model is not drawn fine.
+    #[test]
+    fn each_species_bodies_reach_their_own_rig() {
+        let a = cubarium_gpu::frig::bending_cylinder(0.06, 0.25, 0.06, 1.0, 12, 0.05);
+        let mut b = a.clone();
+        for c in &mut b.clips {
+            if c.name == "graze" {
+                c.name = "cropping".into();
+            }
+        }
+        let offset_b = [-0.5, 0.0, 0.0];
+        let wrap = [None, None];
+        let mut rigged = vec![
+            FineRigged { founder: Founder::Browser, offset: [0.0; 3], driver: PoseDriver::with_clips(&a, 0.125, wrap, &PoseClips::default()) },
+            FineRigged {
+                founder: Founder::Blind,
+                offset: offset_b,
+                driver: PoseDriver::with_clips(&b, 0.125, wrap, &PoseClips { eat: "cropping".into(), ..PoseClips::default() }),
+            },
+        ];
+        let species = [(Founder::Browser, 0usize), (Founder::Blind, 2)];
+        let animals = [
+            FineAnimal { id: 1, founder: Founder::Browser, eating: true },
+            FineAnimal { id: 2, founder: Founder::Blind, eating: true },
+            FineAnimal { id: 3, founder: Founder::Lanternjaw, eating: true },
+        ];
+        let seen = [(1, Founder::Browser, [10.0, 10.0]), (2, Founder::Blind, [20.0, 10.0]), (3, Founder::Lanternjaw, [30.0, 10.0])];
+        let look = PoseLook { fade_s: 0.1, walk_min_bl_s: 0.5, speed_smooth_s: 0.05 };
+        let mut list = Vec::new();
+        let mut rows = Vec::new();
+        for f in 0..30 {
+            rows.clear();
+            list = pose_fine_animals(&mut rigged, &species, &animals, &seen, f as f64 / 60.0, &look, &mut rows);
+        }
+        let get = |id: u64| list.iter().find(|x| x.0 == id).copied();
+        let (_, model_a, pose_a) = get(1).expect("the frondgrazer is drawn fine");
+        let (_, model_b, pose_b) = get(2).expect("the littershredder is drawn fine");
+        assert!(get(3).is_none(), "a species without a fine model is not drawn fine: {list:?}");
+        assert_eq!((model_a, model_b), (0, 2));
+        assert_eq!(rigged[0].driver.act(1).map(|x| x.0), Some(Act::Graze));
+        assert_eq!(rigged[1].driver.act(2).map(|x| x.0), Some(Act::Graze), "eating plays the littershredder rig's own `cropping`");
+        assert!(rigged[0].driver.act(2).is_none() && rigged[1].driver.act(1).is_none(), "a driver saw another species' body");
+        let (first_b, n_b) = pose_b.expect("the littershredder is posed");
+        let (first_a, n_a) = pose_a.expect("the frondgrazer is posed");
+        assert_eq!((n_a, n_b), (a.bones.len() as u32, b.bones.len() as u32));
+        let mut want_b = rigged[1].driver.rows(2, &look).unwrap();
+        crate::voxel::fine::shift_rows(&mut want_b, offset_b);
+        assert_eq!(&rows[first_b as usize..(first_b + n_b) as usize], &want_b[..], "its rows are its own driver's, shifted by its own offset");
+        assert_eq!(&rows[first_a as usize..(first_a + n_a) as usize], &rigged[0].driver.rows(1, &look).unwrap()[..]);
     }
 }

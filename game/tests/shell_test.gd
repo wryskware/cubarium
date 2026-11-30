@@ -80,7 +80,7 @@ func run() -> void:
 	check(main.tabbed.visible and main.tabbed.tab == "settings" and main.settings_page.visible and not main.menu.visible,
 		"with no world Settings opens the tabbed page on Settings")
 	check(main.tabbed.buttons["guide"].disabled and main.tabbed.buttons["populations"].disabled,
-		"with no world its Field guide tab is off (Populations is always off)")
+		"with no world its Field guide and Populations tabs are off")
 	pad(JOY_BUTTON_LEFT_SHOULDER)
 	await frames(1)
 	check(main.tabbed.tab == "settings" and not main.guide.visible, "LB doesn't reach the Field guide tab with no world")
@@ -327,6 +327,8 @@ func run() -> void:
 	f.store_string(text)
 	f.close()
 	main.slots.refresh()
+	# APP-SAVE-STALL: the page's listing is read off the app's thread and arrives a frame or so later.
+	await until(func(): return main.slots._rows.has("Old"), 10.0)
 	var old = main.saves.list(main.session).filter(func(s): return s["name"] == "Old")
 	check(old.size() == 1 and not old[0]["loadable"], "an older-version save is listed, not loadable")
 	var row = main.slots._rows.get("Old")

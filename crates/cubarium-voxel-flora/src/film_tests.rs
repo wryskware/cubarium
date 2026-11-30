@@ -454,7 +454,7 @@ fn land_wet_film_uses_the_saturating_response_in_dim_sky() {
         let expected_upkeep = 0.01 * f0 * dt;
         let mut flora = Flora::in_world(&world, c);
         put_film(&mut flora, site, f0);
-        crate::film::step(&mut flora, &world, &[(site, 0.4)], 0.5, 1);
+        crate::film::step(&mut flora, &world, &[(site, 0.4)], 0.5, 1, &crate::spread::Active::all());
         let l = &flora.view().ledger;
         assert!((l.film_produced - expected_growth).abs() < 1e-12);
         assert!((l.film_respired - expected_upkeep).abs() < 1e-12);

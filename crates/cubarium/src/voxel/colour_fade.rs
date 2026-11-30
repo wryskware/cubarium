@@ -9,7 +9,7 @@
 //!   change at a tick — springturf curing to straw and waking green, a model plant's wilt
 //!   level, a fruit or bloom accent turning ripe, a glowcap lip's colony colour. The cell
 //!   draws a straight line from the colours it showed to the new ones. The packer reads it
-//!   once a pack, so on both GPU tiers it moves in rungs of one pack (20 Hz).
+//!   once a pack, so on both GPU tiers it moves in rungs of one pack.
 //! - **A vine tile swap** ([`VineFades`]): a latticevine cell's tile (its density row, full,
 //!   thin or bare, a dry spell's dormancy; its accent, bud, flower or fruit; its shape) changes
 //!   at a tick. The renderer draws both tiles, the old one's share of coverage and colour
@@ -228,6 +228,12 @@ impl StyleFades {
         self.waits.remove(&cell);
     }
 
+    /// RB-PACK-3-STYLES: end the swap (running or waiting) of every cell `keep` refuses.
+    pub fn retain(&mut self, keep: impl Fn(u32) -> bool) {
+        self.ramps.retain(|&c, _| keep(c));
+        self.waits.retain(|&c, _| keep(c));
+    }
+
     /// Whether `cell` is waiting for room to start a swap.
     pub fn waiting(&self, cell: u32) -> bool {
         self.waits.contains_key(&cell)
@@ -269,10 +275,12 @@ struct VineRamp {
 }
 
 /// The latticevine cells part way through a tile swap: see the module.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct VineFades {
     fade_s: f32,
-    ramps: FxHashMap<u32, VineRamp>,
+    ramps: std::sync::Arc<FxHashMap<u32, VineRamp>>,
+    /// Earliest ramp start. An early stale value after a reversal just checks once.
+    earliest: Option<f64>,
     last: Option<f64>,
 }
 
@@ -288,7 +296,8 @@ impl VineFades {
     /// As [`StyleFades::begin`].
     pub fn begin(&mut self, now: f64) {
         if self.last.is_some_and(|last| now < last || now - last > JUMP_S) {
-            self.ramps.clear();
+            self.ramps = Default::default();
+            self.earliest = None;
         }
         self.last = Some(now);
     }
@@ -316,7 +325,8 @@ impl VineFades {
                 }
             }
         };
-        self.ramps.insert(cell, r);
+        self.earliest = Some(self.earliest.map_or(r.start, |s| s.min(r.start)));
+        std::sync::Arc::make_mut(&mut self.ramps).insert(cell, r);
     }
 
     /// The tile `cell`'s texel carries in place of its own while a third tile waits
@@ -327,7 +337,9 @@ impl VineFades {
 
     /// `cell` no longer carries a vine tile: its ramp, if any, ends.
     pub fn forget(&mut self, cell: u32) {
-        self.ramps.remove(&cell);
+        if self.ramps.contains_key(&cell) {
+            std::sync::Arc::make_mut(&mut self.ramps).remove(&cell);
+        }
     }
 
     /// Forget the ramps finished by `now`. A finished ramp with a tile waiting starts the
@@ -335,19 +347,27 @@ impl VineFades {
     /// carries its own tile again and must be packed.
     pub fn retire(&mut self, now: f64, mut started: impl FnMut(u32)) {
         let fade = f64::from(self.fade_s);
-        self.ramps.retain(|&cell, r| {
+        if self.earliest.is_none_or(|start| now - start < fade) { return; }
+        self.earliest = None;
+        std::sync::Arc::make_mut(&mut self.ramps).retain(|&cell, r| {
             if now - r.start < fade {
+                self.earliest = Some(self.earliest.map_or(r.start, |s| s.min(r.start)));
                 return true;
             }
             match r.next.take() {
                 Some(n) => {
                     *r = VineRamp { from: r.to, to: n, start: now, next: None };
+                    self.earliest = Some(self.earliest.map_or(now, |s| s.min(now)));
                     started(cell);
                     true
                 }
                 None => false,
             }
         });
+    }
+
+    pub(crate) fn same_ramps(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.ramps, &other.ramps)
     }
 
     /// `cell`'s old tile and the share of it still shown at `now` (`0..=1`), while it fades.

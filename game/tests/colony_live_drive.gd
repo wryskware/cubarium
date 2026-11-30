@@ -199,8 +199,8 @@ func run() -> void:
 		voxel_m = float(s["voxel_m"])
 	say("loaded: %s" % JSON.stringify(session.query("clock", null)))
 
-	# Colony mode by the dev toggle (F5) so the free camera is on before anyone lands.
-	_key(KEY_F5)
+	# Colony mode by the dev toggle (Shift + backquote) so the free camera is on before anyone lands.
+	_key(KEY_QUOTELEFT, true)
 	await until(func(): return hud.active and bool(view.get("frame_free")), 120.0)
 	site = _anchor(plan.get("site", [40.0, 4.0, 6.0]))
 	if site.is_empty():
@@ -216,7 +216,7 @@ func run() -> void:
 	# The video starts as the colonists land: the dev menu's spawn at the camera's focus.
 	spawn_tick = tick
 	_start_video()
-	_key(KEY_F4)
+	_key(KEY_QUOTELEFT)
 	await frames(4)
 	await still("dev", _rect_box(hud.dev_menu, 40))
 	# The dev menu's spawn edit at the site; up or down a metre at a time until it finds ground.
@@ -226,7 +226,7 @@ func run() -> void:
 		if r is Dictionary and bool(r.get("ok", false)):
 			break
 	await wait_sim(1.0)
-	_key(KEY_F4)
+	_key(KEY_QUOTELEFT)
 
 	var steps: Array = plan.get("steps", [])
 	for st in steps:
@@ -896,9 +896,9 @@ func _click_log(index: int) -> void:
 
 
 func _click_chip(index: int) -> void:
-	var chips: Array = hud.bar.get_children()
+	var chips: Array = hud.rail_rows.get_children()
 	if chips.is_empty():
-		say("SKIP follow: no colonist chips")
+		say("SKIP follow: no colonist rows")
 		return
 	var chip: Control = chips[clampi(index, 0, chips.size() - 1)]
 	var p := chip.get_global_rect().get_center()
@@ -961,11 +961,12 @@ func _auto_stills() -> void:
 
 # --- input -----------------------------------------------------------------------------------
 
-func _key(code: Key) -> void:
+func _key(code: Key, shift := false) -> void:
 	for pressed in [true, false]:
 		var e := InputEventKey.new()
 		e.physical_keycode = code
 		e.keycode = code
+		e.shift_pressed = shift
 		e.pressed = pressed
 		root.push_input(e)
 
@@ -1104,7 +1105,7 @@ func _aim_clear(path: Array, mid: Array, span_m: float) -> void:
 ## and the order card when shown), padded by PANEL_PAD so a crop round the pointer stays clear.
 func _panel_rects() -> Array:
 	var out := []
-	for c in [hud.log_box, hud.bar_scroll, hud.tools, hud.dev_menu, hud.card]:
+	for c in [hud.log_box, hud.log_line, hud.rail, hud.clock, hud.tools, hud.dev_menu, hud.card]:
 		if c != null and c.is_visible_in_tree():
 			out.append(c.get_global_rect().grow(PANEL_PAD))
 	return out
@@ -1205,10 +1206,12 @@ func _rect_box(c: Control, pad: float) -> Array:
 ## The colonist bar's crop: its first chips at a readable scale (16:9 from the bar's left end,
 ## the world under it for context), not the whole 1920-px strip.
 func _bar_box() -> Array:
-	var r: Rect2 = hud.bar_scroll.get_global_rect() if hud.bar_scroll.visible else hud.bar.get_global_rect()
+	# HUD-RAIL: the rail replaced the bar; its crop is the rail's top, at the right.
+	var r: Rect2 = hud.rail.get_global_rect()
 	var w := minf(r.size.x + 48.0, 960.0)
 	var x0 := clampi(int(r.position.x - 24.0), 0, 1920 - int(w))
-	return [x0, 0, x0 + int(w), int(w * 9.0 / 16.0)]
+	var y0 := clampi(int(r.position.y - 24.0), 0, 1080 - int(w * 9.0 / 16.0))
+	return [x0, y0, x0 + int(w), y0 + int(w * 9.0 / 16.0)]
 
 
 func _named_box(name: String) -> Array:

@@ -52,14 +52,14 @@ pub(crate) fn begin(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, world: &
         // COLONY C1: the anchored bodies leave the shared phases until the colony phase.
         set_anchored_aside(cx);
         cubarium_voxel::voxel_phase!(FaunaTerrain, { terrain(cx, &view) });
-        // WX4: who is asleep this tick is settled before anything is paid, so the
-        // upkeep, the controller stage and the act all read the same answer.
         cubarium_voxel::voxel_phase!(FaunaMaintenance, { crate::pack::renew_dens(cx, &view, glowcap) });
     });
     cubarium_voxel::voxel_phase!(FaunaMaintenance, {
         // ECS-S8a: the frozen point the passes read the other bodies from (after the
         // terrain and the dens, as the old scatter was).
         bodies.to_frozen(fauna);
+        // WX4: who is asleep this tick is settled before anything is paid, so the
+        // upkeep, the controller stage and the act all read the same answer.
         circadian(fauna, bodies, &view, &flora.view(), clock_on, daylight, threads);
         rain_latch(fauna, bodies, sky.rain_m_per_s, threads);
         maintenance(fauna, bodies, threads);

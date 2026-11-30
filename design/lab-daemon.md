@@ -191,7 +191,7 @@ expression parsing, hooks, cancellation, and reporting stay in the core.
 | `liveness` | `{stall_min, paths: [globs]}` (output growth) or `{stall_min, minute_file}` (census minute); a stalled task is stopped and reported |
 | `timeout_h` | systemd `RuntimeMaxSec`; quick tasks are capped at `[lab] quick_timeout_min` and labd also stops them itself |
 | `est_h` | wall estimate for ETAs and the EC2 estimate |
-| `retries`, `resume_argv` | after host loss (spot reclaim, a dead unit), requeue up to `retries` times with `resume_argv` |
+| `retries`, `resume_argv` | requeue ordinary task losses up to `retries` times with `resume_argv`; spot losses, detected host reboots and planned EC2 downs requeue without spending retries |
 | `produces` | `{key: path relative to outputs}`; on success the core copies the file into the artifact cache |
 | `hidden` | wrap in `scripts/hidden.sh` (private Xvfb), local host only |
 | `rlimit_as_gb`, `cwd`, `env`, `meta` | address-space limit (the training ceiling), working dir, extra env, kind-private data |
@@ -250,7 +250,7 @@ end to end with no core edit.
   `scripts/lab/README.md` (Build before reserving the GPU).
 - **build**: `cargo build` of one target at one commit, cached as `binary:<commit>:<arch>:<target>`.
   It runs `labkit/snaprun.py` as a task. Other arches build natively on their host from a
-  `source:<commit>` archive (EC2; untested against AWS).
+  `source:<commit>` archive (EC2).
 - **cargo-test**: a suite (default `cargo nextest run --workspace --exclude cubarium-gpu`)
   in a build slot (local) or snapshot tree (remote), on desktop or eidolon. Remotes use the same `source:<commit>` archive
   provider as cross-arch builds, unpack into `<root>/trees/<sha16>`, and keep a warm
@@ -291,6 +291,11 @@ end to end with no core edit.
   `--resume`. A lost batch is retried once with `--resume`, and `resume = DIR` continues an
   old one. Outputs live in `batch-task/batch`, with wrapper logs in `batch-task`;
   saved manifest commands and input paths are remapped when resuming on another host.
+- **library**: grows saved starts from a pinned commit, one resumable L3 task per seed,
+  and publishes complete, liveness-checked checkpoints at the requested `ages` (simulation
+  minutes). `lab library` lists them; A/B specs use `start_library` to fork both arms
+  from the same grown save. This is implemented in `labkit/kinds/library.py` and
+  `labkit/library.py`; see `scripts/lab/README.md` (Forks from the saved-start library).
 
 ## Placement
 
@@ -469,9 +474,12 @@ tests: `tests/test_pause_gpu.py`.
 
 ### GPU
 
-- **Slot.** `gpu = true` on a task needs a free GPU slot (`gpus` in a host's inventory; default
-  1 on a local host, 0 elsewhere). A running, frozen or paused GPU task holds its slot, so GPU
-  tasks remain exclusive unless sharing is enabled (see `scripts/lab/README.md`).
+- **Slot.** `gpu = true` (or `"5090"`) selects the 5090; `"5080"` selects the display GPU,
+  and `"3070"` selects eidolon's GPU. Named lanes come from `gpu_lanes` in host inventory;
+  legacy `gpus` inventory falls back to the 5090 lane. The 5080 requires a positive
+  `vram_gb` budget; the 3070 always shares by budget, and the 5090 shares only with
+  `gpu_share = true`. A running, frozen or paused GPU task keeps its claim.
+  Sharing, VRAM guards and timing rules are in `scripts/lab/README.md`.
   A task kept off every host only by a taken GPU waits as `waiting for
   the GPU on HOST` and reserves no CPU threads.
 - **Lane.** A GPU task of at most `[lab] gpu_lane_max_threads` (8) threads that fits a host now
@@ -490,9 +498,25 @@ tests: `tests/test_pause_gpu.py`.
 - **Flagging and the fault guard** (2026-10-21 desktop freeze: three unflagged GPU jobs ran while
   the kernel logged NVRM Xid 109 for 30 minutes). `lab submit` infers `gpu = true` from a spec's
   argv, scripts and binaries, every planned task gets the same check, `gpu = false` opts out; labd
-  watches the kernel log and GPU task logs and, on the first fault, stops the host's GPU tasks and
-  holds its GPU lane until `lab gpu resume`. Rules, sources and commands: `scripts/lab/README.md`
+  watches the kernel log and GPU task logs and, on a fault, stops the affected lane's GPU tasks and
+  holds that lane until `lab gpu resume LANE` (for example `desktop-5080`). Other lanes
+  and CPU work continue. Rules, sources and commands: `scripts/lab/README.md`
   (GPU); code `labkit/gpuguard.py`; tests `tests/test_gpu_guard.py`.
+
+### Releasing idle ComfyUI memory
+
+A local host's optional `evict` list contains entries with `name`, `kind = "comfyui"`, an
+HTTP base `url`, and an optional `gpu` lane. The desktop uses it when live RAM stalls a
+task or a task needs the 5090. labd checks that both ComfyUI queues are empty immediately
+before asking it to unload models and release memory, at most once per entry per minute.
+Pending tasks show the result in their wait reason as the worker completes. Each release
+attempt has an `evict-release` event, with free VRAM readings in bytes when available for GPU requests.
+
+HTTP runs on labd's worker pool with up to two seconds per call. Pending-task requests
+run asynchronously. Before a GPU launch, labd can spend up to seven seconds total in a
+scheduling pass on the handoff, including up to five seconds of VRAM sampling after the
+request. The existing GPU guard decides admission. An unavailable or busy ComfyUI, a failed
+request, or an unchanged VRAM reading lets an admitted task launch.
 
 ## Execution, restart, reconcile
 
@@ -840,9 +864,9 @@ labd did not measure (before 2026-10-20) goes in with `lab budget transfer GB --
      may resume at home. An instance without S3 keeps mirroring every checkpoint home
      (compressed): home then holds the only copy a spot loss leaves. LAN hosts are unchanged.
 
-v1 is tested only against a mocked `aws-graviton.sh` and a local stand-in for the host. No
-instance was launched. The first real launch is still unwatched until someone runs it.
-Watch it end to end: bootstrap, native build, local preflight, simulation, fetch, down.
+The initial v1 checks used a mocked `aws-graviton.sh` and a local stand-in for the host.
+That validation scope predates the real EC2 operation and incidents recorded above;
+it is not a current claim that no instance has run.
 
 ## Later kinds
 
@@ -861,10 +885,6 @@ Each is one module; none needs a core change.
   generation when its tasks are all done, and `Spawn`s the next generation. A staged
   liveness check after the first segment stops a broken map early. `eco_search --resume`
   maps to `resume_argv`.
-- **library** (saved-start libraries): one founding task per seed. Each `produces`
-  `start:<map>:<seed>:<commit>` keys, so other jobs name those keys as `inputs` and the
-  library is built once. A provider in the kind module (`PROVIDERS = {"start": ...}`)
-  makes a missing start trigger its founding job.
 - **captures** (`--gpu-target headless`, `--gpu-capture DIR`, `voxel_specimens --gpu`):
   one `local_only` task, `hidden = true` only when a window is truly needed. `done_marker`
   points at the last frame or the MP4. `finish` returns the MP4's absolute path for the
@@ -873,6 +893,5 @@ Each is one module; none needs a core change.
 ## Not in v1
 
 These remain open:
-- a real EC2 launch;
 - mechanism-specific remote liveness beyond the existing minute/output-growth probes;
 - inotify for `lab wait`.

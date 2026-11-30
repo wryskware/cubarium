@@ -1,7 +1,8 @@
 //! WATER-V2 (2026-10-25, `design/water-v2-2026-10-25.md`): the free camera's water drawn from
 //! what the frame already holds instead of traced through the voxel world per pixel
 //! (`shaders/rcore_water_screen.wgsl`'s `waterScreen`, in place of `waterShade` and
-//! `waterExtra`). The low-level default stays traced: [`super::CoreLook::water_screen`] `None` draws today's water.
+//! `waterExtra`). The low-level default stays traced: with both [`super::CoreLook::water_screen`]
+//! and [`super::CoreLook::water_weather`] `None`, it draws today's water.
 //!
 //! - The mirror is a bounded march over the frame's depth (screen space), fading to the sky
 //!   passes' sky where it leaves the picture or runs out; Fresnel sets its share.

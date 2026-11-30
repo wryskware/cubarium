@@ -5,8 +5,9 @@
 //! exchange that was `exchange_inner_with_masks` — heads from the packed full stack
 //! (package H), head through submerged water ([`HEAD_PASSES`] Jacobi passes), offers
 //! across four faces and down with displacement up the neighbour's void run, package P's
-//! per-stack caps and Jacobi division, and the destination's acceptance. The rule is
-//! unchanged; the **data layout is restructured** so that each phase is a function of
+//! per-stack caps and Jacobi division, and the destination's acceptance. The rule now also
+//! limits head propagation to confined rows and applies a deadband and floor retention;
+//! the **data layout is restructured** so that each phase is a function of
 //! one column:
 //!
 //! - the wet cells are per-column row masks ([`Field::wet`], maintained by the host's wet
@@ -36,6 +37,8 @@
 //! holds to rounding: every volume one cell loses another gains.
 
 pub mod column;
+pub mod marks;
+pub use marks::Marks;
 #[cfg(not(target_arch = "nvptx64"))]
 pub mod host;
 #[cfg(not(target_arch = "nvptx64"))]
@@ -291,7 +294,7 @@ pub struct Field<'a, L = Stride> {
     pub drive: &'a [f64],
 }
 
-/// The two numbers the exchange takes from the world's config.
+/// The exchange's spreading threshold, transfer cap, deadband and floor retention depths.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Params {
     /// Package C's spreading depth in cell units: a giver shallower than this makes no

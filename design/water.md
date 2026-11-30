@@ -6,6 +6,40 @@ decision_refs: []
 
 # Water: rain, flow, pools
 
+## Current voxel implementation (2026-10-31)
+
+The voxel world uses `crates/cubarium-voxel/src/water.rs` and the rules in
+`crates/cubarium-rules/src/water/`. Its ticks are 0.05 s (20 Hz), with four hydraulic
+substeps by default: rain, evaporation, then infiltration → fall → exchange
+per substep, followed by drainage → water table → spring → outlet. The default
+`cubarium-voxel-sim` schedule overlaps this water leg with biology reading the
+previous water state; plant withdrawals settle after both legs.
+
+- **Films hold still horizontally.** WATER-FILM (`36f35ea9`) retains 2 mm over
+  rock/bedrock and 4 mm over soil by default; only excess water spreads. Films
+  still fall, infiltrate, evaporate and supply plant drinks. The separate
+  `MIN_SPREAD_DEPTH_M = 1.25e-7 m` cutoff now governs water over void or water
+  that is not full, rather than films resting on a floor.
+- **Virtual pipes are enabled by default.** They move supported sky-open water
+  between columns; covered passages retain the local exchange. `film_hold_m`
+  defaults to 0.5 mm above retention, pinning a draining film's pipe face.
+- **Sleeping water is enabled by default** (`1482711f`): fall and exchange skip
+  resting columns until they wake. `free_flow_deadband` defaults to `1e-4` cells
+  of head with sleep either on or off; at 0.125 m voxels this is 12.5 µm.
+- **Budget and weather depend on configuration.** Closed-budget worlds recycle
+  water through atmosphere, cloud, aquifer and Core stores; open-budget worlds
+  book rain and losses externally. Voxel weather uses its own day, climate and
+  rain-event model, rather than the flat-world moisture blobs below.
+
+Source defaults are in `crates/cubarium-voxel/src/config.rs`; schedule order is
+in `crates/cubarium-voxel-sim/src/lib.rs`. The dated
+[pipes record](water-pipes-2026-10-20.md) describes that implementation in detail.
+
+## Legacy flat-world design (September 2026)
+
+The rest of this page describes `cubarium-core`'s surface world, not the voxel
+water model or its current defaults.
+
 Wrysk asked for water on the cube: pooling in low places, rain, and flow,
 "even if it's just a simulated flow". This note is the design Fable chose. It
 is `leaning`, adopted for implementation under Wrysk's task authorization.

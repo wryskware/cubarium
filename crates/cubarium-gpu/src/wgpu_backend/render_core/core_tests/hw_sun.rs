@@ -217,6 +217,88 @@ mod traced {
         rig.no_errors();
     }
 
+    /// RF-SWITCH 4a (render-feed plan §2.4): **plant shadows land on terrain under the hardware
+    /// sun with the plants in no mesh.** The stoppers' world in the volume, its meshes made
+    /// from the terrain alone (as the encoder's classes make them: no stop geometry). The app's
+    /// sun ([`SunPath::HardwarePlantMarch`]: the terrain traced, then the march over the plant
+    /// bricks) draws the march's picture within 10 pixels at every view and says it traced;
+    /// the full query ([`SunPath::Hardware`]), with nothing to stop it, loses the shadows.
+    /// Rejects a plant march that never runs (shadows gone), and one that stops on terrain the
+    /// trace already passed.
+    #[test]
+    fn plant_shadows_land_on_terrain_under_the_hardware_plant_march() {
+        let scene = stoppers();
+        let Some((rig, mut core)) = traced_rig(&scene) else { return };
+        let mut terrain = scene.clone();
+        for t in terrain.cells.iter_mut() {
+            if t.material() == 0 {
+                *t = VoxelTexel::default();
+            }
+        }
+        let (mut rows, mut lost) = (Vec::new(), 0);
+        for (what, view) in views() {
+            let march = mesh_shot(&rig, &mut core, &terrain, &view, mesh(SunPath::March));
+            let plant_march = mesh_shot(&rig, &mut core, &terrain, &view, mesh(SunPath::HardwarePlantMarch));
+            assert!(core.hardware_sun_drawn(), "{what}: the plant march frame did not trace");
+            let full = mesh_shot(&rig, &mut core, &terrain, &view, mesh(SunPath::Hardware));
+            rows.push((what, differing(&plant_march, &march)));
+            lost += differing(&full, &march);
+        }
+        let bad: Vec<_> = rows.iter().filter(|(_, d)| *d > 10).collect();
+        assert!(bad.is_empty(), "views where the plant march differs from the march at over 10 pixels: {bad:?} (all {rows:?})");
+        assert!(lost >= 50, "fixture: with no stop geometry the full query loses the plants' shadows at only {lost} pixels");
+        rig.no_errors();
+    }
+
+    /// STEP4-MEASURE: **the timing-only terrain sun traces the terrain alone.** The stoppers'
+    /// world in the volume, its meshes from the terrain alone (as the app's are under the
+    /// render feed). [`SunPath::HardwareTerrain`] compiles on its first frame and says it
+    /// traced. Taking casters away only adds light: against the app's sun (the terrain, then
+    /// the plant march) it is darker at no more than 10 pixels over all views, and lighter at
+    /// 50 or more (the plants' shadows gone). The terrain pillars' shadows stay: it is darker
+    /// than the march of the world with no stamped cells at no more than 10 pixels where
+    /// that world shows the same surface. Rejects a terrain sun that falls back to the march
+    /// (its pipelines never compiled), still marches the plant bricks, or drops terrain.
+    #[test]
+    fn the_terrain_sun_traces_the_terrain_alone() {
+        let scene = stoppers();
+        let Some((mut rig, mut core)) = traced_rig(&scene) else { return };
+        let mut terrain = scene.clone();
+        for t in terrain.cells.iter_mut() {
+            if t.material() == 0 {
+                *t = VoxelTexel::default();
+            }
+        }
+        let lum = |s: &Shot, p: usize| -> i32 { (0..3).map(|c| i32::from(s.rgba[4 * p + c])).sum() };
+        let (mut darker, mut lighter) = (0, 0);
+        let mut alones = Vec::new();
+        for (what, view) in views() {
+            let alone = mesh_shot(&rig, &mut core, &terrain, &view, mesh(SunPath::HardwareTerrain));
+            assert!(core.hardware_sun_drawn(), "{what}: the terrain sun's frame did not trace");
+            let app = mesh_shot(&rig, &mut core, &terrain, &view, mesh(SunPath::HardwarePlantMarch));
+            darker += (0..alone.surface.len()).filter(|&p| lum(&alone, p) + 4 < lum(&app, p)).count();
+            lighter += (0..alone.surface.len()).filter(|&p| lum(&alone, p) > lum(&app, p) + 4).count();
+            alones.push(alone);
+        }
+        assert!(darker <= 10, "the terrain sun is darker than the app's sun at {darker} pixels: it adds shade");
+        assert!(lighter >= 50, "the terrain sun is lighter than the app's sun at only {lighter} pixels: it still marches the plants");
+        let mut bare = scene.clone();
+        for t in bare.cells.iter_mut() {
+            if t.material() == 0 {
+                *t = VoxelTexel::default();
+            }
+        }
+        load_leafy(&mut rig, &bare);
+        core.rebuild_bricks(&rig.gpu).unwrap();
+        let mut lost_terrain = 0;
+        for ((_, view), alone) in views().into_iter().zip(&alones) {
+            let open = mesh_shot(&rig, &mut core, &bare, &view, mesh(SunPath::March));
+            lost_terrain += (0..open.surface.len()).filter(|&p| open.surface[p] == alone.surface[p] && lum(alone, p) > lum(&open, p) + 4).count();
+        }
+        assert!(lost_terrain <= 10, "the terrain sun is lighter than the bare world's march at {lost_terrain} pixels: it drops terrain shadows");
+        rig.no_errors();
+    }
+
     /// An edit that changes only stamped cells rebuilds no terrain BLAS (a stamped cell is
     /// never terrain, so no terrain quad depends on it) but does rebuild the stop geometry of
     /// the chunks it touches; a terrain dig rebuilds a terrain BLAS; and after both, the traced

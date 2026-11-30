@@ -437,8 +437,8 @@ pub(super) fn carry_riders(fauna: &mut crate::live::Cx<'_>) {
     }
 }
 
-/// One respiration on the boundary: the total and its one split, the same addend at the
-/// same point, so the three splits sum to the total to the bit.
+/// One respiration on the boundary: the total and its named split, except provisioning
+/// loss, which is included only in the total and the provisioning readouts.
 pub(super) fn book_respired(l: &mut crate::FaunaLedger, paid: f64, kind: Respiration) {
     l.respired_out += paid;
     match kind {
@@ -461,8 +461,8 @@ pub(crate) fn book_provision_loss(l: &mut crate::FaunaLedger, organic: f64, ener
     l.heat_out += energy;
 }
 
-/// Step 2, last: every animal whose age is a multiple of [`crate::LifeConfig::gut_void_s`]
-/// (30 s) empties its gut
+/// Step 2: every animal whose age is a multiple of the tick period converted from
+/// [`crate::LifeConfig::gut_void_s`] (default 30 s) empties its gut
 /// onto its own face as litter. Birth ticks stagger the voids; a gut holding only mineral
 /// goes straight to the soluble pool (the flora layer's zero-organic deposit rule).
 ///
@@ -1323,8 +1323,11 @@ pub(super) struct Upkept {
 }
 
 /// Step 2: **healing** (predation §2.4). A wound heals at [`crate::PredationConfig::wound_heal_per_s`],
-/// each unit costing [`crate::PredationConfig::heal_cost`] × its body out of the **reserve** alone: a body
+/// each unit costing [`crate::PredationConfig::heal_cost`] (or its lineage's
+/// [`crate::FounderPhysiology::heal_cost`]) × its body out of the **reserve** alone: a body
 /// whose reserve cannot pay heals only as far as it can, and a starving one not at all.
+/// CARE-COSTS: only the reserve above [`crate::PredationConfig::heal_reserve_floor`] × its cap
+/// pays; at or under the floor the wound waits until the reserve rises past it.
 ///
 /// **ECS-S1b's template port, in component mode** (design/fauna-ecs-plan-2026-10-19.md §2):
 /// 1. enter component mode (`to_components`: the roster scattered into the bodies if it is
@@ -1343,10 +1346,22 @@ pub(super) fn heal(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, threads: 
         if !(a.wound > 0.0) || !(a.reserve > 0.0) || !(a.body > 0.0) {
             return;
         }
-        let unit = cfg.heal_cost * a.body;
+        // CARE-COSTS: the lineage's own cost, and the reserve above the healing floor. With
+        // the floor 0 the available reserve is the reserve itself, so the old path is exact.
+        let heal_cost = a.founder.and_then(|f| config.founder(f).heal_cost).unwrap_or(cfg.heal_cost);
+        let floor = if cfg.heal_reserve_floor > 0.0 {
+            cfg.heal_reserve_floor * crate::body::effective_config(config, a).reserve_of(a.body)
+        } else {
+            0.0
+        };
+        let available = a.reserve - floor;
+        if !(available > 0.0) {
+            return;
+        }
+        let unit = heal_cost * a.body;
         let mut healed = a.wound.min(cfg.wound_heal_per_s * DT);
-        if unit > 0.0 && healed * unit > a.reserve {
-            healed = a.reserve / unit;
+        if unit > 0.0 && healed * unit > available {
+            healed = available / unit;
         }
         if !(healed > 0.0) {
             return;

@@ -578,6 +578,47 @@ fn a_hosts_death_drops_its_larvae_to_litter() {
     layers_close(&fauna, &flora);
 }
 
+#[test]
+fn an_understorey_host_feeds_its_larvae_until_the_stand_is_gone() {
+    let world = world(40, 64, 16);
+    let mut fc = flora_config();
+    fc.bloomcrown.crown_height_m = [3.0; 2];
+    fc.vaulttree.crown_height_m = [1.0; 2];
+    let site = Site { x: 20, y: 2, z: 8 };
+    let mut flora = Flora::new(fc.clone());
+    assert!(flora.apply(&world, FloraCommand::Seed {
+        x: 20, z: 8, species: Plant::Bloomcrown, wood: fc.bloomcrown.wood_max,
+    }));
+    assert!(flora.apply(&world, FloraCommand::SeedBeneath {
+        site, species: Plant::Vaulttree, wood: fc.vaulttree.wood_max,
+    }));
+    let fv = flora.view();
+    let tree = *fv.understorey_at(site).expect("fixture: the lower crown");
+    let top_leaf = fv.stand_at(site).unwrap().foliage;
+    assert!(crate::larva::stand_hosts(&fv, &tree));
+
+    let mut fauna = Fauna::new(with_larva(|t| {
+        t.death_per_s = 0.0;
+        t.crowd_death_per_s = 0.0;
+    }));
+    let egg = fauna.config().founder(BW).core.reproduction.egg_organic;
+    let age = incubation(&fauna) + DT;
+    let host = LarvaHost::Stand(tree.id);
+    put(&mut fauna, host, site, None, (15.0, egg, age));
+    field_step(&mut fauna, &world, &mut flora);
+    let fv = flora.view();
+    let eaten = tree.foliage - fv.understorey_at(site).unwrap().foliage;
+    assert!(eaten > 0.0);
+    close(ledger(&fauna).leaf_vaulttree, eaten, "feeding withdraws from the host's crown");
+    assert_eq!(fv.stand_at(site).unwrap().foliage, top_leaf);
+    assert_eq!(ledger(&fauna).died_host, 0.0);
+
+    let remaining = fauna.view().larvae.host(host).unwrap().count();
+    assert!(flora.apply(&world, FloraCommand::Clear { x: 20, z: 8 }));
+    field_step(&mut fauna, &world, &mut flora);
+    close(ledger(&fauna).died_host, remaining, "host loss follows removal");
+}
+
 /// **A standing host that offers no leaf keeps its larvae, which starve; a host that is gone
 /// drops them** (LARVA-FIX). A vine stripped of every leaf, and a vaulttree stripped of its
 /// edible foliage, keep their hatched larvae: they lose tissue to upkeep each step and die
@@ -676,7 +717,7 @@ fn founding_places_no_cohort_on_a_host_that_offers_no_leaf() {
         let _ = flora.crop(*f, 1.0e9);
     }
     let _ = flora.take_foliage_by_insects(bare_tree.0, 1.0e9);
-    let mut fauna = Fauna::new(FaunaConfig::default());
+    let mut fauna = Fauna::new(with_larva(|t| t.vaulttree_share = 0.5));
     assert!(fauna.apply(
         &world,
         Command::IntroduceAloft { pose: Pose { x: 4.0, z: 2.0, heading_rad: EAST, y_m: 1.25 }, founder: BW, stores: StartingStores::FULL },
@@ -687,12 +728,58 @@ fn founding_places_no_cohort_on_a_host_that_offers_no_leaf() {
     let f = fauna.view().larvae;
     assert!(f.host(LarvaHost::Stand(bare_tree.1)).is_none(), "none on the leafless vaulttree");
     assert!(f.host(LarvaHost::Vine(bare_vine)).is_none(), "none on the leafless vine");
-    assert!(f.host(LarvaHost::Stand(leafy_tree.1)).is_some(), "the leafy vaulttree takes some");
+    let crown = f.host(LarvaHost::Stand(leafy_tree.1)).expect("the leafy vaulttree takes some");
+    let fv = flora.view();
+    let stand = fv.stand_at(leafy_tree.0).unwrap();
+    assert_eq!(crown.crown_fullness, crate::larva::crown_fullness(&fv, stand));
     assert!(f.host(LarvaHost::Vine(leafy_vine)).is_some(), "the leafy vine takes some");
     layers_close(&fauna, &flora);
 }
 
 // ------------------------------------------------------------------ 7. the host share
+
+#[test]
+fn first_loaded_sample_reports_crown_area_and_larvae_outside_colony_reach() {
+    let world = world(40, 64, 16);
+    let mut flora = Flora::new(flora_config());
+    let (site, id) = vaulttree(&mut flora, &world, 20, 8);
+    let mut fauna = Fauna::new(FaunaConfig::default());
+    let egg = fauna.config().founder(BW).core.reproduction.egg_organic;
+    let host = LarvaHost::Stand(id);
+    let n = 11.5;
+    put(&mut fauna, host, site, None, (n, egg, 0.0));
+    field_step(&mut fauna, &world, &mut flora);
+    let bytes = crate::snapshot::encode(&fauna);
+    let back = crate::snapshot::decode(&bytes).expect("the fauna layer loads");
+    assert!(back.world_geometry.is_none(), "fixture: no first tick after load");
+    let fv = flora.view();
+    let stand = fv.stand_at(site).unwrap();
+    let want_area = fv.edible_foliage(stand) * back.config().colony.leaf_m2_per_foliage;
+    assert!(want_area > 0.0);
+    let want_count = fauna.view().larvae.host(host).unwrap().count();
+    let reach = crate::colony::reach_census(&back, &fv, world.config());
+    assert_eq!(reach.in_tree, 0.0, "the fixture has no colonies");
+    close(reach.out_tree, want_count, "larvae outside colony reach");
+    close(reach.mean_crown_m2, want_area, "mean area of the one crown");
+}
+
+#[test]
+fn founding_respects_the_host_share_endpoints() {
+    let world = world(40, 64, 16);
+    let mut flora = Flora::new(flora_config());
+    let (_, tree) = vaulttree(&mut flora, &world, 20, 8);
+    let (vine, _) = vine(&mut flora, &world);
+    for (share, want) in [(0.0, LarvaHost::Vine(vine)), (1.0, LarvaHost::Stand(tree))] {
+        let mut fauna = Fauna::new(with_larva(|t| t.vaulttree_share = share));
+        assert!(fauna.apply(
+            &world,
+            Command::IntroduceAloft { pose: Pose { x: 4.0, z: 2.0, heading_rad: EAST, y_m: 1.25 }, founder: BW, stores: StartingStores::FULL },
+        ));
+        assert!(fauna.found_larvae(&world, &flora, BW) > 0.0);
+        let got: Vec<_> = fauna.view().larvae.hosts().map(|(&key, _)| key).collect();
+        assert_eq!(got, [want]);
+    }
+}
 
 /// **A share of 0 or 1 lays only on vines or only on vaulttrees when both are in range**
 /// (§7): a ready bellwing with a leafy vine and a crowned vaulttree both within its nest
@@ -869,7 +956,10 @@ fn a_bellwing_lays_into_the_field_and_no_juvenile_body_is_made() {
     }
     assert_eq!(fauna.view().ledger.clutches_by_founder[BW.index()], 1, "it laid ({n} ticks)");
     assert!(fauna.view().clutches.iter().all(|c| c.lineage != BW), "no bellwing clutch on a face");
-    assert!(fauna.view().larvae.host(LarvaHost::Stand(tree.1)).is_some(), "its eggs are larvae on the tree");
+    let larvae = fauna.view();
+    let host = larvae.larvae.host(LarvaHost::Stand(tree.1)).expect("its eggs are on the tree");
+    let fv = flora.view();
+    assert_eq!(host.crown_fullness, crate::larva::crown_fullness(&fv, fv.stand_at(tree.0).unwrap()));
     let births = fauna.view().ledger.births;
     let (body, _) = emerge(&fauna);
     // Up to the emergence (incubation and a 600 s larval period on the field's clock).

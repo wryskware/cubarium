@@ -43,7 +43,7 @@ impl Rng {
 /// bloomcrowns and lanternberries in flower and glowcaps with caps scattered over it; the
 /// plant layer on a clock of `STEP_EVERY` ticks. `(world, flora, vine faces, glowcap sites,
 /// flowering stand sites)`.
-fn scene(seed: u64) -> (World, Flora, Vec<Face>, Vec<Site>, Vec<Site>) {
+pub(super) fn scene(seed: u64) -> (World, Flora, Vec<Face>, Vec<Site>, Vec<Site>) {
     scene_on(seed, cubarium_voxel::Topology::Ring)
 }
 
@@ -69,7 +69,9 @@ fn scene_on(seed: u64, topology: cubarium_voxel::Topology) -> (World, Flora, Vec
             world.apply(WorldCommand::SetMaterial { x: i64::from(WALL_X), y, z, material: Material::Rock });
         }
     }
-    let mut fc = FloraConfig { step_every: STEP_EVERY, ..FloraConfig::default() };
+    // The whole step's clock: these read the beacons' live path between plant steps, and
+    // spread (PLANT-SPREAD) every tick is some slice's step.
+    let mut fc = FloraConfig { step_every: STEP_EVERY, plant_slices: 1, ..FloraConfig::default() };
     for sp in [Species::Bloomcrown, Species::Lanternberry] {
         fc.species_mut(sp).nectar_per_s = 1e-3;
         fc.species_mut(sp).nectar_cap = 2e-3;
@@ -427,5 +429,128 @@ fn local_light_readings_equal_roster_scan_at_seams_edges_and_after_changes() {
             }
         }
         assert!(readings > 0, "fixture sees moving bodies");
+    }
+}
+
+/// **FAUNA-MAPS M2: the plant clock's listed read is the whole live read** (`Beacons::refresh_clocked`):
+/// the change list's entries re-read between plant steps leave every entry, share, place in the
+/// list and query as the whole read and a fresh build leave them, through withdrawals of every
+/// kind (and two refreshes a tick, the second a no-op), on a ring and a torus; and the listed
+/// read is what answers between steps.
+#[test]
+fn the_listed_read_equals_the_whole_read_and_a_fresh_build() {
+    for (seed, topology) in [(3, cubarium_voxel::Topology::Ring), (17, cubarium_voxel::Topology::Torus), (4242, cubarium_voxel::Topology::Ring)] {
+        let (mut world, mut flora, faces, glowcaps, flowering) = scene_on(seed, topology);
+        let mut rng = Rng(seed ^ 0x77);
+        let nf = FaunaConfig::default().scent.nectar_full;
+        let (mut listed, mut whole) = (Beacons::default(), Beacons::default());
+        for tick in 0..120 {
+            withdraw(&mut rng, &mut flora, &faces, &glowcaps, &flowering);
+            world.step();
+            flora.step_clocked(&mut world, 1);
+            let (view, fv) = (world.view(), flora.view());
+            listed.refresh_clocked(&view, &fv, nf, true);
+            whole.refresh_clocked(&view, &fv, nf, false);
+            let what = format!("seed {seed} {topology:?} tick {tick}");
+            assert_eq!(listed.list, whole.list, "{what}: the list");
+            assert_eq!(listed.scent, whole.scent, "{what}: the shares");
+            assert_eq!(listed.live, whole.live, "{what}: the live places");
+            assert_eq!(listed.built, whole.built, "{what}: the built entries");
+            let mut fresh = Beacons::default();
+            fresh.refresh(&view, &fv, nf);
+            if topology == cubarium_voxel::Topology::Ring {
+                assert_same(&listed, &fresh, &mut rng, &what);
+            } else {
+                assert_eq!(listed.list(), fresh.list(), "{what}: the list against a fresh build");
+                assert_eq!(listed.scent, fresh.scent, "{what}: the shares against a fresh build");
+            }
+        }
+        assert!(listed.listed > 0, "seed {seed}: the listed read answered ({} listed, {} whole)", listed.listed, listed.whole);
+        assert_eq!(whole.listed, 0, "seed {seed}: the switch off reads whole");
+    }
+}
+
+/// PLANT-SPREAD D: the beacon tree built on the pool is the serial build's, node for node
+/// (bounds, shares to the bit, children, each leaf's entries in order), for random beacons of
+/// both kinds, with ties on every axis, at sizes around the parallel threshold.
+#[test]
+fn the_tree_built_on_the_pool_is_the_serial_tree() {
+    fn same(a: &BeaconNode, b: &BeaconNode) -> bool {
+        let bits = |v: [f64; 3]| v.map(f64::to_bits);
+        bits(a.lo) == bits(b.lo)
+            && bits(a.hi) == bits(b.hi)
+            && a.max_share.to_bits() == b.max_share.to_bits()
+            && a.sum_share.to_bits() == b.sum_share.to_bits()
+            && a.entries == b.entries
+            && match (&a.children, &b.children) {
+                (None, None) => true,
+                (Some(x), Some(y)) => same(&x[0], &y[0]) && same(&x[1], &y[1]),
+                _ => false,
+            }
+    }
+    let mut rng = Rng(41);
+    for n in [0usize, 9, PAR_MIN - 1, PAR_MIN, PAR_MIN + 777, 3 * PAR_MIN] {
+        let list: Vec<Beacon> = (0..n)
+            .map(|_| Beacon {
+                kind: if rng.below(3) == 0 { BeaconKind::Glowcap } else { BeaconKind::Flower },
+                // Coarse coordinates, so many beacons tie on an axis.
+                x: rng.below(40) as f64 * 0.5,
+                z: rng.below(40) as f64 * 0.5,
+                y_m: rng.below(6) as f64 * 0.25,
+                sky: rng.unit(),
+                power: rng.unit(),
+                moving: false,
+                body: 0,
+            })
+            .collect();
+        let scent: Vec<f64> = (0..n).map(|_| rng.unit() * 2.0).collect();
+        let serial = BeaconNode::build(&list, &scent, (0..n).collect());
+        for threads in [1usize, 2, 8] {
+            let par = BeaconNode::build_parallel(&list, &scent, (0..n).collect(), threads);
+            match (&serial, &par) {
+                (None, None) => {}
+                (Some(a), Some(b)) => assert!(same(a, b), "n {n} threads {threads}"),
+                _ => panic!("n {n} threads {threads}: one tree is empty"),
+            }
+        }
+    }
+}
+
+/// FIRST-TICK: a full beacon build split over the pool — the stands and the blooms read in
+/// ranges, each beacon's sky marched on whichever thread reads it — is the serial build:
+/// the same list, scent shares to the bit, sources and bloom members, in the same order. Each
+/// build runs on a fresh clone of the world (a clone's sky memo starts empty, as a load's
+/// does), so every sky is marched inside the split; then again on the warm memo. Ranges of one
+/// item and of two, so every split point falls somewhere, and on a plant layer whose blooms are
+/// not yet indexed (a decoded snapshot: every flower face its own bloom).
+#[test]
+fn a_beacon_build_split_over_the_pool_is_the_serial_build() {
+    type Built = (Vec<Beacon>, Vec<f64>, Vec<Source>, Vec<(u32, Face)>);
+    fn bits(b: &Built) -> (Vec<Beacon>, Vec<u64>, Vec<Source>, Vec<(u32, Face)>) {
+        (b.0.clone(), b.1.iter().map(|x| x.to_bits()).collect(), b.2.clone(), b.3.clone())
+    }
+    let full = FaunaConfig::default().scent.nectar_full;
+    for seed in [5u64, 23] {
+        let (world, flora, ..) = scene(seed);
+        let decoded = cubarium_voxel_flora::snapshot::decode(&cubarium_voxel_flora::snapshot::encode(&flora)).expect("decodes");
+        for (what, layer) in [("stepped", &flora), ("decoded", &decoded)] {
+            let build = |world: &World, split: (usize, usize)| -> Built {
+                let (view, fv) = (world.view(), layer.view());
+                Beacons::build_split(&view, &fv, full, fv.cover.flower_phase_in_slots(), split)
+            };
+            let cold = world.clone();
+            let serial = build(&cold, (1, 1));
+            assert!(serial.0.iter().any(|b| b.kind == BeaconKind::Flower) && serial.3.len() > 1, "fixture {seed} {what}: flowers and blooms");
+            assert!(layer.view().stands.len() >= 4, "fixture {seed} {what}: stands to split");
+            for threads in [2usize, 3, 8] {
+                for min in [1usize, 2] {
+                    let fresh = world.clone();
+                    let split = build(&fresh, (threads, min));
+                    assert_eq!(bits(&split), bits(&serial), "seed {seed} {what}: {threads} threads, ranges of {min}, cold sky");
+                    let warm = build(&fresh, (threads, min));
+                    assert_eq!(bits(&warm), bits(&serial), "seed {seed} {what}: {threads} threads, ranges of {min}, warm sky");
+                }
+            }
+        }
     }
 }

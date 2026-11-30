@@ -34,8 +34,9 @@
 //! **Fruit** (§3.7): on the due tick with `feed`, the sated bite from the stand it holds
 //! (its stem or crown) or else the nearest fruit in the mouth's reach — a fruiting crown
 //! cell ([`Flora::take_stand_fruit`]) or a latticevine face in fruit
-//! ([`Flora::take_fruit`]) — at fruit's yield. `seeds_per_fruit_organic` of the bite (all
-//! three currencies, pro rata) goes into a **gut seed lot** instead of the gut; the lot is
+//! ([`Flora::take_fruit`]) — swallowed raw for later digestion. `seeds_per_fruit_organic`
+//! of a seed-bearing bite (all three currencies, pro rata) goes into a **gut seed lot**
+//! instead of the stomach; the lot is
 //! voided at the body's support face no sooner than `gut_transit_s` after its last meal:
 //! a stand's seeds into that face's seed bank ([`Flora::deposit_seeds`]), a latticevine's
 //! into its vine seed bank ([`Flora::deposit_vine_seeds`]), which founds a vine at the
@@ -223,7 +224,7 @@ fn stem_touched(view: &VoxelView<'_>, fv: &FloraView<'_>, a: &Animal, shape: Sha
     };
     match fv.stands_near(cx.rem_euclid(i64::from(c.width)), cz, c.width, c.depth) {
         Some(near) => {
-            for &k in near {
+            for k in near {
                 consider(&fv.stands[k as usize]);
             }
         }
@@ -1663,7 +1664,7 @@ pub(super) fn roost_reflex<L: crate::own::Rules + ?Sized>(
         }),
         MobilityMode::Ground => {
             let safe = refuge_height_m(&fauna.layer().config);
-            let cands = stands_within(view, fv, &a, glider.roost_search_m, |s| {
+            let cands = stands_within(fauna.layer().core(), view, fv, &a, &glider, glider.roost_search_m, crate::maps::forage::Oracle::Roost, |s| {
                 climbable(fv, s, &glider) && safe_crown(fv, s.site, view.config.voxel_m, safe)
             });
             walk_to_stand(fauna, i, view, fv, &cands, glider.roost_search_m, 0.0, crate::Steer::Roost).map(|(go, _)| go)
@@ -1735,8 +1736,14 @@ fn mountable(y1: u32, high: u32, h: f64, v: f64) -> bool {
 /// front column below the lip; re-read at the teachers' `route_refresh_s`. The
 /// body-specific test is [`ledge_fits`].
 pub(crate) fn ledges_of(fauna: &mut FaunaCore, view: &VoxelView<'_>, fv: &FloraView<'_>) -> Vec<crate::Ledge> {
-    if let Some(list) = ledges_current(fauna) {
-        return list.to_vec();
+    ledges_fresh(fauna, view, fv);
+    fauna.ledges.1.clone()
+}
+
+/// [`ledges_of`] without the copy: the list re-read into `fauna.ledges` when it is due.
+pub(crate) fn ledges_fresh(fauna: &mut FaunaCore, view: &VoxelView<'_>, fv: &FloraView<'_>) {
+    if ledges_current(fauna).is_some() {
+        return;
     }
     #[cfg(feature = "profile")]
     let at = std::time::Instant::now();
@@ -1773,10 +1780,25 @@ pub(crate) fn ledges_of(fauna: &mut FaunaCore, view: &VoxelView<'_>, fv: &FloraV
             gap,
         });
     }
-    fauna.ledges = (Some(fauna.tick), out.clone());
+    fauna.ledges = (Some(fauna.tick), out);
     #[cfg(feature = "profile")]
     cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::LedgesBuild, at, false);
-    out
+}
+
+/// **FAUNA-MAPS M1: the roost ledges whose `kind` end (foot or top) lies within `reach_m` of
+/// `at`**, in the list's order, off the forage index's ledge blocks (`maps::forage`), when it
+/// was built from this read of the list: `Some`; `None` when it was not (the caller then reads
+/// the whole list, as before). Every ledge the list holds within that reach is among them,
+/// in the same order, so a first-best scan over them picks what it picked over the list.
+pub(crate) fn ledges_pick(core: &FaunaCore, view: &VoxelView<'_>, at: (f64, f64), reach_m: f64, kind: crate::maps::forage::Kind) -> Option<Vec<crate::Ledge>> {
+    let (tick, list) = (&core.ledges.0, &core.ledges.1);
+    let ix = &core.maps.forage;
+    if !(core.config.maps.forage && ledges_current(core).is_some() && ix.ledges(view, *tick, list.len())) {
+        return None;
+    }
+    let mut ks = ix.near(at, reach_m, kind);
+    ks.sort_unstable();
+    Some(ks.into_iter().filter_map(|k| list.get(k as usize).copied()).collect())
 }
 
 /// FAUNA-PAR: the roost ledges as [`ledges_of`] would hand them out now without a re-read.
@@ -1835,13 +1857,25 @@ pub(crate) fn on_ledge_top<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usiz
     let ring = view.config.wrap_m();
     let s = shape(&phys, a.body);
     let safe = refuge_height_m(&fauna.layer().config);
-    fauna.ledges(view, fv).iter().any(|l| {
+    let on = |list: &[crate::Ledge]| list.iter().any(|l| {
         let (cx, cz) = crate::pack::centre(l.top, v);
         let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (cx, cz));
         l.top.y == a.site.y && (dx * dx + dz * dz).sqrt() <= s.r + v
             && ledge_fits(l, s, v, glider.roost_ledge_min_m)
             && crate::surface_m(l.top.y, v) - crate::surface_m(l.foot.y, v) > safe
-    })
+    });
+    // FAUNA-MAPS M1: the ledges whose top is within its reach, off the index.
+    match fauna.ledges_near(view, fv, (a.pose.x, a.pose.z), s.r + v, crate::maps::forage::Kind::LedgeTop) {
+        Some(near) => {
+            let got = on(&near);
+            if crate::maps::forage::oracle_on() {
+                let all = fauna.ledges(view, fv);
+                crate::maps::forage::book(crate::maps::forage::Oracle::Roost, on(&all) == got);
+            }
+            got
+        }
+        None => on(&fauna.ledges(view, fv)),
+    }
 }
 
 /// **ROOSTS: a better roost than where it is** (backlog §12, Wrysk 2026-10-08), for a
@@ -1910,7 +1944,7 @@ pub(crate) fn roost_target<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usiz
             .node_near_where(site, crate::pack::centre(site, v), reach, |f| f.y.abs_diff(site.y) <= 1)
             .is_some_and(|goal| graph.components[goal] == graph.components[from])
     };
-    let vault = stands_within(view, fv, &a, budget, |st| {
+    let vault = stands_within(fauna.layer().core(), view, fv, &a, &glider, budget, crate::maps::forage::Oracle::Roost, |st| {
         climbable(fv, st, &glider) && safe_crown(fv, st.site, v, safe)
     });
     for (d, id, site) in vault {
@@ -1926,8 +1960,9 @@ pub(crate) fn roost_target<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usiz
     if class == 1 {
         return None;
     }
+    let pick = |list: &[crate::Ledge]| {
     let mut best: Option<Roost> = None;
-    for l in fauna.ledges(view, fv) {
+    for &l in list {
         if shunned.contains(&ledge_key(&l)) || !ledge_fits(&l, s, v, glider.roost_ledge_min_m)
             || crate::surface_m(l.top.y, v) - crate::surface_m(l.foot.y, v) <= safe {
             continue;
@@ -1946,6 +1981,20 @@ pub(crate) fn roost_target<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usiz
         }
     }
     best
+    };
+    // FAUNA-MAPS M1: the ledges whose foot is within the budget, off the index, in the list's
+    // order (a ledge farther off is passed over by the loop): the same first nearest.
+    match fauna.ledges_near(view, fv, (a.pose.x, a.pose.z), budget, crate::maps::forage::Kind::LedgeFoot) {
+        Some(near) => {
+            let got = pick(&near);
+            if crate::maps::forage::oracle_on() {
+                let all = fauna.ledges(view, fv);
+                crate::maps::forage::book(crate::maps::forage::Oracle::Roost, format!("{:?}", pick(&all)) == format!("{got:?}"));
+            }
+            got
+        }
+        None => pick(&fauna.ledges(view, fv)),
+    }
 }
 
 /// The actions that take body `i` to `roost`: off a perch, toward it (a glide or a climb
@@ -2119,7 +2168,7 @@ pub(super) fn fruit_reflex(fauna: &mut crate::own::Own<'_>, i: usize, view: &Vox
             }
             fare
         };
-        let mut cands: Vec<((f64, u64, Site), crate::crave::Fare)> = stands_within(view, fv, &a, glider.fruit_search_m, |s| climbable(fv, s, &glider) && seen(s))
+        let mut cands: Vec<((f64, u64, Site), crate::crave::Fare)> = stands_within(fauna, view, fv, &a, &glider, glider.fruit_search_m, crate::maps::forage::Oracle::Fruit, |s| climbable(fv, s, &glider) && seen(s))
             .into_iter()
             .map(|c| (c, fv.stands_on(c.2).iter().find(|s| s.id == c.1).map(fare).unwrap_or_default()))
             .collect();
@@ -2157,11 +2206,49 @@ fn vine_fruit_key(view: &VoxelView<'_>, face: VineFace) -> u64 {
     (1 << 63) | (1 << 62) | ((view.config.index(i64::from(face.x), face.y, face.z) as u64) << 3) | dir
 }
 
+/// **The covered face a vine food key names** ([`vine_fruit_key`], FAUNA-MAPS M1): the key
+/// holds the face's cell and side, so the face is looked up there, not found by scanning every
+/// covered face. `None` for a key that is no face key, or a face no vine covers.
+fn face_by_key<'a>(view: &VoxelView<'_>, fv: &FloraView<'a>, id: u64) -> Option<&'a cubarium_voxel_flora::CoveredFace> {
+    if id >> 62 != 0b11 {
+        return None;
+    }
+    let dir = match id & 0b111 {
+        0 => FaceDir::PosX,
+        1 => FaceDir::NegX,
+        2 => FaceDir::PosZ,
+        3 => FaceDir::NegZ,
+        4 => FaceDir::Down,
+        _ => return None,
+    };
+    let cell = ((id & !(0b11 << 62)) >> 3) as usize;
+    let c = view.config;
+    if cell >= c.width as usize * c.depth as usize * c.height as usize {
+        return None;
+    }
+    let (x, y, z) = c.coords(cell);
+    let face = VineFace::new(x, y, z, dir);
+    let cover: &'a cubarium_voxel_flora::Cover = fv.cover;
+    cover.face(face).filter(|cf| vine_fruit_key(view, cf.face) == id)
+}
+
+/// The covered face holding food that food key `id` names: [`face_by_key`], and with the
+/// oracle on the scan of every covered face it replaced, booked as `forage_fruit`.
+fn food_face_by_key<'a>(fauna: &crate::live::See<'_>, view: &VoxelView<'_>, fv: &FloraView<'a>, id: u64) -> Option<&'a cubarium_voxel_flora::CoveredFace> {
+    let got = face_by_key(view, fv, id).filter(|f| face_has_food(fauna, f));
+    if crate::maps::forage::oracle_on() {
+        let cover: &'a cubarium_voxel_flora::Cover = fv.cover;
+        let scan = cover.iter().find(|f| face_has_food(fauna, f) && vine_fruit_key(view, f.face) == id);
+        crate::maps::forage::book(crate::maps::forage::Oracle::Fruit, scan.map(|f| f.face) == got.map(|f| f.face));
+    }
+    got
+}
+
 fn fruit_wall_approach(fauna: &mut crate::own::Own<'_>, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, id: u64) -> Option<Actions> {
     let a = *fauna.me;
     // Both sight and remembered-face approaches must honour the walk's shun list.
     if fauna.walk_shunned(a.id, a.founder?).contains(&id) { return None; }
-    let face = fv.cover.iter().find(|f| face_has_food(fauna, f) && vine_fruit_key(view, f.face) == id)?.face;
+    let face = food_face_by_key(&crate::own::Layer::layer(&*fauna), view, fv, id)?.face;
     wall_approach(fauna, i, view, fv, face, id, crate::Steer::Fruit)
 }
 
@@ -2224,9 +2311,32 @@ type Offer = (f64, u64, Site, (f64, f64, f64), crate::crave::Fare);
 /// (added to the same source's fruit when both are seen there). A vine face offers the beads
 /// of the patch a mouth there reaches (VINE-C: one bite draws on all of them) when `patches`
 /// asks for it (a craving body weighs its offers), else its own.
+///
+/// **FAUNA-MAPS M1**: the stands and wall faces in fruit, and the leafy faces larvae are seen
+/// on, are read off the forage index's blocks within its sight (`maps::forage`) while it
+/// answers for this view, else off the x strips as before; the same offers either way (each
+/// source is tested live as before, and the offers are sorted by distance and unique key).
+/// With the oracle on, both, booked as `forage_fruit`.
 fn fruit_offers(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, range: f64, patches: bool) -> Option<Vec<Offer>> {
     let fauna = &fauna.see();
+    let glider = fauna.config.founder(fauna.animals[i].founder?).glider?;
+    let ix = &fauna.core().maps.forage;
+    if !(fauna.config.maps.forage && ix.plants(view, fv, glider.climb_min_stand_m)) {
+        return fruit_offers_from(fauna, i, view, fv, range, patches, None);
+    }
+    let got = fruit_offers_from(fauna, i, view, fv, range, patches, Some(ix));
+    if crate::maps::forage::oracle_on() {
+        let scan = fruit_offers_from(fauna, i, view, fv, range, patches, None);
+        crate::maps::forage::book(crate::maps::forage::Oracle::Fruit, format!("{scan:?}") == format!("{got:?}"));
+    }
+    got
+}
+
+/// [`fruit_offers`] off the forage index `ix`'s blocks, or off the x strips with none.
+#[allow(clippy::too_many_arguments)]
+fn fruit_offers_from(fauna: &crate::live::See<'_>, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, range: f64, patches: bool, ix: Option<&crate::maps::forage::ForageIndex>) -> Option<Vec<Offer>> {
     use crate::crave::Fare;
+    use crate::maps::forage::Kind;
     let a = fauna.animals[i];
     let founder = a.founder?;
     let phys = *fauna.config.founder(founder);
@@ -2244,7 +2354,11 @@ fn fruit_offers(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, view: &Vox
         // REFLEX-FIX: only the stands in the columns within `range` (every stand farther
         // across is beyond it); the offers are sorted by distance and unique key below, so
         // the order they are gathered in changes nothing.
-        for stand in stands_in_columns(fv, view, a.pose.x, range).filter(|s| s.fruit > 0.0 && climbable(fv, s, &glider)) {
+        let stands: Box<dyn Iterator<Item = &cubarium_voxel_flora::Stand> + '_> = match ix {
+            Some(ix) => Box::new(ix.near((a.pose.x, a.pose.z), range, Kind::Fruit).into_iter().filter_map(|k| fv.stands.get(k as usize))),
+            None => Box::new(stands_in_columns(fv, view, a.pose.x, range)),
+        };
+        for stand in stands.filter(|s| s.fruit > 0.0 && climbable(fv, s, &glider)) {
             let sx = (f64::from(stand.site.x) + 0.5) * v;
             let sz = (f64::from(stand.site.z) + 0.5) * v;
             let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (sx, sz));
@@ -2270,7 +2384,14 @@ fn fruit_offers(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, view: &Vox
         // (a face's front voxel is at most a column off it), read at their slots (a face
         // lookup per wall face cost more than main's scan of every face).
         let col_m = |x: u32| ring.delta((a.pose.x, a.pose.z), ((f64::from(x) + 0.5) * v, a.pose.z)).0.abs();
-        let walls = fv.cover.wall_covered_in_columns(|x| col_m(x) <= range + v);
+        // FAUNA-MAPS: the index's faces by their own column, within `range` and a column.
+        let walls: Box<dyn Iterator<Item = &cubarium_voxel_flora::CoveredFace> + '_> = match ix {
+            Some(ix) => Box::new(ix.near((a.pose.x, a.pose.z), range + v, Kind::FruitFace).into_iter().filter_map(|k| fv.cover.in_slot(k as usize))),
+            None => {
+                let lim = range + v;
+                Box::new(fv.cover.wall_covered_in_columns(move |x| col_m(x) <= lim))
+            }
+        };
         for fruit in walls.filter(|f| f.fruit > 0.0 && !f.face.dir.is_underside()) {
             let face = fruit.face;
             let Some((x, y, z)) = face.front(view) else { continue };
@@ -2301,7 +2422,7 @@ fn fruit_offers(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, view: &Vox
         // column in its body rows at the foot, as for vine fruit), where its mouth reaches
         // them ([`glider_larva_in_reach`]). It was the vine's anchor face alone, so a body
         // beside a vine's low faces did not see larvae its mouth would reach there.
-        let vine_faces = larva_vine_faces(fauna, view, fv, &a, &phys, origin, near, (fx, fz), cos_half);
+        let vine_faces = larva_vine_faces(fauna, view, fv, &a, &phys, origin, near, (fx, fz), cos_half, ix);
         for (host, h) in fauna.larvae.hosts() {
             let Some((_, tissue)) = crate::larva::visible(fauna, *host) else {
                 continue;
@@ -2351,6 +2472,24 @@ fn fruit_offers(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, view: &Vox
     Some(clear)
 }
 
+/// **The covered wall faces (not undersides) a leafy-face search reads** within `reach_m` of
+/// `at` (FAUNA-MAPS M1): the forage index's leafy faces in the blocks around it (`ix`), or with
+/// none every covered wall face in the x columns `col_m` puts within it, as before. Each with
+/// its live record, in no particular order; the reader tests the leaves live.
+fn leafy_wall_faces<'a>(
+    fv: &FloraView<'a>,
+    ix: Option<&crate::maps::forage::ForageIndex>,
+    at: (f64, f64),
+    reach_m: f64,
+    col_m: impl Fn(u32) -> f64 + 'a,
+) -> Box<dyn Iterator<Item = (VineFace, &'a cubarium_voxel_flora::CoveredFace)> + 'a> {
+    let cover: &'a cubarium_voxel_flora::Cover = fv.cover;
+    match ix {
+        Some(ix) => Box::new(ix.near(at, reach_m, crate::maps::forage::Kind::LeafyFace).into_iter().filter_map(move |k| cover.in_slot(k as usize).map(|cf| (cf.face, cf)))),
+        None => Box::new(cover.wall_faces_in_columns(move |x| col_m(x) <= reach_m).filter_map(move |face| cover.face(face).map(|cf| (face, cf)))),
+    }
+}
+
 /// **SP-MEAL: the vine faces a glider sees larvae on** ([`fruit_offers`]): for each vine
 /// holding larvae it would see, its leafy wall face nearest the eye at `origin` within `near`
 /// metres and inside its field (`forward`, `cos_half`) that the body can reach from the ground
@@ -2366,6 +2505,7 @@ fn larva_vine_faces(
     near: f64,
     forward: (f64, f64),
     cos_half: f64,
+    ix: Option<&crate::maps::forage::ForageIndex>,
 ) -> rustc_hash::FxHashMap<cubarium_voxel_flora::VineId, (f64, VineFace, Site, (f64, f64, f64))> {
     let fauna = &fauna.see();
     let mut best: rustc_hash::FxHashMap<cubarium_voxel_flora::VineId, (f64, VineFace, Site, (f64, f64, f64))> = rustc_hash::FxHashMap::default();
@@ -2377,8 +2517,7 @@ fn larva_vine_faces(
     let s = shape(phys, a.body);
     let col_m = |x: u32| ring.delta((a.pose.x, a.pose.z), ((f64::from(x) + 0.5) * v, a.pose.z)).0.abs();
     let mut seen: rustc_hash::FxHashMap<cubarium_voxel_flora::VineId, bool> = rustc_hash::FxHashMap::default();
-    for face in fv.cover.wall_faces_in_columns(|x| col_m(x) <= near + v) {
-        let Some(cf) = fv.cover.face(face) else { continue };
+    for (face, cf) in leafy_wall_faces(fv, ix, (a.pose.x, a.pose.z), near + v, col_m) {
         if !(cf.leafiness > 0.0) || face.dir.is_underside() {
             continue;
         }
@@ -2437,7 +2576,7 @@ fn check_tree(fauna: &mut crate::own::Own<'_>, i: usize, view: &VoxelView<'_>, f
     // `(distance, host, (walk key, the walk's site, the vine face a vine walk goes into))`.
     let mut near: Vec<(f64, LarvaHost, (u64, Site, Option<VineFace>))> = {
         let f = crate::own::Layer::layer(&*fauna);
-        stands_within(view, fv, &a, search, |s| climbable(fv, s, &glider) && crate::treecheck::may_hold_hidden_food(&f, fv, &phys, Host::Stand(s)))
+        stands_within(f.core(), view, fv, &a, &glider, search, crate::maps::forage::Oracle::Check, |s| climbable(fv, s, &glider) && crate::treecheck::may_hold_hidden_food(&f, fv, &phys, Host::Stand(s)))
             .into_iter()
             .map(|(d, id, site)| (d, LarvaHost::Stand(id), (id, site, None)))
             .collect()
@@ -2495,6 +2634,10 @@ fn check_tree(fauna: &mut crate::own::Own<'_>, i: usize, view: &VoxelView<'_>, f
 /// its leafy wall face nearest the body that the body can reach from the ground below it (a
 /// covered face of that column within its body rows at the foot, as for vine fruit):
 /// `(distance, host, (walk key, foot, face))`, in no particular order.
+///
+/// **FAUNA-MAPS M1**: the leafy wall faces off the forage index's blocks within `search_m`
+/// while it answers for this view, else off the x strip as before; the same hosts either way.
+/// With the oracle on, both (sorted, as the check sorts them), booked as `forage_check`.
 fn vine_hosts_within(
     fauna: &(impl crate::live::AsSee + ?Sized),
     view: &VoxelView<'_>,
@@ -2504,6 +2647,33 @@ fn vine_hosts_within(
     search_m: f64,
 ) -> Vec<(f64, crate::larva::LarvaHost, (u64, Site, Option<VineFace>))> {
     let fauna = &fauna.see();
+    let ix = &fauna.core().maps.forage;
+    if !(fauna.config.maps.forage && phys.glider.is_some_and(|g| ix.plants(view, fv, g.climb_min_stand_m))) {
+        return vine_hosts_from(fauna, view, fv, a, phys, search_m, None);
+    }
+    let got = vine_hosts_from(fauna, view, fv, a, phys, search_m, Some(ix));
+    if crate::maps::forage::oracle_on() {
+        let mut scan = vine_hosts_from(fauna, view, fv, a, phys, search_m, None);
+        let mut mine = got.clone();
+        let order = |p: &(f64, crate::larva::LarvaHost, (u64, Site, Option<VineFace>)), q: &(f64, crate::larva::LarvaHost, (u64, Site, Option<VineFace>))| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1));
+        scan.sort_by(order);
+        mine.sort_by(order);
+        crate::maps::forage::book(crate::maps::forage::Oracle::Check, scan == mine);
+    }
+    got
+}
+
+/// [`vine_hosts_within`] off the forage index `ix`'s blocks, or off the x strip with none.
+#[allow(clippy::too_many_arguments)]
+fn vine_hosts_from(
+    fauna: &crate::live::See<'_>,
+    view: &VoxelView<'_>,
+    fv: &FloraView<'_>,
+    a: &Animal,
+    phys: &crate::FounderPhysiology,
+    search_m: f64,
+    ix: Option<&crate::maps::forage::ForageIndex>,
+) -> Vec<(f64, crate::larva::LarvaHost, (u64, Site, Option<VineFace>))> {
     let c = view.config;
     let v = c.voxel_m;
     let ring = c.wrap_m();
@@ -2514,8 +2684,7 @@ fn vine_hosts_within(
     };
     // Per vine: (horizontal distance, 3-D distance, face, foot).
     let mut best: rustc_hash::FxHashMap<cubarium_voxel_flora::VineId, (f64, f64, VineFace, Site)> = rustc_hash::FxHashMap::default();
-    for face in fv.cover.wall_faces_in_columns(|x| col_m(x) <= search_m + v) {
-        let Some(cf) = fv.cover.face(face) else { continue };
+    for (face, cf) in leafy_wall_faces(fv, ix, (a.pose.x, a.pose.z), search_m + v, col_m) {
         if !(cf.leafiness > 0.0) {
             continue;
         }
@@ -2618,8 +2787,18 @@ fn fruit_by_sight(fauna: &mut crate::own::Own<'_>, i: usize, view: &VoxelView<'_
     let food = crate::perception::class::FOOD as usize;
     let m = fauna.percept(a.id).map(|p| p.best[food]).unwrap_or_default();
     let memory = cubarium_voxel::ticks_at_least_one(fauna.config.perception.give_up_s);
-    let fruits = |id: u64| fv.stands.iter().any(|s| s.id == id && (s.fruit > 0.0 || crate::larva::visible(fauna, crate::larva::LarvaHost::Stand(id)).is_some()))
-        || fv.cover.iter().any(|f| face_has_food(fauna, f) && vine_fruit_key(view, f.face) == id);
+    // FAUNA-MAPS M1: the remembered stand at the site its record holds (the walk's site this
+    // reflex wrote with it: the stand's own), the face by its key; with the oracle on, the scans.
+    let remembered = Site { x: m.site.0, y: m.site.1, z: m.site.2 };
+    let stand_fruits = |s: &cubarium_voxel_flora::Stand, id: u64| s.id == id && (s.fruit > 0.0 || crate::larva::visible(fauna, crate::larva::LarvaHost::Stand(id)).is_some());
+    let fruits = |id: u64| {
+        let got = fv.stands_on(remembered).iter().any(|s| stand_fruits(s, id));
+        if crate::maps::forage::oracle_on() {
+            let scan = fv.stands.iter().any(|s| stand_fruits(s, id));
+            crate::maps::forage::book(crate::maps::forage::Oracle::Fruit, scan == got);
+        }
+        got || food_face_by_key(&crate::own::Layer::layer(&*fauna), view, fv, id).is_some()
+    };
     if !(m.known && now.saturating_sub(m.tick) <= memory && fruits(m.id)) {
         return None;
     }
@@ -2687,7 +2866,7 @@ pub(super) fn to_mother<L: crate::own::Rules + ?Sized>(
         let col = ((x / v).floor() as i64).rem_euclid(i64::from(c.width));
         let row = if c.topology.wraps_z() { c.wrap().z((z / v).floor() as i64).unwrap() } else { (z / v).floor().clamp(0.0, f64::from(c.depth.saturating_sub(1))) as u32 };
         match fv.stands_near(col, row, c.width, c.depth) {
-            Some(near) => near.iter().for_each(|&k| consider(&fv.stands[k as usize])),
+            Some(near) => near.for_each(|k| consider(&fv.stands[k as usize])),
             None => fv.stands.iter().for_each(&mut consider),
         }
         best
@@ -2750,7 +2929,7 @@ pub(super) fn refuge_step<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize
         return None;
     }
     let safe = refuge_height_m(&fauna.layer().config);
-    let cands = stands_within(view, fv, &a, search_m, |s| {
+    let cands = stands_within(fauna.layer().core(), view, fv, &a, &glider, search_m, crate::maps::forage::Oracle::Roost, |s| {
         climbable(fv, s, &glider) && safe_crown(fv, s.site, view.config.voxel_m, safe)
     });
     walk_to_stand(fauna, i, view, fv, &cands, search_m, 0.0, crate::Steer::Flee).map(|(go, _)| go)
@@ -2758,18 +2937,48 @@ pub(super) fn refuge_step<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize
 }
 
 /// The stands `keep` accepts within `search_m` of body `a` (straight, across the ring),
-/// nearest first: `(distance, id, site)`.
+/// nearest first: `(distance, id, site)`. `keep` accepts only stands [`climbable`] for
+/// `glider` (every caller's does).
+///
+/// **FAUNA-MAPS M1**: read off the forage index's climbable stands in the blocks within
+/// `search_m` (`maps::forage`) while it answers for this view, else the x strip as before; the
+/// same stands either way, sorted alike. With the oracle on, both, booked as `check`.
+#[allow(clippy::too_many_arguments)]
 fn stands_within(
+    core: &FaunaCore,
     view: &VoxelView<'_>,
     fv: &FloraView<'_>,
     a: &Animal,
+    glider: &Glider,
     search_m: f64,
+    check: crate::maps::forage::Oracle,
     keep: impl Fn(&cubarium_voxel_flora::Stand) -> bool,
+) -> Vec<(f64, u64, Site)> {
+    let ix = &core.maps.forage;
+    if !(core.config.maps.forage && ix.plants(view, fv, glider.climb_min_stand_m)) {
+        return stands_within_of(view, a, search_m, &keep, stands_in_columns(fv, view, a.pose.x, search_m));
+    }
+    let near = ix.near((a.pose.x, a.pose.z), search_m, crate::maps::forage::Kind::Climb);
+    let got = stands_within_of(view, a, search_m, &keep, near.into_iter().filter_map(|k| fv.stands.get(k as usize)));
+    if crate::maps::forage::oracle_on() {
+        let scan = stands_within_of(view, a, search_m, &keep, stands_in_columns(fv, view, a.pose.x, search_m));
+        crate::maps::forage::book(check, scan == got);
+    }
+    got
+}
+
+/// [`stands_within`] over the candidate `stands`.
+fn stands_within_of<'s>(
+    view: &VoxelView<'_>,
+    a: &Animal,
+    search_m: f64,
+    keep: &dyn Fn(&cubarium_voxel_flora::Stand) -> bool,
+    stands: impl Iterator<Item = &'s cubarium_voxel_flora::Stand>,
 ) -> Vec<(f64, u64, Site)> {
     let v = view.config.voxel_m;
     let ring = view.config.wrap_m();
     // REFLEX-FIX: only the columns within `search_m`; sorted by distance and id below.
-    let mut out: Vec<(f64, u64, Site)> = stands_in_columns(fv, view, a.pose.x, search_m)
+    let mut out: Vec<(f64, u64, Site)> = stands
         .filter(|s| keep(s))
         .filter_map(|s| {
             let sx = (f64::from(s.site.x) + 0.5) * v;
@@ -2815,7 +3024,7 @@ fn stands_in_columns<'a>(
 }
 
 /// The nodes ahead on a route a walk's waypoint looks along: a cost bound, not a knob.
-const ROUTE_LOOKAHEAD: usize = 12;
+pub(crate) const ROUTE_LOOKAHEAD: usize = 12;
 
 /// The headings a body off its route graph tries for a glide off its ledge
 /// ([`off_graph_exit`]): a resolution, not a knob.
@@ -3069,3 +3278,6 @@ impl crate::Fauna {
 #[cfg(test)]
 #[path = "seedporter_index_tests.rs"]
 mod seedporter_index_tests;
+
+#[cfg(test)]
+mod maps_independent_tests;

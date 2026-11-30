@@ -56,7 +56,7 @@ struct CoreCam {
     originY: vec4<f32>,  // a pixel down; w: the longest ray, voxels
     dir: vec4<f32>,      // the direction at pixel (0, 0), unnormalised; w: the visible top
     dirX: vec4<f32>,     // w: samples per pixel axis in the primary pass (1: one ray)
-    dirY: vec4<f32>,
+    dirY: vec4<f32>,     // w: settled plan mode, terrain needs visibility only
     fwd: vec4<f32>,      // the view axis (unit)
     prevVP: mat4x4<f32>, // last frame's view-projection, in this frame's coordinates
     opts: vec4<u32>,     // edge rules (0 off, 1 fixed, 2 facing); stamped cells (bit 0), the
@@ -73,6 +73,14 @@ struct CoreCam {
 // SKY-CUT: the slicer's sky fan per cell (`rcore_skycut.wgsl`, `render_core/skycut.rs`).
 // A storage buffer, not an image: the passes are at the device's 21 sampled images a stage.
 @group(1) @binding(9) var<storage, read> skyCut: array<f32>;
+// MODELS-SHADOW (`render_core/fine_sun.rs`): one buffer of words. A header: 0 the fine sun
+// map on (bit 0); 1, 2 its texels across and down; 3 the word its heights start at (two
+// unorm16 a word, a texel's height over `rcExtra[20]`); 4 the hidden cells; 5..7 and 8..10
+// their box's low and high corners; 12.. (f32) the sun's x and z over its y, the window's
+// first x and z on the y = 0 plane, its texels a voxel along x and z, the shadow's strength,
+// the height a model must pass a point by, the heights' scale, the lift a fine face asks its
+// own model's shade from. From word 64, the hidden cells (texture-order indices, ascending).
+@group(1) @binding(10) var<storage, read> rcExtra: array<u32>;
 
 @group(2) @binding(0) var outColour: texture_storage_2d<rgba16float, write>;
 @group(2) @binding(1) var outDepth: texture_storage_2d<r32float, write>;
@@ -110,6 +118,22 @@ var<private> RC_EMIT: vec3<f32>;
 var<private> RC_SUN: f32;
 // FAR-512: the sun queries this invocation's `rcLit`s made (the passes' work counters).
 var<private> RC_SUNS: u32;
+// FIX-R4: a sun already cast for point `RC_GIVEN_AT` leaving open cell `RC_GIVEN_CELL`
+// (`rcGiveSun`): the next `rcLit` that asks that same ray takes it instead of casting it
+// again, once. `RC_SUNS_TAKEN` counts the suns so taken (the passes' work counters).
+var<private> RC_GIVEN: bool;
+var<private> RC_GIVEN_SUN: f32;
+var<private> RC_GIVEN_AT: vec3<f32>;
+var<private> RC_GIVEN_CELL: vec3<i32>;
+var<private> RC_SUNS_TAKEN: u32;
+
+// FIX-R4: hand the next `rcLit` the sun `rcSun(p, cell)` gave (a caller that has cast it).
+fn rcGiveSun(p: vec3<f32>, cell: vec3<i32>, sun: f32) {
+    RC_GIVEN = true;
+    RC_GIVEN_SUN = sun;
+    RC_GIVEN_AT = p;
+    RC_GIVEN_CELL = cell;
+}
 // WATER-FAR: cell steps `rcFirst` took (the water passes' counters read it for their mirrors).
 var<private> RC_STEPS: u32;
 
@@ -135,7 +159,77 @@ fn rcLapsOf(slot: i32) -> vec2<i32> {
     return vec2(slot % 64 - 32, slot / 64 - 32);
 }
 fn rcShown(c: vec3<i32>) -> bool { return c.y >= 0 && c.y < TOP && rcInZ(c.z); }
-fn rcSolid(c: vec3<i32>) -> bool { return rcShown(c) && solidV(at(c.x, c.y, c.z)); }
+
+// --- MODELS-SHADOW: hidden cells and the fine models' sun map (`rcExtra`) -----------------
+
+fn rxF(i: u32) -> f32 { return bitcast<f32>(rcExtra[i]); }
+
+// Whether cell `c` (any lap) is one a drawn building model stands in for: the walk and the
+// sun march take it as open (the meshes leave it out, `mesher::Solid::set_hidden`).
+fn rcHidden(c: vec3<i32>) -> bool {
+    let n = rcExtra[4];
+    if (n == 0u) { return false; }
+    let x = wrapX(c.x);
+    let z = wrapZ(c.z);
+    let lo = vec3(bitcast<i32>(rcExtra[5]), bitcast<i32>(rcExtra[6]), bitcast<i32>(rcExtra[7]));
+    let hi = vec3(bitcast<i32>(rcExtra[8]), bitcast<i32>(rcExtra[9]), bitcast<i32>(rcExtra[10]));
+    if (x < lo.x || x > hi.x || c.y < lo.y || c.y > hi.y || z < lo.z || z > hi.z) { return false; }
+    let key = u32((z * H + c.y) * W + x);
+    // CORE-3070: no return from inside the loop (a found key breaks; the one return follows).
+    var a = 0u;
+    var b = n;
+    var found = false;
+    for (var i = 0; i < 16 && a < b; i++) {
+        let m = (a + b) / 2u;
+        let v = rcExtra[64u + m];
+        if (v == key) { found = true; break; }
+        if (v < key) { a = m + 1u; } else { b = m; }
+    }
+    return found;
+}
+
+// The shift (world voxels) a fine face asks its own model's shade from, past the point its
+// terrain sun is asked at (`rcore_fine.wgsl` `fineLit`); zero elsewhere.
+var<private> RC_FINE_SHIFT: vec3<f32>;
+
+// A texel's height in the fine sun map, voxels.
+fn rxHeight(t: vec2<i32>, mw: i32) -> f32 {
+    let i = u32(t.y * mw + t.x);
+    let w = rcExtra[rcExtra[3] + i / 2u];
+    let v = select(w & 0xFFFFu, w >> 16u, (i & 1u) == 1u);
+    return f32(v) / 65535.0 * rxF(20);
+}
+
+// How much of the sun the fine models leave world point `p`: 1 lit, 0 in a model's shadow
+// (between, at a shadow's edge or while a model fades: the share of the four nearest map
+// texels whose ray holds a voxel higher than `p`, weighted by nearness).
+fn rcFineSun(p0: vec3<f32>) -> f32 {
+    if ((rcExtra[0] & 1u) == 0u) { return 1.0; }
+    let p = p0 + RC_FINE_SHIFT;
+    let x0 = rxF(14);
+    let z0 = rxF(15);
+    var fx = p.x - p.y * rxF(12) - x0;
+    fx -= f32(W) * floor(fx / f32(W));
+    var fz = p.z - p.y * rxF(13) - z0;
+    if (WRAP_Z) { fz -= f32(D) * floor(fz / f32(D)); }
+    let mw = i32(rcExtra[1]);
+    let mh = i32(rcExtra[2]);
+    let t = vec2(fx * rxF(16), fz * rxF(17)) - 0.5;
+    if (t.x < -1.0 || t.y < -1.0 || t.x >= f32(mw) || t.y >= f32(mh)) { return 1.0; }
+    let i0 = vec2<i32>(floor(t));
+    let f = t - floor(t);
+    let top = p.y + rxF(19);
+    var shade = 0.0;
+    for (var k = 0; k < 4; k++) {
+        let d = vec2(k & 1, k >> 1);
+        let q = i0 + d;
+        if (q.x < 0 || q.y < 0 || q.x >= mw || q.y >= mh) { continue; }
+        let wt = select(1.0 - f.x, f.x, d.x == 1) * select(1.0 - f.y, f.y, d.y == 1);
+        if (rxHeight(q, mw) > top) { shade += wt; }
+    }
+    return 1.0 - shade * rxF(18);
+}
+fn rcSolid(c: vec3<i32>) -> bool { return rcShown(c) && solidV(terrainAt(c.x, c.y, c.z)); }
 fn rcCell(c: vec3<i32>) -> vec4<u32> {
     if (!rcShown(c)) { return vec4(0u); }
     return at(c.x, c.y, c.z);
@@ -235,6 +329,41 @@ fn rcSkip(o: vec3<f32>, d: vec3<f32>, rcp: vec3<f32>, st: vec3<i32>, c: vec3<i32
 fn rcB1(c: vec3<i32>) -> vec3<i32> { return vec3(wrapX(c.x) >> 2u, c.y >> 2u, wrapZ(c.z) >> 2u); }
 fn rcB2(c: vec3<i32>) -> vec3<i32> { return vec3(wrapX(c.x) >> 4u, c.y >> 4u, wrapZ(c.z) >> 4u); }
 
+// The hardware plant leg uses the sun bit of the resolved hierarchy.
+fn rcPlantBits(c: vec3<i32>, coarse: bool) -> u32 {
+    if (coarse) { return textureLoad(brick2, rcB2(c), 0).r; }
+    let b1 = rcB1(c);
+    return textureLoad(brick1, b1, 0).r;
+}
+
+// A fed plant that actually wrote the fine sun map has one caster in this
+// frame. Its porous voxel still contributes its normal AO and surface bytes.
+fn rcPlantSize(c: vec3<i32>) -> f32 {
+    var size = plantSize(c.x, c.y, c.z);
+    if (rcExtra[22] != 0u) {
+        let pos = vec3(u32(wrapX(c.x)), u32(c.y), u32(wrapZ(c.z)));
+        let local = pos & vec3(7u);
+        let base = lightPage(pos) & ~511u;
+        if (base != 0u) {
+            let i = base + local.x + 8u*local.y + 64u*local.z;
+            let w = 4096u;
+            let cell = textureLoad(plantLight, vec2(i % w, i / w), 0);
+            if ((cell.r & (1u << 30u)) != 0u) {
+                let slot = ((cell.r >> 18u) & 4095u) | ((cell.g >> 24u) << 12u);
+                var lo = 0u;
+                var hi = rcExtra[22];
+                while (lo < hi) {
+                    let mid = (lo + hi) / 2u;
+                    let k = rcExtra[rcExtra[23] + mid];
+                    if (k == slot) { size = 0.0; break; }
+                    if (k < slot) { lo = mid + 1u; } else { hi = mid; }
+                }
+            }
+        }
+    }
+    return size;
+}
+
 struct Hit {
     c: vec3<i32>,
     axis: i32,
@@ -278,7 +407,9 @@ fn rcFirst(o: vec3<f32>, d: vec3<f32>, rcp: vec3<f32>, st: vec3<i32>, start: Cur
             }
         }
         let v = at(c.x, c.y, c.z);
-        if (solidV(v) || (STAMPED && drawnCell(partOf(v)) && !softMark(v) && !rcPassed(v))) {
+        // MODELS-SHADOW: a hidden cell (a building model stands there) is walked past.
+        let solid = solidV(v);
+        if ((solid && !rcHidden(c)) || (!solid && STAMPED && drawnCell(partOf(v)) && !softMark(v) && !rcPassed(v))) {
             h.c = c;
             h.axis = cur.axis;
             h.t = cur.t;
@@ -306,6 +437,9 @@ fn rcFirst(o: vec3<f32>, d: vec3<f32>, rcp: vec3<f32>, st: vec3<i32>, start: Cur
 fn rcSun(p: vec3<f32>, cell: vec3<i32>) -> f32 {
     if (!SHADOWS) { return 1.0; }
     if (figureShades(p)) { return 0.0; }
+    // MODELS-SHADOW: the fine models' share first (`rcFineSun`).
+    var through = rcFineSun(p);
+    if (through <= 0.0) { return 0.0; }
     let L = u.sunK.xyz;
     let st = vec3<i32>(sign(L));
     let rcp = rcRcp(L);
@@ -316,7 +450,6 @@ fn rcSun(p: vec3<f32>, cell: vec3<i32>) -> f32 {
     cur.t = 0.0;
     var tMax = rcBounds(p, L, rcp, st, cell);
     var known = vec3(-1);
-    var through = 1.0;
     let mask = BIT_SOLID | BIT_SUN;
     for (var i = 0; i < MAX_STEPS; i++) {
         let c = cur.c;
@@ -339,12 +472,16 @@ fn rcSun(p: vec3<f32>, cell: vec3<i32>) -> f32 {
             }
         }
         let v = at(c.x, c.y, c.z);
-        if (solidV(v)) { through = 0.0; break; }
-        let part = partOf(v);
-        if (part == LOG || (part == ANIMAL_INTERIM && !softMark(v))) { through = 0.0; break; }
-        if (part == TRUNK || ((part == CROWN || part == CROWN_HEART) && !crownLets(v, c) && !cordCell(v))) {
-            through *= 1.0 - plantSize(c.x, c.y, c.z);
-            if (through <= 0.0) { through = 0.0; break; }
+        if (solidV(v)) {
+            // MODELS-SHADOW: a hidden cell lets the sun through (its model casts instead).
+            if (!rcHidden(c)) { through = 0.0; break; }
+        } else {
+            let part = partOf(v);
+            if (part == LOG || (part == ANIMAL_INTERIM && !softMark(v))) { through = 0.0; break; }
+            if (part == TRUNK || ((part == CROWN || part == CROWN_HEART) && !crownLets(v, c) && !cordCell(v))) {
+                through *= 1.0 - rcPlantSize(c);
+                if (through <= 0.0) { through = 0.0; break; }
+            }
         }
         if (tMax.x < tMax.y && tMax.x < tMax.z) {
             cur.t = tMax.x; cur.c.x += st.x; tMax.x += tDelta.x;
@@ -435,15 +572,24 @@ fn rcCrease(o: vec3<i32>, U: vec3<i32>, V: vec3<i32>, du: i32, dv: i32) -> f32 {
     let inR = du >= S - b;
     let inH = dv < b;
     let inLo = dv >= S - b;
+    // WATER-RQ: the eight neighbours from one call (a module copies a call's body into every
+    // place it is called from, and every light holds a crease).
     var k = 0.0;
-    if (inL) { k = max(k, rcOcc(o - U)); }
-    if (inR) { k = max(k, rcOcc(o + U)); }
-    if (inH) { k = max(k, rcOcc(o + V)); }
-    if (inLo) { k = max(k, rcOcc(o - V)); }
-    if (inL && inLo) { k = max(k, rcOcc(o - U - V)); }
-    if (inR && inLo) { k = max(k, rcOcc(o + U - V)); }
-    if (inL && inH) { k = max(k, rcOcc(o - U + V)); }
-    if (inR && inH) { k = max(k, rcOcc(o + U + V)); }
+    for (var i = 0; i < 8; i++) {
+        var on = false;
+        var t = vec3(0);
+        switch (i) {
+            case 0: { on = inL; t = -U; }
+            case 1: { on = inR; t = U; }
+            case 2: { on = inH; t = V; }
+            case 3: { on = inLo; t = -V; }
+            case 4: { on = inL && inLo; t = -U - V; }
+            case 5: { on = inR && inLo; t = U - V; }
+            case 6: { on = inL && inH; t = -U + V; }
+            default: { on = inR && inH; t = U + V; }
+        }
+        if (on) { k = max(k, rcOcc(o + t)); }
+    }
     return 1.0 - u.lightK.w * k;
 }
 
@@ -461,6 +607,11 @@ fn rcSky(o: vec3<i32>) -> f32 {
 
 // `rcSkyCut(o)` as cast for the cut's level into the per-cell image (SKY-CUT); cast here
 // where the image holds a negative value (the per-pixel reference) or not this cell.
+// WATER-RQ: this and `rcSkyCut` keep main's form (two calls here; the zenith and two rays per
+// azimuth written out there), not water-rq's one call and 17-ray loop: the 5090 (615.71.09)
+// hangs on all three loop forms nested (this fan, `rcCrease`'s neighbours, `rcLights`); see
+// runs/water-rq-2026-11-03/hang/. Dropping this one keeps the most of the RTX 3070's cold
+// compile win of the three.
 fn rcSkyCutAt(o: vec3<i32>) -> f32 {
     if (o.y < 0 || (!WRAP_Z && o.z < 0)) { return rcSkyCut(o); }
     let v = skyCut[(u32(wrapZ(o.z)) * u32(H) + u32(o.y)) * u32(W) + u32(wrapX(o.x))];
@@ -491,7 +642,7 @@ fn rcSkyRay(p: vec3<f32>, d: vec3<f32>) -> i32 {
             k = max(k + 1, i32(ceil(out.t * 4.0)));
             continue;
         }
-        if (solidV(at(c.x, c.y, c.z))) { res = select(1, 2, c.y >= TOP); break; }
+        if (solidV(terrainAt(c.x, c.y, c.z))) { res = select(1, 2, c.y >= TOP); break; }
         k++;
     }
     return res;
@@ -500,6 +651,9 @@ fn rcSkyRay(p: vec3<f32>, d: vec3<f32>) -> i32 {
 // What the slicer's cut adds to open cell `o`'s sky plane: the weighted share of the plane's
 // 17-ray fan (`RAY_FAN`: the zenith, eight azimuths at 60 and at 30 degrees, weighted by
 // their sines) from the cell's floor that only terrain above the cut blocks.
+// WATER-RQ: main's form (the zenith, then each azimuth's two rays written out), not one 17-ray
+// loop: the 5090 (615.71.09) hangs on all three loop forms nested; see
+// runs/water-rq-2026-11-03/hang/ and `rcSkyCutAt`.
 fn rcSkyCut(o: vec3<i32>) -> f32 {
     let p = vec3(f32(o.x) + 0.5, f32(o.y), f32(o.z) + 0.5);
     var opened = select(0.0, 1.0, rcSkyRay(p, vec3(0.0, 1.0, 0.0)) == 2);
@@ -519,8 +673,15 @@ fn rcLit(base: vec3<f32>, c: vec3<i32>, n: vec3<i32>, f: RcFace, canopy: f32) ->
     let ndl = max(dot(nf, u.sunK.xyz), 0.0);
     var sun = 0.0;
     if (ndl > 0.0 && u.sunK.y > 0.0) {
-        sun = rcSun(f.pc, o);
-        RC_SUNS += 1u;
+        // FIX-R4: a sun handed in for this very ray (`rcGiveSun`) is taken, not cast again.
+        if (RC_GIVEN && all(f.pc == RC_GIVEN_AT) && all(o == RC_GIVEN_CELL)) {
+            sun = RC_GIVEN_SUN;
+            RC_GIVEN = false;
+            RC_SUNS_TAKEN += 1u;
+        } else {
+            sun = rcSun(f.pc, o);
+            RC_SUNS += 1u;
+        }
     }
     if (RC_SUN < 0.0) { RC_SUN = sun; }
     let local = glowAt(f.pc + nf * 0.5);
@@ -536,6 +697,45 @@ fn rcTopLight(base: vec3<f32>, c: vec3<i32>, n: vec3<i32>, pc: vec3<f32>, canopy
     let pt = vec3(pc.x, f32(c.y + 1), pc.z) - vec3<f32>(n) * (0.5 / f32(S));
     let up = vec3(0, 1, 0);
     return rcLit(base, c, up, rcFrame(c, up, pt), canopy);
+}
+
+// WATER-RQ: a face's own light (`rcLit` of `ownBase` under `ownCanopy`, `wantOwn`) and its
+// top's (`rcTopLight` of `topBase` under `topCanopy`, `wantTop`), the top's first where
+// `topFirst`, from one call of `rcLit`: a module copies a call's whole light (its sun, a ray
+// query on the hardware, sky fan and creases) into every place it is called from, and the
+// RTX 3070's compiler pays for each copy. Unwanted lights are left 0 (`!LIT`: as those two).
+struct RcLights {
+    own: vec3<f32>,
+    top: vec3<f32>,
+}
+fn rcLights(ownBase: vec3<f32>, topBase: vec3<f32>, c: vec3<i32>, n: vec3<i32>, f: RcFace, ownCanopy: f32,
+            topCanopy: f32, wantOwn: bool, wantTop: bool, topFirst: bool) -> RcLights {
+    var out: RcLights;
+    out.own = vec3(0.0);
+    out.top = vec3(0.0);
+    if (!LIT) {
+        if (wantOwn) { out.own = ownBase; }
+        if (wantTop) { out.top = blockLit(topBase, roofShade(roofGap(c.x, c.y, c.z))); }
+    } else {
+        let lights = select(0, 1, wantOwn) + select(0, 1, wantTop);
+        for (var i = 0; i < lights; i++) {
+            let isTop = wantTop && select(i == 1 || !wantOwn, i == 0, topFirst);
+            var b = ownBase;
+            var ln = n;
+            var lf = f;
+            var canopy = ownCanopy;
+            if (isTop) {
+                let pt = vec3(f.pc.x, f32(c.y + 1), f.pc.z) - vec3<f32>(n) * (0.5 / f32(S));
+                b = topBase;
+                ln = vec3(0, 1, 0);
+                lf = rcFrame(c, ln, pt);
+                canopy = topCanopy;
+            }
+            let l = rcLit(b, c, ln, lf, canopy);
+            if (isTop) { out.top = l; } else { out.own = l; }
+        }
+    }
+    return out;
 }
 
 // --- the edge rules ------------------------------------------------------------------------
@@ -585,11 +785,20 @@ fn rcSolidFace(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace, d: vec3<f32>
         body = body * (1.0 + faceGrain(xw, c.y, zw, f.du, f.dv + 100 * f.k) * (u.roofK.z / 0.04));
     }
     let o = c + n;
+    // A side's edge rows that lean toward the top's light: the riser, the rim.
+    let edged = side && !(EDGE_MODE == 0u || n.y < 0);
+    let riser = edged && openUp && rcInZ(o.z) && !rcSolid(o) && rcSolid(o - up);
+    let rimRow = edged && !riser && f.dv == 0 && openUp;
     var own: vec3<f32>;
+    var lit = vec3(0.0);
     if (LIT) {
-        own = rcLit(body, c, n, f, canopyAt(o.x, o.z, c.y));
+        // WATER-RQ: the face's light and the top's from one call (`rcLights`).
+        let ls = rcLights(body, body, c, n, f, canopyAt(o.x, o.z, c.y), canopyAt(c.x, c.z, c.y), true, riser || rimRow, false);
+        own = ls.own;
+        lit = ls.top;
     } else {
         own = select(body, blockLit(body, roofShade(roofGap(c.x, c.y, c.z))), n.y > 0);
+        if (riser || rimRow) { lit = rcTopLight(body, c, n, f.pc, canopyAt(c.x, c.z, c.y)); }
     }
     let zq = rcHazeZ(f, n);
     // One `return` (CORE-3070: see rcProbeFrom).
@@ -600,15 +809,12 @@ fn rcSolidFace(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace, d: vec3<f32>
         if (f.du == 0 && !rcSolid(c - f.U)) { wSide = max(wSide, rcEdgeW(-f.U, d)); }
         if (f.du == S - 1 && !rcSolid(c + f.U)) { wSide = max(wSide, rcEdgeW(f.U, d)); }
         if (wSide > 0.0) { s.bands |= 2u; }
-        let riser = openUp && rcInZ(o.z) && !rcSolid(o) && rcSolid(o - up);
         if (riser) {
-            let lit = rcTopLight(body, c, n, f.pc, canopyAt(c.x, c.z, c.y));
             let t = select(0.0, f32(f.dv) / f32(S - 1), S > 1);
             let slope = mix(lit, own, u.shadeB.z * t);
             s.bands |= 4u;
             s.rgb = hazed(mix(slope, slope * u.shadeB.x, wSide), rcHaze(zq + f32(n.z) * t));
-        } else if (f.dv == 0 && openUp) {
-            let lit = rcTopLight(body, c, n, f.pc, canopyAt(c.x, c.z, c.y));
+        } else if (rimRow) {
             let rim = mix(own, lit, u.shadeA.w);
             s.bands |= 1u;
             s.rgb = hazed(mix(rim, lit, wSide), rcHaze(zq));   // the rim, then the chamfer
@@ -646,8 +852,9 @@ fn rcSolidFace(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace, d: vec3<f32>
 
 fn drawnCell(p: i32) -> bool { return isBlockPart(p) || p == SPROUT; }
 
-// A dry plant cell the plant pass draws (`plantHidden`'s rule, by the look's flag).
-fn rcPassed(v: vec4<u32>) -> bool { return PLANTS_PASSED && v.g == 0u && plantBlockPart(partOf(v)); }
+// A dry plant cell the plant pass draws (`plantHidden`'s rule, by the look's flag); under
+// FEED_LIFE every plant cell, wet or dry: the plant pass draws them all, under the water.
+fn rcPassed(v: vec4<u32>) -> bool { return PLANTS_PASSED && (v.g == 0u || FEED_LIFE) && plantBlockPart(partOf(v)); }
 
 // Whether the glyph draws this texel: `rcGlyphFace`'s hole tests alone, for the walk.
 fn rcGlyphOpaque(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace) -> bool {
@@ -663,12 +870,12 @@ fn rcGlyphOpaque(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace) -> bool {
     } else if (n.y < 0) {
         q = glyphTexel(part, glyphOf(v), f.du, S - 1);
     } else {
-        q = cordGlyphTexel(v, f.du, f.dv);
+        q = ownGlyphTexel(v, f.du, f.dv);
     }
     if (i32(q >> 2u) == 63) { return false; }
-    let pigment = textureLoad(styleTex, vec2(i32(q & 3u), i32(v.a)), 0);
+    let pigment = stylePigment(i32(q & 3u), v);
     if (i32(q >> 2u) == TONE_EMIT || emitsWhole(pigment.a)) {
-        var e = styleEmit(i32(v.a));
+        var e = styleEmitOf(v);
         var on = 1.0;
         cellEmit(wrapX(c.x), c.y, wrapZ(c.z), &e, &on);
         if (any(e > vec3(0.0)) && on >= 1.0) { return true; }
@@ -700,17 +907,17 @@ fn rcGlyphFace(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace, rgb: ptr<fun
     } else if (n.y < 0) {
         q = glyphTexel(part, glyphOf(v), f.du, S - 1);
     } else {
-        q = cordGlyphTexel(v, f.du, f.dv);
+        q = ownGlyphTexel(v, f.du, f.dv);
     }
     let tone = i32(q >> 2u);
     if (tone == 63) { return false; }
-    let pigment = textureLoad(styleTex, vec2(i32(q & 3u), i32(v.a)), 0);
+    let pigment = stylePigment(i32(q & 3u), v);
     var base = pigment.rgb;
     let hz = rcHaze(rcHazeZ(f, n));
     var eAdd = vec3(0.0);
     var keep = 1.0;
     if (tone == TONE_EMIT || emitsWhole(pigment.a)) {
-        var e = styleEmit(i32(v.a));
+        var e = styleEmitOf(v);
         var on = 1.0;
         cellEmit(xw, c.y, zw, &e, &on);
         if (any(e > vec3(0.0))) {
@@ -732,36 +939,41 @@ fn rcGlyphFace(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace, rgb: ptr<fun
         cf = canopyAt(o.x, o.z, c.y);
         ct = canopyAt(c.x, c.z, c.y);
     }
-    var col: vec3<f32>;
-    if (top || n.y < 0) {
-        let own = rcLit(base, c, n, f, ct);
-        col = own;
+    // WATER-RQ: the face's own light and a side's top light (taken first, of the base before
+    // the tone's changes) from one call (`rcLights`).
+    let side = !(top || n.y < 0);
+    var rim = false;
+    var canopy = ct;
+    let topBase = base;
+    if (side) {
+        let above = rcCell(c + vec3(0, 1, 0));
+        let coveredUp = rcSolid(c + vec3(0, 1, 0)) || (isBlockPart(partOf(above)) && !softMark(above));
+        rim = tone == 2 && !coveredUp;
+        if (tone == 1) {
+            base *= u.shadeB.x;
+        } else if (tone == 4 || tone == 5) {
+            base = mix(base, stylePigment(0, v).rgb, u.plantB.x);
+            if (tone == 5) { base *= mix(1.0, u.plantA.w, rcCrownEdge(c, f)); }
+        } else if (tone >= 16 && tone <= 31) {
+            base *= 0.5 + f32(tone & 15) / 16.0;
+        }
+        canopy = cf;
+    }
+    let ls = rcLights(base, topBase, c, n, f, canopy, ct, !side || tone != 3, side && (rim || tone == 3), true);
+    let own = ls.own;
+    let tl = ls.top;
+    var col = own;
+    if (!side) {
         if (tone == 1) {
             col *= mix(1.0, u.plantA.w, rcCrownEdge(c, f));
         } else if (tone >= 32 && tone <= 47) {
             let gain = 0.5 + f32(tone & 15) / 16.0;
             col = mix(col, own / u.plantA.x * gain, u.shadeB.y);
         }
+    } else if (tone == 3) {
+        col = tl;
     } else {
-        let above = rcCell(c + vec3(0, 1, 0));
-        let coveredUp = rcSolid(c + vec3(0, 1, 0)) || (isBlockPart(partOf(above)) && !softMark(above));
-        let rim = tone == 2 && !coveredUp;
-        var tl = vec3(0.0);
-        if (rim || tone == 3) { tl = rcTopLight(base, c, n, f.pc, ct); }
-        if (tone == 3) {
-            col = tl;
-        } else {
-            if (tone == 1) {
-                base *= u.shadeB.x;
-            } else if (tone == 4 || tone == 5) {
-                base = mix(base, styleAt(i32(v.a), 0), u.plantB.x);
-                if (tone == 5) { base *= mix(1.0, u.plantA.w, rcCrownEdge(c, f)); }
-            } else if (tone >= 16 && tone <= 31) {
-                base *= 0.5 + f32(tone & 15) / 16.0;
-            }
-            let fc = rcLit(base, c, n, f, cf);
-            col = select(fc, mix(fc, tl, u.plantA.z), rim);
-        }
+        col = select(own, mix(own, tl, u.plantA.z), rim);
     }
     *rgb = hazed(col * keep + eAdd, hz);
     return true;
@@ -913,7 +1125,7 @@ fn rcShade(pr: Probe) -> Shade {
     if (pr.kind == KIND_SKY) {
         s.rgb = rcSkyDir(pr.d);
     } else if (pr.kind == KIND_TERRAIN) {
-        s = rcSolidFace(pr.c, pr.n, pr.v, pr.f, pr.d);
+        if (cam.dirY.w < 0.5) { s = rcSolidFace(pr.c, pr.n, pr.v, pr.f, pr.d); }
     } else {
         var rgb = vec3(0.0);
         rcGlyphFace(pr.c, pr.n, pr.v, pr.f, &rgb);
@@ -980,7 +1192,8 @@ fn primary(@builtin(global_invocation_id) gid: vec3<u32>) {
         let was = vec2((ndc.x * 0.5 + 0.5) * f32(size.x), (0.5 - ndc.y * 0.5) * f32(size.y));
         motion = was - (px + 0.5);
     }
-    textureStore(outMotion, p, vec4(motion, 0.0, 0.0));
+    // VRAM: the motion image is one texel unless something asks for it (`set_motion`).
+    if (all(p < textureDimensions(outMotion))) { textureStore(outMotion, p, vec4(motion, 0.0, 0.0)); }
 }
 
 // The texel key bits that name a texel (not its material and bands).

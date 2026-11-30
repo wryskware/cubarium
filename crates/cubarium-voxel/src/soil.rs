@@ -156,6 +156,13 @@ pub struct Soil {
     slots: Vec<Slot>,
     /// Rows `0..sat_rows` of every permeable run are full by rule.
     pub(crate) sat_rows: u32,
+    /// **A cache, not state:** the change journal of the pore water
+    /// ([`crate::water_journal`]): every bucket write marks the rows of its layer in its
+    /// column; a move of the saturated zone marks everything. Not serialized; a clone or a
+    /// rebuilt store starts a fresh one, and [`Soil::clone_from`] keeps its own (the lend's
+    /// restore copies back values the world already held).
+    #[serde(skip)]
+    journal: crate::water_journal::WaterJournal,
 }
 
 impl Clone for Soil {
@@ -195,6 +202,82 @@ impl Default for Soil {
             col_len: Vec::new(),
             slots: Vec::new(),
             sat_rows: 0,
+            journal: Default::default(),
+        }
+    }
+}
+
+/// **The soil as the world's named save writes it** (WORLD-SAVE, [`crate::snapshot`]): every
+/// field by name, the per-column and per-run arrays compact
+/// ([`crate::statecodec::compact`]: a change to their element types is a bump). The
+/// positional form ([`Soil`]'s own derive) stays for the schema-29 converter and `water.bin`.
+#[derive(Serialize)]
+pub(crate) struct SavedOut<'a> {
+    width: u32,
+    depth: u32,
+    height: u32,
+    voxel: f64,
+    layering: Layering,
+    bounds: [u32; MAX_LAYERS],
+    #[serde(with = "crate::statecodec::compact")]
+    col_start: &'a Vec<u32>,
+    #[serde(with = "crate::statecodec::compact")]
+    col_len: &'a Vec<u16>,
+    #[serde(with = "crate::statecodec::compact")]
+    slots: &'a Vec<Slot>,
+    sat_rows: u32,
+}
+
+/// [`SavedOut`] read back. A field added here takes `#[serde(default)]`.
+#[derive(Deserialize)]
+pub(crate) struct SavedIn {
+    width: u32,
+    depth: u32,
+    height: u32,
+    voxel: f64,
+    layering: Layering,
+    bounds: [u32; MAX_LAYERS],
+    #[serde(with = "crate::statecodec::compact")]
+    col_start: Vec<u32>,
+    #[serde(with = "crate::statecodec::compact")]
+    col_len: Vec<u16>,
+    #[serde(with = "crate::statecodec::compact")]
+    slots: Vec<Slot>,
+    sat_rows: u32,
+}
+
+impl Soil {
+    /// The soil's saved fields, borrowed, for the world's named save.
+    pub(crate) fn saved(&self) -> SavedOut<'_> {
+        SavedOut {
+            width: self.width,
+            depth: self.depth,
+            height: self.height,
+            voxel: self.voxel,
+            layering: self.layering,
+            bounds: self.bounds,
+            col_start: &self.col_start,
+            col_len: &self.col_len,
+            slots: &self.slots,
+            sat_rows: self.sat_rows,
+        }
+    }
+
+    /// The soil a named save holds; its caches (the drainable marks, the journal) start empty,
+    /// as a positional decode's did. [`crate::World::validate_loaded`] checks it.
+    pub(crate) fn from_saved(s: SavedIn) -> Soil {
+        Soil {
+            width: s.width,
+            depth: s.depth,
+            height: s.height,
+            voxel: s.voxel,
+            layering: s.layering,
+            bounds: s.bounds,
+            col_start: s.col_start,
+            col_len: s.col_len,
+            slots: s.slots,
+            sat_rows: s.sat_rows,
+            journal: Default::default(),
         }
     }
 }
@@ -331,9 +414,21 @@ pub(crate) struct ColChunk<'a> {
     col_start: &'a [u32],
     col_len: &'a [u16],
     pub(crate) slots: &'a mut [Slot],
+    /// The pore water's change marks ([`crate::water_journal`]), shared by every chunk; a
+    /// chunk marks only its own columns.
+    marks: cubarium_rules::water::Marks<'a>,
 }
 
 impl ColChunk<'_> {
+    /// Mark layer `k` of local slot `r` (of the chunk's `j`-th column) changed: the rows the
+    /// layer covers, before the saturated floor cuts it.
+    #[inline]
+    pub(crate) fn mark_layer(&self, geo: &Geo, j: usize, r: usize, k: usize) {
+        let slot = &self.slots[r];
+        let (low, high) = geo.layer_rows(slot.run, k, slot.layers as usize);
+        self.marks.put(self.first + j, self.marks.span(low as usize, high as usize));
+    }
+
     /// How many columns the chunk holds.
     #[inline]
     pub(crate) fn columns(&self) -> usize {
@@ -363,6 +458,7 @@ impl Soil {
     /// The slots cut into chunks of `grain` whole columns, in column order, for a pool.
     pub(crate) fn column_chunks(&mut self, grain: usize) -> (Geo, Vec<ColChunk<'_>>) {
         let geo = self.geo();
+        let marks = self.journal.marks();
         let grain = grain.max(1);
         let plane = self.col_len.len();
         let mut out = Vec::with_capacity(plane.div_ceil(grain));
@@ -379,6 +475,7 @@ impl Soil {
                 col_start: &self.col_start[first..=last],
                 col_len: &self.col_len[first..last],
                 slots: head,
+                marks,
             });
             rest = tail;
             base = end;
@@ -388,6 +485,44 @@ impl Soil {
     }
 
     // ------------------------------------------------------------------ geometry
+
+    /// The change journal of the pore water ([`crate::water_journal`]).
+    pub fn journal(&self) -> &crate::water_journal::WaterJournal {
+        &self.journal
+    }
+
+    /// Fit the journal to `config`'s shape ([`crate::water_journal::WaterJournal::fit`]).
+    pub(crate) fn fit_journal(&mut self, config: &Config) {
+        self.journal.fit(config);
+    }
+
+    /// Forget the pore water's change history under a new identity
+    /// ([`crate::water_journal::WaterJournal::reset`]): the buckets were replaced by a route
+    /// that marks nothing, such as the lend's swap into a read copy.
+    pub(crate) fn reset_journal(&mut self) {
+        self.journal.reset();
+    }
+
+    /// Swap the buckets, not the journals, with `other`: the overlapped tick's lend.
+    pub(crate) fn swap_buckets(&mut self, other: &mut Soil) {
+        std::mem::swap(self, other);
+        std::mem::swap(&mut self.journal, &mut other.journal);
+    }
+
+    /// The soil column holding run `r`.
+    fn col_of(&self, r: usize) -> usize {
+        self.col_start.partition_point(|&s| s as usize <= r) - 1
+    }
+
+    /// Mark layer `k` of run `r` changed ([`ColChunk::mark_layer`]).
+    fn mark_layer(&self, r: usize, k: usize) {
+        if !self.journal.marks().is_on() {
+            return;
+        }
+        let slot = &self.slots[r];
+        let (low, high) = self.geo().layer_rows(slot.run, k, slot.layers as usize);
+        self.journal.mark_rows(self.col_of(r), low, high);
+    }
 
     /// The buckets of `material` under `config`, every layer empty.
     pub fn build(config: &Config, material: &[Material]) -> Soil {
@@ -404,6 +539,7 @@ impl Soil {
             col_len: Vec::with_capacity(config.width as usize * config.depth as usize),
             slots: Vec::new(),
             sat_rows: 0,
+            journal: Default::default(),
         };
         soil.col_start.push(0);
         let mut found = Vec::new();
@@ -601,6 +737,66 @@ impl Soil {
         (self.slots[r].water[k] / (f64::from(n) * unit)).clamp(0.0, 1.0)
     }
 
+    /// RB-PACK: [`Soil::fill`] of every row of terrain column `col` at once, as `f(lo, hi,
+    /// fill)` over disjoint row ranges in ascending order; a row no range covers fills 0.
+    /// For a reader that wants a whole column without locating each row (the renderer's pore
+    /// diff): a run's saturated rows are one range and each layer's unsaturated rows another.
+    pub fn column_fills(&self, m: &Materials, col: usize, mut f: impl FnMut(u32, u32, f64)) {
+        let col = self.soil_col(col);
+        if col >= self.col_len.len() {
+            return;
+        }
+        for r in self.col_range(col) {
+            let run = self.slots[r].run;
+            let (lo, hi) = (u32::from(run.lo), u32::from(run.hi));
+            let floor = self.floor(m, run);
+            if floor > lo {
+                f(lo, (floor - 1).min(hi), 1.0);
+            }
+            let unit = m.pore_capacity(run.material) * self.voxel;
+            // Layer 0 is the top: the last layer is the lowest.
+            for k in self.layer_range(r).rev() {
+                let (n, low, high) = self.unsat(m, r, k);
+                if n == 0 {
+                    continue;
+                }
+                let fill = if unit <= 0.0 {
+                    0.0
+                } else {
+                    (self.slots[r].water[k] / (f64::from(n) * unit)).clamp(0.0, 1.0)
+                };
+                f(low, high, fill);
+            }
+        }
+    }
+
+    /// RB-PACK-2: bring this store's buckets to `src`'s in soil columns `cols` only (each
+    /// column's whole slot range and its run count) and take `src`'s saturated rows: for a
+    /// reader whose journal says no other column moved. False, and nothing written, unless
+    /// both stores have the same layout (grid, layering, every column's slot range): copy the
+    /// whole store then ([`Clone::clone_from`]). A column past the grid is skipped.
+    pub fn copy_columns_from(&mut self, src: &Soil, cols: impl IntoIterator<Item = usize>) -> bool {
+        if (self.width, self.depth, self.height, self.voxel.to_bits()) != (src.width, src.depth, src.height, src.voxel.to_bits())
+            || self.layering != src.layering
+            || self.bounds != src.bounds
+            || self.slots.len() != src.slots.len()
+            || self.col_len.len() != src.col_len.len()
+            || self.col_start != src.col_start
+        {
+            return false;
+        }
+        self.sat_rows = src.sat_rows;
+        for col in cols {
+            if col >= self.col_len.len() {
+                continue;
+            }
+            let r = self.col_start[col] as usize..self.col_start[col + 1] as usize;
+            self.slots[r.clone()].copy_from_slice(&src.slots[r]);
+            self.col_len[col] = src.col_len[col];
+        }
+        true
+    }
+
     /// Run `r`'s row `y`: whether it is in the saturated zone, or its layer and the layer's
     /// unsaturated row count.
     #[inline]
@@ -705,6 +901,12 @@ impl Soil {
         })
     }
 
+    /// The room left in layer `k` of run `r`, m³ (GPU-WATER-D: the infiltration upload).
+    #[inline]
+    pub(crate) fn room(&self, m: &Materials, r: usize, k: usize) -> f64 {
+        self.geo().room(m, &self.slots[r], k)
+    }
+
     // ------------------------------------------------------------------ writes
 
     /// Add at most `vol` m³ to layer `k` of run `r`, to its room. Returns what it took.
@@ -714,6 +916,7 @@ impl Soil {
         let got = g.add_raw(m, &mut self.slots[r], k, vol);
         if got > 0.0 {
             g.mark(m, &mut self.slots[r]);
+            self.mark_layer(r, k);
         }
         got
     }
@@ -725,6 +928,7 @@ impl Soil {
         let got = g.take_raw(&mut self.slots[r], k, vol);
         if got > 0.0 {
             g.mark(m, &mut self.slots[r]);
+            self.mark_layer(r, k);
         }
         got
     }
@@ -757,6 +961,8 @@ impl Soil {
             }
         }
         self.sat_rows = to;
+        // Every permeable run's rows read the floor: everything may have changed.
+        self.journal.mark_all();
         for &(r, k, unit) in &adds {
             self.slots[r].water[k] += unit;
         }
@@ -803,6 +1009,7 @@ impl Soil {
             return (budget - left, false);
         }
         self.sat_rows = y + 1;
+        self.journal.mark_all();
         for &(r, k, n, share, _) in &need {
             let w = &mut self.slots[r].water[k];
             *w = if n <= 1 { 0.0 } else { (*w - share).max(0.0) };
@@ -859,6 +1066,8 @@ impl Soil {
             *s = EMPTY_SLOT;
         }
         self.col_len[col] = found.len() as u16;
+        // The column's geometry changed: every row of it may read differently.
+        self.journal.mark_rows(col, 0, self.height.saturating_sub(1));
         self.pour_column(&config.materials, col, rows)
     }
 
@@ -1019,6 +1228,72 @@ mod tests {
         assert!((s.fill(m, 0, 11) - 0.4).abs() < 1e-12, "and so is the second");
         assert!((s.fill(m, 0, 5) - 0.5).abs() < 1e-12);
         assert_eq!(s.fill(m, 0, 13), 0.0, "air holds no pore water");
+    }
+
+    /// RB-PACK: a whole column's fills read at once are the rows' fills read one by one,
+    /// across runs, layers and a saturated zone cutting a run.
+    #[test]
+    fn a_column_read_whole_gives_every_row_its_own_fill() {
+        let c = cfg();
+        let m = &c.materials;
+        let mat = column(
+            &c,
+            &[(0, 0, Material::Bedrock), (1, 10, Material::Rock), (11, 24, Material::Soil), (28, 37, Material::Soil)],
+        );
+        let mut s = Soil::build(&c, &mat);
+        let unit = m.pore_capacity(Material::Soil) * c.voxel_volume();
+        let rows: Vec<f64> = (0..c.height).map(|y| f64::from(y % 7) / 7.0 * unit).collect();
+        s.pour_column(m, 0, &rows);
+        for sat in [0, 14] {
+            s.sat_rows = sat;
+            let mut got = vec![0.0; c.height as usize];
+            let mut last = None;
+            s.column_fills(m, 0, |lo, hi, fill| {
+                assert!(lo <= hi && last.is_none_or(|l| lo > l), "ascending and disjoint: {lo}..={hi} after {last:?}");
+                last = Some(hi);
+                for y in lo..=hi {
+                    got[y as usize] = fill;
+                }
+            });
+            for y in 0..c.height {
+                assert_eq!(got[y as usize], s.fill(m, 0, y), "row {y}, saturated rows {sat}");
+            }
+        }
+    }
+
+    /// RB-PACK-2: copying the columns that moved brings a store of the same layout to the
+    /// source's (equal, saturated rows too) and leaves the other columns alone; a store of
+    /// another layout is refused untouched.
+    #[test]
+    fn copying_the_moved_columns_makes_a_same_layout_store_equal() {
+        let c = Config { width: 3, ..cfg() };
+        let m = &c.materials;
+        let mat = column(&c, &[(0, 0, Material::Bedrock), (1, 10, Material::Rock), (11, 24, Material::Soil)]);
+        let src = |w: f64| {
+            let mut s = Soil::build(&c, &mat);
+            let unit = m.pore_capacity(Material::Soil) * c.voxel_volume();
+            for col in 0..3 {
+                s.pour_column(m, col, &vec![w * (col + 1) as f64 * unit / 4.0; c.height as usize]);
+            }
+            s
+        };
+        let (old, mut new) = (src(0.2), src(0.2));
+        new.pour_column(m, 1, &vec![0.9 * m.pore_capacity(Material::Soil) * c.voxel_volume(); c.height as usize]);
+        new.sat_rows = 3;
+        let mut copy = old.clone();
+        assert!(copy.copy_columns_from(&new, [1, 99]));
+        assert_eq!(copy, new, "column 1 and the saturated rows were all that moved");
+        let mut part = old.clone();
+        assert!(part.copy_columns_from(&new, [0]));
+        assert_ne!(part, new, "column 1 not copied");
+        assert_eq!(part.col_runs(1), old.col_runs(1));
+        assert_eq!(part.fill(m, 1, 15), old.fill(m, 1, 15), "column 1 as it was");
+        // Another grid: two columns, not three.
+        let c2 = cfg();
+        let other = Soil::build(&c2, &column(&c2, &[(0, 0, Material::Bedrock), (1, 10, Material::Rock), (11, 24, Material::Soil)]));
+        let mut refused = other.clone();
+        assert!(!refused.copy_columns_from(&new, [1]), "another layout");
+        assert_eq!(refused, other, "untouched");
     }
 
     #[test]

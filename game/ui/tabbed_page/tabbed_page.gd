@@ -1,9 +1,11 @@
 extends Control
 ## **The tabbed page** (design/handoffs/neon-menu-tabs-2026-10-09.md, the hybrid): Field
-## guide / Populations / Settings in one neon frame. The look is tabbed_page.tscn, laid out
-## in the editor: the tab strip and the clock on top, the main panel, the key hints. Each
-## tab's content is its own scene instanced into the panel (ui/field_guide/field_guide.tscn,
-## ui/settings.tscn); Populations isn't designed yet and stays disabled.
+## guide / Populations / Colonists / Settings in one neon frame. The look is tabbed_page.tscn,
+## laid out in the editor: the tab strip and the clock on top, the main panel, the key hints.
+## Each tab's content is its own scene instanced into the panel (ui/field_guide/field_guide.tscn,
+## ui/populations/populations_page.tscn, ui/colonists/colonists_page.tscn, ui/settings.tscn).
+## Field guide and Populations need a world; Colonists needs a colony (the shell's colony mode,
+## MENU-TABS: design/ui/design-language.md, "The Colonists page is a table with a detail panel").
 ##
 ## The shell (main.gd) opens it on a tab (the pause menu's Field guide and Settings, or G /
 ## the pad's Y for the field guide) and closes it with back or Esc. LB / RB (Q / E) step
@@ -13,12 +15,12 @@ extends Control
 ## Without a shell (the editor, or a picture of the scene) it keeps the sample page.
 
 ## Tab ids in strip order.
-const TABS := ["guide", "populations", "settings"]
+const TABS := ["guide", "populations", "colonists", "settings"]
 const REFRESH_S := 1.0
 
 ## The shell (main.gd); null in the editor or a picture, which keeps the sample page.
 var shell: Node
-## The tab shown ("guide" or "settings").
+## The tab shown (one of TABS).
 var tab := "guide"
 
 var _refresh_left := 0.0
@@ -28,18 +30,25 @@ var _refresh_left := 0.0
 @onready var _strip: Control = $Center/Page/Top/Tabs/TabStrip
 @onready var _hints: Control = $Center/Page/Hints
 @onready var guide: Control = $Center/Page/Body/FieldGuide
+@onready var populations: Control = $Center/Page/Body/Populations
+@onready var colonists: Control = $Center/Page/Body/Colonists
 @onready var settings: Control = $Center/Page/Body/Settings
 @onready var buttons := {
 	"guide": _strip.get_node("FieldguideTab"),
 	"populations": _strip.get_node("PopulationsTab"),
+	"colonists": _strip.get_node("ColonistsTab"),
 	"settings": _strip.get_node("SettingsTab"),
 }
+## Each tab's content (Settings opens with the motion in force, the others by themselves).
+@onready var contents := {"guide": guide, "populations": populations, "colonists": colonists, "settings": settings}
 
 
 ## The contents learn the shell before their own _ready runs (children are ready first).
 func _enter_tree() -> void:
 	if shell != null:
 		$Center/Page/Body/FieldGuide.shell = shell
+		$Center/Page/Body/Populations.shell = shell
+		$Center/Page/Body/Colonists.shell = shell
 		$Center/Page/Body/Settings.shell = shell
 
 
@@ -53,19 +62,37 @@ func _ready() -> void:
 	_world_picture.visible = false
 
 
-## Show the page on tab `id`. Without a world the Field guide tab is off, and a request for
-## it shows Settings.
+## Show the page on tab `id`. Without a world the Field guide and Populations tabs are off,
+## without a colony the Colonists tab, and a request for an off tab shows Settings.
 func open(id: String, has_world: bool) -> void:
 	buttons["guide"].disabled = not has_world
+	buttons["populations"].disabled = not has_world
+	buttons["colonists"].disabled = not (has_world and has_colony())
 	visible = true
 	_refresh()
 	show_tab(id)
 
 
+## Whether the running world has a colony (the shell's colony mode); with no shell, yes (the
+## editor's sample page shows every tab).
+func has_colony() -> bool:
+	if shell == null:
+		return true
+	return shell.has_method("colony_mode") and shell.colony_mode()
+
+
 func close() -> void:
 	visible = false
-	guide.close()
-	settings.visible = false
+	for id in contents:
+		_close_content(id)
+
+
+func _close_content(id: String) -> void:
+	var c: Control = contents[id]
+	if c.has_method("close"):
+		c.close()
+	else:
+		c.visible = false
 
 
 ## Whether tab `id` can be shown now.
@@ -76,7 +103,7 @@ func enabled(id: String) -> bool:
 ## Show tab `id`'s content (and only it), its first control focused.
 func show_tab(id: String) -> void:
 	if not enabled(id):
-		id = "settings" if id == "guide" else tab
+		id = "settings" if id != "settings" else tab
 		if not enabled(id):
 			return
 	tab = id
@@ -84,15 +111,16 @@ func show_tab(id: String) -> void:
 	for other in buttons:
 		buttons[other].set_pressed_no_signal(other == id)
 		buttons[other].queue_redraw()
-	_hints.get_node("SelectHint").visible = id == "guide"
+	_hints.get_node("SelectHint").visible = id != "settings"
 	_hints.get_node("ChangeHint").visible = id == "settings"
-	if id == "guide":
-		settings.visible = false
-		guide.open()
-	else:
-		guide.close()
+	for other in contents:
+		if other != id:
+			_close_content(other)
+	if id == "settings":
 		var m: Dictionary = shell.current_motion() if shell != null else {"movement": settings.movement, "subpixel": settings.subpixel}
 		settings.open(m["movement"], m["subpixel"])
+	else:
+		contents[id].open()
 
 
 ## LB / RB: the next enabled tab to the left (-1) or right (+1); none past either end.
@@ -106,7 +134,7 @@ func step(dir: int) -> void:
 
 
 func _on_tab_pressed(id: String) -> void:
-	if id != tab or not (guide.visible or settings.visible):
+	if id != tab or not contents[id].visible:
 		show_tab(id)
 
 
@@ -127,6 +155,9 @@ func _refresh() -> void:
 	var s = shell.session if shell != null else null
 	if s == null:
 		return
+	# A colony founded or lost while the page is open turns its tab on or off (a shown tab
+	# stays until left).
+	buttons["colonists"].disabled = not (shell.has_world() and has_colony())
 	_clock.get_node("Paused").visible = s.status().get("paused", false)
 	# No world (the Settings tab before the first one): no day or time.
 	var clock = s.query("clock", null) if shell.has_world() else null

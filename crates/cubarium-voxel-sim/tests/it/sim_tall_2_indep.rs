@@ -16,6 +16,9 @@ fn config() -> FaunaConfig {
     let mut c = FaunaConfig::default();
     c.route_clearance_m = 0.0;
     c.route_line_clearance_m = 0.05;
+    // Every tick, as before FAUNA-MAPS M3: these checks hold the kept graph to a fresh build at
+    // every read; the clock's staleness has its own tests (`route_water_clock_tests`).
+    c.teachers.route_water_every_s = 0.0;
     for f in Founder::ALL {
         let p = &mut c.founders[f.index()];
         p.active = Activity::Always;

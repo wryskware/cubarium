@@ -58,8 +58,7 @@ pub fn surface_m(standing_y: u32, voxel_m: f64) -> f64 {
 ///
 /// The predicate is the seeder's and the tick's, not a new one: a support face, no more
 /// than `wade_depth_m` of standing water on it, and [`Body::headroom_voxels`] voxels of
-/// void over it (`crates/cubarium/src/voxel/habitat.rs`, `browser_faces`;
-/// `crates/cubarium-voxel-fauna/src/step.rs`, `faces_in_column`).
+/// void over it ([`crate::body::has_headroom`]).
 pub fn standable_faces(view: &VoxelView<'_>, body: &Body, wade_depth_m: f64) -> Vec<Site> {
     let c = view.config;
     let room = body.headroom_voxels(c.voxel_m);
@@ -1448,25 +1447,20 @@ impl RouteGraph {
                     if !(clear(mx, mz, f.y) && clear(mx, mz, ny)) {
                         continue;
                     }
-                    if let Some(lines) = lines.as_mut() {
-                        if wide[i] && wide[j] && clear_line(mx, mz, f.y) && clear_line(mx, mz, ny) {
-                            lines[i].push(j);
-                            lines[j].push(i);
-                        } else {
-                            // A tight edge (the disc clears with less than the lines' slack):
-                            // kept only where the motor's own walk takes it, both ways. The
-                            // centres' clearance admits a step up a one-voxel shelf from its
-                            // riser's foot that the motor refuses from anywhere it can stand
-                            // (SP-STUCK); an edge it refuses strands a body mid-route.
-                            let a = ((f64::from(f.x) + 0.5) * v, (f64::from(f.z) + 0.5) * v);
-                            let b = (a.0 + dx as f64 * v, a.1 + dz as f64 * v);
-                            let walks = |from: (f64, f64), to: (f64, f64), y0: u32, y1: u32| {
-                                crate::body::motor_walk(view, from, to, y0, r, wade, room, step) == Some(y1)
-                            };
-                            if !(walks(a, b, f.y, ny) && walks(b, a, ny, f.y)) {
-                                continue;
-                            }
+                    let line_clear = lines.is_none() || (wide[i] && wide[j] && clear_line(mx, mz, f.y) && clear_line(mx, mz, ny));
+                    if !line_clear || (ny != f.y && step.up != step.down) {
+                        let a = ((f64::from(f.x) + 0.5) * v, (f64::from(f.z) + 0.5) * v);
+                        let b = (a.0 + dx as f64 * v, a.1 + dz as f64 * v);
+                        let walks = |from, to, y0, y1| {
+                            crate::body::motor_walk(view, from, to, y0, r, wade, room, step) == Some(y1)
+                        };
+                        if !(walks(a, b, f.y, ny) && walks(b, a, ny, f.y)) {
+                            continue;
                         }
+                    }
+                    if line_clear && let Some(lines) = lines.as_mut() {
+                        lines[i].push(j);
+                        lines[j].push(i);
                     }
                     adj[i].push(j);
                     adj[j].push(i);
@@ -1969,6 +1963,39 @@ impl RouteGraph {
         });
         debug_assert!(out == self.distances_oracle(from, max_steps), "PATH-S7: the dense search from node {from} out to {max_steps} differs from the oracle");
         out
+    }
+
+    /// M5: dense bounded distance to any source. The route graph's walk edges are
+    /// reciprocal, including stacked faces and doors. Masked sources are ignored.
+    /// `u16::MAX` means outside the field (and is never a finite distance).
+    pub(crate) fn distances_multi(&self, sources: impl IntoIterator<Item = usize>, max_steps: u32) -> Vec<u16> {
+        let mut dist = vec![u16::MAX; self.faces.len()];
+        let mut queue = Vec::new();
+        for i in sources {
+            if self.is_node(i) && dist[i] != 0 {
+                dist[i] = 0;
+                queue.push(i);
+            }
+        }
+        let limit = max_steps.min(u32::from(u16::MAX - 1));
+        let mut head = 0;
+        while let Some(&i) = queue.get(head) {
+            head += 1;
+            if u32::from(dist[i]) >= limit { continue }
+            for j in self.row(i) {
+                if dist[j] == u16::MAX {
+                    dist[j] = dist[i] + 1;
+                    queue.push(j);
+                }
+            }
+        }
+        dist
+    }
+
+    /// Highest live route node in a column under the local scan's ceiling (M5).
+    pub(crate) fn highest_node_in(&self, x: u32, z: u32, top: u32) -> Option<usize> {
+        self.index.column(x, z).filter(|&i| self.is_node(i) && self.faces[i].y <= top)
+            .max_by_key(|&i| self.faces[i].y)
     }
 
     /// **PATH-S7's oracle**: [`RouteGraph::distances`] as it was before PATH-S7, on a hash

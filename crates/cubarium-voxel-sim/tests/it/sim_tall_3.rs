@@ -21,6 +21,9 @@ fn read_snapshot_reuses_prepared_routes_and_follows_exact_crossings() {
     }
     let mut live = World::from_terrain(c, cells).unwrap();
     let mut config = FaunaConfig::default();
+    // Every tick, as before FAUNA-MAPS M3: these checks hold the kept graph to a fresh build at
+    // every read; the clock's staleness has its own tests (`route_water_clock_tests`).
+    config.teachers.route_water_every_s = 0.0;
     let who = [Founder::Blind, Founder::Browser];
     for f in who {
         let p = &mut config.founders[f.index()];

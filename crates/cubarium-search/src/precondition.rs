@@ -538,7 +538,7 @@ fn save_age(
     std::fs::create_dir_all(&dir).map_err(|e| format!("creating {}: {e}", dir.display()))?;
     let name = format!("{}-seed{seed}-age{age}.cube", c.name);
     let path = dir.join(&name);
-    let bytes = cubarium_core::snapshot::encode_snapshot(&world.state, BUILD_ID);
+    let bytes = cubarium_core::snapshot::encode_snapshot(&world.state, &BUILD_ID);
     std::fs::write(&path, &bytes).map_err(|e| format!("writing {}: {e}", path.display()))?;
 
     // The saved file is checked to be the state it claims to be rather than assumed to be:
@@ -1936,7 +1936,7 @@ fn save_grazed_age(
     std::fs::create_dir_all(&dir).map_err(|e| format!("creating {}: {e}", dir.display()))?;
     let name = format!("{}-seed{seed}-age{age}.cube", c.name);
     let path = dir.join(&name);
-    let bytes = cubarium_core::snapshot::encode_snapshot(&clone.state, BUILD_ID);
+    let bytes = cubarium_core::snapshot::encode_snapshot(&clone.state, &BUILD_ID);
     std::fs::write(&path, &bytes).map_err(|e| format!("writing {}: {e}", path.display()))?;
 
     // Checked to be the state it claims to be rather than assumed to be: decoded straight back

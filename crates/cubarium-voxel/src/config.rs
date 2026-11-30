@@ -39,6 +39,36 @@ impl Topology {
 /// default config's own document lacks them, so they are named to be kept.
 pub const SKIPPED_FIELDS: &[&str] = &["topology", "raised_lakes"];
 
+/// **What steps the free water** (GPU-WATER-D, Wrysk 2026-11-02: "yes do it"),
+/// `[world] water_backend = "cpu" | "gpu"`. The GPU is the default (GPU-WATER-DEFAULT, Wrysk
+/// 2026-11-02: "turn on the gpu water by default now and if something goes wrong we can adjust
+/// then"), and every config and save writes the key, so a document says which it ran: a world
+/// saved before the flip has no key and loads as the new default, the GPU. `gpu` runs the tick's substep loop — rain, evaporation, infiltration, fall, the
+/// pipes, the local exchange and the spring's share — as compute shaders in `u32` fixed point
+/// (`cubarium-water-gpu`), with one readback a tick into the world's own water, which stays the
+/// state every reader and every save sees; soil drainage, the table, the outlet and the lake
+/// drain stay on the CPU. Where no adapter has what it needs (Vulkan, 12 storage buffers), or the world
+/// asks for something it does not run (coarse training water, pipes off), the CPU steps the
+/// water and says so once. Numerics, not ecology: both backends run one rule, statistically
+/// alike (not bit for bit). The device is never opened by an agent's or labd's run that has
+/// not named a card, nor by a test that has not opted in (`cubarium_water_gpu::guard`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WaterBackend {
+    /// `cubarium_voxel::water`'s own phases on the CPU's threads.
+    Cpu,
+    /// The GPU's (`cubarium-water-gpu`), falling back to the CPU where it cannot run.
+    #[default]
+    Gpu,
+}
+
+impl WaterBackend {
+    /// Whether this is the CPU.
+    pub fn is_cpu(&self) -> bool {
+        *self == WaterBackend::Cpu
+    }
+}
+
 /// The shallowest torus [`Config::validate`] accepts, in voxels of depth. Every `z` walk in
 /// the world goes through [`cubarium_rules::wrap::Wrap`], whose spans are the whole axis once
 /// when a neighbourhood is as wide as the world, so nothing laps itself at any depth; the
@@ -211,6 +241,19 @@ pub struct Config {
     /// a trickle, not a siphon. A share of the cell, so it means the same on any voxel
     /// size. [`Config::outlet_m3_per_s`] stays the ceiling.
     pub outlet_weir_per_tick: f64,
+    /// **The slow water clock** (WATER-CPU, 2026-11-02): drainage and the water table
+    /// run on one water step in this many, each covering that many steps' time at the
+    /// same per-second rates, as the plant step runs
+    /// on its own clock. Every transfer is between stores and booked as before, so the
+    /// clock conserves exactly. Pore space can fill between drain runs, so incoming water
+    /// can pond before the next drain frees room. 20 at 20 ticks a second is once a second; 1 runs them every
+    /// water step, as before. Numerics, not ecology: soil drains over minutes and the table
+    /// over hours. The outlet and lake floor drain run every water step so inflow between
+    /// slow ticks can still pass through the sill.
+    pub slow_water_every: u32,
+    /// **Which processor steps the free water**: [`WaterBackend`], `[world] water_backend =
+    /// "cpu" | "gpu"`. The GPU by default; always written.
+    pub water_backend: WaterBackend,
     /// The original ridge generator's shape numbers: `[world.ridge]`.
     pub ridge: crate::recipe::RidgeShape,
     /// Where the spring is placed, as a share of the ring along from the lowest ground
@@ -247,13 +290,16 @@ pub struct Config {
 }
 
 /// **Sleeping water columns** (SLEEPING-WATER, Wrysk 2026-10-18: "camera decides drawing
-/// only"; `cubarium_rules::water::sleep`). A wet column at rest — the exchange moved nothing
-/// out of it or into it and the fall has nothing left in it — for `rest_substeps` in a row is
+/// only"; `cubarium_rules::water::sleep`). A wet column at rest — no stirring exchange
+/// flow (still faces may carry water) and no unsettled fall — for `rest_substeps` in a row is
 /// skipped by the fall and the exchange until something changes it: water proposed into it,
 /// a neighbour moving so that it would propose, rain, infiltration, a seep, a drink, a terrain
-/// edit. Moving water runs at full rate everywhere; nothing here depends on the camera.
-/// Numerics, not ecology: with nothing outside the exchange and the fall touching a sleeper the
-/// water moves exactly as awake; what does touch one moves it at most `eps` before it wakes.
+/// edit. Stirring water runs at full rate everywhere; nothing here depends on the camera.
+/// Numerics, not ecology, but not exact: a sleeper keeps the water it fell asleep on within
+/// these tolerances, so the water differs slightly from a run with sleep off (conservation
+/// stays exact). External changes wake isolated sleepers past `eps`; sleeping pools share
+/// their changes and use `pool_wake_cells` for local departures from the mean; still faces
+/// (`still_head_cells`, `still_speed_m_per_s`) carry water without waking anyone.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct WaterSleep {
@@ -261,9 +307,10 @@ pub struct WaterSleep {
     /// sleep, including through-flow lakes with still faces and sleeping pools. Off,
     /// every column runs every substep. The queued wide-world A/B remains a later read.
     pub enabled: bool,
-    /// Cells of water, the rule's one tolerance: how far changes from outside the exchange and
-    /// the fall (rain, infiltration, seeps, the lake drain, a drink; uniform evaporation over a
-    /// level lake excepted) may move a sleeper's total before it wakes.
+    /// Cells of water: how far changes from outside the exchange and the fall (rain,
+    /// infiltration, seeps, the lake drain, a drink; uniform evaporation over a level lake
+    /// excepted) may move an isolated sleeper's total before it wakes. Pool members share such
+    /// changes instead and wake by [`WaterSleep::pool_wake_cells`].
     pub eps: f64,
     /// Substeps in a row a column must stay at rest before it sleeps.
     pub rest_substeps: u32,
@@ -516,6 +563,8 @@ impl Default for Config {
             pipes: Pipes::default(),
             standing_support_fill: 0.5,
             outlet_weir_per_tick: 0.05,
+            slow_water_every: 20,
+            water_backend: WaterBackend::Gpu,
             ridge: crate::recipe::RidgeShape::default(),
             spring_offset_fraction: 0.125,
             spring_depth_fraction: 0.5,
@@ -741,5 +790,35 @@ mod tests {
         assert!(with(-1.0, 300.0).validate().is_err(), "a negative shortest gap");
         assert!(with(300.0, -1.0).validate().is_err(), "a negative longest gap");
         assert!(with(f64::NAN, 300.0).validate().is_err(), "a gap that is not a number");
+    }
+
+    /// GPU-WATER-DEFAULT: the GPU is the default, every document names its backend, and a
+    /// document from before the flip (no key: it was a CPU world then) reads as the new
+    /// default, the GPU, as Wrysk asked for.
+    #[test]
+    fn the_water_backend_is_gpu_by_default_and_always_written() {
+        assert_eq!(Config::default().water_backend, WaterBackend::Gpu);
+        let read = |doc: &[u8]| crate::savedoc::from_doc_skipping(doc, &Config::default(), SKIPPED_FIELDS).unwrap().0;
+        let names = |doc: &[u8], what: &[u8]| doc.windows(what.len()).any(|w| w == what);
+        for backend in [WaterBackend::Gpu, WaterBackend::Cpu] {
+            let cfg = Config { water_backend: backend, ..Config::default() };
+            let doc = crate::savedoc::to_doc(&cfg);
+            assert!(names(&doc, b"water_backend"), "{backend:?}: the save names its backend");
+            assert_eq!(read(&doc).water_backend, backend, "{backend:?}: reads back as saved");
+            let text = toml::to_string(&cfg).unwrap();
+            assert!(text.contains("water_backend"), "{backend:?}: the TOML names its backend");
+            assert_eq!(toml::from_str::<Config>(&text).unwrap().water_backend, backend);
+        }
+        // A document from before the flip: a CPU world's, which wrote no key.
+        let mut old: ciborium::Value =
+            ciborium::from_reader(&crate::savedoc::to_doc(&Config { water_backend: WaterBackend::Cpu, ..Config::default() })[..])
+                .unwrap();
+        let ciborium::Value::Map(fields) = &mut old else { panic!("a config is a map") };
+        fields.retain(|(k, _)| k.as_text() != Some("water_backend"));
+        let mut doc = Vec::new();
+        ciborium::into_writer(&old, &mut doc).unwrap();
+        assert!(!names(&doc, b"water_backend"));
+        assert_eq!(read(&doc).water_backend, WaterBackend::Gpu, "an old save loads as the new default");
+        assert_eq!(toml::from_str::<Config>("").unwrap().water_backend, WaterBackend::Gpu, "a config without the key");
     }
 }

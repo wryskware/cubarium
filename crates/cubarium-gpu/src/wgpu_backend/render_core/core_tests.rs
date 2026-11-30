@@ -21,6 +21,8 @@ use crate::wgpu_backend::Gpu;
 
 mod plant_dispatch;
 mod independent_plant_dispatch;
+mod rf_vram_independent;
+mod life_local_independent;
 
 // --- small vector helpers (the tests' own, not the camera's) --------------------------------
 
@@ -893,6 +895,101 @@ fn update_tiles_across_the_z_seam_rebuilds_exactly_the_touched_bricks() {
     rig.no_errors();
 }
 
+/// **RB-UNTANGLE-3: a staged install shows whole, at once.** The floor, meshed; two pillars
+/// put up in chunks apart and their chunk meshes made off the core ([`MeshPrep`]), then staged
+/// as one group and written one mesh a frame: until the last is written the pool reads back
+/// the old meshes exactly, then every chunk at once equals a fresh core's meshes of the new
+/// cells. Then the old floor's whole world staged back the same way. Rejects a staged chunk
+/// visible before its group is complete (a seam crack), or a whole pool shown half written.
+#[test]
+fn staged_installs_show_whole_at_once() {
+    use crate::wgpu_backend::mesh_core::{MeshCore, MeshPrep, MeshStage};
+    let Some(mut rig) = rig() else { return };
+    let before = Scene::empty().floor();
+    let mut after = before.clone();
+    after.solid(2, 10, 3, 2);
+    after.solid(30, 10, 20, 2);
+    let cells = |s: &Scene| s.cells.iter().map(|c| c.0).collect::<Vec<[u8; 4]>>();
+    let read = |m: &MeshCore, gpu: &Gpu| m.read_meshes(gpu).unwrap().into_iter().map(|c| (c.positions, c.faces)).collect::<Vec<_>>();
+    rig.load(&after);
+    let reference = rig.core();
+    let want: Vec<_> = MeshCore::new(&rig.gpu, &rig.r, reference.bricks(), reference.sky_cut()).unwrap().fresh_meshes().into_iter().map(|c| (c.positions, c.faces)).collect();
+    rig.load(&before);
+    let mut core = rig.core();
+    core.bring_meshes_up(&rig.gpu, &rig.r).unwrap();
+    let mesh = core.mesh.as_mut().unwrap();
+    let old = read(mesh, &rig.gpu);
+    assert_ne!(old, want, "fixture: the pillars change no mesh");
+    let mut prep = MeshPrep::new([W, H, D], false, &cells(&before));
+    let changed = prep.update(&cells(&after), &[([0, 0, 0], [W, H, D])]);
+    assert!(changed.len() >= 2, "fixture: one chunk changed");
+    mesh.reload_classes(&cells(&after), &[([0, 0, 0], [W, H, D])]).unwrap();
+    mesh.stage(&rig.gpu, MeshStage::Group(changed)).unwrap();
+    let mut steps = 0;
+    loop {
+        let step = mesh.step_staged(&rig.gpu, 1).unwrap();
+        assert!(!step.no_room, "no room in a fresh pool");
+        steps += 1;
+        if step.shown.is_some() {
+            break;
+        }
+        assert!(read(mesh, &rig.gpu) == old, "step {steps}: a staged mesh showed before its group was complete");
+    }
+    assert!(steps >= 2, "fixture: the group went in one frame");
+    assert!(!mesh.staging());
+    assert!(read(mesh, &rig.gpu) == want, "the shown group is not the new cells' meshes");
+
+    let back = MeshPrep::new([W, H, D], false, &cells(&before)).whole();
+    mesh.stage(&rig.gpu, MeshStage::Whole(back)).unwrap();
+    let mut steps = 0;
+    loop {
+        let step = mesh.step_staged(&rig.gpu, 1).unwrap();
+        steps += 1;
+        if step.shown.is_some() {
+            break;
+        }
+        assert!(read(mesh, &rig.gpu) == want, "step {steps}: a whole pool showed half written");
+    }
+    assert!(steps >= 2);
+    assert!(read(mesh, &rig.gpu) == old, "the whole world shown is not the old floor's");
+    assert!(mesh.classes_match(&cells(&before)), "the whole's classes were not taken");
+    rig.no_errors();
+}
+
+/// **RB-UNTANGLE-4 (Astra P2.5): staged classes and their slice caps show with their
+/// version.** The floor, meshed; a pillar (2..=6 high) put up in the cells and only its classes
+/// staged (no mesh: a class-only change). Until the flip, the caps at the pillar's cut equal
+/// the floor's, also when built afresh meanwhile at another cut and again at this one; the
+/// flip takes the classes in and the caps at that cut change, the classes then equal the new
+/// cells'. Rejects classes shown before their version, or a cap built while they were staged
+/// and kept after they changed.
+#[test]
+fn staged_classes_and_their_caps_show_at_the_flip() {
+    let Some(mut rig) = rig() else { return };
+    let before = Scene::empty().floor();
+    let mut after = before.clone();
+    for y in 2..=6 {
+        after.solid(12, y, 9, 1);
+        after.solid(13, y, 9, 1);
+    }
+    let cells = |s: &Scene| s.cells.iter().map(|c| c.0).collect::<Vec<[u8; 4]>>();
+    rig.load(&before);
+    let mut core = rig.core();
+    core.bring_meshes_up(&rig.gpu, &rig.r).unwrap();
+    let mesh = core.mesh.as_mut().unwrap();
+    let floor = mesh.cap_at(&rig.gpu, 4);
+    mesh.stage_classes(&cells(&after), &[([8, 0, 8], [8, 8, 8])]).unwrap();
+    assert!(mesh.staging() && mesh.pending_ready(), "fixture: nothing staged");
+    assert_eq!(mesh.cap_at(&rig.gpu, 4), floor, "a staged class showed in the cap");
+    mesh.cap_at(&rig.gpu, 9);
+    assert_eq!(mesh.cap_at(&rig.gpu, 4), floor, "a cap built meanwhile took the staged classes");
+    assert!(mesh.classes_match(&cells(&before)), "the classes moved before the flip");
+    assert!(mesh.flip_pending().is_some(), "nothing flipped");
+    assert!(mesh.classes_match(&cells(&after)), "the flip did not take the staged classes in");
+    assert_ne!(mesh.cap_at(&rig.gpu, 4), floor, "the cap kept from before the flip is stale");
+    rig.no_errors();
+}
+
 // --- the slicer ------------------------------------------------------------------------------
 
 /// The floor and four pillars up to y 5; with `lid`, a solid lid at y 6..=8 over the whole
@@ -1257,6 +1354,8 @@ fn motion_is_zero_when_still_and_minus_the_drag_for_a_one_pixel_pan() {
     let Some(mut rig) = rig() else { return };
     rig.load(&sparse());
     let mut core = rig.core();
+    // VRAM: the motion is drawn only when asked for.
+    core.set_motion(true);
     let surfaced = |shot: &Shot| -> Vec<usize> { (0..shot.surface.len()).filter(|&p| kind(shot.surface[p]) != 0).collect() };
     let check = |core: &RenderCore, shot: &Shot, want: [f32; 2], tol: f32, what: &str| {
         let m = motion(&rig.gpu, core);
@@ -1300,6 +1399,56 @@ fn motion_is_zero_when_still_and_minus_the_drag_for_a_one_pixel_pan() {
     let m = motion(&rig.gpu, &core);
     assert!(m.iter().any(|v| v[0].abs() > 10.0), "a lap's jump does not show in the motion");
     rig.no_errors();
+}
+
+/// VRAM: the motion is drawn only when something asks for it. Off (the default) its image is
+/// one texel, `outputs()` offers none and the mesh's motion pass is not recorded, with no
+/// validation error on either primary; the picture and the surface are the same with it off
+/// and on (nothing else reads it). Turned on mid-run, the image is the picture's size, the
+/// mesh records its pass, and a 1 px pan reads minus the drag.
+#[test]
+fn motion_is_drawn_only_when_asked_for_and_the_picture_does_not_depend_on_it() {
+    use super::{MESH_4X, Primary};
+    let Some(mut rig) = rig() else { return };
+    let scene = sparse();
+    rig.load(&scene);
+    let mut cam = CoreCamera::orthographic([20.0, 2.0, 12.0], 30.0, 50.0, 30.0);
+    for (what, primary) in [("ray", Primary::Ray), ("mesh 4x", MESH_4X)] {
+        let look = CoreLook { primary, ..plain() };
+        let mut core = rig.core();
+        assert!(!core.motion(), "{what}: the motion is off by default");
+        let off = mesh_glyphs::mesh_shot(&rig, &mut core, &scene, &cam.view(PIC), look);
+        let size = |core: &RenderCore| {
+            let t = &core.targets.as_ref().unwrap().motion.texture;
+            (t.width(), t.height())
+        };
+        let passes = |core: &RenderCore| core.mesh.as_ref().map_or(0, |m| m.motion_passes);
+        assert_eq!(size(&core), (1, 1), "{what}: off, the motion image is one texel");
+        assert!(core.outputs().unwrap().motion.is_none(), "{what}: off, no motion is offered");
+        assert_eq!(passes(&core), 0, "{what}: off, the mesh records no motion pass");
+        rig.no_errors();
+
+        core.set_motion(true);
+        let on = mesh_glyphs::mesh_shot(&rig, &mut core, &scene, &cam.view(PIC), look);
+        assert_eq!(size(&core), PIC, "{what}: on, the motion image is the picture's size");
+        assert!(core.outputs().unwrap().motion.is_some(), "{what}: on, the motion is offered");
+        if primary != Primary::Ray {
+            assert_eq!(passes(&core), 1, "{what}: on, the mesh records its motion pass");
+        }
+        assert!(on.rgba == off.rgba, "{what}: the picture depends on the motion");
+        assert!(on.surface == off.surface, "{what}: the surface depends on the motion");
+
+        cam.pan_pixels(1.0, 0.0, PIC);
+        let moved = mesh_glyphs::mesh_shot(&rig, &mut core, &scene, &cam.view(PIC), look);
+        cam.pan_pixels(-1.0, 0.0, PIC);
+        let m = motion(&rig.gpu, &core);
+        let surfaced: Vec<usize> = (0..moved.surface.len()).filter(|&p| kind(moved.surface[p]) != 0).collect();
+        assert!(surfaced.len() * 2 > m.len(), "{what}: little surface in view");
+        for p in surfaced {
+            assert!((m[p][0] + 1.0).abs() <= 1e-2 && m[p][1].abs() <= 1e-2, "{what}: pixel {p} moves {:?} for a 1 px drag right", m[p]);
+        }
+        rig.no_errors();
+    }
 }
 
 // --- the shared world inputs ---------------------------------------------------------------
@@ -1383,6 +1532,9 @@ mod sky_tests;
 
 // RC-LIFE's animal and plant passes (LIFE-TESTS).
 mod life;
+
+// RF-LIFE: the plant pass drawing the GPU expansion (FEED_LIFE).
+mod life_feed;
 
 // --- RC-STREAM: the falling-water looks ------------------------------------------------------
 
@@ -1476,6 +1628,8 @@ mod astra_tests;
 // FAR-512's split passes, the plants' hardware sun, animal lap culling, the counters
 // (FAR-512-TESTS).
 mod far_split;
+// FIX-R4-TESTS: a handed-in sun taken only by the ray it answers; the counters' meanings.
+mod fix_r4_independent;
 
 // MESH-EXTRA-2D's list-fed dispatches past 65,535 workgroups at 4K (MESH-EXTRA-2D-TESTS).
 mod mesh_list_2d;
@@ -1485,6 +1639,74 @@ mod built;
 
 mod weather_periodic;
 
+/// A still world through the app's mesh primary. The selected cell is in air in front
+/// of the camera. Compare frames produced in this run, so changing a preset needs no oracle update.
+#[test]
+fn plan_frames_show_marks_and_highlight_and_restore_the_normal_picture() {
+    use super::plan::{PlanLook, PlanTreatment};
+    use super::plan_marks::PlanMarkCell;
+    use std::sync::Arc;
+
+    let Some(mut rig) = rig() else { return };
+    let scene = mesh_glyphs::stamped_scene();
+    rig.load(&scene);
+    let mut core = rig.core();
+    core.sync_meshes(&rig.gpu, &rig.r, &scene.cells).unwrap();
+    let view = CoreCamera::orthographic([20.5, 6.5, 12.5], 0.0, 30.0, 20.0).view(PIC);
+    let normal = CoreLook { primary: super::MESH_4X, ..Default::default() };
+    let treatment = PlanTreatment::Minimal;
+    let model = CoreLook { plan: PlanLook { amount: 1.0, treatment, style: treatment.style() }, ..normal };
+    let original = rig.shot(&mut core, &view, normal).rgba;
+    let plain = rig.shot(&mut core, &view, model).rgba;
+    assert!(original != plain, "plan mode changed no pixels");
+
+    let cell = [20, 8, 11];
+    core.set_plan_marks(Arc::from([PlanMarkCell { cell, state: PlanMarkCell::PENDING }]));
+    let marked = rig.shot(&mut core, &view, model).rgba;
+    core.set_plan_marks(Arc::from([PlanMarkCell { cell, state: PlanMarkCell::HIGHLIGHTED }]));
+    let highlighted = rig.shot(&mut core, &view, model).rgba;
+    assert!(plain != marked, "the pending box changed no pixels");
+    assert!(marked != highlighted, "highlighting the pending box changed no pixels");
+    assert!(rig.shot(&mut core, &view, normal).rgba == original,
+            "the round trip or a remaining highlight changed the normal picture");
+    rig.no_errors();
+}
+
+
+/// The solid treatment's share of the volumetric shading: no share draws the plain solid
+/// picture whatever the borrowed amounts are; a share changes it without becoming the
+/// volumetric picture.
+#[test]
+fn solid_plan_takes_a_share_of_the_volumetric_shading() {
+    use super::plan::{PlanLook, PlanTreatment};
+
+    let Some(mut rig) = rig() else { return };
+    let scene = mesh_glyphs::stamped_scene();
+    rig.load(&scene);
+    let mut core = rig.core();
+    core.sync_meshes(&rig.gpu, &rig.r, &scene.cells).unwrap();
+    let view = CoreCamera::orthographic([20.5, 6.5, 12.5], 0.0, 30.0, 20.0).view(PIC);
+    let normal = CoreLook { primary: super::MESH_4X, ..Default::default() };
+    let plan = |treatment: PlanTreatment, style| CoreLook { plan: PlanLook { amount: 1.0, treatment, style }, ..normal };
+    // The share is set here, whatever the preset's tuned value is.
+    let solid = super::plan::PlanStyle { volumetric_shading: 0.0, ..PlanTreatment::Solid.style() };
+    let plain = rig.shot(&mut core, &view, plan(PlanTreatment::Solid, solid)).rgba;
+    let unshared = rig.shot(&mut core, &view, plan(PlanTreatment::Solid,
+        super::plan::PlanStyle { volumetric_fill: 1.0, volumetric_bloom: 4.0, ..solid })).rgba;
+    assert!(plain == unshared, "with no share, the volumetric amounts changed the solid picture");
+    let shared = rig.shot(&mut core, &view, plan(PlanTreatment::Solid,
+        super::plan::PlanStyle { volumetric_shading: 0.6, ..solid })).rgba;
+    let volumetric = rig.shot(&mut core, &view, plan(PlanTreatment::Volumetric, PlanTreatment::Volumetric.style())).rgba;
+    assert!(shared != plain, "a share of the volumetric shading changed no pixels");
+    assert!(shared != volumetric, "the shared solid picture is the volumetric picture");
+    let luma = |px: &[u8]| px.chunks_exact(4).map(|c| u64::from(c[0]) + u64::from(c[1]) + u64::from(c[2])).sum::<u64>();
+    assert!(luma(&shared) > luma(&plain), "the volumetric share added no light to the solid picture");
+    let volumetric_style = PlanTreatment::Volumetric.style();
+    let b_shared = rig.shot(&mut core, &view, plan(PlanTreatment::Volumetric,
+        super::plan::PlanStyle { volumetric_shading: 0.6, ..volumetric_style })).rgba;
+    assert!(b_shared == volumetric, "the share leaked into the volumetric treatment");
+    rig.no_errors();
+}
 
 #[test]
 fn switching_fine_off_draws_no_fine_instances() {
@@ -1591,3 +1813,15 @@ mod torus_haze;
 
 // LIVE-TESTS: the fine pass's style switch (SKIN <-> LIVE) on the device.
 mod fine_style;
+
+// MODELS-SHADOW: the fine models' sun map and the hidden cells on the device.
+mod fine_shadow;
+// MODELS-SHADOW-TESTS: an independent pass over the fine sun shadow and the hidden cells.
+mod fine_shadow_independent;
+// STEP3-LIGHT-TESTS: the plant light pages against the stamped volume.
+mod plant_light_independent;
+
+mod w5_independent;
+
+// VRAM-TESTS: the job room, the motion switch and the labels, checked independently.
+mod vram_independent;

@@ -1,9 +1,9 @@
-//! Consumers on the voxel strip: the founder lineages — the littershredder, the
-//! frondgrazer (the browser) and the lanternjaw — living as [`Animal`]s beside a
+//! Consumers on the voxel strip: the founder lineages, including the littershredder,
+//! frondgrazer (the browser) and lanternjaw, living as [`Animal`]s beside a
 //! [`cubarium_voxel_flora::Flora`] on a [`cubarium_voxel::World`].
 //!
-//! This crate never draws, never reads the clock and never touches the world's stores: it
-//! reads the world through [`cubarium_voxel::VoxelView`] (support faces, heights, water
+//! This crate never draws and never touches the world's stores: it reads the simulated
+//! clock and the world through [`cubarium_voxel::VoxelView`] (support faces, heights, water
 //! depth, the `x` wrap) and changes the plant layer only through its bounded transfers
 //! ([`cubarium_voxel_flora::Flora::take_foliage_in_layers`], `take_litter`,
 //! `take_carrion` and [`cubarium_voxel_flora::Flora::deposit`]).
@@ -15,8 +15,8 @@
 //!
 //! A body carries a [`Founder`] marker that selects its physiology
 //! ([`FounderPhysiology`], looked up through [`effective_config`]) and its controller: a
-//! [`Controller`] is sampled at the tick's controller stage ([`step`]'s order), its three
-//! bounded actions are held, and the body resolves paid heading motion, contact and taste
+//! [`Controller`] is sampled at the tick's controller stage ([`step`]'s order), its local
+//! and body actions are held, and the body resolves paid heading motion, contact and taste
 //! receptors and local feeding through real transfers — [`body`]'s and [`controller`]'s
 //! docs carry the rules. A founder with no controller installed rests.
 
@@ -36,6 +36,7 @@ mod body;
 mod controller;
 mod memory;
 mod encounter;
+#[cfg(test)] mod colonist_step_indep_tests;
 mod knobs;
 mod hunt;
 mod manifest;
@@ -48,6 +49,8 @@ pub mod act_profile;
 pub mod perception;
 pub mod scent;
 pub mod light;
+/// PLANT-SPREAD E: the beacons' fixed-shape index on a spread plant step.
+pub(crate) mod beacon_grid;
 pub use light::{Beacon, BeaconKind};
 pub mod vigil;
 pub use perception::{Percept, Track};
@@ -123,6 +126,7 @@ mod par;
 /// FAUNA-PAR: one body's write side on a frozen view of the layer.
 pub(crate) mod own;
 pub mod side;
+pub mod maps;
 mod route_l0;
 pub use route_l0::{Rebuild as RouteRebuild, RouteL0, RouteUpdate};
 pub use pack::centre as pack_centre;
@@ -149,6 +153,7 @@ pub use ext::SaveExt;
 pub use ecs::{ExtLane, ExtView, FaunaParam};
 mod nest_index;
 mod near;
+mod body_bins;
 /// NEST-INDEX measurement (`profile` feature only): `[queries, indexed, query_ns, scan_ns, checked, mismatches]`.
 #[cfg(feature = "profile")]
 pub use nest_index::profile as nest_profile;
@@ -195,6 +200,8 @@ mod flight_tests;
 #[cfg(test)]
 mod seedporter_tests;
 #[cfg(test)]
+mod maps_catch_independent_tests;
+#[cfg(test)]
 mod sp_shredder_tests;
 #[cfg(test)]
 mod roost_rain_tests;
@@ -202,6 +209,13 @@ mod flight;
 pub mod larva;
 #[cfg(test)]
 mod larva_tests;
+#[cfg(test)]
+mod bw_crowns_indep_tests;
+#[cfg(test)]
+mod bw_cover_tests;
+#[cfg(test)] mod bw_hosts_indep_tests;
+#[cfg(test)]
+mod bw_cover_indep_tests;
 #[cfg(test)]
 mod near_tests;
 /// COLONY: the tree-guard colony, one anchored body per colony (`design/colony-plan-2026-10-18.md`).
@@ -214,6 +228,8 @@ pub(crate) mod flush;
 mod slide_tests;
 #[cfg(test)]
 mod fauna_par_tests;
+#[cfg(test)]
+mod reach_indep_tests;
 #[cfg(test)]
 mod ecs_rules_tests;
 #[cfg(test)]
@@ -420,7 +436,6 @@ pub enum ConeHit {
     Body,
     /// **A bloom** (F1, predation-and-flight §3.6): nectar that can be taken — a
     /// latticevine face in flower, a bloomcrown core with nectar. A flyer's fan class.
-    // F1 stub: declared; no ray reports it yet.
     Bloom,
 }
 
@@ -997,6 +1012,10 @@ pub struct Mobility {
     /// day): it is held to the water-bound rule and its heuristic heads for water.
     #[serde(default)]
     pub thirsty: bool,
+    /// Held destination of a thirsty land wander; cleared when water is found or thirst
+    /// ends. The destination keeps the leg's bearing across controller samples and saves.
+    #[serde(default)]
+    pub water_wander_goal: Option<Site>,
     /// **Grounded by rain** (a flyer; backlog §12): set when the rain reaches its
     /// [`crate::Flight::rain_ground_m_per_s`], cleared once it falls under that less the
     /// hysteresis. While set it comes down, does not take off and does not sip. Always
@@ -1724,8 +1743,8 @@ pub struct SeedVoid {
     pub organic: f64,
     pub source: Site,
     pub landed: Site,
-    /// Whether the plant layer banked the seeds (a lanternberry's into the seed bank); a
-    /// latticevine's are voided to litter, lost (no path founds a vine from a seed yet).
+    /// Whether the plant layer banked the seeds in the stand or vine seed bank;
+    /// a rejected deposit goes to litter instead.
     pub banked: bool,
 }
 
@@ -2961,6 +2980,10 @@ pub struct FaunaConfig {
     /// point, inspections and the failed-visit mark.
     #[serde(default)]
     pub light: LightConfig,
+    /// **The shared maps** (FAUNA-MAPS, [`maps::MapsConfig`]): the forage index's switch,
+    /// block and safety rebuild.
+    #[serde(default)]
+    pub maps: maps::MapsConfig,
     /// **ROUTE-WALK, the walking graph's clearance**, metres: the slack added to a lineage's
     /// adult footprint radius when its live route graph (pack routes, the patrol, hunting;
     /// [`encounter::RouteGraph::for_walking`]) judges where the body stands and steps. 0: the
@@ -3065,6 +3088,7 @@ impl Default for FaunaConfig {
             perception: PerceptionConfig::default(),
             scent: ScentConfig::default(),
             light: LightConfig::default(),
+            maps: maps::MapsConfig::default(),
             // ROUTE-WALK: the bare disc, as the motor walks; lines keep the founding's 3 cm.
             route_clearance_m: 0.0,
             route_line_clearance_m: 0.03,
@@ -3681,27 +3705,24 @@ pub struct FaunaLedger {
     pub eaten_organic_in: f64,
     pub eaten_mineral_in: f64,
     pub eaten_energy_in: f64,
-    /// Organic matter respired: maintenance, the undigested fraction of a bite, the
-    /// founder's paid motor respiration, and anything assimilated that a full body and a
-    /// full reserve could not hold. Mineral never crosses this boundary.
+    /// Organic matter respired: upkeep, motor work, digestion overflow, failed gestation,
+    /// hunts, healing and provisioning loss. Undigested food goes to the gut instead.
+    /// Mineral never crosses this boundary.
     ///
-    /// The four split counters below sum to this **to the bit** — every booking adds the
-    /// same addend to the total and to one split at the same point — so a driver reads
-    /// an interval's or an episode's upkeep, motor, digestion and failed-gestation
-    /// charges apart without a second ledger. The ES pilot's score needs the motor term
-    /// apart from upkeep (`design/voxel-senses-phase1-tests.md` §2).
+    /// Upkeep, motor, digestion, failed gestation, hunts and healing have split counters.
+    /// Provisioning loss is included only in this total and the provisioning readouts,
+    /// so the respiration splits alone do not sum to the total.
     pub respired_out: f64,
     /// The `respired_out` share that was basal upkeep.
     pub respired_maintenance_out: f64,
     /// The `respired_out` share that was the founder's paid motion.
     pub respired_motor_out: f64,
-    /// The `respired_out` share that was digestion: the undigested fraction of a bite and
-    /// assimilated matter neither the body nor the reserve could hold.
+    /// The `respired_out` share that was digestion: absorbed matter that overflows the
+    /// reserve, or that mineral cannot fund as tissue and the fuel store cannot hold.
     pub respired_digestion_out: f64,
     /// The `respired_out` share that was an **interrupted gestation**:
     /// `gestation_loss_fraction` of the escrow of a parent that could not pay its next
-    /// instalment or died carrying one. The fourth split, and the only one that is not
-    /// something a living body spent on itself.
+    /// instalment or died carrying one.
     pub respired_gestation_out: f64,
     /// The energy that left with it, at the density of the stock it left.
     pub heat_out: f64,
@@ -4014,8 +4035,8 @@ pub struct FaunaLedger {
     /// Stem and vine climbs started.
     #[serde(default)]
     pub climbs: u64,
-    /// Gut seeds voided, organic, by source (`[stand, latticevine]`), and the voids. A
-    /// latticevine's seeds are voided to litter (lost: no seed path founds a vine yet).
+    /// Gut seeds voided, organic, by source (`[stand, latticevine]`), and the voids.
+    /// Both sources use their seed banks, falling back to litter if a deposit is rejected.
     #[serde(default)]
     pub seeds_voided_by_source: [f64; 2],
     #[serde(default)]
@@ -4602,8 +4623,8 @@ impl<'a> FaunaView<'a> {
         self.animals.iter().filter(move |a| a.site == site)
     }
 
-    /// Organic matter this layer holds: every animal's structure and reserve, the
-    /// escrowed offspring inside gestating parents, and the eggs standing in the world.
+    /// Organic matter this layer holds: every animal's full stored inventory (including
+    /// escrow), the standing clutches, and the larva field including its ready pools.
     /// This is the stock the ledger's `expected_organic` is checked against, so every
     /// package the layer owns has to be in it or a paid offspring would read as matter
     /// created or destroyed.
@@ -4613,14 +4634,14 @@ impl<'a> FaunaView<'a> {
             + self.larvae.organic()
     }
 
-    /// Mineral in every animal's tissue, its escrow and every standing clutch.
+    /// Mineral in every animal's full stored inventory, every clutch and the larva field.
     pub fn mineral(&self) -> f64 {
         self.animals.iter().map(Animal::stored_mineral).sum::<f64>()
             + self.clutches.iter().map(|c| c.mineral).sum::<f64>()
             + self.larvae.mineral()
     }
 
-    /// Energy in every animal's tissue, its escrow and every standing clutch.
+    /// Energy in every animal's full stored inventory, every clutch and the larva field.
     pub fn energy(&self) -> f64 {
         self.animals.iter().map(Animal::stored_energy).sum::<f64>()
             + self.clutches.iter().map(|c| c.energy).sum::<f64>()
@@ -4901,8 +4922,16 @@ impl Fauna {
         *self.census_readout_mut() = enabled.then(CensusReadout::default);
     }
 
-    /// Put one cohort of `lineage`'s larvae on `host` (an introduction, booked
-    /// `introduced_*`): for tests, tools and editors.
+    /// Take and reset the laying interval, enabling collection on the first call.
+    pub fn sample_larva_laying(&mut self) -> larva::LayingSample {
+        let mut core = self.edit_core();
+        let census = core.larva_laying.get_or_insert_with(Default::default);
+        census.held_by.clear();
+        std::mem::take(&mut census.sample)
+    }
+
+    /// Insert a synthetic cohort without a flora layer, for fixtures. Use
+    /// [`Self::introduce_larvae_on`] when the cohort has a live host.
     pub fn introduce_larvae(
         &mut self,
         lineage: Founder,
@@ -4911,7 +4940,20 @@ impl Fauna {
         anchor: Option<cubarium_voxel_flora::Face>,
         cohort: larva::Cohort,
     ) {
-        larva::introduce(&mut self.edit_core(), lineage, host, site, anchor, cohort);
+        larva::introduce(&mut self.edit_core(), lineage, host, site, anchor, cohort, None);
+    }
+
+    /// Introduce a cohort on a live host, initializing its cover from the flora.
+    pub fn introduce_larvae_on(
+        &mut self,
+        flora: &Flora,
+        lineage: Founder,
+        host: larva::LarvaHost,
+        site: Site,
+        anchor: Option<cubarium_voxel_flora::Face>,
+        cohort: larva::Cohort,
+    ) {
+        larva::introduce(&mut self.edit_core(), lineage, host, site, anchor, cohort, Some(flora));
     }
 
     /// An animal layer on a **valid** config. Panics with the offending field named if
@@ -4958,6 +5000,18 @@ impl Fauna {
             "the roster read while the components are ahead of it (inside a tick)"
         );
         world.resource::<live::Roster>()
+    }
+
+    /// Freeze the variable-sized fauna inputs for one render packet.
+    pub fn render_inputs(&self) -> RenderInputs {
+        let core = self.core();
+        RenderInputs {
+            animals: self.roster().shared_animals(),
+            config: core.config.clone(),
+            larvae: core.larvae.snapshot(),
+            clutches: core.clutches.snapshot(),
+            events: core.colony_events.snapshot(),
+        }
     }
 
     /// The bodies, in id order ([`Fauna::roster`]'s rows; [`FaunaView::animals`]).
@@ -5219,6 +5273,15 @@ impl std::ops::DerefMut for Fauna {
     }
 }
 
+/// Immutable fauna buffers for an asynchronous renderer.
+pub struct RenderInputs {
+    pub animals: std::sync::Arc<Vec<Animal>>,
+    pub config: std::sync::Arc<FaunaConfig>,
+    pub larvae: std::sync::Arc<larva::LarvaField>,
+    pub clutches: std::sync::Arc<Vec<Clutch>>,
+    pub events: std::sync::Arc<Vec<colony::ColonyEvent>>,
+}
+
 /// **A body being written between ticks** ([`Fauna::body_mut`]): a copy of it, read and
 /// written through `Deref`/`DerefMut`, put back (its component and its roster row, in a lane)
 /// when the guard drops.
@@ -5356,7 +5419,7 @@ pub struct FaunaCore {
     /// most recent [`colony::COLONY_EVENT_CAP`], oldest first, written in the colony step and
     /// the bite (serial code). Read by no rule. Not saved: empty after a load.
     #[serde(skip)]
-    colony_events: Vec<colony::ColonyEvent>,
+    colony_events: cubarium_voxel::shared::Shared<Vec<colony::ColonyEvent>>,
     /// **Colony P1 (CONTRACT): this tick's strike intents** ([`ecs::ExtLane::strike_intent`]):
     /// `(hunter, prey)` a colony job asked for at its boundary, in the order asked (the
     /// boundary's id order). The act drains them through the strike machine (J-WOOD-MEAT);
@@ -5368,11 +5431,11 @@ pub struct FaunaCore {
     /// The clutches standing in the world, in the order they were laid — which is
     /// parent id order within a tick and tick order between ticks, so every pass over
     /// them is the same order however the world runs.
-    clutches: Vec<Clutch>,
+    clutches: cubarium_voxel::shared::Shared<Vec<Clutch>>,
     /// **The larva field** (LARVA): the larva lineages' young on their hosts' leaves, which
     /// this layer owns until they emerge, die or are eaten.
     #[serde(default)]
-    larvae: larva::LarvaField,
+    larvae: cubarium_voxel::shared::Shared<larva::LarvaField>,
     /// ECS-S8b CORE-SPLIT: the books ([`live::Books`]) — read anywhere, written in a lane.
     ledger: live::Books<FaunaLedger>,
     /// Exact paid body creations since construction/load; runtime instrumentation only.
@@ -5385,6 +5448,8 @@ pub struct FaunaCore {
     lay_refusals_by_founder: live::Books<[[u64; LAY_GATES.len()]; Founder::COUNT]>,
     #[serde(skip)]
     census_readout: live::Books<Option<CensusReadout>>,
+    #[serde(skip)]
+    larva_laying: Option<larva::LayingCensus>,
     /// Whether paid births run in [`step`]. Defaults to **true**, which is the live world's
     /// rule and changes nothing. An isolated arena sets it false
     /// (`design/voxel-senses-phase1-plan.md`, "Frozen arena contract"); a fresh episode
@@ -5473,11 +5538,15 @@ pub struct FaunaCore {
     /// Derived from the world, so not saved.
     #[serde(skip)]
     route_l0: Option<RouteL0Cache>,
-    /// ROUTE-GRAPH: the water on the support faces the walking graphs read once a tick
+    /// ROUTE-GRAPH: the water on the support faces the walking graphs read on their water clock
     /// ([`encounter::RouteWater`]), with the terrain key it was built on and the (world,
     /// layer) tick of its last read. Derived from the world, so not saved.
     #[serde(skip)]
     route_water: Option<RouteWaterCache>,
+    /// FAUNA-MAPS M3: the (world, layer) tick a lineage last took its turn to re-resolve its
+    /// deep nodes against a newer water read (one lineage a tick). Derived: not saved.
+    #[serde(skip)]
+    route_resolved: Option<(u64, u64)>,
     /// ROUTE-GRAPH's readout: what keeping the walking graphs current cost
     /// ([`Fauna::route_stats`]). Session state: not saved.
     #[serde(skip)]
@@ -5557,6 +5626,10 @@ pub struct FaunaCore {
     /// terrain and the cover: not saved.
     #[serde(skip)]
     pub(crate) ledges: (Option<u64>, Vec<Ledge>),
+    /// FAUNA-MAPS: the shared maps behind the searches ([`maps`]), built at the controller
+    /// stage's warm-up. Derived: not saved, rebuilt after a load.
+    #[serde(skip)]
+    pub(crate) maps: maps::Maps,
     /// WADE-OUT's readout per lineage: the ways out walked to their end. Session state.
     #[serde(skip)]
     pub(crate) wade_outs: [u64; Founder::COUNT],
@@ -5904,6 +5977,9 @@ pub(crate) struct RouteCache {
     deep: Vec<u32>,
     /// The (world tick, layer tick) of the last check.
     checked: (u64, u64),
+    /// FAUNA-MAPS M3: the shared water read ([`RouteWaterCache::epoch`]) `deep` was resolved
+    /// against; `None` when it must be resolved at once (a terrain change rebound it).
+    water_seen: Option<u64>,
     /// The graph: the terrain graph with `deep` masked (PATH-S4).
     graph: std::sync::Arc<encounter::RouteGraph>,
     /// PATH-S4: `graph` again on `terrain`'s nodes, when `graph` is an equal graph kept from
@@ -5991,10 +6067,26 @@ fn prepare_splice(view: &VoxelView<'_>, l0: &route_l0::RouteL0, slot: usize, old
     Some(Prepared { terrain, deep, graph, dirty, moved, same, shape_same, times })
 }
 
-/// **The shared water read for `now`** ([`encounter::RouteWater::read`]), once a tick, past
-/// the shallowest wade depth of all: read again unless this tick's covers `wade`.
+/// **The shared water read for `now`** ([`encounter::RouteWater::read`]), past the shallowest
+/// wade depth of all. FAUNA-MAPS M3: read again once `route_water_every_s` has passed since
+/// the last read (on the layer's clock; at one tick or less, every tick, as before), or when
+/// the last read does not cover `wade`. A new terrain's list is read on its first use.
+/// TICK-TAILS: "passed" is a period of the schedule turning over on its own phase
+/// ([`cubarium_voxel::cadence::ROUTE_WATER`]), so the read falls on the same ticks whenever the
+/// world was loaded, and off the other periodic pieces' ticks.
+fn route_water_due(w: &RouteWaterCache, config: &FaunaConfig, now: (u64, u64), wade: f64) -> bool {
+    let every = cubarium_voxel::ticks_at_least_one(config.teachers.route_water_every_s);
+    let period = |t: u64| cubarium_voxel::cadence::period_of(t, every, cubarium_voxel::cadence::ROUTE_WATER);
+    let stale = match w.read {
+        None => true,
+        Some(at) if every <= 1 => at != now,
+        Some((_, at)) => now.1 < at || period(now.1) != period(at),
+    };
+    stale || w.water.over() > wade || (w.water.cap() < wade && wade.is_finite())
+}
+
 fn read_route_water(w: &mut RouteWaterCache, config: &FaunaConfig, stats: &mut RouteStats, view: &VoxelView<'_>, now: (u64, u64), wade: f64) {
-    if w.read != Some(now) || w.water.over() > wade || (w.water.cap() < wade && wade.is_finite()) {
+    if route_water_due(w, config, now, wade) {
         let wades = || config.founders.iter().map(|p| p.wade_depth_m(&p.adult_body())).filter(|d| *d >= 0.0);
         let over = wades().fold(wade, f64::min);
         // PATH-S4: depths summed only past the deepest finite wade.
@@ -6005,6 +6097,7 @@ fn read_route_water(w: &mut RouteWaterCache, config: &FaunaConfig, stats: &mut R
         #[cfg(feature = "profile")]
         cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::WarmWater, at, false);
         w.read = Some(now);
+        w.epoch += 1;
         stats.water_reads += 1;
         stats.water_wet += w.water.wet_len() as u64;
     }
@@ -6041,7 +6134,11 @@ impl Drop for RuleTimer {
 pub(crate) struct RouteWaterCache {
     key: (u64, u64),
     water: std::sync::Arc<encounter::RouteWater>,
+    /// The (world, layer) tick of the last read.
     read: Option<(u64, u64)>,
+    /// FAUNA-MAPS M3: which read this is, counted across caches (a new terrain's list
+    /// carries the count on), so a lineage knows whether it resolved against it.
+    epoch: u64,
 }
 
 impl Founder {
@@ -6161,6 +6258,19 @@ pub struct FieldStats {
     pub old_builds: u64,
     /// Served fields recomputed and compared under [`Fauna::set_route_field_check`].
     pub checked: u64,
+}
+
+impl FieldStats {
+    /// Add `o`'s counts and seconds (a decision's, applied as a claim: FAUNA-MAPS stage 1).
+    pub(crate) fn absorb(&mut self, o: &FieldStats) {
+        self.builds += o.builds;
+        self.build_s += o.build_s;
+        self.same += o.same;
+        self.kept += o.kept;
+        self.renumbered += o.renumbered;
+        self.old_builds += o.old_builds;
+        self.checked += o.checked;
+    }
 }
 
 /// PATH-S5: which route-field cache ([`Fauna::route_field`]).
@@ -6378,10 +6488,13 @@ impl FaunaCore {
     /// - the terrain graph ([`encounter::RouteTerrain`]) is rebuilt only when solidity
     ///   changes (`VoxelView::solid_cache_key`: the world and its `solid_version`; a soil ↔
     ///   rock change reads the same to every node and edge test, PATH-S1);
-    /// - once a tick (the world's and this layer's), the nodes' water is read against the
-    ///   adult's wade depth (PATH-S4: off the world's wet set, [`encounter::RouteWater::read`]),
+    /// - every `route_water_every_s` (FAUNA-MAPS M3; at one tick or less, once a tick), the
+    ///   nodes' water is read against the adult's wade depth (PATH-S4: off the world's wet set,
+    ///   [`encounter::RouteWater::read`]), each lineage re-resolves against that read on its
+    ///   turn (one lineage a tick, so a wade mask can be the period plus a tick a lineage old),
     ///   and only the nodes whose wadeability changed are flipped on the graph's wet mask, its
-    ///   components repaired where they are ([`encounter::RouteGraph::rewet`]).
+    ///   components repaired where they are ([`encounter::RouteGraph::rewet`]). A terrain
+    ///   change reads and resolves at once.
     ///
     /// PATH-S2: every lineage's terrain graph is read off one shared L0 per terrain
     /// ([`RouteL0Cache`]). The first lineage to ask after a terrain change builds it, in one
@@ -6395,7 +6508,7 @@ impl FaunaCore {
     /// route chunk, bumped where its nodes, rows or wet mask changed), and the route fields
     /// cached on it ([`Fauna::route_field`], [`Fauna::pup_den_path`]) hold while what their
     /// search read keeps its versions. Water added between two reads in the same tick is read
-    /// the next tick. A view with no terrain key (terrain alone) is built afresh every call.
+    /// at the next read. A view with no terrain key (terrain alone) is built afresh every call.
     /// FAUNA-PAR: lineage `founder`'s graph as [`Fauna::routes`] would hand it out now, when it
     /// needs no work (checked this tick on this terrain); `None` when it would. A view with
     /// no terrain key builds it afresh, as `routes` does.
@@ -6453,6 +6566,7 @@ impl FaunaCore {
                 c.terrain_key = key;
                 // Read its water afresh below, as after any terrain change.
                 c.checked = (u64::MAX, u64::MAX);
+                c.water_seen = None;
                 self.route_stats.terrain_kept += 1;
             }
         }
@@ -6469,13 +6583,42 @@ impl FaunaCore {
             let mut flips: Vec<(u32, bool)> = Vec::new();
             if wade >= 0.0 && let Some(w) = self.route_water.as_mut().filter(|w| w.key == key) {
                 read_route_water(w, &self.config, stats, view, now, wade);
+                // FAUNA-MAPS M3: a lineage behind the last read re-resolves on its turn, one
+                // lineage a tick (none waits on a clock of one tick or less), or at once when a
+                // terrain change rebound it, or when it is two reads behind: turns go in query
+                // order, so on a period shorter than the lineage count the first lineages would
+                // otherwise take every turn and the later ones never see the water.
+                let stagger = cubarium_voxel::ticks_at_least_one(self.config.teachers.route_water_every_s) > 1;
+                let forced = c.water_seen.is_none_or(|seen| w.epoch.saturating_sub(seen) >= 2);
+                let turn = !stagger || forced || self.route_resolved != Some(now);
+                let resolve = c.water_seen != Some(w.epoch) && turn;
+                if resolve && stagger && !forced {
+                    self.route_resolved = Some(now);
+                }
                 #[cfg(feature = "profile")]
-                let at = std::time::Instant::now();
+                if !resolve && cubarium_voxel::profile::oracle::on() {
+                    // `wade_mask_age`: would a fresh read and resolve mask the same nodes as
+                    // the mask this lineage keeps a while longer?
+                    let mut fresh = (*w.water).clone();
+                    fresh.read(view, w.water.over(), w.water.cap());
+                    let mut terrain = (*c.terrain).clone();
+                    terrain.resolve(&fresh);
+                    let mut deep = Vec::new();
+                    terrain.deep_nodes(&fresh, &mut deep);
+                    cubarium_voxel::profile::oracle::book(cubarium_voxel::profile::oracle::Check::WadeMaskAge, deep == c.deep);
+                }
                 let mut deep = Vec::new();
-                std::sync::Arc::make_mut(&mut c.terrain).resolve(&w.water);
-                c.terrain.deep_nodes(&w.water, &mut deep);
-                #[cfg(feature = "profile")]
-                cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::WarmDeep, at, deep != c.deep);
+                if resolve {
+                    c.water_seen = Some(w.epoch);
+                    #[cfg(feature = "profile")]
+                    let at = std::time::Instant::now();
+                    std::sync::Arc::make_mut(&mut c.terrain).resolve(&w.water);
+                    c.terrain.deep_nodes(&w.water, &mut deep);
+                    #[cfg(feature = "profile")]
+                    cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::WarmDeep, at, deep != c.deep);
+                } else {
+                    deep.clone_from(&c.deep);
+                }
                 if deep != c.deep {
                     // A node toggling about its wade depth brings back the graph before the
                     // last change: the same nodes, so the same graph.
@@ -6599,7 +6742,7 @@ impl FaunaCore {
                 self.tick, view.tick, founder.index(), terrain.len(), deep.len(), t0.elapsed().as_secs_f64() * 1000.0);
         }
         let terrain = std::sync::Arc::new(terrain);
-        self.pack_routes.insert(founder.index(), RouteCache { terrain_key: key, terrain, deep, checked: now, graph: graph.clone(), shaped, prev: None });
+        self.pack_routes.insert(founder.index(), RouteCache { terrain_key: key, terrain, deep, checked: now, water_seen: self.route_water.as_ref().map(|w| w.epoch), graph: graph.clone(), shaped, prev: None });
         #[cfg(feature = "profile")]
         cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::WarmBuild, t0, false);
         graph
@@ -6641,7 +6784,8 @@ impl FaunaCore {
             }
             None => encounter::RouteWater::new(view),
         };
-        self.route_water = Some(RouteWaterCache { key, water: std::sync::Arc::new(water), read: None });
+        let epoch = self.route_water.as_ref().map_or(0, |w| w.epoch);
+        self.route_water = Some(RouteWaterCache { key, water: std::sync::Arc::new(water), read: None, epoch });
         self.route_stats.water_new_s += t.elapsed().as_secs_f64();
     }
 
@@ -6741,7 +6885,7 @@ impl FaunaCore {
         stats.terrain_s += t0.elapsed().as_secs_f64();
         stats.terrain_max_s = stats.terrain_max_s.max(t0.elapsed().as_secs_f64());
         let terrain = std::sync::Arc::new(terrain);
-        self.pack_routes.insert(founder.index(), RouteCache { terrain_key: key, terrain, deep, checked: now, graph: graph.clone(), shaped, prev: None });
+        self.pack_routes.insert(founder.index(), RouteCache { terrain_key: key, terrain, deep, checked: now, water_seen: self.route_water.as_ref().map(|w| w.epoch), graph: graph.clone(), shaped, prev: None });
         #[cfg(feature = "profile")]
         cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::WarmBuild, t0, false);
         graph
@@ -7173,14 +7317,15 @@ impl FaunaCore {
             world_wrap: None,
             tick: 0,
             anchored_aside: Vec::new(),
-            colony_events: Vec::new(),
+            colony_events: Default::default(),
             strike_intents: Vec::new(),
-            clutches: Vec::new(),
-            larvae: larva::LarvaField::default(),
+            clutches: Default::default(),
+            larvae: Default::default(),
             ledger: live::Books::new(FaunaLedger::default()),
             born_by_founder: live::Books::new([0; Founder::COUNT]),
             lay_refusals_by_founder: live::Books::new([[0; LAY_GATES.len()]; Founder::COUNT]),
             census_readout: live::Books::new(None),
+            larva_laying: None,
             births_enabled: true,
             controllers: FounderControllers::default(),
             grid_scratch: senses::LiveGrid::default(),
@@ -7202,6 +7347,7 @@ impl FaunaCore {
             route_field_check: false,
             route_export: RouteExport::default(),
             route_water: None,
+            route_resolved: None,
             open_air: None,
             pack_paths: FxHashMap::default(),
             den_paths: FxHashMap::default(),
@@ -7231,6 +7377,7 @@ impl FaunaCore {
             lead_give_ups: [0; Founder::COUNT],
             herd_tally: [HerdTally::default(); Founder::COUNT],
             ledges: (None, Vec::new()),
+            maps: maps::Maps::default(),
         })
     }
 
@@ -8223,7 +8370,7 @@ impl Fauna {
         // of that lineage's future bodies. Keep egg counts and incubation clocks.
         let mut core = self.edit_core();
         let mut clutches = std::mem::take(&mut core.clutches);
-        for c in &mut clutches {
+        for c in clutches.iter_mut() {
             let k = config.founder(c.lineage).mass_scale / core.config.founder(c.lineage).mass_scale;
             if k == 1.0 {
                 continue;
@@ -8813,7 +8960,7 @@ impl FaunaLedger {
 
     /// The one place a departure's cause is counted, so the totals and the per-lineage
     /// split cannot drift: the same body books the same addend into both at the same
-    /// point, exactly as [`FaunaLedger::respired_out`]'s three splits do.
+    /// point.
     pub(crate) fn book_departure(&mut self, a: &Animal, cause: Departure) {
         self.deaths_by_cause[cause.index()] += 1;
         if let Some(founder) = a.founder {
@@ -9013,12 +9160,13 @@ impl live::Apply<'_> {
 // All body/config fields are inline (the physiology table is Copy).
 cubarium_voxel::heap_struct!(Animal {});
 cubarium_voxel::heap_struct!(Clutch {});
+cubarium_voxel::heap_struct!(colony::ColonyEvent {});
 cubarium_voxel::heap_struct!(FaunaConfig {});
 cubarium_voxel::heap_struct!(Founder {});
 crate::memory::owner!(FaunaCore {
-    vectors [anchored_aside, colony_events, clutches, seed_voids, pack_events, calls, packs]
+    vectors [anchored_aside, seed_voids, pack_events, calls, packs]
     maps [last_call]
-    fields [config, larvae, census_readout, controllers, grid_scratch, factories,
+    fields [config, larvae, colony_events, clutches, census_readout, larva_laying, controllers, grid_scratch, factories,
         tap, open_air, pack_routes, route_l0, route_water, place_queries, scent,
         beacons, carcass_sites, face_sky, dry, ledges, nest, pack_paths, den_paths, pup_den_paths]
 });
@@ -9044,3 +9192,9 @@ mod wrap_port_tests;
 
 #[cfg(test)]
 mod reflex_test_support;
+
+#[cfg(test)]
+mod route_water_clock_tests;
+
+#[cfg(test)]
+mod route_water_clock_independent_tests;

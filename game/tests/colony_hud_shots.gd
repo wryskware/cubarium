@@ -163,7 +163,7 @@ func run() -> void:
 	hud.refresh()
 	await _shot("log")
 
-	# The dev menu (F4).
+	# The dev menu (backquote).
 	hud.dev_menu.visible = true
 	await _shot("dev")
 

@@ -22,12 +22,12 @@ use super::*;
 ///    spend it. A parent that cannot pay an instalment — or that dies carrying one —
 ///    loses `gestation_loss_fraction` of the escrowed organic matter to respiration and
 ///    gets the rest back, mineral included.
-/// 3. **Birth.** At term one newborn is built out of the escrow exactly as the old rule
-///    built one out of the reserve, and `birth_interval_s` of refractory follows.
+/// 3. **Birth.** At term the escrow is split among its `young` newborns, and
+///    `birth_interval_s` of refractory follows.
 /// 4. **Laying** ([`crate::BirthMode::Eggs`]). A whole clutch is paid out of the reserve
 ///    in one tick and left on the face the parent stands on, which must hold litter;
 ///    otherwise nothing happens and nothing is paid. Then the same refractory.
-/// 5. **Incubation.** Eggs pay no upkeep. A clutch whose face is gone or under water
+/// 5. **Incubation.** Ordinary eggs pay no upkeep; dormant eggs pay [`egg_upkeep`]. A clutch whose face is gone or under water
 ///    deeper than the lineage's `drown_depth_m` goes to carrion where it lies; at
 ///    `incubation_s` the rest hatch together into `body_min` juveniles holding what
 ///    their egg had left.
@@ -921,6 +921,20 @@ pub(super) fn decide_parents(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>,
     pre
 }
 
+/// The clutch the reserve can pay for, whether or not a host is available.
+fn affordable_clutch(rule: &crate::Reproduction, sc: &SpeciesConfig, reserve: f64) -> Option<(u32, f64)> {
+    let eggs = rule.clutch_for(reserve);
+    let cost = if rule.clutch_max > 0 {
+        f64::from(eggs) * rule.egg_organic
+    } else {
+        rule.package_cost(sc)
+    };
+    if eggs == 0 || !(cost > 0.0) || reserve < cost {
+        return None;
+    }
+    Some((eggs, cost))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn lay(
     fauna: &mut crate::live::Cx<'_>,
@@ -983,6 +997,15 @@ pub(super) fn lay(
         match goal {
             Some(LarvaGoal::Here(at)) => Some(at),
             _ => {
+                let (mut core, animals) = fauna.split();
+                let a = &animals[i];
+                if goal.is_none()
+                    && let Some(census) = &mut core.larva_laying
+                    && a.body >= sc.birth_body
+                    && affordable_clutch(rule, sc, a.reserve).is_some()
+                {
+                    census.sample.held += u64::from(census.held_by.insert(a.id));
+                }
                 lay_held(fauna, i, sc, LAY_SITE);
                 return;
             }
@@ -1039,15 +1062,7 @@ pub(super) fn lay(
     }
     // The clutch the reserve pays for: the fixed clutch, or with a clutch from surplus
     // the eggs above the floor (§3.1C). None affordable is not a laying, and costs nothing.
-    let eggs = rule.clutch_for(fauna.animals[i].reserve);
-    let cost = if rule.clutch_max > 0 {
-        f64::from(eggs) * rule.egg_organic
-    } else {
-        rule.package_cost(sc)
-    };
-    if eggs == 0 || !(cost > 0.0) || fauna.animals[i].reserve < cost {
-        return;
-    }
+    let Some((eggs, cost)) = affordable_clutch(rule, sc, fauna.animals[i].reserve) else { return };
     // The compute guard, then the nest site: either refuses a clutch that would have
     // been paid for, at no cost, and the body tries again later.
     if at_body_ceiling(fauna, i, rule) {
@@ -1110,8 +1125,26 @@ pub(super) fn lay(
     a.reproduction.window.reset();
     a.reproduction.clutch_wait_ticks = 0;
     let dials = Some(a.temperament);
-    let laid_tick = fauna.tick;
+    let laid_tick = core.tick;
     if let Some(at) = larva_at {
+        if let Some(census) = &mut core.larva_laying {
+            let v = view.config.voxel_m;
+            let (x, z) = at.anchor.map_or(
+                (f64::from(at.site.x) + 0.5, f64::from(at.site.z) + 0.5),
+                |face| {
+                    let (dx, _, dz) = face.dir.offset();
+                    (f64::from(face.x) + 0.5 + dx as f64 * 0.5,
+                     f64::from(face.z) + 0.5 + dz as f64 * 0.5)
+                },
+            );
+            let (dx, dz) = view.config.wrap_m().delta((a.pose.x, a.pose.z), (x * v, z * v));
+            census.sample.distance_m += dx.hypot(dz);
+            census.sample.clutches += 1;
+            // An adult that waited and then laid within one interval was not held in it.
+            if census.held_by.remove(&a.id) {
+                census.sample.held = census.sample.held.saturating_sub(1);
+            }
+        }
         crate::larva::lay_eggs(fauna, flora, lineage, at.key, at.site, at.anchor, eggs, Taken { organic: paid, mineral, energy }, dials);
         fauna.ledger_mut().eggs_laid += u64::from(eggs);
     } else if rule.dormant {
@@ -1379,7 +1412,9 @@ pub(crate) enum LarvaGoal {
 /// **A larva layer's host** (LARVA §3): a keyed draw per clutch picks the kind, a crowned
 /// vaulttree with chance `vaulttree_share`, else a latticevine; the nearest host of that kind
 /// with leaves within its nest search ([`crate::Flight::nest_search_m`]) is the goal, and
-/// with none in range the nearest of the other kind. At it (a leafy vine face within its
+/// with none in range the nearest of the other kind. A share of exactly 0 or 1 is that one
+/// kind only, with no fall back to the other (BW-CROWNS, Wrysk 2026-10-27: "crowns only for
+/// now"): with none in range the clutch is held. At it (a leafy vine face within its
 /// mouth's reach, or within `lay_reach_m` of a crown's disc and band) it lays there.
 /// `None`: no host in range.
 pub(crate) fn larva_goal<L: crate::own::Layer + ?Sized>(fauna: &mut L, i: usize, view: &VoxelView<'_>, flora: &Flora) -> Option<LarvaGoal> {
@@ -1396,7 +1431,8 @@ pub(crate) fn larva_goal_aimed<L: crate::own::Layer + ?Sized>(fauna: &mut L, i: 
     let t = phys.larva?;
     let flight = phys.flight?;
     let stand_first = crate::larva::draws_vaulttree(&fauna.layer(), i, view.config.seed, t.vaulttree_share);
-    for stand in [stand_first, !stand_first] {
+    let either = t.vaulttree_share > 0.0 && t.vaulttree_share < 1.0;
+    for stand in [Some(stand_first), either.then_some(!stand_first)].into_iter().flatten() {
         let goal = if stand {
             timed!(LarvaStand, larva_stand_goal(&fauna.layer(), &a, view, flora, &phys, &flight, &t, shunned))
         } else {
@@ -1462,14 +1498,10 @@ pub(super) fn larva_stand_goal(
             let (sx, sz) = ((f64::from(s.site.x) + 0.5) * v, (f64::from(s.site.z) + 0.5) * v);
             let (dx, dz) = ring.delta((px, pz), (sx, sz));
             let d = dx.hypot(dz);
-            if d > reach || best.is_some_and(|b| d >= b.0) || !crate::larva::stand_hosts(fv, s) {
+            if d > reach || best.is_some_and(|b| d >= b.0) {
                 continue;
             }
-            let Some((low, high)) = crate::larva::crown_band(fv, s) else { continue };
-            // A crown it can reach under its ceiling over the stand's own face.
-            if low - crate::surface_m(s.site.y, v) > band_max_m {
-                continue;
-            }
+            let Some((low, high)) = crate::larva::laying_crown_band(fv, s, v, band_max_m) else { continue };
             let radius = fv.config.species(s.species).crown_radius_m_at(s.wood);
             best = Some((d, s, low, high, radius));
         }
@@ -1959,6 +1991,12 @@ pub(super) fn dormant_eggs(
     // The adults of each egg's lineage within the block's radius (LJ-QUEST: counted, for the
     // block's max-of-N); one buffer for the bank.
     let mut adults_near: Vec<f64> = Vec::new();
+    // SIM-SMALL: the bodies that can count, binned once for the bank (a body farther than
+    // both radii neither blocks nor is heard), each egg reading the bins in reach in body
+    // order — the scan's bodies and order, without every body for every egg.
+    let reach = pc.hatch_suppress_m.max(pc.footfall_radius_m);
+    let mut bins: Option<crate::body_bins::BodyBins> = None;
+    let mut near: Vec<u32> = Vec::new();
     let mut k = 0;
     while k < fauna.clutches.len() {
         let c = fauna.clutches[k];
@@ -1984,7 +2022,13 @@ pub(super) fn dormant_eggs(
         }
         let (ex, ez) = ((f64::from(c.site.x) + 0.5) * v, (f64::from(c.site.z) + 0.5) * v);
         adults_near.clear();
-        for a in &fauna.animals {
+        let bins = bins.get_or_insert_with(|| {
+            let points = fauna.animals.iter().enumerate().filter(|(_, a)| a.founder.is_some() && !crate::anchored(a));
+            crate::body_bins::BodyBins::build(ring, reach, points.map(|(i, a)| (i as u32, a.pose.x, a.pose.z)))
+        });
+        bins.around(ex, ez, reach, &mut near);
+        for &ai in &near {
+            let a = &fauna.animals[ai as usize];
             let Some(f) = a.founder else { continue };
             // COLONY C1: a colony makes no footfall and is no lanternjaw.
             if crate::anchored(a) {
@@ -2085,13 +2129,20 @@ pub(crate) fn bearing_host(
     let ring = ring.into();
     let fauna = &fauna.see();
     let most = fauna.config.parasite_max_per_host;
-    let riders = |id: u64| {
-        fauna
-            .animals
-            .iter()
-            .chain(newborns)
-            .filter(|a| a.attached == Some(crate::Attachment { host: id }))
-            .count()
+    // SIM-SMALL: every host's riders counted in one pass, the first time a candidate needs
+    // its count (a pass over every body per candidate before).
+    let mut counts: Option<rustc_hash::FxHashMap<u64, usize>> = None;
+    let mut riders = |id: u64| {
+        let counts = counts.get_or_insert_with(|| {
+            let mut m = rustc_hash::FxHashMap::default();
+            for a in fauna.animals.iter().chain(newborns) {
+                if let Some(at) = a.attached {
+                    *m.entry(at.host).or_insert(0) += 1;
+                }
+            }
+            m
+        });
+        counts.get(&id).copied().unwrap_or(0)
     };
     let mut best: Option<(f64, Animal)> = None;
     for a in &fauna.animals {

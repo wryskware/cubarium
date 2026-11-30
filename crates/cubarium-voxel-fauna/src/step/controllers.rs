@@ -48,8 +48,8 @@ pub(super) struct Sensed {
 /// is the frozen copy both passes read. The observe pass runs over the due bodies' minds in
 /// their [`crate::ecs::Brain`]s (moved in from the controller table and back after, in id
 /// order); the write side runs over the due bodies' own `Body` components
-/// ([`crate::own::Own::over`], [`crate::ecs::Bodies::each_lent`]: those bodies scattered from
-/// and gathered back into the roster), then applies, in a lane over the components (ECS-S8a)
+/// ([`crate::own::Own::over`], [`crate::ecs::Bodies::each_lent`]), then applies, in a lane
+/// over the components (ECS-S8a)
 /// and in id order, every decision's side entries, then its claims (by `(id, sequence)`), then
 /// the bailed bodies' serial redo.
 #[allow(clippy::too_many_arguments)]
@@ -329,14 +329,29 @@ pub(super) fn warm(fauna: &mut FaunaCore, animals: &[Animal], view: &VoxelView<'
     }
     // PATH-EXPORT: in one batch, so the lineages a terrain change carries carry side by side.
     let walking: Vec<Founder> = Founder::ALL.into_iter().filter(|f| seen[f.index()] && fauna.config.founder(*f).flight.is_none()).collect();
+    cubarium_voxel::voxel_seq!(spots, "warm.routes");
     fauna.warm_routes(view, &walking);
+    cubarium_voxel::voxel_seq_next!(spots, "warm.beacons");
     crate::light::warm_beacons(fauna, view, fv, &seen);
+    cubarium_voxel::voxel_seq_next!(spots, "warm.body_lights");
+    // FAUNA-MAPS M2: a frozen nectar smell reads this stage's lures too (`light::smell_nectar_own`).
     if Founder::ALL.iter().any(|&f| {
         let t = fauna.config.founder(f).senses;
-        seen[f.index()] && (t.light_m > 0.0 || t.loom_m > 0.0)
+        seen[f.index()] && (t.light_m > 0.0 || t.loom_m > 0.0 || (t.smell_min > 0.0 && fauna.config.maps.plant_clock))
     }) {
         fauna.light_bodies = crate::light::BodyLights::new(&fauna.config, animals, view, fauna.tick);
     }
+    cubarium_voxel::voxel_seq_next!(spots, "warm.carcass");
+    // FAUNA-MAPS stage 1: the carcass faces a catching body's meal step reads (`hunt::catch_step`),
+    // the list its first live reader would have made this tick. PATROL-FROZEN: and a patrolling
+    // hunter's (`hunt::steer`, the lanternjaw's): any hunter that eats carrion.
+    if Founder::ALL.iter().any(|&f| {
+        let p = fauna.config.founder(f);
+        seen[f.index()] && (p.catch_bellwings || p.active_hunter().is_some()) && fauna.config.hunt.meal_first && p.diet.foods().any(|d| d == crate::Food::Carrion)
+    }) {
+        let _ = fauna.carcass_sites(fv);
+    }
+    cubarium_voxel::voxel_seq_next!(spots, "warm.open_air_ledges");
     for f in Founder::ALL {
         if !seen[f.index()] {
             continue;
@@ -349,6 +364,9 @@ pub(super) fn warm(fauna: &mut FaunaCore, animals: &[Animal], view: &VoxelView<'
             let _ = ledges_of(fauna, view, fv);
         }
     }
+    // FAUNA-MAPS: the forage index over the plants and ledges just warmed.
+    cubarium_voxel::voxel_seq_next!(spots, "warm.maps");
+    crate::maps::warm(fauna, view, fv, &seen);
 }
 
 /// **One due body's write side** (step 3's reflexes and held actions), on `fauna`'s base:
@@ -670,16 +688,20 @@ pub(super) fn decide(fauna: &mut crate::own::Own<'_>, stage: &Stage<'_, '_>, got
         && founder == crate::Founder::Seedporter
         && (!sky.clock_on || sky.daylight >= fauna.config.life.day_line)
     {
-        if let Some(go) = timed!(Catch, fauna.with_live(|f| crate::hunt::catch_step(f, i, view, &fv)).flatten()) {
+        // FAUNA-MAPS stage 1: decided on the frozen view (its writes its own and claims), not
+        // through the live layer, which bailed every seedporter to the serial lane.
+        if let Some(go) = timed!(Catch, crate::hunt::catch_step(fauna, i, view, &fv)) {
             actions = go;
             lure = 0.0;
         }
     }
     // The detritus web D2: the lanternjaw's patrol (its heuristic only, while the
-    // world's `hunt.patrol` is on). The carcass yield below still wins.
+    // world's `hunt.patrol` is on). The carcass yield below still wins. PATROL-FROZEN: decided
+    // on the frozen view (its writes its own and claims), not through the live layer, which
+    // bailed every lanternjaw to the serial lane.
     if driven && patrol && !fauna.controllers.at_carcass(id) {
         if let Some((go, lit)) =
-            timed!(Patrol, fauna.with_live(|f| crate::hunt::steer(f, i, view, &fv, predation_occupancy)).flatten())
+            timed!(Patrol, patrol_steer(fauna, i, view, &fv, predation_occupancy))
         {
             actions = go;
             src = crate::Steer::Patrol;
@@ -692,7 +714,7 @@ pub(super) fn decide(fauna: &mut crate::own::Own<'_>, stage: &Stage<'_, '_>, got
                     Some((cx, cz)) => {
                         let wx = cx.rem_euclid(i64::from(view.config.width));
                         let y = a.sense_layer(v);
-                        fauna.with_live(|f| f.face_sky(view, wx, y, cz)).unwrap_or(1.0)
+                        face_sky_own(fauna, view, wx, y, cz)
                     }
                     None => 1.0,
                 };
@@ -995,6 +1017,72 @@ pub(super) fn decide(fauna: &mut crate::own::Own<'_>, stage: &Stage<'_, '_>, got
     cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::Hold, hold_at, false);
 }
 
+/// PATROL-FROZEN: the patrol of a due lanternjaw ([`crate::hunt::steer`] on its decision).
+/// Under test, [`patrol_switch::LIVE`] takes the old path instead (through the live layer:
+/// a frozen decision bails and the serial lane decides it), the reference the independent
+/// tests compare against.
+fn patrol_steer(
+    fauna: &mut crate::own::Own<'_>,
+    i: usize,
+    view: &VoxelView<'_>,
+    fv: &cubarium_voxel_flora::FloraView<'_>,
+    occupancy: Option<crate::senses::Occ<'_>>,
+) -> Option<(Actions, f64)> {
+    #[cfg(test)]
+    if patrol_switch::LIVE.load(std::sync::atomic::Ordering::SeqCst) {
+        return fauna.with_live(|f| crate::hunt::steer(f, i, view, fv, occupancy)).flatten();
+    }
+    #[cfg(test)]
+    let before = fauna.bailed();
+    let got = crate::hunt::steer(fauna, i, view, fv, occupancy);
+    #[cfg(test)]
+    if fauna.is_frozen() {
+        if !fauna.bailed() {
+            patrol_switch::FROZEN_KEPT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        } else if !before {
+            patrol_switch::BAILED_IN_PATROL.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    got
+}
+
+/// PATROL-FROZEN-TESTS: the test switch to the old patrol path and the count of patrols
+/// decided on the frozen view and not bailed (process-global: one test per process, as
+/// nextest runs them).
+#[cfg(test)]
+pub(crate) mod patrol_switch {
+    use std::sync::atomic::{AtomicBool, AtomicU64};
+    pub(crate) static LIVE: AtomicBool = AtomicBool::new(false);
+    pub(crate) static FROZEN_KEPT: AtomicU64 = AtomicU64::new(0);
+    pub(crate) static BAILED_IN_PATROL: AtomicU64 = AtomicU64::new(0);
+}
+
+/// PATROL-FROZEN: [`FaunaCore::face_sky`] for a decision. On a live base the layer's own call;
+/// on a frozen one the cached sky under this terrain version, or on a miss a fresh read
+/// (the value the cache would hold), cached by a claim as the circadian stage does.
+fn face_sky_own(fauna: &mut crate::own::Own<'_>, view: &VoxelView<'_>, x: i64, y: u32, z: u32) -> f64 {
+    if let Some(f) = fauna.live_mut() {
+        return f.face_sky(view, x, y, z);
+    }
+    let version = view.terrain_version;
+    let key = (x, y, z);
+    if fauna.face_sky.0 == Some(version) {
+        if let Some(&sky) = fauna.face_sky.1.get(&key) {
+            return sky;
+        }
+    }
+    let sky = view.sky_visibility(x, y, z);
+    fauna.claim(move |f| {
+        if f.face_sky.0 != Some(version) {
+            cubarium_voxel::voxel_reader!(FaceSky, whole);
+            f.face_sky.0 = Some(version);
+            f.face_sky.1.clear();
+        }
+        f.face_sky.1.entry(key).or_insert(sky);
+    });
+    sky
+}
+
 /// **The stop-and-go pace** ([`crate::Cadence`]) over a heuristic body's held `actions`,
 /// counted for `period` ticks (its controller interval): only on its own steering, a search
 /// leg or off a spent patch (`src`), on the ground or a wall (not in the air), and moving —
@@ -1169,18 +1257,64 @@ pub(super) fn retract_action<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: us
 /// ([`crate::Mobility::thirsty`], [`crate::Mobility::ashore`]) walks to the nearest support
 /// face with standing water within its lineage's `water_search_m`, at most its step up
 /// above its own face. A heuristic world query, not a sense (as the shallows reflex is).
-/// `None` when it is not thirsty ashore or no water is in reach.
+/// With no reachable water it holds a random walking leg, if enabled.
 pub(super) fn water_reflex<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &VoxelView<'_>, fv: &cubarium_voxel_flora::FloraView<'_>) -> Option<(Actions, Option<u64>)> {
     if !fauna.animal(i).mobility.thirsty {
+        fauna.me_mut(i).mobility.water_wander_goal = None;
         return None;
     }
-    to_water(fauna, i, view, fv)
+    if let Some(go) = to_water(fauna, i, view, fv) {
+        fauna.me_mut(i).mobility.water_wander_goal = None;
+        return Some(go);
+    }
+    water_wander(fauna, i, view, fv)
+}
+
+/// Plain water-search wander: a seeded random bearing to a held support face, using
+/// the same route walker and press/shun bookkeeping as every amphibious reflex.
+fn water_wander<L: crate::own::Rules + ?Sized>(
+    fauna: &mut L, i: usize, view: &VoxelView<'_>, fv: &cubarium_voxel_flora::FloraView<'_>,
+) -> Option<(Actions, Option<u64>)> {
+    let a = fauna.animal(i);
+    let phys = *fauna.layer().config.founder(a.founder?);
+    let am = phys.amphibious.filter(|am| am.on_land)?;
+    let leg = am.water_wander_leg_m;
+    if !(leg > 0.0) || !a.mobility.ashore || !a.mobility.thirsty
+        || a.mobility.mode != crate::MobilityMode::Ground || a.attached.is_some()
+        || a.mobility.retract_ticks > 0 || a.state == State::Asleep
+    {
+        fauna.me_mut(i).mobility.water_wander_goal = None;
+        return None;
+    }
+    if let Some(goal) = a.mobility.water_wander_goal.filter(|&s| s != a.site) {
+        if let Some(go) = walk_to_face(fauna, i, view, fv, &[goal], leg, 0.0) {
+            return Some(go);
+        }
+    }
+    fauna.me_mut(i).mobility.water_wander_goal = None;
+    let mut rng = cubarium_voxel::KeyedRng::keyed(
+        u64::from_le_bytes(*b"waterleg"), view.config.seed, a.id, fauna.layer().tick,
+    );
+    // FACE_TRIES is the existing route-query budget, not an ecological parameter.
+    for _ in 0..FACE_TRIES {
+        let heading = rng.unit() * std::f64::consts::TAU;
+        let Some(goal) = crate::flight::support_below(view,
+            a.pose.x + leg * heading.sin(), a.pose.z + leg * heading.cos(),
+            a.pose.y_m + phys.step_up_m,
+        ) else { continue };
+        if goal == a.site { continue }
+        if let Some(go) = walk_to_face(fauna, i, view, fv, &[goal], leg, 0.0) {
+            fauna.me_mut(i).mobility.water_wander_goal = Some(goal);
+            return Some(go);
+        }
+    }
+    None
 }
 
 /// The water reflex's walk: an amphibious body allowed on land, ashore on the ground and
-/// free, to the nearest support face with standing water within `water_search_m` that it
-/// can walk to ([`walk_to_face`]; SNAIL-STUCK).
-pub(super) fn to_water<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &VoxelView<'_>, fv: &cubarium_voxel_flora::FloraView<'_>) -> Option<(Actions, Option<u64>)> {
+/// free. M5's ripple-snail reads its nearest standing water by bounded walk distance;
+/// an off-graph body retains the recovery walk ([`walk_to_face`]; SNAIL-STUCK).
+pub(crate) fn to_water<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &VoxelView<'_>, fv: &cubarium_voxel_flora::FloraView<'_>) -> Option<(Actions, Option<u64>)> {
     let a = &fauna.animal(i);
     let founder = a.founder?;
     let phys = fauna.layer().core().config.founder(founder);
@@ -1188,8 +1322,58 @@ pub(super) fn to_water<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, v
     if !a.mobility.ashore || a.mobility.mode != crate::MobilityMode::Ground || a.attached.is_some() {
         return None;
     }
+    if let Some(go) = field_walk(fauna, i, view, fv, am.water_search_m, false) {
+        // Before a thirsty wander, try the recovery walk too. Other shore walks and
+        // the disabled-wander arm retain the field's authoritative empty answer.
+        if go.is_some() || !a.mobility.thirsty || !(am.water_wander_leg_m > 0.0) {
+            return go;
+        }
+    }
     let faces = water_faces(&fauna.layer(), i, view, am.water_search_m, |_| true, FACE_TRIES);
     walk_to_face(fauna, i, view, fv, &faces, am.water_search_m, 0.0)
+}
+
+/// M5's frozen field walk. Outer None means no prepared field or an off-graph
+/// body: keep the existing recovery walk. Inner None means no resource in reach.
+fn field_walk<L: crate::own::Rules + ?Sized>(
+    fauna: &mut L, i: usize, view: &VoxelView<'_>, fv: &cubarium_voxel_flora::FloraView<'_>,
+    reach: f64, land: bool,
+) -> Option<Option<(Actions, Option<u64>)>> {
+    let a = fauna.animal(i);
+    let founder = a.founder?;
+    if founder != Founder::RippleSnail || !fauna.layer().config.maps.water_fields { return None }
+    let field = fauna.layer().maps.water.0.clone().filter(|f| f.current(view))?;
+    let graph = fauna.routes(view, founder);
+    if !field.on_graph(&graph) { return None }
+    let phys = *fauna.layer().config.founder(founder);
+    let body = phys.body_at(a.body);
+    let v = view.config.voxel_m;
+    let r = body.footprint_radius();
+    let from = graph.node_under(view, a.site, (a.pose.x, a.pose.z), r, body.headroom_voxels(v),
+        phys.step_limits(v), phys.wade_depth_m(&body), (r / v).ceil().max(0.0) as u32)?;
+    let bound = crate::maps::water::steps(fauna.layer().config.teachers.route_detour, reach, v);
+    let shunned = fauna.walk_shunned(a.id, founder);
+    let path = field.path_avoiding(from, land, bound, &shunned);
+    #[cfg(feature = "profile")]
+    if !land && cubarium_voxel::profile::oracle::on() {
+        let faces = water_faces(&fauna.layer(), i, view, reach, |_| true, FACE_TRIES);
+        let cands: Vec<_> = faces.iter().map(|&s| (0.0, FaunaCore::walk_key_face(s), s)).collect();
+        let old = glider::walk_target(fauna, i, view, fv, &cands, reach, 0.0).map(|(_, k)| cands[k].2);
+        let new = path.as_ref().and_then(|p| p.last()).map(|&j| graph.faces[j]);
+        let old_steps = old.and_then(|s| graph.face(s)).and_then(|j| graph.path(from, j, bound)).map(|p| (p.len() - 1) as u32);
+        let new_steps = path.as_ref().map(|p| (p.len() - 1) as u32);
+        cubarium_voxel::profile::oracle::water_choice(old == new, old_steps, new_steps);
+    }
+    #[cfg(not(feature = "profile"))]
+    let _ = fv;
+    let Some(path) = path else { return Some(None) };
+    let goal = *path.last().expect("a path includes its start");
+    let key = FaunaCore::walk_key_face(graph.faces[goal]);
+    let aim = graph.waypoint(&path, (a.pose.x, a.pose.z), glider::ROUTE_LOOKAHEAD);
+    Some(aim.map(|(x,z)| {
+        let (dx,dz) = view.config.wrap_m().delta((a.pose.x, a.pose.z), (x,z));
+        (glider::walk_toward(&a, dx, dz, 0.0), Some(key))
+    }))
 }
 
 /// **SNAIL-STUCK: an amphibious body's walk to a face**, for its own reflexes (the water
@@ -1668,10 +1852,14 @@ pub(super) fn roam_reflex<L: crate::own::Rules + ?Sized>(
     let reach = am.roam_search_m;
     let water_margin = phys.water_margin_m;
     let ashore = m.ashore;
-    let (mut film_faces, mut near) = super::reflex_scan::RoamFilm::new(view, fv)
-        .candidates(view, a, &am, water_margin, !ashore);
     #[cfg(feature = "profile")]
-    if cubarium_voxel::profile::oracle::on() {
+    let _roam_scope = crate::act_profile::Context::enter(Some(founder));
+    let field = fauna.layer().maps.water.0.clone().filter(|f|
+        founder == Founder::RippleSnail && fauna.layer().config.maps.water_fields && f.current(view));
+    let (mut film_faces, mut near) = super::reflex_scan::RoamFilm::with_field(view, fv, field.as_deref())
+        .candidates(view, a, &am, water_margin, !ashore && field.is_none());
+    #[cfg(feature = "profile")]
+    if field.is_none() && cubarium_voxel::profile::oracle::on() {
         let old = roam_faces(view, fv, a, &am, water_margin, false);
         cubarium_voxel::profile::oracle::book(cubarium_voxel::profile::oracle::Check::RoamFaces,
             old.0 == film_faces && (ashore || old.1 == near));
@@ -1685,6 +1873,13 @@ pub(super) fn roam_reflex<L: crate::own::Rules + ?Sized>(
     }
     if ashore {
         return None;
+    }
+    if let Some(go) = field_walk(fauna, i, view, fv, reach, true) {
+        return go;
+    }
+    // A cache unavailable to an off-graph body still uses the recovery scan.
+    if field.is_some() {
+        near = super::reflex_scan::RoamFilm::new(view, fv).candidates(view, a, &am, water_margin, true).1;
     }
     near.sort_by(|p, q| p.0.total_cmp(&q.0));
     let near: Vec<Site> = near.into_iter().map(|(_, s)| s).collect();
@@ -1905,3 +2100,19 @@ pub(crate) fn shallows_target<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: u
 #[cfg(test)]
 #[path = "reflex_independent_tests.rs"]
 mod reflex_independent_tests;
+
+#[cfg(test)]
+#[path = "water_fields_indep_tests.rs"]
+mod water_fields_indep_tests;
+
+#[cfg(test)]
+#[path = "snail_wander_indep_tests.rs"]
+mod snail_wander_indep_tests;
+
+#[cfg(test)]
+#[path = "patrol_frozen_tests.rs"]
+mod patrol_frozen_tests;
+
+#[cfg(test)]
+#[path = "patrol_frozen_indep_tests.rs"]
+mod patrol_frozen_indep_tests;

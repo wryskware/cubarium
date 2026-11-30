@@ -6,7 +6,9 @@ decision_refs: []
 
 # The whole-web model
 
-**Status:** plan, with the work under way. Not canon.
+**Status:** implemented model, with validation and remaining limits recorded in
+[fauna](fauna.md) and [flora](flora.md). The validation results describe their
+recorded sim versions; they do not establish calibration against every later change. Not canon.
 
 ## Why
 
@@ -89,6 +91,11 @@ activity.
 - **Equilibria:** where they sit, whether they are stable, and how long they take to reach.
 - **The inverse:** from Wrysk's target abundances and turnover, the rates needed, shown
   against the current knob values.
+- **WEB-SOLVE** (2026-11-02, Wrysk's go): the rates solved against real-biology yardsticks
+  by CMA-ES, with the closed loop's coexistence as the goal (`src/solve/`,
+  `examples/web_solve.rs`, the problem in `specs/web-solve.toml`). Its answer is a budget,
+  a starting set of `set=` lines for a sim fork A/B; yardsticks no in-range numbers meet are
+  reported as pointing at a rule.
 
 ## How it is used
 

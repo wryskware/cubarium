@@ -3,6 +3,7 @@
 mod arena_band;
 mod colonist_body;
 mod colonist_indep;
+mod colonist_step_sim;
 mod colony_beacons;
 mod colony_beacons_indep;
 mod colony_bridge;
@@ -38,6 +39,7 @@ mod colony_landing_indep;
 mod colony_lifecycle;
 mod colony_plan;
 mod colony_plan_indep;
+mod colony_plan_orders_indep;
 mod colony_no_wild_carrion_indep;
 mod colony_load_validation;
 mod colony_orders;
@@ -79,3 +81,4 @@ mod sim_tall_3;
 mod water_split_indep;
 
 mod sim_tall_3_indep;
+mod water_backend_indep;

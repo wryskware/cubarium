@@ -14,7 +14,7 @@ haze = 0.55
 water_alpha = 0.5
 dither = 0.04
 sky_gradient = true
-water_every = 1         # the display runs the live water; training, search and studies take 20
+water_every = 1         # live water each tick; training, search and studies also default to 1
 lighting = "lit"        # the desktop's tier; the panel and the cube keep the flat default
 vine_tiles = true       # the latticevine as its tile layer, every other face a plain voxel (Wrysk, 2026-10-02)
 
@@ -131,10 +131,10 @@ capgnawer_stay_worth = 0.25
 
 [fauna.founders.loftstrider]
 # LS-NURSE (Wrysk 2026-10-26, "lets do A for calves"; design/direction.md, "Loftstrider calves
-# nurse lightly"): about 1 real hour of nursing at about half the seedporter's milk rate, the calf
+# nurse lightly"): about 1 simulated hour of nursing at about half the seedporter's milk rate, the calf
 # at its mother's side meanwhile ("not on the level or length that seedporters do").
-nursing.weaning_age_s = 3600.0 # LS-NURSE: about 1 real hour (the seedporter's 7200 s halved)
-nursing.nurse_rate_per_s = 0.0001 # LS-NURSE: half the seedporter's 2e-4 of her body per second
+nursing.weaning_age_s = 3600.0 # LS-NURSE: about 1 simulated hour (the seedporter's 7200 s halved)
+nursing.nurse_rate_per_s = 2.0e-5 # CARE-COSTS: 1.0x her best reserve gain on foliage (0.073 body/h), 3.6x her awake upkeep
 nursing.nurse_efficiency = 0.8 # LS-NURSE: the seedporter's (milk synthesis ~80 %)
 nursing.nurse_reserve_floor = 0.25 # LS-NURSE: the seedporter's; a fraction of her own cap, so no body scaling
 nursing.nurse_radius_m = 2.2 # LS-NURSE: contact is one adult length (the seedporter's 0.5 m is its own length)
@@ -482,7 +482,6 @@ core.reproduction.incubation_s = 158.4026610179037
 core.reproduction.surplus_hold_s = 548.9126829596756
 yield_by_food.litter = 0.4781518604723609
 yield_by_food.cap_tissue = 0.4781518604723609
-yield_by_food.carrion = 0.4781518604723609
 yield_by_food.foliage = 0.4781518604723609
 yield_by_food.film = 0.4781518604723609
 yield_by_food.nectar = 0.4781518604723609
@@ -561,7 +560,6 @@ core.reproduction.brood_share = 0.75
 # construction overhead; was the searched 0.469).
 yield_by_food.litter = 0.6
 yield_by_food.cap_tissue = 0.6
-yield_by_food.carrion = 0.6
 yield_by_food.foliage = 0.6
 yield_by_food.film = 0.6
 yield_by_food.nectar = 0.6
@@ -591,7 +589,7 @@ starter_litter_organic = 0.13232116851858008
 # (design/7_Research/lanternjaw-hatch-2026-10-27/budget.md section 4).
 egg_upkeep_per_s = 3.5e-6
 egg_viability_median_s = 52700.0
-wound_heal_per_s = 0.00045544584368506117
+wound_heal_per_s = 4.6296296296296294e-5 # CARE-COSTS: a half wound closes in 1.5 game days (0.5 / 10,800 s)
 
 
 [fauna.frondgrazer]

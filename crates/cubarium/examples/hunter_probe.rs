@@ -75,7 +75,7 @@ fn main() -> Result<()> {
         "{}",
         serde_json::to_string_pretty(&json!({
             "kind":"hunter-end-of-step-opportunity-probe",
-            "build":concat!(env!("CARGO_PKG_VERSION"),"+",env!("CUBARIUM_GIT_HASH")),
+            "build":cubarium::state::build_id(),
             "input":args.snapshot,"schema":meta.schema,"opening_tick":opening_tick,
             "opening_state_hash":opening_hash,"opening_members":opening_members,
             "ticks":args.ticks,"closing_tick":world.tick(),"closing_state_hash":closing_hash,

@@ -7,7 +7,8 @@
 //! - [`load_save`]: a session's load, which refuses a save from another version with a
 //!   plain error and never discards anything.
 //!
-//! Always fresh, never migrate: a save of another schema is never read into this build.
+//! A save of a schema this build has no reader for is never read into it. The world layer
+//! reads its older schema 29 through a converter ([`cubarium_voxel::snapshot::READS`]).
 
 use std::path::{Path, PathBuf};
 
@@ -103,10 +104,10 @@ pub fn write_whole(dir: &Path, path: &Path, bytes: &[u8]) -> bool {
 /// Atomically write a snapshot to `dir` and prune older snapshots.
 ///
 /// The bytes reach the disk before the rename makes them the snapshot: a
-/// `world-N.voxel` is either whole or absent, even across a power cut, and a crash
-/// mid-write leaves only a `tmp-` file nothing reads. The plant and animal layers
-/// (`flora-N.bin`, `fauna-N.bin`) are written first, so a world file never appears
-/// before the layers that go with it; `meta.json` last, describing the newest.
+/// `world-N.voxel` is replaced whole, and a crash mid-write leaves only a `tmp-` file
+/// nothing reads. The containing directory is not synced after rename. The plant and
+/// animal layer writes (`flora-N.bin`, `fauna-N.bin`) are attempted first; their failure
+/// does not prevent the world write. `meta.json` is attempted last if the world landed.
 ///
 /// Returns whether the world file landed.
 pub fn save_voxel_snapshot(dir: &Path, world: &World, layers: Option<(&Flora, &Fauna)>) -> bool {
@@ -215,10 +216,11 @@ impl SaveMeta {
         }
     }
 
-    /// Whether this build can load the save it describes: this build's schemas.
+    /// Whether this build can load the save it describes: this build's schemas, or for the
+    /// world one its converters read ([`cubarium_voxel::snapshot::READS`]).
     pub fn loadable(&self) -> bool {
         let now = Schemas::current();
-        self.schema.world == now.world
+        cubarium_voxel::snapshot::reads(self.schema.world)
             && self.schema.flora == now.flora
             && self.schema.fauna == now.fauna
     }
@@ -369,7 +371,8 @@ pub fn load_save_metered(dir: &Path, meter: &LoadMeter) -> std::result::Result<L
             ("flora", meta.schema.flora, now.flora),
             ("fauna", meta.schema.fauna, now.fauna),
         ] {
-            if found != expected {
+            let read = if layer == "world" { cubarium_voxel::snapshot::reads(found) } else { found == expected };
+            if !read {
                 return Err(LoadError::OtherVersion { layer, found, expected });
             }
         }

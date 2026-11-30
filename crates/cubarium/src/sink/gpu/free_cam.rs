@@ -234,11 +234,22 @@ pub struct FreeRig {
     pub two_sided: bool,
     /// The side's picture height while looking down, put back on the way back up.
     side_zoom: Option<f32>,
+    /// ORBIT-PIVOT: the point an orbit drag turns about ([`Self::grab`]), on the asked focus's
+    /// lap.
+    pivot: Option<Pivot>,
+}
+
+/// ORBIT-PIVOT: the point an orbit drag turns the camera about, and whether the drag still
+/// holds it (`false`: let go; the drawn camera still eases about it until it lands).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Pivot {
+    at: [f32; 3],
+    held: bool,
 }
 
 impl FreeRig {
     pub fn new(camera: CoreCamera) -> Self {
-        Self { target: camera, current: camera, ease_s: EASE_S, lock: None, two_sided: false, side_zoom: None }
+        Self { target: camera, current: camera, ease_s: EASE_S, lock: None, two_sided: false, side_zoom: None, pivot: None }
     }
 
     /// A ring's locked view turns between its two long sides only (`true`), a torus's
@@ -267,11 +278,47 @@ impl FreeRig {
         }
     }
 
-    /// Turn by `dyaw` and tilt by `dpitch` degrees (the core camera holds the tilt in range).
-    /// Locked, the camera keeps its side and tilt ([`Self::turn_side`], [`Self::set_top`]).
+    /// Turn by `dyaw` and tilt by `dpitch` degrees (the core camera holds the tilt in range),
+    /// about the focus (the keys' turn). Locked, the camera keeps its side and tilt
+    /// ([`Self::turn_side`], [`Self::set_top`]).
     pub fn orbit(&mut self, dyaw: f32, dpitch: f32) {
         if self.lock.is_none() {
             self.target.orbit(dyaw, dpitch);
+        }
+    }
+
+    /// ORBIT-PIVOT: an orbit drag begins about `pivot` (the surface under the cursor, voxels;
+    /// `None`, sky: about the focus), taken on the lap nearest the asked focus. Locked: no
+    /// orbit, no pivot.
+    pub fn grab(&mut self, pivot: Option<[f32; 3]>, wraps: impl Into<Wraps>) {
+        let wraps = wraps.into();
+        self.pivot = pivot
+            .filter(|p| self.lock.is_none() && p.iter().all(|v| v.is_finite()))
+            .map(|p| Pivot { at: wraps.nearest(self.target.focus, p), held: true });
+    }
+
+    /// ORBIT-PIVOT: the drag is let go. The drawn camera keeps easing about the pivot until it
+    /// lands, so the point stays put on the picture through the last of the ease.
+    pub fn let_go(&mut self) {
+        if let Some(p) = &mut self.pivot {
+            p.held = false;
+        }
+    }
+
+    /// The point the drag holds (`None`: none held, the drag turns about the focus).
+    pub fn pivot(&self) -> Option<[f32; 3]> {
+        self.pivot.filter(|p| p.held).map(|p| p.at)
+    }
+
+    /// ORBIT-PIVOT: an orbit drag's turn, about the pivot it holds ([`Self::grab`]), else as
+    /// [`Self::orbit`].
+    pub fn drag_orbit(&mut self, dyaw: f32, dpitch: f32) {
+        if self.lock.is_some() {
+            return;
+        }
+        match self.pivot() {
+            Some(p) => self.target.orbit_about(p, dyaw, dpitch),
+            None => self.target.orbit(dyaw, dpitch),
         }
     }
 
@@ -282,6 +329,7 @@ impl FreeRig {
         match &mut self.lock {
             Some(l) => l.elevation_deg = elevation_deg,
             None => {
+                self.pivot = None;
                 self.set_perspective(false);
                 let near = if self.two_sided { Locked::nearest_long } else { Locked::nearest };
                 self.lock = Some(near(self.target.yaw_deg, elevation_deg));
@@ -367,6 +415,8 @@ impl FreeRig {
     /// width is a ring's).
     pub fn look_at(&mut self, focus: [f32; 3], wraps: impl Into<Wraps>) {
         let wraps = wraps.into();
+        // Following holds the focus on the animal: an orbit turns about it, not a pivot.
+        self.pivot = None;
         let (dx, dz) = wraps.short(self.target.focus, focus);
         // A ring's z is taken as asked (no lap to choose).
         let z = if wraps.z > 0 { self.target.focus[2] + dz } else { focus[2] };
@@ -413,6 +463,14 @@ impl FreeRig {
                 self.target.focus = goal.focus;
             }
         }
+        // ORBIT-PIVOT: about a pivot, the focus eases as seen from the pivot in the camera's
+        // own frame, so a turn about the pivot is drawn as one too (the pivot holds its pixel
+        // all through the ease); with nothing else asked this is the plain ease.
+        let pivot = self.pivot.filter(|_| self.lock.is_none()).map(|p| p.at);
+        let rel = pivot.map(|p| {
+            let (t, c) = (goal.focus_from(p), self.current.focus_from(p));
+            std::array::from_fn::<f32, 3, _>(|i| c[i] + (t[i] - c[i]) * k)
+        });
         let (t, c) = (&goal, &mut self.current);
         for i in 0..3 {
             c.focus[i] += (t.focus[i] - c.focus[i]) * k;
@@ -446,6 +504,9 @@ impl FreeRig {
                 c.pitch_deg = lo;
             }
         }
+        if let (Some(p), Some(rel)) = (pivot, rel) {
+            c.set_focus_from(p, rel);
+        }
         // Close enough to land: under a hundredth of a voxel or degree, and of the zoom.
         let near = (0..3).all(|i| (t.focus[i] - c.focus[i]).abs() < 0.01)
             && dyaw.abs() * (1.0 - k) < 0.01
@@ -453,16 +514,26 @@ impl FreeRig {
             && (t.zoom / c.zoom - 1.0).abs() < 1e-4;
         if near {
             *c = *t;
+            if self.pivot.is_some_and(|p| !p.held) {
+                self.pivot = None;
+            }
         }
+        let c = &mut self.current;
         c.pitch_deg = lifted_pitch(c, collide, &ground);
         let moved = self.current != before;
         // The drawn focus stays on the first lap and the asked one moves with it, so the
         // ease never runs the long way round (in z too on a torus).
         let shift = self.current.wrap(wraps.x);
         self.target.focus[0] -= shift;
+        if let Some(p) = &mut self.pivot {
+            p.at[0] -= shift;
+        }
         if wraps.z > 0 {
             let shift = self.current.wrap_depth(wraps.z);
             self.target.focus[2] -= shift;
+            if let Some(p) = &mut self.pivot {
+                p.at[2] -= shift;
+            }
         }
         moved
     }
@@ -576,6 +647,34 @@ impl Wraps {
     }
 }
 
+/// ORBIT-PIVOT: how far, picture pixels (each axis), the newest pick may be from an orbit
+/// drag's press pixel and still name its pivot (a routine choice: the cursor at rest reads
+/// its own pixel; a pixel or two of drift moves the pivot by as little on the picture).
+pub const PIVOT_SLOP_PX: u32 = 2;
+
+/// ORBIT-PIVOT: how long, seconds, an orbit drag holds its turn back for a pick at its press
+/// pixel before it turns about the focus instead (a routine choice: a pick lands a frame or
+/// two after the cursor's move, well inside this at 20 fps or better).
+pub const PIVOT_WAIT_S: f32 = 0.25;
+
+/// ORBIT-PIVOT: the surface point a pick read: along pixel `at`'s ray (through its centre) of
+/// `cam` drawn at `size`, at view depth `depth` voxels (from the eye in perspective, the ray
+/// plane orthographic: `shaders/rcore.wgsl`'s depth). `None` for a depth no surface has.
+pub fn surface_point(cam: &CoreCamera, size: (u32, u32), at: (u32, u32), depth: f32) -> Option<[f32; 3]> {
+    if !depth.is_finite() || depth <= 0.0 {
+        return None;
+    }
+    let view = cam.view(size);
+    let (o, d) = view.rays.at([at.0 as f32 + 0.5, at.1 as f32 + 0.5]);
+    let along: f32 = (0..3).map(|i| d[i] * view.forward[i]).sum();
+    if along <= 1e-6 {
+        return None;
+    }
+    let t = depth / along;
+    let p = [o[0] + d[0] * t, o[1] + d[1] * t, o[2] + d[2] * t];
+    p.iter().all(|v| v.is_finite()).then_some(p)
+}
+
 /// The render core's surface texel (`shaders/rcore.wgsl` documents it), decoded.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SurfaceHit {
@@ -586,9 +685,14 @@ pub struct SurfaceHit {
     /// 1 terrain, 2 a stamped plant or animal cell, 3 an animal the figure pass drew
     /// (`cell` then holds its index in the frame's figures: [`Self::figure`]).
     pub kind: u32,
+    /// The terrain material (kind 1; 0 for kind 2, whose bits there hold the slot).
     pub material: u32,
     /// View depth, voxels.
     pub depth: f32,
+    /// RF-SWITCH 3: a plant cell the plant pass drew from the GPU instances (kind 2): its
+    /// instance slot (`life_feed::plant_pick_slot`), which the GPU world's slot table names
+    /// the stand of.
+    pub plant_slot: Option<u32>,
 }
 
 impl SurfaceHit {
@@ -603,8 +707,9 @@ impl SurfaceHit {
             cell: [t[0] & 0xFFF, (t[0] >> 12) & 0x1FF, t[0] >> 21],
             face,
             kind,
-            material: (t[1] >> 13) & 3,
+            material: if kind == 2 { 0 } else { (t[1] >> 13) & 3 },
             depth: f32::from_bits(t[2]),
+            plant_slot: cubarium_gpu::wgpu_backend::life_feed::plant_pick_slot(t),
         })
     }
 
@@ -680,6 +785,9 @@ pub struct FreeFlight<M> {
     /// The content version the render core's bricks were brought to by this flight's
     /// uploads (`None`: unknown, the next upload rebuilds them whole).
     bricks_at: Option<u64>,
+    /// RB-UNTANGLE-4: an upload went up with no frame drawn after it (the frame was withheld):
+    /// the core's bricks are rebuilt whole at the next frame drawn.
+    bricks_owed: bool,
     /// ASTRA D4: where each frame submitted from now on reads its surface texel (the pick
     /// under the cursor), in the frame's own submission; the probes in flight (each with its
     /// frame's tag), those read back whose frame is not handed over yet, and the newest tag
@@ -705,6 +813,7 @@ impl<M> Default for FreeFlight<M> {
             next: 0,
             upload_done: None,
             bricks_at: None,
+            bricks_owed: false,
             probe: None,
             probes: None,
             picked: VecDeque::new(),
@@ -726,6 +835,13 @@ impl<M> FreeFlight<M> {
     /// Whether the last upload-only walk frame has finished (or there was none).
     fn upload_free(&self) -> bool {
         self.upload_done.as_ref().is_none_or(|d| d.load(Ordering::Acquire))
+    }
+
+    /// Tests: the last upload still running on the GPU (`true`) or done (`false`): a busy
+    /// upload slot refuses the next upload.
+    #[cfg(test)]
+    pub(crate) fn hold_upload(&mut self, busy: bool) {
+        self.upload_done = Some(Arc::new(AtomicBool::new(!busy)));
     }
 
     /// Forget which version the bricks are at: the next upload rebuilds them whole (the walk
@@ -756,9 +872,9 @@ impl<M> FreeFlight<M> {
 /// side times this; the app stretches the picture over the view).
 pub const FIT_SCALES: [f32; 4] = [0.75, 0.5, 1.0 / 3.0, 0.25];
 
-/// The steps of [`FreeFit`]: full settings, the plants without supersampling, each of
-/// [`FIT_SCALES`] (plants without supersampling too), then nothing.
-const FIT_STEPS: usize = 2 + FIT_SCALES.len() + 1;
+/// The steps of [`FreeFit`]: full settings, the plants' job room halved, plants without
+/// supersampling, each of [`FIT_SCALES`] (plants without supersampling too), then nothing.
+const FIT_STEPS: usize = 3 + FIT_SCALES.len() + 1;
 
 /// **FREE-CAM-OOM: how the free camera fits the device's memory.** A frame whose allocations
 /// fail (out of memory, or anything else its recording raised) is not submitted: the
@@ -766,11 +882,13 @@ const FIT_STEPS: usize = 2 + FIT_SCALES.len() + 1;
 /// pixels, and the next frame tries the next step:
 ///
 /// 1. the configured settings at the asked size (the normal case: the picture unchanged);
-/// 2. the plants' visibility without supersampling (their edges stepped at the picture's
+/// 2. the plants' job room halved (two jobs a pixel, same picture and supersampling,
+///    slower where dense plants overflow the pool);
+/// 3. the plants' visibility without supersampling (their edges stepped at the picture's
 ///    pixels instead of antialiased 2x2);
-/// 3. the picture drawn at 3/4, 1/2, 1/3, then 1/4 of each side, plants as in 2 (softer:
+/// 4. the picture drawn at 3/4, 1/2, 1/3, then 1/4 of each side, plants as in 3 (softer:
 ///    the app stretches it over the view);
-/// 4. nothing: no frame is drawn and the last one shown stays.
+/// 5. nothing: no frame is drawn and the last one shown stays.
 ///
 /// A step that draws is kept for that size. A new size starts again at step 1, skipping the
 /// steps already known to fail at as many pixels or fewer, so a window dragged through
@@ -787,16 +905,17 @@ pub struct FreeFit {
     logged: u32,
 }
 
-/// What a [`FreeFit`] step draws: the picture's size and the plants' supersample cap.
+/// What a [`FreeFit`] step draws: size, plant supersample cap and job room (None: configured).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FitStep {
     pub size: (u32, u32),
     pub plant_cap: Option<u32>,
+    pub plant_room: Option<u64>,
 }
 
 impl FreeFit {
     fn scale_of(step: usize) -> f32 {
-        if step < 2 { 1.0 } else { FIT_SCALES[step - 2] }
+        if step < 3 { 1.0 } else { FIT_SCALES[step - 3] }
     }
 
     fn step_size(asked: (u32, u32), step: usize) -> (u32, u32) {
@@ -805,8 +924,8 @@ impl FreeFit {
     }
 
     fn known_failing(&self, asked: (u32, u32), step: usize, plants_full: u32) -> bool {
-        // Step 2 is step 1 again when the plants are not supersampled.
-        if step == 1 && plants_full <= 1 {
+        // Neither a smaller job room nor removing supersampling helps single-sample plants.
+        if (step == 1 || step == 2) && plants_full <= 1 {
             return true;
         }
         let (w, h) = Self::step_size(asked, step);
@@ -825,7 +944,8 @@ impl FreeFit {
         }
         (self.step < FIT_STEPS - 1).then(|| FitStep {
             size: Self::step_size(asked, self.step),
-            plant_cap: (self.step > 0).then_some(1),
+            plant_cap: self.plant_cap(),
+            plant_room: self.plant_room(),
         })
     }
 
@@ -839,7 +959,8 @@ impl FreeFit {
         let failed = self.step;
         self.step = (self.step + 1).min(FIT_STEPS - 1);
         let next = match self.step {
-            1 => "the plants without supersampling".to_string(),
+            1 => "the plants' job room halved (same picture, slower where plants are dense)".to_string(),
+            2 => "the plants without supersampling".to_string(),
             s if s < FIT_STEPS - 1 => {
                 let (w, h) = self.asked.map_or(drawn, |a| Self::step_size(a, s));
                 format!("the picture at {w}x{h}, stretched over the view")
@@ -859,7 +980,12 @@ impl FreeFit {
 
     /// The plants' supersample cap of the step in use (`None`: as configured).
     pub fn plant_cap(&self) -> Option<u32> {
-        (self.step > 0).then_some(1)
+        (self.step > 1).then_some(1)
+    }
+
+    /// The plants' job room in use (`None`: one job per sample, up to four).
+    pub fn plant_room(&self) -> Option<u64> {
+        (self.step == 1).then_some(2)
     }
 
     /// Allocation faults so far.
@@ -886,6 +1012,8 @@ pub struct FreeSubmit {
     /// The bricks the core rebuilt: `Some(tiles)` patched, `None` the whole world, or no
     /// rebuild (`Some(0)`).
     pub tiles: Option<usize>,
+    /// The mesh sync consumed MeshStale::All.
+    pub mesh_all: bool,
     /// The mesh primary's remesh this frame (queued, not waited on), if it drew one.
     pub remesh: Option<cubarium_gpu::wgpu_backend::mesh_core::Remesh>,
     /// This frame's hardware acceleration-structure work (CPU counters).
@@ -903,6 +1031,20 @@ pub struct FreeSubmit {
     /// and whether it was out of memory.
     pub faulted: bool,
     pub out_of_memory: bool,
+    /// RB-UNTANGLE: the tiles whose mesh classes the core brought up here (shape changes
+    /// of a sink packing for itself), and the meshes the pack thread made, written here.
+    pub shape_tiles: usize,
+    pub installed: Option<cubarium_gpu::wgpu_backend::mesh_core::Remesh>,
+    /// RB-UNTANGLE-3: quads an install going in over frames wrote, not shown yet.
+    pub staged_quads: u64,
+    /// RB-UNTANGLE-4: no frame was drawn because none would be whole: the volume of a fresh
+    /// renderer is not complete yet, or the core's meshes are behind its texels (whole meshes
+    /// owed), or (RB-UNTANGLE-5) the core's first meshes would be made from cells newer than
+    /// the volume shows. The last frame stays shown; the work (uploads, staging) went on.
+    pub withheld: bool,
+    /// RB-UNTANGLE-4: the free camera holds the world's newest pack back (its meshes are still
+    /// being staged); it goes up with them.
+    pub held: bool,
     /// Wall time on the calling thread, ms.
     pub wall_ms: f64,
     /// LIVE-WARM-2: its parts on the CPU.
@@ -964,10 +1106,30 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
     }
 
     /// Submit one free-camera frame of `view` at `size` into `flight`, waiting on nothing:
-    /// first, when `upload` (the world's content changed since the last frame drawn here), an
-    /// upload-only walk frame carries the newest pack into the volume, and the core's bricks
-    /// under the 8³ bricks it carries are rebuilt (queue order puts both before the core).
+    /// when `upload` (the world's content changed since the last frame drawn here), an
+    /// upload-only walk frame advances the waiting upload. While meshes are staged, a split
+    /// sink holds its last slice or brick pack until they are ready, then flips them with
+    /// the classes.
+    /// The core's bricks under the uploaded 8³ bricks are rebuilt before the core draws.
     /// The walk's raster is left as it was. [`Self::free_poll`] hands the frame back.
+    /// The free camera's core, made for the renderer's current content. Pipelines compiled
+    /// ahead (`warm`, RCG-WARM) when there are some for this world; otherwise compiled here.
+    /// Its bricks are built whole, after the uploads in queue order.
+    fn make_core(&mut self) -> Result<()> {
+        let mut core = match warm::core_for(&self.renderer) {
+            warm::CoreWarm::Ready(pipes) => RenderCore::with_pipelines(&self.gpu, &self.renderer, &pipes)?,
+            _ => RenderCore::new(&self.gpu, &self.renderer)?,
+        };
+        core.sky_cut().set_cell_steps(self.sky_cut_cell_steps);
+        // RF-SWITCH 3: the plants the GPU world last expanded, from its first frame.
+        if let Some(f) = self.feed_world.as_ref() {
+            core.set_life_draw(f.life_draw());
+        }
+        self.plan_cells.apply(&mut core);
+        self.core = Some((core, Some(self.renderer.content_version())));
+        Ok(())
+    }
+
     pub fn free_submit<M>(
         &mut self,
         flight: &mut FreeFlight<M>,
@@ -1008,12 +1170,84 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         let uploads_at = Instant::now();
         let first = self.renderer.world_inputs().is_none();
         let want = upload || first;
+        let split = self.split().is_some();
+        // RB-UNTANGLE-4: **one version at a time, shown whole.** A split sink's core with meshes
+        // stages the next version's meshes and classes (never shown) while its texels wait in
+        // the renderer, held; the frame that carries the texels up flips the staged meshes and
+        // classes too, so a frame draws texels, classes, slice caps and meshes of one version.
+        let mesh_look = matches!(look.primary, cubarium_gpu::wgpu_backend::render_core::Primary::Mesh { .. });
+        // RF-SWITCH 4a: under the render feed the core's meshes come from the pack alone (the
+        // encoder's classes; the packer's texels are never read): the core is made here, its
+        // first meshes owed whole from the pack and built from them, frames withheld until.
+        let feeds = split && self.feeds();
+        if feeds && mesh_look && self.core.is_none() && !first {
+            self.make_core()?;
+            flight.bricks_at = Some(self.renderer.content_version());
+            flight.bricks_owed = false;
+            if let Some(s) = self.split.as_mut() {
+                s.meshes.drop_for_whole();
+                s.ask_owed();
+            }
+        }
+        let mut first_built = false;
+        if feeds && mesh_look && !self.core_has_meshes() && self.core.is_some() {
+            if let Some(w) = self.take_mesh_batch(false).and_then(|b| b.whole)
+                && let Some((core, _)) = self.core.as_mut()
+            {
+                core.build_meshes_from(&self.gpu, &self.renderer, *w)?;
+                first_built = true;
+            }
+        }
+        let core_meshes = split && self.pack_meshes();
+        let mut staged = cubarium_gpu::wgpu_backend::render_core::MeshInstalled::default();
+        if core_meshes && self.split.as_ref().is_some_and(|s| s.meshes.owed) {
+            // Whole meshes are coming: what was staged is superseded.
+            if let Some((c, _)) = self.core.as_mut() {
+                c.abandon_meshes();
+            }
+        } else if core_meshes {
+            let staging = self.core.as_ref().is_some_and(|(c, _)| c.mesh_staging());
+            let budget = self.install_budget();
+            if let Some(b) = self.take_mesh_batch(false).filter(|b| !b.is_empty() || staging)
+                && let Some((core, _)) = self.core.as_mut()
+                && let Some(r) = core.install_meshes(&self.gpu, if feeds { &[] } else { &self.packer.delta.master }, b.into_work(budget))?
+            {
+                staged = r;
+                if r.no_room
+                    && let Some(s) = self.split.as_mut()
+                {
+                    // RB-UNTANGLE-3: no room in the pool (past the device's limit): whole
+                    // meshes, a pool laid out afresh, instead of meshing the world here.
+                    s.meshes.drop_for_whole();
+                    s.ask_owed();
+                    core.abandon_meshes();
+                }
+            }
+        }
+        out.staged_quads = staged.staged_quads;
+        let owed = self.split.as_ref().is_some_and(|s| s.meshes.owed);
+        // Everything of the pending version written (nothing waiting, nothing to write).
+        let ready = !owed
+            && !self.split.as_ref().is_some_and(|s| s.meshes.pending())
+            && self.core.as_ref().is_none_or(|(c, _)| !c.mesh_staging() || c.meshes_ready());
+        let hold = core_meshes && !owed && !ready;
+        let had_pack = self.renderer.waiting_carried().is_some();
+        // RENDER-FEED: this frame's upload carried the waiting pack (the flip of its version).
+        let mut took_pack = false;
+        let mut uploads = None;
         let mut tiles: Option<Vec<TileBox>> = Some(Vec::new());
         if want && !first && !flight.upload_free() {
             out.upload_owed = true;
+        } else if want && hold && had_pack && !self.renderer.held_frame_carries() {
+            // The pack waits for its meshes; nothing of it can go up yet.
+            out.upload_owed = true;
+            out.held = true;
         } else if want {
             let p = self.renderer.params();
             tiles = match self.renderer.waiting_carried() {
+                // RF-SWITCH 4c: the GPU world keeps the core's bricks (its hierarchy pass): a
+                // pack carries no bricks to tile.
+                _ if self.feed_world.is_some() => Some(Vec::new()),
                 None => Some(Vec::new()),
                 Some(c) if c.full => None,
                 Some(c) => Some(brick_tiles(&c.bricks, (p.width, p.height, p.depth))),
@@ -1022,45 +1256,114 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                 sv.frame(self.clock_s, self.renderer.params().sun, &mut self.renderer);
             }
             self.renderer.set_upload_only(true);
+            self.renderer.set_hold(hold);
             let mut encoder = self.gpu.encoder("free camera uploads");
             let recorded = self.renderer.record(&self.gpu, &mut encoder, None);
+            self.renderer.set_hold(false);
             self.renderer.set_upload_only(false);
             recorded?;
-            self.gpu.queue.submit([encoder.finish()]);
+            took_pack = had_pack && self.renderer.waiting_carried().is_none();
             let done = Arc::new(AtomicBool::new(false));
             let flag = done.clone();
-            self.gpu.queue.on_submitted_work_done(move || flag.store(true, Ordering::Release));
+            encoder.on_submitted_work_done(move || flag.store(true, Ordering::Release));
+            uploads = Some(encoder.finish());
             flight.upload_done = Some(done);
             // Retired at once, not waited for: the queue runs the uploads before the core's
             // frame, and the next upload-only frame waits for this one's work
             // (`upload_done`), so its upload slot is never reused early. The walk's raster is
             // now behind the world; the upload-only frame left it marked stale.
             self.renderer.retire_frame();
-            out.uploaded = true;
+            if self.renderer.waiting_carried().is_some() {
+                // RB-UNTANGLE-3: a slice of a whole volume went up (or the pack is held); the
+                // pack waits for the frame carrying its last (the volume flips there): owed,
+                // drawn again.
+                out.upload_owed = true;
+                out.held = hold;
+            } else {
+                out.uploaded = true;
+            }
         }
+        // Submit the carried upload and the feed in order. A missing feed, a skipped
+        // frame or an error before the feed can record still submits the upload.
+        let fed = if self.feeds() { self.feed_frame_after(took_pack, &mut uploads) } else { Ok(()) };
+        if let Some(upload) = uploads { self.gpu.queue.submit([upload]); }
+        fed?;
         out.cpu.uploads_ms = uploads_at.elapsed().as_secs_f64() * 1e3;
+        // RB-UNTANGLE-4: the flip: everything staged, once written, shown in the frame whose
+        // upload carried the version's texels (or with no pack waiting: its texels are up).
+        let texels_in = self.renderer.waiting_carried().is_none();
+        if core_meshes && ready && texels_in {
+            if let Some((core, _)) = self.core.as_mut() {
+                out.installed = core.commit_meshes();
+            }
+            if let Some(s) = self.split.as_mut() {
+                s.texels_ahead = false;
+            }
+        } else if core_meshes
+            && had_pack
+            && texels_in
+            && let Some(s) = self.split.as_mut()
+        {
+            // Texels went up with their meshes still owed whole: the core is behind them.
+            s.texels_ahead = true;
+        }
+        let behind = core_meshes && self.split.as_ref().is_some_and(|s| s.texels_ahead);
+        let fresh = split && if self.feeds() { self.feed_withholds() } else { !self.renderer.front_complete() };
+        // RB-UNTANGLE-5 (Astra P1): the core's first meshes are made from the pack's CPU cells
+        // (`packer.delta.master`), which hold the version last adopted; while that version's
+        // texels still wait (a whole volume going up in slices, or a pack not yet carried) the
+        // GPU volume shows an older one. No first meshes, nor a frame of them, until the two
+        // match; the uploads above go on meanwhile.
+        // RF-SWITCH 4a: under the render feed no frame until the pack's whole meshes are in, nor
+        // one where they were built ahead of their version's lists.
+        let first_meshes_ahead = split
+            && mesh_look
+            && if feeds {
+                !self.core_has_meshes() || (first_built && !texels_in)
+            } else {
+                !self.core_has_meshes() && self.renderer.waiting_carried().is_some()
+            };
+        if behind || fresh || first_meshes_ahead {
+            // No frame of mixed versions, nor of an incomplete volume: the last one stays.
+            out.withheld = true;
+            if out.uploaded {
+                flight.bricks_owed = true;
+                // Its terrain notes are moot: the bricks are rebuilt whole.
+                let _ = self.packer.take_core_terrain();
+            }
+            out.wall_ms = at.elapsed().as_secs_f64() * 1e3;
+            return Ok(out);
+        }
         let version = Some(self.renderer.content_version());
         let mut patch = None;
+        let mut known_base = true;
         // The terrain changes packed since the core last took them (DIG-PATH): taken with the
         // upload that carries them.
         let terrain = if out.uploaded { self.packer.take_core_terrain() } else { super::super::CoreTerrain::Nothing };
+        // RB-UNTANGLE (Astra flaw 4): where mesh classes changed, taken with the same upload.
+        // A split sink's meshes come made by the pack thread (RB-UNTANGLE-2: this frame's
+        // share of them, every frame, the rest waiting while the old meshes draw); a sink
+        // packing for itself (tools) makes its own here, under the shape bricks alone.
+        let shape = if out.uploaded { self.packer.take_core_shape() } else { super::super::prepared::CoreShape::Nothing };
         match &mut self.core {
             None => {
-                // Pipelines compiled ahead (`warm`, RCG-WARM) when there are some for this
-                // world; otherwise compiled here. Its bricks are built whole, after the
-                // uploads in queue order.
-                let core = match warm::core_for(&self.renderer) {
-                    warm::CoreWarm::Ready(pipes) => RenderCore::with_pipelines(&self.gpu, &self.renderer, &pipes)?,
-                    _ => RenderCore::new(&self.gpu, &self.renderer)?,
-                };
-                core.sky_cut().set_cell_steps(self.sky_cut_cell_steps);
-                self.core = Some((core, version));
+                self.make_core()?;
                 flight.bricks_at = version;
+                // Its bricks are built whole: nothing owed from a frame withheld before it.
+                flight.bricks_owed = false;
             }
-            Some((_, built)) if out.uploaded => {
+            // RENDER-FEED: the GPU world keeps the core's bricks (its hierarchy pass) and its
+            // water and sky-cut (`RenderCore::feed_columns`): no patch here.
+            Some(_) if self.feed_world.is_some() => {
+                let _ = std::mem::take(&mut flight.bricks_owed);
+            }
+            Some((_, built)) if out.uploaded || flight.bricks_owed => {
                 // Patched under the carried bricks when the bricks were at this flight's last
-                // upload; otherwise (the walk or a tool drew in between) rebuilt whole.
-                let known = flight.bricks_at.is_some() && *built == flight.bricks_at;
+                // upload; otherwise (the walk or a tool drew in between, or RB-UNTANGLE-4 an
+                // upload's frame was withheld) rebuilt whole.
+                let owed = std::mem::take(&mut flight.bricks_owed);
+                let known = flight.bricks_at.is_some() && *built == flight.bricks_at && !owed;
+                known_base = known;
                 patch = Some(if known { tiles } else { None });
                 *built = version;
                 flight.bricks_at = version;
@@ -1068,14 +1371,15 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             Some(_) => {}
         }
         let prepare_at = Instant::now();
-        self.prepare_fine(size)?;
+        self.prepare_fine(size, view)?;
         out.cpu.prepare_fine_ms = prepare_at.elapsed().as_secs_f64() * 1e3;
         let record_at = Instant::now();
         let (core, _) = self.core.as_mut().unwrap();
         let now = self.presenter_now.unwrap_or(record_at);
         core.set_presentation_seconds(Some(now.saturating_duration_since(self.opened).as_secs_f64()));
-        // FREE-CAM-OOM: the plants' supersample this flight's fit allows.
+        // RF-ROOM-FIT: this flight's plant supersample and shared job pool.
         core.cap_plant_supersample(flight.fit.plant_cap());
+        core.set_plant_job_room(flight.fit.plant_room());
         // FREE-CAM-OOM: the frame is recorded in a fault scope, closed before anything is
         // submitted: a failed allocation (or anything else it raised) leaves the frame
         // unsubmitted instead of handing invalid objects on (`free_fault`).
@@ -1096,8 +1400,27 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                 TerrainChange::Cells(b) => (1, b.len()),
                 TerrainChange::Unknown => (2, 0),
             };
+            use cubarium_gpu::wgpu_backend::render_core::MeshMark;
+            use super::super::prepared::CoreShape;
+            // A split sink: never (its classes and meshes come only from the pack thread, the
+            // batch below, whoever uploaded the cells). Otherwise a whole rebuild with no known
+            // base (the walk or a tool drew in between) owes every mesh, as before; else only
+            // where classes changed.
+            let p = self.renderer.params();
+            let shape_tiles = match &shape {
+                CoreShape::Bricks(b) if !split => brick_tiles(b, (p.width, p.height, p.depth)),
+                _ => Vec::new(),
+            };
+            let mesh = match &shape {
+                _ if split => MeshMark::Nothing,
+                _ if tiles.is_none() && !known_base => MeshMark::All,
+                CoreShape::Whole => MeshMark::All,
+                CoreShape::Bricks(_) => MeshMark::Tiles(&shape_tiles),
+                CoreShape::Nothing => MeshMark::Nothing,
+            };
+            out.shape_tiles = shape_tiles.len();
             if tiles.as_ref().is_none_or(|t| !t.is_empty()) {
-                core.record_tiles_with(&self.gpu, &mut encoder, tiles.as_deref(), change);
+                core.record_tiles_typed(&self.gpu, &mut encoder, tiles.as_deref(), change, mesh);
             }
         } else {
             out.tiles = Some(0);
@@ -1106,7 +1429,13 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         // the async frame reads nothing back (the core's own bring-up would read the volume
         // back and wait); RTX-APP's hardware sun handed in once compiled. As the sink's
         // render_core.
-        let remesh = super::super::mesh_frame_inputs(core, &self.gpu, &self.renderer, &self.packer.delta.master, look);
+        out.mesh_all = core.mesh_all_stale();
+        // RF-SWITCH 4a: under the render feed the core never meshes the packer's texels.
+        let cells: &[cubarium_gpu::voxel::VoxelTexel] = if feeds { &[] } else { &self.packer.delta.master };
+        let remesh = super::super::mesh_frame_inputs(core, &self.gpu, &self.renderer, cells, look);
+        // MODELS-WORLD/MODELS-SHADOW: the cells the drawn building models stand in for leave
+        // the meshes, the ray primary's walk and the sun, on the app's path as on the sink's.
+        let remesh = remesh.and_then(|r| core.set_hidden_cells(&self.gpu, &self.buildings.hidden).map(|()| r));
         let recorded = remesh.and_then(|r| {
             out.remesh = r;
             core.record_timed(&self.gpu, &mut encoder, &self.renderer, view, look, size)
@@ -1253,6 +1582,19 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         self.core.as_ref().map(|(c, _)| (c.hardware_sun_drawn(), c.sky_cut().last_rebuild_cells()))
     }
 
+    /// STEP4-MEASURE: count the free core's work from its next frame on, or stop
+    /// ([`RenderCore::set_counting`]); false while there is no core to count.
+    pub fn free_set_counting(&mut self, on: bool) -> bool {
+        let gpu = &self.gpu;
+        self.core.as_mut().map(|(c, _)| c.set_counting(gpu, on)).is_some()
+    }
+
+    /// STEP4-MEASURE: the free core's last counted frame ([`Self::free_set_counting`]); waits
+    /// on the GPU, so a tool's call only.
+    pub fn free_work_counts(&self) -> Result<Option<cubarium_gpu::wgpu_backend::render_core::WorkCounts>> {
+        self.core.as_ref().map(|(c, _)| c.work_counts(&self.gpu)).transpose()
+    }
+
     /// ASTRA D4: read the pick at `p` from the last free frame submitted (its camera and size
     /// must be `p`'s), between frames, waiting on nothing; [`Self::free_picks`] hands it back
     /// once that frame is handed over. False when nothing was read (no frame of `p.size`
@@ -1314,13 +1656,13 @@ mod tests {
         cubarium_gpu::wgpu_backend::memory::GpuFault::OutOfMemory("Out of Memory".into())
     }
 
-    /// FREE-CAM-OOM: each failure steps down once, in order (plants without supersampling,
-    /// then each smaller picture, aspect kept), and the last step draws nothing.
+    /// FREE-CAM-OOM: each failure steps down once: halved plant room, plants without
+    /// supersampling, then smaller pictures with aspect kept, and finally nothing.
     #[test]
     fn the_fit_steps_down_once_a_failure_and_ends_drawing_nothing() {
         let mut fit = FreeFit::default();
         let asked = (1000, 600);
-        let full = FitStep { size: asked, plant_cap: None };
+        let full = FitStep { size: asked, plant_cap: None, plant_room: None };
         assert_eq!(fit.plan(asked, 2), Some(full), "nothing failed: as configured");
         assert_eq!(fit.plan(asked, 2), Some(full), "a step that draws is kept");
         let mut seen = vec![];
@@ -1331,10 +1673,12 @@ mod tests {
             drawn = fit.plan(asked, 2).map_or(drawn, |s| s.size);
         }
         let want: Vec<FitStep> = std::iter::once(full)
-            .chain(std::iter::once(FitStep { size: asked, plant_cap: Some(1) }))
+            .chain(std::iter::once(FitStep { size: asked, plant_cap: None, plant_room: Some(2) }))
+            .chain(std::iter::once(FitStep { size: asked, plant_cap: Some(1), plant_room: None }))
             .chain(FIT_SCALES.iter().map(|k| FitStep {
                 size: (((1000.0 * k) as f32).round() as u32, ((600.0 * k) as f32).round() as u32),
                 plant_cap: Some(1),
+                plant_room: None,
             }))
             .collect();
         assert_eq!(seen, want);
@@ -1349,16 +1693,68 @@ mod tests {
         let mut fit = FreeFit::default();
         fit.plan((1000, 1000), 2);
         fit.failed((1000, 1000), &oom());
-        assert_eq!(fit.plan((1000, 1000), 2).map(|s| s.plant_cap), Some(Some(1)));
+        assert_eq!(fit.plan((1000, 1000), 2).map(|s| s.plant_room), Some(Some(2)));
         let bigger = fit.plan((1200, 1000), 2).unwrap();
-        assert_eq!(bigger, FitStep { size: (1200, 1000), plant_cap: Some(1) }, "full failed at fewer pixels: skipped");
+        assert_eq!(bigger, FitStep { size: (1200, 1000), plant_cap: None, plant_room: Some(2) }, "full failed at fewer pixels: skipped");
         let smaller = fit.plan((800, 600), 2).unwrap();
-        assert_eq!(smaller, FitStep { size: (800, 600), plant_cap: None }, "full may fit a smaller picture");
+        assert_eq!(smaller, FitStep { size: (800, 600), plant_cap: None, plant_room: None }, "full may fit a smaller picture");
         fit.plan((1000, 1000), 2);
         fit.reset();
         assert_eq!(fit.plan((1000, 1000), 2).unwrap().plant_cap, None, "a reset forgets what failed");
         fit.failed((1000, 1000), &oom());
-        assert_eq!(fit.plan((1000, 1000), 1).unwrap(), FitStep { size: (750, 750), plant_cap: Some(1) }, "no supersampled plants: their step is skipped");
+        assert_eq!(fit.plan((1000, 1000), 1).unwrap(), FitStep { size: (750, 750), plant_cap: Some(1), plant_room: None }, "no supersampled plants: their step is skipped");
+    }
+
+    #[test]
+    fn free_fit_first_fault_keeps_full_size_and_supersampled_plants() {
+        let mut fit = FreeFit::default();
+        let asked = (320, 200);
+        fit.plan(asked, 2).unwrap();
+        let line = fit.failed(asked, &oom()).unwrap();
+        let step = fit.plan(asked, 2).unwrap();
+        assert_eq!(step.size, asked);
+        assert_eq!(step.plant_cap, None, "halving the room keeps plant supersampling");
+        assert_eq!(step.plant_room, Some(2));
+        assert!(line.contains("job room halved"));
+        assert_eq!(fit.plan(asked, 2), Some(step), "a successful step is kept");
+    }
+
+    #[test]
+    fn free_fit_second_fault_removes_plant_supersampling_at_full_size() {
+        let mut fit = FreeFit::default();
+        let asked = (320, 200);
+        for _ in 0..2 {
+            let step = fit.plan(asked, 2).unwrap();
+            fit.failed(step.size, &oom());
+        }
+        let step = fit.plan(asked, 2).unwrap();
+        assert_eq!(step.size, asked);
+        assert_eq!(step.plant_cap, Some(1));
+        assert_eq!(step.plant_room, None, "single-sample plants use their normal one-job pool");
+    }
+
+    #[test]
+    fn free_fit_failed_rooms_are_skipped_at_equal_or_more_pixels_and_retried_below() {
+        let mut fit = FreeFit::default();
+        let asked = (320, 200);
+        for _ in 0..2 {
+            let step = fit.plan(asked, 2).unwrap();
+            fit.failed(step.size, &oom());
+        }
+        for size in [(400, 200), (200, 320)] {
+            let step = fit.plan(size, 2).unwrap();
+            assert_eq!(step.size, size, "both failed rooms are skipped");
+            assert_eq!(step.plant_cap, Some(1));
+        }
+        let smaller = (160, 200);
+        assert_eq!(fit.plan(smaller, 2).unwrap().plant_cap, None);
+        fit.failed(smaller, &oom());
+        let retried = fit.plan(smaller, 2).unwrap();
+        assert_eq!(retried.size, smaller);
+        assert_eq!(retried.plant_cap, None, "the halved room is retried below its failure threshold");
+        assert_eq!(retried.plant_room, Some(2));
+        fit.reset();
+        assert_eq!(fit.plan(asked, 2), Some(FitStep { size: asked, plant_cap: None, plant_room: None }));
     }
 
     /// The first fall to each step is logged, later ones are not.
@@ -1366,7 +1762,7 @@ mod tests {
     fn each_step_logs_its_first_fall_only() {
         let mut fit = FreeFit::default();
         fit.plan((100, 100), 2);
-        assert!(fit.failed((100, 100), &oom()).is_some_and(|l| l.contains("100x100") && l.contains("without supersampling")));
+        assert!(fit.failed((100, 100), &oom()).is_some_and(|l| l.contains("100x100") && l.contains("job room halved")));
         fit.reset();
         fit.plan((100, 100), 2);
         assert!(fit.failed((100, 100), &oom()).is_none(), "step 1's fall was logged already");
@@ -1607,7 +2003,7 @@ mod tests {
         let cell = 5 | 7 << 12 | 9 << 21;
         let info = 1 | 1 << 11 | 2 << 13;
         let hit = SurfaceHit::decode([cell, info, 12.5f32.to_bits(), 0]).unwrap();
-        assert_eq!(hit, SurfaceHit { cell: [5, 7, 9], face: 1, kind: 1, material: 2, depth: 12.5 });
+        assert_eq!(hit, SurfaceHit { cell: [5, 7, 9], face: 1, kind: 1, material: 2, depth: 12.5, plant_slot: None });
         assert_eq!(SurfaceHit::decode([0, 7, 0, 0]), None);
         assert_eq!(hit.figure(), None, "terrain names no figure");
     }
@@ -2165,3 +2561,8 @@ mod locked_indep {
         assert_eq!(forwards, vec![[-1, 0], [0, -1], [0, 1], [1, 0]], "the four sides face the four cardinals");
     }
 }
+
+/// ORBIT-PIVOT: an orbit drag turns about the surface under its press.
+#[cfg(test)]
+#[path = "free_cam_orbit_tests.rs"]
+mod orbit_tests;

@@ -65,6 +65,8 @@ pub(super) struct ShadeOverride {
     /// WATER-SPEED: the water layer's shade and extra passes with its mirror rays (and sun)
     /// in hardware, one sample and multisampled; WATER-V2's screen water with its sun there.
     pub(super) water: Option<[super::water::WaterRtx; 2]>,
+    /// RF-SWITCH 4a: the sun these passes trace ([`MeshRtx::shade`] swaps them when it moves).
+    pub(super) sun: MeshSun,
 }
 
 /// What a build or rebuild cost.
@@ -174,6 +176,9 @@ pub struct RtxPipelines {
     /// FAR-512: the plant shade pass with its sun in hardware (`None` where it failed to
     /// compile: the plants then march, as before).
     plants: Option<crate::wgpu_backend::render_core::life::PlantHwShade>,
+    /// STEP4-MEASURE: the plant shade for [`MeshSun::HardwareTerrain`] (timing only),
+    /// compiled with that sun's mesh passes.
+    plants_terrain: Option<crate::wgpu_backend::render_core::life::PlantHwShade>,
 }
 
 /// The trial's WGSL: the mesh shade source with the core's `rcSun` renamed `rcSunMarch`,
@@ -211,14 +216,15 @@ impl RtxPipelines {
             })
         });
         let layout = rt_layout(gpu);
-        let mut out = Self { device: gpu.id(), mesh: mesh.clone(), layout: layout.clone(), modules, shades: HashMap::new(), water: None, plants: None };
+        let mut out = Self { device: gpu.id(), mesh: mesh.clone(), layout: layout.clone(), modules, shades: HashMap::new(), water: None, plants: None, plants_terrain: None };
         // The water's and the plants' passes beside the sun's (a cold ray-query compile is long).
         let (sun, water, plants) = std::thread::scope(|s| {
             let water = s.spawn(|| mesh.compile_water_rtx(gpu, &layout));
             let plants = s.spawn(|| {
-                crate::wgpu_backend::render_core::life::build_plant_hw_shade(gpu, &mesh.world_layout, crate::wgpu_backend::shader::Specialization(mesh.spec), mesh.wrap_z)
+                crate::wgpu_backend::render_core::life::build_plant_hw_shade(gpu, &mesh.world_layout, crate::wgpu_backend::shader::Specialization(mesh.spec), mesh.wrap_z, false)
             });
-            let sun = out.compile(gpu, &[MeshSun::Hardware]);
+            // RF-SWITCH 4a: the app's terrain-then-plant-march sun beside the full query.
+            let sun = out.compile(gpu, &[MeshSun::Hardware, MeshSun::HardwarePlantMarch]);
             (
                 sun,
                 water.join().unwrap_or_else(|_| Err(anyhow::anyhow!("the water's hardware compile panicked"))),
@@ -244,6 +250,11 @@ impl RtxPipelines {
         self.plants.as_ref()
     }
 
+    /// STEP4-MEASURE: the plant shade for [`MeshSun::HardwareTerrain`], once compiled.
+    pub(crate) fn terrain_plant_shade(&self) -> Option<&crate::wgpu_backend::render_core::life::PlantHwShade> {
+        self.plants_terrain.as_ref()
+    }
+
     pub fn fits(&self, gpu: &Gpu, mesh: &MeshPipelines) -> bool {
         self.device == gpu.id() && self.mesh.same(mesh)
     }
@@ -253,6 +264,10 @@ impl RtxPipelines {
     fn compile(&mut self, gpu: &Gpu, suns: &[MeshSun]) -> Result<f64> {
         let started = Instant::now();
         let todo: Vec<MeshSun> = suns.iter().copied().filter(|s| *s != MeshSun::March && !self.shades.contains_key(s)).collect();
+        if todo.contains(&MeshSun::HardwareTerrain) && self.plants_terrain.is_none() {
+            let spec = crate::wgpu_backend::shader::Specialization(self.mesh.spec);
+            self.plants_terrain = Some(crate::wgpu_backend::render_core::life::build_plant_hw_shade(gpu, &self.mesh.world_layout, spec, self.mesh.wrap_z, true)?);
+        }
         let (modules, mesh, rt) = (&self.modules, &self.mesh, &self.layout);
         let make = |sun: MeshSun, ms: bool, kind: usize| -> Result<wgpu::ComputePipeline> {
             let extra = kind > 0;
@@ -269,18 +284,21 @@ impl RtxPipelines {
                 MeshSun::HardwarePlantMarch => 3.0,
                 _ => 1.0,
             }));
-            gpu.validated("mesh rtx shade", || {
-                Ok(crate::pipeline_cache::compute_pipeline(&gpu.device, &wgpu::ComputePipelineDescriptor {
-                    label: Some(if extra { "mesh rtx extra" } else { "mesh rtx shade" }),
-                    layout: Some(&pl),
-                    module: &modules[usize::from(ms)],
-                    entry_point: Some(super::SHADE_ENTRIES[kind]),
-                    compilation_options: wgpu::PipelineCompilationOptions {
-                        constants: &c,
-                        ..Default::default()
-                    },
-                    cache: gpu.disk_pipeline_cache(),
-                }))
+            // APP-LEAK: a ray-query compile waits its turn (`pipeline_cache::ray_query_turn`).
+            crate::pipeline_cache::ray_query_turn(|| {
+                gpu.validated("mesh rtx shade", || {
+                    Ok(crate::pipeline_cache::compute_pipeline(&gpu.device, &wgpu::ComputePipelineDescriptor {
+                        label: Some(if extra { "mesh rtx extra" } else { "mesh rtx shade" }),
+                        layout: Some(&pl),
+                        module: &modules[usize::from(ms)],
+                        entry_point: Some(super::SHADE_ENTRIES[kind]),
+                        compilation_options: wgpu::PipelineCompilationOptions {
+                            constants: &c,
+                            ..Default::default()
+                        },
+                        cache: gpu.disk_pipeline_cache(),
+                    }))
+                })
             })
         };
         let built: Vec<(MeshSun, [[Result<wgpu::ComputePipeline>; 4]; 2])> = std::thread::scope(|scope| {
@@ -679,16 +697,22 @@ impl MeshRtx {
         self.pipes.compile(gpu, suns)
     }
 
+    /// STEP4-MEASURE: the plant shade for [`MeshSun::HardwareTerrain`] these structures were
+    /// prepared with ([`Self::prepare`]), if any.
+    pub(crate) fn terrain_plant_shade(&self) -> Option<&crate::wgpu_backend::render_core::life::PlantHwShade> {
+        self.pipes.terrain_plant_shade()
+    }
+
     /// The shade passes `sun` draws with, compiled ([`Self::prepare`]); `None` for the march.
     pub(super) fn shade_override(&self, sun: MeshSun) -> Option<ShadeOverride> {
         let p = self.pipes.shades.get(&sun)?;
-        Some(ShadeOverride { pipes: p.clone(), group: self.group.clone(), water: self.pipes.water.clone() })
+        Some(ShadeOverride { pipes: p.clone(), group: self.group.clone(), water: self.pipes.water.clone(), sun })
     }
 
     /// Draw `mesh`'s frames with `sun`'s shade passes, compiled ([`Self::prepare`]), unless it
-    /// already draws with some (the frame path's, each frame).
+    /// already draws with that sun's (the frame path's, each frame).
     pub fn shade(&self, mesh: &mut MeshCore, sun: MeshSun) {
-        if mesh.rt_shade.is_none() {
+        if mesh.rt_shade.as_ref().is_none_or(|s| s.sun != sun) {
             mesh.rt_shade = self.shade_override(sun);
         }
     }
@@ -737,16 +761,18 @@ impl MeshRtx {
             });
             let mut c: Vec<(&str, f64)> = self.pipes.mesh.constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();
             c.push(("MR_PROBE", f64::from(u8::from(hardware))));
-            let p = crate::pipeline_cache::compute_pipeline(&gpu.device, &wgpu::ComputePipelineDescriptor {
-                label: Some("mesh rtx probe"),
-                layout: Some(&pl),
-                module: &self.pipes.modules[0],
-                entry_point: Some("mrProbe"),
-                compilation_options: wgpu::PipelineCompilationOptions {
-                    constants: &c,
-                    ..Default::default()
-                },
-                cache: None,
+            let p = crate::pipeline_cache::ray_query_turn(|| {
+                crate::pipeline_cache::compute_pipeline(&gpu.device, &wgpu::ComputePipelineDescriptor {
+                    label: Some("mesh rtx probe"),
+                    layout: Some(&pl),
+                    module: &self.pipes.modules[0],
+                    entry_point: Some("mrProbe"),
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants: &c,
+                        ..Default::default()
+                    },
+                    cache: None,
+                })
             });
             self.probes.insert(hardware, p);
         }

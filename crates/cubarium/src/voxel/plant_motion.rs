@@ -1,6 +1,6 @@
 //! `[plants]`: how plants move when the GPU renderer draws them as models
 //! (`[figures] plants = "models"`, `cubarium_gpu::plants`). Presentation only: nothing here
-//! reaches the simulation, and with `plants = "stamped"` (the default) none of it is read
+//! reaches the simulation, and with `plants = "stamped"` (instead of the config's default models) none of it is read
 //! but `turn`.
 //!
 //! - **Sway**: each plant's top moves sideways in a shared, travelling, gusty breeze
@@ -234,6 +234,7 @@ impl PlantConfig {
             supersample: self.supersample.clamp(1, cubarium_gpu::plants::MAX_SUPERSAMPLE),
             grow_s: self.grow_s as f32,
             breeze: self.wind.breeze(),
+            feed_life: false,
         }
     }
 }

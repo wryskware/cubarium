@@ -115,6 +115,13 @@ func run() -> void:
 			await process_frame
 			check(main.world_view.get_global_rect() == Rect2(Vector2.ZERO, Vector2(viewport)),
 				"editor world view fills viewport %s" % viewport)
+			var bounds := Rect2(Vector2.ZERO, Vector2(viewport))
+			var panel_rect: Rect2 = editor.panel.get_global_rect()
+			var pieces_rect: Rect2 = editor.pieces.get_global_rect()
+			var fold_rect: Rect2 = editor.get_node("%FoldFrame").get_global_rect()
+			check(bounds.encloses(panel_rect) and bounds.encloses(pieces_rect) and bounds.encloses(fold_rect)
+				and not pieces_rect.intersects(fold_rect) and not fold_rect.intersects(panel_rect),
+				"floating frames fit and leave the fold control clear at %s" % viewport)
 		root.size = Vector2i(1920, 1080)
 		await process_frame
 	else:
@@ -202,13 +209,13 @@ func run() -> void:
 	editor.show_tab("Map")
 	editor.panel_toggle.pressed.emit()
 	check(not editor.panel.visible and editor.visible and Kit.button_text(editor.panel_toggle).text.contains("Show"),
-		"right end button hides the panel and keeps the bottom bar")
+		"fold button hides the panel and keeps the floating controls")
 	editor.panel_toggle.pressed.emit()
 	check(editor.panel.visible and editor.tab == "Map", "panel returns on the same tab")
-	# Notices badge: never without notices; a refusal while hidden shows it with a count;
+	# The folded box keeps its count, including zero. A refusal increments it;
 	# opening the panel shows the notices and clears it.
 	editor.panel_toggle.pressed.emit()
-	check(not editor.notice_badge.visible and editor.notices.is_empty(), "no badge without notices")
+	check(editor.notice_count.is_visible_in_tree() and editor.notice_count.text == "0 warnings" and editor.notices.is_empty(), "the folded box keeps the zero warning count")
 	backend.fail_next = "map_load: unsupported format"
 	editor._begin("map_load", [editor.maps_root.path_join("Missing")], "load")
 	settle()
@@ -226,11 +233,11 @@ func run() -> void:
 	check(editor.status_label.text.contains("unsupported format") and editor.status_label.text.contains("unknown terrain"),
 		"opening the panel shows the notices it held")
 	editor.panel_toggle.pressed.emit()
-	check(not editor.notice_badge.visible, "seen notices do not bring the badge back")
+	check(editor.notice_count.text == "0 warnings", "seen notices do not count again")
 	editor.panel_toggle.pressed.emit()
 	editor.add_notice("Check: a sample check error", "check")
-	check(not editor.notice_badge.visible and editor.notices.size() == 3,
-		"a notice while the panel is open is shown, not badged; checks append to the same list")
+	check(not editor.notice_badge.visible and editor.notices.is_empty() and editor.unseen_notices() == 0,
+		"a notice while the panel is open is shown, not badged, and not kept once seen")
 	backend.fail_next = "Unsupported map capability"
 	editor.blank()
 	settle()
@@ -325,7 +332,23 @@ func checkpoint_2() -> void:
 		"the books show total, authored net, residual and displaced_out")
 	check(chips.values().all(func(c): return not c.disabled) and editor.add_water_button.disabled
 		and not editor.rebuild_button.disabled, "live water enables the tools and Rebuild, not Add water")
-	check(not editor.rebuild_note.visible, "no Rebuild note while the water is live")
+	check(not editor.rebuild_note.is_visible_in_tree(), "no Rebuild note while the water is live")
+	check(editor.get_node("%WorldWater").text == "100" and not editor.books_label.is_visible_in_tree(),
+		"the Water panel shows the session total and keeps the ledger in the dev menu")
+	for shortcut in [KEY_H, KEY_J, KEY_K]:
+		press_key(shortcut)
+		var picked: String = editor.TOOLS["Water"][[KEY_H, KEY_J, KEY_K].find(shortcut)]
+		check(editor.armed_tool == picked and chips[picked].button_pressed and chips[picked].key == char(shortcut),
+			"the visible water keycap arms " + picked)
+	press_key(KEY_TAB)
+	check(not editor.panel.visible and editor.armed_tool == "Spring", "Tab folds while keeping the armed tool")
+	press_key(KEY_QUOTELEFT)
+	check(editor.books_label.is_visible_in_tree() and editor.water_tick_label.is_visible_in_tree()
+		and not editor.panel.visible, "Backquote opens the water ledger and diagnostics independently of the panel")
+	press_key(KEY_QUOTELEFT)
+	press_key(KEY_TAB)
+	check(editor.panel.visible and editor.tab == "Water", "Tab restores the same page")
+	editor.disarm()
 	editor.show_tab("Terrain")
 	check(not editor.tool_row.get_children().any(func(c): return c.get_meta("tool", "") == "Hose"),
 		"the Terrain stage shows its own tools")
@@ -334,15 +357,14 @@ func checkpoint_2() -> void:
 	for chip in editor.tool_row.get_children():
 		chips[chip.get_meta("tool", "")] = chip
 	editor.refresh()
-	var slider: Control = editor.bar.find_children("*", "Control", true, false).filter(
-		func(c): return c.get_script() == Kit.DotSlider)[0]
+	var slider: Control = editor.size_slider
 	check(slider.disabled, "the brush-size slider is off on the Water stage (the hose keeps its rate row)")
 	# Run and speed.
 	editor.speed_choice.index = editor.SPEEDS.find(2.0)
 	editor.run_button.pressed.emit()
 	check(last("edit")["args"][0] == {"op": "water_run", "running": true, "speed": 2.0}, "Run sends water_run with the speed")
 	editor.refresh()
-	check(Kit.button_text(editor.run_button).text.contains("Pause") and editor.water_stage_label.text.contains("running 2×"),
+	check(Kit.button_text(editor.run_button).text.contains("Pause") and editor.get_node("%WaterRun").text == "Running 2×",
 		"running water offers Pause")
 	editor.speed_choice.choose(editor.SPEEDS.find(4.0))
 	check(last("edit")["args"][0] == {"op": "water_run", "running": true, "speed": 4.0}, "changing speed while running resends it")
@@ -447,8 +469,8 @@ func checkpoint_2() -> void:
 	editor.refresh()
 	check(last("edit")["args"][0] == {"op": "water_table", "head_m": 3.5} and editor.water_stage_label.text.contains("stale"),
 		"setting the water table makes the water stale")
-	check(editor.rebuild_note.visible and editor.status_label.text.contains("Rebuild"), "the Rebuild note shows while stale")
-	check(editor.rebuild_button.theme_type_variation == &"SecondaryButton", "Rebuild stays an ordinary button while stale")
+	check(editor.rebuild_note.is_visible_in_tree() and editor.status_label.text.contains("Rebuild"), "the Rebuild note shows while stale")
+	check(editor.rebuild_button.theme_type_variation == &"MainButton", "Rebuild keeps its primary button while stale")
 	editor.lake_field.text = ""
 	editor.lake_button.pressed.emit()
 	check(last("edit")["args"][0] == {"op": "lake_level", "y": null}, "an empty lake level sends null")
@@ -473,7 +495,7 @@ func checkpoint_2() -> void:
 	check(last("rebuild_water") != {} and editor.progress.visible, "Rebuild runs with progress")
 	settle()
 	check(editor.water_stage_label.text.contains("live") and editor.books_label.text.contains("Total 103.000 m³")
-		and editor.rebuild_button.theme_type_variation == &"SecondaryButton", "Rebuild keeps the authored net and goes live")
+		and editor.rebuild_button.theme_type_variation == &"MainButton", "Rebuild keeps the authored net and goes live")
 	# Life.
 	editor.show_tab("Life")
 	check(editor.life_label.text.contains("Plants 0") and editor.life_stage_label.text.contains("none")
@@ -537,7 +559,7 @@ func checkpoint_2() -> void:
 	check(rows.all(fresh), "fresh rows are current and say as of tick N")
 	rows[0].pressed.emit()
 	check(view.focus == Vector3(40, 12, 30), "an error row with a place flies the camera there")
-	check(editor.notice_badge.visible and editor.notice_count.text == "! 1", "the badge counts check errors")
+	check(editor.notice_badge.visible and editor.notice_count.text == "1 warning", "the badge counts check errors")
 	# A revision bump marks the rows out of date.
 	editor.show_tab("Water")
 	chips = {}
@@ -548,6 +570,8 @@ func checkpoint_2() -> void:
 	editor.pour(1.0)
 	editor.tool_input(mouse(false))
 	editor.disarm()
+	# The rows are fetched only while the Checks page shows (review 2026-11-26, finding 5).
+	editor.show_tab("Checks")
 	editor.refresh()
 	rows = editor.check_rows.get_children().filter(func(c): return c is BaseButton)
 	check(rows.all(func(r): return not r.get_meta("current") and Kit.button_text(r).text.begins_with("Out of date")),
@@ -557,10 +581,10 @@ func checkpoint_2() -> void:
 	editor.add_water()
 	editor.rebuild_water()
 	settle()
-	check(editor.notice_badge.visible and editor.notice_count.text == "! 2",
+	check(editor.notice_badge.visible and editor.notice_count.text == "2 warnings",
 		"the badge adds unseen notices to the check errors")
 	editor.toggle_panel()
-	check(editor.notice_count.text == "! 1", "opening the panel clears notices but check errors stay counted")
+	check(editor.notice_count.text == "1 warning", "opening the panel clears notices but check errors stay counted")
 	editor.shell = shell_before
 	shell_double.queue_free()
 	await process_frame
@@ -881,19 +905,19 @@ func checkpoint_3() -> void:
 	editor.show_tab("Water")
 	editor.refresh()
 	check(editor.water_stage_label.text.contains("stale")
-		and editor.rebuild_note.visible and editor.rebuild_note.text.contains("faded")
+		and editor.rebuild_note.is_visible_in_tree() and editor.rebuild_note.text.contains("faded")
 		and editor.rebuild_note.text.contains(editor._m3(backend.map_state()["sculpt"]["faded_m3"])),
 		"a faded stroke shows the Rebuild note with the faded volume")
-	check(not editor.brush_water_label.visible and not editor.water_tick_label.visible, "the dev lines are hidden by default")
+	check(not editor.brush_water_label.is_visible_in_tree() and not editor.water_tick_label.is_visible_in_tree(), "the dev lines are hidden by default")
 	editor.set_dev_lines(true)
-	check(editor.brush_water_label.visible and editor.brush_water_label.text.contains("fade") and editor.water_tick_label.visible,
+	check(editor.brush_water_label.is_visible_in_tree() and editor.brush_water_label.text.contains("fade") and editor.water_tick_label.is_visible_in_tree(),
 		"the dev key shows the brush-water mode and the water's tick")
 	editor.set_dev_lines(false)
-	check(not editor.brush_water_label.visible, "the dev key hides them again")
+	check(not editor.brush_water_label.is_visible_in_tree(), "the dev key hides them again")
 	check(backend.map_checks()["rows"].any(func(r): return r["check"] == "water_faded"), "the water_faded row appears")
 	editor.rebuild_water()
 	settle()
-	check(not editor.rebuild_note.visible and editor.water_stage_label.text.contains("live"), "Rebuild clears the faded prompt")
+	check(not editor.rebuild_note.is_visible_in_tree() and editor.water_stage_label.text.contains("live"), "Rebuild clears the faded prompt")
 	# The top-down view and its heatmap.
 	editor.show_tab("Terrain")
 	editor.topdown_ms = 0
@@ -982,6 +1006,14 @@ func screen_texts() -> Array:
 		if node is Control and node.tooltip_text != "":
 			out.append(node.tooltip_text)
 	return out
+
+
+func press_key(code: Key) -> void:
+	var event := InputEventKey.new()
+	event.keycode = code
+	event.physical_keycode = code
+	event.pressed = true
+	root.push_input(event, true)
 
 
 func key(ctrl: bool, shift: bool) -> InputEventKey:

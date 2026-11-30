@@ -1,0 +1,70 @@
+[gd_scene format=3]
+
+[ext_resource type="Theme" path="res://ui/neon/neon_theme.tres" id="1_theme"]
+[ext_resource type="Script" path="res://ui/neon/neon_button.gd" id="2_button"]
+[ext_resource type="Script" path="res://ui/neon/neon_label.gd" id="3_label"]
+[ext_resource type="Script" path="res://ui/neon/neon_need_dots.gd" id="4_need"]
+[ext_resource type="Script" path="res://ui/neon/neon_mark.gd" id="5_mark"]
+
+[node name="ColonistRow" type="BaseButton"]
+offset_right = 560.0
+offset_bottom = 30.0
+focus_mode = 0
+mouse_filter = 1
+theme = ExtResource("1_theme")
+theme_type_variation = &"TableRow"
+toggle_mode = true
+script = ExtResource("2_button")
+
+[node name="Content" type="HBoxContainer" parent="."]
+layout_mode = 0
+mouse_filter = 2
+theme_override_constants/separation = 10
+
+[node name="Id" type="Label" parent="Content"]
+custom_minimum_size = Vector2(64, 0)
+layout_mode = 2
+theme_type_variation = &"SmallText"
+text = "418"
+vertical_alignment = 1
+script = ExtResource("3_label")
+look = &"SmallText"
+pressed_look = &"SmallTextSelected"
+
+[node name="Doing" type="Label" parent="Content"]
+custom_minimum_size = Vector2(20, 0)
+layout_mode = 2
+size_flags_horizontal = 3
+theme_type_variation = &"SmallTextLabel"
+text = "fell · travel"
+vertical_alignment = 1
+text_overrun_behavior = 3
+script = ExtResource("3_label")
+look = &"SmallTextLabel"
+pressed_look = &"SmallText"
+
+[node name="Hunger" type="Control" parent="Content"]
+custom_minimum_size = Vector2(42, 0)
+layout_mode = 2
+mouse_filter = 2
+script = ExtResource("4_need")
+
+[node name="Rest" type="Control" parent="Content"]
+custom_minimum_size = Vector2(42, 0)
+layout_mode = 2
+mouse_filter = 2
+script = ExtResource("4_need")
+
+[node name="Fear" type="Control" parent="Content"]
+custom_minimum_size = Vector2(42, 0)
+layout_mode = 2
+mouse_filter = 2
+script = ExtResource("4_need")
+value = 0.0
+
+[node name="Mark" type="Control" parent="Content"]
+custom_minimum_size = Vector2(22, 0)
+layout_mode = 2
+mouse_filter = 2
+script = ExtResource("5_mark")
+kind = 0

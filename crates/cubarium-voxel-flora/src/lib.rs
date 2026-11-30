@@ -1,10 +1,13 @@
-//! Producers on the voxel strip. Five species — bloomcrown, the light-demanding producer
+//! Producers on the voxel strip. The original five species — bloomcrown, the light-demanding producer
 //! of sunny aerated soil; umbrellafrond, the wetland producer of hollows; springturf, the
 //! pioneer turf of open moist soil; stonecushion, the cushion of bare rock with a soil
 //! pocket in reach; and velvetpad, the moist aerated understory pad — live as **stands**
 //! on support faces of a [`cubarium_voxel::World`], compete for light through their own
 //! canopies and for pore water through the core's bounded withdrawal, and spread by paid
 //! propagules.
+//! Vaulttree, lanternberry and siphonreed also live as stands, alongside the saprotrophic
+//! glowcap; latticevine lives as face cover and glassfilm as a ground pool. With
+//! [`FloraConfig::groundcover_field`] on, the ground-cover species live in the field.
 //!
 //! Each species is a **role first** and a set of numbers second: the role is one sentence
 //! of ecology in the preset's own doc comment, and every number encoding it is a
@@ -59,6 +62,8 @@ mod seed_marks_tests;
 #[cfg(test)]
 mod overtop_covers_tests;
 #[cfg(test)]
+mod column_index_tests;
+#[cfg(test)]
 mod carrion_tests;
 #[cfg(test)]
 mod spread_tests;
@@ -100,13 +105,36 @@ mod film_tests;
 #[cfg(test)]
 mod fragment_index_tests;
 mod seeds;
+/// Per-column stand lookups and touched-face settling (`flora.column_index`).
+mod columns;
+mod reach;
+#[cfg(test)]
+mod reach_indep_tests;
 pub use seeds::{AttemptTrace, Attempts};
 pub mod snapshot;
 /// Per-key arrays saved as maps by name (SAVE-FORMAT).
 pub mod keys;
+mod splice;
+pub use splice::{Splice, Splices};
+mod spread;
 mod step;
 #[doc(hidden)]
 pub mod study;
+mod touched;
+pub use touched::{TouchCursor, Touched, TouchedSince};
+pub use spread::{SliceCensus, SpreadWork, take_spread_work};
+#[cfg(test)]
+mod touched_tests;
+#[cfg(test)]
+mod fm2_tests;
+#[cfg(test)]
+mod plant_spread_indep_tests;
+#[cfg(test)]
+mod plant_slices_indep_tests;
+#[cfg(test)]
+mod first_tick_lookup_tests;
+#[cfg(test)]
+mod first_tick_lookup_indep_tests;
 
 use cubarium_voxel::{Material, VoxelView, World};
 use serde::{Deserialize, Serialize};
@@ -3540,10 +3568,27 @@ pub enum Provision {
     AtCreation,
 }
 
+/// Plant-step lookup and settling strategy. All modes produce the same plant results.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ColumnIndex {
+    /// Binary searches, slab scans, and a full settle on each seed-bank tick.
+    Off,
+    /// Indexed stand and canopy lookups, with a full settle on each seed-bank tick.
+    Index,
+    /// Indexed lookups and, after one full pass, settling only touched faces.
+    #[default]
+    Settle,
+}
+
 /// Everything the plant layer runs from.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct FloraConfig {
+    /// Unitless execution mode: `off`, `index`, or `settle` (default).
+    /// Selects equivalent stand lookups and seed-bank settling strategies.
+    #[serde(default)]
+    pub column_index: ColumnIndex,
     pub bloomcrown: SpeciesConfig,
     pub umbrellafrond: SpeciesConfig,
     pub springturf: SpeciesConfig,
@@ -3668,11 +3713,11 @@ pub struct FloraConfig {
     pub seed_check_s: f64,
     /// **The plant clock**, in world ticks: the plant layer steps once every
     /// `step_every` ticks, one step of `step_every · DT` seconds, at the same per-second
-    /// rates — every flux is a rate times the step, every decay `exp(−r·dt)`, and every
+    /// rates — fluxes and decays use the elapsed step time, and every
     /// staggered check (the seed bank's wheel, the vines' contest and spread wheels, the
-    /// film's second) still fires once per its own period, on the tick it falls on inside
-    /// the step. `1` is the per-tick layer. Animals still graze, deposit and carry burrs
-    /// every tick, between plant steps. A scheduling numeric, not ecology.
+    /// film's second) accounts for the periods crossed inside the step. Film uses one
+    /// update covering its crossed seconds. `1` is the per-tick layer. Animals still graze,
+    /// deposit and carry burrs every tick, between plant steps. A scheduling numeric, not ecology.
     ///
     /// The steps fall on the world ticks that are multiples of `step_every`, the phase the
     /// coarse water keeps (`World::water_due`): with the experiments' `water_every` equal
@@ -3683,6 +3728,20 @@ pub struct FloraConfig {
     /// under 2 % of it; a paired 8-seed, 2 h check against 4 kept every population, with
     /// standing foliage about 2 % lower.
     pub step_every: u32,
+    /// **The plant step spread** (PLANT-SPREAD, [`spread`]): the world's columns are split
+    /// into this many slices and each tick of the plant clock steps one of them, with the
+    /// full step's `dt`, so the plant work is spread over the clock instead of landing on one
+    /// tick. Every site still steps once per `step_every` ticks. `1` steps the whole layer
+    /// on one tick (as before 2026-11-02); more than `step_every` counts as `step_every`.
+    /// **20** (PLANT-SPREAD F, 2026-11-03): one slice every other tick of the default clock;
+    /// it was 40, one a tick, which cost more per clock on the terrarium save (round E's
+    /// timing: +18 % against +10 % for 20). A scheduling numeric, not ecology.
+    pub plant_slices: u32,
+    /// **The slices' shape**, in columns: `n > 0` cuts the world into `n × n` tiles of
+    /// columns dealt to the slices in a fixed shuffle, so neighbouring tiles step on
+    /// unrelated ticks (Wrysk, 2026-11-02: "lets do random tiles"); `0` into contiguous
+    /// bands of `x`. **16**. A scheduling numeric.
+    pub plant_slice_tile: u32,
     /// **Whether a passing bank waits one check before it sprouts**: `true`,
     /// the shipped rule — the check that finds the gates passing draws the lottery and
     /// **arms** the site ([`Ground::sprouting`], what the D5 seed mark reads as "about to
@@ -3768,7 +3827,8 @@ pub struct FloraConfig {
     #[serde(default = "default_film_light_half")]
     pub film_light_half: f64,
     /// Glassfilm: logistic growth rate per second at full light,
-    /// `rate · light · film · (1 − film / capacity)`, with no construction cost.
+    /// `rate · film_light_response(light) · film · (1 − film / capacity)`,
+    /// with no construction cost.
     pub film_growth_per_s: f64,
     /// Glassfilm: carrying capacity per square metre of face, organic matter.
     pub film_capacity_per_m2: f64,
@@ -3783,7 +3843,8 @@ pub struct FloraConfig {
     /// Glassfilm: the shallowest standing water a site is wet-eligible under, metres.
     /// Shallower water is a **residue** (what a drained shower or a stopped film leaves
     /// on a ledge, often under an overhang where nothing evaporates it) and the site
-    /// counts as dry: no growth, dry death, no spread either way.
+    /// counts as dry unless it qualifies as land-wet: otherwise no growth, dry death,
+    /// no spread either way.
     pub film_wet_min_depth_m: f64,
     /// Glassfilm: on a dry or too-deep site, film that would fall below this share of the
     /// site's capacity dies whole into its litter that step, so a dried site ends at
@@ -3803,7 +3864,8 @@ pub struct FloraConfig {
     /// while its face voxel's pore fill is at least this (0..1; drained soil sits at its
     /// field capacity, 0.65): ground soaked past field capacity, by rain, a rising water
     /// table or seepage beside a pool. Film there grows at `film_land_growth_per_s` to
-    /// `film_land_capacity_per_m2`; drier, it dies as on any dry site. Film is a pool on
+    /// the moisture-dependent land capacity; drier, it dies unless the shore rule applies.
+    /// Film is a pool on
     /// the ground beside litter, not a cover: it takes no plant's slot. Above 1 there is
     /// no land film.
     #[serde(default = "default_film_land_moisture_min")]
@@ -3898,6 +3960,7 @@ fn default_groundcover_founder_cover() -> f64 {
 impl Default for FloraConfig {
     fn default() -> FloraConfig {
         FloraConfig {
+            column_index: ColumnIndex::default(),
             bloomcrown: SpeciesConfig::bloomcrown(),
             umbrellafrond: SpeciesConfig::umbrellafrond(),
             springturf: SpeciesConfig::springturf(),
@@ -3927,6 +3990,8 @@ impl Default for FloraConfig {
             // Plants live on minute-to-hour clocks: a step every quarter second is
             // invisible on the display and a fifth of the per-tick cost.
             step_every: 40,
+            plant_slices: 20,
+            plant_slice_tile: 16,
             sprout_after_arming: true,
             upkeep_q10: 2.0,
             wind_tries: 4,
@@ -5044,6 +5109,27 @@ pub struct FloraView<'a> {
     pub field: &'a GroundCover,
 }
 
+impl<'a> FloraView<'a> {
+    /// The end of the change list (FAUNA-MAPS M2, [`Flora::touched`]): a consumer that has read
+    /// this view whole keeps it.
+    pub fn touch_cursor(&self) -> TouchCursor {
+        self.crowns.touched.cursor()
+    }
+
+    /// **What consumers' takes and deposits moved since `cursor`** ([`Touched::since`]), or
+    /// `None` when the list began afresh since, when the crowns promise nothing
+    /// ([`CrownCache::none`], a fresh cache), or when these are not the stands the crowns were
+    /// refreshed over (a view built by hand): the consumer then reads the whole view. A
+    /// consumer that also reads the ground or the cover checks those are the ones it last read.
+    pub fn touched_since(&self, cursor: TouchCursor) -> Option<TouchedSince<'a>> {
+        let c = self.crowns;
+        if c.generation == 0 || c.stands_at != self.stands.as_ptr() as usize || c.reach.len() != self.stands.len() {
+            return None;
+        }
+        c.touched.since(cursor)
+    }
+}
+
 /// Every layer of `stand`, bottom-up, with its geometry resolved and its stock read.
 ///
 /// The one place a layer's geometry is computed. `config` supplies the species'
@@ -5129,6 +5215,7 @@ pub const CROWN_LAYERS: usize = 8;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Crown {
     site: Site,
+    place: FaceLayer,
     species: Species,
     /// The key: the wood and voxel size this was computed for, as bits.
     wood_bits: u64,
@@ -5176,6 +5263,7 @@ impl Crown {
             .unwrap_or(0);
         Crown {
             site: stand.site,
+            place: stand.place,
             species: stand.species,
             wood_bits: stand.wood.to_bits(),
             voxel_bits: voxel_m.to_bits(),
@@ -5266,24 +5354,40 @@ impl Crown {
 /// items 2 and 4).
 ///
 /// Derived, never saved, refreshed with the crowns: an entry is recomputed when its stand
-/// no longer [`matches`](Crown::matches) it, and the index rebuilt when a stand is added
-/// or removed or a crown's site or widest span moves. The index needs the world's width
+/// no longer [`matches`](Crown::matches) it. Births, deaths and span changes edit the
+/// corresponding column footprints. The index needs the world's width
 /// and depth, so loaders use [`snapshot::decode_in_world`] to build it immediately.
 /// A worldless decode leaves it absent; [`FloraView::stands_near`] says so, and the caller scans.
 #[derive(Clone, Debug, Default)]
 pub struct CrownCache {
-    crowns: Vec<Crown>,
+    reach: reach::Reach,
     wrap_z: bool,
     /// The index's world, and the stand count it was built for.
     width: u32,
     depth: u32,
     indexed: Option<usize>,
-    /// Per column `z * width + x`, its first entry in `near`; `plane + 1` entries.
-    col_start: Vec<u32>,
-    /// Stand indices, ascending within each column.
-    near: Vec<u32>,
     /// [`CrownCache::generation`]: 0 until the first refresh.
     generation: u64,
+    /// **The change list** (FAUNA-MAPS M2, [`Touched`]): what consumers' takes and deposits
+    /// moved since this refresh. Observation, not state; a copy starts a new log.
+    pub(crate) touched: Touched,
+    /// The address of the stand list the cache was refreshed over: a view built by hand over
+    /// other stands is not described by [`CrownCache::touched`].
+    stands_at: usize,
+    /// [`CrownCache::spread_epoch`].
+    spread_epoch: u64,
+}
+
+/// The columns of crown `c`'s box in the reach index (`site ± max_disc_span` in wrapped `x`
+/// and in `z`), as `z * width + x`: the index of each column containing it.
+fn crown_columns(c: &Crown, wrap: cubarium_voxel::Wrap, f: &mut dyn FnMut(usize)) {
+    let (w, d) = (i64::from(wrap.width), i64::from(wrap.depth));
+    if w == 0 || d == 0 {
+        return;
+    }
+    let span = c.max_disc_span.clamp(0, w.max(d));
+    let region = cubarium_voxel::Region { x: wrap.x_span(c.site.x, span as u32), y: (0, 0), z: wrap.z_span(c.site.z, span as u32) };
+    region.for_each_col(|x, z| f(z as usize * wrap.width as usize + x as usize));
 }
 
 /// The source of [`CrownCache::generation`]: unique across every flora in the process.
@@ -5300,102 +5404,97 @@ impl CrownCache {
         self.generation
     }
 
+    /// **How many spread plant steps** (PLANT-SPREAD C) have brought this cache up by splices
+    /// since it was made: within one generation, a reader that sees this unchanged knows no
+    /// stand was re-read, grown, born or removed by a plant step, whatever its change list
+    /// cursor says.
+    pub fn spread_epoch(&self) -> u64 {
+        self.spread_epoch
+    }
+
     /// No crowns and no index, for a view built by hand: every reader computes.
     pub fn none() -> &'static CrownCache {
-        static NONE: CrownCache = CrownCache {
-            crowns: Vec::new(),
-            wrap_z: false,
-            width: 0,
-            depth: 0,
-            indexed: None,
-            col_start: Vec::new(),
-            near: Vec::new(),
-            generation: 0,
-        };
+        static NONE: std::sync::LazyLock<CrownCache> = std::sync::LazyLock::new(|| CrownCache {
+            touched: Touched::NONE, ..CrownCache::default()
+        });
         &NONE
     }
 
-    /// Bring the entries up to `stands`, reusing every entry that still matches and
-    /// computing the rest (both lists are sorted by `(site, place)`, so an insertion or a removal in
-    /// the middle moves no other entry out of reach), and rebuild the reach index for a
-    /// world of `dims` if anything it records moved. `dims` is `None` where no world is in
-    /// hand; reuse the previously indexed dimensions when known.
+    /// Refresh without an edit log. Reuse the last world dimensions when a command
+    /// has no world in hand. A worldless decode starts without an index.
     fn refresh(&mut self, config: &FloraConfig, stands: &[Stand], dims: Option<cubarium_voxel::Wrap>) {
         self.generation = CROWN_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-        let voxel_bits = config.voxel_m.to_bits();
-        let current = |c: &Crown, s: &Stand| c.matches(s) && c.voxel_bits == voxel_bits;
-        let mut moved = self.crowns.len() != stands.len();
-        if moved || !self.crowns.iter().zip(stands).all(|(c, s)| current(c, s)) {
-            let old = std::mem::take(&mut self.crowns);
-            let mut k = 0;
-            self.crowns.reserve(stands.len());
-            for (i, stand) in stands.iter().enumerate() {
-                // Both lists in `(site, place)` order: a face's fungus finds its own entry.
-                let key = config.stand_key(stand);
-                while k < old.len() && (old[k].site, config.face_layer(old[k].species)) < key {
-                    k += 1;
-                }
-                let crown = match old.get(k) {
-                    Some(c) if current(c, stand) => *c,
-                    _ => Crown::of(config, stand, config.voxel_m),
-                };
-                // The index records each stand's site and widest span, by position.
-                moved |= old
-                    .get(i)
-                    .is_none_or(|o| o.site != crown.site || o.max_disc_span != crown.max_disc_span);
-                self.crowns.push(crown);
-            }
+        // Whatever moved the stands, the change list cannot say: it begins afresh here.
+        self.touched.restart();
+        self.stands_at = stands.as_ptr() as usize;
+        let previous = self.wrap();
+        let wrap = dims.or(previous);
+        if wrap != previous || self.indexed.is_none() {
+            self.reach = reach::Reach::build(config, stands, wrap);
+        } else {
+            self.reach.refresh(config, stands, wrap);
         }
-        let dims = dims.or_else(|| self.indexed.map(|_| cubarium_voxel::Wrap { width: self.width, depth: self.depth, wrap_z: self.wrap_z }));
-        match dims {
-            None => self.indexed = None,
-            Some(wrap) => {
-                if moved || self.indexed != Some(stands.len()) || (self.width, self.depth, self.wrap_z) != (wrap.width, wrap.depth, wrap.wrap_z) {
-                    self.build_index(wrap);
-                }
-            }
+        if let Some(w) = wrap {
+            (self.width, self.depth, self.wrap_z) = (w.width, w.depth, w.wrap_z);
         }
+        self.indexed = wrap.map(|_| stands.len());
     }
 
-    /// Every stand's box of columns, `site ± max_disc_span` in wrapped `x` and in `z`.
-    fn build_index(&mut self, wrap: cubarium_voxel::Wrap) {
-        let (width, depth) = (wrap.width, wrap.depth);
-        let (w, d) = (i64::from(width), i64::from(depth));
-        let plane = width as usize * depth as usize;
-        // A column list per stand: its box's distinct columns.
-        let each = |c: &Crown, f: &mut dyn FnMut(usize)| {
-            if w == 0 || d == 0 {
-                return;
+    fn wrap(&self) -> Option<cubarium_voxel::Wrap> {
+        self.indexed.map(|_| cubarium_voxel::Wrap { width: self.width, depth: self.depth, wrap_z: self.wrap_z })
+    }
+
+    /// Resolve stable slots to ascending dense stand indices on the frozen view.
+    fn near_column(&self, n: usize, width: u32, depth: u32, x: i64, z: u32) -> Option<impl ExactSizeIterator<Item = u32> + '_> {
+        if self.indexed != Some(n) || (self.width, self.depth) != (width, depth) {
+            return None;
+        }
+        let col = ((0..i64::from(width)).contains(&x) && z < depth)
+            .then(|| z as usize * width as usize + x as usize);
+        Some(self.reach.column(col))
+    }
+
+    /// Apply the edits backwards so each old start is still a rank in the directory.
+    /// The dense splice published to the other consumers is the original one.
+    fn refresh_spliced(&mut self, config: &FloraConfig, stands: &[Stand], splices: &Splices, wrap: cubarium_voxel::Wrap, ground_all: bool) -> bool {
+        if self.generation == 0 || self.indexed != Some(splices.from_len as usize)
+            || stands.len() != splices.to_len as usize || self.wrap() != Some(wrap)
+        {
+            self.refresh(config, stands, Some(wrap));
+            return false;
+        }
+        self.stands_at = stands.as_ptr() as usize;
+        for s in splices.list().iter().rev() {
+            self.reach.replace(config, s.old, s.old_len, &stands[s.new_range()], Some(wrap));
+        }
+        self.indexed = Some(stands.len());
+        crate::spread::work(|w| w.reach_patches += 1);
+        self.touched.epoch(splices.clone(), ground_all);
+        self.spread_epoch += 1;
+        #[cfg(feature = "profile")]
+        if cubarium_voxel::profile::oracle::on() {
+            let mut whole = CrownCache::default();
+            whole.refresh(config, stands, Some(wrap));
+            cubarium_voxel::profile::oracle::book(cubarium_voxel::profile::oracle::Check::CrownsSplice, self.diff(&whole, stands).is_none());
+        }
+        true
+    }
+
+    fn diff(&self, whole: &Self, stands: &[Stand]) -> Option<String> {
+        if self.wrap() != whole.wrap() || self.indexed != whole.indexed || self.reach.len() != whole.reach.len() {
+            return Some("reach index dimensions or stand count differ".into());
+        }
+        for (i, s) in stands.iter().enumerate() {
+            if self.reach.crown(i, s.site.x) != whole.reach.crown(i, s.site.x) {
+                return Some(format!("crown {i} differs"));
             }
-            let span = c.max_disc_span.clamp(0, w.max(d));
-            let region = cubarium_voxel::Region {
-                x: wrap.x_span(c.site.x, span as u32),
-                y: (0, 0),
-                z: wrap.z_span(c.site.z, span as u32),
-            };
-            region.for_each_col(|x, z| f(z as usize * width as usize + x as usize));
-        };
-        let mut count = vec![0u32; plane + 1];
-        for c in &self.crowns {
-            each(c, &mut |col| count[col + 1] += 1);
         }
-        for k in 0..plane {
-            count[k + 1] += count[k];
+        for i in 0..self.width as usize * self.depth as usize {
+            if self.reach.column(Some(i)).ne(whole.reach.column(Some(i))) {
+                return Some(format!("reach index differs at column {i}"));
+            }
         }
-        let mut fill = count.clone();
-        let mut near = vec![0u32; count[plane] as usize];
-        for (i, c) in self.crowns.iter().enumerate() {
-            each(c, &mut |col| {
-                near[fill[col] as usize] = i as u32;
-                fill[col] += 1;
-            });
-        }
-        self.width = width;
-        self.depth = depth;
-        self.wrap_z = wrap.wrap_z;
-        self.col_start = count;
-        self.near = near;
-        self.indexed = Some(self.crowns.len());
+        None
     }
 }
 
@@ -5511,7 +5610,7 @@ impl<'a> FloraView<'a> {
         if i >= self.stands.len() {
             return None;
         }
-        let crown = self.crowns.crowns.get(i)?;
+        let crown = self.crowns.reach.crown(i, stand.site.x)?;
         (crown.matches(stand) && crown.voxel_bits == self.config.voxel_m.to_bits())
             .then_some(crown)
     }
@@ -5522,17 +5621,8 @@ impl<'a> FloraView<'a> {
     /// holds no current index for that world, and the caller has to scan every stand. A
     /// column off the strip (`x` outside `0..width`, `z` past the end) has none.
     #[inline]
-    pub fn stands_near(&self, x: i64, z: u32, width: u32, depth: u32) -> Option<&'a [u32]> {
-        let cache = self.crowns;
-        if cache.indexed != Some(self.stands.len()) || (cache.width, cache.depth) != (width, depth) {
-            return None;
-        }
-        if !(0..i64::from(width)).contains(&x) || z >= depth {
-            return Some(&[]);
-        }
-        let col = z as usize * width as usize + x as usize;
-        let (a, b) = (cache.col_start[col] as usize, cache.col_start[col + 1] as usize);
-        Some(&cache.near[a..b])
+    pub fn stands_near(&self, x: i64, z: u32, width: u32, depth: u32) -> Option<impl ExactSizeIterator<Item = u32> + 'a + use<'a>> {
+        self.crowns.near_column(self.stands.len(), width, depth, x, z)
     }
 
     /// [`SpeciesConfig::crown_voxels`] of `stand`'s wood at the view's voxel size, read
@@ -5609,6 +5699,12 @@ impl<'a> FloraView<'a> {
     /// plant beneath.
     pub fn stands_on(&self, site: Site) -> &'a [Stand] {
         &self.stands[on_site(self.stands, site)]
+    }
+
+    /// Locate a stand by identity, using a caller's last known site when current.
+    pub fn stand_by_id_near(&self, id: u64, hint: Option<Site>) -> Option<&'a Stand> {
+        hint.and_then(|site| self.stands_on(site).iter().find(|s| s.id == id))
+            .or_else(|| self.stands.iter().find(|s| s.id == id))
     }
 
     pub fn ground_at(&self, site: Site) -> Option<&'a Ground> {
@@ -6165,7 +6261,7 @@ pub struct Flora {
     ground: Vec<Ground>,
     ledger: FloraLedger,
     /// The latticevines and their covered faces ([`cover`]).
-    cover: Cover,
+    cover: cubarium_voxel::shared::Shared<Cover>,
     /// Sky visibility per site, sorted by site: pure terrain geometry, so it is dropped
     /// whole when the world's `terrain_version` moves and refilled lazily. A `Vec` with
     /// a binary search, never a `HashMap`: this layer iterates nothing unordered. Saved
@@ -6208,7 +6304,7 @@ pub struct Flora {
     /// **Burrs** riding animals' coats ([`Flora::carry_burrs`]), in pickup order: this
     /// layer's material in transit, saved with it.
     #[serde(default)]
-    pub(crate) burrs: Vec<Burr>,
+    pub(crate) burrs: cubarium_voxel::shared::Shared<Vec<Burr>>,
     /// Every carrier's place at the last burr pass, sorted by id.
     #[serde(default)]
     pub(crate) burr_marks: Vec<CarrierMark>,
@@ -6220,6 +6316,31 @@ pub struct Flora {
     /// covers them all, so its `dt` is exact across a load or a changed `step_every`.
     #[serde(default)]
     pub(crate) since_step: u32,
+    /// PLANT-SPREAD ([`spread`]): per slice, world ticks since it last stepped; empty while
+    /// the layer steps whole ([`FloraConfig::plant_slices`] `= 1`), and seeded from
+    /// `since_step` when a save from before the spread loads, so every slice's `dt` stays exact.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) slice_since: Vec<u32>,
+    /// PLANT-SPREAD: the plant tick a shower last ended on, noted by the clock every tick
+    /// while the step is spread, so each slice's seed bank flushes once for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) shower_end: Option<u64>,
+    /// PLANT-SPREAD: the slices' map for the world last stepped. Derived, not saved.
+    #[serde(skip)]
+    pub(crate) spread_map: Option<spread::SliceMap>,
+    /// PLANT-SPREAD C: a spread step's edits of the stand list while it runs
+    /// ([`spread::StandEdits`]); `None` between steps and on a whole step. Not saved.
+    #[serde(skip)]
+    pub(crate) spread_edits: Option<spread::StandEdits>,
+    /// PLANT-SPREAD F: the ground sites a spread step moved so far (its own slice's entries,
+    /// and the others its parts marked, [`spread::ground_mark`]), listed on the change list at
+    /// its end instead of "the ground may have moved anywhere". Empty between steps. Not saved.
+    #[serde(skip)]
+    pub(crate) ground_moves: Vec<Site>,
+    /// PLANT-SPREAD D: the last plant step's column index ([`columns::StandColumns`]), kept
+    /// only for its lists' allocations (rebuilt from the stands at every step). Not saved.
+    #[serde(skip)]
+    pub(crate) column_scratch: Option<columns::StandColumns>,
     /// **The ground-cover field** ([`groundcover`]): empty unless
     /// [`FloraConfig::groundcover_field`] is on.
     #[serde(default)]
@@ -6308,7 +6429,7 @@ impl Flora {
             stands: Vec::new(),
             ground: Vec::new(),
             ledger: FloraLedger::default(),
-            cover: Cover::default(),
+            cover: Default::default(),
             sky: Vec::new(),
             sky_version: None,
             sky_world: None,
@@ -6318,10 +6439,16 @@ impl Flora {
             attempts: None,
             crowns: CrownCache::default(),
             drink: step::DrinkSlot::default(),
-            burrs: Vec::new(),
+            burrs: Default::default(),
             burr_marks: Vec::new(),
             death_log: Vec::new(),
             since_step: 0,
+            slice_since: Vec::new(),
+            shower_end: None,
+            spread_map: None,
+            spread_edits: None,
+            ground_moves: Vec::new(),
+            column_scratch: None,
             field: GroundCover::default(),
         }
     }
@@ -6333,6 +6460,43 @@ impl Flora {
     pub(crate) fn refresh_crowns(&mut self, world: Option<&World>) {
         let dims = world.map(|w| w.config().wrap());
         self.crowns.refresh(&self.config, &self.stands, dims);
+    }
+
+    /// **The crown cache against a rebuild from nothing** (PLANT-SPREAD C, a check for tests
+    /// and the oracle): `None` when the crowns and the reach index for `world` are what a full
+    /// refresh gives, else the first difference.
+    #[doc(hidden)]
+    pub fn crowns_rebuild_diff(&self, world: &World) -> Option<String> {
+        let mut whole = CrownCache::default();
+        whole.refresh(&self.config, &self.stands, Some(world.config().wrap()));
+        self.crowns.diff(&whole, &self.stands)
+    }
+
+    /// Test plumbing (REACH-INDEX-TESTS): rebuild the crowns' reach index whole, every crown
+    /// in the slot of its dense index, keeping the rest of the cache (its generation and change
+    /// list). `None` when the index is not current for the stand list (left alone), else
+    /// whether its slots were already dense.
+    #[doc(hidden)]
+    pub fn rebuild_reach_whole(&mut self) -> Option<bool> {
+        if self.crowns.indexed != Some(self.stands.len()) {
+            return None;
+        }
+        let dense = self.crowns.reach.slots_dense();
+        self.crowns.reach = reach::Reach::build(&self.config, &self.stands, self.crowns.wrap());
+        Some(dense)
+    }
+
+    /// Test plumbing (REACH-INDEX-TESTS): whether the reach index's slots are dense now.
+    #[doc(hidden)]
+    pub fn reach_slots_dense(&self) -> bool {
+        self.crowns.reach.slots_dense()
+    }
+
+    /// **The change list** (FAUNA-MAPS M2, [`Touched`]): the stands, ground entries and vine
+    /// faces consumers' takes and deposits moved since the log began (the last crown refresh,
+    /// plant step or unlisted change).
+    pub fn touched(&self) -> &Touched {
+        &self.crowns.touched
     }
 
     pub fn config(&self) -> &FloraConfig {
@@ -6371,8 +6535,9 @@ impl Flora {
         }
         // Config changes can alter geometry without changing the stand or voxel size.
         // Invalidate the crowns, retaining the known world dimensions for the rebuild.
-        self.crowns.crowns.clear();
-        self.refresh_crowns(None);
+        let wrap = self.crowns.wrap();
+        self.crowns.indexed = None;
+        self.crowns.refresh(&self.config, &self.stands, wrap);
         Ok(())
     }
 
@@ -6391,8 +6556,17 @@ impl Flora {
         &self.deliveries
     }
 
-    /// [`Flora::deliveries`], taken rather than borrowed, for a caller that wants to keep
-    /// them past the next tick.
+    /// The current cover held for an asynchronous reader.
+    pub fn shared_cover(&self) -> std::sync::Arc<Cover> {
+        self.cover.snapshot()
+    }
+
+    /// The carried burrs held for an asynchronous reader.
+    pub fn shared_burrs(&self) -> std::sync::Arc<Vec<Burr>> {
+        self.burrs.snapshot()
+    }
+
+    /// Take this tick’s delivery receipts so the caller can keep them past the next tick.
     pub fn take_deliveries(&mut self) -> Vec<DeliveryReceipt> {
         std::mem::take(&mut self.deliveries)
     }
@@ -6552,6 +6726,7 @@ impl Flora {
     /// rots as it would have.
     pub fn decompose_dead_pools(&mut self) {
         step::decompose_only(self);
+        self.crowns.touched.restart();
     }
 
     /// Apply a command now. Returns whether it was accepted.
@@ -6752,6 +6927,7 @@ impl Flora {
     pub fn remove_stands(&mut self, at: &[(Site, FaceLayer)]) {
         self.stands.retain(|s| !at.contains(&(s.site, s.place)));
         self.crowns = CrownCache::default();
+        self.crowns.touched.restart();
     }
 
     /// **Run the saved stands under another plant config** (a probe's diagnostic,
@@ -6764,6 +6940,7 @@ impl Flora {
             s.bin_layers(&self.config);
         }
         self.crowns = CrownCache::default();
+        self.crowns.touched.restart();
     }
 
     /// Publish founding light without advancing the ecological clock or any stock.
@@ -6772,11 +6949,13 @@ impl Flora {
         for (stand, light) in self.stands.iter_mut().zip(light) {
             stand.light = light;
         }
+        self.crowns.touched.restart();
     }
 
     /// Founding crops sample time uniformly over flowering, fruit filling/hanging and rest.
     /// Fruit already hanging is imported tissue, booked exactly like the founder itself.
     pub fn stagger_founder_crops(&mut self, world: &World) {
+        self.crowns.touched.restart();
         for stand in &mut self.stands {
             let sc = self.config.species(stand.species);
             if sc.fruit_per_s <= 0.0 || stand.profile_stage < 1 {
@@ -6837,45 +7016,69 @@ impl Flora {
     /// same distance test picks the same faces as [`Flora::fragment_litter_scan`], which a
     /// radius too wide for the box (half the world or more, or not finite) still uses.
     pub fn fragment_litter_world(&mut self, world: &VoxelView<'_>, site: Site) {
+        match self.litter_fragment_reach(world, site) {
+            Some(reach) => self.fragment_litter_at(&reach),
+            None => self.fragment_litter_scan(world, site),
+        }
+    }
+
+    /// The faces [`Flora::fragment_litter_world`] marks for a meal at `site`, read only: their
+    /// indices in the ground as it stands, ascending. `None` where it walks every face instead
+    /// (a radius of half the world or more, or not finite, or a site off the world's columns).
+    /// ACT-TAILS: a shredder's meal finds them in the act's parallel pass; the indices hold
+    /// while the ground gains and loses no entry.
+    pub fn litter_fragment_reach(&self, world: &VoxelView<'_>, site: Site) -> Option<Vec<u32>> {
         let radius = self.config.litter_fragment_radius_m / world.config.voxel_m;
         let wrap = world.config.wrap();
         let reach = radius.abs();
         if !(reach < f64::from(wrap.width.min(wrap.depth)) / 2.0)
             || wrap.col(i64::from(site.x), i64::from(site.z)) != Some((site.x, site.z))
         {
-            self.fragment_litter_scan(world, site);
-            return;
+            return None;
         }
         // Every face with an integer offset within `reach` on each axis lies in the box. The
         // box is narrowed in the sorted ground axis by axis, `x` run, then column, then row.
         let r = reach.floor() as i64;
         let width = f64::from(wrap.width);
         let r2 = radius * radius;
-        let duration = self.config.litter_fragment_duration_s;
         let (sx, sy, sz) = (i64::from(site.x), i64::from(site.y), i64::from(site.z));
         let xs = axis_runs(sx, r, wrap.width, true);
         let zs = axis_runs(sz, r, wrap.depth, wrap.wrap_z);
         let (y0, y1) = ((sy - r).max(0) as u32, u32::try_from(sy + r).unwrap_or(u32::MAX));
+        let mut out = Vec::new();
         for &(x0, x1) in xs.iter().flatten() {
             let band = site_run(&self.ground, Site { x: x0, y: 0, z: 0 }, Site { x: x1, y: u32::MAX, z: u32::MAX });
-            let band = &mut self.ground[band];
             for x in x0..=x1 {
-                let column = site_run(band, Site { x, y: y0, z: 0 }, Site { x, y: y1, z: u32::MAX });
-                let column = &mut band[column];
+                let column = site_run(&self.ground[band.clone()], Site { x, y: y0, z: 0 }, Site { x, y: y1, z: u32::MAX });
+                let column = band.start + column.start..band.start + column.end;
                 for y in y0..=y1 {
                     for &(z0, z1) in zs.iter().flatten() {
-                        let row = site_run(column, Site { x, y, z: z0 }, Site { x, y, z: z1 });
-                        for ground in &mut column[row] {
-                            let dx = (f64::from(ground.site.x) - f64::from(site.x)).abs();
+                        let row = site_run(&self.ground[column.clone()], Site { x, y, z: z0 }, Site { x, y, z: z1 });
+                        for k in column.start + row.start..column.start + row.end {
+                            let g = self.ground[k].site;
+                            let dx = (f64::from(g.x) - f64::from(site.x)).abs();
                             let dx = dx.min(width - dx);
-                            let dy = f64::from(ground.site.y) - f64::from(site.y);
-                            let dz = wrap.dz(sz, i64::from(ground.site.z)) as f64;
+                            let dy = f64::from(g.y) - f64::from(site.y);
+                            let dz = wrap.dz(sz, i64::from(g.z)) as f64;
                             if dx * dx + dy * dy + dz * dz <= r2 {
-                                ground.fragmented_s = duration;
+                                out.push(k as u32);
                             }
                         }
                     }
                 }
+            }
+        }
+        out.sort_unstable();
+        Some(out)
+    }
+
+    /// Mark the faces `reach` names ([`Flora::litter_fragment_reach`] on this ground) fragmented
+    /// for the configured time.
+    pub fn fragment_litter_at(&mut self, reach: &[u32]) {
+        let duration = self.config.litter_fragment_duration_s;
+        for &k in reach {
+            if let Some(g) = self.ground.get_mut(k as usize) {
+                g.fragmented_s = duration;
             }
         }
     }
@@ -6994,7 +7197,12 @@ impl Flora {
     /// induced browse defence: larvae feeding every few seconds would otherwise hold it at
     /// its ceiling, and the defence answers a browser's bites.
     pub fn take_foliage_by_insects(&mut self, site: Site, want: f64) -> Option<TakenFoliage> {
-        self.withdraw_foliage(site, FaceLayer::Plant, want, None, false)
+        self.take_foliage_by_insects_in(site, FaceLayer::Plant, want)
+    }
+
+    /// The same insect withdrawal off the plant in `place`.
+    pub fn take_foliage_by_insects_in(&mut self, site: Site, place: FaceLayer, want: f64) -> Option<TakenFoliage> {
+        self.withdraw_foliage(site, place, want, None, false)
     }
 
     /// **Sap from the plant's reserve** (COLONY C2, `design/colony-plan-2026-10-18.md` §3,
@@ -7008,6 +7216,7 @@ impl Flora {
             return None;
         }
         let i = find_stand(&self.config, &self.stands, site, FaceLayer::Plant).ok()?;
+        self.crowns.touched.stand(i);
         let organic = want.min(self.stands[i].reserve);
         if !(organic > 0.0) {
             return None;
@@ -7041,6 +7250,7 @@ impl Flora {
     pub fn take_mycelium(&mut self, site: Site, want: f64) -> Option<Taken> {
         if !(want > 0.0) || !want.is_finite() { return None; }
         let i = find_stand(&self.config, &self.stands, site, FaceLayer::Fungus).ok()?;
+        self.crowns.touched.stand(i);
         let organic = want.min(self.view().edible_mycelium(&self.stands[i]));
         if !(organic > 0.0) { return None; }
         let sp = self.stands[i].species;
@@ -7068,6 +7278,7 @@ impl Flora {
             return None;
         }
         let i = find_stand(&self.config, &self.stands, site, place).ok()?;
+        self.crowns.touched.stand(i);
         let e_v = self.config.species(self.stands[i].species).energy_density;
         // The induced defence: the bite takes `(1 − defence)` of what was asked, and a
         // bite that took anything raises the defence (below, once it is known). Insects on
@@ -7140,6 +7351,7 @@ impl Flora {
     /// half eaten is the same stuff it was.
     pub fn take_dead_wood(&mut self, site: Site, want: f64) -> Option<Taken> {
         let i = self.ground.binary_search_by_key(&site, |g| g.site).ok()?;
+        self.crowns.touched.ground(site);
         let g = &mut self.ground[i];
         let taken = take_pool(
             &mut g.dead_wood,
@@ -7154,6 +7366,7 @@ impl Flora {
     /// its retained energy pro rata — [`Flora::take_dead_wood`]'s rule on the other pool.
     pub fn take_litter(&mut self, site: Site, want: f64) -> Option<Taken> {
         let i = self.ground.binary_search_by_key(&site, |g| g.site).ok()?;
+        self.crowns.touched.ground(site);
         let g = &mut self.ground[i];
         let taken = take_pool(
             &mut g.litter,
@@ -7177,6 +7390,7 @@ impl Flora {
     /// was.
     pub fn take_carrion(&mut self, site: Site, want: f64) -> Option<Taken> {
         let i = self.ground.binary_search_by_key(&site, |g| g.site).ok()?;
+        self.crowns.touched.ground(site);
         let g = &mut self.ground[i];
         let taken = take_pool(
             &mut g.carrion,
@@ -7204,6 +7418,7 @@ impl Flora {
             return None;
         }
         let i = find_stand(&self.config, &self.stands, site, place).ok()?;
+        self.crowns.touched.stand(i);
         let sc = self.config.species(self.stands[i].species);
         let (fraction, e_v) = (sc.fruit_mineral_fraction.max(0.0), sc.energy_density);
         let stand = &mut self.stands[i];
@@ -7242,6 +7457,7 @@ impl Flora {
         let Ok(i) = find_stand(&self.config, &self.stands, site, place) else {
             return false;
         };
+        self.crowns.touched.stand(i);
         let crop = &mut self.stands[i].crop;
         if crop.phase != CropPhase::Flower {
             return false;
@@ -7268,6 +7484,7 @@ impl Flora {
         if !(organic > 0.0) {
             return false;
         }
+        self.crowns.touched.ground(site);
         let gi = match self.ground.binary_search_by_key(&site, |g| g.site) {
             Ok(i) => i,
             Err(i) => {
@@ -7313,6 +7530,7 @@ impl Flora {
         if !(organic > 0.0) {
             return false;
         }
+        self.crowns.touched.ground(site);
         let gi = match self.ground.binary_search_by_key(&site, |g| g.site) {
             Ok(i) => i,
             Err(i) => {
@@ -7355,6 +7573,7 @@ impl Flora {
             return None;
         }
         let i = find_stand(&self.config, &self.stands, site, place).ok()?;
+        self.crowns.touched.stand(i);
         let sc = self.config.species(self.stands[i].species);
         let (fraction, e_v) = (sc.nectar_mineral_fraction.max(0.0), sc.energy_density);
         let stand = &mut self.stands[i];
@@ -7384,6 +7603,7 @@ impl Flora {
     /// `initial_mineral` as a deposit's is, under either [`Provision`]. Returns how many
     /// sites were seeded.
     pub fn seed_film(&mut self, world: &World) -> usize {
+        self.crowns.touched.restart();
         let view = world.view();
         let c = view.config;
         let organic = self.config.film_seed_per_m2 * c.voxel_m * c.voxel_m;
@@ -7427,6 +7647,7 @@ impl Flora {
     /// [`Flora::take_litter`]'s rule on the film pool, booked as consumed.
     pub fn take_film(&mut self, site: Site, want: f64) -> Option<Taken> {
         let i = self.ground.binary_search_by_key(&site, |g| g.site).ok()?;
+        self.crowns.touched.ground(site);
         // The refuge ([`FloraConfig::film_graze_refuge`]) is out of a mouth's reach: it
         // takes at most the edible film ([`FloraConfig::edible_film`]), what every sense
         // of film reads.
@@ -7449,6 +7670,7 @@ impl Flora {
         }
         match self.ground.binary_search_by_key(&site, |g| g.site) {
             Ok(i) => {
+                self.crowns.touched.ground(site);
                 self.ground[i].carcass = Some(carcass);
                 true
             }
@@ -7482,6 +7704,8 @@ impl Flora {
                 return false;
             }
         }
+        self.crowns.touched.ground(from);
+        self.crowns.touched.ground(to);
         let g = &mut self.ground[fi];
         let carried = (g.carrion, g.carrion_mineral, g.carrion_energy, g.carcass.take());
         (g.carrion, g.carrion_mineral, g.carrion_energy) = (0.0, 0.0, 0.0);
@@ -7557,6 +7781,7 @@ impl Flora {
         if organic <= 0.0 && mineral <= 0.0 && energy <= 0.0 {
             return false;
         }
+        self.crowns.touched.ground(site);
         let gi = match self.ground.binary_search_by_key(&site, |g| g.site) {
             Ok(i) => i,
             Err(i) => {
@@ -7780,7 +8005,7 @@ impl cubarium_voxel::memory::HeapBytes for Flora {
         r.vec(&child(p, "stands"), &self.stands);
         r.vec(&child(p, "sky"), &self.sky);
         r.vec(&child(p, "deliveries"), &self.deliveries);
-        r.vec(&child(p, "burrs"), &self.burrs);
+        self.burrs.heap_bytes(r, &child(p, "burrs"));
         r.vec(&child(p, "burr_marks"), &self.burr_marks);
         r.vec(&child(p, "death_log"), &self.death_log);
         self.config.heap_bytes(r, &child(p, "config"));
@@ -7805,10 +8030,7 @@ impl cubarium_voxel::memory::HeapBytes for Ground {
 /// Retained allocation capacities; observation only.
 impl cubarium_voxel::memory::HeapBytes for CrownCache {
     fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
-        use cubarium_voxel::memory::child;
-        r.vec(&child(p, "crowns"), &self.crowns);
-        r.vec(&child(p, "col_start"), &self.col_start);
-        r.vec(&child(p, "near"), &self.near);
+        self.reach.heap_bytes(r, p);
     }
 }
 
@@ -7850,6 +8072,8 @@ impl Flora {
         use cubarium_voxel::memory::trim_vec;
         let mut saved = trim_vec(&mut self.stands) + trim_vec(&mut self.ground);
         for ground in &mut self.ground { saved += trim_vec(&mut ground.seeds); }
+        // The same stands, perhaps moved: the change list still describes them.
+        self.crowns.stands_at = self.stands.as_ptr() as usize;
         saved + self.field.trim_capacity()
     }
 }

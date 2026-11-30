@@ -34,6 +34,8 @@
 //!    slot) is listed for **`waterExtra`** (indirect), which does every case. They write the
 //!    final colour, the centre colour with its water, the water's view depth and the surface
 //!    (the bloom's emitter light through the water; the wet flag).
+//!    With screen water configured, `waterScreen` replaces `waterShade` and `waterExtra`,
+//!    using the same tile list and rastered entries ([`super::super::render_core::screen_water`]).
 #![forbid(unsafe_code)]
 
 use std::collections::HashMap;
@@ -128,9 +130,9 @@ const READ_PATIENCE: u32 = 240;
 #[derive(Clone)]
 pub(crate) struct WaterPipelines {
     build_layout: wgpu::BindGroupLayout,
-    /// The shades' group 2, one sample and multisampled: the every-pixel pass's (the list it
-    /// appends to, read-write) and the listed pixels' (the list read-only, beside its use as
-    /// the indirect arguments).
+    /// The shades' group 2, one sample and multisampled: the tile-listed shade's (the list it
+    /// appends to, read-write); the extra pass reads that list read-only, beside its use as
+    /// the indirect arguments.
     shade_layouts: [wgpu::BindGroupLayout; 2],
     extra_layouts: [wgpu::BindGroupLayout; 2],
     raster_layout: wgpu::BindGroupLayout,
@@ -138,8 +140,8 @@ pub(crate) struct WaterPipelines {
     raster_module: wgpu::ShaderModule,
     /// The build's four kernels: `waterPrep`, `waterCount`, `waterAlloc`, `waterEmit`.
     build: Option<[wgpu::ComputePipeline; 4]>,
-    /// The every-pixel shade and the listed pixels' (`waterShade`, `waterExtra`), one sample
-    /// and multisampled; W-TILES' tile pass before the shade (`waterTiles`).
+    /// The tile-listed shade (`waterShade`), one sample and multisampled; W-TILES' tile pass
+    /// before the shade (`waterTiles`).
     shades: [Option<wgpu::ComputePipeline>; 2],
     tiles: [Option<wgpu::ComputePipeline>; 2],
     extras: [Option<wgpu::ComputePipeline>; 2],
@@ -298,18 +300,24 @@ impl MeshPipelines {
                 bind_group_layouts: &[Some(&self.world_layout), Some(&self.cam_layout), Some(group2), Some(rt)],
                 immediate_size: 0,
             });
-            gpu.validated("water rtx shade", || {
-                Ok(crate::pipeline_cache::compute_pipeline(&gpu.device, &wgpu::ComputePipelineDescriptor {
-                    label: Some(["water rtx shade", "water rtx extra", "water rtx screen"][kind as usize]),
-                    layout: Some(&layout),
-                    module: &modules[usize::from(ms)],
-                    entry_point: Some(["waterShade", "waterExtra", "waterScreen"][kind as usize]),
-                    compilation_options: wgpu::PipelineCompilationOptions {
-                        constants: &constants,
-                        ..Default::default()
-                    },
-                    cache: gpu.disk_pipeline_cache(),
-                }))
+            // APP-LEAK: a ray-query compile waits its turn (`pipeline_cache::ray_query_turn`):
+            // a cold one holds the driver's memory while it compiles (WATER-RQ: `waterExtra`
+            // ~10 s and under 1 GB on a 3070, from 2.5 min and 5.5 GB before its shades and
+            // lights were called from one place each).
+            crate::pipeline_cache::ray_query_turn(|| {
+                gpu.validated("water rtx shade", || {
+                    Ok(crate::pipeline_cache::compute_pipeline(&gpu.device, &wgpu::ComputePipelineDescriptor {
+                        label: Some(["water rtx shade", "water rtx extra", "water rtx screen"][kind as usize]),
+                        layout: Some(&layout),
+                        module: &modules[usize::from(ms)],
+                        entry_point: Some(["waterShade", "waterExtra", "waterScreen"][kind as usize]),
+                        compilation_options: wgpu::PipelineCompilationOptions {
+                            constants: &constants,
+                            ..Default::default()
+                        },
+                        cache: gpu.disk_pipeline_cache(),
+                    }))
+                })
             })
         };
         let built = std::thread::scope(|s| {
@@ -487,7 +495,7 @@ pub(crate) struct MeshInputs<'a> {
     pub floors: &'a wgpu::Buffer,
     pub floor_at: &'a wgpu::Buffer,
     /// WATER-SPEED: where the mesh's sun is the hardware's, the water's passes over the same
-    /// structures (one sample, multisampled: shade, extra) and their group 3.
+    /// structures (one sample, multisampled: shade, extra, screen) and their group 3.
     pub rt: Option<(&'a [WaterRtx; 2], &'a wgpu::BindGroup)>,
     /// Bumped whenever the mesh makes these anew (a sample or size switch): the key of the
     /// groups that bind them.

@@ -209,6 +209,7 @@ fn founder_rows() -> Vec<Row> {
     vec![
         r("fruit_bite_half_stock", "org-units at the mouth", nonneg, "fruit-only K override; absent uses core.bite_half_stock, other foods retain core K").optional().prov("derived"),
         r("give_up_fraction", "fraction of the fill rate", nonneg, "lineage override of teachers.give_up_fraction; absent inherits, zero disables giving up").optional().prov("derived"),
+        r("heal_cost", "organic per wound per body", nonneg, "CARE-COSTS: lineage override of predation.heal_cost (absent inherits); +30 % of its own awake upkeep at full healing speed").optional().prov("derived"),
         r("give_up_vs_memory", "factor", nonneg, "LS-ROAM: a still-feeding body also gives the patch up when its trailing offer falls under this times its own remembered intake while foraging (1: the marginal value theorem's rule; 0 off)"),
         r("foliage_handling", "fraction of the gut's full bite", fraction, "LS-BROWSE: share of gut.bite_per_body_s its mouth picks of a stand's foliage (leaves are picked, not gulped): eating takes longer, the gut's k, tau, yield and so the daily offtake stay (1: the gut's own bite; the loftstrider presets set it)")
             .search(0.1, 1.0),
@@ -217,7 +218,7 @@ fn founder_rows() -> Vec<Row> {
         // LARVA (design/larva-nuts-plan-2026-10-12.md §3-§4): the larva field's table (the bellwing's).
         r("larva_bite_half_stock", "org-units of visible larvae", nonneg, "larva-only K override for a larva eater's bite; absent uses core.bite_half_stock").optional().prov("decision"),
         r("larva_sight_m", "m", nonneg, "LARVA: a host's hatched larvae are seen within this (close visual search; 0 never looks for larvae)").prov("decision"),
-        r("larva.vaulttree_share", "chance", fraction, "LARVA: a clutch goes to a crowned vaulttree with this chance, else a latticevine (his split 0.5; 1.0 for now, BW-OUTBREAK 2026-10-27, until vines pay for being eaten)").optional().prov("decision"),
+        r("larva.vaulttree_share", "chance", fraction, "LARVA: a clutch goes to a crowned vaulttree with this chance, else a latticevine; between 0 and 1 a clutch with no host of its kind in range goes to the other kind, at 0 or 1 it is held (his split 0.5; 1.0 for now, BW-OUTBREAK 2026-10-27, until vines pay for being eaten)").optional().prov("decision"),
         r("larva.period_s", "s", Range::positive(), "LARVA: hatch to emergence size at full food (today's hatch-to-adult median, 4 h)").optional().log().prov("decision"),
         r("larva.death_per_s", "1/s", nonneg, "LARVA: background larval death rate (disease, the parasitoids no body plays); 0.3/h with the tree-guard colonies on (COLONY C2, the default: they carry the rest); 0.55/h, set so emergence matched the adults of its day, for a colony-off run; 0.1/h in BW-CYCLE's steady setting, crowding carrying the rest").optional().log(),
         r("larva.crowd_death_per_s", "1/s", nonneg, "BW-CYCLE: the death rate disease and parasitoids add when the lineage's larvae stand at crowd_per_m2 over the floor, linear in density (enemies' toll rises with larval density: Varley & Gradwell 1968); the term that holds larval and adult numbers").optional().log(),
@@ -232,6 +233,8 @@ fn founder_rows() -> Vec<Row> {
         r("larva.founding_emerge_per_h", "adults/h", nonneg, "LARVA: founding cohorts are sized for this many adults emerging an hour").optional(),
         r("larva.founding_hosts", "hosts", nonneg, "LARVA: the this many hosts offering the most leaf now take the founding cohorts, each in proportion to its leaf").optional(),
         r("larva.starve_s", "s", nonneg, "LARVA-FIX: a hatched larva whose leaf does not pay its upkeep this long dies (early-instar caterpillars die in ~1-3 days unfed of a 2-4-week larval period; recalled)").optional(),
+        r("larva.cover_full", "share", fraction, "BW-COVER (Wrysk 2026-11-04): the share of a full crown's larvae (eggs included) no searching eater finds; every larva eater (seedporter, colony, browser) finds only the rest; background loss untouched; vines carry none; 0.7 a plausible start, not measured").optional(),
+        r("larva.cover_shape", "exponent", Range::positive(), "BW-COVER: cover = cover_full x fullness^this, fullness a crown's foliage over alpha x W; 2 thins cover faster than leaf (half a crown hides a quarter), 1 linear").optional(),
         r("dispersal.group_max", "bodies", nonneg, "closed-world dispersal: a transitioning young leaves when its pack or herd's established members plus itself exceed this; dependent young never count, and at adult only grown members (body at or past birth_body) count (VH-STAY)"),
         r("dispersal.enabled", "switch", fraction, "closed-world dispersal switch (false by default; true enables it)").optional(),
         r("dispersal.at", "transition", nonneg, "closed-world dispersal transition: adult (breeding size) or independent (pack pup age)").optional(),
@@ -282,6 +285,7 @@ fn founder_rows() -> Vec<Row> {
         r("amphibious.rain_drying_factor", "x", nonneg, "... and this many times as fast while rain falls (0: no drying in rain)").optional().prov("decision"),
         r("amphibious.lethal_fraction", "clock fraction", Range::positive(), "it dies of desiccation at this (from 1 up it cannot feed)").optional().prov("decision"),
         r("amphibious.water_search_m", "m", nonneg, "how far its water reflex looks for standing water (a world query)").optional(),
+        r("amphibious.water_wander_leg_m", "m", nonneg, "held wander leg length when thirsty ashore with no reachable water; repick on arrival or a blocked walk (0: no wander)").optional(),
         r("amphibious.retract_hold_s", "s", nonneg, "a threat seen or felt makes it stop and close for this (0: it flees instead)").optional().prov("decision"),
         r("amphibious.retract_armour", "fraction", fraction, "a hit on it while retracted is reduced by this, on top of its armour").optional().prov("decision"),
         r("amphibious.roam_search_m", "m", nonneg, "at night and in or after rain, not thirsty and not feeding, it walks to the land face with the most film within this, or out of water to the nearest wet land face (0: no roam)").optional(),
@@ -414,7 +418,7 @@ fn founder_rows() -> Vec<Row> {
         // SP-NURSE (`Nursing`).
         r("nursing.weaning_age_s", "s", nonneg, "SP-NURSE: a young is nursed and follows its mother while younger than this (0: off); a marmoset weans at 2-3 months, 0.2 of the 10 h year"),
         r("nursing.nurse_radius_m", "m", nonneg, "SP-NURSE: a young within this of its mother (3D) is nursed; contact, about one adult length"),
-        r("nursing.nurse_rate_per_s", "1/s", nonneg, "SP-NURSE: the most a mother passes, organic per unit of her body per second, split by her young's room (0: off); marmoset milk ~2 % of dry mass a real day (~96 world s) for twins"),
+        r("nursing.nurse_rate_per_s", "1/s", nonneg, "SP-NURSE: the most a mother passes, organic per unit of her body per second, split by her young's room (0: off); CARE-COSTS: about 1-2x her best reserve gain on her own diet (seedporter 2.2e-5 = 0.079 body/h, 1.7x fruit's 0.047, 2x upkeep; loftstrider 2e-5 = 0.072 body/h, 1.0x foliage's, 3.6x upkeep): lactation is paid from 2-4x intake, not by draining her").prov("derived"),
         r("nursing.nurse_reserve_floor", "fraction", fraction, "SP-NURSE: she never nurses below this fraction of her reserve cap; a mother in poor condition cuts milk"),
         r("nursing.nurse_efficiency", "fraction", fraction, "SP-NURSE: the share of what she passes the young receives, the rest respired; milk synthesis is ~80 % efficient"),
         r("nursing.follow_m", "m", nonneg, "SP-NURSE: a dependent young sensing its mother beyond this drifts back toward her instead of the troop (0: troop only); inside the contact radius"),
@@ -615,7 +619,7 @@ fn founder_rows() -> Vec<Row> {
         r("pack.litter_interval_s", "s", nonneg, "the breeder's litters are at least this far apart").optional().prov("decision"),
         r("pack.independence_age_s", "s", nonneg, "a pup cannot strike until this age").optional().prov("decision"),
         r("pack.provision_reserve_fraction", "fraction of reserve cap", fraction, "an adult at the den provisions a pup while its reserve is above this").optional().prov("decision"),
-        r("pack.provision_rate_per_s", "org-units/s per unit giver body", nonneg, "the provisioning transfer").optional(),
+        r("pack.provision_rate_per_s", "org-units/s per unit giver body", nonneg, "the provisioning transfer, both the regurgitated meal and the reserve fallback; CARE-COSTS band of 1-2x the giver's best reserve gain; Veilhound 8.8e-5 = 0.32 body/h (web-solve-c, Wrysk 2026-11-03; was 1.6e-4)").optional().prov("derived"),
         r("pack.provision_efficiency", "fraction", fraction, "share of a transfer the pup receives; the rest is respired").optional().prov("decision"),
         r("pack.territory_radius_m", "m", nonneg, "a pack never paths within this of another pack's den").optional().prov("decision"),
         r("pack.flank_offset_m", "m", nonneg, "flankers go this far either side of the target").optional(),
@@ -1026,8 +1030,9 @@ fn knob_rows() -> Vec<Row> {
         p("egg_footfall_max", "distinct prey", nonneg, "highest footfall threshold a dormant egg draws").search(4.0, 20.0),
         p("egg_viability_median_s", "s", pos, "median viability of a dormant egg").search(3600.0, 172800.0).log(),
         p("egg_viability_spread", "factor", Range::at_least(1.0), "the viability draw's multiplicative spread each way").search(1.0, 4.0),
-        p("wound_heal_per_s", "wound/s", nonneg, "the rate a wound heals (0.5 per half hour)").search(1e-5, 1e-2).log().prov("decision"),
-        p("heal_cost", "organic per wound per body", nonneg, "organic matter a unit of wound costs to heal, per unit of body").search(0.0, 5.0),
+        p("wound_heal_per_s", "wound/s", nonneg, "the rate a wound heals; CARE-COSTS (Wrysk 2026-11-02): a half wound closes in 1.5 game days, 0.5 / 10,800 s").search(1e-6, 1e-2).log().prov("decision"),
+        p("heal_cost", "organic per wound per body", nonneg, "organic matter a unit of wound costs to heal, per unit of body; CARE-COSTS: +30 % of the Veilhound's awake upkeep at full speed (injury raises metabolism 10-50 %), a half wound 3.6 % of a body").search(0.0, 1.0).prov("derived"),
+        p("heal_reserve_floor", "fraction", fraction, "CARE-COSTS: a body heals only from reserve above this fraction of its reserve cap, like nursing's floor (0: down to empty)").prov("decision"),
         p("egg_upkeep_per_s", "per s", nonneg, "what a dormant egg respires per unit of its own organic matter").search(1e-7, 1e-4).log(),
         p("alert_s", "s", nonneg, "how long a hit keeps its prey awake").search(0.0, 600.0),
         p("wound_slow", "per wound", fraction, "speed is multiplied by 1 - this x wound").search(0.0, 1.0).prov("decision"),
@@ -1127,6 +1132,7 @@ fn knob_rows() -> Vec<Row> {
         t("press_replan_s", "s", nonneg, "a refused reflex walk, stalled fruit approach or hungry vine stance without reachable fruit re-plans after this long without progress (EDGE)").search(1.0, 10.0),
         t("press_shun_s", "s", nonneg, "a target given up for pressing stays given up this long").search(10.0, 600.0).log(),
         t("route_refresh_s", "s", pos, "a trapped body's way off its route graph, its drop plan and the roost ledges are read again after this (the graph itself is kept current)").search(10.0, 600.0).log(),
+        t("route_water_every_s", "s", nonneg, "FAUNA-MAPS M3: the walking graphs' shared water read is taken again this often, and each lineage re-resolves its unwadeable nodes against it one lineage a tick (0: every tick; a terrain change reads at once)").search(0.0, 5.0),
         t("route_detour", "ratio", pos, "a target is in reach when its route is at most this times the reflex's search radius").search(1.0, 4.0),
         t("way_on_m", "m", nonneg, "how far round itself a cornered body off its route graph looks for its own way back onto it").search(1.0, 8.0),
         t("give_up_fraction", "fraction of the fill rate", nonneg, "a heuristic body still-feeding gives the patch up when its bites' trailing offer falls under this share of the intake that fills its stomach (0 off)").search(0.1, 1.0),
@@ -1245,6 +1251,18 @@ fn knob_rows() -> Vec<Row> {
         lk("forget_s", "s", pos, "S3b: a learned expectation relaxes back to innate with this time constant").search(300.0, 21600.0).log(),
         lk("expect_min", "probability", fraction, "S3b: a still beacon whose class is expected to pay less than this is not approached").search(0.0, 0.5),
         lk("loom_tau_s", "s", nonneg, "S3b: a moving body looms only while it would reach the eye within this (distance / closing speed; 0: any moving body)").search(0.2, 3.0),
+    ]);
+
+    // `fauna.maps.*`: the shared maps behind the searches (FAUNA-MAPS; `fauna.maps.forage` and
+    // `fauna.maps.plant_clock` and `fauna.maps.water_fields` are switches: no row).
+    let mk = |path: &str, unit: &'static str, range: Range, what: &'static str| {
+        r(&format!("fauna.maps.{path}"), unit, range, what)
+    };
+    rows.extend([
+        mk("forage_block_m", "m", pos, "FAUNA-MAPS M1: the forage index's block side, rounded to whole columns (at least one); the glider searches read the blocks their reach overlaps").search(0.25, 4.0).log(),
+        mk("forage_safety_refresh_s", "s", nonneg, "FAUNA-MAPS M1: the forage index is rebuilt at least this often whatever its keys say (the plants' crown generation, stand and face counts, the ledge read)").search(1.0, 120.0).log(),
+        mk("water_film_every_s", "s", nonneg, "FAUNA-MAPS M5: seconds between edible-film fact refreshes, independent of plant scheduling; water and moisture use the route-water period capped at one second").search(0.0, 2.0),
+        mk("bloom_block_m", "m", pos, "FAUNA-MAPS M2: the flower fan's bloom blocks' side, rounded to whole columns (at least one); a ray's hit tests only the blooms whose head reaches its block").search(0.25, 4.0).log(),
     ]);
 
     // `fauna.founding.*`: the seeder's founders.

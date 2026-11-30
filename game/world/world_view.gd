@@ -1,10 +1,10 @@
 class_name WorldView
 extends Control
 ## **The world, drawn by the Rust renderer** (H1 of design/handoffs/hybrid-renderer-2026-10-07.md,
-## D-0005): `cubarium-gpu`'s voxel walk, its lighting and sky, at the pixel-scale raster,
-## shown full-size under the UI with the desktop window's fit and nearest upscale. The
-## renderer runs on the session's loop and a presenter thread of its own
-## (`WorldRenderer`); this node takes its newest frame each `_process`.
+## D-0005): the render core for live worlds, the fixed voxel walk for candidates.
+## Core frames fill the view; fixed-view frames use the desktop fit and nearest upscale. The
+## session loop copies snapshots for a pack thread; a presenter alone owns the GPU state
+## (`WorldRenderer`). This node takes its newest frame each `_process`.
 ##
 ## API (the shell's contract, design/handoffs/godot-direction-2026-10-07.md):
 ## - `attach(session)` draws a live `CubariumSession` (the renderer hooks into its loop);
@@ -43,7 +43,7 @@ extends Control
 ## the fractional camera movement and zoom without changing the world projection.
 ##
 ## **Free camera** (RC-GODOT, roadmap §8 Q9; the keys and speeds are a study choice, the
-## UI is Wrysk's): V toggles it (`set_free_camera`); today's view stays the default. The
+## UI is Wrysk's): V toggles the live camera's lock (`set_camera_locked`). The
 ## Rust renderer draws the world through its render core from a camera it eases toward the
 ## one asked: right or middle drag orbits (turn and tilt), the wheel zooms toward the
 ## focus, Alt+wheel steps the max visible level, WASD/arrows, the left stick and the
@@ -187,6 +187,14 @@ var session = null
 var renderer = null
 ## The colony HUD while colony mode is on (see the header), else null.
 var tool = null
+## PLAN-VIEW: the plan view mode as asked for (`set_plan_mode`), its treatment ("" the
+## renderer's own) and its white highlight cells.
+var plan_mode := false
+var plan_treatment := ""
+var plan_highlight: Array[Vector3i] = []
+## SHADE-LIVE: the solid treatment's share of the volumetric shading asked for this session
+## (`set_plan_solid_shading`, the dev menu), −1 none (the config's or the preset's).
+var plan_solid_share := -1.0
 ## The free camera is asked for (it draws once the renderer's free frames arrive), and the
 ## latest frame shown is one of its frames.
 var free_camera := false
@@ -195,6 +203,11 @@ var frame_free := false
 ## down; the default) rather than free ([method set_camera_locked]).
 var camera_locked := true
 var _orbiting := false
+## ORBIT-PIVOT: the picture pixel an orbit drag was pressed at; the pick stays there while it
+## drags, so the renderer can read the surface it turns about.
+var _orbit_at := Vector2(-1, -1)
+## PLAN-VIEW: the picture pixel the pick is held at while a click waits for it ((−1, −1): none).
+var _pick_hold := Vector2(-1, -1)
 ## The animals' live settings asked for, [movement, subpixel, startup]; [] for the config's.
 var motion := []
 var highlighted := -1
@@ -212,6 +225,8 @@ var frame_base_s := 1
 var scope_enabled := true
 ## The particle level asked for (`set_particle_level`); "" for the config's.
 var particles := ""
+## MODELS-WORLD: the building candidates asked for (`set_building_model`), subject -> name.
+var building_models := {}
 var fine_override: Variant = null
 ## The fine detail asked for (`set_fine_detail`); "" for the config's.
 var fine_detail_override := ""
@@ -240,6 +255,10 @@ var _last_took := false
 var _last_frame_path := ""
 var _frame_log: FileAccess
 var _frame_log_prev := {}
+## RF-VRAM: `--print-world-fps` ([method print_world_fps_asked]): the last line's stats and when.
+var _world_fps_on := print_world_fps_asked()
+var _world_fps_prev := {}
+var _world_fps_at := 0
 ## FRAME-HANDOFF: how a live world's frames reach the texture this view draws, chosen once
 ## when the renderer starts: "gpu" (the default where it can run: they come in images shared
 ## with the renderer's GPU device and are copied into the texture on the GPU, once the first
@@ -289,6 +308,8 @@ var _texture: Texture2D
 var _rd: RenderingDevice
 var _display := RID()
 var _display_size := Vector2i.ZERO
+## Frames read back for `capture_async` without waiting (APP-SAVE-STALL), for the tests.
+var capture_reads := 0
 var _rd_texture: Texture2DRD
 ## FRAME-HANDOFF: the shared slots' textures by generation, a 4-byte buffer whose read-backs
 ## say when a Godot frame finished on its GPU, the 1x1 target of the slots' arming copies, the
@@ -798,6 +819,88 @@ func set_highlight(id: int) -> void:
 		renderer.set_highlight(id)
 
 
+## PLAN-VIEW: the render core's plan view mode (the colony HUD's plan view turns it on and off),
+## its treatment ("minimal", "volumetric" or "solid") and its white highlight cells; kept and
+## applied when the renderer starts.
+func set_plan_mode(on: bool) -> void:
+	plan_mode = on
+	if renderer != null and renderer.has_method("set_plan_mode"):
+		renderer.set_plan_mode(on)
+
+
+func set_plan_treatment(treatment: String) -> String:
+	plan_treatment = treatment
+	if renderer != null and renderer.has_method("set_plan_treatment"):
+		return renderer.set_plan_treatment(treatment)
+	return ""
+
+
+func set_plan_highlight(cells: Array[Vector3i]) -> void:
+	plan_highlight = cells
+	if renderer != null and renderer.has_method("set_plan_highlight"):
+		renderer.set_plan_highlight(cells)
+
+
+## SHADE-LIVE: the solid treatment's share (0 to 1, clamped) of the volumetric shading, for this
+## session (not saved: the lasting value is `[plan.solid] volumetric_shading` or the preset);
+## kept and applied when the renderer starts. An extension without it ignores it.
+func set_plan_solid_shading(share: float) -> void:
+	plan_solid_share = clampf(share, 0.0, 1.0)
+	if renderer != null and renderer.has_method("set_plan_solid_shading"):
+		renderer.set_plan_solid_shading(plan_solid_share)
+
+
+## The share the renderer is drawing with (set, configured or the preset's); before the
+## renderer starts, the one asked for (−1 none); −1 with an extension without it.
+func plan_solid_shading() -> float:
+	if renderer == null:
+		return plan_solid_share
+	if not renderer.has_method("get_plan_solid_shading"):
+		return -1.0
+	var share: float = renderer.get_plan_solid_shading()
+	return share if share >= 0.0 else plan_solid_share
+
+
+## MODELS-WORLD: subject `subject`'s ("store", "workbench", "rack", "latrine", "beacon")
+## building model is candidate `model` from now on, for this session (not saved: the lasting
+## choice is `[render.buildings]`); kept and applied when the renderer starts. "" when taken,
+## else why not; an extension without it ignores it.
+func set_building_model(subject: String, model: String) -> String:
+	building_models[subject] = model
+	if renderer != null and renderer.has_method("set_building_model"):
+		return renderer.set_building_model(subject, model)
+	return ""
+
+
+## The candidate `subject` draws ("" before the renderer starts unless one was asked for, or
+## with an extension without it).
+func building_model(subject: String) -> String:
+	if renderer != null and renderer.has_method("building_model"):
+		return renderer.building_model(subject)
+	return String(building_models.get(subject, ""))
+
+
+## Subject `subject`'s candidates in order (empty before the renderer starts or without it).
+func building_candidates(subject: String) -> PackedStringArray:
+	if renderer != null and renderer.has_method("building_candidates"):
+		return renderer.building_candidates(subject)
+	return PackedStringArray()
+
+
+func _apply_plan() -> void:
+	if not renderer.has_method("set_plan_mode"):
+		return
+	if plan_solid_share >= 0.0 and renderer.has_method("set_plan_solid_shading"):
+		renderer.set_plan_solid_shading(plan_solid_share)
+	if plan_treatment != "":
+		renderer.set_plan_treatment(plan_treatment)
+	renderer.set_plan_highlight(plan_highlight)
+	renderer.set_plan_mode(plan_mode)
+	if renderer.has_method("set_building_model"):
+		for subject in building_models:
+			renderer.set_building_model(subject, building_models[subject])
+
+
 func set_animal_motion(movement: String, subpixel: bool, startup := false) -> void:
 	# A startup setting never undoes a viewer's change made before the renderer started.
 	if startup and not motion.is_empty() and not motion[2]:
@@ -831,21 +934,20 @@ func stop_follow() -> void:
 		renderer.free_follow(-1)
 
 
-## Draw through the free camera (true) or today's view (false). A torus world is free camera
-## only (WRAP-APP, his 2026-10-23 call): there `false` is refused and the V key does nothing.
+## Draw through the render core (true) or the fixed view (false). A torus or a live view
+## using `set_core_only` refuses `false`; V toggles the camera lock instead.
 func set_free_camera(on: bool) -> void:
 	if not on and free_only():
 		on = true
+	_end_orbit()
 	free_camera = on
-	_orbiting = false
 	if renderer != null:
 		_apply_free()
 	material = null if free_camera or frame_free else _material
 	queue_redraw()
 
 
-## Whether the world shown has no fixed view (a torus world): the renderer says so once the
-## world is staged.
+## Whether the world shown has no fixed view (a torus, or a renderer using `set_core_only`).
 func free_only() -> bool:
 	return renderer != null and renderer.has_method("free_only") and renderer.free_only()
 
@@ -854,7 +956,7 @@ func free_only() -> bool:
 ## at the fixed view's elevation) or free it where it looks (V).
 func set_camera_locked(on: bool) -> void:
 	camera_locked = on
-	_orbiting = false
+	_end_orbit()
 	if free_camera and renderer != null and renderer.has_method("free_set_locked"):
 		renderer.free_set_locked(on)
 
@@ -876,22 +978,88 @@ func _apply_free() -> void:
 
 
 ## The latest frame as framed now (its turn round the ring included), fitted into `size`
-## with black bars, without anything drawn over the view.
+## with black bars, without anything drawn over the view. It waits on the GPU for the frame's
+## bytes where only Godot's GPU has them (`frame_image`): the app's saves use `capture_async`.
 func capture(target_size: Vector2i) -> Image:
-	var out := Image.create_empty(maxi(target_size.x, 1), maxi(target_size.y, 1), false, Image.FORMAT_RGBA8)
-	out.fill(Color.BLACK)
-	var image := frame_image()
-	if image == null or size.x <= 0.0 or size.y <= 0.0:
-		return out
+	return _capture_from(_capture_plan(target_size), frame_image())
+
+
+## `capture` without waiting on the GPU (APP-SAVE-STALL): the framing is taken now, and `done`
+## is called with the Image once the frame's bytes are on the CPU: at once where they already
+## are (the CPU path, or a frame read back already), else when Godot's GPU has finished the
+## frame and handed its texture back (`texture_get_data_async`, a frame or two later). Where
+## Godot refuses that, the frame is read back the waiting way.
+func capture_async(target_size: Vector2i, done: Callable) -> void:
+	var plan := _capture_plan(target_size)
+	if _image != null or _texture == null or _texture != _rd_texture or _rd == null \
+			or not _rd_texture.texture_rd_rid.is_valid():
+		done.call(_capture_from(plan, frame_image()))
+		return
+	var rid := _rd_texture.texture_rd_rid
+	var w := _display_size.x
+	var h := _display_size.y
+	var arrived := func(data: PackedByteArray) -> void:
+		var image: Image = null
+		if data.size() == w * h * 4:
+			image = Image.create_from_data(w, h, false, Image.FORMAT_RGBA8, data)
+		done.call(_capture_from(plan, image))
+	capture_reads += 1
+	if _rd.texture_get_data_async(rid, 0, arrived) != OK:
+		capture_reads -= 1
+		done.call(_capture_from(plan, frame_image()))
+
+
+## Where a capture of `target_size` takes its pixels from: the picture's size `fit` and
+## `origin` in the black-barred Image, and the frame column of each of its columns (`cols`) and
+## the frame row of each of its rows (`rows`), -1 where it shows nothing. `_screen_to_frame` is
+## separable (`_frame_axes`), so these two lists say where every pixel comes from.
+func _capture_plan(target_size: Vector2i) -> Dictionary:
+	var plan := {"size": Vector2i(maxi(target_size.x, 1), maxi(target_size.y, 1)),
+		"origin": Vector2i.ZERO, "cols": PackedInt32Array(), "rows": PackedInt32Array()}
+	if size.x <= 0.0 or size.y <= 0.0:
+		return plan
 	var scale := minf(float(target_size.x) / size.x, float(target_size.y) / size.y)
 	var fit := Vector2i(maxi(1, int(size.x * scale)), maxi(1, int(size.y * scale)))
-	var origin := (target_size - fit) / 2
+	plan["origin"] = (target_size - fit) / 2
+	var cols := PackedInt32Array()
+	cols.resize(fit.x)
+	for x in fit.x:
+		var at: Array = _frame_axes(Vector2((x + 0.5) * size.x / fit.x, 0.0))
+		cols[x] = int(at[0].x) if at[1] else -1
+	var rows := PackedInt32Array()
+	rows.resize(fit.y)
 	for y in fit.y:
-		for x in fit.x:
-			var p := Vector2((x + 0.5) * size.x / fit.x, (y + 0.5) * size.y / fit.y)
-			var source := _screen_to_frame(p)
-			if source.x >= 0.0:
-				out.set_pixel(origin.x + x, origin.y + y, image.get_pixel(int(source.x), int(source.y)))
+		var at: Array = _frame_axes(Vector2(0.0, (y + 0.5) * size.y / fit.y))
+		rows[y] = int(at[0].y) if at[2] else -1
+	plan["cols"] = cols
+	plan["rows"] = rows
+	return plan
+
+
+## The plan's picture taken from `image` (a frame) in bulk: its rows copied whole into a
+## strip, then each of its columns from the strip, one blit per row and column (no per-pixel
+## script work). Black where the picture shows nothing, and all black with no frame.
+func _capture_from(plan: Dictionary, image: Image) -> Image:
+	var out_size: Vector2i = plan["size"]
+	var out := Image.create_empty(out_size.x, out_size.y, false, Image.FORMAT_RGBA8)
+	out.fill(Color.BLACK)
+	var cols: PackedInt32Array = plan["cols"]
+	var rows: PackedInt32Array = plan["rows"]
+	if image == null or image.is_empty() or cols.is_empty():
+		return out
+	if image.get_format() != Image.FORMAT_RGBA8:
+		image = image.duplicate()
+		image.convert(Image.FORMAT_RGBA8)
+	var width := image.get_width()
+	var strip := Image.create_empty(width, rows.size(), false, Image.FORMAT_RGBA8)
+	strip.fill(Color.BLACK)
+	for y in rows.size():
+		if rows[y] >= 0 and rows[y] < image.get_height():
+			strip.blit_rect(image, Rect2i(0, rows[y], width, 1), Vector2i(0, y))
+	var origin: Vector2i = plan["origin"]
+	for x in cols.size():
+		if cols[x] >= 0 and cols[x] < width:
+			out.blit_rect(strip, Rect2i(cols[x], 0, 1, rows.size()), origin + Vector2i(x, 0))
 	return out
 
 
@@ -952,12 +1120,19 @@ func _process(delta: float) -> void:
 	_apply_pan()
 	if free_camera and renderer != null:
 		var inside := _mouse.x >= 0.0 and input_enabled and not _dragging and not _orbiting
-		renderer.free_set_pointer(_screen_to_picture(_mouse) if inside else Vector2(-1, -1), PICK_MIN_PX * 0.5)
+		# ORBIT-PIVOT: an orbit drag keeps the pick at its press pixel (the surface it turns about).
+		var at := _orbit_at if _orbiting else (_screen_to_picture(_mouse) if inside else Vector2(-1, -1))
+		# PLAN-VIEW: a click waiting for its own pixel's pick keeps the pick there.
+		if _pick_hold.x >= 0.0:
+			at = _pick_hold
+		renderer.free_set_pointer(at, PICK_MIN_PX * 0.5)
 	if _mouse.x >= 0.0 and input_enabled and not _dragging and not _orbiting:
 		_hover(_mouse)
 	_process_ms = (Time.get_ticks_usec() - started) / 1000.0
 	if _frame_log != null:
 		_write_frame_log(delta)
+	if _world_fps_on and renderer != null and not _static:
+		_print_world_fps()
 
 
 ## Start the renderer (once, at this view's size) and hand it what to draw.
@@ -978,6 +1153,7 @@ func _begin() -> void:
 			return
 		if highlighted >= 0:
 			renderer.set_highlight(highlighted)
+		_apply_plan()
 		_apply_motion()
 		_apply_particles()
 		if fine_override != null:
@@ -1012,6 +1188,48 @@ func _begin() -> void:
 				renderer.show_thumbnail(what[1], what[2])
 
 
+## RF-VRAM: whether the app was started with `--print-world-fps` (Godot's own arguments, as
+## `scripts/run-game.sh --print-world-fps` passes it, or after `--`).
+static func print_world_fps_asked() -> bool:
+	var flag := "--print-world-fps"
+	return flag in OS.get_cmdline_user_args() or flag in OS.get_cmdline_args()
+
+
+## RF-VRAM: one `--print-world-fps` line from the renderer's stats `s0` and `s1`, `seconds`
+## apart: the world's camera pictures a second (`free_frames`: what the view really shows;
+## Godot's own fps counts its loop, which runs whether a new picture came or not), world
+## versions a second (`adoptions`: world states shown) and the device's VRAM (sampled every
+## few pictures, with its largest sample). Development output only, on stdout. Once a free
+## frame's allocations have failed (FREE-CAM-OOM), the line also names the fit's step:
+## full settings, halved plant job room (same picture), plants without supersampling,
+## smaller pictures stretched over the view, then nothing drawn.
+static func world_fps_line(s0: Dictionary, s1: Dictionary, seconds: float, godot_fps: float) -> String:
+	var d := func(k: String) -> float: return float(s1.get(k, 0.0)) - float(s0.get(k, 0.0))
+	var dt := maxf(seconds, 0.001)
+	var line := "world fps: %.1f camera pictures/s, %.2f world versions/s, VRAM %.0f MiB (peak %.0f), Godot loop %.0f fps" % [
+		d.call("free_frames") / dt, d.call("adoptions") / dt,
+		float(s1.get("vram_mib", 0.0)), float(s1.get("vram_peak_mib", 0.0)), godot_fps]
+	if int(s1.get("free_faults", 0)) > 0:
+		line += ", OUT OF VRAM: fit step %d after %d faults" % [int(s1.get("free_fit_step", 0)), int(s1.get("free_faults", 0))]
+	return line
+
+
+func _print_world_fps() -> void:
+	var now := Time.get_ticks_msec()
+	if _world_fps_prev.is_empty():
+		_world_fps_prev = renderer.stats()
+		_world_fps_at = now
+		return
+	if now - _world_fps_at < 1000:
+		return
+	var s: Dictionary = renderer.stats()
+	# A new renderer starts its counts again: this second has no line.
+	if float(s.get("free_frames", 0.0)) >= float(_world_fps_prev.get("free_frames", 0.0)):
+		print(world_fps_line(_world_fps_prev, s, (now - _world_fps_at) / 1000.0, Engine.get_frames_per_second()))
+	_world_fps_prev = s
+	_world_fps_at = now
+
+
 func _open_frame_log() -> void:
 	var path := OS.get_environment("CUBARIUM_FRAME_LOG").strip_edges()
 	if path == "" or _static or _frame_log != null:
@@ -1034,16 +1252,27 @@ func _write_frame_log(delta: float) -> void:
 	var s1: Dictionary = renderer.stats() if renderer != null else {}
 	var s0 := _frame_log_prev
 	_frame_log_prev = s1
+	var status: Dictionary = session.status() if session != null else {}
 	var d := func(k: String) -> float: return float(s1.get(k, 0.0)) - float(s0.get(k, 0.0))
 	var nf: float = d.call("pass_fixed_n")
 	var nfree: float = d.call("pass_free_n")
+	# RF-SWITCH 4b: the GPU world's stages are timed per feed frame of their own.
+	var nfeed: float = d.call("feed_pass_n")
 	var passes := {}
 	for k in s1.keys():
 		var key := str(k)
 		if key.begins_with("pass_") and key.ends_with("_ms"):
-			var n := nf if key.begins_with("pass_fixed_") else nfree
+			var n := nf if key.begins_with("pass_fixed_") else (nfeed if key.begins_with("pass_feed_") else nfree)
 			if n > 0.0:
 				passes[key.trim_prefix("pass_").trim_suffix("_ms")] = d.call(key) / n
+	# RB-PACK: the pack phases' ms (and `#` counts) summed over this frame's packs.
+	var laps := {}
+	for k in s1.keys():
+		var key := str(k)
+		if key.begins_with("lap_"):
+			var v: float = d.call(key)
+			if v != 0.0:
+				laps[key.trim_prefix("lap_")] = v
 	var vp := get_viewport().get_viewport_rid()
 	var line := {
 		"t_ms": Time.get_ticks_msec(),
@@ -1079,7 +1308,27 @@ func _write_frame_log(delta: float) -> void:
 		"free_latency_ms": d.call("free_latency_ms"),
 		"free_water_listed": d.call("free_water_listed") / maxf(nfree, 1.0) if nfree > 0.0 else 0.0,
 		"passes": passes,
+		"pack_laps": laps,
 	}
+	for key in ["packs", "pack_ms", "snapshots", "snapshot_ms", "free_uploads", "free_uploads_owed", "free_frames", "present_wait_ms", "present_calls", "pack_hold_ms", "whole_paths", "remeshed_chunks", "mesh_all_reclasses", "full_uploads", "adoptions", "installed_chunks"]:
+		line[key] = d.call(key)
+	for key in ["present_wait_max_ms", "pack_hold_max_ms", "pack_max_ms"]:
+		line[key] = s1.get(key, 0.0)
+	line["tick"] = status.get("tick", 0)
+	line["session_stepped"] = status.get("stepped", 0)
+	line["feed_updates"] = status.get("feed_updates", 0)
+	line["step_ms"] = status.get("step_ms", 0.0)
+	line["feed_ms"] = status.get("feed_ms", 0.0)
+	line["pass_free_n"] = nfree
+	# RF-SWITCH 4b (the render feed's bench keys): interval deltas of the list and scrub
+	# counters; the post and producer as cumulative means with counts; the latest plant cell
+	# count, RSS and VRAM. Absent from a renderer that has none.
+	for key in ["list_records", "list_bytes", "scrub_fixed_texels"]:
+		if s1.has(key):
+			line[key] = d.call(key)
+	for key in ["post_ms", "post_updates", "producer_ms", "producer_updates", "plant_cell_count", "rss_mib", "vram_mib"]:
+		if s1.has(key):
+			line[key] = s1[key]
 	_frame_log.store_line(JSON.stringify(line))
 
 
@@ -1244,6 +1493,30 @@ func _baseline_at(p: Vector2) -> Vector2:
 	return world
 
 
+## `_screen_to_frame` one axis at a time: `[source, x_ok, y_ok]`, the source point as it
+## computes it and whether each coordinate is on the frame. Every test it makes on x depends on
+## `p.x` alone and every test on y on `p.y` alone, so `_screen_to_frame(p)` is `source` when
+## both hold and (-1, -1) otherwise (captures rely on this: `_capture_plan`).
+func _frame_axes(p: Vector2) -> Array:
+	if frame_free:
+		if size.x <= 0.0 or size.y <= 0.0 or raster_size.x <= 0:
+			return [Vector2(-1, -1), false, false]
+		var q := Vector2(floorf(p.x * raster_size.x / size.x), floorf(p.y * raster_size.y / size.y))
+		return [q, p.x >= 0.0 and p.x < size.x, p.y >= 0.0 and p.y < size.y]
+	if baseline_size.x <= 0:
+		return [Vector2(-1, -1), false, false]
+	var delta := (p - size * 0.5) * _step()
+	var world := _center + delta
+	var source := _source_center() + (p - size * 0.5) * _step() * frame_factor
+	if _wrap_frame():
+		source.x = fposmod(source.x, float(maxi(baseline_size.x, 1)) * frame_factor)
+	var x_ok := p.x >= 0.0 and p.x < size.x and absf(delta.x) < baseline_size.x * 0.5 \
+		and source.x >= 0.0 and source.x < raster_size.x
+	var y_ok := p.y >= 0.0 and p.y < size.y and world.y >= 0.0 and world.y < baseline_size.y \
+		and source.y >= 0.0 and source.y < raster_size.y
+	return [source, x_ok, y_ok]
+
+
 ## Shared source transform for snapshots and the presentation shader.
 func _screen_to_frame(p: Vector2) -> Vector2:
 	if frame_free:
@@ -1283,7 +1556,7 @@ func raster_to_screen(r: Vector2) -> Vector2:
 func _gui_input(event: InputEvent) -> void:
 	if not _input_allowed():
 		_dragging = false
-		_orbiting = false
+		_end_orbit()
 		return
 	if event is InputEventMouseMotion:
 		_mouse = event.position
@@ -1328,7 +1601,14 @@ func _free_gui_input(event: InputEvent) -> void:
 		accept_event()
 	elif event is InputEventMouseButton and event.button_index in [MOUSE_BUTTON_RIGHT, MOUSE_BUTTON_MIDDLE]:
 		# Locked, the view keeps its side and tilt: no orbit.
-		_orbiting = event.pressed and not locked_view()
+		if event.pressed and not locked_view():
+			_orbiting = true
+			# ORBIT-PIVOT: the drag turns about the surface under the press.
+			_orbit_at = _screen_to_picture(event.position)
+			if renderer.has_method("free_orbit_begin"):
+				renderer.free_orbit_begin(_orbit_at)
+		else:
+			_end_orbit()
 		accept_event()
 	elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
 		if event.pressed:
@@ -1346,7 +1626,12 @@ func _free_gui_input(event: InputEvent) -> void:
 	elif event is InputEventMouseMotion:
 		_mouse = event.position
 		if _orbiting:
-			renderer.free_orbit(-event.relative.x * FREE_TURN_PER_PX, event.relative.y * FREE_TILT_PER_PX)
+			var dyaw: float = -event.relative.x * FREE_TURN_PER_PX
+			var dpitch: float = event.relative.y * FREE_TILT_PER_PX
+			if renderer.has_method("free_orbit_drag"):
+				renderer.free_orbit_drag(dyaw, dpitch)
+			else:
+				renderer.free_orbit(dyaw, dpitch)
 		elif _dragging:
 			if not _drag_moved and event.position.distance_to(_press_at) > CLICK_SLOP_PX:
 				_drag_moved = true
@@ -1354,6 +1639,15 @@ func _free_gui_input(event: InputEvent) -> void:
 				renderer.free_pan_pixels(_picture_delta(event.position - _press_at))
 			elif _drag_moved:
 				renderer.free_pan_pixels(_picture_delta(event.relative))
+
+
+## ORBIT-PIVOT: an orbit drag ends (let go, or cut off): the renderer lets its pivot go.
+func _end_orbit() -> void:
+	var was := _orbiting
+	_orbiting = false
+	_orbit_at = Vector2(-1, -1)
+	if was and free_camera and renderer != null and renderer.has_method("free_orbit_end"):
+		renderer.free_orbit_end()
 
 
 ## Screen pixels as picture pixels (the free camera's picture covers the view).
@@ -1561,6 +1855,34 @@ func animal_screen(id: int) -> Vector2:
 		return Vector2(-1, -1) if q.x < 0.0 or raster_size.x <= 0 else Vector2(q.x * size.x / raster_size.x, q.y * size.y / raster_size.y)
 	var at: Vector2 = renderer.animal_at(id)
 	return Vector2(-1, -1) if at.x < 0.0 else raster_to_screen(at)
+
+
+## A view point as the free camera's picture pixel, the pixel a pick there reports as `at`;
+## (−1, −1) off the picture.
+func picture_at(p: Vector2) -> Vector2:
+	return _screen_to_picture(p)
+
+
+## PLAN-VIEW: keep the free camera's pick at picture pixel `at` whatever the pointer does, so
+## a click can wait for the pick of the pixel it was made at; (−1, −1) lets it follow the
+## pointer again.
+func hold_pick(at: Vector2) -> void:
+	if at == _pick_hold:
+		return
+	_pick_hold = at
+	if at.x >= 0.0 and free_camera and renderer != null:
+		renderer.free_set_pointer(at, PICK_MIN_PX * 0.5)
+
+
+## What the newest free frame was drawn from (its camera, and the view's and picture's sizes):
+## equal while nothing on screen has moved; null when not known.
+func shown_camera_key() -> Variant:
+	if renderer == null or not frame_free or not renderer.has_method("free_camera"):
+		return null
+	var c: Dictionary = renderer.free_camera()
+	if not c.has("drawn_focus"):
+		return null
+	return [c.get("drawn_zoom"), c.get("drawn_yaw"), c.get("drawn_pitch"), c.get("drawn_focus"), c.get("perspective"), size, raster_size]
 
 
 ## The free camera's newest pick under the cursor (`WorldRenderer.free_pick`); {} when the

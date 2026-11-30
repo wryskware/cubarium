@@ -30,14 +30,32 @@ pub const JOURNAL_NAME: &str = "care.jsonl";
 /// The advisory lock file. Opened and locked, never unlinked and never replaced.
 pub const LOCK_NAME: &str = ".lock";
 
-/// The build identity written into every snapshot header: the crate version plus the
-/// git short hash captured by `build.rs` (`unknown` when git was unavailable).
+/// The build identity written into every snapshot header: the crate version plus
+/// [`git_hash`].
 pub fn build_id() -> String {
-    format!(
-        "{}+{}",
-        env!("CARGO_PKG_VERSION"),
-        env!("CUBARIUM_GIT_HASH")
-    )
+    format!("{}+{}", env!("CARGO_PKG_VERSION"), git_hash())
+}
+
+/// The git short hash of this build: stamped by `build.rs` into release builds (or taken
+/// from `CUBARIUM_BUILD_REV`), and for dev and test builds, which stamp nothing, asked of
+/// git once, in the checkout the crate was built from. `unknown` when git cannot say.
+pub fn git_hash() -> &'static str {
+    const STAMPED: &str = env!("CUBARIUM_GIT_HASH");
+    if !STAMPED.is_empty() {
+        return STAMPED;
+    }
+    static ASKED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    ASKED.get_or_init(|| {
+        std::process::Command::new("git")
+            .args(["-C", env!("CARGO_MANIFEST_DIR"), "rev-parse", "--short", "HEAD"])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "unknown".to_string())
+    })
 }
 
 /// `world-<tick>.cubw` inside `dir`.
@@ -514,6 +532,27 @@ fn checkpoint_loop(dir: &Path, shared: &Arc<(Mutex<Mailbox>, Condvar)>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A test build stamps nothing (`build.rs` stamps release builds), so the hash is the
+    /// checkout's HEAD, asked of git; `unknown` where git cannot say.
+    #[test]
+    fn an_unstamped_build_names_the_checkouts_commit() {
+        if !env!("CUBARIUM_GIT_HASH").is_empty() {
+            return; // stamped through CUBARIUM_BUILD_REV
+        }
+        let head = std::process::Command::new("git")
+            .args(["-C", env!("CARGO_MANIFEST_DIR"), "rev-parse", "HEAD"])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8(o.stdout).unwrap().trim().to_string());
+        let hash = git_hash();
+        match head {
+            Some(head) => assert!(hash.len() >= 7 && head.starts_with(hash), "{hash} is not HEAD {head}"),
+            None => assert_eq!(hash, "unknown"),
+        }
+        assert_eq!(build_id(), format!("{}+{hash}", env!("CARGO_PKG_VERSION")));
+    }
 
     fn temp_dir(name: &str) -> PathBuf {
         let dir =

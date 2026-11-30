@@ -11,13 +11,13 @@
 //! **What the numbers are.** A [`Timer`] is one `Instant::now()` at the start of a phase
 //! and one at its end, accumulated into a global `u64` of nanoseconds; a nested phase's
 //! time is therefore also inside its parent's (the substep loop contains infiltrate, fall
-//! and equalize). The timer itself costs about 40 ns per phase per tick on this machine,
+//! and exchange). The timer itself costs about 40 ns per phase per tick on this machine,
 //! which is 1e-3 of a 15 ms tick and 2e-2 of the 50 µs target — worth knowing when the
 //! target is reached, negligible now, and the same for every phase.
 //!
-//! **Single-threaded by construction.** The accumulators are atomics so the API needs no
-//! `&mut`, not because the phases are parallel. A threaded tick would need per-thread
-//! accumulators before these numbers meant anything again.
+//! **Process-wide accumulation.** Atomic counters sum timed calls across threads. With
+//! overlapped legs or worker calls, their elapsed times can overlap, so summed phase
+//! times are not the tick's wall time.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
@@ -25,11 +25,11 @@ use std::time::Instant;
 /// One timed phase of the coupled tick, in the order the tick runs them.
 ///
 /// `Substeps` is the whole `water_substeps` loop and contains `Infiltrate`, `Fall` and
-/// `Equalize`; `WorldStep`, `FloraStep` and `FaunaStep` are the three layers' whole steps
-/// and contain everything under them. Everything else is a leaf — except the water
-/// leaves' **parts** (`SkyTops`, `VoidRuns`, `InfiltrateSet`, `FallSet`, `Exchange*`),
-/// which are inside the leaf that calls them and must not be added to it. `Begin` also
-/// runs inside `SkyTops`. `Census` is the water census's own cost ([`census`]), outside
+/// `Exchange`; `WorldStep`, `FloraStep` and `FaunaStep` are the three layers' whole steps
+/// and contain everything under them. `WaterLeg` contains the overlapped water phases;
+/// the water phases' **parts** (`SkyTops`, `VoidRuns`, `InfiltrateSet`, `FallSet`,
+/// `Exchange*`) and the nested animal sense phases must not be added to their parents.
+/// `Begin` also runs inside `SkyTops`. `Census` is the water census's own cost ([`census`]), outside
 /// every other phase.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
@@ -356,10 +356,20 @@ pub enum Count {
     FaunaGathers,
     /// Whole-roster scatters of the animal bodies (the roster into the components, ECS).
     FaunaScatters,
+    /// SIM-SCOPE: pipe steps the virtual pipes ran (each is four passes over every column).
+    PipeSteps,
+    /// SIM-SCOPE: columns of the animals' occupancy grid re-laid (each walks the world's height).
+    GridColumnsRelaid,
+    /// SIM-SCOPE: stands the occupancy grid's re-lay read (those reaching a dirty column).
+    GridStandsRelaid,
+    /// SIM-SCOPE: columns the virtual pipes marked as moving this substep (a stirring face).
+    SleepMarkedByPipes,
+    /// SIM-SCOPE: columns marked as moving after the local exchange too.
+    SleepMarkedAll,
 }
 
 impl Count {
-    pub const ALL: [Count; 32] = [
+    pub const ALL: [Count; 37] = [
         Count::FallCells,
         Count::InfiltrateCells,
         Count::ExchangeWet,
@@ -392,6 +402,11 @@ impl Count {
         Count::ConeEmptyCells,
         Count::FaunaGathers,
         Count::FaunaScatters,
+        Count::PipeSteps,
+        Count::GridColumnsRelaid,
+        Count::GridStandsRelaid,
+        Count::SleepMarkedByPipes,
+        Count::SleepMarkedAll,
     ];
     pub const COUNT: usize = Count::ALL.len();
 
@@ -433,6 +448,11 @@ impl Count {
             Count::ConeEmptyCells => "cone: empty-air cells stepped",
             Count::FaunaGathers => "animal bodies: whole-roster gathers",
             Count::FaunaScatters => "animal bodies: whole-roster scatters",
+            Count::PipeSteps => "pipes: steps run",
+            Count::GridColumnsRelaid => "occupancy grid: columns re-laid",
+            Count::GridStandsRelaid => "occupancy grid: stands read for the re-lay",
+            Count::SleepMarkedByPipes => "sleep: columns the pipes marked moving",
+            Count::SleepMarkedAll => "sleep: columns marked moving, pipes and exchange",
         }
     }
 }
@@ -496,8 +516,79 @@ pub fn count(count: Count) -> u64 {
     COUNTS[count.index()].load(Ordering::Relaxed)
 }
 
+/// **Named spots** (PLANT-SPREAD E): ad hoc timed blocks named by a string, for finding a
+/// phase's parts without a [`Phase`] each ([`crate::voxel_spot!`]). Measurement only.
+pub mod spot {
+    use std::sync::Mutex;
+    use std::time::Instant;
+
+    static SPOTS: Mutex<Vec<(&'static str, u64, u64)>> = Mutex::new(Vec::new());
+
+    /// One spot's timing, booked on drop.
+    pub struct SpotTimer {
+        name: &'static str,
+        at: Instant,
+    }
+
+    pub fn start(name: &'static str) -> SpotTimer {
+        SpotTimer { name, at: Instant::now() }
+    }
+
+    impl Drop for SpotTimer {
+        fn drop(&mut self) {
+            book(self.name, self.at.elapsed().as_nanos() as u64);
+        }
+    }
+
+    fn book(name: &'static str, ns: u64) {
+        let mut spots = SPOTS.lock().unwrap_or_else(|e| e.into_inner());
+        match spots.iter_mut().find(|s| s.0 == name) {
+            Some(s) => {
+                s.1 += ns;
+                s.2 += 1;
+            }
+            None => spots.push((name, ns, 1)),
+        }
+    }
+
+    /// Consecutive spots with one clock read between them ([`crate::voxel_seq!`]).
+    pub struct Seq {
+        name: &'static str,
+        at: Instant,
+    }
+
+    pub fn seq(name: &'static str) -> Seq {
+        Seq { name, at: Instant::now() }
+    }
+
+    impl Seq {
+        pub fn next(&mut self, name: &'static str) {
+            let now = Instant::now();
+            book(self.name, now.duration_since(self.at).as_nanos() as u64);
+            self.name = name;
+            self.at = now;
+        }
+    }
+
+    impl Drop for Seq {
+        fn drop(&mut self) {
+            book(self.name, self.at.elapsed().as_nanos() as u64);
+        }
+    }
+
+    /// Every spot timed since the last [`reset`]: name, nanoseconds, calls.
+    pub fn read() -> Vec<(&'static str, u64, u64)> {
+        SPOTS.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub fn reset() {
+        SPOTS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+}
+
 /// Forget everything: what a warm-up is separated from the measured window with.
 pub fn reset() {
+    spot::reset();
     for p in Phase::ALL {
         NANOS[p.index()].store(0, Ordering::Relaxed);
         CALLS[p.index()].store(0, Ordering::Relaxed);
@@ -824,6 +915,37 @@ pub mod oracle {
         FruitReach => "fruit_reach",
         // FAUNA-GROW-4: the roam reflex's scored faces, reach tested first (`roam_faces`).
         RoamFaces => "roam_faces",
+        // FAUNA-MAPS-1: the forage index's answers against the scans they replaced: the
+        // glider's fruit by sight (stands, wall faces, larva faces, remembered food by key),
+        // its tree check (stands, vine hosts), and its roost and refuge (stands, ledges).
+        ForageFruit => "forage_fruit",
+        ForageCheck => "forage_check",
+        ForageRoost => "forage_roost",
+        // FAUNA-MAPS-2 (PLANT-CLOCK, M2): the plant layer's change list against the whole
+        // comparisons it replaced: the occupancy grid's bytes after a patch against a full
+        // rebuild, the beacons after a listed patch against today's whole live read, a flower
+        // fan's bucketed bloom test against the scan of every bloom, and a frozen nectar
+        // smell's stage lures against the roster's.
+        GridPatch => "grid_patch",
+        BeaconsPatch => "beacons_patch",
+        BloomHit => "bloom_hit",
+        NectarLures => "nectar_lures",
+        // FAUNA-MAPS-3: a lineage's wade mask kept between water reads (M3, approximate by
+        // design: up to `route_water_every_s` plus a tick a lineage old) against a fresh read
+        // and resolve; a difference is a mask a fresh read would change.
+        WadeMaskAge => "wade_mask_age",
+        // PLANT-SPREAD C: what a spread plant step's splices patched, against a full rebuild:
+        // the crowns and their reach index, the beacons, the forage index's plant kinds.
+        CrownsSplice => "crowns_splice",
+        BeaconsSplice => "beacons_splice",
+        ForageSplice => "forage_splice",
+        // PLANT-SPREAD F: the vines' faces filed by their roots' slices, kept up to date, against
+        // a fresh filing; the animals' grid ground patched from the listed ground, against
+        // the whole comparison.
+        VineSlices => "vine_slices",
+        GroundListed => "ground_listed",
+        // M5: old routed straight-line choice versus the nearest water by walk.
+        WaterChoice => "water_choice",
     }
 
     impl Check {
@@ -850,6 +972,33 @@ pub mod oracle {
     pub fn book(check: Check, same: bool) {
         CHECKED[check as usize].fetch_add(1, Ordering::Relaxed);
         DIFFER[check as usize].fetch_add(u64::from(!same), Ordering::Relaxed);
+    }
+
+    static WATER_GAP: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+    static WATER_PAIRS: AtomicU64 = AtomicU64::new(0);
+    static WATER_OLD_ONLY: AtomicU64 = AtomicU64::new(0);
+    static WATER_NEW_ONLY: AtomicU64 = AtomicU64::new(0);
+
+    /// M5: for differing targets, old minus new walk steps. Missing routes are
+    /// counted separately, never treated as zero-length walks.
+    pub fn water_choice(same: bool, old: Option<u32>, new: Option<u32>) {
+        book(Check::WaterChoice, same);
+        if same { return }
+        match (old, new) {
+            (Some(a), Some(b)) => {
+                WATER_GAP.fetch_add(i64::from(a) - i64::from(b), Ordering::Relaxed);
+                WATER_PAIRS.fetch_add(1, Ordering::Relaxed);
+            }
+            (Some(_), None) => { WATER_OLD_ONLY.fetch_add(1, Ordering::Relaxed); }
+            (None, Some(_)) => { WATER_NEW_ONLY.fetch_add(1, Ordering::Relaxed); }
+            _ => {}
+        }
+    }
+
+    /// [different finite pairs, summed old-minus-new steps, old only, new only].
+    pub fn water_walk_gap() -> [i64; 4] {
+        [WATER_PAIRS.load(Ordering::Relaxed) as i64, WATER_GAP.load(Ordering::Relaxed),
+            WATER_OLD_ONLY.load(Ordering::Relaxed) as i64, WATER_NEW_ONLY.load(Ordering::Relaxed) as i64]
     }
 
     /// `[checks, differences]` for `check`, since the start.

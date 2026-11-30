@@ -26,4 +26,6 @@ display_server/driver.linuxbsd="wayland"
 
 [rendering]
 
+rendering_device/driver.windows="vulkan"
+
 limits/cluster_builder/max_clustered_elements=4096

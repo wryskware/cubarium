@@ -1,6 +1,6 @@
 //! Frozen schema 16 `WorldState`, immediately before the ring world.
 //!
-//! Schema 17 **refuses** a schema 16 snapshot, and that refusal is untouched: the product
+//! Schema 18 **refuses** a schema 16 snapshot, and that refusal is untouched: the product
 //! never calls [`super::decode_snapshot`] on a v16 file and never will. This mirror exists
 //! for one purpose — the `CubeProjection` comparator of
 //! `design/flat-world-plan-2026-09-16.md` §4 reads a v16 **payload** through
@@ -9,7 +9,7 @@
 //!
 //! **Why this mirror carries its own config.** Every earlier mirror reuses the live
 //! [`crate::config::WorldConfig`], which works only while the config's shape does not move.
-//! Schema 17 moves it: `topology` and `world_scale` are appended and `version` goes 8 → 9.
+//! Schema 18 moves it: `topology` and `world_scale` are appended and `version` goes 8 → 9.
 //! So schema 16's config is frozen here as [`WorldConfigV16`], `version` followed by the
 //! fifteen blocks that did not move — which are exactly
 //! [`super::projection::ConfigProjection`]. Postcard writes a struct as its fields
@@ -17,7 +17,7 @@
 //! `WorldConfig`; the comparator's own fixture is the proof, and
 //! `a_v16_config_is_version_then_the_projection` pins it directly.
 //!
-//! Every other nested type is unchanged between 16 and 17 — `Fields` and
+//! Every other nested type is unchanged between 16 and 18 — `Fields` and
 //! `EcologyV1State` hold `Vec<f64>`, whose *length* is now a property of the topology but
 //! whose *shape* is not — so they are reused rather than duplicated.
 

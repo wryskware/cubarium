@@ -13,7 +13,7 @@ pub const SUN_MAP_H: u32 = 512;
 pub const SUN_MAP_MIN_Y: f32 = 0.2;
 
 /// The figures' sun map for a world `w × h × d` under the sun `toward` (unit, toward the
-/// sun), as `world.glsl`'s `figSun` and `figMap` carry it: `None` for a sun too low.
+/// sun), as `world.wgsl`'s `figSun` and `figMap` carry it: `None` for a sun too low.
 pub fn sun_map(w: u32, h: u32, d: u32, toward: [f32; 3]) -> Option<([f32; 4], [f32; 4])> {
     if !(toward[1] >= SUN_MAP_MIN_Y) {
         return None;
@@ -147,7 +147,7 @@ impl FigureVoxel {
 
 /// Occluding neighbours in each face's open plane, in the model's own frame. An
 /// adjacent coplanar cell does not make a crease; a cell one step outward does.
-/// These axes match `FACE_U/V/N` in `figure.glsl` (V points toward the high edge).
+/// These axes match `FACE_U/V/N` in `figure.wgsl` (V points toward the high edge).
 pub fn crease_masks(cells: &[[i8; 3]]) -> Vec<[u8; 6]> {
     const N: [[i16; 3]; 6] = [
         [-1, 0, 0],

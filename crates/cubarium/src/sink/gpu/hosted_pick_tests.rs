@@ -189,11 +189,13 @@ fn pick_at(host: &Hosted, at: (u32, u32), within: Duration, what: &str, ok: impl
     }
 }
 
-/// **PICK-STAND: what the pointer is over is what the pick names.** A still world (a soil
-/// floor) with a mature vaulttree and an awake browser well apart, seen through the hosted
-/// free camera. (1) The pointer at the projected centre of the stand's highest drawn crown
-/// cell (read off the packer's own stand grid, so above its root): the pick is a stamped
-/// plant cell (kind 2) above the root and its `stand` is that stand's id, with no animal.
+/// **PICK-STAND: what the pointer is over is what the pick names.** A world (a soil floor)
+/// with a mature vaulttree and an awake browser well apart, installed live through the hook
+/// (RF-SWITCH 4a: the render feed's path, plants as instances, picks by slot, figures from the
+/// encoder's lists), seen through the hosted free camera. (1) The pointer at the projected
+/// centre of the stand's highest crown cell (read off its instance in the presenter's image of
+/// the lists, so above its root): the pick is a plant cell (kind 2) above the root and its
+/// `stand` is that stand's id, with no animal.
 /// (2) The pointer at `free_animal_screen(id)`: the pick's `animal` is the browser's id and
 /// its `stand` none. (3) The pointer on bare floor: neither. Rejects a pick that carries no
 /// stand id (the crown unpickable: the bug the live loop found), one that names the stand
@@ -224,22 +226,32 @@ fn pick_stand_a_crown_pixel_picks_its_stand_and_an_animal_pixel_its_animal() {
     else {
         panic!("fixture: a body")
     };
+    // RF-SWITCH 4a: a live world through the hook, as the app installs one: the GPU world
+    // and its instances draw it, and the picks go by slot (the render feed's path).
     let host = host("pick-stand");
-    let prepared = Arc::new(Prepared { world, flora, fauna, label: String::new(), exec: cubarium_session::SimParams::default() });
-    host.show_still(move || Some(prepared), 0, false);
-    until(&host, Duration::from_secs(60), "the first frame", || host.take_frame().map(|_| ()));
+    let mut hook = host.hook();
+    hook.installed(&world, &flora, &fauna, cubarium_session::HookClock { tick: world.tick(), stepped: 0, speed: 1.0, paused: true });
     host.set_free(true);
+    until(&host, Duration::from_secs(60), "the first frame", || host.take_frame().map(|_| ()));
     host.free_edit_look(|l| l.sun = SunPath::March);
+    assert!(host.shared.sink.lock().unwrap().as_ref().is_some_and(|st| st.sink.feeds()), "fixture: the live world is on the GPU world");
 
-    // The stand's highest drawn crown cell, from the packer's own grid.
-    let crown = until(&host, Duration::from_secs(30), "the stand's crown in the packer's grid", || {
+    // The stand's highest crown cell, from its instance in the presenter's image of the lists.
+    let width = c.width as i32;
+    let crown = until(&host, Duration::from_secs(30), "the stand's instance in the presenter's image", || {
         let guard = host.shared.sink.lock().ok()?;
-        let stands = &guard.as_ref()?.sink.packer.stands;
-        stands
-            .cells()
-            .filter(|&(x, y, z)| {
-                matches!(stands.at(i64::from(x), i64::from(y), z), crate::voxel::stand::Part::Crown { .. })
-                    && stands.owner_id(i64::from(x), y, z) == Some(stand)
+        let img = &guard.as_ref()?.sink.split()?.feed_image;
+        let r = img.instances.values().find(|r| r.stand_id() == stand && r.alive())?;
+        let shape = img.shapes.get(r.shape as usize)?;
+        let a = r.anchor;
+        let (ax, ay, az) = ((a & 4095) as i32, (a >> 12 & 1023) as i32, (a >> 22) as i32);
+        shape
+            .cells
+            .iter()
+            .filter(|k| matches!(crate::voxel::model::Tag::from_byte(k.tag), Some(crate::voxel::model::Tag::Foliage(_) | crate::voxel::model::Tag::Accent)))
+            .map(|k| {
+                let (dx, dz) = crate::voxel::model::turn((r.bits & 3) as u8, k.offset[0], k.offset[2]);
+                ((ax + dx).rem_euclid(width) as u32, (ay + k.offset[1]) as u32, (az + dz) as u32)
             })
             .max_by_key(|&(x, y, z)| (y, std::cmp::Reverse((x, z))))
     });
@@ -918,4 +930,142 @@ fn wrap_app_teardown_a_renderer_dropped_while_its_core_compiles_lets_the_process
     assert!(stage == "ready" || stage == "failed", "the drop left the core's build {stage} ({:?} to drop)", at.elapsed());
     crate::sink::gpu::voxel::warm::quiesce();
     assert_eq!(stage_of(&layout, &params), "missing", "quiesce kept the core's pipelines");
+}
+
+/// **ANIMAL-PICK: an animal installed live picks from its body and from just off it.** A
+/// browser on a soil floor installed through the hook as the app installs a world (`feed`: the
+/// render feed's path, figures drawn with the encoder's lists' models; else the CPU pack;
+/// `fine`: the fine pass on, as the app's default), seen through the hosted free camera, the
+/// app's 5 px radius. The published pick list's figures have their model cells in its voxels.
+/// Zoomed in (about 8 px a voxel): the body pixel farthest from the anchor (the surface
+/// output's figure texel) names the browser as a figure; floor 1–2 px off the body and past
+/// the anchor's own reach names it. Zoomed out (about 1.5 px a voxel): floor 1–2 px off the
+/// body names it. Rejects a pick list whose voxels are another model store's (a fed world's
+/// figures are drawn with the lists' models, not the packer's): its figures have no cells, so
+/// the radius search reaches only the anchor and a click just off the body names nobody.
+fn animal_pick_off_the_body_picks_a_live_installed_animal(feed: bool, fine: bool) {
+    let _queues = preview_queues();
+    if crate::sink::gpu::open_device().is_err() {
+        eprintln!("skipped: no GPU device");
+        return;
+    }
+    let c = Config { width: 64, height: 32, depth: 16, ..Config::default() };
+    let world = indep_world(&c, None);
+    let (flora, mut fauna) = bare();
+    let (id, _, at) = indep_browser(&mut fauna, &world, &flora, &c, 20, 8);
+    let host = host(if feed { "animal-pick-fed" } else { "animal-pick-packed" });
+    host.set_fine_enabled(fine);
+    let mut hook = host.hook();
+    NO_FEED.with(|f| f.set(!feed));
+    let clock = cubarium_session::HookClock { tick: world.tick(), stepped: 0, speed: 1.0, paused: true };
+    hook.installed(&world, &flora, &fauna, clock);
+    NO_FEED.with(|f| f.set(false));
+    // The first period posts the install's tick (a fed install's fine lists come with it).
+    if feed {
+        hook.period(&world, &flora, &fauna, false, clock);
+    }
+    host.set_free(true);
+    until(&host, Duration::from_secs(60), "the first frame", || host.take_frame().map(|_| ()));
+    host.free_edit_look(|l| l.sun = SunPath::March);
+    assert_eq!(host.shared.sink.lock().unwrap().as_ref().is_some_and(|st| st.sink.feeds()), feed, "fixture: the world on the GPU world or not");
+    let figs = until(&host, Duration::from_secs(30), "the browser drawn as a figure", || {
+        let f = host.shared.figures.lock().ok()?.clone()?;
+        f.figures.iter().any(|p| p.id == id).then_some(f)
+    });
+    until(&host, Duration::from_secs(240), "the render core's pipelines ready", || {
+        let guard = host.shared.sink.lock().ok()?;
+        let st = guard.as_ref()?;
+        (stage_of(st.sink.renderer.world_layout(), &st.sink.renderer.params()) == "ready").then_some(())
+    });
+    until(&host, Duration::from_secs(30), "the free camera framed", || host.free_camera());
+    for p in &figs.figures {
+        let end = (p.first + p.count) as usize;
+        assert!(p.count > 0 && end <= figs.voxels.len(), "figure {} names cells {}..{end} of {} voxels in its pick list", p.id, p.first, figs.voxels.len());
+    }
+    let up = [at[0], at[1] + 0.5, at[2]];
+    // Near: a pixel inside the drawn body (the figure texel), the one farthest from the anchor.
+    let (_, size, vpx) = indep_look(&host, up, 8.0, "on the browser, near");
+    assert!((6.0..=11.0).contains(&vpx), "fixture: about 8 px a voxel, {vpx}");
+    let anchor_s = host.free_world_screen(up).expect("the browser on screen");
+    let s = surface(&host);
+    let (w, h) = (size.0 as i32, size.1 as i32);
+    let covered = |x: i32, y: i32| x >= 0 && y >= 0 && x < w && y < h && kind_of(s[(y * w + x) as usize]) == 3;
+    let (d, (x, y)) = (0..h)
+        .flat_map(|y| (0..w).map(move |x| (x, y)))
+        .filter(|&(x, y)| (-1..=1).all(|dy| (-1..=1).all(|dx| covered(x + dx, y + dy))))
+        .map(|(x, y)| (((x as f32 + 0.5 - anchor_s.0).powi(2) + (y as f32 + 0.5 - anchor_s.1).powi(2)).sqrt(), (x, y)))
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .expect("fixture: the browser covers interior pixels");
+    // The anchor's own reach is the radius and half a voxel's pixels.
+    assert!(d > 5.0 + 0.5 * vpx + 2.0, "fixture: a body pixel {d} px from the anchor, past the anchor's reach");
+    if fine {
+        let g = host.shared.sink.lock().unwrap();
+        let st = g.as_ref().unwrap();
+        assert!(st.sink.packer.fine_animals.iter().any(|a| a.id == id), "fixture: the browser is a fine animal ({:?})", st.sink.packer.fine_animals);
+    }
+    let px = (x as u32, y as u32);
+    host.free_set_pointer(Some(px), 5.0);
+    let pick = pick_at(&host, px, Duration::from_secs(10), "a pick of the browser's body", |p| p.hit.is_some());
+    assert_eq!((pick.animal, pick.hit.map(|h| h.kind)), (Some(id), Some(3)), "a body pixel {d} px from the anchor: {pick:?}");
+    // Floor 1–2 px off the drawn body, past the anchor's reach: only the model's cells reach it.
+    let body: Vec<(i32, i32)> = (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).filter(|&(x, y)| covered(x, y)).collect();
+    let gap = |x: i32, y: i32| body.iter().map(|&(bx, by)| (((bx - x).pow(2) + (by - y).pow(2)) as f32).sqrt()).fold(f32::MAX, f32::min);
+    let from_anchor = |x: i32, y: i32| ((x as f32 + 0.5 - anchor_s.0).powi(2) + (y as f32 + 0.5 - anchor_s.1).powi(2)).sqrt();
+    let (g, (x, y)) = (0..h)
+        .flat_map(|y| (0..w).map(move |x| (x, y)))
+        .filter(|&(x, y)| kind_of(s[(y * w + x) as usize]) == 1 && from_anchor(x, y) > 5.0 + 0.5 * vpx + 2.0)
+        .map(|(x, y)| (gap(x, y), (x, y)))
+        .filter(|&(g, _)| (1.0..=2.0).contains(&g))
+        .max_by(|a, b| from_anchor(a.1.0, a.1.1).total_cmp(&from_anchor(b.1.0, b.1.1)))
+        .expect("fixture: floor just off the body, away from the anchor");
+    let px = (x as u32, y as u32);
+    host.free_set_pointer(Some(px), 5.0);
+    let pick = pick_at(&host, px, Duration::from_secs(10), "a pick of the floor beside the body", |p| p.hit.is_some());
+    assert_eq!(pick.animal, Some(id), "floor {g} px off the body, {} px from the anchor: {pick:?}", from_anchor(x, y));
+    // Far: floor just off the drawn body.
+    let (cam, size, vpx) = indep_look(&host, up, 1.5, "on the browser, far");
+    assert!((1.0..=2.5).contains(&vpx), "fixture: about 1.5 px a voxel, {vpx}");
+    let at_s = host.free_world_screen(up).expect("the browser on screen");
+    let depth = indep_depth(&cam, size, c.width, up);
+    let s = surface(&host);
+    let (w, h) = (size.0 as i32, size.1 as i32);
+    let pixels: Vec<(i32, i32)> = (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).collect();
+    let body: Vec<(i32, i32)> = pixels
+        .iter()
+        .copied()
+        .filter(|&(x, y)| kind_of(s[(y * w + x) as usize]) == 3 && ((x as f32 + 0.5 - at_s.0).powi(2) + (y as f32 + 0.5 - at_s.1).powi(2)).sqrt() < 16.0)
+        .collect();
+    assert!(!body.is_empty(), "fixture: the browser covers pixels at the far zoom");
+    let gap = |x: i32, y: i32| body.iter().map(|&(bx, by)| (((bx - x).pow(2) + (by - y).pow(2)) as f32).sqrt()).fold(f32::MAX, f32::min);
+    let (g, (x, y)) = pixels
+        .iter()
+        .copied()
+        .filter(|&(x, y)| {
+            let t = s[(y * w + x) as usize];
+            kind_of(t) == 1 && f32::from_bits(t[2]) >= depth + 3.0
+        })
+        .map(|(x, y)| (gap(x, y), (x, y)))
+        .filter(|&(g, _)| (1.0..=2.0).contains(&g))
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .expect("fixture: floor behind the browser just off its body");
+    let px = (x as u32, y as u32);
+    host.free_set_pointer(Some(px), 5.0);
+    let pick = pick_at(&host, px, Duration::from_secs(10), "a pick of the floor beside the browser", |p| p.hit.is_some());
+    assert_eq!(pick.animal, Some(id), "{g} px off the browser's body: {pick:?}");
+    host.set_free(false);
+}
+
+#[test]
+fn animal_pick_fed_off_the_body_picks_a_live_installed_animal() {
+    animal_pick_off_the_body_picks_a_live_installed_animal(true, false);
+}
+
+#[test]
+fn animal_pick_fed_fine_off_the_body_picks_a_live_installed_animal() {
+    animal_pick_off_the_body_picks_a_live_installed_animal(true, true);
+}
+
+#[test]
+fn animal_pick_packed_off_the_body_picks_a_live_installed_animal() {
+    animal_pick_off_the_body_picks_a_live_installed_animal(false, false);
 }

@@ -14,12 +14,17 @@ signal closed
 const REFRESH_S := 1.0
 const EVENTS_SHOWN := 40
 ## The fact rows in the scene (Facts/<Key>LabelCell and <Key>Cell), in order.
+## The gaps between the parts when framed in the colony HUD (round 5's 8 px; a little more
+## before the life list and the Close button).
+const FRAMED_GAPS := {"Gap1": 8.0, "Gap2": 8.0, "Gap4": 8.0, "Gap5": 16.0, "Gap6": 8.0, "Gap7": 12.0}
 const FACTS := ["Age", "Energy", "Reserve", "Fullness", "Wound", "Size", "Where", "Gestating", "Pack", "Riding"]
 
 var shell  # main.gd
 var animal_id := -1
 var dead := false
 var last := {}  # the newest answer
+## The life record the lines show (a copy; "none" for no record), null before any.
+var _life_shown = null
 var _since := 0.0
 var _event_line: Control
 var _note_line: Label
@@ -64,6 +69,26 @@ func open(id: int) -> void:
 	refresh()
 	_life_scroll.scroll_vertical = 0
 	_close.grab_focus()
+
+
+## In the colony HUD the panel is a bracket frame under the tools (round 5 option F: "the
+## animal panel opens at the left under the tools"), set as the mockup's: no hot rule, 8 px
+## between parts, 26 / 22 px margins. Elsewhere it is the main panel as before. The shell
+## places it either way.
+func set_framed(on: bool) -> void:
+	theme_type_variation = &"BracketFrame" if on else &"MainPanel"
+	var m := $Margin as MarginContainer
+	for side in ["left", "right"]:
+		m.add_theme_constant_override("margin_" + side, 26 if on else 36)
+	for side in ["top", "bottom"]:
+		m.add_theme_constant_override("margin_" + side, 22 if on else 32)
+	_stack.get_node("Rule").visible = not on
+	_stack.get_node("Gap3").visible = not on
+	for gap in FRAMED_GAPS:
+		var g := _stack.get_node(gap) as Control
+		if not g.has_meta("unframed"):
+			g.set_meta("unframed", g.custom_minimum_size.y)
+		g.custom_minimum_size.y = FRAMED_GAPS[gap] if on else float(g.get_meta("unframed"))
 
 
 func close() -> void:
@@ -148,10 +173,16 @@ func _clear_life() -> void:
 	for c in _life.get_children():
 		_life.remove_child(c)
 		c.queue_free()
+	_life_shown = null
 
 
+## The life lines follow the record alone: an unchanged one (most reads) keeps its lines.
 func _fill_life(life) -> void:
+	var record = life.duplicate(true) if life is Dictionary else "none"
+	if _life_shown != null and typeof(_life_shown) == typeof(record) and _life_shown == record:
+		return
 	_clear_life()
+	_life_shown = record
 	if not (life is Dictionary):
 		_note("No events recorded yet.")
 		return

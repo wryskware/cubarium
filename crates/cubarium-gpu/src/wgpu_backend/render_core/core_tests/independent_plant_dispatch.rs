@@ -95,18 +95,17 @@ fn read_buffer<T>(gpu: &Gpu, source: &wgpu::Buffer, inspect: impl FnOnce(&[u32])
     })
 }
 
-fn input_job(index: u32) -> [u32; 8] {
-    [
-        KEY + index,
-        0x4000_0000 + index % 1024,
-        0x3f40_0000,
-        0,
-        0xdead_beef,
-        0xdead_beef,
-        0xdead_beef,
-        0xdead_beef,
-    ]
+// RF-PLANT-COST: a job is 16 bytes (`PlantJob { a }`): its input key, texel and depth, then
+// its colour's f32 bits and the bloom's light in one shared-exponent word.
+const JOB_WORDS: usize = 4;
+
+fn input_job(index: u32) -> [u32; JOB_WORDS] {
+    [KEY + index, 0x4000_0000 + index % 1024, 0x3f40_0000, 0xdead_beef]
 }
+
+/// The bloom's light (0.125, 0.25, 0.5) as rgb9e5 (9-bit mantissas, exponent bias 15): the
+/// largest channel 0.5 = 256 x 2^-9 sets the exponent 15, so the others are 64 and 128.
+const LIGHT_WORD: u32 = 64 | (128 << 9) | (256 << 18) | (15 << 27);
 
 fn dispatch_case(count: u32, capacity: u32) {
     // These are explicitly requested GPU studies: absence of the adapter must fail, not
@@ -158,10 +157,11 @@ fn dispatch_case(count: u32, capacity: u32) {
     let args_pipeline = pipeline("rcPlantArgs");
     let jobs_pipeline = pipeline("rcPlantJob");
     use wgpu::BufferUsages as U;
-    let bound_bytes = 16 + u64::from(capacity) * 32;
+    let job_bytes = 4 * JOB_WORDS as u64;
+    let bound_bytes = 16 + u64::from(capacity) * job_bytes;
     let jobs = buffer(
         &gpu,
-        bound_bytes + u64::from(GUARD_JOBS) * 32,
+        bound_bytes + u64::from(GUARD_JOBS) * job_bytes,
         U::STORAGE | U::COPY_DST | U::COPY_SRC,
     );
     let visits = buffer(
@@ -259,16 +259,11 @@ fn dispatch_case(count: u32, capacity: u32) {
     });
     read_buffer(&gpu, &jobs, |words| {
         assert_eq!(words[3], count, "dispatch changed the planner's count");
-        for (index, actual) in words[4..].chunks_exact(8).enumerate() {
+        for (index, actual) in words[4..].chunks_exact(JOB_WORDS).enumerate() {
             let mut wanted = input_job(index as u32);
             if index < expected as usize {
-                wanted[3..].copy_from_slice(&[
-                    1,
-                    0.125f32.to_bits(),
-                    0.25f32.to_bits(),
-                    0.5f32.to_bits(),
-                    0,
-                ]);
+                // The instrumented light keeps the key's bits in rgb: only the light word moves.
+                wanted[3] = LIGHT_WORD;
             }
             assert_eq!(
                 actual, wanted,
@@ -396,8 +391,9 @@ fn independent_plant_dispatch_picture_and_overflow_match_single_pass() {
         water: false,
         ..plain()
     };
-    let capacity = PIC.0 * PIC.1;
     for (samples, zoom, overflow) in [(1, 8.0, false), (4, 24.0, true)] {
+        // RF-PLANT-COST: room for one job a sample, up to the cap.
+        let capacity = PIC.0 * PIC.1 * super::super::life::plant_job_room(samples) as u32;
         core.cap_plant_supersample(Some(samples));
         let view = CoreCamera::orthographic([20.0, 3.0, 12.0], 0.0, 90.0, zoom).view(PIC);
         core.set_split_plants(false);

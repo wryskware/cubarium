@@ -1,0 +1,122 @@
+//! **Change marks** (RB-JOURNAL): where the water drivers record, as they write, which cells
+//! of free water they changed, for a host's change journal (`cubarium_voxel::water_journal`).
+//!
+//! One word per column; bit `b` of column `col`'s word says some row in band `b` (rows
+//! `b << shift .. (b + 1) << shift`) of that column may have changed. A write at row `y`
+//! marks the bands of rows `y - 1`, `y` and `y + 1` ([`Marks::rows`]), so a tile boundary in
+//! `y` is crossed in both directions: whoever reads a cell's face neighbour above or below
+//! finds that neighbour's band marked too. The host adds the `x` and `z` neighbours when it
+//! seals the marks into tiles.
+//!
+//! **How the pool writes them.** A driver accumulates a column's bits in a local word while
+//! it works the column, then ORs them in once ([`Marks::put`]): one relaxed load per column
+//! per phase, and a `fetch_or` only when it adds a bit the word did not already have. Every
+//! column phase hands each column to one task, so that `fetch_or` is never contended; it
+//! stays correct if two tasks ever did share a column. No global lock, no atomic per
+//! transfer.
+//!
+//! [`Marks::none`] marks nothing: what a caller without a journal (a test, a trial driver)
+//! passes.
+
+use core::sync::atomic::AtomicU32;
+use core::sync::atomic::Ordering::Relaxed;
+
+/// One word per column of band bits, shared by a phase's tasks ([`crate::water::marks`]).
+#[derive(Clone, Copy)]
+pub struct Marks<'a> {
+    cols: &'a [AtomicU32],
+    /// `log2` of the rows per band.
+    shift: u32,
+    /// The world's height in rows (the last row is `height - 1`).
+    height: usize,
+}
+
+impl Marks<'static> {
+    /// Marks nothing.
+    pub const fn none() -> Marks<'static> {
+        Marks { cols: &[], shift: 0, height: 0 }
+    }
+}
+
+impl<'a> Marks<'a> {
+    /// Over `cols` (one word per column), bands of `1 << shift` rows, a world `height` rows
+    /// tall. `(height - 1) >> shift` must be under 32.
+    pub fn new(cols: &'a [AtomicU32], shift: u32, height: usize) -> Marks<'a> {
+        assert!(height == 0 || ((height - 1) >> shift) < 32, "a column's bands must fit one word");
+        Marks { cols, shift, height }
+    }
+
+    /// Whether these marks record anything.
+    #[inline(always)]
+    pub fn is_on(&self) -> bool {
+        !self.cols.is_empty()
+    }
+
+    /// The bits a change at row `y` sets: the bands of rows `y - 1`, `y` and `y + 1` (clamped
+    /// to the world; `y`'s own band is always one of the two ends').
+    #[inline(always)]
+    pub fn rows(&self, y: usize) -> u32 {
+        if self.height == 0 {
+            return 0;
+        }
+        let lo = y.saturating_sub(1);
+        let hi = (y + 1).min(self.height - 1);
+        (1u32 << (lo >> self.shift)) | (1u32 << (hi >> self.shift))
+    }
+
+    /// The bits a change anywhere in rows `lo..=hi` sets: their bands and the rows either
+    /// side.
+    #[inline]
+    pub fn span(&self, lo: usize, hi: usize) -> u32 {
+        if self.height == 0 || lo > hi {
+            return 0;
+        }
+        let a = lo.saturating_sub(1) >> self.shift;
+        let b = (hi + 1).min(self.height - 1) >> self.shift;
+        let top = if b >= 31 { u32::MAX } else { (1u32 << (b + 1)) - 1 };
+        top & !((1u32 << a) - 1)
+    }
+
+    /// OR `bits` into column `col`'s word.
+    #[inline(always)]
+    pub fn put(&self, col: usize, bits: u32) {
+        if bits == 0 || self.cols.is_empty() {
+            return;
+        }
+        let a = &self.cols[col];
+        if a.load(Relaxed) & bits != bits {
+            a.fetch_or(bits, Relaxed);
+        }
+    }
+
+    /// Mark a change at row `y` of column `col` ([`Marks::rows`]).
+    #[inline(always)]
+    pub fn mark(&self, col: usize, y: usize) {
+        if self.is_on() {
+            self.put(col, self.rows(y));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_row_marks_its_band_and_the_bands_either_side_it_touches() {
+        let cols: [AtomicU32; 1] = [AtomicU32::new(0)];
+        let m = Marks::new(&cols, 3, 32);
+        assert_eq!(m.rows(0), 0b1);
+        assert_eq!(m.rows(3), 0b1);
+        assert_eq!(m.rows(7), 0b11);
+        assert_eq!(m.rows(8), 0b11);
+        assert_eq!(m.rows(9), 0b10);
+        assert_eq!(m.rows(31), 0b1000);
+        assert_eq!(m.span(9, 14), 0b10);
+        assert_eq!(m.span(8, 15), 0b111);
+        assert_eq!(m.span(0, 31), 0b1111);
+        m.mark(0, 8);
+        assert_eq!(cols[0].load(Relaxed), 0b11);
+        Marks::none().mark(5, 5);
+    }
+}

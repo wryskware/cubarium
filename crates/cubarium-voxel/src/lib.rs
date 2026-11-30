@@ -1,12 +1,14 @@
-//! The voxel ringworld core: a horizontally periodic strip of fixed-size voxels with
+//! The voxel world core: a ring or torus of fixed-size voxels with
 //! materials, free water, soil pore water (in buckets per soil run, [`soil`]) and an
 //! aquifer, stepped at a fixed rate.
 //!
-//! This crate never draws and never reads the clock. A frontend calls [`World::step`],
+//! This crate never draws. The local day clock reads wall time unless supplied explicitly;
+//! the cycle day clock follows ticks. A frontend calls [`World::step`],
 //! sends [`Command`]s, and reads [`World::view`]. Save/load is plain bytes.
 //!
 //! Coordinates: `x` along the strip (wraps), `y` up (0 is the solid foundation),
-//! `z` into the habitat (0 is the viewing plane, `depth-1` the back wall).
+//! `z` into the habitat (on a ring, 0 is the viewing plane and `depth-1` the back wall;
+//! on a torus, `z` wraps too).
 //! Index order is x fastest, then z, then y: see [`Config::index`].
 
 #![forbid(unsafe_code)]
@@ -24,6 +26,36 @@ macro_rules! voxel_phase {
         let _timer = $crate::profile::start($crate::profile::Phase::$phase);
         $body
     }};
+}
+
+/// Time a block as the named spot `$name` ([`profile::spot`]), with the `profile` feature
+/// on; the body alone without it. Measurement only.
+#[macro_export]
+macro_rules! voxel_spot {
+    ($name:expr, $body:block) => {{
+        #[cfg(feature = "profile")]
+        let _spot = $crate::profile::spot::start($name);
+        $body
+    }};
+}
+
+/// Start a sequence of named spots `$v` at `$name` ([`profile::spot::Seq`]), with the
+/// `profile` feature on; nothing without it. Measurement only.
+#[macro_export]
+macro_rules! voxel_seq {
+    ($v:ident, $name:expr) => {
+        #[cfg(feature = "profile")]
+        let mut $v = $crate::profile::spot::seq($name);
+    };
+}
+
+/// Book sequence `$v`'s spot so far and time `$name` from here ([`voxel_seq!`]).
+#[macro_export]
+macro_rules! voxel_seq_next {
+    ($v:ident, $name:expr) => {
+        #[cfg(feature = "profile")]
+        $v.next($name);
+    };
 }
 
 /// Time the rest of the enclosing block as a terrain refresh of reader `$reader`
@@ -46,6 +78,8 @@ macro_rules! voxel_reader {
 }
 
 pub mod config;
+/// The phases of the periodic work (TICK-TAILS): which tick of its period each piece takes.
+pub mod cadence;
 /// The machine's CPU and cache topology from sysfs: the trainer's worker pinning and the
 /// live loop's chiplet. Execution only.
 pub mod cpus;
@@ -104,6 +138,7 @@ pub mod soil;
 pub mod viability;
 pub mod walk;
 pub mod water;
+pub mod water_journal;
 pub mod weather;
 pub mod world;
 pub mod world_table;
@@ -119,7 +154,7 @@ pub mod organism;
 mod lend;
 pub use lend::WaterLend;
 
-pub use config::{Config, Core, MapEditor, Pipes, TORUS_MIN_DEPTH, Topology, WaterSleep};
+pub use config::{Config, Core, MapEditor, Pipes, TORUS_MIN_DEPTH, Topology, WaterBackend, WaterSleep};
 /// The topology helpers every layer steps, measures and spans with (WRAP-CORE), from
 /// `cubarium-rules`: [`Config::wrap`] and [`Config::wrap_m`] build them.
 pub use cubarium_rules::wrap::{self, Region, Span, Wrap, WrapM};
@@ -151,3 +186,4 @@ pub const DT: f64 = 1.0 / TICK_HZ as f64;
 
 /// Read-only retained heap diagnostics.
 pub mod memory;
+pub mod shared;

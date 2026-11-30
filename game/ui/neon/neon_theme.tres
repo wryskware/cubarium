@@ -19,6 +19,8 @@
 [ext_resource type="StyleBox" path="res://ui/neon/styles/search_box.tres" id="17_gebdg"]
 [ext_resource type="StyleBox" path="res://ui/neon/styles/secondary_button.tres" id="18_w0e5q"]
 [ext_resource type="StyleBox" path="res://ui/neon/styles/tab_bar.tres" id="19_16l26"]
+[ext_resource type="StyleBox" path="res://ui/neon/styles/bracket_frame.tres" id="20_brk"]
+[ext_resource type="StyleBox" path="res://ui/neon/styles/bracket_frame_dim.tres" id="21_brkdim"]
 
 [sub_resource type="StyleBoxEmpty" id="StyleBoxEmpty_u3t2x"]
 content_margin_left = 0.0
@@ -353,6 +355,22 @@ content_margin_right = 3.0
 content_margin_bottom = 18.0
 bg_color = Color(0.25882354, 0.77254903, 0.972549, 1)
 
+[sub_resource type="StyleBoxEmpty" id="StyleBoxEmpty_logrow"]
+content_margin_left = 0.0
+content_margin_top = 5.0
+content_margin_right = 0.0
+content_margin_bottom = 5.0
+
+[sub_resource type="StyleBox" id="StyleBox_logrowhover"]
+resource_local_to_scene = false
+resource_name = ""
+content_margin_left = 0.0
+content_margin_top = 5.0
+content_margin_right = 0.0
+content_margin_bottom = 5.0
+script = ExtResource("5_egekn")
+layers = Array[StyleBox]([SubResource("StyleBoxEmpty_logrow"), ExtResource("4_ttwyh")])
+
 [resource]
 default_font = ExtResource("2_y1hr3")
 default_font_size = 23
@@ -366,6 +384,10 @@ BodyText/constants/line_spacing = 6
 BodyText/font_sizes/font_size = 23
 BodyText/fonts/font = ExtResource("2_y1hr3")
 BodyText/styles/normal = SubResource("StyleBoxEmpty_u3t2x")
+BracketFrame/base_type = &"PanelContainer"
+BracketFrame/styles/panel = ExtResource("20_brk")
+BracketFrameDim/base_type = &"PanelContainer"
+BracketFrameDim/styles/panel = ExtResource("21_brkdim")
 Button/colors/font_color = Color(0.8627451, 0.81960785, 0.96862745, 1)
 Button/colors/font_disabled_color = Color(0.8627451, 0.81960785, 0.96862745, 0.4)
 Button/colors/font_focus_color = Color(0.8627451, 0.81960785, 0.96862745, 1)
@@ -448,9 +470,6 @@ FactValue/fonts/font = ExtResource("2_y1hr3")
 FactValue/styles/normal = SubResource("StyleBoxEmpty_chv18")
 GroupRule/base_type = &"PanelContainer"
 GroupRule/styles/panel = SubResource("StyleBox_jddy1")
-HotRule/base_type = &"HSeparator"
-HotRule/constants/separation = 3
-HotRule/styles/separator = ExtResource("13_dnkit")
 GroupToggle/base_type = &"Button"
 GroupToggle/constants/press_drop = 0
 GroupToggle/styles/disabled = SubResource("StyleBoxEmpty_grouptoggle")
@@ -459,6 +478,9 @@ GroupToggle/styles/hover = ExtResource("4_ttwyh")
 GroupToggle/styles/hover_pressed = ExtResource("4_ttwyh")
 GroupToggle/styles/normal = SubResource("StyleBoxEmpty_grouptoggle")
 GroupToggle/styles/pressed = SubResource("StyleBoxEmpty_grouptoggle")
+HotRule/base_type = &"HSeparator"
+HotRule/constants/separation = 3
+HotRule/styles/separator = ExtResource("13_dnkit")
 IndexColumn/base_type = &"PanelContainer"
 IndexColumn/styles/panel = SubResource("StyleBoxFlat_mbg7r")
 InnerBox/base_type = &"PanelContainer"
@@ -523,6 +545,15 @@ ListTextSelected/colors/font_color = Color(1, 1, 1, 1)
 ListTextSelected/font_sizes/font_size = 21
 ListTextSelected/fonts/font = ExtResource("2_y1hr3")
 ListTextSelected/styles/normal = SubResource("StyleBoxEmpty_tunpe")
+LogRow/base_type = &"Button"
+LogRow/constants/min_height = 0
+LogRow/constants/press_drop = 0
+LogRow/styles/disabled = SubResource("StyleBoxEmpty_logrow")
+LogRow/styles/focus = ExtResource("4_ttwyh")
+LogRow/styles/hover = SubResource("StyleBox_logrowhover")
+LogRow/styles/hover_pressed = SubResource("StyleBox_logrowhover")
+LogRow/styles/normal = SubResource("StyleBoxEmpty_logrow")
+LogRow/styles/pressed = SubResource("StyleBoxEmpty_logrow")
 MainButton/base_type = &"Button"
 MainButton/constants/min_height = 54
 MainButton/constants/press_drop = 3
@@ -534,6 +565,11 @@ MainButton/styles/normal = SubResource("StyleBoxEmpty_iigm0")
 MainButton/styles/pressed = SubResource("StyleBoxEmpty_iigm0")
 MainPanel/base_type = &"PanelContainer"
 MainPanel/styles/panel = ExtResource("16_mcouh")
+NeonMark/colors/backing = Color(0.019607844, 0.011764706, 0.078431375, 0.78)
+NeonMark/colors/bad = Color(1, 0.30980393, 0.43137255, 1)
+NeonMark/colors/highlight = Color(1, 1, 1, 1)
+NeonMark/colors/pending = Color(1, 0.70980394, 0.2784314, 1)
+NeonMark/colors/quiet = Color(0.64705884, 0.58431375, 0.84705883, 1)
 NoticeBox/base_type = &"PanelContainer"
 NoticeBox/styles/panel = ExtResource("19_16l26")
 Panel/styles/panel = ExtResource("16_mcouh")
@@ -558,11 +594,15 @@ SmallText/colors/font_color = Color(0.8627451, 0.81960785, 0.96862745, 1)
 SmallText/font_sizes/font_size = 18
 SmallText/fonts/font = ExtResource("2_y1hr3")
 SmallText/styles/normal = SubResource("StyleBoxEmpty_sn7bc")
+SmallTextInk/base_type = &"SmallText"
+SmallTextInk/colors/font_color = Color(0.96862745, 0.9411765, 1, 1)
 SmallTextLabel/base_type = &"Label"
 SmallTextLabel/colors/font_color = Color(0.64705884, 0.58431375, 0.84705883, 1)
 SmallTextLabel/font_sizes/font_size = 18
 SmallTextLabel/fonts/font = ExtResource("2_y1hr3")
 SmallTextLabel/styles/normal = SubResource("StyleBoxEmpty_68xsw")
+SmallTextSelected/base_type = &"SmallText"
+SmallTextSelected/colors/font_color = Color(1, 1, 1, 1)
 SpinBox/styles/focus = ExtResource("4_ttwyh")
 Tab/base_type = &"Button"
 Tab/constants/min_height = 52
@@ -591,6 +631,8 @@ TabLabelSelected/fonts/font = ExtResource("6_rjcmw")
 TabLabelSelected/styles/normal = SubResource("StyleBoxEmpty_sl0a7")
 TabStrip/base_type = &"HBoxContainer"
 TabStrip/constants/separation = 6
+TableRow/base_type = &"ListRow"
+TableRow/constants/min_height = 30
 TextEdit/styles/focus = ExtResource("4_ttwyh")
 TitleLabel/base_type = &"Label"
 TitleLabel/colors/font_color = Color(0.96862745, 0.9411765, 1, 1)
@@ -599,6 +641,8 @@ TitleLabel/constants/shadow_offset_x = 7
 TitleLabel/constants/shadow_offset_y = 7
 TitleLabel/font_sizes/font_size = 91
 TitleLabel/fonts/font = ExtResource("1_0lfvw")
+ToolKeycap/base_type = &"Keycap"
+ToolKeycap/colors/font_color = Color(0.64705884, 0.58431375, 0.84705883, 1)
 Tree/styles/focus = ExtResource("4_ttwyh")
 VScrollBar/styles/grabber = SubResource("StyleBoxFlat_scrollgrab")
 VScrollBar/styles/grabber_highlight = SubResource("StyleBoxFlat_scrollgrabhot")

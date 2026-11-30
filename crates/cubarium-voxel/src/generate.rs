@@ -40,10 +40,11 @@
 //! [`visibility_pass`], which lowers nearer cells until the inequality holds for every
 //! pair: the front comes down, and hills keep their peak or plateau at the far edge.
 //!
-//! No overhangs, and nothing roofed: the default landform is one topmost solid cell per
-//! column. Overhangs and covered passages belong to hand-built `World::empty` fixtures
-//! in the tests that need them (see this module's tests and the presenter's authored
-//! scene), not to the world the camera has to read.
+//! The original ridge landform has no overhangs or roofed voids: it has one solid run per
+//! column. Staged recipes can carve overhangs and covered passages through
+//! [`crate::hollows::carve`]; the terrarium and planned generators have their own geometry,
+//! and hand-built `World::empty` fixtures also exercise them (see this module's tests and the
+//! presenter's authored scene).
 
 use crate::noise::{ring_cells, ring_noise};
 use crate::recipe::{Landform, Recipe};
@@ -1717,7 +1718,7 @@ pub fn repair_isolated(world: &mut World) -> usize {
         edits.push(crate::edit_log::Edit { cell: i as u32, was: world.material[i], now: Material::Rock, version: 0 });
         std::sync::Arc::make_mut(&mut world.material)[i] = Material::Rock;
         world.solid.set(&world.config, i, Material::Rock);
-        world.free[i] = 0.0;
+        world.free.set(i, 0.0);
     }
     world.commit_terrain(&mut edits);
     pockets.len()

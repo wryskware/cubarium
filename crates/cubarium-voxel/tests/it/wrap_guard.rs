@@ -53,11 +53,20 @@ const ALLOWED: &[(&str, usize)] = &[
     ("crates/cubarium-voxel-fauna/src/step/controllers.rs", 1),
     ("crates/cubarium-voxel-fauna/src/vigil.rs", 1),
     ("crates/cubarium-voxel-flora/src/bloom.rs", 1),
+    // Input validation only: the column index refuses (build) or falls back to the search
+    // (find) for a stand whose `z: u32` lies off the world, before it indexes.
+    // PLANT-SPREAD adds the slice patch's off-world check (a stand outside width x depth is refused).
+    ("crates/cubarium-voxel-flora/src/columns.rs", 3),
     ("crates/cubarium-voxel-flora/src/cover.rs", 4),
     ("crates/cubarium-voxel-flora/src/edit.rs", 1),
     ("crates/cubarium-voxel-flora/src/film.rs", 1),
-    ("crates/cubarium-voxel-flora/src/lib.rs", 4),
+    // PLANT-SPREAD adds the crown reach index's off-world column check (`near_column` returns None).
+    ("crates/cubarium-voxel-flora/src/lib.rs", 3),
     ("crates/cubarium-voxel-flora/src/seeds.rs", 2),
+    // PLANT-SPREAD's slice map: two clamps of a column onto the table before it is read (input
+    // validation; slices are dealt per canonical column), and its test's own neighbour walk,
+    // which wraps when the world does and skips off-world rows when it does not.
+    ("crates/cubarium-voxel-flora/src/spread.rs", 3),
     ("crates/cubarium-voxel-flora/src/step.rs", 6),
     // Ring only: the BRAIN-NEXT arena's closed edges (its own config; always a ring).
     ("crates/cubarium-voxel-sim/src/mode_scenes.rs", 1),

@@ -1,0 +1,35 @@
+{
+  "kind": "command",
+  "name": "step3-light-world5-4k",
+  "gpu": "5090",
+  "vram_gb": 8,
+  "threads": 12,
+  "l3": true,
+  "mem_gb": 24,
+  "local_only": true,
+  "timeout_h": 2,
+  "timing_max_min": 20,
+  "cwd": ".",
+  "env": {
+    "MESA_VK_DEVICE_SELECT": "10de:2b85!",
+    "CUBARIUM_GPU": "5090"
+  },
+  "prebuild": [
+    "python3",
+    "scripts/render-bench/step3-light-world5.py",
+    "build",
+    "{job}/world5"
+  ],
+  "argv": [
+    "python3",
+    "scripts/render-bench/step3-light-world5.py",
+    "ready",
+    "{job}/world5"
+  ],
+  "timing": [
+    "python3",
+    "scripts/render-bench/step3-light-world5.py",
+    "run",
+    "{job}/world5"
+  ]
+}

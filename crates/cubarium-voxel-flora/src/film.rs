@@ -2,13 +2,14 @@
 //! film on shallow submerged ground, the fourth pool on [`Ground`] (`film`,
 //! `film_mineral`, `film_energy`).
 //!
-//! It steps once per simulated second ([`FILM_EVERY`] flora ticks, `dt` scaled), after
+//! It updates after each plant step that crosses a simulated second ([`FILM_EVERY`]
+//! flora ticks), with `dt` covering all crossed seconds, after
 //! decomposition, so what dies to litter this tick decomposes from the next. Per site
 //! holding film, from the film it held when the step began:
 //!
 //! - **Eligible** while the standing water over its support face is at least
 //!   `film_wet_min_depth_m` (and above 0) and at most `film_max_depth_m`. Shallower water
-//!   is a **residue** and the site is dry: what a drained shower or a stopped film leaves
+//!   is a **residue** and the site is dry unless land-wet: what a drained shower or a stopped film leaves
 //!   on a ledge, below the depth the water solver still spreads, often under an overhang
 //!   where evaporation never reaches it, so without the threshold such a ledge would read
 //!   wet forever.
@@ -29,7 +30,7 @@
 //!   sites rather than keeping an exponential sliver.
 //! - **Land-wet ground** (SNAIL-FIX, [`FilmWet::Land`]): a face with no more than a residue
 //!   over it whose pore fill is at least `film_land_moisture_min` grows film at
-//!   `film_land_growth_per_s · sky light · film · (1 − film / K_land)`,
+//!   `film_land_growth_per_s · s(sky light × daylight) · film · (1 − film / K_land)`,
 //!   `K_land = film_land_capacity_per_m2 · cell area`; film above `K_land` there dies back
 //!   at `film_dry_death_per_s` to litter; it gives and receives spread (receiving up to
 //!   `K_land`). Drier than that it is a dry site. Film is a pool, not a cover slot.
@@ -204,18 +205,41 @@ pub fn land_census(flora: &Flora, world: &World) -> (f64, usize, usize) {
 
 /// Every site holding film, in site order: the receivers the light phase computes sky and
 /// canopy transmission for on a film tick.
-pub(crate) fn receivers(flora: &Flora) -> Vec<Site> {
+pub(crate) fn receivers(flora: &Flora, act: &crate::spread::Active) -> Vec<Site> {
     flora
         .ground
         .iter()
-        .filter(|g| g.film > 0.0)
+        .filter(|g| g.film > 0.0 && act.has(g.site))
         .map(|g| g.site)
         .collect()
 }
 
+/// [`receivers`] of a spread step (PLANT-SPREAD D) from `maybe`, the slice's sites that held
+/// film when its ground was found (ascending): those still holding some, found by a galloping
+/// search instead of a pass over the ground.
+pub(crate) fn receivers_among(flora: &Flora, maybe: &[Site]) -> Vec<Site> {
+    let ground = &flora.ground;
+    let mut at = 0usize;
+    let mut out = Vec::with_capacity(maybe.len());
+    for &site in maybe {
+        at = crate::step::gallop(ground, at, site);
+        if at < ground.len() && ground[at].site == site && ground[at].film > 0.0 {
+            out.push(site);
+        }
+    }
+    out
+}
+
 /// One film step. `open` is each [`receivers`] site's sky × canopy transmission, in the
 /// same (site) order; `daylight` the day's share of light the plants use.
-pub(crate) fn step(flora: &mut Flora, world: &World, open: &[(Site, f64)], daylight: f64, steps: u64) {
+pub(crate) fn step(
+    flora: &mut Flora,
+    world: &World,
+    open: &[(Site, f64)],
+    daylight: f64,
+    steps: u64,
+    act: &crate::spread::Active,
+) {
     let view = world.view();
     let dt = (steps * FILM_EVERY) as f64 * DT;
     let Flora {
@@ -235,9 +259,26 @@ pub(crate) fn step(flora: &mut Flora, world: &World, open: &[(Site, f64)], dayli
     let mut sources: Vec<(Site, f64)> = Vec::new();
 
     let mut k = 0;
-    for g in ground.iter_mut() {
+    // A spread step (PLANT-SPREAD) steps its own slice's film: the receivers `open` its prep
+    // found (PLANT-SPREAD D: found again by a galloping search, not a pass over the ground;
+    // nothing between the prep and here gives a site film or takes it).
+    let entries: Vec<usize> = if act.is_all() {
+        (0..ground.len()).collect()
+    } else {
+        let mut at = 0usize;
+        let mut out = Vec::with_capacity(open.len());
+        for &(site, _) in open {
+            at = crate::step::gallop(ground, at, site);
+            if at < ground.len() && ground[at].site == site {
+                out.push(at);
+            }
+        }
+        out
+    };
+    for gi in entries {
+        let g = &mut ground[gi];
         let f = g.film;
-        if !(f > 0.0) {
+        if !(f > 0.0) || !act.has(g.site) {
             continue;
         }
         let s = g.site;
@@ -373,9 +414,14 @@ pub(crate) fn step(flora: &mut Flora, world: &World, open: &[(Site, f64)], dayli
                 (FilmWet::Land, k) => k * area,
                 (FilmWet::Dry, _) => continue,
             };
-            let there = before
-                .binary_search_by_key(&to, |e| e.0)
-                .map_or(0.0, |i| before[i].1);
+            // Outside a spread step's slice, nothing has moved the film yet this step.
+            let there = match before.binary_search_by_key(&to, |e| e.0) {
+                Ok(i) => before[i].1,
+                Err(_) if !act.is_all() => {
+                    ground.binary_search_by_key(&to, |g| g.site).map_or(0.0, |i| ground[i].film)
+                }
+                Err(_) => 0.0,
+            };
             if there < f && there < room {
                 let amount = (rate * f).min(0.5 * (f - there)).min(room - there);
                 if amount > 0.0 {

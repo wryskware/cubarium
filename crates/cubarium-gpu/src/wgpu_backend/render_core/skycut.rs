@@ -42,6 +42,11 @@
 //! open, their brick rows holding terrain) until a recount; a change of unknown extent forgets
 //! them, and a rebuild of more than one frame waits up to [`COUNT_WAIT`] frames for the next
 //! count. The kernel and the picture are unchanged.
+//!
+//! RF-VRAM (2026-11-01): the cells are made by the first cut, not with the core: uncut, nothing
+//! reads them, and on World 5 they are 256 MiB. Until then the passes bind a stand-in of a few
+//! bytes; a consumer's group follows the cells through [`SkyCut::cells`]' generation. The
+//! second buffer a rebuild of more than one frame casts into goes when that rebuild is done.
 #![forbid(unsafe_code)]
 
 use std::sync::{Arc, Mutex};
@@ -630,7 +635,6 @@ pub fn slice_for(top: u32, h: u32) -> Option<i32> {
 /// in the same frame, that a slicer step drew before, only that step's frame comes later.
 #[derive(Clone)]
 pub struct SkyCut {
-    cells: wgpu::Buffer,
     pipeline: wgpu::ComputePipeline,
     layout: wgpu::BindGroupLayout,
     count: wgpu::ComputePipeline,
@@ -679,6 +683,11 @@ const LOG_MAX: usize = 256;
 type Inbox = Arc<Mutex<Option<(u64, Vec<u32>)>>>;
 
 struct State {
+    /// RF-VRAM: the cells, a stand-in until the first cut ([`SkyCut::cells`]), whether they
+    /// are made, and their generation (one a new buffer).
+    cells: wgpu::Buffer,
+    made: bool,
+    cells_gen: u64,
     /// What the cells hold, and the cut drawn: `None` before the first build.
     front: Option<Key>,
     /// The terrain changed somewhere unknown since the cells were cast: they are drawn until
@@ -732,13 +741,12 @@ impl SkyCut {
             bytes <= u64::from(gpu.device.limits().max_storage_buffer_binding_size),
             "the slicer's sky fan per cell takes {bytes} bytes, over the device's storage binding limit"
         );
-        let cells = Self::cell_buffer(gpu, world, "core sky cut cells");
+        let cells = Self::stand_in(gpu);
         let slots = 2 * world.1.div_ceil(BAND).max(1) as usize;
         let params = Self::param_buffer(gpu, slots);
         let bricks = (bricks.0.clone(), bricks.1.clone());
         let group = Self::group_for(gpu, &pipes.layout, &bricks, &cells, &params);
         Ok(Self {
-            cells,
             pipeline: pipes.pipeline.clone(),
             layout: pipes.layout.clone(),
             count: pipes.count.clone(),
@@ -748,6 +756,9 @@ impl SkyCut {
             wrap_z,
             costs: Arc::new(cell_costs_in(world, wrap_z)),
             state: Arc::new(Mutex::new(State {
+                cells,
+                made: false,
+                cells_gen: 0,
                 front: None,
                 dirty: false,
                 stale: Vec::new(),
@@ -790,6 +801,28 @@ impl SkyCut {
         })
     }
 
+    /// RF-VRAM: what the passes bind before the first cut: nothing reads it.
+    fn stand_in(gpu: &Gpu) -> wgpu::Buffer {
+        gpu.buffer(&wgpu::BufferDescriptor {
+            label: Some("core sky cut cells (none yet)"),
+            size: 16,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
+    }
+
+    /// RF-VRAM: the cells made for the first cut (a new generation), the group with them.
+    fn make_cells(&self, gpu: &Gpu, s: &mut State) {
+        if s.made {
+            return;
+        }
+        s.cells = Self::cell_buffer(gpu, self.world, "core sky cut cells");
+        s.made = true;
+        s.cells_gen += 1;
+        s.front = None;
+        s.group = Self::group_for(gpu, &self.layout, &self.bricks, &s.cells, &s.params);
+    }
+
     fn param_buffer(gpu: &Gpu, slots: usize) -> wgpu::Buffer {
         gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("core sky cut"),
@@ -812,9 +845,23 @@ impl SkyCut {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// The cells, for binding [`BINDING`] of a pass's group 1.
-    pub fn binding(&self) -> wgpu::BindingResource<'_> {
-        self.cells.as_entire_binding()
+    /// The cells, for binding [`BINDING`] of a pass's group 1, and their generation: a group
+    /// made with an older generation binds a buffer the cut no longer writes (RF-VRAM: a
+    /// stand-in until the first cut, [`SkyCut::ensure`]). Make it again before the passes.
+    pub fn cells(&self) -> (wgpu::Buffer, u64) {
+        let s = self.state();
+        (s.cells.clone(), s.cells_gen)
+    }
+
+    /// Whether the cells are made (RF-VRAM: by the first cut).
+    pub fn cells_made(&self) -> bool {
+        self.state().made
+    }
+
+    /// Whether the second buffer a rebuild of more than one frame casts into is held (RF-VRAM:
+    /// only while such a rebuild is under way).
+    pub fn holds_second_buffer(&self) -> bool {
+        self.state().back.is_some()
     }
 
     /// The most loop steps one frame's share of a rebuild may take (`[light]
@@ -1057,6 +1104,7 @@ impl SkyCut {
             s.job = None;
             return h;
         }
+        self.make_cells(gpu, &mut s);
         self.ask_count(gpu, encoder, world, &mut s);
         let key = Key { top, skip, per_pixel: s.per_pixel };
         if s.job.as_ref().is_some_and(|j| j.key != key) {
@@ -1108,7 +1156,7 @@ impl SkyCut {
         if boxes.len() > s.slots {
             s.slots = boxes.len().next_power_of_two();
             s.params = Self::param_buffer(gpu, s.slots);
-            s.group = Self::group_for(gpu, &self.layout, &self.bricks, &self.cells, &s.params);
+            s.group = Self::group_for(gpu, &self.layout, &self.bricks, &s.cells, &s.params);
             if let Some((back, group)) = &mut s.back {
                 *group = Self::group_for(gpu, &self.layout, &self.bricks, back, &s.params);
             }
@@ -1120,7 +1168,7 @@ impl SkyCut {
         }
         if !whole && next == 0 && partial {
             // A partial rebuild recasts its cones over the cells as they are.
-            encoder.copy_buffer_to_buffer(&self.cells, 0, &s.back.as_ref().unwrap().0, 0, Self::bytes(self.world));
+            encoder.copy_buffer_to_buffer(&s.cells, 0, &s.back.as_ref().unwrap().0, 0, Self::bytes(self.world));
         }
         if s.pending {
             // The last share's stamps, if its frame is done; a frame still in flight drops them.
@@ -1157,7 +1205,9 @@ impl SkyCut {
         }
         let done = next + 1 >= frames.len();
         if done && !whole {
-            encoder.copy_buffer_to_buffer(&s.back.as_ref().unwrap().0, 0, &self.cells, 0, Self::bytes(self.world));
+            encoder.copy_buffer_to_buffer(&s.back.as_ref().unwrap().0, 0, &s.cells, 0, Self::bytes(self.world));
+            // RF-VRAM: the second buffer goes with its rebuild (the queue keeps it until then).
+            s.back = None;
         }
         match frame {
             Some(f) => {

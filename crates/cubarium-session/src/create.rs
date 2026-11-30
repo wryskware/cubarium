@@ -215,8 +215,8 @@ pub fn populate(
             Err(why) => eprintln!("cubarium voxel: --introduce lanternjaw:{n} refused — {why}"),
         }
     }
-    // Say what is actually driving each lineage, every run: the default is a trained
-    // centre, and a trained animal and a reflex animal are told apart from outside only
+    // Say what is actually driving each lineage, every run: the default is the heuristic,
+    // and a trained animal and a reflex animal are told apart from outside only
     // by being told apart here.
     for recipe in how.recipes {
         eprintln!(

@@ -14,8 +14,8 @@ extends SceneTree
 const TICK_HZ := 20.0
 const OS_MOUSE_PARK := Vector2(1916, 1076)
 const LEFT := 1
-## Where the scans may look: clear of the panel (x ≥ 1196) and the bottom bar.
-const OPEN := Rect2(120, 120, 1040, 780)
+## Keep world picks above the tallest stage frame and left of the tabbed panel.
+const OPEN := Rect2(120, 120, 1040, 650)
 const HOSE_SCALE_INDEX := 4      # 4× the session's hose_m3_s
 const RUN_SPEED_INDEX := 4       # 4× water speed
 const POUR_M3 := 20.0            # the pour's aim, m³

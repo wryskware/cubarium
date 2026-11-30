@@ -38,7 +38,7 @@ impl PresentTransform {
         })
     }
 
-    /// The push constants: two columns of the panel→raster matrix, then its offset.
+    /// The present uniform data: two columns of the panel→raster matrix, then its offset.
     pub(crate) fn push(&self, target: (u32, u32)) -> [f32; 8] {
         let k = 1.0 / self.factor as f32;
         let (pw, ph) = (target.0 as f32, target.1 as f32);

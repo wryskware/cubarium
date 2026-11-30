@@ -1,0 +1,23 @@
+# GPU water fork A/B: same ecological source, CPU base versus GPU tip.
+# Both arms: main 247df1df (GPU water acd80538 + fork plumbing).
+# Read with scripts/studies/fork_read.py read JOB_DIR against the A/A noise band.
+kind = "ab"
+name = "fork-gpu-water"
+config_path = "config/desktop/terrarium-wide.toml"
+hours = 3
+threads = 3
+segment_min = 20
+early_read = false
+est_h = 3
+expect = ["world.water_backend"]
+start_library = { ages = [240, 720] }
+
+[arms.base]
+tree = "/home/wrysk/wryskware/cubarium"
+commit = "247df1dfa028faf7a32958422eeb5cd0afd4dcd1"
+
+[arms.tip]
+tree = "/home/wrysk/wryskware/cubarium"
+commit = "247df1dfa028faf7a32958422eeb5cd0afd4dcd1"
+config = "/home/wrysk/wryskware/cubarium/config/studies/gpu-water/terrarium-wide.toml"
+gpu = "5090"

@@ -9,7 +9,7 @@ extends Control
 ## each group toggled on or off), **Plants** (one row per species), **Charts** (a lineage
 ## and a column over the ring, and every lineage's population on one chart). Every column
 ## header's tooltip is the column's meaning and unit, served with the rows. The shell
-## (main.gd) opens it from the pause menu or F3 and closes it with back or Esc.
+## (main.gd) opens it from the pause menu or backslash (\) and closes it with back or Esc.
 
 signal back
 

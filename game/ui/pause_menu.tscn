@@ -7,6 +7,7 @@
 [ext_resource type="Script" path="res://ui/neon/neon_label.gd" id="5_label"]
 [ext_resource type="Script" path="res://ui/pause_menu.gd" id="6_menu"]
 [ext_resource type="Script" path="res://ui/neon/neon_title.gd" id="nt_title"]
+[ext_resource type="PackedScene" path="res://ui/main_screen.tscn" id="7_main"]
 
 [node name="PauseMenu" type="Control"]
 anchor_right = 1.0
@@ -184,25 +185,6 @@ uppercase = true
 script = ExtResource("5_label")
 look = &"ButtonLabelSecondary"
 
-[node name="Map" type="BaseButton" parent="Center/Page/Body/Margin/Stack/Items"]
-layout_mode = 2
-theme_type_variation = &"SecondaryButton"
-script = ExtResource("4_button")
-
-[node name="Content" type="HBoxContainer" parent="Center/Page/Body/Margin/Stack/Items/Map"]
-layout_mode = 0
-mouse_filter = 2
-theme_type_variation = &"ButtonContent"
-
-[node name="Label" type="Label" parent="Center/Page/Body/Margin/Stack/Items/Map/Content"]
-layout_mode = 2
-theme_type_variation = &"ButtonLabelSecondary"
-text = " Map editor "
-vertical_alignment = 1
-uppercase = true
-script = ExtResource("5_label")
-look = &"ButtonLabelSecondary"
-
 [node name="New" type="BaseButton" parent="Center/Page/Body/Margin/Stack/Items"]
 layout_mode = 2
 theme_type_variation = &"SecondaryButton"
@@ -297,3 +279,7 @@ vertical_alignment = 1
 uppercase = true
 script = ExtResource("5_label")
 look = &"ButtonLabelSecondary"
+
+[node name="MainScreen" parent="." instance=ExtResource("7_main")]
+visible = false
+layout_mode = 1

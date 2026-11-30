@@ -24,6 +24,20 @@ var _check_ticket := -1
 ## advances; the next pushed transaction runs as a chunked undo; the next den gets an
 ## expectation row; keep at most this many transactions (0: no limit, the fake's budget).
 var lag_steps := 0
+## The frame reads' double (review 2026-11-26, finding 5): while `busy` (the sim's command
+## point holding the editor) map_state_try, map_checks_try, map_heightmap_try and
+## map_life_entries_try give nothing, as the binding's do. Each read counts, so a test can see
+## which ones a frame makes.
+var busy := false
+var reads := {"map_state": 0, "map_checks": 0, "map_state_try": 0, "map_checks_try": 0,
+	"map_heightmap": 0, "map_heightmap_try": 0, "map_life_entries": 0, "map_life_entries_try": 0}
+## The heightmap trails t (the command point has not rebuilt it yet): while set, the
+## heightmap reads give the one last made, with its own t.
+var heights_stale := false
+## Try reads that find the editor held although `busy` is off: the command point took it
+## between two reads of one frame (after the state read saw t or p move).
+var held_reads: Array = []
+var _heights := {}
 var big_next := false
 var den_expect_next := false
 var undo_keep := 0
@@ -88,6 +102,7 @@ func _reset() -> void:
 		"undo": {}, "heights_t": 0}
 	_rows = []
 	_op_rows = []
+	_heights = {}
 	_entries = []
 	_placements = 0
 	_undo = []
@@ -225,6 +240,16 @@ func map_checks_cancel() -> void:
 
 
 func map_checks() -> Dictionary:
+	reads["map_checks"] += 1
+	return _checks_value()
+
+
+func map_checks_try() -> Dictionary:
+	reads["map_checks_try"] += 1
+	return {} if busy else _checks_value()
+
+
+func _checks_value() -> Dictionary:
 	var revs := _revisions()
 	var rows: Array = []
 	for row in _rows + _op_rows:
@@ -252,7 +277,20 @@ func cancel() -> void:
 
 
 func map_state() -> Dictionary:
-	return _state.duplicate(true)
+	reads["map_state"] += 1
+	return _state_value()
+
+
+func map_state_try() -> Dictionary:
+	reads["map_state_try"] += 1
+	return {} if busy else _state_value()
+
+
+## checks.rev moves whenever what map_checks() reports does (here: a hash of it).
+func _state_value() -> Dictionary:
+	var s := _state.duplicate(true)
+	s["checks"]["rev"] = hash(_checks_value())
+	return s
 
 
 func map_info(dir: String) -> Dictionary:
@@ -628,7 +666,21 @@ func close() -> void:
 # --- Checkpoint 3 (map-editor-3 contract §6) ------------------------------------------------
 
 func map_heightmap() -> Dictionary:
+	reads["map_heightmap"] += 1
 	calls.append({"method": "heightmap", "args": []})
+	return _heightmap()
+
+
+func map_heightmap_try() -> Dictionary:
+	reads["map_heightmap_try"] += 1
+	calls.append({"method": "heightmap", "args": []})
+	return {} if busy or "map_heightmap_try" in held_reads else _heightmap()
+
+
+## The heightmap at t, made again unless `heights_stale` holds the last one.
+func _heightmap() -> Dictionary:
+	if heights_stale and not _heights.is_empty():
+		return _heights.duplicate()
 	var n := heights_size
 	var top := PackedByteArray()
 	top.resize(n * n * 2)
@@ -639,7 +691,8 @@ func map_heightmap() -> Dictionary:
 				h = int(24.0 + 10.0 * sin(x * 0.11) * cos(z * 0.07) + 6.0 * sin((x + z) * 0.05) + 0.03 * float(x + z))
 			top.encode_u16(2 * (z * n + x), h)
 	_state["heights_t"] = _state["revisions"]["t"]
-	return {"t": _state["revisions"]["t"], "width": n, "depth": n, "height": 64, "top": top}
+	_heights = {"t": _state["revisions"]["t"], "width": n, "depth": n, "height": 64, "top": top}
+	return _heights.duplicate()
 
 
 func map_life_catalog() -> Dictionary:
@@ -649,6 +702,19 @@ func map_life_catalog() -> Dictionary:
 
 ## Pages the fake entries by id: {kind?, offset?, limit?} → {total, entries}.
 func map_life_entries(filter: Dictionary) -> Dictionary:
+	reads["map_life_entries"] += 1
+	return _life_entries(filter)
+
+
+func map_life_entries_try(filter: Dictionary) -> Dictionary:
+	reads["map_life_entries_try"] += 1
+	if busy or "map_life_entries_try" in held_reads:
+		calls.append({"method": "life_entries_try", "args": [filter.duplicate(true)]})
+		return {}
+	return _life_entries(filter)
+
+
+func _life_entries(filter: Dictionary) -> Dictionary:
 	calls.append({"method": "life_entries", "args": [filter.duplicate(true)]})
 	var kind := str(filter.get("kind", ""))
 	var listed: Array = _entries.filter(func(e): return kind == "" or e["kind"] == kind)

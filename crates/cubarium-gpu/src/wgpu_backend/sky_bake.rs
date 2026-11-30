@@ -25,7 +25,7 @@ use anyhow::{Context, Result, bail, ensure};
 
 use super::Gpu;
 
-pub(crate) const SOURCE: &str = include_str!("../../shaders/sky_bake.wgsl");
+pub(crate) const SOURCE: &str = concat!(include_str!("../../shaders/sky_bake.wgsl"), "\n", include_str!("../../shaders/sky_fan.wgsl"));
 
 /// `[light] sky_bake_cell_steps` by default: the kernel loop steps one dispatch may take at
 /// most ([`plan_dispatches`]). Sized for a few milliseconds a dispatch on a mid-range GPU: a
@@ -104,6 +104,74 @@ pub fn row_costs(dims: (u32, u32, u32), wrap_z: bool, top: Option<u32>, steps: &
     costs
 }
 
+/// **The plane's cells priced by [`row_costs`]**, for cutting a bake by a budget of loop steps:
+/// the whole bake's runs of words ([`plan_dispatches`], and RF-WORLD's resident bake one frame
+/// at a time) and its region rows.
+pub(crate) struct PlaneCosts {
+    w: u64,
+    n: u64,
+    /// [`row_costs`], row `z · h + y`.
+    rows: Vec<u64>,
+    /// The cost of the cells before each row.
+    before: Vec<u64>,
+}
+
+impl PlaneCosts {
+    pub(crate) fn new(dims: (u32, u32, u32), wrap_z: bool, top: Option<u32>, steps: &[[i32; 4]], rays: &[[u32; 4]; 17]) -> Self {
+        let (w, h, d) = (u64::from(dims.0), u64::from(dims.1), u64::from(dims.2));
+        let rows = row_costs(dims, wrap_z, top, steps, rays);
+        let mut before = Vec::with_capacity(rows.len() + 1);
+        let mut sum = 0u64;
+        before.push(0);
+        for c in &rows {
+            sum += c * w;
+            before.push(sum);
+        }
+        PlaneCosts { w, n: w * h * d, rows, before }
+    }
+
+    /// Row `z · h + y`'s cost a cell.
+    pub(crate) fn row(&self, row: usize) -> u64 {
+        self.rows[row]
+    }
+
+    /// The cost of the cells before cell `i`.
+    fn upto(&self, i: u64) -> u64 {
+        let row = (i / self.w) as usize;
+        if row >= self.rows.len() { *self.before.last().unwrap_or(&0) } else { self.before[row] + (i % self.w) * self.rows[row] }
+    }
+
+    /// Cells in the plane.
+    pub(crate) fn cells(&self) -> u64 {
+        self.n
+    }
+
+    /// Words of four cells in the plane.
+    pub(crate) fn words(&self) -> u64 {
+        self.n.div_ceil(4)
+    }
+
+    /// The cost of words `s..e`.
+    pub(crate) fn cost(&self, s: u64, e: u64) -> u64 {
+        let cell = |word: u64| (word * 4).min(self.n);
+        self.upto(cell(e)) - self.upto(cell(s))
+    }
+
+    /// The end of the longest run of words from `s` (below [`Self::words`]) that costs at most
+    /// `budget` and holds at most `max_words`: at least one word, whatever it costs.
+    pub(crate) fn next_end(&self, s: u64, budget: u64, max_words: u64) -> u64 {
+        // The last end in `s + 1..=hi` within the budget (costs only grow with the end).
+        let (mut lo, mut hi) = (s + 1, self.words().min(s + max_words.max(1)));
+        if self.cost(s, lo) <= budget {
+            while lo < hi {
+                let mid = lo + (hi - lo).div_ceil(2);
+                if self.cost(s, mid) <= budget { lo = mid } else { hi = mid - 1 }
+            }
+        }
+        lo
+    }
+}
+
 /// **The bake cut into dispatches of at most `cell_steps` loop steps** ([`row_costs`]), each
 /// at most `max_words` words, in order: every word of a `dims` world's plane in exactly one,
 /// each as long as the budget lets it be. A word that costs more than the budget on its own (a
@@ -117,41 +185,17 @@ pub fn plan_dispatches(
     cell_steps: u64,
     max_words: u32,
 ) -> Vec<Dispatch> {
-    let (w, h, d) = (u64::from(dims.0), u64::from(dims.1), u64::from(dims.2));
-    let n = w * h * d;
-    if n == 0 {
+    if u64::from(dims.0) * u64::from(dims.1) * u64::from(dims.2) == 0 {
         return Vec::new();
     }
-    let costs = row_costs(dims, wrap_z, top, steps, rays);
-    // The cost of the cells before each row, and before cell `i`.
-    let mut before = Vec::with_capacity(costs.len() + 1);
-    let mut sum = 0u64;
-    before.push(0);
-    for c in &costs {
-        sum += c * w;
-        before.push(sum);
-    }
-    let upto = |i: u64| -> u64 {
-        let row = (i / w) as usize;
-        if row >= costs.len() { sum } else { before[row] + (i % w) * costs[row] }
-    };
-    let words = n.div_ceil(4);
-    let cell = |word: u64| (word * 4).min(n);
-    let max_words = u64::from(max_words.max(1));
+    let costs = PlaneCosts::new(dims, wrap_z, top, steps, rays);
+    let words = costs.words();
     let mut plan = Vec::new();
     let mut s = 0u64;
     while s < words {
-        let base = upto(cell(s));
-        // The last end in `s + 1..=hi` within the budget (costs only grow with the end).
-        let (mut lo, mut hi) = (s + 1, words.min(s + max_words));
-        if upto(cell(lo)) - base <= cell_steps {
-            while lo < hi {
-                let mid = lo + (hi - lo).div_ceil(2);
-                if upto(cell(mid)) - base <= cell_steps { lo = mid } else { hi = mid - 1 }
-            }
-        }
-        plan.push(Dispatch { first: s as u32, count: (lo - s) as u32 });
-        s = lo;
+        let e = costs.next_end(s, cell_steps, u64::from(max_words));
+        plan.push(Dispatch { first: s as u32, count: (e - s) as u32 });
+        s = e;
     }
     plan
 }

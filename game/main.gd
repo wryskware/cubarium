@@ -4,28 +4,37 @@ extends Node
 ## tabbed page (Field guide / Populations / Settings) and the animal inspect panel. Rust is the simulation (`CubariumSession`); this file owns the
 ## flow between screens and the one reader of the session's notices.
 ##
-## Start-up opens the title menu. Continue opens the latest attached autosave; --new opens the picker.
+## Start-up opens the main screen (the title on the world, ui/main_screen.tscn, shown by the
+## pause menu while no world runs). Continue opens the latest attached autosave; --new opens the picker.
 ## A load (Continue, a slot's Load, a founded new world) shows the loading screen
 ## (ui/loading_screen.tscn, UI-LOAD) over everything from the moment it is asked for until the
 ## new world's first frame is drawn; it takes every input meanwhile, and a failed load clears
 ## it, back to the screen it was asked from, with the reason in a notice.
 ## Esc: closes a dialog, then the open screen, then the inspect panel, then toggles the
 ## pause menu. Esc never quits; only the menu's Quit does. Gamepad: Start toggles the
-## menu, B goes back, Select (or P) pauses the world without a menu. F3 opens the dev
+## menu, B goes back, Select (or P) pauses the world without a menu. Backslash (\) opens the dev
 ## metrics panel over the running world (the pause menu's Dev metrics opens it too); back,
-## Esc or F3 again closes it. G or the pad's Y opens the tabbed page on the Field guide (the
+## Esc or backslash again closes it. G or the pad's Y opens the tabbed page on the Field guide (the
 ## pause menu's Field guide and Settings open it on that tab); back or Esc closes it, to
 ## the pause menu when it came from there; inside, LB / RB (or Q / E) switch tabs and Y
 ## is Show in world. Only the pause menu pauses the world: from it the tabbed page
 ## resumes the world (unless the player paused it), and back to the menu pauses it again.
 ##
 ## **Colony mode** (ORDERS-UI-SHELL): on while the running world has colonists, or by the dev
-## toggle (F5, ui/colony/colony_bindings.gd). It turns the free camera on and shows the colony
+## toggle (Shift + backquote, ui/colony/colony_bindings.gd). It turns the free camera on and shows the colony
 ## HUD (ui/colony/colony_hud.gd), which takes the world view's input first; Esc closes its
 ## ring or disarms its brush before anything else here. Off, today's view is untouched.
 ##
 ## Command line (after `--`): `--saves DIR` (the slots' root, default `user://saves`),
-## `--no-autoload` (accepted for older launchers; startup always waits), `--new` (open the picker at start-up).
+## `--no-autoload` (accepted for older launchers; startup always waits), `--new` (open the picker at start-up),
+## `--screensaver [SAVE]` (see below).
+##
+## **Screensaver mode** (`--screensaver`): fullscreen, and straight into a running world with no
+## title menu: the save Continue would open, or SAVE, a slot name under the saves root or a save
+## folder's path (its parent folder becomes the saves root for the run). The cursor hides while
+## the mouse rests. Everything else is the normal app: Esc opens the menu, and quitting (the
+## menu, closing the window, SIGTERM or SIGINT) saves the world into its autosave first. With
+## no save to resume, or one that fails to load, it stays on the title menu with a notice.
 
 const WindowFit := preload("res://ui/window_fit.gd")
 const WorldViews := preload("res://ui/world_views.gd")
@@ -46,6 +55,12 @@ const LoadingScreen := preload("res://ui/loading_screen.tscn")
 const LoadBar := preload("res://ui/load_bar.gd")
 const ColonyHudScene := preload("res://ui/colony/colony_hud.tscn")
 const ColonyBindings := preload("res://ui/colony/colony_bindings.gd")
+## The animal panel in colony mode (round 5 option F): its left edge and width, and the room
+## kept under it for the notices.
+const COLONY_EDGE := 24.0
+const COLONY_INSPECT_LEFT := 24.0
+const COLONY_INSPECT_W := 440.0
+const COLONY_INSPECT_FOOT := 110.0
 ## How often the shell looks for colonists in the running world (the populations snapshot).
 const COLONY_CHECK_S := 2.0
 const THEME := preload("res://ui/theme.tres")
@@ -61,11 +76,17 @@ const LOADING_DRAW_WAIT_S := 180.0
 ## UI-LOAD: past this wait for the first frame, the screen adds that the view is still being
 ## prepared, so a cold warm-up doesn't look stuck.
 const LOADING_NOTE_S := 20.0
+## SCREENSAVER: the cursor hides after the mouse has rested this long over the world.
+const CURSOR_REST_S := 3.0
 
 ## Set before the node enters the tree (tests, pictures), or from the command line.
 var saves_root := ""
 var autoload := true
 var start_new := false
+var screensaver := false
+## The screensaver's save: "" for the one Continue opens, a slot name, or a save folder's path.
+var screensaver_save := ""
+var _mouse_moved_ms := 0
 ## Where the shell keeps its own small settings (last slot, founding times, the Settings
 ## tab's choices).
 var settings_path := SETTINGS
@@ -132,6 +153,12 @@ var pending_load := ""
 var pending_autosave := ""
 var queued_load := ""
 var pending_thumbnail := {}
+## A thumbnail for `pending_thumbnail` is being read back from the GPU (APP-SAVE-STALL).
+var _thumbnail_reading := false
+## The thumbnail write for the autosave in flight on the save files' thread (its job id; 0 none).
+var _thumbnail_job := 0
+## Numbers the manual saves, so a thumbnail arriving late finds its own (APP-SAVE-STALL).
+var _save_serial := 0
 var thumbnail_handoff := {}
 var quit_after_save := false
 var quit_save_done := false
@@ -142,6 +169,8 @@ var _hovered := -1
 
 func _ready() -> void:
 	_read_args()
+	if screensaver and DisplayServer.get_name() != "headless":
+		get_window().mode = Window.MODE_FULLSCREEN
 	WindowFit.fit_window(get_window())
 	_actions()
 	get_tree().auto_accept_quit = false
@@ -153,6 +182,8 @@ func _ready() -> void:
 	if table is Dictionary:
 		for a in table.get("animals", []):
 			species[a["name"]] = a["label"]
+	if screensaver:
+		_screensaver_root()
 	if saves_root == "":
 		saves_root = ProjectSettings.globalize_path("user://saves")
 	saves = Saves.new(saves_root)
@@ -189,6 +220,8 @@ func _ready() -> void:
 	open_menu()
 	if start_new:
 		open_picker()
+	elif screensaver:
+		_start_screensaver.call_deferred()
 
 
 func _read_args() -> void:
@@ -202,6 +235,35 @@ func _read_args() -> void:
 				autoload = false
 			"--new":
 				start_new = true
+			"--screensaver":
+				screensaver = true
+				if i + 1 < args.size() and not args[i + 1].begins_with("--"):
+					screensaver_save = args[i + 1]
+
+
+## A screensaver save given as a path (it holds a "/"): its parent folder becomes the saves
+## root and its own name the slot. A relative path is the launching shell's (Godot's
+## `--path` moves the working directory into game/, but leaves `PWD`).
+func _screensaver_root() -> void:
+	if "/" not in screensaver_save:
+		return
+	var path := screensaver_save.rstrip("/")
+	if not path.is_absolute_path():
+		var from := OS.get_environment("PWD")
+		path = (from if from != "" else ProjectSettings.globalize_path("res://")).path_join(path)
+	path = path.simplify_path()
+	saves_root = path.get_base_dir()
+	screensaver_save = path.get_file()
+
+
+## SCREENSAVER: open the screensaver's save the way Continue does (the loading screen, then
+## the world running with every screen closed); a failed load comes back to the title menu.
+func _start_screensaver() -> void:
+	var slot := screensaver_save if screensaver_save != "" else _last_slot()
+	if slot == "":
+		notices.add("Screensaver: there is no save to resume. Start a new world first.", true)
+		return
+	load_slot(slot)
 
 
 ## The shell's input actions, made here so the project file stays package A's.
@@ -217,7 +279,7 @@ func _actions() -> void:
 	for a in [["shell_menu", [key.call(KEY_ESCAPE), pad.call(JOY_BUTTON_START)]],
 			["shell_back", [pad.call(JOY_BUTTON_B)]],
 			["shell_pause", [key.call(KEY_P), pad.call(JOY_BUTTON_BACK)]],
-			["shell_metrics", [key.call(KEY_F3)]],
+			["shell_metrics", [key.call(KEY_BACKSLASH)]],
 			["shell_guide", [key.call(KEY_G), pad.call(JOY_BUTTON_Y)]],
 			["shell_tab_prev", [key.call(KEY_Q), pad.call(JOY_BUTTON_LEFT_SHOULDER)]],
 			["shell_tab_next", [key.call(KEY_E), pad.call(JOY_BUTTON_RIGHT_SHOULDER)]]]:
@@ -226,6 +288,14 @@ func _actions() -> void:
 		InputMap.add_action(a[0])
 		for e in a[1]:
 			InputMap.action_add_event(a[0], e)
+	# No F keys (Wrysk 2026-11-26, design/direction.md "No F keys"): drop Godot's own F-key
+	# defaults too (ui_filedialog_refresh's F5), so nothing in the app answers to F1–F12.
+	var f_key := RegEx.create_from_string("^F([1-9]|1[0-2])$")
+	for action in InputMap.get_actions():
+		for e in InputMap.action_get_events(action):
+			if e is InputEventKey and (f_key.search(OS.get_keycode_string(e.keycode)) != null
+					or f_key.search(OS.get_keycode_string(e.physical_keycode)) != null):
+				InputMap.action_erase_event(action, e)
 
 
 func _build_ui() -> void:
@@ -253,6 +323,7 @@ func _build_ui() -> void:
 	inspect.shell = self
 	inspect.closed.connect(_on_inspect_closed)
 	ui.add_child(inspect)
+	colony.avoid(inspect)
 
 	busy_panel = BusyPanel.instantiate()
 	busy_panel.visible = false
@@ -297,6 +368,9 @@ func _build_ui() -> void:
 	ui.add_child(tabbed)
 	guide = tabbed.guide
 	guide.show_in_world.connect(_on_show_in_world)
+	# MENU-TABS: the Colonists tab's Follow, and the HUD rail's shortcut onto that tab.
+	tabbed.colonists.follow.connect(_on_follow_colonist)
+	colony.colonists_page_requested.connect(open_colonists_page)
 	settings_page = tabbed.settings
 	settings_page.changed.connect(_on_motion_changed)
 	settings_page.scope_changed.connect(_on_scope_changed)
@@ -334,6 +408,40 @@ func _build_ui() -> void:
 func _fit_ui() -> void:
 	WindowFit.apply(ui, get_viewport().get_visible_rect().size)
 	WindowFit.fit_inspector(inspect, ui)
+	_place_inspect()
+
+
+## The animal panel: in colony mode a bracket frame under the HUD's tools, 440 wide, short of
+## the notices at the bottom (round 5 option F); elsewhere its own place on the right.
+func _place_inspect() -> void:
+	var framed: bool = colony != null and colony.active
+	if framed != bool(inspect.get_meta("framed", false)):
+		inspect.set_framed(framed)
+		inspect.set_meta("framed", framed)
+		if not framed:
+			inspect.anchor_left = 1.0
+			inspect.anchor_right = 1.0
+			inspect.offset_left = -560.0
+			inspect.offset_right = -40.0
+			WindowFit.fit_inspector(inspect, ui)
+	# The notices keep the HUD's 24 px margin in colony mode (round 5 option F), 40 elsewhere.
+	var margin := COLONY_EDGE if framed else 40.0
+	notices.offset_left = margin
+	notices.offset_right = margin + 720.0
+	notices.offset_top = -margin
+	notices.offset_bottom = -margin
+	if not framed:
+		return
+	# Each frame: an anchor set redraws the panel even unchanged (offsets don't), so only on change.
+	if inspect.anchor_left != 0.0 or inspect.anchor_right != 0.0 or inspect.anchor_top != 0.0 or inspect.anchor_bottom != 0.0:
+		inspect.anchor_left = 0.0
+		inspect.anchor_right = 0.0
+		inspect.anchor_top = 0.0
+		inspect.anchor_bottom = 0.0
+	inspect.offset_left = COLONY_INSPECT_LEFT
+	inspect.offset_right = COLONY_INSPECT_LEFT + COLONY_INSPECT_W
+	inspect.offset_top = colony.inspect_top()
+	inspect.offset_bottom = maxf(inspect.offset_top + 200.0, ui.size.y - COLONY_INSPECT_FOOT)
 
 
 # --- State --------------------------------------------------------------------------
@@ -367,20 +475,35 @@ func species_label(name: String) -> String:
 
 
 func _last_slot() -> String:
+	return str(_continue_save().get("name", ""))
+
+
+## Continue on the main screen: the save its card shows. One gone since the card was filled
+## is not loaded: the card is filled again and nothing loads by surprise.
+func _continue_shown() -> void:
+	var shown := str(menu.main_screen.save.get("name", ""))
+	if shown != "" and saves.exists(shown):
+		load_slot(shown)
+	else:
+		menu.open(false, _continue_save())
+
+
+## The save Continue opens, as the saves list gives it (name, meta, thumb); {} for none.
+func _continue_save() -> Dictionary:
 	var slots_now: Array = saves.list(session)
 	var named: String = settings.get_value("shell", "last_slot", "")
 	var home: String = saves.home_of(named) if named != "" else ""
 	# Continue resumes the attached autosave even when a newer manual snapshot exists.
 	for s in slots_now:
 		if s["name"] == home and s.get("loadable", false):
-			return s["name"]
+			return s
 	for s in slots_now:
 		if saves.is_autosave(s["name"]) and s.get("loadable", false):
-			return s["name"]
+			return s
 	for s in slots_now:
 		if s.get("loadable", false):
-			return s["name"]
-	return ""
+			return s
+	return {}
 
 
 func founding_estimate_s(key: String) -> float:
@@ -421,6 +544,8 @@ func _remember_slot(name: String) -> void:
 # --- Input --------------------------------------------------------------------------
 
 func _input(event: InputEvent) -> void:
+	if event is InputEventMouseMotion:
+		_mouse_moved_ms = Time.get_ticks_msec()
 	# UI-LOAD: the loading screen takes every input; nothing behind it hears a key, a button
 	# or the mouse.
 	if loading.visible:
@@ -430,6 +555,8 @@ func _input(event: InputEvent) -> void:
 		return
 	# The editor owns its mode. Living-world shortcuts and pause controls stay in gameplay.
 	if editor_mode and not dialog.is_open():
+		if event is InputEventKey and _typing():
+			return
 		if event.is_action_pressed("shell_menu") or event.is_action_pressed("shell_back"):
 			get_viewport().set_input_as_handled()
 			close_map_editor()
@@ -541,7 +668,7 @@ func set_player_paused(on: bool) -> void:
 
 func open_menu() -> void:
 	session.pause()
-	menu.open(has_world(), _last_slot() if not has_world() else "")
+	menu.open(has_world(), _continue_save() if not has_world() else {})
 	_ask_readiness()
 	world_view.set("input_enabled", false)
 	_hover_off()
@@ -564,9 +691,7 @@ func _on_menu(item: String) -> void:
 			if has_world():
 				close_menu()
 			else:
-				var last := _last_slot()
-				if last != "":
-					load_slot(last)
+				_continue_shown()
 		"save":
 			slots.open("save")
 		"load":
@@ -617,7 +742,9 @@ func close_screen(screen: Control) -> void:
 	if screen == picker:
 		picker.leave()
 	screen.visible = false
-	if not menu.visible:
+	# Back on the main screen it is opened again: a save renamed, deleted or made meanwhile
+	# changes what Continue opens.
+	if not menu.visible or not has_world():
 		open_menu()
 	else:
 		menu.focus_first()
@@ -640,6 +767,9 @@ func _process(delta: float) -> void:
 		_on_notice(n)
 	for n in session.take_save_notices():
 		_on_autosave_notice(n)
+	for r in saves.files.take():
+		_on_file_done(r)
+	_save_thumbnail_overdue()
 	_refresh_autosave_thumbnail()
 	if quit_after_save and busy() == "":
 		if quit_save_done or not has_world():
@@ -648,10 +778,9 @@ func _process(delta: float) -> void:
 		else:
 			_request_autosave("quit")
 	world_view.set("input_enabled", not overlay_open() and busy() != "loading" and not _typing())
-	paused_label.visible = player_paused and not overlay_open()
-	# Interim (cubarium-b7): in colony mode the badge moves clear of the HUD's tools column,
-	# which also sits at (40, 40); elsewhere it keeps its own place.
-	paused_label.position = colony.badge_at(paused_label.size) if colony.active else Vector2(40, 40)
+	# In colony mode Paused is the HUD clock's (round 5 option F); elsewhere the badge shows.
+	paused_label.visible = player_paused and not overlay_open() and not colony.active
+	_place_inspect()
 	# UI-LOAD: a load shows the loading screen instead (the busy panel sat under the title
 	# menu, so Continue showed nothing).
 	busy_panel.visible = pending_autosave in ["initial", "attach", "quit"] and not slots.visible and not loading.visible
@@ -670,6 +799,19 @@ func _process(delta: float) -> void:
 		colony_seen = has_world() and _has_colonists()
 		_sync_colony_mode()
 	colony.visible = colony.active and not overlay_open()
+	if screensaver:
+		_rest_cursor()
+
+
+## SCREENSAVER: hide the cursor while it rests over the world; any movement or a screen
+## shows it. A captured or confined mouse (a camera's) is left alone.
+func _rest_cursor() -> void:
+	if Input.mouse_mode not in [Input.MOUSE_MODE_VISIBLE, Input.MOUSE_MODE_HIDDEN]:
+		return
+	var resting := Time.get_ticks_msec() - _mouse_moved_ms >= int(CURSOR_REST_S * 1000.0)
+	var want := Input.MOUSE_MODE_HIDDEN if resting and not overlay_open() else Input.MOUSE_MODE_VISIBLE
+	if Input.mouse_mode != want:
+		Input.mouse_mode = want
 
 
 # --- Colony mode --------------------------------------------------------------------
@@ -786,7 +928,7 @@ func _take_summon_replies() -> void:
 # --- Dev metrics --------------------------------------------------------------------
 
 ## The dev metrics panel over the world. From the pause menu it stands in for the menu
-## (the world stays paused) and goes back to it; from F3 the world keeps running under it.
+## (the world stays paused) and goes back to it; from backslash the world keeps running under it.
 func open_metrics() -> void:
 	metrics_from_menu = menu.visible
 	menu.visible = false
@@ -849,6 +991,23 @@ func _on_show_in_world(lineage: String) -> void:
 	tabbed.close()
 	tabbed_from_menu = false
 	_on_clicked(pick)
+
+
+## MENU-TABS: the HUD rail's shortcut: the tabbed page straight onto Colonists with colonist
+## `id` picked (-1: none).
+func open_colonists_page(id: int) -> void:
+	if not has_world() or overlay_open():
+		return
+	tabbed.colonists.selected = id
+	open_tabbed("colonists")
+
+
+## The Colonists tab's Follow: close the page (and the menu under it) and follow colonist `id`
+## in the world, picked as a click picks it.
+func _on_follow_colonist(id: int) -> void:
+	tabbed.close()
+	tabbed_from_menu = false
+	_on_clicked(id)
 
 
 # --- Settings -----------------------------------------------------------------------
@@ -965,12 +1124,17 @@ func save_slot(name: String) -> String:
 		return problem
 	if saves.is_autosave(name):
 		return "This name belongs to a world autosave. Choose a snapshot name."
-	# `--headless` renders nothing: no thumbnail rather than a blank one.
-	var thumb: Image = null
-	if world_view.has_method("capture") and DisplayServer.get_name() != "headless":
-		thumb = _current_thumbnail()
 	var dir: String = saves.begin(name)
-	pending_save = {"name": name, "dir": dir, "thumb": thumb, "home": String(session.home()).get_file()}
+	_save_serial += 1
+	var serial := _save_serial
+	pending_save = {"name": name, "dir": dir, "thumb": null, "home": String(session.home()).get_file(),
+		"serial": serial, "thumb_wait": false, "saved_frame": -1, "job": 0}
+	# `--headless` renders nothing: no thumbnail rather than a blank one. The thumbnail comes
+	# back from the GPU a frame or two later; the save waits for it before it is committed.
+	if world_view.has_method("capture") and DisplayServer.get_name() != "headless":
+		pending_save["thumb_wait"] = true
+		if not _capture_thumbnail(func(image: Image): _on_save_thumbnail(serial, image)):
+			pending_save["thumb_wait"] = false
 	session.save(dir)
 	slots.say("Saving \"%s\"…" % name)
 	return ""
@@ -1214,7 +1378,7 @@ func deleted_slot(name: String) -> void:
 		inspect.close()
 		close_all()
 		# The close command takes effect on the sim thread; title mode is immediate.
-		menu.open(false, _last_slot())
+		menu.open(false, _continue_save())
 	if settings.get_value("shell", "last_slot", "") == name:
 		_remember_slot("")
 	notices.add("Deleted \"%s\"." % name)
@@ -1279,18 +1443,97 @@ func quit_unsaved() -> void:
 	quit_hook.call()
 
 
-## Never capture the previous world's frame while its replacement is still rendering.
-func _current_thumbnail() -> Image:
+## Whether the view shows a frame a thumbnail can be taken from: never the previous world's
+## frame while its replacement is still rendering.
+func _thumbnail_ready() -> bool:
 	var generation = world_view.get("frame_generation")
 	if generation == null or int(generation) < 0 or not world_view.get("lighting_ready"):
-		return null
+		return false
 	# Hosted has its own generation counter; compare it to the frame before the handoff,
 	# while the session counter tells us whether that handoff has installed a world yet.
 	if not thumbnail_handoff.is_empty() and session.status()["generation"] > thumbnail_handoff["session"]:
 		if generation == thumbnail_handoff["frame"]:
-			return null
+			return false
 		thumbnail_handoff = {}
-	return world_view.capture(THUMB)
+	return true
+
+
+## The thumbnail of the world as shown now, waiting on the GPU for it; null when there is none
+## to take (`_thumbnail_ready`). The saves take theirs with `_capture_thumbnail`.
+func _current_thumbnail() -> Image:
+	return world_view.capture(THUMB) if _thumbnail_ready() else null
+
+
+## Ask for the thumbnail of the world as shown now without waiting on the GPU: `done` gets it
+## once it is read back (at once on the CPU path, or from a view with no asynchronous capture).
+## False, and `done` never called, when there is none to take (`_thumbnail_ready`).
+func _capture_thumbnail(done: Callable) -> bool:
+	if not _thumbnail_ready():
+		return false
+	if world_view.has_method("capture_async"):
+		world_view.capture_async(THUMB, done)
+	else:
+		done.call(world_view.capture(THUMB))
+	return true
+
+
+## A manual save's thumbnail has come back: kept for its commit, which goes ahead now if the
+## session has already saved the world.
+func _on_save_thumbnail(serial: int, image: Image) -> void:
+	if pending_save.get("serial", -1) != serial or not pending_save.get("thumb_wait", false):
+		return
+	pending_save["thumb"] = image
+	pending_save["thumb_wait"] = false
+	if pending_save["saved_frame"] >= 0:
+		_commit_save()
+
+
+## How many frames a saved world waits for its thumbnail to come back from the GPU before it
+## is committed without one (a bound only: it comes back within a few frames).
+const THUMB_WAIT_FRAMES := 120
+
+
+func _save_thumbnail_overdue() -> void:
+	if pending_save.is_empty() or not pending_save.get("thumb_wait", false) or pending_save["saved_frame"] < 0:
+		return
+	if Engine.get_process_frames() - int(pending_save["saved_frame"]) > THUMB_WAIT_FRAMES:
+		push_warning("The thumbnail for \"%s\" did not come back from the GPU; saving it without one." % pending_save["name"])
+		pending_save["thumb_wait"] = false
+		_commit_save()
+
+
+## Put the saved world in its slot, off the app's thread (save_files.gd); the outcome comes to
+## `_on_file_done`.
+func _commit_save() -> void:
+	pending_save["job"] = saves.files.submit(saves.commit_job(pending_save["name"], pending_save["thumb"], pending_save["home"]))
+
+
+## A save's file work has finished on the save files' thread.
+func _on_file_done(r: Dictionary) -> void:
+	match r.get("kind", ""):
+		"commit":
+			if pending_save.is_empty() or r["id"] != pending_save.get("job", 0):
+				return
+			var name: String = pending_save["name"]
+			var problem: String = r["problem"]
+			pending_save = {}
+			if problem == "":
+				notices.add("Saved \"%s\"." % name)
+				slots.say("Saved \"%s\"." % name)
+			else:
+				notices.add("Save failed: " + problem, true)
+				slots.say("Save failed: " + problem)
+			if slots.visible:
+				slots.refresh()
+		"thumb":
+			if r["id"] != _thumbnail_job:
+				return
+			_thumbnail_job = 0
+			var err: int = r["error"]
+			if err != OK:
+				notices.add("Thumbnail could not be saved: " + error_string(err), true)
+			elif slots.visible:
+				slots.refresh()
 
 
 ## A thumbnail follows a completed save once its current world is visible; saving and
@@ -1302,24 +1545,42 @@ func _refresh_autosave_thumbnail() -> void:
 	if String(session.home()) != path or session.status().get("generation", -1) != pending_thumbnail["generation"] or not DirAccess.dir_exists_absolute(path):
 		pending_thumbnail = {}
 		return
-	if busy() != "":
+	if busy() != "" or _thumbnail_reading:
 		return
-	var thumb := _current_thumbnail()
-	if thumb == null:
+	var asked := pending_thumbnail
+	_thumbnail_reading = true
+	if not _capture_thumbnail(func(image: Image): _on_autosave_thumbnail(asked, image)):
+		_thumbnail_reading = false
+
+
+## The thumbnail asked for `asked` has come back: written into the autosave off the app's
+## thread, if that autosave is still the one wanted and still the running world's.
+func _on_autosave_thumbnail(asked: Dictionary, image: Image) -> void:
+	_thumbnail_reading = false
+	if pending_thumbnail != asked:
 		return
 	pending_thumbnail = {}
-	var temporary := path.path_join(Saves.THUMB + ".next")
-	var err := thumb.save_png(temporary)
-	if err == OK:
-		err = DirAccess.rename_absolute(temporary, path.path_join(Saves.THUMB))
-	if err != OK:
-		DirAccess.remove_absolute(temporary)
-		notices.add("Thumbnail could not be saved: " + error_string(err), true)
-	elif slots.visible:
-		slots.refresh()
+	var path: String = asked["path"]
+	if String(session.home()) != path or session.status().get("generation", -1) != asked["generation"]:
+		return
+	_thumbnail_job = saves.files.submit({"kind": "thumb", "dir": path, "image": image})
 
 
 func request_quit() -> void:
+	if quit_after_save:
+		return
+	# The map editor has no autosave: a map with unsaved changes asks first, as a failed quit
+	# save does, and Cancel stays in the editor to save it there (APP-QUIT).
+	if editor_mode and map_editor.unsaved():
+		dialog.ask("This map has unsaved changes.\n\nQuit without saving?", "Quit without saving", func(_t):
+			_quit_after_save()
+			return "")
+		return
+	_quit_after_save()
+
+
+## Quit once the world (if one runs) has saved.
+func _quit_after_save() -> void:
 	if quit_after_save:
 		return
 	session.cancel()
@@ -1344,23 +1605,15 @@ func _on_notice(n: Dictionary) -> void:
 		"saved":
 			if pending_save.is_empty() or n.get("path", "") != pending_save["dir"]:
 				return
-			var name: String = pending_save["name"]
-			var problem: String = saves.commit(name, pending_save["thumb"], pending_save["home"])
-			pending_save = {}
-			if problem == "":
-				notices.add("Saved \"%s\"." % name)
-				slots.say("Saved \"%s\"." % name)
-			else:
-				notices.add("Save failed: " + problem, true)
-				slots.say("Save failed: " + problem)
-			if slots.visible:
-				slots.refresh()
+			pending_save["saved_frame"] = Engine.get_process_frames()
+			if not pending_save["thumb_wait"]:
+				_commit_save()
 		"save_failed":
 			if pending_save.is_empty() or n.get("path", "") != pending_save["dir"]:
 				return
 			var name: String = pending_save.get("name", "")
 			if not pending_save.is_empty():
-				Saves.remove_tree(pending_save["dir"])
+				saves.discard(pending_save["dir"])
 			pending_save = {}
 			notices.add("Save failed: %s" % n.get("text", ""), true)
 			slots.say("Save of \"%s\" failed: %s" % [name, n.get("text", "")])
@@ -1466,6 +1719,9 @@ func _on_clicked(id: int) -> void:
 	inspect.open(id)
 	world_view.set_highlight(id)
 	world_view.follow(id)
+	# A colonist picked in the world slides the HUD's rail out to the table on it.
+	if colony.active:
+		colony.pick_colonist(id)
 
 
 func _on_inspect_closed() -> void:

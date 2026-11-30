@@ -62,6 +62,23 @@ pub trait ExchangeBackend {
         wet: &mut [u128],
         p: &Params,
         sleep: Option<&mut SleepPass<'_>>,
+    ) -> isize {
+        self.exchange_marked(grid, free, void, soil, sky, wet, p, sleep, super::Marks::none())
+    }
+
+    /// [`ExchangeBackend::exchange_sleeping`], marking every cell whose free water the commit
+    /// changes in `marks` ([`super::marks`]): its own column's word, from its row.
+    fn exchange_marked(
+        &mut self,
+        grid: Grid,
+        free: &mut [f64],
+        void: &[u128],
+        soil: &[u128],
+        sky: &[u32],
+        wet: &mut [u128],
+        p: &Params,
+        sleep: Option<&mut SleepPass<'_>>,
+        marks: super::Marks<'_>,
     ) -> isize;
 }
 
@@ -188,7 +205,7 @@ macro_rules! by_layout {
 }
 
 impl ExchangeBackend for Serial {
-    fn exchange_sleeping(
+    fn exchange_marked(
         &mut self,
         grid: Grid,
         free: &mut [f64],
@@ -198,10 +215,11 @@ impl ExchangeBackend for Serial {
         wet: &mut [u128],
         p: &Params,
         sleep: Option<&mut SleepPass<'_>>,
+        marks: super::Marks<'_>,
     ) -> isize {
         by_layout!(
             grid,
-            serial_exchange(&mut self.sc, grid, free, void, soil, sky, wet, p, sleep)
+            serial_exchange(&mut self.sc, grid, free, void, soil, sky, wet, p, sleep, marks)
         )
     }
 }
@@ -217,6 +235,7 @@ fn serial_exchange<L: Layout>(
     wet: &mut [u128],
     p: &Params,
     sleep: Option<&mut SleepPass<'_>>,
+    marks: super::Marks<'_>,
 ) -> isize {
     sc.ensure(grid);
     let plane = grid.plane();
@@ -354,9 +373,15 @@ fn serial_exchange<L: Layout>(
     // rows proposed into change.
     let mut count = 0isize;
     for col in 0..plane {
+        let mut changed = 0u32;
         let ran = awake(asleep, col) || out.as_ref().is_some_and(|(woke, _, _)| woke[col] != 0);
-        if let Some((_, _, took)) = out.as_mut() {
-            took[col] = u8::from(layout.column(touched, col).iter().any(|&m| m != 0));
+        // Added to, never overwritten: under the virtual pipes this pass runs after them
+        // ([`super::sleep::Sleep::pass_more`]), and a column the pipes fed across a stirring
+        // face was moved even when this exchange proposed nothing into it.
+        if let Some((_, _, took)) = out.as_mut()
+            && layout.column(touched, col).iter().any(|&m| m != 0)
+        {
+            took[col] = 1;
         }
         for k in 0..words {
             let at = col * words + k;
@@ -378,10 +403,14 @@ fn serial_exchange<L: Layout>(
                     let old = free[i];
                     let new = commit(old, d);
                     free[i] = new;
+                    if marks.is_on() && new.to_bits() != old.to_bits() {
+                        changed |= marks.rows(y);
+                    }
                     flip_wet(word, &mut count, bit, old, new);
                 }
             }
         }
+        marks.put(col, changed);
     }
     count
 }
@@ -800,8 +829,9 @@ pub fn fall_free<G: Fn(usize) -> Ground + Sync>(
     wet: &mut [u128],
     ground: &G,
     sleep: Option<super::sleep::SleepFall<'_>>,
+    marks: super::Marks<'_>,
 ) -> (isize, Vec<u32>, Vec<u32>) {
-    by_layout!(grid, fall_free_in(exec, grid, voxel, free, wet, ground, sleep))
+    by_layout!(grid, fall_free_in(exec, grid, voxel, free, wet, ground, sleep, marks))
 }
 
 fn fall_free_in<L: Layout, G: Fn(usize) -> Ground + Sync>(
@@ -813,6 +843,7 @@ fn fall_free_in<L: Layout, G: Fn(usize) -> Ground + Sync>(
     wet: &mut [u128],
     ground: &G,
     sleep: Option<super::sleep::SleepFall<'_>>,
+    marks: super::Marks<'_>,
 ) -> (isize, Vec<u32>, Vec<u32>) {
     let plane = grid.plane();
     let words = layout.words();
@@ -853,7 +884,7 @@ fn fall_free_in<L: Layout, G: Fn(usize) -> Ground + Sync>(
                 continue;
             }
             let (mut f, mut none) = (free, NoPore);
-            let mut sets = WetWords { words: own, delta: 0 };
+            let mut sets = WetWords { words: own, delta: 0, marks, changed: 0 };
             let mut c = Cells {
                 free: &mut f,
                 pore: &mut none,
@@ -868,6 +899,7 @@ fn fall_free_in<L: Layout, G: Fn(usize) -> Ground + Sync>(
                 column::fall(&mut c, col, Rows(word).map(|y| w * MASK_ROWS + y), ground);
             }
             delta += sets.delta;
+            marks.put(col, sets.changed);
         }
         (delta, woke, drift)
     }) {
@@ -890,15 +922,22 @@ impl Store for NoPore {
     fn set(&mut self, _: usize, _: f64) {}
 }
 
-/// One column's wet words, and how many members the set gained.
+/// One column's wet words, how many members the set gained, and the bands of its rows whose
+/// free water a store primitive wrote ([`super::marks`]): every free write goes through
+/// [`Sets::wet`], so it is where the column's marks gather.
 struct WetWords<'s> {
     words: &'s mut [u128],
     delta: isize,
+    marks: super::Marks<'s>,
+    changed: u32,
 }
 
 impl Sets for WetWords<'_> {
     #[inline(always)]
     fn wet(&mut self, _: usize, y: usize, member: bool) {
+        if self.marks.is_on() {
+            self.changed |= self.marks.rows(y);
+        }
         let word = &mut self.words[y / MASK_ROWS];
         let bit = 1u128 << (y % MASK_ROWS);
         if member != (*word & bit != 0) {
@@ -1383,7 +1422,7 @@ mod par {
     }
 
     impl ExchangeBackend for Parallel {
-        fn exchange_sleeping(
+        fn exchange_marked(
             &mut self,
             grid: Grid,
             free: &mut [f64],
@@ -1393,8 +1432,9 @@ mod par {
             wet: &mut [u128],
             p: &Params,
             sleep: Option<&mut SleepPass<'_>>,
+            marks: super::super::Marks<'_>,
         ) -> isize {
-            by_layout!(grid, parallel_exchange(self, grid, free, void, soil, sky, wet, p, sleep))
+            by_layout!(grid, parallel_exchange(self, grid, free, void, soil, sky, wet, p, sleep, marks))
         }
     }
 
@@ -1409,6 +1449,7 @@ mod par {
         wet: &mut [u128],
         p: &Params,
         sleep: Option<&mut SleepPass<'_>>,
+        marks: super::super::Marks<'_>,
     ) -> isize {
         let grain = this.grain;
         let (asleep, heads_mask, mut out) = match sleep {
@@ -1592,11 +1633,15 @@ mod par {
                 .enumerate()
                 .map(|(c, (tch, wt))| {
                     let mut count = 0isize;
+                    // Added to, never overwritten (as Serial): the pipes' marks stand.
                     if let Some(tk) = took {
                         for (j, t) in tch.chunks(words).enumerate() {
-                            tk[c * grain + j].store(u8::from(t.iter().any(|&m| m != 0)), Ordering::Relaxed);
+                            if t.iter().any(|&m| m != 0) {
+                                tk[c * grain + j].store(1, Ordering::Relaxed);
+                            }
                         }
                     }
+                    let mut changed = 0u32;
                     for (k, (t, word)) in tch.iter_mut().zip(wt.iter_mut()).enumerate() {
                         let col = c * grain + k / words;
                         // A sleeper that did not run has no debits: only the rows proposed
@@ -1621,8 +1666,16 @@ mod par {
                                 let old = fr.load(i);
                                 let new = commit(old, dv);
                                 fr.store(i, new);
+                                if marks.is_on() && new.to_bits() != old.to_bits() {
+                                    changed |= marks.rows(y);
+                                }
                                 flip_wet(word, &mut count, bit, old, new);
                             }
+                        }
+                        // A column's words are consecutive: its marks go in after its last.
+                        if k % words == words - 1 {
+                            marks.put(col, changed);
+                            changed = 0;
                         }
                     }
                     count

@@ -9,10 +9,10 @@
 //! carries no weights, no controller, and no tick. `design/voxel-senses-phase1-plan.md`'s
 //! "Exact starting manifests" is the source of the two layouts below.
 //!
-//! # Two founders
+//! # The original v2 prefixes
 //!
-//! - [`Founder::Blind`] — the littershredder: 23 inputs, no eyes.
-//! - [`Founder::Browser`] — the frondgrazer founder: 37 inputs, a three-sector
+//! - [`Founder::Blind`] — the littershredder: 23 prefix inputs, no eyes.
+//! - [`Founder::Browser`] — the frondgrazer founder: 37 prefix inputs, a three-sector
 //!   `Cone(3, foliage/body)`.
 //!
 //! Both carry the same three actions. `Self`, `Contact(4)`, `Wet` and `Taste(1)` occupy the
@@ -40,9 +40,9 @@
 //! record, carcass, scents, tremor, the photoreceptor, the lineage's own state (hunker,
 //! water, mode, pack) and its `Place(…)` blocks, encoded by [`V3_ENCODING_RULE`]
 //! (`crate::observe_v3`). A lineage's actions are the three local ones and then its body's
-//! own (`sprint`, `hunker`, `retract`, `lure`, `lift`), declared here and wired in P2; an
-//! option head ([`Manifest::option_head`], 0 until P8) may follow them. The hidden width is
-//! per lineage ([`Manifest::hidden`]). All of it is in the canonical text, so every v2
+//! own (`sprint`, `hunker`, `retract`, `lure`, `lift`), resolved by [`crate::resolve`]; an
+//! option head ([`Manifest::option_head`], 0 in the fixed manifests) may follow them. The
+//! hidden width is per lineage ([`Manifest::hidden`]). All of it is in the canonical text, so every v2
 //! centre is refused.
 //!
 //! # Digest
@@ -132,31 +132,30 @@ pub const BIRTH_READINESS_RULE: &str =
 ///    coat likewise, so a baked specimen draws without a rebake.
 ///
 /// The step, the founding loop, the search and the presenter loop over [`Founder::ALL`]
-/// and read the physiology; none has a per-lineage branch to add. The senses (the
-/// manifests, the cone and taste channels) are still per lineage until contract v3 (P2).
+/// and read the physiology. The manifests, cone and taste channels still have per-lineage
+/// layouts, with contract v3 blocks appended to the v2 sensory prefixes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Founder {
     /// The blind detritus feeder (littershredder): `Self`, `Contact(4)`, `Wet`, `Taste(1)`,
-    /// `Chem(detritus)` and `Light` — **23 inputs**.
+    /// `Chem(detritus)` and `Light` — **23 v2 prefix inputs**, followed by v3 blocks.
     Blind,
     /// The sighted foliage browser (frondgrazer founder): the same shared prefix plus
-    /// `Cone(3, foliage/body)` — **37 inputs**.
+    /// `Cone(3, foliage/body)` — **37 v2 prefix inputs**, followed by v3 blocks.
     Browser,
     /// The **lanternjaw**, the ambush carnivore (`design/predation-and-flight-2026-09-28.md`
-    /// §2.12): the Browser's 37-input layout with a carrion taste, and a fourth action,
-    /// `lure`. An interim contract so a policy file could load; P2's contract v3 replaces
-    /// it. No trained centre exists: its heuristic drives it.
+    /// §2.12): the Browser's 37-input v2 prefix with a carrion taste, its v3 blocks and
+    /// a fourth action, `lure`. No trained centre exists: its heuristic drives it.
     Lanternjaw,
     /// The **capgnawer** (roster R1): the glowcap's grazer. The shredder's blind 23-input
-    /// layout with its `Chem` reading a fungal field (saprotroph cap stock) in place of the
+    /// v2 prefix with its `Chem` reading a fungal field (saprotroph cap stock) in place of the
     /// detritus field. Diet `[cap_tissue, litter]`.
     Capgnawer,
     /// The **loftstrider** (roster R1): the tall browser, 2.2 × 2.2 × 3.4 m, feeding
-    /// 0.8–3.5 m up. The browser's 37-input layout with a cone that counts only foliage
+    /// 0.8–3.5 m up. The browser's 37-input v2 prefix with a cone that counts only foliage
     /// inside its mouth band. Diet `[foliage]`, a sloppy feeder.
     Loftstrider,
     /// The **ripple-snail** (roster R2b): a slow, water-bound film grazer on glassfilm.
-    /// The shredder's blind 23-input layout with its `Chem` reading a film field (the
+    /// The shredder's blind 23-input v2 prefix with its `Chem` reading a film field (the
     /// film stock per site) in place of the detritus field. Diet `[film]`.
     RippleSnail,
     /// The **bellwing** (F1, `design/handoffs/voxel-flight-2026-09-28.md` Brief F1): the
@@ -166,10 +165,10 @@ pub enum Founder {
     Bellwing,
     /// The **seedporter** (F3, `design/handoffs/voxel-roster-2026-10-01.md` Brief F3): a
     /// diurnal frugivore that climbs stems and vine-covered faces, glides from grove to
-    /// grove and carries seeds in its gut. The browser's 37-input layout with a cone that
-    /// counts fruit in place of foliage. Diet `[fruit]`.
+    /// grove and carries seeds in its gut. The browser's 37-input v2 prefix with a cone that
+    /// counts fruit in place of foliage. Diet `[fruit, carrion, larva]`.
     Seedporter,
-    /// The **chorister** (roster R3, `design/handoffs/voxel-roster-2026-10-01.md` Brief R3;
+    /// The **Veilhound** (roster R3, `design/handoffs/voxel-roster-2026-10-01.md` Brief R3;
     /// predation-and-flight §2.10, §2.14): a diurnal pack hunter, 1.4 × 0.35 × 0.6 m, built
     /// on the lanternjaw's hunter table and strike machinery with no lure. Packs with a den,
     /// one breeder, provisioned pups and a territory. Diet `[carrion]`.
@@ -183,7 +182,7 @@ pub enum Founder {
     /// **The colonist** (COLONIST-BODY, `design/colony-sim-roadmap-2026-10-19.md` §5 P0 and
     /// §8 Q1–Q2): the colony sim's settler, a biped humanoid about 1 m (8 voxels) tall, a real
     /// animal that walks, eats fruit and meat, sleeps, flees and can be hunted. The seedporter's
-    /// 37-input layout (a cone that counts fruit) on its own ground-walking body. Placed only by
+    /// 37-input v2 prefix (a cone that counts fruit) on its own ground-walking body. Placed only by
     /// a god tool (`founding_count` 0); the colony layer's components attach to it.
     Colonist,
 }
@@ -438,14 +437,14 @@ pub struct Manifest {
     /// Maximum cone ray range, metres; zero for a blind founder.
     pub cone_range_m: f64,
     /// **The cone sees only the foliage its mouth band reaches** (roster R1, the
-    /// loftstrider's interim cone until P2): a foliage crown cell outside
+    /// loftstrider's cone): a foliage crown cell outside
     /// [`crate::Body::mouth_layers`] from the standing face reads as an occluder, not as
     /// foliage. `false` for every other lineage; named in the canonical text only when set.
     pub cone_banded_to_mouth: bool,
     /// **A fruit cone** (F3, the seedporter): the cone's class slot (the browser's
     /// foliage fraction and proximity) counts a ray's first hit only when it is **fruit**
     /// — a crown cell of a stand hanging fruit, or a latticevine face in fruit the ray
-    /// entered; plain foliage is an occluder. Interim until P2.
+    /// entered; plain foliage is an occluder.
     pub cone_counts_fruit: bool,
     /// The bulk density a ground pool's physical height is computed with,
     /// `organic / (cell area × density)`, organic units per cubic metre (D3). An authored
@@ -1115,9 +1114,8 @@ const COLONY_MODULES: [Module; 11] = layout([
     colony_module("BudTarget", &BUD_TARGET_CHANNELS),
 ]);
 
-/// The two shapes the search runtime is compiled for until P3 makes it generic: the
-/// littershredder's and the frondgrazer's inputs and outputs. A test holds them to the
-/// manifests.
+/// The littershredder's and the frondgrazer's input and output widths, including v3
+/// blocks and body actions. A test holds them to the manifests.
 pub const BLIND_INPUTS: usize = 45;
 pub const BLIND_OUTPUTS: usize = 3;
 pub const BROWSER_INPUTS: usize = 72;
@@ -1156,9 +1154,8 @@ const ACTIONS: [Action; 3] = [
 ];
 
 /// The lanternjaw's four actions: the three above, and `lure_effort` (§2.2): its lure is
-/// lit while it is held. Resolved by [`crate::resolve_actions`] for the first three; the
-/// fourth reaches the body through [`crate::Controller::lure`] until P2's contract v3
-/// carries it in the response.
+/// lit while it is held. [`crate::resolve`] routes the fourth into the response's body
+/// actions; the heuristic also has the [`crate::Controller::lure`] hook.
 const LANTERNJAW_ACTIONS: [Action; 4] = [
     ACTIONS[0],
     ACTIONS[1],
@@ -1173,8 +1170,8 @@ const LANTERNJAW_ACTIONS: [Action; 4] = [
 
 /// The bellwing's four actions (F1, predation-and-flight §3.3): the three above and
 /// `lift_effort`, vertical effort in `[-1, 1]`. Forward 0 and lift 0 is a hover. The
-/// fourth reaches the body through [`crate::Controller::lift`], as the lanternjaw's lure
-/// does, until P2's contract v3 carries it in the response.
+/// fourth is routed into the response's body actions by [`crate::resolve`]; the heuristic
+/// also has the [`crate::Controller::lift`] hook.
 const BELLWING_ACTIONS: [Action; 4] = [
     ACTIONS[0],
     ACTIONS[1],
@@ -1187,9 +1184,8 @@ const BELLWING_ACTIONS: [Action; 4] = [
     },
 ];
 
-/// A `[0, 1]` body action (contract v3, proposal §2.3 B). Declared here; P2 wires each to
-/// the body (until then the step reads only forward, turn and feed, and the lure and lift
-/// through the interim seams).
+/// A `[0, 1]` body action (contract v3, proposal §2.3 B), routed by name through
+/// [`crate::resolve`] into the response's body actions.
 const fn body_action(name: &'static str) -> Action {
     Action { name, low: 0.0, high: 1.0, transfer: Transfer::Sigmoid }
 }
@@ -1265,9 +1261,9 @@ const LANTERNJAW_TASTE_RESISTANCES: [(&str, f64); 2] = [("carrion", 0.2), ("grou
 const BROWSER_TASTE_RESISTANCES: [(&str, f64); 3] =
     [("foliage", 0.3), ("wood", 0.8), ("ground", 0.5)];
 
-/// The controller period every founder is sampled at, seconds.
+/// The ordinary walking founders' controller period, seconds (colonists use this too).
 const CONTROLLER_PERIOD_S: f64 = 0.25;
-/// A flyer's controller period (F1): one tick.
+/// The bellwing's controller period (F1): one tick.
 const FLYER_CONTROLLER_PERIOD_S: f64 = cubarium_voxel::DT;
 
 /// The fields of a manifest that are the founder's **physical anchors**, read off its
@@ -1363,12 +1359,8 @@ pub fn cruise_body_lengths_per_s(founder: Founder) -> f64 {
 }
 
 impl Manifest {
-    /// The blind littershredder: 23 inputs, no eyes. The ladder's 0.375 m body (package
-    /// L), cruising at one body length per second.
-    // WX4: the manifests carry no phase input. An asleep body skips its controller, so a
-    // heuristic or trained brain never sees a night it cannot act in; a phase channel
-    // (the day's place, `World::day_phase`) is the next training round's addition, and it
-    // is a new contract when it lands.
+    /// The blind littershredder: a 23-input v2 prefix plus v3 blocks, no eyes. The ladder's
+    /// 0.375 m body (package L), cruising at one body length per second.
     pub fn blind() -> Manifest {
         let a = anchors(Founder::Blind);
         Manifest {
@@ -1431,8 +1423,8 @@ impl Manifest {
         }
     }
 
-    /// The sighted browser: 37 inputs with a three-sector cone. The ladder's 0.75 m body,
-    /// cruising at one body length per second; 2 m ray range and 45 rays.
+    /// The sighted browser: a 37-input v2 prefix with a three-sector cone, plus v3 blocks.
+    /// The ladder's 0.75 m body, cruising at one body length per second; 2 m range and 45 rays.
     pub fn browser() -> Manifest {
         let a = anchors(Founder::Browser);
         Manifest {
@@ -1495,9 +1487,8 @@ impl Manifest {
         }
     }
 
-    /// The lanternjaw (interim): the Browser's layout and cone, its own 1.0 × 0.25 ×
-    /// 0.45 m body cruising at 0.6 BL/s, a carrion taste, and the `lure` action. P2's
-    /// contract v3 replaces it.
+    /// The lanternjaw: the Browser's layout and cone, its own 1.0 × 0.25 ×
+    /// 0.45 m body cruising at 0.6 BL/s, a carrion taste, the `lure` action and v3 blocks.
     pub fn lanternjaw() -> Manifest {
         let a = anchors(Founder::Lanternjaw);
         Manifest {
@@ -1562,7 +1553,7 @@ impl Manifest {
         }
     }
 
-    /// The capgnawer (roster R1): the blind 23-input layout with `Chem(fungal)` — the
+    /// The capgnawer (roster R1): the blind 23-input v2 prefix with `Chem(fungal)` — the
     /// fungal field, sourced by saprotroph cap stock — in the shredder's `Chem(detritus)`
     /// slot; its own anchors (0.25 × 0.21 × 0.19 m) and `Self` references.
     pub fn capgnawer() -> Manifest {
@@ -1598,10 +1589,10 @@ impl Manifest {
         }
     }
 
-    /// The loftstrider (roster R1): the browser's 37-input layout and fan, its own anchors
+    /// The loftstrider (roster R1): the browser's 37-input v2 prefix and fan, its own anchors
     /// (2.2 × 2.2 × 3.4 m, the eye ring at 1.5 m, the mouth band 0.8–3.5 m) and `Self`
     /// references, and a cone that counts only foliage inside its mouth band
-    /// ([`Manifest::cone_banded_to_mouth`]). Interim until P2.
+    /// ([`Manifest::cone_banded_to_mouth`]), plus its v3 blocks.
     pub fn loftstrider() -> Manifest {
         let a = anchors(Founder::Loftstrider);
         let r = SelfReferences::of(Founder::Loftstrider);
@@ -1642,7 +1633,7 @@ impl Manifest {
         }
     }
 
-    /// The ripple-snail (roster R2b): the blind 23-input layout with `Chem(film)` — the
+    /// The ripple-snail (roster R2b): the blind 23-input v2 prefix with `Chem(film)` — the
     /// film field, sourced by the film stock per site — in the shredder's
     /// `Chem(detritus)` slot; its own anchors and `Self` references.
     pub fn ripple_snail() -> Manifest {
@@ -1686,7 +1677,8 @@ impl Manifest {
     /// The bellwing (F1): its own 4-action manifest (`forward`, `turn`, `feed`, `lift`)
     /// and the flyer's layout — `Self` with `altitude` and `ceiling`, `Air`, a nectar
     /// `Taste(1)`, and the downward fan (pitches −80, −50, −20, +10, +40, range 4 m, the
-    /// three sectors) with a `bloom` class (predation-and-flight §3.6). 43 inputs.
+    /// three sectors) with a `bloom` class (predation-and-flight §3.6): 43 v2 prefix inputs,
+    /// plus v3 blocks.
     pub fn bellwing() -> Manifest {
         let a = anchors(Founder::Bellwing);
         let r = SelfReferences::of(Founder::Bellwing);
@@ -1731,10 +1723,10 @@ impl Manifest {
         }
     }
 
-    /// The seedporter (F3): the browser's 37-input layout and three actions, its own
-    /// anchors and `Self` references, and a cone that counts the fruit stock in view
+    /// The seedporter (F3): the browser's 37-input v2 prefix, its v3 blocks and sprint
+    /// action, its own anchors and `Self` references, and a cone that counts the fruit stock in view
     /// (lanternberry stands and latticevine faces in fruit) where the browser's counts
-    /// foliage. Interim until P2. Its taste reads fruit in the mouth's reach.
+    /// foliage. Its taste reads fruit in the mouth's reach.
     pub fn seedporter() -> Manifest {
         let a = anchors(Founder::Seedporter);
         let r = SelfReferences::of(Founder::Seedporter);
@@ -1778,7 +1770,7 @@ impl Manifest {
         }
     }
 
-    /// The colonist (COLONIST-BODY): the seedporter's layout (the browser's 37 inputs with a
+    /// The colonist (COLONIST-BODY): the seedporter's layout (the browser's 37-input v2 prefix with a
     /// cone that counts fruit, its taste reading fruit in the mouth's reach, the sprint action)
     /// on the colonist's own anchors and `Self` references, and the plain one-item menu. Its
     /// forager is the seedporter's, on this layout ([`crate::controller::FruitForager`]).
@@ -1820,10 +1812,10 @@ impl Manifest {
         }
     }
 
-    /// The chorister (roster R3): the lanternjaw's layout on its own anchors and `Self`
+    /// The Veilhound (roster R3): the lanternjaw's layout on its own anchors and `Self`
     /// references, **without the lure** (Brief R3: the lanternjaw's strike machinery, no
-    /// lure). Interim until P2.
-    // The lanternjaw's manifest with the walkers' three actions, on the chorister's
+    /// lure), plus its v3 blocks and sprint action.
+    // The lanternjaw's manifest with the three local actions and sprint, on the Veilhound's
     // physiology.
     pub fn chorister() -> Manifest {
         let a = anchors(Founder::Chorister);

@@ -25,7 +25,8 @@
 //! style indices are equal — kept across rebuilds.
 
 use cubarium_voxel_flora::Site;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
+use std::collections::BTreeSet;
 
 use crate::sink::gpu::pack_timer::lap;
 
@@ -242,6 +243,9 @@ pub(crate) struct Inc {
     ground: Vec<(Site, [u8; 4])>,
     /// Each film mark's site and level last rebuild.
     film: Vec<(Site, u8)>,
+    film_moving: FxHashSet<Site>,
+    seed_expiries: BTreeSet<(u64, Site)>,
+    ground_tick: u64,
     pub(crate) reset: bool,
     started: bool,
     /// DIG-512: where the terrain's solidity moved since the last rebuild
@@ -249,6 +253,78 @@ pub(crate) struct Inc {
     pub(crate) touch: Option<Touch>,
     /// Each species' model reach ([`Reach`]), of the library it was read off.
     reach: Option<(usize, Vec<Option<Reach>>)>,
+    /// RB-PACK: what the stands were at the last rebuild, by index ([`note_stands`]), and per
+    /// index whether this rebuild's stand there is the same value; `same_ok` when the rest of
+    /// what a stand's drawing reads did not move either (the flora config, the library, the
+    /// turn): only then does `same` let a stand skip its inputs ([`stands`]).
+    prev: Vec<Stand>,
+    pub(crate) same: Vec<bool>,
+    pub(crate) same_ok: bool,
+    config: Option<cubarium_voxel_flora::FloraConfig>,
+    lib_key: usize,
+    turn: Option<bool>,
+    /// RB-PACK: per index, the claimant slot of the stand there at the last rebuild when it
+    /// was drawn by its model ([`NO_FAST`] otherwise), and per slot the plant over a plant
+    /// beneath (`species`, wood bits, id) its drawing read ([`over_cells`]).
+    fast_slot: Vec<u32>,
+    top_of_slot: Vec<Option<(Species, u64, u64)>>,
+}
+
+impl Inc {
+    /// The rebuild's sequence number (one more each rebuild; it starts again with the state).
+    pub(crate) fn seq(&self) -> u64 {
+        self.seen
+    }
+}
+
+/// No claimant slot a stand may keep by [`Inc::same`] ([`Inc::fast_slot`]).
+const NO_FAST: u32 = u32::MAX;
+
+/// RB-PACK: note which of `flora`'s stands are the same values, at the same index, as at the
+/// last rebuild ([`Inc::same`]), and whether the rest of what their drawing reads held.
+/// Exact by construction: a stand's model, inputs and foliage discs are functions of its own
+/// value, the flora config, the library and the turn (and, for the plant beneath, the plant
+/// over it; for a fungus, its neighbours and the terrain; for a glowcap, the ground: those
+/// [`stands`] never skips).
+fn note_stands(inc: &mut Inc, flora: FloraView<'_>, lib: Option<&ModelLibrary>, turn: bool) {
+    let lib_key = lib.map_or(0, |l| l as *const ModelLibrary as usize);
+    let config_same = inc.config.as_ref() == Some(flora.config);
+    if !config_same {
+        inc.config = Some(flora.config.clone());
+    }
+    inc.same_ok = config_same && inc.lib_key == lib_key && inc.turn == Some(turn);
+    inc.lib_key = lib_key;
+    inc.turn = Some(turn);
+    let n = flora.stands.len();
+    inc.same.clear();
+    inc.same.reserve(n);
+    let have = inc.prev.len().min(n);
+    crate::sink::gpu::pack_timer::count!("#stand compares", have);
+    for (p, s) in inc.prev[..have].iter_mut().zip(&flora.stands[..have]) {
+        let eq = p == s;
+        if !eq {
+            *p = *s;
+        }
+        inc.same.push(eq);
+    }
+    inc.prev.truncate(n);
+    inc.prev.extend_from_slice(&flora.stands[have..]);
+    inc.same.resize(n, false);
+}
+
+/// **STEP3-FLORA: the marks-only rebuild compares no stand.** It stamps no stand
+/// ([`Stands::set_marks_only`]), so nothing reads [`Inc::same`] or what [`note_stands`] keeps:
+/// they are let go, and a rebuild that draws stands again starts their comparison afresh
+/// (every stand read, as after a reset), so no stale `same` can keep a stand.
+fn forget_stands(inc: &mut Inc) {
+    // Let go of the copies too (a whole stand list's worth), not only their contents.
+    inc.prev = Vec::new();
+    inc.same = Vec::new();
+    inc.fast_slot = Vec::new();
+    inc.same_ok = false;
+    inc.config = None;
+    inc.turn = None;
+    crate::sink::gpu::pack_timer::count!("#stand compares", 0);
 }
 
 /// **What a terrain edit can move of the stands** (DIG-512). A claimant reads the terrain
@@ -358,12 +434,13 @@ fn reaches(lib: &ModelLibrary) -> Vec<Option<Reach>> {
 }
 
 /// One change-only rebuild.
-pub(super) fn rebuild(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>, lib: Option<&ModelLibrary>) {
+pub(super) fn rebuild(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>, lib: Option<&ModelLibrary>, sites: Option<&[Site]>) {
     let mut inc = s.inc.take().expect("an incremental rebuild");
     inc.dirty.clear();
     inc.changed.clear();
     // A rebuild from nothing restamps everything anyway.
     let touch = inc.touch.take().filter(|_| !inc.reset && inc.started);
+    let sites = sites.filter(|_| inc.started && !inc.reset && flora.tick >= inc.ground_tick);
     if inc.reset || !inc.started {
         // From nothing: every cell stamped so far is dirty, every claimant goes.
         for &i in &s.stamped {
@@ -392,16 +469,32 @@ pub(super) fn rebuild(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>
         // it: it restamps (and keeps its claims where nothing moved).
         inc.vine_key = None;
     }
+    let turn = s.turn;
+    if s.marks_only {
+        forget_stands(&mut inc);
+    } else {
+        note_stands(&mut inc, flora, lib, turn);
+    }
     s.inc = Some(inc);
+    lap!("stand same");
 
-    stands(s, view, flora, lib, touch.as_ref());
+    if !s.marks_only {
+        stands(s, view, flora, lib, touch.as_ref());
+    }
     lap!("stand keys");
-    marks(s, view, flora, touch.as_ref());
+    if let Some(sites) = sites {
+        marks_at_sites(s, view, flora, touch.as_ref(), sites);
+    } else {
+        marks(s, view, flora, touch.as_ref());
+    }
+    s.inc.as_mut().unwrap().ground_tick = flora.tick;
     lap!("marks");
     if s.vine_cells {
         vines(s, view, flora);
     }
+    lap!("vines");
     resolve(s);
+    lap!("resolve");
 
     // A style table grown far past what is live (stands without a model renaming their
     // colours) starts again next rebuild.
@@ -487,8 +580,41 @@ fn stands(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>, lib: Optio
         }
         _ => None,
     };
+    // RB-PACK: a stand the same value at the same index as at the last rebuild, drawn then by
+    // its model, keeps its claims without reading its inputs again (they are functions of
+    // its value, `note_stands`) — unless a terrain edit reaches the stands this rebuild.
+    let fast = touch.is_none() && lib.is_some() && inc(s).same_ok;
+    let mut fast_slot = std::mem::take(&mut inc(s).fast_slot);
+    let prev_fast = std::mem::take(&mut fast_slot);
+    fast_slot.resize(flora.stands.len(), NO_FAST);
+    let this_gen = s.foliage_gen;
+    let mut fast_n = 0usize;
+    // Stand claimants seen this rebuild: when every one kept is, none is gone.
+    let mut visited = 0usize;
     for (k, stand) in flora.stands.iter().enumerate() {
         let site = stand.site;
+        if fast
+            && inc(s).same[k]
+            && let Some(&slot) = prev_fast.get(k).filter(|&&slot| slot != NO_FAST)
+            && stand.place != cubarium_voxel_flora::FaceLayer::Fungus
+            && stand.species != Species::Glowcap
+            && (stand.place != cubarium_voxel_flora::FaceLayer::Under
+                || inc(s).top_of_slot.get(slot as usize).copied().flatten()
+                    == flora.stand_at(site).map(|t| (t.species, t.wood.to_bits(), t.id)))
+            && s.foliage_settled(stand.id, this_gen)
+        {
+            let i = inc(s);
+            debug_assert_eq!(i.by_stand.get(&stand.id), Some(&slot));
+            if i.k_of_slot.len() <= slot as usize {
+                i.k_of_slot.resize(slot as usize + 1, 0);
+            }
+            i.k_of_slot[slot as usize] = k as u32;
+            i.claimants[slot as usize].seen = seen;
+            fast_slot[k] = slot;
+            fast_n += 1;
+            visited += 1;
+            continue;
+        }
         // In `FloraView::stands`' own order, which the full rebuild places in: by site, then
         // by the stand's place on its face (`Stand::place`: the top plant, its fungus, the
         // plant beneath). Two plants share a face's species layer, so the place and not the
@@ -517,6 +643,7 @@ fn stands(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>, lib: Optio
         i.k_of_slot[slot as usize] = k as u32;
         let c = &mut i.claimants[slot as usize];
         c.seen = seen;
+        visited += 1;
         if c.order != order {
             // The face's two plants swapped places: what it claims resolves again in its
             // new order, even if its cells hold.
@@ -553,6 +680,18 @@ fn stands(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>, lib: Optio
                         // A fungus's drawn face: the support faces one column round its site.
                         || t.hits(width, (sx - 1, sx + 1), (sy, sy + 1), (sz - 1, sz + 1))
                 });
+                // RB-PACK: what the next rebuild may keep this stand by.
+                let top = (stand.place == cubarium_voxel_flora::FaceLayer::Under)
+                    .then(|| flora.stand_at(site).map(|t| (t.species, t.wood.to_bits(), t.id)))
+                    .flatten();
+                {
+                    let i = inc(s);
+                    if i.top_of_slot.len() <= slot as usize {
+                        i.top_of_slot.resize(slot as usize + 1, None);
+                    }
+                    i.top_of_slot[slot as usize] = top;
+                }
+                fast_slot[k] = slot;
                 if held && !touched {
                     continue;
                 }
@@ -582,13 +721,21 @@ fn stands(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>, lib: Optio
         }
     }
     s.placing = 0;
+    crate::sink::gpu::pack_timer::count!("#stands kept", fast_n);
+    crate::sink::gpu::pack_timer::count!("#stands read", flora.stands.len() - fast_n);
+    lap!("stand loop");
     let i = inc(s);
-    let gone: Vec<(u64, u32)> = i
-        .by_stand
-        .iter()
-        .filter(|(_, slot)| i.claimants[**slot as usize].seen != seen)
-        .map(|(&id, &slot)| (id, slot))
-        .collect();
+    i.fast_slot = fast_slot;
+    // RB-PACK: the scan over every claimant only when some were not seen.
+    let gone: Vec<(u64, u32)> = if visited == i.by_stand.len() {
+        Vec::new()
+    } else {
+        i.by_stand
+            .iter()
+            .filter(|(_, slot)| i.claimants[**slot as usize].seen != seen)
+            .map(|(&id, &slot)| (id, slot))
+            .collect()
+    };
     for (id, slot) in gone {
         i.by_stand.remove(&id);
         drop_claimant(i, slot);
@@ -639,14 +786,104 @@ fn mark(
     }
 }
 
+fn ground_change(s: &mut Stands, view: &VoxelView<'_>, site: Site, was: [u8; 4], now: [u8; 4], force: bool) {
+    let passes: [(usize, u64, StyleId, fn() -> Style, fn(u16) -> Part); 3] = [
+        (0, LOGS, StyleId::Log, log_style, Part::Log),
+        (1, LITTER, StyleId::Litter, litter_style, Part::Litter),
+        (2, CARRION, StyleId::Carrion, carrion_style, Part::Carrion),
+    ];
+    for (k, pass, id, style, part) in passes {
+        if was[k] != now[k] || (force && now[k] != 0) {
+            mark(s, view, pass, site, (now[k] != 0).then(|| (id, style())), part);
+        }
+    }
+    if was[3] != now[3] || (force && now[3] != 0) {
+        let style = now[3]
+            .checked_sub(1)
+            .and_then(|i| Species::ALL.get(usize::from(i)))
+            .map(|&sp| (StyleId::Seed(sp.index() as u8), seed_style(sp)));
+        mark(s, view, SEEDS, site, style, Part::Sprout);
+    }
+}
+
+fn seed_expiry(g: &cubarium_voxel_flora::Ground, marks: [u8; 4], flora: FloraView<'_>) -> Option<u64> {
+    let (species, at) = g.last_landing?;
+    if marks[3] != species.index() as u8 + 1 { return None }
+    let recent = (flora.config.seed_mark_recent_s * f64::from(cubarium_voxel::TICK_HZ)).round() as u64;
+    at.checked_add(recent)?.checked_add(1).filter(|&when| when > flora.tick)
+}
+
+fn patch_site<T: Copy>(list: &mut Vec<(Site, T)>, site: Site, value: Option<T>) -> Option<T> {
+    match (list.binary_search_by_key(&site, |p| p.0), value) {
+        (Ok(i), Some(v)) => Some(std::mem::replace(&mut list[i].1, v)),
+        (Ok(i), None) => Some(list.remove(i).1),
+        (Err(i), Some(v)) => { list.insert(i, (site, v)); None }
+        (Err(_), None) => None,
+    }
+}
+
+fn marks_at_sites(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>, touch: Option<&Touch>, changed: &[Site]) {
+    let k = s.film_step();
+    let mut sites = changed.to_vec();
+    while let Some(&(at, site)) = inc(s).seed_expiries.first() {
+        if at > flora.tick { break }
+        inc(s).seed_expiries.pop_first();
+        sites.push(site);
+    }
+    sites.extend(inc(s).film_moving.iter().copied());
+    if let Some(t) = touch {
+        sites.extend(t.cells.iter().filter_map(|&(x, y, z)| Some(Site { x, y: y.checked_sub(1)?, z })));
+    }
+    sites.sort_unstable();
+    sites.dedup();
+    crate::sink::gpu::pack_timer::count!("#mark sites", sites.len());
+    for site in sites {
+        let g = flora.ground_at(site);
+        let now = g.map(|g| cubarium_session::view_state::ground_marks(g, flora.tick, flora.config));
+        let was = patch_site(&mut inc(s).ground, site, now).unwrap_or_default();
+        let now = now.unwrap_or_default();
+        let force = touch.is_some_and(|t| t.over(s.width, site));
+        if let Some(at) = g.and_then(|g| seed_expiry(g, now, flora)) {
+            inc(s).seed_expiries.insert((at, site));
+        }
+        if was != now || force {
+            ground_change(s, view, site, was, now, force);
+        }
+        let target = g.filter(|g| g.film > 0.0).map(|g| cubarium_session::view_state::film_strength(g.film, flora.config));
+        let old = s.film_drawn.binary_search_by_key(&site, |p| p.0).ok().map(|i| s.film_drawn[i].1);
+        let from = old.unwrap_or_default();
+        let drawn = match target {
+            Some(t) if k >= 1.0 => Some(t),
+            Some(t) => Some(from + (t - from) * k),
+            None => Some(from * (1.0 - k)).filter(|d| d * FILM_LEVELS >= 0.5),
+        };
+        if drawn != target { inc(s).film_moving.insert(site); } else { inc(s).film_moving.remove(&site); }
+        if old != drawn { patch_site(&mut s.film_drawn, site, drawn); }
+        let level = drawn.map(film_level);
+        if old.map(film_level) != level || (force && level.is_some()) {
+            patch_site(&mut inc(s).film, site, level);
+            film_change(s, view, site, level);
+        }
+    }
+}
+
+fn film_change(s: &mut Stands, view: &VoxelView<'_>, site: Site, level: Option<u8>) {
+    let style = level.map(|l| (StyleId::Film(l), film_style(f32::from(l) / FILM_LEVELS)));
+    mark(s, view, FILM, site, style, Part::Film);
+}
+
 fn marks(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>, touch: Option<&Touch>) {
     // Logs, litter, carrion and seed marks: each ground site's state against last
     // rebuild's, both in site order.
     let width = s.width;
     let old = std::mem::take(&mut inc(s).ground);
     let mut new: Vec<(Site, [u8; 4])> = Vec::with_capacity(flora.ground.len());
+    inc(s).seed_expiries.clear();
+    crate::sink::gpu::pack_timer::count!("#mark sites", flora.ground.len());
     for g in flora.ground {
-        new.push((g.site, cubarium_session::view_state::ground_marks(g, flora.tick, flora.config)));
+        let value = cubarium_session::view_state::ground_marks(g, flora.tick, flora.config);
+        if let Some(at) = seed_expiry(g, value, flora) { inc(s).seed_expiries.insert((at, g.site)); }
+        new.push((g.site, value));
     }
     let mut changes: Vec<(Site, [u8; 4], [u8; 4])> = Vec::new();
     // DIG-512: the sites whose mark cell flipped, placed again whatever their state.
@@ -685,28 +922,22 @@ fn marks(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>, touch: Opti
     let changes = changes.into_iter().map(|(site, was, now)| (site, was, now, false));
     let forced = forced.into_iter().map(|(site, now)| (site, now, now, true));
     for (site, was, now, force) in changes.chain(forced) {
-        let passes: [(usize, u64, StyleId, fn() -> Style, fn(u16) -> Part); 3] = [
-            (0, LOGS, StyleId::Log, log_style, Part::Log),
-            (1, LITTER, StyleId::Litter, litter_style, Part::Litter),
-            (2, CARRION, StyleId::Carrion, carrion_style, Part::Carrion),
-        ];
-        for (k, pass, id, style, part) in passes {
-            if was[k] != now[k] || (force && now[k] != 0) {
-                mark(s, view, pass, site, (now[k] != 0).then(|| (id, style())), part);
-            }
-        }
-        if was[3] != now[3] || (force && now[3] != 0) {
-            let style = now[3]
-                .checked_sub(1)
-                .and_then(|i| Species::ALL.get(usize::from(i)))
-                .map(|&sp| (StyleId::Seed(sp.index() as u8), seed_style(sp)));
-            mark(s, view, SEEDS, site, style, Part::Sprout);
-        }
+        ground_change(s, view, site, was, now, force);
     }
 
     lap!("ground marks");
     // Film: every drawn mark, at its level.
     s.ease_film_marks(flora);
+    let mut moving = std::mem::take(&mut inc(s).film_moving);
+    moving.clear();
+    let mut ground = flora.ground.iter().peekable();
+    for &(site, drawn) in &s.film_drawn {
+        while ground.peek().is_some_and(|g| g.site < site) { ground.next(); }
+        let target = ground.peek().filter(|g| g.site == site && g.film > 0.0)
+            .map(|g| cubarium_session::view_state::film_strength(g.film, flora.config));
+        if Some(drawn) != target { moving.insert(site); }
+    }
+    inc(s).film_moving = moving;
     lap!("film ease");
     let old = std::mem::take(&mut inc(s).film);
     let new: Vec<(Site, u8)> = s.film_drawn.iter().map(|&(site, d)| (site, film_level(d))).collect();
@@ -747,8 +978,7 @@ fn marks(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>, touch: Opti
     }
     inc(s).film = new;
     for (site, level) in changes {
-        let style = level.map(|l| (StyleId::Film(l), film_style(f32::from(l) / FILM_LEVELS)));
-        mark(s, view, FILM, site, style, Part::Film);
+        film_change(s, view, site, level);
     }
 }
 

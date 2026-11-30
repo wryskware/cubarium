@@ -1,19 +1,27 @@
 class_name ColonyHud
 extends Control
-## **The colony HUD** (ORDERS-UI-SHELL, the Godot half of the orders brief of 2026-10-22): the
-## brush and its ring, each order's mark with its line on hover and its card (kind, targets,
-## priority dots, cancel), drones en route, the AI log, the colonist bar and a dev menu.
-## Every visual is interim, made from the neon kit as it is (colony_look.gd names them);
-## bindings are colony_bindings.gd's, words colony_words.gd's.
+## **The colony HUD** (ORDERS-UI-SHELL; its look is Wrysk's pick of 2026-11-23, round 5's
+## option F, "the rail layout, in cyber frames": design/ui/design-language.md). Bracket frames
+## over the world: the tools top left, the clock top right, a narrow rail down the right with
+## every colonist's id, job and mark that slides out to the full table when a colonist is
+## picked, and the AI log as one line at the bottom right that opens to its last lines. The
+## order card shows only while an order is hovered or pinned. Under the frames: the brush and
+## its ring, each order's mark with its line on hover, drones en route, and a dev menu.
+## The layout is colony_hud.tscn (every frame and its parts, from ui/neon/); this script fills
+## it. Bindings are colony_bindings.gd's, words colony_words.gd's.
 ##
 ## Wiring (main.gd): `setup(session, view)` with the WorldView (or a test's fake: it needs
 ## `free_pick()`, `world_screen(Vector3 voxels) -> Vector2`, `animal_screen(id)`,
 ## `set_focus(Vector3 voxels)`, `follow(id)`, `free_focus()`), then `set_active(on)`. The
 ## WorldView routes pointer and key input here first (`tool_input`, `tool_key`); Esc goes
-## through `escape()`. Positions it hands over are its own (viewport) pixels.
+## through `escape()`. Positions it hands over are its own (viewport) pixels. main.gd places
+## the animal panel under the tools (`inspect_top`) and tells the HUD of a world pick
+## (`pick_colonist`).
 ##
 ## Polling: `query("colony")` every REFRESH_S on main.gd's refresh pattern (inspect panel,
-## `_on_show_in_world`): a timer in `_process`, one query per tick of it, nothing waits.
+## `_on_show_in_world`): a timer in `_process`, one query per tick of it, nothing waits. The
+## clock reads the published snapshot (`query("clock")`, as the tabbed page's) and
+## `session.status()`, which never wait on the sim.
 ##
 ## Nothing waits on the sim (HUD-NONBLOCK): the colony read and every edit go out with the
 ## session's `query_send` / `edit_send` and their replies are taken on later frames
@@ -24,6 +32,10 @@ extends Control
 ## never comes is told in the AI log ("lost_*" lines), never as a refusal.
 
 signal follow_requested(id: int)
+## The rail's shortcut to the Colonists page (a click on the rail's title): the picked
+## colonist's id, or −1 with none picked. The rail shows its hint only while something is
+## connected here (the page is another package).
+signal colonists_page_requested(id: int)
 
 const Bindings := preload("res://ui/colony/colony_bindings.gd")
 const Words := preload("res://ui/colony/colony_words.gd")
@@ -32,23 +44,36 @@ const Log := preload("res://ui/colony/colony_log.gd")
 const Brush := preload("res://ui/colony/colony_brush.gd")
 const Dev := preload("res://ui/colony/colony_dev.gd")
 const Kit := preload("res://ui/colony/colony_kit.gd")
-const THEME := preload("res://ui/neon/neon_theme.tres")
+const PickClicks := preload("res://ui/colony/pick_clicks.gd")
+const RowScene := preload("res://ui/colony/colony_table_row.tscn")
 
 const REFRESH_S := 0.5
 const TICK_HZ := 20.0
 const LOG_MAX := 40
-const LOG_ROWS := 7
-const LOG_WIDTH := 660
 const HINT_S := 2.5
 ## A colonist's mark sits this far (px) above its body's screen point.
 const COLONIST_MARK_LIFT := 26.0
-## The colonist bar's interim fit: its top and right margins, its clearance from the tools
-## column, the gap between chips, and how many rows show before it scrolls.
-const BAR_TOP := 40.0
-const BAR_MARGIN := 40.0
-const BAR_CLEAR := 24.0
-const BAR_SEPARATION := 12
-const BAR_ROWS := 3
+## Round 5 option F's measures (design/ui/round5/index.html, `hudF`): the frames' margin from
+## the screen's edges, the room between neighbouring frames (their brackets sit 6 px outside
+## and must not touch: about 30 px), the rail's width at rest and the table's when it is out,
+## a row's height, and how long the slide takes.
+const EDGE := 24.0
+const RAIL_TOP_GAP := 34.0
+const FRAME_GAP := 30.0
+const RAIL_W := 290.0
+const TABLE_W := 600.0
+const ROW_H := 30.0
+const RAIL_SLIDE_S := 0.15
+## The table's inner margins, at rest (the rail) and out (the table): left, top, right, bottom.
+const RAIL_MARGINS := [12, 12, 18, 12]
+const TABLE_MARGINS := [14, 12, 24, 12]
+## The open log's height, and its lines' text width (the frame's 700 less its margins and the
+## time column).
+const LOG_OPEN_H := 268.0
+const LOG_TEXT_W := 580.0
+const CARD_STATE_W := 396.0
+## The animal panel sits this far under the left column's frames.
+const INSPECT_GAP := 38.0
 
 var session = null
 var view = null
@@ -71,6 +96,10 @@ var pointer := Vector2(-1, -1)
 var hovered := {}
 ## The order whose card is pinned open (−1: the card follows the hover).
 var pinned := -1
+## The picked colonist (−1 none): picked, the rail is out as the full table.
+var picked := -1
+## The AI log open to its last lines (else folded to its newest line).
+var log_open := false
 ## Dev: the box tool's kind ("" off) and its press cell.
 var dev_box := ""
 var dev_box_from = null
@@ -83,39 +112,71 @@ var _right_at := Vector2.ZERO
 var _right_moved := false
 var _hint_left := 0.0
 var _log_scroll_frames := 0
+## The rail's slide, 0 (rail) to 1 (table), and the mode its rows are drawn in.
+var _rail_t := 0.0
+var _table_mode := false
+## The game clock as the log stamps it ("06:24"; "" before the first read).
+var _clock_text := ""
 
 var overlay: Control
 var marks: Control
 var ring: Control
+var tools: Control
 var brush_button: BaseButton
-## STATIONS-A: place a hunter's rack blueprint (one click on the ground's top).
-var rack_button: BaseButton
-## LATRINE: place a latrine blueprint, as the rack's (one click on the ground's top).
-var latrine_button: BaseButton
+## PLAN-VIEW: the plan view (ui/colony/plan_view.tscn), where all building and beacon placing
+## happens; its rows here open it (Build and Beacon on their tabs).
+var plan: PlanView
+var plan_rows := {}
 var radius_label: Label
-## The colonist bar: chips in a wrapping row inside a scroll (see `_layout_bar`).
-var bar: HFlowContainer
-var bar_scroll: ScrollContainer
-var tools: VBoxContainer
-var log_box: PanelContainer
+var clock: Control
+var rail: Control
+var rail_rows: VBoxContainer
+var log_line: Control
+var log_box: Control
 var log_scroll: ScrollContainer
 var log_rows: VBoxContainer
-var card: PanelContainer
+var card: Control
 var card_title: Label
 var card_count: Label
 var card_state: Label
+var card_mark: NeonMark
 var card_dots: Control
 var card_cancel: BaseButton
 var card_id := -1
-var tip: PanelContainer
+## Frame work done only on change (APP-UI-FRAME): the shown camera this frame (_camera_key),
+## what the overlay was last drawn from, and what the order marks were last placed from.
+var _frame_camera: Variant = null
+var _unknown_camera := 0
+var _overlay_key: Array = []
+var _overlay_reply = null
+var _overlay_live := false
+var _drones_out := false
+var _marks_key: Array = []
+var _marks_reply = null
+## Overlay redraws asked for (tests count them).
+var overlay_redraws := 0
+## The order (and priority levels) the card's words were last written from (_place_card).
+var _card_order := {}
+var _card_knobs := {}
+var tip: Control
 var tip_label: Label
-var hint_box: PanelContainer
+var hint_box: Control
 var hint_label: Label
-var dev_menu: PanelContainer
+## SHADE-LIVE: the plan shading slider's steps (0 to 100 % in fives).
+const SHADING_STEPS := 20
+var dev_menu: Control
 var dev_instant: BaseButton
-var _glyphs := {}  # "d<id>" or "c<id>" -> Label
-var _chips := {}   # colonist id -> chip
+## SHADE-LIVE: the dev menu's plan shading row: its slider (21 stops, 0 to 100 % in fives) and
+## the share shown; the dev menu's world tools, hidden inside the plan view.
+var dev_shading: Control
+var dev_shading_value: Label
+var _dev_world_only: Array = []
+var _glyphs := {}  # "d<id>" or "c<id>" -> Label (its NeonMark child draws it)
+var _rows := {}    # colonist id -> its table row
 var _ring_chips: Array = []
+## The brush's and the dev box's presses and releases, each waiting for the renderer's pick at
+## its own picture pixel (the review's finding 2, as in the plan view; pick_clicks.gd).
+var _picks := PickClicks.new(_on_pick_click)
 ## The colony read in flight (−1 none), and edits in flight: ticket -> {"on_ok", "on_refused"}.
 var _colony_ticket := -1
 var _colony_read := 0
@@ -128,23 +189,30 @@ var _said := {}
 var _edit_read := {}
 ## Unknown mark lines wait for the stroke tickets out when they were first seen.
 var _held_log: Array = []
+## Other panels the card and the hover line keep off (`avoid`).
+var _avoid: Array = []
 
 
 func _ready() -> void:
-	theme = THEME
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	_build()
+	_bind()
 	visible = active
 
 
 # --- the contract ---------------------------------------------------------------------------
 
 func setup(p_session, p_view) -> void:
+	if p_view != view:
+		_picks.drop()
 	session = p_session
 	view = p_view
+	_picks.view = p_view
 	brush.session = p_session
 	brush.picker = p_view
+	if plan != null:
+		plan.setup(self, p_session, p_view)
+	_sync_dev_shading()
 
 
 func set_active(on: bool) -> void:
@@ -153,22 +221,31 @@ func set_active(on: bool) -> void:
 	active = on
 	visible = on
 	if not on:
+		set_plan_open(false)
 		brush.disarm()
 		dev_box = ""
+		_picks.drop()
 		pinned = -1
 	else:
 		_read_world()
 		_since = REFRESH_S
+		_sync_clock()
 	_sync_controls()
 
 
 ## A new world (load or founding): forget the old one's orders and log.
 func reset() -> void:
+	set_plan_open(false)
+	if plan != null:
+		plan.forget()
 	reply = {}
 	entries = []
 	cancelled = {}
 	pinned = -1
+	picked = -1
+	log_open = false
 	brush.forget()
+	_picks.drop()
 	_edit_of = {}
 	_said = {}
 	_edit_read = {}
@@ -180,31 +257,46 @@ func reset() -> void:
 	for k in _glyphs.keys():
 		_glyphs[k].queue_free()
 	_glyphs = {}
-	for k in _chips.keys():
-		_chips[k].queue_free()
-	_chips = {}
+	for k in _rows.keys():
+		_rows[k].queue_free()
+	_rows = {}
 	for c in log_rows.get_children():
 		c.queue_free()
+	_sync_log_line()
 	if active:
 		_read_world()
 
 
-## Esc: close the ring, else disarm the brush or the dev box, else unpin the card. True when it
-## did one of those (the shell's Esc stops there).
+## Esc: close the ring, else disarm the brush or the dev box, else unpin the card, else fold
+## the open log, else fold the table back to the rail. True when it did one of those (the
+## shell's Esc stops there).
 func escape() -> bool:
 	if not active:
 		return false
+	# PLAN-VIEW: Esc first closes what is open inside the plan view, then leaves it.
+	if plan_open():
+		if not plan.escape():
+			set_plan_open(false)
+		return true
 	if brush.state == Brush.State.RING:
 		brush.cancel()
+		_picks.drop()
 		_sync_controls()
 		return true
 	if brush.armed or dev_box != "":
 		brush.disarm()
 		dev_box = ""
+		_picks.drop()
 		_sync_controls()
 		return true
 	if pinned >= 0:
 		pinned = -1
+		return true
+	if log_open:
+		set_log_open(false)
+		return true
+	if picked >= 0:
+		pick_colonist(-1)
 		return true
 	return false
 
@@ -214,13 +306,18 @@ func escape() -> bool:
 func tool_input(event: InputEvent) -> bool:
 	if not active or not is_visible_in_tree():
 		return false
+	if plan_open():
+		return plan.tool_input(event)
 	if event is InputEventMouseMotion:
 		pointer = _to_local(event.position)
 		if event.button_mask & MOUSE_BUTTON_MASK_RIGHT and pointer.distance_to(_right_at) > Bindings.CLICK_SLOP_PX:
 			_right_moved = true
 		if brush.state != Brush.State.IDLE:
-			brush.motion(pointer)
-			_sync_ring()
+			# A release still waiting for its pick ends the stroke where it was let go: the ring
+			# takes no motion after it.
+			if not _picks.waiting():
+				brush.motion(pointer)
+				_sync_ring()
 			return true
 		return dev_box != "" and dev_box_from != null
 	if not (event is InputEventMouseButton):
@@ -239,22 +336,19 @@ func tool_input(event: InputEvent) -> bool:
 			_right_moved = false
 		elif brush.armed and not _right_moved:
 			brush.disarm()
+			_picks.drop()
 			_sync_controls()
 		# The view keeps its orbit state either way.
 		return false
 	if event.button_index != Bindings.MOUSE["paint"]:
 		return false
+	# The renderer's pick is a frame behind the pointer: a press or release waits for the pick at
+	# its own picture pixel (`_on_pick_click`), so a quick move and click acts where it was made.
 	if dev_box != "":
-		_dev_box_input(event)
+		_picks.add(event.pressed, event.position, {"tool": "dev_box", "shift": event.shift_pressed})
 		return true
 	if brush.armed:
-		if event.pressed:
-			brush.press(at)
-			_after_brush(at)
-		else:
-			var sent := brush.release(at)
-			_after_release(sent, at)
-		_sync_ring()
+		_picks.add(event.pressed, event.position, {"tool": "brush", "at": at})
 		return true
 	if event.pressed and hovered.has("designation"):
 		pinned = int(hovered["designation"])
@@ -268,8 +362,29 @@ func tool_input(event: InputEvent) -> bool:
 func tool_key(event: InputEventKey) -> bool:
 	if not active or not event.pressed or event.echo:
 		return false
+	# PLAN-VIEW: Tab opens and leaves it; inside, its tools' keys come first.
+	if Bindings.is_key("plan_view", event):
+		set_plan_open(not plan_open())
+		return true
+	# Inside the plan view only its keys run: the HUD's (a priority key on the order last hovered
+	# under it, say) stay out until it is left.
+	if plan_open():
+		# SHADE-LIVE: the dev menu opens inside the plan view too (its plan shading row is for
+		# looking at the plan view); the plan view's keys come first.
+		if plan.tool_key(event):
+			return true
+		if Bindings.is_key("dev_menu", event):
+			_toggle_dev_menu()
+			return true
+		return false
+	if Bindings.is_key("build", event) or Bindings.is_key("beacon", event):
+		set_plan_open(true, "build" if Bindings.is_key("build", event) else "beacons")
+		return true
 	if Bindings.is_key("arm", event):
 		_toggle_brush()
+		return true
+	if Bindings.is_key("log", event):
+		set_log_open(not log_open)
 		return true
 	if Bindings.is_key("size_down", event) or Bindings.is_key("size_up", event):
 		brush.resize(-1 if Bindings.is_key("size_down", event) else 1)
@@ -282,11 +397,103 @@ func tool_key(event: InputEventKey) -> bool:
 			return true
 		return false
 	if Bindings.is_key("dev_menu", event):
-		dev_menu.visible = not dev_menu.visible
-		if not dev_menu.visible:
-			dev_box = ""
+		_toggle_dev_menu()
 		return true
 	return false
+
+
+func _toggle_dev_menu() -> void:
+	dev_menu.visible = not dev_menu.visible
+	if not dev_menu.visible:
+		dev_box = ""
+		_picks.drop()
+	else:
+		_sync_dev_shading()
+		_sync_dev_models()
+		_sync_hud_frames()
+
+
+## Pick colonist `id` (−1: none): the rail slides out to the full table with its row
+## selected; none folds it back. An id the colony doesn't have picks nothing. True when the
+## pick changed.
+func pick_colonist(id: int) -> bool:
+	if id >= 0 and _colonist(id).is_empty():
+		return false
+	if id == picked:
+		return false
+	picked = id
+	_sync_rail()
+	return true
+
+
+## PLAN-VIEW: open the plan view on `tab` ("build", "beacons", "orders"; "" the last), or leave
+## it. Open, the render core draws the plan mode and the plan view's frames replace the HUD's;
+## left, both come back. The brush and the dev box let go on entering.
+func set_plan_open(on: bool, tab := "") -> void:
+	if plan == null:
+		return
+	if on and not active:
+		return
+	if on:
+		brush.disarm()
+		dev_box = ""
+		_picks.drop()
+		pinned = -1
+		# The HUD's hover stays behind: nothing under the plan view may act on it.
+		hovered = {}
+		tip.visible = false
+		dev_menu.visible = false
+		plan.open(tab)
+	else:
+		plan.close()
+	_sync_hud_frames()
+	_sync_controls()
+
+
+func plan_open() -> bool:
+	return plan != null and plan.is_open
+
+
+## The HUD's own frames show only outside the plan view (the drones' paths and the hint stay).
+func _sync_hud_frames() -> void:
+	var out := not plan_open()
+	for f in [tools, clock, marks, ring]:
+		f.visible = out and (f != ring or brush.state == Brush.State.RING)
+	# SHADE-LIVE: inside the plan view the dev menu (opened there) keeps only its plan shading
+	# row, under the plan view's menu; the pointer is the plan view's, so its world tools hide.
+	for c in _dev_world_only:
+		c.visible = out
+	if not out:
+		for f in [rail, log_line, log_box, card, tip]:
+			f.visible = false
+		if dev_menu.visible:
+			dev_menu.reset_size()
+			dev_menu.position = Vector2(tools.position.x, plan.menu_bottom() + FRAME_GAP)
+	else:
+		log_box.visible = log_open
+		log_line.visible = not log_open
+		_layout()
+
+
+## Open or fold the AI log.
+func set_log_open(on: bool) -> void:
+	log_open = on
+	log_box.visible = on
+	log_line.visible = not on
+	if on:
+		_log_scroll_frames = 3
+	_layout()
+
+
+## Where the animal panel's top goes: under the tools (and the dev menu when it shows), HUD
+## pixels.
+func inspect_top() -> float:
+	if plan_open():
+		return plan.menu_bottom() + INSPECT_GAP
+	var bottom := tools.position.y + tools.size.y
+	if dev_menu.visible:
+		bottom = dev_menu.position.y + dev_menu.size.y
+	return bottom + INSPECT_GAP
 
 
 ## Ask for the colony now, unless a read is already out, and use whatever has landed (the
@@ -298,9 +505,10 @@ func refresh() -> void:
 		_colony_read += 1
 		_colony_ticket = session.query_send("colony", null)
 	_take_colony()
+	_sync_clock()
 
 
-## The colony read's reply, if it has landed: the log, marks and bar move to it.
+## The colony read's reply, if it has landed: the log, marks and rail move to it.
 func _take_colony() -> void:
 	if _colony_ticket < 0 or session == null:
 		return
@@ -324,8 +532,10 @@ func _apply_colony(r) -> void:
 	_log_entries(Log.diff(reply, r, cancelled), r)
 	_forget_edits(r)
 	reply = r
+	if picked >= 0 and _colonist(picked).is_empty():
+		picked = -1
 	_sync_marks()
-	_sync_bar()
+	_sync_rail()
 
 
 ## A landed stroke's reply: its orders are one edit for the log (`Log.group`).
@@ -391,6 +601,7 @@ func _process(delta: float) -> void:
 	if not active:
 		return
 	_since += delta
+	_picks.tick(delta)
 	if brush.state in [Brush.State.PAINTING, Brush.State.ASKING]:
 		brush.sample()
 	# The brush's replies before the colony read: a landed stroke's edit is known before the
@@ -403,17 +614,63 @@ func _process(delta: float) -> void:
 	else:
 		_take_colony()
 	_poll_edits()
+	_slide(delta)
+	if _hint_left > 0.0:
+		_hint_left -= delta
+		hint_box.visible = _hint_left > 0.0
+	# Behind the menu or a page (the shell hides the HUD) the reads above go on (the Colonists
+	# page shows this log) but nothing is placed or drawn: the first frame shown again does it.
+	if not is_visible_in_tree():
+		return
+	# Read once a frame: the overlay and the order marks follow it.
+	_frame_camera = _camera_key()
+	if plan_open():
+		# The plan view's frames stand in for the HUD's; the log keeps its entries.
+		_sync_hud_frames()
+		_redraw_overlay()
+		return
+	_layout()
 	_place_marks()
 	_update_hover()
 	_place_card()
 	if _log_scroll_frames > 0:
 		_log_scroll_frames -= 1
 		log_scroll.scroll_vertical = int(log_scroll.get_v_scroll_bar().max_value)
-	_layout_bar()
-	if _hint_left > 0.0:
-		_hint_left -= delta
-		hint_box.visible = _hint_left > 0.0
-	overlay.queue_redraw()
+	_redraw_overlay()
+
+
+## The overlay is drawn again when what it shows can have changed: while the brush is armed,
+## painting or has strokes in flight, while a drone flies (its dot moves with the clock), when
+## the shown camera, the HUD's place on screen or the colony read moved, and once more after
+## any of those, to clear what it drew. A frame with none of them keeps the last drawing.
+func _redraw_overlay() -> void:
+	var new_reply := not is_same(reply, _overlay_reply)
+	if new_reply:
+		_overlay_reply = reply
+		_drones_out = false
+		for d in reply.get("designations", []):
+			var nd = d.get("not_delivered") if d is Dictionary else null
+			if nd is Dictionary and str(nd.get("reason", "")) == "en_route":
+				_drones_out = true
+				break
+	var live: bool = brush.armed or not brush.in_flight.is_empty() \
+		or brush.state in [Brush.State.PAINTING, Brush.State.ASKING] or _drones_out
+	var key := [_frame_camera, get_global_transform_with_canvas(), voxel_m]
+	if live or _overlay_live or new_reply or key != _overlay_key:
+		overlay.queue_redraw()
+		overlay_redraws += 1
+	_overlay_live = live
+	_overlay_key = key
+
+
+## What the newest frame was drawn from (WorldView.shown_camera_key), or a value never seen
+## before when the view can't say, so that whatever follows the camera is redone every frame.
+func _camera_key() -> Variant:
+	var k = view.shown_camera_key() if view != null and view.has_method("shown_camera_key") else null
+	if k == null:
+		_unknown_camera += 1
+		return ["unknown", _unknown_camera]
+	return k
 
 
 func _draw_overlay() -> void:
@@ -474,65 +731,94 @@ func drone_progress(nd: Dictionary) -> float:
 	return clampf(1.0 - left_s / total_s, 0.0, 1.0)
 
 
-# --- building ------------------------------------------------------------------------------
+# --- the scene's parts ---------------------------------------------------------------------
 
-func _build() -> void:
-	overlay = Control.new()
-	overlay.name = "Overlay"
-	overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+func _bind() -> void:
+	overlay = $Overlay
 	overlay.draw.connect(_draw_overlay)
-	add_child(overlay)
+	marks = $Marks
+	ring = $Ring
 
-	marks = Control.new()
-	marks.name = "Marks"
-	marks.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	marks.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	add_child(marks)
-
-	ring = Control.new()
-	ring.name = "Ring"
-	ring.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	ring.visible = false
-	add_child(ring)
-
-	# Top left: the brush button and its size.
-	tools = VBoxContainer.new()
-	tools.name = "Tools"
-	tools.position = Vector2(40, 40)
-	tools.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	tools.add_theme_constant_override("separation", 8)
-	add_child(tools)
-	brush_button = Kit.button(&"SecondaryButton", Words.HUD["brush"], true)
-	brush_button.name = "BrushButton"
-	brush_button.focus_mode = Control.FOCUS_NONE
+	# Top left: the tools, round 5's Brush, Plan view, Build and Beacon. The last three open the
+	# plan view (PLAN-VIEW), Build and Beacon on their tabs; Hunter's rack and Latrine are in
+	# its Build tab.
+	tools = $Tools
+	brush_button = $Tools/Margin/List/Brush
 	brush_button.toggled.connect(func(on: bool):
 		if on != brush.armed:
 			_toggle_brush())
-	tools.add_child(brush_button)
-	rack_button = Kit.button(&"SecondaryButton", Words.HUD["rack"], true)
-	rack_button.name = "RackButton"
-	rack_button.focus_mode = Control.FOCUS_NONE
-	rack_button.toggled.connect(func(on: bool):
-		if on != (dev_box == "rack"):
-			_set_dev_box("rack" if on else ""))
-	tools.add_child(rack_button)
-	latrine_button = Kit.button(&"SecondaryButton", Words.HUD["latrine"], true)
-	latrine_button.name = "LatrineButton"
-	latrine_button.focus_mode = Control.FOCUS_NONE
-	latrine_button.toggled.connect(func(on: bool):
-		if on != (dev_box == "latrine"):
-			_set_dev_box("latrine" if on else ""))
-	tools.add_child(latrine_button)
-	radius_label = Kit.label("", &"SmallText")
+	plan_rows = {"": $Tools/Margin/List/PlanView, "build": $Tools/Margin/List/Build, "beacons": $Tools/Margin/List/Beacon}
+	for tab in plan_rows:
+		plan_rows[tab].toggled.connect(func(_on: bool): set_plan_open(true, tab))
+	for row in [[brush_button, "brush", "arm"], [plan_rows[""], "plan_view", "plan_view"],
+			[plan_rows["build"], "build", "build"], [plan_rows["beacons"], "beacon", "beacon"]]:
+		row[0].set("text", Words.TOOLS[row[1]])
+		row[0].set("key", Bindings.key_label(row[2]))
+	plan = $PlanView
+	plan.setup(self, session, view)
+	# The brush's size, in its row while it is armed (so the frame keeps its height).
+	radius_label = Kit.label("", &"SmallTextLabel")
 	radius_label.name = "Radius"
-	tools.add_child(radius_label)
+	var brush_row := brush_button.get_node("Content")
+	brush_row.add_child(radius_label)
+	brush_row.move_child(radius_label, brush_row.get_node("Name").get_index() + 1)
 
-	# Dev menu, under the tools (F4).
-	dev_menu = Kit.box(&"InnerBox", Vector4i(14, 10, 14, 12))
-	dev_menu.name = "DevMenu"
-	dev_menu.visible = false
-	tools.add_child(dev_menu)
+	dev_menu = $DevMenu
+	_build_dev_menu()
+
+	clock = $Clock
+	rail = $Rail
+	rail_rows = $Rail/Margin/Clip/Table/Scroll/Rows
+	var title: Control = $Rail/Margin/Clip/Table/Title
+	(title.get_node("Label") as Label).text = Words.TABLE["title"]
+	(title.get_node("PageHint") as Label).text = Words.TABLE["page"]
+	title.gui_input.connect(func(e: InputEvent):
+		if e is InputEventMouseButton and e.pressed and e.button_index == MOUSE_BUTTON_LEFT:
+			_request_page())
+	var head: Control = $Rail/Margin/Clip/Table/Header
+	for k in ["id", "hunger", "rest", "fear"]:
+		(head.get_node(k.capitalize()) as Label).text = Words.TABLE[k]
+
+	log_line = $LogLine
+	(log_line.get_node("Margin/Row/Title") as Label).text = Words.HUD["log_short"]
+	(log_line.get_node("Margin/Row/Keycap") as Label).text = " %s " % Bindings.key_label("log")
+	log_line.gui_input.connect(func(e: InputEvent):
+		if e is InputEventMouseButton and e.pressed and e.button_index == MOUSE_BUTTON_LEFT:
+			set_log_open(true))
+	log_box = $Log
+	(log_box.get_node("Margin/List/Title") as Label).text = Words.HUD["log_title"]
+	log_scroll = $Log/Margin/List/Scroll
+	log_rows = $Log/Margin/List/Scroll/Rows
+
+	card = $OrderCard
+	card_title = $OrderCard/Margin/List/Head/Title
+	card_count = $OrderCard/Margin/List/Head/Count
+	card_state = $OrderCard/Margin/List/StateLine/State
+	card_mark = $OrderCard/Margin/List/StateLine/Mark
+	($OrderCard/Margin/List/Priority/Label as Label).text = Words.CARD["dots"]
+	($OrderCard/Margin/List/Priority/Down as Label).text = " %s " % Bindings.key_label("dots_down")
+	($OrderCard/Margin/List/Priority/Up as Label).text = " %s " % Bindings.key_label("dots_up")
+	card_dots = $OrderCard/Margin/List/Priority/Dots
+	card_dots.changed.connect(func(i: int):
+		if card_id >= 0:
+			_set_priority(card_id, i + 1))
+	card_cancel = $OrderCard/Margin/List/Actions/Cancel
+	Kit.button_text(card_cancel).text = Words.CARD["cancel"]
+	card_cancel.pressed.connect(func():
+		if card_id >= 0:
+			_cancel(card_id))
+
+	# The hover line and the cursor hint, on top.
+	tip = $Tip
+	tip_label = $Tip/Margin/Text
+	hint_box = $Hint
+	hint_label = $Hint/Margin/Text
+	_sync_log_line()
+	_sync_controls()
+
+
+## Dev menu, under the tools (backquote): not the player's interface.
+func _build_dev_menu() -> void:
 	var dev_list := VBoxContainer.new()
 	dev_list.add_theme_constant_override("separation", 6)
 	dev_menu.get_node("Margin").add_child(dev_list)
@@ -554,97 +840,115 @@ func _build() -> void:
 	dev_instant.focus_mode = Control.FOCUS_NONE
 	dev_instant.toggled.connect(func(on: bool): brush.instant = on)
 	dev_list.add_child(dev_instant)
+	_dev_world_only = [dev_list.get_node("Box_dig"), dev_list.get_node("Box_dump"),
+		dev_list.get_node("Box_blueprint"), spawn, dev_instant]
+	dev_list.add_child(_build_dev_shading())
+	dev_list.add_child(_build_dev_models())
 
-	# Top centre: the colonist bar. Interim fit (HUD-NONBLOCK, 2026-10-22), not a design: the
-	# chips wrap into rows between the tools column and the right edge, up to BAR_ROWS rows,
-	# then scroll; the bar's real look waits for Wrysk's pass.
-	bar_scroll = ScrollContainer.new()
-	bar_scroll.name = "ColonistBarScroll"
-	bar_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	bar_scroll.mouse_filter = Control.MOUSE_FILTER_PASS
-	bar_scroll.visible = false
-	add_child(bar_scroll)
-	bar = HFlowContainer.new()
-	bar.name = "ColonistBar"
-	bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	bar.alignment = FlowContainer.ALIGNMENT_CENTER
-	bar.add_theme_constant_override("h_separation", BAR_SEPARATION)
-	bar.add_theme_constant_override("v_separation", BAR_SEPARATION)
-	bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	bar_scroll.add_child(bar)
 
-	# Bottom right: the AI log, newest at the bottom.
-	log_box = Kit.box(&"NoticeBox", Vector4i(14, 10, 14, 10))
-	log_box.name = "Log"
-	log_box.anchor_left = 1.0
-	log_box.anchor_right = 1.0
-	log_box.anchor_top = 1.0
-	log_box.anchor_bottom = 1.0
-	log_box.offset_left = -40 - LOG_WIDTH
-	log_box.offset_right = -40
-	log_box.offset_bottom = -40
-	log_box.grow_horizontal = Control.GROW_DIRECTION_BEGIN
-	log_box.grow_vertical = Control.GROW_DIRECTION_BEGIN
-	add_child(log_box)
-	var log_list := VBoxContainer.new()
-	log_list.add_theme_constant_override("separation", 6)
-	log_box.get_node("Margin").add_child(log_list)
-	log_list.add_child(Kit.label(Words.HUD["log_title"], &"ChromeLabel"))
-	log_scroll = ScrollContainer.new()
-	log_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	log_scroll.custom_minimum_size = Vector2(0, LOG_ROWS * 40)
-	log_list.add_child(log_scroll)
-	log_rows = VBoxContainer.new()
-	log_rows.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	log_rows.add_theme_constant_override("separation", 2)
-	log_scroll.add_child(log_rows)
+## SHADE-LIVE: "Plan shading", the share in use, and the kit's dot slider under them; it drives
+## the renderer's solid treatment share for this session (the tooltip says so).
+func _build_dev_shading() -> Control:
+	var row := VBoxContainer.new()
+	row.name = "PlanShading"
+	row.add_theme_constant_override("separation", 0)
+	row.tooltip_text = Words.HUD["dev_shading_hint"]
+	var head := HBoxContainer.new()
+	head.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var name_label := Kit.label(Words.HUD["dev_shading"], &"SmallText")
+	name_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.add_child(name_label)
+	dev_shading_value = Kit.label("", &"SmallText")
+	dev_shading_value.name = "Value"
+	head.add_child(dev_shading_value)
+	row.add_child(head)
+	var stops := PackedStringArray()
+	for i in SHADING_STEPS + 1:
+		stops.append(Words.HUD["dev_shading_value"].format({"pct": i * 100 / SHADING_STEPS}))
+	dev_shading = Kit.dot_slider(stops, 0)
+	dev_shading.name = "Slider"
+	# The value is shown in the head: 21 names would not fit under the track.
+	dev_shading.set("stop_font", null)
+	# One track dot per stop, as the kit's slider draws them (padding, dots on its pitch).
+	var pad: Vector2i = dev_shading.get("padding")
+	dev_shading.custom_minimum_size.x = 2 * pad.x + SHADING_STEPS * int(dev_shading.get("pitch")) + int(dev_shading.get("dot_size"))
+	dev_shading.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	dev_shading.tooltip_text = Words.HUD["dev_shading_hint"]
+	dev_shading.changed.connect(_set_dev_shading)
+	row.add_child(dev_shading)
+	_sync_dev_shading()
+	return row
 
-	# The order card.
-	card = Kit.box(&"NoticeBox", Vector4i(16, 12, 16, 14))
-	card.name = "OrderCard"
-	card.visible = false
-	add_child(card)
-	var card_list := VBoxContainer.new()
-	card_list.add_theme_constant_override("separation", 6)
-	card.get_node("Margin").add_child(card_list)
-	card_title = Kit.label("", &"ChromeLabel")
-	card_list.add_child(card_title)
-	card_count = Kit.label("", &"SmallText")
-	card_list.add_child(card_count)
-	card_state = Kit.label("", &"SmallText")
-	card_state.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	card_state.custom_minimum_size = Vector2(380, 0)
-	card_list.add_child(card_state)
-	card_list.add_child(Kit.label(Words.CARD["dots"], &"SmallText"))
-	card_dots = Kit.dot_slider(_dot_names(), 2)
-	card_dots.focus_mode = Control.FOCUS_NONE
-	card_dots.changed.connect(func(i: int):
-		if card_id >= 0:
-			_set_priority(card_id, i + 1))
-	card_list.add_child(card_dots)
-	card_cancel = Kit.button(&"SecondaryButton", Words.CARD["cancel"])
-	card_cancel.focus_mode = Control.FOCUS_NONE
-	card_cancel.pressed.connect(func():
-		if card_id >= 0:
-			_cancel(card_id))
-	card_list.add_child(card_cancel)
 
-	# The hover line and the cursor hint, on top.
-	tip = Kit.box(&"NoticeBox")
-	tip.name = "Tip"
-	tip.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	tip.visible = false
-	tip_label = Kit.label("", &"SmallText")
-	tip.get_node("Margin").add_child(tip_label)
-	add_child(tip)
-	hint_box = Kit.box(&"NoticeBox")
-	hint_box.name = "Hint"
-	hint_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	hint_box.visible = false
-	hint_label = Kit.label("", &"WarningText")
-	hint_box.get_node("Margin").add_child(hint_label)
-	add_child(hint_box)
-	_sync_controls()
+## MODELS-WORLD: "Building models", then one chip a subject showing its candidate; a click
+## steps it to the subject's next candidate (round to the first) for this session.
+const DEV_MODEL_SUBJECTS := ["store", "workbench", "rack", "latrine", "beacon"]
+var dev_models := {}  # subject -> its chip
+
+
+func _build_dev_models() -> Control:
+	var col := VBoxContainer.new()
+	col.name = "BuildingModels"
+	col.add_theme_constant_override("separation", 2)
+	col.add_child(Kit.label(Words.HUD["dev_models"], &"SmallText"))
+	for subject in DEV_MODEL_SUBJECTS:
+		var b := Kit.button(&"Chip", "–")
+		b.name = "Model_" + subject
+		b.focus_mode = Control.FOCUS_NONE
+		b.tooltip_text = Words.HUD["dev_model_hint"]
+		b.pressed.connect(step_dev_model.bind(subject))
+		col.add_child(b)
+		dev_models[subject] = b
+	_sync_dev_models()
+	return col
+
+
+## Each chip's text: the subject and the candidate it draws ("–" with no renderer yet).
+func _sync_dev_models() -> void:
+	for subject in dev_models:
+		var model := ""
+		if view != null and view.has_method("building_model"):
+			model = String(view.building_model(subject))
+		var title: String = Words.HUD["dev_model_" + subject]
+		Kit.button_text(dev_models[subject]).text = Words.HUD["dev_model"].format({"subject": title, "name": model}) \
+			if model != "" else Words.HUD["dev_model_none"].format({"subject": title})
+
+
+## Step `subject` to its next candidate (the first after the last, or when its own is unknown).
+func step_dev_model(subject: String) -> void:
+	if view == null or not view.has_method("building_candidates"):
+		return
+	var names: PackedStringArray = view.building_candidates(subject)
+	if names.is_empty():
+		return
+	var i := names.find(String(view.building_model(subject)))
+	view.set_building_model(subject, names[(i + 1) % names.size()])
+	_sync_dev_models()
+
+
+## The slider and the shown share from the view's renderer; greyed with "–" when it has none
+## (no renderer yet, or an extension without the setting).
+func _sync_dev_shading() -> void:
+	if dev_shading == null:
+		return
+	var share := -1.0
+	if view != null and view.has_method("plan_solid_shading"):
+		share = float(view.plan_solid_shading())
+	var known := share >= 0.0
+	dev_shading.set("disabled", not known)
+	if known:
+		dev_shading.set("index", roundi(share * SHADING_STEPS))
+	dev_shading_value.text = Words.HUD["dev_shading_value"].format({"pct": roundi(share * 100.0)}) \
+		if known else Words.HUD["dev_shading_none"]
+
+
+func _set_dev_shading(index: int) -> void:
+	var share := float(index) / SHADING_STEPS
+	if view != null and view.has_method("set_plan_solid_shading"):
+		view.set_plan_solid_shading(share)
+	_sync_dev_shading()
+	# The arrow keys go back to the camera.
+	dev_shading.release_focus()
 
 
 func _dot_names() -> PackedStringArray:
@@ -654,15 +958,97 @@ func _dot_names() -> PackedStringArray:
 	return names
 
 
+## Where the frames go this frame: the dev menu under the tools, the rail (its width as it
+## slides, its height to its rows, short of whichever log frame shows), and the log frames.
+func _layout() -> void:
+	if rail == null:
+		return
+	dev_menu.position = Vector2(tools.position.x, tools.position.y + tools.size.y + FRAME_GAP)
+	var full := _rail_t > 0.0 or picked >= 0
+	if full != _table_mode:
+		_table_mode = full
+		_fill_rows()
+	var m: Array = TABLE_MARGINS if full else RAIL_MARGINS
+	var margin: MarginContainer = rail.get_node("Margin")
+	# Only when the margins change (rail <-> table): every override call is a theme change on
+	# the rail's frame, its layout and its redraw.
+	for i in 4:
+		var side: StringName = [&"margin_left", &"margin_top", &"margin_right", &"margin_bottom"][i]
+		if not margin.has_theme_constant_override(side) or margin.get_theme_constant(side) != m[i]:
+			margin.add_theme_constant_override(side, m[i])
+	var t := smoothstep(0.0, 1.0, _rail_t)
+	var w := roundf(lerpf(RAIL_W, TABLE_W, t))
+	var top := clock.position.y + clock.size.y + RAIL_TOP_GAP
+	var low: Control = log_box if log_box.visible else log_line
+	var bottom := (low.position.y if low.visible else size.y - EDGE) - FRAME_GAP
+	var table: Control = rail.get_node("Margin/Clip/Table")
+	var head_h: float = table.get_node("Title").get_combined_minimum_size().y + table.get_node("Header").get_combined_minimum_size().y
+	var n := _rows.size()
+	var room := maxf(bottom - top - m[1] - m[3] - head_h, ROW_H)
+	var shown := mini(n, maxi(1, int(floorf(room / ROW_H))))
+	var table_h := head_h + shown * ROW_H
+	var clip: Control = rail.get_node("Margin/Clip")
+	clip.custom_minimum_size = Vector2(0, table_h)
+	table.position = Vector2.ZERO
+	table.size = Vector2((TABLE_W if full else RAIL_W) - m[0] - m[2], table_h)
+	rail.visible = n > 0
+	rail.offset_left = -EDGE - w
+	rail.offset_right = -EDGE
+	rail.offset_top = top
+	rail.offset_bottom = top + table_h + m[1] + m[3]
+	rail.size = Vector2(w, table_h + m[1] + m[3])
+	log_box.offset_top = -EDGE - LOG_OPEN_H
+
+
+## The rail's slide toward the table (a colonist picked) or back.
+func _slide(delta: float) -> void:
+	var target := 1.0 if picked >= 0 else 0.0
+	_rail_t = move_toward(_rail_t, target, delta / RAIL_SLIDE_S) if RAIL_SLIDE_S > 0.0 else target
+
+
+## Finish the rail's slide now (pictures and tests).
+func settle() -> void:
+	_rail_t = 1.0 if picked >= 0 else 0.0
+	_layout()
+
+
+## The rail is out as the full table.
+func table_open() -> bool:
+	return _table_mode
+
+
+func _request_page() -> void:
+	colonists_page_requested.emit(picked)
+
+
 # --- the brush and the ring ----------------------------------------------------------------
 
 func _toggle_brush() -> void:
+	_picks.drop()
 	if brush.armed:
 		brush.disarm()
 	else:
 		dev_box = ""
 		brush.arm()
 	_sync_controls()
+
+
+## A brush or dev box press or release whose pick has come (`_picks`; `pick` is `free_pick`'s).
+## The tool that made it is still the armed one: a tool change drops the waiting clicks.
+func _on_pick_click(pressed: bool, pick: Dictionary, data: Dictionary) -> void:
+	if data["tool"] == "dev_box":
+		if dev_box != "":
+			_dev_box_input(pressed, pick, bool(data["shift"]))
+		return
+	if not brush.armed:
+		return
+	var at: Vector2 = data["at"]
+	if pressed:
+		brush.press(at, pick)
+		_after_brush(at)
+	else:
+		_after_release(brush.release(at, pick), at)
+	_sync_ring()
 
 
 func _after_brush(at: Vector2) -> void:
@@ -729,6 +1115,7 @@ func show_hint(text: String, at: Vector2) -> void:
 func _set_dev_box(kind: String) -> void:
 	dev_box = kind
 	dev_box_from = null
+	_picks.drop()
 	if kind != "":
 		brush.disarm()
 	for k in ["dig", "dump", "blueprint"]:
@@ -738,15 +1125,15 @@ func _set_dev_box(kind: String) -> void:
 	_sync_controls()
 
 
-func _dev_box_input(event: InputEventMouseButton) -> void:
-	var pick: Dictionary = view.free_pick() if view != null else {}
+## A dev box press (`pressed`) or release on `pick` (`free_pick`'s); `shift`: a slice.
+func _dev_box_input(pressed: bool, pick: Dictionary, shift: bool) -> void:
 	if pick.get("cell") == null:
-		if not event.pressed:
+		if not pressed:
 			dev_box_from = null
 		return
 	var cell := Brush._cell(pick["cell"])
 	var face := Dev.face_normal(int(pick.get("face", 1)))
-	if event.pressed:
+	if pressed:
 		dev_box_from = cell
 		dev_box_face = face
 		return
@@ -755,18 +1142,8 @@ func _dev_box_input(event: InputEventMouseButton) -> void:
 	var payload: Dictionary
 	if dev_box == "blueprint":
 		payload = Dev.blueprint_payload("store", cell, face)
-	elif dev_box == "rack":
-		# STATIONS-A: one rack a click; the tool lets go after it.
-		payload = Dev.blueprint_payload("hunters_rack", cell, face)
-		dev_box = ""
-		_sync_controls()
-	elif dev_box == "latrine":
-		# LATRINE: one latrine a click, as the rack's.
-		payload = Dev.blueprint_payload("latrine", cell, face)
-		dev_box = ""
-		_sync_controls()
 	else:
-		var layer := "top" if dev_box_face == [0, 1, 0] and not event.shift_pressed else "slice"
+		var layer := "top" if dev_box_face == [0, 1, 0] and not shift else "slice"
 		payload = Dev.box_payload(dev_box, dev_box_from, cell, layer, dev_box_face, ring_width, world_depth, wrap_z)
 	if brush.instant and payload["colony"]["op"] == "designate":
 		payload["colony"]["instant"] = true
@@ -783,11 +1160,12 @@ func _dev_spawn() -> void:
 
 
 ## Send an edit; its reply is taken on a later frame (`_poll_edits`): `on_ok(reply)` when
-## it applied, `on_refused(reply)` (after the refusal hint) when the sim refused it.
-func _send(payload: Dictionary, on_ok := Callable(), on_refused := Callable()) -> void:
+## it applied, `on_refused(reply)` (after the refusal hint, unless `quiet`: the plan view says
+## its own) when the sim refused it.
+func _send(payload: Dictionary, on_ok := Callable(), on_refused := Callable(), quiet := false) -> void:
 	if session == null:
 		return
-	_edits[session.edit_send(payload)] = {"on_ok": on_ok, "on_refused": on_refused}
+	_edits[session.edit_send(payload)] = {"on_ok": on_ok, "on_refused": on_refused, "quiet": quiet}
 	_poll_edits()
 
 
@@ -806,7 +1184,8 @@ func _poll_edits() -> void:
 			continue
 		var r = t["reply"]
 		if r is Dictionary and not bool(r.get("ok", false)):
-			show_hint(Words.hint("refused", {"why": str(r.get("error", "?"))}), pointer)
+			if not bool(e.get("quiet", false)):
+				show_hint(Words.hint("refused", {"why": str(r.get("error", "?"))}), pointer)
 			if e["on_refused"].is_valid():
 				e["on_refused"].call(r)
 		elif e["on_ok"].is_valid():
@@ -866,8 +1245,18 @@ func _order(id: int) -> Dictionary:
 	return {}
 
 
+func _colonist(id: int) -> Dictionary:
+	for c in reply.get("colonists", []):
+		if int(c.get("id", -1)) == id:
+			return c
+	return {}
+
+
 # --- marks, hover and the card -------------------------------------------------------------
 
+## Each mark is a Label holding its glyph's character (for the hover and the tests), drawn by
+## its NeonMark child: round 5's world mark, a dark square with the glyph and a ring in its
+## colour.
 func _sync_marks() -> void:
 	var want := {}
 	for d in reply.get("designations", []):
@@ -885,27 +1274,50 @@ func _sync_marks() -> void:
 	for k in want:
 		var l: Label = _glyphs.get(k)
 		if l == null:
-			l = Kit.label("", Look.GLYPH_VARIATION)
+			l = Kit.label("", &"SmallText")
 			l.name = "Mark_" + k
+			l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+			l.self_modulate = Color(1, 1, 1, 0)
+			var m := NeonMark.new()
+			m.name = "Glyph"
+			m.boxed = true
+			m.pixel_size = 4
+			m.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			m.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+			l.add_child(m)
+			l.custom_minimum_size = m.get_combined_minimum_size()
 			marks.add_child(l)
 			_glyphs[k] = l
 		l.text = Look.GLYPHS.get(want[k], "+")
 		l.set_meta("state", want[k])
+		(l.get_node("Glyph") as NeonMark).kind = NeonMark.kind_of(want[k])
 		l.reset_size()
 
 
-## Each mark where its order or colonist is now.
+## Each mark where its order or colonist is now. An order's mark sits at a fixed place in the
+## world: it moves only when the shown camera, the HUD's place on screen or the colony read
+## (its orders, their marks) does. A colonist's moves with the colonist: placed every frame.
 func _place_marks() -> void:
+	var key := [_frame_camera, get_global_transform_with_canvas(), voxel_m]
+	var orders_moved: bool = _frame_camera == null or key != _marks_key or not is_same(reply, _marks_reply)
+	_marks_key = key
+	_marks_reply = reply
 	var orders := {}
-	for d in reply.get("designations", []):
-		orders["d%d" % int(d["id"])] = d
+	if orders_moved:
+		for d in reply.get("designations", []):
+			orders["d%d" % int(d["id"])] = d
 	for k in _glyphs:
 		var l: Label = _glyphs[k]
 		var p := Vector2(-1, -1)
 		if k.begins_with("d"):
-			var d: Dictionary = orders.get(k, {})
-			if d.get("at") is Array:
-				p = _metres_local(d["at"])
+			if orders_moved:
+				var d: Dictionary = orders.get(k, {})
+				if d.get("at") is Array:
+					p = _metres_local(d["at"])
+			else:
+				# Where it was put last: only its highlight can change.
+				(l.get_node("Glyph") as NeonMark).highlighted = hovered.get("key", "") == k or (k == "d%d" % pinned)
+				continue
 		else:
 			var q: Vector2 = view.animal_screen(int(k.substr(1))) if view != null else Vector2(-1, -1)
 			if q.x >= 0.0:
@@ -913,15 +1325,9 @@ func _place_marks() -> void:
 		l.visible = p.x >= 0.0
 		if l.visible:
 			l.position = (p - l.size * 0.5).round()
+		# Wrysk's calls: white = highlighted; amber = pending; the red X for refused.
 		var hot: bool = hovered.get("key", "") == k or (k == "d%d" % pinned)
-		var pending: bool = k.begins_with("d")
-		# His two calls: white = highlighted, amber = pending (an order not yet done).
-		if hot:
-			l.add_theme_color_override("font_color", Look.WHITE)
-		elif pending:
-			l.add_theme_color_override("font_color", Look.AMBER)
-		else:
-			l.remove_theme_color_override("font_color")
+		(l.get_node("Glyph") as NeonMark).highlighted = hot
 
 
 func _update_hover() -> void:
@@ -960,10 +1366,14 @@ func _update_hover() -> void:
 	tip_label.text = Words.line(e)
 	tip.reset_size()
 	var l: Label = _glyphs[best]
-	# Above the mark; the card (if any) opens below it.
+	# Beside the mark, to its right (round 5's hover line); the card (if any) opens below it.
 	var tip_size := tip.get_combined_minimum_size()
-	tip.position = _off_log(_clamp_box(l.position + Vector2(0, -tip_size.y - 10), tip_size), tip_size)
+	var at := l.position + Vector2(l.size.x + 12, (l.size.y - tip_size.y) * 0.5)
+	# The reason must always be readable: with no spot clear of every frame (a window too
+	# small for one), the line still shows, kept on screen.
+	var spot := _off_frames(at, tip, card)
 	tip.visible = true
+	tip.position = spot if spot != Vector2.INF else _clamp_box(at, tip_size)
 
 
 func _place_card() -> void:
@@ -977,18 +1387,29 @@ func _place_card() -> void:
 	if d.is_empty():
 		card.visible = false
 		card_id = -1
+		_card_order = {}
 		return
+	var at := card.position
 	if id != card_id or not card.visible:
-		card_id = id
-		_fill_card(d)
 		var l: Label = _glyphs.get("d%d" % id)
-		var at := (l.position + Vector2(0, l.size.y + 12)) if l != null else pointer
-		card.reset_size()
-		var card_size := card.get_combined_minimum_size()
-		card.position = _off_log(_clamp_box(at, card_size), card_size)
-	else:
-		# The same order's card follows its state (open → waiting → impossible) where it stands.
+		at = l.position + Vector2(0, l.size.y + 24) if l != null else pointer
+	card_id = id
+	# The card's words follow its order and the priority levels alone: written again only when
+	# either is a new one (a new read, another order), not every frame it shows. Its dots are
+	# set every frame, as before: a clicked dot shows the order's priority until the edit lands.
+	if not (is_same(d, _card_order) and is_same(orders_knobs, _card_knobs)):
+		_card_order = d
+		_card_knobs = orders_knobs
 		_fill_card(d)
+	else:
+		_fill_card_dots(d)
+	card.reset_size()
+	var card_size := card.get_combined_minimum_size()
+	var spot := _off_frames(at, card, tip)
+	if spot == Vector2.INF:
+		tip.hide()
+		spot = _off_frames(at, card, null)
+	card.position = spot if spot != Vector2.INF else _clamp_box(at, card_size)
 	card.visible = true
 
 
@@ -996,24 +1417,59 @@ func _fill_card(d: Dictionary) -> void:
 	card_title.text = Words.CARD["title"].format({"kind": Words.verb(str(d.get("kind", ""))), "id": int(d.get("id", -1))})
 	var n := int(d.get("cells", 0))
 	card_count.text = Words.CARD["target"] if n == 1 else Words.CARD["targets"].format({"count": n})
-	card_state.text = Words.line(Log.mark_entry(d))
-	var names := _dot_names()
-	if card_dots.get("stops") != names:
-		card_dots.set("stops", names)
+	var entry := Log.mark_entry(d)
+	card_state.text = Words.line(entry)
+	card_mark.kind = _line_mark(entry)
+	card_mark.visible = card_mark.kind != NeonMark.Kind.NONE
+	var mark_width: float = card_mark.get_combined_minimum_size().x + card_mark.get_parent().get_theme_constant("separation")
+	card_state.custom_minimum_size.x = CARD_STATE_W - mark_width if card_mark.visible else CARD_STATE_W
+	_fill_card_dots(d)
+
+
+func _fill_card_dots(d: Dictionary) -> void:
+	card_dots.set("levels", int(orders_knobs.get("levels", 5)))
 	card_dots.set("index", int(d.get("priority", orders_knobs.get("normal", 3))) - 1)
 
 
 # --- the log -------------------------------------------------------------------------------
 
+## The red X accompanies the explanation on a card or in a log line.
+func _line_mark(entry: Dictionary) -> NeonMark.Kind:
+	var key: String = entry.get("key", "")
+	return NeonMark.kind_of(key) if key in [Log.IMPOSSIBLE, Log.REFUSED] else NeonMark.Kind.NONE
+
+
 func _add_entry(e: Dictionary) -> void:
+	e["time"] = _clock_text
 	entries.append(e)
-	var row := Kit.button(&"ListRow", Words.line(e))
+	var row := Kit.button(&"LogRow", Words.line(e))
 	row.focus_mode = Control.FOCUS_NONE
+	row.mouse_filter = Control.MOUSE_FILTER_PASS
 	row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	row.set_meta("entry", e)
+	var content := Kit.content(row)
+	content.add_theme_constant_override("separation", 10)
+	var time := Kit.label(_clock_text, &"SmallTextLabel")
+	time.name = "Time"
+	time.vertical_alignment = VERTICAL_ALIGNMENT_TOP
+	time.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	content.add_child(time)
+	content.move_child(time, 0)
+	var text_width := LOG_TEXT_W
+	var kind := _line_mark(e)
+	if kind != NeonMark.Kind.NONE:
+		var mark := NeonMark.new()
+		mark.name = "Mark"
+		mark.kind = kind
+		mark.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		mark.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		content.add_child(mark)
+		content.move_child(mark, 1)
+		text_width -= mark.get_combined_minimum_size().x + content.get_theme_constant("separation")
 	var text := Kit.button_text(row)
 	text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	text.custom_minimum_size = Vector2(LOG_WIDTH - 60, 0)
+	text.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	text.custom_minimum_size = Vector2(text_width, 0)
 	row.pressed.connect(_on_log_row.bind(e))
 	log_rows.add_child(row)
 	while entries.size() > LOG_MAX:
@@ -1021,12 +1477,30 @@ func _add_entry(e: Dictionary) -> void:
 		var first := log_rows.get_child(0)
 		log_rows.remove_child(first)
 		first.queue_free()
+	_sync_log_line()
 	# Newest at the bottom: scroll there once the new rows are laid out.
 	_log_scroll_frames = 3
 
 
-## A log line clicked: a colonist's line follows the colonist; any other moves the camera to
-## the order's place.
+## The folded log's line is the newest entry; in the open log the newest line is in ink.
+func _sync_log_line() -> void:
+	if log_line == null:
+		return
+	var e: Dictionary = entries.back() if not entries.is_empty() else {}
+	(log_line.get_node("Margin/Row/Time") as Label).text = str(e.get("time", ""))
+	(log_line.get_node("Margin/Row/Text") as Label).text = Words.line(e) if not e.is_empty() else ""
+	var mark: NeonMark = log_line.get_node("Margin/Row/Mark")
+	mark.kind = _line_mark(e)
+	mark.visible = mark.kind != NeonMark.Kind.NONE
+	var rows := log_rows.get_children().filter(func(r): return not r.is_queued_for_deletion())
+	for i in rows.size():
+		var t := Kit.button_text(rows[i])
+		if t != null:
+			t.set("look", &"SmallTextInk" if i == rows.size() - 1 else &"SmallText")
+
+
+## A log line clicked: a colonist's line follows the colonist (and picks it: the table opens
+## on it); any other moves the camera to the order's place.
 func _on_log_row(e: Dictionary) -> void:
 	if view == null:
 		return
@@ -1034,142 +1508,124 @@ func _on_log_row(e: Dictionary) -> void:
 	if who >= 0 and e.get("key", "") in ["taken", Log.INTERRUPTED, Log.REFUSED]:
 		view.follow(who)
 		follow_requested.emit(who)
+		pick_colonist(who)
 		return
 	var at = e.get("place")
 	if at is Array:
 		view.set_focus(Vector3(at[0], at[1], at[2]) / voxel_m)
 
 
-# --- the colonist bar ----------------------------------------------------------------------
+# --- the rail and the table ----------------------------------------------------------------
 
-func _sync_bar() -> void:
+## A row per colonist, in the colony's order; rows of colonists gone are dropped.
+func _sync_rail() -> void:
+	if rail_rows == null:
+		return
 	var seen := {}
+	var order := 0
 	for c in reply.get("colonists", []):
 		var id := int(c.get("id", -1))
 		seen[id] = true
-		var chip: BaseButton = _chips.get(id)
-		if chip == null:
-			chip = _make_chip(id)
-			_chips[id] = chip
-			bar.add_child(chip)
-		_fill_chip(chip, c)
-	for id in _chips.keys():
+		var row: BaseButton = _rows.get(id)
+		if row == null:
+			row = RowScene.instantiate()
+			row.name = "Colonist_%d" % id
+			row.pressed.connect(_on_row.bind(id))
+			_rows[id] = row
+			rail_rows.add_child(row)
+		rail_rows.move_child(row, order)
+		order += 1
+	for id in _rows.keys():
 		if not seen.has(id):
-			bar.remove_child(_chips[id])
-			_chips[id].queue_free()
-			_chips.erase(id)
-	_layout_bar()
+			rail_rows.remove_child(_rows[id])
+			_rows[id].queue_free()
+			_rows.erase(id)
+	(rail.get_node("Margin/Clip/Table/Title/Count") as Label).text = str(_rows.size())
+	_fill_rows()
+	_layout()
 
 
-## Place the bar (interim fit): centred on the screen as before when its chips fit on one row
-## clear of the tools column, else wrapped into rows across the room between that column and
-## the right margin, at most BAR_ROWS rows tall, scrolling past that. Sized to its chips, so
-## the world under the rest of the top edge stays clickable.
-func _layout_bar() -> void:
-	if bar_scroll == null:
-		return
-	var chips: Array = bar.get_children().filter(func(c): return c.visible and not c.is_queued_for_deletion())
-	bar_scroll.visible = not chips.is_empty()
-	if chips.is_empty():
-		return
-	var left := tools.position.x + tools.get_combined_minimum_size().x + BAR_CLEAR
-	var right := size.x - BAR_MARGIN
-	var room := maxf(right - left, 1.0)
-	var widths: Array = chips.map(func(c): return c.get_combined_minimum_size().x)
-	var chip_h: float = chips.map(func(c): return c.get_combined_minimum_size().y).max()
-	var one_row: float = widths.reduce(func(a, w): return a + w, 0.0) + BAR_SEPARATION * (chips.size() - 1)
-	var rows := _rows(widths, room)
-	var scroll_w := 0.0
-	if rows > BAR_ROWS:
-		scroll_w = bar_scroll.get_v_scroll_bar().get_combined_minimum_size().x
-		rows = _rows(widths, room - scroll_w)
-	var w := minf(one_row, room) if rows == 1 else room
-	var shown := mini(rows, BAR_ROWS)
-	var h := chip_h * shown + BAR_SEPARATION * (shown - 1)
-	var x := clampf(size.x * 0.5 - w * 0.5, left, maxf(left, right - w))
-	bar_scroll.position = Vector2(x, BAR_TOP)
-	bar_scroll.size = Vector2(w, h)
-	bar.custom_minimum_size = Vector2(w - scroll_w, 0)
+## Fill every row for the table's mode: at rest id, job and mark; out, id, what it's doing,
+## hunger, rest, fear and mark, with the picked colonist's row selected.
+func _fill_rows() -> void:
+	var head: Control = rail.get_node("Margin/Clip/Table/Header")
+	(head.get_node("Doing") as Label).text = Words.TABLE["doing" if _table_mode else "job"]
+	for k in ["Hunger", "Rest", "Fear"]:
+		head.get_node(k).visible = _table_mode
+	var hint: Control = rail.get_node("Margin/Clip/Table/Title/PageHint")
+	hint.visible = not colonists_page_requested.get_connections().is_empty()
+	for c in reply.get("colonists", []):
+		var row: BaseButton = _rows.get(int(c.get("id", -1)))
+		if row != null:
+			_fill_row(row, c)
 
 
-## **Interim** (cubarium-b7: a bug, not a look call): where the app's paused badge of
-## `badge_size` goes while the HUD shows — at the tools column's left edge, just under it (and
-## under the dev menu, which sits in it), and under the colonist bar too when it would touch
-## it — so it never covers the brush button. HUD-local, as main's `ui` is full-rect too.
-func badge_at(badge_size: Vector2) -> Vector2:
-	var at := Vector2(tools.position.x, tools.position.y + tools.get_combined_minimum_size().y + BAR_CLEAR)
-	if bar_scroll != null and bar_scroll.visible and Rect2(at, badge_size).intersects(Rect2(bar_scroll.position, bar_scroll.size)):
-		at.y = bar_scroll.position.y + bar_scroll.size.y + BAR_CLEAR
-	return at
-
-
-## How many rows chips of `widths` take, greedily, in `room` px (as the flow lays them out).
-static func _rows(widths: Array, room: float) -> int:
-	var rows := 1
-	var x := 0.0
-	for w in widths:
-		var need: float = w if x == 0.0 else x + BAR_SEPARATION + w
-		if need > room and x > 0.0:
-			rows += 1
-			x = w
-		else:
-			x = need
-	return rows
-
-
-func _make_chip(id: int) -> BaseButton:
-	var chip := Kit.button(&"Chip", Words.who(id))
-	chip.name = "Colonist_%d" % id
-	chip.focus_mode = Control.FOCUS_NONE
-	# Wheel over a chip scrolls the bar (interim fit); clicks still follow.
-	chip.mouse_filter = Control.MOUSE_FILTER_PASS
-	var row := Kit.content(chip)
-	row.add_theme_constant_override("separation", 8)
-	var job := Kit.label("", &"SmallText")
-	job.name = "Job"
-	row.add_child(job)
-	for need in ["hunger", "rest", "fear"]:
-		row.add_child(Kit.label(Words.BAR[need], &"SmallText"))
-		var dots := Kit.dot_row(0.0)
-		dots.name = "Need_" + need
-		row.add_child(dots)
-	var mark := Kit.label("", Look.GLYPH_VARIATION)
-	mark.name = "Mark"
-	row.add_child(mark)
-	chip.pressed.connect(func():
-		if view != null:
-			view.follow(id)
-		follow_requested.emit(id))
-	return chip
-
-
-func _fill_chip(chip: BaseButton, c: Dictionary) -> void:
-	var row := Kit.content(chip)
+func _fill_row(row: BaseButton, c: Dictionary) -> void:
+	var id := int(c.get("id", -1))
+	var content := row.get_node("Content")
+	(content.get_node("Id") as Label).text = str(id)
+	var job := str(c.get("job", "")).replace("_", " ")
 	# DIRT-PILE: at a pile, what it does there stands for its phase.
 	var phase := str(c.get("phase", "")).replace("_", " ")
 	if c.get("doing") != null:
 		phase = Words.DOING.get(str(c["doing"]), str(c["doing"]))
-	(row.get_node("Job") as Label).text = Words.BAR["job"].format({"job": str(c.get("job", "")).replace("_", " "),
-		"phase": phase})
+	var doing := job
+	if _table_mode and phase != "":
+		doing = Words.BAR["job"].format({"job": job, "phase": phase})
+	(content.get_node("Doing") as Label).text = doing
 	for need in ["hunger", "rest", "fear"]:
-		row.get_node("Need_" + need).set("value", clampf(float(c.get(need, 0.0)), 0.0, 1.0))
-	(row.get_node("Mark") as Label).text = Look.GLYPHS.get(Log.colonist_state(c), "")
+		var dots: Control = content.get_node(need.capitalize())
+		dots.visible = _table_mode
+		dots.set("value", clampf(float(c.get(need, 0.0)), 0.0, 1.0))
+	(content.get_node("Mark") as NeonMark).kind = NeonMark.kind_of(Log.colonist_state(c))
+	row.set_pressed_no_signal(id == picked)
+
+
+## A row clicked: follow the colonist (as the bar's chips did) and pick it; the picked row
+## again folds the table.
+func _on_row(id: int) -> void:
+	if id == picked:
+		pick_colonist(-1)
+		return
+	if view != null:
+		view.follow(id)
+	follow_requested.emit(id)
+	pick_colonist(id)
 
 
 func _sync_controls() -> void:
 	if brush_button == null:
 		return
 	brush_button.set_pressed_no_signal(brush.armed)
-	if rack_button != null:
-		rack_button.set_pressed_no_signal(dev_box == "rack")
-	if latrine_button != null:
-		latrine_button.set_pressed_no_signal(dev_box == "latrine")
-	var t := Kit.button_text(brush_button)
-	if t != null:
-		t.text = Words.HUD["brush_armed"] if brush.armed else Words.HUD["brush"]
+	for tab in plan_rows:
+		plan_rows[tab].set_pressed_no_signal(false)
+	brush_button.set("text", Words.HUD["brush_armed"] if brush.armed else Words.HUD["brush"])
 	radius_label.text = Words.HUD["radius"].format({"r": brush.radius})
 	radius_label.visible = brush.armed
 	_sync_ring()
+
+
+## The clock frame: the day and time from the published snapshot (hidden with none), the
+## speed and Paused from the session's status.
+func _sync_clock() -> void:
+	if clock == null or session == null:
+		return
+	var s = session.status()
+	var st: Dictionary = s if s is Dictionary else {}
+	var row := clock.get_node("Margin/Row")
+	row.get_node("Paused").visible = bool(st.get("paused", false))
+	var speed := float(st.get("speed", 1.0))
+	(row.get_node("Speed") as Label).text = Words.HUD["speed"].format(
+		{"x": str(int(speed)) if is_equal_approx(speed, roundf(speed)) else "%.1f" % speed})
+	var c = session.query("clock", null)
+	var known: bool = c is Dictionary and not c.has("error") and c.has("hour")
+	row.get_node("Day").visible = known
+	row.get_node("Time").visible = known
+	if known:
+		var hour := float(c.get("hour", 0.0))
+		_clock_text = "%02d:%02d" % [int(hour) % 24, int(fmod(hour, 1.0) * 60.0)]
+		(row.get_node("Day") as Label).text = Words.HUD["day"].format({"day": int(c.get("day", 0))})
+		(row.get_node("Time") as Label).text = _clock_text
 
 
 # --- coordinates ---------------------------------------------------------------------------
@@ -1208,18 +1664,58 @@ func _radius_px(centre: Vector3, cells: int) -> float:
 	return maxf(a.distance_to(b), 4.0) if b.x >= 0.0 else 4.0 + 6.0 * cells
 
 
-# A box that would land on the log moves just left of it, or above it when there's no room on the
-# left, so the translucent card and tip never sit over the log's text.
-func _off_log(at: Vector2, box_size: Vector2) -> Vector2:
-	if log_box == null or not log_box.visible:
-		return at
-	var log_rect := Rect2(log_box.position, log_box.size)
-	if not Rect2(at, box_size).intersects(log_rect):
-		return at
-	var left := log_rect.position.x - box_size.x - 12.0
-	if left >= 8.0:
-		return Vector2(left, at.y)
-	return Vector2(at.x, maxf(8.0, log_rect.position.y - box_size.y - 12.0))
+## Find the closest on-screen position clear of all visible frames and their brackets.
+func _off_frames(at: Vector2, panel: Control, extra: Control) -> Vector2:
+	var footprint := _frame_footprint(panel, panel.get_combined_minimum_size())
+	var box_size := footprint.size
+	var first := Vector2(8, 8)
+	var last := size - box_size - first
+	if last.x < first.x or last.y < first.y:
+		return Vector2.INF
+	var preferred := (at + footprint.position).clamp(first, last)
+	var to_local := get_global_transform().affine_inverse()
+	var obstacles: Array[Rect2] = []
+	var xs: Array[float] = [preferred.x]
+	var ys: Array[float] = [preferred.y]
+	for f in [tools, clock, rail, log_box, log_line, dev_menu, extra] + _avoid:
+		if f == null or not is_instance_valid(f) or not f.is_visible_in_tree():
+			continue
+		var r: Rect2 = to_local * f.get_global_transform() * _frame_footprint(f, f.size)
+		r = r.grow(FRAME_GAP * 0.5)
+		obstacles.append(r)
+		xs.append(clampf(r.position.x - box_size.x, first.x, last.x))
+		xs.append(clampf(r.end.x, first.x, last.x))
+		ys.append(clampf(r.position.y - box_size.y, first.y, last.y))
+		ys.append(clampf(r.end.y, first.y, last.y))
+	# Any move away from the preferred point needs to clear an edge on one or both axes.
+	var best := Vector2.INF
+	var best_dist := INF
+	for x in xs:
+		for y in ys:
+			var spot := Vector2(x, y)
+			var distance := spot.distance_squared_to(preferred)
+			if distance >= best_dist:
+				continue
+			var box := Rect2(spot, box_size)
+			if obstacles.any(func(r: Rect2) -> bool: return r.intersects(box)):
+				continue
+			if distance == 0.0:
+				return spot - footprint.position
+			best = spot
+			best_dist = distance
+	return best - footprint.position
+
+
+func _frame_footprint(panel: Control, panel_size: Vector2) -> Rect2:
+	var rect := Rect2(Vector2.ZERO, panel_size)
+	var skin := panel.get_theme_stylebox("panel")
+	return skin._get_draw_rect(rect) if skin is StyleBoxNeonBrackets else rect
+
+
+## Keep the card and the hover line off `panel` too (main.gd: the animal panel).
+func avoid(panel: Control) -> void:
+	if not _avoid.has(panel):
+		_avoid.append(panel)
 
 
 func _clamp_box(at: Vector2, box_size: Vector2) -> Vector2:

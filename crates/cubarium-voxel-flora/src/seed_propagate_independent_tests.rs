@@ -456,7 +456,7 @@ fn ecology_eq(old: &Flora, new: &Flora, context: &str) {
 
 fn advance(old: &mut Flora, new: &mut Flora, w: &World, threads: usize) {
     before_parallel::propagate(old, w, 1.0);
-    propagate(new, w, 1.0, threads);
+    propagate(new, w, 1.0, threads, &crate::spread::Active::all());
     ecology_eq(old, new, &format!("threads={threads}, tick={}", old.tick));
 }
 
@@ -498,8 +498,8 @@ fn all_species_and_five_modes_preserve_banks_litter_and_germination() {
                 for tick in 3..=6 {
                     old.tick = tick;
                     new.tick = tick;
-                    seed_bank_at(&mut old, &w, tick, false);
-                    seed_bank_at(&mut new, &w, tick, false);
+                    seed_bank_at(&mut old, &w, tick, false, &crate::spread::Active::all());
+                    seed_bank_at(&mut new, &w, tick, false, &crate::spread::Active::all());
                     ecology_eq(&old, &new, &format!("{species:?}/{mode:?}/check {tick}"));
                 }
                 assert!(
@@ -765,8 +765,8 @@ fn retry_parcels_and_cured_or_removed_donors_survive_the_tick_boundary() {
         advance(&mut old, &mut new, &w, threads);
         assert!(new.deliveries.is_empty());
         for tick in new.tick + 1..=new.tick + 4 {
-            seed_bank_at(&mut old, &w, tick, false);
-            seed_bank_at(&mut new, &w, tick, false);
+            seed_bank_at(&mut old, &w, tick, false, &crate::spread::Active::all());
+            seed_bank_at(&mut new, &w, tick, false, &crate::spread::Active::all());
             ecology_eq(&old, &new, "bank after removal");
         }
         assert_eq!(new.ledger.seeds_germinated[Species::Bloomcrown.index()], 1);
@@ -864,6 +864,7 @@ fn four_worker_mixed_plans_match_one_worker_and_serial() {
         &w.view(),
         &initial.ground,
         &initial.stands,
+        &(0..initial.stands.len() as u32).collect::<Vec<u32>>(),
         &initial.sky,
         0,
         1.0,
@@ -883,8 +884,8 @@ fn four_worker_mixed_plans_match_one_worker_and_serial() {
         one.tick = tick;
         four.tick = tick;
         before_parallel::propagate(&mut old, &w, 1.0);
-        propagate(&mut one, &w, 1.0, 1);
-        propagate(&mut four, &w, 1.0, 4);
+        propagate(&mut one, &w, 1.0, 1, &crate::spread::Active::all());
+        propagate(&mut four, &w, 1.0, 4, &crate::spread::Active::all());
         ecology_eq(&old, &one, "serial vs one worker");
         ecology_eq(&old, &four, "serial vs four workers");
         ecology_eq(&one, &four, "one vs four workers");

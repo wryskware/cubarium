@@ -2,8 +2,8 @@
 //! pixel art into a ring raster, through the same sinks the rest of the host uses.
 //!
 //! The loop is [`crate::run::drive`]'s shape — one [`Clock`], one `encode_raster` per
-//! rendered frame, one sink — with two differences: the world is a voxel strip rather
-//! than the fixture scenes, and a stdin reader thread lets the run be poked while it is
+//! CPU-rendered frame (or direct GPU rendering), one sink — but the world is a voxel strip
+//! rather than the fixture scenes, and a stdin reader thread lets the run be poked while it is
 //! running (pause, single-step, speed, rain, set a cell's material, save, load, inspect,
 //! outlet, quit).
 //!
@@ -14,8 +14,8 @@
 //!
 //! **`save-terrain` and `l` are terrain only** (Astra R9.6). `World::save`/`World::load` carry the
 //! voxels, the water and the world's own tick, and **nothing** of the plant or animal
-//! layers: there is no atomic world/flora/fauna envelope yet, and the plant layer does not
-//! serialize at all. So `l` is refused in place whenever this run holds ecology state — any
+//! layers. The layered snapshot above saves all three; terrain-only `l` is refused in
+//! place whenever this run holds ecology state — any
 //! stand, any animal, any provisioned ground, any seed bank, any nonzero ecological ledger
 //! — because restoring another world's terrain under living stands would leave them
 //! standing on water and rock they never grew in, with their ledgers still describing the
@@ -31,16 +31,16 @@
 //! [`stand`]. The preview sink is deliberately absent: the minifb window refuses ring
 //! rasters and that refusal is correct.
 //!
-//! The run owns a [`cubarium_voxel_flora::Flora`] beside the world and steps it once
-//! after every world tick, in that order: the plant layer reads the water the core has
-//! just moved and withdraws from it, never the other way round. Its stands are drawn
-//! into the same canvas, in the same traversal, as the terrain and the water.
+//! The run owns a [`cubarium_voxel_flora::Flora`] beside the world. The default [`Sim`]
+//! schedule overlaps water with biology: plants and animals read the world as it stood
+//! at the tick's start, and plant withdrawals settle at the barrier. The CPU presenter
+//! draws its stands into the same canvas traversal as the terrain and the water.
 //!
-//! Since voxel round 5c it owns a [`cubarium_voxel_fauna::Fauna`] too, stepped once after
-//! the plant layer and for the same reason the plant layer follows the world: the animals
-//! eat the foliage the plants have just grown. One coupled tick is `World::step`,
-//! `Flora::step`, `Fauna::step`, and the animals are drawn in the same traversal as
-//! everything else, as the **interim** glyph of [`animal`].
+//! Since voxel round 5c it owns a [`cubarium_voxel_fauna::Fauna`] too. Biology finishes
+//! plant growth before the animals act, so they eat the foliage just grown. With overlap
+//! disabled the schedule chains water, plants and animals. The CPU presenter draws animals
+//! in the same traversal as everything else, using models or glyphs from [`animal`];
+//! the GPU can draw them in a separate model pass.
 
 pub mod animal;
 pub mod appearance;
@@ -53,13 +53,15 @@ pub mod idle;
 pub mod colours;
 pub mod figure;
 pub mod fine;
-pub use cubarium_voxel::registry::{FineAnimalDraw, FineConfig, FineDetail};
+pub mod buildings;
+pub use cubarium_voxel::registry::{FineAnimalDraw, FineConfig, FineDetail, FineRig};
 pub mod fruit;
 pub mod effects;
 pub mod model;
 pub mod patches;
 pub mod placement;
 pub mod plant_motion;
+pub mod plan;
 pub mod present;
 pub mod project;
 pub mod rig;
@@ -246,6 +248,8 @@ pub struct VoxelConfig {
     /// Free-camera water (`[water]`): weather-driven screen water by default; traced
     /// water and fixed presets remain selectable. Presentation only.
     pub water: WaterConfig,
+    /// The hosted render core's plan view. Each treatment keeps its own editable look.
+    pub plan: plan::PlanConfig,
     /// **The built cells' looks** (`[built]`, colony P1 MAT-BUILT): which interim wall and
     /// door pattern the GPU renderer draws. Interim until Wrysk picks (plan §8 Q3).
     pub built: BuiltConfig,
@@ -291,6 +295,7 @@ impl Default for VoxelConfig {
             drape: DrapeConfig::default(),
             render: RenderConfig::default(),
             water: WaterConfig::default(),
+            plan: plan::PlanConfig::default(),
             built: BuiltConfig::default(),
             serve: None,
             sim: SimParams::default(),
@@ -306,6 +311,7 @@ impl<'de> Deserialize<'de> for VoxelConfig {
         let mut table = toml::Table::deserialize(d)?;
         let sim = SimParams::split_from(&mut table).map_err(D::Error::custom)?;
         let mut cfg = VoxelConfig::deserialize(toml::Value::Table(table)).map_err(D::Error::custom)?;
+        cfg.plan.validate().map_err(D::Error::custom)?;
         cfg.sim = sim;
         Ok(cfg)
     }
@@ -374,6 +380,10 @@ pub struct PackConfig {
     /// tick. `1` copies all of it every tick. A new world copies all of it once, and so
     /// does a terrain edit that moved the saturated zone or that the change record does not
     /// list; a listed edit, only the soil columns it re-laid (DIG-512).
+    ///
+    /// RB-PACK: **no longer read.** The pack follows the soil water's journal instead: it
+    /// reads again the pore bytes of the columns whose bricks changed, every tick, so soil
+    /// wetness on screen is the tick's. Kept so configs that set it still load.
     pub pore_sweep: u32,
 }
 
@@ -546,6 +556,15 @@ impl WaterConfig {
 /// models_dir = "art/gen/runs/fine-voxel-2026-10-23/models"
 /// rig_dir = "art/gen/runs/frondgrazer-rig-2026-10-24/rig"  # the frondgrazer's rig ("": static)
 /// animal_draw = "skin"  # skin (bending voxels) or live (the posed mesh voxelised each frame)
+/// [render.buildings]  # MODELS-WORLD: the colony's buildings as fine models (`buildings`)
+/// enabled = true
+/// models_dir = "art/gen/runs/building-models/models"  # scripts/make-building-models.sh
+/// store = "store-tech-a"   # each subject's candidate (info.json's names); working defaults
+/// workbench = "bench-tech-a"
+/// rack = "rack-tech-a"
+/// latrine = "latrine-tech-a"
+/// beacon = "beacon-a"
+/// ease_s = 0.6             # a building eases in over this when it first appears
 /// ```
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -557,11 +576,13 @@ pub struct RenderConfig {
     pub walk_skip: bool,
     /// Fine models in the free camera; disabled by default.
     pub fine: FineConfig,
+    /// MODELS-WORLD: the colony's buildings as fine models, and each one's candidate.
+    pub buildings: buildings::BuildingsConfig,
 }
 
 impl Default for RenderConfig {
     fn default() -> RenderConfig {
-        RenderConfig { walk_skip: true, fine: FineConfig::default() }
+        RenderConfig { walk_skip: true, fine: FineConfig::default(), buildings: buildings::BuildingsConfig::default() }
     }
 }
 

@@ -128,11 +128,37 @@ fn pass(sink: &mut VoxelGpuSink<Offscreen>, flight: &mut FreeFlight<(u32, u32)>,
     (Some(step), sub, got)
 }
 
+/// A job-buffer allocation failure keeps the full-sized, supersampled picture drawing
+/// with the smaller pool. This exercises the fit's room setting through free_submit.
+#[test]
+fn a_failed_plant_job_allocation_keeps_drawing_with_the_halved_room() {
+    let _queues = preview_queues();
+    let Some(mut sink) = staged() else { return };
+    let reference = sink.free_frame(&view(SIZE), look(), SIZE, true).unwrap().rgba;
+    let samples = sink.free_plant_supersample();
+    assert!(samples > 1, "fixture supersamples its plants");
+    put_away(&mut sink);
+    let px = u64::from(SIZE.0) * u64::from(SIZE.1);
+    let room = u64::from(samples * samples) / 2;
+    let _hook = Hook::set(&sink, move |_, label, bytes| label == "core plant jobs" && bytes > 16 + 16 * px * room);
+    let mut flight = FreeFlight::<(u32, u32)>::default();
+    let (_, sub, frame) = pass(&mut sink, &mut flight, SIZE);
+    assert!(sub.faulted && !sub.submitted && frame.is_none());
+    for _ in 0..3 {
+        let (step, sub, frame) = pass(&mut sink, &mut flight, SIZE);
+        assert_eq!(step, Some(FitStep { size: SIZE, plant_cap: None, plant_room: Some(room) }));
+        assert!(sub.submitted && !sub.faulted);
+        assert_eq!(frame.as_ref(), Some(&reference));
+    }
+    assert_eq!(sink.core.as_ref().unwrap().0.plant_supersample(), (samples, samples));
+    assert!(sink.gpu.take_errors().is_empty());
+}
+
 /// **A failed plant allocation falls back to unsupersampled plants and the camera keeps
 /// drawing.** The plants' visibility image fails while it is supersampled: that frame is not
 /// submitted (no error reaches the device's handler: nothing invalid was drawn with), the
-/// next one draws at the same size with the plants unsupersampled, as the reference draws
-/// the view, and so do the frames after it. Rejects a cascade (an invalid image kept and
+/// next one still fails with the job room halved, then it draws with plants unsupersampled,
+/// at the same size as the reference draws the view, and so do the frames after it. Rejects a cascade (an invalid image kept and
 /// drawn with), a blank or torn frame, and a fallback that never takes.
 #[test]
 fn a_failed_plant_allocation_falls_back_to_unsupersampled_plants_and_keeps_drawing() {
@@ -145,11 +171,14 @@ fn a_failed_plant_allocation_falls_back_to_unsupersampled_plants_and_keeps_drawi
     let _hook = Hook::set(&sink, move |_, label, bytes| label == "core plant ids" && bytes > 8 * px);
     let mut flight = FreeFlight::<(u32, u32)>::default();
     let (step, sub, frame) = pass(&mut sink, &mut flight, SIZE);
-    assert_eq!(step, Some(FitStep { size: SIZE, plant_cap: None }));
+    assert_eq!(step, Some(FitStep { size: SIZE, plant_cap: None, plant_room: None }));
     assert!(sub.faulted && !sub.submitted && frame.is_none(), "the failed frame is not submitted");
+    let (step, sub, frame) = pass(&mut sink, &mut flight, SIZE);
+    assert_eq!(step, Some(FitStep { size: SIZE, plant_cap: None, plant_room: Some(2) }));
+    assert!(sub.faulted && !sub.submitted && frame.is_none(), "halving the room cannot fix a visibility allocation failure");
     for i in 0..3 {
         let (step, sub, frame) = pass(&mut sink, &mut flight, SIZE);
-        assert_eq!(step, Some(FitStep { size: SIZE, plant_cap: Some(1) }), "pass {i}");
+        assert_eq!(step, Some(FitStep { size: SIZE, plant_cap: Some(1), plant_room: None }), "pass {i}");
         assert!(sub.submitted && !sub.faulted, "pass {i} draws");
         assert!(frame.as_ref() == Some(&reference), "pass {i}'s frame differs from the reference");
     }
@@ -160,7 +189,7 @@ fn a_failed_plant_allocation_falls_back_to_unsupersampled_plants_and_keeps_drawi
 
 /// **A picture that does not fit is drawn smaller, and nothing made in a failed attempt is
 /// drawn with.** The core's colour image fails above 96 x 64 pixels; asked for 192 x 128,
-/// the fit tries the full settings, the plants unsupersampled, then 3/4 of each side, each
+/// the fit tries full settings, halved plant room, plants unsupersampled, then 3/4, each
 /// failing and none submitted, and draws at 1/2: 96 x 64, as the reference draws that view.
 /// A smaller ask afterwards draws at its own size with the full settings again.
 #[test]
@@ -184,17 +213,17 @@ fn a_picture_that_does_not_fit_is_drawn_smaller_as_the_reference_draws_it() {
         }
         assert!(sub.faulted, "a frame not submitted is a fault here");
     };
-    assert_eq!(tried, vec![big, big, (144, 96), SIZE], "the sizes tried, in order");
+    assert_eq!(tried, vec![big, big, big, (144, 96), SIZE], "the sizes tried, in order");
     assert!(frame == reference, "the fallback frame differs from the reference at its size");
-    assert_eq!(flight.fit.faults(), 3);
+    assert_eq!(flight.fit.faults(), 4);
     let (step, sub, frame) = pass(&mut sink, &mut flight, small);
-    assert_eq!(step, Some(FitStep { size: small, plant_cap: None }), "full settings for a size that may fit");
+    assert_eq!(step, Some(FitStep { size: small, plant_cap: None, plant_room: None }), "full settings for a size that may fit");
     assert!(sub.submitted && frame.as_ref() == Some(&small_ref));
     assert_eq!(sink.gpu.take_errors(), Vec::<String>::new(), "errors reached the device's handler");
 }
 
 /// **When nothing fits, nothing is drawn or allocated again until the camera is put away,
-/// and it draws again after.** Every core colour image fails: the fit tries each of its six
+/// and it draws again after.** Every core colour image fails: the fit tries each of its seven
 /// steps once, none submitted, then plans nothing for that size; further passes make no
 /// texture. Put away (`free_release`) and asked again with the failures gone, the same view
 /// draws as the reference.
@@ -210,9 +239,9 @@ fn when_nothing_fits_no_frame_is_drawn_and_the_camera_recovers_after_it_is_put_a
     while let (Some(_), sub, frame) = pass(&mut sink, &mut flight, SIZE) {
         assert!(sub.faulted && !sub.submitted && frame.is_none());
         faults += 1;
-        assert!(faults <= 6, "the fit never gave up");
+        assert!(faults <= 7, "the fit never gave up");
     }
-    assert_eq!(faults, 6, "full, plants unsupersampled and four smaller pictures");
+    assert_eq!(faults, 7, "full, halved room, plants unsupersampled and four smaller pictures");
     let made = sink.gpu.creation_counts().textures;
     for _ in 0..3 {
         assert_eq!(pass(&mut sink, &mut flight, SIZE).0, None);
@@ -222,7 +251,7 @@ fn when_nothing_fits_no_frame_is_drawn_and_the_camera_recovers_after_it_is_put_a
     drop(hook);
     sink.free_release(&mut flight).unwrap();
     let (step, sub, frame) = pass(&mut sink, &mut flight, SIZE);
-    assert_eq!(step, Some(FitStep { size: SIZE, plant_cap: None }));
+    assert_eq!(step, Some(FitStep { size: SIZE, plant_cap: None, plant_room: None }));
     assert!(sub.submitted && frame.as_ref() == Some(&reference), "drawn again after it was put away");
 }
 

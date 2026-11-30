@@ -4,7 +4,8 @@
 //!
 //! It draws the walk's own world inputs ([`VoxelRenderer::world_inputs`]) from a
 //! [`camera::CoreCamera`], so a renderer that has drawn a frame can be looked at from
-//! anywhere; the walk itself is untouched. Four compute passes (`shaders/rcore*.wgsl`):
+//! anywhere; the walk itself is untouched. The main stages mix compute and raster passes
+//! (`shaders/rcore*.wgsl` and `shaders/mesh*.wgsl`):
 //!
 //! 1. **primary**: one ray at each pixel's centre, a DDA over the cells that skips empty
 //!    16^3 and 4^3 bricks ([`RenderCore::rebuild_bricks`], [`RenderCore::update_tiles`]);
@@ -26,17 +27,23 @@
 //! weather and the bloom over the core's outputs, as [`SkyLook`] says.
 //!
 //! Temporal antialiasing is not on (it ghosts moving animals); `outputs().motion` and the
-//! final colour are its hook.
+//! final colour are its hook. VRAM: nothing reads the motion today, so it is drawn only while
+//! something asks for it ([`RenderCore::set_motion`]); otherwise its image is one texel and
+//! the mesh's motion pass does not run.
 #![forbid(unsafe_code)]
 
 pub mod camera;
 pub mod core_modules;
 pub mod fine;
 pub mod fine_live;
+pub mod fine_sun;
 pub mod life;
 mod layer_b;
 pub mod particles;
 pub mod plant_cull;
+pub mod plan;
+pub mod plan_marks;
+pub(crate) mod plan_pass;
 pub mod screen_water;
 pub mod sky;
 pub mod skycut;
@@ -146,6 +153,7 @@ mod haze_cull_tests {
 /// What the core draws and how.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CoreLook {
+    pub plan: plan::PlanLook,
     /// What finds each pixel's surface; `Ray` by default.
     pub primary: Primary,
     pub edges: EdgeRules,
@@ -171,7 +179,8 @@ pub struct CoreLook {
     /// How falling water is drawn: Wrysk's pick, the soft sheet, by default (RC-STREAM).
     pub stream: StreamLook,
     /// WATER-V2: the water drawn from the frame (screen space, [`screen_water`]) with these
-    /// numbers, in place of today's traced water; `None` (the default) draws today's.
+    /// numbers, in place of today's traced water; `None` (the default) draws today's unless
+    /// `water_weather` supplies the screen-water numbers.
     pub water_screen: Option<screen_water::ScreenWater>,
     /// Free-camera weather mapping; takes precedence over a fixed screen preset.
     pub water_weather: Option<screen_water::WeatherWater>,
@@ -182,7 +191,8 @@ pub struct CoreLook {
 
 /// RTX-APP (Wrysk, 2026-10-20: "yes enable in app"): how the mesh primary's sun ray (its
 /// shade passes' `rcSun`) finds what stops it. Both give the march's picture; only the cost
-/// differs. The ray primary, the water passes and the life passes march either way.
+/// differs. The ray primary and animal passes march; the water passes and, unless disabled
+/// with `RenderCore::set_plant_hardware_sun`, the plant shade share the mesh hardware sun.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SunPath {
     /// The brick march, on every device: the reference.
@@ -193,6 +203,36 @@ pub enum SunPath {
     /// handed in ([`RenderCore::set_hardware_sun`], compiled ahead off the frame path); the
     /// march until then and everywhere else.
     Hardware,
+    /// RF-SWITCH 4a (render-feed plan §2.4): the terrain traced in hardware, then the march
+    /// over the bricks holding sun-stopping parts (`MeshSun::HardwarePlantMarch`): plants
+    /// leave the chunk meshes under the render feed, so their shadows come from the volume's
+    /// parts, not stop geometry. The app's ([`CoreLook::app`]); the march where
+    /// [`Self::Hardware`] would march.
+    HardwarePlantMarch,
+    /// STEP4-MEASURE, **timing only, never a look**: the terrain traced in hardware alone,
+    /// for the mesh passes and the plant shade (`MeshSun::HardwareTerrain`): plants, logs
+    /// and interim animals cast no shade. Against [`Self::HardwarePlantMarch`] it prices the
+    /// march over the sun-stopping bricks. Its passes compile on the first frame that asks.
+    HardwareTerrain,
+}
+
+impl SunPath {
+    /// Whether the sun is traced in hardware where the device can.
+    pub fn hardware(self) -> bool {
+        matches!(self, Self::Hardware | Self::HardwarePlantMarch | Self::HardwareTerrain)
+    }
+
+    /// The mesh path's shade passes this sun draws with.
+    #[cfg(feature = "rtx")]
+    fn mesh_sun(self) -> super::mesh_core::rtx::MeshSun {
+        use super::mesh_core::rtx::MeshSun;
+        match self {
+            Self::March => MeshSun::March,
+            Self::Hardware => MeshSun::Hardware,
+            Self::HardwarePlantMarch => MeshSun::HardwarePlantMarch,
+            Self::HardwareTerrain => MeshSun::HardwareTerrain,
+        }
+    }
 }
 
 /// RC-STREAM (2026-10-20): softer falling-water candidates, each keeping today's water
@@ -236,7 +276,7 @@ impl CoreLook {
     pub fn app() -> Self {
         Self {
             primary: MESH_4X,
-            sun: SunPath::Hardware,
+            sun: SunPath::HardwarePlantMarch,
             ..Self::default()
         }
     }
@@ -245,6 +285,7 @@ impl CoreLook {
 impl Default for CoreLook {
     fn default() -> Self {
         Self {
+            plan: Default::default(),
             primary: Primary::Ray,
             edges: EdgeRules::Fixed,
             stamped: true,
@@ -283,6 +324,49 @@ pub enum TerrainChange<'a> {
     Cells(&'a [skycut::CellBox]),
 }
 
+/// RB-UNTANGLE: what a brick patch owes the mesh primary ([`RenderCore::record_tiles_typed`]).
+#[derive(Clone, Copy, Debug)]
+pub enum MeshMark<'a> {
+    /// The meshes under every patched tile (a whole rebuild: every mesh), as before typing.
+    Under,
+    /// The meshes under these tiles alone: where a cell's class (terrain, or a stamped part)
+    /// changed.
+    Tiles(&'a [TileBox]),
+    /// Every mesh (the classes may have changed anywhere).
+    All,
+    /// None: the classes did not change, or their meshes come prepared
+    /// ([`RenderCore::install_meshes`]).
+    Nothing,
+}
+
+/// RB-UNTANGLE-3: one frame's mesh work for [`RenderCore::install_meshes`].
+#[derive(Default)]
+pub struct MeshWork {
+    /// A whole world's classes and meshes: staged, shown when all are written.
+    pub whole: Option<super::mesh_core::WholeMeshes>,
+    /// One group of chunk meshes too big for a frame: staged likewise.
+    pub staged: Option<Vec<([u32; 3], super::mesh_core::mesher::ChunkMesh)>>,
+    /// Cell boxes (origin, extent) whose classes to bring up.
+    pub boxes: Vec<([u32; 3], [u32; 3])>,
+    /// Groups of chunk meshes to show this frame, each whole.
+    pub now: Vec<Vec<([u32; 3], super::mesh_core::mesher::ChunkMesh)>>,
+    /// Quads this frame writes at most (a staged install takes what the groups leave).
+    pub budget: u64,
+}
+
+/// RB-UNTANGLE-3: what [`RenderCore::install_meshes`] did.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MeshInstalled {
+    /// The chunks shown this frame (groups written, a staged install finished).
+    pub shown: super::mesh_core::Remesh,
+    /// Quads a staged install wrote this frame, not shown yet.
+    pub staged_quads: u64,
+    /// A staged install is still going in.
+    pub staging: bool,
+    /// The pool had no room for a group even grown: it was not written; whole meshes owed.
+    pub no_room: bool,
+}
+
 /// GPU time of each pass, ms, and how many pixels the refine pass traced.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct CoreTimes {
@@ -308,6 +392,13 @@ pub struct CoreTimes {
     /// The plant pass (RC-LIFE): visibility and shade; FAR-512: its visibility alone.
     pub plants: f64,
     pub plant_vis: f64,
+    /// RF-PLANT-COST: of `plants`, the GPU cull (inside `plant_vis`), the shade's plan and
+    /// arguments, its job pass (each texel lit: the sun, AO and sky) and the full-screen
+    /// shade (0 where a part did not run).
+    pub plant_cull: f64,
+    pub plant_plan: f64,
+    pub plant_jobs: f64,
+    pub plant_shade: f64,
     /// FAR-512: on [`Primary::Mesh`], the extra pass alone (`primary - raster - shade` is it
     /// and the motion pass).
     pub extra: f64,
@@ -355,6 +446,10 @@ impl CoreTimes {
             refine: ms(2, 3),
             plants: ms(3, 4),
             plant_vis: ms(3, 14),
+            plant_cull: ms(3, 20),
+            plant_plan: ms(14, 21),
+            plant_jobs: ms(21, 22),
+            plant_shade: ms(22, 4),
             extra: if mesh { ms(12, 15) } else { 0.0 },
             extra_plan: if mesh { ms(12, 16) } else { 0.0 },
             extra_jobs: if mesh { ms(16, 17) } else { 0.0 },
@@ -381,7 +476,8 @@ impl CoreTimes {
 /// FAR-512: one frame's work, counted ([`RenderCore::set_counting`]): the mesh primary's
 /// shade and extra passes (`mesh_shade.wgsl` `MS_N_*`), the plant passes (`rcore_plant.wgsl`
 /// `PL_N_*`) and the laps and instances drawn. Sun queries are the hardware's where
-/// `hardware_sun` (the mesh passes; the plants always march).
+/// `hardware_sun` (the mesh passes); plant queries use hardware too unless disabled with
+/// `RenderCore::set_plant_hardware_sun`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct WorkCounts {
     /// Shade: pixels whose main texel was shaded (of them stamped cells'), pixels listed for
@@ -393,8 +489,10 @@ pub struct WorkCounts {
     /// Extra: the listed pixels' other texels (of them stamped cells'); taken from a
     /// neighbour; pixels under the cap; past the cap taken from a texel of its class, or with
     /// none shaded (`fallback`); shaded in full (within the cap and fallbacks); the cap's own
-    /// sun queries, those lost to a full shade after all, and those a full shade took; the sun
-    /// queries inside the full shades.
+    /// sun queries; of the probes that cast a ray and whose texel was then shaded in full, those
+    /// whose full shade did not take that ray (`probes_lost`: cast again, before FIX-R4 or under
+    /// [`RenderCore::set_recast_probes`]) and those it took instead of casting
+    /// (`probes_reused`); the sun rays cast inside the full shades (`extra_suns`).
     pub other: u32,
     pub other_stamped: u32,
     pub reused: u32,
@@ -408,6 +506,12 @@ pub struct WorkCounts {
     /// Of the full shades, those the split extra pass's job pass made.
     pub jobs: u32,
     pub extra_suns: u32,
+    /// Terrain visibility reads to group samples by key, then to recover first samples
+    /// from saved groups in the extra passes. The job pass separately reads one per job.
+    pub group_reads: u32,
+    pub representative_reads: u32,
+    /// Distinct non-sky texels in the pixels sent to the terrain extra passes.
+    pub listed_texels: u32,
     /// Plants: the visibility pass's fragments run and written; the shade pass's pixels with a
     /// layer sample, the samples, those behind the core's surface, the distinct texels shaded,
     /// their sun queries, and the pixels a plant covers.
@@ -429,7 +533,7 @@ pub struct WorkCounts {
 }
 
 /// The timestamps [`RenderCore::record`] writes.
-pub const STAMPS: u32 = 20;
+pub const STAMPS: u32 = 23;
 
 /// The core's outputs for the passes that attach next (`shaders/rcore.wgsl` documents each
 /// texel). All are the picture's size, one texel a pixel, from the centre ray, but
@@ -453,8 +557,9 @@ pub struct CoreOutputs<'a> {
     /// the light its emitter texel sends the bloom (sRGB, pack4x8unorm; through the water in
     /// front of it) and the wet flag (the high byte).
     pub surface: &'a wgpu::TextureView,
-    /// rg32float: where the surface was last frame minus where it is, pixels.
-    pub motion: &'a wgpu::TextureView,
+    /// rg32float: where the surface was last frame minus where it is, pixels; `None` unless
+    /// asked for ([`RenderCore::set_motion`]).
+    pub motion: Option<&'a wgpu::TextureView>,
     /// rgba16float, linear: the picture after the sky passes (sky, weather, bloom), when on.
     pub shown: Option<&'a wgpu::TextureView>,
 }
@@ -481,7 +586,10 @@ struct Targets {
     final_: Image,
     depth: Image,
     surface: Image,
+    /// VRAM: the picture's size while [`RenderCore::set_motion`] asks for it, else one texel
+    /// (the ray primary's group still binds an image; its writes past it are skipped).
     motion: Image,
+    motion_on: bool,
     srgb: Image,
     ray: Option<RayTargets>,
     primary_group: wgpu::BindGroup,
@@ -509,11 +617,16 @@ struct Bricks {
     l1: Image,
     l2: Image,
     dims1: (u32, u32, u32),
+    /// RB-UNTANGLE-4: kept to bind a replacement renderer's volume ([`RenderCore::rebind`]).
+    build1_layout: wgpu::BindGroupLayout,
     build1: wgpu::BindGroup,
     build2: wgpu::BindGroup,
 }
 
 pub struct RenderCore {
+    plan_marks: plan_marks::PlanMarkLayer,
+    plan_pass: Option<plan_pass::PlanPass>,
+    drew_plan: bool,
     world_size: (u32, u32, u32),
     /// WRAP-RENDER: the world wraps in z too (a torus; [`Self::wrap_z`]).
     wrap_z: bool,
@@ -532,6 +645,10 @@ pub struct RenderCore {
     region_buffer: wgpu::Buffer,
     region_group: wgpu::BindGroup,
     cam_group: wgpu::BindGroup,
+    /// RF-VRAM: `cam_group`'s layout, to make it again when the sky cut's cells are made, and
+    /// the cells' generation it holds ([`skycut::SkyCut::cells`]).
+    cam_layout: wgpu::BindGroupLayout,
+    sky_cut_gen: u64,
     bricks: Bricks,
     life: life::Life,
     /// FINE-VOXEL trial: the fine models' pass, when a scene is set ([`RenderCore::set_fine`]).
@@ -543,6 +660,8 @@ pub struct RenderCore {
     timing: super::timing::Timing,
     brick_timing: super::timing::Timing,
     prev_view_proj: Option<Mat4>,
+    /// VRAM: the motion drawn ([`Self::set_motion`]); off, nothing reads it.
+    motion: bool,
     sky: sky::CoreSky,
     sky_look: SkyLook,
     torus_haze_start_worlds: f32,
@@ -567,10 +686,14 @@ pub struct RenderCore {
     floor_room_cap: u64,
     /// FAR-512: the mesh primary's extra pass split (its shades a texel a thread; default on).
     split_extra: bool,
+    /// FIX-R4: the debug switch [`RenderCore::set_recast_probes`] (default off).
+    recast_probes: bool,
     /// FAR-512: the plant shade split (its texels lit a texel a thread; default on).
     split_plants: bool,
     /// SKY-CUT: the slicer's sky fan per cell, shared with the mesh primary.
     sky_cut: skycut::SkyCut,
+    /// MODELS-SHADOW: the fine models' sun map and the hidden cells ([`fine_sun`]).
+    fine_sun: fine_sun::FineSun,
     /// RTX-APP: the hardware sun ([`SunPath::Hardware`]).
     #[cfg(feature = "rtx")]
     hw: HardwareSun,
@@ -792,7 +915,7 @@ pub struct CorePipelines {
     /// The device they were compiled on ([`Gpu::id`]).
     device: u64,
     world_layout: wgpu::BindGroupLayout,
-    spec: [bool; 12],
+    spec: [bool; super::shader::SPEC_IDS],
     /// WRAP-RENDER: compiled for a torus ([`Self::wrap_z`]).
     wrap_z: bool,
     primary: wgpu::ComputePipeline,
@@ -820,12 +943,13 @@ pub struct CorePipelines {
 
 impl CorePipelines {
     /// The core shader's specialisation for `p`: the walk's effect switches for the lit tier.
-    pub fn spec_of(p: &VoxelParams) -> [bool; 12] {
-        let mut spec = [false; 12];
+    pub fn spec_of(p: &VoxelParams) -> [bool; super::shader::SPEC_IDS] {
+        let mut spec = [false; super::shader::SPEC_IDS];
         for (i, &v) in p.effects.spec_constants(p.lit).iter().enumerate() {
             spec[i] = v != 0;
         }
         spec[11] = true;
+        spec[super::shader::FEED_LIFE] = p.plants.is_some_and(|m| m.feed_life);
         spec
     }
 
@@ -834,7 +958,7 @@ impl CorePipelines {
         &self.world_layout
     }
     /// The effect switches these were compiled for ([`Self::spec_of`]).
-    pub fn spec(&self) -> [bool; 12] {
+    pub fn spec(&self) -> [bool; super::shader::SPEC_IDS] {
         self.spec
     }
     /// WRAP-RENDER: whether these were compiled for a world that wraps in z too (a torus,
@@ -883,7 +1007,7 @@ impl CorePipelines {
         Ok(made)
     }
 
-    fn compile(gpu: &Gpu, world_layout: &wgpu::BindGroupLayout, spec_bits: [bool; 12], wrap_z: bool, plant_models: bool) -> Result<Self> {
+    fn compile(gpu: &Gpu, world_layout: &wgpu::BindGroupLayout, spec_bits: [bool; super::shader::SPEC_IDS], wrap_z: bool, plant_models: bool) -> Result<Self> {
         let shared = Shared::new(gpu, spec_bits, wrap_z)?;
         let constants = shared.constants();
         // The two big ones side by side: a cold driver compiles each on one thread, ~40 s
@@ -994,7 +1118,7 @@ impl CorePipelines {
 struct Shared {
     source: String,
     constants: Vec<(String, f64)>,
-    spec_bits: [bool; 12],
+    spec_bits: [bool; super::shader::SPEC_IDS],
     wrap_z: bool,
     core_module: core_modules::CoreShader,
     post_module: wgpu::ShaderModule,
@@ -1021,7 +1145,7 @@ struct Rest {
 }
 
 impl Shared {
-    fn new(gpu: &Gpu, spec_bits: [bool; 12], wrap_z: bool) -> Result<Self> {
+    fn new(gpu: &Gpu, spec_bits: [bool; super::shader::SPEC_IDS], wrap_z: bool) -> Result<Self> {
         let source = source()?;
         let module = naga::front::wgsl::parse_str(&source)
             .map_err(|e| anyhow::anyhow!("rcore.wgsl: {}", e.emit_to_string(&source)))?;
@@ -1042,6 +1166,7 @@ impl Shared {
             entry(1, uint3d(), CS),
             entry(2, uint3d(), CS),
             skycut::layout_entry(CS),
+            fine_sun::layout_entry(CS),
         ]);
         let primary_layout = layout(gpu, "core primary outputs", &[
             entry(0, storage(F::Rgba16Float, V::D2), CS),
@@ -1174,7 +1299,7 @@ impl Shared {
 /// the sky's ...), specialised for `spec_bits` and `wrap_z`, the way wgpu's Vulkan backend
 /// writes it for a robustness2 device (`super::inline::spirv_options`; bindings as written,
 /// where wgpu would remap them by the pipeline layout). CPU only.
-pub fn core_spirv(spec_bits: [bool; 12], wrap_z: bool) -> Result<Vec<(String, Vec<u32>)>> {
+pub fn core_spirv(spec_bits: [bool; super::shader::SPEC_IDS], wrap_z: bool) -> Result<Vec<(String, Vec<u32>)>> {
     let source = source()?;
     let module = naga::front::wgsl::parse_str(&source)
         .map_err(|e| anyhow::anyhow!("rcore.wgsl: {}", e.emit_to_string(&source)))?;
@@ -1193,6 +1318,30 @@ pub fn core_spirv(spec_bits: [bool; 12], wrap_z: bool) -> Result<Vec<(String, Ve
 }
 
 impl RenderCore {
+    /// The camera group (`rcore.wgsl`'s group 1): the camera block, the bricks, the sky cut's
+    /// cells.
+    fn cam_group_of(gpu: &Gpu, layout: &wgpu::BindGroupLayout, cam: &wgpu::Buffer, bricks: (&wgpu::TextureView, &wgpu::TextureView), cells: &wgpu::Buffer, extra: &wgpu::Buffer) -> wgpu::BindGroup {
+        group(gpu, "core camera", layout, &[
+            (0, cam.as_entire_binding()),
+            (1, wgpu::BindingResource::TextureView(bricks.0)),
+            (2, wgpu::BindingResource::TextureView(bricks.1)),
+            (skycut::BINDING, cells.as_entire_binding()),
+            (fine_sun::BINDING, extra.as_entire_binding()),
+        ])
+    }
+
+    /// RF-VRAM: the camera groups (the core's and the plant pass's) made again with the sky
+    /// cut's cells when they hold an older generation: the first cut makes the cells
+    /// ([`skycut::SkyCut::ensure`]), before the passes that read them.
+    fn follow_sky_cut(&mut self, gpu: &Gpu) {
+        let (cells, generation) = self.sky_cut.cells();
+        if generation != self.sky_cut_gen {
+            self.cam_group = Self::cam_group_of(gpu, &self.cam_layout, &self.cam_buffer, (&self.bricks.l1.view, &self.bricks.l2.view), &cells, &self.fine_sun.buffer);
+            self.sky_cut_gen = generation;
+        }
+        self.life.follow_sky_cut(gpu, &cells, generation);
+    }
+
     /// The core for `renderer`'s world, which must have finished a frame (the world
     /// inputs' layout and its effect switches). Builds the bricks.
     pub fn new(gpu: &Gpu, renderer: &VoxelRenderer) -> Result<Self> {
@@ -1243,7 +1392,7 @@ impl RenderCore {
         let l1 = image(gpu, "core bricks 4", dims1, wgpu::TextureDimension::D3, F::R32Uint, brick_usage);
         let l2 = image(gpu, "core bricks 16", dims2, wgpu::TextureDimension::D3, F::R32Uint, brick_usage);
         let build1 = group(gpu, "core bricks 1", &build1_layout, &[
-            (0, wgpu::BindingResource::TextureView(renderer.volume_view())),
+            (0, wgpu::BindingResource::TextureView(renderer.light_volume_view())),
             (1, wgpu::BindingResource::TextureView(&l1.view)),
         ]);
         let build2 = group(gpu, "core bricks 2", &build2_layout, &[
@@ -1277,23 +1426,23 @@ impl RenderCore {
             }),
         )]);
         let sky_cut = skycut::SkyCut::new(gpu, &sky_cut_pipes, world_size, p.wrap_z, (&l1.view, &l2.view))?;
-        let cam_group = group(gpu, "core camera", &cam_layout, &[
-            (0, cam_buffer.as_entire_binding()),
-            (1, wgpu::BindingResource::TextureView(&l1.view)),
-            (2, wgpu::BindingResource::TextureView(&l2.view)),
-            (skycut::BINDING, sky_cut.binding()),
-        ]);
+        let (cells, sky_cut_gen) = sky_cut.cells();
+        let fine_sun = fine_sun::FineSun::new(gpu, [p.width, p.height, p.depth]);
+        let cam_group = Self::cam_group_of(gpu, &cam_layout, &cam_buffer, (&l1.view, &l2.view), &cells, &fine_sun.buffer);
         let head_read = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("core refine count"),
             size: 16,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
-        let life = life::Life::new(gpu, renderer, &pipes.life, &cam_buffer, (&l1.view, &l2.view), &sky_cut)?;
+        let life = life::Life::new(gpu, renderer, &pipes.life, &cam_buffer, (&l1.view, &l2.view), &sky_cut, &fine_sun.buffer)?;
         let particles = particles::CoreParticles::new(gpu, &pipes.particles, &cam_buffer, p.wrap_z);
         let water_layer = super::mesh_core::water::WaterLayer::new(gpu, &mesh_pipes, [p.width, p.height, p.depth]);
         gpu.check_alive()?;
         let mut core = Self {
+            plan_marks: Default::default(),
+            plan_pass: None,
+            drew_plan: false,
             world_size,
             wrap_z: p.wrap_z,
             primary,
@@ -1311,10 +1460,13 @@ impl RenderCore {
             region_buffer,
             region_group,
             cam_group,
+            cam_layout,
+            sky_cut_gen,
             bricks: Bricks {
                 l1,
                 l2,
                 dims1,
+                build1_layout: build1_layout.clone(),
                 build1,
                 build2,
             },
@@ -1326,6 +1478,7 @@ impl RenderCore {
             timing: super::timing::Timing::default(),
             brick_timing: super::timing::Timing::default(),
             prev_view_proj: None,
+            motion: false,
             sky,
             sky_look: SkyLook::default(),
             particles,
@@ -1346,8 +1499,10 @@ impl RenderCore {
             shade_cap_pinned: false,
             floor_room_cap: 0,
             split_extra: true,
+            recast_probes: false,
             split_plants: true,
             sky_cut,
+            fine_sun,
             #[cfg(feature = "rtx")]
             hw: HardwareSun::default(),
             water_layer,
@@ -1540,10 +1695,31 @@ impl RenderCore {
 
     /// The meshes built (the first mesh frame: the volume read back and meshed), or brought
     /// up to what the volume holds since the bricks last changed.
+    /// RF-SWITCH 4a: **the first meshes from whole meshes made off the presenter** (the render
+    /// feed's pack; [`super::mesh_core::MeshCore::with_whole`]): nothing read back or meshed
+    /// here. A core that has meshes stages them instead ([`Self::install_meshes`]).
+    pub fn build_meshes_from(&mut self, gpu: &Gpu, renderer: &VoxelRenderer, whole: super::mesh_core::WholeMeshes) -> Result<()> {
+        ensure!(self.mesh.is_none(), "the core has meshes: stage whole meshes instead");
+        let bricks = (&self.bricks.l1.view, &self.bricks.l2.view);
+        self.mesh = Some(super::mesh_core::MeshCore::with_whole(gpu, renderer, bricks, &self.sky_cut, self.mesh_pipes.clone(), whole)?);
+        if let Some(m) = &mut self.mesh { m.set_extra(gpu, &self.fine_sun.buffer); }
+        if self.counting {
+            self.mesh.as_mut().unwrap().set_counting(gpu, true);
+        }
+        self.set_sample_offer_mask(self.sample_offer);
+        #[cfg(feature = "rtx")]
+        {
+            self.hw.rtx = None;
+        }
+        self.mesh_stale = MeshStale::Fresh;
+        Ok(())
+    }
+
     fn bring_meshes_up(&mut self, gpu: &Gpu, renderer: &VoxelRenderer) -> Result<()> {
         if self.mesh.is_none() {
             let bricks = (&self.bricks.l1.view, &self.bricks.l2.view);
             self.mesh = Some(super::mesh_core::MeshCore::with_pipelines(gpu, renderer, bricks, &self.sky_cut, self.mesh_pipes.clone())?);
+            if let Some(m) = &mut self.mesh { m.set_extra(gpu, &self.fine_sun.buffer); }
             // FAR-512-TESTS: a mesh core made after counting was switched on counts too.
             if self.counting {
                 self.mesh.as_mut().unwrap().set_counting(gpu, true);
@@ -1574,8 +1750,28 @@ impl RenderCore {
     /// frame reads nothing back. What changed since the bricks last did ([`Self::update_tiles`]'s
     /// tiles, or everything after [`Self::rebuild_bricks`]) is classed afresh from `cells` and
     /// the chunks it touches remeshed. Returns that remesh (`None`: the meshes were built).
+    /// **MODELS-WORLD: world cells the meshes draw as open** (the cells a building model stands
+    /// in for: a hunter's rack's or a latrine's timber), from now on; the same list again does
+    /// nothing. The volume, its light, its bricks and the march's shadows keep the cells; only
+    /// the meshes of the chunks touching a changed cell are made again (queued). Nothing before
+    /// the meshes exist, and meshes made afresh start with none: call it each frame, after the
+    /// meshes are synced and before the frame is drawn.
+    pub fn set_hidden_cells(&mut self, gpu: &Gpu, cells: &[[u32; 3]]) -> Result<()> {
+        // MODELS-SHADOW: the ray primary's walk and the sun march leave them out too.
+        self.fine_sun.set_hidden(cells);
+        if let Some(mesh) = &mut self.mesh {
+            mesh.set_hidden(gpu, cells)?;
+        }
+        Ok(())
+    }
+
     pub fn sync_meshes(&mut self, gpu: &Gpu, renderer: &VoxelRenderer, cells: &[crate::voxel::VoxelTexel]) -> Result<Option<super::mesh_core::Remesh>> {
         self.sync_meshes_with(gpu, renderer, cells, true)
+    }
+
+    /// Whether the next mesh sync reclasses the whole volume (measurement only).
+    pub fn mesh_all_stale(&self) -> bool {
+        matches!(self.mesh_stale, MeshStale::All) && self.mesh.is_some()
     }
 
     /// [`Self::sync_meshes`] on a frame's path (DIG-PATH, Astra's review D5): the remeshed
@@ -1591,6 +1787,7 @@ impl RenderCore {
         if self.mesh.is_none() {
             let bricks = (&self.bricks.l1.view, &self.bricks.l2.view);
             self.mesh = Some(super::mesh_core::MeshCore::with_cells(gpu, renderer, bricks, &self.sky_cut, self.mesh_pipes.clone(), Some(cells))?);
+            if let Some(m) = &mut self.mesh { m.set_extra(gpu, &self.fine_sun.buffer); }
             // FAR-512-TESTS: a mesh core made after counting was switched on counts too.
             if self.counting {
                 self.mesh.as_mut().unwrap().set_counting(gpu, true);
@@ -1755,9 +1952,9 @@ impl RenderCore {
     /// yet, the march (and the structures dropped).
     #[cfg(feature = "rtx")]
     fn hardware_sun_frame(&mut self, gpu: &Gpu, sun: SunPath) -> Result<()> {
-        use super::mesh_core::rtx::{MeshRtx, MeshSun};
+        use super::mesh_core::rtx::MeshRtx;
         let Some(mesh) = self.mesh.as_mut() else { return Ok(()) };
-        let pipes = self.hw.pipes.as_ref().filter(|_| sun == SunPath::Hardware && gpu.ray_queries());
+        let pipes = self.hw.pipes.as_ref().filter(|_| sun.hardware() && gpu.ray_queries());
         let Some(pipes) = pipes else {
             if self.hw.rtx.take().is_some() {
                 MeshRtx::detach(mesh);
@@ -1774,8 +1971,15 @@ impl RenderCore {
             Some(rtx) => rtx.sync_frame(gpu, mesh)?,
         };
         self.hw.remember_build(built);
+        // STEP4-MEASURE: the timing-only terrain sun compiles when first asked for (the app
+        // never asks; a no-op once compiled).
+        if sun == SunPath::HardwareTerrain
+            && let Some(rtx) = self.hw.rtx.as_mut()
+        {
+            rtx.prepare(gpu, &[sun.mesh_sun()])?;
+        }
         if let Some(rtx) = &self.hw.rtx {
-            rtx.shade(mesh, MeshSun::Hardware);
+            rtx.shade(mesh, sun.mesh_sun());
         }
         self.hw.drawn = true;
         Ok(())
@@ -1919,6 +2123,9 @@ impl RenderCore {
             other_stamped: m[13],
             probes_reused: m[14],
             jobs: m[15],
+            group_reads: m[16],
+            representative_reads: m[17],
+            listed_texels: m[18],
             plant_frags: p[0],
             plant_written: p[1],
             plant_pixels: p[2],
@@ -1939,6 +2146,13 @@ impl RenderCore {
     /// picture; on by default) or draw it as one pass, as before.
     pub fn set_split_extra(&mut self, on: bool) {
         self.split_extra = on;
+    }
+
+    /// FIX-R4: a debug switch for A/B counts and timing. On, the mesh primary's capped extra
+    /// pass casts a probed texel's sun again in its full shade, as before FIX-R4; off (the
+    /// default), the full shade takes the probe's answer. The same picture.
+    pub fn set_recast_probes(&mut self, on: bool) {
+        self.recast_probes = on;
     }
 
     /// FAR-512: draw each animal tile only on the laps where it can be in view (on by
@@ -1974,6 +2188,54 @@ impl RenderCore {
     pub fn set_fine(&mut self, gpu: &Gpu, renderer: &VoxelRenderer, scene: Option<FineScene>) -> Result<()> {
         self.fine = scene.map(|s| fine::FinePass::new(gpu, renderer, s)).transpose()?;
         Ok(())
+    }
+
+    /// MODELS-WORLD: the fine pass's models replaced by `models` (uploaded afresh; the pipeline,
+    /// the instances and every key's level and fades kept). Nothing without a fine pass.
+    pub fn set_fine_models(&mut self, gpu: &Gpu, models: Vec<crate::fine::Model>) -> Result<()> {
+        match &mut self.fine {
+            Some(f) => f.set_models(gpu, models),
+            None => Ok(()),
+        }
+    }
+
+    /// The fine pass's models (`None`: no fine pass).
+    pub fn fine_models(&self) -> Option<&[crate::fine::Model]> {
+        self.fine.as_ref().map(|f| f.models())
+    }
+
+    /// MODELS-SHADOW: whether fine plants cast into the fine sun map too (off by default: the
+    /// plant's cells in the volume cast its shadow, as before).
+    pub fn set_fine_shadow_plants(&mut self, on: bool) {
+        if let Some(f) = &mut self.fine {
+            f.set_shadow_plants(on);
+        }
+    }
+
+    /// MODELS-SHADOW: whether the fine models cast into the sun map (on by default; off, a
+    /// capture's A/B, draws no map and reads none).
+    pub fn set_fine_shadows(&mut self, on: bool) {
+        if let Some(f) = &mut self.fine {
+            f.set_shadows(on);
+        }
+    }
+
+    /// MODELS-SHADOW: the device bytes of the fine sun map and its buffer.
+    pub fn fine_sun_bytes(&self) -> u64 {
+        self.fine_sun.bytes()
+    }
+
+    /// MODELS-SHADOW: the cells the ray primary and the sun take as open (texture-order
+    /// indices, `(z * height + y) * width + x`, ascending).
+    pub fn hidden_cells(&self) -> &[u32] {
+        self.fine_sun.hidden()
+    }
+
+    /// MODELS-WORLD: seconds a [`FinePlace::Building`] eases in over when first seen.
+    pub fn set_fine_appear(&mut self, seconds: f32) {
+        if let Some(f) = &mut self.fine {
+            f.set_appear(seconds);
+        }
     }
 
     /// FINE-VOXEL trial: the instances (and their look, or one level for all) the next frames
@@ -2078,6 +2340,45 @@ impl RenderCore {
         self.split_plants = on;
     }
 
+    /// **RF-LIFE**: what the plant pass draws from the next frame on, when the renderer's
+    /// plants are built with `FEED_LIFE` ([`crate::plants::PlantMotion::feed_life`]): the
+    /// GPU expansion's cells and colours ([`super::life_feed::LifeFeed::record_draw`], from
+    /// this frame's encoder or an earlier one on the same queue). `None` (or no `FEED_LIFE`)
+    /// draws no plants that way. A plant pixel's surface output then names its instance slot
+    /// ([`super::life_feed::plant_pick_slot`]).
+    pub fn set_life_draw(&mut self, draw: Option<super::life_feed::LifeDraw>) {
+        self.life.life_draw = draw;
+    }
+
+    /// **RF-SWITCH**: whether the plant pass culls the expansion's cells on the GPU before it
+    /// draws them ([`super::life_feed::LifeCull`]; on by default). Off draws every cell on
+    /// every lap: the bench's and the tests' comparison.
+    pub fn set_cull_life(&mut self, on: bool) {
+        self.life.cull_life = on;
+    }
+
+    /// RF-ROOM-FIT: pin the split plant shade's room to `room` jobs a pixel (`None`: one a
+    /// sample, up to four). The free camera uses two on allocation failure: overflow texels
+    /// shade in the full-screen pass, keeping the same picture. A change drops the plant targets.
+    pub fn set_plant_job_room(&mut self, room: Option<u64>) {
+        if self.life.job_room != room {
+            self.life.job_room = room;
+            self.life.release_targets();
+        }
+    }
+
+    /// Whether the plant pass draws the GPU expansion (`FEED_LIFE`).
+    pub fn feeds_life(&self) -> bool {
+        self.life.feeds_life()
+    }
+
+    /// RF-SWITCH 4b: whether the plant pass culls the expansion for `view`, leaving out every
+    /// cell of the slots the fine pass draws; `false`: it draws them all (the cull off, or
+    /// more laps than the cull lists), so a fine plant must not be drawn by the fine pass too.
+    pub fn culls_life(&self, view: &CoreView) -> bool {
+        self.life.culls_life(view)
+    }
+
     /// Time as viewed, independent of simulation speed and render duration. Live hosts
     /// pass elapsed wall seconds; captures pass frame index / fps. Repeated or backwards
     /// time holds weather easing. `None` restores the standalone wall-clock fallback.
@@ -2094,6 +2395,21 @@ impl RenderCore {
     /// Capture-only: start an independent weather arm without inheriting the last arm.
     pub fn reset_water_weather(&mut self) {
         self.water_weather = Default::default();
+    }
+
+    /// VRAM: draw the motion output (`outputs().motion`) from the next frame (off by
+    /// default: no pass reads it, and at 3840x2160 it is 64 MiB and the mesh's motion pass).
+    /// A change makes the targets anew at the next frame.
+    pub fn set_motion(&mut self, on: bool) {
+        if on != self.motion {
+            self.motion = on;
+            self.release_targets();
+        }
+    }
+
+    /// Whether the motion output is drawn ([`Self::set_motion`]).
+    pub fn motion(&self) -> bool {
+        self.motion
     }
 
     /// Forget last frame's view: the next frame's motion is zero.
@@ -2117,6 +2433,9 @@ impl RenderCore {
     /// nothing made then is drawn with).
     pub fn release_targets(&mut self) {
         self.targets = None;
+        self.plan_marks.release_target();
+        if let Some(plan) = &mut self.plan_pass { plan.targets = None; }
+        self.drew_plan = false;
         self.sky.targets = None;
         self.life.release_targets();
         if let Some(m) = &mut self.mesh {
@@ -2146,7 +2465,7 @@ impl RenderCore {
 
     /// Whether the targets were made anew.
     fn ensure_targets(&mut self, gpu: &Gpu, size: (u32, u32)) -> bool {
-        if self.targets.as_ref().is_some_and(|t| t.size == size) {
+        if self.targets.as_ref().is_some_and(|t| t.size == size && t.motion_on == self.motion) {
             return false;
         }
         // FREE-CAM-OOM: the old size's images go before the new size's are made.
@@ -2166,7 +2485,8 @@ impl RenderCore {
         let life = image(gpu, "core life layer", s, d2, F::Rgba16Float, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING | U::COPY_SRC);
         let depth = image(gpu, "core depth", s, d2, F::R32Float, rw);
         let surface = image(gpu, "core surface", s, d2, F::Rgba32Uint, rw);
-        let motion = image(gpu, "core motion", s, d2, F::Rg32Float, rw);
+        // VRAM: the motion at the picture's size only while asked for.
+        let motion = image(gpu, "core motion", if self.motion { s } else { (1, 1, 1) }, d2, F::Rg32Float, rw);
         let srgb = image(gpu, "core srgb", s, d2, F::Rgba8UnormSrgb, U::RENDER_ATTACHMENT | U::COPY_SRC);
         fn tv(i: &Image) -> wgpu::BindingResource<'_> {
             wgpu::BindingResource::TextureView(&i.view)
@@ -2194,6 +2514,7 @@ impl RenderCore {
             depth,
             surface,
             motion,
+            motion_on: self.motion,
             srgb,
             ray: None,
             primary_group,
@@ -2255,12 +2576,14 @@ impl RenderCore {
             water: self.drew_water.then_some(&t.water.view),
             depth: &t.depth.view,
             surface: &t.final_surface(self.drew_water).view,
-            motion: &t.motion.view,
-            shown: self
+            motion: t.motion_on.then_some(&t.motion.view),
+            shown: if self.drew_plan {
+                self.plan_pass.as_ref()?.targets.as_ref().map(|p| &p.shown.view)
+            } else { self
                 .sky_look
                 .on
                 .then(|| self.sky.targets.as_ref().map(|s| &s.shown.view))
-                .flatten(),
+                .flatten() },
         })
     }
 
@@ -2277,6 +2600,9 @@ impl RenderCore {
         timing: Option<&super::timing::Frame>,
     ) -> Result<()> {
         let sky = self.sky_look.resolved_focus(view, size, self.world_size, self.wrap_z);
+        let plan_on = look.plan.amount > 0.0;
+        let plan_only = look.plan.amount >= 1.0;
+        let normal_sky = sky.on && !plan_only;
         // Carry one shared cutoff to every raster layer; the ray's colour is completed
         // by the atmosphere pass with the identical distance curve.
         let (torus_start, torus_full) = sky::torus_haze_depths(
@@ -2323,6 +2649,7 @@ impl RenderCore {
         // passes, and the cut its cells are whole for drawn: the asked one once they are.
         let asked = view.visible_top(self.world_size.1) as u32;
         let shown_top = self.sky_cut.ensure(gpu, encoder, world, asked, look.skip);
+        self.follow_sky_cut(gpu);
         let shown;
         let view = if shown_top == asked {
             view
@@ -2343,7 +2670,7 @@ impl RenderCore {
         put(r.origin_y, r.reach);
         put(r.dir, top as f32);
         put(r.dir_x, samples as f32);
-        put(r.dir_y, 0.0);
+        put(r.dir_y, f32::from(plan_only));
         put(view.forward, 0.0);
         let prev = self.prev_view_proj.unwrap_or(view.view_proj);
         for col in prev {
@@ -2385,7 +2712,7 @@ impl RenderCore {
         // samples write their own).
         let post: Vec<u8> = [threshold, adaptive, 0.0, 0.0].iter().flat_map(|x| x.to_le_bytes()).collect();
         gpu.queue.write_buffer(&self.post_buffer, 0, &post);
-        if sky.on {
+        if normal_sky {
             let t = self.targets.as_ref().unwrap();
             self.sky.ensure_targets(gpu, t, &self.resolve_layout);
         }
@@ -2401,6 +2728,34 @@ impl RenderCore {
             }
         };
         stamp(encoder, 0);
+        // MODELS-SHADOW: the fine pass's frame first, so its models' sun map is drawn before
+        // anything is shaded with the sun ([`fine_sun`]).
+        let mut window = None;
+        if look.life && let Some(f) = &mut self.fine {
+            let life_tips = self.life.life_draw.as_ref().filter(|_| self.life.feeds_life()).map(|ld| &ld.slots);
+            let frame = f.prepare(gpu, renderer, view, size, life_tips)?;
+            window = frame.sun_window();
+            if window.is_some() {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("core fine sun"),
+                    color_attachments: &[],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &self.fine_sun.view,
+                        depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: wgpu::StoreOp::Store }),
+                        stencil_ops: None,
+                    }),
+                    ..Default::default()
+                });
+                frame.draw_sun(&mut pass);
+            }
+            if window.is_some() {
+                self.fine_sun.record_copy(encoder);
+            }
+            self.life.fine = Some(frame);
+        }
+        let casting = self.life.fine.as_ref().filter(|_| window.is_some()).map_or(&[][..], |f| f.casting_plants.as_slice());
+        self.fine_sun.write(gpu, window, casting);
+        let t = self.targets.as_ref().unwrap();
         let eff_cap = self.effective_shade_cap(size.1);
         if let (Some(samples), Some(mesh)) = (mesh_samples, self.mesh.as_mut()) {
             // MESH-PRIMARY: the meshes rastered into the core's own targets.
@@ -2408,7 +2763,7 @@ impl RenderCore {
                 centre: &t.colour.view,
                 depth: &t.depth.view,
                 surface: &t.surface.view,
-                motion: &t.motion.view,
+                motion: t.motion_on.then_some(&t.motion.view),
                 final_: &t.final_.view,
                 generation: t.generation,
             };
@@ -2423,6 +2778,7 @@ impl RenderCore {
             mesh.set_shade_cap(eff_cap);
             mesh.set_floor_room_cap(self.floor_room_cap);
             mesh.set_split_extra(self.split_extra);
+            mesh.set_recast_probes(self.recast_probes);
             let glyphs = look.stamped.then_some(passed);
             mesh.record_into(gpu, encoder, world, &self.cam_group, view, samples, size, out, glyphs, &inner)?;
         } else {
@@ -2496,18 +2852,21 @@ impl RenderCore {
             #[cfg(feature = "rtx")]
             let hw = match (&self.hw.rtx, &self.hw.pipes) {
                 (Some(rtx), Some(p)) if mesh_samples.is_some() && self.hw.drawn && !self.hw.plants_off => {
-                    p.plant_shade().map(|shade| life::PlantHw { shade, tlas: rtx.tlas(), epoch: self.hw.epoch })
+                    // STEP4-MEASURE: the timing-only terrain sun's plant shade is the
+                    // structures' own (compiled with its mesh passes, `MeshRtx::prepare`).
+                    let shade = if look.sun == SunPath::HardwareTerrain { rtx.terrain_plant_shade() } else { p.plant_shade() };
+                    shade.map(|shade| life::PlantHw { shade, tlas: rtx.tlas(), epoch: self.hw.epoch })
                 }
                 _ => None,
             };
             #[cfg(not(feature = "rtx"))]
             let hw = None;
-            if let Some(f) = &mut self.fine {
-                self.life.fine = Some(f.prepare(gpu, renderer, view, size)?);
-            }
-            self.life.record(gpu, encoder, renderer, world, view, size, core, hw, |e, i| stamp(e, [4, 5, 14][i as usize]));
+            self.life.record(gpu, encoder, renderer, world, view, size, core, hw, |e, i| stamp(e, [4, 5, 14, 20, 21, 22][i as usize]));
         } else {
+            stamp(encoder, 20);
             stamp(encoder, 14);
+            stamp(encoder, 21);
+            stamp(encoder, 22);
             stamp(encoder, 4);
             stamp(encoder, 5);
         }
@@ -2597,7 +2956,7 @@ impl RenderCore {
         self.drew_water = look.water;
         self.water_none = !look.water;
         let t = self.targets.as_ref().unwrap();
-        let resolve_group = if sky.on {
+        let normal_resolve = if normal_sky {
             let params = renderer.params();
             self.sky.record_atmos(gpu, encoder, world, &self.cam_group, view, &sky, &params, look.water);
             stamp(encoder, 8);
@@ -2619,10 +2978,33 @@ impl RenderCore {
             &self.sky.targets.as_ref().unwrap().resolve_group
         } else {
             self.particles.stats = particles::ParticleStats::default();
-            stamp(encoder, 8);
-            stamp(encoder, 18);
-            stamp(encoder, 9);
+            if !plan_on {
+                stamp(encoder, 8);
+                stamp(encoder, 18);
+                stamp(encoder, 9);
+            }
             &t.resolve_group[usize::from(look.water)]
+        };
+        self.drew_plan = plan_on;
+        let resolve_group = if plan_on {
+            let pass = self.plan_pass.get_or_insert_with(|| plan_pass::PlanPass::new(gpu));
+            let sky_image = self.sky.targets.as_ref().filter(|_| normal_sky).map(|s| &s.shown);
+            pass.prepare(gpu, t, &self.cam_buffer, &self.resolve_layout, sky_image, look.plan);
+            pass.record_scene(encoder, look.water, size);
+            let targets = pass.targets.as_ref().unwrap();
+            let style = look.plan.style;
+            self.plan_marks.record(gpu, encoder, view, self.world_size, self.wrap_z, t.generation,
+                &t.surface.view, &targets.scene.view, style.fill_opacity,
+                style.line_width * size.1 as f32 / 1080.0, style.glow_strength);
+            if !normal_sky {
+                stamp(encoder, 8); // model surfaces and marks replace the atmosphere
+                stamp(encoder, 18);
+            }
+            pass.record_post(encoder, look.water, normal_sky, size);
+            if !normal_sky { stamp(encoder, 9); }
+            &targets.resolve
+        } else {
+            normal_resolve
         };
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -2821,10 +3203,24 @@ impl RenderCore {
     /// when only water or life moved. A whole rebuild (`tiles` `None`, or too many) still
     /// takes `terrain` at its word.
     pub fn record_tiles_with(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, tiles: Option<&[TileBox]>, terrain: TerrainChange<'_>) {
+        self.record_tiles_typed(gpu, encoder, tiles, terrain, MeshMark::Under);
+    }
+
+    /// [`Self::record_tiles_with`], told what the meshes owe (RB-UNTANGLE, Astra flaw 4): the
+    /// bricks and the water under `tiles` are rebuilt as there, but only `mesh` marks the
+    /// meshes stale. A tile whose cells changed only in water or appearance never sends the
+    /// mesh primary back to its classes, however many tiles there are.
+    pub fn record_tiles_typed(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, tiles: Option<&[TileBox]>, terrain: TerrainChange<'_>, mesh: MeshMark<'_>) {
         let all = [((0, 0, 0), self.bricks.dims1)];
-        match tiles.and_then(|t| self.tile_regions(t)) {
+        let regions = tiles.and_then(|t| self.tile_regions(t));
+        match mesh {
+            MeshMark::Under => self.mesh_stale_under(if regions.is_some() { tiles } else { None }),
+            MeshMark::Tiles(t) => self.mesh_stale_under(Some(t)),
+            MeshMark::All => self.mesh_stale_under(None),
+            MeshMark::Nothing => {}
+        }
+        match regions {
             Some(regions) => {
-                self.mesh_stale_under(tiles);
                 if !regions.is_empty() {
                     if let Some(t) = tiles {
                         self.water_layer.mark_tiles(t);
@@ -2833,11 +3229,129 @@ impl RenderCore {
                 self.encode_patch(gpu, encoder, &regions, terrain)
             }
             None => {
-                self.mesh_stale_under(None);
                 self.water_layer.mark_stale();
                 self.encode_patch(gpu, encoder, &all, terrain)
             }
         }
+    }
+
+    /// **RENDER-FEED: what the GPU world's columns tell the core** (RF-SWITCH, the plan's §4.4):
+    /// the water surfaces over `water` are rebuilt (`None`: all of them, `mark_stale`), and the
+    /// slicer's sky fan follows `terrain` as a patch's would. The bricks are not touched: the
+    /// GPU world's own hierarchy pass rebuilds them (`WorldFeed::record_hierarchy`, over
+    /// [`Self::bricks`]), and the meshes are the pack thread's.
+    pub fn feed_columns(&mut self, water: Option<&[TileBox]>, terrain: TerrainChange<'_>) {
+        match water {
+            None => self.water_layer.mark_stale(),
+            Some([]) => {}
+            Some(tiles) => self.water_layer.mark_tiles(tiles),
+        }
+        match terrain {
+            TerrainChange::Unknown => self.sky_cut.invalidate(),
+            TerrainChange::None => {}
+            TerrainChange::Cells(boxes) => self.sky_cut.invalidate_cells(boxes),
+        }
+    }
+
+    /// RB-UNTANGLE-4: **one frame's share of the meshes made off the presenter**
+    /// ([`super::mesh_core::MeshPrep`]) from `cells`, **staged, never shown here**: a whole
+    /// world's install begun (it supersedes what was staged), the classes `cells` give `boxes`
+    /// worked out, the chunk meshes (the groups that fit and an oversized one alike) queued, then
+    /// up to `budget` quads written. Everything staged is shown at once by
+    /// [`Self::commit_meshes`], in the frame its texels go up. `None` when the meshes are not
+    /// built yet (their first build classes `cells` whole) or owe a whole reclass already.
+    pub fn install_meshes(&mut self, gpu: &Gpu, cells: &[crate::voxel::VoxelTexel], work: MeshWork) -> Result<Option<MeshInstalled>> {
+        if matches!(self.mesh_stale, MeshStale::All) {
+            return Ok(None);
+        }
+        let Some(mesh) = self.mesh.as_mut() else { return Ok(None) };
+        let cells: &[[u8; 4]] = bytemuck::cast_slice(cells);
+        let mut out = MeshInstalled::default();
+        if let Some(w) = work.whole {
+            mesh.stage_whole(gpu, w)?;
+        }
+        mesh.stage_classes(cells, &work.boxes)?;
+        for group in work.now {
+            mesh.stage_meshes(group);
+        }
+        if let Some(g) = work.staged {
+            mesh.stage_meshes(g);
+        }
+        if mesh.staging() {
+            let step = mesh.step_pending(gpu, work.budget.max(1))?;
+            out.staged_quads = step.quads;
+            out.no_room = step.no_room;
+        }
+        out.staging = mesh.staging();
+        Ok(Some(out))
+    }
+
+    /// RB-UNTANGLE-4: **the flip**: everything [`Self::install_meshes`] staged shown at once
+    /// (meshes, classes, the slice caps rebuilt), when all of it is written; `None` otherwise.
+    pub fn commit_meshes(&mut self) -> Option<super::mesh_core::Remesh> {
+        self.mesh.as_mut().and_then(|m| m.flip_pending())
+    }
+
+    /// RB-UNTANGLE-4: whether everything staged is written (the flip may come).
+    pub fn meshes_ready(&self) -> bool {
+        self.mesh.as_ref().is_some_and(|m| m.pending_ready())
+    }
+
+    /// RB-UNTANGLE-4: what is staged given up (whole meshes are coming instead).
+    pub fn abandon_meshes(&mut self) {
+        if let Some(m) = self.mesh.as_mut() {
+            m.abandon_pending();
+        }
+    }
+
+    /// RB-UNTANGLE-4 (pre-split, Astra): **the renderer was replaced** (a detail zoom): the
+    /// bricks are built from the new renderer's volume from now on, never the destroyed one's.
+    /// The caller rebuilds them whole at the next upload.
+    ///
+    /// RB-UNTANGLE-5 (Astra P2): every resource the core holds of a renderer is bound afresh
+    /// here; the rest it takes from the renderer each frame:
+    /// - the bricks' build group (the volume) and the mesh primary's volume: rebound;
+    /// - the animal pass's model cells (`Life::fig_data`) and its projection numbers: rebound
+    ///   ([`life::Life::rebind`]);
+    /// - per frame, never held: the world group ([`VoxelRenderer::world_inputs`]: every pass,
+    ///   the sky cut and the hardware sun's probe), the figures and the plant pass's buffers
+    ///   ([`VoxelRenderer::life_inputs`]: the plant groups are made each frame or cached by
+    ///   buffer identity), the fine pass's data, the particle book, the clock and the look;
+    /// - layouts and pipelines: the world layout is shared by its entries on the device
+    ///   ([`CorePipelines::fits`]), so a renderer of the same world and switches matches them.
+    pub fn rebind(&mut self, gpu: &Gpu, renderer: &VoxelRenderer) {
+        self.bricks.build1 = group(gpu, "core bricks 1", &self.bricks.build1_layout, &[
+            (0, wgpu::BindingResource::TextureView(renderer.light_volume_view())),
+            (1, wgpu::BindingResource::TextureView(&self.bricks.l1.view)),
+        ]);
+        if let Some(m) = self.mesh.as_mut() {
+            m.rebind(renderer);
+        }
+        self.life.rebind(gpu, renderer);
+    }
+
+    /// RB-UNTANGLE-5 (checks): the mesh primary's live pool held at what it holds, as at the
+    /// device's buffer limit ([`super::mesh_core::MeshCore::hold_pool_at_limit`]): the next
+    /// staged chunk finds no room. False with no meshes built yet.
+    #[doc(hidden)]
+    pub fn hold_mesh_pool_at_limit(&mut self) -> bool {
+        self.mesh.as_mut().map(|m| m.hold_pool_at_limit()).is_some()
+    }
+
+    /// RB-UNTANGLE-4: whether the mesh primary reads `renderer`'s volume (checks).
+    #[doc(hidden)]
+    pub fn bound_volume_is(&self, renderer: &VoxelRenderer) -> bool {
+        self.mesh.as_ref().is_none_or(|m| m.volume_is(renderer))
+    }
+
+    /// RB-UNTANGLE-3: whether the mesh primary has an install still going in over frames.
+    pub fn mesh_staging(&self) -> bool {
+        self.mesh.as_ref().is_some_and(|m| m.staging())
+    }
+
+    /// RB-UNTANGLE-2: whether the mesh primary's meshes are built (prepared meshes are of use).
+    pub fn has_meshes(&self) -> bool {
+        self.mesh.is_some()
     }
 
     /// [`Self::record`] with the passes' timestamps; [`Self::timed_retired`] reads them once
@@ -2899,6 +3413,7 @@ mod tests {
     fn render_core_shaders_validate() {
         validate(&super::source().unwrap());
         validate(super::POST);
+        validate(super::plan_pass::SOURCE);
         validate(super::BRICKS);
         validate(include_str!("../../shaders/rcore_bloom.wgsl"));
         validate(&format!("{}\n{}", super::source().unwrap(), super::strip_imports(super::skycut::SKYCUT)));

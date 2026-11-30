@@ -45,10 +45,10 @@ impl WindowFit {
         }
     }
 
-    /// The present pass's push constants: two columns of the window-to-raster matrix,
+    /// The present pass's uniform data: two columns of the window-to-raster matrix,
     /// the offset, the sRGB flag, and the window flag.
     ///
-    /// The shader floors `gl_FragCoord` to the pixel's corner; the offset puts the sample
+    /// The shader floors its fragment position to the pixel's corner; the offset puts the sample
     /// at the pixel's **centre**, `(n + 0.5 - corner) · step` raster pixels in, and the
     /// shader averages the raster over `step` around it.
     pub fn push(&self) -> [f32; 8] {

@@ -5,7 +5,7 @@ extends SceneTree
 ## main.tscn, or without `--open` draws and founds a terrarium through the picker. Checks:
 ## the pause menu's Dev metrics opens the panel; it lists every lineage the `vitals` query
 ## returns at the newest minute, with a meaning on every column header; the Plants and
-## Charts views fill; back (the gamepad's B) closes it to the menu; F3 opens it over the
+## Charts views fill; back (the gamepad's B) closes it to the menu; backslash opens it over the
 ## running world and Esc closes it; and no error is logged while it runs. Prints PASS/FAIL
 ## lines, exits 0 only if all passed.
 ##
@@ -74,11 +74,14 @@ func run(opened: bool) -> void:
 	root.add_child(main)
 	await frames(3)
 	if not opened:
+		main._on_menu("new")  # a hidden picker reads no candidates (APP-UI-FRAME)
+		await frames(1)
 		main.picker.select("terrarium")
 		main.picker._seed.text = "5"
 		main.picker.generate(1)
 		if await until(func(): return main.picker.ready_count() == 1, 120.0):
-			main.picker._cards[0]["pick"].pressed.emit()
+			# The card is its own button (its Pick button went with the neon picker).
+			main.picker._cards[0]["root"].pressed.emit()
 	var running := await until(func(): return main.has_world() and main.busy() == "", 200.0)
 	check(running, "a world runs (%d s)" % elapsed())
 	if not running:
@@ -133,21 +136,21 @@ func run(opened: bool) -> void:
 	await until(func(): return not main.session.status()["paused"], 5.0)
 	check(not main.menu.visible and not main.session.status()["paused"], "and Esc resumes the world")
 
-	# F3 over the running world, Esc closes it.
-	key(KEY_F3)
+	# Backslash over the running world, Esc closes it.
+	key(KEY_BACKSLASH)
 	await frames(2)
-	check(panel.visible and not main.menu.visible, "F3 opens the panel over the world")
+	check(panel.visible and not main.menu.visible, "backslash opens the panel over the world")
 	check(not main.session.status()["paused"], "the world keeps running under it")
 	if shots != "":
 		await pictures(panel)
 	esc()
 	await frames(2)
 	check(not panel.visible and not main.menu.visible, "Esc closes it, without the menu")
-	key(KEY_F3)
+	key(KEY_BACKSLASH)
 	await frames(1)
-	key(KEY_F3)
+	key(KEY_BACKSLASH)
 	await frames(1)
-	check(not panel.visible, "F3 again closes it")
+	check(not panel.visible, "backslash again closes it")
 	check(errors.lines.is_empty(), "no errors logged%s" % ("" if errors.lines.is_empty() else ": " + "\n  ".join(errors.lines.slice(0, 8))))
 	finish()
 

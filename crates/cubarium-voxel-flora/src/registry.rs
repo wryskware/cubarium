@@ -410,6 +410,9 @@ fn rows() -> Vec<Row> {
     let positive = Range::positive();
     let fraction = Range::fraction();
     rows.extend([
+        r("flora.column_index", "off / index / settle", Range::any(),
+            "equivalent plant-step strategies: searches and full settling, indexed lookups, or indexed lookups and touched-face settling")
+            .grade("N").prov("numerics"),
         r("flora.light_extinction_k", "dimensionless", nonneg,
             "k_ext: Beer-Lambert light extinction, exp(-k_ext (1-porosity) LAI) per foliage layer")
             .search(0.3, 0.9).grade("A").prov("literature: Monsi & Saeki 1953; Jones 1992; Campbell & Norman 1998 (broadleaf 0.5-0.7)"),
@@ -432,6 +435,12 @@ fn rows() -> Vec<Row> {
         r("flora.initial_mineral", "mineral per site", nonneg, "mineral a site is provisioned with").evolve().log().grade("D"),
         r("flora.seed_check_s", "s", nonneg, "how often a banked site is tested").grade("N").prov("numerics"),
         r("flora.step_every", "ticks", Range::at_least(1.0), "the plant clock: one plant step per this many world ticks")
+            .grade("N")
+            .prov("numerics"),
+        r("flora.plant_slices", "slices", Range::at_least(1.0), "the plant step spread: slices of the world stepped one per clock tick (1 = whole)")
+            .grade("N")
+            .prov("numerics"),
+        r("flora.plant_slice_tile", "columns", nonneg, "the slices' shape: 0 = bands of x, n = n x n tiles dealt in a shuffle")
             .grade("N")
             .prov("numerics"),
         r("flora.upkeep_q10", "x per 10 C", positive, "Q10 of plant upkeep around the climate's mean").search(1.0, 4.0),

@@ -50,8 +50,10 @@ fn plantTally(i: u32, k: u32) {
 
 const CORNER = array(vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(1.0, 1.0), vec2(0.0, 0.0), vec2(1.0, 1.0), vec2(0.0, 1.0));
 
-// `plant_main.wgsl`'s: which voxel a cell draws.
-fn plantVoxel(c: vec4<u32>, v: ptr<function, vec4<u32>>) -> bool {
+// `plant_main.wgsl`'s: which voxel cell `i` (`c`) draws. Under FEED_LIFE, the expansion's
+// cell as it carries it (`lifeVoxel`), its colours set apart (`lifeColours`).
+fn plantVoxel(i: u32, c: vec4<u32>, v: ptr<function, vec4<u32>>) -> bool {
+    if (FEED_LIFE) { return lifeVoxel(i, c, v); }
     if (plantDying(c)) {
         *v = plantCarried(c);
         return true;
@@ -59,6 +61,13 @@ fn plantVoxel(c: vec4<u32>, v: ptr<function, vec4<u32>>) -> bool {
     let p = plantCellAt(c);
     *v = at(p.x, p.y, p.z);
     return plantHidden(*v);
+}
+
+// Whether cell `c` (voxel `v`) is a drape cord: under FEED_LIFE its shape cell's drape bit
+// (the vertex stage has no colour row to read the role from).
+fn plantCord(c: vec4<u32>, v: vec4<u32>) -> bool {
+    if (FEED_LIFE) { return u.tex.z > 0 && partOf(v) == CROWN && ((c.w >> 30u) & 1u) != 0u; }
+    return cordCell(v);
 }
 
 // `plant_vis.frag.wgsl`'s: a drape cord's sample at `uv` across and down the swaying cell's
@@ -105,14 +114,15 @@ fn plantFaceV(n: vec3<i32>) -> vec3<f32> {
 @vertex
 fn rcPlantVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index) vertexIndex: u32) -> PlantV {
     setWorld();
-    let inst = i32(instanceIndex);
+    let inst = i32(lifeCellOf(instanceIndex));
     let vertex = i32(vertexIndex);
+    if (u32(inst) >= arrayLength(&cells)) { return plantCull(); }
     let c = cells[inst];
     if (plantScale(c) <= 0.0) { return plantCull(); }
     var v: vec4<u32>;
-    if (!plantVoxel(c, &v)) { return plantCull(); }
+    if (!plantVoxel(u32(inst), c, &v)) { return plantCull(); }
     let k = vertex / 6;
-    let cord = cordCell(v);
+    let cord = plantCord(c, v);
     if (cord && k != 0) { return plantCull(); }
     var ab = CORNER[vertex % 6];
     var ctr: vec3<f32>;
@@ -139,12 +149,7 @@ fn rcPlantVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_inde
     return out;
 }
 
-// VRAM-PLANT-IDS: one word for the instance + original texel bits, one for the
-// unchanged interpolated f32 depth. MAX_PLANT_CELLS = 2^18, including the fine
-// replacement list: inst+1 needs 19 bits. The old texel word needs at most 13
-// bits at MAX_PX_PER_VOXEL = 64 (11 at S=16). Zero remains the empty sample.
-const PLANT_VIS_TEXEL_BITS = 13u;
-const PLANT_VIS_TEXEL_MASK = (1u << PLANT_VIS_TEXEL_BITS) - 1u;
+// The sample's words: `rcore_plant_id.wgsl` (prepended).
 
 // A fragment's sample, or false where the glyph or the leaf has a hole (discarded).
 fn plantVisOf(in: PlantV, out: ptr<function, vec2<u32>>) -> bool {
@@ -152,10 +157,11 @@ fn plantVisOf(in: PlantV, out: ptr<function, vec2<u32>>) -> bool {
     let k = i32(in.vId & 7u);
     let c = cells[inst];
     var v: vec4<u32>;
-    if (!plantVoxel(c, &v)) { return false; }
+    if (!plantVoxel(u32(inst), c, &v)) { return false; }
+    lifeColours(u32(inst), c, &v);
     let p = plantCellAt(c);
     let uv = in.vUV;
-    if (cordCell(v)) {
+    if (ownCord(v)) {
         if (!plantCordShows(c, p, uv)) { return false; }
     } else if (uv.x < 0.0 || uv.x >= 1.0) {
         return false;
@@ -165,7 +171,7 @@ fn plantVisOf(in: PlantV, out: ptr<function, vec2<u32>>) -> bool {
     let dv = clamp(i32(floor(uv.y * f32(S))), 0, S - 1);
     if (!rcGlyphOpaque(p, n, v, rcFrameAt(p, n, du, dv))) { return false; }
     let texel = u32(k) | (u32(du) << 3u) | (u32(dv) << 7u);
-    *out = vec2((u32(inst + 1) << PLANT_VIS_TEXEL_BITS) | texel, bitcast<u32>(in.vDepth));
+    *out = plantIdPack(u32(inst + 1), texel, in.vDepth);
     return true;
 }
 
@@ -189,6 +195,8 @@ fn rcPlantVisCount(in: PlantV) -> @location(0) vec2<u32> {
 }
 
 const PLANT_SAMPLES = 16;
+// Where a FEED_LIFE plant pixel's slot plus one sits in the surface output's info word.
+const PLANT_PICK_SHIFT = 13u;
 
 // RC-LOD: whether a plant face texel at view depth `z` spans fewer than `life.lod.x` pixels
 // (a pixel's footprint there: the ray step a pixel down plus the fan's), so its cell is
@@ -226,13 +234,13 @@ fn plantGroups(px: vec2<i32>, wz: f32) -> PlantGroups {
     for (var j = 0; j < aa; j++) {
         for (var i = 0; i < aa; i++) {
             let s = textureLoad(plantLayer, px * aa + vec2(i, j), 0);
-            if (s.x == 0u) { continue; }
+            if (plantIdEmpty(s.xy)) { continue; }
             g.samples += 1u;
-            let z = bitcast<f32>(s.y);
+            let z = plantIdDepth(s.xy);
             // The core's own surface in front hides the sample.
             if (z > wz + life.k.y) { g.hidden += 1u; continue; }
-            let texel = s.x & PLANT_VIS_TEXEL_MASK;
-            var key = vec2(s.x >> PLANT_VIS_TEXEL_BITS, texel);
+            let texel = plantIdTexel(s.xy);
+            var key = vec2(plantIdCell(s.xy), texel);
             if (plantOneBox(z)) { key.y = key.y & 7u; }
             var e = 0;
             for (; e < g.m; e++) {
@@ -257,7 +265,8 @@ fn plantGroups(px: vec2<i32>, wz: f32) -> PlantGroups {
 fn plantTexelShade(inst: u32, texel: u32, depth: f32, rgb: ptr<function, vec3<f32>>) -> bool {
     let c = cells[i32(inst) - 1];
     var v: vec4<u32>;
-    plantVoxel(c, &v);
+    plantVoxel(inst - 1u, c, &v);
+    lifeColours(inst - 1u, c, &v);
     let p = plantCellAt(c);
     let k = i32(texel & 7u);
     let n = lifeFaceN(k);
@@ -278,11 +287,33 @@ struct PlantJobHead {
     z: u32,
     count: atomic<u32>,
 }
-// A job: first its texel's key (`a.x`), texel bits and depth; then its colour's bits and
-// whether it is drawn (`a`), the bloom's light (`b`).
+// A job: first its texel's key (`a.x`), texel bits and depth; then its colour's bits (`a.xyz`,
+// f32, exact) and the bloom's light (`a.w`, `plantPackLight`), or `PLANT_JOB_HOLE` in `a.x`
+// where its glyph has a hole. RF-PLANT-COST: 16 bytes, so the same memory holds two jobs a
+// pixel (`life::PLANT_JOB_ROOM`).
 struct PlantJob {
     a: vec4<u32>,
-    b: vec4<u32>,
+}
+const PLANT_JOB_HOLE = 0xFFFFFFFFu;
+
+// RF-PLANT-COST: the light a texel sends the bloom in one word, shared-exponent (rgb9e5: 9
+// bits each, a 5-bit exponent; non-negative, to 65408). The bloom takes it at 8 bits.
+fn plantPackLight(c: vec3<f32>) -> u32 {
+    let rc = clamp(c, vec3(0.0), vec3(65408.0));
+    let m = max(rc.x, max(rc.y, rc.z));
+    if (m <= 0.0) { return 0u; }
+    var e = max(-16.0, floor(log2(m))) + 16.0;
+    var denom = exp2(e - 24.0);
+    if (floor(m / denom + 0.5) >= 512.0) {
+        e += 1.0;
+        denom *= 2.0;
+    }
+    let q = vec3<u32>(min(floor(rc / denom + 0.5), vec3(511.0)));
+    return q.x | (q.y << 9u) | (q.z << 18u) | (u32(e) << 27u);
+}
+fn plantUnpackLight(w: u32) -> vec3<f32> {
+    let q = vec3(w & 511u, (w >> 9u) & 511u, (w >> 18u) & 511u);
+    return vec3<f32>(q) * exp2(f32(w >> 27u) - 24.0);
 }
 struct PlantJobs {
     head: PlantJobHead,
@@ -305,7 +336,7 @@ fn rcPlantPlan(@builtin(global_invocation_id) gid: vec3<u32>) {
         let b = atomicAdd(&plantJobs.head.count, k);
         if (b + k <= arrayLength(&plantJobs.job)) {
             for (var e = 0; e < g.m; e++) {
-                plantJobs.job[b + u32(e)].a = vec4(g.keys[e].x, g.texel[e], bitcast<u32>(g.depths[e]), 0u);
+                plantJobs.job[b + u32(e)] = PlantJob(vec4(g.keys[e].x, g.texel[e], bitcast<u32>(g.depths[e]), 0u));
             }
             base = b + 1u;
         }
@@ -338,7 +369,9 @@ fn rcPlantJob(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgr
     let a = plantJobs.job[index].a;
     var rgb = vec3(0.0);
     let drawn = plantTexelShade(a.x, a.y, bitcast<f32>(a.z), &rgb);
-    plantJobs.job[index] = PlantJob(vec4(bitcast<vec3<u32>>(rgb), select(0u, 1u, drawn)), vec4(bitcast<vec3<u32>>(RC_EMIT), 0u));
+    var out = vec4(bitcast<vec3<u32>>(rgb), plantPackLight(RC_EMIT));
+    if (!drawn) { out.x = PLANT_JOB_HOLE; }
+    plantJobs.job[index] = PlantJob(out);
     if (plantCount.on != 0u) { plantTally(PL_N_SUNS, RC_SUNS); }
 }
 
@@ -370,10 +403,10 @@ fn rcPlantShade(@builtin(position) fragCoord: vec4<f32>) -> PlantShadeOut {
         var rgb = vec3(0.0);
         var emit = vec3(0.0);
         if (jobs != 0u) {
-            let o = plantJobs.job[jobs - 1u + u32(e)];
-            if (o.a.w == 0u) { continue; }
-            rgb = bitcast<vec3<f32>>(o.a.xyz);
-            emit = bitcast<vec3<f32>>(o.b.xyz);
+            let o = plantJobs.job[jobs - 1u + u32(e)].a;
+            if (o.x == PLANT_JOB_HOLE) { continue; }
+            rgb = bitcast<vec3<f32>>(o.xyz);
+            emit = plantUnpackLight(o.w);
         } else {
             if (!plantTexelShade(g.keys[e].x, g.texel[e], g.depths[e], &rgb)) { continue; }
             emit = RC_EMIT;
@@ -393,8 +426,13 @@ fn rcPlantShade(@builtin(position) fragCoord: vec4<f32>) -> PlantShadeOut {
     out.colour = vec4(col * inv, cover * inv);
     out.occluder = min(wz, zNear);
     if (cover * inv >= 0.5) {
-        let p = plantCellAt(cells[i32(g.keys[best].x) - 1]);
-        textureStore(plantSurface, px, vec4(lifeCellKey(p), g.texel[best] | (2u << 11u), bitcast<u32>(g.depths[best]),
+        let c = cells[i32(g.keys[best].x) - 1];
+        let p = plantCellAt(c);
+        // Picks (RF-LIFE, plan §2.4): under FEED_LIFE the cell's instance slot plus one over
+        // the texel and kind (`life_feed::plant_pick_slot`).
+        var info = g.texel[best] | (2u << 11u);
+        if (FEED_LIFE) { info |= (plantOf(c) + 1u) << PLANT_PICK_SHIFT; }
+        textureStore(plantSurface, px, vec4(lifeCellKey(p), info, bitcast<u32>(g.depths[best]),
             pack4x8unorm(vec4(rcSrgb(em * inv), 0.0))));
     }
     return out;

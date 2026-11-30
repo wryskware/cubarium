@@ -78,6 +78,9 @@ pub fn pack_cell(x: u32, y: u32, z: u32) -> u32 {
 pub struct Solid {
     dims: [u32; 3],
     cells: Vec<u8>,
+    /// MODELS-WORLD: cells (texture-order indices, sorted) read as open whatever their class,
+    /// so the meshes leave them out: the cells a drawn building model stands in for.
+    hidden: std::sync::Arc<[u32]>,
     /// The world wraps in z too (a torus): z round the world as x, no open front and back.
     wrap_z: bool,
 }
@@ -88,6 +91,7 @@ impl Solid {
         Self {
             dims,
             cells: vec![0; (dims[0] * dims[1] * dims[2]) as usize],
+            hidden: std::sync::Arc::from([]),
             wrap_z: false,
         }
     }
@@ -215,6 +219,53 @@ impl Solid {
         out
     }
 
+    /// RENDER-FEED: every cell's class given (texture order, as [`Solid::from_cells`]
+    /// lays them), and the chunks whose meshes that can change, as [`Solid::reload`].
+    pub fn set_all(&mut self, classes: Vec<u8>) -> Vec<[u32; 3]> {
+        assert_eq!(classes.len(), self.cells.len(), "one class a cell");
+        let c = self.chunk_dims();
+        let (dims, wrap_z) = (self.dims, self.wrap_z);
+        let mut hit = vec![false; (c[0] * c[1] * c[2]) as usize];
+        let [w, h, _] = dims;
+        for (i, (m, &v)) in self.cells.iter_mut().zip(&classes).enumerate() {
+            if *m != v {
+                *m = v;
+                let i = i as u32;
+                touching(dims, wrap_z, [i % w, (i / w) % h, i / (w * h)], |k| hit[((k[2] * c[1] + k[1]) * c[0] + k[0]) as usize] = true);
+            }
+        }
+        Self::hit_chunks(&hit, c)
+    }
+
+    /// RENDER-FEED: the classes of `cells` (texture-order indices) set to `class` of each,
+    /// and the chunks whose meshes that can change, as [`Solid::reload`].
+    pub fn set_cells(&mut self, cells: &[u32], class: impl Fn(u32) -> u8) -> Vec<[u32; 3]> {
+        let c = self.chunk_dims();
+        let (dims, wrap_z) = (self.dims, self.wrap_z);
+        let [w, h, _] = dims;
+        let mut hit = vec![false; (c[0] * c[1] * c[2]) as usize];
+        for &i in cells {
+            let v = class(i);
+            let m = &mut self.cells[i as usize];
+            if *m != v {
+                *m = v;
+                touching(dims, wrap_z, [i % w, (i / w) % h, i / (w * h)], |k| hit[((k[2] * c[1] + k[1]) * c[0] + k[0]) as usize] = true);
+            }
+        }
+        Self::hit_chunks(&hit, c)
+    }
+
+    fn hit_chunks(hit: &[bool], c: [u32; 3]) -> Vec<[u32; 3]> {
+        hit.iter()
+            .enumerate()
+            .filter(|(_, h)| **h)
+            .map(|(i, _)| {
+                let i = i as u32;
+                [i % c[0], (i / c[0]) % c[1], i / (c[0] * c[1])]
+            })
+            .collect()
+    }
+
     pub fn dims(&self) -> [u32; 3] {
         self.dims
     }
@@ -233,7 +284,43 @@ impl Solid {
         if y >= h || (!self.wrap_z && (z < 0 || z >= d)) {
             return 0;
         }
-        self.cells[self.index(x.rem_euclid(w) as u32, y as u32, z.rem_euclid(d) as u32)]
+        let i = self.index(x.rem_euclid(w) as u32, y as u32, z.rem_euclid(d) as u32);
+        if !self.hidden.is_empty() && self.hidden.binary_search(&(i as u32)).is_ok() {
+            return 0;
+        }
+        self.cells[i]
+    }
+
+    /// MODELS-WORLD: the cells read as open (texture-order indices, sorted).
+    pub fn hidden(&self) -> &std::sync::Arc<[u32]> {
+        &self.hidden
+    }
+
+    /// MODELS-WORLD: read `cells` (texture-order indices, sorted, once each) as open from now
+    /// on, and give the chunks whose meshes that can change: those touching a cell hidden
+    /// before or now, not both.
+    pub fn set_hidden(&mut self, cells: std::sync::Arc<[u32]>) -> Vec<[u32; 3]> {
+        let c = self.chunk_dims();
+        let (dims, wrap_z) = (self.dims, self.wrap_z);
+        let [w, h, _] = dims;
+        let mut hit = vec![false; (c[0] * c[1] * c[2]) as usize];
+        let old = std::mem::replace(&mut self.hidden, cells);
+        for &i in old.iter().filter(|i| self.hidden.binary_search(i).is_err()).chain(self.hidden.iter().filter(|i| old.binary_search(i).is_err())) {
+            touching(dims, wrap_z, [i % w, (i / w) % h, i / (w * h)], |k| hit[((k[2] * c[1] + k[1]) * c[0] + k[0]) as usize] = true);
+        }
+        Self::hit_chunks(&hit, c)
+    }
+
+    /// The chunks touching any hidden cell.
+    pub fn hidden_chunks(&self) -> Vec<[u32; 3]> {
+        let c = self.chunk_dims();
+        let (dims, wrap_z) = (self.dims, self.wrap_z);
+        let [w, h, _] = dims;
+        let mut hit = vec![false; (c[0] * c[1] * c[2]) as usize];
+        for &i in self.hidden.iter() {
+            touching(dims, wrap_z, [i % w, (i / w) % h, i / (w * h)], |k| hit[((k[2] * c[1] + k[1]) * c[0] + k[0]) as usize] = true);
+        }
+        Self::hit_chunks(&hit, c)
     }
 
     /// Terrain at cell (x round the ring).
@@ -254,6 +341,51 @@ impl Solid {
     pub fn set_class(&mut self, x: u32, y: u32, z: u32, class: u8) {
         let i = self.index(x % self.dims[0], y, z);
         self.cells[i] = class;
+    }
+
+    /// The cell indices of box `(o, e)` in [`Self::reload`]'s order (x round the ring, z
+    /// round a torus, clipped otherwise).
+    fn box_indices(&self, (o, e): ([u32; 3], [u32; 3]), mut f: impl FnMut(usize)) {
+        let [w, h, d] = self.dims;
+        let zs: Vec<u32> = if self.wrap_z { (0..e[2].min(d)).map(|dz| (o[2] + dz) % d).collect() } else { (o[2].min(d)..(o[2] + e[2]).min(d)).collect() };
+        let (y0, y1) = (o[1].min(h), (o[1] + e[1]).min(h));
+        for z in zs {
+            for y in y0..y1 {
+                for dx in 0..e[0].min(w) {
+                    f(self.index((o[0] + dx) % w, y, z));
+                }
+            }
+        }
+    }
+
+    /// RF-SWITCH 4a: chunk `c`'s box (clipped to the world as [`Self::put_box`] clips it).
+    pub fn chunk_box(c: [u32; 3]) -> ([u32; 3], [u32; 3]) {
+        (c.map(|v| v * CHUNK), [CHUNK; 3])
+    }
+
+    /// RF-SWITCH 4a: the classes held in chunk `c`'s box, in [`Self::put_box`]'s order.
+    pub fn chunk_classes(&self, c: [u32; 3]) -> Vec<u8> {
+        let mut out = Vec::new();
+        self.box_indices(Self::chunk_box(c), |i| out.push(self.cells[i]));
+        out
+    }
+
+    /// RB-UNTANGLE-4: the classes `cells` give box `b`, worked out without taking them in
+    /// ([`Self::put_box`] takes them in later, at once).
+    pub fn classes_of(&self, cells: &[[u8; 4]], b: ([u32; 3], [u32; 3])) -> Vec<u8> {
+        assert_eq!(cells.len(), self.cells.len(), "one texel a cell");
+        let mut out = Vec::new();
+        self.box_indices(b, |i| out.push(class_of(cells[i])));
+        out
+    }
+
+    /// RB-UNTANGLE-4: box `b`'s classes set to `classes` ([`Self::classes_of`]).
+    pub fn put_box(&mut self, b: ([u32; 3], [u32; 3]), classes: &[u8]) {
+        let mut idx = Vec::with_capacity(classes.len());
+        self.box_indices(b, |i| idx.push(i));
+        for (i, &c) in idx.into_iter().zip(classes) {
+            self.cells[i] = c;
+        }
     }
 
     /// Cells set (terrain or stamped).
@@ -302,6 +434,11 @@ pub struct ChunkMesh {
     pub glyphs: usize,
     pub glyph_cells: Vec<u32>,
     pub stop_cells: Vec<u32>,
+    /// RF-SWITCH 4a: the chunk's classes it was meshed from ([`Solid::chunk_classes`]), carried
+    /// with a mesh made from classes given (the render feed's encoder, `MeshPrep::from_classes`):
+    /// the receiver takes them in with the mesh, so its classes need no texels. `None` for a
+    /// mesh of texels, whose classes come by their own boxes.
+    pub classes: Option<Vec<u8>>,
 }
 
 impl ChunkMesh {
@@ -583,6 +720,37 @@ mod tests {
         let mut got = a.changed_chunks(&b);
         got.sort();
         assert_eq!(got, vec![[1, 0, 2], [2, 1, 0]]);
+    }
+
+    #[test]
+    fn a_hidden_cell_leaves_the_meshes_and_the_floor_under_it_shows() {
+        // A floor row and one cell standing on it, at a chunk's top border (y 15) so the cell
+        // above it is in the next chunk.
+        let mut s = Solid::new([16, 32, 16]);
+        for x in 0..16 {
+            for z in 0..16 {
+                s.set(x, 14, z, true);
+            }
+        }
+        s.set(4, 15, 4, true);
+        let before = mesh_chunk(&s, [0, 0, 0]);
+        let mut bare = s.clone();
+        bare.set(4, 15, 4, false);
+        let without = mesh_chunk(&bare, [0, 0, 0]);
+        let index = (4 * 32 + 15) * 16 + 4;
+        let mut chunks = s.set_hidden(std::sync::Arc::from([index]));
+        chunks.sort();
+        assert_eq!(chunks, vec![[0, 0, 0], [0, 1, 0]], "its own chunk and the one across its top");
+        assert_eq!(s.class(4, 15, 4), 0, "a hidden cell reads as open");
+        let after = mesh_chunk(&s, [0, 0, 0]);
+        for k in 0..6 {
+            assert_eq!(area(&after, k), area(&without, k), "side {k}: meshed as if the cell were open");
+        }
+        assert!(area(&before, 0) > area(&after, 0), "the hidden cell's own faces are gone");
+        // The same list again changes nothing; clearing it brings the cell back.
+        assert!(s.set_hidden(std::sync::Arc::from([index])).is_empty());
+        assert_eq!(s.set_hidden(std::sync::Arc::from([])).len(), 2);
+        assert_eq!(mesh_chunk(&s, [0, 0, 0]).quads(), before.quads());
     }
 
     #[test]

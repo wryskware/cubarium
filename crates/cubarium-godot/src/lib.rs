@@ -1,9 +1,12 @@
-//! **The Godot extension**: one class, `CubariumSession`, over [`cubarium_session::Session`].
+//! **The Godot extension**: `CubariumSession` over [`cubarium_session::Session`],
+//! `WorldRenderer` for the Rust renderer, and `VoxelMesher` / `VoxelModels` for the legacy mesh view.
 //!
-//! Thin on purpose: every call is one session call, and every value crosses as a generic
-//! conversion — serde values become Dictionaries and Arrays, the view feed's columns become
+//! Session data crosses as a generic conversion — serde values become Dictionaries and
+//! Arrays, the view feed's columns become
 //! packed arrays. A new species, stat or query needs no change here; only a new *kind* of
-//! visible state adds a field to the feed (and one line below).
+//! visible state adds a field to the feed and its conversion. The live game renders through
+//! `WorldRenderer`'s loop hook and leaves the view feed off; `subscribe_view()` enables it
+//! for readers such as the legacy mesh view.
 //!
 //! Edits and live colony/pick queries wait for a command point (at most five seconds);
 //! founding, loading and saving run off Godot's thread and
@@ -26,6 +29,7 @@ pub mod mesher;
 pub mod models;
 pub mod palette;
 pub mod renderer;
+pub mod save_list;
 pub mod world_save;
 
 use cubarium_observatory::Command;
@@ -97,6 +101,7 @@ mod teardown {
         cubarium::sink::gpu::voxel::warm::stop();
         crate::world_save::stop();
         crate::autosave::stop();
+        crate::save_list::stop();
         if s + r > 0 {
             eprintln!("cubarium: stopped {s} session(s) and {r} renderer(s) still running at unload");
         }
@@ -117,6 +122,9 @@ impl IRefCounted for CubariumSession {
     fn init(base: Base<RefCounted>) -> Self {
         let session = Session::new(SessionOptions {
             worker_reserve: cubarium::sink::gpu::voxel::WORKER_RESERVE,
+            // The live app draws through the renderer's loop hook; the view feed is built
+            // only for a `subscribe_view()` caller (RB-FEED).
+            feed: false,
             ..SessionOptions::default()
         });
         teardown::session(session.stopper());
@@ -274,6 +282,26 @@ impl CubariumSession {
         error_string(world_save::request(self.session.stopper()))
     }
 
+    /// `query("saves", {dir})` without the wait: the slots under `dir` are read on a thread
+    /// of their own. Returns a ticket at once; take the listing with `take_saves`.
+    #[func]
+    fn saves_send(&self, dir: GString) -> i64 {
+        save_list::send(PathBuf::from(dir.to_string()), save_list::listing) as i64
+    }
+
+    /// The listing for a `saves_send` ticket, never waiting: `{"state": "pending"}` while it is
+    /// read, then once `{"state": "ready", "reply": [...]}` (the slots as `query("saves")` gives
+    /// them); `{"state": "lost"}` for a ticket not known here (taken, or forgotten untaken).
+    #[func]
+    fn take_saves(&self, ticket: i64) -> Variant {
+        let out = match save_list::take(u64::try_from(ticket).unwrap_or(0)) {
+            save_list::Taken::Pending => serde_json::json!({ "state": "pending" }),
+            save_list::Taken::Ready(reply) => serde_json::json!({ "state": "ready", "reply": reply }),
+            save_list::Taken::Unknown => serde_json::json!({ "state": "lost" }),
+        };
+        to_variant(&out)
+    }
+
     #[func]
     fn take_save_notices(&self) -> Variant {
         to_variant(&serde_json::to_value(world_save::take_notices()).unwrap_or(Value::Null))
@@ -356,6 +384,13 @@ impl CubariumSession {
         to_variant(&self.session.map_state()).to::<VarDictionary>()
     }
 
+    /// The editor's frame read of `map_state`: never waits. Empty while the sim's command
+    /// point (or a map worker) holds the editor; the caller keeps the state it last read.
+    #[func]
+    fn map_state_try(&self) -> VarDictionary {
+        self.session.map_state_try().map_or_else(VarDictionary::new, |v| to_variant(&v).to::<VarDictionary>())
+    }
+
     #[func]
     fn map_info(&self, dir: GString) -> VarDictionary {
         to_variant(&self.session.map_info(&PathBuf::from(dir.to_string()))).to::<VarDictionary>()
@@ -431,24 +466,32 @@ impl CubariumSession {
         to_variant(&self.session.map_checks()).to::<VarDictionary>()
     }
 
+    /// The editor's frame read of `map_checks`: never waits; empty while the editor is held.
+    #[func]
+    fn map_checks_try(&self) -> VarDictionary {
+        self.session.map_checks_try().map_or_else(VarDictionary::new, |v| to_variant(&v).to::<VarDictionary>())
+    }
+
     // --- Map sculpt and undo ------------------------------------------------------------
     // Map editor checkpoint 3 (`design/handoffs/map-editor-3-contract-2026-10-24.md` §2.2):
     // the brushes, `stroke_end`, `undo`, `redo` and `brush_water` travel through `map_edit`.
 
-    /// The editor map's heightmap, never waiting: `{t, width, depth, height, top}`, `top` the
-    /// top solid row per column as a little-endian `u16` in column order `z·width + x`
-    /// (`0xFFFF`: no solid). `{}` before an editor map's first heightmap.
+    /// The editor map's heightmap as last made: `{t, width, depth, height, top}`, `t` the
+    /// terrain revision it was made at (it can trail `revisions.t` until the sim's command
+    /// point rebuilds it), `top` the top solid row per column as a little-endian `u16` in
+    /// column order `z·width + x` (`0xFFFF`: no solid). `{}` before an editor map's first
+    /// heightmap. It takes the editor lock, so it waits while the command point holds the
+    /// editor (that rebuild, a chunk of an undo); a frame uses `map_heightmap_try`.
     #[func]
     fn map_heightmap(&self) -> VarDictionary {
-        let mut d = VarDictionary::new();
-        if let Some(h) = self.session.map_heightmap() {
-            put(&mut d, "t", h.t as i64);
-            put(&mut d, "width", i64::from(h.width));
-            put(&mut d, "depth", i64::from(h.depth));
-            put(&mut d, "height", i64::from(h.height));
-            put(&mut d, "top", PackedByteArray::from(h.top.as_slice()));
-        }
-        d
+        heightmap_dict(self.session.map_heightmap().map(|h| (h.t, h.width, h.depth, h.height, h.top)))
+    }
+
+    /// The editor's frame read of `map_heightmap`: never waits. `{}` while the editor is held
+    /// (or before the first heightmap); the caller keeps its picture and asks again later.
+    #[func]
+    fn map_heightmap_try(&self) -> VarDictionary {
+        heightmap_dict(self.session.map_heightmap_try().flatten().map(|h| (h.t, h.width, h.depth, h.height, h.top)))
     }
 
     // --- Map hand life ---------------------------------------------------------------
@@ -459,6 +502,13 @@ impl CubariumSession {
     #[func]
     fn map_life_entries(&self, filter: VarDictionary) -> VarDictionary {
         to_variant(&self.session.map_life_entries(&to_json(&filter.to_variant()))).to::<VarDictionary>()
+    }
+    /// The editor's frame read of `map_life_entries`: never waits; `{}` while the editor is held.
+    #[func]
+    fn map_life_entries_try(&self, filter: VarDictionary) -> VarDictionary {
+        self.session
+            .map_life_entries_try(&to_json(&filter.to_variant()))
+            .map_or_else(VarDictionary::new, |v| to_variant(&v).to::<VarDictionary>())
     }
     #[func]
     fn map_life_pick(&self, pick: VarDictionary) -> VarDictionary {
@@ -531,8 +581,23 @@ impl CubariumSession {
         }
     }
 
+    /// Ask for the view feed `take_view()` reads: the session builds none until something
+    /// subscribes. Each call adds one subscription and makes the next take a full view.
+    #[func]
+    fn subscribe_view(&self) {
+        self.session.subscribe_view();
+    }
+
+    /// Drop one `subscribe_view()` subscription; the last one stops the feed.
+    #[func]
+    fn unsubscribe_view(&self) {
+        self.session.unsubscribe_view();
+    }
+
     /// What changed since the last take (every chunk the first time after a world is
-    /// installed) and the newest organisms and sky. See `game/README.md` for the layout.
+    /// installed or a subscription begins) and the newest organisms and sky. Built only
+    /// while a `subscribe_view()` is held; otherwise just the world's shape. See
+    /// `game/README.md` for the layout.
     #[func]
     fn take_view(&self) -> VarDictionary {
         view_dict(&self.session.take_view())
@@ -561,6 +626,19 @@ fn query_args(args: &Variant) -> Value {
         args["seed"] = Value::from(n);
     }
     args
+}
+
+/// `map_heightmap`'s dictionary from `(t, width, depth, height, top)`; `{}` for none.
+fn heightmap_dict(h: Option<(u64, u32, u32, u32, Vec<u8>)>) -> VarDictionary {
+    let mut d = VarDictionary::new();
+    if let Some((t, width, depth, height, top)) = h {
+        put(&mut d, "t", t as i64);
+        put(&mut d, "width", i64::from(width));
+        put(&mut d, "depth", i64::from(depth));
+        put(&mut d, "height", i64::from(height));
+        put(&mut d, "top", PackedByteArray::from(top.as_slice()));
+    }
+    d
 }
 
 /// `d[key] = v`, whatever `v` passes as.

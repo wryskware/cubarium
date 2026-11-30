@@ -65,13 +65,16 @@ pub enum ColonyEdit {
     Cancel { id: u64 },
     /// Place a blueprint of `kind` with its origin at `at` (a cell), on the picked face; a
     /// shelter's walls of `wall` (WALL-MATERIALS: timber, stone or earth; none: the knob
-    /// `dig.shelter_wall`).
+    /// `dig.shelter_wall`). PLAN-VIEW: its Build orders at `priority` dots (normal when
+    /// absent; held to the levels), set as they open.
     Blueprint {
         kind: BuildingKind,
         at: [i64; 3],
         face: [i8; 3],
         #[serde(default, skip_serializing_if = "Option::is_none")]
         wall: Option<cubarium_voxel_fauna::settlement::WallMaterial>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        priority: Option<u8>,
     },
     /// Dev: land `n` colonists round `at` (metres), with their store and its provisions
     /// (LANDING-PROVISIONS); none: the landing party knob (`fauna.settlement.landing.party`).
@@ -665,6 +668,16 @@ pub struct PlanPieceRow {
     pub blocked: std::collections::BTreeMap<String, u32>,
     pub orders: Vec<u64>,
     pub building: Option<u64>,
+    /// PLAN-VIEW: where its tag goes, in cells: its cells' mean column, centred, over its top
+    /// cell (`[x̄ + 0.5, top + 1, z̄ + 0.5]`).
+    #[serde(default)]
+    pub centre: [f64; 3],
+    /// PLAN-VIEW: what it fills with (its last fill cell's target); none: it is all dig.
+    #[serde(default)]
+    pub material: Option<crate::plan::PlanTarget>,
+    /// PLAN-VIEW: its highest dots.
+    #[serde(default)]
+    pub priority: u8,
 }
 
 /// PLAN-LAYER: one planned cell in `query("plan")`: its target, dots, state and why (blocked).
@@ -701,6 +714,7 @@ pub struct PlanReply {
 pub fn plan_rows(state: &crate::ColonyState, world: &cubarium_voxel::VoxelView<'_>, job_blocked: &dyn Fn(u64) -> Option<crate::Blocked>, cells: bool, only: Option<&[u32]>) -> PlanReply {
     let width = world.config.width;
     let spoil = crate::plan::spoil_coming(state, world);
+    let orders = crate::plan::PlanOrders::of(state);
     let mut pieces = Vec::new();
     let mut chunks: std::collections::BTreeMap<u32, Vec<PlanCellRow>> = std::collections::BTreeMap::new();
     for p in &state.plan.pieces {
@@ -716,9 +730,26 @@ pub fn plan_rows(state: &crate::ColonyState, world: &cubarium_voxel::VoxelView<'
             blocked: Default::default(),
             orders: state.designations.list.iter().filter(|d| d.plan == Some(p.id) && d.status != crate::Status::Done).map(|d| d.id).collect(),
             building: p.building,
+            centre: [0.0; 3],
+            material: None,
+            priority: 0,
         };
+        // PLAN-VIEW: the display aggregates the plan view's tags and rows read, so it need not
+        // fetch every cell (`query("plan")`) to place and name them.
+        let (mut sx, mut sz, mut top) = (0.0, 0.0, 0u32);
         for c in &p.cells {
-            let (st, why) = crate::plan::cell_state(state, world, p, c, spoil, job_blocked);
+            sx += f64::from(c.cell[0]);
+            sz += f64::from(c.cell[2]);
+            top = top.max(c.cell[1]);
+            if c.target != crate::plan::PlanTarget::Air {
+                row.material = Some(c.target);
+            }
+            row.priority = row.priority.max(c.priority);
+        }
+        let n = p.cells.len().max(1) as f64;
+        row.centre = [sx / n + 0.5, f64::from(top) + 1.0, sz / n + 0.5];
+        for c in &p.cells {
+            let (st, why) = crate::plan::cell_state(state, world, &orders, p, c, spoil, job_blocked);
             match st {
                 "dig" => row.dig += 1,
                 "fill" => row.fill += 1,

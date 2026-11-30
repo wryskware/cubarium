@@ -50,8 +50,8 @@ pub struct Larva {
     /// draw per clutch). Wrysk 2026-10-12: "i would split the larvae between vaault tree and
     /// latticevine": 0.5. BW-OUTBREAK (Wrysk 2026-10-27, "C sounds okay"): 1.0 for now, so a
     /// boom can strip the crowns it lives on and crash; a vine regrows a stripped face in
-    /// ~5 min from an uncapped reserve, so larvae on vines never run out. Vines still take
-    /// the clutches laid where no crown is near. Back to a split once vines pay for being
+    /// ~5 min from an uncapped reserve, so larvae on vines never run out. At share 1 a
+    /// clutch waits for a crown, and at share 0 it waits for a vine. Back to a split once vines pay for being
     /// eaten (`design/7_Research/bellwing-outbreak-2026-10-27/budget.md`).
     pub vaulttree_share: f64,
     /// The larval period, seconds: hatch to emergence size at full food. 4 h, today's
@@ -112,6 +112,20 @@ pub struct Larva {
     /// unfed against a 2-4-week larval period (recalled from the rearing literature, not a
     /// measured source), about an eighth of it: 1800 s of the 4-h period.
     pub starve_s: f64,
+    /// **Cover** (BW-COVER, Wrysk 2026-11-04, "you can do your suggestion": crowns only, plus
+    /// cover in thick foliage): the share of a crown's larvae, eggs included, that a searching
+    /// eater cannot find when the crown holds its full foliage ([`crown_fullness`] 1). Every
+    /// larva eater (seedporter, tree-guard colony, browser) finds only the rest
+    /// ([`exposed`]); background loss is not a search and is untouched. A larva deep in a
+    /// dense crown is hard to find, one on a stripped crown easy, so a boom on leafy trees
+    /// is eaten as it strips them. 0.7: on a full crown about a third of the larvae are
+    /// where a searcher looks (a plausible start, not a measurement). Vines carry no cover.
+    pub cover_full: f64,
+    /// The cover's curve over the crown's fullness `f` (0 stripped, 1 full):
+    /// `cover = cover_full · f^cover_shape`. 2: cover thins faster than the leaf (a crown at
+    /// half its foliage hides a quarter of what a full one does), so most of the losses fall
+    /// on thin crowns. 1 is linear.
+    pub cover_shape: f64,
 }
 
 impl Larva {
@@ -145,6 +159,8 @@ impl Larva {
         founding_emerge_per_h: 15.0,
         founding_hosts: 12,
         starve_s: 1800.0,
+        cover_full: 0.7,
+        cover_shape: 2.0,
     };
 }
 
@@ -250,6 +266,10 @@ pub struct HostLarvae {
     /// its leafy faces.
     pub anchor: Option<VineFace>,
     pub cohorts: Vec<Cohort>,
+    /// The host crown's [`crown_fullness`] on first occupation or after its latest field
+    /// step, whichever is later. Zero for vines. The larvae's [`cover`] is read from it.
+    #[serde(default)]
+    pub crown_fullness: f64,
 }
 
 impl HostLarvae {
@@ -277,6 +297,22 @@ pub struct LarvaField {
     /// Each lineage's pool of ready larvae (LARVA-FIX).
     pool: Vec<(Founder, ReadyPool)>,
 }
+
+/// Field clutches recorded since the preceding census sample.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LayingSample {
+    pub clutches: u64,
+    pub distance_m: f64,
+    pub held: u64,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct LayingCensus {
+    pub(crate) sample: LayingSample,
+    pub(crate) held_by: rustc_hash::FxHashSet<u64>,
+}
+
+cubarium_voxel::heap_struct!(LayingCensus { held_by });
 
 /// An empty field, for a view built without one (a renderer snapshot: larvae are undrawn).
 pub static NO_LARVAE: LarvaField = LarvaField::new();
@@ -403,6 +439,15 @@ pub struct LarvaLedger {
     pub died_background: f64,
     pub died_host: f64,
     pub died_starved: f64,
+    /// **Cover diagnostics** (BW-COVER): larvae eaten on crowns by any eater (count), the sum
+    /// of their host crown's fullness at each take (÷ `eaten_crown` is the mean fullness a
+    /// larva was eaten at), and those eaten on a crown under [`THIN_CROWN`].
+    #[serde(default)]
+    pub eaten_crown: f64,
+    #[serde(default)]
+    pub eaten_crown_fullness: f64,
+    #[serde(default)]
+    pub eaten_thin: f64,
     /// Everything that went to litter: deaths, frass, an egg's unfunded share.
     pub litter_out: Books,
     pub respired_out: f64,
@@ -453,7 +498,9 @@ pub(crate) fn may_hold_hidden_larvae(fv: &FloraView<'_>, host: crate::treecheck:
 
 /// The stand of host id `id` on `site`, if it still stands there.
 fn host_stand<'a>(fv: &FloraView<'a>, site: Site, id: u64) -> Option<&'a Stand> {
-    fv.stand_in(site, FaceLayer::Plant).filter(|s| s.id == id)
+    fv.stands_on(site)
+        .iter()
+        .find(|s| s.id == id && matches!(s.place, FaceLayer::Plant | FaceLayer::Under))
 }
 
 /// A crown's lowest foliage bottom and its top, metres above the world floor.
@@ -467,6 +514,75 @@ pub(crate) fn crown_band(fv: &FloraView<'_>, s: &Stand) -> Option<(f64, f64)> {
         }
     }
     (low.is_finite() && high.is_finite()).then_some((low, high))
+}
+
+/// A leafy host crown's band if it fits below the laying flight ceiling.
+pub fn laying_crown_band(
+    fv: &FloraView<'_>, s: &Stand, voxel_m: f64, band_max_m: f64,
+) -> Option<(f64, f64)> {
+    if !stand_hosts(fv, s) {
+        return None;
+    }
+    let (low, high) = crown_band(fv, s)?;
+    if low - crate::surface_m(s.site.y, voxel_m) > band_max_m {
+        return None;
+    }
+    Some((low, high))
+}
+
+/// **A crown's fullness** (BW-COVER): its foliage over the foliage it holds when full, the
+/// growth model's own cap `alpha · W` ([`cubarium_voxel_flora::SpeciesConfig::layer_capacities`]),
+/// clamped to 0..1. A crown cropped to its grazing floor still reads its floor's share.
+pub fn crown_fullness(fv: &FloraView<'_>, s: &Stand) -> f64 {
+    let cap = fv.config.species(s.species).alpha * s.wood.max(0.0);
+    if cap > 0.0 && s.foliage > 0.0 { (s.foliage / cap).clamp(0.0, 1.0) } else { 0.0 }
+}
+
+fn host_fullness(fv: &FloraView<'_>, site: Site, host: LarvaHost) -> f64 {
+    match host {
+        LarvaHost::Stand(id) => host_stand(fv, site, id).map_or(0.0, |s| crown_fullness(fv, s)),
+        LarvaHost::Vine(_) => 0.0,
+    }
+}
+
+/// **Cover** at a crown's `fullness` (BW-COVER): the share of its larvae a searching eater
+/// cannot find, `cover_full · fullness^cover_shape`, in 0..1.
+pub fn cover(t: &Larva, fullness: f64) -> f64 {
+    let f = if fullness.is_finite() { fullness.clamp(0.0, 1.0) } else { 0.0 };
+    let k = t.cover_full.clamp(0.0, 1.0);
+    if !(k > 0.0) || !(f > 0.0) {
+        return 0.0;
+    }
+    (k * f.powf(t.cover_shape.max(0.0))).clamp(0.0, 1.0)
+}
+
+/// **The share of a host's larvae an eater can find** (BW-COVER): `1 − cover` at the host
+/// crown's fullness; 1 for a vine and for a lineage with no larva table. The one place every
+/// larva eater's search reads cover: the seedporter's sight and bite ([`visible`],
+/// [`take_larvae`]), the colony's hunt and take ([`colony_take`], `colony::hunt_core`) and
+/// the browser's accident ([`browse_larvae`]).
+pub fn exposed(config: &crate::FaunaConfig, h: &HostLarvae) -> f64 {
+    match config.founder(h.lineage).larva {
+        Some(t) => 1.0 - cover(&t, h.crown_fullness),
+        None => 1.0,
+    }
+}
+
+/// A crown's fullness below which a larva eaten there counts as eaten on a thin crown
+/// (`LarvaLedger::eaten_thin`). A diagnostic split, not an ecological number.
+pub const THIN_CROWN: f64 = 0.5;
+
+/// Book `count` larvae found and eaten on `host` in the cover diagnostics (BW-COVER).
+fn book_found(l: &mut LarvaLedger, host: LarvaHost, fullness: f64, count: f64) {
+    if let LarvaHost::Stand(_) = host
+        && count > 0.0
+    {
+        l.eaten_crown += count;
+        l.eaten_crown_fullness += count * fullness;
+        if fullness < THIN_CROWN {
+            l.eaten_thin += count;
+        }
+    }
 }
 
 /// **Into the field**: a clutch of `eggs` paid `paid`, laid on `host`. The egg's tissue is
@@ -496,7 +612,9 @@ pub(crate) fn lay_eggs(
         mineral: (paid.mineral - cohort.mineral).max(0.0),
         energy: (paid.energy - cohort.energy).max(0.0),
     };
-    insert_cohort(fauna, &t, lineage, host, site, anchor, cohort);
+    insert_cohort(fauna, &t, lineage, host, site, anchor, cohort, || {
+        host_fullness(&flora.view(), site, host)
+    });
     to_litter(fauna, flora, site, excess);
 }
 
@@ -542,6 +660,7 @@ pub(crate) fn pick_mother(
     if rng.unit() < nb / total { b.0 } else { a.0 }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn insert_cohort(
     fauna: &mut FaunaCore,
     t: &Larva,
@@ -550,12 +669,13 @@ fn insert_cohort(
     site: Site,
     anchor: Option<VineFace>,
     cohort: Cohort,
+    initial_fullness: impl FnOnce() -> f64,
 ) {
     let h = fauna
         .larvae
         .hosts
         .entry(host)
-        .or_insert_with(|| HostLarvae { lineage, site, anchor, cohorts: Vec::new() });
+        .or_insert_with(|| HostLarvae { lineage, site, anchor, cohorts: Vec::new(), crown_fullness: initial_fullness() });
     if anchor.is_some() {
         h.anchor = anchor;
     }
@@ -612,7 +732,7 @@ fn respire(l: &mut crate::FaunaLedger, o: f64, e: f64, maintenance: bool) {
 /// What the host offers this step: its leafy vine faces with their leaf, or the stand.
 enum Offer {
     Vine(Vec<(VineFace, f64)>),
-    Stand(Site),
+    Stand(Site, FaceLayer),
 }
 
 /// **The field's tick** (inside [`crate::step`]'s reproduction, births on): on each larva
@@ -626,7 +746,10 @@ pub(crate) fn step_field(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, 
     // Each vine host's leafy faces, in one pass over the cover (only when one is due).
     let mut vine_faces: BTreeMap<VineId, Vec<(VineFace, f64)>> = BTreeMap::new();
     let due = |fauna: &FaunaCore, lineage: Founder| {
-        fauna.config.founder(lineage).larva.is_some_and(|t| fauna.tick % cubarium_voxel::ticks_at_least_one(t.step_s.max(DT)) == 0)
+        fauna.config.founder(lineage).larva.is_some_and(|t| {
+            // TICK-TAILS: on the larva clock's own phase (`cubarium_voxel::cadence::LARVA`).
+            cubarium_voxel::cadence::on_phase(fauna.tick, cubarium_voxel::ticks_at_least_one(t.step_s.max(DT)), cubarium_voxel::cadence::LARVA)
+        })
     };
     let any_vine_due = keys.iter().any(|k| {
         matches!(k, LarvaHost::Vine(_)) && fauna.larvae.hosts.get(k).is_some_and(|h| due(fauna, h.lineage))
@@ -700,10 +823,10 @@ fn step_host(
     let (exists, offer, mf) = {
         let fv = flora.view();
         match key {
-            LarvaHost::Stand(id) => match host_stand(&fv, host.site, id) {
+            LarvaHost::Stand(id) => match host_stand(&fv, host.site, id).inspect(|s| host.crown_fullness = crown_fullness(&fv, s)) {
                 Some(s) if stand_hosts(&fv, s) => {
                     let mat = s.material();
-                    (true, Some(Offer::Stand(s.site)), if mat > 0.0 { s.mineral / mat } else { 0.0 })
+                    (true, Some(Offer::Stand(s.site, s.place)), if mat > 0.0 { s.mineral / mat } else { 0.0 })
                 }
                 Some(_) => (true, None, 0.0),
                 None => (false, None, 0.0),
@@ -780,6 +903,9 @@ fn step_host(
         Some(o) if total > 0.0 => take_leaf(flora, o, total),
         _ => Taken::default(),
     };
+    if leaf.organic > 0.0 && matches!(key, LarvaHost::Stand(_)) {
+        host.crown_fullness = host_fullness(&flora.view(), site, key);
+    }
     if leaf.organic > 0.0 || leaf.mineral > 0.0 {
         let l = fauna.ledger_mut();
         l.eaten_organic_in += leaf.organic;
@@ -921,7 +1047,7 @@ fn drop_host(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, host: HostLarva
 /// proportion to their leaf ([`Flora::crop`]).
 fn take_leaf(flora: &mut Flora, offer: &Offer, want: f64) -> Taken {
     match offer {
-        Offer::Stand(site) => flora.take_foliage_by_insects(*site, want).map(|t| t.taken).unwrap_or_default(),
+        Offer::Stand(site, place) => flora.take_foliage_by_insects_in(*site, *place, want).map(|t| t.taken).unwrap_or_default(),
         Offer::Vine(faces) => {
             let sum: f64 = faces.iter().map(|(_, l)| *l).sum();
             let mut got = Taken::default();
@@ -1016,7 +1142,11 @@ fn emerge(
 /// The caller (the colony phase, [`crate::colony::step`]) owns what comes back: it is
 /// larval tissue leaving the field inside this layer, so nothing crosses a boundary here.
 pub(crate) fn colony_take(fauna: &mut crate::live::Cx<'_>, host: LarvaHost, fraction: f64) -> Option<Taken> {
-    let f = fraction.clamp(0.0, 1.0);
+    let core: &mut FaunaCore = fauna;
+    let h = core.larvae.hosts.get(&host)?;
+    // Only the larvae it finds (BW-COVER).
+    let fullness = h.crown_fullness;
+    let f = fraction.clamp(0.0, 1.0) * exposed(&core.config, h);
     if !(f > 0.0) {
         return None;
     }
@@ -1040,6 +1170,7 @@ pub(crate) fn colony_take(fauna: &mut crate::live::Cx<'_>, host: LarvaHost, frac
     let l = &mut fauna.ledger_mut().larva;
     l.eaten_colony += count;
     l.eaten_colony_out.add(got);
+    book_found(l, host, fullness, count);
     Some(got)
 }
 
@@ -1053,12 +1184,15 @@ pub(crate) fn take_larvae(fauna: &mut crate::live::Cx<'_>, host: LarvaHost, want
     if !(want > 0.0) {
         return None;
     }
+    let e = exposed(&core.config, core.larvae.hosts.get(&host)?);
     let h = core.larvae.hosts.get_mut(&host)?;
+    let fullness = h.crown_fullness;
     let inc = core.config.founder(h.lineage).core.reproduction.incubation_s;
     h.cohorts.sort_by(|a, b| b.age_s.total_cmp(&a.age_s));
     let mut got = Taken::default();
     let mut count = 0.0;
-    let mut left = want;
+    // Only the hatched larvae it can find (BW-COVER): the bite takes no more than those.
+    let mut left = want.min(e * h.hatched(inc).1);
     for c in h.cohorts.iter_mut().filter(|c| c.age_s >= inc && c.organic > 0.0) {
         if !(left > 0.0) {
             break;
@@ -1081,6 +1215,7 @@ pub(crate) fn take_larvae(fauna: &mut crate::live::Cx<'_>, host: LarvaHost, want
     let l = &mut fauna.ledger_mut().larva;
     l.eaten_seedporter += count;
     l.eaten_seedporter_out.add(got);
+    book_found(l, host, fullness, count);
     Some((got, count))
 }
 
@@ -1088,11 +1223,15 @@ pub(crate) fn take_larvae(fauna: &mut crate::live::Cx<'_>, host: LarvaHost, want
 /// vaulttree host's edible foliage takes that fraction of every cohort on it, eggs too.
 /// What they carried, for the caller to add to the bite; `None` for no larvae.
 pub(crate) fn browse_larvae(fauna: &mut crate::live::Cx<'_>, stand_id: u64, fraction: f64) -> Option<Taken> {
-    let f = fraction.clamp(0.0, 1.0);
+    let key = LarvaHost::Stand(stand_id);
+    let core: &mut FaunaCore = fauna;
+    let h = core.larvae.hosts.get(&key)?;
+    // Only the larvae on the leaves it reaches, outside the cover (BW-COVER).
+    let fullness = h.crown_fullness;
+    let f = fraction.clamp(0.0, 1.0) * exposed(&core.config, h);
     if !(f > 0.0) {
         return None;
     }
-    let key = LarvaHost::Stand(stand_id);
     let h = fauna.larvae.hosts.get_mut(&key)?;
     let mut got = Taken::default();
     let mut count = 0.0;
@@ -1110,17 +1249,20 @@ pub(crate) fn browse_larvae(fauna: &mut crate::live::Cx<'_>, stand_id: u64, frac
     let l = &mut fauna.ledger_mut().larva;
     l.eaten_browser += count;
     l.eaten_browser_out.add(got);
+    book_found(l, key, fullness, count);
     (got.organic > 0.0).then_some(got)
 }
 
-/// Visible larvae on `host` for an eater: `(hatched count, their tissue)`, `None` under the
-/// lineage's `visible_count`.
+/// Visible larvae on `host` for an eater: `(hatched count, their tissue)` outside the host
+/// crown's cover ([`exposed`], BW-COVER), `None` under the lineage's `visible_count`.
 pub(crate) fn visible(fauna: &(impl crate::live::AsSee + ?Sized), host: LarvaHost) -> Option<(f64, f64)> {
     let fauna = &fauna.see();
     let h = fauna.larvae.hosts.get(&host)?;
     let t = table(fauna, h.lineage)?;
     let inc = fauna.config.founder(h.lineage).core.reproduction.incubation_s;
+    let e = 1.0 - cover(&t, h.crown_fullness);
     let (n, o) = h.hatched(inc);
+    let (n, o) = (n * e, o * e);
     (n >= t.visible_count && o > 0.0).then_some((n, o))
 }
 
@@ -1178,27 +1320,31 @@ pub(crate) fn found(fauna: &mut crate::live::Apply<'_>, animals: &[Animal], view
     let leaf_mass = flora.config().latticevine.leaf_mass;
     // (leaf offered, distance, host, site, anchor)
     let mut cands: Vec<(f64, f64, LarvaHost, Site, Option<VineFace>)> = Vec::new();
-    for s in fv.stands.iter().filter(|s| stand_hosts(&fv, s)) {
-        let d = near((f64::from(s.site.x) + 0.5) * v, (f64::from(s.site.z) + 0.5) * v);
-        cands.push((fv.edible_foliage(s), d, LarvaHost::Stand(s.id), s.site, None));
-    }
-    // Per vine: its leaf, and its nearest leafy face.
-    let mut vines: BTreeMap<VineId, (f64, f64, VineFace)> = BTreeMap::new();
-    for f in fv.cover.iter().filter(|f| f.leafiness > 0.0) {
-        if fv.cover.vine(f.owner).is_none_or(|vn| vn.dormant) {
-            continue;
-        }
-        let d = near((f64::from(f.face.x) + 0.5) * v, (f64::from(f.face.z) + 0.5) * v);
-        let e = vines.entry(f.owner).or_insert((0.0, d, f.face));
-        e.0 += f.leafiness * leaf_mass;
-        if d < e.1 || (d == e.1 && f.face < e.2) {
-            e.1 = d;
-            e.2 = f.face;
+    if t.vaulttree_share > 0.0 {
+        for s in fv.stands.iter().filter(|s| stand_hosts(&fv, s)) {
+            let d = near((f64::from(s.site.x) + 0.5) * v, (f64::from(s.site.z) + 0.5) * v);
+            cands.push((fv.edible_foliage(s), d, LarvaHost::Stand(s.id), s.site, None));
         }
     }
-    for (id, (leaf, d, face)) in vines {
-        if let Some(vn) = fv.cover.vine(id) {
-            cands.push((leaf, d, LarvaHost::Vine(id), vn.root, Some(face)));
+    if t.vaulttree_share < 1.0 {
+        // Per vine: its leaf, and its nearest leafy face.
+        let mut vines: BTreeMap<VineId, (f64, f64, VineFace)> = BTreeMap::new();
+        for f in fv.cover.iter().filter(|f| f.leafiness > 0.0) {
+            if fv.cover.vine(f.owner).is_none_or(|vn| vn.dormant) {
+                continue;
+            }
+            let d = near((f64::from(f.face.x) + 0.5) * v, (f64::from(f.face.z) + 0.5) * v);
+            let e = vines.entry(f.owner).or_insert((0.0, d, f.face));
+            e.0 += f.leafiness * leaf_mass;
+            if d < e.1 || (d == e.1 && f.face < e.2) {
+                e.1 = d;
+                e.2 = f.face;
+            }
+        }
+        for (id, (leaf, d, face)) in vines {
+            if let Some(vn) = fv.cover.vine(id) {
+                cands.push((leaf, d, LarvaHost::Vine(id), vn.root, Some(face)));
+            }
         }
     }
     cands.retain(|c| c.0 > 0.0 && c.0.is_finite());
@@ -1239,7 +1385,9 @@ pub(crate) fn found(fauna: &mut crate::live::Apply<'_>, animals: &[Animal], view
             added.mineral += cohort.mineral;
             added.energy += cohort.energy;
             larvae += count;
-            insert_cohort(fauna, &t, lineage, host, site, anchor, cohort);
+            insert_cohort(fauna, &t, lineage, host, site, anchor, cohort, || {
+                host_fullness(&fv, site, host)
+            });
         }
     }
     let l = fauna.ledger_mut();
@@ -1255,7 +1403,10 @@ pub(crate) fn found(fauna: &mut crate::live::Apply<'_>, animals: &[Animal], view
 /// `introduced_*` and the field's `founded_in`).
 /// A cohort given with no mother gets a fresh draw, as a founding one does; one given with a
 /// mother keeps her.
-pub(crate) fn introduce(fauna: &mut crate::live::Apply<'_>, lineage: Founder, host: LarvaHost, site: Site, anchor: Option<VineFace>, mut cohort: Cohort) {
+pub(crate) fn introduce(
+    fauna: &mut crate::live::Apply<'_>, lineage: Founder, host: LarvaHost, site: Site,
+    anchor: Option<VineFace>, mut cohort: Cohort, flora: Option<&Flora>,
+) {
     let Some(t) = fauna.config.founder(lineage).larva else { return };
     if cohort.mother.is_none() {
         let n = fauna.larvae.hosts.get(&host).map_or(0, |h| h.cohorts.len()) as u64;
@@ -1267,7 +1418,9 @@ pub(crate) fn introduce(fauna: &mut crate::live::Apply<'_>, lineage: Founder, ho
     l.introduced_energy_in += cohort.energy;
     l.larva.founded += cohort.count;
     l.larva.founded_in.add(Taken { organic: cohort.organic, mineral: cohort.mineral, energy: cohort.energy });
-    insert_cohort(fauna, &t, lineage, host, site, anchor, cohort);
+    insert_cohort(fauna, &t, lineage, host, site, anchor, cohort, || {
+        flora.map_or(0.0, |flora| host_fullness(&flora.view(), site, host))
+    });
 }
 
 crate::memory::owner!(HostLarvae { vectors [cohorts] maps [] fields [] });

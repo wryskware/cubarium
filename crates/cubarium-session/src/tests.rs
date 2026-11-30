@@ -258,8 +258,9 @@ fn a_save_from_another_version_is_refused_with_a_plain_error() {
         .map(|e| e.path())
         .find(|p| p.extension().is_some_and(|e| e == "voxel"))
         .unwrap();
-    let mut bytes = postcard::to_stdvec(&(real as u32 + 1000)).unwrap();
-    bytes.extend_from_slice(&[0u8; 16]);
+    // A later build writes a named envelope (world schema 30 on); a positional tag of more
+    // than one byte was never written, so it would be damage, not another version.
+    let bytes = cubarium_voxel::statecodec::encode(&json!({ "schema": real + 1000, "world": {} }));
     std::fs::write(&world, bytes).unwrap();
     let err = session.load_blocking(&save, Duration::from_secs(30)).expect_err("refused");
     assert!(err.contains("another version"), "{err}");
@@ -805,6 +806,32 @@ fn the_shipped_terrarium_configs_give_a_parameter_set() {
     }
 }
 
+/// MEAT-VH (web-solve-c, Wrysk 2026-11-03: "set the new numbers as defaults"): the shipped
+/// wide terrarium founds its meat eaters and the Veilhound on the solver's numbers, so no
+/// config override masks the code default.
+#[test]
+fn the_wide_terrarium_founds_the_meat_and_veilhound_defaults() {
+    use cubarium_voxel_fauna::{Food, Founder};
+    let file = manifest_dir().join("../../config/desktop/terrarium-wide.toml");
+    let spec = WorldSpec { config: Some(file), ..WorldSpec::default() };
+    let params = spec.sim_params().unwrap().resolve_sets(&[]).unwrap();
+    let f = |w: Founder| params.fauna.founder(w);
+    let carrion = Food::Carrion.index();
+    let vh = f(Founder::Chorister);
+    let checks = [
+        ("veilhound gut.mass_exponent", vh.gut.mass_exponent, 0.5),
+        ("veilhound pack.provision_rate_per_s", vh.pack.as_ref().unwrap().provision_rate_per_s, 8.83e-5),
+        ("veilhound carrion yield", vh.yield_by_food[carrion], 0.814),
+        ("lanternjaw carrion yield", f(Founder::Lanternjaw).yield_by_food[carrion], 0.8),
+        ("littershredder carrion yield", f(Founder::Blind).yield_by_food[carrion], 0.8),
+        ("seedporter carrion yield", f(Founder::Seedporter).yield_by_food[carrion], 0.8),
+        ("seedporter larva yield", f(Founder::Seedporter).yield_by_food[Food::Larva.index()], 0.8),
+    ];
+    for (name, got, want) in checks {
+        assert!((got / want - 1.0).abs() < 0.01, "{name}: {got}, want {want} within 1%");
+    }
+}
+
 /// Every preset the `presets` query lists is one a spec can name: a world spec built on
 /// each landform name and each climate name parses, and a name it does not list does not.
 #[test]
@@ -1039,11 +1066,50 @@ fn session_loads_rebuild_the_crown_reach_index_before_any_step() {
         for z in 0..c.depth {
             for x in 0..i64::from(c.width) {
                 let expected = flora.view().stands_near(x, z, c.width, c.depth).unwrap();
-                assert_eq!(back.view().stands_near(x, z, c.width, c.depth), Some(expected));
+                assert!(back.view().stands_near(x, z, c.width, c.depth).unwrap().eq(expected));
             }
         }
         assert_eq!(cubarium_voxel_flora::snapshot::encode(back), cubarium_voxel_flora::snapshot::encode(&flora));
     }
+}
+
+/// **A save made before WORLD-SAVE still loads** (Wrysk has live worlds): a whole save whose
+/// world file is the positional schema 29 and whose metadata says so is listed as loadable,
+/// loads through the session's loader and the panel's resume as the same world, and the next
+/// save of it is the current schema.
+#[test]
+fn a_save_with_a_schema_29_world_loads_as_the_same_world() {
+    use cubarium_voxel::{Config, World, savefile, snapshot};
+    use cubarium_voxel_fauna::Fauna;
+    use cubarium_voxel_flora::{Flora, FloraConfig};
+    let dir = Scratch::new("schema29");
+    let mut world = World::empty(Config { width: 8, height: 8, depth: 4, ..Config::default() });
+    world.apply(cubarium_voxel::Command::AddWater { x: 3, y: 2, z: 1, volume_m3: 1e-4 });
+    let flora = Flora::new(FloraConfig::for_voxel_size(world.config().voxel_m));
+    let fauna = Fauna::new(Default::default());
+    store::save_whole(&dir.0, &world, &flora, &fauna).unwrap();
+    let world_file = dir.0.join(format!("world-{}.voxel", world.tick()));
+    std::fs::write(&world_file, savefile::compress(&snapshot::v29::encode_for_tests(&world))).unwrap();
+    let meta_path = dir.0.join(store::META_FILE);
+    let mut meta: Value = serde_json::from_slice(&std::fs::read(&meta_path).unwrap()).unwrap();
+    meta["schema"]["world"] = json!(29);
+    std::fs::write(&meta_path, serde_json::to_vec(&meta).unwrap()).unwrap();
+
+    assert!(store::read_meta(&dir.0).unwrap().loadable(), "a schema-29 save is listed as loadable");
+    let loaded = store::load_save(&dir.0).map_err(|e| e.to_string()).expect("a schema-29 save loads");
+    assert_eq!(loaded.world, world);
+    let resumed = store::resume(&dir.0).unwrap().expect("the panel resumes it");
+    assert_eq!(resumed.0, world);
+    assert_eq!(snapshot::schema_tag(&loaded.world.save()), Some(snapshot::SCHEMA));
+
+    // A world schema no converter reads is still another version.
+    meta["schema"]["world"] = json!(28);
+    std::fs::write(&meta_path, serde_json::to_vec(&meta).unwrap()).unwrap();
+    assert!(!store::read_meta(&dir.0).unwrap().loadable());
+    assert!(matches!(
+        store::load_save(&dir.0),
+        Err(store::LoadError::OtherVersion { layer: "world", found: 28, .. })
+    ));
 }
 
 #[test]
@@ -1289,6 +1355,233 @@ fn colony_fixture_edits_reach_the_paused_session_and_queries() {
         let reply = colony_edit(&session, edit);
         assert!(!reply.ok && reply.error.is_some(), "{name}: {reply:?}");
         assert_eq!(reply.count, 0);
+    }
+}
+
+/// PLAN-VIEW: a blueprint preview names the cells the edit then places (placing nothing
+/// itself) or the edit's own refusal; the placed blueprint is listed with its Build orders;
+/// its cells, and an order's, come back for the highlight; an unknown id is refused.
+#[test]
+fn plan_view_reads_preview_list_and_highlight() {
+    let session = colony_session();
+    let cells_of = |v: &Value| -> Vec<Value> { v["cells"].as_array().unwrap().clone() };
+    let terms = json!({"kind": "shelter", "at": [12, 1, 2], "wall": "timber"});
+    let preview = session.query("blueprint_preview", &terms).unwrap();
+    assert!(preview["error"].is_null(), "{preview}");
+    assert!(!cells_of(&preview).is_empty());
+    let none = session.query("buildings", &Value::Null).unwrap();
+    assert!(none["buildings"].as_array().unwrap().is_empty(), "a preview places nothing: {none}");
+
+    let mut side = terms.clone();
+    side["face"] = json!([1, 0, 0]);
+    let refused = session.query("blueprint_preview", &side).unwrap();
+    let edit_refused = colony_edit(&session, json!({"colony": {"op": "blueprint", "kind": "shelter", "at": [12, 1, 2], "face": [1, 0, 0], "wall": "timber"}}));
+    assert!(!edit_refused.ok);
+    assert_eq!(refused["error"].as_str(), edit_refused.error.as_deref(), "the preview says the edit's words");
+    assert!(cells_of(&refused).is_empty());
+
+    let placed = colony_edit(&session, json!({"colony": {"op": "blueprint", "kind": "shelter", "at": [12, 1, 2], "face": [0, 1, 0], "wall": "timber"}}));
+    assert!(placed.ok, "{placed:?}");
+    let id = placed.id.unwrap();
+    let listed = session.query("buildings", &Value::Null).unwrap();
+    let row = listed["buildings"].as_array().unwrap().iter().find(|b| b["id"] == json!(id)).cloned().expect("the blueprint is listed");
+    assert_eq!(row["kind"], "shelter");
+    assert_eq!(row["cells"].as_u64().unwrap() as usize, cells_of(&preview).len());
+    let orders = row["orders"].as_array().unwrap();
+    assert!(!orders.is_empty(), "its Build orders: {row}");
+    let colony = session.query("colony", &Value::Null).unwrap();
+    for o in orders {
+        assert!(colony["designations"].as_array().unwrap().iter().any(|d| d["id"] == *o && d["kind"] == "build"));
+    }
+    let mut want = cells_of(&preview);
+    want.sort_by_key(|c| c.to_string());
+    for of in [json!(id), orders[0].clone()] {
+        let mut got = cells_of(&session.query("order_cells", &json!({"id": of})).unwrap());
+        got.sort_by_key(|c| c.to_string());
+        assert_eq!(got, want, "order_cells of {of}");
+    }
+    assert!(session.query("order_cells", &json!({"id": 999_999})).is_err());
+    assert!(session.query("order_cells", &Value::Null).is_err());
+}
+
+fn plan_view_cells(reply: Value) -> Vec<[u32; 3]> {
+    let mut cells: Vec<[u32; 3]> = serde_json::from_value(reply["cells"].clone()).unwrap();
+    cells.sort_unstable();
+    cells
+}
+
+/// PLAN-VIEW review (finding 6): a blueprint placed with chosen dots has every Build order at
+/// those dots the moment it is placed (no follow-up edit, nothing for the plan view to keep);
+/// dots past the levels are held to them; none gives normal; a store (no cells to build, no
+/// orders) takes dots without leaving anything behind.
+#[test]
+fn plan_view_blueprint_dots_reach_its_build_orders_at_placement() {
+    let session = colony_session();
+    let colony = session.query("colony", &Value::Null).unwrap();
+    let levels = colony["orders"]["levels"].as_u64().unwrap();
+    let normal = colony["orders"]["normal"].as_u64().unwrap();
+    let chosen = if normal == levels { 1 } else { levels };
+    let place = |at: [u32; 3], kind: &str, priority: Option<u64>| {
+        let mut edit = json!({"op": "blueprint", "kind": kind, "at": at, "face": [0, 1, 0]});
+        if let Some(p) = priority {
+            edit["priority"] = json!(p);
+        }
+        let reply = colony_edit(&session, json!({"colony": edit}));
+        assert!(reply.ok, "{kind} at {at:?}: {reply:?}");
+        reply.id.unwrap()
+    };
+    let dots_of = |building: u64| -> Vec<u64> {
+        let listed = session.query("buildings", &Value::Null).unwrap();
+        let orders: Vec<Value> = listed["buildings"].as_array().unwrap().iter()
+            .find(|b| b["id"] == json!(building)).map_or_else(Vec::new, |b| b["orders"].as_array().unwrap().clone());
+        let colony = session.query("colony", &Value::Null).unwrap();
+        orders.iter().map(|o| colony["designations"].as_array().unwrap().iter()
+            .find(|d| d["id"] == *o).expect("a listed order")["priority"].as_u64().unwrap()).collect()
+    };
+    let chosen_shelter = place([12, 1, 2], "shelter", Some(chosen));
+    let dots = dots_of(chosen_shelter);
+    assert!(!dots.is_empty() && dots.iter().all(|&d| d == chosen), "chosen dots {chosen} on every Build order: {dots:?}");
+    let held = place([22, 1, 2], "shelter", Some(levels + 7));
+    let dots = dots_of(held);
+    assert!(!dots.is_empty() && dots.iter().all(|&d| d == levels), "dots past the levels are held to {levels}: {dots:?}");
+    let plain = place([2, 1, 8], "hunters_rack", None);
+    let dots = dots_of(plain);
+    assert!(!dots.is_empty() && dots.iter().all(|&d| d == normal), "no dots: normal {normal}: {dots:?}");
+    let store = place([26, 1, 8], "store", Some(chosen));
+    assert!(dots_of(store).is_empty(), "a store opens no Build orders");
+}
+
+/// PLAN-VIEW review (finding 3): the colony read's plan rows carry what the plan view's tags
+/// show (where, what it fills with, its dots), so the open view never fetches every cell.
+#[test]
+fn plan_view_piece_rows_carry_their_tag_aggregates() {
+    let session = colony_session();
+    let fill = colony_edit(&session, json!({"colony": {
+        "op": "plan", "cells": [[20, 2, 9], [21, 2, 9], [21, 3, 9], [22, 2, 9]], "target": "earth", "priority": 4
+    }}));
+    let dig = colony_edit(&session, json!({"colony": {"op": "plan", "cells": [[6, 1, 2], [6, 1, 3]], "target": "air", "priority": 2}}));
+    assert!(fill.ok && dig.ok, "{fill:?} {dig:?}");
+    let colony = session.query("colony", &Value::Null).unwrap();
+    let rows = colony["plan"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "two separate pieces: {rows:?}");
+    let by_x = |x: f64| rows.iter().find(|r| (r["centre"][0].as_f64().unwrap_or(-1.0) - x).abs() < 1e-9).unwrap_or_else(|| panic!("a piece centred at x {x}: {rows:?}"));
+    // Fill: mean x (20 + 21 + 21 + 22) / 4 = 21, centred; over its top cell (3); mean z 9.
+    let f = by_x(21.5);
+    assert_eq!(f["centre"], json!([21.5, 4.0, 9.5]));
+    assert_eq!(f["material"], "earth");
+    assert_eq!(f["priority"], 4);
+    let d = by_x(6.5);
+    assert_eq!(d["centre"], json!([6.5, 2.0, 3.0]));
+    assert!(d["material"].is_null(), "all dig: no material: {d}");
+    assert_eq!(d["priority"], 2);
+}
+
+#[test]
+fn independent_plan_preview_matches_edit_without_changing_colony() {
+    let session = colony_session();
+    let before_colony = session.query("colony", &Value::Null).unwrap();
+    let before_buildings = session.query("buildings", &Value::Null).unwrap();
+    let terms = json!({"kind": "shelter", "at": [17, 1, 7], "face": [0, 1, 0], "wall": "stone"});
+
+    for (at, face) in [([17, 1, 7], [1, 0, 0]), ([17, 8, 7], [0, 1, 0])] {
+        let mut bad = terms.clone();
+        bad["at"] = json!(at);
+        bad["face"] = json!(face);
+        let preview = session.query("blueprint_preview", &bad).unwrap();
+        bad["op"] = json!("blueprint");
+        let edit = colony_edit(&session, json!({"colony": bad}));
+        assert!(!edit.ok, "invalid placement {bad} unexpectedly succeeded");
+        let reason = edit.error.expect("the edit supplies refusal words");
+        assert!(!reason.is_empty());
+        assert_eq!(preview["error"], reason, "preview and edit refuse {bad} alike");
+        assert!(plan_view_cells(preview).is_empty());
+    }
+
+    let preview = session.query("blueprint_preview", &terms).unwrap();
+    assert!(preview["error"].is_null(), "{preview}");
+    let predicted = plan_view_cells(preview);
+    assert!(!predicted.is_empty(), "the shelter has a footprint");
+    assert_eq!(session.query("colony", &Value::Null).unwrap(), before_colony,
+        "preview reads and refused edits must not open orders or change the colony");
+    assert_eq!(session.query("buildings", &Value::Null).unwrap(), before_buildings,
+        "preview reads and refused edits must not create blueprints");
+
+    let mut edit = terms;
+    edit["op"] = json!("blueprint");
+    let placed = colony_edit(&session, json!({"colony": edit}));
+    assert!(placed.ok, "{placed:?}");
+    let id = placed.id.unwrap();
+    let actual = session.query("order_cells", &json!({"id": id})).unwrap();
+    assert_eq!(plan_view_cells(actual), predicted, "preview matches the placed footprint");
+}
+
+#[test]
+fn independent_plan_queries_list_unbuilt_and_resolve_order_cells() {
+    use cubarium_voxel::Material;
+    use cubarium_voxel_sim::colony::{self, BuildingKind, SiteCell};
+
+    let built = [15, 2, 3];
+    let complete = [25, 2, 3];
+    let unbuilt = [16, 2, 3];
+    let mut completed_id = 0;
+    let mut unfinished_id = 0;
+    let session = colony_session_with(|world, _, fauna| {
+        for [x, y, z] in [built, complete] {
+            world.apply(cubarium_voxel::Command::SetMaterial {
+                x: i64::from(x),
+                y,
+                z,
+                material: Material::Soil,
+            });
+        }
+        let mut finished_site = SiteCell::new(built, Material::Soil, None);
+        finished_site.built = true;
+        unfinished_id = colony::place_building(
+            fauna, BuildingKind::Shelter, [15, 1, 3],
+            vec![finished_site.clone(), SiteCell::new(unbuilt, Material::Soil, None)], 0.0,
+        ).unwrap();
+        completed_id = colony::place_building(
+            fauna, BuildingKind::Shelter, [25, 1, 3],
+            vec![SiteCell { cell: complete, ..finished_site }], 0.0,
+        ).unwrap();
+    });
+    let listed = session.query("buildings", &Value::Null).unwrap();
+    let rows = listed["buildings"].as_array().unwrap();
+    let listed_ids: Vec<_> = rows.iter().map(|row| row["id"].as_u64().unwrap()).collect();
+    assert_eq!(listed_ids, [unfinished_id], "completed blueprint {completed_id} must drop out");
+    assert_eq!(rows[0]["built"], 1, "partially built blueprints remain listed");
+
+    let order = colony_edit(&session, json!({"colony": {
+        "op": "designate", "kind": "dig", "box": {"x": [8, 2], "y": [1, 1], "z": [6, 1]},
+        "layer": "slice", "face": [0, 1, 0], "instant": true
+    }}));
+    let beacon = colony_edit(&session, json!({"colony": {
+        "op": "beacon", "kind": "gather", "at": [11, 1, 8], "radius": 2.5, "crew": 1, "instant": true
+    }}));
+    let piece_cells = [[21, 2, 9], [21, 3, 9]];
+    let plan = colony_edit(&session, json!({"colony": {
+        "op": "plan", "cells": piece_cells, "target": "earth"
+    }}));
+    assert!(order.ok && beacon.ok && plan.ok, "{order:?}, {beacon:?}, {plan:?}");
+    let plans = session.query("plan", &Value::Null).unwrap();
+    let pieces = plans["pieces"].as_array().unwrap();
+    assert_eq!(pieces.len(), 1, "fixture creates one contiguous plan piece");
+    let piece_id = pieces[0]["id"].as_u64().unwrap();
+
+    for (id, expected) in [
+        (order.id.unwrap(), vec![[8, 1, 6], [9, 1, 6]]),
+        (unfinished_id, vec![unbuilt]),
+        (beacon.id.unwrap(), vec![[11, 1, 8]]),
+        (piece_id, piece_cells.to_vec()),
+    ] {
+        let reply = session.query("order_cells", &json!({"id": id})).unwrap();
+        assert_eq!(reply["id"], id);
+        assert_eq!(plan_view_cells(reply), expected, "exact highlight cells for {id}");
+    }
+    let unknown = u32::MAX as u64;
+    match session.query("order_cells", &json!({"id": unknown})) {
+        Ok(reply) => assert!(plan_view_cells(reply).is_empty(), "unknown id has no cells"),
+        Err(message) => assert!(message.contains(&unknown.to_string()), "{message}"),
     }
 }
 
@@ -1980,4 +2273,29 @@ fn a_grown_world_cache_loads_as_a_save_and_is_never_written() {
     session.load_blocking(&slot, Duration::from_secs(30)).expect("the session loads its save");
     drop(session);
     assert_eq!(tree_bytes(&scratch.0.join("grown")), before, "loading wrote nothing into the cache");
+}
+
+/// RB-FEED: a session made the way the Godot app makes one (`feed: false`) does no feed
+/// work while it ticks; a `subscribe_view` on the running world brings a whole view.
+#[test]
+fn an_app_session_builds_no_feed_until_a_view_subscribes() {
+    let scratch = Scratch::new("feed-sub");
+    let s = spec(&scratch.0, 5);
+    let prepared = prepare_new(&s.sim_params().unwrap(), &s).expect("a tiny world founds");
+    let session = Session::new(SessionOptions { feed: false, ..options() });
+    session.install(prepared);
+    let st = wait(&session, "the world is installed", |st| st.running && st.generation == 1);
+    let t0 = st.tick;
+    let st = wait(&session, "the world ticks", |st| st.tick >= t0 + 10);
+    assert_eq!(st.feed_updates, 0, "no feed update while ticking unsubscribed");
+    let v = take_current(&session);
+    assert!(v.chunks.is_empty() && v.frame.is_none(), "no chunks or frame unsubscribed");
+
+    session.subscribe_view();
+    let taken = take_until(&session, "a whole view after subscribing", |t| t.iter().any(|v| v.full && !v.chunks.is_empty()));
+    let whole = taken.iter().find(|v| v.full && !v.chunks.is_empty()).unwrap();
+    let [cx, cy, cz] = whole.chunk_dims;
+    assert_eq!(whole.chunks.len() as u32, cx * cy * cz, "every chunk in the first subscribed view");
+    assert!(whole.frame.is_some(), "the frame comes with it");
+    assert!(session.status().feed_updates >= 1);
 }

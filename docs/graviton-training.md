@@ -1,5 +1,11 @@
 # Graviton offload for training
 
+Current jobs go through `scripts/lab/lab submit SPEC`, with an explicit EC2 approval
+for each launch; see [labd](../design/lab-daemon.md). The manual launcher commands,
+account inventory, prices and measurements below record September/October preparation,
+not current placement policy or live AWS state. labd supports S3 checkpoints with
+an instance profile; the older security and recovery notes below describe the manual kit.
+
 Status 2026-09-28: **mode A is set up and was checked end to end** (up, ship, run, fetch,
 down on one c7g.16xlarge, about $0.04). No training job has been run on AWS yet.
 Wrysk's choices: mode A (the whole trainer runs on the AWS host), `c7g.16xlarge` on spot,

@@ -1,8 +1,8 @@
 //! **Gather** (J-GATHER; colony P1 §3 wave 2): fruit from designated stands and vine faces, and
 //! dead wood, carried to a store.
 //!
-//! A [`DesignationKind::Gather`] names sites. On each, three sources, in this order:
-//! - **stand fruit**: the fruit on the site's plant ([`cubarium_voxel_flora::Flora::take_stand_fruit`]);
+//! A [`DesignationKind::Gather`] names sites. On each, it looks for:
+//! - **stand fruit**: the top plant's fruit, then the understorey's ([`Flora::take_stand_fruit_in`]);
 //! - **vine beads**: the fruit of the latticevine on the site voxel's four sides and its
 //!   underside ([`cubarium_voxel_flora::Flora::take_fruit_patch`]), fruit to a gut;
 //! - **dead wood** off the site's ground ([`cubarium_voxel_flora::Flora::take_dead_wood`]), wood.
@@ -39,7 +39,7 @@
 //! Asleep, it holds nothing. Fleeing, it keeps its load and its phase (`crate::jobs`).
 
 use cubarium_voxel_fauna::{Actions, Animal, SettlementConfig, State, TICK_HZ};
-use cubarium_voxel_flora::{Face, FaceDir, Flora, Site, SpurPhase};
+use cubarium_voxel_flora::{Face, FaceDir, FaceLayer, Flora, FloraView, Site, SpurPhase, Stand};
 
 use crate::assign::Target;
 use crate::boundary::{Ctx, Frozen, Out, Seat};
@@ -107,19 +107,24 @@ fn vine_faces(s: Site) -> [Face; 5] {
     [f(FaceDir::SIDES[0]), f(FaceDir::SIDES[1]), f(FaceDir::SIDES[2]), f(FaceDir::SIDES[3]), f(FaceDir::Down)]
 }
 
+/// The site's two plant layers in gather order, if occupied.
+fn plants_on<'a>(view: &FloraView<'a>, site: Site) -> impl Iterator<Item = &'a Stand> {
+    view.stands_on(site)
+        .iter()
+        .filter(|st| matches!(st.place, FaceLayer::Plant | FaceLayer::Under))
+}
+
 /// **What site `s` holds of `food`**, organic units, and its first source holding any (module
 /// note's order: stand fruit, then vine beads; dead wood).
 fn holds(flora: &Flora, s: Site, food: BioFood) -> (f64, Option<Source>) {
     let view = flora.view();
     match food {
         BioFood::Fruit => {
-            let stand = view.stand_at(s).filter(|st| st.fruit > 0.0);
+            let mut stands = plants_on(&view, s).filter(|st| st.fruit > 0.0).peekable();
+            let first_stand = stands.peek().map(|st| Source::Stand(st.id));
+            let fruit: f64 = stands.map(|st| st.fruit).sum();
             let beads: f64 = vine_faces(s).iter().map(|&f| flora.spur_stock(f, SpurPhase::Fruit)).sum();
-            let first = match stand {
-                Some(st) => Some(Source::Stand(st.id)),
-                None => (beads > 0.0).then_some(Source::Vine),
-            };
-            (stand.map_or(0.0, |st| st.fruit) + beads.max(0.0), first)
+            (fruit + beads.max(0.0), first_stand.or_else(|| (beads > 0.0).then_some(Source::Vine)))
         }
         BioFood::Wood => {
             let wood = view.ground_at(s).map_or(0.0, |g| g.dead_wood);
@@ -389,7 +394,9 @@ pub(crate) fn plan(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>)
                         return;
                     };
                     let there = match source {
-                        Source::Stand(_) => f.flora.view().stand_at(site).map_or(0.0, |st| st.fruit),
+                        Source::Stand(id) => plants_on(&f.flora.view(), site)
+                            .find(|st| st.id == id)
+                            .map_or(0.0, |st| st.fruit),
                         Source::Vine => vine_faces(site).iter().map(|&x| f.flora.spur_stock(x, SpurPhase::Fruit)).sum(),
                         Source::DeadWood => f.flora.view().ground_at(site).map_or(0.0, |g| g.dead_wood),
                     };
@@ -559,11 +566,14 @@ pub(crate) fn commit_take(cx: &mut CommitCx<'_>, op: &mut Op) -> Outcome {
     }
     let source = Source::of(stand);
     let food = source.food();
-    if let Source::Stand(id) = source
-        && cx.flora.view().stand_at(site).is_none_or(|s| s.id != id)
-    {
-        return Outcome::Rejected(Reject::TargetGone);
-    }
+    let place = if let Source::Stand(id) = source {
+        let Some(st) = plants_on(&cx.flora.view(), site).find(|st| st.id == id) else {
+            return Outcome::Rejected(Reject::TargetGone);
+        };
+        Some(st.place)
+    } else {
+        None
+    };
     let knobs = *cx.knobs();
     let held = cx.carries.get(&by).and_then(|c| c.load.as_ref());
     let carried = match held {
@@ -578,7 +588,7 @@ pub(crate) fn commit_take(cx: &mut CommitCx<'_>, op: &mut Op) -> Outcome {
         return Outcome::Rejected(Reject::NoRoom);
     }
     let taken = match source {
-        Source::Stand(_) => cx.flora.take_stand_fruit(site, want),
+        Source::Stand(_) => place.and_then(|place| cx.flora.take_stand_fruit_in(site, place, want)),
         Source::Vine => cx.flora.take_fruit_patch(&vine_faces(site), want),
         Source::DeadWood => cx.flora.take_dead_wood(site, want),
     };
@@ -599,3 +609,8 @@ pub fn designate(fauna: &mut cubarium_voxel_fauna::Fauna, sites: Vec<Site>) -> R
     }
     crate::offer(fauna, DesignationKind::Gather { sites }, None, true)
 }
+
+#[cfg(test)]
+#[path = "gather_tests.rs"]
+mod tests;
+#[cfg(test)] #[path = "gather_under_indep_tests.rs"] mod gather_under_indep_tests;

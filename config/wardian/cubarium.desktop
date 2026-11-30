@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Name=Cubarium
+Comment=Cubarium app (wardian checkout)
+Exec=@HOME@/.local/bin/cubarium-window
+Icon=@HOME@/.local/share/icons/cubarium.png
+Terminal=false
+Categories=Game;Simulation;
+Actions=screensaver;new-world;
+
+[Desktop Action new-world]
+Name=New world
+Exec=@HOME@/.local/bin/cubarium-window -- --new
+
+[Desktop Action screensaver]
+Name=Screensaver
+Exec=@HOME@/.local/bin/cubarium-window -- --screensaver

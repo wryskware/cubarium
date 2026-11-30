@@ -25,8 +25,12 @@ var<private> WATER_ON: bool; var<private> STAMPED: bool; var<private> PLANTS_PAS
 var<private> SHADOWS: bool; var<private> LIT: bool; var<private> EDGE_MODE: u32;
 var<private> RC_SEEN: u32; var<private> RC_STEPS: u32; var<private> RC_WSTEPS: u32;
 var<private> RC_DEPTH: f32; var<private> RC_TLAS: u32; var<private> RC_TLAS_MARCH: u32;
-var<private> RC_XHITS: u32; var<private> RC_MIRROR_END: vec4<f32>;
+var<private> RC_XHITS: u32; var<private> RC_MIRROR_END: vec4<f32>; var<private> RC_EMIT: vec3<f32>;
 var<private> row: array<u32, 128>; var<private> pos: u32;
+// MODELS-SHADOW: the rewrite's rcExtra storage buffer (hidden cells, fine sun map), a
+// deterministic fixture as the textures are. Main has neither, so init() fills it with what
+// leaves main's values: hidden keys no walked cell has, map heights below every point asked.
+var<private> rcExtra: array<u32, 96>;
 @group(0) @binding(0) var<storage, read_write> results: array<array<u32, 128>>;
 fn word(v: u32) { row[pos] = v; pos++; }
 fn fi(v: f32) { word(bitcast<u32>(v)); }
@@ -59,6 +63,23 @@ fn init(i: u32) {
  u.waterL = vec4(0.4, 0.0, 0.0, 12.0); u.fogK.w = 2.0;
  cam.origin = vec4(1.5, 3.5, 3.5, 0.0); cam.dir = vec4(1.0, 0.0, 0.0, 0.0);
  cam.originY.w = 16.0; cam.fwd = vec4(1.0, 0.0, 0.0, 0.0);
+ // rcExtra: per case, off / the box rejecting / the binary search running to its end (16 or
+ // 13 keys past every cell's), and the fine sun map off or on over heights that shade nothing.
+ let rx = (i * 0x9E3779B1u) >> 29u;
+ let hidden = rx & 3u;
+ rcExtra[4] = select(0u, select(13u, 16u, hidden == 3u), hidden != 0u);
+ // The box: empty (low past high), else the whole volume, so every key in it is below W*H*D.
+ let top = vec3(W - 1, H - 1, D - 1);
+ for (var k = 0u; k < 3u; k++) {
+  rcExtra[5u + k] = select(0u, 9u, hidden == 1u);
+  rcExtra[8u + k] = select(u32(top[k]), 3u, hidden == 1u);
+ }
+ for (var k = 0u; k < 16u; k++) { rcExtra[64u + k] = u32(W * H * D) + 3u * k + (i & 3u); }
+ rcExtra[0] = select(0u, 1u, (rx & 4u) != 0u);
+ rcExtra[1] = 4u; rcExtra[2] = 4u; rcExtra[3] = 32u;
+ for (var k = 0u; k < 8u; k++) { rcExtra[32u + k] = (k * 0x2F1B3u + i) & 0x3FFF3FFFu; }
+ let fs = array<f32, 10>(0.3, -0.2, -1.0, 0.5, 0.125, 0.5, 1.0, 64.0, 1.0, 0.25);
+ for (var k = 0u; k < 10u; k++) { rcExtra[12u + k] = bitcast<u32>(fs[k]); }
 }
 fn wrapX(x: i32) -> i32 { return (x % W + W) % W; }
 fn wrapZ(z: i32) -> i32 { return select(z, (z % D + D) % D, WRAP_Z); }

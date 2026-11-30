@@ -65,7 +65,8 @@ groups = "live"
 # The live world and games prefer the V-cache group: fill group 1 first.
 prefer_groups = [1, 0]
 # L3 size per group (l3_mb) is read from sysfs here (96 and 32 MB): a timing / same_host job keeps
-# its L3 tasks in one size class. Tools tasks may need (hosts.py, needs): cargo nextest is here only.
+# its L3 tasks in one size class. Tools tasks may need (hosts.py, needs): cargo nextest needs nextest
+# and labd's Rust toolchain; a remote probe can advertise both after bootstrap.
 tools = ["nextest"]
 mem_gb = 91
 max_mem_gb = 64       # Wrysk's ceiling for offline work (WORKING_POLICY.md); also each unit's MemoryMax
@@ -73,7 +74,7 @@ max_cpu_fraction = 0.9
 reserve_cpus = 4      # Wrysk's app / desktop
 build_overcommit_threads = 8 # shared extra threads for build / cargo-test only
 quick_overcommit_threads = 8 # separate extra threads for quick tasks only (Wrysk 2026-10-11)
-gpus = 2              # one task per named device, including paused/frozen tasks; true = 5090
+gpus = 2              # two devices; shared tasks use budgets; true = 5090
 # 5080 drives the desktop and holds vLLM: only small, proven headless stills/captures <= 1440p,
 # GPU unit tests and short indicative timings (noisy: shared with the desktop).
 # Never unsafe/experimental GPU paths, 4K free-camera, VRAM-stress or out-of-memory studies.
@@ -81,6 +82,9 @@ gpus = 2              # one task per named device, including paused/frozen tasks
 # Its 2 s watchdog kills the unit below 1.5 GiB free; Xid holds only the affected lane.
 gpu_lanes = ["5090", "5080"]
 gpu_pci_buses = { "5090" = "0000:01:00", "5080" = "0000:03:00" } # nvidia-smi PCI bus IDs
+# Ask idle ComfyUI to release memory when labd needs live RAM or the 5090.
+# Wrysk, 2026-11-23: "yeah build both, 15 min is fine"
+evict = [{ name = "comfyui", kind = "comfyui", url = "http://127.0.0.1:8188", gpu = "5090" }]
 reserve_mem_gb = 2    # live MemAvailable must keep this free after a placement (Wrysk 2026-10-12: 12 → 2)
 idle = true           # SCHED_IDLE + nice 19 for every task (= chrt -i 0 nice -n 19)
 external_load = true  # subtract load labd does not own (loadavg - labd's threads)
@@ -93,17 +97,16 @@ idle_overcommit = true
 # systemd-run --user works but Linger=no, so user units would die with the last session:
 # launcher "auto" falls back to setsid + pid files until linger is enabled there.
 kind = "ssh"
-gpu_lanes = ["3070"]
-gpu_pci_buses = { "3070" = "0000:01:00" }
-# Always budget-shared: vram_gb required; combined peaks + 3 GiB reserve fit free VRAM.
-gpu_share_max = 3
+# No GPU lane: the RTX 3070 left eidolon around 2026-10-29 (an AMD Navi 10 since; the kernel logs
+# "NVRM: No NVIDIA GPU found"), so a spec naming gpu "3070" can never be placed and is rejected.
+gpu_lanes = []
 address = "eidolon.local"   # login shell is fish: labd always sends `bash -s` scripts
 arch = "x86_64"
 cpus = 24
 groups = "auto"             # probed from eidolon's own sysfs, never desktop numbers
 l3_mb = [32, 32]            # one L3 size class (9900X, 2 x 32 MB), in probed group order
-tools = []                  # none configured; the probe adds labd's own rust-<version> and nextest
-                            # under root once `lab bootstrap eidolon` installs them (labkit/toolchain.py).
+tools = []                  # none configured; the probe adds labd's own rust-<version> under root
+                            # after `lab bootstrap eidolon`, and the host's available nextest (labkit/toolchain.py).
                             # Until then, and after the desktop's rustc changes, cargo jobs stay home.
 mem_gb = 62
 max_mem_gb = 48

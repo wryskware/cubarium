@@ -8,9 +8,9 @@
 //! value that every consumer takes. It is an upright disc of radius `width / 2` on the
 //! support layer, centred on the [`Pose`](crate::Pose)'s `(x, z)`, standing on the
 //! support face one layer below its centre column, and it needs its own **height** of
-//! void over that face. The forward mouth is the footprint plus a reach of
-//! `0.25 × length` beyond it, and it takes food from the physical band
-//! `[0, 1.33 × height]` over the standing surface — not from a whole-voxel layer count.
+//! void over that face. The forward mouth is the footprint plus the lineage's
+//! `mouth_reach_length_fraction × length` beyond it, and it takes food from the physical
+//! band between its mouth floor and ceiling fractions of height over the standing surface.
 //! Contract v2 writes the same adult dimensions and anchor fractions into the
 //! [`Manifest`](crate::Manifest)'s digest (D1); the geometry is still read from here.
 //!
@@ -18,8 +18,8 @@
 //!
 //! Forward effort sweeps the disc along the heading in bounded sub-steps of at most one
 //! footprint radius, so a wall (a solid voxel at the body layer is at least one voxel
-//! thick) cannot be tunnelled between endpoint checks. `x` wraps; the strip's `z` ends
-//! are hard walls, and since contract v2 (D4) the contact receptors feel them as walls.
+//! thick) cannot be tunnelled between endpoint checks. `x` wraps; on a strip the `z` ends
+//! are hard walls felt by the contact receptors (D4), while on a torus `z` wraps too.
 //!
 //! **The body steps ledges.** A lineage has a step up and a step down in metres on its
 //! [`FounderPhysiology`], converted to whole voxels once at the consumer by
@@ -52,8 +52,7 @@
 //! the standing surface, plus `climb`. **A solid the
 //! body could step onto is not a wall**: a steppable ledge reads as open ground and a
 //! cliff face or a taller wall reads exactly as it did before (the receptor is still one
-//! layer, and the observation vector's shape is unchanged). The bodies are smaller than a
-//! voxel, so a touching solid always covers one of the samples. A sample past the strip's
+//! layer, and the observation vector's shape is unchanged). A sample past the strip's
 //! `z` edge reads solid at any height (D4): the edge of the world is a wall. The
 //! underside receptor reads the support face under the centre.
 //! `Wet` is the standing water at the foot, a valid zero when dry. `Taste` reads only
@@ -266,8 +265,11 @@ const NECTAR_YIELD: f64 = 0.95;
 /// yield gene stays a fraction. A placeholder.
 const FRUIT_YIELD: f64 = 0.6;
 /// **Larvae's assimilation yield** for a larva eater (LARVA §4): insect flesh, the
-/// vertebrates' carrion yield (0.5).
-const LARVA_YIELD: f64 = 0.5;
+/// meat-eater carrion yield. 0.8 (web-solve-c, Wrysk 2026-11-03; was 0.5).
+const LARVA_YIELD: f64 = 0.8;
+/// Carrion yield of the meat eaters other than the Veilhound (littershredder, lanternjaw,
+/// seedporter). MEAT-VH: 0.8 (web-solve-c, Wrysk 2026-11-03).
+const MEAT_YIELD: f64 = 0.8;
 
 /// **The colony's life cap** (COLONY C1, colony plan §12.4; the coordinator's call
 /// 2026-10-18, after Wrysk's 2026-10-15 "2 days irl is probably about the right lifespan to
@@ -408,6 +410,12 @@ pub struct FounderPhysiology {
     /// `None` uses `teachers.give_up_fraction`; `Some(0)` disables giving up.
     #[serde(default)]
     pub give_up_fraction: Option<f64>,
+    /// CARE-COSTS: this lineage's healing cost, organic per unit of wound per unit of body.
+    /// `None` uses [`crate::PredationConfig::heal_cost`]. Real injury raises a body's own
+    /// resting metabolism by a share, so a lineage whose upkeep per body sits far from the
+    /// shared cost's (the Veilhound's) carries its own.
+    #[serde(default)]
+    pub heal_cost: Option<f64>,
     /// **LS-ROAM, the patch against elsewhere** (`crate::forage`): a heuristic body
     /// still-feeding also gives the patch up when its bites' trailing offer falls under this
     /// times its own remembered intake while foraging (`teachers.give_up_memory_s`), a
@@ -902,8 +910,12 @@ pub struct Pack {
     /// An adult at the den passes reserve to the hungriest pup there while its reserve is
     /// above this fraction of its reserve cap. 0.6.
     pub provision_reserve_fraction: f64,
-    /// The provisioning transfer, organic units per second per unit of the giver's body.
-    /// A placeholder.
+    /// The provisioning transfer, organic units per second per unit of the giver's body; it
+    /// caps both paths, the regurgitated meal and the reserve fallback. CARE-COSTS (Wrysk
+    /// 2026-11-02, option 2): about 1–2× the giver's best reserve gain, as real mothers fund
+    /// lactation from extra intake (2–4× non-breeding, Hammond & Diamond 1997) rather than by
+    /// draining. The Veilhound's 8.8e-5 (0.32 body/h; web-solve-c, Wrysk 2026-11-03, was
+    /// 1.6e-4) sits in that band; the regurgitated meal shares the rate.
     pub provision_rate_per_s: f64,
     /// The share of a transfer the pup receives; the rest is respired. 0.7.
     pub provision_efficiency: f64,
@@ -1261,7 +1273,7 @@ impl Pack {
         litter_interval_s: 3.0 * 7200.0,
         independence_age_s: CHORISTER_INDEPENDENCE_S,
         provision_reserve_fraction: 0.6,
-        provision_rate_per_s: 0.01,
+        provision_rate_per_s: 8.8e-5,
         provision_efficiency: 0.7,
         territory_radius_m: 10.0,
         flank_offset_m: 1.5,
@@ -1648,6 +1660,10 @@ pub struct Amphibious {
     pub lethal_fraction: f64,
     /// How far its return reflex looks for water, metres (a world query, not a sense).
     pub water_search_m: f64,
+    /// Length of a held wander leg when thirsty ashore with no reachable water, metres.
+    /// 0 disables the wander. A blocked leg is abandoned by the usual walk shun rule.
+    #[serde(default = "default_water_wander_leg_m")]
+    pub water_wander_leg_m: f64,
     /// A looming shadow or a threat's tremor makes it **retract** for this long, seconds:
     /// it stops and closes, eating nothing.
     pub retract_hold_s: f64,
@@ -1711,6 +1727,10 @@ pub struct Amphibious {
     /// ... within this horizontal distance, metres.
     #[serde(default = "default_graze_search_m")]
     pub graze_search_m: f64,
+}
+
+const fn default_water_wander_leg_m() -> f64 {
+    2.0
 }
 
 fn default_egg_search_m() -> f64 {
@@ -1786,6 +1806,7 @@ impl Amphibious {
         lethal_fraction: 1.25,
         // Its own short world: a few metres of a pond's margin.
         water_search_m: 4.0,
+        water_wander_leg_m: default_water_wander_leg_m(),
         // A snail stays in its shell some seconds after a shadow passes.
         retract_hold_s: 8.0,
         // A closed shell and operculum halve a hit.
@@ -2463,6 +2484,10 @@ impl FounderPhysiology {
                 larva_bite_half_stock: None,
                 larva_sight_m: 0.0,
                 give_up_fraction: None,
+                // CARE-COSTS: healing at full speed is +30 % of its awake upkeep (4.17e-6 per body
+                // per second): 0.3 × 4.17e-6 / wound_heal_per_s 4.63e-5. The capgnawer and the
+                // colony share that upkeep and inherit it.
+                heal_cost: Some(0.027),
                 give_up_vs_memory: 0.0,
                 foliage_handling: 1.0,
                 strip_exponent: 0.0,
@@ -2495,10 +2520,11 @@ impl FounderPhysiology {
                 // carrion takes the litter yield. `Foliage` is the browser's class and
                 // the shredder never takes one, so it carries the same number its
                 // fungal foliage does.
+                // MEAT-VH (web-solve-c, Wrysk 2026-11-03): carrion at MEAT_YIELD.
                 yield_by_food: [
                     LITTER_YIELD,
                     FOLIAGE_YIELD,
-                    LITTER_YIELD,
+                    MEAT_YIELD,
                     FOLIAGE_YIELD,
                     // R2b: film is not its food; the foliage yield so it is not a zero.
                     FOLIAGE_YIELD,
@@ -2585,6 +2611,7 @@ impl FounderPhysiology {
                 larva_bite_half_stock: None,
                 larva_sight_m: 0.0,
                 give_up_fraction: None,
+                heal_cost: None,
                 give_up_vs_memory: 0.0,
                 foliage_handling: 1.0,
                 strip_exponent: 0.0,
@@ -2702,6 +2729,7 @@ impl FounderPhysiology {
                 larva_bite_half_stock: None,
                 larva_sight_m: 0.0,
                 give_up_fraction: None,
+                heal_cost: None,
                 give_up_vs_memory: 0.0,
                 foliage_handling: 1.0,
                 strip_exponent: 0.0,
@@ -2779,7 +2807,12 @@ impl FounderPhysiology {
                 // Carrion is the one food its mouth takes; every class carries the same
                 // number so none is a silent zero. LJ-GROW: a predatory insect's
                 // conversion ([`LANTERNJAW_YIELD`]), not the litter feeders' 0.5.
-                yield_by_food: [LANTERNJAW_YIELD; crate::Food::COUNT],
+                // MEAT-VH (web-solve-c, Wrysk 2026-11-03): carrion at MEAT_YIELD.
+                yield_by_food: {
+                    let mut y = [LANTERNJAW_YIELD; crate::Food::COUNT];
+                    y[crate::Food::Carrion.index()] = MEAT_YIELD;
+                    y
+                },
                 protein_digestibility: PROTEIN_DIGESTIBILITY,
                 organ_structure_fraction: 0.10,
                 // S3 (D1, Wrysk 2026-10-06): active wherever it is dark — at night, and by
@@ -2930,7 +2963,7 @@ impl FounderPhysiology {
             // motor are per unit of body, so specific rates equal the grazer's; the reserve
             // ceiling scales with the body. Long-lived and slow: one young per birth (a
             // gestation), the gestation 3× the grazer's and the median lifespan 3× the
-            // grazer's. The young following its parent is not modelled (owed).
+            // grazer's. Young follow their sensed family through `crate::roam` and `crate::herding`.
             Founder::Loftstrider => {
                 let grazer = FounderPhysiology::placeholder(Founder::Browser);
                 let mut core = grazer.core;
@@ -2991,6 +3024,9 @@ impl FounderPhysiology {
                     // the marginal value theorem's rule; its stands offered twice the filling
                     // rate, so the gut-only threshold never moved it.
                     give_up_vs_memory: 1.0,
+                    // CARE-COSTS: +30 % of its awake upkeep (5.56e-6 per body per second) at full
+                    // healing speed, 0.3 × 5.56e-6 / 4.63e-5; the shared 0.072 would be +60 %.
+                    heal_cost: Some(0.036),
                     ..grazer
                 }
             }
@@ -3097,6 +3133,9 @@ impl FounderPhysiology {
                     motor_respiration_per_s: DAILY_BELLWING / DAY_S,
                     // Nectar: k 0.03, τ 30 s (many small sips).
                     gut: Gut::of(0.03, 30.0),
+                    // CARE-COSTS: the shared heal cost (+16 % of its 2.08e-5 upkeep), not the
+                    // littershredder's.
+                    heal_cost: None,
                     ..shredder
                 }
             }
@@ -3141,6 +3180,8 @@ impl FounderPhysiology {
                         let mut y = [FOLIAGE_YIELD; crate::Food::COUNT];
                         y[crate::Food::Fruit.index()] = FRUIT_YIELD;
                         y[crate::Food::Larva.index()] = LARVA_YIELD;
+                        // MEAT-VH (web-solve-c, Wrysk 2026-11-03).
+                        y[crate::Food::Carrion.index()] = MEAT_YIELD;
                         y
                     },
                     active: crate::Activity::Leaning,
@@ -3303,7 +3344,9 @@ impl FounderPhysiology {
                     // An endotherm-like sleeper, not the lanternjaw's 0.3 (1a).
                     sleep_upkeep: SLEEP_UPKEEP,
                     // Meat: k 0.20, τ 300 s (Wrysk: one big meal every one or two days).
-                    gut: Gut::of(0.20, 300.0),
+                    // MEAT-VH (web-solve-c, Wrysk 2026-11-03): mass exponent 0.5 (was the
+                    // default 0.75).
+                    gut: Gut { mass_exponent: 0.5, ..Gut::of(0.20, 300.0) },
                     // VH-FEED: mammalian carnivores digest meat at about 0.85-0.9
                     // (canine organic-matter digestibility ~0.86-0.92, J. Anim. Sci.
                     // 2023, doi:10.1093/jas/skad268).
@@ -3311,7 +3354,8 @@ impl FounderPhysiology {
                     // Fresh kills and older carcasses both enter Food::Carrion.
                     yield_by_food: {
                         let mut y = [LITTER_YIELD; crate::Food::COUNT];
-                        y[crate::Food::Carrion.index()] = 0.6;
+                        // MEAT-VH (web-solve-c, Wrysk 2026-11-03): 0.81, was 0.6.
+                        y[crate::Food::Carrion.index()] = 0.81;
                         y
                     },
                     ..lj
@@ -3483,6 +3527,9 @@ impl FounderPhysiology {
                     // Film: k 0.012, τ 120 s. The young's gut runs faster per unit of body
                     // (YOUNG-GROWTH-2).
                     gut: Gut { mass_exponent: SMALL_YOUNG_GUT_MASS_EXPONENT, ..Gut::of(0.012, 120.0) },
+                    // CARE-COSTS: +30 % of its awake upkeep (2.78e-6 per body per second) at full
+                    // healing speed, 0.3 × 2.78e-6 / 4.63e-5.
+                    heal_cost: Some(0.018),
                     ..shredder
                 }
             }
@@ -4013,6 +4060,24 @@ pub(crate) fn water_within(view: &VoxelView<'_>, x: i64, y: u32, z: u32, margin_
     false
 }
 
+/// Where the segment first enters the destination column. Work on one unwrapped
+/// lap, and keep the crossed coordinate exactly on its voxel plane at tangency.
+fn column_entry(from: (f64, f64), to: (f64, f64), v: f64) -> (f64, f64) {
+    let crossing = |a: f64, b: f64| {
+        let cell = (b / v).floor();
+        if (a / v).floor() == cell {
+            return (0.0, a);
+        }
+        let plane = if b > a { cell * v } else { (cell + 1.0) * v };
+        ((plane - a) / (b - a), plane)
+    };
+    let (tx, x) = crossing(from.0, to.0);
+    let (tz, z) = crossing(from.1, to.1);
+    // The later crossing enters the square. At a corner keep both planes exact.
+    (if tx >= tz { x } else { from.0 + tz * (to.0 - from.0) },
+     if tz >= tx { z } else { from.1 + tx * (to.1 - from.1) })
+}
+
 /// The candidate one sub-step would move the body to, as a pure query: the new
 /// position, the distance actually covered and the **standing layer it would leave the
 /// body on**, or `None` when the position is refused.
@@ -4040,9 +4105,9 @@ pub(crate) fn water_within(view: &VoxelView<'_>, x: i64, y: u32, z: u32, margin_
 /// the `headroom` layers above that too ([`pose_clear`]). Otherwise a column within the
 /// climb of the upper layer but out of it from the lower one counts as ground on the way
 /// down and as a wall once there: the landed body could move nowhere, only turn. The
-/// ledge it came down from is within the climb of the landing layer (a step down is at
-/// most `down`, and every lineage's `up == down`), so a plain riser still descends. Only
-/// descents run the second pass.
+/// ledge it came down from is within the climb of the landing layer on a mutual step.
+/// On a deeper descent it can obstruct the disc until the hind edge clears the ledge.
+/// Only descents run this second endpoint check.
 ///
 /// The standing water at the destination must be within the body's wade depth, **or no
 /// deeper than the water at the column the sub-step starts from** (within
@@ -4072,9 +4137,23 @@ fn advance_candidate(
     let v = c.voxel_m;
     let width_m = f64::from(c.width) * v;
     let depth_m = f64::from(c.depth) * v;
-    let mut nx = px + fx * step;
-    let mut nz = pz + fz * step;
-    // Wrap on x; the strip's z ends are walls, not wraps.
+    // A centre ending exactly on a plane still belongs to the open side it
+    // approached. floor already does this in the negative direction. Keep the
+    // positive-direction pose in that column too, including just before wrap.
+    // Contact consumes the stride normally, without a false wall slide.
+    let directional = step_limits.up != step_limits.down;
+    let endpoint = |start: f64, direction: f64| {
+        let end = start + direction * step;
+        if directional && end > start && end == (end / v).round() * v {
+            end.next_down()
+        } else {
+            end
+        }
+    };
+    let end_x = endpoint(px, fx);
+    let end_z = endpoint(pz, fz);
+    let (mut nx, mut nz) = (end_x, end_z);
+    // Wrap on x, and on z for a torus; a strip's z ends clamp as walls.
     nx = nx.rem_euclid(width_m);
     if c.topology.wraps_z() {
         nz = c.wrap_m().canon(nx, nz)?.1;
@@ -4093,7 +4172,25 @@ fn advance_candidate(
     // so the clearance is checked from there: every one of the `headroom` layers over
     // it, in one pass over the columns the disc can overlap.
     let cells = disc_box(v, nx, nz, r);
-    let clearance = disc_ground_layer(view, cells, nx, nz, r, standing_y, step_limits)
+    // With directional steps, change support at the lip. A second riser can be
+    // reachable from the shelf but solid from the approach. Carrying the old
+    // layer past the lip made the rise depend on a tick ending exactly there.
+    let ground_from = if ny != standing_y && directional {
+        let end = (end_x, if c.topology.wraps_z() { end_z } else { nz });
+        let lip = column_entry((px, pz), end, v);
+        // A point contact alone cannot establish the new support. The centre
+        // must enter it, with clearance from both sides of the crossing.
+        if !pose_clear(view, lip.0, lip.1, standing_y, r, headroom, step_limits)
+            || !pose_clear(view, lip.0, lip.1, ny, r, headroom, step_limits)
+        {
+            return None;
+        }
+        // Keep the upper headroom check when lowering the body.
+        ny.max(standing_y)
+    } else {
+        standing_y
+    };
+    let clearance = disc_ground_layer(view, cells, nx, nz, r, ground_from, step_limits)
         .max(standing_y.max(ny));
     let hits = headroom > 0 && disc_hits_solid(view, cells, nx, nz, clearance + 1, clearance + headroom, r);
     if hits || (ny < standing_y && !pose_clear(view, nx, nz, ny, r, headroom, step_limits)) {
@@ -4256,13 +4353,10 @@ pub(crate) fn motor_walk(
     let dir = (dx / len, dz / len);
     let v = view.config.voxel_m;
     let sub = (0.25 * v).min(r.max(1e-3));
-    // SP-STUCK: no sub-step ends on a column boundary. A walk from a face's centre to its
-    // neighbour's in quarter voxels ended one exactly on the boundary, where the centre's
-    // column is already the next one and the disc does not yet reach the column past it: the
-    // standing layer climbed there, and the riser beyond was then judged from the new layer.
-    // So the walk took a step up onto a one-voxel shelf that the motor (sub-steps of its
-    // radius, pressed to a wall by bisection) refuses from anywhere it can stand. The fewest
-    // sub-steps, at most `sub` long, whose ends all miss a boundary.
+    // SP-STUCK: prefer samples inside columns. On an equal-limit sweep the
+    // old layer supplies the endpoint clearance. Sampling exactly at tangency
+    // could grant that sweep an intermediate support it misses on open steps.
+    // Directional steps resolve their change of support in advance_candidate.
     let on_line = |p: f64| {
         let k = p / v;
         (k - k.round()).abs() < 1e-9
@@ -5230,7 +5324,7 @@ fn stands_near_mouth(
     let (w, d) = (view.config.width, view.config.depth);
     let mut near: Vec<u32> = Vec::new();
     for &(cx, cz) in cols {
-        near.extend_from_slice(fv.stands_near(cx, cz, w, d)?);
+        near.extend(fv.stands_near(cx, cz, w, d)?);
     }
     near.sort_unstable();
     near.dedup();
@@ -7542,7 +7636,9 @@ impl SenseTable {
 ///
 /// The Veilhound's table is **live** since S1; S2 turns on the frondgrazer's, the loftstrider's,
 /// the seedporter's and the littershredder's ([`crate::vigil`]), S3 the bellwing's and the
-/// capgnawer's (their light sense, [`crate::light`]); the others are read by no heuristic yet.
+/// capgnawer's (their light sense, [`crate::light`]). The ripple-snail and colonist also
+/// have live tables; the lanternjaw keeps its interim patrol senses, and the colony uses
+/// its own observation.
 pub fn senses_of(founder: Founder) -> SenseTable {
     use crate::ScentChannel::{Grazer, Hunter, SmallPrey};
     use crate::scent::{SMELL_AT_2_5_M, SMELL_AT_2_M, SMELL_AT_3_5_M, SMELL_AT_6_M};

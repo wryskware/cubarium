@@ -51,6 +51,9 @@ struct FineEntry {
                         // w: the plant's highest cell over its root
     k: vec4<i32>,       // x: its first bone in `fineBones` (-1: none), y: its figure (local), z: its
                         // first palette entry, -
+    sunCast: vec4<f32>, // MODELS-SHADOW, an entry the sun map draws: the whole laps it moves by
+                        // into the map's window (x, z), and the share of the map's dither it
+                        // covers (from z to w: a fade's two layers take complementary shares)
 }
 
 struct FinePal {
@@ -68,6 +71,14 @@ struct FinePal {
 // Per face of a skinned level: joints, weights (unorm bytes) and weight gradients (1/255 a voxel
 // edge), a byte each of four (`fine_skin::SkinRecord`).
 @group(1) @binding(5) var<storage, read> fineSkin: array<vec4<u32>>;
+// MODELS-SHADOW: the sun map's frame (`render_core/fine_sun.rs`): the sun's x and z over its y,
+// one over the heights' scale; the window's first x and z on the y = 0 plane, and its clip
+// units a voxel along x and z.
+struct FineSunU {
+    k: vec4<f32>,
+    win: vec4<f32>,
+}
+@group(1) @binding(6) var<uniform> fineSunU: FineSunU;
 
 @group(3) @binding(16) var fineOccluder: texture_2d<f32>;
 
@@ -166,8 +177,18 @@ fn finePlace(e: FineEntry, row: i32, local: vec3<f32>) -> vec3<f32> {
     return e.pos.xyz + e.ax.xyz * l.x + e.ay.xyz * l.y + e.az.xyz * l.z;
 }
 
-@vertex
-fn rcFineVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index) vertexIndex: u32) -> FineV {
+// A face corner of an entry: where it lies in the world (`q`), its face's middle and
+// normal, and its face word.
+struct FineCorner {
+    q: vec3<f32>,
+    mid: vec3<f32>,
+    n: vec3<f32>,
+    ab: vec2<f32>,
+    face: i32,
+    w: vec2<u32>,
+}
+
+fn fineCorner(instanceIndex: u32, vertexIndex: u32) -> FineCorner {
     let e = fineEntries[instanceIndex];
     let per = select(6u, 4u, pc.k.w == 1);
     let faceIndex = vertexIndex / per;
@@ -204,16 +225,72 @@ fn rcFineVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index
     }
     let nw = normalize(e.ax.xyz * n.x + e.ay.xyz * n.y + e.az.xyz * n.z);
     let mid = finePlace(e, row, midLocal) + shift;
-    if (!lifeFacing(nw, mid)) { return fineCull(); }
-    let q = finePlace(e, row, cornerLocal) + shift;
+    var out: FineCorner;
+    out.q = finePlace(e, row, cornerLocal) + shift;
+    out.mid = mid;
+    out.n = nw;
+    out.ab = ab;
+    out.face = face;
+    out.w = w;
+    return out;
+}
+
+@vertex
+fn rcFineVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index) vertexIndex: u32) -> FineV {
+    let e = fineEntries[instanceIndex];
+    let fc = fineCorner(instanceIndex, vertexIndex);
+    if (!lifeFacing(fc.n, fc.mid)) { return fineCull(); }
+    let q = fc.q;
+    let w = fc.w;
+    let ab = fc.ab;
     var out: FineV;
     out.position = life.viewProj * vec4(q, 1.0);
     out.vWorld = q;
     out.vFace = vec2(ab.x, 1.0 - ab.y);
-    out.vInfo = vec4(e.k.z + i32(w.y & 4095u), i32((w.y >> 18u) & 255u), face, pc.k.y + e.k.y + 1);
-    out.vN = nw;
+    out.vInfo = vec4(e.k.z + i32(w.y & 4095u), i32((w.y >> 18u) & 255u), fc.face, pc.k.y + e.k.y + 1);
+    out.vN = fc.n;
     out.vLevel = e.k.w;
     return out;
+}
+
+// --- MODELS-SHADOW: the fine sun map (`render_core/fine_sun.rs`) ------------------------------
+//
+// Each entry the map draws, its faces turned toward the sun, laid along the sun onto the y = 0
+// plane (the walk's figure sun map's frame), its depth its height: the map keeps the highest.
+// While a model fades its entries cover complementary shares of a 4 x 4 dither, so the shadow
+// thins and thickens with the picture instead of switching.
+
+struct FineSunV {
+    @builtin(position) position: vec4<f32>,
+    @location(0) @interpolate(flat) span: vec2<f32>,
+}
+
+@vertex
+fn rcFineSunVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index) vertexIndex: u32) -> FineSunV {
+    let e = fineEntries[instanceIndex];
+    let fc = fineCorner(instanceIndex, vertexIndex);
+    var out: FineSunV;
+    out.span = e.sunCast.zw;
+    if (dot(fc.n, vec3(fineSunU.k.x, 1.0, fineSunU.k.y)) <= 0.0) {
+        out.position = vec4(2.0, -2.0, 2.0, 1.0);
+        return out;
+    }
+    let q = fc.q + vec3(e.sunCast.x, 0.0, e.sunCast.y);
+    let fx = q.x - q.y * fineSunU.k.x - fineSunU.win.x;
+    let fz = q.z - q.y * fineSunU.k.y - fineSunU.win.y;
+    out.position = vec4(fx * fineSunU.win.z - 1.0, 1.0 - fz * fineSunU.win.w, clamp(q.y * fineSunU.k.z, 0.0, 1.0), 1.0);
+    return out;
+}
+
+const FINE_BAYER = array(0u, 8u, 2u, 10u, 12u, 4u, 14u, 6u, 3u, 11u, 1u, 9u, 15u, 7u, 13u, 5u);
+
+@fragment
+fn rcFineSunFrag(f: FineSunV) {
+    if (f.span.x > 0.0 || f.span.y < 1.0) {
+        let p = vec2<u32>(f.position.xy) & vec2(3u);
+        let t = (f32(FINE_BAYER[p.y * 4u + p.x]) + 0.5) / 16.0;
+        if (t < f.span.x || t >= f.span.y) { discard; }
+    }
 }
 
 // How far out along its normal (world voxels) a fine face asks the world's light: past the
@@ -227,7 +304,11 @@ fn fineLit(base: vec3<f32>, p: vec3<f32>, n: vec3<f32>, ao: f32) -> vec3<f32> {
     let ndl = max(dot(n, u.sunK.xyz), 0.0);
     var sun = 0.0;
     if (ndl > 0.0 && u.sunK.y > 0.0) {
+        // MODELS-SHADOW: the fine models' map asked just off the face (its own model shades it
+        // there), the terrain a world voxel out.
+        RC_FINE_SHIFT = n * (rxF(21) - FINE_LIFT);
         sun = rcSun(p + n * FINE_LIFT, c);
+        RC_FINE_SHIFT = vec3(0.0);
     }
     let a = rcSky(c) * ao * canopyAt(c.x, c.z, i32(floor(p.y - n.y * 0.01)));
     return litBy(base, a, sun, ndl, glowAt(p + n * 0.5));

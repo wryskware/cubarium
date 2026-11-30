@@ -1,6 +1,6 @@
-//! Turning a [`FloraView`]'s stands into voxels the presenter can draw, and the six
-//! species' palettes — five of which are decided and one of which, the glowcap's, is
-//! explicitly **interim** (see `GLOWCAP_INTERIM_CAP_SRGB`).
+//! Turning a [`FloraView`]'s stands into voxels the presenter can draw, with baked models
+//! when supplied and procedural glyph palettes otherwise. The glowcap glyph's palette
+//! is explicitly **interim** (see `GLOWCAP_INTERIM_CAP_SRGB`).
 //!
 //! # Why an occupancy grid and not a sprite list
 //!
@@ -13,14 +13,14 @@
 //! decompose the stand into voxels and let each voxel be drawn at the point where a solid
 //! block at *its own* `(x, y, z)` would be drawn.
 //!
-//! So this module builds, once per frame, a sparse-in-spirit dense grid of
+//! So this module builds, once per frame, a sparse grid of
 //! [`Part`] over the world's `(z, x, y)` — the same indexing the roof map uses — and the
 //! presenter reads it per voxel inside its one traversal. Nearer terrain then hides a
 //! trunk because the nearer slab paints later; the trunk hides farther terrain because
 //! its own slab paints later than that one; and water in the trunk's own cell blends over
 //! it because, within a cell, the plant is stamped before the water.
 //!
-//! # The geometry
+//! # The procedural glyph geometry
 //!
 //! A stand on support `(x, y, z)` rises `H = round(crown_height(W))` voxels above the
 //! support's top face: a **trunk** in cells `y + 1 ..= y + H − 1` of the support's own
@@ -432,7 +432,7 @@ pub struct Stands {
     /// **Foliage states**: each stand of a species with states, by id, its drawn state and
     /// cross-fade ([`model::FoliageTrack`]) and the rebuild that last advanced it. A stand
     /// not seen for a rebuild is forgotten, and starts settled if it comes back.
-    foliage: rustc_hash::FxHashMap<u64, (model::FoliageTrack, u64)>,
+    foliage: rustc_hash::FxHashMap<u64, (model::FoliageTrack, u64, u8)>,
     /// This rebuild's number, for `foliage`.
     foliage_gen: u64,
     /// When the last rebuild advanced the fades (the film's clock), and the seconds since.
@@ -443,6 +443,8 @@ pub struct Stands {
     /// Whether each plant model is drawn turned by its stand's quarter
     /// ([`Stands::set_plant_turn`]); on by default.
     turn: bool,
+    /// RF-ENCODE: stamp the ground marks and the vine only, no stand ([`Stands::set_marks_only`]).
+    marks_only: bool,
 }
 
 /// [`Stands::set_foliage_fade_s`]'s default: `VoxelConfig::foliage_fade_s`'s.
@@ -468,32 +470,32 @@ const NO_STYLE: u16 = u16::MAX;
 
 /// What a stand's model stamp reads of the stand ([`Stands::model_inputs`]).
 #[derive(Clone, Copy, Debug)]
-struct ModelInputs {
+pub(crate) struct ModelInputs {
     /// Each foliage layer's fill, `stock / capacity`.
-    foliage: [f64; MAX_FOLIAGE_LAYERS],
-    wilt: u8,
+    pub(crate) foliage: [f64; MAX_FOLIAGE_LAYERS],
+    pub(crate) wilt: u8,
     /// What the warm accents read: nectar held (1 or 0), the fruit crop over its cap, or
     /// (any other species) the parcel over one propagule package.
-    ripe: f64,
+    pub(crate) ripe: f64,
     /// Whether the warm accents are fruit, each kept by its own share of `ripe`.
-    fruit: bool,
-    lip: colours::Lip,
+    pub(crate) fruit: bool,
+    pub(crate) lip: colours::Lip,
     /// The species' cured colour while the stand is cured (and has one), else `None`.
-    cured: Option<u32>,
-    anchor: Cell,
+    pub(crate) cured: Option<u32>,
+    pub(crate) anchor: Cell,
     /// The foliage state drawn, for a species with states; `None` thins by layer.
-    state: Option<StateDraw>,
+    pub(crate) state: Option<StateDraw>,
     /// The fruit dressed on the model (BLOOMCROWN-FRUIT, [`super::fruit`]), while it hangs.
-    crop: Option<super::fruit::FruitDraw>,
+    pub(crate) crop: Option<super::fruit::FruitDraw>,
 }
 
 /// What a stand of a species with foliage states draws: its model's step and variant (the
 /// ones [`model::PlantModel::pick_sized`] picks) and its state's track.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct StateDraw {
-    step: usize,
-    variant: usize,
-    track: model::FoliageTrack,
+pub(crate) struct StateDraw {
+    pub(crate) step: usize,
+    pub(crate) variant: usize,
+    pub(crate) track: model::FoliageTrack,
 }
 
 /// Which existing part a model cell is drawn as, so it takes that part's lighting.
@@ -506,26 +508,26 @@ enum PartKind {
 
 /// Everything a model cell's colours depend on ([`colours::plant`] plus the wilt tint and
 /// whether the face shows its heart stripe), as a dense index for the per-rebuild cache.
-#[derive(Clone, Copy)]
-struct ModelKey {
-    species: Species,
-    tag: Tag,
-    material: u8,
-    band: u8,
-    wilt: u8,
-    heart: bool,
-    ripe: bool,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ModelKey {
+    pub(crate) species: Species,
+    pub(crate) tag: Tag,
+    pub(crate) material: u8,
+    pub(crate) band: u8,
+    pub(crate) wilt: u8,
+    pub(crate) heart: bool,
+    pub(crate) ripe: bool,
     /// A glowcap lip cell's colony state while emission is on; [`colours::Lip::None`] for
     /// every other cell, so no other style splits.
-    lip: colours::Lip,
+    pub(crate) lip: colours::Lip,
     /// A crown cell (foliage, drape, fallen) of a cured stand whose species has a cured
     /// colour: drawn in it ([`colours::cured`]), no wilt on top.
-    cured: bool,
+    pub(crate) cured: bool,
 }
 
 impl ModelKey {
     const MATERIALS: usize = model::PALETTE.len();
-    const COUNT: usize = Species::ALL.len()
+    pub(crate) const COUNT: usize = Species::ALL.len()
         * 5
         * Self::MATERIALS
         * colours::BANDS as usize
@@ -534,7 +536,7 @@ impl ModelKey {
         * 3
         * 2;
 
-    fn index(self) -> usize {
+    pub(crate) fn index(self) -> usize {
         // The layer index does not change a colour; only the kind of cell does.
         let class = match self.tag {
             Tag::Trunk => 0,
@@ -668,6 +670,80 @@ fn model_cells<'l>(
     )
 }
 
+/// What a stand's model stamp reads of the stand, beside its model's cells, with its foliage
+/// state `state` ([`Stands::model_inputs`]; RF-ENCODE's instance records read it too).
+/// `emission`: whether styles carry the dossiers' emission ([`Stands::set_emission`]).
+pub(crate) fn model_inputs_of(flora: FloraView<'_>, stand: &Stand, emission: bool, state: Option<StateDraw>) -> ModelInputs {
+    let sc = flora.config.species(stand.species);
+    let foliage = cubarium_session::view_state::foliage_fractions(stand, sc);
+    let wilt = model::wilt_level(stand.moisture);
+    let ripe = cubarium_session::view_state::ripeness(stand, sc);
+    let fruit = stand.species == Species::Lanternberry;
+    // A glowcap's lip by its colony state (D1): none on a button (wood at most
+    // 0.02), full once the parcel holds half a package, half while fruiting between.
+    // The model keeps no peak, so a spent colony reads as fruiting.
+    let lip = if emission && stand.species == Species::Glowcap {
+        if stand.wood <= GLOWCAP_BUTTON_WOOD {
+            colours::Lip::None
+        } else if ripe >= model::RIPE_AT {
+            colours::Lip::Ripe
+        } else {
+            colours::Lip::Fruiting
+        }
+    } else {
+        colours::Lip::None
+    };
+    // A glowcap on dead wood perches on the log, as the glyph does: the log is drawn
+    // in the cell above the face, and the fungus grows out of it.
+    let on_log = stand.species == Species::Glowcap
+        && flora
+            .ground
+            .binary_search_by_key(&stand.site, |g| g.site)
+            .is_ok_and(|i| cubarium_session::view_state::detritus_visible(flora.ground[i].dead_wood));
+    let anchor = Cell {
+        x: i64::from(stand.site.x),
+        y: stand.site.y + 1 + u32::from(on_log),
+        z: stand.site.z,
+    };
+    let cured = (stand.cured && sc.cured_srgb != 0).then_some(sc.cured_srgb);
+    let crop = super::fruit::FruitDraw::of(stand, sc);
+    ModelInputs {
+        foliage,
+        wilt,
+        ripe,
+        fruit,
+        lip,
+        cured,
+        anchor,
+        state,
+        crop,
+    }
+}
+
+/// **The colours of one model colour key** ([`Stands::model_style`]): [`colours::plant`]'s
+/// swatch, cured and wilted as the key says, in linear light; and its emission when
+/// `emission` is on. `cured`: the stand's cured colour, for a key with `cured` set. RF-ENCODE
+/// fills the GPU colour table's rows with it.
+pub(crate) fn model_colours(key: ModelKey, cured: Option<u32>, emission: bool) -> (Style, Option<colours::Glow>) {
+    let mut sw = colours::plant(key.species, key.tag, key.material, key.band, key.ripe);
+    if key.cured
+        && let Some(straw) = cured
+    {
+        sw = colours::cured(key.species, sw, straw);
+    }
+    let wilt = f32::from(key.wilt) / f32::from(model::WILT_LEVELS - 1);
+    let c = |rgb| wilted(srgb_linear(rgb), wilt);
+    let style = Style {
+        wood: c(sw.shadow),
+        crown: c(sw.body),
+        heart: c(sw.glint),
+    };
+    let glow = emission
+        .then(|| colours::plant_emission(key.species, key.tag, key.material, key.ripe, key.lip))
+        .flatten();
+    (style, glow)
+}
+
 impl Stands {
     /// An empty grid for a world of this shape.
     pub fn empty(width: u32, height: u32, depth: u32) -> Stands {
@@ -698,7 +774,15 @@ impl Stands {
             fade_dt: 0.0,
             fade_s: FOLIAGE_FADE_S,
             turn: true,
+            marks_only: false,
         }
+    }
+
+    /// RF-ENCODE: from the next rebuild on, stamp only the ground marks (logs, litter, film,
+    /// carrion, sprouts) and the vine, no stand: the encoder's mark pass, with the stands
+    /// drawn as GPU instances. Off by default.
+    pub(crate) fn set_marks_only(&mut self, on: bool) {
+        self.marks_only = on;
     }
 
     /// Whether plant models are drawn turned (the default): each stand by the quarter its
@@ -801,6 +885,11 @@ impl Stands {
     /// A new style for `id` (the full rebuild: a fresh index every time), or in the
     /// change-only rebuild the index `id` already has, its colours updated. `None` when
     /// the indices are spent.
+    /// RB-PACK-2: the styles held (a new one past `u16::MAX - 1` is refused).
+    pub(crate) fn style_count(&self) -> usize {
+        self.styles.len()
+    }
+
     fn new_style(&mut self, id: StyleId, style: Style) -> Option<u16> {
         if let Some(inc) = &mut self.inc {
             if let Some(&s) = inc.style_ids.get(&id) {
@@ -888,7 +977,7 @@ impl Stands {
     /// Rebuild from a flora view with the **dev-mode glyphs**: every stand drawn by
     /// [`parts_of`]. Reuses the allocation: the presenter calls this every frame.
     pub fn rebuild(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>) {
-        self.rebuild_inner(view, flora, None);
+        self.rebuild_inner(view, flora, None, None);
     }
 
     /// Rebuild from a flora view with the **baked models**
@@ -898,7 +987,13 @@ impl Stands {
     /// voxel size, draws [`parts_of`] exactly as [`Stands::rebuild`] does.
     pub fn rebuild_with(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>, lib: &ModelLibrary) {
         let lib = lib.serves(view.config.voxel_m).then_some(lib);
-        self.rebuild_inner(view, flora, lib);
+        self.rebuild_inner(view, flora, lib, None);
+    }
+
+    /// Rebuild the encoder's ground marks from the sites changed since its last snapshot.
+    pub(crate) fn rebuild_marks(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>, sites: Option<&[cubarium_voxel_flora::Site]>) {
+        debug_assert!(self.marks_only && self.inc.is_some());
+        self.rebuild_inner(view, flora, None, sites);
     }
 
     /// The film's clock this rebuild.
@@ -911,6 +1006,7 @@ impl Stands {
         view: &VoxelView<'_>,
         flora: FloraView<'_>,
         lib: Option<&ModelLibrary>,
+        ground_sites: Option<&[cubarium_voxel_flora::Site]>,
     ) {
         let c = view.config;
         self.advance_fade_clock();
@@ -927,10 +1023,11 @@ impl Stands {
             let owners = !self.owner.is_empty();
             let emission = self.emission;
             let (incremental, film_now) = (self.inc.is_some(), self.film_now);
-            let (fade_s, turn) = (self.fade_s, self.turn);
+            let (fade_s, turn, marks_only) = (self.fade_s, self.turn, self.marks_only);
             *self = Stands::empty(c.width, c.height, c.depth);
             self.fade_s = fade_s;
             self.turn = turn;
+            self.marks_only = marks_only;
             self.vine_cells = vine_cells;
             self.emission = emission;
             self.cover_override = cover_override;
@@ -941,7 +1038,7 @@ impl Stands {
             }
             self.stand_ids = stand_ids;
         } else if self.inc.is_some() {
-            return delta::rebuild(self, view, flora, lib);
+            return delta::rebuild(self, view, flora, lib, ground_sites);
         } else {
             // Only what the last rebuild stamped: the grid is otherwise all empty.
             for i in self.stamped.drain(..) {
@@ -952,12 +1049,13 @@ impl Stands {
             self.emits.clear();
         }
         if self.inc.is_some() {
-            return delta::rebuild(self, view, flora, lib);
+            return delta::rebuild(self, view, flora, lib, ground_sites);
         }
         self.model_styles.fill(NO_STYLE);
         // Stands arrive in site order, which is the order the styles are pushed in, so
         // the grid is a pure function of the view and not of any iteration accident.
-        for (k, stand) in flora.stands.iter().enumerate() {
+        let stands = if self.marks_only { &[][..] } else { flora.stands };
+        for (k, stand) in stands.iter().enumerate() {
             self.placing = k as u32 + 1;
             let drawn = as_drawn(view, flora, stand);
             let stand = match &drawn {
@@ -1131,50 +1229,7 @@ impl Stands {
     /// What a stand's model stamp reads of the stand, beside its model's cells.
     fn model_inputs(&mut self, lib: &ModelLibrary, flora: FloraView<'_>, stand: &Stand) -> ModelInputs {
         let state = self.foliage_state(lib, flora, stand);
-        let sc = flora.config.species(stand.species);
-        let foliage = cubarium_session::view_state::foliage_fractions(stand, sc);
-        let wilt = model::wilt_level(stand.moisture);
-        let ripe = cubarium_session::view_state::ripeness(stand, sc);
-        let fruit = stand.species == Species::Lanternberry;
-        // A glowcap's lip by its colony state (D1): none on a button (wood at most
-        // 0.02), full once the parcel holds half a package, half while fruiting between.
-        // The model keeps no peak, so a spent colony reads as fruiting.
-        let lip = if self.emission && stand.species == Species::Glowcap {
-            if stand.wood <= GLOWCAP_BUTTON_WOOD {
-                colours::Lip::None
-            } else if ripe >= model::RIPE_AT {
-                colours::Lip::Ripe
-            } else {
-                colours::Lip::Fruiting
-            }
-        } else {
-            colours::Lip::None
-        };
-        // A glowcap on dead wood perches on the log, as the glyph does: the log is drawn
-        // in the cell above the face, and the fungus grows out of it.
-        let on_log = stand.species == Species::Glowcap
-            && flora
-                .ground
-                .binary_search_by_key(&stand.site, |g| g.site)
-                .is_ok_and(|i| cubarium_session::view_state::detritus_visible(flora.ground[i].dead_wood));
-        let anchor = Cell {
-            x: i64::from(stand.site.x),
-            y: stand.site.y + 1 + u32::from(on_log),
-            z: stand.site.z,
-        };
-        let cured = (stand.cured && sc.cured_srgb != 0).then_some(sc.cured_srgb);
-        let crop = super::fruit::FruitDraw::of(stand, sc);
-        ModelInputs {
-            foliage,
-            wilt,
-            ripe,
-            fruit,
-            lip,
-            cured,
-            anchor,
-            state,
-            crop,
-        }
+        model_inputs_of(flora, stand, self.emission, state)
     }
 
     /// Advance the foliage fades' clock one rebuild: the film's clock
@@ -1187,7 +1242,7 @@ impl Stands {
             Some(then) => now.saturating_duration_since(then).as_secs_f64(),
         };
         let last = self.foliage_gen;
-        self.foliage.retain(|_, (_, seen)| *seen == last);
+        self.foliage.retain(|_, (_, seen, _)| *seen == last);
         self.foliage_gen += 1;
     }
 
@@ -1199,6 +1254,32 @@ impl Stands {
     /// on the frame clock ([`model::FoliageTrack::advance`]). Advanced once per rebuild, so
     /// asking twice in one rebuild gives the same answer. A stand seen for the first time
     /// starts settled in the state its fraction picks.
+    /// RB-PACK: per index of the last rebuild's `FloraView::stands`, whether the stand there
+    /// is the same value as at the rebuild before (with the flora config, library and turn
+    /// unchanged), and that rebuild's sequence number; `None` when the rebuild is not the
+    /// change-only one or something besides the stands moved.
+    pub(crate) fn unchanged(&self) -> Option<(u64, &[bool])> {
+        self.inc.as_ref().filter(|i| i.same_ok).map(|i| (i.seq(), i.same.as_slice()))
+    }
+
+    /// RB-PACK: for a stand whose value has not moved since the last rebuild (the change-only
+    /// rebuild's fast path): whether its foliage track, if it has one, is settled **at the
+    /// state it was last aimed at** — then this rebuild's [`Stands::foliage_state`] would aim
+    /// it where it is ([`model::next_state`] is idempotent at one fraction) and leave it —
+    /// and if so, mark it seen in rebuild `gen` as that call would. A stand with no track (no
+    /// states) is settled; one fading is not, nor (RB-PACK-2, Astra P2) one that finished a
+    /// fade short of a later aim (A → B asked on to C mid-fade ends settled in B, C owed).
+    pub(crate) fn foliage_settled(&mut self, stand_id: u64, generation: u64) -> bool {
+        match self.foliage.get_mut(&stand_id) {
+            None => true,
+            Some(e) if e.0.is_fading() || e.0.state() != e.2 => false,
+            Some(e) => {
+                e.1 = generation;
+                true
+            }
+        }
+    }
+
     fn foliage_state(&mut self, lib: &ModelLibrary, flora: FloraView<'_>, stand: &Stand) -> Option<StateDraw> {
         let model = lib.plant(stand.species)?;
         let sc = flora.config.species(stand.species);
@@ -1215,7 +1296,10 @@ impl Stands {
         let f = total_foliage_fraction(stand, sc);
         let this = self.foliage_gen;
         let (dt, fade_s) = (self.fade_dt, self.fade_s);
-        let fresh = || (model::FoliageTrack::settled(model::state_at(f, below) as u8), this);
+        let fresh = || {
+            let at = model::state_at(f, below) as u8;
+            (model::FoliageTrack::settled(at), this, at)
+        };
         let entry = self.foliage.entry(stand.id).or_insert_with(fresh);
         if usize::from(entry.0.from.max(entry.0.to)) >= n {
             *entry = fresh();
@@ -1224,6 +1308,7 @@ impl Stands {
             let aim = model::next_state(usize::from(entry.0.state()), f, below, sc.foliage_state_hysteresis);
             entry.0.advance(aim as u8, dt, fade_s);
             entry.1 = this;
+            entry.2 = aim as u8;
         }
         Some(StateDraw {
             step,
@@ -1400,25 +1485,11 @@ impl Stands {
         let style = u16::try_from(self.styles.len())
             .ok()
             .filter(|&s| s != NO_STYLE)?;
-        let mut sw = colours::plant(key.species, key.tag, key.material, key.band, key.ripe);
-        if key.cured
-            && let Some(straw) = cured
-        {
-            sw = colours::cured(key.species, sw, straw);
-        }
-        let wilt = f32::from(key.wilt) / f32::from(model::WILT_LEVELS - 1);
-        let c = |rgb| wilted(srgb_linear(rgb), wilt);
-        self.styles.push(Style {
-            wood: c(sw.shadow),
-            crown: c(sw.body),
-            heart: c(sw.glint),
-        });
+        let (colours, glow) = model_colours(key, cured, self.emission);
+        self.styles.push(colours);
         self.model_tags.resize(self.styles.len(), None);
         self.model_tags[usize::from(style)] = Some((key.species, key.tag));
-        if self.emission {
-            let glow = colours::plant_emission(key.species, key.tag, key.material, key.ripe, key.lip);
-            self.set_emit(style, glow);
-        }
+        self.set_emit(style, glow);
         self.model_styles[index] = style;
         Some(style)
     }
@@ -1448,16 +1519,20 @@ impl Stands {
 
     /// Ease the drawn film strengths one rebuild ([`ease_film`]) on the film's clock.
     fn ease_film_marks(&mut self, flora: FloraView<'_>) {
+        let k = self.film_step();
+        let marks = film_marks(flora);
+        self.film_drawn = ease_film(&self.film_drawn, &marks, k);
+    }
+
+    fn film_step(&mut self) -> f32 {
         let now = self.film_clock_now();
-        let k = match self.film_clock.replace(now) {
+        match self.film_clock.replace(now) {
             None => 1.0,
             Some(then) => {
                 let dt = now.duration_since(then).as_secs_f32();
                 1.0 - (-dt / FILM_FADE_S).exp()
             }
-        };
-        let marks = film_marks(flora);
-        self.film_drawn = ease_film(&self.film_drawn, &marks, k);
+        }
     }
 
     /// Write one part, letting the stronger claim keep the cell. Wood beats canopy —
@@ -1856,6 +1931,20 @@ pub fn style_of(flora: FloraView<'_>, stand: &Stand) -> Style {
         crown: wilted(crown, wilt),
         heart: wilted(heart, wilt),
     }
+}
+
+/// RF-SWITCH: a dev glyph's colours on the GPU colour table ([`style_of`] at a full crown):
+/// the species' palette with the heart tinted at full fill, wilted by `wilt` (0 turgid, 1
+/// dry), or the crown in `cured`'s straw (heart a lighter straw, nothing wilted).
+pub(crate) fn glyph_style(species: Species, wilt: f32, cured: Option<u32>) -> Style {
+    let (wood, crown, heart) = palette(species);
+    let (wood, crown, heart) = (srgb_linear(wood), srgb_linear(crown), srgb_linear(heart));
+    if let Some(straw) = cured {
+        let straw = srgb_linear(straw);
+        return Style { wood, crown: straw, heart: mix(straw, [1.0, 1.0, 1.0], 0.25) };
+    }
+    let heart = mix(crown, heart, HEART_TINT);
+    Style { wood: wilted(wood, wilt), crown: wilted(crown, wilt), heart: wilted(heart, wilt) }
 }
 
 /// Desaturate toward the colour's own luminance and darken a little: the one change that

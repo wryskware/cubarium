@@ -6,7 +6,7 @@
 # (the ecology thread's call), not the code-default ecology with the wide founding lines
 # copied in, as this file did before. Since MASS-DEFAULT (main 0df595f3) the code's default
 # bodies are the shipped GUT-MASS bodies (Veilhound mass_scale 4500, loftstrider 9000), so the
-# preset's bodies, the re-clone's manifest (config/lab/specs/reclone-v3.toml, labelled in this
+# preset's bodies, the re-clone's manifest (config/lab/specs/reclone-v3-vh.toml, labelled in this
 # same ecology) and voxel-live-train's check_mass agree; the old note that the wide [fauna]
 # was at 4500 against a clone at 30 no longer holds.
 #

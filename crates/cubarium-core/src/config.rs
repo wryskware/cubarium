@@ -43,7 +43,7 @@ pub struct WorldConfig {
     pub mechanisms: MechanismToggles,
     /// The shape of the surface: the five-chart cube, or a ring `w` by `h` pixels
     /// (`design/flat-world-plan-2026-09-16.md` §2). Chosen once, at `--fresh`, and never
-    /// migrated — schema 17 refuses every older world by name.
+    /// migrated — schema 18 refuses every older world by name.
     ///
     /// **Appended last**, after `mechanisms`, together with [`WorldConfig::world_scale`]:
     /// that is what makes a schema 16 config the exact postcard prefix that

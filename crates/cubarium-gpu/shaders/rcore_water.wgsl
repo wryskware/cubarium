@@ -129,7 +129,7 @@ fn rcFallsV(v: vec4<u32>, below: vec4<u32>, y: i32) -> bool {
 
 fn rcFallsCell(x: i32, y: i32, z: i32) -> bool {
     if (y < 1 || y >= TOP || offZ(z)) { return false; }
-    return rcFallsV(at(x, y, z), at(x, y - 1, z), y);
+    return rcFallsV(terrainAt(x, y, z), terrainAt(x, y - 1, z), y);
 }
 
 // B's field: trilinear over cell centres, its surface at ISO. A falling cell's value is 0.8
@@ -155,9 +155,9 @@ fn rcNearFalls(c: vec3<i32>) -> bool {
 // The values of cells (x, y, z) and (x, y + 1, z), from three loads.
 fn rcStreamPair(x: i32, y: i32, z: i32) -> vec2<f32> {
     if (offZ(z) || y + 1 < 0 || y >= TOP) { return vec2(0.0); }
-    let a = at(x, clamp(y - 1, 0, TOP - 1), z);
-    let b = at(x, clamp(y, 0, TOP - 1), z);
-    let c = at(x, clamp(y + 1, 0, TOP - 1), z);
+    let a = terrainAt(x, clamp(y - 1, 0, TOP - 1), z);
+    let b = terrainAt(x, clamp(y, 0, TOP - 1), z);
+    let c = terrainAt(x, clamp(y + 1, 0, TOP - 1), z);
     return vec2(rcStreamCellValue(b, a, y), rcStreamCellValue(c, b, y + 1));
 }
 
@@ -247,7 +247,7 @@ fn rcWaterWalk(o: vec3<f32>, d: vec3<f32>, tFrom: f32, tEnd: f32) -> RcWalk {
                     }
                 }
                 let tOut = min(min(tMax.x, min(tMax.y, tMax.z)), t1);
-                let v = at(c.x, c.y, c.z);
+                let v = terrainAt(c.x, c.y, c.z);
                 // Terrain ends the walk: what lies behind it is hidden (WATER-RASTER walks from the
                 // raster's entry to as far as the sample's own terrain).
                 if (solidV(v)) { break; }
@@ -256,7 +256,7 @@ fn rcWaterWalk(o: vec3<f32>, d: vec3<f32>, tFrom: f32, tEnd: f32) -> RcWalk {
                 var free = false;        // and in free fall (A, C): its whole cell
                 if (look != SL_FLAT && h > 0.0) {
                     fall = fallingAt(c.x, c.y, c.z);
-                    free = fall && (rcWetOpen(at(c.x, c.y + 1, c.z)) || freeQ(c.x, c.y - 1, c.z) == 0);
+                    free = fall && (rcWetOpen(terrainAt(c.x, c.y + 1, c.z)) || freeQ(c.x, c.y - 1, c.z) == 0);
                 }
                 // B: the field above a pool cell's water that a fall runs into.
                 var fieldTo = cur.t;
@@ -495,8 +495,11 @@ fn rcWaterKey(o: vec3<f32>, d: vec3<f32>, w: RcWalk) -> vec2<u32> {
     return vec2(cell, u32(f.k) | (u32(f.du) << 3u) | (u32(f.dv) << 7u));
 }
 
-// `mirror` false leaves the mirror's image out (the refine traces it once a pixel).
-fn rcWaterTerms(o: vec3<f32>, d: vec3<f32>, w: RcWalk, mirror: bool) -> RcTerms {
+// The mirror's image is left out (`refl` 0): its callers trace the mirror from `mo`, `mn`
+// (`mwMirror`, `mwHitOf`). WATER-RQ: no `mirror` switch (every caller left it off since
+// WATER-RASTER), so no module carries the dead mirror's walk and shade, copied into each
+// call: on the RTX 3070 they made a cold water-shade compile minutes long.
+fn rcWaterTerms(o: vec3<f32>, d: vec3<f32>, w: RcWalk) -> RcTerms {
     var tr: RcTerms;
     tr.ratio = vec3(u.dayL.x);
     tr.refl = vec3(0.0);
@@ -515,11 +518,30 @@ fn rcWaterTerms(o: vec3<f32>, d: vec3<f32>, w: RcWalk, mirror: bool) -> RcTerms 
     }
     RC_DEPTH = w.t * dot(d, cam.fwd.xyz);
     tr.hz = rcHaze(f32(ec.z) + 0.5);
+    // WATER-RQ: the entry's sun query from one call, the smooth entry's (at the entry, its
+    // field's normal) and the lit one's (at `p`, from its open cell): a module copies a call's
+    // whole sun, a ray query on the hardware, into every place it is called from.
+    let sunOn = u.sunK.y > 0.0;
+    var sunP = pe;
+    var sunCell = ec;
+    var wantSun = false;
+    if (w.mode == WM_SMOOTH) {
+        wantSun = sunOn && dot(w.n, u.sunK.xyz) > 0.0;
+    } else if (w.mode == WM_LIT) {
+        sunP = p;
+        sunCell = rcLitOpen(w);
+        wantSun = sunOn && dot(vec3<f32>(en), u.sunK.xyz) > 0.0;
+    }
+    var sun = 0.0;
+    if (wantSun) {
+        sun = rcSun(sunP, sunCell);
+        RC_WSUNS += 1u;
+    }
     // WATER-FAR-3: one exit (no early return): on the RTX 5080 the terms this returned from an
     // early return inside the mode's branch lost fields (a falling entry's ratio read 0 where
     // the same call made again read the day's level) in a frame-to-frame varying set of pixels.
     if (w.mode == WM_SMOOTH) {
-        tr = rcStreamTerms(o, d, w, mirror, tr);
+        tr = rcStreamTerms(o, d, w, tr, sun);
     } else if (w.mode != WM_LIT) {
         tr.hz = rcHaze(f32(ec.z));
         if (w.mode == WM_FALLING) {
@@ -534,33 +556,34 @@ fn rcWaterTerms(o: vec3<f32>, d: vec3<f32>, w: RcWalk, mirror: bool) -> RcTerms 
             if (rcStreamLook() == SL_SHEET) { tr.streak *= min(w.fallA, 0.999); }
         }
     } else {
-        tr = rcLitTerms(o, d, w, mirror, tr, p);
+        tr = rcLitTerms(o, d, w, tr, p, sun);
     }
     return tr;
 }
 
+// A lit entry's open cell: the one its light is taken at.
+fn rcLitOpen(w: RcWalk) -> vec3<i32> {
+    let v = terrainAt(w.ec.x, w.ec.y, w.ec.z);
+    let up = vec3(0, 1, 0);
+    return select(w.ec + w.en, select(w.ec + up, w.ec, fillPxQ(i32(v.g)) < S), w.en.y > 0);
+}
+
 // `rcWaterTerms`' lit entry: the ladder's light at it, and on a lit top its film, mirror,
-// rings, foam and glints.
-fn rcLitTerms(o: vec3<f32>, d: vec3<f32>, w: RcWalk, mirror: bool, base: RcTerms, p: vec3<f32>) -> RcTerms {
+// rings, foam and glints. `sun`: its sun query's (`rcWaterTerms`).
+fn rcLitTerms(o: vec3<f32>, d: vec3<f32>, w: RcWalk, base: RcTerms, p: vec3<f32>, sun: f32) -> RcTerms {
     var tr = base;
     let ec = w.ec;
     let en = w.en;
     let top = en.y > 0;
-    let v = at(ec.x, ec.y, ec.z);
+    let v = terrainAt(ec.x, ec.y, ec.z);
     let fill = fillPxQ(i32(v.g));
-    let up = vec3(0, 1, 0);
-    let open = select(ec + en, select(ec + up, ec, fill < S), top);
+    let open = rcLitOpen(w);
     let canopy = select(canopyAt(open.x, open.z, ec.y), canopyAt(ec.x, ec.z, ec.y), top);
     let nf = vec3<f32>(en);
     let sunOn = select(0.0, 1.0, u.sunK.y > 0.0);
-    let ndl = dot(nf, u.sunK.xyz);
-    var sun = 0.0;
-    if (sunOn > 0.0 && ndl > 0.0) {
-        sun = rcSun(p, open);
-        RC_WSUNS += 1u;
-    }
     let glow = glowAt(p + nf * 0.5);
-    let here = ladderLight(rcSky(open) * canopy, sun, glow);
+    let sky = rcSky(open);   // WATER-RQ: once (it is the rings' test too)
+    let here = ladderLight(sky * canopy, sun, glow);
     tr.ratio = here / max(ladderRef(sunOn), vec3(1e-4));
     var film = 0.0;
     if (top) { film = rcThin(ec).x; }
@@ -584,9 +607,8 @@ fn rcLitTerms(o: vec3<f32>, d: vec3<f32>, w: RcWalk, mirror: bool, base: RcTerms
             tr.mn = n;
             tr.mclamp = 1.0;
             tr.mdepth = w.t * dot(d, cam.fwd.xyz);
-            if (mirror) { tr.refl = rcReflect(p, rcMirrorRay(tr, d), tr.mdepth); }
         }
-        if (u.waterM.z > 0.0 && u.rainK.w > 0.0 && rcSky(open) > 0.0) {
+        if (u.waterM.z > 0.0 && u.rainK.w > 0.0 && sky > 0.0) {
             let ring = max(rcRainRing(p.xz, 0), rcRainRing(p.xz, 1));
             tr.ring = film * clamp(u.waterM.z * ring, 0.0, 1.0);
         }
@@ -608,7 +630,7 @@ fn rcColumnSurface(x: i32, y: i32, z: i32, own: f32) -> f32 {
     for (var k = 1; k >= -1; k--) {
         let yy = y + k;
         if (yy < 0 || yy >= TOP) { continue; }
-        let v = at(x, yy, z);
+        let v = terrainAt(x, yy, z);
         if (!solidV(v) && v.g != 0u) { res = f32(yy) + f32(fillPxQ(i32(v.g))) / f32(S); break; }
     }
     return res;
@@ -616,18 +638,13 @@ fn rcColumnSurface(x: i32, y: i32, z: i32, own: f32) -> f32 {
 
 // RC-STREAM B: the smooth entry's terms. The ladder's light at the entry with the sun on the
 // field's normal's side, the Fresnel mirror off that normal (the lit surface's rule), and the
-// fall's streaks across the normal's nearer side axis.
-fn rcStreamTerms(o: vec3<f32>, d: vec3<f32>, w: RcWalk, mirror: bool, base: RcTerms) -> RcTerms {
+// fall's streaks across the normal's nearer side axis; `sun` its sun query's (`rcWaterTerms`).
+fn rcStreamTerms(o: vec3<f32>, d: vec3<f32>, w: RcWalk, base: RcTerms, sun: f32) -> RcTerms {
     var tr = base;
     let pe = o + d * w.t;
     let ec = w.ec;
     let n = w.n;
     let sunOn = select(0.0, 1.0, u.sunK.y > 0.0);
-    var sun = 0.0;
-    if (sunOn > 0.0 && dot(n, u.sunK.xyz) > 0.0) {
-        sun = rcSun(pe, ec);
-        RC_WSUNS += 1u;
-    }
     let glow = glowAt(pe + n * 0.5);
     let here = ladderLight(rcSky(ec) * canopyAt(ec.x, ec.z, ec.y), sun, glow);
     tr.ratio = here / max(ladderRef(sunOn), vec3(1e-4));
@@ -639,7 +656,6 @@ fn rcStreamTerms(o: vec3<f32>, d: vec3<f32>, w: RcWalk, mirror: bool, base: RcTe
         tr.mn = n;
         tr.mclamp = 0.0;
         tr.mdepth = w.t * dot(d, cam.fwd.xyz);
-        if (mirror && tr.f > 0.0) { tr.refl = rcReflect(tr.mo, rcMirrorRay(tr, d), tr.mdepth); }
     }
     // Across the view (the camera's level right), so the streak columns stay columns round
     // the ribbon; along x from straight overhead.
@@ -728,16 +744,13 @@ fn rcMirrorRay(tr: RcTerms, d: vec3<f32>) -> vec3<f32> {
     return normalize(r);
 }
 
-// What the surface at `p` mirrors along `r` (`reflectMarch` + `reflectionShade`): the
-// core's walk over its bricks, at most the reflection's cap of cell crossings, to the
-// first face that stops it (`rcReflectHit`), shaded as the core shades it without the edge
-// treatments (rims, bevels, grain; `rcReflectShade`); the sky where it leaves the world or
-// runs out. `depth0` is the surface's view depth: the haze by distance takes the mirrored
-// thing as that far plus the reflected path.
-fn rcReflect(p: vec3<f32>, r: vec3<f32>, depth0: f32) -> vec3<f32> {
-    return rcReflectShade(rcReflectHit(p, r), depth0);
-}
-
+// What the surface at `p` mirrors along `r` (`reflectMarch` + `reflectionShade`), as
+// `rcReflectShade(rcReflectHit(p, r), depth0)`: the core's walk over its bricks, at most the
+// reflection's cap of cell crossings, to the first face that stops it (`rcReflectHit`),
+// shaded as the core shades it without the edge treatments (rims, bevels, grain;
+// `rcReflectShade`); the sky where it leaves the world or runs out. `depth0` is the
+// surface's view depth: the haze by distance takes the mirrored thing as that far plus the
+// reflected path.
 fn rcReflectHit(p: vec3<f32>, r: vec3<f32>) -> Probe {
     let st = vec3<i32>(select(-1, 1, r.x >= 0.0), select(-1, 1, r.y >= 0.0), select(-1, 1, r.z >= 0.0));
     let rcp = rcRcp(r);

@@ -60,7 +60,29 @@ impl Reader<'_> {
     }
 }
 
-/// `scripts/blender/bake_fine_models.py`'s file.
+impl FvxCell {
+    /// Its fine voxel index in the model's frame.
+    pub fn p(&self) -> [i32; 3] {
+        self.p
+    }
+    /// Its entry in the file's material names.
+    pub fn material(&self) -> u8 {
+        self.material
+    }
+}
+
+impl Fvx {
+    /// Fine voxels a world voxel along an edge.
+    pub fn per_world(&self) -> u16 {
+        self.per_world
+    }
+    /// The material names its cells index.
+    pub fn materials(&self) -> &[String] {
+        &self.materials
+    }
+}
+
+/// `scripts/blender/bake_fine_models.py`'s file (and `art/buildings/finelib.py`'s).
 pub fn read_fvx(path: &Path) -> Result<Fvx> {
     let b = std::fs::read(path).with_context(|| path.display().to_string())?;
     let mut r = Reader { b: &b, at: 0 };
@@ -286,21 +308,86 @@ pub fn load(config: &super::FineConfig, emission: bool, world_voxel_m: f64) -> R
     Ok(Some(models))
 }
 
-/// FINE-SKIN-APP: the frondgrazer's rig (`render.fine.rig_dir`, a FRIG1 folder) and its
-/// skinned chain (`cubarium_gpu::fine_skin`: the mesh's own colours, `rig_per_world` voxels a
-/// world voxel at the finest), or `None` when no rig is set. Both styles draw from these
-/// (FINE-RIG Arm LIVE: the chain's levels and level pick, the rig's mesh posed by the same
-/// rows), whichever [`style`] picks.
-pub fn load_rig(config: &super::FineConfig, world_voxel_m: f64) -> Result<Option<(cubarium_gpu::frig::Rig, Model)>> {
-    if !config.enabled || config.rig_dir.as_os_str().is_empty() {
-        return Ok(None);
+/// SHREDDER-APP: the founder a rig entry's lineage name (`[render.fine.rigs.<name>]`) names.
+pub fn founder_named(name: &str) -> Option<Founder> {
+    Founder::ALL.into_iter().find(|f| f.name() == name)
+}
+
+/// One species' rig, loaded: its rig, its skinned chain (FINE-SKIN-APP: the mesh's own
+/// colours, `entry.per_world` voxels a world voxel at the finest, `entry.levels` levels) set
+/// at `entry.offset` from the figure's anchor, and the clips its poses play.
+pub struct LoadedRig {
+    pub founder: Founder,
+    pub rig: cubarium_gpu::frig::Rig,
+    pub model: Model,
+    pub offset: [f32; 3],
+    pub clips: cubarium_gpu::fine_pose::PoseClips,
+}
+
+/// [`LoadedRig`] for the entry named `name`.
+pub fn load_rig(name: &str, entry: &super::FineRig, world_voxel_m: f64) -> Result<LoadedRig> {
+    let founder = founder_named(name).with_context(|| format!("render.fine.rigs.{name}: no lineage of that name"))?;
+    let per = entry.per_world;
+    ensure!(per.is_power_of_two() && per <= 128, "render.fine.rigs.{name}.per_world {per} must be a power of two up to 128");
+    let most = per.ilog2() + 1;
+    ensure!((1..=most).contains(&entry.levels), "render.fine.rigs.{name}.levels {} must be 1 to {most}", entry.levels);
+    ensure!(entry.offset.iter().all(|x| x.is_finite()), "render.fine.rigs.{name}.offset must be finite");
+    ensure!(
+        entry.walk_rate > 0.0 && entry.walk_rate_min >= 0.0 && entry.walk_rate_max >= entry.walk_rate_min,
+        "render.fine.rigs.{name}: walk_rate must be positive and walk_rate_min at most walk_rate_max"
+    );
+    ensure!(world_voxel_m.is_finite() && world_voxel_m > 0.0, "fine rigs need a positive world voxel size");
+    let rig = cubarium_gpu::frig::read(&entry.dir).with_context(|| format!("render.fine.rigs.{name}.dir {}", entry.dir.display()))?;
+    ensure!(rig.bones.len() <= usize::from(cubarium_gpu::fine::MAX_BONES), "render.fine.rigs.{name}: {} bones", rig.bones.len());
+    for (key, clip) in [("walk_clip", &entry.walk_clip), ("eat_clip", &entry.eat_clip), ("rest_clip", &entry.rest_clip)] {
+        ensure!(clip.is_empty() || rig.clip(clip).is_some(), "render.fine.rigs.{name}.{key} {clip:?}: the rig has no such clip");
     }
-    let per = config.rig_per_world;
-    ensure!(per.is_power_of_two() && per <= 128, "render.fine.rig_per_world {per} must be a power of two up to 128");
-    let rig = cubarium_gpu::frig::read(&config.rig_dir).with_context(|| format!("render.fine.rig_dir {}", config.rig_dir.display()))?;
-    let levels = (per.ilog2() + 1) as usize;
-    let model = cubarium_gpu::fine_skin::model("frondgrazer (skinned)", &rig, world_voxel_m as f32, per, levels)?;
-    Ok(Some((rig, model)))
+    let mut model = cubarium_gpu::fine_skin::model(&format!("{name} (skinned)"), &rig, world_voxel_m as f32, per, entry.levels as usize)?;
+    shift(&mut model, entry.offset);
+    let clips = cubarium_gpu::fine_pose::PoseClips {
+        walk: entry.walk_clip.clone(),
+        eat: entry.eat_clip.clone(),
+        rest: (!entry.rest_clip.is_empty()).then(|| (entry.rest_clip.clone(), entry.rest_at_s)),
+        walk_rate: entry.walk_rate,
+        walk_rate_min: entry.walk_rate_min,
+        walk_rate_max: entry.walk_rate_max,
+    };
+    Ok(LoadedRig { founder, rig, model, offset: entry.offset, clips })
+}
+
+/// Every rig in force ([`super::FineConfig::rig_entries`]), each loaded or why not, by
+/// lineage name; nothing while the fine pass is off.
+pub fn load_rigs(config: &super::FineConfig, world_voxel_m: f64) -> Vec<(String, Result<LoadedRig>)> {
+    if !config.enabled {
+        return Vec::new();
+    }
+    config.rig_entries().into_iter().map(|(name, entry)| {
+        let loaded = load_rig(&name, &entry, world_voxel_m);
+        (name, loaded)
+    }).collect()
+}
+
+/// Move a model's frame by `offset` (model units): what drew at `p` draws at `p + offset`.
+pub fn shift(model: &mut Model, offset: [f32; 3]) {
+    for level in &mut model.levels {
+        level.origin = std::array::from_fn(|k| level.origin[k] + offset[k]);
+    }
+    model.centre = std::array::from_fn(|k| model.centre[k] + offset[k]);
+    model.top += offset[1];
+}
+
+/// Skinning rows of a rig posed about its own origin, for its chain [`shift`]ed by `offset`:
+/// each row conjugated by the shift (x -> M (x - offset) + t + offset), so the bones still
+/// turn about the rig's own joints.
+pub fn shift_rows(rows: &mut [cubarium_gpu::frig::Rows], offset: [f32; 3]) {
+    if offset == [0.0; 3] {
+        return;
+    }
+    for r in rows {
+        for k in 0..3 {
+            r[k][3] += offset[k] - (r[k][0] * offset[0] + r[k][1] * offset[1] + r[k][2] * offset[2]);
+        }
+    }
 }
 
 /// How the rigged fine animals draw (`render.fine.animal_draw`): SKIN's bending voxels or
@@ -312,25 +399,26 @@ pub fn style(config: &super::FineConfig) -> cubarium_gpu::fine::FineStyle {
     }
 }
 
-/// The fine pass's instances: each fine animal following its figure (model 0, posed by its
-/// own rows when it has some), each fine plant at its slot (model 1, with its quarter turn);
-/// nothing while the trial is off.
+/// The fine pass's instances: each fine animal following its figure (its species' model,
+/// posed by its own rows when it has some), each fine plant at its slot (model `plant_model`,
+/// with its quarter turn; none without one); nothing while the trial is off.
 pub fn instances(
     config: &super::FineConfig,
-    animals: &[(u64, Option<(u32, u32)>)],
+    animals: &[(u64, usize, Option<(u32, u32)>)],
     plants: &[(crate::sink::gpu::voxel::PlantSlot, u8)],
+    plant_model: Option<usize>,
     exponent: f32,
 ) -> Vec<cubarium_gpu::wgpu_backend::render_core::FineInstance> {
     use cubarium_gpu::wgpu_backend::render_core::{FineInstance, FinePlace};
     if !config.enabled {
         return Vec::new();
     }
-    let animals = animals.iter().map(|&(id, pose)| FineInstance { key: id, model: 0, place: FinePlace::Figure { id, pose } });
-    let plants = plants.iter().map(|&(s, quarter)| FineInstance {
+    let animals = animals.iter().map(|&(id, model, pose)| FineInstance { key: id, model, place: FinePlace::Figure { id, pose } });
+    let plants = plant_model.into_iter().flat_map(|model| plants.iter().map(move |&(s, quarter)| FineInstance {
         key: (1 << 63) | s.stand,
-        model: 1,
+        model,
         place: FinePlace::Plant { root: s.root.map(|v| v as f32), quarter, plant: Some(s.plant), exponent, top: s.top as f32 },
-    });
+    }));
     animals.chain(plants).collect()
 }
 
@@ -342,7 +430,7 @@ mod tests {
     fn disabled_fine_needs_no_models() {
         let config = super::super::FineConfig { enabled: false, normal_px: f32::NAN, ..Default::default() };
         assert!(super::load(&config, true, 0.125).unwrap().is_none());
-        assert!(super::load_rig(&config, 0.125).unwrap().is_none());
+        assert!(super::load_rigs(&config, 0.125).is_empty());
     }
 
     #[test]
@@ -352,28 +440,93 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let rig = cubarium_gpu::frig::bending_cylinder(0.06, 0.25, 0.06, 1.0, 12, 0.05);
         cubarium_gpu::frig::write(&dir, &rig).unwrap();
-        let mut config = super::super::FineConfig { enabled: true, rig_dir: dir.clone(), rig_per_world: 4, ..Default::default() };
+        let mut config = super::super::FineConfig { enabled: true, rig_dir: Some(dir.clone()), rig_per_world: Some(4), rigs: Default::default(), ..Default::default() };
         assert_eq!(super::style(&config), FineStyle::Skin);
         config.animal_draw = super::super::FineAnimalDraw::Live;
         assert_eq!(super::style(&config), FineStyle::Live);
-        let (loaded, model) = super::load_rig(&config, 0.125).unwrap().expect("a rig to draw LIVE from");
+        let mut loaded = super::load_rigs(&config, 0.125);
         std::fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(loaded, rig);
-        assert!(!model.levels.is_empty());
+        assert_eq!(loaded.len(), 1);
+        let (name, l) = loaded.pop().unwrap();
+        let l = l.expect("a rig to draw LIVE from");
+        assert_eq!((name.as_str(), l.founder), ("frondgrazer", cubarium_voxel_fauna::Founder::Browser));
+        assert_eq!(l.rig, rig);
+        assert_eq!(l.model.levels.len(), 3, "the old form's 4 voxels a world voxel: one level a halving");
     }
 
     #[test]
     fn the_fine_pass_off_draws_nothing_and_on_follows_each_figure_with_its_pose() {
         let slot = crate::sink::gpu::voxel::PlantSlot { stand: 9, species: cubarium_voxel_flora::Species::Bloomcrown, plant: 3, root: [4, 5, 6], top: 7 };
-        let animals = [(11, Some((0, 31))), (12, None)];
+        let animals = [(11, 0, Some((0, 31))), (12, 2, None)];
         let mut config = super::super::FineConfig { enabled: false, ..Default::default() };
-        assert!(super::instances(&config, &animals, &[(slot, 1)], 1.5).is_empty());
+        assert!(super::instances(&config, &animals, &[(slot, 1)], Some(1), 1.5).is_empty());
         config.enabled = true;
-        let list = super::instances(&config, &animals, &[(slot, 1)], 1.5);
+        let list = super::instances(&config, &animals, &[(slot, 1)], Some(1), 1.5);
         assert_eq!(list.len(), 3);
-        assert_eq!(list[0].place, FinePlace::Figure { id: 11, pose: Some((0, 31)) });
-        assert_eq!(list[1].place, FinePlace::Figure { id: 12, pose: None });
+        assert_eq!((list[0].model, list[0].place), (0, FinePlace::Figure { id: 11, pose: Some((0, 31)) }));
+        assert_eq!((list[1].model, list[1].place), (2, FinePlace::Figure { id: 12, pose: None }));
         assert!(matches!(list[2].place, FinePlace::Plant { quarter: 1, plant: Some(3), .. }));
+        assert_eq!(list[2].model, 1);
         assert!(list.iter().map(|i| i.key).collect::<std::collections::HashSet<_>>().len() == 3, "keys are unique");
+        assert_eq!(super::instances(&config, &animals, &[(slot, 1)], None, 1.5).len(), 2, "no plant model: no fine plants");
+    }
+
+    /// A shifted chain posed by conjugated rows lands where the unshifted chain posed by the
+    /// rows lands, moved by the offset (a bone turning about its own joint, not the anchor).
+    #[test]
+    fn shifted_rows_turn_the_shifted_chain_about_the_rigs_own_joints() {
+        let offset = [-0.5f32, 0.25, 0.75];
+        // A quarter turn about y, then a move: hand-built rows.
+        let row: cubarium_gpu::frig::Rows = [[0.0, 0.0, 1.0, 0.3], [0.0, 1.0, 0.0, -0.2], [-1.0, 0.0, 0.0, 0.1]];
+        let apply = |r: &cubarium_gpu::frig::Rows, p: [f32; 3]| -> [f32; 3] { std::array::from_fn(|k| r[k][0] * p[0] + r[k][1] * p[1] + r[k][2] * p[2] + r[k][3]) };
+        let mut shifted = [row];
+        super::shift_rows(&mut shifted, offset);
+        for p in [[0.0f32, 0.0, 0.0], [1.0, 2.0, -3.0], [0.5, -0.5, 0.25]] {
+            let want: [f32; 3] = std::array::from_fn(|k| apply(&row, p)[k] + offset[k]);
+            let got = apply(&shifted[0], std::array::from_fn(|k| p[k] + offset[k]));
+            for k in 0..3 {
+                assert!((got[k] - want[k]).abs() < 1e-5, "{p:?}: {got:?} != {want:?}");
+            }
+        }
+        let mut identity = [cubarium_gpu::frig::IDENTITY];
+        super::shift_rows(&mut identity, offset);
+        assert_eq!(identity[0], cubarium_gpu::frig::IDENTITY, "the rest pose stays the identity");
+    }
+
+    /// Each entry loads on its own: a missing folder, an unknown lineage, a clip the rig lacks
+    /// or a bad chain fails that entry alone, naming it; the rest load.
+    #[test]
+    fn each_rig_entry_loads_or_fails_on_its_own() {
+        use super::super::FineRig;
+        let dir = std::env::temp_dir().join(format!("fine-rig-entries-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let rig = cubarium_gpu::frig::bending_cylinder(0.06, 0.25, 0.06, 1.0, 12, 0.05);
+        cubarium_gpu::frig::write(&dir, &rig).unwrap();
+        let good = FineRig { dir: dir.clone(), per_world: 4, levels: 2, offset: [-0.5, 0.0, 0.0], ..FineRig::default() };
+        let rigs = std::collections::BTreeMap::from([
+            ("littershredder".to_string(), good.clone()),
+            ("frondgrazer".to_string(), FineRig { dir: dir.join("missing"), ..good.clone() }),
+            ("lanternjaw".to_string(), FineRig { eat_clip: "no-such-clip".into(), ..good.clone() }),
+            ("loftstrider".to_string(), FineRig { levels: 4, ..good.clone() }),
+            ("not-a-lineage".to_string(), good.clone()),
+        ]);
+        let config = super::super::FineConfig { enabled: true, rigs, ..Default::default() };
+        let loaded = super::load_rigs(&config, 0.125);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(loaded.len(), 5);
+        for (name, l) in &loaded {
+            match name.as_str() {
+                "littershredder" => {
+                    let l = l.as_ref().expect("the good entry loads");
+                    assert_eq!(l.founder, cubarium_voxel_fauna::Founder::Blind);
+                    assert_eq!(l.model.levels.len(), 2);
+                    assert_eq!(l.offset, [-0.5, 0.0, 0.0]);
+                }
+                _ => {
+                    let e = format!("{:#}", l.as_ref().err().unwrap_or_else(|| panic!("{name} loaded")));
+                    assert!(e.contains(name.as_str()), "{name}: {e}");
+                }
+            }
+        }
     }
 }

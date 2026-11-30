@@ -13,6 +13,7 @@ const NOT_DELIVERED := "not_delivered"
 const IMPOSSIBLE := "impossible"
 const INTERRUPTED := "interrupted"
 const REFUSED := "refused"
+const STUCK := "stuck"
 const FOUR := [NOT_DELIVERED, IMPOSSIBLE, INTERRUPTED, REFUSED]
 const WAITING_REASONS := ["no_colonist_free", "all_resting", "claimed_by_another", "route_not_ready", "waiting_to_commit", "occupied"]
 
@@ -66,11 +67,11 @@ static func mark_entry(d: Dictionary) -> Dictionary:
 	return e
 
 
-## A colonist's own mark state: "impossible" (its job is blocked), "interrupted", "refused"
+## A colonist's own mark state: "stuck" (its job is blocked), "interrupted", "refused"
 ## (it declined an order), or "" for none.
 static func colonist_state(c: Dictionary) -> String:
 	if c.get("blocked") != null:
-		return IMPOSSIBLE
+		return STUCK
 	if c.get("interrupted") is Dictionary:
 		return INTERRUPTED
 	var refused = c.get("refused", [])
@@ -85,7 +86,7 @@ static func colonist_entry(c: Dictionary, orders: Dictionary) -> Dictionary:
 	var e := {"key": state, "reason": "", "kind": "", "designation": -1, "colonist": int(c.get("id", -1)),
 		"count": 0, "place": c.get("at"), "eta_s": 0.0}
 	match state:
-		IMPOSSIBLE:
+		STUCK:
 			e["key"] = "colonist_impossible"
 			e["reason"] = str(c["blocked"])
 			e["kind"] = str(c.get("job", ""))

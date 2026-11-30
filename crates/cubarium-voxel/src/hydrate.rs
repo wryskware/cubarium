@@ -684,7 +684,7 @@ fn fill_to_level(world: &mut World, b: &Basin, level_y: u32, budget: f64) -> f64
         let fill = (rest / (n * vol)).min(1.0);
         for &i in &cells[k..end] {
             let add = (fill - world.free[i]).max(0.0);
-            world.free[i] += add;
+            world.free.set(i, world.free[i] + add);
             rest -= add * vol;
             placed += add * vol;
         }
@@ -953,7 +953,7 @@ fn fill_basins(world: &mut World, list: &[Basin], budget: f64) -> f64 {
                 // Raised *to* the head, never lowered: a world that already holds water
                 // keeps it, and only the difference is charged.
                 let add = (fill - world.free[i]).max(0.0);
-                world.free[i] += add;
+                world.free.set(i, world.free[i] + add);
                 rest -= add * vol;
                 placed += add * vol;
             }
@@ -2709,7 +2709,7 @@ mod exact_geometry_tests {
 
     fn wet(world: &mut World, x: i64, y: u32, z: u32) -> usize {
         let i = world.config().index(x, y, z);
-        world.free[i] = 0.5;
+        world.free.set(i, 0.5);
         i
     }
 

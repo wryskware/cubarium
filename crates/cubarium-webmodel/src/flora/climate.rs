@@ -1,16 +1,16 @@
 //! **The plant clock**: what the day asks of a plant at a world time, from the world's own
-//! day clock ([`cubarium_voxel::weather::DayClock::sun`], `weather.rs:300`) and the sim's
+//! day clock ([`cubarium_voxel::weather::DayClock::sun`]) and the sim's
 //! own rules for it (`World::life_daylight`, `plant_night_scale`, `life_to_dawn_s`,
-//! `weather.rs:1597–1625`; `step::Climate::of`, `step.rs:2625`).
+//! in `cubarium-voxel/src/weather.rs`; `step::Climate::of` in voxel flora).
 //!
 //! **Aggregation.** The temperature is the climate's mean plus the diurnal curve
-//! ([`cubarium_voxel::weather::diurnal_shape`], `weather.rs:1198`); the day-to-day drift,
+//! ([`cubarium_voxel::weather::diurnal_shape`]); the day-to-day drift,
 //! fronts and rain cooling are left out (mean-zero or rare terms on maintenance's Q10:
 //! `E[2^(x/10)]` for the drift's 1 °C sd is 1.002).
 
 use cubarium_voxel::weather::{DayClock, DayMode, diurnal_shape};
 
-/// One plant step's clock, the fields of `step::Climate` (`step.rs:2604`).
+/// One plant step's clock, the climate fields read by the model's stand law.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Clock {
     pub daylight: f64,

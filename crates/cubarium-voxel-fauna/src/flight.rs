@@ -1,6 +1,6 @@
 //! **Flight** (F1, `design/predation-and-flight-2026-09-28.md` §3; Brief F1 in
 //! `design/handoffs/voxel-flight-2026-09-28.md`): the geometry a flyer moves, perches and
-//! senses with. The tick's rules (costs, takeoffs, sips) are in `step.rs`; this module
+//! senses with. The tick's rules (costs, takeoffs, sips) are in `step/act.rs`; this module
 //! answers the questions they ask of the world.
 //!
 //! - **The body** is a vertical disc of radius `span / 2`, standing its current height
@@ -328,7 +328,7 @@ pub(crate) fn crown_layers_at(view: &VoxelView<'_>, fv: &FloraView<'_>, cx: i64,
     };
     match fv.stands_near(wx, cz, c.width, c.depth) {
         Some(near) => {
-            for &i in near {
+            for i in near {
                 consider(&fv.stands[i as usize]);
             }
         }
@@ -1220,7 +1220,7 @@ fn bloom_candidates(view: &VoxelView<'_>, fv: &FloraView<'_>, p: (f64, f64, f64)
     for z in z0..=z1 {
         let z = c.wrap().z(z).expect("a row inside the world");
         for x in x0..=x1.min(x0 + i64::from(c.width) - 1) {
-            near.extend_from_slice(fv.stands_near(wrap(x, c.width), z, c.width, c.depth)?);
+            near.extend(fv.stands_near(wrap(x, c.width), z, c.width, c.depth)?);
         }
     }
     near.sort_unstable();
@@ -1278,8 +1278,114 @@ fn bloom_in_reach_among<'a>(view: &VoxelView<'_>, fv: &FloraView<'_>, p: (f64, f
 }
 
 /// Every nectar-holding stand's flower head as a fan reads it, `(x, z, cell layer,
-/// radius²)` in voxels: read once per fan rather than once per ray.
-pub(crate) struct Blooms(Vec<(i64, i64, i64, f64)>);
+/// radius²)` in voxels: read once per fan rather than once per ray. Bucketed by block
+/// (FAUNA-MAPS M2, [`BloomBlocks`]) when built for a stage, so a ray's hit tests only the
+/// heads that reach its block.
+pub(crate) struct Blooms(Vec<(i64, i64, i64, f64)>, Option<BloomBlocks>);
+
+/// **The blooms by block** (FAUNA-MAPS M2, `fauna.maps.bloom_block_m`): per block of `side`
+/// columns, the heads whose disc box reaches it (CSR), and the heads too wide to bucket. The
+/// hit test reads the same predicate over a superset of the heads that can satisfy it, so its
+/// answer is the scan's (oracle row `bloom_hit`).
+pub(crate) struct BloomBlocks {
+    side: i64,
+    nbx: usize,
+    start: Vec<u32>,
+    heads: Vec<u32>,
+    wide: Vec<u32>,
+}
+
+impl BloomBlocks {
+    fn of(view: &VoxelView<'_>, list: &[(i64, i64, i64, f64)], block_m: f64) -> Option<BloomBlocks> {
+        let c = view.config;
+        let (w, d) = (i64::from(c.width), i64::from(c.depth));
+        if w <= 0 || d <= 0 {
+            return None;
+        }
+        let side = if block_m.is_finite() && block_m > 0.0 {
+            ((block_m / c.voxel_m).round() as i64).clamp(1, w.max(d))
+        } else {
+            1
+        };
+        let (nbx, nbz) = (((w + side - 1) / side) as usize, ((d + side - 1) / side) as usize);
+        let wrap_z = c.topology.wraps_z();
+        // The blocks an axis span `centre ± reach` touches, `None` for all of them.
+        let blocks = |centre: i64, reach: i64, n: i64, wraps: bool, out: &mut Vec<usize>| -> bool {
+            out.clear();
+            if 2 * reach + 1 >= n {
+                if wraps {
+                    return false;
+                }
+            }
+            let (lo, hi) = if wraps { (centre - reach, centre + reach) } else { ((centre - reach).max(0), (centre + reach).min(n - 1)) };
+            let mut col = lo;
+            while col <= hi {
+                let b = (col.rem_euclid(n) / side) as usize;
+                if out.last() != Some(&b) && !out.contains(&b) {
+                    out.push(b);
+                }
+                col += 1;
+            }
+            true
+        };
+        let mut pairs: Vec<(u32, u32)> = Vec::new();
+        let mut wide = Vec::new();
+        let (mut xs, mut zs) = (Vec::new(), Vec::new());
+        for (k, &(sx, sz, _, r2)) in list.iter().enumerate() {
+            // No column satisfies `d² ≤ r²` for a negative or NaN radius².
+            if !(r2 >= 0.0) {
+                continue;
+            }
+            if !r2.is_finite() {
+                wide.push(k as u32);
+                continue;
+            }
+            // Every offset `|dx|, |dz| ≤ √r²` lies within one more than its floor.
+            let reach = (r2.sqrt().floor() as i64).saturating_add(1);
+            let all_x = !blocks(sx, reach, w, true, &mut xs);
+            let all_z = !blocks(sz, reach, d, wrap_z, &mut zs);
+            if all_x && all_z {
+                wide.push(k as u32);
+                continue;
+            }
+            if all_x {
+                xs = (0..nbx).collect();
+            }
+            if all_z {
+                zs = (0..nbz).collect();
+            }
+            for &bz in &zs {
+                for &bx in &xs {
+                    pairs.push(((bz * nbx + bx) as u32, k as u32));
+                }
+            }
+        }
+        let mut start = vec![0u32; nbx * nbz + 1];
+        for &(b, _) in &pairs {
+            start[b as usize + 1] += 1;
+        }
+        for b in 0..nbx * nbz {
+            start[b + 1] += start[b];
+        }
+        let mut fill = start.clone();
+        let mut heads = vec![0u32; pairs.len()];
+        for (b, k) in pairs {
+            heads[fill[b as usize] as usize] = k;
+            fill[b as usize] += 1;
+        }
+        Some(BloomBlocks { side, nbx, start, heads, wide })
+    }
+
+    /// The heads that may cover column `(x, z)`.
+    fn near(&self, x: i64, z: i64) -> impl Iterator<Item = u32> + '_ {
+        let b = (z / self.side) as usize * self.nbx + (x / self.side) as usize;
+        let range = match (self.start.get(b), self.start.get(b + 1)) {
+            (Some(&a), Some(&e)) => a as usize..e as usize,
+            _ => 0..0,
+        };
+        self.heads[range].iter().chain(&self.wide).copied()
+    }
+}
 
 impl Blooms {
     pub(crate) fn near(
@@ -1307,6 +1413,7 @@ impl Blooms {
                         })
                 })
                 .collect(),
+            None,
         )
     }
 
@@ -1321,7 +1428,16 @@ impl Blooms {
                     })
                 })
                 .collect(),
+            None,
         )
+    }
+
+    /// [`Blooms::of`], bucketed in blocks of `block_m` (FAUNA-MAPS M2): what a stage lends its
+    /// flyers' fans.
+    pub(crate) fn bucketed(view: &VoxelView<'_>, fv: &FloraView<'_>, block_m: f64) -> Blooms {
+        let mut b = Blooms::of(fv);
+        b.1 = BloomBlocks::of(view, &b.0, block_m);
+        b
     }
 }
 
@@ -1373,7 +1489,7 @@ fn bloom_at_hit(
             .is_some_and(|cf| cf.spur == SpurPhase::Flower && cf.nectar > 0.0);
     }
     let w = i64::from(c.width);
-    blooms.0.iter().any(|&(sx, sz, layer_cell, r2)| {
+    let covers = |&(sx, sz, layer_cell, r2): &(i64, i64, i64, f64)| {
         if layer_cell != y {
             return false;
         }
@@ -1383,7 +1499,18 @@ fn bloom_at_hit(
         }
         let dz = c.wrap().dz(sz, i64::from(z));
         ((dx * dx + dz * dz) as f64) <= r2
-    })
+    };
+    match &blooms.1 {
+        None => blooms.0.iter().any(covers),
+        Some(blocks) => {
+            let hit = blocks.near(x, i64::from(z)).any(|k| covers(&blooms.0[k as usize]));
+            // FAUNA-MAPS-2 oracle `bloom_hit`: the blocks' answer against every bloom's.
+            if crate::maps::clock_oracle_on() {
+                crate::maps::clock_book(crate::maps::ClockOracle::BloomHit, hit == blooms.0.iter().any(covers));
+            }
+            hit
+        }
+    }
 }
 
 /// The face of terrain cell `(x, y, z)` a ray entered it through: the cell it came from
@@ -2056,3 +2183,59 @@ mod open_air_bits_tests {
 #[cfg(test)]
 #[path = "wrap_flight_tests.rs"]
 mod wrap_flight_tests;
+#[cfg(test)]
+#[path = "fm2_bloom_tests.rs"]
+mod fm2_tests;
+
+/// FAUNA-MAPS M2: the blooms by block hold, for every column, every head whose disc covers it,
+/// so the hit test's answer is the scan's.
+#[cfg(test)]
+mod bloom_block_tests {
+    use super::*;
+    use cubarium_voxel::{Config as VoxelConfig, Topology, World};
+
+    #[test]
+    fn every_covering_head_is_a_candidate_of_its_block() {
+        for (topology, w, d) in [(Topology::Torus, 37, 23), (Topology::Ring, 40, 16), (Topology::Torus, 8, 8)] {
+            let world = World::empty(VoxelConfig { width: w, height: 8, depth: d, voxel_m: 0.125, topology, ..VoxelConfig::default() });
+            let view = world.view();
+            let wrap = view.config.wrap();
+            let mut seed = 0x2545_f491_u64;
+            let mut next = || {
+                seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                seed >> 33
+            };
+            let mut list: Vec<(i64, i64, i64, f64)> = Vec::new();
+            for k in 0..60 {
+                let r2 = match k % 10 {
+                    0 => 0.0,
+                    1 => f64::INFINITY,
+                    2 => f64::NAN,
+                    3 => -1.0,
+                    4 => (f64::from(w) * 0.6).powi(2),
+                    5 => 24.999_999,
+                    _ => (next() % 40) as f64 + (next() % 1000) as f64 / 1000.0,
+                };
+                // Heads at the seams too.
+                let sx = if k % 7 == 0 { i64::from(w) - 1 } else { (next() % u64::from(w)) as i64 };
+                let sz = if k % 5 == 0 { 0 } else { (next() % u64::from(d)) as i64 };
+                list.push((sx, sz, 0, r2));
+            }
+            for block_m in [0.125, 0.5, 1.0, 3.0, 100.0] {
+                let blocks = BloomBlocks::of(&view, &list, block_m).expect("a world");
+                for z in 0..i64::from(d) {
+                    for x in 0..i64::from(w) {
+                        let near: Vec<u32> = blocks.near(x, z).collect();
+                        for (k, &(sx, sz, _, r2)) in list.iter().enumerate() {
+                            let dx = wrap.dx(sx, x);
+                            let dz = wrap.dz(sz, z);
+                            if ((dx * dx + dz * dz) as f64) <= r2 {
+                                assert!(near.contains(&(k as u32)), "{topology:?} {w}x{d} block {block_m}: head {k} {:?} covers ({x}, {z})", list[k]);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

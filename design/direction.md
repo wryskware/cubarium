@@ -62,6 +62,8 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
 
 ## World and terrain
 
+- **Wardian's display world: wide and deep** (2026-11-03, after the flood wrecked its old 640 × 128 × 96 world): "yeah
+  have wardian start a new world. id honestly do a wide world thats twice as deep or at least 128 deep".
 - **Fixed-view rule** (2026-09-16, 30° tilt): "try not to have any occlusions because of terrain ...
   make the height peak or plateau at the far edge". Strip/ring fixed view only, not torus worlds.
 - **Terrarium generator is the bar** (2026-09-22/23, Kowloon/Hong Kong massing;
@@ -130,6 +132,45 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   possible to reduce it to larger block level calculations when its not surface or flowing"; minerals and
   roots coarser. On the cost lookup (`design/7_Research/sim-cost-2026-10-27.md`): "yeah do C": the cheap
   same-ecology steps first, a coarser-voxel design note in parallel to decide on with their numbers.
+- **Sim speed, an order of magnitude** (2026-10-31, after the render benchmark measured 2.5–5 ticks/s at
+  512²): "we need like an order of magnitude simulation improvement, whether than maybe means finding ways
+  to cut fidelity or grouping things"; "the rain causing the whole map to update concerns me". Asked
+  whether moss/turf carpeting (the groundcover field) was on. To pick up in a morning session.
+  Later that night: "not just code improvements, like we need an order of magnitude change, or be able to
+  massively parallelize". On the options (`design/7_Research/sim-order-of-magnitude-2026-10-31.md`): "yeah
+  definitely do the shared map fix" (animals read shared maps instead of each searching); "your plan, 1-3, then
+  4 sounds good": (1) rain soaks into the ground where the soil can take it, only runoff moves; (2) the shared
+  maps; (3) a slow clock for slow systems, bellwings deciding at the walkers' rate, soil water and upkeep once a
+  second; then (4) tiles that use every core, or water on the GPU: "water moving to gpu might be something that
+  could have a big payout, even in game". 2026-11-05, with the water on the GPU by default: "yeah measure it first" = time steady rain against dry on main with the GPU water before building (1); if rain is within about 10 % of dry, drop (1). Measured 2026-11-05 (World 5, 5090, labd 1105-001403-rain-gpu-f256, runs/rain-gpu-2026-11-05/job/run/report.txt): steady rain 43.6 ms a tick vs dry 41.5 (+4.9 %, dry drift 2.4 %), so (1) is dropped. The water leg itself grows 17 -> 30 ms in rain but runs beside the animals and plants.
+- **Plant neighbour lookups, 2026-11-02:** after the block-layout test came out slower at every size, he asked about
+  per-plant neighbour lists ("since theyre not really going to move"); shown they would cost ~100 MB and that a
+  per-column index (~1–2 MB) plus stable plant ids avoids rebuilds on add/remove, he approved a spike of the
+  column index on the slow phases first: "yeah sounds worth trying".
+- **Full GPU water, 2026-11-02:** shown CPU fixes at 38 ms dry / 76 ms downpour (tick 57 / 96 ms vs the 50 ms real
+  time needs) and the spike's 0.3 ms vs 5.7 ms, he chose to build the full substep loop on the GPU now, AMD compile
+  check first, CPU water kept as the fallback: "yes do it." The AMD check is a data point, not a gate: "if it doesnt work i dont
+  necessarily want to stop the effort ... we might need to go back later to support older hardware."
+- **Sim speed, 2026-11-02.** Plants: spread the 2 s plant step over its 40 ticks ("yeah do 1"), with
+  dependent updates incremental: "do the other dependent updates incrementally with the plant updates
+  rather than having sections of the world that are out of sync with eachother"; slices are "random tiles
+  and try to optimize for memory", plants stored in sized blocks (block size from a spike, predicted from
+  L2+L3). Animals: "sorting animals into blocks might not be worth the extra work, especially since they
+  move. but we should probably be storing like 'whos in this block' by ID like minecraft does". Bellwings
+  stay at 0.05 s: "k drop bellwing. maybe keep an eye on it in future profile runs. especially if theres
+  like a bellwing swarm". GPU water: a spike first ("yeah do 2"); "i dont mind if we use CUDA first. we
+  could also do that thing where we write rust transpiled gpu code". Snails pick water by walk distance
+  ("use (1) for the snails").
+- **Ripple-snail water choice** (2026-11-02): "use (1) for the snails" on shared-maps
+  §7: choose standing water by walking distance, so a thirsty snail takes the pond it can
+  reach soonest rather than the straight-line nearer pond across a ridge. Implemented in
+  WATER-FIELDS (M5); the film facts refresh on their own timer, independent of plant slices.
+  No water in reach (2026-11-02): asked whether a thirsty snail with no water within its search
+  range should go looking, Wrysk: "yeah sure have it wander".
+- **Groundcover look** (2026-10-31, on `art/gen/runs/groundcover-2026-10-27/look-{density,young-tree}.png`):
+  "theres literally no difference visually on any row from a/b". So the cheapest, already-built options: whole
+  tufts placed by per-face density on their own face (no 3×3/5×5 window), and the tuft stays drawn under young
+  trees (today's under-layer merge). The field's default-on switch is for the morning sim session.
 
 ## Water and weather
 
@@ -233,7 +274,7 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   follow the Veilhounds' loss ("we should really find out whether the bellwing boom was really
   because the veilhounds dissapeared"). The 24 h run says they don't. On how: "C sounds okay" =
   larvae on tree crowns only for now (vines regrow too fast to strip), and Wrysk's vine split returns
-  once vines pay for being eaten. Lanternjaws: "feel like we should fix the lanterjaw birth rate"
+  once vines pay for being eaten. 2026-11-04, after the crowns-only run (bellwings held at 20-45 adults, most crown larvae eaten by seedporters and tree-guard colonies; runs/bw-crowns-2026-10-27/reading.txt): "you can do your suggestion" = crowns only, plus cover in thick foliage: larvae deep in a dense crown are harder for predators to find, and larvae on a thin or stripped crown are easy to find, so bellwings build up on big leafy trees, strip them, and are eaten as the crowns thin (boom and bust through the host). 2026-11-23, after the 20 h check of that (no build-up: adults fell from about 90 to 30-34, crowns thin from hour 2 so cover averaged 0.2-0.5, late larvae starved; runs/bw-cover-2026-11-04/): "go ahead with merge"; it is the default, and the next round looks at the host crowns. Lanternjaws: "feel like we should fix the lanterjaw birth rate"
   (most eggs die unhatched). "yes do A": a hatchling with no host in reach at dusk goes looking
   for one nearby, and lives free as a scavenger if it finds none. The adult-nearby hatch block goes
   off: "im not sure adult nearby is something we still need tbh. seems like the population is
@@ -276,6 +317,43 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   random; the whole body moves; no idle reads as feeding.
 
 ## Ecology targets and balance
+
+- **Nursing, pup-feeding and healing at what an animal can earn, from real biology** (2026-11-02, on the Food
+  Book finding that all three run 4–124× above the giver's surplus and stop only at a reserve floor, or at empty
+  for healing): "yeah we can do option 2 i guess. we should try to match more realistic numbers from biology."
+  Transfers at about the giver's surplus (real lactation: intake 2–4× non-breeding), healing at about +10–50 %
+  of upkeep over game days, healing stopping at a reserve floor. He finds the Food Book's numbers impossible
+  to read ("theres so mnay numbers in the book") and asked whether the web model could be solved as an
+  optimisation problem; shown the plan (rates only, inside their ranges; biology yardsticks as limits;
+  coexistence as the goal; a derivative-free search; a short table of changes plus the yardsticks no numbers
+  can meet, which point at rules), he said "go ahead".
+  The solver's full set, forked in the sim, boomed capgnawers (+35–77 % in 3 h) and starved bellwings
+  (−30–50 % fullness); asked whether to take only the meat digestion (80–90 % kept) and Veilhound pieces
+  and test those, Wrysk (2026-11-02): "sure".
+  That test froze 3 of 8 packs hungry and asleep: the solver had raised the Veilhound's reserve to 2.25 bodies,
+  and the rules' fixed lines (out of starving above 0.9 body, pups fed above about 1.1-1.35) were never reached.
+  Asked whether to hold the solver to a store of one body or less instead of rewriting those lines as shares
+  of the store, Wrysk (2026-11-03): "yah do 1" (the store stays at most one body).
+- **Wandering snails may dry out** (2026-11-03, after the wander fork showed about 1 drying death per 50-100 snails
+  per real hour on older worlds, none before): "yeah keep the snails i guess. i mean idk what else wed do".
+- **Healing is paid from the reserve only** (2026-11-03): wounds heal from the body reserve above a quarter full;
+  fat (fuel) never pays, since tissue repair needs protein. Asked to keep that or let fat count, Wrysk: "go with
+  your option 1" (keep it).
+- **The solver's meat and Veilhound numbers are the defaults** (2026-11-03, after the 8-world comparison showed no
+  frozen packs, fuller Veilhounds and less litter, the rest in the noise): "set the new numbers as defaults".
+
+- **GPU water on by default** (2026-11-02, after it agreed with the CPU on World 5 and cut the tick 30–40 %):
+  "turn on the gpu water by default now and if something goes wrong we can adjust then".
+- **GPU water's 64-bit maths by hand on 32-bit halves** (2026-11-03, after two driver u64 miscompiles in two days,
+  the 5090's min/div and the 3070's floored subtraction, the latter flooding wardian): "yeah do 1" — no native u64
+  in the water's kernels, so no card or driver's emulation can be trusted wrong.
+- **GPU water need not repeat itself** (2026-11-30, told that the GPU water gives about 4,000 of 98,304 cells
+  different after one tick between two identical runs on one world): "gpu water doesnt need to be deterministic
+  as long as its \"correct\", ie, no clearly incorrect behavior at the larger scale." So the GPU water is
+  held to being right at scale (water conserved, levels and flows that look and behave right), not to
+  bit-identical runs; tests of it compare against the physics and the CPU water within a tolerance, never one
+  GPU run against another bit for bit. (My reading: this is about the GPU water; nothing was said about the CPU
+  water or the rest of the sim.)
 
 - **Plant pace stays** (2026-10-09): about 10 h real at 1× (one game year) to establish. "you dont
   really see changes in a 5 minute window watching it, but you do see changes as you glance at it
@@ -399,6 +477,20 @@ ambient piece stays a mode.
 - **Building and beacons from the cyber view** (2026-10-26): "all building i think should be from the
   cyber menu. same with like placing beacons." Every building (store, shelter, rack, latrine, pile, walls,
   digs) and every beacon is placed in the AI's plan view, not from the normal world view.
+- **Buildings and designations as models in the world** (2026-11-26, a leaning): "as far as building and
+  designations, im worried about just a simple text glyph ui. i think we should invest some time in making
+  3d/voxel models of the things we are buidling to put into the world as well." The things the colony builds
+  should stand in the world as 3D/voxel models, not show only as text glyph marks. Which things get a model,
+  how the models are made and each model's look are open (the looks are Wrysk's).
+- **Building models: many candidates good, fidelity and materials** (2026-11-26, leanings, on round 1's voxel
+  candidates in `art/gen/runs/build-models-2026-11-26/`): "gonna be a while to decide on the models. a lot of them
+  are good. also we could do higher fidelity and LoD, the way we started for the frondgrazers." And: "I also think
+  that we might use various models depending on material it was built with. like initial colony storage will be the
+  tech storage containers, but when they build their own its from wood or stone, until maybe later in the tech tree
+  when they can make the fancier ones again. similar with other objects, and there will definitely be like a tech
+  progression wood/stone -> metals -> plastics / computers.. (something like that; dont take this verbatim yet)".
+  So: no model is picked; one building may have several models by what it is made of and by tech (the ship's own
+  containers first, then wood or stone, fancier ones later); the progression itself is a sketch, not a design.
 - **Prelanding** (2026-10-26, exploration): the AI and drones scope the planet before landing; Wrysk
   worries it is a short loop. `design/handoffs/prelanding-gameplay-2026-10-26.md`.
 - **Walls** (2026-10-22): "i think all options are valid building materials ... stone is the most
@@ -449,6 +541,25 @@ ambient piece stays a mode.
   fps at 4k, though really id expect this to run closer to 120 on my card"; VRAM "4gb at most
   probably. 6-8 maybe for 4k"; DLSS/FSR only for weaker GPUs; cost scales with screen pixels; "this
   is a game. games approximate things all the time".
+- **Render path rebuild** (2026-10-31; `design/7_Research/render-map-2026-10-31.md`,
+  `astra-render-rethink-2026-10-31.md`): live 512² game unplayable (camera stalls, world stepping). "rebuild":
+  Astra's staged plan (camera never waits on world packing; write-time change journals; plants as
+  instances, animals as interpolated poses; then GPU budget). "just use opus for all this. astra can still
+  be our independent code review, and we can use codex to write independent tests"; "lets go through all
+  the changes for this round".
+- **GPU-resident world, fed by change lists** (2026-10-31; `design/7_Research/render-feed-2026-11-01.md`,
+  §6 and the measured counts in §9): after reading the render audit, "clearly the problem is the packing.
+  or copy+packing combined ... i would look into or research ways to replace the packing section of the
+  path completely"; then "i like the sound of this idea", and, on adopting it as the render plan with the
+  first stage (the sim sends the cells whose on-screen value changed; a compute pass writes them into the
+  GPU's world): "yeah lets do it". CPU-pack tuning stops once RB-PACK-3 merges; the old CPU compose stays
+  as the test reference and for the LED cube.
+  - **Straight to the end state, not pixel identical** (2026-10-31, on whether to tune the CPU compose
+    inside stage 1): "idk id say not waste effort on inbetween steps. its not going to take that long and
+    im not really that worried about the look. on the past youve stalled on 'correctness' when visually
+    theres no perceptible difference. i dont want to be in the same loop. pixel identical is not a
+    requirement". Plants and animals go to the GPU as part of the same push; a render change is judged by
+    what is visible (captures, the bench), and exact pack oracles are diagnostics, not merge gates.
 
 ## Art and models
 
@@ -467,6 +578,26 @@ ambient piece stays a mode.
   ("they cant be disjoint voxels moving anymore"). SKIN over live re-voxelising ("the skin one looks
   better tbh"). Detail is a setting in 1080-reference pixels; app default ON (2026-10-25, "turn it
   on now").
+- **Fine models for more organisms** (2026-11-27, leaning): "we could also work on LoD models for some of
+  the other organisms"; asked which first: "capgnawer and littershredder by the frondgrazer route" (the
+  accepted artbook image → a local image-to-mesh model → fine voxels coloured from the art → rig → skinned in
+  the fine pass). Which mesh of each is used is Wrysk's pick from candidates
+  (`art/gen/runs/org-fine-2026-11-27/`). Seen 2026-11-27: littershredder "looks okay on seed A. not
+  perfect, but good enough to include before making real assets." Capgnawer "did not work. in fact, the
+  original image has its legs like messed up, and none of the models were able to extrapolate a decent
+  rear view so we might need to like make new art for it first, maybe flux 3". Seen 2026-11-29, after
+  new reference sets from local models (`art/gen/runs/capgnawer-art-2026-11-27/`): "littershredder walk B,
+  cropping A. the capgnawer stuff didnt realyl work. lets just move on and wait for an artist on it" (the
+  capgnawer keeps today's coarse model; no generated capgnawer art is accepted). Asked the same day whether
+  the fine littershredder should stay three quarters the length of the coarse one: "idk i mean the small
+  ones look fine but if the sizing should be consistent across LoD" (a leaning: one size at every level
+  of detail). 2026-11-30, shown films of today's body (0.375 m, the sim's adult) beside one a third larger
+  (0.5 m, the far model's length) and offered A the close-up body made larger, B the far model made
+  smaller, C leave it: "i guess we should do B for litershreder but tbh the larger ones look a little
+  nicer in the video cuz theyre easier to see. but we can always readjust later i guess. lets keep the
+  display representative of the actual simulation." So a drawn body is the simulation's body's size at
+  every level of detail; legibility of small animals is a known cost that may be revisited. (My reading:
+  the principle covers the frondgrazer, which has the same gap, and later animals.)
 - **Colonist models** (2026-10-25): bare bodies from multi-angle references, outfits as separate
   attached models; "as for voxelization, im not sure what the best strategy will be" — open.
 - **Colonist look** (2026-10-22): "something a bit like minecraft or stardew valley ... veloren is a
@@ -487,6 +618,51 @@ ambient piece stays a mode.
 - **Whole-UI mockup round** (2026-10-26): "lets do some html mockups of the entire UI, including the map
   editor cuz i think there's some style improvements that could work there too. and its good to do
   everything together to keep a consistent design language."
+- **Plan view layout** (2026-11-23, round 5's first pick): the cyber-native frames, not a side panel or a bottom
+  bar. "yeah i really like the cyber-frames". Spec in `design/ui/design-language.md`, Layout notes.
+- **Colony HUD** (2026-11-23, a leaning, not a pick): of round 5's edge strips (A), bottom dock (B) and instrument
+  corners (C), "i like both B and C and im leaning towards the cyber look but like its definitely a little too
+  busy". The colonists as a table, not chips: "i dont love the colonist chips; i think a table format like in C
+  is better, particularly because it can then be scrollable or even later sorted by various things." And a
+  page for them: "probably going to need to have a Colonists page/manu somewhere anyway to manage them outside
+  of just getting a quick status view." After a calmer cyber round (D cyber dock, E calm corners, F rail): "i think
+  i prefer F" = the rail: every colonist's id, job and mark in a narrow rail at rest, sliding out to the full
+  table when one is picked. Spec in `design/ui/design-language.md`, Layout notes. The backing behind the bracket
+  frames (plan view and HUD), from 66 %, 82 % and 94 % dark side by side: "B" = 82 %. The Colonists page, from
+  three layouts (table + detail, rows that open in place, roster cards): "i think A is best" = the full table on
+  the left and the picked colonist's detail in a panel on the right. Its home, from tab only, its own screen from
+  the HUD, or the tab plus a shortcut: "C works" = a fourth tab in the tabbed page, and the rail opens it straight
+  onto the picked colonist. Tool buttons, from chip + key, glyph tile and list row: "i like C the most too i
+  think. B is great but C keeps the shortcut keys more readable which i think is more important for a game like
+  this, especially if we implement controller use" = list rows with a keycap; readable shortcut keys matter more
+  than icon-first tools, and controller use is a possibility ("if"). The colour of blocked and refused, from a
+  hot pink X, a new red X and a warm "!": "B" = a red X in a new colour (#FF4F6E) kept for those two states.
+  The map editor, from today's look, the bottom bar restyled, and floating pieces with a folding panel: "sure do
+  C. probably should use consistent UI motifs though" = floating pieces; the screens should share their motifs.
+  2026-11-24, on the frame options for those pieces (magenta edge, corner brackets, mixes): "i feel like theyre
+  all missing something, or a little off. not sure i love the brackets. maybe they need to be offset like fully
+  outer borders? i really need a designer tbh" = the frame style is not settled, and the corner brackets are in
+  doubt. On the frame drawn outside the box (corner brackets, a full line, a dim line with bright corners): "i
+  think i prefer H" = corner brackets set outside the box, on the purple backing, for the map editor's pieces.
+  2026-11-25, the same outside brackets on the HUD and the plan view, on the dark or the purple backing: "B looks
+  better to me. i think the purple ui blends too much into the landscape" = outside brackets on the dark backing.
+  The map editor's pieces on the purple or that dark backing: "yeah K i guess. now H looks a bit better cuz the
+  haze but maybe lets keep it consistent" = the dark backing there too, for consistency.
+  The Populations tab, from a species list with one detail, a card per species, and one chart of all species: "A
+  is good, except that its probably important to also keep a view where you can see all the populations at once.
+  i dont liek C because the scales differ. cards arent great either if we start having more species. but
+  something more like B with a detail view when clicking the card could be good" = the list-and-chart detail, plus
+  a view of every species at once that still works with many species; no shared-scale chart. 2026-11-26, from
+  rows with the detail beside them, small cards that open the detail, and small cards with the detail beside
+  them: "D" = a table of every species with the picked one's detail beside it. The main screen, from the hub as
+  built, the hub with a worlds list, and a large title on the undimmed world: "yeah C looks good" = the title on
+  the world.
+- **No F keys** (2026-11-26): "can we not use the F keys? i dont have any keyboards that have them, and prefer
+  better hotkeys." Nothing in the app is bound to F1–F12, dev functions included; hotkeys sit on the main block.
+- **Plan view picture** (2026-11-26): of the render core's three treatments (A minimal outline, B volumetric, C
+  dark solid forms with contour lines): "i like C with but with a bit more of the shading from B" = C, with some
+  of B's shading. Amount, same day: "i like 50%", a working value: "somewhere between 25 and 50 might be a better
+  final value but id rather see it in game before tuning further". Record: `design/art-direction/cyber-model.md`.
 
 ## Ideas not decided
 

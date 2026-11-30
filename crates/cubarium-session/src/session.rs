@@ -59,8 +59,10 @@ pub struct SessionOptions {
     /// Logical CPUs left outside automatically sized sim pools for the host. Applied
     /// before the first Sim initializes the process-global compute pool.
     pub worker_reserve: usize,
-    /// Build the view feed. Off, the loop pays nothing for it and [`Session::take_view`]
-    /// returns only the world's shape.
+    /// Start with one view subscription ([`Session::subscribe_view`]). With no subscriber
+    /// the loop builds no feed and pays nothing for it: [`Session::take_view`] returns only
+    /// the world's shape. Life events, notices and publications flow either way. The live
+    /// app renders through the loop hook and leaves this off (RB-FEED).
     pub feed: bool,
     pub feed_config: FeedConfig,
     /// When snapshots for queries are published.
@@ -231,6 +233,8 @@ enum ToSim {
     /// PLAN-LAYER: `query("plan")`, its chunks filter (none: every chunk).
     PlanQuery(Option<Vec<u32>>, Sender<Result<Value, String>>),
     JobsAt(JobsAtArgs, Sender<Result<Value, String>>),
+    /// PLAN-VIEW: the plan view's reads ([`PlanViewRead`]).
+    PlanView(PlanViewRead, Sender<Result<Value, String>>),
     /// SUMMON-READY: the running world's readiness report (`Sim::readiness`).
     Readiness(Sender<Result<Value, String>>),
     /// Map editor 2: the editor world as it stands at this command point
@@ -240,6 +244,17 @@ enum ToSim {
     MapWater(Box<map_water::WaterInstall>),
     /// Map editor 2: one `map_edit` op for the dispatcher (`Loop::map_edit`).
     MapEdit(Value, Sender<Result<Value, String>>),
+    /// TICK-TAILS: a publication now, with the plant sites, for a watch registered while the
+    /// hub held none fresh ([`Session::fresh_plants`]).
+    Plants(Sender<Result<PlantsReply, String>>),
+}
+
+/// [`ToSim::Plants`]'s reply: the publication the loop made for it, with its plant sites, and
+/// the world's generation.
+struct PlantsReply {
+    generation: u64,
+    snapshot: Snapshot,
+    plants: Vec<crate::watch::PlantSite>,
 }
 
 /// `query("jobs_at", …)`'s arguments: the pick's cell, its animal, and (PICK-STAND) its
@@ -250,6 +265,41 @@ struct JobsAtArgs {
     animal: Option<u64>,
     stand: Option<u64>,
     face: Option<u8>,
+}
+
+/// **PLAN-VIEW: the plan view's reads**, at the loop's next command point like `colony`:
+/// - `blueprint_preview` (`{kind, at: [x,y,z], face?: [nx,ny,nz], wall?}`): the cells a
+///   `blueprint` edit with these terms would place, or the words it would be refused with
+///   (`{cells: [[x,y,z]…], error: null | "…"}`); nothing is placed.
+/// - `buildings`: every blueprint not yet built (not plan or pile buildings): `{buildings:
+///   [{id, kind, origin, at, cells, built, orders: [ids]}]}`.
+/// - `order_cells` (`{id}`): the cells of an order, blueprint, beacon (its orders' cells and
+///   its own) or plan piece, for the plan view's white highlight: `{id, cells: [[x,y,z]…]}`.
+#[derive(Clone, Debug)]
+enum PlanViewRead {
+    BlueprintPreview { kind: colony::BuildingKind, at: [i64; 3], face: [i8; 3], wall: Option<cubarium_voxel_fauna::settlement::WallMaterial> },
+    Buildings,
+    OrderCells(u64),
+}
+
+impl PlanViewRead {
+    fn parse(name: &str, args: &Value) -> Result<PlanViewRead, String> {
+        let field = |k: &str| args.get(k).cloned().unwrap_or(Value::Null);
+        match name {
+            "blueprint_preview" => Ok(PlanViewRead::BlueprintPreview {
+                kind: serde_json::from_value(field("kind")).map_err(|e| format!("blueprint_preview kind: {e}"))?,
+                at: serde_json::from_value(field("at")).map_err(|e| format!("blueprint_preview at: {e}"))?,
+                face: match field("face") {
+                    Value::Null => [0, 1, 0],
+                    v => serde_json::from_value(v).map_err(|e| format!("blueprint_preview face: {e}"))?,
+                },
+                wall: serde_json::from_value(field("wall")).map_err(|e| format!("blueprint_preview wall: {e}"))?,
+            }),
+            "buildings" => Ok(PlanViewRead::Buildings),
+            "order_cells" => args.get("id").and_then(Value::as_u64).map(PlanViewRead::OrderCells).ok_or_else(|| "`order_cells` wants {\"id\": N}".into()),
+            _ => Err(format!("no plan view read {name}")),
+        }
+    }
 }
 
 enum ToReader {
@@ -266,7 +316,12 @@ enum ToReader {
     },
     Closed,
     Feed { chunks: Vec<ChunkData>, frame: Option<Arc<Frame>>, events: Vec<LifeEvent> },
-    Publication(Box<Snapshot>, Vec<crate::watch::PlantSite>),
+    /// The first feed after a view subscription began on a running world: every chunk and
+    /// the frame, replacing whatever the hub held, so the next take is a full view.
+    Subscribed { generation: u64, chunk_dims: [u32; 3], chunks: Vec<ChunkData>, frame: Option<Arc<Frame>> },
+    /// A snapshot, with the plant sites when something watched as it was made (TICK-TAILS:
+    /// `None` when nothing did, so the loop did not walk the plants).
+    Publication(Box<Snapshot>, Option<Vec<crate::watch::PlantSite>>),
     /// The field guide's table from the running world's config ([`crate::guide`]): after a
     /// reset, and again after a console line (which may change the config).
     Guide(Box<Value>),
@@ -281,11 +336,16 @@ struct Hub {
     snapshot: Option<Arc<Snapshot>>,
     book: LifeBook,
     history: History,
+    /// MENU-TABS: every species' count over ten game days, and today's births and deaths.
+    counts: crate::counts::CountSeries,
     vitals: VitalsRing,
     dims: [u32; 3],
     chunk_dims: [u32; 3],
     voxel_m: f64,
     full: bool,
+    /// A subscription began and its whole view has not reached the hub yet: takes hand
+    /// out nothing (no stale chunks, no delta without its base) until it lands.
+    awaiting_full: bool,
     chunks: FxHashMap<u32, ChunkData>,
     frame: Option<Arc<Frame>>,
     events: VecDeque<LifeEvent>,
@@ -302,11 +362,13 @@ impl Hub {
             snapshot: None,
             book: LifeBook::default(),
             history: History::new(HistoryConfig::default()),
+            counts: crate::counts::CountSeries::new(),
             vitals: VitalsRing::new(VitalsConfig::default()),
             dims: [0; 3],
             chunk_dims: [0; 3],
             voxel_m: 0.0,
             full: false,
+            awaiting_full: false,
             chunks: FxHashMap::default(),
             frame: None,
             events: VecDeque::new(),
@@ -321,6 +383,12 @@ impl Hub {
 struct Shared {
     editor: Arc<Mutex<Editor>>,
     hub: Mutex<Hub>,
+    /// TICK-TAILS: whether the hub's watch book holds a watch ([`crate::watch::WatchBook::wanted`]):
+    /// a publication walks the plants for their sites only then.
+    plants_wanted: Arc<AtomicBool>,
+    /// Publications that walked the plants (tests: the walk is skipped while nothing watches).
+    #[cfg(test)]
+    plant_walks: AtomicU64,
     /// The run's label and last error: their own lock, so [`Session::status`] never waits
     /// on a reader holding the hub.
     text: Mutex<(String, Option<String>)>,
@@ -338,6 +406,11 @@ struct Shared {
     steps: AtomicU64,
     feed_ns: AtomicU64,
     feed_updates: AtomicU64,
+    /// View subscribers ([`Session::subscribe_view`]): the loop builds the feed while this
+    /// is above zero.
+    feed_subscribers: AtomicUsize,
+    /// A subscription began since the loop last sent a full view: the next period sends one.
+    feed_full: AtomicBool,
     vitals_ns: AtomicU64,
     vitals_peak_ns: AtomicU64,
     /// [`LoopStages`]: nanoseconds the loop spent in each [`LoopStage`], over the session.
@@ -538,9 +611,13 @@ impl Session {
         #[cfg(test)]
         let accept = options.accept;
         let editor = Arc::new(Mutex::new(Editor::default()));
+        let hub = Hub::new();
         let shared = Arc::new(Shared {
             editor: editor.clone(),
-            hub: Mutex::new(Hub::new()),
+            plants_wanted: hub.watches.wanted(),
+            #[cfg(test)]
+            plant_walks: AtomicU64::new(0),
+            hub: Mutex::new(hub),
             text: Mutex::new((String::new(), None)),
             running: AtomicBool::new(false),
             paused: AtomicBool::new(false),
@@ -555,6 +632,8 @@ impl Session {
             steps: AtomicU64::new(0),
             feed_ns: AtomicU64::new(0),
             feed_updates: AtomicU64::new(0),
+            feed_subscribers: AtomicUsize::new(options.feed as usize),
+            feed_full: AtomicBool::new(false),
             vitals_ns: AtomicU64::new(0),
             vitals_peak_ns: AtomicU64::new(0),
             stages: Default::default(),
@@ -1172,6 +1251,8 @@ impl Session {
                 };
                 self.send(ToSim::PlanQuery(chunks, tx));
             }
+            // PLAN-VIEW: the plan view's reads.
+            "blueprint_preview" | "buildings" | "order_cells" => self.send(ToSim::PlanView(PlanViewRead::parse(name, args)?, tx)),
             _ => return Ok(None),
         }
         Ok(Some(rx))
@@ -1190,12 +1271,56 @@ impl Session {
         LoopStages(std::array::from_fn(|i| self.shared.stages[i].load(Ordering::Relaxed)))
     }
 
+    /// **Ask for the view feed** (RB-FEED). The loop builds the feed only while at least one
+    /// subscription is held; each call adds one, [`Session::unsubscribe_view`] drops one.
+    /// Every subscription makes the loop's next period send every chunk and the frame. Until
+    /// that whole view reaches the hub, [`Session::take_view`] hands out no chunks and no
+    /// frame, so the first take with content after subscribing is full: never a delta without
+    /// its base, nor chunks left from an earlier subscription.
+    ///
+    /// [`Session::take_view`] is destructive, so the view has **one reader**. Several
+    /// subscriptions keep the feed running, but two readers taking in turn split the deltas
+    /// between them; a second reader needs its own session view (none exists today).
+    pub fn subscribe_view(&self) {
+        // Mark the hub first: a whole view built for an earlier request may still clear the
+        // mark, and that is fine (it is whole); one built for this request lands after.
+        if let Ok(mut h) = self.shared.hub.lock() {
+            h.awaiting_full = true;
+            h.chunks.clear();
+            h.frame = None;
+            h.full = false;
+        }
+        self.shared.feed_subscribers.fetch_add(1, Ordering::SeqCst);
+        self.shared.feed_full.store(true, Ordering::SeqCst);
+    }
+
+    /// Drop one view subscription ([`Session::subscribe_view`]); the last one stops the feed.
+    /// Without a subscription to drop, nothing changes.
+    pub fn unsubscribe_view(&self) {
+        let _ = self.shared.feed_subscribers.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
+    }
+
+    /// Whether the loop builds the view feed: some subscription is held.
+    pub fn view_subscribed(&self) -> bool {
+        self.shared.feed_subscribers.load(Ordering::SeqCst) > 0
+    }
+
     /// The chunks that changed since the last take — every chunk on the first take after a
-    /// world is installed — and the newest frame.
+    /// world is installed or a subscription begins — and the newest frame. Without a
+    /// subscription ([`Session::subscribe_view`]) only the world's shape.
     pub fn take_view(&self) -> View {
         let Ok(mut h) = self.shared.hub.lock() else {
             return View::default();
         };
+        if h.awaiting_full {
+            return View {
+                generation: h.generation,
+                dims: h.dims,
+                chunk_dims: h.chunk_dims,
+                voxel_m: h.voxel_m,
+                ..View::default()
+            };
+        }
         let chunks = std::mem::take(&mut h.chunks);
         let full = std::mem::replace(&mut h.full, false);
         let view = View {
@@ -1250,14 +1375,33 @@ impl Session {
         bounds: crate::watch::PatchBox,
         label: &str,
     ) -> Result<(), String> {
-        let mut h = self
-            .shared
-            .hub
-            .lock()
-            .map_err(|_| "the session hub is poisoned")?;
-        let snap = h.snapshot.clone().ok_or("nothing has been published yet")?;
+        {
+            let mut h = self
+                .shared
+                .hub
+                .lock()
+                .map_err(|_| "the session hub is poisoned")?;
+            let snap = h.snapshot.clone().ok_or("nothing has been published yet")?;
+            if h.watches.plants_fresh() {
+                return h.watches.register(format!("store:{key}"), bounds, label.into(), true, &snap);
+            }
+        }
+        let fresh = self.fresh_plants()?;
+        let mut h = self.shared.hub.lock().map_err(|_| "the session hub is poisoned")?;
+        if h.generation != fresh.generation {
+            return Err("the world changed; ask again".into());
+        }
         h.watches
-            .register(format!("store:{key}"), bounds, label.into(), true, &snap)
+            .register_with(format!("store:{key}"), bounds, label.into(), true, &fresh.snapshot, Some(&fresh.plants))
+    }
+
+    /// TICK-TAILS: a publication made now with its plant sites, for a watch registered while
+    /// the hub holds none fresh (no publication walks the plants while nothing watches). At
+    /// the loop's next command point, like `colony`; waits up to five seconds without a hub lock.
+    fn fresh_plants(&self) -> Result<PlantsReply, String> {
+        let (tx, rx) = mpsc::channel();
+        self.send(ToSim::Plants(tx));
+        rx.recv_timeout(Duration::from_secs(5)).map_err(|_| "the plant sites read did not finish in time".to_string())?
     }
 
     pub fn unwatch_store(&self, key: &str) -> Result<(), String> {
@@ -1273,7 +1417,9 @@ impl Session {
     /// **A query** over the latest published snapshot, as a serde value:
     /// `summary`, `clock`, `environment`, `populations`, `run`, `snapshot`, `animals`,
     /// `animal` (`{"id": N}`: the body and its life history), `history`
-    /// (`{"since": tick}` optional), `species`, `status`, `candidates`, `founding`, `saves`
+    /// (`{"since": tick}` optional), `counts` (`{"since": tick, "after_s": s, "limit": n}`
+    /// optional: every species' count over ten game days, in pages, and today's births and
+    /// deaths, [`crate::counts`]), `species`, `status`, `candidates`, `founding`, `saves`
     /// (`{"dir": path}`: the save slots under it, read without loading any), `presets`
     /// (the landform and climate presets a [`WorldSpec`] can name), `vitals`
     /// (`{"since": minute}` optional: the study recorder's per-minute rows, [`VitalsRing`]),
@@ -1293,12 +1439,13 @@ impl Session {
     /// plain words when it is not ready (empty when it is).
     pub fn query(&self, name: &str, args: &Value) -> Result<Value, String> {
         match name {
-            "colony" | "colonist" | "jobs_at" | "readiness" | "plan" => {
+            "colony" | "colonist" | "jobs_at" | "readiness" | "plan" | "blueprint_preview" | "buildings" | "order_cells" => {
                 let rx = self.loop_read(name, args)?.expect("a loop-bound read");
                 let what = match name {
                     "jobs_at" => "jobs_at",
                     "readiness" => "readiness",
                     "plan" => "plan",
+                    "blueprint_preview" | "buildings" | "order_cells" => name,
                     _ => "colony",
                 };
                 return rx
@@ -1306,9 +1453,19 @@ impl Session {
                     .map_err(|_| format!("the {what} query did not finish in time"))?;
             }
             "patch" => {
+                {
+                    let mut h = self.shared.hub.lock().map_err(|_| "the session hub is poisoned")?;
+                    let snap = h.snapshot.clone().ok_or("nothing has been published yet")?;
+                    if h.watches.plants_fresh() {
+                        return h.watches.patch(args, &snap);
+                    }
+                }
+                let fresh = self.fresh_plants()?;
                 let mut h = self.shared.hub.lock().map_err(|_| "the session hub is poisoned")?;
-                let snap = h.snapshot.clone().ok_or("nothing has been published yet")?;
-                return h.watches.patch(args, &snap);
+                if h.generation != fresh.generation {
+                    return Err("the world changed; ask again".into());
+                }
+                return h.watches.patch_with(args, &fresh.snapshot, &fresh.plants);
             }
             "species" => return Ok(crate::species_table()),
             "presets" => return Ok(crate::params::preset_table()),
@@ -1343,6 +1500,11 @@ impl Session {
                 return Ok(json!({ "config": h.history.config(), "samples": to(&samples) }));
             }
             "vitals" => return Ok(h.vitals.query(args.get("since").and_then(Value::as_f64))),
+            "counts" => {
+                let limit = args.get("limit").and_then(Value::as_u64).map(|n| n as usize);
+                let page = h.counts.page(args.get("since").and_then(Value::as_u64), args.get("after_s").and_then(Value::as_f64), limit);
+                return Ok(page);
+            }
             "guide" => return h.guide.clone().ok_or_else(|| "no world is running".to_string()),
             "animal" => {
                 let id = args.get("id").and_then(Value::as_u64).ok_or("`animal` wants {\"id\": N}")?;
@@ -1370,7 +1532,7 @@ impl Session {
             other => {
                 return Err(format!(
                     "unknown query `{other}`; known: summary clock environment populations run \
-                     snapshot animals animal history vitals guide species status candidates founding spec saves presets pick patch colony colonist jobs_at readiness"
+                     snapshot animals animal history counts vitals guide species status candidates founding spec saves presets pick patch colony colonist jobs_at readiness"
                 ));
             }
         })
@@ -1647,10 +1809,12 @@ impl ToSim {
             ToSim::ColonyQuery(..) => "a colony read",
             ToSim::PlanQuery(..) => "a plan read",
             ToSim::JobsAt(..) => "a jobs_at read",
+            ToSim::PlanView(..) => "a plan view read",
             ToSim::Readiness(..) => "a readiness read",
             ToSim::EditorSnapshot(..) => "an editor snapshot",
             ToSim::MapWater(..) => "a map water install",
             ToSim::MapEdit(..) => "a map edit",
+            ToSim::Plants(..) => "a plant sites read",
         }
     }
 }
@@ -1871,7 +2035,37 @@ impl Loop {
         self.hook_moved = false;
     }
 
+    /// Start or stop the feed's tracker as subscriptions come and go. A tracker started on a
+    /// running world sends a full view at once (the install path's first feed, built the
+    /// same way), so a late subscriber never gets a delta from nothing.
+    fn follow_subscription(&mut self) {
+        let want = self.shared.feed_subscribers.load(Ordering::SeqCst) > 0;
+        let generation = self.generation;
+        let Some(r) = self.run.as_mut() else { return };
+        if !want {
+            r.tracker = None;
+            return;
+        }
+        let fresh = self.shared.feed_full.swap(false, Ordering::SeqCst);
+        if fresh || r.tracker.is_none() {
+            let at = Instant::now();
+            let (world, flora, fauna) = r.sim.layers();
+            let mut t = Tracker::new(world, self.options.feed_config);
+            t.update_surfaces(world, flora);
+            let chunk_dims = t.dims().1;
+            let chunks = t.take_dirty();
+            let frame = Some(Arc::new(Frame::of(world, flora, fauna)));
+            r.tracker = Some(t);
+            // The full view is the world as it stands: nothing has moved since.
+            r.moved = false;
+            r.feed_ns += at.elapsed().as_nanos() as u64;
+            r.feed_updates += 1;
+            let _ = self.out.send(ToReader::Subscribed { generation, chunk_dims, chunks, frame });
+        }
+    }
+
     fn feed(&mut self) {
+        self.follow_subscription();
         let Some(r) = self.run.as_mut() else { return };
         if !r.moved && r.events.is_empty() {
             return;
@@ -1896,22 +2090,42 @@ impl Loop {
     }
 
     fn publish(&mut self, force: bool) {
-        let Some(r) = self.run.as_mut() else { return };
+        self.publish_keeping(force, false);
+    }
+
+    /// [`Loop::publish`]; with `keep`, the plant sites are walked whatever watches, and the
+    /// snapshot and sites sent are handed back too (a new watch's first sample, [`ToSim::Plants`]).
+    /// TICK-TAILS: otherwise the plants are walked only while the hub's watch book holds a
+    /// watch ([`Shared::plants_wanted`]): no one else reads the sites.
+    fn publish_keeping(&mut self, force: bool, keep: bool) -> Option<PlantsReply> {
+        let Some(r) = self.run.as_mut() else { return None };
         if force {
             r.observer.request();
         }
         let now = Instant::now();
-        if r.observer.due(r.sim.world().tick(), now, r.console.paused) {
-            let controls = Controls { speed: r.console.speed, paused: r.console.paused, min_speed: MIN_SPEED, max_speed: MAX_SPEED };
-            let (world, flora, fauna) = r.sim.layers();
-            let p = r.observer.publish(world, flora, fauna, controls, now);
-            // The observer's events are taken tick by tick for the feed, which files them
-            // into the life book; what a publication still carries (the bodies standing
-            // when the record began) goes the same way, with the next feed.
-            r.events.extend(p.events);
-            let plants = crate::watch::plant_sites(flora, world.config().voxel_m);
-            let _ = self.out.send(ToReader::Publication(Box::new(p.snapshot), plants));
+        if !r.observer.due(r.sim.world().tick(), now, r.console.paused) {
+            return None;
         }
+        let controls = Controls { speed: r.console.speed, paused: r.console.paused, min_speed: MIN_SPEED, max_speed: MAX_SPEED };
+        let (world, flora, fauna) = r.sim.layers();
+        let p = r.observer.publish(world, flora, fauna, controls, now);
+        // The observer's events are taken tick by tick for the feed, which files them
+        // into the life book; what a publication still carries (the bodies standing
+        // when the record began) goes the same way, with the next feed.
+        r.events.extend(p.events);
+        let plants = (keep || self.shared.plants_wanted.load(Ordering::SeqCst))
+            .then(|| crate::watch::plant_sites(flora, world.config().voxel_m));
+        #[cfg(test)]
+        if plants.is_some() {
+            self.shared.plant_walks.fetch_add(1, Ordering::SeqCst);
+        }
+        let kept = keep.then(|| PlantsReply {
+            generation: self.generation,
+            snapshot: p.snapshot.clone(),
+            plants: plants.clone().unwrap_or_default(),
+        });
+        let _ = self.out.send(ToReader::Publication(Box::new(p.snapshot), plants));
+        kept
     }
 
     fn store_status(&self) {
@@ -1990,6 +2204,13 @@ impl Loop {
             }
             ToSim::MapWater(install) => self.install_water(*install),
             ToSim::MapEdit(cmd, reply) => self.map_edit_reply(&cmd, reply),
+            ToSim::Plants(reply) => {
+                let out = match self.run.is_some() {
+                    false => Err("no world is running".to_string()),
+                    true => self.publish_keeping(true, true).ok_or_else(|| "the publication was not made".to_string()),
+                };
+                let _ = reply.send(out);
+            }
             ToSim::ColonyQuery(id, reply) => {
                 let out = self
                     .run
@@ -2000,9 +2221,12 @@ impl Loop {
             }
             ToSim::PlanQuery(chunks, reply) => {
                 let out = self.run.as_ref().ok_or_else(|| "no world is running".to_string()).map(|r| {
-                    let state = colony::state(r.sim.fauna());
-                    to(&colony_plan(&r.sim, &state, true, chunks.as_deref()))
+                    to(&colony_plan(&r.sim, &colony_state_ref(r.sim.fauna()), true, chunks.as_deref()))
                 });
+                let _ = reply.send(out);
+            }
+            ToSim::PlanView(read, reply) => {
+                let out = self.run.as_ref().ok_or_else(|| "no world is running".to_string()).and_then(|r| colony_plan_view(&r.sim, read));
                 let _ = reply.send(out);
             }
             ToSim::JobsAt(args, reply) => {
@@ -2080,14 +2304,14 @@ impl Loop {
             None => json!({ "ok": false, "refused": "no world is running" }),
             Some(r) => {
                 let Run { sim, held, observer, .. } = r;
-                let out = if cmd.get("colony").is_some() {
-                    colony_edit_value(sim, cmd)
+                let (out, scene_changed) = if cmd.get("colony").is_some() {
+                    dispatch_colony_edit(sim, cmd)
                 } else {
-                    sim.edit(|e| cubarium_voxel_sim::edit::command(e, held, cmd))
+                    (sim.edit(|e| cubarium_voxel_sim::edit::command(e, held, cmd)), true)
                 };
                 observer.request();
-                r.moved = true;
-                self.hook_moved = true;
+                r.moved |= scene_changed;
+                self.hook_moved |= scene_changed;
                 out
             }
         };
@@ -2127,7 +2351,12 @@ impl Loop {
         if !editor { create::open_closed_outlet(&mut sim); }
         self.generation += 1;
         self.shared.load.rebuild(RebuildStep::FirstView);
-        let mut tracker = self.options.feed.then(|| Tracker::new(sim.world(), self.options.feed_config));
+        let subscribed = self.shared.feed_subscribers.load(Ordering::SeqCst) > 0;
+        if subscribed {
+            // The reset carries a full view: a subscription that began before it is served.
+            self.shared.feed_full.store(false, Ordering::SeqCst);
+        }
+        let mut tracker = subscribed.then(|| Tracker::new(sim.world(), self.options.feed_config));
         let chunk_dims = tracker.as_ref().map_or([0; 3], |t| t.dims().1);
         // The first feed travels with the reset, so no reader can take the new world's
         // generation without its chunks.
@@ -2265,11 +2494,13 @@ fn ingest_main(rx: Receiver<ToReader>, shared: &Shared, max_events: usize) {
                 h.watches.clear();
                 h.book = LifeBook::default();
                 h.history = History::new(history);
+                h.counts = crate::counts::CountSeries::new();
                 h.vitals = VitalsRing::new(vitals);
                 h.dims = dims;
                 h.chunk_dims = chunk_dims;
                 h.voxel_m = voxel_m;
                 h.full = true;
+                h.awaiting_full = false;
                 h.chunks.clear();
                 for c in chunks {
                     let k = c.at[0] + chunk_dims[0] * (c.at[1] + chunk_dims[1] * c.at[2]);
@@ -2279,17 +2510,39 @@ fn ingest_main(rx: Receiver<ToReader>, shared: &Shared, max_events: usize) {
                 h.events.clear();
             }
             ToReader::Closed => {
+                // Nothing of the closed world stays readable: its snapshot, life records and
+                // events, and every series (history, vitals, counts); the next install starts
+                // them afresh.
                 h.snapshot = None;
                 h.watches.clear();
                 h.guide = None;
+                h.book = LifeBook::default();
+                h.history = History::new(h.history.config());
+                h.events.clear();
+                h.voxel_m = 0.0;
                 h.chunks.clear();
                 h.frame = None;
                 h.full = false;
+                h.awaiting_full = false;
                 h.dims = [0; 3];
                 h.chunk_dims = [0; 3];
                 h.vitals.clear();
+                h.counts = crate::counts::CountSeries::new();
                 if let Ok(mut t) = shared.text.lock() {
                     t.0.clear();
+                }
+            }
+            ToReader::Subscribed { generation, chunk_dims, chunks, frame } => {
+                if generation == h.generation {
+                    h.chunk_dims = chunk_dims;
+                    h.full = true;
+                    h.awaiting_full = false;
+                    h.chunks.clear();
+                    for c in chunks {
+                        let k = c.at[0] + chunk_dims[0] * (c.at[1] + chunk_dims[1] * c.at[2]);
+                        h.chunks.insert(k, c);
+                    }
+                    h.frame = frame;
                 }
             }
             ToReader::Feed { chunks, frame, events } => {
@@ -2301,6 +2554,8 @@ fn ingest_main(rx: Receiver<ToReader>, shared: &Shared, max_events: usize) {
                     h.frame = frame;
                 }
                 h.book.apply(&events);
+                let Hub { counts, book, .. } = &mut *h;
+                counts.tally(&events, book);
                 h.events.extend(events);
                 while h.events.len() > max_events {
                     h.events.pop_front();
@@ -2310,7 +2565,7 @@ fn ingest_main(rx: Receiver<ToReader>, shared: &Shared, max_events: usize) {
             ToReader::Vitals(m) => h.vitals.push(*m),
             ToReader::Guide(g) => h.guide = Some(*g),
             ToReader::Publication(s, plants) => {
-                for text in h.watches.publish(&s, plants) {
+                for text in h.watches.publish_sites(&s, plants) {
                     h.notices.push_back(Notice::say("colony", text));
                     while h.notices.len() > 256 {
                         h.notices.pop_front();
@@ -2318,6 +2573,7 @@ fn ingest_main(rx: Receiver<ToReader>, shared: &Shared, max_events: usize) {
                 }
                 let sample = Sample::of(&s.clock, &s.populations, &s.environment);
                 h.history.offer(sample);
+                h.counts.publish(&s.clock, &s.populations);
                 h.snapshot = Some(Arc::from(s));
             }
             ToReader::Notice(n) => {
@@ -2341,11 +2597,17 @@ fn ingest_main(rx: Receiver<ToReader>, shared: &Shared, max_events: usize) {
 /// (`{"colony": {...}}`, CONTRACT's `EditEnvelope`), with the loop's reply: for probes that step
 /// a [`Sim`] themselves (WRAP-APP-3), so their edits take the app's path.
 pub fn colony_edit_value(sim: &mut Sim, cmd: &Value) -> Value {
-    colony_reply(
-        serde_json::from_value::<EditEnvelope>(cmd.clone())
-            .map_err(|e| format!("invalid colony edit: {e}"))
-            .and_then(|e| colony_edit(sim, e.colony)),
-    )
+    dispatch_colony_edit(sim, cmd).0
+}
+
+/// Colony work normally changes orders or marks. A landing also adds bodies to the scene.
+fn dispatch_colony_edit(sim: &mut Sim, cmd: &Value) -> (Value, bool) {
+    let scene = |sim: &Sim| (sim.world().terrain_version(), sim.fauna().view().animals.len());
+    let before = scene(sim);
+    let result = serde_json::from_value::<EditEnvelope>(cmd.clone())
+        .map_err(|e| format!("invalid colony edit: {e}"))
+        .and_then(|e| colony_edit(sim, e.colony));
+    (colony_reply(result), scene(sim) != before)
 }
 
 fn colony_reply(result: Result<(Option<u64>, u32, Vec<u64>), String>) -> Value {
@@ -2711,7 +2973,7 @@ fn colony_jobs_at(sim: &mut Sim, args: JobsAtArgs) -> colony::query::JobsAtReply
 
 fn colony_edit(sim: &mut Sim, edit: ColonyEdit) -> Result<(Option<u64>, u32, Vec<u64>), String> {
     use colony::query::DesignateKind;
-    use colony::{ColonyState, DesignationKind as K};
+    use colony::DesignationKind as K;
     let result = match edit {
         ColonyEdit::Designate {
             kind,
@@ -2788,39 +3050,9 @@ fn colony_edit(sim: &mut Sim, edit: ColonyEdit) -> Result<(Option<u64>, u32, Vec
         ColonyEdit::Summon { ages } => sim
             .summon_with(ages.unwrap_or(cubarium_voxel_fauna::ArrivalAge::Young))
             .map(|(_, first, count)| (first, count, Vec::new())),
-        ColonyEdit::Blueprint { kind, at, face, wall } => {
-            colony_face(face)?;
-            let c = sim.world().config();
-            if at[0] < 0
-                || at[0] >= i64::from(c.width)
-                || at[1] < 0
-                || at[1] >= i64::from(c.height)
-                || at[2] < 0
-                || at[2] >= i64::from(c.depth)
-            {
-                return Err("blueprint origin is outside the world".into());
-            }
-            // STATIONS-A: a blueprint goes on a top face: its origin is the picked floor cell
-            // (J-DIG-BUILD's templates, `blueprints::plan_with`), its Build orders open at once.
-            if face != [0, 1, 0] {
-                return Err("a blueprint goes on the top of the ground".into());
-            }
-            // PLAN-LAYER: a plan building is the plan's own (its `plan` edit), never placed.
-            if kind == colony::BuildingKind::Plan {
-                return Err("a plan building comes from the plan (the `plan` edit)".into());
-            }
-            // DIRT-PILE: a pile is placed by the `pile` edit (or by the colony), not a blueprint.
-            if kind == colony::BuildingKind::DirtPile {
-                return Err("a dirt pile is placed with the `pile` edit".into());
-            }
-            let origin = [at[0] as u32, at[1] as u32, at[2] as u32];
-            if !sim.world().view().material_at(at[0], origin[1], origin[2]).is_solid() {
-                return Err("a blueprint needs solid ground under it".into());
-            }
-            let config = *sim.fauna().config();
-            let wall = wall.unwrap_or(config.settlement.dig.shelter_wall);
-            let bp = colony::blueprints::plan_with(&config, kind, origin, &sim.world().view(), wall);
-            let id = colony::blueprints::place(sim.fauna_mut(), bp)?;
+        ColonyEdit::Blueprint { kind, at, face, wall, priority } => {
+            let bp = colony_blueprint(sim, kind, at, face, wall)?;
+            let id = colony::blueprints::place_at_dots(sim.fauna_mut(), bp, priority)?;
             Ok((Some(id), 1, Vec::new()))
         }
         ColonyEdit::Unlock { what: _ } => {
@@ -2871,19 +3103,110 @@ fn colony_edit(sim: &mut Sim, edit: ColonyEdit) -> Result<(Option<u64>, u32, Vec
     };
     if result.is_ok() {
         // Publish commands while paused too, without advancing the simulation or committing jobs.
-        let units = sim.fauna().config().settlement.units;
-        let voxel_m = sim.world().config().voxel_m;
-        let ecs = sim.ecs();
-        let fresh = colony::marks::of(ecs.resource::<ColonyState>(), &units, voxel_m);
-        let mut published = ecs.resource_mut::<colony::marks::PublishedMarks>();
-        if !published.0.same_content(&fresh) {
-            published.0 = Arc::new(colony::ColonyMarks {
-                version: published.0.version.wrapping_add(1),
-                ..fresh
-            });
-        }
+        sim.with_layers_mut(|world, _, fauna| colony::marks::publish(fauna.ecs_mut(), &world.view()));
     }
     result
+}
+
+/// The `blueprint` edit's checks and its planned blueprint (PLAN-VIEW: shared with the
+/// `blueprint_preview` read, so a preview is refused with the words the edit would be).
+fn colony_blueprint(sim: &Sim, kind: colony::BuildingKind, at: [i64; 3], face: [i8; 3], wall: Option<cubarium_voxel_fauna::settlement::WallMaterial>) -> Result<colony::blueprints::Blueprint, String> {
+    colony_face(face)?;
+    let c = sim.world().config();
+    if at[0] < 0 || at[0] >= i64::from(c.width) || at[1] < 0 || at[1] >= i64::from(c.height) || at[2] < 0 || at[2] >= i64::from(c.depth) {
+        return Err("blueprint origin is outside the world".into());
+    }
+    // STATIONS-A: a blueprint goes on a top face: its origin is the picked floor cell
+    // (J-DIG-BUILD's templates, `blueprints::plan_with`), its Build orders open at once.
+    if face != [0, 1, 0] {
+        return Err("a blueprint goes on the top of the ground".into());
+    }
+    // PLAN-LAYER: a plan building is the plan's own (its `plan` edit), never placed.
+    if kind == colony::BuildingKind::Plan {
+        return Err("a plan building comes from the plan (the `plan` edit)".into());
+    }
+    // DIRT-PILE: a pile is placed by the `pile` edit (or by the colony), not a blueprint.
+    if kind == colony::BuildingKind::DirtPile {
+        return Err("a dirt pile is placed with the `pile` edit".into());
+    }
+    let origin = [at[0] as u32, at[1] as u32, at[2] as u32];
+    if !sim.world().view().material_at(at[0], origin[1], origin[2]).is_solid() {
+        return Err("a blueprint needs solid ground under it".into());
+    }
+    let config = *sim.fauna().config();
+    let wall = wall.unwrap_or(config.settlement.dig.shelter_wall);
+    Ok(colony::blueprints::plan_with(&config, kind, origin, &sim.world().view(), wall))
+}
+
+/// **PLAN-VIEW: the plan view's reads** ([`PlanViewRead`]).
+fn colony_plan_view(sim: &Sim, read: PlanViewRead) -> Result<Value, String> {
+    use colony::DesignationKind as K;
+    let xyz = |c: [u32; 3]| json!([c[0], c[1], c[2]]);
+    // A preview reads the world, not the colony: the colony is borrowed only by the reads
+    // that use it, never cloned (PLAN-VIEW review, 2026-11-26).
+    if let PlanViewRead::BlueprintPreview { kind, at, face, wall } = read {
+        return Ok(match colony_blueprint(sim, kind, at, face, wall) {
+            Ok(bp) => json!({"cells": bp.cells.iter().map(|c| xyz(c.cell)).collect::<Vec<_>>(), "error": null}),
+            Err(e) => json!({"cells": [], "error": e}),
+        });
+    }
+    let state = colony_state_ref(sim.fauna());
+    match read {
+        PlanViewRead::BlueprintPreview { .. } => unreachable!("answered above"),
+        PlanViewRead::Buildings => {
+            let voxel_m = sim.world().config().voxel_m;
+            // Each building's Build orders, indexed once (not a scan of every order per building).
+            let mut orders_of: FxHashMap<u64, Vec<u64>> = FxHashMap::default();
+            for d in &state.designations.list {
+                if let K::Build { blueprint } = d.kind {
+                    orders_of.entry(blueprint).or_default().push(d.id);
+                }
+            }
+            let rows: Vec<Value> = state
+                .buildings
+                .0
+                .iter()
+                .filter(|b| !b.complete && !matches!(b.kind, colony::BuildingKind::Plan | colony::BuildingKind::DirtPile))
+                .map(|b| {
+                    let orders = orders_of.get(&b.id).map_or(&[][..], Vec::as_slice);
+                    json!({"id": b.id, "kind": b.kind.name(), "origin": xyz(b.origin), "at": b.at(voxel_m),
+                        "cells": b.cells.len(), "built": b.cells.iter().filter(|c| c.built).count(), "orders": orders})
+                })
+                .collect();
+            Ok(json!({"buildings": rows}))
+        }
+        PlanViewRead::OrderCells(id) => {
+            let site = |s: &cubarium_voxel_flora::Site| [s.x, s.y, s.z];
+            let unbuilt = |b: u64| -> Vec<[u32; 3]> { state.buildings.get(b).map_or_else(Vec::new, |b| b.cells.iter().filter(|c| !c.built).map(|c| c.cell).collect()) };
+            let of_order = |d: &colony::Designation| -> Vec<[u32; 3]> {
+                match &d.kind {
+                    K::Dig { cells } | K::Dump { cells } => cells.clone(),
+                    K::Gather { sites } => sites.iter().map(site).collect(),
+                    K::Fell { site: s, .. } | K::Butcher { site: s } => vec![site(s)],
+                    K::Hunt { animal } => sim.fauna().view().animals.iter().filter(|a| a.id == *animal).map(|a| site(&a.site)).collect(),
+                    K::Build { blueprint } => unbuilt(*blueprint),
+                    K::Haul { .. } => Vec::new(),
+                }
+            };
+            let mut cells: Vec<[u32; 3]> = if let Some(d) = state.designations.get(id) {
+                of_order(d)
+            } else if state.buildings.get(id).is_some() {
+                unbuilt(id)
+            } else if let Some(b) = state.beacons.0.iter().find(|b| b.id == id) {
+                let (open, taken) = colony::beacons::orders_of(&state, b);
+                let mut c: Vec<_> = open.iter().chain(&taken).filter_map(|o| state.designations.get(*o)).flat_map(|d| of_order(d)).collect();
+                c.push(b.at);
+                c
+            } else if let Some(p) = state.plan.piece(id) {
+                p.cells.iter().map(|c| c.cell).collect()
+            } else {
+                return Err(format!("no order, blueprint, beacon or plan piece {id}"));
+            };
+            cells.sort_unstable();
+            cells.dedup();
+            Ok(json!({"id": id, "cells": cells.into_iter().map(xyz).collect::<Vec<_>>()}))
+        }
+    }
 }
 
 /// PLAN-LAYER: a plan edit's cells (its box's every row and its listed cells), at most the
@@ -2911,7 +3234,9 @@ fn colony_beacon_cell(world: &World, at: [i64; 3]) -> Result<colony::Cell, Strin
 
 fn colony_cancel(sim: &mut Sim, id: u64) -> Result<(Option<u64>, u32), String> {
     use colony::{ColonyState, DesignationKind as K};
-    let state = colony::state(sim.fauna());
+    // Read borrowed, never cloned (the plan reads' rule, PLAN-VIEW review 2026-11-26); the
+    // borrow ends before the edit.
+    let state = colony_state_ref(sim.fauna());
     // BEACONS: a beacon's removal cancels its orders not done the way `cancel` does any order
     // (their workers idle, their ops cancelled), then the beacon goes.
     let beacon = colony::beacons::live_orders(&state, id);
@@ -2952,6 +3277,7 @@ fn colony_cancel(sim: &mut Sim, id: u64) -> Result<(Option<u64>, u32), String> {
     let ops: Vec<_> = state.ops.0.values().filter(|op| op.colonist.is_some_and(|c| workers.contains(&c))
         || matches!(op.request, colony::Request::Build { blueprint, .. } | colony::Request::Supply { blueprint, .. }
             if Some(blueprint) == building)).map(|op| op.id).collect();
+    drop(state);
     sim.with_layers_mut(|world, _, fauna| {
         for op in ops {
             colony::cancel(fauna, op)?;
@@ -3070,7 +3396,7 @@ fn colony_query(sim: &Sim, id: Option<u64>) -> Result<Value, String> {
     use colony::DesignationKind as K;
     use colony::query::{Backlog, ColonyReply, DesignationRow, StoreRow};
     let fauna = sim.fauna();
-    let state = colony::state(fauna);
+    let state = colony_state_ref(fauna);
     if let Some(id) = id {
         return colony_worker(fauna, &state, id, sim.world().config().wrap()).map(|r| to(&r));
     }
@@ -3156,6 +3482,12 @@ fn colony_query(sim: &Sim, id: Option<u64>) -> Result<Value, String> {
         // DIRT-PILE: each pile's footprint and how full it is.
         piles: colony::pile::rows(&state, sim.world().config().voxel_m, sim.world().config().width),
     }))
+}
+
+/// The colony's state, borrowed (an empty one, owned, with no colony layer): reads that only
+/// look never clone it.
+fn colony_state_ref(fauna: &cubarium_voxel_fauna::Fauna) -> std::borrow::Cow<'_, colony::ColonyState> {
+    fauna.ecs().get_resource::<colony::ColonyState>().map_or_else(|| std::borrow::Cow::Owned(colony::ColonyState::default()), std::borrow::Cow::Borrowed)
 }
 
 /// PLAN-LAYER: the plan's rows against the running world (`colony::query::plan_rows`).
@@ -3718,7 +4050,7 @@ mod watch_session_tests {
         };
         deliver(
             &session,
-            vec![ToReader::Publication(Box::new(snap.clone()), plants(12.0))],
+            vec![ToReader::Publication(Box::new(snap.clone()), Some(plants(12.0)))],
         );
         let bounds = PatchBox {
             min: [0.0; 3],
@@ -3737,7 +4069,7 @@ mod watch_session_tests {
             snap.clock.sim_elapsed_s = t as f64;
             deliver(
                 &session,
-                vec![ToReader::Publication(Box::new(snap.clone()), plants(1.0))],
+                vec![ToReader::Publication(Box::new(snap.clone()), Some(plants(1.0)))],
             );
         }
         let q = session.query("patch", &args).unwrap();
@@ -3756,7 +4088,7 @@ mod watch_session_tests {
         assert!(session.query("patch", &args).is_err());
         deliver(
             &session,
-            vec![ToReader::Publication(Box::new(snap), plants(6.0))],
+            vec![ToReader::Publication(Box::new(snap), Some(plants(6.0)))],
         );
         let q = session.query("patch", &args).unwrap();
         assert_eq!(q["samples"], 1);
@@ -3770,5 +4102,21 @@ mod watch_session_tests {
 mod watch_reset_tests;
 
 #[cfg(test)]
+#[path = "counts_close_tests.rs"]
+mod counts_close_tests;
+
+#[cfg(test)]
 #[path = "wrap_app_tests.rs"]
 mod wrap_app_tests;
+
+#[cfg(test)]
+#[path = "feed_subscription_tests.rs"]
+mod feed_subscription_tests;
+
+#[cfg(test)]
+#[path = "tick_tails_tests.rs"]
+mod tick_tails_tests;
+
+#[cfg(test)]
+#[path = "tick_tails_indep_tests.rs"]
+mod tick_tails_indep_tests;

@@ -10,7 +10,7 @@ haze = 0.55
 water_alpha = 0.5
 dither = 0.04
 sky_gradient = true
-water_every = 1         # the display runs the live water; training, search and studies take 20
+water_every = 1         # live water each tick; training, search and studies also default to 1
 lighting = "lit"        # the desktop's tier; the panel and the cube keep the flat default
 serve = "0.0.0.0:7878"   # the observatory: stats, dashboard and speed control at http://<host>:7878/ (the home LAN, opened from the desktop; no auth)
 
@@ -427,7 +427,6 @@ core.reproduction.surplus_floor = 0.027
 core.reproduction.surplus_hold_s = 548.9126829596756
 yield_by_food.litter = 0.4781518604723609
 yield_by_food.cap_tissue = 0.4781518604723609
-yield_by_food.carrion = 0.4781518604723609
 yield_by_food.foliage = 0.4781518604723609
 yield_by_food.film = 0.4781518604723609
 yield_by_food.nectar = 0.4781518604723609
@@ -505,7 +504,6 @@ core.reproduction.brood_share = 0.75
 # construction overhead; was the searched 0.469).
 yield_by_food.litter = 0.6
 yield_by_food.cap_tissue = 0.6
-yield_by_food.carrion = 0.6
 yield_by_food.foliage = 0.6
 yield_by_food.film = 0.6
 yield_by_food.nectar = 0.6
@@ -525,7 +523,7 @@ starter_litter_organic = 0.13232116851858008
 # (design/7_Research/lanternjaw-hatch-2026-10-27/budget.md section 4).
 egg_upkeep_per_s = 3.5e-6
 egg_viability_median_s = 52700.0
-wound_heal_per_s = 0.00045544584368506117
+wound_heal_per_s = 4.6296296296296294e-5 # CARE-COSTS: a half wound closes in 1.5 game days (0.5 / 10,800 s)
 
 
 [fauna.cue]

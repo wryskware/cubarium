@@ -1,5 +1,5 @@
 //! **The whole food web as stocks and flows** (`design/webmodel/README.md`): a fast
-//! mean-field model of the voxel ecology. It reads every rule-level number from the same
+//! mean-field model of the voxel ecology. It reads rule-level numbers from the same
 //! config the sim reads, and fits only behaviour-emergent rates from sim telemetry.
 //!
 //! Two halves meet at [`exchange`]: the producers and the detritus offer a [`Supply`];
@@ -9,6 +9,7 @@
 pub mod exchange;
 pub mod fauna;
 pub mod flora;
+pub mod solve;
 pub mod web;
 
 pub use exchange::{Returns, Supply, Take};

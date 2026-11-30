@@ -1,7 +1,8 @@
 //! **`WorldRenderer`**: the Rust renderer (`cubarium-gpu` and its pack, D-0005) drawing a
 //! session's world into frames the world view shows. A thin class over
-//! [`cubarium::sink::gpu::voxel::hosted::Hosted`]: the renderer runs on the session's loop
-//! and a presenter thread of its own, and Godot takes the newest frame when it likes.
+//! [`cubarium::sink::gpu::voxel::hosted::Hosted`]: the session's loop copies snapshots, a
+//! pack thread prepares packets for a one-slot hand-over, and the presenter alone owns GPU
+//! state. Godot takes the newest frame when it likes; the live game needs no view feed.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -9,9 +10,17 @@ use std::sync::Arc;
 use cubarium::sink::gpu::voxel::hosted::{Hosted, HostedFrame, HostedOptions, StillLighting};
 use cubarium::voxel::figure::{FigureMotion, Movement};
 use cubarium::voxel::effects::ParticleLevel;
+#[cfg(unix)]
 use cubarium_gpu::handoff::{FrameHandoff, Show};
+#[cfg(unix)]
 use cubarium_gpu::handoff_pool::HandoffPool;
+#[cfg(unix)]
 use cubarium_gpu::handoff_vk::{GodotDevice, Probe};
+/// FRAME-HANDOFF shares memory through opaque fds, so it is Unix only: elsewhere (Windows)
+/// the handoff methods are not registered, the view sees no `handoff_enable`, and frames come
+/// as bytes.
+#[cfg(not(unix))]
+type HandoffPool = ();
 use godot::classes::RenderingServer;
 use godot::prelude::*;
 
@@ -89,7 +98,9 @@ pub struct WorldRenderer {
     /// FRAME-HANDOFF: the shared slots frames come in instead of bytes ([`Self::handoff_enable`]),
     /// and the negative control that gives each slot back the moment it is taken (before
     /// Godot's GPU copied it: the verify mode should see torn frames).
+    #[cfg_attr(not(unix), allow(dead_code))]
     handoff: Option<Arc<HandoffPool>>,
+    #[cfg_attr(not(unix), allow(dead_code))]
     early_release: bool,
     bridge: FrameBridge,
     test_frame: Option<HostedFrame>,
@@ -213,6 +224,7 @@ impl WorldRenderer {
     /// `handoff_release` once that frame has finished on its GPU.
     #[func]
     fn take_frame(&mut self) -> Variant {
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut frame = if let Some(h) = &self.hosted {
             let Some(f) = h.take_frame() else { return Variant::nil() };
             f
@@ -222,6 +234,7 @@ impl WorldRenderer {
             return Variant::nil();
         };
         let mut d = VarDictionary::new();
+        #[cfg(unix)]
         if let Some(t) = frame.handoff.take()
             && let Some(p) = &self.handoff
             && t.show() == Show::Shown
@@ -404,6 +417,33 @@ impl WorldRenderer {
         }
     }
 
+    /// ORBIT-PIVOT: an orbit drag is pressed at picture pixel `at` (negative: off the
+    /// picture); it turns about the surface the cursor is over (sky: about the focus).
+    #[func]
+    fn free_orbit_begin(&self, at: Vector2) {
+        if let Some(h) = &self.hosted {
+            let p = (at.x >= 0.0 && at.y >= 0.0).then(|| (at.x as u32, at.y as u32));
+            h.free_orbit_begin(p);
+        }
+    }
+
+    /// ORBIT-PIVOT: an orbit drag's turn by `dyaw` and tilt by `dpitch` degrees, about the
+    /// point its press found.
+    #[func]
+    fn free_orbit_drag(&self, dyaw: f64, dpitch: f64) {
+        if let Some(h) = &self.hosted {
+            h.free_orbit_drag(dyaw as f32, dpitch as f32);
+        }
+    }
+
+    /// ORBIT-PIVOT: the orbit drag is let go.
+    #[func]
+    fn free_orbit_end(&self) {
+        if let Some(h) = &self.hosted {
+            h.free_orbit_end();
+        }
+    }
+
     /// Zoom by `factor` toward the focus (under 1 moves in).
     #[func]
     fn free_zoom(&self, factor: f64) {
@@ -448,6 +488,58 @@ impl WorldRenderer {
     fn free_set_perspective(&self, perspective: bool) {
         if let Some(h) = &self.hosted {
             h.free_set_perspective(perspective);
+        }
+    }
+
+    /// Ease between the normal world and the plan, in either app camera.
+    #[func]
+    fn set_plan_mode(&self, enabled: bool) {
+        if let Some(h) = &self.hosted {
+            h.set_plan_mode(enabled);
+        }
+    }
+
+    /// Select "minimal", "volumetric" or "solid" (A, B or C). Returns "" on success.
+    #[func]
+    fn set_plan_treatment(&self, treatment: GString) -> GString {
+        use cubarium_gpu::wgpu_backend::render_core::plan::PlanTreatment;
+        let treatment = match treatment.to_string().as_str() {
+            "minimal" | "A" => PlanTreatment::Minimal,
+            "volumetric" | "B" => PlanTreatment::Volumetric,
+            "solid" | "C" => PlanTreatment::Solid,
+            other => return GString::from(format!("unknown plan treatment {other:?} (minimal, volumetric, solid)").as_str()),
+        };
+        if let Some(h) = &self.hosted {
+            h.set_plan_treatment(treatment);
+        }
+        GString::new()
+    }
+
+    /// SHADE-LIVE: the solid treatment's share of the volumetric shading, 0 to 1 (clamped),
+    /// for this session; the next frame draws with it. Not saved: the lasting value is
+    /// `[plan.solid] volumetric_shading` or the preset.
+    #[func]
+    fn set_plan_solid_shading(&self, share: f64) {
+        if let Some(h) = &self.hosted {
+            h.set_plan_solid_shading(share as f32);
+        }
+    }
+
+    /// The solid treatment's share in use (set, configured or the preset's); -1 before the
+    /// renderer is hosted.
+    #[func]
+    fn get_plan_solid_shading(&self) -> f64 {
+        self.hosted.as_ref().map_or(-1.0, |h| h.plan_solid_shading() as f64)
+    }
+
+    /// Replace the set of white plan-highlight cells in world voxel coordinates.
+    /// Pass an empty array to clear it.
+    #[func]
+    fn set_plan_highlight(&self, cells: Array<Vector3i>) {
+        if let Some(h) = &self.hosted {
+            h.set_plan_highlight(cells.iter_shared().filter_map(|v| {
+                Some([u32::try_from(v.x).ok()?, u32::try_from(v.y).ok()?, u32::try_from(v.z).ok()?])
+            }).collect());
         }
     }
 
@@ -734,6 +826,50 @@ impl WorldRenderer {
         self.hosted.as_ref().map_or_else(GString::new, |h| GString::from(h.fine_animal_draw().name()))
     }
 
+    /// MODELS-WORLD: subject `subject` ("store", "workbench", "rack", "latrine", "beacon") draws
+    /// candidate `name` (one of `building_candidates(subject)`) from the next frame on, each of
+    /// its buildings in view cross-fading; the dev menu's row. "" when taken, else why not (an
+    /// unknown subject, or no renderer yet).
+    #[func]
+    fn set_building_model(&self, subject: GString, name: GString) -> GString {
+        let Some(h) = &self.hosted else { return GString::from("the renderer has not started") };
+        match h.set_building_model(&subject.to_string(), &name.to_string()) {
+            Ok(()) => GString::new(),
+            Err(e) => GString::from(e.as_str()),
+        }
+    }
+
+    /// MODELS-WORLD: the candidate subject `subject` draws ("" before the renderer starts, or
+    /// for an unknown subject).
+    #[func]
+    fn building_model(&self, subject: GString) -> GString {
+        self.hosted.as_ref().map_or_else(GString::new, |h| GString::from(h.building_model(&subject.to_string()).as_str()))
+    }
+
+    /// MODELS-WORLD: subject `subject`'s candidates in order (empty before the renderer starts,
+    /// for an unknown subject, or with no model files).
+    #[func]
+    fn building_candidates(&self, subject: GString) -> PackedStringArray {
+        let mut out = PackedStringArray::new();
+        if let Some(h) = &self.hosted {
+            for n in h.building_candidates(&subject.to_string()) {
+                out.push(n.as_str());
+            }
+        }
+        out
+    }
+
+    /// MODELS-WORLD: draw the colony's buildings as models (true) or keep today's picture.
+    #[func]
+    fn set_buildings_enabled(&self, on: bool) {
+        if let Some(h) = &self.hosted { h.set_buildings_enabled(on); }
+    }
+
+    #[func]
+    fn buildings_enabled(&self) -> bool {
+        self.hosted.as_ref().is_some_and(|h| h.buildings_config().enabled)
+    }
+
     /// The animals' live settings: `models` (false: stamped animals, which they do not
     /// apply to), `movement` and `subpixel` asked for, `drawn_movement` and `drawn_subpixel`
     /// those the newest frame was drawn with (absent before one), and `env_movement`,
@@ -794,6 +930,25 @@ impl WorldRenderer {
             d.set("copy_ms", &s.copy_ms.to_variant());
             d.set("pack_ms", &s.pack_ms.to_variant());
             d.set("packs", &(s.packs as i64).to_variant());
+            d.set("present_wait_ms", s.present_wait_ms);
+            d.set("present_wait_max_ms", s.present_wait_max_ms);
+            d.set("present_calls", s.present_calls as i64);
+            d.set("pack_hold_ms", s.pack_hold_ms);
+            d.set("pack_hold_max_ms", s.pack_hold_max_ms);
+            d.set("pack_max_ms", s.pack_max_ms);
+            d.set("whole_paths", s.whole_paths as i64);
+            d.set("remeshed_chunks", s.remeshed_chunks as i64);
+            d.set("mesh_all_reclasses", s.mesh_all_reclasses as i64);
+            d.set("full_uploads", s.full_uploads as i64);
+            // RB-PACK: world packets the presenter adopted (world versions shown) and the
+            // chunks it installed from them (`remeshed_chunks` counts its own remeshes only).
+            d.set("adoptions", s.adoptions as i64);
+            d.set("installed_chunks", s.installed_chunks as i64);
+            // RB-PACK: each pack phase's cumulative ms (`CUBARIUM_PACK_LAPS=1`).
+            for (name, ms) in s.pack_laps.iter() {
+                d.set(format!("lap_{name}").as_str(), ms);
+            }
+
             d.set("upload_bytes", &(s.upload_bytes as i64).to_variant());
             d.set("uploads", &(s.uploads as i64).to_variant());
             d.set("snapshot_ms", &s.snapshot_ms.to_variant());
@@ -831,7 +986,35 @@ impl WorldRenderer {
                 d.set("walk_unskipped_steps_p99", i64::from(wd.unskipped_p99_steps));
             }
             d.set("handoff_frames", s.handoff_frames as i64);
+            // RF-SWITCH 4b (the render feed's bench keys, plan §7): the session post and its
+            // producer as cumulative means with their counts; the encoder's mean and max;
+            // list records and bytes, the scrub's fixed texels (running totals); the plant
+            // cells expanded; the GPU world's stages per timed frame; RSS and VRAM.
+            let mean = |ms: f64, n: u64| if n > 0 { ms / n as f64 } else { 0.0 };
+            d.set("post_ms", mean(s.snapshot_ms, s.snapshots));
+            d.set("post_updates", s.snapshots as i64);
+            d.set("producer_ms", mean(s.producer_ms, s.producers));
+            d.set("producer_updates", s.producers as i64);
+            d.set("encoder_ms", mean(s.encode_ms, s.encodes));
+            d.set("encoder_max_ms", s.encode_max_ms);
+            d.set("encodes", s.encodes as i64);
+            d.set("list_records", s.list_records as i64);
+            d.set("list_bytes", s.list_bytes as i64);
+            d.set("scrub_fixed_texels", s.scrub_fixed_texels as i64);
+            d.set("plant_cell_count", s.plant_cells as i64);
+            for (name, ms) in cubarium::sink::gpu::voxel::hosted::FEED_PASS_NAMES.iter().zip(s.feed_passes) {
+                d.set(format!("pass_{name}_ms").as_str(), ms);
+            }
+            d.set("feed_pass_n", s.feed_pass_n as i64);
+            d.set("vram_mib", s.vram_bytes as f64 / (1u64 << 20) as f64);
+            d.set("vram_peak_mib", s.vram_peak_bytes as f64 / (1u64 << 20) as f64);
+            d.set("free_fit_step", s.free_fit_step as i64);
+            d.set("free_faults", s.free_faults as i64);
+            if let Some(rss) = cubarium::render_meter::rss_bytes() {
+                d.set("rss_mib", rss as f64 / (1u64 << 20) as f64);
+            }
         }
+        #[cfg(unix)]
         if let Some(p) = &self.handoff {
             let hs = p.stats();
             d.set("handoff_gpu_frames", hs.gpu_frames as i64);
@@ -854,6 +1037,7 @@ impl WorldRenderer {
     /// well (to compare); `check_frames` the self-check's frames; `early` is the negative
     /// control (each slot given back as it is taken). Returns "" or why not (then frames keep
     /// coming as bytes).
+    #[cfg(unix)]
     #[func]
     #[allow(clippy::too_many_arguments)]
     fn handoff_enable(&mut self, instance: i64, physical: i64, device: i64, queue: i64, family: i64, verify: bool, check_frames: i64, early: bool) -> GString {
@@ -885,6 +1069,7 @@ impl WorldRenderer {
     /// (`ours_*`): `name`, `api`, `memory_fd_listed`/`_enabled`, `semaphore_fd_listed`/
     /// `_enabled`, `timeline_enabled`, `exportable`, `importable`, `uuid` (device, driver); and
     /// `same_gpu`.
+    #[cfg(unix)]
     #[func]
     fn handoff_probe(&self) -> VarDictionary {
         let mut d = VarDictionary::new();
@@ -918,6 +1103,7 @@ impl WorldRenderer {
     /// `texture_create_from_extension`, clear and copy from once, then `handoff_armed` when
     /// that frame finished on the GPU); `retire` (generations whose textures to free now, then
     /// `handoff_forget` each once a later frame finished); `failed` (said once); or {}.
+    #[cfg(unix)]
     #[func]
     fn handoff_service(&mut self) -> VarDictionary {
         let mut d = VarDictionary::new();
@@ -942,6 +1128,7 @@ impl WorldRenderer {
 
     /// Generation `generation` is wrapped and its arming frame finished on Godot's GPU (`ok`),
     /// or Godot could not wrap it (the handoff turns off).
+    #[cfg(unix)]
     #[func]
     fn handoff_armed(&self, generation: i64, ok: bool) {
         if let Some(p) = &self.handoff {
@@ -950,6 +1137,7 @@ impl WorldRenderer {
     }
 
     /// The Godot frame that copied `slot` of `generation` for `serial` finished on its GPU.
+    #[cfg(unix)]
     #[func]
     fn handoff_release(&self, generation: i64, slot: i64, serial: i64) -> bool {
         let (Some(p), Ok(slot)) = (&self.handoff, usize::try_from(slot)) else { return false };
@@ -957,6 +1145,7 @@ impl WorldRenderer {
     }
 
     /// Generation `generation`'s textures are freed and a later frame finished on Godot's GPU.
+    #[cfg(unix)]
     #[func]
     fn handoff_forget(&self, generation: i64) {
         if let Some(p) = &self.handoff {
@@ -966,6 +1155,7 @@ impl WorldRenderer {
 
     /// The view compared a self-check frame's slot with its bytes: the same, or not (then the
     /// handoff turns off and frames come as bytes).
+    #[cfg(unix)]
     #[func]
     fn handoff_checked(&self, same: bool) {
         if let Some(p) = &self.handoff {
@@ -974,6 +1164,7 @@ impl WorldRenderer {
     }
 
     /// Turn the handoff off for good: frames come as bytes from the next one on.
+    #[cfg(unix)]
     #[func]
     fn handoff_disable(&self, why: GString) {
         if let Some(p) = &self.handoff {
@@ -982,6 +1173,7 @@ impl WorldRenderer {
     }
 
     /// "none" (not asked), "starting", "arming", "checking", "on", or "off: why".
+    #[cfg(unix)]
     #[func]
     fn handoff_state(&self) -> GString {
         GString::from(self.handoff.as_ref().map_or_else(|| "none".to_string(), |p| p.state()).as_str())

@@ -404,6 +404,10 @@ fn a_vine_nest_bearing_points_where_the_nest_reflex_flies() {
         assert!(flora.cover_face(&w, vine, Face::new(12, y, 4, FaceDir::NegX), 1.0));
     }
     let mut cfg = config();
+    // A vine nest is under test: the shipped share lays on crowns only (BW-CROWNS).
+    if let Some(t) = cfg.founders[Founder::Bellwing.index()].larva.as_mut() {
+        t.vaulttree_share = 0.0;
+    }
     cfg.founders[Founder::Bellwing.index()]
         .core
         .reproduction

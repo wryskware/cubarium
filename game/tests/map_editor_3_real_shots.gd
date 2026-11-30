@@ -18,8 +18,8 @@ extends SceneTree
 
 const OS_MOUSE_PARK := Vector2(1916, 1076)
 const LEFT := 1
-## Where the scans may look: clear of the panel (x ≥ 1196) and the bottom bar.
-const OPEN := Rect2(120, 120, 1040, 780)
+## Keep world picks above the tallest stage frame and left of the tabbed panel.
+const OPEN := Rect2(120, 120, 1040, 650)
 const RUN_SPEED_INDEX := 2       # 1× water speed
 const RUN_BEFORE_S := 20.0       # the lake runs this long before the first stroke
 const AIM_ZOOM := 110.0          # voxels: the eye's distance over the shore
@@ -886,7 +886,7 @@ func run() -> void:
 	editor.show_tab("Water")
 	await settle()
 	await shot("a6-fade-water-tab", "Water tab after the fade · %s · %s" % [editor.water_stage_label.text,
-		editor.rebuild_note.text if editor.rebuild_note.visible else "no Rebuild prompt"])
+		editor.rebuild_note.text if editor.rebuild_note.is_visible_in_tree() else "no Rebuild prompt"])
 	say("strokes: live %s, fade %s" % [live, faded])
 	editor.edit({"op": "brush_water", "mode": "live"})
 	check(await answered("brush_water"), "brush water back to live")

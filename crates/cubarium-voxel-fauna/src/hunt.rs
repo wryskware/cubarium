@@ -4,7 +4,7 @@
 //! hunter of small ground prey, like a scorpion or a centipede. It replaces the P1 ambush's
 //! crown seeking while the world's [`HuntConfig::patrol`] is on, over the lanternjaw's
 //! heuristic only ([`crate::LanternjawPatrol`]), as the pack tactic does over the
-//! chorister's. Its numbers are [`HuntConfig`]'s, every one a plausible start, untuned.
+//! Veilhound's. Its numbers are [`HuntConfig`]'s, every one a plausible start, untuned.
 //!
 //! Each controller sample of a hungry lanternjaw (eating latch on):
 //!
@@ -375,30 +375,38 @@ pub(crate) fn field_cue(fv: &FloraView<'_>, cell: &cubarium_voxel_flora::FieldCe
 /// nearest by route); with no food in reach, a drawn node of the field. A square by a
 /// remembered kill ([`HuntMemory::is_productive`]) scores `1 + success_boost` times its
 /// cue and is not held fruitless. The face walked to goes to [`HuntMemory::patch_face`].
-pub(crate) fn choose_patch(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, h: &crate::Hunter) -> (f64, f64) {
+///
+/// **PATROL-FROZEN**: on either base ([`crate::own::Rules`]): its own body's memory is its
+/// write, the ledger's counters are claims; it reads the layer as its base has it.
+pub(crate) fn choose_patch<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, h: &crate::Hunter) -> (f64, f64) {
+    let a = fauna.animal(i);
     // TEMPERAMENT: the global patrol knobs at its own dials.
-    let cfg = crate::temperament::Dials::of(&fauna.config, &fauna.animals[i]).hunt(&fauna.config.hunt);
-    let tick = fauna.tick;
+    let cfg = {
+        let layer = fauna.layer();
+        crate::temperament::Dials::of(&layer.config, &a).hunt(&layer.config.hunt)
+    };
+    let tick = fauna.layer().tick;
     let v = view.config.voxel_m;
     let ring = view.config.wrap_m();
     let pm = cfg.patch_m.max(v);
     let scan = cfg.cue_scan_m.max(0.0);
     let route = route_from(fauna, i, view);
     if cfg.reachable_only && route.is_none() {
-        fauna.ledger_mut().hunt_off_route += 1;
+        fauna.defer(|f| f.ledger_mut().hunt_off_route += 1);
     }
-    let a = fauna.animals[i];
+    // The layer as its base has it, read until the pick.
+    let lay = fauna.layer();
     // Which foods mark which prey lineage's habitat. COLONIST-BODY: only a lineage the world
     // founds or holds now: a prey neither founded nor placed (the colonist in an ambient
     // world, placed only by a god tool) is no reason to patrol its foods.
     let held = |f: Founder| {
-        fauna.config.founder(f).founding_count > 0 || fauna.animals.iter().any(|o| o.founder == Some(f))
+        lay.config.founder(f).founding_count > 0 || lay.animals.iter().any(|o| o.founder == Some(f))
     };
     let lineages: Vec<Founder> = Founder::ALL.iter().copied().filter(|&f| h.hunts(f) && held(f)).collect();
     let mut weight: Vec<f64> = lineages.iter().map(|&f| attack_preference(&cfg, h, &a.hunt.image, f)).collect();
     // S2: one more cue, the scent its prey lay (its record's channels, review §4 item 3).
     // SCENT-CARRION: and the carrion it would eat ([`crate::perception::patch_channels`]).
-    let followed = a.founder.map(|f| crate::perception::patch_channels(&fauna.config, f)).unwrap_or_default();
+    let followed = a.founder.map(|f| crate::perception::patch_channels(&lay.config, f)).unwrap_or_default();
     let smells = cfg.patch_scent_weight > 0.0 && followed.iter().any(|&c| c);
     weight.push(if smells { cfg.patch_scent_weight } else { 0.0 });
     let n = weight.len();
@@ -437,14 +445,14 @@ pub(crate) fn choose_patch(fauna: &mut crate::live::Cx<'_>, i: usize, view: &Vox
             continue;
         }
         for (k, f) in lineages.iter().enumerate() {
-            let diet = fauna.config.founder(*f).diet;
-            cues[k] = diet.foods().map(|food| ground_cue(fv, fauna, g, food, cell_m2)).sum();
+            let diet = lay.config.founder(*f).diet;
+            cues[k] = diet.foods().map(|food| ground_cue(fv, &lay, g, food, cell_m2)).sum();
         }
         cues[n - 1] = if smells {
             crate::ScentChannel::ALL
                 .iter()
                 .filter(|ch| followed[ch.index()])
-                .map(|&ch| fauna.scent.level(view, ch, i64::from(g.site.x), g.site.y, g.site.z))
+                .map(|&ch| lay.scent.level(view, ch, i64::from(g.site.x), g.site.y, g.site.z))
                 .sum()
         } else {
             0.0
@@ -454,12 +462,12 @@ pub(crate) fn choose_patch(fauna: &mut crate::live::Cx<'_>, i: usize, view: &Vox
     cues[n - 1] = 0.0;
     for st in fv.stands.iter() {
         for (k, f) in lineages.iter().enumerate() {
-            let diet = fauna.config.founder(*f).diet;
+            let diet = lay.config.founder(*f).diet;
             cues[k] = diet.foods().map(|food| stand_cue(fv, st, food)).sum();
         }
         add(st.site, &cues, &mut squares);
     }
-    let foliage = lineages.iter().any(|f| fauna.config.founder(*f).diet.eats(Food::Foliage));
+    let foliage = lineages.iter().any(|f| lay.config.founder(*f).diet.eats(Food::Foliage));
     for cell in fv.field.cells().iter().filter(|_| foliage) {
         // Out of the scan, `add` drops it: skip the cue's layer read.
         let (x, z) = ((f64::from(cell.site.x) + 0.5) * v, (f64::from(cell.site.z) + 0.5) * v);
@@ -468,7 +476,7 @@ pub(crate) fn choose_patch(fauna: &mut crate::live::Cx<'_>, i: usize, view: &Vox
             continue;
         }
         for (k, f) in lineages.iter().enumerate() {
-            let diet = fauna.config.founder(*f).diet;
+            let diet = lay.config.founder(*f).diet;
             cues[k] = diet.foods().map(|food| field_cue(fv, cell, food)).sum();
         }
         add(cell.site, &cues, &mut squares);
@@ -518,7 +526,7 @@ pub(crate) fn choose_patch(fauna: &mut crate::live::Cx<'_>, i: usize, view: &Vox
             open.push(entry);
         }
     }
-    fauna.ledger_mut().hunt_unreachable_squares += unreachable;
+    fauna.defer(move |f| f.ledger_mut().hunt_unreachable_squares += unreachable);
     // Every square remembered fruitless: the memory gives way rather than strand it.
     let pool = if open.is_empty() { &mut fruitless } else { &mut open };
     // A stable order, so a draw picks the same square for the same world.
@@ -539,17 +547,17 @@ pub(crate) fn choose_patch(fauna: &mut crate::live::Cx<'_>, i: usize, view: &Vox
     match pick {
         Some(p) => {
             if explore {
-                fauna.ledger_mut().hunt_explored += 1;
+                fauna.defer(|f| f.ledger_mut().hunt_explored += 1);
             } else {
-                fauna.ledger_mut().hunt_chosen += 1;
+                fauna.defer(|f| f.ledger_mut().hunt_chosen += 1);
             }
             match (p.3, &route) {
                 (Some(j), Some(r)) => {
-                    fauna.animals[i].hunt.patch_face = Some(face_of(r, j));
+                    fauna.me_mut(i).hunt.patch_face = Some(face_of(r, j));
                     r.graph.centre(j)
                 }
                 _ => {
-                    fauna.animals[i].hunt.patch_face = None;
+                    fauna.me_mut(i).hunt.patch_face = None;
                     (p.0.0.rem_euclid(ring.x_m), p.0.1)
                 }
             }
@@ -557,7 +565,7 @@ pub(crate) fn choose_patch(fauna: &mut crate::live::Cx<'_>, i: usize, view: &Vox
         None => {
             // No food in reach: walk off in a drawn direction — on its route, a drawn node of
             // the field at least the minimum hop away.
-            fauna.ledger_mut().hunt_explored += 1;
+            fauna.defer(|f| f.ledger_mut().hunt_explored += 1);
             if let Some(r) = &route {
                 let mut far: Vec<usize> = r
                     .field
@@ -574,11 +582,11 @@ pub(crate) fn choose_patch(fauna: &mut crate::live::Cx<'_>, i: usize, view: &Vox
                     // PATH-S0: in key order, not index order (the same order today).
                     far.sort_unstable_by_key(|&j| r.graph.node_key(j));
                     let k = ((draw(DOMAIN_EXPLORE, a.id, tick, 2) * far.len() as f64) as usize).min(far.len() - 1);
-                    fauna.animals[i].hunt.patch_face = Some(face_of(r, far[k]));
+                    fauna.me_mut(i).hunt.patch_face = Some(face_of(r, far[k]));
                     return r.graph.centre(far[k]);
                 }
             }
-            fauna.animals[i].hunt.patch_face = None;
+            fauna.me_mut(i).hunt.patch_face = None;
             let angle = draw(DOMAIN_EXPLORE, a.id, tick, 2) * std::f64::consts::TAU;
             let r = 0.5 * scan.max(cfg.patch_min_hop_m);
             let depth_m = f64::from(view.config.depth) * v;
@@ -624,7 +632,7 @@ fn reach_steps(fauna: &(impl crate::live::AsSee + ?Sized), founder: Founder, v: 
 /// The hunter at `i` on its walking route graph, `None` when [`HuntConfig::reachable_only`]
 /// is off or it stands off the graph (the graph is the adult disc's; a juvenile in a gap
 /// may be off it): the callers then take main's rule.
-pub(crate) fn route_from(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>) -> Option<Route> {
+pub(crate) fn route_from<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &VoxelView<'_>) -> Option<Route> {
     route_start(fauna, i, view).map(RouteStart::route)
 }
 
@@ -646,14 +654,14 @@ impl RouteStart {
     }
 }
 
-fn route_start(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>) -> Option<RouteStart> {
-    let cfg = fauna.config.hunt;
+fn route_start<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &VoxelView<'_>) -> Option<RouteStart> {
+    let cfg = fauna.layer().config.hunt;
     if !cfg.reachable_only {
         return None;
     }
-    let a = fauna.animals[i];
+    let a = fauna.animal(i);
     let founder = a.founder?;
-    let phys = *fauna.config.founder(founder);
+    let phys = *fauna.layer().core().config.founder(founder);
     let v = view.config.voxel_m;
     let graph = fauna.routes(view, founder);
     let geometry = phys.body_at(a.body);
@@ -661,14 +669,14 @@ fn route_start(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>) 
     let own_r = cols(geometry.footprint_radius());
     let food_r = cols(geometry.footprint_radius() + geometry.mouth_reach_m);
     let from = graph.node_near(a.site, (a.pose.x, a.pose.z), own_r)?;
-    let steps = reach_steps(fauna, founder, v);
+    let steps = reach_steps(&fauna.layer(), founder, v);
     Some(RouteStart { graph, from, steps, food_r })
 }
 
 /// Where the hunter at `i` heads on its way to node `goal` at `goal_xy`: straight at it when
 /// the line is walkable on the graph, else the next node of its route there.
-fn waypoint(fauna: &mut crate::live::Cx<'_>, i: usize, graph: &Arc<RouteGraph>, from: usize, goal: usize, steps: u32) -> (f64, f64) {
-    let a = fauna.animals[i];
+fn waypoint<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, graph: &Arc<RouteGraph>, from: usize, goal: usize, steps: u32) -> (f64, f64) {
+    let a = fauna.animal(i);
     let goal_xy = graph.centre(goal);
     if from == goal || graph.walk_line_to(from, (a.pose.x, a.pose.z), goal_xy, goal) {
         return goal_xy;
@@ -723,7 +731,7 @@ pub(crate) fn eating_carrion_here(fauna: &(impl crate::live::AsSee + ?Sized), i:
     !above_meal && mouth_on_carcass(fv, view, a, &geometry)
 }
 
-pub(crate) fn meal_step(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>) -> Option<Actions> {
+pub(crate) fn meal_step<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>) -> Option<Actions> {
     meal_step_among(fauna, i, view, fv, None)
 }
 
@@ -731,23 +739,26 @@ pub(crate) fn meal_step(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelV
 /// same walk — on the route field when [`HuntConfig::reachable_only`], given up and
 /// remembered fruitless after [`HuntConfig::patrol_give_up_s`]. `None`: it is not on the
 /// hunter's route field, or remembered fruitless, or the meal step does not apply.
-pub(crate) fn meal_step_to(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, site: Site) -> Option<Actions> {
+pub(crate) fn meal_step_to<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, site: Site) -> Option<Actions> {
     meal_step_among(fauna, i, view, fv, Some(site))
 }
 
-fn meal_step_among(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, only: Option<Site>) -> Option<Actions> {
-    let a = fauna.animals[i];
-    let cfg = crate::temperament::Dials::of(&fauna.config, &a).hunt(&fauna.config.hunt);
+fn meal_step_among<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, only: Option<Site>) -> Option<Actions> {
+    let a = fauna.animal(i);
+    let cfg = {
+        let layer = fauna.layer();
+        crate::temperament::Dials::of(&layer.config, &a).hunt(&layer.config.hunt)
+    };
     if !cfg.meal_first || !a.eating || a.attached.is_some() || a.strike.is_some() {
         return None;
     }
     let founder = a.founder?;
-    let phys = *fauna.config.founder(founder);
+    let phys = *fauna.layer().core().config.founder(founder);
     phys.active_hunter()?;
     if !phys.diet.foods().any(|f| f == Food::Carrion) {
         return None;
     }
-    let tick = fauna.tick;
+    let tick = fauna.layer().tick;
     let v = view.config.voxel_m;
     let ring = view.config.wrap_m();
     let geometry = phys.body_at(a.body);
@@ -759,8 +770,8 @@ fn meal_step_among(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'
     // the way to a carcass at its base and held still on it "eating" for an hour, starving).
     // It climbs down to the carcass first.
     let on_stem = a.mobility.mode == crate::MobilityMode::Climb;
-    let get_down = |fauna: &mut crate::live::Cx<'_>| {
-        fauna.animals[i].mobility.falling = true;
+    let get_down = |fauna: &mut L| {
+        fauna.me_mut(i).mobility.falling = true;
         Actions { forward: 0.0, turn: 0.0, feed: 0.0 }
     };
     if !above_meal && mouth_on_carcass(fv, view, &a, &geometry) {
@@ -769,8 +780,8 @@ fn meal_step_among(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'
         }
         m.mode = HuntMode::Meal;
         m.samples = 0;
-        fauna.animals[i].hunt = m;
-        fauna.ledger_mut().hunt_meal_eat_samples += 1;
+        fauna.me_mut(i).hunt = m;
+        fauna.defer(|f| f.ledger_mut().hunt_meal_eat_samples += 1);
         return Some(Actions { forward: 0.0, turn: 0.0, feed: 1.0 });
     }
     let scan = cfg.carcass_scan_m.max(0.0);
@@ -781,7 +792,7 @@ fn meal_step_among(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'
         None => {
             let want = crate::perception::Want { carcasses: true, ..Default::default() };
             crate::perception::refresh(fauna, i, view, fv, None, want);
-            fauna.percept(a.id).map(|p| p.carcass_sites().collect()).unwrap_or_default()
+            fauna.percept_now(a.id).map(|p| p.carcass_sites().collect()).unwrap_or_default()
         }
     };
     let near: Vec<(Site, f64)> = sites
@@ -802,15 +813,15 @@ fn meal_step_among(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'
         return near.iter().min_by(|x, y| x.1.total_cmp(&y.1)).map(|(site, _)| {
             let (x, z) = centre(*site);
             let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (x, z));
-            head(a.pose.heading_rad, dx.atan2(dz), fauna.config.teachers.stalk, 0.0)
+            head(a.pose.heading_rad, dx.atan2(dz), fauna.layer().config.teachers.stalk, 0.0)
         });
     }
-    let leave = |fauna: &mut crate::live::Cx<'_>, mut m: HuntMemory| {
+    let leave = |fauna: &mut L, mut m: HuntMemory| {
         if m.mode == HuntMode::Meal {
             m.mode = HuntMode::Idle;
             m.samples = 0;
         }
-        fauna.animals[i].hunt = m;
+        fauna.me_mut(i).hunt = m;
     };
     if near.is_empty() {
         leave(fauna, m);
@@ -840,16 +851,16 @@ fn meal_step_among(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'
             (s, centre(s))
         }
     };
-    let cadence_s = fauna.config.manifest(founder).controller_period_s;
+    let cadence_s = fauna.layer().config.manifest(founder).controller_period_s;
     if m.mode == HuntMode::Meal {
         m.samples += 1;
         if m.samples >= samples_for(cfg.patrol_give_up_s, cadence_s) {
             let (x, z) = centre(site);
             m.remember_fruitless(x, z, tick + cubarium_voxel::ticks_at_least_one(cfg.fruitless_memory_s));
-            fauna.ledger_mut().hunt_fruitless += 1;
+            fauna.defer(|f| f.ledger_mut().hunt_fruitless += 1);
             m.mode = HuntMode::Idle;
             m.samples = 0;
-            fauna.animals[i].hunt = m;
+            fauna.me_mut(i).hunt = m;
             return None;
         }
     } else {
@@ -858,7 +869,7 @@ fn meal_step_among(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'
         m.escape = 0;
     }
     // Walking: the teachers' escape from a refused motor, else toward the carcass.
-    let t = fauna.config.teachers;
+    let t = fauna.layer().config.teachers;
     let fb = a.founder_state.feedback;
     let refused = fb.attempted_equivalent > 0.0 && fb.delivered_equivalent / fb.attempted_equivalent < t.motor_refused;
     if refused && m.escape == 0 {
@@ -875,34 +886,34 @@ fn meal_step_among(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'
         // and circle (the Veilhound at 1.4 m/s did, on a carcass a step up).
         let (cx, cz) = centre(site);
         let (ex, ez) = ring.delta((a.pose.x, a.pose.z), (cx, cz));
-        let interval_m = fauna.config.manifest(founder).cruise_m_per_s * founder.manifest().cadence_ticks() as f64 * cubarium_voxel::DT;
+        let interval_m = fauna.layer().config.manifest(founder).cruise_m_per_s * founder.manifest().cadence_ticks() as f64 * cubarium_voxel::DT;
         let left = (ex * ex + ez * ez).sqrt().max(v);
         let forward = if interval_m > 0.0 { (left / interval_m).min(1.0) } else { 1.0 };
         head(a.pose.heading_rad, dx.atan2(dz), forward, 0.0)
     };
-    fauna.animals[i].hunt = m;
-    fauna.ledger_mut().hunt_meal_walk_samples += 1;
+    fauna.me_mut(i).hunt = m;
+    fauna.defer(|f| f.ledger_mut().hunt_meal_walk_samples += 1);
     Some(act)
 }
 
 /// The point a travelling patroller heads for on its way to [`HuntMemory::patch_face`]
 /// ([`waypoint`]); `None` off the route rule, off the graph, or with no face (straight at
 /// the patch, main's rule).
-fn travel_point(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>) -> Option<(f64, f64)> {
-    let cfg = fauna.config.hunt;
+fn travel_point<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &VoxelView<'_>) -> Option<(f64, f64)> {
+    let cfg = fauna.layer().config.hunt;
     if !cfg.reachable_only {
         return None;
     }
-    let a = fauna.animals[i];
+    let a = fauna.animal(i);
     let (x, y, z) = a.hunt.patch_face?;
     let founder = a.founder?;
-    let phys = *fauna.config.founder(founder);
+    let phys = *fauna.layer().core().config.founder(founder);
     let v = view.config.voxel_m;
     let graph = fauna.routes(view, founder);
     let goal = graph.face(Site { x, y, z })?;
     let own_r = (phys.body_at(a.body).footprint_radius() / v).ceil().max(0.0) as u32;
     let from = graph.node_near(a.site, (a.pose.x, a.pose.z), own_r)?;
-    let steps = reach_steps(fauna, founder, v);
+    let steps = reach_steps(&fauna.layer(), founder, v);
     Some(waypoint(fauna, i, &graph, from, goal, steps))
 }
 
@@ -929,29 +940,41 @@ pub(crate) fn remember_kill(fauna: &mut crate::live::Cx<'_>, striker: u64, x: f6
 
 /// The patrol's answer for the due body at `i` — its held actions and its lure — or
 /// `None` to leave its controller's (the patrol off, no hunter table, riding, striking).
-pub(crate) fn steer(
-    fauna: &mut crate::live::Cx<'_>,
+///
+/// **PATROL-FROZEN**: on either base ([`crate::own::Rules`]), as the seedporter's catch
+/// ([`catch_step`]). A lanternjaw's decision in the controller stage's parallel pass runs it
+/// on the frozen view: its own body (its [`HuntMemory`]) and percept record are its writes;
+/// the ledger's counters, the funnel's count and the route-field stats are claims; the shared
+/// caches it reads (its lineage's route graph, this tick's carcass faces, the beacons) are
+/// warmed before the pass (`step::controllers::warm`). It took the live layer
+/// (`Own::with_live`), which threw every lanternjaw's frozen decision away and decided it
+/// again in the serial lane. The Veilhound's pack tactic still calls it on the live layer.
+pub(crate) fn steer<L: crate::own::Rules + ?Sized>(
+    fauna: &mut L,
     i: usize,
     view: &VoxelView<'_>,
     fv: &FloraView<'_>,
     occupancy: Option<crate::senses::Occ<'_>>,
 ) -> Option<(Actions, f64)> {
-    let a = fauna.animals[i];
+    let a = fauna.animal(i);
     // TEMPERAMENT: the global patrol knobs at its own dials.
-    let cfg = crate::temperament::Dials::of(&fauna.config, &a).hunt(&fauna.config.hunt);
+    let cfg = {
+        let layer = fauna.layer();
+        crate::temperament::Dials::of(&layer.config, &a).hunt(&layer.config.hunt)
+    };
     if !cfg.patrol {
         return None;
     }
     let founder = a.founder?;
-    let phys = *fauna.config.founder(founder);
+    let phys = *fauna.layer().config.founder(founder);
     let h = phys.active_hunter()?;
     if a.attached.is_some() || a.strike.is_some() {
         return None;
     }
-    let tick = fauna.tick;
+    let tick = fauna.layer().tick;
     let _v = view.config.voxel_m;
     let ring = view.config.wrap_m();
-    let cadence_s = fauna.config.manifest(founder).controller_period_s;
+    let cadence_s = fauna.layer().config.manifest(founder).controller_period_s;
     let samples_of = |s: f64| -> u32 {
         if cadence_s > 0.0 && s.is_finite() {
             (s / cadence_s).ceil().clamp(1.0, f64::from(u32::MAX)) as u32
@@ -966,7 +989,7 @@ pub(crate) fn steer(
     let ambush = Actions { feed: if cfg.wait_strikes { 1.0 } else { 0.0 }, ..still };
     // Fed: digest where it stands.
     if !a.eating {
-        fauna.animals[i].hunt.mode = HuntMode::Idle;
+        fauna.me_mut(i).hunt.mode = HuntMode::Idle;
         return Some((still, 0.0));
     }
     // HUNTER-MEAL: a usable carcass at its mouth or one it can walk to comes first.
@@ -975,7 +998,7 @@ pub(crate) fn steer(
     }
 
     // 1. Senses: the size-eligible prey it sees or feels, and its encounters.
-    let pc = fauna.config.predation;
+    let pc = fauna.layer().config.predation;
     let (fx, fz) = a.pose.forward();
     let (rx, rz) = (fz, -fx);
     let mut met = [false; Founder::COUNT];
@@ -988,13 +1011,13 @@ pub(crate) fn steer(
     // through the same reach, sight range and tremor radius.
     crate::perception::refresh(fauna, i, view, fv, occupancy, crate::perception::Want { prey: true, ..Default::default() });
     let tracks: Vec<crate::Track> = fauna
-        .percept(a.id)
+        .percept_now(a.id)
         .map(|p| p.tracks().iter().filter(|t| t.class == crate::perception::class::PREY).copied().collect())
         .unwrap_or_default();
     let mut target_id: Option<u64> = None;
     for t in &tracks {
-        let Some(o) = fauna.animal_by_id(t.id).copied() else { continue };
-        if !crate::is_prey_of(&fauna.config, &a, &o) {
+        let Some(o) = fauna.layer().animal_by_id(t.id).copied() else { continue };
+        if !crate::is_prey_of(&fauna.layer().config, &a, &o) {
             continue;
         }
         let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (t.x, t.z));
@@ -1009,7 +1032,7 @@ pub(crate) fn steer(
         }
         let Some(pf) = o.founder else { continue };
         met[pf.index()] = true;
-        if !accepts(&fauna.config, &a, &o, tick) {
+        if !accepts(&fauna.layer().config, &a, &o, tick) {
             declined[pf.index()] = true;
             continue;
         }
@@ -1030,26 +1053,28 @@ pub(crate) fn steer(
             }
         }
     }
-    fauna.animals[i].hunt.meet(&cfg, tick, &met, cadence_s);
-    for (k, &m) in met.iter().enumerate() {
-        if m {
-            fauna.ledger_mut().hunt_encounter_s_by_prey[k] += cadence_s;
+    fauna.me_mut(i).hunt.meet(&cfg, tick, &met, cadence_s);
+    fauna.defer(move |f| {
+        for (k, &m) in met.iter().enumerate() {
+            if m {
+                f.ledger_mut().hunt_encounter_s_by_prey[k] += cadence_s;
+            }
+            if declined[k] {
+                f.ledger_mut().hunt_declined_s_by_prey[k] += cadence_s;
+            }
         }
-        if declined[k] {
-            fauna.ledger_mut().hunt_declined_s_by_prey[k] += cadence_s;
-        }
-    }
+    });
 
     // 2. Engage: a prey in sight, then prey tremor.
     if let Some((d, dx, dz)) = target {
         let geometry = phys.body_at(a.body);
         let in_reach = (h.jaw_forward_length_fraction + h.strike_reach_length_fraction) * geometry.length_m;
-        let forward = if d <= in_reach { 0.0 } else { fauna.config.teachers.stalk };
-        let m = &mut fauna.animals[i].hunt;
+        let forward = if d <= in_reach { 0.0 } else { fauna.layer().config.teachers.stalk };
+        let m = &mut fauna.me_mut(i).hunt;
         m.mode = HuntMode::Wait;
         m.patch = (a.pose.x, a.pose.z);
         m.samples = 0;
-        fauna.ledger_mut().hunt_engaged_samples += 1;
+        fauna.defer(|f| f.ledger_mut().hunt_engaged_samples += 1);
         if let Some(id) = target_id {
             crate::perception::approach(fauna, a.id, id);
         }
@@ -1057,17 +1082,17 @@ pub(crate) fn steer(
     }
     if tremor[0] + tremor[1] >= cfg.tremor_turn && tremor[0] + tremor[1] > 0.0 {
         let turn = if tremor[0] > tremor[1] { -1.0 } else { 1.0 };
-        let m = &mut fauna.animals[i].hunt;
+        let m = &mut fauna.me_mut(i).hunt;
         m.mode = HuntMode::Wait;
         m.patch = (a.pose.x, a.pose.z);
         m.samples = 0;
-        fauna.ledger_mut().hunt_engaged_samples += 1;
+        fauna.defer(|f| f.ledger_mut().hunt_engaged_samples += 1);
         return Some((Actions { forward: 0.0, turn, feed: 1.0 }, lit));
     }
 
     // MIMIC: the same patrol holds beside flowers by day, after prey and meals win.
     if phys.lure_daylight
-        && fauna.night.since_set_h.is_infinite()
+        && fauna.layer().night.since_set_h.is_infinite()
         && view.config.day.mode != cubarium_voxel::weather::DayMode::Off
     {
         if let Some(go) = flower_ambush(fauna, i, view) {
@@ -1077,17 +1102,17 @@ pub(crate) fn steer(
 
     // 3. The patrol.
     let forget_at = tick + cubarium_voxel::ticks_at_least_one(cfg.fruitless_memory_s);
-    let mut m = fauna.animals[i].hunt;
+    let mut m = fauna.animal(i).hunt;
     if m.mode == HuntMode::Wait {
         m.samples += 1;
         if m.samples < samples_of(cfg.patch_wait_s) {
-            fauna.animals[i].hunt = m;
-            fauna.ledger_mut().hunt_wait_samples += 1;
+            fauna.me_mut(i).hunt = m;
+            fauna.defer(|f| f.ledger_mut().hunt_wait_samples += 1);
             return Some((ambush, lit));
         }
         // A fruitless wait: remember the patch and choose the next.
         m.remember_fruitless(m.patch.0, m.patch.1, forget_at);
-        fauna.ledger_mut().hunt_fruitless += 1;
+        fauna.defer(|f| f.ledger_mut().hunt_fruitless += 1);
         m.mode = HuntMode::Idle;
     }
     if m.mode == HuntMode::Travel {
@@ -1096,28 +1121,28 @@ pub(crate) fn steer(
         if d <= cfg.patch_arrive_m {
             m.mode = HuntMode::Wait;
             m.samples = 0;
-            fauna.animals[i].hunt = m;
-            fauna.ledger_mut().hunt_wait_samples += 1;
+            fauna.me_mut(i).hunt = m;
+            fauna.defer(|f| f.ledger_mut().hunt_wait_samples += 1);
             return Some((ambush, lit));
         }
         m.samples += 1;
         if m.samples >= samples_of(cfg.patrol_give_up_s) {
             m.remember_fruitless(m.patch.0, m.patch.1, forget_at);
-            fauna.ledger_mut().hunt_fruitless += 1;
+            fauna.defer(|f| f.ledger_mut().hunt_fruitless += 1);
             m.mode = HuntMode::Idle;
         }
     }
     if m.mode == HuntMode::Idle {
-        fauna.animals[i].hunt = m;
+        fauna.me_mut(i).hunt = m;
         let patch = choose_patch(fauna, i, view, fv, &h);
-        m = fauna.animals[i].hunt;
+        m = fauna.animal(i).hunt;
         m.patch = patch;
         m.mode = HuntMode::Travel;
         m.samples = 0;
         m.escape = 0;
     }
     // Walking: the teachers' escape from a refused motor, else straight for the patch.
-    let t = fauna.config.teachers;
+    let t = fauna.layer().config.teachers;
     let fb = a.founder_state.feedback;
     let refused = fb.attempted_equivalent > 0.0 && fb.delivered_equivalent / fb.attempted_equivalent < t.motor_refused;
     if refused && m.escape == 0 {
@@ -1129,27 +1154,29 @@ pub(crate) fn steer(
         Actions { forward: t.escape_creep, turn: side, feed: 0.0 }
     } else {
         // HUNTER-MEAL: along its route graph where the straight line is not walkable.
-        fauna.animals[i].hunt = m;
+        fauna.me_mut(i).hunt = m;
         let go = travel_point(fauna, i, view).unwrap_or(m.patch);
         let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (go.0, go.1));
         head(a.pose.heading_rad, dx.atan2(dz), 1.0, 0.0)
     };
-    fauna.animals[i].hunt = m;
-    fauna.ledger_mut().hunt_travel_samples += 1;
+    fauna.me_mut(i).hunt = m;
+    fauna.defer(|f| f.ledger_mut().hunt_travel_samples += 1);
     Some((act, 0.0))
 }
 /// Choose a reachable flower-side patch instead of a dark detritivore patch by day.
-fn flower_ambush(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>) -> Option<Actions> {
-    let a = fauna.animals[i];
-    let phys = *fauna.config.founder(a.founder?);
+fn flower_ambush<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &VoxelView<'_>) -> Option<Actions> {
+    let a = fauna.animal(i);
+    let phys = *fauna.layer().config.founder(a.founder?);
     let radius = phys.flower_ambush_m;
     if radius <= 0.0 {
         return None;
     }
     let v = view.config.voxel_m;
     let ring = view.config.wrap_m();
-    let light_m = fauna.config.founder(Founder::Bellwing).senses.light_m;
+    let light_m = fauna.layer().config.founder(Founder::Bellwing).senses.light_m;
+    let cue_scan_m = fauna.layer().config.hunt.cue_scan_m;
     let mut flowers: Vec<_> = fauna
+        .layer()
         .beacons
         .list()
         .iter()
@@ -1157,7 +1184,7 @@ fn flower_ambush(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>
         .filter_map(|b| {
             let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (b.x, b.z));
             let d = dx.hypot(dz);
-            (d <= fauna.config.hunt.cue_scan_m).then_some((d, *b))
+            (d <= cue_scan_m).then_some((d, *b))
         })
         .collect();
     flowers.sort_by(|x, y| {
@@ -1171,11 +1198,11 @@ fn flower_ambush(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>
     let mut route: Option<Route> = None;
     for (d, b) in flowers {
         if d <= radius && (b.y_m - a.pose.y_m).abs() <= light_m {
-            let m = &mut fauna.animals[i].hunt;
+            let m = &mut fauna.me_mut(i).hunt;
             m.mode = HuntMode::Wait;
             m.patch = (a.pose.x, a.pose.z);
             m.samples = 0;
-            fauna.ledger_mut().hunt_wait_samples += 1;
+            fauna.defer(|f| f.ledger_mut().hunt_wait_samples += 1);
             return Some(Actions {
                 forward: 0.0,
                 turn: 0.0,
@@ -1205,7 +1232,7 @@ fn flower_ambush(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>
             let j = pick(&mut r.graph.nodes_around((b.x, b.z), radius));
             debug_assert_eq!(j, pick(&mut r.field.keys().copied()), "PATH-S6: the ambush node picked off the columns differs from the scan of the field");
             j.map(|j| (r.graph.centre(j), Some(j)))
-        } else if !fauna.config.hunt.reachable_only && (b.y_m - a.pose.y_m).abs() <= light_m {
+        } else if !fauna.layer().config.hunt.reachable_only && (b.y_m - a.pose.y_m).abs() <= light_m {
             Some(((b.x, b.z), None))
         } else {
             None
@@ -1215,16 +1242,16 @@ fn flower_ambush(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>
             (Some(r), Some(j)) => waypoint(fauna, i, &r.graph, r.from, j, r.steps),
             _ => patch,
         };
-        let m = &mut fauna.animals[i].hunt;
+        let m = &mut fauna.me_mut(i).hunt;
         m.mode = HuntMode::Travel;
         m.patch = patch;
         m.samples = 0;
         let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (go.0, go.1));
-        fauna.ledger_mut().hunt_travel_samples += 1;
+        fauna.defer(|f| f.ledger_mut().hunt_travel_samples += 1);
         return Some(head(
             a.pose.heading_rad,
             dx.atan2(dz),
-            fauna.config.teachers.stalk,
+            fauna.layer().config.teachers.stalk,
             0.0,
         ));
     }
@@ -1233,14 +1260,21 @@ fn flower_ambush(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>
 
 /// A fruit eater takes an insect in reach (a bellwing, or a small lanternjaw juvenile), or
 /// makes a bounded detour to sensed low visitors.
-pub(crate) fn catch_step(
-    fauna: &mut crate::live::Cx<'_>,
+///
+/// **FAUNA-MAPS stage 1**: on either base ([`crate::own::Rules`]). A body's decision in the
+/// controller stage's parallel pass runs it on the frozen view: its own body and percept record
+/// are its writes, the ledger's counters and the route-field stats are claims, and the shared
+/// caches it reads (the route graph, this tick's carcass faces) are warmed before the pass
+/// (`step::controllers::warm`). It took the live layer (`Own::with_live`), which threw every
+/// seedporter's frozen decision away and decided it again in the serial lane.
+pub(crate) fn catch_step<L: crate::own::Rules + ?Sized>(
+    fauna: &mut L,
     i: usize,
     view: &VoxelView<'_>,
     fv: &FloraView<'_>,
 ) -> Option<Actions> {
-    let a = fauna.animals[i];
-    let phys = *fauna.config.founder(a.founder?);
+    let a = fauna.animal(i);
+    let phys = *fauna.layer().core().config.founder(a.founder?);
     if !phys.catch_bellwings
         || !a.eating
         || a.attached.is_some()
@@ -1275,16 +1309,17 @@ pub(crate) fn catch_step(
         && a.mobility.perch.is_some_and(|p| matches!(p.anchor, crate::PerchAnchor::Vine(_)))
     {
         if a.mobility.mode != crate::MobilityMode::Perched { return None; }
-        let prey = crate::step::prey_in_capsule(fauna, i, view, &geometry, &h)?;
+        let prey = crate::step::prey_in_capsule(&fauna.layer(), i, view, &geometry, &h)?;
         crate::perception::approach(fauna, a.id, prey);
         return Some(Actions { forward: 0.0, turn: 0.0, feed: 1.0 });
     }
-    let target = catch_wait_target(fauna, i, view, &geometry, &h);
+    let target = catch_wait_target(&fauna.layer(), i, view, &geometry, &h);
     let Some((_, dx, dz, id)) = target else {
         return catch_foray(fauna, i, view, fv);
     };
-    fauna.animals[i].hunt.mode = HuntMode::Wait;
-    fauna.animals[i].hunt.samples = 0;
+    let m = &mut fauna.me_mut(i).hunt;
+    m.mode = HuntMode::Wait;
+    m.samples = 0;
     crate::perception::approach(fauna, a.id, id);
     Some(head(a.pose.heading_rad, dx.atan2(dz), 0.0, 1.0))
 }
@@ -1358,44 +1393,50 @@ pub(crate) fn catch_waits(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, 
 /// Fruit stays the staple. A hungry ground forager without fruit at its mouth
 /// makes a short detour only to a dense cluster it actually saw, at catch height.
 /// Fruitless detours use the same patch memory as ordinary hunting.
-fn catch_foray(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>) -> Option<Actions> {
-    let a = fauna.animals[i];
+fn catch_foray<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>) -> Option<Actions> {
+    let a = fauna.animal(i);
     let founder = a.founder?;
-    let phys = *fauna.config.founder(founder);
+    let phys = *fauna.layer().core().config.founder(founder);
     if phys.catch_foray_m <= 0.0 || phys.catch_foray_s <= 0.0
         || a.mobility.mode != crate::MobilityMode::Ground
         || crate::step::glider_fruit_in_reach(view, fv, &a, &phys).is_some()
     {
-        fauna.animals[i].hunt.samples = 0;
-        fauna.animals[i].hunt.mode = HuntMode::Idle;
+        let m = &mut fauna.me_mut(i).hunt;
+        m.samples = 0;
+        m.mode = HuntMode::Idle;
         return None;
     }
     let ring = view.config.wrap_m();
-    let cfg = fauna.config.hunt;
-    let now = fauna.tick;
-    let memory = cubarium_voxel::ticks_at_least_one(fauna.config.perception.give_up_s);
-    let p = fauna.side.percepts.get(&a.id)?;
+    let (cfg, now, memory) = {
+        let layer = fauna.layer();
+        (layer.config.hunt, layer.tick, cubarium_voxel::ticks_at_least_one(layer.config.perception.give_up_s))
+    };
     let list = phys.active_hunter()?;
-    let mut targets: Vec<_> = p.tracks.iter().take(usize::from(p.n))
-        .filter(|t| t.known && Founder::ALL.get(usize::from(t.lineage)).is_some_and(|&f| list.hunts(f))
-            && t.modes & crate::perception::SIGHT != 0 && now.saturating_sub(t.tick) <= memory)
-        .filter_map(|t| {
-            let prey = fauna.animals.iter().find(|b| b.id == t.id)?;
-            if !crate::is_prey_of(&fauna.config, &a, prey)
-                || a.hunt.is_fruitless(&cfg, t.x, t.z, now, ring) { return None; }
-            let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (t.x, t.z));
-            let d = dx.hypot(dz);
-            (d <= phys.catch_foray_m).then_some((d, *t))
-        }).collect();
+    let mut targets: Vec<_> = {
+        let layer = fauna.layer();
+        let p = fauna.percept_now(a.id)?;
+        p.tracks.iter().take(usize::from(p.n))
+            .filter(|t| t.known && Founder::ALL.get(usize::from(t.lineage)).is_some_and(|&f| list.hunts(f))
+                && t.modes & crate::perception::SIGHT != 0 && now.saturating_sub(t.tick) <= memory)
+            .filter_map(|t| {
+                let prey = layer.animals.iter().find(|b| b.id == t.id)?;
+                if !crate::is_prey_of(&layer.config, &a, prey)
+                    || a.hunt.is_fruitless(&cfg, t.x, t.z, now, ring) { return None; }
+                let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (t.x, t.z));
+                let d = dx.hypot(dz);
+                (d <= phys.catch_foray_m).then_some((d, *t))
+            }).collect()
+    };
     if targets.is_empty() || (targets.len() as f64) < phys.catch_foray_min {
-        fauna.animals[i].hunt.mode = HuntMode::Idle;
-        fauna.animals[i].hunt.samples = 0;
+        let m = &mut fauna.me_mut(i).hunt;
+        m.mode = HuntMode::Idle;
+        m.samples = 0;
         return None;
     }
     targets.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.id.cmp(&b.1.id)));
     let cadence_s = founder.manifest().cadence_ticks() as f64 / f64::from(crate::TICK_HZ);
     if a.hunt.mode == HuntMode::Travel && a.hunt.samples >= samples_for(phys.catch_foray_s, cadence_s) {
-        let m = &mut fauna.animals[i].hunt;
+        let m = &mut fauna.me_mut(i).hunt;
         m.remember_fruitless(a.hunt.patch.0, a.hunt.patch.1,
             now + cubarium_voxel::ticks_at_least_one(cfg.fruitless_memory_s));
         m.mode = HuntMode::Idle;
@@ -1426,7 +1467,7 @@ fn catch_foray(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, 
             Some((target.x, target.z))
         } else { None };
         let Some((x, z)) = goal else { continue };
-        let m = &mut fauna.animals[i].hunt;
+        let m = &mut fauna.me_mut(i).hunt;
         if m.mode != HuntMode::Travel { m.samples = 0; }
         m.mode = HuntMode::Travel;
         m.samples = m.samples.saturating_add(1);

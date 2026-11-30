@@ -21,11 +21,12 @@
 //! window aside: the live grid covers the whole ring, which a windowed build's observers
 //! read the same). Exact: no knob.
 
-use std::collections::HashMap;
 use std::ops::Range;
 
+use rustc_hash::FxHashMap;
+
 use cubarium_voxel::VoxelView;
-use cubarium_voxel_flora::{FaceLayer, FloraView, Ground, MAX_FOLIAGE_LAYERS, Site, Species};
+use cubarium_voxel_flora::{FaceLayer, FloraView, Ground, MAX_FOLIAGE_LAYERS, Site, Species, TouchCursor};
 
 use super::{
     BODY_BIT, Band, CellOccupancy, ENV_MASK, ENV_TRUNK, Fine, LayerDisc, POOL_BIT, StandDiscs, bands_of,
@@ -57,15 +58,29 @@ impl Flavour {
     }
 }
 
+/// A run of [`LiveGrid::discs`], `start..end`: a `Range` that is `Copy`, so the records move
+/// in place under a spread plant step's splices (PLANT-SPREAD D).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DiscRun {
+    start: u32,
+    end: u32,
+}
+
+impl DiscRun {
+    fn len(&self) -> usize {
+        (self.end - self.start) as usize
+    }
+}
+
 /// A stand as the grid last laid it.
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 struct Laid {
     key: (Site, FaceLayer),
     species: Species,
     wood: u64,
     stock: [u64; MAX_FOLIAGE_LAYERS],
     /// Its discs in [`LiveGrid::discs`].
-    discs: Range<u32>,
+    discs: DiscRun,
     /// The widest disc's half-width in cells: the box its discs can touch.
     span: i64,
 }
@@ -128,12 +143,17 @@ impl Slab {
 /// re-lays only the bodies that moved.
 #[derive(Clone, Debug, Default)]
 struct Bodies {
-    /// Nonempty cells only; the dense occupancy byte remains the query path.
-    count: HashMap<usize, u8>,
+    /// Nonempty cells only; the dense occupancy byte remains the query path. FxHash: the
+    /// keys are cell indices, hashed on the sim path every stage (SIM-SMALL).
+    count: FxHashMap<usize, u8>,
     /// Sorted by id (the animals are).
     slabs: Vec<Slab>,
     /// Scratch: the stage's slabs.
     next: Vec<Slab>,
+    /// Scratch: a moved slab's columns before and after, kept between stages so that a
+    /// body's move allocates nothing (SIM-SMALL).
+    was: Vec<(i64, i64)>,
+    now: Vec<(i64, i64)>,
 }
 
 impl Bodies {
@@ -146,11 +166,13 @@ impl Bodies {
     /// Add or take away one slab's bodies, cell by cell, and set each cell's bits from its
     /// count.
     fn apply(&mut self, cells: &mut [u8], c: &cubarium_voxel::Config, slab: &Slab, add: bool, bits: (u8, u8)) {
-        let mut columns = Vec::new();
+        let mut columns = std::mem::take(&mut self.was);
+        columns.clear();
         slab.for_each_column(c, |x, z| columns.push((x, z)));
-        for col in columns {
+        for &col in &columns {
             self.apply_column(cells, c, slab, col, add, bits);
         }
+        self.was = columns;
     }
 
     /// A body moved from slab `o` to slab `n`: when both span the same layers, only the
@@ -161,7 +183,9 @@ impl Bodies {
             self.apply(cells, c, n, true, bits);
             return;
         }
-        let (mut was, mut now) = (Vec::new(), Vec::new());
+        let (mut was, mut now) = (std::mem::take(&mut self.was), std::mem::take(&mut self.now));
+        was.clear();
+        now.clear();
         o.for_each_column(c, |x, z| was.push((x, z)));
         n.for_each_column(c, |x, z| now.push((x, z)));
         was.sort_unstable();
@@ -176,6 +200,7 @@ impl Bodies {
                 self.apply_column(cells, c, n, col, true, bits);
             }
         }
+        (self.was, self.now) = (was, now);
     }
 
     fn apply_column(
@@ -213,6 +238,9 @@ struct PoolIndex {
     runs: Vec<(u32, u32, f64)>,
     /// Per ground entry, its run's slot in `runs`, or `u32::MAX` for none.
     slot: Vec<u32>,
+    /// Per run, its ground entry: `slot` inverted, kept beside it (GRID-BY-LIST) so that a
+    /// re-cut reads and writes only the runs, not every ground entry.
+    owner: Vec<u32>,
 }
 
 /// The cells `from..to` a ground entry's pool reaches and its top, as [`Band::lay_pools`]
@@ -250,13 +278,118 @@ impl PoolIndex {
         }
         let mut fill = col_start.clone();
         let mut out = vec![(0, 0, 0.0); runs.len()];
+        let mut owner = vec![u32::MAX; runs.len()];
         let mut slot = vec![u32::MAX; ground.len()];
         for (col, gi, run) in runs {
             out[fill[col] as usize] = run;
+            owner[fill[col] as usize] = gi as u32;
             slot[gi] = fill[col];
             fill[col] += 1;
         }
-        PoolIndex { col_start, runs: out, slot }
+        PoolIndex { col_start, runs: out, slot, owner }
+    }
+
+    /// Each run's entry again from `slot`, after the entries were renumbered (an arrival
+    /// merged into the keys).
+    fn reown(&mut self) {
+        self.owner.clear();
+        self.owner.resize(self.runs.len(), u32::MAX);
+        for (gi, &s) in self.slot.iter().enumerate() {
+            if s != u32::MAX {
+                self.owner[s as usize] = gi as u32;
+            }
+        }
+    }
+
+    /// **This index after pools came or went** (PLANT-SPREAD F): `came_went` lists `(entry,
+    /// its run now or `None`)` for entries whose pool came or went, over the ground `keys`
+    /// this index's `slot` already follows (the same sites; every other entry's run already
+    /// current). Brought to what [`PoolIndex::build`] gives, by copying the untouched columns'
+    /// runs whole and merging only the touched columns'. GRID-BY-LIST: in place, through the
+    /// kept `owner`: the runs and their owners are copied, the column starts shifted from the
+    /// first touched column on, and only the moved runs' entries' slots written; no list as
+    /// long as the ground is read or copied.
+    fn reshape(&mut self, keys: &[(Site, u64)], came_went: &[(usize, Option<(u32, u32, f64)>)], width: usize) {
+        debug_assert_eq!(self.owner.len(), self.runs.len(), "the owners follow the runs");
+        let plane = self.col_start.len().saturating_sub(1);
+        let col_of = |gi: usize| keys[gi].0.z as usize * width + keys[gi].0.x as usize;
+        let mut edits: Vec<(usize, u32, Option<(u32, u32, f64)>)> = came_went.iter().map(|&(gi, run)| (col_of(gi), gi as u32, run)).collect();
+        edits.sort_unstable_by_key(|e| (e.0, e.1));
+        let (old_runs, owner) = (std::mem::take(&mut self.runs), std::mem::take(&mut self.owner));
+        let mut runs: Vec<(u32, u32, f64)> = Vec::with_capacity(old_runs.len() + edits.len());
+        let mut owners: Vec<u32> = Vec::with_capacity(old_runs.len() + edits.len());
+        // `col_start` is shifted in place: an entry past the column being merged is still the
+        // old start when it is read.
+        let col_start = &mut self.col_start;
+        let mut delta: i64 = 0;
+        let (mut copied, mut next_col) = (0usize, 0usize);
+        let mut first_moved: Option<usize> = None;
+        let mut e = 0;
+        while e < edits.len() {
+            let col = edits[e].0;
+            let end = e + edits[e..].iter().take_while(|x| x.0 == col).count();
+            let (a, b) = (col_start[col] as usize, col_start[col + 1] as usize);
+            runs.extend_from_slice(&old_runs[copied..a]);
+            owners.extend_from_slice(&owner[copied..a]);
+            if delta != 0 {
+                for k in next_col..=col {
+                    col_start[k] = (i64::from(col_start[k]) + delta) as u32;
+                }
+            }
+            first_moved.get_or_insert(runs.len());
+            // The column's runs and its edits, merged in entry order.
+            let mut old = (a..b).peekable();
+            let mut new = edits[e..end].iter().peekable();
+            loop {
+                match (old.peek().copied(), new.peek().copied()) {
+                    (Some(r), Some(&(_, gi, run))) if owner[r] >= gi => {
+                        if owner[r] == gi {
+                            old.next();
+                        }
+                        new.next();
+                        if let Some(run) = run {
+                            runs.push(run);
+                            owners.push(gi);
+                        }
+                    }
+                    (Some(r), _) => {
+                        old.next();
+                        runs.push(old_runs[r]);
+                        owners.push(owner[r]);
+                    }
+                    (None, Some(&(_, gi, run))) => {
+                        new.next();
+                        if let Some(run) = run {
+                            runs.push(run);
+                            owners.push(gi);
+                        }
+                    }
+                    (None, None) => break,
+                }
+            }
+            let len = runs.len() - col_start[col] as usize;
+            delta += len as i64 - (b - a) as i64;
+            copied = b;
+            next_col = col + 1;
+            e = end;
+        }
+        runs.extend_from_slice(&old_runs[copied..]);
+        owners.extend_from_slice(&owner[copied..]);
+        if delta != 0 {
+            for k in next_col..=plane {
+                col_start[k] = (i64::from(col_start[k]) + delta) as u32;
+            }
+        }
+        for &(gi, run) in came_went {
+            if run.is_none() {
+                self.slot[gi] = u32::MAX;
+            }
+        }
+        for (r, &gi) in owners.iter().enumerate().skip(first_moved.unwrap_or(owners.len())) {
+            self.slot[gi as usize] = r as u32;
+        }
+        self.runs = runs;
+        self.owner = owners;
     }
 
     #[inline]
@@ -283,6 +416,9 @@ pub(crate) struct LiveGrid {
     volume: Bodies,
     /// Per column, scratch: dirty this stage.
     mask: Vec<bool>,
+    /// PLANT-SPREAD F: whether the last patch read the ground from the change list's sites
+    /// (the oracle's `ground_listed` row).
+    ground_by_list: bool,
     /// The ground-cover field's change log as laid (GROUNDCOVER-3): the cells it lists since
     /// dirty their columns, which are re-laid like a moved stand's.
     field: cubarium_voxel_flora::FieldCursor,
@@ -293,6 +429,41 @@ pub(crate) struct LiveGrid {
     pub(crate) relaid: u64,
     /// Patches whose stands were compared in place.
     pub(crate) in_place: u64,
+    /// FAUNA-MAPS M2 (PLANT-CLOCK): where the plant layer's change list stood when the grid
+    /// last read the layer, and the ground list it read (a view built by hand over another is
+    /// read whole): between plant steps a patch re-reads only the stands and ground entries the
+    /// list names since.
+    touch: Option<(TouchCursor, usize)>,
+    /// Patches that read only the change list's entries.
+    pub(crate) touched: u64,
+    /// PLANT-SPREAD C: discs no record points at any more (a spliced run's), until compacted.
+    stale_discs: usize,
+}
+
+/// One stand's comparison with its record: `None` when the list changed shape there (another
+/// stand in its place, or another disc count), `Some(None)` when its wood and stocks are the
+/// record's to the bit, else its new record and discs.
+type Restand = Option<Option<(usize, Laid, Vec<LayerDisc>)>>;
+
+fn restand(fv: &FloraView<'_>, si: usize, was: &Laid, buf: &mut Vec<cubarium_voxel_flora::StandLayer>) -> Restand {
+    let stand = &fv.stands[si];
+    if was.key != (stand.site, stand.place) || was.species != stand.species {
+        return None;
+    }
+    if was.wood == stand.wood.to_bits() && was.stock == stand.layer_stock.map(f64::to_bits) {
+        return Some(None);
+    }
+    let mut discs = Vec::new();
+    let laid = read_stand(fv, si, buf, &mut discs);
+    if discs.len() != was.discs.len() {
+        return None;
+    }
+    Some(Some((si, laid, discs)))
+}
+
+/// A ground entry's organic stock as the grid keys it.
+fn ground_organic(g: &Ground) -> u64 {
+    (g.litter + g.carrion + g.dead_wood).to_bits()
 }
 
 impl Clone for LiveGrid {
@@ -340,7 +511,7 @@ fn read_stand(fv: &FloraView<'_>, si: usize, buf: &mut Vec<cubarium_voxel_flora:
         species: stand.species,
         wood: stand.wood.to_bits(),
         stock: stand.layer_stock.map(f64::to_bits),
-        discs: from..discs.len() as u32,
+        discs: DiscRun { start: from, end: discs.len() as u32 },
         span,
     }
 }
@@ -398,7 +569,7 @@ fn diff_chunk(fv: &FloraView<'_>, new: Range<usize>, old: &[Laid], old_discs: &[
             let from = part.discs.len() as u32;
             part.discs.extend(was_discs.iter().map(|d| LayerDisc { stand: si as u32, ..*d }));
             part.laid.push(Laid {
-                discs: from..part.discs.len() as u32,
+                discs: DiscRun { start: from, end: part.discs.len() as u32 },
                 ..was.clone()
             });
             continue;
@@ -450,7 +621,8 @@ impl LiveGrid {
         );
         #[cfg(feature = "profile")]
         let mut tm = cubarium_voxel::profile::start(cubarium_voxel::profile::Phase::FaunaWindowRead);
-        if !self.built || self.shape != shape || !self.patch(view, fv, density, threads) {
+        let plant_clock = fauna.config.maps.plant_clock;
+        if !self.built || self.shape != shape || !self.patch(view, fv, density, threads, plant_clock) {
             #[cfg(feature = "profile")]
             let _reader_timer = (self.built && self.shape.0 != shape.0).then(|| {
                 let mut t = cubarium_voxel::profile::reader_timer(cubarium_voxel::profile::Reader::LiveGrid);
@@ -463,6 +635,25 @@ impl LiveGrid {
             self.rebuilds += 1;
         } else {
             self.patches += 1;
+            // FAUNA-MAPS-2 oracle `grid_patch`: the patched stand classes and pools, to the
+            // byte, against a grid rebuilt from nothing (the bodies are laid after this).
+            if crate::maps::clock_oracle_on() {
+                let mut whole = LiveGrid::default();
+                whole.rebuild(view, fv, density, threads);
+                let env = ENV_MASK | POOL_BIT;
+                let same = whole.cells.len() == self.cells.len()
+                    && whole.cells.iter().zip(&self.cells).all(|(a, b)| a & env == b & env)
+                    && whole.ground == self.ground
+                    && whole.pools.slot == self.pools.slot
+                    && whole.pools.owner == self.pools.owner
+                    && whole.pools.col_start == self.pools.col_start
+                    && whole.pools.runs.len() == self.pools.runs.len()
+                    && whole.pools.runs.iter().zip(&self.pools.runs).all(|(a, b)| (a.0, a.1, a.2.to_bits()) == (b.0, b.1, b.2.to_bits()));
+                crate::maps::clock_book(crate::maps::ClockOracle::GridPatch, same);
+                if self.ground_by_list {
+                    crate::maps::clock_book(crate::maps::ClockOracle::GroundListed, same);
+                }
+            }
         }
         #[cfg(feature = "profile")]
         tm.next(cubarium_voxel::profile::Phase::FaunaWindowLay);
@@ -510,11 +701,13 @@ impl LiveGrid {
             .collect();
         self.stands.clear();
         self.discs.clear();
+        self.stale_discs = 0;
         for part in crate::par::run(threads, jobs) {
             self.append(part);
         }
         self.ground = ground_keys(fv);
         self.pools = PoolIndex::build(view, fv.ground, density);
+        self.touch = Some((fv.touch_cursor(), fv.ground.as_ptr() as usize));
         self.flat.reset();
         self.volume.reset();
         self.mask.clear();
@@ -560,28 +753,70 @@ impl LiveGrid {
         let base = self.discs.len() as u32;
         self.discs.extend(part.discs);
         self.stands.extend(part.laid.into_iter().map(|mut l| {
-            l.discs = l.discs.start + base..l.discs.end + base;
+            l.discs = DiscRun { start: l.discs.start + base, end: l.discs.end + base };
             l
         }));
     }
 
     /// Patch the grid from what moved since the last stage; `false` when it must be rebuilt
     /// instead (left as it was).
-    fn patch(&mut self, view: &VoxelView<'_>, fv: &FloraView<'_>, density: f64, threads: usize) -> bool {
+    fn patch(&mut self, view: &VoxelView<'_>, fv: &FloraView<'_>, density: f64, threads: usize, plant_clock: bool) -> bool {
         let c = view.config;
         let width = i64::from(c.width);
         let wrap = c.wrap();
         let plane = c.width as usize * c.depth as usize;
-        // The stands: in place when the list kept its shape (the usual stage: bites and a
-        // plant step's growth), else re-recorded whole. Either way the records are the
-        // new ones from here, and a `false` below rebuilds them all again.
-        let boxes = match self.diff_in_place(fv, threads) {
+        // FAUNA-MAPS M2: between plant steps only consumers' takes and deposits move the layer,
+        // and its change list names every entry they touched; what it does not name is, to the
+        // bit, what the grid last read. A plant step, a command, a terrain edit or any change
+        // the list cannot name begins it afresh, and the grid compares everything, as before.
+        // PLANT-SPREAD C: a spread plant step's splices are in the list too; its ground moves
+        // are not when it may have moved the ground anywhere (`ground_all`, a pruned entry):
+        // the ground is then compared whole. GRID-BY-LIST: a ground list at another address
+        // is read from the list when a spread step closed an epoch since: the step re-lays the
+        // layer's list when an entry arrives (`ensure_slots`) and lists every site it moved or
+        // added, as the stands' own runs are trusted across it. Between steps a list at another
+        // address (a view built by hand) is still compared whole.
+        let same_ground = self.touch.is_some_and(|t| t.1 == fv.ground.as_ptr() as usize);
+        let touched = if plant_clock {
+            self.touch.and_then(|t| fv.touched_since(t.0)).filter(|t| same_ground || t.splices.is_some())
+        } else {
+            None
+        };
+        let ground_listed = touched.as_ref().is_some_and(|t| !t.ground_all);
+        self.ground_by_list = false;
+        // The stands: only the listed ones (after the splices' runs); else in place when the
+        // list kept its shape (the usual stage: bites and a plant step's growth), else
+        // re-recorded whole. Either way the records are the new ones from here, and a `false`
+        // below rebuilds them all again.
+        // The splices' boxes are kept whatever follows: the records already describe the
+        // list after them, so a fallback below compares against those.
+        let mut spliced: Vec<(i64, i64, i64)> = Vec::new();
+        cubarium_voxel::voxel_seq!(spots, "grid.diff_stands");
+        let listed = touched.as_ref().and_then(|t| {
+            if let Some(sp) = &t.splices {
+                spliced = self.diff_spliced(fv, sp)?;
+            }
+            self.diff_touched(fv, &t.stands)
+        });
+        let by_list = listed.is_some();
+        let mut boxes = match listed {
             Some(boxes) => {
-                self.in_place += 1;
+                self.touched += 1;
                 boxes
             }
-            None => self.diff_general(fv, threads),
+            // GRID-BY-LIST: a spot whose calls count the stages that compared every stand.
+            None => cubarium_voxel::voxel_spot!("grid.whole_stands", {
+                match self.diff_in_place(fv, threads) {
+                    Some(boxes) => {
+                        self.in_place += 1;
+                        boxes
+                    }
+                    None => self.diff_general(fv, threads),
+                }
+            }),
         };
+        boxes.append(&mut spliced);
+        cubarium_voxel::voxel_seq_next!(spots, "grid.mark_dirty");
         // The dirty columns.
         self.mask.resize(plane, false);
         let mut dirty: Vec<usize> = Vec::new();
@@ -635,12 +870,13 @@ impl LiveGrid {
         // Who reaches the dirty columns, ascending: the plant layer's reach index.
         // Marked in a bit per stand and read back in order: a growing plant step dirties
         // thousands of columns, each listing the same few dozen stands.
+        cubarium_voxel::voxel_seq_next!(spots, "grid.stands_near");
         let mut marks = vec![0u64; fv.stands.len().div_ceil(64)];
         for &col in &dirty {
             let (x, z) = ((col % width as usize) as i64, (col / width as usize) as u32);
             match fv.stands_near(x, z, c.width, c.depth) {
                 Some(s) => {
-                    for &si in s {
+                    for si in s {
                         marks[si as usize / 64] |= 1 << (si % 64);
                     }
                 }
@@ -658,9 +894,39 @@ impl LiveGrid {
                 bits &= bits - 1;
             }
         }
-        // Ground: the pools' tops in place while no pool's cells moved, else the runs
-        // re-indexed and the columns whose runs moved re-laid.
-        if !self.ground_in_place(view, fv, density, threads) {
+        // Ground: the pools' tops in place while no pool's cells moved (only the listed
+        // entries when the stands were), else the runs re-indexed and the columns whose runs
+        // moved re-laid.
+        cubarium_voxel::voxel_seq_next!(spots, "grid.ground");
+        let in_place = match touched.as_ref().filter(|_| by_list && ground_listed) {
+            Some(t) => match self.ground_touched(view, fv, density, t.ground) {
+                Some(moved) => {
+                    for col in moved {
+                        mark(&mut self.mask, col, &mut dirty);
+                    }
+                    self.ground_by_list = true;
+                    true
+                }
+                None => false,
+            },
+            // PLANT-SPREAD D: a pool whose cells moved, came or went no longer sends the
+            // whole ground to a rebuild while the list kept its sites: its run is patched and
+            // its column re-laid.
+            // GRID-BY-LIST: a spot whose calls count the stages that compared every ground
+            // entry (and, under it, `grid.ground_reindexed` those that also re-indexed it).
+            None => match cubarium_voxel::voxel_spot!("grid.whole_ground", { self.ground_in_place(view, fv, density, threads) }) {
+                Some(moved) => {
+                    for col in moved {
+                        mark(&mut self.mask, col, &mut dirty);
+                    }
+                    true
+                }
+                None => false,
+            },
+        };
+        if !in_place {
+            #[cfg(feature = "profile")]
+            let _reindexed = cubarium_voxel::profile::spot::start("grid.ground_reindexed");
             let ground = ground_keys(fv);
             let pools = PoolIndex::build(view, fv.ground, density);
             // The columns whose runs moved: the old and new entries walked side by side
@@ -701,10 +967,17 @@ impl LiveGrid {
             self.ground = ground;
         }
         self.field = fv.field.cursor();
+        self.touch = Some((fv.touch_cursor(), fv.ground.as_ptr() as usize));
         if dirty.is_empty() {
             return true;
         }
         self.relaid += dirty.len() as u64;
+        cubarium_voxel::voxel_seq_next!(spots, "grid.relay");
+        #[cfg(feature = "profile")]
+        {
+            cubarium_voxel::profile::add(cubarium_voxel::profile::Count::GridColumnsRelaid, dirty.len() as u64);
+            cubarium_voxel::profile::add(cubarium_voxel::profile::Count::GridStandsRelaid, near.len() as u64);
+        }
         // Re-lay the stand classes over the stand-dirty columns, then every dirty column's
         // pools.
         let height = c.height as usize;
@@ -780,19 +1053,9 @@ impl LiveGrid {
                         let mut changed = Vec::new();
                         let mut buf = Vec::new();
                         for si in r {
-                            let (stand, was) = (&fv.stands[si], &old[si]);
-                            if was.key != (stand.site, stand.place) || was.species != stand.species {
-                                return None;
+                            if let Some(c) = restand(fv, si, &old[si], &mut buf)? {
+                                changed.push(c);
                             }
-                            if was.wood == stand.wood.to_bits() && was.stock == stand.layer_stock.map(f64::to_bits) {
-                                continue;
-                            }
-                            let mut discs = Vec::new();
-                            let laid = read_stand(fv, si, &mut buf, &mut discs);
-                            if discs.len() != was.discs.len() {
-                                return None;
-                            }
-                            changed.push((si, laid, discs));
                         }
                         Some(changed)
                     })
@@ -805,9 +1068,93 @@ impl LiveGrid {
         if parts.iter().any(Option::is_none) {
             return None;
         }
+        Some(self.commit_changed(parts.into_iter().flatten().flatten()))
+    }
+
+    /// FAUNA-MAPS M2: [`LiveGrid::diff_in_place`] over the stands `listed` (the plant layer's
+    /// change list since the grid last read it: possibly repeated, in any order) instead of
+    /// every stand. Every stand it does not list is, to the bit, the one the grid recorded, so
+    /// the boxes are the whole comparison's. `None`, nothing touched, as there.
+    fn diff_touched(&mut self, fv: &FloraView<'_>, listed: &[u32]) -> Option<Vec<(i64, i64, i64)>> {
+        let n = fv.stands.len();
+        if n != self.stands.len() || n == 0 {
+            return None;
+        }
+        let mut order: Vec<u32> = listed.to_vec();
+        order.sort_unstable();
+        order.dedup();
+        let mut changed = Vec::new();
+        let mut buf = Vec::new();
+        for si in order {
+            let si = si as usize;
+            if si >= n {
+                return None;
+            }
+            if let Some(c) = restand(fv, si, &self.stands[si], &mut buf)? {
+                changed.push(c);
+            }
+        }
+        Some(self.commit_changed(changed))
+    }
+
+    /// **PLANT-SPREAD C: the records after the stand list's `splices`**: each replaced run's
+    /// old records against its new stands as [`LiveGrid::diff_general`] compares them (a stand
+    /// that kept its key, wood and stocks keeps its discs; one whose discs moved, came or went
+    /// gives its boxes), the rest moved. The new runs' discs go at the end of the disc list;
+    /// the replaced ones' stay behind unread until the list is compacted. `None`, nothing
+    /// touched, when the records are not the list the splices start from.
+    fn diff_spliced(&mut self, fv: &FloraView<'_>, splices: &cubarium_voxel_flora::Splices) -> Option<Vec<(i64, i64, i64)>> {
+        if self.stands.len() != splices.from_len as usize || fv.stands.len() != splices.to_len as usize {
+            return None;
+        }
+        let mut boxes = Vec::new();
+        let mut discs = std::mem::take(&mut self.discs);
+        let mut stale = 0usize;
+        let mut run = |old: &[Laid], new: Range<usize>, discs: &mut Vec<LayerDisc>| {
+            stale += old.iter().map(|l| l.discs.len()).sum::<usize>();
+            let part = diff_chunk(fv, new, old, discs);
+            boxes.extend(part.boxes);
+            let base = discs.len() as u32;
+            discs.extend(part.discs);
+            part.laid.into_iter().map(move |mut l| {
+                l.discs = DiscRun { start: l.discs.start + base, end: l.discs.end + base };
+                l
+            })
+        };
+        // PLANT-SPREAD D: the records move in place (no second list of every stand's).
+        match self.stands.first().copied() {
+            Some(filler) => splices.apply_in_place(&mut self.stands, filler, |old, new, out| {
+                for (slot, l) in out.iter_mut().zip(run(old, new, &mut discs)) {
+                    *slot = l;
+                }
+            }),
+            None => {
+                self.stands = splices.apply(&self.stands, |old, new, out| out.extend(run(old, new, &mut discs)));
+            }
+        }
+        self.stale_discs += stale;
+        // Compacted once the replaced discs outnumber the live ones.
+        if self.stale_discs > discs.len() / 2 + 4096 {
+            self.stale_discs = 0;
+            let live: usize = self.stands.iter().map(|l| l.discs.len()).sum();
+            let mut packed = Vec::with_capacity(live);
+            for l in &mut self.stands {
+                let from = packed.len() as u32;
+                packed.extend_from_slice(&discs[l.discs.start as usize..l.discs.end as usize]);
+                l.discs = DiscRun { start: from, end: packed.len() as u32 };
+            }
+            discs = packed;
+        }
+        self.discs = discs;
+        Some(boxes)
+    }
+
+    /// Overwrite the changed stands' records and discs where they lie; the boxes whose columns
+    /// moved.
+    fn commit_changed(&mut self, changed: impl IntoIterator<Item = (usize, Laid, Vec<LayerDisc>)>) -> Vec<(i64, i64, i64)> {
         let box_of = |l: &Laid| (i64::from(l.key.0.x), i64::from(l.key.0.z), l.span);
         let mut boxes = Vec::new();
-        for (si, mut laid, discs) in parts.into_iter().flatten().flatten() {
+        for (si, mut laid, discs) in changed {
             let was = &self.stands[si];
             let slot = was.discs.start as usize..was.discs.end as usize;
             if !same_discs(&self.discs[slot.clone()], &discs) {
@@ -815,10 +1162,10 @@ impl LiveGrid {
                 boxes.push(box_of(&laid));
             }
             self.discs[slot].copy_from_slice(&discs);
-            laid.discs = was.discs.clone();
+            laid.discs = was.discs;
             self.stands[si] = laid;
         }
-        Some(boxes)
+        boxes
     }
 
     /// The stands re-recorded whole against the old records, chunk by chunk across the
@@ -859,6 +1206,7 @@ impl LiveGrid {
         };
         self.stands.clear();
         self.discs.clear();
+        self.stale_discs = 0;
         let mut boxes = Vec::new();
         for mut part in parts {
             boxes.append(&mut part.boxes);
@@ -867,19 +1215,140 @@ impl LiveGrid {
         boxes
     }
 
-    /// The ground compared in place: `true` when it kept its sites and no pool's cells
-    /// moved, its tops then updated where they lie; `false`, nothing touched, otherwise.
+    /// FAUNA-MAPS M2: [`LiveGrid::ground_in_place`] over the ground entries on the sites
+    /// `listed` (the change list's) instead of every entry. A deposit on a face with no entry
+    /// gives the layer a new one, and the list names its site: a new entry is merged into the
+    /// keys where it sorts. PLANT-SPREAD F: a spread plant step lists every entry it moved
+    /// (its slice's, and what it wrote elsewhere), so this is its patch too: like the whole
+    /// comparison, a pool whose cells moved, came or went is patched and its column re-laid
+    /// (the columns returned). `None`, nothing touched, when an entry went or the layer holds
+    /// an entry the list does not name; the caller then re-indexes the runs.
+    fn ground_touched(&mut self, view: &VoxelView<'_>, fv: &FloraView<'_>, density: f64, listed: &[Site]) -> Option<Vec<usize>> {
+        let c = view.config;
+        let n_old = self.ground.len();
+        if self.pools.slot.len() != n_old {
+            return None;
+        }
+        let mut sites: Vec<Site> = listed.to_vec();
+        // A spread step lists its sites sorted, in two or three runs with the consumers'
+        // between them: the stable sort merges runs (GRID-BY-LIST). Equal sites are equal.
+        sites.sort();
+        sites.dedup();
+        // Each listed site's entry before and now, in site order. GRID-BY-LIST: only the
+        // compact keys are searched. While the layer's list is the keys with the arrivals
+        // listed so far merged in, a site's place in it is its place among the keys plus the
+        // arrivals before it; the two entries around that place confirm it (in a sorted list
+        // the place below which every site is smaller and from which none is, is unique),
+        // so a wide ground entry is read once or twice, not searched. A layer whose list is
+        // not that (an entry came or went that the list does not name) fails the check and
+        // is compared whole.
+        let mut fresh: Vec<(Site, u64)> = Vec::new();
+        let mut now_at: Vec<(usize, bool)> = Vec::with_capacity(sites.len());
+        let mut i = 0usize;
+        for &site in &sites {
+            i = gallop_by(&self.ground, i, site, |k| k.0);
+            let j = i + fresh.len();
+            let below = j == 0 || fv.ground.get(j - 1).is_some_and(|g| g.site < site);
+            let from = fv.ground.get(j).is_none_or(|g| g.site >= site);
+            if !(below && from) {
+                return None;
+            }
+            let was = self.ground.get(i).is_some_and(|k| k.0 == site);
+            let is = fv.ground.get(j).is_some_and(|g| g.site == site);
+            match (was, is) {
+                // An entry went: only a plant step's pruning or a command removes one.
+                (true, false) => return None,
+                (false, true) => fresh.push((site, ground_organic(&fv.ground[j]))),
+                _ => {}
+            }
+            if is {
+                now_at.push((j, !was));
+            }
+        }
+        // No entry came that the list does not name (none went: the count says it).
+        if fv.ground.len() != n_old + fresh.len() {
+            return None;
+        }
+        if !fresh.is_empty() {
+            let mut keys = Vec::with_capacity(fv.ground.len());
+            let mut slot = Vec::with_capacity(fv.ground.len());
+            let mut from = 0;
+            for &(site, organic) in &fresh {
+                let at = from + self.ground[from..].partition_point(|k| k.0 < site);
+                keys.extend_from_slice(&self.ground[from..at]);
+                slot.extend_from_slice(&self.pools.slot[from..at]);
+                keys.push((site, organic));
+                slot.push(u32::MAX);
+                from = at;
+            }
+            keys.extend_from_slice(&self.ground[from..]);
+            slot.extend_from_slice(&self.pools.slot[from..]);
+            self.ground = keys;
+            self.pools.slot = slot;
+            // The entries past an arrival moved up: the runs' owners with them.
+            self.pools.reown();
+        }
+        debug_assert!(self.ground.iter().zip(fv.ground).all(|(k, g)| k.0 == g.site), "every entry where the layer has it");
+        let mut moves: Vec<(usize, u64, Option<(u32, u32, f64)>)> = Vec::new();
+        for &(gi, came) in &now_at {
+            let g = &fv.ground[gi];
+            let organic = ground_organic(g);
+            if came || self.ground[gi].1 != organic {
+                moves.push((gi, organic, pool_run(c, g, density)));
+            }
+        }
+        Some(self.apply_ground_moves(c, &moves))
+    }
+
+    /// The entries' keys and pools brought up from `moves` (`(entry, organic bits, its pool's
+    /// run now)`, ascending by entry, over keys whose sites are the layer's): the columns whose
+    /// pool cells moved, came or went, and the pool index re-cut where one came or went.
+    fn apply_ground_moves(&mut self, c: &cubarium_voxel::Config, moves: &[(usize, u64, Option<(u32, u32, f64)>)]) -> Vec<usize> {
+        let col_of = |site: Site| site.z as usize * c.width as usize + site.x as usize;
+        let mut moved = Vec::new();
+        let mut came_went: Vec<(usize, Option<(u32, u32, f64)>)> = Vec::new();
+        for &(gi, organic, run) in moves {
+            self.ground[gi].1 = organic;
+            let slot = self.pools.slot[gi];
+            match (slot != u32::MAX, run) {
+                (false, None) => {}
+                (true, Some(run)) => {
+                    let was = &mut self.pools.runs[slot as usize];
+                    if (was.0, was.1) != (run.0, run.1) {
+                        moved.push(col_of(self.ground[gi].0));
+                    }
+                    *was = run;
+                }
+                // A pool came or went: its column's list changes length.
+                _ => {
+                    came_went.push((gi, run));
+                    moved.push(col_of(self.ground[gi].0));
+                }
+            }
+        }
+        if !came_went.is_empty() {
+            // PLANT-SPREAD F: only the touched columns' runs merged; a few came or went on
+            // most spread steps, and the whole index is world-sized.
+            self.pools.reshape(&self.ground, &came_went, c.width as usize);
+        }
+        moved
+    }
+
+    /// The ground compared in place: `None`, nothing touched, when it did not keep its sites;
+    /// else every entry's organic key and pool brought up where they lie, and the columns
+    /// whose pool cells moved, came or went (PLANT-SPREAD D: those used to send the whole
+    /// ground to a rebuild). The pools are then what [`PoolIndex::build`] gives.
     /// Compared in chunks across the pool: the ground is long and its entries wide.
-    fn ground_in_place(&mut self, view: &VoxelView<'_>, fv: &FloraView<'_>, density: f64, threads: usize) -> bool {
+    fn ground_in_place(&mut self, view: &VoxelView<'_>, fv: &FloraView<'_>, density: f64, threads: usize) -> Option<Vec<usize>> {
         let n = fv.ground.len();
         if n != self.ground.len() || self.pools.slot.len() != n {
-            return false;
+            return None;
         }
         let c = view.config;
-        /// `(entry, its organic bits, its pool's new top)`, or `None` for a moved shape.
-        type Moves = Option<Vec<(usize, u64, Option<f64>)>>;
+        /// `(entry, its organic bits, its pool's run now)`, or `None` for a moved list.
+        type Moves = Option<Vec<(usize, u64, Option<(u32, u32, f64)>)>>;
         let parts: Vec<Moves> = {
-            let (keys, slots, runs) = (&self.ground, &self.pools.slot, &self.pools.runs);
+            let keys = &self.ground;
             let jobs: Vec<crate::par::Job<'_, Moves>> = crate::par::ranges(n, threads, GROUND_PER_JOB)
                 .into_iter()
                 .map(|r| -> crate::par::Job<'_, Moves> {
@@ -890,21 +1359,9 @@ impl LiveGrid {
                             if key.0 != g.site {
                                 return None;
                             }
-                            let organic = (g.litter + g.carrion + g.dead_wood).to_bits();
-                            if key.1 == organic {
-                                continue;
-                            }
-                            let slot = slots[gi];
-                            match (slot != u32::MAX, pool_run(c, g, density)) {
-                                (false, None) => moves.push((gi, organic, None)),
-                                (true, Some(run)) => {
-                                    let was = &runs[slot as usize];
-                                    if (was.0, was.1) != (run.0, run.1) {
-                                        return None;
-                                    }
-                                    moves.push((gi, organic, Some(run.2)));
-                                }
-                                _ => return None,
+                            let organic = ground_organic(g);
+                            if key.1 != organic {
+                                moves.push((gi, organic, pool_run(c, g, density)));
                             }
                         }
                         Some(moves)
@@ -914,15 +1371,10 @@ impl LiveGrid {
             crate::par::run(threads, jobs)
         };
         if parts.iter().any(Option::is_none) {
-            return false;
+            return None;
         }
-        for (gi, organic, top) in parts.into_iter().flatten().flatten() {
-            self.ground[gi].1 = organic;
-            if let Some(top) = top {
-                self.pools.runs[self.pools.slot[gi] as usize].2 = top;
-            }
-        }
-        true
+        let moves: Vec<(usize, u64, Option<(u32, u32, f64)>)> = parts.into_iter().flatten().flatten().collect();
+        Some(self.apply_ground_moves(c, &moves))
     }
 
     /// Clear one flavour's bodies.
@@ -1012,11 +1464,26 @@ impl LiveGrid {
     }
 }
 
+/// The first index at or after `from` whose site is not below `site` (`list` site-sorted),
+/// galloping from `from`: a walk over sorted sites reads a few entries each.
+fn gallop_by<T>(list: &[T], from: usize, site: Site, key: impl Fn(&T) -> Site) -> usize {
+    let n = list.len();
+    if from >= n || key(&list[from]) >= site {
+        return from.min(n);
+    }
+    let mut step = 1;
+    let mut lo = from;
+    let mut hi = from + 1;
+    while hi < n && key(&list[hi]) < site {
+        lo = hi;
+        step *= 2;
+        hi = (from + step).min(n);
+    }
+    lo + 1 + list[lo + 1..hi.min(n)].partition_point(|t| key(t) < site)
+}
+
 fn ground_keys(fv: &FloraView<'_>) -> Vec<(Site, u64)> {
-    fv.ground
-        .iter()
-        .map(|g| (g.site, (g.litter + g.carrion + g.dead_wood).to_bits()))
-        .collect()
+    fv.ground.iter().map(|g| (g.site, ground_organic(g))).collect()
 }
 
 /// Lay one disc's cells that fall in a masked column, keeping the first claim, as
@@ -1187,7 +1654,7 @@ impl CellOccupancy for LiveView<'_> {
 }
 
 crate::memory::owner!(Bodies { vectors [slabs, next] maps [count] fields [] });
-crate::memory::owner!(PoolIndex { vectors [col_start, runs, slot] maps [] fields [] });
+crate::memory::owner!(PoolIndex { vectors [col_start, runs, slot, owner] maps [] fields [] });
 crate::memory::owner!(LiveGrid { vectors [cells, stands, discs, ground, mask] maps [] fields [pools, flat, volume] });
 
 /// **WRAP-FAUNA: a body's slab and a crown's disc across the z seam** (plan §2.5, "spatial
@@ -1248,5 +1715,121 @@ mod wrap_tests {
             assert_eq!(at(0, d - 1), topology == Topology::Torus, "{topology:?}: row d - 1 across the z seam");
             assert!(!at(1, d - 1) && !at(1, 1), "{topology:?}: the disc's corners lie outside it");
         }
+    }
+}
+
+#[cfg(test)]
+#[path = "sim_small_grid_indep_tests.rs"]
+mod sim_small_grid_indep_tests;
+#[cfg(test)]
+#[path = "live_grid_clock_tests.rs"]
+mod clock_tests;
+#[cfg(test)]
+#[path = "fm2_grid_tests.rs"]
+mod fm2_tests;
+#[cfg(test)]
+#[path = "grid_by_list_tests.rs"]
+mod grid_by_list_tests;
+#[cfg(test)]
+#[path = "grid_by_list_indep_tests.rs"]
+mod grid_by_list_indep_tests;
+
+/// PLANT-SPREAD F: the pool index re-cut where pools came or went, and the ground read from
+/// a listed set of sites, against a build from nothing. Random grounds (a fixed key), every
+/// expectation from [`PoolIndex::build`] itself.
+#[cfg(test)]
+mod pool_patch_tests {
+    use super::*;
+    use cubarium_voxel::{Topology, fixture};
+
+    fn same(a: &PoolIndex, b: &PoolIndex) -> bool {
+        a.col_start == b.col_start
+            && a.slot == b.slot
+            && a.owner == b.owner
+            && a.runs.len() == b.runs.len()
+            && a.runs.iter().zip(&b.runs).all(|(x, y)| (x.0, x.1, x.2.to_bits()) == (y.0, y.1, y.2.to_bits()))
+    }
+
+    /// A deterministic stream of numbers below `n`.
+    fn stream(seed: u64) -> impl FnMut(u64) -> u64 {
+        let mut s = seed;
+        move |n| {
+            s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (s >> 33) % n.max(1)
+        }
+    }
+
+    #[test]
+    fn patching_the_listed_ground_gives_the_built_keys_and_pools() {
+        let (w, h, d) = (9u32, 12u32, 7u32);
+        let c = fixture::config(w, h, d, Topology::Torus);
+        let world = cubarium_voxel::World::empty(c.clone());
+        let view = world.view();
+        let density = 40.0;
+        for seed in 0..40u64 {
+            let mut next = stream(seed);
+            // Ground on a random third of the support faces, some holding a pile.
+            let mut ground: Vec<Ground> = Vec::new();
+            for x in 0..w {
+                for z in 0..d {
+                    for y in [1u32, 4] {
+                        if next(3) == 0 {
+                            let mut g = Ground::new(Site { x, y, z }, 0.0);
+                            g.litter = if next(2) == 0 { 0.0 } else { next(40) as f64 * 0.01 };
+                            ground.push(g);
+                        }
+                    }
+                }
+            }
+            ground.sort_by_key(|g| g.site);
+            let mut grid = LiveGrid::default();
+            grid.ground = ground.iter().map(|g| (g.site, ground_organic(g))).collect();
+            grid.pools = PoolIndex::build(&view, &ground, density);
+            // A step: some piles grow, shrink, come or go; some entries arrive; the moved
+            // sites listed.
+            let mut listed: Vec<Site> = Vec::new();
+            for g in ground.iter_mut() {
+                if next(4) == 0 {
+                    g.litter = if next(3) == 0 { 0.0 } else { next(60) as f64 * 0.01 };
+                    listed.push(g.site);
+                }
+            }
+            for _ in 0..next(4) {
+                let site = Site { x: next(u64::from(w)) as u32, y: 7, z: next(u64::from(d)) as u32 };
+                if ground.iter().all(|g| g.site != site) {
+                    let mut g = Ground::new(site, 0.0);
+                    g.litter = next(30) as f64 * 0.01;
+                    ground.push(g);
+                    listed.push(site);
+                }
+            }
+            ground.sort_by_key(|g| g.site);
+            let flora = cubarium_voxel_flora::Flora::new(cubarium_voxel_flora::FloraConfig::default());
+            let fv = FloraView { ground: &ground, ..flora.view() };
+            assert!(grid.ground_touched(&view, &fv, density, &listed).is_some(), "seed {seed}: the listed ground patches");
+            let built = PoolIndex::build(&view, &ground, density);
+            assert!(same(&grid.pools, &built), "seed {seed}: the pools patched are the pools built");
+            let keys: Vec<(Site, u64)> = ground.iter().map(|g| (g.site, ground_organic(g))).collect();
+            assert_eq!(grid.ground, keys, "seed {seed}: the keys");
+        }
+    }
+
+    #[test]
+    fn an_unlisted_arrival_or_a_departure_is_refused() {
+        let c = fixture::config(6, 10, 4, Topology::Torus);
+        let world = cubarium_voxel::World::empty(c.clone());
+        let view = world.view();
+        let mut ground = vec![Ground::new(Site { x: 1, y: 1, z: 1 }, 0.0), Ground::new(Site { x: 3, y: 1, z: 2 }, 0.0)];
+        let mut grid = LiveGrid::default();
+        grid.ground = ground.iter().map(|g| (g.site, ground_organic(g))).collect();
+        grid.pools = PoolIndex::build(&view, &ground, 40.0);
+        let flora = cubarium_voxel_flora::Flora::new(cubarium_voxel_flora::FloraConfig::default());
+        let mut more = ground.clone();
+        more.push(Ground::new(Site { x: 4, y: 1, z: 0 }, 0.0));
+        let fv = FloraView { ground: &more, ..flora.view() };
+        assert!(grid.ground_touched(&view, &fv, 40.0, &[]).is_none(), "an arrival the list does not name");
+        ground.remove(0);
+        let fv = FloraView { ground: &ground, ..flora.view() };
+        assert!(grid.ground_touched(&view, &fv, 40.0, &[Site { x: 1, y: 1, z: 1 }]).is_none(), "a departure");
     }
 }

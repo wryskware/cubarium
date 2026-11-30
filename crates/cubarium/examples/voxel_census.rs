@@ -69,9 +69,9 @@
 //! refused: the save fixes the world, climate and day clock included. A rate changed on a
 //! branch from a save shows a transient away from the save's state first, not the new
 //! rate's equilibrium — an arm about the equilibrium is founded under its own config.
-//! Saved-start water probes alone may use `water_sleep=on|off` and
-//! `water_deadband=CELLS`: these call the existing numerics setters and wake all columns.
-//! Both settings are written into the resolved parameter set and subsequent checkpoints.
+//! Saved-start water probes alone may use `water_sleep=on|off`,
+//! `water_deadband=CELLS` and `water_backend=cpu|gpu`: these call the world setters.
+//! The settings are written into the resolved parameter set and subsequent checkpoints.
 //!
 //! ```text
 //! cargo run --release -p cubarium --example voxel_census -- 6 preset=default save=runs/h6
@@ -280,9 +280,10 @@ fn main() {
     // (`cubarium_voxel_sim::staged`).
     let args = staged::resume_args(&raw, FOUNDING_ONLY).unwrap_or_else(|e| panic!("{e}"));
     assert!(
-        !args.iter().any(|a| a.starts_with("water_sleep=") || a.starts_with("water_deadband="))
-            || args.iter().any(|a| a.starts_with("load=")),
-        "water_sleep= and water_deadband= require load=; fresh arms use config= or set="
+        !args.iter().any(|a| {
+            a.starts_with("water_sleep=") || a.starts_with("water_deadband=") || a.starts_with("water_backend=")
+        }) || args.iter().any(|a| a.starts_with("load=")),
+        "water_sleep=, water_deadband= and water_backend= require load=; fresh arms use config= or set="
     );
     // Training, search and experiment runs take the coarse water (`water_every=`).
     cubarium_voxel_sim::experiment_args(&args);
@@ -1156,7 +1157,8 @@ fn run(
     // Every run's first row is its start: a founding's minute 0, or the load minute of a
     // loaded or resumed one, before any tick.
     let mut lj = LjChain::new(sim);
-    print_row(minute0, sim, 0.0, timing.patch_min, &colony_run, &lj);
+    let laying = sim.fauna_mut().sample_larva_laying();
+    print_row(minute0, sim, 0.0, timing.patch_min, &colony_run, &lj, laying);
     let mut herd = HerdLog::default();
     herd.minute(sim);
     let mut tick = minute0 * TICKS_PER_MIN;
@@ -1270,7 +1272,8 @@ fn run(
             if let Some(q) = wood_meat_quick.as_mut() {
                 q.minute(sim, minute);
             }
-            print_row(minute, sim, ms, timing.patch_min, &colony_run, &lj);
+            let laying = sim.fauna_mut().sample_larva_laying();
+            print_row(minute, sim, ms, timing.patch_min, &colony_run, &lj, laying);
             if minute % 60 == 0 {
                 temperament_lines(sim, &format!("minute={minute}"));
             }
@@ -1617,7 +1620,7 @@ impl VitalsLog {
             "kind": format!("{kind:?}").to_lowercase(),
             "minute_start": minute,
             "minute_end": end_minute as f64,
-            "git_commit": env!("CUBARIUM_GIT_HASH"),
+            "git_commit": cubarium::state::git_hash(),
         }));
         let meta = serde_json::json!({
             "voxel_m": config.voxel_m,
@@ -1629,7 +1632,7 @@ impl VitalsLog {
             "segment": segment,
             "minute_start": minute,
             "minute_end": end_minute as f64,
-            "git_commit": env!("CUBARIUM_GIT_HASH"),
+            "git_commit": cubarium::state::git_hash(),
             "segments": segments,
             "starving_fullness": options.starving_fullness,
         });
@@ -2002,6 +2005,14 @@ fn load_run(
     };
     let (mut world, flora, mut fauna, minute) = (saved.world, saved.flora, saved.fauna, saved.minute);
     for arg in args {
+        if let Some(value) = arg.strip_prefix("water_backend=") {
+            let backend = match value {
+                "cpu" => cubarium_voxel::WaterBackend::Cpu,
+                "gpu" => cubarium_voxel::WaterBackend::Gpu,
+                _ => panic!("water_backend= needs cpu or gpu"),
+            };
+            world.set_water_backend(backend);
+        }
         if let Some(value) = arg.strip_prefix("water_sleep=") {
             let enabled = match value {
                 "on" => true,
@@ -2229,6 +2240,8 @@ impl PhaseWindow {
                 line.push_str(&format!(" {}={n}/{d}", c.name()));
             }
             eprintln!("{line}");
+            let [pairs, gap, old_only, new_only] = cubarium_voxel::profile::oracle::water_walk_gap();
+            eprintln!("oracle-water: min={minute} different_pairs={pairs} old_minus_new_steps={gap} old_only={old_only} new_only={new_only}");
         }
         self.nanos = now;
     }
@@ -2519,6 +2532,17 @@ fn print_header() {
     // starved.
     header.push_str(",larvae_vine,larvae_vaulttree,larva_mass,larva_eggs_in,larvae_emerged,larva_died_background");
     header.push_str(",larva_eaten_seedporter,larva_eaten_seedporter_organic,larva_eaten_browser,larva_leaf_eaten,larva_died_host,larva_died_starved,larva_pool");
+    // BW-COVER (2026-11-04): cumulative larvae eaten on crowns by any eater, the sum of their
+    // host crown's fullness at each take, and those eaten on a crown under half full; then now,
+    // the larva-weighted mean fullness of the crowns holding larvae and the mean cover over all.
+    header.push_str(",larva_eaten_crown,larva_eaten_crown_fullness,larva_eaten_thin,larva_crown_fullness,larva_cover");
+    // Occupied crowns, eggs plus larvae per occupied crown (mean/maximum), and occupied
+    // crowns with unpaid upkeep at the last field step. Empty leafy crowns use the laying
+    // rule's crown and ceiling checks without an individual adult's search radius.
+    header.push_str(",larva_hosts,larva_per_host_mean,larva_per_host_max,larva_hosts_short,crowns_leafy_empty");
+    // Per interval: mean horizontal metres from the adult to the trunk or vine laying
+    // face, and affordable clutches with no host in range (one per adult until it lays).
+    header.push_str(",lay_host_m_mean,lay_held");
     // CALF-PLACE (2026-10-13): the loftstrider calves now (a young of its mother,
     // `roam::young_of_mother`), those whose living mother is beyond `young.excursion_m` (ground
     // distance), those whose mother is gone, and the mean calf-to-mother distance, metres;
@@ -2669,7 +2693,10 @@ const FRUIT_SPECIES: [Plant; 3] = [Plant::Bloomcrown, Plant::Lanternberry, Plant
 /// One CSV row: `sim_min`, then per plant species the stand count, then per animal
 /// species the animal count and mean body, then per lineage its count, mean body, eggs
 /// and gestations, then the ledger counters, then the total litter.
-fn print_row(minute: u64, sim: &Sim, tick_ms: f64, patch_min: usize, colony_run: &colony_manager::Driver, lj: &LjChain) {
+fn print_row(
+    minute: u64, sim: &Sim, tick_ms: f64, patch_min: usize, colony_run: &colony_manager::Driver,
+    lj: &LjChain, laying: cubarium_voxel_fauna::larva::LayingSample,
+) {
     let f = sim.flora().view();
     let a = sim.fauna().view();
 
@@ -3059,6 +3086,46 @@ fn print_row(minute: u64, sim: &Sim, tick_ms: f64, patch_min: usize, colony_run:
         row.push(format!("{:.3}", l.died_host));
         row.push(format!("{:.3}", l.died_starved));
         row.push(format!("{:.3}", av.larvae.pool_count()));
+        row.push(format!("{:.3}", l.eaten_crown));
+        row.push(format!("{:.3}", l.eaten_crown_fullness));
+        row.push(format!("{:.3}", l.eaten_thin));
+        use cubarium_voxel_fauna::larva::{LarvaHost, laying_crown_band};
+
+        let (mut n_crown, mut f_sum, mut n_all, mut c_sum) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+        let (mut hosts, mut short, mut max_count) = (0usize, 0usize, 0.0f64);
+        for (k, h) in av.larvae.hosts() {
+            let n = h.count();
+            let cover = sim.fauna().config().founder(h.lineage).larva.map_or(0.0, |t| cubarium_voxel_fauna::larva::cover(&t, h.crown_fullness));
+            n_all += n;
+            c_sum += n * cover;
+            if matches!(k, LarvaHost::Stand(_)) && n > 0.0 {
+                n_crown += n;
+                f_sum += n * h.crown_fullness;
+                hosts += 1;
+                max_count = max_count.max(n);
+                short += usize::from(h.cohorts.iter().any(|c| c.unfed_s > 0.0));
+            }
+        }
+        row.push(if n_crown > 0.0 { format!("{:.4}", f_sum / n_crown) } else { String::new() });
+        row.push(if n_all > 0.0 { format!("{:.4}", c_sum / n_all) } else { String::new() });
+        let bw = av.config.founder(Founder::Bellwing);
+        let v = sim.world().config().voxel_m;
+        let empty = bw.flight.zip(bw.larva).map_or(0, |(flight, larva)| {
+            if !(larva.vaulttree_share > 0.0) {
+                return 0;
+            }
+            f.stands.iter().filter(|s| {
+                laying_crown_band(&f, s, v, flight.band_max_m).is_some()
+                    && av.larvae.host(LarvaHost::Stand(s.id)).is_none_or(|h| h.count() <= 0.0)
+            }).count()
+        });
+        row.push(hosts.to_string());
+        row.push(if hosts > 0 { format!("{:.3}", n_crown / hosts as f64) } else { String::new() });
+        row.push(format!("{max_count:.3}"));
+        row.push(short.to_string());
+        row.push(empty.to_string());
+        row.push(if laying.clutches > 0 { format!("{:.3}", laying.distance_m / laying.clutches as f64) } else { String::new() });
+        row.push(laying.held.to_string());
     }
     {
         let fa = sim.fauna();
@@ -3188,7 +3255,7 @@ fn print_row(minute: u64, sim: &Sim, tick_ms: f64, patch_min: usize, colony_run:
         for n in l.held_samples {
             row.push(n.to_string());
         }
-        let r = cubarium_voxel_fauna::colony::reach_census(fa, &fv);
+        let r = cubarium_voxel_fauna::colony::reach_census(fa, &fv, sim.world().config());
         let all = r.in_tree + r.out_tree + r.in_vine + r.out_vine;
         for x in [r.in_tree, r.out_tree, r.in_vine, r.out_vine] {
             row.push(format!("{x:.2}"));

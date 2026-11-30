@@ -1,13 +1,15 @@
-//! **One stand's books**: the sim's per-stand growth law, written down here because its
-//! entry point (`step::grow_stand_cause`, `crates/cubarium-voxel-flora/src/step.rs:2924`)
-//! takes crate-private types. Every line cites the sim's line; the organism budget itself
+//! **One stand's books**: an approximation of the sim's per-stand growth law, written down
+//! here because `step::grow_stand_cause` in `cubarium-voxel-flora` takes crate-private
+//! types. The organism budget itself
 //! ([`cubarium_voxel::organism::Budget`]) is the sim's own, called.
 //!
 //! What is **not** carried: the per-layer foliage stocks (`Stand::layer_stock`; they decide
 //! which tissue a bite or senescence takes, not how much), the stand's mineral inventory
-//! (income reads the site's pool, `lib.rs:319`), induced defence (the animal half's bite
+//! (income reads the site's pool), induced defence (the animal half's bite
 //! factor), and the seed-bank lottery (the occupancy model's). The site mineral is a held
-//! number. Law anchors (`tests/flora_laws.rs`) step this against `study::probe`, which runs
+//! number. The GLOWCAP-3 moisture gates on cap flushing and sun loss, and the
+//! substrate-dependent mycelium capacity, are not carried here. Law anchors
+//! (`tests/it/flora_laws.rs`) step this against `study::probe`, which runs
 //! the sim's own `grow_stand` on a one-stand fixture.
 
 use cubarium_voxel::organism::{Budget, settle_mineral, tissue_funded};
@@ -165,7 +167,7 @@ pub fn monod(sc: &SpeciesConfig, n: f64) -> f64 {
 }
 
 /// **The longest step the stand law is taken in**, seconds (numerics, not ecology). The law is
-/// the sim's explicit per-tick update; taken whole at the model's 10 s step its error grows
+/// an explicit update; taken whole at the model's 10 s step its error grows
 /// in proportion to the step and always runs low (the independent test pass: a dry adult
 /// springturf's foliage −56 % over a day at 10 s, −8 % at 1 s, −1.3 % at 0.2 s). [`grow`]
 /// sub-steps a longer step at this length, the clock's light, upkeep and night held over it
@@ -180,10 +182,10 @@ fn set_crop(st: &mut StandState, size: f64) {
     st.fruit_age_s = 0.0;
 }
 
-/// **One step** of one stand: the growth law (`step::grow_stand_cause`, `step.rs:2924–3260`),
-/// then the donor's saving into its parcel (`seeds::propagate`, `seeds.rs:880–905`, [`save`]),
+/// **One step** of one stand: the approximate growth law (see the module's omissions),
+/// then the donor's saving into its parcel (`seeds::propagate`, [`save`]),
 /// its construction respiration in the flows; sending whole packages is [`fund`]. The
-/// fruit-rest draw is the mean of the sim's exponential (`step.rs:3201`), not a keyed draw.
+/// fruit-rest draw is the mean of the sim's exponential, not a keyed draw.
 /// A step longer than [`SUB_STEP_S`] is taken in equal sub-steps no longer than it, growth
 /// and saving in each (the saving's cadence matters as much as the law's: saved once per
 /// 10 s, a newborn springturf ends a day with 22 % less reserve); a death ends it.
@@ -299,8 +301,8 @@ fn grow_once(sc: &SpeciesConfig, st: &mut StandState, site: Site, c: Clock) -> (
             let spend = m + (1.0 + sc.build) * (d_p + d_w) + d_q;
             let seep = (if sc.substrate_required { 0.0 } else { sc.dark_uptake_per_s * w0 * site.darkness * mu * dt }).max(0.0).min((spend - gross).max(0.0));
             out.seep = seep;
-            // The substrate's own mineral at the substrate's density (the pool's n_tissue);
-            // the seep brings n_tissue per unit.
+            // Approximate substrate mineral at the fungus's n_tissue per unit of income;
+            // the seep also brings n_tissue per unit.
             (gross + seep, sc.n_tissue * (gross + seep))
         }
     };
@@ -436,8 +438,8 @@ fn grow_once(sc: &SpeciesConfig, st: &mut StandState, site: Site, c: Clock) -> (
     st.wood -= die_back;
     if sc.trophic == Trophic::Saprotroph && sc.substrate_required { out.litter += die_back; }
     else { out.dead_wood += die_back; }
-    // Surface desiccation mirrors voxel flora: raw cap exposure, daylight and
-    // terrain shelter; the exposed footprint persists as the mycelium retreats.
+    // Surface desiccation uses raw cap exposure, daylight and terrain shelter;
+    // GLOWCAP-3's wet cap shelter is omitted. The exposed footprint persists as the mycelium retreats.
     let mut desiccated = false;
     if sc.trophic == Trophic::Saprotroph && site.light_eff > sc.sun_shade_max && sc.sun_shade_max < 1.0 {
         let exposure = ((site.light_eff - sc.sun_shade_max) / (1.0 - sc.sun_shade_max)).clamp(0.0, 1.0);

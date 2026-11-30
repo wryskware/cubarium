@@ -21,9 +21,10 @@ pub enum Material {
     StoneWall = 4,
     /// **A built door** (colony P1, MAT-BUILT): solid by default — to water, light, scent,
     /// every body's motor and every lineage's routes — with its own pore numbers
-    /// (`[world.materials.door]`). Its [`Passage`] class is [`Passage::Door`], so the one
-    /// lineage a later slice lets through can tell it from a wall by one predicate; nothing
-    /// else reads it differently. Plants never root on it. The generator never places it.
+    /// (`[world.materials.door]`). Its [`Passage`] class is [`Passage::Door`]: the one lineage
+    /// that passes doors (the colonist, DOOR-ROUTE) reads the world through
+    /// `VoxelView::doors_open`, where [`Material::blocks`]`(true)` makes a door void; to every
+    /// other reader it is a wall. Plants never root on it. The generator never places it.
     Door = 5,
     /// **A built wall of timber** (WALL-MATERIALS, Wrysk's Q3 2026-10-22): solid like the stone
     /// wall, its own pore numbers (`[world.materials.timber_wall]`), paid in felled wood.

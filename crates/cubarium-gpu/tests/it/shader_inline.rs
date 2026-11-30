@@ -1,30 +1,14 @@
-//! Independent CPU contract tests. Compile the production crate root here so the tests
-//! can call the real pub(crate) disk_key without changing production visibility or the
-//! implementer's test files. Run the it target with the shader_inline:: filter.
+//! Independent CPU contract tests of the shader inliner and the disk cache key it partitions,
+//! through the crate's public API. Run the it target with the shader_inline:: filter.
 #![deny(unsafe_code)]
-// The crate root compiled as a module here cannot reach `crate::rtx_token` (the one approved
-// `unsafe`, compiled only with `rtx`): these CPU tests build without that feature.
-#![cfg(not(feature = "rtx"))]
-#[path = "../../src/lib.rs"]
-mod subject;
-pub use subject::*;
 
 #[path = "../shader_inline/oracle.rs"]
 mod oracle;
 
+use cubarium_gpu::{pipeline_cache, wgpu_backend};
 use naga::{Block, Function, Handle, Module, Statement};
 use std::collections::BTreeSet;
 use wgpu_backend::{inline::inline_calls, shader};
-
-// Compile the real suffix producer with a hypothetical next inliner version. This
-// checks version sensitivity without patching production files during the final run.
-mod inline {
-    pub use crate::wgpu_backend::inline::inline_calls;
-    pub const VERSION: u32 = crate::wgpu_backend::inline::VERSION + 1;
-}
-#[allow(dead_code)]
-#[path = "../../src/wgpu_backend/shader.rs"]
-mod next_version_shader;
 
 fn parse(source: &str) -> Module {
     let module = naga::front::wgsl::parse_str(source)
@@ -197,15 +181,34 @@ fn run(n: i32) -> i32 {
 }
 
 #[test]
-fn shader_inline_barriers_are_refused_even_in_kept_functions() {
+fn shader_inline_barriers_are_copied_not_dropped() {
+    // CORE-3070 round 2 (bc9f4f6e) copies control and memory barriers, which the mesh shade
+    // and water kernels use, instead of refusing them. None may be lost or duplicated.
     let source = parse(
-        "fn helper() { workgroupBarrier(); } @compute @workgroup_size(1) fn main() { helper(); }",
+        "fn helper() { workgroupBarrier(); storageBarrier(); } @compute @workgroup_size(1) fn main() { helper(); }",
     );
+    let barriers = |m: &Module| {
+        let mut n = 0;
+        let mut count = |s: &Statement| {
+            if matches!(s, Statement::ControlBarrier(_) | Statement::MemoryBarrier(_)) {
+                n += 1
+            }
+        };
+        for (_, f) in m.functions.iter() {
+            walk(&f.body, &mut count);
+        }
+        for e in &m.entry_points {
+            walk(&e.function.body, &mut count);
+        }
+        n
+    };
+    let want = barriers(&source);
+    assert!(want >= 2, "the source holds both barriers");
     for keep in [&[][..], &["helper"][..]] {
-        assert!(
-            inline_calls(&source, keep).is_err(),
-            "barrier with keep={keep:?}"
-        );
+        let (out, _, _) = inline_calls(&source, keep)
+            .unwrap_or_else(|e| panic!("barrier with keep={keep:?} refused: {e:?}"));
+        validate(&out);
+        assert_eq!(barriers(&out), want, "barriers with keep={keep:?}");
     }
 }
 
@@ -547,7 +550,11 @@ fn shader_inline_cache_probe_child() {
         shader::Shader::Voxel.inlined_key(),
         format!("{}{suffix}", shader::Shader::Voxel.name())
     );
-    let next_key = format!("{base}{}", next_version_shader::inline_cache_suffix());
+    // The real suffix producer as a hypothetical next inliner version would run it.
+    let next_key = format!(
+        "{base}{}",
+        shader::inline_cache_suffix_for(wgpu_backend::inline::VERSION + 1)
+    );
     if keep.is_some() {
         assert_ne!(actual, next_key, "VERSION must partition enabled caches");
     } else {

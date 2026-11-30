@@ -1,0 +1,20 @@
+[Unit]
+Description=Cubarium app in screensaver mode, fullscreen on the wardian display
+After=graphical-session.target
+PartOf=graphical-session.target
+# Display mode and the launcher's window share one state directory: never both.
+Conflicts=cubarium-window.service
+
+[Service]
+Type=simple
+WorkingDirectory=%h/cubarium
+Environment=RUST_LOG=info
+# Screensaver mode (game/main.gd): straight into the save Continue would open; SIGINT saves it.
+ExecStart=%h/cubarium/scripts/run-game.sh --fullscreen -- --screensaver
+KillSignal=SIGINT
+TimeoutStopSec=30
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=graphical-session.target

@@ -258,7 +258,7 @@ struct Permit<'a>(&'a AtomicUsize);
 impl<'a> Permit<'a> {
     fn take(counter: &'a AtomicUsize, cap: usize) -> Option<Permit<'a>> {
         counter
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| (n < cap).then_some(n + 1))
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| (n < cap).then_some(n + 1))
             .ok()
             .map(|_| Permit(counter))
     }

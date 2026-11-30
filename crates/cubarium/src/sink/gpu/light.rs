@@ -1,13 +1,14 @@
-//! The lit tier's two planes, built on the CPU for `voxel.frag` (package L,
+//! The lit tier's sky and canopy planes for `voxel.frag.wgsl` (package L,
 //! `design/handoffs/presentation-plan-2026-09-24.md`).
 //!
 //! **The ecology's light model is the source of truth.** The picture may shade more
 //! finely than the model's sky fan, never differently, so neither plane is a second
 //! light model:
 //!
-//! * the **sky plane** is the core's own [`VoxelView::sky_visibility`], called unchanged,
-//!   at every open cell. Open cell `(x, y, z)` stores `sky_visibility(x, y − 1, z)`, the
-//!   fan from the foot of the open cell: a top face (whose open cell is the one above it)
+//! * the **sky plane** matches the core's own [`VoxelView::sky_visibility`], baked on the
+//!   GPU where possible, with CPU fallback and local re-bakes. Open cell `(x, y, z)` stores
+//!   `sky_visibility(x, y − 1, z)`, the fan from the foot of the open cell: a top face
+//!   (whose open cell is the one above it)
 //!   reads exactly the model's number, and a wall reads the fan from the foot of the cell
 //!   in front of it. It is a function of the terrain alone, so it is keyed on the terrain
 //!   like the roof table and computed on a thread of its own ([`SkyWorker`]);
@@ -15,7 +16,8 @@
 //!   the shade model applies them (`crates/cubarium-voxel-flora/src/step.rs`,
 //!   `shade_layers_into`): each layer is a disc of `radius_v` cells about its stand's
 //!   column at its own drawn cell, and lets `exp(−k · (1 − porosity) · stock / area)`
-//!   through to anything under it. Rebuilt every pack ([`Canopy`]).
+//!   through to anything under it. The live pack updates only columns whose discs moved
+//!   ([`Canopy::update`]); the full pack rebuilds it ([`Canopy::build`]).
 //!
 //! And one that is not the model's, because the model has no emitters: the **glow
 //! volume** ([`Glow`]), the local light of the parts the dossiers name as luminous. It is
@@ -220,7 +222,7 @@ fn gpu_plane(
 
 /// [`FanSteps::of`] for this shape, kept for the next plane of it (the tables are a function of
 /// the shape alone; a few tens of milliseconds to build at 512²).
-fn fan_steps(config: &Config) -> Option<Arc<FanSteps>> {
+pub(crate) fn fan_steps(config: &Config) -> Option<Arc<FanSteps>> {
     static KEPT: Mutex<Vec<(PlaneShape, Option<Arc<FanSteps>>)>> = Mutex::new(Vec::new());
     let dims = dims_of(config);
     let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
@@ -680,6 +682,22 @@ impl SkyWorker {
         SkyWorker::with_threads(threads, true)
     }
 
+    /// **RENDER-FEED: no worker** (RF-SWITCH): a hosted world whose sky the GPU world bakes
+    /// resident (`world_feed::SkyResident`) reads no plane back. No thread, nothing ever lands.
+    pub(crate) fn none() -> SkyWorker {
+        let (_, done) = mpsc::channel();
+        let (_, recycled) = mpsc::channel();
+        SkyWorker {
+            jobs: None,
+            done,
+            recycled,
+            landed: None,
+            cancel: Arc::new(AtomicBool::new(false)),
+            thread: None,
+            threads: 0,
+        }
+    }
+
     fn with_threads(threads: usize, queued: bool) -> SkyWorker {
         SkyWorker::with(threads, queued, None)
     }
@@ -953,6 +971,13 @@ struct CanopyInc {
     marked: Vec<bool>,
     scratch: Vec<Disc>,
     started: bool,
+    /// RB-PACK: each index's slot at the last update, for a stand whose value has not moved
+    /// ([`Canopy::update`]'s `same`).
+    slot_at: Vec<u32>,
+    /// Whether the last update wrote a byte that moved.
+    wrote: bool,
+    /// The stands' rebuild `same` was relative to at the last update.
+    same_seq: Option<u64>,
 }
 
 impl Canopy {
@@ -1024,22 +1049,35 @@ impl Canopy {
     }
 
     /// How many of a disc's `(dx, dz)` land on column `col` ([`Canopy::each_column`]'s
-    /// count of it): one, or more only for a disc wider than the ring.
-    fn hits(width: u32, disc: &Disc, col: usize) -> usize {
-        let w = i64::from(width);
+    /// count of it): one, or more only for a disc wider than the ring. RB-PACK-2: across the
+    /// `z` seam too when the world wraps in `z`, as `each_column` lands them (a disc by the
+    /// seam reached columns past it in the full build and in the footprints, but its
+    /// change-only recount found it 0 times there: the World 5 oracle's canopy mismatch).
+    fn hits(width: u32, depth: u32, wrap_z: bool, disc: &Disc, col: usize) -> usize {
+        let (w, d) = (i64::from(width), i64::from(depth));
         let (x, z) = ((col as i64) % w, (col as i64) / w);
-        let dz = z - disc.z;
-        if dz.abs() > disc.reach {
-            return 0;
-        }
-        // The smallest dx ≥ −reach with disc.x + dx ≡ x (mod w), then every w on.
-        let mut dx = -disc.reach + (x - disc.x + disc.reach).rem_euclid(w);
-        let mut n = 0;
-        while dx <= disc.reach {
-            if ((dx * dx + dz * dz) as f64) <= disc.r2 {
-                n += 1;
+        let count_dx = |dz: i64| {
+            // The smallest dx ≥ −reach with disc.x + dx ≡ x (mod w), then every w on.
+            let mut dx = -disc.reach + (x - disc.x + disc.reach).rem_euclid(w);
+            let mut n = 0;
+            while dx <= disc.reach {
+                if ((dx * dx + dz * dz) as f64) <= disc.r2 {
+                    n += 1;
+                }
+                dx += w;
             }
-            dx += w;
+            n
+        };
+        if !wrap_z || d <= 0 {
+            let dz = z - disc.z;
+            return if dz.abs() > disc.reach { 0 } else { count_dx(dz) };
+        }
+        // The smallest dz ≥ −reach with disc.z + dz ≡ z (mod d), then every d on.
+        let mut dz = -disc.reach + (z - disc.z + disc.reach).rem_euclid(d);
+        let mut n = 0;
+        while dz <= disc.reach {
+            n += count_dx(dz);
+            dz += d;
         }
         n
     }
@@ -1068,7 +1106,12 @@ impl Canopy {
     /// The change-only build: each stand's rounded discs against last tick's, and every
     /// column a moved disc reaches (before or after) recomputed and written into `out`.
     /// Returns those columns, `z · width + x`. The first call builds every column.
-    pub(crate) fn update(&mut self, flora: FloraView<'_>, out: &mut [u8]) -> &[u32] {
+    ///
+    /// RB-PACK: `same`, when given, says per index whether the stand there is the same value
+    /// as at the last update (and the flora config the same): its discs, a function of the
+    /// two ([`Canopy::stand_discs`]), are then the ones it has, and are not worked out again.
+    /// [`Canopy::wrote`] says whether a byte of `out` moved.
+    pub(crate) fn update(&mut self, flora: FloraView<'_>, out: &mut [u8], same: Option<(u64, &[bool])>) -> &[u32] {
         let n = self.count.len();
         let mut inc = std::mem::take(&mut self.inc);
         inc.dirty.clear();
@@ -1089,7 +1132,21 @@ impl Canopy {
         inc.tick += 1;
         self.slot_of.clear();
         let mut scratch = std::mem::take(&mut inc.scratch);
+        let prev_at = std::mem::take(&mut inc.slot_at);
+        let mut slot_at = Vec::with_capacity(flora.stands.len());
+        // `same` holds against the rebuild before it: the one this canopy last saw.
+        let seq = same.map(|s| s.0);
+        let same = same.filter(|s| inc.same_seq.is_some_and(|q| q + 1 == s.0)).map(|s| s.1);
+        inc.same_seq = seq;
         for (k, stand) in flora.stands.iter().enumerate() {
+            if let Some(&slot) = prev_at.get(k).filter(|_| same.is_some_and(|s| s.get(k) == Some(&true))) {
+                let si = slot as usize;
+                inc.seen[si] = inc.tick;
+                inc.k_of[si] = k as u32;
+                self.slot_of.push(slot);
+                slot_at.push(slot);
+                continue;
+            }
             let slot = match inc.by_id.get(&stand.id) {
                 Some(&s) => s,
                 None => {
@@ -1108,11 +1165,13 @@ impl Canopy {
             inc.seen[si] = inc.tick;
             inc.k_of[si] = k as u32;
             self.slot_of.push(slot);
+            slot_at.push(slot);
             Canopy::stand_discs(flora, stand, &mut scratch);
             if scratch != self.discs[si] {
                 self.move_discs(&mut inc, slot, &scratch);
             }
         }
+        inc.slot_at = slot_at;
         inc.scratch = scratch;
         let gone: Vec<(u64, u32)> = inc
             .by_id
@@ -1127,6 +1186,7 @@ impl Canopy {
         }
         // Each moved column from every disc over it, in stand order.
         let mut slots: Vec<u32> = Vec::new();
+        inc.wrote = false;
         for &col in &inc.dirty {
             let col = col as usize;
             inc.marked[col] = false;
@@ -1138,15 +1198,20 @@ impl Canopy {
                 for i in 0..self.discs[slot as usize].len() {
                     let disc = self.discs[slot as usize][i];
                     let (cell, t) = (disc.cell as u16, disc.t);
-                    for _ in 0..Canopy::hits(self.width, &disc, col) {
+                    for _ in 0..Canopy::hits(self.width, self.depth, self.wrap_z, &disc, col) {
                         self.add(col, cell, t);
                     }
                 }
             }
-            self.write_column(col, out);
+            inc.wrote |= self.write_column(col, out);
         }
         self.inc = inc;
         &self.inc.dirty
+    }
+
+    /// Whether the last [`Canopy::update`] moved a byte of its plane.
+    pub(crate) fn wrote(&self) -> bool {
+        self.inc.wrote
     }
 
     /// Give `slot` the discs `new`: its old and new columns are dirty.
@@ -1231,16 +1296,16 @@ impl Canopy {
         let Some(discs) = self.slot_of.get(stand).and_then(|&s| self.discs.get(s as usize)) else {
             return 1.0;
         };
-        let w = i64::from(self.width);
+        // RB-PACK-3: every `(dx, dz)` [`Canopy::each_column`] lands on the column, across
+        // both seams and repeated for a disc wider than the ring, as the plane counted them
+        // (it once measured `dz` without the `z` wrap: a stand across the seam shaded itself).
+        let col = z as usize * self.width as usize + x as usize;
         let mut t = 1.0;
         for disc in discs {
-            let mut dx = (i64::from(x) - disc.x).rem_euclid(w);
-            if dx > w / 2 {
-                dx -= w;
-            }
-            let dz = i64::from(z) - disc.z;
-            if disc.cell > y && ((dx * dx + dz * dz) as f64) <= disc.r2 {
-                t *= disc.t;
+            if disc.cell > y {
+                for _ in 0..Canopy::hits(self.width, self.depth, self.wrap_z, disc, col) {
+                    t *= disc.t;
+                }
             }
         }
         t
@@ -1301,24 +1366,29 @@ impl Canopy {
         }
     }
 
-    fn write_column(&self, col: usize, out: &mut [u8]) {
+    /// Write column `col` into `out`; whether a byte moved.
+    fn write_column(&self, col: usize, out: &mut [u8]) -> bool {
         let w = self.width as usize;
         let per_row = CANOPY_STEPS / 2;
         let steps = &self.steps[col];
         let (x, z) = (col % w, col / w);
         let n = self.count[col] as usize;
         let mut through = 1.0f32;
+        let mut moved = false;
         for (k, step) in steps[..CANOPY_STEPS].iter().enumerate() {
             let at = ((z * per_row + k / 2) * w + x) * 8 + (k % 2) * 4;
+            let mut bytes = [0u8; 4];
             if k < n {
                 through *= step.t;
-                out[at..at + 2].copy_from_slice(&step.cell.to_le_bytes());
-                out[at + 2..at + 4]
-                    .copy_from_slice(&u16::from(quantise(f64::from(through))).to_le_bytes());
-            } else {
-                out[at..at + 4].fill(0);
+                bytes[..2].copy_from_slice(&step.cell.to_le_bytes());
+                bytes[2..].copy_from_slice(&u16::from(quantise(f64::from(through))).to_le_bytes());
+            }
+            if out[at..at + 4] != bytes {
+                out[at..at + 4].copy_from_slice(&bytes);
+                moved = true;
             }
         }
+        moved
     }
 
     /// The transmission the shader's `canopyAt` reads for a face of a voxel at height
@@ -1955,6 +2025,11 @@ mod sky_planes_indep_tests;
 #[cfg(test)]
 #[path = "light_r3_tests.rs"]
 mod r3_tests;
+
+/// RF-LIFE checkpoint 3: the GPU canopy, plant bytes and glow against these.
+#[cfg(test)]
+#[path = "light_life_feed_tests.rs"]
+mod life_feed_tests;
 
 #[cfg(test)]
 mod tests {
@@ -2689,7 +2764,7 @@ mod tests {
 
         let mut updated = Canopy::new(c.width, c.depth);
         let mut inc_plane = vec![0u8; plane.len()];
-        updated.update(view, &mut inc_plane);
+        updated.update(view, &mut inc_plane, None);
         assert_eq!(plane, inc_plane, "update and build write the same tall-world canopy plane");
 
         let model_at = |y: i64| -> f64 {
@@ -2730,6 +2805,92 @@ mod tests {
         let at_col = ((8 * (CANOPY_STEPS / 2)) * c.width as usize + 8) * 8;
         let top_cell = u16::from_le_bytes([plane[at_col], plane[at_col + 1]]);
         assert_eq!(i64::from(top_cell), high);
+    }
+
+    /// RB-PACK-2: on a torus a crown by the `z` seam shades the columns past it, and the
+    /// change-only update writes the same plane as the full build (it once counted a disc
+    /// across the seam 0 times when recomputing a column). A ring clips it in both.
+    #[test]
+    fn a_crown_by_the_z_seam_shades_past_it_in_the_update_as_in_the_build() {
+        let c = Config { width: 16, height: 24, depth: 12, ..Config::default() };
+        let mut world = World::empty(c.clone());
+        for z in 0..c.depth {
+            for x in 0..i64::from(c.width) {
+                set(&mut world, x, 0, z, Material::Bedrock);
+                set(&mut world, x, 1, z, Material::Soil);
+            }
+        }
+        let flora = flora(&world, &[(8, 0, Species::Umbrellafrond), (3, 11, Species::Bloomcrown)]);
+        let view = flora.view();
+        let n = c.width as usize * c.depth as usize * CANOPY_STEPS * 4;
+        for wrap in [true, false] {
+            let mut built = Canopy::new(c.width, c.depth).wrapping_z(wrap);
+            let mut plane = vec![0u8; n];
+            built.build(view, &mut plane);
+            let mut updated = Canopy::new(c.width, c.depth).wrapping_z(wrap);
+            let mut inc_plane = vec![0u8; n];
+            updated.update(view, &mut inc_plane, None);
+            assert_eq!(plane, inc_plane, "wrap_z {wrap}: update and build write the same plane");
+            // The fixture: the seam stand's crown reaches row z = depth - 1 only on the torus.
+            let shaded = Canopy::read(&plane, c.width, 8, c.depth - 1, 2) < 1.0;
+            assert_eq!(shaded, wrap, "wrap_z {wrap}: shade past the seam");
+        }
+    }
+
+    /// RB-PACK-3: a stand across the `z` seam of a torus is not shaded by its own layers,
+    /// as one inside is not: the same two stands placed across the seam and in the interior
+    /// give the same plant bytes (each owner's and the ownerless), shifted. `Canopy::own`
+    /// once measured `dz` without the wrap, so past the seam it divided out none of the
+    /// stand's own layers and the stand shaded itself.
+    #[test]
+    fn a_stand_across_the_z_seam_gives_the_plant_bytes_of_one_inside_shifted() {
+        let c = Config { width: 16, height: 24, depth: 12, ..Config::default() };
+        let mut world = World::empty(c.clone());
+        for z in 0..c.depth {
+            for x in 0..i64::from(c.width) {
+                set(&mut world, x, 0, z, Material::Bedrock);
+                set(&mut world, x, 1, z, Material::Soil);
+            }
+        }
+        let (w, h, d) = (c.width, c.height, c.depth);
+        let n = w as usize * d as usize * CANOPY_STEPS * 4;
+        // Every plant byte of the two stands placed at row `z0`, with their layers.
+        let bytes = |z0: u32| -> (Vec<u8>, Vec<(i64, f64, f64)>, bool) {
+            let flora = flora(&world, &[(8, z0, Species::Umbrellafrond), (9, z0, Species::Bloomcrown)]);
+            let view = flora.view();
+            let layers = view.stands.iter().flat_map(|s| view.layers(s).map(|l| (l.cell, l.radius_v, l.optical_depth))).collect();
+            let mut canopy = Canopy::new(w, d).wrapping_z(true);
+            let mut plane = vec![0u8; n];
+            canopy.build(view, &mut plane);
+            let crossed = Canopy::read(&plane, w, 8, (z0 + d - 1) % d, 2) < 1.0;
+            let mut out = Vec::new();
+            for owner in [Some(0), Some(1), None] {
+                for y in 0..h {
+                    for z in 0..d {
+                        for x in 0..w {
+                            out.push(canopy.plant_byte(owner, false, x, y, (z0 + z) % d));
+                        }
+                    }
+                }
+            }
+            (out, layers, crossed)
+        };
+        let (seam, seam_layers, crossed) = bytes(0);
+        let (inside, inside_layers, _) = bytes(6);
+        assert_eq!(seam_layers, inside_layers, "fixture: the same stands wherever placed");
+        assert!(crossed, "fixture: the seam stands' crowns reach past the seam");
+        assert!(inside.iter().any(|&b| b & 15 < 15), "fixture: some plant byte is shaded");
+        let per = (w * h * d) as usize;
+        if let Some(i) = (0..seam.len()).find(|&i| seam[i] != inside[i]) {
+            let (k, j) = (i / per, i % per);
+            let (x, z, y) = (j as u32 % w, (j as u32 / w) % d, j as u32 / (w * d));
+            panic!(
+                "owner {:?}, ({x}, {y}, {z} from the stands' row): across the seam {}, inside {}",
+                [Some(0), Some(1), None][k],
+                seam[i],
+                inside[i]
+            );
+        }
     }
 }
 

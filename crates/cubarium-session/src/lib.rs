@@ -16,6 +16,7 @@
 //! dependency, so it builds for macOS.
 
 pub mod console;
+pub mod counts;
 pub mod create;
 pub mod feed;
 pub mod founders;
@@ -43,6 +44,8 @@ mod load_meter_tests;
 mod tests;
 #[cfg(test)]
 mod watch_tests;
+#[cfg(test)]
+mod world_save_indep_tests;
 
 pub use console::{COMMANDS, Console, MAX_SPEED, MIN_SPEED, Pacer, console_line};
 pub use feed::{ChunkData, Frame, View};

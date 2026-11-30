@@ -10,7 +10,6 @@ const Brush := preload("res://ui/colony/colony_brush.gd")
 const Log := preload("res://ui/colony/colony_log.gd")
 const Dev := preload("res://ui/colony/colony_dev.gd")
 const HudScene := preload("res://ui/colony/colony_hud.tscn")
-const PausedBadgeScene := preload("res://ui/paused_badge.tscn")
 const DIRS := ["res://tests/colony_fixtures/"]
 ## Keys a paint payload may carry or leave out (`priority` is optional, `instant` dev-only).
 const OPTIONAL := ["priority", "instant"]
@@ -478,7 +477,7 @@ func test_hud_routing() -> void:
 	# Unarmed, the left button is the view's again.
 	check(hud.escape() and not hud.brush.armed, "hud: Esc disarms")
 	check(not hud.tool_input(button(MOUSE_BUTTON_LEFT, true, Vector2(900, 900))), "hud: unarmed, a press on nothing is the view's")
-	await check_badge_clear(hud)
+	await check_clock_paused(hud)
 	hud.queue_free()
 
 
@@ -518,23 +517,25 @@ func test_hud_one_line_per_edit() -> void:
 	hud.queue_free()
 
 
-## The app's paused badge (the real scene) at `badge_at` touches neither the tools column (the
-## brush button, and the dev menu when open) nor the colonist bar (cubarium-b7, interim place).
-func check_badge_clear(hud) -> void:
-	var badge: Control = PausedBadgeScene.instantiate()
-	root.add_child(badge)
+## In colony mode Paused is the HUD clock's (round 5 option F puts it in the clock frame; main.gd
+## hides its own badge there): it shows while the session is paused, and the clock frame touches
+## neither the tools (the dev menu open or not) nor the rail.
+func check_clock_paused(hud) -> void:
+	# The app's smallest canvas (window_fit.gd), not the headless window's.
+	hud.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	hud.size = Vector2(1920, 1080)
 	for dev_open in [false, true]:
 		hud.dev_menu.visible = dev_open
 		await process_frame
 		await process_frame
-		var at: Vector2 = hud.badge_at(badge.size)
-		var r := Rect2(hud.get_global_transform() * at, badge.size)
-		check(badge.size.x > 0.0 and not r.intersects(hud.tools.get_global_rect()),
-			"badge: clear of the tools column, dev menu %s (%s vs %s)" % [dev_open, r, hud.tools.get_global_rect()])
-		check(not hud.bar_scroll.visible or not r.intersects(hud.bar_scroll.get_global_rect()),
-			"badge: clear of the colonist bar, dev menu %s (%s vs %s)" % [dev_open, r, hud.bar_scroll.get_global_rect()])
+		var paused: Control = hud.clock.get_node("Margin/Row/Paused")
+		var r: Rect2 = hud.clock.get_global_rect()
+		check(paused.is_visible_in_tree(), "clock: Paused shows while the session is paused")
+		check(not r.intersects(hud.tools.get_global_rect()) and not r.intersects(hud.dev_menu.get_global_rect()),
+			"clock: clear of the tools, dev menu %s (%s vs %s)" % [dev_open, r, hud.tools.get_global_rect()])
+		check(not hud.rail.visible or not r.intersects(hud.rail.get_global_rect()),
+			"clock: clear of the rail (%s vs %s)" % [r, hud.rail.get_global_rect()])
 	hud.dev_menu.visible = false
-	badge.queue_free()
 
 
 # --- helpers ---------------------------------------------------------------------------------

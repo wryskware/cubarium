@@ -6,12 +6,19 @@ pub mod bloom;
 pub mod flat;
 pub mod geometry;
 pub mod headless;
+pub mod life_feed;
 #[cfg(test)]
 mod perf_tests;
+#[cfg(test)]
+mod readback_tests;
+// VRAM-TESTS: the read-back ring's lazily made buffers, checked independently.
+#[cfg(test)]
+mod readback_independent_tests;
 pub mod mesh_core;
 pub mod render_core;
 pub mod inline;
 pub mod memory;
+pub(crate) mod off_frame;
 #[cfg(test)]
 mod inline_tests;
 #[cfg(test)]
@@ -20,6 +27,8 @@ mod inline_gpu_tests;
 mod inline_spirv_tests;
 pub mod shader;
 #[cfg(test)]
+mod rtx3070_rules;
+#[cfg(test)]
 mod single_exit_tests;
 pub mod sky_bake;
 pub mod sunvis;
@@ -27,11 +36,14 @@ pub mod timing;
 pub(crate) mod work_count;
 mod texel_probe;
 pub use texel_probe::TexelProbe;
-pub(crate) mod upload;
+/// The frame upload ring; public for the GPU world's callers (RENDER-FEED: `world_feed` records through an
+/// [`upload::Upload`]).
+pub mod upload;
 pub mod voxel;
 mod walk_diag;
 pub use walk_diag::WalkDiagSample;
 pub mod walk_skip;
+pub mod world_feed;
 pub mod window;
 
 /// Renderer-neutral target for the shared last pass. The target owns submission
@@ -96,7 +108,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, ensure};
 use wgpu::util::DeviceExt;
 
-pub const WORLD_SAMPLED_TEXTURES: u32 = 21;
+pub const WORLD_SAMPLED_TEXTURES: u32 = 22;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CreationCounts {
@@ -125,12 +137,16 @@ pub struct Gpu {
     errors: Arc<Mutex<Vec<String>>>,
     lost: Arc<Mutex<Option<String>>>,
     creations: Creations,
+    plant_staging: Arc<Mutex<Vec<wgpu::Buffer>>>,
     /// Blocking waits through [`Gpu::wait`] ([`Gpu::waits`]).
     waits: std::sync::atomic::AtomicU64,
     /// This device's number in the process ([`Gpu::id`]).
     id: u64,
     /// FREE-CAM-OOM: allocations made to fail ([`Gpu::set_fail_hook`]; tests).
     fail_hook: std::sync::RwLock<Option<memory::FailHook>>,
+    /// FREE-THREAD: what a frame frees off its thread ([`Gpu::free_off_frame`]), joined when
+    /// the device goes ([`Gpu::close_off_frame`]).
+    off_frame: off_frame::OffFrame,
 }
 
 /// What a device asks for beyond the shared set: nothing, but on the RTX trial's device
@@ -384,7 +400,9 @@ impl Gpu {
             // WATER-FAR: the water shade's storage buffers (its copies of the core's images on
             // a device short of sampled images, its counters, the mesh's floors) past the
             // portable eight, where the adapter has them.
-            max_storage_buffers_per_shader_stage: 12.min(adapter.limits().max_storage_buffers_per_shader_stage).max(8),
+            // MODELS-SHADOW: one more, the core's fine sun buffer in every pass that shades
+            // with the sun (`render_core/fine_sun.rs`; the plant shade then holds 13).
+            max_storage_buffers_per_shader_stage: 13.min(adapter.limits().max_storage_buffers_per_shader_stage).max(8),
             max_immediate_size: if required_features.contains(wgpu::Features::IMMEDIATES) {
                 64
             } else {
@@ -445,9 +463,11 @@ impl Gpu {
             errors,
             lost,
             creations: Default::default(),
+            plant_staging: Default::default(),
             waits: Default::default(),
             id: NEXT_GPU_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             fail_hook: Default::default(),
+            off_frame: Default::default(),
             instance,
             adapter,
             device,
@@ -599,6 +619,18 @@ impl Gpu {
     pub fn poll_now(&self) -> Result<wgpu::PollStatus> {
         self.check_alive()?;
         Ok(self.device.poll(wgpu::PollType::Poll)?)
+    }
+    /// FREE-THREAD: **free `item` (a replaced plant front) on this device's freeing thread**,
+    /// never waiting for it: a full or closed queue frees it here (`off_frame.rs`).
+    pub(crate) fn free_off_frame<T: Send + 'static>(&self, item: T) -> off_frame::Freed {
+        self.off_frame.hand(item)
+    }
+    /// FREE-THREAD: close the freeing thread's queue and wait (bounded) for it to free what
+    /// it holds; later hand-overs free in place. The device's drop does this; an owner that
+    /// lets a shared device go at teardown calls it first, in case another holder keeps the
+    /// device past the process's end.
+    pub fn close_off_frame(&self) {
+        self.off_frame.close();
     }
     /// How many blocking waits went through [`Self::wait`] on this device (the readback
     /// ring's drain, the render core's synchronous frames and readbacks, headless frames).
@@ -972,7 +1004,9 @@ impl ReadbackRows<'_> {
 type MapReply = Arc<Mutex<Option<Result<(), wgpu::BufferAsyncError>>>>;
 
 struct ReadbackSlot {
-    buffer: wgpu::Buffer,
+    /// VRAM: made the first time a frame in this slot is read back; never while the frame
+    /// handoff takes every frame (at 3840x2160 each is 32 MiB).
+    buffer: Option<wgpu::Buffer>,
     ready: MapReply,
     tag: u64,
     submission: Option<wgpu::SubmissionIndex>,
@@ -985,8 +1019,12 @@ struct ReadbackSlot {
 
 /// Ordered asynchronous readback. A mapped slot is reusable only after poll has
 /// copied its bytes and unmapped it. Completion callbacks never touch renderer state.
+/// VRAM: a slot's buffer is made when a frame first goes the CPU way in it, so a ring whose
+/// frames the handoff takes holds none, and one is made as soon as a frame is not taken.
 pub struct ReadbackRing {
     slots: Vec<ReadbackSlot>,
+    /// The bytes of one slot's buffer.
+    slot_bytes: u64,
     flight: VecDeque<usize>,
     size: (u32, u32),
     stride: u32,
@@ -996,7 +1034,8 @@ pub struct ReadbackRing {
 }
 
 impl ReadbackRing {
-    pub fn new(gpu: &Gpu, size: (u32, u32), slots: usize) -> Result<Self> {
+    /// The ring's buffers are made as frames are read back (VRAM), not here.
+    pub fn new(_gpu: &Gpu, size: (u32, u32), slots: usize) -> Result<Self> {
         ensure!(
             size.0 > 0 && size.1 > 0 && slots > 0,
             "readback requires a nonempty extent and ring"
@@ -1006,12 +1045,7 @@ impl ReadbackRing {
             row.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
         let slots = (0..slots)
             .map(|_| ReadbackSlot {
-                buffer: gpu.buffer(&wgpu::BufferDescriptor {
-                    label: Some("readback"),
-                    size: u64::from(stride) * u64::from(size.1),
-                    usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                }),
+                buffer: None,
                 ready: Arc::new(Mutex::new(None)),
                 tag: 0,
                 submission: None,
@@ -1021,6 +1055,7 @@ impl ReadbackRing {
             .collect();
         Ok(Self {
             slots,
+            slot_bytes: u64::from(stride) * u64::from(size.1),
             flight: VecDeque::new(),
             size,
             stride,
@@ -1037,6 +1072,11 @@ impl ReadbackRing {
 
     pub fn in_flight(&self) -> usize {
         self.flight.len()
+    }
+
+    /// VRAM: the slots holding a read-back buffer (made at a slot's first frame read back).
+    pub fn buffers_made(&self) -> usize {
+        self.slots.iter().filter(|s| s.buffer.is_some()).count()
     }
     pub fn can_submit(&self) -> bool {
         self.flight.len() < self.slots.len() && self.handoff.as_ref().is_none_or(|h| h.has_room(self.size))
@@ -1185,11 +1225,22 @@ impl ReadbackRing {
         let handed = self.handoff.as_ref().and_then(|h| h.begin(gpu, texture));
         let read_back = handed.is_none() || self.handoff.as_ref().is_some_and(|h| h.also_read_back());
         let slot = &mut self.slots[i];
+        // VRAM: the slot's buffer made at its first frame read back (in the caller's fault
+        // scope, which `check` ends: a refused one is dropped below, never mapped).
+        let made = read_back && slot.buffer.is_none();
+        if made {
+            slot.buffer = Some(gpu.buffer(&wgpu::BufferDescriptor {
+                label: Some("readback"),
+                size: self.slot_bytes,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+        }
         if read_back {
             encoder.copy_texture_to_buffer(
                 texture.as_image_copy(),
                 wgpu::TexelCopyBufferInfo {
-                    buffer: &slot.buffer,
+                    buffer: slot.buffer.as_ref().expect("a read-back slot's buffer"),
                     layout: wgpu::TexelCopyBufferLayout {
                         offset: 0,
                         bytes_per_row: Some(self.stride),
@@ -1208,6 +1259,9 @@ impl ReadbackRing {
             // Nothing is submitted: a slot begun for this frame is free again at once.
             if let Some((_, ticket)) = handed {
                 ticket.unsubmitted();
+            }
+            if made {
+                slot.buffer = None;
             }
             return Err(e);
         }
@@ -1235,6 +1289,8 @@ impl ReadbackRing {
         if read_back {
             let ready = slot.ready.clone();
             slot.buffer
+                .as_ref()
+                .expect("a read-back slot's buffer")
                 .slice(..)
                 .map_async(wgpu::MapMode::Read, move |result| {
                     *ready.lock().expect("readback callback mutex") = Some(result);
@@ -1278,8 +1334,9 @@ impl ReadbackRing {
                 let Some(result) = slot.ready.lock().unwrap_or_else(|e| e.into_inner()).take() else {
                     break;
                 };
+                let buffer = slot.buffer.as_ref().expect("a read-back slot's buffer");
                 let delivered = result.context("map readback buffer").and_then(|_| {
-                    let view = slot.buffer.slice(..).get_mapped_range()?;
+                    let view = buffer.slice(..).get_mapped_range()?;
                     done(
                         slot.tag,
                         ReadbackRows {
@@ -1292,7 +1349,7 @@ impl ReadbackRing {
                     );
                     Ok(())
                 });
-                slot.buffer.unmap();
+                buffer.unmap();
                 delivered
             } else {
                 let rows = ReadbackRows { data: &[], stride: row_bytes, row_bytes, height: 0, handoff: slot.handoff.as_ref() };
@@ -1338,8 +1395,10 @@ impl ReadbackRing {
     fn cancel(&mut self) {
         for i in self.flight.drain(..) {
             let slot = &mut self.slots[i];
-            if slot.read_back {
-                slot.buffer.unmap();
+            if slot.read_back
+                && let Some(buffer) = &slot.buffer
+            {
+                buffer.unmap();
             }
             slot.ready = Arc::new(Mutex::new(None));
             slot.submission = None;
@@ -1380,6 +1439,8 @@ impl Headless {
 
 impl Drop for Gpu {
     fn drop(&mut self) {
+        // FREE-THREAD: what the frames handed off is freed while the device is whole.
+        self.off_frame.close();
         // A save still running from a frame finishes first (this one then finds less new).
         crate::pipeline_cache::join_saves();
         if let Err(error) = crate::pipeline_cache::save(self) {

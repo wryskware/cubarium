@@ -277,14 +277,22 @@ fn predator_balance_is_a_readout_not_a_refusal() {
         food: Some(FoodSpec { min_ratio: 0.0, ..FoodSpec::default() }),
         ..ScreenSpec::default()
     };
-    // Two grazers' carrion supports few predators beside a crowd of eight chorister bodies,
-    // the grazers built at the Veilhound's mass (MASS-DEFAULT: the shipped frondgrazer is
-    // heavier, and two of them feed the crowd).
-    let mut fauna = fauna_with(&[(Founder::Chorister, 8), (Founder::Browser, 2)]);
-    let k = fauna.founder(Founder::Chorister).mass_scale / fauna.founder(Founder::Browser).mass_scale;
-    fauna.founders[Founder::Browser.index()].scale_mass(k);
-    let r = roster(&flora(), &fauna, &w, &s);
-    let b = r.balance.iter().find(|b| b.predator == "chorister").expect("a balance row");
+    // Two grazers' carrion supports some number of Veilhounds; how many follows the tuned
+    // yields and needs (it rose past the old fixed crowd of eight packs when the carrion
+    // yield went 0.5 -> 0.6 -> 0.81), so the crowd is founded one pack past it. The readout
+    // reads the prey alone: one pack or many, `supported` is the same.
+    let mut fauna = fauna_with(&[(Founder::Chorister, 1), (Founder::Browser, 2)]);
+    let balance = |fauna: &FaunaConfig| {
+        let r = roster(&flora(), fauna, &w, &s);
+        let b = r.balance.iter().find(|b| b.predator == "chorister").expect("a balance row").clone();
+        (r, b)
+    };
+    let (_, one_pack) = balance(&fauna);
+    assert!(one_pack.supported.is_finite() && one_pack.supported > 0.0, "{one_pack:?}");
+    let pack = fauna.founder(Founder::Chorister).pack.map_or(1, |k| k.pack_size) as usize;
+    fauna.founders[Founder::Chorister.index()].founding_count = (one_pack.supported / pack as f64).floor() as usize + 1;
+    let (r, b) = balance(&fauna);
+    assert_eq!(b.supported, one_pack.supported, "the readout is the prey's, not the crowd's");
     assert!(b.supported < b.predators as f64, "{b:?}");
     assert!(r.refusals().is_empty(), "{:?}", r.refusals());
 }

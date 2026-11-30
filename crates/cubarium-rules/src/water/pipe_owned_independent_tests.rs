@@ -451,6 +451,7 @@ fn independent_pipe_owned_short_run_matches_unfiltered_state_each_substep() {
                     sky: &f.sky,
                     qx: &mut qx[arm],
                     qz: &mut qz[arm],
+                    marks: crate::water::Marks::none(),
                 },
                 &mut scratch[arm],
                 &p,

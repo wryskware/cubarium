@@ -8,6 +8,8 @@
 [ext_resource type="PackedScene" path="res://ui/field_guide/field_guide.tscn" id="6_guide"]
 [ext_resource type="PackedScene" path="res://ui/settings.tscn" id="7_settings"]
 [ext_resource type="Script" path="res://ui/tabbed_page/tabbed_page.gd" id="8_page"]
+[ext_resource type="PackedScene" path="res://ui/populations/populations_page.tscn" id="9_pop"]
+[ext_resource type="PackedScene" path="res://ui/colonists/colonists_page.tscn" id="10_col"]
 
 [sub_resource type="ButtonGroup" id="ButtonGroup_5euc7"]
 
@@ -88,7 +90,6 @@ pressed_pad = " "
 layout_mode = 2
 size_flags_vertical = 4
 theme_type_variation = &"Tab"
-disabled = true
 toggle_mode = true
 button_group = SubResource("ButtonGroup_5euc7")
 script = ExtResource("4_button")
@@ -97,6 +98,25 @@ script = ExtResource("4_button")
 layout_mode = 0
 theme_type_variation = &"TabLabel"
 text = "Populations"
+vertical_alignment = 1
+uppercase = true
+script = ExtResource("5_label")
+look = &"TabLabel"
+pressed_look = &"TabLabelSelected"
+pressed_pad = " "
+
+[node name="ColonistsTab" type="BaseButton" parent="Center/Page/Top/Tabs/TabStrip"]
+layout_mode = 2
+size_flags_vertical = 4
+theme_type_variation = &"Tab"
+toggle_mode = true
+button_group = SubResource("ButtonGroup_5euc7")
+script = ExtResource("4_button")
+
+[node name="Label" type="Label" parent="Center/Page/Top/Tabs/TabStrip/ColonistsTab"]
+layout_mode = 0
+theme_type_variation = &"TabLabel"
+text = "Colonists"
 vertical_alignment = 1
 uppercase = true
 script = ExtResource("5_label")
@@ -172,6 +192,14 @@ mouse_filter = 2
 theme_type_variation = &"MainPanel"
 
 [node name="FieldGuide" parent="Center/Page/Body" instance=ExtResource("6_guide")]
+layout_mode = 2
+
+[node name="Populations" parent="Center/Page/Body" instance=ExtResource("9_pop")]
+visible = false
+layout_mode = 2
+
+[node name="Colonists" parent="Center/Page/Body" instance=ExtResource("10_col")]
+visible = false
 layout_mode = 2
 
 [node name="Settings" parent="Center/Page/Body" instance=ExtResource("7_settings")]

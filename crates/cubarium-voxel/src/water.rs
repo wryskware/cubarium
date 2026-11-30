@@ -14,10 +14,11 @@
 //!
 //! 1. **Rain**: `rain_m_per_s * DT` metres of water onto each column's sky-exposed
 //!    void cell, limited by that cell's room. A roof shadows what is under it: the rain
-//!    lands on the roof.
+//!    lands on the roof. Under the closed budget, weather events and cloud rain draw from
+//!    the sky stores instead of using the prescribed rate.
 //! 2. **Evaporation**: `evaporation_m_per_s * DT` metres off each column's sky-exposed
 //!    free-water surface, limited by the water there. Water under a roof does not
-//!    evaporate.
+//!    evaporate. Under the closed budget, humidity and temperature scale the rate.
 //! 3. **`water_substeps` free-water substeps**, each in this order: *infiltrate* (free
 //!    water into the soil bucket of the run whose top row is directly below it, the
 //!    **receiving** run's material setting the rate at its own `conductivity_m_per_s`
@@ -56,24 +57,16 @@
 //! rather than once at the end of the tick, because that is the physical statement: rain
 //! reaches the ground, the ground takes what it can take, and what is left over runs
 //! off. The other order — flow first, infiltrate with whatever is still standing at the
-//! end of the tick — makes a slope shed water it never refused, since `equalize` carries
-//! a film downhill within the same tick it landed in and the soil under it is never
-//! asked. It is not a small effect: on the eight-column staircase in `tests/core.rs`,
-//! under rain at a seventh of what the soil could absorb, the flat foot of the stairs
-//! reached field capacity (then pore 0.25) while the top step held 0.0001 — the whole
-//! staircase was dry in proportion to its slope, and a plant layer reading pore water
-//! would have found no soil moisture anywhere but in the hollows.
+//! end of the tick — can make a slope shed water it never refused, since flow can carry
+//! water away within the same tick it landed in before the soil under it is asked.
 //!
-//! What is left standing at the end of a tick is therefore genuine transit water: runoff
-//! from cells that could not take it (rock, saturated soil) on its way to somewhere it
-//! can rest. It is thin. On the default generated world under rain, the film over a
-//! skyline support face went from 0.26 mm to 0.0025 mm when infiltration moved into the
-//! substep — but it is still there, and a reader that treats *any* free water as
-//! standing water will see it, because each substep ends with `equalize` rather than
-//! with something that absorbs. Ending the substep with `fall` instead does not remove
-//! it (a film resting on the ground has nowhere to fall to) and does move a
-//! noticeably larger share of the world's water into the soil, so the order stays
-//! fall-then-equalize.
+//! What is left standing at the end of a tick can be a retained film as well as runoff.
+//! Since WATER-FILM a cell standing on a floor keeps that floor's retention depth against
+//! horizontal flow (`Config::film_retention_rock_m` / `_soil_m`: by default 2 mm on rock
+//! and 4 mm on soil), and only the excess spreads. The film still infiltrates, evaporates
+//! and falls where there is room below; it is not all transit water on its way downhill.
+//! Water over void has no floor retention; its local horizontal offers use the much smaller
+//! spreading threshold at `MIN_SPREAD_DEPTH_M`. The order remains infiltrate, fall, exchange.
 //!
 //! # The spring, and what it is not
 //!
@@ -91,8 +84,8 @@
 //! the aquifer's whole stock, and the room at the destination. The seep emerges at the
 //! named cell and, if that is brim full, in the void cells above it, so a spring under
 //! standing water still reaches the surface; a solid stops it there. Whatever it could
-//! not push out **stays in the aquifer**: a full or roofed spring cell means zero
-//! discharge and an unchanged store, never water lost.
+//! not push out **stays in the aquifer**: discharge stops only when no reachable void
+//! has room before a solid or the world top blocks the vertical delivery, never losing water.
 //!
 //! **With the virtual pipes** the spring (seep, stream and the Core's pump alike) is
 //! delivered every substep, a substep's share at a time, at the head that substep sees, and
@@ -105,7 +98,7 @@
 //! backpressure. A pool standing over the spring does not push back on it — only the
 //! destination's *room* limits the flow — and water never runs from the cell back into
 //! the aquifer. So this is a room-limited source, not a groundwater equilibrium, and the
-//! only path back into the aquifer is drainage (step 5).
+//! paths back into the aquifer include infiltration followed by drainage (step 4).
 //!
 //! # The virtual pipes: open water (PIPES)
 //!
@@ -131,7 +124,7 @@
 //! (package H; until then it was the top of the whole wet run, packed or not). A dry
 //! cell's head is its own floor, so water runs into an empty neighbour and off a ledge; a
 //! deep column's bottom cell carries its whole column's head, so it pushes hard sideways;
-//! and a **full** cell carries the
+//! and a **confined full** cell (a full run capped by a roof or the world top) carries the
 //! highest head that reaches it across its horizontal faces ([`cubarium_rules::water::HEAD_PASSES`] local passes
 //! per substep), which is how the weight of one column arrives at the foot of another
 //! through a flooded passage.
@@ -172,10 +165,11 @@
 //! Both numbers in it — `FLOW_PER_SUBSTEP` and `HEAD_PASSES` — are **placeholders**
 //! (`design/backlog.md`), and so is `water_substeps` 4, which is unchanged.
 //!
-//! # Limits, plainly
+//! # Limits of the local exchange, plainly
 //!
-//! - **No inertia.** Water has no momentum; nothing sloshes, overshoots or oscillates.
-//! - **No current.** There is no velocity field: a flux is a head difference across one
+//! - **No inertia in the local exchange.** It keeps no momentum; sky-open water uses the
+//!   virtual pipes and their persistent discharge instead.
+//! - **No current in the local exchange.** Its flux is a head difference across one
 //!   face and nothing remembers it. A waterfall is a column of cells that each hand their
 //!   water down one cell per substep, not a jet.
 //! - **Settling travels.** A lake 100 cells wide no longer levels in one substep: head
@@ -300,7 +294,7 @@ fn add_free(w: &mut World, i: usize, vol: f64) -> f64 {
         return 0.0;
     }
     let (after, moved) = cubarium_rules::water::fill(w.free[i], vol, voxel(w));
-    w.free[i] = after;
+    w.free.set(i, after);
     // The active set is maintained here because this is one of the two places free water
     // is written: a phase that iterates the wet set can only be right if the primitives
     // keep it right.
@@ -313,7 +307,7 @@ fn take_free(w: &mut World, i: usize, vol: f64) -> f64 {
         return 0.0;
     }
     let (after, moved) = cubarium_rules::water::empty(w.free[i], vol, voxel(w));
-    w.free[i] = after;
+    w.free.set(i, after);
     w.wet.set(i, after > 0.0);
     moved
 }
@@ -488,6 +482,9 @@ fn open_water_cell_walk(w: &World, x: i64, z: u32) -> Option<usize> {
     None
 }
 
+// GPU-WATER-D: the GPU backend's side of the world (`cubarium-water-gpu` drives it).
+pub mod gpu;
+
 // ---------------------------------------------------------------- the tick
 
 /// Make a world's active sets trustworthy before any phase iterates them.
@@ -506,6 +503,14 @@ fn ensure_sets(world: &mut World) {
     if world.wet.needs_rebuild(n) || !world.soil.built_for(&world.config) {
         world.rebuild_active_sets();
     }
+    // The change journals record from the first phase on (`crate::water_journal`): a world
+    // built, decoded or resized starts recording here, under a fresh identity.
+    if !world.free.journal().fits(&world.config) {
+        world.free.fit(&world.config);
+    }
+    if !world.soil.journal().fits(&world.config) {
+        world.soil.fit_journal(&world.config);
+    }
 }
 
 /// One tick of water, as one call. **The phase order is the rule** and it is written out
@@ -518,6 +523,9 @@ fn ensure_sets(world: &mut World) {
 /// rain, evaporation, infiltration and fall — every tick as always, and the lateral and
 /// groundwater phases — the exchange, drainage, the water table, the spring and the
 /// outlet — on one tick in `every`, at `every` ticks' worth of their rates.
+///
+/// Drainage and the water table run on the slow water clock on top of that
+/// ([`slow_phases`], [`Config::slow_water_every`]).
 pub fn step(world: &mut World, threads: usize) {
     let due = world.water_due();
     begin(world);
@@ -539,12 +547,27 @@ pub fn step(world: &mut World, threads: usize) {
             }
         });
         if due {
-            drain(world, threads);
-            water_table(world, threads);
-            spring(world);
-            outlet(world);
+            slow_phases(world, threads);
         }
     });
+}
+
+/// The phases after the substeps, on a water step: drainage and the water table, the
+/// spring, then the outlet. The spring and outlet run every water step; drainage and the
+/// table only on the slow water clock ([`World::slow_water_due`]), each run covering
+/// [`World::slow_water_steps`] steps' time. With `slow_water_every` 1 this is exactly
+/// `drain`, `water_table`, `spring`, `outlet`. `cubarium-voxel-sim`'s schedule calls this
+/// too, so the two keep one order.
+pub fn slow_phases(world: &mut World, threads: usize) {
+    let slow = world.slow_water_due().then(|| world.slow_water_steps());
+    if let Some(n) = slow {
+        drain_over(world, threads, n);
+        water_table_over(world, threads, n);
+    }
+    spring(world);
+    // The sill can be re-fed between water steps. Batching its withdrawals would cap
+    // export at one cell per slow period, regardless of the configured weir rate.
+    outlet(world);
 }
 
 /// The tick's weather and rain ([`crate::weather`]): the clock and the temperature
@@ -564,6 +587,11 @@ pub fn rain(w: &mut World) {
 pub(crate) fn prescribed_rain(w: &mut World) {
     let per_column = w.config.rain_m_per_s * DT * w.config.cell_area();
     if per_column <= 0.0 {
+        return;
+    }
+    // GPU-WATER-D: the GPU backend spreads it ([`gpu::SkyCapture`]).
+    if let Some(cap) = w.sky_capture.as_mut() {
+        cap.open_m3_per_cell = per_column;
         return;
     }
     let mut credited = 0.0;
@@ -699,6 +727,20 @@ pub(crate) fn deliver_sky(w: &mut World, event_rate_m_per_s: f64, cloud_m3: f64)
         w.atmosphere_m3 -= event_vapour;
         w.ledger.atmosphere_out += reserved;
         w.ledger.cloud_rain += from_cloud;
+
+        // GPU-WATER-D: the GPU backend spreads the reservation over the sky cells and refunds
+        // what they refused at its readback ([`gpu::SkyCapture`]); until then it reads as fallen.
+        if let Some(cap) = w.sky_capture.as_mut() {
+            cap.reserved_m3 += reserved;
+            cap.from_cloud_m3 += from_cloud;
+            let event_fell = if from_cloud > 0.0 { event_cloud + event_vapour } else { reserved };
+            let sky_m2 = targets.len() as f64 * w.config.cell_area();
+            return Fell {
+                event_m3: event_fell,
+                cloud_m3: own,
+                cloud_m_per_s: own / (DT * sky_m2),
+            };
+        }
 
         let mut left = reserved;
         let mut credited = 0.0;
@@ -854,6 +896,7 @@ fn fall_phase(w: &mut World, threads: usize, dt: f64) {
     let material: &[Material] = material;
     let ground = |i: usize| table[material[i] as usize];
     let view = if sleeping { water_sleep.state.fall_view(&sp) } else { None };
+    let (free, marks) = free.split_mut();
     let (delta, woken, drifted) = with_exec(plane, threads, |exec| {
         host::fall_free(
             exec,
@@ -863,6 +906,7 @@ fn fall_phase(w: &mut World, threads: usize, dt: f64) {
             wet.columns_mut().expect("water sets use column masks"),
             &ground,
             view,
+            marks,
         )
     });
     wet.adjust(delta);
@@ -984,7 +1028,7 @@ fn sleep_begin(w: &mut World) -> bool {
 ///
 /// 1. **The saturated zone, by rule** (WATER-TABLE (a), 2026-10-18). Every permeable voxel
 ///    whose centre lies at or below the table is saturated: the rows the table has reached
-///    (`World::sat_rows`) hold full pore stores, and nothing re-fills them step after step.
+///    ([`crate::soil::Soil::sat_rows`]) hold full pore stores without per-step refilling.
 ///    Water moves only when the head **crosses** a row:
 ///    - **rising** over a row, every permeable cell in it is topped up to full out of the
 ///      aquifer at once — exactly its pore room, in index order, so a stock too small for
@@ -1015,6 +1059,13 @@ fn sleep_begin(w: &mut World) -> bool {
 /// The named spring is untouched and still one cell with its own conductance: it is the
 /// world's one *feature*, while this is the ambient boundary the whole world sits on.
 pub fn water_table(w: &mut World, threads: usize) {
+    water_table_over(w, threads, 1);
+}
+
+/// [`water_table`] as one step covering `steps` water steps' time (the slow water clock,
+/// [`slow_phases`]): the seepage at `steps` times its per-step volume, each site still
+/// capped at the table's level.
+pub fn water_table_over(w: &mut World, threads: usize, steps: u32) {
     // Measurement only; an early return skips `after` before anything has moved.
     #[cfg(feature = "profile")]
     let census = crate::profile::census::before(w, crate::profile::census::Tag::WaterTable);
@@ -1050,7 +1101,7 @@ pub fn water_table(w: &mut World, threads: usize) {
                 break;
             }
         }
-        taken += seep(w, &t, charged - taken);
+        taken += seep(w, &t, charged - taken, w.water_dt() * f64::from(steps.max(1)));
         w.aquifer_m3 = (charged - taken).max(0.0);
     });
     #[cfg(feature = "profile")]
@@ -1059,14 +1110,13 @@ pub fn water_table(w: &mut World, threads: usize) {
 
 /// The seepage half of [`water_table`] over the seep sites under the table's seep rows, in
 /// index order, out of `budget` m³. Returns what it took.
-fn seep(w: &mut World, t: &Table, budget: f64) -> f64 {
+fn seep(w: &mut World, t: &Table, budget: f64, dt: f64) -> f64 {
     let plane = w.config.width as usize * w.config.depth as usize;
     let height = w.config.height as usize;
     let sites = std::mem::take(&mut w.seep_sites);
     let sites = sites.ensure(w);
     // Sites are in index order, so those under the seep rows are a prefix.
     let end = sites.cells.partition_point(|&i| (i as usize) < t.seep_top * plane);
-    let dt = w.water_dt();
     let voxel = w.config.voxel_volume();
     let mats = w.config.materials;
     let mut taken = 0.0;
@@ -1497,14 +1547,15 @@ fn rows_of(cells: &[usize], plane: usize, rows: &mut Vec<u32>) {
     }
 }
 
-/// **The local exchange: what replaced the region solver.**
+/// **The free-water exchange:** virtual pipes on sky-open faces when enabled, followed
+/// by the local exchange on the remaining faces. The local rule replaced the region solver.
 ///
-/// Each substep every wet cell offers water to its four horizontal neighbours and to the
+/// In the local rule each substep every wet cell offers water to its four horizontal neighbours and to the
 /// cell below, driven by the difference in **column head** — the surface level of the
 /// packed full stack the cell sits at the foot of (`cubarium_rules::water::column_heads`): its own
 /// `y + free` if it is not full. That one
 /// definition is what carries pressure without any connectivity search: the bottom cell of
-/// a deep column has its whole column's head, so it pushes hard sideways; a full cell in a
+/// a deep column has its whole column's head, so it pushes hard sideways; a confined full cell in a
 /// submerged gap has the head of the body it is part of and passes the push along; and a
 /// dry cell's head is its own floor, so water runs into an empty neighbour and off a ledge.
 ///
@@ -1524,16 +1575,16 @@ fn rows_of(cells: &[usize], plane: usize, rows: &mut Vec<u32>) {
 /// (`cubarium_rules::water`), and on a pool a cell's incoming proposals are summed in
 /// whatever order the workers deliver them.
 ///
-/// **What this is not.** There is no momentum, no velocity field and no free surface: a
+/// **The local rule** keeps no momentum or velocity field: a
 /// lake no longer levels in one substep, it relaxes at half of its head difference per
 /// substep, which is a travelling wave rather than an instant re-level. `FLOW_PER_SUBSTEP`
-/// is a placeholder and the only number in the rule.
+/// is a placeholder; head passes, the deadband, retention and transfer caps also limit it.
 ///
 /// **`threads`** picks the driver (`design/handoffs/voxel-water-parallel-2026-09-24.md`):
 /// `1` runs the per-column rule serially on the calling thread ([`Serial`]); more runs it
-/// on the process's rayon pool of that many workers ([`Parallel`] on
+/// on a rayon pool of that many workers ([`Parallel`] on
 /// [`cubarium_rules::water::host::pool`]) when the `parallel` feature is on. The schedule
-/// passes `SimConfig::threads`. All heights use column masks
+/// passes `SimConfig::threads`; small worlds run serially ([`pooled`]). All heights use column masks
 /// whatever `threads` says.
 pub fn exchange(w: &mut World, threads: usize) {
     #[cfg(feature = "profile")]
@@ -1658,6 +1709,8 @@ fn exchange_run(
             for &c in &spring_cols {
                 w.water_sleep.state.took(c);
             }
+            #[cfg(feature = "profile")]
+            crate::profile::add(crate::profile::Count::SleepMarkedByPipes, w.water_sleep.state.marked());
         }
     }
     let wet = w.wet.columns_mut().expect("water sets use column masks");
@@ -1669,23 +1722,28 @@ fn exchange_run(
     let delta = if sleeping {
         // The pipes cleared this substep's marks; the exchange adds its own to theirs.
         let mut pass = if pipes_on { w.water_sleep.state.pass_more() } else { w.water_sleep.state.pass() };
-        backend.exchange_sleeping(
+        let (free, marks) = w.free.split_mut();
+        backend.exchange_marked(
             grid,
-            &mut w.free,
+            free,
             &w.void_runs.mask,
             &w.void_runs.soil,
             sky,
             wet,
             &p,
             Some(&mut pass),
+            marks,
         )
     } else {
-        backend.exchange_sleeping(grid, &mut w.free, &w.void_runs.mask, &w.void_runs.soil, sky, wet, &p, None)
+        let (free, marks) = w.free.split_mut();
+        backend.exchange_marked(grid, free, &w.void_runs.mask, &w.void_runs.soil, sky, wet, &p, None, marks)
     };
     w.wet.adjust(delta);
     #[cfg(feature = "profile")]
     drop(rule_timer);
     if sleeping {
+        #[cfg(feature = "profile")]
+        crate::profile::add(crate::profile::Count::SleepMarkedAll, w.water_sleep.state.marked());
         #[cfg(feature = "profile")]
         let sleep_timer = crate::profile::start(crate::profile::Phase::ExchangeSleep);
         let masks = w.wet.columns().expect("water sets use column masks");
@@ -1724,7 +1782,8 @@ fn exchange_run(
             let state = &mut water_sleep.state;
             let wet = wet.columns_mut().expect("water sets use column masks");
             let d = crate::voxel_phase!(ExchangeShare, {
-                with_exec(grid.plane(), threads, |exec| state.share(&exec, grid, free, wet, &ground, &sp))
+                let (free, marks) = free.split_mut();
+                with_exec(grid.plane(), threads, |exec| state.share(&exec, grid, free, wet, &ground, &sp, marks))
             });
             w.wet.adjust(d);
         }
@@ -1738,10 +1797,63 @@ fn exchange_run(
 /// Saved with the world (schema 27): the water's momentum is state, so a loaded world
 /// carries on exactly where it stopped. Empty until the first exchange sizes it.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct PipeFlow {
+pub(crate) struct PipeValues {
     pub(crate) x: Vec<f64>,
     pub(crate) z: Vec<f64>,
     pub(crate) speed: f64,
+}
+
+/// The GPU can leave the completed discharge field in a mapped checkpoint. Its
+/// reader owns that mapping. CPU water, a save, or a diagnostic materializes it once.
+pub(crate) enum PipeFlow {
+    Cpu(PipeValues),
+    Device(std::sync::LazyLock<PipeValues, Box<dyn FnOnce() -> PipeValues + Send + Sync>>),
+}
+
+impl Default for PipeFlow {
+    fn default() -> Self { Self::Cpu(PipeValues::default()) }
+}
+
+impl std::ops::Deref for PipeFlow {
+    type Target = PipeValues;
+    fn deref(&self) -> &PipeValues {
+        match self {
+            Self::Cpu(v) => v,
+            Self::Device(v) => v,
+        }
+    }
+}
+
+impl std::ops::DerefMut for PipeFlow {
+    fn deref_mut(&mut self) -> &mut PipeValues {
+        match self {
+            Self::Cpu(v) => v,
+            Self::Device(v) => std::sync::LazyLock::force_mut(v),
+        }
+    }
+}
+
+impl Clone for PipeFlow {
+    fn clone(&self) -> Self { Self::Cpu((**self).clone()) }
+}
+impl PartialEq for PipeFlow {
+    fn eq(&self, other: &Self) -> bool { **self == **other }
+}
+impl std::fmt::Debug for PipeFlow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Cpu(v) => v.fmt(f),
+            Self::Device(_) => f.write_str("PipeFlow(device checkpoint)"),
+        }
+    }
+}
+impl serde::Serialize for PipeFlow {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> { (**self).serialize(s) }
+}
+impl<'de> serde::Deserialize<'de> for PipeFlow {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        PipeValues::deserialize(d).map(Self::Cpu)
+    }
 }
 
 impl PipeFlow {
@@ -1808,6 +1920,8 @@ fn pipes_phase(
         water_sleep,
         ..
     } = w;
+    let (free, marks) = free.split_mut();
+    let pipe_flow = &mut **pipe_flow;
     let surface = cubarium_rules::water::pipes::Surface {
         grid,
         free,
@@ -1816,6 +1930,7 @@ fn pipes_phase(
         sky: &void_runs.sky_floor,
         qx: &mut pipe_flow.x,
         qz: &mut pipe_flow.z,
+        marks,
     };
     let rep = with_exec(plane, threads, |exec| {
         let mut pass = sleeping.then(|| water_sleep.state.pass());
@@ -1823,6 +1938,8 @@ fn pipes_phase(
     });
     w.wet.adjust(rep.wet);
     w.pipe_flow.speed = rep.speed;
+    #[cfg(feature = "profile")]
+    crate::profile::add(crate::profile::Count::PipeSteps, u64::from(rep.steps));
     // A column full to the ceiling: what it could not take goes to the nearest room, as a
     // terrain edit's displaced water does. Debited once, upstream, so placed once here.
     let height = w.config.height as usize;
@@ -2323,7 +2440,7 @@ fn exchange_dense(w: &mut World) {
             sc.proposed_in[cell] = 0.0;
             sc.accept[cell] = 0.0;
             if d != 0.0 {
-                w.free[cell] = (w.free[cell] + d).clamp(0.0, 1.0);
+                w.free.set(cell, (w.free[cell] + d).clamp(0.0, 1.0));
                 w.wet.set(cell, w.free[cell] > 0.0);
                 #[cfg(feature = "profile")]
                 {
@@ -2563,8 +2680,10 @@ pub fn infiltrate(w: &mut World, dt: f64, threads: usize) {
                             continue;
                         }
                         b.geo.mark(b.mats, slot);
+                        b.chunk.mark_layer(&b.geo, j, r, 0);
                         let (after, _) = cubarium_rules::water::empty(f, got, b.voxel);
                         b.free.set(i, after);
+                        b.marks.mark(col, y);
                         if after <= 0.0 {
                             b.wet[j * b.words + k] &= !(1u128 << (y % MASK_ROWS));
                             delta -= 1;
@@ -2596,6 +2715,9 @@ struct BucketCols<'a, 'c> {
     plane: usize,
     voxel: f64,
     free: &'a SharedF64s<'a>,
+    /// The free water's change marks ([`crate::water_journal`]); a worker marks only its own
+    /// columns.
+    marks: cubarium_rules::water::Marks<'a>,
     material: &'a [Material],
     mats: &'a crate::material::Materials,
 }
@@ -2630,6 +2752,7 @@ fn bucket_columns<R: Send>(w: &mut World, threads: usize, f: impl Fn(&mut Bucket
     let World { soil, wet, free, material, config, .. } = w;
     let mats = &config.materials;
     let material: &[Material] = material;
+    let (free, marks) = free.split_mut();
     let free = SharedF64s(std::sync::atomic::AtomicU64::from_mut_slice(bytemuck::cast_slice_mut::<f64, u64>(free)));
     let wet = wet.columns_mut().expect("water sets use column masks");
     let (geo, mut chunks) = soil.column_chunks(BUCKET_GRAIN);
@@ -2641,7 +2764,7 @@ fn bucket_columns<R: Send>(w: &mut World, threads: usize, f: impl Fn(&mut Bucket
         rest = tail;
     }
     let run = |(chunk, wet): (&mut crate::soil::ColChunk<'_>, &mut [u128])| {
-        f(&mut BucketCols { chunk, geo, wet, words, plane, voxel, free: &free, material, mats })
+        f(&mut BucketCols { chunk, geo, wet, words, plane, voxel, free: &free, marks, material, mats })
     };
     #[cfg(feature = "parallel")]
     if pooled(plane, threads) {
@@ -2668,11 +2791,19 @@ fn bucket_columns<R: Send>(w: &mut World, threads: usize, f: impl Fn(&mut Bucket
 /// column, so the columns split across `threads`; what they hand the aquifer is summed in
 /// column order.
 pub fn drain(w: &mut World, threads: usize) {
+    drain_over(w, threads, 1);
+}
+
+/// [`drain`] as one step covering `steps` water steps' time (the slow water clock,
+/// [`slow_phases`]): each layer passes up to `steps` times its per-step flux.
+/// Only pore water present now can drain. This does not recover infiltration refused
+/// between drain runs when the pores were full, or replay intervening layer transfers.
+pub fn drain_over(w: &mut World, threads: usize, steps: u32) {
     #[cfg(feature = "profile")]
     let census = crate::profile::census::before(w, crate::profile::census::Tag::Drain);
     crate::voxel_phase!(Drain, {
         ensure_sets(w);
-        let dt = w.water_dt();
+        let dt = w.water_dt() * f64::from(steps.max(1));
         let t = Table::new(
             w.config.aquifer_head_m(w.aquifer_m3),
             w.config.voxel_m,
@@ -2728,6 +2859,10 @@ fn drain_run(b: &mut BucketCols<'_, '_>, t: &Table, flux: &[f64; MATERIALS.len()
     let layers = b.chunk.slots[r].layers as usize;
     let (mut gained, mut delta) = (0.0, 0isize);
     let mut below_run: Option<usize> = None;
+    // The run's water before, and the run under it's once it is first fed: compared at the
+    // end to mark the layers that changed.
+    let before = b.chunk.slots[r].water;
+    let mut below_before = None;
     for k in (0..layers).rev() {
         let slot = &b.chunk.slots[r];
         let (n, low, high) = geo.unsat(mats, slot, k);
@@ -2770,6 +2905,7 @@ fn drain_run(b: &mut BucketCols<'_, '_>, t: &Table, flux: &[f64; MATERIALS.len()
             if v > 0.0 {
                 let (after, got) = cubarium_rules::water::fill(f, v, b.voxel);
                 b.free.set(under, after);
+                b.marks.mark(col, y_under);
                 if f <= 0.0 && after > 0.0 {
                     b.wet[j * b.words + y_under / MASK_ROWS] |= 1u128 << (y_under % MASK_ROWS);
                     delta += 1;
@@ -2779,6 +2915,9 @@ fn drain_run(b: &mut BucketCols<'_, '_>, t: &Table, flux: &[f64; MATERIALS.len()
         } else if let Some(rb) = b.chunk.runs(j).find(|&q| u32::from(b.chunk.slots[q].run.hi) + 1 == low) {
             // Into the top of the run of another material under it (always a lower slot).
             let (lower, upper) = b.chunk.slots.split_at_mut(r);
+            if below_before.is_none() {
+                below_before = Some(lower[rb].water);
+            }
             let got = geo.add_raw(mats, &mut lower[rb], 0, want);
             geo.take_raw(&mut upper[0], k, got);
             below_run = Some(rb);
@@ -2787,6 +2926,15 @@ fn drain_run(b: &mut BucketCols<'_, '_>, t: &Table, flux: &[f64; MATERIALS.len()
     geo.mark(mats, &mut b.chunk.slots[r]);
     if let Some(rb) = below_run {
         geo.mark(mats, &mut b.chunk.slots[rb]);
+    }
+    for (q, was) in [(r, Some(before)), (below_run.unwrap_or(r), below_before)] {
+        let Some(was) = was else { continue };
+        let now = b.chunk.slots[q].water;
+        for k in 0..crate::soil::MAX_LAYERS {
+            if now[k].to_bits() != was[k].to_bits() {
+                b.chunk.mark_layer(&geo, j, q, k);
+            }
+        }
     }
     (gained, delta)
 }
@@ -2838,6 +2986,11 @@ fn spring_substep(w: &mut World) -> Vec<usize> {
 /// at the lake's declared cell over its pool as the spring's is. An internal transfer, as the
 /// head-driven seep is; what could not be placed stays in the aquifer. The volume placed.
 fn raised_feed(w: &mut World, frac: f64, cols: &mut Vec<usize>) -> f64 {
+    raised_feed_deliver(w, frac, cols, &mut spring_emerge)
+}
+
+/// [`raised_feed`] through `deliver` (GPU-WATER-D: the GPU backend records the wants instead).
+fn raised_feed_deliver(w: &mut World, frac: f64, cols: &mut Vec<usize>, deliver: &mut SpringDelivery<'_>) -> f64 {
     let mut placed = 0.0;
     for k in 0..w.config.raised_lakes.len() {
         let lake = w.config.raised_lakes[k];
@@ -2850,7 +3003,7 @@ fn raised_feed(w: &mut World, frac: f64, cols: &mut Vec<usize>) -> f64 {
             break;
         }
         let want = (lake.feed_m3_per_s * w.water_dt() * frac).min(spare);
-        let got = spring_emerge(w, lake.cell(), want, cols);
+        let got = deliver(w, lake.cell(), want, cols);
         w.aquifer_m3 -= got;
         placed += got;
     }
@@ -3178,7 +3331,7 @@ fn stream_m3_per_s(w: &World) -> f64 {
 ///
 /// Run inside the outlet phase, so `cubarium-voxel-sim`'s schedule keeps its chain of
 /// public phases. Internal both ways, so the ledger has nothing to book.
-fn lake_drain(w: &mut World) {
+fn lake_drain(w: &mut World, dt: f64) {
     let n = w.lake_drain.len();
     let k = w.config.lake_drain_m2_per_s;
     if n == 0 || k <= 0.0 {
@@ -3199,7 +3352,7 @@ fn lake_drain(w: &mut World) {
             top += 1;
         }
         let surface_m = (top as f64 + w.free[at(w, top)].clamp(0.0, 1.0)) * vm;
-        let flow = share * (surface_m - table_m) * w.water_dt();
+        let flow = share * (surface_m - table_m) * dt;
         if flow > 0.0 {
             // Down: taken off the top of the column.
             let mut left = flow;
@@ -3233,64 +3386,137 @@ fn outlet_trace() -> bool {
 }
 
 pub fn outlet(w: &mut World) {
-    // Measurement only; an early return skips `after` before anything has moved.
+    outlet_over(w, 1);
+}
+
+/// Replay `steps` outlet water steps on the water currently present (at least one).
+/// Recompute the lake/aquifer heads, weir head and rate ceiling after every transfer;
+/// scaling a single withdrawal can empty a cell that per-step draws would leave wet.
+/// This cannot replay intervening inflow or exchange, so the live schedules call
+/// [`outlet`] every water step, even when drainage and the water table are batched.
+pub fn outlet_over(w: &mut World, steps: u32) {
     #[cfg(feature = "profile")]
     let census = crate::profile::census::before(w, crate::profile::census::Tag::Outlet);
     crate::voxel_phase!(Outlet, {
-        lake_drain(w);
-        if !w.outlet_open {
-            return;
+        for _ in 0..steps.max(1) {
+            lake_drain(w, w.water_dt());
+            outlet_step(w);
         }
-        let Some((x, y, z)) = w.outlet_cell else {
-            return;
-        };
-        if y >= w.config.height || z >= w.config.depth {
-            return;
-        }
-        let i = w.config.index(x as i64, y, z);
-        let want = w.config.outlet_m3_per_s * w.water_dt();
-        if outlet_trace() && w.free[i] > 0.0 {
-            let c = &w.config;
-            let plane = c.width as usize * c.depth as usize;
-            let at = |j: usize| w.free.get(j).copied().unwrap_or(0.0);
-            let solid_below = i >= plane && w.material[i - plane].is_solid();
-            eprintln!(
-                "TRACE tick {} sill ({x},{y},{z}) free {:.5} floor_solid {solid_below} | \
-                 below {:.5} above {:.5} x- {:.5} x+ {:.5} z+ {:.5}",
-                w.tick,
-                w.free[i],
-                if i >= plane { at(i - plane) } else { 0.0 },
-                at(i + plane),
-                at(c.index(x as i64 - 1, y, z)),
-                at(c.index(x as i64 + 1, y, z)),
-                c.index_at(x as i64, y, i64::from(z) + 1).map_or(0.0, at),
-            );
-        }
-        // **A weir, not a straw.** `outlet_m3_per_s` is a hard 0.05, which on `small` is
-        // 1.28 voxels a tick: once any water reaches the sill it empties its own cell and
-        // whatever the exchange levels back into it, tick after tick, and the lake goes
-        // with it. Measured on the panel's seed: 0.687 m³ exported against 0.012 m³ of
-        // stream, and with the stream off — no disturbance to reach the sill at all —
-        // nothing left and the lake held 99 % (T6).
-        //
-        // So the sill passes what a weir passes: a discharge that falls away with the
-        // head over it, `free^1.5`, which is a trickle for a film and a real flow for a
-        // brim-full cell. `outlet_m3_per_s` stays as the ceiling, so nothing is ever
-        // faster than it was. A sill the water does not reach still exports nothing,
-        // which is the whole contract.
-        let head = w.free[i].clamp(0.0, 1.0);
-        // Per tick, so a coarse training step passes `water_every` ticks' worth.
-        let weir = w.config.outlet_weir_per_tick
-            * head
-            * head.sqrt()
-            * w.config.voxel_volume()
-            * f64::from(w.water_every());
-        let lost = take_free(w, i, want.min(weir));
-        w.ledger.outlet_out += lost;
-        release(w, lost);
     });
     #[cfg(feature = "profile")]
     crate::profile::census::after(w, census);
+}
+
+/// The weir's withdrawal in one water step; the lake drain has already run.
+fn outlet_step(w: &mut World) {
+    if !w.outlet_open {
+        return;
+    }
+    let Some((x, y, z)) = w.outlet_cell else {
+        return;
+    };
+    if y >= w.config.height || z >= w.config.depth {
+        return;
+    }
+    let i = w.config.index(x as i64, y, z);
+    let want = w.config.outlet_m3_per_s * w.water_dt();
+    if outlet_trace() && w.free[i] > 0.0 {
+        let c = &w.config;
+        let plane = c.width as usize * c.depth as usize;
+        let at = |j: usize| w.free.get(j).copied().unwrap_or(0.0);
+        let solid_below = i >= plane && w.material[i - plane].is_solid();
+        eprintln!(
+            "TRACE tick {} sill ({x},{y},{z}) free {:.5} floor_solid {solid_below} | \
+             below {:.5} above {:.5} x- {:.5} x+ {:.5} z+ {:.5}",
+            w.tick,
+            w.free[i],
+            if i >= plane { at(i - plane) } else { 0.0 },
+            at(i + plane),
+            at(c.index(x as i64 - 1, y, z)),
+            at(c.index(x as i64 + 1, y, z)),
+            c.index_at(x as i64, y, i64::from(z) + 1).map_or(0.0, at),
+        );
+    }
+    // **A weir, not a straw.** `outlet_m3_per_s` is a hard 0.05, which on `small` is
+    // 1.28 voxels a tick: once any water reaches the sill it empties its own cell and
+    // whatever the exchange levels back into it, tick after tick, and the lake goes
+    // with it. Measured on the panel's seed: 0.687 m³ exported against 0.012 m³ of
+    // stream, and with the stream off — no disturbance to reach the sill at all —
+    // nothing left and the lake held 99 % (T6).
+    //
+    // So the sill passes what a weir passes: a discharge that falls away with the
+    // head over it, `free^1.5`, which is a trickle for a film and a real flow for a
+    // brim-full cell. `outlet_m3_per_s` stays as the ceiling, so nothing is ever
+    // faster than it was. A sill the water does not reach still exports nothing,
+    // which is the whole contract.
+    let head = w.free[i].clamp(0.0, 1.0);
+    // A coarse training water step covers `water_every` ticks.
+    let weir = w.config.outlet_weir_per_tick
+        * head
+        * head.sqrt()
+        * w.config.voxel_volume()
+        * f64::from(w.water_every());
+    let lost = take_free(w, i, want.min(weir));
+    w.ledger.outlet_out += lost;
+    release(w, lost);
+}
+
+#[cfg(test)]
+mod outlet_tests {
+    use super::*;
+
+    #[test]
+    fn outlet_over_replays_each_transfer_with_the_current_heads() {
+        for n in [0u32, 1, 8, 20] {
+            for every in [1, 3] {
+                for open in [false, true] {
+                    for head in [0.0, 1.0] {
+                        for ceiling in [1e-4, 1.0] {
+                            let mut lump = World::empty(Config {
+                                width: 1,
+                                height: 4,
+                                depth: 1,
+                                voxel_m: 0.25,
+                                initial_aquifer_head_m: head,
+                                aquifer_porosity: 1.0,
+                                lake_drain_m2_per_s: 0.1,
+                                outlet_weir_per_tick: 0.2,
+                                outlet_m3_per_s: ceiling,
+                                closed_water_budget: true,
+                                ..Config::default()
+                            });
+                            lump.set_water_every(every);
+                            lump.lake_drain = vec![(0, 1, 0)];
+                            lump.set_outlet_cell(Some((0, 1, 0)));
+                            lump.apply(Command::SetOutlet { open });
+                            let v = 0.8 * lump.config.voxel_volume();
+                            lump.apply(Command::AddWater {
+                                x: 0,
+                                y: 1,
+                                z: 0,
+                                volume_m3: v,
+                            });
+                            let before = lump.view().stored_m3();
+                            let mut each = lump.clone();
+                            outlet_over(&mut lump, n);
+                            for _ in 0..n.max(1) {
+                                outlet(&mut each);
+                            }
+                            assert!(
+                                lump.save() == each.save(),
+                                "n={n}, every={every}, open={open}, head={head}, ceiling={ceiling}"
+                            );
+                            assert!(
+                                (lump.view().stored_m3() - before).abs() > 0.0 || !open,
+                                "fixture: an open outlet exports water"
+                            );
+                            assert!(lump.view().total_residual().abs() <= 1e-12);
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------- commands
@@ -3489,9 +3715,8 @@ pub(crate) fn set_material(w: &mut World, i: usize, material: Material) -> f64 {
     }
     // The support-face lookup follows the one cell.
     w.solid.set(&w.config, i, material);
-    w.free[i] = 0.0;
-    // The one place outside the store primitives that writes the free array, so the one
-    // place that has to keep the wet set honest itself.
+    w.free.set(i, 0.0);
+    // This direct write bypasses the store primitives, so update the wet set here too.
     w.wet.remove(i);
 
     let porous = mats.pore_capacity(material) > 0.0;
@@ -4326,7 +4551,7 @@ mod exchange_geometry_tests {
                 let worst = rules
                     .free
                     .iter()
-                    .zip(&reference.free)
+                    .zip(reference.free.iter())
                     .map(|(a, b)| (a - b).abs())
                     .fold(0.0, f64::max);
                 peak = peak.max(worst);
@@ -4395,7 +4620,7 @@ mod exchange_geometry_tests {
             let worst = a
                 .free
                 .iter()
-                .zip(&b.free)
+                .zip(b.free.iter())
                 .map(|(x, y)| (x - y).abs())
                 .fold(0.0, f64::max);
             assert!(
@@ -4440,7 +4665,7 @@ mod exchange_geometry_tests {
                     let worst = w
                         .free
                         .iter()
-                        .zip(&reference.free)
+                        .zip(reference.free.iter())
                         .map(|(a, b)| (a - b).abs())
                         .fold(0.0, f64::max);
                     assert!(worst <= 1e-9, "height {height}, step {step}: {worst}");
@@ -4452,7 +4677,7 @@ mod exchange_geometry_tests {
                 let apart = selected
                     .free
                     .iter()
-                    .zip(&parallel.free)
+                    .zip(parallel.free.iter())
                     .map(|(a, b)| (a - b).abs())
                     .fold(0.0, f64::max);
                 assert!(
@@ -4509,7 +4734,7 @@ mod exchange_geometry_tests {
                 let worst = got
                     .free
                     .iter()
-                    .zip(&reference.free)
+                    .zip(reference.free.iter())
                     .map(|(a, b)| (a - b).abs())
                     .fold(0.0, f64::max);
                 assert!(worst <= 1e-9, "step {step}: {worst}");
@@ -4576,16 +4801,16 @@ mod exchange_geometry_tests {
             );
             if height >= 64 {
                 let last = height as usize - 1;
-                w.free.fill(1.0);
+                w.free.replace(vec![1.0; w.free.len()]);
                 for y in [0, 63, 127, 128, 255, 256, last] {
                     if y < height as usize {
                         assert_offer_paths_match(&w, y, 0.75);
                     }
                 }
-                w.free[0] = 0.5;
+                w.free.set(0, 0.5);
                 assert_offer_paths_match(&w, 0, 0.75);
-                w.free[0] = 1.0;
-                w.free[last] = 0.5;
+                w.free.set(0, 1.0);
+                w.free.set(last, 0.5);
                 assert_offer_paths_match(&w, 0, 0.75);
                 assert_offer_paths_match(&w, 63, 0.75);
                 assert_offer_paths_match(&w, last, 0.75);
@@ -6254,7 +6479,7 @@ mod film_tests {
                 let worst = rules
                     .free
                     .iter()
-                    .zip(&reference.free)
+                    .zip(reference.free.iter())
                     .map(|(a, b)| (a - b).abs())
                     .fold(0.0, f64::max);
                 assert!(
@@ -6265,7 +6490,7 @@ mod film_tests {
             let moved = rules
                 .free
                 .iter()
-                .zip(&start)
+                .zip(start.iter())
                 .filter(|(a, b)| a != b)
                 .count();
             assert!(moved > 20, "height {height}: only {moved} cells changed");
@@ -6285,8 +6510,15 @@ mod lake_sleep_testpass_tests;
 impl crate::memory::HeapBytes for PipeFlow {
     fn heap_bytes(&self, r: &mut crate::memory::Report, p: &str) {
         use crate::memory::child;
-        r.vec(&child(p, "x"), &self.x);
-        r.vec(&child(p, "z"), &self.z);
+        let v = match self {
+            Self::Cpu(v) => v,
+            Self::Device(lazy) => {
+                let Some(v) = std::sync::LazyLock::get(lazy) else { return };
+                v
+            }
+        };
+        r.vec(&child(p, "x"), &v.x);
+        r.vec(&child(p, "z"), &v.z);
     }
 }
 

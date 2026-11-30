@@ -214,6 +214,12 @@ pub fn plan_with(config: &FaunaConfig, kind: BuildingKind, origin: Cell, view: &
 /// unbuilt and unsupplied), a store for a store, and `dig.crews` Build designations when it has
 /// cells to build (one colonist works each). Its building id. Between ticks only.
 pub fn place(fauna: &mut Fauna, bp: Blueprint) -> Result<u64, String> {
+    place_at_dots(fauna, bp, None)
+}
+
+/// **[`place`] with its Build orders at `dots`** (PLAN-VIEW: the plan view's chosen priority,
+/// held to the levels; none: normal), so they never open at another priority first.
+pub fn place_at_dots(fauna: &mut Fauna, bp: Blueprint, dots: Option<u8>) -> Result<u64, String> {
     crate::install(fauna).map_err(|e| format!("{e:#}"))?;
     let crews = fauna.config().settlement.dig.crews.max(1);
     let knobs = fauna.config().settlement;
@@ -236,7 +242,8 @@ pub fn place(fauna: &mut Fauna, bp: Blueprint) -> Result<u64, String> {
     if !complete {
         for _ in 0..crews {
             let d = state.ids.take();
-            state.designations.push(Designation::new(d, DesignationKind::Build { blueprint: id }, tick, knobs.orders.normal_dots(), crate::designate::Delivery::Instant));
+            let dots = dots.map_or_else(|| knobs.orders.normal_dots(), |n| knobs.orders.dots(n));
+            state.designations.push(Designation::new(d, DesignationKind::Build { blueprint: id }, tick, dots, crate::designate::Delivery::Instant));
         }
     }
     Ok(id)

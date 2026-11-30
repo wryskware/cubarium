@@ -11,7 +11,7 @@ use std::str::FromStr;
 use cubarium_gpu::weather::{Rain, Strike, Weather};
 use cubarium_voxel::weather::{RainMode, WeatherView};
 
-/// The renderer's copy of the view's weather. `top` gives a column's highest solid voxel,
+/// The renderer's copy of the view's weather. `top` gives one past a column's highest solid voxel,
 /// where a strike lands.
 pub fn weather_of(v: &WeatherView, top: impl Fn(u32, u32) -> u32) -> Weather {
     Weather {

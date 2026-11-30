@@ -86,11 +86,11 @@ tests: `tests/test_needs.py`.
 
 | Need | How labd sees it | When it can't, the spec writes |
 | --- | --- | --- |
-| a tool | `cargo nextest` in argv (a `bash -c` string too); hosts list `tools` in `config/lab/hosts.toml`, and a remote host's probe adds what `lab bootstrap` installed under its root | `needs = ["nextest"]` |
+| a tool | `cargo nextest` in argv (a `bash -c` string too); hosts list `tools` in `config/lab/hosts.toml`, and a remote host's probe adds labd's installed Rust toolchains and the host's available nextest | `needs = ["nextest"]` |
 | the desktop's rust | a build or cargo-test task, an argv that runs `cargo`, or any nextest task, off the desktop: labd's own `rust-<desktop rustc>` under the host's root (Toolchain below) | `needs = ["rust"]` |
 | local files | `local_only`, `hidden`, a literal `cwd`, argv (or `-c` code) naming local paths `files` doesn't stage, or cargo run in the checkout (command kind) | `local_only = true` |
 | repo content | remote `cargo-test` runs from the commit's source archive, which ships `assets/atelier` (`kinds/build.py`) | — |
-| GPU | `gpu = true` is the 5090; the 5080 and 3070 only when a spec names them | `gpu = "5080"` / `"3070"` |
+| GPU | `gpu = true` is the 5090; the 5080 only when a spec names it (eidolon's 3070 lane is retired) | `gpu = "5080"` |
 | one machine | a job with `timing` keeps its tasks on the host of its first placed task, and its L3 tasks in groups of that task's L3 size (desktop 96 vs 32 MB, sysfs; eidolon `l3_mb`) | `same_host = true` (a CPU comparison of separate tasks) |
 | threads, memory, arch | `fits` as before | — |
 
@@ -361,7 +361,7 @@ GPU work, and the desktop froze. None of those jobs had said `gpu = true`.
 - **Opting out.** `gpu = false` on a spec keeps it and all its tasks unflagged; the spec records the
   signals it overrode (`_gpu`, event `gpu-opt-out`). A flagged job whose `hosts` have no GPU slot is
   refused at submit.
-- **Exclusive GPU tasks by default**, with opt-in sharing on the 5090 as below.
+- **Exclusive GPU tasks by default on the 5090 and 5080**, with opt-in sharing on the 5090 as below.
 - **A GPU fault stops GPU work.** Every tick labd reads the local kernel log for `NVRM: Xid`
   (`journalctl -k -f -n 0`, the desktop's working source since `/dev/kmsg` is closed by
   `kernel.dmesg_restrict`; `/dev/kmsg` is the fallback; `[lab] gpu_watch` = auto | journal | kmsg |
@@ -369,15 +369,17 @@ GPU work, and the desktop froze. None of those jobs had said `gpu = true`.
   (60) and reported as `gpu-watch-unavailable`), and each running local GPU task's stdout, stderr
   and top-level `{out}/*.log` (only what was written since the task started) for device loss
   (`Device is lost`, `device lost`, `VK_ERROR_DEVICE_LOST`, `DeviceLost`). On the first one labd
-  stops every GPU task on that host, frozen and paused ones included (SIGTERM to the whole unit,
+  stops every GPU task on the affected lane, frozen and paused ones included (SIGTERM to the whole unit,
   SIGKILL after `[lab] gpu_stop_grace_s` (10)); they end `failed` with the fault in their reason and
-  their jobs react as to any failed task. It then holds the host's GPU lane closed: no GPU task
-  starts there (they wait as `GPU lane held on HOST ...; lab gpu resume`). CPU tasks keep running.
+  their jobs react as to any failed task. It then holds that GPU lane closed: no GPU task
+  starts there (they wait as `GPU lane held on HOST ...; lab gpu resume`). An Xid without a recognized
+  PCI bus holds all the host's lanes. CPU tasks and unaffected GPU lanes keep running.
   Events: `gpu-fault` (wakes `lab wait --any-new`), `gpu-task-stopped`, `gpu-resumed`. Later fault
   lines only count as repeats on the hold.
 - **The hold survives a labd restart** (kv `gpu-hold` in the store). `lab gpu status` shows the
   watch, each GPU host, a hold's time, source, log line, stopped tasks and repeats; `lab status`
-  prints a `gpu: HELD` line. `lab gpu resume [HOST]` reopens the lane (every held host by default).
+  prints a `gpu: HELD` line. `lab gpu resume [LANE]` reopens the lane (every held lane by default);
+  lane names are `desktop-5090` and `desktop-5080` (`desktop` also selects the 5090).
 
 For work that does not need clean timing, set `gpu = true` (or `"5090"`),
 `gpu_share = true` and a positive finite `vram_gb` peak in GiB per task. Shared tasks stack
@@ -474,7 +476,10 @@ script there). Both phases must use the same Cargo target directory and cwd;
 `prebuild` does not pin a mutable source checkout. Specs without `prebuild` retain
 their current admission and reservation behavior. No new CLI command is needed.
 
-Eidolon's RTX 3070 is the `gpu = "3070"` lane for small headless stills and captures.
+**Retired 2026-11-01:** eidolon's RTX 3070 is gone (an AMD Navi 10 since about 10-29), and
+`[hosts.eidolon]` lists no GPU lane, so a `gpu = "3070"` spec is rejected as never placeable. The
+lane's code stays for a future remote GPU. As it was:
+Eidolon's RTX 3070 was the `gpu = "3070"` lane for small headless stills and captures.
 It always shares by budget: declare a positive finite `vram_gb` peak; up to
 `[hosts.eidolon] gpu_share_max` tasks may stack while combined peaks plus 3 GiB fit
 live free VRAM. CPU/memory limits and paused/frozen GPU claims still apply.

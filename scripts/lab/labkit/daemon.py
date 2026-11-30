@@ -10,7 +10,7 @@ while it is down; on start the first poll reconciles them from their rc.json fil
 """
 
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import datetime
 import fcntl
 import glob
@@ -41,6 +41,7 @@ from .preempt import Preemption, frozen_info, frozen_seconds, operator_end, own_
 from .store import TERMINAL, Events, Store, atomic_write, new_id, read_events
 from . import budget
 from .ec2 import Ec2Pool, estimate
+from .evict import Evictions
 from .gpuguard import GpuGuard, apply_spec, task_signals
 from .history import History
 from .learn import Learner, task_out
@@ -170,6 +171,7 @@ class Daemon:
         self.clock = clock
         self.log = log or (lambda message: print(message, file=sys.__stdout__, flush=True))
         self.pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="labd")
+        self.evictions = Evictions(self.pool, self.events.emit, self.log)
         # Transfers: one stage per remote host at a time (the home line is the bottleneck) and
         # at most [lab] fetch_workers output mirrors; results come back through self.done.
         self.fetch_limit = max(1, int(self.inv.get("fetch_workers", 3)))
@@ -1679,6 +1681,7 @@ class Daemon:
                 + sum(stage.task.threads for stage in self.staging.values() if stage.host == host.name))
 
     def schedule(self):
+        self.evictions.begin()
         self.local_load()
         self.learner.refresh()
         self.learn_memo.clear()
@@ -1887,15 +1890,18 @@ class Daemon:
                             and (not task.l3 or h.groups)]
                 if not eligible and any(h.up and could_ever_fit(task, h) for h in closed):
                     host = next(h for h in closed if h.up and could_ever_fit(task, h))
-                    self.store.update("tasks", key, reason=guard_reasons[host.name])
+                    reason = guard_reasons[host.name]
+                    self.store.update("tasks", key, reason=reason + self.gpu_evict_note(
+                        row, task, host, usage[host.name], live_mem, reason))
                 elif not eligible and barred:
                     # Pinned to hosts that lack labd's toolchain: say so instead of waiting silently.
                     self.store.update("tasks", key, reason=f"waiting for labd's toolchain: {barred}")
                 elif eligible and all(gpu_waiting(task, h, usage[h.name]) for h in eligible):
                     # Only the GPU is taken: holding CPUs for it would stall CPU work for nothing.
-                    self.store.update("tasks", key, reason=(self.gpu.idle_reason(task, eligible[0])
-                                      or f"waiting for the GPU on {eligible[0].name}")
-                                      + (f"; {note}" if note else ""))
+                    host = eligible[0]
+                    reason = self.gpu.idle_reason(task, host) or f"waiting for the GPU on {host.name}"
+                    self.store.update("tasks", key, reason=reason + (f"; {note}" if note else "")
+                                      + self.gpu_evict_note(row, task, host, usage[host.name], live_mem, reason))
                 elif eligible and task.quick:
                     # Quick tasks hold no reservation: their pool turns over within the time cap.
                     self.store.update("tasks", key, reason=f"waiting for {task.threads} threads on "
@@ -1906,9 +1912,11 @@ class Daemon:
                     reservable = [h for h in eligible if h.kind != "local" or
                                   task.mem_gb <= live_mem + usage[h.name].mem - h.reserve_mem_gb]
                     if not reservable:
+                        host = eligible[0]
                         self.store.update("tasks", key,
-                                          reason=f"waiting for {task.mem_gb:g} GB live memory on {eligible[0].name}"
-                                          + (f"; {note}" if note else ""))
+                                          reason=f"waiting for {task.mem_gb:g} GB live memory on {host.name}"
+                                          + (f"; {note}" if note else "")
+                                          + self.evictions.ask(host, row["job"], task.name, "live-memory"))
                         continue
                     cpu_reservable = [h for h in reservable if fits(task, h, Usage()) is not None]
                     if not cpu_reservable:
@@ -1943,6 +1951,17 @@ class Daemon:
         self.reservations = reservations
         self.history.waits(self.clock())
         self.preempt.thaw_pass(self.usage)
+
+    def gpu_evict_note(self, row, task, host, usage, live_mem, reason):
+        lane = gpu_lane(task.gpu)
+        if host.kind != "local" or not any(config.gpu == lane for config in host.evict):
+            return ""
+        # Fault holds, probe errors and the display's Godot guard cannot be helped by an unload.
+        if (reason.startswith((f"waiting for {lane} VRAM:", "waiting for the GPU on ",
+                               "waiting for an earlier exclusive GPU task on ", "waiting behind exclusive "))
+                and fits(replace(task, gpu=False, gpu_share=False), host, usage, live_mem) is not None):
+            return self.evictions.ask(host, row["job"], task.name, "gpu-wait", lane, task.vram_gb)
+        return ""
 
     def job_places(self, job_id, name):
         """(host, group) of a job's other tasks that run, ran or are staging: a same-host job's anchor."""
@@ -2269,6 +2288,8 @@ class Daemon:
         if reason:
             self.store.update("tasks", dict(job=job_id, name=task.name), reason=reason)
             return False
+        if task.gpu:
+            self.evictions.ask(host, job_id, task.name, "gpu-launch", gpu_lane(task.gpu), task.vram_gb)
         self.fence_fetch(dict(job=job_id, name=task.name))
         launcher = self.launchers[host.name]
         unit = unit_name(job_id, task.name)
@@ -2472,6 +2493,17 @@ class Daemon:
         if task.gpu:
             validate_gpu(task.gpu, task.vram_gb, env, task.gpu_share)
             env["MESA_VK_DEVICE_SELECT"] = GPU_DEVICES[gpu_lane(task.gpu)]
+            # GPU-WATER-DEFAULT: the GPU water opens only a named card under labd (taskwrap sets
+            # CLAUDECODE=1; cubarium_water_gpu::guard). A lane task's card is always its lane's,
+            # whatever the spec names (a spec naming the display card on the 5090 lane would
+            # otherwise open the 5080). The display card's lane keeps the water on the CPU unless
+            # the spec asks for it (CUBARIUM_WATER_GPU=on): its vram_gb budgets never counted the water's.
+            if gpu_lane(task.gpu) == "5080" and task.env.get("CUBARIUM_WATER_GPU") != "on":
+                env["CUBARIUM_WATER_GPU"] = "off"
+            env["CUBARIUM_GPU"] = gpu_lane(task.gpu)
+        else:
+            # Off a GPU lane the water steps on the CPU, whatever the spec asks: no device opens.
+            env["CUBARIUM_WATER_GPU"] = "off"
         argv = task.remote_argv if host.kind != "local" and task.remote_argv else task.argv
         argv = launch_argv(task, host, argv)   # cargo off the desktop: labd's toolchain there
         build_key = task.meta.get("key") if task.meta.get("kind") == "build" else None
@@ -2687,9 +2719,56 @@ class Daemon:
             self.events.emit("tree-pruned", path=str(tree))
             return
 
+    # Saved programs and sources (artifacts) are caches: a key with a recipe that has lost its file is rebuilt by
+    # ensure_input. Above [build] artifact_cache_gb (default 25) of files, newest first by `created`, the older
+    # ones go oldest first, at most artifact_prune_per_tick (default 50) a tick: the file, its folder when empty,
+    # and its artifacts and providers rows (a provider row left for an ended job would abort the next job that
+    # needs the key). The recipe stays. Never deleted: a key without a recipe (study outputs nothing can
+    # rebuild), one made in the last artifact_min_age_h (default 24), or one an active job or its tasks names.
+    # No deletes while IO pressure "full" avg60 exceeds janitor_io_full_max. Before 2026-10-31 nothing pruned
+    # them: 170 GB of old commits' builds (Wrysk: "seems unnecessary still").
+    def prune_artifacts(self):
+        from .snaprun import io_full_avg60
+        build = self.inv.build
+        if io_full_avg60() > float(build.get("janitor_io_full_max", 20)):
+            return 0
+        cap = float(build.get("artifact_cache_gb", 25)) * 1e9
+        min_age = float(build.get("artifact_min_age_h", 24)) * 3600
+        per_tick = int(build.get("artifact_prune_per_tick", 50))
+        marks = ", ".join("?" * len(ACTIVE))
+        active = [row["id"] for row in self.store.q(f"SELECT id FROM jobs WHERE state IN ({marks})", *ACTIVE)]
+        named = "\n".join([row["spec"] + "\n" + (row["kstate"] or "")
+                           for row in self.store.q(f"SELECT spec, kstate FROM jobs WHERE state IN ({marks})", *ACTIVE)]
+                          + [row["spec"] for job in active
+                             for row in self.store.q("SELECT spec FROM tasks WHERE job=?", job)])
+        recipes = {row["key"] for row in self.store.q("SELECT key FROM recipes")}
+        now, total, doomed = self.clock(), 0, []
+        for row in self.store.q("SELECT key, path, created FROM artifacts ORDER BY created DESC"):
+            path = Path(row["path"])
+            try:
+                total += path.stat().st_size
+            except OSError:
+                pass
+            key = row["key"]
+            if (total > cap and key in recipes and now - (row["created"] or now) >= min_age
+                    and key not in named):
+                doomed.append((key, path))
+        for key, path in reversed(doomed[-per_tick:] if per_tick > 0 else []):   # oldest first
+            path.unlink(missing_ok=True)
+            if path.parent.name == safe_key(key):
+                try:
+                    path.parent.rmdir()
+                except OSError:
+                    pass
+            self.store.x("DELETE FROM artifacts WHERE key=?", key)
+            self.store.x("DELETE FROM providers WHERE key=?", key)
+            self.events.emit("artifact-pruned", key=key, path=str(path))
+        return min(len(doomed), max(per_tick, 0))
+
     def janitor(self):
         if self._due("janitor", 600):
             self.prune_trees(paced=True)
+            self.prune_artifacts()
 
     # ------------------------------------------------------------------ loop
     def step(self):

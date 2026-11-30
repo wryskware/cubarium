@@ -35,7 +35,7 @@ pub struct ParticleConfig {
 }
 impl ParticleConfig {
     /// The renderer's knobs for these switches: the pass on with `on`, each kind drawn with its
-    /// switch (every one off by default), the budget, the soft depth and the radius cap.
+    /// switch (puff, swarm and trail on by default; mist and mote off), the budget, the soft depth and the radius cap.
     pub fn look(&self) -> cubarium_gpu::wgpu_backend::render_core::particles::ParticleLook {
         use cubarium_gpu::wgpu_backend::render_core::particles::{ParticleLook, kind_index};
         let mut look = ParticleLook {
@@ -103,8 +103,8 @@ impl ParticleLevel {
         Self::ALL.into_iter().find(|l| l.name() == name)
     }
 
-    /// `base` (the config's `[particles]`) at this level. Off: no particles. Low: the short
-    /// event effects (`puff`, `trail`) at half `base.max`. Medium: + `swarm`, the whole
+    /// `base` (the config's `[particles]`) at this level. Off: no particles. Low: the
+    /// puff events and trail streams at half `base.max`. Medium: + `swarm`, the whole
     /// `base.max`. High: + the continuous ambient kinds (`mist`, `mote`). The drawing knobs,
     /// the event fade and the colony looks stay `base`'s.
     pub fn config(self, base: &ParticleConfig) -> ParticleConfig {
@@ -141,10 +141,13 @@ enum Identity {
     Event,
     Trail(u64, cubarium_voxel_fauna::larva::LarvaHost),
 }
+use std::sync::Arc;
+
+#[derive(Clone)]
 struct Held {
     emitter: Emitter,
     identity: Identity,
-    points: Vec<[f32; 3]>,
+    points: Arc<[[f32; 3]]>,
     wanted: bool,
     /// A puff that follows its biter's mouth: the mouth at the last two ticks it was seen.
     track: Option<colony::Track>,
@@ -171,6 +174,7 @@ impl Frame<'_> {
     }
 }
 
+#[derive(Clone)]
 pub struct Effects {
     config: ParticleConfig,
     fade_s: f32,
@@ -183,7 +187,8 @@ pub struct Effects {
     generation: u64,
     next_emitter: u64,
     next_path: u32,
-    held: Vec<Held>,
+    held: Arc<Vec<Held>>,
+    wanted: Vec<bool>,
     emitters: Vec<Emitter>,
     /// Trail routes by (colony, host), rebuilt only when their ends move.
     routes: colony::Routes,
@@ -200,6 +205,27 @@ impl Default for Effects {
     }
 }
 impl Effects {
+    /// Frame inputs shared with the presenter. Route lookup and frame scratch stay local.
+    pub(crate) fn presenter_copy(&self) -> Self {
+        Self {
+            config: self.config.clone(),
+            fade_s: self.fade_s,
+            config_s: self.config_s,
+            last_tick: self.last_tick,
+            world: self.world,
+            generation: self.generation,
+            next_emitter: self.next_emitter,
+            next_path: self.next_path,
+            held: self.held.clone(),
+            wanted: Vec::new(),
+            emitters: Vec::new(),
+            routes: Default::default(),
+            offset_ticks: self.offset_ticks,
+            #[cfg(test)]
+            grounds_calls: 0,
+        }
+    }
+
     pub fn new(config: ParticleConfig, fade_s: f32) -> Self {
         Self {
             config,
@@ -210,7 +236,8 @@ impl Effects {
             generation: 0,
             next_emitter: 0,
             next_path: 0,
-            held: Vec::new(),
+            held: Arc::default(),
+            wanted: Vec::new(),
             emitters: Vec::new(),
             routes: colony::Routes::default(),
             offset_ticks: 0,
@@ -233,7 +260,7 @@ impl Effects {
             || self.world != world_id
             || self.last_tick.is_some_and(|t| fauna.tick < t)
         {
-            self.held.clear();
+            self.held = Arc::default();
             self.emitters.clear();
             self.routes = colony::Routes::default();
             self.last_tick = None;
@@ -249,12 +276,18 @@ impl Effects {
         let previous = self.last_tick;
         let now = fauna.tick as f64 / f64::from(TICK_HZ);
         let fades = self.fades();
-        self.held.retain(|h| !expired(&h.emitter, now, fades));
-        for h in &mut self.held {
-            h.wanted = false;
+        if self.held.iter().any(|h| expired(&h.emitter, now, fades)) {
+            Arc::make_mut(&mut self.held).retain(|h| !expired(&h.emitter, now, fades));
         }
+        self.wanted.clear();
+        self.wanted.resize(self.held.len(), false);
         if self.config.on {
             colony::observe(self, world, flora, fauna, previous);
+        }
+        for (i, &wanted) in self.wanted.iter().enumerate() {
+            if self.held[i].wanted != wanted {
+                Arc::make_mut(&mut self.held)[i].wanted = wanted;
+            }
         }
         self.stop_unwanted(now.max(self.config_s));
         self.last_tick = Some(fauna.tick);
@@ -281,7 +314,8 @@ impl Effects {
     /// Stop the births, at `at` or earlier if already stopped, of every held emitter its
     /// kind's switch (or the trail's ground) no longer wants.
     fn stop_unwanted(&mut self, at: f64) {
-        for h in &mut self.held {
+        for i in 0..self.held.len() {
+            let h = &self.held[i];
             let enabled = self.config.on
                 && match h.identity {
                     Identity::Event => match h.emitter.kind {
@@ -291,8 +325,8 @@ impl Effects {
                     },
                     Identity::Trail(..) => self.config.trail && h.wanted,
                 };
-            if !enabled {
-                h.emitter.stop_s = Some(h.emitter.stop_s.map_or(at, |s| s.min(at)));
+            if !enabled && h.emitter.stop_s.is_none_or(|s| at < s) {
+                Arc::make_mut(&mut self.held)[i].emitter.stop_s = Some(at);
             }
         }
     }
@@ -302,16 +336,14 @@ impl Effects {
         &mut self,
         mut emitter: Emitter,
         identity: Identity,
-        points: Vec<[f32; 3]>,
+        points: Arc<[[f32; 3]]>,
         track: Option<colony::Track>,
         shown_s: f64,
     ) {
         if identity != Identity::Event {
-            if let Some(h) = self
-                .held
-                .iter_mut()
-                .find(|h| h.identity == identity && h.emitter.stop_s.is_none())
+            if let Some(i) = self.held.iter().position(|h| h.identity == identity && h.emitter.stop_s.is_none())
             {
+                let h = &self.held[i];
                 let (a, b) = (&h.emitter, &emitter);
                 if a.anchor == b.anchor
                     && a.to == b.to
@@ -320,14 +352,14 @@ impl Effects {
                     && a.size_vox == b.size_vox
                     && a.tone == b.tone
                     && a.schedule == b.schedule
-                    && h.points == points
+                    && (Arc::ptr_eq(&h.points, &points) || h.points == points)
                 {
-                    h.wanted = true;
+                    self.wanted[i] = true;
                     return;
                 }
                 // A path's points never change under one id. Stop the old stream and
                 // allocate a fresh emitter/path; the renderer retains retiring geometry.
-                h.emitter.stop_s = Some(shown_s);
+                Arc::make_mut(&mut self.held)[i].emitter.stop_s = Some(shown_s);
             }
         }
         // Deny new records at the memory bound. The renderer owns fading/budget retirement.
@@ -340,7 +372,8 @@ impl Effects {
             emitter.path = Some(PathId(self.next_path));
             self.next_path += 1;
         }
-        self.held.push(Held {
+        self.wanted.push(true);
+        Arc::make_mut(&mut self.held).push(Held {
             emitter,
             identity,
             points,
@@ -373,7 +406,7 @@ impl Effects {
         self.emitters.clear();
         let mut paths = Vec::new();
         let fades = self.fades();
-        for h in &self.held {
+        for h in self.held.iter() {
             if expired(&h.emitter, now, fades) {
                 continue;
             }
@@ -383,7 +416,7 @@ impl Effects {
                 emitter.anchor = track.at(now);
             }
             if let Some(id) = emitter.path {
-                paths.push((id, h.points.as_slice()));
+                paths.push((id, h.points.as_ref()));
             }
             self.emitters.push(emitter);
         }

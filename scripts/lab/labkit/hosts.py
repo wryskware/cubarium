@@ -93,6 +93,7 @@ import shutil
 import tomllib
 
 from . import toolchain
+from .evict import Config as EvictConfig, parse as parse_evictors
 
 
 @dataclass
@@ -133,6 +134,7 @@ class Host:
     tools: list | None = None        # tools tasks may need ("nextest"); None: probed locally, none remote
     probed_tools: list | None = None # labd-installed tools the remote probe found ("rust-1.98.1", "nextest")
     l3_mb: list | None = None        # L3 size per group (same order as groups); None: sysfs locally, else unknown
+    evict: tuple[EvictConfig, ...] = ()
 
     @property
     def gpu_names(self):
@@ -830,6 +832,7 @@ class Inventory:
         for name, item in data.get("hosts", {}).items():
             item = dict(item)
             groups = item.pop("groups", None)
+            item["evict"] = parse_evictors(name, item.get("evict", []))
             host = Host(name=name, **{k: v for k, v in item.items() if k in Host.__dataclass_fields__})
             if host.kind == "local" and run_study and groups in (None, "auto", "live"):
                 host.groups = local_groups(run_study)

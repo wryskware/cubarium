@@ -22,7 +22,17 @@ opened the project.
 
 ```sh
 scripts/run-game.sh            # the session's GPU, and this host's run CPUs
+scripts/run-game.sh -- --screensaver                    # fullscreen, resumes what Continue would
+scripts/run-game.sh -- --screensaver "World 2"          # a slot under the saves root
+scripts/run-game.sh -- --screensaver ~/saves/my-world   # a save folder anywhere
 ```
+
+Screensaver mode skips the title menu and runs the world fullscreen, the cursor hidden while
+the mouse rests. Esc still opens the menu. Quitting saves the world into its autosave first,
+as it always does: the menu's Quit, closing the window, or SIGTERM / SIGINT (systemd's stop).
+Naming a manual snapshot resumes it, and its progress goes to that world's autosave, so the
+snapshot itself stays as it was. A save folder's parent becomes the saves root for that run.
+wardian's display mode (`config/wardian/cubarium.service`) runs this.
 
 The launcher keeps the app to the CPUs the host profile names (`RUN_CPUS` in
 `config/hosts/$(hostname).env`: the V-cache chiplet, 0-7,16-23, on the desktop), as
@@ -155,18 +165,17 @@ colour. Cells in water are drawn the same way.
 ## Run headless (no window)
 
 ```sh
-godot --headless --path game -- --seed 7     # founds the desktop terrarium, prints every 5 s
+godot --headless --path game              # opens the shell at the title menu
 godot --headless --path game --script res://tests/smoke.gd -- --out /tmp/smoke-save
 ```
 
-`main.tscn` founds a world from `config/desktop/terrarium.toml` (a drawn seed without
-`--seed`, redrawn while its habitat is refused, which can take a few tries), runs it and
-prints the summary and populations. The smoke test draws two terrain candidates, founds and
+`main.tscn` opens the title menu and waits; it does not accept `--seed` or automatically
+found a world. `--new` opens the picker. The smoke test draws two terrain candidates, founds and
 runs one, steps 100 ticks, queries, takes a view, saves and loads; it prints `PASS`/`FAIL` lines and
 exits non-zero on a failure. `--headless` never opens a window; anything that needs one goes
 through `scripts/hidden.sh`.
 
-**Dev metrics** (F3, or the pause menu's Dev metrics; back or Esc closes it): the study
+**Dev metrics** (backslash `\`, or the pause menu's Dev metrics; back or Esc closes it): the study
 recorder's per-minute rows, the same numbers `voxel_census vitals=` writes and the
 training harness reads (`query("vitals")`, `crates/cubarium-session/src/vitals.rs`), as an
 animal table by lineage with grouped columns, a plant table, and line charts. Every column
@@ -225,9 +234,9 @@ brush-water mode as dev text.
 | `map_checks_run() -> int`, `map_checks_cancel()`, `map_checks()` | `{ok, run}`; —; `{revisions, quick, background, rows}` |
 | `map_edit(cmd) -> int` (checkpoint 3) | `sculpt` `{kind, stroke, samples, radius, strength?, falloff?, dt_s, target_y?, end?}`, `paint` `{material, depth, stroke, samples, radius, end?}`, `stroke_end` `{stroke}`, `undo`, `redo`, `brush_water` `{mode}`, `life_place` `{kind, code, at: {face} \| {aloft}, stage?, heading_rad?, fullness?, pack?}`, `life_remove` `{id}`, `life_move` `{id, at}`, `life_den` `{code, face}` \| `{pack, face}`, `life_cover` `{stroke, samples, radius, code, amount, clear?, end?}` |
 | `map_populate({fill?, replace?, …}) -> int` | with entries and neither flag: `map_populated`; `fill` keeps the entries and fills round them |
-| `map_heightmap()` | `{t, width, depth, height, top}`: `top` is u16 LE per column (`z·width + x`), `0xFFFF` no solid; never waits |
+| `map_heightmap()` | `{t, width, depth, height, top}` as last made (`t` its own revision): `top` is u16 LE per column (`z·width + x`), `0xFFFF` no solid; waits while the sim's command point holds the editor. `map_heightmap_try()` never waits: `{}` while it is held |
 | `map_life_catalog()` | `{lineages: [{code, display, stages, pack, flyer}], species: [{code, display, stages}]}` |
-| `map_life_entries({kind?, offset?, limit?})` | `{total, entries: [{id, kind, code, display, face, stage, pack, placed, refused}]}` |
+| `map_life_entries({kind?, offset?, limit?})` | `{total, entries: [{id, kind, code, display, face, stage, pack, placed, refused}]}`; `map_life_entries_try(filter)` never waits: `{}` while the editor is held |
 | `map_life_pick(free_pick())` | `{id, kind, code, display, face}` or `{}` |
 | `map_state()` additions | `sculpt {brush_water, carry_life, stroke, faded_m3, limits}`, `undo {can_undo, can_redo, undo_label, redo_label, depth, redo_depth, bytes, budget_bytes, trimmed, working}`, `heights_t`, `water.stale_why`, `life.{dens, fill_ready, route_cache}` |
 
@@ -300,7 +309,8 @@ all workers inherit the launcher's CPU affinity without widening it. See
 
 ## `CubariumSession`
 
-`CubariumSession.new()` is an empty session. Every call returns at once; drawing candidates,
+`CubariumSession.new()` is an empty session. Edits and live colony/pick queries may wait
+up to 5 s for a command point; their `*_send` forms return tickets at once. Drawing candidates,
 founding, loading and saving run off Godot's thread and report through `status()`,
 `candidates()`, `founding()` and `take_notices()`. Paths are filesystem paths
 (`ProjectSettings.globalize_path(...)`).
@@ -315,7 +325,7 @@ candidates stay to pick from.
 
 **Seeds are Strings** across the binding: Godot's ints are signed 64-bit and seeds are
 unsigned. Every `seed`/`placement_seed` returned is a decimal String; a spec's `seed` may be
-a String (up to 18446744073709551615) or a non-negative int.
+a String (up to 18446744073709551615) or an int (negative values keep their unsigned bit pattern).
 
 | call | what |
 |---|---|
@@ -347,7 +357,7 @@ a String (up to 18446744073709551615) or a non-negative int.
 | `edit({colony: {op: "priority", id, dots}})` | set an existing order's priority dots within the running world's levels |
 | `edit({colony: {op: "cancel", id}})` | cancel a designation or blueprint, release jobs/claims, cancel its pending ops and return supplied stock; built cells retain embodied stock |
 | `edit({colony: {op: "spawn", at, n}})` | dev placement of `n` real colonists near `at` in metres through the existing body placement rules; returns actual count and first animal id |
-| `edit({colony: {op: "blueprint", kind, at, face}})` | CONTRACT shape: `store`, `workbench`, `shelter`, `at` in cells, picked face normal; currently refuses with a reason until J-DIG-BUILD supplies templates |
+| `edit({colony: {op: "blueprint", kind, at, face, wall?}})` | place a `store`, `workbench` or `shelter` blueprint on solid ground; `at` is the floor cell and `face` must be `[0,1,0]`. Build orders open at once. A shelter's optional `wall` is `timber`, `stone` or `earth` (default: `dig.shelter_wall`) |
 | `edit({colony: {op: "unlock", what}})` | CONTRACT shape; currently refuses with a reason because the contract has no unlock state |
 | `query("colony", null)` | live CONTRACT `ColonyReply`: colonists (job, phase, blocked reason, carry, needs, position), designations, stores/lots, loose stocks and terrain backlog (`ops`, `next_flush_tick`) |
 | `query("jobs_at", {cell: [x,y,z], animal: id or -1, stand?: id or -1, face?: 0..5 or -1})` | `{jobs, target, species}` from the same brush filters; `stand` and `face` are `free_pick`'s (PICK-STAND): a stand id names that stand (a crown pick), else a stand rooted on `cell` when its top face (or no face) was hit; a wall cell hit on a covered face, or the air cell in front of one (vines drawn as cells), is the vine; fixed order `fell`, `gather`, `hunt`; target `stand`, `vine`, `animal`, `ground` or `none`; species uses the field guide's name or null. Bare ground and empty space offer no P1 brush jobs |
@@ -355,6 +365,7 @@ a String (up to 18446744073709551615) or a non-negative int.
 | `pause()` `resume()` `set_speed(x: float)` `step(n: int)` | run control |
 | `status() -> Dictionary` | `running`, `paused`, `speed`, `tick`, `generation`, `loading`, `saving`, `label`, `last_error`, `step_ms`, `feed_ms` |
 | `query(name: String, args) -> Variant` | `summary`, `clock`, `environment`, `populations`, `run`, `snapshot`, `animals`, `animal` `{id}`, `history` `{since}`, `guide` (per species: body, diet with sources, prey, height, eaten-by, from the running world's config), `species`, `status`, `candidates`, `founding`, `spec` `{spec}` (its landform kind, `water_level_m` and the water steps), `saves` `{dir}`; `{"error": …}` on a refusal |
+| `subscribe_view()` `unsubscribe_view()` | the view feed is built only while a subscription is held (RB-FEED); each `subscribe_view()` makes the next `take_view()` full |
 | `take_view() -> Dictionary` | see below |
 | `take_events() -> Array` | life events since the last take: `tick`, `animal`, `kind` (born, meal, kill, injured, died, …) and the kind's fields |
 | `take_notices() -> Array` | console replies; `saved`/`save_failed`/`loaded`/`load_failed` with `path` and `meta` |
@@ -366,7 +377,7 @@ with `editor_map`; use `map_save`. Map replies contain `{name, size, width, heig
 voxel_m, topology, provenance: {generator, seed}}`. Fixed sizes use New World's
 `data/catalog.json` (including `w512`); `custom` needs dimensions and is refused by this API.
 
-Colony edits return `{ok, id, ids, count, error}` from `colony/query.rs`: malformed payloads
+Colony edits return `{ok, id, ids, count, error}` from `cubarium-voxel-colony/src/query.rs`: malformed payloads
 return `ok: false`, `id: null`, `ids: []`, `count: 0` and a reason, with nothing applied. Unknown
 fields are refused. An accepted designation's count is its cells/sites/targets; cancellation
 counts one record. `ids` lists every newly created designation (empty for edits that create none).
@@ -392,8 +403,10 @@ session's loop), `show_candidate(session, i)`, `take_frame()`, `set_view_x`,
 ## The view
 
 `take_view()` returns what changed since the last take — every chunk on the first take after
-a world is installed (`full`), and whenever `generation` moves (a load or a promotion: drop
-everything). Changes between takes are unioned, so a slow reader never misses one.
+a world is installed or a `subscribe_view()` (`full`), and whenever `generation` moves (a load
+or a promotion: drop everything). The session builds this feed only while a `subscribe_view()`
+is held; without one `take_view()` carries just the world's shape (the live game draws through
+its renderer and does not subscribe). Changes between takes are unioned, so a slow reader never misses one.
 
 - `dims`, `chunk_dims` (Vector3i), `chunk_size` (16), `voxel_m`.
 - `chunk_coords: PackedInt32Array`, three per chunk `(cx, cy, cz)`; `voxels: PackedByteArray`,
@@ -401,7 +414,7 @@ everything). Changes between takes are unioned, so a slow reader never misses on
   pore-water plane, each `x` fastest, then `y` (up), then `z` (depth):
   `(lz · 16 + ly) · 16 + lx`. Material: 0 air, 1 bedrock, 2 rock, 3 soil, 4 stone wall,
   5 door, 6 timber wall, 7 earth wall (4 to 7 are built by the colony, never generated). Water: 0–255, the
-  void (free) or pore fraction full; free water is never 0 in a cell that holds any. Cells
+  void (free) or pore fraction full; free water above the feed's `WATER_EPSILON` is never 0. Cells
   past the world's edge read as air.
 - `tick`, `animals` (`ids`, `species`, `pos` (x, y, z metres, three each), `heading`,
   `state`, `mobility`, `stage`, `flags`, `size`), `plants` (`ids`, `species`, `site`

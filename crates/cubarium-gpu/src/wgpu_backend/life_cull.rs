@@ -1,0 +1,277 @@
+//! **RF-SWITCH: the plant pass's cull under `FEED_LIFE`** (`shaders/life_cull.wgsl`). The
+//! expanded cells live only on the GPU, so the cull runs there: each frame, for each lap the
+//! view sees, the indices of the cells whose box can be in view, in the cells' own order, and
+//! that lap's indirect draw over them. The plant pass draws lap `j` with `k.x = j`
+//! (`rcore_plant_feed.wgsl`'s `lifeCellOf`). Each instance still names its cell by the cell's
+//! own index, so the visibility key, picks and the shade are as without the cull, and with the
+//! order kept the picture is too.
+//!
+//! **The rule:** a cell is dropped only when every place the vertex shader can put it is
+//! outside one clip plane (its box, as [`super::super::render_core::plant_cull`] bounds it:
+//! the sway from this frame's own tip, a drape cord's reach, a voxel of margin), or when it
+//! is drawn at size 0 (not yet arriving, or gone).
+//!
+//! **RF-VRAM: the list's room.** The list has room for every cell once (the cells' capacity
+//! and a quarter), not once a lap: World 5's orbit sees 11 laps, and room for every cell on
+//! every one took 187 MiB, where a view lists under a million cells (4 MiB). A view whose
+//! laps together see more cells than the room has (`cull_write` reads the scan's total)
+//! writes no list: each lap's head is [`ALL_CELLS`] and its draw covers every cell, which
+//! `lifeCellOf` reads as no cull. The plant pass's clip and size test then drop what the
+//! cull would have, so the picture is the same. The vertex pass reads the hidden slots
+//! from the suffix of the list when a lap overflows.
+
+use anyhow::Result;
+use bytemuck::{Pod, Zeroable};
+
+use super::{Gpu, LifeDraw, ScanParams, Staging, bind, storage, uniform};
+
+/// The most laps one cull lists; a view with more draws every cell on each lap.
+pub const CULL_LAPS: usize = 16;
+/// RF-VRAM: a lap head meaning "no list: every cell" (`life_cull.wgsl`'s `ALL_CELLS`), written
+/// when the laps see more cells than the list has room for.
+pub const ALL_CELLS: u32 = u32::MAX;
+/// World voxels added to every side of a cell's box (`plant_cull::MARGIN`'s reason).
+pub const CULL_MARGIN: f32 = 1.0;
+/// Cells a block (the shader's workgroup).
+const BLOCK: u32 = 256;
+/// `life_scan.wgsl`'s block of values.
+const SCAN_BLOCK: u32 = 1024;
+
+/// RF-VRAM: the list's room, in cells, for an expansion with room for `cells` cells: every
+/// cell once and a quarter more (laps share it; past it the cull draws every cell).
+pub fn list_room(cells: u32) -> u64 {
+    let cells = u64::from(cells);
+    cells + cells / 4
+}
+
+/// `life_cull.wgsl`'s `CullParams`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+struct CullParams {
+    view_proj: [[f32; 4]; 4],
+    laps: [[f32; 4]; CULL_LAPS],
+    n_laps: u32,
+    blocks: u32,
+    slot_cap: u32,
+    slots: u32,
+    reach: f32,
+    margin: f32,
+    clock: f32,
+    grow: f32,
+    hidden_n: u32,
+    /// RF-VRAM: the list's room in cells, after its head.
+    list_cap: u32,
+    _pad: [u32; 2],
+}
+
+/// What one [`LifeCull::record`] gives the plant pass: the list (its head, one first place a
+/// lap, then the cells; the plant pass's group 1 binding 7) and the draws' arguments (lap `j`
+/// at byte `16 j`), for `laps` laps.
+#[derive(Clone, Debug)]
+pub struct Culled {
+    pub list: wgpu::Buffer,
+    pub args: wgpu::Buffer,
+    pub laps: usize,
+}
+
+struct CullGroups {
+    // Counts, sums, list and hidden are invalidated locally when they grow.
+    // The front's three buffers can change independently on a revision publish.
+    front: [wgpu::Buffer; 3],
+    count: wgpu::BindGroup,
+    write: wgpu::BindGroup,
+    scans: [wgpu::BindGroup; 3],
+}
+
+/// The cull's pipelines and buffers, grown to the cells and laps they serve.
+pub struct LifeCull {
+    count: wgpu::ComputePipeline,
+    write: wgpu::ComputePipeline,
+    scan: [wgpu::ComputePipeline; 3],
+    params: wgpu::Buffer,
+    scan_params: wgpu::Buffer,
+    counts: wgpu::Buffer,
+    counts_cap: u32,
+    sums: wgpu::Buffer,
+    list: wgpu::Buffer,
+    list_cap: u64,
+    list_hidden_cap: u64,
+    args: wgpu::Buffer,
+    /// RF-SWITCH 4a: the slots the fine pass draws instead, and the room for them.
+    hidden: wgpu::Buffer,
+    hidden_cap: u64,
+    force_overflow: bool,
+    groups: Option<CullGroups>,
+}
+
+impl LifeCull {
+    pub fn new(gpu: &Gpu) -> LifeCull {
+        let module = |label, src: &str| {
+            gpu.cached_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(label),
+                source: wgpu::ShaderSource::Wgsl(src.to_owned().into()),
+            })
+        };
+        let cull = module("life cull", include_str!("../../shaders/life_cull.wgsl"));
+        let scan = module("life scan", include_str!("../../shaders/life_scan.wgsl"));
+        let make = |module: &wgpu::ShaderModule, entry: &str| {
+            crate::pipeline_cache::compute_pipeline(
+                &gpu.device,
+                &wgpu::ComputePipelineDescriptor {
+                    label: Some(entry),
+                    layout: None,
+                    module,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    cache: gpu.disk_pipeline_cache(),
+                },
+            )
+        };
+        LifeCull {
+            count: make(&cull, "cull_count"),
+            write: make(&cull, "cull_write"),
+            scan: [make(&scan, "scan_blocks"), make(&scan, "scan_sums"), make(&scan, "scan_add")],
+            params: uniform(gpu, "life cull params", std::mem::size_of::<CullParams>() as u64),
+            scan_params: uniform(gpu, "life cull scan params", std::mem::size_of::<ScanParams>() as u64),
+            counts: storage(gpu, "life cull counts", 16, wgpu::BufferUsages::empty()),
+            counts_cap: 0,
+            sums: storage(gpu, "life cull sums", 16, wgpu::BufferUsages::empty()),
+            list: storage(gpu, "life cull list", (CULL_LAPS as u64 + 2) * 4, wgpu::BufferUsages::empty()),
+            list_cap: 1,
+            list_hidden_cap: 0,
+            args: storage(gpu, "life cull draws", CULL_LAPS as u64 * 16, wgpu::BufferUsages::INDIRECT),
+            hidden: storage(gpu, "life cull hidden slots", 16, wgpu::BufferUsages::empty()),
+            hidden_cap: 4,
+            groups: None,
+            force_overflow: std::env::var_os("CUBARIUM_PLANT_BENCH_OVERFLOW").is_some(),
+        }
+    }
+
+    /// The list buffer the plant pass binds (binding 7), as it stands.
+    pub fn list(&self) -> &wgpu::Buffer {
+        &self.list
+    }
+
+    /// RF-PLANT-COST: the cells the last [`Self::record`] listed over its first `laps` laps
+    /// (read back: waits on the GPU). For benches and tests.
+    pub fn listed(&self, gpu: &Gpu, laps: usize) -> Result<u64> {
+        let words = super::read_words(gpu, &self.args, 16 * laps.min(CULL_LAPS) as u64)?;
+        Ok(words.chunks(4).map(|a| u64::from(a[1])).sum())
+    }
+
+    /// **The cull** of `draw`'s cells for a view whose clip transform is `view_proj` (the
+    /// plant pass's `life.viewProj`, column-major), on the laps offset by `laps` (world voxels:
+    /// `k.z W`, 0, and on a torus `k.w D`), drape cords reaching `reach` voxels. `None` with
+    /// no lap, or more than [`CULL_LAPS`]: draw every cell. RF-SWITCH 4a: no cell of a slot in
+    /// `hidden` (ascending: the plants the fine pass draws instead) is drawn.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record(
+        &mut self,
+        gpu: &Gpu,
+        encoder: &mut wgpu::CommandEncoder,
+        draw: &LifeDraw,
+        view_proj: [[f32; 4]; 4],
+        laps: &[[f32; 3]],
+        reach: f32,
+        hidden: &[u32],
+    ) -> Result<Option<Culled>> {
+        if laps.is_empty() || laps.len() > CULL_LAPS || !reach.is_finite() {
+            return Ok(None);
+        }
+        let meter = super::plant_meter::Sample::begin(gpu,encoder,"cull");
+        let out = &draw.out;
+        let cap = (out.cells.size() / 16).min(u64::from(u32::MAX)) as u32;
+        let blocks = cap.div_ceil(BLOCK).max(1);
+        let n = laps.len() as u32 * blocks;
+        if n + 1 > self.counts_cap {
+            self.groups = None;
+            self.counts_cap = (n + 1).next_power_of_two();
+            self.counts = storage(gpu, "life cull counts", u64::from(self.counts_cap) * 4, wgpu::BufferUsages::empty());
+            self.sums = storage(gpu, "life cull sums", u64::from(self.counts_cap.div_ceil(SCAN_BLOCK).max(1)) * 4, wgpu::BufferUsages::empty());
+        }
+        // RF-VRAM: room for every cell once, whatever the laps (the module header).
+        let want = list_room(cap);
+        if want > self.list_cap || hidden.len() as u64 > self.list_hidden_cap {
+            self.groups = None;
+            self.list_cap = self.list_cap.max(want);
+            self.list_hidden_cap = self.list_hidden_cap.max((hidden.len() as u64).next_power_of_two());
+            self.list = storage(gpu, "life cull list", (CULL_LAPS as u64 + self.list_cap + self.list_hidden_cap + 1) * 4, wgpu::BufferUsages::empty());
+        }
+        let mut lap_rows = [[0.0f32; 4]; CULL_LAPS];
+        for (row, l) in lap_rows.iter_mut().zip(laps) {
+            *row = [l[0], l[1], l[2], 0.0];
+        }
+        let params = CullParams {
+            view_proj,
+            laps: lap_rows,
+            n_laps: laps.len() as u32,
+            blocks,
+            slot_cap: out.slot_cap,
+            slots: out.slots,
+            reach,
+            margin: CULL_MARGIN,
+            clock: draw.clock,
+            grow: draw.grow_s,
+            hidden_n: hidden.len() as u32,
+            list_cap: if self.force_overflow { 0 } else { self.list_cap.min(u64::from(u32::MAX)) as u32 },
+            _pad: [0; 2],
+        };
+        if hidden.len() as u64 > self.hidden_cap {
+            self.groups = None;
+            self.hidden_cap = (hidden.len() as u64).next_power_of_two();
+            self.hidden = storage(gpu, "life cull hidden slots", self.hidden_cap * 4, wgpu::BufferUsages::empty());
+        }
+        let scan = ScanParams { n, blocks: n.div_ceil(SCAN_BLOCK), _pad: [0; 2] };
+        let mut staging = Staging::default();
+        staging.put(bytemuck::bytes_of(&params), &self.params);
+        staging.put(bytemuck::bytes_of(&scan), &self.scan_params);
+        // On overflow the vertex pass walks the live directory and consults this
+        // sorted suffix before drawing a slot which the fine pass already owns.
+        let hidden_end = self.list.size() - 4;
+        staging.put_at(bytemuck::bytes_of(&params.hidden_n), &self.list, hidden_end);
+        if !hidden.is_empty() {
+            staging.put_at(bytemuck::cast_slice(hidden), &self.list, hidden_end - hidden.len() as u64 * 4);
+            staging.put(bytemuck::cast_slice(hidden), &self.hidden);
+        }
+        staging.record(gpu, encoder)?;
+        let front = [&out.cells, &draw.slots, &out.offsets];
+        if self.groups.as_ref().is_none_or(|g| g.front.each_ref() != front) {
+            let entries = [
+                (0, &self.params),
+                (1, &out.cells),
+                (2, &draw.slots),
+                (3, &out.offsets),
+                (4, &self.counts),
+                (7, &self.hidden),
+            ];
+            let count = bind(gpu, &self.count, "life cull count", &entries);
+            let mut all = entries.to_vec();
+            all.extend([(5, &self.list), (6, &self.args)]);
+            let write = bind(gpu, &self.write, "life cull write", &all);
+            let scans = self.scan.each_ref().map(|p| {
+                bind(gpu, p, "life cull scan", &[(0, &self.scan_params), (1, &self.counts), (2, &self.sums)])
+            });
+            self.groups = Some(CullGroups { front: front.map(Clone::clone), count, write, scans });
+        }
+        let groups = self.groups.as_ref().unwrap();
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("life cull"), timestamp_writes: None });
+        pass.set_pipeline(&self.count);
+        pass.set_bind_group(0, &groups.count, &[]);
+        pass.dispatch_workgroups(blocks, 1, 1);
+        pass.set_pipeline(&self.scan[0]);
+        pass.set_bind_group(0, &groups.scans[0], &[]);
+        pass.dispatch_workgroups(scan.blocks.max(1), 1, 1);
+        pass.set_pipeline(&self.scan[1]);
+        pass.set_bind_group(0, &groups.scans[1], &[]);
+        pass.dispatch_workgroups(1, 1, 1);
+        pass.set_pipeline(&self.scan[2]);
+        pass.set_bind_group(0, &groups.scans[2], &[]);
+        pass.dispatch_workgroups(scan.blocks.max(1), 1, 1);
+        pass.set_pipeline(&self.write);
+        pass.set_bind_group(0, &groups.write, &[]);
+        pass.dispatch_workgroups(blocks, 1, 1);
+        drop(pass);
+        if let Some(m) = meter { m.finish(gpu,encoder,laps.len()); }
+        Ok(Some(Culled { list: self.list.clone(), args: self.args.clone(), laps: laps.len() }))
+    }
+}
