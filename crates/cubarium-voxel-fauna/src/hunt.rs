@@ -1242,9 +1242,11 @@ fn flower_ambush<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &
             .then(x.1.z.total_cmp(&y.1.z))
     });
     // The graph refresh and start node now, as `route_from` would; the field only once a
-    // flower needs it (the wait beside a flower does not).
-    let mut start = route_start(fauna, i, view);
-    let mut route: Option<Route> = None;
+    // flower needs it (the wait beside a flower does not), and then grown only as far as the
+    // flowers' nodes need (TICK-TAIL-2, [`Breadth`]: the whole field's distances for every
+    // node the pick reads; it was the whole field, 10-22 ms for one lanternjaw on World 5).
+    let start = route_start(fauna, i, view);
+    let mut field: Option<Breadth> = None;
     for (d, b) in flowers {
         if d <= radius && (b.y_m - a.pose.y_m).abs() <= light_m {
             let m = &mut fauna.me_mut(i).hunt;
@@ -1258,28 +1260,33 @@ fn flower_ambush<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &
                 feed: 1.0,
             });
         }
-        if let Some(s) = start.take() {
-            route = Some(s.route());
+        if let Some(r) = &start && field.is_none() {
+            field = Some(Breadth::new(&r.graph, r.from, r.steps));
         }
-        let goal = if let Some(r) = &route {
-            let pick = |nodes: &mut dyn Iterator<Item = usize>| {
-                nodes
-                    .filter_map(|j| {
-                        let &fd = r.field.get(&j)?;
-                        let site = r.graph.faces[j];
-                        let (x, z) = r.graph.centre(j);
-                        let (dx, dz) = ring.delta((x, z), (b.x, b.z));
-                        let d = dx.hypot(dz);
-                        (d <= radius && (b.y_m - crate::surface_m(site.y, v)).abs() <= light_m)
-                            .then_some((d, fd, r.graph.node_key(j), j))
-                    })
+        let goal = if let (Some(r), Some(field)) = (&start, field.as_mut()) {
+            // The nodes the pick may take: within `radius` of the flower, in its light's reach
+            // in height (PATH-S6: read off the columns about it, not the whole field).
+            let near = |j: usize| {
+                let site = r.graph.faces[j];
+                let (x, z) = r.graph.centre(j);
+                let (dx, dz) = ring.delta((x, z), (b.x, b.z));
+                let d = dx.hypot(dz);
+                (d <= radius && (b.y_m - crate::surface_m(site.y, v)).abs() <= light_m).then_some(d)
+            };
+            let pick = |found: &mut dyn Iterator<Item = (usize, u32)>| {
+                found
+                    .filter_map(|(j, fd)| near(j).map(|d| (d, fd, r.graph.node_key(j), j)))
                     .min_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)).then(x.2.cmp(&y.2)))
                     .map(|(_, _, _, j)| j)
             };
-            // PATH-S6: the field's nodes within `radius` of the flower, read off the columns
-            // about it, not the whole field (the pick is a strict order, so the same).
-            let j = pick(&mut r.graph.nodes_around((b.x, b.z), radius));
-            debug_assert_eq!(j, pick(&mut r.field.keys().copied()), "PATH-S6: the ambush node picked off the columns differs from the scan of the field");
+            let nodes: Vec<usize> = r.graph.nodes_around((b.x, b.z), radius).filter(|&j| near(j).is_some()).collect();
+            field.reach_all(&r.graph, &nodes);
+            let j = pick(&mut nodes.iter().filter_map(|&j| field.get(j).map(|fd| (j, fd))));
+            #[cfg(debug_assertions)]
+            {
+                let whole = r.graph.distances(r.from, r.steps);
+                debug_assert_eq!(j, pick(&mut whole.iter().map(|(&j, &fd)| (j, fd))), "TICK-TAIL-2: the ambush node off the grown field differs from the scan of the whole field");
+            }
             j.map(|j| (r.graph.centre(j), Some(j)))
         } else if !fauna.layer().config.hunt.reachable_only && (b.y_m - a.pose.y_m).abs() <= light_m {
             Some(((b.x, b.z), None))
@@ -1287,7 +1294,7 @@ fn flower_ambush<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &
             None
         };
         let Some((patch, node)) = goal else { continue };
-        let go = match (&route, node) {
+        let go = match (&start, node) {
             (Some(r), Some(j)) => waypoint(fauna, i, &r.graph, r.from, j, r.steps),
             _ => patch,
         };
