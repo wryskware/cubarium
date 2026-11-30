@@ -540,6 +540,10 @@ impl WaterField {
 }
 
 #[cfg(test)]
+#[path = "water_schedule_indep_tests.rs"]
+mod schedule_indep_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use cubarium_voxel::{Command as Edit, Config, Material, Topology, World};
