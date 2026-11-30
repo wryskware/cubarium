@@ -431,6 +431,8 @@ pub fn step(
             }
         }
         if !plan.dense {
+            // A retained column still reads its neighbour across the set boundary. After
+            // a dense scan, a departed column's old on/eta can supply a fictitious flow.
             sc.previous.departed(plan.set, |c| {
                 sc.on[c] = 0;
                 sc.nx[c] = 0.0;

@@ -522,24 +522,69 @@ fn a_roof_drip_onto_the_far_plain_matches_the_plane() {
     );
 }
 
-/// A command may land between a substep's fall (whose walk found the active set) and its
-/// exchange. Water put then into a dry column far from the set is wet water in the plane
-/// traversal's exchange that very substep.
+/// Put the same drop into the far plain by each free-water marking path.
+#[derive(Clone, Copy, Debug)]
+enum DropWriter { Command, RowMark, SkyBand }
+
+impl DropWriter {
+    fn write(self, w: &mut World, threads: usize) {
+        let i = cell(w, T.0, 1, T.1);
+        let col = i % w.config.water_grid().plane();
+        match self {
+            Self::Command => { assert_eq!(add(w, T.0, 1, T.1, 0.75), 0.75); }
+            Self::RowMark => {
+                let (cells, marks) = w.free.split_mut();
+                cells[i] = 0.75;
+                marks.put(col, marks.rows(1));
+                w.wet.set(i, true);
+            }
+            Self::SkyBand => {
+                let mut bands = vec![Vec::new(); w.config.water_grid().plane().div_ceil(SKY_BAND)];
+                bands[col / SKY_BAND].push(i);
+                assert_eq!(credit_sky(w, &bands, 0.75, threads), 0.75);
+            }
+        }
+    }
+}
+
+/// The plane moves a late drop in the very first exchange that can see it.
 #[test]
 fn a_water_edit_between_fall_and_exchange_matches_the_plane() {
-    let base = settled(67, Topology::Ring, 4);
-    for threads in THREADS {
-        let mut t = Twin::new(&base, threads, "edit after the fall");
-        t.ticks(2);
-        assert!(dry_within(&t.a, T.0, T.1, 3));
-        t.tick_with(&mut |at, t| {
-            if at == At::AfterFall(1) {
-                t.both(|w| { add(w, T.0, 1, T.1, 0.75); });
+    for topology in [Topology::Ring, Topology::Torus] {
+        let base = settled(67, topology, 4);
+        for threads in THREADS {
+            for writer in [DropWriter::Command, DropWriter::RowMark, DropWriter::SkyBand] {
+                for when in [At::Before(1), At::AfterFall(1), At::AfterExchange(1)] {
+                    let mut t = Twin::new(&base, threads, &format!("{writer:?} at {when:?} ({topology:?})"));
+                    t.ticks(2);
+                    assert!(dry_within(&t.a, T.0, T.1, 3));
+                    t.tick_with(&mut |at, t| {
+                        if at == when { t.both(|w| writer.write(w, threads)); }
+                    });
+                    t.ticks(3);
+                    assert!(column_water(&t.a, T.0 + 1, T.1) > 0.0);
+                    t.assert_fewer();
+                }
             }
-        });
-        t.ticks(3);
-        assert!(column_water(&t.a, T.0 + 1, T.1) > 0.0);
+        }
     }
+}
+
+/// A full pipe scan leaves a supported stack in every column's scratch. Start sleeping
+/// after draining all but one column. A dry neighbour of that column owns a face whose
+/// other end just departed: its old surface would supply water across that face.
+#[test]
+fn a_departed_pipe_surface_cannot_supply_a_dry_face() {
+    let mut base = World::empty(cfg(9, 1, 4, Topology::Ring, 1));
+    base.config.water_sleep.enabled = false;
+    for x in 0..9 { add(&mut base, x, 1, 0, 0.75); }
+    let mut t = Twin::new(&base, 1, "pipe scratch after a full scan");
+    t.tick();
+    t.both(|w| {
+        for x in 1..9 { remove(w, x, 1, 0, 1.0); }
+        w.set_water_sleep(WaterSleep { enabled: true, ..w.config.water_sleep });
+    });
+    t.tick();
 }
 
 /// A save carries the faces' discharge (it is state) but not the sleep: a loaded world's
