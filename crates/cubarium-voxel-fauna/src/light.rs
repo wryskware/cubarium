@@ -2334,6 +2334,9 @@ mod beacon_live_tests;
 #[path = "first_tick_indep_tests.rs"]
 mod first_tick_indep_tests;
 #[cfg(test)]
+#[path = "load_equal_indep_tests.rs"]
+mod load_equal_indep_tests;
+#[cfg(test)]
 #[path = "fm2_light_tests.rs"]
 pub(crate) mod fm2_tests;
 
