@@ -264,8 +264,12 @@ impl FineSun {
         self.casting_plants.clear();
     }
 
-    pub(super) fn world_header(&self, gpu: &Gpu, words: &[u32;super::sun_map::HEADER]) {
-        gpu.queue.write_buffer(&self.buffer, (WORLD_HEADER*4) as u64, bytemuck::cast_slice(words));
+    pub(super) fn world_header(&mut self, gpu: &Gpu, words: &[u32; super::sun_map::HEADER]) {
+        let saved = &mut self.header[WORLD_HEADER..WORLD_HEADER + words.len()];
+        if saved != words {
+            gpu.queue.write_buffer(&self.buffer, (WORLD_HEADER * 4) as u64, bytemuck::cast_slice(words));
+            saved.copy_from_slice(words);
+        }
     }
 
     pub(super) fn casters_changed(&self, casting: &[u32]) -> bool {
@@ -353,12 +357,12 @@ impl FineSun {
     pub(crate) fn record_copy(&self, encoder: &mut wgpu::CommandEncoder) {
         for buffer in std::iter::once(&self.buffer).chain(&self.base) {
             encoder.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo { texture: &self.map, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::DepthOnly },
-            wgpu::TexelCopyBufferInfo {
-                buffer,
-                layout: wgpu::TexelCopyBufferLayout { offset: HEIGHTS_AT, bytes_per_row: Some(MAP * 2), rows_per_image: Some(MAP) },
-            },
-            wgpu::Extent3d { width: MAP, height: MAP, depth_or_array_layers: 1 },
+                wgpu::TexelCopyTextureInfo { texture: &self.map, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::DepthOnly },
+                wgpu::TexelCopyBufferInfo {
+                    buffer,
+                    layout: wgpu::TexelCopyBufferLayout { offset: HEIGHTS_AT, bytes_per_row: Some(MAP * 2), rows_per_image: Some(MAP) },
+                },
+                wgpu::Extent3d { width: MAP, height: MAP, depth_or_array_layers: 1 },
             );
         }
     }

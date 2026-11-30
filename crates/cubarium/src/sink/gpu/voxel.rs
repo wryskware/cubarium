@@ -838,6 +838,10 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             feed.fine_next.clone_from(&self.packer.fed_plants);
         }
         let f = feed.frame(&self.gpu, &mut self.renderer, core, carried, self.clock_s)?;
+        if !f.skipped && let Some((core,_)) = &mut self.core && core.builds_sun_map() {
+            let grow = feed.life_draw().map_or(0.0, |d| d.grow_s);
+            core.sun_feed_published(self.clock_s, feed.settled() && !feed.owed(), grow);
+        }
         if f.sky_swapped && self.sky_fade_s > 0.0 && self.frames > 0 {
             self.renderer.set_sky_lift(1.0);
             self.sky_fade = Some(self.presenter_now.unwrap_or_else(Instant::now));

@@ -675,7 +675,7 @@ pub struct RenderCore {
     sky_cut: skycut::SkyCut,
     /// MODELS-SHADOW: the fine models' sun map and the hidden cells ([`fine_sun`]).
     fine_sun: fine_sun::FineSun,
-    sun_map: Option<sun_map::SunMap>,
+    sun_map: Option<Box<sun_map::SunMap>>,
     /// RTX-APP: the hardware sun ([`SunPath::Hardware`]).
     #[cfg(feature = "rtx")]
     hw: HardwareSun,
@@ -2413,6 +2413,7 @@ impl RenderCore {
     /// timing slot is given back.
     pub fn timed_discarded(&mut self) {
         self.timing.discard();
+        if let Some(map) = &mut self.sun_map { map.all(sun_map::TERRAIN); }
     }
 
     /// Whether the targets were made anew.
@@ -2576,8 +2577,8 @@ impl RenderCore {
             let bytes = if look.sun_map { sun_map::SunMap::extra_bytes(sun_map::SunMap::side(&renderer.params())) } else { 0 };
             self.fine_sun.world_room(gpu, bytes);
             self.sun_map = if look.sun_map {
-                match sun_map::SunMap::new(gpu, renderer, &self.fine_sun.buffer) {
-                    Ok(map) => Some(map),
+                match sun_map::SunMap::new(gpu, renderer, &self.fine_sun.buffer, &self.bricks) {
+                    Ok(map) => Some(Box::new(map)),
                     Err(error) => { self.fine_sun.world_room(gpu, 0); return Err(error); }
                 }
             } else { None };
@@ -3217,18 +3218,6 @@ impl RenderCore {
         }
     }
 
-    /// The resolved plant pages published by the feed (8³ cells, x fastest).
-    pub fn sun_plant_pages(&mut self, pages: &[u32]) {
-        let Some(map) = &mut self.sun_map else { return };
-        let (w,h,d) = self.world_size;
-        let (bw,bh) = (w.div_ceil(8),h.div_ceil(8));
-        for &page in pages {
-            let (x,y,z) = (8*(page%bw),8*((page/bw)%bh),8*(page/(bw*bh)));
-            let b = skycut::CellBox {x:x..(x+8).min(w),y:y..(y+8).min(h),z:z..(z+8).min(d)};
-            map.dirty(&b,self.world_size,self.wrap_z,sun_map::PLANT);
-        }
-    }
-
     /// **RENDER-FEED: what the GPU world's columns tell the core** (RF-SWITCH, the plan's §4.4):
     /// the water surfaces over `water` are rebuilt (`None`: all of them, `mark_stale`), and the
     /// slicer's sky fan follows `terrain` as a patch's would. The bricks are not touched: the
@@ -3381,7 +3370,7 @@ impl RenderCore {
                 Ok(())
             }
             Err(e) => {
-                self.timing.discard();
+                self.timed_discarded();
                 Err(e)
             }
         }
