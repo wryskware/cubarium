@@ -167,9 +167,6 @@ fn mrRun(o: vec3<f32>, L: vec3<f32>, c0: vec3<i32>, t0: f32, tCap: f32) -> f32 {
 fn mrCandidateT(t: f32) -> f32 { return t; }
 
 fn rcSun(p: vec3<f32>, cell: vec3<i32>) -> f32 {
-    // SUN-MAP-READ: the receiver's normal is this call's alone (`rcore.wgsl` `rcSun`).
-    let n = RC_SUN_N;
-    RC_SUN_N = vec3(0.0);
     if (!SHADOWS) { return 1.0; }
     if (figureShades(p)) { return 0.0; }
     // MODELS-SHADOW: the fine models' share (`rcFineSun`), times what the terrain lets by.
@@ -178,7 +175,7 @@ fn rcSun(p: vec3<f32>, cell: vec3<i32>) -> f32 {
     // SUN-MAP-READ: the world sun map first; unsure, the ray along the map's own sun.
     var L = u.sunK.xyz;
     if (smOn()) {
-        let m = rcSunMap(p, n);
+        let m = rcSunMap(p, cell);
         if (m >= 0) { return f32(m) * fine; }
         L = smSun();
     }

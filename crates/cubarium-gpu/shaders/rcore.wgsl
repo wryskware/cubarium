@@ -239,10 +239,14 @@ fn rcFineSun(p0: vec3<f32>) -> f32 {
 // across (U, V), 37..39 its origin (the lower corner on its sun-side plane), all f32; 40 its
 // texels a voxel along U and V, 41 voxels a depth unit (f32; 65535 is no caster); 42 and 43
 // the words its fade bits (one a texel) and valid bits (one a 32 x 32 tile) start at, least
-// bit first in row order; 44 the exclusive shown top it was built under. A texel's depth is
-// where the line through its centre, walked from the sun-side plane by `rcSun`'s cell rules
-// (`rcCaster`), first enters a whole caster; its fade bit says a cell that lets part of the
-// sun through lies on that line.
+// bit first in row order; 44 the exclusive shown top it was built under; 45 the word its
+// near bits (one a texel, as the fade bits) start at. A texel's depth is where the line
+// through its centre, walked from the sun-side plane by `rcSun`'s cell rules (`rcOpacity`),
+// first enters a whole caster (through a face of it: the plane the line lands on); its fade
+// bit says a cell that lets part of the sun through lies on that line before it; its near bit
+// (SUN-MAP-EDGES) says that some line through the texel's own square passes, or passes within
+// f32 of, a cell that stops any sun in front of that plane (anywhere, for a line that lands
+// on nothing).
 const SM_AT = 24u;
 const SM_MISS = 65535u;
 const SM_TILE = 32u;
@@ -269,62 +273,144 @@ fn smValid(t: vec2<u32>, w: u32) -> bool {
     let i = (t.y / SM_TILE) * (w / SM_TILE) + t.x / SM_TILE;
     return ((rcExtra[rcExtra[SM_AT + 19u] + i / 32u] >> (i % 32u)) & 1u) != 0u;
 }
+fn smNear(t: vec2<u32>, w: u32) -> bool {
+    let i = t.y * w + t.x;
+    return ((rcExtra[rcExtra[SM_AT + 21u] + i / 32u] >> (i % 32u)) & 1u) != 0u;
+}
 
-// The receiver's normal for `rcSun`'s map read, passed as `RC_FINE_SHIFT` is: set just
-// before the call, taken (and cleared) by it; never set, the map is unsure and the ray cast.
-var<private> RC_SUN_N: vec3<f32>;
 // The sun asks this invocation put to the map, and those it answered (the passes' counters).
 var<private> RC_SM_ASKS: u32;
 var<private> RC_SM_MAPPED: u32;
-// A face turned less than about 3 degrees to the sun: unsure (its plane's depth runs away).
-const SM_GRAZE = 0.0523;
 // The depths' rounding is half a unit; past it, this much (voxels) for f32 error.
 const SM_TOL = 0.0078125;
-// A caster's entry this little (voxels) in front of the receiver's plane: unsure.
+// The dark answer's witness point lies this far (voxels) past the depth the map gives, and
 const SM_BAND = 0.03125;
+// at least this far inside its cell on every axis, and sunward of the asker.
+const SM_IN = 0.001953125;
 
-// What the map says of the sun at world point `p` on a face of normal `n` (unit; zero for
-// none): 1 lit, 0 shadowed, -1 unsure. The four map texels round `p` each compare their
-// caster's depth with the depth of `p`'s plane on their own line (the receiver-plane test,
-// no constant bias): at or past it lit, in front of it shadowed. It answers only where all
-// four agree; it is unsure where they do not, where a texel's fade bit is set or its tile not
-// valid, where a shadow's caster may lie past the ray's reach (SUN_MARCH cell crossings),
-// where the face is nearly edge-on, where `p` is outside the window, or where the map was
-// built under another shown top.
-fn rcSunMap(p: vec3<f32>, n: vec3<f32>) -> i32 {
+// The cell at the point `depth` along the asker's own ray (from `p`, `dp` deep), w 1 where a
+// whole caster there is one the ray would meet: `depth` (a map depth) plus the rounding and a
+// band puts the point inside the caster the map saw; it must be sunward of `p`, within the
+// ray's reach (SUN_MARCH cell crossings, two voxels spare), and well inside its cell, so that
+// the ray (the march's or the hardware's) cannot pass the cell by.
+fn smWitness(p: vec3<f32>, sun: vec3<f32>, dp: f32, depth: f32, unit: f32) -> vec4<i32> {
+    let tau = dp - depth - (0.5 * unit + SM_TOL + SM_BAND);
+    let reach = f32(SUN_MARCH) / (abs(sun.x) + abs(sun.y) + abs(sun.z)) - 2.0;
+    let at = p + tau * sun;
+    let c = vec3<i32>(floor(at));
+    let inside = min(at - vec3<f32>(c), vec3<f32>(c) + 1.0 - at);
+    let ok = depth >= 0.0 && tau > SM_IN && tau < reach && min(inside.x, min(inside.y, inside.z)) >= SM_IN;
+    return vec4(c, i32(ok));
+}
+
+// What the map says of the sun at world point `p` in (or on a face of) open cell `cell`, the
+// cell `rcSun`'s ray leaves from: 1 lit, 0 shadowed, -1 unsure. A sure answer is the ray's:
+// - Lit, from the texel nearest `p` alone: its line, and every line through its square
+//   (`p`'s own among them), meets nothing that stops any sun in front of the plane it lands
+//   on (no fade bit, no near bit), and the ray is in front of that plane: from `cell` on, so
+//   that every cell it walks is one of those, or from the next cell or the one after, the
+//   cells before read here and open (a face just under a ledge's lit top). The plane is the
+//   lattice plane the texel's depth lies on; where the depth lies on two (within its
+//   rounding), the ray must be in front of both.
+// - Shadowed: a cell on `p`'s own ray, at a depth the map gives, is read and is a whole
+//   caster (`smWitness`): the map says where to look, the world says what is there. The
+//   depths tried: the four texels round `p` blended (one face seen by all four), the nearest
+//   alone, then each of the four half a texel deeper (four that see different casters).
+// Four texels that agree are not enough (the answer this replaced): the lit points round a
+// point are not convex, so four shadowed texels that see two casters can stand round a strip
+// of light between the two shadows narrower than a texel, and four lit ones round the corner
+// of a shadow. It is unsure where a texel's tile is not valid, where `p` is outside the
+// window or not in `cell` (a figure asks from half a voxel out), where the map was built
+// under another shown top, and for a shadow whose caster may lie past the ray's reach.
+fn rcSunMap(p: vec3<f32>, cell: vec3<i32>) -> i32 {
     RC_SM_ASKS += 1u;
     let sun = smSun();
-    let ns = dot(n, sun);
     let size = smSize();
     let k = smPitch();
     let rel = p - smOrigin();
     // Texel space: texel q's centre at q.
     let t = vec2(dot(rel, smU()), dot(rel, smV())) * k - 0.5;
     let i0 = floor(t);
+    let inCell = all(abs(p - (vec3<f32>(cell) + 0.5)) <= vec3(0.5 + 1e-3));
     var res = -1;
-    if (ns >= SM_GRAZE && smTop() == TOP && all(i0 >= vec2(0.0)) && all(i0 + 1.0 < vec2<f32>(size))) {
+    if (inCell && smTop() == TOP && all(i0 >= vec2(0.0)) && all(i0 + 1.0 < vec2<f32>(size))) {
+        let f = t - i0;
         let dp = -dot(rel, sun);
-        let grad = vec2(dot(n, smU()), dot(n, smV())) / (ns * k);
         let unit = smUnit();
-        let tol = 0.5 * unit + SM_TOL;
-        // A caster nearer than this along the ray is within the march's reach from every one
-        // of the four lines (a texel's offset and a cell's depth spare).
-        let reach = f32(SUN_MARCH) / (abs(sun.x) + abs(sun.y) + abs(sun.z)) - 2.0 - 2.0 / k;
-        var lit = 0;
-        var dark = 0;
-        for (var j = 0u; j < 4u; j++) {
-            let q = vec2<u32>(i0) + vec2(j & 1u, j >> 1u);
-            if (!smValid(q, size.x) || smFade(q, size.x)) { continue; }
-            let s = dp + dot(vec2<f32>(q) - t, grad);
-            let raw = smDepth(q, size.x);
-            let c = f32(raw) * unit;
-            if (raw == SM_MISS || c >= s - tol) {
-                lit += 1;
-            } else if (c < s - tol - SM_BAND && dp - c < reach) {
-                dark += 1;
+        let q0 = vec2<u32>(i0);
+        let qn = q0 + vec2<u32>(f >= vec2(0.5));
+        let rawN = smDepth(qn, size.x);
+        if (smValid(qn, size.x) && !smFade(qn, size.x) && !smNear(qn, size.x)) {
+            if (rawN == SM_MISS) {
+                res = 1;
+            } else {
+                // Where the nearest texel's line lands, and the lattice planes it lies on.
+                let off = (vec2<f32>(qn) - t) / k;
+                let h = p + off.x * smU() + off.y * smV() + (dp - f32(rawN) * unit) * sun;
+                let m = round(h);
+                let mi = vec3<i32>(m);
+                let on = abs(h - m) <= (0.5 * unit + SM_TOL) * abs(sun) + 0.002;
+                let up = sun > vec3(0.0);
+                if (any(on)) {
+                    // `rcSun`'s own first steps.
+                    let st = vec3<i32>(sign(sun));
+                    let rcp = rcRcp(sun);
+                    var c = cell;
+                    var tMax = rcBounds(p, sun, rcp, st, cell);
+                    for (var i = 0; i < 3; i++) {
+                        if (all(select((c < mi), (c >= mi), up) | !on)) {
+                            res = 1;
+                            break;
+                        }
+                        if (i == 2 || rcOpacity(c) > 0.0) { break; }
+                        if (tMax.x < tMax.y && tMax.x < tMax.z) {
+                            c.x += st.x; tMax.x += abs(rcp.x);
+                        } else if (tMax.y < tMax.z) {
+                            c.y += st.y; tMax.y += abs(rcp.y);
+                        } else {
+                            c.z += st.z; tMax.z += abs(rcp.z);
+                        }
+                    }
+                }
             }
         }
-        if (lit == 4) { res = 1; } else if (dark == 4) { res = 0; }
+        if (res < 0) {
+            var sure = true;
+            var hits = true;
+            var raws: array<f32, 4>;
+            for (var j = 0u; j < 4u; j++) {
+                let q = q0 + vec2(j & 1u, j >> 1u);
+                if (!smValid(q, size.x) || smFade(q, size.x)) { sure = false; }
+                let raw = smDepth(q, size.x);
+                if (raw == SM_MISS) { hits = false; }
+                raws[j] = select(f32(raw) * unit, -1.0, raw == SM_MISS);
+            }
+            if (sure) {
+                var tried: array<vec3<i32>, 6>;
+                var n = 0;
+                for (var j = 0; j < 6; j++) {
+                    if (res == 0) { continue; }
+                    var depth = -1.0;
+                    if (j == 0) {
+                        if (hits) { depth = mix(mix(raws[0], raws[1], f.x), mix(raws[2], raws[3], f.x), f.y); }
+                    } else if (j == 1) {
+                        depth = select(f32(rawN) * unit, -1.0, rawN == SM_MISS);
+                    } else if (raws[j - 2] >= 0.0) {
+                        depth = raws[j - 2] + 0.5 / k;
+                    }
+                    let w = smWitness(p, sun, dp, depth, unit);
+                    var fresh = w.w != 0;
+                    for (var i = 0; i < n; i++) {
+                        if (all(tried[i] == w.xyz)) { fresh = false; }
+                    }
+                    if (fresh) {
+                        tried[n] = w.xyz;
+                        n += 1;
+                        if (rcOpacity(w.xyz) >= 1.0) { res = 0; }
+                    }
+                }
+            }
+        }
     }
     if (res >= 0) { RC_SM_MAPPED += 1u; }
     return res;
@@ -538,15 +624,32 @@ fn rcOpaqueMark(v: vec4<u32>, part: i32) -> bool {
 fn rcCastingPlant(v: vec4<u32>, part: i32, c: vec3<i32>) -> bool {
     return part == TRUNK || ((part == CROWN || part == CROWN_HEART) && !crownLets(v, c) && !cordCell(v));
 }
+// What share of the sun cell `c` stops, by `rcSun`'s cell rules below: 1 a whole caster
+// (terrain but a hidden cell, a log, an interim animal, a whole trunk or crown cell whose hash
+// blocks), between 0 and 1 a plant cell part way in or out, 0 open, as every cell at or above
+// the slicer's cut and off the strip's ends is. The sun map's builder walks by it and its
+// reader checks a shadow by it.
+fn rcOpacity(c: vec3<i32>) -> f32 {
+    var res = 0.0;
+    if (c.y >= 0 && c.y < TOP && !offZ(c.z)) {
+        let v = at(c.x, c.y, c.z);
+        let part = partOf(v);
+        if (solidV(v)) {
+            res = select(1.0, 0.0, rcHidden(c));
+        } else if (rcOpaqueMark(v, part)) {
+            res = 1.0;
+        } else if (rcCastingPlant(v, part, c)) {
+            res = rcPlantSize(c);
+        }
+    }
+    return res;
+}
 
 // `sunReaches` (world.wgsl) with empty bricks skipped and the slicer's cut open: 1 where the
 // sun reaches world point `p` on the boundary of open cell `cell`, 0 where anything opaque
 // is in the way, a plant cell part way in or out letting through what its size does not
 // cover. Its reach is today's: SUN_MARCH cell crossings, as a length.
 fn rcSun(p: vec3<f32>, cell: vec3<i32>) -> f32 {
-    // SUN-MAP-READ: the receiver's normal is this call's alone.
-    let n = RC_SUN_N;
-    RC_SUN_N = vec3(0.0);
     if (!SHADOWS) { return 1.0; }
     if (figureShades(p)) { return 0.0; }
     // MODELS-SHADOW: the fine models' share first (`rcFineSun`).
@@ -556,7 +659,7 @@ fn rcSun(p: vec3<f32>, cell: vec3<i32>) -> f32 {
     // cast along the map's own sun, so the two never disagree on the direction.
     var L = u.sunK.xyz;
     if (smOn()) {
-        let m = rcSunMap(p, n);
+        let m = rcSunMap(p, cell);
         if (m >= 0) { return f32(m) * through; }
         L = smSun();
     }
@@ -798,7 +901,6 @@ fn rcLit(base: vec3<f32>, c: vec3<i32>, n: vec3<i32>, f: RcFace, canopy: f32) ->
             RC_GIVEN = false;
             RC_SUNS_TAKEN += 1u;
         } else {
-            RC_SUN_N = nf;
             sun = rcSun(f.pc, o);
             RC_SUNS += 1u;
         }

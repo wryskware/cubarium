@@ -140,7 +140,6 @@ fn rcFigLit(base: vec3<f32>, p: vec3<f32>, n: vec3<f32>, ao: f32) -> vec3<f32> {
     let ndl = max(dot(n, u.sunK.xyz), 0.0);
     var sun = 0.0;
     if (ndl > 0.0 && u.sunK.y > 0.0) {
-        RC_SUN_N = n;
         sun = rcSun(p + n * 0.01, c);
     }
     let a = rcSky(c) * ao * canopyAt(c.x, c.z, i32(floor(p.y - n.y * 0.01)));

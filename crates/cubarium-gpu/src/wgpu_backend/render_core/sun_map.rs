@@ -3,13 +3,15 @@ use super::{CorePipelines, CoreView, Gpu, VoxelParams, VoxelRenderer, fine_sun, 
 use anyhow::Result;
 use std::ops::Range;
 mod feed;
+#[cfg(test)]
+pub(crate) mod model;
 
 pub(super) const TILE: u32 = 32;
 const MAX_SIDE: u32 = 4096;
 const BUDGET: usize = 512; // 32 frames for 4096². Dirty tiles share this budget.
 /// The header words published at `rcExtra[fine_sun::WORLD_HEADER..]` (the layout is
 /// `fine_sun::WORLD_HEADER`'s; [`Window::words`] writes it, `rcore.wgsl`'s `sm*` read it).
-pub(super) const HEADER: usize = 21;
+pub(super) const HEADER: usize = 22;
 const CLEAN: u8 = 0;
 const SWEEP: u8 = 1;
 pub(super) const PLANT: u8 = 2;
@@ -109,7 +111,10 @@ impl Window {
     fn words(self, bank: usize) -> [u32; HEADER] {
         let n = self.side * self.side;
         let valid_words = (n / (TILE * TILE)).div_ceil(32);
-        let base = fine_sun::BASE_WORDS + bank as u32 * (n / 2 + n / 32 + valid_words);
+        let stride = n / 2 + n / 32 + valid_words;
+        let base = fine_sun::BASE_WORDS + bank as u32 * stride;
+        // The near bits of both banks lie past both, so the older words keep their places.
+        let near = fine_sun::BASE_WORDS + 2 * stride + bank as u32 * (n / 32);
         let mut h = [0; HEADER];
         h[..4].copy_from_slice(&[1, self.side, self.side, base]);
         for (dst, a) in h[4..16]
@@ -124,6 +129,7 @@ impl Window {
             base + n / 2,
             base + n / 2 + n / 32,
             self.top,
+            near,
         ]);
         h
     }
@@ -228,8 +234,10 @@ impl Bank {
                         min += a.min(b);
                         max += a.max(b);
                     }
-                    let k = w.pitch / TILE as f32;
-                    ((min * k).floor() as i32).clamp(0, count)..((max * k).ceil() as i32).clamp(0, count)
+                    // A texel's near bit looks half its diagonal round its line: a cell
+                    // changes the texels a texel past its own projection too.
+                    let (min, max) = (min * w.pitch - 1.0, max * w.pitch + 1.0);
+                    ((min / TILE as f32).floor() as i32).clamp(0, count)..((max / TILE as f32).ceil() as i32).clamp(0, count)
                 };
                 let us = tiles(w.u);
                 for v in tiles(w.v) {
@@ -364,7 +372,7 @@ impl SunMap {
     }
     pub(super) fn extra_bytes(side: u32) -> u64 {
         let n = side * side;
-        u64::from(2 * (n / 2 + n / 32 + (n / (TILE * TILE)).div_ceil(32))) * 4
+        u64::from(2 * (n / 2 + n / 32 + (n / (TILE * TILE)).div_ceil(32)) + 2 * (n / 32)) * 4
     }
     pub(super) fn new(gpu: &Gpu, r: &VoxelRenderer, extra: &wgpu::Buffer, bricks: &super::Bricks) -> Result<Self> {
         let p = r.params();

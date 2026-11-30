@@ -452,7 +452,6 @@ fn msSunCast(h: MsHit) -> bool {
 fn msSun(h: MsHit, f: RcFace) -> f32 {
     var sun = select(-1.0, 0.0, LIT);
     if (msSunCast(h)) {
-        RC_SUN_N = vec3<f32>(h.n);
         sun = rcSun(f.pc, h.c + h.n);
     }
     return sun;
