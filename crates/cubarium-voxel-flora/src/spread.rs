@@ -1001,6 +1001,25 @@ mod tests {
     }
 
     #[test]
+    fn band_pruning_includes_offworld_deposits_only_after_an_unsupported_member() {
+        let map = SliceMap::new(2, 0, wrap(4, 2, false));
+        let ground: Vec<_> = [0, 2, 3, 7].map(|x| Ground::new(Site { x, y: 0, z: 0 }, 0.0)).into();
+        let mut cache = GroundSlices::default();
+        for k in 0..2 {
+            let act = Active::slice(map.clone(), k);
+            let mine = cache.members(&act, &ground);
+            let unsupported = |xs: &[u32]| act.unsupported(&mine, ground.len(),
+                |i| ground[i].site, |s| !xs.contains(&s.x));
+            assert!(unsupported(&[7]).is_empty());
+            if k == 0 {
+                assert_eq!(unsupported(&[0, 3, 7]), [0]);
+            } else {
+                assert_eq!(unsupported(&[0, 3, 7]), [2, 3]);
+            }
+        }
+    }
+
+    #[test]
     fn one_insert_refiles_only_the_changed_slab() {
         let map = SliceMap::new(4, 4, wrap(64, 32, false));
         let act = Active::slice(map, 0);
