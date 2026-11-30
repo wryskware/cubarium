@@ -67,6 +67,16 @@ fn spread_scene(seed: u64, step_every: u32) -> (World, Flora, Vec<Face>, Vec<Sit
             world.apply(WorldCommand::SetMaterial { x: i64::from(WALL_X), y, z, material: Material::Rock });
         }
     }
+    // Soil at field capacity: the stands grow.
+    let m = cubarium_voxel::Materials::DEFAULT;
+    let fc_m3 = m.field_capacity(Material::Soil) * m.pore_capacity(Material::Soil) * world.config().voxel_volume();
+    for z in 0..D {
+        for x in 0..i64::from(W) {
+            for y in 1..=SURFACE_Y {
+                world.apply(WorldCommand::AddWater { x, y, z, volume_m3: fc_m3 });
+            }
+        }
+    }
     let mut fc = FloraConfig { step_every, plant_slices: 7, plant_slice_tile: 4, ..FloraConfig::default() };
     // Flowers that fill and empty within the run (the stands' own clock opens and closes them).
     for sp in [Species::Bloomcrown, Species::Lanternberry] {
@@ -118,14 +128,24 @@ fn spread_scene(seed: u64, step_every: u32) -> (World, Flora, Vec<Face>, Vec<Sit
         world.step();
         flora.step_clocked(&mut world, 1);
     }
+    // Flowers open again where the growing closed them all.
+    if flora.view().cover.flowers().next().is_none() {
+        for &f in &faces {
+            if flora.view().cover.face(f).is_some() {
+                assert!(flora.set_spur(f, SpurPhase::Flower, 1e-4 * (0.2 + rng.unit())), "fixture: a flower on {f:?}");
+            }
+        }
+        world.step();
+        flora.step_clocked(&mut world, 1);
+    }
     assert!(flora.view().stands.iter().any(|s| s.nectar > 0.0), "fixture: a stand in flower");
-    assert!(flora.view().cover.flowers().next().is_some(), "fixture: a vine face in flower");
+    assert!(flora.view().cover.flowers().next().is_some(), "fixture {seed}: a vine face in flower ({} faces covered)", flora.view().cover.face_count());
     assert!(!glowcaps.is_empty(), "fixture: glowcaps");
     (world, flora, faces, flowering, glowcaps)
 }
 
 /// Withdrawals of every kind a consumer makes: sips (some to empty) at stands and vine
-/// faces, caps grazed (some bare).
+/// faces, caps grazed (some bare), mycelium taken.
 fn withdraw(rng: &mut Rng, flora: &mut Flora, faces: &[Face], flowering: &[Site], glowcaps: &[Site]) {
     for _ in 0..3 {
         let s = flowering[rng.below(flowering.len() as u64) as usize];
@@ -137,9 +157,16 @@ fn withdraw(rng: &mut Rng, flora: &mut Flora, faces: &[Face], flowering: &[Site]
         let want = if rng.below(2) == 0 { 1e9 } else { 3e-5 * rng.unit() };
         let _ = flora.take_nectar(f, want);
     }
-    let g = glowcaps[rng.below(glowcaps.len() as u64) as usize];
-    let want = if rng.below(3) == 0 { 1e9 } else { 1e-3 * rng.unit() };
-    let _ = flora.take_foliage_of(g, FaceLayer::Fungus, want, &(i64::MIN..=i64::MAX));
+    for _ in 0..2 {
+        let g = glowcaps[rng.below(glowcaps.len() as u64) as usize];
+        let want = if rng.below(3) == 0 { 1e9 } else { 1e-3 * rng.unit() };
+        if rng.below(2) == 0 {
+            let _ = flora.take_foliage_of(g, FaceLayer::Fungus, want, &(i64::MIN..=i64::MAX));
+        } else {
+            // Mycelium is the cap's wood: its head may move.
+            let _ = flora.take_mycelium(g, 1e-3 * rng.unit());
+        }
+    }
 }
 
 /// A beacon with its floats as bits: equality is bit for bit.
@@ -245,6 +272,10 @@ fn run(seed: u64, step_every: u32, ticks: u32, events: &[(u32, Event)]) -> Beaco
         assert_eq!(fresh.full, 1, "the fresh read is a full build");
         assert_full_build(&cached, &fresh, &world, &mut rng, &format!("seed {seed} tick {tick}"));
     }
+    eprintln!(
+        "seed {seed}: {} listed, {} whole, {} full, {} stands afresh, {} blooms afresh; stands {}, faces {}",
+        cached.listed, cached.whole, cached.full, cached.afresh, cached.blooms, flora.view().stands.len(), flora.view().cover.face_count()
+    );
     cached
 }
 
