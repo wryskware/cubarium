@@ -999,9 +999,7 @@ impl Beacons {
             return true;
         }
         #[cfg(feature = "profile")]
-        for _ in 0..entries.len() {
-            cubarium_voxel::voxel_spot!("beacons.listed_entries", {});
-        }
+        cubarium_voxel::profile::spot::count("beacons.listed_entries", entries.len() as u64);
         entries.sort_unstable();
         entries.dedup();
         let mut moved = false;
