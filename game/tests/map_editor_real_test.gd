@@ -101,6 +101,9 @@ func run() -> void:
 	check(row != null, "map_list lists the saved map")
 	if row != null:
 		row.pressed.emit()
+		# The fresh blank is unsaved, so Load asks first (EDITOR-PROMPTS); here it is meant to replace it.
+		if main.dialog.is_open() and main.dialog._message.text.begins_with(editor.UNSAVED_FIRST_LINE):
+			main.dialog._confirm()
 	check(await until_idle(), "Load finishes")
 	map = editor._current_map()
 	check(editor.status_label.text == "Dry map ready." and map.get("name") == "Real round trip"
