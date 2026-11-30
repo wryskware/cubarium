@@ -85,6 +85,44 @@ impl LiveScene {
         let clock = self.clock();
         self.hook.period(&self.world, &self.flora, &self.fauna, true, clock);
     }
+
+    /// One tick of a running world (unpaused, at speed 1), as the session's loop posts it.
+    fn ran(&mut self) {
+        self.world.advance_tick();
+        let clock = HookClock { tick: self.world.tick(), stepped: 1, speed: 1.0, paused: false };
+        self.hook.period(&self.world, &self.flora, &self.fauna, true, clock);
+    }
+
+    /// REVIEW-RENDER-FIX2: the world runs (a tick each period, 20 a second) and frames are
+    /// drawn until the published pick at `at` satisfies `ok`, bounded. A plant that goes
+    /// leaves the picture over the foliage fade on the frame clock, which a paused world holds
+    /// still: paused, the plant stays drawn whole and a pick naming it is right.
+    fn pick_running(&mut self, host: &Hosted, at: (u32, u32), within: Duration, what: &str, ok: impl Fn(&FreePick) -> bool) -> FreePick {
+        let deadline = Instant::now() + within;
+        let mut next_tick = Instant::now();
+        loop {
+            if let Some(e) = host.error() {
+                panic!("the renderer failed: {e}");
+            }
+            if Instant::now() >= next_tick {
+                self.ran();
+                next_tick += Duration::from_millis(50);
+            }
+            while host.take_frame().is_some() {}
+            let pick = host.free_pick();
+            if let Some(p) = pick.filter(|p| p.at == at && ok(p)) {
+                return p;
+            }
+            if Instant::now() >= deadline {
+                // What the picture holds there (the render core's surface output: kind 2 a
+                // plant, 1 terrain, 3 a figure, 0 sky), so a failure says which side is wrong.
+                let (w, h) = SIZE;
+                let drawn = (at.0 < w && at.1 < h).then(|| kind_of(surface(host)[(at.1 * w + at.0) as usize]));
+                panic!("not within {within:?}: {what}; the picture's surface kind there {drawn:?}; the pick published is {pick:?}");
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
 }
 
 fn live_scene(name: &str) -> Option<(Hosted, LiveScene)> {
@@ -142,7 +180,8 @@ fn crown_of(host: &Hosted, stand: u64, width: i32) -> (u32, u32, u32) {
 }
 
 /// **The world changes under a still pointer and a still camera.** (1) The stand under the
-/// pointer is removed: the pick stops naming it. (2) The browser is set down on the bare
+/// pointer is removed and the world runs (REVIEW-RENDER-FIX2: a removed plant leaves over
+/// its fade on the frame clock, which a paused world holds still): the pick stops naming it. (2) The browser is set down on the bare
 /// floor cell under the pointer (an animal walking in): the pick names it. (3) The browser is
 /// removed (it dies): the pick names no animal and still hits the floor. (4) The floor cell
 /// under the pointer is dug away: the pick's surface is no longer that cell. Rejects a pick
@@ -160,7 +199,7 @@ fn a_still_pointer_picks_what_the_world_puts_under_it() {
     pick_at(&host, px, Duration::from_secs(30), "the pick naming the stand", |p| p.stand == Some(s.stand));
     s.flora.remove_stand(&s.world, s.stand).expect("fixture: the stand removed");
     s.moved();
-    pick_at(&host, px, Duration::from_secs(30), "the pick once the stand under it is gone", |p| p.stand.is_none());
+    s.pick_running(&host, px, Duration::from_secs(30), "the pick once the stand under it is gone", |p| p.stand.is_none());
 
     // (2) An animal arrives on the floor cell under the pointer.
     let cell = (22u32, 1u32, 8u32);
