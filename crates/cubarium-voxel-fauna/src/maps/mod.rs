@@ -145,7 +145,7 @@ impl std::fmt::Debug for Maps {
 /// on. Everything it reads is the frozen layer's and the stage's views.
 pub(crate) fn warm(fauna: &mut FaunaCore, view: &VoxelView<'_>, fv: &FloraView<'_>, seen: &[bool]) {
     if seen[Founder::RippleSnail.index()] {
-        water::warm(fauna, view, fv);
+        cubarium_voxel::voxel_spot!("maps.water", { water::warm(fauna, view, fv) });
     }
     let cfg = fauna.config.maps;
     if !cfg.forage {
@@ -162,5 +162,5 @@ pub(crate) fn warm(fauna: &mut FaunaCore, view: &VoxelView<'_>, fv: &FloraView<'
         (Some(t), list) if current => Some((*t, list.as_slice())),
         _ => None,
     };
-    fauna.maps.forage.refresh(view, fv, &cfg, climb_min, tick, ledges);
+    cubarium_voxel::voxel_spot!("maps.forage", { fauna.maps.forage.refresh(view, fv, &cfg, climb_min, tick, ledges) });
 }

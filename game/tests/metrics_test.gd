@@ -74,6 +74,8 @@ func run(opened: bool) -> void:
 	root.add_child(main)
 	await frames(3)
 	if not opened:
+		main._on_menu("new")  # a hidden picker reads no candidates (APP-UI-FRAME)
+		await frames(1)
 		main.picker.select("terrarium")
 		main.picker._seed.text = "5"
 		main.picker.generate(1)
