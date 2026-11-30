@@ -3466,8 +3466,14 @@ mod tests {
             weather_force: None,
             serve: None,
         };
-        // A snapshot of a schema this build does not speak: postcard's varint for the tag.
-        let stale = |n: u8| vec![n, 0, 0, 0, 0, 0, 0, 0];
+        // A snapshot of a schema this build does not speak: postcard's varint for the tag, then
+        // what every old positional world began with (its config's width, height and depth, then
+        // the cell size as an f64). Bytes without that shape behind an old tag are damage.
+        let stale = |n: u8| {
+            let mut bytes = vec![n, 16, 12, 2];
+            bytes.extend_from_slice(&0.125f64.to_le_bytes());
+            bytes
+        };
 
         let state = dir.join("stale");
         std::fs::create_dir_all(&state).unwrap();

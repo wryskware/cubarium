@@ -1690,9 +1690,9 @@ fn a_hatchling_saved_mid_quest_loads_free_and_the_eggs_keep_their_state() {
     let young = the_hatchling(&s);
     assert_eq!(s.fauna.hatch_seekers(), 1, "fixture: mid-quest");
     assert_eq!(eggs(&s.fauna), 1, "fixture: one egg still dormant");
-    let bank: Vec<_> = s.fauna.clutches.clone();
+    let bank: Vec<_> = s.fauna.clutches.to_vec();
     let mut loaded = Fauna::load(&s.fauna.save()).expect("the save loads");
-    assert_eq!(loaded.clutches, bank, "the eggs keep their state");
+    assert_eq!(loaded.clutches.as_slice(), bank, "the eggs keep their state");
     assert_eq!(loaded.hatch_seekers(), 0, "not looking after a load");
     assert_eq!(loaded.host_seekers(), 0);
     assert_eq!(animal(&loaded, young).attached, None, "a free juvenile");
