@@ -954,6 +954,7 @@ pub(crate) fn wake_column(w: &mut World, i: usize) {
 }
 
 impl World {
+    /// Fill reads and pool reductions in the last four substeps.
     pub fn water_sleep_work(&self) -> cubarium_rules::water::sleep::SleepWork {
         self.water_sleep.state.work
     }
@@ -3729,6 +3730,7 @@ pub(crate) fn set_material(w: &mut World, i: usize, material: Material) -> f64 {
     let held = free_m3(w, i) + rows[y];
     rows[y] = 0.0;
     if w.material[i] != material {
+        w.free.journal().marks().disturb(col);
         std::sync::Arc::make_mut(&mut w.material)[i] = material;
     }
     // The support-face lookup follows the one cell.
@@ -3976,6 +3978,34 @@ mod unread_tests {
             substep(&mut reference, threads);
             assert!(fast.save() == reference.save(), "{name}, {threads} threads, substep {n}");
             assert_eq!(fast.water_sleep_stats(), reference.water_sleep_stats(), "{name}");
+        }
+    }
+
+    #[test]
+    fn idle_and_nearly_full_stacks_match_a_full_read() {
+        // Move the surface across a row, including a column whose lower row counts as
+        // full to the pipes but cannot be represented by adding an exact one.
+        let mut fast = lake();
+        let mut reference = fast.clone();
+        reference.force_water_written(true);
+        for w in [&mut fast, &mut reference] {
+            for _ in 0..4 { substep(w, 1); }
+        }
+        assert_eq!(fast.water_sleep_work().fill_reads[3], 0);
+        assert_eq!(fast.water_sleep_work().pools_shared[3], 0);
+        assert!(reference.water_sleep_work().fill_reads[3] > 0);
+        for w in [&mut fast, &mut reference] {
+            for z in 0..16 {
+                for x in 0..32 {
+                    w.apply(Command::AddWater { x, y: 2, z, volume_m3: 0.375 - 2f64.powi(-42) });
+                }
+            }
+            w.apply(Command::AddWater { x: 0, y: 3, z: 0, volume_m3: 0.0001 });
+        }
+        for _ in 0..4 {
+            substep(&mut fast, 1);
+            substep(&mut reference, 1);
+            assert!(fast.save() == reference.save());
         }
     }
 

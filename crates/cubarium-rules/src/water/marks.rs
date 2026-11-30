@@ -21,6 +21,9 @@
 use core::sync::atomic::{AtomicU32, AtomicU8};
 use core::sync::atomic::Ordering::Relaxed;
 
+const FALL: u8 = 1;
+const POOL: u8 = 2;
+
 /// One word per column of band bits, shared by a phase's tasks ([`crate::water::marks`]).
 #[derive(Clone, Copy)]
 pub struct Marks<'a> {
@@ -40,6 +43,9 @@ impl Marks<'static> {
 }
 
 impl<'a> Marks<'a> {
+    /// Initial state for a new or invalidated sleep tracker.
+    pub const WRITTEN: u8 = FALL | POOL;
+
     /// Over `cols` (one word per column), bands of `1 << shift` rows, a world `height` rows
     /// tall. `(height - 1) >> shift` must be under 32.
     pub fn new(cols: &'a [AtomicU32], shift: u32, height: usize) -> Marks<'a> {
@@ -60,9 +66,11 @@ impl<'a> Marks<'a> {
         !self.written.is_empty()
     }
 
+    /// Whether the fall must check a sleeping column. A write also invalidates its pool
+    /// summary, which can outlive the fall check (a sub-tolerance change still shares).
     #[inline]
     pub fn written(&self, col: usize) -> bool {
-        self.written.is_empty() || self.written[col].load(Relaxed) & 1 != 0
+        self.written.is_empty() || self.written[col].load(Relaxed) & FALL != 0
     }
 
     /// The fall established that this sleeper has no work until the next write.
@@ -70,14 +78,14 @@ impl<'a> Marks<'a> {
     pub fn checked_fall(&self, col: usize) {
         if !self.written.is_empty() {
             let flag = &self.written[col];
-            flag.store(flag.load(Relaxed) & !1, Relaxed);
+            flag.store(flag.load(Relaxed) & !FALL, Relaxed);
         }
     }
 
     /// The pool needs the member's current signature and stack.
     #[inline]
     pub fn pool_written(&self, col: usize) -> bool {
-        self.written.is_empty() || self.written[col].load(Relaxed) & 2 != 0
+        self.written.is_empty() || self.written[col].load(Relaxed) & POOL != 0
     }
 
     /// The pool cached the current stack and re-anchored the member.
@@ -85,7 +93,15 @@ impl<'a> Marks<'a> {
     pub fn anchored(&self, col: usize) {
         if !self.written.is_empty() {
             let flag = &self.written[col];
-            flag.store(flag.load(Relaxed) & !2, Relaxed);
+            flag.store(flag.load(Relaxed) & !POOL, Relaxed);
+        }
+    }
+
+    /// A fill write or a change of the column's supporting terrain.
+    #[inline]
+    pub fn disturb(&self, col: usize) {
+        if !self.written.is_empty() && self.written[col].load(Relaxed) != Self::WRITTEN {
+            self.written[col].store(Self::WRITTEN, Relaxed);
         }
     }
 
@@ -126,9 +142,7 @@ impl<'a> Marks<'a> {
         if bits == 0 || self.cols.is_empty() {
             return;
         }
-        if !self.written.is_empty() && self.written[col].load(Relaxed) != 3 {
-            self.written[col].store(3, Relaxed);
-        }
+        self.disturb(col);
         let a = &self.cols[col];
         if a.load(Relaxed) & bits != bits {
             a.fetch_or(bits, Relaxed);

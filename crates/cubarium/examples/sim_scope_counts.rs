@@ -260,6 +260,7 @@ fn window(sim: &mut Sim, ticks: u64, raining: bool, label: &str) {
     profile::reset();
     let mut act = cubarium_voxel_fauna::act_profile::Window::default();
     let s0 = sim.world().water_sleep_stats();
+    let mut max_reads = [0; 4];
     let mut due_sum: BTreeMap<String, u64> = BTreeMap::new();
     let (mut wall, mut cpu) = ([0.0f64; 2], [0.0f64; 2]);
     let mut n = [0u64; 2];
@@ -293,6 +294,9 @@ fn window(sim: &mut Sim, ticks: u64, raining: bool, label: &str) {
         let sp0: BTreeMap<&'static str, u64> = profile::spot::read().into_iter().map(|(name, ns, _)| (name, ns)).collect();
         let (t, c) = (Instant::now(), cpu_ms());
         sim.step();
+        for (max, reads) in max_reads.iter_mut().zip(sim.world().water_sleep_work().fill_reads) {
+            *max = (*max).max(reads);
+        }
         by_step[step] = by_step[step].min(t.elapsed().as_secs_f64() * 1e3);
         for (k, &ph) in Phase::ALL.iter().enumerate() {
             let ms = (profile::nanos(ph) - ph0[k]) as f64 / 1e6;
@@ -431,6 +435,7 @@ fn window(sim: &mut Sim, ticks: u64, raining: bool, label: &str) {
     let work = sim.world().water_sleep_work();
     println!("sleep checks in the last four substeps: fill reads {:?}, pools shared {:?}",
         work.fill_reads, work.pools_shared);
+    println!("sleep checks: maximum fill reads by substep over the window {max_reads:?}");
     println!(
         "sleep: pool members shared {:.0}  pool builds {:.3}  pool wakes {:.2}",
         d(s0.pooled, s1.pooled) / subs,

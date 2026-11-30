@@ -263,7 +263,7 @@ impl WaterJournal {
     /// Mark everything.
     pub fn mark_all(&self) {
         self.all.store(true, Relaxed);
-        for col in &self.written { col.store(3, Relaxed); }
+        for col in &self.written { col.store(Marks::WRITTEN, Relaxed); }
     }
 
     /// Seal the pending marks into a new version, if there are any; the version now.
@@ -604,7 +604,7 @@ impl FreeWater {
         if force_written {
             self.journal.written.clear();
         } else {
-            self.journal.written.resize_with(self.journal.cols.len(), || AtomicU8::new(3));
+            self.journal.written.resize_with(self.journal.cols.len(), || AtomicU8::new(Marks::WRITTEN));
         }
     }
 

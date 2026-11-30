@@ -373,7 +373,7 @@ pub struct Pending {
 /// sleep, so a CPU tick after a GPU one starts awake.
 pub fn begin(w: &mut World) -> (Plan, Pending) {
     super::begin(w);
-    w.water_sleep = SleepCache::default();
+    w.water_sleep = SleepCache { force_written: w.water_sleep.force_written, ..SleepCache::default() };
     let unit = unit_m3(w);
     let mut plan = Plan::default();
     let mut pending = Pending::default();

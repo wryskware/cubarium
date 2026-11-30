@@ -522,6 +522,17 @@ impl<'a> Exec<'a> {
         true
     }
 
+    /// Independent pools can have very different numbers of members. Let workers steal
+    /// individual pools, retaining result order for the subsequent commit.
+    pub(super) fn pools<R: Send>(&self, lists: &[Vec<u32>], f: impl Fn(&[u32]) -> R + Sync) -> Vec<R> {
+        #[cfg(feature = "par")]
+        if let Some(pool) = self.pool {
+            use rayon::prelude::*;
+            return pool.install(|| lists.par_iter().map(|members| f(members)).collect());
+        }
+        lists.iter().map(|members| f(members)).collect()
+    }
+
     /// `f` over every column, in chunks; the chunks' results in column order, so a sum
     /// folded over them has the same order whichever thread finished first.
     pub(crate) fn columns<R: Send>(&self, plane: usize, f: impl Fn(Range<usize>) -> R + Sync) -> Vec<R> {
@@ -877,17 +888,26 @@ fn fall_free_in<L: Layout, G: Fn(usize) -> Ground + Sync>(
                 let mut loose = false;
                 if !dry {
                     let mut sig = 0.0;
+                    let mut previous = None;
                     for y in super::mask_rows(own) {
                         let i = y * plane + col;
                         reads += 1;
-                        sig += free.load(i);
+                        let fill = free.load(i);
+                        sig += fill;
                         if y > 0 && !loose {
                             let below = i - plane;
                             if !ground(below).solid {
-                                reads += 1;
-                                loose = 1.0 - free.load(below) > super::ROOM_EPS;
+                                let under = match previous {
+                                    Some((row, f)) if row + 1 == y => f,
+                                    _ => {
+                                        reads += 1;
+                                        free.load(below)
+                                    }
+                                };
+                                loose = 1.0 - under > super::ROOM_EPS;
                             }
                         }
+                        previous = Some((y, fill));
                     }
                     if !loose {
                         if (sig - s.anchor[col]).abs() > s.eps {
