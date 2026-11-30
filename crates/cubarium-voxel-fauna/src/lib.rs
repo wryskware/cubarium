@@ -153,6 +153,7 @@ pub use ext::SaveExt;
 pub use ecs::{ExtLane, ExtView, FaunaParam};
 mod nest_index;
 mod near;
+mod body_bins;
 /// NEST-INDEX measurement (`profile` feature only): `[queries, indexed, query_ns, scan_ns, checked, mismatches]`.
 #[cfg(feature = "profile")]
 pub use nest_index::profile as nest_profile;

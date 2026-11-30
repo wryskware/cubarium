@@ -21,8 +21,9 @@
 //! window aside: the live grid covers the whole ring, which a windowed build's observers
 //! read the same). Exact: no knob.
 
-use std::collections::HashMap;
 use std::ops::Range;
+
+use rustc_hash::FxHashMap;
 
 use cubarium_voxel::VoxelView;
 use cubarium_voxel_flora::{FaceLayer, FloraView, Ground, MAX_FOLIAGE_LAYERS, Site, Species, TouchCursor};
@@ -142,12 +143,17 @@ impl Slab {
 /// re-lays only the bodies that moved.
 #[derive(Clone, Debug, Default)]
 struct Bodies {
-    /// Nonempty cells only; the dense occupancy byte remains the query path.
-    count: HashMap<usize, u8>,
+    /// Nonempty cells only; the dense occupancy byte remains the query path. FxHash: the
+    /// keys are cell indices, hashed on the sim path every stage (SIM-SMALL).
+    count: FxHashMap<usize, u8>,
     /// Sorted by id (the animals are).
     slabs: Vec<Slab>,
     /// Scratch: the stage's slabs.
     next: Vec<Slab>,
+    /// Scratch: a moved slab's columns before and after, kept between stages so that a
+    /// body's move allocates nothing (SIM-SMALL).
+    was: Vec<(i64, i64)>,
+    now: Vec<(i64, i64)>,
 }
 
 impl Bodies {
@@ -160,11 +166,13 @@ impl Bodies {
     /// Add or take away one slab's bodies, cell by cell, and set each cell's bits from its
     /// count.
     fn apply(&mut self, cells: &mut [u8], c: &cubarium_voxel::Config, slab: &Slab, add: bool, bits: (u8, u8)) {
-        let mut columns = Vec::new();
+        let mut columns = std::mem::take(&mut self.was);
+        columns.clear();
         slab.for_each_column(c, |x, z| columns.push((x, z)));
-        for col in columns {
+        for &col in &columns {
             self.apply_column(cells, c, slab, col, add, bits);
         }
+        self.was = columns;
     }
 
     /// A body moved from slab `o` to slab `n`: when both span the same layers, only the
@@ -175,7 +183,9 @@ impl Bodies {
             self.apply(cells, c, n, true, bits);
             return;
         }
-        let (mut was, mut now) = (Vec::new(), Vec::new());
+        let (mut was, mut now) = (std::mem::take(&mut self.was), std::mem::take(&mut self.now));
+        was.clear();
+        now.clear();
         o.for_each_column(c, |x, z| was.push((x, z)));
         n.for_each_column(c, |x, z| now.push((x, z)));
         was.sort_unstable();
@@ -190,6 +200,7 @@ impl Bodies {
                 self.apply_column(cells, c, n, col, true, bits);
             }
         }
+        (self.was, self.now) = (was, now);
     }
 
     fn apply_column(
