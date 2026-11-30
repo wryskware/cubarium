@@ -415,15 +415,16 @@ pub fn plant_hw_source_for(feed_life: bool) -> Result<String> {
 }
 
 /// Compile [`PlantHwShade`] for worlds of `world_layout` drawn with `spec` (the plant pass's
-/// own switches, PLANT_MODELS set). Blocks for as long as the driver takes.
+/// own switches, PLANT_MODELS set). Blocks for as long as the driver takes. STEP4-MEASURE:
+/// `terrain_only` traces the terrain alone (`MeshSun::HardwareTerrain`, timing only).
 #[cfg(feature = "rtx")]
-pub(crate) fn build_plant_hw_shade(gpu: &Gpu, world_layout: &wgpu::BindGroupLayout, spec: Specialization, wrap_z: bool) -> Result<PlantHwShade> {
+pub(crate) fn build_plant_hw_shade(gpu: &Gpu, world_layout: &wgpu::BindGroupLayout, spec: Specialization, wrap_z: bool, terrain_only: bool) -> Result<PlantHwShade> {
     // APP-LEAK: its ray-query pipelines compile in one turn (`pipeline_cache::ray_query_turn`).
-    crate::pipeline_cache::ray_query_turn(|| build_plant_hw_shade_now(gpu, world_layout, spec, wrap_z))
+    crate::pipeline_cache::ray_query_turn(|| build_plant_hw_shade_now(gpu, world_layout, spec, wrap_z, terrain_only))
 }
 
 #[cfg(feature = "rtx")]
-fn build_plant_hw_shade_now(gpu: &Gpu, world_layout: &wgpu::BindGroupLayout, spec: Specialization, wrap_z: bool) -> Result<PlantHwShade> {
+fn build_plant_hw_shade_now(gpu: &Gpu, world_layout: &wgpu::BindGroupLayout, spec: Specialization, wrap_z: bool, terrain_only: bool) -> Result<PlantHwShade> {
     gpu.validated("core plant shade (hardware sun)", || {
         let feed_life = spec.0[shader::FEED_LIFE];
         let source = plant_hw_source_for(feed_life)?;
@@ -434,9 +435,9 @@ fn build_plant_hw_shade_now(gpu: &Gpu, world_layout: &wgpu::BindGroupLayout, spe
         // RF-SWITCH 4a: under FEED_LIFE the plants are in no stop geometry (they left the
         // chunk meshes): the terrain in hardware, then the march over the plant bricks
         // (`MeshSun::HardwarePlantMarch`'s rule).
-        if feed_life {
+        if feed_life || terrain_only {
             constants.retain(|(k, _)| *k != "MR_SUN");
-            constants.push(("MR_SUN", 3.0));
+            constants.push(("MR_SUN", if terrain_only { 2.0 } else { 3.0 }));
         }
         let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("core plants (hardware sun)"),
