@@ -558,6 +558,9 @@ fn a_beacon_build_split_over_the_pool_is_the_serial_build() {
 #[test]
 fn load_equal_bloom_list_after_withdrawals() {
     let (mut world, mut flora, faces, caps, flowers) = scene(23);
+    let mut config = flora.config().clone();
+    config.plant_slices = STEP_EVERY;
+    flora.replace_config(config).unwrap();
     let mut rng = Rng(23);
     let mut fauna = crate::Fauna::new(FaunaConfig::default());
     let full = fauna.config.scent.nectar_full;
@@ -567,6 +570,8 @@ fn load_equal_bloom_list_after_withdrawals() {
         flora.step_clocked(&mut world, 1);
         fauna.beacons.refresh(&world.view(), &flora.view(), full);
         let (w, f) = crate::reflex_test_support::reload(&world, &flora);
+        assert_eq!(crate::flight::bloom_flowers(&flora.view(), faces.iter().copied()),
+            crate::flight::bloom_flowers(&f.view(), faces.iter().copied()), "bloom membership and stock at {tick}");
         let mut loaded = crate::Fauna::load_in_world(&fauna.save(), &w).unwrap();
         loaded.beacons.refresh(&w.view(), &f.view(), full);
         assert_same(&fauna.beacons, &loaded.beacons, &mut rng, &format!("load at {tick}"));

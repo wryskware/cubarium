@@ -292,6 +292,26 @@ impl Connectivity {
     }
 }
 
+/// Sparse concentration history at the last update of one cue. Cell indices
+/// survive a terrain edit which renumbers or removes support faces.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+struct SavedCue {
+    terrain: Option<u64>,
+    #[serde(with = "cubarium_voxel::statecodec::compact")]
+    levels: Vec<(usize, f64)>,
+}
+
+/// The ambient receptors' history between samples. The next phase is given by
+/// the saved fauna tick. Connectivity, diffusion scratch and lighting are derived.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, bevy_ecs::prelude::Resource)]
+pub struct SavedSenses {
+    detritus: SavedCue,
+    fungal: SavedCue,
+    film: SavedCue,
+    #[serde(with = "cubarium_voxel::statecodec::compact")]
+    trends: std::collections::BTreeMap<u64, f64>,
+}
+
 /// The **detritus** cue field: one value per support-layer node.
 ///
 /// Named for what it carries since decisions §3: the source at a face is the **litter
@@ -325,6 +345,8 @@ pub(crate) struct DetritusField {
     /// default) or saprotroph cap stock (the capgnawer's fungal field, roster R1). The
     /// transport, decay, threshold and emission curve are the same for both.
     source: CueSource,
+    /// Levels awaiting their first update on edited terrain.
+    loaded: Option<SavedCue>,
     /// Cue units per node; zero where the node holds nothing (every held value is at
     /// least [`CueConfig::threshold`]).
     value: Vec<f64>,
@@ -373,6 +395,18 @@ fn detritus_of(g: &Ground) -> f64 {
 }
 
 impl DetritusField {
+    fn snapshot(&self) -> SavedCue {
+        if let Some(saved) = &self.loaded {
+            return saved.clone();
+        }
+        let mut levels: Vec<_> = self.active.iter().map(|&n| {
+            let i = n as usize;
+            (self.graph.cell[i], self.value[i])
+        }).collect();
+        levels.sort_unstable_by_key(|&(cell, _)| cell);
+        SavedCue { terrain: (self.graph.width != 0).then_some(self.graph.version), levels }
+    }
+
     fn ensure_graph(&mut self, view: &VoxelView<'_>) {
         if self.graph.current(view) {
             return;
@@ -399,6 +433,17 @@ impl DetritusField {
             if let Some(m) = graph.node(i64::from(x), y, z) {
                 value[m as usize] = self.value[n as usize];
                 active.push(m);
+            }
+        }
+        if let Some(saved) = self.loaded.take() {
+            for (cell, level) in saved.levels {
+                if cell < view.config.cells() {
+                    let (x, y, z) = view.config.coords(cell);
+                    if let Some(n) = graph.node(i64::from(x), y, z) {
+                        value[n as usize] = level;
+                        active.push(n);
+                    }
+                }
             }
         }
         self.value = value;
@@ -789,6 +834,31 @@ impl Senses {
             cone: None,
             light: None,
         }
+    }
+
+    /// Save just active support cells and each receptor's smoothed last reading.
+    pub fn snapshot(&self) -> SavedSenses {
+        SavedSenses {
+            detritus: self.field.snapshot(),
+            fungal: self.fungal.snapshot(),
+            film: self.film.snapshot(),
+            trends: self.chem_trend.iter().map(|(&id, t)| (id, t.smoothed)).collect(),
+        }
+    }
+
+    /// Restore each field on its own saved terrain. A stale field samples as
+    /// invalid until its phase, when surviving cells carry their old values.
+    pub fn restore(saved: SavedSenses, cue: CueConfig, view: &VoxelView<'_>) -> Self {
+        let mut senses = Self::with_cue(cue);
+        senses.chem_trend = saved.trends.into_iter().map(|(id, smoothed)| (id, ChemTrend { smoothed })).collect();
+        for (f, old) in [(&mut senses.field, saved.detritus), (&mut senses.fungal, saved.fungal), (&mut senses.film, saved.film)] {
+            let current = old.terrain == Some(view.terrain_version);
+            f.loaded = Some(old);
+            if current {
+                f.ensure_graph(view);
+            }
+        }
+        senses
     }
 
     /// Empty the per-body trend stores. They are **episode-private** state (a trend

@@ -297,7 +297,7 @@ pub use knobs::{CueConfig, FoundingConfig, HuntConfig, LifeConfig, LightConfig, 
 pub use hunt::{FruitlessPatch, HuntMemory, HuntMode, accepts, attack_chance, attack_preference, encounter_share, profitability, FRUITLESS_SLOTS};
 pub use pose::Pose;
 pub use flight::{flyer_fits_on_face, flyer_sheltered};
-pub use senses::{Senses, UPDATE_TICKS};
+pub use senses::{SavedSenses, Senses, UPDATE_TICKS};
 pub use snapshot::{SCHEMA, read_trailer, trailer};
 
 /// **A founding mother id** (CONTRACTS, behaviour-AI §11.6): the high bit set over a family's
@@ -5192,6 +5192,7 @@ impl Fauna {
         // tick's world step can move it.
         let core = self.core_mut();
         core.scent.adopt_loaded(view);
+        core.maps.water.bind_loaded(view);
         self.warm_routes(view, &walking);
         for f in Founder::ALL {
             if seen[f.index()] {
@@ -5262,6 +5263,7 @@ impl Fauna {
     pub fn load_in_world(bytes: &[u8], world: &World) -> anyhow::Result<Fauna> {
         let mut fauna = Self::load(bytes)?;
         fauna.core_mut().scent.adopt_loaded(&world.view());
+        fauna.core_mut().maps.water.bind_loaded(&world.view());
         Ok(fauna)
     }
 
@@ -5658,8 +5660,8 @@ pub struct FaunaCore {
     #[serde(skip)]
     pub(crate) ledges: (Option<u64>, Vec<Ledge>),
     /// FAUNA-MAPS: the shared maps behind the searches ([`maps`]), built at the controller
-    /// stage's warm-up. Derived: not saved, rebuilt after a load.
-    #[serde(skip)]
+    /// stage's warm-up. Water facts and their read clocks survive a load.
+    #[serde(default, skip_serializing_if = "maps::Maps::unsampled")]
     pub(crate) maps: maps::Maps,
     /// WADE-OUT's readout per lineage: the ways out walked to their end. Session state.
     #[serde(skip)]
@@ -8449,6 +8451,7 @@ impl Fauna {
         });
         let core = self.core_mut();
         core.pack_routes.clear();
+        core.maps.water = Default::default();
         core.route_l0 = None;
         core.pack_paths.clear();
         core.den_paths.clear();

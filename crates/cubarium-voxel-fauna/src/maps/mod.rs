@@ -4,7 +4,7 @@
 //! A map holds where things are in the world and what state they are in, never who is going
 //! where: no group blackboard. Each is built at a frozen point (the controller stage's
 //! [`warm`], before the parallel pass) and only read by the decisions after it, so a result does
-//! not depend on the thread count. Maps are derived caches: not saved, rebuilt after a load.
+//! not depend on the thread count. The water facts retain the history of their scheduled reads.
 //!
 //! Stage 1 (SEEDPORTER-FORAGE) is [`forage`], the where-is index of the seedporter's fruit,
 //! tree-check, roost and refuge searches (M1).
@@ -127,9 +127,10 @@ pub(crate) fn clock_book(row: ClockOracle, same: bool) {
     let _ = (row, same);
 }
 
-/// **The shared maps** (a resource on [`FaunaCore`]): derived, not saved.
-#[derive(Clone, Default)]
+/// Only the water map holds facts from earlier ticks.
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub(crate) struct Maps {
+    #[serde(skip)]
     pub(crate) forage: forage::ForageIndex,
     pub(crate) water: water::WaterFields,
 }

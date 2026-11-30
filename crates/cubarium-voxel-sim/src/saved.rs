@@ -67,8 +67,31 @@ pub fn decode_fauna_in_world(bytes: &[u8], world: &World) -> anyhow::Result<Faun
     install_colony(Fauna::load_in_world(bytes, world)?)
 }
 
+/// SenseField belongs to the coupled schedule. Like colony state it travels in
+/// the named animal trailer, including through a bare load/save or clone.
+pub(crate) struct AmbientCues;
+
+impl cubarium_voxel_fauna::SaveExt for AmbientCues {
+    fn name(&self) -> &'static str { "ambient_cues" }
+
+    fn save(&self, world: &bevy_ecs::world::World) -> Option<Vec<u8>> {
+        use cubarium_voxel::statecodec::encode;
+        if let Some(field) = world.get_resource::<crate::SenseField>() {
+            return Some(encode(&field.0.snapshot()));
+        }
+        world.get_resource::<cubarium_voxel_fauna::SavedSenses>().map(encode)
+    }
+
+    fn load(&self, world: &mut bevy_ecs::world::World, bytes: &[u8]) -> anyhow::Result<()> {
+        let saved: cubarium_voxel_fauna::SavedSenses = cubarium_voxel::statecodec::decode(bytes)?;
+        world.insert_resource(saved);
+        Ok(())
+    }
+}
+
 fn install_colony(mut fauna: Fauna) -> anyhow::Result<Fauna> {
     cubarium_voxel_colony::install(&mut fauna).map_err(|e| e.context("the animal layer's colony state"))?;
+    fauna.install_save_ext(std::sync::Arc::new(AmbientCues))?;
     Ok(fauna)
 }
 
