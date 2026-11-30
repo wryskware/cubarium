@@ -132,12 +132,14 @@ def reduce(out):
         data = light_line(log)
         if data["counts"]["main"] == 0:
             raise RuntimeError(f"{log}: the counted frame shaded no texel (a frame before the core?)")
-        if arm in TRACED and not data["counts"]["hardware_sun"]:
+        # Both flags must be the JSON boolean true the example writes: a string ("false"),
+        # a number or null proves nothing, and a truthiness test would read "false" as true.
+        if arm in TRACED and data["counts"].get("hardware_sun") is not True:
             raise RuntimeError(f"{log}: the counted frame marched its sun: the hardware sun was not ready")
         # The counted frame after the run alone would accept an arm whose hardware sun came
         # up mid-run (its means part march, part trace); the one before the window opens
         # proves the whole window traced (once up, the hardware sun stays).
-        if arm in TRACED and not data.get("hardware_sun_before"):
+        if arm in TRACED and data.get("hardware_sun_before") is not True:
             raise RuntimeError(f"{log}: the sun marched as the timed run began: the hardware sun came up mid-run")
         memory = out / f"{arm}.json"
         if memory.is_file():
