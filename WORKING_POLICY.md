@@ -405,9 +405,11 @@ number as a tunable knob:
   defaults"). A save stores its whole config, so it holds the old default as if someone had
   chosen it. When you change a knob's default, add the old value to its registry row,
   `.retired(&[old])` for a scalar or `.retired_at(&["element"], &[old])` for a wildcard
-  (one display key per wildcard, integer literals for integer knobs), and regenerate
-  `design/parameters.md`; each layer's tests fail until the dump shows the new default, and
-  the failure asks this question. A save holding a retired value then loads at the new
+  (one display key per wildcard, integer literals for integer knobs). Run
+  `cargo run -p cubarium-voxel-sim --example params -- --write design/parameters.md`
+  to refresh both the Markdown and `crates/cubarium-voxel-sim/params/defaults.txt`.
+  Each layer's tests flag changed defaults until the record is refreshed and ask whether
+  saves should follow. A save holding a retired value then loads at the new
   default, one stderr line per knob moved (`old -> new`), applied the way a live change of
   that knob is; any other saved value is kept, and so is anything a map file or config TOML
   names. A value someone set to exactly the old default moves too. Only knobs a loaded layer

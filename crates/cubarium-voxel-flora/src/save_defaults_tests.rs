@@ -124,11 +124,11 @@ fn a_twenty_slice_world_loading_at_forty_steps_every_stand_once_for_its_own_time
 }
 
 /// The guard on a default changing: the plant layer's code defaults are the values
-/// `design/parameters.md` shows (`Registry::defaults_moved_since`).
+/// in the generated defaults record (`Registry::defaults_moved_since`).
 #[test]
 fn the_plant_defaults_are_the_ones_the_parameter_dump_shows() {
-    let md = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../design/parameters.md")).unwrap();
-    let moved = crate::registry::registry().defaults_moved_since(&FloraConfig::default(), &md).unwrap();
+    let record = include_str!("../../cubarium-voxel-sim/params/defaults.txt");
+    let moved = crate::registry::registry().defaults_moved_since(&FloraConfig::default(), record).unwrap();
     assert!(moved.is_empty(), "{}", moved.join("\n"));
 }
 

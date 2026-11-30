@@ -342,12 +342,30 @@ fn every_world_knob_with_retired_defaults_is_one_a_loaded_world_takes() {
     }
 }
 
-/// The guard on a default changing (SAVE-DEFAULTS): the world's code defaults are the values
-/// `design/parameters.md` shows. A failure names the knob, says whether saves holding the old
+const DEFAULTS_RECORD: &str = include_str!("../../../cubarium-voxel-sim/params/defaults.txt");
+
+/// The guard on a default changing (SAVE-DEFAULTS): the world's code defaults match the
+/// generated defaults record. A failure names the knob, says whether saves holding the old
 /// value follow (`Row::retired`), and how to regenerate the dump.
 #[test]
 fn the_world_defaults_are_the_ones_the_parameter_dump_shows() {
-    let md = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../design/parameters.md")).unwrap();
-    let moved = registry::world().defaults_moved_since(&Config::default(), &md).unwrap();
+    let moved = registry::world().defaults_moved_since(&Config::default(), DEFAULTS_RECORD).unwrap();
     assert!(moved.is_empty(), "{}", moved.join("\n"));
+}
+
+#[test]
+fn the_defaults_record_agrees_with_the_parameter_markdown_when_shipped() {
+    let manifest_dir = std::env::var_os("CARGO_MANIFEST_DIR")
+        .unwrap_or_else(|| env!("CARGO_MANIFEST_DIR").into());
+    let design = std::path::PathBuf::from(manifest_dir).join("../../design");
+    if !design.try_exists().unwrap() {
+        eprintln!("skipped defaults record / Markdown comparison: design/ is absent");
+        return;
+    }
+    let markdown = std::fs::read_to_string(design.join("parameters.md")).unwrap();
+    let projected = registry::defaults_record_from_markdown(&markdown).unwrap();
+    assert_eq!(projected.lines().count(), DEFAULTS_RECORD.lines().count(), "default row counts differ");
+    for (markdown, recorded) in projected.lines().zip(DEFAULTS_RECORD.lines()) {
+        assert_eq!(markdown, recorded, "Markdown and defaults record disagree");
+    }
 }
