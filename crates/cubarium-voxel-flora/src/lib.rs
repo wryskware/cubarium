@@ -108,6 +108,8 @@ mod seeds;
 /// Per-column stand lookups and touched-face settling (`flora.column_index`).
 mod columns;
 mod reach;
+#[cfg(test)]
+mod reach_indep_tests;
 pub use seeds::{AttemptTrace, Attempts};
 pub mod snapshot;
 /// Per-key arrays saved as maps by name (SAVE-FORMAT).
@@ -6456,6 +6458,26 @@ impl Flora {
         let mut whole = CrownCache::default();
         whole.refresh(&self.config, &self.stands, Some(world.config().wrap()));
         self.crowns.diff(&whole, &self.stands)
+    }
+
+    /// Test plumbing (REACH-INDEX-TESTS): rebuild the crowns' reach index whole, every crown
+    /// in the slot of its dense index, keeping the rest of the cache (its generation and change
+    /// list). `None` when the index is not current for the stand list (left alone), else
+    /// whether its slots were already dense.
+    #[doc(hidden)]
+    pub fn rebuild_reach_whole(&mut self) -> Option<bool> {
+        if self.crowns.indexed != Some(self.stands.len()) {
+            return None;
+        }
+        let dense = self.crowns.reach.slots_dense();
+        self.crowns.reach = reach::Reach::build(&self.config, &self.stands, self.crowns.wrap());
+        Some(dense)
+    }
+
+    /// Test plumbing (REACH-INDEX-TESTS): whether the reach index's slots are dense now.
+    #[doc(hidden)]
+    pub fn reach_slots_dense(&self) -> bool {
+        self.crowns.reach.slots_dense()
     }
 
     /// **The change list** (FAUNA-MAPS M2, [`Touched`]): the stands, ground entries and vine

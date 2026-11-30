@@ -51,6 +51,12 @@ impl Reach {
         self.positions.len() - self.free.len()
     }
 
+    /// Test plumbing (REACH-INDEX-TESTS): whether every live crown sits in the slot of its
+    /// dense rank, as a whole build leaves it.
+    pub fn slots_dense(&self) -> bool {
+        self.slabs.iter().flatten().enumerate().all(|(i, &slot)| slot as usize == i)
+    }
+
     // A worldless cache has a single slab. Clamping also keeps out-of-world fixtures
     // in their actual dense order at the end of the last slab.
     fn slab(&self, x: u32) -> usize {
