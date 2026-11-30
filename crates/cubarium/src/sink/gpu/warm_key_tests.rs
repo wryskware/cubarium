@@ -16,6 +16,10 @@ use cubarium_gpu::wgpu_backend::shader::FEED_LIFE;
 use cubarium_voxel::Config;
 use cubarium_voxel::config::Topology;
 
+// WARM-KEY-TESTS: the independent pass (the app's warm-up on its thread; two modes at once).
+#[path = "warm_key_independent_tests.rs"]
+mod independent;
+
 /// A lit config drawing plants as models (the app's), on `world`.
 fn config(world: Config) -> VoxelConfig {
     let mut cfg = VoxelConfig {

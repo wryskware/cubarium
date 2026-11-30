@@ -89,6 +89,9 @@ mod traced {
     use crate::wgpu_backend::mesh_core::rtx::RtxPipelines;
     use crate::wgpu_backend::render_core::MESH_4X;
 
+    // WARM-KEY-TESTS: the lazy modes and the spread first build (`hw_sun/traced/`).
+    mod warm_key_independent;
+
     /// The floor with what stops the sun, each case of `mrStops` and `mrRun` (RTX-APP):
     /// - a canopy of crown cells whose hash lets some sun through (pore 0.5: a pass share of
     ///   8/15), over the floor, so its shadow is the per-cell hash's;
