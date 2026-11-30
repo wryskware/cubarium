@@ -18,8 +18,8 @@
 //!   some do not; sloppy loftstriders spilling litter onto bare faces and seedporters voiding
 //!   seeds (both add ground entries inside the act), seedporters brushing the vine the
 //!   bellwings sip, carrion beside the shredders and a lanternjaw, the Veilhound; a litter face
-//!   excavated between two ticks; and a save and load mid-run (after which the vine's blooms
-//!   are not cut, so no sip is planned until they are).
+//!   excavated between two ticks; and a save and load mid-run (the load cuts the vine's blooms,
+//!   LOAD-EQUAL, so sips are planned straight after it as in a layer never saved).
 
 use std::cell::Cell;
 
@@ -375,15 +375,15 @@ fn a_living_world_on_its_plant_clock_steps_to_the_serial_world() {
 }
 
 /// **A save and load mid-run steps to the serial world**, at 1 thread and 8: the plans-off and
-/// plans-on runs both reload at the same tick. After the load the vine's blooms are not cut
-/// (`Cover::indexed_for` false), the case where no sip may be planned.
+/// plans-on runs both reload at the same tick. Since LOAD-EQUAL the load cuts the vine's blooms
+/// (`Cover::indexed_for` true), as a layer never saved has them, so sips are planned after it.
 #[test]
 fn a_save_and_load_mid_run_steps_to_the_serial_world() {
     let (world, flora, _) = living(20);
     let loaded = cubarium_voxel_flora::snapshot::decode_in_world(&cubarium_voxel_flora::snapshot::encode(&flora), &world).expect("reload");
     let fv = loaded.view();
     assert!(fv.cover.face_count() > 0, "fixture: the vine is there");
-    assert!(!fv.cover.indexed_for(fv.config), "fixture: a loaded vine's blooms are not cut");
+    assert!(fv.cover.indexed_for(fv.config), "fixture: a loaded vine's blooms are cut at the load");
     let l = Loop { ticks: 30, plants: true, excavate: None, reload: Some(13) };
     let turns = law("reloaded", &|| living(20), l, &[1, 8]);
     assert!(turns.taken > 0 && turns.stale > 0, "the reloaded runs took and refused plans: {turns:?}");

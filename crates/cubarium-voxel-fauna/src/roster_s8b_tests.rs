@@ -453,46 +453,6 @@ fn one_and_four_threads_agree_with_births_deaths_and_a_hunt() {
     assert!(f1.save() == f4.save(), "the saves differ at 1 and 4 threads");
 }
 
-/// The session state a load starts empty (side_s7b_tests' list: every session side kind, the
-/// calls in the air, the callers' cooldowns, the scent field), emptied on a stepped layer so it
-/// and a load of its save step from one state.
-fn reset_session(f: &mut Fauna) {
-    f.side_mut(|t| {
-        t.pressed.clear();
-        t.steer.clear();
-        t.walk_targets.clear();
-        t.walk_pending.clear();
-        t.walk_shun.clear();
-        t.wading.clear();
-        t.trapped.clear();
-        t.drop_plans.clear();
-        t.rove.clear();
-        t.forage.clear();
-        t.ls_teach.clear();
-        t.call_answer.clear();
-        t.excursions.clear();
-        t.mother_seen.clear();
-        t.route_flee.clear();
-        t.check_walks.clear();
-        t.nest_trips.clear();
-        t.place_cache.clear();
-        t.pack_hint.clear();
-        t.brain_memory.clear();
-        t.forced_own.clear();
-        t.lying_up.clear();
-        t.hound_teach.clear();
-        t.kickers_seen.clear();
-        t.flushes.clear();
-        t.host_quests.clear();
-        t.hatch_quests.clear();
-        t.hunt_paths.clear();
-    });
-    f.calls.clear();
-    f.last_call.clear();
-    f.scent = Default::default();
-    f.settle();
-}
-
 /// Every body's heuristic installed afresh (a load brings back no controllers).
 fn fresh_minds(f: &mut Fauna) {
     let teachers = f.config.teachers;
@@ -504,7 +464,7 @@ fn fresh_minds(f: &mut Fauna) {
 
 /// **Save → load → step equals step, with births, a death and a hunt in the window** (no
 /// tick-stage ordering change): the busy scene stepped 2 ticks (gestations open, the old
-/// browser alive), saved and loaded; what a load does not carry made the same on both; both
+/// browser alive), saved and loaded (since LOAD-EQUAL nothing made the same by hand); both
 /// stepped 28 ticks give the same rosters each tick and the same save. Non-vacuous: births and
 /// a death fall after the save.
 #[test]
@@ -518,8 +478,8 @@ fn save_load_step_equals_step_with_births_deaths_and_a_hunt() {
     let mut loaded = Fauna::load(&f.save()).expect("the save loads");
     let mut flora_l = flora.clone();
     assert!(loaded.bodies_agree() && loaded.sides_agree(), "a loaded layer's components are its roster");
-    reset_session(&mut f);
-    fresh_minds(&mut f);
+    // LOAD-EQUAL: the load carries what steps; only the minds are installed again (they
+    // take their memory back), and the running layer is stepped as it is.
     fresh_minds(&mut loaded);
     let (born, died) = (f.born_by_founder()[Founder::Browser.index()], f.ledger.deaths);
     let (born_l, died_l) = (loaded.born_by_founder()[Founder::Browser.index()], loaded.ledger.deaths);
