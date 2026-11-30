@@ -4297,6 +4297,37 @@ mod unread_tests {
         }
     }
 
+    #[test]
+    fn dry_columns_reenter_after_one_two_or_many_empty_substeps() {
+        for (threads, gap) in [(1, 1), (2, 2), (8, 12)] {
+            let mut active = lake();
+            active.config.water_sleep.pool_wake_cells = 0.0;
+            let mut plane = active.clone();
+            plane.force_water_plane(true);
+            compare_column_step(&mut active, &mut plane, threads);
+            // Leave just a held film far from the seam, so exchange still runs on a
+            // plane with no moving water. The seam had a nonzero head before draining.
+            for w in [&mut active, &mut plane] {
+                for z in 0..16 {
+                    for x in 0..32 {
+                        w.apply(Command::RemoveWater { x, y: 2, z, volume_m3: 1.0 });
+                    }
+                }
+                w.apply(Command::AddWater { x: 16, y: 2, z: 8, volume_m3: 0.000001 });
+            }
+            compare_column_step(&mut active, &mut plane, threads);
+            for _ in 0..gap {
+                assert_eq!(compare_column_step(&mut active, &mut plane, threads), 0);
+            }
+            for w in [&mut active, &mut plane] {
+                w.apply(Command::AddWater { x: 0, y: 2, z: 0, volume_m3: 0.875 });
+            }
+            assert!(compare_column_step(&mut active, &mut plane, threads) > 0);
+            assert!(active.free[active.config.index(31, 2, 0)] > 0.0);
+            for _ in 0..3 { compare_column_step(&mut active, &mut plane, threads); }
+        }
+    }
+
     fn compare_writer(initial: &World, threads: usize, name: &str, write: impl Fn(&mut World)) {
         let (mut fast, mut reference) = (initial.clone(), initial.clone());
         reference.force_water_written(true);
