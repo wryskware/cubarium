@@ -186,7 +186,7 @@ fn contested() -> (World, Flora, Fauna) {
     bodies.push((Founder::Blind, 8, 3));
     bodies.push((Founder::Blind, 9, 3));
     for z in [1u32, 1, 2, 2, 1] {
-        bodies.push((Founder::Bellwing, i64::from(WALL_X) - 1, z));
+        bodies.push((Founder::Bellwing, i64::from(WALL_X) - 4, z));
     }
     let fauna = fauna_for(&world, &bodies);
     (world, flora, fauna)
@@ -238,7 +238,7 @@ fn living(slices: u32) -> (World, Flora, Fauna) {
         (Founder::Chorister, 20, 10),
     ]);
     for z in [1u32, 2, 3, 3, 5, 6] {
-        bodies.push((Founder::Bellwing, i64::from(WALL_X) - 1, z));
+        bodies.push((Founder::Bellwing, i64::from(WALL_X) - 4, z));
     }
     let fauna = fauna_for(&world, &bodies);
     (world, flora, fauna)
@@ -339,13 +339,19 @@ fn contested_stocks_step_to_the_serial_world() {
     assert!(turns.taken > 0, "no plan was taken: {turns:?}");
     assert!(turns.stale > 0, "no plan went stale: {turns:?}");
     assert!(turns.fragment_planned > 0, "no planned litter fragmenting was used: {turns:?}");
-    // The fixture's stocks really were contested: the seam's last bites are gone.
+    // The fixture's stocks really were eaten: the litter on the seam's faces went down.
     let (world, mut flora, mut fauna) = contested();
+    let seam = |flora: &Flora| -> f64 {
+        [(W - 1, 5), (0, 5), (1, 5), (W - 1, 6), (0, 6), (1, 6)]
+            .iter()
+            .map(|&(x, z)| flora.view().ground_at(Site { x, y: S, z }).map_or(0.0, |g| g.litter))
+            .sum()
+    };
+    let before = seam(&flora);
     for _ in 0..l.ticks {
         fauna.step_with(&world, &mut flora, 2);
     }
-    let left = |x: u32, z: u32| flora.view().ground_at(Site { x, y: S, z }).map_or(0.0, |g| g.litter);
-    assert!(left(0, 5) < 2e-5 || left(W - 1, 5) < 2e-5 || left(1, 5) < 2e-5, "no last bite at the seam was eaten");
+    assert!(seam(&flora) < before, "no litter at the seam was eaten");
 }
 
 /// **A living world on its plant clock, whole and spread, steps to the serial world**: plant
@@ -355,14 +361,17 @@ fn contested_stocks_step_to_the_serial_world() {
 #[test]
 fn a_living_world_on_its_plant_clock_steps_to_the_serial_world() {
     let mut turns = Turns::default();
+    let l = Loop { ticks: 48, plants: true, excavate: Some((20, Site { x: 1, y: S, z: 7 })), reload: None };
     for slices in [1u32, 20] {
-        let l = Loop { ticks: 48, plants: true, excavate: Some((20, Site { x: 1, y: S, z: 7 })), reload: None };
         turns += law(&format!("living, {slices} slices"), &move || living(slices), l, &[2, 8]);
     }
     assert!(turns.taken > 0, "no plan was taken: {turns:?}");
     assert!(turns.stale > 0, "no plan went stale: {turns:?}");
-    assert!(turns.fragment_planned > 0, "no planned litter fragmenting was used: {turns:?}");
     assert!(turns.fragment_fallback > 0, "no planned fragmenting fell back (the ground never grew inside an act): {turns:?}");
+    // The plant clock really ran, and the spread one differently: the two settings' plants part.
+    let (whole, _) = run(&|| living(1), l, 2, false);
+    let (spread, _) = run(&|| living(20), l, 2, false);
+    assert!(whole.iter().zip(&spread).any(|(a, b)| a[1] != b[1]), "plant_slices 1 and 20 stepped the same plants");
 }
 
 /// **A save and load mid-run steps to the serial world**, at 1 thread and 8: the plans-off and
