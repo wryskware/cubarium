@@ -2,8 +2,7 @@
 //! back as the sim reads a save (`saved::decode` / `saved::decode_fauna`, then `Sim::new`)
 //! steps as the same `Sim` never saved: the three layers' bytes after every tick are the
 //! never-saved twin's. The colony rides in the animal layer's save trailer, so a colonist with
-//! a job in flight is part of the law too. The live senses (`ready_sim`'s settled `Senses`)
-//! are left out: the package names them as settled afresh on a load (a known leftover).
+//! a job in flight is part of the law too. The live sweep also carries ambient senses.
 
 use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, Material, World};
 use cubarium_voxel_colony as colony;
@@ -120,6 +119,17 @@ fn a_colony_with_a_job_in_flight_saved_and_loaded_works_on_as_never_saved() {
     assert!(fails.is_empty(), "{} of {loaded} loads differ from the colony never saved:\n{}", fails.len(), fails.join("\n"));
 }
 
+/// A flood and fresh litter within the first water-map period. Replay the
+/// same external inputs in both histories when the checkpoint precedes them.
+fn change_sources(sim: &mut Sim) {
+    if sim.world().tick() == 12 {
+        let volume_m3 = sim.world().config().voxel_volume();
+        sim.world_mut().apply(WorldCommand::AddWater { x: 32, y: TOP + 1, z: 5, volume_m3 });
+        assert!(sim.flora_mut().deposit(Site { x: 3, y: TOP, z: 0 },
+            Deposit { kind: DepositKind::Litter, organic: 1.0, mineral: 0.02, energy: 2.0 }));
+    }
+}
+
 /// **The app's load path on the live schedule**: founders of several lineages and a
 /// Veilhound pack on a plain, the display's schedule (overlap on) at two threads. Each 10th
 /// tick's save of 150 is read through `saved::decode` (the layers, the colony, every body's
@@ -141,21 +151,27 @@ fn the_sims_load_path_steps_as_the_sim_never_saved() {
     assert!(fauna.view().animals.len() >= 6, "fixture: the bodies stand ({})", fauna.view().animals.len());
     cubarium_voxel_sim::habitat::reinstall_heuristics(&mut fauna);
     let cfg = SimConfig { threads: 2, overlap: true, water_every: 1 };
-    let mut sim = Sim::new(world, flora, fauna, cfg, None);
+    let mut sim = Sim::ambient(world, flora, fauna, cfg);
     let run = 150usize;
     let mut kept = vec![bytes(&sim)];
     for _ in 0..run + 30 {
+        change_sources(&mut sim);
         sim.step();
         kept.push(bytes(&sim));
     }
     assert_ne!(kept[0].2, kept[run].2, "fixture: the animals moved");
     let mut fails = Vec::new();
-    for at in (0..=run).step_by(10) {
+    for at in (0..=run).filter(|at| at % 10 == 0 || (10..30).contains(at)) {
         let b = &kept[at];
         let (world, flora, fauna) = saved::decode(&b.0, &b.1, &b.2, &[]).expect("the save reads");
-        let mut s = Sim::new(world, flora, fauna, cfg, None);
-        if let Some(d) = first_difference(&mut s, &kept, at, 30) {
-            fails.push(format!("saved at tick {at}: {:?} differ {} ticks after the load", d.1, d.0));
+        let mut s = Sim::ambient(world, flora, fauna, cfg);
+        for t in 1..=30 {
+            change_sources(&mut s);
+            s.step();
+            if bytes(&s) != kept[at + t] {
+                fails.push(format!("save at {at} differs at {}", at + t));
+                break;
+            }
         }
     }
     assert!(fails.is_empty(), "{} loads differ from the sim never saved:\n{}", fails.len(), fails.join("\n"));

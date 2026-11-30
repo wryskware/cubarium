@@ -43,6 +43,11 @@ fn load(b: &Bytes, threads: usize) -> (World, Flora, Fauna) {
 
 /// One tick in the schedule's order: water, the plant clock, the animals.
 fn tick(world: &mut World, flora: &mut Flora, fauna: &mut Fauna, threads: usize) {
+    // Replay the flood on either side of the checkpoint. Its faces change
+    // between successive ripple-snail reads on both the ring and the torus.
+    if fauna.tick == 111 {
+        world.apply(WorldCommand::AddWater { x: 13, y: 4, z: 6, volume_m3: world.config().voxel_volume() });
+    }
     world.step();
     flora.step_clocked(world, threads);
     fauna.step_with(world, flora, threads);
