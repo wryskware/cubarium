@@ -109,7 +109,7 @@ pub(super) fn act(
     let acted = {
         let plants: &Flora = flora;
         let hunters = &hunters;
-        bodies.each_body(fauna, threads, |fz, a, out: &mut crate::ecs::Emit<'_, Acted>| {
+        bodies.each_body_balanced(fauna, threads, |fz, a, out: &mut crate::ecs::Emit<'_, Acted>| {
             let Ok(i) = fz.animals.binary_search_by_key(&a.id, |b| b.id) else {
                 return;
             };
