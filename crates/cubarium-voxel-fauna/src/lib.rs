@@ -5175,6 +5175,11 @@ impl Fauna {
             .filter(|f| seen[f.index()] && self.config.founder(*f).flight.is_none())
             .collect();
         self.set_pool_threads(threads);
+        // LOAD-EQUAL: a loaded scent field's levels on the loaded terrain, before the first
+        // tick's world step can move it.
+        let core = self.core_mut();
+        let config = std::sync::Arc::clone(&core.config);
+        core.scent.adopt_loaded(view, &config);
         self.warm_routes(view, &walking);
         for f in Founder::ALL {
             if seen[f.index()] {
@@ -5545,9 +5550,9 @@ pub struct FaunaCore {
     /// Independent derived caches for observational place queries.
     #[serde(skip)]
     pub(crate) place_queries: places::QueryCaches,
-    /// **The scent field** (SENSES-CORE, [`scent::ScentField`]). Not saved: it refills
-    /// within a few half-lives of a load.
-    #[serde(skip)]
+    /// **The scent field** (SENSES-CORE, [`scent::ScentField`]). LOAD-EQUAL: its levels are
+    /// saved (the graph is rebuilt from the loaded terrain); a save from before has none.
+    #[serde(default)]
     pub(crate) scent: scent::ScentField,
     /// **The static beacons** (S3, [`light::Beacons`]): flowers and glowcaps, rebuilt on the
     /// plant clock. Not saved.

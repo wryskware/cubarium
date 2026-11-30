@@ -289,12 +289,56 @@ impl ScentGraph {
 }
 
 /// **The scent field** (module note): one level per node and channel.
+///
+/// LOAD-EQUAL: its levels are saved ([`SavedScent`]): they are what the bodies laid over the
+/// last half-lives, history no load could rebuild, and the bodies read them (a hunter's
+/// trail, a grazer's wariness). Until LOAD-EQUAL the field was not saved and a loaded world
+/// smelled nothing until it refilled, so its bodies chose otherwise than the world never
+/// saved from the first sample that read a scent. The graph is not saved: it is a pure
+/// function of the terrain and the knobs, rebuilt from the loaded world.
 #[derive(Clone, Debug, Default)]
 pub struct ScentField {
     graph: Arc<ScentGraph>,
     value: [Vec<f64>; ScentChannel::COUNT],
     emit: Vec<f64>,
     next: Vec<f64>,
+    /// A loaded field's levels, until [`ScentField::adopt_loaded`] puts them on the graph of
+    /// the loaded terrain.
+    loaded: Option<Box<SavedScent>>,
+}
+
+/// **The scent field in a save** (LOAD-EQUAL): the graph's terrain version and knobs, its
+/// node count, and per channel the nodes whose level is not zero (levels under the threshold
+/// are dropped, so most are). By field name; a save from before has none (the field starts
+/// empty, as every load did before).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub(crate) struct SavedScent {
+    #[serde(default)]
+    version: u64,
+    #[serde(default)]
+    block: u32,
+    #[serde(default)]
+    step: u32,
+    #[serde(default)]
+    nodes: u32,
+    #[serde(default)]
+    levels: Vec<(ScentChannel, Vec<(u32, f64)>)>,
+}
+
+impl Serialize for ScentField {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        if let Some(p) = &self.loaded {
+            return p.serialize(s);
+        }
+        self.saved().serialize(s)
+    }
+}
+
+impl<'de> Deserialize<'de> for ScentField {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let p = SavedScent::deserialize(d)?;
+        Ok(ScentField { loaded: (p.nodes > 0).then(|| Box::new(p)), ..ScentField::default() })
+    }
 }
 
 /// The cell and step knobs in voxels.
@@ -336,6 +380,55 @@ impl ScentField {
         self.emit = vec![0.0; graph.nodes()];
         self.next = vec![0.0; graph.nodes()];
         self.graph = Arc::new(graph);
+    }
+
+    /// The field as a save keeps it ([`SavedScent`]): nothing before its graph is built.
+    fn saved(&self) -> SavedScent {
+        let g = &self.graph;
+        if g.col_start.is_empty() {
+            return SavedScent::default();
+        }
+        let levels = ScentChannel::ALL
+            .iter()
+            .filter_map(|&ch| {
+                let on: Vec<(u32, f64)> =
+                    self.value[ch.index()].iter().enumerate().filter(|(_, u)| **u != 0.0).map(|(n, u)| (n as u32, *u)).collect();
+                (!on.is_empty()).then_some((ch, on))
+            })
+            .collect();
+        SavedScent { version: g.version, block: g.block, step: g.step, nodes: g.nodes() as u32, levels }
+    }
+
+    /// Whether a loaded field's levels wait for [`ScentField::adopt_loaded`].
+    pub(crate) fn has_loaded(&self) -> bool {
+        self.loaded.is_some()
+    }
+
+    /// **A loaded field's levels on the loaded terrain** (LOAD-EQUAL): the graph built from
+    /// `view` (what the field's next update would build: a pure function of the terrain and
+    /// the knobs) and the saved levels put on it, when the save's graph was built on this
+    /// terrain with these knobs: then the graph is the one the world never saved holds, node
+    /// for node. Otherwise (the terrain changed after the field's last update before the
+    /// save, or the knobs since) the levels are dropped and the field refills, as every load
+    /// did before LOAD-EQUAL. Called with the loaded world before its first tick
+    /// ([`crate::Fauna::prepare_routes`]), and at a tick's start for a layer that was not.
+    pub(crate) fn adopt_loaded(&mut self, view: &VoxelView<'_>, config: &FaunaConfig) {
+        let Some(p) = self.loaded.take() else { return };
+        if p.version != view.terrain_version || (p.block, p.step) != grid_knobs(config, view.config.voxel_m) {
+            return;
+        }
+        self.ensure_graph(view, config);
+        if self.graph.nodes() != p.nodes as usize {
+            return;
+        }
+        for (ch, on) in &p.levels {
+            let vals = &mut self.value[ch.index()];
+            for &(n, u) in on {
+                if let Some(v) = vals.get_mut(n as usize) {
+                    *v = u;
+                }
+            }
+        }
     }
 
     /// One update (0.5 s of laying, decay and spread): the module note's order.
