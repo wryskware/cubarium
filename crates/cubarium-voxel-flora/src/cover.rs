@@ -4386,3 +4386,7 @@ mod cover_report_indep_tests;
 #[cfg(test)]
 #[path = "tick_tail_litter_tests.rs"]
 mod tick_tail_litter_tests;
+
+#[cfg(test)]
+#[path = "tick_tail_litter_indep_tests.rs"]
+mod tick_tail_litter_indep_tests;
