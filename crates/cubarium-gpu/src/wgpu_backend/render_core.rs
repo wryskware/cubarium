@@ -41,7 +41,7 @@ pub mod particles;
 pub mod plant_cull;
 pub mod plan;
 pub mod plan_marks;
-mod plan_pass;
+pub(crate) mod plan_pass;
 pub mod screen_water;
 pub mod sky;
 pub mod skycut;
@@ -207,12 +207,17 @@ pub enum SunPath {
     /// parts, not stop geometry. The app's ([`CoreLook::app`]); the march where
     /// [`Self::Hardware`] would march.
     HardwarePlantMarch,
+    /// STEP4-MEASURE, **timing only, never a look**: the terrain traced in hardware alone,
+    /// for the mesh passes and the plant shade (`MeshSun::HardwareTerrain`): plants, logs
+    /// and interim animals cast no shade. Against [`Self::HardwarePlantMarch`] it prices the
+    /// march over the sun-stopping bricks. Its passes compile on the first frame that asks.
+    HardwareTerrain,
 }
 
 impl SunPath {
     /// Whether the sun is traced in hardware where the device can.
     pub fn hardware(self) -> bool {
-        matches!(self, Self::Hardware | Self::HardwarePlantMarch)
+        matches!(self, Self::Hardware | Self::HardwarePlantMarch | Self::HardwareTerrain)
     }
 
     /// The mesh path's shade passes this sun draws with.
@@ -223,6 +228,7 @@ impl SunPath {
             Self::March => MeshSun::March,
             Self::Hardware => MeshSun::Hardware,
             Self::HardwarePlantMarch => MeshSun::HardwarePlantMarch,
+            Self::HardwareTerrain => MeshSun::HardwareTerrain,
         }
     }
 }
@@ -481,8 +487,10 @@ pub struct WorkCounts {
     /// Extra: the listed pixels' other texels (of them stamped cells'); taken from a
     /// neighbour; pixels under the cap; past the cap taken from a texel of its class, or with
     /// none shaded (`fallback`); shaded in full (within the cap and fallbacks); the cap's own
-    /// sun queries, those lost to a full shade after all, and those a full shade took; the sun
-    /// queries inside the full shades.
+    /// sun queries; of the probes that cast a ray and whose texel was then shaded in full, those
+    /// whose full shade did not take that ray (`probes_lost`: cast again, before FIX-R4 or under
+    /// [`RenderCore::set_recast_probes`]) and those it took instead of casting
+    /// (`probes_reused`); the sun rays cast inside the full shades (`extra_suns`).
     pub other: u32,
     pub other_stamped: u32,
     pub reused: u32,
@@ -664,6 +672,8 @@ pub struct RenderCore {
     floor_room_cap: u64,
     /// FAR-512: the mesh primary's extra pass split (its shades a texel a thread; default on).
     split_extra: bool,
+    /// FIX-R4: the debug switch [`RenderCore::set_recast_probes`] (default off).
+    recast_probes: bool,
     /// FAR-512: the plant shade split (its texels lit a texel a thread; default on).
     split_plants: bool,
     /// SKY-CUT: the slicer's sky fan per cell, shared with the mesh primary.
@@ -1474,6 +1484,7 @@ impl RenderCore {
             shade_cap_pinned: false,
             floor_room_cap: 0,
             split_extra: true,
+            recast_probes: false,
             split_plants: true,
             sky_cut,
             fine_sun,
@@ -1945,6 +1956,13 @@ impl RenderCore {
             Some(rtx) => rtx.sync_frame(gpu, mesh)?,
         };
         self.hw.remember_build(built);
+        // STEP4-MEASURE: the timing-only terrain sun compiles when first asked for (the app
+        // never asks; a no-op once compiled).
+        if sun == SunPath::HardwareTerrain
+            && let Some(rtx) = self.hw.rtx.as_mut()
+        {
+            rtx.prepare(gpu, &[sun.mesh_sun()])?;
+        }
         if let Some(rtx) = &self.hw.rtx {
             rtx.shade(mesh, sun.mesh_sun());
         }
@@ -2110,6 +2128,13 @@ impl RenderCore {
     /// picture; on by default) or draw it as one pass, as before.
     pub fn set_split_extra(&mut self, on: bool) {
         self.split_extra = on;
+    }
+
+    /// FIX-R4: a debug switch for A/B counts and timing. On, the mesh primary's capped extra
+    /// pass casts a probed texel's sun again in its full shade, as before FIX-R4; off (the
+    /// default), the full shade takes the probe's answer. The same picture.
+    pub fn set_recast_probes(&mut self, on: bool) {
+        self.recast_probes = on;
     }
 
     /// FAR-512: draw each animal tile only on the laps where it can be in view (on by
@@ -2718,6 +2743,7 @@ impl RenderCore {
             mesh.set_shade_cap(eff_cap);
             mesh.set_floor_room_cap(self.floor_room_cap);
             mesh.set_split_extra(self.split_extra);
+            mesh.set_recast_probes(self.recast_probes);
             let glyphs = look.stamped.then_some(passed);
             mesh.record_into(gpu, encoder, world, &self.cam_group, view, samples, size, out, glyphs, &inner)?;
         } else {
@@ -2791,7 +2817,10 @@ impl RenderCore {
             #[cfg(feature = "rtx")]
             let hw = match (&self.hw.rtx, &self.hw.pipes) {
                 (Some(rtx), Some(p)) if mesh_samples.is_some() && self.hw.drawn && !self.hw.plants_off => {
-                    p.plant_shade().map(|shade| life::PlantHw { shade, tlas: rtx.tlas(), epoch: self.hw.epoch })
+                    // STEP4-MEASURE: the timing-only terrain sun's plant shade is the
+                    // structures' own (compiled with its mesh passes, `MeshRtx::prepare`).
+                    let shade = if look.sun == SunPath::HardwareTerrain { rtx.terrain_plant_shade() } else { p.plant_shade() };
+                    shade.map(|shade| life::PlantHw { shade, tlas: rtx.tlas(), epoch: self.hw.epoch })
                 }
                 _ => None,
             };

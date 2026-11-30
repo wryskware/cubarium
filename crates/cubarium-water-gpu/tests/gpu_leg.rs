@@ -264,3 +264,45 @@ fn rain_infiltration_and_the_spring_agree_with_the_cpu() {
     books(&cpu, "cpu");
     books(&gpu, "gpu");
 }
+
+#[test]
+fn water_checkpoints_preserve_each_ticks_faces_and_frozen_reads() {
+    let Some(mut leg) = device() else { return };
+    let mut w = World::empty(still(64, 12, 8));
+    let mut last_q = Vec::new();
+    for tick in 0..6 {
+        w.apply(Command::AddWater { x: tick, y: 2, z: 0, volume_m3: 0.3333333333 });
+        water::begin(&mut w);
+        let before = w.water_digest();
+        let mut reads = 0;
+        let result = leg.step_with(&mut w, 3, Some(&mut |start| {
+            reads += 1;
+            assert_eq!(start.water_digest(), before);
+        })).unwrap();
+        assert_eq!(reads, 1);
+        assert!(result.overlapped_read);
+        assert_eq!(result.infiltration_columns, 0, "bedrock takes no water");
+        assert_eq!(result.scattered_cells, result.deltas as usize);
+        if leg.gpu().device.features().contains(wgpu::Features::MAPPABLE_PRIMARY_BUFFERS) {
+            assert_eq!(result.discharge_readback_bytes, 0);
+        }
+        let q = leg.water().unwrap().read_q(leg.gpu()).unwrap();
+        // Leave alternate checkpoints unread until they are replaced.
+        if tick % 2 == 0 {
+            let (x, z, _) = w.pipe_faces();
+            for (i, pair) in q.iter().enumerate() {
+                assert_eq!([x[i], z[i]], [f64::from(pair[0]), f64::from(pair[1])]);
+            }
+        }
+        last_q = q;
+        w.advance_tick();
+    }
+    // The last checkpoint has never been read. The world owns enough to save it after
+    // a backend switch or a device failure without submitting another command.
+    drop(leg);
+    let back = World::load(&w.save()).unwrap();
+    let (x, z, _) = back.pipe_faces();
+    for (i, pair) in last_q.iter().enumerate() {
+        assert_eq!([x[i], z[i]], [f64::from(pair[0]), f64::from(pair[1])]);
+    }
+}
