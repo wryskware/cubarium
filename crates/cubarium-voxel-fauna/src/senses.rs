@@ -297,8 +297,57 @@ impl Connectivity {
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct SavedCue {
     terrain: Option<u64>,
-    #[serde(with = "cubarium_voxel::statecodec::compact")]
+    #[serde(with = "saved_levels")]
     levels: Vec<(usize, f64)>,
+}
+
+/// Store gaps between sorted active cell indices. Group equal-significance
+/// bytes of the concentrations so disk compression can see their common
+/// prefixes while preserving every bit used by the next diffusion step.
+mod saved_levels {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize, Deserialize)]
+    struct Packed {
+        #[serde(with = "cubarium_voxel::statecodec::compact")]
+        gaps: Vec<usize>,
+        #[serde(with = "cubarium_voxel::statecodec::bytes")]
+        values: Vec<u8>,
+    }
+
+    pub(super) fn serialize<S: Serializer>(levels: &[(usize, f64)], serializer: S) -> Result<S::Ok, S::Error> {
+        let mut previous = 0;
+        let gaps = levels.iter().map(|&(cell, _)| {
+            let gap = cell - previous;
+            previous = cell;
+            gap
+        }).collect();
+        let mut values = vec![0; levels.len() * 8];
+        for (i, (_, level)) in levels.iter().enumerate() {
+            for (lane, byte) in level.to_le_bytes().into_iter().enumerate() {
+                values[lane * levels.len() + i] = byte;
+            }
+        }
+        Packed { gaps, values }.serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<(usize, f64)>, D::Error> {
+        use serde::de::Error;
+        let Packed { gaps, values } = Packed::deserialize(deserializer)?;
+        let count = gaps.len();
+        if count.checked_mul(8) != Some(values.len()) {
+            return Err(D::Error::custom("wrong number of saved cue concentrations"));
+        }
+        let mut cell = 0usize;
+        gaps.into_iter().enumerate().map(|(i, gap)| {
+            cell = cell.checked_add(gap).ok_or_else(|| D::Error::custom("saved cue cell out of range"))?;
+            if i > 0 && gap == 0 {
+                return Err(D::Error::custom("duplicate saved cue cell"));
+            }
+            let bytes = std::array::from_fn(|lane| values[lane * count + i]);
+            Ok((cell, f64::from_le_bytes(bytes)))
+        }).collect()
+    }
 }
 
 /// The ambient receptors' history between samples. The next phase is given by
