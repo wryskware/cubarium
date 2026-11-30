@@ -552,6 +552,12 @@ struct Runtime {
     flower_phase_slots: std::sync::OnceLock<std::collections::BTreeSet<u32>>,
     /// Face → slot in `Cover::faces`.
     index: FxHashMap<Face, u32>,
+    /// FIRST-TICK: face → slot for the reads of a layer not yet indexed (after a load, until
+    /// the plants' first step builds `index`): built on the first such read, so that a face
+    /// lookup is not a scan of every face (the animals' first tick after a load reads tens of
+    /// thousands of faces before the plants step). It answers what the scan answered (a face
+    /// is in one slot); dropped when `index` is built. Read only while `built` is false.
+    lookup: std::sync::OnceLock<FxHashMap<Face, u32>>,
     /// POLLINATION-2: the blooms, slot for slot ([`Cover::bloom_of`]).
     blooms: crate::bloom::BloomTree,
     extra: Vec<FaceExtra>,
@@ -607,6 +613,11 @@ impl PartialEq for Cover {
     }
 }
 
+/// FIRST-TICK-TESTS: a test switch, off: when on, an unindexed layer's face lookups scan
+/// every face as they did before FIRST-TICK (the old path the face map must answer).
+#[doc(hidden)]
+pub static FORCE_FACE_SCAN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// The side of a cell of [`Cover::wall_covered_in_cell`], in columns (a cache shape, not a knob).
 pub const WALL_CELL: u32 = 8;
 
@@ -626,11 +637,26 @@ impl Cover {
 
     /// The covered face at `face`, if any vine owns it.
     pub fn face(&self, face: Face) -> Option<&CoveredFace> {
-        if self.rt.built {
-            self.rt.index.get(&face).map(|&s| &self.faces[s as usize])
-        } else {
-            self.faces.iter().find(|c| c.face == face)
-        }
+        self.slot_any(face).map(|s| &self.faces[s])
+    }
+
+    /// FIRST-TICK tests: whether the layer is indexed, and the address of the unindexed
+    /// layer's face map when one is held (the same address after many reads: built once).
+    #[cfg(test)]
+    pub(crate) fn lookup_state(&self) -> (bool, Option<usize>) {
+        (self.rt.built, self.rt.lookup.get().map(|m| m as *const _ as usize))
+    }
+
+    /// The face → slot map of a layer not yet indexed ([`Runtime::lookup`]).
+    fn unbuilt_lookup(&self) -> &FxHashMap<Face, u32> {
+        self.rt.lookup.get_or_init(|| {
+            let mut m = FxHashMap::with_capacity_and_hasher(self.faces.len(), Default::default());
+            for (s, c) in self.faces.iter().enumerate() {
+                // The scan's answer is the first slot holding the face.
+                m.entry(c.face).or_insert(s as u32);
+            }
+            m
+        })
     }
 
     /// **The flowers** (the beacon export, S3 of the senses pass): every covered face in
@@ -697,8 +723,10 @@ impl Cover {
     fn slot_any(&self, face: Face) -> Option<usize> {
         if self.rt.built {
             self.rt.index.get(&face).map(|&s| s as usize)
-        } else {
+        } else if FORCE_FACE_SCAN.load(std::sync::atomic::Ordering::Relaxed) {
             self.faces.iter().position(|c| c.face == face)
+        } else {
+            self.unbuilt_lookup().get(&face).map(|&s| s as usize)
         }
     }
 
@@ -867,6 +895,7 @@ impl Cover {
         let faces: Vec<Face> = self.faces.iter().map(|c| c.face).collect();
         self.rt.blooms.rebuild(blooms, &faces);
         let rt = &mut self.rt;
+        rt.lookup.take();
         rt.index.clear();
         rt.index.reserve(self.faces.len());
         rt.extra.clear();
@@ -912,6 +941,7 @@ impl Cover {
         if let Some(flowers) = self.rt.flower_phase_slots.get_mut() {
             if cf.spur == SpurPhase::Flower { flowers.insert(slot); }
         }
+        self.rt.lookup.take();
         self.rt.index.insert(cf.face, slot);
         self.faces.push(cf);
         let faces = &self.faces;
@@ -982,6 +1012,7 @@ impl Cover {
             self.rt.listed.push(slot as u32);
             self.rt.listed.push(last as u32);
         }
+        self.rt.lookup.take();
         let cf = self.faces.swap_remove(slot);
         self.rt.extra.swap_remove(slot);
         self.rt.index.remove(&cf.face);
@@ -1611,6 +1642,7 @@ pub(crate) fn prep(flora: &mut Flora, world: &World) {
         sky,
         ..
     } = flora;
+    let cover: &mut Cover = cover;
     cover.ensure_built(config.vine_bloom_shape());
     cover.unslice();
     if cover.faces.is_empty() && cover.vines.is_empty() {
@@ -1766,6 +1798,7 @@ pub(crate) fn prep_slice(flora: &mut Flora, world: &World, map: &crate::spread::
         sky,
         ..
     } = flora;
+    let cover: &mut Cover = cover;
     cover.ensure_built(config.vine_bloom_shape());
     cover.slice_by(map);
     cover.rt.stepping = Some((k, Vec::new()));
@@ -2099,7 +2132,7 @@ fn seep_wants(
 /// The drink's credit: a vine's share of what each of its cells gave up; `seep` for a
 /// face's wall-cell want ([`drink_wants`]'s split).
 pub(crate) fn drink_credit(flora: &mut Flora, vi: usize, got: f64, seep: bool) {
-    let cover = &mut flora.cover;
+    let cover: &mut Cover = &mut flora.cover;
     cover.rt.aux[vi].drank += got;
     if seep {
         cover.rt.session_seep_m3 += got;
@@ -2116,7 +2149,7 @@ pub(crate) fn vine_ids(flora: &Flora) -> impl Iterator<Item = VineId> + '_ {
 /// A planned drink's shortfall off vine `id`'s `drank_m3`, if the vine still stands (the
 /// overlapped tick's settle; `step.rs`). Vines are sorted by id.
 pub(crate) fn drink_debit(flora: &mut Flora, id: VineId, debit: f64, seep: bool) {
-    let cover = &mut flora.cover;
+    let cover: &mut Cover = &mut flora.cover;
     if seep {
         cover.rt.session_seep_m3 -= debit;
     } else {
@@ -2130,7 +2163,7 @@ pub(crate) fn drink_debit(flora: &mut Flora, id: VineId, debit: f64, seep: bool)
 
 /// After the drink's split: the vines' `drank_m3`.
 pub(crate) fn drink_done(flora: &mut Flora) {
-    let cover = &mut flora.cover;
+    let cover: &mut Cover = &mut flora.cover;
     if cover.rt.stepping.is_some() {
         // PLANT-SPREAD F: the slice's vines only; every other one's is its own last step's.
         for vi in cover.stepping_vines() {
@@ -2161,6 +2194,7 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
         ledger,
         ..
     } = flora;
+    let cover: &mut Cover = cover;
     cover.ensure_built(config.vine_bloom_shape());
     if cover.vines.is_empty() {
         cover.contest_queue.clear();
@@ -2897,7 +2931,7 @@ impl Flora {
         self.crowns.touched.restart();
         let leafiness = ((lot.organic - vc.runner_mass) / vc.leaf_mass).clamp(0.0, 1.0);
         let reserve = (lot.organic - vc.runner_mass - leafiness * vc.leaf_mass).max(0.0);
-        let cover = &mut self.cover;
+        let cover: &mut Cover = &mut self.cover;
         let id = cover.next_vine;
         cover.next_vine += 1;
         let lineage = cover.next_lineage;
@@ -2948,7 +2982,7 @@ impl Flora {
         self.crowns.touched.restart();
         let view = world.view();
         let c = view.config;
-        let cover = &mut self.cover;
+        let cover: &mut Cover = &mut self.cover;
         cover.ensure_built(self.config.vine_bloom_shape());
         let vc = &self.config.latticevine;
         let root = seed.root;
@@ -3016,7 +3050,7 @@ impl Flora {
         self.crowns.touched.restart();
         let view = world.view();
         let c = view.config;
-        let cover = &mut self.cover;
+        let cover: &mut Cover = &mut self.cover;
         cover.ensure_built(self.config.vine_bloom_shape());
         let vc = &self.config.latticevine;
         let Some(vi) = vine_at(&cover.vines, vine) else {
@@ -3070,7 +3104,7 @@ impl Flora {
             return None;
         }
         let vc = &self.config.latticevine;
-        let cover = &mut self.cover;
+        let cover: &mut Cover = &mut self.cover;
         cover.ensure_built(self.config.vine_bloom_shape());
         let s = cover.slot_of(face)?;
         self.crowns.touched.face(s);
@@ -3150,7 +3184,7 @@ impl Flora {
         }
         let e = self.config.latticevine.energy_density;
         let length = if phase == SpurPhase::Flower { self.config.latticevine.flower_s } else { self.config.latticevine.fruit_s };
-        let cover = &mut self.cover;
+        let cover: &mut Cover = &mut self.cover;
         cover.ensure_built(self.config.vine_bloom_shape());
         let Some(s) = cover.slot_of(face) else {
             return false;
@@ -3221,7 +3255,7 @@ impl Flora {
     /// visiting several faces of one bloom at once visits the bloom once
     /// ([`Cover::bloom_of`]).
     pub fn visit_face(&mut self, face: Face) -> bool {
-        let cover = &mut self.cover;
+        let cover: &mut Cover = &mut self.cover;
         cover.ensure_built(self.config.vine_bloom_shape());
         let Some(s) = cover.slot_of(face) else {
             return false;
@@ -3245,7 +3279,7 @@ impl Flora {
             return None;
         }
         let e = self.config.latticevine.energy_density;
-        let cover = &mut self.cover;
+        let cover: &mut Cover = &mut self.cover;
         cover.ensure_built(self.config.vine_bloom_shape());
         let s = cover.slot_of(face)?;
         self.crowns.touched.face(s);

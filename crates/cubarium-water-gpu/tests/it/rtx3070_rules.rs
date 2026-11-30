@@ -4,7 +4,7 @@
 //! storage buffers a stage, fewer than the renderer's 13, so each kernel is held to that too.
 
 #[allow(dead_code)]
-#[path = "../../cubarium-gpu/src/wgpu_backend/rtx3070_rules.rs"]
+#[path = "../../../cubarium-gpu/src/wgpu_backend/rtx3070_rules.rs"]
 mod rtx3070_rules;
 
 /// The water's loops that return from inside: all of them were in the module (fb07cb04,
