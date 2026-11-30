@@ -14,6 +14,7 @@
 //! thread, phase by phase). `slice_work=1` prints ground and seed membership work per tick.
 //! `save_out=DIR` writes the whole world there after the counted window (before `bio` and
 //! `serial`), for comparing two builds' worlds file by file.
+//! `force_written=1` checks every sleeping column against its stored fills.
 
 #![recursion_limit = "256"]
 
@@ -264,6 +265,7 @@ fn window(sim: &mut Sim, ticks: u64, raining: bool, label: &str, slice_work: boo
     profile::reset();
     let mut act = cubarium_voxel_fauna::act_profile::Window::default();
     let s0 = sim.world().water_sleep_stats();
+    let mut max_reads = [0; 4];
     let mut due_sum: BTreeMap<String, u64> = BTreeMap::new();
     let (mut wall, mut cpu) = ([0.0f64; 2], [0.0f64; 2]);
     let mut n = [0u64; 2];
@@ -300,6 +302,9 @@ fn window(sim: &mut Sim, ticks: u64, raining: bool, label: &str, slice_work: boo
         let previous = slice_work.then(membership);
         let (t, c) = (Instant::now(), cpu_ms());
         sim.step();
+        for (max, reads) in max_reads.iter_mut().zip(sim.world().water_sleep_work().fill_reads) {
+            *max = (*max).max(reads);
+        }
         by_step[step] = by_step[step].min(t.elapsed().as_secs_f64() * 1e3);
         if let Some(previous) = previous {
             let now = membership();
@@ -440,6 +445,10 @@ fn window(sim: &mut Sim, ticks: u64, raining: bool, label: &str, slice_work: boo
         d(s0.wet_cells, s1.wet_cells) / subs,
         d(s0.skipped_cells, s1.skipped_cells) / subs
     );
+    let work = sim.world().water_sleep_work();
+    println!("sleep checks in the last four substeps: fill reads {:?}, pools shared {:?}",
+        work.fill_reads, work.pools_shared);
+    println!("sleep checks: maximum fill reads by substep over the window {max_reads:?}");
     println!(
         "sleep: pool members shared {:.0}  pool builds {:.3}  pool wakes {:.2}",
         d(s0.pooled, s1.pooled) / subs,
@@ -478,6 +487,7 @@ fn main() -> Result<()> {
     let mut sim = create::ready_sim(prepared.world, prepared.flora, prepared.fauna, exec.sim_config());
     create::set_water_every(&mut sim, exec.water_every);
     create::open_closed_outlet(&mut sim);
+    sim.world_mut().force_water_written(get("force_written", 0) != 0);
     sim.world_mut().set_water_backend(WaterBackend::Cpu);
     let c = sim.world().config().clone();
     println!("world {}x{}x{} at tick {}; sim threads {}; overlap {}", c.width, c.height, c.depth, sim.world().tick(), sim.config().threads, sim.config().overlap);
