@@ -67,7 +67,7 @@ pub(super) fn observe_and_decide<'s>(
     wants_tail: &[bool],
     clock: crate::observe_v3::Clock,
     v2_cone: &[bool; Founder::COUNT],
-    blooms: &Option<crate::flight::Blooms>,
+    blooms: Option<&crate::flight::Blooms>,
     hunters_here: bool,
     predation_occupancy: Option<crate::senses::Occ<'s>>,
     cone_occupancy: Option<crate::senses::Occ<'s>>,
@@ -127,7 +127,7 @@ pub(super) fn observe_and_decide<'s>(
                     senses,
                     occupancy,
                     full_observation[i] || wants_tail[i],
-                    blooms.as_ref(),
+                    blooms,
                     wants_tail[i].then_some(clock),
                 ),
             };
