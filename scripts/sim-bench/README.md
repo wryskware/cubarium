@@ -34,6 +34,22 @@ Outputs: `<main checkout>/runs/sim-bench/<stamp>-<base8>-<tip8>/run/`: `table.tx
 windows), `build-<sha>.log`, `host.json`, `manifest.json`, `arms.json`; marker `SIM_BENCH_DONE` or
 `SIM_BENCH_FAILED` (with the reason). `prep/` holds what was staged; `spec.json` the job.
 
+## Timing the GPU water route
+
+```sh
+scripts/sim-bench/submit.py --water gpu --base main --tip main
+```
+
+The job builds each commit's own probe, checks each binary for two measured ticks on the
+shared 5090 lane, then takes the exclusive timing phase once for all dry and rainy arms.
+Each arm uses one L3 group and defaults to 12 sim threads on the desktop. The host CPU
+is shared. Read the two base timings and the load averages in `arms.json` together.
+
+The GPU route requires GPU-LEG clocks. An incomplete arm, a CPU fallback on any measured
+tick, or a device other than the RTX 5090 fails the run. The table reports the full WaterLeg,
+device time, readback wait and each measured water CPU phase. Device time overlaps biology.
+Use `--no-submit` to inspect the spec and the exact arm commands, including knob overrides.
+
 ## What it runs
 
 - **Probe:** `crates/cubarium/examples/gpu_water_probe.rs` (GPU-WATER-D's, extended here with

@@ -654,6 +654,54 @@ impl RouteStart {
     }
 }
 
+/// **A breadth-first route field grown on demand** (TICK-TAIL-2): [`RouteGraph::distances`]'s
+/// search from one node out to `max_steps`, in its order (a node found gets its parent's
+/// distance plus one; a node at `max_steps` is not expanded), run only until the nodes asked
+/// for are found. BFS finds each node at its final distance, so what it holds is what the
+/// whole field holds for every node it has found, and a node it never finds before the search
+/// runs dry is outside the whole field too.
+struct Breadth {
+    /// The found nodes' distances plus one, by node (0: not found).
+    dist: Vec<u32>,
+    queue: Vec<u32>,
+    head: usize,
+    max_steps: u32,
+}
+
+impl Breadth {
+    fn new(graph: &RouteGraph, from: usize, max_steps: u32) -> Breadth {
+        let mut dist = vec![0u32; graph.faces.len()];
+        dist[from] = 1;
+        Breadth { dist, queue: vec![from as u32], head: 0, max_steps }
+    }
+
+    /// The distance of node `j` in steps, if found.
+    fn get(&self, j: usize) -> Option<u32> {
+        self.dist.get(j).and_then(|&d| d.checked_sub(1))
+    }
+
+    /// Grow the search until every node of `nodes` is found or it runs dry.
+    fn reach_all(&mut self, graph: &RouteGraph, nodes: &[usize]) {
+        let mut left = nodes.iter().filter(|&&j| self.get(j).is_none()).count();
+        while left > 0 && let Some(&i) = self.queue.get(self.head) {
+            self.head += 1;
+            let i = i as usize;
+            let d = self.dist[i] - 1;
+            if d >= self.max_steps {
+                continue;
+            }
+            for j in graph.row(i) {
+                if self.dist[j] == 0 {
+                    self.dist[j] = d + 2;
+                    self.queue.push(j as u32);
+                    // `left` counted a node listed twice twice: take it off as often.
+                    left -= nodes.iter().filter(|&&n| n == j).count();
+                }
+            }
+        }
+    }
+}
+
 fn route_start<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &VoxelView<'_>) -> Option<RouteStart> {
     let cfg = fauna.layer().config.hunt;
     if !cfg.reachable_only {
@@ -1193,9 +1241,11 @@ fn flower_ambush<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &
             .then(x.1.z.total_cmp(&y.1.z))
     });
     // The graph refresh and start node now, as `route_from` would; the field only once a
-    // flower needs it (the wait beside a flower does not).
-    let mut start = route_start(fauna, i, view);
-    let mut route: Option<Route> = None;
+    // flower needs it (the wait beside a flower does not), and then grown only as far as the
+    // flowers' nodes need (TICK-TAIL-2, [`Breadth`]: the whole field's distances for every
+    // node the pick reads; it was the whole field, 10-22 ms for one lanternjaw on World 5).
+    let start = route_start(fauna, i, view);
+    let mut field: Option<Breadth> = None;
     for (d, b) in flowers {
         if d <= radius && (b.y_m - a.pose.y_m).abs() <= light_m {
             let m = &mut fauna.me_mut(i).hunt;
@@ -1209,28 +1259,33 @@ fn flower_ambush<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &
                 feed: 1.0,
             });
         }
-        if let Some(s) = start.take() {
-            route = Some(s.route());
+        if let Some(r) = &start && field.is_none() {
+            field = Some(Breadth::new(&r.graph, r.from, r.steps));
         }
-        let goal = if let Some(r) = &route {
-            let pick = |nodes: &mut dyn Iterator<Item = usize>| {
-                nodes
-                    .filter_map(|j| {
-                        let &fd = r.field.get(&j)?;
-                        let site = r.graph.faces[j];
-                        let (x, z) = r.graph.centre(j);
-                        let (dx, dz) = ring.delta((x, z), (b.x, b.z));
-                        let d = dx.hypot(dz);
-                        (d <= radius && (b.y_m - crate::surface_m(site.y, v)).abs() <= light_m)
-                            .then_some((d, fd, r.graph.node_key(j), j))
-                    })
+        let goal = if let (Some(r), Some(field)) = (&start, field.as_mut()) {
+            // The nodes the pick may take: within `radius` of the flower, in its light's reach
+            // in height (PATH-S6: read off the columns about it, not the whole field).
+            let near = |j: usize| {
+                let site = r.graph.faces[j];
+                let (x, z) = r.graph.centre(j);
+                let (dx, dz) = ring.delta((x, z), (b.x, b.z));
+                let d = dx.hypot(dz);
+                (d <= radius && (b.y_m - crate::surface_m(site.y, v)).abs() <= light_m).then_some(d)
+            };
+            let pick = |found: &mut dyn Iterator<Item = (usize, u32)>| {
+                found
+                    .filter_map(|(j, fd)| near(j).map(|d| (d, fd, r.graph.node_key(j), j)))
                     .min_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)).then(x.2.cmp(&y.2)))
                     .map(|(_, _, _, j)| j)
             };
-            // PATH-S6: the field's nodes within `radius` of the flower, read off the columns
-            // about it, not the whole field (the pick is a strict order, so the same).
-            let j = pick(&mut r.graph.nodes_around((b.x, b.z), radius));
-            debug_assert_eq!(j, pick(&mut r.field.keys().copied()), "PATH-S6: the ambush node picked off the columns differs from the scan of the field");
+            let nodes: Vec<usize> = r.graph.nodes_around((b.x, b.z), radius).filter(|&j| near(j).is_some()).collect();
+            field.reach_all(&r.graph, &nodes);
+            let j = pick(&mut nodes.iter().filter_map(|&j| field.get(j).map(|fd| (j, fd))));
+            #[cfg(debug_assertions)]
+            {
+                let whole = r.graph.distances(r.from, r.steps);
+                debug_assert_eq!(j, pick(&mut whole.iter().map(|(&j, &fd)| (j, fd))), "TICK-TAIL-2: the ambush node off the grown field differs from the scan of the whole field");
+            }
             j.map(|j| (r.graph.centre(j), Some(j)))
         } else if !fauna.layer().config.hunt.reachable_only && (b.y_m - a.pose.y_m).abs() <= light_m {
             Some(((b.x, b.z), None))
@@ -1238,7 +1293,7 @@ fn flower_ambush<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &
             None
         };
         let Some((patch, node)) = goal else { continue };
-        let go = match (&route, node) {
+        let go = match (&start, node) {
             (Some(r), Some(j)) => waypoint(fauna, i, &r.graph, r.from, j, r.steps),
             _ => patch,
         };
@@ -1443,25 +1498,35 @@ fn catch_foray<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &Vo
         m.samples = 0;
         return None;
     }
-    let route = route_from(fauna, i, view);
+    // TICK-TAIL-2: the route field is grown only as far as the targets' nodes need
+    // ([`Breadth`]): the same breadth-first search in the same order, stopped once every node
+    // the pick below can read is found (a node's distance is final when it is found), so each
+    // pick reads the distances the whole field held. It was the whole field out to `steps`
+    // (World 5: 7-12 ms for one hungry seedporter, every 5 ticks).
+    let route = route_start(fauna, i, view);
+    let mut field = route.as_ref().map(|r| Breadth::new(&r.graph, r.from, r.steps));
     let h = phys.active_hunter()?;
     let g = phys.body_at(a.body);
     for (_, target) in targets {
         let reach = (h.jaw_forward_length_fraction + h.strike_reach_length_fraction)*g.length_m;
-        let goal = if let Some(r) = &route {
-            let pick = |nodes: &mut dyn Iterator<Item = usize>| nodes.filter_map(|j| {
-                let &fd = r.field.get(&j)?;
+        let goal = if let (Some(r), Some(field)) = (&route, field.as_mut()) {
+            // The nodes the pick may take: within the strike's reach of the target, in its
+            // height band (PATH-S6: read off the columns about it, not the whole field).
+            let near = |j: usize| {
                 let (x, z) = r.graph.centre(j);
                 let (dx, dz) = ring.delta((x, z), (target.x, target.z));
                 let dy = target.y_m - crate::surface_m(r.graph.faces[j].y, view.config.voxel_m);
-                (dx.hypot(dz) <= reach && dy <= phys.catch_ceiling_m
-                    && dy.abs() <= h.strike_height_m(&g))
-                    .then_some((fd, r.graph.node_key(j), j))
-            }).min().map(|(_, _, j)| j);
-            // PATH-S6: the field's nodes within the strike's reach of the target, read off
-            // the columns about it, not the whole field (the pick is a strict order).
-            let j = pick(&mut r.graph.nodes_around((target.x, target.z), reach));
-            debug_assert_eq!(j, pick(&mut r.field.keys().copied()), "PATH-S6: the catch node picked off the columns differs from the scan of the field");
+                dx.hypot(dz) <= reach && dy <= phys.catch_ceiling_m && dy.abs() <= h.strike_height_m(&g)
+            };
+            let nodes: Vec<usize> = r.graph.nodes_around((target.x, target.z), reach).filter(|&j| near(j)).collect();
+            field.reach_all(&r.graph, &nodes);
+            let j = nodes.iter().filter_map(|&j| field.get(j).map(|fd| (fd, r.graph.node_key(j), j))).min().map(|(_, _, j)| j);
+            #[cfg(debug_assertions)]
+            {
+                let whole = r.graph.distances(r.from, r.steps);
+                let scan = whole.iter().filter(|&(&j, _)| near(j)).map(|(&j, &fd)| (fd, r.graph.node_key(j), j)).min().map(|(_, _, j)| j);
+                debug_assert_eq!(j, scan, "TICK-TAIL-2: the catch node off the grown field differs from the scan of the whole field");
+            }
             j.map(|j| waypoint(fauna, i, &r.graph, r.from, j, r.steps))
         } else if !cfg.reachable_only {
             Some((target.x, target.z))
@@ -1486,3 +1551,7 @@ mod lazy_route_tests;
 #[cfg(test)]
 #[path = "path_s6_hunt_tests.rs"]
 mod path_s6_hunt_tests;
+
+#[cfg(test)]
+#[path = "tick_tail_2_breadth_indep_tests.rs"]
+mod tick_tail_2_breadth_indep_tests;

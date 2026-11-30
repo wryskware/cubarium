@@ -628,10 +628,10 @@ mod tests {
             let mut values = [0; 7];
             let lines = table.dump(&values).unwrap();
             let cell = crate::registry::dump_cell(&lines, &table.rows()[0]);
-            let markdown = format!("| `toy.*` | {cell} | - |");
-            assert!(table.defaults_moved_since(&values, &markdown).unwrap().is_empty());
+            let record = format!("toy.*\t{cell}");
+            assert!(table.defaults_moved_since(&values, &record).unwrap().is_empty());
             values[6] = 1;
-            assert_eq!(table.defaults_moved_since(&values, &markdown).unwrap().len(), 1);
+            assert_eq!(table.defaults_moved_since(&values, &record).unwrap().len(), 1);
         }
 
         #[test]
@@ -724,7 +724,7 @@ mod tests {
         /// showing today's values names nothing, and one with no `toy.*` row is an error.
         #[test]
         fn the_guard_names_a_default_that_moved_since_the_dump() {
-            let row = |path: &str, v: &str| format!("| `{path}` | {v} | - | (-inf, inf) |  | - | placeholder | a toy knob |\n");
+            let row = |path: &str, v: &str| format!("{path}\t{v}\n");
             let table = table();
             let now = table.dump(&New::default()).unwrap();
             let shown = |path: &str| now.iter().find(|l| l.path == path).unwrap().value.clone();
@@ -735,7 +735,7 @@ mod tests {
             assert_eq!(moved.len(), 2, "{moved:?}");
             assert!(moved[0].starts_with("`toy.rate`") && moved[0].contains("retired default"), "{}", moved[0]);
             assert!(moved[1].starts_with("`toy.cap`") && moved[1].contains(".retired(&[2.0])"), "{}", moved[1]);
-            assert!(table.defaults_moved_since(&New::default(), "| `other.x` | 1 |").is_err());
+            assert!(table.defaults_moved_since(&New::default(), "other.x\t1").is_err());
         }
 
         #[test]

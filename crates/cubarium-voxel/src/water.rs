@@ -1001,8 +1001,20 @@ pub(crate) fn deliver_sky_on(w: &mut World, event_rate_m_per_s: f64, cloud_m3: f
         if !(per_column > 0.0) && !(cloud_m3 > 0.0) {
             return Fell::default();
         }
-        let targets = sky_cell_bands(w, threads);
-        let n_targets: usize = targets.iter().map(Vec::len).sum();
+        // On the device route only the count enters the reservation. A column with
+        // a void, non-full ceiling has a target somewhere in its sky run, even if
+        // the first cell with room is the ceiling itself.
+        let (targets, n_targets) = if w.sky_capture.is_some() {
+            let plane = w.config.water_grid().plane();
+            let ceiling = (w.config.height as usize - 1) * plane;
+            let count = w.material[ceiling..].iter().zip(&w.free[ceiling..])
+                .filter(|(m, f)| !m.is_solid() && **f < 1.0).count();
+            (Vec::new(), count)
+        } else {
+            let targets = sky_cell_bands(w, threads);
+            let count = targets.iter().map(Vec::len).sum();
+            (targets, count)
+        };
         if n_targets == 0 {
             return Fell::default();
         }

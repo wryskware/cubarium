@@ -328,7 +328,7 @@ fn a_capped_full_shade_takes_its_probed_sun() {
 
 /// A rig whose renderer draws plants as models (2x supersample, the default), on a device
 /// opened with ray queries allowed when `rtx`.
-fn plant_rig(rtx: bool) -> Option<Rig> {
+pub(super) fn plant_rig(rtx: bool) -> Option<Rig> {
     crate::wgpu_backend::allow_ray_queries(rtx);
     let opened = Gpu::open();
     crate::wgpu_backend::allow_ray_queries(false);
@@ -346,7 +346,7 @@ fn plant_rig(rtx: bool) -> Option<Rig> {
 }
 
 /// Stage `scene` with `cells` as the plant pass's list (one still plant) and draw a walk frame.
-fn load_plants(rig: &mut Rig, scene: &Scene, cells: &[[u32; 4]]) {
+pub(super) fn load_plants(rig: &mut Rig, scene: &Scene, cells: &[[u32; 4]]) {
     rig.key += 1;
     let p = rig.r.params();
     let ok = rig.r.stage([rig.key; SLOW_PLANES], |st| {
@@ -371,7 +371,7 @@ fn load_plants(rig: &mut Rig, scene: &Scene, cells: &[[u32; 4]]) {
 /// at y 2 over x 4..36, z 4..20 with a gap, columns 2..7 tall from a fixed LCG; and, when
 /// `roof`, a terrain roof at y 9 over x 10..22, z 6..14 whose shadow (the sun is toward +x,
 /// up, -z) falls on part of the grove.
-fn grove(roof: bool) -> (Scene, Vec<[u32; 4]>) {
+pub(super) fn grove(roof: bool) -> (Scene, Vec<[u32; 4]>) {
     let mut s = Scene::empty().floor();
     let mut cells = Vec::new();
     let mut put = |s: &mut Scene, x: u32, y: u32, z: u32| {
@@ -531,11 +531,11 @@ fn counting_set_before_the_first_mesh_frame_counts_it() {
 // --- 4. animal lap culling ----------------------------------------------------------------
 
 /// A one-cell tile of model `first`, axes `axes`, anchor `pos`, sphere `centre`, `radius`.
-fn tile(first: u32, pos: [f32; 3], axes: [[f32; 3]; 3], centre: [f32; 3], radius: f32, pose: [f32; 4]) -> FigureTile {
+pub(super) fn tile(first: u32, pos: [f32; 3], axes: [[f32; 3]; 3], centre: [f32; 3], radius: f32, pose: [f32; 4]) -> FigureTile {
     FigureTile { first, count: 1, pos, axes, centre, radius, pose, palette: 0, bones: None }
 }
 
-const UPRIGHT: [[f32; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+pub(super) const UPRIGHT: [[f32; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 
 /// The animals for the culling test (W 40). Models: 0 a cell at the anchor; 1 a cell 40 cells
 /// along -z; 2 a body (torso) cell at the anchor.

@@ -353,12 +353,23 @@ fn overlap_off_is_the_chained_tick() {
     let (mut w, mut fl, mut fa) = (world.clone(), flora.clone(), fauna.clone());
     let mut sim = Sim::new(world, flora, fauna, config(1, false), None);
     assert!(!sim.config().overlap);
+    let mut backend = cubarium_voxel_sim::WaterBackendState::default();
     for _ in 0..30 {
-        cubarium_voxel::water::step(&mut w, 1);
+        sim.step();
+        match sim.water_backend().ran {
+            cubarium_voxel_sim::GpuRan::No => cubarium_voxel::water::step(&mut w, 1),
+            cubarium_voxel_sim::GpuRan::Yes => {
+                cubarium_voxel::water::begin(&mut w);
+                assert_eq!(backend.step(&mut w), cubarium_voxel_sim::GpuRan::Yes);
+                if w.water_due() {
+                    cubarium_voxel::water::slow_phases(&mut w, 1);
+                }
+            }
+            cubarium_voxel_sim::GpuRan::WeatherOnly => panic!("GPU failed during the chained tick"),
+        }
         fl.step_clocked(&mut w, 1);
         fa.step(&w, &mut fl);
         w.advance_tick();
-        sim.step();
     }
     let (sw, sf, sa) = sim.layers();
     assert_eq!(sf.view().stands.len(), fl.view().stands.len());

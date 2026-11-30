@@ -1433,3 +1433,13 @@ fn a_laying_bellwings_scores_ride_her_cohort_to_her_emerging_young() {
 mod still_rest_34_larva_indep;
 #[path = "still_rest_emerge_indep_tests.rs"]
 mod still_rest_emerge_indep;
+#[path = "eco_bw_spread_tests.rs"]
+mod eco_bw_spread;
+#[path = "eco_bw_feed_tests.rs"]
+mod eco_bw_feed;
+#[path = "eco_bw_indep_tests.rs"]
+mod eco_bw_indep;
+#[path = "eco_bw_2_tests.rs"]
+mod eco_bw_2;
+#[path = "eco_bw_indep2_tests.rs"]
+mod eco_bw_indep2;

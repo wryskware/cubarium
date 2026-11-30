@@ -182,7 +182,7 @@ struct MsCount {
     pad0: u32,
     pad1: u32,
     pad2: u32,
-    n: array<atomic<u32>, 28>,
+    n: array<atomic<u32>, 48>,
 }
 @group(2) @binding(14) var<storage, read_write> msCount: MsCount;
 const MS_N_MAIN = 0u;           // shade: pixels whose main texel was shaded
@@ -208,6 +208,19 @@ const MS_N_LISTED_TEXELS = 18u; // distinct non-sky texels in the pixels shade a
 
 fn msTally(i: u32, k: u32) {
     if (msCount.on != 0u && k != 0u) { atomicAdd(&msCount.n[i], k); }
+}
+// SUN-MAP-READ: of each pass's sun asks (`rcSun`: `rcLit`'s and the cap's probes), those put
+// to the world sun map and those it answered (the rest cast the ray); zero with the map off.
+const MS_N_SHADE_MAP_ASKS = 24u;
+const MS_N_SHADE_MAPPED = 25u;
+const MS_N_EXTRA_MAP_ASKS = 26u;
+const MS_N_EXTRA_MAPPED = 27u;
+// SUN-MAP-SHARE: the asks the map was unsure of, by why and by what the ray then found
+// (`rcore.wgsl` `RC_SM_WHYS`, eight each).
+const MS_N_SHADE_WHY = 28u;
+const MS_N_EXTRA_WHY = 36u;
+fn msTallyWhy(first: u32) {
+    for (var i = 0u; i < 8u; i++) { msTally(first + i, RC_SM_WHYS[i]); }
 }
 
 // Each pixel's main texel as the surface output keys it (cell; texel and kind, then its
@@ -429,6 +442,9 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
         msTally(MS_N_LISTED, select(0u, 1u, g.known > 1));
         msTally(MS_N_LISTED_TEXELS, select(0u, u32(g.known), listed));
         msTally(MS_N_SHADE_SUNS, RC_SUNS);
+        msTally(MS_N_SHADE_MAP_ASKS, RC_SM_ASKS);
+        msTally(MS_N_SHADE_MAPPED, RC_SM_MAPPED);
+        msTallyWhy(MS_N_SHADE_WHY);
     }
     if (listed) {
         let i = atomicAdd(&msList.head.count, 1u);
@@ -550,7 +566,9 @@ fn msSunCast(h: MsHit) -> bool {
 // The sun `rcLit` gives this texel (its own march; -1 unlit, as `RC_SUN` is left).
 fn msSun(h: MsHit, f: RcFace) -> f32 {
     var sun = select(-1.0, 0.0, LIT);
-    if (msSunCast(h)) { sun = rcSun(f.pc, h.c + h.n); }
+    if (msSunCast(h)) {
+        sun = rcSun(f.pc, h.c + h.n);
+    }
     return sun;
 }
 
@@ -714,6 +732,9 @@ fn extra(@builtin(global_invocation_id) gid: vec3<u32>) {
         msTally(MS_N_PROBES_LOST, nLost);
         msTally(MS_N_PROBES_REUSED, RC_SUNS_TAKEN);
         msTally(MS_N_EXTRA_SUNS, RC_SUNS);
+        msTally(MS_N_EXTRA_MAP_ASKS, RC_SM_ASKS);
+        msTally(MS_N_EXTRA_MAPPED, RC_SM_MAPPED);
+        msTallyWhy(MS_N_EXTRA_WHY);
     }
 }
 
@@ -822,6 +843,9 @@ fn extraJob(@builtin(global_invocation_id) gid: vec3<u32>) {
         msTally(MS_N_JOBS, 1u);
         msTally(MS_N_SHADED, 1u);
         msTally(MS_N_EXTRA_SUNS, RC_SUNS);
+        msTally(MS_N_EXTRA_MAP_ASKS, RC_SM_ASKS);
+        msTally(MS_N_EXTRA_MAPPED, RC_SM_MAPPED);
+        msTallyWhy(MS_N_EXTRA_WHY);
     }
 }
 

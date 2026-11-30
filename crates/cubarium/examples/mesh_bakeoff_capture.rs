@@ -53,6 +53,7 @@ const LOOK: CoreLook = CoreLook {
     water_screen: None,
     water_weather: None,
     // RTX-APP: these arms set the mesh path's sun themselves; the core marches.
+    sun_map: false,
     sun: cubarium_gpu::wgpu_backend::render_core::SunPath::March,
 };
 

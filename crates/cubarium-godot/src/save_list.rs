@@ -78,19 +78,24 @@ pub(crate) fn send(root: PathBuf, read: fn(&Path) -> Value) -> u64 {
 
 /// The listing for `ticket`, once; never waits.
 pub(crate) fn take(ticket: u64) -> Taken {
+    take_at(ticket, Instant::now())
+}
+
+/// [`take`] as at `now`. The ticket asked for is looked up before the old listings are
+/// forgotten: a reading that took longer than [`KEEP`] goes to the asker still waiting for it.
+fn take_at(ticket: u64, now: Instant) -> Taken {
     let mut lists = LISTS.lock().unwrap_or_else(|e| e.into_inner());
-    forget_old(&mut lists, Instant::now());
-    let Some(at) = lists.asked.iter().position(|a| a.ticket == ticket) else {
-        return Taken::Unknown;
+    let taken = match lists.asked.iter().position(|a| a.ticket == ticket) {
+        None => Taken::Unknown,
+        Some(at) if matches!(&lists.asked[at].listing, Listing::Reading(t) if !t.is_finished()) => Taken::Pending,
+        Some(at) => match lists.asked.remove(at).listing {
+            Listing::Read(v) => Taken::Ready(v),
+            // A reading that panicked lists nothing, as a root that cannot be read.
+            Listing::Reading(t) => Taken::Ready(t.join().unwrap_or(Value::Array(Vec::new()))),
+        },
     };
-    if matches!(&lists.asked[at].listing, Listing::Reading(t) if !t.is_finished()) {
-        return Taken::Pending;
-    }
-    match lists.asked.remove(at).listing {
-        Listing::Read(v) => Taken::Ready(v),
-        // A reading that panicked lists nothing, as a root that cannot be read.
-        Listing::Reading(t) => Taken::Ready(t.join().unwrap_or(Value::Array(Vec::new()))),
-    }
+    forget_old(&mut lists, now);
+    taken
 }
 
 /// Forget the listings read and asked for more than [`KEEP`] ago (joining their threads).
@@ -182,10 +187,112 @@ mod tests {
         assert_eq!(until_ready(a), Value::String("/a".into()));
     }
 
+    /// A reading that takes longer than [`KEEP`] (a slow or stalled disk) is still given to
+    /// the asker who has been waiting for it, on the first take after it is read.
+    #[test]
+    fn a_reading_slower_than_keep_is_still_given() {
+        static GATE: Mutex<()> = Mutex::new(());
+        fn read(_: &Path) -> Value {
+            let _held = GATE.lock().unwrap();
+            Value::String("Slot 1".into())
+        }
+        let held = GATE.lock().unwrap();
+        let ticket = send(PathBuf::from("/slow"), read);
+        let later = Instant::now() + KEEP + Duration::from_secs(1);
+        assert_eq!(take_at(ticket, later), Taken::Pending, "still reading after KEEP");
+        drop(held);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let got = loop {
+            match take_at(ticket, later) {
+                Taken::Pending => {
+                    assert!(Instant::now() < deadline, "the listing did not come within 10 s");
+                    std::thread::yield_now();
+                }
+                other => break other,
+            }
+        };
+        assert_eq!(got, Taken::Ready(Value::String("Slot 1".into())), "the asker gets the slow listing");
+    }
+
+    /// A listing read but never taken is still forgotten once it is older than [`KEEP`].
+    #[test]
+    fn a_listing_never_taken_is_forgotten() {
+        fn read(_: &Path) -> Value {
+            Value::Bool(true)
+        }
+        let ticket = send(PathBuf::from("/never"), read);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while matches!(&LISTS.lock().unwrap().asked.iter().find(|a| a.ticket == ticket).unwrap().listing,
+            Listing::Reading(t) if !t.is_finished())
+        {
+            assert!(Instant::now() < deadline, "the reading did not finish within 10 s");
+            std::thread::yield_now();
+        }
+        // Another ticket's take, past KEEP, forgets this one.
+        let other = send(PathBuf::from("/other"), read);
+        let later = Instant::now() + KEEP + Duration::from_secs(1);
+        let _ = take_at(other, later);
+        assert_eq!(take(ticket), Taken::Unknown, "an untaken listing goes after KEEP");
+    }
+
     /// The real reading: a root that does not exist lists nothing.
     #[test]
     fn a_missing_root_lists_nothing() {
         let ticket = send(PathBuf::from("/nonexistent/cubarium/saves/root"), listing);
         assert_eq!(until_ready(ticket), Value::Array(Vec::new()));
+    }
+}
+
+/// REVIEW-APP-TESTS: independent tests of `take_at` (REVIEW-APP-FIX). Expectations come from
+/// the module's contract: a listing is given once, to the ticket that asked for it, however long
+/// its reading took; a ticket never handed out is unknown; a reading still under way is never
+/// forgotten.
+#[cfg(test)]
+mod independent_tests {
+    use super::*;
+
+    /// Take `ticket` as at `now` until it is no longer pending (at most 10 s of real time).
+    fn take_when_read(ticket: u64, now: Instant) -> Taken {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match take_at(ticket, now) {
+                Taken::Pending => {
+                    assert!(Instant::now() < deadline, "ticket {ticket} still pending after 10 s");
+                    std::thread::yield_now();
+                }
+                other => return other,
+            }
+        }
+    }
+
+    #[test]
+    fn a_ticket_never_sent_is_unknown() {
+        assert_eq!(take(u64::MAX), Taken::Unknown);
+        assert_eq!(take_at(u64::MAX, Instant::now() + KEEP * 2), Taken::Unknown);
+    }
+
+    /// Two tickets out at once, one of them reading for longer than [`KEEP`]: the other's take
+    /// past KEEP gives the other its own listing and does not drop the slow one, which is
+    /// then given (once) to its own asker, also past KEEP.
+    #[test]
+    fn a_slow_listing_survives_another_tickets_take_and_is_given_once() {
+        static GATE: Mutex<()> = Mutex::new(());
+        fn slow(_: &Path) -> Value {
+            let _held = GATE.lock().unwrap_or_else(|e| e.into_inner());
+            Value::String("slow".into())
+        }
+        fn quick(root: &Path) -> Value {
+            Value::String(root.display().to_string())
+        }
+        let held = GATE.lock().unwrap();
+        let a = send(PathBuf::from("/slow"), slow);
+        let b = send(PathBuf::from("/quick"), quick);
+        let later = Instant::now() + KEEP + Duration::from_secs(5);
+        assert_eq!(take_when_read(b, later), Taken::Ready(Value::String("/quick".into())), "b gets its own listing");
+        assert_eq!(take_at(a, later), Taken::Pending, "the slow reading is still pending, not forgotten");
+        drop(held);
+        assert_eq!(take_when_read(a, later), Taken::Ready(Value::String("slow".into())), "a gets its listing past KEEP");
+        assert_eq!(take_at(a, later), Taken::Unknown, "a listing is given once");
+        assert_eq!(take_at(b, later), Taken::Unknown, "b's listing was given once too");
     }
 }
