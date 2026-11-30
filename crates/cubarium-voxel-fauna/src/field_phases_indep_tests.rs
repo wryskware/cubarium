@@ -16,7 +16,6 @@
 #[allow(dead_code)]
 mod fixture;
 
-use super::*;
 use crate::{Fauna, FaunaConfig, Founder, Senses, StartingStores};
 use cubarium_voxel::World;
 use cubarium_voxel_flora::{Flora, Site};
