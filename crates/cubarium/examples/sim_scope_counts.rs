@@ -8,7 +8,7 @@
 //! milliseconds.
 //!
 //! ```text
-//! sim_scope_counts save=DIR [threads=8] [warm=40] [ticks=80] [serial=0] [rain=dry|steady] [save_out=DIR] [slice_work=1]
+//! sim_scope_counts save=DIR [threads=8] [warm=40] [ticks=80] [serial=0] [rain=dry|steady] [save_out=DIR] [slice_work=1] [set=KNOB=VALUE ...]
 //! ```
 //! `serial=N` adds N ticks on one thread after the counted window (a tick's whole work on one
 //! thread, phase by phase). `slice_work=1` prints ground and seed membership work per tick.
@@ -16,6 +16,8 @@
 //! `serial`), for comparing two builds' worlds file by file.
 
 #![recursion_limit = "256"]
+
+mod bench_knobs;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -458,12 +460,9 @@ fn main() -> Result<()> {
     cubarium_voxel::set_thread_override(threads);
     cubarium_voxel_sim::prepare_compute_pool(threads);
     let exec = SimParams { threads, ..SimParams::default() };
-    let prepared = prepare_loaded(&exec, &save).map_err(anyhow::Error::msg)?;
-    let mut sim = create::ready_sim(prepared.world, prepared.flora, prepared.fauna, exec.sim_config());
-    create::set_water_every(&mut sim, exec.water_every);
-    create::open_closed_outlet(&mut sim);
+    let mut prepared = prepare_loaded(&exec, &save).map_err(anyhow::Error::msg)?;
     {
-        let mut s = sim.world().config().water_sleep;
+        let mut s = prepared.world.config().water_sleep;
         s.enabled = true;
         // `still_head=X` (cells) and `still_speed=X` (m/s): the sleeping water's stillness
         // tolerances, for counting what a wider one would put to sleep.
@@ -473,8 +472,12 @@ fn main() -> Result<()> {
         if let Some(v) = arg(&args, "still_speed") {
             s.still_speed_m_per_s = v.parse().expect("still_speed");
         }
-        sim.world_mut().set_water_sleep(s);
+        prepared.world.set_water_sleep(s);
     }
+    bench_knobs::apply(&mut prepared, &args)?;
+    let mut sim = create::ready_sim(prepared.world, prepared.flora, prepared.fauna, exec.sim_config());
+    create::set_water_every(&mut sim, exec.water_every);
+    create::open_closed_outlet(&mut sim);
     sim.world_mut().set_water_backend(WaterBackend::Cpu);
     let c = sim.world().config().clone();
     println!("world {}x{}x{} at tick {}; sim threads {}; overlap {}", c.width, c.height, c.depth, sim.world().tick(), sim.config().threads, sim.config().overlap);
