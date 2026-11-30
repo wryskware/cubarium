@@ -2395,14 +2395,21 @@ impl Shared {
             let bytes_before = st.sink.renderer.upload_totals().0;
             let creates = meter_on().then(|| st.sink.gpu.creation_counts());
             // STEP4-MEASURE: a tool's counted frame (nothing happens unless one asked).
-            let counting = self.count_ask.load(Ordering::SeqCst) && st.sink.free_set_counting(true);
+            // COUNT-LOAD: asked before a new world's first frame, that frame (which makes the
+            // core) counts; the request is answered only by a frame read back, never dropped.
+            let counting = self.count_ask.load(Ordering::SeqCst);
+            if counting {
+                st.sink.free_set_counting(true);
+            }
             let sub = st.sink.free_submit(&mut st.free_flight, &cam.view(size), fs.look, size, upload, meta)?;
-            if counting && sub.submitted {
-                let counts = st.sink.free_work_counts()?;
+            if counting
+                && sub.submitted
+                && let Some(counts) = st.sink.free_work_counts()?
+            {
                 st.sink.free_set_counting(false);
                 self.count_ask.store(false, Ordering::SeqCst);
                 if let Ok(mut c) = self.counts.lock() {
-                    *c = counts;
+                    *c = Some(counts);
                 }
             }
             // APP-STALL: the submit's CPU parts (its uploads include the GPU world's frame).

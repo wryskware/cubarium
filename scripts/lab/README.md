@@ -90,7 +90,7 @@ tests: `tests/test_needs.py`.
 | the desktop's rust | a build or cargo-test task, an argv that runs `cargo`, or any nextest task, off the desktop: labd's own `rust-<desktop rustc>` under the host's root (Toolchain below) | `needs = ["rust"]` |
 | local files | `local_only`, `hidden`, a literal `cwd`, argv (or `-c` code) naming local paths `files` doesn't stage, or cargo run in the checkout (command kind) | `local_only = true` |
 | repo content | remote `cargo-test` runs from the commit's source archive, which ships `assets/atelier` (`kinds/build.py`) | — |
-| GPU | `gpu = true` is the 5090; the 5080 only when a spec names it (eidolon's 3070 lane is retired) | `gpu = "5080"` |
+| GPU | `gpu = true` is the 5090; the 5080 or wardian's 3070 only when a spec names it | `gpu = "5080"` |
 | one machine | a job with `timing` keeps its tasks on the host of its first placed task, and its L3 tasks in groups of that task's L3 size (desktop 96 vs 32 MB, sysfs; eidolon `l3_mb`) | `same_host = true` (a CPU comparison of separate tasks) |
 | threads, memory, arch | `fits` as before | — |
 
@@ -476,19 +476,19 @@ script there). Both phases must use the same Cargo target directory and cwd;
 `prebuild` does not pin a mutable source checkout. Specs without `prebuild` retain
 their current admission and reservation behavior. No new CLI command is needed.
 
-**Retired 2026-11-01:** eidolon's RTX 3070 is gone (an AMD Navi 10 since about 10-29), and
-`[hosts.eidolon]` lists no GPU lane, so a `gpu = "3070"` spec is rejected as never placeable. The
-lane's code stays for a future remote GPU. As it was:
-Eidolon's RTX 3070 was the `gpu = "3070"` lane for small headless stills and captures.
+**Wardian's 3070 (2026-11-30).** The RTX 3070 left eidolon around 10-29 and is now in wardian, the
+display PC; `[hosts.wardian]` carries the lane. Everything below applies with wardian for eidolon
+(lane `wardian-3070`, PCI 09:00).
+The RTX 3070 is the `gpu = "3070"` lane for small headless stills and captures.
 It always shares by budget: declare a positive finite `vram_gb` peak; up to
-`[hosts.eidolon] gpu_share_max` tasks may stack while combined peaks plus 3 GiB fit
+`[hosts.wardian] gpu_share_max` tasks may stack while combined peaks plus 3 GiB fit
 live free VRAM. CPU/memory limits and paused/frozen GPU claims still apply.
 The selector is `MESA_VK_DEVICE_SELECT=10de:2484!`; binaries, saves and configs use
 the usual SSH artifact/`files` staging and outputs sync home. A task-local 2 s
 watchdog survives daemon restarts and stops only its own systemd unit or setsid
 child session below 1.5 GiB free or on probe failure. Cursor-based `journalctl -k`
 reads over the existing SSH transport persist across restarts; an Xid stops this
-lane's labd tasks and holds `eidolon-3070` until `lab gpu resume eidolon-3070`.
+lane's labd tasks and holds `wardian-3070` until `lab gpu resume wardian-3070`.
 New tasks wait if the remote journal cannot be read. `lab gpu status` shows the
 lane, budgets and SSH kernel-watch state. After the parent deploys and restarts
 labd, submit `runs/lab-eidolon-gpu-2026-10-23/smoke.json`; its small specimen render

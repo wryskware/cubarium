@@ -372,7 +372,17 @@ fn prep(flora: &mut Flora, world: &World, threads: usize, span: u64, act: Active
     // snapshot is taken before the tick and the deposit happened before that. Sites this
     // tick removes are simply never looked up again.
     // A spread step (PLANT-SPREAD) decomposes only its own slice's ground, found once.
-    let mine_ground = cubarium_voxel::voxel_spot!("plant.act_ground", { act.ground(&flora.ground) });
+    let mine_ground = cubarium_voxel::voxel_spot!("plant.act_ground", {
+        let (entries, _probes, _runs) = flora.ground_slices.select(&act, &flora.ground);
+        #[cfg(feature = "profile")]
+        {
+            use cubarium_voxel::profile::{Count, add};
+            add(Count::ActGroundProbes, _probes);
+            add(Count::ActGroundRuns, _runs as u64);
+            add(Count::ActGroundEntries, entries.len() as u64);
+        }
+        entries
+    });
     cubarium_voxel::voxel_seq!(spots, "plant.pre_lists");
     // Every entry of its own slice may move (decomposition, the film, its stands' growth on
     // their own sites, all of them passes over the slice); the rest are marked as written.
@@ -810,72 +820,54 @@ fn prune_unsupported(flora: &mut Flora, world: &World, act: &Active, mine_ground
     let view = world.view();
     crate::groundcover::prune(config, field, ledger, &view);
     // A face built over (a wall or a door cell where the ground was) holds nothing either.
-    let supported = |site: &Site| view.is_support(site.x as i64, site.y, site.z) && !built_site(&view, *site);
+    let supported = |site: Site| view.is_support(site.x as i64, site.y, site.z) && !built_site(&view, site);
 
-    // Nearly every tick every site is still supported: then nothing is copied at all. A
-    // spread step (PLANT-SPREAD) reads its own slice's sites.
     let mine = crate::spread::mine(act, spread_edits, stands);
-    if !mine.iter().all(|&i| supported(&stands[i as usize].site)) {
-        let mut kept = Vec::with_capacity(stands.len());
-        let mut gone: Vec<usize> = Vec::new();
-        for (i, stand) in stands.iter().enumerate() {
-            if supported(&stand.site) || !act.has(stand.site) {
-                kept.push(*stand);
-            } else {
-                gone.push(i);
-                // The parcel is organic matter this layer holds, so it is booked out with
-                // the stand that was saving it.
-                let organic = stand.material();
-                ledger.removed_organic_out += organic;
-                ledger.removed_mineral_out += stand.mineral;
-                ledger.removed_energy_out +=
-                    config.species(stand.species).energy_density * organic;
-            }
-        }
-        *stands = kept;
-        crate::spread::removed(spread_edits, stands, &gone);
+    let gone = act.unsupported(&mine, stands.len(), |i| stands[i].site, supported);
+    for &i in &gone {
+        let stand = &stands[i];
+        let organic = stand.material();
+        ledger.removed_organic_out += organic;
+        ledger.removed_mineral_out += stand.mineral;
+        ledger.removed_energy_out += config.species(stand.species).energy_density * organic;
     }
+    remove_at(stands, &gone);
+    crate::spread::removed(spread_edits, stands, &gone);
 
-    if mine_ground.iter().all(|&i| supported(&ground[i as usize].site)) {
-        return false;
-    }
-    let taken = std::mem::take(ground);
-    let mut kept = Vec::with_capacity(taken.len());
-    for g in taken {
-        if supported(&g.site) || !act.has(g.site) {
-            kept.push(g);
-        } else {
-            // **Every** stock the site held, carrion included. Astra's R8.1: the three
-            // carrion stocks were missing here, and since they are in `FloraView`'s own
-            // totals that was an actual residual and not a missing label — a deposit of
-            // `(0.4, 0.012, 0.9)` on a face the terrain then took away left residuals of
-            // −0.4, −0.012 and −0.9, and so did a deposit made directly on an unsupported
-            // site, which `Flora::deposit` promises to book out here.
-            ledger.removed_organic_out += g.litter + g.dead_wood + g.carrion + g.film;
-            ledger.removed_mineral_out += g.mineral
-                + g.litter_mineral
-                + g.dead_wood_mineral
-                + g.carrion_mineral
-                + g.film_mineral;
-            ledger.removed_energy_out +=
-                g.litter_energy + g.dead_wood_energy + g.carrion_energy + g.film_energy;
-            // The seed bank goes out with the ground it sat on: a cohort whose support
-            // face is gone has nowhere to germinate, and it is booked as removed rather
-            // than dropped.
-            if let Some(l) = g.vine_seeds {
-                ledger.removed_organic_out += l.organic;
-                ledger.removed_mineral_out += l.mineral;
-                ledger.removed_energy_out += config.latticevine.energy_density * l.organic;
-            }
-            for c in &g.seeds {
-                ledger.removed_organic_out += c.organic;
-                ledger.removed_mineral_out += c.mineral;
-                ledger.removed_energy_out += config.species(c.species).energy_density * c.organic;
-            }
+    let gone = act.unsupported(mine_ground, ground.len(), |i| ground[i].site, supported);
+    for &i in &gone {
+        let g = &ground[i];
+        flora.ground_slices.removed(g.site);
+        // **Every** stock the site held, carrion included. Astra's R8.1: the three
+        // carrion stocks were missing here, and since they are in `FloraView`'s own
+        // totals that was an actual residual and not a missing label — a deposit of
+        // `(0.4, 0.012, 0.9)` on a face the terrain then took away left residuals of
+        // −0.4, −0.012 and −0.9, and so did a deposit made directly on an unsupported
+        // site, which `Flora::deposit` promises to book out here.
+        ledger.removed_organic_out += g.litter + g.dead_wood + g.carrion + g.film;
+        ledger.removed_mineral_out += g.mineral
+            + g.litter_mineral
+            + g.dead_wood_mineral
+            + g.carrion_mineral
+            + g.film_mineral;
+        ledger.removed_energy_out +=
+            g.litter_energy + g.dead_wood_energy + g.carrion_energy + g.film_energy;
+        // The seed bank goes out with the ground it sat on: a cohort whose support
+        // face is gone has nowhere to germinate, and it is booked as removed rather
+        // than dropped.
+        if let Some(l) = g.vine_seeds {
+            ledger.removed_organic_out += l.organic;
+            ledger.removed_mineral_out += l.mineral;
+            ledger.removed_energy_out += config.latticevine.energy_density * l.organic;
+        }
+        for c in &g.seeds {
+            ledger.removed_organic_out += c.organic;
+            ledger.removed_mineral_out += c.mineral;
+            ledger.removed_energy_out += config.species(c.species).energy_density * c.organic;
         }
     }
-    *ground = kept;
-    true
+    remove_at(ground, &gone);
+    !gone.is_empty()
 }
 
 // ---------------------------------------------------------------- 2. sky cache
@@ -1049,16 +1041,16 @@ fn drown(flora: &mut Flora, world: &World, threads: usize, act: &Active) {
     settle_places_in(config, stands, ledger, act, spread_edits);
 }
 
-/// Remove the stands at `doomed` — ascending, distinct indices — in one pass, keeping the
+/// Remove the entries at `doomed` — ascending, distinct indices — in one pass, keeping the
 /// rest in order. One compaction instead of a `Vec::remove` (a shift of every later stand)
 /// per death.
-pub(crate) fn remove_at(stands: &mut Vec<Stand>, doomed: &[usize]) {
+pub(crate) fn remove_at<T>(entries: &mut Vec<T>, doomed: &[usize]) {
     if doomed.is_empty() {
         return;
     }
     let mut next = 0;
     let mut i = 0;
-    stands.retain(|_| {
+    entries.retain(|_| {
         let gone = next < doomed.len() && doomed[next] == i;
         if gone {
             next += 1;
@@ -1138,14 +1130,17 @@ pub(crate) fn settle_places_in(
     stands: &mut [Stand],
     ledger: &mut FloraLedger,
     act: &Active,
-    edits: &Option<crate::spread::StandEdits>,
+    edits: &mut Option<crate::spread::StandEdits>,
 ) {
     if act.is_all() {
-        return settle_places(config, stands, ledger);
+        settle_places(config, stands, ledger);
+        return;
     }
-    for r in runs(&crate::spread::mine(act, edits, stands)) {
-        settle_places(config, &mut stands[r], ledger);
-    }
+    // A face whose plants changed places is read afresh: the step's reads (light, the
+    // animals' beside them) may come before its end (REVIEW-SIM-FIX).
+    let moved: Vec<std::ops::Range<usize>> =
+        runs(&crate::spread::mine(act, edits, stands)).into_iter().filter(|r| settle_places(config, &mut stands[r.clone()], ledger)).collect();
+    crate::spread::reread(edits, moved);
 }
 
 /// The contiguous runs of an ascending index list.
@@ -1172,8 +1167,8 @@ pub(crate) fn same_face_shades(a: &Stand, b: &Stand) -> bool {
 /// of a face's two plants by crown height holds [`crate::FaceLayer::Plant`] and the other
 /// the place beneath (a tie keeps them as they are); a plant beneath with no plant above it
 /// — the top one died — holds the face. A rise from beneath by height is booked in
-/// [`FloraLedger::escapes`]. `stands` stays sorted by `(site, place)`.
-pub(crate) fn settle_places(config: &FloraConfig, stands: &mut [Stand], ledger: &mut FloraLedger) {
+/// [`FloraLedger::escapes`]. `stands` stays sorted by `(site, place)`. Whether any moved.
+pub(crate) fn settle_places(config: &FloraConfig, stands: &mut [Stand], ledger: &mut FloraLedger) -> bool {
     use crate::FaceLayer;
     let n = stands.len();
     let mut moved = false;
@@ -1209,6 +1204,7 @@ pub(crate) fn settle_places(config: &FloraConfig, stands: &mut [Stand], ledger: 
         // Nearly sorted: only the runs that moved are out of order.
         stands.sort_by_key(|s| (s.site, s.place));
     }
+    moved
 }
 
 // -------------------------------------------------------------------- 4. light
@@ -4925,30 +4921,9 @@ fn decompose(flora: &mut Flora, pre: &[Pre], dt: f64, act: &Active) {
         ledger,
         ..
     } = flora;
-    // Both are in site order, so one walk pairs each site with its tick-start stocks. A
-    // spread step (PLANT-SPREAD) walks its own slice's ground: the sites it began with (a
-    // site the tick created has nothing eligible yet), found by a galloping search.
-    let mine: Vec<u32> = if act.is_all() {
-        (0..ground.len() as u32).collect()
-    } else {
-        let mut out = Vec::with_capacity(pre.len());
-        let mut at = 0usize;
-        for p in pre {
-            let mut step = 1usize;
-            let mut hi = at;
-            while hi < ground.len() && ground[hi].site < p.site {
-                at = hi + 1;
-                hi = at + step;
-                step *= 2;
-            }
-            let hi = hi.min(ground.len());
-            at += ground[at..hi].partition_point(|g| g.site < p.site);
-            if at < ground.len() && ground[at].site == p.site {
-                out.push(at as u32);
-            }
-        }
-        out
-    };
+    // Both lists are in site order. The merge below skips new sites (no
+    // eligible stocks) and sites pruned since prep.
+    let mine = flora.ground_slices.members(act, ground);
     let mut i = 0;
     for gi in mine {
         let g = &mut ground[gi as usize];

@@ -366,10 +366,24 @@ pub enum Count {
     SleepMarkedByPipes,
     /// SIM-SCOPE: columns marked as moving after the local exchange too.
     SleepMarkedAll,
+    /// WATER-COPY: planes holding a free-water row the read copy's restore copies.
+    ReadCopyPlanes,
+    /// WATER-COPY: column masks the restore tested for those rows.
+    ReadCopyColumnTests,
+    /// WATER-COPY: free-water cells the restore copied.
+    ReadCopyCells,
+    /// WATER-COPY: wet-mask words the lend wrote (the read copy's wet set and the lend's own
+    /// record of it).
+    ReadCopyMaskWords,
+    ActGroundProbes,
+    ActGroundRuns,
+    ActGroundEntries,
+    SeedSitesDue,
+    SeedSitesRefiled,
 }
 
 impl Count {
-    pub const ALL: [Count; 37] = [
+    pub const ALL: [Count; 46] = [
         Count::FallCells,
         Count::InfiltrateCells,
         Count::ExchangeWet,
@@ -407,6 +421,15 @@ impl Count {
         Count::GridStandsRelaid,
         Count::SleepMarkedByPipes,
         Count::SleepMarkedAll,
+        Count::ReadCopyPlanes,
+        Count::ReadCopyColumnTests,
+        Count::ReadCopyCells,
+        Count::ReadCopyMaskWords,
+        Count::ActGroundProbes,
+        Count::ActGroundRuns,
+        Count::ActGroundEntries,
+        Count::SeedSitesDue,
+        Count::SeedSitesRefiled,
     ];
     pub const COUNT: usize = Count::ALL.len();
 
@@ -453,6 +476,15 @@ impl Count {
             Count::GridStandsRelaid => "occupancy grid: stands read for the re-lay",
             Count::SleepMarkedByPipes => "sleep: columns the pipes marked moving",
             Count::SleepMarkedAll => "sleep: columns marked moving, pipes and exchange",
+            Count::ReadCopyPlanes => "read copy: planes holding a row to copy",
+            Count::ReadCopyColumnTests => "read copy: column masks tested",
+            Count::ReadCopyCells => "read copy: free-water cells copied",
+            Count::ReadCopyMaskWords => "read copy: wet-mask words written",
+            Count::ActGroundProbes => "plant.act_ground: ground entries probed",
+            Count::ActGroundRuns => "plant.act_ground: nonempty runs",
+            Count::ActGroundEntries => "plant.act_ground: entries selected",
+            Count::SeedSitesDue => "seed bank: scheduled sites taken before deduplication",
+            Count::SeedSitesRefiled => "seed bank: scheduled sites filed under a new slice map",
         }
     }
 }
@@ -541,14 +573,25 @@ pub mod spot {
     }
 
     fn book(name: &'static str, ns: u64) {
+        book_many(name, ns, 1);
+    }
+
+    /// Book `calls` timings of spot `name` that took `ns` between them at once: work timed
+    /// across a pool's tasks and booked once (`water.rs`'s sky bands).
+    pub fn book_many(name: &'static str, ns: u64, calls: u64) {
         let mut spots = SPOTS.lock().unwrap_or_else(|e| e.into_inner());
         match spots.iter_mut().find(|s| s.0 == name) {
             Some(s) => {
                 s.1 += ns;
-                s.2 += 1;
+                s.2 += calls;
             }
-            None => spots.push((name, ns, 1)),
+            None => spots.push((name, ns, calls)),
         }
+    }
+
+    /// Book `n` items at the spot `name` untimed: its calls count them, its time stays zero.
+    pub fn count(name: &'static str, n: u64) {
+        book_many(name, 0, n);
     }
 
     /// Consecutive spots with one clock read between them ([`crate::voxel_seq!`]).
@@ -1452,6 +1495,18 @@ mod tests {
             });
         }
         w
+    }
+
+    /// A spot booked by count (REVIEW-SIM-FIX) adds its items to the spot's calls and nothing
+    /// to its time; a timed call beside it still adds one call.
+    #[test]
+    fn a_counted_spot_adds_its_items_untimed() {
+        let calls = |name| super::spot::read().into_iter().find(|s| s.0 == name).map(|s| (s.1, s.2));
+        super::spot::count("review_sim_fix.counted", 5);
+        super::spot::count("review_sim_fix.counted", 2);
+        assert_eq!(calls("review_sim_fix.counted"), Some((0, 7)));
+        drop(super::spot::start("review_sim_fix.counted"));
+        assert_eq!(calls("review_sim_fix.counted").map(|c| c.1), Some(8));
     }
 
     #[test]

@@ -6,7 +6,7 @@
 mod spec;
 
 use cubarium_voxel::registry;
-use cubarium_voxel::{Config, Landform, Recipe, Terrarium};
+use cubarium_voxel::{Config, Landform, Material, Recipe, Terrarium, World, snapshot};
 use cubarium_voxel::weather::{DayClock, WeatherSpeed};
 
 fn populated() -> Config {
@@ -117,6 +117,39 @@ fn a_landform_table_replaces_the_variant_and_a_number_sets_inside_it() {
 #[test]
 fn an_unknown_world_path_is_refused() {
     spec::unknown_paths_refused(registry::world(), &Config::default());
+}
+
+#[test]
+fn loaded_world_knobs_set_and_report_only_valid_live_values() {
+    let config = Config {
+        width: 8,
+        height: 4,
+        depth: 2,
+        seed: u64::MAX,
+        ..Config::default()
+    };
+    let world = World::from_terrain(config.clone(), vec![Material::Air; config.cells()]).unwrap();
+    let mut loaded = snapshot::decode(&snapshot::encode(&world)).unwrap();
+    let knob = "world.water_sleep.still_head_cells";
+    let saved = config.water_sleep.still_head_cells;
+    let (_, value) = registry::parse_set(&format!("{knob}=4e-4")).unwrap();
+    let (old, new) = loaded.set_loaded_knob(knob, value).unwrap();
+    assert_eq!((old.as_float(), new.as_float()), (Some(saved), Some(4e-4)));
+    let mut expected = config;
+    expected.water_sleep.still_head_cells = 4e-4;
+    assert_eq!(loaded.config(), &expected);
+
+    for (name, raw, reason) in [
+        ("world.water_sleep.missing", "1", "unknown parameter"),
+        (knob, "a typo", "invalid type"),
+        ("world.width", "9", "cannot be changed on a loaded world"),
+        ("world.topology", "torus", "cannot be changed on a loaded world"),
+    ] {
+        let (_, value) = registry::parse_set(&format!("{name}={raw}")).unwrap();
+        let error = loaded.set_loaded_knob(name, value).unwrap_err();
+        assert!(error.contains(name) && error.contains(reason), "{error}");
+        assert_eq!(loaded.config(), &expected);
+    }
 }
 
 #[test]
