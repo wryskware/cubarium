@@ -9,7 +9,7 @@
 //!   built to hit each edge class: equal, `b` one past `a`, high halves equal with either low
 //!   half bigger, a borrow across the 32-bit boundary, and low halves equal with the high halves
 //!   apart (the borrow taken on `bl >= al` instead of `bl > al` is wrong only there, and
-//!   `tests/gpu_int64.rs`'s operands hold no such pair). The CPU half checks every class is in
+//!   `tests/it/gpu_int64.rs`'s operands hold no such pair). The CPU half checks every class is in
 //!   the set.
 //! - `refused_rain_past_2_32_is_offered_again_and_never_over_credited` (GPU): the closed
 //!   budget's rain kernel alone, a reservation past 2^32 units over 16 sky cells, half of them

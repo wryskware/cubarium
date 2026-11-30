@@ -1207,7 +1207,9 @@ mod tests {
 
     /// The two setup paths prepare the identical arena: cloning the immutable layout and
     /// rebuilding from the seed give the same placed animal, the same stock and the same
-    /// world material.
+    /// world material. The worlds are compared as state (their saved bytes, and `World`'s
+    /// own equality, which skips caches): a clone's water journal is a fresh, unfitted
+    /// cache by design (`cubarium_voxel::water_journal`), so their Debug text differs.
     #[test]
     fn clone_and_rebuild_prepare_identical_arenas() {
         for founder in crate::es::voxel::TRAINED_LINEAGES {
@@ -1216,10 +1218,15 @@ mod tests {
             let rebuilt = p.rebuilt();
             assert_eq!(cloned.animal_id, rebuilt.animal_id);
             assert_eq!(cloned.animal_pose(), rebuilt.animal_pose());
-            assert_eq!(
-                format!("{:?}", cloned.world),
-                format!("{:?}", rebuilt.world),
-                "the cloned world equals the rebuilt one"
+            assert!(
+                cloned.world.save() == rebuilt.world.save(),
+                "{}: the cloned world saves the same bytes as the rebuilt one",
+                founder.name()
+            );
+            assert!(
+                cloned.world == rebuilt.world,
+                "{}: the cloned world equals the rebuilt one",
+                founder.name()
             );
         }
     }

@@ -44,6 +44,7 @@ mod water_lake_sleep;
 mod water_level;
 mod water_physics;
 mod water_sleep;
+mod water_sleep_pipes;
 mod water_stage;
 mod water_table;
 mod water_units;
