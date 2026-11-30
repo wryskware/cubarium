@@ -363,3 +363,23 @@ fn coverage_matches_rows_through_wildcards_and_names_and_names_a_stray_row() {
     assert_eq!(spec_failure(|| spec::round_trip(&reg, &cfg)), None);
     assert_eq!(spec_failure(|| spec::range_refusals(&reg, &cfg)), None);
 }
+
+// ------------------------------------------------------------------ get_in / apply_in
+
+#[path = "../support/registry_split.rs"]
+mod split;
+
+/// The world table's `get_in` / `apply_in` answer as `get` / `apply` do, on each of the
+/// configs the world's own spec tests run (the terrain variants hold different numbers).
+#[test]
+fn get_in_and_apply_in_answer_as_get_and_apply_on_the_world_table() {
+    use cubarium_voxel::{Config, Landform, Recipe, Terrarium};
+    for cfg in [
+        Config::default(),
+        Config { landform: Landform::Staged(Recipe::SMALL), ..Config::default() },
+        Config { landform: Landform::Terrarium(Terrarium::DESK), ..Config::default() },
+    ] {
+        let n = split::get_in_and_apply_in_agree(cubarium_voxel::registry::world(), &cfg, 150);
+        assert!(n > 150, "only {n} paths checked");
+    }
+}
