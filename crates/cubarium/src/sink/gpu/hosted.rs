@@ -752,6 +752,9 @@ pub struct HostedStats {
     pub passes: [f64; PASS_NAMES.len()],
     pub pass_fixed_n: u64,
     pub pass_free_n: u64,
+    /// STEP4-MEASURE: cumulative GPU ms of the free plant pass's parts ([`PLANT_PASS_NAMES`]),
+    /// over the same `pass_free_n` frames.
+    pub plant_passes: [f64; PLANT_PASS_NAMES.len()],
     /// FREE-CAM-OOM: free frames whose allocations failed (not submitted; the fit stepped
     /// down), and the fit's step now (0: full settings; see [`free_cam::FreeFit`]).
     pub free_faults: u64,
@@ -935,6 +938,12 @@ pub const PASS_NAMES: [&str; 29] = [
     "free_resolve", "free_particle_prep_cpu", "free_particle_upload_cpu", "fixed_sky_sun", "fixed_figures",
     "fixed_bloom", "free_water_build", "free_water_raster", "free_water_shade", "free_water_extra",
 ];
+
+/// STEP4-MEASURE: [`HostedStats::plant_passes`]' names: of `free_plants`, the visibility pass
+/// (its GPU cull inside), and the shade's plan, jobs and full-screen shade (0 where a part did
+/// not run). `free_plant_cull` is a part of `free_plant_vis`: the other four add up to
+/// `free_plants`; leave the cull out of any sum.
+pub const PLANT_PASS_NAMES: [&str; 5] = ["free_plant_vis", "free_plant_cull", "free_plant_plan", "free_plant_jobs", "free_plant_shade"];
 
 /// What the free camera's cursor is over ([`Hosted::free_pick`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1313,6 +1322,11 @@ struct Shared {
     stand_ask: StandAsk,
     /// The renderer's store lost its planes (a new renderer): the pack sends them all again.
     resend_planes: AtomicBool,
+    /// STEP4-MEASURE: a tool asked for one counted free frame ([`Hosted::free_count_next`]),
+    /// and the counts of the last one ([`Hosted::free_take_counts`]). Nothing is counted,
+    /// read or kept while no one asks.
+    count_ask: AtomicBool,
+    counts: Mutex<Option<cubarium_gpu::wgpu_backend::render_core::WorkCounts>>,
 }
 
 /// A device, a world layout and the effect switches to compile the render core for.
@@ -2200,6 +2214,10 @@ impl Shared {
                     for (acc, ms) in s.passes[25..].iter_mut().zip(water) {
                         *acc += ms;
                     }
+                    let plants = [t.plant_vis, t.plant_cull, t.plant_plan, t.plant_jobs, t.plant_shade];
+                    for (acc, ms) in s.plant_passes.iter_mut().zip(plants) {
+                        *acc += ms;
+                    }
                     s.free_water_listed += u64::from(t.water_listed);
                     s.free_water_tiles += u64::from(t.water_tiles);
                     s.pass_free_n += 1;
@@ -2376,7 +2394,17 @@ impl Shared {
             st.free_flight.set_probe(probe);
             let bytes_before = st.sink.renderer.upload_totals().0;
             let creates = meter_on().then(|| st.sink.gpu.creation_counts());
+            // STEP4-MEASURE: a tool's counted frame (nothing happens unless one asked).
+            let counting = self.count_ask.load(Ordering::SeqCst) && st.sink.free_set_counting(true);
             let sub = st.sink.free_submit(&mut st.free_flight, &cam.view(size), fs.look, size, upload, meta)?;
+            if counting && sub.submitted {
+                let counts = st.sink.free_work_counts()?;
+                st.sink.free_set_counting(false);
+                self.count_ask.store(false, Ordering::SeqCst);
+                if let Ok(mut c) = self.counts.lock() {
+                    *c = counts;
+                }
+            }
             // APP-STALL: the submit's CPU parts (its uploads include the GPU world's frame).
             if let Some(before) = creates {
                 let after = st.sink.gpu.creation_counts();
@@ -2763,6 +2791,8 @@ impl Hosted {
             stand_ask: StandAsk::default(),
             pick_serial: AtomicU64::new(0),
             resend_planes: AtomicBool::new(false),
+            count_ask: AtomicBool::new(false),
+            counts: Mutex::new(None),
         });
         let presenter = {
             let shared = shared.clone();
@@ -3452,6 +3482,21 @@ impl Hosted {
 
     fn pick_map(&self) -> Option<Arc<PickMap>> {
         self.shared.pick.lock().ok()?.clone()
+    }
+
+    /// STEP4-MEASURE, **tools only**: count the work of the next free frame the presenter
+    /// submits (`RenderCore::set_counting`); [`Self::free_take_counts`] hands the counts over.
+    /// The presenter waits on the GPU to read them: never the app's call. The request waits for
+    /// the next frame the presenter draws: over a paused world with a still camera nothing is
+    /// drawn, so a tool moves the camera (as `hosted_vram` does) to be answered.
+    pub fn free_count_next(&self) {
+        self.shared.count_ask.store(true, Ordering::SeqCst);
+    }
+
+    /// STEP4-MEASURE: the counts of the frame [`Self::free_count_next`] asked for, once read
+    /// (taken: `None` until then and after).
+    pub fn free_take_counts(&self) -> Option<cubarium_gpu::wgpu_backend::render_core::WorkCounts> {
+        self.shared.counts.lock().ok()?.take()
     }
 
     /// What the presenter has spent so far.

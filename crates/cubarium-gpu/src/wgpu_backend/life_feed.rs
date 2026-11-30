@@ -21,7 +21,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 #[path = "render_core/plant_ranges.rs"]
 mod ranges;
 #[path = "render_core/plant_shader.rs"]
-mod plant_shader;
+pub(crate) mod plant_shader;
 #[path = "render_core/plant_meter.rs"]
 mod plant_meter;
 #[path = "render_core/plant_occupancy.rs"]

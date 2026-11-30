@@ -22,6 +22,8 @@ mod inline_gpu_tests;
 mod inline_spirv_tests;
 pub mod shader;
 #[cfg(test)]
+mod rtx3070_rules;
+#[cfg(test)]
 mod single_exit_tests;
 pub mod sky_bake;
 pub mod sunvis;

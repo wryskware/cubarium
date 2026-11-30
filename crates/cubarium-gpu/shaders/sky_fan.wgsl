@@ -8,19 +8,21 @@ fn escapes(r: u32, x: i32, fy: i32, z: i32) -> bool {
     let s = rays[r];
     let h = i32(p.h);
     let d = i32(p.d);
+    // SHADER-3070: no return inside the loop (`rtx3070_rules.rs`): each end sets `res` and breaks.
+    var res = false;
     for (var k = 0u; k < s.y; k++) {
         let o = steps[s.x + k];
         let sy = fy + o.y;
-        if (sy >= h) { return true; }
+        if (sy >= h) { res = true; break; }
         var sz = z + o.z;
         if (sz < 0 || sz >= d) {
-            if (p.wrapZ == 0u) { return true; }
+            if (p.wrapZ == 0u) { res = true; break; }
             sz = ((sz % d) + d) % d;
         }
-        if (sy > p.top) { return true; }
-        if (isSolid(x + o.x, u32(sy), u32(sz))) { return false; }
+        if (sy > p.top) { res = true; break; }
+        if (isSolid(x + o.x, u32(sy), u32(sz))) { break; }
     }
-    return false;
+    return res;
 }
 
 // The plane byte of cell (x, y, z): 0 for a solid cell, else the fan from its foot (the floor

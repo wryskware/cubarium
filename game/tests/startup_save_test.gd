@@ -107,6 +107,14 @@ func frames(n: int) -> void:
 	for i in n:
 		await process_frame
 
+## Up to `limit` frames until `ready` holds; whether it did.
+func until(ready: Callable, limit: int) -> bool:
+	for i in limit:
+		if ready.call():
+			return true
+		await process_frame
+	return ready.call()
+
 func check(ok: bool, message: String) -> void:
 	if not ok:
 		failures += 1
@@ -169,7 +177,9 @@ func run() -> void:
 	check(main._current_thumbnail() != null, "new hosted frame can differ from the session generation counter")
 	main.pending_thumbnail = {"path": fake.home_path, "generation": fake.generation}
 	main._refresh_autosave_thumbnail()
-	check(FileAccess.file_exists(fake.home_path.path_join(Saves.THUMB)), "current frame supplies the completed autosave thumbnail")
+	# APP-SAVE-STALL: the thumbnail is written off the app's thread; wait for it, bounded.
+	check(await until(func(): return FileAccess.file_exists(fake.home_path.path_join(Saves.THUMB)), 120),
+		"current frame supplies the completed autosave thumbnail")
 	main.pending_thumbnail = {"path": fake.home_path, "generation": fake.generation - 1}
 	var captures := thumbnail_view.captures
 	main._refresh_autosave_thumbnail()
@@ -177,8 +187,8 @@ func run() -> void:
 	main.world_view = live_view
 	thumbnail_view.free()
 	check(main.save_slot("Snapshot") == "", "manual snapshot is accepted")
-	await process_frame
-	await process_frame
+	# APP-SAVE-STALL: the save is put in its slot off the app's thread; wait for it, bounded.
+	check(await until(func(): return main.busy() == "", 120), "the manual snapshot is committed")
 	check(fake.home_path.get_file() == first, "manual snapshot preserves attached home")
 	check(main.saves.home_of("Snapshot") == first, "manual snapshot stores its attached home")
 	fake.rows = [{"name": "Snapshot", "loadable": true}, {"name": first, "loadable": true}]

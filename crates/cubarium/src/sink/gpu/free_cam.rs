@@ -1582,6 +1582,19 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         self.core.as_ref().map(|(c, _)| (c.hardware_sun_drawn(), c.sky_cut().last_rebuild_cells()))
     }
 
+    /// STEP4-MEASURE: count the free core's work from its next frame on, or stop
+    /// ([`RenderCore::set_counting`]); false while there is no core to count.
+    pub fn free_set_counting(&mut self, on: bool) -> bool {
+        let gpu = &self.gpu;
+        self.core.as_mut().map(|(c, _)| c.set_counting(gpu, on)).is_some()
+    }
+
+    /// STEP4-MEASURE: the free core's last counted frame ([`Self::free_set_counting`]); waits
+    /// on the GPU, so a tool's call only.
+    pub fn free_work_counts(&self) -> Result<Option<cubarium_gpu::wgpu_backend::render_core::WorkCounts>> {
+        self.core.as_ref().map(|(c, _)| c.work_counts(&self.gpu)).transpose()
+    }
+
     /// ASTRA D4: read the pick at `p` from the last free frame submitted (its camera and size
     /// must be `p`'s), between frames, waiting on nothing; [`Self::free_picks`] hands it back
     /// once that frame is handed over. False when nothing was read (no frame of `p.size`
