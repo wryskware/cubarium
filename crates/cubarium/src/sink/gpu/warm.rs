@@ -17,12 +17,14 @@
 //! renderer's world layout on, into a store of their own ([`core_for`]); no world waits on
 //! them, and a hosted renderer whose world no warm-up covered compiles its own in the
 //! background ([`claim_core`], [`build_core`]). Until they are ready the free camera keeps
-//! today's view.
+//! today's view. WARM-KEY: the warm-up builds the keys a live world of the app opens with
+//! ([`live_core_params`]: fed, on a ring and on a torus), not the bare renderer's.
 //!
-//! RTX-APP: on a device with ray queries, the hardware sun's pipelines follow the core's on
-//! the same thread ([`build_core`]; a cold driver takes about a minute), into a store of their
-//! own ([`hardware_sun_for`]); until they are ready the free camera draws its sun with the
-//! march, the same picture.
+//! RTX-APP: on a device with ray queries, the hardware sun's pipelines follow the cores' on
+//! the same thread (a cold driver takes about a minute), into a store of their own
+//! ([`hardware_sun_for`]); until they are ready the free camera draws its sun with the march,
+//! the same picture. WARM-KEY: only the mode the app's look traces in ([`app_sun_mode`]);
+//! another is compiled on a fallback thread when a frame first asks for it.
 //!
 //! **The backend seam** is [`compile`]: build renderers of the given [`Pipelines`] in turn for
 //! a small world with the app's config, on one device, and destroy them. Everything else here
@@ -268,6 +270,8 @@ fn report_save(saved: Result<cubarium_gpu::pipeline_cache::Saved>, took: Duratio
 /// already started in this process (a second config's renderers compile for themselves).
 /// `screen` sizes the projection as a hosted renderer's would be. Returns at once.
 pub fn start(key: String, cfg: &VoxelConfig, screen: (u32, u32)) -> bool {
+    // WARM-KEY: whether live worlds open the GPU world, asked on the thread that opens them.
+    let fed = super::hosted::live_worlds_fed();
     // Serialize publication with stop, which must join even a just-started compile.
     let mut thread = THREAD.lock().unwrap_or_else(|e| e.into_inner());
     {
@@ -297,7 +301,7 @@ pub fn start(key: String, cfg: &VoxelConfig, screen: (u32, u32)) -> bool {
             }
             WARM.moved.notify_all();
         };
-        let run = compile(&cfg, screen, &[Pipelines::Still, Pipelines::All], |kind, made| {
+        let run = compile(&cfg, screen, fed, &[Pipelines::Still, Pipelines::All], |kind, made| {
             match made {
                 Ok(()) => timing(format_args!(
                     "warm-up {kind:?} compiled in {:.0} ms ({:.0} ms since start)",
@@ -383,7 +387,7 @@ fn wait_observed_in(warm: &Warm, key: &str, want: Pipelines, give_up: impl Fn() 
 /// all of them: opening a device stalls the app's own frame for about as long as it takes
 /// (~60 ms on the desktop's NVIDIA driver, 2026-10-11), so the warm-up opens one. Each
 /// renderer leaves its compiled pipelines resident on the shared device.
-fn compile(cfg: &VoxelConfig, screen: (u32, u32), kinds: &[Pipelines], mut done: impl FnMut(Pipelines, Result<()>)) -> Result<()> {
+fn compile(cfg: &VoxelConfig, screen: (u32, u32), fed: bool, kinds: &[Pipelines], mut done: impl FnMut(Pipelines, Result<()>)) -> Result<()> {
     let mut cfg = cfg.clone();
     // The real world's pixels per voxel, so the small world's raster is small too.
     if cfg.px_per_voxel == PX_AUTO {
@@ -417,15 +421,21 @@ fn compile(cfg: &VoxelConfig, screen: (u32, u32), kinds: &[Pipelines], mut done:
                 && !STOPPING.load(Ordering::SeqCst)
             {
                 core_started = true;
-                if claim_core(&layout, &params) {
-                    let (gpu, params, theirs) = (&gpu, &params, layout.clone());
+                // WARM-KEY: the keys live worlds open with, each claimed now (a world opening
+                // meanwhile waits on the warm-up's build rather than starting its own).
+                let cores: Vec<VoxelParams> = live_core_params(&params, fed).into_iter().filter(|p| claim_core(&layout, p)).collect();
+                if !cores.is_empty() {
+                    let (gpu, theirs) = (&gpu, layout.clone());
                     // Inherits the warm-up's lowered priority (`done` lowered it).
                     let spawned = std::thread::Builder::new()
                         .name("cubarium-core-warm".into())
-                        .spawn_scoped(scope, move || build_core(gpu, &theirs, params));
+                        .spawn_scoped(scope, {
+                            let cores = cores.clone();
+                            move || warm_cores(gpu, &theirs, &cores)
+                        });
                     if let Err(e) = spawned {
                         eprintln!("cubarium: no render core warm-up thread: {e}");
-                        build_core(gpu, &layout, params);
+                        warm_cores(gpu, &layout, &cores);
                     }
                 }
             }
@@ -441,7 +451,7 @@ fn compile(cfg: &VoxelConfig, screen: (u32, u32), kinds: &[Pipelines], mut done:
 /// renderer apart from its compile (`examples/mem_audit.rs`); the app warms with [`start`].
 pub fn compile_now(cfg: &VoxelConfig, screen: (u32, u32)) -> Result<()> {
     let mut failed = None;
-    compile(cfg, screen, &[Pipelines::All], |kind, made| {
+    compile(cfg, screen, super::hosted::live_worlds_fed(), &[Pipelines::All], |kind, made| {
         if let Err(e) = made {
             failed = Some(e.context(format!("warm {kind:?} pipelines")));
         }
@@ -450,6 +460,62 @@ pub fn compile_now(cfg: &VoxelConfig, screen: (u32, u32)) -> Result<()> {
 }
 
 // --- the render core's pipelines (RCG-WARM) ------------------------------------------------
+
+/// **The render core keys a live world of the app opens with** (WARM-KEY), from the warm-up
+/// renderer's `params` (the app's config on a small world): fed where live worlds are (`fed`,
+/// [`super::hosted::live_worlds_fed`]: the GPU world owns life, the same
+/// [`VoxelParams::with_feed_life`] its `take_feed_life` applies), on the config's own
+/// topology and then the other (`wrap_z`: the app founds rings and tori alike, and a save
+/// brings its own). The effect switches and plant drawing are the config's, as a world's
+/// are. Not warmed: a still preview's core (a torus candidate's, unfed), which compiles when
+/// first drawn, as before.
+pub(crate) fn live_core_params(params: &VoxelParams, fed: bool) -> [VoxelParams; 2] {
+    let live = if fed { params.with_feed_life() } else { *params };
+    [live, VoxelParams { wrap_z: !live.wrap_z, ..live }]
+}
+
+/// Render core builds ([`CorePipelines::build`]) and hardware sun builds (each a
+/// [`RtxPipelines`] set, first or on-demand) this process has started: the counts the warm
+/// key's tests read.
+static CORE_BUILDS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+#[cfg(feature = "rtx")]
+static RTX_BUILDS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// How many render core builds this process has started ([`build_core`]).
+#[cfg(test)]
+pub(crate) fn core_builds() -> usize {
+    CORE_BUILDS.load(Ordering::SeqCst)
+}
+
+/// The warm-up's cores ([`live_core_params`], each claimed by the caller) in turn, then their
+/// hardware sun's for the app's mode: the cores first, so a world of the second topology
+/// does not wait behind the first's hardware sun (which only replaces a marched sun).
+fn warm_cores(gpu: &Gpu, layout: &wgpu::BindGroupLayout, cores: &[VoxelParams]) {
+    let mut built = Vec::new();
+    for (i, params) in cores.iter().enumerate() {
+        if STOPPING.load(Ordering::SeqCst) {
+            // Claimed but never to be built: given back, so nothing is left building.
+            for p in &cores[i..] {
+                release_core(layout, p);
+            }
+            break;
+        }
+        built.extend(build_core_only(gpu, layout, params));
+    }
+    #[cfg(feature = "rtx")]
+    for p in built {
+        if STOPPING.load(Ordering::SeqCst) {
+            break;
+        }
+        if let Some(mode) = app_sun_mode()
+            && claim_hardware_sun(gpu, p.mesh(), mode)
+        {
+            build_hardware_sun(gpu, p.mesh(), mode);
+        }
+    }
+    #[cfg(not(feature = "rtx"))]
+    let _ = built;
+}
 
 /// Where a renderer's render core pipelines stand ([`core_for`]).
 pub(crate) enum CoreWarm {
@@ -535,6 +601,22 @@ fn core_key_of(p: &CorePipelines) -> CoreKey {
 /// Compile the core pipelines a [`claim_core`] took on, and publish them (or the failure).
 /// Blocks for as long as the driver takes: call it off the frame path.
 pub(crate) fn build_core(gpu: &Gpu, layout: &wgpu::BindGroupLayout, params: &VoxelParams) {
+    let made = build_core_only(gpu, layout, params);
+    // RTX-APP: the hardware sun's after them, on this thread (the free camera marches its sun
+    // meanwhile), for the app's mode (WARM-KEY).
+    #[cfg(feature = "rtx")]
+    if let Some(p) = made
+        && let Some(mode) = app_sun_mode()
+        && claim_hardware_sun(gpu, p.mesh(), mode)
+    {
+        build_hardware_sun(gpu, p.mesh(), mode);
+    }
+    #[cfg(not(feature = "rtx"))]
+    let _ = made;
+}
+
+/// [`build_core`]'s render core alone: the pipelines published (or the failure), and returned.
+fn build_core_only(gpu: &Gpu, layout: &wgpu::BindGroupLayout, params: &VoxelParams) -> Option<CorePipelines> {
     /// A build that unwinds is published as failed, so no free camera waits on it.
     struct Unwound(Option<CoreKey>);
     impl Drop for Unwound {
@@ -549,6 +631,7 @@ pub(crate) fn build_core(gpu: &Gpu, layout: &wgpu::BindGroupLayout, params: &Vox
     let key = core_key(layout, params);
     let mut unwound = Unwound(Some(key.clone()));
     let at = Instant::now();
+    CORE_BUILDS.fetch_add(1, Ordering::SeqCst);
     let made = CorePipelines::build(gpu, layout, params);
     let ms = at.elapsed().as_secs_f64() * 1e3;
     unwound.0 = None;
@@ -568,57 +651,73 @@ pub(crate) fn build_core(gpu: &Gpu, layout: &wgpu::BindGroupLayout, params: &Vox
     };
     drop(store);
     save_now(gpu, "the render core's build");
-    // RTX-APP: the hardware sun's after them, on this thread (the free camera marches its sun
-    // meanwhile).
-    #[cfg(feature = "rtx")]
-    if let Some(p) = made
-        && claim_hardware_sun(gpu, p.mesh())
-    {
-        build_hardware_sun(gpu, p.mesh());
-    }
-    #[cfg(not(feature = "rtx"))]
-    let _ = made;
+    made
 }
 
 // --- the hardware sun's pipelines (RTX-APP) ------------------------------------------------
 
 #[cfg(feature = "rtx")]
-use cubarium_gpu::wgpu_backend::mesh_core::{MeshPipelines, rtx::RtxPipelines};
+use cubarium_gpu::wgpu_backend::mesh_core::{MeshPipelines, rtx::{RtxMode, RtxPipelines}};
 
-/// The hardware sun's pipelines compiled in this process, those being compiled and those
-/// that failed (by device and mesh pipelines).
+/// **The hardware sun mode the app's free camera traces in** (WARM-KEY): its look's
+/// ([`super::hosted::free_cam::app_look`]), what the warm-up compiles ahead. `None` if that
+/// look traced nothing.
+#[cfg(feature = "rtx")]
+pub(crate) fn app_sun_mode() -> Option<RtxMode> {
+    super::hosted::free_cam::app_look().hardware_sun_mode()
+}
+
+/// What one hardware sun build is for: the device, the mesh pipelines, the mode.
+#[cfg(feature = "rtx")]
+type RtxKey = (u64, MeshPipelines, RtxMode);
+
+/// The hardware sun's pipelines compiled in this process (one set a device and mesh
+/// pipelines, holding every mode built for them), the modes being compiled and those that
+/// failed.
 #[cfg(feature = "rtx")]
 struct RtxStore {
     ready: Vec<RtxPipelines>,
-    building: Vec<(u64, MeshPipelines)>,
-    failed: Vec<(u64, MeshPipelines)>,
+    building: Vec<RtxKey>,
+    failed: Vec<RtxKey>,
 }
 
 #[cfg(feature = "rtx")]
 static RTX: Mutex<RtxStore> = Mutex::new(RtxStore { ready: Vec::new(), building: Vec::new(), failed: Vec::new() });
 
-/// The hardware sun's pipelines for meshes drawn with `mesh` on `gpu`, when compiled. Never
-/// blocks on a build: when nobody has started one (a core whose pipelines no warm-up built),
-/// one starts on a thread of its own and this returns `None` until it is done. `None` too on
-/// a device without ray queries, or after a failed build (the march draws the sun).
 #[cfg(feature = "rtx")]
-pub(crate) fn hardware_sun_for(gpu: &Arc<Gpu>, mesh: &MeshPipelines) -> Option<RtxPipelines> {
+fn same_key(k: &RtxKey, gpu: u64, mesh: &MeshPipelines, mode: RtxMode) -> bool {
+    k.0 == gpu && k.1.same(mesh) && k.2 == mode
+}
+
+/// How many hardware sun builds this process has started ([`build_hardware_sun`]).
+#[cfg(all(test, feature = "rtx"))]
+pub(crate) fn rtx_builds() -> usize {
+    RTX_BUILDS.load(Ordering::SeqCst)
+}
+
+/// The hardware sun's pipelines for meshes drawn with `mesh` on `gpu` in `mode`, when
+/// compiled. Never blocks on a build: when nobody has started one (a core whose pipelines no
+/// warm-up built, or a mode the warm-up did not compile, WARM-KEY), one starts on a thread of
+/// its own and this returns `None` until it is done. `None` too on a device without ray
+/// queries, or after a failed build (the march draws the sun).
+#[cfg(feature = "rtx")]
+pub(crate) fn hardware_sun_for(gpu: &Arc<Gpu>, mesh: &MeshPipelines, mode: RtxMode) -> Option<RtxPipelines> {
     if !gpu.ray_queries() {
         return None;
     }
     {
         let store = RTX.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(p) = store.ready.iter().find(|p| p.fits(gpu, mesh)) {
+        if let Some(p) = store.ready.iter().find(|p| p.fits(gpu, mesh) && p.has(mode)) {
             return Some(p.clone());
         }
     }
-    if claim_hardware_sun(gpu, mesh) {
+    if claim_hardware_sun(gpu, mesh, mode) {
         let (theirs, built) = ((gpu.clone(), mesh.clone()), mesh.clone());
         let started = spawn_fallback(
             "cubarium-rtx-warm",
             move || {
                 lower_priority();
-                build_hardware_sun(&theirs.0, &theirs.1);
+                build_hardware_sun(&theirs.0, &theirs.1, mode);
             },
             |e| eprintln!("cubarium free camera: no hardware sun warm-up thread ({e}); the sun stays marched"),
         );
@@ -626,59 +725,70 @@ pub(crate) fn hardware_sun_for(gpu: &Arc<Gpu>, mesh: &MeshPipelines) -> Option<R
             // Not started (stopping, or no thread): the claim is given up as failed, so the
             // key is never left `building` and the sun stays marched.
             let mut store = RTX.lock().unwrap_or_else(|e| e.into_inner());
-            store.building.retain(|(i, m)| !(*i == gpu.id() && m.same(&built)));
-            store.failed.push((gpu.id(), built));
+            store.building.retain(|k| !same_key(k, gpu.id(), &built, mode));
+            store.failed.push((gpu.id(), built, mode));
         }
     }
     None
 }
 
-/// Take the build of the hardware sun's pipelines for `mesh` on `gpu` on: true when nobody
-/// has built, is building or failed to build them (the caller then must call
+/// Take the build of the hardware sun's pipelines for `mesh` on `gpu` in `mode` on: true when
+/// nobody has built, is building or failed to build them (the caller then must call
 /// [`build_hardware_sun`]).
 #[cfg(feature = "rtx")]
-fn claim_hardware_sun(gpu: &Gpu, mesh: &MeshPipelines) -> bool {
+fn claim_hardware_sun(gpu: &Gpu, mesh: &MeshPipelines, mode: RtxMode) -> bool {
     if !gpu.ray_queries() {
         return false;
     }
     let mut store = RTX.lock().unwrap_or_else(|e| e.into_inner());
-    let known = |list: &[(u64, MeshPipelines)]| list.iter().any(|(id, m)| *id == gpu.id() && m.same(mesh));
-    if known(&store.building) || known(&store.failed) || store.ready.iter().any(|p| p.fits(gpu, mesh)) {
+    let known = |list: &[RtxKey]| list.iter().any(|k| same_key(k, gpu.id(), mesh, mode));
+    if known(&store.building) || known(&store.failed) || store.ready.iter().any(|p| p.fits(gpu, mesh) && p.has(mode)) {
         return false;
     }
-    store.building.push((gpu.id(), mesh.clone()));
+    store.building.push((gpu.id(), mesh.clone(), mode));
     true
 }
 
-/// Compile the hardware sun's pipelines a [`claim_hardware_sun`] took on, and publish them (or
-/// the failure: the sun then stays marched). Blocks for as long as the driver takes.
+/// Compile the hardware sun's pipelines for `mode` a [`claim_hardware_sun`] took on, and
+/// publish them (or the failure: the sun then stays marched): a first set, or the set already
+/// here with `mode` added (WARM-KEY: only the modes asked for are compiled). Blocks for as
+/// long as the driver takes.
 #[cfg(feature = "rtx")]
-fn build_hardware_sun(gpu: &Gpu, mesh: &MeshPipelines) {
-    struct Unwound<'a>(Option<(u64, &'a MeshPipelines)>);
+fn build_hardware_sun(gpu: &Gpu, mesh: &MeshPipelines, mode: RtxMode) {
+    struct Unwound<'a>(Option<(u64, &'a MeshPipelines, RtxMode)>);
     impl Drop for Unwound<'_> {
         fn drop(&mut self) {
-            if let Some((id, mesh)) = self.0.take() {
+            if let Some((id, mesh, mode)) = self.0.take() {
                 let mut store = RTX.lock().unwrap_or_else(|e| e.into_inner());
-                store.building.retain(|(i, m)| !(*i == id && m.same(mesh)));
-                store.failed.push((id, mesh.clone()));
+                store.building.retain(|k| !same_key(k, id, mesh, mode));
+                store.failed.push((id, mesh.clone(), mode));
             }
         }
     }
-    let mut unwound = Unwound(Some((gpu.id(), mesh)));
+    let mut unwound = Unwound(Some((gpu.id(), mesh, mode)));
+    let base = RTX.lock().unwrap_or_else(|e| e.into_inner()).ready.iter().find(|p| p.fits(gpu, mesh)).cloned();
     let at = Instant::now();
-    let made = RtxPipelines::build(gpu, mesh);
+    RTX_BUILDS.fetch_add(1, Ordering::SeqCst);
+    let made = match &base {
+        Some(b) => b.with_modes(gpu, &[mode]),
+        None => RtxPipelines::build_for(gpu, mesh, &[mode]),
+    };
     let ms = at.elapsed().as_secs_f64() * 1e3;
     unwound.0 = None;
     let mut store = RTX.lock().unwrap_or_else(|e| e.into_inner());
-    store.building.retain(|(i, m)| !(*i == gpu.id() && m.same(mesh)));
+    store.building.retain(|k| !same_key(k, gpu.id(), mesh, mode));
     match made {
         Ok(p) => {
-            eprintln!("cubarium free camera: the hardware sun's pipelines compiled in {ms:.0} ms");
-            store.ready.push(p);
+            eprintln!("cubarium free camera: the hardware sun's pipelines ({mode:?}) compiled in {ms:.0} ms");
+            // One set a device and mesh: another mode finished meanwhile is kept.
+            match store.ready.iter_mut().find(|q| q.fits(gpu, mesh)) {
+                Some(q) => q.absorb(&p),
+                None => store.ready.push(p),
+            }
         }
         Err(e) => {
-            eprintln!("cubarium free camera: compiling the hardware sun's pipelines failed ({ms:.0} ms), the sun stays marched: {e:#}");
-            store.failed.push((gpu.id(), mesh.clone()));
+            eprintln!("cubarium free camera: compiling the hardware sun's pipelines ({mode:?}) failed ({ms:.0} ms), the sun stays marched: {e:#}");
+            store.failed.push((gpu.id(), mesh.clone(), mode));
         }
     }
     drop(store);
@@ -845,6 +955,10 @@ pub(crate) fn take_live_arm(slot: &LiveArmSlot) -> Option<LiveArm> {
 #[cfg(test)]
 #[path = "warm_tests.rs"]
 pub(crate) mod warm_tests;
+
+#[cfg(test)]
+#[path = "warm_key_tests.rs"]
+mod warm_key_tests;
 
 #[cfg(test)]
 mod completion_tests {
