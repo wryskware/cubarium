@@ -35,12 +35,20 @@ pub(crate) struct SliceMap {
     /// Tiles' side in columns; 0 for bands of `x`.
     tile: u32,
     tiles_x: u32,
-    tiles_z: u32,
+    /// Ordered tile runs for each slice, prepared once with the map.
+    runs: Arc<[Vec<TileRun>]>,
     /// Per tile `tz * tiles_x + tx`, its slice.
     table: Arc<[u16]>,
     /// Per column `x * depth + z`, its slice: one load per [`Active::has`]. x-major, as the
     /// stand and ground lists are, so a pass over either reads it in order (PLANT-SPREAD D).
     cols: Arc<[u16]>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct TileRun {
+    x: u32,
+    pub z0: u32,
+    pub z1: u32,
 }
 
 /// A fixed key for the tiles' shuffle: a numeric, not ecology.
@@ -50,7 +58,7 @@ impl SliceMap {
     pub(crate) fn new(slices: u32, tile: u32, wrap: cubarium_voxel::Wrap) -> SliceMap {
         let slices = slices.clamp(1, u32::from(u16::MAX));
         let (width, depth) = (wrap.width.max(1), wrap.depth.max(1));
-        let (tiles_x, tiles_z, table) = if tile == 0 {
+        let (tiles_x, tiles_z, table): (u32, u32, Arc<[u16]>) = if tile == 0 {
             (0, 0, Arc::from(Vec::new()))
         } else {
             let (tx, tz) = (width.div_ceil(tile), depth.div_ceil(tile));
@@ -64,7 +72,19 @@ impl SliceMap {
             }
             (tx, tz, Arc::from(table))
         };
-        let mut map = SliceMap { slices, width, depth, wrap_z: wrap.wrap_z, tile, tiles_x, tiles_z, table, cols: Arc::from(Vec::new()) };
+        let mut runs = vec![Vec::<TileRun>::new(); slices as usize];
+        for tx in 0..tiles_x {
+            for tz in 0..tiles_z {
+                let slice = table[(tz * tiles_x + tx) as usize] as usize;
+                let (x, z0) = (tx * tile, tz * tile);
+                let z1 = z0.saturating_add(tile).min(depth);
+                match runs[slice].last_mut() {
+                    Some(last) if last.x == x && last.z1 == z0 => last.z1 = z1,
+                    _ => runs[slice].push(TileRun { x, z0, z1 }),
+                }
+            }
+        }
+        let mut map = SliceMap { slices, width, depth, wrap_z: wrap.wrap_z, tile, tiles_x, runs: runs.into(), table, cols: Arc::from(Vec::new()) };
         let cols: Vec<u16> = (0..width).flat_map(|x| (0..depth).map(move |z| (x, z))).map(|(x, z)| map.slice_by_rule(x, z) as u16).collect();
         map.cols = Arc::from(cols);
         map
@@ -102,23 +122,13 @@ impl SliceMap {
         }
     }
 
-    /// PLANT-SPREAD G: per column of tiles `tx`, the rows `[z0, z1)` of slice `k`'s tiles in
-    /// it, ascending and merged where they touch (tiles only; empty for bands).
-    pub(crate) fn z_runs(&self, k: u32) -> Vec<Vec<(u32, u32)>> {
-        let mut out = vec![Vec::new(); self.tiles_x as usize];
-        for (tx, runs) in out.iter_mut().enumerate() {
-            for tz in 0..self.tiles_z {
-                if u32::from(self.table[(tz * self.tiles_x) as usize + tx]) != k {
-                    continue;
-                }
-                let (z0, z1) = (tz * self.tile, ((tz + 1) * self.tile).min(self.depth));
-                match runs.last_mut() {
-                    Some((_, end)) if *end == z0 => *end = z1,
-                    _ => runs.push((z0, z1)),
-                }
-            }
-        }
-        out
+    /// The x ranges containing this slice and their ordered z runs, shared by the
+    /// stand and ground lookups. Empty tiles cost nothing on a slice tick.
+    pub(crate) fn z_runs(&self, k: u32) -> impl Iterator<Item = (std::ops::Range<u32>, &[TileRun])> {
+        self.runs[k as usize].chunk_by(|a, b| a.x == b.x).map(|rows| {
+            let x = rows[0].x;
+            (x..x.saturating_add(self.tile).min(self.width), rows)
+        })
     }
 
     /// Band `k`'s columns of `x`, `[lo, hi)` (bands only).
@@ -217,7 +227,7 @@ impl Active {
 
     /// The stands this step covers, ascending indices into `stands` (sorted by site).
     pub(crate) fn stands(&self, stands: &[Stand]) -> Vec<u32> {
-        self.count_scan(stands.len(), false);
+        self.count_stand_scan(stands.len());
         self.sorted(stands.len(), |i| stands[i].site)
     }
 
@@ -226,23 +236,48 @@ impl Active {
         self.map.as_ref().is_some_and(|m| m.tile != 0)
     }
 
-    /// [`SpreadWork`]: a pass over `n` entries of the stand (or the ground) list, if it scans.
-    fn count_scan(&self, n: usize, ground: bool) {
+    /// [`SpreadWork`]: a pass over `n` entries of the stand list, if it scans.
+    fn count_stand_scan(&self, n: usize) {
         if self.scans() {
-            work(|w| if ground { w.ground_scanned += n as u64 } else { w.membership_scanned += n as u64 });
+            work(|w| w.membership_scanned += n as u64);
         }
     }
 
-    /// The ground entries this step covers, ascending.
+    /// The live ground list is already an index ordered by (x, y, z). Jump to the
+    /// active x tiles, then select their z runs within each occupied (x, y) row.
+    /// Inserts, removes and bulk replacements are visible on the very next read.
     pub(crate) fn ground(&self, ground: &[Ground]) -> Vec<u32> {
-        self.sorted(ground.len(), |i| ground[i].site)
-    }
-
-    /// [`Active::ground`] split over `threads` workers (PLANT-SPREAD D: the pass reads every
-    /// entry's site, a cache line each): the same list.
-    pub(crate) fn ground_par(&self, ground: &[Ground], threads: usize) -> Vec<u32> {
-        self.count_scan(ground.len(), true);
-        self.sorted_par(ground.len(), |i| ground[i].site, threads)
+        let Some(map) = self.map().filter(|m| m.tile != 0) else {
+            return self.sorted(ground.len(), |i| ground[i].site);
+        };
+        let mut probes = 0u64;
+        let mut out = Vec::new();
+        for (xs, runs) in map.z_runs(self.k) {
+            let mut row = ground.partition_point(|g| { probes += 1; g.site.x < xs.start });
+            while let Some(first) = ground.get(row) {
+                probes += 1;
+                let Site { x, y, .. } = first.site;
+                if x.min(map.width - 1) >= xs.end { break; }
+                let len = ground[row..].partition_point(|g| {
+                    probes += 1;
+                    (g.site.x, g.site.y) == (x, y)
+                });
+                let line = &ground[row..row + len];
+                for &TileRun { z0, z1, .. } in runs {
+                    let lo = line.partition_point(|g| { probes += 1; g.site.z < z0 });
+                    let hi = if z1 == map.depth { len } else {
+                        lo + line[lo..].partition_point(|g| { probes += 1; g.site.z < z1 })
+                    };
+                    out.extend((row + lo) as u32..(row + hi) as u32);
+                }
+                row += len;
+            }
+        }
+        work(|w| {
+            w.ground_scanned += probes;
+            w.ground_selected += out.len() as u64;
+        });
+        out
     }
 
     /// [`Active::sorted`] in contiguous pieces over `threads` workers, joined in order.
@@ -284,12 +319,12 @@ impl Active {
     pub(crate) fn stands_indexed(&self, stands: &[Stand], cols: Option<&crate::columns::StandColumns>, threads: usize) -> Vec<u32> {
         match (&self.map, cols) {
             (Some(m), Some(c)) if m.tile != 0 && c.dims() == (m.width, m.depth) => {
-                let got = c.members(m.tile, &m.z_runs(self.k));
+                let got = c.members(m, self.k);
                 debug_assert_eq!(got, self.sorted(stands.len(), |i| stands[i].site), "the index gives the slice the pass gives");
                 got
             }
             _ => {
-                self.count_scan(stands.len(), false);
+                self.count_stand_scan(stands.len());
                 self.sorted_par(stands.len(), |i| stands[i].site, threads)
             }
         }
@@ -407,9 +442,12 @@ impl StandEdits {
 /// reads it to decide anything.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SpreadWork {
-    /// Stand entries a membership pass read to find a slice's own, and ground entries.
+    /// Stand entries scanned to find a slice's own.
     pub membership_scanned: u64,
+    /// Ground sites probed to locate active runs (including repeated binary-search probes).
     pub ground_scanned: u64,
+    /// Ground entries in the selected tile runs.
+    pub ground_selected: u64,
     /// Column index builds from the whole list, and the stands those builds filed.
     pub column_builds: u64,
     pub column_build_stands: u64,
@@ -421,6 +459,8 @@ pub struct SpreadWork {
     pub reach_patches: u64,
     pub reach_patch_entries: u64,
     pub reach_patch_map: u64,
+    /// Slot offsets recorded in the root slab after a birth or death.
+    pub reach_slot_offsets: u64,
     pub reach_builds: u64,
     pub reach_build_entries: u64,
     /// Crowns moved or recomputed by splice refreshes.
@@ -431,6 +471,7 @@ thread_local! {
     static WORK: std::cell::Cell<SpreadWork> = const { std::cell::Cell::new(SpreadWork {
         membership_scanned: 0,
         ground_scanned: 0,
+        ground_selected: 0,
         column_builds: 0,
         column_build_stands: 0,
         column_slabs_rebuilt: 0,
@@ -438,6 +479,7 @@ thread_local! {
         reach_patches: 0,
         reach_patch_entries: 0,
         reach_patch_map: 0,
+        reach_slot_offsets: 0,
         reach_builds: 0,
         reach_build_entries: 0,
         crowns_moved: 0,
@@ -715,6 +757,7 @@ mod tests {
     fn the_lists_are_the_slice() {
         let mut sites: Vec<Site> = (0..37u32).flat_map(|x| (0..3u32).flat_map(move |y| (0..23u32).map(move |z| Site { x, y, z }))).collect();
         sites.sort();
+        let ground: Vec<_> = sites.iter().map(|&s| Ground::new(s, 0.0)).collect();
         for tile in [0u32, 4] {
             let m = SliceMap::new(6, tile, wrap(37, 23, true));
             let mut covered = 0;
@@ -723,6 +766,7 @@ mod tests {
                 let got = act.sorted(sites.len(), |i| sites[i]);
                 let want: Vec<u32> = (0..sites.len()).filter(|&i| act.has(sites[i])).map(|i| i as u32).collect();
                 assert_eq!(got, want, "tile {tile} slice {k}");
+                assert_eq!(act.ground(&ground), want, "ground tile {tile} slice {k}");
                 covered += got.len();
             }
             assert_eq!(covered, sites.len(), "every site in exactly one slice");

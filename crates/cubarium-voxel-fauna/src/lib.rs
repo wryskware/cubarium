@@ -229,6 +229,8 @@ mod slide_tests;
 #[cfg(test)]
 mod fauna_par_tests;
 #[cfg(test)]
+mod reach_indep_tests;
+#[cfg(test)]
 mod ecs_rules_tests;
 #[cfg(test)]
 // ECS-C-TESTS-1: independent tests for ECS-S7a (side maps as components).

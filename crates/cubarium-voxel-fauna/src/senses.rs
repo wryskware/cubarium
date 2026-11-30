@@ -1257,7 +1257,7 @@ impl<O: CellOccupancy> CellOccupancy for FeedingCone<'_, O> {
         };
         // A hand-built flora view may have no index; it uses the identical ordered scan.
         match self.flora.stands_near(x as i64, z, self.width, self.depth) {
-            Some(near) => near.iter().find_map(|&i| at_stand(&self.flora.stands[i as usize])),
+            Some(mut near) => near.find_map(|i| at_stand(&self.flora.stands[i as usize])),
             None => self.flora.stands.iter().find_map(at_stand),
         }
         .or_else(at_field)
