@@ -130,6 +130,7 @@ pub struct Gpu {
     errors: Arc<Mutex<Vec<String>>>,
     lost: Arc<Mutex<Option<String>>>,
     creations: Creations,
+    plant_staging: Arc<Mutex<Vec<wgpu::Buffer>>>,
     /// Blocking waits through [`Gpu::wait`] ([`Gpu::waits`]).
     waits: std::sync::atomic::AtomicU64,
     /// This device's number in the process ([`Gpu::id`]).
@@ -455,6 +456,7 @@ impl Gpu {
             errors,
             lost,
             creations: Default::default(),
+            plant_staging: Default::default(),
             waits: Default::default(),
             id: NEXT_GPU_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             fail_hook: Default::default(),

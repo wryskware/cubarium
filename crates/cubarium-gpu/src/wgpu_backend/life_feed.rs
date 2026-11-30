@@ -831,6 +831,22 @@ fn filled(gpu: &Gpu, label: &str, bytes: &[u8], usage: wgpu::BufferUsages) -> Re
     Ok(buffer)
 }
 
+/// Storage for encoder-ordered job uploads. Shaders reading the entire binding must
+/// receive an explicit job count or an exactly sized binding.
+#[derive(Clone, Default)]
+struct JobBuffer(Option<wgpu::Buffer>);
+
+impl JobBuffer {
+    fn reserve(&mut self, gpu: &Gpu, label: &str, bytes: u64) -> &wgpu::Buffer {
+        if self.0.as_ref().is_none_or(|buf| buf.size() < bytes) {
+            let limit = u64::from(gpu.device.limits().max_storage_buffer_binding_size);
+            let capacity = bytes.next_power_of_two().min(limit).max(bytes);
+            self.0 = Some(storage(gpu, label, capacity, wgpu::BufferUsages::empty()));
+        }
+        self.0.as_ref().unwrap()
+    }
+}
+
 /// One recording's uploads: bytes laid end to end, each copied to its place in the encoder.
 #[derive(Default)]
 struct Staging {
@@ -857,14 +873,40 @@ impl Staging {
         if self.bytes.is_empty() {
             return Ok(());
         }
-        let src = filled(
-            gpu,
-            "life staging",
-            &self.bytes,
-            wgpu::BufferUsages::COPY_SRC,
-        )?;
+        // Small plant uploads recur throughout a frame. Reuse a mapped source only after
+        // its own encoder was submitted and its copy finished. A dropped encoder simply
+        // drops its source. Large one-off uploads never enter the pool.
+        let len = self.bytes.len() as u64;
+        let reusable = len <= 128 * 1024;
+        let src = if reusable {
+            let mut free = gpu.plant_staging.lock().unwrap();
+            let found = free.iter().enumerate().filter(|(_, b)| b.size() >= len)
+                .min_by_key(|(_, b)| b.size()).map(|(i, _)| i);
+            let ready = found.map(|i| free.swap_remove(i));
+            drop(free);
+            let src = ready.unwrap_or_else(|| gpu.buffer(&wgpu::BufferDescriptor {
+                label: Some("life staging"), size: len.next_power_of_two().max(512),
+                usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::MAP_WRITE,
+                mapped_at_creation: true,
+            }));
+            src.slice(..len).get_mapped_range_mut()?.copy_from_slice(&self.bytes);
+            src.unmap();
+            src
+        } else {
+            filled(gpu, "life staging", &self.bytes, wgpu::BufferUsages::COPY_SRC)?
+        };
         for (at, to, dst, size) in self.copies {
             encoder.copy_buffer_to_buffer(&src, at, &to, dst, size);
+        }
+        if reusable {
+            let pool = std::sync::Arc::downgrade(&gpu.plant_staging);
+            let ready = src.clone();
+            encoder.map_buffer_on_submit(&src, wgpu::MapMode::Write, .., move |result| {
+                if result.is_ok() && let Some(pool) = pool.upgrade() {
+                    let mut free = pool.lock().unwrap();
+                    if free.len() < 32 { free.push(ready); }
+                }
+            });
         }
         Ok(())
     }
