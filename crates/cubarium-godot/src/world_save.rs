@@ -791,7 +791,9 @@ mod tests {
         let refused = answered.recv_timeout(Duration::from_secs(10)).expect("a request during stop() answers without waiting for it");
         let stop_was_waiting = returned.try_recv().is_err();
         drop(held);
-        returned.recv_timeout(Duration::from_secs(120)).expect("stop() returns once the queued save is done");
+        if stop_was_waiting {
+            returned.recv_timeout(Duration::from_secs(120)).expect("stop() returns once the queued save is done");
+        }
         thread.join().unwrap();
 
         assert!(stop_was_waiting, "the late request was made while stop() still waited");
