@@ -42,6 +42,7 @@ mod water_cpu_indep;
 mod water_film;
 mod water_journal;
 mod water_lean_indep;
+mod gpu_leg_indep;
 mod water_lake_sleep;
 mod water_level;
 mod water_physics;
