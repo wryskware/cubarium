@@ -161,6 +161,62 @@ fn the_split_extra_pass_draws_the_single_pass_picture_with_and_past_its_room() {
     rig.no_errors();
 }
 
+/// **FIX-R4: past the cap, a texel whose class probe cast its sun and which is then shaded in
+/// full takes the probe's answer instead of casting the same ray again; the picture is the
+/// same.** The deep pillar world at far zoom under a cap of two texels with classes (one
+/// texel shaded a pixel, the rest probe their sun to find a texel of their class, and those
+/// with none are shaded in full), each frame drawn with the old recast (the debug switch
+/// `set_recast_probes(true)`) and without. Oracles: the switch alone, byte for byte, and the
+/// counters' documented meanings: recasting, no probe is reused and every probed full shade's
+/// ray is lost; taking, none is lost (the fixture is terrain, whose own light asks exactly
+/// the probe's point and cell), as many are reused as were lost, and the full shades cast
+/// exactly that many fewer sun rays; everything else the pass does is the same. Not idle: the
+/// views reuse at least one probe. Rejects a shade that takes another texel's or a top
+/// light's sun (the picture), a handover that never happens or leaks to a later texel (the
+/// counts), and a counter that is not written.
+#[test]
+fn a_capped_full_shade_takes_its_probed_sun() {
+    let Some(mut rig) = big_rig() else { return };
+    let scene = big_world();
+    rig.load(&scene);
+    let mut core = rig.core();
+    let two = ShadeCap { texels: 2, under_px: 1.0e9, any_face: true, plants_under_px: 0.0, classes: true };
+    core.set_shade_cap(two);
+    let views = [
+        ("far, straight down", CoreCamera::orthographic([32.0, 2.0, 32.0], 0.0, 90.0, 56.0).view(PIC)),
+        ("far, across the seam", CoreCamera::orthographic([0.5, 4.0, 32.0], 143.0, 60.0, 44.0).view(PIC)),
+        ("far, perspective", CoreCamera::perspective([32.0, 4.0, 32.0], 37.0, 50.0, 40.0, 80.0).view(PIC)),
+    ];
+    let mut reused = 0u64;
+    for (what, view) in &views {
+        core.set_recast_probes(true);
+        let (old, n_old) = counted(&rig, &mut core, &scene, view, mesh_look());
+        core.set_recast_probes(false);
+        let (new, n_new) = counted(&rig, &mut core, &scene, view, mesh_look());
+        same_picture(&new, &old, what);
+        eprintln!(
+            "{what}: probes {}, lost {} -> {}, reused {} -> {}, extra suns {} -> {}",
+            n_new.probes, n_old.probes_lost, n_new.probes_lost, n_old.probes_reused, n_new.probes_reused, n_old.extra_suns, n_new.extra_suns
+        );
+        assert_eq!(n_old.probes_reused, 0, "{what}: recasting, {} probes reused", n_old.probes_reused);
+        assert_eq!(n_new.probes_lost, 0, "{what}: taking, {} probes' rays not taken", n_new.probes_lost);
+        assert_eq!(n_new.probes_reused, n_old.probes_lost, "{what}: {} probes reused, {} lost when recast", n_new.probes_reused, n_old.probes_lost);
+        assert_eq!(
+            u64::from(n_old.extra_suns),
+            u64::from(n_new.extra_suns) + u64::from(n_new.probes_reused),
+            "{what}: the full shades' sun rays fell from {} to {}, not by the {} reused",
+            n_old.extra_suns,
+            n_new.extra_suns,
+            n_new.probes_reused
+        );
+        let rest = |n: &WorkCounts| [n.main, n.listed, n.other, n.reused, n.capped_px, n.borrowed, n.fallback, n.shaded, n.probes, n.jobs, n.shade_suns];
+        assert_eq!(rest(&n_new), rest(&n_old), "{what}: the pass's other work changed");
+        reused += u64::from(n_new.probes_reused);
+    }
+    assert!(reused > 0, "no view reused a probe: the handover is idle");
+    rig.no_errors();
+}
+
 // --- 2. the plant shade split --------------------------------------------------------------
 
 /// A rig whose renderer draws plants as models (2x supersample, the default), on a device
