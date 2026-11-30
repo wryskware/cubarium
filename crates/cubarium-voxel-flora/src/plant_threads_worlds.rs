@@ -314,6 +314,16 @@ fn dump_saved_bytes_for_the_old_new_check() {
             tick(&mut flora, &mut world, planned, 8);
             line(&format!("trench planned={planned}"), t, &snap(&flora, &world));
         }
+        for slices in [1, 4] {
+            let (mut world, mut flora) = dominant_world(slices);
+            for t in 1..=32 {
+                tick(&mut flora, &mut world, planned, 8);
+                line(&format!("dominant slices={slices} planned={planned}"), t, &snap(&flora, &world));
+                if t == 11 {
+                    world.apply(WorldCommand::SetMaterial { x: 10, y: 2, z: 5, material: Material::Air });
+                }
+            }
+        }
         for slices in [40, 4] {
             let (mut world, mut flora) = slices_world(slices);
             for t in 1..=160 {
