@@ -69,12 +69,11 @@
 //! own cells and its own two faces). No value depends on which thread computed it or in what
 //! order, so the serial and pooled drivers agree **to the bit**.
 
-use super::sleep::{ColumnSet, columns};
 use core::sync::atomic::Ordering::Relaxed;
-use core::sync::atomic::{AtomicU8, AtomicU32};
+use core::sync::atomic::{AtomicU8, AtomicU32, AtomicU64};
 
 use super::host::{Exec, F64s, put_u8, put_u32};
-use super::sleep::SleepPass;
+use super::sleep::{ColumnSet, SleepPass, columns};
 use super::{Grid, MASK_ROWS, NONE, has_row, is_full};
 use crate::math;
 
@@ -272,11 +271,47 @@ pub struct Surface<'a> {
     pub marks: super::Marks<'a>,
 }
 
+#[derive(Clone, Default)]
+struct FlowColumns {
+    donors: ColumnSet,
+    ends: ColumnSet,
+}
+
+/// Each worker scans in column order. Combine its contributions to a word before
+/// publishing it. Other workers may own faces entering the very same word.
+#[derive(Clone, Copy, Default)]
+struct FlowWord {
+    index: usize,
+    donors: u64,
+    ends: u64,
+}
+
+impl FlowWord {
+    fn add(&mut self, sets: (&[AtomicU64], &[AtomicU64]), col: usize, donor: bool) {
+        let index = col / 64;
+        if index != self.index {
+            self.flush(sets);
+            self.index = index;
+        }
+        let bit = 1 << (col % 64);
+        self.ends |= bit;
+        if donor { self.donors |= bit; }
+    }
+
+    fn flush(&mut self, (donors, ends): (&[AtomicU64], &[AtomicU64])) {
+        if self.donors != 0 { donors[self.index].fetch_or(self.donors, Relaxed); }
+        if self.ends != 0 { ends[self.index].fetch_or(self.ends, Relaxed); }
+        self.donors = 0;
+        self.ends = 0;
+    }
+}
+
 /// The per-column buffers the passes hand each other, sized on first use. Nothing here is
 /// state: every entry is written before it is read inside one step.
 #[derive(Clone, Default)]
 pub struct PipeScratch {
     previous: ColumnSet,
+    flow: FlowColumns,
     eta: Vec<f64>,
     avail: Vec<f64>,
     top: Vec<u32>,
@@ -296,6 +331,7 @@ impl PipeScratch {
         if self.eta.len() != plane {
             *self = PipeScratch {
                 previous: ColumnSet::default(),
+                flow: FlowColumns::default(),
                 eta: vec![0.0; plane],
                 avail: vec![0.0; plane],
                 top: vec![0; plane],
@@ -312,7 +348,7 @@ impl PipeScratch {
 
     /// Bytes of buffer held.
     pub fn bytes(&self) -> usize {
-        self.previous.bytes()
+        self.previous.bytes() + self.flow.donors.bytes() + self.flow.ends.bytes()
             + 8 * (self.eta.len() + self.avail.len() + self.lam.len() + self.nx.len() + self.nz.len())
             + 4 * self.top.len()
             + self.mat.len()
@@ -416,18 +452,22 @@ pub fn step(
     };
     let sub = dt / f64::from(steps);
     rep.steps = steps;
+    let mut flow = core::mem::take(&mut sc.flow);
     for k in 0..steps {
         let selected = plan.as_ref().filter(|p| !p.dense).map(|p| &*p.set);
         let visits = selected.map_or(plane as u64, ColumnSet::len);
         if k > 0 {
             scan(exec, selected, grid, &*free, &*wet, soil, sky, &*qx, &*qz, sc, p, sleep.as_deref());
         }
-        let fast = faces(exec, selected, grid, soil, sky, &*qx, &*qz, sc, p, sub, sleep.is_some());
+        let fast = faces(exec, selected, grid, soil, sky, &*qx, &*qz, sc, p, sub, sleep.is_some(), selected.map(|_| &mut flow));
         rep.speed = rep.speed.max(fast);
-        limit(exec, selected, grid, sc, p, sub);
-        let arrived = apply(exec, selected, grid, free, wet, sky, qx, qz, sc, p, sub, sleep.as_deref_mut(), &mut rep, jm);
+        let donors = selected.map(|_| &flow.donors);
+        let ends = selected.map(|_| &flow.ends);
+        limit(exec, donors, grid, sc, p, sub);
+        let arrived = apply(exec, ends, grid, free, wet, sky, qx, qz, sc, p, sub, sleep.as_deref_mut(), &mut rep, jm);
         if let Some(plan) = plan.as_mut() {
-            plan.visits.pipes += 4 * visits;
+            plan.visits.pipes += 2 * visits + donors.map_or(plane as u64, ColumnSet::len)
+                + ends.map_or(plane as u64, ColumnSet::len);
             for c in arrived { plan.set.include(grid, c); }
         }
     }
@@ -436,6 +476,7 @@ pub fn step(
     } else {
         sc.previous.all(plane);
     }
+    sc.flow = flow;
     if let Some(sp) = sleep { sp.columns = plan; }
     rep
 }
@@ -528,6 +569,7 @@ fn faces(
     p: &PipeParams,
     dt: f64,
     stir: bool,
+    flow: Option<&mut FlowColumns>,
 ) -> f64 {
     let (plane, width, words, height) = (grid.plane(), grid.width, grid.mask_words(), grid.height as u32);
     let PipeScratch {
@@ -558,7 +600,9 @@ fn faces(
         }
     };
     let speed = |q: f64, h: f64| if h > 0.0 { q.abs() / h + math::sqrt(GRAVITY * h) } else { 0.0 };
+    let sets = flow.map(|flow| (flow.donors.shared_empty(plane), flow.ends.shared_empty(plane)));
     let parts = exec.columns(plane, |cols| {
+        let [mut own, mut east, mut north] = [FlowWord::default(); 3];
         let mut fastest = 0.0f64;
         for c in columns(selected, cols) {
             let (e, w) = east_west(width, c);
@@ -569,6 +613,7 @@ fn faces(
                 st = if stir && qn != 0.0 { stirs(c, e, qn, h) } else { 0 };
                 fastest = fastest.max(speed(qn, h));
             }
+            let east_q = q;
             nx.put(c, q);
             put_u8(&sx[c], st);
             let (mut q, mut st) = (0.0, 0u8);
@@ -589,6 +634,20 @@ fn faces(
             }
             nz.put(c, q);
             put_u8(&sz[c], st);
+            if let Some(sets) = sets {
+                // Only a source of outgoing discharge needs a limiter. Apply also
+                // visits receivers and owners whose old discharge must become zero.
+                if east_q != 0.0 || q != 0.0 || qx[c] != 0.0 || qz[c] != 0.0 {
+                    own.add(sets, c, east_q > 0.0 || q > 0.0);
+                }
+                if east_q != 0.0 { east.add(sets, e, east_q < 0.0); }
+                if q != 0.0 { north.add(sets, n, q < 0.0); }
+            }
+        }
+        if let Some(sets) = sets {
+            own.flush(sets);
+            east.flush(sets);
+            north.flush(sets);
         }
         fastest
     });

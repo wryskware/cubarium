@@ -177,6 +177,11 @@ impl ColumnSet {
         self.words.fill(0);
     }
 
+    pub(super) fn shared_empty(&mut self, plane: usize) -> &[AtomicU64] {
+        self.reset(plane);
+        AtomicU64::from_mut_slice(&mut self.words)
+    }
+
     pub(super) fn insert(&mut self, col: usize) {
         self.words[col / 64] |= 1 << (col % 64);
     }
