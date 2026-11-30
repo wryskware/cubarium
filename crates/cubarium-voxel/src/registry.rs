@@ -896,6 +896,9 @@ impl Registry {
                 Some((path, cells.next()?))
             })
             .collect();
+        if shown.is_empty() {
+            return Err(format!("the dump shows no row of `{}.*`", self.root));
+        }
         let mut out = Vec::new();
         for row in &self.rows {
             let Some(&was) = shown.get(row.path.as_str()) else { continue };

@@ -580,6 +580,12 @@ mod tests {
                     row("toy.inner.a").retired(&[1.0]),
                     row("toy.lineages.*.a").retired(&[11.0]),
                     row("toy.seed").retired(&[7.0]),
+                    row("toy.added"),
+                    row("toy.inner.b"),
+                    row("toy.lineages.*.b"),
+                    row("toy.maybe"),
+                    row("toy.cap"),
+                    row("toy.mode.Ring.width"),
                 ],
                 Vec::new(),
                 Vec::new(),
@@ -606,8 +612,7 @@ mod tests {
         }
 
         /// Per element, against that element's own default: lineage 0 at its retired 11 moves
-        /// to 10; lineage 1 saved at 11 (its default is 30, so 11 is retired by the row) moves
-        /// to 30 — a wildcard row's retired values hold for every element.
+        /// to 10; lineage 1 at 31 (never a default) is kept.
         #[test]
         fn each_element_takes_its_own_current_default() {
             let mut saved = New::default();
@@ -659,6 +664,25 @@ mod tests {
             let (fresh, moved) = load(&New::default());
             assert_eq!(fresh, New::default());
             assert!(moved.is_empty());
+        }
+
+        /// The guard: a dump whose `toy.rate` shows the old 0.25 names it, says saves follow
+        /// (0.25 is retired); one whose `toy.cap` shows 2 asks for `.retired(&[2])`; a dump
+        /// showing today's values names nothing, and one with no `toy.*` row is an error.
+        #[test]
+        fn the_guard_names_a_default_that_moved_since_the_dump() {
+            let row = |path: &str, v: &str| format!("| `{path}` | {v} | - | (-inf, inf) |  | - | placeholder | a toy knob |\n");
+            let table = table();
+            let now = table.dump(&New::default()).unwrap();
+            let shown = |path: &str| now.iter().find(|l| l.path == path).unwrap().value.clone();
+            let current: String = ["toy.rate", "toy.cap", "toy.seed"].iter().map(|p| row(p, &shown(p))).collect();
+            assert_eq!(table.defaults_moved_since(&New::default(), &current).unwrap(), Vec::<String>::new());
+            let old = format!("{}{}{}", row("toy.rate", "0.25"), row("toy.cap", "2.0"), row("toy.seed", &shown("toy.seed")));
+            let moved = table.defaults_moved_since(&New::default(), &old).unwrap();
+            assert_eq!(moved.len(), 2, "{moved:?}");
+            assert!(moved[0].starts_with("`toy.rate`") && moved[0].contains("retired default"), "{}", moved[0]);
+            assert!(moved[1].starts_with("`toy.cap`") && moved[1].contains(".retired(&[2.0])"), "{}", moved[1]);
+            assert!(table.defaults_moved_since(&New::default(), "| `other.x` | 1 |").is_err());
         }
 
         #[test]
