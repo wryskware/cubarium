@@ -1660,6 +1660,9 @@ mod wrap_tests {
 }
 
 #[cfg(test)]
+#[path = "sim_small_grid_indep_tests.rs"]
+mod sim_small_grid_indep_tests;
+#[cfg(test)]
 #[path = "live_grid_clock_tests.rs"]
 mod clock_tests;
 #[cfg(test)]

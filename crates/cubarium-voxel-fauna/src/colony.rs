@@ -1649,3 +1649,7 @@ pub fn reach_census(
     }
     r
 }
+
+#[cfg(test)]
+#[path = "sim_small_colony_indep_tests.rs"]
+mod sim_small_colony_indep_tests;
