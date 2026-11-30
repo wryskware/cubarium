@@ -1873,5 +1873,9 @@ mod sim_small_colony_indep_tests;
 mod tick_tail_colony_tests;
 
 #[cfg(test)]
+#[path = "tick_tail_colony_indep_tests.rs"]
+mod tick_tail_colony_indep_tests;
+
+#[cfg(test)]
 #[path = "review_sim_fix_forage_indep_tests.rs"]
 mod review_sim_fix_forage_indep_tests;
