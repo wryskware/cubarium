@@ -1234,6 +1234,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         let had_pack = self.renderer.waiting_carried().is_some();
         // RENDER-FEED: this frame's upload carried the waiting pack (the flip of its version).
         let mut took_pack = false;
+        let mut uploads = None;
         let mut tiles: Option<Vec<TileBox>> = Some(Vec::new());
         if want && !first && !flight.upload_free() {
             out.upload_owed = true;
@@ -1262,10 +1263,10 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             self.renderer.set_upload_only(false);
             recorded?;
             took_pack = had_pack && self.renderer.waiting_carried().is_none();
-            self.gpu.queue.submit([encoder.finish()]);
             let done = Arc::new(AtomicBool::new(false));
             let flag = done.clone();
-            self.gpu.queue.on_submitted_work_done(move || flag.store(true, Ordering::Release));
+            encoder.on_submitted_work_done(move || flag.store(true, Ordering::Release));
+            uploads = Some(encoder.finish());
             flight.upload_done = Some(done);
             // Retired at once, not waited for: the queue runs the uploads before the core's
             // frame, and the next upload-only frame waits for this one's work
@@ -1282,12 +1283,11 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                 out.uploaded = true;
             }
         }
-        // RENDER-FEED (the plan's §4.5): the GPU world's frame, submitted after the uploads and
-        // before the core's: the flip applies the version the upload carried, in queue order
-        // ahead of every pass that reads the volume.
-        if self.feeds() {
-            self.feed_frame(took_pack)?;
-        }
+        // Submit the carried upload and the feed in order. A missing feed, a skipped
+        // frame or an error before the feed can record still submits the upload.
+        let fed = if self.feeds() { self.feed_frame_after(took_pack, &mut uploads) } else { Ok(()) };
+        if let Some(upload) = uploads { self.gpu.queue.submit([upload]); }
+        fed?;
         out.cpu.uploads_ms = uploads_at.elapsed().as_secs_f64() * 1e3;
         // RB-UNTANGLE-4: the flip: everything staged, once written, shown in the frame whose
         // upload carried the version's texels (or with no pack waiting: its texels are up).
