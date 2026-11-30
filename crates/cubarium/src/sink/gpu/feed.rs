@@ -221,12 +221,16 @@ struct WaterShadow {
     dims: (usize, usize, usize),
     /// The byte last sent per cell, texture order.
     bytes: Vec<u8>,
-    /// A bit per cell whose byte is not 0, and how many.
+    /// Nonzero water bytes in simulation order. Only occupied words enter a wet-set compare.
     held: Vec<u64>,
+    held_words: std::collections::BTreeSet<usize>,
     held_count: usize,
-    /// Scratch: a bit per cell to compare this fill; the wet set.
     want: Vec<u64>,
+    words: Vec<usize>,
     wet: Vec<usize>,
+    /// Candidate bitmap words touched on the last sparse compare.
+    #[cfg(test)]
+    compared_words: usize,
     /// The journal's key at the last fill; `None`: compare every cell.
     key: Option<(u64, u64)>,
     /// The world the shadow is of; `None`: no valid shadow, send whole.
@@ -237,6 +241,8 @@ impl WaterShadow {
     fn fill(&mut self, view: &VoxelView<'_>, out: &mut Lane) {
         let (w, h, d) = dims(view);
         let n = w * h * d;
+        #[cfg(test)]
+        { self.compared_words = 0; }
         if !(self.world.is_some() && self.world == world_of(view) && self.dims == (w, h, d) && self.bytes.len() == n) {
             self.whole(view, out);
             return;
@@ -255,35 +261,44 @@ impl WaterShadow {
         // else the cells wet now and the cells that held water (rain rewrites every wet
         // brick each tick); with no trusted wet set, every cell.
         let brick_cells = ch.len() * (BRICK as usize).pow(3);
-        let mut want = std::mem::take(&mut self.want);
-        want.clear();
-        want.resize(n.div_ceil(64), 0);
-        let every = if !ch.is_dense() && brick_cells <= self.held_count {
+        let mut words = std::mem::take(&mut self.words);
+        if !ch.is_dense() && brick_cells <= self.held_count {
             let b = BRICK as usize;
             for (bx, by, bz) in ch.iter() {
-                let (bx, by, bz) = (bx as usize, by as usize, bz as usize);
-                for z in bz * b..(bz * b + b).min(d) {
-                    for y in by * b..(by * b + b).min(h) {
-                        for x in bx * b..(bx * b + b).min(w) {
-                            set(&mut want, (z * h + y) * w + x);
+                let (bx, by, bz) = (bx as usize * b, by as usize * b, bz as usize * b);
+                for y in by..(by + b).min(h) {
+                    for z in bz..(bz + b).min(d) {
+                        for x in bx..(bx + b).min(w) {
+                            self.want_cell((y * d + z) * w + x, &mut words);
                         }
                     }
                 }
             }
-            false
         } else if view.wet_cells(&mut self.wet) {
-            want.copy_from_slice(&self.held);
-            for &src in &self.wet {
-                let (x, rest) = (src % w, src / w);
-                let (z, y) = (rest % d, rest / d);
-                set(&mut want, (z * h + y) * w + x);
+            for &i in &self.held_words {
+                self.want[i] = self.held[i];
+                words.push(i);
             }
-            false
+            for j in 0..self.wet.len() {
+                self.want_cell(self.wet[j], &mut words);
+            }
         } else {
-            true
-        };
-        self.compare(view, (!every).then_some(&want[..]), out);
-        self.want = want;
+            self.compare(view, None, out);
+            self.words = words;
+            return;
+        }
+        #[cfg(test)]
+        { self.compared_words = words.len(); }
+        words.sort_unstable();
+        self.compare(view, Some(&words), out);
+        for i in words.drain(..) { self.want[i] = 0; }
+        self.words = words;
+    }
+
+    fn want_cell(&mut self, src: usize, words: &mut Vec<usize>) {
+        let i = src / 64;
+        if self.want[i] == 0 { words.push(i); }
+        self.want[i] |= 1 << (src % 64);
     }
 
     /// Every cell quantised afresh into the shadow, and sent whole.
@@ -297,87 +312,77 @@ impl WaterShadow {
         self.bytes.resize(n, 0);
         self.held.clear();
         self.held.resize(n.div_ceil(64), 0);
-        let free = view.free;
-        self.held_count = self
-            .bytes
-            .par_chunks_mut(CHUNK)
-            .zip(self.held.par_chunks_mut(CHUNK / 64))
-            .enumerate()
-            .map(|(k, (bytes, held))| {
-                let mut count = 0;
-                for (j, b) in bytes.iter_mut().enumerate() {
-                    let t = k * CHUNK + j;
-                    *b = free_byte(free, src_of(t, w, h, d));
-                    if *b != 0 {
-                        held[j / 64] |= 1 << (j % 64);
-                        count += 1;
-                    }
+        self.want.clear();
+        self.want.resize(self.held.len(), 0);
+        self.held_words.clear();
+        self.held_count = 0;
+        // Transpose rows only at this whole-image boundary.
+        if n != 0 {
+            self.bytes.par_chunks_mut(w * h).enumerate().for_each(|(z, plane)| {
+                for (y, row) in plane.chunks_mut(w).enumerate() {
+                    let src = (y * d + z) * w;
+                    for (x, b) in row.iter_mut().enumerate() { *b = free_byte(view.free, src + x); }
                 }
-                count
-            })
-            .sum();
+            });
+        }
+        self.held.par_iter_mut().enumerate().for_each(|(i, held)| {
+            for src in i * 64..((i + 1) * 64).min(n) {
+                if self.bytes[tex_of(src, w, h, d)] != 0 { *held |= 1 << (src % 64); }
+            }
+        });
+        for (i, &bits) in self.held.iter().enumerate().filter(|(_, bits)| **bits != 0) {
+            self.held_words.insert(i);
+            self.held_count += bits.count_ones() as usize;
+        }
         out.whole = true;
         out.vals.extend_from_slice(&self.bytes);
     }
 
-    /// Compare the cells `want` marks (all of them when `None`) with the shadow, update it
-    /// and record each one that moved.
-    fn compare(&mut self, view: &VoxelView<'_>, want: Option<&[u64]>, out: &mut Lane) {
+    /// Compare in source order. Only changed bytes are sorted into wire order.
+    fn compare(&mut self, view: &VoxelView<'_>, words: Option<&[usize]>, out: &mut Lane) {
         let (w, h, d) = self.dims;
-        let free = view.free;
-        let parts: Vec<(Vec<u32>, Vec<u8>, isize)> = self
-            .bytes
-            .par_chunks_mut(CHUNK)
-            .zip(self.held.par_chunks_mut(CHUNK / 64))
-            .enumerate()
-            .map(|(k, (bytes, held))| {
-                let (base, len) = (k * CHUNK, bytes.len());
-                let (mut cells, mut vals, mut net) = (Vec::new(), Vec::new(), 0isize);
-                let mut visit = |j: usize| {
-                    let t = base + j;
-                    let b = free_byte(free, src_of(t, w, h, d));
-                    let was = bytes[j];
-                    if b != was {
-                        bytes[j] = b;
-                        let bit = 1u64 << (j % 64);
-                        if was == 0 {
-                            held[j / 64] |= bit;
-                            net += 1;
-                        } else if b == 0 {
-                            held[j / 64] &= !bit;
-                            net -= 1;
-                        }
-                        cells.push(t as u32);
-                        vals.push(b);
+        let n = self.bytes.len();
+        let visit = |src: usize| {
+            let t = tex_of(src, w, h, d);
+            let b = free_byte(view.free, src);
+            (b != self.bytes[t]).then_some((t as u32, src, b))
+        };
+        let mut changed: Vec<_> = match words {
+            Some(words) => words.par_chunks(CHUNK / 64).flat_map_iter(|chunk| {
+                let mut part = Vec::new();
+                for &i in chunk {
+                    let mut bits = self.want[i];
+                    while bits != 0 {
+                        part.extend(visit(i * 64 + bits.trailing_zeros() as usize));
+                        bits &= bits - 1;
                     }
-                };
-                match want {
-                    Some(want) => {
-                        let words = &want[base / 64..(base / 64 + CHUNK / 64).min(want.len())];
-                        for (i, &word) in words.iter().enumerate() {
-                            let mut word = word;
-                            while word != 0 {
-                                visit(i * 64 + word.trailing_zeros() as usize);
-                                word &= word - 1;
-                            }
-                        }
-                    }
-                    None => (0..len).for_each(&mut visit),
                 }
-                (cells, vals, net)
-            })
-            .collect();
-        for (cells, vals, net) in parts {
-            out.cells.extend_from_slice(&cells);
-            out.vals.extend_from_slice(&vals);
-            self.held_count = self.held_count.checked_add_signed(net).expect("the wet count stays positive");
+                part
+            }).collect(),
+            None => (0..n).into_par_iter().filter_map(visit).collect(),
+        };
+        changed.par_sort_unstable_by_key(|r| r.0);
+        for (t, src, b) in changed {
+            let old = std::mem::replace(&mut self.bytes[t as usize], b);
+            let (i, bit) = (src / 64, 1u64 << (src % 64));
+            if old == 0 {
+                if self.held[i] == 0 { self.held_words.insert(i); }
+                self.held[i] |= bit;
+                self.held_count += 1;
+            } else if b == 0 {
+                self.held[i] &= !bit;
+                if self.held[i] == 0 { self.held_words.remove(&i); }
+                self.held_count -= 1;
+            }
+            out.cells.push(t);
+            out.vals.push(b);
         }
     }
 }
 
-#[inline]
-fn set(bits: &mut [u64], i: usize) {
-    bits[i / 64] |= 1 << (i % 64);
+/// Texture index of a simulation cell.
+fn tex_of(src: usize, w: usize, h: usize, d: usize) -> usize {
+    (src / w % d * h + src / w / d) * w + src % w
 }
 
 /// The world a view is of ([`VoxelView::terrain_cache_key`]'s identity); `None` for a
