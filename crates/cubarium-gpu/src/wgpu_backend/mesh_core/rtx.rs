@@ -57,14 +57,43 @@ pub enum MeshSun {
     HardwareTerrain,
 }
 
+/// **One way the hardware sun's shade passes draw** (WARM-KEY): the sun they trace and
+/// whether the mesh is multisampled (its 4x and 8x share one module; one sample has its own).
+/// [`RtxPipelines`] compile the modes asked for, and others when first asked
+/// ([`RtxPipelines::with_modes`]): the app draws one ([`super::super::render_core::CoreLook::hardware_sun_mode`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct RtxMode {
+    pub sun: MeshSun,
+    pub multisampled: bool,
+}
+
+impl RtxMode {
+    /// Every mode the hardware traces in: both hardware suns the trials switch between, at
+    /// both sample counts ([`RtxPipelines::build`]; [`MeshSun::HardwareTerrain`] compiles on
+    /// first use, [`MeshRtx::prepare`]).
+    pub const ALL: [RtxMode; 4] = [
+        RtxMode { sun: MeshSun::Hardware, multisampled: false },
+        RtxMode { sun: MeshSun::Hardware, multisampled: true },
+        RtxMode { sun: MeshSun::HardwarePlantMarch, multisampled: false },
+        RtxMode { sun: MeshSun::HardwarePlantMarch, multisampled: true },
+    ];
+
+    /// Whether the hardware traces in this mode (the march needs no ray-query pipelines).
+    pub fn traced(self) -> bool {
+        self.sun != MeshSun::March
+    }
+}
+
 /// The shade passes the mesh path draws with instead of its own (one-sample, multisampled).
 pub(super) struct ShadeOverride {
-    /// Each kind of [`super::SHADE_ENTRIES`], one sample and multisampled.
-    pub(super) pipes: [[wgpu::ComputePipeline; 4]; 2],
+    /// Each kind of [`super::SHADE_ENTRIES`], one sample and multisampled; `None` for a
+    /// sample count whose passes were not compiled (WARM-KEY: that count marches).
+    pub(super) pipes: [Option<[wgpu::ComputePipeline; 4]>; 2],
     pub(super) group: wgpu::BindGroup,
     /// WATER-SPEED: the water layer's shade and extra passes with its mirror rays (and sun)
-    /// in hardware, one sample and multisampled; WATER-V2's screen water with its sun there.
-    pub(super) water: Option<[super::water::WaterRtx; 2]>,
+    /// in hardware, one sample and multisampled (each where compiled); WATER-V2's screen
+    /// water with its sun there.
+    pub(super) water: [Option<super::water::WaterRtx>; 2],
     /// RF-SWITCH 4a: the sun these passes trace ([`MeshRtx::shade`] swaps them when it moves).
     pub(super) sun: MeshSun,
 }
@@ -95,6 +124,10 @@ pub struct RtxBuild {
     pub wall_ms: f64,
     /// Whether anything was built (no chunk changed: nothing, not even the TLAS).
     pub built: bool,
+    /// WARM-KEY: chunks the first build has still to make, a budget a frame
+    /// ([`MeshRtx::with_pipelines_budgeted`]); 0 once the structures are whole (the TLAS
+    /// built over every chunk), which a sun may then be traced against.
+    pub pending: usize,
     /// A new TLAS object was made (including the first build): cached bindings must follow.
     pub tlas_recreated: bool,
 }
@@ -163,16 +196,20 @@ struct Stops {
 /// RTX-APP: the hardware sun's shade passes for one device and set of mesh pipelines
 /// ([`MeshPipelines`]: the render core's), compiled ahead of need off the frame path (a cold
 /// driver takes about a minute: `sink/gpu/warm.rs`). Cheap to clone (wgpu handles).
+/// WARM-KEY: they hold the [`RtxMode`]s asked for ([`Self::build_for`]: the app warms the one
+/// it draws), and more on demand ([`Self::with_modes`]).
 #[derive(Clone)]
 pub struct RtxPipelines {
     device: u64,
     mesh: MeshPipelines,
     layout: wgpu::BindGroupLayout,
-    modules: [wgpu::ShaderModule; 2],
-    shades: HashMap<MeshSun, [[wgpu::ComputePipeline; 4]; 2]>,
+    /// The shade modules, one sample and multisampled, each made when a mode first needs it.
+    modules: [Option<wgpu::ShaderModule>; 2],
+    shades: HashMap<RtxMode, [wgpu::ComputePipeline; 4]>,
     /// WATER-SPEED: the water shade's passes over the same structures
-    /// (`super::water::WaterPipelines::compile_rtx`), and WATER-V2's screen water.
-    water: Option<[super::water::WaterRtx; 2]>,
+    /// (`super::water::WaterPipelines::compile_rtx`), and WATER-V2's screen water, one sample
+    /// and multisampled, each where a mode of that count was asked for.
+    water: [Option<super::water::WaterRtx>; 2],
     /// FAR-512: the plant shade pass with its sun in hardware (`None` where it failed to
     /// compile: the plants then march, as before).
     plants: Option<crate::wgpu_backend::render_core::life::PlantHwShade>,
@@ -200,119 +237,232 @@ fn rt_layout(gpu: &Gpu) -> wgpu::BindGroupLayout {
     ])
 }
 
+/// WARM-KEY: what a set of hardware sun pipelines lacks for `modes`: the shade modes not
+/// compiled (each four pipelines, [`super::SHADE_ENTRIES`]), and the sample counts (false one
+/// sample, true multisampled) whose water passes are not (each three). The march needs none.
+pub fn missing(have: &[RtxMode], water: [bool; 2], modes: &[RtxMode]) -> (Vec<RtxMode>, Vec<bool>) {
+    let mut shades: Vec<RtxMode> = Vec::new();
+    for &m in modes {
+        if m.traced() && !have.contains(&m) && !shades.contains(&m) {
+            shades.push(m);
+        }
+    }
+    let water = [false, true].into_iter().filter(|&ms| !water[usize::from(ms)] && modes.iter().any(|m| m.traced() && m.multisampled == ms)).collect();
+    (shades, water)
+}
+
+/// Ray-query pipelines a set compiles for `shades` modes and `water` sample counts (one
+/// validation scope each: [`RtxPipelines::compiles`]).
+pub fn pipelines_for(shades: usize, water: usize) -> usize {
+    shades * super::SHADE_ENTRIES.len() + water * 3
+}
+
 impl RtxPipelines {
-    /// Compile the hardware sun's shade passes ([`MeshSun::Hardware`]: shade and extra, one
-    /// sample and multisampled, side by side) for meshes drawn with `mesh`'s pipelines. Blocks
-    /// for as long as the driver takes: call it off the frame path.
+    /// Compile the hardware sun's shade passes in every mode ([`RtxMode::ALL`]: both hardware
+    /// suns, one sample and multisampled) for meshes drawn with `mesh`'s pipelines: the trials'
+    /// and benches'. Blocks for as long as the driver takes: call it off the frame path.
     pub fn build(gpu: &Gpu, mesh: &MeshPipelines) -> Result<Self> {
+        Self::build_for(gpu, mesh, &RtxMode::ALL)
+    }
+
+    /// **The hardware sun's passes for `modes` alone** (WARM-KEY), with the water's for their
+    /// sample counts and the plants' beside them: what an app draws with, the rest on demand
+    /// ([`Self::with_modes`]). Blocks for as long as the driver takes.
+    pub fn build_for(gpu: &Gpu, mesh: &MeshPipelines, modes: &[RtxMode]) -> Result<Self> {
         ensure!(gpu.ray_queries(), "the hardware sun needs a device with ray queries");
-        let modules = [source(false)?, source(true)?].map(|s| {
-            gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("mesh rtx shade"),
-                source: wgpu::ShaderSource::Wgsl(s.into()),
-            })
-        });
         let layout = rt_layout(gpu);
-        let mut out = Self { device: gpu.id(), mesh: mesh.clone(), layout: layout.clone(), modules, shades: HashMap::new(), water: None, plants: None };
-        // The water's and the plants' passes beside the sun's (a cold ray-query compile is long).
-        let (sun, water, plants) = std::thread::scope(|s| {
-            let water = s.spawn(|| mesh.compile_water_rtx(gpu, &layout));
-            let plants = s.spawn(|| {
-                crate::wgpu_backend::render_core::life::build_plant_hw_shade(gpu, &mesh.world_layout, crate::wgpu_backend::shader::Specialization(mesh.spec), mesh.wrap_z)
-            });
-            // RF-SWITCH 4a: the app's terrain-then-plant-march sun beside the full query.
-            let sun = out.compile(gpu, &[MeshSun::Hardware, MeshSun::HardwarePlantMarch]);
-            (
-                sun,
-                water.join().unwrap_or_else(|_| Err(anyhow::anyhow!("the water's hardware compile panicked"))),
-                plants.join().unwrap_or_else(|_| Err(anyhow::anyhow!("the plants' hardware compile panicked"))),
-            )
-        });
-        sun?;
-        out.water = Some(water?);
-        out.plants = match plants {
-            Ok(p) => Some(p),
-            Err(e) => {
-                eprintln!("cubarium: the plants' hardware sun failed to compile, they march: {e:#}");
-                None
-            }
-        };
+        let mut out = Self { device: gpu.id(), mesh: mesh.clone(), layout, modules: [None, None], shades: HashMap::new(), water: [None, None], plants: None };
+        out.add(gpu, modes, true)?;
         Ok(out)
     }
 
-    /// Whether these draw meshes of `mesh`'s pipelines on `gpu`: the same device, world layout
-    /// and effect switches.
+    /// **These and `modes` too** (WARM-KEY, compiled on demand off the frame path): a copy with
+    /// the passes it lacked compiled (the same modules, layout and plants). Blocks for as long
+    /// as the driver takes.
+    pub fn with_modes(&self, gpu: &Gpu, modes: &[RtxMode]) -> Result<Self> {
+        let mut out = self.clone();
+        out.add(gpu, modes, false)?;
+        Ok(out)
+    }
+
+    /// Take into these the passes `other` (for the same device and mesh pipelines) has that
+    /// these lack: two on-demand builds finishing apart keep both.
+    pub fn absorb(&mut self, other: &RtxPipelines) {
+        if !other.fits_pipes(self) {
+            return;
+        }
+        for (m, p) in &other.shades {
+            self.shades.entry(*m).or_insert_with(|| p.clone());
+        }
+        for i in 0..2 {
+            if self.water[i].is_none() {
+                self.water[i] = other.water[i].clone();
+            }
+            if self.modules[i].is_none() {
+                self.modules[i] = other.modules[i].clone();
+            }
+        }
+        if self.plants.is_none() {
+            self.plants = other.plants.clone();
+        }
+    }
+
+    fn fits_pipes(&self, other: &RtxPipelines) -> bool {
+        self.device == other.device && self.mesh.same(&other.mesh)
+    }
+
+    /// Whether these draw `mode` (its shade passes and its sample count's water); the march
+    /// always.
+    pub fn has(&self, mode: RtxMode) -> bool {
+        !mode.traced() || (self.shades.contains_key(&mode) && self.water[usize::from(mode.multisampled)].is_some())
+    }
+
+    /// The modes these draw.
+    pub fn modes(&self) -> Vec<RtxMode> {
+        let mut m: Vec<RtxMode> = self.shades.keys().copied().filter(|m| self.has(*m)).collect();
+        m.sort_by_key(|m| (m.sun as u8, m.multisampled));
+        m
+    }
+
+    /// Ray-query pipelines compiled into these (the shades' and the water's, each created in a
+    /// validation scope of its own: one compile thread each; the plants' not counted).
+    pub fn compiles(&self) -> usize {
+        pipelines_for(self.shades.len(), self.water.iter().flatten().count())
+    }
+
+    /// Compile what these lack for `modes`, the water's and (`plants`, where not yet here) the
+    /// plants' beside the shades' (a cold ray-query compile is long).
+    fn add(&mut self, gpu: &Gpu, modes: &[RtxMode], plants: bool) -> Result<()> {
+        let have: Vec<RtxMode> = self.shades.keys().copied().collect();
+        let (todo, water_todo) = missing(&have, [self.water[0].is_some(), self.water[1].is_some()], modes);
+        for ms in [false, true] {
+            if todo.iter().any(|m| m.multisampled == ms) {
+                self.module(gpu, ms)?;
+            }
+        }
+        let plants = plants && self.plants.is_none();
+        let (modules, mesh, layout) = (&self.modules, &self.mesh, &self.layout);
+        let (sun, water, plants) = std::thread::scope(|s| {
+            let water: Vec<_> = water_todo.iter().map(|&ms| (ms, s.spawn(move || mesh.compile_water_rtx(gpu, layout, ms)))).collect();
+            let plants = plants.then(|| {
+                s.spawn(|| {
+                    crate::wgpu_backend::render_core::life::build_plant_hw_shade(gpu, &mesh.world_layout, crate::wgpu_backend::shader::Specialization(mesh.spec), mesh.wrap_z)
+                })
+            });
+            // RF-SWITCH 4a: the app's terrain-then-plant-march sun, beside any other asked for.
+            let sun = compile_shades(gpu, modules, mesh, layout, &todo);
+            let water: Vec<(bool, Result<super::water::WaterRtx>)> = water
+                .into_iter()
+                .map(|(ms, j)| (ms, j.join().unwrap_or_else(|_| Err(anyhow::anyhow!("the water's hardware compile panicked")))))
+                .collect();
+            let plants = plants.map(|j| j.join().unwrap_or_else(|_| Err(anyhow::anyhow!("the plants' hardware compile panicked"))));
+            (sun, water, plants)
+        });
+        for (m, p) in sun {
+            let [a, b, c, d] = p;
+            self.shades.insert(m, [a?, b?, c?, d?]);
+        }
+        for (ms, w) in water {
+            self.water[usize::from(ms)] = Some(w?);
+        }
+        match plants {
+            Some(Ok(p)) => self.plants = Some(p),
+            Some(Err(e)) => eprintln!("cubarium: the plants' hardware sun failed to compile, they march: {e:#}"),
+            None => {}
+        }
+        Ok(())
+    }
+
+    /// The shade module, one sample or `multisampled`, made on first need.
+    fn module(&mut self, gpu: &Gpu, multisampled: bool) -> Result<wgpu::ShaderModule> {
+        let slot = &mut self.modules[usize::from(multisampled)];
+        if slot.is_none() {
+            *slot = Some(gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("mesh rtx shade"),
+                source: wgpu::ShaderSource::Wgsl(source(multisampled)?.into()),
+            }));
+        }
+        Ok(slot.clone().expect("made above"))
+    }
+
     /// FAR-512: the plant shade pass with its sun in hardware, where it compiled.
     pub(crate) fn plant_shade(&self) -> Option<&crate::wgpu_backend::render_core::life::PlantHwShade> {
         self.plants.as_ref()
     }
 
+    /// Whether these draw meshes of `mesh`'s pipelines on `gpu`: the same device, world layout
+    /// and effect switches.
     pub fn fits(&self, gpu: &Gpu, mesh: &MeshPipelines) -> bool {
         self.device == gpu.id() && self.mesh.same(mesh)
     }
 
-    /// Compile the shade passes of each of `suns` not compiled yet, all at once: the wall
-    /// time, s.
+    /// Compile the shade passes of each of `suns` not compiled yet, one sample and
+    /// multisampled, all at once: the wall time, s.
     fn compile(&mut self, gpu: &Gpu, suns: &[MeshSun]) -> Result<f64> {
         let started = Instant::now();
-        let todo: Vec<MeshSun> = suns.iter().copied().filter(|s| *s != MeshSun::March && !self.shades.contains_key(s)).collect();
-        let (modules, mesh, rt) = (&self.modules, &self.mesh, &self.layout);
-        let make = |sun: MeshSun, ms: bool, kind: usize| -> Result<wgpu::ComputePipeline> {
-            let extra = kind > 0;
-            let outs = if extra { &mesh.extra_layouts[usize::from(ms)] } else { &mesh.out_layouts[usize::from(ms)] };
-            let pl = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("mesh rtx shade"),
-                bind_group_layouts: &[Some(&mesh.world_layout), Some(&mesh.cam_layout), Some(outs), Some(rt)],
-                // RC-LOD's cap (LOD-EDGES' class switch in its w) on the extra pass.
-                immediate_size: if extra { super::CAP_IMMEDIATES } else { 0 },
-            });
-            let mut c: Vec<(&str, f64)> = mesh.constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();
-            c.push(("MR_SUN", match sun {
-                MeshSun::HardwareTerrain => 2.0,
-                MeshSun::HardwarePlantMarch => 3.0,
-                _ => 1.0,
-            }));
-            // APP-LEAK: a ray-query compile waits its turn (`pipeline_cache::ray_query_turn`).
-            crate::pipeline_cache::ray_query_turn(|| {
-                gpu.validated("mesh rtx shade", || {
-                    Ok(crate::pipeline_cache::compute_pipeline(&gpu.device, &wgpu::ComputePipelineDescriptor {
-                        label: Some(if extra { "mesh rtx extra" } else { "mesh rtx shade" }),
-                        layout: Some(&pl),
-                        module: &modules[usize::from(ms)],
-                        entry_point: Some(super::SHADE_ENTRIES[kind]),
-                        compilation_options: wgpu::PipelineCompilationOptions {
-                            constants: &c,
-                            ..Default::default()
-                        },
-                        cache: gpu.disk_pipeline_cache(),
-                    }))
-                })
-            })
-        };
-        let built: Vec<(MeshSun, [[Result<wgpu::ComputePipeline>; 4]; 2])> = std::thread::scope(|scope| {
-            let jobs: Vec<_> = todo
-                .iter()
-                .map(|&s| {
-                    let p = [false, true].map(|ms| [0, 1, 2, 3].map(|kind| scope.spawn(move || make(s, ms, kind))));
-                    (s, p)
-                })
-                .collect();
-            jobs.into_iter()
-                .map(|(s, p)| {
-                    let join = |j: std::thread::ScopedJoinHandle<'_, Result<wgpu::ComputePipeline>>| {
-                        j.join().unwrap_or_else(|_| Err(anyhow::anyhow!("a hardware sun compile panicked")))
-                    };
-                    (s, p.map(|kinds| kinds.map(join)))
-                })
-                .collect()
-        });
-        for (s, [one, ms]) in built {
-            let [a, b, c, d] = one;
-            let [e, f, g, h] = ms;
-            self.shades.insert(s, [[a?, b?, c?, d?], [e?, f?, g?, h?]]);
-        }
+        let modes: Vec<RtxMode> = suns.iter().flat_map(|&sun| [false, true].map(|multisampled| RtxMode { sun, multisampled })).collect();
+        self.add(gpu, &modes, false)?;
         Ok(started.elapsed().as_secs_f64())
     }
+}
+
+/// Each of `todo`'s four shade passes, every one on a compile thread of its own (a cold
+/// ray-query compile is long; [`crate::pipeline_cache::ray_query_turn`] bounds how many run
+/// at once). Error scopes are per thread, so each compile has its own: one scope serves one
+/// thread's one pipeline.
+fn compile_shades(
+    gpu: &Gpu,
+    modules: &[Option<wgpu::ShaderModule>; 2],
+    mesh: &MeshPipelines,
+    rt: &wgpu::BindGroupLayout,
+    todo: &[RtxMode],
+) -> Vec<(RtxMode, [Result<wgpu::ComputePipeline>; 4])> {
+    let make = |mode: RtxMode, kind: usize| -> Result<wgpu::ComputePipeline> {
+        let ms = mode.multisampled;
+        let module = modules[usize::from(ms)].as_ref().context("the hardware sun's shade module was not made")?;
+        let extra = kind > 0;
+        let outs = if extra { &mesh.extra_layouts[usize::from(ms)] } else { &mesh.out_layouts[usize::from(ms)] };
+        let pl = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("mesh rtx shade"),
+            bind_group_layouts: &[Some(&mesh.world_layout), Some(&mesh.cam_layout), Some(outs), Some(rt)],
+            // RC-LOD's cap (LOD-EDGES' class switch in its w) on the extra pass.
+            immediate_size: if extra { super::CAP_IMMEDIATES } else { 0 },
+        });
+        let mut c: Vec<(&str, f64)> = mesh.constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+        c.push(("MR_SUN", match mode.sun {
+            MeshSun::HardwareTerrain => 2.0,
+            MeshSun::HardwarePlantMarch => 3.0,
+            _ => 1.0,
+        }));
+        // APP-LEAK: a ray-query compile waits its turn (`pipeline_cache::ray_query_turn`).
+        crate::pipeline_cache::ray_query_turn(|| {
+            gpu.validated("mesh rtx shade", || {
+                Ok(crate::pipeline_cache::compute_pipeline(&gpu.device, &wgpu::ComputePipelineDescriptor {
+                    label: Some(if extra { "mesh rtx extra" } else { "mesh rtx shade" }),
+                    layout: Some(&pl),
+                    module,
+                    entry_point: Some(super::SHADE_ENTRIES[kind]),
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants: &c,
+                        ..Default::default()
+                    },
+                    cache: gpu.disk_pipeline_cache(),
+                }))
+            })
+        })
+    };
+    std::thread::scope(|scope| {
+        let make = &make;
+        let jobs: Vec<_> = todo.iter().map(|&m| (m, [0, 1, 2, 3].map(|kind| scope.spawn(move || make(m, kind))))).collect();
+        jobs.into_iter()
+            .map(|(m, p)| {
+                let join = |j: std::thread::ScopedJoinHandle<'_, Result<wgpu::ComputePipeline>>| {
+                    j.join().unwrap_or_else(|_| Err(anyhow::anyhow!("a hardware sun compile panicked")))
+                };
+                (m, p.map(join))
+            })
+            .collect()
+    })
 }
 
 fn stop_sizes(quads: u32) -> wgpu::BlasTriangleGeometrySizeDescriptor {
@@ -380,7 +530,35 @@ pub struct MeshRtx {
     probe_target: Option<((u32, u32), wgpu::Texture, wgpu::TextureView)>,
     build_timing: Timing,
     probe_timing: Timing,
+    /// WARM-KEY: the first build's chunks still to make, and the terrain quads a frame it
+    /// makes ([`Self::with_pipelines_budgeted`]; 0: the whole first build at once), with the
+    /// layout it was started for.
+    pending: Vec<usize>,
+    budget: u64,
+    staging: Option<TlasLayout>,
 }
+
+/// WARM-KEY: how many of `pending`'s chunks (in order) one frame of a budgeted first build
+/// makes: chunks until their terrain quads (`quads`) reach `budget`, at least one while any
+/// is pending; all of them for a budget of 0.
+pub fn first_share(pending: &[usize], quads: impl Fn(usize) -> u64, budget: u64) -> usize {
+    if budget == 0 {
+        return pending.len();
+    }
+    let mut sum = 0u64;
+    for (n, &i) in pending.iter().enumerate() {
+        sum += quads(i);
+        if sum >= budget {
+            return n + 1;
+        }
+    }
+    pending.len()
+}
+
+/// WARM-KEY: the terrain quads a frame of the first hardware sun build makes (BLASes over
+/// them, and the stop faces of their chunks), as the install's mesh batches go up
+/// ([`super::INSTALL_QUADS`]): the sun is marched until the structures are whole.
+pub const FIRST_BUILD_QUADS: u64 = super::INSTALL_QUADS;
 
 impl MeshRtx {
     /// The trial over `mesh`: its pipelines compiled here ([`RtxPipelines::build`]), and the
@@ -395,6 +573,33 @@ impl MeshRtx {
     /// (the frame path: queue order puts it before the frame that reads it). From now on
     /// `mesh` notes the chunks it remeshes for [`Self::sync`].
     pub fn with_pipelines(gpu: &Gpu, mesh: &mut MeshCore, pipes: RtxPipelines, wait: bool) -> Result<(Self, RtxBuild)> {
+        Self::make(gpu, mesh, pipes, 0, wait)
+    }
+
+    /// **The acceleration structures over `mesh` made over frames** (WARM-KEY, the frame
+    /// path): this call and each [`Self::sync_frame`] after it make the next chunks' BLASes up
+    /// to `quads` terrain quads ([`first_share`]; remeshed chunks join the queue), none
+    /// waited on, and the TLAS over all of them with the last. Until then the structures are
+    /// not [`Self::complete`] and no sun may be traced against them ([`Self::shade`] gives the
+    /// march). `quads` 0 makes them all now, as [`Self::with_pipelines`].
+    pub fn with_pipelines_budgeted(gpu: &Gpu, mesh: &mut MeshCore, pipes: RtxPipelines, quads: u64) -> Result<(Self, RtxBuild)> {
+        Self::make(gpu, mesh, pipes, quads, false)
+    }
+
+    /// Whether the structures are whole: the TLAS built over every chunk's BLAS.
+    pub fn complete(&self) -> bool {
+        self.layout.is_some()
+    }
+
+    /// Draw with `pipes` from now on (the same device and mesh pipelines: a set with more
+    /// modes compiled since, WARM-KEY).
+    pub fn set_pipelines(&mut self, pipes: RtxPipelines) -> Result<()> {
+        ensure!(pipes.fits_pipes(&self.pipes), "these hardware sun pipelines were built for another device or mesh pipelines");
+        self.pipes = pipes;
+        Ok(())
+    }
+
+    fn make(gpu: &Gpu, mesh: &mut MeshCore, pipes: RtxPipelines, budget: u64, wait: bool) -> Result<(Self, RtxBuild)> {
         ensure!(gpu.ray_queries(), "the hardware sun needs a device with ray queries (Gpu::ray_queries)");
         ensure!(pipes.fits(gpu, &mesh.pipes), "these hardware sun pipelines were built for another device or mesh pipelines");
         ensure!(
@@ -435,12 +640,17 @@ impl MeshRtx {
             probe_target: None,
             build_timing: Timing::default(),
             probe_timing: Timing::default(),
+            pending: if budget > 0 { (0..n).collect() } else { Vec::new() },
+            budget,
+            staging: (budget > 0).then(|| TlasLayout::of(mesh)),
         };
         mesh.rt_track = true;
-        mesh.rt_dirty = (0..n).collect();
-        let built = rtx.build(gpu, mesh, wait, true)?;
-        rtx.group = group(gpu, "mesh rtx", &rtx.pipes.layout, &[(0, rtx.tlas.as_binding()), (1, rtx.opts.as_entire_binding())]);
+        mesh.rt_dirty = if budget > 0 { Vec::new() } else { (0..n).collect() };
         rtx.write_opts(gpu, 0, 8.0, 0, REACH);
+        let built = rtx.build(gpu, mesh, wait, true)?;
+        if rtx.complete() {
+            rtx.group = group(gpu, "mesh rtx", &rtx.pipes.layout, &[(0, rtx.tlas.as_binding()), (1, rtx.opts.as_entire_binding())]);
+        }
         gpu.check_alive()?;
         Ok((rtx, built))
     }
@@ -491,6 +701,9 @@ impl MeshRtx {
     }
 
     fn build(&mut self, gpu: &Gpu, mesh: &mut MeshCore, wait: bool, all: bool) -> Result<RtxBuild> {
+        if self.budget > 0 && !self.complete() {
+            return self.first_step(gpu, mesh, wait);
+        }
         let started = Instant::now();
         let layout = TlasLayout::of(mesh);
         let previous = self.layout;
@@ -510,8 +723,54 @@ impl MeshRtx {
         if all { dirty = (0..layout.chunks).collect(); }
         dirty.sort_unstable();
         dirty.dedup();
+        self.build_set(gpu, mesh, layout, previous, dirty, all, wait, true, started)
+    }
+
+    /// One frame's share of a budgeted first build ([`Self::with_pipelines_budgeted`]): the
+    /// next chunks' BLASes, and with the last of them the TLAS over every chunk.
+    fn first_step(&mut self, gpu: &Gpu, mesh: &mut MeshCore, wait: bool) -> Result<RtxBuild> {
+        let started = Instant::now();
+        let layout = TlasLayout::of(mesh);
+        if self.staging != Some(layout) {
+            // The chunks moved under the build (a new stride or world): start it again.
+            self.tlas = layout.create(gpu);
+            self.chunks = (0..layout.chunks).map(|_| None).collect();
+            self.stops = (0..layout.chunks).map(|_| None).collect();
+            self.width = layout.width;
+            self.depth = layout.depth;
+            self.side_laps = layout.laps;
+            self.side_laps_z = layout.laps_z;
+            self.write_opts(gpu, 0, 8.0, 0, REACH);
+            self.pending = (0..layout.chunks).collect();
+            self.staging = Some(layout);
+        }
+        // Chunks remeshed since the last step are made (again) in their turn.
+        self.pending.append(&mut mesh.rt_dirty);
+        self.pending.sort_unstable();
+        self.pending.dedup();
+        self.pending.retain(|&i| i < layout.chunks);
+        let take = first_share(&self.pending, |i| u64::from(mesh.slots[i].quads), self.budget);
+        let step: Vec<usize> = self.pending.drain(..take).collect();
+        let last = self.pending.is_empty();
+        let mut out = self.build_set(gpu, mesh, layout, None, step, last, wait, last, started)?;
+        out.pending = self.pending.len();
+        if last {
+            self.staging = None;
+            self.group = group(gpu, "mesh rtx", &self.pipes.layout, &[(0, self.tlas.as_binding()), (1, self.opts.as_entire_binding())]);
+            if let Some(shade) = mesh.rt_shade.as_mut() {
+                shade.group = self.group.clone();
+            }
+        }
+        gpu.check_alive()?;
+        Ok(out)
+    }
+
+    /// Build `dirty`'s chunks' BLASes (both geometries, where they changed) and, with `tlas`,
+    /// write the slots and build the TLAS over every chunk (`all`: every slot written).
+    #[allow(clippy::too_many_arguments)]
+    fn build_set(&mut self, gpu: &Gpu, mesh: &mut MeshCore, layout: TlasLayout, previous: Option<TlasLayout>, dirty: Vec<usize>, all: bool, wait: bool, tlas: bool, started: Instant) -> Result<RtxBuild> {
         let mut out = RtxBuild { stop_chunks: dirty.len(), gpu_ms: f64::NAN, instances: self.instances,
-            slots_total: layout.slots(), tlas_recreated: previous != Some(layout), ..Default::default() };
+            slots_total: layout.slots(), tlas_recreated: tlas && previous != Some(layout), ..Default::default() };
         if dirty.is_empty() && !all {
             return Ok(out);
         }
@@ -595,8 +854,8 @@ impl MeshRtx {
         // Keep the exact lap/chunk/mask ordering; untouched slots retain their BLAS handles.
         slot_dirty.sort_unstable();
         slot_dirty.dedup();
-        let writes = layout.writes(previous, &slot_dirty, all);
-        for (lap_i, (lap, lap_z)) in layout.pairs().enumerate() {
+        let writes = if tlas { layout.writes(previous, &slot_dirty, all) } else { Vec::new() };
+        for (lap_i, (lap, lap_z)) in layout.pairs().enumerate().filter(|_| tlas) {
             let t = [1.0, 0.0, 0.0, lap as f32 * self.width as f32, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, lap_z as f32 * self.depth as f32];
             for &i in &writes {
                 let terrain = self.chunks[i].as_ref().map(|c| wgpu::TlasInstance::new(&c.blas, t, i as u32, 0x01));
@@ -607,8 +866,10 @@ impl MeshRtx {
                 out.slots_written += 2;
             }
         }
-        self.layout = Some(layout);
-        self.instances = (self.chunks.iter().flatten().count() + self.stops.iter().flatten().count()) * layout.pairs().count();
+        if tlas {
+            self.layout = Some(layout);
+            self.instances = (self.chunks.iter().flatten().count() + self.stops.iter().flatten().count()) * layout.pairs().count();
+        }
         out.instances = self.instances;
         let sizes: Vec<_> = built.iter().map(|&(_, q)| blas_sizes(q)).collect();
         let mut entries: Vec<_> = built
@@ -655,7 +916,10 @@ impl MeshRtx {
         if let Some(t) = &timing {
             t.stamp(&mut encoder, 0);
         }
-        encoder.build_acceleration_structures(entries.iter(), std::iter::once(&self.tlas));
+        // WARM-KEY: a first build's earlier frames make BLASes alone; the TLAS over them all
+        // comes with the last.
+        let tlases: &[&wgpu::Tlas] = if tlas { &[&self.tlas] } else { &[] };
+        encoder.build_acceleration_structures(entries.iter(), tlases.iter().copied());
         if let Some(t) = timing {
             t.stamp(&mut encoder, 1);
             self.build_timing.finish(&mut encoder, t);
@@ -687,8 +951,11 @@ impl MeshRtx {
 
     /// The shade passes `sun` draws with, compiled ([`Self::prepare`]); `None` for the march.
     pub(super) fn shade_override(&self, sun: MeshSun) -> Option<ShadeOverride> {
-        let p = self.pipes.shades.get(&sun)?;
-        Some(ShadeOverride { pipes: p.clone(), group: self.group.clone(), water: self.pipes.water.clone(), sun })
+        let pipes = [false, true].map(|multisampled| self.pipes.shades.get(&RtxMode { sun, multisampled }).cloned());
+        if pipes.iter().all(Option::is_none) {
+            return None;
+        }
+        Some(ShadeOverride { pipes, group: self.group.clone(), water: self.pipes.water.clone(), sun })
     }
 
     /// Draw `mesh`'s frames with `sun`'s shade passes, compiled ([`Self::prepare`]), unless it
@@ -741,13 +1008,14 @@ impl MeshRtx {
                 bind_group_layouts: &[Some(world_layout), Some(&mesh.pipes.cam_layout), Some(&self.probe_layout), Some(&self.pipes.layout)],
                 immediate_size: 0,
             });
+            let module = self.pipes.module(gpu, false)?;
             let mut c: Vec<(&str, f64)> = self.pipes.mesh.constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();
             c.push(("MR_PROBE", f64::from(u8::from(hardware))));
             let p = crate::pipeline_cache::ray_query_turn(|| {
                 crate::pipeline_cache::compute_pipeline(&gpu.device, &wgpu::ComputePipelineDescriptor {
                     label: Some("mesh rtx probe"),
                     layout: Some(&pl),
-                    module: &self.pipes.modules[0],
+                    module: &module,
                     entry_point: Some("mrProbe"),
                     compilation_options: wgpu::PipelineCompilationOptions {
                         constants: &c,
@@ -862,6 +1130,50 @@ mod tests {
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
             .validate(&module)
             .unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
+    }
+
+    /// WARM-KEY: **a budgeted first build takes chunks until their quads reach the budget**,
+    /// at least one a frame (a chunk bigger than the budget is still made), and every chunk
+    /// over the frames; a budget of 0 takes all at once. Hand-worked: quads 100, 50, 300, 0, 10
+    /// at a budget of 150 make chunks {0, 1} (150), then {2} (300 alone), then {3, 4} (the rest).
+    #[test]
+    fn first_share_takes_a_budget_of_quads_a_frame_and_at_least_one_chunk() {
+        use super::first_share;
+        let quads = [100u64, 50, 300, 0, 10];
+        let q = |i: usize| quads[i];
+        let mut pending: Vec<usize> = (0..5).collect();
+        let mut frames = Vec::new();
+        while !pending.is_empty() {
+            let n = first_share(&pending, q, 150);
+            assert!(n >= 1, "a frame made no chunk");
+            frames.push(pending.drain(..n).collect::<Vec<_>>());
+        }
+        assert_eq!(frames, vec![vec![0, 1], vec![2], vec![3, 4]]);
+        assert_eq!(first_share(&[0, 1, 2, 3, 4], q, 0), 5, "no budget: all at once");
+        assert_eq!(first_share(&[], q, 150), 0);
+        assert_eq!(first_share(&[2, 0], q, 1), 1, "a chunk over the budget alone");
+    }
+
+    /// WARM-KEY: **a set compiles only the modes asked for and their sample counts' water**:
+    /// the app's one mode (the plant-march sun, multisampled) is 4 shade passes and 3 water
+    /// passes, against 16 and 6 for every mode; a mode already here, or the march, costs
+    /// nothing; a second mode at the same sample count needs no more water.
+    #[test]
+    fn missing_counts_only_the_asked_modes_and_their_waters() {
+        use super::{MeshSun, RtxMode, missing, pipelines_for};
+        let app = RtxMode { sun: MeshSun::HardwarePlantMarch, multisampled: true };
+        let (shades, water) = missing(&[], [false, false], &[app]);
+        assert_eq!((shades.clone(), water.clone()), (vec![app], vec![true]));
+        assert_eq!(pipelines_for(shades.len(), water.len()), 4 + 3);
+        let (all, all_water) = missing(&[], [false, false], &RtxMode::ALL);
+        assert_eq!(pipelines_for(all.len(), all_water.len()), 16 + 6, "every mode: both suns, both sample counts");
+        assert_eq!(missing(&[app], [false, true], &[app]), (vec![], vec![]), "already here");
+        let march = RtxMode { sun: MeshSun::March, multisampled: true };
+        assert_eq!(missing(&[], [false, false], &[march]), (vec![], vec![]), "the march traces nothing");
+        let full = RtxMode { sun: MeshSun::Hardware, multisampled: true };
+        assert_eq!(missing(&[app], [false, true], &[full]), (vec![full], vec![]), "the same count's water is here");
+        let one = RtxMode { sun: MeshSun::HardwarePlantMarch, multisampled: false };
+        assert_eq!(missing(&[app], [false, true], &[one, one]), (vec![one], vec![false]), "one sample: its own shades and water, once");
     }
 
     #[test]

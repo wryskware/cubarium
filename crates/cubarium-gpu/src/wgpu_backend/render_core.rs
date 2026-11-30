@@ -272,6 +272,19 @@ impl CoreLook {
             ..Self::default()
         }
     }
+
+    /// **The hardware sun's pipelines a frame of this look draws with** (WARM-KEY): its sun at
+    /// its mesh's sample count; `None` where none is traced (the ray primary, or the march).
+    /// What the app warms ahead ([`super::mesh_core::rtx::RtxPipelines::build_for`]).
+    #[cfg(feature = "rtx")]
+    pub fn hardware_sun_mode(&self) -> Option<super::mesh_core::rtx::RtxMode> {
+        match self.primary {
+            Primary::Mesh { samples } if self.sun.hardware() => {
+                Some(super::mesh_core::rtx::RtxMode { sun: self.sun.mesh_sun(), multisampled: samples > 1 })
+            }
+            _ => None,
+        }
+    }
 }
 
 impl Default for CoreLook {
@@ -706,6 +719,9 @@ struct HardwareSun {
     /// the plants' sun is traced in hardware too where the terrain's is (default on).
     epoch: u64,
     plants_off: bool,
+    /// WARM-KEY: the terrain quads a frame of the first build makes (`None`:
+    /// [`super::mesh_core::rtx::FIRST_BUILD_QUADS`]; 0: all at once).
+    first_quads: Option<u64>,
 }
 
 #[cfg(feature = "rtx")]
@@ -1862,8 +1878,29 @@ impl RenderCore {
     pub fn set_hardware_sun(&mut self, gpu: &Gpu, pipes: super::mesh_core::rtx::RtxPipelines) -> Result<()> {
         ensure!(gpu.ray_queries(), "the hardware sun needs a device with ray queries");
         ensure!(pipes.fits(gpu, &self.mesh_pipes), "these hardware sun pipelines were built for another device or mesh pipelines");
+        // WARM-KEY: structures already made draw with the new set (more modes, compiled since).
+        if let Some(rtx) = self.hw.rtx.as_mut() {
+            rtx.set_pipelines(pipes.clone())?;
+        }
         self.hw.pipes = Some(pipes);
         Ok(())
+    }
+
+    /// **The hardware sun mode a frame of `look` would trace in but whose pipelines are not
+    /// here** (WARM-KEY): `None` when they are, or when `look` traces nothing. Until they are
+    /// handed in ([`Self::set_hardware_sun`], compiled off the frame path) the sun is marched.
+    #[cfg(feature = "rtx")]
+    pub fn hardware_sun_missing(&self, look: &CoreLook) -> Option<super::mesh_core::rtx::RtxMode> {
+        let mode = look.hardware_sun_mode()?;
+        (!self.hw.pipes.as_ref().is_some_and(|p| p.has(mode))).then_some(mode)
+    }
+
+    /// WARM-KEY: the terrain quads a frame of the hardware sun's first build makes from the next
+    /// build on (0: all in one frame, as before; the default
+    /// [`super::mesh_core::rtx::FIRST_BUILD_QUADS`]).
+    #[cfg(feature = "rtx")]
+    pub fn set_hardware_sun_first_build(&mut self, quads: u64) {
+        self.hw.first_quads = Some(quads);
     }
 
     /// FAR-512: whether the plants' sun is traced in hardware where the terrain's is (on by
@@ -1921,14 +1958,17 @@ impl RenderCore {
     }
 
     /// The hardware sun for this mesh frame: the acceleration structures built (the first
-    /// frame) or brought up to the chunks remeshed since, and the shade passes swapped; or,
-    /// where `sun` is the march, the device has no ray queries or the pipelines are not here
-    /// yet, the march (and the structures dropped).
+    /// frames, WARM-KEY: a budget a frame, the march until they are whole) or brought up to
+    /// the chunks remeshed since, and the shade passes swapped; or, where `look`'s sun is the
+    /// march, the device has no ray queries or the pipelines for its mode are not here yet,
+    /// the march (and the structures dropped).
     #[cfg(feature = "rtx")]
-    fn hardware_sun_frame(&mut self, gpu: &Gpu, sun: SunPath) -> Result<()> {
+    fn hardware_sun_frame(&mut self, gpu: &Gpu, look: &CoreLook) -> Result<()> {
         use super::mesh_core::rtx::MeshRtx;
+        let sun = look.sun;
         let Some(mesh) = self.mesh.as_mut() else { return Ok(()) };
-        let pipes = self.hw.pipes.as_ref().filter(|_| sun.hardware() && gpu.ray_queries());
+        let mode = look.hardware_sun_mode();
+        let pipes = self.hw.pipes.as_ref().filter(|p| gpu.ray_queries() && mode.is_some_and(|m| p.has(m)));
         let Some(pipes) = pipes else {
             if self.hw.rtx.take().is_some() {
                 MeshRtx::detach(mesh);
@@ -1938,17 +1978,20 @@ impl RenderCore {
         };
         let built = match self.hw.rtx.as_mut() {
             None => {
-                let (rtx, built) = MeshRtx::with_pipelines(gpu, mesh, pipes.clone(), false)?;
+                let quads = self.hw.first_quads.unwrap_or(super::mesh_core::rtx::FIRST_BUILD_QUADS);
+                let (rtx, built) = MeshRtx::with_pipelines_budgeted(gpu, mesh, pipes.clone(), quads)?;
                 self.hw.rtx = Some(rtx);
                 built
             }
             Some(rtx) => rtx.sync_frame(gpu, mesh)?,
         };
         self.hw.remember_build(built);
-        if let Some(rtx) = &self.hw.rtx {
+        // WARM-KEY: traced only against whole structures; the march until then.
+        self.hw.drawn = false;
+        if let Some(rtx) = self.hw.rtx.as_ref().filter(|r| r.complete()) {
             rtx.shade(mesh, sun.mesh_sun());
+            self.hw.drawn = true;
         }
-        self.hw.drawn = true;
         Ok(())
     }
 
@@ -2575,7 +2618,7 @@ impl RenderCore {
         if mesh_samples.is_some() {
             self.bring_meshes_up(gpu, renderer)?;
             #[cfg(feature = "rtx")]
-            self.hardware_sun_frame(gpu, look.sun)?;
+            self.hardware_sun_frame(gpu, &look)?;
         }
         if let Some(mesh) = self.mesh.as_mut() {
             mesh.set_traced_water(mesh_samples.is_some() && look.water && look.water_screen.is_none() && look.water_weather.is_none());

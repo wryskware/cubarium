@@ -2974,13 +2974,11 @@ impl MeshCore {
         let kinds = |kind: usize| &self.pipes.shades[&(samples > 1, shadows, kind)];
         let (shade, extra, plan, job) = (kinds(0), kinds(1), kinds(2), kinds(3));
         // RTX-MESH: the trial's shade passes in place of these, its TLAS in group 3.
+        // WARM-KEY: only where they were compiled for this frame's sample count.
         #[cfg(feature = "rtx")]
-        let rt = self.rt_shade.as_ref().filter(|_| shadows);
+        let rt = self.rt_shade.as_ref().filter(|_| shadows).and_then(|o| o.pipes[usize::from(samples > 1)].as_ref().map(|p| (p, &o.group)));
         #[cfg(feature = "rtx")]
-        let (shade, extra, plan, job) = rt.map_or((shade, extra, plan, job), |o| {
-            let [s, e, p, j] = &o.pipes[usize::from(samples > 1)];
-            (s, e, p, j)
-        });
+        let (shade, extra, plan, job) = rt.map_or((shade, extra, plan, job), |([s, e, p, j], _)| (s, e, p, j));
         self.counts.begin(gpu);
         stamp(encoder, 0);
         {
@@ -3066,8 +3064,8 @@ impl MeshCore {
             pass.set_bind_group(1, cam_group, &[]);
             pass.set_bind_group(2, g.out_group, &[]);
             #[cfg(feature = "rtx")]
-            if let Some(o) = rt {
-                pass.set_bind_group(3, &o.group, &[]);
+            if let Some((_, group)) = rt {
+                pass.set_bind_group(3, group, &[]);
             }
             pass.dispatch_workgroups(size.0.div_ceil(8), size.1.div_ceil(8), 1);
         }
@@ -3090,8 +3088,8 @@ impl MeshCore {
                 pass.set_bind_group(1, cam_group, &[]);
                 pass.set_bind_group(2, g.extra_group, &[]);
                 #[cfg(feature = "rtx")]
-                if let Some(o) = rt {
-                    pass.set_bind_group(3, &o.group, &[]);
+                if let Some((_, group)) = rt {
+                    pass.set_bind_group(3, group, &[]);
                 }
                 pass.dispatch_workgroups_indirect(args, 0);
                 drop(pass);
@@ -3114,8 +3112,8 @@ impl MeshCore {
             pass.set_bind_group(1, cam_group, &[]);
             pass.set_bind_group(2, g.extra_group, &[]);
             #[cfg(feature = "rtx")]
-            if let Some(o) = rt {
-                pass.set_bind_group(3, &o.group, &[]);
+            if let Some((_, group)) = rt {
+                pass.set_bind_group(3, group, &[]);
             }
             pass.dispatch_workgroups_indirect(g.list, 0);
         }
@@ -3309,7 +3307,7 @@ impl MeshCore {
     /// visibility, the depth buffer and the main texels' keys (WATER-RASTER).
     pub(crate) fn water_inputs(&self) -> Option<water::MeshInputs<'_>> {
         #[cfg(feature = "rtx")]
-        let rt = self.rt_shade.as_ref().and_then(|r| r.water.as_ref().map(|w| (w, &r.group)));
+        let rt = self.rt_shade.as_ref().map(|r| (&r.water, &r.group));
         #[cfg(not(feature = "rtx"))]
         let rt = None;
         self.attached.as_ref().map(|a| water::MeshInputs {
