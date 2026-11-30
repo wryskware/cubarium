@@ -347,6 +347,13 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
 - **GPU water's 64-bit maths by hand on 32-bit halves** (2026-11-03, after two driver u64 miscompiles in two days,
   the 5090's min/div and the 3070's floored subtraction, the latter flooding wardian): "yeah do 1" — no native u64
   in the water's kernels, so no card or driver's emulation can be trusted wrong.
+- **GPU water need not repeat itself** (2026-11-30, told that the GPU water gives about 4,000 of 98,304 cells
+  different after one tick between two identical runs on one world): "gpu water doesnt need to be deterministic
+  as long as its \"correct\", ie, no clearly incorrect behavior at the larger scale." So the GPU water is
+  held to being right at scale (water conserved, levels and flows that look and behave right), not to
+  bit-identical runs; tests of it compare against the physics and the CPU water within a tolerance, never one
+  GPU run against another bit for bit. (My reading: this is about the GPU water; nothing was said about the CPU
+  water or the rest of the sim.)
 
 - **Plant pace stays** (2026-10-09): about 10 h real at 1× (one game year) to establish. "you dont
   really see changes in a 5 minute window watching it, but you do see changes as you glance at it
@@ -584,7 +591,13 @@ ambient piece stays a mode.
   capgnawer keeps today's coarse model; no generated capgnawer art is accepted). Asked the same day whether
   the fine littershredder should stay three quarters the length of the coarse one: "idk i mean the small
   ones look fine but if the sizing should be consistent across LoD" (a leaning: one size at every level
-  of detail).
+  of detail). 2026-11-30, shown films of today's body (0.375 m, the sim's adult) beside one a third larger
+  (0.5 m, the far model's length) and offered A the close-up body made larger, B the far model made
+  smaller, C leave it: "i guess we should do B for litershreder but tbh the larger ones look a little
+  nicer in the video cuz theyre easier to see. but we can always readjust later i guess. lets keep the
+  display representative of the actual simulation." So a drawn body is the simulation's body's size at
+  every level of detail; legibility of small animals is a known cost that may be revisited. (My reading:
+  the principle covers the frondgrazer, which has the same gap, and later animals.)
 - **Colonist models** (2026-10-25): bare bodies from multi-angle references, outfits as separate
   attached models; "as for voxelization, im not sure what the best strategy will be" — open.
 - **Colonist look** (2026-10-22): "something a bit like minecraft or stardew valley ... veloren is a
