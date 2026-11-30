@@ -1104,3 +1104,6 @@ fn animal_pick_fed_fine_off_the_body_picks_a_live_installed_animal() {
 fn animal_pick_packed_off_the_body_picks_a_live_installed_animal() {
     animal_pick_off_the_body_picks_a_live_installed_animal(false, false);
 }
+
+#[path = "hosted_pick_still_independent.rs"]
+mod still_independent;
