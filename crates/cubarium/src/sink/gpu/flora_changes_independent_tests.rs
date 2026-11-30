@@ -48,7 +48,10 @@ struct Seen {
 }
 
 fn seen(snap: &PackSnapshot) -> Seen {
-    let (_, v, _) = snap.scene_views();
+    seen_view(snap.scene_views().1)
+}
+
+fn seen_view(v: cubarium_voxel_flora::FloraView<'_>) -> Seen {
     let mut stands = v.stands.to_vec();
     for s in &mut stands {
         s.water_m3 = 0.0;
@@ -335,7 +338,8 @@ fn run_sequence(seed: u64, steps: u32, plain_fill: bool) -> Tally {
             if plain_fill {
                 copier.fill(&world.view(), flora.view(), fauna.view(), snap);
             } else {
-                copier.fill_scene(&world.view(), flora.view(), fauna.view(), &mut feed, snap);
+                copier.fill_live_scene(&world.view(), &flora, &fauna, &mut feed, snap);
+                assert_eq!(seen(snap), seen_view(flora.view()), "{label}: live render inputs");
             }
             let d = snap.flora_changes().expect("filled");
             fills.at.insert(d.end, fills.order.len());
