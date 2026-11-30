@@ -5190,8 +5190,7 @@ impl Fauna {
         // LOAD-EQUAL: a loaded scent field's levels on the loaded terrain, before the first
         // tick's world step can move it.
         let core = self.core_mut();
-        let config = std::sync::Arc::clone(&core.config);
-        core.scent.adopt_loaded(view, &config);
+        core.scent.adopt_loaded(view);
         self.warm_routes(view, &walking);
         for f in Founder::ALL {
             if seen[f.index()] {

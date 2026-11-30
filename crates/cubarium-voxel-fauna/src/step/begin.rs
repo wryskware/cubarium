@@ -26,8 +26,7 @@ pub(crate) fn begin(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, world: &
     // LOAD-EQUAL: a loaded scent field not yet on its terrain (a layer that skipped
     // `Fauna::prepare_routes`) takes its levels now, when the terrain is still the save's.
     if fauna.scent.has_loaded() {
-        let config = std::sync::Arc::clone(&fauna.config);
-        fauna.scent.adopt_loaded(&view, &config);
+        fauna.scent.adopt_loaded(&view);
     }
     fauna.world_geometry = Some((f64::from(view.config.width) * view.config.voxel_m, view.config.voxel_m));
     fauna.world_wrap = Some(view.config.wrap_m());
