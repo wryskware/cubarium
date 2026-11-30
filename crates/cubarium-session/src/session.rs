@@ -4160,3 +4160,7 @@ mod review_sim_fix_tests;
 #[cfg(test)]
 #[path = "review_sim_fix_indep_tests.rs"]
 mod review_sim_fix_indep_tests;
+
+#[cfg(test)]
+#[path = "load_maps_indep_tests.rs"]
+mod load_maps_indep_tests;

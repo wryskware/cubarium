@@ -70,6 +70,7 @@ mod gut_mass_presets;
 mod independent_arena;
 mod knob_wiring;
 mod load_equal_indep;
+mod load_maps_indep;
 mod map_water;
 mod overlap;
 mod params;
