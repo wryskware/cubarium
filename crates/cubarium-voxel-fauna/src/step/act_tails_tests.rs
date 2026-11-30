@@ -14,6 +14,10 @@
 
 use std::cell::Cell;
 
+/// The independent pass's law tests (and its fragmenting counter).
+#[path = "act_tails_law.rs"]
+pub(super) mod law;
+
 use crate::{Command, Fauna, FaunaConfig, Founder, StartingStores};
 use cubarium_voxel::weather::DayClock;
 use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, Material, World};

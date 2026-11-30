@@ -2881,8 +2881,12 @@ pub(super) fn bite_take(
                     let _fragment = ap::nested(Stage::Fragment);
                     // ACT-TAILS: the faces the plan found, while the ground has kept its
                     // entries (the indices still name them); else found here.
+                    #[cfg(test)]
+                    let planned = fragment.is_some();
                     match fragment {
                         Some((len, reach)) if flora.view().ground.len() == len => {
+                            #[cfg(test)]
+                            tails_tests::law::fragment(true);
                             debug_assert_eq!(
                                 flora.litter_fragment_reach(view, site).as_deref(),
                                 Some(&reach[..]),
@@ -2890,7 +2894,13 @@ pub(super) fn bite_take(
                             );
                             flora.fragment_litter_at(&reach)
                         }
-                        _ => flora.fragment_litter_world(view, site),
+                        _ => {
+                            #[cfg(test)]
+                            if planned {
+                                tails_tests::law::fragment(false);
+                            }
+                            flora.fragment_litter_world(view, site)
+                        }
                     }
                 }
                 taken
