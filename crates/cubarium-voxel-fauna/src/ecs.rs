@@ -350,6 +350,8 @@ impl Bodies<'_, '_> {
         T: Send,
         F: Fn(&See<'_>, &mut Animal, &mut Emit<'_, T>) + Send + Sync,
     {
+        #[cfg(test)]
+        let balanced = balanced && !BALANCED_OFF.with(|c| c.get());
         #[cfg(not(feature = "parallel"))]
         let _ = balanced;
         *self.sync = RosterSync::ComponentsAhead;
@@ -1295,3 +1297,14 @@ pub fn heap_bytes(world: &EcsWorld, r: &mut cubarium_voxel::memory::Report, p: &
 #[cfg(test)]
 #[path = "balanced_pass_tests.rs"]
 mod balanced_pass_tests;
+
+#[cfg(test)]
+thread_local! {
+    /// Test plumbing (FAUNA-FLOOR independent pass): every balanced pass split as the plain
+    /// one, for a tick against the tick before the change.
+    pub(crate) static BALANCED_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+#[path = "fauna_floor_ecs_indep_tests.rs"]
+mod fauna_floor_ecs_indep_tests;
