@@ -70,6 +70,7 @@ pub(crate) struct BeaconGrid {
 impl BeaconGrid {
     /// The index of `list` with each flower's share in `scent` (1 where it has none), on a
     /// world of `width × depth` columns of `voxel_m`.
+    #[cfg(test)]
     pub(crate) fn build(list: &[Beacon], scent: &[f64], width: u32, depth: u32, voxel_m: f64) -> BeaconGrid {
         BeaconGrid::build_live(list, scent, None, width, depth, voxel_m)
     }
@@ -176,6 +177,7 @@ impl BeaconGrid {
     /// After an edit of the list: every kept beacon renumbered by `remap` (old index → new,
     /// `u32::MAX` gone, ascending where kept), the beacons `added` (new indices) filed, and
     /// the shares of `rescored` (new indices) read again; `list` and `scent` are the list now.
+    #[cfg(test)]
     pub(crate) fn patch(&mut self, list: &[Beacon], scent: &[f64], remap: Option<&[u32]>, added: &[u32], rescored: &[u32]) {
         self.patch_live(list, scent, None, remap, added, rescored);
     }
@@ -208,6 +210,7 @@ impl BeaconGrid {
     }
 
     /// Whether this is, node for node, the index a build from `list` and `scent` makes.
+    #[cfg(test)]
     pub(crate) fn same_as(&self, list: &[Beacon], scent: &[f64], width: u32, depth: u32, voxel_m: f64) -> bool {
         self.same_as_live(list, scent, None, width, depth, voxel_m)
     }
