@@ -88,6 +88,12 @@ impl Window {
         let pixels = super::fine::px_per_voxel(view, size, focus);
         // One to two texels per face texel or screen pixel, whichever covers more world.
         let pitch = (2.0 * pixels.min(s.max(1) as f32)).max(1. / 32.).log2().floor().exp2();
+        Some(Self::at(sun, u, v, focus, pitch, side, top))
+    }
+
+    /// The window of `side` texels each way at `pitch` a voxel round `focus`, snapped to an
+    /// eighth of its span (`sun_map/model.rs` `Frame::fit` is this, for the model's search).
+    fn at(sun: V, u: V, v: V, focus: V, pitch: f32, side: u32, top: u32) -> Self {
         let span = side as f32 / pitch;
         let snap = span / 8.0;
         let lo = |axis| (dot(focus, axis) / snap).round() * snap - 0.5 * span;
@@ -96,7 +102,7 @@ impl Window {
         let far = (top as f32 + 1.0 - b * v[1] - (span * v[1]).min(0.0)) / sun[1];
         let origin: V = std::array::from_fn(|i| a * u[i] + b * v[i] + far * sun[i]);
         let depth_unit = (top as f32 + 2.0 + span * v[1].abs()) / (sun[1] * 65534.0);
-        Some(Self {
+        Self {
             sun,
             u,
             v,
@@ -105,7 +111,7 @@ impl Window {
             depth_unit,
             side,
             top,
-        })
+        }
     }
 
     fn words(self, bank: usize) -> [u32; HEADER] {
@@ -699,6 +705,24 @@ mod tests {
         assert!(build.contains(&format!("smJobs[{}u + group.x]", 2 * HEADER)), "the build's jobs do not start at {}", 2 * HEADER);
         for (word, what) in [(1, "width"), (3, "depths"), (4, "sun"), (7, "u"), (10, "v"), (13, "origin"), (16, "pitch"), (17, "unit"), (18, "fade"), (20, "top")] {
             assert!(build.contains(&format!("h+{word}u")), "the build no longer reads its {what} at word {word}");
+        }
+    }
+
+    /// SUN-MAP-SHARE: **the model's search runs on the window the device fits.** The frame
+    /// `model::Frame::fit` gives is [`Window::at`]'s, word for word, for suns high, low, along
+    /// an axis and straight down, pitches a half to sixteen, a focus in a far lap: the same
+    /// axes, origin, depth unit and side, so a texel edge the search puts on a cell's face is
+    /// one the device puts there. Fails if either fit moves without the other.
+    #[test]
+    fn the_models_frame_is_the_windows() {
+        for sun in [[-0.4013063, 0.62125605, -0.67304844], [0.6987402, 0.23414724, -0.6759713], [1.0, 0.0349, 0.0], [0.0, 1.0, 0.0], [0.0, 0.5, -1.0]] {
+            for (pitch, side, top, focus) in [(8.0, 4096, 256, [229.5, 26.0, 326.5]), (4.0, 4096, 256, [256.0, 100.0, 256.0]), (0.5, 256, 9, [3.0, 4.0, 5.0]), (16.0, 512, 12, [12301.0, 6.0, -777.0])] {
+                let sun = unit(sun);
+                let u = if sun[0] == 0.0 && sun[2] == 0.0 { [1., 0., 0.] } else { unit(cross(sun, [0., 1., 0.])) };
+                let w = Window::at(sun, u, cross(sun, u), focus, pitch, side, top);
+                let f = model::Frame::fit(sun, focus, pitch, side, top as i32);
+                assert_eq!((w.sun, w.u, w.v, w.origin, w.pitch, w.depth_unit, [w.side; 2]), (f.sun, f.u, f.v, f.origin, f.pitch, f.depth_unit, f.side), "sun {sun:?}, pitch {pitch}, side {side}");
+            }
         }
     }
 
