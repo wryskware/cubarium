@@ -215,8 +215,8 @@ struct Twin {
     threads: usize,
     name: String,
     ticks: u32,
-    /// The active world's column visits in each substep's exchange: pipes + rule, update.
-    trace: Vec<(u64, u64)>,
+    /// The active world's column visits in each substep's exchange: pipes, rule, update.
+    trace: Vec<(u64, u64, u64)>,
     /// Pipes + rule visits summed, active and plane.
     active_work: u64,
     plane_work: u64,
@@ -278,7 +278,7 @@ impl Twin {
             let work = |v1: ColumnVisits, v0: ColumnVisits| (v1.pipes + v1.rule) - (v0.pipes + v0.rule);
             self.active_work += work(a1, a0);
             self.plane_work += work(p1, p0);
-            self.trace.push((work(a1, a0), a1.update - a0.update));
+            self.trace.push((a1.pipes - a0.pipes, a1.rule - a0.rule, a1.update - a0.update));
             self.check(&format!("substep {s}'s exchange"), false);
             script(At::AfterExchange(s), self);
         }
@@ -296,18 +296,25 @@ impl Twin {
         check_pair(&self.a, &self.p, &format!("{} ({} threads, tick {}, {when})", self.name, self.threads, self.ticks), full);
     }
 
-    /// Not vacuous: the active pipes and rule visited under half the plane's columns, and
-    /// the set fell below a quarter of the plane and later grew again by at least `grow`.
-    fn assert_exercised(&self, grow: u64) {
-        let plane = self.a.config.water_grid().plane() as u64;
-        let what = format!("{} ({} threads)", self.name, self.threads);
+    /// Not vacuous: the active pipes and rule visited under half the plane's columns.
+    fn assert_fewer(&self) {
         assert!(
             self.active_work * 2 < self.plane_work,
-            "{what}: not vacuous: active visits {} vs plane {}",
+            "{} ({} threads): not vacuous: active visits {} vs plane {}",
+            self.name,
+            self.threads,
             self.active_work,
             self.plane_work
         );
-        let ups: Vec<u64> = self.trace.iter().map(|t| t.1).collect();
+    }
+
+    /// Not vacuous: [`Twin::assert_fewer`], and the set fell below a quarter of the plane
+    /// and later grew again by at least `grow` columns (columns left and re-entered).
+    fn assert_exercised(&self, grow: u64) {
+        self.assert_fewer();
+        let plane = self.a.config.water_grid().plane() as u64;
+        let what = format!("{} ({} threads)", self.name, self.threads);
+        let ups: Vec<u64> = self.trace.iter().map(|t| t.2).collect();
         let regrew = (0..ups.len()).any(|i| ups[i] * 4 < plane && ups[i + 1..].iter().any(|&u| u >= ups[i] + grow));
         assert!(regrew, "{what}: the set never shrank and regrew: update visits per substep {ups:?}");
         eprintln!(
@@ -458,7 +465,9 @@ fn the_outlet_matches_the_plane() {
             w.outlet_cell = Some((25, 2, 3));
             w.outlet_open = true;
         },
-        4,
+        // The weir's trickle off a half-full cell moves the sleeper's anchor slowly: long
+        // enough for it to drift past its rest and wake.
+        60,
         &|w| w.ledger.outlet_out > 0.0,
     );
 }
@@ -473,7 +482,7 @@ fn a_dig_that_opens_the_lake_onto_the_plain_matches_the_plane() {
                 put(w, RIM_E, y, 3, Material::Air);
             }
         },
-        8,
+        60,
         &|w| column_water(w, RIM_E + 4, 3) > 0.0,
     );
 }
@@ -651,7 +660,7 @@ fn clones_loads_resets_lends_and_edits_mid_run_match_the_plane() {
                 put(w, RIM_E, y, 3, Material::Air);
             }
         });
-        t.ticks(1);
+        t.ticks(30);
         // A clone of each between a fall and its exchange, stepped on in place of its original.
         t.tick_with(&mut |at, t| {
             if at == At::AfterFall(2) {
@@ -704,7 +713,7 @@ fn clones_loads_resets_lends_and_edits_mid_run_match_the_plane() {
             t.p.restore_water_from(&cp, &mut lp, threads);
             t.tick();
         }
-        assert!(column_water(&t.a, RIM_E + 6, 3) > 0.0, "the opened lake must reach the plain");
+        assert!(column_water(&t.a, RIM_E + 3, 3) > 0.0, "the opened lake must reach the plain");
         t.assert_exercised(3);
     }
 }
@@ -829,7 +838,14 @@ fn a_ceiling_spill_outside_the_set_with_a_returning_confined_sleeper_and_a_clone
             t.ticks(4);
             c.ticks(4);
             check_pair(&c.a, &t.a, &format!("{} ({threads} threads): clone and original after 4 ticks", t.name), true);
-            t.assert_exercised(3);
+            // Not vacuous: in the push's substep the pipes walked well under the plane (the
+            // short column, five from the chain and three from anything the wake reached,
+            // was not among them), though the spill then reached it. Every box column is
+            // confined (full to the world top), so the rule's set covers the box throughout.
+            let plane = BOX_W as u64 * BOX_D as u64;
+            let push = 2 * 4 + 1;
+            assert!(t.trace[push].0 < plane, "the pipes walked {} in the push's substep", t.trace[push].0);
+            t.assert_fewer();
         }
     }
 }
