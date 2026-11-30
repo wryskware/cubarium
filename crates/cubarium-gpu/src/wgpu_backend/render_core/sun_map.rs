@@ -357,6 +357,8 @@ pub(super) struct SunMap {
     feed: feed::Feed,
     schedule: Schedule,
     jobs: Vec<u32>,
+    /// Tiles built a frame: [`BUDGET`], but where a test asks for a sweep of several frames.
+    budget: usize,
     params: wgpu::Buffer,
     group: wgpu::BindGroup,
     pipe: wgpu::ComputePipeline,
@@ -427,6 +429,7 @@ impl SunMap {
             feed: Default::default(),
             schedule: Schedule::default(),
             jobs: Vec::with_capacity(BUDGET),
+            budget: BUDGET,
             params,
             group,
             pipe,
@@ -436,6 +439,12 @@ impl SunMap {
 
     pub(super) fn all(&mut self, cause: u8) {
         self.schedule.all(cause);
+    }
+    /// Build at most `tiles` tiles a frame from now on (no more than [`BUDGET`]), so that a
+    /// small fixture's sweep takes several frames.
+    #[cfg(test)]
+    pub(super) fn set_budget_for_test(&mut self, tiles: usize) {
+        self.budget = tiles.clamp(1, BUDGET);
     }
     /// One bank, every tile of it built and none owed (see `RenderCore::sun_map_settled`).
     pub(super) fn settled(&self) -> bool {
@@ -494,7 +503,7 @@ impl SunMap {
             return [0; HEADER];
         }
         let old_front = self.schedule.front;
-        self.counts = self.schedule.advance(target.unwrap(), BUDGET, &mut self.jobs);
+        self.counts = self.schedule.advance(target.unwrap(), self.budget, &mut self.jobs);
         let front = self.schedule.front;
         let mut desc = [[0; HEADER]; 2];
         for (i, b) in self.schedule.banks.iter().enumerate() {

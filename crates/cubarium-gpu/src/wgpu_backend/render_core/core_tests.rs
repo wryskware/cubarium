@@ -1770,6 +1770,10 @@ mod fine_shadow_independent;
 // SUN-MAP-READ: every sun ask reads the world sun map first (a fabricated map; its room in
 // `rcExtra` is `RenderCore::new`'s test hook, hence `pub(super)`).
 pub(super) mod sun_map_read;
+
+/// SUN-MAP-EDGES: the map's sure answers are the ray's (the strip of light, a low sun, a
+/// sweep under a moving sun), and the device builds the map `sun_map/model.rs` builds.
+mod sun_map_edges;
 // STEP3-LIGHT-TESTS: the plant light pages against the stamped volume.
 mod plant_light_independent;
 
