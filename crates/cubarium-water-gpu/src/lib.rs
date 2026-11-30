@@ -228,7 +228,7 @@ impl Gpu {
             limits.max_storage_buffers_per_shader_stage
         );
         let stamps = wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
-        let features = adapter.features() & stamps;
+        let features = adapter.features() & (stamps | wgpu::Features::MAPPABLE_PRIMARY_BUFFERS);
         let required_limits = wgpu::Limits {
             max_buffer_size: limits.max_buffer_size,
             max_storage_buffer_binding_size: limits.max_storage_buffer_binding_size,
@@ -426,28 +426,38 @@ pub struct TickIn<'a> {
     pub pairs: &'a [[u32; 2]],
 }
 
-/// A completed readback. The mirror is only updated once all device reads succeeded.
-enum Fills {
-    Cells(Vec<[u32; 2]>),
-    All(Vec<u32>),
+use cubarium_voxel::water::gpu::Fills;
+
+struct Readback {
+    tick: Tick,
+    fills: Fills,
+    checkpoint: Option<wgpu::BufferView>,
 }
 
 /// What one tick did and cost.
 #[derive(Clone, Debug, Default)]
 pub struct Tick {
+    /// Cells actually delivered to the mirror (all cells after delta overflow).
+    pub scattered_cells: usize,
+    /// Pre-upload fills retained for the overlapped biological reader.
+    pub saved_fills: usize,
+    /// Whether a biological reader ran between submission and the readback join.
+    pub overlapped_read: bool,
     /// Columns visited to settle infiltration into the CPU soil.
     pub infiltration_columns: usize,
+    /// Bytes explicitly copied from the pipes into tick staging.
+    pub discharge_readback_bytes: u64,
     /// GPU time from the first pass's start to the last pass's end, ms (timestamps).
     pub gpu_ms: f64,
     /// The copies back, ms (timestamps; 0 without encoder stamps).
     pub copy_ms: f64,
     /// Wall time to record and upload, ms.
     pub upload_ms: f64,
-    /// Wall time from submit to the mapped readback, ms.
+    /// Wall time waiting at the readback join after the optional biological reader, ms.
     pub wait_ms: f64,
     /// Wall time to scatter the deltas into the mirror, ms.
     pub scatter_ms: f64,
-    /// Wall time of the whole call, ms.
+    /// Wall time of the water call, excluding the optional biological reader, ms.
     pub wall_ms: f64,
     /// Cells written this tick (delta entries).
     pub deltas: u32,
@@ -554,6 +564,7 @@ enum Kernel {
     LrMove,
     LrCommit,
     Compact,
+    PublishQ,
     AuditZero,
     AuditSum,
     AuditStart,
@@ -568,7 +579,7 @@ enum Kernel {
 }
 
 impl Kernel {
-    const ALL: [Kernel; 37] = [
+    const ALL: [Kernel; 38] = [
         Kernel::TickBegin,
         Kernel::ApplyWrites,
         Kernel::RainCount,
@@ -595,6 +606,7 @@ impl Kernel {
         Kernel::LrMove,
         Kernel::LrCommit,
         Kernel::Compact,
+        Kernel::PublishQ,
         Kernel::AuditZero,
         Kernel::AuditSum,
         Kernel::AuditStart,
@@ -636,6 +648,7 @@ impl Kernel {
             Kernel::LrMove => "lr_move",
             Kernel::LrCommit => "lr_commit",
             Kernel::Compact => "compact",
+            Kernel::PublishQ => "publish_q",
             Kernel::AuditZero => "audit_zero",
             Kernel::AuditSum => "audit_sum",
             Kernel::AuditStart => "audit_start",
@@ -699,6 +712,7 @@ struct Io {
     writes: u32,
     len: u32,
     infil_cap: u32,
+    q_dirty: u32,
 }
 
 impl Io {
@@ -716,6 +730,7 @@ impl Io {
         let room = take(infil_cap);
         let got = take(infil_cap);
         let writes = take(opts.wcap as usize);
+        let q_dirty = take(plane);
         Io {
             unplaced,
             spring,
@@ -726,8 +741,17 @@ impl Io {
             writes,
             len: at as u32,
             infil_cap: infil_cap as u32,
+            q_dirty,
         }
     }
+}
+
+/// The last completed checkpoint remains mapped while the device writes the other
+/// one. A failed submission can therefore fall back without reading the failed device.
+struct PipeCheckpoint {
+    buffer: wgpu::Buffer,
+    group: wgpu::BindGroup,
+    mapped: bool,
 }
 
 /// The GPU water state and its kernels.
@@ -754,6 +778,8 @@ pub struct GpuWater {
     staging: wgpu::Buffer,
     bg0: wgpu::BindGroup,
     bg1: wgpu::BindGroup,
+    checkpoints: Option<[PipeCheckpoint; 2]>,
+    next_checkpoint: usize,
     indirect: wgpu::Buffer,
     pipelines: Vec<(Kernel, wgpu::ComputePipeline)>,
     queries: Option<(wgpu::QuerySet, wgpu::Buffer, wgpu::Buffer)>,
@@ -900,6 +926,22 @@ impl GpuWater {
                 resource: indirect.as_entire_binding(),
             }],
         });
+        let checkpoints = device.features().contains(wgpu::Features::MAPPABLE_PRIMARY_BUFFERS).then(|| {
+            std::array::from_fn(|_| {
+                let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("committed pipe discharges"),
+                    contents: bytemuck::cast_slice(q),
+                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::MAP_READ,
+                });
+                vram.push(("committed pipe discharges", plane as u64 * 8));
+                let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("publish pipe discharges"),
+                    layout: &bgl1,
+                    entries: &[wgpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() }],
+                });
+                PipeCheckpoint { buffer, group, mapped: false }
+            })
+        });
         let layout0 = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("water"),
             bind_group_layouts: &[Some(&bgl0)],
@@ -919,7 +961,7 @@ impl GpuWater {
             .map(|&k| {
                 let p = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                     label: Some(k.entry()),
-                    layout: Some(if k.writes_args() { &layout1 } else { &layout0 }),
+                    layout: Some(if k.writes_args() || k == Kernel::PublishQ { &layout1 } else { &layout0 }),
                     module: &module,
                     entry_point: Some(k.entry()),
                     compilation_options: Default::default(),
@@ -974,6 +1016,8 @@ impl GpuWater {
             staging,
             bg0,
             bg1,
+            checkpoints,
+            next_checkpoint: 0,
             indirect,
             pipelines,
             queries,
@@ -1054,6 +1098,9 @@ impl GpuWater {
         self.queue.write_buffer(&self.wet, 0, bytemuck::cast_slice(&wet_masks(self.grid, fills)));
         let qflat: Vec<f32> = q.iter().flatten().copied().collect();
         self.queue.write_buffer(&self.q, 0, bytemuck::cast_slice(&qflat));
+        if self.checkpoints.is_some() {
+            self.queue.write_buffer(&self.iob, u64::from(self.io.q_dirty) * 4, bytemuck::cast_slice(&vec![2u32; self.plane]));
+        }
         self.queue.write_buffer(&self.glob, G_SPEED as u64 * 4, bytemuck::bytes_of(&speed.to_bits()));
         Ok(())
     }
@@ -1072,12 +1119,15 @@ impl GpuWater {
         pass.set_bind_group(0, &self.bg0, &[]);
         if k.writes_args() {
             pass.set_bind_group(1, &self.bg1, &[]);
+        } else if k == Kernel::PublishQ {
+            let slots = self.checkpoints.as_ref().expect("mapped pipe checkpoints");
+            pass.set_bind_group(1, &slots[self.next_checkpoint].group, &[]);
         }
         match how {
             How::Direct(n) => pass.dispatch_workgroups(n, 1, 1),
             How::Indirect(off) => pass.dispatch_workgroups_indirect(&self.indirect, off),
         }
-        if k.writes_args() {
+        if k.writes_args() || k == Kernel::PublishQ {
             // The indirect buffer leaves the pass's bindings before any dispatch reads it as
             // arguments.
             pass.set_bind_group(1, None::<&wgpu::BindGroup>, &[]);
@@ -1138,7 +1188,7 @@ impl GpuWater {
             r.substeps,
             self.io.room,
             self.io.got,
-            0,
+            if self.checkpoints.is_some() { self.io.q_dirty } else { 0 },
         ]
     }
 
@@ -1228,7 +1278,7 @@ impl GpuWater {
 
     /// One tick, then the one readback: every cell the tick wrote goes to `scatter(cell, units)`.
     pub fn tick(&mut self, gpu: &Gpu, input: &TickIn<'_>, mut scatter: impl FnMut(usize, u32)) -> Result<Tick> {
-        let (mut tick, fills) = self.tick_while(gpu, input, || {})?;
+        let Readback { mut tick, fills, .. } = self.tick_while(gpu, input, false, || {})?;
         let start = Instant::now();
         match fills {
             Fills::Cells(pairs) => {
@@ -1243,7 +1293,7 @@ impl GpuWater {
         Ok(tick)
     }
 
-    fn tick_while(&mut self, gpu: &Gpu, input: &TickIn<'_>, read: impl FnOnce()) -> Result<(Tick, Fills)> {
+    fn tick_while(&mut self, gpu: &Gpu, input: &TickIn<'_>, defer_q: bool, read: impl FnOnce()) -> Result<Readback> {
         let start = Instant::now();
         let substeps = self.rules.substeps as usize;
         let n_src = input.n_sources as usize;
@@ -1282,7 +1332,17 @@ impl GpuWater {
             t.upload_bytes += words.len() as u64 * 4;
         }
 
-        let steps = self.record_steps(input, n_groups);
+        let mut steps = self.record_steps(input, n_groups);
+        let checkpoint = defer_q && self.checkpoints.is_some();
+        if checkpoint {
+            let slots = self.checkpoints.as_mut().expect("checkpoints available");
+            let slot = &mut slots[self.next_checkpoint];
+            if slot.mapped {
+                slot.buffer.unmap();
+                slot.mapped = false;
+            }
+            steps.push((Kernel::PublishQ, How::Direct(self.plane.div_ceil(64) as u32)));
+        }
         let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("water tick") });
         if self.n_infil > 0 {
             enc.clear_buffer(&self.iob, u64::from(self.io.got) * 4, Some(u64::from(self.n_infil) * 4));
@@ -1341,7 +1401,9 @@ impl GpuWater {
         let o_unpl = copy(&mut enc, &self.iob, u64::from(self.io.unplaced) * 4, 12 * ucap);
         let o_spring = copy(&mut enc, &self.iob, u64::from(self.io.spring) * 4, spring_words * 4);
         let o_got = copy(&mut enc, &self.iob, u64::from(self.io.got) * 4, got_words * 4);
-        let o_q = copy(&mut enc, &self.q, 0, self.plane as u64 * 8);
+        let q_bytes = if checkpoint { 0 } else { self.plane as u64 * 8 };
+        let o_q = copy(&mut enc, &self.q, 0, q_bytes);
+        t.discharge_readback_bytes = q_bytes;
         let o_deltas = copy(&mut enc, &self.iob, 0, u64::from(est) * 8);
         let span = at;
         if let Some((qs, resolve, read)) = stamps {
@@ -1356,7 +1418,13 @@ impl GpuWater {
         if let Some((_, _, read)) = stamps {
             read.slice(..u64::from(q_used + 2) * 8).map_async(wgpu::MapMode::Read, |_| {});
         }
+        if checkpoint {
+            let slot = &self.checkpoints.as_ref().unwrap()[self.next_checkpoint];
+            slot.buffer.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+        }
+        let read_start = Instant::now();
         read();
+        let read_time = read_start.elapsed();
         let joined = Instant::now();
         gpu.wait(sub)?;
         gpu.check()?;
@@ -1413,7 +1481,7 @@ impl GpuWater {
                 })
                 .collect();
             t.got = words[o_got as usize / 4..o_got as usize / 4 + got_words as usize].to_vec();
-            let qw: &[f32] = bytemuck::cast_slice(&words[o_q as usize / 4..o_q as usize / 4 + 2 * self.plane]);
+            let qw: &[f32] = bytemuck::cast_slice(&words[o_q as usize / 4..o_q as usize / 4 + q_bytes as usize / 4]);
             t.q = qw.chunks_exact(2).map(|c| [c[0], c[1]]).collect();
             t_scatter = Instant::now();
             let got = n.min(est) as usize;
@@ -1473,8 +1541,16 @@ impl GpuWater {
             let empty = planned - t.steps.min(planned);
             t.live_dispatches = t.dispatches.saturating_sub(empty * 4);
         }
-        t.wall_ms = start.elapsed().as_secs_f64() * 1e3;
-        Ok((t, full.map_or_else(|| Fills::Cells(pairs), Fills::All)))
+        t.wall_ms = (start.elapsed() - read_time).as_secs_f64() * 1e3;
+        t.scattered_cells = full.as_ref().map_or(pairs.len(), Vec::len);
+        let mapped = if checkpoint {
+            let slot = &mut self.checkpoints.as_mut().unwrap()[self.next_checkpoint];
+            let view = slot.buffer.slice(..).get_mapped_range().context("map committed discharges")?;
+            slot.mapped = true;
+            self.next_checkpoint ^= 1;
+            Some(view)
+        } else { None };
+        Ok(Readback { tick: t, fills: full.map_or_else(|| Fills::Cells(pairs), Fills::All), checkpoint: mapped })
     }
 
     fn read_buffer(&self, gpu: &Gpu, src: &wgpu::Buffer, bytes: u64) -> Result<Vec<u8>> {

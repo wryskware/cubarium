@@ -30,10 +30,11 @@
 //! same time**: the schedule is `.chain()`ed and its executor is the single-threaded one.
 //! The **overlapped** tick ([`OverlapTick`], the default since
 //! `design/handoffs/voxel-phase-overlap-2026-09-24.md`) cuts exactly one link: the plants
-//! and animals read the [`LaggedWorld`], the world as it stood when the tick began, so
+//! and animals read the world as it stood when the tick began, so
 //! `Water(t) ‖ (Flora(t) → Fauna(t))` run side by side on the multi-threaded executor and
 //! the plants' drink is withdrawn after the water and bio reads, and booked after both legs.
-//! At one thread, biology reads the live world before water; no water arrays are copied.
+//! CPU water lends a [`LaggedWorld`] to concurrent readers. With GPU water the live mirror
+//! supplies their view between submission and readback. Serial CPU water also reads in place.
 //!
 //! Inside the bio leg the plant tick overlaps too
 //! (`design/7_Research/tick-stage-dependencies-2026-10-04.md`, proposals 1 and 2): the
@@ -144,14 +145,13 @@ pub struct VoxelWorld(pub cubarium_voxel::World);
 
 /// **The overlapped tick's read copy** (`design/handoffs/voxel-phase-overlap-2026-09-24.md`):
 /// the world as it stood when the tick began — after the previous tick's water, its
-/// barrier and whatever a host commanded between ticks. At the start of every overlapped
-/// tick with more than one thread the live world's water arrays are **swapped** into it
+/// barrier and whatever a host commanded between ticks. At the start of a concurrent CPU water
+/// tick the live world's water arrays are **swapped** into it
 /// ([`World::take_readable_from`](cubarium_voxel::World::take_readable_from)), which costs
 /// nothing, and the water leg's first act copies them back
 /// ([`World::restore_water_from`](cubarium_voxel::World::restore_water_from)) while the
 /// plants and animals already read this: the copy is on the water leg, not ahead of
-/// both. It is never stepped or commanded. Made on the first overlapped tick; the
-/// one-thread path reads the live world before water runs instead.
+/// both. It is never stepped or commanded. Allocated only for concurrent CPU water.
 ///
 /// **Between the swap and the restore the live [`VoxelWorld`]'s water is stale**: a
 /// host's own system in the overlapped tick that reads it belongs in
@@ -198,8 +198,7 @@ pub struct SimConfig {
     /// **Overlap the water with the plants and animals** (default on;
     /// `design/handoffs/voxel-phase-overlap-2026-09-24.md`). On, the live tick runs
     /// `Water(t) ‖ (Flora(t) → Fauna(t))` and then a barrier: the plants and animals read
-    /// the [`LaggedWorld`] — the world as it stood when the tick began, one tick (50 ms)
-    /// behind the water — and the plants' drink is applied to the live world at the
+    /// the world as it stood when the tick began, one tick (50 ms) behind the water, and the plants' drink is applied to the live world at the
     /// barrier. That lag is the one rule it changes. Off is the chained tick, water then
     /// plants then animals, so two runs can be compared. The static and frozen-water
     /// schedules ignore it.
@@ -822,7 +821,11 @@ impl Sim {
                 }
                 ecs.run_schedule(OverlapTick)
             }
-            ScheduleMode::Live => ecs.run_schedule(Tick),
+            ScheduleMode::Live => {
+                ecs.remove_resource::<LaggedWorld>();
+                ecs.remove_resource::<Lend>();
+                ecs.run_schedule(Tick)
+            }
             ScheduleMode::Static => ecs.run_schedule(StaticTick),
             ScheduleMode::FrozenWater => ecs.run_schedule(FrozenWaterTick),
         }
@@ -837,6 +840,11 @@ impl Sim {
     pub fn step_water(&mut self) {
         let ecs = self.fauna.ecs_mut();
         ecs.remove_resource::<LaggedWorld>();
+        ecs.remove_resource::<Lend>();
+        #[cfg(feature = "gpu-water")]
+        if let Some(leg) = ecs.resource_mut::<WaterBackendState>().leg.as_mut() {
+            leg.reset();
+        }
         let threads = water_threads(ecs.resource::<SimConfig>(), ecs.get_resource::<WaterPool>());
         let world = &mut ecs.resource_mut::<VoxelWorld>().into_inner().0;
         water::step(world, threads);
@@ -1392,7 +1400,7 @@ fn copied_overlap(lagged: Option<Res<LaggedWorld>>) -> bool {
     lagged.is_some()
 }
 
-/// On one thread, finish every biological read before advancing water. This is the
+/// Finish every biological read against the tick-start mirror. This is the
 /// same pre-water world the read copy supplied. Keep the drink planned until water
 /// finishes, so withdrawals and shortfalls still settle at the original barrier.
 fn in_place_bio(
@@ -1404,32 +1412,14 @@ fn in_place_bio(
     colony: &mut ColonyParam,
     threads: usize,
 ) {
-    let mut plant = flora.0.begin_planned_clocked(world, threads);
-    let animal = fauna.begin_tick(world, &mut flora.0, threads);
-    let senses = senses.as_deref_mut().map(|s| &mut s.0);
-    if let Some(step) = plant.as_mut() {
-        let fl = &flora.0;
-        side_by_side(threads,
-            || fl.read_planned(step, world, threads),
-            || fauna.read_tick(&animal, world, fl, senses, threads),
-        );
-        flora.0.plan_drink(step, world, threads);
-    } else {
-        fauna.read_tick(&animal, world, &flora.0, senses, threads);
-    }
-    pending.0 = flora.0.take_drink_plan();
-    // ECS-S9, COLONY-BRIDGE: the colony boundary, where `TickPhase::Colony` runs it on the
-    // copied path (after the reads and the drink's plan, before the rest of the plant step
-    // and the animals' writes).
+    let mut stage = BioStage::default();
+    stage.begin(world, flora, fauna, threads);
+    stage.read(world, flora, fauna, pending, senses.as_deref_mut().map(|s| &mut s.0), threads);
     colony_boundary(colony, fauna, world, &flora.0);
-    if let Some(step) = plant {
-        flora.0.finish_planned(step, world, threads);
-    }
-    fauna.finish_tick(animal, world, &mut flora.0);
+    stage.finish(world, flora, fauna, threads);
 }
 
-/// Start biology in place at one thread. Otherwise make the read copy: its water
-/// swapped in, the rest copied. Live water is stale until the water leg restores it.
+/// Lend the concurrent CPU water leg's tick-start fields to biology.
 fn sys_read_copy(
     mut w: ResMut<VoxelWorld>,
     mut lagged: ResMut<LaggedWorld>,
@@ -1454,11 +1444,9 @@ fn sys_water_leg(
     cubarium_voxel::voxel_phase!(WaterLeg, {
         // The water the read copy was lent at the tick's start, back before anything
         // reads it; the plants and animals are reading the copy meanwhile.
-        if !serial_overlap(&config) {
-            cubarium_voxel::voxel_phase!(ReadCopy, {
-                w.restore_water_from(&lagged.0, &mut lend.0, threads)
-            });
-        }
+        cubarium_voxel::voxel_phase!(ReadCopy, {
+            w.restore_water_from(&lagged.0, &mut lend.0, threads)
+        });
         run_water_leg(w, threads, &mut backend);
     });
 }
@@ -1472,8 +1460,16 @@ fn sys_water_in_place(
 ) {
     let (water_threads, bio_threads) = config.overlap_split();
     let w = &mut world.0;
+    #[cfg(feature = "profile")]
+    let timer = || cubarium_voxel::profile::start(cubarium_voxel::profile::Phase::WaterLeg);
+    #[cfg(feature = "profile")]
+    let mut water_timer = Some(timer());
     let mut read = |world: &cubarium_voxel::World| {
+        #[cfg(feature = "profile")]
+        drop(water_timer.take());
         in_place_bio(world, &mut flora, &mut fauna, &mut pending, senses.take(), &mut colony, bio_threads);
+        #[cfg(feature = "profile")]
+        { water_timer = Some(timer()); }
     };
     let ran = backend.step_with(w, water_threads, Some(&mut read));
     finish_water_leg(w, water_threads, ran);
@@ -1666,10 +1662,7 @@ fn sys_bio_begin(
     mut stage: ResMut<BioStage>,
     config: Res<SimConfig>,
 ) {
-    let threads = config.overlap_split().1;
-    let world = &lagged.0;
-    stage.plant = flora.0.begin_planned_clocked(world, threads);
-    stage.animal = Some(fauna.begin_tick(world, &mut flora.0, threads));
+    stage.begin(&lagged.0, &mut flora, &mut fauna, config.overlap_split().1);
 }
 
 /// The bio leg's reads. On a plant tick the plants' (light, the drink's plan) and the
@@ -1688,25 +1681,8 @@ fn sys_bio_reads(
     config: Res<SimConfig>,
     mut senses: Option<ResMut<SenseField>>,
 ) {
-    let threads = config.overlap_split().1;
-    let world = &lagged.0;
-    let BioStage { plant, animal } = &mut *stage;
-    let animal = animal.as_ref().expect("the bio leg's start ran this tick");
-    let senses = senses.as_deref_mut().map(|s| &mut s.0);
-    let fauna = &mut fauna;
-    match plant.as_mut() {
-        None => fauna.read_tick(animal, world, &flora.0, senses, threads),
-        Some(step) => {
-            let fl = &flora.0;
-            side_by_side(
-                threads,
-                || fl.read_planned(step, world, threads),
-                || fauna.read_tick(animal, world, fl, senses, threads),
-            );
-            flora.0.plan_drink(step, world, threads);
-        }
-    }
-    pending.0 = flora.0.take_drink_plan();
+    stage.read(&lagged.0, &mut flora, &mut fauna, &mut pending,
+        senses.as_deref_mut().map(|s| &mut s.0), config.overlap_split().1);
 }
 
 /// The rest of the bio leg: the plant step's feed, growth, decomposition, seeds and
@@ -1719,13 +1695,38 @@ fn sys_bio_finish(
     mut stage: ResMut<BioStage>,
     config: Res<SimConfig>,
 ) {
-    let threads = config.overlap_split().1;
-    let world = &lagged.0;
-    if let Some(step) = stage.plant.take() {
-        flora.0.finish_planned(step, world, threads);
+    stage.finish(&lagged.0, &mut flora, &mut fauna, config.overlap_split().1);
+}
+
+impl BioStage {
+    fn begin(&mut self, world: &cubarium_voxel::World, flora: &mut FloraLayer, fauna: &mut FaunaParam, threads: usize) {
+        self.plant = flora.0.begin_planned_clocked(world, threads);
+        self.animal = Some(fauna.begin_tick(world, &mut flora.0, threads));
     }
-    let animal = stage.animal.take().expect("the bio leg's start ran this tick");
-    fauna.finish_tick(animal, world, &mut flora.0);
+
+    fn read(&mut self, world: &cubarium_voxel::World, flora: &mut FloraLayer, fauna: &mut FaunaParam,
+        pending: &mut PendingDrink, senses: Option<&mut Senses>, threads: usize) {
+        let animal = self.animal.as_ref().expect("the bio leg's start ran this tick");
+        if let Some(step) = self.plant.as_mut() {
+            let fl = &flora.0;
+            side_by_side(threads,
+                || fl.read_planned(step, world, threads),
+                || fauna.read_tick(animal, world, fl, senses, threads),
+            );
+            flora.0.plan_drink(step, world, threads);
+        } else {
+            fauna.read_tick(animal, world, &flora.0, senses, threads);
+        }
+        pending.0 = flora.0.take_drink_plan();
+    }
+
+    fn finish(&mut self, world: &cubarium_voxel::World, flora: &mut FloraLayer, fauna: &mut FaunaParam, threads: usize) {
+        if let Some(step) = self.plant.take() {
+            flora.0.finish_planned(step, world, threads);
+        }
+        let animal = self.animal.take().expect("the bio leg's start ran this tick");
+        fauna.finish_tick(animal, world, &mut flora.0);
+    }
 }
 
 /// `a` and `b` at once on the compute pool with more than one thread, else one after the
