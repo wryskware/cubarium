@@ -3,6 +3,7 @@
 mod arena_band;
 mod colonist_body;
 mod colonist_indep;
+mod colonist_step_sim;
 mod colony_beacons;
 mod colony_beacons_indep;
 mod colony_bridge;

@@ -15,12 +15,17 @@ slow-timeout = { period = "2s" }
 # - anything in cubarium-gpu or cubarium-water-gpu (most of the water's tests open a device,
 #   its guard tests included);
 # - cubarium's unit tests under `sink::gpu::`;
-# - cubarium's integration-test modules named `tests/it/gpu_*.rs`. An integration test that
-#   opens a device (`VoxelGpuSink`, `Gpu::open`, the figure_capture fixture) goes in a
-#   `gpu_` module; one that does not stays out, so the rest still run in parallel.
+# - cubarium's test modules named `gpu_*`: integration-test modules `tests/it/gpu_*.rs` and
+#   unit-test modules such as `voxel::stand_pick_tests::gpu_w5_independent`. A test that
+#   opens a device (`VoxelGpuSink`, `Gpu::open`, `Live::open`, the figure_capture fixture)
+#   goes in a `gpu_` module; one that does not stays out, so the rest still run in parallel.
+#
+# The merge checks' CPU suite runs everything outside this group, with the group's filter
+# negated (`scripts/merge-checks/submit.py` reads it from here), and the render suite runs
+# the group on the RTX 5090: keep the filter on the one `filter = ` line below.
 [test-groups]
 gpu = { max-threads = 1 }
 
 [[profile.default.overrides]]
-filter = 'package(cubarium-gpu) | package(cubarium-water-gpu) | test(/sink::gpu::/) | (package(cubarium) & kind(test) & test(/^gpu_/))'
+filter = 'package(cubarium-gpu) | package(cubarium-water-gpu) | test(/sink::gpu::/) | (package(cubarium) & test(/(^|::)gpu_/))'
 test-group = 'gpu'
