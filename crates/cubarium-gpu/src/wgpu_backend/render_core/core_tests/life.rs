@@ -969,6 +969,25 @@ fn the_plant_visibility_keeps_the_last_cell_and_counting_picture() {
     rig.no_errors();
 }
 
+/// Two coincident trunk instances pass the glyph test, but only the first passes
+/// strict depth. A counted draw must preserve that distinction.
+#[test]
+fn plant_counts_separate_candidates_from_depth_writes() {
+    let Some(mut rig) = life_rig(true) else { return };
+    let cell = pack_cell([DRY.0, DRY.1, DRY.2], 0, 0.0, false, SETTLED, 0);
+    load_plants(&mut rig, &trunks(), vec![cell, cell]);
+    let mut core = rig.core();
+    core.set_counting(&rig.gpu, true);
+    let _ = rig.shot(&mut core, &down(), life());
+    let counts = core.work_counts(&rig.gpu).unwrap();
+    assert!(counts.plant_samples > 0);
+    assert_eq!(counts.life.plant_cells, 2);
+    assert_eq!(counts.plant_depth_writes, counts.plant_samples);
+    assert_eq!(counts.plant_written, 2 * counts.plant_samples);
+    assert_eq!(counts.plant_write_limit_samples, 0);
+    rig.no_errors();
+}
+
 /// A plant hides an animal under it: three by three dry trunk cells at y 6 over an animal on
 /// the floor, straight down, and no pixel is an animal. With the plant list empty (the walk
 /// still leaves the cells out, so only the plant pass's occluder could hide it) the animal

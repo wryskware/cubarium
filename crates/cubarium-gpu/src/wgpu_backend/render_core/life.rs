@@ -485,6 +485,10 @@ pub(crate) struct PlantHw<'a> {
     pub epoch: u64,
 }
 
+#[path = "plant_vis_count.rs"]
+mod plant_vis_count;
+use plant_vis_count::VisibilityCount;
+
 struct Image {
     view: wgpu::TextureView,
     /// Logical texture bytes, from the descriptor (driver overhead excluded).
@@ -681,7 +685,7 @@ pub(super) struct Life {
     counts: crate::wgpu_backend::work_count::WorkCounter,
     /// MODELS-SHADOW: the core's fine sun buffer the camera group binds.
     extra: wgpu::Buffer,
-    vis_count: Option<wgpu::RenderPipeline>,
+    vis_count: Option<VisibilityCount>,
     pub(super) last_draws: LifeDraws,
     /// FAR-512: the hardware plant shade's group 3, for (structures, targets) `.0` and the
     /// shade's layout `.1` (WARM-KEY-FIX: a set of hardware sun pipelines compiled apart).
@@ -1426,19 +1430,7 @@ impl Life {
         self.counts.set(gpu, on);
         if on && self.vis_count.is_none() {
             if let Some(pl) = &self.plant {
-                let constants: Vec<(&str, f64)> = pl.constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();
-                let [w, d, c] = &pl.vis_layouts;
-                self.vis_count = Some(render_pipeline(
-                    gpu,
-                    "core plant visibility (counting)",
-                    &[Some(w), Some(d), Some(c)],
-                    64,
-                    (&pl.module, "rcPlantVert", &constants),
-                    (&pl.module, "rcPlantVisCount", &constants),
-                    &[plain(wgpu::TextureFormat::Rg32Uint)],
-                    true,
-                    1,
-                ));
+                self.vis_count = Some(VisibilityCount::new(gpu, pl));
             }
         }
     }
@@ -1643,6 +1635,17 @@ impl Life {
         self.counts.begin(gpu);
         let mut drew = LifeDraws::default();
 
+        let counting = self.vis_count.as_ref().filter(|_| self.counts.on());
+        let writes = counting.map(|_| image(gpu, "plant sample depth writes",
+            (size.0 * self.plant_aa, size.1 * self.plant_aa), wgpu::TextureFormat::R16Float, 1));
+        let count_depth = counting.map(|c| group(gpu, "counted terrain depth", &c.depth_layout,
+            &[(17, wgpu::BindingResource::TextureView(core.depth))]));
+        let colour = [
+            Some(attachment(&t.plant_ids.view, Some(wgpu::Color::TRANSPARENT))),
+            writes.as_ref().map(|im| attachment(&im.view, Some(wgpu::Color::TRANSPARENT))),
+        ];
+        let vis_targets = &colour[..if counting.is_some() { 2 } else { 1 }];
+
         // The plants.
         let mut occluded = false;
         if let (Some(pl), Some(((data, compute), ld))) = (&self.plant, &feed) {
@@ -1664,12 +1667,12 @@ impl Life {
             {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("core plant visibility"),
-                    color_attachments: &[Some(attachment(&t.plant_ids.view, Some(wgpu::Color::TRANSPARENT)))],
+                    color_attachments: vis_targets,
                     depth_stencil_attachment: Some(depth_attachment(&t.plant_depth.view)),
                     ..Default::default()
                 });
-                let counting = self.vis_count.as_ref().filter(|_| self.counts.on());
-                pass.set_pipeline(counting.unwrap_or(&pl.vis));
+                pass.set_pipeline(counting.map_or(&pl.vis, |c| &c.vis));
+                if let Some(group) = &count_depth { pass.set_bind_group(3, group, &[]); }
                 drew.plant_laps = laps.len() as u32;
                 pass.set_bind_group(0, world, &[0]);
                 pass.set_bind_group(1, data, &[]);
@@ -1688,6 +1691,13 @@ impl Life {
                             pass.draw_indirect(&ld.args, 0);
                         }
                     }
+                }
+            }
+            if counting.is_some() {
+                self.counts.indirect_instances(encoder, 12, &ld.args, 0);
+                for j in 0..laps.len().min(super::super::life_feed::CULL_LAPS) {
+                    let (args, index) = culled.as_ref().map_or((&ld.args, 0), |c| (&c.args, j));
+                    self.counts.indirect_instances(encoder, 16 + j, args, index);
                 }
             }
             mark(encoder, 2);
@@ -1729,13 +1739,13 @@ impl Life {
             {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("core plant visibility"),
-                    color_attachments: &[Some(attachment(&t.plant_ids.view, Some(wgpu::Color::TRANSPARENT)))],
+                    color_attachments: vis_targets,
                     depth_stencil_attachment: Some(depth_attachment(&t.plant_depth.view)),
                     ..Default::default()
                 });
                 if let Some((data, n, ..)) = inputs.filter(|i| i.1 > 0) {
-                    let counting = self.vis_count.as_ref().filter(|_| self.counts.on());
-                    pass.set_pipeline(counting.unwrap_or(&pl.vis));
+                    pass.set_pipeline(counting.map_or(&pl.vis, |c| &c.vis));
+                    if let Some(group) = &count_depth { pass.set_bind_group(3, group, &[]); }
                     drew.plant_cells = n;
                     drew.plant_laps = laps.len() as u32;
                     pass.set_bind_group(0, world, &[0]);
@@ -1888,6 +1898,9 @@ impl Life {
             pass.draw(0..3, 0..1);
         }
         mark(encoder, 1);
+        if let (Some(count), Some(writes)) = (counting, writes) {
+            count.sum(gpu, encoder, &writes.view, &self.counts, (size.0 * self.plant_aa, size.1 * self.plant_aa));
+        }
         self.counts.finish(encoder);
         self.last_draws = drew;
     }

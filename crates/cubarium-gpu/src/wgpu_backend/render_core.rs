@@ -529,6 +529,14 @@ pub struct WorkCounts {
     /// layer sample, the samples, those behind the core's surface, the distinct texels shaded,
     /// their sun queries, and the pixels a plant covers.
     pub plant_frags: u32,
+    /// Candidates whose rest-coordinate neighbour across the face contains a plant.
+    pub plant_neighbour_frags: u32,
+    /// Candidates beyond the core surface and its plant depth bias (before glyph/depth rejection).
+    pub plant_terrain_frags: u32,
+    /// Successful hardware depth writes, summed up to 2048 per sample.
+    pub plant_depth_writes: u32,
+    /// Samples at the 2048-write bound. Zero means the sum is exact.
+    pub plant_write_limit_samples: u32,
     pub plant_written: u32,
     pub plant_pixels: u32,
     pub plant_samples: u32,
@@ -2155,6 +2163,10 @@ impl RenderCore {
         };
         let p = self.life.work_counts(gpu)?;
         let laps = self.mesh.as_ref().map_or((0, 0), |m| m.last_laps);
+        let mut life = self.life.last_draws;
+        life.plant_cells += p[12];
+        life.plant_instances += p[16..32].iter().copied().map(u64::from).sum::<u64>()
+            + u64::from(life.plant_laps.saturating_sub(16)) * u64::from(p[12]);
         Ok(WorkCounts {
             main: m[0],
             listed: m[1],
@@ -2176,6 +2188,10 @@ impl RenderCore {
             representative_reads: m[17],
             listed_texels: m[18],
             plant_frags: p[0],
+            plant_neighbour_frags: p[8],
+            plant_terrain_frags: p[9],
+            plant_depth_writes: p[10],
+            plant_write_limit_samples: p[11],
             plant_written: p[1],
             plant_pixels: p[2],
             plant_samples: p[3],
@@ -2185,7 +2201,7 @@ impl RenderCore {
             plant_shown: p[7],
             mesh_laps: laps.0,
             glyph_laps: laps.1,
-            life: self.life.last_draws,
+            life,
             hardware_sun: self.hardware_sun_drawn(),
             water: if self.drew_water { self.water_layer.work_counts(gpu)? } else { Default::default() },
         })

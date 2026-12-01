@@ -183,15 +183,30 @@ fn rcPlantVis(in: PlantV) -> @location(0) vec2<u32> {
     return out;
 }
 
+struct CountedPlant {
+    @location(0) id: vec2<u32>,
+    @location(1) depthWrites: f32,
+}
+
 // FAR-512: the visibility pass's counting build (`Life::set_counting`), the same samples.
 @fragment
-fn rcPlantVisCount(in: PlantV) -> @location(0) vec2<u32> {
+fn rcPlantVisCount(in: PlantV) -> CountedPlant {
     rcSetup();
     plantTally(PL_N_FRAGS, 1u);
+    // This measures adjacency at rest, including holed and sheared neighbours.
+    // The composed volume holds one winner per voxel, not every plant instance.
+    let neighbour = plantCellAt(cells[in.vId >> 3u]) + lifeFaceN(i32(in.vId & 7u));
+    if (inY(neighbour.y) && !offZ(neighbour.z)) {
+        let v = at(neighbour.x, neighbour.y, neighbour.z);
+        if (!solidV(v) && plantBlockPart(partOf(v))) { plantTally(8u, 1u); }
+    }
+    let pixel = vec2<i32>(in.position.xy) / pc.k.y;
+    if (in.vDepth > textureLoad(plantCoreDepth, pixel, 0).x + life.k.y) { plantTally(9u, 1u); }
     var out: vec2<u32>;
     if (!plantVisOf(in, &out)) { discard; }
     plantTally(PL_N_WRITTEN, 1u);
-    return out;
+    // Blending adds one only when the original strict depth test accepts the write.
+    return CountedPlant(out, 1.0);
 }
 
 const PLANT_SAMPLES = 16;
