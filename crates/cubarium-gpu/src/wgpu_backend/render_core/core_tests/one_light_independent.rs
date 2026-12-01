@@ -30,7 +30,7 @@
 use super::*;
 use crate::voxel::{TEX_VARIANTS, TEXTURE_SLOTS};
 use crate::wgpu_backend::mesh_core::ShadeCap;
-use crate::wgpu_backend::render_core::{Primary, SunPath, WorkCounts};
+use crate::wgpu_backend::render_core::{RayMap, EdgeRules, Primary, SunPath, WorkCounts};
 
 /// The floor's top plane: soil at y 1, open above.
 const FLOOR_TOP: f64 = 2.0;
@@ -417,14 +417,24 @@ fn translation_case(rig: &mut Rig, sun: SunPath, make: &dyn Fn(&Rig) -> RenderCo
     let size = (99u32, 61u32);
     // 61 rows at 0.8 px: 19.0625 voxels, so a pixel is exactly 0.3125 voxels and the
     // footprint exactly 1 (the exchange's weight smoothstep(1, 1.25, 1) = 0).
-    let height = size.1 as f32 / (4.0 * texel_px);
+    let step = 1.0 / (4.0 * texel_px);
     let mut problems = Vec::new();
     let mut first: Option<(CoreView, CoreLook, Pic)> = None;
-    for (what, yaw, pitch) in [("straight down", 90.0f32, 90.0f32), ("oblique", 90.0, 36.869896), ("oblique, the far side", 270.0, 36.869896)] {
+    for (what, tilt) in [("straight down", 0.0), ("oblique", 0.5), ("oblique, the far side", -0.5)] {
+        // A local ray plane with dyadic steps. Whole-pixel shifts are exact in
+        // world space, including along the slanted rays on either side of a wall.
+        let moved_view = |k: u32, m: u32| {
+            let rays = RayMap {
+                origin: [20.03125 + (m as f32 - 30.0) * step - 14.0 * tilt, 16.0,
+                         12.046875 + (49.0 - k as f32) * step],
+                origin_x: [0.0, 0.0, -step], origin_y: [step, 0.0, 0.0],
+                dir: [tilt, -1.0, 0.0], dir_x: [0.0; 3], dir_y: [0.0; 3], reach: 64.0,
+            };
+            CoreView::parallel(rays, None, size)
+        };
         for samples in [4u32, 8] {
             let look = look(samples, sun);
-            let focus = [20.03125, 3.0, 12.046875];
-            let view0 = parallel(focus, yaw, pitch, height, size, [0.0; 2]);
+            let view0 = moved_view(0, 0);
             let old0 = draw(rig, &mut core, &view0, look, size, Rule::Old);
             let new0 = draw(rig, &mut core, &view0, look, size, Rule::New);
             let tag = format!("{what}, {samples}x, {texel_px} px a texel");
@@ -436,7 +446,7 @@ fn translation_case(rig: &mut Rig, sun: SunPath, make: &dyn Fn(&Rig) -> RenderCo
                 assert!(new0.counts.one_light_mixed > 0, "{tag}: no exchange across the fixture's shadows");
             }
             for (k, m) in [(1u32, 0u32), (0, 1), (3, 5), (7, 2)] {
-                let view = parallel(focus, yaw, pitch, height, size, [k as f32, m as f32]);
+                let view = moved_view(k, m);
                 let old = draw(rig, &mut core, &view, look, size, Rule::Old);
                 // Every overlapping pixel with its eight neighbours in both pictures.
                 let control = untranslated(&old0, &old, k, m);
@@ -450,7 +460,7 @@ fn translation_case(rig: &mut Rig, sun: SunPath, make: &dyn Fn(&Rig) -> RenderCo
                         *a.entry((o.0 + k) % 8).or_default() += 1;
                         a
                     });
-                    save_pair(&format!("moved-{yaw}-{pitch}-{samples}x-{texel_px}px-{k}-{m}"), ("base", &new0), ("moved", &new));
+                    save_pair(&format!("moved-{tilt}-{samples}x-{texel_px}px-{k}-{m}"), ("base", &new0), ("moved", &new));
                     problems.push(format!("{tag} moved ({k},{m}): {} pixels do not move with the camera (worst {worst} codes; by base column mod 8 {by_column:?}), e.g. {:?}", off.len(), &off[..off.len().min(4)]));
                 }
             }
@@ -561,6 +571,32 @@ fn shadow_edges_move_at_most_half_the_projected_face() {
     }
 }
 
+#[test]
+fn texel_anchor_keeps_close_views_exact_and_far_picks_intact() {
+    let mut p = one_light_params(0.8);
+    p.one_light_anchor = crate::voxel::OneLightAnchor::Texel;
+    let Some(mut rig) = open_rig(p.clone(), &speck_atlas(&p)) else { return };
+    rig.load(&busy_scene());
+    let mut core = rig.core();
+    core.set_counting(&rig.gpu, true);
+    let size = (33, 25);
+    for samples in [1, 4, 8] {
+        for px in [0.5, 1.0, 1.5] {
+            let view = down([20.03125, 2.0, 14.046875], px, size, [0.0; 2]);
+            let l = look(samples, SunPath::March);
+            let old = draw(&rig, &mut core, &view, l, size, Rule::Old);
+            let new = draw(&rig, &mut core, &view, l, size, Rule::New);
+            assert!(new.surface == old.surface);
+            if px >= 1.0 {
+                assert!(new.rgba == old.rgba && new.lin == old.lin);
+            } else if samples > 1 {
+                assert!(new.counts.one_light_pixels > 0);
+            }
+        }
+    }
+    rig.no_errors();
+}
+
 /// One light per face, steady under sub-pixel motion: straight down at 0.8 px a texel (one
 /// light, the exchange exactly off) over `wall_scene`, whose shadow edge crosses the middle of
 /// the floor faces at z 14, the camera moved by quarter pixels across the edge and along it.
@@ -656,13 +692,16 @@ fn full_screen_blend_case(rig: &mut Rig, sun: SunPath, make: &dyn Fn(&Rig) -> Re
                 }
             }
             rig.load(&Scene::empty().floor());
+            core.rebuild_bricks(&rig.gpu).unwrap();
             let exact = draw(rig, &mut core, &view, look, size, Rule::Exact);
             let p0 = exact.lin[0];
             let spread = exact.lin.iter().map(|p| max_abs_rgb(*p, [f64::from(p0[0]), f64::from(p0[1]), f64::from(p0[2])])).fold(0.0, f64::max);
             assert!(spread < 1e-3, "{tag}: the exact picture is not one colour (spread {spread}): the fixture is not flat ground");
             rig.load(&before);
+            core.rebuild_bricks(&rig.gpu).unwrap();
             draw(rig, &mut core, &down([20.0, 2.0, 12.0], 2.0, size, [0.0; 2]), look, size, Rule::New);
             rig.load(&Scene::empty().floor());
+            core.rebuild_bricks(&rig.gpu).unwrap();
             let new = draw(rig, &mut core, &view, look, size, Rule::New);
             let n = size.0 * size.1;
             if samples > 1 {
@@ -937,6 +976,7 @@ fn a_frame_owes_nothing_to_the_frame_before_it() {
 fn resizing_and_replacing_the_ground_keeps_only_current_exchange_inputs() {
     let p = one_light_params(0.8);
     let Some(mut rig) = open_rig(p.clone(), &speck_atlas(&p)) else { return };
+    rig.load(&Scene::empty().floor());
     let mut core = rig.core();
     core.set_counting(&rig.gpu, true);
     for samples in [1, 4, 8] {
@@ -948,6 +988,7 @@ fn resizing_and_replacing_the_ground_keeps_only_current_exchange_inputs() {
             ((61, 43), wall_scene(), 0.5),
         ] {
             rig.load(&scene);
+            core.rebuild_bricks(&rig.gpu).unwrap();
             let look = look(samples, SunPath::March);
             let view = down([20.03125, 2.0, 14.046875], px, size, [0.0; 2]);
             let first = draw(&rig, &mut core, &view, look, size, Rule::New);
