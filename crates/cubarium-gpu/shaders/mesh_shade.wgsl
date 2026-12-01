@@ -378,7 +378,7 @@ fn msPixelRay(p: vec2<i32>) -> vec3<f32> {
     return normalize(cam.dir.xyz + px.x * cam.dirX.xyz + px.y * cam.dirY.xyz);
 }
 
-// Evaluate size at the centre of the representative world face. Moving a sample across its
+// Evaluate size at the centres of the covered world faces. Moving a sample across its
 // texels cannot change its LOD. Parallel rays have zero slope. A zero band disables sharing.
 fn msOneWeight(g: ptr<function, MsGroups>) -> f32 {
     var w = 0.0;
@@ -408,7 +408,23 @@ struct MsOne {
 // One light at a fixed point on the dominant face, shared by the covered materials. No
 // screen-neighbour choice. Coverage, including the sky, is still the raster's sample count.
 fn msOne(g: ptr<function, MsGroups>, d: vec3<f32>) -> MsOne {
-    let h = msDecode((*g).vis[max((*g).best, 0)]);
+    // Count face coverage independently of the partition into texels. A 2:2 face tie
+    // follows a world key even if a different MSAA sample was rasterized first.
+    var best = 0;
+    var most = 0;
+    for (var i = 0; i < (*g).known; i++) {
+        let k = (*g).keys[i];
+        var coverage = 0;
+        for (var j = 0; j < (*g).known; j++) {
+            let other = (*g).keys[j];
+            if (other.x == k.x && ((k.y ^ other.y) & 7u) == 0u) { coverage += (*g).count[j]; }
+        }
+        let b = (*g).keys[best];
+        let first = k.x < b.x || (k.x == b.x && (k.y & 7u) < (b.y & 7u));
+        if (coverage > most || (coverage == most && first)) { best = i; most = coverage; }
+        if (2 * most > (*g).n) { break; }
+    }
+    let h = msDecode((*g).vis[best]);
     let f = rcFrameAt(h.c, h.n, S / 2, S / 2);
     let o = h.c + h.n;
     // litBy is affine in the material. Recover its additive sun tint so it also
