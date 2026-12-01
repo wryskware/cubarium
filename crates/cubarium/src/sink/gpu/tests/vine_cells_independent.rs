@@ -174,10 +174,20 @@ fn vine_mesh_fed_animal_keeps_its_cell() {
 
     let hits = surface(&d);
     let figures = d.host.figure_pick().expect("the installed world's figures");
+    let rays = d.host.free_shown_camera().unwrap().view(SIZE).rays;
     let occupied: Vec<_> = (61..67).flat_map(|y| (61..67).map(move |x| (x, y)))
-        .filter(|&p| {
-            hits[offset(p)].and_then(|h| h.figure())
-                .is_some_and(|index| figures.figures[index].id == animal)
+        .filter(|&(x, y)| {
+            let Some(hit) = hits[offset((x, y))] else { return false };
+            if !hit.figure().is_some_and(|index| figures.figures[index].id == animal) {
+                return false;
+            }
+            // A parallel ray's depth is its distance along the viewing axis. A
+            // silhouette projected here from another voxel would not test overlap.
+            let (origin, direction) = rays.at([x as f32 + 0.5, y as f32 + 0.5]);
+            [10.0, 3.0, 5.0].into_iter().enumerate().all(|(axis, lo)| {
+                let at = origin[axis] + hit.depth * direction[axis];
+                (lo..lo + 1.0).contains(&at)
+            })
         })
         .collect();
     assert!(!occupied.is_empty(), "fixture: the frondgrazer is visible in the overlap voxel");
