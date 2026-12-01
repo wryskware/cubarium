@@ -524,6 +524,7 @@ fn germinate(
     cols: Option<&mut crate::columns::StandColumns>,
 ) {
     use crate::columns::find as find_in;
+    cubarium_voxel::voxel_seq!(gmsp, "germ.draw");
     let traced = trace.as_ref().map(|t| t.species);
     // (site, winner, the ground cover it comes up through, whether that cover is the
     // ground-cover field's)
@@ -684,6 +685,7 @@ fn germinate(
     // The births join `stands` in one merge after the loop; each winner's place is its
     // own (a face's plant and fungus are two places), so no two births share one. A
     // ground cover a winner comes up through leaves `stands` first.
+    cubarium_voxel::voxel_seq_next!(gmsp, "germ.births");
     let mut born: Vec<Stand> = Vec::with_capacity(winners.len());
     // Column index: the faces this tick's births and overtoppings touch.
     let mut touched: Vec<Site> = Vec::new();
@@ -751,6 +753,7 @@ fn germinate(
         ledger.establishments += 1;
         ledger.seeds_germinated[species.index()] += 1;
     }
+    cubarium_voxel::voxel_seq_next!(gmsp, "germ.insert");
     let sites: Vec<Site> = born.iter().map(|b| b.site).collect();
     let at = crate::step::insert_sorted_at(config, stands, born);
     crate::spread::inserted(edits, stands, &at);

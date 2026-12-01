@@ -347,6 +347,11 @@ pub struct PlantStep {
     field_light: Vec<f64>,
     /// Each field receiver's cover, for the field's shade on stands (GROUNDCOVER-2).
     field_covers: Vec<f64>,
+    /// PLANT-FINISH: what [`PlantStep::plan_ahead`] computed beside the animals' reads, for
+    /// the drink's close and the finish to apply; `None` where they compute it themselves.
+    drink_split: Option<DrinkSplit>,
+    feed_plan: Option<FeedPlan>,
+    film_reads: Option<crate::film::FilmReads>,
 }
 
 impl std::fmt::Debug for PlantStep {
@@ -489,6 +494,9 @@ fn prep(flora: &mut Flora, world: &World, threads: usize, span: u64, act: Active
         field_receivers,
         field_light: Vec::new(),
         field_covers,
+        drink_split: None,
+        feed_plan: None,
+        film_reads: None,
     }
 }
 
@@ -519,6 +527,29 @@ impl PlantStep {
             cubarium_voxel::voxel_spot!("drink.reads", { drink_reads(flora, &self.sky, world, threads, &mut self.scratch, self.climate.dt, &self.act) })
         });
     }
+
+    /// **PLANT-FINISH: the finish's plans, beside the animals' reads.** After [`Self::read`],
+    /// against the layer through `&Flora` as the animals read it: the planned drink's split
+    /// ([`drink_split`]), feed's wants ([`feed_plan`]) off it, and the film's reads of the
+    /// world ([`crate::film::FilmReads`]). Each is applied where it was computed before, in
+    /// the same order; each reads nothing that anything between here and its apply writes
+    /// (said at each plan). The overlapped tick only: the chained tick's drink is withdrawn
+    /// first, and its finish computes them itself.
+    pub(crate) fn plan_ahead(&mut self, flora: &Flora, world: &World, threads: usize) {
+        if late_plans() {
+            return;
+        }
+        let split = cubarium_voxel::voxel_spot!("plan.drink_split", { drink_split(flora, threads, &mut self.scratch, true) });
+        self.feed_plan = Some(cubarium_voxel::voxel_spot!("plan.feed", {
+            feed_plan(flora, world, &split.out, threads, self.climate.dt, &self.act)
+        }));
+        self.drink_split = Some(split);
+        if self.film_steps > 0 {
+            self.film_reads = Some(cubarium_voxel::voxel_spot!("plan.film", {
+                crate::film::FilmReads::of(&flora.config, world, &self.film_sites, threads)
+            }));
+        }
+    }
 }
 
 /// **The drink's close**: the sky cache and the scratch back in the layer, and the drink
@@ -528,7 +559,18 @@ fn drink_close(flora: &mut Flora, step: &mut PlantStep, target: &mut Target<'_>,
     flora.sky = std::mem::take(&mut step.sky);
     let mut scratch = std::mem::take(&mut step.scratch);
     step.moisture = cubarium_voxel::voxel_phase!(Drink, {
-        cubarium_voxel::voxel_spot!("drink.settle", { drink_settle(flora, target, threads, &mut scratch) })
+        cubarium_voxel::voxel_spot!("drink.settle", {
+            match step.drink_split.take() {
+                // PLANT-FINISH: split beside the animals' reads; booked here, in its place.
+                Some(split) => {
+                    debug_assert!(matches!(target, Target::Planned(_)), "a split ahead is a plan's");
+                    #[cfg(test)]
+                    early_applied_add(0);
+                    drink_book(flora, split, &mut scratch, true)
+                }
+                None => drink_settle(flora, target, threads, &mut scratch),
+            }
+        })
     });
     flora.drink.0 = scratch;
 }
@@ -548,6 +590,8 @@ fn finish_step(flora: &mut Flora, world: &World, step: PlantStep, threads: usize
         moisture,
         field_reads,
         field_light,
+        feed_plan: early_feed,
+        film_reads,
         ..
     } = step;
     let dt = climate.dt;
@@ -557,10 +601,18 @@ fn finish_step(flora: &mut Flora, world: &World, step: PlantStep, threads: usize
     // before this reads it; the animals' reads beside the plant reads see it as the last
     // step left it.
     cubarium_voxel::voxel_spot!("plant.decay_defences", { decay_defences(flora, dt, &act) });
-    let substrate =
-        cubarium_voxel::voxel_phase!(Feed, { feed(flora, world, &moisture, threads, dt, &act) });
+    let substrate = cubarium_voxel::voxel_phase!(Feed, {
+        match early_feed {
+            Some(plan) => {
+                #[cfg(test)]
+                early_applied_add(1);
+                feed_apply(flora, plan)
+            }
+            None => feed(flora, world, &moisture, threads, dt, &act),
+        }
+    });
     // Runner daughters' support, out of their parents' reserves, before either grows.
-    cubarium_voxel::voxel_phase!(Grow, { support_runners(flora, &light, &moisture, climate, &act) });
+    cubarium_voxel::voxel_phase!(Grow, { cubarium_voxel::voxel_spot!("grow.runners", { support_runners(flora, &light, &moisture, climate, &act) }) });
     cubarium_voxel::voxel_phase!(Grow, {
         grow(flora, world, &light, climate, &moisture, &substrate, threads, &act)
     });
@@ -575,15 +627,19 @@ fn finish_step(flora: &mut Flora, world: &World, step: PlantStep, threads: usize
     if !flora.field.is_empty() {
         let Flora { config, field, ground, ledger, .. } = &mut *flora;
         cubarium_voxel::voxel_phase!(Grow, {
-            crate::groundcover::grow(config, field, ground, ledger, &field_light, &field_reads, climate)
+            cubarium_voxel::voxel_spot!("grow.field", { crate::groundcover::grow(config, field, ground, ledger, &field_light, &field_reads, climate) })
         });
     }
     cubarium_voxel::voxel_phase!(Decompose, { decompose(flora, &pre, dt, &act, threads) });
     if film_steps > 0 {
+        #[cfg(test)]
+        if film_reads.is_some() {
+            early_applied_add(2);
+        }
         let open: Vec<(Site, f64)> = film_sites.into_iter().zip(film_open).collect();
         // Timed with decomposition: the profile has no phase of its own for it.
         cubarium_voxel::voxel_phase!(Decompose, {
-            cubarium_voxel::voxel_spot!("film.step", { crate::film::step(flora, world, &open, climate.daylight, film_steps, &act) })
+            cubarium_voxel::voxel_spot!("film.step", { crate::film::step(flora, world, &open, film_reads.as_ref(), climate.daylight, film_steps, &act) })
         });
     }
     // Build the configured column index inside the seed bank's time and keep it
@@ -748,6 +804,61 @@ pub(crate) fn plan_drink(flora: &mut Flora, step: &mut PlantStep, world: &World,
 /// The rest of [`begin_planned`]'s step.
 pub(crate) fn finish_planned(flora: &mut Flora, step: PlantStep, world: &World, threads: usize) {
     cubarium_voxel::voxel_phase!(FloraStep, { finish_step(flora, world, step, threads) });
+}
+
+#[cfg(test)]
+thread_local! {
+    /// PLANT-FINISH, tests only: the finish's plans computed where they were before
+    /// ([`PlantStep::plan_ahead`] does nothing), for the calling thread.
+    static LATE_PLANS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+thread_local! {
+    /// PLANT-FINISH, tests only: how many early plans this thread applied: the drink's
+    /// split, feed's wants, the film's reads.
+    static EARLY_APPLIED: std::cell::Cell<[u32; 3]> = const { std::cell::Cell::new([0; 3]) };
+}
+
+#[cfg(test)]
+fn early_applied_add(k: usize) {
+    EARLY_APPLIED.with(|c| {
+        let mut n = c.get();
+        n[k] += 1;
+        c.set(n);
+    });
+}
+
+/// How many early plans this thread has applied, by kind (tests only).
+#[cfg(test)]
+pub(crate) fn early_applied() -> [u32; 3] {
+    EARLY_APPLIED.with(|c| c.get())
+}
+
+/// Whether [`PlantStep::plan_ahead`] leaves the plans to the finish (tests only).
+fn late_plans() -> bool {
+    #[cfg(test)]
+    {
+        LATE_PLANS.with(|c| c.get())
+    }
+    #[cfg(not(test))]
+    {
+        false
+    }
+}
+
+/// Run `f` with the finish's plans computed early (`late` false, the overlapped tick's way)
+/// or where they were before (tests only).
+#[cfg(test)]
+pub(crate) fn with_late_plans<R>(late: bool, f: impl FnOnce() -> R) -> R {
+    struct Reset(bool);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            LATE_PLANS.with(|c| c.set(self.0));
+        }
+    }
+    let _reset = Reset(LATE_PLANS.with(|c| c.replace(late)));
+    f()
 }
 
 /// The fewest stands a worker is handed: under this a split costs more than it saves.
@@ -2462,24 +2573,9 @@ fn drink_settle(
     threads: usize,
     scratch: &mut DrinkScratch,
 ) -> Vec<Drink> {
-    let DrinkScratch {
-        cell,
-        chunks,
-        used,
-        vine_wants,
-        vine_seep_from,
-        pending,
-        vine_ids,
-        batch,
-        gave,
-        field_wants,
-        field_ids,
-        field_got,
-        ..
-    } = scratch;
     cubarium_voxel::voxel_seq!(sp, "settle.withdraw");
-    let n = flora.stands.len();
     if let Target::Now(world) = target {
+        let DrinkScratch { cell, batch, gave, .. } = &mut *scratch;
         batch.clear();
         for &(voxel, totals) in cell.0.iter().flatten() {
             if totals[1] > 0.0 {
@@ -2496,7 +2592,40 @@ fn drink_settle(
         }
         flora.ledger.transpired_m3 += total;
     }
-    cubarium_voxel::voxel_seq_next!(sp, "settle.stands");
+    cubarium_voxel::voxel_seq_next!(sp, "settle.split");
+    let planned = matches!(target, Target::Planned(_));
+    let split = drink_split(flora, threads, scratch, planned);
+    cubarium_voxel::voxel_seq_next!(sp, "settle.book");
+    drink_book(flora, split, scratch, planned)
+}
+
+/// **The drink's split, computed** (PLANT-FINISH): each stand's share of what its cells
+/// gave, each vine want's share, the ground-cover field's, and under a plan who each index
+/// names. A read of the layer (`stands`, the vines' ids) and of the scratch only, so the
+/// overlapped tick computes it beside the animals' reads ([`PlantStep::plan_ahead`]);
+/// [`drink_book`] books it. Nothing the book writes (the vines' drink, the field's water) is
+/// read here.
+pub(crate) struct DrinkSplit {
+    /// Every stand's [`Drink`]; a spread step's other slices' at the default.
+    out: Vec<Drink>,
+    /// Each of the vines' wants' share, in the wants' order.
+    vine_shares: Vec<f64>,
+}
+
+fn drink_split(flora: &Flora, threads: usize, scratch: &mut DrinkScratch, planned: bool) -> DrinkSplit {
+    let DrinkScratch {
+        cell,
+        chunks,
+        used,
+        vine_wants,
+        vine_ids,
+        field_wants,
+        field_ids,
+        field_got,
+        ..
+    } = scratch;
+    cubarium_voxel::voxel_seq!(sp, "settle.stands");
+    let n = flora.stands.len();
     {
         // The same split as the read, so each chunk's `out` is its own stands'.
         let cell = &*cell;
@@ -2510,18 +2639,20 @@ fn drink_settle(
         });
     }
     cubarium_voxel::voxel_seq_next!(sp, "settle.vines");
-    if serial_reference() {
-        for (k, &(v, vine, want)) in vine_wants.iter().enumerate() {
-            let [total, got] = cell[v as usize];
-            let seep = k >= *vine_seep_from;
-            crate::cover::drink_credit(flora, vine as usize, split_proportional(got, want, total), seep);
-        }
+    let vine_shares: Vec<f64> = if serial_reference() {
+        vine_wants
+            .iter()
+            .map(|&(v, _, want)| {
+                let [total, got] = cell[v as usize];
+                split_proportional(got, want, total)
+            })
+            .collect()
     } else {
         // PLANT-THREADS: each want's share is a read of its cell's totals (a search of the
-        // cell's band), found by chunks of the wants; the vines are then credited in the
-        // wants' order on this thread, every vine's sum the one loop's.
+        // cell's band), found by chunks of the wants; the vines are credited in the wants'
+        // order by the book, every vine's sum the one loop's.
         let (cell, wants) = (&*cell, &*vine_wants);
-        let shares = for_chunks_floor(wants.len(), threads, WANT_CHUNK, &mut Vec::new(), || (), |range, _| {
+        for_chunks_floor(wants.len(), threads, WANT_CHUNK, &mut Vec::new(), || (), |range, _| {
             cubarium_voxel::voxel_spot!("settle.vines.workers", {
                 wants[range]
                     .iter()
@@ -2531,19 +2662,17 @@ fn drink_settle(
                     })
                     .collect::<Vec<f64>>()
             })
-        });
-        for (k, (&(_, vine, _), share)) in wants.iter().zip(shares.into_iter().flatten()).enumerate() {
-            crate::cover::drink_credit(flora, vine as usize, share, k >= *vine_seep_from);
-        }
-    }
-    crate::cover::drink_done(flora);
+        })
+        .into_iter()
+        .flatten()
+        .collect()
+    };
     field_got.clear();
     field_got.resize(field_ids.len(), 0.0);
     for &(v, k, want) in field_wants.iter() {
         let [total, got] = cell[v as usize];
         field_got[k as usize] += split_proportional(got, want, total);
     }
-    crate::groundcover::credit(&mut flora.field, field_got);
     cubarium_voxel::voxel_seq_next!(sp, "settle.out");
     // Every stand's entry; a spread step's other slices' stay at the default, unread.
     let mut out = Vec::with_capacity(n);
@@ -2560,19 +2689,37 @@ fn drink_settle(
         }
     }
     cubarium_voxel::voxel_seq_next!(sp, "settle.hold");
-    match target {
-        // Leave the scratch all zero for the next call.
-        Target::Now(_) => clear_cells(cell),
-        // Hold the plan, and who it was made for, until the settle.
-        Target::Planned(_) => {
-            *pending = true;
-            for chunk in chunks.iter_mut().take(*used) {
-                chunk.idents.clear();
-                chunk.idents.extend(chunk.ids.iter().map(|&i| (flora.stands[i as usize].site, flora.stands[i as usize].id)));
-            }
-            vine_ids.clear();
-            vine_ids.extend(crate::cover::vine_ids(flora));
+    // Under a plan, who it was made for, until the settle. The book changes no stand and no
+    // vine's id.
+    if planned {
+        for chunk in chunks.iter_mut().take(*used) {
+            chunk.idents.clear();
+            chunk.idents.extend(chunk.ids.iter().map(|&i| (flora.stands[i as usize].site, flora.stands[i as usize].id)));
         }
+        vine_ids.clear();
+        vine_ids.extend(crate::cover::vine_ids(flora));
+    }
+    DrinkSplit { out, vine_shares }
+}
+
+/// **The drink's split, booked**: each vine credited its wants' shares in the wants' order,
+/// the vines' drink and the field's water set, and the scratch left for the next call (the
+/// chained tick) or the plan held for the settle (the overlapped tick). Each stand's
+/// [`Drink`].
+fn drink_book(flora: &mut Flora, split: DrinkSplit, scratch: &mut DrinkScratch, planned: bool) -> Vec<Drink> {
+    let DrinkSplit { out, vine_shares } = split;
+    debug_assert_eq!(vine_shares.len(), scratch.vine_wants.len(), "a share per want");
+    let seep_from = scratch.vine_seep_from;
+    for (k, (&(_, vine, _), share)) in scratch.vine_wants.iter().zip(vine_shares).enumerate() {
+        crate::cover::drink_credit(flora, vine as usize, share, k >= seep_from);
+    }
+    crate::cover::drink_done(flora);
+    crate::groundcover::credit(&mut flora.field, &scratch.field_got);
+    if planned {
+        scratch.pending = true;
+    } else {
+        // Leave the scratch all zero for the next call.
+        clear_cells(&mut scratch.cell);
     }
     out
 }
@@ -3153,6 +3300,28 @@ pub(crate) fn substrate_in_box(
 /// per-species diagnostic [`FloraLedger::substrate_uptake`]; the organic matter the fungus
 /// does **not** keep is respired in [`grow`], where every other respiration is.
 fn feed(flora: &mut Flora, world: &World, drink: &[Drink], threads: usize, dt: f64, act: &Active) -> Vec<Substrate> {
+    let plan = feed_plan(flora, world, drink, threads, dt, act);
+    feed_apply(flora, plan)
+}
+
+/// **Feed's wants, computed** (PLANT-FINISH): which stands the step feeds, what each fungus
+/// asks of each pool of its box (filed in the withdrawal order) and what its box held. A
+/// read of the stands' kind, site, wood, foliage and reserve, of the ground's dead wood and
+/// litter, of the drink and of the world, so the overlapped tick computes it beside the
+/// animals' reads ([`PlantStep::plan_ahead`]). What runs between there and [`feed_apply`]
+/// writes none of them: the drink's book (the vines' drink, the field's water), the colony
+/// boundary and the animals' reads (they read the layer), and the defences' decay (each
+/// stand's `defence`).
+pub(crate) struct FeedPlan {
+    out: Vec<Substrate>,
+    mine: Vec<u32>,
+    wants: Vec<Want>,
+    /// What it read: the stand list's and the ground list's lengths, checked at the apply.
+    lens: (usize, usize),
+}
+
+fn feed_plan(flora: &Flora, world: &World, drink: &[Drink], threads: usize, dt: f64, act: &Active) -> FeedPlan {
+    cubarium_voxel::voxel_seq!(fsp, "feed.index");
     let mut out = vec![Substrate::default(); flora.stands.len()];
     // A spread step (PLANT-SPREAD) feeds its own slice's fungi.
     let mine = crate::spread::mine(act, &flora.spread_edits, &flora.stands);
@@ -3188,6 +3357,7 @@ fn feed(flora: &mut Flora, world: &World, drink: &[Drink], threads: usize, dt: f
         }
         GroundIndex::build_for(&flora.ground, w, d, want)
     };
+    cubarium_voxel::voxel_seq_next!(fsp, "feed.wants");
     // Every fungus's wants, gathered per chunk of stands in stand order: what each asks of
     // each pool of its box. A read of the ground alone, so the chunks split cleanly.
     let parts: Vec<(Vec<Want>, Vec<(usize, f64)>)> = {
@@ -3278,6 +3448,7 @@ fn feed(flora: &mut Flora, world: &World, drink: &[Drink], threads: usize, dt: f
             },
         )
     };
+    cubarium_voxel::voxel_seq_next!(fsp, "feed.take");
     let (parts, helds): (Vec<Vec<Want>>, Vec<Vec<(usize, f64)>>) = parts.into_iter().unzip();
     for &(si, held) in helds.iter().flatten() {
         out[si].held = held;
@@ -3287,6 +3458,14 @@ fn feed(flora: &mut Flora, world: &World, drink: &[Drink], threads: usize, dt: f
     // twice — so the withdrawal order is the ground's own site order, dead wood before
     // litter at a site, and nothing depends on how the stands were reached or split.
     let wants = file_by_pool(&parts, flora.ground.len());
+    FeedPlan { out, mine, wants, lens: (flora.stands.len(), flora.ground.len()) }
+}
+
+/// [`feed`]'s withdrawals: each pool taken once for all who asked of it, in the ground's
+/// order, and each share booked to who asked.
+fn feed_apply(flora: &mut Flora, plan: FeedPlan) -> Vec<Substrate> {
+    let FeedPlan { mut out, mine, wants, lens } = plan;
+    assert_eq!(lens, (flora.stands.len(), flora.ground.len()), "feed's plan was made for these lists");
     let Flora {
         config,
         stands,
@@ -3801,6 +3980,7 @@ fn grow(
         ..
     } = flora;
     // The stands this step grows (PLANT-SPREAD: one slice's, or all), ascending.
+    cubarium_voxel::voxel_seq!(gsp, "grow.mine_slots");
     let mine = crate::spread::mine(act, spread_edits, stands);
     // Every stand's ground slot first — a stand's growth draws on its site's pool and
     // drops its litter there — then each stand's slot index. Both lists are site-sorted,
@@ -3813,6 +3993,7 @@ fn grow(
     // stand's ledger lines are kept in the order it booked them and folded below in stand
     // order, which is the one-pass loop's order. `books`, `dying` and `slots` are by
     // position `m` in `mine`.
+    cubarium_voxel::voxel_seq_next!(gsp, "grow.stands");
     let n = mine.len();
     let mut books = vec![Booked::default(); n];
     let mut dying = vec![None::<DeathCause>; n];
@@ -3919,6 +4100,7 @@ fn grow(
             run(w);
         }
     }
+    cubarium_voxel::voxel_seq_next!(gsp, "grow.books");
     let grown = || mine.iter().map(|&si| &stands[si as usize]);
     for (b, s) in books.iter().zip(grown()) {
         b.apply(ledger);
@@ -3975,14 +4157,17 @@ fn grow(
     }
     let dead: Vec<usize> = (0..n).filter(|&m| dying[m].is_some()).map(|m| mine[m] as usize).collect();
 
+    cubarium_voxel::voxel_seq_next!(gsp, "grow.deaths");
     let view = world.view();
     for &si in dead.iter().rev() {
         let m = mine.binary_search(&(si as u32)).expect("a grown stand");
         let cause = dying[m].expect("dying");
         die(config, &view, &stands[si], ground, ledger, cause, death_log);
     }
+    cubarium_voxel::voxel_seq_next!(gsp, "grow.remove");
     remove_at(stands, &dead);
     crate::spread::removed(spread_edits, stands, &dead);
+    cubarium_voxel::voxel_seq_next!(gsp, "grow.places");
     // Growth moved the crowns and deaths emptied places: each face's plants by height.
     settle_places_in(config, stands, ledger, act, spread_edits);
     for site in sown_sites {
