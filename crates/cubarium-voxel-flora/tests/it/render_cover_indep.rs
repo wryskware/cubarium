@@ -71,21 +71,28 @@ fn all_faces() -> Vec<Face> {
     out
 }
 
-/// A vine rooted at `root` from `first`, flood-filled over eligible faces up to `cap` faces.
-fn vine(flora: &mut Flora, world: &World, root: Site, first: Face, cap: usize) -> VineId {
-    let id = flora.seed_vine(world, VineSeed { root, first, reserve: 0.5, lineage: None }).expect("fixture: a vine founded");
+/// Vines founded at `(root, first)`, then flood-filled in turn over eligible faces, each up
+/// to its cap.
+fn vines(flora: &mut Flora, world: &World, seeds: &[(Site, Face, usize)]) {
+    let ids: Vec<VineId> = seeds
+        .iter()
+        .map(|&(root, first, _)| flora.seed_vine(world, VineSeed { root, first, reserve: 0.02, lineage: None }).expect("fixture: a vine founded"))
+        .collect();
     let faces = all_faces();
-    let mut n = 1;
+    let mut n = vec![1; ids.len()];
     loop {
         let mut grew = false;
-        for &f in &faces {
-            if n < cap && flora.cover_face(world, id, f, 0.3 + 0.7 * f64::from((f.x + f.y + f.z) % 3) / 2.0) {
-                n += 1;
-                grew = true;
+        for (k, &id) in ids.iter().enumerate() {
+            for &f in &faces {
+                if n[k] < seeds[k].2 && flora.cover_face(world, id, f, 0.3 + 0.7 * f64::from((f.x + f.y + f.z) % 3) / 2.0) {
+                    n[k] += 1;
+                    grew = true;
+                    break;
+                }
             }
         }
         if !grew {
-            return id;
+            return;
         }
     }
 }
@@ -94,10 +101,12 @@ fn vine(flora: &mut Flora, world: &World, root: Site, first: Face, cap: usize) -
 /// second west vine competing), a third of the faces in flower and a sixth in fruit.
 fn scene() -> (World, Flora) {
     let world = world();
-    let mut flora = Flora::new(FloraConfig { voxel_m: V, ..FloraConfig::default() });
-    vine(&mut flora, &world, Site { x: WALL - 1, y: 2, z: 3 }, Face::new(WALL, 3, 3, FaceDir::NegX), 40);
-    vine(&mut flora, &world, Site { x: WALL + 1, y: 2, z: 5 }, Face::new(WALL, 3, 5, FaceDir::PosX), 30);
-    vine(&mut flora, &world, Site { x: WALL - 1, y: 2, z: 9 }, Face::new(WALL, 3, 9, FaceDir::NegX), 25);
+    let mut flora = Flora::new(FloraConfig { voxel_m: V, step_every: 1, ..FloraConfig::default() });
+    vines(&mut flora, &world, &[
+        (Site { x: WALL - 1, y: 2, z: 3 }, Face::new(WALL, 3, 3, FaceDir::NegX), 40),
+        (Site { x: WALL + 1, y: 2, z: 5 }, Face::new(WALL, 3, 5, FaceDir::PosX), 30),
+        (Site { x: WALL - 1, y: 2, z: 9 }, Face::new(WALL, 3, 9, FaceDir::NegX), 25),
+    ]);
     let faces: Vec<Face> = flora.view().cover.iter().map(|c| c.face).collect();
     let nectar = flora.config().latticevine.nectar_per_flower();
     for (k, &f) in faces.iter().enumerate() {
@@ -112,7 +121,6 @@ fn scene() -> (World, Flora) {
     assert!(v.cover.iter().any(|c| c.face.dir == FaceDir::Down), "fixture: undersides covered");
     assert!(v.cover.iter().any(|c| c.face.dir == FaceDir::PosX) && v.cover.iter().any(|c| c.face.dir == FaceDir::NegX), "fixture: both sides of the wall");
     assert!(v.cover.flowers().count() >= 10, "fixture: flowers");
-    drop(v);
     (world, flora)
 }
 
@@ -152,8 +160,7 @@ fn every_publication_answers_every_renderer_read_as_the_live_cover() {
     let (mut world, mut flora) = scene();
     let mut publication = RenderCover::default();
     let mut held: Option<Arc<Cover>> = None;
-    let start = flora.view().cover.face_count();
-    let mut shrank = false;
+    let mut cleared = None;
     for tick in 0..90u32 {
         match tick {
             20 => {
@@ -164,15 +171,23 @@ fn every_publication_answers_every_renderer_read_as_the_live_cover() {
             }
             35 => {
                 let root = flora.view().cover.vines()[0].root;
+                let slots: Vec<Face> = flora.view().cover.iter().map(|c| c.face).collect();
                 assert!(flora.clear_vines_at(root) > 0, "the editor clears a vine");
+                cleared = Some(root);
+                let moved = flora.view().cover.iter().enumerate().filter(|(s, c)| slots[*s] != c.face).count();
+                assert!(moved > 0, "fixture: the clear swap-removed slots, moving other vines' faces");
             }
             45 => {
-                flora.paint_vine(&world, Site { x: WALL - 1, y: 2, z: 6 }, 1.0).expect("the editor paints a vine");
+                // On the cleared vine's root: its faces are free again.
+                flora.paint_vine(&world, cleared.unwrap(), 1.0).expect("the editor paints a vine");
             }
             60 => {
-                // Saved and loaded: the cover read before any step indexes it.
-                flora = snapshot::decode_in_world(&snapshot::encode(&flora), &world).expect("the plants load");
+                // Saved and loaded unindexed: the cover read before any step indexes it (the
+                // face lookup built on the first read of the unindexed layer).
+                flora = snapshot::decode_unindexed(&snapshot::encode(&flora)).expect("the plants load");
+                assert!(!flora.view().cover.indexed_for(flora.config()), "fixture: the loaded cover is not indexed yet");
             }
+            0 => assert!(flora.view().cover.indexed_for(flora.config()), "fixture: the built cover is indexed"),
             _ => {}
         }
         let picture = publication.read(&flora);
@@ -182,14 +197,10 @@ fn every_publication_answers_every_renderer_read_as_the_live_cover() {
             assert!(Arc::ptr_eq(&picture, &again), "tick {tick}: no write, the same picture");
         }
         held = Some(picture);
-        let before = flora.view().cover.face_count();
         world.step();
         flora.step_clocked(&mut world, 1);
-        shrank |= flora.view().cover.face_count() < before;
-        let _ = &held;
     }
     drop(held);
-    assert!(shrank, "fixture: the plants' own steps cleared faces ({start} at the start)");
 }
 
 /// **The publication's cache.** Twice with no write: the same picture (no copy), even after
