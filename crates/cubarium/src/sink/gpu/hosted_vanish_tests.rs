@@ -117,3 +117,118 @@ fn vanish_paused_fine_on_a_removed_plant_and_animal_leave_and_added_ones_come_at
 fn vanish_paused_fine_off_a_removed_plant_and_animal_leave_and_added_ones_come_at_once() {
     vanish_and_appear_while_paused("vanish-coarse", false);
 }
+
+/// **While the world runs a removal still fades (today's look, unchanged).** The stand and
+/// the browser are each removed in a running period (a tick, unpaused, as the session posts a
+/// death), and the world is paused in the very next period with nothing else changed: the
+/// fade began on the frame clock, which the pause then holds near its start, so for well
+/// over [`FRAMES`] frames the pick at the still pointer still names it and the surface there
+/// is still its texel. Precondition: both fades are longer than the tick the clock may run
+/// ahead before the pause (`[voxel] foliage_fade_s`, `[figures] fade_s`, over 0.2 s).
+/// Rejects a fix that drops what leaves while the world runs.
+#[test]
+fn vanish_running_a_removal_while_the_world_runs_still_fades() {
+    let _queues = preview_queues();
+    let Some((host, mut s)) = live_scene("vanish-running") else { return };
+    let cfg = &host.shared.cfg;
+    assert!(cfg.foliage_fade_s > 0.2 && cfg.figures.fade_s > 0.2, "fixture: fades longer than a tick ({}, {})", cfg.foliage_fade_s, cfg.figures.fade_s);
+    let pause = |s: &mut LiveScene| {
+        let clock = HookClock { tick: s.world.tick(), stepped: 0, speed: 1.0, paused: true };
+        s.hook.period(&s.world, &s.flora, &s.fauna, false, clock);
+    };
+    let held = |host: &Hosted, at: (u32, u32), what: &str, ok: &dyn Fn(&FreePick) -> bool, kind: u32| {
+        let start = Instant::now();
+        let mut frames = 0u32;
+        while frames <= 2 * FRAMES || start.elapsed() < Duration::from_millis(1500) {
+            while host.take_frame().is_some() {
+                frames += 1;
+            }
+            let (w, _) = SIZE;
+            let drawn = kind_of(surface(host)[(at.1 * w + at.0) as usize]);
+            let pick = host.free_pick();
+            assert!(pick.as_ref().is_none_or(|p| p.at != at || ok(p)) && drawn == kind, "{what}: gone after {frames} frames ({:?}) though removed while the world ran: kind {drawn}, pick {pick:?}", start.elapsed());
+            if start.elapsed() > Duration::from_secs(10) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+
+    let crown = crown_of(&host, s.stand, 48);
+    host.free_set_focus(centre(crown));
+    let px = aim(&host, centre(crown), "the crown on screen");
+    host.free_set_pointer(Some(px), 0.0);
+    pick_at(&host, px, Duration::from_secs(30), "the pick naming the stand", |p| p.stand == Some(s.stand));
+    let stand = s.stand;
+    s.flora.remove_stand(&s.world, stand).expect("fixture: the stand removed");
+    s.ran();
+    pause(&mut s);
+    held(&host, px, "the stand removed while the world ran", &|p| p.stand == Some(stand), 2);
+
+    let on_animal = [34.5, 2.5, 8.5];
+    host.free_set_focus(on_animal);
+    settled(&host, "the camera on the browser");
+    let apx = until(&host, Duration::from_secs(30), "the browser on screen", || {
+        while host.take_frame().is_some() {}
+        host.free_animal_screen(s.animal).and_then(inside_px)
+    });
+    host.free_set_pointer(Some(apx), 0.0);
+    pick_at(&host, apx, Duration::from_secs(30), "the pick naming the browser", |p| p.animal == Some(s.animal) && p.hit.is_some_and(|h| h.kind == 3));
+    let animal = s.animal;
+    s.fauna.remove_body(animal).expect("fixture: the browser removed");
+    s.ran();
+    pause(&mut s);
+    held(&host, apx, "the browser removed while the world ran", &|p| p.animal == Some(animal), 3);
+    host.set_free(false);
+}
+
+/// **Many removals in one edit, the world paused** (a brush or a clear): four more stands
+/// (velvetpads on the floor) beside the vaulttree, and the browser, all in the picture; then
+/// every stand and the animal are removed and posted in one paused period. Within the
+/// frame bound no texel of the whole picture is a plant (kind 2) or a figure (kind 3).
+#[test]
+fn vanish_paused_many_removed_in_one_edit_leave_the_whole_picture() {
+    use cubarium_voxel_flora::{PlantStage, Site, Species};
+    let _queues = preview_queues();
+    let Some((host, mut s)) = live_scene("vanish-many") else { return };
+    for x in [16, 20, 24, 28] {
+        s.flora.place_plant(&s.world, Species::Velvetpad, Site { x, y: 1, z: 8 }, PlantStage::Mature).expect("fixture: a velvetpad");
+    }
+    s.moved();
+    host.free_set_focus([22.0, 2.0, 8.0]);
+    settled(&host, "the camera on the row");
+    let counts = |host: &Hosted| {
+        let t = surface(host);
+        (t.iter().filter(|t| kind_of(**t) == 2).count(), t.iter().filter(|t| kind_of(**t) == 3).count())
+    };
+    until(&host, Duration::from_secs(30), "the plants and the browser in the picture", || {
+        while host.take_frame().is_some() {}
+        let (p, f) = counts(&host);
+        (p > 0 && f > 0).then_some(())
+    });
+    let ids: Vec<u64> = s.flora.view().stands.iter().map(|st| st.id).collect();
+    assert!(ids.len() >= 5, "fixture: the vaulttree and four velvetpads: {ids:?}");
+    for id in ids {
+        s.flora.remove_stand(&s.world, id).expect("fixture: a stand removed");
+    }
+    s.fauna.remove_body(s.animal).expect("fixture: the browser removed");
+    let tick = s.world.tick();
+    s.moved();
+    let start = Instant::now();
+    let mut frames = 0u32;
+    loop {
+        while host.take_frame().is_some() {
+            frames += 1;
+        }
+        let (p, f) = counts(&host);
+        if p == 0 && f == 0 {
+            eprintln!("vanish-many: the picture was clear in {frames} frames");
+            break;
+        }
+        assert!(!((frames > FRAMES && start.elapsed() > Duration::from_secs(4)) || start.elapsed() > Duration::from_secs(15)),
+            "not within {frames} frames ({:?}), paused: {p} plant and {f} figure texels left", start.elapsed());
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(s.world.tick(), tick, "fixture: the world never stepped");
+    host.set_free(false);
+}
