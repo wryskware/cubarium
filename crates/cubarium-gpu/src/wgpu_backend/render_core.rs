@@ -2928,7 +2928,7 @@ impl RenderCore {
         // anything is shaded with the sun ([`fine_sun`]).
         let mut raster = life::raster_sun::Frame::new(look.sun, self.world_size, self.wrap_z, renderer.world_sun());
         let mut cached = None;
-        if matches!(look.sun, SunPath::Cached { .. }) && let Some(r) = &raster && r.window.is_some() {
+        if !surface_only && matches!(look.sun, SunPath::Cached { .. }) && let Some(r) = &raster && r.window.is_some() {
             let (active,map,counts) = self.shadow_cache.get_or_insert_with(Default::default)
                 .update(gpu,encoder,renderer,world,&self.life,view,r,look,top)?;
             if std::env::var_os("CUBARIUM_SHADOW_COUNTS").is_some() {
@@ -2945,30 +2945,34 @@ impl RenderCore {
             window = frame.sun_window().or(window);
             self.life.fine = Some(frame);
         }
-        let casting = self.life.fine.as_ref().filter(|_| window.is_some()).map_or(&[][..], |f| f.casting_plants.as_slice());
-        let side = raster.as_ref().map_or(fine_sun::MAP, |r| r.side);
-        self.fine_sun.write(gpu, window, casting, raster.as_ref().map_or(0, |r| r.mode), side);
-        self.fine_sun.resize_map(gpu, side);
-        if let Some(r) = &raster && r.window.is_some() {
-            if self.raster_sun.is_none() {
-                self.raster_sun = Some(life::raster_sun::Pipelines::new(gpu, renderer, &self.life)?);
+        // The centred picking draw can sample the completed colour pass's sun map.
+        // Advance the tile budget and rasterize shadow casters only once per picture.
+        if !surface_only {
+            let casting = self.life.fine.as_ref().filter(|_| window.is_some()).map_or(&[][..], |f| f.casting_plants.as_slice());
+            let side = raster.as_ref().map_or(fine_sun::MAP, |r| r.side);
+            self.fine_sun.write(gpu, window, casting, raster.as_ref().map_or(0, |r| r.mode), side);
+            self.fine_sun.resize_map(gpu, side);
+            if let Some(r) = &raster && r.window.is_some() {
+                if self.raster_sun.is_none() {
+                    self.raster_sun = Some(life::raster_sun::Pipelines::new(gpu, renderer, &self.life)?);
+                }
+                if let Some(map) = &cached {
+                    encoder.copy_texture_to_texture(map.as_image_copy(),self.fine_sun.map.as_image_copy(),map.size());
+                }
+                self.raster_sun.as_mut().unwrap().record(gpu, encoder, r, &self.fine_sun.view, cached.is_some(), &mut self.life,
+                    self.mesh.as_ref(), renderer, world, top, &stamp)?;
+            } else {
+                stamp(encoder, 23);
+                stamp(encoder, 24);
+                if window.is_some() && let Some(frame) = &self.life.fine {
+                    let mut pass = life::raster_sun::depth_pass(encoder, &self.fine_sun.view, "core fine sun", true);
+                    frame.draw_sun(&mut pass);
+                }
             }
-            if let Some(map) = &cached {
-                encoder.copy_texture_to_texture(map.as_image_copy(),self.fine_sun.map.as_image_copy(),map.size());
-            }
-            self.raster_sun.as_mut().unwrap().record(gpu, encoder, r, &self.fine_sun.view, cached.is_some(), &mut self.life,
-                self.mesh.as_ref(), renderer, world, top, &stamp)?;
-        } else {
-            stamp(encoder, 23);
-            stamp(encoder, 24);
-            if window.is_some() && let Some(frame) = &self.life.fine {
-                let mut pass = life::raster_sun::depth_pass(encoder, &self.fine_sun.view, "core fine sun", true);
-                frame.draw_sun(&mut pass);
-            }
+            stamp(encoder, 25);
+            if window.is_some() { self.fine_sun.record_copy(encoder); }
+            stamp(encoder, 26);
         }
-        stamp(encoder, 25);
-        if window.is_some() { self.fine_sun.record_copy(encoder); }
-        stamp(encoder, 26);
         let t = self.targets.as_ref().unwrap();
         let eff_cap = self.effective_shade_cap(size.1);
         if let (Some(samples), Some(mesh)) = (mesh_samples, self.mesh.as_mut()) {

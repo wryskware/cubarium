@@ -14,6 +14,8 @@ fn temporal_colour_accumulates_while_surface_and_probe_stay_centred() {
     let settings = Settings { period: 8, history: 0.7, clamp: 1., flat_history: 1.,
         depth_tolerance: 0.02, cut_distance: 10., cut_angle: 20. };
     let on = CoreLook { temporal: Some(settings), ..off };
+    let today = CoreLook { primary: Primary::Mesh { samples: 4 }, ..off };
+    let original = rig.shot(&mut core, &view, today);
     let expected = rig.shot(&mut core, &view, off);
     let first = rig.shot(&mut core, &view, on);
     assert_eq!(expected.rgba, first.rgba, "cold resolve uses the centre sample");
@@ -30,6 +32,9 @@ fn temporal_colour_accumulates_while_surface_and_probe_stay_centred() {
     assert!(reset.rgba == expected.rgba, "an explicit focus cut drops every old pixel");
     let restored = rig.shot(&mut core, &view, off);
     assert!(restored.rgba == expected.rgba && restored.surface == expected.surface);
+    let restored_app = rig.shot(&mut core, &view, today);
+    assert!(restored_app.rgba == original.rgba && restored_app.surface == original.surface,
+        "returning to the four-sample mesh restores every colour and surface word");
     // Warm history again before each invalidation. The independent centre render is the oracle.
     for event in ["resize","jump","world rebind","load"] {
         for _ in 0..3 { rig.shot(&mut core, &view, on); }

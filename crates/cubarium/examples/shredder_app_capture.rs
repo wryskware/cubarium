@@ -3,7 +3,7 @@
 //! Built with `--features rtx` (the app's hardware sun where the device has ray queries).
 //!
 //! ```text
-//! shredder_app_capture speeds|film|close|cost|smoke OUT --config TOML [--root DIR] [--size WxHxD] [--shredders N]
+//! shredder_app_capture speeds|film|close|cost|smoke|taa-walk|taa-rain OUT --config TOML [--root DIR] [--size WxHxD] [--shredders N]
 //! ```
 //!
 //! The fixture: the config's world founded at a small size (seed 53, 11:00), the flattest dry
@@ -581,7 +581,7 @@ fn cost(cfg: &VoxelConfig, run: &mut Run, n: usize, smoke: bool) -> Result<()> {
 }
 
 /// Replay a walking animal at exactly 60 presentation samples per simulation second.
-fn temporal_walk(cfg: &VoxelConfig, run: &mut Run, n: usize, temporal: bool) -> Result<()> {
+fn temporal_walk(cfg: &VoxelConfig, run: &mut Run, n: usize, resolve: &str, rain: bool) -> Result<()> {
     let mut f = fixture(cfg,n,run)?;
     let mut ticks = Vec::new();
     let mut walker = None;
@@ -619,18 +619,62 @@ fn temporal_walk(cfg: &VoxelConfig, run: &mut Run, n: usize, temporal: bool) -> 
     warm(&mut sink,&f,&ticks,run)?;
     sink.set_fine_enabled(true);
     let mut look = free_cam::app_look();
-    if temporal { cfg.light.apply_temporal(&mut look); }
-    let size = (960,540);
-    let view = camera(start, 19., size);
-    let mut pipe = Pipe::new(&run.out.join("walk.mkv"),size)?;
+    match resolve {
+        "on" => cfg.light.apply_temporal(&mut look),
+        "one" => {
+            use cubarium_gpu::wgpu_backend::render_core::{Antialias, Primary};
+            look.primary = Primary::Mesh { samples: 1 };
+            look.aa = Antialias::None;
+        }
+        "off" => {}
+        _ => anyhow::bail!("--resolve must be off, one or on"),
+    }
+    let size = (960, 540);
+    let (view, frames, film) = if rain {
+        // A dry bank next to a wet column keeps the moving surface and its edge in view.
+        let world = f.sim.world();
+        let c = world.config();
+        let v = world.view();
+        let mut bank = None;
+        let mut best = f32::INFINITY;
+        for z in 3..c.depth-3 {
+            for x in 3..i64::from(c.width)-3 {
+                let Some(y) = v.surface_y(x,z) else { continue };
+                if y+1 >= c.height || v.free_at(x,y+1,z) < 0.5 || dry(world,x+1,z).is_none() { continue; }
+                let distance = (x as f32-start[0]).hypot(z as f32-start[2]);
+                if distance < best {
+                    best = distance;
+                    let top = (y+1..c.height).take_while(|&h| v.free_at(x,h,z) > 0.).last().unwrap_or(y+1);
+                    bank = Some([x as f32+0.5,top as f32+0.5,z as f32+0.5]);
+                }
+            }
+        }
+        let shore = bank.context("fixture has no wet shore")?;
+        run.note(format!("shower over wet shore at {shore:?}"));
+        sink.set_force_rain(true);
+        sink.set_weather_preview(Some("fixed:0.32,0.8,shower,0".parse()?));
+        // Let the renderer ease into its shower before the first recorded tick.
+        sink.set_clock(0, 0.);
+        sink.set_clock(1000, 0.);
+        (camera(shore, 40., size), 90, "rain")
+    } else {
+        (camera(start, 19., size), 180, "walk")
+    };
+    let mut pipe = Pipe::new(&run.out.join(format!("{film}.mkv")),size)?;
     let mut last = None;
     let clock = Instant::now();
-    for i in 0..180 {
+    for i in 0..frames {
         let t = f64::from(i)/60.;
         let fr = frame_with_look(&mut sink,&f,&ticks,&mut last,clock,t,&view,size,look)?;
         pipe.put(&fr.rgba)?;
     }
-    pipe.finish()
+    pipe.finish()?;
+    if rain {
+        let weights = sink.look().0.rain;
+        run.note(format!("drawn rain layer weights {weights:?}"));
+        ensure!(weights.iter().any(|w| *w > 0.), "shower never reached the renderer");
+    }
+    Ok(())
 }
 
 fn main() -> Result<()> {
@@ -638,7 +682,7 @@ fn main() -> Result<()> {
     // exits (without it the driver was still compiling at exit: SIGSEGV / double free).
     let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let argv: Vec<String> = std::env::args().skip(1).collect();
-    let usage = "shredder_app_capture speeds|film|close|cost|smoke OUT --config TOML [--root DIR] [--size WxHxD] [--shredders N]";
+    let usage = "shredder_app_capture speeds|film|close|cost|smoke|taa-walk|taa-rain OUT --config TOML [--root DIR] [--size WxHxD] [--shredders N]";
     let mode = argv.first().context(usage)?.clone();
     let out = PathBuf::from(argv.get(1).context(usage)?);
     let flag = |k: &str| argv.iter().position(|x| x == k).and_then(|i| argv.get(i + 1)).cloned();
@@ -677,7 +721,7 @@ fn main() -> Result<()> {
         cubarium_gpu::wgpu_backend::allow_ray_queries(true);
     }
     match mode.as_str() {
-        "taa-walk" => temporal_walk(&cfg,&mut run,n,flag("--resolve").as_deref() == Some("on"))?,
+        "taa-walk" | "taa-rain" => temporal_walk(&cfg, &mut run, n, flag("--resolve").as_deref().unwrap_or("off"), mode == "taa-rain")?,
         "speeds" => speeds(&cfg, &mut run, n, flag("--seconds").map_or(Ok(60.0), |s| s.parse())?)?,
         "film" => films(&cfg, &mut run, n, false, false)?,
         "close" => films(&cfg, &mut run, n, true, false)?,
