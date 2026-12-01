@@ -152,8 +152,10 @@ fn last_hour_wins_when_two_jumps_interrupt_a_reprojection() {
     set_sun(&mut f.rig,[0.5,1.,0.]);
     f.settle(look,34);
     let last = f.depths(true);
-    last.expect(-2.5,9.5,10.);
-    last.expect(7.5,9.5,0.);
+    let a = last.at(-2.5,9.5);
+    let b = last.at(7.5,9.5);
+    assert!((a-10.).abs() <= H as f32/65535. && b == 0.,
+        "host can stop: expected (10, 0) at final and obsolete positions, got ({a}, {b})");
 }
 
 #[test]
@@ -340,6 +342,10 @@ fn buried(torus: bool, feed_columns: bool) {
         // Move from the original side of the seam to its periodic image.
         f.view = two_views([(-2.5f32).rem_euclid(W as f32),G,qz.rem_euclid(D as f32)],8.)[0].1;
         f.settle(look,17);
+        if !feed_columns && expected>0. {
+            // An entire extra sweep is no remedy for a tile that is never dirtied.
+            for _ in 0..16 { f.frame(look); }
+        }
         f.depths(true).expect(-2.5,qz,expected);
         f.depths(false).expect(-2.5,qz,8.);
     }
@@ -470,7 +476,9 @@ fn offscreen_posed_fine_box_casts_to_the_same_receiver_after_resize() {
         f.core.render(&f.rig.gpu,&f.rig.r,&view,look,size).unwrap();
         let stats = f.core.fine_stats().unwrap();
         if height<4. { assert_eq!(stats.instances,0,"the narrow camera must exclude the animal"); }
-        f.depths(false).expect(10.,12.,6.);
+        let y = f.depths(false).at(10.,12.);
+        assert!((y-6.).abs() <= H as f32/65535.,
+            "receiver under top of box, view height {height}, {size:?}, expected 6, got {y}, {} on screen, {} casting",stats.instances,stats.casters);
     }
     f.rig.no_errors();
 }
@@ -538,4 +546,45 @@ fn crossing_to_a_seam_receiver_restores_an_offscreen_trunk_and_its_death_clears_
     f.depths(true).expect(q[0],q[1],0.);
     f.settle(look,257);
     f.depths(true).expect(q[0],q[1],0.);
+}
+
+#[test]
+fn terrain_top_projects_at_high_low_and_multi_lap_sun_angles() {
+    for torus in [false,true] {
+        let mut f = Field::new(torus,&[[0;3]]);
+        let mut scene = f.floor.clone();
+        for x in 2..5 {
+            for z in 2..5 { scene.solid(x,9,z,2); }
+        }
+        f.rig.load(&scene);
+        f.core.mesh_stale_under(None);
+        f.core.sync_meshes(&f.rig.gpu,&f.rig.r,&scene.cells).unwrap();
+        let look = cached(true);
+        f.publish(look,1.);
+        // Elevation endpoints and interiors, including just above the cutoff,
+        // both sides of the 45-degree face change and straight overhead.
+        for elevation in [4.6f32,6.,9.3,24.,44.9,45.1,66.,89.9,90.] {
+            for (dx,dz) in [(0.8,0.6),(-0.6,-0.8)] {
+                let (sy,flat) = elevation.to_radians().sin_cos();
+                let (a,b) = (dx*flat/sy,dz*flat/sy);
+                set_sun(&mut f.rig,[dx*flat,sy,dz*flat]);
+                f.settle(look,2);
+                let map = f.depths(false);
+                // A ray from the centre of the y=10 horizontal face. On
+                // the ring z has ends, so the projected slab includes all
+                // caster heights and only x is periodic.
+                let qx = (3.5-10.*a).rem_euclid(W as f32);
+                let qz = 3.5-10.*b;
+                let z_fraction = if torus {
+                    qz.rem_euclid(D as f32)/D as f32
+                } else {
+                    (qz-(-b*H as f32).min(0.))/(D as f32+b.abs()*H as f32)
+                };
+                let height = map.at(qx,z_fraction*D as f32);
+                assert!((height-10.).abs()<=H as f32/65535.,
+                    "torus={torus}, elevation {elevation}, azimuth ({dx},{dz}), top ray height {height}");
+            }
+        }
+        f.rig.no_errors();
+    }
 }
