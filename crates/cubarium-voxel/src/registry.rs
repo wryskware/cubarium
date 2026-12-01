@@ -1654,7 +1654,12 @@ mod shade_cap_tests {
             shade_cap_under_px: 1.0,
             shade_cap_plants_under_px: 0.5,
             figure_sun_per_cube: true,
-            ..Default::default()
+            shadow_growth_steps: 7,
+            shadow_index_pages_per_frame: 72,
+            shadow_tile_texels: 64,
+            shadow_tiles_per_frame: 5,
+            shadow_drift_texels: 2.5,
+            shadow_ground_mask: 4,
         };
         let value = to_value(&cfg).unwrap();
         let copy: ShadeCapConfig = from_value(value).unwrap();
@@ -1664,7 +1669,12 @@ mod shade_cap_tests {
         let table = shade_cap();
         table.check(&copy).unwrap();
         let dump = table.dump(&copy).unwrap();
-        assert_eq!(dump.len(), 6);
+        assert_eq!(dump.len(), 9);
+        for (key,value) in [("shadow_growth_steps","7"),("shadow_index_pages_per_frame","72"),
+            ("shadow_tile_texels","64"),("shadow_tiles_per_frame","5"),("shadow_drift_texels","2.5"),
+            ("shadow_ground_mask","4")] {
+            assert!(dump.iter().any(|d| d.path == format!("light.{key}") && d.value == value));
+        }
         assert!(dump.iter().any(|d| d.path == "light.figure_sun_per_cube" && d.value == "true"));
         assert!(dump.iter().any(|d| d.path == "light.shade_cap_under_px" && d.value == "1.0"));
         assert!(dump.iter().any(|d| d.path == "light.shade_cap_plants_under_px" && d.value == "0.5"));
