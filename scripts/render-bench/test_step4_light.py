@@ -48,6 +48,31 @@ def write_arm(out, arm, frame_ms, passes, before=None, **count_over):
 
 
 class Arms(unittest.TestCase):
+    def test_temporal_arms_preserve_the_reference_and_select_the_expected_sun(self):
+        import tomllib
+        names = ('one_sample', 'taa_plain', 'taa_crisp')
+        arms = tuple(name + suffix for name in names for suffix in ('', '_map'))
+        with tempfile.TemporaryDirectory() as temp:
+            paths = bench.configs(Path(temp), arms)
+            for arm in arms:
+                with self.subTest(arm=arm):
+                    config = tomllib.loads(paths[arm].read_text())
+                    self.assertEqual(config['plants']['supersample'], 1)
+                    self.assertNotIn(arm, bench.DEFAULT_ARMS)
+                    flags = bench.ARMS[arm][1]
+                    self.assertIn('--one-sample' if arm.startswith('one_sample') else '--taa', flags)
+                    self.assertEqual('map_all_cached_filtered' in flags, arm.endswith('_map'))
+                    self.assertIn('--fine', flags)
+                    if arm.startswith('taa_crisp'):
+                        self.assertLess(config['light']['taa_clamp'], 1)
+                        self.assertLess(config['light']['taa_flat_history'], 1)
+                    mapped = arm.endswith('_map')
+                    write_arm(Path(temp), arm, 8., {}, hardware_sun=not mapped, before=not mapped)
+                    self.assertIn(arm, bench.reduce(Path(temp), arms=(arm,))['arms'])
+                    write_arm(Path(temp), arm, 8., {}, hardware_sun=mapped, before=not mapped)
+                    with self.assertRaises(RuntimeError):
+                        bench.reduce(Path(temp), arms=(arm,))
+
     def test_config_copies_change_only_the_selected_arms_settings(self):
         base = tomllib.loads((ROOT / 'config/desktop/terrarium-wide.toml').read_text())
         plants = {'plants': {'supersample': 1}}
