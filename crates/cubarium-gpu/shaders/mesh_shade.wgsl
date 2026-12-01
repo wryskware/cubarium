@@ -381,15 +381,11 @@ fn msPixelRay(p: vec2<i32>) -> vec3<f32> {
 
 // Evaluate size at the centres of the covered world faces. Moving a sample across its
 // texels cannot change its LOD. Parallel rays have zero slope. A zero band disables sharing.
-// DEV-ONLY (ONE-LIGHT-3 measurement; never shipped): pipeline override bits.
-override MS_DEV: u32 = 0u;
-
 fn msFootprint(g: ptr<function, MsGroups>) -> f32 {
     var w = 0.0;
     if (any(msCap.band.xy != vec2(0.0)) && ((*g).best >= 0 || (*g).known > 1) && cam.dirY.w < 0.5) {
         w = 2.0;
         for (var i = 0; i < (*g).known && w > 0.0; i++) {
-            if ((MS_DEV & 8u) != 0u && i != max((*g).best, 0)) { continue; }
             let v = (*g).vis[i];
             if ((v.w & 16u) != 0u) { w = 0.0; break; }
             let t = msDecode(v);
@@ -462,7 +458,6 @@ fn msAnchor(g: ptr<function, MsGroups>) -> MsAnchor {
     var most = 0;
     var bestFacing = false;
     for (var i = 0; i < (*g).known; i++) {
-        if ((MS_DEV & 16u) != 0u && i != max((*g).best, 0)) { continue; }
         let k = (*g).keys[i];
         let facing = dot(vec3<f32>(msNormalOf(i32(k.y & 7u))), u.sunK.xyz) > 0.0;
         var coverage = 0;
@@ -529,8 +524,7 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
     var sum = vec3(0.0);
     var stamped = false;
     RC_EMIT = vec3(0.0);
-    var footprint = 0.0;
-    if ((MS_DEV & 1u) == 0u) { footprint = msFootprint(&g); }
+    let footprint = msFootprint(&g);
     let weight = smoothstep(0.0, 1.0, footprint);
     let relax = weight == 1.0;
     let band = weight > 0.0 && !relax;
@@ -578,27 +572,6 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
         msTally(MS_N_ONE_LIGHT, select(0u, 1u, g.known > 1 && weight == 1.0));
         msTally(MS_N_LISTED_TEXELS, select(0u, u32(g.known), listed || band));
         msTally(MS_N_SHADE_SUNS, RC_SUNS);
-        if ((MS_DEV & 128u) != 0u && listed) {
-            // DEV-ONLY: why a multi-texel pixel was listed (21 stamped, 22 wet, 23 a texel
-            // at or over one pixel, 24-26 the 0.8-1 px blend by thirds, 27 other).
-            var stamped = false;
-            var wet = false;
-            var low = 2.0;
-            for (var i = 0; i < g.known; i++) {
-                let v = g.vis[i];
-                stamped = stamped || (v.w & 16u) != 0u;
-                let t = msDecode(v);
-                let centre = vec3<f32>(t.c) + 0.5 + 0.5 * vec3<f32>(t.n);
-                let fp = msCap.band.x * msDepth(centre) + msCap.band.y;
-                low = min(low, fp);
-                let o = t.c + t.n;
-                wet = wet || (msCap.band.z != 0.0 && rcShown(o) && terrainAt(o.x, o.y, o.z).g != 0u);
-            }
-            var why = 27u;
-            if (stamped) { why = 21u; } else if (wet) { why = 22u; } else if (low <= 0.0) { why = 23u; }
-            else if (low < 1.0) { why = 24u + min(u32(low * 3.0), 2u); }
-            msTally(why, 1u);
-        }
     }
     if (listed && !band) { msListPixel(p, pixel, g.n, word, vec4(0.0)); }
 }
@@ -634,7 +607,7 @@ fn shadeOne(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invoca
     let pixel = gid.y * size.x + gid.x;
     var mark = 0u;
     if (gid.x < size.x && gid.y < size.y) { mark = msKeys[pixel].y; }
-    let live = (MS_DEV & 64u) == 0u && (mark & MS_MARK) == MS_MARK;
+    let live = (mark & MS_MARK) == MS_MARK;
     let d = msPixelRay(p);
     var g: MsGroups;
     var footprint = 0.0;
@@ -674,7 +647,7 @@ fn shadeOne(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invoca
         }
     }
     workgroupBarrier();
-    if (lane < atomicLoad(&msLightCount) && (MS_DEV & 256u) == 0u) {
+    if (lane < atomicLoad(&msLightCount)) {
         let a = msLights[lane];
         let c = a.xyz;
         let n = vec3(select(0, sign(a.w), abs(a.w) == 1), select(0, sign(a.w), abs(a.w) == 2), select(0, sign(a.w), abs(a.w) == 4));
@@ -700,7 +673,6 @@ fn shadeOne(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invoca
     let directL = ladderLight(oneT.ambient, oneT.sun, oneT.local);
     let up = vec3(0, 1, 0);
     for (var i = 0; i < select(0, g.known, live); i++) {
-        if ((MS_DEV & 4u) != 0u && i != g.best) { continue; }
         let t = msDecode(g.vis[i]);
         let v = at(t.c.x, t.c.y, t.c.z);
         let f = rcFrame(t.c, t.n, t.p);
@@ -730,7 +702,7 @@ fn shadeOne(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invoca
         if (i == g.best) { one.centre = sh; }
     }
     one.gain /= f32(max(g.n, 1));
-    if ((MS_DEV & 2u) == 0u && LIT) {
+    if (LIT) {
         let valid = relax && g.sky == 0;
         let amount = smoothstep(1.0, 1.25, footprint);
         msPatch[lane] = vec4(one.cell, select(0, 1 + i32(one.sun >= 0.5), valid));

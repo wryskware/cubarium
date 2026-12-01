@@ -504,8 +504,6 @@ fn compile_shades(
             MeshSun::HardwarePlantMarch => 3.0,
             _ => 1.0,
         }));
-        // DEV-ONLY (ONE-LIGHT-3 measurement): the shade passes' switch bits.
-        if let Some(v) = std::env::var("CUBARIUM_MS_DEV").ok().and_then(|v| v.parse::<u32>().ok()) { c.push(("MS_DEV", f64::from(v))); }
         // APP-LEAK: a ray-query compile waits its turn (`pipeline_cache::ray_query_turn`).
         crate::pipeline_cache::ray_query_turn(|| {
             gpu.validated("mesh rtx shade", || {

@@ -101,7 +101,7 @@ struct Args {
 fn counts_json(c: &cubarium_gpu::wgpu_backend::render_core::WorkCounts) -> serde_json::Value {
     json!({
         "main": c.main, "main_stamped": c.main_stamped, "listed": c.listed, "shade_suns": c.shade_suns,
-        "one_light_pixels": c.one_light_pixels, "representative_reads": c.representative_reads, "one_light_blend": c.one_light_blend, "mesh_dev": c.mesh_dev,
+        "one_light_pixels": c.one_light_pixels, "representative_reads": c.representative_reads, "one_light_blend": c.one_light_blend,
         "other": c.other, "other_stamped": c.other_stamped, "reused": c.reused, "capped_px": c.capped_px,
         "borrowed": c.borrowed, "fallback": c.fallback, "shaded": c.shaded, "probes": c.probes,
         "probes_lost": c.probes_lost, "probes_reused": c.probes_reused, "jobs": c.jobs, "extra_suns": c.extra_suns,

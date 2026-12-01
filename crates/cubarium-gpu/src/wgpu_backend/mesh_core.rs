@@ -1576,8 +1576,6 @@ impl MeshPipelines {
             .iter()
             .map(|(k, v)| (k.as_str(), if k == "1" && !shadows { 0.0 } else { *v }))
             .chain(cfg!(test).then_some(("MS_GROUP_ORACLE", 1.0)))
-            // DEV-ONLY (ONE-LIGHT-3 measurement): the shade passes' switch bits.
-            .chain(std::env::var("CUBARIUM_MS_DEV").ok().and_then(|v| v.parse::<u32>().ok()).map(|v| ("MS_DEV", f64::from(v))))
             .collect();
         let (module, constants) = self.shade_modules[usize::from(ms)].for_pipeline(gpu, &[SHADE_ENTRIES[kind]], &constants);
         crate::pipeline_cache::compute_pipeline(&gpu.device, &wgpu::ComputePipelineDescriptor {
