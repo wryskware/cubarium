@@ -294,8 +294,12 @@ impl Audit {
             self.core.culls_life(view),
             "{label}: fixture must enter the cull"
         );
+        self.compare_visibility(label, view, cull)
+    }
+
+    fn compare_visibility(&mut self, label: &str, view: &CoreView, main_cull: bool) -> Frame {
         self.core.life.swap_visibility(&mut self.main);
-        self.core.set_cull_life(cull);
+        self.core.set_cull_life(main_cull);
         let want = self.frame(view);
         self.core.set_cull_life(true);
         self.core.life.swap_visibility(&mut self.main);
@@ -707,15 +711,14 @@ fn half_open_edges_and_subpixel_cells_keep_sample_owners() {
 
     let view = parallel([20.5 - 0.5, 8.5 + 0.5, 10.5], false, 2.0);
     let main = audit.pair("half-pixel-box", &view);
-    let hits = main
-        .samples
-        .chunks_exact(8)
-        .filter(|p| p.iter().any(|&b| b != 0))
-        .count();
-    assert_eq!(
-        hits, 1,
-        "a 0.5-by-0.5 pixel box centred on one of four sample sites"
-    );
+    // Two voxels per output pixel means one voxel per layer sample. The
+    // front box is centred on (PIC.0 + 0.5, PIC.1 + 0.5) in the layer.
+    // Every W voxels along x the ring presents the same box again.
+    for (i, sample) in main.samples.chunks_exact(8).enumerate() {
+        let (x, y) = (i as u32 % (2 * PIC.0), i as u32 / (2 * PIC.0));
+        let expected = y == PIC.1 && x % W == PIC.0 % W;
+        assert_eq!(sample != [0; 8], expected, "subpixel box at layer ({x}, {y})");
+    }
     audit.finish();
 }
 
@@ -909,8 +912,24 @@ fn generated_forests_match_main_at_near_middle_and_far_zoom() {
         let yaw = next(360) as f32;
         let pitch = (25 + next(55)) as f32;
         for (zoom, dist) in [("near", 6.0), ("middle", 26.0), ("far", 110.0)] {
-            let view = perspective([20.0, 5.0, 10.0], yaw, pitch, dist);
-            let main = audit.pair(&format!("forest-{grove}-{zoom}"), &view);
+            let focus = [20.0, 5.0, 10.0];
+            let label = format!("forest-{grove}-{zoom}");
+            let mut view = perspective(focus, yaw, pitch, dist);
+            let p = audit.rig.r.params();
+            let margin = 8.0 + 2.0 * p.drape_cords.reach(p.s);
+            if super::super::life::life_laps(&view, (W, H, D), false, margin).len() > CULL_LAPS {
+                // A shallow view can span more laps than the GPU list holds.
+                // Check its all-cells fallback, then exercise the list at the
+                // same zoom with the frustum pitched down into the grove.
+                assert!(!audit.core.culls_life(&view));
+                let fallback = audit.compare_visibility(&format!("{label}-fallback"), &view, false);
+                assert!(
+                    fallback.image.surface.iter().any(|&s| plant_pick_slot(s).is_some()),
+                    "{label} must show plants on the fallback"
+                );
+                view = perspective(focus, yaw, 65.0, dist);
+            }
+            let main = audit.pair(&label, &view);
             assert!(
                 main.image
                     .surface
