@@ -26,6 +26,8 @@
 #![recursion_limit = "256"]
 #[path = "hosted_capture/live.rs"]
 mod live;
+#[path = "hosted_capture/one_light.rs"]
+mod one_light;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -75,6 +77,16 @@ struct Args {
     /// STEP4-MEASURE: print the run's `LIGHT_FRAME` line (pass means and one counted frame).
     #[arg(long)]
     light_frame: bool,
+    /// Compare terrain lighting on one frozen hosted frame using close/mid/far cameras from JSON.
+    #[arg(long, requires_all = ["light_frame", "out"])]
+    one_light_cameras: Option<PathBuf>,
+    /// Proof to run on the frozen world. Only the times arm records pass times.
+    #[arg(long, value_enum, value_delimiter = ',', default_value = "pictures")]
+    one_light_proof: Vec<one_light::Proof>,
+    /// ONE-LIGHT-4: the edge proof's crop and frames: x,y,width,height,first,count (pixels of
+    /// the asked size; frames of the far orbit at 12 degrees a second, 60 a second).
+    #[arg(long, value_delimiter = ',')]
+    one_light_crop: Vec<u32>,
     /// Compare main's plant shaders (in DIR/main) against this build on one locked GPU snapshot.
     #[arg(long)]
     plant_replay: Option<PathBuf>,
@@ -93,6 +105,7 @@ struct Args {
 fn counts_json(c: &cubarium_gpu::wgpu_backend::render_core::WorkCounts) -> serde_json::Value {
     let mut counts = json!({
         "main": c.main, "main_stamped": c.main_stamped, "listed": c.listed, "shade_suns": c.shade_suns,
+        "one_light_pixels": c.one_light_pixels, "representative_reads": c.representative_reads, "one_light_blend": c.one_light_blend, "one_light_mixed": c.one_light_mixed,
         "other": c.other, "other_stamped": c.other_stamped, "reused": c.reused, "capped_px": c.capped_px,
         "borrowed": c.borrowed, "fallback": c.fallback, "shaded": c.shaded, "probes": c.probes,
         "probes_lost": c.probes_lost, "probes_reused": c.probes_reused, "jobs": c.jobs, "extra_suns": c.extra_suns,
@@ -350,7 +363,10 @@ fn main() -> Result<()> {
     let mut phases = Vec::new();
     let t0 = Instant::now();
     set_phase("install");
-    let mut live = Live::open(&config, &root, size, world, flora, fauna, !args.no_warm)?;
+    // World 5's sky bake advances by a fixed amount per submitted frame. Its inputs are
+    // world-space. Give it a small presentation while it works, then draw at the asked size.
+    let install_size = if args.one_light_cameras.is_some() { (320, 180) } else { size };
+    let mut live = Live::open(&config, &root, install_size, world, flora, fauna, !args.no_warm)?;
     if let Some(mode) = args.figure_sun {
         mode.apply(&live);
     }
@@ -367,11 +383,33 @@ fn main() -> Result<()> {
     set_phase("first frame");
     live.first_frame(Duration::from_secs(240))?;
     eprintln!("hosted_vram: first free frame after {:.1} s", t0.elapsed().as_secs_f64());
-    phases.push(show(&format!("first frame {}x{}", size.0, size.1), &read(&gpu.device).unwrap_or_default(), args.top));
-    set_phase(&format!("settle {}x{}", size.0, size.1));
+    phases.push(show(&format!("first frame {}x{}", install_size.0, install_size.1), &read(&gpu.device).unwrap_or_default(), args.top));
+    set_phase(&format!("settle {}x{}", install_size.0, install_size.1));
     let n = live.run_for(args.settle)?;
     eprintln!("hosted_vram: {n} settle frames");
-    phases.push(show(&format!("settled {}x{}", size.0, size.1), &read(&gpu.device).unwrap_or_default(), args.top));
+    phases.push(show(&format!("settled {}x{}", install_size.0, install_size.1), &read(&gpu.device).unwrap_or_default(), args.top));
+    if let Some(cameras) = args.one_light_cameras.as_ref() {
+        let start = Instant::now();
+        loop {
+            let counts = counted_frame(&mut live)?;
+            live.drain();
+            let baked = live.latest.as_ref().is_some_and(|f| f.lighting_ready);
+            let unlit = live.host.stats().unlit;
+            eprintln!("comparison readiness after {:.1}s: hardware_sun={} baked={baked} unlit={unlit}",
+                      start.elapsed().as_secs_f64(), counts.hardware_sun);
+            if counts.hardware_sun && baked && !unlit { break; }
+            anyhow::ensure!(start.elapsed() < Duration::from_secs(140), "lighting did not settle");
+            live.run_for(2.0)?;
+        }
+        live.host.free_set_size(size);
+        live.size = size;
+        live.latest = None;
+        live.settled(Duration::from_millis(500), Duration::from_millis(100), Duration::from_secs(15))?;
+        for &proof in &args.one_light_proof {
+            let crop = <[u32; 6]>::try_from(args.one_light_crop.as_slice()).ok();
+            one_light::compare(&live.host, size, cameras, args.out.as_ref().unwrap(), proof, crop)?;
+        }
+    }
     if let Some(dir) = &args.plant_replay { replay(&mut live, dir, &args.replay_zoom, args.fine)?; }
     for s in sizes {
         set_phase(&format!("resize to {}x{}", s.0, s.1));

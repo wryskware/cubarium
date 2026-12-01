@@ -24,8 +24,8 @@ fn driver(name: &str) -> Option<Driver> {
     );
     assert_eq!(
         (info.vendor, info.device),
-        (0x10de, 0x2b85),
-        "these tests require the RTX 5090"
+        selected_lab_gpu().unwrap_or((0x10de, 0x2b85)),
+        "the fixture must run on the selected lab adapter"
     );
     drop(gpu);
     let d = Driver::new(name)?;

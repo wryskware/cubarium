@@ -91,6 +91,14 @@ ARMS = {
     "no_fine": ({}, (), 60),
     "relaxed": (RELAXED, DEFAULT_FLAGS, 60),
     "relaxed_no_plant_shade": (RELAXED, TERRAIN_FLAGS, 90),
+    # ONE-LIGHT: `lit` is the new default (one light under a pixel); `exact_rule` restores the
+    # earlier class-aware cap; the two others end the size blend later.
+    "exact_rule": ({"light": ("shade_cap_texels = 3",)}, DEFAULT_FLAGS, 60),
+    "one_light_full_090": ({"light": ("one_light_full_px = 0.9",)}, DEFAULT_FLAGS, 60),
+    "one_light_full_095": ({"light": ("one_light_full_px = 0.95",)}, DEFAULT_FLAGS, 60),
+    # ONE-LIGHT-4: one light from each anchor (`lit` takes the configured one).
+    "one_light_face": ({"light": ('one_light_anchor = "face"',)}, DEFAULT_FLAGS, 60),
+    "one_light_texel": ({"light": ('one_light_anchor = "texel"',)}, DEFAULT_FLAGS, 60),
 }
 # PLANT-WHY: probes of what bounds the plant passes (`render_core::plant_why`), each the app's
 # look with ONE change, named to the binary by `CUBARIUM_PLANT_WHY`; none draws a right picture.
