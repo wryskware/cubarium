@@ -1289,6 +1289,10 @@ pub struct FineRig {
     pub dir: std::path::PathBuf,
     /// Fine voxels a world voxel along an edge at the finest level (a power of two).
     pub per_world: u32,
+    /// SHREDDER-SIZE: the rig drawn this many times its own size about its origin (its mesh,
+    /// its bones' reach, its clips' moves and its walk's ground speed alike), so its fine body
+    /// is the size its coarse model draws at every level of detail.
+    pub scale: f64,
     /// Levels in the chain, finest first, each half the last (at most one a halving of
     /// `per_world`, down to the world voxel).
     pub levels: u32,
@@ -1310,6 +1314,12 @@ pub struct FineRig {
     /// Bounds on that rate while walking, in clip-seconds a second (1: the clip as authored).
     pub walk_rate_min: f64,
     pub walk_rate_max: f64,
+    /// SIZE-TRUE (Wrysk 2026-11-30: "lets keep the display representative of the actual
+    /// simulation"): each level of the chain draws the body's extent rounded to the nearest
+    /// whole voxels of that level, so the world-voxel level is the sim's size. False: the ball
+    /// rule alone, which rounds each extent up by up to a voxel each end (the look before,
+    /// kept for comparisons and a later readjustment).
+    pub true_size: bool,
 }
 
 impl Default for FineRig {
@@ -1317,6 +1327,7 @@ impl Default for FineRig {
         FineRig {
             dir: std::path::PathBuf::new(),
             per_world: 32,
+            scale: 1.0,
             levels: 6,
             offset: [0.0; 3],
             walk_clip: "walk".into(),
@@ -1326,6 +1337,7 @@ impl Default for FineRig {
             walk_rate: 1.0,
             walk_rate_min: 0.0,
             walk_rate_max: 1.0e3,
+            true_size: true,
         }
     }
 }
@@ -1336,24 +1348,30 @@ impl FineRig {
         FineRig { dir: "art/gen/runs/frondgrazer-rig-2026-10-24/rig".into(), ..FineRig::default() }
     }
 
-    /// The littershredder's entry (SHREDDER-RIG, seed A; reading A under the plain clip names
-    /// is a placeholder, not a pick). Its rig is centred on the body in x and z; today's adult
-    /// cells span x -2.5..1.5 world voxels round the anchor (z -1.5..1.5), so it sits half a
-    /// voxel back; and 2 mm up: its clips plant each claw 1.5 to 3.1 mm into the ground (the
-    /// cropping clip's first frame), so raised, the claws' lowest points stand at -1 to 0 mm,
-    /// within a fine voxel (1.95 mm). Its rest pose stands on its feeler tips with its feet up: at rest it holds
-    /// the cropping clip's first frame (every foot planted). Its walk clip carries the body
-    /// 0.044 m/s (a 0.5 s cycle) while the sim walks it at 0.27 to 0.37 m/s (SHREDDER-APP,
-    /// 600 s of 48 adults: median 0.32, about 7 times the clip's): matched, the stub legs
-    /// would cycle 14 times a second. They step at 0.28 of the speed ratio instead, held
-    /// within 0.75 and 2 times the clip's own rate: about 4 cycles a second at the sim's walk,
-    /// the feet sliding rather than blurring.
+    /// The littershredder's entry (SHREDDER-RIG: walk B and cropping A, Wrysk's pick).
+    ///
+    /// - **Size** (SIZE-TRUE, Wrysk 2026-11-30: "lets keep the display representative of the
+    ///   actual simulation"): drawn at its own size (scale 1), the sim adult's 0.375 m, 3 world
+    ///   voxels, at every level of its chain, as its coarse model is (cells x -1.5..1.5 round
+    ///   the anchor, `assets/voxel-models/125/littershredder.cvm`). The scale knob stays for a
+    ///   later readjustment.
+    /// - **Offset**: the rig is centred on the body in x (and z, within 1.3 mm), on the coarse
+    ///   model's middle, the anchor. Up 2 mm: its clips plant each claw 1.5 to 3.1 mm into the
+    ///   ground (the cropping clip's first frame), so raised, the claws' lowest points stand at
+    ///   -1 to 0 mm, within a fine voxel (1.95 mm). Its own rest pose stands on its feeler tips
+    ///   with its feet up: at rest it holds the cropping clip's first frame (every foot planted).
+    /// - **Walk rate**: the walk clip carries the body 0.044 m/s (a 0.5 s cycle) while the sim
+    ///   walks it at 0.27 to 0.37 m/s (SHREDDER-APP, 600 s of 48 adults: median 0.32, about 7
+    ///   times the clip's): matched, the stub legs would cycle 14 times a second. They step at
+    ///   0.28 of the speed ratio instead, held within 0.75 and 2 times the clip's own rate:
+    ///   about 4 cycles a second at the sim's walk, the feet sliding rather than blurring.
     pub fn littershredder() -> FineRig {
         FineRig {
             dir: "art/gen/runs/shredder-rig-2026-11-27/rig".into(),
             per_world: 64,
+            scale: 1.0,
             levels: 7,
-            offset: [-0.5, 0.016, 0.0],
+            offset: [0.0, 0.016, 0.0],
             walk_clip: "walk".into(),
             eat_clip: "cropping".into(),
             rest_clip: "cropping".into(),
@@ -1361,6 +1379,7 @@ impl FineRig {
             walk_rate: 0.28,
             walk_rate_min: 0.75,
             walk_rate_max: 2.0,
+            true_size: true,
         }
     }
 }
@@ -1410,11 +1429,13 @@ pub fn fine_render() -> &'static Registry {
         Row::new("render.fine.fine_px", "px at 1080 rows", Range::positive(), "fine detail: fine voxel screen size at each instance anchor, scaled with the frame's height from 1080"),
         Row::new("render.fine.rig_per_world", "voxels a world voxel", Range::at_least(1.0), "old form: the frondgrazer rig's finest voxels along a world voxel's edge (rigs.frondgrazer.per_world)"),
         Row::new("render.fine.rigs.*.per_world", "voxels a world voxel", Range::at_least(1.0), "a species' rig: its finest voxels along a world voxel's edge (a power of two)"),
+        Row::new("render.fine.rigs.*.scale", "x rig size", Range::positive(), "a species' rig: drawn this many times its own size (mesh, bones, clip moves and walk speed), to match its coarse model"),
         Row::new("render.fine.rigs.*.levels", "levels", Range::at_least(1.0), "a species' rig: levels in its chain, each half the last (at most log2(per_world) + 1)"),
         Row::new("render.fine.rigs.*.offset.*", "world voxels", Range::any(), "a species' rig: its origin from the figure's anchor along forward, up and side (the coarse model's middle)"),
         Row::new("render.fine.rigs.*.rest_at_s", "s", Range::nonneg(), "a species' rig: the time into rest_clip held at rest"),
         Row::new("render.fine.rigs.*.walk_rate", "x speed ratio", Range::positive(), "a species' rig: walk clip rate = this x drawn ground speed / the clip's own speed"),
         Row::new("render.fine.rigs.*.walk_rate_min", "x clip rate", Range::nonneg(), "a species' rig: the walk clip's rate while walking is at least this many times its own"),
+        Row::new("render.fine.rigs.*.true_size", "bool", Range::fraction(), "a species' rig: each level of its chain draws the body rounded to the nearest whole voxels (false: rounded up, the look before SIZE-TRUE)"),
         Row::new("render.fine.rigs.*.walk_rate_max", "x clip rate", Range::positive(), "a species' rig: the walk clip's rate while walking is at most this many times its own"),
         Row::new("render.fine.animal_draw", "mode (skin, live)", Range::any(), "how a rigged fine animal is drawn: bending voxels (skin) or the mesh re-voxelised each frame (live)"),
         Row::new("render.fine.clip_fade_s", "s", Range::positive(), "a rigged animal's clip change (rest, walk, graze) cross-fades over this, on the frame clock"),
@@ -1466,10 +1487,12 @@ mod fine_detail_tests {
     #[test]
     fn a_rig_per_species_reads_by_name_and_a_missing_entry_has_none() {
         let rigs = rigs_of(
-            "[rigs.littershredder]\ndir = \"r\"\nper_world = 8\nlevels = 3\noffset = [-1.5, 0.25, 0.5]\nwalk_clip = \"w\"\neat_clip = \"e\"\nrest_clip = \"e\"\nrest_at_s = 0.2\nwalk_rate = 0.4\nwalk_rate_min = 0.6\nwalk_rate_max = 1.7\n[rigs.capgnawer]\ndir = \"\"",
+            "[rigs.littershredder]\ndir = \"r\"\nper_world = 8\nscale = 1.5\nlevels = 3\noffset = [-1.5, 0.25, 0.5]\nwalk_clip = \"w\"\neat_clip = \"e\"\nrest_clip = \"e\"\nrest_at_s = 0.2\nwalk_rate = 0.4\nwalk_rate_min = 0.6\nwalk_rate_max = 1.7\n[rigs.capgnawer]\ndir = \"\"",
         );
         assert_eq!(rigs.keys().collect::<Vec<_>>(), ["littershredder"], "no frondgrazer entry; an empty folder is none");
         let r = &rigs["littershredder"];
+        assert_eq!(r.scale, 1.5);
+        assert_eq!(FineRig::frondgrazer().scale, 1.0, "the frondgrazer draws at its rig's size");
         assert_eq!(
             (r.per_world, r.levels, r.offset, r.walk_clip.as_str(), r.eat_clip.as_str(), r.rest_clip.as_str(), r.rest_at_s, r.walk_rate, r.walk_rate_min, r.walk_rate_max),
             (8, 3, [-1.5, 0.25, 0.5], "w", "e", "e", 0.2, 0.4, 0.6, 1.7)

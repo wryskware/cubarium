@@ -110,6 +110,30 @@ impl Rig {
         self.clips.iter().find(|c| c.name == name)
     }
 
+    /// SHREDDER-SIZE: **the rig `s` times its size** about its own origin (feet on y = 0 stay
+    /// there): every mesh's rest positions, its length, each clip's skinning translations
+    /// (a skinning matrix `[R | t]` becomes `S [R | t] S^-1 = [R | s t]`, the bones turning by
+    /// the same angles about joints `s` times as far out) and each clip's ground speed, so a
+    /// walk's planted feet still keep pace with the ground it now covers.
+    pub fn scaled(&self, s: f32) -> Rig {
+        let mut rig = self.clone();
+        rig.length_m *= s;
+        for m in &mut rig.meshes {
+            for p in &mut m.positions {
+                *p = p.map(|v| v * s);
+            }
+        }
+        for c in &mut rig.clips {
+            c.speed_mps = c.speed_mps.map(|v| v * s);
+            for m in &mut c.matrices {
+                for k in 12..15 {
+                    m[k] *= s;
+                }
+            }
+        }
+        rig
+    }
+
     /// **Which mesh a voxel of `voxel_m` metres voxelises** (FINE-RIG Arm LIVE): the coarsest
     /// whose mean edge is no longer than [`EDGE_PER_VOXEL`] voxels (a triangle about a voxel
     /// across: the least work for nearly the same voxels; the voxeliser's test is
@@ -428,6 +452,41 @@ mod tests {
         std::fs::write(dir.join("rig.json"), json.replace("FRIG1", "FRIG0")).unwrap();
         assert!(read(&dir).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// SHREDDER-SIZE: a rig at `s` times its size poses every vertex at `s` times where the
+    /// rig posed it (each clip, each frame: the same shape, bigger about the origin, feet on
+    /// y = 0 staying there), and its length and walk speed are `s` times theirs.
+    #[test]
+    fn a_scaled_rig_poses_each_vertex_at_scale_times_where_it_was() {
+        let rig = bending_cylinder(0.05, 0.2, 0.05, 1.2, 8, 0.05);
+        let s = 4.0 / 3.0;
+        let big = rig.scaled(s);
+        assert!((big.length_m - s * rig.length_m).abs() < 1e-6);
+        assert!((big.clip("walk").unwrap().speed_mps.unwrap() - s * rig.clip("walk").unwrap().speed_mps.unwrap()).abs() < 1e-6);
+        assert_eq!(big.clip("graze").unwrap().speed_mps, None);
+        let pose = |r: &Rig, clip: &str, t: f64, v: usize| -> [f32; 3] {
+            let rows = r.clip(clip).unwrap().rows_at(t, r.bones.len(), 1.0);
+            let (m, p) = (&r.meshes[0], r.meshes[0].positions[v]);
+            let mut out = [0.0f32; 3];
+            for k in 0..4 {
+                let w = f32::from(m.weights[v][k]) / 255.0;
+                let b = &rows[usize::from(m.joints[v][k])];
+                for i in 0..3 {
+                    out[i] += w * (b[i][0] * p[0] + b[i][1] * p[1] + b[i][2] * p[2] + b[i][3]);
+                }
+            }
+            out
+        };
+        for (clip, t) in [("walk", 0.0), ("walk", 0.3), ("walk", 0.5), ("graze", 2.0)] {
+            for v in (0..rig.meshes[0].positions.len()).step_by(7) {
+                let (a, b) = (pose(&rig, clip, t, v), pose(&big, clip, t, v));
+                for i in 0..3 {
+                    assert!((b[i] - s * a[i]).abs() < 1e-5, "{clip} at {t}, vertex {v}: {b:?} vs {s} x {a:?}");
+                }
+            }
+        }
+        assert_eq!(rig.scaled(1.0), rig, "a scale of 1 is the rig");
     }
 
     #[test]
