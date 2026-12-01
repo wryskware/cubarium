@@ -526,3 +526,25 @@ fn a_fault_during_the_presenters_wait_reaches_hosted_error() {
     let expected = device.check_alive().unwrap_err().to_string();
     assert!(host.error().is_some_and(|e| e.contains(&expected)), "missing {expected:?} in host error");
 }
+
+#[test]
+fn a_new_fixed_ring_observes_the_handoff_and_detaching_it_wakes_the_presenter() {
+    use cubarium_gpu::handoff::{FrameHandoff, HandedCopy};
+    struct Full;
+    impl FrameHandoff for Full {
+        fn has_room(&self, _: (u32, u32)) -> bool { false }
+        fn begin(&self, _: &cubarium_gpu::Gpu, _: &wgpu::Texture) -> Option<(HandedCopy, Arc<SlotTicket>)> {
+            panic!("fixed ring began a refused picture")
+        }
+        fn also_read_back(&self) -> bool { false }
+    }
+    let host = empty_host();
+    host.set_handoff(Some(Arc::new(Full)));
+    install_for_fixed_view(&host);
+    host.shared.sink.lock().unwrap().as_mut().unwrap().ring = None;
+    assert_eq!(host.shared.present(true).unwrap().tried, Some(Try::Refused));
+    assert_eq!(host.shared.sink.lock().unwrap().as_ref().unwrap().sink.frames, 0);
+    let seen = host.shared.bell.count();
+    host.set_handoff(None);
+    assert_ne!(host.shared.bell.count(), seen, "CPU readback now has room");
+}

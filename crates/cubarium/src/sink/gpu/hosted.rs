@@ -3018,7 +3018,11 @@ impl Hosted {
             h.set_bell(Some(self.shared.bell.clone()));
         }
         if let Ok(mut h) = self.shared.handoff.lock() {
+            let replaced = h.as_ref().is_some_and(|old| handoff.as_ref().is_none_or(|new| !Arc::ptr_eq(old, new)));
             *h = handoff;
+            if replaced {
+                self.shared.bell.ring();
+            }
         }
     }
 

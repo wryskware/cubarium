@@ -220,6 +220,9 @@ fn fail(inner: &mut Inner, why: String) {
     if inner.failed.is_none() {
         eprintln!("cubarium frame handoff: off, frames go the CPU way: {why}");
         inner.failed = Some(why);
+        if let Some(bell) = &inner.bell {
+            bell.ring();
+        }
     }
 }
 
@@ -611,6 +614,19 @@ mod tests {
         assert!(inner.failed.is_some(), "and the handoff is off");
         assert!(inner.room((8, 8), t1 + STALL_LIMIT * 10), "off: frames go the CPU way, never waiting");
         assert!(!ring.lock().unwrap().has_free(), "the slots the app holds stay its (quarantined)");
+    }
+
+    #[test]
+    fn disabling_a_full_handoff_wakes_presentation_for_cpu_readback() {
+        let (mut inner, slots) = armed(1, 0);
+        let bell = Arc::new(Bell::default());
+        inner.bell = Some(bell.clone());
+        fill(&slots);
+        assert!(!inner.room((8, 8), Instant::now()));
+        let seen = bell.count();
+        fail(&mut inner, "test fallback".into());
+        assert_ne!(bell.count(), seen);
+        assert!(inner.room((8, 8), Instant::now()));
     }
 
     #[test]
