@@ -1530,7 +1530,7 @@ pub fn torus_zoom() -> &'static Registry {
     ], Vec::new(), Vec::new()))
 }
 
-/// Free-camera far-zoom shade cap knobs, stored under `[light]` in the desktop config.
+/// Free-camera shading controls stored under `[light]` in the desktop config.
 ///
 /// The one-light budget uses the actual target pixel. Other budgets and the plant cap
 /// scale from 1080p reference pixels.
@@ -1543,6 +1543,8 @@ pub struct ShadeCapConfig {
     pub shade_cap_texels: u32,
     /// Plant face-texel span in 1080p pixels under which a plant cell shades as one box (`0` off).
     pub shade_cap_plants_under_px: f32,
+    /// Share a top-centre direct-sun sample across each posed animal body cube.
+    pub figure_sun_per_cube: bool,
 }
 
 impl Default for ShadeCapConfig {
@@ -1551,11 +1553,12 @@ impl Default for ShadeCapConfig {
             shade_cap_under_px: 1.0,
             shade_cap_texels: 1,
             shade_cap_plants_under_px: 0.0,
+            figure_sun_per_cube: false,
         }
     }
 }
 
-/// `[light]` free-camera far-zoom shade cap controls (in 1080p reference pixels).
+/// `[light]` free-camera shading controls.
 pub fn shade_cap() -> &'static Registry {
     static TABLE: std::sync::OnceLock<Registry> = std::sync::OnceLock::new();
     TABLE.get_or_init(|| Registry::new("light", vec![
@@ -1565,6 +1568,8 @@ pub fn shade_cap() -> &'static Registry {
             "terrain cap threshold (0 off): one light uses target pixels up to 1 px; other budgets scale this from 1080p"),
         Row::new("light.shade_cap_plants_under_px", "1080p px", Range::nonneg(),
             "free camera: plant face-texel span at 1080p under which a plant cell shades as one box (scaled by render height / 1080; 0 off)"),
+        Row::new("light.figure_sun_per_cube", "bool", Range::fraction(),
+            "free camera: share one direct-sun sample across each animal body cube"),
     ], Vec::new(), Vec::new()))
 }
 
@@ -1628,16 +1633,19 @@ mod shade_cap_tests {
             shade_cap_under_px: 1.0,
             shade_cap_plants_under_px: 0.5,
             shade_cap_texels: 3,
+            figure_sun_per_cube: true,
         };
         let value = to_value(&cfg).unwrap();
         let copy: ShadeCapConfig = from_value(value).unwrap();
         assert_eq!(copy.shade_cap_under_px, cfg.shade_cap_under_px);
         assert_eq!(copy.shade_cap_plants_under_px, cfg.shade_cap_plants_under_px);
+        assert!(copy.figure_sun_per_cube);
         let table = shade_cap();
         table.check(&copy).unwrap();
         let dump = table.dump(&copy).unwrap();
         assert_eq!(dump.len(), 3);
         assert!(dump.iter().any(|d| d.path == "light.shade_cap_texels" && d.value == "3"));
+        assert!(dump.iter().any(|d| d.path == "light.figure_sun_per_cube" && d.value == "true"));
         assert!(dump.iter().any(|d| d.path == "light.shade_cap_under_px" && d.value == "1.0"));
         assert!(dump.iter().any(|d| d.path == "light.shade_cap_plants_under_px" && d.value == "0.5"));
         for bad in [-0.1, f32::NAN, f32::INFINITY] {

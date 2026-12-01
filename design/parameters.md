@@ -8445,13 +8445,14 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `light.torus_zoom_low_pitch_deg` | 35.0 | degrees | [5, 90) | torus: keep original maximum zoom through this pitch |
 | `light.torus_zoom_steep_pitch_deg` | 75.0 | degrees | [5, 90] | torus: fully apply the ground-corner zoom cap at this pitch; greater than low pitch |
 
-**`light.*`** (free-camera far-zoom shade cap; `[light]` in the desktop config)
+**`light.*`** (free-camera shading controls; `[light]` in the desktop config)
 
 | path | value | unit | range | what |
 | --- | --- | --- | --- | --- |
 | `light.shade_cap_plants_under_px` | 0.0 | 1080p px | [0, inf) | free camera: plant face-texel span at 1080p under which a plant cell shades as one box (scaled by render height / 1080; 0 off) |
 | `light.shade_cap_texels` | 1 | texels | [0, inf) | terrain light budget: 1 shares one light below a target pixel, 3 restores the previous class-aware cap, 0 shades every texel |
 | `light.shade_cap_under_px` | 1.0 | px | [0, inf) | terrain cap threshold (0 off): one light uses target pixels up to 1 px; other budgets scale this from 1080p |
+| `light.figure_sun_per_cube` | false | bool | [0, 1] | free camera: share one direct-sun sample across each animal body cube |
 
 **`water.*`** (thin-water depth fade, both GPU cameras)
 
