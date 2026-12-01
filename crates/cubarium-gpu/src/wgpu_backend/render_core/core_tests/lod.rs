@@ -595,3 +595,56 @@ fn one_light_preserves_close_pixels_and_lists_no_subpixel_terrain() {
     }
     rig.no_errors();
 }
+
+/// Uniformly lit soil has no light detail to lose. A cyan dot in each violet tile must
+/// retain its sample coverage at every phase, even when all four samples meet different
+/// texels. A pointwise one-code tolerance also bounds the amplitude of every normalized
+/// Fourier coefficient of the residual by one code (triangle inequality).
+#[test]
+fn one_light_preserves_subpixel_specks_without_bands() {
+    let p = VoxelParams { shade_cap_texels: 1, ..params() };
+    let mut atlas = VoxelTextures::empty(p.s, p.rise);
+    let slot = crate::voxel::TEXTURE_SLOTS.iter().position(|s| s.0 == "soil-top").unwrap();
+    let (w, h) = atlas.face_size(slot);
+    for variant in 0..crate::voxel::TEX_VARIANTS {
+        let mut tile = [48, 12, 86, 255].repeat((w * h) as usize);
+        let dot = (variant % w + w * (variant % h)) as usize;
+        tile[4 * dot..4 * dot + 4].copy_from_slice(&[24, 246, 252, 255]);
+        atlas.put(slot, variant, &tile).unwrap();
+    }
+    let gpu = Gpu::open().expect("speck coverage test needs a device");
+    let r = VoxelRenderer::new(&gpu, p, &atlas).expect("speckled soil renderer");
+    let target = Headless::new(&gpu, &r).unwrap();
+    let mut rig = Rig { gpu, r, target, key: 0 };
+    rig.load(&Scene::empty().floor());
+    let mut core = rig.core();
+    core.set_counting(&rig.gpu, true);
+    for offset in [0.0, 0.037] {
+        let view = CoreCamera::orthographic([20.0 + offset, 2.0, 12.0], 17.0, 90.0, 32.0).view(PIC);
+        core.set_shade_cap(ShadeCap::OFF);
+        let exact = rig.shot(&mut core, &view, mesh_look());
+        core.use_configured_shade_cap();
+        let one = rig.shot(&mut core, &view, mesh_look());
+        assert!(core.work_counts(&rig.gpu).unwrap().one_light_pixels > 0);
+        let mut sums = [0i32; 3];
+        let mut samples = 0;
+        let (mut darkest, mut brightest) = (255u8, 0u8);
+        // A central patch lies entirely on the flat floor, away from the world's edge.
+        for y in 24..40 {
+            for x in 24..72 {
+                let i = 4 * (y * PIC.0 + x) as usize;
+                darkest = darkest.min(exact.rgba[i + 1]);
+                brightest = brightest.max(exact.rgba[i + 1]);
+                for channel in 0..3 {
+                    let delta = i32::from(one.rgba[i + channel]) - i32::from(exact.rgba[i + channel]);
+                    sums[channel] += delta;
+                    assert!(delta.abs() <= 1, "texel coverage changed at ({x},{y}) channel {channel}: {delta}");
+                }
+                samples += 1;
+            }
+        }
+        assert!(brightest - darkest > 20, "the exact image must show speck contrast");
+        assert!(sums.iter().all(|s| s.abs() * 4 <= samples), "mean drift exceeds 0.25 sRGB codes: {sums:?}/{samples}");
+    }
+    rig.no_errors();
+}
