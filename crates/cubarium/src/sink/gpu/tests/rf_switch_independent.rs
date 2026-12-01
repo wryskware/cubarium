@@ -107,7 +107,7 @@ impl Live {
 /// Stop the automatic presenter before installing anything; a scoped worker owns
 /// each pack. No elapsed-time assertions, sleep, or asynchronous readiness loops.
 struct Driver {
-    host: Hosted,
+    host: crate::sink::gpu::voxel::hosted::hosted_frame_tests::TestHost,
     hook: LiveHook,
     now: f64,
     check_meshes: bool,

@@ -63,7 +63,7 @@ fn models_dir(tag: &str) -> std::path::PathBuf {
 }
 
 struct Scene {
-    host: Hosted,
+    host: crate::sink::gpu::voxel::hosted::hosted_frame_tests::TestHost,
     world: World,
     flora: Flora,
     fauna: Fauna,
@@ -103,14 +103,16 @@ impl Scene {
         }
         edit(&mut world);
         let manifest = crate::manifest_dir();
-        let mut host = Hosted::new(HostedOptions {
-            config: manifest.join("voxel.example.toml"),
-            root: manifest.join("../.."),
-            screen: SIZE,
-            fps: 60.0,
-            highlight_mix: 0.4,
-        })
-        .expect("hosted renderer");
+        let mut host = crate::sink::gpu::voxel::hosted::hosted_frame_tests::TestHost::from(
+            Hosted::new(HostedOptions {
+                config: manifest.join("voxel.example.toml"),
+                root: manifest.join("../.."),
+                screen: SIZE,
+                fps: 60.0,
+                highlight_mix: 0.4,
+            })
+            .expect("hosted renderer"),
+        );
         host.shared.shutdown();
         let shared = Arc::get_mut(&mut host.shared).expect("idle presenter joined");
         shared.quit.store(false, Ordering::SeqCst);
