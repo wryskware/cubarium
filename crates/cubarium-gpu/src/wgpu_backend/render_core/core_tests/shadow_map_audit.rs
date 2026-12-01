@@ -474,3 +474,68 @@ fn offscreen_posed_fine_box_casts_to_the_same_receiver_after_resize() {
     }
     f.rig.no_errors();
 }
+
+#[test]
+fn a_flora_burst_respects_the_building_projections_page_limit() {
+    let mut f = Field::new(true,&[[0;3]]);
+    let look = CoreLook { shadow_index_pages_per_frame:1, shadow_tiles_per_frame:1, ..cached(false) };
+    set_sun(&mut f.rig,[0.5,1.,0.]);
+    f.feed.upsert(&[instance(0,f.shape,(2,9,2))]);
+    f.publish(look,1.);
+    f.settle(look,257);
+    set_sun(&mut f.rig,[-0.5,1.,0.]);
+    f.frame(look);
+    let before = f.core.shadow_cache.as_ref().unwrap().building_indexed_pages();
+    // Two births in separate 8³ pages, both new to the building projection.
+    f.feed.upsert(&[instance(1,f.shape,(12,9,2)),instance(2,f.shape,(20,9,2))]);
+    f.publish(look,1.);
+    f.frame(look);
+    let after = f.core.shadow_cache.as_ref().unwrap().building_indexed_pages();
+    assert!(after <= before + 1,"one-page budget, {} distinct new source pages indexed this frame ({before} -> {after})",after-before);
+}
+
+#[test]
+fn a_single_solid_plant_cell_shadows_the_ray_through_its_side() {
+    let mut f = Field::new(false,&[[0;3]]);
+    let look = cached(false);
+    set_sun(&mut f.rig,[0.875,1.,0.]);
+    f.feed.upsert(&[instance(0,f.shape,(12,8,10))]);
+    f.publish(look,1.);
+    f.settle(look,33);
+    // x=13 is the sunward face, y=8.5 is halfway up. Its q=5.5625
+    // lies 0.4375 voxel (>22 map texels) beyond the projected top edge.
+    // The top-centre ray is a positive control for the very same cell.
+    let d = f.depths(true);
+    d.expect(12.5-9.*0.875,10.5,9.);
+    let q = 13.-8.5*0.875;
+    let got = d.at(q,10.5);
+    let texel = W as f32/d.side as f32;
+    assert!((got-8.5).abs()<texel/0.875+0.001,"ray enters solid trunk at y=8.5, retained height {got}");
+}
+
+#[test]
+fn crossing_to_a_seam_receiver_restores_an_offscreen_trunk_and_its_death_clears_it() {
+    let mut f = Field::new(true,&[[0;3]]);
+    let look = CoreLook { shadow_tiles_per_frame:1,shadow_index_pages_per_frame:1,..cached(false) };
+    set_sun(&mut f.rig,[2.,1.,1.]);
+    let mut plant = instance(0,f.shape,(1,9,1));
+    f.feed.upsert(&[plant]);
+    f.publish(look,1.);
+    f.view=two_views([10.,G,4.],2.)[0].1;
+    f.settle(look,257);
+    // Sunward x face x=2, at height 9.5 and z=1.5: the floor is
+    // (2 - 2*7.5, 1.5 - 7.5) = (-13,-6), on the far side of both seams.
+    f.view=two_views([27.,G,18.],2.)[0].1;
+    assert!(pix(&f.view,[1.5,9.5,1.5]).is_none());
+    f.settle(look,257);
+    let q = [-17.,-8.];
+    let depth = f.depths(true).at(q[0],q[1]);
+    assert!((depth-9.5).abs()<0.02,"off-screen face expected at 9.5, got {depth}");
+    plant.bits &= !BIT_ALIVE;
+    f.feed.upsert(&[plant]);
+    f.publish(look,1.);
+    f.frame(look);
+    f.depths(true).expect(q[0],q[1],0.);
+    f.settle(look,257);
+    f.depths(true).expect(q[0],q[1],0.);
+}

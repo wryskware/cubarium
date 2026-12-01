@@ -16,7 +16,7 @@ fn cached_free_camera_and_strip_survive_resize_and_switch_back() {
         let mut flight = ReadbackRing::new(&sink.gpu,sink.renderer.raster_size(),1).unwrap();
         assert!(flight.submit_source(&sink.gpu,&mut sink.renderer,(),0).unwrap());
         let mut pixels = Vec::new();
-        flight.drain_source(&sink.gpu,&mut sink.renderer,|_,rows| pixels=grab(rows)).unwrap();
+        flight.drain_source_rows(&sink.gpu,&mut sink.renderer,|_,rows| pixels=grab(rows)).unwrap();
         assert!(!pixels.is_empty());
         pixels
     };
