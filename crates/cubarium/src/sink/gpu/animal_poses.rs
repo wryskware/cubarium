@@ -123,7 +123,13 @@ impl Pair {
         if self.generation != sample.generation || self.newest.as_ref().is_some_and(|s| s.sequence >= sample.sequence) {
             return;
         }
-        if !self.newest.as_ref().is_some_and(|s| s.tick == sample.tick) {
+        // A sample at the newest one's tick replaces it, with one exception (EDITOR-VANISH): a
+        // still sample (an edit with the world not running) never replaces a running one. A
+        // presenter that has not played the running one yet then plays both, in order, so what
+        // left while the world ran still fades and what the edit removed goes at once.
+        let same_tick = self.newest.as_ref().is_some_and(|s| s.tick == sample.tick);
+        let edit_after_run = self.newest.as_ref().is_some_and(|s| !s.still && sample.still);
+        if !same_tick || edit_after_run {
             self.previous = self.newest.take();
         }
         sample.meter("pose_published", 0);
