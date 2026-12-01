@@ -111,3 +111,86 @@ fn the_capture_tools_settled_frame_is_the_apps_picture_at_the_camera_asked() {
     live.close();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The real session save/load and install commands reach the live pack thread
+/// and presenter. A known raised slab changes every floor pick in a top-down
+/// crop. Reloading restores the low floor, including its material.
+#[test]
+fn one_light_live_session_reloads_the_saved_floor_after_replacement() {
+    use cubarium_gpu::wgpu_backend::mesh_core::ShadeCap;
+    use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, Primary};
+    use cubarium_session::{Prepared, SimParams};
+
+    let dir = std::env::temp_dir().join(format!("one-light-session-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let config = dir.join("scene.toml");
+    std::fs::write(&config, "px_per_voxel = 4\nlighting = \"lit\"\ntextures = false\nvine_tiles = false\n[light]\nshade_cap_texels = 1\none_light_full_px = 0.8\nsky_fade_s = 0.0\n").unwrap();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let floor = |height, material| {
+        let c = Config { width: 48, height: 16, depth: 24, topology: Topology::Ring, ..Default::default() };
+        let mut w = World::empty(c.clone());
+        for x in 0..i64::from(c.width) {
+            for z in 0..c.depth {
+                for y in 0..=height {
+                    w.apply(Command::SetMaterial { x, y, z, material: if y == 0 { Material::Bedrock } else { material } });
+                }
+            }
+        }
+        (w, Flora::new(FloraConfig::default()), Fauna::new(FaunaConfig::default()))
+    };
+    let (w, f, a) = floor(2, Material::Soil);
+    let size = (47, 31);
+    let mut live = Live::open(&config, &root, size, w, f, a, false).unwrap();
+    let limit = Duration::from_secs(30);
+    let saved = dir.join("saved");
+    let mut initial = None;
+    for (index, height) in [2, 6, 2].into_iter().enumerate() {
+        if index > 0 {
+            live.latest = None;
+            live.generation += 1; // Reject any old generation already in the mailbox.
+            if index == 1 {
+                let (world, flora, fauna) = floor(height, Material::Rock);
+                live.session.install(Prepared { world, flora, fauna, label: "raised slab".into(), exec: SimParams::default() });
+            } else {
+                live.session.load_blocking(&saved, limit).expect("session loaded the saved floor");
+            }
+            live.session.console("p on");
+        }
+        let frame = live.settled(Duration::ZERO, Duration::ZERO, limit).expect("free frame of this generation");
+        assert_eq!(frame.generation, (index+1) as u64);
+        live.pause_at(None, limit).unwrap();
+        if index == 0 { live.session.save_blocking(&saved, limit).expect("session saved the low floor"); }
+        live.host.with_frozen_free_frame(|gpu, renderer, core, mut look| {
+            look.water = false;
+            look.life = false;
+            look.haze = false;
+            let s = renderer.params().s as f32;
+            let view = CoreCamera::orthographic([24.03125, 4.0, 12.046875], 0.0, 90.0, size.1 as f32 / (s * 0.5)).view(size);
+            for samples in [1, 4, 8] {
+                look.primary = Primary::Mesh { samples };
+                core.use_configured_shade_cap();
+                let (rgba, _) = core.render(gpu, renderer, &view, look, size)?;
+                let surface = core.read_surface(gpu)?;
+                core.set_shade_cap(ShadeCap::OFF);
+                let (exact, _) = core.render(gpu, renderer, &view, look, size)?;
+                assert!(surface == core.read_surface(gpu)?, "session generation {index}, {samples}x: picks changed");
+                for hit in &surface {
+                    assert_eq!((hit[1] & 7, (hit[0] >> 12) & 511), (1, height), "expected slab top");
+                }
+                // A flat, untextured slab under uniform light has the same
+                // radiance whichever of its covered texels supplies the light.
+                assert!(rgba == exact, "generation {index}, {samples}x: slab colour changed");
+                if samples == 4 {
+                    match index {
+                        0 => initial = Some(surface),
+                        1 => assert!(initial.as_ref() != Some(&surface)),
+                        _ => assert!(initial.as_ref() == Some(&surface), "load did not restore the original picks"),
+                    }
+                }
+            }
+            Ok(())
+        }).unwrap();
+    }
+    live.close();
+    std::fs::remove_dir_all(dir).unwrap();
+}

@@ -494,6 +494,14 @@ fn moving_the_camera_by_whole_pixels_moves_the_shadow_edge_exchange_with_it() {
     translation_case(&mut rig, SunPath::March, &|r: &Rig| r.core(), 0.5);
 }
 
+/// Bilinear linear-light intensity at screen coordinates measured from pixel centres.
+fn shadow_green(pic: &Pic, x: f32, y: f32) -> f32 {
+    let (i, j) = (x.floor() as u32, y.floor() as u32);
+    let read = |u, v| pic.lin[(v * pic.size.0 + u) as usize][1];
+    let row = |v| read(i, v) + x.fract() * (read(i + 1, v) - read(i, v));
+    row(j) + y.fract() * (row(j + 1) - row(j))
+}
+
 /// A wall of height six above a flat floor casts one straight shadow. Its outer
 /// edge is the top of the wall projected along the sun ray onto the floor. Use
 /// that construction to select a strip of uniform soil, and the exact picture's
@@ -526,7 +534,10 @@ fn shadow_edges_move_at_most_half_the_projected_face() {
                 // Gradient of floor z per screen pixel. The perpendicular distance
                 // between the two projected z-edges of a unit floor face is 1/|grad|.
                 let z0 = floor_z(0.5, 0.5);
-                let grad = (floor_z(1.5, 0.5) - z0).hypot(floor_z(0.5, 1.5) - z0);
+                let dx = floor_z(1.5, 0.5) - z0;
+                let dy = floor_z(0.5, 1.5) - z0;
+                let grad = dx.hypot(dy);
+                let normal = [slope.signum() * dx / grad, slope.signum() * dy / grad];
                 let half_face_px = 0.5 / grad;
                 for samples in [4, 8] {
                     let mut look = look(samples, SunPath::March);
@@ -540,31 +551,40 @@ fn shadow_edges_move_at_most_half_the_projected_face() {
                         continue;
                     }
                     let mut worst = (0.0, 0);
+                    let mut profiles = 0;
                     for y in 0..size.1 {
-                        let mut strip: Vec<_> = (0..size.0).map(|x| {
-                            let i = (y * size.0 + x) as usize;
-                            let distance = (floor_z(x as f32 + 0.5, y as f32 + 0.5) - edge_z) * slope.signum();
-                            (distance, old.lin[i][1], new.lin[i][1])
-                        }).filter(|q| q.0.abs() <= 2.0).collect();
-                        strip.sort_by(|a,b| a.0.total_cmp(&b.0));
-                        let dark = strip.first().unwrap();
-                        let light = strip.last().unwrap();
-                        assert!(dark.0 < -1.0 && light.0 > 1.0 && light.1 - dark.1 > 0.03,
-                            "missing exact plateaus at {yaw}/{pitch}, slope {slope}, row {y}: {dark:?}, {light:?}");
-                        let half = (dark.1 + light.1) * 0.5;
-                        let crossing = |new_rule| {
-                            let mut hits = strip.windows(2).filter_map(|w| {
-                                let [a,b] = [w[0], w[1]];
-                                let (v,u) = if new_rule { (a.2,b.2) } else { (a.1,b.1) };
-                                (v < half && u >= half).then(|| a.0 + (b.0-a.0)*(half-v)/(u-v))
-                            });
-                            let z = hits.next().expect("missing shadow edge");
-                            assert!(hits.next().is_none(), "extra shadow edge");
-                            z
+                        // Follow the screen normal through the geometric edge. A
+                        // horizontal scan scaled by an angle can mistake stair steps
+                        // in the sampled contour for displacement along this normal.
+                        let x = (edge_z - floor_z(0.5, y as f32 + 0.5)) / dx;
+                        let at = |t: f32| [x + t * normal[0], y as f32 + t * normal[1]];
+                        let reach = 1.75 / grad;
+                        if [-reach, reach].iter().any(|&t| {
+                            let [x, y] = at(t);
+                            x < 0.0 || y < 0.0 || x >= (size.0-1) as f32 || y >= (size.1-1) as f32
+                        }) { continue; } // Both plateaus must be on the picture.
+                        profiles += 1;
+                        let green = |pic: &Pic, t| {
+                            let [x, y] = at(t);
+                            shadow_green(pic, x, y)
                         };
-                        let shift = (crossing(true) - crossing(false)).abs() / grad;
+                        let dark = green(&old, -reach);
+                        let light = green(&old, reach);
+                        assert!(light-dark > 0.03, "missing exact plateaus, {yaw}/{pitch}, row {y}");
+                        let half = (dark + light) * 0.5;
+                        let crossing = |pic: &Pic| {
+                            let (mut lo, mut hi) = (-reach, reach);
+                            assert!(green(pic, lo) < half && green(pic, hi) > half, "missing shadow");
+                            for _ in 0..20 {
+                                let mid = (lo + hi) * 0.5;
+                                if green(pic, mid) < half { lo = mid; } else { hi = mid; }
+                            }
+                            (hi + lo) * 0.5
+                        };
+                        let shift = (crossing(&new) - crossing(&old)).abs();
                         if shift > worst.0 { worst = (shift, y); }
                     }
+                    assert!(profiles >= 3, "too little of the edge on screen");
                     if worst.0 > half_face_px {
                         save_pair(&format!("edge-{slope}-{yaw}-{px}-{samples}"), ("exact", &old), ("face", &new));
                         failures.push(format!("{samples}x, slope {slope}, yaw {yaw}, pitch {pitch}, {px} px, row {}: edge moved {:.4} px, bound {half_face_px:.4} px", worst.1, worst.0));
@@ -691,10 +711,14 @@ fn full_screen_blend_case(rig: &mut Rig, sun: SunPath, make: &dyn Fn(&Rig) -> Re
             let tag = format!("{samples}x on {size:?}");
             let view = down([20.0, 2.0, 12.0], 2.0 / 3.0, size, [0.03125, 0.03125]);
             // Sample x span is 3/4 px (4x) or 7/8 px (8x), both wider than a texel.
+            let mut expected_other = 0;
             for y in 0..size.1 {
                 for x in 0..size.0 {
-                    let ts = pixel_texels(&view, samples, x, y).expect("fixture sample on a grid edge");
-                    assert_eq!(ts.iter().any(|t| *t != ts[0]), samples > 1, "{tag} at {x},{y}");
+                    let mut ts = pixel_texels(&view, samples, x, y).expect("fixture sample on a grid edge");
+                    ts.sort_unstable();
+                    ts.dedup();
+                    assert_eq!(ts.len() > 1, samples > 1, "{tag} at {x},{y}");
+                    expected_other += ts.len() as u32 - 1;
                 }
             }
             rig.load(&Scene::empty().floor());
@@ -710,6 +734,10 @@ fn full_screen_blend_case(rig: &mut Rig, sun: SunPath, make: &dyn Fn(&Rig) -> Re
             core.rebuild_bricks(&rig.gpu).unwrap();
             let new = draw(rig, &mut core, &view, look, size, Rule::New);
             let n = size.0 * size.1;
+            // A missing invocation leaves only the main sample in the pixel's
+            // radiance. With every pixel complete, any double invocation must add
+            // at least one surplus other texel to the independently counted total.
+            assert_eq!(new.counts.other, expected_other, "{tag}: executed extra texels");
             if samples > 1 {
                 assert_eq!(new.counts.listed, n, "{tag}: list length");
                 let list = core.mesh.as_ref().unwrap().test_extra_list();
