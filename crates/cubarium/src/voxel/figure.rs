@@ -1647,7 +1647,15 @@ struct Live {
     step: Option<(i64, i64, f64)>,
     /// Gone from the newest tick since then: it fades out from `last`.
     gone: Option<f64>,
+    drawn: bool,
+    awaiting_departure_frame: bool,
     last: Spec,
+}
+
+pub(crate) struct RosterChange {
+    pub at: f64,
+    pub still: bool,
+    pub reset: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -1723,6 +1731,20 @@ impl FigureTrack {
     /// still: a figure that left is dropped at once and one that came is drawn whole at once,
     /// with no fade. A figure already fading out keeps its fade.
     pub fn push_as(&mut self, tick: u64, specs: &[Spec], now_s: f64, still: bool) {
+        self.push_roster(tick, specs, now_s, still, false, |_| None);
+    }
+
+    pub(crate) fn push_poses(
+        &mut self, tick: u64, specs: &[Spec], now_s: f64, still: bool,
+        change: impl Fn((u64, u8)) -> Option<RosterChange>,
+    ) {
+        self.push_roster(tick, specs, now_s, still, true, change);
+    }
+
+    fn push_roster(
+        &mut self, tick: u64, specs: &[Spec], now_s: f64, still: bool, handoff: bool,
+        change: impl Fn((u64, u8)) -> Option<RosterChange>,
+    ) {
         if self.cur.as_ref().is_some_and(|c| tick < c.tick) {
             // Another world, or this one reloaded: nothing carries over.
             self.prev = None;
@@ -1737,10 +1759,18 @@ impl FigureTrack {
         let mut seen = rustc_hash::FxHashSet::default();
         for s in specs {
             seen.insert(s.key);
+            let arrival = change(s.key);
+            if arrival.as_ref().is_some_and(|a| a.reset) {
+                self.live.remove(&s.key);
+            }
             match self.live.get_mut(&s.key) {
                 Some(l) => {
                     if l.gone.is_some() {
                         l.gone = None;
+                        l.awaiting_departure_frame = false;
+                    }
+                    if arrival.as_ref().is_some_and(|a| a.still) {
+                        l.born = None;
                     }
                     if l.glide.is_some_and(|(_, at)| now_s - at >= self.cfg.swap_s) {
                         l.glide = None;
@@ -1757,15 +1787,18 @@ impl FigureTrack {
                     l.last = s.clone();
                 }
                 None => {
+                    let (at, still) = arrival.map_or((now_s, still), |a| (a.at, a.still));
                     self.live.insert(
                         s.key,
                         Live {
-                            born: (started && !still).then_some(now_s),
+                            born: (started && !still).then_some(at),
                             model: s.model,
                             swap: None,
                             glide: None,
                             step: None,
                             gone: None,
+                            drawn: false,
+                            awaiting_departure_frame: false,
                             last: s.clone(),
                         },
                     );
@@ -1774,13 +1807,18 @@ impl FigureTrack {
         }
         let fade = self.cfg.fade_s;
         self.live.retain(|k, l| {
-            if !seen.contains(k) && l.gone.is_none() {
-                if still {
-                    return false;
+            if !seen.contains(k) {
+                let departure = change(*k);
+                if l.gone.is_none() || departure.is_some() {
+                    let (at, still) = departure.map_or((now_s, still), |d| (d.at, d.still));
+                    if still || (handoff && !l.drawn) {
+                        return false;
+                    }
+                    l.gone = Some(at);
+                    l.awaiting_departure_frame = handoff && fade > 0.0;
                 }
-                l.gone = Some(now_s);
             }
-            l.gone.is_none_or(|g| now_s - g < fade)
+            l.awaiting_departure_frame || l.gone.is_none_or(|g| now_s - g < fade)
         });
         if !replace {
             self.prev = self.cur.take();
@@ -1830,7 +1868,12 @@ impl FigureTrack {
                     (b, pos, axes, alpha)
                 }
                 _ => {
-                    let g = l.gone.unwrap_or(now_s);
+                    let mut g = l.gone.unwrap_or(now_s);
+                    if std::mem::take(&mut l.awaiting_departure_frame) && now_s - g >= cfg.fade_s {
+                        // A stalled presenter still owes a fade to a figure it showed alive.
+                        g = now_s;
+                        l.gone = Some(g);
+                    }
                     let alpha = 1.0 - blend_weight(now_s - g, cfg.fade_s);
                     if alpha <= 0.0 {
                         continue;
@@ -1990,6 +2033,7 @@ impl FigureTrack {
                 alpha,
                 highlight: highlight.filter(|h| h.0 == key.0).map_or(0.0, |h| h.1),
             });
+            l.drawn |= alpha > 0.0;
         }
         (frame, picks)
     }

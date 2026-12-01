@@ -1733,7 +1733,7 @@ impl Shared {
                 if sink.renderer.world_inputs().is_some() { return; }
             }
             sink.feed_figures = Some((sample.models.clone(), sample.revision));
-            track.push_as(sample.tick, &sample.specs, sample.sim_s, sample.still);
+            sample.play(track);
             sink.figure_tick = None;
             sink.packer.fine_animals.clone_from(&sample.fine);
             if let Some(feed) = &mut sink.feed_world {

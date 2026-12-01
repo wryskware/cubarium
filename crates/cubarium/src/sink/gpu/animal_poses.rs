@@ -1,15 +1,66 @@
 //! Complete animal samples. A world owns one interner and pose history. The session
-//! replaces the waiting roster, the worker replaces the newest pair, and the presenter
+//! posts the latest roster, the worker publishes a bounded queue, and the presenter
 //! alone consumes model ranges and advances FigureTrack.
 use super::{PackLane, meter_on};
 use crate::voxel::{Lighting, VoxelConfig, animal::Animals, figure::{self, FigureModels, RigDraw, Spec}, model::ModelLibrary};
 use cubarium_voxel::{Config, Ledger, Material, TICK_HZ, VoxelView};
 use cubarium_voxel_fauna::{Animal, FaunaConfig, FaunaView};
+use rustc_hash::{FxHashMap, FxHashSet};
+use std::hash::Hash;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
 type Emitters = Arc<[([u32; 3], [f32; 3])]>;
+type FigureKey = (u64, u8);
+
+#[derive(Clone, Copy)]
+struct Edge {
+    tick: u64,
+    still: bool,
+    arrived: bool,
+}
+
+#[derive(Clone, Copy)]
+struct Change {
+    first_arrived: bool,
+    last: Edge,
+    removed_while_still: bool,
+}
+
+#[derive(Clone, Default)]
+struct Changes<K>(FxHashMap<K, Change>);
+
+impl<K: Copy + Eq + Hash> Changes<K> {
+    fn between(before: &FxHashSet<K>, after: &FxHashSet<K>, tick: u64, still: bool) -> Self {
+        let mut changes = FxHashMap::default();
+        for (keys, arrived) in [(before.difference(after), false), (after.difference(before), true)] {
+            for &key in keys {
+                let edge = Edge { tick, still, arrived };
+                changes.insert(key, Change { first_arrived: arrived, last: edge, removed_while_still: !arrived && still });
+            }
+        }
+        Self(changes)
+    }
+
+    /// A discarded roster contributes each figure's own arrival or departure to the
+    /// surviving roster, with its original clock and mode; an entirely unseen life can
+    /// be elided. Only keys in the range's starting and ending rosters need space.
+    fn prepend(&mut self, mut earlier: Self) {
+        for (key, later) in self.0.drain() {
+            if let Some(change) = earlier.0.get_mut(&key) {
+                change.last = later.last;
+                change.removed_while_still |= later.removed_while_still;
+                if change.first_arrived && !change.last.arrived {
+                    earlier.0.remove(&key);
+                }
+            } else {
+                earlier.0.insert(key, later);
+            }
+        }
+        *self = earlier;
+    }
+}
 
 // The timestamp is taken on the simulation thread, before either lane can stall.
 struct Input {
@@ -18,17 +69,21 @@ struct Input {
     tick: u64,
     animals: Vec<Animal>,
     config: FaunaConfig,
-    /// EDITOR-VANISH: posted with the world not running ([`Sample::still`]).
     still: bool,
+    changes: Changes<u64>,
 }
 
 impl Input {
-    fn capture(sequence: u64, tick: u64, fauna: FaunaView<'_>, still: bool) -> Self {
-        Self { sequence, tick, at: Instant::now(), animals: fauna.animals.to_vec(), config: fauna.config.clone(), still }
+    fn capture(sequence: u64, tick: u64, fauna: FaunaView<'_>, still: bool, previous: &mut FxHashSet<u64>) -> Self {
+        let at = Instant::now();
+        let ids = fauna.animals.iter().map(|a| a.id).collect();
+        let changes = Changes::between(previous, &ids, tick, still);
+        *previous = ids;
+        Self { sequence, tick, at, animals: fauna.animals.to_vec(), config: fauna.config.clone(), still, changes }
     }
 }
 
-#[cfg_attr(test, derive(Clone))]
+#[derive(Clone)]
 pub(super) struct Sample {
     pub generation: u64,
     pub sequence: u64,
@@ -42,10 +97,10 @@ pub(super) struct Sample {
     pub specs: Vec<Spec>,
     pub fine: Vec<super::super::FineAnimal>,
     pub emitters: Emitters,
-    /// EDITOR-VANISH: every change since the sample before was made with the world not
-    /// running: the figures it drops or adds leave or come at once
-    /// ([`FigureTrack::push_as`](figure::FigureTrack::push_as)).
+    /// Mode of the post itself. A coalesced change carries the mode of its own post.
     pub still: bool,
+    changes: Changes<FigureKey>,
+    animal_changes: Changes<u64>,
 }
 
 pub(super) struct Producer {
@@ -57,6 +112,7 @@ pub(super) struct Producer {
     // history never allocates a world-sized stamp grid or borrows simulation terrain.
     pose_space: Config,
     dims: (u32, u32, u32, bool),
+    initial_ids: FxHashSet<u64>,
 }
 
 impl Producer {
@@ -73,11 +129,25 @@ impl Producer {
             history, lib, published_models: Arc::new(models.clone()), models,
             pose_space: Config { width: 1, height: 1, depth: 1, ..world.clone() },
             dims: (world.width, world.height, world.depth, world.wrap().wrap_z),
+            initial_ids: FxHashSet::default(),
         }
     }
 
     pub fn initial(&mut self, tick: u64, fauna: FaunaView<'_>) -> Sample {
+        self.initial_ids = fauna.animals.iter().map(|a| a.id).collect();
         self.build(0, 1, tick, Instant::now(), fauna)
+    }
+
+    fn build_input(&mut self, generation: u64, roster: Input) -> Sample {
+        let fauna = FaunaView {
+            tick: roster.tick, config: &roster.config, animals: &roster.animals,
+            clutches: &[], larvae: &cubarium_voxel_fauna::larva::NO_LARVAE,
+            ledger: &Default::default(), colony_events: &[],
+        };
+        let mut sample = self.build(generation, roster.sequence, roster.tick, roster.at, fauna);
+        sample.still = roster.still;
+        sample.animal_changes = roster.changes;
+        sample
     }
 
     fn build(&mut self, generation: u64, sequence: u64, tick: u64, at: Instant, fauna: FaunaView<'_>) -> Sample {
@@ -99,6 +169,7 @@ impl Producer {
         Sample {
             generation, sequence, at, tick, sim_s: tick as f64 / f64::from(TICK_HZ),
             revision, models: self.published_models.clone(), specs, fine, emitters, still: false,
+            changes: Changes::default(), animal_changes: Changes::default(),
         }
     }
 }
@@ -106,26 +177,18 @@ impl Producer {
 /// **The pose hand-off** between the worker and the presenter (EDITOR-VANISH-FIX2): the
 /// samples a presenter may still need, oldest first, compacted as they come.
 ///
-/// A still sample's flag is true only against the sample published just before it (its
-/// predecessor), so the presenter may draw its changes at once only from its predecessor's
-/// world. The queue therefore never drops a still sample's predecessor before the presenter
-/// has played it, and hands samples over in order, at most two a frame (the newest waits a
-/// frame when more are due). What it may drop: a sample replaced at its tick by one of the
-/// same kind (both running or both still: their changes compose), the oldest of three
-/// running samples in a row (running changes compose and every departure in them fades), and
-/// what the presenter has played (it says so each frame, [`Pair::after`]), the newest two
-/// aside. So whatever posts land between two frames, what left while the world ran fades,
-/// what a paused edit removed or added shows at once, and no sample plays twice or out of
-/// order. A presenter that stops asking keeps at most [`HELD`] samples: past that the oldest
-/// go, and with them the edits that followed them, whose changes then reach it inside a
-/// running change and fade.
+/// Up to two samples are handed out in order each frame. Keep the two interpolation
+/// endpoints and protect the samples being staged until the next request. Fold each
+/// other unplayed sample that is dropped into its successor.
 #[derive(Default)]
 pub(super) struct Pair {
     generation: u64,
     queue: std::collections::VecDeque<Arc<Sample>>,
     /// The newest sequence the presenter of this world said it played ([`Pair::after`]).
     played: std::cell::Cell<u64>,
+    offered: std::cell::Cell<[u64; 2]>,
     /// The queue's newest sample (its back), kept beside it for the tests that edit it.
+    #[cfg(test)]
     newest: Option<Arc<Sample>>,
 }
 
@@ -142,32 +205,51 @@ impl Pair {
     }
 
     fn publish(&mut self, sample: Sample) {
+        self.publish_with_limit(sample, HELD);
+    }
+
+    fn publish_with_limit(&mut self, mut sample: Sample, limit: usize) {
         if self.generation != sample.generation || self.queue.back().is_some_and(|s| s.sequence >= sample.sequence) {
             return;
         }
         sample.meter("pose_published", 0);
-        // A sample at the newest one's tick replaces it only when both ran or both are still
-        // (EDITOR-VANISH): a still one never replaces a running one, nor a running one a
-        // still one, so a presenter that has not played the first plays both, in order.
-        if self.queue.back().is_some_and(|s| s.tick == sample.tick && s.still == sample.still) {
-            self.queue.pop_back();
+        if let Some(previous) = self.queue.back() {
+            sample.record_changes(previous);
         }
+        let merge = self.queue.back().is_some_and(|s| {
+            s.tick == sample.tick && s.still == sample.still && !self.offered.get().contains(&s.sequence)
+        });
         self.queue.push_back(Arc::new(sample));
+        if merge {
+            self.compact(self.queue.len() - 2);
+        }
         let n = self.queue.len();
-        if n >= 3 && self.queue.range(n - 3..).all(|s| !s.still) {
-            self.queue.remove(n - 3);
+        if n >= 3 && self.queue.range(n - 3..).all(|s| !s.still)
+            && !self.offered.get().contains(&self.queue[n - 3].sequence)
+        {
+            self.compact(n - 3);
         }
         let played = self.played.get();
         while self.queue.len() > 2 && self.queue.front().is_some_and(|s| s.sequence <= played) {
             self.queue.pop_front();
         }
-        while self.queue.len() > HELD {
-            self.queue.pop_front();
-            while self.queue.len() > 2 && self.queue.front().is_some_and(|s| s.still) {
-                self.queue.pop_front();
-            }
+        while self.queue.len() > limit {
+            let oldest = self.queue.iter().position(|s| !self.offered.get().contains(&s.sequence))
+                .expect("at most two samples are being staged");
+            self.compact(oldest);
         }
-        self.newest = self.queue.back().cloned();
+        #[cfg(test)]
+        {
+            self.newest = self.queue.back().cloned();
+        }
+    }
+
+    fn compact(&mut self, index: usize) {
+        let discarded = self.queue.remove(index).expect("sample to compact");
+        if discarded.sequence > self.played.get() {
+            let earlier = Arc::try_unwrap(discarded).map_or_else(|s| s.changes.clone(), |s| s.changes);
+            Arc::make_mut(&mut self.queue[index]).changes.prepend(earlier);
+        }
     }
 
     /// The presenter's call each frame, `sequence` the last sample it played: the samples
@@ -178,11 +260,15 @@ impl Pair {
             self.played.set(self.played.get().max(sequence));
         }
         let mut due = self.queue.iter().filter(|s| s.generation == generation && s.sequence > sequence);
-        match (due.next(), due.next()) {
+        let samples = match (due.next(), due.next()) {
             (None, _) => [None, None],
             (Some(a), None) => [None, Some(a.clone())],
             (Some(a), Some(b)) => [Some(a.clone()), Some(b.clone())],
+        };
+        if generation == self.generation {
+            self.offered.set(samples.each_ref().map(|s| s.as_ref().map_or(0, |s| s.sequence)));
         }
+        samples
     }
 }
 
@@ -191,12 +277,14 @@ pub(super) struct Worker {
     handle: Option<JoinHandle<()>>,
     generation: u64,
     sequence: u64,
+    previous_ids: FxHashSet<u64>,
 }
 
 impl Worker {
     pub fn start(mut producer: Producer, generation: u64, output: Arc<Mutex<Pair>>) -> std::io::Result<Self> {
         let lane = Arc::new(PackLane::<Input>::default());
         let input = lane.clone();
+        let previous_ids = std::mem::take(&mut producer.initial_ids);
         let handle = std::thread::Builder::new().name("cubarium-animal-poses".into()).spawn(move || {
             loop {
                 let mut pending = input.moved.wait_while(input.lock(), |l| !l.quit && l.posted.is_none())
@@ -204,31 +292,27 @@ impl Worker {
                 if pending.quit { break; }
                 let roster = pending.posted.take().expect("a posted pose roster");
                 drop(pending);
-                let fauna = FaunaView {
-                    tick: roster.tick, config: &roster.config, animals: &roster.animals,
-                    clutches: &[], larvae: &cubarium_voxel_fauna::larva::NO_LARVAE,
-                    ledger: &Default::default(), colony_events: &[],
-                };
-                let mut sample = producer.build(generation, roster.sequence, roster.tick, roster.at, fauna);
-                sample.still = roster.still;
+                let sample = producer.build_input(generation, roster);
                 output.lock().unwrap_or_else(|e| e.into_inner()).publish(sample);
             }
         })?;
-        Ok(Self { lane, handle: Some(handle), generation, sequence: 1 })
+        Ok(Self { lane, handle: Some(handle), generation, sequence: 1, previous_ids })
     }
 
-    /// `still`: EDITOR-VANISH, posted with the world not running. A roster it replaces before
-    /// the worker took it that was not still makes this one not still either (its changes
-    /// were made while the world ran, and a figure that left then fades as it does today).
+    /// `still` marks an edit to a world that was paused when the roster changed.
     pub fn post(&mut self, generation: u64, tick: u64, fauna: FaunaView<'_>, still: bool) {
         if self.generation != generation { return; }
         self.sequence += 1;
-        let mut input = Input::capture(self.sequence, tick, fauna, still);
-        if let Some(waiting) = &self.lane.lock().posted {
-            input.still &= waiting.still;
-        }
+        let mut input = Input::capture(self.sequence, tick, fauna, still, &mut self.previous_ids);
         let at = input.at;
-        self.lane.post(input);
+        let mut lane = self.lane.lock();
+        if lane.quit { return; }
+        if let Some(waiting) = lane.posted.take() {
+            input.changes.prepend(waiting.changes);
+        }
+        lane.posted = Some(input);
+        drop(lane);
+        self.lane.moved.notify_all();
         if meter_on() {
             super::meter_event("pose_post", at.elapsed().as_secs_f64() * 1000.0, 0.0);
         }
@@ -245,6 +329,30 @@ impl Drop for Worker {
 }
 
 impl Sample {
+    fn record_changes(&mut self, previous: &Self) {
+        let before = previous.specs.iter().map(|s| s.key).collect::<FxHashSet<_>>();
+        let after = self.specs.iter().map(|s| s.key).collect::<FxHashSet<_>>();
+        self.changes = Changes::between(&before, &after, self.tick, self.still);
+        let animal_changes = std::mem::take(&mut self.animal_changes);
+        for &key in before.union(&after) {
+            if let Some(&change) = animal_changes.0.get(&key.0)
+                && change.last.arrived == after.contains(&key)
+            {
+                self.changes.0.insert(key, Change { first_arrived: !before.contains(&key), ..change });
+            }
+        }
+    }
+
+    pub(super) fn play(&self, track: &mut figure::FigureTrack) {
+        track.push_poses(self.tick, &self.specs, self.sim_s, self.still, |key| {
+            self.changes.0.get(&key).map(|change| figure::RosterChange {
+                at: change.last.tick as f64 / f64::from(TICK_HZ),
+                still: change.last.still,
+                reset: change.removed_while_still,
+            })
+        });
+    }
+
     pub fn meter(&self, event: &str, skipped: u64) {
         if meter_on() {
             let wall_s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64();

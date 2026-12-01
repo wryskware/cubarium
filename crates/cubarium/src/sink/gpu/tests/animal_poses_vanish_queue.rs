@@ -58,7 +58,7 @@ impl Presenter {
 
     fn play(&mut self, s: &Sample) {
         assert!(s.sequence > self.played, "replayed or out of order: {} after {}", s.sequence, self.played);
-        self.track.push_as(s.tick, &s.specs, s.sim_s, s.still);
+        s.play(&mut self.track);
         self.played = s.sequence;
     }
 
@@ -84,7 +84,9 @@ fn vanish_queue_generated_departures_match_play_every_post() {
     let f = Fixture::new();
     // Five posts, each removing a different body. Enumerate still / same-tick
     // running / next-tick running. Vary zero through three calls at every gap,
-    // including a second request on the same frame clock.
+    // including a second request on the same frame clock. Vary worker pickup at
+    // the gaps without a frame, and use a smaller queue to force overflow in
+    // these short schedules. The exact 16-post boundary is exercised below.
     for kinds in 0..3u32.pow(5) {
         for frames in 0..4u32.pow(4) {
             let initial = f.post(1, 10, false, 1..=6);
@@ -94,19 +96,33 @@ fn vanish_queue_generated_departures_match_play_every_post() {
             let mut reference = Presenter::new(&f);
             let mut unbounded = vec![initial];
             actual.frame(&queue, 10, &f);
+            reference.play(&unbounded[0]);
+            reference.draw(10, &f);
             let (mut tick, mut kind_digits, mut frame_digits) = (10, kinds, frames);
             let mut seen_leaving = BTreeSet::new();
             let mut removals = Vec::new();
+            let mut input = None::<Changes<u64>>;
+            let mut previous = (1..=6).collect();
             for id in 1..=5 {
                 let still = kind_digits % 3 == 0;
                 tick += u64::from(kind_digits % 3 == 2);
                 kind_digits /= 3;
-                let post = f.post(id + 1, tick, still, id + 1..=6);
+                let mut post = f.post(id + 1, tick, still, id + 1..=6);
                 removals.push((id, still));
-                queue.publish(post.clone());
-                unbounded.push(post);
+                unbounded.push(post.clone());
                 let calls = if id == 5 { 6 } else { frame_digits % 4 };
                 frame_digits /= 4;
+                let ids = (id + 1..=6).collect();
+                post.animal_changes = Changes::between(&previous, &ids, tick, still);
+                previous = ids;
+                if let Some(waiting) = input.take() {
+                    post.animal_changes.prepend(waiting);
+                }
+                if calls == 0 && (kinds ^ frames ^ id as u32) & 1 == 0 {
+                    input = Some(post.animal_changes);
+                    continue;
+                }
+                queue.publish_with_limit(post, 3);
                 for _ in 0..calls {
                     let ids = actual.frame(&queue, tick, &f);
                     for &(removed, by_edit) in &removals {
@@ -120,7 +136,7 @@ fn vanish_queue_generated_departures_match_play_every_post() {
                     }
                 }
             }
-            for post in unbounded {
+            for post in unbounded.into_iter().skip(1) {
                 reference.play(&post);
             }
             assert_eq!(actual.played, 6, "did not drain, kinds {kinds}, frames {frames}");
@@ -134,44 +150,48 @@ fn vanish_queue_generated_departures_match_play_every_post() {
 }
 
 #[test]
-fn vanish_queue_running_birth_then_death_at_the_same_tick_still_leaves_a_fade() {
+fn vanish_queue_running_death_at_the_birth_tick_fades_only_what_can_be_seen() {
     check_transient_departure(11, false);
 }
 
 #[test]
-fn vanish_queue_running_birth_then_death_over_three_running_posts_still_leaves_a_fade() {
+fn vanish_queue_running_death_across_three_posts_still_fades_a_drawn_animal() {
     check_transient_departure(12, true);
 }
 
 fn check_transient_departure(death_tick: u64, third_post: bool) {
     let f = Fixture::new();
-    let initial = f.post(1, 10, false, []);
-    let birth = f.post(2, 11, false, [1]);
+    let initial = f.post(1, 10, false, [2]);
+    let birth = f.post(2, 11, false, [1, 2]);
     let death = f.post(3, death_tick, false, []);
     let mut pair = Pair::default();
-    pair.reset(1, Some(initial.clone()));
+    pair.reset(1, Some(initial));
     let mut actual = Presenter::new(&f);
-    let mut reference = Presenter::new(&f);
+    assert_eq!(actual.frame(&pair, 10, &f), BTreeSet::from([2]));
+    // Acknowledge the first draw before stalling.
     actual.frame(&pair, 10, &f);
-    pair.publish(birth.clone());
-    pair.publish(death.clone());
+    pair.publish(birth);
+    pair.publish(death);
     let mut last_tick = death_tick;
     if third_post {
         last_tick += 1;
         // A quiet third running post can arrive before the reader's next frame.
-        let quiet = f.post(4, last_tick, false, []);
-        pair.publish(quiet.clone());
-        for post in [initial, birth, death, quiet] {
-            reference.play(&post);
-        }
-    } else {
-        for post in [initial, birth, death] {
-            reference.play(&post);
-        }
+        pair.publish(f.post(4, last_tick, false, []));
     }
-    let expected = reference.draw(last_tick, &f);
-    assert_eq!(expected, BTreeSet::from([1]), "the reference shows the departure");
-    assert_eq!(actual.frame(&pair, last_tick, &f), expected, "birth at 11, death at {death_tick}, no intervening frame");
+    actual.frame(&pair, last_tick, &f);
+    let alpha = |p: &mut Presenter, tick, id| {
+        p.track.frame(tick, None, &f.sample.models).0.figures.into_iter()
+            .find(|figure| figure.id == id).map(|figure| figure.alpha)
+    };
+    let half = death_tick as f64 + 2.5 * f64::from(TICK_HZ);
+    let end = death_tick as f64 + 5.01 * f64::from(TICK_HZ);
+    let drawn = alpha(&mut actual, half, 2).expect("the previously drawn animal must fade");
+    assert!((drawn - 0.5).abs() < 1e-6, "the fade starts at the running death");
+    // The transient can be skipped. If drawn it may only be in its fade,
+    // without a full-size flash, and it is gone by the end of that fade.
+    assert!(alpha(&mut actual, last_tick as f64, 1).is_none_or(|a| a < 1.0));
+    assert!(alpha(&mut actual, end, 1).is_none());
+    assert!(alpha(&mut actual, end, 2).is_none());
 }
 
 fn full(f: &Fixture) -> (Pair, Presenter) {
@@ -179,6 +199,7 @@ fn full(f: &Fixture) -> (Pair, Presenter) {
     pair.reset(1, Some(f.post(1, 10, false, [1, 2])));
     let mut presenter = Presenter::new(f);
     assert_eq!(presenter.frame(&pair, 10, f), BTreeSet::from([1, 2]));
+    presenter.frame(&pair, 10, f);
     // A death followed by an edit removing a different animal, then quiet posts.
     for seq in 2..=17 {
         let tick = 10 + seq / 2;
@@ -219,6 +240,7 @@ fn vanish_queue_request_acknowledges_only_played_samples() {
     pair.publish(f.post(4, 12, false, []));
     let mut presenter = Presenter::new(&f);
     presenter.play(&f.post(1, 10, false, [1, 2]));
+    presenter.draw(10, &f);
     assert_eq!(presenter.frame(&pair, 12, &f), BTreeSet::from([1]));
     assert_eq!(presenter.frame(&pair, 12, &f), BTreeSet::from([1]), "same-clock second request");
     assert_eq!(presenter.played, 4);
@@ -230,8 +252,10 @@ fn vanish_queue_stays_bounded_and_reset_discards_stalled_world() {
     let mut pair = Pair::default();
     pair.reset(1, Some(f.post(1, 10, false, [1])));
     for seq in 2..=5 * 60 * u64::from(TICK_HZ) {
-        pair.publish(f.post(seq, 10 + seq / 2, seq % 2 == 1, [1]));
+        pair.publish(f.post(seq, 10 + seq / 2, seq % 2 == 1, [1, seq]));
         assert!(pair.queue.len() <= 16, "held more than 16 posts at {seq}");
+        assert!(pair.queue.iter().all(|s| s.changes.0.len() <= 2),
+            "unseen births and departures accumulated at {seq}");
     }
     assert!(!pair.queue.is_empty());
     pair.reset(2, Some(f.post(1, 0, false, [2])));
@@ -255,13 +279,14 @@ fn vanish_queue_worker_lane_keeps_an_edit_when_run_resumes_before_pickup() {
     let f = Fixture { sample: initial.clone(), width: c.width };
     // Model the worker between pickups. Use its actual post entry point,
     // then pick up exactly the roster the real worker would receive.
-    let mut worker = Worker { lane: Arc::new(PackLane::default()), handle: None, generation: 1, sequence: 1 };
+    let mut worker = Worker {
+        lane: Arc::new(PackLane::default()), handle: None, generation: 1, sequence: 1,
+        previous_ids: [animal].into_iter().collect(),
+    };
     worker.post(1, 10, FaunaView { animals: &[], ..view }, true);
     worker.post(1, 11, FaunaView { animals: &[], ..view }, false);
     let roster = worker.lane.lock().posted.take().expect("the pending roster");
-    let mut newest = producer.build(1, roster.sequence, roster.tick, roster.at,
-        FaunaView { animals: &roster.animals, config: &roster.config, ..view });
-    newest.still = roster.still;
+    let newest = producer.build_input(1, roster);
     let mut pair = Pair::default();
     pair.reset(1, Some(initial));
     let mut presenter = Presenter::new(&f);
