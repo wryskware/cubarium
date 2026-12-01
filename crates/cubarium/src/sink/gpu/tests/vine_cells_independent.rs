@@ -240,7 +240,11 @@ fn vine_mesh_fed_wrap_draws_one_cell_on_the_air_side() {
         // in the ring and 56 / (2 * 6.25 * tan(22.5°)) ≈ 10.82 px in the
         // torus. Allow one pixel at the outline for subpixel edge samples.
         vine_at(&d, &frame, (80, 56), cell, &format!("{topology:?}: the wrapped air cell is centered"));
-        for (i, h) in surface(&d).into_iter().enumerate() {
+        let hits = surface(&d);
+        if topology == Topology::Torus {
+            assert!(hits[offset((80, 56))].unwrap().depth < 12.0, "the near seam is visible");
+        }
+        for (i, h) in hits.into_iter().enumerate() {
             // A perspective torus shows farther laps of the whole world. The seam in
             // this lap is 6.25 voxels from the eye; the next copy is 12 voxels farther.
             if let Some(h) = h.filter(|h| h.kind == 2 && (topology == Topology::Ring || h.depth < 12.0)) {
