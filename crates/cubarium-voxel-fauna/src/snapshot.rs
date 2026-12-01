@@ -1145,6 +1145,7 @@ mod tests {
         rule.birth_interval_s = 7200.0;
         rule.egg_organic = 0.156;
         old.parasite_take_body_per_day = 4.0;
+        old.predation.egg_upkeep_per_s = 3.5e-6; // Former shipped desktop rate.
         old.parasite_switch_radius_m = 2.75; // An authored range survives the update.
         let mut mother = animal(0, 1.0);
         mother.founder = Some(lj);

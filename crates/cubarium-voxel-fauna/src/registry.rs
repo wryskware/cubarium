@@ -1052,7 +1052,9 @@ fn knob_rows() -> Vec<Row> {
         p("wound_heal_per_s", "wound/s", nonneg, "the rate a wound heals; CARE-COSTS (Wrysk 2026-11-02): a half wound closes in 1.5 game days, 0.5 / 10,800 s").search(1e-6, 1e-2).log().prov("decision"),
         p("heal_cost", "organic per wound per body", nonneg, "organic matter a unit of wound costs to heal, per unit of body; CARE-COSTS: +30 % of the Veilhound's awake upkeep at full speed (injury raises metabolism 10-50 %), a half wound 3.6 % of a body").search(0.0, 1.0).prov("derived"),
         p("heal_reserve_floor", "fraction", fraction, "CARE-COSTS: a body heals only from reserve above this fraction of its reserve cap, like nursing's floor (0: down to empty)").prov("decision"),
-        p("egg_upkeep_per_s", "per s", nonneg, "what a dormant egg respires per unit of its own organic matter").search(1e-7, 1e-4).log(),
+        // Pre-C dormant respiration in bare worlds and in the shipped terraria.
+        p("egg_upkeep_per_s", "per s", nonneg, "what a dormant egg respires per unit of its own organic matter")
+            .search(1e-7, 1e-4).log().retired(&[5.0e-6, 3.5e-6]),
         p("alert_s", "s", nonneg, "how long a hit keeps its prey awake").search(0.0, 600.0),
         p("wound_slow", "per wound", fraction, "speed is multiplied by 1 - this x wound").search(0.0, 1.0).prov("decision"),
         p("recovery_speed", "x speed", fraction, "a strike's recovery is walked at this fraction of the speed").search(0.1, 1.0).prov("decision"),
