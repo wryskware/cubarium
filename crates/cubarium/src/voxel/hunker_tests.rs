@@ -113,8 +113,7 @@ fn anchor_of(a: &Animal) -> [i64; 3] {
 
 /// Hunkered: the shield's lowest drawn cells are on the ground line, every drawn cell is
 /// inside the baked hunker's cells (one voxel lower than it stood, the shield's settle),
-/// and the neck, scoop and stalks that stood out of the front are folded away or inside
-/// the notch, the hunker's front.
+/// and the neck, scoop and stalks are folded away or inside the notch, the hunker's front.
 #[test]
 fn a_hunkered_frondgrazer_has_its_shield_on_the_ground_and_its_neck_in_the_notch() {
     let lib = library();
@@ -130,16 +129,14 @@ fn a_hunkered_frondgrazer_has_its_shield_on_the_ground_and_its_neck_in_the_notch
         .collect();
     let front = target.iter().map(|m| m.offset[0]).max().unwrap();
     let top = target.iter().map(|m| m.offset[1]).max().unwrap();
-    // Standing, the neck stands out of the hunker's front or over its top: else this test
-    // would show nothing.
-    assert!(rest.iter().any(
-        |m| neck_slots.contains(&m.material) && (m.offset[0] > front || m.offset[1] > top + 1)
-    ));
+    let anchor = anchor_of(&a);
+    let mut standing_grid = Animals::empty(24, 8, 12);
+    stamp(&mut standing_grid, &w, &fauna, &a, 100, &lib);
+    let standing = drawn(&standing_grid, anchor);
 
     a.hunkered = true;
     let mut grid = Animals::empty(24, 8, 12);
     stamp(&mut grid, &w, &fauna, &a, 100, &lib);
-    let anchor = anchor_of(&a);
     let cells = drawn(&grid, anchor);
     assert_eq!(
         cells.len(),
@@ -147,6 +144,20 @@ fn a_hunkered_frondgrazer_has_its_shield_on_the_ground_and_its_neck_in_the_notch
         "the standing model is what is drawn"
     );
     let shown: Vec<_> = cells.iter().filter(|(_, (lo, hi))| hi > lo).collect();
+    let sim = cubarium_voxel_fauna::body_of(cfg, &a).unwrap();
+    let [length, height, width] = [sim.length_m, sim.height_m, sim.width_m]
+        .map(|m| (m / w.config().voxel_m).round() as i32);
+    let x0 = standing.iter().map(|(off, _)| off[0]).min().unwrap();
+    let z0 = standing.iter().map(|(off, _)| off[2]).min().unwrap();
+    let inside = |([x, _, z], (lo, hi)): &([i32; 3], (i32, i32))| {
+        (x0..x0 + length).contains(x) && (z0..z0 + width).contains(z)
+            && *lo >= 0 && *hi <= height * S
+    };
+    assert!(standing.iter().filter(|(_, (lo, hi))| hi > lo).all(inside));
+    assert!(shown.iter().copied().all(inside));
+    let standing_top = standing.iter().map(|(_, (_, hi))| *hi).max().unwrap();
+    let hunkered_top = shown.iter().map(|(_, (_, hi))| *hi).max().unwrap();
+    assert!(hunkered_top < standing_top, "hunkered top {hunkered_top}, standing top {standing_top}");
     let ground = 0;
     let lowest = shown.iter().map(|(_, (lo, _))| *lo).min().unwrap();
     assert_eq!(lowest, ground, "the shield's rim is on the ground line");
