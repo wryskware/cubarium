@@ -500,7 +500,7 @@ fn moving_the_camera_by_whole_pixels_moves_the_shadow_edge_exchange_with_it() {
 /// dark and bright plateaus to locate its half-intensity crossing in each row.
 #[test]
 fn shadow_edges_move_at_most_half_the_projected_face() {
-    let size = (63, 31);
+    let mut failures = Vec::new();
     for slope in [-0.72f32, 0.78] {
         let mut p = one_light_params(0.8);
         p.sun = [0.0, 1.0, -slope];
@@ -515,7 +515,9 @@ fn shadow_edges_move_at_most_half_the_projected_face() {
         core.set_counting(&rig.gpu, true);
         let edge_z = (if slope > 0.0 { 13.0 } else { 12.0 }) + 6.0 * slope;
         for (yaw, pitch) in [(90.0, 90.0), (270.0, 90.0), (65.0, 60.0), (245.0, 60.0)] {
-            for px in [0.5, 0.8, 1.25] {
+            for px in [0.5f32, 0.8, 1.25] {
+                // The orbit camera clamps its height to four world cells.
+                let size = (23, 11u32.max((16.0 * px).ceil() as u32));
                 let view = parallel([20.0, 2.0, edge_z], yaw, pitch, size.1 as f32 / (4.0 * px), size, [0.1875, 0.3125]);
                 let floor_z = |x, y| {
                     let (o, d) = view.rays.at([x, y]);
@@ -533,9 +535,11 @@ fn shadow_edges_move_at_most_half_the_projected_face() {
                     let new = draw(&rig, &mut core, &view, look, size, Rule::New);
                     assert!(old.surface == new.surface, "pick words at {px} px");
                     if px >= 1.0 {
-                        assert!(new.rgba == old.rgba && new.lin == old.lin, "close view changed");
+                        assert_eq!(new.counts.one_light_pixels + new.counts.one_light_blend, 0, "close fixture");
+                        assert!(new.rgba == old.rgba && new.lin == old.lin, "{samples}x close {yaw}/{pitch}: {} pixels changed", differing_px(&new, &old));
                         continue;
                     }
+                    let mut worst = (0.0, 0);
                     for y in 0..size.1 {
                         let mut strip: Vec<_> = (0..size.0).map(|x| {
                             let i = (y * size.0 + x) as usize;
@@ -559,16 +563,18 @@ fn shadow_edges_move_at_most_half_the_projected_face() {
                             z
                         };
                         let shift = (crossing(true) - crossing(false)).abs() / grad;
-                        if shift > half_face_px {
-                            save_pair(&format!("edge-{slope}-{yaw}-{px}-{samples}"), ("exact", &old), ("face", &new));
-                            panic!("{samples}x, slope {slope}, yaw {yaw}, pitch {pitch}, {px} px, row {y}: edge moved {shift} px, bound {half_face_px} px");
-                        }
+                        if shift > worst.0 { worst = (shift, y); }
+                    }
+                    if worst.0 > half_face_px {
+                        save_pair(&format!("edge-{slope}-{yaw}-{px}-{samples}"), ("exact", &old), ("face", &new));
+                        failures.push(format!("{samples}x, slope {slope}, yaw {yaw}, pitch {pitch}, {px} px, row {}: edge moved {:.4} px, bound {half_face_px:.4} px", worst.1, worst.0));
                     }
                 }
             }
         }
         rig.no_errors();
     }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[test]
@@ -968,6 +974,41 @@ fn a_frame_owes_nothing_to_the_frame_before_it() {
         }
     }
     assert!(problems.is_empty(), "{}", problems.join("\n"));
+    rig.no_errors();
+}
+
+/// A half-flooded uniformly lit floor at a blend zoom. Water changes the
+/// picture across the shoreline, while both ways of lighting the floor agree.
+#[test]
+fn blending_keeps_the_wet_floor_and_the_waterline() {
+    let p = one_light_params(0.8);
+    let Some(mut rig) = open_rig(p.clone(), &speck_atlas(&p)) else { return };
+    let mut scene = Scene::empty().floor();
+    for x in 0..W {
+        for z in 0..12 {
+            scene.cells[idx(x, 2, z)] = VoxelTexel([0, 180, 0, 0]);
+        }
+    }
+    rig.load(&scene);
+    let mut core = rig.core();
+    core.set_counting(&rig.gpu, true);
+    let size = (39, 31);
+    let view = down([20.03125, 2.0, 12.046875], 0.9, size, [0.1875, 0.3125]);
+    for samples in [1, 4, 8] {
+        let dry = look(samples, SunPath::March);
+        let wet = CoreLook { water: true, ..dry };
+        let no_water = draw(&rig, &mut core, &view, dry, size, Rule::Exact);
+        let exact = draw(&rig, &mut core, &view, wet, size, Rule::Exact);
+        let new = draw(&rig, &mut core, &view, wet, size, Rule::New);
+        let covered = differing_px(&no_water, &exact);
+        assert!(covered > 0 && covered < new.surface.len(), "fixture must show wet and dry terrain");
+        assert!(new.surface == exact.surface);
+        if samples > 1 { assert!(new.counts.one_light_blend > 0); }
+        // Stashed radiance is half precision; allow one output quantization step.
+        let errors = new.rgba.iter().zip(&exact.rgba).filter(|(a,b)| a.abs_diff(**b) > 1).count();
+        if errors != 0 { save_pair(&format!("shore-{samples}"), ("exact", &exact), ("face", &new)); }
+        assert_eq!(errors, 0, "{samples}x shoreline channels differing by more than one code");
+    }
     rig.no_errors();
 }
 
