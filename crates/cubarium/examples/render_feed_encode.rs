@@ -5,7 +5,7 @@
 //! cargo run --release -p cubarium --example render_feed_encode -- --save DIR \
 //!     [--config config/desktop/terrarium.toml] [--set 'k = v']... [--dry 60] [--rain 60] \
 //!     [--threads 10] [--csv OUT.csv] [--keep-rain] [--serial] [--vine-tiles] [--whole-steps] [--check-flora] [--phases]
-//!     [--full-walk] [--check-encode]
+//!     [--full-walk] [--check-encode] [--check-film] [--jitter]
 //! ```
 //!
 //! Loads an app save as `render_delta_count` does (the app's sim settings), ends its rain
@@ -35,6 +35,12 @@
 //! whole redraw and whether the fine list is a scan's. `--check-encode` runs a second encoder
 //! walking every stand beside the first, on the same records, and counts the ticks whose
 //! packets differ.
+//!
+//! MARKS: `--check-film` runs a second encoder whose mark pass visits every moving film mark
+//! every version (the walk before the film's schedule), on the same records, and counts the
+//! ticks whose packets differ. `--jitter` moves the frame clock by an uneven pattern (0 to
+//! 0.6 s a version, and 20 s every 50th: a film step of 1) instead of 1/20 s a tick, as a
+//! hosted app's versions fall.
 
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -186,6 +192,7 @@ fn main() -> Result<()> {
     let mut csv_path = PathBuf::from("render_feed_encode.csv");
     let (mut keep_rain, mut serial, mut check_flora, mut phases) = (false, false, false, false);
     let (mut vine_tiles, mut whole_steps, mut full_walk, mut check_encode) = (false, false, false, false);
+    let (mut check_film, mut jitter) = (false, false);
     let mut it = std::env::args().skip(1);
     while let Some(k) = it.next() {
         let mut v = || it.next().context("missing value");
@@ -205,6 +212,8 @@ fn main() -> Result<()> {
             "--phases" => phases = true,
             "--full-walk" => full_walk = true,
             "--check-encode" => check_encode = true,
+            "--check-film" => check_film = true,
+            "--jitter" => jitter = true,
             _ => bail!("unknown argument {k}"),
         }
     }
@@ -252,14 +261,15 @@ fn main() -> Result<()> {
     }
     enc.set_sparse(!full_walk);
     // `--check-encode`: the same encoder walking every stand, on the same records.
-    let mut twin = match check_encode {
+    let mut twin = match check_encode || check_film {
         true => {
             let mut t = Encoder::new(&cfg, cubarium::voxel::load_models(&cfg).context("the baked models")?)?;
             t.set_vine_tiles(vine_tiles);
             if !serial {
                 t.set_pool(Some(pool.clone()));
             }
-            t.set_sparse(false);
+            t.set_sparse(!check_encode && !full_walk);
+            t.set_film_every(check_film);
             Some(t)
         }
         false => None,
@@ -267,7 +277,21 @@ fn main() -> Result<()> {
     let mut feed = FieldFeed::new(pool);
     let mut copier = SnapshotCopier::new(0);
     let mut snap = PackSnapshot::default();
-    let clock = |tick: u64| tick as f64 / f64::from(cubarium_voxel::TICK_HZ);
+    // `--jitter`: the frame clock at each tick, by an uneven pattern (module note).
+    let start = sim.world().tick();
+    let times: Vec<f64> = (0..=(dry + rain + 2) as u64)
+        .scan(start as f64 / f64::from(cubarium_voxel::TICK_HZ), |t, i| {
+            let dt = [0.05, 0.05, 0.0, 0.1, 0.03, 0.15, 0.05, 0.6, 0.05, 0.05][i as usize % 10];
+            let dt = if i % 50 == 49 { 20.0 } else { dt };
+            let now = *t;
+            *t += dt;
+            Some(now)
+        })
+        .collect();
+    let clock = |tick: u64| match jitter {
+        true => times[(tick - start) as usize],
+        false => tick as f64 / f64::from(cubarium_voxel::TICK_HZ),
+    };
     let c = &cfg.sim.world;
     eprintln!("render_feed_encode: {} x {} x {}; tick {}; {threads} threads", c.width, c.height, c.depth, sim.world().tick());
 
@@ -357,7 +381,7 @@ fn main() -> Result<()> {
                 let q = t.encode_parts(&snap, m, f, clock(tick));
                 if let Err(e) = same_packets(&p, &q) {
                     wrong_packets += 1;
-                    eprintln!("tick {tick}: the sparse packet differs from the full walk's: {e}");
+                    eprintln!("tick {tick}: the packet differs from the twin encoder's: {e}");
                 }
                 (p, ms, laps)
             }
@@ -446,8 +470,8 @@ fn main() -> Result<()> {
     if check_flora {
         println!("flora check: stands wrong {wrong_stands}, ground entries wrong {wrong_ground}; vine tiles wrong {wrong_vines}, fine lists wrong {wrong_fine}");
     }
-    if check_encode {
-        println!("encode check: packets differing from the full walk {wrong_packets} of {total}");
+    if check_encode || check_film {
+        println!("encode check (full walk {check_encode}, every film mark {check_film}): packets differing {wrong_packets} of {total}");
     }
 
     println!("phase,stat,{}", COLUMNS.join(","));

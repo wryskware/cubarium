@@ -1052,6 +1052,8 @@ pub struct Encoder {
     track: changes::Track,
     vine_mirror: changes::VineMirror,
     sparse: bool,
+    /// MARKS: the mark pass visits every moving film mark every version ([`Encoder::set_film_every`]).
+    film_every: bool,
     visits: Visits,
     changes: Vec<SlotChange>,
     shape_boxes: Vec<Option<([i32; 3], [i32; 3])>>,
@@ -1118,6 +1120,7 @@ impl Encoder {
             track: changes::Track::default(),
             vine_mirror: changes::VineMirror::default(),
             sparse: true,
+            film_every: false,
             visits: Visits::default(),
             changes: Vec::new(),
             shape_boxes: Vec::new(),
@@ -1141,6 +1144,15 @@ impl Encoder {
     /// vine tiles whole when they moved, as before: the check the sparse walk is held to).
     pub fn set_sparse(&mut self, on: bool) {
         self.sparse = on;
+    }
+
+    /// MARKS (the reference, for `render_feed_encode --check-film`): the mark pass visits
+    /// every moving film mark every version, as before the film's schedule; the packets are
+    /// the same either way. Takes effect at the next [`Encoder::whole`].
+    #[doc(hidden)]
+    pub fn set_film_every(&mut self, on: bool) {
+        self.film_every = on;
+        self.fresh_stands();
     }
 
     /// STEP3-ENCODE: **the fine pass's bloomcrowns** as of the last version, in stand-list
@@ -1219,6 +1231,7 @@ impl Encoder {
         s.set_vine_cells(!self.tiles);
         s.set_emission(self.emission);
         s.set_plant_turn(self.plants.turn);
+        s.set_film_every(self.film_every);
         self.stands = s;
     }
 

@@ -855,6 +855,16 @@ impl Stands {
         self.film_now = now;
     }
 
+    /// MARKS (the reference walk, for tests and the `--check-film` probe): the change-only
+    /// rebuild visits every moving film mark every rebuild, as before the film's schedule. Set
+    /// it after [`Stands::set_incremental`] and before the first rebuild.
+    #[doc(hidden)]
+    pub fn set_film_every(&mut self, on: bool) {
+        if let Some(inc) = &mut self.inc {
+            inc.film_every = on;
+        }
+    }
+
     /// Grid index `i` as `(x, y, z)`.
     #[inline]
     pub fn xyz(&self, i: u32) -> (u32, u32, u32) {
@@ -1023,6 +1033,7 @@ impl Stands {
             let owners = !self.owner.is_empty();
             let emission = self.emission;
             let (incremental, film_now) = (self.inc.is_some(), self.film_now);
+            let film_every = self.inc.as_ref().is_some_and(|i| i.film_every);
             let (fade_s, turn, marks_only) = (self.fade_s, self.turn, self.marks_only);
             *self = Stands::empty(c.width, c.height, c.depth);
             self.fade_s = fade_s;
@@ -1033,6 +1044,7 @@ impl Stands {
             self.cover_override = cover_override;
             self.film_now = film_now;
             self.set_incremental(incremental);
+            self.set_film_every(film_every);
             if owners {
                 self.track_owners();
             }

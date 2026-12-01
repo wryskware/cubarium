@@ -578,3 +578,7 @@ mod independent;
 /// APP-SHARES-TESTS: the published cover's packets against the whole cover's.
 #[path = "encode_app_shares_indep.rs"]
 mod app_shares_indep;
+
+/// MARKS-INDEP: the film schedule's packets against main's walk on a live pond.
+#[path = "marks_walk_indep.rs"]
+mod marks_walk_indep;
