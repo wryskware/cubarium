@@ -652,6 +652,7 @@ struct Image {
 }
 
 struct Targets {
+    output_size: (u32, u32),
     size: (u32, u32),
     /// Which allocation these are (ASTRA D2): every pass that binds them keys its own
     /// groups on it, so a pass idle while they were replaced (one or more times) rebinds.
@@ -2644,8 +2645,8 @@ impl RenderCore {
     }
 
     /// Whether the targets were made anew.
-    fn ensure_targets(&mut self, gpu: &Gpu, size: (u32, u32)) -> bool {
-        if self.targets.as_ref().is_some_and(|t| t.size == size && t.motion_on == self.motion) {
+    fn ensure_targets(&mut self, gpu: &Gpu, size: (u32, u32), output_size: (u32, u32)) -> bool {
+        if self.targets.as_ref().is_some_and(|t| t.size == size && t.output_size == output_size && t.motion_on == self.motion) {
             return false;
         }
         // FREE-CAM-OOM: the old size's images go before the new size's are made.
@@ -2667,7 +2668,7 @@ impl RenderCore {
         let surface = image(gpu, "core surface", s, d2, F::Rgba32Uint, rw);
         // VRAM: the motion at the picture's size only while asked for.
         let motion = image(gpu, "core motion", if self.motion { s } else { (1, 1, 1) }, d2, F::Rg32Float, rw);
-        let srgb = image(gpu, "core srgb", s, d2, F::Rgba8UnormSrgb, U::RENDER_ATTACHMENT | U::COPY_SRC);
+        let srgb = image(gpu, "core srgb", (output_size.0, output_size.1, 1), d2, F::Rgba8UnormSrgb, U::RENDER_ATTACHMENT | U::COPY_SRC);
         fn tv(i: &Image) -> wgpu::BindingResource<'_> {
             wgpu::BindingResource::TextureView(&i.view)
         }
@@ -2682,7 +2683,7 @@ impl RenderCore {
         });
         self.target_generation += 1;
         self.targets = Some(Targets {
-            size,
+            output_size, size,
             generation: self.target_generation,
             colour,
             wet,
@@ -2795,8 +2796,8 @@ impl RenderCore {
         let laps = [self.world_size.0 as f32, if self.wrap_z { self.world_size.2 as f32 } else { 0.0 }];
         let facts = temporal::FrameFacts { size, settings, epoch: look.camera_epoch, laps, life_moves };
         let jittered = taa.begin(*view, facts);
-        // One scene draw, jittered: the surface and picks are this frame's (within half a pixel).
-        let drawn = self.record_world(gpu, encoder, renderer, &jittered, look, size, timing, Some((&mut taa, view)));
+        let scene = temporal::scene_size(size, settings.render_ratio);
+        let drawn = self.record_world(gpu, encoder, renderer, &jittered, look, scene, timing, Some((&mut taa, view)));
         self.temporal = Some(taa);
         drawn
     }
@@ -2814,7 +2815,8 @@ impl RenderCore {
     ) -> Result<()> {
         self.scene_draws += 1;
         // The atmosphere's framing is the centred camera's.
-        let sky = self.sky_look.resolved_focus(temporal.as_ref().map_or(view, |t| t.1), size, self.world_size, self.wrap_z);
+        let output_size = temporal.as_ref().map_or(size, |t| t.0.size);
+        let sky = self.sky_look.resolved_focus(temporal.as_ref().map_or(view, |t| t.1), output_size, self.world_size, self.wrap_z);
         let plan_on = look.plan.amount > 0.0;
         let plan_only = look.plan.amount >= 1.0;
         let normal_sky = sky.on && !plan_only;
@@ -2837,7 +2839,7 @@ impl RenderCore {
         let (_, world) = renderer
             .world_inputs()
             .context("the renderer has not finished a frame yet")?;
-        let rebuilt = self.ensure_targets(gpu, size);
+        let rebuilt = self.ensure_targets(gpu, size, output_size);
         self.ensure_ray_targets(gpu, matches!(look.primary, Primary::Ray));
         let mesh_samples = match look.primary {
             Primary::Ray => None,
@@ -2928,6 +2930,8 @@ impl RenderCore {
                     block[16 * i + 4 * k..16 * i + 4 * k + 4].copy_from_slice(&v[k].to_le_bytes());
                 }
             }
+            block[12..16].copy_from_slice(&(output_size.0 as f32).to_le_bytes());
+            block[28..32].copy_from_slice(&(output_size.1 as f32).to_le_bytes());
             gpu.queue.write_buffer(&self.cam_centred, 0, &block);
         }
         let (threshold, adaptive) = match look.aa {
@@ -3224,16 +3228,19 @@ impl RenderCore {
             }
             None => (view, None),
         };
+        let size = output_size;
+        let jitter = resolved.map_or([0.; 2], |r| r.jitter);
         stamp(encoder, 28);
         let normal_resolve = if normal_sky {
             let params = renderer.params();
-            self.sky.record_atmos(gpu, encoder, world, &self.cam_group, view, &sky, &params, look.water,
+            self.sky.record_atmos(gpu, encoder, world, &self.cam_group, view, &sky, &params, look.water, jitter,
                 resolved.map(|r| (&r.resolved().view, &t.final_surface(look.water).view)));
             stamp(encoder, 8);
             // PARTICLE-CORE: over the sky pass's picture, before the bloom.
             let st = self.sky.targets.as_ref().unwrap();
             let dims = [self.world_size.0 as f32, self.world_size.1 as f32, self.world_size.2 as f32];
             let out = particles::ParticleTargets {
+                jitter,
                 lit: &st.lit.view,
                 bloom_src: &st.bloom_src.view,
                 surface: &t.final_surface(look.water).view,
@@ -3395,7 +3402,27 @@ impl RenderCore {
         }
         drop(bytes);
         buffer.unmap();
+        if t.output_size != t.size {
+            let jitter = self.temporal.as_ref().map_or([0.; 2], |r| r.jitter);
+            let mut expanded = Vec::with_capacity(t.output_size.0 as usize * t.output_size.1 as usize);
+            for y in 0..t.output_size.1 {
+                for x in 0..t.output_size.0 {
+                    let (sx, sy) = temporal::sample_at((x, y), t.output_size, t.size, jitter);
+                    expanded.push(out[(sy * w + sx) as usize]);
+                }
+            }
+            return Ok(expanded);
+        }
         Ok(out)
+    }
+
+    /// The scene texture and texel answering a pick on the last submitted output grid.
+    pub fn surface_texel(&self, pixel: (u32, u32)) -> Option<(&wgpu::Texture, (u32, u32))> {
+        let t = self.targets.as_ref()?;
+        if pixel.0 >= t.output_size.0 || pixel.1 >= t.output_size.1 { return None; }
+        let jitter = self.temporal.as_ref().map_or([0.; 2], |r| r.jitter);
+        let at = temporal::sample_at(pixel, t.output_size, t.size, jitter);
+        Some((&t.final_surface(self.drew_water).texture, at))
     }
 
     /// One pixel of the surface output, `(x, y)` from the top left of the last drawn
@@ -3403,9 +3430,7 @@ impl RenderCore {
     /// under the cursor, one texel read back rather than the whole picture (RC-GODOT).
     pub fn read_surface_at(&self, gpu: &Gpu, x: u32, y: u32) -> Result<Option<[u32; 4]>> {
         let t = self.targets.as_ref().context("nothing drawn yet")?;
-        if x >= t.size.0 || y >= t.size.1 {
-            return Ok(None);
-        }
+        let Some((_, (x, y))) = self.surface_texel((x, y)) else { return Ok(None) };
         let buffer = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("core surface texel"),
             size: 256,

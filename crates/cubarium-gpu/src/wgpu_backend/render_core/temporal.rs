@@ -52,6 +52,26 @@ pub struct Settings {
     pub cut_angle: f32,
 }
 
+/// Scene dimensions, rounded independently so odd output sizes keep their framing.
+pub(super) fn scene_size(output: (u32, u32), ratio: f32) -> (u32, u32) {
+    let dim = |n: u32| (n as f32 / ratio.clamp(1., 2.)).round().max(1.) as u32;
+    (dim(output.0), dim(output.1))
+}
+
+/// Nearest jittered scene texel at an output pixel centre, as in temporal.wgsl.
+pub(super) fn sample_at(pixel: (u32, u32), output: (u32, u32), scene: (u32, u32), jitter: [f32; 2]) -> (u32, u32) {
+    let at = |p: u32, o: u32, s: u32, j: f32| (((p as f32 + 0.5) * s as f32 / o as f32 - j) as u32).min(s - 1);
+    (at(pixel.0, output.0, scene.0, jitter[0]), at(pixel.1, output.1, scene.1, jitter[1]))
+}
+
+impl Settings {
+    /// Keep roughly the same number of jitter visits per output pixel at every ratio.
+    pub fn phases(self) -> u32 {
+        let ratio = self.render_ratio.clamp(1., 2.);
+        ((self.period.max(1) as f32 * ratio * ratio).round() as u32).max(1)
+    }
+}
+
 fn radical_inverse(mut n: u32, base: u32) -> f32 {
     let mut f = 1.;
     let mut x = 0.;
@@ -140,6 +160,7 @@ pub(super) struct Resolve {
     output: [wgpu::BindGroup; 2],
     read: usize,
     phase: u32,
+    pub(super) jitter: [f32; 2],
     /// Frames the camera has been unchanged, saturating.
     still: u32,
     previous: Option<(CoreView, Settings, u64)>,
@@ -147,7 +168,7 @@ pub(super) struct Resolve {
 }
 
 /// `temporal.wgsl`'s `Params`, in rows of four floats.
-const PARAM_ROWS: usize = 15;
+const PARAM_ROWS: usize = 16;
 
 impl Resolve {
     pub fn new(gpu: &Gpu, size: (u32, u32), display: &wgpu::BindGroupLayout) -> Self {
@@ -179,7 +200,7 @@ impl Resolve {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
         let counts = super::super::work_count::WorkCounter::new(gpu, "temporal work");
-        Self { size, pipe, sampler, layout, params, colour, meta, output, counts, read: 0, phase: 0, still: 0, previous: None,
+        Self { size, pipe, sampler, layout, params, colour, meta, output, counts, read: 0, phase: 0, jitter: [0.; 2], still: 0, previous: None,
             rows: [[0.; 4]; PARAM_ROWS] }
     }
 
@@ -194,7 +215,8 @@ impl Resolve {
         });
         let still = previous.is_some_and(|(p, _, _)| p.rays == view.rays && p.view_proj == view.view_proj);
         self.still = if still { self.still.saturating_add(1) } else { 0 };
-        let period = s.period.max(1);
+        let scene = scene_size(f.size, s.render_ratio);
+        let period = s.phases();
         let j = if previous.is_none() { self.phase = 0; [0.; 2] } else {
             self.phase = (self.phase + 1) % period;
             jitter(self.phase)
@@ -214,9 +236,20 @@ impl Resolve {
             row(view.forward, px_prev / px_now.max(1e-12)), row(p.eye, f32::from(persp)), row(p.forward, self.still.min(1 << 20) as f32),
             [rcp(s.still_frames), rcp(s.move_frames), rcp(s.live_frames), s.depth_tolerance],
             [f32::from(still), f32::from(f.life_moves), f32::from(previous.is_some()), period as f32],
+            [j[0], j[1], 0., 0.],
         ];
         self.previous = Some((view, s, f.epoch));
-        shift(view, f.size, j)
+        self.jitter = j;
+        let mut low = view;
+        let sx = f.size.0 as f32 / scene.0 as f32;
+        let sy = f.size.1 as f32 / scene.1 as f32;
+        for k in 0..3 {
+            low.rays.origin_x[k] *= sx;
+            low.rays.dir_x[k] *= sx;
+            low.rays.origin_y[k] *= sy;
+            low.rays.dir_y[k] *= sy;
+        }
+        shift(low, scene, j)
     }
 
     /// The colour this frame resolved (after [`Self::record`]), linear with the core's sky share
@@ -246,7 +279,7 @@ impl Resolve {
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("temporal resolve"), timestamp_writes: None });
         pass.set_pipeline(&self.pipe);
         pass.set_bind_group(0, &bind, &[]);
-        pass.dispatch_workgroups(src.texture.width().div_ceil(8), src.texture.height().div_ceil(8), 1);
+        pass.dispatch_workgroups(self.size.0.div_ceil(8), self.size.1.div_ceil(8), 1);
         drop(pass);
         self.counts.finish(encoder);
         self.read = write;
@@ -257,6 +290,18 @@ impl Resolve {
 mod tests {
     use super::*;
     use crate::wgpu_backend::render_core::{CoreCamera, camera};
+
+    #[test]
+    fn temporal_upscale_rounds_sizes_and_picks_the_nearest_jittered_sample() {
+        assert_eq!(scene_size((2560, 1440), 1.5), (1707, 960));
+        assert_eq!(scene_size((2560, 1440), 2.), (1280, 720));
+        assert_eq!(scene_size((1, 1), 2.), (1, 1));
+        // 2x: low sample centres at 1.8, 3.8, ... in x and 0.2, 2.2, ... in y.
+        let sample = |p| sample_at(p, (8, 8), (4, 4), [0.4, -0.4]);
+        assert_eq!(sample((2, 1)), (0, 1));
+        assert_eq!(sample((3, 2)), (1, 1));
+        assert_eq!(sample((0, 7)), (0, 3));
+    }
 
     #[test]
     fn one_cycle_of_jitter_stays_inside_the_pixel_and_centres_on_it() {

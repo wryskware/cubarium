@@ -132,3 +132,32 @@ fn temporal_resolve_under_the_sky_holds_still_and_reprojects_a_small_turn() {
     assert!(z.temporal_reads[5] as f64 > 0.9 * z.temporal_reads[0] as f64, "a zoom cut starts cold: {:?}", z.temporal_reads);
     rig.no_errors();
 }
+
+#[test]
+fn temporal_upscale_cold_frame_repeats_the_independently_drawn_scene_samples() {
+    let Some(mut rig) = rig() else { return };
+    let scene = sparse();
+    rig.load(&scene);
+    let mut core = rig.core();
+    core.sync_meshes(&rig.gpu, &rig.r, &scene.cells).unwrap();
+    let cam = CoreCamera::perspective([18., 3., 10.], 21., 37., 47., 28.);
+    let off = CoreLook { primary: Primary::Mesh { samples: 1 }, water: false, life: false, ..CoreLook::default() };
+    let low = (48, 32);
+    let full = (96, 64);
+    let reference = core.render(&rig.gpu, &rig.r, &cam.view(low), off, low).unwrap().0;
+    let words = core.read_surface(&rig.gpu).unwrap();
+    let on = CoreLook { temporal: Some(Settings { render_ratio: 2., ..SETTINGS }), ..off };
+    let cold = core.render(&rig.gpu, &rig.r, &cam.view(full), on, full).unwrap().0;
+    let surface = core.read_surface(&rig.gpu).unwrap();
+    assert_eq!(cold.len(), 96 * 64 * 4);
+    for y in 0..64 {
+        for x in 0..96 {
+            let p = x + 96 * y;
+            let s = x / 2 + 48 * (y / 2);
+            assert_eq!(&cold[4*p..4*p+4], &reference[4*s..4*s+4]);
+            assert_eq!(surface[p], words[s]);
+        }
+    }
+    assert!(core.surface_texel((96, 0)).is_none());
+    rig.no_errors();
+}

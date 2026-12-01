@@ -21,6 +21,7 @@ struct Params {
     oldForward: vec4f,  // w: frames the camera has been unchanged
     blend: vec4f,       // 1 / still frames, 1 / moving frames, 1 / live frames, depth tolerance
     flags: vec4f,       // camera unchanged, life clock moved, history exists, jitter period
+    jitter: vec4f,      // xy in scene texels
 }
 @group(0) @binding(0) var scene: texture_2d<f32>;
 @group(0) @binding(1) var ids: texture_2d<u32>;
@@ -86,12 +87,20 @@ fn carried(e: f32, k: f32, z: f32, a: f32) -> f32 {
 
 @compute @workgroup_size(8, 8)
 fn resolve(@builtin(global_invocation_id) id: vec3u) {
-    let size = vec2i(textureDimensions(scene));
+    let size = vec2i(textureDimensions(outColour));
+    let lowSize = vec2i(textureDimensions(scene));
     let p = vec2i(id.xy);
     if (any(p >= size)) { return; }
     tally(0u, 1u);
-    let cur = textureLoad(scene, p, 0);
-    let s = textureLoad(ids, p, 0);
+    let upscale = any(size != lowSize);
+    let centre = vec2f(p) + 0.5;
+    let lowCentre = centre * vec2f(lowSize) / vec2f(size);
+    let low = clamp(vec2i(floor(lowCentre - u.jitter.xy)), vec2i(0), lowSize - 1);
+    // Distance from this sample's actual location, in OUTPUT pixels.
+    let delta = (vec2f(low) + 0.5 + u.jitter.xy - lowCentre) * vec2f(size) / vec2f(lowSize);
+    let confidence = max(1.0 / 255.0, exp(-5.0 * dot(delta, delta)));
+    let cur = textureLoad(scene, low, 0);
+    let s = textureLoad(ids, low, 0);
     let z = depthOf(s);
     let sky = z >= SKY_SEEN;
     let kind = (s.y >> 11u) & 3u;
@@ -105,6 +114,7 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
 
     var result = cur;
     var n = 1u;
+    var mass = confidence;
     var env = vec2f(z, z);
     var lum = vec2i(code, code);
     if (!animal && u.flags.z != 0.0) {
@@ -114,7 +124,7 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
         for (var y = -1; y <= 1; y++) {
             for (var x = -1; x <= 1; x++) {
                 if (x != 0 || y != 0) {
-                    let d = depthOf(textureLoad(ids, clamp(p + vec2i(x, y), vec2i(0), size - 1), 0));
+                    let d = depthOf(textureLoad(ids, clamp(low + vec2i(x, y), vec2i(0), lowSize - 1), 0));
                     near = min(near, d);
                     far = max(far, d);
                 }
@@ -155,6 +165,7 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
             var sum = vec4f(0.0);
             var weight = 0.0;
             var frames = 0.0;
+            var weightedMass = 0.0;
             var e = vec2f(1e9, 0.0);
             var l = vec2i(4095, 0);
             var tlo = vec4f(1e9);
@@ -178,7 +189,13 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
                         weight += w;
                         frames += w * f32(tn);
                         e = vec2f(min(e.x, te.x), max(e.y, te.y));
-                        l = vec2i(min(l.x, i32((m.y >> 8u) & 4095u)), max(l.y, i32(m.y >> 20u)));
+                        if (upscale) {
+                            weightedMass += w * f32((m.y >> 8u) & 255u) / 16.0;
+                            l = vec2i(min(l.x, i32((m.y >> 16u) & 255u) * 16),
+                                      max(l.y, i32(m.y >> 24u) * 16 + 15));
+                        } else {
+                            l = vec2i(min(l.x, i32((m.y >> 8u) & 4095u)), max(l.y, i32(m.y >> 20u)));
+                        }
                     }
                 }
             }
@@ -193,6 +210,18 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
                 let hn = frames / weight;
                 var a = max(1.0 / (hn + 1.0), u.blend.y);
                 if (still) { a = select(u.blend.x, 1.0 / (hn + 1.0), hn < period); }
+                if (upscale) {
+                    // Accumulate a normalized, narrow reconstruction kernel over one cycle.
+                    // The previous mass is in sixteenths, independent of the sample count.
+                    mass = weightedMass / weight + confidence;
+                    if (still) {
+                        a = select(confidence * u.blend.x, confidence / mass, hn < period);
+                    } else {
+                        // Expected Gaussian mass per scene texel (integral pi/5).
+                        let expected = 0.62832 * f32(lowSize.x) / f32(size.x) * f32(lowSize.y) / f32(size.y);
+                        a = confidence / (confidence + expected * (1.0 / a - 1.0));
+                    }
+                }
                 if (live) { a = max(a, u.blend.z); }
                 // A partly rejected footprint trusts history by the share that held.
                 a = 1.0 - (1.0 - a) * weight;
@@ -206,7 +235,7 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
                     for (var y = -1; y <= 1; y++) {
                         for (var x = -1; x <= 1; x++) {
                             if (x != 0 || y != 0) {
-                                let c = textureLoad(scene, clamp(p + vec2i(x, y), vec2i(0), size - 1), 0).rgb;
+                                let c = textureLoad(scene, clamp(low + vec2i(x, y), vec2i(0), lowSize - 1), 0).rgb;
                                 cl = min(cl, c);
                                 ch = max(ch, c);
                             }
@@ -235,5 +264,10 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
     }
     if (animal) { n = 0u; }
     textureStore(outColour, p, result);
-    textureStore(outFacts, p, vec4u(pack2x16float(env), n | (u32(lum.x) << 8u) | (u32(lum.y) << 20u), 0u, 0u));
+    var packed = n | (u32(lum.x) << 8u) | (u32(lum.y) << 20u);
+    if (upscale) {
+        let m = u32(clamp(round(16.0 * select(mass, confidence, n <= 1u)), 1.0, 255.0));
+        packed = n | (m << 8u) | ((u32(lum.x) >> 4u) << 16u) | ((u32(lum.y) >> 4u) << 24u);
+    }
+    textureStore(outFacts, p, vec4u(pack2x16float(env), packed, 0u, 0u));
 }

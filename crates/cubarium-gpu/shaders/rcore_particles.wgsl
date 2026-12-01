@@ -93,7 +93,7 @@ fn rpVert(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> P
 // The front depth at pixel q: the scene's (`surface.z`) or the water's entry, the nearer.
 fn pFront(q: vec2<i32>) -> f32 {
     let size = vec2<i32>(pc.size.xy);
-    let c = clamp(q, vec2(0), size - 1);
+    let c = rcScenePixel(clamp(q, vec2(0), size - 1), vec2u(size), textureDimensions(pSurface), vec2f(pc.right.w, pc.up.w));
     let s = bitcast<f32>(textureLoad(pSurface, c, 0).z);
     let w = textureLoad(pWater, c, 0).r;
     return min(s, w);

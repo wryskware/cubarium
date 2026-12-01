@@ -552,7 +552,7 @@ fn atmos(@builtin(global_invocation_id) gid: vec3<u32>) {
     let q = vec2<f32>(gid.xy) + 0.5;
     let c = textureLoad(atColour, p, 0);
     var rgb = c.rgb;
-    let surface = textureLoad(atSurface, p, 0);
+    let surface = textureLoad(atSurface, rcScenePixel(p, size, textureDimensions(atSurface), sk.v.zw), 0);
     var emit = rcLinear(unpack4x8unorm(surface.w).rgb);
     let o = cam.origin.xyz + q.x * cam.originX.xyz + q.y * cam.originY.xyz;
     let d = normalize(cam.dir.xyz + q.x * cam.dirX.xyz + q.y * cam.dirY.xyz);

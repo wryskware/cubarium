@@ -47,7 +47,7 @@ pub fn capture(live: &mut Live, dir: &Path, cameras: &Path, proof: Proof) -> Res
                 Ok(bytes)
             };
             if stills {
-                let n = look.temporal.map_or(1,|s| 2*s.period.max(1));
+                let n = look.temporal.map_or(1,|s| 2*s.phases());
                 let mut bytes = Vec::new();
                 for _ in 0..n { bytes = render(core,cam)?; }
                 cubarium_gpu::target::write_png(&dir.join(format!("{name}.png")),size.0,size.1,&bytes)?;
