@@ -2415,26 +2415,11 @@ impl Reproduction {
         breeds: true,
     };
 
-    /// The lanternjaw's **dormant egg bank** (§2.13), revised for **many offspring, low
-    /// survival** (LANTERNJAW-LIFE, Wrysk 2026-10-10: "as bugs, they should probably have a
-    /// many-offspring-low-survival strategy"). At the shipped mass (×30; adult 0.3675 to
-    /// 1.05, reserve cap 0.6 of body):
-    /// - **egg** `egg_organic` 0.0026 (0.078): a `body_min` hatchling (0.0525) and a reserve
-    ///   of half of it again, the old egg's ratio, so its own upkeep keeps it about 13 h,
-    ///   past the bank's viability; half the old egg (0.15);
-    /// - **floor** 0.002 (0.06): two days of a new adult's 0.07 daily need (was 0.15, two
-    ///   days of a full-grown one, which a new adult's cap could never clear with an egg);
-    /// - **clutch from surplus** up to `clutch_max` 7: a new adult (cap 0.22) lays 2, a
-    ///   full-grown one (cap 0.63) the whole 7;
-    /// - **brood** `brood_share` 0.5: a grown body saves half its net income for its next
-    ///   full clutch and grows on the rest, so it keeps growing toward body_max while it lays
-    ///   (D1b), and waits up to `clutch_hold_max_s` 1800 s (a quarter world day) for that
-    ///   clutch;
-    /// - **interval** `birth_interval_s` 7200 s: at most one clutch a world day, a clutch a
-    ///   night.
-    ///
-    /// `clutch_size` 3 is the founding bank's clutch (the clutch from surplus replaces it at
-    /// laying). Hold is the other egg-layers'.
+    /// Dormant eggs (Wrysk 2026-10-10: "as bugs, they should probably have a
+    /// many-offspring-low-survival strategy"). At the shipped mass each egg costs 0.125, enough
+    /// for 0.105 structure and up to 0.020 yolk. Laying draws only from surplus.
+    /// Six world days between cases, at the low end of mantis inter-case intervals.
+    /// Recovery starts on laying; first reproduction still depends on growth and food.
     pub const DORMANT_EGGS_PLACEHOLDER: Reproduction = Reproduction {
         mode: BirthMode::Eggs,
         surplus_floor: 0.002,
@@ -2442,9 +2427,9 @@ impl Reproduction {
         gestation_s: 0.0,
         young_per_birth: 1,
         gestation_loss_fraction: 0.25,
-        birth_interval_s: 7200.0,
+        birth_interval_s: 43200.0,
         clutch_size: 3,
-        egg_organic: 0.0026,
+        egg_organic: 0.125 / 60.0,
         incubation_s: 0.0,
         dormant: true,
         surplus_share: SURPLUS_SHARE,
@@ -2880,37 +2865,24 @@ pub struct FaunaConfig {
     pub hatch_chance_per_dusk: f64,
     /// **Parasite hatchlings** (`design/handoffs/voxel-predation-parasite-2026-10-01.md`):
     /// metres from a hatching egg's column centre within which the nearest living
-    /// non-lanternjaw animal with room is taken as its host. Default one grazer body
-    /// length (the browser's `adult_length_m`, 0.75 m; metres do not scale with mass).
+    /// non-lanternjaw animal with room is taken as its host.
     pub parasite_attach_radius_m: f64,
     /// Riders one host can carry at once, count. Default 1.
     pub parasite_max_per_host: u32,
-    /// **A rider's take** (LANTERNJAW-LIFE, Wrysk 2026-10-10: "they take more the bigger
-    /// they get"): the rider's **own** body per world day ([`LifeConfig::ecological_day_s`])
-    /// it takes out of its host — reserve first, then structure, all three currencies at the
-    /// host's density — straight into its own reserve. Replaces the fixed share of the
-    /// host (`parasite_take_per_day`, 0.09 of the host a day), which left a rider on a small
-    /// host sitting under drop-off for hours. LJ-GROW-B: default 4, four times its own
-    /// body per world day; the shipped growth budget predicts about 54 min attached
-    /// and 73 min from hatch to adult on a mid-size grazer.
+    /// Wrysk 2026-10-10: "they take more the bigger they get". Host tissue is
+    /// withdrawn per rider body per ecological day, reserve first. The default
+    /// is one body per day under the slower recruitment of choice C (2026-12-01).
     pub parasite_take_body_per_day: f64,
-    /// **What a host can bear** (LANTERNJAW-LIFE): the host's body per world day it gives a
-    /// rider at most. A rider whose take ([`FaunaConfig::parasite_take_body_per_day`] × its
-    /// body) would exceed this × its host's body has **outgrown its host** and drops off,
-    /// below the normal drop-off size if need be, and then looks for a host that bears it
-    /// ([`FaunaConfig::parasite_switch`]); a host that cannot bear even a hatchling is no
-    /// host. So "outgrows" is set by the take the host
-    /// can bear, a rider-to-host size ratio of `bear / take` (0.45 at the defaults).
-    /// LJ-GROW-B: default 1.8. A mid-size grazer (0.67 org-units) bears the rider to
-    /// its normal drop-off (0.294); smaller hosts release it sooner. The faster drain
-    /// is a parasite cost, paid from the host's reserve before its structure.
+    /// Share of a host meal retained as tissue. The remainder leaves as egesta.
+    pub parasite_tissue_yield: f64,
+    /// Maximum share of host structure a rider can draw per ecological day.
     pub parasite_host_bear_per_day: f64,
-    /// A rider drops off when its body reaches this fraction of its lineage's adult
-    /// `body_max`, dimensionless within `(0, 1]`. Default 0.28 (LANTERNJAW-LIFE, was 0.24):
-    /// with adulthood at 0.35 of `body_max`, a free juvenile grows the last 0.07 of
-    /// `body_max` (0.074 ou at the shipped mass) in about 3 h at the 0.025 ou/h free
-    /// juveniles were measured growing (`design/ecology-roles-2026-10-09.md` §1).
+    /// Rider structure at release as a fraction of full-grown structure.
     pub parasite_detach_body_fraction: f64,
+    /// First-instar carcass detection radius relative to the adult range.
+    pub hatchling_carcass_range_fraction: f64,
+    /// First-instar carrion throughput relative to the ordinary size-adjusted gut.
+    pub hatchling_carrion_throughput_fraction: f64,
     /// **Host switch** (LJ-HOSTSWITCH; Wrysk 2026-10-10: an outgrown larva looks for a
     /// bigger host, "yes thats what i meant"): whether a rider that outgrew its host below
     /// its drop-off size ([`FaunaConfig::parasite_detach_body_fraction`]) looks for another
@@ -2922,14 +2894,9 @@ pub struct FaunaConfig {
     /// [`FaunaConfig::parasite_switch_give_up_s`]. A rider at or past its drop-off size
     /// goes free as before. Default on; false is the earlier rule (outgrown means free).
     pub parasite_switch: bool,
-    /// How far an outgrown rider senses a host that would bear it and walks to it, metres
-    /// (LJ-HOSTSWITCH). Default 3, the lanternjaw's tremor range (`senses.tremor_m`): it
-    /// feels a host's footfall that far off. Metres do not scale with mass.
+    /// Tremor search range for a bearing host, metres.
     pub parasite_switch_radius_m: f64,
-    /// How long an outgrown rider keeps looking for a bigger host, seconds (LJ-HOSTSWITCH),
-    /// after which it is a free juvenile like any other. Default 600 (ten minutes, a
-    /// twelfth of a world day): a short quest, long enough for a herd to come within its
-    /// sense range on most ground, short against the hours a free juvenile needs to grow.
+    /// Seconds of host seeking before the young forages independently.
     pub parasite_switch_give_up_s: f64,
     /// **The questing hatchling** (LJ-QUEST; Wrysk 2026-10-27, "yes do A"): whether a dormant
     /// egg that passes its gates and its hatch draw at dusk with no host in contact
@@ -3065,16 +3032,18 @@ impl Default for FaunaConfig {
             frondgrazer,
             founders: Founder::ALL.map(FounderPhysiology::frozen),
             hatch_chance_per_dusk: 2.0 / 3.0,
-            parasite_attach_radius_m: FounderPhysiology::placeholder(Founder::Browser)
-                .adult_length_m,
+            parasite_attach_radius_m: 0.30,
             parasite_max_per_host: 1,
-            parasite_take_body_per_day: 4.0,
-            parasite_host_bear_per_day: 1.8,
-            parasite_detach_body_fraction: 0.28,
+            parasite_take_body_per_day: 1.0,
+            parasite_tissue_yield: 0.6,
+            parasite_host_bear_per_day: 0.35,
+            parasite_detach_body_fraction: 0.09,
+            hatchling_carcass_range_fraction: 0.15,
+            hatchling_carrion_throughput_fraction: 0.25,
             // Wrysk 2026-10-10: an outgrown larva looks for a bigger host.
             parasite_switch: true,
-            parasite_switch_radius_m: 3.0,
-            parasite_switch_give_up_s: 600.0,
+            parasite_switch_radius_m: 1.0,
+            parasite_switch_give_up_s: 120.0,
             // LJ-QUEST (Wrysk 2026-10-27): a hostless hatchling looks for a host, then lives free.
             hatch_quest: true,
             predation: PredationConfig::default(),
@@ -3098,6 +3067,28 @@ impl Default for FaunaConfig {
 }
 
 impl FaunaConfig {
+    /// Interpolate first-instar performance by structure up to breeding size.
+    fn lanternjaw_juvenile_factor(&self, founder: Founder, body: f64, at_hatch: f64) -> f64 {
+        if founder != Founder::Lanternjaw {
+            return 1.0;
+        }
+        let sc = &self.founder(Founder::Lanternjaw).core;
+        if body >= sc.birth_body || sc.birth_body <= sc.body_min {
+            return 1.0;
+        }
+        let grown = ((body - sc.body_min) / (sc.birth_body - sc.body_min)).max(0.0);
+        at_hatch + grown * (1.0 - at_hatch)
+    }
+
+    /// Food-specific multiplier on the gut's size-adjusted digestion throughput.
+    pub fn digestion_food_factor(&self, founder: Founder, body: f64, food: Food) -> f64 {
+        if food == Food::Carrion {
+            self.lanternjaw_juvenile_factor(founder, body, self.hatchling_carrion_throughput_fraction)
+        } else {
+            1.0
+        }
+    }
+
     /// The placeholder tables before [`shipped_mass_scale`]: every lineage at mass 1. For
     /// fixtures whose numbers were derived from the placeholders; the shipped world is
     /// [`FaunaConfig::default`].

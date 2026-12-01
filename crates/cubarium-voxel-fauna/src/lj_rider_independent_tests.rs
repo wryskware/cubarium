@@ -8,7 +8,7 @@ use crate::{Animal, Attachment, Fauna, FaunaConfig, Founder, StartingStores, DT}
 use cubarium_voxel::World;
 
 fn config() -> FaunaConfig {
-    let mut c = FaunaConfig::default();
+    let mut c = super::lj_budget_tests::whole_tissue_fixture(FaunaConfig::default());
     c.life.ecological_day_s = 10.0;
     c.parasite_take_body_per_day = 4.0;
     c.parasite_host_bear_per_day = 1.0;

@@ -11,7 +11,7 @@
 
 use std::collections::BTreeMap;
 
-use cubarium_voxel_fauna::{BirthMode, DT, Food, Founder, FounderPhysiology};
+use cubarium_voxel_fauna::{BirthMode, DT, FaunaConfig, Food, Founder};
 use cubarium_voxel_sim::params::Params;
 
 use crate::fauna::{laws, Body};
@@ -54,12 +54,12 @@ pub fn minerals(p: &Params) -> Result<[f64; Food::COUNT], String> {
 
 /// One tick's digestion of a full stomach of `food` into an empty reserve and fuel, per
 /// second: (to reserve, to fuel). The Food Book's `full_stomach_tick`.
-fn full_stomach(ph: &FounderPhysiology, body: f64, food: Food, mineral: f64) -> (f64, f64) {
-    let k = ph.gut.capacity(body);
+fn full_stomach(cfg: &FaunaConfig, f: Founder, body: f64, food: Food, mineral: f64) -> (f64, f64) {
+    let k = cfg.founder(f).gut.capacity(body);
     let mut b = Body { body, ..Body::default() };
     b.stomach[food.index()] = k;
     b.stomach_mineral[food.index()] = Some(mineral * k);
-    laws::digest(ph, &mut b, DT);
+    laws::digest(cfg, f, &mut b, DT);
     (b.reserve / DT, b.fuel / DT)
 }
 
@@ -143,7 +143,8 @@ pub const STATIC_METRICS: [&str; 11] = [
 /// Food Book's `growth_hours` `gut_limited`, at a coarser step (the stomach is refilled each
 /// step, so a step of `dt` digests `1 − e^{−dt/τ}` of it; at 5 s against digestion times of
 /// minutes this is within a few per cent of the 1 s run, tested). Stops at `limit_h`.
-pub fn hours_to_adult(ph: &FounderPhysiology, food: Food, mineral: f64, t: Typical, dt: f64, limit_h: f64) -> Option<f64> {
+pub fn hours_to_adult(cfg: &FaunaConfig, f: Founder, food: Food, mineral: f64, t: Typical, dt: f64, limit_h: f64) -> Option<f64> {
+    let ph = cfg.founder(f);
     let sc = &ph.core;
     let r = sc.reproduction;
     let package = if r.mode == BirthMode::Gestation { sc.birth_cost } else { r.egg_organic };
@@ -160,7 +161,7 @@ pub fn hours_to_adult(ph: &FounderPhysiology, food: Food, mineral: f64, t: Typic
         b.stomach_mineral[food.index()] = Some(mineral * k);
         let want = (laws::upkeep_per_s(ph, b.body, t.awake) + laws::motor_per_s(ph, b.body, t.awake, t.effort)) * dt;
         laws::respire(sc, &mut b, want);
-        laws::digest(ph, &mut b, dt);
+        laws::digest(cfg, f, &mut b, dt);
         laws::grow(sc, &mut b, dt);
         t_s += dt;
         if b.body < sc.body_min {
@@ -188,12 +189,12 @@ pub fn species_budget(p: &Params, f: Founder, t: Typical, minerals: &[f64; Food:
     let mut scope_best: Option<f64> = None;
     for food in ph.diet.foods() {
         let k = food.index();
-        let ceiling = laws::gut_ceiling_per_s(ph, body, food);
+        let ceiling = laws::gut_ceiling_per_s(&p.fauna, f, body, food);
         let s = ceiling / up_awake;
         out.scope[k] = Some(s);
         scope_best = Some(scope_best.map_or(s, |b: f64| b.max(s)));
         out.yields[k] = Some(ph.yield_for(food));
-        let (to_reserve, to_fuel) = full_stomach(ph, body, food, minerals[k]);
+        let (to_reserve, to_fuel) = full_stomach(&p.fauna, f, body, food, minerals[k]);
         best_gain = best_gain.max(to_reserve - (costs - to_fuel).max(0.0));
     }
     out.scope_best = scope_best;
@@ -223,7 +224,7 @@ pub fn species_budget(p: &Params, f: Founder, t: Typical, minerals: &[f64; Food:
             .diet
             .foods()
             .map(|food| {
-                let (r, fu) = full_stomach(ph, b0, food, minerals[food.index()]);
+                let (r, fu) = full_stomach(&p.fauna, f, b0, food, minerals[food.index()]);
                 (food, r - (c0 - fu).max(0.0))
             })
             .fold(None, |acc: Option<(Food, f64)>, x| match acc {
@@ -232,7 +233,7 @@ pub fn species_budget(p: &Params, f: Founder, t: Typical, minerals: &[f64; Food:
             });
         if let Some((food, _)) = grow_food {
             let life_h = sc.lifespan_median_s / 3600.0;
-            out.hours_to_adult = hours_to_adult(ph, food, minerals[food.index()], t, growth_dt, GROWTH_LIMIT_LIVES * life_h);
+            out.hours_to_adult = hours_to_adult(&p.fauna, f, food, minerals[food.index()], t, growth_dt, GROWTH_LIMIT_LIVES * life_h);
             // Not adult within the run (or starved): infinitely slow for the yardstick.
             out.growth_over_life = Some(out.hours_to_adult.map_or(f64::INFINITY, |h| h / life_h));
         }

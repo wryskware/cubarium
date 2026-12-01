@@ -229,7 +229,8 @@ pub fn nectar_response(
     let intake = visit_rate(c, p, body, flowers, area) * success * sip;
     // Search/inspection alternates with processing the sip. This is a renewal budget,
     // so longer failed inspections cannot manufacture a larger sip.
-    let ceiling = laws::gut_ceiling_per_s(p, body, Food::Nectar);
+    let speed = p.gut.throughput_factor(body, p.core.body_max);
+    let ceiling = laws::gut_ceiling_at_rate(p, body, Food::Nectar, speed);
     intake / (intake + ceiling).max(f64::MIN_POSITIVE)
 }
 

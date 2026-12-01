@@ -161,7 +161,8 @@ impl Default for PredationConfig {
             wound_heal_per_s: 0.5 / 10_800.0,
             heal_cost: 0.072,
             heal_reserve_floor: 0.25,
-            egg_upkeep_per_s: 5.0e-6,
+            // A 0.125 egg can fund 0.105 structure past the longest desktop viability draw.
+            egg_upkeep_per_s: 1.55e-6,
             alert_s: 60.0,
             wound_slow: 0.5,
             recovery_speed: 0.5,

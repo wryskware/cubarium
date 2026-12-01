@@ -10,6 +10,7 @@ fn fixture() -> FaunaModel {
     let mut p = Params::defaults();
     p.fauna.life.ecological_day_s = 10.0;
     p.fauna.parasite_take_body_per_day = 10.0;
+    p.fauna.parasite_tissue_yield = 1.0;
     p.fauna.parasite_host_bear_per_day = 100.0;
     p.fauna.parasite_detach_body_fraction = 1.0;
     p.fauna.founders[HOST.index()].core.n_tissue = 0.05;
@@ -43,7 +44,7 @@ fn near(actual: f64, expected: f64) {
 
 fn transfer(m: &mut FaunaModel, dt: f64, expected: f64) {
     let before = m.clone();
-    m.riders(dt);
+    m.riders(dt, &mut Returns::default());
     let host_loss: f64 = before.pops[HOST.index()]
         .iter()
         .zip(&m.pops[HOST.index()])
@@ -108,5 +109,37 @@ fn riders_stop_at_available_tissue_even_when_hosts_hold_fuel() {
     for h in &m.pops[HOST.index()] {
         assert_eq!(h.b.body, 0.0);
         assert_eq!(h.b.reserve, 0.0);
+    }
+}
+
+#[test]
+fn two_rider_cohorts_share_the_host_budget_and_egest_unretained_tissue() {
+    for tissue_yield in [0.0, 0.5, 1.0] {
+        let mut m = fixture();
+        m.config.parasite_host_bear_per_day = m.config.life.ecological_day_s;
+        m.config.parasite_tissue_yield = tissue_yield;
+        m.add(HOST, host(1.0, 4.0, 5.0, 11.0));
+        let mut first = Cohort::new(1.0, 2.0, 0.0);
+        first.host = Some(HOST);
+        let mut second = Cohort::new(1.0, 3.0, 0.0);
+        second.host = Some(HOST);
+        m.pops[RIDER.index()] = vec![first, second];
+
+        let before = m.organic_held();
+        let mut ret = Returns::default();
+        m.riders(1.0, &mut ret);
+        // The first asks for 2, the second for 3. The host has 4 units to give in all.
+        let h = &m.pops[HOST.index()][0].b;
+        near(h.reserve, 1.0);
+        assert_eq!(h.body, 4.0);
+        assert_eq!(h.fuel, 11.0);
+        for r in &m.pops[RIDER.index()] {
+            near(r.b.reserve, 2.0 * tissue_yield);
+        }
+        near(m.ledger[HOST.index()].rider_loss, 4.0);
+        near(m.ledger[RIDER.index()].rider_take, 4.0);
+        near(ret.litter, 4.0 * (1.0 - tissue_yield));
+        near(m.ledger[RIDER.index()].flows.egested, ret.litter);
+        near(m.organic_held() + ret.litter, before);
     }
 }

@@ -241,10 +241,14 @@ fn a_laying_counts_its_clutch_as_given() {
 /// exactly as an egg alone.
 #[test]
 fn a_buried_egg_pays_its_upkeep_and_is_invisible_and_inedible() {
+    // A measurable one-tick debit; after 60 ticks the eggs still fund a hatchling.
+    let upkeep_per_s = 1.0 / (1024.0 * DT);
     let run = |feeders: bool| -> (World, Flora, Fauna) {
         let world = clock_off(15);
         let flora = Flora::new(FloraConfig::default());
-        let mut fauna = Fauna::new(hunting_config());
+        let mut config = hunting_config();
+        config.predation.egg_upkeep_per_s = upkeep_per_s;
+        let mut fauna = Fauna::new(config);
         assert!(!fauna.apply(
             &world,
             Command::BuryClutch {
@@ -272,7 +276,7 @@ fn a_buried_egg_pays_its_upkeep_and_is_invisible_and_inedible() {
     let respired = fauna.ledger.respired_out;
     fauna.step_with(&world, &mut flora, 1);
     let after: f64 = eggs(&fauna).iter().map(|c| c.organic).sum();
-    let want = crate::PredationConfig::default().egg_upkeep_per_s * before * DT;
+    let want = upkeep_per_s * before * DT;
     assert!(want > 0.0);
     assert!(
         ((before - after) - want).abs() <= 1e-9 * want,

@@ -63,7 +63,7 @@ fn one_and_four(f: &Fauna, stage: impl Fn(&mut Fauna, usize)) -> Fauna {
 
 /// No upkeep, growth, digestion or deaths: the riders' take is the only flow.
 fn rider_config() -> FaunaConfig {
-    let mut c = hunting_config();
+    let mut c = super::lj_budget_tests::whole_tissue_fixture(hunting_config());
     for p in &mut c.founders {
         p.gut.s0 = 0.0;
         p.core.lifespan_median_s = 0.0;
@@ -73,7 +73,6 @@ fn rider_config() -> FaunaConfig {
     c.parasite_take_body_per_day = c.life.ecological_day_s * 0.2;
     // The host bears far more than either take: the take is the rider's own.
     c.parasite_host_bear_per_day = c.life.ecological_day_s * 50.0;
-    // Each rider keeps all it takes.
     c.founders[LJ.index()].core.fuel_cap = 1e3;
     c
 }

@@ -199,8 +199,9 @@ core.reproduction.egg_organic = 0.0006
 # crowns, latticevine faces); the code default is 0, so training worlds are unchanged.
 [fauna.founders.seedporter]
 # SP-GROOM (Wrysk 2026-10-11): 'another one should be able to "groom" it off them and eat it.'
+# Under Wrysk's 2026-12-01 choice C, the default grooming time is 5 s per pick
+# (previously 10 s), shortening the protected ride when a seedporter is present.
 grooming.groom_radius_m = 0.5
-grooming.groom_s = 10.0
 grooming.groom_seek_m = 4.0
 # SP-FLUSH: a short arm grab gives less visual warning than a whole-body lunge.
 hunter.strike_warning_scale = 0.065
@@ -505,13 +506,12 @@ wade.swim_out = false
 # on structure built from the reserve, about 3x the searched 1.0e-4 (growth is this x
 # fullness, and the old ceiling held riders well under their take). Food still pays.
 core.growth_max_per_s = 0.0006
-# LANTERNJAW-LIFE (Wrysk 2026-10-10, many offspring, low survival): at most one clutch a
-# world day (the code default), not the searched egg-layers' 1098 s.
-core.reproduction.birth_interval_s = 7200.0
-# LANTERNJAW-LIFE: the floor is two days of a new adult's need (0.06; adult now at 0.35 of
-# body_max, whose reserve cap 0.22 never cleared the old 0.15 floor plus an egg). The
-# detritus web D2 had 0.15, two days of a full-grown one. See
-# `Reproduction::DORMANT_EGGS_PLACEHOLDER`.
+# LANTERNJAW-LIFE (Wrysk 2026-10-10, "many offspring, low survival").
+# Wrysk chose slower laying and low survival on 2026-12-01 ("yah C is fine for lanternjaw").
+# The repeat interval is now six world days. Surplus above the floor pays for up to seven eggs.
+# The floor originally protected two days of a new adult's need: 0.06 at the former mass,
+# since 0.15 plus an egg exceeded its 0.22 reserve cap. At today's scale the floor
+# is 0.12, a new adult can store 0.441, and each egg costs 0.125.
 core.reproduction.surplus_hold_s = 548.9126829596756
 # LJ-GROW (d): three quarters of a grown body's net income saved for its next clutch
 # (the shared 0.5), so a new adult lays sooner.
@@ -530,14 +530,13 @@ yield_by_food.fruit = 0.6
 starter_litter_organic = 0.13232116851858008
 
 [fauna.predation]
-# LJ-QUEST (Wrysk 2026-10-27, "eggs last about twice as long"): a laid egg's early dusks fall
-# while its parent still sits on it, and by the time the parent has gone the egg was dying;
-# with the questing hatchling an older egg's dusk is worth reaching. The viability median
-# doubles, 7.3 h to 14.6 h (7.3-29 h at the spread of 2), and the upkeep falls from 8.2e-6 to
-# 3.5e-6, so it runs an egg (1.47 x body_min at lay) down to a hatchling only after
-# ln 1.47 / 3.5e-6, about 30 h, past its viability rather than at 13 h, inside it
-# (design/7_Research/lanternjaw-hatch-2026-10-27/budget.md section 4).
-egg_upkeep_per_s = 3.5e-6
+# LJ-QUEST (Wrysk 2026-10-27, "eggs last about twice as long"): an older egg
+# can use a later dusk after its parent moves on. Median viability is 14.6 h
+# (7.3–29.3 h). Choice C (Wrysk 2026-12-01) keeps lean young. With a 0.125
+# egg and 0.105 structure, this dormant rate funds 31.25 h, as against 31.42 h
+# for the earlier 0.156 egg at 3.5e-6/s.
+# See design/7_Research/lanternjaw-hatch-2026-10-27/budget.md §4.
+egg_upkeep_per_s = 1.55e-6
 egg_viability_median_s = 52700.0
 wound_heal_per_s = 4.6296296296296294e-5 # CARE-COSTS: a half wound closes in 1.5 game days (0.5 / 10,800 s)
 
