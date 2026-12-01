@@ -207,3 +207,7 @@ fn ground_cover_painted_and_cleared_and_a_brush_taking_several_plants_reach_the_
     sc.shown("both plants gone in one step", |v| !v.stands.contains(&[3, 7, 1]) && !v.stands.contains(&[3, 7, 3]));
     assert_eq!(snap(&sc.s).world.tick(), sc.tick, "no edit stepped the world");
 }
+
+// EDITOR-VANISH-TESTS: life_move, life_den and the saved bytes (independent pass).
+#[path = "map_vanish_indep_tests.rs"]
+mod indep;

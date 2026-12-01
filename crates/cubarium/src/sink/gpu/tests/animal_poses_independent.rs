@@ -343,3 +343,7 @@ fn indep_a_new_world_at_the_same_tick_draws_and_picks_none_of_the_old_worlds_fig
     let picked = host.shared.figures.lock().unwrap().clone().expect("the new world's figures for picking");
     assert!(picked.figures.iter().all(|f| f.id != old.id || (f.pos[0] - x_new as f32).abs() < 1.0), "picking reads the new world only");
 }
+
+// EDITOR-VANISH-TESTS: a running death and a paused edit close together in the hand-off.
+#[path = "animal_poses_vanish_independent.rs"]
+mod vanish_independent;
