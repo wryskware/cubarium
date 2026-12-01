@@ -908,6 +908,57 @@ fn poses_film(cfg: &VoxelConfig, run: &mut Run, name: &str, models: Option<&Path
     Ok(())
 }
 
+/// Still frames of the coarse model, all at the same site, heading and camera distance.
+fn poses_stills(cfg: &VoxelConfig, run: &mut Run, models: Option<&Path>) -> Result<()> {
+    let mut cfg = cfg.clone();
+    if let Some(models) = models {
+        cfg.models_dir = models.to_path_buf();
+    }
+    cfg.render.fine.enabled = false;
+    let f = fixture_of(&cfg, 0, 1, 0.0, 0.0, run)?;
+    let fauna = f.sim.fauna().view();
+    let hero = *f.grazers.first().context("no frondgrazer")?;
+    let mut animal = *fauna.animal(hero).context("missing frondgrazer")?;
+    animal.pose.heading_rad = std::f64::consts::FRAC_PI_2;
+    animal.eating = false;
+    let phys = fauna.config.founder(Founder::Browser);
+    let adult = phys.core.body_max;
+    // Match the penultimate bake bin (three rows standing), where a young shield can lower.
+    let lib = cubarium::voxel::model::ModelLibrary::load(&cfg.models_dir, f.sim.world().config().voxel_m)?;
+    let model = lib.animal(Founder::Browser).context("no baked frondgrazer model")?;
+    let [.., young_bin, _] = model.bins.as_slice() else { anyhow::bail!("no young frondgrazer bin"); };
+    let young_length = young_bin.length_m;
+    let young = adult * (young_length / phys.adult_length_m).powi(3);
+    let size = (1024, 576);
+    let focus = body_at(&f, &[animal], animal.id).context("no frondgrazer position")?;
+    let (yaw, hidden) = clear_yaw(f.sim.world(), focus, &[POSES_ACROSS], size);
+    let view = camera_yaw(focus, yaw, POSES_ACROSS, size);
+    run.note(format!("yaw {yaw}, {hidden} terrain occlusions, {POSES_ACROSS} across; young {young_length:.3} m; models {}", cfg.models_dir.display()));
+    let mut sink = new_sink(&cfg, &f)?;
+    let mut tick = 1000;
+    let step = (4.0 * HZ) as u64;
+    for (age, body) in [("adult", adult), ("young", young)] {
+        animal.body = body;
+        for (pose, state, down) in [
+            ("standing", State::Resting, false),
+            ("hunkered", State::Resting, true),
+            ("asleep", State::Asleep, false),
+        ] {
+            animal.state = state;
+            animal.hunkered = down;
+            stage(&mut sink, &f, &[animal], tick)?;
+            tick += step;
+            stage(&mut sink, &f, &[animal], tick)?;
+            // The figure track presents one staged interval behind the frame clock.
+            tick += step;
+            sink.set_clock(tick, 0.0);
+            let frame = sink.free_frame(&view, free_cam::app_look(), size, true)?;
+            cubarium_gpu::target::write_png(&run.out.join(format!("{age}-{pose}.png")), size.0, size.1, &frame.rgba)?;
+        }
+    }
+    Ok(())
+}
+
 fn median(mut v: Vec<f64>) -> f64 {
     v.sort_by(f64::total_cmp);
     v.get(v.len() / 2).copied().unwrap_or(f64::NAN)
@@ -977,7 +1028,7 @@ fn main() -> Result<()> {
     // exits (without it the driver was still compiling at exit: SIGSEGV / double free).
     let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let argv: Vec<String> = std::env::args().skip(1).collect();
-    let usage = "shredder_app_capture speeds|film|close|cost|smoke|size|poses OUT --config TOML [--root DIR] [--size WxHxD] [--shredders N] [--species S --count N --name NAME --warm S --pool S --before-models DIR --fine-off --models DIR]";
+    let usage = "shredder_app_capture speeds|film|close|cost|smoke|size|poses OUT --config TOML [--root DIR] [--size WxHxD] [--shredders N] [--species S --count N --name NAME --warm S --pool S --before-models DIR --fine-off --models DIR --stills]";
     let mode = argv.first().context(usage)?.clone();
     let out = PathBuf::from(argv.get(1).context(usage)?);
     let flag = |k: &str| argv.iter().position(|x| x == k).and_then(|i| argv.get(i + 1)).cloned();
@@ -1032,11 +1083,15 @@ fn main() -> Result<()> {
             size_film(&cfg, &mut run, species == "frondgrazer", flag("--count").map_or(Ok(8), |s| s.parse())?, &name, warm_s, pool_s, flag("--litter").map_or(Ok(0.06), |s| s.parse())?, &before, fine_off)?
         }
         "poses" => {
-            let name = flag("--name").context("--name NAME")?;
             let models = flag("--models").map(|m| rooted(Path::new(&m)));
-            let warm_s = flag("--warm").map_or(Ok(20.0), |s| s.parse())?;
-            let pool_s = flag("--pool").map_or(Ok(60.0), |s| s.parse())?;
-            poses_film(&cfg, &mut run, &name, models.as_deref(), warm_s, pool_s)?
+            if argv.iter().any(|a| a == "--stills") {
+                poses_stills(&cfg, &mut run, models.as_deref())?;
+            } else {
+                let name = flag("--name").context("--name NAME")?;
+                let warm_s = flag("--warm").map_or(Ok(20.0), |s| s.parse())?;
+                let pool_s = flag("--pool").map_or(Ok(60.0), |s| s.parse())?;
+                poses_film(&cfg, &mut run, &name, models.as_deref(), warm_s, pool_s)?;
+            }
         }
         "smoke" => {
             films(&cfg, &mut run, n, false, true)?;
