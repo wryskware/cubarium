@@ -223,16 +223,19 @@ fn vine_mesh_fed_wrap_draws_one_cell_on_the_air_side() {
     let _queues = crate::sink::gpu::light::preview_queues();
     let _device = crate::sink::gpu::GpuShutdownGuard;
     let mut d = mesh(true);
-    for (topology, support, dir, cell, focus, yaw) in [
-        (Topology::Ring, [31, 3, 6], FaceDir::PosX, [0, 3, 6], [0.5, 3.5, 6.5], 0.0),
-        (Topology::Torus, [10, 3, 0], FaceDir::NegZ, [10, 3, 11], [10.5, 3.5, 11.5], 0.0),
+    // The orthographic eye starts 600 voxels back even in this tiny torus.
+    // Keep the torus laps visible while checking where the mesh places the cell.
+    d.host.free_set_look(CoreLook { sun: SunPath::March, haze: false, ..free_cam::app_look() });
+    for (topology, support, dir, cell, focus) in [
+        (Topology::Ring, [31, 3, 6], FaceDir::PosX, [0, 3, 6], [0.5, 3.5, 6.5]),
+        (Topology::Torus, [10, 3, 0], FaceDir::NegZ, [10, 3, 11], [10.5, 3.5, 11.5]),
     ] {
         let mut live = Live::new(topology);
         let [x, y, z] = support;
         live.world.apply(Command::SetMaterial { x: x.into(), y, z, material: Material::Rock });
         let [x, y, z] = cell;
         seed(&mut live, Site { x, y: y - 1, z }, Face::new(support[0], support[1], support[2], dir));
-        let camera = CoreCamera::orthographic(focus, yaw, 0.0, 5.6);
+        let camera = CoreCamera::orthographic(focus, 0.0, 0.0, 5.6);
         let frame = first(&mut d, &live, camera);
         // Both views center the wrapped air cell. At 20 px/voxel its square
         // spans columns 70..90 and rows 46..66. Allow a one-pixel edge
