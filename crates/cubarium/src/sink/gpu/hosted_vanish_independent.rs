@@ -544,3 +544,105 @@ fn vanish_indep_a_fade_under_way_at_the_pause_keeps_it_while_an_editor_removal_o
     eprintln!("browser A still drawn and picked over {n} frames, paused");
     host.set_free(false);
 }
+
+/// A flora whose bloomcrowns placed grown are ripe at full fruit at once: grown to the
+/// species' full wood (`founder_wood_fractions` 1), and a crop that sets in full unvisited
+/// (`pollination_floor` 1), with no flowering or rest and a fruit time long enough that the
+/// founding stagger lands in the fruit's hanging stage with the fruit made
+/// (`stagger_founder_crops`, the founding path). Explicit fixture settings, not defaults.
+fn ripe_flora() -> Flora {
+    let mut cfg = FloraConfig::default();
+    cfg.founder_wood_fractions = [1.0; 5];
+    let sc = cfg.species_mut(Species::Bloomcrown);
+    sc.pollination_floor = 1.0;
+    sc.flower_s = 0.0;
+    sc.fruit_rest_s = 0.0;
+    sc.fruit_drop_s = 1.0e9;
+    sc.fruit_per_s = sc.fruit_cap.max(1.0e-6) * 10.0;
+    Flora::new(cfg)
+}
+
+fn ripe_bloomcrown(l: &mut Layers, x: u32) -> u64 {
+    let id = tree(l, x, Species::Bloomcrown);
+    l.flora.stagger_founder_crops(&l.world);
+    let mut fine = Vec::new();
+    crate::sink::gpu::voxel::fine_bloomcrowns(l.flora.view(), &mut fine);
+    assert_eq!(fine, vec![id], "fixture: the bloomcrown is ripe at full fruit (the fine pass's rule)");
+    id
+}
+
+/// [`floor`] with [`ripe_flora`]'s settings.
+fn ripe_floor() -> Layers {
+    let mut l = floor();
+    l.flora = ripe_flora();
+    l
+}
+
+/// A colonist: its lineage has no model in the library, so it is drawn as the interim block
+/// (`figure::glyph_spec`), not as a model figure and not by the fine pass.
+fn colonist(l: &mut Layers, x: u32) -> u64 {
+    let cubarium_voxel_fauna::Placed::Body { id, .. } = l
+        .fauna
+        .place_body(&l.world, &l.flora, cubarium_voxel_fauna::Founder::Colonist, cubarium_voxel_fauna::Spot::Face(Site { x, y: 1, z: 8 }), Default::default())
+        .expect("fixture: a colonist")
+    else {
+        panic!("fixture: a body")
+    };
+    id
+}
+
+/// **A RIPE bloomcrown (its close fine model on its far model, its core and bloom
+/// glowing) removed and added while paused, fine models on.** Same oracle: the picture
+/// equals the world installed fresh without or with it, so neither model nor any glow is
+/// left, and what is added is whole: drawn, and lit as a fresh install draws it. Rejects a
+/// fine plant list, or an emitter's glow, that only the running path brings up to date.
+#[test]
+fn vanish_indep_a_ripe_bloomcrown_removed_or_added_while_paused_draws_as_fresh_installs() {
+    let _queues = preview_queues();
+    let Some((host, mut hook)) = opened("vi-ripe", true) else { return };
+    let focus = [10.5, 2.0, 8.5];
+    let ripe = || {
+        let mut l = ripe_floor();
+        ripe_bloomcrown(&mut l, 10);
+        l
+    };
+    case(&host, &mut hook, "a ripe bloomcrown removed", focus, &ripe, &|l| {
+        let id = l.flora.view().stands[0].id;
+        l.flora.remove_stand(&l.world, id).expect("fixture: the bloomcrown removed");
+    }, &ripe_floor);
+    case(&host, &mut hook, "a ripe bloomcrown added", focus, &ripe_floor, &|l| {
+        ripe_bloomcrown(l, 10);
+    }, &ripe);
+    host.set_free(false);
+}
+
+/// **An animal drawn as the interim block (a colonist: no model in the library, so neither a
+/// model figure nor the fine pass) removed and added while paused, fine models on.** Same
+/// oracle as the others.
+#[test]
+fn vanish_indep_an_interim_animal_removed_or_added_while_paused_draws_as_fresh_installs() {
+    let _queues = preview_queues();
+    let Some((host, mut hook)) = opened("vi-interim", true) else { return };
+    let lib = crate::voxel::model::ModelLibrary::load(&crate::manifest_dir().join("../../assets/voxel-models"), Config::default().voxel_m).expect("the model library");
+    assert!(lib.animal(cubarium_voxel_fauna::Founder::Colonist).is_none(), "fixture: the colonist has no model (it is drawn as the interim block)");
+    let focus = [31.5, 2.0, 8.5];
+    let with = || {
+        let mut l = floor();
+        colonist(&mut l, 32);
+        l
+    };
+    case(&host, &mut hook, "an interim animal removed", focus, &with, &|l| {
+        let id = l.fauna.view().animals[0].id;
+        l.fauna.remove_body(id).expect("fixture: the colonist removed");
+    }, &floor);
+    case(&host, &mut hook, "an interim animal added", focus, &floor, &|l| {
+        colonist(l, 32);
+    }, &with);
+    // The colonist's sample at the presenter: a figure of the figure pass, none of the fine pass.
+    let guard = host.shared.sink.lock().unwrap();
+    let s = guard.as_ref().and_then(|st| st.poses.latest.clone()).expect("a pose sample at the presenter");
+    let id = s.specs.first().map(|sp| sp.key.0).expect("fixture: the colonist's figure in the sample");
+    assert!(!s.fine.iter().any(|f| f.id == id), "fixture: the colonist is not drawn by the fine pass");
+    drop(guard);
+    host.set_free(false);
+}
