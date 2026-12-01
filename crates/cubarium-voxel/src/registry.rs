@@ -367,8 +367,8 @@ impl Row {
     /// loads as the current default, logged once per load; any other saved value is the
     /// author's or the user's and is kept. A value the user set to exactly a retired default
     /// is indistinguishable from an untouched one and moves too (the owner accepted that).
-    /// A retired value equal to the current default changes nothing. Only saves follow: a
-    /// map file or a config TOML that names the value keeps it. Declare it only on a knob a
+    /// A retired value equal to the current default changes nothing. Saves and map files
+    /// follow; a config TOML that names the value keeps it. Declare it only on a knob a
     /// loaded layer can take changed (the world's: [`crate::World::loaded_knob_admitted`]),
     /// and not on a voxel-scaled row (its saved value is rescaled, so it would not match).
     pub fn retired<T: Copy + Into<ciborium::Value>>(self, old_defaults: &[T]) -> Row {
