@@ -137,7 +137,7 @@ fn two_riders_share_the_hosts_daily_allowance() {
 
 #[test]
 fn a_hatchling_only_takes_a_host_that_can_fund_its_demand() {
-    for (size, bears) in [(0.29999, false), (0.30001, true)] {
+    for (size, bears) in [(0.29999, false), (0.30, true), (0.30001, true)] {
         let w = clock_off(612);
         let mut plants = Flora::new(FloraConfig::default());
         let mut c = hunting_config();
@@ -458,4 +458,26 @@ fn the_lineage_ceiling_refuses_a_clutch_without_removing_any_living_animal() {
     assert!(f.ledger.ceiling_refusals_by_founder[LJ.index()] >= 2);
     assert_eq!(f.ledger.eggs_laid, 0);
     assert_eq!(f.ledger.deaths, 0);
+}
+
+#[test]
+fn respiration_follows_the_eggs_dormancy_and_leaves_incubating_eggs_alone() {
+    let w = clock_off(620);
+    let mut c = hunting_config();
+    // Make a second egg layer bank its eggs in this world to expose the scope of the knob.
+    c.founders[Founder::Blind.index()].core.reproduction.dormant = true;
+    c.predation.egg_upkeep_per_s = 0.125 / DT;
+    let mut f = Fauna::new(c);
+    bury(&mut f, &w);
+    assert!(f.apply(&w, Command::BuryClutch { site: EGG, lineage: Founder::Blind, eggs: 1 }));
+    let mut incubating = f.clutches[1];
+    incubating.dormancy = None;
+    f.clutches.push(incubating);
+    let original = f.clutches.clone();
+    f.in_stage(|c,b| maintenance::egg_upkeep(&mut b.apply(c)));
+    for (i, keep) in [(0, 0.875), (1, 0.875), (2, 1.0)] {
+        close(f.clutches[i].organic, original[i].organic * keep);
+        close(f.clutches[i].energy, original[i].energy * keep);
+        close(f.clutches[i].mineral, original[i].mineral);
+    }
 }
