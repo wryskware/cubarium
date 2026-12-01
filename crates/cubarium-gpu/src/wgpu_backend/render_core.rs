@@ -41,6 +41,8 @@ pub mod life;
 mod layer_b;
 pub mod particles;
 pub mod plant_cull;
+mod plant_replay;
+pub use plant_replay::PlantReplay;
 pub mod plan;
 pub mod plan_marks;
 pub(crate) mod plan_pass;

@@ -1439,6 +1439,29 @@ impl Life {
         }
     }
 
+    pub(super) fn reference_visibility(&self, gpu: &Gpu, plant: &str, cull: &str)
+        -> Result<(wgpu::RenderPipeline, Option<LifeCull>)> {
+        let pl = self.plant.as_ref().ok_or_else(|| anyhow!("capture needs the plant pass"))?;
+        ensure!(pl.feed_life, "capture needs live GPU plants");
+        let source = plant_source_for(true)?.replacen(PLANT, plant, 1);
+        gpu.validated("reference plant visibility", || {
+            let module = gpu.cached_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("reference plants"), source: wgpu::ShaderSource::Wgsl(source.into()),
+            });
+            let constants: Vec<_> = pl.constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+            let [w, d, c] = &pl.vis_layouts;
+            let vis = render_pipeline(gpu, "reference plant visibility", &[Some(w), Some(d), Some(c)], 64,
+                (&module, "rcPlantVert", &constants), (&module, "rcPlantVis", &constants),
+                &[plain(wgpu::TextureFormat::Rg32Uint)], true, 1);
+            Ok((vis, Some(LifeCull::capture_reference(gpu, cull))))
+        })
+    }
+
+    pub(super) fn swap_visibility(&mut self, other: &mut (wgpu::RenderPipeline, Option<LifeCull>)) {
+        std::mem::swap(&mut self.plant.as_mut().unwrap().vis, &mut other.0);
+        std::mem::swap(&mut self.life_cull, &mut other.1);
+    }
+
     /// FAR-512: the last frame's plant counters (`rcore_plant.wgsl`'s `PL_N_*`), with counting
     /// on; waits on the GPU.
     pub(super) fn work_counts(&self, gpu: &Gpu) -> Result<[u32; crate::wgpu_backend::work_count::WorkCounter::SLOTS]> {

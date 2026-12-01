@@ -108,6 +108,7 @@ pub struct LifeCull {
     compact_faces: bool,
     order_chunks: bool,
     omit_coincident: bool,
+    legacy_bindings: bool,
     force_overflow: bool,
     groups: Option<CullGroups>,
 }
@@ -156,6 +157,7 @@ impl LifeCull {
             compact_faces: false,
             order_chunks: false,
             omit_coincident: false,
+            legacy_bindings: false,
             flat: std::env::var_os("CUBARIUM_PLANT_BENCH_FLAT_CULL").is_some(),
             force_overflow: std::env::var_os("CUBARIUM_PLANT_BENCH_OVERFLOW").is_some(),
         }
@@ -168,6 +170,23 @@ impl LifeCull {
         cull.omit_coincident = std::env::var_os("CUBARIUM_PLANT_BENCH_KEEP_SHARED").is_none();
         cull.compact_faces = std::env::var_os("CUBARIUM_PLANT_BENCH_SIX_FACES").is_none();
         cull.order_chunks = !cull.flat && std::env::var_os("CUBARIUM_PLANT_BENCH_LIST_ORDER").is_none();
+        cull
+    }
+
+    /// Load both kernels from the capture's reference revision. Its bindings end at 7.
+    pub(crate) fn capture_reference(gpu: &Gpu, source: &str) -> Self {
+        let mut cull = Self::new(gpu);
+        let shader = gpu.cached_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("reference plant cull"), source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+        let pipeline = |entry| crate::pipeline_cache::compute_pipeline(&gpu.device, &wgpu::ComputePipelineDescriptor {
+            label: Some(entry), layout: None, module: &shader, entry_point: Some(entry),
+            compilation_options: Default::default(), cache: gpu.disk_pipeline_cache(),
+        });
+        cull.count = pipeline("cull_count");
+        cull.write = pipeline("cull_write");
+        cull.legacy_bindings = true;
+        cull.flat = true;
         cull
     }
 
@@ -267,17 +286,17 @@ impl LifeCull {
         staging.record(gpu, encoder)?;
         let front = [&out.cells, &draw.slots, &out.offsets, &out.keys, &out.prev_keys];
         if self.groups.as_ref().is_none_or(|g| g.front.each_ref() != front) {
-            let entries = [
+            let mut entries = vec![
                 (0, &self.params),
                 (1, &out.cells),
                 (2, &draw.slots),
                 (3, &out.offsets),
                 (4, &self.counts),
                 (7, &self.hidden),
-                (8, &self.masks),
             ];
+            if !self.legacy_bindings { entries.push((8, &self.masks)); }
             let mut inputs = entries.to_vec();
-            inputs.extend([(9, &out.keys), (10, &out.prev_keys)]);
+            if !self.legacy_bindings { inputs.extend([(9, &out.keys), (10, &out.prev_keys)]); }
             let count = bind(gpu, &self.count, "life cull count", &inputs);
             let mut all = entries.to_vec();
             all.extend([(5, &self.list), (6, &self.args)]);

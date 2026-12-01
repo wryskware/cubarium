@@ -73,6 +73,11 @@ struct Args {
     /// STEP4-MEASURE: print the run's `LIGHT_FRAME` line (pass means and one counted frame).
     #[arg(long)]
     light_frame: bool,
+    /// Compare main's plant shaders (in DIR/main) against this build on one locked GPU snapshot.
+    #[arg(long)]
+    plant_replay: Option<PathBuf>,
+    #[arg(long, default_value = "middle")]
+    replay_zoom: String,
     /// STEP4-MEASURE: `app` (the app's sun) or `terrain` (the terrain alone in hardware:
     /// timing only, a different picture).
     #[arg(long, default_value = "app")]
@@ -200,6 +205,51 @@ fn light_frame(live: &mut Live, before: &cubarium::sink::gpu::voxel::hosted::Hos
     Ok(())
 }
 
+fn replay(live: &mut Live, root: &Path, zoom: &str, fine: bool) -> Result<()> {
+    let factor = match zoom {
+        "near" => 0.25, "middle" => 1.0, "far" => 2.0,
+        _ => anyhow::bail!("unknown replay zoom {zoom}"),
+    };
+    let plant = std::fs::read_to_string(root.join("main/rcore_plant.wgsl"))?;
+    let cull = std::fs::read_to_string(root.join("main/life_cull.wgsl"))?;
+    let dir = root.join(if fine { "fine-on" } else { "fine-off" }).join(zoom);
+    std::fs::create_dir_all(&dir)?;
+    live.host.set_fine_enabled(fine);
+    let mut camera = live.host.free_camera().context("free camera")?;
+    camera.zoom *= factor;
+    live.aim(&camera)?;
+    live.session.console("weather downpour");
+    live.session.console("speed 1");
+    live.session.console("p off");
+    let mut mismatch = false;
+    for phase in 0..6 {
+        live.run_for(0.7)?;
+        let look = live.host.free_look().context("free camera look")?;
+        let capture = live.host.replay_plant_visibility(camera, look, live.size, &plant, &cull)?;
+        let [a, b] = &capture.frames;
+        let colour = a.0.chunks_exact(4).zip(b.0.chunks_exact(4)).filter(|(x,y)| x != y).count();
+        let pick = a.1.iter().zip(&b.1).filter(|(x,y)| x[..2] != y[..2]).count();
+        let surface = a.1.iter().zip(&b.1).filter(|(x,y)| x != y).count();
+        mismatch |= colour + surface != 0;
+        let result = json!({"phase":phase,"zoom":camera.zoom,"fine":fine,"size":capture.size,
+            "clock":capture.clock,"tip_range":capture.tip_range,"growing":capture.growing,
+            "fading":capture.fading,"colour_pixels":colour,"pick_pixels":pick,"full_surface_pixels":surface});
+        println!("PLANT_REPLAY {result}");
+        std::fs::write(dir.join(format!("{phase}.json")), result.to_string())?;
+        for (arm, (rgba, ids)) in ["main", "branch"].into_iter().zip(capture.frames) {
+            let prefix = format!("{phase}-{arm}");
+            let png = std::fs::File::create(dir.join(format!("{prefix}.png")))?;
+            let mut encoder = png::Encoder::new(std::io::BufWriter::new(png), live.size.0, live.size.1);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder.write_header()?.write_image_data(&rgba)?;
+            std::fs::write(dir.join(format!("{prefix}.rgba32uint")), bytemuck::cast_slice(&ids))?;
+        }
+    }
+    anyhow::ensure!(!mismatch, "plant replay differed; per-phase counts in {}", dir.display());
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let args = Args::parse();
@@ -264,6 +314,7 @@ fn main() -> Result<()> {
     let n = live.run_for(args.settle)?;
     eprintln!("hosted_vram: {n} settle frames");
     phases.push(show(&format!("settled {}x{}", size.0, size.1), &read(&gpu.device).unwrap_or_default(), args.top));
+    if let Some(dir) = &args.plant_replay { replay(&mut live, dir, &args.replay_zoom, args.fine)?; }
     for s in sizes {
         set_phase(&format!("resize to {}x{}", s.0, s.1));
         live.host.free_set_size(s);
