@@ -83,6 +83,14 @@ const TIP_HELPERS: &[(&str, &str, Option<&str>)] = &[
     ("lightWord", shader!("world"), None),
     ("rxF", shader!("rcore"), None),
     ("rxHeight", shader!("rcore"), None),
+    // SHADOW-MAP (2026-12-01): rcSun reads the cached sun map in its map modes.
+    ("rcRasterSun", shader!("rcore"), None),
+    // SHADOW-MAP (2026-12-01): rcRasterSun finds the receiver's face normal.
+    ("rxFaceNormal", shader!("rcore"), None),
+    // SHADOW-MAP (2026-12-01): rcRasterSun biases each tap for the receiver's face.
+    ("rxLift", shader!("rcore"), None),
+    // SHADOW-MAP (2026-12-01): rcRasterSun wraps taps at the map's texel dimensions.
+    ("wrapMod", shader!("world"), None),
     // ONE-LIGHT (2026-12-01): rcSolidFace's material and its edge-rule colour, split out so the
     // mesh path's shared light composes each texel with them.
     ("rcFaceMaterial", shader!("rcore"), None),
@@ -90,7 +98,13 @@ const TIP_HELPERS: &[(&str, &str, Option<&str>)] = &[
 ];
 /// Private globals only the rewrite's helpers use, declared verbatim from their shader in the
 /// tip arm when its assembled module names them.
-const TIP_GLOBALS: &[(&str, &str)] = &[("RC_FINE_SHIFT", shader!("rcore"))];
+const TIP_GLOBALS: &[(&str, &str)] = &[
+    ("RC_FINE_SHIFT", shader!("rcore")),
+    // SHADOW-MAP (2026-12-01): rcRasterSun takes the plant's rest centre for sway.
+    ("RC_PLANT_CENTRE", shader!("rcore")),
+    // SHADOW-MAP (2026-12-01): rcRasterSun takes the drawn plant's centre and scale.
+    ("RC_PLANT_BOX", shader!("rcore")),
+];
 /// WATER-RQ: structs the rewrite changed. types.wgsl holds main's; the tip arm swaps in the
 /// rewrite's verbatim. Every other types.wgsl struct must equal the rewrite's (checked).
 const TIP_TYPES: &[(&str, &str)] = &[("MwMirror", shader!("rcore_water_pass"))];
