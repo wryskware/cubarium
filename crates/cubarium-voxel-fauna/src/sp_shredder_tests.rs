@@ -278,8 +278,13 @@ fn check_fruit_priority(prey: Founder, attached: bool) {
         drive(&mut fauna, h, 0.0, false);
         assert!(crate::groom::holding(&fauna, i, &world.view()));
     }
-    for _ in 0..40 {
+    let budget = if attached {
+        (fauna.config.founder(SP).grooming.groom_s / crate::DT).ceil() as u32 + 1
+    } else { 40 };
+    for _ in 0..budget {
         fauna.step_with(&world, &mut flora, 1);
+        let picks = fauna.ledger.departed_founder(Founder::Lanternjaw, crate::Departure::Groomed);
+        assert_eq!(picks, 0, "a rider was groomed before the first bite of reachable fruit");
         if fauna.ledger.bites_by_founder_food[SP.index()][Food::Fruit.index()] > 0 {
             break;
         }
