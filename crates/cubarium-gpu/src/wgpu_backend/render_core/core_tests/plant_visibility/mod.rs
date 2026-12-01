@@ -996,3 +996,34 @@ fn indexed_quads_preserve_holes_seams_and_republished_picks() {
     }
     audit.finish();
 }
+
+#[test]
+fn indexed_commands_fit_the_lap_limit_and_reuse_storage_after_grazing() {
+    let Some(mut audit) = Audit::new() else { return };
+    let mut cull = LifeCull::for_visibility(&audit.rig.gpu);
+    cull.set_indexed(&audit.rig.gpu, true);
+    let view = parallel(FOCUS, false, 0.125);
+    let laps = [[0.0; 3]; CULL_LAPS];
+    let mut first_buffers = None;
+    for (age, expected) in [(0.0, 1), (GROW, 0)] {
+        let cell = Cell { dying: true, age, ..wood([20, 8, 10]) };
+        let draw = audit.publish(&[stand(cell, 0.0)]);
+        let gpu = &audit.rig.gpu;
+        let mut enc = gpu.encoder("maximum indexed plant commands");
+        let listed = cull.record(gpu, &mut enc, &draw, view.view_proj, &laps, 0.0, &[]).unwrap().unwrap();
+        gpu.queue.submit([enc.finish()]);
+        let args = read_words(gpu, &listed.args, listed.args.size()).unwrap();
+        for lap in 0..laps.len() {
+            let direct = &args[4*lap..4*lap+4];
+            let start = listed.indexed_args_offset(lap) as usize / 4;
+            assert_eq!(direct[1], expected, "current plant count at lap {lap}");
+            assert_eq!(&args[start..start+5], &[direct[0], expected, 0, direct[2], 0]);
+        }
+        assert_eq!(listed.indexed_args_offset(laps.len()-1) + 20, listed.args.size());
+        let buffers = (listed.args, listed.quads.expect("one shared index buffer"));
+        if let Some(before) = &first_buffers {
+            assert_eq!(before, &buffers, "a flora change reuses both fixed-size buffers");
+        } else { first_buffers = Some(buffers); }
+    }
+    audit.finish();
+}
