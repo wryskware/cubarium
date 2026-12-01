@@ -5397,11 +5397,6 @@ struct FaunaDoc {
     core: FaunaCore,
     animals: Vec<Animal>,
     sides: Vec<(u64, side::SavedSides)>,
-    /// SAVE-LAW: the layer's startup marker ([`FaunaCore::startup`]), which a save states through
-    /// its route fields and the document, holding no session caches, carries by itself: a layer
-    /// read back saves as the one written.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    startup: Option<u64>,
 }
 
 /// The test-editing document (`FaunaDoc`): the core only, **not a save** (no extension state).
@@ -5413,20 +5408,20 @@ impl Serialize for Fauna {
             core: &'a FaunaCore,
             animals: &'a [Animal],
             sides: Vec<(u64, side::SavedSides)>,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            startup: Option<u64>,
         }
         let (core, roster) = (self.core(), self.roster());
-        let sides = roster.iter().map(|a| (a.id, roster.side().saved_of(a.id))).collect();
-        DocRef { core, animals: roster, sides, startup: core.startup }.serialize(s)
+        DocRef { core, animals: roster, sides: roster.iter().map(|a| (a.id, roster.side().saved_of(a.id))).collect() }.serialize(s)
     }
 }
 
 /// The test-editing document (`FaunaDoc`) read back: a layer with no extension state.
 impl<'de> Deserialize<'de> for Fauna {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Fauna, D::Error> {
-        let FaunaDoc { mut core, animals, sides, startup } = FaunaDoc::deserialize(d)?;
-        core.startup = startup;
+        let FaunaDoc { mut core, animals, sides } = FaunaDoc::deserialize(d)?;
+        // SAVE-LAW: the document holds no session caches (no walking graphs, no open air), as an
+        // old save holds none: the layer read back stands at its startup, as such a save's load
+        // does (`snapshot::decode_over`), for preparation to warm as a founded one.
+        core.startup = Some(core.tick);
         let mut table = side::SideTable::default();
         for (id, s) in sides {
             table.put_saved(id, s);
