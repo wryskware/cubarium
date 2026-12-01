@@ -180,6 +180,9 @@ fn under_way(world: &World, fauna: &Fauna) -> Vec<String> {
 /// difference into `fails`.
 fn sweep(seed: u64, topology: Topology, run: u32, after: u32, every: u32, threads: usize, seen: &mut BTreeMap<String, u32>, fails: &mut Vec<String>) -> usize {
     let (mut w, mut f, mut a) = populated(seed, topology);
+    // The never-saved run is a real run: prepared at founding as `Sim::new` prepares it (and as
+    // a load prepares the layer it reads back).
+    a.prepare_routes(&w.view(), threads);
     let mut kept = vec![save(&w, &f, &a)];
     let mut ways = vec![under_way(&w, &a)];
     for _ in 0..run + after {
@@ -601,14 +604,95 @@ fn the_scent_after_a_load_is_the_scent_of_the_world_never_saved_after_a_terrain_
     }
 }
 
+/// A saved value read back without its type: a named save's fields compared one by one.
+#[derive(PartialEq, Debug)]
+enum Saved {
+    Leaf(String),
+    Seq(Vec<Saved>),
+    Map(Vec<(Saved, Saved)>),
+}
+
+impl<'de> serde::Deserialize<'de> for Saved {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Saved, D::Error> {
+        use serde::de::{MapAccess, SeqAccess, Visitor};
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = Saved;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("any saved value")
+            }
+            fn visit_bool<E>(self, v: bool) -> Result<Saved, E> { Ok(Saved::Leaf(format!("bool {v}"))) }
+            fn visit_i64<E>(self, v: i64) -> Result<Saved, E> { Ok(Saved::Leaf(format!("int {v}"))) }
+            fn visit_u64<E>(self, v: u64) -> Result<Saved, E> { Ok(Saved::Leaf(format!("int {v}"))) }
+            fn visit_f32<E>(self, v: f32) -> Result<Saved, E> { Ok(Saved::Leaf(format!("f32 {:x}", v.to_bits()))) }
+            fn visit_f64<E>(self, v: f64) -> Result<Saved, E> { Ok(Saved::Leaf(format!("f64 {:x}", v.to_bits()))) }
+            fn visit_str<E>(self, v: &str) -> Result<Saved, E> { Ok(Saved::Leaf(format!("str {v}"))) }
+            fn visit_bytes<E>(self, v: &[u8]) -> Result<Saved, E> { Ok(Saved::Leaf(format!("bytes {v:?}"))) }
+            fn visit_none<E>(self) -> Result<Saved, E> { Ok(Saved::Leaf("none".into())) }
+            fn visit_unit<E>(self) -> Result<Saved, E> { Ok(Saved::Leaf("unit".into())) }
+            fn visit_some<D: serde::Deserializer<'de>>(self, d: D) -> Result<Saved, D::Error> { <Saved as serde::Deserialize>::deserialize(d) }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut a: A) -> Result<Saved, A::Error> {
+                let mut out = Vec::new();
+                while let Some(v) = a.next_element()? {
+                    out.push(v);
+                }
+                Ok(Saved::Seq(out))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut a: A) -> Result<Saved, A::Error> {
+                let mut out = Vec::new();
+                while let Some(kv) = a.next_entry()? {
+                    out.push(kv);
+                }
+                Ok(Saved::Map(out))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+/// The named fields of a saved map, by name.
+fn fields(saved: &Saved) -> BTreeMap<&str, &Saved> {
+    let Saved::Map(entries) = saved else { panic!("a named save is a map: {saved:?}") };
+    entries.iter().map(|(k, v)| match k {
+        Saved::Leaf(name) => (name.strip_prefix("str ").expect("a field name"), v),
+        other => panic!("a field name: {other:?}"),
+    }).collect()
+}
+
+/// The first field an old save names that a newer save holds otherwise: the envelope's fields,
+/// and the state's (`inner`) one by one. A field the newer writer added (one the old save does
+/// not name) is not compared; every field the old one names must be there, the same.
+fn old_field_differing(old: &[u8], now: &[u8], inner: &str) -> Option<String> {
+    let read = |b: &[u8]| cubarium_voxel::statecodec::decode::<Saved>(b).expect("a named save reads");
+    let (old, now) = (read(old), read(now));
+    let (old, now) = (fields(&old), fields(&now));
+    for (name, value) in &old {
+        if *name != inner {
+            if now.get(name) != Some(value) {
+                return Some(format!("envelope {name}"));
+            }
+            continue;
+        }
+        let Some(state) = now.get(name) else { return Some(format!("{inner} (missing)")) };
+        let (was, is) = (fields(value), fields(state));
+        if let Some(field) = was.iter().find(|(k, v)| is.get(*k) != Some(*v)).map(|(k, _)| k) {
+            return Some(format!("{inner}.{field}"));
+        }
+    }
+    None
+}
+
 /// **An old save still loads and steps** (written by main at 38f4c22db, the code before
 /// LOAD-EQUAL, through its own `World::save`, `snapshot::encode` and `Fauna::save`: the
 /// populated ring scene, seed 5, 60 ticks; `testdata/load-equal-old-*.bin`). It carries no
 /// scent levels, no call cooldowns, none of the state under way the package began saving and
 /// no heuristic memory: it loads with those empty and steps 40 ticks without a panic. Its
-/// world and plants are the bytes this code's run of the same scene writes at tick 60 (the
-/// run before a save is unchanged), so the only difference is what the old save lacked: the
-/// first tick its animals part from the never-saved run is printed for the report.
+/// world and plants are what this code's run of the same scene writes at tick 60 (the run
+/// before a save is unchanged): the plants byte for byte, the world on every field the old
+/// save names (SAVE-LAW added fields the old writer never wrote: the water's sleep history,
+/// its cadence, the edit journal, an injected clock), so the only difference is what the old
+/// save lacked: the first tick its animals part from the never-saved run is printed for the
+/// report.
 #[test]
 fn an_old_save_loads_with_the_new_state_empty_and_steps() {
     let unz = |b: &[u8]| cubarium_voxel::savefile::decompress(b).expect("decompresses").into_owned();
@@ -625,7 +709,7 @@ fn an_old_save_loads_with_the_new_state_empty_and_steps() {
         tick(&mut w, &mut f, &mut a, 1);
     }
     let now = save(&w, &f, &a);
-    assert!(old.0 == now.0, "fixture: the old save's world is this run's at tick 60");
+    assert_eq!(old_field_differing(&old.0, &now.0, "world"), None, "fixture: the old save's world is this run's at tick 60");
     assert!(old.1 == now.1, "fixture: the old save's plants are this run's at tick 60");
     let (mut lw, mut lf, mut la) = load(&old, 1);
     let s = la.side();

@@ -158,13 +158,26 @@ pub fn take_new_defaults<T: Serialize + DeserializeOwned>(
     base: &T,
     registry: &crate::registry::Registry,
 ) -> Result<(T, Vec<Moved>)> {
+    take_snapshot_defaults(cfg, base, registry, &[])
+}
+
+/// Paths intentionally set to a value already retired when this save was written.
+/// A future retirement, and a save from before this field, still migrate.
+pub fn explicit_retired<T: Serialize + DeserializeOwned + Clone>(cfg: &T, base: &T, registry: &crate::registry::Registry) -> Vec<String> {
+    take_new_defaults(cfg.clone(), base, registry).expect("serializable snapshot config").1
+        .into_iter().map(|m| m.path).collect()
+}
+
+pub fn take_snapshot_defaults<T: Serialize + DeserializeOwned>(
+    cfg: T, base: &T, registry: &crate::registry::Registry, explicit: &[String],
+) -> Result<(T, Vec<Moved>)> {
     if !registry.rows().iter().any(|r| r.has_retired_defaults()) {
         return Ok((cfg, Vec::new()));
     }
     let mut tree = Value::serialized(&cfg).context("serializing the saved config")?;
     let base = Value::serialized(base).context("serializing the default config")?;
     let mut moved = Vec::new();
-    retire_in(&mut tree, Some(&base), registry.root().to_string(), registry, &mut moved);
+    retire_in(&mut tree, Some(&base), registry.root().to_string(), registry, explicit, &mut moved);
     if moved.is_empty() {
         return Ok((cfg, moved));
     }
@@ -179,6 +192,7 @@ fn retire_in(
     base: Option<&Value>,
     path: String,
     registry: &crate::registry::Registry,
+    explicit: &[String],
     moved: &mut Vec<Moved>,
 ) {
     if registry.is_opaque(&path) {
@@ -192,7 +206,7 @@ fn retire_in(
                     Some(Value::Map(bm)) => bm.iter().find(|(bk, _)| bk == k).map(|(_, bv)| bv),
                     _ => None,
                 };
-                retire_in(child, b, format!("{path}.{}", key_name(k)), registry, moved);
+                retire_in(child, b, format!("{path}.{}", key_name(k)), registry, explicit, moved);
             }
         }
         Value::Array(a) => {
@@ -201,7 +215,7 @@ fn retire_in(
                     Some(Value::Array(ba)) => ba.get(i),
                     _ => None,
                 };
-                retire_in(child, b, format!("{path}.{i}"), registry, moved);
+                retire_in(child, b, format!("{path}.{i}"), registry, explicit, moved);
             }
         }
         _ => {
@@ -210,7 +224,7 @@ fn retire_in(
             if old.matches(new) {
                 return;
             }
-            if registry.was_default(&path, old) {
+            if registry.was_default(&path, old) && !explicit.contains(&registry.display(&path)) {
                 *v = b.clone();
                 moved.push(Moved { path: registry.display(&path), old, new });
             }

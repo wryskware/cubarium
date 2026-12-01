@@ -47,6 +47,7 @@ const LOOK: CoreLook = CoreLook {
     water_weather: None,
     // RTX-APP: these arms set the mesh path's sun themselves; the core marches.
     sun: cubarium_gpu::wgpu_backend::render_core::SunPath::March,
+    figure_sun: cubarium_gpu::wgpu_backend::render_core::FigureSun::March,
 };
 
 fn stage(sink: &mut VoxelGpuSink, sim: &Sim) -> Result<()> {

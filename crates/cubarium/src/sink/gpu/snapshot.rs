@@ -88,6 +88,11 @@ pub struct PackSnapshot {
     /// Which world it is of, for a host that installs worlds while snapshots are in flight
     /// (the hosted renderer's install count). The copier leaves it alone.
     pub generation: u64,
+    /// EDITOR-VANISH: every change since the last snapshot posted was made with the world
+    /// not running (an edit to a paused world, the Map Editor's): what it removed or added
+    /// is drawn gone or whole at once, not faded in or out on the frame clock, which a world
+    /// that does not run holds still. The host sets it; the copier leaves it alone.
+    pub still: bool,
     world: WorldPart,
     flora: FloraPart,
     fauna: FaunaPart,
@@ -180,6 +185,7 @@ impl Default for PackSnapshot {
     fn default() -> PackSnapshot {
         PackSnapshot {
             generation: 0,
+            still: false,
             world: WorldPart {
                 config: Config::default(),
                 material: Arc::new(Vec::new()),
@@ -1165,8 +1171,16 @@ fn copy_ground_sites(out: &mut Vec<Ground>, flora: FloraView<'_>, touched: Optio
                 let (mut shifts, mut copied) = (Vec::new(), 0);
                 let (mut li, mut oi) = (seek_site(live, 0, run[0]), 0);
                 for &site in run {
-                    li = seek_site(live, li, site);
-                    oi = seek_site(out, oi, site);
+                    let next = seek_site(live, li, site);
+                    // Between insertions and removals both cursors move the
+                    // same distance. Confirm the key before using that slot.
+                    let guess = oi + (next - li);
+                    oi = if out.get(guess).is_some_and(|g| g.site == site) {
+                        guess
+                    } else {
+                        seek_site(out, oi, site)
+                    };
+                    li = next;
                     let here = li < live.len() && live[li].site == site;
                     let held = oi < out.len() && out[oi].site == site;
                     match (held, here) {

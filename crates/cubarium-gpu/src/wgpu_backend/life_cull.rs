@@ -61,7 +61,10 @@ struct CullParams {
     hidden_n: u32,
     /// RF-VRAM: the list's room in cells, after its head.
     list_cap: u32,
-    _pad: [u32; 2],
+    flat: u32,
+    draw_flags: u32,
+    glyph_mask: u32,
+    _pad: [u32; 3],
 }
 
 /// What one [`LifeCull::record`] gives the plant pass: the list (its head, one first place a
@@ -77,9 +80,10 @@ pub struct Culled {
 struct CullGroups {
     // Counts, sums, list and hidden are invalidated locally when they grow.
     // The front's three buffers can change independently on a revision publish.
-    front: [wgpu::Buffer; 3],
+    front: [wgpu::Buffer; 8],
     count: wgpu::BindGroup,
     write: wgpu::BindGroup,
+    order: wgpu::BindGroup,
     scans: [wgpu::BindGroup; 3],
 }
 
@@ -87,6 +91,7 @@ struct CullGroups {
 pub struct LifeCull {
     count: wgpu::ComputePipeline,
     write: wgpu::ComputePipeline,
+    order: wgpu::ComputePipeline,
     scan: [wgpu::ComputePipeline; 3],
     params: wgpu::Buffer,
     scan_params: wgpu::Buffer,
@@ -100,6 +105,13 @@ pub struct LifeCull {
     /// RF-SWITCH 4a: the slots the fine pass draws instead, and the room for them.
     hidden: wgpu::Buffer,
     hidden_cap: u64,
+    masks: wgpu::Buffer,
+    flat: bool,
+    compact_faces: bool,
+    order_chunks: bool,
+    omit_coincident: bool,
+    legacy_bindings: bool,
+    pub(crate) solid_glyphs: u32,
     force_overflow: bool,
     groups: Option<CullGroups>,
 }
@@ -130,6 +142,7 @@ impl LifeCull {
         LifeCull {
             count: make(&cull, "cull_count"),
             write: make(&cull, "cull_write"),
+            order: make(&cull, "order_chunks"),
             scan: [make(&scan, "scan_blocks"), make(&scan, "scan_sums"), make(&scan, "scan_add")],
             params: uniform(gpu, "life cull params", std::mem::size_of::<CullParams>() as u64),
             scan_params: uniform(gpu, "life cull scan params", std::mem::size_of::<ScanParams>() as u64),
@@ -143,8 +156,42 @@ impl LifeCull {
             hidden: storage(gpu, "life cull hidden slots", 16, wgpu::BufferUsages::empty()),
             hidden_cap: 4,
             groups: None,
+            masks: storage(gpu, "plant visibility lap masks", 16, wgpu::BufferUsages::empty()),
+            compact_faces: false,
+            order_chunks: false,
+            omit_coincident: false,
+            legacy_bindings: false,
+            solid_glyphs: 0,
+            flat: std::env::var_os("CUBARIUM_PLANT_BENCH_FLAT_CULL").is_some(),
             force_overflow: std::env::var_os("CUBARIUM_PLANT_BENCH_OVERFLOW").is_some(),
         }
+    }
+
+    /// The core's vertex shader also accepts three candidate faces per box, starting
+    /// at vertex 36. Keep the six-face indirect ABI for standalone users of the cull.
+    pub(crate) fn for_visibility(gpu: &Gpu) -> Self {
+        let mut cull = Self::new(gpu);
+        cull.omit_coincident = std::env::var_os("CUBARIUM_PLANT_BENCH_KEEP_SHARED").is_none();
+        cull.compact_faces = std::env::var_os("CUBARIUM_PLANT_BENCH_SIX_FACES").is_none();
+        cull.order_chunks = !cull.flat && std::env::var_os("CUBARIUM_PLANT_BENCH_LIST_ORDER").is_none();
+        cull
+    }
+
+    /// Load both kernels from the capture's reference revision. Its bindings end at 7.
+    pub(crate) fn capture_reference(gpu: &Gpu, source: &str) -> Self {
+        let mut cull = Self::new(gpu);
+        let shader = gpu.cached_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("reference plant cull"), source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+        let pipeline = |entry| crate::pipeline_cache::compute_pipeline(&gpu.device, &wgpu::ComputePipelineDescriptor {
+            label: Some(entry), layout: None, module: &shader, entry_point: Some(entry),
+            compilation_options: Default::default(), cache: gpu.disk_pipeline_cache(),
+        });
+        cull.count = pipeline("cull_count");
+        cull.write = pipeline("cull_write");
+        cull.legacy_bindings = true;
+        cull.flat = true;
+        cull
     }
 
     /// The list buffer the plant pass binds (binding 7), as it stands.
@@ -183,9 +230,15 @@ impl LifeCull {
         let cap = (out.cells.size() / 16).min(u64::from(u32::MAX)) as u32;
         let blocks = cap.div_ceil(BLOCK).max(1);
         let n = laps.len() as u32 * blocks;
-        if n + 1 > self.counts_cap {
+        let mask_bytes = u64::from(blocks) * u64::from(BLOCK) * 4;
+        if !self.flat && mask_bytes > self.masks.size() {
             self.groups = None;
-            self.counts_cap = (n + 1).next_power_of_two();
+            self.masks = storage(gpu, "plant visibility lap masks", mask_bytes, wgpu::BufferUsages::empty());
+        }
+        let words = if self.order_chunks { 3 * n + 1 } else { n + 1 };
+        if words > self.counts_cap {
+            self.groups = None;
+            self.counts_cap = words.next_power_of_two();
             self.counts = storage(gpu, "life cull counts", u64::from(self.counts_cap) * 4, wgpu::BufferUsages::empty());
             self.sums = storage(gpu, "life cull sums", u64::from(self.counts_cap.div_ceil(SCAN_BLOCK).max(1)) * 4, wgpu::BufferUsages::empty());
         }
@@ -214,7 +267,10 @@ impl LifeCull {
             grow: draw.grow_s,
             hidden_n: hidden.len() as u32,
             list_cap: if self.force_overflow { 0 } else { self.list_cap.min(u64::from(u32::MAX)) as u32 },
-            _pad: [0; 2],
+            flat: u32::from(self.flat),
+            glyph_mask: self.solid_glyphs,
+            _pad: [0; 3],
+            draw_flags: u32::from(self.compact_faces) | (u32::from(self.order_chunks) << 1) | (u32::from(self.omit_coincident) << 2),
         };
         if hidden.len() as u64 > self.hidden_cap {
             self.groups = None;
@@ -234,9 +290,9 @@ impl LifeCull {
             staging.put(bytemuck::cast_slice(hidden), &self.hidden);
         }
         staging.record(gpu, encoder)?;
-        let front = [&out.cells, &draw.slots, &out.offsets];
+        let front = [&out.cells, &draw.slots, &out.offsets, &out.keys, &out.prev_keys, &draw.params, &out.rows, &out.row_of];
         if self.groups.as_ref().is_none_or(|g| g.front.each_ref() != front) {
-            let entries = [
+            let mut entries = vec![
                 (0, &self.params),
                 (1, &out.cells),
                 (2, &draw.slots),
@@ -244,14 +300,19 @@ impl LifeCull {
                 (4, &self.counts),
                 (7, &self.hidden),
             ];
-            let count = bind(gpu, &self.count, "life cull count", &entries);
+            if !self.legacy_bindings { entries.push((8, &self.masks)); }
+            let mut inputs = entries.to_vec();
+            if !self.legacy_bindings { inputs.extend([(9, &out.keys), (10, &out.prev_keys),
+                (11, &draw.params), (12, &out.rows), (13, &out.row_of)]); }
+            let count = bind(gpu, &self.count, "life cull count", &inputs);
             let mut all = entries.to_vec();
             all.extend([(5, &self.list), (6, &self.args)]);
             let write = bind(gpu, &self.write, "life cull write", &all);
+            let order = bind(gpu, &self.order, "order plant chunks", &[(0, &self.params), (4, &self.counts)]);
             let scans = self.scan.each_ref().map(|p| {
                 bind(gpu, p, "life cull scan", &[(0, &self.scan_params), (1, &self.counts), (2, &self.sums)])
             });
-            self.groups = Some(CullGroups { front: front.map(Clone::clone), count, write, scans });
+            self.groups = Some(CullGroups { front: front.map(Clone::clone), count, write, order, scans });
         }
         let groups = self.groups.as_ref().unwrap();
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("life cull"), timestamp_writes: None });
@@ -267,6 +328,11 @@ impl LifeCull {
         pass.set_pipeline(&self.scan[2]);
         pass.set_bind_group(0, &groups.scans[2], &[]);
         pass.dispatch_workgroups(scan.blocks.max(1), 1, 1);
+        if self.order_chunks {
+            pass.set_pipeline(&self.order);
+            pass.set_bind_group(0, &groups.order, &[]);
+            pass.dispatch_workgroups(blocks.div_ceil(16 * 32), laps.len() as u32, 1);
+        }
         pass.set_pipeline(&self.write);
         pass.set_bind_group(0, &groups.write, &[]);
         pass.dispatch_workgroups(blocks, 1, 1);

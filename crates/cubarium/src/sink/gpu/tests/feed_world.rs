@@ -773,3 +773,6 @@ mod frame_tails;
 
 #[path = "presenter_cpu_independent.rs"]
 mod presenter_cpu;
+
+#[path = "present_plant_independent.rs"]
+pub(in crate::sink::gpu::voxel) mod present_plant_independent;

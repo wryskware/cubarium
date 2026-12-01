@@ -89,6 +89,7 @@ struct PlantV {
     @location(0) @interpolate(flat) vId: u32,   // cell << 3 | face
     @location(1) vUV: vec2<f32>,                // across the face, and down from its dv = 0 edge
     @location(2) vDepth: f32,
+    @location(3) @interpolate(flat) certified: u32,
 }
 
 fn plantCull() -> PlantV {
@@ -97,6 +98,7 @@ fn plantCull() -> PlantV {
     out.vId = 0u;
     out.vUV = vec2(0.0);
     out.vDepth = 0.0;
+    out.certified = 0u;
     return out;
 }
 
@@ -111,17 +113,86 @@ fn plantFaceV(n: vec3<i32>) -> vec3<f32> {
     return vec3(0.0, 1.0, 0.0);
 }
 
+// A witness must actually be in this lap's draw. The adjacent volume texel alone
+// cannot prove that: it loses overlapping slots, fine replacements and live scale.
+fn coveredPlantFace(instance: u32, c: vec4<u32>, ni: vec3<i32>, fc: vec3<f32>, h: f32) -> bool {
+    if (!FEED_LIFE || instance == 0u || life.lod.w == 0.0) { return false; }
+    let j = lifeCellOf(instance - 1u) & 0x7fffffffu;
+    if (j >= arrayLength(&cells)) { return false; }
+    let other = cells[j];
+    if (any(plantCellAt(other) != plantCellAt(c) + ni) || plantScale(other) != 1.0) { return false; }
+    let n = vec3<f32>(ni);
+    var ctr: vec3<f32>;
+    var radius: f32;
+    plantBox(other, &ctr, &radius);
+    ctr.x += f32(pc.k.z) * life.k.x;
+    if (WRAP_Z) { ctr.z += f32(pc.k.w) * f32(D); }
+    let front = ctr + n * radius;
+    if (!lifeFacing(n, front)) { return false; }
+    // Four strictly interior corners of a convex quad suffice. Clip both planes
+    // before using z/w. Reject clipped witnesses and degenerate projections.
+    let uAxis = plantFaceU(ni);
+    let vAxis = plantFaceV(ni);
+    let toEye = select(-life.eye.xyz, life.eye.xyz - fc, life.eye.w > 0.5);
+    let along = dot(toEye, n);
+    if (!(along > 0.0)) { return false; }
+    let intercept = fc + toEye * (dot(front - fc, n) / along) - front;
+    let across = abs(vec2(dot(intercept, uAxis), dot(intercept, vAxis)));
+    if (any(across > vec2(radius))) { return false; }
+    if (life.eye.w < 0.5 && h == radius && any(across != vec2(0.0))) { return false; }
+    var projected: array<vec2<f32>, 4>;
+    var cover: array<vec2<f32>, 4>;
+    var nearest = 1.0;
+    var farthest = 0.0;
+    var same = true;
+    var inside = true;
+    for (var i = 0u; i < 4u; i++) {
+        let a = select(-1.0, 1.0, i == 1u || i == 2u);
+        let b = select(1.0, -1.0, i >= 2u);
+        let ca = life.viewProj * vec4(fc + uAxis * (a * 0.5) * 2.0 * h + vAxis * (b * 0.5) * 2.0 * h, 1.0);
+        let cb = life.viewProj * vec4(front + uAxis * (a * 0.5) * 2.0 * radius + vAxis * (b * 0.5) * 2.0 * radius, 1.0);
+        inside = inside && ca.w > 0.0 && cb.w > 0.0 && ca.z > 0.0 && cb.z > 0.0 &&
+            ca.z < ca.w && cb.z < cb.w && all(abs(cb.xy) < vec2(cb.w));
+        same = same && all(ca.xyw == cb.xyw);
+        projected[i] = ca.xy / ca.w * pc.layer.xy * 0.5;
+        cover[i] = cb.xy / cb.w * pc.layer.xy * 0.5;
+        nearest = min(nearest, ca.z / ca.w);
+        farthest = max(farthest, cb.z / cb.w);
+    }
+    if (!inside || !(farthest + 0.0001 < nearest)) { return false; }
+    if (!same) {
+        let centre = (cover[0] + cover[1] + cover[2] + cover[3]) * 0.25;
+        for (var i = 0u; i < 4u; i++) {
+            let edge = cover[(i + 1u) % 4u] - cover[i];
+            let normal = vec2(-edge.y, edge.x);
+            let inward = normal * sign(dot(normal, centre - cover[i]));
+            // A whole layer pixel covers raster subpixel snapping and the half-open UV edge.
+            let guard = length(normal);
+            for (var k = 0u; k < 4u; k++) {
+                inside = inside && dot(inward, projected[k] - cover[i]) > guard;
+            }
+        }
+    }
+    if (!inside) { return false; }
+    var v: vec4<u32>;
+    if (!plantVoxel(j, other, &v) || plantCord(other, v)) { return false; }
+    lifeColours(j, other, &v);
+    return plantHoleFree(v);
+}
+
 @vertex
 fn rcPlantVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index) vertexIndex: u32) -> PlantV {
     setWorld();
-    let inst = i32(lifeCellOf(instanceIndex));
+    let listed = lifeCellOf(instanceIndex);
+    let inst = i32(listed & 0x7fffffffu);
     let vertex = i32(vertexIndex);
     if (u32(inst) >= arrayLength(&cells)) { return plantCull(); }
     let c = cells[inst];
     if (plantScale(c) <= 0.0) { return plantCull(); }
     var v: vec4<u32>;
     if (!plantVoxel(u32(inst), c, &v)) { return plantCull(); }
-    var k = vertex / 6;
+    let compact = vertex >= 36;
+    var k = (vertex % 36) / 6;
     if (SUN_CASTER != 0u && plantCellAt(c).y >= i32(cam.dir.w)) { return plantCull(); }
     // The proxy keeps one face per stopping cell, perpendicular to the largest
     // component of the light. Gaps between cells and hashed crown holes survive.
@@ -143,10 +214,24 @@ fn rcPlantVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_inde
     // WRAP-RENDER: on a torus this draw's lap in z rides in `k.w` (the world's depth on a ring,
     // which the core's passes do not read).
     if (WRAP_Z) { ctr.z += f32(pc.k.w) * f32(D); }
+    if (compact && !cord) {
+        // At most one of the two planes normal to each axis can face the camera.
+        // Choose its side at the centre. The original test at fc below still rejects
+        // both when the eye lies between them, or a parallel view is edge-on.
+        let dir = select(-life.eye.xyz, life.eye.xyz - ctr, life.eye.w > 0.5);
+        let x = select(3, 4, dir.x > 0.0);
+        let y = select(5, 1, dir.y > 0.0);
+        let z = select(0, 2, dir.z > 0.0);
+        // Ascending face IDs preserve main's primitive order at equal-depth edges.
+        let first = min(y, z);
+        let last = max(x, y);
+        k = vec3(first, x + y + z - first - last, last)[k];
+    }
     let ni = lifeFaceN(k);
     let n = vec3<f32>(ni);
     let fc = ctr + n * h;
     if (!cord && !lifeFacing(n, fc)) { return plantCull(); }
+    if (compact && !cord && coveredPlantFace(instanceIndex, c, ni, fc, h)) { return plantCull(); }
     // A drape cell's card reaches the long wave's swing either side (`plant.vert.wgsl`).
     var span = vec2(0.0, 1.0);
     if (cord && pc.t.w > 0.5) { span = vec2(0.5 - pc.t.w, 0.5 + pc.t.w); }
@@ -157,15 +242,37 @@ fn rcPlantVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_inde
     out.vId = (u32(inst) << 3u) | u32(k);
     out.vUV = ab;
     out.vDepth = lifeDepth(p);
+    out.certified = listed >> 31u;
     return out;
 }
 
 // The sample's words: `rcore_plant_id.wgsl` (prepended).
 
+// The atlas proof covers every front/cap texel, including the bottom's last front row.
+// Use the colour row and glyph chosen for this very fragment (including a retarget fade
+// or the emissive glyph bit). Only leaf and drape roles can discard on material alpha.
+fn plantHoleFree(v: vec4<u32>) -> bool {
+    let part = partOf(v);
+    let role = i32(stylePigment(0, v).a + 0.5);
+    let mask = u32(life.lod.y) | (u32(life.lod.z) << 16u);
+    let noFaceTextures = speciesSlot(v, false) < 0 && speciesSlot(v, true) < 0
+        && !texOn(roleSlot(v, false)) && !texOn(roleSlot(v, true));
+    return plantBlockPart(part) && !ownCord(v) && (role <= ROLE_BARK || role > ROLE_DRAPE || noFaceTextures)
+        && (mask & (1u << u32(part * 8 + glyphOf(v)))) != 0u;
+}
+
 // A fragment's sample, or false where the glyph or the leaf has a hole (discarded).
-fn plantVisOf(in: PlantV, out: ptr<function, vec2<u32>>) -> bool {
+fn plantVisOf(in: PlantV, out: ptr<function, vec2<u32>>, holeFree: ptr<function, bool>) -> bool {
     let inst = i32(in.vId >> 3u);
     let k = i32(in.vId & 7u);
+    if (in.certified != 0u) {
+        if (in.vUV.x < 0.0 || in.vUV.x >= 1.0) { return false; }
+        let uv = vec2<u32>(clamp(floor(in.vUV * f32(S)), vec2(0.0), vec2(f32(S - 1))));
+        let texel = u32(k) | (uv.x << 3u) | (uv.y << 7u);
+        *holeFree = true;
+        *out = plantIdPack(u32(inst + 1), texel, in.vDepth);
+        return true;
+    }
     let c = cells[inst];
     var v: vec4<u32>;
     if (!plantVoxel(u32(inst), c, &v)) { return false; }
@@ -180,7 +287,8 @@ fn plantVisOf(in: PlantV, out: ptr<function, vec2<u32>>) -> bool {
     let n = lifeFaceN(k);
     let du = clamp(i32(floor(uv.x * f32(S))), 0, S - 1);
     let dv = clamp(i32(floor(uv.y * f32(S))), 0, S - 1);
-    if (!rcGlyphOpaque(p, n, v, rcFrameAt(p, n, du, dv))) { return false; }
+    *holeFree = plantHoleFree(v);
+    if (!*holeFree && !rcGlyphOpaque(p, n, v, rcFrameAt(p, n, du, dv))) { return false; }
     let texel = u32(k) | (u32(du) << 3u) | (u32(dv) << 7u);
     *out = plantIdPack(u32(inst + 1), texel, in.vDepth);
     return true;
@@ -190,7 +298,8 @@ fn plantVisOf(in: PlantV, out: ptr<function, vec2<u32>>) -> bool {
 fn rcPlantVis(in: PlantV) -> @location(0) vec2<u32> {
     rcSetup();
     var out: vec2<u32>;
-    if (!plantVisOf(in, &out)) { discard; }
+    var holeFree = false;
+    if (!plantVisOf(in, &out, &holeFree)) { discard; }
     return out;
 }
 
@@ -198,18 +307,36 @@ fn rcPlantVis(in: PlantV) -> @location(0) vec2<u32> {
 fn plantSunMask(in: PlantV) {
     rcSetup();
     var sample: vec2<u32>;
-    if (!plantVisOf(in, &sample)) { discard; }
+    var holeFree = false;
+    if (!plantVisOf(in, &sample, &holeFree)) { discard; }
+}
+
+struct CountedPlant {
+    @location(0) id: vec2<u32>,
+    @location(1) depthWrites: f32,
 }
 
 // FAR-512: the visibility pass's counting build (`Life::set_counting`), the same samples.
 @fragment
-fn rcPlantVisCount(in: PlantV) -> @location(0) vec2<u32> {
+fn rcPlantVisCount(in: PlantV) -> CountedPlant {
     rcSetup();
     plantTally(PL_N_FRAGS, 1u);
+    // This measures adjacency at rest, including holed and sheared neighbours.
+    // The composed volume holds one winner per voxel, not every plant instance.
+    let neighbour = plantCellAt(cells[in.vId >> 3u]) + lifeFaceN(i32(in.vId & 7u));
+    if (inY(neighbour.y) && !offZ(neighbour.z)) {
+        let v = at(neighbour.x, neighbour.y, neighbour.z);
+        if (!solidV(v) && plantBlockPart(partOf(v))) { plantTally(8u, 1u); }
+    }
+    let pixel = vec2<i32>(in.position.xy) / pc.k.y;
+    if (in.vDepth > textureLoad(plantCoreDepth, pixel, 0).x + life.k.y) { plantTally(9u, 1u); }
     var out: vec2<u32>;
-    if (!plantVisOf(in, &out)) { discard; }
+    var holeFree = false;
+    if (!plantVisOf(in, &out, &holeFree)) { discard; }
+    if (holeFree) { plantTally(13u, 1u); }
     plantTally(PL_N_WRITTEN, 1u);
-    return out;
+    // Blending adds one only when the original strict depth test accepts the write.
+    return CountedPlant(out, 1.0);
 }
 
 const PLANT_SAMPLES = 16;

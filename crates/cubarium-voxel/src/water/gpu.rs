@@ -788,12 +788,24 @@ impl Fills {
                         band.1.push(slice);
                     }
                 }
+                let power_of_two = plane.is_power_of_two();
+                let column = |i: usize| if power_of_two { i & (plane - 1) } else { i % plane };
+                let row_shift = plane.trailing_zeros();
                 if let Self::Cells(pairs) = self {
                     // Compact emits entire workgroup runs together. Assign their slices
                     // without copying the cell payload again when partitioning the bands.
-                    let band_of = |pair: &[u32; 2]| (pair[0] as usize % plane) / width;
-                    for run in pairs.chunk_by(|a, b| band_of(a) == band_of(b)) {
-                        bands[band_of(&run[0])].2.push(run);
+                    let mut rest = pairs.as_slice();
+                    while let Some(&[i, _]) = rest.first() {
+                        let band = column(i as usize) / width;
+                        let first = band * width;
+                        // One band division per run. An out-of-order column below
+                        // this band wraps to a distance greater than its width.
+                        let len = rest[1..].iter()
+                            .take_while(|p| column(p[0] as usize).wrapping_sub(first) < width)
+                            .count() + 1;
+                        let (run, tail) = rest.split_at(len);
+                        bands[band].2.push(run);
+                        rest = tail;
                     }
                 }
                 let count: isize = cubarium_rules::water::host::pool(threads).install(|| {
@@ -815,7 +827,8 @@ impl Fills {
                             Self::Cells(_) => {
                                 for &[i, u] in changes.into_iter().flatten() {
                                     let i = i as usize;
-                                    let (y, col) = (i / plane, i % plane);
+                                    let y = if power_of_two { i >> row_shift } else { i / plane };
+                                    let col = column(i);
                                     put(&mut rows[y][col - first], y, col, u);
                                 }
                             }
@@ -1051,7 +1064,13 @@ mod tests {
 
     #[test]
     fn water_scatter_bands_update_tall_rows_counts_and_journal() {
-        let mut w = World::empty(Config { width: 65, depth: 8, height: 140, ..Config::default() });
+        for width in [64, 65] {
+            check_scattered_bands(width);
+        }
+    }
+
+    fn check_scattered_bands(width: u32) {
+        let mut w = World::empty(Config { width, depth: 8, height: 140, ..Config::default() });
         super::super::begin(&mut w);
         let plane = w.config.water_grid().plane();
         let key = w.free.journal().key();
@@ -1071,7 +1090,7 @@ mod tests {
             assert!(!w.wet.contains(plane + c));
             assert_eq!(w.free[130 * plane + c], 0.25);
             assert!(w.wet.contains(130 * plane + c));
-            assert!(marks.contains_cell((c % 65) as u32, 130, (c / 65) as u32));
+            assert!(marks.contains_cell(c as u32 % width, 130, c as u32 / width));
         }
     }
 

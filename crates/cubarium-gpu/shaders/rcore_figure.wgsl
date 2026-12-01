@@ -28,6 +28,26 @@ struct Pal {
 @group(1) @binding(3) var<storage, read> pal: array<Pal>;
 
 @group(3) @binding(16) var figOccluder: texture_2d<f32>;
+@group(3) @binding(17) var<storage, read> figCubeSun: array<f32>;
+@group(3) @binding(18) var<storage, read_write> figCubeSunOut: array<f32>;
+// One row per workgroup: tile, first model cell, cell count, first answer.
+@group(3) @binding(19) var<storage, read> figCubeJobs: array<vec4<u32>>;
+override FIG_CACHED_SUN: bool = false;
+
+// The life counter's slots 0..7 belong to plants. Only the counted entry point
+// writes storage, so normal rendering retains its early depth tests.
+struct FigCount {
+    on: u32,
+    pad0: u32,
+    pad1: u32,
+    pad2: u32,
+    n: array<atomic<u32>, 28>,
+}
+@group(2) @binding(5) var<storage, read_write> figCount: FigCount;
+const FIG_N_FRAGS = 8u;
+const FIG_N_SUNS = 9u;
+const FIG_N_CUBE_SUNS = 10u;
+var<private> figSuns: u32;
 
 struct FigV {
     @builtin(position) position: vec4<f32>,
@@ -45,6 +65,7 @@ struct FigV {
     @location(7) @interpolate(flat) vRimIn: vec3<f32>,
     @location(8) @interpolate(flat) vUp: vec3<f32>,
     @location(9) @interpolate(flat) vFig: u32,
+    @location(10) @interpolate(flat) vCube: u32,
 }
 
 fn figCull() -> FigV {
@@ -60,6 +81,7 @@ fn figCull() -> FigV {
     out.vRimIn = vec3(0.0);
     out.vUp = vec3(0.0, 1.0, 0.0);
     out.vFig = 0u;
+    out.vCube = 0u;
     return out;
 }
 
@@ -77,6 +99,41 @@ fn figDir(t: Tile, row: i32, v: vec3<f32>) -> vec3<f32> {
     return t.ax.xyz * l.x + t.ay.xyz * l.y + t.az.xyz * l.z;
 }
 
+fn figSpan(t: Tile, cell: vec4<u32>) -> vec2<f32> {
+    let cls = i32(cell.y & 7u);
+    let head = (cell.y & 8u) != 0u;
+    // The pose, as `figure.vert.wgsl`.
+    let settle = select(t.ax.w, t.az.w, head);
+    let breath = select(t.ay.w, t.depth.z, head);
+    let y = f32(sbyte(cell.x, 8u));
+    var y0 = y;
+    var y1 = y + 1.0;
+    if (cls == 1 || cls == 2) {
+        y0 -= settle;
+        y1 -= settle + select(0.0, breath, cls == 2);
+    } else if (cls == 3 || cls == 4) {
+        let d = f32(cls - 2);
+        y1 = max(y0, min(y1, y + d - settle));
+    }
+    return vec2(y0, y1);
+}
+
+fn figCellPoint(cell: vec4<u32>) -> vec3<f32> {
+    return vec3(f32(sbyte(cell.x, 0u)), f32(sbyte(cell.x, 8u)), f32(sbyte(cell.x, 16u)));
+}
+
+fn figBase(t: Tile, lap: vec2<i32>) -> vec3<f32> {
+    // Round the ring: the anchor on the first lap, then this draw's lap.
+    let W = life.k.x;
+    var base = t.pos.xyz + vec3(f32(lap.x) * W - W * floor(t.pos.x / W), 0.0, 0.0);
+    // WRAP-RENDER: on a torus round z too, this draw's lap in z in `k.w`.
+    if (WRAP_Z) {
+        let Dz = f32(u.extent.z);
+        base.z += f32(lap.y) * Dz - Dz * floor(t.pos.z / Dz);
+    }
+    return base;
+}
+
 @vertex
 fn rcFigVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index) vertexIndex: u32) -> FigV {
     let vertex = i32(vertexIndex);
@@ -84,34 +141,16 @@ fn rcFigVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index)
     let cell = vox[i32(instanceIndex)];
     let face = vertex / 6;
     let ab = CORNER[vertex % 6];
-    let cls = i32(cell.y & 7u);
-    let head = (cell.y & 8u) != 0u;
     let open = (cell.y >> 4u) & 63u;
     let glyph = i32((cell.y >> 10u) & 15u);
     let row = boneRow(t, cell.y);
     if ((open & (1u << u32(face))) == 0u) { return figCull(); }
     let n = normalize(figDir(t, row, FACE_N[face]));
-    let c = vec3(f32(sbyte(cell.x, 0u)), f32(sbyte(cell.x, 8u)), f32(sbyte(cell.x, 16u)));
-    // The pose, as `figure.vert.wgsl`.
-    let settle = select(t.ax.w, t.az.w, head);
-    let breath = select(t.ay.w, t.depth.z, head);
-    var y0 = c.y;
-    var y1 = c.y + 1.0;
-    if (cls == 1 || cls == 2) {
-        y0 -= settle;
-        y1 -= settle + select(0.0, breath, cls == 2);
-    } else if (cls == 3 || cls == 4) {
-        let d = f32(cls - 2);
-        y1 = max(y0, min(y1, c.y + d - settle));
-    }
-    // Round the ring: the anchor on the first lap, then this draw's lap.
-    let W = life.k.x;
-    var base = t.pos.xyz + vec3(f32(pc.k.z) * W - W * floor(t.pos.x / W), 0.0, 0.0);
-    // WRAP-RENDER: on a torus round z too, this draw's lap in z in `k.w`.
-    if (WRAP_Z) {
-        let Dz = f32(u.extent.z);
-        base.z += f32(pc.k.w) * Dz - Dz * floor(t.pos.z / Dz);
-    }
+    let c = figCellPoint(cell);
+    let span = figSpan(t, cell);
+    let y0 = span.x;
+    let y1 = span.y;
+    let base = figBase(t, pc.k.zw);
     let o = figPoint(t, row, base, c, y0, y1, face, vec2(0.0, 1.0));
     let pu = figPoint(t, row, base, c, y0, y1, face, vec2(1.0, 1.0)) - o;
     let pv = figPoint(t, row, base, c, y0, y1, face, vec2(0.0, 0.0)) - o;
@@ -130,17 +169,46 @@ fn rcFigVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index)
     out.vRimIn = figDir(t, row, -FACE_N[face] * (0.5 / f32(u.geom.x)));
     out.vUp = t.ay.xyz;
     out.vFig = u32(pc.k.y);
+    out.vCube = u32(pc.atlas.z) + instanceIndex - u32(t.orig.w);
     return out;
+}
+
+// A posed cube's top-centre sample, lifted as for a cap fragment. Instances of that
+// cube on other laps share this answer. The face's other light terms still vary per texel.
+@compute @workgroup_size(64)
+fn rcFigCubeSun(@builtin(workgroup_id) block: vec3<u32>, @builtin(num_workgroups) grid: vec3<u32>,
+    @builtin(local_invocation_index) lane: u32) {
+    let jobIndex = block.x + block.y * grid.x;
+    if (jobIndex >= arrayLength(&figCubeJobs)) { return; }
+    let job = figCubeJobs[jobIndex];
+    if (lane >= job.z) { return; }
+    let t = tiles[job.x];
+    let cell = vox[job.y + lane];
+    let row = boneRow(t, cell.y);
+    let span = figSpan(t, cell);
+    let p = figPoint(t, row, figBase(t, vec2(0)), figCellPoint(cell), span.x, span.y, 3, vec2(0.5));
+    let n = normalize(figDir(t, row, FACE_N[3]));
+    rcSetup();
+    var sun = 1.0;
+    if (SHADOWS && u.sunK.y > 0.0) {
+        sun = rcSun(p + n * 0.01, vec3<i32>(floor(p + n * 0.5)));
+        if (figCount.on != 0u) { atomicAdd(&figCount.n[FIG_N_CUBE_SUNS], 1u); }
+    }
+    figCubeSunOut[job.w + lane] = sun;
 }
 
 // `figure.frag.wgsl`'s `litFace` over the core's sun march and sky plane (the slicer's cut
 // open): the light a face with normal n gets at world point p.
-fn rcFigLit(base: vec3<f32>, p: vec3<f32>, n: vec3<f32>, ao: f32) -> vec3<f32> {
+fn rcFigLit(base: vec3<f32>, p: vec3<f32>, n: vec3<f32>, ao: f32, cubeSun: f32) -> vec3<f32> {
     let c = vec3<i32>(floor(p + n * 0.5));
     let ndl = max(dot(n, u.sunK.xyz), 0.0);
     var sun = 0.0;
     if (ndl > 0.0 && u.sunK.y > 0.0) {
-        sun = rcSun(p + n * 0.01, c);
+        sun = cubeSun;
+        if (!FIG_CACHED_SUN) {
+            if (SHADOWS) { figSuns += 1u; }
+            sun = rcSun(p + n * 0.01, c);
+        }
     }
     let a = rcSky(c) * ao * canopyAt(c.x, c.z, i32(floor(p.y - n.y * 0.01)));
     return litBy(base, a, sun, ndl, glowAt(p + n * 0.5));
@@ -155,6 +223,29 @@ struct FigOut {
 
 @fragment
 fn rcFigFrag(f: FigV) -> FigOut {
+    return rcFigShade(f, -1.0);
+}
+
+@fragment
+fn rcFigFragCount(f: FigV) -> FigOut {
+    atomicAdd(&figCount.n[FIG_N_FRAGS], 1u);
+    let out = rcFigShade(f, -1.0);
+    if (figSuns != 0u) { atomicAdd(&figCount.n[FIG_N_SUNS], figSuns); }
+    return out;
+}
+
+@fragment
+fn rcFigCachedFrag(f: FigV) -> FigOut {
+    return rcFigShade(f, figCubeSun[f.vCube]);
+}
+
+@fragment
+fn rcFigCachedFragCount(f: FigV) -> FigOut {
+    atomicAdd(&figCount.n[FIG_N_FRAGS], 1u);
+    return rcFigShade(f, figCubeSun[f.vCube]);
+}
+
+fn rcFigShade(f: FigV, cubeSun: f32) -> FigOut {
     rcSetup();
     // LAYER-B-RECT: a layer drawn with its texel (0, 0) at screen pixel `pc.atlas.xy`.
     let px = vec2<i32>(f.position.xy) + vec2<i32>(pc.atlas.xy);
@@ -180,27 +271,30 @@ fn rcFigFrag(f: FigV) -> FigOut {
     let capTexel = clamp(vec2<i32>(floor(vec2(rim.x, 1.0 - rim.z) * f32(S))), vec2(0), vec2(S - 1));
     let capAo = modelCrease((u32(f.vInfo.w) >> 11u) & 255u, capTexel.x, capTexel.y, size);
     let rimWorld = f.vO + fu * f.vU + f.vRimIn;
-    let openUp = f.vInfo.z != 0;
     let entry = f.vInfo.x;
     let pe = pal[entry + pigment];
-    var base = pe.base.rgb;
+    let base = pe.base.rgb;
     RC_DEPTH = lifeDepth(p);
     let hz = rcHaze(p.z);
     var out: FigOut;
     out.fig = f.vFig + 1u;
     out.emit = vec4(0.0);
-    if (pe.base.w > 0.5 || tone == TONE_EMIT) {
-        if (any(pe.emit.rgb > vec3(0.0))) {
-            let drawn = hazed(pe.emit.rgb, hz);
-            out.colour = vec4(drawn, 1.0);
-            out.emit = vec4(rcEmitted(drawn, hz), 1.0);
-            return out;
-        }
+    if ((pe.base.w > 0.5 || tone == TONE_EMIT) && any(pe.emit.rgb > vec3(0.0))) {
+        let drawn = hazed(pe.emit.rgb, hz);
+        out.colour = vec4(drawn, 1.0);
+        out.emit = vec4(rcEmitted(drawn, hz), 1.0);
+    } else {
+        out.colour = vec4(hazed(rcFigBody(f, base, p, n, ao, rimWorld, capAo, tone, top, cubeSun), hz), 1.0);
     }
+    return out;
+}
+
+fn rcFigBody(f: FigV, pigment: vec3<f32>, p: vec3<f32>, n: vec3<f32>, ao: f32, rimWorld: vec3<f32>, capAo: f32, tone: i32, top: bool, cubeSun: f32) -> vec3<f32> {
+    var base = pigment;
     let up = f.vUp;
     var c: vec3<f32>;
     if (top) {
-        c = rcFigLit(base, p, n, ao);
+        c = rcFigLit(base, p, n, ao, cubeSun);
         if (tone == 1) {
             c *= u.plantA.w;
         } else if (tone >= 32 && tone <= 47) {
@@ -208,23 +302,22 @@ fn rcFigFrag(f: FigV) -> FigOut {
             c = mix(c, c / u.plantA.x * gain, u.shadeB.y);
         }
     } else if (tone == 3) {
-        c = rcFigLit(base, rimWorld, up, capAo);
+        c = rcFigLit(base, rimWorld, up, capAo, cubeSun);
     } else {
         if (tone == 1) {
             base *= u.shadeB.x;
         } else if (tone == 4 || tone == 5) {
-            base = mix(base, pal[entry].base.rgb, u.plantB.x);
+            base = mix(base, pal[f.vInfo.x].base.rgb, u.plantB.x);
             if (tone == 5) { base *= u.plantA.w; }
         } else if (tone >= 16 && tone <= 31) {
             base *= 0.5 + f32(tone & 15) / 16.0;
         }
-        c = rcFigLit(base, p, n, ao);
-        if (tone == 2 && openUp) {
-            c = mix(c, rcFigLit(base, rimWorld, up, capAo), u.plantA.z);
+        c = rcFigLit(base, p, n, ao, cubeSun);
+        if (tone == 2 && f.vInfo.z != 0) {
+            c = mix(c, rcFigLit(base, rimWorld, up, capAo, cubeSun), u.plantA.z);
         }
     }
-    out.colour = vec4(hazed(c, hz), 1.0);
-    return out;
+    return c;
 }
 
 // --- the composite ------------------------------------------------------------------------

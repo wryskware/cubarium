@@ -1041,6 +1041,13 @@ pub struct Encoder {
     epoch: Instant,
     /// Set by [`Encoder::whole`] until the next version: every change is drawn as it stands.
     settle_all: bool,
+    /// EDITOR-VANISH: the next version's changes were made with the world not running
+    /// ([`super::snapshot::PackSnapshot::still`]): a stand it adds or changes is recorded
+    /// settled and one it drops is removed at once, with no fade; a mark emitter or vine
+    /// flower it lights or lets go of, and a vine tile it changes, show so at once
+    /// (EDITOR-VANISH-FIX2). Fades already under way keep theirs. Held through the version
+    /// being encoded, cleared at its end.
+    still: bool,
     /// The water and pore lanes as the receiver holds them (whole lanes; not whole until a
     /// whole field delta passed): the image a field list past the cap goes whole from.
     field_img: FieldDelta,
@@ -1115,6 +1122,7 @@ impl Encoder {
             last_tick: None,
             epoch: Instant::now(),
             settle_all: true,
+            still: false,
             field_img: FieldDelta::default(),
             reader: FloraReader::default(),
             track: changes::Track::default(),
@@ -1327,6 +1335,7 @@ impl Encoder {
             FloraSince::Changes(c) => Some(c),
         };
         let tag = tag.map(|t| if changes.is_some() { t } else { FloraTag { base: None, ..t } });
+        self.still = snap.still;
         self.encode_lists(&view, flora, fauna, material, fields, now, changes, tag, snap.shared_cover())
     }
 
@@ -1379,6 +1388,8 @@ impl Encoder {
         let jump = self.last_tick.is_some_and(|t| tick.abs_diff(t) > SETTLE_GAP);
         self.last_tick = Some(tick);
         let settle = std::mem::take(&mut self.settle_all) || jump;
+        // Read by the marks' vine swaps and glow ramps too; cleared once the version is made.
+        let still = self.still;
         for (img, lane) in [(&mut self.field_img.water, &fields.water), (&mut self.field_img.pore, &fields.pore)] {
             if lane.whole || img.whole {
                 img.merge(lane.clone());
@@ -1401,7 +1412,7 @@ impl Encoder {
             out.styles = Some((0..cubarium_gpu::voxel::MAX_STYLES).map(|s| self.palette.key(s as u8).copied()).collect());
         }
         out.style_overflow = self.style_overflow;
-        self.encode_instances(view, flora, now, settle, since, &mut out);
+        self.encode_instances(view, flora, now, settle, still, since, &mut out);
         out.epoch = self.epoch_s;
         next(1);
         out.shapes_from = self.sent_shapes as u32;
@@ -1434,6 +1445,7 @@ impl Encoder {
         }
         next(2);
         out.laps = laps;
+        self.still = false;
         out
     }
 
@@ -1532,7 +1544,8 @@ impl Encoder {
                 if self.vine_fades.on() {
                     for (&t, v) in &self.vine_cells {
                         match old.get(&t) {
-                            Some(o) if o.kind == v.kind => {
+                            // EDITOR-VANISH: a still version's tile change shows at once.
+                            Some(o) if o.kind == v.kind && !(self.still && o.texel_bytes() != v.texel_bytes()) => {
                                 let ((_, ob, oa), (_, nb, na)) = (o.texel_bytes(), v.texel_bytes());
                                 self.vine_fades.switch(t, (ob, oa), (nb, na), now);
                             }
@@ -1670,7 +1683,8 @@ impl Encoder {
                     }
                 }
                 targets.sort_unstable_by_key(|t| t.cell);
-                ease.update(now, targets);
+                // EDITOR-VANISH: a still version's emitters lit or let go at once.
+                ease.update_as(now, targets, self.still);
             }
             None if self.emission => {
                 for g in self.stands.stamped() {
@@ -1738,19 +1752,20 @@ impl Encoder {
 
     /// STEP3-ENCODE: from `since` (the flora's changes since the last version) when the
     /// sparse walk can follow it ([`changes`]), else every stand walked.
-    fn encode_instances(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>, now: f64, settle: bool, since: Option<&StandChanges>, out: &mut Encoded) {
+    #[allow(clippy::too_many_arguments)]
+    fn encode_instances(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>, now: f64, settle: bool, still: bool, since: Option<&StandChanges>, out: &mut Encoded) {
         crate::sink::gpu::pack_timer::lap!("encode: before instances");
         let rebased = self.rebase(now);
         let t0 = (now - self.epoch_s) as f32;
         self.changes.clear();
         let material = std::mem::take(&mut out.material);
         let sparse = match since {
-            Some(c) if self.sparse && !settle => self.instances_sparse(view, flora, c, &material, now, t0, out),
+            Some(c) if self.sparse && !settle => self.instances_sparse(view, flora, c, &material, now, t0, still, out),
             _ => false,
         };
         out.material = material;
         if !sparse {
-            self.instances_full(view, flora, now, t0, settle, out);
+            self.instances_full(view, flora, now, t0, settle, still, out);
         }
         crate::sink::gpu::pack_timer::lap!("instances: walk");
         out.sparse = sparse;
@@ -1793,7 +1808,8 @@ impl Encoder {
 
     /// **Every stand walked** (the full compare): each stand's answer from the parallel
     /// compare taken in, in stand order; then every live slot no stand claimed.
-    fn instances_full(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>, now: f64, t0: f32, settle: bool, out: &mut Encoded) {
+    #[allow(clippy::too_many_arguments)]
+    fn instances_full(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>, now: f64, t0: f32, settle: bool, still: bool, out: &mut Encoded) {
         // RF-SWITCH: the compare runs read-only in parallel chunks on the pool (serial, it
         // was 43-45 ms of World 5's encode over 149k stands); its answers are applied here in
         // stand order, so slots, rows and records come out as the serial compare made them.
@@ -1812,15 +1828,16 @@ impl Encoder {
         self.seen.clear();
         self.track.unmodelled.clear();
         crate::sink::gpu::pack_timer::lap!("instances: compare");
+        // EDITOR-VANISH: a still version's changes are recorded settled (drawn as they stand).
         for (stand, p) in flora.stands.iter().zip(pre.drain(..)) {
-            self.walk_one(view, flora, stand, p, now, t0, settle, out);
+            self.walk_one(view, flora, stand, p, now, t0, settle || still, out);
         }
         self.pre = pre;
         crate::sink::gpu::pack_timer::lap!("instances: apply");
         // Stands gone: leaving, then removed once their fade has passed.
         let mut unseen: Vec<u32> = self.live.keys().copied().filter(|s| !self.seen.contains(s)).collect();
         unseen.sort_unstable();
-        self.leave_unseen(&unseen, now, t0, settle, out);
+        self.leave_unseen(&unseen, now, t0, settle, still, out);
         crate::sink::gpu::pack_timer::lap!("instances: unseen");
         self.track_full(view, flora, now);
         crate::sink::gpu::pack_timer::lap!("instances: track");

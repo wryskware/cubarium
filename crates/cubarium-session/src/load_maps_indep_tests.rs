@@ -181,3 +181,64 @@ fn load_maps_session_save_with_three_cue_ages_and_a_dig_after_the_copy_resumes_a
         assert!(got.2 == want.2, "the animals differ at tick {t}");
     }
 }
+
+fn generated_checkpoints(threads: usize) {
+    cubarium_voxel_sim::prepare_compute_pool(threads);
+    for seed in [17, 38, 73] {
+        let mut rng = cubarium_voxel::KeyedRng::from_state(seed);
+        let mut p = prepared();
+        p.exec.threads = threads;
+        p.exec.water_every = 1 + rng.below(3) as u32;
+        p.world.set_spring_cell(Some((9, TOP + 1, 7)));
+        for _ in 0..24 {
+            let (x, z) = (rng.below(24) as i64, rng.below(12) as u32);
+            if rng.below(3) == 0 {
+                p.world.apply(WorldCommand::SetMaterial { x, y: TOP + 1, z, material: Material::Rock });
+            } else {
+                p.world.apply(WorldCommand::AddWater { x, y: TOP + 1, z, volume_m3: rng.unit() * 0.02 });
+            }
+        }
+        p.world.apply(WorldCommand::RainPulse { volume_m3: rng.unit() });
+        let wood = p.flora.config().species(Species::Glowcap).wood_max;
+        p.flora.apply(&p.world, PlantCommand::Seed { x: 4, z: 4, species: Species::Glowcap, wood });
+        let exec = p.exec;
+        let mut live = crate::create::ready_sim(p.world, p.flora, p.fauna, exec.sim_config());
+        let checkpoint = 1 + rng.below(19);
+        for _ in 0..checkpoint { live.step(); }
+        let edits = if seed == 73 { cubarium_voxel::edit_log::TERRAIN_LOG_CAP + 1 } else { 1 };
+        for edit in 0..edits {
+            let material = if edit % 2 == 0 { Material::Air } else { Material::Soil };
+            live.world_mut().apply(WorldCommand::SetMaterial { x: 15, y: TOP, z: 10, material });
+        }
+        let dir = std::env::temp_dir().join(format!("generated-save-law-{}-{threads}-{seed}", std::process::id()));
+        store::save_whole(&dir, live.world(), live.flora(), &live.fauna().clone_for_save()).unwrap();
+        let p = crate::prepare_loaded(&exec, &dir).unwrap();
+        let mut back = crate::create::ready_sim(p.world, p.flora, p.fauna, p.exec.sim_config());
+        std::fs::remove_dir_all(dir).unwrap();
+        for after in 0..=12 {
+            let context = format!("{threads} threads, seed {seed}, {checkpoint}+{after}");
+            let (w, f, a) = bytes(&live);
+            let (ww, ff, aa) = bytes(&back);
+            assert!(w == ww, "world at {context}");
+            assert!(f == ff, "flora at {context}");
+            assert!(a == aa, "fauna and colony at {context}");
+            live.step();
+            back.step();
+        }
+    }
+}
+
+#[test]
+fn generated_checkpoints_at_1_thread() {
+    generated_checkpoints(1);
+}
+
+#[test]
+fn generated_checkpoints_at_2_threads() {
+    generated_checkpoints(2);
+}
+
+#[test]
+fn generated_checkpoints_at_8_threads() {
+    generated_checkpoints(8);
+}

@@ -290,8 +290,10 @@ pub struct SleepFall<'a> {
 /// Asleep: skipped by the fall and the exchange.
 const ASLEEP: u8 = 1;
 
-/// The per-column sleep state of one world's water. A cache: a fresh one has every column
-/// awake, so dropping it costs at most `rest_substeps` of work and changes no water.
+mod history;
+pub use history::History;
+
+/// The per-column sleep history and the working storage for the current substep.
 #[derive(Clone, Debug, Default)]
 pub struct Sleep {
     plane: usize,
@@ -335,8 +337,7 @@ const NO_POOL: u32 = u32::MAX;
 /// builds them at once). Numerics, not a world number.
 const REBUILD_SUBSTEPS: u32 = 64;
 
-/// The sleeping pools (LAKE-SLEEP): a cache over the asleep columns, never saved; a fresh one
-/// has none, and the next share builds them.
+/// Sleeping pools, including historical membership and the scratch used to share them.
 #[derive(Clone, Debug, Default)]
 struct Pools {
     /// Per column: its pool, or [`NO_POOL`].

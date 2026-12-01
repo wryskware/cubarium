@@ -880,3 +880,28 @@ fn gpu_leg_sparse_receipts_mark_the_journal_of_their_own_column() {
         assert!(new == want, "{what}: left the serial walk");
     }
 }
+
+#[test]
+fn every_column_seals_only_its_brick_and_its_face_neighbours_bricks() {
+    use crate::config::Topology;
+    use crate::water_journal::{BRICK, WaterJournal};
+    for topology in [Topology::Ring, Topology::Torus] {
+        // Both partial edge bricks have just one column along that axis.
+        let config = Config { width: 17, depth: 25, height: 24, topology, ..Config::default() };
+        let mut journal = WaterJournal::default();
+        journal.fit(&config);
+        for z in 0..config.depth {
+            for x in 0..config.width {
+                let key = journal.key();
+                let y = 2 * BRICK + 1;
+                journal.mark_cell(config.index(i64::from(x), y, z));
+                let mut expected: Vec<_> = [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)]
+                    .into_iter().filter_map(|(dx, dz)| config.wrap().step(x, z, dx, dz))
+                    .map(|(cx, cz)| (cx / BRICK, y / BRICK, cz / BRICK)).collect();
+                expected.sort_unstable();
+                expected.dedup();
+                assert_eq!(marks_since(&journal, key), expected, "{topology:?} ({x}, {z})");
+            }
+        }
+    }
+}
