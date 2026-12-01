@@ -177,9 +177,17 @@ fn one_light_live_session_reloads_the_saved_floor_after_replacement() {
                 for hit in &surface {
                     assert_eq!((hit[1] & 7, (hit[0] >> 12) & 511), (1, height), "expected slab top");
                 }
-                // A flat, untextured slab under uniform light has the same
-                // radiance whichever of its covered texels supplies the light.
-                assert!(rgba == exact, "generation {index}, {samples}x: slab colour changed");
+                // The hosted sky and weather also contribute to lighting on
+                // an untextured floor. Compare the far frame with unused exchange
+                // storage on the same frozen world, pose and presentation clock.
+                core.release_targets();
+                core.use_configured_shade_cap();
+                let (cold, _) = core.render(gpu, renderer, &view, look, size)?;
+                let different = |a: &[u8], b: &[u8]| a.chunks_exact(4).zip(b.chunks_exact(4)).filter(|(p,q)| p != q).count();
+                eprintln!("generation {index}, {samples}x: {} far pixels differ from exact; {} from cold",
+                    different(&rgba, &exact), different(&rgba, &cold));
+                assert!(rgba == cold, "generation {index}, {samples}x: stale colour after session install");
+                assert!(surface == core.read_surface(gpu)?);
                 if samples == 4 {
                     match index {
                         0 => initial = Some(surface),

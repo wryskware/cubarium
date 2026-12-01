@@ -380,17 +380,17 @@ fn busy_scene() -> Scene {
     s
 }
 
-/// Pixels of `moved` (drawn `k` pixels right and `m` down of `base`) whose colour differs by
-/// from the pixel `(x + k, y + m)` of `base` that showed the same point.
-fn untranslated(base: &Pic, moved: &Pic, k: u32, m: u32) -> Vec<(u32, u32, u8)> {
+/// Non-identical RGBA pixels in the common rectangle inset by `margin`.
+/// Margin one retains every pixel with all eight neighbours in both frames.
+fn untranslated(base: &Pic, moved: &Pic, k: u32, m: u32, margin: u32) -> Vec<(u32, u32, u8)> {
     let (w, h) = base.size;
     let mut out = Vec::new();
-    for y in 1..h - m - 1 {
-        for x in 1..w - k - 1 {
-            let d = diff(&moved.rgba, (y * w + x) as usize, &base.rgba, ((y + m) * w + x + k) as usize);
-            if d != 0 {
-                out.push((x, y, d));
-            }
+    for y in margin..h - m - margin {
+        for x in margin..w - k - margin {
+            let a = (4 * (y * w + x)) as usize;
+            let b = (4 * ((y + m) * w + x + k)) as usize;
+            let d = (0..4).map(|c| moved.rgba[a+c].abs_diff(base.rgba[b+c])).max().unwrap();
+            if d != 0 { out.push((x, y, d)); }
         }
     }
     out
@@ -415,7 +415,7 @@ fn translation_case(rig: &mut Rig, sun: SunPath, make: &dyn Fn(&Rig) -> RenderCo
     let mut core = make(rig);
     core.set_counting(&rig.gpu, true);
     let size = (99u32, 61u32);
-    // 61 rows at 0.8 px: 19.0625 voxels, so a pixel is exactly 0.3125 voxels and the
+    // At 0.8 px a pixel is exactly 0.3125 voxels and the
     // footprint exactly 1 (the exchange's weight smoothstep(1, 1.25, 1) = 0).
     let step = 1.0 / (4.0 * texel_px);
     let mut problems = Vec::new();
@@ -449,11 +449,20 @@ fn translation_case(rig: &mut Rig, sun: SunPath, make: &dyn Fn(&Rig) -> RenderCo
                 let view = moved_view(k, m);
                 let old = draw(rig, &mut core, &view, look, size, Rule::Old);
                 // Every overlapping pixel with its eight neighbours in both pictures.
-                let control = untranslated(&old0, &old, k, m);
+                let control = untranslated(&old0, &old, k, m, 1);
                 assert!(control.is_empty(), "{tag} ({k},{m}): exact control differs at {} pixels, e.g. {:?}", control.len(), control.first());
                 let new = draw(rig, &mut core, &view, look, size, Rule::New);
                 assert!(new.surface == old.surface, "{tag}: moved pick words changed");
-                let off = untranslated(&new0, &new, k, m);
+                let off = untranslated(&new0, &new, k, m, 1);
+                if texel_px == 0.5 && tilt == 0.0 && samples == 4 && (k, m) == (3, 5) {
+                    // Quantify what the border ruling excludes in one reproducible view.
+                    let all = untranslated(&new0, &new, k, m, 0);
+                    let rim: Vec<_> = all.into_iter().filter(|&(x,y,_)|
+                        x == 0 || y == 0 || x+k+1 == size.0 || y+m+1 == size.1
+                    ).collect();
+                    eprintln!("3x5 translation: {} changed rim pixels, largest RGBA step {}",
+                        rim.len(), rim.iter().map(|f| f.2).max().unwrap_or(0));
+                }
                 if !off.is_empty() {
                     let worst = off.iter().map(|o| o.2).max().unwrap();
                     let by_column: std::collections::BTreeMap<u32, usize> = off.iter().fold(Default::default(), |mut a, o| {
