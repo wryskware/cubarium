@@ -34,19 +34,19 @@ struct Pal {
 @group(3) @binding(19) var<storage, read> figCubeJobs: array<vec4<u32>>;
 override FIG_CACHED_SUN: bool = false;
 
-// The life counter's slots 0..7 belong to plants. Only the counted entry point
+// The life counter's slots 0..31 belong to plants and their lap counts. Only the counted entry point
 // writes storage, so normal rendering retains its early depth tests.
 struct FigCount {
     on: u32,
     pad0: u32,
     pad1: u32,
     pad2: u32,
-    n: array<atomic<u32>, 28>,
+    n: array<atomic<u32>, 35>,
 }
 @group(2) @binding(5) var<storage, read_write> figCount: FigCount;
-const FIG_N_FRAGS = 8u;
-const FIG_N_SUNS = 9u;
-const FIG_N_CUBE_SUNS = 10u;
+const FIG_N_FRAGS = 32u;
+const FIG_N_SUNS = 33u;
+const FIG_N_CUBE_SUNS = 34u;
 var<private> figSuns: u32;
 
 struct FigV {
