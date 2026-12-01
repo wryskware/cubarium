@@ -407,3 +407,25 @@ fn probe_scratch_explains() {
         eprintln!("SCRATCH seed {seed} saved +{s}: load vs scratch-dropped original first differ {load_vs_dropped:?}; scratch-dropped vs original first differ {dropped_vs_original:?}");
     }
 }
+
+/// **Cross-version probe** (run by hand in the base and branch trees, compared outside): the
+/// repo's oldest world fixture (`testdata/world-schema29.voxel`, the positional schema-29 writer)
+/// loaded and stepped 30 ticks at `CUBARIUM_SAVE_LAW_THREADS`; its saves at +1, +10 and +30 are
+/// written to `CUBARIUM_SAVE_LAW_OUT/<tree>-<threads>/fixture29-<k>/world.msgpack`.
+#[test]
+#[ignore = "cross-version probe, run by hand"]
+fn cross_version_fixture_probe() {
+    let out = std::path::PathBuf::from(std::env::var("CUBARIUM_SAVE_LAW_OUT").expect("CUBARIUM_SAVE_LAW_OUT"));
+    let tree = std::env::var("CUBARIUM_SAVE_LAW_TREE").expect("CUBARIUM_SAVE_LAW_TREE");
+    let threads: usize = std::env::var("CUBARIUM_SAVE_LAW_THREADS").map_or(1, |t| t.parse().unwrap());
+    let bytes = crate::savefile::decompress(include_bytes!("testdata/world-schema29.voxel")).unwrap().into_owned();
+    let mut w = World::load(&bytes).expect("the schema-29 fixture loads");
+    for k in 1..=30 {
+        w.step_with(threads);
+        if [1, 10, 30].contains(&k) {
+            let dir = out.join(format!("{tree}-{threads}")).join(format!("fixture29-{k}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("world.msgpack"), w.save()).unwrap();
+        }
+    }
+}
