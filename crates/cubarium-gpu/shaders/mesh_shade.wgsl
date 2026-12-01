@@ -406,6 +406,7 @@ struct MsOne {
     pigment: vec3<f32>,
     gain: vec3<f32>,
     cell: vec3<i32>,
+    sun: f32,
 }
 
 // One incident light for the pixel. Preserve the direction of its direct component:
@@ -443,17 +444,9 @@ fn msLight(g: ptr<function, MsGroups>) -> MsLight {
         if (bestFacing && 2 * most > (*g).n) { break; }
     }
     let h = msDecode((*g).vis[best]);
-    let key = (*g).keys[best];
-    var du = 0u;
-    var dv = 0u;
-    for (var i = 0; i < (*g).known; i++) {
-        let k = (*g).keys[i];
-        if (k.x == key.x && ((k.y ^ key.y) & 7u) == 0u) {
-            du += ((k.y >> 3u) & 15u) * u32((*g).count[i]);
-            dv += ((k.y >> 7u) & 15u) * u32((*g).count[i]);
-        }
-    }
-    let f = rcFrameAt(h.c, h.n, i32((du + u32(most / 2)) / u32(most)), i32((dv + u32(most / 2)) / u32(most)));
+    // Anchor the ray in the world. Subpixel motion within this face cannot move
+    // a shadow query from one side of an occluder to the other.
+    let f = rcFrameAt(h.c, h.n, S / 2, S / 2);
     let o = h.c + h.n;
     var ambient = 1.0;
     var local = vec3(0.0);
@@ -480,6 +473,7 @@ fn msOne(g: ptr<function, MsGroups>, d: vec3<f32>) -> MsOne {
     let direct = ladderLight(light.ambient, light.sun, light.local);
     var result: MsOne;
     result.cell = light.cell;
+    result.sun = light.sun;
     for (var i = 0; i < (*g).known; i++) {
         let t = msDecode((*g).vis[i]);
         let v = at(t.c.x, t.c.y, t.c.z);
@@ -548,7 +542,7 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invocatio
     if (LIT && any(msCap.band.xy != vec2(0.0))) {
         let valid = inside && g.sky == 0 && weight == 1.0;
         let amount = smoothstep(1.0, 1.25, footprint);
-        msPatch[lane] = vec4(one.cell, i32(valid));
+        msPatch[lane] = vec4(one.cell, select(0, 1 + i32(one.sun >= 0.5), valid));
         msPigment[lane] = one.pigment;
         msGain[lane] = one.gain;
         msRadiance[lane] = vec4(one.sum, amount);
@@ -563,7 +557,7 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invocatio
                     if (any(q < vec2(0)) || any(q >= vec2(8))) { continue; }
                     let other = u32(q.y * 8 + q.x);
                     let neighbour = msPatch[other];
-                    if (neighbour.w == 0 || any(abs(neighbour.xyz - one.cell) > vec3(2))) { continue; }
+                    if (neighbour.w == 0 || neighbour.w == msPatch[lane].w || any(abs(neighbour.xyz - one.cell) > vec3(2))) { continue; }
                     let w = min(amount, msRadiance[other].a) / 9.0;
                     let pigment = (msPigment[other] - one.pigment) * (msGain[other] + one.gain) * 0.5;
                     one.sum += w * (msRadiance[other].rgb - centre - pigment);

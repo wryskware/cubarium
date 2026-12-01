@@ -79,8 +79,8 @@ struct Args {
     #[arg(long, requires_all = ["light_frame", "out"])]
     one_light_cameras: Option<PathBuf>,
     /// Proof to run on the frozen world. Only the times arm records pass times.
-    #[arg(long, value_enum, default_value_t = one_light::Proof::Pictures)]
-    one_light_proof: one_light::Proof,
+    #[arg(long, value_enum, value_delimiter = ',', default_value = "pictures")]
+    one_light_proof: Vec<one_light::Proof>,
     /// STEP4-MEASURE: `app` (the app's sun) or `terrain` (the terrain alone in hardware:
     /// timing only, a different picture).
     #[arg(long, default_value = "app")]
@@ -290,7 +290,9 @@ fn main() -> Result<()> {
         live.size = size;
         live.latest = None;
         live.settled(Duration::from_millis(500), Duration::from_millis(100), Duration::from_secs(15))?;
-        one_light::compare(&live.host, size, cameras, args.out.as_ref().unwrap(), args.one_light_proof)?;
+        for &proof in &args.one_light_proof {
+            one_light::compare(&live.host, size, cameras, args.out.as_ref().unwrap(), proof)?;
+        }
     }
     for s in sizes {
         set_phase(&format!("resize to {}x{}", s.0, s.1));
