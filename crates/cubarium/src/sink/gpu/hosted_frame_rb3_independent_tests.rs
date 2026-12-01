@@ -460,3 +460,34 @@ fn rb3_gpu_staged_seam_group_flips_every_member_together() {
     );
     assert!(!mesh.staging());
 }
+
+#[test]
+fn present_wakes_for_a_prepared_snapshot_a_whole_mesh_and_a_camera_switch() {
+    let _queues = preview_queues();
+    let (c, world, mut sink) = fixture();
+    let host = manual_host("present-pack-wake");
+    let mut flight = FreeFlight::default();
+    frame(&mut sink, &mut flight);
+    *host.shared.pack_side.lock().unwrap() = Some(sink.split_pack_side(1));
+    host.shared.handover.reset(1, (c.width, c.height, c.depth));
+    let (flora, fauna) = bare();
+    let mut snap = PackSnapshot::default();
+    SnapshotCopier::new(1).fill(&world.view(), flora.view(), fauna.view(), &mut snap);
+    snap.generation = 1;
+    let bell = &host.shared.bell;
+    let before = bell.count();
+    host.shared.pack_snapshot(&mut snap, &mut None);
+    assert_ne!(bell.count(), before, "new snapshot available");
+    host.shared.prep_ctx.lock().unwrap().whole_asked += 1;
+    let before = bell.count();
+    host.shared.whole_chore();
+    assert_ne!(bell.count(), before, "requested whole mesh available");
+    for mode in [true, false] {
+        let before = bell.count();
+        host.set_free(mode);
+        assert_ne!(bell.count(), before, "camera changed");
+        let before = bell.count();
+        host.set_free(mode);
+        assert_eq!(bell.count(), before, "camera already selected");
+    }
+}

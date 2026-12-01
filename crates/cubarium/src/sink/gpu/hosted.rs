@@ -1681,8 +1681,8 @@ impl Shared {
             }
         }
         // The presenter adopts it at its next frame: wake it now rather than at its period.
-        if let Some(t) = self.threads.lock().ok().and_then(|t| t.first().map(|h| h.thread().clone())) {
-            t.unpark();
+        if published {
+            self.bell.ring();
         }
         packed
     }
@@ -1698,9 +1698,7 @@ impl Shared {
             let generation = side.generation;
             drop(guard);
             self.handover.publish_whole(generation, w);
-            if let Some(t) = self.threads.lock().ok().and_then(|t| t.first().map(|h| h.thread().clone())) {
-                t.unpark();
-            }
+            self.bell.ring();
         }
     }
 
@@ -3093,11 +3091,9 @@ impl Hosted {
                 // drawing through the core only (APP-LOCKED-ORTHO): the free camera stays.
                 (false, Some(_)) if self.free_only() => {}
                 (false, Some(_)) => c.free = None,
-                _ => {}
+                _ => return,
             }
-        }
-        if let Some(t) = self.shared.threads.lock().ok().and_then(|t| t.first().map(|t| t.thread().clone())) {
-            t.unpark();
+            self.shared.bell.ring();
         }
     }
 
