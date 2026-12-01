@@ -993,6 +993,10 @@ struct WorkerInner {
 
 #[derive(Default)]
 struct WorkerSlot {
+    #[cfg(test)]
+    before_steps: Option<Box<dyn FnOnce() + Send>>,
+    #[cfg(test)]
+    after_steps: Option<std::sync::mpsc::Sender<()>>,
     work: Option<RevisionWork>,
     tick: Option<f32>,
     back: Option<(RevisionWork, Result<()>)>,
@@ -1052,7 +1056,11 @@ fn revision_main(inner: &WorkerInner, gpu: &Gpu, budget_ms: f64) {
         };
         s.tick = None;
         let mut work = s.work.take().expect("a revision");
+        #[cfg(test)]
+        let before_steps = s.before_steps.take();
         drop(s);
+        #[cfg(test)]
+        if let Some(checkpoint) = before_steps { checkpoint(); }
         let began = std::time::Instant::now();
         let mut encoder = gpu.encoder("plant revision steps");
         let stepped = work.step_frame(gpu, &mut encoder, clock, Some(budget_ms));
@@ -1075,6 +1083,8 @@ fn revision_main(inner: &WorkerInner, gpu: &Gpu, budget_ms: f64) {
             Ok(true) => s.back = Some((work, Ok(()))),
             Err(e) => s.back = Some((work, Err(e))),
         }
+        #[cfg(test)]
+        if let Some(done) = &s.after_steps { let _ = done.send(()); }
     }
 }
 

@@ -165,3 +165,42 @@ fn all_rings_during_a_pass_are_visible_before_its_wait() {
     assert_eq!(bell.wait_past(seen, at + Duration::from_secs(2)), seen + 256);
     assert!(at.elapsed() < Duration::from_secs(1), "lost the pre-wait rings");
 }
+
+#[test]
+fn simulation_period_posts_while_the_renderer_is_stalled() {
+    use super::{HookClock, Hosted, HostedOptions, LiveHook, LoopHook, Projection, SnapshotCopier};
+    use super::super::encode::tests::{Rig, config};
+    use cubarium_voxel::config::Topology;
+    let root = crate::manifest_dir().join("../..");
+    let host = Hosted::new(HostedOptions {
+        config: root.join("config/desktop/voxel.toml"), root,
+        screen: (64, 64), fps: 60.0, highlight_mix: 0.0,
+    }).unwrap();
+    let shared = host.shared.clone();
+    let rig = Rig::new(&config(Topology::Ring));
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+    let mut hook = LiveHook {
+        shared: shared.clone(), proj: Some(Projection::new(30., 4, 0, rig.world.config()).unwrap()),
+        owed: false, copier: SnapshotCopier::new(1),
+        feed: super::super::feed::FieldFeed::new(Arc::new(pool)),
+        generation: 1, fed: false,
+    };
+    // No pack consumer: the first period must fill the slot, and a second must
+    // decline it without blocking. The renderer lock stays held through both.
+    let renderer = shared.sink.lock().unwrap();
+    let (done, posted) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let clock = HookClock { tick: 1, stepped: 1, paused: false, speed: 1.0 };
+        hook.period(&rig.world, &rig.flora, &rig.fauna, true, clock);
+        assert!(!hook.owed);
+        hook.period(&rig.world, &rig.flora, &rig.fauna, true, clock);
+        done.send(hook.owed).unwrap();
+    });
+    let result = posted.recv_timeout(Duration::from_secs(1));
+    drop(renderer);
+    assert_eq!(result, Ok(true));
+    assert_eq!(shared.stats.lock().unwrap().snapshots, 1);
+    let (done, stopped) = std::sync::mpsc::channel();
+    std::thread::spawn(move || { drop(host); done.send(()).unwrap(); });
+    stopped.recv_timeout(Duration::from_secs(1)).expect("presenter shutdown");
+}
