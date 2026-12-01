@@ -62,6 +62,12 @@ struct Args {
     /// `clear` or `downpour` (the console's `weather`), given before the warm-up.
     #[arg(long, default_value = "clear")]
     weather: String,
+    /// Issue the render bench's downpour command when the session reaches this tick.
+    #[arg(long)]
+    downpour_at: Option<u64>,
+    /// Issue the render bench's single 2621.44 m³ rain pulse at this tick, before measuring.
+    #[arg(long)]
+    flood_at: Option<u64>,
     /// The free camera's orbit, degrees a second (the in-app bench's 12; 0 holds it still).
     #[arg(long, default_value_t = 12.0)]
     orbit: f32,
@@ -290,6 +296,9 @@ fn main() -> Result<()> {
         .map(|p| p.split_once('=').map(|(a, b)| (a.to_string(), b.to_string())).context("--pin takes PREFIX=CPUS"))
         .collect::<Result<_>>()?;
     ensure!(matches!(args.weather.as_str(), "clear" | "downpour"), "--weather takes clear or downpour");
+    if let (Some(rain), Some(flood)) = (args.downpour_at, args.flood_at) {
+        ensure!(rain < flood, "--downpour-at must precede --flood-at");
+    }
     let root = std::env::current_dir()?;
     let save = args.scratch.join("save");
     if save.exists() {
@@ -353,6 +362,13 @@ fn main() -> Result<()> {
         }
         Ok(())
     };
+    for (tick, command) in [(args.downpour_at, "weather downpour"), (args.flood_at, "r 2621.44")] {
+        if let Some(tick) = tick {
+            run(0.0, tick, &mut drawn)?;
+            eprintln!("app_tick: {command} at session tick {}", session.status().tick);
+            session.console(command);
+        }
+    }
     run(args.warm, args.start_tick.unwrap_or(0).saturating_sub(30), &mut drawn)?;
     let pinned = pin(&rules)?;
     run(1.0, args.start_tick.unwrap_or(0), &mut drawn)?;
@@ -386,7 +402,7 @@ fn main() -> Result<()> {
     let tick_wall_ms = wall * 1e3 / ticks as f64;
     stages.insert("outside_stages".into(), json!(tick_wall_ms - sum));
     let out = json!({
-        "save": args.save, "size": [size.0, size.1], "weather": args.weather, "orbit": args.orbit, "hook": !args.no_hook, "hold": args.hold,
+        "save": args.save, "size": [size.0, size.1], "weather": args.weather, "downpour_at": args.downpour_at, "flood_at": args.flood_at, "orbit": args.orbit, "hook": !args.no_hook, "hold": args.hold,
         "fine": !args.no_fine, "available_parallelism": avail, "threads_asked": args.threads, "reserve": args.reserve,
         "pin": args.pin, "pinned_threads": [pinned, pinned2],
         "wall_start": wall_start, "wall_end": wall_end, "seconds": wall, "tick_start": st0.tick, "tick_end": st1.tick,
