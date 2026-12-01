@@ -163,8 +163,7 @@ fn seedporter_eats_reachable_fruit_before_grooming_an_attached_lanternjaw() {
     check_fruit_priority(Founder::Lanternjaw, true);
 }
 
-fn check_fruit_priority(prey: Founder, attached: bool) {
-    let (mut world, _, mut fauna, sp, sh, _) = catch_scene(true, prey);
+fn fruit_at_mouth(mut world: World, mut fauna: Fauna, sp: u64, neighbor: u64) -> (World, Flora, Fauna) {
     let face = Face::new(12, 3, 7, FaceDir::NegZ);
     let rock = WorldCommand::SetMaterial {
         x: 12,
@@ -177,7 +176,7 @@ fn check_fruit_priority(prey: Founder, attached: bool) {
     let gap = geometry.footprint_radius() + 0.5 * geometry.mouth_reach_m;
     let z = 7.0 * VOXEL_M - gap;
     animal_mut(&mut fauna, sp).pose.z = z;
-    animal_mut(&mut fauna, sh).pose.z = z;
+    animal_mut(&mut fauna, neighbor).pose.z = z;
     let mut config = FloraConfig::default();
     config.latticevine.spur_reserve_min = 0.1;
     config.latticevine.spur_share = 1.0;
@@ -246,6 +245,12 @@ fn check_fruit_priority(prey: Founder, attached: bool) {
             .is_some_and(|c| c.spur == SpurPhase::Fruit && c.fruit > 0.0),
         "fixture hangs fruit at ground height"
     );
+    (world, flora, fauna)
+}
+
+fn check_fruit_priority(prey: Founder, attached: bool) {
+    let (world, _, fauna, sp, sh, _) = catch_scene(true, prey);
+    let (world, mut flora, mut fauna) = fruit_at_mouth(world, fauna, sp, sh);
     if prey == Founder::Lanternjaw {
         fauna.set_controller(sp, crate::controller::heuristic(SP, fauna.config().teachers));
     }
@@ -304,4 +309,51 @@ fn check_fruit_priority(prey: Founder, attached: bool) {
     );
     assert!(fauna.view().animal(sp).is_some());
     assert_closes(&fauna, "seedporter fruit priority");
+}
+
+#[test]
+fn a_seedporter_with_one_meal_left_can_use_fruit_beside_infested_kin() {
+    for infested in [false, true] {
+        let w = at_hour(12.0, 862);
+        let mut config = FaunaConfig::default();
+        let p = &mut config.founders[SP.index()];
+        p.active = Activity::Always;
+        p.motor_respiration_per_s = 0.0;
+        p.core.maintenance_per_s = 1e-5;
+        p.core.growth_max_per_s = 0.0;
+        p.gut.digestion_s[Food::Fruit.index()] = 4.0 * crate::DT;
+        let core = p.core;
+        let mut f = Fauna::new(config);
+        f.set_births_enabled(false);
+        // No reserves. At rest the body can pay 30.5 basal ticks before crossing
+        // the structural floor. A reachable fruit meal can fund the next 30.
+        let mass = core.body_min / (1.0 - crate::DT * core.maintenance_per_s).powf(30.5);
+        let sp = introduce(&mut f, &w, SP, StartingStores { body: mass / core.body_max, reserve: 0.0 });
+        place(&mut f, sp, 12.5 * VOXEL_M, LANE_Z, EAST);
+        f.body_mut(sp).pose.y_m = SURFACE_M;
+        f.set_controller(sp, crate::controller::heuristic(SP, f.config().teachers));
+        let host = introduce(&mut f, &w, SP, StartingStores::FULL);
+        place(&mut f, host, 12.5 * VOXEL_M + 0.25, LANE_Z, EAST);
+        f.body_mut(host).pose.y_m = SURFACE_M;
+        drive(&mut f, host, 0.0, false);
+        let (w, mut plants, mut f) = fruit_at_mouth(w, f, sp, host);
+        if infested {
+            let id = introduce(&mut f, &w, Founder::Lanternjaw, StartingStores { body: 0.05, reserve: 0.3 });
+            let h = animal(&f, host);
+            let mut r = f.body_mut(id);
+            r.site = h.site;
+            r.pose = h.pose;
+            r.attached = Some(crate::Attachment { host });
+        }
+        assert!(crate::step::glider_fruit_in_reach(&w.view(), &plants.view(), &animal(&f, sp), f.config.founder(SP)).is_some());
+        assert_eq!(animal(&f, sp).fuel, 0.0);
+        assert!(animal(&f, sp).stomach.is_empty());
+        for t in 1..=60 {
+            f.step_with(&w, &mut plants, 1);
+            assert!(f.view().animal(sp).is_some(), "infested={infested}, tick {t}, starved={}, fruit bites={}",
+                    f.ledger.departed_founder(SP, crate::Departure::Starved),
+                    f.ledger.bites_by_founder_food[SP.index()][Food::Fruit.index()]);
+        }
+        assert!(f.ledger.bites_by_founder_food[SP.index()][Food::Fruit.index()] > 0);
+    }
 }
