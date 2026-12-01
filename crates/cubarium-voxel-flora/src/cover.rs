@@ -56,6 +56,8 @@
 //! spreading onto a face, nectar and fruit set, and a sister's purse are transfers inside
 //! the vines.
 
+use std::sync::{Arc, Weak};
+
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 
@@ -611,6 +613,45 @@ pub struct Cover {
     contest_queue: Vec<Face>,
     #[serde(skip)]
     rt: Runtime,
+}
+
+/// The last cover published to the renderer. Only a weak reference points
+/// into the simulation. Every mutable borrow goes through Shared::deref_mut,
+/// whose Arc::make_mut disassociates this weak reference before writing.
+#[derive(Default)]
+pub struct RenderCover {
+    source: Weak<Cover>,
+    picture: Arc<Cover>,
+}
+
+impl RenderCover {
+    /// Publish the records for tiles, masks, roots and glow. The renderer reads
+    /// these in storage order and uses the face lookup and live-flower slots.
+    /// The plant step keeps its path, water, bloom and spread working sets.
+    pub fn read(&mut self, flora: &Flora) -> Arc<Cover> {
+        let live = flora.shared_cover();
+        let source = Arc::downgrade(&live);
+        if !self.source.ptr_eq(&source) {
+            let picture = cubarium_voxel::voxel_spot!("cover.publish_records", {
+                let lookup = if live.rt.built { live.rt.index.clone().into() } else { live.rt.lookup.clone() };
+                Cover {
+                    vines: live.vines.clone(),
+                    faces: live.faces.clone(),
+                    rt: Runtime { lookup, flower_slots: live.rt.flower_slots.clone(), ..Default::default() },
+                    ..Default::default()
+                }
+            });
+            self.picture = Arc::new(picture);
+            self.source = source;
+        }
+        self.picture.clone()
+    }
+}
+
+impl cubarium_voxel::memory::HeapBytes for RenderCover {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
+        self.picture.heap_bytes(r, p);
+    }
 }
 
 impl PartialEq for Cover {
@@ -4331,6 +4372,7 @@ impl cubarium_voxel::memory::HeapBytes for Runtime {
         self.wall_columns.heap_bytes(r, &child(p, "wall_columns"));
         self.wall_cells.heap_bytes(r, &child(p, "wall_cells"));
         self.index.heap_bytes(r, &child(p, "index"));
+        self.lookup.heap_bytes(r, &child(p, "lookup"));
         self.roots.heap_bytes(r, &child(p, "roots"));
     }
 }
