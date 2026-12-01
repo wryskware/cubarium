@@ -473,6 +473,7 @@ fn with_no_colonists_the_animal_layer_steps_as_without_the_colony() {
         let (mut world, mut bare, _) = layers(&at, false, walking);
         let mut flora = Flora::new(FloraConfig::default());
         assert!(!bare.has_save_ext(cubarium_voxel_colony::SAVE_NAME), "fixture: the bare layer has no colony");
+        bare.prepare_routes(&world.view(), threads);
         let start: Vec<Animal> = bare.view().animals.to_vec();
         for t in 1..=40 {
             sim.step();

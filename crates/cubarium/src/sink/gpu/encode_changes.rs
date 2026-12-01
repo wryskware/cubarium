@@ -214,7 +214,9 @@ impl Encoder {
     /// **The instances of one version from `c`** (module note), or `false` (nothing done) when
     /// the description cannot be followed and the full walk is to run.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn instances_sparse(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>, c: &StandChanges, material: &Lane, now: f64, t0: f32, out: &mut Encoded) -> bool {
+    /// EDITOR-VANISH: `still`, the version's changes were made with the world not running:
+    /// the visited stands' changes are recorded settled and a dropped slot is removed at once.
+    pub(super) fn instances_sparse(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>, c: &StandChanges, material: &Lane, now: f64, t0: f32, still: bool, out: &mut Encoded) -> bool {
         let cw = view.config;
         let (w, d) = (cw.width, cw.depth);
         let stands = flora.stands;
@@ -344,7 +346,7 @@ impl Encoder {
         for (&i, p) in visit.iter().zip(pre.drain(..)) {
             let stand = &stands[i as usize];
             self.track.unmodelled.remove(&stand.id);
-            self.walk_one(view, flora, stand, p, now, t0, settle, out);
+            self.walk_one(view, flora, stand, p, now, t0, settle || still, out);
         }
         self.pre = pre;
         // The fine list: the visited stands' eligibility read again (no other stand moved).
@@ -377,7 +379,7 @@ impl Encoder {
         unseen.sort_unstable();
         unseen.dedup();
         unseen.retain(|s| !self.seen.contains(s));
-        self.leave_unseen(&unseen, now, t0, settle, out);
+        self.leave_unseen(&unseen, now, t0, settle, still, out);
         true
     }
 
@@ -428,8 +430,11 @@ impl Encoder {
     }
 
     /// The live slots in `slots` (ascending) that no stand claimed this version: a leaving one
-    /// removed once its fade has passed, any other sent leaving (removed at once on a settle).
-    pub(super) fn leave_unseen(&mut self, slots: &[u32], now: f64, t0: f32, settle: bool, out: &mut Encoded) {
+    /// removed once its fade has passed, any other sent leaving (removed at once on a settle,
+    /// and on a `still` version: EDITOR-VANISH, a stand dropped while the world does not run
+    /// leaves at once; one already leaving keeps its fade).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn leave_unseen(&mut self, slots: &[u32], now: f64, t0: f32, settle: bool, still: bool, out: &mut Encoded) {
         let mut gone = Vec::new();
         for &slot in slots {
             let Some(l) = self.live.get_mut(&slot) else { continue };
@@ -439,7 +444,7 @@ impl Encoder {
                 }
                 continue;
             }
-            if settle {
+            if settle || still {
                 gone.push(slot);
                 continue;
             }
@@ -731,7 +736,8 @@ impl Encoder {
                     self.vine_cells.insert(t, v);
                     if self.vine_fades.on() {
                         match old {
-                            Some(o) if o.kind == v.kind => {
+                            // EDITOR-VANISH: a still version's tile change shows at once.
+                            Some(o) if o.kind == v.kind && !(self.still && o.texel_bytes() != v.texel_bytes()) => {
                                 let ((_, ob, oa), (_, nb, na)) = (o.texel_bytes(), v.texel_bytes());
                                 self.vine_fades.switch(t, (ob, oa), (nb, na), now);
                             }

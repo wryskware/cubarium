@@ -1058,6 +1058,15 @@ impl RouteL0 {
         self.update_with_limit(view, threads, limit)
     }
 
+    pub(crate) fn slot_revision(&self, slot: usize) -> u64 {
+        self.changed_at[slot].max(self.built.map_or(0, |k| k.1))
+    }
+
+    pub(crate) fn restore_slot_revision(&mut self, slot: usize, revision: u64) {
+        self.changed_at[slot] = revision;
+        if let Some(built) = &mut self.built { built.1 = built.1.min(revision); }
+    }
+
     /// Whether slot `slot`'s graph is the one it was on the terrain keyed `key`: the same
     /// world, no whole build since, and no patch since that changed it.
     pub(crate) fn unchanged_since(&self, slot: usize, key: (u64, u64)) -> bool {

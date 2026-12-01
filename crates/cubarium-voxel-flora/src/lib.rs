@@ -132,6 +132,8 @@ mod plant_spread_indep_tests;
 #[cfg(test)]
 mod plant_slices_indep_tests;
 #[cfg(test)]
+mod stand_merge_flood_tick_indep_tests;
+#[cfg(test)]
 mod save_defaults_tests;
 #[cfg(test)]
 mod save_defaults_indep_tests;

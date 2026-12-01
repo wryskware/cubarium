@@ -441,7 +441,7 @@ impl Loop {
     }
 
     /// The editor world was moved by an edit: the feed, the observer and the hook follow.
-    fn editor_moved(&mut self) {
+    pub(crate) fn editor_moved(&mut self) {
         if let Some(r) = self.run.as_mut() {
             r.moved = true;
             r.observer.request();

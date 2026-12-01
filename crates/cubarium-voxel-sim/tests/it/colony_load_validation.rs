@@ -120,6 +120,7 @@ fn valid(ids: &[u64]) -> ColonySave {
         beacons: Default::default(),
         plan: Default::default(),
         piles: Default::default(),
+        pile_next_try: 93,
     }
 }
 

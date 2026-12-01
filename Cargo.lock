@@ -937,6 +937,7 @@ dependencies = [
  "bytemuck",
  "proptest",
  "rayon",
+ "serde",
 ]
 
 [[package]]

@@ -203,7 +203,9 @@ fn a_decoded_world_refuses_history_it_never_saw() {
     w.apply_batch(&[ce(1, 1, 1, Material::Soil)]);
     w.apply_batch(&[ce(2, 1, 1, Material::Soil)]);
     let t = w.terrain_version();
-    let mut d = World::load(&w.save()).expect("round trip");
+    let saved = World::load(&w.save()).expect("round trip");
+    assert_eq!(edits(&saved, t - 1), edits(&w, t - 1));
+    let mut d = World::load(&cubarium_voxel::snapshot::v29::encode_for_tests(&w)).expect("legacy save");
     assert_eq!(d.terrain_version(), t, "fixture: the save keeps the terrain version");
     assert_eq!(edits(&d, t), Some(vec![]));
     assert!(edits(&d, t - 1).is_none(), "history before the save is not known");
