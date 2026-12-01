@@ -185,11 +185,13 @@ fn check_transient_departure(death_tick: u64, third_post: bool) {
     };
     let half = death_tick as f64 + 2.5 * f64::from(TICK_HZ);
     let end = death_tick as f64 + 5.01 * f64::from(TICK_HZ);
+    let transient = alpha(&mut actual, last_tick as f64, 1);
     let drawn = alpha(&mut actual, half, 2).expect("the previously drawn animal must fade");
     assert!((drawn - 0.5).abs() < 1e-6, "the fade starts at the running death");
     // The transient can be skipped. If drawn it may only be in its fade,
     // without a full-size flash, and it is gone by the end of that fade.
-    assert!(alpha(&mut actual, last_tick as f64, 1).is_none_or(|a| a < 1.0));
+    assert!(transient.is_none_or(|a| a < 1.0));
+    assert!(alpha(&mut actual, half, 1).is_none_or(|a| transient.is_some_and(|first| a <= first)));
     assert!(alpha(&mut actual, end, 1).is_none());
     assert!(alpha(&mut actual, end, 2).is_none());
 }
@@ -429,6 +431,14 @@ fn vanish_device_pose_batch_stages_models_and_uses_the_last_samples_lists() {
     assert_eq!(st.sink.packer.fine_animals, removed.fine);
     assert!(st.sink.feed_world.as_ref().unwrap().animal_emitters.is_empty(), "no earlier emitter survives the release");
     let (_, drawn) = st.free_figures.back().expect("a submitted frame");
-    assert!(drawn.figures.iter().any(|f| f.id == lantern.id), "running departure fades");
+    let faded = drawn.figures.iter().any(|f| f.id == lantern.id);
+    if !faded && let Some(dir) = std::env::var_os("CUBARIUM_VANISH_DUMP")
+        && let Some(frame) = host.take_frame()
+    {
+        let path = std::path::Path::new(&dir).join("pose-batch-departure.png");
+        let img = crate::voxel::textures::Image { w: frame.width, h: frame.height, rgba: frame.rgba };
+        crate::voxel::textures::write_png(&path, &img).expect("the picture written");
+    }
+    assert!(faded, "running departure fades");
     assert!(drawn.figures.iter().all(|f| (f.first + f.count) as usize <= st.models_submitted));
 }

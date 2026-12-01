@@ -136,8 +136,21 @@ fn changed(a: &[u8], b: &[u8]) -> usize {
     a.chunks_exact(4).zip(b.chunks_exact(4)).filter(|(a, b)| a != b).count()
 }
 
+fn dump(what: &str, pictures: &[(&str, &[u8])]) {
+    let Some(dir) = std::env::var_os("CUBARIUM_VANISH_DUMP") else { return };
+    let stem: String = what.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    for (name, rgba) in pictures {
+        let path = std::path::Path::new(&dir).join(format!("{stem}-{name}.png"));
+        let img = crate::voxel::textures::Image { w: SIZE.0, h: SIZE.1, rgba: rgba.to_vec() };
+        crate::voxel::textures::write_png(&path, &img).expect("the picture written");
+    }
+}
+
 fn same(a: &[u8], b: &[u8], what: &str) {
     let n = changed(a, b);
+    if n != 0 {
+        dump(what, &[("actual", a), ("reference", b)]);
+    }
     assert_eq!(n, 0, "{what}: {n} differing pixels");
 }
 
@@ -158,6 +171,9 @@ fn edit_case(
     let edited = version(d, &live, false, seconds(&live));
     assert!(before_draw == saved(&live), "{what}: drawing changed the tick or a saved layer");
     let reference = first(d, &live, camera);
+    if changed(&base, &reference) == 0 {
+        dump(what, &[("base", &base), ("edited", &edited), ("reference", &reference)]);
+    }
     assert!(changed(&base, &reference) > 0, "{what}: the edit must be visible in the fixture");
     same(&edited, &reference, what);
 }
