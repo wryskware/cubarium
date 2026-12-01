@@ -33,6 +33,7 @@ fn driver(fine: bool, emission: bool) -> Driver {
     cfg.light.sky_fade_s = 0.0;
     cfg.light.volumetric = false;
     cfg.light.flower_cycle = false;
+    cfg.light.flower_nectar_glow = false;
     cfg.light.lantern_flicker = 0.0;
     cfg.light.candle_min = 1.0;
     cfg.plants.jitter = 0.0;
@@ -298,4 +299,72 @@ fn vanish_device_pause_preserves_an_existing_vine_and_glow_ramp() {
     d.at(start + 2.0);
     let settled = picture(&d, "both running ramps finished");
     assert!(changed(&settled, &halfway) > 0, "fixture: the paused picture was intermediate");
+}
+
+fn place_lantern(l: &mut Live, x: i64) -> u64 {
+    use cubarium_voxel_fauna::{Command as AnimalCommand, Founder, StartingStores, State};
+    assert!(l.fauna.apply(&l.world, AnimalCommand::IntroduceFounder {
+        x, z: 5, founder: Founder::Lanternjaw, stores: StartingStores::FULL, heading_rad: 0.0,
+    }));
+    let id = l.fauna.view().animals[0].id;
+    let mut a = l.fauna.body_mut(id);
+    a.founder_state.lure = 1.0;
+    a.state = State::Walking;
+    id
+}
+
+fn lantern_edit(d: &mut Driver, mut live: Live, camera: CoreCamera, edit: impl FnOnce(&mut Live), what: &str) {
+    let base = first(d, &live, camera);
+    let library = d.host.shared.sink.lock().unwrap().as_ref().unwrap().sink.packer.models.clone();
+    let mut producer = animal_poses::Producer::new(&d.host.shared.cfg, live.world.config(), library);
+    let initial = producer.initial(live.world.tick(), live.fauna.view());
+    if !live.fauna.view().animals.is_empty() {
+        assert!(!initial.emitters.is_empty(), "fixture: the Lanternjaw has an active lure");
+    }
+    edit(&mut live);
+    let before = saved(&live);
+    producer.publish_test_edit(&d.host.shared.poses, d.hook.generation, live.world.tick(), live.fauna.view());
+    for _ in 0..4 {
+        d.frame();
+    }
+    {
+        let guard = d.host.shared.sink.lock().unwrap();
+        let st = guard.as_ref().unwrap();
+        assert_eq!(st.poses.sequence(), 2, "the paused pose edit was applied");
+        let emitters = &st.sink.feed_world.as_ref().unwrap().animal_emitters;
+        assert_eq!(emitters.is_empty(), live.fauna.view().animals.is_empty(), "the edited roster's lure");
+    }
+    // Force one readback of the applied pose if the renderer now has no
+    // further work on the held clock.
+    d.host.shared.sink.lock().unwrap().as_mut().unwrap().free_drawn = None;
+    let edited = picture(d, what);
+    assert!(before == saved(&live), "drawing the pose changed the saved world");
+    let fresh = first(d, &live, camera);
+    assert!(changed(&fresh, &base) > 0, "{what}: fixture has a visible change");
+    same(&edited, &fresh, what);
+}
+
+#[test]
+fn vanish_device_still_lanternjaw_lure_matches_fresh_install() {
+    let _queues = crate::sink::gpu::light::preview_queues();
+    let camera = CoreCamera::orthographic([15.5, 4.0, 5.5], 0.0, 32.0, 13.0);
+    for fine in [false, true] {
+        let mut d = driver(fine, true);
+        lantern_edit(&mut d, plot(false), camera, |l| {
+            place_lantern(l, 10);
+        }, "paused luminous animal added");
+
+        let mut live = plot(false);
+        let id = place_lantern(&mut live, 10);
+        lantern_edit(&mut d, live, camera, |l| {
+            l.fauna.remove_body(id).unwrap();
+        }, "paused luminous animal removed");
+
+        let mut live = plot(false);
+        let id = place_lantern(&mut live, 10);
+        lantern_edit(&mut d, live, camera, |l| {
+            let distance = 8.0 * l.world.config().voxel_m;
+            l.fauna.body_mut(id).pose.x += distance;
+        }, "paused luminous animal moved");
+    }
 }

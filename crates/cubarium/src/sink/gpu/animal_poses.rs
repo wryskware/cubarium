@@ -308,6 +308,16 @@ impl Playback {
     }
 }
 
+// Let hosted tests schedule a pose build and publication on one thread.
+#[cfg(test)]
+impl Producer {
+    pub(super) fn publish_test_edit(&mut self, output: &Mutex<Pair>, generation: u64, tick: u64, fauna: FaunaView<'_>) {
+        let mut sample = self.build(generation, 2, tick, Instant::now(), fauna);
+        sample.still = true;
+        output.lock().unwrap().publish(sample);
+    }
+}
+
 #[cfg(test)]
 #[path = "tests/animal_poses_independent.rs"]
 mod independent;

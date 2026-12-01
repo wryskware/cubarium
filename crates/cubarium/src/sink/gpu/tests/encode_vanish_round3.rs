@@ -53,6 +53,9 @@ fn vanish_encoder_running_bite_keeps_mains_foliage_transition_window() {
     let w = world(&c);
     let mut flora_cfg = FloraConfig::default();
     flora_cfg.founder_wood_fractions = [1.0; 5];
+    // Exercise continuous cell thinning. A species with discrete foliage
+    // models changes shape at its thresholds and keeps full per-layer fills.
+    flora_cfg.species_mut(Species::Umbrellafrond).foliage_state_below.clear();
     let mut f = Flora::new(flora_cfg);
     let fauna = Fauna::new(FaunaConfig::default());
     let site = site(&w, 24, 3);
@@ -75,4 +78,8 @@ fn vanish_encoder_running_bite_keeps_mains_foliage_transition_window() {
     let before = enc.encode_since(&w.view(), f.view(), fauna.view(), 2.99, None);
     assert!(before.upserts.iter().all(|r| r.bits & BIT_SETTLED == 0));
     assert_eq!(enc.live[&bitten.slot].fade_end, Some(3.0));
+    let after = enc.encode_since(&w.view(), f.view(), fauna.view(), 3.01, None);
+    let r = after.upserts.iter().find(|r| r.slot == bitten.slot).expect("the fade settles");
+    assert_ne!(r.bits & BIT_SETTLED, 0);
+    assert_eq!(r.fill, r.prev_fill);
 }
