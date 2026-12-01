@@ -824,6 +824,11 @@ fn patch_site<T: Copy>(list: &mut Vec<(Site, T)>, site: Site, value: Option<T>) 
 
 fn marks_at_sites(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>, touch: Option<&Touch>, changed: &[Site]) {
     let k = s.film_step();
+    // APP-TICK (measurement only, with the pack laps on): where the sites come from, and how
+    // many of them move a mark.
+    crate::sink::gpu::pack_timer::count!("#journal sites", changed.len());
+    crate::sink::gpu::pack_timer::count!("#film moving", inc(s).film_moving.len());
+    let (mut ground_changes, mut film_changes) = (0usize, 0usize);
     let mut sites = changed.to_vec();
     while let Some(&(at, site)) = inc(s).seed_expiries.first() {
         if at > flora.tick { break }
@@ -847,6 +852,7 @@ fn marks_at_sites(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>, to
             inc(s).seed_expiries.insert((at, site));
         }
         if was != now || force {
+            ground_changes += 1;
             ground_change(s, view, site, was, now, force);
         }
         let target = g.filter(|g| g.film > 0.0).map(|g| cubarium_session::view_state::film_strength(g.film, flora.config));
@@ -861,10 +867,13 @@ fn marks_at_sites(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>, to
         if old != drawn { patch_site(&mut s.film_drawn, site, drawn); }
         let level = drawn.map(film_level);
         if old.map(film_level) != level || (force && level.is_some()) {
+            film_changes += 1;
             patch_site(&mut inc(s).film, site, level);
             film_change(s, view, site, level);
         }
     }
+    crate::sink::gpu::pack_timer::count!("#ground mark changes", ground_changes);
+    crate::sink::gpu::pack_timer::count!("#film level changes", film_changes);
 }
 
 fn film_change(s: &mut Stands, view: &VoxelView<'_>, site: Site, level: Option<u8>) {

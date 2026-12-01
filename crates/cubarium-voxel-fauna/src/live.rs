@@ -61,6 +61,13 @@ impl Roster {
     /// The rows, to write: **the sync points only** (`crate::ecs`'s gathers), a decode, and the
     /// circadian bail lane's one-row refresh.
     pub(crate) fn sync_rows(&mut self) -> &mut Vec<Animal> {
+        // APP-TICK: a reader holding the rows makes this a whole clone; timed with the frame
+        // log on (measurement only).
+        if std::sync::Arc::strong_count(&self.rows) > 1 && cubarium_voxel::shared::cow_meter_on() {
+            cubarium_voxel::voxel_spot!("cow.animal_rows", {
+                let _ = std::sync::Arc::make_mut(&mut self.rows);
+            });
+        }
         std::sync::Arc::make_mut(&mut self.rows)
     }
 
