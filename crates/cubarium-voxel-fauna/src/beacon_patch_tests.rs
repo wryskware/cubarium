@@ -361,3 +361,7 @@ fn a_held_cover_follows_the_live_journal_only_on_the_live_view() {
     fresh.refresh_clocked(&world.view(), &retired, full, true);
     assert_full_build(&cached, &fresh, &world, &mut Rng(18), "held flower with the live crowns");
 }
+
+/// APP-SHARES-TESTS (independent pass): the listed read while a reader holds the cover.
+#[path = "cover_cursor_indep_tests.rs"]
+mod cover_cursor_indep;
