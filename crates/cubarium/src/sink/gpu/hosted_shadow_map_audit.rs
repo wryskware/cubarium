@@ -7,10 +7,14 @@ fn cached_free_camera_and_strip_survive_resize_and_switch_back() {
     use cubarium_gpu::target::readback::ReadbackRing;
     let _queues = preview_queues();
     let (c,mut world,mut sink) = fixture();
+    // Save the flat world before the wall exists, then load it over the
+    // wall's map at the same dimensions using the app's save reader.
+    let save = std::env::temp_dir().join(format!("shadow-map-flat-{}",std::process::id()));
+    let (flora,fauna) = bare();
+    cubarium_session::store::save_whole(&save,&world,&flora,&fauna).unwrap();
     for z in 6..10 {
         for y in 2..9 { set(&mut world,4,y,z,Material::Rock); }
     }
-    let (flora,fauna) = bare();
     assert!(sink.stage_world(&world,&flora,&fauna));
     let strip = |sink: &mut VoxelGpuSink<Offscreen>| {
         let mut flight = ReadbackRing::new(&sink.gpu,sink.renderer.raster_size(),1).unwrap();
@@ -52,4 +56,21 @@ fn cached_free_camera_and_strip_survive_resize_and_switch_back() {
     assert!(strip(&mut state.sink)==fixed,"free camera wrote into the fixed strip");
     let after = draw(&mut state,SIZE,off);
     assert!(before==after,"frozen off frame or pick changed across the two views and resize");
+
+    let _wall = draw(&mut state,SIZE,on);
+    *host.shared.sink.lock().unwrap()=Some(state);
+    let loaded = cubarium_session::store::load_save(&save).unwrap();
+    let (_,_,mut replacement) = fixture();
+    assert!(replacement.stage_world(&loaded.world,&loaded.flora,&loaded.fauna));
+    host.shared.install(replacement,proj,true,host.shared.warm_progress.begin()).unwrap();
+    let mut state = host.shared.sink.lock().unwrap().take().unwrap();
+    let clear = draw(&mut state,SIZE,on);
+    let unshadowed = CoreLook { sun:SunPath::Raster {
+        coarse:true,terrain_ray:false,small:false,draw_only:true
+    },..on };
+    // Every upward ray from the top of this flat, empty world meets open
+    // sky. Force the sun visible at all receivers as the independent control.
+    let lit = draw(&mut state,SIZE,unshadowed);
+    assert!(clear==lit,"the loaded flat floor has a caster-less shadow or wrong pick");
+    std::fs::remove_dir_all(save).unwrap();
 }
