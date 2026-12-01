@@ -555,6 +555,9 @@ mod fuel_tests;
 #[path = "../lj_budget_tests.rs"]
 mod lj_budget_tests;
 #[cfg(test)]
+#[path = "../lj_choice_tests.rs"]
+mod lj_choice_tests;
+#[cfg(test)]
 #[path = "../lj_rider_independent_tests.rs"]
 mod lj_rider_independent_tests;
 #[cfg(test)]
