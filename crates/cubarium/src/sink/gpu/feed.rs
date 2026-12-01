@@ -398,59 +398,80 @@ impl WaterShadow {
     /// changed cells in texture order, as [`WaterShadow::compare`]'s. The cells visited.
     fn compare_wet(&mut self, view: &VoxelView<'_>, cols: &[u128], out: &mut Lane) -> usize {
         let (w, h, d) = self.dims;
-        let runs = w * d / 64;
+        let plane = w * d;
         let per = h.div_ceil(128);
-        let (bytes, held) = (&self.bytes, &self.held);
-        let visit = |src: usize| {
-            let t = tex_of(src, w, h, d);
-            let b = free_byte(view.free, src);
-            (b != bytes[t]).then_some((t as u32, src, b))
-        };
-        let parts: Vec<(usize, usize, Vec<(u32, usize, u8)>)> = (0..runs)
-            .into_par_iter()
-            .with_min_len(16)
-            .map_init(
-                || vec![0u64; h],
-                |rows, c| {
-                    rows.fill(0);
-                    for k in 0..64 {
-                        let col = c * 64 + k;
-                        for (j, &mask) in cols[col * per..(col + 1) * per].iter().enumerate() {
-                            let mut m = mask;
-                            while m != 0 {
-                                let y = j * 128 + m.trailing_zeros() as usize;
-                                if y < h {
-                                    rows[y] |= 1 << k;
-                                }
-                                m &= m - 1;
-                            }
+        // Own complete texture planes AND whole source words. On World 5 one z
+        // plane suffices. A narrower row can need several planes to end on a word.
+        let planes = 64 >> w.trailing_zeros().min(6);
+        let columns = w * planes;
+        let stride = columns / 64;
+        let held = &self.held;
+        let parts: Vec<_> = self.bytes.par_chunks_mut(columns * h).enumerate().map_init(
+            || vec![0u64; h * stride],
+            |rows, (group, bytes)| {
+                rows.fill(0);
+                let first = group * columns;
+                for (col, masks) in cols[first * per..(first + columns) * per].chunks_exact(per).enumerate() {
+                    for (j, &mask) in masks.iter().enumerate() {
+                        let mut m = mask;
+                        while m != 0 {
+                            let y = j * 128 + m.trailing_zeros() as usize;
+                            if y < h { rows[y * stride + col / 64] |= 1 << (col % 64); }
+                            m &= m - 1;
                         }
                     }
-                    let (mut words, mut cells, mut part) = (0, 0, Vec::new());
-                    for (y, &wet) in rows.iter().enumerate() {
-                        let i = y * runs + c;
-                        let mut bits = wet | held[i];
-                        if bits != 0 {
-                            words += 1;
-                            cells += bits.count_ones() as usize;
-                        }
+                }
+                let mut changed = Vec::new();
+                let mut occupancy = Vec::new();
+                let (mut words, mut cells) = (0, 0);
+                for (y, row) in rows.chunks_exact(stride).enumerate() {
+                    let src_row = y * plane + first;
+                    for (word, &wet) in row.iter().enumerate() {
+                        let i = src_row / 64 + word;
+                        let old = held[i];
+                        let mut bits = wet | old;
+                        if bits == 0 { continue; }
+                        words += 1;
+                        cells += bits.count_ones() as usize;
+                        let mut next = old;
                         while bits != 0 {
-                            part.extend(visit(i * 64 + bits.trailing_zeros() as usize));
+                            let k = bits.trailing_zeros() as usize;
+                            let col = word * 64 + k;
+                            let t = if planes == 1 { y * w + col } else { (col / w * h + y) * w + col % w };
+                            let b = free_byte(view.free, src_row + col);
+                            if bytes[t] != b {
+                                bytes[t] = b;
+                                changed.push(((first * h + t) as u32, b));
+                                if b == 0 { next &= !(1 << k); } else { next |= 1 << k; }
+                            }
                             bits &= bits - 1;
                         }
+                        if old != next { occupancy.push((i, next)); }
                     }
-                    (words, cells, part)
-                },
-            )
-            .collect();
+                }
+                // One plane was already visited in wire order (y, x). With several
+                // planes the source words can cross z boundaries.
+                if planes > 1 { changed.sort_unstable_by_key(|v| v.0); }
+                (words, cells, changed, occupancy)
+            },
+        ).collect();
         #[cfg(test)]
         {
             self.compared_words = parts.iter().map(|p| p.0).sum();
             self.wet_column_fills += 1;
         }
-        let visited = parts.iter().map(|p| p.1).sum();
-        let changed: Vec<_> = parts.into_iter().flat_map(|p| p.2).collect();
-        self.apply(changed, out);
+        let mut visited = 0;
+        for (_, cells, changed, occupancy) in parts {
+            visited += cells;
+            out.cells.extend(changed.iter().map(|v| v.0));
+            out.vals.extend(changed.iter().map(|v| v.1));
+            for (i, next) in occupancy {
+                let old = std::mem::replace(&mut self.held[i], next);
+                self.held_count = self.held_count - old.count_ones() as usize + next.count_ones() as usize;
+                if old == 0 { self.held_words.insert(i); }
+                if next == 0 { self.held_words.remove(&i); }
+            }
+        }
         visited
     }
 
