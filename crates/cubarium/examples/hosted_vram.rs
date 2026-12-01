@@ -85,7 +85,7 @@ struct Args {
     one_light_proof: Vec<one_light::Proof>,
     /// ONE-LIGHT-4: the edge proof's crop and frames: x,y,width,height,first,count (pixels of
     /// the asked size; frames of the far orbit at 12 degrees a second, 60 a second).
-    #[arg(long, value_delimiter = ',', num_args = 6)]
+    #[arg(long, value_delimiter = ',')]
     one_light_crop: Vec<u32>,
     /// Compare main's plant shaders (in DIR/main) against this build on one locked GPU snapshot.
     #[arg(long)]

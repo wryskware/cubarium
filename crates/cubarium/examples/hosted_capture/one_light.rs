@@ -182,6 +182,27 @@ fn draw_proof(gpu: &cubarium_gpu::Gpu, renderer: &cubarium_gpu::VoxelRenderer, c
                     set_arm(core, legacy, arm);
                     let (rgba, _) = core.render(gpu, renderer, &view, look, size)?;
                     ensure!(core.hardware_sun_drawn(), "orbit lost hardware sun");
+                    if i == first && name == "exact" {
+                        // How many pixels a terrain texel spans at each pixel (from its view
+                        // depth): the whole frame as a picture (white at 0.8 px and under, grey
+                        // to 1 px, black over), and the crop's quantiles.
+                        let surface = core.read_surface(gpu)?;
+                        let per_px = 2.0 * (cams["far"].fov.to_radians() * 0.5).tan() / size.1 as f32;
+                        let texel_px = |s: &[u32; 4]| 1.0 / (renderer.params().s as f32 * f32::from_bits(s[2]) * per_px);
+                        let mask: Vec<u8> = surface.iter().flat_map(|s| {
+                            let px = texel_px(s);
+                            let v = if !px.is_finite() || s[1] & 7 == 7 { 40 } else if px <= 0.8 { 255 } else if px < 1.0 { 140 } else { 0 };
+                            [v, v, v, 255]
+                        }).collect();
+                        cubarium_gpu::target::write_png(&dir.join("edge-texel-px.png"), size.0, size.1, &mask)?;
+                        let mut inside: Vec<f32> = (y..y + h).flat_map(|r| (x..x + w).map(move |c| (r * size.0 + c) as usize))
+                            .filter(|&k| surface[k][1] & 7 != 7).map(|k| texel_px(&surface[k])).filter(|v| v.is_finite()).collect();
+                        inside.sort_by(f32::total_cmp);
+                        let q = |f: f32| inside.get(((inside.len() as f32 - 1.0) * f) as usize).copied().unwrap_or(f32::NAN);
+                        let under = inside.iter().filter(|v| **v <= 0.8).count();
+                        std::fs::write(dir.join("edge-texel-px.json"), serde_json::to_vec_pretty(&json!({"crop": [x, y, w, h],
+                            "pixels": inside.len(), "at_or_under_0.8": under, "min": q(0.0), "median": q(0.5), "p95": q(0.95), "max": q(1.0)}))?)?;
+                    }
                     let rows = rgba.chunks_exact(4 * size.0 as usize).skip(y as usize).take(h as usize);
                     let cut: Vec<u8> = rows.flat_map(|row| row[4 * x as usize..4 * (x + w) as usize].iter().copied()).collect();
                     cubarium_gpu::target::write_png(&dir.join(format!("edge-{name}-{i:04}.png")), w, h, &cut)?;
