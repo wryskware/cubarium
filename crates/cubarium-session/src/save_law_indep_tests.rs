@@ -132,30 +132,92 @@ fn first_diff(a: &Tree, b: &Tree, path: &str) -> Option<String> {
     }
 }
 
-/// The first field that differs between two saved layers (named MessagePack; a fauna layer may
-/// carry a trailer of save extensions, the colony's among them).
-fn name_diff(want: &[u8], got: &[u8]) -> String {
-    fn read(b: &[u8]) -> Option<Vec<Tree>> {
-        let (head, mut rest) = cubarium_voxel::statecodec::decode_prefix::<Tree>(b).ok()?;
-        let mut out = vec![head];
-        while !rest.is_empty() {
-            let (t, r) = cubarium_voxel::statecodec::decode_prefix::<Tree>(rest).ok()?;
-            out.push(t);
-            rest = r;
-        }
-        Some(out)
+/// A saved layer decoded as named trees: the payload, then any trailer (the fauna layer's save
+/// extensions, the colony's among them).
+fn read(b: &[u8]) -> Option<Vec<Tree>> {
+    let (head, mut rest) = cubarium_voxel::statecodec::decode_prefix::<Tree>(b).ok()?;
+    let mut out = vec![head];
+    while !rest.is_empty() {
+        let (t, r) = cubarium_voxel::statecodec::decode_prefix::<Tree>(rest).ok()?;
+        out.push(t);
+        rest = r;
     }
-    match (read(want), read(got)) {
-        (Some(a), Some(b)) => {
-            for (i, (x, y)) in a.iter().zip(&b).enumerate() {
-                if let Some(d) = first_diff(x, y, if i == 0 { "" } else { "<trailer>" }) {
-                    return d;
-                }
-            }
-            format!("the decoded trees are equal ({} / {} parts)", a.len(), b.len())
+    Some(out)
+}
+
+/// The first field that differs between two decoded layers.
+fn tree_diff(a: &[Tree], b: &[Tree]) -> String {
+    for (i, (x, y)) in a.iter().zip(b).enumerate() {
+        if let Some(d) = first_diff(x, y, if i == 0 { "" } else { "<trailer>" }) {
+            return d;
         }
+    }
+    format!("the decoded trees are equal ({} / {} parts)", a.len(), b.len())
+}
+
+/// The first field that differs between two saved layers (named MessagePack).
+fn name_diff(want: &[u8], got: &[u8]) -> String {
+    match (read(want), read(got)) {
+        (Some(a), Some(b)) => tree_diff(&a, &b),
         _ => "undecodable".into(),
     }
+}
+
+/// **Diagnostic only** (`CUBARIUM_SAVE_LAW_PROJECT=1`, for the mutation checks): compare the
+/// layers projected onto main's field names, without the histories this change added, so a
+/// dropped history counts only where it moves the simulation itself, not its own bytes.
+fn projected() -> bool {
+    std::env::var_os("CUBARIUM_SAVE_LAW_PROJECT").is_some()
+}
+
+fn strip(t: &mut Tree, keys: &[&str]) {
+    if let Tree::Map(m) = t {
+        m.retain(|(k, _)| !keys.contains(&k.as_str()));
+    }
+}
+
+fn child<'a>(t: &'a mut Tree, key: &str) -> Option<&'a mut Tree> {
+    match t {
+        Tree::Map(m) => m.iter_mut().find(|(k, _)| k == key).map(|(_, v)| v),
+        _ => None,
+    }
+}
+
+/// The added names, as the implementer's own matrix lists them (`matrix.py`'s `added`).
+fn project(layer: usize, b: &[u8]) -> Vec<Tree> {
+    let mut parts = read(b).expect("a saved layer decodes");
+    let head = &mut parts[0];
+    strip(head, &["explicit_retired"]);
+    match layer {
+        0 => {
+            if let Some(w) = child(head, "world") {
+                strip(w, &["sleep", "wall_clock_s", "water_every", "terrain_log"]);
+            }
+        }
+        2 => {
+            strip(head, &["routes", "retain_dust", "empty_routes"]);
+            if let Some(f) = child(head, "fauna") {
+                strip(f, &["open_air", "ledges"]);
+            }
+            for trailer in &mut parts[1..] {
+                if let Tree::Seq(exts) = trailer {
+                    for ext in exts {
+                        if let Tree::Seq(pair) = ext
+                            && pair.len() == 2
+                            && matches!(&pair[0], Tree::Leaf(n) if n.trim_matches('"') == "colony")
+                            && let Tree::Bytes(payload) = &pair[1]
+                        {
+                            let mut colony = read(payload).expect("the colony's document decodes");
+                            strip(&mut colony[0], &["pile_next_try"]);
+                            pair[1] = Tree::Seq(colony);
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    parts
 }
 
 // ------------------------------------------------------------------ the world and its inputs
@@ -316,6 +378,15 @@ fn resume(dir: &Path, threads: usize) -> Sim {
 
 /// The first layer that differs from the straight run, named, or `None`.
 fn differs(want: &Layers, got: &Layers) -> Option<String> {
+    if projected() {
+        return (0..3).find_map(|l| {
+            if want[l] == got[l] {
+                return None;
+            }
+            let (a, b) = (project(l, &want[l]), project(l, &got[l]));
+            (a != b).then(|| format!("{} projected onto main's names ({})", LAYER[l], tree_diff(&a, &b)))
+        });
+    }
     (0..3).find(|&l| want[l] != got[l]).map(|l| format!("{} ({})", LAYER[l], name_diff(&want[l], &got[l])))
 }
 
