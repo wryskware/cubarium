@@ -7328,6 +7328,21 @@ mod step_rule_tests {
     /// 0.25 m presets; the shredder's 0.25 m is two voxels on the fine grid and one on
     /// the coarse one.
     #[test]
+    fn level_wading_respects_both_the_depth_limit_and_overhead_rock() {
+        let mut world = terrace(1.0, 8, 2, 0..0, 0);
+        world.apply(WorldCommand::AddWater { x: 3, y: 3, z: 2, volume_m3: 0.75 });
+        let walk = |world: &World, depth, headroom| motor_walk(
+            &world.view(), (2.5, 2.5), (3.5, 2.5), 2, 0.15, depth, headroom,
+            StepLimits { up: 1, down: 1 },
+        );
+        assert_eq!(walk(&world, 0.1, 2), None);
+        assert_eq!(walk(&world, f64::INFINITY, 2), Some(2));
+        world.apply(WorldCommand::SetMaterial { x: 3, y: 4, z: 2, material: Material::Bedrock });
+        assert_eq!(walk(&world, f64::INFINITY, 2), None);
+        assert_eq!(walk(&world, f64::INFINITY, 1), Some(2));
+    }
+
+    #[test]
     fn the_step_converts_to_whole_voxels_rounding_down() {
         let browser = crate::FounderPhysiology::placeholder(Founder::Browser);
         let shredder = crate::FounderPhysiology::placeholder(Founder::Blind);
