@@ -286,6 +286,14 @@ impl<T> Mailbox<T> {
 /// window is never lost) and the copy is paid only for a snapshot that will be packed. The
 /// pack thread takes the posted snapshot, packs it, and gives its buffer back to be filled
 /// again. A snapshot is owned by one side at a time: the pack never reads one being filled.
+///
+/// APP-POST: **every buffer given back is kept** (at most [`PackLane::SPARES`]), and the loop
+/// claims the one given back last, the newest fill. A pack that finished before the loop
+/// claimed the buffer before it used to replace that buffer, so the loop's next claim, while
+/// the pack held the only other one, made a new buffer and copied the scene whole (22 ms of
+/// ground on World 5 against under 1 listed). Only buffers move: what is filled, posted and
+/// packed, and when, is as before. A buffer is made only while none is spare and none is
+/// posted, so the pack holds the only other one: there are never more than two.
 pub struct PackLane<S> {
     state: Mutex<Lane<S>>,
     moved: Condvar,
@@ -293,7 +301,8 @@ pub struct PackLane<S> {
 
 struct Lane<S> {
     posted: Option<S>,
-    spare: Option<S>,
+    /// Buffers given back, oldest first.
+    spare: Vec<S>,
     quit: bool,
     /// RB-UNTANGLE-3: the pack thread has work besides a snapshot ([`PackLane::poke`]).
     poked: bool,
@@ -301,21 +310,32 @@ struct Lane<S> {
 
 impl<S> Default for PackLane<S> {
     fn default() -> Self {
-        PackLane { state: Mutex::new(Lane { posted: None, spare: None, quit: false, poked: false }), moved: Condvar::new() }
+        PackLane { state: Mutex::new(Lane { posted: None, spare: Vec::new(), quit: false, poked: false }), moved: Condvar::new() }
     }
 }
 
 impl<S> PackLane<S> {
+    /// The most buffers kept spare (a bound; two is all the lane ever makes).
+    pub const SPARES: usize = 2;
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Lane<S>> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// The copier's turn: while the slot is free, `Some` of a spent buffer to fill again
-    /// (or `None` inside: make one); `None` while a posted snapshot still waits, or after
-    /// [`PackLane::quit`].
+    /// (the one given back last), or `None` inside: make one; `None` while a posted snapshot
+    /// still waits, or after [`PackLane::quit`].
     pub fn claim(&self) -> Option<Option<S>> {
         let mut l = self.lock();
-        (!l.quit && l.posted.is_none()).then(|| l.spare.take())
+        (!l.quit && l.posted.is_none()).then(|| l.spare.pop())
+    }
+
+    /// Keep a buffer given back (the oldest goes past [`PackLane::SPARES`]).
+    fn keep(l: &mut Lane<S>, s: S) {
+        l.spare.push(s);
+        if l.spare.len() > Self::SPARES {
+            l.spare.remove(0);
+        }
     }
 
     /// Hand a filled snapshot to the pack thread. False after [`PackLane::quit`].
@@ -342,7 +362,7 @@ impl<S> PackLane<S> {
             }
             if let Some(s) = l.posted.take() {
                 if let Some(old) = held.replace(s) {
-                    l.spare = Some(old);
+                    Self::keep(&mut l, old);
                 }
                 l.poked = false;
                 return true;
@@ -368,7 +388,7 @@ impl<S> PackLane<S> {
 
     /// A snapshot packed (or of a world no longer shown): its buffer back for the copier.
     pub fn done(&self, s: S) {
-        self.lock().spare = Some(s);
+        Self::keep(&mut self.lock(), s);
     }
 
     /// Stop: the pack thread's wait returns false, and nothing more is posted.
@@ -800,6 +820,10 @@ pub struct HostedStats {
     /// RB-PACK: each pack phase's cumulative ms over the published packs, when the laps are
     /// on ([`crate::sink::gpu::pack_timer`]); `#` names are cumulative counts.
     pub pack_laps: PackLaps,
+    /// APP-POST: the loop hook's period by part, cumulative ms (`hook ...` the hook's own
+    /// steps, every period that posted or copied; the rest the snapshot fill's parts, over
+    /// `snapshots`), when the laps are on ([`crate::sink::gpu::pack_timer`]).
+    pub post_laps: PackLaps,
     /// RF-SWITCH 4b (plan §7, the bench's keys; measurement only). The session post's
     /// producer (water and pore records) ms over `producers` posts (the post itself is
     /// `snapshot_ms` over `snapshots`); the encoder's ms on the pack thread (the fed
@@ -2705,7 +2729,12 @@ fn pack_main(shared: &Arc<Shared>) {
                 }
                 None
             }
-            Packed::AwaitingLight => Some(RESTAGE_EVERY),
+            Packed::AwaitingLight => {
+                if crate::sink::gpu::pack_timer::enabled() && let Ok(mut s) = shared.stats.lock() {
+                    s.post_laps.add(&[("#pack awaiting light", 1.0)]);
+                }
+                Some(RESTAGE_EVERY)
+            }
         };
     }
 }
@@ -3706,8 +3735,12 @@ impl LiveHook {
         snap.generation = self.generation;
         let ms = snap.copy_ms();
         let producer_ms = snap.producer_ms();
+        let parts = crate::sink::gpu::pack_timer::enabled().then(|| snap.copy_parts().to_vec());
         self.shared.lane.post(snap);
         if let Ok(mut s) = self.shared.stats.lock() {
+            if let Some(parts) = parts {
+                s.post_laps.add(&parts);
+            }
             s.snapshot_ms += ms;
             s.snapshots += 1;
             s.producer_ms += producer_ms;
@@ -3855,13 +3888,22 @@ impl LoopHook for LiveHook {
     }
 
     fn period(&mut self, world: &World, flora: &Flora, fauna: &Fauna, moved: bool, clock: HookClock) {
+        let timed = crate::sink::gpu::pack_timer::enabled();
+        let at = Instant::now();
         self.clock(clock);
         self.publish_plan(fauna);
+        let plan_ms = at.elapsed().as_secs_f64() * 1e3;
+        let at = Instant::now();
         if moved && let Some(worker) = self.shared.pose_worker.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
             worker.post(self.generation, world.tick(), fauna.view());
         }
+        let pose_ms = at.elapsed().as_secs_f64() * 1e3;
         if moved || self.owed {
+            let at = Instant::now();
             self.owed = !self.post(world, flora, fauna);
+            if timed && let Ok(mut s) = self.shared.stats.lock() {
+                s.post_laps.add(&[("hook plan", plan_ms), ("hook poses", pose_ms), ("hook post", at.elapsed().as_secs_f64() * 1e3), ("#hook periods", 1.0)]);
+            }
         }
     }
 
@@ -4088,6 +4130,87 @@ mod tests {
         lane.quit();
         let seen = packer.join().expect("no torn or stale snapshot");
         assert!(seen > 0);
+    }
+
+    /// APP-POST: **a pack that finishes before the loop claims again keeps both buffers**: the
+    /// loop then claims the one packed last (the newest fill), and the next claim, while the
+    /// pack holds that one, gets the other instead of nothing (nothing meant a new buffer,
+    /// filled whole). Two buffers in all, never a third.
+    #[test]
+    fn a_pack_done_before_the_next_claim_keeps_both_buffers_and_the_newest_is_claimed_first() {
+        let lane: PackLane<Vec<u64>> = PackLane::default();
+        let mut held = None;
+        assert_eq!(lane.claim(), Some(None), "no buffer yet: the loop makes the first");
+        assert!(lane.post(vec![1]));
+        assert!(lane.wait(&mut held, None));
+        assert_eq!(lane.claim(), Some(None), "the pack holds the only one: the loop makes the second");
+        assert!(lane.post(vec![2]));
+        lane.done(held.take().unwrap());
+        assert!(lane.wait(&mut held, None));
+        assert_eq!(held, Some(vec![2]));
+        // The pack finishes 2 while 1 is still spare (the loop is stepping).
+        lane.done(held.take().unwrap());
+        assert_eq!(lane.claim(), Some(Some(vec![2])), "the buffer packed last, the newest fill");
+        assert!(lane.post(vec![3]));
+        assert!(lane.wait(&mut held, None));
+        assert_eq!(lane.claim(), Some(Some(vec![1])), "the other buffer, not a new one");
+        assert!(lane.post(vec![4]));
+        // Spares never pile up past the bound, whatever comes back.
+        lane.done(held.take().unwrap());
+        lane.done(vec![9]);
+        lane.done(vec![10]);
+        assert_eq!(lane.lock().spare, vec![vec![9], vec![10]], "the oldest goes past the bound of {}", PackLane::<Vec<u64>>::SPARES);
+        assert!(lane.wait(&mut held, None));
+        assert_eq!(held, Some(vec![4]));
+        assert_eq!(lane.claim(), Some(Some(vec![10])));
+    }
+
+    /// APP-POST: **a slow and uneven pack against a loop that posts whenever the slot is
+    /// free**: every posted version is packed exactly once and in order (the lane never
+    /// displaces a posted snapshot: a busy slot leaves the world owed and the next period posts
+    /// the newer version), the loop never holds more than two buffers, and a quit in the middle
+    /// ends both sides (every wait bounded).
+    #[test]
+    fn under_a_slow_pack_versions_go_in_order_none_posted_is_lost_and_two_buffers_suffice() {
+        let lane = Arc::new(PackLane::<(u64, u64)>::default());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let packer = {
+            let lane = lane.clone();
+            std::thread::spawn(move || {
+                let (mut held, mut packed) = (None, Vec::new());
+                let mut k = 0u64;
+                while lane.wait(&mut held, None) {
+                    let (buffer, version) = held.take().unwrap();
+                    packed.push(version);
+                    // Uneven work: some packs end before the loop's next period, some span
+                    // several (the work, not a wait for readiness).
+                    k += 1;
+                    std::thread::sleep(Duration::from_micros([50, 1500, 200, 4000, 0][(k % 5) as usize]));
+                    lane.done((buffer, version));
+                }
+                let _ = tx.send(packed);
+            })
+        };
+        let (mut made, mut version, mut posted) = (0u64, 0u64, Vec::new());
+        let at = Instant::now();
+        while version < 600 && at.elapsed() < Duration::from_secs(20) {
+            version += 1;
+            if let Some(spare) = lane.claim() {
+                let buffer = spare.map_or_else(|| { made += 1; made }, |(b, _)| b);
+                posted.push(version);
+                lane.post((buffer, version));
+            }
+            std::thread::sleep(Duration::from_micros(700));
+        }
+        lane.quit();
+        let packed = rx.recv_timeout(Duration::from_secs(10)).expect("the pack thread ends after the quit");
+        packer.join().expect("the pack thread");
+        assert!(made <= 2, "{made} buffers made: a third means a buffer was dropped");
+        assert!(packed.windows(2).all(|w| w[0] < w[1]), "versions packed out of order");
+        // Every posted version but possibly the last (the quit may beat its take) was packed.
+        let n = packed.len();
+        assert!(n + 1 >= posted.len() && posted[..n] == packed[..], "a posted version was lost or one never posted packed");
+        assert!(posted.len() < version as usize, "fixture: the slow pack left the world owed at some periods");
     }
 
     fn queued(turns: &StageTurns, n: usize) {

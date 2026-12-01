@@ -151,6 +151,10 @@ pub struct FieldFeed {
     pool: Arc<rayon::ThreadPool>,
     water: WaterShadow,
     pore: PoreShadow,
+    /// APP-POST (measurement): the last fill's water and pore ms, the water's path (0 none
+    /// moved, 1 the changed bricks, 2 the wet set, 3 every cell, 4 whole) and the cells it
+    /// visited.
+    pub(crate) laps: [f64; 4],
 }
 
 /// **The hosted app's feed pool**: the session thread's producer ([`FieldFeed`]) and the pack
@@ -169,7 +173,7 @@ impl FieldFeed {
     /// A producer that fans out on `pool` (the sim's water pool). Its first fill sends both
     /// channels whole.
     pub fn new(pool: Arc<rayon::ThreadPool>) -> FieldFeed {
-        FieldFeed { pool, water: WaterShadow::default(), pore: PoreShadow::default() }
+        FieldFeed { pool, water: WaterShadow::default(), pore: PoreShadow::default(), laps: [0.0; 4] }
     }
 
     /// Forget what was sent: the next fill sends both channels whole (an install, a
@@ -191,10 +195,13 @@ impl FieldFeed {
     /// run at once on the pool. `view` is the live world at a period end.
     pub fn fill(&mut self, view: &VoxelView<'_>, out: &mut FieldDelta) {
         out.clear();
-        let FieldFeed { pool, water, pore } = self;
-        pool.install(|| {
-            rayon::join(|| water.fill(view, &mut out.water), || pore.fill(view, &mut out.pore));
+        let FieldFeed { pool, water, pore, laps } = self;
+        let ms = |t: std::time::Instant| t.elapsed().as_secs_f64() * 1e3;
+        let ((w_ms, path, cells), p_ms) = pool.install(|| {
+            rayon::join(|| { let t = std::time::Instant::now(); let (path, cells) = water.fill(view, &mut out.water); (ms(t), path, cells) },
+                || { let t = std::time::Instant::now(); pore.fill(view, &mut out.pore); ms(t) })
         });
+        *laps = [w_ms, p_ms, f64::from(path), cells as f64];
     }
 
     /// The pool it fans out on (the scene parts of a post share it:
@@ -238,31 +245,33 @@ struct WaterShadow {
 }
 
 impl WaterShadow {
-    fn fill(&mut self, view: &VoxelView<'_>, out: &mut Lane) {
+    fn fill(&mut self, view: &VoxelView<'_>, out: &mut Lane) -> (u8, usize) {
         let (w, h, d) = dims(view);
         let n = w * h * d;
         #[cfg(test)]
         { self.compared_words = 0; }
         if !(self.world.is_some() && self.world == world_of(view) && self.dims == (w, h, d) && self.bytes.len() == n) {
             self.whole(view, out);
-            return;
+            return (4, n);
         }
         let Some(ch) = self.key.and_then(|k| view.free_water_changes_since(k)) else {
             // The journal cannot say: every cell against the shadow.
             self.key = view.free_water_key();
             self.compare(view, None, out);
-            return;
+            return (3, n);
         };
         self.key = Some(ch.key());
         if ch.is_empty() {
-            return;
+            return (0, 0);
         }
         // The changed bricks' cells while they are no more than the cells holding water;
         // else the cells wet now and the cells that held water (rain rewrites every wet
         // brick each tick); with no trusted wet set, every cell.
         let brick_cells = ch.len() * (BRICK as usize).pow(3);
         let mut words = std::mem::take(&mut self.words);
+        let path;
         if !ch.is_dense() && brick_cells <= self.held_count {
+            path = (1, brick_cells);
             let b = BRICK as usize;
             for (bx, by, bz) in ch.iter() {
                 let (bx, by, bz) = (bx as usize * b, by as usize * b, bz as usize * b);
@@ -275,6 +284,7 @@ impl WaterShadow {
                 }
             }
         } else if view.wet_cells(&mut self.wet) {
+            path = (2, self.wet.len() + self.held_count);
             for &i in &self.held_words {
                 self.want[i] = self.held[i];
                 words.push(i);
@@ -285,7 +295,7 @@ impl WaterShadow {
         } else {
             self.compare(view, None, out);
             self.words = words;
-            return;
+            return (3, n);
         }
         #[cfg(test)]
         { self.compared_words = words.len(); }
@@ -293,6 +303,7 @@ impl WaterShadow {
         self.compare(view, Some(&words), out);
         for i in words.drain(..) { self.want[i] = 0; }
         self.words = words;
+        path
     }
 
     fn want_cell(&mut self, src: usize, words: &mut Vec<usize>) {

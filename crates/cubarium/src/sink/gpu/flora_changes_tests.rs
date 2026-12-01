@@ -567,3 +567,7 @@ mod independent;
 /// SIM2RENDER-TESTS: the independent pass's checks of packing by change, on these fixtures.
 #[path = "sim2render_independent_tests.rs"]
 mod sim2render;
+
+/// APP-POST: the post's cuts against what they replaced, on these fixtures.
+#[path = "app_post_tests.rs"]
+mod app_post;

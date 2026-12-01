@@ -269,6 +269,11 @@ fn stats_delta(a: &HostedStats, b: &HostedStats, wall: f64) -> serde_json::Value
         "free_frames_s": (b.free_frames - a.free_frames) as f64 / wall,
         "free_gpu_ms": per(b.free_gpu_ms - a.free_gpu_ms, b.free_frames - a.free_frames),
         "adoptions_s": (b.adoptions - a.adoptions) as f64 / wall,
+        // APP-POST: the hook's period by part, ms (or count) per post, with the laps on.
+        "post_parts": serde_json::Value::Object(b.post_laps.iter().map(|(name, v)| {
+            let was = a.post_laps.iter().find(|p| p.0 == name).map_or(0.0, |p| p.1);
+            (name.to_string(), json!(per(v - was, b.snapshots - a.snapshots)))
+        }).collect()),
     })
 }
 
