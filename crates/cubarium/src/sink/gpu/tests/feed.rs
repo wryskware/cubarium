@@ -346,3 +346,7 @@ fn material_records_name_only_cells_whose_material_moved() {
 
 #[path = "feed_independent.rs"]
 mod independent;
+
+/// APP-POST-TESTS: the column compare on a world taller than one mask word.
+#[path = "feed_app_post_independent.rs"]
+mod app_post_independent;
