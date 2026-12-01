@@ -90,6 +90,9 @@ fn diff(a: &[u8], b: &[u8]) -> String {
 fn install(host: &Hosted, hook: &mut Box<dyn LoopHook>, l: &Layers, focus: [f32; 3], what: &str) -> Vec<u8> {
     hook.installed(&l.world, &l.flora, &l.fauna, paused(l));
     let g = generation(host);
+    // As the pick fixtures do after an install: the free camera, the March sun.
+    host.set_free(true);
+    host.free_edit_look(|l| l.sun = SunPath::March);
     host.free_set_focus(focus);
     settled(host, what);
     let start = Instant::now();
@@ -196,8 +199,6 @@ fn opened(name: &str, fine: bool) -> Option<(Hosted, Box<dyn LoopHook>)> {
     }
     let host = host(name);
     let hook = host.hook();
-    host.set_free(true);
-    host.free_edit_look(|l| l.sun = SunPath::March);
     host.set_fine_enabled(fine);
     Some((host, hook))
 }
