@@ -520,9 +520,7 @@ wade.swim_out = false
 # on structure built from the reserve, about 3x the searched 1.0e-4 (growth is this x
 # fullness, and the old ceiling held riders well under their take). Food still pays.
 core.growth_max_per_s = 0.0006
-# LANTERNJAW-LIFE (Wrysk 2026-10-10, many offspring, low survival): at most one clutch a
-# world day (the code default), not the searched egg-layers' 1098 s.
-core.reproduction.birth_interval_s = 7200.0
+# Lanternjaw clutch recovery and egg provisioning follow the lineage defaults.
 # LANTERNJAW-LIFE: the floor is two days of a new adult's need (0.06; adult now at 0.35 of
 # body_max, whose reserve cap 0.22 never cleared the old 0.15 floor plus an egg). The
 # detritus web D2 had 0.15, two days of a full-grown one. See

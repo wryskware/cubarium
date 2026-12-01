@@ -774,7 +774,14 @@ fn rows() -> Vec<Row> {
     let mut rows: Vec<Row> = species_rows().into_iter().map(|row| row.under("fauna.frondgrazer")).collect();
     for f in Founder::ALL {
         let at = format!("fauna.founders.{}", f.name());
-        rows.extend(species_rows().into_iter().map(|row| row.under(&format!("{at}.core"))));
+        rows.extend(species_rows().into_iter().map(|row| {
+            let row = match (f, row.path.as_str()) {
+                (Founder::Lanternjaw, "reproduction.birth_interval_s") => row.retired(&[7200.0]),
+                (Founder::Lanternjaw, "reproduction.egg_organic") => row.retired(&[0.156]),
+                _ => row,
+            };
+            row.under(&format!("{at}.core"))
+        }));
         rows.extend(founder_rows().into_iter().map(|row| row.under(&at)));
         rows.extend(crate::brain_knobs::arbitration_rows(&format!("{at}.brain")));
     }

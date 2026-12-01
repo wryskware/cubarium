@@ -2415,26 +2415,10 @@ impl Reproduction {
         breeds: true,
     };
 
-    /// The lanternjaw's **dormant egg bank** (§2.13), revised for **many offspring, low
-    /// survival** (LANTERNJAW-LIFE, Wrysk 2026-10-10: "as bugs, they should probably have a
-    /// many-offspring-low-survival strategy"). At the shipped mass (×30; adult 0.3675 to
-    /// 1.05, reserve cap 0.6 of body):
-    /// - **egg** `egg_organic` 0.0026 (0.078): a `body_min` hatchling (0.0525) and a reserve
-    ///   of half of it again, the old egg's ratio, so its own upkeep keeps it about 13 h,
-    ///   past the bank's viability; half the old egg (0.15);
-    /// - **floor** 0.002 (0.06): two days of a new adult's 0.07 daily need (was 0.15, two
-    ///   days of a full-grown one, which a new adult's cap could never clear with an egg);
-    /// - **clutch from surplus** up to `clutch_max` 7: a new adult (cap 0.22) lays 2, a
-    ///   full-grown one (cap 0.63) the whole 7;
-    /// - **brood** `brood_share` 0.5: a grown body saves half its net income for its next
-    ///   full clutch and grows on the rest, so it keeps growing toward body_max while it lays
-    ///   (D1b), and waits up to `clutch_hold_max_s` 1800 s (a quarter world day) for that
-    ///   clutch;
-    /// - **interval** `birth_interval_s` 7200 s: at most one clutch a world day, a clutch a
-    ///   night.
-    ///
-    /// `clutch_size` 3 is the founding bank's clutch (the clutch from surplus replaces it at
-    /// laying). Hold is the other egg-layers'.
+    /// Dormant lanternjaw eggs. At the shipped mass each egg costs 0.125, enough
+    /// for 0.105 structure and up to 0.020 yolk. Laying draws only from surplus.
+    /// Six world days between cases, at the low end of mantis inter-case intervals.
+    /// Recovery starts on laying; first reproduction still depends on growth and food.
     pub const DORMANT_EGGS_PLACEHOLDER: Reproduction = Reproduction {
         mode: BirthMode::Eggs,
         surplus_floor: 0.002,
@@ -2442,9 +2426,9 @@ impl Reproduction {
         gestation_s: 0.0,
         young_per_birth: 1,
         gestation_loss_fraction: 0.25,
-        birth_interval_s: 7200.0,
+        birth_interval_s: 43200.0,
         clutch_size: 3,
-        egg_organic: 0.0026,
+        egg_organic: 0.125 / 60.0,
         incubation_s: 0.0,
         dormant: true,
         surplus_share: SURPLUS_SHARE,
