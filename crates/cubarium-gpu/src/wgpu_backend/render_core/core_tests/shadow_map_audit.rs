@@ -588,3 +588,46 @@ fn terrain_top_projects_at_high_low_and_multi_lap_sun_angles() {
         f.rig.no_errors();
     }
 }
+
+// Preserve World 5's four texels per horizontal voxel without its full
+// volume. At a grazing sun the filtered lift can exceed the height reached
+// by a ray crossing the full thickness of a one-voxel wall.
+#[test]
+fn filtered_grazing_contact_at_world_five_texel_density() {
+    let width = 512;
+    let mut rig = rig_with_params(VoxelParams {width,..params()}).expect("device required");
+    let mut scene = Scene {
+        cells: vec![VoxelTexel::default();(width*H*D) as usize],
+        sky: vec![255;(width*H*D) as usize],
+    };
+    for z in 0..D {
+        for x in 0..width {
+            let height = if x==20 && (8..16).contains(&z) {5} else {2};
+            for y in 0..height {
+                let i = VoxelStaging::index(width,H,x,y,z);
+                scene.cells[i] = VoxelTexel::pack(if y==1 {3} else {2},0,0.,true,0.,0);
+                scene.sky[i]=0;
+            }
+        }
+    }
+    rig.load(&scene);
+    set_sun(&mut rig,[0.9836666,0.18,0.]);
+    let mut core = rig.core();
+    let view = two_views([18.,G,11.5],6.)[0].1;
+    let lit = CoreLook {sun:SunPath::Raster {terrain_ray:false,coarse:true,small:false,draw_only:true},..cached(false)};
+    let open = shoot(&rig,&mut core,&scene,&view,lit);
+    let hard = shoot(&rig,&mut core,&scene,&view,cached(false));
+    let soft = shoot(&rig,&mut core,&scene,&view,cached(true));
+    let darkness = |x| {
+        let at = floor_at(&view,&open,x,11.5,"floor down-sun of wall");
+        (lum(&open,at)-lum(&hard,at),lum(&open,at)-lum(&soft,at))
+    };
+    let far = darkness(16.);
+    let foot = darkness(19.5);
+    // Every tap at either probe enters x=20..21 well below the y=5
+    // wall top. The sun is above the end of the horizon fade.
+    assert!(far.0>0 && far.0==far.1,"interior shadow must be visible: {far:?}");
+    assert!(foot.0>0 && foot.1>0,
+        "full sunlight half a voxel behind a solid wall: hard/filtered darkness {foot:?}, four voxels back {far:?}");
+    rig.no_errors();
+}
