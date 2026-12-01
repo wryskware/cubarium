@@ -680,6 +680,7 @@ pub(super) struct Life {
     /// box (one texel a face); 0 shades every texel.
     plant_lod: f32,
     test_all_glyphs: bool,
+    cover_faces: bool,
     /// FAR-512: the plant passes' work counters (`rcore_plant.wgsl` `plantCount`), the
     /// visibility pass's counting build (made when counting first starts), and what the last
     /// frame drew.
@@ -1129,6 +1130,7 @@ impl Life {
             plant_data_compute_groups: Vec::new(),
             targets: None,
             plant_lod: 0.0,
+            cover_faces: std::env::var_os("CUBARIUM_PLANT_BENCH_KEEP_SHARED").is_none(),
             test_all_glyphs: std::env::var_os("CUBARIUM_PLANT_BENCH_TEST_ALL_GLYPHS").is_some(),
             counts,
             extra: extra.clone(),
@@ -1597,7 +1599,7 @@ impl Life {
         let (w, _, d) = self.world_size;
         gpu.queue.write_buffer(&self.life_buffer, 0, &life_block(view, w, size));
         let mask = if self.test_all_glyphs { 0 } else { renderer.solid_plant_glyphs };
-        let lod: Vec<u8> = [self.plant_lod, (mask & 65535) as f32, (mask >> 16) as f32, 0.0].iter().flat_map(|v| v.to_le_bytes()).collect();
+        let lod: Vec<u8> = [self.plant_lod, (mask & 65535) as f32, (mask >> 16) as f32, u8::from(self.cover_faces) as f32].iter().flat_map(|v| v.to_le_bytes()).collect();
         gpu.queue.write_buffer(&self.life_buffer, LIFE_BYTES - 16, &lod);
         let (frame, _, plant_pass) = renderer.life_inputs();
         // RF-LIFE: under FEED_LIFE the plant pass draws the GPU expansion, nothing without one.

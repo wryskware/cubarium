@@ -78,7 +78,7 @@ pub struct Culled {
 struct CullGroups {
     // Counts, sums, list and hidden are invalidated locally when they grow.
     // The front's three buffers can change independently on a revision publish.
-    front: [wgpu::Buffer; 3],
+    front: [wgpu::Buffer; 5],
     count: wgpu::BindGroup,
     write: wgpu::BindGroup,
     order: wgpu::BindGroup,
@@ -107,6 +107,7 @@ pub struct LifeCull {
     flat: bool,
     compact_faces: bool,
     order_chunks: bool,
+    omit_coincident: bool,
     force_overflow: bool,
     groups: Option<CullGroups>,
 }
@@ -154,6 +155,7 @@ impl LifeCull {
             masks: storage(gpu, "plant visibility lap masks", 16, wgpu::BufferUsages::empty()),
             compact_faces: false,
             order_chunks: false,
+            omit_coincident: false,
             flat: std::env::var_os("CUBARIUM_PLANT_BENCH_FLAT_CULL").is_some(),
             force_overflow: std::env::var_os("CUBARIUM_PLANT_BENCH_OVERFLOW").is_some(),
         }
@@ -163,6 +165,7 @@ impl LifeCull {
     /// at vertex 36. Keep the six-face indirect ABI for standalone users of the cull.
     pub(crate) fn for_visibility(gpu: &Gpu) -> Self {
         let mut cull = Self::new(gpu);
+        cull.omit_coincident = std::env::var_os("CUBARIUM_PLANT_BENCH_KEEP_SHARED").is_none();
         cull.compact_faces = std::env::var_os("CUBARIUM_PLANT_BENCH_SIX_FACES").is_none();
         cull.order_chunks = !cull.flat && std::env::var_os("CUBARIUM_PLANT_BENCH_LIST_ORDER").is_none();
         cull
@@ -242,7 +245,7 @@ impl LifeCull {
             hidden_n: hidden.len() as u32,
             list_cap: if self.force_overflow { 0 } else { self.list_cap.min(u64::from(u32::MAX)) as u32 },
             flat: u32::from(self.flat),
-            draw_flags: u32::from(self.compact_faces) | (u32::from(self.order_chunks) << 1),
+            draw_flags: u32::from(self.compact_faces) | (u32::from(self.order_chunks) << 1) | (u32::from(self.omit_coincident) << 2),
         };
         if hidden.len() as u64 > self.hidden_cap {
             self.groups = None;
@@ -262,7 +265,7 @@ impl LifeCull {
             staging.put(bytemuck::cast_slice(hidden), &self.hidden);
         }
         staging.record(gpu, encoder)?;
-        let front = [&out.cells, &draw.slots, &out.offsets];
+        let front = [&out.cells, &draw.slots, &out.offsets, &out.keys, &out.prev_keys];
         if self.groups.as_ref().is_none_or(|g| g.front.each_ref() != front) {
             let entries = [
                 (0, &self.params),
@@ -273,7 +276,9 @@ impl LifeCull {
                 (7, &self.hidden),
                 (8, &self.masks),
             ];
-            let count = bind(gpu, &self.count, "life cull count", &entries);
+            let mut inputs = entries.to_vec();
+            inputs.extend([(9, &out.keys), (10, &out.prev_keys)]);
+            let count = bind(gpu, &self.count, "life cull count", &inputs);
             let mut all = entries.to_vec();
             all.extend([(5, &self.list), (6, &self.args)]);
             let write = bind(gpu, &self.write, "life cull write", &all);

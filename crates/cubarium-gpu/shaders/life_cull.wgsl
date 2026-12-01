@@ -57,6 +57,11 @@ var<workgroup> high: array<atomic<i32>, 3>;
 var<workgroup> unbounded: atomic<u32>;
 var<workgroup> chunkSeen: array<u32, 16>;
 var<workgroup> activeLaps: u32;
+// Earliest eligible entry in this chunk at a hashed rest position. A collision
+// only loses a rejection. The equality test below checks the original cell.
+var<workgroup> witness: array<atomic<u32>, 256>;
+@group(0) @binding(9) var<storage, read> drawKeys: array<u32>;
+@group(0) @binding(10) var<storage, read> previousKeys: array<u32>;
 
 var<workgroup> tmp: array<u32, 256>;
 var<workgroup> sums: array<atomic<u32>, 16>;
@@ -214,6 +219,21 @@ fn cellOf(b: u32, li: u32, c: ptr<function, vec4<u32>>, address: ptr<function,u3
     return true;
 }
 
+// Coincident boxes with identical material and motion raster identical holes and
+// edges. Strict less-depth preserves the earlier instance's picked slot in main.
+fn sameCoverage(i: u32, j: u32, c: vec4<u32>) -> bool {
+    let other = cells[j];
+    if (c.x != other.x || c.z != other.z || c.w != other.w ||
+        (c.y >> 19u) != (other.y >> 19u) || drawKeys[i] != drawKeys[j] ||
+        previousKeys[i] != previousKeys[j]) { return false; }
+    let a = c.y & 0x7ffffu;
+    let b = other.y & 0x7ffffu;
+    if (a == b) { return true; }
+    // A different slot can have a different captured colour during a retarget.
+    return drawKeys[i] == previousKeys[i] && tips[a] == tips[b] &&
+        tips[2u * cp.slotCap + a] == tips[2u * cp.slotCap + b];
+}
+
 @compute @workgroup_size(256)
 fn cull_count(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) li: u32) {
     let b = wg.x;
@@ -223,6 +243,7 @@ fn cull_count(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_in
         atomicStore(&high[li], -2147483647);
     }
     if (li == 0u) { atomicStore(&unbounded, 0u); }
+    atomicStore(&witness[li], 256u);
     workgroupBarrier();
     var c: vec4<u32>;
     var address = 0u;
@@ -233,6 +254,9 @@ fn cull_count(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_in
         }
     } else {
         let eligible = live && !(cullScale(c) <= 0.0) && !hiddenSlot(c.y & 0x7FFFFu);
+        let bucket = ((c.x ^ (c.x >> 11u)) * 2654435761u) >> 24u;
+        if (eligible && (cp.drawFlags & 4u) != 0u) { atomicMin(&witness[bucket], li); }
+        tmp[li] = address;
         var bounds: Bounds;
         if (eligible) {
             bounds = cellBounds(c);
@@ -263,10 +287,15 @@ fn cull_count(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_in
             }
         }
         workgroupBarrier();
+        let first = atomicLoad(&witness[bucket]);
+        var covered = false;
+        if (eligible && first < li) { covered = sameCoverage(address, tmp[first], c); }
+        // tmp changes from physical addresses to lap masks below.
+        workgroupBarrier();
         var mask = 0u;
         for (var j = 0u; j < cp.nLaps; j++) {
             let off = cp.laps[j].xyz;
-            if (eligible && chunkSeen[j] != 0u && (!bounds.bounded || inView(bounds.lo + off, bounds.hi + off))) {
+            if (eligible && !covered && chunkSeen[j] != 0u && (!bounds.bounded || inView(bounds.lo + off, bounds.hi + off))) {
                 mask |= 1u << j;
                 atomicAdd(&sums[j], 1u);
             }

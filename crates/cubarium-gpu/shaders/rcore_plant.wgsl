@@ -111,6 +111,73 @@ fn plantFaceV(n: vec3<i32>) -> vec3<f32> {
     return vec3(0.0, 1.0, 0.0);
 }
 
+// A witness must actually be in this lap's draw. The adjacent volume texel alone
+// cannot prove that: it loses overlapping slots, fine replacements and live scale.
+fn coveredPlantFace(instance: u32, c: vec4<u32>, ni: vec3<i32>, fc: vec3<f32>, h: f32) -> bool {
+    if (!FEED_LIFE || instance == 0u || life.lod.w == 0.0) { return false; }
+    let j = lifeCellOf(instance - 1u);
+    if (j >= arrayLength(&cells)) { return false; }
+    let other = cells[j];
+    if (any(plantCellAt(other) != plantCellAt(c) + ni) || plantScale(other) != 1.0) { return false; }
+    let n = vec3<f32>(ni);
+    var ctr: vec3<f32>;
+    var radius: f32;
+    plantBox(other, &ctr, &radius);
+    ctr.x += f32(pc.k.z) * life.k.x;
+    if (WRAP_Z) { ctr.z += f32(pc.k.w) * f32(D); }
+    let front = ctr + n * radius;
+    if (!lifeFacing(n, front)) { return false; }
+    // Four strictly interior corners of a convex quad suffice. Clip both planes
+    // before using z/w. Reject clipped witnesses and degenerate projections.
+    let uAxis = plantFaceU(ni);
+    let vAxis = plantFaceV(ni);
+    let toEye = select(-life.eye.xyz, life.eye.xyz - fc, life.eye.w > 0.5);
+    let along = dot(toEye, n);
+    if (!(along > 0.0)) { return false; }
+    let intercept = fc + toEye * (dot(front - fc, n) / along) - front;
+    let across = abs(vec2(dot(intercept, uAxis), dot(intercept, vAxis)));
+    if (any(across > vec2(radius))) { return false; }
+    if (life.eye.w < 0.5 && h == radius && any(across != vec2(0.0))) { return false; }
+    var projected: array<vec2<f32>, 4>;
+    var cover: array<vec2<f32>, 4>;
+    var nearest = 1.0;
+    var farthest = 0.0;
+    var same = true;
+    var inside = true;
+    for (var i = 0u; i < 4u; i++) {
+        let a = select(-1.0, 1.0, i == 1u || i == 2u);
+        let b = select(1.0, -1.0, i >= 2u);
+        let ca = life.viewProj * vec4(fc + uAxis * (a * 0.5) * 2.0 * h + vAxis * (b * 0.5) * 2.0 * h, 1.0);
+        let cb = life.viewProj * vec4(front + uAxis * (a * 0.5) * 2.0 * radius + vAxis * (b * 0.5) * 2.0 * radius, 1.0);
+        inside = inside && ca.w > 0.0 && cb.w > 0.0 && ca.z > 0.0 && cb.z > 0.0 &&
+            ca.z < ca.w && cb.z < cb.w && all(abs(cb.xy) < vec2(cb.w));
+        same = same && all(ca.xyw == cb.xyw);
+        projected[i] = ca.xy / ca.w * pc.layer.xy * 0.5;
+        cover[i] = cb.xy / cb.w * pc.layer.xy * 0.5;
+        nearest = min(nearest, ca.z / ca.w);
+        farthest = max(farthest, cb.z / cb.w);
+    }
+    if (!inside || !(farthest + 0.0001 < nearest)) { return false; }
+    if (!same) {
+        let centre = (cover[0] + cover[1] + cover[2] + cover[3]) * 0.25;
+        for (var i = 0u; i < 4u; i++) {
+            let edge = cover[(i + 1u) % 4u] - cover[i];
+            let normal = vec2(-edge.y, edge.x);
+            let inward = normal * sign(dot(normal, centre - cover[i]));
+            // A whole layer pixel covers raster subpixel snapping and the half-open UV edge.
+            let guard = length(normal);
+            for (var k = 0u; k < 4u; k++) {
+                inside = inside && dot(inward, projected[k] - cover[i]) > guard;
+            }
+        }
+    }
+    if (!inside) { return false; }
+    var v: vec4<u32>;
+    if (!plantVoxel(j, other, &v) || plantCord(other, v)) { return false; }
+    lifeColours(j, other, &v);
+    return plantHoleFree(v);
+}
+
 @vertex
 fn rcPlantVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index) vertexIndex: u32) -> PlantV {
     setWorld();
@@ -150,6 +217,7 @@ fn rcPlantVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_inde
     let n = vec3<f32>(ni);
     let fc = ctr + n * h;
     if (!cord && !lifeFacing(n, fc)) { return plantCull(); }
+    if (compact && !cord && coveredPlantFace(instanceIndex, c, ni, fc, h)) { return plantCull(); }
     // A drape cell's card reaches the long wave's swing either side (`plant.vert.wgsl`).
     var span = vec2(0.0, 1.0);
     if (cord && pc.t.w > 0.5) { span = vec2(0.5 - pc.t.w, 0.5 + pc.t.w); }
