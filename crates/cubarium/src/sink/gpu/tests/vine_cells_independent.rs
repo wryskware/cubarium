@@ -202,8 +202,9 @@ fn vine_mesh_fed_animal_keeps_its_cell() {
     let hits = surface(&d);
     let figures = d.host.figure_pick().expect("the same world's figures");
     for p in occupied {
-        let owner = hits[offset(p)].and_then(|h| h.figure()).map(|index| figures.figures[index].id);
-        assert_eq!(owner, Some(animal), "the frondgrazer keeps its pixel at {p:?}");
+        let hit = hits[offset(p)];
+        let owner = hit.and_then(|h| h.figure()).map(|index| figures.figures[index].id);
+        assert_eq!(owner, Some(animal), "the frondgrazer keeps its pixel at {p:?}, got {hit:?}");
         assert_eq!(rgba(&covered, p), rgba(&before, p), "the figure's pixel is unchanged at {p:?}");
     }
 }
