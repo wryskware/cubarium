@@ -10,7 +10,7 @@
 //
 // Three dispatches, then `life_scan.wgsl` between the first two:
 // - `cull_count`: reject whole 256-cell blocks per lap, then test their cells. Save the
-//   per-cell lap masks (two per word), and write each lap's count of seen cells
+//   per-cell lap masks and opacity bits, and write each lap's count of seen cells
 //   in the block to `counts[lap * blocks + block]`;
 // - the scan turns `counts` into each block's first place (lap after lap: one list);
 // - `cull_write`: each seen cell to its place, in order; the first workgroup writes each
@@ -37,6 +37,7 @@ struct CullParams {
     listCap: u32,
     flatCull: u32,
     drawFlags: u32,
+    glyphMask: u32,
 }
 
 @group(0) @binding(0) var<uniform> cp: CullParams;
@@ -62,6 +63,31 @@ var<workgroup> activeLaps: u32;
 var<workgroup> witness: array<atomic<u32>, 256>;
 @group(0) @binding(9) var<storage, read> drawKeys: array<u32>;
 @group(0) @binding(10) var<storage, read> previousKeys: array<u32>;
+
+// Colour table addressing matches LifeDrawParams and rowAt. An unresolved
+// fade or a texture role that can have alpha always takes the original shader.
+@group(0) @binding(11) var<uniform> table: vec4<u32>;
+@group(0) @binding(12) var<storage, read> colourColumns: array<vec4<f32>>;
+@group(0) @binding(13) var<storage, read> rowIndex: array<u32>;
+var<workgroup> mixed: atomic<u32>;
+var<workgroup> promotedLaps: array<u32, 128>;
+
+fn certifiedOpaque(address: u32, c: vec4<u32>) -> bool {
+    if (cp.glyphMask == 0u || (c.w & 0x40000000u) != 0u) { return false; }
+    let key = drawKeys[address];
+    if (key != previousKeys[address]) { return false; }
+    var index = 0u;
+    if (key < table.z) { index = rowIndex[key]; }
+    if (index >= table.y) { index = 0u; }
+    let base = (table.x + index) * 4u;
+    let role = i32(colourColumns[base].w + 0.5);
+    if (role == 2 || role == 3) { return false; }
+    let part = (c.w >> 24u) & 7u;
+    if (part < 1u || part > 3u) { return false; }
+    var glyph = (c.w >> 27u) & 7u;
+    if (part != 1u && any(colourColumns[base + 3u].xyz > vec3(0.0))) { glyph |= 4u; }
+    return (cp.glyphMask & (1u << (part * 8u + glyph))) != 0u;
+}
 
 var<workgroup> tmp: array<u32, 256>;
 var<workgroup> sums: array<atomic<u32>, 16>;
@@ -242,7 +268,7 @@ fn cull_count(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_in
         atomicStore(&low[li], 2147483647);
         atomicStore(&high[li], -2147483647);
     }
-    if (li == 0u) { atomicStore(&unbounded, 0u); }
+    if (li == 0u) { atomicStore(&unbounded, 0u); atomicStore(&mixed, 0u); }
     atomicStore(&witness[li], 256u);
     workgroupBarrier();
     var c: vec4<u32>;
@@ -254,6 +280,8 @@ fn cull_count(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_in
         }
     } else {
         let eligible = live && !(cullScale(c) <= 0.0) && !hiddenSlot(c.y & 0x7FFFFu);
+        let opaque = eligible && certifiedOpaque(address, c);
+        if (eligible && !opaque) { atomicOr(&mixed, 1u); }
         let bucket = ((c.x ^ (c.x >> 11u)) * 2654435761u) >> 24u;
         if (eligible && (cp.drawFlags & 4u) != 0u) { atomicMin(&witness[bucket], li); }
         tmp[li] = address;
@@ -283,7 +311,7 @@ fn cull_count(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_in
                 let n = cp.nLaps * cp.blocks;
                 let k = li * cp.blocks + b;
                 counts[n + 1u + k] = bitcast<u32>(chunk.depth.x);
-                counts[2u * n + 1u + k] = bitcast<u32>(chunk.depth.y);
+                counts[2u * n + 1u + k] = bitcast<u32>(chunk.depth.y) | (u32(atomicLoad(&mixed) == 0u) << 31u);
             }
         }
         workgroupBarrier();
@@ -300,9 +328,7 @@ fn cull_count(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_in
                 atomicAdd(&sums[j], 1u);
             }
         }
-        tmp[li] = mask;
-        workgroupBarrier();
-        if (li < 128u) { masks[b * 128u + li] = tmp[2u * li] | (tmp[2u * li + 1u] << 16u); }
+        masks[b * 256u + li] = mask | (u32(opaque) << 31u);
     }
     workgroupBarrier();
     if (li < cp.nLaps) { counts[li * cp.blocks + b] = atomicLoad(&sums[li]); }
@@ -322,11 +348,17 @@ fn order_chunks(@builtin(global_invocation_id) id: vec3<u32>) {
     for (var b = begin; b < min(begin + 16u, cp.blocks); b++) {
         let k = base + b;
         if (counts[k] == counts[k + 1u]) { continue; }
-        let far = bitcast<f32>(counts[2u * n + 1u + k]);
+        let upper = counts[2u * n + 1u + k];
+        let far = bitcast<f32>(upper & 0x7fffffffu);
+        let near = bitcast<f32>(counts[n + 1u + k]);
         var j = used;
         while (j > 0u) {
             let prev = order[j - 1u];
-            if (!(far < bitcast<f32>(counts[n + 1u + prev]))) { break; }
+            let previous = counts[2u * n + 1u + prev];
+            let inFront = far < bitcast<f32>(counts[n + 1u + prev]);
+            let behind = near > bitcast<f32>(previous & 0x7fffffffu);
+            let opaque = (upper >> 31u) > (previous >> 31u);
+            if (!(inFront || (behind && opaque)) || (previous >> 31u) > (upper >> 31u)) { break; }
             order[j] = prev;
             j--;
         }
@@ -366,9 +398,34 @@ fn cull_write(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_in
             if (v != 0u && fits) { list[CULL_LAPS + counts[j * cp.blocks + b] + at] = address; }
         }
     } else if (laps != 0u) {
-        let mask = (masks[b * 128u + li / 2u] >> ((li & 1u) * 16u)) & 65535u;
+        let bits = masks[b * 256u + li];
+        let mask = bits & 65535u;
         var address = 0u;
         if (mask != 0u) { address = liveCell(b * 256u + li, cp.slotCap); }
+        // Within each pair, promote a solid cell only across a cutout whose
+        // entire depth interval is separate. Overlapping boxes keep the pick tie.
+        tmp[li] = address;
+        workgroupBarrier();
+        if ((li & 1u) == 0u) {
+            var promote = 0u;
+            let next = masks[b * 256u + li + 1u];
+            let both = mask & next & 65535u;
+            if ((cp.drawFlags & 2u) != 0u && both != 0u && bits >> 31u == 0u && next >> 31u != 0u) {
+                let a = cellBounds(cells[address]);
+                let z = cellBounds(cells[tmp[li + 1u]]);
+                for (var j = 0u; j < cp.nLaps; j++) {
+                    if ((both & (1u << j)) != 0u && a.bounded && z.bounded) {
+                        let off = cp.laps[j].xyz;
+                        let x = projectChunk(a.lo + off, a.hi + off).depth;
+                        let y = projectChunk(z.lo + off, z.hi + off).depth;
+                        if (x.y < y.x || y.y < x.x) { promote |= 1u << j; }
+                    }
+                }
+            }
+            promotedLaps[li / 2u] = promote;
+        }
+        workgroupBarrier();
+        let swaps = promotedLaps[li / 2u];
         for (var j = 0u; j < cp.nLaps; j++) {
             if ((laps & (1u << j)) != 0u) {
                 let v = (mask >> j) & 1u;
@@ -376,7 +433,9 @@ fn cull_write(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_in
                 if (v != 0u) {
                     var k = j * cp.blocks + b;
                     if ((cp.drawFlags & 2u) != 0u) { k += cp.nLaps * cp.blocks + 1u; }
-                    list[CULL_LAPS + counts[k] + at] = address;
+                    var dest = at;
+                    if ((swaps & (1u << j)) != 0u) { dest = select(at - 1u, at + 1u, (li & 1u) == 0u); }
+                    list[CULL_LAPS + counts[k] + dest] = address | (bits & 0x80000000u);
                 }
             }
         }

@@ -89,6 +89,7 @@ struct PlantV {
     @location(0) @interpolate(flat) vId: u32,   // cell << 3 | face
     @location(1) vUV: vec2<f32>,                // across the face, and down from its dv = 0 edge
     @location(2) vDepth: f32,
+    @location(3) @interpolate(flat) certified: u32,
 }
 
 fn plantCull() -> PlantV {
@@ -97,6 +98,7 @@ fn plantCull() -> PlantV {
     out.vId = 0u;
     out.vUV = vec2(0.0);
     out.vDepth = 0.0;
+    out.certified = 0u;
     return out;
 }
 
@@ -115,7 +117,7 @@ fn plantFaceV(n: vec3<i32>) -> vec3<f32> {
 // cannot prove that: it loses overlapping slots, fine replacements and live scale.
 fn coveredPlantFace(instance: u32, c: vec4<u32>, ni: vec3<i32>, fc: vec3<f32>, h: f32) -> bool {
     if (!FEED_LIFE || instance == 0u || life.lod.w == 0.0) { return false; }
-    let j = lifeCellOf(instance - 1u);
+    let j = lifeCellOf(instance - 1u) & 0x7fffffffu;
     if (j >= arrayLength(&cells)) { return false; }
     let other = cells[j];
     if (any(plantCellAt(other) != plantCellAt(c) + ni) || plantScale(other) != 1.0) { return false; }
@@ -181,7 +183,8 @@ fn coveredPlantFace(instance: u32, c: vec4<u32>, ni: vec3<i32>, fc: vec3<f32>, h
 @vertex
 fn rcPlantVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index) vertexIndex: u32) -> PlantV {
     setWorld();
-    let inst = i32(lifeCellOf(instanceIndex));
+    let listed = lifeCellOf(instanceIndex);
+    let inst = i32(listed & 0x7fffffffu);
     let vertex = i32(vertexIndex);
     if (u32(inst) >= arrayLength(&cells)) { return plantCull(); }
     let c = cells[inst];
@@ -228,6 +231,7 @@ fn rcPlantVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_inde
     out.vId = (u32(inst) << 3u) | u32(k);
     out.vUV = ab;
     out.vDepth = lifeDepth(p);
+    out.certified = listed >> 31u;
     return out;
 }
 
@@ -250,6 +254,14 @@ fn plantHoleFree(v: vec4<u32>) -> bool {
 fn plantVisOf(in: PlantV, out: ptr<function, vec2<u32>>, holeFree: ptr<function, bool>) -> bool {
     let inst = i32(in.vId >> 3u);
     let k = i32(in.vId & 7u);
+    if (in.certified != 0u) {
+        if (in.vUV.x < 0.0 || in.vUV.x >= 1.0) { return false; }
+        let uv = vec2<u32>(clamp(floor(in.vUV * f32(S)), vec2(0.0), vec2(f32(S - 1))));
+        let texel = u32(k) | (uv.x << 3u) | (uv.y << 7u);
+        *holeFree = true;
+        *out = plantIdPack(u32(inst + 1), texel, in.vDepth);
+        return true;
+    }
     let c = cells[inst];
     var v: vec4<u32>;
     if (!plantVoxel(u32(inst), c, &v)) { return false; }

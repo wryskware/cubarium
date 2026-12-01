@@ -63,6 +63,8 @@ struct CullParams {
     list_cap: u32,
     flat: u32,
     draw_flags: u32,
+    glyph_mask: u32,
+    _pad: [u32; 3],
 }
 
 /// What one [`LifeCull::record`] gives the plant pass: the list (its head, one first place a
@@ -78,7 +80,7 @@ pub struct Culled {
 struct CullGroups {
     // Counts, sums, list and hidden are invalidated locally when they grow.
     // The front's three buffers can change independently on a revision publish.
-    front: [wgpu::Buffer; 5],
+    front: [wgpu::Buffer; 8],
     count: wgpu::BindGroup,
     write: wgpu::BindGroup,
     order: wgpu::BindGroup,
@@ -109,6 +111,7 @@ pub struct LifeCull {
     order_chunks: bool,
     omit_coincident: bool,
     legacy_bindings: bool,
+    pub(crate) solid_glyphs: u32,
     force_overflow: bool,
     groups: Option<CullGroups>,
 }
@@ -158,6 +161,7 @@ impl LifeCull {
             order_chunks: false,
             omit_coincident: false,
             legacy_bindings: false,
+            solid_glyphs: 0,
             flat: std::env::var_os("CUBARIUM_PLANT_BENCH_FLAT_CULL").is_some(),
             force_overflow: std::env::var_os("CUBARIUM_PLANT_BENCH_OVERFLOW").is_some(),
         }
@@ -226,7 +230,7 @@ impl LifeCull {
         let cap = (out.cells.size() / 16).min(u64::from(u32::MAX)) as u32;
         let blocks = cap.div_ceil(BLOCK).max(1);
         let n = laps.len() as u32 * blocks;
-        let mask_bytes = u64::from(blocks) * u64::from(BLOCK) * 2;
+        let mask_bytes = u64::from(blocks) * u64::from(BLOCK) * 4;
         if !self.flat && mask_bytes > self.masks.size() {
             self.groups = None;
             self.masks = storage(gpu, "plant visibility lap masks", mask_bytes, wgpu::BufferUsages::empty());
@@ -264,6 +268,8 @@ impl LifeCull {
             hidden_n: hidden.len() as u32,
             list_cap: if self.force_overflow { 0 } else { self.list_cap.min(u64::from(u32::MAX)) as u32 },
             flat: u32::from(self.flat),
+            glyph_mask: self.solid_glyphs,
+            _pad: [0; 3],
             draw_flags: u32::from(self.compact_faces) | (u32::from(self.order_chunks) << 1) | (u32::from(self.omit_coincident) << 2),
         };
         if hidden.len() as u64 > self.hidden_cap {
@@ -284,7 +290,7 @@ impl LifeCull {
             staging.put(bytemuck::cast_slice(hidden), &self.hidden);
         }
         staging.record(gpu, encoder)?;
-        let front = [&out.cells, &draw.slots, &out.offsets, &out.keys, &out.prev_keys];
+        let front = [&out.cells, &draw.slots, &out.offsets, &out.keys, &out.prev_keys, &draw.params, &out.rows, &out.row_of];
         if self.groups.as_ref().is_none_or(|g| g.front.each_ref() != front) {
             let mut entries = vec![
                 (0, &self.params),
@@ -296,7 +302,8 @@ impl LifeCull {
             ];
             if !self.legacy_bindings { entries.push((8, &self.masks)); }
             let mut inputs = entries.to_vec();
-            if !self.legacy_bindings { inputs.extend([(9, &out.keys), (10, &out.prev_keys)]); }
+            if !self.legacy_bindings { inputs.extend([(9, &out.keys), (10, &out.prev_keys),
+                (11, &draw.params), (12, &out.rows), (13, &out.row_of)]); }
             let count = bind(gpu, &self.count, "life cull count", &inputs);
             let mut all = entries.to_vec();
             all.extend([(5, &self.list), (6, &self.args)]);

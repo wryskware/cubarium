@@ -1632,6 +1632,7 @@ impl Life {
         let feed = match self.life_draw.clone().filter(|_| self.feeds_life()) {
             Some(ld) => {
                 let cull = self.life_cull.get_or_insert_with(|| LifeCull::for_visibility(gpu));
+                cull.solid_glyphs = mask;
                 if self.cull_life && ld.out.slots > 0 {
                     let (wf, df) = (w as f32, d as f32);
                     let wrap_z = self.wrap_z;
