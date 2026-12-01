@@ -2842,6 +2842,10 @@ impl Hosted {
     /// Read the presentation config and start the presenter (it draws nothing until a world
     /// is given).
     pub fn new(options: HostedOptions) -> Result<Hosted> {
+        Self::with_placement(options, cubarium_session::HostedCpus::current(super::WORKER_RESERVE))
+    }
+
+    pub fn with_placement(options: HostedOptions, placement: cubarium_session::HostedCpus) -> Result<Hosted> {
         let mut cfg = load_config(&options.config)
             .with_context(|| format!("the presentation config {}", options.config.display()))?;
         let pins = cfg.figures.apply_env_overrides()?;
@@ -2909,7 +2913,10 @@ impl Hosted {
             let shared = shared.clone();
             std::thread::Builder::new()
                 .name("cubarium-hosted-presenter".into())
-                .spawn(move || presenter_main(shared))
+                .spawn(move || {
+                    placement.place_presenter();
+                    presenter_main(shared);
+                })
                 .context("spawning the presenter")?
         };
         shared.threads.lock().unwrap_or_else(|e| e.into_inner()).push(presenter);
