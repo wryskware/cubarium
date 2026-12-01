@@ -311,6 +311,16 @@ fn vanish_device_ripe_fine_plant_draws_from_the_first_frame() {
     // failure too: a device kept past the test crashed or hung its exit in the driver.
     let _device = crate::sink::gpu::GpuShutdownGuard;
     let mut d = driver(true, false);
+    // The close fine model is the subject: without the models (they live in the main
+    // checkout's ignored art/gen/runs/, and the merge checks' lab slots lack them) the
+    // renderer draws the bloomcrown without it, fine on and off are the same picture, and
+    // nothing here can be checked (EDITOR-VANISH-FIX5: that, not load, failed this test in
+    // the device suite). Skipped as `turning_the_animals_fine_drawing_on_or_off_..` is.
+    let models = crate::manifest_dir().join("../..").join(&d.host.shared.cfg.render.fine.models_dir);
+    if !models.join("bloomcrown.fvx").exists() {
+        eprintln!("skipped: no fine bloomcrown model in {} (copy or link them there)", models.display());
+        return;
+    }
     let mut live = plot(false);
     ripe(&mut live, 10);
     let cam = CoreCamera::orthographic([10.5, 4.0, 5.5], 0.0, 22.0, 7.0);
@@ -327,15 +337,18 @@ fn vanish_device_ripe_fine_plant_draws_from_the_first_frame() {
     live.world.advance_tick();
     let ran = version(&mut d, &live, true, seconds(&live));
     d.host.set_fine_enabled(false);
-    // A picture drawn before the switch may still be waiting (it was, in the full device suite
-    // on a busy card: the two pictures compared equal). Drop it, as `version` does, so the
-    // next one is drawn after the switch.
+    // The read-back ring hands a picture over a presenter pass after it was drawn, so one
+    // drawn before the switch (fine on) can still be waiting. Drop it, as `version` does, so
+    // the picture compared is drawn after the switch.
     d.host.shared.present(false).unwrap();
     let _ = d.host.take_frame();
     let ran_far = picture(&d, "the running tick in the far model only");
-    assert!(changed(&ran_far, &ran) > 0, "one running tick drew the close fine model");
     let far = first(&mut d, &live, cam);
+    dump("ripe fine plant", &[("first", &fresh), ("ran", &ran), ("ran-far", &ran_far), ("far", &far)]);
+    // The fixture first: if the first frame lacked the fine model, the tick's check below
+    // could only fail, and say the wrong thing.
     assert!(changed(&far, &fresh) > 0, "fixture: the first frame really used the close fine model");
+    assert!(changed(&ran_far, &ran) > 0, "one running tick drew the close fine model");
 }
 
 #[test]
