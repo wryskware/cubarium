@@ -329,6 +329,7 @@ fn a_seedporter_with_one_meal_left_can_use_fruit_beside_infested_kin() {
         // the structural floor. A reachable fruit meal can fund the next 30.
         let mass = core.body_min / (1.0 - crate::DT * core.maintenance_per_s).powf(30.5);
         let sp = introduce(&mut f, &w, SP, StartingStores { body: mass / core.body_max, reserve: 0.0 });
+        assert!(f.set_arrival_stomach(sp, 0.0));
         place(&mut f, sp, 12.5 * VOXEL_M, LANE_Z, EAST);
         f.body_mut(sp).pose.y_m = SURFACE_M;
         f.set_controller(sp, crate::controller::heuristic(SP, f.config().teachers));
