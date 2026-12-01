@@ -1019,3 +1019,7 @@ fn the_sparse_encoder_holds_the_full_walk_and_keeps_its_promises_over_random_his
     assert!(met.epoch > 0, "fixture: a rebase met a fading record ({met:?})");
     assert_eq!(met.over_flags, 0, "GEOMETRY only where a kept cell, the anchor, turn or shape moved ({met:?})");
 }
+
+// EDITOR-VANISH-TESTS: a paused version against the running fades.
+#[path = "encode_vanish_independent.rs"]
+mod vanish_independent;

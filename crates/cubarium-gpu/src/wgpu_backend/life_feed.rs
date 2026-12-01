@@ -33,6 +33,7 @@ pub use plant_occupancy::PlantOccupancy;
 mod dispatch;
 #[path = "render_core/plant_revision.rs"]
 mod revision;
+pub use revision::RevisionWork;
 #[path = "render_core/plant_emit_index.rs"]
 mod emit_index;
 #[path = "render_core/plant_cow.rs"]
@@ -709,6 +710,11 @@ pub struct LifeFeed {
     frame_budget: Option<f64>,
     costs: revision::Costs,
     stage: Option<Box<revision::Stage>>,
+    /// PRESENT-PACE: revisions step off the presenter ([`LifeFeed::set_revision_split`]),
+    /// whether one is away now, and the canopy clock this frame's steps plan with.
+    split: bool,
+    revision_away: bool,
+    tick_clock: f32,
     queued: Vec<revision::Input>,
     picks: PlantPickMap,
     byte_pages: BTreeSet<u32>,
@@ -1027,6 +1033,9 @@ impl LifeFeed {
             frame_budget: None,
             costs: Default::default(),
             stage: None,
+            split: false,
+            revision_away: false,
+            tick_clock: 0.0,
             queued: Vec::new(),
             picks: Default::default(),
             byte_pages: Default::default(),
@@ -2054,6 +2063,10 @@ mod tests;
 #[cfg(test)]
 #[path = "render_core/plant_stall_tests.rs"]
 mod stall_tests;
+
+#[cfg(test)]
+#[path = "render_core/plant_split_tests.rs"]
+mod split_tests;
 
 #[cfg(test)]
 #[path = "render_core/plant_pool_tests.rs"]

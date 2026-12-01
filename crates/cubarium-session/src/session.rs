@@ -489,6 +489,7 @@ impl Shared {
 /// ones (founding candidates, loading, saving) run off the caller's thread and report
 /// through [`Session::status`], [`Session::candidates`] and [`Session::take_notices`].
 pub struct Session {
+    placement: crate::HostedCpus,
     to_sim: Sender<ToSim>,
     shared: Arc<Shared>,
     threads: Arc<Threads>,
@@ -629,8 +630,22 @@ impl SessionStop {
 }
 
 impl Session {
+    pub(crate) fn spawn_sim_worker<F>(&self, name: String, work: F) -> std::io::Result<JoinHandle<()>>
+    where F: FnOnce() + Send + 'static {
+        let placement = self.placement.clone();
+        std::thread::Builder::new().name(name).spawn(move || {
+            placement.place_sim();
+            work();
+        })
+    }
+
     /// A session with no world yet.
     pub fn new(options: SessionOptions) -> Session {
+        Self::with_placement(options, crate::HostedCpus::default())
+    }
+
+    /// Place simulation workers on the cores left by the hosted presenter's reserve.
+    pub fn with_placement(mut options: SessionOptions, placement: crate::HostedCpus) -> Session {
         let (terrain_tries, placement_tries) = (options.terrain_tries, options.placement_tries);
         #[cfg(test)]
         let accept = options.accept;
@@ -677,15 +692,20 @@ impl Session {
                 .expect("spawning the session's ingest thread")
         };
         let sim = {
+            let cpus = placement.clone();
             let shared = shared.clone();
             std::thread::Builder::new()
                 .name("cubarium-session-loop".into())
-                .spawn(move || Loop::new(options, to_reader, shared).main(sim_rx))
+                .spawn(move || {
+                    options.worker_reserve = cpus.place_loop(options.worker_reserve);
+                    Loop::new(options, to_reader, shared).main(sim_rx)
+                })
                 .expect("spawning the session's loop")
         };
         let candidates = Arc::new(Mutex::new(Candidates::default()));
         let job = Arc::new(Mutex::new(None));
         Session {
+            placement,
             threads: Arc::new(Threads {
                 to_sim: to_sim.clone(),
                 handles: Mutex::new(vec![sim, ingest]),
@@ -774,9 +794,7 @@ impl Session {
             let cancel = cancel.clone();
             let busy = Busy::start(&self.workers);
             let tries = self.terrain_tries;
-            let h = std::thread::Builder::new()
-                .name(format!("cubarium-candidate-{index}"))
-                .spawn(move || {
+            let h = self.spawn_sim_worker(format!("cubarium-candidate-{index}"), move || {
                     let _busy = busy;
                     let go_on = || !cancel.load(Ordering::Relaxed);
                     let made = terrain_candidate(&params, &spec, tries, &go_on);
@@ -899,9 +917,7 @@ impl Session {
         let list = self.candidates.clone();
         let to_sim = self.to_sim.clone();
         let busy = Busy::start(&self.workers);
-        let h = std::thread::Builder::new()
-            .name(format!("cubarium-founding-{index}"))
-            .spawn(move || {
+        let h = self.spawn_sim_worker(format!("cubarium-founding-{index}"), move || {
                 let _busy = busy;
                 let outcome = found_picked(world, seed, &params, &spec, tries, &job);
                 // The job's lock decides between this ending and a cancel: whichever takes
@@ -976,7 +992,7 @@ impl Session {
         let batch = list.lock().map_err(|_| "the candidate list is poisoned")?.batch;
         let to_sim = self.to_sim.clone();
         let busy = Busy::start(&self.workers);
-        let h = std::thread::Builder::new().name("cubarium-map-founding".into()).spawn(move || {
+        let h = self.spawn_sim_worker("cubarium-map-founding".into(), move || {
             let _busy = busy;
             let name = cubarium_voxel::map::read_info(&dir).map(|i| i.name)
                 .unwrap_or_else(|_| dir.file_name().unwrap_or_default().to_string_lossy().into_owned());
@@ -2380,7 +2396,7 @@ impl Loop {
         self.shared.load.rebuild(RebuildStep::Simulation);
         let mut sim = create::ready_sim(p.world, p.flora, p.fauna, p.exec.sim_config_with_reserve(self.options.worker_reserve));
         create::set_water_every(&mut sim, p.exec.water_every);
-        if !editor { create::open_closed_outlet(&mut sim); }
+        if !editor && segment == 0 { create::open_closed_outlet(&mut sim); }
         self.generation += 1;
         self.shared.load.rebuild(RebuildStep::FirstView);
         let subscribed = self.shared.feed_subscribers.load(Ordering::SeqCst) > 0;

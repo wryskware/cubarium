@@ -312,7 +312,9 @@ fn main() -> Result<()> {
         // other than the app's reaches `sim_config_with_reserve`.
         cubarium_voxel::set_thread_override(args.threads);
     }
-    let session = Session::new(SessionOptions { worker_reserve: args.reserve, feed: false, ..SessionOptions::default() });
+    let placement = cubarium_session::HostedCpus::current(args.reserve);
+    let session = Session::with_placement(SessionOptions { worker_reserve: args.reserve, feed: false,
+        ..SessionOptions::default() }, placement.clone());
     let t0 = Instant::now();
     let host = if args.no_hook {
         if let Some(h) = &args.hold {
@@ -322,7 +324,7 @@ fn main() -> Result<()> {
         None
     } else {
         cubarium_gpu::wgpu_backend::allow_ray_queries(cfg!(feature = "rtx"));
-        let host = Hosted::new(HostedOptions { config: root.join(&args.config), root: root.clone(), screen: size, fps: 60.0, highlight_mix: 0.4 })?;
+        let host = Hosted::with_placement(HostedOptions { config: root.join(&args.config), root: root.clone(), screen: size, fps: 60.0, highlight_mix: 0.4 }, placement)?;
         host.warm_pipelines();
         host.set_core_only(true);
         host.free_set_size(size);

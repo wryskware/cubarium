@@ -64,6 +64,20 @@ pub fn format_cpu_list(cpus: &[usize]) -> String {
     parts.join(",")
 }
 
+/// Physical cores in CPU order, keeping only SMT siblings in the inherited mask.
+pub fn physical_cores(cpu_root: &Path, mask: &[usize]) -> Vec<Vec<usize>> {
+    let mut cores = std::collections::BTreeMap::<usize, Vec<usize>>::new();
+    for &cpu in mask {
+        let topology = cpu_root.join(format!("cpu{cpu}/topology"));
+        let first = std::fs::read_to_string(topology.join("thread_siblings_list"))
+            .or_else(|_| std::fs::read_to_string(topology.join("core_cpus_list")))
+            .ok().and_then(|s| parse_cpu_list(&s).ok())
+            .and_then(|siblings| siblings.into_iter().min()).unwrap_or(cpu);
+        cores.entry(first).or_default().push(cpu);
+    }
+    cores.into_values().collect()
+}
+
 /// One CPU as sysfs describes it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Cpu {

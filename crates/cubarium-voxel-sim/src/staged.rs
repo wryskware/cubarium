@@ -493,6 +493,25 @@ pub(crate) fn hungry_held(a: &cubarium_voxel_fauna::Animal, reason: Option<&str>
     reason.is_none() && a.state != State::Cropping && a.still_ticks >= u64::from(TICK_HZ)
 }
 
+/// **Digesting** (VEILHOUND-IDLE, 2026-12-01): the liveness check's reason to stand still for
+/// a body whose emergency latch is on and whose eating latch is off. The eating latch goes off
+/// only at a full stomach and comes back on once the stomach has fallen to its appetite line
+/// (`Gut::s_start` at its hunger); until then the body can neither bite nor strike (both read
+/// the eating latch), so no walk would feed it and standing still is not a frozen behaviour.
+/// The emergency latch alone reads the reserve, and a growing young's never clears while it
+/// grows (its growth buffer does not sate it, YOUNG-GROWTH): the continuation run's two
+/// growing Veilhounds at fullness 0.67 stood digesting by their carcass, the rest of the pack
+/// asleep at dusk, and failed the check as frozen. The reason lasts only while the stomach
+/// drains: a body truly stuck has its eating latch back on within that and is exposed again.
+/// The check's own reason, not [`cubarium_voxel_fauna::still_reason`]'s: the observatory's
+/// stuck rule keeps the emergency latch alone as wanting food.
+pub(crate) fn digesting(a: &cubarium_voxel_fauna::Animal) -> Option<&'static str> {
+    // Only a body standing: one that walks with a full stomach is moving, not still by choice
+    // (counted so, it lowered the pack's need AND filled it as the mover, and a packmate held
+    // hungry all window passed).
+    (a.emergency && !a.eating && a.state == State::Resting).then_some("digesting")
+}
+
 impl Window {
     pub fn open(sim: &Sim) -> Window {
         let v = sim.fauna().view();
@@ -570,8 +589,10 @@ impl Window {
     /// excuse only on the patrol's steer) read then as exposed, and two lanternjaws in ambush
     /// all window failed long-check branch s1 as frozen. A body without a controller still
     /// gets a steer source (`Steer::Rest`) when its turn comes, so it is sampled.
+    ///
+    /// VEILHOUND-IDLE: the check's own reason besides those, [`digesting`].
     pub(crate) fn read(&mut self, f: Founder, a: &cubarium_voxel_fauna::Animal, steer: Option<cubarium_voxel_fauna::Steer>, freezes: bool, lying_up: bool) {
-        let reason = cubarium_voxel_fauna::still_reason_of(a, steer, freezes, lying_up);
+        let reason = cubarium_voxel_fauna::still_reason_of(a, steer, freezes, lying_up).or_else(|| digesting(a));
         if steer.is_none() && reason.is_none() {
             return;
         }
@@ -584,8 +605,8 @@ impl Window {
     /// against its lineage's fed rest only without such a reason: exactly the excuses
     /// [`hungry_held`] takes (asleep or den-resting, carried, hunkered, perched — a
     /// rain-grounded flyer included — sated, in ambush, roosting, under a threat, a pup,
-    /// held by its pack while not starving). A pack hold on a starving body is no excuse
-    /// and still counts. HELD-STILL: a body that bit on any tick since its last sample
+    /// held by its pack while not starving; and [`Window::read`]'s own, [`digesting`]). A
+    /// pack hold on a starving body is no excuse and still counts. HELD-STILL: a body that bit on any tick since its last sample
     /// ([`Window::watch`]) was feeding: neither held nor a hungry rest.
     pub(crate) fn sample(&mut self, f: Founder, a: &cubarium_voxel_fauna::Animal, reason: Option<&str>) {
         *self.states[f.index()].entry(format!("{:?}", a.state)).or_default() += 1;
@@ -1281,3 +1302,7 @@ mod tests;
 #[cfg(test)]
 #[path = "staged_indep_tests.rs"]
 mod indep_tests;
+
+#[cfg(test)]
+#[path = "staged_vh_idle_indep_tests.rs"]
+mod vh_idle_indep_tests;

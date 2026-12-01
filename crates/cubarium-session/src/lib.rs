@@ -25,6 +25,8 @@ pub mod guide;
 pub mod hook;
 pub mod load_meter;
 pub mod params;
+mod placement;
+pub use placement::HostedCpus;
 pub mod replies;
 mod session;
 pub mod store;
@@ -46,6 +48,8 @@ mod tests;
 mod watch_tests;
 #[cfg(test)]
 mod world_save_indep_tests;
+#[cfg(test)]
+mod save_law_indep_tests;
 
 pub use console::{COMMANDS, Console, MAX_SPEED, MIN_SPEED, Pacer, console_line};
 pub use feed::{ChunkData, Frame, View};

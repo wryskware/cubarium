@@ -656,6 +656,8 @@ pub mod route_wet;
 #[path = "route_ver.rs"]
 pub(crate) mod route_ver;
 
+pub(crate) mod route_history;
+
 #[path = "route_splice.rs"]
 pub(crate) mod route_splice;
 

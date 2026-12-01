@@ -88,6 +88,11 @@ pub struct PackSnapshot {
     /// Which world it is of, for a host that installs worlds while snapshots are in flight
     /// (the hosted renderer's install count). The copier leaves it alone.
     pub generation: u64,
+    /// EDITOR-VANISH: every change since the last snapshot posted was made with the world
+    /// not running (an edit to a paused world, the Map Editor's): what it removed or added
+    /// is drawn gone or whole at once, not faded in or out on the frame clock, which a world
+    /// that does not run holds still. The host sets it; the copier leaves it alone.
+    pub still: bool,
     world: WorldPart,
     flora: FloraPart,
     fauna: FaunaPart,
@@ -180,6 +185,7 @@ impl Default for PackSnapshot {
     fn default() -> PackSnapshot {
         PackSnapshot {
             generation: 0,
+            still: false,
             world: WorldPart {
                 config: Config::default(),
                 material: Arc::new(Vec::new()),

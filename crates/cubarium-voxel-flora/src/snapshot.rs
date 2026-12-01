@@ -107,6 +107,8 @@ struct EnvelopeOut<'a> {
     schema: u32,
     #[serde(with = "cubarium_voxel::statecodec::bytes")]
     config: Vec<u8>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    explicit_retired: Vec<String>,
     flora: &'a Flora,
 }
 
@@ -116,13 +118,27 @@ struct EnvelopeIn {
     _schema: u32,
     #[serde(with = "cubarium_voxel::statecodec::bytes")]
     config: Vec<u8>,
+    #[serde(default)]
+    explicit_retired: Vec<String>,
     flora: Flora,
 }
 
 pub fn encode(flora: &Flora) -> Vec<u8> {
     cubarium_voxel::statecodec::encode(&EnvelopeOut {
         schema: SCHEMA,
+        explicit_retired: cubarium_voxel::savedoc::explicit_retired(&flora.config, &FloraConfig::default().rescaled_to(flora.config.voxel_m), crate::registry::registry()),
         config: cubarium_voxel::savedoc::to_doc(&flora.config),
+        flora,
+    })
+}
+
+/// A named snapshot from before writers identified intentionally retired settings.
+#[cfg(test)]
+pub(crate) fn encode_before_explicit_settings(flora: &Flora) -> Vec<u8> {
+    cubarium_voxel::statecodec::encode(&EnvelopeOut {
+        schema: SCHEMA,
+        config: cubarium_voxel::savedoc::to_doc(&flora.config),
+        explicit_retired: Vec::new(),
         flora,
     })
 }
@@ -194,7 +210,7 @@ fn decode_with(
             cubarium_voxel::savedoc::note_ignored("flora", &ignored);
             // SAVE-DEFAULTS: a knob at a retired default takes its current one, applied below
             // as a live change once the layer stands under the config it was saved with.
-            let (current, moved) = cubarium_voxel::savedoc::take_new_defaults(config.clone(), &base, registry)
+            let (current, moved) = cubarium_voxel::savedoc::take_snapshot_defaults(config.clone(), &base, registry, &env.explicit_retired)
                 .context("the flora snapshot's config")?;
             cubarium_voxel::savedoc::note_moved("flora", &moved);
             if !moved.is_empty() {
@@ -237,7 +253,7 @@ mod tests {
     use super::*;
 
     fn with_doc(flora: &Flora, doc: Vec<u8>) -> Vec<u8> {
-        cubarium_voxel::statecodec::encode(&EnvelopeOut { schema: SCHEMA, config: doc, flora })
+        cubarium_voxel::statecodec::encode(&EnvelopeOut { schema: SCHEMA, explicit_retired: Vec::new(), config: doc, flora })
     }
 
     fn edited_doc(config: &FloraConfig, f: impl FnOnce(&mut Vec<(ciborium::Value, ciborium::Value)>)) -> Vec<u8> {

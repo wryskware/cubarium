@@ -13,6 +13,16 @@
 //! and the frame's last: the new front's first frame settles its fades and emitter lists,
 //! and the next revision forks on a later frame. While a revision builds, the front draws
 //! the last one published, and every input waits in the front's queue for the next.
+//!
+//! PRESENT-PACE: **a split revision's steps run off the presenter**
+//! ([`LifeFeed::set_revision_split`]): the frame that forks it hands it over once its own
+//! commands are submitted ([`LifeFeed::take_revision`]; they hold the fork's copies), another
+//! thread runs each later frame's replay and batch steps into its own encoder and submits
+//! them ([`RevisionWork::step_frame`]), and hands it back planned; the presenter publishes it
+//! as a frame's first step, as before ([`LifeFeed::bring_back`]). Away, it counts as staging:
+//! the front plans nothing and every input queues for the next revision. Revisions fork,
+//! write their inputs and publish in today's order; only the thread their steps run on (and
+//! so the submission their commands go in, all before the publish's) changes.
 use super::*;
 use std::collections::VecDeque;
 
@@ -100,9 +110,9 @@ impl Input {
 }
 
 impl LifeFeed {
-    pub fn staging_revision(&self) -> bool { self.stage.is_some() }
+    pub fn staging_revision(&self) -> bool { self.stage.is_some() || self.revision_away }
 
-    pub fn revisions_owed(&self) -> bool { self.stage.is_some() || !self.queued.is_empty() }
+    pub fn revisions_owed(&self) -> bool { self.staging_revision() || !self.queued.is_empty() }
 
     /// Maximum changed stands in one dense batch, and in a front's writes planned at once.
     /// Installation can publish whole.
@@ -123,7 +133,7 @@ impl LifeFeed {
     /// planned would come to more than one batch (a first install and a whole rebuild, which
     /// publish whole, take everything at once).
     pub(super) fn must_queue(&self, n: usize) -> bool {
-        self.stage.is_some() || !self.queued.is_empty()
+        self.staging_revision() || !self.queued.is_empty()
             || (n > 0 && self.published_slots > 0 && !self.stale && self.before.len() + n > self.revision_budget)
     }
 
@@ -229,13 +239,16 @@ impl LifeFeed {
         }
     }
 
+}
+
+impl Stage {
     /// **A replay step**: at most `cap` stand writes of the revision's inputs into the back, in
     /// their order (a list split where the cap falls, an expiry's due slots likewise). Once
     /// they are all in, the slots written and their published records, for the batches. The
     /// writes made.
     fn replay_step(&mut self, gpu: &Gpu, cap: usize) -> Result<usize> {
         let _p = plant_meter::part("replay");
-        let stage = self.stage.as_mut().expect("a staging revision");
+        let stage = self;
         let back = &mut stage.back;
         let mut done = 0;
         while done < cap {
@@ -294,9 +307,9 @@ impl LifeFeed {
 
     /// **A batch**: the next `n` slots of the revision planned in the back (expanded, its
     /// canopy, plant bytes and emitter lists brought along). The slots planned.
-    fn batch_step(&mut self, gpu: &Gpu, enc: &mut wgpu::CommandEncoder, n: usize) -> Result<usize> {
+    fn batch_step(&mut self, gpu: &Gpu, enc: &mut wgpu::CommandEncoder, n: usize, clock: f32) -> Result<usize> {
         let _p = plant_meter::part("stage_frame");
-        let stage = self.stage.as_mut().expect("a staging revision");
+        let stage = self;
         let olds = stage.olds.as_ref().expect("the inputs written");
         let start = stage.next;
         let end = start.saturating_add(n).min(olds.len());
@@ -310,7 +323,6 @@ impl LifeFeed {
                 back.dirty_bricks.clear();
             }
         }
-        let clock = self.planes.clock();
         let _q = plant_meter::part("stage_canopy_bytes");
         back.record_canopy(gpu, enc, clock, None)?;
         back.record_plant_bytes(gpu, enc)?;
@@ -332,6 +344,9 @@ impl LifeFeed {
         Ok(end - start)
     }
 
+}
+
+impl LifeFeed {
     /// **The publish**: the planned back becomes the front, with the inputs that queued
     /// meanwhile.
     fn publish_step(&mut self, gpu: &Gpu, enc: &mut wgpu::CommandEncoder, dirty: Option<&wgpu::Buffer>) -> Result<()> {
@@ -400,13 +415,21 @@ impl LifeFeed {
     pub fn advance_expansion(&mut self, gpu: &Gpu, enc: &mut wgpu::CommandEncoder,
         dirty: Option<&wgpu::Buffer>) -> Result<()> {
         plant_meter::frame(&mut self.last_frame);
+        // PRESENT-PACE: the canopy clock this frame's revision steps plan with (read before
+        // this frame's canopy, as the steps run here always read it); a split revision's
+        // steps for this frame take it with them ([`Self::revision_clock`]).
+        self.tick_clock = self.planes.clock();
+        if self.revision_away {
+            // The front plans nothing while a revision stages, here or away.
+            self.update = PlantUpdate::default();
+            return Ok(());
+        }
         if !self.revisions_owed() && !self.needs_batch(dirty) {
             self.update = PlantUpdate::default();
             self.dirty_bricks.clear();
             return Ok(());
         }
         let began = std::time::Instant::now();
-        let ms = || began.elapsed().as_secs_f64() * 1e3;
         let mut steps = 0;
         if self.stage.is_none() {
             // A first install, a whole rebuild and a small enough edit are planned at once.
@@ -434,51 +457,148 @@ impl LifeFeed {
         }
         // The front plans nothing while a revision stages.
         self.update = PlantUpdate::default();
-        let replay_cap = REPLAY_CAP.max(self.revision_budget.saturating_mul(4));
+        if self.split && steps == 1 {
+            // PRESENT-PACE: forked this frame: the rest of this frame's steps run away, once
+            // this frame's commands (the fork's copies) are submitted.
+            return Ok(());
+        }
+        let stage = self.stage.as_mut().expect("a staging revision");
+        if stage.planned() {
+            // Only ever a frame's first step, and its last.
+            if steps == 0 {
+                self.publish_step(gpu, enc, dirty)?;
+                plant_meter::count("#publishes", 1);
+            }
+            return Ok(());
+        }
+        let clock = self.tick_clock;
+        stage.run_steps(gpu, enc, clock, &mut self.costs, self.frame_budget, self.revision_budget, steps, began)
+    }
+
+    /// PRESENT-PACE: **run a revision's steps off the presenter** (`on`) or here (the
+    /// default). A revision already staging here finishes here.
+    pub fn set_revision_split(&mut self, on: bool) {
+        self.split = on;
+    }
+
+    /// PRESENT-PACE: the revision forked this frame, to step on another thread: taken once
+    /// this frame's commands are submitted (they hold its fork's copies). `None`: none was
+    /// forked this frame (or the revision is not split). Until it comes back
+    /// ([`Self::bring_back`]) it counts as staging.
+    pub fn take_revision(&mut self) -> Option<RevisionWork> {
+        if !self.split || self.revision_away || !self.stage.as_ref().is_some_and(|s| s.fresh()) {
+            return None;
+        }
+        let stage = self.stage.take()?;
+        self.revision_away = true;
+        Some(RevisionWork { stage, costs: self.costs, revision_budget: self.revision_budget, steps: 1 })
+    }
+
+    /// PRESENT-PACE: a revision taken by [`Self::take_revision`] comes back (planned, or not
+    /// after an error: then it steps here). The next frame publishes a planned one as its
+    /// first step.
+    pub fn bring_back(&mut self, work: RevisionWork) {
+        self.stage = Some(work.stage);
+        self.costs = work.costs;
+        self.revision_away = false;
+    }
+
+    /// PRESENT-PACE: a revision is away, stepping on another thread.
+    pub fn revision_away(&self) -> bool {
+        self.revision_away
+    }
+
+    /// PRESENT-PACE: the canopy clock this frame's revision steps plan with (as of its
+    /// [`Self::advance_expansion`]).
+    pub fn revision_clock(&self) -> f32 {
+        self.tick_clock
+    }
+}
+
+/// PRESENT-PACE: **a revision away from the presenter** ([`LifeFeed::take_revision`]): its
+/// back copy and inputs, what the steps measured, and its batch size. `Send`: it goes to
+/// another thread whole and comes back whole.
+pub struct RevisionWork {
+    stage: Box<Stage>,
+    costs: Costs,
+    revision_budget: usize,
+    /// Steps already taken in the frame being stepped (the fork's, for its own frame).
+    steps: usize,
+}
+
+impl RevisionWork {
+    /// **One presenter frame's steps** into `enc` (submit it after; before the revision is
+    /// handed back): as the presenter would have run them that frame (its canopy `clock`,
+    /// `budget_ms` a frame, the first step whatever it is unless the fork was it). Whether
+    /// the revision is now planned (hand it back: the next frame publishes it).
+    pub fn step_frame(&mut self, gpu: &Gpu, enc: &mut wgpu::CommandEncoder, clock: f32, budget_ms: Option<f64>) -> Result<bool> {
+        let began = std::time::Instant::now();
+        let steps = std::mem::take(&mut self.steps);
+        if !self.stage.planned() {
+            self.stage.run_steps(gpu, enc, clock, &mut self.costs, budget_ms, self.revision_budget, steps, began)?;
+        }
+        Ok(self.stage.planned())
+    }
+
+    /// Planned: every slot written and planned; only its publish is left.
+    pub fn planned(&self) -> bool {
+        self.stage.planned()
+    }
+}
+
+impl Stage {
+    /// Forked and not yet stepped: no input written, nothing planned.
+    fn fresh(&self) -> bool {
+        self.olds.is_none() && self.at == 0 && self.expiring.is_none() && self.next == 0
+    }
+
+    /// **A frame's steps** after `steps` taken already this frame (the fork counts one), the
+    /// frame's milliseconds from `began`: replay steps until every input is written, then
+    /// batches, each sized by `budget_ms` (or by counts alone without one), until the budget
+    /// or the counts say stop or the revision is planned. Never its publish.
+    #[allow(clippy::too_many_arguments)]
+    fn run_steps(&mut self, gpu: &Gpu, enc: &mut wgpu::CommandEncoder, clock: f32, costs: &mut Costs,
+        budget_ms: Option<f64>, revision_budget: usize, mut steps: usize, began: std::time::Instant) -> Result<()> {
+        let ms = || began.elapsed().as_secs_f64() * 1e3;
+        let replay_cap = REPLAY_CAP.max(revision_budget.saturating_mul(4));
         let (mut replayed, mut batches) = (0, 0);
         loop {
-            let stage = self.stage.as_ref().expect("a staging revision");
-            let left = self.frame_budget.map(|b| b - ms());
-            if stage.planned() {
-                // Only ever a frame's first step, and its last.
-                if steps == 0 {
-                    self.publish_step(gpu, enc, dirty)?;
-                    plant_meter::count("#publishes", 1);
-                }
+            let left = budget_ms.map(|b| b - ms());
+            if self.planned() {
                 break;
             }
-            if stage.olds.is_none() {
+            if self.olds.is_none() {
                 // Counts alone: a replay cap a frame. With a frame budget: a replay cap a step,
                 // as many steps as the budget holds.
-                let mut cap = match self.frame_budget {
+                let mut cap = match budget_ms {
                     None => replay_cap.saturating_sub(replayed),
                     Some(_) => replay_cap,
                 };
                 if steps > 0 && let Some(left) = left {
-                    cap = cap.min((left.max(0.0) / self.costs.write_ms) as usize);
+                    cap = cap.min((left.max(0.0) / costs.write_ms) as usize);
                     if cap < MIN_STEP { break; }
                 }
                 if cap == 0 { break; }
                 let t = ms();
                 let n = self.replay_step(gpu, cap)?;
-                if n >= MIN_STEP { self.costs.write_ms = smooth(self.costs.write_ms, (ms() - t) / n as f64); }
+                if n >= MIN_STEP { costs.write_ms = smooth(costs.write_ms, (ms() - t) / n as f64); }
                 replayed += n;
                 steps += 1;
                 continue;
             }
-            let mut n = self.revision_budget;
+            let mut n = revision_budget;
             match left {
                 None if batches > 0 => break,
                 Some(left) if steps > 0 => {
-                    n = n.min((left.max(0.0) / self.costs.slot_ms) as usize);
+                    n = n.min((left.max(0.0) / costs.slot_ms) as usize);
                     // A whole batch smaller than the least step still runs when it fits.
-                    if n < MIN_STEP.min(self.revision_budget) { break; }
+                    if n < MIN_STEP.min(revision_budget) { break; }
                 }
                 _ => {}
             }
             let t = ms();
-            let planned = self.batch_step(gpu, enc, n)?;
-            if planned >= MIN_STEP { self.costs.slot_ms = smooth(self.costs.slot_ms, (ms() - t) / planned as f64); }
+            let planned = self.batch_step(gpu, enc, n, clock)?;
+            if planned >= MIN_STEP { costs.slot_ms = smooth(costs.slot_ms, (ms() - t) / planned as f64); }
             plant_meter::count("#planned", planned);
             batches += 1;
             steps += 1;

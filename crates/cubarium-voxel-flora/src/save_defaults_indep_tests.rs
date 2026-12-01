@@ -152,7 +152,7 @@ fn census(case: &Case) -> Census {
                     assert_eq!(case.from.1, tile, "a load moves only the slice count");
                     let defaults = FloraConfig { plant_slices: slices, ..FloraConfig::default() };
                     let w = matches!(case.change, Change::Load).then_some(&world);
-                    let loaded = decode_over(&encode(&flora), w, &defaults, &retiring(case.from.0)).expect("loads");
+                    let loaded = decode_over(&crate::snapshot::encode_before_explicit_settings(&flora), w, &defaults, &retiring(case.from.0)).expect("loads");
                     assert_eq!(loaded.config().plant_slices, slices, "the retired count loads at the current one");
                     assert_eq!(loaded.config().step_every, EVERY as u32, "the rest is as saved");
                     loaded
@@ -270,7 +270,7 @@ fn a_plant_save_without_a_retired_value_is_unchanged_by_a_load() {
         world.step();
         flora.step_clocked(&mut world, 1);
     }
-    let once = decode_over(&encode(&flora), Some(&world), &defaults, &retiring(20)).expect("loads");
+    let once = decode_over(&crate::snapshot::encode_before_explicit_settings(&flora), Some(&world), &defaults, &retiring(20)).expect("loads");
     assert_eq!(once.config().plant_slices, 40);
     let resaved = encode(&once);
     let twice = decode_over(&resaved, Some(&world), &defaults, &retiring(20)).expect("loads again");

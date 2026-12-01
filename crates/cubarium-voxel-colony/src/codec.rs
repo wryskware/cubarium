@@ -91,7 +91,11 @@ pub struct ColonySave {
     /// DIRT-PILE: the covered dirt piles (a save without them: none).
     #[serde(default)]
     pub piles: Vec<crate::pile::Pile>,
+    #[serde(default, skip_serializing_if = "zero_tick")]
+    pub pile_next_try: u64,
 }
+
+fn zero_tick(tick: &u64) -> bool { *tick == 0 }
 
 /// The colonists whose bodies are in the roster, in id order. (An entity whose body left the
 /// roster since the last barrier is not saved: its components go with it at the barrier.)
@@ -157,6 +161,7 @@ impl ColonySave {
             beacons: state.beacons.clone(),
             plan: state.plan.pieces.clone(),
             piles: state.piles.list.clone(),
+            pile_next_try: state.piles.next_try,
             bodies,
         }
     }
@@ -480,7 +485,7 @@ impl ColonySave {
             stations: self.stations,
             beacons: self.beacons,
             plan: crate::plan::Plan::from_pieces(self.plan),
-            piles: crate::pile::Piles { list: self.piles, next_try: 0 },
+            piles: crate::pile::Piles { list: self.piles, next_try: self.pile_next_try },
         };
         (state, self.bodies)
     }

@@ -40,7 +40,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Result, bail};
 
 use crate::Gpu;
-use crate::handoff::{Deferred, FrameHandoff, HandedCopy, SelfCheck, SlotRing, SlotTicket};
+use crate::handoff::{Bell, Deferred, FrameHandoff, HandedCopy, SelfCheck, SlotRing, SlotTicket};
 use crate::handoff_vk::{Exported, GodotDevice, Imported, OurDevice, Probe, same_gpu};
 
 /// Shared images per generation: two frames in flight on our GPU, the one offered, and the
@@ -131,6 +131,8 @@ struct Inner {
     /// The newest app frame [`HandoffPool::service`] ran in: Godot's work on the images was
     /// recorded no later than it.
     last_frame: u64,
+    /// PRESENT-PACE: rung when a slot of any generation comes free ([`FrameHandoff::set_bell`]).
+    bell: Option<Arc<Bell>>,
 }
 
 impl Inner {
@@ -145,6 +147,7 @@ impl Inner {
             stats: HandoffStats::default(),
             stalled_since: None,
             last_frame: 0,
+            bell: None,
         }
     }
 
@@ -217,6 +220,9 @@ fn fail(inner: &mut Inner, why: String) {
     if inner.failed.is_none() {
         eprintln!("cubarium frame handoff: off, frames go the CPU way: {why}");
         inner.failed = Some(why);
+        if let Some(bell) = &inner.bell {
+            bell.ring();
+        }
     }
 }
 
@@ -426,7 +432,11 @@ impl HandoffPool {
             id,
             size,
             phase: Phase::Exported,
-            ring: Arc::new(Mutex::new(SlotRing::new(self.slots))),
+            ring: Arc::new(Mutex::new({
+                let mut ring = SlotRing::new(self.slots);
+                ring.set_bell(inner.bell.clone());
+                ring
+            })),
             ours: made,
             theirs: Vec::new(),
             told: false,
@@ -520,6 +530,16 @@ impl FrameHandoff for HandoffPool {
     fn also_read_back(&self) -> bool {
         self.verify || self.checking()
     }
+
+    fn set_bell(&self, bell: Option<Arc<Bell>>) {
+        let Ok(mut inner) = self.inner.lock() else { return };
+        for g in &inner.generations {
+            if let Ok(mut r) = g.ring.lock() {
+                r.set_bell(bell.clone());
+            }
+        }
+        inner.bell = bell;
+    }
 }
 
 impl Drop for HandoffPool {
@@ -594,6 +614,19 @@ mod tests {
         assert!(inner.failed.is_some(), "and the handoff is off");
         assert!(inner.room((8, 8), t1 + STALL_LIMIT * 10), "off: frames go the CPU way, never waiting");
         assert!(!ring.lock().unwrap().has_free(), "the slots the app holds stay its (quarantined)");
+    }
+
+    #[test]
+    fn disabling_a_full_handoff_wakes_presentation_for_cpu_readback() {
+        let (mut inner, slots) = armed(1, 0);
+        let bell = Arc::new(Bell::default());
+        inner.bell = Some(bell.clone());
+        fill(&slots);
+        assert!(!inner.room((8, 8), Instant::now()));
+        let seen = bell.count();
+        fail(&mut inner, "test fallback".into());
+        assert_ne!(bell.count(), seen);
+        assert!(inner.room((8, 8), Instant::now()));
     }
 
     #[test]
