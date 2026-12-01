@@ -290,6 +290,7 @@ fn main() -> Result<()> {
     let t0 = Instant::now();
     let deadline = t0 + Duration::from_secs(60);
     let (mut aimed, mut settled_at, mut last) = (false, None::<Instant>, None);
+    let mut count_asked = false;
     while Instant::now() < deadline {
         if let Some(e) = hosted.error() {
             bail!("the renderer failed: {e}");
@@ -318,15 +319,18 @@ fn main() -> Result<()> {
                     hosted.free_zoom(cam.zoom / zoom);
                     println!("vine_tile_capture: zoom the other way: {:?}", hosted.free_camera().unwrap());
                 }
-                if count_frame {
-                    hosted.free_count_next();
-                }
                 aimed = true;
             }
             hosted.recycle(fr);
             continue;
         }
         let now = Instant::now();
+        if count_frame && !count_asked && fr.lighting_ready
+            && hosted.free_shown_camera() == hosted.free_camera()
+        {
+            hosted.free_count_next();
+            count_asked = true;
+        }
         if fr.lighting_ready && settled_at.is_none() {
             settled_at = Some(now);
         }
@@ -343,8 +347,8 @@ fn main() -> Result<()> {
     if count_frame {
         let c = hosted.free_take_counts().context("no counted free frame")?;
         println!(
-            "vine_tile_capture: {} plant instances, {} plant fragments, {} extra light jobs",
-            c.life.plant_instances, c.plant_frags, c.jobs
+            "vine_tile_capture: {} plant instances in {} laps, {} plant fragments, {} extra light jobs",
+            c.life.plant_instances, c.life.plant_laps, c.plant_frags, c.jobs
         );
     }
     println!(

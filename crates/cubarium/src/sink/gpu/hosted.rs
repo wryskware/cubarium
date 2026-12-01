@@ -2442,8 +2442,9 @@ impl Shared {
         // still going up in slices, keep the frames coming (a still camera on a paused world
         // included) until they are in.
         let owed_work = st.sink.mesh_work_pending() || st.sink.renderer.slicing() || st.sink.feed_owed();
+        let counting = self.count_ask.load(Ordering::SeqCst);
         let mut tried = pace::Try::Idle;
-        if st.free_drawn != Some(key) || fine_fading || owed_work {
+        if st.free_drawn != Some(key) || fine_fading || owed_work || counting {
             let upload = st.free_uploaded != Some(version);
             let lit = !st.sink.light_pending() && !st.sink.light_fading();
             let meta = FreeMeta {
@@ -2474,7 +2475,6 @@ impl Shared {
             // STEP4-MEASURE: a tool's counted frame (nothing happens unless one asked).
             // COUNT-LOAD: asked before a new world's first frame, that frame (which makes the
             // core) counts; the request is answered only by a frame read back, never dropped.
-            let counting = self.count_ask.load(Ordering::SeqCst);
             if counting {
                 st.sink.free_set_counting(true);
             }
@@ -3617,10 +3617,10 @@ impl Hosted {
     /// STEP4-MEASURE, **tools only**: count the work of the next free frame the presenter
     /// submits (`RenderCore::set_counting`); [`Self::free_take_counts`] hands the counts over.
     /// The presenter waits on the GPU to read them: never the app's call. The request waits for
-    /// the next frame the presenter draws: over a paused world with a still camera nothing is
-    /// drawn, so a tool moves the camera (as `hosted_vram` does) to be answered.
+    /// the next presenter pass, including over a paused world with a still camera.
     pub fn free_count_next(&self) {
         self.shared.count_ask.store(true, Ordering::SeqCst);
+        self.shared.bell.ring();
     }
 
     /// STEP4-MEASURE: the counts of the frame [`Self::free_count_next`] asked for, once read
