@@ -269,8 +269,13 @@ impl Audit {
     }
 
     fn frame(&mut self, view: &CoreView) -> Frame {
+        self.frame_with_indices(view, false)
+    }
+
+    fn frame_with_indices(&mut self, view: &CoreView, indexed_plant_quads: bool) -> Frame {
         self.core.reset_history();
         let look = CoreLook {
+            indexed_plant_quads,
             life: true,
             water: false,
             haze: false,
@@ -958,6 +963,27 @@ fn census_classifies_real_cell_edges_in_output_pixels() {
         assert_eq!(u64::from(instances), counts.life.plant_instances);
         let fragments: u32 = counts.plant_census_fragments.chunks_exact(4).map(|s| s[band]).sum();
         assert_eq!(fragments, counts.plant_frags);
+    }
+    audit.finish();
+}
+
+#[test]
+fn indexed_quads_preserve_holes_seams_and_republished_picks() {
+    let Some(mut audit) = Audit::new() else { return };
+    assert!(!CoreLook::default().indexed_plant_quads);
+    let seam = parallel([W as f32, 8.5, 10.5], false, 0.125);
+    let root = wood([W-1, 8, 10]);
+    let rear = wood([0, 8, 11]);
+    let front = crown([0, 8, 10]);
+    for (label, front_cell) in [("open crown", front), ("browsed crown", Cell { dying: true, age: GROW, ..front })] {
+        audit.publish(&[stand(root, 0.0), stand(front_cell, 0.0), stand(rear, 0.0)]);
+        let reference = audit.frame(&seam);
+        let indexed = audit.frame_with_indices(&seam, true);
+        assert!(indexed.picked(0) && indexed.picked(2), "both sides of the wrap and the rear stand through the hole");
+        assert_eq!(indexed.picked(1), !front_cell.dying, "published grazing reaches the next draw");
+        audit.compare(label, &reference, &indexed);
+        let restored = audit.frame(&seam);
+        audit.compare("switch off again", &reference, &restored);
     }
     audit.finish();
 }

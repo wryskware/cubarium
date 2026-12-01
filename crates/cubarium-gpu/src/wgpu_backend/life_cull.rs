@@ -373,3 +373,22 @@ impl LifeCull {
         }))
     }
 }
+
+#[cfg(test)]
+mod indexed_tests {
+    use super::quad_indices;
+
+    #[test]
+    fn indexed_triangles_keep_face_order_winding_and_uv() {
+        let uv = [(0, 0), (1, 0), (1, 1), (0, 0), (1, 1), (0, 1)];
+        for (vertex, index) in quad_indices().into_iter().enumerate() {
+            let corner = usize::from(index);
+            assert_eq!(corner / 6, vertex / 6);
+            assert_eq!(uv[corner % 6], uv[vertex % 6]);
+        }
+        for face in quad_indices().chunks_exact(6) {
+            let unique: std::collections::BTreeSet<_> = face.iter().collect();
+            assert_eq!(unique.len(), 4);
+        }
+    }
+}

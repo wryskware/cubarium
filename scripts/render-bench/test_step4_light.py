@@ -48,6 +48,12 @@ def write_arm(out, arm, frame_ms, passes, before=None, **count_over):
 
 
 class Arms(unittest.TestCase):
+    def test_indexed_arm_changes_only_the_plant_draw_switch(self):
+        config, flags, settle = bench.ARMS["one_sample_map"]
+        self.assertEqual(bench.ARMS["one_sample_map_indexed"],
+                         (config, (*flags, "--indexed-plant-quads"), settle))
+        self.assertNotIn("one_sample_map_indexed", bench.DEFAULT_ARMS)
+
     def test_temporal_arms_preserve_the_reference_and_select_the_expected_sun(self):
         import tomllib
         names = ('one_sample', 'taa_plain', 'taa_crisp')
