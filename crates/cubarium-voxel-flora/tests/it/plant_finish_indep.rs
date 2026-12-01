@@ -329,6 +329,47 @@ fn the_parts_step_as_the_whole_step_with_every_writer_around_them() {
     }
 }
 
+/// **A quiet world** (no births, no film, no vines): the stand and ground lists keep their
+/// lengths from one plant step to the next, so a plan made on another step than the one
+/// that applies it fits the lists and only its amounts can show it. Glowcaps over litter
+/// feed every step; the mixed schedule's chained ticks fall between overlapped ones.
+#[test]
+fn a_quiet_world_whose_lists_keep_their_lengths_steps_as_main() {
+    let world = ground();
+    let mut c = FloraConfig { step_every: E, plant_slices: 1, plant_slice_tile: 0, ..FloraConfig::default() };
+    for sp in Species::ALL {
+        c.species_mut(sp).propagule_rate = 0.0;
+    }
+    let mut flora = Flora::new(c);
+    let view = world.view();
+    for z in 0..D {
+        for x in 0..W {
+            if view.is_support(i64::from(x), 2, z) {
+                let organic = 1.0 + f64::from((x * 5 + z * 3) % 11);
+                flora.deposit(Site { x, y: 2, z }, Deposit { kind: DepositKind::Litter, organic, mineral: 0.01 * organic, energy: 4.0 * organic });
+            }
+        }
+    }
+    let cap = flora.config().species(Species::Glowcap).wood_max;
+    for x in (0..i64::from(W)).step_by(4) {
+        for z in [2, 9] {
+            assert!(flora.apply(&world, Command::Seed { x, z, species: Species::Glowcap, wood: cap }), "fixture: a glowcap at ({x}, {z})");
+        }
+    }
+    let start = (world, flora);
+    let lens = |f: &Flora| (f.view().stands.len(), f.view().ground.len());
+    for s in [PLAIN, Script { chained_every: Some(3), ..PLAIN }] {
+        for threads in [1, 2, 8] {
+            let label = format!("quiet, chained every {:?}, {threads} threads", s.chained_every);
+            let (want, end) = run(&start, Order::Whole, s, threads);
+            assert_eq!(lens(&start.1), lens(&end), "{label}: fixture: the lists changed length");
+            assert!(end.view().ledger.substrate_uptake[Species::Glowcap.index()] > 0.0, "{label}: fixture: no fungus fed");
+            let (got, _) = run(&start, Order::Parts, s, threads);
+            assert_same(&label, &want, &got);
+        }
+    }
+}
+
 /// The fixture check behind the busy script: the drain makes a shortfall the settle books
 /// off who planned to drink (stands' `water_m3`, vines' `drank_m3`), on the first plant
 /// tick, through the parts.
