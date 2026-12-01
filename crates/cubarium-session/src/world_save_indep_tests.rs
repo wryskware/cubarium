@@ -253,3 +253,22 @@ fn the_machines_own_schema_29_saves_load_whole() {
     }
     assert!(checked > 0, "no schema-29 save among {dirs}");
 }
+
+#[test]
+fn store_load_equal_ambient_fields_between_phase_ticks() {
+    let scratch = Scratch::new("held-fields");
+    let spec = tiny_spec(&scratch.0, 7);
+    let p = prepare_new(&spec.sim_params().unwrap(), &spec).unwrap();
+    let mut kept = crate::create::ready_sim(p.world, p.flora, p.fauna, serial());
+    cubarium_voxel_sim::habitat::reinstall_heuristics(kept.fauna_mut());
+    for _ in 0..13 { kept.step(); }
+    store::save_whole(&scratch.0, kept.world(), kept.flora(), kept.fauna()).unwrap();
+    let mut p = store::load_save(&scratch.0).unwrap_or_else(|e| panic!("{e}"));
+    cubarium_voxel_sim::habitat::reinstall_heuristics(&mut p.fauna);
+    let mut loaded = crate::create::ready_sim(p.world, p.flora, p.fauna, serial());
+    for tick in 13..=33 {
+        assert!(loaded.fauna().save() == kept.fauna().save(), "animal bytes at {tick}");
+        kept.step();
+        loaded.step();
+    }
+}

@@ -2483,7 +2483,7 @@ impl Loop {
             let _ = w.join();
         }
         let (world, flora, fauna) = r.sim.layers();
-        let (world, mut flora, mut fauna) = (world.clone(), flora.clone(), fauna.clone());
+        let (world, mut flora, mut fauna) = (world.clone(), flora.clone(), fauna.clone_for_save());
         // Held things are not saved off the world: copies go back at their lift spots.
         r.held.restore_copies(&mut flora, &mut fauna);
         let out = self.out.clone();
@@ -4160,3 +4160,7 @@ mod review_sim_fix_tests;
 #[cfg(test)]
 #[path = "review_sim_fix_indep_tests.rs"]
 mod review_sim_fix_indep_tests;
+
+#[cfg(test)]
+#[path = "load_maps_indep_tests.rs"]
+mod load_maps_indep_tests;

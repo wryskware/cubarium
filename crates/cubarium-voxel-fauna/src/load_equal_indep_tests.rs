@@ -35,7 +35,7 @@ fn drive(fauna: &mut Fauna) {
 fn load(b: &Bytes, threads: usize) -> (World, Flora, Fauna) {
     let world = World::load(&b.0).expect("world loads");
     let flora = cubarium_voxel_flora::snapshot::decode_in_world(&b.1, &world).expect("flora loads");
-    let mut fauna = Fauna::load(&b.2).expect("fauna loads");
+    let mut fauna = Fauna::load_in_world(&b.2, &world).expect("fauna loads");
     fauna.prepare_routes(&world.view(), threads);
     drive(&mut fauna);
     (world, flora, fauna)
@@ -43,6 +43,11 @@ fn load(b: &Bytes, threads: usize) -> (World, Flora, Fauna) {
 
 /// One tick in the schedule's order: water, the plant clock, the animals.
 fn tick(world: &mut World, flora: &mut Flora, fauna: &mut Fauna, threads: usize) {
+    // Replay the flood on either side of the checkpoint. Its faces change
+    // between successive ripple-snail reads on both the ring and the torus.
+    if fauna.tick == 111 {
+        world.apply(WorldCommand::AddWater { x: 13, y: 4, z: 6, volume_m3: world.config().voxel_volume() });
+    }
     world.step();
     flora.step_clocked(world, threads);
     fauna.step_with(world, flora, threads);
@@ -695,6 +700,46 @@ fn a_decoded_plant_layer_names_the_blooms_of_the_layer_never_saved() {
             assert!(faces.iter().any(|&x| run.bloom_of(x) != x), "fixture {seed}, tick {t}: a bloom of several faces");
             for x in faces {
                 assert_eq!(back.bloom_of(x), run.bloom_of(x), "seed {seed}, tick {t}: face {x:?}'s bloom after a decode");
+            }
+        }
+    }
+}
+
+/// A snail dries on the bank. Flood a face outside the next few runs after its
+/// dry map was warmed. Its next decision must use the same held map on both banks.
+#[test]
+fn load_equal_snail_on_a_newly_flooded_bank() {
+    pool_of_eight();
+    let mut serial = Vec::new();
+    for threads in [1, 2, 8] {
+        let mut world = crate::reflex_test_support::flat(Topology::Torus);
+        let mut flora = crate::reflex_test_support::plants();
+        let mut fauna = crate::reflex_test_support::snail(&world, 10, 12);
+        let id = fauna.animals()[0].id;
+        let mut cfg = (*fauna.config).clone();
+        let am = cfg.founders[Founder::RippleSnail.index()].amphibious.as_mut().unwrap();
+        am.water_wander_leg_m = 0.0;
+        am.dry_ground_s = 1000.0;
+        fauna.config = std::sync::Arc::new(cfg);
+        {
+            let mut a = fauna.body_mut(id);
+            a.mobility.ashore = true;
+            a.mobility.thirsty = true;
+            a.mobility.dryness = 0.8;
+        }
+        drive(&mut fauna);
+        crate::maps::water::warm(&mut fauna, &world.view(), &flora.view());
+        world.apply(WorldCommand::AddWater { x: 13, y: 3, z: 12, volume_m3: world.config().voxel_volume() });
+        let (other, mut plants, mut loaded) = load(&save(&world, &flora, &fauna), threads);
+        for t in 1..=20 {
+            fauna.step_with(&world, &mut flora, threads);
+            loaded.step_with(&other, &mut plants, threads);
+            let want = fauna.save();
+            assert!(loaded.save() == want, "animal bytes differ at tick {t}, {threads} threads");
+            if threads == 1 {
+                serial.push(want);
+            } else {
+                assert!(serial[t - 1] == want, "water reader differs across threads at tick {t}");
             }
         }
     }

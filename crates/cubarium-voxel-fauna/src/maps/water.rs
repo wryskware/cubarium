@@ -1,5 +1,5 @@
 //! WATER-FIELDS (M5): the ripple-snail's nearest water and wet bank by walk distance.
-//! Derived, frozen before decisions, never saved. Water/soil facts follow M3's timer
+//! Frozen before decisions. Water/soil facts follow M3's timer
 //! (capped at one second); film has its own timer, independent of plant scheduling.
 //!
 //! MAPS-SPREAD (SCHEDULE, 2026-11-30; Wrysk: "re-phasing the water map and four cue fields
@@ -8,7 +8,7 @@
 //! of the face list (the period in ticks, 20 at the one-second cap), and run `c` is re-read on
 //! the fauna ticks `t` with `t mod period = c` ([`run_of_tick`]): every face is still re-read
 //! once a period, and no tick re-reads more than one run. The phase is a function of the
-//! fauna's tick, which the save holds; the map itself is rebuilt whole after a load. A warm
+//! fauna's tick, which the save holds; the save retains the facts each run last read. A warm
 //! that finds runs owed (ticks with no ripple-snail due skip the warm) reads every run whose
 //! tick passed since the last one, before any decision reads the map.
 //!
@@ -18,6 +18,7 @@
 //! map an animal reads is always the whole search of the facts as last read, and each face's
 //! fact is the world's as of that face's last read.
 use std::sync::Arc;
+use serde::{Serialize, Deserialize};
 
 use cubarium_voxel::VoxelView;
 use cubarium_voxel_flora::{FloraView, Site};
@@ -42,6 +43,7 @@ pub(crate) struct WaterField {
     graph_key: FieldKey,
     nodes: Vec<Node>,
     terrain: Option<(u64, u64)>,
+    passage: Option<cubarium_voxel::PassageStamp>,
     /// The last fauna tick whose run of faces has been re-read (MAPS-SPREAD): the runs of the
     /// ticks after it are owed.
     read_through: u64,
@@ -53,7 +55,116 @@ pub(crate) struct WaterField {
 }
 
 #[derive(Clone, Debug, Default)]
-pub(crate) struct WaterFields(pub(crate) Option<Arc<WaterField>>);
+pub(crate) struct WaterFields(pub(crate) Option<Arc<WaterField>>, Option<Box<SavedWater>>);
+
+impl super::Maps {
+    pub(crate) fn unsampled(&self) -> bool {
+        match (&self.water.0, &self.water.1) {
+            (Some(f), _) => f.passage.as_ref().is_none_or(|stamp| !stamp.current()),
+            (_, Some(p)) => p.passage.as_ref().is_some_and(|stamp| !stamp.current()),
+            _ => true,
+        }
+    }
+}
+
+/// Two faces per byte in graph order. Each nibble holds water, wet land and
+/// edible film. Distances are exactly the bounded search of these bits.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct SavedWater {
+    #[serde(with = "cubarium_voxel::statecodec::bytes")]
+    facts: Vec<u8>,
+    faces: usize,
+    #[serde(skip)]
+    passage: Option<cubarium_voxel::PassageStamp>,
+    /// Lets a captured layer be driven again against its copied world. The
+    /// on-disk checkpoint is bound to the world supplied at load instead.
+    #[serde(skip)]
+    solid_version: Option<u64>,
+    read_through: u64,
+    period: u64,
+    film_at: u64,
+    params: (f64, f64, f64, f64, f64),
+}
+
+impl Serialize for WaterFields {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let Some(field) = &self.0 else { return self.1.serialize(s) };
+        Some(SavedWater::from_field(field)).serialize(s)
+    }
+}
+
+impl SavedWater {
+    fn from_field(field: &WaterField) -> Self {
+        Self {
+            facts: field.nodes.chunks(2).map(|pair| {
+                let high = pair.get(1).map_or(0, |n| n.facts as u8);
+                (pair[0].facts as u8) | (high << 4)
+            }).collect(),
+            faces: field.nodes.len(),
+            passage: None,
+            solid_version: field.terrain.map(|(_, version)| version),
+            read_through: field.read_through,
+            period: field.period,
+            film_at: field.film_at,
+            params: field.params,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for WaterFields {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let saved = Option::<Box<SavedWater>>::deserialize(d)?;
+        if let Some(p) = &saved {
+            if p.facts.len() != p.faces.div_ceil(2) || p.facts.iter().any(|byte| byte & 0x88 != 0) {
+                return Err(serde::de::Error::custom("invalid water map face facts"));
+            }
+        }
+        Ok(Self(None, saved))
+    }
+}
+
+impl WaterFields {
+    /// A writer owns a fixed copy of the world. Later terrain edits on the live
+    /// world must not invalidate that copy's held facts while it is being written.
+    pub(crate) fn freeze_for_save(&mut self) {
+        if let Some(field) = self.0.take() {
+            self.1 = field.passage.as_ref().filter(|stamp| stamp.current())
+                .map(|_| Box::new(SavedWater::from_field(&field)));
+        } else if let Some(saved) = &mut self.1 {
+            if saved.passage.take().is_some_and(|stamp| !stamp.current()) {
+                self.1 = None;
+            }
+        }
+    }
+
+    pub(crate) fn bind_loaded(&mut self, view: &VoxelView<'_>) {
+        let Some(saved) = self.1.as_mut().filter(|s| s.passage.is_none()) else { return };
+        if saved.solid_version.is_some_and(|version| version != view.solid_version) {
+            self.1 = None;
+        } else {
+            saved.passage = view.passage_stamp();
+            saved.solid_version = view.solid_cache_key().map(|(_, version)| version);
+        }
+    }
+}
+
+impl SavedWater {
+    fn restore(&self, graph: Arc<RouteGraph>, view: &VoxelView<'_>) -> WaterField {
+        let facts = |i: usize| u32::from((self.facts[i / 2] >> (4 * (i % 2))) & 7);
+        let distances = |bit, reach| {
+            let sources = (0..self.faces).filter(|&i| facts(i) & bit != 0);
+            graph.distances_multi(sources, steps(self.params.4, reach, graph.voxel_m()))
+        };
+        let water = distances(WATER, self.params.2);
+        let land = distances(WET_LAND, self.params.3);
+        let nodes = (0..self.faces).map(|i| Node { water: water[i], land: land[i], facts: facts(i) }).collect();
+        WaterField {
+            graph_key: graph.stamp.as_ref().map_or(FieldKey::Unstamped, |s| FieldKey::Whole(s.version)),
+            graph, nodes, terrain: view.solid_cache_key(), passage: view.passage_stamp(), params: self.params,
+            read_through: self.read_through, period: self.period, film_at: self.film_at,
+        }
+    }
+}
 
 pub(crate) fn steps(detour: f64, reach: f64, voxel_m: f64) -> u32 {
     (detour.max(0.0) * reach.max(0.0) / voxel_m)
@@ -240,7 +351,7 @@ fn water_facts(view: &VoxelView<'_>, s: Site, facts: u32, margin_m: f64, moistur
 
 pub(crate) fn warm(fauna: &mut FaunaCore, view: &VoxelView<'_>, fv: &FloraView<'_>) {
     if !fauna.config.maps.water_fields {
-        fauna.maps.water.0 = None;
+        fauna.maps.water = WaterFields::default();
         return;
     }
     let phys = *fauna.config.founder(Founder::RippleSnail);
@@ -258,6 +369,16 @@ pub(crate) fn warm(fauna: &mut FaunaCore, view: &VoxelView<'_>, fv: &FloraView<'
         am.roam_search_m,
         fauna.config.teachers.route_detour,
     );
+    // A matched checkpoint resumes its owed runs. A solidity or config edit
+    // since the last warm invalidates the held map just as it does in memory.
+    fauna.maps.water.bind_loaded(view);
+    if let Some(saved) = fauna.maps.water.1.take() {
+        if saved.passage.as_ref().is_none_or(|stamp| stamp.current())
+            && saved.params == params && saved.period == period && saved.faces == graph.faces.len()
+        {
+            fauna.maps.water.0 = Some(Arc::new(saved.restore(graph.clone(), view)));
+        }
+    }
     let reset = fauna.maps.water.0.as_ref().is_none_or(|f| {
         !f.on_graph(&graph) || f.terrain != view.solid_cache_key() || f.params != params || f.period != period
     });
@@ -289,6 +410,7 @@ pub(crate) fn warm(fauna: &mut FaunaCore, view: &VoxelView<'_>, fv: &FloraView<'
             nodes: vec![Node::default(); graph.faces.len()],
             graph,
             terrain: view.solid_cache_key(),
+            passage: view.passage_stamp(),
             read_through: tick,
             period,
             film_at: tick,
@@ -456,6 +578,7 @@ impl Clone for WaterField {
             graph_key: self.graph_key.clone(),
             nodes: self.nodes.clone(),
             terrain: self.terrain,
+            passage: self.passage.clone(),
             read_through: self.read_through,
             period: self.period,
             film_at: self.film_at,
@@ -918,7 +1041,7 @@ mod tests {
     fn fresh(f: &crate::Fauna, w: &World, flora: &cubarium_voxel_flora::Flora) -> Arc<WaterField> {
         let mut g = crate::snapshot::decode(&crate::snapshot::encode(f)).unwrap();
         g.tick = f.tick;
-        g.maps.water.0 = None;
+        g.maps.water = WaterFields::default();
         warm(&mut g, &w.view(), &flora.view());
         g.maps.water.0.clone().unwrap()
     }
@@ -1005,12 +1128,19 @@ mod tests {
         assert!(changed > 0 && through == 80);
     }
 
-    /// **A load in the middle of the period skips no face and reads none twice over.** The
-    /// map is not saved: the loaded layer's first warm reads every face whole on the tick
-    /// it loads at, and from the next tick the runs follow the saved fauna tick, as an
-    /// unbroken layer's do.
+    /// **A load in the middle of the period skips no face and reads none twice over.**
+    ///
+    /// LOAD-MAPS-TESTS (independent pass) brought this to the new law. It was written when the
+    /// map was derived, unsaved state, and required the loaded layer's first warm to read every
+    /// face. LOAD-MAPS saves the held facts and their read clock, because the law (a world saved
+    /// and loaded steps as the world never saved) cannot hold otherwise: a full re-read sees a
+    /// flood the unbroken map has not read yet. What it protected stays: no face skipped, none
+    /// read twice over, the runs following the saved tick. So now: a save **holding** the map's
+    /// facts loads them and reads only the runs owed (none, on its own tick), its map the
+    /// unbroken layer's on every tick after; a save **without** them (an old save: no `maps`)
+    /// reads every face on its first warm, as before, and then follows the tick.
     #[test]
-    fn water_fields_a_load_mid_period_reads_whole_then_follows_the_tick() {
+    fn water_fields_a_load_mid_period_reads_only_the_runs_owed_and_an_old_save_reads_whole() {
         let mut w = crate::reflex_test_support::flat(Topology::Torus);
         let flora = crate::reflex_test_support::plants();
         let mut f = crate::reflex_test_support::snail(&w, 10, 12);
@@ -1021,21 +1151,45 @@ mod tests {
             warm(&mut f, &w.view(), &flora.view());
         }
         w.apply(Edit::AddWater { x: 14, y: 3, z: 12, volume_m3: w.config().voxel_volume() });
+        let whole = fresh(&f, &w, &flora);
+        let held = f.maps.water.0.clone().unwrap();
+        assert!(held.nodes != whole.nodes, "fixture: the flood is a fact the held map has not read");
+
+        // The save holding the facts.
         let mut g = crate::snapshot::decode(&crate::snapshot::encode(&f)).unwrap();
         assert_eq!(g.tick, f.tick, "the phase's clock is saved");
-        assert!(g.maps.water.0.is_none(), "the map is derived, not saved");
+        assert!(g.maps.water.0.is_none() && g.maps.water.1.is_some(), "the save holds the facts, restored at the first warm");
         warm(&mut g, &w.view(), &flora.view());
         let loaded = g.maps.water.0.clone().unwrap();
-        assert_eq!(loaded.read_through, g.tick);
-        assert_eq!(loaded.nodes, fresh(&f, &w, &flora).nodes, "the load's first warm reads every face");
+        assert_eq!((loaded.read_through, loaded.film_at), (held.read_through, held.film_at), "the read clocks are the saved ones");
+        assert!(loaded.nodes == held.nodes, "on the save's own tick no run is owed: the load reads none");
+
+        // A save without them: the map an old save leaves (no `maps` key reads as the default;
+        // main's own encoder before LOAD-EQUAL, `testdata/load-equal-old-animals.bin`, says so).
+        let unz = |b: &[u8]| cubarium_voxel::savefile::decompress(b).expect("decompresses").into_owned();
+        let main_old = crate::Fauna::load(&unz(include_bytes!("../testdata/load-equal-old-animals.bin"))).unwrap();
+        assert!(main_old.maps.water.0.is_none() && main_old.maps.water.1.is_none(), "an old save holds no water facts");
+        let mut old = crate::snapshot::decode(&crate::snapshot::encode(&f)).unwrap();
+        old.maps.water = WaterFields::default();
+        warm(&mut old, &w.view(), &flora.view());
+        let first = old.maps.water.0.clone().unwrap();
+        assert_eq!(first.read_through, old.tick);
+        assert_eq!(first.nodes, whole.nodes, "an old save's first warm reads every face");
+
         for tick in period + 8..=3 * period {
             f.tick = tick;
             g.tick = tick;
+            old.tick = tick;
             warm(&mut f, &w.view(), &flora.view());
             warm(&mut g, &w.view(), &flora.view());
-            assert_eq!(g.maps.water.0.as_ref().unwrap().read_through, tick);
+            warm(&mut old, &w.view(), &flora.view());
+            let (a, b) = (f.maps.water.0.as_ref().unwrap(), g.maps.water.0.as_ref().unwrap());
+            assert_eq!(b.read_through, tick);
+            assert!(a.nodes == b.nodes, "tick {tick}: the loaded map is the unbroken one");
+            assert_eq!(old.maps.water.0.as_ref().unwrap().read_through, tick);
         }
-        // A period after the load both have read every face since the flood.
-        assert_eq!(f.maps.water.0.as_ref().unwrap().nodes, g.maps.water.0.as_ref().unwrap().nodes);
+        // A period after the load every map has read every face since the flood.
+        assert_eq!(f.maps.water.0.as_ref().unwrap().nodes, old.maps.water.0.as_ref().unwrap().nodes);
+        assert_eq!(f.maps.water.0.as_ref().unwrap().nodes, fresh(&f, &w, &flora).nodes);
     }
 }

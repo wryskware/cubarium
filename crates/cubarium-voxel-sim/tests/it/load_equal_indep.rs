@@ -2,8 +2,7 @@
 //! back as the sim reads a save (`saved::decode` / `saved::decode_fauna`, then `Sim::new`)
 //! steps as the same `Sim` never saved: the three layers' bytes after every tick are the
 //! never-saved twin's. The colony rides in the animal layer's save trailer, so a colonist with
-//! a job in flight is part of the law too. The live senses (`ready_sim`'s settled `Senses`)
-//! are left out: the package names them as settled afresh on a load (a known leftover).
+//! a job in flight is part of the law too. The live sweep also carries ambient senses.
 
 use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, Material, World};
 use cubarium_voxel_colony as colony;
@@ -120,6 +119,22 @@ fn a_colony_with_a_job_in_flight_saved_and_loaded_works_on_as_never_saved() {
     assert!(fails.is_empty(), "{} of {loaded} loads differ from the colony never saved:\n{}", fails.len(), fails.join("\n"));
 }
 
+/// A flood and fresh litter within the first water-map period. Replay the
+/// same external inputs in both histories when the checkpoint precedes them.
+fn change_sources(sim: &mut Sim) {
+    if sim.world().tick() == 16 {
+        // The three fields now have different ages. Lose a support face
+        // before the next phase, including checkpoints while graphs are stale.
+        sim.world_mut().apply(WorldCommand::SetMaterial { x: 4, y: TOP, z: 0, material: Material::Air });
+    }
+    if sim.world().tick() == 12 {
+        let volume_m3 = sim.world().config().voxel_volume();
+        sim.world_mut().apply(WorldCommand::AddWater { x: 32, y: TOP + 1, z: 5, volume_m3 });
+        assert!(sim.flora_mut().deposit(Site { x: 3, y: TOP, z: 0 },
+            Deposit { kind: DepositKind::Litter, organic: 1.0, mineral: 0.02, energy: 2.0 }));
+    }
+}
+
 /// **The app's load path on the live schedule**: founders of several lineages and a
 /// Veilhound pack on a plain, the display's schedule (overlap on) at two threads. Each 10th
 /// tick's save of 150 is read through `saved::decode` (the layers, the colony, every body's
@@ -141,24 +156,103 @@ fn the_sims_load_path_steps_as_the_sim_never_saved() {
     assert!(fauna.view().animals.len() >= 6, "fixture: the bodies stand ({})", fauna.view().animals.len());
     cubarium_voxel_sim::habitat::reinstall_heuristics(&mut fauna);
     let cfg = SimConfig { threads: 2, overlap: true, water_every: 1 };
-    let mut sim = Sim::new(world, flora, fauna, cfg, None);
+    let mut sim = Sim::ambient(world, flora, fauna, cfg);
     let run = 150usize;
     let mut kept = vec![bytes(&sim)];
     for _ in 0..run + 30 {
+        change_sources(&mut sim);
         sim.step();
         kept.push(bytes(&sim));
     }
     assert_ne!(kept[0].2, kept[run].2, "fixture: the animals moved");
     let mut fails = Vec::new();
-    for at in (0..=run).step_by(10) {
+    for at in (0..=run).filter(|at| at % 10 == 0 || (10..30).contains(at)) {
         let b = &kept[at];
         let (world, flora, fauna) = saved::decode(&b.0, &b.1, &b.2, &[]).expect("the save reads");
-        let mut s = Sim::new(world, flora, fauna, cfg, None);
-        if let Some(d) = first_difference(&mut s, &kept, at, 30) {
-            fails.push(format!("saved at tick {at}: {:?} differ {} ticks after the load", d.1, d.0));
+        let mut s = Sim::ambient(world, flora, fauna, cfg);
+        for t in 1..=30 {
+            change_sources(&mut s);
+            s.step();
+            if bytes(&s) != kept[at + t] {
+                fails.push(format!("save at {at} differs at {}", at + t));
+                break;
+            }
         }
     }
     assert!(fails.is_empty(), "{} loads differ from the sim never saved:\n{}", fails.len(), fails.join("\n"));
+}
+
+/// The controller turns by its chemical receptor's signal. The held action in the
+/// animal save then exposes a different reading even when a teacher would ignore it.
+struct CueReader(usize);
+
+impl cubarium_voxel_fauna::Controller for CueReader {
+    fn drive(&mut self, observation: &[f64]) -> cubarium_voxel_fauna::Response {
+        cubarium_voxel_fauna::Response::Bounded(cubarium_voxel_fauna::Actions {
+            turn: observation[self.0], ..cubarium_voxel_fauna::Actions::REST
+        })
+    }
+
+    fn reset(&mut self) {}
+}
+
+fn cue_load(founder: Founder, module: &str, at: usize) {
+    use cubarium_voxel_flora::{Command, Species};
+    cubarium_voxel_sim::prepare_compute_pool(8);
+    let mut serial = Vec::new();
+    for threads in [1, 2, 8] {
+        let world = flat_world(16);
+        let flora = Flora::new(FloraConfig { film_seed_per_m2: 1.0, film_graze_refuge: 0.0, ..FloraConfig::default() });
+        let mut fauna = Fauna::new(FaunaConfig::default());
+        let site = Site { x: 8, y: TOP, z: 6 };
+        assert!(fauna.apply(&world, FaunaCommand::IntroduceFounder {
+            x: 8, z: 6, founder, stores: StartingStores::HUNGRY, heading_rad: 0.0,
+        }));
+        let id = fauna.view().animals[0].id;
+        let offset = fauna.config().manifest(founder).modules.iter().find(|m| m.name == module).unwrap().offset;
+        cubarium_voxel_sim::habitat::reinstall_heuristics(&mut fauna);
+        let config = SimConfig { threads, overlap: true, water_every: 1 };
+        let mut kept = Sim::ambient(world, flora, fauna, config);
+        assert!(kept.fauna_mut().set_controller(id, Box::new(CueReader(offset))));
+        for _ in 0..at {
+            kept.step();
+        }
+        kept.with_layers_mut(|world, flora, _| match founder {
+            Founder::Blind => assert!(flora.deposit(site, Deposit { kind: DepositKind::Litter, organic: 1.0, mineral: 0.01, energy: 2.0 })),
+            Founder::Capgnawer => {
+                let wood = flora.config().species(Species::Glowcap).wood_max;
+                assert!(flora.apply(world, Command::Seed { x: 8, z: 6, species: Species::Glowcap, wood }));
+            }
+            Founder::RippleSnail => {
+                world.apply(WorldCommand::AddWater { x: 8, y: TOP + 1, z: 6, volume_m3: world.config().voxel_volume() });
+                assert!(flora.seed_film(world) > 0);
+                world.apply(WorldCommand::RemoveWater { x: 8, y: TOP + 1, z: 6, volume_m3: world.config().voxel_volume() });
+                assert!(flora.view().edible_film_at(site) > 0.0);
+            }
+            _ => unreachable!(),
+        });
+        let b = bytes(&kept);
+        let (w, f, a) = saved::decode(&b.0, &b.1, &b.2, &[]).unwrap();
+        let mut loaded = Sim::ambient(w, f, a, config);
+        assert!(loaded.fauna_mut().set_controller(id, Box::new(CueReader(offset))));
+        assert!(bytes(&loaded) == b, "{module} checkpoint before the first step");
+        kept.fauna_mut().start_tap();
+        loaded.fauna_mut().start_tap();
+        for t in at + 1..=at + 21 {
+            kept.step();
+            loaded.step();
+            let want = bytes(&kept);
+            assert!(bytes(&loaded) == want, "{module} bytes differ at tick {t} after save at {at}, {threads} threads");
+            assert_eq!(kept.fauna().tap().unwrap().stream(id), loaded.fauna().tap().unwrap().stream(id), "{module} sample at {t}");
+            if threads == 1 {
+                serial.push(want);
+            } else {
+                assert!(serial[t - at - 1] == want, "{module} differs across threads at {t}");
+            }
+        }
+        let reads = kept.fauna().tap().unwrap().stream(id).expect("the controller sampled");
+        assert!(reads.iter().any(|s| s.observation[offset] > 0.0), "{module} reached the receptor");
+    }
 }
 
 /// A reader across the write, with a flowering wall and a flying forager.
@@ -198,6 +292,15 @@ fn check_render_share_saves(threads: usize) {
         }
     }
 }
+
+#[test]
+fn load_equal_detritus_reader() { cue_load(Founder::Blind, "Chem(detritus)", 4); }
+
+#[test]
+fn load_equal_fungal_reader() { cue_load(Founder::Capgnawer, "Chem(fungal)", 9); }
+
+#[test]
+fn load_equal_film_reader() { cue_load(Founder::RippleSnail, "Chem(film)", 4); }
 
 #[test]
 fn held_render_saves_1_thread() {

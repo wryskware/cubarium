@@ -174,7 +174,7 @@ pub use recipe::{
 pub use snapshot::SchemaMismatch;
 pub use viability::{BandResult, PoreBand, Viability, ViabilitySpec};
 pub use world::{
-    CellEdit, Command, Committed, SETTLE_REST, SETTLE_WINDOW, Settle, VoxelView, World, default_threads,
+    CellEdit, Command, Committed, PassageStamp, SETTLE_REST, SETTLE_WINDOW, Settle, VoxelView, World, default_threads,
     set_thread_override, thread_override,
 };
 

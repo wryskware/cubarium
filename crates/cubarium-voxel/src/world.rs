@@ -223,6 +223,20 @@ pub struct VoxelView<'a> {
     free_journal: Option<&'a crate::water_journal::WaterJournal>,
 }
 
+/// Lets a layer saving independently of the world omit a map invalidated by
+/// a passage edit. The overlap reader shares its live world's revision.
+#[derive(Clone, Debug)]
+pub struct PassageStamp {
+    revision: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    at: u64,
+}
+
+impl PassageStamp {
+    pub fn current(&self) -> bool {
+        self.at == self.revision.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
 impl<'a> VoxelView<'a> {
     /// Runtime world identity and terrain revision for caches of material-derived data.
     /// A clone or decoded world has a fresh identity; a terrain-only view has none.
@@ -235,6 +249,11 @@ impl<'a> VoxelView<'a> {
     /// door. `None` for a terrain-only view, like [`VoxelView::terrain_cache_key`].
     pub fn solid_cache_key(&self) -> Option<(u64, u64)> {
         self.sky_memo.map(|memo| (memo.id, self.solid_version))
+    }
+
+    /// Watch the passage geometry this view reads, including after the borrow ends.
+    pub fn passage_stamp(&self) -> Option<PassageStamp> {
+        Some(PassageStamp { revision: self.sky_memo?.passage_revision.clone(), at: self.solid_version })
     }
 
     /// The cells whose passage class changed after solid version `v`, oldest first, or `None`
@@ -1315,6 +1334,7 @@ pub(crate) struct SkyMemo {
     /// Runtime identity for terrain-derived caches held by readers of this world.
     id: u64,
     data: std::sync::Arc<SkyMemoData>,
+    passage_revision: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 struct SkyMemoData {
@@ -1346,6 +1366,7 @@ impl Default for SkyMemo {
         static NEXT_ID: AtomicU64 = AtomicU64::new(1);
         SkyMemo {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            passage_revision: Default::default(),
             data: std::sync::Arc::new(SkyMemoData {
                 version: std::sync::atomic::AtomicU64::new(u64::MAX),
                 slots: std::sync::OnceLock::new(),
@@ -1357,7 +1378,10 @@ impl Default for SkyMemo {
 
 impl Clone for SkyMemo {
     fn clone(&self) -> Self {
-        SkyMemo::default()
+        let memo = SkyMemo::default();
+        let revision = self.passage_revision.load(std::sync::atomic::Ordering::Relaxed);
+        memo.passage_revision.store(revision, std::sync::atomic::Ordering::Relaxed);
+        memo
     }
 }
 
@@ -1384,6 +1408,7 @@ impl SkyMemo {
     /// runtime identity: its external terrain caches still belong to that world.
     pub(crate) fn share_from(&mut self, live: &Self) {
         self.data = live.data.clone();
+        self.passage_revision = live.passage_revision.clone();
     }
 
     fn slot(&self, version: u64, config: &Config, i: usize) -> Option<&std::sync::atomic::AtomicU64> {
@@ -2539,7 +2564,9 @@ impl World {
         if !edits.is_empty() {
             let old = self.terrain_version;
             self.terrain_version += 1;
-            self.solid_log.commit(&self.config, self.terrain_version, edits);
+            if self.solid_log.commit(&self.config, self.terrain_version, edits) {
+                self.sky_memo.passage_revision.store(self.solid_version(), std::sync::atomic::Ordering::Relaxed);
+            }
             self.sky_memo.follow(&self.config, old, self.terrain_version, edits);
         }
         Committed {
