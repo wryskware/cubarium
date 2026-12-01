@@ -341,6 +341,12 @@ fn vanish_device_pose_batch_stages_models_and_uses_the_last_samples_lists() {
     use crate::sink::gpu::voxel::FineAnimal;
 
     let _queues = crate::sink::gpu::light::preview_queues();
+
+    // FIX4: the renderers, then the shared device, are let go before the process ends, on a
+
+    // failure too: a device kept past the test crashed or hung its exit in the driver.
+
+    let _device = crate::sink::gpu::GpuShutdownGuard;
     let device = crate::sink::gpu::open_device().expect("the assigned device");
     if std::env::var("MESA_VK_DEVICE_SELECT").as_deref() == Ok("10de:2b85!") {
         assert_eq!(device.adapter.get_info().device, 0x2b85);
@@ -349,6 +355,9 @@ fn vanish_device_pose_batch_stages_models_and_uses_the_last_samples_lists() {
     let rig = Rig::new(&c);
     let mut host = super::independent::hosted();
     Arc::get_mut(&mut host.shared).unwrap().cfg.light.emission = true;
+    // The baked models, found from this crate (the default `models_dir` is relative, and a
+    // test runs in the crate's folder): with the glyphs a Lanternjaw carries no lure to emit.
+    Arc::get_mut(&mut host.shared).unwrap().cfg.models_dir = crate::manifest_dir().join("../../assets/voxel-models");
     let mut hook = host.hook();
     let tick = rig.world.tick();
     hook.installed(&rig.world, &rig.flora, &rig.fauna, cubarium_session::HookClock {
@@ -397,6 +406,9 @@ fn vanish_device_pose_batch_stages_models_and_uses_the_last_samples_lists() {
     lantern.founder = Some(Founder::Lanternjaw);
     lantern.founder_state.lure = 1.0;
     lantern.state = State::Walking;
+    // Mid-depth: the ring's z walls drop an emitter cell past them, and at the rig's grazer
+    // (z 1.5 voxels) the lure's cell falls outside the world (no emitter at all).
+    lantern.pose.z = f64::from(c.depth) / 2.0 * c.voxel_m;
     roster.push(lantern.clone());
     let mut added = producer.build(generation, 4, tick, Instant::now(), FaunaView { animals: &roster, ..view });
     assert!(added.revision > old_revision, "fixture: new model data");
@@ -424,21 +436,29 @@ fn vanish_device_pose_batch_stages_models_and_uses_the_last_samples_lists() {
     for _ in 0..6 {
         host.shared.present(true).unwrap();
     }
-    let guard = host.shared.sink.lock().unwrap();
-    let st = guard.as_ref().unwrap();
+    let mut guard = host.shared.sink.lock().unwrap();
+    let st = guard.as_mut().unwrap();
     assert_eq!(st.poses.sequence(), 5);
     assert!(st.models_submitted >= removed.revision, "the new model was submitted before playback");
     assert_eq!(st.sink.packer.fine_animals, removed.fine);
     assert!(st.sink.feed_world.as_ref().unwrap().animal_emitters.is_empty(), "no earlier emitter survives the release");
     let (_, drawn) = st.free_figures.back().expect("a submitted frame");
-    let faded = drawn.figures.iter().any(|f| f.id == lantern.id);
-    if !faded && let Some(dir) = std::env::var_os("CUBARIUM_VANISH_DUMP")
-        && let Some(frame) = host.take_frame()
-    {
-        let path = std::path::Path::new(&dir).join("pose-batch-departure.png");
-        let img = crate::voxel::textures::Image { w: frame.width, h: frame.height, rgba: frame.rgba };
-        crate::voxel::textures::write_png(&path, &img).expect("the picture written");
-    }
-    assert!(faded, "running departure fades");
     assert!(drawn.figures.iter().all(|f| (f.first + f.count) as usize <= st.models_submitted));
+    // The Lanternjaw came in the still sample and left in the running one after it, and the
+    // two were played in one frame (its model was not yet uploaded at the first call): no
+    // frame ever showed it. The parent's ruling (2026-12-01): an animal no frame drew need not
+    // appear just to fade. So it is never drawn at all, or drawn only as a fade: from the
+    // frame clock now on, its alpha never rises, and once any fade is over it is gone (never
+    // standing whole). An animal a frame did draw and that leaves while the world runs always
+    // fades: the queue's tests hold that.
+    let t0 = st.poses.time(Instant::now(), 0.0).expect("a played sample");
+    let mut probe = st.sink.figure_track.clone().expect("the figure track");
+    let mut last = f32::INFINITY;
+    for dt in [0.0, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 64.0, 256.0, 1.0e4] {
+        let alpha = probe.frame(t0 + dt, None, &removed.models).0.figures.iter()
+            .find(|f| f.id == lantern.id).map_or(0.0, |f| f.alpha);
+        assert!(alpha <= last, "the unseen Lanternjaw's alpha rose to {alpha} at +{dt} (from {last}): it was drawn coming in");
+        last = alpha;
+    }
+    assert_eq!(last, 0.0, "the unseen Lanternjaw is left standing after any fade");
 }

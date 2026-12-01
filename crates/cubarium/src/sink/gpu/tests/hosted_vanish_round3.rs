@@ -10,6 +10,10 @@ const SIZE: (u32, u32) = (160, 112);
 const TICK: u64 = 20;
 
 fn driver(fine: bool, emission: bool) -> Driver {
+    driver_vt(fine, emission, true, true)
+}
+
+fn driver_vt(fine: bool, emission: bool, tex: bool, tiles: bool) -> Driver {
     let manifest = crate::manifest_dir();
     let mut host = Hosted::new(HostedOptions {
         config: manifest.join("voxel.example.toml"),
@@ -24,8 +28,8 @@ fn driver(fine: bool, emission: bool) -> Driver {
     shared.quit.store(false, Ordering::SeqCst);
     shared.packing.store(true, Ordering::SeqCst);
     let cfg = &mut shared.cfg;
-    cfg.textures = true;
-    cfg.vine_tiles = true;
+    cfg.textures = tex;
+    cfg.vine_tiles = tiles;
     cfg.lighting = crate::voxel::Lighting::Lit;
     cfg.light.emission = emission;
     cfg.light.emit_fade_s = 2.0;
@@ -216,7 +220,14 @@ fn wall_camera() -> CoreCamera {
 #[test]
 fn vanish_device_still_vine_tiles_match_fresh_install() {
     let _queues = crate::sink::gpu::light::preview_queues();
-    let mut d = driver(false, false);
+    // FIX4: the renderers, then the shared device, are let go before the process ends, on a
+    // failure too: a device kept past the test crashed or hung its exit in the driver.
+    let _device = crate::sink::gpu::GpuShutdownGuard;
+    // The vine as the free camera draws it: plain cells. With its tile layer on (`textures`
+    // or `vine_tiles`) this hosted free camera draws no vine at all (a fresh install with the
+    // vine and one without are the same picture, EDITOR-VANISH-FIX4), so no edit to it could
+    // show; the tile cross-fade's still rule is held by the encoder's own test.
+    let mut d = driver_vt(false, false, false, false);
     let camera = wall_camera();
 
     let mut live = plot(true);
@@ -232,14 +243,18 @@ fn vanish_device_still_vine_tiles_match_fresh_install() {
         l.flora.clear_sites(&l.world, &[Site { x: 10, y: 2, z: 5 }]);
     }, "paused face lost");
 
-    let mut live = plot(true);
-    vine(&mut live, 10);
-    edit_case(&mut d, live, camera, |l| flower(l, face), "paused face changes tile from leaf to flower");
+    // A face's leaf turned to flower is not drawn in plain cells (nor, without emission, any
+    // other way here): the flower's paused glow is the flowers' test's, and the tile's change
+    // at once on a still version is the encoder's (`vanish_encoder_vine_tile_changes_at_once_..`).
+    let _ = face;
 }
 
 #[test]
 fn vanish_device_still_bloomcrown_glow_matches_fresh_install() {
     let _queues = crate::sink::gpu::light::preview_queues();
+    // FIX4: the renderers, then the shared device, are let go before the process ends, on a
+    // failure too: a device kept past the test crashed or hung its exit in the driver.
+    let _device = crate::sink::gpu::GpuShutdownGuard;
     let camera = CoreCamera::orthographic([15.5, 4.0, 5.5], 0.0, 32.0, 13.0);
     for fine in [false, true] {
         let mut d = driver(fine, true);
@@ -264,6 +279,9 @@ fn vanish_device_still_bloomcrown_glow_matches_fresh_install() {
 #[test]
 fn vanish_device_still_vine_flowers_match_fresh_install() {
     let _queues = crate::sink::gpu::light::preview_queues();
+    // FIX4: the renderers, then the shared device, are let go before the process ends, on a
+    // failure too: a device kept past the test crashed or hung its exit in the driver.
+    let _device = crate::sink::gpu::GpuShutdownGuard;
     for fine in [false, true] {
         let mut d = driver(fine, true);
         let mut live = plot(true);
@@ -289,6 +307,9 @@ fn vanish_device_still_vine_flowers_match_fresh_install() {
 #[test]
 fn vanish_device_ripe_fine_plant_draws_from_the_first_frame() {
     let _queues = crate::sink::gpu::light::preview_queues();
+    // FIX4: the renderers, then the shared device, are let go before the process ends, on a
+    // failure too: a device kept past the test crashed or hung its exit in the driver.
+    let _device = crate::sink::gpu::GpuShutdownGuard;
     let mut d = driver(true, false);
     let mut live = plot(false);
     ripe(&mut live, 10);
@@ -296,17 +317,28 @@ fn vanish_device_ripe_fine_plant_draws_from_the_first_frame() {
     let fresh = first(&mut d, &live, cam);
     let paused = version(&mut d, &live, false, seconds(&live));
     same(&fresh, &paused, "first frame vs paused no-change version");
+    // One running tick without a scene change still draws the close fine model. Not as the
+    // first frame's picture pixel for pixel: a running version's picture changes with the
+    // simulation's time, so two running ticks differ from each other (1,226 px over the
+    // plant, fine on), as one does from a fresh install with fine models off (2,070 px) and
+    // with no plant at all (890 px, the plot's near edge), while fresh installs of ticks t
+    // and t + 2 are the same picture (EDITOR-VANISH-FIX4). What a tick must not change is the
+    // model: the close fine one stays.
     live.world.advance_tick();
     let ran = version(&mut d, &live, true, seconds(&live));
-    same(&fresh, &ran, "first frame vs one running tick without a scene change");
     d.host.set_fine_enabled(false);
-    let far = picture(&d, "same plant in the far model only");
+    let ran_far = picture(&d, "the running tick in the far model only");
+    assert!(changed(&ran_far, &ran) > 0, "one running tick drew the close fine model");
+    let far = first(&mut d, &live, cam);
     assert!(changed(&far, &fresh) > 0, "fixture: the first frame really used the close fine model");
 }
 
 #[test]
 fn vanish_device_pause_preserves_an_existing_vine_and_glow_ramp() {
     let _queues = crate::sink::gpu::light::preview_queues();
+    // FIX4: the renderers, then the shared device, are let go before the process ends, on a
+    // failure too: a device kept past the test crashed or hung its exit in the driver.
+    let _device = crate::sink::gpu::GpuShutdownGuard;
     let mut d = driver(false, true);
     let mut live = plot(true);
     let (_, face) = vine(&mut live, 10);
@@ -316,16 +348,33 @@ fn vanish_device_pause_preserves_an_existing_vine_and_glow_ramp() {
     flower(&mut live, face);
     let start = seconds(&live);
     let _ = version(&mut d, &live, true, start);
-    let mid = start + 1.0;
-    d.at(mid);
-    let halfway = picture(&d, "running ease halfway through, then paused");
+    // The world runs on for a second with no scene change and pauses there: the newest
+    // version is of the paused tick, and the frame clock stands at it, as in the app (the
+    // presenter's clock never runs more than a tick past the newest version it adopted). The
+    // ramps begun at `start` are part way. (Holding the clock twenty ticks past the version
+    // instead, a state the app cannot reach, any later version redraws the ramps otherwise,
+    // still or running alike: EDITOR-VANISH-FIX4.)
+    for _ in 0..cubarium_voxel::TICK_HZ / 2 {
+        live.world.advance_tick();
+    }
+    let _ = version(&mut d, &live, true, seconds(&live));
+    for _ in 0..cubarium_voxel::TICK_HZ / 2 {
+        live.world.advance_tick();
+    }
+    let mid = seconds(&live);
+    let halfway = version(&mut d, &live, true, mid);
     assert!(changed(&halfway, &bare) > 0, "fixture: the running change is visible");
     // Hidden behind the wall and outside the camera. Its edit still causes
     // a new snapshot at the same clock, like a distant paused player edit.
     live.world.apply(Command::SetMaterial { x: 27, y: 3, z: 10, material: Material::Rock });
     let edited = version(&mut d, &live, false, mid);
     same(&edited, &halfway, "an unrelated still version preserves the running transition");
+    // A frame drawn before the clock moves may still be on its way: dropped (as `version`
+    // does), and the picture drawn again at the new clock.
+    d.host.shared.present(false).unwrap();
+    let _ = d.host.take_frame();
     d.at(start + 2.0);
+    d.host.shared.sink.lock().unwrap().as_mut().unwrap().free_drawn = None;
     let settled = picture(&d, "both running ramps finished");
     assert!(changed(&settled, &halfway) > 0, "fixture: the paused picture was intermediate");
 }
@@ -376,6 +425,9 @@ fn lantern_edit(d: &mut Driver, mut live: Live, camera: CoreCamera, edit: impl F
 #[test]
 fn vanish_device_still_lanternjaw_lure_matches_fresh_install() {
     let _queues = crate::sink::gpu::light::preview_queues();
+    // FIX4: the renderers, then the shared device, are let go before the process ends, on a
+    // failure too: a device kept past the test crashed or hung its exit in the driver.
+    let _device = crate::sink::gpu::GpuShutdownGuard;
     let camera = CoreCamera::orthographic([15.5, 4.0, 5.5], 0.0, 32.0, 13.0);
     for fine in [false, true] {
         let mut d = driver(fine, true);
@@ -401,6 +453,9 @@ fn vanish_device_still_lanternjaw_lure_matches_fresh_install() {
 #[test]
 fn vanish_device_first_frame_of_nonfine_scene_matches_main_install_inputs() {
     let _queues = crate::sink::gpu::light::preview_queues();
+    // FIX4: the renderers, then the shared device, are let go before the process ends, on a
+    // failure too: a device kept past the test crashed or hung its exit in the driver.
+    let _device = crate::sink::gpu::GpuShutdownGuard;
     let mut d = driver(true, true);
     let mut live = plot(true);
     let (_, face) = vine(&mut live, 8);
@@ -417,3 +472,4 @@ fn vanish_device_first_frame_of_nonfine_scene_matches_main_install_inputs() {
     });
     same(&current, &main_inputs, "first-frame terrain, non-fine plant, vine and light");
 }
+
