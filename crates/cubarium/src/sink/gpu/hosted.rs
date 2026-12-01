@@ -722,6 +722,7 @@ pub struct HostedFrame {
     /// overview's.
     pub free: bool,
     /// Recorded with the submitted pixels for headless comparisons.
+    pub capture_day: Option<[f32; 3]>,
     pub capture_view: Option<(CoreCamera, cubarium_gpu::wgpu_backend::render_core::SunPath)>,
     /// The viewer's animal controls this frame was drawn with ([`Hosted::set_highlight`],
     /// and the motion [`Hosted::figure_motion`] reports drawn): frames are handed over
@@ -792,6 +793,8 @@ pub struct HostedStats {
     /// STEP4-MEASURE: cumulative GPU ms of the free plant pass's parts ([`PLANT_PASS_NAMES`]),
     /// over the same `pass_free_n` frames.
     pub plant_passes: [f64; PLANT_PASS_NAMES.len()],
+    /// Largest single-frame sum of the four sun-map GPU passes in the measurement window.
+    pub shadow_map_max_ms: f64,
     /// FREE-CAM-OOM: free frames whose allocations failed (not submitted; the fit stepped
     /// down), and the fit's step now (0: full settings; see [`free_cam::FreeFit`]).
     pub free_faults: u64,
@@ -1866,6 +1869,8 @@ impl Shared {
     /// Resolve the presentation config for the free camera.
     fn free_look(&self) -> CoreLook {
         let mut look = free_cam::app_look();
+        look.shadow_growth_steps = self.cfg.light.shadow_growth_steps;
+        look.shadow_tile_texels = self.cfg.light.shadow_tile_texels;
         look.shadow_tiles_per_frame = self.cfg.light.shadow_tiles_per_frame;
         look.shadow_drift_texels = self.cfg.light.shadow_drift_texels;
         look.shadow_ground_mask = self.cfg.light.shadow_ground_mask;
@@ -2109,6 +2114,7 @@ impl Shared {
             let view_x = self.controls.lock().map_or(0, |c| c.view_x);
             let figures = st.sink.figures_on();
             let (highlight, motion) = self.apply_figure_controls(st);
+            st.sink.renderer.capture_day = None;
             let t = self.draw_clocks(st);
             if figures && let Ok(mut f) = self.figures.lock() {
                 *f = Some(st.sink.figure_pick());
@@ -2301,6 +2307,7 @@ impl Shared {
                     }
                     s.passes[29] += t.figure_cube_sun;
                     let plants = [t.plant_vis, t.plant_cull, t.plant_plan, t.plant_jobs, t.plant_shade];
+                    s.shadow_map_max_ms = s.shadow_map_max_ms.max(t.sun_map_ms.iter().sum());
                     for (acc, ms) in s.plant_passes.iter_mut().zip(plants.into_iter().chain(t.sun_map_ms)) {
                         *acc += ms;
                     }
@@ -2422,6 +2429,7 @@ impl Shared {
         }
         // CORE-FIGURE-CONTROLS: the core draws the animals with the viewer's settings too.
         let figure_controls = self.apply_figure_controls(st);
+        st.sink.renderer.capture_day = fs.look.capture_day;
         let t = self.draw_clocks(st);
         let drawn_figures = st.sink.figures_on().then(|| st.sink.figure_pick());
         let version = st.sink.renderer.content_version();
@@ -2451,11 +2459,13 @@ impl Shared {
         // RB-UNTANGLE-3 (Astra P1.1): meshes still waiting for the core, or a whole volume
         // still going up in slices, keep the frames coming (a still camera on a paused world
         // included) until they are in.
-        let owed_work = st.sink.mesh_work_pending() || st.sink.renderer.slicing() || st.sink.feed_owed();
+        let shadow_work = st.sink.core.as_ref().is_some_and(|(c,_)| c.shadow_work_pending());
+        let owed_work = shadow_work || st.sink.mesh_work_pending() || st.sink.renderer.slicing() || st.sink.feed_owed();
         let mut tried = pace::Try::Idle;
         if st.free_drawn != Some(key) || fine_fading || owed_work {
             let upload = st.free_uploaded != Some(version);
             let lit = !st.sink.light_pending() && !st.sink.light_fading();
+            let day_ready = fs.look.capture_day.is_none() || st.sink.renderer.capture_sun_is_bound();
             let meta = FreeMeta {
                 frame: HostedFrame {
                     width: size.0,
@@ -2471,6 +2481,7 @@ impl Shared {
                     tick: t.floor() as u64,
                     generation: st.generation,
                     free: true,
+                    capture_day: fs.look.capture_day.filter(|_| day_ready),
                     capture_view: Some((cam, fs.look.sun)),
                     highlight: figure_controls.0,
                     motion: figure_controls.1,
@@ -2565,7 +2576,7 @@ impl Shared {
                     st.free_uploaded = Some(version);
                 }
                 // An owed upload draws again next pass, with the world.
-                st.free_drawn = (!sub.upload_owed).then_some(key);
+                st.free_drawn = (!sub.upload_owed && day_ready).then_some(key);
                 // ASTRA D4: the frame carries the pick under the cursor.
                 st.free_picked = sub.probed.then_some(fs.pointer);
                 st.sink.frames += 1;
@@ -3650,6 +3661,13 @@ impl Hosted {
         self.shared.counts.lock().ok()?.take()
     }
 
+    /// Begin a bench window under the same lock that retires GPU timestamp samples.
+    pub fn begin_shadow_measurement(&self) -> HostedStats {
+        let mut stats = self.shared.stats.lock().expect("presenter stats");
+        stats.shadow_map_max_ms = 0.;
+        *stats
+    }
+
     /// What the presenter has spent so far.
     pub fn stats(&self) -> HostedStats {
         // RB-UNTANGLE: never the renderer's lock (the presenter publishes its part each pass):
@@ -3673,6 +3691,38 @@ impl Hosted {
         let p = st.sink.renderer.params();
         let texels = feed.world().read_volume(&st.sink.gpu, st.sink.renderer.volume_texture())?;
         Ok(Some(([p.width, p.height, p.depth], st.sink.staged_tick(), feed.settled(), bytemuck::cast_slice(&texels).to_vec())))
+    }
+
+    /// Replay the ground-cover switch A/B/A on the same bound world, pose, water and camera.
+    pub fn shadow_ground_pair(&self, cam: CoreCamera, size: (u32,u32)) -> Result<Vec<Vec<u8>>> {
+        use cubarium_gpu::wgpu_backend::render_core::SunPath;
+        let mut guard = self.shared.sink.lock().map_err(|_| anyhow::anyhow!("renderer lock poisoned"))?;
+        let st = guard.as_mut().ok_or_else(|| anyhow::anyhow!("no installed renderer"))?;
+        let (_, _, mut look, ..) = st.free_drawn.ok_or_else(|| anyhow::anyhow!("no completed free view"))?;
+        let sink = &mut st.sink;
+        let feed = sink.feed_world.as_ref().ok_or_else(|| anyhow::anyhow!("no plant feed"))?.shadow_feed();
+        let (core,_) = sink.core.as_mut().ok_or_else(|| anyhow::anyhow!("no render core"))?;
+        let view = cam.view(size);
+        let mut images = Vec::new();
+        for include_ground in [true,false,true] {
+            look.sun = SunPath::Cached { include_ground, filtered: false };
+            core.sync_shadow_feed(feed,look);
+            loop {
+                let (rgba,_) = core.render(&sink.gpu,&sink.renderer,&view,look,size)?;
+                if !core.shadow_work_pending() { images.push(rgba); break; }
+            }
+        }
+        st.free_drawn = None;
+        Ok(images)
+    }
+
+    /// Single frozen-frame inventory for the ground-cover shadow comparison.
+    pub fn shadow_species_counts(&self) -> Result<Vec<[u64; 3]>> {
+        let guard = self.shared.sink.lock().map_err(|_| anyhow::anyhow!("renderer lock poisoned"))?;
+        let st = guard.as_ref().ok_or_else(|| anyhow::anyhow!("no installed renderer"))?;
+        let feed = st.sink.feed_world.as_ref().ok_or_else(|| anyhow::anyhow!("no published plant feed"))?;
+        let volume = feed.world().read_volume(&st.sink.gpu, st.sink.renderer.volume_texture())?;
+        feed.shadow_feed().shadow_species_counts(&st.sink.gpu, &volume, st.sink.renderer.sun_direction())
     }
 
     /// Headless capture only. Keep the installed renderer locked across both arms so

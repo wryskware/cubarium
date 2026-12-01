@@ -16,11 +16,32 @@ pub(crate) struct Frame {
     pub(crate) window: Option<SunWindow>,
     pub(crate) side: u32,
     pub(crate) mode: u32,
+    pub(crate) receiver_axes: Option<(Vec<bool>, Vec<bool>)>,
     coarse: bool,
     pub(super) laps: Vec<(i32, i32)>,
 }
 
 impl Frame {
+    /// Project the complete caster bounds onto the same receiver tiles as the retained depths.
+    pub(crate) fn reaches(&self, lo: [f32; 3], hi: [f32; 3]) -> bool {
+        let Some((xs, zs)) = &self.receiver_axes else { return true };
+        let win = self.window.unwrap();
+        let axis = |i: usize, slope: f32, origin: f32, scale: f32, active: &[bool]| {
+            let a = slope*lo[1];
+            let b = slope*hi[1];
+            let k = scale * active.len() as f32 / self.side as f32;
+            let begin = ((lo[i]-a.max(b)-origin)*k).floor().max(0.) as usize;
+            let end = (((hi[i]-a.min(b)-origin)*k).ceil().max(0.) as usize).min(active.len());
+            begin < end && active[begin..end].iter().any(|&v| v)
+        };
+        axis(0,win.a,win.x0,win.kx,xs) && axis(2,win.b,win.z0,win.kz,zs)
+    }
+
+    pub(crate) fn sphere_reaches(&self, c: [f32;3], radius: f32, dx: f32, dz: f32) -> bool {
+        let centre = [c[0]+dx,c[1],c[2]+dz];
+        self.reaches(centre.map(|n| n-radius),centre.map(|n| n+radius))
+    }
+
     pub(crate) fn new(
         path: SunPath,
         (w, h, d): (u32, u32, u32),
@@ -79,6 +100,7 @@ impl Frame {
                 2
             },
             coarse,
+            receiver_axes: None,
             laps,
         })
     }
@@ -247,6 +269,8 @@ impl Pipelines {
         mark: &impl Fn(&mut wgpu::CommandEncoder, u32),
     ) -> Result<()> {
         let win = r.window.unwrap();
+        let mut terrain_quads = 0u64;
+        let mut figure_cubes = 0u64;
         let (w, h, d) = life.world_size;
         let sx = 2. * win.kx / r.side as f32;
         let sz = -2. * win.kz / r.side as f32;
@@ -278,11 +302,11 @@ impl Pipelines {
                         0.,
                     ];
                     pass.set_immediates(0, bytemuck::cast_slice(&u));
-                    mesh.draw_sun(
+                    terrain_quads += mesh.draw_sun(
                         &mut pass,
                         &vp,
                         [x as f32 * w as f32, z as f32 * d as f32],
-                        _top as u32,
+                        _top as u32, |lo, hi| r.reaches(lo, hi),
                     );
                 }
             }
@@ -361,6 +385,8 @@ impl Pipelines {
                 continue;
             }
             for &(x, z) in &r.laps {
+                if packed.reach.get(tile as usize).is_some_and(|&(c,radius)| !r.sphere_reaches(c,radius,x as f32*w as f32,z as f32*d as f32)) { continue; }
+                figure_cubes += u64::from(count);
                 let push = FigurePush {
                     k: [tile as i32, fig as i32, x, z],
                     atlas: [0.; 4],
@@ -371,6 +397,9 @@ impl Pipelines {
         }
         if let Some(f) = &life.fine {
             f.draw_sun(&mut pass);
+        }
+        if cached && std::env::var_os("CUBARIUM_SHADOW_COUNTS").is_some() {
+            eprintln!("shadow_dynamic terrain_quads={terrain_quads} figure_cubes={figure_cubes} fine_faces={}", life.fine.as_ref().map_or(0, |f| f.sun_faces()));
         }
         Ok(())
     }

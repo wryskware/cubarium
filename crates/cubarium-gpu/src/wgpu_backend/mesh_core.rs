@@ -2951,7 +2951,8 @@ impl MeshCore {
     }
 
     /// All live terrain quads, including ones outside the eye frustum.
-    pub(crate) fn draw_sun(&self, pass: &mut wgpu::RenderPass<'_>, vp: &[[f32;4];4], lap: [f32;2], top: u32) {
+    pub(crate) fn draw_sun(&self, pass: &mut wgpu::RenderPass<'_>, vp: &[[f32;4];4], lap: [f32;2], top: u32, reaches: impl Fn([f32;3],[f32;3]) -> bool) -> u64 {
+        let mut count = 0;
         pass.set_vertex_buffer(0, self.positions.slice(..));
         pass.set_index_buffer(self.quad_index.slice(..), wgpu::IndexFormat::Uint16);
         let [nx,ny,_] = self.solid.chunk_dims();
@@ -2959,11 +2960,14 @@ impl MeshCore {
             let i = i as u32;
             let cell = [(i/ny)%nx, i%ny, i/(ny*nx)].map(|c| (c*CHUNK) as f32);
             let lo = [cell[0] + lap[0],cell[1],cell[2] + lap[1]];
-            if cell[1] >= top as f32 || !in_view(vp,lo,lo.map(|v| v + CHUNK as f32)) { continue; }
+            let hi = lo.map(|v| v + CHUNK as f32);
+            if cell[1] >= top as f32 || !in_view(vp,lo,hi) || !reaches(lo,hi) { continue; }
+            count += u64::from(slot.quads);
             for at in (0..slot.quads).step_by(MAX_QUADS as usize) {
                 pass.draw_indexed(0..6 * (slot.quads - at).min(MAX_QUADS), (slot.base + 4 * at) as i32, 0..1);
             }
         }
+        count
     }
 
     /// The draws for `view`: each lap in view, and its chunk columns in view, merged where

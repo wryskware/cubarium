@@ -194,6 +194,7 @@ impl LifeFeed {
         // written by expansion, captures, claims and the back revision's plant bytes.
         let _p = plant_meter::part("freeze_clone");
         let mut back = self.clone();
+        back.shadow_changes = Default::default();
         drop(_p);
         let _p = plant_meter::part("freeze_buffers");
         rows.hand_rows_to(&mut back.ranges);
@@ -392,6 +393,8 @@ impl LifeFeed {
             dirty_columns: stage.columns.into_iter().collect(),
         };
         back.planes.publish(&mut self.planes);
+        back.shadow_changes = self.shadow_changes.clone();
+        back.publish_shadow_changes();
         back.revision = self.revision + 1;
         back.last_frame = self.last_frame;
         back.queued = std::mem::take(&mut self.queued);

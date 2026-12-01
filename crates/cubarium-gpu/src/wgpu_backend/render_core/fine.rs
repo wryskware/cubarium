@@ -260,6 +260,8 @@ impl FineFrame {
         self.sun.as_ref().map(|s| s.window)
     }
 
+    pub(super) fn sun_faces(&self) -> u64 { self.sun.as_ref().map_or(0, |s| s.faces) }
+
     /// MODELS-SHADOW: the casting entries into an open pass over the sun map.
     pub(super) fn draw_sun(&self, pass: &mut wgpu::RenderPass<'_>) {
         let Some(sun) = &self.sun else { return };
@@ -1169,6 +1171,7 @@ impl FinePass {
                 win.laps(*c, *r, w, d, p.wrap_z, &mut laps);
                 let (first_face, faces, skin) = self.models[*m].levels[*level as usize];
                 for &(sx, sz) in &laps {
+                    if raster.is_some_and(|map| !map.sphere_reaches(*c,*r,sx,sz)) { continue; }
                     if entries.len() >= MAX_ENTRIES {
                         break 'casts;
                     }

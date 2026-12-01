@@ -53,9 +53,18 @@ struct Args {
     fps: u32,
     #[arg(long)]
     no_warm: bool,
+    /// Replay the ground-cover knob from the exact same bound terrain, plants and water.
+    #[arg(long)]
+    ground_pair: bool,
     /// Step the simulation through one low-sun hour at a fixed camera for the film.
     #[arg(long)]
     sun_hour: bool,
+    /// Film a configured solar hour over the frozen save, starting at this game hour.
+    #[arg(long, requires = "sun_hour")]
+    sun_start_hour: Option<f64>,
+    /// Game hours to cross in the frozen-day capture (one real-time hour segment is 300 s on World 5).
+    #[arg(long, default_value_t = 1.)]
+    sun_span_hours: f64,
     /// The day clock's wall time, unix seconds: a `local` day clock follows the real time, so
     /// pictures taken minutes apart have the sun in another place unless it is pinned.
     #[arg(long)]
@@ -186,12 +195,12 @@ fn look_of(name: &str) -> &str {
 }
 
 /// Require the requested tick, submitted camera and shadow path in the same returned frame.
-fn frame_at(live: &mut Live, want: &CoreCamera, tick: u64, variant: &str) -> Result<(cubarium::sink::gpu::voxel::hosted::HostedFrame, bool)> {
+fn frame_at(live: &mut Live, want: &CoreCamera, tick: u64, variant: &str, day: Option<[f32; 3]>) -> Result<(cubarium::sink::gpu::voxel::hosted::HostedFrame, bool)> {
     let sun = shadow::path(look_of(variant))?;
     let start = Instant::now();
     loop {
         live.drain();
-        if live.latest.as_ref().is_some_and(|f| f.tick == tick)
+        if live.latest.as_ref().is_some_and(|f| f.tick == tick && f.capture_day == day)
             && let Some((shown,path)) = live.latest.as_ref().and_then(|f| f.capture_view)
             && path == sun
             && live::close(&shown, want, 1e-4)
@@ -210,7 +219,7 @@ fn main() -> Result<()> {
     let mut args = Args::parse();
     args.variants.retain(|v| !v.is_empty());
     args.film.retain(|v| !v.is_empty());
-    ensure!(!args.sun_hour || args.film.len() == 1, "each moving-sun film starts from the saved tick and takes one variant");
+    ensure!(!args.sun_hour || args.sun_start_hour.is_some() || args.film.len() == 1, "each moving-sun film starts from the saved tick and takes one variant");
     let root = std::env::current_dir()?;
     for v in args.variants.iter().chain(args.film.iter()) {
         shadow::edit(look_of(v)).map(drop)?;
@@ -226,6 +235,7 @@ fn main() -> Result<()> {
     };
     eprintln!("shadow_look: day {day}");
     let wood = forest(&world, &flora).context("no plant stands in the save")?;
+    let clock = world.config().day.clone();
     let ticks_per_hour = world.config().day.length_min * 60.0 * f64::from(cubarium_voxel::TICK_HZ) / 24.0;
     let size = (args.width, args.height);
     std::fs::create_dir_all(&args.out)?;
@@ -256,24 +266,42 @@ fn main() -> Result<()> {
             let want = cam.camera(&base);
             let away = CoreCamera { yaw_deg: want.yaw_deg + 0.25, ..want };
             live.host.free_place(away);
-            frame_at(&mut live, &away, tick,v)?;
+            frame_at(&mut live, &away, tick,v,None)?;
             live.host.free_place(want);
-            let (f, on) = frame_at(&mut live, &want, tick,v)?;
+            let (f, on) = frame_at(&mut live, &want, tick,v,None)?;
             let path = args.out.join(format!("{v}-{name}.png"));
             cubarium_gpu::target::write_png(&path, f.width, f.height, &f.rgba)?;
             stills.push(json!({"variant": v, "camera": name, "png": path, "tick": f.tick, "camera_matched": on,
                 "texel_px": cam.texel_px(f.s.max(1), f.height), "s": f.s, "ready_s": waited}));
         }
     }
+    if args.ground_pair {
+        let v = "map_all_cached_ground";
+        ready(&mut live,v,args.ready)?;
+        for (name,cam) in &cams {
+            let want = cam.camera(&base);
+            live.host.free_place(want);
+            frame_at(&mut live,&want,tick,v,None)?;
+            let images = live.host.shadow_ground_pair(want,size)?;
+            for (rgba,tag) in images.iter().zip(["casts","omitted","repeat"]) {
+                cubarium_gpu::target::write_png(&args.out.join(format!("ground-{tag}-{name}.png")),size.0,size.1,rgba)?;
+            }
+        }
+    }
     if !args.variants.is_empty() {
         std::fs::write(args.out.join("stills.json"), serde_json::to_vec_pretty(&json!({"tick": tick, "day": day, "size": [size.0, size.1], "stills": stills}))?)?;
     }
+    if std::env::var_os("CUBARIUM_SHADOW_COUNTS").is_some() {
+        let counts = live.host.shadow_species_counts()?;
+        std::fs::write(args.out.join("plant-counts.json"),serde_json::to_vec(&counts)?)?;
+    }
     for v in &args.film {
+        live.host.free_edit_look(|look| look.capture_day = None);
         let waited = ready(&mut live, v, args.ready)?;
         let far = cams["far"].camera(&base);
         let away = CoreCamera { yaw_deg: far.yaw_deg + 0.25, ..far };
         live.host.free_place(away);
-        frame_at(&mut live, &away, tick,v)?;
+        frame_at(&mut live, &away, tick,v,None)?;
         let motion = if args.sun_hour { "low-sun-hour" } else { "far-orbit" };
         let path = args.out.join(format!("film-{v}-{motion}.mp4"));
         let mut ffmpeg = Command::new("ffmpeg")
@@ -290,13 +318,20 @@ fn main() -> Result<()> {
         let start = Instant::now();
         for i in 0..n {
             let want = if args.sun_hour { far } else { CoreCamera { yaw_deg: far.yaw_deg + 12.0 * i as f32 / args.fps as f32, ..far } };
-            let want_tick = if args.sun_hour {
+            let phase_sample = args.sun_start_hour.map(|hour| {
+                let phase = (hour + args.sun_span_hours * f64::from(i) / f64::from(n.saturating_sub(1).max(1))) / 24.;
+                let (rise, set) = clock.cycle_rise_set();
+                let sun = cubarium_voxel::weather::Sun::at(&clock, phase, rise, set);
+                [sun.phase as f32, sun.daylight as f32, sun.elevation as f32]
+            });
+            if phase_sample.is_some() { live.host.free_edit_look(|look| look.capture_day = phase_sample); }
+            let want_tick = if args.sun_hour && phase_sample.is_none() {
                 let goal = tick + (f64::from(i) * ticks_per_hour / f64::from(n.saturating_sub(1).max(1))).round() as u64;
                 live.pause_at(Some(goal), Duration::from_secs(30))?;
                 goal
             } else { tick };
             live.host.free_place(want);
-            let (f, on) = frame_at(&mut live, &want, want_tick,v)?;
+            let (f, on) = frame_at(&mut live, &want, want_tick,v,phase_sample)?;
             missed += u32::from(!on);
             pipe.write_all(&f.rgba)?;
         }
@@ -304,7 +339,7 @@ fn main() -> Result<()> {
         ensure!(ffmpeg.wait()?.success(), "ffmpeg failed");
         std::fs::write(args.out.join(format!("film-{v}-{motion}.json")), serde_json::to_vec_pretty(&json!({
             "variant": v, "frames": n, "fps": args.fps, "degrees_a_second": if args.sun_hour {0.0} else {12.0}, "frames_not_matched": missed,
-            "ready_s": waited, "seconds_taken": start.elapsed().as_secs_f64(), "tick": tick,
+            "sun_start_hour": args.sun_start_hour, "sun_span_hours": args.sun_span_hours, "real_seconds_per_game_hour": clock.length_min * 60. / 24., "ready_s": waited, "seconds_taken": start.elapsed().as_secs_f64(), "tick": tick,
         }))?)?;
         eprintln!("shadow_look: film {v}: {n} frames, {missed} not matched, {:.1} s", start.elapsed().as_secs_f64());
     }

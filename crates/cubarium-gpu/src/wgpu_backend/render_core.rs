@@ -189,8 +189,12 @@ pub struct CoreLook {
     /// RTX-APP: how the mesh primary's sun ray finds what stops it (the march by default;
     /// the app's [`CoreLook::app`] traces it in hardware where it can).
     pub sun: SunPath,
+    pub shadow_growth_steps: u32,
+    pub shadow_tile_texels: u32,
     pub shadow_tiles_per_frame: u32,
     pub shadow_drift_texels: f32,
+    /// A frozen-world headless capture can replay the configured day separately.
+    pub capture_day: Option<[f32; 3]>,
     pub shadow_ground_mask: u32,
     /// How the body-cube raster samples direct sun. Fine models have their own raster.
     pub figure_sun: FigureSun,
@@ -332,8 +336,11 @@ impl Default for CoreLook {
             water_screen: None,
             water_weather: None,
             sun: SunPath::March,
+            shadow_growth_steps: 4,
+            shadow_tile_texels: 128,
             shadow_tiles_per_frame: 8,
             shadow_drift_texels: 4.,
+            capture_day: None,
             shadow_ground_mask: 20,
             figure_sun: FigureSun::March,
         }
@@ -2455,21 +2462,24 @@ impl RenderCore {
         self.split_plants = on;
     }
 
+    /// A still camera continues rendering until its receiver tiles are complete.
+    pub fn shadow_work_pending(&self) -> bool { self.shadow_cache.as_ref().is_some_and(|c| c.pending) }
+
+    pub fn sync_shadow_feed(&mut self, feed: &super::life_feed::LifeFeed, look: CoreLook) {
+        if let SunPath::Cached { include_ground, filtered } = look.sun {
+            self.shadow_cache.get_or_insert_with(Default::default).sync(feed,self.world_size,
+                if include_ground { 0 } else { look.shadow_ground_mask }, filtered);
+        } else {
+            self.shadow_cache = None;
+        }
+    }
+
     /// **RF-LIFE**: what the plant pass draws from the next frame on, when the renderer's
     /// plants are built with `FEED_LIFE` ([`crate::plants::PlantMotion::feed_life`]): the
     /// GPU expansion's cells and colours ([`super::life_feed::LifeFeed::record_draw`], from
     /// this frame's encoder or an earlier one on the same queue). `None` (or no `FEED_LIFE`)
     /// draws no plants that way. A plant pixel's surface output then names its instance slot
     /// ([`super::life_feed::plant_pick_slot`]).
-    pub fn sync_shadow_feed(&mut self, feed: &super::life_feed::LifeFeed, look: CoreLook) {
-        if let SunPath::Cached { include_ground, .. } = look.sun {
-            self.shadow_cache.get_or_insert_with(Default::default).sync(feed,self.world_size,
-                if include_ground { 0 } else { look.shadow_ground_mask });
-        } else {
-            self.shadow_cache = None;
-        }
-    }
-
     pub fn set_life_draw(&mut self, draw: Option<super::life_feed::LifeDraw>) {
         self.life.life_draw = draw;
     }
@@ -2860,8 +2870,8 @@ impl RenderCore {
             let (active,map,counts) = self.shadow_cache.get_or_insert_with(Default::default)
                 .update(gpu,encoder,renderer,world,&self.life,view,r,look,top)?;
             if std::env::var_os("CUBARIUM_SHADOW_COUNTS").is_some() {
-                eprintln!("shadow_tiles tiles={} candidates={} clears={} copies_bytes={}", counts.tiles,
-                    counts.blocks*32, counts.clears, u64::from(r.side).pow(2)*4);
+                eprintln!("shadow_tiles tiles={} candidates={} clears={} copies_bytes={} swap={}", counts.tiles,
+                    counts.blocks*32, counts.clears, u64::from(r.side).pow(2)*4,u8::from(counts.swapped));
             }
             raster = Some(active);
             cached = Some(map);
@@ -3394,7 +3404,7 @@ impl RenderCore {
     /// GPU world's own hierarchy pass rebuilds them (`WorldFeed::record_hierarchy`, over
     /// [`Self::bricks`]), and the meshes are the pack thread's.
     pub fn feed_columns(&mut self, water: Option<&[TileBox]>, terrain: TerrainChange<'_>) {
-        if !matches!(terrain,TerrainChange::None | TerrainChange::Cells([])) && let Some(c) = &mut self.shadow_cache { c.invalidate(); }
+        if !matches!(terrain,TerrainChange::None | TerrainChange::Cells([])) && let Some(c) = &mut self.shadow_cache { c.invalidate(terrain, self.world_size, self.wrap_z); }
         match water {
             None => self.water_layer.mark_stale(),
             Some([]) => {}
