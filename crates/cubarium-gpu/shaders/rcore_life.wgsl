@@ -24,6 +24,12 @@ fn lifeLinear(z: f32) -> f32 {
 
 fn lifeDepth(p: vec3<f32>) -> f32 { return dot(life.depthRow.xyz, p) + life.depthRow.w; }
 
+// The primary depth carries an optional figure-only depth behind a vine. The plant
+// pass folds plants into that depth and supplies it in R32Float (green reads as zero).
+fn lifeOccluder(depth: vec4<f32>) -> f32 {
+    return select(depth.r, depth.g, depth.g != 0.0);
+}
+
 // Whether a face with normal `n` through `centre` faces the camera.
 fn lifeFacing(n: vec3<f32>, centre: vec3<f32>) -> bool {
     let toEye = select(-life.eye.xyz, life.eye.xyz - centre, life.eye.w > 0.5);

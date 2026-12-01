@@ -252,7 +252,7 @@ fn rcFigShade(f: FigV, cubeSun: f32) -> FigOut {
     rcSetup();
     // LAYER-B-RECT: a layer drawn with its texel (0, 0) at screen pixel `pc.atlas.xy`.
     let px = vec2<i32>(f.position.xy) + vec2<i32>(pc.atlas.xy);
-    if (lifeDepth(f.vWorld) > textureLoad(figOccluder, px, 0).r + life.k.y) { discard; }
+    if (lifeDepth(f.vWorld) > lifeOccluder(textureLoad(figOccluder, px, 0)) + life.k.y) { discard; }
     let face = f.vInfo.w & 7;
     let top = face == 3 || face == 2;
     let du = clamp(i32(floor(f.vFace.x * f32(S))), 0, S - 1);
