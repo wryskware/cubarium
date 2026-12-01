@@ -657,3 +657,6 @@ fn vanish_device_first_frame_of_nonfine_scene_matches_main_install_inputs() {
     same(&current, &main_inputs, "first-frame terrain, non-fine plant, vine and light");
 }
 
+
+#[path = "vine_cells_independent.rs"]
+mod vine_cells_independent;
