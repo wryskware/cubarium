@@ -34,6 +34,8 @@ ROOT = Path(__file__).resolve().parents[2]
 SAVE = Path("/home/wrysk/wryskware/cubarium/runs/saves/world5-67153")
 ENV = dict(os.environ, MESA_VK_DEVICE_SELECT="10de:2b85!", CUBARIUM_GPU="5090")
 BINARY = "hosted_vram"
+# The picture's size, `WIDTHxHEIGHT`; 4K unless `STEP4_LIGHT_SIZE` names another (the owner plays at 1440p).
+WIDTH, HEIGHT = os.environ.get("STEP4_LIGHT_SIZE", "3840x2160").split("x")
 # Arm: (extra [light] lines for a private config copy, hosted_vram flags, settle s). The
 # app's hardware sun is compiled off the frame path and arrives well after the first frame
 # (a 5 s settle at 720p still marched, 2026-11-29); the terrain sun's passes then compile on
@@ -92,7 +94,7 @@ def measure(out, arm, config, fixture):
     log = out / f"{arm}.log"
     memory = out / f"{arm}.json"
     command = [ROOT / "scripts/run-study.py", "--slot", "0", "--", out / BINARY, "--save", SAVE,
-               "--config", config, "--width", "3840", "--height", "2160", "--fine",
+               "--config", config, "--width", WIDTH, "--height", HEIGHT, "--fine",
                "--settle", str(settle), "--run", "30", "--light-frame", "--out", memory, *flags]
     with log.open("w") as stream:
         subprocess.run(command, cwd=fixture, env=ENV, stdout=stream, stderr=subprocess.STDOUT, check=True)

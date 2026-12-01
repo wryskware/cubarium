@@ -453,6 +453,47 @@ impl MapMeta {
         Ok(())
     }
 
+    /// **A map takes new defaults as a save does** (SAVE-DEFAULTS; the owner, 2026-11-30: "yes
+    /// editor maps take new defaults too"): every knob of `resolved_config` at a retired
+    /// default of its row takes the current one, by the saves' own rule
+    /// ([`crate::savedoc::take_new_defaults`] over `Config::default()`, as a world snapshot's
+    /// decode reads it); a value that was never a default is the author's and stays. Returns
+    /// the knobs moved, in tree order. Every map load calls it ([`load_meta`], [`load_map`]).
+    ///
+    /// The map stays whole. A knob with retired defaults is one a running world takes changed
+    /// ([`crate::World::loaded_knob_admitted`]): never a shape field, a declaration or an input
+    /// the editor marks stale, so `T#` is untouched. A verified document keeps its stored `W#`
+    /// for its moved inputs, so the `water.bin` keyed by it still loads (its water kept, as a
+    /// save's water is kept under its new defaults); the inputs the next [`save_map`] writes are
+    /// the document's own, with the moved values changed, and that save keys its `W#` and its
+    /// `water.bin` anew. The map's files are not written here.
+    pub fn take_new_defaults(&mut self) -> Result<Vec<crate::savedoc::Moved>> {
+        let (config, moved) = crate::savedoc::take_new_defaults(
+            self.resolved_config.clone(),
+            &Config::default(),
+            crate::registry::world(),
+        )
+        .context("map resolved_config")?;
+        if moved.is_empty() {
+            return Ok(moved);
+        }
+        let was_key = self.typed_water_key();
+        let was = self.typed_water_inputs();
+        self.resolved_config = config;
+        let now = self.typed_water_inputs();
+        if let (Some(identity), Some(was_key), Some(was), Some(now)) =
+            (self.water_identity.as_mut(), was_key, was, now)
+            && identity.typed == was_key
+        {
+            // The identity stood for the document's inputs; it now stands for the moved ones.
+            if !patch_changed(&mut identity.inputs[0], &was[0], &now[0]) {
+                identity.inputs[0] = now[0].clone();
+            }
+            identity.typed = digest::canonical(WATER_DIGEST_PREFIX, &now);
+        }
+        Ok(moved)
+    }
+
     fn population_around(&self) -> bool {
         self.population_intent.as_ref().is_some_and(|v| v["mode"] == "automatic" &&
             ["plants", "animals", "dens", "cover", "extras"].iter().any(|k| v[*k].as_array().is_some_and(|a| !a.is_empty())))
@@ -484,6 +525,30 @@ impl MapMeta {
             topology: self.topology,
             provenance: self.provenance.clone(),
             terrain_digest: self.terrain_digest.clone(),
+        }
+    }
+}
+
+/// Write into `raw` (a document's own JSON) every leaf where the typed `old` and `new`
+/// differ, keeping the document's field set; false when `raw` lacks one of those paths.
+fn patch_changed(raw: &mut serde_json::Value, old: &serde_json::Value, new: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    if old == new {
+        return true;
+    }
+    match (old, new) {
+        (Value::Object(o), Value::Object(n)) if o.len() == n.len() => n.iter().all(|(k, nv)| {
+            o.get(k).is_some_and(|ov| ov == nv || raw.get_mut(k).is_some_and(|r| patch_changed(r, ov, nv)))
+        }),
+        (Value::Array(o), Value::Array(n)) if o.len() == n.len() => o
+            .iter()
+            .zip(n)
+            .enumerate()
+            .all(|(i, (ov, nv))| ov == nv || raw.get_mut(i).is_some_and(|r| patch_changed(r, ov, nv))),
+        (Value::Object(_) | Value::Array(_), _) | (_, Value::Object(_) | Value::Array(_)) => false,
+        _ => {
+            *raw = new.clone();
+            true
         }
     }
 }
@@ -574,20 +639,35 @@ fn read_meta(dir: &Path) -> Result<MapMeta> {
     Ok(meta)
 }
 
-/// The validated `map.json` alone (no terrain read).
-pub fn load_meta(dir: impl AsRef<Path>) -> Result<MapMeta> {
-    read_meta(dir.as_ref())
+/// [`read_meta`] with the map's retired defaults taken ([`MapMeta::take_new_defaults`]),
+/// each move said on stderr as a save's is, and the document checked whole again.
+fn read_current(dir: &Path) -> Result<MapMeta> {
+    let mut meta = read_meta(dir)?;
+    let moved = meta.take_new_defaults()?;
+    if !moved.is_empty() {
+        crate::savedoc::note_moved(&format!("map \"{}\"", meta.name), &moved);
+        meta.validate().context("the map with its new defaults")?;
+    }
+    Ok(meta)
 }
 
+/// The validated `map.json` alone (no terrain read), with its new defaults.
+pub fn load_meta(dir: impl AsRef<Path>) -> Result<MapMeta> {
+    read_current(dir.as_ref())
+}
+
+/// The listing's record: shape, name, provenance and `T#`, no settings, so the document is
+/// read as written.
 pub fn read_info(dir: impl AsRef<Path>) -> Result<MapInfo> {
     Ok(read_meta(dir.as_ref())?.info())
 }
 
 /// Validate and expand at most the declared number of cells plus one probe byte.
-/// The decoder window and compressed input are bounded separately.
+/// The decoder window and compressed input are bounded separately. The world and the
+/// returned document carry the map's new defaults ([`MapMeta::take_new_defaults`]).
 pub fn load_map(dir: impl AsRef<Path>) -> Result<(MapMeta, World)> {
     let dir = dir.as_ref();
-    let meta = read_meta(dir)?;
+    let meta = read_current(dir)?;
     let n = meta.validate()?;
     let bytes = read_bounded(
         &dir.join("terrain.bin"),
