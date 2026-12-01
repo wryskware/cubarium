@@ -103,7 +103,7 @@ pub trait FrameSource {
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
 use wgpu::util::DeviceExt;
@@ -613,6 +613,20 @@ impl Gpu {
             }
         }
     }
+    /// PRESENT-PACE: **wait for `submission` until `deadline`, as an idle wait**: true once it
+    /// has finished (its callbacks have run on this thread's poll), false at the deadline. A
+    /// deadline passing is no fault (the caller only waits for whichever comes first: this
+    /// frame, or the time to begin the next); a lost or faulted device fails at once, unpolled.
+    /// Not counted in [`Self::waits`] (no frame waits on it).
+    pub fn wait_until(&self, submission: wgpu::SubmissionIndex, deadline: Instant) -> Result<bool> {
+        self.check_alive()?;
+        let timeout = deadline.saturating_duration_since(Instant::now());
+        match self.device.poll(wgpu::PollType::Wait { submission_index: Some(submission), timeout: Some(timeout) }) {
+            Ok(_) => Ok(true),
+            Err(wgpu::PollError::Timeout) => Ok(false),
+            Err(error) => Err(error.into()),
+        }
+    }
     /// **A poll that never blocks** (map callbacks, finished submissions): as
     /// `device.poll(Poll)`, but a lost or faulted device fails at once and is not polled
     /// (SKYCUT-BOUND: wgpu panics polling a lost device; [`Self::wait_off_frame`] does the same).
@@ -1072,6 +1086,13 @@ impl ReadbackRing {
 
     pub fn in_flight(&self) -> usize {
         self.flight.len()
+    }
+
+    /// PRESENT-PACE: the oldest frame in flight, its tag and its submission (what finishes
+    /// first: the queue runs in order).
+    pub fn oldest(&self) -> Option<(u64, wgpu::SubmissionIndex)> {
+        let slot = &self.slots[*self.flight.front()?];
+        Some((slot.tag, slot.submission.clone()?))
     }
 
     /// VRAM: the slots holding a read-back buffer (made at a slot's first frame read back).

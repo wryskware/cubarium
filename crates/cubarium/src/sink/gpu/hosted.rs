@@ -94,6 +94,10 @@ use plan_view::PlanView;
 pub mod free_cam;
 use free_cam::{Collide, FreeFlight, FreeRig, SurfaceHit};
 
+/// PRESENT-PACE: when the presenter begins a picture, and what it waits for.
+#[path = "pace.rs"]
+mod pace;
+
 #[path = "warm_progress.rs"]
 mod warm_progress;
 pub use warm_progress::WarmProgress;
@@ -1362,6 +1366,18 @@ struct Shared {
     /// read or kept while no one asks.
     count_ask: AtomicBool,
     counts: Mutex<Option<cubarium_gpu::wgpu_backend::render_core::WorkCounts>>,
+    /// PRESENT-PACE: what the presenter sleeps on between passes when no frame of its own is
+    /// on the GPU: rung by the handoff when a slot comes free, and by a shutdown.
+    bell: Arc<cubarium_gpu::handoff::Bell>,
+}
+
+/// PRESENT-PACE: what one presenter pass did: what it did with a due picture (`None`: no
+/// world, or not due) and the oldest frame it has in flight (its tag and submission, on its
+/// device), which the presenter waits on.
+#[derive(Default)]
+struct Pass {
+    tried: Option<pace::Try>,
+    oldest: Option<(u64, wgpu::SubmissionIndex, Arc<cubarium_gpu::Gpu>)>,
 }
 
 /// A device, a world layout and the effect switches to compile the render core for.
@@ -1510,6 +1526,9 @@ impl Shared {
         // so does the pack thread waiting for a snapshot (one mid-pack finishes it first).
         STAGE_TURNS.wake();
         self.lane.quit();
+        // PRESENT-PACE: the presenter sleeping on the bell looks at the flag now; one in its
+        // GPU wait looks within a period.
+        self.bell.ring();
         self.pose_worker.lock().unwrap_or_else(|e| e.into_inner()).take();
         let threads = std::mem::take(&mut *self.threads.lock().unwrap_or_else(|e| e.into_inner()));
         for t in &threads {
@@ -1862,8 +1881,9 @@ impl Shared {
     }
 
     /// One pass of the presenter: hand back finished frames, and draw a new one if one is
-    /// due and the picture would change. Returns whether frames are in flight.
-    fn present(&self, due: bool) -> Result<bool> {
+    /// due and the picture would change. Returns what it did with the picture and the
+    /// oldest frame still in flight ([`Pass`]).
+    fn present(&self, due: bool) -> Result<Pass> {
         let waiting = Instant::now();
         let mut guard = self.sink.lock().map_err(|_| anyhow::anyhow!("the renderer's lock is poisoned"))?;
         let wait_ms = waiting.elapsed().as_secs_f64() * 1e3;
@@ -1872,7 +1892,7 @@ impl Shared {
             s.present_calls += 1;
         }
         meter_event("present", wait_ms, 0.0);
-        let Some(st) = guard.as_mut() else { return Ok(false) };
+        let Some(st) = guard.as_mut() else { return Ok(Pass::default()) };
         self.apply_particles(&mut st.sink);
         // RB-UNTANGLE: the newest prepared world, at this frame boundary.
         self.adopt_ready(st);
@@ -1982,30 +2002,26 @@ impl Shared {
             // Finished frames first (every pass, due or not), then a new one when due.
             let mut frames = Vec::new();
             self.free_deliver(st, false, &mut frames)?;
+            // PRESENT-PACE: handed over before the next frame is begun, not after it: the app
+            // has them a submit sooner, and a frame they replace unseen gives its handoff slot
+            // back for the frame begun now.
+            let ticket = st.warm_ticket;
+            self.post_frames(std::mem::take(&mut frames), ticket);
+            let mut tried = None;
             if due && st.ready {
                 st.free_held = true;
-                self.present_free(st, &mut frames)?;
+                tried = Some(self.present_free(st, &mut frames)?);
             }
-            let busy = st.free_flight.in_flight() > 0;
-            let ticket = st.warm_ticket;
+            let oldest = st.free_flight.oldest().map(|(tag, at)| (tag, at, gpu.clone()));
             drop(guard);
-            for f in frames {
-                let old = self.mailbox.post(f);
-                self.warm_progress.finish(ticket);
-                if let Some(old) = old
-                    && let Ok(mut s) = self.spare.lock()
-                    && s.len() < 4
-                {
-                    s.push(old.rgba);
-                }
-            }
-            return Ok(busy);
+            self.post_frames(frames, ticket);
+            return Ok(Pass { tried, oldest });
         }
         // There is no fixed picture to show while the core is warming (a torus, or a renderer
         // drawing through the core only): no frame of this world is handed over before the
         // core's first, so the app's loading screen waits for that one.
         if core_only {
-            return Ok(false);
+            return Ok(Pass::default());
         }
         if st.free_held {
             // Off the free camera: its frames still in flight are not shown, and what the core
@@ -2134,7 +2150,9 @@ impl Shared {
                 }
             }
         }
-        let busy = st.ring.as_ref().is_some_and(|ring| ring.in_flight() > 0);
+        // The fixed view keeps the cap as a grid of tries: a due pass counts as begun.
+        let tried = due.then_some(if st.ready { pace::Try::Began } else { pace::Try::Idle });
+        let oldest = st.ring.as_ref().and_then(|ring| ring.oldest()).map(|(tag, at)| (tag, at, gpu.clone()));
         let ticket = st.warm_ticket;
         drop(guard);
         if let Ok(mut s) = self.stats.lock() {
@@ -2152,7 +2170,14 @@ impl Shared {
             }
             s.frames += out.len() as u64;
         }
-        for f in out {
+        self.post_frames(out, ticket);
+        Ok(Pass { tried, oldest })
+    }
+
+    /// Frames finished, oldest first, into the mailbox (the newest wins; a replaced one's
+    /// buffer is kept for reuse, and its handoff slot, never shown, comes free).
+    fn post_frames(&self, frames: Vec<HostedFrame>, ticket: Ticket) {
+        for f in frames {
             let old = self.mailbox.post(f);
             self.warm_progress.finish(ticket);
             if let Some(old) = old
@@ -2162,7 +2187,6 @@ impl Shared {
                 s.push(old.rgba);
             }
         }
-        Ok(busy)
     }
 }
 
@@ -2301,7 +2325,7 @@ impl Shared {
     /// read back asynchronously, handed over by [`Self::free_deliver`] a pass or so later;
     /// at once into `out` when the fallback is on); then pick under the cursor when it moved
     /// or the picture changed.
-    fn present_free(&self, st: &mut SinkState, out: &mut Vec<HostedFrame>) -> Result<()> {
+    fn present_free(&self, st: &mut SinkState, out: &mut Vec<HostedFrame>) -> Result<pace::Try> {
         let now = Instant::now();
         // The world's laps (x round, z round on a torus): the rig keeps its focus on the first.
         let wraps = {
@@ -2317,9 +2341,9 @@ impl Shared {
         let elevation = today_elevation(&st.overview);
         let params = st.sink.renderer.params();
         let fs = {
-            let Ok(mut c) = self.controls.lock() else { return Ok(()) };
+            let Ok(mut c) = self.controls.lock() else { return Ok(pace::Try::Idle) };
             let Controls { free, plan, .. } = &mut *c;
-            let Some(fs) = free.as_mut() else { return Ok(()) };
+            let Some(fs) = free.as_mut() else { return Ok(pace::Try::Idle) };
             fs.elevation_deg = elevation;
             if fs.rig.is_none() {
                 let mut rig = FreeRig::new(framing.flatten().unwrap_or_else(|| {
@@ -2361,7 +2385,7 @@ impl Shared {
         if let Ok(mut s) = self.stats.lock() {
             s.free_fit_step = st.free_flight.fit.step() as u32;
         }
-        let Some(plan) = plan else { return Ok(()) };
+        let Some(plan) = plan else { return Ok(pace::Try::Idle) };
         let size = plan.size;
         if size != fs.drawn
             && let Ok(mut c) = self.controls.lock()
@@ -2401,6 +2425,7 @@ impl Shared {
         // still going up in slices, keep the frames coming (a still camera on a paused world
         // included) until they are in.
         let owed_work = st.sink.mesh_work_pending() || st.sink.renderer.slicing() || st.sink.feed_owed();
+        let mut tried = pace::Try::Idle;
         if st.free_drawn != Some(key) || fine_fading || owed_work {
             let upload = st.free_uploaded != Some(version);
             let lit = !st.sink.light_pending() && !st.sink.light_fading();
@@ -2437,6 +2462,7 @@ impl Shared {
                 st.sink.free_set_counting(true);
             }
             let sub = st.sink.free_submit(&mut st.free_flight, &cam.view(size), fs.look, size, upload, meta)?;
+            tried = if sub.refused { pace::Try::Refused } else { pace::Try::Began };
             if counting
                 && sub.submitted
                 && let Some(counts) = st.sink.free_work_counts()?
@@ -2555,7 +2581,7 @@ impl Shared {
                 }
             }
         }
-        Ok(())
+        Ok(tried)
     }
 
     /// The free camera that starts where today's view looks (`today`: the app's camera).
@@ -2679,25 +2705,29 @@ fn spawn_on(shared: &Arc<Shared>, name: &str, work: impl FnOnce(&Arc<Shared>) + 
     true
 }
 
+/// The presenter: a pass (hand back finished frames; begin a picture when due), then a
+/// bounded wait for what lets the next pass do something (PRESENT-PACE, `pace.rs`): the
+/// oldest frame in flight finishing on the GPU, or the bell (a handoff slot free, a
+/// shutdown), or the next start a period after the last, or (a picture due and refused, or
+/// nothing to draw) one period. Never a poll, and never longer than a period.
 fn presenter_main(shared: Arc<Shared>) {
-    let period = Duration::from_secs_f64(1.0 / shared.options.fps.clamp(1.0, 1000.0));
-    let mut next = Instant::now();
+    let mut pace = pace::Pace::of_fps(shared.options.fps);
     while !shared.quit.load(Ordering::Relaxed) {
-        let now = Instant::now();
-        let due = now >= next;
-        if due {
-            next += period;
-            if next < now {
-                next = now + period;
-            }
-        }
-        let busy = match shared.present(due) {
-            Ok(b) => b,
+        // Counted before the pass: a slot freed during it wakes the wait at once.
+        let seen = shared.bell.count();
+        let at = Instant::now();
+        let due = pace.due(at);
+        let pass = match shared.present(due) {
+            Ok(pass) => pass,
             Err(e) => {
                 shared.fail(e);
-                false
+                Pass::default()
             }
         };
+        let tried = due.then(|| pass.tried.unwrap_or(pace::Try::Idle));
+        if let Some(t) = tried {
+            pace.tried(at, t);
+        }
         // The render core's pipelines the presenter claimed, compiled beside it (RCG-WARM).
         if let Some((gpu, layout, params)) = shared.core_job.lock().ok().and_then(|mut j| j.take()) {
             let (l, p) = (layout.clone(), params);
@@ -2705,10 +2735,19 @@ fn presenter_main(shared: Arc<Shared>) {
                 warm::release_core(&layout, &params);
             }
         }
-        // Poll finished frames often; otherwise sleep to the next frame. Parked, not slept,
-        // so a shutdown's unpark ends the wait at once.
-        let until = next.saturating_duration_since(Instant::now());
-        std::thread::park_timeout(if busy { until.min(Duration::from_micros(500)) } else { until.min(period) });
+        if shared.quit.load(Ordering::Relaxed) {
+            break;
+        }
+        let wait = pace.wait(Instant::now(), tried, pass.oldest.as_ref().map(|o| o.0));
+        if let (pace::Wait::Frame { tag, until }, Some((_, submission, gpu))) = (wait, pass.oldest) {
+            // The GPU's own wait (its callbacks run here, as a poll's would). Finished: the
+            // next pass hands it back. A deadline, or a device lost: the bell, to the deadline.
+            if let Ok(true) = gpu.wait_until(submission, until) {
+                pace.finished(tag);
+                continue;
+            }
+        }
+        shared.bell.wait_past(seen, wait.until());
     }
 }
 
@@ -2841,6 +2880,7 @@ impl Hosted {
             resend_planes: AtomicBool::new(false),
             count_ask: AtomicBool::new(false),
             counts: Mutex::new(None),
+            bell: Arc::default(),
         });
         let presenter = {
             let shared = shared.clone();
@@ -2943,6 +2983,10 @@ impl Hosted {
     /// FRAME-HANDOFF: hand frames over through `handoff` from the next frame on (`None`: read
     /// them back, the default).
     pub fn set_handoff(&self, handoff: Option<Arc<dyn cubarium_gpu::handoff::FrameHandoff>>) {
+        // PRESENT-PACE: a slot coming free wakes a presenter refused for want of one.
+        if let Some(h) = &handoff {
+            h.set_bell(Some(self.shared.bell.clone()));
+        }
         if let Ok(mut h) = self.shared.handoff.lock() {
             *h = handoff;
         }

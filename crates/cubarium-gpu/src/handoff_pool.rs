@@ -40,7 +40,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Result, bail};
 
 use crate::Gpu;
-use crate::handoff::{Deferred, FrameHandoff, HandedCopy, SelfCheck, SlotRing, SlotTicket};
+use crate::handoff::{Bell, Deferred, FrameHandoff, HandedCopy, SelfCheck, SlotRing, SlotTicket};
 use crate::handoff_vk::{Exported, GodotDevice, Imported, OurDevice, Probe, same_gpu};
 
 /// Shared images per generation: two frames in flight on our GPU, the one offered, and the
@@ -131,6 +131,8 @@ struct Inner {
     /// The newest app frame [`HandoffPool::service`] ran in: Godot's work on the images was
     /// recorded no later than it.
     last_frame: u64,
+    /// PRESENT-PACE: rung when a slot of any generation comes free ([`FrameHandoff::set_bell`]).
+    bell: Option<Arc<Bell>>,
 }
 
 impl Inner {
@@ -145,6 +147,7 @@ impl Inner {
             stats: HandoffStats::default(),
             stalled_since: None,
             last_frame: 0,
+            bell: None,
         }
     }
 
@@ -426,7 +429,11 @@ impl HandoffPool {
             id,
             size,
             phase: Phase::Exported,
-            ring: Arc::new(Mutex::new(SlotRing::new(self.slots))),
+            ring: Arc::new(Mutex::new({
+                let mut ring = SlotRing::new(self.slots);
+                ring.set_bell(inner.bell.clone());
+                ring
+            })),
             ours: made,
             theirs: Vec::new(),
             told: false,
@@ -519,6 +526,16 @@ impl FrameHandoff for HandoffPool {
 
     fn also_read_back(&self) -> bool {
         self.verify || self.checking()
+    }
+
+    fn set_bell(&self, bell: Option<Arc<Bell>>) {
+        let Ok(mut inner) = self.inner.lock() else { return };
+        for g in &inner.generations {
+            if let Ok(mut r) = g.ring.lock() {
+                r.set_bell(bell.clone());
+            }
+        }
+        inner.bell = bell;
     }
 }
 
