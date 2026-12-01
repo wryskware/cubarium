@@ -589,7 +589,8 @@ starter_litter_organic = 0.13232116851858008
 # can use a later dusk after its parent moves on. Median viability is 14.6 h
 # (7.3–29.3 h). Choice C (Wrysk 2026-12-01) keeps lean young. With a 0.125
 # egg and 0.105 structure, this dormant rate funds 31.25 h, as against 31.42 h
-# for the earlier 0.156 egg at 3.5e-6/s. See the 2026-10-27 hatch budget §4.
+# for the earlier 0.156 egg at 3.5e-6/s.
+# See design/7_Research/lanternjaw-hatch-2026-10-27/budget.md §4.
 egg_upkeep_per_s = 1.55e-6
 egg_viability_median_s = 52700.0
 wound_heal_per_s = 4.6296296296296294e-5 # CARE-COSTS: a half wound closes in 1.5 game days (0.5 / 10,800 s)

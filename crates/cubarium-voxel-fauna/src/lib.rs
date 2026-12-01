@@ -2869,7 +2869,9 @@ pub struct FaunaConfig {
     pub parasite_attach_radius_m: f64,
     /// Riders one host can carry at once, count. Default 1.
     pub parasite_max_per_host: u32,
-    /// Host tissue withdrawn per rider body per ecological day, reserve first.
+    /// Wrysk 2026-10-10: "they take more the bigger they get". Host tissue is
+    /// withdrawn per rider body per ecological day, reserve first. The default
+    /// is one body per day under the slower recruitment of choice C (2026-12-01).
     pub parasite_take_body_per_day: f64,
     /// Share of a host meal retained as tissue. The remainder leaves as egesta.
     pub parasite_tissue_yield: f64,
