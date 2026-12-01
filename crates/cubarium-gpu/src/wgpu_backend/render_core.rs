@@ -326,17 +326,18 @@ impl CoreLook {
     }
 }
 
-impl Default for CoreLook {
-    fn default() -> Self {
+impl CoreLook {
+    /// The default look is also available to the headless examples' constant presets.
+    pub const fn defaults() -> Self {
         Self {
-            plan: Default::default(),
+            plan: plan::PlanLook::NORMAL,
             primary: Primary::Ray,
             edges: EdgeRules::Fixed,
             stamped: true,
             life: true,
             indexed_plant_quads: false,
             haze: true,
-            aa: Antialias::default(),
+            aa: Antialias::Adaptive { threshold: DEFAULT_THRESHOLD },
             skip: true,
             water: true,
             water_smooth: false,
@@ -356,6 +357,10 @@ impl Default for CoreLook {
             figure_sun: FigureSun::March,
         }
     }
+}
+
+impl Default for CoreLook {
+    fn default() -> Self { Self::defaults() }
 }
 
 /// A box of dirty cells, every level: x round the ring (`x.end` may pass the width and
