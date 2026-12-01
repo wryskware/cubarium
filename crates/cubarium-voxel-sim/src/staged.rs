@@ -506,7 +506,10 @@ pub(crate) fn hungry_held(a: &cubarium_voxel_fauna::Animal, reason: Option<&str>
 /// The check's own reason, not [`cubarium_voxel_fauna::still_reason`]'s: the observatory's
 /// stuck rule keeps the emergency latch alone as wanting food.
 pub(crate) fn digesting(a: &cubarium_voxel_fauna::Animal) -> Option<&'static str> {
-    (a.emergency && !a.eating).then_some("digesting")
+    // Only a body standing: one that walks with a full stomach is moving, not still by choice
+    // (counted so, it lowered the pack's need AND filled it as the mover, and a packmate held
+    // hungry all window passed).
+    (a.emergency && !a.eating && a.state == State::Resting).then_some("digesting")
 }
 
 impl Window {
