@@ -1076,3 +1076,6 @@ fn a_growing_plant_remeshes_no_terrain_chunk() {
     }
     assert!(plant_only > 0 && grown > 0, "fixture: versions whose only change was plants ({plant_only}, {grown} with upserts)");
 }
+
+#[path = "encode_vanish_round3.rs"]
+mod vanish_round3;

@@ -179,7 +179,7 @@ fn simulation_period_posts_while_the_renderer_is_stalled() {
         shared: shared.clone(), proj: Some(Projection::new(30., 4, 0, rig.world.config()).unwrap()),
         owed: false, copier: SnapshotCopier::new(1),
         feed: super::super::feed::FieldFeed::new(Arc::new(pool)),
-        generation: 1, fed: true,
+        generation: 1, fed: true, ran: false,
     };
     // No pack consumer: the first period must fill the slot, and a second must
     // decline it without blocking. The renderer lock stays held through both.

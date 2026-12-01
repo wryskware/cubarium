@@ -181,6 +181,16 @@ impl GlowEase {
     /// one no longer targeted ramps to nothing; the first update and a jump of the clock
     /// ([`JUMP_S`]) draw every target as it stands.
     pub fn update(&mut self, now: f64, targets: impl IntoIterator<Item = Target>) {
+        self.update_as(now, targets, false);
+    }
+
+    /// [`GlowEase::update`]; `still`: EDITOR-VANISH, every change since the last update was
+    /// made with the world not running (an edit to a paused world), whose presenter clock
+    /// stands still, so a ramp started now would never move: a cell the edit lit (new, or
+    /// its target moved) shows its target at once, and one it let go of is gone at once
+    /// ([`GlowEase::gone`], not [`GlowEase::released`]). A ramp already under way toward a
+    /// target this update keeps it, and keeps its own pace.
+    pub fn update_as(&mut self, now: f64, targets: impl IntoIterator<Item = Target>, still: bool) {
         let snap = self.ease.fade_s <= 0.0
             || match self.last {
                 None => true,
@@ -198,18 +208,25 @@ impl GlowEase {
             let i = self.instances.entry(t.cell).or_insert(Instance {
                 kind: t.kind,
                 seed: t.seed,
-                ramp: Ramp { from: [0.0; 4], to, start: now },
+                ramp: Ramp { from: if still { to } else { [0.0; 4] }, to, start: now },
                 live: true,
             });
             i.kind = t.kind;
             i.seed = t.seed;
             i.live = true;
-            retarget(&mut i.ramp, to, now, fade, snap);
+            // A still update moves only what it retargets; a ramp heading here keeps its pace.
+            let moved = !heads_to(&i.ramp, to);
+            retarget(&mut i.ramp, to, now, fade, snap || (still && moved));
         }
         for c in was {
             if let Some(i) = self.instances.get_mut(&c)
                 && !i.live
             {
+                if still {
+                    self.instances.remove(&c);
+                    self.gone.push(c);
+                    continue;
+                }
                 self.released.push(c);
                 retarget(&mut i.ramp, [0.0; 4], now, fade, snap);
             }
@@ -303,10 +320,15 @@ fn retarget(ramp: &mut Ramp, to: [f32; 4], now: f64, fade: f64, snap: bool) {
         *ramp = Ramp { from: to, to, start: now };
         return;
     }
-    if ramp.to.iter().zip(&to).all(|(a, b)| (a - b).abs() <= SAME) {
+    if heads_to(ramp, to) {
         return;
     }
     *ramp = Ramp { from: ramp.at(now, fade), to, start: now };
+}
+
+/// Whether `ramp` already heads to `to` (within [`SAME`]).
+fn heads_to(ramp: &Ramp, to: [f32; 4]) -> bool {
+    ramp.to.iter().zip(&to).all(|(a, b)| (a - b).abs() <= SAME)
 }
 
 /// **The lantern flicker**: smooth band-limited noise in `[−1, 1]`, mean 0 over time.
