@@ -44,6 +44,8 @@ fn eligible<L: crate::own::Layer + ?Sized>(fauna: &L, a: &Animal) -> Option<Groo
     let g = fauna.layer().core().config.founder(a.founder?).grooming;
     if !(g.groom_radius_m > 0.0 && g.groom_s > 0.0)
         || a.state == State::Asleep
+        || a.emergency
+        || a.bout.is_some_and(|b| b.kind == crate::BoutKind::Emergency)
         || a.attached.is_some()
         || a.strike.is_some()
         || fauna.layer().steer_of(a.id) == Some(crate::Steer::Flee)
@@ -108,10 +110,7 @@ pub(crate) fn steer<L: crate::own::Rules + ?Sized>(
     if contact(&fauna.layer(), &a, ring, g.groom_radius_m).is_some() {
         return Some(Actions::REST);
     }
-    if a.emergency
-        || a.bout.is_some_and(|b| b.kind == crate::BoutKind::Emergency)
-        || !(g.groom_seek_m > 0.0)
-    {
+    if !(g.groom_seek_m > 0.0) {
         return None;
     }
     let phys = fauna.layer().core().config.founder(a.founder?);
