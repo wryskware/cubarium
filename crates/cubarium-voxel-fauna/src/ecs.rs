@@ -129,6 +129,22 @@ pub struct Bodies<'w, 's> {
     brains: Query<'w, 's, (&'static AnimalId, &'static mut Brain)>,
 }
 
+/// **One body's emissions into a parallel pass's queue** (TICK-TAIL-2): its rules run into a
+/// buffer of their own and the buffer joins this thread's queue after, so no rule runs while
+/// the queue's thread-local borrow is held. A rule may hand work to the compute pool
+/// (`glider::pool_map`), and while it waits the pool runs other bodies of the pass on this
+/// thread, which take the queue too ("RefCell already borrowed" when the borrow spanned the
+/// rules). The pass sorts what it gathers by (id, seq), so where an emission sits in a queue
+/// changes nothing.
+#[cfg(feature = "parallel")]
+fn emit_into<T: Send>(parts: &bevy_utils::Parallel<Vec<(u64, u32, T)>>, id: u64, run: impl FnOnce(&mut Emit<'_, T>)) {
+    let mut buf = Vec::new();
+    run(&mut Emit { id, seq: 0, out: &mut buf });
+    if !buf.is_empty() {
+        parts.scope(|local| local.append(&mut buf));
+    }
+}
+
 /// One body's output of a parallel pass ([`Bodies::each_body`]): pushed in order, tagged with
 /// the body's id and a sequence number, so the serial apply reads them by `(id, sequence)`.
 pub(crate) struct Emit<'a, T> {
@@ -386,7 +402,7 @@ impl Bodies<'_, '_> {
                 }
                 pass.for_each(move |(id, mut body, listed, _)| {
                     if listed.0 {
-                        parts_ref.scope(|local| each(fz, &mut body.0, &mut Emit { id: id.0, seq: 0, out: local }));
+                        emit_into(parts_ref, id.0, |e| each(fz, &mut body.0, e));
                     }
                 });
                 let mut parts = parts;
@@ -493,7 +509,7 @@ impl Bodies<'_, '_> {
                     .par_iter_many_unique_mut(entities)
                     .batching_strategy(JOB_BATCHING)
                     .for_each(move |(id, mut brain)| {
-                        parts_ref.scope(|local| each(fz, id.0, &mut brain.0, &mut Emit { id: id.0, seq: 0, out: local }));
+                        emit_into(parts_ref, id.0, |e| each(fz, id.0, &mut brain.0, e));
                     });
                 let mut parts = parts;
                 parts.drain_into(&mut out);
@@ -546,7 +562,7 @@ impl Bodies<'_, '_> {
                         .batching_strategy(JOB_BATCHING)
                         .for_each(move |(id, mut body, listed, mut sides)| {
                             if listed.0 {
-                                parts_ref.scope(|local| each(fz, id.0, &mut body.0, &mut sides, &mut Emit { id: id.0, seq: 0, out: local }));
+                                emit_into(parts_ref, id.0, |e| each(fz, id.0, &mut body.0, &mut sides, e));
                             }
                         });
                     let mut parts = parts;

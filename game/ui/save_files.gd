@@ -17,10 +17,21 @@ var _thread: Thread = null
 ## Results of jobs run on the app's thread (a thread that would not start), for the next take.
 var _done: Array = []
 var _next_id := 0
+## The thumbnail writes whose results are not yet taken: [their folder, their Guard], by job id.
+var _thumb_writes := {}
 ## Jobs whose results have been taken, by where they ran: on a background thread, or on the
 ## app's thread (a thread that would not start, or `finish`). For the tests' counts.
 var ran_off_thread := 0
 var ran_on_app_thread := 0
+
+
+## Shared by a thumbnail write (on the save files' thread) and the app's thread: the app calls a
+## write off before it renames or deletes the folder, and the write goes into its folder only
+## while it is not called off, holding `lock` across that one rename. So a write never lands
+## in a folder moved after it was asked for, or in a new save given the old one's name.
+class Guard extends RefCounted:
+	var lock := Mutex.new()
+	var off := false
 
 
 ## Freed with work left: it is done before this goes. (A RefCounted script being freed cannot
@@ -39,9 +50,24 @@ func _notification(what: int) -> void:
 func submit(job: Dictionary) -> int:
 	_next_id += 1
 	job["id"] = _next_id
+	if job["kind"] == "thumb":
+		var guard := Guard.new()
+		job["guard"] = guard
+		_thumb_writes[_next_id] = [job["dir"], guard]
 	_queue.append(job)
 	_start()
 	return _next_id
+
+
+## Call off every thumbnail write into the folder `dir` that is not in place yet: the caller is
+## about to rename or delete that folder. Waits at most for one rename on the save files' thread.
+func call_off_thumbs(dir: String) -> void:
+	for id in _thumb_writes:
+		if _thumb_writes[id][0] == dir:
+			var guard: Guard = _thumb_writes[id][1]
+			guard.lock.lock()
+			guard.off = true
+			guard.lock.unlock()
 
 
 ## Nothing queued or running.
@@ -62,6 +88,7 @@ func take() -> Array:
 
 func _counted(results: Array) -> Array:
 	for r in results:
+		_thumb_writes.erase(r["id"])
 		if r["thread"] == OS.get_main_thread_id():
 			ran_on_app_thread += 1
 		else:
@@ -104,8 +131,9 @@ static func run_all(jobs: Array) -> Array:
 ## One job; its result carries `id`, `kind` and the outcome:
 ## - `commit` {from, to, backup, thumb (Image or null), home}: the finished save in staging
 ##   `from` moved into its slot `to`, with its thumbnail and home link; `problem` "" or why not.
-## - `thumb` {dir, image}: `image` written as `dir`'s thumbnail, replacing it whole;
-##   `error` (an Error).
+## - `thumb` {dir, image, temp, guard}: `image` written as `dir`'s thumbnail, replacing it
+##   whole (`write_thumb`); `error` (an Error; OK when nothing was written because the folder
+##   went or the write was called off).
 ## - `remove` {path}: the folder and everything under it deleted.
 ## - `thumbs` {paths}: each slot folder's thumbnail read; `images` (an Image or null each).
 static func run(job: Dictionary) -> Dictionary:
@@ -114,7 +142,7 @@ static func run(job: Dictionary) -> Dictionary:
 		"commit":
 			out["problem"] = commit(job["from"], job["to"], job["backup"], job.get("thumb"), job.get("home", ""))
 		"thumb":
-			out["error"] = write_thumb(job["dir"], job["image"])
+			out["error"] = write_thumb(job["dir"], job["image"], job.get("temp", ""), job.get("guard"))
 		"remove":
 			remove_tree(job["path"])
 		"thumbs":
@@ -166,19 +194,35 @@ static func write_home(dir: String, home: String) -> String:
 	return "" if file.get_error() == OK else "Could not write the world's autosave link."
 
 
-## `image` as `dir`'s thumbnail: written beside it, then renamed over it.
-static func write_thumb(dir: String, image: Image) -> Error:
-	var temporary := dir.path_join(THUMB + ".next")
+## `image` as `dir`'s thumbnail: written to `temporary` (outside the save, in staging; beside
+## the thumbnail when ""), then renamed over it in one step, unless `guard` was called off or the
+## folder is gone (renamed, deleted or being replaced by the extension's autosave): then nothing
+## is written and the answer is OK. No picture, nothing written.
+static func write_thumb(dir: String, image: Image, temporary := "", guard: Guard = null) -> Error:
+	if image == null or image.is_empty():
+		return OK
+	if temporary == "":
+		temporary = dir.path_join(THUMB + ".next")
+	else:
+		DirAccess.make_dir_recursive_absolute(temporary.get_base_dir())
 	var err := image.save_png(temporary)
 	if err == OK:
-		err = DirAccess.rename_absolute(temporary, dir.path_join(THUMB))
-	if err != OK:
+		if guard != null:
+			guard.lock.lock()
+		if (guard == null or not guard.off) and DirAccess.dir_exists_absolute(dir):
+			err = DirAccess.rename_absolute(temporary, dir.path_join(THUMB))
+		if guard != null:
+			guard.lock.unlock()
+	if FileAccess.file_exists(temporary):
 		DirAccess.remove_absolute(temporary)
 	return err
 
 
-## Delete a directory and everything under it.
+## Delete a directory and everything under it (or the file at `path`).
 static func remove_tree(path: String) -> void:
+	if FileAccess.file_exists(path):
+		DirAccess.remove_absolute(path)
+		return
 	if not DirAccess.dir_exists_absolute(path):
 		return
 	var d := DirAccess.open(path)

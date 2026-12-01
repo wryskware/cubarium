@@ -1046,6 +1046,15 @@ impl Life {
         }
     }
 
+    /// SUN-MAP-JOIN: the camera group made again over the core's `rcExtra` when the core made
+    /// that buffer anew (the world sun map's switch, `fine_sun::FineSun::world_room`), so the
+    /// plants, figures, fine models and the live fine pass read the same words as the terrain.
+    pub(super) fn set_extra(&mut self, gpu: &Gpu, extra: &wgpu::Buffer, cells: &wgpu::Buffer, generation: u64) {
+        self.extra = extra.clone();
+        self.cam_group = Self::cam_group_of(gpu, &self.cam_layout, &self.core_cam, &self.bricks, &self.life_buffer, cells, &self.counts, &self.extra);
+        self.sky_cut_gen = generation;
+    }
+
     /// The passes for `renderer`'s world, over the core's camera block and bricks, with
     /// `pipes` compiled ahead ([`LifePipelines::build`]): only buffers and bind groups here.
     pub(super) fn new(

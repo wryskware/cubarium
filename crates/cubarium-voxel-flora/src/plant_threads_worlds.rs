@@ -64,7 +64,7 @@ pub(crate) fn litter_of(x: u32, z: u32) -> f64 {
     10f64.powi(((x * 7 + z * 3) % 9) as i32 - 4) * (1.0 + 0.01 * f64::from(x))
 }
 
-fn lay_litter(flora: &mut Flora, world: &World) -> usize {
+pub(crate) fn lay_litter(flora: &mut Flora, world: &World) -> usize {
     let view = world.view();
     let c = view.config;
     let mut laid = 0;
@@ -86,7 +86,7 @@ fn lay_litter(flora: &mut Flora, world: &World) -> usize {
 /// every column on each side, each vine covering rows `3..3 + rows` of its column, the rows
 /// taken in turn across all vines (so one vine's faces lie far apart in the slots), each
 /// face its own leafiness ([`LEAF`]). Every `poor`-th vine starts with almost no reserve.
-fn wall_vines(flora: &mut Flora, world: &World, wall: u32, rows: u32, every: u32, poor: usize) -> Vec<crate::VineId> {
+pub(crate) fn wall_vines(flora: &mut Flora, world: &World, wall: u32, rows: u32, every: u32, poor: usize) -> Vec<crate::VineId> {
     let width = world.config().width;
     let mut ids = Vec::new();
     for x in (0..width).step_by(every as usize) {

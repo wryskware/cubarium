@@ -1,5 +1,6 @@
 //! Integration tests share one executable; keep new suites as modules here.
 
+mod app_shares_indep;
 mod arena_band;
 mod colonist_body;
 mod colonist_indep;
@@ -73,6 +74,7 @@ mod load_equal_indep;
 mod load_maps_indep;
 mod map_water;
 mod overlap;
+mod plant_finish_sim_indep;
 mod params;
 mod save_by_name;
 mod save_by_name_indep;

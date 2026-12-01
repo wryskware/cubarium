@@ -10,6 +10,8 @@
 //! ```text
 //! load_equal_probe save=DIR out=DIR [threads=8] [warm=5] [ticks=20] [dump=DIR] [sleep=off] [senses=carry]
 //! ```
+//! With `--hold`, hold one renderer publication across each step of the
+//! never-loaded arm. The default (`--no-hook`) leaves the layers unshared.
 //! `CUBARIUM_WATER_GPU=off`: the water is the CPU's (the law is the CPU route's).
 
 use std::hash::{Hash, Hasher};
@@ -70,8 +72,15 @@ fn main() -> Result<()> {
     cubarium_voxel_sim::prepare_compute_pool(threads);
     let exec = SimParams { threads, ..SimParams::default() };
     let mut a = ready(&exec, &save, None)?;
+    let hold = args.iter().any(|a| a == "--hold");
+    let mut publication = cubarium_voxel_flora::RenderCover::default();
+    let mut step = |sim: &mut Sim| {
+        let reader = hold.then(|| (publication.read(sim.flora()), sim.flora().shared_burrs(), sim.fauna().render_inputs()));
+        sim.step();
+        drop(reader);
+    };
     for _ in 0..warm {
-        a.step();
+        step(&mut a);
     }
     let (w, f, fa) = a.layers();
     store::save_whole(&out, w, f, fa)?;
@@ -102,7 +111,7 @@ fn main() -> Result<()> {
         }
     }
     for t in 1..=ticks {
-        a.step();
+        step(&mut a);
         b.step();
         (ba, bb) = (bytes(&a), bytes(&b));
         for k in 0..3 {

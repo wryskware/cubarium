@@ -152,6 +152,8 @@ mod review_sim_fix_indep_tests;
 #[cfg(test)]
 mod plant_threads_worlds;
 #[cfg(test)]
+mod plant_finish_tests;
+#[cfg(test)]
 mod plant_threads_indep_tests;
 
 use cubarium_voxel::{Material, VoxelView, World};
@@ -161,7 +163,7 @@ pub use cubarium_voxel::{DT, TICK_HZ};
 
 /// The latticevine face cover (D15 Revision 2): see [`cover`].
 pub use cover::{
-    Cover, CoveredFace, Face, FaceDir, FaceDraw, SpurPhase, Vine, VineConfig, VineId, VineSeed, WALL_CELL,
+    Cover, CoveredFace, Face, FaceDir, FaceDraw, RenderCover, SpurPhase, Vine, VineConfig, VineId, VineSeed, WALL_CELL,
     face_eligible, face_light, vine_seed_package,
 };
 
@@ -5106,6 +5108,14 @@ pub(crate) fn find_stand(
     stands.binary_search_by(|s| config.stand_key(s).cmp(&(site, layer)))
 }
 
+/// Which cover and change log belong together in a live view. A hand-built
+/// view may replace either reference, in which case the log cannot vouch for it.
+#[derive(Clone, Copy, Debug)]
+pub struct CoverJournal<'a> {
+    cover: &'a Cover,
+    touched: &'a Touched,
+}
+
 /// Read-only access for drawing and inspection.
 #[derive(Clone, Copy, Debug)]
 pub struct FloraView<'a> {
@@ -5120,6 +5130,7 @@ pub struct FloraView<'a> {
     /// The latticevines and their covered faces: what the tile layer draws from
     /// ([`Cover::draw`]).
     pub cover: &'a Cover,
+    pub cover_journal: Option<CoverJournal<'a>>,
     /// The stands' cached crown geometry and the columns each can reach
     /// ([`CrownCache`]). Read through [`FloraView::cached_crown`], which checks each entry
     /// against its stand, and [`FloraView::stands_near`]; a view built by hand passes
@@ -5136,6 +5147,14 @@ impl<'a> FloraView<'a> {
     /// this view whole keeps it.
     pub fn touch_cursor(&self) -> TouchCursor {
         self.crowns.touched.cursor()
+    }
+
+    /// A cursor for both stands and cover. Its log survives moving the live
+    /// cover on write. Cloning the plant layer or loading one starts a new log.
+    pub fn cover_cursor(&self) -> Option<TouchCursor> {
+        let journal = self.cover_journal?;
+        (std::ptr::eq(self.cover, journal.cover) && std::ptr::eq(&self.crowns.touched, journal.touched))
+            .then(|| self.touch_cursor())
     }
 
     /// **What consumers' takes and deposits moved since `cursor`** ([`Touched::since`]), or
@@ -6675,6 +6694,7 @@ impl Flora {
             ground: &self.ground,
             ledger: &self.ledger,
             cover: &self.cover,
+            cover_journal: Some(CoverJournal { cover: &self.cover, touched: &self.crowns.touched }),
             crowns: &self.crowns,
             burrs: &self.burrs,
             field: &self.field,
@@ -6748,11 +6768,17 @@ impl Flora {
         step::begin_planned(self, world, threads)
     }
 
-    /// The plant step's reads: light and the drink's plan. Writes only `step`, which holds
-    /// the layer's sky cache and drink scratch until [`Flora::plan_drink`]. Reads `stands`,
-    /// the config and the world; a caller may read the layer beside it.
+    /// The plant step's reads: light and the drink's plan, then (PLANT-FINISH) the drink's
+    /// split, feed's wants and the film's world reads, which the rest of the step applies.
+    /// Writes only `step`, which holds the layer's sky cache and drink scratch until
+    /// [`Flora::plan_drink`]. Reads the layer, the config and the world; a caller may read
+    /// the layer beside it, and may write none of it until [`Flora::finish_planned`] but
+    /// through [`Flora::plan_drink`].
     pub fn read_planned(&self, step: &mut PlantStep, world: &World, threads: usize) {
-        cubarium_voxel::voxel_phase!(FloraStep, { step.read(self, world, threads) });
+        cubarium_voxel::voxel_phase!(FloraStep, {
+            step.read(self, world, threads);
+            step.plan_ahead(self, world, threads);
+        });
     }
 
     /// The drink planned off the read: each stand's and vine's share credited, the sky

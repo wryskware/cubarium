@@ -13,9 +13,8 @@ import sys
 from pathlib import Path
 
 HEADER = """\
-GPU-ROUTE: World 5 (fixture world5-162129), main a502e8c4e, desktop, RTX 5090 lane SHARED with
-other load: the shape of the tick, not a clean timing. Arms ran one after another (arms.tsv has
-each one's load average before and after; gpu_dry_again shows how far the load moved).
+GPU-ROUTE: World 5 (fixture world5-162129), shared desktop. Each arm reports its device below.
+Where recorded, arms.tsv gives the load before and after each arm.
 
 How to read the GPU route's phases (crates/cubarium-voxel-sim/src/lib.rs sys_water_in_place,
 crates/cubarium-water-gpu/src/leg.rs step_with, src/lib.rs GpuWater tick):
@@ -30,8 +29,10 @@ crates/cubarium-water-gpu/src/leg.rs step_with, src/lib.rs GpuWater tick):
   into the mirror and the infiltration's columns (gpu.scatter_ms), the infiltration's finish,
   and the slow phases on the slow clock (Drain, WaterTable, Spring, Outlet, also timed apart).
 - gpu.leg_wall_ms = upload + wait + scatter (+ small rest), the biology excluded.
-  gpu.cpu_side_ms = leg_wall - readback_wait. "WaterLeg - leg_wall" = the bookkeeping the leg
-  does not clock (writes followed, rooms, plan, infiltration finish, slow phases).
+  gpu.cpu_side_ms = leg_wall - readback_wait. The gpu.* profile spots time individual CPU tasks.
+  gpu.follow includes gpu.write_journal; gpu.weather includes Rain. These overlap the older
+  Tick counters. The residual sums the disjoint CPU intervals on GPU ticks only. Older probes
+  report WaterLeg - leg_wall instead.
 - The tick time INCLUDES waiting for the GPU, but only the part of the GPU's work that outlasts
   the biology: gpu.readback_wait_ms is the wait after the biology finished. gpu.gpu_ms is the
   device's own time (timestamps), which mostly overlaps the biology.
@@ -59,7 +60,8 @@ def fmt_stats(st):
 
 
 GPU_KEYS = ("leg_wall_ms", "readback_wait_ms", "cpu_side_ms", "upload_ms", "scatter_ms", "gpu_ms",
-            "readback_bytes", "scattered_cells", "deltas", "writes")
+            "readback_bytes", "scattered_cells", "deltas", "writes", "saved_fills",
+            "infiltration_columns", "room_entries", "discharge_readback_bytes")
 
 
 def load_arm(path):
@@ -188,7 +190,17 @@ def main():
             print(f"\n{'GPU leg (mean over its GPU ticks)':52s} {'all':>8s} {'slice':>8s} {'other':>8s}")
             for k in GPU_KEYS:
                 print(f"{k:52s} {gm[k]:8.3f} {(gs or {}).get(k, float('nan')):8.3f} {(go or {}).get(k, float('nan')):8.3f}")
-            print(f"{'WaterLeg - leg_wall_ms (unclocked CPU bookkeeping)':52s} {a.get('WaterLeg', 0.0) - gm['leg_wall_ms']:8.3f}")
+            if "gpu.follow" in a:
+                # Weather contains Rain/Begin/SkyTops. Follow contains write_journal.
+                # Scatter and leg_wall span multiple rows and are excluded from this sum.
+                leaves = ("gpu.follow", "gpu.rooms", "gpu.weather", "gpu.submit_map", "gpu.frozen_swap",
+                          "gpu.unpack", "gpu.infil_columns", "gpu.mirror", "gpu.seal", "gpu.receipts", "gpu.settle",
+                          "Drain", "WaterTable", "Spring", "Outlet")
+                gpu_phases = phase_means([t for t in ticks if t["gpu"]], (*leaves, "WaterLeg"))
+                accounted = sum(gpu_phases[k] for k in leaves) + gm["upload_ms"] + gm["readback_wait_ms"]
+                print(f"{'WaterLeg residual (call boundaries and cleanup)':52s} {gpu_phases['WaterLeg'] - accounted:8.3f}")
+            else:
+                print(f"{'WaterLeg - leg_wall_ms (unclocked CPU bookkeeping)':52s} {a.get('WaterLeg', 0.0) - gm['leg_wall_ms']:8.3f}")
 
         print("\n10 slowest ticks (phases >= 0.5 ms, tick order; GPU wait where the GPU ran):")
         for t in sorted(ticks, key=lambda t: t["ms"], reverse=True)[:10]:

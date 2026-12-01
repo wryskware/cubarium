@@ -22,8 +22,22 @@ impl<T> Deref for Shared<T> {
 
 impl<T: Clone> DerefMut for Shared<T> {
     fn deref_mut(&mut self) -> &mut T {
+        // APP-TICK: a write while a reader holds the value clones it whole; with the frame log
+        // on, that clone is timed as a named spot (the type's name). Measurement only.
+        if Arc::strong_count(&self.0) > 1 && cow_meter_on() {
+            crate::voxel_spot!(std::any::type_name::<T>(), {
+                let _ = Arc::make_mut(&mut self.0);
+            });
+        }
         Arc::make_mut(&mut self.0)
     }
+}
+
+/// APP-TICK: whether a copy-on-write clone of a published value is timed
+/// ([`crate::profile::spot`]): only with the frame log's switch (`CUBARIUM_FRAME_LOG`) set.
+pub fn cow_meter_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("CUBARIUM_FRAME_LOG").is_some())
 }
 
 impl<'a, T> IntoIterator for &'a Shared<Vec<T>> {

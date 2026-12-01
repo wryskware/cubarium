@@ -525,7 +525,9 @@ fn live_scene_shares_quiet_glow_and_copies_only_touched_records() {
         let live = flora.view();
         assert_eq!(f.stands, live.stands);
         assert_eq!(f.ground, live.ground);
-        assert!(std::ptr::eq(f.cover, live.cover));
+        assert!(!std::ptr::eq(f.cover, live.cover), "a packet leaves the step its working cover");
+        assert!(f.cover.iter().eq(live.cover.iter()));
+        assert_eq!(f.cover.vines(), live.cover.vines());
         assert!(std::ptr::eq(a.larvae, fauna.view().larvae));
         assert!(std::ptr::eq(a.animals, fauna.view().animals));
         assert!(std::ptr::eq(a.config, fauna.view().config));
@@ -567,3 +569,11 @@ mod independent;
 /// SIM2RENDER-TESTS: the independent pass's checks of packing by change, on these fixtures.
 #[path = "sim2render_independent_tests.rs"]
 mod sim2render;
+
+/// APP-POST: the post's cuts against what they replaced, on these fixtures.
+#[path = "app_post_tests.rs"]
+mod app_post;
+
+/// APP-POST-TESTS: the independent pass on the lane's stale buffers and the listed ground copy.
+#[path = "app_post_independent_tests.rs"]
+mod app_post_independent;

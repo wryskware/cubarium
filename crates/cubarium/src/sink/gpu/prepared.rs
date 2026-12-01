@@ -1733,6 +1733,24 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         split.lists_staged += 1;
         #[cfg(test)]
         split.feed_image.apply(&lists);
+        if self.feed_world.is_some() && let Some((core,_)) = &mut self.core && core.builds_sun_map() {
+            if lists.whole || lists.instances_whole || lists.marks.whole || matches!(lists.boxes, super::CoreTerrain::Whole) {
+                core.sun_feed_whole();
+            } else {
+                if let super::CoreTerrain::Boxes(boxes) = &lists.boxes {
+                    for b in boxes { core.sun_feed_terrain(b); }
+                }
+                for b in lists.changes.iter().flat_map(|c| [c.was,c.now]).flatten()
+                    .chain(lists.freed.iter().filter_map(|(_,b)| *b)) {
+                    core.sun_feed_plant(b.lo,b.hi);
+                }
+                let p = self.renderer.params();
+                for &cell in &lists.marks.cells {
+                    let pos = [(cell%p.width) as i32, (cell/p.width%p.height) as i32, (cell/(p.width*p.height)) as i32];
+                    core.sun_feed_plant(pos,pos);
+                }
+            }
+        }
         if let Some(feed) = self.feed_world.as_mut()
             && let Err(e) = feed.stage(lists)
         {

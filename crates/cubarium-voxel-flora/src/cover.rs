@@ -56,6 +56,8 @@
 //! spreading onto a face, nectar and fruit set, and a sister's purse are transfers inside
 //! the vines.
 
+use std::sync::{Arc, Weak};
+
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 
@@ -611,6 +613,45 @@ pub struct Cover {
     contest_queue: Vec<Face>,
     #[serde(skip)]
     rt: Runtime,
+}
+
+/// The last cover published to the renderer. Only a weak reference points
+/// into the simulation. Every mutable borrow goes through Shared::deref_mut,
+/// whose Arc::make_mut disassociates this weak reference before writing.
+#[derive(Default)]
+pub struct RenderCover {
+    source: Weak<Cover>,
+    picture: Arc<Cover>,
+}
+
+impl RenderCover {
+    /// Publish the records for tiles, masks, roots and glow. The renderer reads
+    /// these in storage order and uses the face lookup and live-flower slots.
+    /// The plant step keeps its path, water, bloom and spread working sets.
+    pub fn read(&mut self, flora: &Flora) -> Arc<Cover> {
+        let live = flora.shared_cover();
+        let source = Arc::downgrade(&live);
+        if !self.source.ptr_eq(&source) {
+            let picture = cubarium_voxel::voxel_spot!("cover.publish_records", {
+                let lookup = if live.rt.built { live.rt.index.clone().into() } else { live.rt.lookup.clone() };
+                Cover {
+                    vines: live.vines.clone(),
+                    faces: live.faces.clone(),
+                    rt: Runtime { lookup, flower_slots: live.rt.flower_slots.clone(), ..Default::default() },
+                    ..Default::default()
+                }
+            });
+            self.picture = Arc::new(picture);
+            self.source = source;
+        }
+        self.picture.clone()
+    }
+}
+
+impl cubarium_voxel::memory::HeapBytes for RenderCover {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
+        self.picture.heap_bytes(r, p);
+    }
 }
 
 impl PartialEq for Cover {
@@ -1640,6 +1681,7 @@ fn flush_litter(
         return;
     }
     litter.sort_by_key(|e| e.0);
+    let mut sums: Vec<(Site, f64)> = Vec::new();
     let mut i = 0;
     while i < litter.len() {
         let site = litter[i].0;
@@ -1648,9 +1690,49 @@ fn flush_litter(
             sum += litter[i].1;
             i += 1;
         }
+        sums.push((site, sum));
+    }
+    provision_sites(config, ground, ledger, sums.iter().filter(|(_, sum)| *sum > 0.0).map(|(site, _)| *site));
+    for (site, sum) in sums {
         deposit_litter(config, ground, ledger, site, sum);
     }
     litter.clear();
+}
+
+/// **The ground slots a batch of deposits will open, opened in one pass** (TICK-TAIL): `sites`
+/// ascending, each opened as [`step::provisioned_slot`] opens one (its `initial_mineral` booked
+/// in site order), without its mark, which the deposit makes. A dying vine's litter falls on
+/// sites the ground has no slot for, and each slot opened one at a time shifted the whole
+/// sorted ground (World 5: tens of milliseconds on one tick); the deposits that follow then
+/// find every slot and change it as they did, and the ground ends the same.
+fn provision_sites(config: &FloraConfig, ground: &mut Vec<Ground>, ledger: &mut FloraLedger, sites: impl Iterator<Item = Site>) {
+    let missing: Vec<Site> = sites.filter(|s| ground.binary_search_by_key(s, |g| g.site).is_err()).collect();
+    #[cfg(feature = "profile")]
+    cubarium_voxel::profile::spot::count("litter.new_slots", missing.len() as u64);
+    if missing.len() < 2 {
+        return;
+    }
+    debug_assert!(missing.windows(2).all(|w| w[0] < w[1]), "the sites come ascending and once each");
+    let mut fresh: Vec<Ground> = Vec::with_capacity(missing.len());
+    for &s in &missing {
+        ledger.seeded_mineral_in += config.initial_mineral;
+        fresh.push(Ground::new(s, config.initial_mineral));
+    }
+    // Merged in place from the back: the ground grows by the new slots, and each old slot past
+    // the first new one moves once (an insert at a time moved it once per new slot before it).
+    let n = ground.len();
+    ground.resize_with(n + fresh.len(), || Ground::new(Site { x: 0, y: 0, z: 0 }, 0.0));
+    let (mut old, mut at) = (n, ground.len());
+    while let Some(last) = fresh.last() {
+        at -= 1;
+        if old > 0 && ground[old - 1].site > last.site {
+            ground.swap(old - 1, at);
+            old -= 1;
+        } else {
+            ground[at] = fresh.pop().expect("a new slot");
+        }
+    }
+    debug_assert!(ground.windows(2).all(|w| w[0].site < w[1].site), "the ground stays sorted");
 }
 
 fn book_removed(ledger: &mut FloraLedger, e: f64, organic: f64) {
@@ -4290,6 +4372,7 @@ impl cubarium_voxel::memory::HeapBytes for Runtime {
         self.wall_columns.heap_bytes(r, &child(p, "wall_columns"));
         self.wall_cells.heap_bytes(r, &child(p, "wall_cells"));
         self.index.heap_bytes(r, &child(p, "index"));
+        self.lookup.heap_bytes(r, &child(p, "lookup"));
         self.roots.heap_bytes(r, &child(p, "roots"));
     }
 }
@@ -4341,3 +4424,11 @@ fn spread_cover_reports_bloom_changes_against_a_fresh_cut() {
 #[cfg(test)]
 #[path = "cover_report_indep_tests.rs"]
 mod cover_report_indep_tests;
+
+#[cfg(test)]
+#[path = "tick_tail_litter_tests.rs"]
+mod tick_tail_litter_tests;
+
+#[cfg(test)]
+#[path = "tick_tail_litter_indep_tests.rs"]
+mod tick_tail_litter_indep_tests;
