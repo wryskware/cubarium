@@ -574,3 +574,7 @@ fn a_new_slot_is_new_geometry_boxed_round_its_cells() {
 /// STEP3-ENCODE-TESTS: the independent checks.
 #[path = "encode_changes_independent.rs"]
 mod independent;
+
+/// APP-SHARES-TESTS: the published cover's packets against the whole cover's.
+#[path = "encode_app_shares_indep.rs"]
+mod app_shares_indep;
