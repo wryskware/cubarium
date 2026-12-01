@@ -204,3 +204,59 @@ fn simulation_period_posts_while_the_renderer_is_stalled() {
     std::thread::spawn(move || { drop(host); done.send(()).unwrap(); });
     stopped.recv_timeout(Duration::from_secs(1)).expect("presenter shutdown");
 }
+
+#[test]
+fn generated_delivery_schedules_start_at_the_first_eligible_instant() {
+    // A FIFO device with two flight positions. Oracle for picture i: the GPU must
+    // have delivered i-2, the cap since i-1 must have elapsed, and the camera
+    // must have a version to draw. The virtual CPU submits instantaneously.
+    let base = Instant::now();
+    for seed in 1..=32u64 {
+        let mut rng = seed;
+        let mut pace = Pace::of_fps(60.);
+        let mut now = Duration::ZERO;
+        let mut starts = Vec::<Duration>::new();
+        let mut finishes = Vec::<Duration>::new();
+        let mut retired = 0;
+        let mut ready = Duration::ZERO;
+        let mut next_input_is_quiet = false;
+        for _ in 0..400 {
+            while retired < finishes.len() && finishes[retired] <= now { retired += 1; }
+            let i = starts.len();
+            let tried = pace.due(base + now).then(|| {
+                if now < ready { return Try::Idle; }
+                if i - retired >= 2 { return Try::Refused; }
+                let cap = starts.last().map_or(Duration::ZERO, |&last| last + PERIOD);
+                let room = if i < 2 { Duration::ZERO } else { finishes[i-2] };
+                let earliest = cap.max(room).max(ready);
+                // After an idle pause, resize or switch nobody promises a control
+                // wake. A deadline must discover the new picture within one period.
+                let tolerance = if next_input_is_quiet { PERIOD } else { Duration::from_nanos(1) };
+                assert!(now >= earliest && now - earliest <= tolerance, "seed {seed}, frame {i}, {now:?} vs {earliest:?}");
+                starts.push(now);
+                rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1);
+                let bits = rng >> 32;
+                let cost = [Duration::ZERO, PERIOD/2, PERIOD, PERIOD*2, PERIOD*5][bits as usize % 5];
+                finishes.push(now.max(finishes.last().copied().unwrap_or_default()) + cost);
+                next_input_is_quiet = bits & 8 == 0;
+                ready = if next_input_is_quiet { now + 7 * PERIOD + PERIOD / 3 } else { now };
+                Try::Began
+            });
+            if let Some(t) = tried { pace.tried(base + now, t); }
+            if starts.len() == 32 { break; }
+            let oldest = (retired < finishes.len()).then_some(retired as u64);
+            let wait = pace.wait(base + now, tried, oldest);
+            let until = wait.until() - base;
+            assert!(until >= now && until - now <= PERIOD);
+            now = match wait {
+                Wait::Frame { tag, .. } if finishes[tag as usize] <= until => {
+                    pace.finished(tag);
+                    now.max(finishes[tag as usize])
+                }
+                _ => until,
+            };
+        }
+        // At most 8 idle deadlines + 1 cap + 1 finish + 1 initial pass per picture.
+        assert_eq!(starts.len(), 32, "no progress within the event/period bound, seed {seed}");
+    }
+}
