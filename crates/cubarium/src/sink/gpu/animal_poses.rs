@@ -317,6 +317,10 @@ mod independent;
 mod handoff;
 
 #[cfg(test)]
+#[path = "tests/animal_poses_vanish_queue.rs"]
+mod vanish_queue;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::sink::gpu::voxel::encode::tests::{Rig, config};
