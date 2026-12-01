@@ -543,7 +543,7 @@ fn one_light_band_uses_target_pixels_and_is_continuous_at_both_ends() {
     use crate::wgpu_backend::mesh_core::one_light_band;
     let size = (128, 64);
     let weight = |view: CoreView, z: f32| {
-        let [slope, bias] = one_light_band(&view, 4, 4, 1.0);
+        let [slope, bias] = one_light_band(&view, 4, 4, 1.0, 0.8);
         let t = (slope * z + bias).clamp(0.0, 1.0);
         t * t * (3.0 - 2.0 * t)
     };
@@ -561,6 +561,29 @@ fn one_light_band_uses_target_pixels_and_is_continuous_at_both_ends() {
         turned.yaw_deg += 0.001;
         assert!((w - weight(turned.view(size), z * scale + 0.0001)).abs() < 0.001);
     }
+}
+
+/// `[light] one_light_full_px`: the blend's footprint is 0 where a texel spans one pixel and
+/// 1 where it spans `full` pixels, for each full point; 0.8 is exactly the 4x band of before
+/// (one more sample's share: four footprint units a texel per pixel).
+#[test]
+fn one_light_full_point_sets_where_the_blend_ends() {
+    use crate::wgpu_backend::mesh_core::one_light_band;
+    let size = (128, 64);
+    // 16 voxels x 4 texels at 64 rows: a texel spans one pixel; at 16 / f voxels it spans f.
+    let parallel = |height: f32| CoreCamera::orthographic([0.0; 3], 0.0, 90.0, height).view(size);
+    for full in [0.8f32, 0.9, 0.95] {
+        let fp = |height: f32| {
+            let [slope, bias] = one_light_band(&parallel(height), 4, 4, 1.0, full);
+            slope * 7.0 + bias
+        };
+        assert!(fp(16.0).abs() < 1e-4, "{full}: one pixel gave {}", fp(16.0));
+        assert!((fp(16.0 / full) - 1.0).abs() < 1e-3, "{full}: the full point gave {}", fp(16.0 / full));
+        assert!(fp(15.0) < 0.0 && fp(16.0 / full + 1.0) > 1.0);
+    }
+    let [_, bias] = one_light_band(&parallel(20.0), 4, 4, 1.0, 0.8);
+    assert_eq!(bias, 4.0 * (4.0 * 20.0 / 64.0) - 4.0);
+    assert_eq!(one_light_band(&parallel(20.0), 4, 4, 1.0, 0.0), [0.0; 2], "full 0: no one light");
 }
 
 #[test]

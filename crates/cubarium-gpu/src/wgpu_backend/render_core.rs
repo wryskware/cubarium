@@ -2883,7 +2883,7 @@ impl RenderCore {
             let cap = eff_cap;
             let shared = self.shade_cap_pinned.is_none() && cap.texels == 1;
             mesh.one_light_band = if shared {
-                super::mesh_core::one_light_band(view, renderer.params().s, samples, self.shade_cap.under_px)
+                super::mesh_core::one_light_band(view, renderer.params().s, samples, self.shade_cap.under_px, renderer.params().one_light_full_px)
             } else { [0.0; 2] };
             // The enlarged side of the blend keeps the previous class-aware cap.
             mesh.set_shade_cap(if shared { super::mesh_core::ShadeCap { texels: 3, ..cap } } else { cap });

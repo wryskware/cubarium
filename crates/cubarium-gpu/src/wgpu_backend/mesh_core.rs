@@ -630,14 +630,20 @@ impl Default for ShadeCap {
 pub(crate) const CAP_IMMEDIATES: u32 = 32;
 
 /// A pixel footprint in face texels is affine in axial depth (constant for parallel rays).
-/// From one texel per pixel to one additional MSAA sample's share, ease between the looks.
-pub(super) fn one_light_band(view: &CoreView, s: u32, samples: u32, under_px: f32) -> [f32; 2] {
-    if under_px <= 0.0 || samples <= 1 { return [0.0; 2]; }
+/// From one texel per pixel down to `full_px` (a texel's size in pixels: one light there and
+/// under it), ease between the looks: the shaders' footprint is 0 at one texel per pixel and
+/// 1 at `1 / full_px` texels per pixel (`full_px` 0.8: one more MSAA sample's share at 4x).
+pub(super) fn one_light_band(view: &CoreView, s: u32, samples: u32, under_px: f32, full_px: f32) -> [f32; 2] {
+    if under_px <= 0.0 || samples <= 1 || !(full_px > 0.0) { return [0.0; 2]; }
     let norm = |a: [f32; 3]| a.iter().map(|x| x * x).sum::<f32>().sqrt();
     let axial: f32 = view.rays.dir.iter().zip(view.forward).map(|(a, b)| a * b).sum();
-    let scale = s as f32 * samples as f32 * under_px.min(1.0);
+    // Footprint units a texel per pixel past one: 1 / (1 / full - 1), to five decimals (so
+    // 0.8, not exact in binary, is exactly 4); 1 px is a step.
+    let f = f64::from(full_px.min(0.9999));
+    let k = ((f / (1.0 - f)) * 1e5).round() as f32 / 1e5;
+    let scale = s as f32 * k * under_px.min(1.0);
     [scale * norm(view.rays.dir_y) / axial.abs().max(1e-6),
-     scale * norm(view.rays.origin_y) - samples as f32]
+     scale * norm(view.rays.origin_y) - k]
 }
 
 struct Cap {

@@ -1541,6 +1541,9 @@ pub struct ShadeCapConfig {
     pub shade_cap_under_px: f32,
     /// Terrain light budget. One shares a light across subpixel samples, three restores the legacy cap, zero disables capping.
     pub shade_cap_texels: u32,
+    /// One light: the texel size in target pixels at and under which a terrain pixel takes one
+    /// light; from it up to one pixel the exact rule and the one light blend.
+    pub one_light_full_px: f32,
     /// Plant face-texel span in 1080p pixels under which a plant cell shades as one box (`0` off).
     pub shade_cap_plants_under_px: f32,
     /// Share a top-centre direct-sun sample across each posed animal body cube.
@@ -1552,6 +1555,7 @@ impl Default for ShadeCapConfig {
         Self {
             shade_cap_under_px: 1.0,
             shade_cap_texels: 1,
+            one_light_full_px: 0.8,
             shade_cap_plants_under_px: 0.0,
             figure_sun_per_cube: false,
         }
@@ -1564,6 +1568,8 @@ pub fn shade_cap() -> &'static Registry {
     TABLE.get_or_init(|| Registry::new("light", vec![
         Row::new("light.shade_cap_texels", "texels", Range::nonneg(),
             "terrain light budget: 1 shares one light below a target pixel, 3 restores the previous class-aware cap, 0 shades every texel"),
+        Row::new("light.one_light_full_px", "px", Range::fraction(),
+            "one light: the texel size in target pixels at and under which a terrain pixel takes one light; from it up to 1 px the two rules blend (needs shade_cap_texels = 1)"),
         Row::new("light.shade_cap_under_px", "px", Range::nonneg(),
             "terrain cap threshold (0 off): one light uses target pixels up to 1 px; other budgets scale this from 1080p"),
         Row::new("light.shade_cap_plants_under_px", "1080p px", Range::nonneg(),
@@ -1633,6 +1639,7 @@ mod shade_cap_tests {
             shade_cap_under_px: 1.0,
             shade_cap_plants_under_px: 0.5,
             shade_cap_texels: 3,
+            one_light_full_px: 0.75,
             figure_sun_per_cube: true,
         };
         let value = to_value(&cfg).unwrap();
@@ -1643,7 +1650,8 @@ mod shade_cap_tests {
         let table = shade_cap();
         table.check(&copy).unwrap();
         let dump = table.dump(&copy).unwrap();
-        assert_eq!(dump.len(), 3);
+        assert_eq!(dump.len(), 5);
+        assert!(dump.iter().any(|d| d.path == "light.one_light_full_px" && d.value == "0.75"));
         assert!(dump.iter().any(|d| d.path == "light.shade_cap_texels" && d.value == "3"));
         assert!(dump.iter().any(|d| d.path == "light.figure_sun_per_cube" && d.value == "true"));
         assert!(dump.iter().any(|d| d.path == "light.shade_cap_under_px" && d.value == "1.0"));
@@ -1651,6 +1659,7 @@ mod shade_cap_tests {
         for bad in [-0.1, f32::NAN, f32::INFINITY] {
             assert!(table.check(&ShadeCapConfig { shade_cap_under_px: bad, ..copy }).is_err());
             assert!(table.check(&ShadeCapConfig { shade_cap_plants_under_px: bad, ..copy }).is_err());
+            assert!(table.check(&ShadeCapConfig { one_light_full_px: bad, ..copy }).is_err());
         }
     }
 }

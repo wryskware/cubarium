@@ -767,6 +767,9 @@ pub struct LightConfig {
     pub shade_cap_under_px: f32,
     /// Terrain light budget. One shares a light across subpixel samples, three restores the legacy cap, zero disables capping.
     pub shade_cap_texels: u32,
+    /// One light: the texel size in target pixels at and under which a terrain pixel takes one
+    /// light; from it up to one pixel the two rules blend.
+    pub one_light_full_px: f32,
     /// Free-camera plant face-texel span in 1080p pixels under which a plant cell shades
     /// as one box (`0` off; scaled by `render_height / 1080.0`).
     pub shade_cap_plants_under_px: f32,
@@ -1012,6 +1015,7 @@ impl Default for LightConfig {
             torus_haze_enabled: cubarium_voxel::registry::TorusHazeConfig::default().torus_haze_enabled,
             shade_cap_under_px: cubarium_voxel::registry::ShadeCapConfig::default().shade_cap_under_px,
             shade_cap_texels: cubarium_voxel::registry::ShadeCapConfig::default().shade_cap_texels,
+            one_light_full_px: cubarium_voxel::registry::ShadeCapConfig::default().one_light_full_px,
             shade_cap_plants_under_px: cubarium_voxel::registry::ShadeCapConfig::default().shade_cap_plants_under_px,
             figure_sun_per_cube: cubarium_voxel::registry::ShadeCapConfig::default().figure_sun_per_cube,
             levels: 0,

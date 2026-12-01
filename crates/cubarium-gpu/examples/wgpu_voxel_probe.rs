@@ -252,6 +252,7 @@ fn params() -> VoxelParams {
         torus_haze_enabled: true,
         shade_cap_under_px: 1.0,
         shade_cap_texels: 1,
+        one_light_full_px: 0.8,
         shade_cap_plants_under_px: 0.0,
         ambient_gain: 1.4,
         ambient_floor: 0.2,
