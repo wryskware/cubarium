@@ -1038,3 +1038,55 @@ fn raster_map_moves_and_clears_a_casters_shadow_on_the_first_frame() {
     assert_eq!(lum(&removed,px),lum(&bare,px), "the deleted column still casts");
     rig.no_errors();
 }
+
+#[test]
+fn cached_map_tracks_a_seam_caster_and_replacement_feed() {
+    use crate::wgpu_backend::life_feed::{KeyLayout, LifeFeed, LifeWind, ShapeCell, ShapeLib};
+    for torus in [false,true] {
+        let motion = crate::plants::PlantMotion { feed_life: true, ..Default::default() };
+        let Some(mut rig) = rig_with_params(VoxelParams { wrap_z: torus, plants: Some(motion), ..params() }) else { return };
+        let dims = (W,H,D);
+        let raw = Scene::empty().floor();
+        rig.load(&raw);
+        let sun = if torus { [0.6,0.8,0.6] } else { [0.6,0.8,0.] };
+        let l = set_sun(&mut rig,sun);
+        let z = if torus { 1 } else { 9 };
+        let q = shade_of(l,1.5,z as f32+0.5,3.);
+        let focus = [q[0].rem_euclid(W as f32),G,q[1].rem_euclid(D as f32)];
+        let view = two_views(focus,8.)[0].1;
+        let mut lib = ShapeLib::new(KeyLayout { materials: 8,bands: 4,wilt_levels: 5,warm: 7,lip_material: 6 });
+        let woody: Vec<_> = (0..8).map(|y| ShapeCell { offset: [0,y,0],tag: 0, material: 1,rank: 0 }).collect();
+        let shape = lib.push(&woody,7,None).unwrap();
+        let mut feed = LifeFeed::new(&rig.gpu,dims,torus,&lib).unwrap();
+        let mut core = rig.core();
+        let look = CoreLook { sun: super::super::SunPath::Cached { include_ground: false, filtered: false },
+            shadow_tiles_per_frame: 255, ..CoreLook::app() };
+        let wind = LifeWind { breeze: Default::default(),seconds: 0.,rain: [0.;3] };
+        let publish = |core: &mut RenderCore, feed: &mut LifeFeed| {
+            let mut e = rig.gpu.encoder("publish shadow fixture");
+            feed.record_expand(&rig.gpu,&mut e,None).unwrap();
+            let draw = feed.record_draw(&rig.gpu,&mut e,0.,&wind,&[1.;20]).unwrap();
+            rig.gpu.queue.submit([e.finish()]);
+            core.set_life_draw(Some(draw));
+            core.sync_shadow_feed(feed,look);
+        };
+        publish(&mut core,&mut feed);
+        let bare = shoot(&rig,&mut core,&raw,&view,look);
+        let at = floor_at(&view,&bare,focus[0],focus[2],"receiver across the seam");
+        feed.upsert(&[super::life_feed::instance(0,shape,(1,2,z))]);
+        publish(&mut core,&mut feed);
+        let cast = shoot(&rig,&mut core,&raw,&view,look);
+        assert!(lum(&cast,at) < lum(&bare,at), "torus {torus}: new trunk must shadow the receiver");
+        feed.remove(&[0]);
+        publish(&mut core,&mut feed);
+        let gone = shoot(&rig,&mut core,&raw,&view,look);
+        assert_eq!(lum(&gone,at),lum(&bare,at),"the last trunk left its old page");
+        feed.upsert(&[super::life_feed::instance(0,shape,(1,2,z))]);
+        publish(&mut core,&mut feed);
+        assert_eq!(lum(&shoot(&rig,&mut core,&raw,&view,look),at),lum(&cast,at));
+        let mut empty = LifeFeed::new(&rig.gpu,dims,torus,&lib).unwrap();
+        publish(&mut core,&mut empty);
+        assert_eq!(lum(&shoot(&rig,&mut core,&raw,&view,look),at),lum(&bare,at),"reload retained a foreign caster");
+        rig.no_errors();
+    }
+}

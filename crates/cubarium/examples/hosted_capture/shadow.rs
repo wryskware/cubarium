@@ -6,6 +6,10 @@ pub fn path(name: &str) -> Result<SunPath> {
     if name == "today" {
         return Ok(SunPath::HardwarePlantMarch);
     }
+    if let Some(option) = name.strip_prefix("map_all_cached") {
+        anyhow::ensure!(matches!(option, "" | "_ground" | "_filtered"), "unknown cached map option {option}");
+        return Ok(SunPath::Cached { include_ground: option == "_ground", filtered: option == "_filtered" });
+    }
     let (name, draw_only) = name
         .strip_suffix("_draw_only")
         .map_or((name, false), |n| (n, true));

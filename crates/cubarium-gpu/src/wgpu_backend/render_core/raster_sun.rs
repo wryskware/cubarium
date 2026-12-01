@@ -11,12 +11,13 @@ use crate::wgpu_backend::{
 
 pub(crate) const TERRAIN: &str = include_str!("raster_terrain.wgsl");
 
+#[derive(Clone)]
 pub(crate) struct Frame {
     pub(crate) window: Option<SunWindow>,
     pub(crate) side: u32,
     pub(crate) mode: u32,
     coarse: bool,
-    laps: Vec<(i32, i32)>,
+    pub(super) laps: Vec<(i32, i32)>,
 }
 
 impl Frame {
@@ -26,6 +27,10 @@ impl Frame {
         torus: bool,
         sun: [f32; 3],
     ) -> Option<Self> {
+        let path = match path {
+            SunPath::Cached { .. } => SunPath::Raster { terrain_ray: false, draw_only: false, coarse: true, small: false },
+            other => other,
+        };
         let SunPath::Raster {
             terrain_ray,
             draw_only,
@@ -233,6 +238,7 @@ impl Pipelines {
         enc: &mut wgpu::CommandEncoder,
         r: &Frame,
         target: &wgpu::TextureView,
+        cached: bool,
         life: &mut Life,
         mesh: Option<&MeshCore>,
         renderer: &VoxelRenderer,
@@ -251,7 +257,7 @@ impl Pipelines {
             [-1. - sx * win.x0, 1. - sz * win.z0, 0., 1.],
         ];
         {
-            let mut pass = depth_pass(enc, target, "sun terrain", true);
+            let mut pass = depth_pass(enc, target, "sun terrain", !cached);
             if r.mode >= 2
                 && let Some(mesh) = mesh
             {
@@ -282,7 +288,7 @@ impl Pipelines {
             }
         }
         mark(enc, 23);
-        if let Some(ld) = life.life_draw.clone().filter(|_| life.feeds_life()) {
+        if !cached && let Some(ld) = life.life_draw.clone().filter(|_| life.feeds_life()) {
             let offsets: Vec<_> = r
                 .laps
                 .iter()

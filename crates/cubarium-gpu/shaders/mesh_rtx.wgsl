@@ -170,7 +170,7 @@ fn rcSun(p: vec3<f32>, cell: vec3<i32>) -> f32 {
     if (!SHADOWS) { return 1.0; }
     let mode = rcExtra[24];
     if (mode == 3u) { return 1.0; }
-    if (mode == 2u) { return rcRasterSun(p + RC_FINE_SHIFT); }
+    if (mode == 2u || mode == 4u) { return rcRasterSun(p + RC_FINE_SHIFT); }
     if (mode == 0u && figureShades(p)) { return 0.0; }
     // MODELS-SHADOW: the fine models' share (`rcFineSun`), times what the terrain lets by.
     var fine = 1.0;

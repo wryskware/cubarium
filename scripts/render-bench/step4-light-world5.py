@@ -77,6 +77,8 @@ ARMS = {
     **{name: ({}, (*DEFAULT_FLAGS, "--shadow", name), 90)
        for base in ("map_plants", "map_all") for shape in ("", "_coarse")
        for size in ("", "_1024") for name in (base + shape + size,)},
+    **{name: ({}, (*DEFAULT_FLAGS, "--shadow", name), 90)
+       for name in ("map_all_cached", "map_all_cached_ground", "map_all_cached_filtered")},
     "lit": ({}, DEFAULT_FLAGS, 60),
     "no_shadow": ({"light": ("shadows = false",)}, DEFAULT_FLAGS, 60),
     "no_ao": ({"light": ("ao = 0.0",)}, DEFAULT_FLAGS, 60),

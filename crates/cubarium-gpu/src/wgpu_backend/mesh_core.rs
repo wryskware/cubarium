@@ -978,6 +978,11 @@ pub fn laps(view: &CoreView, [w, h, d]: [f32; 3], margin: f32) -> std::ops::Rang
 /// `-margin .. h + margin` and, given `d`, `z` in `-margin .. d + margin`, from the vertices of
 /// that convex polytope; `None` when they do not meet.
 fn extents(view: &CoreView, h: f32, d: Option<f32>, margin: f32) -> Option<([f64; 2], [f64; 2])> {
+    projected_extents(view, h, d, margin, [0.; 2])
+}
+
+/// Extents of the clipped receiver volume along the two shadow-map axes.
+pub(crate) fn projected_extents(view: &CoreView, h: f32, d: Option<f32>, margin: f32, slope: [f32; 2]) -> Option<([f64; 2], [f64; 2])> {
     let m = &view.view_proj;
     let row = |r: usize| ([f64::from(m[0][r]), f64::from(m[1][r]), f64::from(m[2][r])], f64::from(m[3][r]));
     let (x, y, z, ww) = (row(0), row(1), row(2), row(3));
@@ -1022,6 +1027,8 @@ fn extents(view: &CoreView, h: f32, d: Option<f32>, margin: f32) -> Option<([f64
                 let py = det(col(0), rhs, col(2)) / dt;
                 let pz = det(col(0), col(1), rhs) / dt;
                 if planes.iter().all(|(a, b)| a[0] * px + a[1] * py + a[2] * pz + b >= -1e-3) {
+                    let px = px - py * f64::from(slope[0]);
+                    let pz = pz - py * f64::from(slope[1]);
                     lo = [lo[0].min(px), lo[1].min(pz)];
                     hi = [hi[0].max(px), hi[1].max(pz)];
                 }

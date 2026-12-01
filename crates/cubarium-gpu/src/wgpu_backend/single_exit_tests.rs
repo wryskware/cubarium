@@ -23,6 +23,7 @@ fn sources() -> Vec<(String, String)> {
     let direct = water::direct_source(&shade[1]).unwrap();
     let mut out = vec![
         ("core".to_owned(), core.clone()),
+        ("retained plant casters".into(), life::shadow_tiles::source().unwrap()),
         ("sun terrain".to_owned(), life::raster_sun::TERRAIN.to_owned()),
         ("core post".to_owned(), render_core::POST.to_owned()),
         ("core bricks".to_owned(), render_core::BRICKS.to_owned()),
@@ -115,6 +116,7 @@ const SITES: &[(&str, usize, &str)] = &[
     ("wgpu_backend/render_core/plant_resolve.rs", 1, "plant resolve"),
     ("wgpu_backend/render_core/fine.rs", 2, "fine (layer, sun)"),
     ("wgpu_backend/render_core/fine_live.rs", 2, "fine live compute, fine live draw"),
+    ("wgpu_backend/render_core/shadow_tiles.rs", 1, "retained plant casters"),
     ("wgpu_backend/render_core/raster_sun.rs", 2, "sun terrain, life plant, life figure"),
     ("wgpu_backend/render_core/life.rs", 6, "plant rtx (both), life plant (both), life figure, ALL (fullscreen, twice); capture reference from git"),
     ("wgpu_backend/mesh_core.rs", 3, "mesh terrain raster, core post, ALL (fullscreen)"),

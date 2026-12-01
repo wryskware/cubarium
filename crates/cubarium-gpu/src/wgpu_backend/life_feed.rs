@@ -2087,3 +2087,25 @@ mod outline_tests;
 #[cfg(test)]
 #[path = "life_cycle_tests.rs"]
 mod cycle_tests;
+
+// Read only on the development shadow path. The library belongs to this feed and is
+// shared across staged publications, including ones that replace all its GPU buffers.
+impl LifeFeed {
+    pub(crate) fn shadow_inputs(&self) -> (&wgpu::Buffer, u64, &wgpu::Buffer) {
+        (&self.lib, self.revision, &self.instances)
+    }
+
+    pub(crate) fn shadow_pages(&self) -> impl Iterator<Item = u32> + '_ {
+        self.ranges.pages.keys().copied()
+    }
+
+    pub(crate) fn shadow_page_capacity(&self, brick: u32, excluded: u32) -> u32 {
+        self.ranges.pages.get(&brick).map_or(0, |p| {
+            let eligible = excluded == 0 || p.stands.iter().any(|&slot| {
+                let species = (self.record(slot).bits >> SPECIES_SHIFT) & 255;
+                species >= 32 || excluded & (1 << species) == 0
+            });
+            if eligible { p.range.capacity } else { 0 }
+        })
+    }
+}

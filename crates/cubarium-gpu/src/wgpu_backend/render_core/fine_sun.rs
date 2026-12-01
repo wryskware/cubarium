@@ -196,7 +196,7 @@ fn round_span(spans: &[(f32, f32)], period: f32) -> (f32, f32) {
 /// The buffer, the map it is copied from, and what was last written.
 pub(crate) struct FineSun {
     pub(crate) buffer: wgpu::Buffer,
-    map: wgpu::Texture,
+    pub(super) map: wgpu::Texture,
     pub(crate) view: wgpu::TextureView,
     world: [u32; 3],
     /// The hidden cells (texture-order indices, ascending) and whether they are owed a write.
@@ -220,7 +220,7 @@ impl FineSun {
             wgpu::Extent3d { width: MAP, height: MAP, depth_or_array_layers: 1 },
             wgpu::TextureDimension::D2,
             MAP_FORMAT,
-            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
         );
         let view = map.create_view(&Default::default());
         let mut sun = FineSun { buffer, map, view, world, hidden: Vec::new(), casting_plants: Vec::new(), hidden_owed: false, header: [0; HEADER_WORDS], header_written: false };
@@ -233,7 +233,7 @@ impl FineSun {
     pub(crate) fn resize_map(&mut self, gpu: &Gpu, side: u32) {
         if self.map.width() == side { return; }
         self.map = gpu.texture("core sun map", wgpu::Extent3d { width: side, height: side, depth_or_array_layers: 1 },
-            wgpu::TextureDimension::D2, MAP_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
+            wgpu::TextureDimension::D2, MAP_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST);
         self.view = self.map.create_view(&Default::default());
     }
 

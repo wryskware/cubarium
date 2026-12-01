@@ -1866,6 +1866,10 @@ impl Shared {
     /// Resolve the presentation config for the free camera.
     fn free_look(&self) -> CoreLook {
         let mut look = free_cam::app_look();
+        look.shadow_tiles_per_frame = self.cfg.light.shadow_tiles_per_frame;
+        look.shadow_drift_texels = self.cfg.light.shadow_drift_texels;
+        look.shadow_ground_mask = self.cfg.light.shadow_ground_mask;
+
         if self.cfg.light.figure_sun_per_cube {
             look.figure_sun = cubarium_gpu::wgpu_backend::render_core::FigureSun::PerCube;
         }

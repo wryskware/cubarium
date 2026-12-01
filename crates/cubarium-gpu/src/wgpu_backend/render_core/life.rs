@@ -16,6 +16,8 @@
 
 #[path = "raster_sun.rs"]
 pub(crate) mod raster_sun;
+#[path = "shadow_tiles.rs"]
+pub(crate) mod shadow_tiles;
 
 use anyhow::{Result, anyhow, ensure};
 

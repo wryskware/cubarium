@@ -210,7 +210,24 @@ fn rcRasterSun(receiver: vec3<f32>) -> f32 {
     var q = p.xz - p.y * vec2(rxF(12), rxF(13)) - vec2(rxF(14), rxF(15));
     q.x -= f32(W) * floor(q.x / f32(W));
     if (WRAP_Z) { q.y -= f32(D) * floor(q.y / f32(D)); }
-    let t = vec2<i32>(floor(q * vec2(rxF(16), rxF(17))));
+    let uv = q * vec2(rxF(16), rxF(17));
+    if (rcExtra[24] == 4u) {
+        let base = vec2<i32>(floor(uv - 0.5));
+        let f = fract(uv - 0.5);
+        let size = vec2<i32>(i32(rcExtra[1]), i32(rcExtra[2]));
+        var blocked = 0.;
+        for (var k = 0; k < 4; k++) {
+            let d = vec2(k & 1, k >> 1);
+            var tap = base + d;
+            tap.x = wrapMod(tap.x, size.x);
+            if (WRAP_Z) { tap.y = wrapMod(tap.y, size.y); }
+            if (tap.y >= 0 && tap.y < size.y && rxHeight(tap, size.x) > p.y + rxF(21)) {
+                blocked += select(1.-f.x, f.x, d.x == 1) * select(1.-f.y, f.y, d.y == 1);
+            }
+        }
+        return 1. - rxF(18) * blocked;
+    }
+    let t = vec2<i32>(floor(uv));
     if (any(t < vec2(0)) || any(t >= vec2<i32>(vec2(rcExtra[1], rcExtra[2])))) { return 1.0; }
     return select(1.0, 0.0, rxHeight(t, i32(rcExtra[1])) > p.y + rxF(19));
 }
@@ -459,7 +476,7 @@ fn rcSun(p: vec3<f32>, cell: vec3<i32>) -> f32 {
     if (!SHADOWS) { return 1.0; }
     let mode = rcExtra[24];
     if (mode == 3u) { return 1.0; }
-    if (mode == 2u) { return rcRasterSun(p + RC_FINE_SHIFT); }
+    if (mode == 2u || mode == 4u) { return rcRasterSun(p + RC_FINE_SHIFT); }
     if (mode == 0u && figureShades(p)) { return 0.0; }
     // MODELS-SHADOW: the fine models' share first (`rcFineSun`).
     var through = 1.0;
