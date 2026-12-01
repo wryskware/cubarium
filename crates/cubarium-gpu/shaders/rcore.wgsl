@@ -18,8 +18,9 @@
 //                        something (0 sky), so the sky pass (`rcore_sky.wgsl`) can put the
 //                        whole sky in for the placeholder one (the refined copy is the final
 //                        colour)
-//   depth   r32float     view depth along `cam.fwd` from the eye (perspective) or the ray
-//                        plane (parallel), voxels; SKY_DEPTH where the ray met nothing
+//   depth   rg32float    r: view depth along `cam.fwd` from the eye (perspective) or ray
+//                        plane (parallel), voxels; SKY_DEPTH where the ray met nothing.
+//                        g: figure-only depth through a plain vine, or zero
 //   surface rgba32uint   x: the cell, x | y << 12 | z << 21 (x on the ring's first lap)
 //                        y: face k (0 -z front, 1 +y top, 2 +z back, 3 -x, 4 +x, 5 -y
 //                        bottom, 7 sky) | du << 3 | dv << 7 | kind << 11 (0 sky, 1
@@ -40,7 +41,7 @@
 // The plant and animal passes (`rcore_plant.wgsl`, `rcore_figure.wgsl`, RC-LIFE) draw over
 // the colour after the refine pass, before the sky, premultiplied (so its alpha stays the
 // share that met something), and write their pixels' surface (their view depth and glow);
-// the depth output stays the volume's.
+// the primary depth output stays the volume's.
 //   motion  rg32float    where the surface was last frame minus where it is now, pixels
 //                        (`cam.prevVP`); the history hook for a temporal pass
 // The normal is the face's: k names it.
@@ -83,7 +84,7 @@ struct CoreCam {
 @group(1) @binding(10) var<storage, read> rcExtra: array<u32>;
 
 @group(2) @binding(0) var outColour: texture_storage_2d<rgba16float, write>;
-@group(2) @binding(1) var outDepth: texture_storage_2d<r32float, write>;
+@group(2) @binding(1) var outDepth: texture_storage_2d<rg32float, write>;
 @group(2) @binding(2) var outSurface: texture_storage_2d<rgba32uint, write>;
 @group(2) @binding(3) var outMotion: texture_storage_2d<rg32float, write>;
 
@@ -378,6 +379,8 @@ struct Hit {
     found: bool,
 }
 
+var<private> RC_IGNORE_VINES: bool;
+
 // The first cell from `start` on whose bricks hold `mask` and which is terrain, or a stamped
 // plant or animal cell when those are drawn.
 fn rcFirst(o: vec3<f32>, d: vec3<f32>, rcp: vec3<f32>, st: vec3<i32>, start: Cursor, t1: f32, mask: u32) -> Hit {
@@ -415,7 +418,8 @@ fn rcFirst(o: vec3<f32>, d: vec3<f32>, rcp: vec3<f32>, st: vec3<i32>, start: Cur
         let v = at(c.x, c.y, c.z);
         // MODELS-SHADOW: a hidden cell (a building model stands there) is walked past.
         let solid = solidV(v);
-        if ((solid && !rcHidden(c)) || (!solid && STAMPED && drawnCell(partOf(v)) && !softMark(v) && !rcPassed(v))) {
+        if ((solid && !rcHidden(c)) || (!solid && STAMPED && drawnCell(partOf(v)) && !softMark(v) && !rcPassed(v)
+            && !(RC_IGNORE_VINES && rcVineMark(v)))) {
             h.c = c;
             h.axis = cur.axis;
             h.t = cur.t;
@@ -858,15 +862,19 @@ fn rcSolidFace(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace, d: vec3<f32>
 
 fn drawnCell(p: i32) -> bool { return isBlockPart(p) || p == SPROUT; }
 
+fn rcVineMark(v: vec4<u32>) -> bool {
+    // life_feed::PLANT_ROLE_BASE: the final five slots belong to plant instances.
+    return partOf(v) == CROWN && (!FEED_LIFE || v.a < 251u)
+        && i32(stylePigment(0, v).a + 0.5) == 5; // voxel::ROLE_VINE_MARK
+}
+
 // A dry plant cell the plant pass draws (`plantHidden`'s rule, by the look's flag); under
 // FEED_LIFE it also draws wet plant instances. Plain vine marks have no instance and
 // still use the crown glyph here and in the mesh primary.
 fn rcPassed(v: vec4<u32>) -> bool {
     if (!PLANTS_PASSED || !plantBlockPart(partOf(v))) { return false; }
     if (!FEED_LIFE) { return v.g == 0u; }
-    // life_feed::PLANT_ROLE_BASE: the final five slots belong to plant instances.
-    // The remaining slots are the mark palette, including voxel::ROLE_VINE_MARK (5).
-    return v.a >= 251u || i32(stylePigment(0, v).a + 0.5) != 5;
+    return !rcVineMark(v);
 }
 
 // Whether the glyph draws this texel: `rcGlyphFace`'s hole tests alone, for the walk.
@@ -1122,6 +1130,19 @@ fn rcProbeAt(q: vec2<f32>, tStart: f32) -> Probe {
     return pr;
 }
 
+// The cube is the vine's visual stand-in. Only the terrain and other opaque marks
+// on the ray behind it can block an animal. A zero override keeps the regular depth.
+fn rcFigureDepth(q: vec2<f32>, kind: u32, v: vec4<u32>) -> f32 {
+    var depth = 0.0;
+    if (kind == KIND_STAMPED && rcVineMark(v)) {
+        RC_IGNORE_VINES = true;
+        let hit = rcProbeAt(q, 0.0);
+        RC_IGNORE_VINES = false;
+        depth = select(SKY_DEPTH, hit.t * dot(hit.d, cam.fwd.xyz), hit.kind != KIND_SKY);
+    }
+    return depth;
+}
+
 // The texel a probe met, as the surface output stores it: a texel's shade depends on
 // nothing else (but the Facing edge weights, which turn smoothly with the ray).
 fn rcKey(pr: Probe) -> vec2<u32> {
@@ -1195,7 +1216,7 @@ fn primary(@builtin(global_invocation_id) gid: vec3<u32>) {
     } else {
         prev = cam.prevVP * vec4(pr.d, 0.0);
     }
-    textureStore(outDepth, p, vec4(depth, 0.0, 0.0, 0.0));
+    textureStore(outDepth, p, vec4(depth, rcFigureDepth(px + 0.5, pr.kind, pr.v), 0.0, 0.0));
     var key = rcKey(pr);
     if (pr.kind == KIND_TERRAIN) { key.y |= (u32(matOf(pr.v)) << 13u) | (sh.bands << 15u); }
     textureStore(outSurface, p, vec4(key, bitcast<u32>(depth), emitted));

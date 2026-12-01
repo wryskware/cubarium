@@ -505,10 +505,11 @@ fn rcPlantJob(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgr
 fn rcPlantShade(@builtin(position) fragCoord: vec4<f32>) -> PlantShadeOut {
     rcSetup();
     let px = vec2<i32>(fragCoord.xy);
-    let wz = textureLoad(plantCoreDepth, px, 0).r;
+    let depth = textureLoad(plantCoreDepth, px, 0);
+    let wz = depth.r;
     var out: PlantShadeOut;
     out.colour = vec4(0.0);
-    out.occluder = wz;
+    out.occluder = lifeOccluder(depth);
     let aa = clamp(pc.k.y, 1, 4);
     let g = plantGroups(px, wz);
     let m = g.m;
@@ -550,7 +551,7 @@ fn rcPlantShade(@builtin(position) fragCoord: vec4<f32>) -> PlantShadeOut {
     if (cover <= 0.0) { return out; }
     let inv = 1.0 / f32(aa * aa);
     out.colour = vec4(col * inv, cover * inv);
-    out.occluder = min(wz, zNear);
+    out.occluder = min(out.occluder, zNear);
     if (cover * inv >= 0.5) {
         let c = cells[i32(g.keys[best].x) - 1];
         let p = plantCellAt(c);

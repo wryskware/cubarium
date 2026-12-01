@@ -390,6 +390,7 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
     var rgb = vec3(0.0);
     var key = vec2(0u, 7u);
     var depth = SKY_DEPTH;
+    var figureDepth = 0.0;
     var sum = vec3(0.0);
     var stamped = false;
     RC_EMIT = vec3(0.0);
@@ -401,6 +402,7 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
         RC_DEPTH = depth;
         RC_SUN = -1.0;
         let sh = msShade(h, v, f, d);
+        figureDepth = rcFigureDepth(vec2<f32>(p) + 0.5, h.kind, v);
         stamped = h.kind != KIND_TERRAIN;
         rgb = sh.rgb;
         sum = rgb * f32(g.count[g.best]);
@@ -415,7 +417,7 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
     let n = f32(max(g.n, 1));
     textureStore(outColour, p, vec4(rgb, select(0.0, 1.0, g.best >= 0)));
     textureStore(refineOut, p, vec4(sum / n, f32(g.n - g.sky) / n));
-    textureStore(outDepth, p, vec4(depth, 0.0, 0.0, 0.0));
+    textureStore(outDepth, p, vec4(depth, figureDepth, 0.0, 0.0));
     let emitted = pack4x8unorm(vec4(rcSrgb(RC_EMIT), 0.0));
     textureStore(outSurface, p, vec4(key, bitcast<u32>(depth), emitted));
     let pixel = gid.y * size.x + gid.x;

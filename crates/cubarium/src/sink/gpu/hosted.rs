@@ -1453,7 +1453,7 @@ impl Shared {
         // of a renderer drawing through the render core only (made lazily if it is asked).
         // RF-SWITCH 4a: nor a live world on the GPU world (the render feed): drawn through the
         // core only, its plants the colour table's.
-        let world_core_only = sink.core_vines;
+        let world_core_only = sink.core_vines();
         let ring = if world_core_only || sink.renderer.params().wrap_z || self.core_only.load(Ordering::SeqCst) || sink.feeds() {
             None
         } else {
@@ -1967,7 +1967,7 @@ impl Shared {
         }
         // A torus world is drawn through the free camera only: it opens in it, and the fixed
         // view is never asked for it (`set_free(false)` is refused while it is staged).
-        let core_only = st.ready && (st.sink.core_vines || st.sink.renderer.params().wrap_z
+        let core_only = st.ready && (st.sink.core_vines() || st.sink.renderer.params().wrap_z
             || st.sink.feeds() || self.core_only.load(Ordering::SeqCst));
         if core_only
             && let Ok(mut c) = self.controls.lock()
