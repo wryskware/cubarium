@@ -410,6 +410,7 @@ fn figure_pick_a_body_pixel_far_from_the_anchor_picks_its_animal_and_terrain_hid
     use cubarium_voxel_fauna::{Founder, Placed, Spot};
     use cubarium_voxel_flora::Site;
     let _queues = preview_queues();
+    let _device = crate::sink::gpu::GpuShutdownGuard;
     if crate::sink::gpu::open_device().is_err() {
         eprintln!("skipped: no GPU device");
         return;
