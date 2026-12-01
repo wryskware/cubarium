@@ -579,7 +579,11 @@ fn one_light_preserves_close_pixels_and_lists_no_subpixel_terrain() {
         let counts = core.work_counts(&rig.gpu).unwrap();
         assert_eq!(original.surface, new.surface, "picking changed");
         if far {
+            let heads = core.meshes().unwrap().list_dispatches(&rig.gpu).unwrap();
+            eprintln!("far: {} listed, {} planned jobs before; {} resolved in shade, indirect heads {heads:?}",
+                      baseline.listed, baseline.jobs, counts.one_light_pixels);
             assert!(baseline.listed > 0);
+            assert_eq!(heads, [[0, 0, 1, 0]; 2], "pixel and job dispatch arguments");
             assert_eq!(counts.one_light_pixels, baseline.listed);
             assert_eq!((counts.listed, counts.representative_reads, counts.jobs, counts.extra_suns), (0, 0, 0, 0));
         } else {
