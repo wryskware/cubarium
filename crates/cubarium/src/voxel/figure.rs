@@ -1715,6 +1715,14 @@ impl FigureTrack {
 
     /// A new tick's figures, seen at `now_s` (sim seconds of the frame clock).
     pub fn push(&mut self, tick: u64, specs: &[Spec], now_s: f64) {
+        self.push_as(tick, specs, now_s, false);
+    }
+
+    /// [`FigureTrack::push`]; `still`: EDITOR-VANISH, the change since the last push was made
+    /// with the world not running (an edit to a paused world), whose frame clock stands
+    /// still: a figure that left is dropped at once and one that came is drawn whole at once,
+    /// with no fade. A figure already fading out keeps its fade.
+    pub fn push_as(&mut self, tick: u64, specs: &[Spec], now_s: f64, still: bool) {
         if self.cur.as_ref().is_some_and(|c| tick < c.tick) {
             // Another world, or this one reloaded: nothing carries over.
             self.prev = None;
@@ -1752,7 +1760,7 @@ impl FigureTrack {
                     self.live.insert(
                         s.key,
                         Live {
-                            born: started.then_some(now_s),
+                            born: (started && !still).then_some(now_s),
                             model: s.model,
                             swap: None,
                             glide: None,
@@ -1767,6 +1775,9 @@ impl FigureTrack {
         let fade = self.cfg.fade_s;
         self.live.retain(|k, l| {
             if !seen.contains(k) && l.gone.is_none() {
+                if still {
+                    return false;
+                }
                 l.gone = Some(now_s);
             }
             l.gone.is_none_or(|g| now_s - g < fade)

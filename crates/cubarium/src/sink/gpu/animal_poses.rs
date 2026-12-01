@@ -18,11 +18,13 @@ struct Input {
     tick: u64,
     animals: Vec<Animal>,
     config: FaunaConfig,
+    /// EDITOR-VANISH: posted with the world not running ([`Sample::still`]).
+    still: bool,
 }
 
 impl Input {
-    fn capture(sequence: u64, tick: u64, fauna: FaunaView<'_>) -> Self {
-        Self { sequence, tick, at: Instant::now(), animals: fauna.animals.to_vec(), config: fauna.config.clone() }
+    fn capture(sequence: u64, tick: u64, fauna: FaunaView<'_>, still: bool) -> Self {
+        Self { sequence, tick, at: Instant::now(), animals: fauna.animals.to_vec(), config: fauna.config.clone(), still }
     }
 }
 
@@ -40,6 +42,10 @@ pub(super) struct Sample {
     pub specs: Vec<Spec>,
     pub fine: Vec<super::super::FineAnimal>,
     pub emitters: Emitters,
+    /// EDITOR-VANISH: every change since the sample before was made with the world not
+    /// running: the figures it drops or adds leave or come at once
+    /// ([`FigureTrack::push_as`](figure::FigureTrack::push_as)).
+    pub still: bool,
 }
 
 pub(super) struct Producer {
@@ -92,7 +98,7 @@ impl Producer {
             .into_iter().map(|((x, y, z), rgb)| ([x, y, z], rgb)).collect();
         Sample {
             generation, sequence, at, tick, sim_s: tick as f64 / f64::from(TICK_HZ),
-            revision, models: self.published_models.clone(), specs, fine, emitters,
+            revision, models: self.published_models.clone(), specs, fine, emitters, still: false,
         }
     }
 }
@@ -152,17 +158,24 @@ impl Worker {
                     clutches: &[], larvae: &cubarium_voxel_fauna::larva::NO_LARVAE,
                     ledger: &Default::default(), colony_events: &[],
                 };
-                let sample = producer.build(generation, roster.sequence, roster.tick, roster.at, fauna);
+                let mut sample = producer.build(generation, roster.sequence, roster.tick, roster.at, fauna);
+                sample.still = roster.still;
                 output.lock().unwrap_or_else(|e| e.into_inner()).publish(sample);
             }
         })?;
         Ok(Self { lane, handle: Some(handle), generation, sequence: 1 })
     }
 
-    pub fn post(&mut self, generation: u64, tick: u64, fauna: FaunaView<'_>) {
+    /// `still`: EDITOR-VANISH, posted with the world not running. A roster it replaces before
+    /// the worker took it that was not still makes this one not still either (its changes
+    /// were made while the world ran, and a figure that left then fades as it does today).
+    pub fn post(&mut self, generation: u64, tick: u64, fauna: FaunaView<'_>, still: bool) {
         if self.generation != generation { return; }
         self.sequence += 1;
-        let input = Input::capture(self.sequence, tick, fauna);
+        let mut input = Input::capture(self.sequence, tick, fauna, still);
+        if let Some(waiting) = &self.lane.lock().posted {
+            input.still &= waiting.still;
+        }
         let at = input.at;
         self.lane.post(input);
         if meter_on() {

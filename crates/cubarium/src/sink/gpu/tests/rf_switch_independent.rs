@@ -143,6 +143,7 @@ impl Driver {
             feed: super::super::super::feed::FieldFeed::new(pool),
             generation: 0,
             fed: false,
+            ran: false,
         };
         eprintln!("RF-SWITCH independent: real headless GPU opened");
         Some(Self {

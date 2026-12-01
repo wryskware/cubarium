@@ -232,3 +232,7 @@ fn a_still_pointer_picks_what_the_world_puts_under_it() {
     });
     host.set_free(false);
 }
+
+// EDITOR-VANISH: a removal or an add in a paused world reaches the picture and the pick in frames.
+#[path = "hosted_vanish_tests.rs"]
+mod vanish;
