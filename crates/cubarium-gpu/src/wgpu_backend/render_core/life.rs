@@ -660,6 +660,7 @@ pub(super) struct Life {
     bricks: (wgpu::TextureView, wgpu::TextureView),
     sky_cut_gen: u64,
     fig_layer: wgpu::RenderPipeline,
+    fig_count_layer: wgpu::RenderPipeline,
     fig_composite: wgpu::RenderPipeline,
     fig_images_layout: wgpu::BindGroupLayout,
     comp_layout: wgpu::BindGroupLayout,
@@ -854,6 +855,7 @@ pub(super) struct LifePipelines {
     fig_images_layout: wgpu::BindGroupLayout,
     comp_layout: wgpu::BindGroupLayout,
     fig_layer: wgpu::RenderPipeline,
+    fig_count_layer: wgpu::RenderPipeline,
     fig_composite: wgpu::RenderPipeline,
     plant: Option<PlantPipelines>,
 }
@@ -955,17 +957,19 @@ impl LifePipelines {
                     texture_entry(27, T::Float { filterable: false }, true),
                     texture_entry(28, T::Float { filterable: false }, true),
                 ]);
-                let fig_layer = render_pipeline(
+                let layer = |label, fragment| render_pipeline(
                     gpu,
-                    "core animal layer",
+                    label,
                     &[Some(world_layout), Some(&data_layout), Some(&cam_layout), Some(&fig_images_layout)],
                     32,
                     (&module, "rcFigVert", &constants),
-                    (&module, "rcFigFrag", &constants),
+                    (&module, fragment, &constants),
                     &[plain(F::Rgba16Float), plain(F::R32Uint), plain(F::Rgba16Float)],
                     true,
                     FIG_SAMPLES,
                 );
+                let fig_layer = layer("core animal layer", "rcFigFrag");
+                let fig_count_layer = layer("core animal layer (counting)", "rcFigFragCount");
                 let fig_composite = render_pipeline(
                     gpu,
                     "core animal composite",
@@ -977,7 +981,7 @@ impl LifePipelines {
                     false,
                     1,
                 );
-                Ok((data_layout, fig_images_layout, comp_layout, fig_layer, fig_composite))
+                Ok((data_layout, fig_images_layout, comp_layout, fig_layer, fig_count_layer, fig_composite))
             })
         };
 
@@ -995,7 +999,7 @@ impl LifePipelines {
             };
             (animals, plant)
         });
-        let (data_layout, fig_images_layout, comp_layout, fig_layer, fig_composite) = animals?;
+        let (data_layout, fig_images_layout, comp_layout, fig_layer, fig_count_layer, fig_composite) = animals?;
         let plant = plant?;
         Ok(Self {
             cam_layout,
@@ -1003,6 +1007,7 @@ impl LifePipelines {
             fig_images_layout,
             comp_layout,
             fig_layer,
+            fig_count_layer,
             fig_composite,
             plant,
         })
@@ -1114,6 +1119,7 @@ impl Life {
             bricks,
             sky_cut_gen,
             fig_layer: pipes.fig_layer.clone(),
+            fig_count_layer: pipes.fig_count_layer.clone(),
             fig_composite: pipes.fig_composite.clone(),
             fig_images_layout: pipes.fig_images_layout.clone(),
             comp_layout: pipes.comp_layout.clone(),
@@ -1843,7 +1849,7 @@ impl Life {
                 // The screen viewport shifted to the layer's origin; fragments add the
                 // same offset when reading the full-screen occluder.
                 pass.set_viewport(-(origin.0 as f32), -(origin.1 as f32), size.0 as f32, size.1 as f32, 0.0, 1.0);
-                pass.set_pipeline(&self.fig_layer);
+                pass.set_pipeline(if self.counts.on() { &self.fig_count_layer } else { &self.fig_layer });
                 pass.set_bind_group(0, world, &[0]);
                 pass.set_bind_group(1, &self.fig_data, &[]);
                 pass.set_bind_group(2, &self.cam_group, &[]);

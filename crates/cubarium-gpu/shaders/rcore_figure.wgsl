@@ -29,6 +29,20 @@ struct Pal {
 
 @group(3) @binding(16) var figOccluder: texture_2d<f32>;
 
+// The life counter's slots 0..7 belong to plants. Only the counted entry point
+// writes storage, so normal rendering retains its early depth tests.
+struct FigCount {
+    on: u32,
+    pad0: u32,
+    pad1: u32,
+    pad2: u32,
+    n: array<atomic<u32>, 28>,
+}
+@group(2) @binding(5) var<storage, read_write> figCount: FigCount;
+const FIG_N_FRAGS = 8u;
+const FIG_N_SUNS = 9u;
+var<private> figSuns: u32;
+
 struct FigV {
     @builtin(position) position: vec4<f32>,
     @location(0) vWorld: vec3<f32>,
@@ -140,6 +154,7 @@ fn rcFigLit(base: vec3<f32>, p: vec3<f32>, n: vec3<f32>, ao: f32) -> vec3<f32> {
     let ndl = max(dot(n, u.sunK.xyz), 0.0);
     var sun = 0.0;
     if (ndl > 0.0 && u.sunK.y > 0.0) {
+        if (SHADOWS) { figSuns += 1u; }
         sun = rcSun(p + n * 0.01, c);
     }
     let a = rcSky(c) * ao * canopyAt(c.x, c.z, i32(floor(p.y - n.y * 0.01)));
@@ -155,6 +170,18 @@ struct FigOut {
 
 @fragment
 fn rcFigFrag(f: FigV) -> FigOut {
+    return rcFigShade(f);
+}
+
+@fragment
+fn rcFigFragCount(f: FigV) -> FigOut {
+    atomicAdd(&figCount.n[FIG_N_FRAGS], 1u);
+    let out = rcFigShade(f);
+    if (figSuns != 0u) { atomicAdd(&figCount.n[FIG_N_SUNS], figSuns); }
+    return out;
+}
+
+fn rcFigShade(f: FigV) -> FigOut {
     rcSetup();
     // LAYER-B-RECT: a layer drawn with its texel (0, 0) at screen pixel `pc.atlas.xy`.
     let px = vec2<i32>(f.position.xy) + vec2<i32>(pc.atlas.xy);
@@ -180,23 +207,26 @@ fn rcFigFrag(f: FigV) -> FigOut {
     let capTexel = clamp(vec2<i32>(floor(vec2(rim.x, 1.0 - rim.z) * f32(S))), vec2(0), vec2(S - 1));
     let capAo = modelCrease((u32(f.vInfo.w) >> 11u) & 255u, capTexel.x, capTexel.y, size);
     let rimWorld = f.vO + fu * f.vU + f.vRimIn;
-    let openUp = f.vInfo.z != 0;
     let entry = f.vInfo.x;
     let pe = pal[entry + pigment];
-    var base = pe.base.rgb;
+    let base = pe.base.rgb;
     RC_DEPTH = lifeDepth(p);
     let hz = rcHaze(p.z);
     var out: FigOut;
     out.fig = f.vFig + 1u;
     out.emit = vec4(0.0);
-    if (pe.base.w > 0.5 || tone == TONE_EMIT) {
-        if (any(pe.emit.rgb > vec3(0.0))) {
-            let drawn = hazed(pe.emit.rgb, hz);
-            out.colour = vec4(drawn, 1.0);
-            out.emit = vec4(rcEmitted(drawn, hz), 1.0);
-            return out;
-        }
+    if ((pe.base.w > 0.5 || tone == TONE_EMIT) && any(pe.emit.rgb > vec3(0.0))) {
+        let drawn = hazed(pe.emit.rgb, hz);
+        out.colour = vec4(drawn, 1.0);
+        out.emit = vec4(rcEmitted(drawn, hz), 1.0);
+    } else {
+        out.colour = vec4(hazed(rcFigBody(f, base, p, n, ao, rimWorld, capAo, tone, top), hz), 1.0);
     }
+    return out;
+}
+
+fn rcFigBody(f: FigV, pigment: vec3<f32>, p: vec3<f32>, n: vec3<f32>, ao: f32, rimWorld: vec3<f32>, capAo: f32, tone: i32, top: bool) -> vec3<f32> {
+    var base = pigment;
     let up = f.vUp;
     var c: vec3<f32>;
     if (top) {
@@ -213,18 +243,17 @@ fn rcFigFrag(f: FigV) -> FigOut {
         if (tone == 1) {
             base *= u.shadeB.x;
         } else if (tone == 4 || tone == 5) {
-            base = mix(base, pal[entry].base.rgb, u.plantB.x);
+            base = mix(base, pal[f.vInfo.x].base.rgb, u.plantB.x);
             if (tone == 5) { base *= u.plantA.w; }
         } else if (tone >= 16 && tone <= 31) {
             base *= 0.5 + f32(tone & 15) / 16.0;
         }
         c = rcFigLit(base, p, n, ao);
-        if (tone == 2 && openUp) {
+        if (tone == 2 && f.vInfo.z != 0) {
             c = mix(c, rcFigLit(base, rimWorld, up, capAo), u.plantA.z);
         }
     }
-    out.colour = vec4(hazed(c, hz), 1.0);
-    return out;
+    return c;
 }
 
 // --- the composite ------------------------------------------------------------------------

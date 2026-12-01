@@ -536,6 +536,10 @@ pub struct WorkCounts {
     pub plant_texels: u32,
     pub plant_suns: u32,
     pub plant_shown: u32,
+    /// Body-cube fragment invocations in the counted raster, and their direct sun lookups.
+    /// A shaded rim can ask alongside the face. Fine models use a separate raster.
+    pub figure_frags: u32,
+    pub figure_suns: u32,
     /// The mesh raster's laps, the terrain's and the stamped cells'.
     pub mesh_laps: u32,
     pub glyph_laps: u32,
@@ -2183,6 +2187,8 @@ impl RenderCore {
             plant_texels: p[5],
             plant_suns: p[6],
             plant_shown: p[7],
+            figure_frags: p[8],
+            figure_suns: p[9],
             mesh_laps: laps.0,
             glyph_laps: laps.1,
             life: self.life.last_draws,
