@@ -84,6 +84,11 @@ ARMS = {
     "no_fine": ({}, (), 60),
     "relaxed": (RELAXED, DEFAULT_FLAGS, 60),
     "relaxed_no_plant_shade": (RELAXED, TERRAIN_FLAGS, 90),
+    # ONE-LIGHT: `lit` is the new default (one light under a pixel); `exact_rule` restores the
+    # earlier class-aware cap; the two others end the size blend later.
+    "exact_rule": ({"light": ("shade_cap_texels = 3",)}, DEFAULT_FLAGS, 60),
+    "one_light_full_090": ({"light": ("one_light_full_px = 0.9",)}, DEFAULT_FLAGS, 60),
+    "one_light_full_095": ({"light": ("one_light_full_px = 0.95",)}, DEFAULT_FLAGS, 60),
 }
 
 
