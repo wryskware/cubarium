@@ -68,6 +68,7 @@ fn a_last_dusk_hatch_keeps_the_unspent_yolk_and_all_its_mineral() {
     let core = &mut c.founders[Founder::Lanternjaw.index()].core;
     core.reproduction.egg_organic = 1.0;
     core.body_min = 0.75;
+    core.birth_body = 2.0;
     core.n_tissue = 0.125;
     core.energy_density = 4.0;
     let mut f = Fauna::new(c);

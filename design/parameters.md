@@ -8139,7 +8139,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.predation.wound_heal_per_s` | 0.000046296296296296294 | wound/s | [0, inf) | 0.000001–0.01 log | - | decision | the rate a wound heals; CARE-COSTS (Wrysk 2026-11-02): a half wound closes in 1.5 game days, 0.5 / 10,800 s |
 | `fauna.predation.heal_cost` | 0.072 | organic per wound per body | [0, inf) | 0–1 | - | derived | organic matter a unit of wound costs to heal, per unit of body; CARE-COSTS: +30 % of the Veilhound's awake upkeep at full speed (injury raises metabolism 10-50 %), a half wound 3.6 % of a body |
 | `fauna.predation.heal_reserve_floor` | 0.25 | fraction | [0, 1] |  | - | decision | CARE-COSTS: a body heals only from reserve above this fraction of its reserve cap, like nursing's floor (0: down to empty) |
-| `fauna.predation.egg_upkeep_per_s` | 1.55e-6 | per s | [0, inf) | 0.0000001–0.0001 log | - | placeholder | what a dormant egg respires per unit of its own organic matter |
+| `fauna.predation.egg_upkeep_per_s` | 0.00000155 | per s | [0, inf) | 0.0000001–0.0001 log | - | placeholder | what a dormant egg respires per unit of its own organic matter |
 | `fauna.predation.alert_s` | 60.0 | s | [0, inf) | 0–600 | - | placeholder | how long a hit keeps its prey awake |
 | `fauna.predation.wound_slow` | 0.5 | per wound | [0, 1] | 0–1 | - | decision | speed is multiplied by 1 - this x wound |
 | `fauna.predation.recovery_speed` | 0.5 | x speed | [0, 1] | 0.1–1 | - | decision | a strike's recovery is walked at this fraction of the speed |
