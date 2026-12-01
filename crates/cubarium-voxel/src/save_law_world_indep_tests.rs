@@ -54,10 +54,15 @@ fn world(seed: u64, off: u32) -> World {
         ..Config::default()
     };
     let mut w = World::empty(config.clone());
+    // Seeds from 24 on are still pools: a level rock floor and water standing on it, tilted by
+    // less than the sleep's still-head tolerance, so that sleeping columns keep a head difference
+    // the awake pipes would act on (the shape of main's fault).
+    let still = seed >= 24;
     for z in 0..depth {
         for x in 0..width {
-            let ground = 1 + r.below(3) as u32;
-            let material = if r.below(3) == 0 { Material::Rock } else { Material::Soil };
+            let drawn = 1 + r.below(3) as u32;
+            let ground = if still { 1 } else { drawn };
+            let material = if r.below(3) == 0 || still { Material::Rock } else { Material::Soil };
             for y in 1..=ground {
                 w.apply(Command::SetMaterial { x: i64::from(x), y, z, material });
             }
@@ -66,6 +71,10 @@ fn world(seed: u64, off: u32) -> World {
                 for y in ground + 1..=ground + 2 {
                     w.apply(Command::SetMaterial { x: i64::from(x), y, z, material: Material::Rock });
                 }
+            } else if still {
+                let tilt = 0.3 * config.water_sleep.still_head_cells * f64::from(x + z);
+                w.apply(Command::AddWater { x: i64::from(x), y: 2, z, volume_m3: config.voxel_volume() * 0.6 });
+                w.apply(Command::AddWater { x: i64::from(x), y: 2, z, volume_m3: config.voxel_volume() * tilt });
             } else if r.below(3) != 0 {
                 let v = config.voxel_volume() * (0.3 + 2.0 * r.unit());
                 w.apply(Command::AddWater { x: i64::from(x), y: ground + 1, z, volume_m3: v });
@@ -176,19 +185,19 @@ fn law(seed: u64, threads: usize, reached: &mut Reached, off: u32) -> Option<Str
         control.step_with(threads);
         inputs(&mut control, seed, k, off);
     }
-    if control.save() != want[TICKS as usize] {
+    if !same(&control.save(), &want[TICKS as usize]) {
         return Some(format!("seed {seed}: saving every tick moved the straight run"));
     }
     // Loaded from every tick's save and stepped to the end.
     for s in 0..TICKS {
         let mut resumed = World::load(&want[s as usize]).unwrap_or_else(|e| panic!("seed {seed}: the save at +{s} loads: {e:#}"));
-        if resumed.save() != want[s as usize] {
+        if !same(&resumed.save(), &want[s as usize]) {
             return Some(format!("seed {seed}: the save at +{s} does not round-trip"));
         }
         for k in s + 1..=TICKS {
             resumed.step_with(threads);
             inputs(&mut resumed, seed, k, off);
-            if resumed.save() != want[k as usize] {
+            if !same(&resumed.save(), &want[k as usize]) {
                 return Some(format!("seed {seed}: saved at +{s}, differs at +{k}: {}", first_field(&want[k as usize], &resumed.save())));
             }
         }
@@ -199,7 +208,7 @@ fn law(seed: u64, threads: usize, reached: &mut Reached, off: u32) -> Option<Str
         line.step_with(threads);
         inputs(&mut line, seed, k, off);
         line = World::load(&line.save()).unwrap();
-        if line.save() != want[k as usize] {
+        if !same(&line.save(), &want[k as usize]) {
             return Some(format!("seed {seed}: the line saved every tick differs at +{k}: {}", first_field(&want[k as usize], &line.save())));
         }
     }
@@ -265,17 +274,41 @@ fn first_field(want: &[u8], got: &[u8]) -> String {
     }
 }
 
+/// Whether two saves are the same world. **Diagnostic** `CUBARIUM_SAVE_LAW_PROJECT=1` (for the
+/// mutation checks): compare only main's state fields, without the histories this change added,
+/// so a dropped history counts only where it moves the water itself.
+fn same(a: &[u8], b: &[u8]) -> bool {
+    if a == b {
+        return true;
+    }
+    if std::env::var_os("CUBARIUM_SAVE_LAW_PROJECT").is_none() {
+        return false;
+    }
+    #[derive(serde::Deserialize)]
+    struct Env {
+        world: std::collections::BTreeMap<String, Canon>,
+    }
+    let read = |b: &[u8]| {
+        let mut m = rmp_serde::from_slice::<Env>(b).expect("a world save decodes").world;
+        for k in ["sleep", "terrain_log", "water_every", "wall_clock_s"] {
+            m.remove(k);
+        }
+        m
+    };
+    read(a) == read(b)
+}
+
 fn all(threads: usize) {
     let mut reached = Reached::default();
     let mut found = Vec::new();
-    for seed in 0..24 {
+    for seed in 0..48 {
         if let Some(v) = law(seed, threads, &mut reached, 0) {
             found.push(v);
         }
     }
     eprintln!("{threads} threads: the save ticks reached {reached:?}");
     assert!(reached.fell_asleep > 0 && reached.woke > 0 && reached.asleep_at_save > 0, "fixture: pools fell asleep, woke and slept on save ticks ({reached:?})");
-    assert!(found.is_empty(), "{} of 24 generated worlds broke the save law at {threads} threads:\n{}", found.len(), found.join("\n"));
+    assert!(found.is_empty(), "{} of 48 generated worlds broke the save law at {threads} threads:\n{}", found.len(), found.join("\n"));
 }
 
 #[test]
