@@ -20,9 +20,11 @@ fn camera() -> CoreCamera {
 
 fn mesh(tiles: bool) -> Driver {
     let d = driver_configured(false, false, true, tiles, Some(PlantDraw::Models), |cfg| {
-        // Hold light constant across installations, including unfed sinks whose
-        // baked sky arrives separately from their first frame.
-        cfg.lighting = crate::voxel::Lighting::Flat;
+        // Use constant ambient light in the lit tier required by the mesh core.
+        cfg.light.ambient_floor = 1.0;
+        cfg.light.ambient_tint = 0.0;
+        cfg.light.ao = 0.0;
+        cfg.light.sun = [0.0, -1.0, 0.0];
     });
     d.host.free_set_look(CoreLook { sun: SunPath::March, ..free_cam::app_look() });
     d
