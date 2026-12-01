@@ -2656,18 +2656,24 @@ impl RouteGraph {
                     continue;
                 };
                 let n = Site { x: nx as u32, y: ny, z: nz as u32 };
+                let previous = best.get(&n).map(|&(c, _, _)| c);
+                // Even a dry edge costs one. An already cheaper visit wins
+                // for either depth, without reading the water column.
+                if previous.is_some_and(|c| c <= cost + 1) {
+                    continue;
+                }
                 let is_under = water(n) > under_m;
                 let n_under = under + u32::from(is_under);
                 if n_under > max_under {
                     continue;
                 }
                 let n_cost = cost + 1 + if is_under { heavy } else { 0 };
-                if best.get(&n).is_some_and(|&(c, _, _)| c <= n_cost) {
+                if is_under && previous.is_some_and(|c| c <= n_cost) {
                     continue;
                 }
                 let (cx, cz) = centre(n);
                 let (mx, mz) = (fx + 0.5 * dx as f64 * v, fz + 0.5 * dz as f64 * v);
-                if !(clear(cx, cz, ny) && clear(mx, mz, f.y) && clear(mx, mz, ny)) {
+                if !(clear(cx, cz, ny) && clear(mx, mz, f.y) && (ny == f.y || clear(mx, mz, ny))) {
                     continue;
                 }
                 if crate::body::motor_walk(view, (fx, fz), (fx + dx as f64 * v, fz + dz as f64 * v), f.y, r, f64::INFINITY, headroom, step) != Some(ny) {
@@ -2731,7 +2737,7 @@ impl RouteGraph {
                 }
                 let (cx, cz) = centre(n);
                 let (mx, mz) = (fx + 0.5 * dx as f64 * v, fz + 0.5 * dz as f64 * v);
-                if !(clear(cx, cz, ny) && clear(mx, mz, f.y) && clear(mx, mz, ny)) {
+                if !(clear(cx, cz, ny) && clear(mx, mz, f.y) && (ny == f.y || clear(mx, mz, ny))) {
                     continue;
                 }
                 if span(nx, i64::from(site.x)) > i64::from(max_cols) || self.route_wrap().dz(i64::from(site.z), i64::from(nz)).abs() > i64::from(max_cols) {

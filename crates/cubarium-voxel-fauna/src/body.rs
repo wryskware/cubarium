@@ -4190,9 +4190,20 @@ fn advance_candidate(
     } else {
         standing_y
     };
-    let clearance = disc_ground_layer(view, cells, nx, nz, r, ground_from, step_limits)
-        .max(standing_y.max(ny));
-    let hits = headroom > 0 && disc_hits_solid(view, cells, nx, nz, clearance + 1, clearance + headroom, r);
+    // On level ground an empty band above the disc proves both that no
+    // support raises it and that its head fits. The wading search tests the
+    // same walk as the motor, often for many substeps on a flat lake floor.
+    let level_clear = ny == standing_y && (headroom == 0 || !disc_hits_solid(
+        view, cells, nx, nz, standing_y + 1, standing_y.saturating_add(step_limits.up.max(headroom)), r,
+    ));
+    let (clearance, hits) = if level_clear {
+        (standing_y, false)
+    } else {
+        let clearance = disc_ground_layer(view, cells, nx, nz, r, ground_from, step_limits)
+            .max(standing_y.max(ny));
+        let hits = headroom > 0 && disc_hits_solid(view, cells, nx, nz, clearance + 1, clearance + headroom, r);
+        (clearance, hits)
+    };
     if hits || (ny < standing_y && !pose_clear(view, nx, nz, ny, r, headroom, step_limits)) {
         // EDGE-2, out of a wall: a body whose disc is already caught in solid where it
         // stands (it grew against a wall, or came down a stem or a vine beside one) may take
@@ -4222,18 +4233,22 @@ fn advance_candidate(
             return None;
         }
     }
-    let there = view.water_depth_m(cx, ny, cz as u32);
-    if there > wade_depth_m {
-        // The escape: within the face it stands on, or to a face shallower than it.
-        let hz = if c.topology.wraps_z() { c.wrap().z((pz / v).floor() as i64)? } else { ((pz / v).floor().max(0.0) as u32).min(c.depth.saturating_sub(1)) };
-        let hx = ((px / v).floor() as i64).rem_euclid(i64::from(c.width));
-        let same_face = (hx, hz) == (cx, cz as u32) && ny == standing_y;
-        // No deeper (roster mechanics fix 2): across a flat-bottomed pool every face is as
-        // deep as the next, and "strictly shallower" held a body in place until it drowned.
-        // EDGE: within `LEVEL_TOLERANCE_M`, as a stream's surface slopes by millimetres a
-        // column (a seedporter stood 30 min in a stream, the face upstream 2 mm deeper).
-        if !same_face && !(there <= view.water_depth_m(hx, standing_y, hz) + LEVEL_TOLERANCE_M) {
-            return None;
+    // A wade-way probe already accounts for depth in its edge cost. Its
+    // infinite motor limit admits every depth, including overflow.
+    if wade_depth_m != f64::INFINITY {
+        let there = view.water_depth_m(cx, ny, cz as u32);
+        if there > wade_depth_m {
+            // The escape: within the face it stands on, or to a face shallower than it.
+            let hz = if c.topology.wraps_z() { c.wrap().z((pz / v).floor() as i64)? } else { ((pz / v).floor().max(0.0) as u32).min(c.depth.saturating_sub(1)) };
+            let hx = ((px / v).floor() as i64).rem_euclid(i64::from(c.width));
+            let same_face = (hx, hz) == (cx, cz as u32) && ny == standing_y;
+            // No deeper (roster mechanics fix 2): across a flat-bottomed pool every face is as
+            // deep as the next, and "strictly shallower" held a body in place until it drowned.
+            // EDGE: within `LEVEL_TOLERANCE_M`, as a stream's surface slopes by millimetres a
+            // column (a seedporter stood 30 min in a stream, the face upstream 2 mm deeper).
+            if !same_face && !(there <= view.water_depth_m(hx, standing_y, hz) + LEVEL_TOLERANCE_M) {
+                return None;
+            }
         }
     }
     // The projection of the move onto the heading, wrap-aware, so a clamp at the z
