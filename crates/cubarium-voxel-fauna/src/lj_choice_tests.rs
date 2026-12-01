@@ -157,3 +157,153 @@ fn a_hatchling_only_takes_a_host_that_can_fund_its_demand() {
         assert_eq!(animal(&f, ids[0]).attached.map(|a| a.host), bears.then_some(host));
     }
 }
+
+fn mother_config() -> FaunaConfig {
+    let mut c = hunting_config();
+    c.life.ecological_day_s = 2.0 * DT;
+    let p = &mut c.founders[LJ.index()];
+    p.core.maintenance_per_s = 0.0;
+    p.motor_respiration_per_s = 0.0;
+    p.core.growth_max_per_s = 0.0;
+    p.core.reproduction.clutch_max = 1;
+    p.core.reproduction.clutch_hold_max_s = 0.0;
+    p.core.reproduction.surplus_hold_s = DT;
+    p.core.reproduction.birth_interval_s = 6.0 * c.life.ecological_day_s;
+    c
+}
+
+#[test]
+fn recovery_starts_on_first_and_every_later_payment() {
+    let w = clock_off(613);
+    let mut plants = Flora::new(FloraConfig::default());
+    let mut f = Fauna::new(mother_config());
+    let id = introduce(&mut f, &w, LJ, StartingStores::FULL);
+    drive(&mut f, id, 0.0, false);
+    // Delay the first clutch by withholding food. Feeding restores eligibility immediately.
+    let full = animal(&f, id).reserve;
+    f.body_mut(id).reserve = 0.0;
+    for _ in 0..5 {
+        f.step_with(&w, &mut plants, 1);
+        assert_eq!(animal(&f, id).reproduction.refractory_ticks, 0);
+        assert_eq!(f.ledger.eggs_laid, 0);
+    }
+    for clutch in 1..=3 {
+        f.body_mut(id).reserve = full;
+        f.step_with(&w, &mut plants, 1);
+        assert_eq!(f.ledger.eggs_laid, clutch);
+        assert_eq!(animal(&f, id).reproduction.refractory_ticks, 12);
+        f.body_mut(id).reserve = full;
+        for remaining in (0..12).rev() {
+            f.step_with(&w, &mut plants, 1);
+            assert_eq!(f.ledger.eggs_laid, clutch);
+            assert_eq!(animal(&f, id).reproduction.refractory_ticks, remaining);
+        }
+    }
+}
+
+#[test]
+fn old_mother_finishes_saved_recovery_then_pays_the_current_egg_price() {
+    use ciborium::Value;
+    use cubarium_voxel::statecodec;
+    fn field<'a>(v: &'a mut Value, name: &str) -> &'a mut Value {
+        &mut v.as_map_mut().unwrap().iter_mut().find(|(k, _)| k.as_text() == Some(name)).unwrap().1
+    }
+    let w = clock_off(614);
+    for (saved_rate, migrated) in [(3.5e-6, true), (5.0e-6, true), (2.75e-6, false)] {
+        let mut plants = Flora::new(FloraConfig::default());
+        let mut c = mother_config();
+        c.predation.egg_upkeep_per_s = saved_rate;
+        let rule = &mut c.founders[LJ.index()].core.reproduction;
+        rule.egg_organic = 0.156;
+        rule.birth_interval_s = 7200.0;
+        let mut f = Fauna::new(c);
+        let id = introduce(&mut f, &w, LJ, StartingStores::FULL);
+        f.step_with(&w, &mut plants, 1);
+        assert_eq!(f.ledger.eggs_laid, 1);
+        close(f.clutches[0].organic, 0.156);
+        f.body_mut(id).reproduction.refractory_ticks = 3;
+        // Reconstruct the named pre-C envelope. Its writer knew neither the three new
+        // knobs nor that the historical egg rates would subsequently be retired.
+        let mut env: Value = statecodec::decode(&f.save()).unwrap();
+        *field(&mut env, "explicit_retired") = Value::Array(vec![]);
+        let blob = field(&mut env, "config");
+        let mut doc: Value = ciborium::from_reader(blob.as_bytes().unwrap().as_slice()).unwrap();
+        for name in ["parasite_tissue_yield", "hatchling_carcass_range_fraction", "hatchling_carrion_throughput_fraction"] {
+            let map = doc.as_map_mut().unwrap();
+            let len = map.len();
+            map.retain(|(k, _)| k.as_text() != Some(name));
+            assert_eq!(map.len(), len - 1);
+        }
+        let mut bytes = vec![];
+        ciborium::into_writer(&doc, &mut bytes).unwrap();
+        *blob = Value::Bytes(bytes);
+        let mut back = Fauna::load(&statecodec::encode(&env)).unwrap();
+        let current = FaunaConfig::default();
+        let price = current.founder(LJ).core.reproduction.egg_organic;
+        let rate = if migrated { current.predation.egg_upkeep_per_s } else { saved_rate };
+        assert_eq!(back.config().predation.egg_upkeep_per_s, rate);
+        assert_eq!(back.clutches, f.clutches);
+        assert_eq!(animal(&back, id).reproduction.refractory_ticks, 3);
+        for _ in 0..3 {
+            back.step_with(&w, &mut plants, 1);
+            assert_eq!(back.ledger.eggs_laid, 1);
+        }
+        back.step_with(&w, &mut plants, 1);
+        assert_eq!(back.ledger.eggs_laid, 2);
+        close(back.clutches[0].organic, 0.156 * (1.0 - rate * DT).powi(4));
+        close(back.clutches[1].organic, price);
+        assert_eq!(animal(&back, id).reproduction.refractory_ticks,
+                   (current.founder(LJ).core.reproduction.birth_interval_s / DT).ceil() as u64);
+    }
+}
+
+#[test]
+fn recovery_ride_meal_and_egg_bank_continue_byte_for_byte() {
+    use cubarium_voxel_flora::{Taken, snapshot as flora_save};
+    use cubarium_voxel::snapshot as terrain_save;
+    use crate::Food;
+    bevy_tasks::ComputeTaskPool::get_or_init(|| bevy_tasks::TaskPoolBuilder::new().num_threads(8).build());
+    for threads in [1, 2, 8] {
+        let mut w = clock_off(615);
+        let mut plants = Flora::new(FloraConfig::default());
+        let mut c = mother_config();
+        // Keep ecological upkeep and the ride on ordinary time in this clock test.
+        c.life.ecological_day_s = 7200.0;
+        let mut f = Fauna::new(c);
+        let mother = introduce(&mut f, &w, LJ, StartingStores::FULL);
+        let host = introduce(&mut f, &w, Founder::Browser, StartingStores::FULL);
+        let rider = introduce(&mut f, &w, LJ, StartingStores::FULL);
+        let eater = introduce(&mut f, &w, LJ, StartingStores::FULL);
+        for id in [rider, eater] {
+            let mut a = f.body_mut(id);
+            a.body = 0.105;
+            a.reserve = 0.01;
+        }
+        f.body_mut(rider).attached = Some(Attachment { host });
+        let meat = Food::Carrion.index();
+        f.body_mut(eater).stomach.pools[meat] = Taken { organic: 0.01, mineral: 0.001, energy: 0.02 };
+        let step = |w: &mut World, p: &mut Flora, f: &mut Fauna| {
+            w.step();
+            p.step(w);
+            f.step_with(w, p, threads);
+        };
+        for _ in 0..3 { step(&mut w, &mut plants, &mut f); }
+        assert_eq!(f.ledger.eggs_laid, 1);
+        assert_eq!(animal(&f, mother).reproduction.refractory_ticks, 10);
+        assert_eq!(animal(&f, rider).attached, Some(Attachment { host }));
+        assert!(f.ledger.parasite_taken_organic > 0.0);
+        let meal = animal(&f, eater).stomach.pools[meat].organic;
+        assert!(meal > 0.0 && meal < 0.01);
+        let mut w2 = terrain_save::decode(&terrain_save::encode(&w)).unwrap();
+        let mut p2 = flora_save::decode_in_world(&flora_save::encode(&plants), &w2).unwrap();
+        let mut f2 = Fauna::load(&f.save()).unwrap();
+        for t in 1..=13 {
+            step(&mut w, &mut plants, &mut f);
+            step(&mut w2, &mut p2, &mut f2);
+            assert!(f.save() == f2.save(), "fauna, {threads} threads, tick +{t}");
+            assert!(flora_save::encode(&plants) == flora_save::encode(&p2), "flora, {threads} threads, tick +{t}");
+            assert!(terrain_save::encode(&w) == terrain_save::encode(&w2), "terrain, {threads} threads, tick +{t}");
+        }
+        assert_eq!(f.ledger.eggs_laid, 2);
+    }
+}
