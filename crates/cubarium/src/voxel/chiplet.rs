@@ -19,29 +19,8 @@ use cubarium_voxel::cpus::{SYSFS_CPU, format_cpu_list};
 /// thread on the water CPUs. Returns `(water CPUs, bio CPUs)`, or `None` (nothing
 /// changed) when the mask has too few cores to split or the affinity calls fail.
 pub fn split_overlap_pools(bio_cores: usize) -> Option<(Vec<usize>, Vec<usize>)> {
-    use cubarium_voxel::cpus::read_topology;
     let mask = own_affinity().ok()?;
-    // Physical cores in mask order, each with its SMT siblings.
-    let topology = read_topology(Path::new(SYSFS_CPU), &mask);
-    let mut cores: Vec<Vec<usize>> = Vec::new();
-    for c in &topology {
-        let siblings = std::fs::read_to_string(format!(
-            "{SYSFS_CPU}/cpu{}/topology/thread_siblings_list",
-            c.cpu
-        ))
-        .ok()
-        .and_then(|s| cubarium_voxel::cpus::parse_cpu_list(&s).ok())
-        .unwrap_or_else(|| vec![c.cpu]);
-        let first = *siblings.iter().min().unwrap_or(&c.cpu);
-        match cores
-            .iter_mut()
-            .find(|v| v.contains(&first) || v.contains(&c.cpu))
-        {
-            Some(v) => v.push(c.cpu),
-            None => cores.push(vec![c.cpu]),
-        }
-    }
-    cores.sort_by_key(|v| v.iter().copied().min());
+    let cores = cubarium_voxel::cpus::physical_cores(Path::new(SYSFS_CPU), &mask);
     if bio_cores == 0 || cores.len() <= bio_cores {
         return None;
     }
