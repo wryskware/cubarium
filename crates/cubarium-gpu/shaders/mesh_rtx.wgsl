@@ -166,9 +166,13 @@ fn mrRun(o: vec3<f32>, L: vec3<f32>, c0: vec3<i32>, t0: f32, tCap: f32) -> f32 {
 // ray query function's argument; RTX-TRIAL's `rtHitT`).
 fn mrCandidateT(t: f32) -> f32 { return t; }
 
-// The hardware's sun ray from `p` (in or on `cell`) along `L`: `fine` (the fine models'
-// share) times what the terrain and the stop cells let by.
-fn mrSun(p: vec3<f32>, cell: vec3<i32>, L: vec3<f32>, fine: f32) -> f32 {
+fn rcSun(p: vec3<f32>, cell: vec3<i32>) -> f32 {
+    if (!SHADOWS) { return 1.0; }
+    if (figureShades(p)) { return 0.0; }
+    // MODELS-SHADOW: the fine models' share (`rcFineSun`), times what the terrain lets by.
+    let fine = rcFineSun(p);
+    if (fine <= 0.0) { return 0.0; }
+    let L = u.sunK.xyz;
     let tCap = f32(SUN_MARCH) / (abs(L.x) + abs(L.y) + abs(L.z));
     // The march stops where the ray leaves the shown volume: above the slicer's cut, or out
     // of the strip's depth (it never comes back in).
@@ -208,25 +212,6 @@ fn mrSun(p: vec3<f32>, cell: vec3<i32>, L: vec3<f32>, fine: f32) -> f32 {
     }
     if (rayQueryGetCommittedIntersection(&rq).kind == RAY_QUERY_INTERSECTION_TRIANGLE) { return 0.0; }
     return through;
-}
-
-fn rcSun(p: vec3<f32>, cell: vec3<i32>) -> f32 {
-    if (!SHADOWS) { return 1.0; }
-    if (figureShades(p)) { return 0.0; }
-    // MODELS-SHADOW: the fine models' share (`rcFineSun`), times what the terrain lets by.
-    let fine = rcFineSun(p);
-    if (fine <= 0.0) { return 0.0; }
-    // SUN-MAP-READ: the world sun map first; unsure, the ray along the map's own sun.
-    var L = u.sunK.xyz;
-    let mapped = smOn();
-    if (mapped) {
-        let m = rcSunMap(p, cell);
-        if (m >= 0) { return f32(m) * fine; }
-        L = smSun();
-    }
-    let got = mrSun(p, cell, L, fine);
-    if (mapped) { smWhy(fine, got); }
-    return got;
 }
 
 // --- the probe (timing only) ----------------------------------------------------------------

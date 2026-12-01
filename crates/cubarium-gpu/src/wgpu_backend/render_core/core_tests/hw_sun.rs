@@ -82,48 +82,6 @@ fn without_ray_queries_or_pipelines_the_apps_look_draws_the_marchs_picture() {
     }
 }
 
-/// The floor with what stops the sun, each case of `mrStops` and `mrRun` (RTX-APP):
-/// - a canopy of crown cells whose hash lets some sun through (pore 0.5: a pass share of
-///   8/15), over the floor, so its shadow is the per-cell hash's;
-/// - crown cells sitting on the floor, so the floor's top seen through their holes starts
-///   its sun ray inside a run of stop cells (the origin cell's run);
-/// - a trunk, a log, interim animals (one with a glyph, one with the soft-mark bits: glyph
-///   0 and a pore under a quarter, which the core's pose switch decides);
-/// - a run of stoppers across a chunk border (x 15 | 16) and one across the ring's seam;
-/// - a sprout (stamped, never a stopper) and terrain pillars.
-pub(super) fn stoppers() -> Scene {
-    use super::mesh_glyphs::stamp;
-    let mut s = Scene::empty().floor();
-    for x in 18..23 {
-        for z in 9..14 {
-            stamp(&mut s, x, 7, z, PART_CROWN, (x + 2 * z) as u8 % 4, 0.5);
-        }
-    }
-    for (x, z) in [(10, 6), (11, 6), (10, 7)] {
-        stamp(&mut s, x, 2, z, PART_CROWN, 1, 0.5);
-    }
-    for y in 2..7 {
-        stamp(&mut s, 20, y, 11, PART_TRUNK, 0, 0.0);
-    }
-    for x in 26..29 {
-        stamp(&mut s, x, 2, 15, PART_LOG, 0, 0.0);
-    }
-    stamp(&mut s, 30, 2, 8, PART_ANIMAL_INTERIM, 3, 0.0);
-    stamp(&mut s, 31, 2, 8, PART_ANIMAL_INTERIM, 0, 0.2);
-    for x in 14..18 {
-        stamp(&mut s, x, 4, 16, PART_CROWN_HEART, 0, 0.0);
-    }
-    for x in [38, 39, 0, 1] {
-        stamp(&mut s, x, 3, 18, PART_TRUNK, 0, 0.0);
-    }
-    stamp(&mut s, 24, 2, 9, PART_SPROUT, 0, 0.0);
-    for y in 2..6 {
-        s.solid(6, y, 14, 2);
-        s.solid(33, y, 4, 3);
-    }
-    s
-}
-
 #[cfg(feature = "rtx")]
 mod traced {
     use super::super::mesh_glyphs::{leafy_rig, load_leafy, stamp};
@@ -135,6 +93,47 @@ mod traced {
     mod warm_key_independent;
     // WARM-KEY-FIX: a set handed in or grown while the structures stand is taken again.
     mod warm_key_fix;
+
+    /// The floor with what stops the sun, each case of `mrStops` and `mrRun` (RTX-APP):
+    /// - a canopy of crown cells whose hash lets some sun through (pore 0.5: a pass share of
+    ///   8/15), over the floor, so its shadow is the per-cell hash's;
+    /// - crown cells sitting on the floor, so the floor's top seen through their holes starts
+    ///   its sun ray inside a run of stop cells (the origin cell's run);
+    /// - a trunk, a log, interim animals (one with a glyph, one with the soft-mark bits: glyph
+    ///   0 and a pore under a quarter, which the core's pose switch decides);
+    /// - a run of stoppers across a chunk border (x 15 | 16) and one across the ring's seam;
+    /// - a sprout (stamped, never a stopper) and terrain pillars.
+    fn stoppers() -> Scene {
+        let mut s = Scene::empty().floor();
+        for x in 18..23 {
+            for z in 9..14 {
+                stamp(&mut s, x, 7, z, PART_CROWN, (x + 2 * z) as u8 % 4, 0.5);
+            }
+        }
+        for (x, z) in [(10, 6), (11, 6), (10, 7)] {
+            stamp(&mut s, x, 2, z, PART_CROWN, 1, 0.5);
+        }
+        for y in 2..7 {
+            stamp(&mut s, 20, y, 11, PART_TRUNK, 0, 0.0);
+        }
+        for x in 26..29 {
+            stamp(&mut s, x, 2, 15, PART_LOG, 0, 0.0);
+        }
+        stamp(&mut s, 30, 2, 8, PART_ANIMAL_INTERIM, 3, 0.0);
+        stamp(&mut s, 31, 2, 8, PART_ANIMAL_INTERIM, 0, 0.2);
+        for x in 14..18 {
+            stamp(&mut s, x, 4, 16, PART_CROWN_HEART, 0, 0.0);
+        }
+        for x in [38, 39, 0, 1] {
+            stamp(&mut s, x, 3, 18, PART_TRUNK, 0, 0.0);
+        }
+        stamp(&mut s, 24, 2, 9, PART_SPROUT, 0, 0.0);
+        for y in 2..6 {
+            s.solid(6, y, 14, 2);
+            s.solid(33, y, 4, 3);
+        }
+        s
+    }
 
     fn views() -> Vec<(&'static str, CoreView)> {
         vec![

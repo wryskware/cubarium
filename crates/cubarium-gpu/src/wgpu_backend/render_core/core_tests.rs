@@ -1615,7 +1615,6 @@ mod dig_path;
 
 // RTX-APP's hardware sun and its fallback (RENDER-TESTS-A).
 mod hw_sun;
-mod sun_map_device;
 
 // ASTRA D2: passes rebind to core targets replaced while they sat out.
 mod generations;
@@ -1819,15 +1818,8 @@ mod fine_style;
 mod fine_shadow;
 // MODELS-SHADOW-TESTS: an independent pass over the fine sun shadow and the hidden cells.
 mod fine_shadow_independent;
-// SUN-MAP-READ: every sun ask reads the world sun map first (a fabricated map; its room in
-// `rcExtra` is `RenderCore::new`'s test hook, hence `pub(super)`).
-pub(super) mod sun_map_read;
-
-/// SUN-MAP-EDGES: the map's sure answers are the ray's (the strip of light, a low sun, a
-/// sweep under a moving sun), and the device builds the map `sun_map/model.rs` builds.
-mod sun_map_edges;
-/// SUN-MAP-TESTS: the device's sure answers at each SUN-MAP-SHARE rule's edge, against its march.
-mod sun_map_indep;
+// SUN-MAP-OUT-TESTS: the sun's march skipping empty bricks answers what a walk of every cell does.
+mod skip_march;
 // STEP3-LIGHT-TESTS: the plant light pages against the stamped volume.
 mod plant_light_independent;
 
