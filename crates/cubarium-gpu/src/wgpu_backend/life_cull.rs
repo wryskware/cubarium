@@ -62,7 +62,7 @@ struct CullParams {
     /// RF-VRAM: the list's room in cells, after its head.
     list_cap: u32,
     flat: u32,
-    compact_faces: u32,
+    draw_flags: u32,
 }
 
 /// What one [`LifeCull::record`] gives the plant pass: the list (its head, one first place a
@@ -81,6 +81,7 @@ struct CullGroups {
     front: [wgpu::Buffer; 3],
     count: wgpu::BindGroup,
     write: wgpu::BindGroup,
+    order: wgpu::BindGroup,
     scans: [wgpu::BindGroup; 3],
 }
 
@@ -88,6 +89,7 @@ struct CullGroups {
 pub struct LifeCull {
     count: wgpu::ComputePipeline,
     write: wgpu::ComputePipeline,
+    order: wgpu::ComputePipeline,
     scan: [wgpu::ComputePipeline; 3],
     params: wgpu::Buffer,
     scan_params: wgpu::Buffer,
@@ -104,6 +106,7 @@ pub struct LifeCull {
     masks: wgpu::Buffer,
     flat: bool,
     compact_faces: bool,
+    order_chunks: bool,
     force_overflow: bool,
     groups: Option<CullGroups>,
 }
@@ -134,6 +137,7 @@ impl LifeCull {
         LifeCull {
             count: make(&cull, "cull_count"),
             write: make(&cull, "cull_write"),
+            order: make(&cull, "order_chunks"),
             scan: [make(&scan, "scan_blocks"), make(&scan, "scan_sums"), make(&scan, "scan_add")],
             params: uniform(gpu, "life cull params", std::mem::size_of::<CullParams>() as u64),
             scan_params: uniform(gpu, "life cull scan params", std::mem::size_of::<ScanParams>() as u64),
@@ -149,6 +153,7 @@ impl LifeCull {
             groups: None,
             masks: storage(gpu, "plant visibility lap masks", 16, wgpu::BufferUsages::empty()),
             compact_faces: false,
+            order_chunks: false,
             flat: std::env::var_os("CUBARIUM_PLANT_BENCH_FLAT_CULL").is_some(),
             force_overflow: std::env::var_os("CUBARIUM_PLANT_BENCH_OVERFLOW").is_some(),
         }
@@ -159,6 +164,7 @@ impl LifeCull {
     pub(crate) fn for_visibility(gpu: &Gpu) -> Self {
         let mut cull = Self::new(gpu);
         cull.compact_faces = std::env::var_os("CUBARIUM_PLANT_BENCH_SIX_FACES").is_none();
+        cull.order_chunks = !cull.flat && std::env::var_os("CUBARIUM_PLANT_BENCH_LIST_ORDER").is_none();
         cull
     }
 
@@ -203,9 +209,10 @@ impl LifeCull {
             self.groups = None;
             self.masks = storage(gpu, "plant visibility lap masks", mask_bytes, wgpu::BufferUsages::empty());
         }
-        if n + 1 > self.counts_cap {
+        let words = if self.order_chunks { 3 * n + 1 } else { n + 1 };
+        if words > self.counts_cap {
             self.groups = None;
-            self.counts_cap = (n + 1).next_power_of_two();
+            self.counts_cap = words.next_power_of_two();
             self.counts = storage(gpu, "life cull counts", u64::from(self.counts_cap) * 4, wgpu::BufferUsages::empty());
             self.sums = storage(gpu, "life cull sums", u64::from(self.counts_cap.div_ceil(SCAN_BLOCK).max(1)) * 4, wgpu::BufferUsages::empty());
         }
@@ -235,7 +242,7 @@ impl LifeCull {
             hidden_n: hidden.len() as u32,
             list_cap: if self.force_overflow { 0 } else { self.list_cap.min(u64::from(u32::MAX)) as u32 },
             flat: u32::from(self.flat),
-            compact_faces: u32::from(self.compact_faces),
+            draw_flags: u32::from(self.compact_faces) | (u32::from(self.order_chunks) << 1),
         };
         if hidden.len() as u64 > self.hidden_cap {
             self.groups = None;
@@ -270,10 +277,11 @@ impl LifeCull {
             let mut all = entries.to_vec();
             all.extend([(5, &self.list), (6, &self.args)]);
             let write = bind(gpu, &self.write, "life cull write", &all);
+            let order = bind(gpu, &self.order, "order plant chunks", &[(0, &self.params), (4, &self.counts)]);
             let scans = self.scan.each_ref().map(|p| {
                 bind(gpu, p, "life cull scan", &[(0, &self.scan_params), (1, &self.counts), (2, &self.sums)])
             });
-            self.groups = Some(CullGroups { front: front.map(Clone::clone), count, write, scans });
+            self.groups = Some(CullGroups { front: front.map(Clone::clone), count, write, order, scans });
         }
         let groups = self.groups.as_ref().unwrap();
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("life cull"), timestamp_writes: None });
@@ -289,6 +297,11 @@ impl LifeCull {
         pass.set_pipeline(&self.scan[2]);
         pass.set_bind_group(0, &groups.scans[2], &[]);
         pass.dispatch_workgroups(scan.blocks.max(1), 1, 1);
+        if self.order_chunks {
+            pass.set_pipeline(&self.order);
+            pass.set_bind_group(0, &groups.order, &[]);
+            pass.dispatch_workgroups(blocks.div_ceil(16 * 32), laps.len() as u32, 1);
+        }
         pass.set_pipeline(&self.write);
         pass.set_bind_group(0, &groups.write, &[]);
         pass.dispatch_workgroups(blocks, 1, 1);

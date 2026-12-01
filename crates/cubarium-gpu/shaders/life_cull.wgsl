@@ -36,7 +36,7 @@ struct CullParams {
     // RF-VRAM: the list's room in cells, after its head.
     listCap: u32,
     flatCull: u32,
-    compactFaces: u32,
+    drawFlags: u32,
 }
 
 @group(0) @binding(0) var<uniform> cp: CullParams;
@@ -144,7 +144,12 @@ fn seen(c: vec4<u32>, j: u32) -> bool {
 // Bound each homogeneous component separately. For example every cell corner has
 // x <= clipHi.x and w <= clipHi.w, so clipHi.x < -clipHi.w rejects the entire block.
 // This remains conservative when x and w attain their extrema at different corners.
-fn chunkInView(lo: vec3<f32>, hi: vec3<f32>) -> bool {
+struct ChunkClip {
+    seen: bool,
+    depth: vec2<f32>,
+}
+
+fn projectChunk(lo: vec3<f32>, hi: vec3<f32>) -> ChunkClip {
     var clipLo = vec4(3.4028234e38);
     var clipHi = -clipLo;
     for (var i = 0u; i < 8u; i++) {
@@ -153,9 +158,16 @@ fn chunkInView(lo: vec3<f32>, hi: vec3<f32>) -> bool {
         clipLo = min(clipLo, clip);
         clipHi = max(clipHi, clip);
     }
-    return !(clipHi.x < -clipHi.w || clipLo.x > clipHi.w ||
-             clipHi.y < -clipHi.w || clipLo.y > clipHi.w ||
-             clipHi.z < 0.0 || clipLo.z > clipHi.w);
+    let seen = !(clipHi.x < -clipHi.w || clipLo.x > clipHi.w ||
+                 clipHi.y < -clipHi.w || clipLo.y > clipHi.w ||
+                 clipHi.z < 0.0 || clipLo.z > clipHi.w);
+    var depth = vec2(0.0, 1.0);
+    if (clipLo.w > 0.0 && clipLo.z > 0.0) {
+        // Independent extrema also enclose z/w. Widen before comparing blocks,
+        // including for the depth attachment's interpolation/rounding.
+        depth = vec2(clipLo.z / clipHi.w - 0.0001, clipHi.z / clipLo.w + 0.0001);
+    }
+    return ChunkClip(seen, depth);
 }
 
 // The workgroup's inclusive scan of `v` (Hillis–Steele).
@@ -237,7 +249,18 @@ fn cull_count(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_in
             let lo = vec3<f32>(f32(atomicLoad(&low[0])), f32(atomicLoad(&low[1])), f32(atomicLoad(&low[2])));
             let hi = vec3<f32>(f32(atomicLoad(&high[0])), f32(atomicLoad(&high[1])), f32(atomicLoad(&high[2])));
             let off = cp.laps[li].xyz;
-            chunkSeen[li] = u32(atomicLoad(&unbounded) != 0u || (lo.x <= hi.x && chunkInView(lo + off, hi + off)));
+            var chunk = ChunkClip(true, vec2(0.0, 1.0));
+            if (atomicLoad(&unbounded) == 0u) {
+                if (lo.x <= hi.x) { chunk = projectChunk(lo + off, hi + off); }
+                else { chunk.seen = false; }
+            }
+            chunkSeen[li] = u32(chunk.seen);
+            if ((cp.drawFlags & 2u) != 0u) {
+                let n = cp.nLaps * cp.blocks;
+                let k = li * cp.blocks + b;
+                counts[n + 1u + k] = bitcast<u32>(chunk.depth.x);
+                counts[2u * n + 1u + k] = bitcast<u32>(chunk.depth.y);
+            }
         }
         workgroupBarrier();
         var mask = 0u;
@@ -254,6 +277,39 @@ fn cull_count(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_in
     }
     workgroupBarrier();
     if (li < cp.nLaps) { counts[li * cp.blocks + b] = atomicLoad(&sums[li]); }
+}
+
+// Sort short runs of adjacent nonempty chunks. A chunk only moves past a chunk
+// entirely farther away. Overlapping intervals keep their original relative order,
+// including coincident plant faces belonging to different picked slots.
+@compute @workgroup_size(32)
+fn order_chunks(@builtin(global_invocation_id) id: vec3<u32>) {
+    let begin = id.x * 16u;
+    if (begin >= cp.blocks) { return; }
+    let n = cp.nLaps * cp.blocks;
+    let base = id.y * cp.blocks;
+    var order: array<u32, 16>;
+    var used = 0u;
+    for (var b = begin; b < min(begin + 16u, cp.blocks); b++) {
+        let k = base + b;
+        if (counts[k] == counts[k + 1u]) { continue; }
+        let far = bitcast<f32>(counts[2u * n + 1u + k]);
+        var j = used;
+        while (j > 0u) {
+            let prev = order[j - 1u];
+            if (!(far < bitcast<f32>(counts[n + 1u + prev]))) { break; }
+            order[j] = prev;
+            j--;
+        }
+        order[j] = k;
+        used++;
+    }
+    var start = counts[base + begin];
+    for (var i = 0u; i < used; i++) {
+        let k = order[i];
+        counts[n + 1u + k] = start;
+        start += counts[k + 1u] - counts[k];
+    }
 }
 
 @compute @workgroup_size(256)
@@ -288,7 +344,11 @@ fn cull_write(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_in
             if ((laps & (1u << j)) != 0u) {
                 let v = (mask >> j) & 1u;
                 let at = inclusive(li, v) - v;
-                if (v != 0u) { list[CULL_LAPS + counts[j * cp.blocks + b] + at] = address; }
+                if (v != 0u) {
+                    var k = j * cp.blocks + b;
+                    if ((cp.drawFlags & 2u) != 0u) { k += cp.nLaps * cp.blocks + 1u; }
+                    list[CULL_LAPS + counts[k] + at] = address;
+                }
             }
         }
     }
@@ -296,10 +356,10 @@ fn cull_write(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_in
         let first = counts[li * cp.blocks];
         let end = counts[(li + 1u) * cp.blocks];
         list[li] = select(ALL_CELLS, CULL_LAPS + first, fits);
-        args[li * 4u] = select(36u, 18u, cp.compactFaces != 0u);
+        args[li * 4u] = select(36u, 18u, (cp.drawFlags & 1u) != 0u);
         args[li * 4u + 1u] = select(offsets[cp.slots], end - first, fits);
         // Vertex indices 36..54 select camera-facing faces; indices 0..36 draw all six.
-        args[li * 4u + 2u] = select(0u, 36u, cp.compactFaces != 0u);
+        args[li * 4u + 2u] = select(0u, 36u, (cp.drawFlags & 1u) != 0u);
         args[li * 4u + 3u] = 0u;
     }
 }
