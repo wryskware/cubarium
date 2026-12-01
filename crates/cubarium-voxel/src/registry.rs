@@ -1539,6 +1539,8 @@ pub fn torus_zoom() -> &'static Registry {
 pub struct ShadeCapConfig {
     /// Face-texel span in 1080p pixels under which the extra pass caps shaded texels per pixel (`0` off).
     pub shade_cap_under_px: f32,
+    /// Terrain light budget. One shares a light across subpixel samples, three restores the legacy cap, zero disables capping.
+    pub shade_cap_texels: u32,
     /// Plant face-texel span in 1080p pixels under which a plant cell shades as one box (`0` off).
     pub shade_cap_plants_under_px: f32,
 }
@@ -1547,6 +1549,7 @@ impl Default for ShadeCapConfig {
     fn default() -> Self {
         Self {
             shade_cap_under_px: 1.0,
+            shade_cap_texels: 1,
             shade_cap_plants_under_px: 0.0,
         }
     }
@@ -1556,6 +1559,8 @@ impl Default for ShadeCapConfig {
 pub fn shade_cap() -> &'static Registry {
     static TABLE: std::sync::OnceLock<Registry> = std::sync::OnceLock::new();
     TABLE.get_or_init(|| Registry::new("light", vec![
+        Row::new("light.shade_cap_texels", "texels", Range::nonneg(),
+            "terrain light budget: 1 shares one light below a target pixel, 3 restores the previous class-aware cap, 0 shades every texel"),
         Row::new("light.shade_cap_under_px", "1080p px", Range::nonneg(),
             "free camera: face-texel span at 1080p under which the extra pass caps shaded texels per pixel (scaled by render height / 1080; 0 off)"),
         Row::new("light.shade_cap_plants_under_px", "1080p px", Range::nonneg(),
@@ -1622,6 +1627,7 @@ mod shade_cap_tests {
         let cfg = ShadeCapConfig {
             shade_cap_under_px: 1.0,
             shade_cap_plants_under_px: 0.5,
+            shade_cap_texels: 3,
         };
         let value = to_value(&cfg).unwrap();
         let copy: ShadeCapConfig = from_value(value).unwrap();
@@ -1630,7 +1636,8 @@ mod shade_cap_tests {
         let table = shade_cap();
         table.check(&copy).unwrap();
         let dump = table.dump(&copy).unwrap();
-        assert_eq!(dump.len(), 2);
+        assert_eq!(dump.len(), 3);
+        assert!(dump.iter().any(|d| d.path == "light.shade_cap_texels" && d.value == "3"));
         assert!(dump.iter().any(|d| d.path == "light.shade_cap_under_px" && d.value == "1.0"));
         assert!(dump.iter().any(|d| d.path == "light.shade_cap_plants_under_px" && d.value == "0.5"));
         for bad in [-0.1, f32::NAN, f32::INFINITY] {

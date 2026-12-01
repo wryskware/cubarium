@@ -496,7 +496,7 @@ fn compile_shades(
             label: Some("mesh rtx shade"),
             bind_group_layouts: &[Some(&mesh.world_layout), Some(&mesh.cam_layout), Some(outs), Some(rt)],
             // RC-LOD's cap (LOD-EDGES' class switch in its w) on the extra pass.
-            immediate_size: if extra { super::CAP_IMMEDIATES } else { 0 },
+            immediate_size: super::CAP_IMMEDIATES,
         });
         let mut c: Vec<(&str, f64)> = mesh.constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();
         c.push(("MR_SUN", match mode.sun {

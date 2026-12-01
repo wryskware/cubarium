@@ -537,3 +537,56 @@ fn effective_cap_scales_across_1080_1440_2160_and_leaves_1080p_unchanged() {
     assert_eq!(at_1080.surface, at_default.surface, "1080p surface changed");
     rig.no_errors();
 }
+
+#[test]
+fn one_light_band_uses_target_pixels_and_is_continuous_at_both_ends() {
+    use crate::wgpu_backend::mesh_core::one_light_band;
+    let size = (128, 64);
+    let weight = |view: CoreView, z: f32| {
+        let [slope, bias] = one_light_band(&view, 4, 4, 1.0);
+        let t = (slope * z + bias).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let parallel = |height| CoreCamera::orthographic([0.0; 3], 0.0, 90.0, height).view(size);
+    // 16 voxels x 4 texels at 64 rows is exactly one texel per pixel.
+    assert_eq!(weight(parallel(16.0), 100.0), 0.0);
+    assert_eq!(weight(parallel(18.0), 3.0), 0.5);
+    assert_eq!(weight(parallel(20.0), 1.0), 1.0);
+    let camera = CoreCamera::perspective([0.0; 3], 10.0, 30.0, 40.0, 40.0);
+    let z = 8.0 / 20.0_f32.to_radians().tan();
+    for scale in [1.0, 1.125, 1.25] {
+        let w = weight(camera.view(size), z * scale);
+        assert!((w - weight(parallel(16.0 * scale), z)).abs() < 1e-5);
+        let mut turned = camera;
+        turned.yaw_deg += 0.001;
+        assert!((w - weight(turned.view(size), z * scale + 0.0001)).abs() < 0.001);
+    }
+}
+
+#[test]
+fn one_light_preserves_close_pixels_and_lists_no_subpixel_terrain() {
+    let Some(mut rig) = rig_with_params(crate::voxel::VoxelParams { shade_cap_texels: 1, ..params() }) else { return };
+    rig.load(&sparse());
+    let mut core = rig.core();
+    core.set_counting(&rig.gpu, true);
+    for (height, far) in [(5.0, false), (40.0, true)] {
+        let view = CoreCamera::orthographic([20.0, 4.0, 12.0], 20.0, 65.0, height).view(PIC);
+        core.set_shade_cap(ShadeCap::default().for_height(PIC.1));
+        let original = rig.shot(&mut core, &view, mesh_look());
+        let baseline = core.work_counts(&rig.gpu).unwrap();
+        core.use_configured_shade_cap();
+        let new = rig.shot(&mut core, &view, mesh_look());
+        let counts = core.work_counts(&rig.gpu).unwrap();
+        assert_eq!(original.surface, new.surface, "picking changed");
+        if far {
+            assert!(baseline.listed > 0);
+            assert_eq!(counts.one_light_pixels, baseline.listed);
+            assert_eq!((counts.listed, counts.representative_reads, counts.jobs, counts.extra_suns), (0, 0, 0, 0));
+        } else {
+            assert_eq!(counts.one_light_pixels, 0);
+            assert_eq!(counts.listed, baseline.listed);
+            assert!(differing(&original, &new).is_empty());
+        }
+    }
+    rig.no_errors();
+}

@@ -623,7 +623,18 @@ impl Default for ShadeCap {
 }
 
 /// The extra pass's immediate block (`msCap`).
-pub(crate) const CAP_IMMEDIATES: u32 = 16;
+pub(crate) const CAP_IMMEDIATES: u32 = 32;
+
+/// A pixel footprint in face texels is affine in axial depth (constant for parallel rays).
+/// From one texel per pixel to one additional MSAA sample's share, ease between the looks.
+pub(super) fn one_light_band(view: &CoreView, s: u32, samples: u32, under_px: f32) -> [f32; 2] {
+    if under_px <= 0.0 || samples <= 1 { return [0.0; 2]; }
+    let norm = |a: [f32; 3]| a.iter().map(|x| x * x).sum::<f32>().sqrt();
+    let axial: f32 = view.rays.dir.iter().zip(view.forward).map(|(a, b)| a * b).sum();
+    let scale = s as f32 * samples as f32 * under_px.min(1.0);
+    [scale * norm(view.rays.dir_y) / axial.abs().max(1e-6),
+     scale * norm(view.rays.origin_y) - samples as f32]
+}
 
 struct Cap {
     top: u32,
@@ -719,6 +730,7 @@ pub struct MeshCore {
     hidden_owed: bool,
     /// RC-LOD: the far-zoom cap on the extra pass.
     shade_cap: ShadeCap,
+    pub(super) one_light_band: [f32; 2],
     /// WATER-FAR-3 diagnostics: the floors buffer's room capped at these bytes (0: the
     /// device's), [`MeshCore::set_floor_room_cap`].
     floor_room_cap: u64,
@@ -1547,7 +1559,7 @@ impl MeshPipelines {
         let layout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("mesh shade"),
             bind_group_layouts: &[Some(&self.world_layout), Some(&self.cam_layout), Some(&outs[usize::from(ms)])],
-            immediate_size: if extra { CAP_IMMEDIATES } else { 0 },
+            immediate_size: CAP_IMMEDIATES,
         });
         let constants: Vec<(&str, f64)> = self
             .constants
@@ -1904,6 +1916,7 @@ impl MeshCore {
             pending: None,
             hidden_owed: false,
             shade_cap: ShadeCap::OFF,
+            one_light_band: [0.0; 2],
             floor_room_cap: 0,
             pool_room_cap: None,
             traced_water: false,
@@ -3107,12 +3120,17 @@ impl MeshCore {
             }
         }
         stamp(encoder, 1);
+        let mut cap = [0.0; 8];
+        cap[..4].copy_from_slice(&self.shade_cap.immediates(self.recast_probes, self.regroup_samples));
+        cap[4..6].copy_from_slice(&self.one_light_band);
+        cap[6] = f32::from(u8::from(self.traced_water));
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("mesh shade"),
                 timestamp_writes: None,
             });
             pass.set_pipeline(shade);
+            pass.set_immediates(0, bytemuck::cast_slice(&cap));
             pass.set_bind_group(0, world, &[0]);
             pass.set_bind_group(1, cam_group, &[]);
             pass.set_bind_group(2, g.out_group, &[]);
@@ -3136,7 +3154,7 @@ impl MeshCore {
                     timestamp_writes: None,
                 });
                 pass.set_pipeline(pipe);
-                pass.set_immediates(0, bytemuck::cast_slice(&self.shade_cap.immediates(self.recast_probes, self.regroup_samples)));
+                pass.set_immediates(0, bytemuck::cast_slice(&cap));
                 pass.set_bind_group(0, world, &[0]);
                 pass.set_bind_group(1, cam_group, &[]);
                 pass.set_bind_group(2, g.extra_group, &[]);
@@ -3160,7 +3178,7 @@ impl MeshCore {
                 timestamp_writes: None,
             });
             pass.set_pipeline(extra);
-            pass.set_immediates(0, bytemuck::cast_slice(&self.shade_cap.immediates(self.recast_probes, self.regroup_samples)));
+            pass.set_immediates(0, bytemuck::cast_slice(&cap));
             pass.set_bind_group(0, world, &[0]);
             pass.set_bind_group(1, cam_group, &[]);
             pass.set_bind_group(2, g.extra_group, &[]);

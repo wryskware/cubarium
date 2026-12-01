@@ -1078,6 +1078,8 @@ pub struct VoxelParams {
     /// Free-camera face-texel span in 1080p pixels under which the extra pass caps shaded
     /// texels per pixel (`0` off; scaled by `render_height / 1080.0`).
     pub shade_cap_under_px: f32,
+    /// Terrain light budget. One shares a light across subpixel samples, three restores the legacy cap, zero disables capping.
+    pub shade_cap_texels: u32,
     /// Free-camera plant face-texel span in 1080p pixels under which a plant cell shades
     /// as one box (`0` off; scaled by `render_height / 1080.0`).
     pub shade_cap_plants_under_px: f32,
@@ -2701,6 +2703,7 @@ pub(crate) mod tests {
             torus_zoom_haze_fraction: 0.9,
             torus_haze_enabled: true,
             shade_cap_under_px: 1.0,
+            shade_cap_texels: 3, // Reference fixture for the legacy three-texel cap.
             shade_cap_plants_under_px: 0.0,
             ambient_colour: [1.0; 3],
             sun: [0.0; 3],

@@ -770,6 +770,12 @@ struct Shade {
 }
 
 fn rcSolidFace(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace, d: vec3<f32>) -> Shade {
+    return rcSolidMaterial(c, n, v, f, d, false, vec3(0.0));
+}
+
+// Shared illumination leaves each sample's material, grain, edge bands and haze intact.
+fn rcSolidMaterial(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace, d: vec3<f32>,
+                   shared: bool, light: vec3<f32>) -> Shade {
     var s: Shade;
     s.bands = 0u;
     let xw = wrapX(c.x);
@@ -797,7 +803,10 @@ fn rcSolidFace(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace, d: vec3<f32>
     let rimRow = edged && !riser && f.dv == 0 && openUp;
     var own: vec3<f32>;
     var lit = vec3(0.0);
-    if (LIT) {
+    if (shared) {
+        own = body * light;
+        lit = own;
+    } else if (LIT) {
         // WATER-RQ: the face's light and the top's from one call (`rcLights`).
         let ls = rcLights(body, body, c, n, f, canopyAt(o.x, o.z, c.y), canopyAt(c.x, c.z, c.y), true, riser || rimRow, false);
         own = ls.own;

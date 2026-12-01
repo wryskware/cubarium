@@ -525,6 +525,8 @@ pub struct WorkCounts {
     pub representative_reads: u32,
     /// Distinct non-sky texels in the pixels sent to the terrain extra passes.
     pub listed_texels: u32,
+    /// Multi-texel pixels resolved before reserving an extra-list entry.
+    pub one_light_pixels: u32,
     /// Plants: the visibility pass's fragments run and written; the shade pass's pixels with a
     /// layer sample, the samples, those behind the core's surface, the distinct texels shaded,
     /// their sun queries, and the pixels a plant covers.
@@ -694,7 +696,7 @@ pub struct RenderCore {
     /// RC-LOD: the mesh primary's far-zoom shading cap (base values in 1080p pixels unless
     /// pinned by [`Self::set_shade_cap`]).
     shade_cap: super::mesh_core::ShadeCap,
-    shade_cap_pinned: bool,
+    shade_cap_pinned: Option<super::mesh_core::ShadeCap>,
     /// WATER-FAR-3 diagnostics: [`RenderCore::set_water_floor_room_cap`].
     floor_room_cap: u64,
     /// FAR-512: the mesh primary's extra pass split (its shades a texel a thread; default on).
@@ -1508,11 +1510,12 @@ impl RenderCore {
             torus_haze_enabled: p.torus_haze_enabled,
             cull_haze_laps: true,
             shade_cap: super::mesh_core::ShadeCap {
+                texels: p.shade_cap_texels,
                 under_px: p.shade_cap_under_px,
                 plants_under_px: p.shade_cap_plants_under_px,
                 ..super::mesh_core::ShadeCap::default()
             },
-            shade_cap_pinned: false,
+            shade_cap_pinned: None,
             floor_room_cap: 0,
             split_extra: true,
             recast_probes: false,
@@ -2070,19 +2073,19 @@ impl RenderCore {
     /// RC-LOD: the mesh primary's far-zoom shading cap from the next frame on
     /// ([`super::mesh_core::ShadeCap`]; `ShadeCap::OFF` shades every texel).
     pub fn set_shade_cap(&mut self, cap: super::mesh_core::ShadeCap) {
-        self.shade_cap = cap;
-        self.shade_cap_pinned = true;
+        self.shade_cap_pinned = Some(cap);
+    }
+
+    /// Resume the configured terrain budget and resolution scaling after an explicit cap.
+    pub fn use_configured_shade_cap(&mut self) {
+        self.shade_cap_pinned = None;
     }
 
     /// CAP-4K: the effective far-zoom shading cap for a frame `height` pixels tall: scales the
     /// 1080p base `under_px` and `plants_under_px` by `height / 1080`, unless a caller pinned
     /// raw target-pixel thresholds via [`Self::set_shade_cap`].
     pub fn effective_shade_cap(&self, height: u32) -> super::mesh_core::ShadeCap {
-        if self.shade_cap_pinned {
-            self.shade_cap
-        } else {
-            self.shade_cap.for_height(height)
-        }
+        self.shade_cap_pinned.unwrap_or_else(|| self.shade_cap.for_height(height))
     }
 
     /// WATER-FAR: on the mesh primary, the water's floors from the mesh's extra pass (the
@@ -2175,6 +2178,7 @@ impl RenderCore {
             group_reads: m[16],
             representative_reads: m[17],
             listed_texels: m[18],
+            one_light_pixels: m[19],
             plant_frags: p[0],
             plant_written: p[1],
             plant_pixels: p[2],
@@ -2824,7 +2828,13 @@ impl RenderCore {
                 7 => stamp(e, 17),
                 _ => {}
             };
-            mesh.set_shade_cap(eff_cap);
+            let cap = eff_cap;
+            let shared = self.shade_cap_pinned.is_none() && cap.texels == 1;
+            mesh.one_light_band = if shared {
+                super::mesh_core::one_light_band(view, renderer.params().s, samples, self.shade_cap.under_px)
+            } else { [0.0; 2] };
+            // The enlarged side of the blend keeps the previous class-aware cap.
+            mesh.set_shade_cap(if shared { super::mesh_core::ShadeCap { texels: 3, ..cap } } else { cap });
             mesh.set_floor_room_cap(self.floor_room_cap);
             mesh.set_split_extra(self.split_extra);
             mesh.set_recast_probes(self.recast_probes);
