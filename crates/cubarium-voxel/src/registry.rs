@@ -1611,7 +1611,7 @@ impl Default for ShadeCapConfig {
             shadow_tiles_per_frame: 8,
             shadow_drift_texels: 4.0,
             shadow_ground_mask: 20,
-            shadow_hold_tiles: false,
+            shadow_hold_tiles: true,
 
         }
     }
@@ -1638,13 +1638,13 @@ pub fn shade_cap() -> &'static Registry {
         Row::new("light.shadow_tile_texels", "texels", Range::nonneg(),
             "cached depth tile width, rounded up to a power of two between 16 and half the map"),
         Row::new("light.shadow_tiles_per_frame", "tiles", Range::nonneg(),
-            "maximum dirty plant depth tiles rasterised per frame in the development cached map"),
+            "per-frame repaint budget for cached plant depths. A returning held tile repaints before it is sampled"),
         Row::new("light.shadow_drift_texels", "map texels", Range::nonneg(),
             "maximum projected displacement at world height before starting the next plant map"),
         Row::new("light.shadow_ground_mask", "species bits", Range::nonneg(),
             "species omitted from cached sun casters (springturf and velvetpad by default)"),
         Row::new("light.shadow_hold_tiles", "bool", Range::fraction(),
-            "a dirty cached plant tile keeps its last depths until repainted (a removed caster lingers); false clears it at once (a hole until repainted)"),
+            "true keeps a dirty cached plant tile's last depths until repaint. False clears the tile at once and leaves a hole until repaint"),
         Row::new("light.figure_sun_per_cube", "bool", Range::fraction(),
             "free camera: share one direct-sun sample across each animal body cube"),
     ], Vec::new(), Vec::new()))
@@ -1719,7 +1719,7 @@ mod shade_cap_tests {
             shadow_tiles_per_frame: 5,
             shadow_drift_texels: 2.5,
             shadow_ground_mask: 4,
-            shadow_hold_tiles: true,
+            shadow_hold_tiles: false,
         };
         let value = to_value(&cfg).unwrap();
         let copy: ShadeCapConfig = from_value(value).unwrap();
@@ -1730,7 +1730,9 @@ mod shade_cap_tests {
         table.check(&copy).unwrap();
         let dump = table.dump(&copy).unwrap();
         assert_eq!(dump.len(), 13);
-        assert!(dump.iter().any(|d| d.path == "light.shadow_hold_tiles" && d.value == "true"));
+        assert!(dump.iter().any(|d| d.path == "light.shadow_hold_tiles" && d.value == "false"));
+        let defaults: ShadeCapConfig = from_value(to_value(&toml::Table::new()).unwrap()).unwrap();
+        assert!(defaults.shadow_hold_tiles);
         for (key,value) in [("shadow_growth_steps","7"),("shadow_index_pages_per_frame","72"),
             ("shadow_tile_texels","64"),("shadow_tiles_per_frame","5"),("shadow_drift_texels","2.5"),
             ("shadow_ground_mask","4")] {

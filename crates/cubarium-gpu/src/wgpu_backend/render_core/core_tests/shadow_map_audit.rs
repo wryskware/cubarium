@@ -66,6 +66,14 @@ impl Field {
         let tex = if plants_only { self.core.shadow_cache.as_ref().unwrap().plant_depth().0 } else { &self.core.fine_sun.map };
         Depths { side: tex.width() as usize, bytes: read_raw(&self.rig.gpu, tex, 2) }
     }
+
+    fn rebuild_depths(&mut self, look: CoreLook) -> Depths {
+        self.core.sync_shadow_feed(&self.feed, CoreLook { sun: SunPath::March, ..look });
+        self.publish(look, 1.);
+        let rebuild = CoreLook { shadow_tiles_per_frame: u32::MAX, shadow_index_pages_per_frame: u32::MAX, ..look };
+        self.settle(rebuild, 3);
+        self.depths(true)
+    }
 }
 
 struct Depths {
@@ -90,6 +98,8 @@ impl Depths {
 // A pair of top faces at heights 10 and 6 projects onto the same unit square
 // for slope +1/2. One lies in the next vertical source page. The lower face
 // must emerge after deletion, even if already indexed into the back map.
+/// The parent's 2026-12-01 ruling replaced next-frame removal with uninterrupted
+/// shadow coverage and removal within the tile budget.
 #[test]
 fn overlap_removed_during_turn_at_both_seams() {
     for torus in [false, true] {
@@ -97,7 +107,8 @@ fn overlap_removed_during_turn_at_both_seams() {
         let z = |v| if torus { v } else { 9 };
         let b = if torus { 0.5 } else { 0. };
         set_sun(&mut f.rig, [0.5, 1., b]);
-        let look = CoreLook { shadow_tiles_per_frame: 1, shadow_index_pages_per_frame: 1, shadow_tile_texels: 512, ..cached(false) };
+        let budget = 1u32;
+        let look = CoreLook { shadow_tiles_per_frame: budget, shadow_index_pages_per_frame: 1, shadow_tile_texels: 512, ..cached(false) };
         let lower = instance(0, f.shape, (1, 5, z(1)));
         let upper = instance(1, f.shape, (3, 9, z(3)));
         f.feed.upsert(&[lower, upper]);
@@ -111,8 +122,13 @@ fn overlap_removed_during_turn_at_both_seams() {
         assert!(f.core.shadow_work_pending(), "two pages cannot be indexed in one frame");
         f.feed.remove(&[1]);
         f.publish(look, 1.);
+        // The removed page projects to x=-8..4 (two tiles). In z it projects to
+        // -8..4 (three wrapped tiles), or to 8..16 (two ring tiles).
+        let tiles_owed = 2 * if torus { 3u32 } else { 2u32 };
+        let removal_deadline = tiles_owed.div_ceil(budget);
         let mut swapped = false;
-        for _ in 0..19 {
+        let mut revealed = false;
+        for frame in 1..=19 {
             f.frame(look);
             let depth = f.depths(true);
             if f.core.shadow_cache.as_ref().unwrap().plant_depth().1 < 0. {
@@ -122,10 +138,12 @@ fn overlap_removed_during_turn_at_both_seams() {
                 swapped = true;
                 break;
             }
-            let remaining = depth.at(-1.5, old_z);
-            assert!(remaining < 6.001, "deleted upper caster still at {remaining}");
+            revealed |= depth.at(-1.5, old_z) < 8.;
+            let height = if revealed || frame >= removal_deadline { 6. } else { 10. };
+            depth.expect(-1.5, old_z, height);
         }
         assert!(swapped, "new projection never became available");
+        assert!(f.depths(true).bytes == f.rebuild_depths(look).bytes, "settled turn differs from a fresh map");
         // Same-size world at a different hour, with none of the old stands.
         f.feed = LifeFeed::new(&f.rig.gpu, (W, H, D), torus, &f.lib).unwrap();
         f.publish(look, 1.);
@@ -201,6 +219,8 @@ fn mask_filters_individual_species_in_a_shared_page_and_cover_receives() {
 
 // Two complete sheets, at y=8 and 16. Removing the upper one in one
 // publication dirties every tile. Every ray must eventually hit y=9.
+/// The parent's 2026-12-01 ruling replaced next-frame removal with continuous
+/// coverage and one budgeted sweep to reveal the entire surviving sheet.
 #[test]
 fn burst_recovers_the_lower_sheet_within_the_tile_budget() {
     let patch: Vec<_> = (0..8).flat_map(|z| (0..8).map(move |x| [x, 0, z])).collect();
@@ -216,9 +236,8 @@ fn burst_recovers_the_lower_sheet_within_the_tile_budget() {
     }
     let upper = records.len() / 2;
     let removed: Vec<_> = records[upper..].iter().map(|r| r.slot).collect();
-    let normal = cached(false);
-    for budget in [normal.shadow_tiles_per_frame, 1] {
-        let look = CoreLook { shadow_tiles_per_frame: budget, ..normal };
+    for budget in [8, 1] {
+        let look = CoreLook { shadow_tiles_per_frame: budget, shadow_tile_texels: 128, ..cached(false) };
         f.feed.upsert(&records);
         f.publish(look, 1.);
         let warm = CoreLook { shadow_tiles_per_frame: u32::MAX, ..look };
@@ -238,18 +257,18 @@ fn burst_recovers_the_lower_sheet_within_the_tile_budget() {
         assert!(before.iter().all(|h| (h - 17.).abs() < 0.001), "the upper sheet covers each tile");
         f.feed.remove(&removed);
         f.publish(look, 1.);
-        let frames = before.len().div_ceil(budget as usize);
+        let tiles_owed = before.len();
+        let frames = tiles_owed.div_ceil(budget as usize);
         for i in 1..=frames {
             f.frame(look);
-            if i == 1 || i + 1 == frames || i == frames {
-                let heights = sample(&f.depths(true));
-                let painted = heights.iter().filter(|h| (*h - 9.).abs() < 0.001).count();
-                assert!(heights.iter().all(|h| *h == 0. || (h - 9.).abs() < 0.001), "ghost after removal on frame {i}");
-                assert_eq!(painted, before.len().min(i * budget as usize), "visible restored tiles on frame {i}, budget {budget}");
-            }
+            let heights = sample(&f.depths(true));
+            let painted = heights.iter().filter(|h| (*h - 9.).abs() < 0.001).count();
+            assert!(heights.iter().all(|h| (h - 17.).abs() < 0.001 || (h - 9.).abs() < 0.001), "shadow hole after removal on frame {i}");
+            assert_eq!(painted, tiles_owed.min(i * budget as usize), "visible restored tiles on frame {i}, budget {budget}");
         }
         assert!(!f.core.shadow_work_pending());
-        eprintln!("tile budget {budget}: last missing receiver absent for {} frames, restored on frame {frames}", frames - 1);
+        assert!(f.depths(true).bytes == f.rebuild_depths(look).bytes, "settled burst differs from a fresh map");
+        eprintln!("tile budget {budget}: all {tiles_owed} tiles reveal the lower sheet on frame {frames}");
     }
     f.rig.no_errors();
 }
@@ -562,13 +581,17 @@ fn a_single_solid_plant_cell_shadows_the_ray_through_its_side() {
     assert!((got - 8.5).abs() < texel / 0.875 + 0.001, "ray enters solid trunk at y=8.5, retained height {got}");
 }
 
+/// The parent's 2026-12-01 ruling replaced next-frame death clearing with
+/// continuous coverage for the surviving caster and budgeted removal.
 #[test]
 fn crossing_to_a_seam_receiver_restores_an_offscreen_trunk_and_its_death_clears_it() {
     let mut f = Field::new(true, &[[0; 3]]);
-    let look = CoreLook { shadow_tiles_per_frame: 1, shadow_index_pages_per_frame: 1, ..cached(false) };
+    let budget = 1u32;
+    let look = CoreLook { shadow_tiles_per_frame: budget, shadow_index_pages_per_frame: 1, shadow_tile_texels: 128, ..cached(false) };
     set_sun(&mut f.rig, [2., 1., 1.]);
     let mut plant = instance(0, f.shape, (1, 9, 1));
-    f.feed.upsert(&[plant]);
+    let survivor = instance(1, f.shape, (1, 9, 2));
+    f.feed.upsert(&[plant, survivor]);
     f.publish(look, 1.);
     f.view = two_views([10., G, 4.], 2.)[0].1;
     f.settle(look, 257);
@@ -580,13 +603,37 @@ fn crossing_to_a_seam_receiver_restores_an_offscreen_trunk_and_its_death_clears_
     let q = [-17., -8.];
     let depth = f.depths(true).at(q[0], q[1]);
     assert!((depth - 9.5).abs() < 0.02, "off-screen face expected at 9.5, got {depth}");
+    let survivor_q = [q[0], q[1] + 1.];
     plant.bits &= !BIT_ALIVE;
     f.feed.upsert(&[plant]);
     f.publish(look, 1.);
-    f.frame(look);
-    f.depths(true).expect(q[0], q[1], 0.);
-    f.settle(look, 257);
-    f.depths(true).expect(q[0], q[1], 0.);
+    // The edited page projects to x=-32..-8, z=-16..0, owing at most
+    // 10 × 11 tiles (each 2.5 × 1.5 world units) before view culling.
+    let tiles_owed = 10 * 11u32;
+    let deadline = tiles_owed.div_ceil(budget);
+    let mut cleared = false;
+    for frame in 1..=deadline {
+        f.frame(look);
+        let depths = f.depths(true);
+        let remaining = depths.at(q[0], q[1]);
+        cleared |= remaining == 0.;
+        if cleared || frame == deadline {
+            depths.expect(q[0], q[1], 0.);
+        } else {
+            assert_eq!(remaining, depth, "held shadow changed before repaint on frame {frame}");
+        }
+        assert!((depths.at(survivor_q[0], survivor_q[1]) - 9.5).abs() < 0.02, "survivor lost its shadow on frame {frame}");
+        if !f.core.shadow_work_pending() {
+            break;
+        }
+    }
+    assert!(cleared && !f.core.shadow_work_pending());
+    let settled = f.depths(true);
+    settled.expect(q[0], q[1], 0.);
+    let rebuilt = f.rebuild_depths(look);
+    for p in [q, survivor_q] {
+        assert_eq!(settled.at(p[0], p[1]), rebuilt.at(p[0], p[1]));
+    }
 }
 
 #[test]

@@ -28,6 +28,7 @@ struct Epoch {
     tiles: Vec<BTreeSet<Member>>,
     dirty: Vec<bool>,
     blank: Vec<bool>,
+    last_read: Vec<bool>,
     cursor: usize,
     /// Every page below this one is indexed (`None`: all of them).
     next_page: Option<u32>,
@@ -64,6 +65,7 @@ impl Epoch {
             tiles: vec![BTreeSet::new(); count],
             dirty: vec![false; count],
             blank: vec![true; count],
+            last_read: vec![false; count],
             cursor: 0,
             next_page: Some(0),
             edits: BTreeSet::new(),
@@ -116,40 +118,51 @@ impl Epoch {
         n
     }
 
-    fn touch(&mut self, brick: u32, present: bool, (w, h, d): Dims) {
-        let win = self.frame.window.unwrap();
+    fn page_tiles(frame: &Frame, side: u32, row: u32, brick: u32, (w, h, d): Dims) -> impl Iterator<Item = (usize, Member)> + '_ {
+        let win = frame.window.unwrap();
         let bw = w.div_ceil(8);
         let bh = h.div_ceil(8);
         let x = (brick % bw * 8) as f32;
         let y = (brick / bw % bh * 8) as f32;
         let z = (brick / bw / bh * 8) as f32;
-        let axis = |v: f32, slope: f32, period: u32, lap: i32, origin, scale| {
+        let axis = move |v: f32, slope: f32, period: u32, lap: i32, origin, scale| {
             let base = v + lap as f32 * period as f32 - slope * y;
             let a = tile_range(
                 base - (8. * slope).max(0.),
                 base + 8. - (8. * slope).min(0.),
                 origin,
                 scale,
-                self.side,
+                side,
             );
-            a.start.max(0)..a.end.min(self.row as i32)
+            a.start.max(0)..a.end.min(row as i32)
         };
-        for &(lx, lz) in &self.frame.laps {
+        frame.laps.iter().flat_map(move |&(lx, lz)| {
             let xs = axis(x, win.a, w, lx, win.x0, win.kx);
             let zs = axis(z, win.b, d, lz, win.z0, win.kz);
-            for tz in zs {
-                for tx in xs.clone() {
-                    let i = (tz * self.row as i32 + tx) as usize;
-                    let key = (brick, lx, lz);
-                    if present {
-                        self.tiles[i].insert(key);
-                    } else {
-                        self.tiles[i].remove(&key);
-                    }
-                    self.dirty[i] = true;
-                }
+            zs.flat_map(move |tz| xs.clone().map(move |tx| ((tz * row as i32 + tx) as usize, (brick, lx, lz))))
+        })
+    }
+
+    fn touch(&mut self, brick: u32, present: bool, dims: Dims) {
+        for (i, key) in Self::page_tiles(&self.frame, self.side, self.row, brick, dims) {
+            if present {
+                self.tiles[i].insert(key);
+            } else {
+                self.tiles[i].remove(&key);
             }
+            self.dirty[i] = true;
         }
+    }
+
+    fn apply_returning(&mut self, dims: Dims, pages: &BTreeMap<u32, u32>, returning: &[bool]) -> usize {
+        let edits: Vec<_> = self.edits.iter().copied().filter(|&brick| {
+            Self::page_tiles(&self.frame, self.side, self.row, brick, dims).any(|(i, _)| returning[i])
+        }).collect();
+        for &brick in &edits {
+            self.edits.remove(&brick);
+            self.touch(brick, pages.contains_key(&brick), dims);
+        }
+        edits.len()
     }
 
     fn visible(&self, view: &CoreView, (_, h, d): Dims, torus: bool) -> Vec<bool> {
@@ -210,6 +223,14 @@ pub(crate) struct Cache {
 }
 
 impl Cache {
+    pub(in crate::wgpu_backend::render_core) fn pause(&mut self) {
+        // Night owes no frames. Keep the edits and depths, and mark their next use as a return.
+        self.pending = false;
+        if let Some(e) = &mut self.front {
+            e.last_read.fill(false);
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn plant_depth(&self) -> (&wgpu::Texture, f32) {
         let front = self.front.as_ref().unwrap();
@@ -385,9 +406,18 @@ impl Cache {
         let mut counts = Counts::default();
         let cap =
             (look.shadow_tiles_per_frame as usize).clamp(1, ((MAP / side).pow(2) - 1) as usize);
-        // One page limit over every path a page reaches a projection by: the shown map's
-        // edits and indexing first, then the new projection's.
+        let front_visible = front.visible(view, dims, life.wrap_z);
+        let hold = look.shadow_hold_tiles;
+        let returning: Vec<_> = front_visible.iter().enumerate()
+            .map(|(i, &visible)| hold && visible && !front.last_read[i] && !front.blank[i])
+            .collect();
+        // Apply edits that affect held depths before those depths can be read again.
         let mut pages_left = look.shadow_index_pages_per_frame.max(1) as usize;
+        if !front.edits.is_empty() && returning.contains(&true) {
+            counts.indexed = front.apply_returning(dims, &self.pages, &returning);
+            pages_left = pages_left.saturating_sub(counts.indexed);
+        }
+        // Spend the remaining page budget on the shown map first, then the new projection.
         for e in self.front.iter_mut().chain(self.back.iter_mut()) {
             let n = e.apply(dims, &self.pages, pages_left);
             let n = n + e.index(dims, &self.pages, pages_left - n);
@@ -397,7 +427,6 @@ impl Cache {
         // Indexed: its tiles can be painted. Ready: nothing about its casters is still owed.
         let indexed = |e: &Epoch| e.next_page.is_none();
         let ready = |e: &Epoch| indexed(e) && e.edits.is_empty();
-        let front_visible = self.front.as_ref().unwrap().visible(view, dims, life.wrap_z);
         let back_visible = self.back.as_ref().map(|e| e.visible(view, dims, life.wrap_z));
         // The new projection keeps up to half the tiles while it has visible work.
         let back_owed = match (&self.back, &back_visible) {
@@ -405,25 +434,24 @@ impl Cache {
             _ => 0,
         };
         let mut budget = cap;
-        let hold = look.shadow_hold_tiles;
         if let Some(e) = self.front.as_mut().filter(|e| indexed(e)) {
             let before = counts.tiles;
             p.paint(gpu, enc, e, &self.pages, life, self.records.as_ref(), world,
-                &front_visible, cap - back_owed.min(cap / 2), hold, self.excluded, top, filtered, &mut counts)?;
-            budget -= counts.tiles - before;
+                &front_visible, &returning, cap - back_owed.min(cap / 2), hold, self.excluded, top, filtered, &mut counts)?;
+            budget = budget.saturating_sub(counts.tiles - before);
         }
         let mut swap = false;
         if let (Some(e), Some(visible)) = (self.back.as_mut(), &back_visible)
             && indexed(e)
         {
             p.paint(gpu, enc, e, &self.pages, life, self.records.as_ref(), world,
-                visible, budget, false, self.excluded, top, filtered, &mut counts)?;
+                visible, &[], budget, false, self.excluded, top, filtered, &mut counts)?;
             swap = ready(e) && e.owed(visible) == 0;
         }
         if swap {
             self.front = self.back.take();
         }
-        let front = self.front.as_ref().unwrap();
+        let front = self.front.as_mut().unwrap();
         let mut frame = front.frame.clone();
         let visible = if swap { back_visible.unwrap() } else { front_visible };
         let rows: Vec<_> = visible
@@ -436,6 +464,7 @@ impl Cache {
         frame.receiver_axes = Some((columns, rows));
         frame.still_plants = true;
         self.pending = !ready(front) || self.back.is_some() || front.owed(&visible) > 0;
+        front.last_read = visible;
         counts.swapped = swap;
         if filtered {
             frame.mode = 4;
@@ -567,6 +596,7 @@ impl Pipes {
         records: Option<&wgpu::Buffer>,
         world: &wgpu::BindGroup,
         visible: &[bool],
+        returning: &[bool],
         budget: usize,
         hold: bool,
         excluded: u32,
@@ -578,14 +608,16 @@ impl Pipes {
         let mut draws = Vec::new();
         let mut blocks = Vec::<[i32; 4]>::new();
         let mut next = e.cursor;
-        for offset in 0..e.tiles.len() {
-            let i = (e.cursor + offset) % e.tiles.len();
+        let urgent = returning.iter().enumerate().filter_map(|(i, &returning)| returning.then_some(i));
+        let regular = (0..e.tiles.len()).map(|offset| (e.cursor + offset) % e.tiles.len())
+            .filter(|&i| !returning.get(i).copied().unwrap_or(false));
+        for (i, urgent) in urgent.map(|i| (i, true)).chain(regular.map(|i| (i, false))) {
             if !visible[i] || !e.dirty[i] {
                 continue;
             }
             // Past the budget a held tile keeps its last depths (a removed caster lingers
             // until the repaint) rather than losing every caster's shadow at once.
-            let painted = draws.len() < budget;
+            let painted = urgent || draws.len() < budget;
             if !e.blank[i] && (painted || !hold) {
                 clear.push(i);
                 e.blank[i] = true;
@@ -604,7 +636,9 @@ impl Pipes {
             e.dirty[i] = false;
             e.blank[i] = blocks.len() == start as usize;
             draws.push((i, start..blocks.len() as u32));
-            next = (i + 1) % e.tiles.len();
+            if !urgent {
+                next = (i + 1) % e.tiles.len();
+            }
         }
         e.cursor = next;
         counts.blocks += blocks.len();

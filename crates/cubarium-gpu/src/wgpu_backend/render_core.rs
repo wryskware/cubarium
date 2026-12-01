@@ -348,7 +348,7 @@ impl Default for CoreLook {
             shadow_drift_texels: 4.,
             capture_day: None,
             shadow_ground_mask: 20,
-            shadow_hold_tiles: false,
+            shadow_hold_tiles: true,
             figure_sun: FigureSun::March,
         }
     }
@@ -2922,9 +2922,7 @@ impl RenderCore {
             raster = Some(active);
             cached = Some(map);
         } else if let Some(c) = &mut self.shadow_cache {
-            // Nothing is owed while the map is not read (night, or another sun path): what
-            // is dirty stays dirty and is repainted when the sun returns.
-            c.pending = false;
+            c.pause();
         }
         let mut window = raster.as_ref().and_then(|r| r.window);
         if look.life && let Some(f) = &mut self.fine {
