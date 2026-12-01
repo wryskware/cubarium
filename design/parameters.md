@@ -8465,6 +8465,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `light.taa_live_frames` | 4.0 | frames | [0, inf) | Longest history of plant and water pixels while the life clock runs |
 | `light.taa_move_frames` | 2.0 | frames | [0, inf) | Longest history while the camera moves |
 | `light.taa_period` | 8 | frames | [0, inf) | Length of the repeating Halton(2,3) jitter cycle (minimum one) |
+| `light.taa_render_ratio` | 1.0 | ratio | [1, 2] | Output pixels per scene pixel along each axis in the development temporal resolve (1 native) |
 | `light.taa_still_frames` | 64.0 | frames | [0, inf) | History length on an unchanged camera once a jitter cycle is in |
 | `light.taa_zoom_limit` | 1.5 | ratio | [0, inf) | History tap magnification (old footprint over new) past which it is dropped |
 | `light.figure_sun_per_cube` | false | bool | [0, 1] | free camera: share one direct-sun sample across each animal body cube |

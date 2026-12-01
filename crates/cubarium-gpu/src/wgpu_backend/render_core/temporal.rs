@@ -27,6 +27,8 @@ use super::{CS, CoreView, Gpu, Image, compute, entry, float2d, group, image, lay
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settings {
+    /// Output pixels per scene pixel along either axis (1..=2).
+    pub render_ratio: f32,
     /// The jitter cycle's length, frames.
     pub period: u32,
     /// On an unchanged camera, once a cycle is in: a new sample weighs `1 / still_frames`.

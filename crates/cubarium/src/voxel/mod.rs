@@ -776,6 +776,7 @@ pub struct LightConfig {
     pub shadow_tiles_per_frame: u32,
     pub shadow_drift_texels: f32,
     pub shadow_ground_mask: u32,
+    pub taa_render_ratio: f32,
     pub taa_period: u32,
     pub taa_still_frames: f32,
     pub taa_move_frames: f32,
@@ -1022,6 +1023,7 @@ impl LightConfig {
         look.primary = Primary::Mesh { samples: 1 };
         look.aa = Antialias::None;
         look.temporal = Some(Settings {
+            render_ratio: self.taa_render_ratio,
             period: self.taa_period,
             still_frames: self.taa_still_frames,
             move_frames: self.taa_move_frames,
@@ -1055,6 +1057,7 @@ impl Default for LightConfig {
             shadow_tiles_per_frame: cubarium_voxel::registry::ShadeCapConfig::default().shadow_tiles_per_frame,
             shadow_drift_texels: cubarium_voxel::registry::ShadeCapConfig::default().shadow_drift_texels,
             shadow_ground_mask: cubarium_voxel::registry::ShadeCapConfig::default().shadow_ground_mask,
+            taa_render_ratio: cubarium_voxel::registry::ShadeCapConfig::default().taa_render_ratio,
             taa_period: cubarium_voxel::registry::ShadeCapConfig::default().taa_period,
             taa_still_frames: cubarium_voxel::registry::ShadeCapConfig::default().taa_still_frames,
             taa_move_frames: cubarium_voxel::registry::ShadeCapConfig::default().taa_move_frames,

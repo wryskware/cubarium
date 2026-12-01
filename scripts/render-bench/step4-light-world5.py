@@ -84,6 +84,9 @@ ARMS = {
     # no work, so one arm (and its cached-sun twin) times every setting.
     **{f"taa{suffix}": (PLANTS_1X, (*DEFAULT_FLAGS, "--taa", *sun), settle)
        for suffix, sun, settle in (("", (), 60), ("_map", ("--shadow", "map_all_cached_filtered"), 90))},
+    **{f"taa_{name}_map": ({**PLANTS_1X, "light": (f"taa_render_ratio = {ratio}",)},
+        (*DEFAULT_FLAGS, "--taa", "--shadow", "map_all_cached_filtered"), 90)
+       for name, ratio in (("quality", 1.5), ("performance", 2.0))},
     "one_sample": (PLANTS_1X, (*DEFAULT_FLAGS, "--one-sample"), 60),
     "one_sample_map": (PLANTS_1X, (*DEFAULT_FLAGS, "--one-sample", "--shadow", "map_all_cached_filtered"), 90),
     "no_shadow": ({"light": ("shadows = false",)}, DEFAULT_FLAGS, 60),

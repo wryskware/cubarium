@@ -1549,6 +1549,8 @@ pub struct ShadeCapConfig {
     pub shadow_tiles_per_frame: u32,
     pub shadow_drift_texels: f32,
     pub shadow_ground_mask: u32,
+    /// Output to scene dimension ratio for temporal upsampling.
+    pub taa_render_ratio: f32,
     pub taa_period: u32,
     pub taa_still_frames: f32,
     pub taa_move_frames: f32,
@@ -1574,6 +1576,7 @@ impl Default for ShadeCapConfig {
             shadow_tiles_per_frame: 8,
             shadow_drift_texels: 4.0,
             shadow_ground_mask: 20,
+            taa_render_ratio: 1.0,
             taa_period: 8,
             taa_still_frames: 64.0,
             taa_move_frames: 2.0,
@@ -1609,6 +1612,8 @@ pub fn shade_cap() -> &'static Registry {
             "maximum projected displacement at world height before starting the next plant map"),
         Row::new("light.shadow_ground_mask", "species bits", Range::nonneg(),
             "species omitted from cached sun casters (springturf and velvetpad by default)"),
+        Row::new("light.taa_render_ratio", "ratio", Range::closed(1., 2.),
+            "Output pixels per scene pixel along each axis in the development temporal resolve (1 native)"),
         Row::new("light.taa_period", "frames", Range::nonneg(),
             "Length of the repeating Halton(2,3) jitter cycle (minimum one)"),
         Row::new("light.taa_still_frames", "frames", Range::nonneg(),
@@ -1710,8 +1715,8 @@ mod shade_cap_tests {
         let table = shade_cap();
         table.check(&copy).unwrap();
         let dump = table.dump(&copy).unwrap();
-        // Nine shade and shadow rows and the development resolve's ten (`light.taa_*`).
-        assert_eq!(dump.len(), 9 + 10);
+        // Nine shade and shadow rows and the development resolve's eleven (`light.taa_*`).
+        assert_eq!(dump.len(), 9 + 11);
         for (key,value) in [("shadow_growth_steps","7"),("shadow_index_pages_per_frame","72"),
             ("shadow_tile_texels","64"),("shadow_tiles_per_frame","5"),("shadow_drift_texels","2.5"),
             ("shadow_ground_mask","4")] {

@@ -7543,6 +7543,7 @@ light.taa_history_filter	1.0
 light.taa_live_frames	4.0
 light.taa_move_frames	2.0
 light.taa_period	8
+light.taa_render_ratio	1.0
 light.taa_still_frames	64.0
 light.taa_zoom_limit	1.5
 light.torus_haze_curve	2.0
