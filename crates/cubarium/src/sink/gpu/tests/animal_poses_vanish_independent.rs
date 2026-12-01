@@ -1,0 +1,93 @@
+//! EDITOR-VANISH-TESTS (independent): the animal pose hand-off when a running change and a
+//! paused edit come close together.
+//!
+//! The requirement (the owner, 2026-11-30, "yes make them vanish"): in a world that is not
+//! running an edit shows at once; what a death looks like while the world RUNS (a fade) must
+//! not change. So whatever the presenter happens to take from the pose hand-off ([`Pair`]),
+//! an animal that left in a running tick fades out (it is still drawn on the frame right
+//! after its tick, at nearly full weight, since the fade has only just begun), and an animal
+//! removed by a paused edit is not drawn. The presenter's side here is its contract: every
+//! sample newer than the one it played goes on the track, in order, with the sample's own
+//! still flag (`Shared::apply_poses`). Time is supplied: the drawn clock is held at the tick.
+#![forbid(unsafe_code)]
+
+use super::*;
+
+/// Two animals of the rig's roster, `a` and `b`, well apart.
+fn two(rig: &Rig, c: &Config) -> Vec<Animal> {
+    let mut roster = rig.fauna.view().animals.to_vec();
+    assert!(!roster.is_empty(), "fixture: the rig has an animal");
+    roster.truncate(1);
+    let mut b = roster[0].clone();
+    b.id = roster[0].id + 1000;
+    b.pose.x += 6.0 * c.voxel_m;
+    roster.push(b);
+    roster
+}
+
+/// The presenter takes every sample newer than the one it played, in order, with its flag.
+fn take(pair: &Pair, played: &mut u64, track: &mut FigureTrack) -> Vec<(u64, bool)> {
+    let mut got = Vec::new();
+    for s in pair.after(1, *played).into_iter().flatten() {
+        track.push_as(s.tick, &s.specs, s.sim_s, s.still);
+        *played = s.sequence;
+        got.push((s.sequence, s.still));
+    }
+    got
+}
+
+/// The ids drawn at clock `t` (ticks).
+fn drawn(track: &mut FigureTrack, t: f64, models: &crate::voxel::figure::FigureModels) -> Vec<u64> {
+    let mut ids: Vec<u64> = track.frame(t, None, models).1.iter().map(|f| f.id).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    ids
+}
+
+/// **A death in the last running tick, then a paused edit before the presenter's next
+/// frame: the dead animal still fades, the removed one is gone.** Tick 9 shows both animals
+/// (played). Tick 10 runs and `a` dies (a running sample). The world pauses at tick 10 and
+/// an edit removes `b` (a still sample at the same tick). Played with a frame between the
+/// two samples (the control) and with none (two posts with no frame between): both must
+/// draw `a` (its fade has just begun) and not `b`. Rejects a hand-off that lets the paused
+/// edit's flag stand for a running change it swallowed (the dead animal popping out).
+#[test]
+fn vanish_indep_a_death_while_running_still_fades_when_a_paused_edit_follows_before_a_frame() {
+    let c = config(cubarium_voxel::Topology::Ring);
+    let rig = Rig::new(&c);
+    let roster = two(&rig, &c);
+    let (a, b) = (roster[0].id, roster[1].id);
+    let view = rig.fauna.view();
+    for frame_between in [true, false] {
+        let mut p = Producer::new(&VoxelConfig::default(), &c, None);
+        let mut sample = |seq: u64, tick: u64, animals: &[Animal], still: bool| {
+            let mut s = p.build(1, seq, tick, Instant::now(), FaunaView { animals, ..view });
+            s.still = still;
+            s
+        };
+        let mut pair = Pair::default();
+        let mut track = FigureTrack::new(FigureConfig::default(), c.width);
+        let mut played = 0;
+        pair.reset(1, Some(sample(1, 9, &roster, false)));
+        take(&pair, &mut played, &mut track);
+        let models = pair.after(1, 0)[1].clone().expect("the first sample").models.clone();
+        assert_eq!(drawn(&mut track, 9.0, &models), vec![a, b], "fixture: both drawn at tick 9");
+
+        // Tick 10 runs: `a` dies.
+        pair.publish(sample(2, 10, &roster[1..], false));
+        let mut got = Vec::new();
+        if frame_between {
+            got.extend(take(&pair, &mut played, &mut track));
+        }
+        // Paused at tick 10: the editor removes `b`.
+        pair.publish(sample(3, 10, &[], true));
+        got.extend(take(&pair, &mut played, &mut track));
+        let ids = drawn(&mut track, 10.0, &models);
+        assert!(
+            ids.contains(&a),
+            "frame between the posts {frame_between}: the animal that died in the running tick is not drawn on the frame after it \
+             (a running death must fade); samples played (sequence, still): {got:?}"
+        );
+        assert!(!ids.contains(&b), "frame between the posts {frame_between}: the animal removed while paused is still drawn; played {got:?}");
+    }
+}
