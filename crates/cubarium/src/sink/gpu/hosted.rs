@@ -978,7 +978,8 @@ pub const PASS_NAMES: [&str; 29] = [
 /// (its GPU cull inside), and the shade's plan, jobs and full-screen shade (0 where a part did
 /// not run). `free_plant_cull` is a part of `free_plant_vis`: the other four add up to
 /// `free_plants`; leave the cull out of any sum.
-pub const PLANT_PASS_NAMES: [&str; 5] = ["free_plant_vis", "free_plant_cull", "free_plant_plan", "free_plant_jobs", "free_plant_shade"];
+pub const PLANT_PASS_NAMES: [&str; 9] = ["free_plant_vis", "free_plant_cull", "free_plant_plan", "free_plant_jobs", "free_plant_shade",
+    "sun_terrain", "sun_plants", "sun_figures", "sun_depth_copy"];
 
 /// What the free camera's cursor is over ([`Hosted::free_pick`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -2250,7 +2251,7 @@ impl Shared {
                         *acc += ms;
                     }
                     let plants = [t.plant_vis, t.plant_cull, t.plant_plan, t.plant_jobs, t.plant_shade];
-                    for (acc, ms) in s.plant_passes.iter_mut().zip(plants) {
+                    for (acc, ms) in s.plant_passes.iter_mut().zip(plants.into_iter().chain(t.sun_map_ms)) {
                         *acc += ms;
                     }
                     s.free_water_listed += u64::from(t.water_listed);
@@ -3060,6 +3061,16 @@ impl Hosted {
             if let Some(r) = fs.rig.as_mut() {
                 f(r, size);
             }
+        });
+    }
+
+    /// RELAX-LOOK (a development hook for captures): the free camera at `cam` at once, asked
+    /// and drawn (no ease), so pictures taken apart are of the very same view. Off a framed
+    /// camera (before the first free frame) it does nothing.
+    pub fn free_place(&self, cam: CoreCamera) {
+        self.with_rig(|r, _| {
+            r.target = cam;
+            r.current = cam;
         });
     }
 
