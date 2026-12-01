@@ -1336,3 +1336,9 @@ impl cubarium_voxel::memory::HeapBytes for Touch {
 #[cfg(test)]
 #[path = "stand_film_tests.rs"]
 mod film_tests;
+
+/// MARKS-INDEP: the independent pass's checks of the film schedule against main's walk and a
+/// fresh reading.
+#[cfg(test)]
+#[path = "stand_marks_indep_tests.rs"]
+mod marks_indep;
