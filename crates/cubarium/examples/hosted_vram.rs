@@ -75,6 +75,12 @@ struct Args {
     /// The fine models on, as the app's Settings default has them (`FINE_DEFAULT`).
     #[arg(long)]
     fine: bool,
+    /// Use the single-sample mesh primary. The bench config sets plant supersampling to one.
+    #[arg(long)]
+    one_sample: bool,
+    /// Print the work counters from a paused, stationary view without a timed run.
+    #[arg(long)]
+    count_only: bool,
     /// STEP4-MEASURE: print the run's `LIGHT_FRAME` line (pass means and one counted frame).
     #[arg(long)]
     light_frame: bool,
@@ -433,6 +439,13 @@ fn main() -> Result<()> {
     if args.fine {
         live.host.set_fine_enabled(true);
     }
+    if args.one_sample {
+        live.host.free_edit_look(|look| {
+            use cubarium_gpu::wgpu_backend::render_core::{Antialias, Primary};
+            look.primary = Primary::Mesh { samples: 1 };
+            look.aa = Antialias::None;
+        });
+    }
     match args.sun.as_str() {
         "app" => {}
         "terrain" => live.host.free_edit_look(|l| l.sun = cubarium_gpu::wgpu_backend::render_core::SunPath::HardwareTerrain),
@@ -453,6 +466,20 @@ fn main() -> Result<()> {
     let n = live.run_for(args.settle)?;
     eprintln!("hosted_vram: {n} settle frames");
     phases.push(show(&format!("settled {}x{}", size.0, size.1), &read(&gpu.device).unwrap_or_default(), args.top));
+    if args.count_only {
+        live.host.free_count_next();
+        let start = Instant::now();
+        loop {
+            live.host.free_edit_look(|_| {});
+            live.drain();
+            if let Some(c) = live.host.free_take_counts() {
+                println!("COUNT_FRAME {}", counts_json(&c));
+                break;
+            }
+            anyhow::ensure!(start.elapsed() < Duration::from_secs(30), "the counted frame never came");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
     if let Some(dir) = &args.plant_replay { replay(&mut live, dir, &args.replay_zoom, args.fine)?; }
     for s in sizes {
         set_phase(&format!("resize to {}x{}", s.0, s.1));

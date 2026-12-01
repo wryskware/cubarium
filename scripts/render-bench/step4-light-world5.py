@@ -80,6 +80,8 @@ ARMS = {
     **{name: ({}, (*DEFAULT_FLAGS, "--shadow", name), 90)
        for name in ("map_all_cached", "map_all_cached_ground", "map_all_cached_filtered")},
     "lit": ({}, DEFAULT_FLAGS, 60),
+    "one_sample": (PLANTS_1X, (*DEFAULT_FLAGS, "--one-sample"), 60),
+    "one_sample_map": (PLANTS_1X, (*DEFAULT_FLAGS, "--one-sample", "--shadow", "map_all_cached_filtered"), 90),
     "no_shadow": ({"light": ("shadows = false",)}, DEFAULT_FLAGS, 60),
     "no_ao": ({"light": ("ao = 0.0",)}, DEFAULT_FLAGS, 60),
     "terrain_sun": ({}, TERRAIN_FLAGS, 90),
@@ -228,18 +230,19 @@ def reduce(out, card=None, allow_march=False, arms=DEFAULT_ARMS):
             raise RuntimeError(f"{log}: the counted frame shaded no texel (a frame before the core?)")
         # Both flags must be the JSON boolean true the example writes: a string ("false"),
         # a number or null proves nothing, and a truthiness test would read "false" as true.
-        if arm.startswith("map_all") and (
+        mapped_only = any(flag.startswith("map_all") for flag in ARMS[arm][1])
+        if mapped_only and (
             data["counts"].get("hardware_sun") is not False or data.get("hardware_sun_before") is not False
         ):
             raise RuntimeError(f"{log}: a mapped-only run must confirm the hardware sun was off at both ends")
-        if arm != "no_shadow" and not arm.startswith("map_all") and data["counts"].get("hardware_sun") is not True:
+        if arm != "no_shadow" and not mapped_only and data["counts"].get("hardware_sun") is not True:
             if not allow_march:
                 raise RuntimeError(f"{log}: the counted frame marched its sun: the hardware sun was not ready")
             marched[arm] = "the counted frame after the run marched"
         # The counted frame after the run alone would accept an arm whose hardware sun came
         # up mid-run (its means part march, part trace); the one before the window opens
         # proves the whole window traced (once up, the hardware sun stays).
-        elif arm != "no_shadow" and not arm.startswith("map_all") and data.get("hardware_sun_before") is not True:
+        elif arm != "no_shadow" and not mapped_only and data.get("hardware_sun_before") is not True:
             if not allow_march:
                 raise RuntimeError(f"{log}: the sun marched as the timed run began: the hardware sun came up mid-run")
             marched[arm] = "the counted frame before the run marched: the window is part march, part trace"
