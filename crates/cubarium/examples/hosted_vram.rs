@@ -91,7 +91,7 @@ struct Args {
 
 /// One counted frame as JSON (`WorkCounts`' fields by name).
 fn counts_json(c: &cubarium_gpu::wgpu_backend::render_core::WorkCounts) -> serde_json::Value {
-    json!({
+    let mut counts = json!({
         "main": c.main, "main_stamped": c.main_stamped, "listed": c.listed, "shade_suns": c.shade_suns,
         "other": c.other, "other_stamped": c.other_stamped, "reused": c.reused, "capped_px": c.capped_px,
         "borrowed": c.borrowed, "fallback": c.fallback, "shaded": c.shaded, "probes": c.probes,
@@ -107,7 +107,48 @@ fn counts_json(c: &cubarium_gpu::wgpu_backend::render_core::WorkCounts) -> serde
         "figure_frags": c.figure_frags, "figure_suns": c.figure_suns,
         "figure_cube_suns": c.figure_cube_suns,
         "hardware_sun": c.hardware_sun, "water_pixels": c.water.pixels, "water_traces": c.water.traces,
-    })
+    });
+    // PLANT-WHY: what bounds the plant passes (the visibility pass's draws, vertices and
+    // pipeline statistics as the timed frames draw it; the light jobs and their sun queries).
+    let plant_why = json!({
+        "plant_draws": c.life.plant_draws, "plant_vertices": c.life.plant_vertices,
+        "plant_instances_by_lap": c.plant_instances_by_lap.to_vec(),
+        "plant_jobs_listed": c.plant_jobs_listed, "plant_job_suns": c.plant_job_suns,
+        "plant_self_lit": c.plant_self_lit,
+        "plant_stats": c.plant_stats.map(|s| json!({
+            "vertices": s.vertices, "primitives_in": s.primitives_in,
+            "primitives_out": s.primitives_out, "fragments": s.fragments,
+        })),
+    });
+    if let (Some(all), serde_json::Value::Object(more)) = (counts.as_object_mut(), plant_why) {
+        all.extend(more);
+    }
+    // FIGURE-WHY: what bounds the animal pass (its draws and instances by kind and distance,
+    // what it left out, its uploads and layers, and its pipeline statistics as the timed
+    // frames draw it, the body cubes' and the fine models' apart).
+    let stats = |s: cubarium_gpu::wgpu_backend::render_core::plant_why::PlantStats| json!({
+        "vertices": s.vertices, "primitives_in": s.primitives_in,
+        "primitives_out": s.primitives_out, "fragments": s.fragments,
+    });
+    let l = &c.life;
+    let figure_why = json!({
+        "figure_vertices": 36 * l.figure_instances, "figure_laps": l.figure_laps,
+        "figure_culled_instances": l.figure_culled_instances, "figure_hidden_instances": l.figure_hidden_instances,
+        "figure_instances_by_band": l.figure_instances_by_band.to_vec(),
+        "figure_band_edges": cubarium_gpu::wgpu_backend::render_core::figure_why::BAND_EDGES.to_vec(),
+        "figure_upload_bytes": l.figure_upload_bytes, "figure_layer_px": l.figure_layer_px.to_vec(),
+        "figure_stats": c.figure_stats.map(|s| json!({"coarse": stats(s.coarse), "fine": stats(s.fine)})),
+        "fine": c.fine.map(|f| json!({
+            "instances": f.instances, "entries": f.entries, "draws": f.draws, "faces": f.faces,
+            "per_level": f.per_level.to_vec(), "fading": f.fading, "dropped": f.dropped, "live": f.live,
+            "style_fading": f.style_fading, "bones": f.bones, "casters": f.casters, "cast_faces": f.cast_faces,
+            "upload_bytes": f.upload_bytes,
+        })),
+    });
+    if let (Some(all), serde_json::Value::Object(more)) = (counts.as_object_mut(), figure_why) {
+        all.extend(more);
+    }
+    counts
 }
 
 fn load(dir: &Path) -> Result<(World, Flora, Fauna)> {
@@ -276,6 +317,9 @@ fn main() -> Result<()> {
     cubarium_gpu::wgpu_backend::allow_ray_queries(cfg!(feature = "rtx"));
     let gpu = cubarium::sink::gpu::voxel::warm::shared_gpu()?;
     println!("device: {}", gpu.name);
+    // PLANT-WHY: the plant probe this run draws with (`CUBARIUM_PLANT_WHY`; an unknown name
+    // stops here).
+    println!("plant_why: {}", cubarium_gpu::wgpu_backend::render_core::plant_why::PlantWhy::get().name());
 
     let phase = Arc::new(Mutex::new(String::from("open")));
     let peak = Arc::new(Mutex::new(Peak::default()));

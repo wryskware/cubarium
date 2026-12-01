@@ -68,6 +68,13 @@ impl WorkCounter {
         encoder.copy_buffer_to_buffer(args, (16 * draw + 4) as u64, &self.buffer, (16 + 4 * slot) as u64, 4);
     }
 
+    /// PLANT-WHY: word `word` of an indirect draw's GPU-owned arguments into `slot` (the last
+    /// copy into a slot wins).
+    pub fn indirect_word(&self, encoder: &mut wgpu::CommandEncoder, slot: usize, args: &wgpu::Buffer, draw: usize, word: usize) {
+        debug_assert!(self.on && slot < Self::SLOTS && word < 4);
+        encoder.copy_buffer_to_buffer(args, (16 * draw + 4 * word) as u64, &self.buffer, (16 + 4 * slot) as u64, 4);
+    }
+
     /// After the frame's passes, into `encoder`: the counters copied out while counting.
     pub fn finish(&self, encoder: &mut wgpu::CommandEncoder) {
         if self.on {
