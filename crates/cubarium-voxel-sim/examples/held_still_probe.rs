@@ -59,6 +59,17 @@ fn main() -> Result<(), String> {
         "t_s,founder,id,x,y,z,state,steer,reason,held,eating,emergency,still_ticks,speed,mobility,hunkered,rest,pack,pup,homing,hunt,intent,subject,proposal,overridden,body,reserve,age_h,wound,yielding,fwd,turn,feed,phase,cadence,stomach,den_d,fb,crop_ticks"
     )
     .map_err(|e| e.to_string())?;
+    // VEILHOUND-IDLE: per pack body of the named lineages each second, what a hunt start
+    // reads: reserve hunger (growth buffer and brood held back, as the latch reads it), the
+    // participants and packmates within the pack radius, the pack's record, the day phase,
+    // and the prey it could take: lanternjaws within 20 m, those whose window size fits the
+    // window of the participants round it, and the nearest of each.
+    let mut packf = std::fs::File::create(out.join("pack.csv")).map_err(|e| e.to_string())?;
+    writeln!(
+        packf,
+        "t_s,day_phase,id,stage,body,size,fullness,hunger,eating,emergency,state,partic,mates_r,window,target,feast,breeder,drawn,abandoned,lj20,lj20_young,lj20_fit,lj_near_d,lj_near_size,lj_fit_d,lj_fit_size,prey20_fit,prey_fit_d,prey_fit_who"
+    )
+    .map_err(|e| e.to_string())?;
     // Per body: founder, samples, held samples, excused samples (staged::Window::sample's count).
     let mut held: BTreeMap<u64, (Founder, u64, u64, u64)> = BTreeMap::new();
     // Per body: ticks in State::Cropping over the check window; stomach organic at the
@@ -176,6 +187,79 @@ fn main() -> Result<(), String> {
                 crop.get(&a.id).copied().unwrap_or(0),
             )
             .map_err(|e| e.to_string())?;
+            if let (Some(m), Some(rec), Some(pk)) = (a.pack, a.pack.and_then(|m| fauna.pack(m.pack)), fauna.config().founder(f).pack) {
+                let cfg = fauna.config();
+                let phys = cfg.founder(f);
+                let sc = cubarium_voxel_fauna::effective_config(cfg, a);
+                let cap = sc.reserve_of(a.body);
+                let mut held_back = a.reproduction.brood_held(a.reserve);
+                if sc.holds_growth_floor(a.body) {
+                    held_back = held_back.max(sc.growth_reserve_floor.clamp(0.0, 1.0) * cap);
+                }
+                let hunger = if cap > 0.0 { (1.0 - (a.reserve - held_back.min(a.reserve)) / cap).clamp(0.0, 1.0) } else { 0.0 };
+                let fullness = if cap > 0.0 { a.reserve / cap } else { 0.0 };
+                let ring = sim.world().config().wrap_m();
+                let dist = |o: &cubarium_voxel_fauna::Animal| {
+                    let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (o.pose.x, o.pose.z));
+                    (dx * dx + dz * dz).sqrt()
+                };
+                let partic = |o: &cubarium_voxel_fauna::Animal| {
+                    o.pack.is_some_and(|om| om.pack == m.pack && !om.pup) && o.state != State::Asleep && (o.eating || o.emergency)
+                };
+                let size_of = |o: &cubarium_voxel_fauna::Animal| o.founder.map_or(o.body, |g| cfg.founder(g).size(o.body));
+                let near_pack: Vec<_> = v.animals.iter().filter(|o| o.id != a.id && o.pack.is_some_and(|om| om.pack == m.pack && !om.pup) && dist(o) <= pk.pack_radius_m).collect();
+                let partic_n = near_pack.iter().filter(|o| partic(o)).count();
+                let window = size_of(a) + near_pack.iter().filter(|o| partic(o)).map(|o| size_of(o)).sum::<f64>();
+                let ratio = phys.active_hunter().map_or(0.0, |h| h.prey_max_ratio);
+                let hunts = |o: &cubarium_voxel_fauna::Animal| o.founder.is_some_and(|g| phys.active_hunter().is_some_and(|h| h.hunts(g)));
+                let fits = |o: &cubarium_voxel_fauna::Animal| cubarium_voxel_fauna::window_size(cfg, o) <= ratio * window;
+                let mut lj: Vec<(f64, f64, bool, bool)> = v
+                    .animals
+                    .iter()
+                    .filter(|o| o.founder == Some(Founder::Lanternjaw) && dist(o) <= 20.0)
+                    .map(|o| (dist(o), cubarium_voxel_fauna::window_size(cfg, o), o.body < cubarium_voxel_fauna::effective_config(cfg, o).birth_body, fits(o)))
+                    .collect();
+                lj.sort_by(|p, q| p.0.total_cmp(&q.0));
+                let near = lj.first().copied();
+                let fit = lj.iter().find(|x| x.3).copied();
+                let mut prey: Vec<(f64, &str)> = v
+                    .animals
+                    .iter()
+                    .filter(|o| o.id != a.id && o.pack.is_none() && hunts(o) && fits(o) && dist(o) <= 20.0)
+                    .map(|o| (dist(o), o.founder.map_or("?", |g| g.name())))
+                    .collect();
+                prey.sort_by(|p, q| p.0.total_cmp(&q.0));
+                let stage = if m.pup { "pup" } else if sc.holds_growth_floor(a.body) { "young" } else { "grown" };
+                let opt = |x: Option<u64>| x.map_or("-".to_string(), |x| x.to_string());
+                writeln!(
+                    packf,
+                    "{t:.0},{:.4},{},{stage},{:.4},{:.4},{fullness:.3},{hunger:.3},{},{},{:?},{partic_n},{},{window:.4},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+                    sim.world().day_phase(),
+                    a.id,
+                    a.body,
+                    size_of(a),
+                    u8::from(a.eating),
+                    u8::from(a.emergency),
+                    a.state,
+                    near_pack.len(),
+                    opt(rec.target),
+                    rec.feast.map_or("-".to_string(), |s| format!("{}:{}:{}", s.x, s.y, s.z)),
+                    opt(rec.breeder),
+                    opt(rec.drawn),
+                    opt(rec.abandoned),
+                    lj.len(),
+                    lj.iter().filter(|x| x.2).count(),
+                    lj.iter().filter(|x| x.3).count(),
+                    near.map_or("-".to_string(), |x| format!("{:.2}", x.0)),
+                    near.map_or("-".to_string(), |x| format!("{:.4}", x.1)),
+                    fit.map_or("-".to_string(), |x| format!("{:.2}", x.0)),
+                    fit.map_or("-".to_string(), |x| format!("{:.4}", x.1)),
+                    prey.len(),
+                    prey.first().map_or("-".to_string(), |x| format!("{:.2}", x.0)),
+                    prey.first().map_or("-", |x| x.1),
+                )
+                .map_err(|e| e.to_string())?;
+            }
             if ids.contains(&a.id) && (n / hz) % 10 == 1 {
                 let wv = sim.world().view();
                 let wc = sim.world().config();
