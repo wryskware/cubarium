@@ -7526,6 +7526,7 @@ flora.wind_scale_hops	2.5
 flora.wind_shape	2.0
 flora.wind_tries	4
 flora.wood_decomposition	0.0001
+light.figure_sun_per_cube	false
 light.shade_cap_plants_under_px	0.0
 light.shade_cap_under_px	1.0
 light.torus_haze_curve	2.0
