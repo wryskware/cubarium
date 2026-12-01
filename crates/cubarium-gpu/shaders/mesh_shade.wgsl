@@ -411,20 +411,15 @@ fn msFootprint(g: ptr<function, MsGroups>) -> f32 {
 // hands a sun in: `RC_GIVEN` is the extra pass's).
 // ONE-LIGHT-3: `shade`'s mark on a pixel `shadeOne` lights: kind 3 in its reuse key (a
 // shared-light centre's, which is never a lender; `shadeOne` writes the key again). Such a
-// pixel is relaxed (`msRelaxed`), or in the 0.8-1 px blend with several texels: `shade`
-// lights that one's main texel exactly, `shadeOne` makes its shared-light colour, lists it
-// for the extra pass and leaves that colour beside its entry (`msStashAt`); `extra` blends.
+// pixel is under 0.8 px (`weight` 1: one light, finished in `shadeOne`), or in the 0.8-1 px
+// blend: `shade` lights its main texel exactly, `shadeOne` makes its shared-light colour,
+// lists it for the extra pass and leaves that colour beside its entry (`msStashAt`), and
+// `extra` blends it with the pixel's texels lit exactly (one texel: the main's colour).
 const MS_MARK = 3u << 11u;
 
 // The list's entries, then two words an entry: the shared-light sum (`pack2x16float`: r, g;
 // b, the blend's weight; 0 for an entry with no shared light). One list holds every pixel.
 fn msStashAt(list: u32) -> u32 { return list / 3u; }
-
-// Whether a pixel is lit under one light (`shadeOne`): at or under 0.8 px (`weight` 1),
-// and in the blend a pixel whose samples met one texel (its own light beside the shared).
-fn msRelaxed(g: ptr<function, MsGroups>, weight: f32) -> bool {
-    return weight == 1.0 || (weight > 0.0 && (*g).known == 1 && (*g).best >= 0);
-}
 
 struct MsTerms {
     ambient: f32,
@@ -509,7 +504,7 @@ var<workgroup> msRadiance: array<vec4<f32>, 64>;
 
 // Every pixel: its samples' main texel shaded (the core's centre ray), the core's outputs
 // written, and the pixel listed when another terrain texel shares it. A pixel under one
-// light (`msRelaxed`) is only marked (`MS_MARK`) and placed here: `shadeOne` lights it, in
+// light (at or under 0.8 px, or in the blend) is only marked (`MS_MARK`) and placed here: `shadeOne` lights it, in
 // a pass of its own so that this one keeps its registers (ONE-LIGHT-3: with the shared
 // light compiled in, this pass ran 41 % slower on pixels that never took it).
 @compute @workgroup_size(8, 8)
@@ -529,8 +524,8 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
     var footprint = 0.0;
     if ((MS_DEV & 1u) == 0u) { footprint = msFootprint(&g); }
     let weight = smoothstep(0.0, 1.0, footprint);
-    let relax = msRelaxed(&g, weight);
-    let band = !relax && weight > 0.0 && g.known > 1 && cam.dirY.w < 0.5;
+    let relax = weight == 1.0;
+    let band = weight > 0.0 && !relax;
     if (g.best >= 0) {
         let h = msDecode(g.vis[g.best]);
         depth = msDepth(h.p);
@@ -571,9 +566,9 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (msCount.on != 0u) {
         msTally(MS_N_MAIN, select(0u, 1u, g.best >= 0));
         msTally(MS_N_MAIN_STAMPED, select(0u, 1u, stamped));
-        msTally(MS_N_LISTED, select(0u, 1u, listed));
+        msTally(MS_N_LISTED, select(0u, 1u, listed || band));
         msTally(MS_N_ONE_LIGHT, select(0u, 1u, g.known > 1 && weight == 1.0));
-        msTally(MS_N_LISTED_TEXELS, select(0u, u32(g.known), listed));
+        msTally(MS_N_LISTED_TEXELS, select(0u, u32(g.known), listed || band));
         msTally(MS_N_SHADE_SUNS, RC_SUNS);
         if ((MS_DEV & 128u) != 0u && listed) {
             // DEV-ONLY: why a multi-texel pixel was listed (21 stamped, 22 wet, 23 a texel
@@ -618,12 +613,11 @@ fn msListPixel(p: vec2<i32>, pixel: u32, n: i32, word: u32, stash: vec4<f32>) {
 
 // ONE-LIGHT-3: the pixels `shade` marked (`MS_MARK`), each lit once (`msAnchor`'s face's
 // central texel) over every texel its samples met, each texel keeping its own material,
-// normal, edge bands and coverage; at the 0.8-1 px blend, a single-texel pixel's own exact
-// light beside it, and a multi-texel pixel's shared-light colour left beside its list entry
-// for `extra` to blend with its exact texels. Both rules through one light and one material
-// loop. Nearby relaxed pixels then share a pigment-corrected exchange across shadow edges
-// (the 8x8 group's diffuse filter). The colours, the pick's surface and the reuse key are
-// written here; `shade` wrote the depth.
+// normal, edge bands and coverage. Under 0.8 px that is the pixel's colour: nearby such
+// pixels then share a pigment-corrected exchange across shadow edges (the 8x8 group's
+// diffuse filter), and the colours, the pick's surface and the reuse key are written here
+// (`shade` wrote the depth). In the 0.8-1 px blend it is left beside the pixel's list entry
+// for `extra` to blend with the pixel's texels lit exactly.
 @compute @workgroup_size(8, 8)
 fn shadeOne(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
     rcSetup();
@@ -632,77 +626,41 @@ fn shadeOne(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invoca
     let pixel = gid.y * size.x + gid.x;
     var mark = 0u;
     if (gid.x < size.x && gid.y < size.y) { mark = msKeys[pixel].y; }
-    let live = (mark & MS_MARK) == MS_MARK;
+    let live = (MS_DEV & 64u) == 0u && (mark & MS_MARK) == MS_MARK;
     let d = msPixelRay(p);
     var g: MsGroups;
-    if (live) { g = msGroups(p); }
     var footprint = 0.0;
-    if (live) { footprint = msFootprint(&g); }
-    let weight = smoothstep(0.0, 1.0, footprint);
-    // The same decision as `shade`'s, on the same samples.
-    let relax = live && msRelaxed(&g, weight);
-    let band = live && !relax;
-    // `exact`: a blend pixel's main terrain texel's own light (and its top's, at a rim or
-    // riser), as `rcSolidFace` makes them: through the same light and material code as the
-    // shared light's, so that this pass holds one copy of each.
     var hb: MsHit;
-    if (live) { hb = msDecode(g.vis[max(g.best, 0)]); }
-    let exact = relax && g.best >= 0 && weight < 1.0 && hb.kind == KIND_TERRAIN && cam.dirY.w < 0.5;
-    let up = vec3(0, 1, 0);
+    var anchor: MsAnchor;
+    if (live) {
+        g = msGroups(p);
+        footprint = msFootprint(&g);
+        hb = msDecode(g.vis[max(g.best, 0)]);
+        anchor = msAnchor(&g);
+    }
+    // The same decision as `shade`'s, on the same samples.
+    let weight = smoothstep(0.0, 1.0, footprint);
+    let relax = live && weight == 1.0;
+    let band = live && !relax;
     RC_DEPTH = msDepth(hb.p);
     RC_SUN = -1.0;
-    // The main texel's edge rows, which decide whether its top's light is wanted.
-    let fb = rcFrame(hb.c, hb.n, hb.p);
-    let ob = hb.c + hb.n;
-    let openB = !rcSolid(hb.c + up);
-    let edgedB = hb.n.y == 0 && EDGE_MODE != 0u && openB;
-    let riserB = edgedB && rcInZ(ob.z) && !rcSolid(ob) && rcSolid(ob - up);
-    let wantTop = exact && (riserB || (edgedB && fb.dv == 0));
-    var anchor: MsAnchor;
-    if (live) { anchor = msAnchor(&g); }
-    // The lights: 0 the main texel's own, 1 its top's, 2 the shared one. `rcLit`'s terms.
-    var ownT: MsTerms;
-    var topT: MsTerms;
     var one: MsOne;
     var oneT: MsTerms;
-    for (var q = 0; q < 3; q++) {
-        var c = hb.c;
-        var n = hb.n;
-        var f = fb;
-        var canopy = 1.0;
-        if (q == 0) {
-            if (!exact) { continue; }
-            canopy = canopyAt(ob.x, ob.z, hb.c.y);
-        } else if (q == 1) {
-            if (!wantTop) { continue; }
-            n = up;
-            f = rcFrame(c, up, vec3(fb.pc.x, f32(c.y + 1), fb.pc.z) - vec3<f32>(hb.n) * (0.5 / f32(S)));
-            canopy = canopyAt(c.x, c.z, c.y);
-        } else {
-            if (!live) { continue; }
-            c = anchor.c;
-            n = anchor.n;
-            // Anchor the ray in the world. Subpixel motion within this face cannot move
-            // a shadow query from one side of an occluder to the other.
-            f = rcFrameAt(c, n, S / 2, S / 2);
-            canopy = canopyAt(c.x + n.x, c.z + n.z, c.y);
-        }
-        let t = msTerms(c, n, f, canopy);
-        if (q == 0) { ownT = t; } else if (q == 1) { topT = t; } else { oneT = t; }
+    if (live) {
+        // Anchor the ray in the world. Subpixel motion within this face cannot move
+        // a shadow query from one side of an occluder to the other.
+        let o = anchor.c + anchor.n;
+        oneT = msTerms(anchor.c, anchor.n, rcFrameAt(anchor.c, anchor.n, S / 2, S / 2), canopyAt(o.x, o.z, anchor.c.y));
     }
-    if (!exact) { RC_SUN = -1.0; }
     one.cell = anchor.c;
     one.sun = oneT.sun;
     // One incident light, separated into its direct and ambient components. The
     // sample's normal chooses the Lambert tint and whether it faces the direct light.
     let ambientL = ladderLight(oneT.ambient, 0.0, oneT.local);
     let directL = ladderLight(oneT.ambient, oneT.sun, oneT.local);
-    var mainShade: Shade;
-    let iters = select(0, g.known, live) + select(0, 1, exact);
-    for (var it = 0; it < iters; it++) {
-        let mine = exact && it == iters - 1;
-        let i = select(it, g.best, mine);
-        if ((MS_DEV & 4u) != 0u && !mine && i != g.best) { continue; }
+    let up = vec3(0, 1, 0);
+    for (var i = 0; i < select(0, g.known, live); i++) {
+        if ((MS_DEV & 4u) != 0u && i != g.best) { continue; }
         let t = msDecode(g.vis[i]);
         let v = at(t.c.x, t.c.y, t.c.z);
         let f = rcFrame(t.c, t.n, t.p);
@@ -711,17 +669,11 @@ fn shadeOne(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invoca
         let front = t.c + t.n;
         let edged = t.n.y == 0 && EDGE_MODE != 0u && openUp;
         let riser = edged && rcInZ(front.z) && !rcSolid(front) && rcSolid(front - up);
-        let rimRow = edged && !riser && f.dv == 0;
         let ndl = max(dot(vec3<f32>(t.n), u.sunK.xyz), 0.0);
         var gain = vec3(0.0);
         var mat = body;
         var lit = body;
-        if (LIT && mine) {
-            // `rcLights` of the main texel, its own then its top's (`litBy`, as `rcLit`).
-            mat = litBy(body, ownT.ambient, ownT.sun, ndl, ownT.local);
-            lit = vec3(0.0);
-            if (riser || rimRow) { lit = litBy(body, topT.ambient, topT.sun, max(dot(vec3<f32>(up), u.sunK.xyz), 0.0), topT.local); }
-        } else if (LIT) {
+        if (LIT) {
             let tint = clamp(u.sunK.w * oneT.sun * ndl, 0.0, 1.0);
             gain = select(ambientL, directL, ndl > 0.0) * (1.0 - tint);
             mat = body * gain + u.sunLean.rgb * tint;
@@ -730,20 +682,16 @@ fn shadeOne(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invoca
             lit = blockLit(body, roofShade(roofGap(t.c.x, t.c.y, t.c.z)));
             if (t.n.y > 0) { mat = lit; }
         }
-        let sh = rcFaceColour(t.c, t.n, f, d, body, mat, lit, riser, rimRow);
-        if (mine) {
-            mainShade = sh;
-        } else {
-            let count = f32(g.count[i]);
-            one.sum += sh.rgb * count;
-            one.pigment += body * count;
-            one.gain += gain * count;
-            if (i == g.best) { one.centre = sh; }
-        }
+        let sh = rcFaceColour(t.c, t.n, f, d, body, mat, lit, riser, edged && !riser && f.dv == 0);
+        let count = f32(g.count[i]);
+        one.sum += sh.rgb * count;
+        one.pigment += body * count;
+        one.gain += gain * count;
+        if (i == g.best) { one.centre = sh; }
     }
     one.gain /= f32(max(g.n, 1));
-    if ((MS_DEV & 3u) == 0u && LIT && any(msCap.band.xy != vec2(0.0))) {
-        let valid = relax && g.sky == 0 && weight == 1.0;
+    if ((MS_DEV & 2u) == 0u && LIT) {
+        let valid = relax && g.sky == 0;
         let amount = smoothstep(1.0, 1.25, footprint);
         msPatch[lane] = vec4(one.cell, select(0, 1 + i32(one.sun >= 0.5), valid));
         msPigment[lane] = one.pigment;
@@ -770,6 +718,7 @@ fn shadeOne(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invoca
             one.sum = max(one.sum, vec3(0.0));
         }
     }
+    if (live) { msTally(MS_N_SHADE_SUNS, RC_SUNS); }
     if (band) {
         // The extra pass lights its texels exactly and blends this beside them.
         let m = msKeys[pixel];
@@ -777,33 +726,24 @@ fn shadeOne(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invoca
         let kind = select(0u, g.keys[max(g.best, 0)].y & MS_MARK, g.best >= 0);
         msKeys[pixel] = vec2(m.x, (m.y & ~MS_MARK) | kind | (word << 21u));
         msListPixel(p, pixel, g.n, word, vec4(one.sum, weight));
-        msTally(MS_N_SHADE_SUNS, RC_SUNS);
         msTally(MS_N_BLEND, 1u);
     }
     if (!relax) { return; }
-    var sum = one.sum;
     var key = vec2(0u, 7u);
     if (g.best >= 0) {
         let v = at(hb.c.x, hb.c.y, hb.c.z);
-        var sh = one.centre;
-        if (weight < 1.0) {
-            sh = mainShade;
-            sum = mix(sh.rgb * f32(g.count[g.best]), one.sum, weight);
-        }
         key = g.keys[g.best];
-        key.y |= (u32(matOf(v)) << 13u) | (sh.bands << 15u);
+        key.y |= (u32(matOf(v)) << 13u) | (one.centre.bands << 15u);
         // A terrain texel sends the bloom no light (`RC_EMIT` 0, as `shade` wrote).
-        textureStore(outColour, p, vec4(sh.rgb, 1.0));
+        textureStore(outColour, p, vec4(one.centre.rgb, 1.0));
         textureStore(outSurface, p, vec4(key, bitcast<u32>(msDepth(hb.p)), pack4x8unorm(vec4(rcSrgb(vec3(0.0)), 0.0))));
     }
-    // `shade`'s reuse key again, without the mark (a relaxed pixel is never listed).
-    var lender = key.y;
-    if (weight == 1.0) { lender |= 3u << 11u; }
-    msKeys[pixel] = vec2(key.x, lender | (msSunBit(RC_SUN) << 20u));
+    // `shade`'s reuse key again: a shared-light centre is never a lender, and never listed.
+    msKeys[pixel] = vec2(key.x, key.y | MS_MARK);
+    var sum = one.sum;
     if (g.sky > 0) { sum += rcSkyDir(d) * f32(g.sky); }
     let n = f32(max(g.n, 1));
     textureStore(refineOut, p, vec4(sum / n, f32(g.n - g.sky) / n));
-    msTally(MS_N_SHADE_SUNS, RC_SUNS);
 }
 
 // The neighbour (in `extra`'s order) whose main texel is `want`, or (-1, -1).
