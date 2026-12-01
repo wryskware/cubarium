@@ -277,3 +277,44 @@ fn a_hand_built_view_over_another_cover_or_log_is_read_whole() {
         r.read(&format!("live after {what}"), nf());
     }
 }
+
+/// **Faces cleared by their own slice's step, ticks after the terrain edit that made them
+/// ineligible: every read a build from scratch.** Rocks are set in front of flowering vine
+/// faces; the terrain read builds whole that tick, but each face goes only when its vine's
+/// slice steps, later, by swap-removal (another face moved into its slot), with no terrain edit
+/// that tick: the change list must carry the slots moved. The cover is held across every step.
+#[test]
+fn faces_cleared_by_a_later_slice_step_read_as_a_fresh_build() {
+    for seed in [3u64, 77] {
+        let mut r = Run::new(seed);
+        // Four faces not in the last slot (so that each removal swaps another face in), in
+        // flower (a fixture's spur where they were not).
+        let blocked: Vec<Face> = {
+            let v = r.flora.view();
+            let n = v.cover.face_count();
+            v.cover.iter().take(n.saturating_sub(1)).map(|c| c.face).step_by(2).take(4).collect()
+        };
+        assert!(blocked.len() >= 3, "fixture {seed}: faces to block ({})", blocked.len());
+        for &f in &blocked {
+            if r.flora.view().cover.face(f).unwrap().nectar == 0.0 {
+                assert!(r.flora.set_spur(f, SpurPhase::Flower, 2e-4));
+            }
+        }
+        for f in &blocked {
+            r.world.apply(WorldCommand::SetMaterial { x: i64::from(f.x) - 1, y: f.y, z: f.z, material: Material::Rock });
+        }
+        r.read(&format!("seed {seed}: the rocks set"), nf());
+        let mut later = 0;
+        for tick in 0..30u32 {
+            let held = r.flora.shared_cover();
+            let before = r.flora.view().cover.face_count();
+            r.world.step();
+            r.flora.step_clocked(&mut r.world, 1);
+            later += usize::from(r.flora.view().cover.face_count() < before);
+            r.read(&format!("seed {seed} tick {tick}: after the slice steps"), nf());
+            drop(held);
+        }
+        assert!(later > 0, "fixture {seed}: faces cleared by a slice step after the edit tick");
+        assert!(blocked.iter().all(|&f| r.flora.view().cover.face(f).is_none()), "fixture {seed}: every blocked face cleared");
+    }
+}
