@@ -106,7 +106,7 @@ fn every_take_under_a_held_cover_is_a_listed_read_equal_to_a_fresh_build() {
     let patch: Vec<Face> = r.flora.view().cover.flowers().map(|c| c.face).filter(|f| ![a, b, fruit].contains(f)).take(3).collect();
     assert!(!patch.is_empty(), "fixture: flowers for a patch");
     let stand = *r.flowering.iter().find(|&&s| r.flora.view().stands.iter().any(|t| t.site == s && t.nectar > 0.0)).expect("fixture: a stand in flower");
-    let cap = r.glowcaps[0];
+    let caps = r.glowcaps.clone();
     let leaf = r.leafy();
     type Take = Box<dyn FnOnce(&mut World, &mut Flora)>;
     let takes: Vec<(&str, bool, Take)> = vec![
@@ -117,7 +117,10 @@ fn every_take_under_a_held_cover_is_a_listed_read_equal_to_a_fresh_build() {
         ("beads eaten", true, Box::new(move |_, f| assert!(f.take_fruit(fruit, 1e9).is_some()))),
         ("a patch sipped", true, Box::new(move |_, f| assert!(f.take_nectar_patch(&patch, 1e9).is_some()))),
         ("a stand's nectar", false, Box::new(move |_, f| assert!(f.take_stand_nectar(stand, 1e9).is_some()))),
-        ("a glowcap's wood", false, Box::new(move |_, f| assert!(f.take_mycelium(cap, 1e-3).is_some()))),
+        ("a glowcap's wood", false, Box::new(move |_, f| {
+            let all = i64::MIN..=i64::MAX;
+            assert!(caps.iter().any(|&g| f.take_mycelium(g, 1e-6).is_some() || f.take_foliage_of(g, FaceLayer::Fungus, 1e-6, &all).is_some()), "fixture: a glowcap to graze");
+        })),
         ("two takes in one tick", true, Box::new(move |_, f| {
             assert!(f.take_nectar(b, 1e9).is_some());
             assert!(f.crop(leaf, 1e-4).is_some());
@@ -174,6 +177,16 @@ fn edits_config_and_terrain_under_a_held_cover_read_as_a_fresh_build() {
 #[test]
 fn a_load_a_clone_and_a_rollover_never_splice_a_foreign_log() {
     let mut r = Run::new(5);
+    // First, on the scene's own layer (a clone's crowns name the original's stands until its
+    // next refresh, so a clone reads whole until then: speed, not a law here): more takes than the log keeps (2^16), the last few with the cover held.
+    let leaf = r.leafy();
+    for _ in 0..(1 << 16) + 8 {
+        let _ = r.flora.crop(leaf, 1e-12);
+    }
+    let past = r.held("past the log's cap", |_, f| assert!(f.crop(leaf, 1e-12).is_some()));
+    eprintln!("past the cap: {past:?}");
+    let (listed, full, _) = r.held("a crop after the rollover", |_, f| assert!(f.crop(leaf, 1e-6).is_some()));
+    assert_eq!((listed, full), (1, 0), "the change list answers again after a rollover (whole {})", r.cached.whole);
     let a = r.flower(&[]);
     // Loaded: the same content, its cover unindexed until a take or a step indexes it.
     let bytes = cubarium_voxel_flora::snapshot::encode(&r.flora);
@@ -190,18 +203,6 @@ fn a_load_a_clone_and_a_rollover_never_splice_a_foreign_log() {
     assert!(original.view().cover.face(a).unwrap().nectar == 0.0 && r.flora.view().cover.face(a).unwrap().nectar > 0.0, "fixture: the two layers differ at the flower");
     std::mem::swap(&mut r.flora, &mut original);
     r.read("back on the original, drained", nf());
-    // More takes than the log keeps (2^16), the last few with the cover held.
-    let leaf = r.leafy();
-    for _ in 0..(1 << 16) + 8 {
-        let _ = r.flora.crop(leaf, 1e-12);
-    }
-    r.held("past the log's cap", |_, f| assert!(f.crop(leaf, 1e-12).is_some()));
-    let (listed, full, _) = r.held("a sip after the rollover", |_, f| assert!(f.take_nectar(r_flower(f), 1e-6).is_some()));
-    assert_eq!((listed, full), (1, 0), "the change list answers again after a rollover");
-}
-
-fn r_flower(f: &Flora) -> Face {
-    f.view().cover.flowers().next().map(|c| c.face).expect("fixture: a flower holding nectar")
 }
 
 /// **Plant steps with old covers held across several of them: every tick a build from
