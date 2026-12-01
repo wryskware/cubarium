@@ -520,10 +520,7 @@ wade.swim_out = false
 # fullness, and the old ceiling held riders well under their take). Food still pays.
 core.growth_max_per_s = 0.0006
 # Lanternjaw clutch recovery and egg provisioning follow the lineage defaults.
-# LANTERNJAW-LIFE: the floor is two days of a new adult's need (0.06; adult now at 0.35 of
-# body_max, whose reserve cap 0.22 never cleared the old 0.15 floor plus an egg). The
-# detritus web D2 had 0.15, two days of a full-grown one. See
-# `Reproduction::DORMANT_EGGS_PLACEHOLDER`.
+# Laying also requires a sustained surplus above the protected reserve floor.
 core.reproduction.surplus_hold_s = 548.9126829596756
 # LJ-GROW (d): three quarters of a grown body's net income saved for its next clutch
 # (the shared 0.5), so a new adult lays sooner.
@@ -549,13 +546,9 @@ fungal_half_life_s = 300.0
 starter_litter_organic = 0.13232116851858008
 
 [fauna.predation]
-# LJ-QUEST (Wrysk 2026-10-27, "eggs last about twice as long"): a laid egg's early dusks fall
-# while its parent still sits on it, and by the time the parent has gone the egg was dying;
-# with the questing hatchling an older egg's dusk is worth reaching. The viability median
-# doubles, 7.3 h to 14.6 h (7.3-29 h at the spread of 2), and the upkeep falls from 8.2e-6 to
-# 3.5e-6, so it runs an egg (1.47 x body_min at lay) down to a hatchling only after
-# ln 1.47 / 3.5e-6, about 30 h, past its viability rather than at 13 h, inside it
-# (design/7_Research/lanternjaw-hatch-2026-10-27/budget.md section 4).
+# Dusk and footfall gate hatching. Banked eggs respire throughout dormancy.
+# At the shipped provisioning, ln(0.125 / 0.105) / 3.5e-6 gives about 13.8 h
+# before an unhatched egg can no longer fund the hatchling's structure.
 egg_upkeep_per_s = 3.5e-6
 egg_viability_median_s = 52700.0
 wound_heal_per_s = 4.6296296296296294e-5 # CARE-COSTS: a half wound closes in 1.5 game days (0.5 / 10,800 s)

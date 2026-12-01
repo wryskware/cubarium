@@ -186,7 +186,8 @@ pub(crate) fn take_from_reserve(a: &mut Animal, organic: f64) -> Taken {
 /// §3, re-tied by LANTERNJAW-LIFE). Each rider takes [`crate::rider_take_per_s`] — its own
 /// body × `parasite_take_body_per_day` per ecological day, so more the bigger it is — out of
 /// its host's reserve, then structure, at the host's tissue density ([`withdraw_tissue`]:
-/// the host's fuel is not part of it, LJ-RIDER), into its own reserve, mineral and energy, never
+/// the host's fuel is not part of it, LJ-RIDER). The rider retains the digestible share
+/// and voids the rest through its gut. The host gives no
 /// more than the host bears (`parasite_host_bear_per_day` × the host's body; one that wants
 /// more drops off this tick, [`drop_off_grown`]). A transfer inside this layer, so no
 /// boundary flow moves; the host's structural share is its `Self` channel's loss, as an
