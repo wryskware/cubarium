@@ -312,7 +312,7 @@ fn one_cell_model(rig: &mut Rig) {
     assert!(rig.r.put_figure_models(0, &[FigureVoxel::new([0; 3], 0, CLASS_NONE, false, 63, 0)]));
 }
 
-fn figure_sun_scene(rig: &mut Rig) -> (Scene, CoreView) {
+fn figure_sun_scene(rig: &mut Rig) -> CoreView {
     one_cell_model(rig);
     // Open sun, a roof displaced toward the sun, a trunk canopy and a roof
     // whose projected edge at x ~= 25.6 crosses the fourth cube.
@@ -331,14 +331,13 @@ fn figure_sun_scene(rig: &mut Rig) -> (Scene, CoreView) {
         scene.solid(29, 8, z, 2);
     }
     rig.load(&scene);
-    let view = CoreCamera::orthographic([16.0, 3.0, 12.5], 0.0, 90.0, 17.0).view(PIC);
-    (scene, view)
+    CoreCamera::orthographic([16.0, 3.0, 12.5], 0.0, 90.0, 17.0).view(PIC)
 }
 
 #[test]
 fn figure_sun_counts_fragment_asks_and_one_answer_per_drawn_cube() {
     let Some(mut rig) = life_rig(false) else { return };
-    let (_, view) = figure_sun_scene(&mut rig);
+    let view = figure_sun_scene(&mut rig);
     let mut core = rig.core();
     let ordinary = CoreLook { water: false, ..life() };
     let reference = rig.shot(&mut core, &view, ordinary);
@@ -355,8 +354,31 @@ fn figure_sun_counts_fragment_asks_and_one_answer_per_drawn_cube() {
     assert_eq!(counts.figure_cube_suns, 4);
     assert_eq!(counts.figure_suns, 0);
     assert_eq!(reference.surface, cached.surface);
-    assert!(reference.rgba.chunks_exact(4).zip(cached.rgba.chunks_exact(4)).zip(&reference.surface)
-        .any(|((a, b), s)| kind(*s) == 3 && s[0] == 3 && a != b), "the silhouette of the shadow falls across the fourth cube");
+    let mut centre = [false; 4];
+    let mut crossed_edge = false;
+    for (i, ((a, b), s)) in reference.rgba.chunks_exact(4).zip(cached.rgba.chunks_exact(4))
+        .zip(&reference.surface).enumerate()
+    {
+        if kind(*s) != 3 {
+            continue;
+        }
+        let figure = s[0] as usize;
+        if figure == 3 && a != b {
+            crossed_edge = true;
+        }
+        // The top-down view's middle row, within half a pixel of each cap centre.
+        let centre_x = f64::from(PIC.0) / 2.0
+            + ([5.5, 11.5, 18.5, 25.5][figure] - 16.0) * f64::from(PIC.1) / 17.0;
+        if i % PIC.0 as usize == centre_x.floor() as usize && i / PIC.0 as usize == PIC.1 as usize / 2 {
+            assert_eq!(a, b, "the cap centre of figure {figure}");
+            centre[figure] = true;
+        }
+    }
+    assert_eq!(centre, [true; 4]);
+    assert!(crossed_edge, "the shadow line crosses the fourth cube");
+    let switched_off = rig.shot(&mut core, &view, ordinary);
+    assert_eq!(reference.rgba, switched_off.rgba);
+    assert_eq!(core.work_counts(&rig.gpu).unwrap().figure_cube_suns, 0);
     rig.no_errors();
 }
 
