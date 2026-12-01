@@ -4513,7 +4513,7 @@ mod tests {
     }
 
     /// A hosted renderer on a small lit presentation config of its own.
-    fn still_host(name: &str) -> Hosted {
+    fn still_host(name: &str) -> crate::sink::gpu::voxel::hosted::hosted_frame_tests::TestHost {
         let dir = std::env::temp_dir().join(format!("cubarium-hosted-{}-{name}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let config = dir.join("still.toml");
@@ -4526,7 +4526,7 @@ mod tests {
         let host = Hosted::new(HostedOptions { config, root, screen: (256, 128), fps: 120.0, highlight_mix: 0.4 });
         // The config is read once, at the start.
         let _ = std::fs::remove_dir_all(&dir);
-        host.expect("a hosted renderer")
+        host.expect("a hosted renderer").into()
     }
 
     /// A bare terrain of its own (`mark`: no other test's terrain, so no sky plane of it
@@ -4586,7 +4586,7 @@ mod tests {
             return;
         }
         let held = hold_plane_turns();
-        let hosts: Vec<Hosted> = (0..STATIC_STAGERS + 1).map(|k| still_host(&format!("turns{k}"))).collect();
+        let hosts: Vec<_> = (0..STATIC_STAGERS + 1).map(|k| still_host(&format!("turns{k}"))).collect();
         for (k, host) in hosts.iter().enumerate() {
             let p = candidate(24, 100 + k as u32);
             host.show_still(move || Some(p), k, true);
@@ -4772,6 +4772,8 @@ mod tests {
     #[test]
     #[ignore]
     fn preview_rounds_gpu_memory() {
+        // The device kept across the rounds it measures, and let go once at the end.
+        let _device = crate::sink::gpu::GpuShutdownGuard;
         let _queues = preview_queues();
         if !gpu_here() {
             return;

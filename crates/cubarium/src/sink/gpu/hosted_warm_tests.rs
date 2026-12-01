@@ -23,7 +23,7 @@ fn gpu_here() -> bool {
 }
 
 /// A hosted renderer on a small lit presentation config of its own.
-fn host(name: &str) -> Hosted {
+fn host(name: &str) -> crate::sink::gpu::voxel::hosted::hosted_frame_tests::TestHost {
     let dir = std::env::temp_dir().join(format!("cubarium-warm-tests-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let config = dir.join("still.toml");
@@ -35,7 +35,7 @@ fn host(name: &str) -> Hosted {
     let root = crate::manifest_dir().join("../..");
     let host = Hosted::new(HostedOptions { config, root, screen: (256, 128), fps: 120.0, highlight_mix: 0.4 });
     let _ = std::fs::remove_dir_all(&dir);
-    host.expect("a hosted renderer")
+    host.expect("a hosted renderer").into()
 }
 
 fn candidate(width: u32, mark: u32) -> Arc<Prepared> {

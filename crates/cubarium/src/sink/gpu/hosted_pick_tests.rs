@@ -108,7 +108,7 @@ fn pick_until(host: &Hosted, within: Duration, what: &str, ok: impl Fn(&Option<F
 }
 
 /// The hosted free camera over [`terrain`], hovered at `at` until a pick with a hit arrives.
-fn hovered(name: &str, at: (u32, u32)) -> Option<Hosted> {
+fn hovered(name: &str, at: (u32, u32)) -> Option<TestHost> {
     if crate::sink::gpu::open_device().is_err() {
         eprintln!("skipped: no GPU device");
         return None;
@@ -193,7 +193,7 @@ fn pick_at(host: &Hosted, at: (u32, u32), within: Duration, what: &str, ok: impl
 /// installed live through the hook (RF-SWITCH 4a: the render feed's path, plants as instances,
 /// picks by slot, figures from the encoder's lists), seen through the hosted free camera.
 struct StandScene {
-    host: Hosted,
+    host: TestHost,
     stand: u64,
     animal: u64,
     root_y: u32,
@@ -410,7 +410,6 @@ fn figure_pick_a_body_pixel_far_from_the_anchor_picks_its_animal_and_terrain_hid
     use cubarium_voxel_fauna::{Founder, Placed, Spot};
     use cubarium_voxel_flora::Site;
     let _queues = preview_queues();
-    let _device = crate::sink::gpu::GpuShutdownGuard;
     if crate::sink::gpu::open_device().is_err() {
         eprintln!("skipped: no GPU device");
         return;
@@ -582,7 +581,7 @@ fn indep_browser(fauna: &mut cubarium_voxel_fauna::Fauna, world: &World, flora: 
 
 /// Stage `world` with `fauna` on a hosted free camera (sun at March), until every one of
 /// `ids` is drawn as a figure.
-fn indep_host(name: &str, world: World, flora: Flora, fauna: cubarium_voxel_fauna::Fauna, ids: &[u64]) -> Hosted {
+fn indep_host(name: &str, world: World, flora: Flora, fauna: cubarium_voxel_fauna::Fauna, ids: &[u64]) -> TestHost {
     let host = host(name);
     let prepared = Arc::new(Prepared { world, flora, fauna, label: String::new(), exec: cubarium_session::SimParams::default() });
     host.show_still(move || Some(prepared), 0, false);
@@ -951,7 +950,7 @@ fn wrap_app_teardown_a_renderer_dropped_while_its_core_compiles_lets_the_process
     let c = Config { width: 48, height: 32, depth: 48, topology: cubarium_voxel::Topology::Torus, ..Config::default() };
     let world = indep_world(&c, Some((0..=0, 0..=0, 6)));
     let (flora, fauna) = bare();
-    let host = host("wrap-app-teardown");
+    let host = bare_host("wrap-app-teardown");
     let prepared = Arc::new(Prepared { world, flora, fauna, label: String::new(), exec: cubarium_session::SimParams::default() });
     host.show_still(move || Some(prepared), 0, false);
     until(&host, Duration::from_secs(60), "the first frame", || host.take_frame().map(|_| ()));

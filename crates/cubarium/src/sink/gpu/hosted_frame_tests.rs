@@ -282,8 +282,95 @@ fn an_edit_reaches_the_next_async_frame_as_a_fresh_renderer_draws_it() {
 
 // --- the eye kept above the terrain ---------------------------------------------------------------
 
-/// A hosted renderer on a small lit presentation config of its own.
-pub(super) fn host(name: &str) -> Hosted {
+/// **A hosted renderer that lets the shared device go when the test is done with it**
+/// (PICK-EXIT). Dropping a [`Hosted`] joins its own threads and frees its renderer, but the
+/// process's shared device ([`warm::shared_gpu`]) stays open, and NVIDIA's driver goes on
+/// compiling pipelines a hosted thread asked for, on threads of its own: a test process that
+/// then returned crashed in `exit` under that compile (2026-12-01, the core dumps: a driver
+/// thread named after the hosted thread that started it, in `libnvidia-gpucomp` (SIGABRT,
+/// "free(): chunks in smallbin corrupted") or `libnvidia-glvkspirv` (SIGSEGV), while the main
+/// thread ran `exit`'s teardown in `libEGL_nvidia`). A test has no `main` to bind
+/// [`crate::sink::gpu::GpuShutdownGuard`] in, so its renderer carries the guard: the last of
+/// these alive in the process, when dropped (at the test's end, or as a failed test unwinds),
+/// drops its renderer and then quiesces ([`warm::quiesce`]): warm-ups and saves joined, the
+/// stores cleared and the shared device dropped once idle, which ends the driver's work on it
+/// before the process ends. Derefs to the [`Hosted`].
+pub(crate) struct TestHost {
+    host: Option<Hosted>,
+}
+
+/// The [`TestHost`]s alive in this process: the device goes with the last.
+static TEST_HOSTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+impl From<Hosted> for TestHost {
+    fn from(host: Hosted) -> TestHost {
+        TEST_HOSTS.fetch_add(1, Ordering::SeqCst);
+        TestHost { host: Some(host) }
+    }
+}
+
+impl std::ops::Deref for TestHost {
+    type Target = Hosted;
+    fn deref(&self) -> &Hosted {
+        self.host.as_ref().expect("a test host is alive until dropped")
+    }
+}
+
+impl std::ops::DerefMut for TestHost {
+    fn deref_mut(&mut self) -> &mut Hosted {
+        self.host.as_mut().expect("a test host is alive until dropped")
+    }
+}
+
+impl Drop for TestHost {
+    fn drop(&mut self) {
+        // The renderer first: its threads joined and its own handle on the device let go.
+        drop(self.host.take());
+        if TEST_HOSTS.fetch_sub(1, Ordering::SeqCst) == 1 {
+            warm::quiesce();
+        }
+    }
+}
+
+/// **PICK-EXIT: the shared device goes with the last test host, and not before.** Two test
+/// hosts, B drawing a still world (so its renderer holds the shared device too). Dropping A
+/// leaves the shared device as it was (B still draws on it); dropping B lets it go: nothing
+/// holds it any more. Rejects a host that quiesces on every drop (the shared device replaced
+/// while B is alive) and one that never lets it go (the process ending with it open, the
+/// exit crash). One test a process (nextest): the count is the process's.
+#[test]
+fn test_host_the_shared_device_goes_with_the_last_test_host() {
+    let _queues = preview_queues();
+    if crate::sink::gpu::open_device().is_err() {
+        eprintln!("skipped: no GPU device");
+        return;
+    }
+    let a = host("device-a");
+    let b = host("device-b");
+    let c = Config { width: 16, height: 8, depth: 16, ..Config::default() };
+    let (flora, fauna) = bare();
+    let prepared = Arc::new(Prepared { world: terrain(&c), flora, fauna, label: String::new(), exec: cubarium_session::SimParams::default() });
+    b.show_still(move || Some(prepared), 0, false);
+    until(&b, Duration::from_secs(60), "B's first frame", || b.take_frame().map(|_| ()));
+    let device = Arc::downgrade(&warm::shared_gpu().expect("the shared device"));
+    drop(a);
+    {
+        let now = warm::shared_gpu().expect("the shared device");
+        assert!(device.upgrade().is_some_and(|d| Arc::ptr_eq(&d, &now)), "dropping A, with B alive, let the shared device go");
+    }
+    drop(b);
+    assert!(device.upgrade().is_none(), "the last test host dropped, and the shared device is still held");
+}
+
+/// A hosted renderer on a small lit presentation config of its own, that lets the shared
+/// device go when dropped ([`TestHost`]).
+pub(super) fn host(name: &str) -> TestHost {
+    TestHost::from(bare_host(name))
+}
+
+/// [`host`] without the device's release, for a test that looks at what a renderer's drop
+/// leaves before it lets the device go itself.
+pub(super) fn bare_host(name: &str) -> Hosted {
     let dir = std::env::temp_dir().join(format!("cubarium-frame-tests-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let config = dir.join("still.toml");
@@ -569,7 +656,7 @@ mod figure_controls_indep {
         subpixel: false,
     };
 
-    fn fixture(name: &str, core_only: bool, topology: Topology) -> (Hosted, u64) {
+    fn fixture(name: &str, core_only: bool, topology: Topology) -> (crate::sink::gpu::voxel::hosted::hosted_frame_tests::TestHost, u64) {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
         let config = root.join("target").join(format!(
             "figure-controls-{}-{name}.toml",
@@ -609,7 +696,7 @@ rig = "off"
             highlight_mix: 1.0,
         });
         std::fs::remove_file(config).unwrap();
-        let host = opened.expect("headless hosted renderer");
+        let host = crate::sink::gpu::voxel::hosted::hosted_frame_tests::TestHost::from(opened.expect("headless hosted renderer"));
         host.set_still_lighting(StillLighting::Fast);
         host.set_core_only(core_only);
         host.set_fine_enabled(false);
