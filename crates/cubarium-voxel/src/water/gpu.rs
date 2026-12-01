@@ -1064,7 +1064,13 @@ mod tests {
 
     #[test]
     fn water_scatter_bands_update_tall_rows_counts_and_journal() {
-        let mut w = World::empty(Config { width: 65, depth: 8, height: 140, ..Config::default() });
+        for width in [64, 65] {
+            check_scattered_bands(width);
+        }
+    }
+
+    fn check_scattered_bands(width: u32) {
+        let mut w = World::empty(Config { width, depth: 8, height: 140, ..Config::default() });
         super::super::begin(&mut w);
         let plane = w.config.water_grid().plane();
         let key = w.free.journal().key();
@@ -1084,7 +1090,7 @@ mod tests {
             assert!(!w.wet.contains(plane + c));
             assert_eq!(w.free[130 * plane + c], 0.25);
             assert!(w.wet.contains(130 * plane + c));
-            assert!(marks.contains_cell((c % 65) as u32, 130, (c / 65) as u32));
+            assert!(marks.contains_cell(c as u32 % width, 130, c as u32 / width));
         }
     }
 

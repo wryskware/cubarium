@@ -391,7 +391,7 @@ impl WaterShadow {
     /// **The wet-set compare from the set's column masks** (APP-POST): the same cells as the
     /// wet-set path of [`WaterShadow::fill`] (every cell holding water now, from `cols`, and
     /// every cell the shadow holds water in, from `held`), each visited once, with no list of
-    /// the wet cells, no word list and no sort. `cols` holds `ceil(h / 128)` row masks a
+    /// the wet cells or word list. `cols` holds `ceil(h / 128)` row masks a
     /// column (`z · w + x`, word `y / 128`, bit `y % 128`). With `w · d` a multiple of 64, the
     /// cells of 64 columns `64c..64c + 64` in row `y` are exactly source word `y · w · d / 64 +
     /// c`: runs of 64 columns share no word, so they run in parallel. The records are the
