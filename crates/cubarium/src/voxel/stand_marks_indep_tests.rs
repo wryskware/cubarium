@@ -86,6 +86,9 @@ struct Rig {
     main: Stands,
     fresh: Stands,
     versions: usize,
+    /// Whether the fresh reading is an oracle still (false once a change no journal lists has
+    /// moved a settled mark's target: main's walk never revisits it).
+    fresh_ok: bool,
 }
 
 impl Rig {
@@ -106,6 +109,7 @@ impl Rig {
             main: marks_pass(true),
             fresh: marks_pass(false),
             versions: 0,
+            fresh_ok: true,
         }
     }
 
@@ -210,6 +214,9 @@ fn agree(r: &Rig, what: &str) {
     assert_eq!((a.width, a.height, a.depth), (f.width, f.height, f.depth), "{what}: the grid's size");
     for i in 0..n {
         assert_eq!(a.grid.get(i), b.grid.get(i), "{what}: grid cell {i} ({:?}) against main's walk", a.xyz(i as u32));
+    }
+    if !r.fresh_ok {
+        return;
     }
     assert_eq!(bits(a), bits(f), "{what}: the drawn film strengths against a fresh reading");
     for i in 0..n {
@@ -322,8 +329,9 @@ fn the_schedule_is_mains_walk_and_a_fresh_reading_over_a_seeded_run() {
                 r.version_with(dt, Some(journal), "a terrain edit over a mark");
             }
             250 => {
+                // The flora config moved: the description is whole (`Whole::Config`).
                 r.cfg.film_capacity_per_m2 *= 1.25;
-                r.version_with(dt, Some(journal), "a config change no journal lists");
+                r.version_with(dt, None, "a config change (a whole description)");
             }
             260 => {
                 // Changed and changed back between two versions: nothing moved.
@@ -525,6 +533,38 @@ fn inserts_and_removals_between_moving_marks_in_one_walk() {
     none.version_with(0.05, Some(vec![site(0, 0), site(3, 0), site(0, 0)]), "no ground");
     none.version_with(0.05, Some(Vec::new()), "no ground, no journal");
     assert!(none.new.film_drawn.is_empty() && none.new.stamped.is_empty());
+}
+
+/// **A config change handed a journal** (the defence: the encoder's description is whole for
+/// one, so only a direct caller hands one): every moving mark is visited with its new target
+/// and the schedule stays main's walk, byte for byte, while the marks ease on. (A fresh reading
+/// is no oracle here: main never revisits a settled mark the config moved.)
+#[test]
+fn a_config_change_with_a_journal_is_mains_walk() {
+    let mut r = Rig::new(12, 2);
+    let mut rng = Rng(5);
+    for x in 0..12 {
+        for z in 0..2 {
+            r.film(site(x, z), rng.unit());
+        }
+    }
+    r.tick += 1;
+    r.version(0.05, "install");
+    for x in 0..6 {
+        r.film(site(x, 0), rng.unit());
+    }
+    r.tick += 1;
+    r.version(0.05, "half the marks easing");
+    r.fresh_ok = false;
+    r.cfg.film_capacity_per_m2 *= 0.6;
+    r.film(site(3, 1), 0.4);
+    r.version(0.05, "a config change with a journal");
+    for v in 0..40 {
+        if v == 10 {
+            r.cfg.film_capacity_per_m2 *= 1.5;
+        }
+        r.version([0.05, 0.0, 0.3][v % 3], "after the config change");
+    }
 }
 
 /// **The caches across a resize, a reset and the switch's reset**: the world changes size
