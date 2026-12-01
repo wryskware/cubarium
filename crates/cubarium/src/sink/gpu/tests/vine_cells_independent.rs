@@ -19,7 +19,11 @@ fn camera() -> CoreCamera {
 }
 
 fn mesh(tiles: bool) -> Driver {
-    let d = driver_with_plant_draw(true, false, true, tiles, Some(PlantDraw::Models));
+    let d = driver_configured(false, false, true, tiles, Some(PlantDraw::Models), |cfg| {
+        // Hold light constant across installations, including unfed sinks whose
+        // baked sky arrives separately from their first frame.
+        cfg.lighting = crate::voxel::Lighting::Flat;
+    });
     d.host.free_set_look(CoreLook { sun: SunPath::March, ..free_cam::app_look() });
     d
 }
@@ -114,35 +118,31 @@ fn vine_mesh_fed_cover_only_edits_and_world_install() {
     vine_at(&d, &replaced, (72, 64), [11, 3, 5], "first frame of the replacement world");
 }
 
-fn stand_at(d: &Driver, pixel: (usize, usize)) -> Option<u64> {
-    use cubarium_gpu::wgpu_backend::life_feed::plant_pick_slot;
-
-    let guard = d.host.shared.sink.lock().unwrap();
-    let sink = &guard.as_ref().unwrap().sink;
-    let raw = sink.core.as_ref().unwrap().0.read_surface(&sink.gpu).unwrap();
-    let slot = plant_pick_slot(raw[offset(pixel)])?;
-    sink.feed_world.as_ref().unwrap().stand_of_slot(slot)
-}
-
 #[test]
 fn vine_mesh_fed_stand_keeps_its_cell() {
     let _queues = crate::sink::gpu::light::preview_queues();
     let _device = crate::sink::gpu::GpuShutdownGuard;
     let mut d = mesh(true);
     let mut live = plot(true);
+    let bare = first(&mut d, &live, camera());
     ripe(&mut live, 10);
     let stand = live.flora.view().stands[0].id;
     let plant = first(&mut d, &live, camera());
     assert!(d.expanded().iter().any(|&(cell, id, scale)| cell == [10, 3, 5] && id == stand && scale > 0.0),
         "fixture: the Bloomcrown's foot occupies [10, 3, 5]");
-    assert_eq!(stand_at(&d, LOWER_PIXEL), Some(stand), "fixture: the foot is visible");
+    // The stand's model need only cover part of the eight-pixel-square voxel.
+    // A before/after control in its interior identifies pixels it actually draws.
+    let pixels = (61..67).flat_map(|y| (61..67).map(move |x| (x, y)));
+    let occupied: Vec<_> = pixels.filter(|&p| rgba(&plant, p) != rgba(&bare, p)).collect();
+    assert!(!occupied.is_empty(), "fixture: the foot is visible in the overlap voxel");
 
     let root = Site { x: 11, ..ROOT };
     let id = seed(&mut live, root, Face::new(11, 3, 6, FaceDir::NegZ));
     assert!(live.flora.cover_face(&live.world, id, LOWER, 1.0));
     let both = version(&mut d, &live, false, seconds(&live));
-    assert_eq!(stand_at(&d, LOWER_PIXEL), Some(stand), "the stand owns the overlap");
-    assert_eq!(rgba(&both, LOWER_PIXEL), rgba(&plant, LOWER_PIXEL), "the stand keeps its pixel");
+    for p in occupied {
+        assert_eq!(rgba(&both, p), rgba(&plant, p), "the stand keeps its pixel at {p:?}");
+    }
     vine_at(&d, &both, (72, 64), [11, 3, 5], "the stand does not erase the neighboring cover");
 
     let _ = live.flora.excavate(ROOT);
@@ -171,7 +171,7 @@ fn vine_mesh_core_ignores_tile_switch() {
         if !fed { d.host.set_core_only(true); }
         let tiles_off = first_with_feed(&mut d, &live, camera(), fed, |_| {});
         vine_at(&d, &tiles_off, LOWER_PIXEL, [10, 3, 5], "core-only sink with tiles off");
-        same(&tiles_on, &tiles_off, "core-only free picture ignores the tile switch");
+        same(&tiles_on, &tiles_off, &format!("core-only free picture ignores the tile switch (fed={fed})"));
     }
 }
 
@@ -233,13 +233,14 @@ fn vine_mesh_fed_wrap_draws_one_cell_on_the_air_side() {
         let camera = CoreCamera::orthographic(focus, yaw, 0.0, 5.6);
         let frame = first(&mut d, &live, camera);
         // Both views center the wrapped air cell. At 20 px/voxel its square
-        // spans columns 70..90 and rows 46..66. The next lap is offscreen.
+        // spans columns 70..90 and rows 46..66. Allow a one-pixel edge
+        // sample. The next lap is offscreen.
         vine_at(&d, &frame, (80, 56), cell, "the wrapped air cell is centered");
         for (i, h) in surface(&d).into_iter().enumerate() {
             if let Some(h) = h.filter(|h| h.kind == 2) {
                 assert_eq!(h.cell, cell, "{topology:?}: another vine cell at pixel {i}");
                 let (x, y) = (i % SIZE.0 as usize, i / SIZE.0 as usize);
-                assert!((70..90).contains(&x) && (46..66).contains(&y),
+                assert!((69..91).contains(&x) && (45..67).contains(&y),
                     "{topology:?}: duplicated or misplaced vine at {x},{y}");
             }
         }

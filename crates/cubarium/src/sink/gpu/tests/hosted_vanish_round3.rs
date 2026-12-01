@@ -19,6 +19,17 @@ fn driver_vt(fine: bool, emission: bool, tex: bool, tiles: bool) -> Driver {
 }
 
 fn driver_with_plant_draw(fine: bool, emission: bool, tex: bool, tiles: bool, plants: Option<PlantDraw>) -> Driver {
+    driver_configured(fine, emission, tex, tiles, plants, |_| {})
+}
+
+fn driver_configured(
+    fine: bool,
+    emission: bool,
+    tex: bool,
+    tiles: bool,
+    plants: Option<PlantDraw>,
+    configure: impl FnOnce(&mut crate::voxel::VoxelConfig),
+) -> Driver {
     let manifest = crate::manifest_dir();
     let mut host = Hosted::new(HostedOptions {
         config: manifest.join("voxel.example.toml"),
@@ -50,6 +61,7 @@ fn driver_with_plant_draw(fine: bool, emission: bool, tex: bool, tiles: bool, pl
         cfg.figures.plants = plants;
         cfg.light.colour_fade_s = 0.0;
     }
+    configure(cfg);
     host.set_fine_enabled(fine);
     host.set_free(true);
     host.free_set_size(SIZE);
