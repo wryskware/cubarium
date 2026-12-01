@@ -80,6 +80,10 @@ ARMS = {
     **{name: ({}, (*DEFAULT_FLAGS, "--shadow", name), 90)
        for name in ("map_all_cached", "map_all_cached_ground", "map_all_cached_filtered")},
     "lit": ({}, DEFAULT_FLAGS, 60),
+    **{f"taa_{variant}{suffix}": (config, (*DEFAULT_FLAGS, "--taa", *sun), settle)
+       for variant, config in (("plain", PLANTS_1X),
+                               ("crisp", {**PLANTS_1X, "light": ("taa_clamp = 0.55", "taa_flat_history = 0.3")}))
+       for suffix, sun, settle in (("", (), 60), ("_map", ("--shadow", "map_all_cached_filtered"), 90))},
     "one_sample": (PLANTS_1X, (*DEFAULT_FLAGS, "--one-sample"), 60),
     "one_sample_map": (PLANTS_1X, (*DEFAULT_FLAGS, "--one-sample", "--shadow", "map_all_cached_filtered"), 90),
     "no_shadow": ({"light": ("shadows = false",)}, DEFAULT_FLAGS, 60),

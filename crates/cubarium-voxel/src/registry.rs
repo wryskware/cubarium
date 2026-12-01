@@ -1549,6 +1549,13 @@ pub struct ShadeCapConfig {
     pub shadow_tiles_per_frame: u32,
     pub shadow_drift_texels: f32,
     pub shadow_ground_mask: u32,
+    pub taa_period: u32,
+    pub taa_history: f32,
+    pub taa_clamp: f32,
+    pub taa_flat_history: f32,
+    pub taa_depth_tolerance: f32,
+    pub taa_cut_distance: f32,
+    pub taa_cut_angle: f32,
 
 }
 
@@ -1564,6 +1571,13 @@ impl Default for ShadeCapConfig {
             shadow_tiles_per_frame: 8,
             shadow_drift_texels: 4.0,
             shadow_ground_mask: 20,
+            taa_period: 8,
+            taa_history: 0.8,
+            taa_clamp: 1.0,
+            taa_flat_history: 1.0,
+            taa_depth_tolerance: 0.02,
+            taa_cut_distance: 16.0,
+            taa_cut_angle: 20.0,
 
         }
     }
@@ -1589,6 +1603,20 @@ pub fn shade_cap() -> &'static Registry {
             "maximum projected displacement at world height before starting the next plant map"),
         Row::new("light.shadow_ground_mask", "species bits", Range::nonneg(),
             "species omitted from cached sun casters (springturf and velvetpad by default)"),
+        Row::new("light.taa_period", "frames", Range::nonneg(),
+            "Length of the repeating Halton jitter sequence (minimum one)"),
+        Row::new("light.taa_history", "fraction", Range::fraction(),
+            "Maximum fraction of reprojected colour retained"),
+        Row::new("light.taa_clamp", "fraction", Range::fraction(),
+            "Fraction of the local colour interval available to history"),
+        Row::new("light.taa_flat_history", "fraction", Range::fraction(),
+            "Relative history weight in low-contrast neighbourhoods"),
+        Row::new("light.taa_depth_tolerance", "fraction", Range::fraction(),
+            "Relative view-depth difference allowed for a history tap"),
+        Row::new("light.taa_cut_distance", "voxels", Range::nonneg(),
+            "Eye translation in one frame that discards history"),
+        Row::new("light.taa_cut_angle", "degrees", Range::nonneg(),
+            "View rotation in one frame that discards history"),
         Row::new("light.figure_sun_per_cube", "bool", Range::fraction(),
             "free camera: share one direct-sun sample across each animal body cube"),
     ], Vec::new(), Vec::new()))
@@ -1660,6 +1688,7 @@ mod shade_cap_tests {
             shadow_tiles_per_frame: 5,
             shadow_drift_texels: 2.5,
             shadow_ground_mask: 4,
+            ..Default::default()
         };
         let value = to_value(&cfg).unwrap();
         let copy: ShadeCapConfig = from_value(value).unwrap();

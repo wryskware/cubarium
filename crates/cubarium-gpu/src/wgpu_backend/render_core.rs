@@ -33,6 +33,7 @@
 #![forbid(unsafe_code)]
 
 pub mod camera;
+pub mod temporal;
 pub mod core_modules;
 pub mod fine;
 pub mod fine_live;
@@ -197,6 +198,9 @@ pub struct CoreLook {
     /// A frozen-world headless capture can replay the configured day separately.
     pub capture_day: Option<[f32; 3]>,
     pub shadow_ground_mask: u32,
+    pub temporal: Option<temporal::Settings>,
+    /// Incremented for explicit cuts, even a small set_focus.
+    pub camera_epoch: u64,
     /// How the body-cube raster samples direct sun. Fine models have their own raster.
     pub figure_sun: FigureSun,
 }
@@ -344,6 +348,8 @@ impl Default for CoreLook {
             shadow_drift_texels: 4.,
             capture_day: None,
             shadow_ground_mask: 20,
+            temporal: None,
+            camera_epoch: 0,
             figure_sun: FigureSun::March,
         }
     }
@@ -728,6 +734,7 @@ pub struct RenderCore {
     timing: super::timing::Timing,
     brick_timing: super::timing::Timing,
     prev_view_proj: Option<Mat4>,
+    temporal: Option<temporal::Resolve>,
     /// VRAM: the motion drawn ([`Self::set_motion`]); off, nothing reads it.
     motion: bool,
     sky: sky::CoreSky,
@@ -1553,6 +1560,7 @@ impl RenderCore {
             timing: super::timing::Timing::default(),
             brick_timing: super::timing::Timing::default(),
             prev_view_proj: None,
+            temporal: None,
             motion: false,
             sky,
             sky_look: SkyLook::default(),
@@ -2550,6 +2558,7 @@ impl RenderCore {
 
     /// Forget last frame's view: the next frame's motion is zero.
     pub fn reset_history(&mut self) {
+        self.temporal = None;
         self.prev_view_proj = None;
     }
 
@@ -2568,6 +2577,7 @@ impl RenderCore {
     /// made, not after), when the free camera is put away, and after an allocation failed (so
     /// nothing made then is drawn with).
     pub fn release_targets(&mut self) {
+        self.temporal = None;
         self.targets = None;
         self.plan_marks.release_target();
         if let Some(plan) = &mut self.plan_pass { plan.targets = None; }
@@ -2734,6 +2744,46 @@ impl RenderCore {
         look: CoreLook,
         size: (u32, u32),
         timing: Option<&super::timing::Frame>,
+    ) -> Result<()> {
+        let Some(settings) = look.temporal else {
+            self.temporal = None;
+            return self.record_world(gpu, encoder, renderer, view, look, size, timing, None, false);
+        };
+        ensure!(look.primary == (Primary::Mesh { samples: 1 }), "temporal resolve needs the one-sample mesh");
+        if self.ensure_targets(gpu, size) { self.water_none = false; }
+        let mut taa = self.temporal.take().unwrap_or_else(|| temporal::Resolve::new(gpu, size, &self.resolve_layout));
+        let jittered = taa.begin(*view, size, settings, look.camera_epoch);
+        if jittered == *view {
+            self.record_world(gpu, encoder, renderer, view, look, size, timing, Some(&mut taa), false)?;
+            if let Some(f) = timing { f.stamp(encoder, 10); }
+            self.temporal = Some(taa);
+            return Ok(());
+        }
+        // Camera uniforms throughout the existing renderer are queue writes. Close the colour
+        // batch before writing the centred camera; both submissions stay ordered on the GPU.
+        let (colour, fault) = gpu.scoped(|| {
+            self.record_world(gpu, encoder, renderer, &jittered, look, size, timing, Some(&mut taa), false)?;
+            Ok::<_, anyhow::Error>(std::mem::replace(encoder, gpu.encoder("centred pick surface")).finish())
+        });
+        if let Some(fault) = fault { anyhow::bail!("{fault}"); }
+        gpu.queue.submit([colour?]);
+        self.record_world(gpu, encoder, renderer, view, look, size, None, None, true)?;
+        if let Some(f) = timing { f.stamp(encoder, 10); }
+        self.temporal = Some(taa);
+        Ok(())
+    }
+
+    fn record_world(
+        &mut self,
+        gpu: &Gpu,
+        encoder: &mut wgpu::CommandEncoder,
+        renderer: &VoxelRenderer,
+        view: &CoreView,
+        look: CoreLook,
+        size: (u32, u32),
+        timing: Option<&super::timing::Frame>,
+        temporal: Option<&mut temporal::Resolve>,
+        surface_only: bool,
     ) -> Result<()> {
         let sky = self.sky_look.resolved_focus(view, size, self.world_size, self.wrap_z);
         let plan_on = look.plan.amount > 0.0;
@@ -3120,6 +3170,7 @@ impl RenderCore {
         stamp(encoder, 7);
         self.drew_water = look.water;
         self.water_none = !look.water;
+        if surface_only { return Ok(()); }
         let t = self.targets.as_ref().unwrap();
         let normal_resolve = if normal_sky {
             let params = renderer.params();
@@ -3171,6 +3222,17 @@ impl RenderCore {
         } else {
             normal_resolve
         };
+        let timed_temporal = temporal.is_some();
+        let resolve_group = if let Some(taa) = temporal {
+            let src = if plan_on {
+                &self.plan_pass.as_ref().unwrap().targets.as_ref().unwrap().shown
+            } else if normal_sky {
+                &self.sky.targets.as_ref().unwrap().shown
+            } else {
+                t.final_colour(look.water)
+            };
+            taa.record(gpu, encoder, src, t.final_surface(look.water), renderer.look().rain)
+        } else { resolve_group };
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("core resolve"),
@@ -3192,7 +3254,7 @@ impl RenderCore {
             pass.set_bind_group(0, resolve_group, &[]);
             pass.draw(0..3, 0..1);
         }
-        stamp(encoder, 10);
+        if !timed_temporal { stamp(encoder, 10); }
         if let Some(ray) = &t.ray {
             encoder.copy_buffer_to_buffer(&ray.list, 0, &self.head_read, 0, 16);
         }
@@ -3376,6 +3438,7 @@ impl RenderCore {
     /// meshes stale. A tile whose cells changed only in water or appearance never sends the
     /// mesh primary back to its classes, however many tiles there are.
     pub fn record_tiles_typed(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, tiles: Option<&[TileBox]>, terrain: TerrainChange<'_>, mesh: MeshMark<'_>) {
+        if tiles.is_none() { self.temporal = None; }
         let all = [((0, 0, 0), self.bricks.dims1)];
         let regions = tiles.and_then(|t| self.tile_regions(t));
         match mesh {
@@ -3486,6 +3549,7 @@ impl RenderCore {
     /// - layouts and pipelines: the world layout is shared by its entries on the device
     ///   ([`CorePipelines::fits`]), so a renderer of the same world and switches matches them.
     pub fn rebind(&mut self, gpu: &Gpu, renderer: &VoxelRenderer) {
+        self.temporal = None;
         self.shadow_cache = None;
         self.raster_sun = None;
         #[cfg(feature = "rtx")]

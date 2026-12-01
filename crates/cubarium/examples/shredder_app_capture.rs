@@ -294,6 +294,13 @@ fn stage<T: SinkTarget>(sink: &mut VoxelGpuSink<T>, f: &Fixture, animals: &[Anim
 fn frame<T: SinkTarget>(
     sink: &mut VoxelGpuSink<T>, f: &Fixture, ticks: &[Vec<Animal>], last: &mut Option<usize>, film0: Instant, t: f64, view: &CoreView, size: (u32, u32),
 ) -> Result<free_cam::FreeFrame> {
+    frame_with_look(sink, f, ticks, last, film0, t, view, size, free_cam::app_look())
+}
+
+fn frame_with_look<T: SinkTarget>(
+    sink: &mut VoxelGpuSink<T>, f: &Fixture, ticks: &[Vec<Animal>], last: &mut Option<usize>, film0: Instant, t: f64,
+    view: &CoreView, size: (u32,u32), look: cubarium_gpu::wgpu_backend::render_core::CoreLook,
+) -> Result<free_cam::FreeFrame> {
     let k = ((t * HZ).floor() as usize).min(ticks.len() - 1);
     let mut upload = false;
     if *last != Some(k) {
@@ -303,7 +310,7 @@ fn frame<T: SinkTarget>(
     }
     sink.set_presenter_clock(Some(film0 + Duration::from_secs_f64(t)));
     sink.set_clock(1000 + k as u64, (t * HZ).fract());
-    sink.free_frame(view, free_cam::app_look(), size, upload)
+    sink.free_frame(view, look, size, upload)
 }
 
 fn camera(focus: [f32; 3], across: f32, size: (u32, u32)) -> CoreView {
@@ -573,6 +580,43 @@ fn cost(cfg: &VoxelConfig, run: &mut Run, n: usize, smoke: bool) -> Result<()> {
     Ok(())
 }
 
+/// Replay a walking animal at exactly 60 presentation samples per simulation second.
+fn temporal_walk(cfg: &VoxelConfig, run: &mut Run, n: usize, temporal: bool) -> Result<()> {
+    let mut f = fixture(cfg,n,run)?;
+    let mut ticks = Vec::new();
+    let mut walker = None;
+    for _ in 0..20 {
+        ticks = record(&mut f, (3.0*HZ) as usize + 2);
+        let end = ticks.last().unwrap();
+        walker = f.shredders.iter().chain(&f.grazers).filter_map(|&id| {
+            let a = body_at(&f,&ticks[0],id)?;
+            let b = body_at(&f,end,id)?;
+            Some((id,(a[0]-b[0]).hypot(a[2]-b[2]),a))
+        }).max_by(|a,b| a.1.total_cmp(&b.1));
+        if walker.is_some_and(|(_,distance,_)| distance > 0.5) { break; }
+    }
+    let (id,distance,start) = walker.context("no walker")?;
+    ensure!(distance > 0.5, "fixture produced no walk");
+    run.note(format!("tracked animal {id} moves {distance:.3} voxels from {start:?}"));
+    let mut sink = new_sink(cfg,&f)?;
+    stage(&mut sink,&f,&ticks[0],1000)?;
+    warm(&mut sink,&f,&ticks,run)?;
+    sink.set_fine_enabled(true);
+    let mut look = free_cam::app_look();
+    if temporal { cfg.light.apply_temporal(&mut look); }
+    let size = (960,540);
+    let view = camera(start, 12., size);
+    let mut pipe = Pipe::new(&run.out.join("walk.mkv"),size)?;
+    let mut last = None;
+    let clock = Instant::now();
+    for i in 0..180 {
+        let t = f64::from(i)/60.;
+        let fr = frame_with_look(&mut sink,&f,&ticks,&mut last,clock,t,&view,size,look)?;
+        pipe.put(&fr.rgba)?;
+    }
+    pipe.finish()
+}
+
 fn main() -> Result<()> {
     // Stops the background pipeline builds and lets the shared device go before the process
     // exits (without it the driver was still compiling at exit: SIGSEGV / double free).
@@ -617,6 +661,7 @@ fn main() -> Result<()> {
         cubarium_gpu::wgpu_backend::allow_ray_queries(true);
     }
     match mode.as_str() {
+        "taa-walk" => temporal_walk(&cfg,&mut run,n,flag("--resolve").as_deref() == Some("on"))?,
         "speeds" => speeds(&cfg, &mut run, n, flag("--seconds").map_or(Ok(60.0), |s| s.parse())?)?,
         "film" => films(&cfg, &mut run, n, false, false)?,
         "close" => films(&cfg, &mut run, n, true, false)?,

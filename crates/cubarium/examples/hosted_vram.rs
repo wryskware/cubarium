@@ -29,6 +29,8 @@
 mod live;
 #[path = "hosted_capture/shadow.rs"]
 mod shadow;
+#[path = "hosted_capture/temporal.rs"]
+mod temporal;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -78,6 +80,16 @@ struct Args {
     /// Use the single-sample mesh primary. The bench config sets plant supersampling to one.
     #[arg(long)]
     one_sample: bool,
+    /// Run the development temporal resolve at one terrain sample.
+    #[arg(long)]
+    taa: bool,
+    /// Directory for temporal comparison media, with camera poses supplied separately.
+    #[arg(long, requires = "cameras")]
+    taa_capture: Option<PathBuf>,
+    #[arg(long)]
+    cameras: Option<PathBuf>,
+    #[arg(long, value_enum, default_value = "all")]
+    proof: temporal::Proof,
     /// Print the work counters from a paused, stationary view without a timed run.
     #[arg(long)]
     count_only: bool,
@@ -446,6 +458,7 @@ fn main() -> Result<()> {
             look.aa = Antialias::None;
         });
     }
+    if args.taa { live.host.free_enable_temporal(); }
     match args.sun.as_str() {
         "app" => {}
         "terrain" => live.host.free_edit_look(|l| l.sun = cubarium_gpu::wgpu_backend::render_core::SunPath::HardwareTerrain),
@@ -466,11 +479,11 @@ fn main() -> Result<()> {
     let n = live.run_for(args.settle)?;
     eprintln!("hosted_vram: {n} settle frames");
     phases.push(show(&format!("settled {}x{}", size.0, size.1), &read(&gpu.device).unwrap_or_default(), args.top));
+    if let Some(dir) = &args.taa_capture { temporal::capture(&mut live, dir, args.cameras.as_ref().unwrap(), args.proof)?; }
     if args.count_only {
         live.host.free_count_next();
         let start = Instant::now();
         loop {
-            live.host.free_edit_look(|_| {});
             live.drain();
             if let Some(c) = live.host.free_take_counts() {
                 println!("COUNT_FRAME {}", counts_json(&c));

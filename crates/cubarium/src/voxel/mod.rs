@@ -776,6 +776,13 @@ pub struct LightConfig {
     pub shadow_tiles_per_frame: u32,
     pub shadow_drift_texels: f32,
     pub shadow_ground_mask: u32,
+    pub taa_period: u32,
+    pub taa_history: f32,
+    pub taa_clamp: f32,
+    pub taa_flat_history: f32,
+    pub taa_depth_tolerance: f32,
+    pub taa_cut_distance: f32,
+    pub taa_cut_angle: f32,
 
     /// `0` (or `1`): the light is smooth, sky x AO x canopy, the glow and the sun applied as
     /// continuous values (the default; Wrysk, 2026-09-24). `2` or more: the ambient is
@@ -1005,6 +1012,24 @@ pub enum DaySky {
     Lilac,
 }
 
+impl LightConfig {
+    /// Opt-in single-sample temporal resolve for development tools.
+    pub fn apply_temporal(&self, look: &mut cubarium_gpu::wgpu_backend::render_core::CoreLook) {
+        use cubarium_gpu::wgpu_backend::render_core::{temporal::Settings, Antialias, Primary};
+        look.primary = Primary::Mesh { samples: 1 };
+        look.aa = Antialias::None;
+        look.temporal = Some(Settings {
+            period: self.taa_period,
+            history: self.taa_history,
+            clamp: self.taa_clamp,
+            flat_history: self.taa_flat_history,
+            depth_tolerance: self.taa_depth_tolerance,
+            cut_distance: self.taa_cut_distance,
+            cut_angle: self.taa_cut_angle,
+        });
+    }
+}
+
 impl Default for LightConfig {
     fn default() -> LightConfig {
         LightConfig {
@@ -1024,6 +1049,13 @@ impl Default for LightConfig {
             shadow_tiles_per_frame: cubarium_voxel::registry::ShadeCapConfig::default().shadow_tiles_per_frame,
             shadow_drift_texels: cubarium_voxel::registry::ShadeCapConfig::default().shadow_drift_texels,
             shadow_ground_mask: cubarium_voxel::registry::ShadeCapConfig::default().shadow_ground_mask,
+            taa_period: cubarium_voxel::registry::ShadeCapConfig::default().taa_period,
+            taa_history: cubarium_voxel::registry::ShadeCapConfig::default().taa_history,
+            taa_clamp: cubarium_voxel::registry::ShadeCapConfig::default().taa_clamp,
+            taa_flat_history: cubarium_voxel::registry::ShadeCapConfig::default().taa_flat_history,
+            taa_depth_tolerance: cubarium_voxel::registry::ShadeCapConfig::default().taa_depth_tolerance,
+            taa_cut_distance: cubarium_voxel::registry::ShadeCapConfig::default().taa_cut_distance,
+            taa_cut_angle: cubarium_voxel::registry::ShadeCapConfig::default().taa_cut_angle,
 
             levels: 0,
             ambient_gain: 1.4,
