@@ -1,0 +1,107 @@
+"""Count first-sight LODs from saved front cells and the three still cameras.
+
+The optional CSV contains the Rust rule's per-front-cell cube and exposed-quad
+counts (including spill-only cells). Geometry is shared between repeated laps.
+"""
+from pathlib import Path
+import json
+import math
+import sys
+
+import msgpack
+import numpy as np
+import zstandard
+
+
+def enter(stream, name):
+    for _ in range(stream.read_map_header()):
+        if stream.unpack() == name:
+            return
+        stream.skip()
+    raise KeyError(name)
+
+
+def front_cells(save):
+    offsets = dict(PosX=(1,0,0), NegX=(-1,0,0), Down=(0,-1,0), PosZ=(0,0,1), NegZ=(0,0,-1))
+    dims = json.loads((save/'meta.json').read_text())['size']
+    counts = {}
+    path, = save.glob('flora-*.bin')
+    with path.open('rb') as file:
+        stream = msgpack.Unpacker(zstandard.ZstdDecompressor().stream_reader(file),raw=False)
+        enter(stream,'flora')
+        enter(stream,'cover')
+        enter(stream,'faces')
+        for _ in range(stream.read_array_header()):
+            f=stream.unpack()['face']
+            dx,dy,dz=offsets[f['dir']]
+            p=((f['x']+dx)%dims[0],f['y']+dy,(f['z']+dz)%dims[2])
+            counts[p]=counts.get(p,0)+1
+    return counts, dims
+
+
+def classify(camera, cells, dims, target, weights, cubes=None, quads=None):
+    # CoreCamera::basis, perspective and reach; reference at 1080 rows as in FineConfig.
+    yaw,pitch=np.radians([camera['yaw'],camera['pitch']])
+    forward=np.array([np.sin(yaw)*np.cos(pitch),-np.sin(pitch),np.cos(yaw)*np.cos(pitch)])
+    right=np.array([np.cos(yaw),0,-np.sin(yaw)])
+    up=np.cross(forward,right)
+    eye=np.array(camera['focus'])-camera['zoom']*forward
+    th=math.tan(math.radians(camera['fov'])/2)
+    full=(1.25+1.0)*max(dims[0],dims[2])
+    center=cells+0.5
+    seen=np.zeros(len(cells),bool)
+    resident=np.zeros((len(cells),4),bool)
+    first=np.zeros(4,int)
+    draws=np.zeros(4,int)
+    cube_count=quad_count=0
+    # Bound laps by the same fully hazed ground distance the default app uses.
+    ranges=[range(math.floor((eye[a]-full)/dims[a]),math.ceil((eye[a]+full)/dims[a])+1) for a in (0,2)]
+    for ix in ranges[0]:
+        for iz in ranges[1]:
+            rel=center+[ix*dims[0],0,iz*dims[2]]-eye
+            d=rel@forward
+            visible=(d>=0.25)&(d<=camera['zoom']+1200)&(abs(rel@right)<=d*th*16/9)&(abs(rel@up)<=d*th)&(np.hypot(rel[:,0],rel[:,2])<full)
+            if not visible.any():
+                continue
+            ids=np.flatnonzero(visible)
+            # target = pixel width of one level cube. No previous LOD or cross-fade.
+            ideal=np.log2(target*2*th*d[ids]*8/1080)
+            lod=np.floor(np.clip(ideal,0,3)+0.5).astype(int)
+            draws+=np.bincount(lod,weights[ids],minlength=4).astype(int)
+            if ix==0 and iz==0:
+                first=np.bincount(lod,weights[ids],minlength=4).astype(int)
+            if cubes is not None:
+                cube_count+=int(cubes[ids,lod].sum())
+                quad_count+=int(quads[ids,lod].sum())
+            seen[ids]=True
+            resident[ids,lod]=True
+    result=dict(first_lap=first.tolist(),copies=draws.tolist(),unique_faces=int(weights[seen].sum()))
+    if cubes is not None:
+        result.update(cubes=cube_count,quads=quad_count,held_cubes=int(cubes[resident].sum()),
+                      held_quad_bytes=int(8*quads[resident].sum()),fine_quad_bytes=int(8*(quads[:,:3]*resident[:,:3]).sum()))
+    return result
+
+
+def main():
+    save,cameras=map(Path,sys.argv[1:3])
+    front,dims=front_cells(save)
+    cubes=quads=None
+    if len(sys.argv)>3:
+        geometry=np.concatenate([np.loadtxt(p,delimiter=',',dtype=np.int64,ndmin=2) for p in sys.argv[3:]])
+        cells=geometry[:,:3]
+        cubes,quads=geometry[:,3::2],geometry[:,4::2]
+        assert sum(front.values())==sum(front.get(tuple(p),0) for p in cells)
+        assert len(set(map(tuple,cells)))==len(cells)
+    else:
+        cells=np.array(list(front))
+    weights=np.array([front.get(tuple(p),0) for p in cells])
+    report=dict(covered_faces=int(weights.sum()),front_cells=len(front))
+    if cubes is not None:
+        report.update(all_cubes=cubes.sum(axis=0).tolist(),all_quads=quads.sum(axis=0).tolist())
+    for name,cam in json.loads(cameras.read_text()).items():
+        report[name]={scale:classify(cam,cells,dims,target,weights,cubes,quads) for scale,target in [('normal',4),('fine',2)]}
+    print(json.dumps(report,indent=2))
+
+
+if __name__=='__main__':
+    main()
