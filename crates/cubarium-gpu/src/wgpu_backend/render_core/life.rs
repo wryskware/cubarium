@@ -167,6 +167,16 @@ pub(super) fn storage_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
+fn figure_data_layout(gpu: &Gpu) -> wgpu::BindGroupLayout {
+    layout(gpu, "figure data", &(0..5).map(|binding| {
+        let mut entry = storage_entry(binding);
+        if matches!(binding, 0 | 1 | 4) {
+            entry.visibility |= wgpu::ShaderStages::COMPUTE;
+        }
+        entry
+    }).collect::<Vec<_>>())
+}
+
 pub(super) fn texture_entry(binding: u32, sample_type: wgpu::TextureSampleType, multisampled: bool) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
@@ -640,6 +650,94 @@ pub(super) struct CoreTargets<'a> {
     pub generation: u64,
 }
 
+#[derive(Clone)]
+struct FigureCubePipelines {
+    compute: wgpu::ComputePipeline,
+    compute_layout: wgpu::BindGroupLayout,
+    images_layout: wgpu::BindGroupLayout,
+    layer: wgpu::RenderPipeline,
+    counted: wgpu::RenderPipeline,
+}
+
+struct FigureCubeFrame {
+    offsets: Vec<u32>,
+    images: wgpu::BindGroup,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_cube_sun(
+    gpu: &Gpu,
+    encoder: &mut wgpu::CommandEncoder,
+    pipes: &FigureCubePipelines,
+    answers: &mut Option<wgpu::Buffer>,
+    world: &wgpu::BindGroup,
+    data: &wgpu::BindGroup,
+    camera: &wgpu::BindGroup,
+    depth: &wgpu::TextureView,
+    tiles: usize,
+    draws: impl Iterator<Item = (u32, u32, u32)>,
+) -> Option<FigureCubeFrame> {
+    const GROUP: u32 = 64;
+    let limits = gpu.device.limits();
+    // The per-draw offset travels in a float immediate, exactly up to 2^24.
+    let byte_limit = u64::from(limits.max_storage_buffer_binding_size).min(limits.max_buffer_size).min(4 * (1 << 24));
+    let mut offsets = vec![0; tiles];
+    let mut jobs = Vec::new();
+    let mut end = 0u32;
+    for (tile, first, count) in draws {
+        offsets[tile as usize] = end;
+        end = end.checked_add(count)?;
+        if u64::from(end) * 4 > byte_limit { return None; }
+        for start in (0..count).step_by(GROUP as usize) {
+            jobs.push([tile, first + start, (count - start).min(GROUP), offsets[tile as usize] + start]);
+        }
+    }
+    if jobs.is_empty() { return None; }
+    let job_bytes = bytemuck::cast_slice(&jobs);
+    let groups = limits.max_compute_workgroups_per_dimension;
+    let gx = (jobs.len() as u32).min(groups);
+    let gy = (jobs.len() as u32).div_ceil(gx);
+    if gy > groups || job_bytes.len() as u64 > byte_limit { return None; }
+    let needed = u64::from(end) * 4;
+    if answers.as_ref().is_none_or(|buffer| buffer.size() < needed) {
+        *answers = Some(gpu.buffer(&wgpu::BufferDescriptor {
+            label: Some("core animal sun answer cache"),
+            size: needed.next_power_of_two().min(byte_limit),
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        }));
+    }
+    let answers = answers.as_ref().unwrap();
+    let jobs = gpu.buffer(&wgpu::BufferDescriptor {
+        label: Some("core animal sun workgroups"),
+        size: job_bytes.len() as u64,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    gpu.queue.write_buffer(&jobs, 0, job_bytes);
+    let compute = group(gpu, "core animal sun writes", &pipes.compute_layout, &[
+        (18, answers.as_entire_binding()),
+        (19, jobs.as_entire_binding()),
+    ]);
+    {
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("core animal sun per cube"),
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(&pipes.compute);
+        pass.set_bind_group(0, world, &[0]);
+        pass.set_bind_group(1, data, &[]);
+        pass.set_bind_group(2, camera, &[]);
+        pass.set_bind_group(3, &compute, &[]);
+        pass.dispatch_workgroups(gx, gy, 1);
+    }
+    let images = group(gpu, "core animal sun reads", &pipes.images_layout, &[
+        (16, wgpu::BindingResource::TextureView(depth)),
+        (17, answers.as_entire_binding()),
+    ]);
+    Some(FigureCubeFrame { offsets, images })
+}
+
 pub(super) struct Life {
     world_size: (u32, u32, u32),
     /// WRAP-RENDER: the world wraps in z too (a torus): laps both ways, the ≥ 1 px rule.
@@ -664,6 +762,9 @@ pub(super) struct Life {
     bricks: (wgpu::TextureView, wgpu::TextureView),
     sky_cut_gen: u64,
     fig_layer: wgpu::RenderPipeline,
+    fig_count_layer: wgpu::RenderPipeline,
+    fig_cubes: FigureCubePipelines,
+    fig_cube_answers: Option<wgpu::Buffer>,
     fig_composite: wgpu::RenderPipeline,
     fig_images_layout: wgpu::BindGroupLayout,
     comp_layout: wgpu::BindGroupLayout,
@@ -860,6 +961,8 @@ pub(super) struct LifePipelines {
     fig_images_layout: wgpu::BindGroupLayout,
     comp_layout: wgpu::BindGroupLayout,
     fig_layer: wgpu::RenderPipeline,
+    fig_count_layer: wgpu::RenderPipeline,
+    fig_cubes: FigureCubePipelines,
     fig_composite: wgpu::RenderPipeline,
     plant: Option<PlantPipelines>,
 }
@@ -948,8 +1051,25 @@ impl LifePipelines {
                     source: wgpu::ShaderSource::Wgsl(source.as_str().into()),
                 });
                 // The figure pass's data layout (`geometry::Figures`), shared through the cache.
-                let data_layout = layout(gpu, "figure data", &(0..5).map(storage_entry).collect::<Vec<_>>());
+                let data_layout = figure_data_layout(gpu);
                 let fig_images_layout = layout(gpu, "core animal images", &[texture_entry(16, T::Float { filterable: false }, false)]);
+                let cube_storage = |binding, visibility, read_only| wgpu::BindGroupLayoutEntry {
+                    binding, visibility,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                };
+                let cube_images_layout = layout(gpu, "core animal images (per cube)", &[
+                    texture_entry(16, T::Float { filterable: false }, false),
+                    cube_storage(17, wgpu::ShaderStages::FRAGMENT, true),
+                ]);
+                let cube_compute_layout = layout(gpu, "core animal sun answers", &[
+                    cube_storage(18, wgpu::ShaderStages::COMPUTE, false),
+                    cube_storage(19, wgpu::ShaderStages::COMPUTE, true),
+                ]);
                 let comp_layout = layout(gpu, "core animal composite", &[
                     texture_entry(20, T::Float { filterable: false }, true),
                     texture_entry(21, T::Uint, true),
@@ -961,17 +1081,30 @@ impl LifePipelines {
                     texture_entry(27, T::Float { filterable: false }, true),
                     texture_entry(28, T::Float { filterable: false }, true),
                 ]);
-                let fig_layer = render_pipeline(
+                let layer = |label, fragment, images, fs_constants: &[(&str, f64)]| render_pipeline(
                     gpu,
-                    "core animal layer",
-                    &[Some(world_layout), Some(&data_layout), Some(&cam_layout), Some(&fig_images_layout)],
+                    label,
+                    &[Some(world_layout), Some(&data_layout), Some(&cam_layout), Some(images)],
                     32,
                     (&module, "rcFigVert", &constants),
-                    (&module, "rcFigFrag", &constants),
+                    (&module, fragment, fs_constants),
                     &[plain(F::Rgba16Float), plain(F::R32Uint), plain(F::Rgba16Float)],
                     true,
                     FIG_SAMPLES,
                 );
+                let fig_layer = layer("core animal layer", "rcFigFrag", &fig_images_layout, &constants);
+                let fig_count_layer = layer("core animal layer (counting)", "rcFigFragCount", &fig_images_layout, &constants);
+                let mut cached_constants = constants.clone();
+                cached_constants.push(("FIG_CACHED_SUN", 1.0));
+                let fig_cubes = FigureCubePipelines {
+                    compute: compute_pipeline(gpu, "core animal sun per cube",
+                        &[Some(world_layout), Some(&data_layout), Some(&cam_layout), Some(&cube_compute_layout)],
+                        &module, "rcFigCubeSun", &constants),
+                    layer: layer("core animal layer (per cube)", "rcFigCachedFrag", &cube_images_layout, &cached_constants),
+                    counted: layer("core animal layer (per cube, counting)", "rcFigCachedFragCount", &cube_images_layout, &cached_constants),
+                    images_layout: cube_images_layout,
+                    compute_layout: cube_compute_layout,
+                };
                 let fig_composite = render_pipeline(
                     gpu,
                     "core animal composite",
@@ -983,7 +1116,7 @@ impl LifePipelines {
                     false,
                     1,
                 );
-                Ok((data_layout, fig_images_layout, comp_layout, fig_layer, fig_composite))
+                Ok((data_layout, fig_images_layout, comp_layout, fig_layer, fig_count_layer, fig_composite, fig_cubes))
             })
         };
 
@@ -1001,7 +1134,7 @@ impl LifePipelines {
             };
             (animals, plant)
         });
-        let (data_layout, fig_images_layout, comp_layout, fig_layer, fig_composite) = animals?;
+        let (data_layout, fig_images_layout, comp_layout, fig_layer, fig_count_layer, fig_composite, fig_cubes) = animals?;
         let plant = plant?;
         Ok(Self {
             cam_layout,
@@ -1009,6 +1142,8 @@ impl LifePipelines {
             fig_images_layout,
             comp_layout,
             fig_layer,
+            fig_count_layer,
+            fig_cubes,
             fig_composite,
             plant,
         })
@@ -1120,6 +1255,9 @@ impl Life {
             bricks,
             sky_cut_gen,
             fig_layer: pipes.fig_layer.clone(),
+            fig_count_layer: pipes.fig_count_layer.clone(),
+            fig_cubes: pipes.fig_cubes.clone(),
+            fig_cube_answers: None,
             fig_composite: pipes.fig_composite.clone(),
             fig_images_layout: pipes.fig_images_layout.clone(),
             comp_layout: pipes.comp_layout.clone(),
@@ -1235,6 +1373,7 @@ impl Life {
     pub(super) fn release_targets(&mut self) {
         self.targets = None;
         self.hw_images = None;
+        self.fig_cube_answers = None;
     }
 
     /// FREE-CAM-OOM: draw the plants' visibility at no more than `cap` samples an axis
@@ -1600,6 +1739,7 @@ impl Life {
         size: (u32, u32),
         core: CoreTargets<'_>,
         hw: Option<PlantHw<'_>>,
+        figure_sun: super::FigureSun,
         mut mark: impl FnMut(&mut wgpu::CommandEncoder, u32),
     ) {
         self.ensure_targets(gpu, size, &core);
@@ -1864,6 +2004,20 @@ impl Life {
             if let Some(f) = &fine {
                 gpu.queue.write_buffer(&self.fig_buffers[1], (packed.figs.len() * 48) as u64, f.fig_bytes());
             }
+            let cubes = if figure_sun == super::FigureSun::PerCube {
+                let draws: Vec<_> = packed.core_draws().filter_map(|(tile, first, count, fig, b)| {
+                    (count != 0 && [draw_a, draw_b][usize::from(b)]
+                        && !fine.as_ref().is_some_and(|f| f.hides(packed.core_frame_index(fig)))
+                        && self.tile_laps(view, &fig_laps, packed.reach.get(tile as usize).copied()).next().is_some())
+                        .then_some((tile, first, count))
+                }).collect();
+                record_cube_sun(gpu, encoder, &self.fig_cubes, &mut self.fig_cube_answers, world,
+                    &self.fig_data, &self.cam_group, if occluded { &t.occluder.view } else { core.depth },
+                    packed.tiles.len(), draws.into_iter())
+            } else {
+                None
+            };
+            mark(encoder, 6);
             let (ox, oy) = t.b_origin;
             for (layer, b, origin, draw) in [(&t.a, false, t.a_origin, draw_a), (&t.b, true, t.b_origin, draw_b)] {
                 if !draw {
@@ -1882,11 +2036,17 @@ impl Life {
                 // The screen viewport shifted to the layer's origin; fragments add the
                 // same offset when reading the full-screen occluder.
                 pass.set_viewport(-(origin.0 as f32), -(origin.1 as f32), size.0 as f32, size.1 as f32, 0.0, 1.0);
-                pass.set_pipeline(&self.fig_layer);
+                let (layer_pipeline, images) = if let Some(cubes) = &cubes {
+                    (if self.counts.on() { &self.fig_cubes.counted } else { &self.fig_cubes.layer }, &cubes.images)
+                } else {
+                    (if self.counts.on() { &self.fig_count_layer } else { &self.fig_layer },
+                        if occluded { &t.fig_images } else { &t.fig_images_core })
+                };
+                pass.set_pipeline(layer_pipeline);
                 pass.set_bind_group(0, world, &[0]);
                 pass.set_bind_group(1, &self.fig_data, &[]);
                 pass.set_bind_group(2, &self.cam_group, &[]);
-                pass.set_bind_group(3, if occluded { &t.fig_images } else { &t.fig_images_core }, &[]);
+                pass.set_bind_group(3, images, &[]);
                 drew.figure_laps = fig_laps.len() as u32;
                 for (tile, first, count, fig, is_b) in packed.core_draws() {
                     if is_b != b || count == 0 || fine.as_ref().is_some_and(|f| f.hides(packed.core_frame_index(fig))) {
@@ -1899,7 +2059,8 @@ impl Life {
                         drew.figure_instances += u64::from(count);
                         let push = FigurePush {
                             k: [tile as i32, fig as i32, lap, lap_z],
-                            atlas: [origin.0 as f32, origin.1 as f32, 0.0, 0.0],
+                            atlas: [origin.0 as f32, origin.1 as f32,
+                                cubes.as_ref().map_or(0, |c| c.offsets[tile as usize]) as f32, 0.0],
                         };
                         pass.set_immediates(0, bytemuck::bytes_of(&push));
                         pass.draw(0..36, first..first + count);
@@ -1925,6 +2086,8 @@ impl Life {
             };
             pass.set_immediates(0, bytemuck::bytes_of(&push));
             pass.draw(0..3, 0..1);
+        } else {
+            mark(encoder, 6);
         }
         mark(encoder, 1);
         if let (Some(count), Some(writes)) = (counting, writes) {

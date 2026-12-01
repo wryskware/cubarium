@@ -48,6 +48,7 @@ const TERRAIN: CoreLook = CoreLook {
     water_screen: None,
     water_weather: None,
     sun: SunPath::March,
+    figure_sun: cubarium_gpu::wgpu_backend::render_core::FigureSun::March,
 };
 
 fn median(mut v: Vec<f64>) -> f64 {

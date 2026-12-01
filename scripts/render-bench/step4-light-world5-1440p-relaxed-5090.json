@@ -1,0 +1,47 @@
+{
+  "kind": "command",
+  "name": "step4-light-world5-1440p-relaxed-5090",
+  "gpu": "5090",
+  "vram_gb": 8,
+  "threads": 12,
+  "l3": true,
+  "mem_gb": 24,
+  "local_only": true,
+  "timeout_h": 2,
+  "timing_max_min": 30,
+  "cwd": ".",
+  "env": {
+    "MESA_VK_DEVICE_SELECT": "10de:2b85!",
+    "CUBARIUM_GPU": "5090",
+    "STEP4_LIGHT_GPU": "5090",
+    "STEP4_LIGHT_SIZE": "2560x1440",
+    "STEP4_LIGHT_ARMS": "lit,plants_1x,plant_box_light,terrain_cap,no_fine,relaxed,relaxed_no_plant_shade"
+  },
+  "argv": [
+    "python3",
+    "scripts/render-bench/step4-light-world5.py",
+    "ready",
+    "{out}/world5",
+    "--binary",
+    "{bin}"
+  ],
+  "timing": [
+    "python3",
+    "scripts/render-bench/step4-light-world5.py",
+    "run",
+    "{out}/world5",
+    "--binary",
+    "{bin}"
+  ],
+  "binary": {
+    "tree": ".",
+    "commit": "HEAD",
+    "name": "hosted_vram",
+    "package": "cubarium",
+    "example": "hosted_vram",
+    "features": [
+      "rtx"
+    ]
+  },
+  "done_marker": "world5/light.json"
+}
