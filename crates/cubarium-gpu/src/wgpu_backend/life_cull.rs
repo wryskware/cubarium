@@ -124,7 +124,11 @@ impl LifeCull {
                 source: wgpu::ShaderSource::Wgsl(src.to_owned().into()),
             })
         };
-        let cull = module("life cull", include_str!("../../shaders/life_cull.wgsl"));
+        // PLANT-WHY: a probe's edits (none unless `CUBARIUM_PLANT_WHY` names one).
+        let source = crate::wgpu_backend::render_core::plant_why::PlantWhy::get()
+            .edit_cull(include_str!("../../shaders/life_cull.wgsl"))
+            .expect("the plant cull's probe edits");
+        let cull = module("life cull", &source);
         let scan = module("life scan", include_str!("../../shaders/life_scan.wgsl"));
         let make = |module: &wgpu::ShaderModule, entry: &str| {
             crate::pipeline_cache::compute_pipeline(

@@ -41,6 +41,7 @@ pub mod life;
 mod layer_b;
 pub mod particles;
 pub mod plant_cull;
+pub mod plant_why;
 mod plant_replay;
 pub use plant_replay::PlantReplay;
 pub mod plan;
@@ -563,6 +564,16 @@ pub struct WorkCounts {
     pub plant_texels: u32,
     pub plant_suns: u32,
     pub plant_shown: u32,
+    /// PLANT-WHY: the instances each lap's draw asked for (the first 16 laps), the light jobs
+    /// the plan listed (before the room's cap), the job pass's sun queries (of `plant_suns`;
+    /// the rest are the shade's own), and the texels the shade lit itself (no room for jobs).
+    pub plant_instances_by_lap: [u32; 16],
+    pub plant_jobs_listed: u32,
+    pub plant_job_suns: u32,
+    pub plant_self_lit: u32,
+    /// PLANT-WHY: the visibility pass's pipeline statistics as the timed frames draw it
+    /// (`None` where the device has no statistics queries or the plants are not fed).
+    pub plant_stats: Option<plant_why::PlantStats>,
     /// Body-cube fragment invocations in the counted raster, and their direct sun lookups.
     /// A shaded rim can ask alongside the face. Fine models use a separate raster.
     pub figure_frags: u32,
@@ -2190,8 +2201,10 @@ impl RenderCore {
         let laps = self.mesh.as_ref().map_or((0, 0), |m| m.last_laps);
         let mut life = self.life.last_draws;
         life.plant_cells += p[12];
-        life.plant_instances += p[16..32].iter().copied().map(u64::from).sum::<u64>()
+        let fed = p[16..32].iter().copied().map(u64::from).sum::<u64>()
             + u64::from(life.plant_laps.saturating_sub(16)) * u64::from(p[12]);
+        life.plant_instances += fed;
+        life.plant_vertices += fed * u64::from(p[life::PLANT_VERTICES_SLOT]);
         Ok(WorkCounts {
             main: m[0],
             listed: m[1],
@@ -2225,6 +2238,11 @@ impl RenderCore {
             plant_texels: p[5],
             plant_suns: p[6],
             plant_shown: p[7],
+            plant_instances_by_lap: p[16..32].try_into().expect("16 lap slots"),
+            plant_jobs_listed: p[32],
+            plant_job_suns: p[33],
+            plant_self_lit: p[34],
+            plant_stats: self.life.vis_stats(gpu)?,
             figure_frags: p[8],
             figure_suns: p[9],
             figure_cube_suns: p[10],

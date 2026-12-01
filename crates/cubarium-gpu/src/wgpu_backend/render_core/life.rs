@@ -86,7 +86,7 @@ pub fn plant_source_for(feed_life: bool) -> Result<String> {
     } else {
         include_str!("../../../shaders/rcore_plant_stamped.wgsl").to_owned()
     };
-    Ok(format!(
+    let source = format!(
         "{}\n{}\n{}\n{}\n{}\n{}\n{}",
         shader::compose("voxel.wgsl")?,
         regrouped(true),
@@ -95,7 +95,9 @@ pub fn plant_source_for(feed_life: bool) -> Result<String> {
         PLANT_ID,
         PLANT,
         cells
-    ))
+    );
+    // PLANT-WHY: a probe's edits (none unless `CUBARIUM_PLANT_WHY` names one).
+    super::plant_why::PlantWhy::get().edit_plant(source)
 }
 
 /// The laps of the ring (`k`: x in `k W .. (k + 1) W`) whose cells the view's rays can meet
@@ -792,6 +794,11 @@ pub(super) struct Life {
     /// MODELS-SHADOW: the core's fine sun buffer the camera group binds.
     extra: wgpu::Buffer,
     vis_count: Option<VisibilityCount>,
+    /// PLANT-WHY: a counted frame's pipeline statistics of the plant visibility pass as the
+    /// timed frames draw it (made when counting first starts, where the device has them), and
+    /// whether the last frame wrote them.
+    vis_stats: Option<super::plant_why::VisStats>,
+    stats_drawn: bool,
     pub(super) last_draws: LifeDraws,
     /// FAR-512: the hardware plant shade's group 3, for (structures, targets) `.0` and the
     /// shade's layout `.1` (WARM-KEY-FIX: a set of hardware sun pipelines compiled apart).
@@ -821,6 +828,9 @@ pub(super) struct Life {
     pub(super) cull_life: bool,
 }
 
+/// PLANT-WHY: the plant counter slot holding the instances' vertex count (`indirect_word`).
+pub(super) const PLANT_VERTICES_SLOT: usize = 35;
+
 /// FAR-512: voxels past a figure tile's sphere its cells may still be drawn (the pose's settle
 /// and breath, a rigged part's bones), when a lap's draws are culled.
 const FIGURE_CULL_MARGIN: f32 = 16.0;
@@ -833,6 +843,10 @@ pub struct LifeDraws {
     pub plant_cells: u32,
     pub plant_laps: u32,
     pub plant_instances: u64,
+    /// PLANT-WHY: the visibility pass's draws (one an indirect draw a lap under `FEED_LIFE`)
+    /// and the vertices they ask for (instances times each instance's vertices).
+    pub plant_draws: u32,
+    pub plant_vertices: u64,
     /// The animals: laps, draws and instances (figure parts) drawn in all.
     pub figure_laps: u32,
     pub figure_draws: u32,
@@ -1006,7 +1020,12 @@ impl LifePipelines {
                     64,
                     (&module, "rcPlantVert", &constants),
                     (&module, "rcPlantVis", &constants),
-                    &[plain(F::Rg32Uint)],
+                    // PLANT-WHY: no sample words under the depth-only probe.
+                    &[Some(wgpu::ColorTargetState {
+                        format: F::Rg32Uint,
+                        blend: None,
+                        write_mask: super::plant_why::PlantWhy::get().sample_writes(),
+                    })],
                     true,
                     1,
                 );
@@ -1276,6 +1295,8 @@ impl Life {
             counts,
             extra: extra.clone(),
             vis_count: None,
+            vis_stats: None,
+            stats_drawn: false,
             last_draws: LifeDraws::default(),
             hw_images: None,
             serial: 0,
@@ -1577,7 +1598,17 @@ impl Life {
         if on && self.vis_count.is_none() {
             if let Some(pl) = &self.plant {
                 self.vis_count = Some(VisibilityCount::new(gpu, pl));
+                self.vis_stats = super::plant_why::VisStats::new(gpu);
             }
+        }
+    }
+
+    /// PLANT-WHY: the last counted frame's plant visibility statistics, where it drew them
+    /// (a device with pipeline statistics, plants under `FEED_LIFE`); waits on the GPU.
+    pub(super) fn vis_stats(&self, gpu: &Gpu) -> Result<Option<super::plant_why::PlantStats>> {
+        match (&self.vis_stats, self.stats_drawn) {
+            (Some(stats), true) => stats.read(gpu).map(Some),
+            _ => Ok(None),
         }
     }
 
@@ -1828,8 +1859,14 @@ impl Life {
         ];
         let vis_targets = &colour[..if counting.is_some() { 2 } else { 1 }];
 
-        // The plants.
+        // The plants. PLANT-WHY: the probe, and the wrap copy holding the eye.
+        let why = super::plant_why::PlantWhy::get();
+        let eye_lap = (
+            (view.eye[0] / w as f32).floor() as i32,
+            if self.wrap_z { (view.eye[2] / d as f32).floor() as i32 } else { 0 },
+        );
         let mut occluded = false;
+        let mut stats_drawn = false;
         if let (Some(pl), Some(((data, compute), ld))) = (&self.plant, &feed) {
             // RF-LIFE: every cell the expansion wrote, its count on the GPU (`LifeDraw::args`),
             // on each lap the view sees; RF-SWITCH: each lap's culled list where the cull ran.
@@ -1846,20 +1883,13 @@ impl Life {
                     size.1 as f32,
                 ],
             };
-            {
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("core plant visibility"),
-                    color_attachments: vis_targets,
-                    depth_stencil_attachment: Some(depth_attachment(&t.plant_depth.view)),
-                    ..Default::default()
-                });
-                pass.set_pipeline(counting.map_or(&pl.vis, |c| &c.vis));
-                if let Some(group) = &count_depth { pass.set_bind_group(3, group, &[]); }
-                drew.plant_laps = laps.len() as u32;
-                pass.set_bind_group(0, world, &[0]);
-                pass.set_bind_group(1, data, &[]);
-                pass.set_bind_group(2, &self.cam_group, &[]);
+            // PLANT-WHY: the laps a probe draws (all of them unless one says otherwise).
+            let drawn: Vec<bool> = laps.iter().map(|&l| why.draws_lap(l, eye_lap, laps)).collect();
+            let draw = |pass: &mut wgpu::RenderPass<'_>| {
                 for (j, &lap) in laps.iter().enumerate() {
+                    if !drawn[j] {
+                        continue;
+                    }
                     let mut p = push(lap);
                     match &culled {
                         Some(c) => {
@@ -1874,12 +1904,54 @@ impl Life {
                         }
                     }
                 }
+            };
+            // PLANT-WHY: a counted frame first draws the pass as the timed frames do (their
+            // pipeline, under a statistics query), then again with the counting build, which
+            // clears and redraws every sample: the same layer.
+            if let Some(stats) = self.vis_stats.as_ref().filter(|_| counting.is_some()) {
+                {
+                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("core plant visibility (statistics)"),
+                        color_attachments: &colour[..1],
+                        depth_stencil_attachment: Some(depth_attachment(&t.plant_depth.view)),
+                        ..Default::default()
+                    });
+                    pass.set_pipeline(&pl.vis);
+                    pass.set_bind_group(0, world, &[0]);
+                    pass.set_bind_group(1, data, &[]);
+                    pass.set_bind_group(2, &self.cam_group, &[]);
+                    stats.begin(&mut pass);
+                    draw(&mut pass);
+                    pass.end_pipeline_statistics_query();
+                }
+                stats.resolve(encoder);
+                stats_drawn = true;
+            }
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("core plant visibility"),
+                    color_attachments: vis_targets,
+                    depth_stencil_attachment: Some(depth_attachment(&t.plant_depth.view)),
+                    ..Default::default()
+                });
+                pass.set_pipeline(counting.map_or(&pl.vis, |c| &c.vis));
+                if let Some(group) = &count_depth { pass.set_bind_group(3, group, &[]); }
+                drew.plant_laps = laps.len() as u32;
+                drew.plant_draws = drawn.iter().filter(|&&d| d).count() as u32;
+                pass.set_bind_group(0, world, &[0]);
+                pass.set_bind_group(1, data, &[]);
+                pass.set_bind_group(2, &self.cam_group, &[]);
+                draw(&mut pass);
             }
             if counting.is_some() {
                 self.counts.indirect_instances(encoder, 12, &ld.args, 0);
                 for j in 0..laps.len().min(super::super::life_feed::CULL_LAPS) {
                     let (args, index) = culled.as_ref().map_or((&ld.args, 0), |c| (&c.args, j));
-                    self.counts.indirect_instances(encoder, 16 + j, args, index);
+                    if drawn[j] {
+                        self.counts.indirect_instances(encoder, 16 + j, args, index);
+                        // PLANT-WHY: each instance's vertices (every lap's draw asks the same).
+                        self.counts.indirect_word(encoder, PLANT_VERTICES_SLOT, args, index, 0);
+                    }
                 }
             }
             mark(encoder, 2);
@@ -1938,6 +2010,9 @@ impl Life {
                     let blocks = plants_in.core_blocks().filter(|_| override_cells.is_none());
                     let (wf, df) = (w as f32, d as f32);
                     for &lap in &laps {
+                        if !why.draws_lap(lap, eye_lap, &laps) {
+                            continue;
+                        }
                         let ranges = match blocks {
                             Some((blocks, sway)) => {
                                 let off = [lap.0 as f32 * wf, 0.0, if wrap_z { lap.1 as f32 * df } else { 0.0 }];
@@ -1955,6 +2030,8 @@ impl Life {
                         pass.set_immediates(0, bytemuck::bytes_of(&push(lap)));
                         for r in ranges {
                             drew.plant_instances += u64::from(r.end - r.start);
+                            drew.plant_vertices += 36 * u64::from(r.end - r.start);
+                            drew.plant_draws += 1;
                             pass.draw(0..36, r);
                         }
                     }
@@ -2108,6 +2185,7 @@ impl Life {
         }
         self.counts.finish(encoder);
         self.last_draws = drew;
+        self.stats_drawn = stats_drawn;
     }
 }
 

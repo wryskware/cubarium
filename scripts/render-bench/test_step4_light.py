@@ -250,3 +250,37 @@ class Names(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class PlantWhyRounds(unittest.TestCase):
+    """PLANT-WHY: the probe arms name their probe to the binary, and interleaved rounds reduce
+    to each arm's median (hand-worked: medians of three rounds, lit minus the arm)."""
+
+    def test_a_probe_arm_names_its_probe_and_the_others_name_none(self):
+        with tempfile.TemporaryDirectory() as temp, mock.patch.object(bench.subprocess, 'run',
+                                                                      return_value=mock.Mock(returncode=0)) as run:
+            out = Path(temp)
+            for arm in ('pw_no_sun', 'lit'):
+                bench.measure(out, arm, out / 'c.toml', out)
+            probe, lit = [call.kwargs['env'] for call in run.call_args_list]
+            self.assertEqual(probe['CUBARIUM_PLANT_WHY'], 'no_sun')
+            self.assertNotIn('CUBARIUM_PLANT_WHY', {k: v for k, v in lit.items() if k not in os.environ})
+            self.assertEqual(lit.get('CUBARIUM_PLANT_WHY'), os.environ.get('CUBARIUM_PLANT_WHY'))
+
+    def test_rounds_alternate_and_reduce_to_medians(self):
+        self.assertEqual(bench.round_order(('a', 'b', 'c'), 0), ('a', 'b', 'c'))
+        self.assertEqual(bench.round_order(('a', 'b', 'c'), 1), ('c', 'b', 'a'))
+        arms = ('lit', 'pw_tiny_prims')
+        with tempfile.TemporaryDirectory() as temp:
+            out = Path(temp)
+            for i, (lit, probe) in enumerate([(10.0, 6.0), (12.0, 8.0), (11.0, 4.0)], 1):
+                here = out / f'round{i}'
+                here.mkdir()
+                write_arm(here, 'lit', lit, {'free_plant_vis': lit})
+                write_arm(here, 'pw_tiny_prims', probe, {'free_plant_vis': probe})
+            bench.main(['rounds', temp, '--arms', ','.join(arms)])
+            summary = json.loads((out / 'rounds.json').read_text())
+            self.assertEqual(summary['rounds'], 3)
+            self.assertEqual(summary['arms']['lit']['frame_gpu_ms'], {'median': 11.0, 'low': 10.0, 'high': 12.0})
+            self.assertEqual(summary['arms']['pw_tiny_prims']['passes']['free_plant_vis']['median'], 6.0)
+            self.assertEqual(summary['lit_minus_arm_ms']['pw_tiny_prims']['free_plant_vis'], 5.0)
