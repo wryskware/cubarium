@@ -252,6 +252,7 @@ impl Driver {
             self.waiting = true;
             let mut fresh = Box::<PackSnapshot>::default();
             sides.fresh_copier.fill_live_scene(&view, &sim.flora, &sim.fauna, &mut sides.fresh_feed, &mut fresh);
+            fresh.generation = self.generation;
             let now = sim.k as f64 * 0.05;
             let want = text(sides.fresh_enc.encode_snapshot(&mut fresh, now), &mut sides.fresh_stamps);
             self.want.push_back((want, now, format!("{label} version {}", self.version)));
@@ -268,12 +269,13 @@ impl Driver {
     }
 }
 
-/// The schedule: two buffers made, then the older left spare for 0, 1, 3, 9, 30 and 60
-/// versions before it is claimed, light retries, and owed periods.
+/// The schedule: two buffers made, then the older left spare for 0 to 60 versions before it is
+/// claimed (short gaps often, so some fall between two log restarts and come forward by the
+/// change list), light retries, and owed periods.
 fn schedule() -> Vec<Pack> {
     use Pack::*;
     let mut p = vec![S, F];
-    for gap in [0usize, 1, 3, 9, 30, 60] {
+    for gap in [0usize, 1, 3, 9, 2, 4, 30, 2, 5, 3, 60, 2, 4, 7, 2, 3] {
         p.extend(std::iter::repeat_n(F, gap));
         p.extend([S, H]);
     }
@@ -301,9 +303,10 @@ fn a_buffer_left_spare_for_many_versions_is_brought_forward_exactly() {
         assert!(old_ages.iter().any(|&a| a >= 60), "fixture: a buffer sat spare 60 versions ({old_ages:?})");
         assert!(old_ages.iter().filter(|&&a| (2..20).contains(&a)).count() >= 3, "fixture: buffers a few versions old ({old_ages:?})");
         if crate::sink::gpu::pack_timer::enabled() {
-            assert!(d.reuses.iter().any(|r| r.0 >= 2 && r.1), "fixture: a stale buffer came forward by the change list ({:?})", d.reuses);
+            let listed = d.reuses.iter().filter(|r| r.0 >= 2 && r.1).count();
+            assert!(listed >= 3, "fixture: stale buffers came forward by the change list ({listed}: {:?})", d.reuses);
         }
-        eprintln!("threads {threads}: {} versions, {} packed, reuses (age, listed) {:?}", d.version, d.packed, d.reuses);
+        eprintln!("threads {threads}: {} versions, {} packed, stale reuses (age, listed) {:?}", d.version, d.packed, d.reuses.iter().filter(|r| r.0 >= 2).collect::<Vec<_>>());
 
         // A load while the old world's buffers are both spare (the pack ended what it held; a
         // post of the old world still waiting is refused as stale by its generation).

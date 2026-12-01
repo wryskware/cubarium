@@ -42,10 +42,10 @@ fn the_column_compare_over_two_mask_words_sends_every_flood_and_drying() {
     // Floods: the film at row 128 over the second run (z 4..8), the shaft's bottom.
     for z in 4..c.depth {
         for x in 0..c.width {
-            pour(&mut w, i64::from(x), 129, z, 0.4);
+            pour(&mut w, i64::from(x), 129, z, 0.2);
         }
     }
-    pour(&mut w, 3, 100, 1, 0.5);
+    pour(&mut w, 3, 1, 1, 0.5);
     water::step(&mut w, 1);
     let v = w.view();
     let film = (0..c.width).filter(|&x| v.free[c.index(i64::from(x), 128, 5)] > 0.0).count();
@@ -56,12 +56,14 @@ fn the_column_compare_over_two_mask_words_sends_every_flood_and_drying() {
         water::step(&mut w, 1);
         tap.post(&w, &format!("settling {i}"));
     }
-    // Drying: the film soaks into the soil under it.
-    water::infiltrate(&mut w, 1.0, 1);
-    water::infiltrate(&mut w, 1.0, 1);
-    let v = w.view();
-    let dry = (4..c.depth).all(|z| (0..c.width).all(|x| v.free[c.index(i64::from(x), 128, z)] == 0.0));
-    assert!(dry, "fixture: the film soaked away");
+    // Drying: the film soaks into the soil under it (0.2 of a cell fits in its top layer).
+    let film_dry = |w: &World| (4..c.depth).all(|z| (0..c.width).all(|x| w.view().free[c.index(i64::from(x), 128, z)] == 0.0));
+    let mut soaks = 0;
+    while !film_dry(&w) && soaks < 200 {
+        water::infiltrate(&mut w, 1.0, 1);
+        soaks += 1;
+    }
+    assert!(film_dry(&w), "fixture: the film soaked away ({soaks} seconds)");
     let dried = column_posts(&mut tap, &w, "the second run dried");
     assert!(flooded && dried, "fixture: the column path ran on the flood ({flooded}) and on the drying ({dried})");
 }
