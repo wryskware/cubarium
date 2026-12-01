@@ -941,3 +941,23 @@ fn generated_forests_match_main_at_near_middle_and_far_zoom() {
     }
     audit.finish();
 }
+
+#[test]
+fn census_classifies_real_cell_edges_in_output_pixels() {
+    let Some(mut audit) = Audit::new() else { return };
+    audit.publish(&[stand(wood([20, 8, 10]), 0.0)]);
+    audit.core.set_counting(&audit.rig.gpu, true);
+    // One full-grown voxel. Supersampling increases the sample count while
+    // the output-pixel footprint stays the one given to the parallel camera.
+    for (voxels_per_pixel, band) in [(1.25, 0), (1.0, 1), (0.4, 2), (0.2, 3)] {
+        let view = parallel(FOCUS, false, voxels_per_pixel);
+        audit.frame(&view);
+        let counts = audit.core.work_counts(&audit.rig.gpu).unwrap();
+        let instances: u32 = counts.plant_census_cells.chunks_exact(4).map(|s| s[band]).sum();
+        assert!(instances > 0);
+        assert_eq!(u64::from(instances), counts.life.plant_instances);
+        let fragments: u32 = counts.plant_census_fragments.chunks_exact(4).map(|s| s[band]).sum();
+        assert_eq!(fragments, counts.plant_frags);
+    }
+    audit.finish();
+}
