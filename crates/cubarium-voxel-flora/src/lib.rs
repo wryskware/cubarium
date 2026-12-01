@@ -152,6 +152,8 @@ mod review_sim_fix_indep_tests;
 #[cfg(test)]
 mod plant_threads_worlds;
 #[cfg(test)]
+mod plant_finish_tests;
+#[cfg(test)]
 mod plant_threads_indep_tests;
 
 use cubarium_voxel::{Material, VoxelView, World};
@@ -6748,11 +6750,17 @@ impl Flora {
         step::begin_planned(self, world, threads)
     }
 
-    /// The plant step's reads: light and the drink's plan. Writes only `step`, which holds
-    /// the layer's sky cache and drink scratch until [`Flora::plan_drink`]. Reads `stands`,
-    /// the config and the world; a caller may read the layer beside it.
+    /// The plant step's reads: light and the drink's plan, then (PLANT-FINISH) the drink's
+    /// split, feed's wants and the film's world reads, which the rest of the step applies.
+    /// Writes only `step`, which holds the layer's sky cache and drink scratch until
+    /// [`Flora::plan_drink`]. Reads the layer, the config and the world; a caller may read
+    /// the layer beside it, and may write none of it until [`Flora::finish_planned`] but
+    /// through [`Flora::plan_drink`].
     pub fn read_planned(&self, step: &mut PlantStep, world: &World, threads: usize) {
-        cubarium_voxel::voxel_phase!(FloraStep, { step.read(self, world, threads) });
+        cubarium_voxel::voxel_phase!(FloraStep, {
+            step.read(self, world, threads);
+            step.plan_ahead(self, world, threads);
+        });
     }
 
     /// The drink planned off the read: each stand's and vine's share credited, the sky

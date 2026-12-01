@@ -232,14 +232,70 @@ pub(crate) fn receivers_among(flora: &Flora, maybe: &[Site]) -> Vec<Site> {
 
 /// One film step. `open` is each [`receivers`] site's sky × canopy transmission, in the
 /// same (site) order; `daylight` the day's share of light the plants use.
+/// **PLANT-FINISH: the film step's reads of the world, ahead of it.** Per receiver site
+/// (`sites`, ascending, the step's `open` in its order): how wet its face is
+/// ([`classify`]), and its four neighbours' spread targets, each the support face the
+/// spread would reach ([`crate::seeds::support_near`]) and how wet that is. Reads only the
+/// world and the config, which nothing in a tick's plant step writes, so the overlapped
+/// tick computes them beside the animals' reads and [`step`] reads them back for the sites
+/// it steps; a site missing here (none, by the step's own lists) is read where it stands.
+#[derive(Debug, Default)]
+pub(crate) struct FilmReads {
+    sites: Vec<Site>,
+    /// `(wet, land capacity per m²)` per site.
+    wet: Vec<(FilmWet, f64)>,
+    /// Per site, per neighbour in [`cubarium_voxel::WrapM::neighbours4`]'s order: `None` for
+    /// no column or no support face, else the face and its `classify`.
+    targets: Vec<[Option<(Site, FilmWet, f64)>; 4]>,
+}
+
+impl FilmReads {
+    pub(crate) fn of(c: &FloraConfig, world: &World, sites: &[Site], threads: usize) -> FilmReads {
+        let view = world.view();
+        let wrap = view.config.wrap();
+        let read = |s: Site| -> ((FilmWet, f64), [Option<(Site, FilmWet, f64)>; 4]) {
+            let wet = classify(&view, c, i64::from(s.x), s.y, s.z);
+            let mut targets = [None; 4];
+            // A dry face is never a source: its neighbours are never read.
+            if wet.0 != FilmWet::Dry {
+                let cols = wrap.neighbours4(s.z as usize * wrap.width as usize + s.x as usize);
+                for (t, col) in targets.iter_mut().zip(cols) {
+                    if col == usize::MAX {
+                        continue;
+                    }
+                    let (x, z) = (col % wrap.width as usize, col / wrap.width as usize);
+                    *t = crate::seeds::support_near(&view, x as i64, z as u32, s.y).map(|to| {
+                        let (w, k) = classify(&view, c, i64::from(to.x), to.y, to.z);
+                        (to, w, k)
+                    });
+                }
+            }
+            (wet, targets)
+        };
+        // Chunks of sites over the pool: the step's receivers are a few hundred to thousands.
+        const PER: usize = 256;
+        let parts = crate::step::par_map(sites.len().div_ceil(PER), threads, |k| {
+            sites[k * PER..((k + 1) * PER).min(sites.len())].iter().map(|&s| read(s)).collect::<Vec<_>>()
+        });
+        let (wet, targets) = parts.into_iter().flatten().unzip();
+        FilmReads { sites: sites.to_vec(), wet, targets }
+    }
+
+    fn at(&self, k: usize, site: Site) -> Option<usize> {
+        (k < self.sites.len() && self.sites[k] == site).then_some(k)
+    }
+}
+
 pub(crate) fn step(
     flora: &mut Flora,
     world: &World,
     open: &[(Site, f64)],
+    reads: Option<&FilmReads>,
     daylight: f64,
     steps: u64,
     act: &crate::spread::Active,
 ) {
+    cubarium_voxel::voxel_seq!(flsp, "film.sites");
     let view = world.view();
     let dt = (steps * FILM_EVERY) as f64 * DT;
     let Flora {
@@ -257,6 +313,10 @@ pub(crate) fn step(
     // spread reads, so its order of application changes no amount.
     let mut before: Vec<(Site, f64)> = Vec::new();
     let mut sources: Vec<(Site, f64)> = Vec::new();
+    // PLANT-FINISH: each source's place in `reads`, when it has one.
+    let mut source_reads: Vec<Option<usize>> = Vec::new();
+    // `reads` is `open`'s sites in `open`'s order, or not used.
+    let reads = reads.filter(|r| r.sites.len() == open.len() && r.sites.iter().zip(open).all(|(a, b)| *a == b.0));
 
     let mut k = 0;
     // A spread step (PLANT-SPREAD) steps its own slice's film: the receivers `open` its prep
@@ -283,7 +343,14 @@ pub(crate) fn step(
         }
         let s = g.site;
         before.push((s, f));
-        let (wet, land_k) = classify(&view, c, i64::from(s.x), s.y, s.z);
+        let pre = reads.and_then(|r| {
+            let at = r.sites.partition_point(|&x| x < s);
+            r.at(at, s)
+        });
+        let (wet, land_k) = match (reads, pre) {
+            (Some(r), Some(at)) => r.wet[at],
+            _ => classify(&view, c, i64::from(s.x), s.y, s.z),
+        };
         let land_cap = land_k * area;
         let depth = match wet {
             FilmWet::Under(d) => Some(d),
@@ -319,6 +386,7 @@ pub(crate) fn step(
         let dry = wet == FilmWet::Dry;
         if !dry {
             sources.push((s, f));
+            source_reads.push(pre);
         }
 
         // ---- upkeep everywhere, death where dry or too deep, and on land-wet ground
@@ -390,26 +458,36 @@ pub(crate) fn step(
     }
 
     // ---- spread, from the step-start film
+    cubarium_voxel::voxel_seq_next!(flsp, "film.spread");
     if !(c.film_spread_per_s > 0.0) || sources.is_empty() {
         return;
     }
     let rate = c.film_spread_per_s * dt;
     let wrap = view.config.wrap();
     let mut moves: Vec<(Site, Site, f64)> = Vec::new();
-    for &(from, f) in &sources {
-        for col in wrap.neighbours4(from.z as usize * wrap.width as usize + from.x as usize) {
-            if col == usize::MAX { continue; }
-            let (x, z) = (col % wrap.width as usize, col / wrap.width as usize);
-            let Some(to) =
-                crate::seeds::support_near(&view, x as i64, z as u32, from.y)
-            else {
+    for (&(from, f), &pre) in sources.iter().zip(&source_reads) {
+        let cols = wrap.neighbours4(from.z as usize * wrap.width as usize + from.x as usize);
+        for (j, col) in cols.into_iter().enumerate() {
+            // The target and its wetness: read ahead (PLANT-FINISH), or here.
+            let target = match (reads, pre) {
+                (Some(r), Some(at)) => r.targets[at][j],
+                _ => {
+                    if col == usize::MAX { continue; }
+                    let (x, z) = (col % wrap.width as usize, col / wrap.width as usize);
+                    crate::seeds::support_near(&view, x as i64, z as u32, from.y).map(|to| {
+                        let (w, k) = classify(&view, c, i64::from(to.x), to.y, to.z);
+                        (to, w, k)
+                    })
+                }
+            };
+            let Some((to, to_wet, to_k)) = target else {
                 continue;
             };
             if to == from {
                 continue;
             }
             // Onto wet-eligible ground, or land-wet ground up to its own capacity.
-            let room = match classify(&view, c, i64::from(to.x), to.y, to.z) {
+            let room = match (to_wet, to_k) {
                 (FilmWet::Under(_), _) => f64::INFINITY,
                 (FilmWet::Land, k) => k * area,
                 (FilmWet::Dry, _) => continue,

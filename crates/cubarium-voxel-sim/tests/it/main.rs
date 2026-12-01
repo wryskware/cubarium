@@ -72,6 +72,7 @@ mod knob_wiring;
 mod load_equal_indep;
 mod map_water;
 mod overlap;
+mod plant_finish_sim_indep;
 mod params;
 mod save_by_name;
 mod save_by_name_indep;
