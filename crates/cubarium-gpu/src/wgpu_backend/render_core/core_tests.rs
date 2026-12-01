@@ -20,6 +20,8 @@ use crate::voxel::{
 use crate::wgpu_backend::Gpu;
 
 mod plant_dispatch;
+mod plant_face_coverage;
+mod plant_visibility;
 mod independent_plant_dispatch;
 mod rf_vram_independent;
 mod life_local_independent;

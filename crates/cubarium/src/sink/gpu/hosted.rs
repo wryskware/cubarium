@@ -3576,6 +3576,17 @@ impl Hosted {
         Ok(Some(([p.width, p.height, p.depth], st.sink.staged_tick(), feed.settled(), bytemuck::cast_slice(&texels).to_vec())))
     }
 
+    /// Headless capture only. Keep the installed renderer locked across both arms so
+    /// neither the simulation nor the presentation worker can advance the adopted feed.
+    pub fn replay_plant_visibility(&self, camera: CoreCamera, look: CoreLook, size: (u32, u32),
+        plant: &str, cull: &str) -> Result<cubarium_gpu::wgpu_backend::render_core::PlantReplay> {
+        let mut guard = self.shared.sink.lock().map_err(|_| anyhow::anyhow!("renderer lock poisoned"))?;
+        let st = guard.as_mut().ok_or_else(|| anyhow::anyhow!("no installed renderer"))?;
+        let sink = &mut st.sink;
+        let (core, _) = sink.core.as_mut().ok_or_else(|| anyhow::anyhow!("no free camera frame"))?;
+        core.replay_plant_visibility(&sink.gpu, &sink.renderer, &camera.view(size), look, size, plant, cull)
+    }
+
     /// The last thing that went wrong, if anything.
     pub fn error(&self) -> Option<String> {
         self.shared.error.lock().ok()?.clone()

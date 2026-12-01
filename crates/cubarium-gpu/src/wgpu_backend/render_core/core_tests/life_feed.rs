@@ -700,7 +700,17 @@ fn the_cull_drops_only_cells_wholly_off_screen_and_the_picture_keeps_every_plant
         let mut core = rig.core();
         core.set_cull_life(on);
         core.set_life_draw(Some(draw.clone()));
+        core.set_counting(&rig.gpu, true);
         shots.push(rig.shot(&mut core, &view, look));
+        let drawn = core.work_counts(&rig.gpu).unwrap().life;
+        assert_eq!(drawn.plant_cells as usize, out.cells.len());
+        let all = u64::from(drawn.plant_laps) * out.cells.len() as u64;
+        if on {
+            assert!(drawn.plant_instances > 0 && drawn.plant_instances < all);
+            assert_eq!(Some(drawn.plant_instances), core.life.culled_cells(&rig.gpu));
+        } else {
+            assert_eq!(drawn.plant_instances, all);
+        }
     }
     rig.no_errors();
     let plants = shots[1].surface.iter().filter(|s| plant_pick_slot(**s).is_some()).count();
