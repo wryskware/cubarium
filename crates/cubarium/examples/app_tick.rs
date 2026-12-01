@@ -198,12 +198,14 @@ fn copy_dir(from: &Path, to: &Path) -> Result<()> {
 struct Holder {
     flora: bool,
     fauna: bool,
+    cover: cubarium_voxel_flora::RenderCover,
     held: Vec<Box<dyn std::any::Any + Send>>,
 }
 
 impl cubarium_session::LoopHook for Holder {
     fn installed(&mut self, _: &cubarium_voxel::World, _: &cubarium_voxel_flora::Flora, _: &cubarium_voxel_fauna::Fauna, _: cubarium_session::HookClock) {
         self.held.clear();
+        self.cover = Default::default();
     }
 
     fn period(&mut self, _: &cubarium_voxel::World, flora: &cubarium_voxel_flora::Flora, fauna: &cubarium_voxel_fauna::Fauna, moved: bool, _: cubarium_session::HookClock) {
@@ -212,7 +214,7 @@ impl cubarium_session::LoopHook for Holder {
         }
         self.held.clear();
         if self.flora {
-            self.held.push(Box::new(flora.shared_cover()));
+            self.held.push(Box::new(self.cover.read(flora)));
             self.held.push(Box::new(flora.shared_burrs()));
         }
         if self.fauna {
@@ -299,7 +301,7 @@ fn main() -> Result<()> {
     let host = if args.no_hook {
         if let Some(h) = &args.hold {
             ensure!(matches!(h.as_str(), "flora" | "fauna" | "all"), "--hold takes flora, fauna or all");
-            session.set_hook(Some(Box::new(Holder { flora: h != "fauna", fauna: h != "flora", held: Vec::new() })));
+            session.set_hook(Some(Box::new(Holder { flora: h != "fauna", fauna: h != "flora", cover: Default::default(), held: Vec::new() })));
         }
         None
     } else {

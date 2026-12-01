@@ -446,6 +446,7 @@ pub struct SnapshotCopier {
     material_feed: MaterialFeed,
     /// STEP3-FLORA: its place in the live flora's change list ([`flora_changes`]).
     flora_track: FloraTrack,
+    render_cover: cubarium_voxel_flora::RenderCover,
 }
 
 /// Every copier's soil copies, numbered from 1 across the process, so a mirror fed by a
@@ -474,6 +475,7 @@ impl SnapshotCopier {
             soil_how: 0.0,
             material_feed: MaterialFeed::new(),
             flora_track: FloraTrack::default(),
+            render_cover: Default::default(),
         }
     }
 
@@ -497,6 +499,7 @@ impl SnapshotCopier {
         self.soil_key = None;
         self.material_feed.reset();
         self.flora_track.reset();
+        self.render_cover = Default::default();
     }
 
     /// Copy what the pack reads of this tick's world into `snap`.
@@ -739,9 +742,9 @@ impl SnapshotCopier {
         self.fill_scene_parts(view, flora, fauna, None, feed, snap);
     }
 
-    /// The live session can lend its immutable roster, host cohorts and vine cover to the packet.
+    /// Publish the cover records and lend the immutable roster and host cohorts to the packet.
     pub fn fill_live_scene(&mut self, view: &VoxelView<'_>, flora: &cubarium_voxel_flora::Flora, fauna: &cubarium_voxel_fauna::Fauna, feed: &mut FieldFeed, snap: &mut PackSnapshot) {
-        let shared = SceneShares { cover: flora.shared_cover(), burrs: flora.shared_burrs(), fauna: fauna.render_inputs() };
+        let shared = SceneShares { cover: self.render_cover.read(flora), burrs: flora.shared_burrs(), fauna: fauna.render_inputs() };
         self.fill_scene_parts(view, flora.view(), fauna.view(), Some(shared), feed, snap);
     }
 
@@ -1424,6 +1427,7 @@ impl cubarium_voxel::memory::HeapBytes for SnapshotCopier {
         use cubarium_voxel::memory::child;
         self.material.heap_bytes(r, &child(path, "material"));
         self.spare.heap_bytes(r, &child(path, "spare"));
+        self.render_cover.heap_bytes(r, &child(path, "cover"));
         self.tufts.heap_bytes(r, &child(path, "tufts"));
     }
 }
