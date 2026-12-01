@@ -167,6 +167,8 @@ pub struct CoreLook {
     /// The animal and plant passes (RC-LIFE): today's figures, and today's plant pass where
     /// the renderer draws plants as models (whose dry cells the walk then leaves out).
     pub life: bool,
+    /// Trial: reuse the two shared corners of every plant visibility quad.
+    pub indexed_plant_quads: bool,
     /// Today's haze by world z.
     pub haze: bool,
     pub aa: Antialias,
@@ -332,6 +334,7 @@ impl Default for CoreLook {
             edges: EdgeRules::Fixed,
             stamped: true,
             life: true,
+            indexed_plant_quads: false,
             haze: true,
             aa: Antialias::default(),
             skip: true,
@@ -3098,7 +3101,7 @@ impl RenderCore {
             } else { None };
             #[cfg(not(feature = "rtx"))]
             let hybrid = None;
-            self.life.record(gpu, encoder, renderer, world, view, size, core, hw, hybrid, look.figure_sun,
+            self.life.record(gpu, encoder, renderer, world, view, size, core, hw, hybrid, look.figure_sun, look.indexed_plant_quads,
                 |e, i| stamp(e, [4, 5, 14, 20, 21, 22, 27][i as usize]));
         } else {
             stamp(encoder, 20);

@@ -31,6 +31,8 @@ mod live;
 mod shadow;
 #[path = "hosted_capture/temporal.rs"]
 mod temporal;
+#[path = "hosted_capture/plant_quads.rs"]
+mod plant_quads;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -80,6 +82,9 @@ struct Args {
     /// Use the single-sample mesh primary. The bench config sets plant supersampling to one.
     #[arg(long)]
     one_sample: bool,
+    /// Reuse plant quad corners in the visibility pass.
+    #[arg(long)]
+    indexed_plant_quads: bool,
     /// Run the development temporal resolve at one terrain sample.
     #[arg(long)]
     taa: bool,
@@ -96,6 +101,12 @@ struct Args {
     /// Count four fixed quarter turns of the benchmark orbit on one paused feed.
     #[arg(long)]
     plant_orbit_count: bool,
+    /// Paired cell / indexed-cell stills at the supplied camera poses.
+    #[arg(long, requires = "cameras")]
+    plant_capture: Option<PathBuf>,
+    /// Record the paired far orbit film in place of the three stills.
+    #[arg(long, requires = "plant_capture")]
+    plant_film: bool,
     /// STEP4-MEASURE: print the run's `LIGHT_FRAME` line (pass means and one counted frame).
     #[arg(long)]
     light_frame: bool,
@@ -465,6 +476,7 @@ fn main() -> Result<()> {
             look.aa = Antialias::None;
         });
     }
+    if args.indexed_plant_quads { live.host.free_edit_look(|l| l.indexed_plant_quads = true); }
     if args.taa { live.host.free_enable_temporal(); }
     match args.sun.as_str() {
         "app" => {}
@@ -487,6 +499,9 @@ fn main() -> Result<()> {
     eprintln!("hosted_vram: {n} settle frames");
     phases.push(show(&format!("settled {}x{}", size.0, size.1), &read(&gpu.device).unwrap_or_default(), args.top));
     if let Some(dir) = &args.taa_capture { temporal::capture(&mut live, dir, args.cameras.as_ref().unwrap(), args.proof)?; }
+    if let Some(dir) = &args.plant_capture {
+        plant_quads::capture(&mut live, dir, args.cameras.as_ref().unwrap(), args.plant_film)?;
+    }
     if args.plant_orbit_count {
         let cam = live.host.free_camera().context("no benchmark camera")?;
         live.host.with_frozen_free_view(cam, size, |gpu, renderer, core, look| {
@@ -495,8 +510,11 @@ fn main() -> Result<()> {
                 for angle in [0.0, 90.0, 180.0, 270.0] {
                     let mut pose = cam;
                     pose.yaw_deg += angle;
-                    core.render(gpu, renderer, &pose.view(size), look, size)?;
-                    println!("PLANT_ORBIT {}", json!({"yaw": pose.yaw_deg, "counts": counts_json(&core.work_counts(gpu)?)}));
+                    for indexed in [false, true] {
+                        let mode = cubarium_gpu::wgpu_backend::render_core::CoreLook { indexed_plant_quads: indexed, ..look };
+                        core.render(gpu, renderer, &pose.view(size), mode, size)?;
+                        println!("PLANT_ORBIT {}", json!({"yaw": pose.yaw_deg, "indexed": indexed, "counts": counts_json(&core.work_counts(gpu)?)}));
+                    }
                 }
                 Ok(())
             })();

@@ -75,6 +75,20 @@ pub struct Culled {
     pub list: wgpu::Buffer,
     pub args: wgpu::Buffer,
     pub laps: usize,
+    pub(crate) quads: Option<wgpu::Buffer>,
+}
+
+impl Culled {
+    /// The original commands stay at the front for the draw-list counters.
+    pub(crate) fn indexed_args_offset(&self, lap: usize) -> u64 {
+        (16 * CULL_LAPS + 20 * lap) as u64
+    }
+}
+
+// rcPlantVert chooses its face from vertex / 6 and UV from vertex % 6.
+// Preserve the triangle diagonal, winding and order at every equal-depth tie.
+fn quad_indices() -> [u16; 36] {
+    std::array::from_fn(|i| (i / 6 * 6 + [0, 1, 2, 0, 2, 5][i % 6]) as u16)
 }
 
 struct CullGroups {
@@ -108,6 +122,8 @@ pub struct LifeCull {
     masks: wgpu::Buffer,
     flat: bool,
     compact_faces: bool,
+    indexed: bool,
+    quads: Option<wgpu::Buffer>,
     order_chunks: bool,
     omit_coincident: bool,
     legacy_bindings: bool,
@@ -158,6 +174,8 @@ impl LifeCull {
             groups: None,
             masks: storage(gpu, "plant visibility lap masks", 16, wgpu::BufferUsages::empty()),
             compact_faces: false,
+            indexed: false,
+            quads: None,
             order_chunks: false,
             omit_coincident: false,
             legacy_bindings: false,
@@ -175,6 +193,17 @@ impl LifeCull {
         cull.compact_faces = std::env::var_os("CUBARIUM_PLANT_BENCH_SIX_FACES").is_none();
         cull.order_chunks = !cull.flat && std::env::var_os("CUBARIUM_PLANT_BENCH_LIST_ORDER").is_none();
         cull
+    }
+
+    pub(crate) fn set_indexed(&mut self, gpu: &Gpu, on: bool) {
+        self.indexed = on && !self.legacy_bindings;
+        if self.indexed && self.quads.is_none() {
+            let index = super::super::upload::buffer(gpu, "plant quad corners", 72, wgpu::BufferUsages::INDEX);
+            gpu.queue.write_buffer(&index, 0, bytemuck::cast_slice(&quad_indices()));
+            self.quads = Some(index);
+            self.args = storage(gpu, "life cull draws with indexed commands", CULL_LAPS as u64 * 36, wgpu::BufferUsages::INDIRECT);
+            self.groups = None;
+        }
     }
 
     /// Load both kernels from the capture's reference revision. Its bindings end at 7.
@@ -270,7 +299,7 @@ impl LifeCull {
             flat: u32::from(self.flat),
             glyph_mask: self.solid_glyphs,
             _pad: [0; 3],
-            draw_flags: u32::from(self.compact_faces) | (u32::from(self.order_chunks) << 1) | (u32::from(self.omit_coincident) << 2),
+            draw_flags: u32::from(self.compact_faces) | (u32::from(self.order_chunks) << 1) | (u32::from(self.omit_coincident) << 2) | (u32::from(self.indexed) << 3),
         };
         if hidden.len() as u64 > self.hidden_cap {
             self.groups = None;
@@ -338,6 +367,9 @@ impl LifeCull {
         pass.dispatch_workgroups(blocks, 1, 1);
         drop(pass);
         if let Some(m) = meter { m.finish(gpu,encoder,laps.len()); }
-        Ok(Some(Culled { list: self.list.clone(), args: self.args.clone(), laps: laps.len() }))
+        Ok(Some(Culled {
+            list: self.list.clone(), args: self.args.clone(), laps: laps.len(),
+            quads: if self.indexed { self.quads.clone() } else { None },
+        }))
     }
 }

@@ -85,6 +85,7 @@ ARMS = {
                                ("crisp", {**PLANTS_1X, "light": ("taa_clamp = 0.55", "taa_flat_history = 0.3")}))
        for suffix, sun, settle in (("", (), 60), ("_map", ("--shadow", "map_all_cached_filtered"), 90))},
     "one_sample": (PLANTS_1X, (*DEFAULT_FLAGS, "--one-sample"), 60),
+    "one_sample_map_indexed": (PLANTS_1X, (*DEFAULT_FLAGS, "--one-sample", "--shadow", "map_all_cached_filtered", "--indexed-plant-quads"), 90),
     "one_sample_map": (PLANTS_1X, (*DEFAULT_FLAGS, "--one-sample", "--shadow", "map_all_cached_filtered"), 90),
     "no_shadow": ({"light": ("shadows = false",)}, DEFAULT_FLAGS, 60),
     "no_ao": ({"light": ("ao = 0.0",)}, DEFAULT_FLAGS, 60),

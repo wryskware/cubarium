@@ -1775,6 +1775,7 @@ impl Life {
         hw: Option<PlantHw<'_>>,
         hybrid: Option<(&raster_sun::Receivers, &wgpu::Tlas)>,
         figure_sun: super::FigureSun,
+        indexed_plant_quads: bool,
         mut mark: impl FnMut(&mut wgpu::CommandEncoder, u32),
     ) {
         self.ensure_targets(gpu, size, &core);
@@ -1809,6 +1810,7 @@ impl Life {
                 let cull = self.life_cull.get_or_insert_with(|| LifeCull::for_visibility(gpu));
                 cull.solid_glyphs = mask;
                 if self.cull_life && ld.out.slots > 0 {
+                    cull.set_indexed(gpu, indexed_plant_quads);
                     let (wf, df) = (w as f32, d as f32);
                     let wrap_z = self.wrap_z;
                     let offsets: Vec<[f32; 3]> = plant_laps
@@ -1876,13 +1878,20 @@ impl Life {
                 pass.set_bind_group(0, world, &[0]);
                 pass.set_bind_group(1, data, &[]);
                 pass.set_bind_group(2, &self.cam_group, &[]);
+                if let Some(index) = culled.as_ref().and_then(|c| c.quads.as_ref()) {
+                    pass.set_index_buffer(index.slice(..), wgpu::IndexFormat::Uint16);
+                }
                 for (j, &lap) in laps.iter().enumerate() {
                     let mut p = push(lap);
                     match &culled {
                         Some(c) => {
                             p.k[0] = j as i32;
                             pass.set_immediates(0, bytemuck::bytes_of(&p));
-                            pass.draw_indirect(&c.args, 16 * j as u64);
+                            if c.quads.is_some() {
+                                pass.draw_indexed_indirect(&c.args, c.indexed_args_offset(j));
+                            } else {
+                                pass.draw_indirect(&c.args, 16 * j as u64);
+                            }
                         }
                         None => {
                             p.k[0] = -1;

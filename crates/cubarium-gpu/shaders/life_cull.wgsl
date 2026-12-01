@@ -449,5 +449,13 @@ fn cull_write(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_in
         // Vertex indices 36..54 select camera-facing faces; indices 0..36 draw all six.
         args[li * 4u + 2u] = select(0u, 36u, (cp.drawFlags & 1u) != 0u);
         args[li * 4u + 3u] = 0u;
+        if ((cp.drawFlags & 8u) != 0u) {
+            let at = 4u * CULL_LAPS + 5u * li;
+            args[at] = args[li * 4u];
+            args[at + 1u] = args[li * 4u + 1u];
+            args[at + 2u] = 0u;
+            args[at + 3u] = args[li * 4u + 2u]; // base vertex selects three or six faces
+            args[at + 4u] = 0u;
+        }
     }
 }
