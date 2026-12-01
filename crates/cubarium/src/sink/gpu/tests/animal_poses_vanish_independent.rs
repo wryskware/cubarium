@@ -148,3 +148,169 @@ fn vanish_indep_the_pose_worker_carries_whether_the_world_ran_to_the_presenter()
     worker.post(1, 11, rig.fauna.view(), false);
     assert!(!newest(11).still, "a running tick's sample reached the presenter as a paused edit");
 }
+
+/// Three animals of the rig's roster, well apart: `a`, `b` and `c`.
+fn three(rig: &Rig, c: &Config) -> Vec<Animal> {
+    let mut roster = two(rig, c);
+    let mut third = roster[0].clone();
+    third.id = roster[0].id + 2000;
+    third.pose.x += 12.0 * c.voxel_m;
+    roster.push(third);
+    roster
+}
+
+/// How many figures of each id the frame at clock `t` draws.
+fn counts(track: &mut FigureTrack, t: f64, models: &crate::voxel::figure::FigureModels) -> rustc_hash::FxHashMap<u64, usize> {
+    let mut n = rustc_hash::FxHashMap::default();
+    for f in track.frame(t, None, models).1 {
+        *n.entry(f.id).or_insert(0) += 1;
+    }
+    n
+}
+
+/// **The parent's fix to the pose hand-off (`Pair::publish`), every order of two posts.**
+/// Tick 9 shows `a`, `b`, `c` (played). Post X at tick 10 drops `a`; post Y, at tick 10 again
+/// or at tick 11, drops `b`; each running or still; the presenter plays between them or not.
+/// The presenter then takes every newer sample in order and draws at Y's tick (the clock
+/// held, a fade of 1 s, so a running departure is still on screen). From the requirement:
+/// what left while the world ran fades (drawn), what a paused edit removed is gone at once,
+/// nothing else changes (`c` drawn exactly as often as at tick 9: never dropped, never
+/// doubled), and no sample is played twice. Not asserted, and reported: a still X then a
+/// running Y at the SAME tick with no frame between (the world unpaused before any tick
+/// stepped and before a frame): the hand-off keeps only Y, so `a` fades, as the worker's own
+/// merge of a waiting still roster into a running one does.
+#[test]
+fn vanish_indep_the_pose_hand_off_keeps_each_departure_s_running_or_still_in_every_order_of_two_posts() {
+    let c = config(cubarium_voxel::Topology::Ring);
+    let rig = Rig::new(&c);
+    let roster = three(&rig, &c);
+    let (a, b, k) = (roster[0].id, roster[1].id, roster[2].id);
+    let view = rig.fauna.view();
+    let fig = FigureConfig { fade_s: 1.0, ..FigureConfig::default() };
+    let mut bad = Vec::new();
+    for x_still in [false, true] {
+        for y_still in [false, true] {
+            for next_tick in [false, true] {
+                for frame_between in [false, true] {
+                    let what = format!("X {} at 10, Y {} at {}, frame between {frame_between}", if x_still { "still" } else { "running" }, if y_still { "still" } else { "running" }, if next_tick { 11 } else { 10 });
+                    let mut p = Producer::new(&VoxelConfig::default(), &c, None);
+                    let mut sample = |seq: u64, tick: u64, animals: &[Animal], still: bool| {
+                        let mut s = p.build(1, seq, tick, Instant::now(), FaunaView { animals, ..view });
+                        s.still = still;
+                        s
+                    };
+                    let mut pair = Pair::default();
+                    let mut track = FigureTrack::new(fig.clone(), c.width);
+                    let mut played = 0;
+                    let mut taken = Vec::new();
+                    pair.reset(1, Some(sample(1, 9, &roster, false)));
+                    taken.extend(take(&pair, &mut played, &mut track));
+                    let models = pair.after(1, 0)[1].clone().expect("the first sample").models.clone();
+                    let at9 = counts(&mut track, 9.0, &models);
+                    assert!(at9.contains_key(&a) && at9.contains_key(&b) && at9.contains_key(&k), "fixture: all three drawn at tick 9");
+
+                    pair.publish(sample(2, 10, &roster[1..], x_still));
+                    if frame_between {
+                        taken.extend(take(&pair, &mut played, &mut track));
+                    }
+                    let y_tick = if next_tick { 11 } else { 10 };
+                    pair.publish(sample(3, y_tick, &roster[2..], y_still));
+                    let [first, second] = pair.after(1, 0);
+                    if let (Some(f), Some(s)) = (&first, &second) {
+                        assert!(s.revision >= f.revision && s.models.voxels()[..f.revision] == f.models.voxels()[..f.revision], "{what}: the newer sample's models are not the older's and more");
+                    }
+                    taken.extend(take(&pair, &mut played, &mut track));
+                    let drawn = counts(&mut track, y_tick as f64, &models);
+                    let seqs: Vec<u64> = taken.iter().map(|t| t.0).collect();
+                    if !seqs.windows(2).all(|w| w[0] < w[1]) {
+                        bad.push(format!("{what}: a sample played twice or out of order: {taken:?}"));
+                    }
+                    if drawn.get(&k) != at9.get(&k) {
+                        bad.push(format!("{what}: the animal nothing changed is drawn {:?} times, {:?} at tick 9", drawn.get(&k), at9.get(&k)));
+                    }
+                    let merged = x_still && !y_still && !next_tick && !frame_between;
+                    if !merged && drawn.contains_key(&a) == x_still {
+                        bad.push(format!("{what}: `a` (left in X) drawn {}; played {taken:?}", drawn.contains_key(&a)));
+                    }
+                    if drawn.contains_key(&b) == y_still {
+                        bad.push(format!("{what}: `b` (left in Y) drawn {}; played {taken:?}", drawn.contains_key(&b)));
+                    }
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{} of 16 orders wrong:\n{}", bad.len(), bad.join("\n"));
+}
+
+/// **Pause, edit, unpause and the next tick, all before the presenter's next frame.** Tick
+/// 9 shows `a`, `b`, `c` (played). Tick 10 runs and `a` dies (running); paused at tick 10 the
+/// editor removes `b` (still); the world runs again and tick 11 comes (running, `c` alone).
+/// The presenter then takes what the hand-off holds. From the requirement: `a` left while
+/// the world ran, so it fades (drawn at tick 11 with a 1 s fade); `b` was removed by a paused
+/// edit and is gone; `c` drawn as before.
+#[test]
+fn vanish_indep_a_running_death_still_fades_when_pause_edit_and_the_next_tick_all_come_before_a_frame() {
+    let c = config(cubarium_voxel::Topology::Ring);
+    let rig = Rig::new(&c);
+    let roster = three(&rig, &c);
+    let (a, b, k) = (roster[0].id, roster[1].id, roster[2].id);
+    let view = rig.fauna.view();
+    let mut p = Producer::new(&VoxelConfig::default(), &c, None);
+    let mut sample = |seq: u64, tick: u64, animals: &[Animal], still: bool| {
+        let mut s = p.build(1, seq, tick, Instant::now(), FaunaView { animals, ..view });
+        s.still = still;
+        s
+    };
+    let mut pair = Pair::default();
+    let mut track = FigureTrack::new(FigureConfig { fade_s: 1.0, ..FigureConfig::default() }, c.width);
+    let mut played = 0;
+    pair.reset(1, Some(sample(1, 9, &roster, false)));
+    take(&pair, &mut played, &mut track);
+    let models = pair.after(1, 0)[1].clone().expect("the first sample").models.clone();
+    pair.publish(sample(2, 10, &roster[1..], false));
+    pair.publish(sample(3, 10, &roster[2..], true));
+    pair.publish(sample(4, 11, &roster[2..], false));
+    let got = take(&pair, &mut played, &mut track);
+    let ids = drawn(&mut track, 11.0, &models);
+    assert!(ids.contains(&k), "the animal nothing changed is not drawn; played {got:?}");
+    assert!(!ids.contains(&b), "the animal removed while paused is drawn; played {got:?}");
+    assert!(ids.contains(&a), "the animal that died while the world ran is not drawn on the frame after (a running death must fade): played (sequence, still) {got:?}");
+}
+
+/// **A new world's first sample, then a paused edit before the presenter's first frame of
+/// it.** The old world (generation 1) had samples; `reset` to generation 2 with its initial
+/// sample (tick 7: `a`, `b`), then a still sample at tick 7 without `b`. The presenter, new
+/// to the world, takes only generation 2's samples, both, in order: `a` drawn whole (the
+/// first picture of a world fades nothing in), `b` gone.
+#[test]
+fn vanish_indep_a_paused_edit_right_after_a_new_world_s_first_sample_draws_at_once() {
+    let c = config(cubarium_voxel::Topology::Ring);
+    let rig = Rig::new(&c);
+    let roster = two(&rig, &c);
+    let (a, b) = (roster[0].id, roster[1].id);
+    let view = rig.fauna.view();
+    let mut p = Producer::new(&VoxelConfig::default(), &c, None);
+    let mut sample = |g: u64, seq: u64, tick: u64, animals: &[Animal], still: bool| {
+        let mut s = p.build(g, seq, tick, Instant::now(), FaunaView { animals, ..view });
+        s.still = still;
+        s
+    };
+    let mut pair = Pair::default();
+    pair.reset(1, Some(sample(1, 1, 30, &roster, false)));
+    pair.publish(sample(1, 2, 31, &roster, false));
+    pair.reset(2, Some(sample(2, 1, 7, &roster, false)));
+    pair.publish(sample(2, 2, 7, &roster[..1], true));
+    let got: Vec<(u64, u64, bool)> = pair.after(2, 0).into_iter().flatten().map(|s| (s.generation, s.sequence, s.still)).collect();
+    assert_eq!(got, vec![(2, 1, false), (2, 2, true)], "the new world's initial and its paused edit, in order, and nothing of the old world");
+    assert!(pair.after(1, 0).iter().all(Option::is_none), "the old world's samples are gone");
+    let mut track = FigureTrack::new(FigureConfig { fade_s: 1.0, ..FigureConfig::default() }, c.width);
+    let mut models = None;
+    for s in pair.after(2, 0).into_iter().flatten() {
+        track.push_as(s.tick, &s.specs, s.sim_s, s.still);
+        models = Some(s.models.clone());
+    }
+    let (frame, _) = track.frame(7.0, None, models.as_ref().unwrap());
+    let alpha_a = frame.figures.iter().filter(|f| f.id == a).map(|f| f.alpha).fold(0.0f32, f32::max);
+    assert_eq!(alpha_a, 1.0, "the new world's animal is not drawn whole");
+    assert!(!frame.figures.iter().any(|f| f.id == b), "the animal removed while paused is drawn");
+}
