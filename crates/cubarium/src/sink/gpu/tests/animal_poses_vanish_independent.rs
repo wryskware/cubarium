@@ -121,3 +121,30 @@ fn vanish_indep_an_animal_added_while_paused_is_whole_at_once_and_a_running_birt
         }
     }
 }
+
+/// **The pose worker hands the presenter each post's running or paused state.** A worker
+/// started on a rig posts tick 10 as a paused edit and tick 11 as a running tick; the sample
+/// of each that reaches the hand-off says still for the first and not for the second (what
+/// the track then draws at once or fades, the tests above). Bounded waits on the hand-off.
+#[test]
+fn vanish_indep_the_pose_worker_carries_whether_the_world_ran_to_the_presenter() {
+    let c = config(cubarium_voxel::Topology::Ring);
+    let rig = Rig::new(&c);
+    let pair = Arc::new(Mutex::new(Pair::default()));
+    pair.lock().unwrap().reset(1, None);
+    let mut worker = Worker::start(Producer::new(&VoxelConfig::default(), &c, None), 1, pair.clone()).expect("the pose worker");
+    let newest = |tick: u64| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(s) = pair.lock().unwrap().after(1, 0)[1].clone().filter(|s| s.tick == tick) {
+                return s;
+            }
+            assert!(Instant::now() < deadline, "no sample of tick {tick} within 10 s");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    worker.post(1, 10, rig.fauna.view(), true);
+    assert!(newest(10).still, "a paused edit's sample reached the presenter as a running change");
+    worker.post(1, 11, rig.fauna.view(), false);
+    assert!(!newest(11).still, "a running tick's sample reached the presenter as a paused edit");
+}
