@@ -327,6 +327,11 @@ fn vanish_device_ripe_fine_plant_draws_from_the_first_frame() {
     live.world.advance_tick();
     let ran = version(&mut d, &live, true, seconds(&live));
     d.host.set_fine_enabled(false);
+    // A picture drawn before the switch may still be waiting (it was, in the full device suite
+    // on a busy card: the two pictures compared equal). Drop it, as `version` does, so the
+    // next one is drawn after the switch.
+    d.host.shared.present(false).unwrap();
+    let _ = d.host.take_frame();
     let ran_far = picture(&d, "the running tick in the far model only");
     assert!(changed(&ran_far, &ran) > 0, "one running tick drew the close fine model");
     let far = first(&mut d, &live, cam);
