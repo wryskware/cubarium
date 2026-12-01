@@ -140,10 +140,12 @@ pub struct Moved {
 /// - `cfg` is the config a layer's decode read from its save ([`from_doc`] and kin); `base`
 ///   the defaults it read it over (the code defaults at the save's cell size, a lineage's own
 ///   default per element), so "current default" means the same base a missing knob takes.
-/// - **Only saves come through here.** A save's config is the CBOR document inside a layer's
-///   snapshot; a map file's (`map.json`) and a config TOML's are read by other loaders and
-///   keep what they name. A save written by this build holds no retired value that differs
-///   from its default, so it reads back unchanged.
+/// - **Saves and maps come through here; config TOMLs do not.** A save's config is the CBOR
+///   document inside a layer's snapshot; a map's (`map.json`'s `resolved_config`) comes
+///   through [`crate::map::MapMeta::take_new_defaults`] (the owner, 2026-11-30: "yes editor
+///   maps take new defaults too"); a scenario TOML and a `--set` keep what they name. A save
+///   or map written by this build holds no retired value that differs from its default, so
+///   it reads back unchanged.
 /// - **A knob set to exactly a retired default is indistinguishable from an untouched one**
 ///   and moves too: the owner accepted that ("yes existing saves take new defaults").
 /// - A retired value equal to the current default, a path `base` lacks (an array of another
