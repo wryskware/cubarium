@@ -52,7 +52,7 @@ fn surface(d: &Driver) -> Vec<Option<SurfaceHit>> {
 }
 
 fn vine_at(d: &Driver, frame: &[u8], pixel: (usize, usize), cell: [u32; 3], what: &str) {
-    let h = surface(d)[offset(pixel)].expect("covered face has a visible surface");
+    let h = surface(d)[offset(pixel)].unwrap_or_else(|| panic!("{what}: no surface at {pixel:?}, expected {cell:?}"));
     assert_eq!((h.kind, h.cell), (2, cell), "{what} at {pixel:?}");
     let c = rgba(frame, pixel);
     // The full leaf swatch is blue with a cyan glint. Check hue, allowing lighting
@@ -225,7 +225,7 @@ fn vine_mesh_fed_wrap_draws_one_cell_on_the_air_side() {
     let mut d = mesh(true);
     for (topology, support, dir, cell, focus, yaw) in [
         (Topology::Ring, [31, 3, 6], FaceDir::PosX, [0, 3, 6], [0.5, 3.5, 6.5], 0.0),
-        (Topology::Torus, [10, 3, 11], FaceDir::PosZ, [10, 3, 0], [10.5, 3.5, 0.5], 270.0),
+        (Topology::Torus, [10, 3, 0], FaceDir::NegZ, [10, 3, 11], [10.5, 3.5, 11.5], 0.0),
     ] {
         let mut live = Live::new(topology);
         let [x, y, z] = support;
@@ -237,7 +237,7 @@ fn vine_mesh_fed_wrap_draws_one_cell_on_the_air_side() {
         // Both views center the wrapped air cell. At 20 px/voxel its square
         // spans columns 70..90 and rows 46..66. Allow a one-pixel edge
         // sample. The next lap is offscreen.
-        vine_at(&d, &frame, (80, 56), cell, "the wrapped air cell is centered");
+        vine_at(&d, &frame, (80, 56), cell, &format!("{topology:?}: the wrapped air cell is centered"));
         for (i, h) in surface(&d).into_iter().enumerate() {
             if let Some(h) = h.filter(|h| h.kind == 2) {
                 assert_eq!(h.cell, cell, "{topology:?}: another vine cell at pixel {i}");
