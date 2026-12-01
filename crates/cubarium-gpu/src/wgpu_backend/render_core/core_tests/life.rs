@@ -382,6 +382,49 @@ fn figure_sun_counts_fragment_asks_and_one_answer_per_drawn_cube() {
     rig.no_errors();
 }
 
+/// FIGURE-WHY: a counted frame (the animal layers drawn under statistics queries with the
+/// timed pipelines, then again with the counting build) leaves the picture and the surface as
+/// the uncounted frame has them, and so does the frame after it; its counts hold together:
+/// each of the four one-voxel figures is one instance a draw, on every lap either drawn or
+/// culled (drawn and culled add up to four a lap; each figure drawn at least once), every drawn
+/// one in some distance band, none stood in for; the layer drawn and the uploads are counted; the body
+/// cubes' statistics are present where the device has them and the fine models' are zero.
+#[test]
+fn a_counted_animal_frame_keeps_the_picture_and_its_counts_hold() {
+    let Some(mut rig) = life_rig(false) else { return };
+    assert_eq!(super::super::figure_why::FigureWhy::get(), super::super::figure_why::FigureWhy::Off,
+        "run with CUBARIUM_FIGURE_WHY unset");
+    let view = figure_sun_scene(&mut rig);
+    let mut core = rig.core();
+    let look = CoreLook { water: false, ..life() };
+    let plain = rig.shot(&mut core, &view, look);
+    core.set_counting(&rig.gpu, true);
+    let counted = rig.shot(&mut core, &view, look);
+    let n = core.work_counts(&rig.gpu).unwrap();
+    core.set_counting(&rig.gpu, false);
+    let again = rig.shot(&mut core, &view, look);
+    assert!(plain.rgba == counted.rgba && plain.surface == counted.surface, "the counted frame changes the picture");
+    assert!(plain.rgba == again.rgba && plain.surface == again.surface, "the frame after a counted one changes the picture");
+    let l = n.life;
+    assert_eq!(u64::from(l.figure_draws), l.figure_instances, "{l:?}");
+    assert!(l.figure_instances >= 4, "{l:?}");
+    assert_eq!(l.figure_instances + l.figure_culled_instances, 4 * u64::from(l.figure_laps), "{l:?}");
+    assert_eq!(l.figure_instances_by_band.iter().sum::<u64>(), l.figure_instances, "{l:?}");
+    assert_eq!(l.figure_hidden_instances, 0, "{l:?}");
+    assert!(l.figure_layer_px[0] > 0 && l.figure_upload_bytes > 0, "{l:?}");
+    assert!(n.figure_frags > 0, "{n:?}");
+    let has_stats = rig.gpu.device.features().contains(wgpu::Features::PIPELINE_STATISTICS_QUERY);
+    assert_eq!(n.figure_stats.is_some(), has_stats, "{n:?}");
+    if let Some(s) = n.figure_stats {
+        let c = s.coarse;
+        assert!(c.vertices > 0 && c.fragments > 0, "{s:?}");
+        assert!(0 < c.primitives_out && c.primitives_out <= c.primitives_in, "{s:?}");
+        assert_eq!(s.fine, Default::default(), "no fine model drew: {s:?}");
+    }
+    eprintln!("counted animal frame: {n:?}");
+    rig.no_errors();
+}
+
 fn life() -> CoreLook {
     CoreLook { life: true, ..plain() }
 }
@@ -1075,6 +1118,7 @@ fn plant_and_animal_counters_keep_to_their_own_slots() {
         ..Default::default()
     };
     let view = down();
+    load_plants(&mut rig, &trunks(), vec![trunk]);
     let mut core = rig.core();
     core.set_counting(&rig.gpu, true);
     let mut counted = |animal: Option<&FigureFrame>, plant: bool| {
