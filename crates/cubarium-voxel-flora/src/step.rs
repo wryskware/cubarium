@@ -1259,24 +1259,20 @@ pub(crate) fn insert_sorted_at(config: &FloraConfig, stands: &mut Vec<Stand>, mu
         return at_all;
     }
     born.sort_unstable_by_key(|s| config.stand_key(s));
-    let old = std::mem::take(stands);
-    let mut out = Vec::with_capacity(old.len() + born.len());
-    let mut at = Vec::with_capacity(born.len());
-    let mut born = born.into_iter().peekable();
-    for s in old {
-        let key = config.stand_key(&s);
-        while let Some(b) = born.next_if(|b| config.stand_key(b) < key) {
-            at.push(out.len());
-            out.push(b);
-        }
-        debug_assert!(born.peek().is_none_or(|b| config.stand_key(b) != key));
-        out.push(s);
+    // Merge backwards in the existing allocation. A birth shifts just the
+    // still-unmoved run above its key, with one bulk copy. Earlier births
+    // cannot touch that run or its final slot again.
+    let mut end = stands.len();
+    stands.extend_from_slice(&born);
+    let mut at = vec![0; born.len()];
+    for (i, birth) in born.into_iter().enumerate().rev() {
+        let slot = crate::find_stand(config, &stands[..end], birth.site, birth.place)
+            .expect_err("a birth in a free place");
+        stands.copy_within(slot..end, slot + i + 1);
+        stands[slot + i] = birth;
+        at[i] = slot + i;
+        end = slot;
     }
-    for b in born {
-        at.push(out.len());
-        out.push(b);
-    }
-    *stands = out;
     at
 }
 
