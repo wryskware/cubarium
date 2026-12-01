@@ -42,6 +42,7 @@ mod layer_b;
 pub mod particles;
 pub mod plant_cull;
 pub mod plant_why;
+pub mod figure_why;
 mod plant_replay;
 pub use plant_replay::PlantReplay;
 pub mod plan;
@@ -580,6 +581,11 @@ pub struct WorkCounts {
     pub figure_suns: u32,
     /// Top-centre sun lookups in the per-cube compute pass.
     pub figure_cube_suns: u32,
+    /// FIGURE-WHY: the animal layers' pipeline statistics as the timed frames draw them, the
+    /// body cubes' and the fine models' (`None` where the device has no statistics queries or
+    /// no animal was drawn), and the fine pass's draws (`None` without fine models).
+    pub figure_stats: Option<figure_why::FigureStats>,
+    pub fine: Option<FineStats>,
     /// The mesh raster's laps, the terrain's and the stamped cells'.
     pub mesh_laps: u32,
     pub glyph_laps: u32,
@@ -2243,9 +2249,11 @@ impl RenderCore {
             plant_job_suns: p[33],
             plant_self_lit: p[34],
             plant_stats: self.life.vis_stats(gpu)?,
-            figure_frags: p[8],
-            figure_suns: p[9],
-            figure_cube_suns: p[10],
+            figure_frags: p[life::FIGURE_FRAGS_SLOT],
+            figure_suns: p[life::FIGURE_FRAGS_SLOT + 1],
+            figure_cube_suns: p[life::FIGURE_FRAGS_SLOT + 2],
+            figure_stats: self.life.fig_stats(gpu)?,
+            fine: self.fine_stats(),
             mesh_laps: laps.0,
             glyph_laps: laps.1,
             life,

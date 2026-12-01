@@ -1058,6 +1058,49 @@ fn plant_counts_separate_candidates_from_depth_writes() {
     rig.no_errors();
 }
 
+/// FIGURE-WHY: the plant and animal counters keep to their own slots of the one counter buffer.
+/// A dry trunk alone, an animal beside it alone, then both, each one counted frame: with both,
+/// every plant count is the trunk's alone and every animal count the animal's alone; alone,
+/// each leaves the other's counts at zero. (Before FIGURE-WHY the animals' fragments, sun asks
+/// and cube suns were added into slots 8..10, which the plants' neighbour, terrain and
+/// depth-write counts read: an animal in view raised all three.)
+#[test]
+fn plant_and_animal_counters_keep_to_their_own_slots() {
+    let Some(mut rig) = life_rig(true) else { return };
+    one_cell_model(&mut rig);
+    let trunk = pack_cell([DRY.0, DRY.1, DRY.2], 0, 0.0, false, SETTLED, 0);
+    let animal = FigureFrame {
+        figures: vec![figure(1, tile([17.5, 2.0, 12.5], 0), None, 0.0)],
+        palette: palette(&[[0.7, 0.1, 0.03]]),
+        ..Default::default()
+    };
+    let view = down();
+    let mut core = rig.core();
+    core.set_counting(&rig.gpu, true);
+    let mut counted = |animal: Option<&FigureFrame>, plant: bool| {
+        rig.r.set_figures(animal.cloned().unwrap_or_default());
+        load_plants(&mut rig, &trunks(), if plant { vec![trunk] } else { vec![] });
+        let _ = rig.shot(&mut core, &view, life());
+        core.work_counts(&rig.gpu).unwrap()
+    };
+    let plants_of = |c: &super::super::WorkCounts| [
+        c.plant_frags, c.plant_written, c.plant_neighbour_frags, c.plant_terrain_frags,
+        c.plant_depth_writes, c.plant_write_limit_samples, c.plant_hole_free_frags,
+        c.plant_pixels, c.plant_samples, c.plant_texels, c.plant_suns,
+    ];
+    let animals_of = |c: &super::super::WorkCounts| [c.figure_frags, c.figure_suns, c.figure_cube_suns];
+    let plant = counted(None, true);
+    let alone = counted(Some(&animal), false);
+    let both = counted(Some(&animal), true);
+    assert!(plant.plant_frags > 0 && plant.plant_depth_writes > 0, "the trunk is drawn: {:?}", plants_of(&plant));
+    assert!(alone.figure_frags > 0 && alone.figure_suns > 0, "the animal is drawn: {:?}", animals_of(&alone));
+    assert_eq!(animals_of(&plant), [0; 3], "the trunk alone adds to the animal counts");
+    assert_eq!(plants_of(&alone), [0; 11], "the animal alone adds to the plant counts");
+    assert_eq!(plants_of(&both), plants_of(&plant), "the animal beside the trunk changes the plant counts");
+    assert_eq!(animals_of(&both), animals_of(&alone), "the trunk beside the animal changes the animal counts");
+    rig.no_errors();
+}
+
 /// A plant hides an animal under it: three by three dry trunk cells at y 6 over an animal on
 /// the floor, straight down, and no pixel is an animal. With the plant list empty (the walk
 /// still leaves the cells out, so only the plant pass's occluder could hide it) the animal

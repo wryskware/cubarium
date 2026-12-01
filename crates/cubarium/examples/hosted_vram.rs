@@ -123,6 +123,31 @@ fn counts_json(c: &cubarium_gpu::wgpu_backend::render_core::WorkCounts) -> serde
     if let (Some(all), serde_json::Value::Object(more)) = (counts.as_object_mut(), plant_why) {
         all.extend(more);
     }
+    // FIGURE-WHY: what bounds the animal pass (its draws and instances by kind and distance,
+    // what it left out, its uploads and layers, and its pipeline statistics as the timed
+    // frames draw it, the body cubes' and the fine models' apart).
+    let stats = |s: cubarium_gpu::wgpu_backend::render_core::plant_why::PlantStats| json!({
+        "vertices": s.vertices, "primitives_in": s.primitives_in,
+        "primitives_out": s.primitives_out, "fragments": s.fragments,
+    });
+    let l = &c.life;
+    let figure_why = json!({
+        "figure_vertices": 36 * l.figure_instances, "figure_laps": l.figure_laps,
+        "figure_culled_instances": l.figure_culled_instances, "figure_hidden_instances": l.figure_hidden_instances,
+        "figure_instances_by_band": l.figure_instances_by_band.to_vec(),
+        "figure_band_edges": cubarium_gpu::wgpu_backend::render_core::figure_why::BAND_EDGES.to_vec(),
+        "figure_upload_bytes": l.figure_upload_bytes, "figure_layer_px": l.figure_layer_px.to_vec(),
+        "figure_stats": c.figure_stats.map(|s| json!({"coarse": stats(s.coarse), "fine": stats(s.fine)})),
+        "fine": c.fine.map(|f| json!({
+            "instances": f.instances, "entries": f.entries, "draws": f.draws, "faces": f.faces,
+            "per_level": f.per_level.to_vec(), "fading": f.fading, "dropped": f.dropped, "live": f.live,
+            "style_fading": f.style_fading, "bones": f.bones, "casters": f.casters, "cast_faces": f.cast_faces,
+            "upload_bytes": f.upload_bytes,
+        })),
+    });
+    if let (Some(all), serde_json::Value::Object(more)) = (counts.as_object_mut(), figure_why) {
+        all.extend(more);
+    }
     counts
 }
 

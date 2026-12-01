@@ -99,8 +99,16 @@ ARMS = {
 PLANT_WHY = ("half_stands", "tiny_prims", "depth_only", "flat_frag", "one_lap", "no_vertex_work",
              "vertex_twice", "no_witness", "no_draw", "jobs_half", "no_sun", "jobs_list_only")
 ARM_ENV = {f"pw_{probe}": {"CUBARIUM_PLANT_WHY": probe} for probe in PLANT_WHY}
+# FIGURE-WHY: probes of what bounds the animal pass (`render_core::figure_why`), each the app's
+# look with ONE change, named to the binary by `CUBARIUM_FIGURE_WHY`; none draws a right picture.
+# `figure_cube` is the existing per-cube sun (`--figure-sun per-cube`: one sun answer a body cube
+# from a compute pass, none asked per fragment; the fine models still march).
+FIGURE_WHY = ("no_draw", "no_coarse", "no_fine", "tiny", "no_sun", "sun_dormant", "sun_twice",
+              "flat_frag", "half", "vertex_twice", "split_draws", "still_uploads", "near_only")
+ARM_ENV.update({f"fw_{probe}": {"CUBARIUM_FIGURE_WHY": probe} for probe in FIGURE_WHY})
 ARMS.update({arm: ({}, DEFAULT_FLAGS, 60) for arm in ARM_ENV})
 ARMS["pw_3x"] = ({"plants": ("supersample = 3",)}, DEFAULT_FLAGS, 60)
+ARMS["figure_cube"] = ({}, (*DEFAULT_FLAGS, "--figure-sun", "per-cube"), 60)
 
 
 def primary():

@@ -284,3 +284,33 @@ class PlantWhyRounds(unittest.TestCase):
             self.assertEqual(summary['arms']['lit']['frame_gpu_ms'], {'median': 11.0, 'low': 10.0, 'high': 12.0})
             self.assertEqual(summary['arms']['pw_tiny_prims']['passes']['free_plant_vis']['median'], 6.0)
             self.assertEqual(summary['lit_minus_arm_ms']['pw_tiny_prims']['free_plant_vis'], 5.0)
+
+
+class FigureWhyArms(unittest.TestCase):
+    """FIGURE-WHY: the animal probe arms name their probe to the binary (and only theirs), each
+    name is one the binary knows, and the per-cube sun arm asks the binary for that path."""
+
+    def test_a_figure_probe_arm_names_its_probe_and_no_plant_probe(self):
+        with tempfile.TemporaryDirectory() as temp, mock.patch.object(bench.subprocess, 'run',
+                                                                      return_value=mock.Mock(returncode=0)) as run:
+            out = Path(temp)
+            for arm in ('fw_no_sun', 'lit', 'figure_cube'):
+                bench.measure(out, arm, out / 'c.toml', out)
+            (probe, lit, cube) = run.call_args_list
+            self.assertEqual(probe.kwargs['env']['CUBARIUM_FIGURE_WHY'], 'no_sun')
+            self.assertEqual(probe.kwargs['env'].get('CUBARIUM_PLANT_WHY'), os.environ.get('CUBARIUM_PLANT_WHY'))
+            for call in (lit, cube):
+                self.assertEqual(call.kwargs['env'].get('CUBARIUM_FIGURE_WHY'), os.environ.get('CUBARIUM_FIGURE_WHY'))
+            args = [str(a) for a in cube.args[0]]
+            self.assertEqual(args[args.index('--figure-sun') + 1], 'per-cube')
+            self.assertIn('--fine', args)
+            self.assertNotIn('--figure-sun', [str(a) for a in lit.args[0]])
+
+    def test_every_figure_probe_is_one_the_binary_knows(self):
+        source = (ROOT / 'crates/cubarium-gpu/src/wgpu_backend/render_core/figure_why.rs').read_text()
+        names = rust_strings(source, r'pub fn name\(self\) -> &\'static str \{(.*?)\n    \}')
+        self.assertIn('no_draw', names, 'the pattern is stale')
+        self.assertEqual(set(bench.FIGURE_WHY) - set(names), set())
+        self.assertEqual(set(names) - set(bench.FIGURE_WHY), {'off'}, 'a probe has no bench arm')
+        for probe in bench.FIGURE_WHY:
+            self.assertIn(f'fw_{probe}', bench.ARMS)

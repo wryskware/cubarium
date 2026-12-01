@@ -61,14 +61,16 @@ pub(super) fn regrouped(plant_pass: bool) -> String {
 /// The animals' WGSL: `voxel.wgsl`, `rcore.wgsl` (regrouped), the shared block,
 /// `figure.wgsl`, then `rcore_figure.wgsl`.
 pub fn figure_source() -> Result<String> {
-    Ok(format!(
+    let source = format!(
         "{}\n{}\n{}\n{}\n{}",
         shader::compose("voxel.wgsl")?,
         regrouped(false),
         LIFE,
         shader::compose("figure.wgsl")?,
         FIGURE
-    ))
+    );
+    // FIGURE-WHY: a probe's edits (none unless `CUBARIUM_FIGURE_WHY` names one).
+    super::figure_why::FigureWhy::get().edit_figure(source)
 }
 
 /// The plants' WGSL: `voxel.wgsl`, `rcore.wgsl` (regrouped, as the plant pass), the shared
@@ -799,6 +801,10 @@ pub(super) struct Life {
     /// whether the last frame wrote them.
     vis_stats: Option<super::plant_why::VisStats>,
     stats_drawn: bool,
+    /// FIGURE-WHY: a counted frame's pipeline statistics of the animal layers as the timed
+    /// frames draw them (by layer and model kind), and whether the last frame wrote them.
+    fig_stats: Option<super::plant_why::VisStats>,
+    fig_stats_drawn: bool,
     pub(super) last_draws: LifeDraws,
     /// FAR-512: the hardware plant shade's group 3, for (structures, targets) `.0` and the
     /// shade's layout `.1` (WARM-KEY-FIX: a set of hardware sun pipelines compiled apart).
@@ -830,6 +836,10 @@ pub(super) struct Life {
 
 /// PLANT-WHY: the plant counter slot holding the instances' vertex count (`indirect_word`).
 pub(super) const PLANT_VERTICES_SLOT: usize = 35;
+/// FIGURE-WHY: the first of the animals' counter slots (`rcore_figure.wgsl`'s `FIG_N_FRAGS`,
+/// then `FIG_N_SUNS` and `FIG_N_CUBE_SUNS`): past every plant slot, so neither pass adds to
+/// the other's counts.
+pub(super) const FIGURE_FRAGS_SLOT: usize = 36;
 
 /// FAR-512: voxels past a figure tile's sphere its cells may still be drawn (the pose's settle
 /// and breath, a rigged part's bones), when a lap's draws are culled.
@@ -851,6 +861,17 @@ pub struct LifeDraws {
     pub figure_laps: u32,
     pub figure_draws: u32,
     pub figure_instances: u64,
+    /// FIGURE-WHY: body-cube instances the lap cull left out (an instance a lap not in view),
+    /// those a fine model stands in for (once a layer), the drawn instances by the distance
+    /// band of their tile's anchor from the eye ([`super::figure_why::BAND_EDGES`]), the bytes
+    /// the frame uploaded for the body cubes (their buffers and the fine models' figure
+    /// records), and the pixels of animal layers A and B the frame drew (each cleared and
+    /// stored at four samples a pixel; 0: not drawn).
+    pub figure_culled_instances: u64,
+    pub figure_hidden_instances: u64,
+    pub figure_instances_by_band: [u64; 5],
+    pub figure_upload_bytes: u64,
+    pub figure_layer_px: [u64; 2],
 }
 
 #[derive(Clone)]
@@ -1297,6 +1318,8 @@ impl Life {
             vis_count: None,
             vis_stats: None,
             stats_drawn: false,
+            fig_stats: None,
+            fig_stats_drawn: false,
             last_draws: LifeDraws::default(),
             hw_images: None,
             serial: 0,
@@ -1601,6 +1624,18 @@ impl Life {
                 self.vis_stats = super::plant_why::VisStats::new(gpu);
             }
         }
+        if on && self.fig_stats.is_none() {
+            self.fig_stats = super::plant_why::VisStats::with(gpu, "animal layer statistics", super::figure_why::STAT_QUERIES);
+        }
+    }
+
+    /// FIGURE-WHY: the last counted frame's animal layer statistics, where it drew them (a
+    /// device with pipeline statistics, an animal or fine model drawn); waits on the GPU.
+    pub(super) fn fig_stats(&self, gpu: &Gpu) -> Result<Option<super::figure_why::FigureStats>> {
+        match (&self.fig_stats, self.fig_stats_drawn) {
+            (Some(stats), true) => Ok(Some(super::figure_why::figure_stats(&stats.read_all(gpu)?))),
+            _ => Ok(None),
+        }
     }
 
     /// PLANT-WHY: the last counted frame's plant visibility statistics, where it drew them
@@ -1867,6 +1902,7 @@ impl Life {
         );
         let mut occluded = false;
         let mut stats_drawn = false;
+        let mut fig_stats_drawn = false;
         if let (Some(pl), Some(((data, compute), ld))) = (&self.plant, &feed) {
             // RF-LIFE: every cell the expansion wrote, its count on the GPU (`LifeDraw::args`),
             // on each lap the view sees; RF-SWITCH: each lap's culled list where the cull ran.
@@ -2086,13 +2122,19 @@ impl Life {
             study.observe(t, packed.figs.len(), has_b, fine_b);
         }
         if !packed.figs.is_empty() || fine.is_some() {
-            for (buffer, bytes) in self.fig_buffers.iter().zip(packed.core_bytes()) {
-                if !bytes.is_empty() {
-                    gpu.queue.write_buffer(buffer, 0, bytes);
+            // FIGURE-WHY: the probe (none unless `CUBARIUM_FIGURE_WHY` names one).
+            let why = super::figure_why::FigureWhy::get();
+            if why.uploads_coarse() {
+                for (buffer, bytes) in self.fig_buffers.iter().zip(packed.core_bytes()) {
+                    if !bytes.is_empty() {
+                        gpu.queue.write_buffer(buffer, 0, bytes);
+                        drew.figure_upload_bytes += bytes.len() as u64;
+                    }
                 }
-            }
-            if let Some(f) = &fine {
-                gpu.queue.write_buffer(&self.fig_buffers[1], (packed.figs.len() * 48) as u64, f.fig_bytes());
+                if let Some(f) = &fine {
+                    gpu.queue.write_buffer(&self.fig_buffers[1], (packed.figs.len() * 48) as u64, f.fig_bytes());
+                    drew.figure_upload_bytes += f.fig_bytes().len() as u64;
+                }
             }
             let cubes = if figure_sun == super::FigureSun::PerCube {
                 let draws: Vec<_> = packed.core_draws().filter_map(|(tile, first, count, fig, b)| {
@@ -2109,56 +2151,109 @@ impl Life {
             };
             mark(encoder, 6);
             let (ox, oy) = t.b_origin;
-            for (layer, b, origin, draw) in [(&t.a, false, t.a_origin, draw_a), (&t.b, true, t.b_origin, draw_b)] {
-                if !draw {
-                    continue;
-                }
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some(if b { "core animals B" } else { "core animals A" }),
-                    color_attachments: &[
-                        Some(attachment(&layer.colour.view, Some(wgpu::Color::TRANSPARENT))),
-                        Some(attachment(&layer.fig.view, Some(wgpu::Color::TRANSPARENT))),
-                        Some(attachment(&layer.emit.view, Some(wgpu::Color::TRANSPARENT))),
-                    ],
-                    depth_stencil_attachment: Some(depth_attachment(&layer.depth.view)),
-                    ..Default::default()
-                });
-                // The screen viewport shifted to the layer's origin; fragments add the
-                // same offset when reading the full-screen occluder.
-                pass.set_viewport(-(origin.0 as f32), -(origin.1 as f32), size.0 as f32, size.1 as f32, 0.0, 1.0);
-                let (layer_pipeline, images) = if let Some(cubes) = &cubes {
-                    (if self.counts.on() { &self.fig_cubes.counted } else { &self.fig_cubes.layer }, &cubes.images)
-                } else {
-                    (if self.counts.on() { &self.fig_count_layer } else { &self.fig_layer },
-                        if occluded { &t.fig_images } else { &t.fig_images_core })
-                };
-                pass.set_pipeline(layer_pipeline);
-                pass.set_bind_group(0, world, &[0]);
-                pass.set_bind_group(1, &self.fig_data, &[]);
-                pass.set_bind_group(2, &self.cam_group, &[]);
-                pass.set_bind_group(3, images, &[]);
-                drew.figure_laps = fig_laps.len() as u32;
-                for (tile, first, count, fig, is_b) in packed.core_draws() {
-                    if is_b != b || count == 0 || fine.as_ref().is_some_and(|f| f.hides(packed.core_frame_index(fig))) {
+            // FIGURE-WHY: a counted frame first draws the layers as the timed frames do (their
+            // pipelines, under statistics queries by layer and model kind), then again with the
+            // counting build, which clears and redraws every sample: the same layers. Only the
+            // last drawing is tallied.
+            let stats = self.fig_stats.as_ref().filter(|_| self.counts.on());
+            let rounds: &[bool] = if stats.is_some() { &[false, true] } else { &[self.counts.on()] };
+            let mut written = [false; super::figure_why::STAT_QUERIES as usize];
+            let eye = view.eye;
+            for (round, &counted) in rounds.iter().enumerate() {
+                let tally = round + 1 == rounds.len();
+                let stats = stats.filter(|_| !counted);
+                for (layer, b, origin, draw) in [(&t.a, false, t.a_origin, draw_a), (&t.b, true, t.b_origin, draw_b)] {
+                    if !draw {
                         continue;
                     }
-                    // FAR-512: only the laps the tile's cells can reach in view (its anchor on
-                    // the lap, out to its reach and a margin for the pose and bones).
-                    for (lap, lap_z, _) in self.tile_laps(view, &fig_laps, packed.reach.get(tile as usize).copied()) {
-                        drew.figure_draws += 1;
-                        drew.figure_instances += u64::from(count);
-                        let push = FigurePush {
-                            k: [tile as i32, fig as i32, lap, lap_z],
-                            atlas: [origin.0 as f32, origin.1 as f32,
-                                cubes.as_ref().map_or(0, |c| c.offsets[tile as usize]) as f32, 0.0],
-                        };
-                        pass.set_immediates(0, bytemuck::bytes_of(&push));
-                        pass.draw(0..36, first..first + count);
+                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some(if b { "core animals B" } else { "core animals A" }),
+                        color_attachments: &[
+                            Some(attachment(&layer.colour.view, Some(wgpu::Color::TRANSPARENT))),
+                            Some(attachment(&layer.fig.view, Some(wgpu::Color::TRANSPARENT))),
+                            Some(attachment(&layer.emit.view, Some(wgpu::Color::TRANSPARENT))),
+                        ],
+                        depth_stencil_attachment: Some(depth_attachment(&layer.depth.view)),
+                        ..Default::default()
+                    });
+                    // The screen viewport shifted to the layer's origin; fragments add the
+                    // same offset when reading the full-screen occluder.
+                    pass.set_viewport(-(origin.0 as f32), -(origin.1 as f32), size.0 as f32, size.1 as f32, 0.0, 1.0);
+                    let (layer_pipeline, images) = if let Some(cubes) = &cubes {
+                        (if counted { &self.fig_cubes.counted } else { &self.fig_cubes.layer }, &cubes.images)
+                    } else {
+                        (if counted { &self.fig_count_layer } else { &self.fig_layer },
+                            if occluded { &t.fig_images } else { &t.fig_images_core })
+                    };
+                    if let Some(s) = stats {
+                        s.begin_at(&mut pass, super::figure_why::stat_query(b, false));
+                        written[super::figure_why::stat_query(b, false) as usize] = true;
+                    }
+                    pass.set_pipeline(layer_pipeline);
+                    pass.set_bind_group(0, world, &[0]);
+                    pass.set_bind_group(1, &self.fig_data, &[]);
+                    pass.set_bind_group(2, &self.cam_group, &[]);
+                    pass.set_bind_group(3, images, &[]);
+                    if tally {
+                        drew.figure_laps = fig_laps.len() as u32;
+                        let (w, h) = if b { t.b_plan.alloc } else { t.a_plan.alloc };
+                        drew.figure_layer_px[usize::from(b)] = u64::from(w) * u64::from(h);
+                    }
+                    for (tile, first, count, fig, is_b) in packed.core_draws() {
+                        if is_b != b || count == 0 {
+                            continue;
+                        }
+                        if fine.as_ref().is_some_and(|f| f.hides(packed.core_frame_index(fig))) {
+                            if tally {
+                                drew.figure_hidden_instances += u64::from(count);
+                            }
+                            continue;
+                        }
+                        // FAR-512: only the laps the tile's cells can reach in view (its anchor on
+                        // the lap, out to its reach and a margin for the pose and bones).
+                        let mut in_view = 0;
+                        for (lap, lap_z, at) in self.tile_laps(view, &fig_laps, packed.reach.get(tile as usize).copied()) {
+                            in_view += 1;
+                            let distance = ((at[0] - eye[0]).powi(2) + (at[1] - eye[1]).powi(2) + (at[2] - eye[2]).powi(2)).sqrt();
+                            if !why.draws_coarse() || !why.draws_at(distance) {
+                                continue;
+                            }
+                            let push = FigurePush {
+                                k: [tile as i32, fig as i32, lap, lap_z],
+                                atlas: [origin.0 as f32, origin.1 as f32,
+                                    cubes.as_ref().map_or(0, |c| c.offsets[tile as usize]) as f32, 0.0],
+                            };
+                            pass.set_immediates(0, bytemuck::bytes_of(&push));
+                            for drawn in why.coarse_draws(first, count).into_iter().flatten() {
+                                if tally {
+                                    let n = u64::from(drawn.end - drawn.start);
+                                    drew.figure_draws += 1;
+                                    drew.figure_instances += n;
+                                    drew.figure_instances_by_band[super::figure_why::band(distance)] += n;
+                                }
+                                pass.draw(0..36, drawn);
+                            }
+                        }
+                        if tally {
+                            drew.figure_culled_instances += u64::from(count) * (fig_laps.len() - in_view) as u64;
+                        }
+                    }
+                    if let Some(s) = stats {
+                        pass.end_pipeline_statistics_query();
+                        s.begin_at(&mut pass, super::figure_why::stat_query(b, true));
+                        written[super::figure_why::stat_query(b, true) as usize] = true;
+                    }
+                    if let Some(f) = fine.as_ref().filter(|_| why.draws_fine()) {
+                        let images = if occluded { &t.fig_images } else { &t.fig_images_core };
+                        f.draw(&mut pass, b, world, &self.cam_group, images, packed.figs.len() as u32, origin);
+                    }
+                    if stats.is_some() {
+                        pass.end_pipeline_statistics_query();
                     }
                 }
-                if let Some(f) = &fine {
-                    let images = if occluded { &t.fig_images } else { &t.fig_images_core };
-                    f.draw(&mut pass, b, world, &self.cam_group, images, packed.figs.len() as u32, origin);
+                if let Some(s) = stats {
+                    s.resolve_some(encoder, &written);
+                    fig_stats_drawn = true;
                 }
             }
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -2186,6 +2281,7 @@ impl Life {
         self.counts.finish(encoder);
         self.last_draws = drew;
         self.stats_drawn = stats_drawn;
+        self.fig_stats_drawn = fig_stats_drawn;
     }
 }
 

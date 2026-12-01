@@ -222,16 +222,22 @@ const WITNESS: &str = "    if (compact && !cord && coveredPlantFace(instanceInde
 /// `rcPlantJob`'s lighting of its square.
 const JOB_LIGHT: &str = "    let drawn = plantTexelShade(a.x, a.y, bitcast<f32>(a.z), &rgb);\n";
 
-fn apply(mut source: String, edits: &[(&str, &str)], what: &str) -> Result<String> {
+fn apply(source: String, edits: &[(&str, &str)], what: &str) -> Result<String> {
+    apply_for(ENV, source, edits, what)
+}
+
+/// `edits` (anchor, replacement) made to `source`, each anchor exactly once (FIGURE-WHY's
+/// probes too, named by `env` in the error).
+pub(super) fn apply_for(env: &str, mut source: String, edits: &[(&str, &str)], what: &str) -> Result<String> {
     for (anchor, replacement) in edits {
         let n = source.matches(anchor).count();
-        ensure!(n == 1, "{ENV}: {what} holds {n} copies of the anchor {anchor:?}, not one");
+        ensure!(n == 1, "{env}: {what} holds {n} copies of the anchor {anchor:?}, not one");
         source = source.replacen(anchor, replacement, 1);
     }
     Ok(source)
 }
 
-/// One plant visibility pass's pipeline statistics.
+/// One plant visibility pass's pipeline statistics (FIGURE-WHY: or one animal layer's draws).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PlantStats {
     /// Vertex shader invocations.
@@ -250,59 +256,98 @@ const STATS: wgpu::PipelineStatisticsTypes = wgpu::PipelineStatisticsTypes::VERT
     .union(wgpu::PipelineStatisticsTypes::CLIPPER_PRIMITIVES_OUT)
     .union(wgpu::PipelineStatisticsTypes::FRAGMENT_SHADER_INVOCATIONS);
 const STATS_BYTES: u64 = 4 * 8;
+/// A query resolved alone lands at a multiple of this ([`wgpu::QUERY_RESOLVE_BUFFER_ALIGNMENT`]).
+const RESOLVE_STRIDE: u64 = wgpu::QUERY_RESOLVE_BUFFER_ALIGNMENT;
 
 /// The plant visibility pass's pipeline statistics query (a counted frame's), where the device
-/// has [`wgpu::Features::PIPELINE_STATISTICS_QUERY`].
+/// has [`wgpu::Features::PIPELINE_STATISTICS_QUERY`]. FIGURE-WHY: `n` queries in one set (the
+/// plants' one; the animals' one a layer and model kind), each read back on its own.
 pub(super) struct VisStats {
     set: wgpu::QuerySet,
     resolve: wgpu::Buffer,
     read: wgpu::Buffer,
+    n: u32,
 }
 
 impl VisStats {
     pub(super) fn new(gpu: &Gpu) -> Option<Self> {
+        Self::with(gpu, "plant visibility statistics", 1)
+    }
+
+    /// `n` queries labelled `label` (`None` without statistics queries on the device).
+    pub(super) fn with(gpu: &Gpu, label: &str, n: u32) -> Option<Self> {
         if !gpu.device.features().contains(wgpu::Features::PIPELINE_STATISTICS_QUERY) {
             return None;
         }
         let set = gpu.device.create_query_set(&wgpu::QuerySetDescriptor {
-            label: Some("plant visibility statistics"),
-            ty: wgpu::QueryType::PipelineStatistics(STATS),
-            count: 1,
-        });
-        let buffer = |label, usage| gpu.buffer(&wgpu::BufferDescriptor {
             label: Some(label),
-            size: STATS_BYTES,
+            ty: wgpu::QueryType::PipelineStatistics(STATS),
+            count: n,
+        });
+        let buffer = |label: &str, size, usage| gpu.buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size,
             usage,
             mapped_at_creation: false,
         });
+        // Room for each query alone at a resolve's offset alignment ([`Self::resolve_some`]).
+        let resolve_bytes = RESOLVE_STRIDE * u64::from(n);
         Some(Self {
             set,
-            resolve: buffer("plant visibility statistics", wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC),
-            read: buffer("plant visibility statistics (read)", wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST),
+            resolve: buffer(label, resolve_bytes, wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST),
+            read: buffer(&format!("{label} (read)"), STATS_BYTES * u64::from(n), wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST),
+            n,
         })
     }
 
     pub(super) fn begin(&self, pass: &mut wgpu::RenderPass<'_>) {
-        pass.begin_pipeline_statistics_query(&self.set, 0);
+        self.begin_at(pass, 0);
     }
 
-    /// After the pass: its statistics into the read buffer.
+    /// Query `i` begins in `pass` (end it before the next begins).
+    pub(super) fn begin_at(&self, pass: &mut wgpu::RenderPass<'_>, i: u32) {
+        debug_assert!(i < self.n);
+        pass.begin_pipeline_statistics_query(&self.set, i);
+    }
+
+    /// After the pass: its statistics into the read buffer (every query must have been
+    /// written this frame).
     pub(super) fn resolve(&self, encoder: &mut wgpu::CommandEncoder) {
-        encoder.resolve_query_set(&self.set, 0..1, &self.resolve, 0);
-        encoder.copy_buffer_to_buffer(&self.resolve, 0, &self.read, 0, STATS_BYTES);
+        encoder.resolve_query_set(&self.set, 0..self.n, &self.resolve, 0);
+        encoder.copy_buffer_to_buffer(&self.resolve, 0, &self.read, 0, STATS_BYTES * u64::from(self.n));
+    }
+
+    /// After the passes: the queries `written` marks into the read buffer, the others zero
+    /// (a query never begun this frame is not resolved).
+    pub(super) fn resolve_some(&self, encoder: &mut wgpu::CommandEncoder, written: &[bool]) {
+        encoder.clear_buffer(&self.resolve, 0, None);
+        for i in 0..self.n {
+            if written.get(i as usize).copied().unwrap_or(false) {
+                encoder.resolve_query_set(&self.set, i..i + 1, &self.resolve, RESOLVE_STRIDE * u64::from(i));
+            }
+            encoder.copy_buffer_to_buffer(&self.resolve, RESOLVE_STRIDE * u64::from(i), &self.read, STATS_BYTES * u64::from(i), STATS_BYTES);
+        }
     }
 
     /// The statistics the last resolved frame wrote (waits on the GPU).
     pub(super) fn read(&self, gpu: &Gpu) -> Result<PlantStats> {
+        Ok(self.read_all(gpu)?[0])
+    }
+
+    /// Every query's statistics, in order (waits on the GPU).
+    pub(super) fn read_all(&self, gpu: &Gpu) -> Result<Vec<PlantStats>> {
         let slice = self.read.slice(..);
         slice.map_async(wgpu::MapMode::Read, |_| {});
         gpu.wait(None, std::time::Duration::from_secs(10))?;
-        let v: [u64; 4] = {
-            let bytes = slice.get_mapped_range().map_err(|e| anyhow::anyhow!("plant statistics: {e:?}"))?;
-            std::array::from_fn(|i| u64::from_le_bytes(bytes[8 * i..8 * i + 8].try_into().unwrap()))
+        let all = {
+            let bytes = slice.get_mapped_range().map_err(|e| anyhow::anyhow!("pipeline statistics: {e:?}"))?;
+            bytes.chunks_exact(STATS_BYTES as usize).map(|q| {
+                let v: [u64; 4] = std::array::from_fn(|i| u64::from_le_bytes(q[8 * i..8 * i + 8].try_into().unwrap()));
+                PlantStats { vertices: v[0], primitives_in: v[1], primitives_out: v[2], fragments: v[3] }
+            }).collect()
         };
         self.read.unmap();
-        Ok(PlantStats { vertices: v[0], primitives_in: v[1], primitives_out: v[2], fragments: v[3] })
+        Ok(all)
     }
 }
 
