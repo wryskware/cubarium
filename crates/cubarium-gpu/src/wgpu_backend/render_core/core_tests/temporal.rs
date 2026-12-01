@@ -3,7 +3,7 @@ use crate::wgpu_backend::render_core::{Primary, temporal::Settings};
 
 const SETTINGS: Settings = Settings {
     period: 8, still_frames: 64., move_frames: 8., live_frames: 4., depth_tolerance: 0.02,
-    change: 0.03, zoom_limit: 1.5, cut_distance: 10., cut_angle: 20.,
+    change: 0.03, zoom_limit: 1.5, history_filter: 1., cut_distance: 10., cut_angle: 20.,
 };
 
 /// Root-mean-square difference of two RGBA8 pictures' colour, 0..255.
@@ -121,5 +121,14 @@ fn temporal_resolve_under_the_sky_holds_still_and_reprojects_a_small_turn() {
     assert!((c.temporal_reads[5] as f64) < 0.25 * c.temporal_reads[0] as f64, "few restarts on a half-degree turn: {:?}", c.temporal_reads);
     let cold = core.render(&rig.gpu, &rig.r, &turned, CoreLook { camera_epoch: 9, ..on }, PIC).unwrap().0;
     assert!(warm != cold);
+    // A zoom cut: the same eye and aim at half the field of view magnifies every history
+    // texel twice over, past the 1.5 limit: (almost) every pixel starts cold.
+    for _ in 0..10 { core.render(&rig.gpu, &rig.r, &cam.view(PIC), on, PIC).unwrap(); }
+    core.set_counting(&rig.gpu, true);
+    let zoomed = CoreCamera::perspective([18., 3., 10.], 21., 37., 47. / 2., 28.).view(PIC);
+    core.render(&rig.gpu, &rig.r, &zoomed, on, PIC).unwrap();
+    let z = core.work_counts(&rig.gpu).unwrap();
+    core.set_counting(&rig.gpu, false);
+    assert!(z.temporal_reads[5] as f64 > 0.9 * z.temporal_reads[0] as f64, "a zoom cut starts cold: {:?}", z.temporal_reads);
     rig.no_errors();
 }

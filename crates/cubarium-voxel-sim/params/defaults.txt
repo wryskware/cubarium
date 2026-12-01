@@ -7539,8 +7539,9 @@ light.taa_change	0.03
 light.taa_cut_angle	20.0
 light.taa_cut_distance	16.0
 light.taa_depth_tolerance	0.02
+light.taa_history_filter	1.0
 light.taa_live_frames	4.0
-light.taa_move_frames	8.0
+light.taa_move_frames	2.0
 light.taa_period	8
 light.taa_still_frames	64.0
 light.taa_zoom_limit	1.5

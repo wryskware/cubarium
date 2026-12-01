@@ -12,7 +12,7 @@ struct Params {
     previous: mat4x4f,
     origin: vec4f,      // the centred rays at pixel (0, 0) and their steps; origin.w: change
     ox: vec4f,          // w: zoom limit
-    oy: vec4f,
+    oy: vec4f,          // w: history filter (0 bilinear, 1 Catmull-Rom)
     dir: vec4f,
     dx: vec4f,
     dy: vec4f,
@@ -29,6 +29,7 @@ struct Params {
 @group(0) @binding(4) var outColour: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(5) var outFacts: texture_storage_2d<rg32uint, write>;
 @group(0) @binding(6) var<uniform> u: Params;
+@group(0) @binding(8) var linear: sampler;
 
 // Lanes: pixels, history fact taps, neighbour surface reads, neighbour colour reads (live
 // water), history colour taps, pixels started cold although history existed.
@@ -53,6 +54,27 @@ fn depthOf(s: vec4<u32>) -> f32 {
 fn lumaCode(c: vec3f) -> i32 {
     let l = dot(max(c, vec3f(0.0)), vec3f(0.2126, 0.7152, 0.0722));
     return i32(round(sqrt(clamp(l / 8.0, 0.0, 1.0)) * 4095.0));
+}
+
+// History between texels by Catmull-Rom in five bilinear reads (the corners dropped), at
+// `was` (texel centres at whole numbers).
+fn catmullRom(was: vec2f, size: vec2f) -> vec4f {
+    let t1 = floor(was) + 0.5;
+    let f = was + 0.5 - t1;
+    let w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+    let w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    let w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+    let w3 = f * f * (-0.5 + 0.5 * f);
+    let w12 = w1 + w2;
+    let t0 = (t1 - 1.0) / size;
+    let t3 = (t1 + 2.0) / size;
+    let t12 = (t1 + w2 / w12) / size;
+    let c = textureSampleLevel(history, linear, vec2f(t12.x, t0.y), 0.0) * (w12.x * w0.y)
+        + textureSampleLevel(history, linear, vec2f(t0.x, t12.y), 0.0) * (w0.x * w12.y)
+        + textureSampleLevel(history, linear, t12, 0.0) * (w12.x * w12.y)
+        + textureSampleLevel(history, linear, vec2f(t3.x, t12.y), 0.0) * (w3.x * w12.y)
+        + textureSampleLevel(history, linear, vec2f(t12.x, t3.y), 0.0) * (w12.x * w3.y);
+    return c / (w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y);
 }
 
 // An envelope depth carried into this camera (sky stays sky), and let go toward `z` by `a`.
@@ -135,6 +157,8 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
             var frames = 0.0;
             var e = vec2f(1e9, 0.0);
             var l = vec2i(4095, 0);
+            var tlo = vec4f(1e9);
+            var thi = vec4f(-1e9);
             for (var t = 0; t < 4; t++) {
                 let o2 = vec2i(t & 1, t >> 1u);
                 let w = select(1.0 - f.x, f.x, o2.x == 1) * select(1.0 - f.y, f.y, o2.y == 1);
@@ -147,7 +171,10 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
                     // The tap's samples met the depths this footprint holds now.
                     if (tn != 0u && te.y >= lo && te.x <= hi) {
                         tally(4u, 1u);
-                        sum += w * textureLoad(history, at, 0);
+                        let h = textureLoad(history, at, 0);
+                        sum += w * h;
+                        tlo = min(tlo, h);
+                        thi = max(thi, h);
                         weight += w;
                         frames += w * f32(tn);
                         e = vec2f(min(e.x, te.x), max(e.y, te.y));
@@ -157,6 +184,12 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
             }
             if (weight > 0.0) {
                 var hist = sum / weight;
+                // A moving camera's history between texels, where all four held, by Catmull-Rom
+                // (kept inside their range, so it cannot ring).
+                if (!still && weight > 0.999 && u.oy.w > 0.5) {
+                    hist = clamp(catmullRom(was, vec2f(size)), tlo, thi);
+                    tally(4u, 5u);
+                }
                 let hn = frames / weight;
                 var a = max(1.0 / (hn + 1.0), u.blend.y);
                 if (still) { a = select(u.blend.x, 1.0 / (hn + 1.0), hn < period); }

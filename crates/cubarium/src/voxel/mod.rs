@@ -783,6 +783,7 @@ pub struct LightConfig {
     pub taa_depth_tolerance: f32,
     pub taa_change: f32,
     pub taa_zoom_limit: f32,
+    pub taa_history_filter: f32,
     pub taa_cut_distance: f32,
     pub taa_cut_angle: f32,
 
@@ -1028,6 +1029,7 @@ impl LightConfig {
             depth_tolerance: self.taa_depth_tolerance,
             change: self.taa_change,
             zoom_limit: self.taa_zoom_limit,
+            history_filter: self.taa_history_filter,
             cut_distance: self.taa_cut_distance,
             cut_angle: self.taa_cut_angle,
         });
@@ -1060,6 +1062,7 @@ impl Default for LightConfig {
             taa_depth_tolerance: cubarium_voxel::registry::ShadeCapConfig::default().taa_depth_tolerance,
             taa_change: cubarium_voxel::registry::ShadeCapConfig::default().taa_change,
             taa_zoom_limit: cubarium_voxel::registry::ShadeCapConfig::default().taa_zoom_limit,
+            taa_history_filter: cubarium_voxel::registry::ShadeCapConfig::default().taa_history_filter,
             taa_cut_distance: cubarium_voxel::registry::ShadeCapConfig::default().taa_cut_distance,
             taa_cut_angle: cubarium_voxel::registry::ShadeCapConfig::default().taa_cut_angle,
 

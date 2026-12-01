@@ -8461,8 +8461,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `light.taa_cut_angle` | 20.0 | degrees | [0, inf) | View rotation in one frame that discards history |
 | `light.taa_cut_distance` | 16.0 | voxels | [0, inf) | Eye translation in one frame that discards history |
 | `light.taa_depth_tolerance` | 0.02 | fraction | [0, 1] | Relative view-depth slack of the history depth test |
+| `light.taa_history_filter` | 1.0 | mode | [0, 1] | Moving camera: history between texels, 0 bilinear or 1 Catmull-Rom kept inside its four texels |
 | `light.taa_live_frames` | 4.0 | frames | [0, inf) | Longest history of plant and water pixels while the life clock runs |
-| `light.taa_move_frames` | 8.0 | frames | [0, inf) | Longest history while the camera moves |
+| `light.taa_move_frames` | 2.0 | frames | [0, inf) | Longest history while the camera moves |
 | `light.taa_period` | 8 | frames | [0, inf) | Length of the repeating Halton(2,3) jitter cycle (minimum one) |
 | `light.taa_still_frames` | 64.0 | frames | [0, inf) | History length on an unchanged camera once a jitter cycle is in |
 | `light.taa_zoom_limit` | 1.5 | ratio | [0, inf) | History tap magnification (old footprint over new) past which it is dropped |

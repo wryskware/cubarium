@@ -42,6 +42,9 @@ pub struct Settings {
     pub change: f32,
     /// A history tap magnified past this (its footprint over the pixel's) is dropped.
     pub zoom_limit: f32,
+    /// How a moving camera reads history between texels: 0 bilinear, 1 Catmull-Rom (kept
+    /// inside its four nearest texels' range; used where all four hold).
+    pub history_filter: f32,
     /// Eye travel (voxels) or turn (degrees) in one frame that starts history cold.
     pub cut_distance: f32,
     pub cut_angle: f32,
@@ -126,6 +129,7 @@ pub(super) struct Resolve {
     /// The picture size its history is.
     pub(super) size: (u32, u32),
     pipe: wgpu::ComputePipeline,
+    sampler: wgpu::Sampler,
     pub(super) counts: super::super::work_count::WorkCounter,
     layout: wgpu::BindGroupLayout,
     params: wgpu::Buffer,
@@ -148,10 +152,16 @@ impl Resolve {
         use wgpu::{TextureFormat as F, TextureViewDimension::D2, TextureUsages as U};
         let layout = layout(gpu, "temporal", &[
             entry(0, float2d(), CS), entry(1, sampled(wgpu::TextureSampleType::Uint, D2), CS),
-            entry(2, float2d(), CS), entry(3, sampled(wgpu::TextureSampleType::Uint, D2), CS),
+            entry(2, sampled(wgpu::TextureSampleType::Float { filterable: true }, D2), CS),
+            entry(3, sampled(wgpu::TextureSampleType::Uint, D2), CS),
             entry(4, storage(F::Rgba16Float, D2), CS), entry(5, storage(F::Rg32Uint, D2), CS),
             entry(6, uniform(false), CS), super::super::work_count::layout_entry(7, CS),
+            entry(8, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), CS),
         ]);
+        let sampler = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("temporal history"), mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear, ..Default::default()
+        });
         let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("temporal resolve"), source: wgpu::ShaderSource::Wgsl(include_str!("temporal.wgsl").into()),
         });
@@ -167,7 +177,7 @@ impl Resolve {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
         let counts = super::super::work_count::WorkCounter::new(gpu, "temporal work");
-        Self { size, pipe, layout, params, colour, meta, output, counts, read: 0, phase: 0, still: 0, previous: None,
+        Self { size, pipe, sampler, layout, params, colour, meta, output, counts, read: 0, phase: 0, still: 0, previous: None,
             rows: [[0.; 4]; PARAM_ROWS] }
     }
 
@@ -197,7 +207,7 @@ impl Resolve {
         // the pixel's centre into the previous camera.
         self.rows = [
             p.view_proj[0], p.view_proj[1], p.view_proj[2], p.view_proj[3],
-            row(r.origin, s.change), row(r.origin_x, s.zoom_limit), row(r.origin_y, 0.), row(r.dir, 0.),
+            row(r.origin, s.change), row(r.origin_x, s.zoom_limit), row(r.origin_y, s.history_filter), row(r.dir, 0.),
             row(r.dir_x, 0.), row(r.dir_y, 0.),
             row(view.forward, px_prev / px_now.max(1e-12)), row(p.eye, f32::from(persp)), row(p.forward, self.still.min(1 << 20) as f32),
             [rcp(s.still_frames), rcp(s.move_frames), rcp(s.live_frames), s.depth_tolerance],
@@ -229,6 +239,7 @@ impl Resolve {
             (0, tv(&src.view)), (1, tv(&surface.view)), (2, tv(&self.colour[self.read].view)),
             (3, tv(&self.meta[self.read].view)), (4, tv(&self.colour[write].view)), (5, tv(&self.meta[write].view)),
             (6, self.params.as_entire_binding()), (7, self.counts.binding()),
+            (8, wgpu::BindingResource::Sampler(&self.sampler)),
         ]);
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("temporal resolve"), timestamp_writes: None });
         pass.set_pipeline(&self.pipe);
