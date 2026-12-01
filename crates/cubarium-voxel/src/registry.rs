@@ -1544,10 +1544,24 @@ pub struct ShadeCapConfig {
     /// One light: the texel size in target pixels at and under which a terrain pixel takes one
     /// light; from it up to one pixel the exact rule and the one light blend.
     pub one_light_full_px: f32,
+    /// One light: which texel's light a pixel under one light takes ([`OneLightAnchor`]).
+    pub one_light_anchor: OneLightAnchor,
     /// Plant face-texel span in 1080p pixels under which a plant cell shades as one box (`0` off).
     pub shade_cap_plants_under_px: f32,
     /// Share a top-centre direct-sun sample across each posed animal body cube.
     pub figure_sun_per_cube: bool,
+}
+
+/// ONE-LIGHT-4 (`[light] one_light_anchor`): where a terrain pixel under one light takes that
+/// light. Which one ships is the owner's look call.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OneLightAnchor {
+    /// The central texel of the pixel's most-covered sun-facing face: one light a face.
+    #[default]
+    Face,
+    /// The texel under the pixel's centre on that face: one light a texel.
+    Texel,
 }
 
 impl Default for ShadeCapConfig {
@@ -1556,6 +1570,7 @@ impl Default for ShadeCapConfig {
             shade_cap_under_px: 1.0,
             shade_cap_texels: 1,
             one_light_full_px: 0.8,
+            one_light_anchor: OneLightAnchor::Face,
             shade_cap_plants_under_px: 0.0,
             figure_sun_per_cube: false,
         }
@@ -1570,6 +1585,8 @@ pub fn shade_cap() -> &'static Registry {
             "terrain light budget: 1 shares one light below a target pixel, 3 restores the previous class-aware cap, 0 shades every texel"),
         Row::new("light.one_light_full_px", "px", Range::fraction(),
             "one light: the texel size in target pixels at and under which a terrain pixel takes one light; from it up to 1 px the two rules blend (needs shade_cap_texels = 1)"),
+        Row::new("light.one_light_anchor", "mode (face, texel)", Range::any(),
+            "one light: the texel whose light a pixel takes on its most-covered sun-facing face: its central texel (face) or the texel under the pixel's centre (texel)"),
         Row::new("light.shade_cap_under_px", "px", Range::nonneg(),
             "terrain cap threshold (0 off): one light uses target pixels up to 1 px; other budgets scale this from 1080p"),
         Row::new("light.shade_cap_plants_under_px", "1080p px", Range::nonneg(),
@@ -1640,6 +1657,7 @@ mod shade_cap_tests {
             shade_cap_plants_under_px: 0.5,
             shade_cap_texels: 3,
             one_light_full_px: 0.75,
+            one_light_anchor: OneLightAnchor::Texel,
             figure_sun_per_cube: true,
         };
         let value = to_value(&cfg).unwrap();
@@ -1650,7 +1668,8 @@ mod shade_cap_tests {
         let table = shade_cap();
         table.check(&copy).unwrap();
         let dump = table.dump(&copy).unwrap();
-        assert_eq!(dump.len(), 5);
+        assert_eq!(dump.len(), 6);
+        assert!(dump.iter().any(|d| d.path == "light.one_light_anchor" && d.value == "\"texel\""), "{dump:?}");
         assert!(dump.iter().any(|d| d.path == "light.one_light_full_px" && d.value == "0.75"));
         assert!(dump.iter().any(|d| d.path == "light.shade_cap_texels" && d.value == "3"));
         assert!(dump.iter().any(|d| d.path == "light.figure_sun_per_cube" && d.value == "true"));

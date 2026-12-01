@@ -89,6 +89,9 @@ ARMS = {
     "exact_rule": ({"light": ("shade_cap_texels = 3",)}, DEFAULT_FLAGS, 60),
     "one_light_full_090": ({"light": ("one_light_full_px = 0.9",)}, DEFAULT_FLAGS, 60),
     "one_light_full_095": ({"light": ("one_light_full_px = 0.95",)}, DEFAULT_FLAGS, 60),
+    # ONE-LIGHT-4: one light from each anchor (`lit` takes the configured one).
+    "one_light_face": ({"light": ('one_light_anchor = "face"',)}, DEFAULT_FLAGS, 60),
+    "one_light_texel": ({"light": ('one_light_anchor = "texel"',)}, DEFAULT_FLAGS, 60),
 }
 
 

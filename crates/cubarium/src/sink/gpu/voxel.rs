@@ -4991,6 +4991,10 @@ pub fn params_of(cfg: &VoxelConfig, proj: Projection, roof_from_texture: bool) -
         shade_cap_under_px: cfg.light.shade_cap_under_px.max(0.0),
         shade_cap_texels: cfg.light.shade_cap_texels,
         one_light_full_px: cfg.light.one_light_full_px.clamp(0.0, 1.0),
+        one_light_anchor: match cfg.light.one_light_anchor {
+            cubarium_voxel::registry::OneLightAnchor::Face => cubarium_gpu::voxel::OneLightAnchor::Face,
+            cubarium_voxel::registry::OneLightAnchor::Texel => cubarium_gpu::voxel::OneLightAnchor::Texel,
+        },
         shade_cap_plants_under_px: cfg.light.shade_cap_plants_under_px.max(0.0),
         ambient_gain: cfg.light.ambient_gain,
         ambient_floor: cfg.light.ambient_floor.clamp(0.0, 1.0),

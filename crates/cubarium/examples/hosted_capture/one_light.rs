@@ -4,8 +4,9 @@ use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
 use cubarium::sink::gpu::voxel::hosted::Hosted;
+use cubarium_gpu::voxel::OneLightAnchor;
 use cubarium_gpu::wgpu_backend::mesh_core::ShadeCap;
-use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, CoreView};
+use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, CoreView, RenderCore};
 use serde_json::{Value, json};
 
 #[derive(serde::Deserialize)]
@@ -40,9 +41,36 @@ pub(super) enum Proof {
     Film,
     /// Work counts of the far camera, exact rule then one light (counting on).
     Counts,
+    /// ONE-LIGHT-4: a crop of the far orbit (`--one-light-crop`), the exact rule and both
+    /// anchors, for the owner's sheet and film (raw crops, one PNG a frame and arm).
+    Edge,
 }
 
-type Images = [Vec<u8>; 3];
+/// ONE-LIGHT-4: the arms every proof draws, in one process: the exact rule (the earlier
+/// class-aware cap, pinned), then one light from each anchor (`[light] one_light_anchor`).
+#[derive(Clone, Copy)]
+enum Arm {
+    Exact,
+    Anchor(OneLightAnchor),
+}
+
+const ARMS: [(&str, Arm); 3] = [("exact", Arm::Exact), ("face", Arm::Anchor(OneLightAnchor::Face)), ("texel", Arm::Anchor(OneLightAnchor::Texel))];
+
+fn set_arm(core: &mut RenderCore, legacy: ShadeCap, arm: Arm) {
+    match arm {
+        Arm::Exact => {
+            core.set_shade_cap(legacy);
+            core.set_one_light_anchor(None);
+        }
+        Arm::Anchor(a) => {
+            core.use_configured_shade_cap();
+            core.set_one_light_anchor(Some(a));
+        }
+    }
+}
+
+/// The exact rule, one light (face anchor), the prototype (V1); the texel anchor last.
+type Images = [Vec<u8>; 4];
 
 struct Strip {
     changed: i32,
@@ -58,7 +86,7 @@ fn crawl(a: &Images, b: &Images, surface: &[[u32; 4]], views: [CoreView; 2], siz
     let (width, height) = (size.0 as usize, size.1 as usize);
     let cols = width.div_ceil(64);
     let mut tiles = vec![0i32; cols * height.div_ceil(16)];
-    let (mut tested, mut changed) = (0u32, [0u32; 3]);
+    let (mut tested, mut changed) = (0u32, [0u32; 4]);
     for (i, hit) in surface.iter().enumerate() {
         let depth = f32::from_bits(hit[2]);
         if hit[1] & 7 == 7 || !depth.is_finite() || depth <= 0.0 { continue; }
@@ -70,7 +98,7 @@ fn crawl(a: &Images, b: &Images, surface: &[[u32; 4]], views: [CoreView; 2], siz
         let Some(q) = views[1].project(point, size) else { continue };
         if (xy[0] - q[0]).hypot(xy[1] - q[1]) >= 0.1 { continue; }
         tested += 1;
-        for arm in 0..3 {
+        for arm in 0..4 {
             let rgb = 4 * i..4 * i + 3;
             let moved = a[arm][rgb.clone()] != b[arm][rgb];
             changed[arm] += u32::from(moved);
@@ -90,7 +118,7 @@ fn crawl(a: &Images, b: &Images, surface: &[[u32; 4]], views: [CoreView; 2], siz
     worst.push(strip);
     worst.sort_by_key(|s| std::cmp::Reverse(s.changed));
     worst.truncate(3);
-    json!({"pair": pair, "eligible": tested, "exact": changed[0], "one": changed[1], "v1": changed[2]})
+    json!({"pair": pair, "eligible": tested, "exact": changed[0], "one": changed[1], "v1": changed[2], "texel": changed[3]})
 }
 
 fn write_film(path: &Path, mut frame: impl FnMut(u32) -> Result<Vec<u8>>) -> Result<()> {
@@ -119,7 +147,7 @@ fn write_film(path: &Path, mut frame: impl FnMut(u32) -> Result<Vec<u8>>) -> Res
     Ok(())
 }
 
-pub(super) fn compare(host: &Hosted, size: (u32, u32), cameras: &Path, report: &Path, proof: Proof) -> Result<()> {
+pub(super) fn compare(host: &Hosted, size: (u32, u32), cameras: &Path, report: &Path, proof: Proof, crop: Option<[u32; 6]>) -> Result<()> {
     ensure!(size.0 >= 64 && size.1 >= 16, "picture too small for motion strips");
     let cams: BTreeMap<String, Camera> = serde_json::from_slice(&std::fs::read(cameras)?)?;
     let dir = report.with_extension("frames");
@@ -133,6 +161,34 @@ pub(super) fn compare(host: &Hosted, size: (u32, u32), cameras: &Path, report: &
         let model_count = core.fine_models().map_or(0, <[_]>::len);
         ensure!(host.fine_enabled() && model_count > 0, "fine models unavailable for comparison");
         eprintln!("frozen view: {} fine models", model_count);
+        let result = draw_proof(gpu, renderer, core, look, size, &cams, &dir, proof, crop, legacy, v1);
+        core.set_one_light_anchor(None);
+        result
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_proof(gpu: &cubarium_gpu::Gpu, renderer: &cubarium_gpu::VoxelRenderer, core: &mut RenderCore,
+              look: cubarium_gpu::wgpu_backend::render_core::CoreLook, size: (u32, u32), cams: &BTreeMap<String, Camera>,
+              dir: &Path, proof: Proof, crop: Option<[u32; 6]>, legacy: ShadeCap, v1: ShadeCap) -> Result<()> {
+        if proof == Proof::Edge {
+            // x, y, width, height of the crop; the orbit's first frame and how many.
+            let [x, y, w, h, first, frames] = crop.context("the edge proof needs --one-light-crop x,y,w,h,first,frames")?;
+            ensure!(x + w <= size.0 && y + h <= size.1 && w > 0 && h > 0, "crop outside the picture");
+            let camera = cams.get("far").context("missing far camera")?.view();
+            for i in first..first + frames {
+                let view = CoreCamera { yaw_deg: camera.yaw_deg + 12.0 * i as f32 / 60.0, ..camera }.view(size);
+                for (name, arm) in ARMS {
+                    set_arm(core, legacy, arm);
+                    let (rgba, _) = core.render(gpu, renderer, &view, look, size)?;
+                    ensure!(core.hardware_sun_drawn(), "orbit lost hardware sun");
+                    let rows = rgba.chunks_exact(4 * size.0 as usize).skip(y as usize).take(h as usize);
+                    let cut: Vec<u8> = rows.flat_map(|row| row[4 * x as usize..4 * (x + w) as usize].iter().copied()).collect();
+                    cubarium_gpu::target::write_png(&dir.join(format!("edge-{name}-{i:04}.png")), w, h, &cut)?;
+                }
+            }
+            return Ok(());
+        }
         if proof == Proof::Specks || proof == Proof::Film {
             ensure!(size == (2560, 1440), "the orbit proof uses the 1440p reference camera");
             let camera = cams.get("far").context("missing far camera")?.view();
@@ -140,8 +196,8 @@ pub(super) fn compare(host: &Hosted, size: (u32, u32), cameras: &Path, report: &
             if proof == Proof::Specks {
                 for i in 300..360 {
                     let view = orbit(i).view(size);
-                    for (name, exact) in [("exact", true), ("one", false)] {
-                        if exact { core.set_shade_cap(legacy); } else { core.use_configured_shade_cap(); }
+                    for (name, arm) in ARMS {
+                        set_arm(core, legacy, arm);
                         let (rgba, _) = core.render(gpu, renderer, &view, look, size)?;
                         ensure!(core.hardware_sun_drawn(), "orbit lost hardware sun");
                         // The reference crop was cut from the encoded film with its 150-row
@@ -166,12 +222,12 @@ pub(super) fn compare(host: &Hosted, size: (u32, u32), cameras: &Path, report: &
             let view = cams.get("far").context("missing far camera")?.view().view(size);
             core.set_counting(gpu, true);
             let mut counts = serde_json::Map::new();
-            for (arm, exact) in [("exact", true), ("one", false)] {
-                if exact { core.set_shade_cap(legacy); } else { core.use_configured_shade_cap(); }
+            for (name, arm) in ARMS {
+                set_arm(core, legacy, arm);
                 core.render(gpu, renderer, &view, look, size)?;
                 let n = core.work_counts(gpu)?;
                 ensure!(n.hardware_sun, "counted frame lost hardware sun");
-                counts.insert(arm.into(), super::counts_json(&n));
+                counts.insert(name.into(), super::counts_json(&n));
             }
             core.set_counting(gpu, false);
             std::fs::write(dir.join("counts.json"), serde_json::to_vec_pretty(&counts)?)?;
@@ -180,16 +236,18 @@ pub(super) fn compare(host: &Hosted, size: (u32, u32), cameras: &Path, report: &
         if proof == Proof::Times {
             ensure!(gpu.name.contains("5090"), "pass times require the RTX 5090");
             let mut times = Vec::new();
-            for step in 0..9 {
+            for step in 0..13 {
                 let mut camera = cams["far"].view();
                 camera.yaw_deg += step as f32 * 1.5;
-                for arm in [step % 2, 1 - step % 2] {
-                    if arm == 0 { core.set_shade_cap(legacy); } else { core.use_configured_shade_cap(); }
+                // Each arm first, second and third in turn (the three rotations).
+                for k in 0..3 {
+                    let arm = (step + k) % 3;
+                    set_arm(core, legacy, ARMS[arm].1);
                     let (_, t) = core.render(gpu, renderer, &camera.view(size), look, size)?;
                     ensure!(core.hardware_sun_drawn(), "timed frame lost the hardware sun");
                     if step == 0 { continue; }
                     let t = t.context("GPU timestamps unavailable")?;
-                    times.push(json!({"arm": arm, "step": step, "free_extra": t.extra,
+                    times.push(json!({"arm": ARMS[arm].0, "step": step, "free_extra": t.extra,
                         "free_shade": t.shade, "free_primary": t.primary, "frame": t.frame() + t.resolve}));
                 }
             }
@@ -206,14 +264,17 @@ pub(super) fn compare(host: &Hosted, size: (u32, u32), cameras: &Path, report: &
             let mut exact_surface = Vec::new();
             let mut surface_changes = 0;
             core.set_counting(gpu, true);
-            for (arm, cap) in [("exact", Some(legacy)), ("v1", Some(v1)), ("one", None), ("exact-repeat", Some(legacy))] {
+            let mut texel_surface_changes = 0;
+            for (arm, cap) in [("exact", Some(legacy)), ("v1", Some(v1)), ("one", None), ("exact-repeat", Some(legacy)), ("texel", None)] {
                 if let Some(c) = cap { core.set_shade_cap(c); } else { core.use_configured_shade_cap(); }
+                core.set_one_light_anchor(Some(if arm == "texel" { OneLightAnchor::Texel } else { OneLightAnchor::Face }));
                 let (rgba, _) = core.render(gpu, renderer, &cam, look, size)?;
                 if arm == "exact" {
                     exact_surface = core.read_surface(gpu)?;
-                } else if arm == "one" {
+                } else if arm == "one" || arm == "texel" {
                     let one_surface = core.read_surface(gpu)?;
-                    surface_changes = exact_surface.iter().zip(&one_surface).filter(|(a, b)| a != b).count();
+                    let changes = exact_surface.iter().zip(&one_surface).filter(|(a, b)| a != b).count();
+                    if arm == "one" { surface_changes = changes; } else { texel_surface_changes = changes; }
                 }
                 let n = core.work_counts(gpu)?;
                 ensure!(n.hardware_sun, "comparison lost hardware sun");
@@ -223,7 +284,8 @@ pub(super) fn compare(host: &Hosted, size: (u32, u32), cameras: &Path, report: &
             }
             stills.push(json!({"camera": name, "one_vs_exact": difference(&images[2], &images[0]),
                 "one_vs_v1": difference(&images[2], &images[1]), "exact_repeat": difference(&images[0], &images[3]),
-                "surface_changes": surface_changes, "counts": counts}));
+                "texel_vs_exact": difference(&images[4], &images[0]), "texel_vs_face": difference(&images[4], &images[2]),
+                "surface_changes": surface_changes, "texel_surface_changes": texel_surface_changes, "counts": counts}));
         }
         core.set_counting(gpu, false);
         for sweep in ["orbit", "zoom"] {
@@ -238,12 +300,13 @@ pub(super) fn compare(host: &Hosted, size: (u32, u32), cameras: &Path, report: &
                 let mut surface = Vec::new();
                 for (i, view) in views.iter().enumerate() {
                     // Paired at exactly the same orbit position; reverse order every pair.
-                    for arm in [step % 2, 1 - step % 2, 2] {
+                    for arm in [step % 2, 1 - step % 2, 2, 3] {
                         match arm {
                             0 => core.set_shade_cap(legacy),
-                            1 => core.use_configured_shade_cap(),
+                            1 | 3 => core.use_configured_shade_cap(),
                             _ => core.set_shade_cap(v1),
                         }
+                        core.set_one_light_anchor(Some(if arm == 3 { OneLightAnchor::Texel } else { OneLightAnchor::Face }));
                         let (pixels, _) = core.render(gpu, renderer, view, look, size)?;
                         frames[i][arm] = pixels;
                         if i == 0 && arm == 0 { surface = core.read_surface(gpu)?; }
@@ -261,5 +324,4 @@ pub(super) fn compare(host: &Hosted, size: (u32, u32), cameras: &Path, report: &
         std::fs::write(dir.join("comparison.json"), serde_json::to_vec_pretty(&result)?)?;
         println!("ONE_LIGHT {}", dir.join("comparison.json").display());
         Ok(())
-    })
 }

@@ -54,6 +54,18 @@
 
 use anyhow::{Result, bail};
 
+/// ONE-LIGHT-4 (`[light] one_light_anchor`): where a terrain pixel under one light takes that
+/// light. Which ships is the owner's look call; `Face` is the ONE-LIGHT-3 rule.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OneLightAnchor {
+    /// The central texel of the pixel's most-covered sun-facing face: one light a face.
+    #[default]
+    Face,
+    /// The texel under the pixel's centre on that face: one light a texel, a shadow edge
+    /// where the exact rule puts it to within a pixel.
+    Texel,
+}
+
 /// `voxel.frag`'s SMOOTH_SUN: the sun's share of the light when it is smooth.
 const SMOOTH_SUN: f32 = 1.0 / 3.0;
 /// How many plant styles one frame may paint with.
@@ -1083,6 +1095,8 @@ pub struct VoxelParams {
     /// One light: the texel size in target pixels at and under which a terrain pixel takes one
     /// light (`shade_cap_texels` 1); from it up to one pixel the two rules blend.
     pub one_light_full_px: f32,
+    /// ONE-LIGHT-4: which texel's light a pixel under one light takes ([`OneLightAnchor`]).
+    pub one_light_anchor: OneLightAnchor,
     /// Free-camera plant face-texel span in 1080p pixels under which a plant cell shades
     /// as one box (`0` off; scaled by `render_height / 1080.0`).
     pub shade_cap_plants_under_px: f32,
@@ -2647,6 +2661,17 @@ mod water_film_tests;
 pub(crate) mod tests {
     use super::*;
 
+    /// The fixture's one-light anchor: `Face` (the config's default), or `Texel` under
+    /// `CUBARIUM_TEST_ONE_LIGHT_ANCHOR=texel`, so a suite that keeps the configured rule (the
+    /// independent one-light tests) can be run once per anchor without editing it.
+    pub(crate) fn test_one_light_anchor() -> OneLightAnchor {
+        match std::env::var("CUBARIUM_TEST_ONE_LIGHT_ANCHOR").as_deref() {
+            Ok("texel") => OneLightAnchor::Texel,
+            Ok("face") | Err(_) => OneLightAnchor::Face,
+            Ok(other) => panic!("CUBARIUM_TEST_ONE_LIGHT_ANCHOR must be face or texel, not {other:?}"),
+        }
+    }
+
     pub(crate) fn params() -> VoxelParams {
         VoxelParams {
             s: 4,
@@ -2708,6 +2733,7 @@ pub(crate) mod tests {
             shade_cap_under_px: 1.0,
             shade_cap_texels: 3, // Reference fixture for the legacy three-texel cap.
             one_light_full_px: 0.8,
+            one_light_anchor: test_one_light_anchor(),
             shade_cap_plants_under_px: 0.0,
             ambient_colour: [1.0; 3],
             sun: [0.0; 3],

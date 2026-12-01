@@ -424,8 +424,8 @@ impl RtxPipelines {
             self.plants_terrain = Some(t?);
         }
         for (m, p) in sun {
-            let [a, b, c, d, e] = p;
-            self.shades.insert(m, [a?, b?, c?, d?, e?]);
+            let [a, b, c, d, e, f] = p;
+            self.shades.insert(m, [a?, b?, c?, d?, e?, f?]);
         }
         for (ms, w) in water {
             self.water[usize::from(ms)] = Some(w?);
@@ -490,7 +490,7 @@ fn compile_shades(
     let make = |mode: RtxMode, kind: usize| -> Result<wgpu::ComputePipeline> {
         let ms = mode.multisampled;
         let module = modules[usize::from(ms)].as_ref().context("the hardware sun's shade module was not made")?;
-        let extra = kind > 0 && kind != super::SHADE_ONE;
+        let extra = super::extra_kind(kind);
         let outs = if extra { &mesh.extra_layouts[usize::from(ms)] } else { &mesh.out_layouts[usize::from(ms)] };
         let pl = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("mesh rtx shade"),

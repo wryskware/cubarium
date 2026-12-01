@@ -733,6 +733,9 @@ pub struct RenderCore {
     /// pinned by [`Self::set_shade_cap`]).
     shade_cap: super::mesh_core::ShadeCap,
     shade_cap_pinned: Option<super::mesh_core::ShadeCap>,
+    /// ONE-LIGHT-4: the one-light anchor pinned by [`Self::set_one_light_anchor`] (`None`:
+    /// the renderer's `[light] one_light_anchor`).
+    one_light_anchor: Option<crate::voxel::OneLightAnchor>,
     /// WATER-FAR-3 diagnostics: [`RenderCore::set_water_floor_room_cap`].
     floor_room_cap: u64,
     /// FAR-512: the mesh primary's extra pass split (its shades a texel a thread; default on).
@@ -1552,6 +1555,7 @@ impl RenderCore {
                 ..super::mesh_core::ShadeCap::default()
             },
             shade_cap_pinned: None,
+            one_light_anchor: None,
             floor_room_cap: 0,
             split_extra: true,
             recast_probes: false,
@@ -2115,6 +2119,13 @@ impl RenderCore {
     /// Resume the configured terrain budget and resolution scaling after an explicit cap.
     pub fn use_configured_shade_cap(&mut self) {
         self.shade_cap_pinned = None;
+    }
+
+    /// ONE-LIGHT-4: draw one light from `anchor` from the next frame on, whatever the
+    /// renderer's `[light] one_light_anchor` says (`None`: the configured one again). For
+    /// comparisons drawn in one process, both anchors at the same frozen moment.
+    pub fn set_one_light_anchor(&mut self, anchor: Option<crate::voxel::OneLightAnchor>) {
+        self.one_light_anchor = anchor;
     }
 
     /// CAP-4K: the effective far-zoom shading cap for a frame `height` pixels tall: scales the
@@ -2882,6 +2893,8 @@ impl RenderCore {
             mesh.one_light_band = if shared {
                 super::mesh_core::one_light_band(view, renderer.params().s, samples, self.shade_cap.under_px, renderer.params().one_light_full_px)
             } else { [0.0; 2] };
+            let anchor = self.one_light_anchor.unwrap_or(renderer.params().one_light_anchor);
+            mesh.one_light_texel = anchor == crate::voxel::OneLightAnchor::Texel;
             // The enlarged side of the blend keeps the previous class-aware cap.
             mesh.set_shade_cap(if shared { super::mesh_core::ShadeCap { texels: 3, ..cap } } else { cap });
             mesh.set_floor_room_cap(self.floor_room_cap);

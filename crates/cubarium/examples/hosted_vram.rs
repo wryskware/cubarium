@@ -83,6 +83,10 @@ struct Args {
     /// Proof to run on the frozen world. Only the times arm records pass times.
     #[arg(long, value_enum, value_delimiter = ',', default_value = "pictures")]
     one_light_proof: Vec<one_light::Proof>,
+    /// ONE-LIGHT-4: the edge proof's crop and frames: x,y,width,height,first,count (pixels of
+    /// the asked size; frames of the far orbit at 12 degrees a second, 60 a second).
+    #[arg(long, value_delimiter = ',', num_args = 6)]
+    one_light_crop: Vec<u32>,
     /// Compare main's plant shaders (in DIR/main) against this build on one locked GPU snapshot.
     #[arg(long)]
     plant_replay: Option<PathBuf>,
@@ -358,7 +362,8 @@ fn main() -> Result<()> {
         live.latest = None;
         live.settled(Duration::from_millis(500), Duration::from_millis(100), Duration::from_secs(15))?;
         for &proof in &args.one_light_proof {
-            one_light::compare(&live.host, size, cameras, args.out.as_ref().unwrap(), proof)?;
+            let crop = <[u32; 6]>::try_from(args.one_light_crop.as_slice()).ok();
+            one_light::compare(&live.host, size, cameras, args.out.as_ref().unwrap(), proof, crop)?;
         }
     }
     if let Some(dir) = &args.plant_replay { replay(&mut live, dir, &args.replay_zoom, args.fine)?; }

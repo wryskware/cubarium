@@ -770,6 +770,8 @@ pub struct LightConfig {
     /// One light: the texel size in target pixels at and under which a terrain pixel takes one
     /// light; from it up to one pixel the two rules blend.
     pub one_light_full_px: f32,
+    /// One light: which texel's light a pixel under one light takes (`"face"` or `"texel"`).
+    pub one_light_anchor: cubarium_voxel::registry::OneLightAnchor,
     /// Free-camera plant face-texel span in 1080p pixels under which a plant cell shades
     /// as one box (`0` off; scaled by `render_height / 1080.0`).
     pub shade_cap_plants_under_px: f32,
@@ -1016,6 +1018,7 @@ impl Default for LightConfig {
             shade_cap_under_px: cubarium_voxel::registry::ShadeCapConfig::default().shade_cap_under_px,
             shade_cap_texels: cubarium_voxel::registry::ShadeCapConfig::default().shade_cap_texels,
             one_light_full_px: cubarium_voxel::registry::ShadeCapConfig::default().one_light_full_px,
+            one_light_anchor: cubarium_voxel::registry::ShadeCapConfig::default().one_light_anchor,
             shade_cap_plants_under_px: cubarium_voxel::registry::ShadeCapConfig::default().shade_cap_plants_under_px,
             figure_sun_per_cube: cubarium_voxel::registry::ShadeCapConfig::default().figure_sun_per_cube,
             levels: 0,
