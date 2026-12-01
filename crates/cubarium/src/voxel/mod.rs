@@ -75,6 +75,7 @@ pub mod stand;
 pub mod textures;
 pub mod tufts;
 pub mod vine;
+pub mod vine_fine;
 
 // The seeded habitat, the authored fixture and the founding loop live in
 // `cubarium-voxel-sim` since P5-B, so the search crate founds the worlds this host founds;
