@@ -698,7 +698,8 @@ fn extra(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
     // FAR-512: the colours `extraJob` shaded for this pixel's texels within the cap.
-    let jobs = msJobBase[li];
+    var jobs = 0u;
+    if (msCap.band.w != 0.0) { jobs = msJobBase[li]; }
     var nextJob = 0u;
     let cap = i32(msCap.cap.x);
     var capped = false;

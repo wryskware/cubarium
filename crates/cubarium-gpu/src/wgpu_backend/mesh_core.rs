@@ -3124,6 +3124,7 @@ impl MeshCore {
         cap[..4].copy_from_slice(&self.shade_cap.immediates(self.recast_probes, self.regroup_samples));
         cap[4..6].copy_from_slice(&self.one_light_band);
         cap[6] = f32::from(u8::from(self.traced_water));
+        cap[7] = f32::from(u8::from(self.split_extra));
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("mesh shade"),
@@ -3167,8 +3168,6 @@ impl MeshCore {
                 // The core's stamps 16 and 17: after the plan, after the jobs.
                 stamp(encoder, if label == "mesh extra plan" { 6 } else { 7 });
             }
-        } else {
-            encoder.clear_buffer(&g.jobs.base, 0, None);
         }
         // WATER-FAR: the floors' entries afresh (the extra pass lends them with the water on).
         encoder.clear_buffer(&g.jobs.floors, 0, Some(16));
