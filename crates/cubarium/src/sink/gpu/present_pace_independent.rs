@@ -1,0 +1,167 @@
+//! The cap charges pictures. Slot ownership charges tickets. Neither charges attempts.
+use super::pace::{Pace, Try, Wait};
+use super::Mailbox;
+use cubarium_gpu::handoff::{Bell, Show, SlotRing, SlotTicket};
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const PERIOD: Duration = Duration::from_nanos(16_666_667);
+
+#[test]
+fn generated_passes_charge_only_picture_starts() {
+    // Check the next pass against a clock kept solely by observed starts. Input changes
+    // (pause/resume, camera switch, resize) can make the pending picture obsolete or new.
+    let origin = Instant::now();
+    for seed in 1..=64u64 {
+        let mut rng = seed;
+        let mut t = origin;
+        let mut last = None;
+        let mut pace = Pace::of_fps(60.0);
+        for _ in 0..256 {
+            rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1);
+            let bits = rng >> 32;
+            let eligible = last.is_none_or(|start| t - start >= PERIOD);
+            assert_eq!(pace.due(t), eligible, "seed {seed}, time {:?}", t - origin);
+            let attempt = eligible.then(|| match bits % 6 {
+                0 | 1 => Try::Idle,
+                2 | 3 => Try::Refused,
+                _ => Try::Began,
+            });
+            if let Some(outcome) = attempt {
+                pace.tried(t, outcome);
+                if outcome == Try::Began {
+                    last = Some(t);
+                }
+            }
+            let deadline = pace.wait(t, attempt, None).until();
+            assert!(deadline > t && deadline <= t + PERIOD);
+            if let Some(start) = last.filter(|s| *s + PERIOD > t) {
+                assert_eq!(deadline, start + PERIOD, "no other events before the cap");
+            }
+            // External passes just before, on or after a cap, including back-to-back events.
+            t += [Duration::ZERO, Duration::from_nanos(1), PERIOD - Duration::from_nanos(1),
+                PERIOD, PERIOD + Duration::from_nanos(1), 9 * PERIOD][(bits as usize / 6) % 6];
+        }
+    }
+}
+
+#[test]
+fn slot_free_with_one_stalled_frame_starts_the_second_picture_at_release() {
+    let t = Instant::now();
+    let mut pace = Pace::of_fps(60.0);
+    pace.tried(t, Try::Began);
+    let due = t + PERIOD;
+    assert!(pace.due(due));
+    // Two flight positions. The first is occupied indefinitely. All handoff slots
+    // are owned until the app releases one 1 us after the refused pass.
+    pace.tried(due, Try::Refused);
+    let release = due + Duration::from_micros(1);
+    let next = match pace.wait(due, Some(Try::Refused), Some(7)) {
+        Wait::Bell { until } => release.min(until),
+        Wait::Frame { until, .. } => until,
+    };
+    assert!(next >= release && next <= release + Duration::from_micros(1),
+        "a free flight position and a free handoff slot at {:?}, next try at {:?}", release - t, next - t);
+    assert!(pace.due(next));
+}
+
+#[test]
+fn a_never_returned_ticket_costs_only_one_gpu_completion_wake() {
+    let start = Instant::now();
+    for finish in [Duration::ZERO, PERIOD / 2, PERIOD, PERIOD * 3, PERIOD * 20] {
+        let mut pace = Pace::of_fps(60.0);
+        pace.tried(start, Try::Began);
+        let mut now = start;
+        let mut outcome = Some(Try::Began);
+        // One deadline per period, one completion, and one initial pass. This bound
+        // terminates the test even if the fake device returns immediately forever.
+        for _ in 0..23 {
+            let wait = pace.wait(now, outcome, Some(42));
+            assert!(wait.until() <= now + PERIOD);
+            now = match wait {
+                Wait::Frame { tag, until } if start + finish <= until => {
+                    pace.finished(tag);
+                    now.max(start + finish)
+                }
+                _ => wait.until(),
+            };
+            if now >= start + 21 * PERIOD { break; }
+            outcome = pace.due(now).then_some(Try::Refused);
+            if let Some(t) = outcome { pace.tried(now, t); }
+        }
+        assert!(now >= start + 21 * PERIOD, "spin after completion at {finish:?}");
+    }
+}
+
+#[test]
+fn mailbox_and_app_ownership_account_for_every_slot_and_ring() {
+    let ring = Arc::new(Mutex::new(SlotRing::new(5)));
+    let bell = Arc::new(Bell::default());
+    ring.lock().unwrap().set_bell(Some(bell.clone()));
+    let mail = Mailbox::<SlotTicket>::default();
+    let mut gpu = VecDeque::<SlotTicket>::new();
+    let mut app = VecDeque::<(usize, u64)>::new();
+    let mut offered = false;
+    let mut frees = 0;
+    let mut rng = 33u32;
+    for step in 0..8192 {
+        rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+        match rng >> 29 {
+            0..=3 => {
+                let free = 5 - gpu.len() - app.len() - usize::from(offered);
+                let acquired = ring.lock().unwrap().begin();
+                assert_eq!(acquired.is_some(), free > 0, "step {step}");
+                if let Some((slot, serial)) = acquired {
+                    assert!(!gpu.iter().any(|t| t.slot == slot) && !app.iter().any(|t| t.0 == slot));
+                    let ticket = SlotTicket::new(ring.clone(), 1, slot, serial, (8, 8));
+                    if rng & 8 == 0 {
+                        ticket.unsubmitted();
+                        frees += 1;
+                    } else {
+                        gpu.push_back(ticket);
+                    }
+                }
+            }
+            4 | 5 => if let Some(ticket) = gpu.pop_front() {
+                ticket.mark_done();
+                let replaced = mail.post(ticket);
+                assert_eq!(replaced.is_some(), offered);
+                frees += u64::from(offered);
+                offered = true;
+            },
+            6 => if let Some(ticket) = mail.take() {
+                assert_eq!(ticket.show(), Show::Shown);
+                app.push_back((ticket.slot, ticket.serial));
+                offered = false;
+            },
+            _ => if let Some((slot, serial)) = app.pop_front() {
+                let mut r = ring.lock().unwrap();
+                assert!(r.release(slot, serial));
+                assert!(!r.release(slot, serial), "late duplicate release");
+                frees += 1;
+            },
+        }
+        assert_eq!(bell.count(), frees, "step {step}");
+    }
+    assert!(frees > 100, "fixture exercised repeated reuse");
+}
+
+#[test]
+fn all_rings_during_a_pass_are_visible_before_its_wait() {
+    let bell = Arc::new(Bell::default());
+    let seen = bell.count();
+    let (tx, rx) = std::sync::mpsc::channel();
+    for _ in 0..4 {
+        let (bell, tx) = (bell.clone(), tx.clone());
+        std::thread::spawn(move || {
+            for _ in 0..64 { bell.ring(); }
+            tx.send(()).unwrap();
+        });
+    }
+    let deadline = Instant::now() + Duration::from_secs(2);
+    for _ in 0..4 { rx.recv_timeout(deadline.saturating_duration_since(Instant::now())).unwrap(); }
+    let at = Instant::now();
+    assert_eq!(bell.wait_past(seen, at + Duration::from_secs(2)), seen + 256);
+    assert!(at.elapsed() < Duration::from_secs(1), "lost the pre-wait rings");
+}

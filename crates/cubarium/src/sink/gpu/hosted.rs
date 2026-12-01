@@ -4825,3 +4825,7 @@ fn meter_pack(ms: f64) {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "present_pace_independent.rs"]
+mod present_pace_independent;
