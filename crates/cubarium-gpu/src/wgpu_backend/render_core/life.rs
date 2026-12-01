@@ -506,6 +506,9 @@ struct Image {
 }
 
 fn image(gpu: &Gpu, label: &str, size: (u32, u32), format: wgpu::TextureFormat, samples: u32) -> Image {
+    let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+    #[cfg(test)]
+    let usage = if label == "core plant ids" { usage | wgpu::TextureUsages::COPY_SRC } else { usage };
     let texture = gpu.sized_texture(&wgpu::TextureDescriptor {
         label: Some(label),
         size: wgpu::Extent3d {
@@ -517,7 +520,7 @@ fn image(gpu: &Gpu, label: &str, size: (u32, u32), format: wgpu::TextureFormat, 
         sample_count: samples,
         dimension: wgpu::TextureDimension::D2,
         format,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        usage,
         view_formats: &[],
     });
     Image {
@@ -1599,6 +1602,16 @@ impl Life {
     pub(super) fn swap_visibility(&mut self, other: &mut (wgpu::RenderPipeline, Option<LifeCull>)) {
         std::mem::swap(&mut self.plant.as_mut().unwrap().vis, &mut other.0);
         std::mem::swap(&mut self.life_cull, &mut other.1);
+    }
+
+    #[cfg(test)]
+    pub(super) fn plant_sample_ids(&self) -> &wgpu::Texture {
+        self.targets.as_ref().expect("plant targets").plant_ids.view.texture()
+    }
+
+    #[cfg(test)]
+    pub(super) fn cull_list(&self) -> &wgpu::Buffer {
+        self.life_cull.as_ref().expect("plant cull").list()
     }
 
     /// FAR-512: the last frame's plant counters (`rcore_plant.wgsl`'s `PL_N_*`), with counting
