@@ -107,4 +107,3 @@ fn rcPlantVisCount(in: PlantV) -> @location(0) vec2<u32> {
     plantTally(PL_N_WRITTEN, 1u);
     return out;
 }
-

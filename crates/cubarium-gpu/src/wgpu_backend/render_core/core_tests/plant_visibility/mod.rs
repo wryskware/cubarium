@@ -72,7 +72,8 @@ struct Audit {
 
 impl Audit {
     fn new() -> Option<Self> {
-        let mut rig = rig_with_params(VoxelParams {
+        let require_device = std::env::var_os("CUBARIUM_PLANT_VIS_EVIDENCE").is_some();
+        let rig = rig_with_params(VoxelParams {
             s: 8,
             plants: Some(PlantMotion {
                 supersample: 2,
@@ -80,10 +81,15 @@ impl Audit {
                 ..Default::default()
             }),
             ..params()
-        })?;
+        });
+        let mut rig = if require_device {
+            rig.expect("plant visibility audit needs a device")
+        } else {
+            rig?
+        };
         let adapter = rig.gpu.adapter.get_info();
         eprintln!("plant visibility device: {}", adapter.name);
-        if std::env::var_os("CUBARIUM_PLANT_VIS_EVIDENCE").is_some() {
+        if require_device {
             assert!(
                 adapter.name.contains("RTX 5080"),
                 "audit selected {}",
@@ -121,13 +127,12 @@ impl Audit {
 
         let mut core = rig.core();
         core.set_presentation_seconds(Some(f64::from(CLOCK)));
-        let (_, raster) = RASTER
+        let (preamble, raster) = RASTER
             .split_once("struct PlantV {")
             .expect("visibility preamble");
         let (_, tail) = raster
             .split_once("const PLANT_SAMPLES")
             .expect("visibility tail");
-        let preamble = &RASTER[..RASTER.len() - raster.len() - "struct PlantV {".len()];
         let source = format!("{preamble}{OLD_RASTER}const PLANT_SAMPLES{tail}");
         let main = core
             .life
@@ -210,13 +215,16 @@ impl Audit {
                 } else {
                     [0.05, 0.64, 0.12]
                 };
-                let style = VoxelStyle::new(rgb, rgb, rgb);
                 if let Some(prior) = colours.insert(out.keys[i], rgb) {
                     assert_eq!(prior, rgb, "distinct fixture pigments need different keys");
                 }
-                feed.colour_rows(&[(out.keys[i], style)]);
             }
         }
+        let styles: Vec<_> = colours
+            .into_iter()
+            .map(|(key, rgb)| (key, VoxelStyle::new(rgb, rgb, rgb)))
+            .collect();
+        feed.colour_rows(&styles);
         let mut enc = gpu.encoder("publish plant visibility fixture");
         feed.record_expand(gpu, &mut enc, None).unwrap();
         let wind = LifeWind {
@@ -278,12 +286,18 @@ impl Audit {
     }
 
     fn pair(&mut self, label: &str, view: &CoreView) -> Frame {
+        self.pair_with_main_cull(label, view, false)
+    }
+
+    fn pair_with_main_cull(&mut self, label: &str, view: &CoreView, cull: bool) -> Frame {
         assert!(
             self.core.culls_life(view),
             "{label}: fixture must enter the cull"
         );
         self.core.life.swap_visibility(&mut self.main);
+        self.core.set_cull_life(cull);
         let want = self.frame(view);
+        self.core.set_cull_life(true);
         self.core.life.swap_visibility(&mut self.main);
         let got = self.frame(view);
         self.compare(label, &want, &got);
@@ -502,7 +516,11 @@ fn shared_faces_across_octants_and_clip_planes() {
         p[2].abs() < 0.00001,
         "front face touches the near plane: {p:?}"
     );
-    audit.pair("near-plane", &near);
+    let picture = audit.pair("near-plane", &near);
+    assert!(
+        picture.picked(0) || picture.picked(1),
+        "a face is visible at the near plane"
+    );
     audit.finish();
 }
 
@@ -553,7 +571,14 @@ fn a_cell_cannot_hide_a_face_it_does_not_cover() {
         cells: vec![moving, back],
         tip: 0.4,
     }]);
-    audit.pair("shear-on-one-plant", &head_on);
+    let main = audit.pair("shear-on-one-plant", &head_on);
+    assert!(
+        main.image
+            .surface
+            .iter()
+            .any(|&s| { plant_pick_slot(s) == Some(0) && (s[0] >> 21) == back.at[2] }),
+        "the rear voxel of the same plant is exposed"
+    );
     audit.publish(&[
         stand(moving, 0.4),
         stand(
@@ -798,7 +823,7 @@ fn fine_replacement_and_real_list_overflow_keep_the_picture() {
             }),
         )
         .unwrap();
-    let main = audit.pair("fine-on", &view);
+    let main = audit.pair_with_main_cull("fine-on", &view, true);
     assert!(
         !main.picked(0) && main.picked(1),
         "a fine model replaces the front voxel and exposes the rear"
@@ -816,7 +841,7 @@ fn fine_replacement_and_real_list_overflow_keep_the_picture() {
     assert!((2..=CULL_LAPS).contains(&laps));
     assert!(640 * laps as u64 > list_room((draw.out.cells.size() / 16) as u32));
 
-    let main = audit.pair("overflow-with-fine-replacement", &view);
+    let main = audit.pair_with_main_cull("overflow-with-fine-replacement", &view, true);
     assert!(main.picked(1) && !main.picked(0));
     let headers = |c: &wgpu::Buffer| read_words(&audit.rig.gpu, c, 4 * laps as u64).unwrap();
     for heads in [
@@ -834,7 +859,7 @@ fn fine_replacement_and_real_list_overflow_keep_the_picture() {
         .core
         .set_fine(&audit.rig.gpu, &audit.rig.r, None)
         .unwrap();
-    let main = audit.pair("overflow-fine-off", &view);
+    let main = audit.pair_with_main_cull("overflow-fine-off", &view, true);
     audit.core.set_cull_life(false);
     let brute = audit.frame(&view);
     audit.compare("main-overflow-versus-all-cells", &brute, &main);
