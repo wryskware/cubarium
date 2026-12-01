@@ -1710,7 +1710,8 @@ mod shade_cap_tests {
         let table = shade_cap();
         table.check(&copy).unwrap();
         let dump = table.dump(&copy).unwrap();
-        assert_eq!(dump.len(), 9);
+        // Nine shade and shadow rows and the development resolve's ten (`light.taa_*`).
+        assert_eq!(dump.len(), 9 + 10);
         for (key,value) in [("shadow_growth_steps","7"),("shadow_index_pages_per_frame","72"),
             ("shadow_tile_texels","64"),("shadow_tiles_per_frame","5"),("shadow_drift_texels","2.5"),
             ("shadow_ground_mask","4")] {
