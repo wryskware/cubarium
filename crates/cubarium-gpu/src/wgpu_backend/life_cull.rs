@@ -62,7 +62,7 @@ struct CullParams {
     /// RF-VRAM: the list's room in cells, after its head.
     list_cap: u32,
     flat: u32,
-    _pad: u32,
+    compact_faces: u32,
 }
 
 /// What one [`LifeCull::record`] gives the plant pass: the list (its head, one first place a
@@ -103,6 +103,7 @@ pub struct LifeCull {
     hidden_cap: u64,
     masks: wgpu::Buffer,
     flat: bool,
+    compact_faces: bool,
     force_overflow: bool,
     groups: Option<CullGroups>,
 }
@@ -147,9 +148,18 @@ impl LifeCull {
             hidden_cap: 4,
             groups: None,
             masks: storage(gpu, "plant visibility lap masks", 16, wgpu::BufferUsages::empty()),
+            compact_faces: false,
             flat: std::env::var_os("CUBARIUM_PLANT_BENCH_FLAT_CULL").is_some(),
             force_overflow: std::env::var_os("CUBARIUM_PLANT_BENCH_OVERFLOW").is_some(),
         }
+    }
+
+    /// The core's vertex shader also accepts three candidate faces per box, starting
+    /// at vertex 36. Keep the six-face indirect ABI for standalone users of the cull.
+    pub(crate) fn for_visibility(gpu: &Gpu) -> Self {
+        let mut cull = Self::new(gpu);
+        cull.compact_faces = std::env::var_os("CUBARIUM_PLANT_BENCH_SIX_FACES").is_none();
+        cull
     }
 
     /// The list buffer the plant pass binds (binding 7), as it stands.
@@ -225,7 +235,7 @@ impl LifeCull {
             hidden_n: hidden.len() as u32,
             list_cap: if self.force_overflow { 0 } else { self.list_cap.min(u64::from(u32::MAX)) as u32 },
             flat: u32::from(self.flat),
-            _pad: 0,
+            compact_faces: u32::from(self.compact_faces),
         };
         if hidden.len() as u64 > self.hidden_cap {
             self.groups = None;

@@ -36,7 +36,7 @@ struct CullParams {
     // RF-VRAM: the list's room in cells, after its head.
     listCap: u32,
     flatCull: u32,
-    _pad2: u32,
+    compactFaces: u32,
 }
 
 @group(0) @binding(0) var<uniform> cp: CullParams;
@@ -296,9 +296,10 @@ fn cull_write(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_in
         let first = counts[li * cp.blocks];
         let end = counts[(li + 1u) * cp.blocks];
         list[li] = select(ALL_CELLS, CULL_LAPS + first, fits);
-        args[li * 4u] = 36u;
+        args[li * 4u] = select(36u, 18u, cp.compactFaces != 0u);
         args[li * 4u + 1u] = select(offsets[cp.slots], end - first, fits);
-        args[li * 4u + 2u] = 0u;
+        // Vertex indices 36..54 select camera-facing faces; indices 0..36 draw all six.
+        args[li * 4u + 2u] = select(0u, 36u, cp.compactFaces != 0u);
         args[li * 4u + 3u] = 0u;
     }
 }

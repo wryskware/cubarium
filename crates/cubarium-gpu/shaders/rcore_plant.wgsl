@@ -121,7 +121,8 @@ fn rcPlantVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_inde
     if (plantScale(c) <= 0.0) { return plantCull(); }
     var v: vec4<u32>;
     if (!plantVoxel(u32(inst), c, &v)) { return plantCull(); }
-    let k = vertex / 6;
+    let compact = vertex >= 36;
+    var k = (vertex % 36) / 6;
     let cord = plantCord(c, v);
     if (cord && k != 0) { return plantCull(); }
     var ab = CORNER[vertex % 6];
@@ -132,6 +133,19 @@ fn rcPlantVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_inde
     // WRAP-RENDER: on a torus this draw's lap in z rides in `k.w` (the world's depth on a ring,
     // which the core's passes do not read).
     if (WRAP_Z) { ctr.z += f32(pc.k.w) * f32(D); }
+    if (compact && !cord) {
+        // At most one of the two planes normal to each axis can face the camera.
+        // Choose its side at the centre. The original test at fc below still rejects
+        // both when the eye lies between them, or a parallel view is edge-on.
+        let dir = select(-life.eye.xyz, life.eye.xyz - ctr, life.eye.w > 0.5);
+        let x = select(3, 4, dir.x > 0.0);
+        let y = select(5, 1, dir.y > 0.0);
+        let z = select(0, 2, dir.z > 0.0);
+        // Ascending face IDs preserve main's primitive order at equal-depth edges.
+        let first = min(y, z);
+        let last = max(x, y);
+        k = vec3(first, x + y + z - first - last, last)[k];
+    }
     let ni = lifeFaceN(k);
     let n = vec3<f32>(ni);
     let fc = ctr + n * h;
@@ -158,7 +172,9 @@ fn plantHoleFree(v: vec4<u32>) -> bool {
     let part = partOf(v);
     let role = i32(stylePigment(0, v).a + 0.5);
     let mask = u32(life.lod.y) | (u32(life.lod.z) << 16u);
-    return plantBlockPart(part) && !ownCord(v) && (role <= ROLE_BARK || role > ROLE_DRAPE)
+    let noFaceTextures = speciesSlot(v, false) < 0 && speciesSlot(v, true) < 0
+        && !texOn(roleSlot(v, false)) && !texOn(roleSlot(v, true));
+    return plantBlockPart(part) && !ownCord(v) && (role <= ROLE_BARK || role > ROLE_DRAPE || noFaceTextures)
         && (mask & (1u << u32(part * 8 + glyphOf(v)))) != 0u;
 }
 
