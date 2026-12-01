@@ -1736,7 +1736,13 @@ impl Shared {
     }
 
     fn apply_poses(&self, st: &mut SinkState) {
-        let samples = self.poses.lock().unwrap_or_else(|e| e.into_inner()).after(st.generation, st.poses.sequence());
+        let samples = {
+            let mut poses = self.poses.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(track) = &st.sink.figure_track {
+                poses.note_drawn(st.generation, track);
+            }
+            poses.after(st.generation, st.poses.sequence())
+        };
         for sample in samples.into_iter().flatten() {
             let sink = &mut st.sink;
             let Some(track) = &mut sink.figure_track else { return };
@@ -1754,7 +1760,7 @@ impl Shared {
                 if sink.renderer.world_inputs().is_some() { return; }
             }
             sink.feed_figures = Some((sample.models.clone(), sample.revision));
-            track.push(sample.tick, &sample.specs, sample.sim_s);
+            sample.play(track);
             sink.figure_tick = None;
             sink.packer.fine_animals.clone_from(&sample.fine);
             if let Some(feed) = &mut sink.feed_world {
@@ -2944,6 +2950,7 @@ impl Hosted {
             feed: super::feed::FieldFeed::new(super::feed::shared_pool()),
             generation: 0,
             fed: false,
+            ran: false,
         })
     }
 
@@ -3780,6 +3787,10 @@ struct LiveHook {
     /// RF-SWITCH 4b: the installed world is fed (its pack side packs nothing): posts carry
     /// the scene and the producer's records only ([`SnapshotCopier::fill_scene`]).
     fed: bool,
+    /// EDITOR-VANISH: the world ran (a period stepped it, or found it unpaused) since the
+    /// last snapshot posted. A snapshot posted without it is `still`: its changes were edits
+    /// to a world that does not run, drawn at once ([`PackSnapshot::still`]).
+    ran: bool,
 }
 
 impl LiveHook {
@@ -3823,6 +3834,7 @@ impl LiveHook {
             self.copier.fill_feed(&view, &mut self.feed, &mut snap);
         }
         snap.generation = self.generation;
+        snap.still = !std::mem::take(&mut self.ran);
         let ms = snap.copy_ms();
         let producer_ms = snap.producer_ms();
         let parts = crate::sink::gpu::pack_timer::enabled().then(|| snap.copy_parts().to_vec());
@@ -3869,6 +3881,7 @@ impl LoopHook for LiveHook {
         self.shared.pose_worker.lock().unwrap_or_else(|e| e.into_inner()).take();
         self.copier.reset();
         self.fed = false;
+        self.ran = !clock.paused;
         if let Ok(mut c) = self.shared.clock.lock() {
             *c = Clock::still(clock.tick);
         }
@@ -3986,8 +3999,10 @@ impl LoopHook for LiveHook {
         self.publish_plan(fauna);
         let plan_ms = at.elapsed().as_secs_f64() * 1e3;
         let at = Instant::now();
+        let running = clock.stepped > 0 || !clock.paused;
+        self.ran |= running;
         if moved && let Some(worker) = self.shared.pose_worker.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-            worker.post(self.generation, world.tick(), fauna.view());
+            worker.post(self.generation, world.tick(), fauna.view(), !running);
         }
         let pose_ms = at.elapsed().as_secs_f64() * 1e3;
         if moved || self.owed {

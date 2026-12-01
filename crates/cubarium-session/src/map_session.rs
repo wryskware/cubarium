@@ -825,7 +825,13 @@ impl Loop {
         match op {
             op if super::map_water::OPS.contains(&op) => self.water_edit_undoable(op, cmd),
             op if map_sculpt::OPS.contains(&op) => self.sculpt_edit(op, cmd),
-            "life_place" | "life_remove" | "life_move" | "life_den" | "life_cover" => self.hand_edit(op, cmd),
+            "life_place" | "life_remove" | "life_move" | "life_den" | "life_cover" => {
+                // EDITOR-VANISH: a hand edit changes the editor world's layers as a brush step
+                // does; the world is paused, so only this tells the feed and the renderer.
+                let done = self.hand_edit(op, cmd)?;
+                self.editor_moved();
+                Ok(done)
+            }
             "life_mode" => map_life::life_edit(&mut lock(&self.shared.editor), cmd),
             other => Err(format!("map_op: unknown map_edit op `{other}`")),
         }

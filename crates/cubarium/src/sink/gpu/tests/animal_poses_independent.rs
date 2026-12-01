@@ -141,7 +141,7 @@ fn indep_a_departure_shifts_no_other_body_and_a_returning_id_is_one_body_at_its_
 
 /// The implementer's hosted setup: no pack worker, so the installed world is the only world
 /// version; the presenter is driven by hand through `present`.
-fn hosted() -> super::super::Hosted {
+pub(super) fn hosted() -> super::super::Hosted {
     use super::super::{Hosted, HostedOptions};
     let manifest = crate::manifest_dir();
     let mut host = Hosted::new(HostedOptions {
@@ -159,7 +159,7 @@ fn hosted() -> super::super::Hosted {
 }
 
 /// Free camera on, render core built, a few frames drawn.
-fn first_frames(host: &super::super::Hosted) {
+pub(super) fn first_frames(host: &super::super::Hosted) {
     use cubarium_gpu::wgpu_backend::render_core::{CoreLook, Primary};
     assert!(host.error().is_none(), "{:?}", host.error());
     host.set_free(true);
@@ -343,3 +343,7 @@ fn indep_a_new_world_at_the_same_tick_draws_and_picks_none_of_the_old_worlds_fig
     let picked = host.shared.figures.lock().unwrap().clone().expect("the new world's figures for picking");
     assert!(picked.figures.iter().all(|f| f.id != old.id || (f.pos[0] - x_new as f32).abs() < 1.0), "picking reads the new world only");
 }
+
+// EDITOR-VANISH-TESTS: a running death and a paused edit close together in the hand-off.
+#[path = "animal_poses_vanish_independent.rs"]
+mod vanish_independent;
