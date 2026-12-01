@@ -200,6 +200,21 @@ fn rxHeight(t: vec2<i32>, mw: i32) -> f32 {
     return f32(v) / 65535.0 * rxF(20);
 }
 
+// One nearest height from this frame's raster. The same y=0 projection draws all casters.
+var<private> RC_PLANT_CENTRE: vec3<f32>;
+var<private> RC_PLANT_BOX: vec4<f32>;
+fn rcRasterSun(receiver: vec3<f32>) -> f32 {
+    if (rcExtra[0] == 0u) { return 1.0; }
+    var p = receiver;
+    if (RC_PLANT_BOX.w != 0.0) { p = RC_PLANT_BOX.xyz + (receiver - RC_PLANT_CENTRE) * RC_PLANT_BOX.w; }
+    var q = p.xz - p.y * vec2(rxF(12), rxF(13)) - vec2(rxF(14), rxF(15));
+    q.x -= f32(W) * floor(q.x / f32(W));
+    if (WRAP_Z) { q.y -= f32(D) * floor(q.y / f32(D)); }
+    let t = vec2<i32>(floor(q * vec2(rxF(16), rxF(17))));
+    if (any(t < vec2(0)) || any(t >= vec2<i32>(rcExtra[1], rcExtra[2]))) { return 1.0; }
+    return select(1.0, 0.0, rxHeight(t, i32(rcExtra[1])) > p.y + rxF(19));
+}
+
 // How much of the sun the fine models leave world point `p`: 1 lit, 0 in a model's shadow
 // (between, at a shadow's edge or while a model fades: the share of the four nearest map
 // texels whose ray holds a voxel higher than `p`, weighted by nearness).
@@ -442,9 +457,12 @@ fn rcFirst(o: vec3<f32>, d: vec3<f32>, rcp: vec3<f32>, st: vec3<i32>, start: Cur
 // cover. Its reach is today's: SUN_MARCH cell crossings, as a length.
 fn rcSun(p: vec3<f32>, cell: vec3<i32>) -> f32 {
     if (!SHADOWS) { return 1.0; }
-    if (figureShades(p)) { return 0.0; }
+    let mode = rcExtra[24];
+    if (mode == 2u) { return rcRasterSun(p + RC_FINE_SHIFT); }
+    if (mode == 0u && figureShades(p)) { return 0.0; }
     // MODELS-SHADOW: the fine models' share first (`rcFineSun`).
-    var through = rcFineSun(p);
+    var through = 1.0;
+    if (mode == 0u) { through = rcFineSun(p); } else { through = rcRasterSun(p + RC_FINE_SHIFT); }
     if (through <= 0.0) { return 0.0; }
     let L = u.sunK.xyz;
     let st = vec3<i32>(sign(L));
@@ -481,7 +499,7 @@ fn rcSun(p: vec3<f32>, cell: vec3<i32>) -> f32 {
         if (solidV(v)) {
             // MODELS-SHADOW: a hidden cell lets the sun through (its model casts instead).
             if (!rcHidden(c)) { through = 0.0; break; }
-        } else {
+        } else if (mode == 0u) {
             let part = partOf(v);
             if (part == LOG || (part == ANIMAL_INTERIM && !softMark(v))) { through = 0.0; break; }
             if (part == TRUNK || ((part == CROWN || part == CROWN_HEART) && !crownLets(v, c) && !cordCell(v))) {

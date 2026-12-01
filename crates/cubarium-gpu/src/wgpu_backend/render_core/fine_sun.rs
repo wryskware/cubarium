@@ -230,6 +230,13 @@ impl FineSun {
         sun
     }
 
+    pub(crate) fn resize_map(&mut self, gpu: &Gpu, side: u32) {
+        if self.map.width() == side { return; }
+        self.map = gpu.texture("core sun map", wgpu::Extent3d { width: side, height: side, depth_or_array_layers: 1 },
+            wgpu::TextureDimension::D2, MAP_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
+        self.view = self.map.create_view(&Default::default());
+    }
+
     /// The device bytes it holds.
     pub(crate) fn bytes(&self) -> u64 {
         self.buffer.size() + u64::from(MAP) * u64::from(MAP) * 2
@@ -259,9 +266,12 @@ impl FineSun {
 
     /// Write this frame's header (the map on in `window`, off for `None`) and the hidden
     /// cells when they changed.
-    pub(crate) fn write(&mut self, gpu: &Gpu, window: Option<SunWindow>, casting_plants: &[u32]) {
+    pub(crate) fn write(&mut self, gpu: &Gpu, window: Option<SunWindow>, casting_plants: &[u32], mode: u32, side: u32) {
         let [w, h, _] = self.world;
         let mut head = self.header;
+        head[24] = mode;
+        head[1] = side;
+        head[2] = side;
         head[0] = u32::from(window.is_some());
         head[22] = casting_plants.len() as u32;
         head[23] = (HEIGHTS_AT / 4) as u32 + MAP * MAP / 2;
@@ -307,9 +317,9 @@ impl FineSun {
             wgpu::TexelCopyTextureInfo { texture: &self.map, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::DepthOnly },
             wgpu::TexelCopyBufferInfo {
                 buffer: &self.buffer,
-                layout: wgpu::TexelCopyBufferLayout { offset: HEIGHTS_AT, bytes_per_row: Some(MAP * 2), rows_per_image: Some(MAP) },
+                layout: wgpu::TexelCopyBufferLayout { offset: HEIGHTS_AT, bytes_per_row: Some(self.map.width() * 2), rows_per_image: Some(self.map.height()) },
             },
-            wgpu::Extent3d { width: MAP, height: MAP, depth_or_array_layers: 1 },
+            self.map.size(),
         );
     }
 }

@@ -746,7 +746,7 @@ impl FinePass {
     /// `life_tips`: RF-LIFE's per-slot tips (`LifeDraw::slots`, its first plane) when the plant
     /// pass draws the GPU expansion; a [`FinePlace::Plant`]'s plant is then its stand's slot,
     /// and its plant-pass cells are not left out (the expansion has no per-plant filter).
-    pub(super) fn prepare(&mut self, gpu: &Gpu, renderer: &VoxelRenderer, view: &CoreView, size: (u32, u32), life_tips: Option<&wgpu::Buffer>) -> Result<FineFrame> {
+    pub(super) fn prepare(&mut self, gpu: &Gpu, renderer: &VoxelRenderer, view: &CoreView, size: (u32, u32), life_tips: Option<&wgpu::Buffer>, raster: Option<&super::life::raster_sun::Frame>) -> Result<FineFrame> {
         let prepare_at = std::time::Instant::now();
         let mut cpu = FineCpu::default();
         let (frame, _, plant_pass) = renderer.life_inputs();
@@ -922,14 +922,14 @@ impl FinePass {
             // MODELS-SHADOW: whether its shadow can fall in view on some lap (its sphere's box
             // swept down its sun rays to the ground).
             let casts_kind = sun_up && (self.shadow_plants || !matches!(inst.place, FinePlace::Plant { .. }));
-            let shadow_seen = casts_kind && laps.iter().any(|&(lx, lz)| {
+            let shadow_seen = casts_kind && (raster.is_some() || laps.iter().any(|&(lx, lz)| {
                 let c = [centre[0] + shift0 + lx as f32 * wf, centre[1], centre[2] + shift_z + lz as f32 * d as f32];
                 let drop = c[1] + r;
                 let e = [c[0] - sa * drop, c[1] - drop, c[2] - sb * drop];
                 let lo = [0, 1, 2].map(|k| c[k].min(e[k]) - r);
                 let hi = [0, 1, 2].map(|k| c[k].max(e[k]) + r);
                 super::super::mesh_core::in_view(&view.view_proj, lo, hi)
-            });
+            }));
             if in_laps.is_empty() {
                 // MODELS-SHADOW: out of sight, a still model whose shadow reaches the view casts
                 // at the level it would show (a rigged or swaying one casts once in sight).
@@ -1150,7 +1150,7 @@ impl FinePass {
         let mut entries: Vec<EntryGpu> = keyed.iter().map(|(_, e)| *e).collect();
         // MODELS-SHADOW: the sun map's window over the casters, each moved into it by whole
         // laps, after the camera's entries.
-        let window = super::fine_sun::SunWindow::over(&casts.iter().map(|c| (c.2, c.3)).collect::<Vec<_>>(), toward, w, d, p.wrap_z);
+        let window = if let Some(r) = raster { r.window } else { super::fine_sun::SunWindow::over(&casts.iter().map(|c| (c.2, c.3)).collect::<Vec<_>>(), toward, w, d, p.wrap_z) };
         let mut casting_plants = Vec::new();
         let sun = window.map(|win| {
             casts.truncate(MAX_ENTRIES.saturating_sub(entries.len()));
@@ -1181,7 +1181,7 @@ impl FinePass {
                     }
                 }
             }
-            let map = super::fine_sun::MAP as f32;
+            let map = raster.map_or(super::fine_sun::MAP, |r| r.side) as f32;
             let u: [f32; 8] = [win.a, win.b, 1.0 / h as f32, 0.0, win.x0, win.z0, win.kx * 2.0 / map, win.kz * 2.0 / map];
             gpu.queue.write_buffer(&self.sun_uniform, 0, bytemuck::cast_slice(&u));
             let faces = sun_draws.iter().map(|d| u64::from(d.faces) * u64::from(d.count)).sum();

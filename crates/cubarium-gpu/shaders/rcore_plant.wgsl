@@ -121,7 +121,18 @@ fn rcPlantVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_inde
     if (plantScale(c) <= 0.0) { return plantCull(); }
     var v: vec4<u32>;
     if (!plantVoxel(u32(inst), c, &v)) { return plantCull(); }
-    let k = vertex / 6;
+    var k = vertex / 6;
+    if (SUN_CASTER != 0u && plantCellAt(c).y >= i32(cam.dir.w)) { return plantCull(); }
+    // The proxy keeps one face per stopping cell, perpendicular to the largest
+    // component of the light. Gaps between cells and hashed crown holes survive.
+    if (SUN_CASTER == 2u) {
+        let part = partOf(v);
+        if (!(part == TRUNK || ((part == CROWN || part == CROWN_HEART) && !crownLets(v, plantCellAt(c)) && !plantCord(c, v)))) { return plantCull(); }
+        let l = u.sunK.xyz;
+        k = 1;
+        if (abs(l.x) >= max(l.y, abs(l.z))) { k = select(3, 4, l.x > 0.0); }
+        else if (abs(l.z) > l.y) { k = select(0, 2, l.z > 0.0); }
+    }
     let cord = plantCord(c, v);
     if (cord && k != 0) { return plantCull(); }
     var ab = CORNER[vertex % 6];
@@ -142,7 +153,7 @@ fn rcPlantVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_inde
     ab.x = mix(span.x, span.y, ab.x);
     let p = fc + plantFaceU(ni) * (ab.x - 0.5) * 2.0 * h + plantFaceV(ni) * (0.5 - ab.y) * 2.0 * h;
     var out: PlantV;
-    out.position = life.viewProj * vec4(p, 1.0);
+    out.position = lifeProject(p);
     out.vId = (u32(inst) << 3u) | u32(k);
     out.vUV = ab;
     out.vDepth = lifeDepth(p);
@@ -181,6 +192,13 @@ fn rcPlantVis(in: PlantV) -> @location(0) vec2<u32> {
     var out: vec2<u32>;
     if (!plantVisOf(in, &out)) { discard; }
     return out;
+}
+
+@fragment
+fn plantSunMask(in: PlantV) {
+    rcSetup();
+    var sample: vec2<u32>;
+    if (!plantVisOf(in, &sample)) { discard; }
 }
 
 // FAR-512: the visibility pass's counting build (`Life::set_counting`), the same samples.
@@ -273,7 +291,16 @@ fn plantTexelShade(inst: u32, texel: u32, depth: f32, rgb: ptr<function, vec3<f3
     let f = rcFrameAt(p, n, i32((texel >> 3u) & 15u), i32((texel >> 7u) & 15u));
     RC_EMIT = vec3(0.0);
     RC_DEPTH = depth;
-    return rcGlyphFace(p, n, v, f, rgb);
+    if (rcExtra[24] != 0u) {
+        var centre: vec3<f32>;
+        var h: f32;
+        plantBox(c, &centre, &h);
+        RC_PLANT_CENTRE = vec3<f32>(p) + 0.5;
+        RC_PLANT_BOX = vec4(centre, 2.0 * h);
+    }
+    let visible = rcGlyphFace(p, n, v, f, rgb);
+    RC_PLANT_BOX = vec4(0.0);
+    return visible;
 }
 
 // FAR-512: `rcPlantPlan` lists every pixel's texels as jobs, `rcPlantArgs` finalizes the

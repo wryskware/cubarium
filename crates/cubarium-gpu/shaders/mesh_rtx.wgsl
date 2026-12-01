@@ -168,9 +168,12 @@ fn mrCandidateT(t: f32) -> f32 { return t; }
 
 fn rcSun(p: vec3<f32>, cell: vec3<i32>) -> f32 {
     if (!SHADOWS) { return 1.0; }
-    if (figureShades(p)) { return 0.0; }
+    let mode = rcExtra[24];
+    if (mode == 2u) { return rcRasterSun(p + RC_FINE_SHIFT); }
+    if (mode == 0u && figureShades(p)) { return 0.0; }
     // MODELS-SHADOW: the fine models' share (`rcFineSun`), times what the terrain lets by.
-    let fine = rcFineSun(p);
+    var fine = 1.0;
+    if (mode == 0u) { fine = rcFineSun(p); } else { fine = rcRasterSun(p + RC_FINE_SHIFT); }
     if (fine <= 0.0) { return 0.0; }
     let L = u.sunK.xyz;
     let tCap = f32(SUN_MARCH) / (abs(L.x) + abs(L.y) + abs(L.z));
@@ -182,7 +185,7 @@ fn rcSun(p: vec3<f32>, cell: vec3<i32>) -> f32 {
     // marches resolved plant texels after the terrain query.
     if (MR_SUN != 1u) {
         if (mrBlocked(p, L, 1e-3, tEnd)) { return 0.0; }
-        if (MR_SUN == 2u) { return fine; }
+        if (MR_SUN == 2u || mode == 1u) { return fine; }
         return fine * mrPlantSun(p, cell, L, tCap);
     }
     // The open cell the ray leaves from may lie in a run of stop cells (a trunk's foot on its

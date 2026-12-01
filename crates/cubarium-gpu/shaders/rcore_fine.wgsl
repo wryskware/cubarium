@@ -306,7 +306,7 @@ fn fineLit(base: vec3<f32>, p: vec3<f32>, n: vec3<f32>, ao: f32) -> vec3<f32> {
     if (ndl > 0.0 && u.sunK.y > 0.0) {
         // MODELS-SHADOW: the fine models' map asked just off the face (its own model shades it
         // there), the terrain a world voxel out.
-        RC_FINE_SHIFT = n * (rxF(21) - FINE_LIFT);
+        RC_FINE_SHIFT = n * (select(rxF(21), 0.0, rcExtra[24] != 0u) - FINE_LIFT);
         sun = rcSun(p + n * FINE_LIFT, c);
         RC_FINE_SHIFT = vec3(0.0);
     }

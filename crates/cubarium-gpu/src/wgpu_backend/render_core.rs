@@ -214,12 +214,14 @@ pub enum SunPath {
     /// and interim animals cast no shade. Against [`Self::HardwarePlantMarch`] it prices the
     /// march over the sun-stopping bricks. Its passes compile on the first frame that asks.
     HardwareTerrain,
+    /// Development comparison. The app keeps HardwarePlantMarch.
+    Raster { terrain_ray: bool, coarse: bool, small: bool },
 }
 
 impl SunPath {
     /// Whether the sun is traced in hardware where the device can.
     pub fn hardware(self) -> bool {
-        matches!(self, Self::Hardware | Self::HardwarePlantMarch | Self::HardwareTerrain)
+        matches!(self, Self::Hardware | Self::HardwarePlantMarch | Self::HardwareTerrain | Self::Raster { terrain_ray: true, .. })
     }
 
     /// The mesh path's shade passes this sun draws with.
@@ -230,7 +232,8 @@ impl SunPath {
             Self::March => MeshSun::March,
             Self::Hardware => MeshSun::Hardware,
             Self::HardwarePlantMarch => MeshSun::HardwarePlantMarch,
-            Self::HardwareTerrain => MeshSun::HardwareTerrain,
+            Self::HardwareTerrain | Self::Raster { terrain_ray: true, .. } => MeshSun::HardwareTerrain,
+            Self::Raster { .. } => MeshSun::March,
         }
     }
 }
@@ -383,6 +386,8 @@ pub struct MeshInstalled {
 /// GPU time of each pass, ms, and how many pixels the refine pass traced.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct CoreTimes {
+    /// Terrain, plants, figures (including fine models), depth copy. Within raster.
+    pub sun_map_ms: [f64; 4],
     /// The primary pass: the ray core's, or the mesh's raster, shade, extra and motion.
     pub primary: f64,
     /// On [`Primary::Mesh`]: the raster and the main-texel shade inside `primary` (the rest
@@ -452,6 +457,7 @@ impl CoreTimes {
     fn from_stamps(t: &[u64], period: f64, mesh: bool, refined: u32, water_listed: u32, parts: particles::ParticleStats) -> Self {
         let ms = |a: usize, b: usize| t[b].wrapping_sub(t[a]) as f64 * period;
         Self {
+            sun_map_ms: [ms(0, 23), ms(23, 24), ms(24, 25), ms(25, 26)],
             primary: ms(0, 1),
             raster: if mesh { ms(0, 11) } else { 0.0 },
             shade: if mesh { ms(11, 12) } else { 0.0 },
@@ -546,7 +552,7 @@ pub struct WorkCounts {
 }
 
 /// The timestamps [`RenderCore::record`] writes.
-pub const STAMPS: u32 = 23;
+pub const STAMPS: u32 = 27;
 
 /// The core's outputs for the passes that attach next (`shaders/rcore.wgsl` documents each
 /// texel). All are the picture's size, one texel a pixel, from the centre ray, but
@@ -707,6 +713,7 @@ pub struct RenderCore {
     sky_cut: skycut::SkyCut,
     /// MODELS-SHADOW: the fine models' sun map and the hidden cells ([`fine_sun`]).
     fine_sun: fine_sun::FineSun,
+    raster_sun: Option<life::raster_sun::Pipelines>,
     /// RTX-APP: the hardware sun ([`SunPath::Hardware`]).
     #[cfg(feature = "rtx")]
     hw: HardwareSun,
@@ -1519,6 +1526,7 @@ impl RenderCore {
             split_plants: true,
             sky_cut,
             fine_sun,
+            raster_sun: None,
             #[cfg(feature = "rtx")]
             hw: HardwareSun::default(),
             water_layer,
@@ -2779,31 +2787,35 @@ impl RenderCore {
         stamp(encoder, 0);
         // MODELS-SHADOW: the fine pass's frame first, so its models' sun map is drawn before
         // anything is shaded with the sun ([`fine_sun`]).
-        let mut window = None;
+        let raster = life::raster_sun::Frame::new(look.sun, self.world_size, self.wrap_z, renderer.sun_direction());
+        let mut window = raster.as_ref().and_then(|r| r.window);
         if look.life && let Some(f) = &mut self.fine {
             let life_tips = self.life.life_draw.as_ref().filter(|_| self.life.feeds_life()).map(|ld| &ld.slots);
-            let frame = f.prepare(gpu, renderer, view, size, life_tips)?;
-            window = frame.sun_window();
-            if window.is_some() {
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("core fine sun"),
-                    color_attachments: &[],
-                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                        view: &self.fine_sun.view,
-                        depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: wgpu::StoreOp::Store }),
-                        stencil_ops: None,
-                    }),
-                    ..Default::default()
-                });
-                frame.draw_sun(&mut pass);
-            }
-            if window.is_some() {
-                self.fine_sun.record_copy(encoder);
-            }
+            let frame = f.prepare(gpu, renderer, view, size, life_tips, raster.as_ref())?;
+            window = frame.sun_window().or(window);
             self.life.fine = Some(frame);
         }
         let casting = self.life.fine.as_ref().filter(|_| window.is_some()).map_or(&[][..], |f| f.casting_plants.as_slice());
-        self.fine_sun.write(gpu, window, casting);
+        let side = raster.as_ref().map_or(fine_sun::MAP, |r| r.side);
+        self.fine_sun.write(gpu, window, casting, raster.as_ref().map_or(0, |r| r.mode), side);
+        self.fine_sun.resize_map(gpu, side);
+        if let Some(r) = &raster && r.window.is_some() {
+            if self.raster_sun.is_none() {
+                self.raster_sun = Some(life::raster_sun::Pipelines::new(gpu, renderer, &self.life)?);
+            }
+            self.raster_sun.as_mut().unwrap().record(gpu, encoder, r, &self.fine_sun.view, &mut self.life,
+                self.mesh.as_ref(), renderer, world, top, &stamp)?;
+        } else {
+            stamp(encoder, 23);
+            stamp(encoder, 24);
+            if window.is_some() && let Some(frame) = &self.life.fine {
+                let mut pass = life::raster_sun::depth_pass(encoder, &self.fine_sun.view, "core fine sun", true);
+                frame.draw_sun(&mut pass);
+            }
+        }
+        stamp(encoder, 25);
+        if window.is_some() { self.fine_sun.record_copy(encoder); }
+        stamp(encoder, 26);
         let t = self.targets.as_ref().unwrap();
         let eff_cap = self.effective_shade_cap(size.1);
         if let (Some(samples), Some(mesh)) = (mesh_samples, self.mesh.as_mut()) {
@@ -2903,7 +2915,7 @@ impl RenderCore {
                 (Some(rtx), Some(p)) if mesh_samples.is_some() && self.hw.drawn && !self.hw.plants_off => {
                     // STEP4-MEASURE: the timing-only terrain sun's plant shade is the
                     // structures' own (compiled with its mesh passes, `MeshRtx::prepare`).
-                    let shade = if look.sun == SunPath::HardwareTerrain { rtx.terrain_plant_shade() } else { p.plant_shade() };
+                    let shade = if matches!(look.sun, SunPath::HardwareTerrain | SunPath::Raster { terrain_ray: true, .. }) { rtx.terrain_plant_shade() } else { p.plant_shade() };
                     shade.map(|shade| life::PlantHw { shade, tlas: rtx.tlas(), epoch: self.hw.epoch })
                 }
                 _ => None,

@@ -14,6 +14,9 @@
 //! The ring: each pass draws every lap of the ring the view's rays cross ([`laps`]).
 #![forbid(unsafe_code)]
 
+#[path = "raster_sun.rs"]
+pub(crate) mod raster_sun;
+
 use anyhow::{Result, anyhow, ensure};
 
 use super::super::Gpu;

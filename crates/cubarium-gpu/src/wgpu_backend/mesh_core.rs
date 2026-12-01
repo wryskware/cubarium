@@ -2943,6 +2943,22 @@ impl MeshCore {
         self.cap.as_ref().map_or((0, 0), |c| (c.quads, c.glyphs))
     }
 
+    /// All live terrain quads, including ones outside the eye frustum.
+    pub(crate) fn draw_sun(&self, pass: &mut wgpu::RenderPass<'_>, vp: &[[f32;4];4], lap: [f32;2], top: u32) {
+        pass.set_vertex_buffer(0, self.positions.slice(..));
+        pass.set_index_buffer(self.quad_index.slice(..), wgpu::IndexFormat::Uint16);
+        let [nx,ny,_] = self.solid.chunk_dims();
+        for (i,slot) in self.slots.iter().enumerate().filter(|(_,s)| s.quads > 0) {
+            let i = i as u32;
+            let cell = [(i/ny)%nx, i%ny, i/(ny*nx)].map(|c| (c*CHUNK) as f32);
+            let lo = [cell[0] + lap[0],cell[1],cell[2] + lap[1]];
+            if cell[1] >= top as f32 || !in_view(vp,lo,lo.map(|v| v + CHUNK as f32)) { continue; }
+            for at in (0..slot.quads).step_by(MAX_QUADS as usize) {
+                pass.draw_indexed(0..6 * (slot.quads - at).min(MAX_QUADS), (slot.base + 4 * at) as i32, 0..1);
+            }
+        }
+    }
+
     /// The draws for `view`: each lap in view, and its chunk columns in view, merged where
     /// their slots run on; the terrain's, then (`glyphs`) the stamped cells', whose laps'
     /// first draws count on from the terrain's.

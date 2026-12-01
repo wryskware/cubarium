@@ -24,8 +24,17 @@ fn lifeLinear(z: f32) -> f32 {
 
 fn lifeDepth(p: vec3<f32>) -> f32 { return dot(life.depthRow.xyz, p) + life.depthRow.w; }
 
+override SUN_CASTER: u32 = 0u;
+fn lifeProject(p: vec3<f32>) -> vec4<f32> {
+    if (SUN_CASTER == 0u) { return life.viewProj * vec4(p, 1.0); }
+    let xy = (p.xz - p.y * vec2(rxF(12), rxF(13)) - vec2(rxF(14), rxF(15)))
+        * vec2(rxF(16), rxF(17)) / f32(rcExtra[1]);
+    return vec4(xy * vec2(2., -2.) + vec2(-1., 1.), p.y / rxF(20), 1.);
+}
+
 // Whether a face with normal `n` through `centre` faces the camera.
 fn lifeFacing(n: vec3<f32>, centre: vec3<f32>) -> bool {
+    if (SUN_CASTER != 0u) { return dot(n, u.sunK.xyz) > 0.0; }
     let toEye = select(-life.eye.xyz, life.eye.xyz - centre, life.eye.w > 0.5);
     return dot(n, toEye) > 0.0;
 }
