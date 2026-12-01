@@ -3633,6 +3633,10 @@ mod path_export_tests;
 mod path_export_indep_tests;
 
 #[cfg(test)]
+#[path = "wade_flood_tick_indep_tests.rs"]
+mod wade_flood_tick_indep_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::body::{mouth_foliage_stand, mouth_foliage_stands};

@@ -7921,3 +7921,8 @@ fn gut_mass_gut(founder: Founder, gut: &mut Gut) {
         }
     }
 }
+
+/// FLOOD-TICK-TESTS: main's motor sub-step and walk, the slow reference for the package's.
+#[cfg(test)]
+#[path = "body_flood_tick_old.rs"]
+pub(crate) mod flood_tick_old;

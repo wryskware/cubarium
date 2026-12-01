@@ -373,3 +373,7 @@ fn flood_packets_are_the_fresh_byte_diff_across_plane_and_word_boundaries() {
         assert!(tap.feed.water.wet_column_fills > 0);
     }
 }
+
+/// FLOOD-TICK-TESTS: the records emitted from ordered planes on every plane grouping.
+#[path = "feed_flood_tick_independent.rs"]
+mod flood_tick_independent;
