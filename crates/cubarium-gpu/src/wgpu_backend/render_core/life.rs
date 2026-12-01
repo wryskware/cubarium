@@ -2067,14 +2067,15 @@ impl Life {
                 gpu.queue.write_buffer(&self.fig_buffers[1], (packed.figs.len() * 48) as u64, f.fig_bytes());
             }
             let cubes = if figure_sun == super::FigureSun::PerCube {
-                let draws = packed.core_draws().filter(|&(tile, _, count, fig, b)| {
-                    count != 0 && [draw_a, draw_b][usize::from(b)]
+                let draws: Vec<_> = packed.core_draws().filter_map(|(tile, first, count, fig, b)| {
+                    (count != 0 && [draw_a, draw_b][usize::from(b)]
                         && !fine.as_ref().is_some_and(|f| f.hides(packed.core_frame_index(fig)))
-                        && self.tile_laps(view, &fig_laps, packed.reach.get(tile as usize).copied()).next().is_some()
-                });
+                        && self.tile_laps(view, &fig_laps, packed.reach.get(tile as usize).copied()).next().is_some())
+                        .then_some((tile, first, count))
+                }).collect();
                 record_cube_sun(gpu, encoder, &self.fig_cubes, &mut self.fig_cube_answers, world,
                     &self.fig_data, &self.cam_group, if occluded { &t.occluder.view } else { core.depth },
-                    packed.tiles.len(), draws.map(|(tile, first, count, _, _)| (tile, first, count)))
+                    packed.tiles.len(), draws.into_iter())
             } else {
                 None
             };
