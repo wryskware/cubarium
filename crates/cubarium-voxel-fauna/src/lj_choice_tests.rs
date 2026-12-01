@@ -411,3 +411,51 @@ fn a_fresh_free_hatchling_lives_on_its_yolk_then_needs_a_meal() {
         }
     }
 }
+
+#[test]
+fn last_dusk_after_a_long_dormancy_still_makes_a_living_young() {
+    // Use the desktop viability spread from the brief and take the actual egg stock,
+    // body minimum and respiration from the table. Fold prior ticks analytically.
+    for seconds in [26350.0, 52700.0, 105400.0] {
+        let w = clock_off(618);
+        let mut plants = Flora::new(FloraConfig::default());
+        let mut c = hunting_config();
+        c.hatch_chance_per_dusk = 1.0;
+        let min = c.founder(LJ).core.body_min;
+        let keep = 1.0 - c.predation.egg_upkeep_per_s * DT;
+        let mut f = Fauna::new(c);
+        bury(&mut f, &w);
+        let laid = f.clutches[0];
+        let deadline = (seconds / DT).round() as u64;
+        f.tick = deadline - 1;
+        wake_egg(&mut f);
+        let e = &mut f.clutches[0];
+        let previous = keep.powf((deadline - 2) as f64);
+        e.organic *= previous;
+        e.energy *= previous;
+        f.in_stage(|c,b| maintenance::egg_upkeep(&mut b.apply(c)));
+        let young = dusk(&mut f, &w, &mut plants);
+        assert_eq!(young.len(), 1, "deadline {deadline}");
+        let a = animal(&f, young[0]);
+        close(a.body, min);
+        close(a.reserve, laid.organic * previous * keep - min);
+        close(a.energy, laid.energy * previous * keep);
+        close(a.mineral, laid.mineral);
+        assert_eq!(f.ledger.eggs_died, 0);
+    }
+}
+
+#[test]
+fn the_lineage_ceiling_refuses_a_clutch_without_removing_any_living_animal() {
+    let w = clock_off(619);
+    let mut plants = Flora::new(FloraConfig::default());
+    let mut c = mother_config();
+    c.lineage_body_ceiling = 1;
+    let mut f = Fauna::new(c);
+    let ids = [0, 1].map(|_| introduce(&mut f, &w, LJ, StartingStores::FULL));
+    for _ in 0..3 { f.step_with(&w, &mut plants, 1); }
+    assert!(ids.iter().all(|&id| f.view().animal(id).is_some()));
+    assert!(f.ledger.ceiling_refusals_by_founder[LJ.index()] >= 2);
+    assert_eq!(f.ledger.eggs_laid, 0);
+    assert_eq!(f.ledger.deaths, 0);
+}

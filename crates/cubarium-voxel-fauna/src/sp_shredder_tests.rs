@@ -13,6 +13,10 @@ const SP: Founder = Founder::Seedporter;
 const SH: Founder = Founder::Blind;
 
 fn scene(on: bool) -> (World, Flora, Fauna, u64, u64, f64) {
+    catch_scene(on, SH)
+}
+
+fn catch_scene(on: bool, prey: Founder) -> (World, Flora, Fauna, u64, u64, f64) {
     let world = at_hour(12.0, 861);
     let flora = Flora::new(FloraConfig::default());
     let mut config = FaunaConfig::default();
@@ -54,17 +58,14 @@ fn scene(on: bool) -> (World, Flora, Fauna, u64, u64, f64) {
         * geometry.length_m;
     // Full adult shredders can exceed this opportunist's size window. Use a
     // normal subadult within it, resolving mass against each founder's config.
-    let shredder_max = fauna.config.founder(SH).core.body_max;
+    let core = fauna.config.founder(prey).core;
     let prey_limit = hunter.prey_max_ratio * animal(&fauna, sp).body;
-    let sh = introduce(
-        &mut fauna,
-        &world,
-        SH,
-        StartingStores {
-            body: 0.75 * shredder_max.min(prey_limit) / shredder_max,
-            reserve: HUNTING.reserve,
-        },
-    );
+    let share = if prey == Founder::Lanternjaw {
+        core.body_min / core.body_max
+    } else {
+        0.75 * core.body_max.min(prey_limit) / core.body_max
+    };
+    let sh = introduce(&mut fauna, &world, prey, StartingStores { body: share, reserve: HUNTING.reserve });
     place(&mut fauna, sh, 3.0 + ahead, LANE_Z, EAST);
     animal_mut(&mut fauna, sh).pose.y_m = SURFACE_M;
     drive(&mut fauna, sh, 0.0, false);
@@ -149,7 +150,21 @@ fn seedporter_rejects_littershredders_outside_reach_or_above_ceiling() {
 
 #[test]
 fn seedporter_prefers_reachable_fruit_over_a_reachable_littershredder() {
-    let (mut world, _, mut fauna, sp, sh, _) = scene(true);
+    check_fruit_priority(SH, false);
+}
+
+#[test]
+fn seedporter_eats_reachable_fruit_with_a_free_lanternjaw_in_its_jaws() {
+    check_fruit_priority(Founder::Lanternjaw, false);
+}
+
+#[test]
+fn seedporter_eats_reachable_fruit_before_grooming_an_attached_lanternjaw() {
+    check_fruit_priority(Founder::Lanternjaw, true);
+}
+
+fn check_fruit_priority(prey: Founder, attached: bool) {
+    let (mut world, _, mut fauna, sp, sh, _) = catch_scene(true, prey);
     let face = Face::new(12, 3, 7, FaceDir::NegZ);
     let rock = WorldCommand::SetMaterial {
         x: 12,
@@ -231,6 +246,9 @@ fn seedporter_prefers_reachable_fruit_over_a_reachable_littershredder() {
             .is_some_and(|c| c.spur == SpurPhase::Fruit && c.fruit > 0.0),
         "fixture hangs fruit at ground height"
     );
+    if prey == Founder::Lanternjaw {
+        fauna.set_controller(sp, crate::controller::heuristic(SP, fauna.config().teachers));
+    }
     let i = fauna.animals().iter().position(|a| a.id == sp).unwrap();
     assert!(
         crate::step::glider_fruit_in_reach(
@@ -251,6 +269,15 @@ fn seedporter_prefers_reachable_fruit_over_a_reachable_littershredder() {
         fauna.lane(|cx| crate::hunt::catch_step(cx, i, &world.view(), &flora.view())).is_none(),
         "catch steering leaves reachable fruit to normal feeding"
     );
+    if attached {
+        let h = introduce(&mut fauna, &world, SP, StartingStores::FULL);
+        let at = animal(&fauna, sh);
+        place(&mut fauna, h, at.pose.x, at.pose.z, EAST);
+        fauna.body_mut(h).pose.y_m = at.pose.y_m;
+        fauna.body_mut(sh).attached = Some(crate::Attachment { host: h });
+        drive(&mut fauna, h, 0.0, false);
+        assert!(crate::groom::holding(&fauna, i, &world.view()));
+    }
     for _ in 0..40 {
         fauna.step_with(&world, &mut flora, 1);
         if fauna.ledger.bites_by_founder_food[SP.index()][Food::Fruit.index()] > 0 {
@@ -270,5 +297,6 @@ fn seedporter_prefers_reachable_fruit_over_a_reachable_littershredder() {
         fauna.view().animal(sh).is_some(),
         "supplementary prey survives the fruit meal"
     );
+    assert!(fauna.view().animal(sp).is_some());
     assert_closes(&fauna, "seedporter fruit priority");
 }
