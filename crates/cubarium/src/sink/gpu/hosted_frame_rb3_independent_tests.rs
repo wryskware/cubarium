@@ -491,3 +491,6 @@ fn present_wakes_for_a_prepared_snapshot_a_whole_mesh_and_a_camera_switch() {
         assert_eq!(bell.count(), before, "camera already selected");
     }
 }
+
+#[path = "hosted_one_light_independent.rs"]
+mod one_light;

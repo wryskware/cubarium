@@ -24,6 +24,10 @@ fn plant_dispatch_visits_every_stored_job_once_across_rows_and_capacity() {
         declarations.replace("@group(3) @binding(19)", "@group(0) @binding(0)"),
         dispatch,
         r#"
+        // The finalizer tallies the jobs it listed for the counted frame; this harness has no
+        // counter buffer, so the tally stands in as a no-op.
+        const PL_N_JOBS_LISTED = 0u;
+        fn plantTally(i: u32, k: u32) {}
         @group(0) @binding(1) var<storage, read_write> visits: array<atomic<u32>>;
         @compute @workgroup_size(64)
         fn visit(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {

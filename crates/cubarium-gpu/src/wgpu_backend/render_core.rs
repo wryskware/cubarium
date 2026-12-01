@@ -41,6 +41,8 @@ pub mod life;
 mod layer_b;
 pub mod particles;
 pub mod plant_cull;
+pub mod plant_why;
+pub mod figure_why;
 mod plant_replay;
 pub use plant_replay::PlantReplay;
 pub mod plan;
@@ -542,6 +544,13 @@ pub struct WorkCounts {
     pub representative_reads: u32,
     /// Distinct non-sky texels in the pixels sent to the terrain extra passes.
     pub listed_texels: u32,
+    /// Multi-texel pixels resolved before reserving an extra-list entry.
+    pub one_light_pixels: u32,
+    /// ONE-LIGHT-3: pixels in the blend to one light (`[light] one_light_full_px` to 1 px)
+    /// listed for the extra pass with a shared light beside their exact texels (`shadeOne`).
+    pub one_light_blend: u32,
+    /// ONE-LIGHT-4: pixels under one light whose shadow-edge exchange changed them (`shadeMix`).
+    pub one_light_mixed: u32,
     /// Plants: the visibility pass's fragments run and written; the shade pass's pixels with a
     /// layer sample, the samples, those behind the core's surface, the distinct texels shaded,
     /// their sun queries, and the pixels a plant covers.
@@ -563,12 +572,27 @@ pub struct WorkCounts {
     pub plant_texels: u32,
     pub plant_suns: u32,
     pub plant_shown: u32,
+    /// PLANT-WHY: the instances each lap's draw asked for (the first 16 laps), the light jobs
+    /// the plan listed (before the room's cap), the job pass's sun queries (of `plant_suns`;
+    /// the rest are the shade's own), and the texels the shade lit itself (no room for jobs).
+    pub plant_instances_by_lap: [u32; 16],
+    pub plant_jobs_listed: u32,
+    pub plant_job_suns: u32,
+    pub plant_self_lit: u32,
+    /// PLANT-WHY: the visibility pass's pipeline statistics as the timed frames draw it
+    /// (`None` where the device has no statistics queries or the plants are not fed).
+    pub plant_stats: Option<plant_why::PlantStats>,
     /// Body-cube fragment invocations in the counted raster, and their direct sun lookups.
     /// A shaded rim can ask alongside the face. Fine models use a separate raster.
     pub figure_frags: u32,
     pub figure_suns: u32,
     /// Top-centre sun lookups in the per-cube compute pass.
     pub figure_cube_suns: u32,
+    /// FIGURE-WHY: the animal layers' pipeline statistics as the timed frames draw them, the
+    /// body cubes' and the fine models' (`None` where the device has no statistics queries or
+    /// no animal was drawn), and the fine pass's draws (`None` without fine models).
+    pub figure_stats: Option<figure_why::FigureStats>,
+    pub fine: Option<FineStats>,
     /// The mesh raster's laps, the terrain's and the stamped cells'.
     pub mesh_laps: u32,
     pub glyph_laps: u32,
@@ -728,7 +752,10 @@ pub struct RenderCore {
     /// RC-LOD: the mesh primary's far-zoom shading cap (base values in 1080p pixels unless
     /// pinned by [`Self::set_shade_cap`]).
     shade_cap: super::mesh_core::ShadeCap,
-    shade_cap_pinned: bool,
+    shade_cap_pinned: Option<super::mesh_core::ShadeCap>,
+    /// ONE-LIGHT-4: the one-light anchor pinned by [`Self::set_one_light_anchor`] (`None`:
+    /// the renderer's `[light] one_light_anchor`).
+    one_light_anchor: Option<crate::voxel::OneLightAnchor>,
     /// WATER-FAR-3 diagnostics: [`RenderCore::set_water_floor_room_cap`].
     floor_room_cap: u64,
     /// FAR-512: the mesh primary's extra pass split (its shades a texel a thread; default on).
@@ -1542,11 +1569,13 @@ impl RenderCore {
             torus_haze_enabled: p.torus_haze_enabled,
             cull_haze_laps: true,
             shade_cap: super::mesh_core::ShadeCap {
+                texels: p.shade_cap_texels,
                 under_px: p.shade_cap_under_px,
                 plants_under_px: p.shade_cap_plants_under_px,
                 ..super::mesh_core::ShadeCap::default()
             },
-            shade_cap_pinned: false,
+            shade_cap_pinned: None,
+            one_light_anchor: None,
             floor_room_cap: 0,
             split_extra: true,
             recast_probes: false,
@@ -2104,19 +2133,26 @@ impl RenderCore {
     /// RC-LOD: the mesh primary's far-zoom shading cap from the next frame on
     /// ([`super::mesh_core::ShadeCap`]; `ShadeCap::OFF` shades every texel).
     pub fn set_shade_cap(&mut self, cap: super::mesh_core::ShadeCap) {
-        self.shade_cap = cap;
-        self.shade_cap_pinned = true;
+        self.shade_cap_pinned = Some(cap);
+    }
+
+    /// Resume the configured terrain budget and resolution scaling after an explicit cap.
+    pub fn use_configured_shade_cap(&mut self) {
+        self.shade_cap_pinned = None;
+    }
+
+    /// ONE-LIGHT-4: draw one light from `anchor` from the next frame on, whatever the
+    /// renderer's `[light] one_light_anchor` says (`None`: the configured one again). For
+    /// comparisons drawn in one process, both anchors at the same frozen moment.
+    pub fn set_one_light_anchor(&mut self, anchor: Option<crate::voxel::OneLightAnchor>) {
+        self.one_light_anchor = anchor;
     }
 
     /// CAP-4K: the effective far-zoom shading cap for a frame `height` pixels tall: scales the
     /// 1080p base `under_px` and `plants_under_px` by `height / 1080`, unless a caller pinned
     /// raw target-pixel thresholds via [`Self::set_shade_cap`].
     pub fn effective_shade_cap(&self, height: u32) -> super::mesh_core::ShadeCap {
-        if self.shade_cap_pinned {
-            self.shade_cap
-        } else {
-            self.shade_cap.for_height(height)
-        }
+        self.shade_cap_pinned.unwrap_or_else(|| self.shade_cap.for_height(height))
     }
 
     /// WATER-FAR: on the mesh primary, the water's floors from the mesh's extra pass (the
@@ -2191,8 +2227,10 @@ impl RenderCore {
         let laps = self.mesh.as_ref().map_or((0, 0), |m| m.last_laps);
         let mut life = self.life.last_draws;
         life.plant_cells += p[12];
-        life.plant_instances += p[16..32].iter().copied().map(u64::from).sum::<u64>()
+        let fed = p[16..32].iter().copied().map(u64::from).sum::<u64>()
             + u64::from(life.plant_laps.saturating_sub(16)) * u64::from(p[12]);
+        life.plant_instances += fed;
+        life.plant_vertices += fed * u64::from(p[life::PLANT_VERTICES_SLOT]);
         Ok(WorkCounts {
             main: m[0],
             listed: m[1],
@@ -2213,6 +2251,9 @@ impl RenderCore {
             group_reads: m[16],
             representative_reads: m[17],
             listed_texels: m[18],
+            one_light_pixels: m[19],
+            one_light_blend: m[20],
+            one_light_mixed: m[21],
             plant_frags: p[0],
             plant_neighbour_frags: p[8],
             plant_hole_free_frags: p[13],
@@ -2226,9 +2267,16 @@ impl RenderCore {
             plant_texels: p[5],
             plant_suns: p[6],
             plant_shown: p[7],
-            figure_frags: p[8],
-            figure_suns: p[9],
-            figure_cube_suns: p[10],
+            plant_instances_by_lap: p[16..32].try_into().expect("16 lap slots"),
+            plant_jobs_listed: p[32],
+            plant_job_suns: p[33],
+            plant_self_lit: p[34],
+            plant_stats: self.life.vis_stats(gpu)?,
+            figure_frags: p[life::FIGURE_FRAGS_SLOT],
+            figure_suns: p[life::FIGURE_FRAGS_SLOT + 1],
+            figure_cube_suns: p[life::FIGURE_FRAGS_SLOT + 2],
+            figure_stats: self.life.fig_stats(gpu)?,
+            fine: self.fine_stats(),
             mesh_laps: laps.0,
             glyph_laps: laps.1,
             life,
@@ -2870,7 +2918,15 @@ impl RenderCore {
                 7 => stamp(e, 17),
                 _ => {}
             };
-            mesh.set_shade_cap(eff_cap);
+            let cap = eff_cap;
+            let shared = self.shade_cap_pinned.is_none() && cap.texels == 1;
+            mesh.one_light_band = if shared {
+                super::mesh_core::one_light_band(view, renderer.params().s, samples, self.shade_cap.under_px, renderer.params().one_light_full_px)
+            } else { [0.0; 2] };
+            let anchor = self.one_light_anchor.unwrap_or(renderer.params().one_light_anchor);
+            mesh.one_light_texel = anchor == crate::voxel::OneLightAnchor::Texel;
+            // The enlarged side of the blend keeps the previous class-aware cap.
+            mesh.set_shade_cap(if shared { super::mesh_core::ShadeCap { texels: 3, ..cap } } else { cap });
             mesh.set_floor_room_cap(self.floor_room_cap);
             mesh.set_split_extra(self.split_extra);
             mesh.set_recast_probes(self.recast_probes);

@@ -11,6 +11,17 @@ use cubarium_voxel_flora::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+// A desktop shell can already select the 5080. Require a test opt-in as well
+// as the slot's selector before accepting that adapter in a device fixture.
+fn selected_lab_gpu() -> Option<(u32, u32)> {
+    let selector = std::env::var("MESA_VK_DEVICE_SELECT");
+    if std::env::var("CUBARIUM_TEST_GPU_LANE").as_deref() == Ok("5080") {
+        assert_eq!(selector.as_deref(), Ok("10de:2c02!"), "expected the 5080 lab slot");
+        return Some((0x10de, 0x2c02));
+    }
+    (selector.as_deref() == Ok("10de:2b85!")).then_some((0x10de, 0x2b85))
+}
+
 struct Live {
     world: World,
     flora: Flora,
@@ -922,9 +933,10 @@ fn hosted_fallback_period_with_encoder_presents() {
         assert!(sink.feed_world.is_none());
         let info = sink.gpu.adapter.get_info();
         eprintln!("FALLBACK-PERIOD GPU: {} ({:04x}:{:04x})", info.name, info.vendor, info.device);
-        assert!(!info.name.contains("5080"), "display GPU is forbidden");
-        if std::env::var("MESA_VK_DEVICE_SELECT").as_deref() == Ok("10de:2b85!") {
-            assert_eq!((info.vendor, info.device), (0x10de, 0x2b85));
+        if let Some(expected) = selected_lab_gpu() {
+            assert_eq!((info.vendor, info.device), expected);
+        } else {
+            assert!(!info.name.contains("5080"), "display GPU requires an explicit lab lane");
         }
     }
     d.frames(10);

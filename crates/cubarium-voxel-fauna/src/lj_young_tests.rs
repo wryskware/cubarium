@@ -132,7 +132,7 @@ fn free_young(food_m: Option<f64>, threads: usize) -> (World, Flora, Fauna, u64)
     let id = hatch(&mut fauna, &world, &mut flora);
     assert!(fauna.side().hatch_quests.contains_key(&id), "no host in contact: it hatches free and looks for one");
     if let Some(d) = food_m {
-        assert!(d <= fauna.config().hunt.carcass_scan_m, "the case's carcass is within the scan");
+        assert!(d <= fauna.config().hunt.carcass_scan_m * fauna.config().hatchling_carcass_range_fraction, "the case's carcass is within the scan");
         let (x, z) = egg_m();
         carcass_at(&mut flora, x + d, z, 0.5);
     }
@@ -163,9 +163,9 @@ fn a_hostless_young_lives_on_carrion_in_reach_and_starves_without_it() {
     assert_eq!(fauna.ledger.departed_founder(LJ, Departure::Starved), 1, "it starved, not another death");
     assert_eq!(eaten(&fauna), 0.0);
 
-    // With a carcass 1 m ahead: the same young eats from it, and lives through its twin's
+    // With a carcass one face ahead: the same young eats from it, and lives through its twin's
     // death to the end of the case.
-    let (world, mut flora, mut fauna, id) = free_young(Some(1.0), 1);
+    let (world, mut flora, mut fauna, id) = free_young(Some(VOXEL_M), 1);
     let carrion0 = carrion_total(&flora);
     for t in 1..=MAX_TICKS {
         fauna.step_with(&world, &mut flora, 1);
@@ -220,7 +220,7 @@ fn pool_of_eight() {
 #[test]
 fn a_free_young_at_its_carcass_is_the_same_at_one_two_and_eight_threads() {
     pool_of_eight();
-    let mut runs: Vec<(World, Flora, Fauna, u64)> = [1usize, 2, 8].into_iter().map(|n| free_young(Some(1.0), n)).collect();
+    let mut runs: Vec<(World, Flora, Fauna, u64)> = [1usize, 2, 8].into_iter().map(|n| free_young(Some(VOXEL_M), n)).collect();
     for t in 1..=3_000u32 {
         for (k, n) in [1usize, 2, 8].into_iter().enumerate() {
             let (world, flora, fauna, _) = &mut runs[k];
@@ -243,7 +243,7 @@ fn a_free_young_at_its_carcass_is_the_same_at_one_two_and_eight_threads() {
 /// it holds, its hunt memory and its heuristic's included).
 #[test]
 fn a_save_taken_mid_meal_loads_and_steps_as_the_world_never_saved() {
-    let (world, mut flora, mut fauna, id) = free_young(Some(1.0), 1);
+    let (world, mut flora, mut fauna, id) = free_young(Some(VOXEL_M), 1);
     step_until(&mut fauna, &world, &mut flora, MAX_TICKS, |f| eaten(f) > 0.0).expect("it reaches the carcass");
     for _ in 0..20 {
         fauna.step_with(&world, &mut flora, 1);
@@ -261,4 +261,45 @@ fn a_save_taken_mid_meal_loads_and_steps_as_the_world_never_saved() {
         }
     }
     assert!(alive(&loaded, id));
+}
+
+#[test]
+fn growth_extends_the_carcass_scan_and_speeds_the_same_meal() {
+    use crate::perception::{self, Want};
+    use cubarium_voxel_flora::Taken;
+    let world = clock_off(48);
+    let mut flora = Flora::new(FloraConfig::default());
+    let mut c = config();
+    c.hunt.carcass_scan_m = 4.0;
+    c.hatchling_carcass_range_fraction = 0.25;
+    c.hatchling_carrion_throughput_fraction = 0.5;
+    let meat = crate::Food::Carrion.index();
+    let p = &mut c.founders[LJ.index()];
+    p.core.body_min = 0.125;
+    p.core.birth_body = 0.625;
+    p.core.reproduction.egg_organic = 0.15;
+    p.gut.mass_exponent = 1.0;
+    p.gut.digestion_s[meat] = 2.0;
+    let mut fauna = Fauna::new(c);
+    let (x, z) = egg_m();
+    let near = carcass_at(&mut flora, x + 0.75, z, 1.0);
+    let far = carcass_at(&mut flora, x + 2.0, z, 1.0);
+    let id = introduce(&mut fauna, &world, LJ, StartingStores::FULL);
+    place(&mut fauna, id, x, z, EAST);
+    for (body, sees_far, throughput) in [(0.125, false, 0.5), (0.375, true, 0.75), (0.625, true, 1.0)] {
+        {
+            let mut a = fauna.body_mut(id);
+            a.body = body;
+            a.reserve = 0.0;
+            a.stomach.pools[meat] = Taken { organic: 0.01, mineral: 0.001, energy: 0.02 };
+        }
+        fauna.lane(|cx| perception::refresh(cx, 0, &world.view(), &flora.view(), None,
+            Want { carcasses: true, ..Default::default() }));
+        let seen: Vec<_> = fauna.percept(id).unwrap().carcass_sites().collect();
+        assert!(seen.contains(&near));
+        assert_eq!(seen.contains(&far), sees_far);
+        fauna.in_stage(|c, b| super::maintenance::digest(c, b, 1));
+        let used = 0.01 - animal(&fauna, id).stomach.pools[meat].organic;
+        assert!((used - 0.01 * crate::DT * throughput / 2.0).abs() < 1e-12);
+    }
 }

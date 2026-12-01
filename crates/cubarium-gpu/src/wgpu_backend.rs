@@ -380,7 +380,10 @@ impl Gpu {
                 | wgpu::Features::TIMESTAMP_QUERY
                 | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS
                 | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES
-                | wgpu::Features::PIPELINE_CACHE);
+                | wgpu::Features::PIPELINE_CACHE
+                // PLANT-WHY: the counted frame's plant visibility statistics
+                // (`render_core::plant_why::VisStats`); a query only a counted frame begins.
+                | wgpu::Features::PIPELINE_STATISTICS_QUERY);
         ensure!(
             adapter.features().contains(extras.features),
             "{name} lacks {:?}",
