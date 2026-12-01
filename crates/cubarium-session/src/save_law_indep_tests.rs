@@ -213,7 +213,11 @@ fn make(dir: &Path, seed: u64, threads: usize, water_every: u32) -> Sim {
     crate::create::set_water_every(&mut sim, water_every);
     let c = sim.world().config().clone();
     let site = cubarium_voxel_flora::highest_support(&sim.world().view(), 16, 2).expect("ground at the landing");
-    let _ = sim.land([16.5 * c.voxel_m, (f64::from(site.y) + 1.5) * c.voxel_m, 2.5 * c.voxel_m], Some(3));
+    let at = [16.5 * c.voxel_m, (f64::from(site.y) + 1.5) * c.voxel_m, 2.5 * c.voxel_m];
+    let _ = sim.land(at, Some(3));
+    // Loose spoil and no pile: the colony looks for a pile's footprint, finds none in a world
+    // four cells deep, and waits out its retry clock (the saves fall between retries).
+    cubarium_voxel_sim::colony::place_item(sim.fauna_mut(), cubarium_voxel_sim::colony::Stock::cells(Material::Soil, 2), at).expect("spoil laid");
     sim
 }
 
@@ -229,19 +233,6 @@ fn inputs(sim: &mut Sim, k: u64) {
     let v = c.voxel_volume();
     let col = |k: u64| ((3 + 7 * k) % u64::from(SIZE[0])) as i64;
     match k {
-        // Water added where the animals walk, and taken.
-        _ if k % 9 == 4 => {
-            let x = col(k);
-            if let Some(y) = over(sim, x, 3) {
-                sim.world_mut().apply(WorldCommand::AddWater { x, y, z: 3, volume_m3: 2.5 * v });
-            }
-        }
-        _ if k % 11 == 7 => {
-            let x = col(k);
-            if let Some(y) = over(sim, x, 3) {
-                sim.world_mut().apply(WorldCommand::RemoveWater { x, y, z: 3, volume_m3: 1.5 * v });
-            }
-        }
         // A storm forced on.
         20 => {
             sim.world_mut().force_rain(cubarium_voxel::weather::RainMode::Downpour);
@@ -279,11 +270,22 @@ fn inputs(sim: &mut Sim, k: u64) {
             let _ = flora.apply(world, PlantCommand::Seed { x: 9, z: 2, species: Species::Glowcap, wood });
         }),
         58 => {
-            if let Some(a) = sim.fauna().view().animals.first().copied() {
-                let (x, z) = (a.pose.x.floor() as i64, a.pose.z.floor() as u32);
-                sim.with_layers_mut(|world, _, fauna| {
-                    let _ = fauna.apply(world, FaunaCommand::Remove { x, z });
-                });
+            let at: Vec<(i64, u32)> = sim.fauna().view().animals.iter().map(|a| (i64::from(a.site.x), a.site.z)).collect();
+            sim.with_layers_mut(|world, _, fauna| {
+                at.into_iter().any(|(x, z)| fauna.apply(world, FaunaCommand::Remove { x, z }));
+            });
+        }
+        // Water added where the animals walk, and taken.
+        _ if k % 9 == 4 => {
+            let x = col(k);
+            if let Some(y) = over(sim, x, 3) {
+                sim.world_mut().apply(WorldCommand::AddWater { x, y, z: 3, volume_m3: 2.5 * v });
+            }
+        }
+        _ if k % 11 == 7 => {
+            let x = col(k);
+            if let Some(y) = over(sim, x, 3) {
+                sim.world_mut().apply(WorldCommand::RemoveWater { x, y, z: 3, volume_m3: 1.5 * v });
             }
         }
         _ => {}
@@ -333,6 +335,8 @@ struct Coverage {
     /// The terrain journal's length at its longest, and the save ticks after an edit.
     journal_max: usize,
     edited_on: Vec<u64>,
+    /// Save ticks on which the colony's pile search waited between retries.
+    between_retries_on: Vec<u64>,
     last: Option<((u64, u64), Vec<u64>, usize, u64)>,
 }
 
@@ -373,6 +377,9 @@ impl Coverage {
             self.edited_on.push(k);
         }
         self.journal_max = self.journal_max.max(sim.world().solid_log().len());
+        if cubarium_voxel_sim::colony::state(sim.fauna()).piles.next_try > sim.world().tick() {
+            self.between_retries_on.push(k);
+        }
         self.last = Some(now);
     }
 
@@ -380,9 +387,11 @@ impl Coverage {
         for lineage in ["chorister", "bellwing", "loftstrider", "seedporter", "colonist"] {
             assert!(self.lineages_at_start.contains(&lineage), "{tag} fixture: {lineage} bodies in the world ({:?})", self.lineages_at_start);
         }
-        assert!(!self.fell_asleep_on.is_empty() && !self.woke_on.is_empty(), "{tag} fixture: water fell asleep and woke on save ticks");
+        assert!(!self.fell_asleep_on.is_empty(), "{tag} fixture: water fell asleep on save ticks");
         assert!(!self.edited_on.is_empty(), "{tag} fixture: terrain edits on save ticks");
         assert!(self.journal_max >= cubarium_voxel::edit_log::TERRAIN_LOG_CAP, "{tag} fixture: the terrain journal reached its bound");
+        assert!(!self.between_retries_on.is_empty(), "{tag} fixture: the colony's pile search waited between retries");
+        assert!(!self.gone_on.is_empty(), "{tag} fixture: an animal left on a save tick");
     }
 }
 
@@ -427,6 +436,7 @@ fn run(law: &Law, tag: &str) -> Vec<(u64, u64, String)> {
     }
     eprintln!("{tag}: what the save window reached: {seen:?}");
     seen.assert_reached(tag);
+    assert!(law.water_every > 1 || !seen.woke_on.is_empty(), "{tag} fixture: water woke on a save tick");
     // The control: the same run never copied, encoded or written before its last tick.
     let mut control = make(&scratch.0, law.seed, law.threads, law.water_every);
     for k in 1..=end {
@@ -504,4 +514,97 @@ fn save_law_every_tick_of_a_living_world_at_2_threads() {
 #[test]
 fn save_law_every_tick_of_a_living_world_at_8_threads() {
     every_tick(8);
+}
+
+/// Water on a coarse cadence (the lateral and groundwater phases one tick in three): saves at
+/// every phase of the cadence resume as never saved.
+fn coarse(threads: usize) {
+    let law = Law { seed: 7, threads, water_every: 3, saves: 1..=64, horizon: 4, long: vec![], resumed_threads: threads };
+    let tag = format!("coarse-{threads}");
+    report(&tag, &law, &run(&law, &tag));
+}
+
+#[test]
+fn save_law_coarse_water_every_phase_at_1_thread() {
+    coarse(1);
+}
+
+#[test]
+fn save_law_coarse_water_every_phase_at_8_threads() {
+    coarse(8);
+}
+
+/// **Saved again and again along one resumed line**: saved at +5, loaded, stepped, saved,
+/// loaded, stepped... with two saves and loads at +17 and three at +46 with no step between
+/// (a load saved at once, loaded again): every tick equals the never-saved run.
+fn chained(threads: usize) {
+    cubarium_voxel_sim::prepare_compute_pool(threads);
+    let scratch = Scratch::new(&format!("chained-{threads}"));
+    const END: u64 = 60;
+    let chain: &[u64] = &[5, 8, 9, 17, 17, 24, 25, 31, 32, 45, 46, 46, 46, 53];
+    let mut straight = make(&scratch.0, 7, threads, 1);
+    let mut want = vec![bytes(&straight)];
+    for k in 1..=END {
+        straight.step();
+        inputs(&mut straight, k);
+        want.push(bytes(&straight));
+        if k == chain[0] {
+            save(&straight, &scratch.0.join("start"));
+        }
+    }
+    let mut line = resume(&scratch.0.join("start"), threads);
+    let mut n = 0;
+    let mut k = chain[0];
+    let mut rest = &chain[1..];
+    loop {
+        while let Some((&at, tail)) = rest.split_first().filter(|(at, _)| **at == k) {
+            n += 1;
+            let dir = scratch.0.join(format!("line-{n}"));
+            save(&line, &dir);
+            line = resume(&dir, threads);
+            assert!(differs(&want[at as usize], &bytes(&line)).is_none(), "chained ({threads} threads): save {n} at +{at}, as loaded: {}", differs(&want[at as usize], &bytes(&line)).unwrap());
+            rest = tail;
+        }
+        if k == END {
+            break;
+        }
+        line.step();
+        k += 1;
+        inputs(&mut line, k);
+        if let Some(d) = differs(&want[k as usize], &bytes(&line)) {
+            panic!("chained ({threads} threads): after {n} saves along the line, +{k} differs: {d}");
+        }
+    }
+    assert_eq!(n, chain.len() - 1, "every save along the line was taken");
+}
+
+#[test]
+fn save_law_saved_again_along_one_line_at_1_thread() {
+    chained(1);
+}
+
+#[test]
+fn save_law_saved_again_along_one_line_at_8_threads() {
+    chained(8);
+}
+
+/// Probe for the report: does the straight run depend on its thread count? (Not the law; the
+/// law holds per thread count.)
+#[test]
+fn straight_runs_at_1_and_8_threads_compared() {
+    cubarium_voxel_sim::prepare_compute_pool(8);
+    let scratch = Scratch::new("threads");
+    let mut one = make(&scratch.0, 7, 1, 1);
+    let mut eight = make(&scratch.0, 7, 8, 1);
+    for k in 1..=40 {
+        one.step();
+        eight.step();
+        inputs(&mut one, k);
+        inputs(&mut eight, k);
+        if let Some(d) = differs(&bytes(&one), &bytes(&eight)) {
+            eprintln!("THREADS: the straight runs at 1 and 8 threads first differ at +{k}: {d}");
+            return;
+        }
+    }
+    eprintln!("THREADS: the straight runs at 1 and 8 threads are equal for 40 ticks");
 }
