@@ -238,3 +238,49 @@ fn spurs_go_bare_except_for_retained_fruit() {
         }
     }
 }
+
+#[test]
+fn runner_nodes_connect_round_convex_and_concave_edges_and_over_a_tread() {
+    let w = config();
+    let a = face(5, 5, FaceDir::PosZ);
+    for mut b in [face(5, 5, FaceDir::PosX), face(4, 6, FaceDir::PosX), {
+        let mut upper = face(5, 4, FaceDir::PosZ);
+        upper.draw.face.y += 1;
+        upper
+    }] {
+        let mut a = a;
+        a.draw.dormant = true;
+        b.draw.dormant = true;
+        b.distance = 1;
+        b.parent = Some(a.draw.face);
+        b.draw.rooted = false;
+        let rock = [location(a.draw.face), location(b.draw.face)];
+        let c = Wall::new(&w, [a, b]).cubes(&Look::default(), |p| rock.contains(&p));
+        let nodes: Vec<_> = c
+            .iter()
+            .filter(|(_, (_, t))| *t == Tone::Node)
+            .map(|(p, _)| *p)
+            .collect();
+        assert_eq!(nodes.len(), 2);
+        let mut seen = std::collections::BTreeSet::from([nodes[0]]);
+        let mut stack = vec![nodes[0]];
+        while let Some(p) = stack.pop() {
+            for axis in 0..3 {
+                for d in [-1, 1] {
+                    let mut q = p;
+                    q[axis] += d;
+                    if c.contains_key(&q) && seen.insert(q) {
+                        stack.push(q);
+                    }
+                }
+            }
+        }
+        assert!(
+            seen.contains(&nodes[1]),
+            "{:?} to {:?}",
+            a.draw.face,
+            b.draw.face
+        );
+        assert!(c.keys().all(|p| !rock.contains(&p.map(|x| x / 8))));
+    }
+}

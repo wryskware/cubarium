@@ -49,10 +49,20 @@ def classify(camera, cells, dims, target, weights, cubes=None, quads=None):
     th=math.tan(math.radians(camera['fov'])/2)
     full=(1.25+1.0)*max(dims[0],dims[2])
     center=cells+0.5
+    # The existing fine pass first chooses its instance's level at its canonical
+    # anchor before expanding laps. Behind-camera anchors receive px_per_voxel=0.
+    depth=(center-eye)@forward
+    anchor_lod=np.full(len(cells),3,dtype=int)
+    ahead=depth>1e-6
+    anchor_lod[ahead]=np.floor(np.clip(np.log2(target*2*th*depth[ahead]*8/1080),0,3)+0.5).astype(int)
+    anchor_counts=np.bincount(anchor_lod,weights,minlength=4).astype(int)
     seen=np.zeros(len(cells),bool)
     resident=np.zeros((len(cells),4),bool)
     first=np.zeros(4,int)
     draws=np.zeros(4,int)
+    existing_draws=np.zeros(4,int)
+    existing_cubes=existing_quads=0
+    existing_resident=np.zeros_like(resident)
     cube_count=quad_count=0
     # Bound laps by the same fully hazed ground distance the default app uses.
     ranges=[range(math.floor((eye[a]-full)/dims[a]),math.ceil((eye[a]+full)/dims[a])+1) for a in (0,2)]
@@ -67,17 +77,25 @@ def classify(camera, cells, dims, target, weights, cubes=None, quads=None):
             # target = pixel width of one level cube. No previous LOD or cross-fade.
             ideal=np.log2(target*2*th*d[ids]*8/1080)
             lod=np.floor(np.clip(ideal,0,3)+0.5).astype(int)
+            existing_lod=anchor_lod[ids]
+            existing_draws+=np.bincount(existing_lod,weights[ids],minlength=4).astype(int)
+            existing_resident[ids,existing_lod]=True
             draws+=np.bincount(lod,weights[ids],minlength=4).astype(int)
             if ix==0 and iz==0:
                 first=np.bincount(lod,weights[ids],minlength=4).astype(int)
             if cubes is not None:
+                existing_cubes+=int(cubes[ids,existing_lod].sum())
+                existing_quads+=int(quads[ids,existing_lod].sum())
                 cube_count+=int(cubes[ids,lod].sum())
                 quad_count+=int(quads[ids,lod].sum())
             seen[ids]=True
             resident[ids,lod]=True
-    result=dict(first_lap=first.tolist(),copies=draws.tolist(),unique_faces=int(weights[seen].sum()))
+    result=dict(canonical_all=anchor_counts.tolist(), existing_lap_lods=existing_draws.tolist(),first_lap=first.tolist(),copies=draws.tolist(),unique_faces=int(weights[seen].sum()))
     if cubes is not None:
-        result.update(cubes=cube_count,quads=quad_count,held_cubes=int(cubes[resident].sum()),
+        result.update(existing_drawn_cubes=existing_cubes,existing_drawn_quads=existing_quads,
+                      existing_held_cubes=int(cubes[existing_resident].sum()),
+                      existing_fine_bytes=int(8*(quads[:,:3]*existing_resident[:,:3]).sum()),
+                      cubes=cube_count,quads=quad_count,held_cubes=int(cubes[resident].sum()),
                       held_quad_bytes=int(8*quads[resident].sum()),fine_quad_bytes=int(8*(quads[:,:3]*resident[:,:3]).sum()))
     return result
 
