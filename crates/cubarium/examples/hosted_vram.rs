@@ -96,6 +96,7 @@ fn counts_json(c: &cubarium_gpu::wgpu_backend::render_core::WorkCounts) -> serde
         "figure_draws": c.life.figure_draws, "figure_instances": c.life.figure_instances,
         "figure_frags": c.figure_frags, "figure_suns": c.figure_suns,
         "figure_cube_suns": c.figure_cube_suns, "figure_rays": c.figure_rays, "figure_ray_blocks": c.figure_ray_blocks,
+        "figure_ray_mismatches": c.figure_ray_mismatches,
         "hardware_sun": c.hardware_sun, "water_pixels": c.water.pixels, "water_traces": c.water.traces,
     })
 }

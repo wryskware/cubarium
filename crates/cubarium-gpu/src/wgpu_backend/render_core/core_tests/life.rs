@@ -389,6 +389,7 @@ fn figure_sun_hardware_keeps_the_march_picture_at_shadow_edges() {
         assert_eq!(march.rgba, traced.rgba, "skip={skip}");
         assert_eq!(march.surface, traced.surface);
         assert!(counts.figure_suns > 4);
+        assert_eq!(counts.figure_ray_mismatches, 0, "skip={skip}");
         if skip {
             assert!(counts.figure_rays > 0 && counts.figure_ray_blocks > 0);
             assert!(counts.figure_ray_blocks < counts.figure_rays);

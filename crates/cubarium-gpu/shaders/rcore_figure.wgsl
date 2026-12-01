@@ -33,6 +33,7 @@ struct Pal {
 // One row per workgroup: tile, first model cell, cell count, first answer.
 @group(3) @binding(19) var<storage, read> figCubeJobs: array<vec4<u32>>;
 override FIG_CACHED_SUN: bool = false;
+override FIG_VERIFY_RTX: bool = false;
 
 // The life counter's slots 0..7 belong to plants. Only the counted entry point
 // writes storage, so normal rendering retains its early depth tests.
@@ -49,9 +50,11 @@ const FIG_N_SUNS = 9u;
 const FIG_N_CUBE_SUNS = 10u;
 const FIG_N_RAYS = 11u;
 const FIG_N_RAY_BLOCKS = 12u;
+const FIG_N_RAY_MISMATCHES = 13u;
 var<private> figSuns: u32;
 var<private> figRays: u32;
 var<private> figRayBlocks: u32;
+var<private> figRayMismatches: u32;
 
 struct FigV {
     @builtin(position) position: vec4<f32>,
@@ -211,7 +214,9 @@ fn rcFigLit(base: vec3<f32>, p: vec3<f32>, n: vec3<f32>, ao: f32, cubeSun: f32) 
         sun = cubeSun;
         if (!FIG_CACHED_SUN) {
             if (SHADOWS) { figSuns += 1u; }
-            sun = rcSun(p + n * 0.01, c);
+            let origin = p + n * 0.01;
+            sun = rcSun(origin, c);
+            if (FIG_VERIFY_RTX && sun != rcSun(origin, c)) { figRayMismatches += 1u; }
         }
     }
     let a = rcSky(c) * ao * canopyAt(c.x, c.z, i32(floor(p.y - n.y * 0.01)));
@@ -237,6 +242,7 @@ fn rcFigFragCount(f: FigV) -> FigOut {
     if (figSuns != 0u) { atomicAdd(&figCount.n[FIG_N_SUNS], figSuns); }
     if (figRays != 0u) { atomicAdd(&figCount.n[FIG_N_RAYS], figRays); }
     if (figRayBlocks != 0u) { atomicAdd(&figCount.n[FIG_N_RAY_BLOCKS], figRayBlocks); }
+    if (figRayMismatches != 0u) { atomicAdd(&figCount.n[FIG_N_RAY_MISMATCHES], figRayMismatches); }
     return out;
 }
 

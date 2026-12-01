@@ -79,9 +79,9 @@ const FIG_TLAS: u32 = 30;
 #[cfg(feature = "rtx")]
 pub fn figure_hw_source() -> Result<String> {
     let figure = figure_source()?;
-    let ask = "sun = rcSun(p + n * 0.01, c);";
+    let ask = "sun = rcSun(origin, c);";
     ensure!(figure.matches(ask).count() == 1, "expected one figure fragment sun lookup");
-    let figure = figure.replace(ask, "sun = rcFigRtxSun(p + n * 0.01, c);");
+    let figure = figure.replace(ask, "sun = rcFigRtxSun(origin, c);");
     let ray = super::super::mesh_core::rtx::RTX;
     let (_, ray) = ray.split_once("@group(3) @binding(0) var mrTlas")
         .context("missing terrain ray query bindings")?;
@@ -228,14 +228,16 @@ pub(crate) fn build_figure_hw_shade(gpu: &Gpu, world: &wgpu::BindGroupLayout, sp
         ]);
         let data = figure_data_layout(gpu);
         let cam = cam_layout(gpu);
-        let layer = |label, fragment| render_pipeline(
+        let layer = |label, fragment, fs_constants: &[(&str, f64)]| render_pipeline(
             gpu, label, &[Some(world), Some(&data), Some(&cam), Some(&images_layout)], 32,
-            (&module, "rcFigVert", &constants), (&module, fragment, &constants),
+            (&module, "rcFigVert", &constants), (&module, fragment, fs_constants),
             &[plain(F::Rgba16Float), plain(F::R32Uint), plain(F::Rgba16Float)], true, FIG_SAMPLES,
         );
+        let mut checked_constants = constants.clone();
+        checked_constants.push(("FIG_VERIFY_RTX", 1.0));
         Ok(FigureHwShade {
-            layer: layer("core animal layer (hardware sun)", "rcFigFrag"),
-            counted: layer("core animal layer (hardware sun, counting)", "rcFigFragCount"),
+            layer: layer("core animal layer (hardware sun)", "rcFigFrag", &constants),
+            counted: layer("core animal layer (hardware sun, counting)", "rcFigFragCount", &checked_constants),
             images_layout,
         })
     }))

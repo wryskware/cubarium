@@ -562,6 +562,8 @@ pub struct WorkCounts {
     /// Terrain rays and the rays that conclusively blocked a figure's sun.
     pub figure_rays: u32,
     pub figure_ray_blocks: u32,
+    /// Counted hardware-path answers differing from the software walk, before colour conversion.
+    pub figure_ray_mismatches: u32,
     /// The mesh raster's laps, the terrain's and the stamped cells'.
     pub mesh_laps: u32,
     pub glyph_laps: u32,
@@ -2214,6 +2216,7 @@ impl RenderCore {
             figure_cube_suns: p[10],
             figure_rays: p[11],
             figure_ray_blocks: p[12],
+            figure_ray_mismatches: p[13],
             mesh_laps: laps.0,
             glyph_laps: laps.1,
             life: self.life.last_draws,
