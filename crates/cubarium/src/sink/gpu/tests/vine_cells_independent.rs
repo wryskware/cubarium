@@ -169,6 +169,7 @@ fn vine_mesh_fed_animal_keeps_its_cell() {
         heading_rad: 0.0,
     }));
     let animal = live.fauna.view().animals[0].id;
+    live.fauna.body_mut(animal).pose.z = 5.75 * live.world.config().voxel_m;
     first(&mut d, &live, camera());
     let before = version(&mut d, &live, false, seconds(&live));
 
@@ -190,7 +191,8 @@ fn vine_mesh_fed_animal_keeps_its_cell() {
             })
         })
         .collect();
-    assert!(!occupied.is_empty(), "fixture: the frondgrazer is visible in the overlap voxel");
+    assert!(!occupied.is_empty(),
+        "fixture: the frondgrazer is visible in the overlap voxel, figures {:?}", figures.figures);
 
     let root = Site { x: 11, ..ROOT };
     let id = seed(&mut live, root, Face::new(11, 3, 6, FaceDir::NegZ));
