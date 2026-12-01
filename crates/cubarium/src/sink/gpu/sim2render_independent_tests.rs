@@ -280,6 +280,8 @@ fn a_held_packet_keeps_its_content_while_the_sim_moves_and_lets_go_when_released
         (a.animals.to_vec(), a.clutches.to_vec(), a.colony_events.len(), drawn(f))
     };
     let held = freeze(&snap);
+    assert_eq!(Arc::strong_count(&flora.shared_cover()), 2,
+        "even while the packet is held, only the live layer and this probe own the stepping cover");
     let larvae_before = format!("{:?}", snap.scene_views().2.larvae);
     let faces: Vec<Face> = {
         let v = flora.view();
