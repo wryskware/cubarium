@@ -241,7 +241,9 @@ fn vine_mesh_fed_wrap_draws_one_cell_on_the_air_side() {
         // torus. Allow one pixel at the outline for subpixel edge samples.
         vine_at(&d, &frame, (80, 56), cell, &format!("{topology:?}: the wrapped air cell is centered"));
         for (i, h) in surface(&d).into_iter().enumerate() {
-            if let Some(h) = h.filter(|h| h.kind == 2) {
+            // A perspective torus shows farther laps of the whole world. The seam in
+            // this lap is 6.25 voxels from the eye; the next copy is 12 voxels farther.
+            if let Some(h) = h.filter(|h| h.kind == 2 && (topology == Topology::Ring || h.depth < 12.0)) {
                 assert_eq!(h.cell, cell, "{topology:?}: another vine cell at pixel {i}");
                 let (x, y) = (i % SIZE.0 as usize, i / SIZE.0 as usize);
                 assert!((68..92).contains(&x) && (44..68).contains(&y),
