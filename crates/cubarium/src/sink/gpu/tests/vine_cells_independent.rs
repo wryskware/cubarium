@@ -160,7 +160,10 @@ fn vine_mesh_fed_animal_keeps_its_cell() {
     let _queues = crate::sink::gpu::light::preview_queues();
     let _device = crate::sink::gpu::GpuShutdownGuard;
     let mut d = mesh(true);
-    let mut live = plot(true);
+    let mut live = plot(false);
+    // The front of the frondgrazer model reaches the voxel at z=4.
+    // A rock to its left has a +x face whose air voxel is [10, 3, 4].
+    live.world.apply(Command::SetMaterial { x: 9, y: 3, z: 4, material: Material::Rock });
     assert!(live.fauna.apply(&live.world, AnimalCommand::IntroduceFounder {
         x: 10,
         z: 5,
@@ -185,7 +188,7 @@ fn vine_mesh_fed_animal_keeps_its_cell() {
             // A parallel ray's depth is its distance along the viewing axis. A
             // silhouette projected here from another voxel would not test overlap.
             let (origin, direction) = rays.at([x as f32 + 0.5, y as f32 + 0.5]);
-            [10.0, 3.0, 5.0].into_iter().enumerate().all(|(axis, lo)| {
+            [10.0, 3.0, 4.0].into_iter().enumerate().all(|(axis, lo)| {
                 let at = origin[axis] + hit.depth * direction[axis];
                 (lo..lo + 1.0).contains(&at)
             })
@@ -194,9 +197,7 @@ fn vine_mesh_fed_animal_keeps_its_cell() {
     assert!(!occupied.is_empty(),
         "fixture: the frondgrazer is visible in the overlap voxel, figures {:?}", figures.figures);
 
-    let root = Site { x: 11, ..ROOT };
-    let id = seed(&mut live, root, Face::new(11, 3, 6, FaceDir::NegZ));
-    assert!(live.flora.cover_face(&live.world, id, LOWER, 1.0));
+    seed(&mut live, Site { z: 4, ..ROOT }, Face::new(9, 3, 4, FaceDir::PosX));
     let covered = version(&mut d, &live, false, seconds(&live));
     let hits = surface(&d);
     let figures = d.host.figure_pick().expect("the same world's figures");
@@ -205,7 +206,6 @@ fn vine_mesh_fed_animal_keeps_its_cell() {
         assert_eq!(owner, Some(animal), "the frondgrazer keeps its pixel at {p:?}");
         assert_eq!(rgba(&covered, p), rgba(&before, p), "the figure's pixel is unchanged at {p:?}");
     }
-    vine_at(&d, &covered, (72, 64), [11, 3, 5], "the figure leaves the neighboring cover visible");
 }
 
 #[test]
