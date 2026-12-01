@@ -78,6 +78,9 @@ struct Args {
     /// Compare terrain lighting on one frozen hosted frame using close/mid/far cameras from JSON.
     #[arg(long, requires_all = ["light_frame", "out"])]
     one_light_cameras: Option<PathBuf>,
+    /// Proof to run on the frozen world. Only the times arm records pass times.
+    #[arg(long, value_enum, default_value_t = one_light::Proof::Pictures)]
+    one_light_proof: one_light::Proof,
     /// STEP4-MEASURE: `app` (the app's sun) or `terrain` (the terrain alone in hardware:
     /// timing only, a different picture).
     #[arg(long, default_value = "app")]
@@ -248,7 +251,10 @@ fn main() -> Result<()> {
     let mut phases = Vec::new();
     let t0 = Instant::now();
     set_phase("install");
-    let mut live = Live::open(&config, &root, size, world, flora, fauna, !args.no_warm)?;
+    // World 5's sky bake advances by a fixed amount per submitted frame. Its inputs are
+    // world-space. Give it a small presentation while it works, then draw at the asked size.
+    let install_size = if args.one_light_cameras.is_some() { (320, 180) } else { size };
+    let mut live = Live::open(&config, &root, install_size, world, flora, fauna, !args.no_warm)?;
     if args.fine {
         live.host.set_fine_enabled(true);
     }
@@ -262,16 +268,29 @@ fn main() -> Result<()> {
     set_phase("first frame");
     live.first_frame(Duration::from_secs(240))?;
     eprintln!("hosted_vram: first free frame after {:.1} s", t0.elapsed().as_secs_f64());
-    phases.push(show(&format!("first frame {}x{}", size.0, size.1), &read(&gpu.device).unwrap_or_default(), args.top));
-    set_phase(&format!("settle {}x{}", size.0, size.1));
+    phases.push(show(&format!("first frame {}x{}", install_size.0, install_size.1), &read(&gpu.device).unwrap_or_default(), args.top));
+    set_phase(&format!("settle {}x{}", install_size.0, install_size.1));
     let n = live.run_for(args.settle)?;
     eprintln!("hosted_vram: {n} settle frames");
-    phases.push(show(&format!("settled {}x{}", size.0, size.1), &read(&gpu.device).unwrap_or_default(), args.top));
+    phases.push(show(&format!("settled {}x{}", install_size.0, install_size.1), &read(&gpu.device).unwrap_or_default(), args.top));
     if let Some(cameras) = args.one_light_cameras.as_ref() {
-        let counts = counted_frame(&mut live)?;
-        anyhow::ensure!(counts.hardware_sun && !live.host.stats().unlit && live.latest.as_ref().is_some_and(|f| f.lighting_ready),
-                        "hardware sun or scene lighting unavailable");
-        one_light::compare(&live.host, size, cameras, args.out.as_ref().unwrap())?;
+        let start = Instant::now();
+        loop {
+            let counts = counted_frame(&mut live)?;
+            live.drain();
+            let baked = live.latest.as_ref().is_some_and(|f| f.lighting_ready);
+            let unlit = live.host.stats().unlit;
+            eprintln!("comparison readiness after {:.1}s: hardware_sun={} baked={baked} unlit={unlit}",
+                      start.elapsed().as_secs_f64(), counts.hardware_sun);
+            if counts.hardware_sun && baked && !unlit { break; }
+            anyhow::ensure!(start.elapsed() < Duration::from_secs(140), "lighting did not settle");
+            live.run_for(2.0)?;
+        }
+        live.host.free_set_size(size);
+        live.size = size;
+        live.latest = None;
+        live.settled(Duration::from_millis(500), Duration::from_millis(100), Duration::from_secs(15))?;
+        one_light::compare(&live.host, size, cameras, args.out.as_ref().unwrap(), args.one_light_proof)?;
     }
     for s in sizes {
         set_phase(&format!("resize to {}x{}", s.0, s.1));

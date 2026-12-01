@@ -32,6 +32,14 @@ fn difference(a: &[u8], b: &[u8]) -> Value {
     json!({"changed": changed, "max_rgb_step": largest})
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub(super) enum Proof {
+    Pictures,
+    Specks,
+    Times,
+    Film,
+}
+
 type Images = [Vec<u8>; 3];
 
 struct Strip {
@@ -83,7 +91,33 @@ fn crawl(a: &Images, b: &Images, surface: &[[u32; 4]], views: [CoreView; 2], siz
     json!({"pair": pair, "eligible": tested, "exact": changed[0], "one": changed[1], "v1": changed[2]})
 }
 
-pub(super) fn compare(host: &Hosted, size: (u32, u32), cameras: &Path, report: &Path) -> Result<()> {
+fn write_film(path: &Path, mut frame: impl FnMut(u32) -> Result<Vec<u8>>) -> Result<()> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    // Pipe each exact pose straight to the encoder. Raw 1440p frame dumps
+    // would cost over 8 GiB for these ten seconds.
+    let mut encoder = Command::new("ffmpeg").args(["-nostdin", "-v", "error", "-n",
+        "-f", "rawvideo", "-pix_fmt", "rgba", "-s", "2560x1440", "-r", "60", "-i", "-",
+        "-vf", "pad=iw:ih+150:0:150:black,drawtext=font=DejaVu Sans:text=World 5   |   One-light terrain   |   Far orbit:fontsize=46:fontcolor=white:x=30:y=45",
+        "-c:v", "libx264", "-threads", "4", "-preset", "veryfast", "-pix_fmt", "yuv444p",
+        "-crf", "12", "-movflags", "+faststart"]).arg(path)
+        .stdin(Stdio::piped()).spawn().context("start orbit encoder")?;
+    let mut pipe = encoder.stdin.take().context("encoder stdin")?;
+    let encoded: Result<()> = (|| {
+        for i in 0..600 {
+            let rgba = frame(i)?;
+            pipe.write_all(&rgba)?;
+        }
+        Ok(())
+    })();
+    drop(pipe);
+    let status = encoder.wait()?;
+    encoded?;
+    ensure!(status.success(), "orbit encoder failed: {status}");
+    Ok(())
+}
+
+pub(super) fn compare(host: &Hosted, size: (u32, u32), cameras: &Path, report: &Path, proof: Proof) -> Result<()> {
     ensure!(size.0 >= 64 && size.1 >= 16, "picture too small for motion strips");
     let cams: BTreeMap<String, Camera> = serde_json::from_slice(&std::fs::read(cameras)?)?;
     let dir = report.with_extension("frames");
@@ -94,9 +128,59 @@ pub(super) fn compare(host: &Hosted, size: (u32, u32), cameras: &Path, report: &
         let legacy = ShadeCap { under_px: params.shade_cap_under_px, plants_under_px: params.shade_cap_plants_under_px,
                                 ..ShadeCap::default() }.for_height(size.1);
         let v1 = ShadeCap { texels: 1, under_px: f32::MAX, classes: false, any_face: true, ..legacy };
+        let model_count = core.fine_models().map_or(0, <[_]>::len);
+        ensure!(host.fine_enabled() && model_count > 0, "fine models unavailable for comparison");
+        eprintln!("frozen view: {} fine models", model_count);
+        if proof == Proof::Specks || proof == Proof::Film {
+            ensure!(size == (2560, 1440), "the orbit proof uses the 1440p reference camera");
+            let camera = cams.get("far").context("missing far camera")?.view();
+            let orbit = |i: u32| CoreCamera { yaw_deg: camera.yaw_deg + 12.0 * i as f32 / 60.0, ..camera };
+            if proof == Proof::Specks {
+                for i in 300..360 {
+                    let view = orbit(i).view(size);
+                    for (name, exact) in [("exact", true), ("one", false)] {
+                        if exact { core.set_shade_cap(legacy); } else { core.use_configured_shade_cap(); }
+                        let (rgba, _) = core.render(gpu, renderer, &view, look, size)?;
+                        ensure!(core.hardware_sun_drawn(), "orbit lost hardware sun");
+                        // The reference crop was cut from the encoded film with its 150-row
+                        // header. Also keep the literal raw-picture box given in the brief.
+                        for (prefix, y) in [("", 610), ("raw-", 760)] {
+                            let crop: Vec<_> = rgba.chunks_exact(4 * 2560).skip(y).take(340)
+                                .flat_map(|row| row[4 * 1380..4 * 1900].iter().copied()).collect();
+                            cubarium_gpu::target::write_png(&dir.join(format!("{prefix}{name}-{i}.png")), 520, 340, &crop)?;
+                        }
+                    }
+                }
+            } else {
+                write_film(&dir.join("orbit.mp4"), |i| {
+                    let (rgba, _) = core.render(gpu, renderer, &orbit(i).view(size), look, size)?;
+                    ensure!(core.hardware_sun_drawn(), "orbit lost hardware sun");
+                    Ok(rgba)
+                })?;
+            }
+            return Ok(());
+        }
+        if proof == Proof::Times {
+            ensure!(gpu.name.contains("5090"), "pass times require the RTX 5090");
+            let mut times = Vec::new();
+            for step in 0..9 {
+                let mut camera = cams["far"].view();
+                camera.yaw_deg += step as f32 * 1.5;
+                for arm in [step % 2, 1 - step % 2] {
+                    if arm == 0 { core.set_shade_cap(legacy); } else { core.use_configured_shade_cap(); }
+                    let (_, t) = core.render(gpu, renderer, &camera.view(size), look, size)?;
+                    ensure!(core.hardware_sun_drawn(), "timed frame lost the hardware sun");
+                    if step == 0 { continue; }
+                    let t = t.context("GPU timestamps unavailable")?;
+                    times.push(json!({"arm": arm, "step": step, "free_extra": t.extra,
+                        "free_shade": t.shade, "free_primary": t.primary, "frame": t.frame() + t.resolve}));
+                }
+            }
+            std::fs::write(dir.join("times.json"), serde_json::to_vec_pretty(&times)?)?;
+            return Ok(());
+        }
         let mut stills = Vec::new();
         let mut motion = Vec::new();
-        let mut timings = Vec::new();
         let mut worst = Vec::new();
         for name in ["close", "mid", "far"] {
             let cam = cams.get(name).context("missing close/mid/far camera")?.view().view(size);
@@ -143,15 +227,9 @@ pub(super) fn compare(host: &Hosted, size: (u32, u32), cameras: &Path, report: &
                             1 => core.use_configured_shade_cap(),
                             _ => core.set_shade_cap(v1),
                         }
-                        let (pixels, t) = core.render(gpu, renderer, view, look, size)?;
+                        let (pixels, _) = core.render(gpu, renderer, view, look, size)?;
                         frames[i][arm] = pixels;
                         if i == 0 && arm == 0 { surface = core.read_surface(gpu)?; }
-                        if sweep == "orbit" && arm < 2 {
-                            let t = t.context("GPU timestamps unavailable")?;
-                            timings.push(json!({"arm": arm, "step": step, "shift": i, "free_extra": t.extra,
-                                "extra_plan": t.extra_plan, "extra_jobs": t.extra_jobs, "free_shade": t.shade,
-                                "free_primary": t.primary, "frame": t.frame() + t.resolve}));
-                        }
                     }
                 }
                 motion.push(crawl(&frames[0], &frames[1], &surface, views, size, &format!("{sweep}-{step}"), &mut worst));
@@ -162,7 +240,7 @@ pub(super) fn compare(host: &Hosted, size: (u32, u32), cameras: &Path, report: &
             cubarium_gpu::target::write_png(&dir.join(format!("crawl-{i}.png")), 64, 64, &strip.rgba)?;
             strips.push(json!({"pair": strip.pair, "xy": strip.at, "excess": strip.changed}));
         }
-        let result = json!({"device": gpu.name, "size": size, "stills": stills, "motion": motion, "times": timings, "strips": strips});
+        let result = json!({"device": gpu.name, "size": size, "stills": stills, "motion": motion, "strips": strips});
         std::fs::write(dir.join("comparison.json"), serde_json::to_vec_pretty(&result)?)?;
         println!("ONE_LIGHT {}", dir.join("comparison.json").display());
         Ok(())

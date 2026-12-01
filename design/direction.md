@@ -521,6 +521,9 @@ ambient piece stays a mode.
   orthographic camera snapping between cardinals, V for free. "the point isnt just that its fixed,
   its that its orthographic too". The LED cube and Tachyon panel keep the fixed renderer.
 - **Subpixel terrain lighting** (2026-12-01): “yes one lit square a pixel is fine.” Magnified terrain keeps its per-texel light.
+  After watching the far orbit, Wrysk added “the banding is really bad on the speckled ground.”
+  The subpixel cyan specks on violet ground should keep their current average colour,
+  brightness and contrast as the camera moves. The distant pink plants’ existing shimmer is parked.
 - **Free camera look** (2026-10-19): smooth antialiased edges ("smooth is a lot better look than the
   pixel version"); falling water a soft sheet ("i guess C is okay. i dont love it").
 - **Nothing pops** (2026-09-24, 10-10): "glowy things should never change brightness
