@@ -28,6 +28,7 @@ impl Frame {
     ) -> Option<Self> {
         let SunPath::Raster {
             terrain_ray,
+            draw_only,
             coarse,
             small,
         } = path
@@ -65,7 +66,13 @@ impl Frame {
         Some(Self {
             window,
             side,
-            mode: if terrain_ray { 1 } else { 2 },
+            mode: if draw_only {
+                3
+            } else if terrain_ray {
+                1
+            } else {
+                2
+            },
             coarse,
             laps,
         })
@@ -245,7 +252,7 @@ impl Pipelines {
         ];
         {
             let mut pass = depth_pass(enc, target, "sun terrain", true);
-            if r.mode == 2
+            if r.mode >= 2
                 && let Some(mesh) = mesh
             {
                 pass.set_pipeline(&self.terrain);
@@ -371,6 +378,7 @@ mod tests {
         let f = Frame::new(
             SunPath::Raster {
                 terrain_ray: false,
+                draw_only: false,
                 coarse: false,
                 small: true,
             },

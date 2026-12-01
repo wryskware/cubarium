@@ -268,8 +268,11 @@ fn shadow_cycle(live: &mut Live, args: &Args, size: (u32, u32)) -> Result<()> {
             if round == 0 {
                 continue;
             }
-            let check = counted_frame(live)?;
-            anyhow::ensure!(check.hardware_sun == shadow::path(v)?.hardware(), "wrong sun path before {v}");
+            let until = Instant::now() + Duration::from_secs(90);
+            while counted_frame(live)?.hardware_sun != shadow::path(v)?.hardware() {
+                anyhow::ensure!(Instant::now() < until, "wrong sun path before {v}");
+                run(live, 0.5)?;
+            }
             let before = live.host.stats();
             run(live, args.window)?;
             let after = live.host.stats();
@@ -289,7 +292,13 @@ fn shadow_cycle(live: &mut Live, args: &Args, size: (u32, u32)) -> Result<()> {
     for (i, &(v, s)) in entries.iter().enumerate() {
         switch(live, v, s)?;
         run(live, 1.0)?;
-        let counts = counted_frame(live)?;
+        let until = Instant::now() + Duration::from_secs(90);
+        let counts = loop {
+            let c = counted_frame(live)?;
+            if c.hardware_sun == shadow::path(v)?.hardware() { break c; }
+            anyhow::ensure!(Instant::now() < until, "wrong sun path after {v}");
+            run(live, 0.5)?;
+        };
         let (frames, gpu, passes, plants) = &sums[i];
         anyhow::ensure!(*frames > 0 && counts.hardware_sun == shadow::path(v)?.hardware(), "no valid timing for {v}");
         let f = *frames as f64;

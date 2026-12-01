@@ -794,7 +794,7 @@ impl FinePass {
         let mut a_spheres: Vec<([f32; 3], f32)> = Vec::new();
         // MODELS-SHADOW: the sun, and each casting layer's entry (one lap: the map's window
         // takes whole laps off), with its model's centre and radius for the window.
-        let toward = renderer.look().sun;
+        let toward = if raster.is_some() { renderer.world_sun() } else { renderer.look().sun };
         let sun_up = self.shadows && toward[1] >= super::fine_sun::LOW_SUN;
         let (sa, sb) = if sun_up { (toward[0] / toward[1], toward[2] / toward[1]) } else { (0.0, 0.0) };
         let mut casts: Vec<((usize, u8), EntryGpu, [f32; 3], f32)> = Vec::new();

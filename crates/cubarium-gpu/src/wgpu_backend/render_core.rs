@@ -215,7 +215,7 @@ pub enum SunPath {
     /// march over the sun-stopping bricks. Its passes compile on the first frame that asks.
     HardwareTerrain,
     /// Development comparison. The app keeps HardwarePlantMarch.
-    Raster { terrain_ray: bool, coarse: bool, small: bool },
+    Raster { terrain_ray: bool, coarse: bool, small: bool, draw_only: bool },
 }
 
 impl SunPath {
@@ -2787,7 +2787,7 @@ impl RenderCore {
         stamp(encoder, 0);
         // MODELS-SHADOW: the fine pass's frame first, so its models' sun map is drawn before
         // anything is shaded with the sun ([`fine_sun`]).
-        let raster = life::raster_sun::Frame::new(look.sun, self.world_size, self.wrap_z, renderer.sun_direction());
+        let raster = life::raster_sun::Frame::new(look.sun, self.world_size, self.wrap_z, renderer.world_sun());
         let mut window = raster.as_ref().and_then(|r| r.window);
         if look.life && let Some(f) = &mut self.fine {
             let life_tips = self.life.life_draw.as_ref().filter(|_| self.life.feeds_life()).map(|ld| &ld.slots);
@@ -3381,6 +3381,7 @@ impl RenderCore {
     /// - layouts and pipelines: the world layout is shared by its entries on the device
     ///   ([`CorePipelines::fits`]), so a renderer of the same world and switches matches them.
     pub fn rebind(&mut self, gpu: &Gpu, renderer: &VoxelRenderer) {
+        self.raster_sun = None;
         self.bricks.build1 = group(gpu, "core bricks 1", &self.bricks.build1_layout, &[
             (0, wgpu::BindingResource::TextureView(renderer.light_volume_view())),
             (1, wgpu::BindingResource::TextureView(&self.bricks.l1.view)),

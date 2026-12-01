@@ -186,12 +186,14 @@ fn look_of(name: &str) -> &str {
 }
 
 /// The newest frame drawn with camera `want` (bounded; the newest frame anyway, said).
-fn frame_at(live: &mut Live, want: &CoreCamera, tick: u64) -> Result<(cubarium::sink::gpu::voxel::hosted::HostedFrame, bool)> {
+fn frame_at(live: &mut Live, want: &CoreCamera, tick: u64, variant: &str) -> Result<(cubarium::sink::gpu::voxel::hosted::HostedFrame, bool)> {
+    let sun = shadow::path(look_of(variant))?;
     let start = Instant::now();
     loop {
         live.drain();
         if live.latest.as_ref().is_some_and(|f| f.tick == tick)
-            && let Some(shown) = live.host.free_shown_camera()
+            && let Some((shown,path)) = live.latest.as_ref().and_then(|f| f.capture_view)
+            && path == sun
             && live::close(&shown, want, 1e-4)
         {
             return Ok((live.latest.clone().expect("a frame"), true));
@@ -253,9 +255,9 @@ fn main() -> Result<()> {
             let want = cam.camera(&base);
             let away = CoreCamera { yaw_deg: want.yaw_deg + 0.25, ..want };
             live.host.free_place(away);
-            frame_at(&mut live, &away, tick)?;
+            frame_at(&mut live, &away, tick,v)?;
             live.host.free_place(want);
-            let (f, on) = frame_at(&mut live, &want, tick)?;
+            let (f, on) = frame_at(&mut live, &want, tick,v)?;
             let path = args.out.join(format!("{v}-{name}.png"));
             cubarium_gpu::target::write_png(&path, f.width, f.height, &f.rgba)?;
             stills.push(json!({"variant": v, "camera": name, "png": path, "tick": f.tick, "camera_matched": on,
@@ -270,7 +272,7 @@ fn main() -> Result<()> {
         let far = cams["far"].camera(&base);
         let away = CoreCamera { yaw_deg: far.yaw_deg + 0.25, ..far };
         live.host.free_place(away);
-        frame_at(&mut live, &away, tick)?;
+        frame_at(&mut live, &away, tick,v)?;
         let motion = if args.sun_hour { "low-sun-hour" } else { "far-orbit" };
         let path = args.out.join(format!("film-{v}-{motion}.mp4"));
         let mut ffmpeg = Command::new("ffmpeg")
@@ -293,7 +295,7 @@ fn main() -> Result<()> {
                 goal
             } else { tick };
             live.host.free_place(want);
-            let (f, on) = frame_at(&mut live, &want, want_tick)?;
+            let (f, on) = frame_at(&mut live, &want, want_tick,v)?;
             missed += u32::from(!on);
             pipe.write_all(&f.rgba)?;
         }

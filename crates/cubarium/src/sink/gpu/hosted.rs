@@ -717,6 +717,8 @@ pub struct HostedFrame {
     /// is the picture the app asked for, shown one to one; the raster fields above are the
     /// overview's.
     pub free: bool,
+    /// Recorded with the submitted pixels for headless comparisons.
+    pub capture_view: Option<(CoreCamera, cubarium_gpu::wgpu_backend::render_core::SunPath)>,
     /// The viewer's animal controls this frame was drawn with ([`Hosted::set_highlight`],
     /// and the motion [`Hosted::figure_motion`] reports drawn): frames are handed over
     /// asynchronously, so one in flight when a control changes arrives after the change,
@@ -2420,6 +2422,7 @@ impl Shared {
                     tick: t.floor() as u64,
                     generation: st.generation,
                     free: true,
+                    capture_view: Some((cam, fs.look.sun)),
                     highlight: figure_controls.0,
                     motion: figure_controls.1,
                     ..Default::default()

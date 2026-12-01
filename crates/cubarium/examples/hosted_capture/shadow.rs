@@ -6,6 +6,9 @@ pub fn path(name: &str) -> Result<SunPath> {
     if name == "today" {
         return Ok(SunPath::HardwarePlantMarch);
     }
+    let (name, draw_only) = name
+        .strip_suffix("_draw_only")
+        .map_or((name, false), |n| (n, true));
     let (name, small) = name
         .strip_suffix("_1024")
         .map_or((name, false), |n| (n, true));
@@ -17,8 +20,13 @@ pub fn path(name: &str) -> Result<SunPath> {
         "map_all" => false,
         _ => bail!("unknown sun map variant {name}"),
     };
+    anyhow::ensure!(
+        !terrain_ray || !draw_only,
+        "draw-only control takes map_all"
+    );
     Ok(SunPath::Raster {
         terrain_ray,
+        draw_only,
         coarse,
         small,
     })

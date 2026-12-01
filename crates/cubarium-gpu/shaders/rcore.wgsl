@@ -458,6 +458,7 @@ fn rcFirst(o: vec3<f32>, d: vec3<f32>, rcp: vec3<f32>, st: vec3<i32>, start: Cur
 fn rcSun(p: vec3<f32>, cell: vec3<i32>) -> f32 {
     if (!SHADOWS) { return 1.0; }
     let mode = rcExtra[24];
+    if (mode == 3u) { return 1.0; }
     if (mode == 2u) { return rcRasterSun(p + RC_FINE_SHIFT); }
     if (mode == 0u && figureShades(p)) { return 0.0; }
     // MODELS-SHADOW: the fine models' share first (`rcFineSun`).

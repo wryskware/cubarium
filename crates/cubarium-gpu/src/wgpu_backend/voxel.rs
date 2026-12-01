@@ -182,6 +182,7 @@ pub struct VoxelRenderer {
     projection_height: u32,
     highlight: Option<Highlight>,
     last_done: Option<usize>,
+    world_suns: [[f32; 3]; STAGING_RING],
     uploads: UploadRing,
     uniforms: wgpu::Buffer,
     uniform_stride: u64,
@@ -1345,6 +1346,7 @@ impl VoxelRenderer {
             projection_height: p.raster_h,
             highlight: None,
             last_done: None,
+            world_suns: [[0.; 3]; STAGING_RING],
             figure_frame: Default::default(),
             figures_dropped: 0,
             feed: FeedPlanes::default(),
@@ -1499,6 +1501,10 @@ impl VoxelRenderer {
     pub fn world_inputs(&self) -> Option<(&wgpu::BindGroupLayout, &wgpu::BindGroup)> {
         let slot = self.last_done?;
         Some((&self.world_layout, &self.world_groups[slot][0]))
+    }
+    /// Direction in the uniform bound by world_inputs, including between frame retirements.
+    pub(crate) fn world_sun(&self) -> [f32; 3] {
+        self.last_done.map_or([0.;3], |slot| self.world_suns[slot])
     }
     /// What the pack waiting for a frame carries (the whole volume, or these 8³ bricks):
     /// what the next frame uploads, and what the free camera's render core rebuilds its
@@ -2307,6 +2313,7 @@ impl VoxelRenderer {
         if let Some(t) = &timing {
             t.stamp(encoder, 1);
         }
+        self.world_suns[frame.slot] = [block.sun[0], block.sun[1], block.sun[2]];
         writer.bytes(
             encoder,
             &self.uniforms,
