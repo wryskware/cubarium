@@ -269,7 +269,8 @@ fn main() -> Result<()> {
     phases.push(show(&format!("settled {}x{}", size.0, size.1), &read(&gpu.device).unwrap_or_default(), args.top));
     if let Some(cameras) = args.one_light_cameras.as_ref() {
         let counts = counted_frame(&mut live)?;
-        anyhow::ensure!(counts.hardware_sun && !live.host.stats().unlit, "hardware sun or scene lighting unavailable");
+        anyhow::ensure!(counts.hardware_sun && !live.host.stats().unlit && live.latest.as_ref().is_some_and(|f| f.lighting_ready),
+                        "hardware sun or scene lighting unavailable");
         one_light::compare(&live.host, size, cameras, args.out.as_ref().unwrap())?;
     }
     for s in sizes {

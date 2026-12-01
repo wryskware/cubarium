@@ -102,10 +102,18 @@ pub(super) fn compare(host: &Hosted, size: (u32, u32), cameras: &Path, report: &
             let cam = cams.get(name).context("missing close/mid/far camera")?.view().view(size);
             let mut images = Vec::new();
             let mut counts = Vec::new();
+            let mut exact_surface = Vec::new();
+            let mut surface_changes = 0;
             core.set_counting(gpu, true);
             for (arm, cap) in [("exact", Some(legacy)), ("v1", Some(v1)), ("one", None), ("exact-repeat", Some(legacy))] {
                 if let Some(c) = cap { core.set_shade_cap(c); } else { core.use_configured_shade_cap(); }
                 let (rgba, _) = core.render(gpu, renderer, &cam, look, size)?;
+                if arm == "exact" {
+                    exact_surface = core.read_surface(gpu)?;
+                } else if arm == "one" {
+                    let one_surface = core.read_surface(gpu)?;
+                    surface_changes = exact_surface.iter().zip(&one_surface).filter(|(a, b)| a != b).count();
+                }
                 let n = core.work_counts(gpu)?;
                 ensure!(n.hardware_sun, "comparison lost hardware sun");
                 counts.push(super::counts_json(&n));
@@ -114,7 +122,7 @@ pub(super) fn compare(host: &Hosted, size: (u32, u32), cameras: &Path, report: &
             }
             stills.push(json!({"camera": name, "one_vs_exact": difference(&images[2], &images[0]),
                 "one_vs_v1": difference(&images[2], &images[1]), "exact_repeat": difference(&images[0], &images[3]),
-                "counts": counts}));
+                "surface_changes": surface_changes, "counts": counts}));
         }
         core.set_counting(gpu, false);
         for sweep in ["orbit", "zoom"] {

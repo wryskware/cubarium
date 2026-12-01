@@ -1075,8 +1075,8 @@ pub struct VoxelParams {
     pub torus_zoom_haze_fraction: f32,
     /// Enable torus distance haze; off also disables the old base haze.
     pub torus_haze_enabled: bool,
-    /// Free-camera face-texel span in 1080p pixels under which the extra pass caps shaded
-    /// texels per pixel (`0` off; scaled by `render_height / 1080.0`).
+    /// Terrain cap threshold, zero to disable. A one-light budget uses target pixels up
+    /// to one pixel. Other budgets scale the threshold from a 1080p reference height.
     pub shade_cap_under_px: f32,
     /// Terrain light budget. One shares a light across subpixel samples, three restores the legacy cap, zero disables capping.
     pub shade_cap_texels: u32,

@@ -1532,12 +1532,12 @@ pub fn torus_zoom() -> &'static Registry {
 
 /// Free-camera far-zoom shade cap knobs, stored under `[light]` in the desktop config.
 ///
-/// Both thresholds are measured in 1080p reference pixels and scaled by `render_height / 1080.0`
-/// so a 4K pixel (half the angle of a 1080p pixel) uses 2× the raw pixel threshold.
+/// The one-light budget uses the actual target pixel. Other budgets and the plant cap
+/// scale from 1080p reference pixels.
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ShadeCapConfig {
-    /// Face-texel span in 1080p pixels under which the extra pass caps shaded texels per pixel (`0` off).
+    /// Terrain cap threshold. One light uses target pixels, other budgets use 1080p pixels.
     pub shade_cap_under_px: f32,
     /// Terrain light budget. One shares a light across subpixel samples, three restores the legacy cap, zero disables capping.
     pub shade_cap_texels: u32,
@@ -1561,8 +1561,8 @@ pub fn shade_cap() -> &'static Registry {
     TABLE.get_or_init(|| Registry::new("light", vec![
         Row::new("light.shade_cap_texels", "texels", Range::nonneg(),
             "terrain light budget: 1 shares one light below a target pixel, 3 restores the previous class-aware cap, 0 shades every texel"),
-        Row::new("light.shade_cap_under_px", "1080p px", Range::nonneg(),
-            "free camera: face-texel span at 1080p under which the extra pass caps shaded texels per pixel (scaled by render height / 1080; 0 off)"),
+        Row::new("light.shade_cap_under_px", "px", Range::nonneg(),
+            "terrain cap threshold (0 off): one light uses target pixels up to 1 px; other budgets scale this from 1080p"),
         Row::new("light.shade_cap_plants_under_px", "1080p px", Range::nonneg(),
             "free camera: plant face-texel span at 1080p under which a plant cell shades as one box (scaled by render height / 1080; 0 off)"),
     ], Vec::new(), Vec::new()))
