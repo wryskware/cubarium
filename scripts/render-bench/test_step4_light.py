@@ -10,10 +10,13 @@ binary, and the Rust sources' own name lists (the example's `counts_json` keys a
 """
 import importlib.util
 import json
+import os
 from pathlib import Path
 import re
 import tempfile
+import tomllib
 import unittest
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -44,7 +47,89 @@ def write_arm(out, arm, frame_ms, passes, before=None, **count_over):
     (out / f'{arm}.log').write_text('hosted_vram: paused at tick 3\nLIGHT_BEGIN\nLIGHT_FRAME ' + json.dumps(line) + '\n== running 30 s\n')
 
 
+class Arms(unittest.TestCase):
+    def test_config_copies_change_only_the_selected_arms_settings(self):
+        base = tomllib.loads((ROOT / 'config/desktop/terrarium-wide.toml').read_text())
+        plants = {'plants': {'supersample': 1}}
+        box = {'light': {'shade_cap_plants_under_px': 1000}}
+        terrain = {'light': {'shade_cap_under_px': 1000}}
+        relaxed = plants | {'light': box['light'] | terrain['light']}
+        overrides = {
+            'lit': {}, 'no_shadow': {'light': {'shadows': False}}, 'no_ao': {'light': {'ao': 0.0}},
+            'terrain_sun': {}, 'plants_1x': plants, 'plant_box_light': box, 'terrain_cap': terrain,
+            'no_fine': {}, 'relaxed': relaxed, 'relaxed_no_plant_shade': relaxed,
+        }
+        with tempfile.TemporaryDirectory() as temp:
+            paths = bench.configs(Path(temp), tuple(overrides))
+            for arm, changes in overrides.items():
+                with self.subTest(arm=arm):
+                    expected = base | {table: base.get(table, {}) | values for table, values in changes.items()}
+                    self.assertEqual(tomllib.loads(paths[arm].read_text()), expected)
+
+    def test_config_adds_lines_to_an_existing_table_and_keeps_its_other_settings(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            base = root / 'config/desktop/terrarium-wide.toml'
+            base.parent.mkdir(parents=True)
+            base.write_text('[plants] # existing table\nturn = false\n[light]\nao = 0.5')
+            with mock.patch.object(bench, 'ROOT', root):
+                paths = bench.configs(root, ('relaxed',))
+            self.assertEqual(list(paths), ['relaxed'])
+            self.assertEqual(tomllib.loads(paths['relaxed'].read_text()), {
+                'plants': {'turn': False, 'supersample': 1},
+                'light': {'ao': 0.5, 'shade_cap_under_px': 1000, 'shade_cap_plants_under_px': 1000},
+            })
+
+    def test_picker_defaults_to_the_original_arms_and_cli_overrides_the_environment(self):
+        argv = ['run', '/x']
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(bench.arguments(argv).arms, ('lit', 'no_shadow', 'no_ao', 'terrain_sun'))
+        with mock.patch.dict(os.environ, STEP4_LIGHT_ARMS='relaxed, lit'):
+            self.assertEqual(bench.arguments(argv).arms, ('relaxed', 'lit'))
+            self.assertEqual(bench.arguments(argv + ['--arms', 'no_fine']).arms, ('no_fine',))
+        for invalid in ('', 'unknown', 'lit,', 'lit,lit'):
+            with self.subTest(invalid=invalid), mock.patch('sys.stderr'), self.assertRaises(SystemExit):
+                bench.arguments(argv + ['--arms', invalid])
+        with mock.patch.dict(os.environ, STEP4_LIGHT_ARMS='unknown'), mock.patch('sys.stderr'), self.assertRaises(SystemExit):
+            bench.arguments(argv)
+
+    def test_run_uses_only_the_selected_arms_and_passes_their_flags(self):
+        def render(command, stdout, **kwargs):
+            config = command[command.index('--config') + 1]
+            line = {'frame_gpu_ms': 8.0, 'passes': {'free_shade': 1.0}, 'counts': counts(),
+                    'hardware_sun_before': True}
+            stdout.write('LIGHT_FRAME ' + json.dumps(line) + '\n')
+            self.assertTrue(config.is_file())
+            return mock.Mock(returncode=0)
+
+        with tempfile.TemporaryDirectory() as temp, mock.patch.object(bench.subprocess, 'run', side_effect=render) as run:
+            out = Path(temp)
+            (out / 'lit.log').write_text('stale log from another run\n')
+            bench.main(['run', temp, '--fixture', temp, '--arms', 'no_fine,relaxed_no_plant_shade,relaxed'])
+            first, second, third = [call.args[0] for call in run.call_args_list]
+            self.assertNotIn('--fine', first)
+            for command in (second, third):
+                self.assertIn('--fine', command)
+            self.assertEqual(second[second.index('--sun') + 1], 'terrain')
+            self.assertNotIn('--sun', third)
+            summary = json.loads((out / 'light.json').read_text())
+            self.assertEqual(list(summary['arms']), ['no_fine', 'relaxed_no_plant_shade', 'relaxed'])
+            self.assertNotIn('lit_minus_arm_ms', summary)
+
+
 class Reduce(unittest.TestCase):
+    def test_reducing_a_selected_subset_with_lit_prices_only_that_subset(self):
+        with tempfile.TemporaryDirectory() as temp:
+            out = Path(temp)
+            write_arm(out, 'lit', 12, {'free_shade': 6})
+            write_arm(out, 'plants_1x', 9, {'free_shade': 4})
+            (out / 'no_shadow.log').write_text('stale log from another run\n')
+            with mock.patch.dict(os.environ, STEP4_LIGHT_ARMS='plants_1x,lit'):
+                bench.main(['reduce', temp])
+            summary = json.loads((out / 'light.json').read_text())
+            self.assertEqual(list(summary['arms']), ['plants_1x', 'lit'])
+            self.assertEqual(summary['lit_minus_arm_ms'], {'plants_1x': {'free_shade': 2, 'frame_gpu_ms': 3}})
+
     def test_a_sun_arm_whose_counted_frame_marched_is_refused(self):
         # The traced arms (lit, no_ao, terrain_sun) must have traced; one that marched is the
         # hardware sun not yet ready, and its times would price the march, not the trace.
@@ -89,7 +174,7 @@ class Reduce(unittest.TestCase):
             for arm in bench.ARMS:
                 write_arm(out, arm, 8.0, {'free_shade': 1.0}, hardware_sun=(arm != 'no_shadow'))
             summary = bench.reduce(out)
-            self.assertEqual(set(summary['arms']), set(bench.ARMS))
+            self.assertEqual(set(summary['arms']), set(bench.DEFAULT_ARMS))
         # A counted frame that shaded no texel was drawn before the core (or not counted).
         with tempfile.TemporaryDirectory() as temp:
             out = Path(temp)
