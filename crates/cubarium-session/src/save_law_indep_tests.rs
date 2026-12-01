@@ -224,7 +224,7 @@ fn project(layer: usize, b: &[u8]) -> Vec<Tree> {
 
 const SIZE: [u32; 3] = [32, 24, 4];
 
-fn spec(dir: &Path, seed: u64) -> WorldSpec {
+fn spec(dir: &Path, seed: u64, sets: &[&str]) -> WorldSpec {
     let path = dir.join("small.toml");
     std::fs::write(
         &path,
@@ -239,7 +239,7 @@ fn spec(dir: &Path, seed: u64) -> WorldSpec {
         ),
     )
     .unwrap();
-    WorldSpec { config: Some(path), seed: Some(seed), ..WorldSpec::default() }
+    WorldSpec { config: Some(path), seed: Some(seed), sets: sets.iter().map(|s| s.to_string()).collect(), ..WorldSpec::default() }
 }
 
 /// The lineages introduced on top of the founding (three Veilhounds make a pack).
@@ -261,8 +261,8 @@ fn params(threads: usize, water_every: u32) -> SimParams {
 }
 
 /// The straight run's start: the same world every call for a seed (founding is deterministic).
-fn make(dir: &Path, seed: u64, threads: usize, water_every: u32) -> Sim {
-    let s = spec(dir, seed);
+fn make(dir: &Path, seed: u64, threads: usize, water_every: u32, sets: &[&str]) -> Sim {
+    let s = spec(dir, seed, sets);
     let mut p = prepare_new(&s.sim_params().unwrap(), &s).expect("a small world founds");
     for (k, &founder) in INTRODUCED.iter().enumerate() {
         let x = 2 + (k as i64 * 3) % i64::from(SIZE[0] - 4);
@@ -390,7 +390,7 @@ fn differs(want: &Layers, got: &Layers) -> Option<String> {
     (0..3).find(|&l| want[l] != got[l]).map(|l| format!("{} ({})", LAYER[l], name_diff(&want[l], &got[l])))
 }
 
-/// What the straight run did on the save ticks: fixture guards, so a pass is not vacuous.
+/// What the straight run did, tick by tick: fixture guards, so a pass is not vacuous.
 #[derive(Debug, Default)]
 struct Coverage {
     lineages_at_start: Vec<&'static str>,
@@ -478,6 +478,8 @@ struct Law {
     long: Vec<u64>,
     /// The thread count the resumed copies step at (the law: the same as the straight run's).
     resumed_threads: usize,
+    /// Registry overrides for the founding (`--set PATH=VALUE`).
+    sets: &'static [&'static str],
 }
 
 /// Run the law; every violation, smallest save tick first: (save k, compared k, what differs).
@@ -488,7 +490,7 @@ fn run(law: &Law, tag: &str) -> Vec<(u64, u64, String)> {
 
     // The straight run, recorded at every tick, saved (copied and written) at every tick of the
     // window; the saves are taken after that tick's inputs.
-    let mut straight = make(&scratch.0, law.seed, law.threads, law.water_every);
+    let mut straight = make(&scratch.0, law.seed, law.threads, law.water_every, law.sets);
     let t0 = straight.world().tick();
     let mut want = vec![bytes(&straight)];
     let mut seen = Coverage::default();
@@ -498,9 +500,7 @@ fn run(law: &Law, tag: &str) -> Vec<(u64, u64, String)> {
         inputs(&mut straight, k);
         assert_eq!(straight.world().tick(), t0 + k, "one tick a step");
         want.push(bytes(&straight));
-        if law.saves.contains(&k) {
-            seen.tick(&straight, k);
-        }
+        seen.tick(&straight, k);
         if law.saves.contains(&k) || law.long.contains(&k) {
             save(&straight, &scratch.0.join(k.to_string()));
         }
@@ -509,7 +509,7 @@ fn run(law: &Law, tag: &str) -> Vec<(u64, u64, String)> {
     seen.assert_reached(tag);
     assert!(law.water_every > 1 || !seen.woke_on.is_empty(), "{tag} fixture: water woke on a save tick");
     // The control: the same run never copied, encoded or written before its last tick.
-    let mut control = make(&scratch.0, law.seed, law.threads, law.water_every);
+    let mut control = make(&scratch.0, law.seed, law.threads, law.water_every, law.sets);
     for k in 1..=end {
         control.step();
         inputs(&mut control, k);
@@ -567,7 +567,7 @@ fn report(tag: &str, law: &Law, found: &[(u64, u64, String)]) {
 /// saves (before the storm, at the dig's refill, right after the journal overflowed) resumed
 /// to the end: all equal the never-saved run on every layer at every tick.
 fn every_tick(threads: usize) {
-    let law = Law { seed: 7, threads, water_every: 1, saves: 1..=64, horizon: 8, long: vec![2, 32, 45], resumed_threads: threads };
+    let law = Law { seed: 7, threads, water_every: 1, saves: 1..=64, horizon: 8, long: vec![2, 32, 45], resumed_threads: threads, sets: &[] };
     let tag = format!("every-tick-{threads}");
     report(&tag, &law, &run(&law, &tag));
 }
@@ -590,7 +590,7 @@ fn save_law_every_tick_of_a_living_world_at_8_threads() {
 /// Water on a coarse cadence (the lateral and groundwater phases one tick in three): saves at
 /// every phase of the cadence resume as never saved.
 fn coarse(threads: usize) {
-    let law = Law { seed: 7, threads, water_every: 3, saves: 1..=64, horizon: 4, long: vec![], resumed_threads: threads };
+    let law = Law { seed: 7, threads, water_every: 3, saves: 1..=64, horizon: 4, long: vec![], resumed_threads: threads, sets: &[] };
     let tag = format!("coarse-{threads}");
     report(&tag, &law, &run(&law, &tag));
 }
@@ -613,7 +613,7 @@ fn chained(threads: usize) {
     let scratch = Scratch::new(&format!("chained-{threads}"));
     const END: u64 = 60;
     let chain: &[u64] = &[5, 8, 9, 17, 17, 24, 25, 31, 32, 45, 46, 46, 46, 53];
-    let mut straight = make(&scratch.0, 7, threads, 1);
+    let mut straight = make(&scratch.0, 7, threads, 1, &[]);
     let mut want = vec![bytes(&straight)];
     for k in 1..=END {
         straight.step();
@@ -665,8 +665,8 @@ fn save_law_saved_again_along_one_line_at_8_threads() {
 fn straight_runs_at_1_and_8_threads_compared() {
     cubarium_voxel_sim::prepare_compute_pool(8);
     let scratch = Scratch::new("threads");
-    let mut one = make(&scratch.0, 7, 1, 1);
-    let mut eight = make(&scratch.0, 7, 8, 1);
+    let mut one = make(&scratch.0, 7, 1, 1, &[]);
+    let mut eight = make(&scratch.0, 7, 8, 1, &[]);
     for k in 1..=40 {
         one.step();
         eight.step();
@@ -678,4 +678,22 @@ fn straight_runs_at_1_and_8_threads_compared() {
         }
     }
     eprintln!("THREADS: the straight runs at 1 and 8 threads are equal for 40 ticks");
+}
+
+/// **The walkers' water read held long** (`route_water_every_s` 10 s, so a read stands 200
+/// ticks): water poured across their ground between reads, the world saved while their read is
+/// stale, and resumed for 200 ticks. The stale read is what the never-saved walkers route by.
+#[test]
+fn save_law_walkers_on_a_stale_water_read_at_1_thread() {
+    let law = Law {
+        seed: 7,
+        threads: 1,
+        water_every: 1,
+        saves: 1..=24,
+        horizon: 4,
+        long: vec![5, 13, 22, 230],
+        resumed_threads: 1,
+        sets: &["fauna.teachers.route_water_every_s=10"],
+    };
+    report("stale-read", &law, &run(&law, "stale-read"));
 }
