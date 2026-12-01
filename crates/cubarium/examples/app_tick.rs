@@ -236,13 +236,15 @@ fn drain(host: &Hosted, d: &mut Drawn) {
 
 /// The sim's phase clocks and named spots (`cubarium_voxel::profile`, process-global), as
 /// the bench's probe reads them.
-fn clocks() -> (Vec<u64>, BTreeMap<&'static str, u64>) {
+type Clocks = (Vec<u64>, BTreeMap<&'static str, (u64, u64)>);
+
+fn clocks() -> Clocks {
     use cubarium_voxel::profile::{self, Phase};
-    (Phase::ALL.into_iter().map(profile::nanos).collect(), profile::spot::read().into_iter().map(|(n, ns, _)| (n, ns)).collect())
+    (Phase::ALL.into_iter().map(profile::nanos).collect(), profile::spot::read().into_iter().map(|(n, ns, calls)| (n, (ns, calls))).collect())
 }
 
 /// Each phase's and spot's ms per tick over the window (the ones over 0.05).
-fn phases_delta(a: &(Vec<u64>, BTreeMap<&'static str, u64>), b: &(Vec<u64>, BTreeMap<&'static str, u64>), ticks: u64) -> serde_json::Value {
+fn phases_delta(a: &Clocks, b: &Clocks, ticks: u64) -> serde_json::Value {
     use cubarium_voxel::profile::Phase;
     let mut m = serde_json::Map::new();
     for (i, p) in Phase::ALL.into_iter().enumerate() {
@@ -251,8 +253,8 @@ fn phases_delta(a: &(Vec<u64>, BTreeMap<&'static str, u64>), b: &(Vec<u64>, BTre
             m.insert(format!("{p:?}"), json!(ms));
         }
     }
-    for (n, ns) in &b.1 {
-        let ms = ns.saturating_sub(a.1.get(n).copied().unwrap_or(0)) as f64 / 1e6 / ticks as f64;
+    for (n, (ns, _)) in &b.1 {
+        let ms = ns.saturating_sub(a.1.get(n).map_or(0, |x| x.0)) as f64 / 1e6 / ticks as f64;
         if ms > 0.05 {
             m.insert((*n).to_string(), json!(ms));
         }
@@ -389,6 +391,10 @@ fn main() -> Result<()> {
         "allowed_cpus": cpus.len(), "allowed_busy": busy, "own_cpu": own, "loadavg": std::fs::read_to_string("/proc/loadavg").unwrap_or_default().trim(),
         "thread_groups": thread_groups(&th0, &th1, wall),
         "phases_ms_per_tick": phases_delta(&ph0, &ph1, ticks),
+        "spot_calls": ph1.1.iter().filter_map(|(&name, &(_, calls))| {
+            let delta = calls - ph0.1.get(name).map_or(0, |x| x.1);
+            (delta > 0).then_some((name, delta))
+        }).collect::<BTreeMap<_, _>>(),
     });
     println!("APP_TICK {out}");
     session.console("p on");
