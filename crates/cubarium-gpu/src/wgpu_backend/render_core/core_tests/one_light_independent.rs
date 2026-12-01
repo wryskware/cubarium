@@ -977,6 +977,67 @@ fn a_frame_owes_nothing_to_the_frame_before_it() {
     rig.no_errors();
 }
 
+/// From almost level with a wall, its thin top strip catches the sun while its
+/// near side faces away. Count the samples on those two planes independently.
+#[test]
+fn a_grazing_sunlit_top_keeps_its_light_beside_a_majority_unlit_side() {
+    let mut p = one_light_params(0.8);
+    p.effects.ao = false;
+    let Some(mut rig) = open_rig(p.clone(), &VoxelTextures::empty(p.s, p.rise)) else { return };
+    rig.load(&wall_scene());
+    let size = (35, 27);
+    let mut core = rig.core();
+    core.set_counting(&rig.gpu, true);
+    for samples in [4, 8] {
+        let mut look = look(samples, SunPath::March);
+        look.edges = EdgeRules::Off;
+        let mut one_sample_tops = 0;
+        for eighth in 0..8 {
+            // 0.8 px/texel in the image plane. Seen at 8 degrees, a whole
+            // top face is only 4 * 0.8 * sin(8 degrees) = 0.445 px high.
+            let view = parallel([20.03125, 5.0, 13.0], 180.0, 8.0, size.1 as f32 / 3.2,
+                size, [0.03125, eighth as f32 / 8.0]);
+            let old = draw(&rig, &mut core, &view, look, size, Rule::Exact);
+            let new = draw(&rig, &mut core, &view, look, size, Rule::New);
+            assert!(old.surface == new.surface);
+            assert!(new.counts.one_light_pixels > 0);
+            for y in 0..size.1 {
+                for x in 0..size.0 {
+                    let mut top = 0;
+                    let mut side = 0;
+                    let mut cell = None;
+                    for pos in sample_positions(samples) {
+                        let (o, d) = view.rays.at([x as f32 + pos[0] as f32, y as f32 + pos[1] as f32]);
+                        let t_top = (5.0 - o[1]) / d[1];
+                        let t_side = (13.0 - o[2]) / d[2];
+                        let z = o[2] + t_top * d[2];
+                        let height = o[1] + t_side * d[1];
+                        let t = if (12.001..12.999).contains(&z) {
+                            top += 1;
+                            t_top
+                        } else if (4.001..4.999).contains(&height) {
+                            side += 1;
+                            t_side
+                        } else { break };
+                        let cx = (o[0] + t * d[0]).floor() as i32;
+                        if *cell.get_or_insert(cx) != cx { top = 0; break; }
+                    }
+                    if top != 1 || top + side != samples { continue; }
+                    one_sample_tops += 1;
+                    let i = (y * size.0 + x) as usize;
+                    // Every top texel here sees the sun, and every side texel has
+                    // zero direct incidence. The selected light therefore gives
+                    // exactly the old per-texel mixture, up to half-float storage.
+                    let err = max_abs_rgb(new.lin[i], std::array::from_fn(|c| f64::from(old.lin[i][c])));
+                    assert!(err <= 0.002, "{samples}x ({x},{y}), 1 sunlit sample beside {side} unlit: linear error {err}");
+                }
+            }
+        }
+        assert!(one_sample_tops > 0, "{samples}x: no 1-sample top beside a majority side");
+    }
+    rig.no_errors();
+}
+
 /// A half-flooded uniformly lit floor at a blend zoom. Water changes the
 /// picture across the shoreline, while both ways of lighting the floor agree.
 #[test]
@@ -1097,6 +1158,7 @@ mod hardware {
         speck_coverage_case(&mut rig, SunPath::Hardware, &[4, 8], &hw_core);
         let Some(mut rig) = hw_rig(p.clone(), &VoxelTextures::empty(p.s, p.rise)) else { return };
         translation_case(&mut rig, SunPath::Hardware, &hw_core, 0.8);
+        translation_case(&mut rig, SunPath::Hardware, &hw_core, 0.5);
         let p = one_light_params(0.6);
         let Some(mut rig) = hw_rig(p.clone(), &VoxelTextures::empty(p.s, p.rise)) else { return };
         full_screen_blend_case(&mut rig, SunPath::Hardware, &hw_core);
