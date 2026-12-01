@@ -81,10 +81,8 @@ pub struct Shot {
     pub perspective: bool,
 }
 
-#[derive(Clone, Copy, Debug, Default, clap::ValueEnum)]
+#[derive(Clone, Copy, Debug, clap::ValueEnum)]
 pub enum FigureSunArg {
-    #[default]
-    Auto,
     March,
     PerCube,
 }
@@ -93,7 +91,6 @@ impl FigureSunArg {
     pub fn apply(self, live: &Live) {
         use cubarium_gpu::wgpu_backend::render_core::FigureSun;
         live.host.free_edit_look(|look| look.figure_sun = match self {
-            Self::Auto => FigureSun::Auto,
             Self::March => FigureSun::March,
             Self::PerCube => FigureSun::PerCube,
         });

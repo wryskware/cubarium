@@ -193,19 +193,17 @@ pub struct CoreLook {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum FigureSun {
-    #[default]
-    Auto,
     /// The reference software walk, independently of the terrain's sun path.
+    #[default]
     March,
-    /// Development trial: share a top-centre sun answer across each posed body cube.
+    /// Share a top-centre sun answer across each posed body cube.
     PerCube,
 }
 
 /// RTX-APP (Wrysk, 2026-10-20: "yes enable in app"): how the mesh primary's sun ray (its
 /// shade passes' `rcSun`) finds what stops it. Both give the march's picture; only the cost
-/// differs. The ray primary marches. Figures and water share the mesh's terrain
-/// acceleration structure, as does plant shade unless disabled with
-/// `RenderCore::set_plant_hardware_sun`.
+/// differs. The ray primary and animal passes march; the water passes and, unless disabled
+/// with `RenderCore::set_plant_hardware_sun`, the plant shade share the mesh hardware sun.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SunPath {
     /// The brick march, on every device: the reference.
@@ -325,7 +323,7 @@ impl Default for CoreLook {
             water_screen: None,
             water_weather: None,
             sun: SunPath::March,
-            figure_sun: FigureSun::Auto,
+            figure_sun: FigureSun::March,
         }
     }
 }
@@ -559,11 +557,6 @@ pub struct WorkCounts {
     pub figure_suns: u32,
     /// Top-centre sun lookups in the per-cube compute pass.
     pub figure_cube_suns: u32,
-    /// Terrain rays and the rays that conclusively blocked a figure's sun.
-    pub figure_rays: u32,
-    pub figure_ray_blocks: u32,
-    /// Counted hardware-path answers differing from the software walk, before colour conversion.
-    pub figure_ray_mismatches: u32,
     /// The mesh raster's laps, the terrain's and the stamped cells'.
     pub mesh_laps: u32,
     pub glyph_laps: u32,
@@ -2214,9 +2207,6 @@ impl RenderCore {
             figure_frags: p[8],
             figure_suns: p[9],
             figure_cube_suns: p[10],
-            figure_rays: p[11],
-            figure_ray_blocks: p[12],
-            figure_ray_mismatches: p[13],
             mesh_laps: laps.0,
             glyph_laps: laps.1,
             life: self.life.last_draws,
@@ -2944,17 +2934,7 @@ impl RenderCore {
             };
             #[cfg(not(feature = "rtx"))]
             let hw = None;
-            #[cfg(feature = "rtx")]
-            let figure_hw = match (&self.hw.rtx, &self.hw.pipes) {
-                (Some(rtx), Some(p)) if mesh_samples.is_some() && self.hw.drawn
-                    && look.figure_sun == FigureSun::Auto && !self.mesh_staging() => {
-                    p.figure_shade().map(|shade| life::FigureHw { shade, tlas: rtx.tlas(), epoch: self.hw.epoch })
-                }
-                _ => None,
-            };
-            #[cfg(not(feature = "rtx"))]
-            let figure_hw = None;
-            self.life.record(gpu, encoder, renderer, world, view, size, core, hw, look.figure_sun, figure_hw,
+            self.life.record(gpu, encoder, renderer, world, view, size, core, hw, look.figure_sun,
                 |e, i| stamp(e, [4, 5, 14, 20, 21, 22, 23][i as usize]));
         } else {
             stamp(encoder, 20);

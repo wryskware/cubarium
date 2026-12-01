@@ -68,7 +68,6 @@ fn sources() -> Vec<(String, String)> {
     {
         out.push(("mesh rtx (1 sample)".to_owned(), super::mesh_core::rtx::source(false).unwrap()));
         out.push(("mesh rtx".to_owned(), super::mesh_core::rtx::source(true).unwrap()));
-        out.push(("life figure rtx".to_owned(), life::figure_hw_source().unwrap()));
         out.push(("plant rtx".to_owned(), life::plant_hw_source().unwrap()));
         out.push(("plant rtx (feed life)".to_owned(), life::plant_hw_source_for(true).unwrap()));
         for (ms, direct) in [(false, false), (false, true), (true, false), (true, true)] {
@@ -110,14 +109,14 @@ const SITES: &[(&str, usize, &str)] = &[
     ("wgpu_backend/render_core/plant_resolve.rs", 1, "plant resolve"),
     ("wgpu_backend/render_core/fine.rs", 2, "fine (layer, sun)"),
     ("wgpu_backend/render_core/fine_live.rs", 2, "fine live compute, fine live draw"),
-    ("wgpu_backend/render_core/life.rs", 6, "figure rtx, plant rtx (both), life plant (both), life figure, ALL (fullscreen, twice)"),
+    ("wgpu_backend/render_core/life.rs", 5, "plant rtx (both), life plant (both), life figure, ALL (fullscreen, twice)"),
     ("wgpu_backend/mesh_core.rs", 3, "mesh terrain raster, core post, ALL (fullscreen)"),
     ("wgpu_backend/mesh_core/water.rs", 2, "water raster, water rtx"),
     ("wgpu_backend/mesh_core/rtx.rs", 1, "mesh rtx"),
 ];
 
 /// WGSL whose modules only the `rtx` feature builds (and [`sources`] lists).
-const RTX_ONLY: &[&str] = &["shaders/mesh_rtx.wgsl", "shaders/rcore_water_rtx.wgsl", "shaders/rcore_figure_rtx.wgsl"];
+const RTX_ONLY: &[&str] = &["shaders/mesh_rtx.wgsl", "shaders/rcore_water_rtx.wgsl"];
 
 fn src_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("src")

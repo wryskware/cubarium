@@ -74,8 +74,8 @@ struct Args {
     #[arg(long)]
     light_frame: bool,
     /// Body-cube sun path to measure.
-    #[arg(long, value_enum, default_value = "auto")]
-    figure_sun: live::FigureSunArg,
+    #[arg(long, value_enum)]
+    figure_sun: Option<live::FigureSunArg>,
     /// STEP4-MEASURE: `app` (the app's sun) or `terrain` (the terrain alone in hardware:
     /// timing only, a different picture).
     #[arg(long, default_value = "app")]
@@ -95,8 +95,7 @@ fn counts_json(c: &cubarium_gpu::wgpu_backend::render_core::WorkCounts) -> serde
         "plant_cells": c.life.plant_cells, "plant_instances": c.life.plant_instances,
         "figure_draws": c.life.figure_draws, "figure_instances": c.life.figure_instances,
         "figure_frags": c.figure_frags, "figure_suns": c.figure_suns,
-        "figure_cube_suns": c.figure_cube_suns, "figure_rays": c.figure_rays, "figure_ray_blocks": c.figure_ray_blocks,
-        "figure_ray_mismatches": c.figure_ray_mismatches,
+        "figure_cube_suns": c.figure_cube_suns,
         "hardware_sun": c.hardware_sun, "water_pixels": c.water.pixels, "water_traces": c.water.traces,
     })
 }
@@ -250,7 +249,9 @@ fn main() -> Result<()> {
     let t0 = Instant::now();
     set_phase("install");
     let mut live = Live::open(&config, &root, size, world, flora, fauna, !args.no_warm)?;
-    args.figure_sun.apply(&live);
+    if let Some(mode) = args.figure_sun {
+        mode.apply(&live);
+    }
     if args.fine {
         live.host.set_fine_enabled(true);
     }

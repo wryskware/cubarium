@@ -102,8 +102,8 @@ struct Args {
     #[arg(long)]
     fine: bool,
     /// Compare the standard body-cube sun with the software reference or the per-cube trial.
-    #[arg(long, value_enum, default_value = "auto")]
-    figure_sun: live::FigureSunArg,
+    #[arg(long, value_enum)]
+    figure_sun: Option<live::FigureSunArg>,
     #[arg(long)]
     scenes: bool,
     #[arg(long)]
@@ -540,7 +540,9 @@ fn main() -> Result<()> {
     let t0 = Instant::now();
     let mut live = Live::open(&config, &root, size, world, flora, fauna, !args.no_warm)?;
     live.host.set_fine_enabled(args.fine);
-    args.figure_sun.apply(&live);
+    if let Some(mode) = args.figure_sun {
+        mode.apply(&live);
+    }
     let at = live.pause_at(tick, Duration::from_secs(1800))?;
     eprintln!("hosted_capture: paused at tick {at} after {:.1} s", t0.elapsed().as_secs_f64());
     live.first_frame(Duration::from_secs(600))?;

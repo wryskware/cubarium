@@ -360,46 +360,6 @@ fn figure_sun_counts_fragment_asks_and_one_answer_per_drawn_cube() {
     rig.no_errors();
 }
 
-#[cfg(feature = "rtx")]
-#[test]
-fn figure_sun_hardware_keeps_the_march_picture_at_shadow_edges() {
-    use crate::wgpu_backend::mesh_core::rtx::RtxPipelines;
-    use crate::wgpu_backend::render_core::{FigureSun, MESH_4X, SunPath};
-    crate::wgpu_backend::allow_ray_queries(true);
-    let Some(mut rig) = life_rig(false) else { return };
-    if !rig.gpu.ray_queries() {
-        eprintln!("skipped: the device has no ray queries");
-        return;
-    }
-    let (scene, view) = figure_sun_scene(&mut rig);
-    let mut core = rig.core();
-    let pipes = RtxPipelines::build(&rig.gpu, core.mesh_pipelines()).unwrap();
-    assert!(pipes.figure_shade().is_some());
-    core.set_hardware_sun(&rig.gpu, pipes).unwrap();
-    core.sync_meshes(&rig.gpu, &rig.r, &scene.cells).unwrap();
-    core.set_hardware_sun_first_build(u64::MAX);
-    core.set_counting(&rig.gpu, true);
-    for skip in [true, false] {
-        let auto = CoreLook { primary: MESH_4X, sun: SunPath::HardwarePlantMarch,
-            water: false, skip, ..life() };
-        let march = rig.shot(&mut core, &view, CoreLook { figure_sun: FigureSun::March, ..auto });
-        let traced = rig.shot(&mut core, &view, auto);
-        let counts = core.work_counts(&rig.gpu).unwrap();
-        assert!(core.hardware_sun_drawn());
-        assert_eq!(march.rgba, traced.rgba, "skip={skip}");
-        assert_eq!(march.surface, traced.surface);
-        assert!(counts.figure_suns > 4);
-        assert_eq!(counts.figure_ray_mismatches, 0, "skip={skip}");
-        if skip {
-            assert!(counts.figure_rays > 0 && counts.figure_ray_blocks > 0);
-            assert!(counts.figure_ray_blocks < counts.figure_rays);
-        } else {
-            assert_eq!(counts.figure_rays, 0);
-        }
-    }
-    rig.no_errors();
-}
-
 fn life() -> CoreLook {
     CoreLook { life: true, ..plain() }
 }

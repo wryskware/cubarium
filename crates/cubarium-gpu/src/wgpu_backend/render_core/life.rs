@@ -15,8 +15,6 @@
 #![forbid(unsafe_code)]
 
 use anyhow::{Result, anyhow, ensure};
-#[cfg(feature = "rtx")]
-use anyhow::Context;
 
 use super::super::Gpu;
 use super::super::shader::{self, Specialization};
@@ -71,25 +69,6 @@ pub fn figure_source() -> Result<String> {
         shader::compose("figure.wgsl")?,
         FIGURE
     ))
-}
-
-#[cfg(feature = "rtx")]
-const FIG_TLAS: u32 = 30;
-
-#[cfg(feature = "rtx")]
-pub fn figure_hw_source() -> Result<String> {
-    let figure = figure_source()?;
-    let ask = "sun = rcSun(origin, c);";
-    ensure!(figure.matches(ask).count() == 1, "expected one figure fragment sun lookup");
-    let figure = figure.replace(ask, "sun = rcFigRtxSun(origin, c);");
-    let ray = super::super::mesh_core::rtx::RTX;
-    let (_, ray) = ray.split_once("@group(3) @binding(0) var mrTlas")
-        .context("missing terrain ray query bindings")?;
-    let (ray, _) = ray.split_once("// `rcSunMarch` over the bricks")
-        .context("missing terrain ray query functions")?;
-    let ray = ray.replace("@group(3) @binding(1) var<uniform> mr: MrOpts;", "");
-    let guard = include_str!("../../../shaders/rcore_figure_rtx.wgsl");
-    Ok(format!("enable wgpu_ray_query;\n{figure}\n@group(3) @binding({FIG_TLAS}) var mrTlas{ray}\n{guard}"))
 }
 
 /// The plants' WGSL: `voxel.wgsl`, `rcore.wgsl` (regrouped, as the plant pass), the shared
@@ -196,51 +175,6 @@ fn figure_data_layout(gpu: &Gpu) -> wgpu::BindGroupLayout {
         }
         entry
     }).collect::<Vec<_>>())
-}
-
-#[cfg(feature = "rtx")]
-#[derive(Clone)]
-pub(crate) struct FigureHwShade {
-    images_layout: wgpu::BindGroupLayout,
-    layer: wgpu::RenderPipeline,
-    counted: wgpu::RenderPipeline,
-}
-
-#[cfg(feature = "rtx")]
-pub(crate) fn build_figure_hw_shade(gpu: &Gpu, world: &wgpu::BindGroupLayout, spec: Specialization, wrap_z: bool) -> Result<FigureHwShade> {
-    use wgpu::TextureFormat as F;
-    crate::pipeline_cache::ray_query_turn(|| gpu.validated("core animal hardware sun", || {
-        let source = figure_hw_source()?;
-        let constants = module_constants(&source, spec, wrap_z)?;
-        let constants: Vec<_> = constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();
-        let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("core animals (hardware sun)"),
-            source: wgpu::ShaderSource::Wgsl(source.into()),
-        });
-        let images_layout = layout(gpu, "core animal images (hardware sun)", &[
-            texture_entry(16, wgpu::TextureSampleType::Float { filterable: false }, false),
-            wgpu::BindGroupLayoutEntry {
-                binding: FIG_TLAS,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::AccelerationStructure { vertex_return: false },
-                count: None,
-            },
-        ]);
-        let data = figure_data_layout(gpu);
-        let cam = cam_layout(gpu);
-        let layer = |label, fragment, fs_constants: &[(&str, f64)]| render_pipeline(
-            gpu, label, &[Some(world), Some(&data), Some(&cam), Some(&images_layout)], 32,
-            (&module, "rcFigVert", &constants), (&module, fragment, fs_constants),
-            &[plain(F::Rgba16Float), plain(F::R32Uint), plain(F::Rgba16Float)], true, FIG_SAMPLES,
-        );
-        let mut checked_constants = constants.clone();
-        checked_constants.push(("FIG_VERIFY_RTX", 1.0));
-        Ok(FigureHwShade {
-            layer: layer("core animal layer (hardware sun)", "rcFigFrag", &constants),
-            counted: layer("core animal layer (hardware sun, counting)", "rcFigFragCount", &checked_constants),
-            images_layout,
-        })
-    }))
 }
 
 pub(super) fn texture_entry(binding: u32, sample_type: wgpu::TextureSampleType, multisampled: bool) -> wgpu::BindGroupLayoutEntry {
@@ -726,17 +660,6 @@ struct FigureCubeFrame {
     images: wgpu::BindGroup,
 }
 
-pub(super) struct FigureHw<'a> {
-    #[cfg(feature = "rtx")]
-    pub shade: &'a FigureHwShade,
-    #[cfg(feature = "rtx")]
-    pub tlas: &'a wgpu::Tlas,
-    #[cfg(feature = "rtx")]
-    pub epoch: u64,
-    #[cfg(not(feature = "rtx"))]
-    _unused: std::marker::PhantomData<&'a ()>,
-}
-
 #[allow(clippy::too_many_arguments)]
 fn record_cube_sun(
     gpu: &Gpu,
@@ -838,8 +761,6 @@ pub(super) struct Life {
     fig_count_layer: wgpu::RenderPipeline,
     fig_cubes: FigureCubePipelines,
     fig_cube_answers: Option<wgpu::Buffer>,
-    #[cfg(feature = "rtx")]
-    fig_hw_images: Option<((u64, u64), wgpu::BindGroupLayout, [wgpu::BindGroup; 2])>,
     fig_composite: wgpu::RenderPipeline,
     fig_images_layout: wgpu::BindGroupLayout,
     comp_layout: wgpu::BindGroupLayout,
@@ -1331,8 +1252,6 @@ impl Life {
             fig_count_layer: pipes.fig_count_layer.clone(),
             fig_cubes: pipes.fig_cubes.clone(),
             fig_cube_answers: None,
-            #[cfg(feature = "rtx")]
-            fig_hw_images: None,
             fig_composite: pipes.fig_composite.clone(),
             fig_images_layout: pipes.fig_images_layout.clone(),
             comp_layout: pipes.comp_layout.clone(),
@@ -1447,10 +1366,6 @@ impl Life {
         self.targets = None;
         self.hw_images = None;
         self.fig_cube_answers = None;
-        #[cfg(feature = "rtx")]
-        {
-            self.fig_hw_images = None;
-        }
     }
 
     /// FREE-CAM-OOM: draw the plants' visibility at no more than `cap` samples an axis
@@ -1806,27 +1721,9 @@ impl Life {
         core: CoreTargets<'_>,
         hw: Option<PlantHw<'_>>,
         figure_sun: super::FigureSun,
-        _figure_hw: Option<FigureHw<'_>>,
         mut mark: impl FnMut(&mut wgpu::CommandEncoder, u32),
     ) {
         self.ensure_targets(gpu, size, &core);
-        #[cfg(feature = "rtx")]
-        if let Some(h) = &_figure_hw
-            && self.fig_hw_images.as_ref().is_none_or(|(key, layout, _)|
-                *key != (h.epoch, self.serial) || *layout != h.shade.images_layout)
-        {
-            let t = self.targets.as_ref().unwrap();
-            let images = [core.depth, &t.occluder.view].map(|depth| {
-                group(gpu, "core animal images (hardware sun)", &h.shade.images_layout, &[
-                    (16, wgpu::BindingResource::TextureView(depth)), (FIG_TLAS, h.tlas.as_binding()),
-                ])
-            });
-            self.fig_hw_images = Some(((h.epoch, self.serial), h.shade.images_layout.clone(), images));
-        }
-        #[cfg(feature = "rtx")]
-        if _figure_hw.is_none() {
-            self.fig_hw_images = None;
-        }
         // FAR-512: the hardware plant shade's group, made again for new structures or targets.
         if let Some(h) = &hw
             && self.hw_images.as_ref().is_none_or(|(k, l, _)| *k != (h.epoch, self.serial) || *l != h.shade.images_layout)
@@ -2105,13 +2002,6 @@ impl Life {
                 } else {
                     (if self.counts.on() { &self.fig_count_layer } else { &self.fig_layer },
                         if occluded { &t.fig_images } else { &t.fig_images_core })
-                };
-                #[cfg(feature = "rtx")]
-                let (layer_pipeline, images) = if let Some(h) = &_figure_hw {
-                    (if self.counts.on() { &h.shade.counted } else { &h.shade.layer },
-                        &self.fig_hw_images.as_ref().unwrap().2[usize::from(occluded)])
-                } else {
-                    (layer_pipeline, images)
                 };
                 pass.set_pipeline(layer_pipeline);
                 pass.set_bind_group(0, world, &[0]);
