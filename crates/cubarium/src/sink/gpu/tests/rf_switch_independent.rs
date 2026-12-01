@@ -184,6 +184,11 @@ impl Driver {
     }
 
     fn post(&mut self, live: &Live) {
+        // EDITOR-VANISH: the app posts only from a loop period, which says whether the world
+        // ran; this driver posts directly and moves the frame clock itself ([`Driver::at`]) to
+        // play a running world's fades, so it posts as a world that ran (a paused world's
+        // edits are drawn at once, with no fade to play).
+        self.hook.ran = true;
         assert!(
             self.hook.post(&live.world, &live.flora, &live.fauna),
             "a free snapshot slot"
