@@ -154,6 +154,49 @@ fn vine_mesh_fed_stand_keeps_its_cell() {
 }
 
 #[test]
+fn vine_mesh_fed_animal_keeps_its_cell() {
+    use cubarium_voxel_fauna::{Command as AnimalCommand, Founder, StartingStores};
+
+    let _queues = crate::sink::gpu::light::preview_queues();
+    let _device = crate::sink::gpu::GpuShutdownGuard;
+    let mut d = mesh(true);
+    let mut live = plot(true);
+    assert!(live.fauna.apply(&live.world, AnimalCommand::IntroduceFounder {
+        x: 10,
+        z: 5,
+        founder: Founder::Browser,
+        stores: StartingStores::FULL,
+        heading_rad: 0.0,
+    }));
+    let animal = live.fauna.view().animals[0].id;
+    first(&mut d, &live, camera());
+    let before = version(&mut d, &live, false, seconds(&live));
+
+    let hits = surface(&d);
+    let figures = d.host.figure_pick().expect("the installed world's figures");
+    let occupied: Vec<_> = (61..67).flat_map(|y| (61..67).map(move |x| (x, y)))
+        .filter(|&p| {
+            hits[offset(p)].and_then(|h| h.figure())
+                .is_some_and(|index| figures.figures[index].id == animal)
+        })
+        .collect();
+    assert!(!occupied.is_empty(), "fixture: the frondgrazer is visible in the overlap voxel");
+
+    let root = Site { x: 11, ..ROOT };
+    let id = seed(&mut live, root, Face::new(11, 3, 6, FaceDir::NegZ));
+    assert!(live.flora.cover_face(&live.world, id, LOWER, 1.0));
+    let covered = version(&mut d, &live, false, seconds(&live));
+    let hits = surface(&d);
+    let figures = d.host.figure_pick().expect("the same world's figures");
+    for p in occupied {
+        let owner = hits[offset(p)].and_then(|h| h.figure()).map(|index| figures.figures[index].id);
+        assert_eq!(owner, Some(animal), "the frondgrazer keeps its pixel at {p:?}");
+        assert_eq!(rgba(&covered, p), rgba(&before, p), "the figure's pixel is unchanged at {p:?}");
+    }
+    vine_at(&d, &covered, (72, 64), [11, 3, 5], "the figure leaves the neighboring cover visible");
+}
+
+#[test]
 fn vine_mesh_core_ignores_tile_switch() {
     let _queues = crate::sink::gpu::light::preview_queues();
     let _device = crate::sink::gpu::GpuShutdownGuard;
