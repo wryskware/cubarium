@@ -8457,13 +8457,15 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `light.shadow_index_pages_per_frame` | 512 | pages | [0, inf) | maximum source pages indexed per frame for a new sun projection (minimum one) |
 | `light.shadow_tile_texels` | 128 | texels | [0, inf) | cached depth tile width, rounded up to a power of two between 16 and half the map |
 | `light.shadow_tiles_per_frame` | 8 | tiles | [0, inf) | maximum dirty plant depth tiles rasterised per frame in the development cached map |
-| `light.taa_clamp` | 1.0 | fraction | [0, 1] | Fraction of the local colour interval available to history |
+| `light.taa_change` | 0.03 | sqrt luma | [0, 1] | Still camera: square-root luma a sample may leave its pixel's jitter envelope by before it restarts |
 | `light.taa_cut_angle` | 20.0 | degrees | [0, inf) | View rotation in one frame that discards history |
 | `light.taa_cut_distance` | 16.0 | voxels | [0, inf) | Eye translation in one frame that discards history |
-| `light.taa_depth_tolerance` | 0.02 | fraction | [0, 1] | Relative view-depth difference allowed for a history tap |
-| `light.taa_flat_history` | 1.0 | fraction | [0, 1] | Relative history weight in low-contrast neighbourhoods |
-| `light.taa_history` | 0.8 | fraction | [0, 1] | Maximum fraction of reprojected colour retained |
-| `light.taa_period` | 8 | frames | [0, inf) | Length of the repeating Halton jitter sequence (minimum one) |
+| `light.taa_depth_tolerance` | 0.02 | fraction | [0, 1] | Relative view-depth slack of the history depth test |
+| `light.taa_live_frames` | 4.0 | frames | [0, inf) | Longest history of plant and water pixels while the life clock runs |
+| `light.taa_move_frames` | 8.0 | frames | [0, inf) | Longest history while the camera moves |
+| `light.taa_period` | 8 | frames | [0, inf) | Length of the repeating Halton(2,3) jitter cycle (minimum one) |
+| `light.taa_still_frames` | 64.0 | frames | [0, inf) | History length on an unchanged camera once a jitter cycle is in |
+| `light.taa_zoom_limit` | 1.5 | ratio | [0, inf) | History tap magnification (old footprint over new) past which it is dropped |
 | `light.figure_sun_per_cube` | false | bool | [0, 1] | free camera: share one direct-sun sample across each animal body cube |
 
 **`water.*`** (thin-water depth fade, both GPU cameras)

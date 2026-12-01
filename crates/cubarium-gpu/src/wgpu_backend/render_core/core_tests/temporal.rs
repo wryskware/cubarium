@@ -1,8 +1,21 @@
 use super::*;
 use crate::wgpu_backend::render_core::{Primary, temporal::Settings};
 
+const SETTINGS: Settings = Settings {
+    period: 8, still_frames: 64., move_frames: 8., live_frames: 4., depth_tolerance: 0.02,
+    change: 0.03, zoom_limit: 1.5, cut_distance: 10., cut_angle: 20.,
+};
+
+/// Root-mean-square difference of two RGBA8 pictures' colour, 0..255.
+fn rms(a: &[u8], b: &[u8]) -> f64 {
+    let (sum, n) = a.chunks_exact(4).zip(b.chunks_exact(4)).fold((0f64, 0usize), |(s, n), (p, q)| {
+        (s + (0..3).map(|c| (f64::from(p[c]) - f64::from(q[c])).powi(2)).sum::<f64>(), n + 3)
+    });
+    (sum / n as f64).sqrt()
+}
+
 #[test]
-fn temporal_colour_accumulates_while_surface_and_probe_stay_centred() {
+fn temporal_resolve_draws_once_settles_on_a_still_camera_and_starts_cold_after_cuts() {
     let Some(mut rig) = rig() else { return };
     let scene = sparse();
     rig.load(&scene);
@@ -11,38 +24,53 @@ fn temporal_colour_accumulates_while_surface_and_probe_stay_centred() {
     let cam = CoreCamera::perspective([18., 3., 10.], 21., 37., 47., 28.);
     let view = cam.view(PIC);
     let off = CoreLook { primary: Primary::Mesh { samples: 1 }, water: false, life: false, ..CoreLook::default() };
-    let settings = Settings { period: 8, history: 0.7, clamp: 1., flat_history: 1.,
-        depth_tolerance: 0.02, cut_distance: 10., cut_angle: 20. };
-    let on = CoreLook { temporal: Some(settings), ..off };
+    let on = CoreLook { temporal: Some(SETTINGS), ..off };
     let today = CoreLook { primary: Primary::Mesh { samples: 4 }, ..off };
     let original = rig.shot(&mut core, &view, today);
     let expected = rig.shot(&mut core, &view, off);
+    // A cold resolve is the centred sample alone, and the frame is drawn once.
+    core.set_counting(&rig.gpu, true);
     let first = rig.shot(&mut core, &view, on);
     assert_eq!(expected.rgba, first.rgba, "cold resolve uses the centre sample");
-    let mut changed = false;
-    for _ in 0..4 {
-        let next = rig.shot(&mut core, &view, on);
-        changed |= next.rgba != first.rgba;
-        assert!(next.surface == expected.surface, "every surface word stays centred");
-        let (x,y) = (PIC.0/2, PIC.1/2);
-        assert_eq!(core.read_surface_at(&rig.gpu,x,y).unwrap(), Some(expected.surface[(y*PIC.0+x) as usize]));
+    assert_eq!(core.work_counts(&rig.gpu).unwrap().scene_draws, 1, "one scene draw a temporal frame");
+    // Still camera: the first cycle averages (each frame moves the picture by about 1/k of
+    // the jitter's change), then each sample weighs 1/64: the frame-to-frame change falls by
+    // far more than 8 times once a cycle is in.
+    let mut frames = vec![first.rgba];
+    let mut jittered_surface = false;
+    for _ in 0..40 {
+        let s = rig.shot(&mut core, &view, on);
+        jittered_surface |= s.surface != expected.surface;
+        frames.push(s.rgba);
     }
-    assert!(changed, "the sample position must change the resolved colour across voxel edges");
-    let reset = rig.shot(&mut core, &view, CoreLook { camera_epoch: 1, ..on });
-    assert!(reset.rgba == expected.rgba, "an explicit focus cut drops every old pixel");
+    let counts = core.work_counts(&rig.gpu).unwrap();
+    core.set_counting(&rig.gpu, false);
+    assert_eq!(counts.scene_draws, 1);
+    assert_eq!(counts.temporal_reads[0], PIC.0 * PIC.1, "one resolve thread a pixel");
+    assert_eq!(counts.temporal_reads[1], PIC.0 * PIC.1, "an unchanged camera reads each pixel's own history once");
+    assert_eq!(counts.temporal_reads[5], 0, "nothing restarts on a settled still camera");
+    assert!(jittered_surface, "the surface is the jittered frame's (no centred redraw)");
+    let early = rms(&frames[1], &frames[2]);
+    let late = (32..40).map(|i| rms(&frames[i], &frames[i + 1])).fold(0f64, f64::max);
+    assert!(early > 0.0, "the jitter must move something across voxel edges");
+    assert!(late * 8.0 <= early, "a still camera settles: first cycle {early:.3}, after 32 frames at most {late:.3}");
+    // Switching the resolve off leaves today's pictures exactly as they were.
     let restored = rig.shot(&mut core, &view, off);
     assert!(restored.rgba == expected.rgba && restored.surface == expected.surface);
     let restored_app = rig.shot(&mut core, &view, today);
     assert!(restored_app.rgba == original.rgba && restored_app.surface == original.surface,
         "returning to the four-sample mesh restores every colour and surface word");
-    // Warm history again before each invalidation. The independent centre render is the oracle.
-    for event in ["resize","jump","world rebind","load"] {
+    // An explicit cut, a resize, a jump, a rebind and a load each start cold: the first
+    // frame after is the centred sample alone (no pixel of the old view survives).
+    for event in ["cut", "resize", "jump", "world rebind", "load"] {
         for _ in 0..3 { rig.shot(&mut core, &view, on); }
         let mut size = PIC;
         let mut after = view;
+        let mut look = on;
         match event {
-            "resize" => size = (PIC.0+3,PIC.1-1),
-            "jump" => after = CoreCamera { yaw_deg: cam.yaw_deg+48., ..cam }.view(size),
+            "cut" => look.camera_epoch = 1,
+            "resize" => size = (PIC.0 + 3, PIC.1 - 1),
+            "jump" => after = CoreCamera { yaw_deg: cam.yaw_deg + 48., ..cam }.view(size),
             "world rebind" => core.rebind(&rig.gpu, &rig.r),
             _ => {
                 let new_world = Scene::empty().floor();
@@ -51,12 +79,45 @@ fn temporal_colour_accumulates_while_surface_and_probe_stay_centred() {
                 let mut enc = rig.gpu.encoder("reload world");
                 core.record_tiles(&rig.gpu, &mut enc, None);
                 rig.gpu.queue.submit([enc.finish()]);
-                core.sync_meshes(&rig.gpu,&rig.r,&new_world.cells).unwrap();
+                core.sync_meshes(&rig.gpu, &rig.r, &new_world.cells).unwrap();
             }
         }
-        let fresh = core.render(&rig.gpu,&rig.r,&after,on,size).unwrap().0;
-        let reference = core.render(&rig.gpu,&rig.r,&after,off,size).unwrap().0;
+        let fresh = core.render(&rig.gpu, &rig.r, &after, look, size).unwrap().0;
+        let reference = core.render(&rig.gpu, &rig.r, &after, CoreLook { temporal: None, ..look }, size).unwrap().0;
         assert!(fresh == reference, "{event} leaked history");
     }
+    rig.no_errors();
+}
+
+#[test]
+fn temporal_resolve_under_the_sky_holds_still_and_reprojects_a_small_turn() {
+    // The sky pass on: the atmosphere reads the resolved colour through the centred camera.
+    let Some(mut rig) = rig() else { return };
+    let scene = sparse();
+    rig.load(&scene);
+    let mut core = RenderCore::new(&rig.gpu, &rig.r).expect("render core");
+    core.sync_meshes(&rig.gpu, &rig.r, &scene.cells).unwrap();
+    let cam = CoreCamera::perspective([18., 3., 10.], 21., 37., 47., 28.);
+    let off = CoreLook { primary: Primary::Mesh { samples: 1 }, water: false, life: false, ..CoreLook::default() };
+    let on = CoreLook { temporal: Some(SETTINGS), ..off };
+    let mut last = Vec::new();
+    let mut late = 0f64;
+    for i in 0..40 {
+        let rgba = core.render(&rig.gpu, &rig.r, &cam.view(PIC), on, PIC).unwrap().0;
+        if i >= 32 { late = late.max(rms(&last, &rgba)); }
+        last = rgba;
+    }
+    assert!(late < 1.0, "a still camera under the sky holds: frame-to-frame rms {late:.3}");
+    // A small turn keeps history where the view still holds it, so few pixels restart and
+    // the frame differs from a cold one-sample frame of the new view.
+    core.set_counting(&rig.gpu, true);
+    let turned = CoreCamera { yaw_deg: cam.yaw_deg + 0.5, ..cam }.view(PIC);
+    let warm = core.render(&rig.gpu, &rig.r, &turned, on, PIC).unwrap().0;
+    let c = core.work_counts(&rig.gpu).unwrap();
+    core.set_counting(&rig.gpu, false);
+    assert!(c.temporal_reads[4] > c.temporal_reads[0], "most pixels reproject onto history: {:?}", c.temporal_reads);
+    assert!((c.temporal_reads[5] as f64) < 0.25 * c.temporal_reads[0] as f64, "few restarts on a half-degree turn: {:?}", c.temporal_reads);
+    let cold = core.render(&rig.gpu, &rig.r, &turned, CoreLook { camera_epoch: 9, ..on }, PIC).unwrap().0;
+    assert!(warm != cold);
     rig.no_errors();
 }
