@@ -1299,3 +1299,7 @@ mod tests;
 #[cfg(test)]
 #[path = "staged_indep_tests.rs"]
 mod indep_tests;
+
+#[cfg(test)]
+#[path = "staged_vh_idle_indep_tests.rs"]
+mod vh_idle_indep_tests;
