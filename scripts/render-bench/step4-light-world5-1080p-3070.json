@@ -1,0 +1,59 @@
+{
+  "kind": "command",
+  "name": "step4-light-world5-1080p-3070",
+  "gpu": "3070",
+  "vram_gb": 4.25,
+  "threads": 8,
+  "l3": true,
+  "mem_gb": 10,
+  "est_h": 0.35,
+  "timeout_h": 1.0,
+  "out": "/home/wrysk/wryskware/cubarium/runs/render-60-2026-11-30/light-split-1080p-3070",
+  "cwd": "{job}/inputs/tree",
+  "env": {
+    "MESA_VK_DEVICE_SELECT": "10de:2484!",
+    "CUBARIUM_GPU": "3070",
+    "STEP4_LIGHT_GPU": "3070",
+    "STEP4_LIGHT_SIZE": "1920x1080",
+    "CUBARIUM_PIPELINE_CACHE": "{job}/pipeline-cache"
+  },
+  "binary": {
+    "tree": "/home/wrysk/wryskware/cubarium",
+    "commit": "HEAD",
+    "name": "hosted_vram",
+    "package": "cubarium",
+    "example": "hosted_vram",
+    "features": [
+      "rtx"
+    ]
+  },
+  "files": {
+    "/home/wrysk/wryskware/cubarium/scripts/render-bench/step4-light-world5.py": "{job}/inputs/tree/scripts/render-bench/step4-light-world5.py",
+    "/home/wrysk/wryskware/cubarium/scripts/run-study.py": "{job}/inputs/tree/scripts/run-study.py",
+    "/home/wrysk/wryskware/cubarium/config": "{job}/inputs/tree/config",
+    "/home/wrysk/wryskware/cubarium/assets": "{job}/inputs/tree/assets",
+    "/home/wrysk/wryskware/cubarium/runs/saves/world5-67153": "{job}/inputs/save/world5-67153",
+    "/home/wrysk/wryskware/cubarium/art/gen/runs/fine-voxel-2026-10-23/models": "{job}/inputs/tree/art/gen/runs/fine-voxel-2026-10-23/models",
+    "/home/wrysk/wryskware/cubarium/art/gen/runs/frondgrazer-rig-2026-10-24/rig": "{job}/inputs/tree/art/gen/runs/frondgrazer-rig-2026-10-24/rig",
+    "/home/wrysk/wryskware/cubarium/art/gen/runs/shredder-rig-2026-11-27/rig": "{job}/inputs/tree/art/gen/runs/shredder-rig-2026-11-27/rig",
+    "/home/wrysk/wryskware/cubarium/art/gen/runs/building-models/models": "{job}/inputs/tree/art/gen/runs/building-models/models"
+  },
+  "argv": [
+    "python3",
+    "{job}/inputs/tree/scripts/render-bench/step4-light-world5.py",
+    "run",
+    "{out}/world5",
+    "--binary",
+    "{bin}",
+    "--save",
+    "{job}/inputs/save/world5-67153",
+    "--fixture",
+    "{job}/inputs/tree",
+    "--settle-factor",
+    "2",
+    "--allow-march",
+    "--keep-going",
+    "--gpu-snapshots"
+  ],
+  "done_marker": "world5/light.json"
+}

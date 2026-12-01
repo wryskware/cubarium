@@ -23,7 +23,7 @@ spec.loader.exec_module(bench)
 light = importlib.util.spec_from_file_location('step4_light_fixtures', HERE / 'test_step4_light.py')
 fixtures = importlib.util.module_from_spec(light)
 light.loader.exec_module(fixtures)
-SPECS = Path('/home/wrysk/wryskware/cubarium/runs/render-60-2026-11-30')
+SPECS = HERE
 
 
 class Card(unittest.TestCase):
@@ -130,7 +130,7 @@ class Reduce(unittest.TestCase):
 @unittest.skipUnless(SPECS.is_dir(), 'the 3070 specs live in the main checkout')
 class Specs(unittest.TestCase):
     def test_each_3070_spec_opens_the_3070_and_stages_what_the_run_reads(self):
-        for name, size in (('light-split-1440p-3070-spec.json', '2560x1440'), ('light-split-1080p-3070-spec.json', '1920x1080')):
+        for name, size in (('step4-light-world5-1440p-3070.json', '2560x1440'), ('step4-light-world5-1080p-3070.json', '1920x1080')):
             with self.subTest(name=name):
                 s = json.loads((SPECS / name).read_text())
                 self.assertEqual(s['gpu'], '3070')
@@ -153,9 +153,11 @@ class Specs(unittest.TestCase):
                     self.assertIn(f'{fixture}/{art}', staged, f'the app reads {art}')
                 for source in s['files']:
                     self.assertTrue(Path(source).exists(), source)
-                # Both phases parse, the timed one with the 3070's flags.
-                ready, run = bench.arguments(s['argv'][2:]), bench.arguments(s['timing'][2:])
-                self.assertEqual((ready.stage, run.stage), ('ready', 'run'))
+                # One phase: labd times only on the 5090, so `run` is the job's own command, with
+                # the 3070's flags.
+                self.assertNotIn('timing', s)
+                run = bench.arguments(s['argv'][2:])
+                self.assertEqual(run.stage, 'run')
                 self.assertGreaterEqual(run.settle_factor, 1)
                 self.assertTrue(run.allow_march and run.keep_going)
 
