@@ -290,8 +290,9 @@ impl<T> Mailbox<T> {
 /// APP-POST: **every buffer given back is kept** (at most [`PackLane::SPARES`]), and the loop
 /// claims the one given back last, the newest fill. A pack that finished before the loop
 /// claimed the buffer before it used to replace that buffer, so the loop's next claim, while
-/// the pack held the only other one, made a new buffer and copied the scene whole (22 ms of
-/// ground on World 5 against under 1 listed). Only buffers move: what is filled, posted and
+/// the pack held the only other one, made a new buffer and copied the scene whole (on World 5,
+/// 22 ms of ground and 5 of stands against about 2 each by the change list, on 6-25% of
+/// posts). Only buffers move: what is filled, posted and
 /// packed, and when, is as before. A buffer is made only while none is spare and none is
 /// posted, so the pack holds the only other one: there are never more than two.
 pub struct PackLane<S> {
