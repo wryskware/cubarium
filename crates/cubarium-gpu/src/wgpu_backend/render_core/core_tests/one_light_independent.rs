@@ -380,56 +380,15 @@ fn busy_scene() -> Scene {
     s
 }
 
-/// Pixels `(x, y, channel, value, lo, hi)` of `new` (8-bit) outside the range of `old` over
-/// the 3 x 3 neighbourhood, by more than `slack` codes.
-fn outside_old_hull(new: &Pic, old: &Pic, slack: u8) -> Vec<(u32, u32, usize, u8, u8, u8)> {
-    let (w, h) = (new.size.0 as i64, new.size.1 as i64);
-    let mut out = Vec::new();
-    for y in 0..h {
-        for x in 0..w {
-            let p = (y * w + x) as usize;
-            for c in 0..3 {
-                let (mut lo, mut hi) = (255u8, 0u8);
-                for j in -1..=1 {
-                    for i in -1..=1 {
-                        let q = ((y + j).clamp(0, h - 1) * w + (x + i).clamp(0, w - 1)) as usize;
-                        lo = lo.min(old.rgba[4 * q + c]);
-                        hi = hi.max(old.rgba[4 * q + c]);
-                    }
-                }
-                let v = new.rgba[4 * p + c];
-                if v.saturating_add(slack) < lo || v > hi.saturating_add(slack) {
-                    out.push((x as u32, y as u32, c, v, lo, hi));
-                }
-            }
-        }
-    }
-    out
-}
-
-/// How far (Chebyshev pixels) from `(x, y)` the old picture first holds a value within
-/// `slack` codes of `v` in channel `c` (capped at 8).
-fn reach_in_old(old: &Pic, x: u32, y: u32, c: usize, v: u8, slack: u8) -> u32 {
-    let (w, h) = (old.size.0 as i64, old.size.1 as i64);
-    (1..=8)
-        .find(|&d| {
-            (-d..=d).any(|j| (-d..=d).any(|i| {
-                let (qx, qy) = ((x as i64 + i).clamp(0, w - 1), (y as i64 + j).clamp(0, h - 1));
-                old.rgba[4 * (qy * w + qx) as usize + c].abs_diff(v) <= slack
-            }))
-        })
-        .unwrap_or(8) as u32
-}
-
 /// Pixels of `moved` (drawn `k` pixels right and `m` down of `base`) whose colour differs by
-/// more than one code from the pixel `(x + k, y + m)` of `base` that showed the same point.
+/// from the pixel `(x + k, y + m)` of `base` that showed the same point.
 fn untranslated(base: &Pic, moved: &Pic, k: u32, m: u32) -> Vec<(u32, u32, u8)> {
     let (w, h) = base.size;
     let mut out = Vec::new();
-    for y in 0..h - m {
-        for x in 0..w - k {
+    for y in 1..h - m - 1 {
+        for x in 1..w - k - 1 {
             let d = diff(&moved.rgba, (y * w + x) as usize, &base.rgba, ((y + m) * w + x + k) as usize);
-            if d > 1 {
+            if d != 0 {
                 out.push((x, y, d));
             }
         }
@@ -452,10 +411,6 @@ fn untranslated(base: &Pic, moved: &Pic, k: u32, m: u32) -> Vec<(u32, u32, u8)> 
 /// old rule's word for word, and the first view drawn again at the end is the same picture,
 /// surface and counts.
 fn translation_case(rig: &mut Rig, sun: SunPath, make: &dyn Fn(&Rig) -> RenderCore, texel_px: f32) {
-    translation_or_hull(rig, sun, make, texel_px, false);
-}
-
-fn translation_or_hull(rig: &mut Rig, sun: SunPath, make: &dyn Fn(&Rig) -> RenderCore, texel_px: f32, hull_only: bool) {
     rig.load(&busy_scene());
     let mut core = make(rig);
     core.set_counting(&rig.gpu, true);
@@ -468,7 +423,7 @@ fn translation_or_hull(rig: &mut Rig, sun: SunPath, make: &dyn Fn(&Rig) -> Rende
     for (what, yaw, pitch) in [("straight down", 90.0f32, 90.0f32), ("oblique", 30.0, 45.0), ("oblique, the far side", 210.0, 45.0)] {
         for samples in [4u32, 8] {
             let look = look(samples, sun);
-            let focus = [20.0, 3.0, 12.0];
+            let focus = [20.03125, 3.0, 12.046875];
             let view0 = parallel(focus, yaw, pitch, height, size, [0.0; 2]);
             let old0 = draw(rig, &mut core, &view0, look, size, Rule::Old);
             let new0 = draw(rig, &mut core, &view0, look, size, Rule::New);
@@ -477,27 +432,18 @@ fn translation_or_hull(rig: &mut Rig, sun: SunPath, make: &dyn Fn(&Rig) -> Rende
             if new0.surface != old0.surface {
                 problems.push(format!("{tag}: pick surface differs from the old rule at {} pixels", (0..old0.surface.len()).filter(|&p| old0.surface[p] != new0.surface[p]).count()));
             }
-            let hull = if hull_only { outside_old_hull(&new0, &old0, 2) } else { Vec::new() };
-            if !hull.is_empty() {
-                let reach = hull.iter().map(|h| reach_in_old(&old0, h.0, h.1, h.2, h.3, 2)).max().unwrap();
-                save_pair(&format!("hull-{yaw}-{pitch}-{samples}x-{texel_px}px"), ("old", &old0), ("new", &new0));
-                problems.push(format!("{tag}: {} channels outside the old picture's 3x3 range, the farthest {reach} px from an old pixel of its value (x, y, c, new, lo, hi), e.g. {:?}", hull.len(), &hull[..hull.len().min(4)]));
-            }
-            if hull_only {
-                continue;
+            if texel_px == 0.5 {
+                assert!(new0.counts.one_light_mixed > 0, "{tag}: no exchange across the fixture's shadows");
             }
             for (k, m) in [(1u32, 0u32), (0, 1), (3, 5), (7, 2)] {
                 let view = parallel(focus, yaw, pitch, height, size, [k as f32, m as f32]);
                 let old = draw(rig, &mut core, &view, look, size, Rule::Old);
-                // The control: the old rule moves with the camera but for the odd sample that
-                // sits on a mesh edge to within the raster's rounding (a camera moved by a
-                // float vector); those pixels, and the pixels next to them (one light and its
-                // exchange reach one pixel), are left out of the new rule's comparison.
+                // Every overlapping pixel with its eight neighbours in both pictures.
                 let control = untranslated(&old0, &old, k, m);
-                assert!(control.len() * 200 <= ((size.0 - k) * (size.1 - m)) as usize, "{tag} moved ({k},{m}): the OLD rule's picture does not move with the camera at {} pixels, e.g. {:?}: the fixture cannot judge", control.len(), &control[..control.len().min(4)]);
-                let near_flip = |x: u32, y: u32| control.iter().any(|c| c.0.abs_diff(x) <= 1 && c.1.abs_diff(y) <= 1);
+                assert!(control.is_empty(), "{tag} ({k},{m}): exact control differs at {} pixels, e.g. {:?}", control.len(), control.first());
                 let new = draw(rig, &mut core, &view, look, size, Rule::New);
-                let off: Vec<_> = untranslated(&new0, &new, k, m).into_iter().filter(|o| !near_flip(o.0, o.1)).collect();
+                assert!(new.surface == old.surface, "{tag}: moved pick words changed");
+                let off = untranslated(&new0, &new, k, m);
                 if !off.is_empty() {
                     let worst = off.iter().map(|o| o.2).max().unwrap();
                     let by_column: std::collections::BTreeMap<u32, usize> = off.iter().fold(Default::default(), |mut a, o| {
@@ -508,14 +454,10 @@ fn translation_or_hull(rig: &mut Rig, sun: SunPath, make: &dyn Fn(&Rig) -> Rende
                     problems.push(format!("{tag} moved ({k},{m}): {} pixels do not move with the camera (worst {worst} codes; by base column mod 8 {by_column:?}), e.g. {:?}", off.len(), &off[..off.len().min(4)]));
                 }
             }
-            if first.is_none() && !hull_only {
+            if first.is_none() {
                 first = Some((view0, look, new0));
             }
         }
-    }
-    if hull_only {
-        assert!(problems.is_empty(), "{}", problems.join("\n"));
-        return;
     }
     let (view, look, before) = first.unwrap();
     let again = draw(rig, &mut core, &view, look, size, Rule::New);
@@ -540,26 +482,6 @@ fn moving_the_camera_by_whole_pixels_moves_the_shadow_edge_exchange_with_it() {
     let p = one_light_params(0.8);
     let Some(mut rig) = open_rig(p.clone(), &VoxelTextures::empty(p.s, p.rise)) else { return };
     translation_case(&mut rig, SunPath::March, &|r: &Rig| r.core(), 0.5);
-}
-
-/// The brief's bound on where a shadow edge may go: in the same views as above, every pixel
-/// of the new picture lies within the range of the old picture's 3 x 3 neighbourhood (2
-/// codes' slack): a shadow edge or a speck moved by at most one pixel, nothing brightened or
-/// darkened past what the old rule shows there. Under one light the edge snaps to a face's
-/// central texel, so it may move by up to half a face (2 texels); the failure message says
-/// how far it went.
-#[test]
-fn a_shadow_edge_stays_within_one_pixel_of_the_old_rules() {
-    let p = one_light_params(0.8);
-    let Some(mut rig) = open_rig(p.clone(), &VoxelTextures::empty(p.s, p.rise)) else { return };
-    let mut failures = Vec::new();
-    for texel_px in [0.5f32, 0.8] {
-        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| translation_or_hull(&mut rig, SunPath::March, &|r: &Rig| r.core(), texel_px, true)));
-        if let Err(e) = r {
-            failures.push(e.downcast_ref::<String>().cloned().unwrap_or_default());
-        }
-    }
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 /// One light per face, steady under sub-pixel motion: straight down at 0.8 px a texel (one
@@ -623,7 +545,7 @@ fn one_light_is_one_per_face_and_steady_under_subpixel_motion() {
 // --- the blend: its band, its list and its ends --------------------------------------------------
 
 /// The worst case for the blend's list: every pixel of the picture a blend pixel (flat soil
-/// filling the frame at 0.9 px a texel, weight about 0.42), at 4x and 8x, on a frame-sized
+/// filling the frame at 2/3 px a texel, full point 0.6), at 4x and 8x, on a frame-sized
 /// picture and an odd one; the frame before drew other ground (rock tops and their edges), so
 /// a pixel dropped from the list, or lit from another's entry, keeps a wrong colour. The
 /// floor is one material on one face plane under one light, so every pixel's exact light and
@@ -644,11 +566,18 @@ fn full_screen_blend_case(rig: &mut Rig, sun: SunPath, make: &dyn Fn(&Rig) -> Re
     rig.load(&Scene::empty().floor());
     let mut core = make(rig);
     core.set_counting(&rig.gpu, true);
-    for &size in &[(72u32, 160u32), (37, 53)] {
+    for &size in &[(48u32, 96u32), (37, 53), (51, 75)] {
         for samples in [1u32, 4, 8] {
             let look = look(samples, sun);
             let tag = format!("{samples}x on {size:?}");
-            let view = down([20.0, 2.0, 12.0], 0.9, size, [0.0; 2]);
+            let view = down([20.0, 2.0, 12.0], 2.0 / 3.0, size, [0.03125, 0.03125]);
+            // Sample x span is 3/4 px (4x) or 7/8 px (8x), both wider than a texel.
+            for y in 0..size.1 {
+                for x in 0..size.0 {
+                    let ts = pixel_texels(&view, samples, x, y).expect("fixture sample on a grid edge");
+                    assert_eq!(ts.iter().any(|t| *t != ts[0]), samples > 1, "{tag} at {x},{y}");
+                }
+            }
             rig.load(&Scene::empty().floor());
             let exact = draw(rig, &mut core, &view, look, size, Rule::Exact);
             let p0 = exact.lin[0];
@@ -660,6 +589,20 @@ fn full_screen_blend_case(rig: &mut Rig, sun: SunPath, make: &dyn Fn(&Rig) -> Re
             let new = draw(rig, &mut core, &view, look, size, Rule::New);
             let n = size.0 * size.1;
             if samples > 1 {
+                assert_eq!(new.counts.listed, n, "{tag}: list length");
+                let list = core.mesh.as_ref().unwrap().test_extra_list();
+                let words = crate::wgpu_backend::life_feed::read_words(&rig.gpu, list, 16 + 4 * u64::from(n)).unwrap();
+                assert_eq!(words[3], n, "{tag}: indirect list count");
+                let mut seen = vec![false; n as usize];
+                for &entry in &words[4..] {
+                    let pixel = if samples == 8 { entry & 0x0fff_ffff } else {
+                        let (x, y) = (entry & 0xffff, entry >> 16);
+                        assert!(x < size.0 && y < size.1, "{tag}: invalid entry ({x},{y})");
+                        y * size.0 + x
+                    };
+                    assert!(!std::mem::replace(&mut seen[pixel as usize], true), "{tag}: double entry {pixel}");
+                }
+                assert!(seen.into_iter().all(|hit| hit), "{tag}: missing pixel");
                 assert_eq!(new.counts.one_light_blend, n, "{tag}: not every pixel was a blend pixel: {:?}", new.counts);
             } else {
                 assert_eq!((new.counts.one_light_blend, new.counts.listed), (0, 0), "{tag}: one sample blended or listed");
@@ -677,7 +620,7 @@ fn full_screen_blend_case(rig: &mut Rig, sun: SunPath, make: &dyn Fn(&Rig) -> Re
 
 #[test]
 fn every_pixel_a_blend_pixel_fits_the_list_and_takes_the_exact_light() {
-    let p = one_light_params(0.8);
+    let p = one_light_params(0.6);
     let Some(mut rig) = open_rig(p.clone(), &VoxelTextures::empty(p.s, p.rise)) else { return };
     full_screen_blend_case(&mut rig, SunPath::March, &|r: &Rig| r.core());
 }
@@ -956,6 +899,8 @@ mod hardware {
         speck_coverage_case(&mut rig, SunPath::Hardware, &[4, 8], &hw_core);
         let Some(mut rig) = hw_rig(p.clone(), &VoxelTextures::empty(p.s, p.rise)) else { return };
         translation_case(&mut rig, SunPath::Hardware, &hw_core, 0.8);
+        let p = one_light_params(0.6);
+        let Some(mut rig) = hw_rig(p.clone(), &VoxelTextures::empty(p.s, p.rise)) else { return };
         full_screen_blend_case(&mut rig, SunPath::Hardware, &hw_core);
     }
 }

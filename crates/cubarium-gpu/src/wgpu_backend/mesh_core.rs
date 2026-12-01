@@ -3430,6 +3430,11 @@ impl MeshCore {
         Ok(prep.draws)
     }
 
+    #[cfg(test)]
+    pub(super) fn test_extra_list(&self) -> &wgpu::Buffer {
+        &self.attached.as_ref().expect("mesh targets for the last frame").list
+    }
+
     /// What the water layer reads of the last frame drawn into the core's targets: the
     /// visibility, the depth buffer and the main texels' keys (WATER-RASTER).
     pub(crate) fn water_inputs(&self) -> Option<water::MeshInputs<'_>> {
