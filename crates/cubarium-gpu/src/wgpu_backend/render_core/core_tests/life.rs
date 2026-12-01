@@ -312,6 +312,93 @@ fn one_cell_model(rig: &mut Rig) {
     assert!(rig.r.put_figure_models(0, &[FigureVoxel::new([0; 3], 0, CLASS_NONE, false, 63, 0)]));
 }
 
+fn figure_sun_scene(rig: &mut Rig) -> (Scene, CoreView) {
+    one_cell_model(rig);
+    // Open sun, a roof displaced toward the sun, a trunk canopy and a roof
+    // whose projected edge at x ~= 25.6 crosses the fourth cube.
+    let figures = [5.5, 11.5, 18.5, 25.5].into_iter().enumerate().map(|(i, x)| {
+        figure(i as u64, tile([x, 2.0, 12.5], 0), None, 0.0)
+    }).collect();
+    rig.r.set_figures(FigureFrame {
+        figures,
+        palette: palette(&[[0.7, 0.4, 0.1]]),
+        ..Default::default()
+    });
+    let mut scene = Scene::empty().floor();
+    for z in 8..12 {
+        for x in 13..17 { scene.solid(x, 8, z, 2); }
+        for x in 20..24 { scene.part(x, 8, z, PART_TRUNK); }
+        scene.solid(29, 8, z, 2);
+    }
+    rig.load(&scene);
+    let view = CoreCamera::orthographic([16.0, 3.0, 12.5], 0.0, 90.0, 17.0).view(PIC);
+    (scene, view)
+}
+
+#[test]
+fn figure_sun_counts_fragment_asks_and_one_answer_per_drawn_cube() {
+    let Some(mut rig) = life_rig(false) else { return };
+    let (_, view) = figure_sun_scene(&mut rig);
+    let mut core = rig.core();
+    let ordinary = CoreLook { water: false, ..life() };
+    let reference = rig.shot(&mut core, &view, ordinary);
+    core.set_counting(&rig.gpu, true);
+    let counted = rig.shot(&mut core, &view, ordinary);
+    let counts = core.work_counts(&rig.gpu).unwrap();
+    assert_eq!(reference.rgba, counted.rgba);
+    assert_eq!(reference.surface, counted.surface);
+    assert!(counts.figure_frags > 4 && counts.figure_suns > 4);
+    assert_eq!(counts.figure_cube_suns, 0);
+    let trial = CoreLook { figure_sun: super::super::FigureSun::PerCube, ..ordinary };
+    let cached = rig.shot(&mut core, &view, trial);
+    let counts = core.work_counts(&rig.gpu).unwrap();
+    assert_eq!(counts.figure_cube_suns, 4);
+    assert_eq!(counts.figure_suns, 0);
+    assert_eq!(reference.surface, cached.surface);
+    assert!(reference.rgba.chunks_exact(4).zip(cached.rgba.chunks_exact(4)).zip(&reference.surface)
+        .any(|((a, b), s)| kind(*s) == 3 && s[0] == 3 && a != b), "the silhouette of the shadow falls across the fourth cube");
+    rig.no_errors();
+}
+
+#[cfg(feature = "rtx")]
+#[test]
+fn figure_sun_hardware_keeps_the_march_picture_at_shadow_edges() {
+    use crate::wgpu_backend::mesh_core::rtx::RtxPipelines;
+    use crate::wgpu_backend::render_core::{FigureSun, MESH_4X, SunPath};
+    crate::wgpu_backend::allow_ray_queries(true);
+    let Some(mut rig) = life_rig(false) else { return };
+    if !rig.gpu.ray_queries() {
+        eprintln!("skipped: the device has no ray queries");
+        return;
+    }
+    let (scene, view) = figure_sun_scene(&mut rig);
+    let mut core = rig.core();
+    let pipes = RtxPipelines::build(&rig.gpu, core.mesh_pipelines()).unwrap();
+    assert!(pipes.figure_shade().is_some());
+    core.set_hardware_sun(&rig.gpu, pipes).unwrap();
+    core.sync_meshes(&rig.gpu, &rig.r, &scene.cells).unwrap();
+    core.set_hardware_sun_first_build(u64::MAX);
+    core.set_counting(&rig.gpu, true);
+    for skip in [true, false] {
+        let auto = CoreLook { primary: MESH_4X, sun: SunPath::HardwarePlantMarch,
+            water: false, skip, ..life() };
+        let march = rig.shot(&mut core, &view, CoreLook { figure_sun: FigureSun::March, ..auto });
+        let traced = rig.shot(&mut core, &view, auto);
+        let counts = core.work_counts(&rig.gpu).unwrap();
+        assert!(core.hardware_sun_drawn());
+        assert_eq!(march.rgba, traced.rgba, "skip={skip}");
+        assert_eq!(march.surface, traced.surface);
+        assert!(counts.figure_suns > 4);
+        if skip {
+            assert!(counts.figure_rays > 0 && counts.figure_ray_blocks > 0);
+            assert!(counts.figure_ray_blocks < counts.figure_rays);
+        } else {
+            assert_eq!(counts.figure_rays, 0);
+        }
+    }
+    rig.no_errors();
+}
+
 fn life() -> CoreLook {
     CoreLook { life: true, ..plain() }
 }

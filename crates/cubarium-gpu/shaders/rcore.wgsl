@@ -442,9 +442,32 @@ fn rcFirst(o: vec3<f32>, d: vec3<f32>, rcp: vec3<f32>, st: vec3<i32>, start: Cur
 // cover. Its reach is today's: SUN_MARCH cell crossings, as a length.
 fn rcSun(p: vec3<f32>, cell: vec3<i32>) -> f32 {
     if (!SHADOWS) { return 1.0; }
+    return rcSunWalk(p, cell, rcSunMaps(p), -1.0);
+}
+
+fn rcSunMaps(p: vec3<f32>) -> f32 {
     if (figureShades(p)) { return 0.0; }
-    // MODELS-SHADOW: the fine models' share first (`rcFineSun`).
-    var through = rcFineSun(p);
+    return rcFineSun(p);
+}
+
+// A terrain ray miss certifies an entry through the interior of a voxel face.
+// Keep the volume's test at the starting cell, exact ties, grazes, and either
+// end of the hardware ray. `cur.axis` also records brick skips' exit axis.
+fn rcSunClearEntry(p: vec3<f32>, L: vec3<f32>, cur: Cursor, clearEnd: f32) -> bool {
+    if (cur.axis < 0 || cur.t <= 0.015625 || cur.t >= clearEnd - 0.015625) { return false; }
+    var q = p + L * cur.t - vec3<f32>(cur.c);
+    let face = select(1.0, 0.0, L[cur.axis] > 0.0);
+    if (abs(q[cur.axis] - face) >= 0.015625) { return false; }
+    q[cur.axis] = 0.5;
+    return all(q > vec3(0.015625)) && all(q < vec3(0.984375));
+}
+
+// Keep the combined terrain/plant brick traversal even after a ray miss.
+// Changing which bricks are skipped changes tie order and can change which
+// partial plant cells multiply the light. Only the terrain-only cell loads
+// below a certified clear entry may be dropped.
+fn rcSunWalk(p: vec3<f32>, cell: vec3<i32>, maps: f32, clearEnd: f32) -> f32 {
+    var through = maps;
     if (through <= 0.0) { return 0.0; }
     let L = u.sunK.xyz;
     let st = vec3<i32>(sign(L));
@@ -454,8 +477,10 @@ fn rcSun(p: vec3<f32>, cell: vec3<i32>) -> f32 {
     var cur: Cursor;
     cur.c = cell;
     cur.t = 0.0;
+    cur.axis = -1;
     var tMax = rcBounds(p, L, rcp, st, cell);
     var known = vec3(-1);
+    var brick = 0u;
     let mask = BIT_SOLID | BIT_SUN;
     for (var i = 0; i < MAX_STEPS; i++) {
         let c = cur.c;
@@ -469,32 +494,36 @@ fn rcSun(p: vec3<f32>, cell: vec3<i32>) -> f32 {
                     tMax = rcBounds(p, L, rcp, st, cur.c);
                     continue;
                 }
-                if ((textureLoad(brick1, b1, 0).r & mask) == 0u) {
+                let bits = textureLoad(brick1, b1, 0).r;
+                if ((bits & mask) == 0u) {
                     cur = rcSkip(p, L, rcp, st, c, 4);
                     tMax = rcBounds(p, L, rcp, st, cur.c);
                     continue;
                 }
                 known = b1;
+                brick = bits;
             }
         }
-        let v = at(c.x, c.y, c.z);
-        if (solidV(v)) {
-            // MODELS-SHADOW: a hidden cell lets the sun through (its model casts instead).
-            if (!rcHidden(c)) { through = 0.0; break; }
-        } else {
-            let part = partOf(v);
-            if (part == LOG || (part == ANIMAL_INTERIM && !softMark(v))) { through = 0.0; break; }
-            if (part == TRUNK || ((part == CROWN || part == CROWN_HEART) && !crownLets(v, c) && !cordCell(v))) {
-                through *= 1.0 - rcPlantSize(c);
-                if (through <= 0.0) { through = 0.0; break; }
+        if (clearEnd <= 0.0 || (brick & BIT_SUN) != 0u || !rcSunClearEntry(p, L, cur, clearEnd)) {
+            let v = at(c.x, c.y, c.z);
+            if (solidV(v)) {
+                // MODELS-SHADOW: a hidden cell lets the sun through (its model casts instead).
+                if (!rcHidden(c)) { through = 0.0; break; }
+            } else {
+                let part = partOf(v);
+                if (part == LOG || (part == ANIMAL_INTERIM && !softMark(v))) { through = 0.0; break; }
+                if (part == TRUNK || ((part == CROWN || part == CROWN_HEART) && !crownLets(v, c) && !cordCell(v))) {
+                    through *= 1.0 - rcPlantSize(c);
+                    if (through <= 0.0) { through = 0.0; break; }
+                }
             }
         }
         if (tMax.x < tMax.y && tMax.x < tMax.z) {
-            cur.t = tMax.x; cur.c.x += st.x; tMax.x += tDelta.x;
+            cur.axis = 0; cur.t = tMax.x; cur.c.x += st.x; tMax.x += tDelta.x;
         } else if (tMax.y < tMax.z) {
-            cur.t = tMax.y; cur.c.y += st.y; tMax.y += tDelta.y;
+            cur.axis = 1; cur.t = tMax.y; cur.c.y += st.y; tMax.y += tDelta.y;
         } else {
-            cur.t = tMax.z; cur.c.z += st.z; tMax.z += tDelta.z;
+            cur.axis = 2; cur.t = tMax.z; cur.c.z += st.z; tMax.z += tDelta.z;
         }
     }
     return through;

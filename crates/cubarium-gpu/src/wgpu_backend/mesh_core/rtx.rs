@@ -232,6 +232,7 @@ pub struct RtxPipelines {
     /// FAR-512: the plant shade pass with its sun in hardware (`None` where it failed to
     /// compile: the plants then march, as before).
     plants: Option<crate::wgpu_backend::render_core::life::PlantHwShade>,
+    figures: Option<crate::wgpu_backend::render_core::life::FigureHwShade>,
     /// STEP4-MEASURE: the plant shade for [`MeshSun::HardwareTerrain`] (timing only),
     /// compiled with that sun's mesh passes.
     plants_terrain: Option<crate::wgpu_backend::render_core::life::PlantHwShade>,
@@ -304,6 +305,7 @@ impl RtxPipelines {
             shades: HashMap::new(),
             water: [None, None],
             plants: None,
+            figures: None,
             plants_terrain: None,
             serial: next_set(),
         };
@@ -344,6 +346,10 @@ impl RtxPipelines {
         }
         if self.plants.is_none() && other.plants.is_some() {
             self.plants = other.plants.clone();
+            took = true;
+        }
+        if self.figures.is_none() && other.figures.is_some() {
+            self.figures = other.figures.clone();
             took = true;
         }
         if self.plants_terrain.is_none() && other.plants_terrain.is_some() {
@@ -394,6 +400,7 @@ impl RtxPipelines {
                 self.module(gpu, ms)?;
             }
         }
+        let figures = plants && self.figures.is_none();
         let plants = plants && self.plants.is_none();
         // STEP4-MEASURE: the timing-only terrain sun's plant shade, with its first mode.
         let terrain = todo.iter().any(|m| m.sun == MeshSun::HardwareTerrain) && self.plants_terrain.is_none();
@@ -402,10 +409,14 @@ impl RtxPipelines {
             let spec = crate::wgpu_backend::shader::Specialization(mesh.spec);
             crate::wgpu_backend::render_core::life::build_plant_hw_shade(gpu, &mesh.world_layout, spec, mesh.wrap_z, terrain_only)
         };
-        let (sun, water, plants, terrain) = std::thread::scope(|s| {
+        let (sun, water, plants, terrain, figures) = std::thread::scope(|s| {
             let water: Vec<_> = water_todo.iter().map(|&ms| (ms, s.spawn(move || mesh.compile_water_rtx(gpu, layout, ms)))).collect();
             let plants = plants.then(|| s.spawn(|| plant_shade(false)));
             let terrain = terrain.then(|| s.spawn(|| plant_shade(true)));
+            let figures = figures.then(|| s.spawn(|| {
+                let spec = crate::wgpu_backend::shader::Specialization(mesh.spec);
+                crate::wgpu_backend::render_core::life::build_figure_hw_shade(gpu, &mesh.world_layout, spec, mesh.wrap_z)
+            }));
             // RF-SWITCH 4a: the app's terrain-then-plant-march sun, beside any other asked for.
             let sun = compile_shades(gpu, modules, mesh, layout, &todo);
             let water: Vec<(bool, Result<super::water::WaterRtx>)> = water
@@ -414,10 +425,11 @@ impl RtxPipelines {
                 .collect();
             let plants = plants.map(|j| j.join().unwrap_or_else(|_| Err(anyhow::anyhow!("the plants' hardware compile panicked"))));
             let terrain = terrain.map(|j| j.join().unwrap_or_else(|_| Err(anyhow::anyhow!("the terrain sun's plant compile panicked"))));
-            (sun, water, plants, terrain)
+            let figures = figures.map(|j| j.join().unwrap_or_else(|_| Err(anyhow::anyhow!("the figures' hardware compile panicked"))));
+            (sun, water, plants, terrain, figures)
         });
         // Renewed before any pass goes in: a set left half-filled by a failure is new too.
-        if !sun.is_empty() || !water.is_empty() || matches!(plants, Some(Ok(_))) || terrain.is_some() {
+        if !sun.is_empty() || !water.is_empty() || matches!(plants, Some(Ok(_))) || terrain.is_some() || matches!(figures, Some(Ok(_))) {
             self.serial = next_set();
         }
         if let Some(t) = terrain {
@@ -433,6 +445,11 @@ impl RtxPipelines {
         match plants {
             Some(Ok(p)) => self.plants = Some(p),
             Some(Err(e)) => eprintln!("cubarium: the plants' hardware sun failed to compile, they march: {e:#}"),
+            None => {}
+        }
+        match figures {
+            Some(Ok(p)) => self.figures = Some(p),
+            Some(Err(e)) => eprintln!("cubarium: the figures' hardware sun failed to compile, they march: {e:#}"),
             None => {}
         }
         Ok(())
@@ -453,6 +470,10 @@ impl RtxPipelines {
     /// FAR-512: the plant shade pass with its sun in hardware, where it compiled.
     pub(crate) fn plant_shade(&self) -> Option<&crate::wgpu_backend::render_core::life::PlantHwShade> {
         self.plants.as_ref()
+    }
+
+    pub(crate) fn figure_shade(&self) -> Option<&crate::wgpu_backend::render_core::life::FigureHwShade> {
+        self.figures.as_ref()
     }
 
     /// STEP4-MEASURE: the plant shade for [`MeshSun::HardwareTerrain`], once compiled.

@@ -98,6 +98,12 @@ struct Args {
     event_seconds: f64,
     #[arg(long)]
     no_warm: bool,
+    /// Enable fine models for these stills.
+    #[arg(long)]
+    fine: bool,
+    /// Compare the standard body-cube sun with the software reference or the per-cube trial.
+    #[arg(long, value_enum, default_value = "auto")]
+    figure_sun: live::FigureSunArg,
     #[arg(long)]
     scenes: bool,
     #[arg(long)]
@@ -533,6 +539,8 @@ fn main() -> Result<()> {
     std::fs::create_dir_all(out)?;
     let t0 = Instant::now();
     let mut live = Live::open(&config, &root, size, world, flora, fauna, !args.no_warm)?;
+    live.host.set_fine_enabled(args.fine);
+    args.figure_sun.apply(&live);
     let at = live.pause_at(tick, Duration::from_secs(1800))?;
     eprintln!("hosted_capture: paused at tick {at} after {:.1} s", t0.elapsed().as_secs_f64());
     live.first_frame(Duration::from_secs(600))?;
@@ -598,6 +606,7 @@ fn main() -> Result<()> {
     std::fs::write(out.join("capture.json"), serde_json::to_vec_pretty(&json!({
         "tick": at, "light": args.light, "size": [args.width, args.height], "fps": args.fps,
         "cameras": args.cameras, "shots": chosen, "shown": shown, "clips": clips,
+        "fine": args.fine, "figure_sun": format!("{:?}", args.figure_sun),
         "path": "hosted: session, pack thread, presenter, flip; free camera (core_only)",
         "stats": format!("{stats:?}"),
     }))?)?;
