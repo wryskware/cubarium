@@ -29,6 +29,7 @@ struct Epoch {
     dirty: Vec<bool>,
     blank: Vec<bool>,
     cursor: usize,
+    next_page: Option<u32>,
 }
 
 fn tile_range(lo: f32, hi: f32, origin: f32, scale: f32, side: u32) -> std::ops::Range<i32> {
@@ -37,7 +38,7 @@ fn tile_range(lo: f32, hi: f32, origin: f32, scale: f32, side: u32) -> std::ops:
 }
 
 impl Epoch {
-    fn new(gpu: &Gpu, frame: Frame, dims: Dims, side: u32, pages: &BTreeMap<u32, u32>) -> Self {
+    fn new(gpu: &Gpu, frame: Frame, side: u32) -> Self {
         let map = gpu.texture(
             "retained plant depths",
             wgpu::Extent3d {
@@ -51,7 +52,7 @@ impl Epoch {
         );
         let row = MAP / side;
         let count = (row * row) as usize;
-        let mut e = Self {
+        Self {
             side,
             row,
             frame,
@@ -61,11 +62,22 @@ impl Epoch {
             dirty: vec![false; count],
             blank: vec![true; count],
             cursor: 0,
-        };
-        for &id in pages.keys() {
-            e.touch(id, true, dims);
+            next_page: Some(0),
         }
-        e
+    }
+
+    fn index(&mut self, dims: Dims, pages: &BTreeMap<u32, u32>, budget: usize) -> usize {
+        let Some(start) = self.next_page else {
+            return 0;
+        };
+        let mut keys = pages.range(start..).map(|(&id, _)| id);
+        let mut n = 0;
+        for id in keys.by_ref().take(budget) {
+            self.touch(id, true, dims);
+            n += 1;
+        }
+        self.next_page = keys.next();
+        n
     }
 
     fn touch(&mut self, brick: u32, present: bool, (w, h, d): Dims) {
@@ -116,8 +128,16 @@ impl Epoch {
         ) else {
             return result;
         };
-        let indices = |span: [f64; 2], origin, scale, wraps| {
-            let r = tile_range(span[0] as f32, span[1] as f32, origin, scale, self.side);
+        let indices = |span: [f64; 2], origin, scale: f32, wraps| {
+            // The outer bilinear taps can cross the nominal receiver extent.
+            let half_texel = 0.5 / scale;
+            let r = tile_range(
+                span[0] as f32 - half_texel,
+                span[1] as f32 + half_texel,
+                origin,
+                scale,
+                self.side,
+            );
             if wraps {
                 (r.start..r.end.min(r.start.saturating_add(self.row as i32)))
                     .map(|i| i.rem_euclid(self.row as i32))
@@ -306,12 +326,12 @@ impl Cache {
         let desired = requested.window.unwrap();
         let front = self
             .front
-            .get_or_insert_with(|| Epoch::new(gpu, requested.clone(), dims, side, &self.pages));
+            .get_or_insert_with(|| Epoch::new(gpu, requested.clone(), side));
         let old = front.frame.window.unwrap();
         let drift = ((old.a - desired.a).abs() * old.kx).max((old.b - desired.b).abs() * old.kz)
             * dims.1 as f32;
         if self.back.is_none() && drift > look.shadow_drift_texels.max(0.) {
-            self.back = Some(Epoch::new(gpu, requested.clone(), dims, side, &self.pages));
+            self.back = Some(Epoch::new(gpu, requested.clone(), side));
         }
         if self.pipes.is_none() {
             self.pipes = Some(Pipes::new(gpu, renderer)?);
@@ -321,6 +341,14 @@ impl Cache {
         let cap =
             (look.shadow_tiles_per_frame as usize).clamp(1, ((MAP / side).pow(2) - 1) as usize);
         let mut budget = cap;
+        let mut index_budget = look.shadow_index_pages_per_frame.max(1) as usize;
+        let active = self.front.as_ref().unwrap();
+        let active_visible = active.visible(view, dims, life.wrap_z);
+        let active_owed = active_visible
+            .iter()
+            .zip(&active.dirty)
+            .filter(|(v, d)| **v && **d)
+            .count();
         let mut swap = false;
         // Give the new projection a share even during continuous flora changes.
         for (building, e) in self
@@ -329,8 +357,22 @@ impl Cache {
             .map(|e| (true, e))
             .chain(self.front.iter_mut().map(|e| (false, e)))
         {
-            let visible = e.visible(view, dims, life.wrap_z);
-            let allowance = if building { cap.div_ceil(2) } else { budget };
+            let indexed = e.index(dims, &self.pages, index_budget);
+            counts.indexed += indexed;
+            index_budget -= indexed;
+            if e.next_page.is_some() {
+                continue;
+            }
+            let visible = if building {
+                e.visible(view, dims, life.wrap_z)
+            } else {
+                active_visible.clone()
+            };
+            let allowance = if building {
+                cap - active_owed.min(cap / 2)
+            } else {
+                budget
+            };
             let before = counts.tiles;
             p.paint(
                 gpu,
@@ -366,8 +408,9 @@ impl Cache {
             .map(|x| visible[x..].iter().step_by(front.row as usize).any(|&v| v))
             .collect();
         frame.receiver_axes = Some((columns, rows));
-        self.pending =
-            self.back.is_some() || visible.iter().zip(&front.dirty).any(|(v, d)| *v && *d);
+        self.pending = front.next_page.is_some()
+            || self.back.is_some()
+            || visible.iter().zip(&front.dirty).any(|(v, d)| *v && *d);
         counts.swapped = swap;
         if filtered {
             frame.mode = 4;
@@ -383,6 +426,7 @@ impl Cache {
 #[derive(Default, Debug)]
 pub(crate) struct Counts {
     pub swapped: bool,
+    pub indexed: usize,
     pub tiles: usize,
     pub blocks: usize,
     pub clears: usize,

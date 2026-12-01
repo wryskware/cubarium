@@ -7532,6 +7532,7 @@ light.shade_cap_under_px	1.0
 light.shadow_drift_texels	4.0
 light.shadow_ground_mask	20
 light.shadow_growth_steps	4
+light.shadow_index_pages_per_frame	512
 light.shadow_tile_texels	128
 light.shadow_tiles_per_frame	8
 light.torus_haze_curve	2.0

@@ -1870,6 +1870,7 @@ impl Shared {
     fn free_look(&self) -> CoreLook {
         let mut look = free_cam::app_look();
         look.shadow_growth_steps = self.cfg.light.shadow_growth_steps;
+        look.shadow_index_pages_per_frame = self.cfg.light.shadow_index_pages_per_frame;
         look.shadow_tile_texels = self.cfg.light.shadow_tile_texels;
         look.shadow_tiles_per_frame = self.cfg.light.shadow_tiles_per_frame;
         look.shadow_drift_texels = self.cfg.light.shadow_drift_texels;
@@ -3691,6 +3692,11 @@ impl Hosted {
         let p = st.sink.renderer.params();
         let texels = feed.world().read_volume(&st.sink.gpu, st.sink.renderer.volume_texture())?;
         Ok(Some(([p.width, p.height, p.depth], st.sink.staged_tick(), feed.settled(), bytemuck::cast_slice(&texels).to_vec())))
+    }
+
+    /// Whether the current camera is waiting for a retained plant tile or a projection.
+    pub fn shadow_map_pending(&self) -> bool {
+        self.shared.sink.lock().ok().and_then(|g| g.as_ref().and_then(|s| s.sink.core.as_ref().map(|(c,_)| c.shadow_work_pending()))).unwrap_or(false)
     }
 
     /// Replay the ground-cover switch A/B/A on the same bound world, pose, water and camera.

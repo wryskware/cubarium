@@ -190,6 +190,7 @@ pub struct CoreLook {
     /// the app's [`CoreLook::app`] traces it in hardware where it can).
     pub sun: SunPath,
     pub shadow_growth_steps: u32,
+    pub shadow_index_pages_per_frame: u32,
     pub shadow_tile_texels: u32,
     pub shadow_tiles_per_frame: u32,
     pub shadow_drift_texels: f32,
@@ -337,6 +338,7 @@ impl Default for CoreLook {
             water_weather: None,
             sun: SunPath::March,
             shadow_growth_steps: 4,
+            shadow_index_pages_per_frame: 512,
             shadow_tile_texels: 128,
             shadow_tiles_per_frame: 8,
             shadow_drift_texels: 4.,
@@ -2870,8 +2872,8 @@ impl RenderCore {
             let (active,map,counts) = self.shadow_cache.get_or_insert_with(Default::default)
                 .update(gpu,encoder,renderer,world,&self.life,view,r,look,top)?;
             if std::env::var_os("CUBARIUM_SHADOW_COUNTS").is_some() {
-                eprintln!("shadow_tiles tiles={} candidates={} clears={} copies_bytes={} swap={}", counts.tiles,
-                    counts.blocks*32, counts.clears, u64::from(r.side).pow(2)*4,u8::from(counts.swapped));
+                eprintln!("shadow_tiles tiles={} candidates={} clears={} copies_bytes={} swap={} indexed_pages={}", counts.tiles,
+                    counts.blocks*32, counts.clears, u64::from(r.side).pow(2)*4,u8::from(counts.swapped),counts.indexed);
             }
             raster = Some(active);
             cached = Some(map);

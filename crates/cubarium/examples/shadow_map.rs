@@ -181,7 +181,7 @@ fn ready(live: &mut Live, name: &str, timeout: f64) -> Result<f64> {
         // The sky plane is baked over frames (a whole bake ~3,400 at World 5's size) and a
         // paused world draws only when something changes: frames are asked until it is done.
         let lit = live.latest.as_ref().is_some_and(|f| f.lighting_ready) && !live.host.stats().unlit;
-        if c.hardware_sun == shadow::path(look_of(name))?.hardware() && lit {
+        if c.hardware_sun == shadow::path(look_of(name))?.hardware() && lit && !live.host.shadow_map_pending() {
             return Ok(start.elapsed().as_secs_f64());
         }
         ensure!(start.elapsed().as_secs_f64() < timeout,
@@ -331,6 +331,12 @@ fn main() -> Result<()> {
                 goal
             } else { tick };
             live.host.free_place(want);
+            if i == 0 && phase_sample.is_some() {
+                // Start the sweep from the requested hour with a complete projection.
+                frame_at(&mut live,&want,want_tick,v,phase_sample)?;
+                ready(&mut live,v,args.ready)?;
+                live.host.free_place(want);
+            }
             let (f, on) = frame_at(&mut live, &want, want_tick,v,phase_sample)?;
             missed += u32::from(!on);
             pipe.write_all(&f.rgba)?;
