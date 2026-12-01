@@ -805,14 +805,11 @@ struct Shade {
     bands: u32,
 }
 
-fn rcSolidFace(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace, d: vec3<f32>) -> Shade {
-    var s: Shade;
-    s.bands = 0u;
+fn rcFaceMaterial(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace, openUp: bool) -> vec3<f32> {
     let xw = wrapX(c.x);
     let zw = wrapZ(c.z);
     let m = matOf(v);
     let up = vec3(0, 1, 0);
-    let openUp = !rcSolid(c + up);
     let side = n.y == 0;
     var slot = 2 * (m - 1) + 1;
     var tdv = f.dv;
@@ -826,22 +823,14 @@ fn rcSolidFace(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace, d: vec3<f32>
     if (EDGE_MODE != 0u && m != 0 && u.roofK.z > 0.0) {
         body = body * (1.0 + faceGrain(xw, c.y, zw, f.du, f.dv + 100 * f.k) * (u.roofK.z / 0.04));
     }
-    let o = c + n;
-    // A side's edge rows that lean toward the top's light: the riser, the rim.
-    let edged = side && !(EDGE_MODE == 0u || n.y < 0);
-    let riser = edged && openUp && rcInZ(o.z) && !rcSolid(o) && rcSolid(o - up);
-    let rimRow = edged && !riser && f.dv == 0 && openUp;
-    var own: vec3<f32>;
-    var lit = vec3(0.0);
-    if (LIT) {
-        // WATER-RQ: the face's light and the top's from one call (`rcLights`).
-        let ls = rcLights(body, body, c, n, f, canopyAt(o.x, o.z, c.y), canopyAt(c.x, c.z, c.y), true, riser || rimRow, false);
-        own = ls.own;
-        lit = ls.top;
-    } else {
-        own = select(body, blockLit(body, roofShade(roofGap(c.x, c.y, c.z))), n.y > 0);
-        if (riser || rimRow) { lit = rcTopLight(body, c, n, f.pc, canopyAt(c.x, c.z, c.y)); }
-    }
+    return body;
+}
+
+fn rcFaceColour(c: vec3<i32>, n: vec3<i32>, f: RcFace, d: vec3<f32>, body: vec3<f32>,
+                own: vec3<f32>, lit: vec3<f32>, riser: bool, rimRow: bool) -> Shade {
+    var s: Shade;
+    let side = n.y == 0;
+    let up = vec3(0, 1, 0);
     let zq = rcHazeZ(f, n);
     // One `return` (CORE-3070: see rcProbeFrom).
     if (EDGE_MODE == 0u || n.y < 0) {
@@ -887,6 +876,29 @@ fn rcSolidFace(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace, d: vec3<f32>
         s.rgb = hazed(mix(plane, mix(plane, dark, u.shadeB.y), kd), rcHaze(zq));
     }
     return s;
+}
+
+fn rcSolidFace(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace, d: vec3<f32>) -> Shade {
+    let up = vec3(0, 1, 0);
+    let openUp = !rcSolid(c + up);
+    let body = rcFaceMaterial(c, n, v, f, openUp);
+    let o = c + n;
+    // A side's edge rows that lean toward the top's light: the riser, the rim.
+    let edged = n.y == 0 && !(EDGE_MODE == 0u || n.y < 0);
+    let riser = edged && openUp && rcInZ(o.z) && !rcSolid(o) && rcSolid(o - up);
+    let rimRow = edged && !riser && f.dv == 0 && openUp;
+    var own: vec3<f32>;
+    var lit = vec3(0.0);
+    if (LIT) {
+        // WATER-RQ: the face's light and the top's from one call (`rcLights`).
+        let ls = rcLights(body, body, c, n, f, canopyAt(o.x, o.z, c.y), canopyAt(c.x, c.z, c.y), true, riser || rimRow, false);
+        own = ls.own;
+        lit = ls.top;
+    } else {
+        own = select(body, blockLit(body, roofShade(roofGap(c.x, c.y, c.z))), n.y > 0);
+        if (riser || rimRow) { lit = rcTopLight(body, c, n, f.pc, canopyAt(c.x, c.z, c.y)); }
+    }
+    return rcFaceColour(c, n, f, d, body, own, lit, riser, rimRow);
 }
 
 // --- stamped plants and animals: their glyph's front rows on every side, its cap on top -----

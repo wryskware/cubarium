@@ -648,7 +648,7 @@ fn lowering_the_configured_fuel_cap_respires_the_surplus_without_losing_matter()
 /// one-tick take `want`. Returns the layer, the host's id, the rider's and `want`.
 fn rider_on_host(seed: u64, host_reserve: impl Fn(f64) -> f64) -> (Fauna, u64, u64, f64) {
     let world = clock_off(seed);
-    let mut c = config(Founder::Browser, 0.5);
+    let mut c = super::lj_budget_tests::whole_tissue_fixture(config(Founder::Browser, 0.5));
     c.parasite_take_body_per_day = c.life.ecological_day_s * 0.2;
     c.parasite_host_bear_per_day = c.life.ecological_day_s * 0.2;
     let host_core = c.founders[Founder::Browser.index()].core;

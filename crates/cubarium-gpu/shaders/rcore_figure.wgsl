@@ -34,19 +34,22 @@ struct Pal {
 @group(3) @binding(19) var<storage, read> figCubeJobs: array<vec4<u32>>;
 override FIG_CACHED_SUN: bool = false;
 
-// The life counter's slots 0..7 belong to plants. Only the counted entry point
-// writes storage, so normal rendering retains its early depth tests.
+// The life counter's slots 0..35 belong to plants (`rcore_plant.wgsl`'s `PL_N_*`, its counting
+// build's and its depth-write sum's, the lap copies) and 36..47 to the animals. FIGURE-WHY
+// (2026-12-01): the animals' counters sat in slots 8..10 under the plants' own, so each read
+// the other's sum. Only the counted entry point writes storage, so normal rendering retains
+// its early depth tests.
 struct FigCount {
     on: u32,
     pad0: u32,
     pad1: u32,
     pad2: u32,
-    n: array<atomic<u32>, 28>,
+    n: array<atomic<u32>, 48>,
 }
 @group(2) @binding(5) var<storage, read_write> figCount: FigCount;
-const FIG_N_FRAGS = 8u;
-const FIG_N_SUNS = 9u;
-const FIG_N_CUBE_SUNS = 10u;
+const FIG_N_FRAGS = 36u;
+const FIG_N_SUNS = 37u;
+const FIG_N_CUBE_SUNS = 38u;
 var<private> figSuns: u32;
 
 struct FigV {

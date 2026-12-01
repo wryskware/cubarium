@@ -24,6 +24,13 @@ whether a counted frame just before the timed window traced its sun in hardware
 
 Run and reduce accept `--arms a,b,c` or `STEP4_LIGHT_ARMS`. The four arms above are the default.
 
+PLANT-WHY: the `pw_*` arms are probes of what bounds the plant passes (`ARM_ENV`, read by the
+binary from `CUBARIUM_PLANT_WHY`; `render_core::plant_why` says what each changes). `run
+--rounds N` runs the arms in N interleaved rounds (OUT/round1 .. roundN, every other round
+reversed), reduces each and writes OUT/rounds.json (each arm's medians over the rounds);
+`python3 step4-light-world5.py rounds OUT --arms ...` reduces round directories filled one arm
+at a time and writes the same.
+
 The card is the RTX 5090 unless `STEP4_LIGHT_GPU` names another lane (`CARDS`). Off the desktop
 (BASE-3070: the RTX 3070 in wardian, a labd ssh lane that cannot build) labd builds the binary
 and stages it, the save and a tree holding `scripts/`, `config/`, `assets/` and the art the app
@@ -89,7 +96,32 @@ ARMS = {
     "no_fine": ({}, (), 60),
     "relaxed": (RELAXED, DEFAULT_FLAGS, 60),
     "relaxed_no_plant_shade": (RELAXED, TERRAIN_FLAGS, 90),
+    # ONE-LIGHT: `lit` is the new default (one light under a pixel); `exact_rule` restores the
+    # earlier class-aware cap; the two others end the size blend later.
+    "exact_rule": ({"light": ("shade_cap_texels = 3",)}, DEFAULT_FLAGS, 60),
+    "one_light_full_090": ({"light": ("one_light_full_px = 0.9",)}, DEFAULT_FLAGS, 60),
+    "one_light_full_095": ({"light": ("one_light_full_px = 0.95",)}, DEFAULT_FLAGS, 60),
+    # ONE-LIGHT-4: one light from each anchor (`lit` takes the configured one).
+    "one_light_face": ({"light": ('one_light_anchor = "face"',)}, DEFAULT_FLAGS, 60),
+    "one_light_texel": ({"light": ('one_light_anchor = "texel"',)}, DEFAULT_FLAGS, 60),
 }
+# PLANT-WHY: probes of what bounds the plant passes (`render_core::plant_why`), each the app's
+# look with ONE change, named to the binary by `CUBARIUM_PLANT_WHY`; none draws a right picture.
+# `plants_1x` is the plant layer at one sample a pixel (the layer is supersampled, 2x2 a pixel,
+# not multisampled: no resolve); `pw_3x` at 3x3 adds a third point on that line.
+PLANT_WHY = ("half_stands", "tiny_prims", "depth_only", "flat_frag", "one_lap", "no_vertex_work",
+             "vertex_twice", "no_witness", "no_draw", "jobs_half", "no_sun", "jobs_list_only")
+ARM_ENV = {f"pw_{probe}": {"CUBARIUM_PLANT_WHY": probe} for probe in PLANT_WHY}
+# FIGURE-WHY: probes of what bounds the animal pass (`render_core::figure_why`), each the app's
+# look with ONE change, named to the binary by `CUBARIUM_FIGURE_WHY`; none draws a right picture.
+# `figure_cube` is the existing per-cube sun (`--figure-sun per-cube`: one sun answer a body cube
+# from a compute pass, none asked per fragment; the fine models still march).
+FIGURE_WHY = ("no_draw", "no_coarse", "no_fine", "tiny", "no_sun", "sun_dormant", "sun_twice",
+              "flat_frag", "half", "vertex_twice", "split_draws", "still_uploads", "near_only")
+ARM_ENV.update({f"fw_{probe}": {"CUBARIUM_FIGURE_WHY": probe} for probe in FIGURE_WHY})
+ARMS.update({arm: ({}, DEFAULT_FLAGS, 60) for arm in ARM_ENV})
+ARMS["pw_3x"] = ({"plants": ("supersample = 3",)}, DEFAULT_FLAGS, 60)
+ARMS["figure_cube"] = ({}, (*DEFAULT_FLAGS, "--figure-sun", "per-cube"), 60)
 
 
 def primary():
@@ -171,7 +203,8 @@ def measure(out, arm, config, fixture, binary=None, save=SAVE, settle_factor=1.0
     if snapshots:
         gpu_snapshot(out / f"{arm}.gpu-before.txt")
     with log.open("w") as stream:
-        done = subprocess.run(command, cwd=fixture, env=ENV, stdout=stream, stderr=subprocess.STDOUT, check=not keep_going)
+        done = subprocess.run(command, cwd=fixture, env=dict(ENV, **ARM_ENV.get(arm, {})), stdout=stream,
+                              stderr=subprocess.STDOUT, check=not keep_going)
     if snapshots:
         gpu_snapshot(out / f"{arm}.gpu-after.txt")
     rc = out / f"{arm}.rc"
@@ -275,6 +308,56 @@ def reduce(out, card=None, allow_march=False, arms=DEFAULT_ARMS):
     return summary
 
 
+def round_dirs(out):
+    """OUT's round directories (`round1`, `round2`, ...), in order."""
+    found = [d for d in out.iterdir() if d.is_dir() and re.fullmatch(r"round\d+", d.name)]
+    return sorted(found, key=lambda d: int(d.name[5:]))
+
+
+def round_order(arms, index):
+    """Round `index`'s (from 0) order of `arms`: as given, reversed every other round, so a
+    drift over the batch weighs on every arm alike."""
+    return tuple(reversed(arms)) if index % 2 else tuple(arms)
+
+
+def median(values):
+    v = sorted(values)
+    n = len(v)
+    return v[n // 2] if n % 2 else 0.5 * (v[n // 2 - 1] + v[n // 2])
+
+
+def aggregate(out, arms):
+    """OUT/round*/light.json -> OUT/rounds.json: per arm its passes' and frame's median over the
+    rounds it has (and their low and high), its counted frame from its first round, and the
+    lit arm's medians minus each arm's."""
+    rounds = [json.loads((d / "light.json").read_text()) for d in round_dirs(out) if (d / "light.json").is_file()]
+    if not rounds:
+        raise RuntimeError(f"no round light.json under {out}")
+    summary = {"rounds": len(rounds), "arms": {}}
+    for arm in arms:
+        runs = [r["arms"][arm] for r in rounds if arm in r.get("arms", {})]
+        if not runs:
+            continue
+        keys = [k for k in runs[0]["passes"] if all(k in run["passes"] for run in runs)]
+        spread = lambda vs: {"median": median(vs), "low": min(vs), "high": max(vs)}
+        summary["arms"][arm] = {
+            "n": len(runs),
+            "frame_gpu_ms": spread([run["frame_gpu_ms"] for run in runs]),
+            "passes": {k: spread([run["passes"][k] for run in runs]) for k in keys},
+            "counts": runs[0]["counts"],
+            "derived": runs[0].get("derived"),
+        }
+    if "lit" in summary["arms"]:
+        lit = summary["arms"]["lit"]
+        summary["lit_minus_arm_ms"] = {
+            arm: {**{k: lit["passes"][k]["median"] - data["passes"][k]["median"]
+                     for k in lit["passes"] if k in data["passes"]},
+                  "frame_gpu_ms": lit["frame_gpu_ms"]["median"] - data["frame_gpu_ms"]["median"]}
+            for arm, data in summary["arms"].items() if arm != "lit"}
+    (out / "rounds.json").write_text(json.dumps(summary, indent=2) + "\n")
+    return summary
+
+
 def arm_names(value):
     arms = tuple(name.strip() for name in value.split(","))
     for arm in arms:
@@ -287,7 +370,7 @@ def arm_names(value):
 
 def arguments(argv):
     parser = argparse.ArgumentParser(description="the step 4 light split bench")
-    parser.add_argument("stage", choices=("build", "ready", "run", "reduce"))
+    parser.add_argument("stage", choices=("build", "ready", "run", "reduce", "rounds"))
     parser.add_argument("out")
     parser.add_argument("--binary", help="the hosted_vram to run (default OUT/hosted_vram, from `build`)")
     parser.add_argument("--save", default=str(SAVE), help="the World 5 save")
@@ -297,6 +380,8 @@ def arguments(argv):
     parser.add_argument("--allow-march", action="store_true", help="report a marched sun instead of refusing it")
     parser.add_argument("--keep-going", action="store_true", help="run every arm even if one dies; reduce lists it")
     parser.add_argument("--gpu-snapshots", action="store_true", help="nvidia-smi before and after each arm")
+    parser.add_argument("--rounds", type=int, default=0, help="run: interleaved rounds of the arms into "
+                        "OUT/roundN (each reversed from the last), then OUT/rounds.json; 0: one pass into OUT")
     parser.add_argument("--arms", type=arm_names, default=os.environ.get("STEP4_LIGHT_ARMS") or DEFAULT_ARMS,
                         help=f"comma-separated arms for run and reduce (default: {','.join(DEFAULT_ARMS)})")
     return parser.parse_args(argv)
@@ -326,12 +411,26 @@ def main(argv=None):
             for name, source in (("art", primary() / "art"), ("assets", ROOT / "assets"), ("config", ROOT / "config")):
                 if not (fixture / name).exists():
                     (fixture / name).symlink_to(source, target_is_directory=True)
-        paths = configs(out, args.arms)
-        for arm in args.arms:
-            measure(out, arm, paths[arm], fixture, binary, save, args.settle_factor, args.keep_going, args.gpu_snapshots)
-        reduce(out, allow_march=args.allow_march, arms=args.arms)
+        if args.rounds > 0:
+            for index in range(args.rounds):
+                here = out / f"round{index + 1}"
+                here.mkdir(exist_ok=True)
+                paths = configs(here, args.arms)
+                for arm in round_order(args.arms, index):
+                    measure(here, arm, paths[arm], fixture, binary, save, args.settle_factor, args.keep_going, args.gpu_snapshots)
+                reduce(here, allow_march=args.allow_march, arms=args.arms)
+            aggregate(out, args.arms)
+        else:
+            paths = configs(out, args.arms)
+            for arm in args.arms:
+                measure(out, arm, paths[arm], fixture, binary, save, args.settle_factor, args.keep_going, args.gpu_snapshots)
+            reduce(out, allow_march=args.allow_march, arms=args.arms)
     elif args.stage == "reduce":
         reduce(out, allow_march=args.allow_march, arms=args.arms)
+    elif args.stage == "rounds":
+        for here in round_dirs(out):
+            reduce(here, allow_march=args.allow_march, arms=args.arms)
+        aggregate(out, args.arms)
 
 
 if __name__ == "__main__":

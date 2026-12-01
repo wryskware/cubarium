@@ -762,9 +762,16 @@ pub struct LightConfig {
     pub torus_zoom_haze_fraction: f32,
     /// Enable torus distance haze; off also disables the old base haze.
     pub torus_haze_enabled: bool,
-    /// Free-camera face-texel span in 1080p pixels under which the extra pass caps shaded
-    /// texels per pixel (`0` off; scaled by `render_height / 1080.0`).
+    /// Terrain cap threshold, zero to disable. A one-light budget uses target pixels up
+    /// to one pixel. Other budgets scale the threshold from a 1080p reference height.
     pub shade_cap_under_px: f32,
+    /// Terrain light budget. One shares a light across subpixel samples, three restores the legacy cap, zero disables capping.
+    pub shade_cap_texels: u32,
+    /// One light: the texel size in target pixels at and under which a terrain pixel takes one
+    /// light; from it up to one pixel the two rules blend.
+    pub one_light_full_px: f32,
+    /// One light: which texel's light a pixel under one light takes (`"face"` or `"texel"`).
+    pub one_light_anchor: cubarium_voxel::registry::OneLightAnchor,
     /// Free-camera plant face-texel span in 1080p pixels under which a plant cell shades
     /// as one box (`0` off; scaled by `render_height / 1080.0`).
     pub shade_cap_plants_under_px: f32,
@@ -1016,6 +1023,9 @@ impl Default for LightConfig {
             torus_zoom_haze_fraction: cubarium_voxel::registry::TorusZoomConfig::default().torus_zoom_haze_fraction,
             torus_haze_enabled: cubarium_voxel::registry::TorusHazeConfig::default().torus_haze_enabled,
             shade_cap_under_px: cubarium_voxel::registry::ShadeCapConfig::default().shade_cap_under_px,
+            shade_cap_texels: cubarium_voxel::registry::ShadeCapConfig::default().shade_cap_texels,
+            one_light_full_px: cubarium_voxel::registry::ShadeCapConfig::default().one_light_full_px,
+            one_light_anchor: cubarium_voxel::registry::ShadeCapConfig::default().one_light_anchor,
             shade_cap_plants_under_px: cubarium_voxel::registry::ShadeCapConfig::default().shade_cap_plants_under_px,
             figure_sun_per_cube: cubarium_voxel::registry::ShadeCapConfig::default().figure_sun_per_cube,
             shadow_growth_steps: cubarium_voxel::registry::ShadeCapConfig::default().shadow_growth_steps,

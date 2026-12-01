@@ -83,6 +83,10 @@ const TIP_HELPERS: &[(&str, &str, Option<&str>)] = &[
     ("lightWord", shader!("world"), None),
     ("rxF", shader!("rcore"), None),
     ("rxHeight", shader!("rcore"), None),
+    // ONE-LIGHT (2026-12-01): rcSolidFace's material and its edge-rule colour, split out so the
+    // mesh path's shared light composes each texel with them.
+    ("rcFaceMaterial", shader!("rcore"), None),
+    ("rcFaceColour", shader!("rcore"), None),
 ];
 /// Private globals only the rewrite's helpers use, declared verbatim from their shader in the
 /// tip arm when its assembled module names them.

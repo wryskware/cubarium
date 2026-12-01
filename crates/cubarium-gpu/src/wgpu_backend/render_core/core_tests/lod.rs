@@ -537,3 +537,176 @@ fn effective_cap_scales_across_1080_1440_2160_and_leaves_1080p_unchanged() {
     assert_eq!(at_1080.surface, at_default.surface, "1080p surface changed");
     rig.no_errors();
 }
+
+#[test]
+fn one_light_band_uses_target_pixels_and_is_continuous_at_both_ends() {
+    use crate::wgpu_backend::mesh_core::one_light_band;
+    let size = (128, 64);
+    let weight = |view: CoreView, z: f32| {
+        let [slope, bias] = one_light_band(&view, 4, 4, 1.0, 0.8);
+        let t = (slope * z + bias).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let parallel = |height| CoreCamera::orthographic([0.0; 3], 0.0, 90.0, height).view(size);
+    // 16 voxels x 4 texels at 64 rows is exactly one texel per pixel.
+    assert_eq!(weight(parallel(16.0), 100.0), 0.0);
+    assert_eq!(weight(parallel(18.0), 3.0), 0.5);
+    assert_eq!(weight(parallel(20.0), 1.0), 1.0);
+    let camera = CoreCamera::perspective([0.0; 3], 10.0, 30.0, 40.0, 40.0);
+    let z = 8.0 / 20.0_f32.to_radians().tan();
+    for scale in [1.0, 1.125, 1.25] {
+        let w = weight(camera.view(size), z * scale);
+        assert!((w - weight(parallel(16.0 * scale), z)).abs() < 1e-5);
+        let mut turned = camera;
+        turned.yaw_deg += 0.001;
+        assert!((w - weight(turned.view(size), z * scale + 0.0001)).abs() < 0.001);
+    }
+}
+
+/// `[light] one_light_full_px`: the blend's footprint is 0 where a texel spans one pixel and
+/// 1 where it spans `full` pixels, for each full point; 0.8 is exactly the 4x band of before
+/// (one more sample's share: four footprint units a texel per pixel).
+#[test]
+fn one_light_full_point_sets_where_the_blend_ends() {
+    use crate::wgpu_backend::mesh_core::one_light_band;
+    let size = (128, 64);
+    // 16 voxels x 4 texels at 64 rows: a texel spans one pixel; at 16 / f voxels it spans f.
+    let parallel = |height: f32| CoreCamera::orthographic([0.0; 3], 0.0, 90.0, height).view(size);
+    for full in [0.8f32, 0.9, 0.95] {
+        let fp = |height: f32| {
+            let [slope, bias] = one_light_band(&parallel(height), 4, 4, 1.0, full);
+            slope * 7.0 + bias
+        };
+        assert!(fp(16.0).abs() < 1e-4, "{full}: one pixel gave {}", fp(16.0));
+        assert!((fp(16.0 / full) - 1.0).abs() < 1e-3, "{full}: the full point gave {}", fp(16.0 / full));
+        assert!(fp(15.0) < 0.0 && fp(16.0 / full + 1.0) > 1.0);
+    }
+    let [_, bias] = one_light_band(&parallel(20.0), 4, 4, 1.0, 0.8);
+    assert_eq!(bias, 4.0 * (4.0 * 20.0 / 64.0) - 4.0);
+    assert_eq!(one_light_band(&parallel(20.0), 4, 4, 1.0, 0.0), [0.0; 2], "full 0: no one light");
+}
+
+#[test]
+fn one_light_preserves_close_pixels_and_lists_no_subpixel_terrain() {
+    let Some(mut rig) = rig_with_params(crate::voxel::VoxelParams { shade_cap_texels: 1, ..params() }) else { return };
+    rig.load(&sparse());
+    let mut core = rig.core();
+    core.set_counting(&rig.gpu, true);
+    for (height, far) in [(5.0, false), (40.0, true)] {
+        let view = CoreCamera::orthographic([20.0, 4.0, 12.0], 20.0, 65.0, height).view(PIC);
+        core.set_shade_cap(ShadeCap::default().for_height(PIC.1));
+        let original = rig.shot(&mut core, &view, mesh_look());
+        let baseline = core.work_counts(&rig.gpu).unwrap();
+        core.use_configured_shade_cap();
+        let new = rig.shot(&mut core, &view, mesh_look());
+        let counts = core.work_counts(&rig.gpu).unwrap();
+        assert_eq!(original.surface, new.surface, "picking changed");
+        if far {
+            let heads = core.meshes().unwrap().list_dispatches(&rig.gpu).unwrap();
+            eprintln!("far: {} listed, {} planned jobs before; {} resolved in shade, indirect heads {heads:?}",
+                      baseline.listed, baseline.jobs, counts.one_light_pixels);
+            assert!(baseline.listed > 0);
+            assert_eq!(heads, [[0, 0, 1, 0]; 2], "pixel and job dispatch arguments");
+            assert!(counts.shade_suns <= PIC.0 * PIC.1, "more than one primary ray per pixel");
+            assert_eq!(counts.one_light_pixels, baseline.listed);
+            assert_eq!((counts.listed, counts.representative_reads, counts.jobs, counts.extra_suns), (0, 0, 0, 0));
+        } else {
+            assert_eq!(counts.one_light_pixels, 0);
+            assert_eq!(counts.listed, baseline.listed);
+            assert!(differing(&original, &new).is_empty());
+        }
+    }
+    rig.no_errors();
+}
+
+/// ONE-LIGHT-3: `shade` marks the pixels `shadeOne` lights in the reuse keys, and a blend
+/// pixel's shared light lies beside its list entry; neither may outlive its frame. So each
+/// rule draws the same picture and surface whichever rule drew the frame before, in the
+/// middle of the 0.8-1 px blend (an orthographic view: every texel spans 1 / 1.125 pixel,
+/// weight one half) and well under 0.8 px. The blend lists its multi-texel pixels with a
+/// shared light; under 0.8 px nothing is listed.
+#[test]
+fn one_light_frames_carry_nothing_into_the_next() {
+    let Some(mut rig) = rig_with_params(crate::voxel::VoxelParams { shade_cap_texels: 1, ..params() }) else { return };
+    rig.load(&sparse());
+    let mut core = rig.core();
+    core.set_counting(&rig.gpu, true);
+    let s = rig.r.params().s as f32;
+    for (texels_a_pixel, blend) in [(1.125, true), (2.5, false)] {
+        let view = CoreCamera::orthographic([20.0, 4.0, 12.0], 20.0, 65.0, PIC.1 as f32 * texels_a_pixel / s).view(PIC);
+        let mut shots = Vec::new();
+        for exact in [true, false, true, false] {
+            if exact { core.set_shade_cap(ShadeCap::default().for_height(PIC.1)); } else { core.use_configured_shade_cap(); }
+            shots.push(rig.shot(&mut core, &view, mesh_look()));
+            let counts = core.work_counts(&rig.gpu).unwrap();
+            if exact {
+                assert_eq!((counts.one_light_pixels, counts.one_light_blend), (0, 0), "the exact rule took a shared light");
+            } else if blend {
+                assert!(counts.one_light_blend > 0 && counts.one_light_blend <= counts.listed, "blend: {counts:?}");
+                assert_eq!(counts.one_light_pixels, 0, "a multi-texel pixel at weight 1/2 took the shared light alone");
+            } else {
+                assert_eq!((counts.listed, counts.one_light_blend), (0, 0), "far: {counts:?}");
+                assert!(counts.one_light_pixels > 0);
+            }
+        }
+        for (a, b, what) in [(0, 2, "exact"), (1, 3, "one light")] {
+            assert!(differing(&shots[a], &shots[b]).is_empty(), "{what} after the other rule changed pixels ({texels_a_pixel} texels a pixel)");
+            assert_eq!(shots[a].surface, shots[b].surface, "{what}: the surface changed");
+        }
+        assert!(!differing(&shots[0], &shots[1]).is_empty(), "the rules drew the same picture at {texels_a_pixel} texels a pixel");
+    }
+    rig.no_errors();
+}
+
+/// Uniformly lit soil has no light detail to lose. A cyan dot in each violet tile must
+/// retain its sample coverage at every phase, even when all four samples meet different
+/// texels. A pointwise one-code tolerance also bounds the amplitude of every normalized
+/// Fourier coefficient of the residual by one code (triangle inequality).
+#[test]
+fn one_light_preserves_subpixel_specks_without_bands() {
+    let p = VoxelParams { shade_cap_texels: 1, ..params() };
+    let mut atlas = VoxelTextures::empty(p.s, p.rise);
+    let slot = crate::voxel::TEXTURE_SLOTS.iter().position(|s| s.0 == "soil-top").unwrap();
+    let (w, h) = atlas.face_size(slot);
+    for variant in 0..crate::voxel::TEX_VARIANTS {
+        let mut tile = [48, 12, 86, 255].repeat((w * h) as usize);
+        let dot = (variant % w + w * (variant % h)) as usize;
+        tile[4 * dot..4 * dot + 4].copy_from_slice(&[24, 246, 252, 255]);
+        atlas.put(slot, variant, &tile).unwrap();
+    }
+    let gpu = Gpu::open().expect("speck coverage test needs a device");
+    let r = VoxelRenderer::new(&gpu, p, &atlas).expect("speckled soil renderer");
+    let target = Headless::new(&gpu, &r).unwrap();
+    let mut rig = Rig { gpu, r, target, key: 0 };
+    rig.load(&Scene::empty().floor());
+    let mut core = rig.core();
+    core.set_counting(&rig.gpu, true);
+    for offset in [0.0, 0.037] {
+        let view = CoreCamera::orthographic([20.0 + offset, 2.0, 12.0], 17.0, 90.0, 32.0).view(PIC);
+        core.set_shade_cap(ShadeCap::OFF);
+        let exact = rig.shot(&mut core, &view, mesh_look());
+        core.use_configured_shade_cap();
+        let one = rig.shot(&mut core, &view, mesh_look());
+        assert!(core.work_counts(&rig.gpu).unwrap().one_light_pixels > 0);
+        let mut sums = [0i32; 3];
+        let mut samples = 0;
+        let (mut darkest, mut brightest) = (255u8, 0u8);
+        // A central patch lies entirely on the flat floor, away from the world's edge.
+        for y in 24..40 {
+            for x in 24..72 {
+                let i = 4 * (y * PIC.0 + x) as usize;
+                darkest = darkest.min(exact.rgba[i + 1]);
+                brightest = brightest.max(exact.rgba[i + 1]);
+                for channel in 0..3 {
+                    let delta = i32::from(one.rgba[i + channel]) - i32::from(exact.rgba[i + channel]);
+                    sums[channel] += delta;
+                    assert!(delta.abs() <= 1, "texel coverage changed at ({x},{y}) channel {channel}: {delta}");
+                }
+                samples += 1;
+            }
+        }
+        assert!(brightest - darkest > 20, "the exact image must show speck contrast");
+        assert!(sums.iter().all(|s| s.abs() * 4 <= samples), "mean drift exceeds 0.25 sRGB codes: {sums:?}/{samples}");
+    }
+    rig.no_errors();
+}

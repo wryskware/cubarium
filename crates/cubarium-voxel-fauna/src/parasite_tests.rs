@@ -809,7 +809,8 @@ fn a_hosts_departure_of_any_cause_frees_every_rider() {
             },
             2,
         );
-        let host = s.add(Founder::Browser, StartingStores::FULL, 0.0);
+        // A young grazer keeps the two eggs above roundoff when its mineral leaves the ledger.
+        let host = s.add(Founder::Browser, StartingStores { body: 0.125, reserve: 1.0 }, 0.0);
         s.past_next_dusk();
         let riders = riders_of(&s.fauna, host);
         assert_eq!(riders.len(), 2, "{cause:?}: two riders");
@@ -972,7 +973,10 @@ fn a_lanternjaw_at_35_percent_of_body_max_is_adult_and_below_it_a_juvenile() {
 /// read against an identical grazer standing out of reach; the books close.
 #[test]
 fn a_riders_take_grows_with_its_size() {
-    let mut s = Scene::new(config(), 1);
+    let mut c = config();
+    // Keep both test sizes attached for the second withdrawal.
+    c.parasite_detach_body_fraction = 0.4;
+    let mut s = Scene::new(c, 1);
     let host = s.add(Founder::Browser, StartingStores::FULL, 0.0);
     let twin = s.add(Founder::Browser, StartingStores::FULL, 4.0);
     s.past_next_dusk();
@@ -1360,7 +1364,7 @@ fn a_riders_take_never_exceeds_what_its_host_bears() {
 /// A complete ride fits in a few hundred ticks; no tuned value is asserted.
 fn short_ride_config() -> FaunaConfig {
     let mut c = config();
-    let day = 200.0 * DT;
+    let day = 40.0 * DT;
     let scale = c.life.ecological_day_s / day;
     c.life.ecological_day_s = day;
     for p in &mut c.founders {
@@ -1745,3 +1749,42 @@ fn hatch_quests_step_the_same_on_one_thread_and_four() {
 // Independent requirement-derived LJ-QUEST examples, with their own fixtures.
 #[path = "lj_quest_independent_tests.rs"]
 mod lj_quest_independent_tests;
+
+#[test]
+fn laying_spends_only_affordable_eggs_and_starts_recovery_after_the_first_clutch() {
+    let world = clock_off(48);
+    let mut flora = Flora::new(FloraConfig::default());
+    let mut c = hunting_config();
+    let lj = Founder::Lanternjaw;
+    let p = &mut c.founders[lj.index()];
+    p.core.body_max = 2.0;
+    p.core.reserve_cap = 0.5;
+    p.core.maintenance_per_s = 0.0;
+    p.motor_respiration_per_s = 0.0;
+    p.gut.s0 = 0.0;
+    let rule = &mut p.core.reproduction;
+    rule.egg_organic = 0.2;
+    rule.surplus_floor = 0.15;
+    rule.clutch_max = 6;
+    rule.surplus_hold_s = DT;
+    rule.clutch_hold_max_s = 0.0;
+    rule.birth_interval_s = 4.0 * DT;
+    c.predation.egg_upkeep_per_s = 0.0;
+    let mut fauna = Fauna::new(c);
+    let id = introduce(&mut fauna, &world, lj, StartingStores::FULL);
+    drive(&mut fauna, id, 0.0, false);
+    fauna.step_with(&world, &mut flora, 1);
+    assert_eq!(fauna.clutches.len(), 4);
+    assert!((animal(&fauna, id).reserve - 0.2).abs() < 1e-10);
+    for egg in &fauna.clutches {
+        assert!((egg.organic - 0.2).abs() < 1e-12);
+    }
+    // A replenished reserve cannot pay for another clutch until recovery finishes.
+    fauna.body_mut(id).reserve = 1.0;
+    for _ in 0..4 {
+        fauna.step_with(&world, &mut flora, 1);
+        assert_eq!(fauna.clutches.len(), 4);
+    }
+    fauna.step_with(&world, &mut flora, 1);
+    assert_eq!(fauna.clutches.len(), 8);
+}

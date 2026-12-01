@@ -46,7 +46,9 @@ pub fn live_compute_source() -> &'static str {
 /// The draw's WGSL: `voxel.wgsl`, `rcore.wgsl` (regrouped as the life passes'), the shared
 /// block, then `rcore_fine_live.wgsl`.
 pub fn live_draw_source() -> Result<String> {
-    Ok(format!("{}\n{}\n{}\n{}", shader::compose("voxel.wgsl")?, life::regrouped(false), life::LIFE, DRAW))
+    let source = format!("{}\n{}\n{}\n{}", shader::compose("voxel.wgsl")?, life::regrouped(false), life::LIFE, DRAW);
+    // FIGURE-WHY: a probe's edits (none unless `CUBARIUM_FIGURE_WHY` names one).
+    super::figure_why::FigureWhy::get().edit_live(source)
 }
 
 /// The voxel list's and the face list's room (the shader's `LIVE_MAX_VOX`, `LIVE_MAX_FACES`).

@@ -1117,22 +1117,19 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             // FINE-ON (Wrysk 2026-10-25: the app draws them by default): models this checkout
             // lacks (they live in the main checkout's ignored art/gen/runs/) leave the animals as
             // they were, said once, rather than failing the frame.
-            let mut models = match crate::voxel::fine::load(&self.fine_config, self.fine_emission, self.fine_voxel_m)
+            let mut models = match crate::voxel::fine::load_plant(&self.fine_config, self.fine_emission, self.fine_voxel_m)
                 .and_then(|m| m.context("fine models"))
             {
-                Ok(m) => {
-                    // The static frondgrazer (model 0) and the bloomcrown (model 1).
-                    self.fine_species.push((Founder::Browser, 0));
-                    self.fine_plant_model = Some(1);
-                    m
+                Ok(plant) => {
+                    self.fine_plant_model = Some(0);
+                    vec![plant]
                 }
                 Err(e) => {
                     eprintln!("cubarium: the fine models are unavailable, drawing without them: {e:#}");
                     Vec::new()
                 }
             };
-            // SHREDDER-APP: a rig per species (FINE-SKIN-APP's frondgrazer in place of its
-            // static model); one that cannot load leaves its species as it was, said once.
+            // A species without a loaded fine rig keeps its true-size baked coarse figure.
             let p = self.renderer.params();
             let wrap = [Some(p.width as f32), p.wrap_z.then_some(p.depth as f32)];
             let unit_m = self.fine_voxel_m as f32;
@@ -1144,17 +1141,9 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                         continue;
                     }
                 };
-                let model = match self.fine_species.iter().find(|s| s.0 == l.founder) {
-                    Some(&(_, i)) => {
-                        models[i] = l.model;
-                        i
-                    }
-                    None => {
-                        models.push(l.model);
-                        self.fine_species.push((l.founder, models.len() - 1));
-                        models.len() - 1
-                    }
-                };
+                let model = models.len();
+                models.push(l.model);
+                self.fine_species.push((l.founder, model));
                 let driver = cubarium_gpu::fine_pose::PoseDriver::with_clips(&l.rig, unit_m, wrap, &l.clips);
                 // LIVE draws the frondgrazer's mesh (its frame unshifted) alone; other
                 // species keep SKIN.
@@ -5003,6 +4992,12 @@ pub fn params_of(cfg: &VoxelConfig, proj: Projection, roof_from_texture: bool) -
         torus_zoom_haze_fraction: cfg.light.torus_zoom_haze_fraction,
         torus_haze_enabled: cfg.light.torus_haze_enabled,
         shade_cap_under_px: cfg.light.shade_cap_under_px.max(0.0),
+        shade_cap_texels: cfg.light.shade_cap_texels,
+        one_light_full_px: cfg.light.one_light_full_px.clamp(0.0, 1.0),
+        one_light_anchor: match cfg.light.one_light_anchor {
+            cubarium_voxel::registry::OneLightAnchor::Face => cubarium_gpu::voxel::OneLightAnchor::Face,
+            cubarium_voxel::registry::OneLightAnchor::Texel => cubarium_gpu::voxel::OneLightAnchor::Texel,
+        },
         shade_cap_plants_under_px: cfg.light.shade_cap_plants_under_px.max(0.0),
         ambient_gain: cfg.light.ambient_gain,
         ambient_floor: cfg.light.ambient_floor.clamp(0.0, 1.0),
