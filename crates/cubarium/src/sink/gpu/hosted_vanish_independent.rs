@@ -34,8 +34,7 @@ struct Layers {
     fauna: Fauna,
 }
 
-/// A soil floor on bedrock, 48 x 40 x 16 (the pick tests' world), and a short rock wall
-/// across x 6..=14 at z 6, y 2..=5, whose -z face a vine can climb.
+/// A soil floor on bedrock, 48 x 40 x 16 (the pick tests' world), open to the sky.
 fn floor() -> Layers {
     let c = Config { width: 48, height: 40, depth: 16, ..Config::default() };
     let mut world = World::empty(c.clone());
@@ -45,13 +44,21 @@ fn floor() -> Layers {
             set(&mut world, x, 1, z, Material::Soil);
         }
     }
-    for x in 6..=14 {
-        for y in 2..=5 {
-            set(&mut world, x, y, 6, Material::Rock);
-        }
-    }
     let (flora, fauna) = bare();
     Layers { world, flora, fauna }
+}
+
+/// [`floor`] with a short rock wall across x 6..=14 at z 6, y 2..=5, whose -z face a vine
+/// can climb. Only the vine's case has it: two cells from a tree's root the wall hides
+/// enough sky that a vaulttree's light gate refuses the site ("too dark to establish").
+fn walled() -> Layers {
+    let mut l = floor();
+    for x in 6..=14 {
+        for y in 2..=5 {
+            set(&mut l.world, x, y, 6, Material::Rock);
+        }
+    }
+    l
 }
 
 fn paused(l: &Layers) -> HookClock {
@@ -84,24 +91,39 @@ fn diff(a: &[u8], b: &[u8]) -> String {
     format!("{n} px differ (box x {}..={}, y {}..={}; largest channel step {max})", bbox.0, bbox.2, bbox.1, bbox.3)
 }
 
-/// Install `l` paused through the hook (as the session does on a load), aim the camera at
-/// `focus`, and return the picture once it stops changing: lit, and no new frame for half a
-/// second or two frames alike in a row.
-fn install(host: &Hosted, hook: &mut Box<dyn LoopHook>, l: &Layers, focus: [f32; 3], what: &str) -> Vec<u8> {
+/// Install `l` paused through the hook (as the session does on a load) and return the
+/// picture once it stops changing (lit, and no new frame for half a second) with the camera
+/// it was drawn from. A new world is framed afresh from what it holds (`today_camera`), so a
+/// world with a tree and one without are framed differently: the camera is therefore set
+/// whole, `cam` (snapped, no easing) or else the first framing looked at `focus`, and every
+/// picture of one case is drawn from the same camera.
+fn install(host: &Hosted, hook: &mut Box<dyn LoopHook>, l: &Layers, focus: [f32; 3], cam: Option<CoreCamera>, what: &str) -> (Vec<u8>, CoreCamera) {
     hook.installed(&l.world, &l.flora, &l.fauna, paused(l));
     let g = generation(host);
     // As the pick fixtures do after an install: the free camera, the March sun.
     host.set_free(true);
     host.free_edit_look(|l| l.sun = SunPath::March);
-    host.free_set_focus(focus);
-    // The pick fixtures' `settled` drains the frames it waits through, and a paused presenter
-    // draws nothing more once the camera rests: the frames are kept here instead.
+    // The install dropped the old rig; the presenter frames the new world at its next frame.
+    until(host, Duration::from_secs(60), &format!("{what}: the new world framed"), || {
+        while host.take_frame().is_some() {}
+        host.free_camera().map(|_| ())
+    });
+    let cam = match cam {
+        Some(cam) => cam,
+        None => {
+            host.free_set_focus(focus);
+            host.free_camera().expect("the rig just framed")
+        }
+    };
+    host.with_rig(|r, _| {
+        r.target = cam;
+        r.current = cam;
+    });
     let landed = |c: &CoreCamera| {
-        host.free_camera().is_some_and(|t| {
-            (0..3).all(|i| (t.focus[i] - c.focus[i]).abs() < 1e-3)
-                && ((t.yaw_deg - c.yaw_deg + 540.0).rem_euclid(360.0) - 180.0).abs() < 1e-3
-                && (t.zoom / c.zoom - 1.0).abs() < 1e-4
-        })
+        (0..3).all(|i| (cam.focus[i] - c.focus[i]).abs() < 1e-3)
+            && ((cam.yaw_deg - c.yaw_deg + 540.0).rem_euclid(360.0) - 180.0).abs() < 1e-3
+            && (cam.pitch_deg - c.pitch_deg).abs() < 1e-3
+            && (cam.zoom / c.zoom - 1.0).abs() < 1e-4
     };
     let start = Instant::now();
     let (mut last, mut since, mut seen): (Option<HostedFrame>, Instant, u32) = (None, Instant::now(), 0);
@@ -122,7 +144,7 @@ fn install(host: &Hosted, hook: &mut Box<dyn LoopHook>, l: &Layers, focus: [f32;
             && shown.is_some_and(|s| landed(&s.0))
             && since.elapsed() > Duration::from_millis(500)
         {
-            return f.rgba.clone();
+            return (f.rgba.clone(), cam);
         }
         assert!(
             start.elapsed() < Duration::from_secs(60),
@@ -133,9 +155,10 @@ fn install(host: &Hosted, hook: &mut Box<dyn LoopHook>, l: &Layers, focus: [f32;
     }
 }
 
-/// Frames (no tick, the world paused) until the newest picture equals `want`; panics after
-/// [`FRAMES`] frames once 4 s have passed, or after 20 s whatever was drawn.
-fn until_picture(host: &Hosted, g: u64, from: &[u8], want: &[u8], what: &str) -> u32 {
+/// Frames (no tick, the world paused) until the newest picture equals `want`: the frames it
+/// took, or (after [`FRAMES`] frames once 4 s have passed, or 20 s whatever was drawn) the
+/// frames seen and the newest picture.
+fn until_picture(host: &Hosted, g: u64, from: &[u8], want: &[u8]) -> Result<u32, (u32, Duration, Vec<u8>)> {
     let start = Instant::now();
     let mut frames = 0u32;
     let mut last = from.to_vec();
@@ -150,12 +173,23 @@ fn until_picture(host: &Hosted, g: u64, from: &[u8], want: &[u8], what: &str) ->
             }
         }
         if last == want {
-            return frames;
+            return Ok(frames);
         }
         if (frames > FRAMES && start.elapsed() > Duration::from_secs(4)) || start.elapsed() > Duration::from_secs(20) {
-            panic!("{what}: not within {frames} frames ({:?}), the world paused: the newest picture against the reference: {}", start.elapsed(), diff(&last, want));
+            return Err((frames, start.elapsed(), last));
         }
         std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// With `CUBARIUM_VANISH_DUMP=<dir>`, a failing case's pictures as PNGs there.
+fn dump(what: &str, pictures: &[(&str, &[u8])]) {
+    let Some(dir) = std::env::var_os("CUBARIUM_VANISH_DUMP") else { return };
+    let stem: String = what.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    for (name, rgba) in pictures {
+        let path = std::path::Path::new(&dir).join(format!("{stem}-{name}.png"));
+        let img = crate::voxel::textures::Image { w: SIZE.0, h: SIZE.1, rgba: rgba.to_vec() };
+        crate::voxel::textures::write_png(&path, &img).expect("the picture written");
     }
 }
 
@@ -164,17 +198,29 @@ fn until_picture(host: &Hosted, g: u64, from: &[u8], want: &[u8], what: &str) ->
 /// the thing is in view); `edit` is applied to the base's layers and posted paused; within
 /// the bound the picture equals the reference. The world never steps, its layers save to the
 /// same bytes after the frames as before them, and as the same edit made with no renderer.
+/// On a failure the reference is installed a second time, so the message says whether the
+/// renderer itself draws the same install differently (noise) or only the edit's path does.
 fn case(host: &Hosted, hook: &mut Box<dyn LoopHook>, what: &str, focus: [f32; 3], base: &dyn Fn() -> Layers, edit: &dyn Fn(&mut Layers), reference: &dyn Fn() -> Layers) {
-    let want = install(host, hook, &reference(), focus, what);
+    let (want, cam) = install(host, hook, &reference(), focus, None, what);
     let mut l = base();
-    let from = install(host, hook, &l, focus, what);
+    let (from, _) = install(host, hook, &l, focus, Some(cam), what);
     let g = generation(host);
     assert!(want != from, "fixture, {what}: the edit shows nowhere in view ({})", diff(&from, &want));
     edit(&mut l);
     let bytes = saved(&l);
     hook.period(&l.world, &l.flora, &l.fauna, true, paused(&l));
-    let n = until_picture(host, g, &from, &want, what);
-    eprintln!("{what}: the picture of the fresh install in {n} frames");
+    match until_picture(host, g, &from, &want) {
+        Ok(n) => eprintln!("{what}: the picture of the fresh install in {n} frames"),
+        Err((frames, took, last)) => {
+            let (again, _) = install(host, hook, &reference(), focus, Some(cam), what);
+            dump(what, &[("reference", &want), ("base", &from), ("edited", &last), ("reference-again", &again)]);
+            panic!(
+                "{what}: not within {frames} frames ({took:?}), the world paused: the newest picture against the reference: {}; \
+                 the edited picture against its base: {}; the reference installed again against itself: {}",
+                diff(&last, &want), diff(&last, &from), diff(&again, &want)
+            );
+        }
+    }
     assert!(saved(&l) == bytes, "{what}: the layers' saved bytes changed while the edit was drawn");
     let mut twin = base();
     edit(&mut twin);
@@ -288,15 +334,15 @@ fn vanish_indep_a_vine_removed_or_added_while_paused_draws_as_fresh_installs() {
         l.flora.seed_vine(&l.world, s).expect("fixture: a vine roots at the wall's foot");
     };
     let vined = move || {
-        let mut l = floor();
+        let mut l = walled();
         seed(&mut l);
         l
     };
     let focus = [10.5, 3.0, 5.5];
-    case(&host, &mut hook, "a vine added", focus, &floor, &seed, &vined);
+    case(&host, &mut hook, "a vine added", focus, &walled, &seed, &vined);
     case(&host, &mut hook, "a vine removed", focus, &vined, &|l| {
         l.flora.clear_sites(&l.world, &[root]);
-    }, &floor);
+    }, &walled);
     host.set_free(false);
 }
 
