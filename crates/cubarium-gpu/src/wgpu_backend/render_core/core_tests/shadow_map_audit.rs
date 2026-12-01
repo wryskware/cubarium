@@ -169,6 +169,10 @@ fn mask_filters_individual_species_in_a_shared_page_and_cover_receives() {
     let blocker = instance(2,f.shape,(15,8,10));
     f.feed.upsert(&[cover,witness]);
     f.publish(look,1.);
+    let grey = VoxelStyle::new(GREY,GREY,GREY);
+    let keys = f.feed.read(&f.rig.gpu).unwrap().keys;
+    f.feed.colour_rows(&keys.into_iter().map(|key| (key,grey)).collect::<Vec<_>>());
+    f.publish(look,1.);
     f.settle(look,33);
     let depths = f.depths(true);
     depths.expect(11.,10.5,0.);
@@ -181,6 +185,266 @@ fn mask_filters_individual_species_in_a_shared_page_and_cover_receives() {
     f.publish(look,1.);
     f.settle(look,33);
     let shaded = f.rig.shot(&mut f.core,&f.view,look);
-    assert!(lum(&shaded,px) < lum(&bare,px), "masked cover lost the tree's shadow");
+    f.depths(true).expect(11.,10.5,9.);
+    assert!(lum(&shaded,px) < lum(&bare,px), "cover brightness {} with open sky and {} with the blocker",lum(&bare,px),lum(&shaded,px));
     f.rig.no_errors();
+}
+
+// Two complete sheets, at y=8 and 16. Removing the upper one in one
+// publication dirties every tile. Every ray must eventually hit y=9.
+#[test]
+fn burst_recovers_the_lower_sheet_within_the_tile_budget() {
+    let patch: Vec<_> = (0..8).flat_map(|z| (0..8).map(move |x| [x,0,z])).collect();
+    let mut f = Field::new(true,&patch);
+    set_sun(&mut f.rig,[0.,1.,0.]);
+    let mut records = Vec::new();
+    for y in [8,16] {
+        for z in (0..D).step_by(8) {
+            for x in (0..W).step_by(8) {
+                records.push(instance(records.len() as u32,f.shape,(x,y,z)));
+            }
+        }
+    }
+    let upper = records.len()/2;
+    let removed: Vec<_> = records[upper..].iter().map(|r| r.slot).collect();
+    let normal = cached(false);
+    for budget in [normal.shadow_tiles_per_frame,1] {
+        let look = CoreLook { shadow_tiles_per_frame: budget, ..normal };
+        f.feed.upsert(&records);
+        f.publish(look,1.);
+        let warm = CoreLook { shadow_tiles_per_frame: u32::MAX, ..look };
+        f.settle(warm,3);
+        let sample = |depths: &Depths| {
+            let row = depths.side / look.shadow_tile_texels as usize;
+            (0..row).flat_map(|z| (0..row).map(move |x| {
+                let q = |i, n| (i as f32 + 0.5) * n as f32 / row as f32;
+                depths.at(q(x,W), q(z,D))
+            })).collect::<Vec<_>>()
+        };
+        let before = sample(&f.depths(true));
+        assert!(before.iter().all(|h| (h-17.).abs()<0.001), "the upper sheet covers each tile");
+        f.feed.remove(&removed);
+        f.publish(look,1.);
+        let frames = before.len().div_ceil(budget as usize);
+        for i in 1..=frames {
+            f.frame(look);
+            if i == 1 || i+1 == frames || i == frames {
+                let heights = sample(&f.depths(true));
+                let painted = heights.iter().filter(|h| (*h-9.).abs()<0.001).count();
+                assert!(heights.iter().all(|h| *h == 0. || (h-9.).abs()<0.001), "ghost after removal on frame {i}");
+                assert_eq!(painted, before.len().min(i*budget as usize), "visible restored tiles on frame {i}, budget {budget}");
+            }
+        }
+        assert!(!f.core.shadow_work_pending());
+        eprintln!("tile budget {budget}: last missing receiver absent for {} frames, restored on frame {frames}",frames-1);
+    }
+    f.rig.no_errors();
+}
+
+#[test]
+fn visible_depths_switch_together_under_page_and_tile_pressure() {
+    let mut f = Field::new(true,&[[0;3]]);
+    let look = CoreLook { shadow_index_pages_per_frame: 1, shadow_tiles_per_frame: 1, shadow_tile_texels: 512, ..cached(false) };
+    let anchors = [(2,9,2),(12,9,9),(24,9,16),(34,9,22)];
+    let records: Vec<_> = anchors.iter().enumerate().map(|(i,&p)| instance(i as u32,f.shape,p)).collect();
+    f.feed.upsert(&records);
+    f.publish(look,1.);
+    set_sun(&mut f.rig,[0.5,1.,0.]);
+    f.settle(look,20);
+    set_sun(&mut f.rig,[-0.5,1.,0.]);
+    let mut new = false;
+    for frame in 1..=20 {
+        f.frame(look);
+        let d = f.depths(false);
+        let forward = d.at(7.5,2.5)>9.;
+        for &(x,_,z) in &anchors {
+            // The top at y=10 shifts five voxels left or right, the floor
+            // remains at y=2 at every other ground-plane coordinate.
+            for sign in [-1,1] {
+                let foreground = (sign == 1) == forward;
+                d.expect(x as f32+0.5+5.*sign as f32,z as f32+0.5,if foreground {10.} else {G});
+            }
+        }
+        if forward {
+            assert!(frame>=anchors.len(),"four different source pages indexed in {frame} frame(s)");
+            new = true;
+            break;
+        }
+    }
+    assert!(new);
+    f.rig.no_errors();
+}
+
+#[test]
+fn fractional_seedling_grows_and_recedes_at_fixed_cell_centres() {
+    let patch: Vec<_> = (0..6).flat_map(|z| (0..6).map(move |x| [x,0,z])).collect();
+    let mut f = Field::new(false,&patch);
+    set_sun(&mut f.rig,[0.,1.,0.]);
+    f.feed.set_timing(LifeTiming { grow_s:1., fade_s:1., jitter:0., colour_fade_s:1. });
+    let look = cached(true);
+    let mut stand = instance(0,f.shape,(12,8,8));
+    stand.prev_shape = f.empty;
+    f.feed.upsert(&[stand]);
+    let coverage = |f: &mut Field, clock| {
+        f.publish(look,clock);
+        f.settle(look,33);
+        let d = f.depths(true);
+        patch.iter().map(|p| {
+            let v = d.at(12.5+p[0] as f32,8.5+p[2] as f32);
+            assert!(v == 0. || (v-9.).abs()<0.001);
+            v > 0.
+        }).collect::<Vec<_>>()
+    };
+    let zero = coverage(&mut f,0.);
+    let half = coverage(&mut f,0.5);
+    let whole = coverage(&mut f,1.);
+    assert!(zero.iter().all(|&v| !v) && whole.iter().all(|&v| v));
+    assert!(half.contains(&true) && half.contains(&false));
+    stand.prev_shape = f.shape;
+    stand.shape = f.empty;
+    stand.t0 = 2.;
+    f.feed.upsert(&[stand]);
+    let shrinking = coverage(&mut f,2.5);
+    assert!(shrinking.contains(&true) && shrinking.contains(&false));
+    assert!(coverage(&mut f,3.).iter().all(|&v| !v));
+    f.rig.no_errors();
+}
+
+// Feed columns and the core's conventional terrain patch are both public
+// notifications. Neither requires the plant to publish again after a dig.
+fn buried(torus: bool, feed_columns: bool) {
+    let mut f = Field::new(torus,&[[0;3]]);
+    let sun = [0.5,1.,if torus {0.5} else {0.}];
+    let look = CoreLook { shadow_tiles_per_frame:1, shadow_tile_texels:512,..cached(false) };
+    let z = if torus { 1 } else { 10 };
+    f.feed.upsert(&[instance(0,f.shape,(1,7,z))]);
+    f.publish(look,1.);
+    let mut filled = f.floor.clone();
+    filled.solid(1,7,z,2);
+    for (scene, expected) in [(filled.clone(),0.),(f.floor.clone(),8.),(filled,0.)] {
+        f.rig.load(&scene);
+        set_sun(&mut f.rig,sun);
+        let boxes = [crate::wgpu_backend::render_core::skycut::CellBox { x:1..2,y:7..8,z:z..z+1 }];
+        let terrain = TerrainChange::Cells(&boxes);
+        if feed_columns {
+            f.core.feed_columns(Some(&[]),terrain);
+            // The feed presenter also installs the changed terrain mesh.
+            f.core.mesh_stale_under(None);
+        } else {
+            let mut enc = f.rig.gpu.encoder("terrain patch");
+            f.core.record_tiles_with(&f.rig.gpu,&mut enc,None,terrain);
+            f.rig.gpu.queue.submit([enc.finish()]);
+        }
+        f.core.sync_meshes(&f.rig.gpu,&f.rig.r,&scene.cells).unwrap();
+        let qz = z as f32+0.5-8.*sun[2];
+        // Move from the original side of the seam to its periodic image.
+        f.view = two_views([(-2.5f32).rem_euclid(W as f32),G,qz.rem_euclid(D as f32)],8.)[0].1;
+        f.settle(look,17);
+        f.depths(true).expect(-2.5,qz,expected);
+        f.depths(false).expect(-2.5,qz,8.);
+    }
+    f.rig.no_errors();
+}
+#[test]
+fn feed_buries_and_uncovers_offscreen_plants_across_seams() {
+    for torus in [false,true] { buried(torus,true); }
+}
+#[test]
+fn terrain_patch_buries_and_uncovers_without_plant_publication() {
+    buried(false,false);
+}
+
+#[test]
+fn grazing_wall_keeps_contact_and_its_top_sees_open_sky() {
+    let mut f = Field::new(false,&[[0;3]]);
+    let mut wall = f.floor.clone();
+    for z in 8..15 {
+        for y in 2..5 { wall.solid(20,y,z,2); }
+    }
+    f.rig.load(&wall);
+    f.core.mesh_stale_under(None);
+    f.core.sync_meshes(&f.rig.gpu,&f.rig.r,&wall.cells).unwrap();
+    f.view = two_views([19.5,G,11.5],6.)[0].1;
+    let filtered = cached(true);
+    let hard = cached(false);
+    let lit = CoreLook { sun: SunPath::Raster { terrain_ray:false, coarse:true, small:false, draw_only:true }, ..filtered };
+    for sy in [0.18f32,0.12,0.065] {
+        set_sun(&mut f.rig,[(1.-sy*sy).sqrt(),sy,0.]);
+        f.publish(filtered,1.);
+        let light = f.rig.shot(&mut f.core,&f.view,lit);
+        let exact = f.rig.shot(&mut f.core,&f.view,hard);
+        let soft = f.rig.shot(&mut f.core,&f.view,filtered);
+        let roof = pix(&f.view,[20.5,5.,11.5]).unwrap();
+        assert_eq!(shows(&soft,roof),Some([20,4,11]));
+        assert_eq!(lum(&soft,roof),lum(&light,roof),"self-shadow on wall top at sun Y={sy}");
+        // At x=19 the ray crosses the wall foot about 0.07..0.19 voxels above
+        // the receiver. At x=17 the clearance is three times this.
+        for x in [19.,17.] {
+            let at = floor_at(&f.view,&soft,x,11.5,"down-sun of the wall");
+            let full = lum(&light,at)-lum(&exact,at);
+            let faded = lum(&light,at)-lum(&soft,at);
+            if sy<0.08 {
+                assert_eq!((full,faded),(0,0),"sun below the cutoff");
+            } else if sy<0.16 {
+                assert!(0 < faded && faded < full, "horizon fade at {x}: {faded} out of {full}");
+            } else {
+                assert!(full>0 && faded==full,"contact leak at x={x}: filtered {faded}, hard {full}");
+            }
+        }
+    }
+    f.rig.no_errors();
+}
+
+#[test]
+fn moving_regular_and_fine_animals_replace_their_depths_on_the_next_frame() {
+    use crate::figures::{CLASS_NONE,FigureFrame,FigureInstance,FigureTile,FigureVoxel,PaletteEntry};
+    let mut f = Field::new(false,&[[0;3]]);
+    assert!(f.rig.r.put_figure_models(0,&[FigureVoxel::new([0;3],0,CLASS_NONE,false,63,0)]));
+    f.core.set_fine(&f.rig.gpu,&f.rig.r,Some(FineScene {
+        models: vec![block("posed box",2,4,1,GREY)], ..Default::default()
+    })).unwrap();
+    let look = cached(false);
+    set_sun(&mut f.rig,[0.5,1.,0.]);
+    f.publish(look,1.);
+    for new_z in [6.,16.] {
+        let tile = FigureTile {
+            first:0,count:1,pos:[14.5,8.,new_z+0.5],axes:[[1.,0.,0.],[0.,1.,0.],[0.,0.,1.]],
+            centre:[0.,0.5,0.],radius:1.,pose:[0.;4],palette:0,bones:None,
+        };
+        f.rig.r.set_figures(FigureFrame { figures:vec![FigureInstance {
+            id:42,a:tile,b:None,weight_b:0.,alpha:1.,highlight:0.
+        }],palette:vec![PaletteEntry {base:GREY,emit:None}],..Default::default() });
+        let animal = FineInstance { key:70,model:0,place:FinePlace::Posed {
+            pos:[25.,G,new_z],heading:std::f32::consts::FRAC_PI_2,first:0,count:0
+        }};
+        f.core.set_fine_instances(vec![animal],look_now(),Some(0));
+        f.frame(look);
+        let depths = f.depths(false);
+        // Unit animal has its top at 9; the fine box spans y=2..6.
+        for z in [6.,16.] {
+            depths.expect(10.,z+0.5,if z==new_z {9.} else {G});
+            depths.expect(23.,z+1.,if z==new_z {6.} else {G});
+        }
+    }
+    f.rig.r.set_figures(FigureFrame::default());
+    f.core.set_fine_instances(vec![],look_now(),Some(0));
+    f.frame(look);
+    let gone = f.depths(false);
+    gone.expect(10.,16.5,G);
+    gone.expect(23.,17.,G);
+    f.rig.no_errors();
+}
+
+#[test]
+fn night_ends_pending_daylight_work_on_a_paused_view() {
+    let mut f = Field::new(false,&[[0;3]]);
+    let look = CoreLook { shadow_tiles_per_frame:1,..cached(true) };
+    f.feed.upsert(&[instance(0,f.shape,(1,7,10))]);
+    f.publish(look,1.);
+    set_sun(&mut f.rig,[0.5,1.,0.]);
+    f.frame(look);
+    assert!(f.core.shadow_work_pending());
+    set_sun(&mut f.rig,[1.,0.01,0.]);
+    f.frame(look);
+    assert!(!f.core.shadow_work_pending(),"the hosted presenter would keep submitting a night frame for disabled shadows");
 }
