@@ -97,6 +97,16 @@ class SunBefore(unittest.TestCase):
                 bench.reduce(out)
             self.assertFalse((out / 'light.json').exists())
 
+    def test_each_relaxation_still_requires_traced_sun_before_its_window(self):
+        for arm in ('plants_1x', 'plant_box_light', 'terrain_cap', 'no_fine', 'relaxed', 'relaxed_no_plant_shade'):
+            with self.subTest(arm=arm), tempfile.TemporaryDirectory() as temp:
+                out = Path(temp)
+                write_logs(out, {arm: line(arm, 'false')})
+                with self.assertRaisesRegex(RuntimeError, 'the sun marched as the timed run began'):
+                    bench.reduce(out, arms=(arm,))
+                write_logs(out, {arm: line(arm, 'true')})
+                self.assertEqual(list(bench.reduce(out, arms=(arm,))['arms']), [arm])
+
 
 if __name__ == '__main__':
     unittest.main()
