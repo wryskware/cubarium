@@ -5198,9 +5198,9 @@ impl Fauna {
             routes.restore(core, view);
             return;
         }
-        // SAVE-LAW: past its startup (a layer that has stepped or been queried, a copy of one,
-        // or one loaded from a save that held no routes) the caches are history its next tick
-        // reads; warming them here would move it off the run it continues.
+        // SAVE-LAW: past its startup (a layer that has stepped, or a copy of one, or one loaded
+        // from a save written after that) the caches are history its next tick reads; warming
+        // them here would move it off the run it continues.
         if !core.at_startup() {
             return;
         }
@@ -5579,9 +5579,10 @@ pub struct FaunaCore {
     #[serde(skip)]
     pack_events: Vec<PackEvent>,
     /// The open air a flyer's egg site must reach ([`flight::OpenAir`]) and the tick it was
-    /// built, retained until [`Flight::egg_air_refresh_s`] elapses.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    open_air: Option<(u64, std::sync::Arc<flight::OpenAir>)>,
+    /// built, retained until [`Flight::egg_air_refresh_s`] elapses. Saved in the snapshot's
+    /// envelope, except at the layer's startup ([`FaunaCore::startup`]).
+    #[serde(skip)]
+    pub(crate) open_air: Option<(u64, std::sync::Arc<flight::OpenAir>)>,
     /// Per lineage ([`Founder::index`]): its walking route graph, kept current
     /// ([`RouteCache`], ROUTE-GRAPH). Derived from the world, so not saved.
     #[serde(skip)]
@@ -5597,11 +5598,13 @@ pub struct FaunaCore {
     route_water: Option<RouteWaterCache>,
     #[serde(skip)]
     saved_routes: Option<Box<encounter::route_history::RouteHistory>>,
-    /// SAVE-LAW: the layer's tick while it stands as founded (or as loaded from an old save,
-    /// which holds no session caches) and nothing but [`Fauna::prepare_routes`] has filled its
-    /// walking graphs or open air since: the layer preparation warms. `None` once a tick or
-    /// another query has run: its caches are then history the next tick reads, which a save
-    /// keeps and preparation leaves alone. Not saved: the snapshot's route fields say it.
+    /// SAVE-LAW: the layer's tick while it stands as founded, or as loaded from a save written
+    /// at its startup (or from an old save, which holds no session caches), and nothing but
+    /// [`Fauna::prepare_routes`] has filled its walking graphs or open air since. Those caches
+    /// are then what preparation builds again from the saved state, so a save leaves them out
+    /// and a load prepares them again ("preparation advances no saved state"); once a tick or
+    /// another query has run they are history, saved and restored. `None` from then on.
+    /// Not saved: the snapshot's route fields say which of the two a save was written in.
     #[serde(skip)]
     pub(crate) startup: Option<u64>,
     /// FAUNA-MAPS M3: the (world, layer) tick a lineage last took its turn to re-resolve its
