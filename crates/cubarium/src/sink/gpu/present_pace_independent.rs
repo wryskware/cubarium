@@ -400,17 +400,17 @@ fn close_replace_and_stop_during_presentation_with_a_revision_away() {
         let (sink, proj, finish_tick) = world_with_revision_away();
         let (entered, waiting) = std::sync::mpsc::channel();
         let (release, resume) = std::sync::mpsc::channel();
+        // A world can be replaced during loading. The frame worker already owns its
+        // revision, while the presenter has no drawable frame and waits on the bell.
+        host.shared.install(sink, proj, false, host.shared.warm_progress.begin()).unwrap();
         *host.shared.wait_probe.lock().unwrap() = Some(WaitProbe {
-            frame: true, action: Box::new(move |gpu| {
-                gpu.unwrap().queue.on_submitted_work_done(move || {
-                    entered.send(()).unwrap();
-                    let _ = resume.recv_timeout(Duration::from_secs(3));
-                });
+            frame: false, action: Box::new(move |_| {
+                entered.send(()).unwrap();
+                let _ = resume.recv_timeout(Duration::from_secs(3));
             }),
         });
-        host.shared.install(sink, proj, true, host.shared.warm_progress.begin()).unwrap();
         host.shared.bell.ring();
-        waiting.recv_timeout(Duration::from_secs(3)).expect("presenter in GPU wait");
+        waiting.recv_timeout(Duration::from_secs(3)).expect("presenter at bell wait");
         let (called, calling) = std::sync::mpsc::channel();
         let (done, completed) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
