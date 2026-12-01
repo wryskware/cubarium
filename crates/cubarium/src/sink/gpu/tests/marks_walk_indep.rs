@@ -8,10 +8,11 @@
 //! whole, not `ground_all`), every ground site it does not list holds the film it held at the
 //! last version (to the bit), so the target a moving mark was last read at is its target still.
 //! And twice, after a step of `k = 1` (every mark at its target), the encoder's marks are what a
-//! fresh encoder's whole encode of the same snapshot draws. The world is a small pond on a
+//! fresh encoder's whole encode of the same snapshot draws. The world is two small ponds on a
 //! spread plant step with fast film rates set here: film founded, growing, spreading,
-//! grazed, littered on, drained, flooded, a rim dug, a copier reset, an editor command, a slow
-//! consumer that misses versions, and an uneven frame clock.
+//! grazed, littered on, one pond drained (its film dies out) and flooded again, a rim dug, a
+//! copier reset, an editor command, a slow consumer that misses versions, and an uneven frame
+//! clock.
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeMap;
@@ -41,16 +42,26 @@ fn pond_world() -> World {
             }
         }
     }
+    // The pond's floor is rock, so its water stands instead of soaking away.
+    for z in 1..=6u32 {
+        for x in 3..=14i64 {
+            for y in 1..=2 {
+                world.apply(WorldCommand::SetMaterial { x, y, z, material: Material::Rock });
+            }
+        }
+    }
+    // A rock rim, and a wall across it at `x = 11` (the east basin keeps its water when the
+    // west one is drained).
     for z in 0..=7u32 {
         for x in 2..=15i64 {
-            if z == 0 || z == 7 || x == 2 || x == 15 {
+            if z == 0 || z == 7 || x == 2 || x == 15 || x == 11 {
                 world.apply(WorldCommand::SetMaterial { x, y: 3, z, material: Material::Rock });
             }
         }
     }
     let cell = world.config().voxel_volume();
     for z in 1..=6u32 {
-        for x in 3..=14i64 {
+        for x in (3..=14i64).filter(|&x| x != 11) {
             world.apply(WorldCommand::AddWater { x, y: 3, z, volume_m3: 0.4 * cell });
         }
     }
@@ -83,7 +94,7 @@ fn the_schedule_sends_mains_packets_on_a_live_pond() {
         voxel_m: 0.25,
         film_growth_per_s: 0.3,
         film_spread_per_s: 0.05,
-        film_dry_death_per_s: 0.2,
+        film_dry_death_per_s: 0.6,
         ..FloraConfig::default()
     };
     let mut flora = Flora::new(cfg);
@@ -101,6 +112,7 @@ fn the_schedule_sends_mains_packets_on_a_live_pond() {
     let mut prev_film: Option<BTreeMap<Site, u64>> = None;
     let (mut sparse, mut listed_versions, mut film_changes) = (0usize, 0usize, 0usize);
     let mut seen_lists = 0usize;
+    let mut film_seen = usize::MAX;
     let mut now = 0.0f64;
     let jitter = [0.05, 0.05, 0.0, 0.1, 0.03, 0.15, 0.05, 0.6, 0.05, 1e-6];
     let mut rng = 0x2545_f491u64;
@@ -131,10 +143,10 @@ fn the_schedule_sends_mains_packets_on_a_live_pond() {
                     flora.deposit(s, Deposit { kind: DepositKind::Litter, organic: 0.05, mineral: 0.0, energy: 0.05 });
                 }
             }
-            // Drained: the pond's west half loses its water (its film dies to litter).
+            // Drained: the west basin loses its water (its film dies to litter).
             200 => {
                 for z in 1..=6u32 {
-                    for x in 3..=8i64 {
+                    for x in 3..=10i64 {
                         world.apply(WorldCommand::RemoveWater { x, y: 3, z, volume_m3: 1.0 });
                     }
                 }
@@ -144,14 +156,16 @@ fn the_schedule_sends_mains_packets_on_a_live_pond() {
                 ticks = 0;
                 dt = 30.0;
             }
-            // Flooded: water back over the drained half and onto the rim's inside.
+            // Flooded: water back over the west basin, deeper in the east, the film founded
+            // again where it is wet (a whole description).
             300 => {
                 let cell = world.config().voxel_volume();
                 for z in 1..=6u32 {
-                    for x in 3..=8i64 {
-                        world.apply(WorldCommand::AddWater { x, y: 3, z, volume_m3: 0.6 * cell });
+                    for x in (3..=14i64).filter(|&x| x != 11) {
+                        world.apply(WorldCommand::AddWater { x, y: 3, z, volume_m3: 0.5 * cell });
                     }
                 }
+                assert!(flora.seed_film(&world) > 40);
             }
             // The rim dug through on the east: the material records move the marks' terrain.
             350 => {
@@ -201,6 +215,10 @@ fn the_schedule_sends_mains_packets_on_a_live_pond() {
         if pa.sparse {
             film_changes += pa.marks.cells.len();
         }
+        if v % 40 == 0 {
+            eprintln!("version {v}: {} film sites, sparse {}, {} mark cells", film_sites(&flora).len(), pa.sparse, pa.marks.cells.len());
+        }
+        film_seen = film_seen.min(film_sites(&flora).len());
         ia.apply(&pa);
         ib.apply(&pb);
         if v == 250 || v == 630 {
@@ -216,5 +234,6 @@ fn the_schedule_sends_mains_packets_on_a_live_pond() {
     eprintln!("sparse {sparse}, listed versions {listed_versions}, sites listed {seen_lists}, mark cells sent sparse {film_changes}, film sites at the end {}", film_sites(&flora).len());
     assert!(sparse > 300, "fixture: most versions follow their description ({sparse})");
     assert!(listed_versions > 200 && seen_lists > 500, "fixture: descriptions listed ground ({listed_versions} versions, {seen_lists} sites)");
+    assert!(film_seen > 10, "fixture: film stood in the east basin all along (at least {film_seen} sites)");
     assert!(film_changes > 100, "fixture: marks moved on sparse versions ({film_changes} cells)");
 }
