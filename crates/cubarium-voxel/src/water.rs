@@ -1236,13 +1236,7 @@ fn fall_phase(w: &mut World, threads: usize, dt: f64) {
     }
 }
 
-/// **A cache, not state:** the world's sleeping water columns (SLEEPING-WATER,
-/// [`cubarium_rules::water::sleep`]), the solid version they last saw the terrain at, and
-/// whether a check has run since the last exchange. Never serialized: a decoded world starts
-/// with every column awake. A clone keeps all of it (a few bytes a column), `checked`
-/// included, so a clone taken anywhere — between a substep's fall and its exchange too —
-/// steps exactly as its original would. The exchange's buffers, which a clone does not keep,
-/// know they are new and recompute every column's heads once.
+/// The solver's sleep history and the fall-to-exchange handoff.
 #[derive(Clone, Default)]
 pub(crate) struct SleepCache {
     pub(crate) state: cubarium_rules::water::sleep::Sleep,
@@ -1262,6 +1256,17 @@ pub(crate) fn wake_column(w: &mut World, i: usize) {
 }
 
 impl World {
+    pub(crate) fn sleep_history(&self) -> Option<cubarium_rules::water::sleep::History> {
+        self.water_sleep.state.history(self.water_sleep.seen)
+    }
+
+    pub(crate) fn restore_sleep_history(&mut self, history: cubarium_rules::water::sleep::History) -> anyhow::Result<()> {
+        self.water_sleep.seen = history.passage_revision;
+        self.water_sleep.state = history.restore(self.config.water_grid().plane(), self.config.height)
+            .map_err(anyhow::Error::msg)?;
+        Ok(())
+    }
+
     /// Fill reads and pool reductions in the last four substeps.
     pub fn water_sleep_work(&self) -> cubarium_rules::water::sleep::SleepWork {
         self.water_sleep.state.work
@@ -4554,9 +4559,10 @@ mod unread_tests {
             });
             compare_writer(&initial, threads, "load", |w| {
                 let force = w.water_sleep.force_written;
+                let asleep = w.water_column_asleep(0);
                 *w = World::load(&w.save()).unwrap();
                 w.force_water_written(force);
-                assert!(!w.water_column_asleep(0));
+                assert_eq!(w.water_column_asleep(0), asleep);
             });
         }
     }
@@ -7164,6 +7170,10 @@ mod lake_sleep_testpass_tests;
 #[cfg(test)]
 #[path = "water_columns_indep_tests.rs"]
 mod water_columns_indep_tests;
+
+#[cfg(test)]
+#[path = "water_journal_flood_tick_indep_tests.rs"]
+mod water_journal_flood_tick_indep_tests;
 
 #[cfg(test)]
 #[path = "water_active_indep_tests.rs"]

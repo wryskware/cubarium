@@ -23,6 +23,9 @@
 //! the step's start, its wall ms, and every phase and named spot that ran in it with its ms
 //! and write-side rule that ran in it with its ms, and the untimed spots' counts (phases nest as in `phase_order`; a spot or
 //! rule timed across a pool's tasks can exceed the wall).
+//! To stage the render bench's windows on a private save, `start_weather=clear|downpour`
+//! applies the console's weather command once and `start_pulse_m3=N` applies its `r N`
+//! once, before warm-up. Use `rain=none` to let the event continue under ordinary rules.
 
 #![recursion_limit = "256"]
 
@@ -244,6 +247,21 @@ fn main() -> Result<()> {
         sim.world_mut().set_water_sleep(s);
     }
     sim.world_mut().set_water_backend(backend);
+    if let Some(weather) = arg(&args, "start_weather") {
+        let mode = match weather.as_str() {
+            "clear" => RainMode::Clear,
+            "downpour" => RainMode::Downpour,
+            _ => anyhow::bail!("start_weather=clear|downpour"),
+        };
+        let changed = sim.world_mut().force_rain(mode);
+        println!("{}", json!({"kind":"weather", "weather":weather, "changed":changed, "tick":sim.world().tick()}));
+    }
+    if let Some(pulse) = arg(&args, "start_pulse_m3") {
+        let volume_m3: f64 = pulse.parse()?;
+        ensure!(volume_m3.is_finite() && volume_m3 > 0.0, "start_pulse_m3 must be finite and positive");
+        let accepted = sim.world_mut().apply(Command::RainPulse { volume_m3 });
+        println!("{}", json!({"kind":"pulse", "volume_m3":volume_m3, "accepted_m3":accepted, "tick":sim.world().tick()}));
+    }
     let c = sim.world().config().clone();
     println!(
         "{}",

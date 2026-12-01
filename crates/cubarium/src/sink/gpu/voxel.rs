@@ -728,6 +728,14 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
 
     /// RENDER-FEED: the GPU world takes `e`'s mark style table now (an install, before its
     /// world is staged: the first pack's style plane is then the encoder's).
+    /// PRESENT-PACE: this sink's GPU world steps its plant revisions off the presenter
+    /// ([`feed_world::FeedWorld::split_revisions`]): the hosted app's live world.
+    pub(super) fn split_feed_revisions(&mut self) {
+        if let Some(f) = self.feed_world.as_mut() {
+            f.split_revisions();
+        }
+    }
+
     pub(super) fn feed_styles(&mut self, e: &encode::Encoded) {
         if let Some(f) = self.feed_world.as_mut() {
             f.set_styles(e);
@@ -847,6 +855,11 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             feed.fine_next.clone_from(&self.packer.fed_plants);
         }
         let f = feed.frame(&self.gpu, &mut self.renderer, core, carried, self.clock_s, uploads)?;
+        // PRESENT-PACE: the frame is submitted: a revision forked in it, and this frame's steps,
+        // go to the revision thread (a split feed's). A skipped frame ran no steps, nor does it.
+        if !f.skipped {
+            feed.hand_revision(&self.gpu);
+        }
         if f.sky_swapped && self.sky_fade_s > 0.0 && self.frames > 0 {
             self.renderer.set_sky_lift(1.0);
             self.sky_fade = Some(self.presenter_now.unwrap_or_else(Instant::now));

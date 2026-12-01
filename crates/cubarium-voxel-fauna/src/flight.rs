@@ -1844,6 +1844,7 @@ pub fn flyer_sheltered(view: &VoxelView<'_>, fv: &FloraView<'_>, a: &Animal, ban
 /// under standing water, and no higher than `band_max_m` over the support face below them,
 /// split into 6-connected components (a point body), with the largest named the open air.
 /// `founder_tally reach`'s rule.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct OpenAir {
     width: usize,
     height: usize,
@@ -1973,8 +1974,9 @@ impl OpenAir {
         if y >= self.height {
             return false;
         }
-        let k = (z as usize * self.height + y) * self.width + x as usize;
-        k < self.cells && self.open[k / 64] & (1 << (k % 64)) != 0
+        let Some(k) = (z as usize).checked_mul(self.height).and_then(|n| n.checked_add(y))
+            .and_then(|n| n.checked_mul(self.width)).and_then(|n| n.checked_add(x as usize)) else { return false };
+        k < self.cells && self.open.get(k / 64).is_some_and(|word| word & (1 << (k % 64)) != 0)
     }
 }
 

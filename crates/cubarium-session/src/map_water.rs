@@ -571,9 +571,7 @@ impl Session {
         let tx = self.to_sim.clone();
         let busy = Busy::start(&self.workers);
         let failed_reply = reply.clone();
-        let handle = std::thread::Builder::new()
-            .name(format!("cubarium-map-{}", kind.op()))
-            .spawn(move || {
+        let handle = self.spawn_sim_worker(format!("cubarium-map-{}", kind.op()), move || {
                 let _busy = busy;
                 let made = (|| -> Result<WaterInstall, String> {
                     job.progress(0.05, "Reading the editor world")?;

@@ -207,6 +207,7 @@ impl Scene {
             feed: super::super::feed::FieldFeed::new(super::super::feed::shared_pool()),
             generation: 0,
             fed: false,
+            ran: false,
         };
 
         let mut scene = Self {

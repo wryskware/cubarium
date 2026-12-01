@@ -1056,7 +1056,7 @@ pub struct Perch {
 /// climbing latticevine"): one side of one wall column whose latticevine cover runs from
 /// the foot to within reach of the lip, with a support face on top. Derived from the
 /// terrain and the cover ([`Fauna::ledges`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Ledge {
     /// The lowest covered face on the wall: its column and side.
     pub face: cubarium_voxel_flora::Face,
@@ -5194,6 +5194,17 @@ impl Fauna {
         let core = self.core_mut();
         core.scent.adopt_loaded(view);
         core.maps.water.bind_loaded(view);
+        if let Some(routes) = core.saved_routes.take() {
+            routes.restore(core, view);
+            return;
+        }
+        // SAVE-LAW: past its startup (a layer that has stepped, or a copy of one, or one loaded
+        // from a save written after that) the caches are history its next tick reads; warming
+        // them here would move it off the run it continues.
+        if !core.at_startup() {
+            return;
+        }
+        let startup = core.startup;
         self.warm_routes(view, &walking);
         for f in Founder::ALL {
             if seen[f.index()] {
@@ -5203,6 +5214,8 @@ impl Fauna {
                 }
             }
         }
+        // What preparation built is what it builds again from this state: still at startup.
+        self.core_mut().startup = startup;
     }
 
     /// The **static arena's** stepping: [`Fauna::step_with`] with the arena's per-arena
@@ -5404,7 +5417,11 @@ impl Serialize for Fauna {
 /// The test-editing document (`FaunaDoc`) read back: a layer with no extension state.
 impl<'de> Deserialize<'de> for Fauna {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Fauna, D::Error> {
-        let FaunaDoc { core, animals, sides } = FaunaDoc::deserialize(d)?;
+        let FaunaDoc { mut core, animals, sides } = FaunaDoc::deserialize(d)?;
+        // SAVE-LAW: the document holds no session caches (no walking graphs, no open air), as an
+        // old save holds none: the layer read back stands at its startup, as such a save's load
+        // does (`snapshot::decode_over`), for preparation to warm as a founded one.
+        core.startup = Some(core.tick);
         let mut table = side::SideTable::default();
         for (id, s) in sides {
             table.put_saved(id, s);
@@ -5566,10 +5583,10 @@ pub struct FaunaCore {
     #[serde(skip)]
     pack_events: Vec<PackEvent>,
     /// The open air a flyer's egg site must reach ([`flight::OpenAir`]) and the tick it was
-    /// built, refreshed after [`Flight::egg_air_refresh_s`]. Derived from the terrain, so
-    /// not saved.
+    /// built, retained until [`Flight::egg_air_refresh_s`] elapses. Saved in the snapshot's
+    /// envelope, except at the layer's startup ([`FaunaCore::startup`]).
     #[serde(skip)]
-    open_air: Option<(u64, std::sync::Arc<flight::OpenAir>)>,
+    pub(crate) open_air: Option<(u64, std::sync::Arc<flight::OpenAir>)>,
     /// Per lineage ([`Founder::index`]): its walking route graph, kept current
     /// ([`RouteCache`], ROUTE-GRAPH). Derived from the world, so not saved.
     #[serde(skip)]
@@ -5583,8 +5600,19 @@ pub struct FaunaCore {
     /// layer) tick of its last read. Derived from the world, so not saved.
     #[serde(skip)]
     route_water: Option<RouteWaterCache>,
+    #[serde(skip)]
+    saved_routes: Option<Box<encounter::route_history::RouteHistory>>,
+    /// SAVE-LAW: the layer's tick while it stands as founded, or as loaded from a save written
+    /// at its startup (or from an old save, which holds no session caches), and nothing but
+    /// [`Fauna::prepare_routes`] has filled its walking graphs or open air since. Those caches
+    /// are then what preparation builds again from the saved state, so a save leaves them out
+    /// and a load prepares them again ("preparation advances no saved state"); once a tick or
+    /// another query has run they are history, saved and restored. `None` from then on.
+    /// Not saved: the snapshot's route fields say which of the two a save was written in.
+    #[serde(skip)]
+    pub(crate) startup: Option<u64>,
     /// FAUNA-MAPS M3: the (world, layer) tick a lineage last took its turn to re-resolve its
-    /// deep nodes against a newer water read (one lineage a tick). Derived: not saved.
+    /// deep nodes against a newer water read (one lineage a tick). Saved in the route history.
     #[serde(skip)]
     route_resolved: Option<(u64, u64)>,
     /// ROUTE-GRAPH's readout: what keeping the walking graphs current cost
@@ -5670,9 +5698,8 @@ pub struct FaunaCore {
     #[serde(skip)]
     pub(crate) herd_tally: [HerdTally; Founder::COUNT],
     /// ROOSTS (backlog §12): the latticevine ledges a glider may roost on ([`Ledge`]) and
-    /// the tick they were read, re-read at the teachers' `route_refresh_s`. Derived from the
-    /// terrain and the cover: not saved.
-    #[serde(skip)]
+    /// the tick they were read, retained until the teachers' `route_refresh_s` elapses.
+    #[serde(default, skip_serializing_if = "no_sampled_ledges")]
     pub(crate) ledges: (Option<u64>, Vec<Ledge>),
     /// FAUNA-MAPS: the shared maps behind the searches ([`maps`]), built at the controller
     /// stage's warm-up. Water facts and their read clocks survive a load.
@@ -6040,6 +6067,10 @@ pub(crate) struct RouteCache {
     /// The deep nodes and graph (with its `shaped` twin) before the last change, brought back
     /// when the water does.
     prev: Option<(Vec<u32>, std::sync::Arc<encounter::RouteGraph>, Option<std::sync::Arc<encounter::RouteGraph>>)>,
+}
+
+fn no_sampled_ledges(ledges: &(Option<u64>, Vec<Ledge>)) -> bool {
+    ledges.0.is_none()
 }
 
 impl RouteCache {
@@ -6584,6 +6615,8 @@ impl FaunaCore {
     }
 
     pub(crate) fn routes(&mut self, view: &VoxelView<'_>, founder: Founder) -> std::sync::Arc<encounter::RouteGraph> {
+        if let Some(saved) = self.saved_routes.take() { saved.restore(self, view); }
+        self.startup = None;
         let now = (view.tick, self.tick);
         let Some(key) = view.solid_cache_key() else {
             let phys = *self.config.founder(founder);
@@ -6948,6 +6981,7 @@ impl FaunaCore {
     /// read, so the pool changes nothing they hold; they are finished (stamped, cached) in
     /// `founders`' order, as the calls in turn finish them.
     pub(crate) fn warm_routes(&mut self, view: &VoxelView<'_>, founders: &[Founder]) {
+        self.startup = None;
         let threads = self.pool_threads.max(1);
         let Some(key) = view.solid_cache_key().filter(|_| threads > 1 && self.route_export != RouteExport::Global) else {
             for &f in founders {
@@ -7345,7 +7379,13 @@ impl FaunaCore {
         (self.tick.saturating_sub(*built) < cubarium_voxel::ticks_at_least_one(flight.egg_air_refresh_s)).then(|| air.clone())
     }
 
+    /// SAVE-LAW: whether the layer still stands at its startup ([`FaunaCore::startup`]).
+    pub(crate) fn at_startup(&self) -> bool {
+        self.startup == Some(self.tick)
+    }
+
     pub(crate) fn open_air(&mut self, view: &VoxelView<'_>, flight: &Flight) -> std::sync::Arc<flight::OpenAir> {
+        self.startup = None;
         let tick = self.tick;
         if let Some((built, air)) = &self.open_air {
             if tick.saturating_sub(*built) < cubarium_voxel::ticks_at_least_one(flight.egg_air_refresh_s) {
@@ -7397,6 +7437,8 @@ impl FaunaCore {
             route_field_check: false,
             route_export: RouteExport::default(),
             route_water: None,
+            saved_routes: None,
+            startup: Some(0),
             route_resolved: None,
             open_air: None,
             pack_paths: FxHashMap::default(),

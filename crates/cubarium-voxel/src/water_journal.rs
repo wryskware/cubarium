@@ -301,20 +301,35 @@ impl WaterJournal {
         if !all {
             let wrap = shape.wrap();
             let width = shape.width as usize;
-            for (col, word) in self.cols.iter().enumerate() {
-                if word.load(Relaxed) == 0 {
-                    continue;
-                }
-                let bits = word.swap(0, Relaxed);
-                any = true;
-                let (x, z) = ((col % width) as u32, (col / width) as u32);
-                let own = (z / BRICK) as usize * bx_n + (x / BRICK) as usize;
-                acc[own] |= bits;
-                for (dx, dz) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
-                    if let Some((nx, nz)) = wrap.step(x, z, dx, dz) {
-                        let b = (nz / BRICK) as usize * bx_n + (nx / BRICK) as usize;
-                        if b != own {
-                            acc[b] |= bits;
+            for (z, row) in self.cols.chunks(width.max(1)).enumerate() {
+                let bz = z / BRICK as usize;
+                // All columns of this row have the same z neighbours. Only a
+                // different brick row can add anything to the owning brick.
+                let neighbour_row = |dz| wrap.step(0, z as u32, 0, dz)
+                    .map(|(_, nz)| nz as usize / BRICK as usize).filter(|&nz| nz != bz);
+                let neighbours = [neighbour_row(-1), neighbour_row(1)];
+                for (bx, run) in row.chunks(BRICK as usize).enumerate() {
+                    let mut own = 0;
+                    for (x, word) in run.iter().enumerate() {
+                        if word.load(Relaxed) == 0 { continue; }
+                        let bits = word.swap(0, Relaxed);
+                        own |= bits;
+                        // Only the two endpoints have an x neighbour outside
+                        // the run, including the ends of a partial final brick.
+                        if x == 0 {
+                            let left = if bx == 0 { bx_n - 1 } else { bx - 1 };
+                            acc[bz * bx_n + left] |= bits;
+                        }
+                        if x + 1 == run.len() {
+                            let right = if bx + 1 == bx_n { 0 } else { bx + 1 };
+                            acc[bz * bx_n + right] |= bits;
+                        }
+                    }
+                    if own != 0 {
+                        any = true;
+                        acc[bz * bx_n + bx] |= own;
+                        for nz in neighbours.into_iter().flatten() {
+                            acc[nz * bx_n + bx] |= own;
                         }
                     }
                 }

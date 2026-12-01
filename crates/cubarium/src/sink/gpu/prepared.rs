@@ -1677,7 +1677,15 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
     /// [`Self::split_pack_side`], but the twin keeps no texels and the pack side packs
     /// nothing: `encoder` (which last encoded at frame-clock `now`, with mesh classes `mesh`)
     /// makes every version's lists ([`PackSide::set_encoder`]).
+    /// The install's own version (the encoder's whole lists) is the first the presenter
+    /// draws: its fine bloomcrowns go to the presenter with it, as every later version's go
+    /// ([`PackSide::feed_meshes`]). EDITOR-VANISH-FIX2: without them a fresh install drew a
+    /// ripe bloomcrown as its far model until a version was packed, and a paused world never
+    /// packs one.
     pub(super) fn split_fed(&mut self, generation: u64, encoder: super::encode::Encoder, now: f64, mesh: MeshPrep) -> PackSide {
+        self.packer.fine_bloomcrowns.clear();
+        self.packer.fine_bloomcrowns.extend_from_slice(encoder.fine_bloomcrowns());
+        self.packer.fed_plants = Some(encoder.fine_plants(&self.packer.fine_bloomcrowns));
         let mut side = self.split_with(generation, true);
         side.set_encoder(encoder, now, mesh);
         side
