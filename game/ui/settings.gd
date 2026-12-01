@@ -28,11 +28,11 @@ signal scope_changed(enabled: bool)
 signal particles_changed(level: String)
 signal fine_changed(enabled: bool)
 signal fine_detail_changed(detail: String)
-const SUN_SHADOWS := ["map", "traced"]
 signal sun_shadows_changed(choice: String)
 signal fine_draw_changed(draw: String)
 
 ## The slider's stops, left to right.
+const SUN_SHADOWS := ["map", "traced"]
 const MOVEMENTS := ["smooth", "stepped"]
 ## The particle slider's stops, left to right (`WorldRenderer.set_particle_level`'s names).
 const PARTICLE_LEVELS := ["off", "low", "medium", "high"]

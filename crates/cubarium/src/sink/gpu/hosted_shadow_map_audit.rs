@@ -36,7 +36,7 @@ fn cached_free_camera_and_strip_survive_resize_and_switch_back() {
     host.shared.install(sink, proj, true, ticket).unwrap();
     let mut state = host.shared.sink.lock().unwrap().take().unwrap();
     let cam = CoreCamera::orthographic([5., 2., 8.], 0., 89., 12.);
-    let off = free_cam::app_look();
+    let off = free_cam::traced_look();
     let on = CoreLook { sun: SunPath::Cached { include_ground: false, filtered: true }, shadow_tiles_per_frame: 1, ..off };
     let draw = |st: &mut SinkState, size, look| {
         host.free_set_size(size);
@@ -78,4 +78,67 @@ fn cached_free_camera_and_strip_survive_resize_and_switch_back() {
     let lit = draw(&mut state, SIZE, unshadowed);
     assert!(clear == lit, "the loaded flat floor has a caster-less shadow or wrong pick");
     std::fs::remove_dir_all(save).unwrap();
+}
+
+#[test]
+fn map_default_setting_and_config_select_the_bench_look() {
+    use cubarium_voxel::registry::SunShadows;
+    let cfg: VoxelConfig = toml::from_str("").unwrap();
+    let default = free_cam::app_look();
+    assert_eq!(default.sun, SunPath::Cached { include_ground: false, filtered: true });
+    assert!(default.shadow_hold_tiles && cfg.light.shadow_hold_tiles);
+    assert_eq!(free_cam::sun_path(cfg.light.sun_shadows), default.sun);
+    let explicit: VoxelConfig = toml::from_str("[light]\nsun_shadows = 'traced'").unwrap();
+    assert_eq!(explicit.light.sun_shadows, SunShadows::Traced);
+    assert_eq!(free_cam::sun_path(explicit.light.sun_shadows), SunPath::HardwarePlantMarch);
+    assert!(toml::from_str::<VoxelConfig>("[light]\nsun_shadows = 'unknown'").is_err());
+}
+
+#[test]
+fn map_default_live_setting_changes_shadow_edges_and_then_idles() {
+    use cubarium_voxel::registry::SunShadows;
+    let _queues = preview_queues();
+    let (c, mut world, mut sink) = fixture();
+    for z in 6..10 {
+        for y in 2..9 { set(&mut world, 4, y, z, Material::Rock); }
+    }
+    assert!(sink.stage_world(&world, &bare().0, &bare().1));
+    let host = manual_host("map-default-live");
+    host.set_free(true);
+    host.free_set_size(SIZE);
+    host.free_set_sync(true);
+    let cfg = VoxelConfig::default();
+    let proj = Projection::new(cfg.tilt_degrees, cfg.px_per_voxel, 0, &c).unwrap();
+    host.shared.install(sink, proj, true, host.shared.warm_progress.begin()).unwrap();
+    host.with_free(|f| {
+        f.rig = Some(FreeRig::new(CoreCamera::orthographic([5., 2., 8.], 0., 89., 12.)));
+        f.locked = false;
+        f.collide = Collide::Off;
+    });
+    let mut state = host.shared.sink.lock().unwrap().take().unwrap();
+    let frame = |st: &mut SinkState| {
+        let mut frames = Vec::new();
+        host.shared.present_free(st, &mut frames).unwrap();
+        frames.pop().expect("a changed sun submits a frame").rgba
+    };
+    let map = frame(&mut state);
+    assert_eq!(host.sun_shadows(), SunShadows::Map);
+    let n = state.sink.frames;
+    for _ in 0..3 {
+        assert_eq!(host.shared.present_free(&mut state, &mut Vec::new()).unwrap(), pace::Try::Idle);
+    }
+    assert_eq!(state.sink.frames, n);
+    host.set_sun_shadows(SunShadows::Traced);
+    let traced = frame(&mut state);
+    host.set_sun_shadows(SunShadows::Map);
+    assert_eq!(map.as_slice(), frame(&mut state).as_slice(), "the map returns on the same camera");
+    // Locate a shadow boundary using an independent lit control. One neighbour
+    // is darkened by the wall in the traced picture and the other is in sun.
+    host.free_edit_look(|l| l.sun = SunPath::Raster { terrain_ray: false, coarse: true, small: false, draw_only: true });
+    let lit = frame(&mut state);
+    let pixel = |i: usize| 4*i..4*i+3;
+    let darker = |i: usize| traced[pixel(i)].iter().zip(&lit[pixel(i)]).any(|(a,b)| a < b);
+    let differs = |i: usize| map[pixel(i)] != traced[pixel(i)];
+    assert!((0..map.len()/4).any(|i| (i % SIZE.0 as usize) + 1 < SIZE.0 as usize
+        && darker(i) != darker(i+1) && (differs(i) || differs(i+1))), "sun settings must differ at a shadow edge");
 }

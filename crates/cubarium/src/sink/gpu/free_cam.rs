@@ -39,6 +39,11 @@ pub fn app_look() -> CoreLook {
     CoreLook { stream: StreamLook::Sheet, ..CoreLook::app() }
 }
 
+/// The former app look for hardware-sun comparisons and their software reference.
+pub fn traced_look() -> CoreLook {
+    CoreLook { sun: sun_path(cubarium_voxel::registry::SunShadows::Traced), ..app_look() }
+}
+
 pub fn sun_path(choice: cubarium_voxel::registry::SunShadows) -> cubarium_gpu::wgpu_backend::render_core::SunPath {
     use cubarium_gpu::wgpu_backend::render_core::SunPath;
     use cubarium_voxel::registry::SunShadows;

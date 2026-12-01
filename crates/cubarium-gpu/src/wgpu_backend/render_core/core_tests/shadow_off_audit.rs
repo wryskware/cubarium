@@ -22,7 +22,7 @@ fn app_default_picture_and_pick_bytes_on_a_shared_device() {
         core.set_hardware_sun(&rig.gpu, pipes).unwrap();
     }
     let view = CoreCamera::framing([16., 3., 12.], 210., 60., 35., 22., PIC).view(PIC);
-    let look = CoreLook::app();
+    let look = CoreLook { sun: super::super::SunPath::HardwarePlantMarch, ..CoreLook::app() };
     let before = rig.shot(&mut core, &view, look);
     #[cfg(feature = "rtx")]
     assert!(core.hardware_sun_drawn());

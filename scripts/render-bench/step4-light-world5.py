@@ -74,17 +74,17 @@ WIDTH, HEIGHT = os.environ.get("STEP4_LIGHT_SIZE", "3840x2160").split("x")
 # (a 5 s settle at 720p still marched, 2026-11-29); the terrain sun's passes then compile on
 # its first frame. The settles cover both; `reduce` refuses a sun arm that did not trace.
 DEFAULT_ARMS = ("lit", "no_shadow", "no_ao", "terrain_sun")
-DEFAULT_FLAGS = ("--fine",)
-TERRAIN_FLAGS = (*DEFAULT_FLAGS, "--sun", "terrain")
+DEFAULT_FLAGS = ("--fine", "--shadow", "traced")
+TERRAIN_FLAGS = ("--fine", "--sun", "terrain")
 PLANTS_1X = {"plants": ("supersample = 1",)}
 PLANT_BOX_LIGHT = "shade_cap_plants_under_px = 1000"
 TERRAIN_CAP = "shade_cap_under_px = 1000"
 RELAXED = {**PLANTS_1X, "light": (PLANT_BOX_LIGHT, TERRAIN_CAP)}
 ARMS = {
-    **{name: ({}, (*DEFAULT_FLAGS, "--shadow", name), 90)
+    **{name: ({}, ("--fine", "--shadow", name), 90)
        for base in ("map_plants", "map_all") for shape in ("", "_coarse")
        for size in ("", "_1024") for name in (base + shape + size,)},
-    **{name: ({}, (*DEFAULT_FLAGS, "--shadow", name), 90)
+    **{name: ({}, ("--fine", "--shadow", name), 90)
        for name in ("map_all_cached", "map_all_cached_ground", "map_all_cached_filtered")},
     "lit": ({}, DEFAULT_FLAGS, 60),
     "no_shadow": ({"light": ("shadows = false",)}, DEFAULT_FLAGS, 60),
@@ -93,7 +93,7 @@ ARMS = {
     "plants_1x": (PLANTS_1X, DEFAULT_FLAGS, 60),
     "plant_box_light": ({"light": (PLANT_BOX_LIGHT,)}, DEFAULT_FLAGS, 60),
     "terrain_cap": ({"light": (TERRAIN_CAP,)}, DEFAULT_FLAGS, 60),
-    "no_fine": ({}, (), 60),
+    "no_fine": ({}, ("--shadow", "traced"), 60),
     "relaxed": (RELAXED, DEFAULT_FLAGS, 60),
     "relaxed_no_plant_shade": (RELAXED, TERRAIN_FLAGS, 90),
     # ONE-LIGHT: `lit` is the new default (one light under a pixel); `exact_rule` restores the

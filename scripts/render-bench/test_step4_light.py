@@ -112,6 +112,8 @@ class Arms(unittest.TestCase):
                 self.assertIn('--fine', command)
             self.assertEqual(second[second.index('--sun') + 1], 'terrain')
             self.assertNotIn('--sun', third)
+            for command in (first, third):
+                self.assertEqual(command[command.index('--shadow') + 1], 'traced')
             summary = json.loads((out / 'light.json').read_text())
             self.assertEqual(list(summary['arms']), ['no_fine', 'relaxed_no_plant_shade', 'relaxed'])
             self.assertNotIn('lit_minus_arm_ms', summary)
@@ -304,7 +306,9 @@ class FigureWhyArms(unittest.TestCase):
             args = [str(a) for a in cube.args[0]]
             self.assertEqual(args[args.index('--figure-sun') + 1], 'per-cube')
             self.assertIn('--fine', args)
-            self.assertNotIn('--figure-sun', [str(a) for a in lit.args[0]])
+            lit_args = [str(a) for a in lit.args[0]]
+            self.assertNotIn('--figure-sun', lit_args)
+            self.assertEqual(lit_args[lit_args.index('--shadow') + 1], 'traced')
 
     def test_every_figure_probe_is_one_the_binary_knows(self):
         source = (ROOT / 'crates/cubarium-gpu/src/wgpu_backend/render_core/figure_why.rs').read_text()

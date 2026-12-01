@@ -325,7 +325,7 @@ fn frame<T: SinkTarget>(
     }
     sink.set_presenter_clock(Some(film0 + Duration::from_secs_f64(t)));
     sink.set_clock(1000 + k as u64, (t * HZ).fract());
-    sink.free_frame(view, free_cam::app_look(), size, upload)
+    sink.free_frame(view, free_cam::traced_look(), size, upload)
 }
 
 fn camera(focus: [f32; 3], across: f32, size: (u32, u32)) -> CoreView {
@@ -952,7 +952,7 @@ fn poses_stills(cfg: &VoxelConfig, run: &mut Run, models: Option<&Path>) -> Resu
             // The figure track presents one staged interval behind the frame clock.
             tick += step;
             sink.set_clock(tick, 0.0);
-            let frame = sink.free_frame(&view, free_cam::app_look(), size, true)?;
+            let frame = sink.free_frame(&view, free_cam::traced_look(), size, true)?;
             cubarium_gpu::target::write_png(&run.out.join(format!("{age}-{pose}.png")), size.0, size.1, &frame.rgba)?;
         }
     }

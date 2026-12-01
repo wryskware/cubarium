@@ -83,6 +83,7 @@ const CURSOR_REST_S := 3.0
 var saves_root := ""
 var autoload := true
 var start_new := false
+var launch_sun_shadows := ""
 var screensaver := false
 ## The screensaver's save: "" for the one Continue opens, a slot name, or a save folder's path.
 var screensaver_save := ""
@@ -113,7 +114,6 @@ var metrics_from_menu := false
 ## The tabbed page, and its Field guide and Settings tabs' contents.
 var tabbed
 var guide
-var launch_sun_shadows := ""
 var settings_page
 ## The tabbed page was opened from the pause menu, which it goes back to.
 var tabbed_from_menu := false
@@ -1101,8 +1101,6 @@ func _on_fine_detail_changed(detail: String) -> void:
 	world_view.set_fine_detail(detail)
 
 
-## Animal style ("skin" or "live": how rigged fine animals draw): a stored viewer preference,
-## else the renderer config.
 func current_sun_shadows() -> String:
 	return world_view.sun_shadows() if world_view.has_method("sun_shadows") else "map"
 
@@ -1113,6 +1111,8 @@ func _on_sun_shadows_changed(choice: String) -> void:
 	settings.save(settings_path)
 
 
+## Animal style ("skin" or "live": how rigged fine animals draw): a stored viewer preference,
+## else the renderer config.
 func current_fine_animal_draw() -> String:
 	return settings.get_value("view", "fine_animal_draw", world_view.fine_animal_draw())
 
