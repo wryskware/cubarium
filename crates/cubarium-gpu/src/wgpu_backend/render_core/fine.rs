@@ -54,7 +54,9 @@ const FINE: &str = include_str!("../../../shaders/rcore_fine.wgsl");
 /// The pass's WGSL: `voxel.wgsl`, `rcore.wgsl` (regrouped as the life passes'), the shared
 /// block, then `rcore_fine.wgsl`.
 pub fn fine_source() -> Result<String> {
-    Ok(format!("{}\n{}\n{}\n{}", shader::compose("voxel.wgsl")?, life::regrouped(false), life::LIFE, FINE))
+    let source = format!("{}\n{}\n{}\n{}", shader::compose("voxel.wgsl")?, life::regrouped(false), life::LIFE, FINE);
+    // FIGURE-WHY: a probe's edits (none unless `CUBARIUM_FIGURE_WHY` names one).
+    super::figure_why::FigureWhy::get().edit_fine(source)
 }
 
 /// Where an instance stands.
@@ -150,6 +152,9 @@ pub struct FineStats {
     /// MODELS-SHADOW: instances casting into the sun map, and the faces it drew.
     pub casters: u32,
     pub cast_faces: u64,
+    /// FIGURE-WHY: the bytes the frame's preparation uploaded (entries, bones, the sun map's
+    /// uniform, the plant cells without fine replacements; LIVE's own uploads not included).
+    pub upload_bytes: u64,
 }
 
 const ENTRY_BYTES: u64 = 8 * 16;
@@ -319,21 +324,25 @@ impl FineFrame {
         if let Some(q) = &self.quads {
             pass.set_index_buffer(q.slice(..), wgpu::IndexFormat::Uint32);
         }
+        // FIGURE-WHY: the faces a probe draws of each draw (all, as one draw, unless one says).
+        let why = super::figure_why::FigureWhy::get();
         for d in self.draws.iter().filter(|d| d.b == b) {
             let push = FinePush {
                 k: [d.first_face as i32, before as i32, d.skin, i32::from(self.quads.is_some())],
                 origin: [origin.0 as i32, origin.1 as i32, 0, 0],
             };
             pass.set_immediates(0, bytemuck::bytes_of(&push));
-            if self.quads.is_some() {
-                let mut at = 0;
-                while at < d.faces {
-                    let n = (d.faces - at).min(QUAD_CHUNK);
-                    pass.draw_indexed(0..n * 6, (4 * at) as i32, d.first..d.first + d.count);
-                    at += n;
+            for faces in why.fine_faces(d.faces).into_iter().flatten() {
+                if self.quads.is_some() {
+                    let mut at = faces.start;
+                    while at < faces.end {
+                        let n = (faces.end - at).min(QUAD_CHUNK);
+                        pass.draw_indexed(0..n * 6, (4 * at) as i32, d.first..d.first + d.count);
+                        at += n;
+                    }
+                } else {
+                    pass.draw(faces.start * 6..faces.end * 6, d.first..d.first + d.count);
                 }
-            } else {
-                pass.draw(0..d.faces * 6, d.first..d.first + d.count);
             }
         }
     }
@@ -1184,14 +1193,20 @@ impl FinePass {
             let map = super::fine_sun::MAP as f32;
             let u: [f32; 8] = [win.a, win.b, 1.0 / h as f32, 0.0, win.x0, win.z0, win.kx * 2.0 / map, win.kz * 2.0 / map];
             gpu.queue.write_buffer(&self.sun_uniform, 0, bytemuck::cast_slice(&u));
+            stats.upload_bytes += std::mem::size_of_val(&u) as u64;
             let faces = sun_draws.iter().map(|d| u64::from(d.faces) * u64::from(d.count)).sum();
             SunFrame { pipeline: self.sun_pipeline.clone(), window: win, draws: sun_draws, casters, faces }
         });
-        if !entries.is_empty() {
-            gpu.queue.write_buffer(&self.entries, 0, bytemuck::cast_slice(&entries));
-        }
-        if !bones.is_empty() {
-            gpu.queue.write_buffer(&self.bones, 0, bytemuck::cast_slice(&bones));
+        // FIGURE-WHY: a probe may keep the first frame's entries and bones.
+        if (!entries.is_empty() || !bones.is_empty()) && super::figure_why::FigureWhy::get().uploads_fine() {
+            if !entries.is_empty() {
+                gpu.queue.write_buffer(&self.entries, 0, bytemuck::cast_slice(&entries));
+                stats.upload_bytes += std::mem::size_of_val(entries.as_slice()) as u64;
+            }
+            if !bones.is_empty() {
+                gpu.queue.write_buffer(&self.bones, 0, bytemuck::cast_slice(&bones));
+                stats.upload_bytes += std::mem::size_of_val(bones.as_slice()) as u64;
+            }
         }
         let tips = life_tips
             .or_else(|| plant_pass.and_then(|p| p.core_buffers()).map(|(_, tips)| tips))
@@ -1224,6 +1239,7 @@ impl FinePass {
         let hidden_plants: std::collections::HashSet<u32> = self.scene.instances.iter().filter_map(|i| {
             match i.place { FinePlace::Plant { plant, .. } => plant, _ => None }
         }).collect();
+        let mut plant_cell_bytes = 0;
         let plant_cells = renderer.plant_drawn().filter(|_| !hidden_plants.is_empty() && life_tips.is_none()).map(|(list, _)| {
             let cells: Vec<[u32; 4]> = list.cells.iter().copied()
                 // Keep the same cell budget as the normal plant draw. This path has
@@ -1232,6 +1248,7 @@ impl FinePass {
                 .take(crate::plants::MAX_PLANT_CELLS).collect();
             let buffer = storage(gpu, "core plants without fine replacements", (cells.len() * 16) as u64);
             if !cells.is_empty() { gpu.queue.write_buffer(&buffer, 0, bytemuck::cast_slice(&cells)); }
+            plant_cell_bytes = std::mem::size_of_val(cells.as_slice()) as u64;
             (buffer, cells.len() as u32)
         });
         let quads = self.indexed.then(|| self.quads.clone());
@@ -1240,6 +1257,7 @@ impl FinePass {
         let mut hidden_plants: Vec<u32> = hidden_plants.into_iter().collect();
         hidden_plants.sort_unstable();
         self.stats.casters = sun.as_ref().map_or(0, |s| s.casters);
+        self.stats.upload_bytes += plant_cell_bytes;
         self.stats.cast_faces = sun.as_ref().map_or(0, |s| s.faces);
         casting_plants.sort_unstable();
         casting_plants.dedup();

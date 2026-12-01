@@ -463,6 +463,9 @@ def chorister():
 FG_POSES = {"rest": dict(drop=0.0, tuck=False), "hunker": dict(drop=0.17, tuck=True)}
 # the legs, front to back: (hip x, foot x), reference metres
 FG_LEGS = ((0.25, 0.33), (-0.03, -0.03), (-0.31, -0.33))
+# the shield's rim (its lower edge, its widest line) standing, reference metres over the
+# ground: the bake's leg row is the cells under it (`bake_voxel_models.LEG_ROW`)
+FG_RIM = 0.17
 
 
 def fg_leg_name(k, sy):
@@ -475,7 +478,7 @@ def frondgrazer(pose="rest"):
     tops = [(0.42, 0.20), (0.39, 0.26), (0.30, 0.35), (0.19, 0.375), (0.075, 0.345), (0.0, 0.31),
             (-0.09, 0.32), (-0.225, 0.35), (-0.315, 0.32), (-0.39, 0.23), (-0.42, 0.18)]
     tops = [(x, t - drop) for x, t in tops]
-    edge = 0.17 - drop                       # the shield's lower edge, its widest line
+    edge = FG_RIM - drop                     # the shield's lower edge, its widest line
     stations = []
     for x, top in tops:
         end = abs(x) > 0.4

@@ -2569,7 +2569,7 @@
    ]
   },
   "littershredder": {
-   "bytes": 206,
+   "bytes": 172,
    "bins": [
     {
      "length_m": 0.2362,
@@ -2581,40 +2581,40 @@
     },
     {
      "length_m": 0.3056,
-     "cells": 2
+     "cells": 1
     },
     {
      "length_m": 0.3403,
-     "cells": 3
+     "cells": 1
     },
     {
      "length_m": 0.375,
-     "cells": 3
+     "cells": 2
     }
    ]
   },
   "frondgrazer": {
-   "bytes": 429,
+   "bytes": 248,
    "bins": [
     {
      "length_m": 0.3481,
-     "cells": 3
+     "cells": 1
     },
     {
      "length_m": 0.4486,
-     "cells": 4
+     "cells": 2
     },
     {
      "length_m": 0.5491,
-     "cells": 12
+     "cells": 2
     },
     {
      "length_m": 0.6495,
-     "cells": 16
+     "cells": 3
     },
     {
      "length_m": 0.75,
-     "cells": 17
+     "cells": 9
     }
    ]
   },
@@ -2699,27 +2699,27 @@
    ]
   },
   "frondgrazer-hunker": {
-   "bytes": 316,
+   "bytes": 226,
    "bins": [
     {
      "length_m": 0.3481,
-     "cells": 3
+     "cells": 1
     },
     {
      "length_m": 0.4486,
-     "cells": 3
+     "cells": 2
     },
     {
      "length_m": 0.5491,
-     "cells": 7
+     "cells": 2
     },
     {
      "length_m": 0.6495,
-     "cells": 9
+     "cells": 3
     },
     {
      "length_m": 0.75,
-     "cells": 10
+     "cells": 6
     }
    ]
   },
