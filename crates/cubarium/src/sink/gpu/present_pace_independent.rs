@@ -491,3 +491,37 @@ fn release_before_on_or_after_the_cap_survives_back_to_back_refusals() {
         }
     }
 }
+
+#[test]
+fn a_fault_during_the_presenters_wait_reaches_hosted_error() {
+    use super::super::encode::tests::{Rig, config};
+    use super::super::{Offscreen, VoxelGpuSink, VoxelGpuSinkOptions};
+    let host = empty_host();
+    let rig = Rig::new(&config(cubarium_voxel::config::Topology::Ring));
+    let mut cfg = rig.cfg().clone();
+    cfg.lighting = crate::voxel::Lighting::Flat;
+    cfg.px_per_voxel = 4;
+    let proj = super::Projection::new(30., 4, 0, rig.world.config()).unwrap();
+    // Fault a private logical device; other hosts in this process can keep drawing.
+    let device = Arc::new(crate::sink::gpu::open_device().unwrap());
+    let options = VoxelGpuSinkOptions { target: crate::sink::gpu::GpuTargetKind::Headless, ..Default::default() };
+    let mut sink = VoxelGpuSink::build(&cfg, proj, options, Some(device.clone()), false, |_, _| Ok(Offscreen)).unwrap();
+    assert!(sink.stage_world(&rig.world, &rig.flora, &rig.fauna));
+    let shared = Arc::downgrade(&host.shared);
+    let lost = device.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    *host.shared.wait_probe.lock().unwrap() = Some(WaitProbe {
+        frame: true, action: Box::new(move |gpu| {
+            let shared = shared.upgrade().unwrap();
+            *shared.wait_probe.lock().unwrap() = Some(WaitProbe {
+                frame: false, action: Box::new(move |_| tx.send(()).unwrap()),
+            });
+            gpu.unwrap().queue.on_submitted_work_done(move || lost.fault("test frame loss"));
+        }),
+    });
+    host.shared.install(sink, proj, true, host.shared.warm_progress.begin()).unwrap();
+    host.shared.bell.ring();
+    rx.recv_timeout(Duration::from_secs(3)).expect("presenter left its faulted wait");
+    let expected = device.check_alive().unwrap_err().to_string();
+    assert!(host.error().is_some_and(|e| e.contains(&expected)), "missing {expected:?} in host error");
+}
