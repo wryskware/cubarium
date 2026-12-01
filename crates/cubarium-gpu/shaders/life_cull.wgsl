@@ -1,15 +1,16 @@
 // RF-SWITCH: the plant pass's cull under FEED_LIFE (`life_feed::LifeCull`). Each lap the view
-// sees gets the indices of the expansion's cells whose box can be in view, in the cells' own
+// sees gets the indices of the expansion's cells whose bounds can be in view, in the cells' own
 // order, and the indirect draw over them. `rcore_plant_feed.wgsl`'s `lifeCellOf` reads them.
 //
-// A cell's box is every place `rcPlantVert` can put its vertices (`plant_cull.rs` has the
+// A cell's bounds is every place `rcPlantVert` can put its vertices (`plant_cull.rs` has the
 // bound): y and z in the cell, x about its swayed centre `c.x + 0.5 + tip * weight` by the
 // larger of half a voxel and the drape cords' reach, widened by `margin`, then moved by the
-// lap's offset. A box with all eight corners outside one clip plane is wholly off screen; so
+// lap's offset. A bounds with all eight corners outside one clip plane is wholly off screen; so
 // is a cell drawn at size 0 (`plantScale`), which the vertex shader drops too.
 //
 // Three dispatches, then `life_scan.wgsl` between the first two:
-// - `cull_count`: one workgroup per block of 256 cells writes each lap's count of seen cells
+// - `cull_count`: reject whole 256-cell blocks per lap, then test their cells. Save the
+//   per-cell lap masks (two per word), and write each lap's count of seen cells
 //   in the block to `counts[lap * blocks + block]`;
 // - the scan turns `counts` into each block's first place (lap after lap: one list);
 // - `cull_write`: each seen cell to its place, in order; the first workgroup writes each
@@ -34,7 +35,7 @@ struct CullParams {
     hiddenN: u32,
     // RF-VRAM: the list's room in cells, after its head.
     listCap: u32,
-    _pad1: u32,
+    flatCull: u32,
     _pad2: u32,
 }
 
@@ -47,6 +48,15 @@ struct CullParams {
 @group(0) @binding(6) var<storage, read_write> args: array<u32>;
 // RF-SWITCH 4a: the slots the fine pass draws instead (ascending): none of their cells drawn.
 @group(0) @binding(7) var<storage, read> hidden: array<u32>;
+
+@group(0) @binding(8) var<storage, read_write> masks: array<u32>;
+
+// Integer bounds enclose the actual floating-point cell bounds, before the lap offset.
+var<workgroup> low: array<atomic<i32>, 3>;
+var<workgroup> high: array<atomic<i32>, 3>;
+var<workgroup> unbounded: atomic<u32>;
+var<workgroup> chunkSeen: array<u32, 16>;
+var<workgroup> activeLaps: u32;
 
 var<workgroup> tmp: array<u32, 256>;
 var<workgroup> sums: array<atomic<u32>, 16>;
@@ -64,7 +74,7 @@ fn cullScale(c: vec4<u32>) -> f32 {
     return select(s, 1.0 - s, (c.y & 0x80000u) != 0u);
 }
 
-// Whether any of the box `lo..hi` can be in the view's clip volume.
+// Whether any of the bounds `lo..hi` can be in the view's clip volume.
 fn inView(lo: vec3<f32>, hi: vec3<f32>) -> bool {
     var allOut = 63u;
     for (var i = 0u; i < 8u; i++) {
@@ -99,23 +109,53 @@ fn hiddenSlot(plant: u32) -> bool {
     return lo < cp.hiddenN && hidden[lo] == plant;
 }
 
-// Whether cell `c` can draw on lap `j`.
-fn seen(c: vec4<u32>, j: u32) -> bool {
-    if (cullScale(c) <= 0.0) { return false; }
+struct Bounds {
+    lo: vec3<f32>,
+    hi: vec3<f32>,
+    bounded: bool,
+}
+
+// The original per-cell bound with this frame's live sway and cord reach. Unbounded
+// tips stay visible. The chunk never uses integer conversion on an unbounded value.
+fn cellBounds(c: vec4<u32>) -> Bounds {
     let plant = c.y & 0x7FFFFu;
-    if (hiddenSlot(plant)) { return false; }
-    if (plant >= cp.slotCap) { return true; }
-    let tip = tips[plant];
-    // A tip that is not finite (or absurd) is not bounded: drawn.
-    if (!(abs(tip) < 1.0e30)) { return true; }
-    let p = vec3<f32>(f32(c.x & 4095u), f32((c.x >> 12u) & 1023u), f32(c.x >> 22u));
-    let w = f32(c.y >> 20u) / 4095.0;
-    let cx = p.x + 0.5 + tip * w;
-    let ex = max(cp.reach, 0.5) + cp.margin;
-    let off = cp.laps[j].xyz;
-    let lo = vec3(cx - ex, p.y - cp.margin, p.z - cp.margin) + off;
-    let hi = vec3(cx + ex, p.y + 1.0 + cp.margin, p.z + 1.0 + cp.margin) + off;
-    return inView(lo, hi);
+    var bounds: Bounds;
+    if (plant < cp.slotCap) {
+        let tip = tips[plant];
+        if (abs(tip) < 1.0e30) {
+            let p = vec3<f32>(f32(c.x & 4095u), f32((c.x >> 12u) & 1023u), f32(c.x >> 22u));
+            let w = f32(c.y >> 20u) / 4095.0;
+            let cx = p.x + 0.5 + tip * w;
+            let ex = max(cp.reach, 0.5) + cp.margin;
+            bounds.lo = vec3(cx - ex, p.y - cp.margin, p.z - cp.margin);
+            bounds.hi = vec3(cx + ex, p.y + 1.0 + cp.margin, p.z + 1.0 + cp.margin);
+            bounds.bounded = true;
+        }
+    }
+    return bounds;
+}
+
+fn seen(c: vec4<u32>, j: u32) -> bool {
+    if (cullScale(c) <= 0.0 || hiddenSlot(c.y & 0x7FFFFu)) { return false; }
+    let bounds = cellBounds(c);
+    return !bounds.bounded || inView(bounds.lo + cp.laps[j].xyz, bounds.hi + cp.laps[j].xyz);
+}
+
+// Bound each homogeneous component separately. For example every cell corner has
+// x <= clipHi.x and w <= clipHi.w, so clipHi.x < -clipHi.w rejects the entire block.
+// This remains conservative when x and w attain their extrema at different corners.
+fn chunkInView(lo: vec3<f32>, hi: vec3<f32>) -> bool {
+    var clipLo = vec4(3.4028234e38);
+    var clipHi = -clipLo;
+    for (var i = 0u; i < 8u; i++) {
+        let p = select(lo, hi, (vec3(i) & vec3(1u, 2u, 4u)) != vec3(0u));
+        let clip = cp.viewProj * vec4(p, 1.0);
+        clipLo = min(clipLo, clip);
+        clipHi = max(clipHi, clip);
+    }
+    return !(clipHi.x < -clipHi.w || clipLo.x > clipHi.w ||
+             clipHi.y < -clipHi.w || clipLo.y > clipHi.w ||
+             clipHi.z < 0.0 || clipLo.z > clipHi.w);
 }
 
 // The workgroup's inclusive scan of `v` (Hillis–Steele).
@@ -166,12 +206,51 @@ fn cellOf(b: u32, li: u32, c: ptr<function, vec4<u32>>, address: ptr<function,u3
 fn cull_count(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) li: u32) {
     let b = wg.x;
     if (li < CULL_LAPS) { atomicStore(&sums[li], 0u); }
+    if (li < 3u) {
+        atomicStore(&low[li], 2147483647);
+        atomicStore(&high[li], -2147483647);
+    }
+    if (li == 0u) { atomicStore(&unbounded, 0u); }
     workgroupBarrier();
     var c: vec4<u32>;
     var address = 0u;
     let live = cellOf(b, li, &c, &address);
-    for (var j = 0u; j < cp.nLaps; j++) {
-        if (live && seen(c, j)) { atomicAdd(&sums[j], 1u); }
+    if (cp.flatCull != 0u) {
+        for (var j = 0u; j < cp.nLaps; j++) {
+            if (live && seen(c, j)) { atomicAdd(&sums[j], 1u); }
+        }
+    } else {
+        let eligible = live && !(cullScale(c) <= 0.0) && !hiddenSlot(c.y & 0x7FFFFu);
+        var bounds: Bounds;
+        if (eligible) {
+            bounds = cellBounds(c);
+            // Below 2^23 both rounded endpoints are representable as integers and f32s.
+            if (bounds.bounded && all(abs(bounds.lo) < vec3(8388608.0)) && all(abs(bounds.hi) < vec3(8388608.0))) {
+                for (var k = 0u; k < 3u; k++) {
+                    atomicMin(&low[k], i32(floor(bounds.lo[k])));
+                    atomicMax(&high[k], i32(ceil(bounds.hi[k])));
+                }
+            } else { atomicStore(&unbounded, 1u); }
+        }
+        workgroupBarrier();
+        if (li < cp.nLaps) {
+            let lo = vec3<f32>(f32(atomicLoad(&low[0])), f32(atomicLoad(&low[1])), f32(atomicLoad(&low[2])));
+            let hi = vec3<f32>(f32(atomicLoad(&high[0])), f32(atomicLoad(&high[1])), f32(atomicLoad(&high[2])));
+            let off = cp.laps[li].xyz;
+            chunkSeen[li] = u32(atomicLoad(&unbounded) != 0u || (lo.x <= hi.x && chunkInView(lo + off, hi + off)));
+        }
+        workgroupBarrier();
+        var mask = 0u;
+        for (var j = 0u; j < cp.nLaps; j++) {
+            let off = cp.laps[j].xyz;
+            if (eligible && chunkSeen[j] != 0u && (!bounds.bounded || inView(bounds.lo + off, bounds.hi + off))) {
+                mask |= 1u << j;
+                atomicAdd(&sums[j], 1u);
+            }
+        }
+        tmp[li] = mask;
+        workgroupBarrier();
+        if (li < 128u) { masks[b * 128u + li] = tmp[2u * li] | (tmp[2u * li + 1u] << 16u); }
     }
     workgroupBarrier();
     if (li < cp.nLaps) { counts[li * cp.blocks + b] = atomicLoad(&sums[li]); }
@@ -183,13 +262,35 @@ fn cull_write(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_in
     // The scan put the grand total at `counts[nLaps * blocks]`: lap j's cells end where lap
     // j + 1's begin. RF-VRAM: past the list's room, no list: every lap draws every cell.
     let fits = counts[cp.nLaps * cp.blocks] <= cp.listCap;
-    var c: vec4<u32>;
-    var address = 0u;
-    let live = cellOf(b, li, &c, &address);
-    for (var j = 0u; j < cp.nLaps; j++) {
-        let v = u32(live && seen(c, j));
-        let at = inclusive(li, v) - v;
-        if (v != 0u && fits) { list[CULL_LAPS + counts[j * cp.blocks + b] + at] = address; }
+    if (li == 0u) {
+        var laps = 0u;
+        for (var j = 0u; j < cp.nLaps; j++) {
+            let k = j * cp.blocks + b;
+            if (fits && counts[k + 1u] > counts[k]) { laps |= 1u << j; }
+        }
+        activeLaps = laps;
+    }
+    let laps = workgroupUniformLoad(&activeLaps);
+    if (cp.flatCull != 0u) {
+        var c: vec4<u32>;
+        var address = 0u;
+        let live = cellOf(b, li, &c, &address);
+        for (var j = 0u; j < cp.nLaps; j++) {
+            let v = u32(live && seen(c, j));
+            let at = inclusive(li, v) - v;
+            if (v != 0u && fits) { list[CULL_LAPS + counts[j * cp.blocks + b] + at] = address; }
+        }
+    } else if (laps != 0u) {
+        let mask = (masks[b * 128u + li / 2u] >> ((li & 1u) * 16u)) & 65535u;
+        var address = 0u;
+        if (mask != 0u) { address = liveCell(b * 256u + li, cp.slotCap); }
+        for (var j = 0u; j < cp.nLaps; j++) {
+            if ((laps & (1u << j)) != 0u) {
+                let v = (mask >> j) & 1u;
+                let at = inclusive(li, v) - v;
+                if (v != 0u) { list[CULL_LAPS + counts[j * cp.blocks + b] + at] = address; }
+            }
+        }
     }
     if (b == 0u && li < cp.nLaps) {
         let first = counts[li * cp.blocks];

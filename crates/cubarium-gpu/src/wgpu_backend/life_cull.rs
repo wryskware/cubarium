@@ -61,7 +61,8 @@ struct CullParams {
     hidden_n: u32,
     /// RF-VRAM: the list's room in cells, after its head.
     list_cap: u32,
-    _pad: [u32; 2],
+    flat: u32,
+    _pad: u32,
 }
 
 /// What one [`LifeCull::record`] gives the plant pass: the list (its head, one first place a
@@ -100,6 +101,8 @@ pub struct LifeCull {
     /// RF-SWITCH 4a: the slots the fine pass draws instead, and the room for them.
     hidden: wgpu::Buffer,
     hidden_cap: u64,
+    masks: wgpu::Buffer,
+    flat: bool,
     force_overflow: bool,
     groups: Option<CullGroups>,
 }
@@ -143,6 +146,8 @@ impl LifeCull {
             hidden: storage(gpu, "life cull hidden slots", 16, wgpu::BufferUsages::empty()),
             hidden_cap: 4,
             groups: None,
+            masks: storage(gpu, "plant visibility lap masks", 16, wgpu::BufferUsages::empty()),
+            flat: std::env::var_os("CUBARIUM_PLANT_BENCH_FLAT_CULL").is_some(),
             force_overflow: std::env::var_os("CUBARIUM_PLANT_BENCH_OVERFLOW").is_some(),
         }
     }
@@ -183,6 +188,11 @@ impl LifeCull {
         let cap = (out.cells.size() / 16).min(u64::from(u32::MAX)) as u32;
         let blocks = cap.div_ceil(BLOCK).max(1);
         let n = laps.len() as u32 * blocks;
+        let mask_bytes = u64::from(blocks) * u64::from(BLOCK) * 2;
+        if !self.flat && mask_bytes > self.masks.size() {
+            self.groups = None;
+            self.masks = storage(gpu, "plant visibility lap masks", mask_bytes, wgpu::BufferUsages::empty());
+        }
         if n + 1 > self.counts_cap {
             self.groups = None;
             self.counts_cap = (n + 1).next_power_of_two();
@@ -214,7 +224,8 @@ impl LifeCull {
             grow: draw.grow_s,
             hidden_n: hidden.len() as u32,
             list_cap: if self.force_overflow { 0 } else { self.list_cap.min(u64::from(u32::MAX)) as u32 },
-            _pad: [0; 2],
+            flat: u32::from(self.flat),
+            _pad: 0,
         };
         if hidden.len() as u64 > self.hidden_cap {
             self.groups = None;
@@ -243,6 +254,7 @@ impl LifeCull {
                 (3, &out.offsets),
                 (4, &self.counts),
                 (7, &self.hidden),
+                (8, &self.masks),
             ];
             let count = bind(gpu, &self.count, "life cull count", &entries);
             let mut all = entries.to_vec();
