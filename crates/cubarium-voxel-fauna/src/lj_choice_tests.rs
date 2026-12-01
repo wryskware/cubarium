@@ -307,3 +307,107 @@ fn recovery_ride_meal_and_egg_bank_continue_byte_for_byte() {
         assert_eq!(f.ledger.eggs_laid, 2);
     }
 }
+
+fn carrion(flora: &mut Flora, site: Site) {
+    use cubarium_voxel_flora::{Carcass, Deposit, DepositKind};
+    assert!(flora.deposit(site, Deposit { kind: DepositKind::Carrion, organic: 1.0, mineral: 0.125, energy: 2.0 }));
+    assert!(flora.lay_carcass(site, Carcass { lineage: Founder::Blind.index() as u8, heading_rad: 0.0, organic: 1.0 }));
+}
+
+#[test]
+fn perception_boundary_and_gut_flow_converge_at_breeding_size() {
+    use crate::{Food, perception};
+    use cubarium_voxel_flora::Taken;
+    let w = clock_off(616);
+    let mut c = hunting_config();
+    c.hunt.carcass_scan_m = 4.0;
+    c.hatchling_carcass_range_fraction = 0.25;
+    c.hatchling_carrion_throughput_fraction = 0.5;
+    let meat = Food::Carrion.index();
+    let p = &mut c.founders[LJ.index()];
+    p.core.body_min = 0.125;
+    p.core.birth_body = 0.625;
+    p.gut.mass_exponent = 1.0; // no allometric scaling of throughput per unit of body
+    p.gut.digestion_s[meat] = 4.0 * DT;
+    let mut f = Fauna::new(c);
+    let mut plants = Flora::new(FloraConfig::default());
+    let site = Site { x: 32, ..EGG };
+    carrion(&mut plants, site);
+    let id = introduce(&mut f, &w, LJ, StartingStores::FULL);
+    for growth in [0.0_f64, 0.25, 0.5, 0.75, 1023.0/1024.0, 1.0, 1.25] {
+        let filled = growth.min(1.0);
+        let radius = 1.0 + 3.0 * filled;
+        {
+            let mut a = f.body_mut(id);
+            a.body = 0.125 + 0.5 * growth;
+            a.reserve = 0.0;
+            a.stomach.pools[meat] = Taken { organic: 0.01, mineral: 0.002, energy: 0.02 };
+        }
+        for (offset, visible) in [(0.0, true), (1.0/4096.0, false)] {
+            place(&mut f, id, 32.5 * VOXEL_M - radius - offset, 6.5 * VOXEL_M, EAST);
+            f.lane(|cx| perception::refresh(cx, 0, &w.view(), &plants.view(), None,
+                perception::Want { carcasses: true, ..Default::default() }));
+            assert_eq!(f.percept(id).unwrap().carcass_sites().any(|s| s == site), visible, "growth {growth}, offset {offset}");
+        }
+        f.in_stage(|c,b| maintenance::digest(c,b,1));
+        // A quarter of a full-speed meal per tick. Juvenile efficiency starts at half.
+        close(0.01 - animal(&f, id).stomach.pools[meat].organic, 0.01 / 4.0 * (0.5 + 0.5 * filled));
+    }
+}
+
+#[test]
+fn a_fresh_free_hatchling_lives_on_its_yolk_then_needs_a_meal() {
+    use crate::{Departure, Food};
+    for fed in [false, true] {
+        let w = clock_off(617);
+        let mut c = hunting_config();
+        c.life.ecological_day_s = 16.0 * DT;
+        c.hatch_chance_per_dusk = 1.0;
+        c.parasite_switch_give_up_s = DT;
+        let p = &mut c.founders[LJ.index()];
+        p.core.body_min = 0.105;
+        p.core.reproduction.egg_organic = 0.125;
+        p.core.maintenance_per_s = 0.07 / c.life.ecological_day_s;
+        p.motor_respiration_per_s = 0.0;
+        p.core.reserve_cap = 0.6;
+        p.core.growth_reserve_floor = 0.4; // 0.0252 buffer, above the 0.020 yolk
+        p.core.growth_max_per_s = 0.01 / DT;
+        p.gut.bite_per_body_s = 0.5 / DT;
+        p.gut.digestion_s[Food::Carrion.index()] = 2.0 * DT;
+        let mut f = Fauna::new(c);
+        let mut plants = Flora::new(FloraConfig::default());
+        bury(&mut f, &w);
+        f.tick = 10;
+        wake_egg(&mut f);
+        let ids = dusk(&mut f, &w, &mut plants);
+        assert_eq!(ids.len(), 1);
+        let id = ids[0];
+        let a = animal(&f, id);
+        close(a.reserve, 0.020);
+        assert!(a.attached.is_none());
+        if fed {
+            let g = f.config().founder(LJ).body_at(a.body);
+            let (x, z) = crate::body::mouth_columns(&w.view(), &a.pose, &g)[0];
+            carrion(&mut plants, Site { x: x as u32, z, ..EGG });
+            assert!(crate::hunt::mouth_on_carcass(&plants.view(), &w.view(), &a, &g));
+        }
+        f.set_controller(id, crate::controller::heuristic(LJ, f.config().teachers));
+        // 0.020 / (0.105 * 0.07) = 2.721 awake days. At 16 ticks/day, the
+        // reserve covers 43 complete ticks. Tick 44 first consumes structure.
+        for t in 1..=64 {
+            f.step_with(&w, &mut plants, 1);
+            if !fed && t == 44 {
+                assert!(f.view().animal(id).is_none());
+                assert_eq!(f.ledger.departed_founder(LJ, Departure::Starved), 1);
+                assert_eq!(f.ledger.eaten_carrion_by_founder[LJ.index()], 0.0);
+                break;
+            }
+            assert!(f.view().animal(id).is_some(), "fed={fed}, tick {t}");
+        }
+        if fed {
+            assert!(f.ledger.eaten_carrion_by_founder[LJ.index()] > 0.0);
+            assert!(animal(&f, id).body > 0.105);
+            assert_eq!(f.ledger.departed_founder(LJ, Departure::Starved), 0);
+        }
+    }
+}
