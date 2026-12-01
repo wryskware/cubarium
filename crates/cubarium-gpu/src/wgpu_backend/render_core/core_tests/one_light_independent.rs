@@ -420,7 +420,7 @@ fn translation_case(rig: &mut Rig, sun: SunPath, make: &dyn Fn(&Rig) -> RenderCo
     let height = size.1 as f32 / (4.0 * texel_px);
     let mut problems = Vec::new();
     let mut first: Option<(CoreView, CoreLook, Pic)> = None;
-    for (what, yaw, pitch) in [("straight down", 90.0f32, 90.0f32), ("oblique", 30.0, 45.0), ("oblique, the far side", 210.0, 45.0)] {
+    for (what, yaw, pitch) in [("straight down", 90.0f32, 90.0f32), ("oblique", 90.0, 36.869896), ("oblique, the far side", 270.0, 36.869896)] {
         for samples in [4u32, 8] {
             let look = look(samples, sun);
             let focus = [20.03125, 3.0, 12.046875];
@@ -482,6 +482,83 @@ fn moving_the_camera_by_whole_pixels_moves_the_shadow_edge_exchange_with_it() {
     let p = one_light_params(0.8);
     let Some(mut rig) = open_rig(p.clone(), &VoxelTextures::empty(p.s, p.rise)) else { return };
     translation_case(&mut rig, SunPath::March, &|r: &Rig| r.core(), 0.5);
+}
+
+/// A wall of height six above a flat floor casts one straight shadow. Its outer
+/// edge is the top of the wall projected along the sun ray onto the floor. Use
+/// that construction to select a strip of uniform soil, and the exact picture's
+/// dark and bright plateaus to locate its half-intensity crossing in each row.
+#[test]
+fn shadow_edges_move_at_most_half_the_projected_face() {
+    let size = (63, 31);
+    for slope in [-0.72f32, 0.78] {
+        let mut p = one_light_params(0.8);
+        p.sun = [0.0, 1.0, -slope];
+        p.effects.ao = false;
+        let Some(mut rig) = open_rig(p.clone(), &VoxelTextures::empty(p.s, p.rise)) else { return };
+        let mut wall = Scene::empty().floor();
+        for x in 0..W {
+            for y in 2..8 { wall.solid(x, y, 12, 2); }
+        }
+        rig.load(&wall);
+        let mut core = rig.core();
+        core.set_counting(&rig.gpu, true);
+        let edge_z = (if slope > 0.0 { 13.0 } else { 12.0 }) + 6.0 * slope;
+        for (yaw, pitch) in [(90.0, 90.0), (270.0, 90.0), (65.0, 60.0), (245.0, 60.0)] {
+            for px in [0.5, 0.8, 1.25] {
+                let view = parallel([20.0, 2.0, edge_z], yaw, pitch, size.1 as f32 / (4.0 * px), size, [0.1875, 0.3125]);
+                let floor_z = |x, y| {
+                    let (o, d) = view.rays.at([x, y]);
+                    o[2] + (2.0 - o[1]) * d[2] / d[1]
+                };
+                // Gradient of floor z per screen pixel. The perpendicular distance
+                // between the two projected z-edges of a unit floor face is 1/|grad|.
+                let z0 = floor_z(0.5, 0.5);
+                let grad = (floor_z(1.5, 0.5) - z0).hypot(floor_z(0.5, 1.5) - z0);
+                let half_face_px = 0.5 / grad;
+                for samples in [4, 8] {
+                    let mut look = look(samples, SunPath::March);
+                    look.edges = EdgeRules::Off;
+                    let old = draw(&rig, &mut core, &view, look, size, Rule::Old);
+                    let new = draw(&rig, &mut core, &view, look, size, Rule::New);
+                    assert!(old.surface == new.surface, "pick words at {px} px");
+                    if px >= 1.0 {
+                        assert!(new.rgba == old.rgba && new.lin == old.lin, "close view changed");
+                        continue;
+                    }
+                    for y in 0..size.1 {
+                        let mut strip: Vec<_> = (0..size.0).map(|x| {
+                            let i = (y * size.0 + x) as usize;
+                            let distance = (floor_z(x as f32 + 0.5, y as f32 + 0.5) - edge_z) * slope.signum();
+                            (distance, old.lin[i][1], new.lin[i][1])
+                        }).filter(|q| q.0.abs() <= 2.0).collect();
+                        strip.sort_by(|a,b| a.0.total_cmp(&b.0));
+                        let dark = strip.first().unwrap();
+                        let light = strip.last().unwrap();
+                        assert!(dark.0 < -1.0 && light.0 > 1.0 && light.1 - dark.1 > 0.03,
+                            "missing exact plateaus at {yaw}/{pitch}, slope {slope}, row {y}: {dark:?}, {light:?}");
+                        let half = (dark.1 + light.1) * 0.5;
+                        let crossing = |new_rule| {
+                            let mut hits = strip.windows(2).filter_map(|w| {
+                                let [a,b] = [w[0], w[1]];
+                                let (v,u) = if new_rule { (a.2,b.2) } else { (a.1,b.1) };
+                                (v < half && u >= half).then(|| a.0 + (b.0-a.0)*(half-v)/(u-v))
+                            });
+                            let z = hits.next().expect("missing shadow edge");
+                            assert!(hits.next().is_none(), "extra shadow edge");
+                            z
+                        };
+                        let shift = (crossing(true) - crossing(false)).abs() / grad;
+                        if shift > half_face_px {
+                            save_pair(&format!("edge-{slope}-{yaw}-{px}-{samples}"), ("exact", &old), ("face", &new));
+                            panic!("{samples}x, slope {slope}, yaw {yaw}, pitch {pitch}, {px} px, row {y}: edge moved {shift} px, bound {half_face_px} px");
+                        }
+                    }
+                }
+            }
+        }
+        rig.no_errors();
+    }
 }
 
 /// One light per face, steady under sub-pixel motion: straight down at 0.8 px a texel (one
@@ -852,6 +929,45 @@ fn a_frame_owes_nothing_to_the_frame_before_it() {
         }
     }
     assert!(problems.is_empty(), "{}", problems.join("\n"));
+    rig.no_errors();
+}
+
+/// A first draw after reattachment must equal the same draw on unused targets.
+#[test]
+fn resizing_and_replacing_the_ground_keeps_only_current_exchange_inputs() {
+    let p = one_light_params(0.8);
+    let Some(mut rig) = open_rig(p.clone(), &speck_atlas(&p)) else { return };
+    let mut core = rig.core();
+    core.set_counting(&rig.gpu, true);
+    for samples in [1, 4, 8] {
+        for (size, scene, px) in [
+            ((61, 43), busy_scene(), 0.5),
+            ((35, 27), wall_scene(), 0.72),
+            ((35, 27), busy_scene(), 0.5),
+            ((61, 43), Scene::empty().floor(), 1.25),
+            ((61, 43), wall_scene(), 0.5),
+        ] {
+            rig.load(&scene);
+            let look = look(samples, SunPath::March);
+            let view = down([20.03125, 2.0, 14.046875], px, size, [0.0; 2]);
+            let first = draw(&rig, &mut core, &view, look, size, Rule::New);
+            let mut unused = rig.core();
+            unused.set_counting(&rig.gpu, true);
+            let fresh = draw(&rig, &mut unused, &view, look, size, Rule::New);
+            let old = draw(&rig, &mut unused, &view, look, size, Rule::Old);
+            assert!(first.surface == old.surface && first.surface == fresh.surface);
+            if first.rgba != fresh.rgba || first.lin != fresh.lin {
+                save_pair(&format!("resize-{samples}-{}x{}-{px}", size.0, size.1), ("reused", &first), ("fresh", &fresh));
+                panic!("{samples}x {size:?}, {px} px: {} changed pixels", differing_px(&first, &fresh));
+            }
+            assert_eq!(first.counts.one_light_blend, 0);
+            assert_eq!(first.counts.one_light_mixed, fresh.counts.one_light_mixed);
+            if samples > 1 && px < 0.8 {
+                assert!(first.counts.one_light_mixed > 0, "shadow exchange was not exercised");
+            }
+            if samples == 1 || px >= 1.0 { assert!(old.rgba == first.rgba); }
+        }
+    }
     rig.no_errors();
 }
 
