@@ -538,6 +538,8 @@ pub const ROLE_LEAF: u8 = 2;
 pub const ROLE_DRAPE: u8 = 3;
 /// A baked model's accent (bloom, fruit): opaque and untextured.
 pub const ROLE_ACCENT: u8 = 4;
+/// An untextured crown mark with no plant-pass instance, such as a plain latticevine cell.
+pub const ROLE_VINE_MARK: u8 = 5;
 
 /// Every face texture at one level of detail, as one `R8G8B8A8_UNORM` atlas uploaded once.
 ///

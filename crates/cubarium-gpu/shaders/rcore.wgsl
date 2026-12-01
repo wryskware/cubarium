@@ -859,8 +859,15 @@ fn rcSolidFace(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace, d: vec3<f32>
 fn drawnCell(p: i32) -> bool { return isBlockPart(p) || p == SPROUT; }
 
 // A dry plant cell the plant pass draws (`plantHidden`'s rule, by the look's flag); under
-// FEED_LIFE every plant cell, wet or dry: the plant pass draws them all, under the water.
-fn rcPassed(v: vec4<u32>) -> bool { return PLANTS_PASSED && (v.g == 0u || FEED_LIFE) && plantBlockPart(partOf(v)); }
+// FEED_LIFE it also draws wet plant instances. Plain vine marks have no instance and
+// still use the crown glyph here and in the mesh primary.
+fn rcPassed(v: vec4<u32>) -> bool {
+    if (!PLANTS_PASSED || !plantBlockPart(partOf(v))) { return false; }
+    if (!FEED_LIFE) { return v.g == 0u; }
+    // life_feed::PLANT_ROLE_BASE: the final five slots belong to plant instances.
+    // The remaining slots are the mark palette, including voxel::ROLE_VINE_MARK (5).
+    return v.a >= 251u || i32(stylePigment(0, v).a + 0.5) != 5;
+}
 
 // Whether the glyph draws this texel: `rcGlyphFace`'s hole tests alone, for the walk.
 fn rcGlyphOpaque(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace) -> bool {
