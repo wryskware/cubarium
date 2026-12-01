@@ -259,9 +259,8 @@ fn advance(load: &Path, stops: &[Stop], prefix: &Path, threads: usize) -> Result
         prepared.world,
         prepared.flora,
         prepared.fauna,
-        exec.sim_config(),
+        prepared.exec.sim_config(),
     );
-    create::open_closed_outlet(&mut sim);
     let mut step_time = Duration::ZERO;
     let mut steps = 0u64;
     let mut report = Instant::now();

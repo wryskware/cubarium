@@ -1056,7 +1056,7 @@ pub struct Perch {
 /// climbing latticevine"): one side of one wall column whose latticevine cover runs from
 /// the foot to within reach of the lip, with a support face on top. Derived from the
 /// terrain and the cover ([`Fauna::ledges`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Ledge {
     /// The lowest covered face on the wall: its column and side.
     pub face: cubarium_voxel_flora::Face,
@@ -5194,6 +5194,11 @@ impl Fauna {
         let core = self.core_mut();
         core.scent.adopt_loaded(view);
         core.maps.water.bind_loaded(view);
+        if let Some(routes) = core.saved_routes.take() {
+            routes.restore(core, view);
+            return;
+        }
+        if std::mem::take(&mut core.loaded_without_routes) { return; }
         self.warm_routes(view, &walking);
         for f in Founder::ALL {
             if seen[f.index()] {
@@ -5566,9 +5571,8 @@ pub struct FaunaCore {
     #[serde(skip)]
     pack_events: Vec<PackEvent>,
     /// The open air a flyer's egg site must reach ([`flight::OpenAir`]) and the tick it was
-    /// built, refreshed after [`Flight::egg_air_refresh_s`]. Derived from the terrain, so
-    /// not saved.
-    #[serde(skip)]
+    /// built, retained until [`Flight::egg_air_refresh_s`] elapses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     open_air: Option<(u64, std::sync::Arc<flight::OpenAir>)>,
     /// Per lineage ([`Founder::index`]): its walking route graph, kept current
     /// ([`RouteCache`], ROUTE-GRAPH). Derived from the world, so not saved.
@@ -5583,8 +5587,12 @@ pub struct FaunaCore {
     /// layer) tick of its last read. Derived from the world, so not saved.
     #[serde(skip)]
     route_water: Option<RouteWaterCache>,
+    #[serde(skip)]
+    saved_routes: Option<Box<encounter::route_history::RouteHistory>>,
+    #[serde(skip)]
+    loaded_without_routes: bool,
     /// FAUNA-MAPS M3: the (world, layer) tick a lineage last took its turn to re-resolve its
-    /// deep nodes against a newer water read (one lineage a tick). Derived: not saved.
+    /// deep nodes against a newer water read (one lineage a tick). Saved in the route history.
     #[serde(skip)]
     route_resolved: Option<(u64, u64)>,
     /// ROUTE-GRAPH's readout: what keeping the walking graphs current cost
@@ -5670,9 +5678,8 @@ pub struct FaunaCore {
     #[serde(skip)]
     pub(crate) herd_tally: [HerdTally; Founder::COUNT],
     /// ROOSTS (backlog §12): the latticevine ledges a glider may roost on ([`Ledge`]) and
-    /// the tick they were read, re-read at the teachers' `route_refresh_s`. Derived from the
-    /// terrain and the cover: not saved.
-    #[serde(skip)]
+    /// the tick they were read, retained until the teachers' `route_refresh_s` elapses.
+    #[serde(default, skip_serializing_if = "no_sampled_ledges")]
     pub(crate) ledges: (Option<u64>, Vec<Ledge>),
     /// FAUNA-MAPS: the shared maps behind the searches ([`maps`]), built at the controller
     /// stage's warm-up. Water facts and their read clocks survive a load.
@@ -6040,6 +6047,10 @@ pub(crate) struct RouteCache {
     /// The deep nodes and graph (with its `shaped` twin) before the last change, brought back
     /// when the water does.
     prev: Option<(Vec<u32>, std::sync::Arc<encounter::RouteGraph>, Option<std::sync::Arc<encounter::RouteGraph>>)>,
+}
+
+fn no_sampled_ledges(ledges: &(Option<u64>, Vec<Ledge>)) -> bool {
+    ledges.0.is_none()
 }
 
 impl RouteCache {
@@ -6584,6 +6595,7 @@ impl FaunaCore {
     }
 
     pub(crate) fn routes(&mut self, view: &VoxelView<'_>, founder: Founder) -> std::sync::Arc<encounter::RouteGraph> {
+        if let Some(saved) = self.saved_routes.take() { saved.restore(self, view); }
         let now = (view.tick, self.tick);
         let Some(key) = view.solid_cache_key() else {
             let phys = *self.config.founder(founder);
@@ -7397,6 +7409,8 @@ impl FaunaCore {
             route_field_check: false,
             route_export: RouteExport::default(),
             route_water: None,
+            saved_routes: None,
+            loaded_without_routes: false,
             route_resolved: None,
             open_air: None,
             pack_paths: FxHashMap::default(),

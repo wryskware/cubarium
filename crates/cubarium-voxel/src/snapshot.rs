@@ -133,7 +133,17 @@ pub(crate) struct State {
     pub(crate) lake_datum_y: Option<u32>,
     #[serde(deserialize_with = "de_pipes")]
     pub(crate) pipe_flow: crate::water::PipeFlow,
+    #[serde(default)]
+    wall_clock_s: Option<f64>,
+    #[serde(default = "live_water_every")]
+    pub(crate) water_every: u32,
+    #[serde(default)]
+    pub(crate) terrain_log: crate::edit_log::TerrainLog,
+    #[serde(default)]
+    sleep: Option<cubarium_rules::water::sleep::History>,
 }
+
+fn live_water_every() -> u32 { 1 }
 
 /// [`State`] as a save writes it, borrowed from the world.
 #[derive(Serialize)]
@@ -158,6 +168,10 @@ struct StateOut<'a> {
     lake_drain: &'a Vec<(u32, u32, u32)>,
     lake_datum_y: Option<u32>,
     pipe_flow: PipesOut<'a>,
+    wall_clock_s: Option<f64>,
+    water_every: u32,
+    terrain_log: &'a crate::edit_log::TerrainLog,
+    sleep: Option<cubarium_rules::water::sleep::History>,
 }
 
 impl<'a> StateOut<'a> {
@@ -179,6 +193,10 @@ impl<'a> StateOut<'a> {
             spring_cell: w.spring_cell,
             lake_drain: &w.lake_drain,
             lake_datum_y: w.lake_datum_y,
+            wall_clock_s: w.weather.wall_clock_s,
+            water_every: w.water_every,
+            terrain_log: &w.solid_log,
+            sleep: w.sleep_history(),
             pipe_flow: PipesOut { x: &w.pipe_flow.x, z: &w.pipe_flow.z, speed: w.pipe_flow.speed },
         }
     }
@@ -353,6 +371,10 @@ pub mod v29 {
             spring_cell: p.spring_cell,
             lake_drain: p.lake_drain,
             lake_datum_y: p.lake_datum_y,
+            wall_clock_s: None,
+            water_every: 1,
+            terrain_log: Default::default(),
+            sleep: None,
             pipe_flow: crate::water::PipeFlow::Cpu(crate::water::PipeValues { x, z, speed }),
         };
         Ok((env.config, state))
@@ -423,6 +445,8 @@ struct EnvelopeOut<'a> {
     schema: u32,
     #[serde(with = "serde_bytes")]
     config: Vec<u8>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    explicit_retired: Vec<String>,
     world: StateOut<'a>,
 }
 
@@ -431,6 +455,8 @@ struct EnvelopeIn {
     #[serde(rename = "schema")]
     _schema: u32,
     config: serde_bytes::ByteBuf,
+    #[serde(default)]
+    explicit_retired: Vec<String>,
     world: State,
 }
 
@@ -438,6 +464,7 @@ pub fn encode(world: &World) -> Vec<u8> {
     crate::statecodec::encode(&EnvelopeOut {
         schema: SCHEMA,
         config: crate::savedoc::to_doc(&world.config),
+        explicit_retired: crate::savedoc::explicit_retired(&world.config, &Config::default(), crate::registry::world()),
         world: StateOut::of(world),
     })
 }
@@ -456,6 +483,7 @@ pub fn cold_copy(world: &World) -> World {
         atmosphere_m3: w.atmosphere_m3,
         cloud_m3: w.cloud_m3,
         reservoir_m3: w.reservoir_m3,
+        wall_clock_s: w.weather.wall_clock_s,
         weather: w.weather,
         outlet_open: w.outlet_open,
         tick: w.tick,
@@ -465,6 +493,9 @@ pub fn cold_copy(world: &World) -> World {
         spring_cell: w.spring_cell,
         lake_drain: w.lake_drain,
         lake_datum_y: w.lake_datum_y,
+        water_every: w.water_every,
+        terrain_log: Default::default(),
+        sleep: None,
         pipe_flow: w.pipe_flow,
     };
     World::from_state(w.config, state)
@@ -591,7 +622,7 @@ pub fn decode(bytes: &[u8]) -> anyhow::Result<World> {
     let decoded = crate::savefile::decompress(bytes)
         .context("a damaged voxel world file: its compression does not decode")?;
     let bytes = decoded.as_ref();
-    let (doc, state) = match head(bytes)
+    let (doc, mut state, explicit) = match head(bytes)
         .context("not a voxel world snapshot (a damaged file, or not a world at all)")?
     {
         Head::Named(SCHEMA) => {
@@ -601,9 +632,12 @@ pub fn decode(bytes: &[u8]) -> anyhow::Result<World> {
                      build that changed what the state holds without a default or a bump)"
                 )
             })?;
-            (env.config.into_vec(), env.world)
+            (env.config.into_vec(), env.world, env.explicit_retired)
         }
-        Head::Positional(v29::SCHEMA) => v29::read(bytes)?,
+        Head::Positional(v29::SCHEMA) => {
+            let (doc, state) = v29::read(bytes)?;
+            (doc, state, Vec::new())
+        }
         Head::Named(found) | Head::Positional(found) => {
             return Err(SchemaMismatch { found, expected: SCHEMA }.into());
         }
@@ -612,13 +646,14 @@ pub fn decode(bytes: &[u8]) -> anyhow::Result<World> {
         crate::savedoc::from_doc_skipping(&doc, &Config::default(), crate::config::SKIPPED_FIELDS)
             .context("the voxel world snapshot's config")?;
     crate::savedoc::note_ignored("voxel world", &ignored);
-    // SAVE-DEFAULTS: a knob at a retired default takes its current one. A world knob with
-    // retired defaults is one a loaded world takes changed (`World::loaded_knob_admitted`),
-    // and the solver's sleep cache is never saved, so the world below starts afresh under it
-    // as `World::set_loaded_knob` would leave it.
-    let (config, moved) = crate::savedoc::take_new_defaults(config, &Config::default(), crate::registry::world())
+    // A migrated water knob starts awake, like the equivalent live edit.
+    let (config, moved) = crate::savedoc::take_snapshot_defaults(config, &Config::default(), crate::registry::world(), &explicit)
         .context("the voxel world snapshot's config")?;
     crate::savedoc::note_moved("voxel world", &moved);
+    anyhow::ensure!(state.water_every > 0, "invalid water_every in world snapshot");
+    anyhow::ensure!(state.terrain_log.valid(state.material.len(), state.terrain_version), "invalid terrain edit history");
+    state.weather.wall_clock_s = state.wall_clock_s;
+    let history = state.sleep.take();
     let mut world = World::from_state(config, state);
     world
         .validate_loaded()
@@ -626,6 +661,9 @@ pub fn decode(bytes: &[u8]) -> anyhow::Result<World> {
     // The water active sets are not serialized — they are a cache of the arrays — so a
     // decoded world builds them before anything can iterate them.
     world.rebuild_active_sets();
+    if let Some(history) = history && moved.is_empty() {
+        world.restore_sleep_history(history)?;
+    }
     Ok(world)
 }
 
@@ -710,6 +748,7 @@ mod tests {
         crate::statecodec::encode(&super::EnvelopeOut {
             schema: super::SCHEMA,
             config: doc,
+            explicit_retired: Vec::new(),
             world: super::StateOut::of(world),
         })
     }

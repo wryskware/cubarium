@@ -1700,7 +1700,9 @@ pub fn prepare_loaded_metered(exec: &SimParams, dir: &Path, meter: &LoadMeter) -
         },
     )
     .map_err(|e| format!("{e:#}"))?;
-    Ok(Prepared { world, flora, fauna, label: format!("loaded {}", dir.display()), exec: exec.clone() })
+    let mut exec = exec.clone();
+    exec.water_every = world.water_every();
+    Ok(Prepared { world, flora, fauna, label: format!("loaded {}", dir.display()), exec })
 }
 
 // --- The loop ---------------------------------------------------------------------------
@@ -2380,7 +2382,7 @@ impl Loop {
         self.shared.load.rebuild(RebuildStep::Simulation);
         let mut sim = create::ready_sim(p.world, p.flora, p.fauna, p.exec.sim_config_with_reserve(self.options.worker_reserve));
         create::set_water_every(&mut sim, p.exec.water_every);
-        if !editor { create::open_closed_outlet(&mut sim); }
+        if !editor && segment == 0 { create::open_closed_outlet(&mut sim); }
         self.generation += 1;
         self.shared.load.rebuild(RebuildStep::FirstView);
         let subscribed = self.shared.feed_subscribers.load(Ordering::SeqCst) > 0;

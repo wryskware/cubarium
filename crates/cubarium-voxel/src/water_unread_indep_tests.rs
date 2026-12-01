@@ -590,6 +590,10 @@ fn save_and_load_mid_tick_match_a_full_read() {
             });
             t.ticks(5);
         }
+        // A load restarts statistics while retaining sleepers. Make a new
+        // sleep transition in the final statistics window as well.
+        t.both(|w| w.set_water_sleep(w.config.water_sleep));
+        t.ticks(5);
         t.assert_exercised(10);
     }
 }

@@ -320,7 +320,9 @@ fn a_world_saved_at_a_retired_default_loads_at_the_current_one() {
         let mut config = base.clone();
         config.water_sleep.still_head_cells = saved;
         let world = World::from_terrain(config.clone(), vec![Material::Air; config.cells()]).unwrap();
-        let loaded = snapshot::decode(&snapshot::encode(&world)).unwrap();
+        let exact = snapshot::decode(&snapshot::encode(&world)).unwrap();
+        assert_eq!(exact.config(), &config, "explicit value in a new save");
+        let loaded = snapshot::decode(&super::save_defaults_indep::existing_save(&world)).unwrap();
         let mut expected = config;
         expected.water_sleep.still_head_cells = want;
         assert_eq!(loaded.config(), &expected, "saved at {saved}");
