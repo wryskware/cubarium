@@ -3173,9 +3173,14 @@ impl Hosted {
     /// and drawn (no ease), so pictures taken apart are of the very same view. Off a framed
     /// camera (before the first free frame) it does nothing.
     pub fn free_place(&self, cam: CoreCamera) {
-        self.with_rig(|r, _| {
-            r.target = cam;
-            r.current = cam;
+        self.with_free(|fs| {
+            if let Some(r) = fs.rig.as_mut() {
+                if fs.look.temporal.is_some() && r.current != cam {
+                    fs.look.camera_epoch = fs.look.camera_epoch.wrapping_add(1);
+                }
+                r.target = cam;
+                r.current = cam;
+            }
         });
     }
 

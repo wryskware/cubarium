@@ -8,10 +8,14 @@ struct Params {
 @group(0) @binding(3) var out: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(4) var<uniform> u: Params;
 
+struct Counts { on: u32, pad0: u32, pad1: u32, pad2: u32, lanes: array<atomic<u32>,3> }
+@group(0) @binding(5) var<storage,read_write> counts: Counts;
+
 @compute @workgroup_size(8,8)
 fn resolve(@builtin(global_invocation_id) id: vec3u) {
     let size = textureDimensions(scene);
     if any(id.xy >= size) { return; }
+    if counts.on != 0u { atomicAdd(&counts.lanes[0],1u); }
     let p = vec2i(id.xy);
     let q = vec2f(p) + 0.5;
     let c = textureLoad(scene, p, 0).rgb;
@@ -35,6 +39,7 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
         }
         let was = (clip.xy / max(clip.w, 1e-6) * vec2f(0.5,-0.5) + 0.5) * vec2f(size) - 0.5;
         if clip.w > 0. && all(was >= vec2f(-0.5)) && all(was < vec2f(size) - 0.5) {
+            if counts.on != 0u { atomicAdd(&counts.lanes[1],4u); }
             let oldDepth = dot(world - u.oldEye.xyz, u.oldForward.xyz);
             var sum = vec3f(0.);
             var weight = 0.;
@@ -51,6 +56,7 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
                 }
             }
             if weight > 0. {
+                if counts.on != 0u { atomicAdd(&counts.lanes[2],8u); }
                 var lo = c;
                 var hi = c;
                 for (var y = -1; y <= 1; y++) {

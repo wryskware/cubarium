@@ -538,6 +538,8 @@ impl CoreTimes {
 /// `RenderCore::set_plant_hardware_sun`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct WorkCounts {
+    /// Temporal pixels, bilinear history taps and additional neighbourhood colour reads.
+    pub temporal_reads: [u32; 3],
     /// Shade: pixels whose main texel was shaded (of them stamped cells'), pixels listed for
     /// the extra pass, sun queries.
     pub main: u32,
@@ -2230,7 +2232,15 @@ impl RenderCore {
         life.plant_cells += p[12];
         life.plant_instances += p[16..32].iter().copied().map(u64::from).sum::<u64>()
             + u64::from(life.plant_laps.saturating_sub(16)) * u64::from(p[12]);
+        let temporal_reads = match &self.temporal {
+            Some(taa) if taa.counts.on() => {
+                let c = taa.counts.read(gpu)?;
+                [c[0], c[1], c[2]]
+            }
+            _ => [0; 3],
+        };
         Ok(WorkCounts {
+            temporal_reads,
             main: m[0],
             listed: m[1],
             shade_suns: m[2],
@@ -3231,7 +3241,7 @@ impl RenderCore {
             } else {
                 t.final_colour(look.water)
             };
-            taa.record(gpu, encoder, src, t.final_surface(look.water), renderer.look().rain)
+            taa.record(gpu, encoder, src, t.final_surface(look.water), renderer.look().rain, self.counting)
         } else { resolve_group };
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

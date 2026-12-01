@@ -40,6 +40,7 @@ fn shift(mut view: CoreView, size: (u32, u32), j: [f32; 2]) -> CoreView {
 
 pub(super) struct Resolve {
     pipe: wgpu::ComputePipeline,
+    pub(super) counts: super::super::work_count::WorkCounter,
     layout: wgpu::BindGroupLayout,
     params: wgpu::Buffer,
     history: [Image; 2],
@@ -56,6 +57,7 @@ impl Resolve {
         let layout = layout(gpu, "temporal", &[
             entry(0, float2d(), CS), entry(1, sampled(wgpu::TextureSampleType::Uint, D2), CS),
             entry(2, float2d(), CS), entry(3, storage(F::Rgba16Float, D2), CS), entry(4, uniform(false), CS),
+            super::super::work_count::layout_entry(5, CS),
         ]);
         let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("temporal resolve"), source: wgpu::ShaderSource::Wgsl(include_str!("temporal.wgsl").into()),
@@ -68,7 +70,8 @@ impl Resolve {
             label: Some("temporal cameras"), size: 15 * 16, mapped_at_creation: false,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
-        Self { pipe, layout, params, history, output, read: 0, phase: 0, previous: None, rows: Vec::with_capacity(15) }
+        let counts = super::super::work_count::WorkCounter::new(gpu, "temporal work");
+        Self { pipe, layout, params, history, output, counts, read: 0, phase: 0, previous: None, rows: Vec::with_capacity(15) }
     }
 
     pub fn begin(&mut self, view: CoreView, size: (u32, u32), settings: Settings, epoch: u64) -> CoreView {
@@ -99,19 +102,23 @@ impl Resolve {
         shift(view, size, j)
     }
 
-    pub fn record(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, src: &Image, surface: &Image, rain: [f32; 3]) -> &wgpu::BindGroup {
+    pub fn record(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, src: &Image, surface: &Image, rain: [f32; 3], counting: bool) -> &wgpu::BindGroup {
+        self.counts.set(gpu, counting);
+        self.counts.begin(gpu);
         let write = 1 - self.read;
         self.rows.last_mut().unwrap()[1] = rain.iter().copied().fold(0., f32::max);
         gpu.queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&self.rows));
         let tv = wgpu::BindingResource::TextureView;
         let bind = group(gpu, "temporal frame", &self.layout, &[
             (0, tv(&src.view)), (1, tv(&surface.view)), (2, tv(&self.history[self.read].view)),
-            (3, tv(&self.history[write].view)), (4, self.params.as_entire_binding()),
+            (3, tv(&self.history[write].view)), (4, self.params.as_entire_binding()), (5, self.counts.binding()),
         ]);
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("temporal resolve"), timestamp_writes: None });
         pass.set_pipeline(&self.pipe);
         pass.set_bind_group(0, &bind, &[]);
         pass.dispatch_workgroups(src.texture.width().div_ceil(8), src.texture.height().div_ceil(8), 1);
+        drop(pass);
+        self.counts.finish(encoder);
         self.read = write;
         &self.output[write]
     }

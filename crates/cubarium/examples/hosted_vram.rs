@@ -126,6 +126,8 @@ struct Args {
 /// One counted frame as JSON (`WorkCounts`' fields by name).
 fn counts_json(c: &cubarium_gpu::wgpu_backend::render_core::WorkCounts) -> serde_json::Value {
     json!({
+        "temporal_pixels": c.temporal_reads[0], "temporal_history_taps": c.temporal_reads[1],
+        "temporal_neighbours": c.temporal_reads[2],
         "main": c.main, "main_stamped": c.main_stamped, "listed": c.listed, "shade_suns": c.shade_suns,
         "other": c.other, "other_stamped": c.other_stamped, "reused": c.reused, "capped_px": c.capped_px,
         "borrowed": c.borrowed, "fallback": c.fallback, "shaded": c.shaded, "probes": c.probes,

@@ -597,6 +597,22 @@ fn temporal_walk(cfg: &VoxelConfig, run: &mut Run, n: usize, temporal: bool) -> 
     }
     let (id,distance,start) = walker.context("no walker")?;
     ensure!(distance > 0.5, "fixture produced no walk");
+    // The flat walking fixture has bare ground. Stage a small stand beside the recorded
+    // track, so its animated silhouette and the walking body's share a close frame.
+    let planted = f.sim.with_layers_mut(|world, flora, _| {
+        use cubarium_voxel_flora::{Species, PlantStage};
+        let mut planted = 0;
+        for (dx,dz) in [(-4,2),(3,3),(-2,4),(4,1),(1,5),(-5,0)] {
+            let (x,z) = (start[0] as i64 + dx, (start[2] as i32 + dz) as u32);
+            if let Some(y) = world.view().surface_y(x,z) {
+                let site = Site { x:x as u32,y,z };
+                if flora.place_plant(world,Species::Bloomcrown,site,PlantStage::Mature).is_ok() { planted += 1; }
+            }
+        }
+        planted
+    });
+    ensure!(planted > 0, "no bloomcrown in the walking shot");
+    run.note(format!("placed {planted} mature bloomcrowns beside the track"));
     run.note(format!("tracked animal {id} moves {distance:.3} voxels from {start:?}"));
     let mut sink = new_sink(cfg,&f)?;
     stage(&mut sink,&f,&ticks[0],1000)?;
@@ -605,7 +621,7 @@ fn temporal_walk(cfg: &VoxelConfig, run: &mut Run, n: usize, temporal: bool) -> 
     let mut look = free_cam::app_look();
     if temporal { cfg.light.apply_temporal(&mut look); }
     let size = (960,540);
-    let view = camera(start, 12., size);
+    let view = camera(start, 19., size);
     let mut pipe = Pipe::new(&run.out.join("walk.mkv"),size)?;
     let mut last = None;
     let clock = Instant::now();
