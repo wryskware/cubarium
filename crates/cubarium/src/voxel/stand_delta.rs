@@ -834,6 +834,42 @@ fn patch_site<T: Copy>(list: &mut Vec<(Site, T)>, site: Site, value: Option<T>) 
     }
 }
 
+/// `ground`'s entry at `site` ([`FloraView::ground_at`]), searched from `*from` forward by
+/// doubling steps; `*from` moves to where `site` is or would be, so ascending sites search
+/// only the gaps between them.
+fn seek_ground<'a>(ground: &'a [cubarium_voxel_flora::Ground], from: &mut usize, site: Site) -> Option<&'a cubarium_voxel_flora::Ground> {
+    seek(ground, from, site, |g| g.site).ok().map(|i| &ground[i])
+}
+
+/// `list.binary_search_by_key(&site, key)` (a list sorted by site, one entry a site),
+/// searched from `*from` forward by doubling steps: every entry before `*from` must be below
+/// `site`. `*from` moves to the answer's index, which stays such a bound for any later site
+/// after an entry is put in or taken out there ([`patch_site_from`]).
+fn seek<T>(list: &[T], from: &mut usize, site: Site, key: impl Fn(&T) -> Site) -> Result<usize, usize> {
+    let lo = (*from).min(list.len());
+    let mut step = 1usize;
+    let mut hi = lo;
+    while hi < list.len() && key(&list[hi]) < site {
+        hi = lo + step;
+        step *= 2;
+    }
+    let hi = hi.min(list.len());
+    // `hi` holds a site at or past `site`, or is the end.
+    let at = lo + list[lo..hi].partition_point(|e| key(e) < site);
+    *from = at;
+    if list.get(at).is_some_and(|e| key(e) == site) { Ok(at) } else { Err(at) }
+}
+
+/// [`patch_site`], searched forward from `*from` ([`seek`]).
+fn patch_site_from<T: Copy>(list: &mut Vec<(Site, T)>, from: &mut usize, site: Site, value: Option<T>) -> Option<T> {
+    match (seek(list, from, site, |p| p.0), value) {
+        (Ok(i), Some(v)) => Some(std::mem::replace(&mut list[i].1, v)),
+        (Ok(i), None) => Some(list.remove(i).1),
+        (Err(i), Some(v)) => { list.insert(i, (site, v)); None }
+        (Err(_), None) => None,
+    }
+}
+
 /// One rebuild's easing of a drawn film mark at `from` toward `target` (its stock's strength;
 /// `None`: the film is gone) by `k`: the mark's next drawn strength, `None` once it has dimmed
 /// out. The arithmetic of [`ease_film`], mark by mark.
@@ -939,15 +975,25 @@ fn marks_at_sites(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>, to
             sites.extend(visit);
         }
     }
+    // MARKS (with the pack laps on): the film pass apart from the walk ("marks" after it).
+    lap!("film pass");
     sites.sort_unstable();
     sites.dedup();
     crate::sink::gpu::pack_timer::count!("#mark sites", sites.len());
     // The marks the walk leaves easing, merged into the list after it (by site).
     let mut easing: Vec<(Site, Option<f32>)> = Vec::new();
+    // The ground entry of each site, found forward from the last (the sites ascend): the
+    // ground list is large and its entries wide, so a search from scratch misses the cache at
+    // every probe.
+    let (mut ground_at, mut marks_at, mut drawn_at) = (0usize, 0usize, 0usize);
     for &site in &sites {
-        let g = flora.ground_at(site);
+        if every {
+            // The reference walk searches from scratch, as main's did.
+            (ground_at, marks_at, drawn_at) = (0, 0, 0);
+        }
+        let g = seek_ground(flora.ground, &mut ground_at, site);
         let now = g.map(|g| cubarium_session::view_state::ground_marks(g, flora.tick, flora.config));
-        let was = patch_site(&mut inc(s).ground, site, now).unwrap_or_default();
+        let was = patch_site_from(&mut inc(s).ground, &mut marks_at, site, now).unwrap_or_default();
         let now = now.unwrap_or_default();
         let force = touch.is_some_and(|t| t.over(s.width, site));
         if let Some(at) = g.and_then(|g| seed_expiry(g, now, flora)) {
@@ -958,14 +1004,14 @@ fn marks_at_sites(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>, to
             ground_change(s, view, site, was, now, force);
         }
         let target = g.filter(|g| g.film > 0.0).map(|g| cubarium_session::view_state::film_strength(g.film, flora.config));
-        let old = s.film_drawn.binary_search_by_key(&site, |p| p.0).ok().map(|i| s.film_drawn[i].1);
+        let old = seek(&s.film_drawn, &mut drawn_at, site, |p| p.0).ok().map(|i| s.film_drawn[i].1);
         let drawn = eased(old.unwrap_or_default(), target, k);
         if every {
             if drawn != target { inc(s).film_moving.insert(site); } else { inc(s).film_moving.remove(&site); }
         } else if drawn != target {
             easing.push((site, target));
         }
-        if old != drawn { patch_site(&mut s.film_drawn, site, drawn); }
+        if old != drawn { patch_site_from(&mut s.film_drawn, &mut drawn_at, site, drawn); }
         let level = drawn.map(film_level);
         if old.map(film_level) != level || (force && level.is_some()) {
             film_changes += 1;

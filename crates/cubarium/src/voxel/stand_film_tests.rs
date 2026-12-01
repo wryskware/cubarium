@@ -311,3 +311,29 @@ fn a_step_of_nothing_and_a_step_of_one() {
         assert_eq!(got, Some(want), "a step of 1: the mark at {:?} at its target's level", g.site);
     }
 }
+
+/// The walk's forward search for ground entries finds what a search from scratch finds, for
+/// any ascending run of sites over any sorted ground list (sites present, absent, before the
+/// first and past the last entry, repeated gaps of every size).
+#[test]
+fn the_forward_search_finds_what_a_binary_search_finds() {
+    let mut rng = Rng(0x2545_f491_4f6c_dd1d);
+    for round in 0..200 {
+        let n = rng.below(300) as u32;
+        let mut ground: Vec<Ground> = (0..n)
+            .filter(|_| rng.below(3) != 0)
+            .map(|i| Ground::new(site(i * 3 % 97, i / 32), 0.1))
+            .collect();
+        ground.sort_by_key(|g| g.site);
+        ground.dedup_by_key(|g| g.site);
+        let mut queries: Vec<Site> = (0..rng.below(80)).map(|_| site(rng.below(110) as u32, rng.below(12) as u32)).collect();
+        queries.sort_unstable();
+        queries.dedup();
+        let mut from = 0usize;
+        for &q in &queries {
+            let want = ground.binary_search_by_key(&q, |g| g.site).ok().map(|i| &ground[i] as *const Ground);
+            let got = seek_ground(&ground, &mut from, q).map(|g| g as *const Ground);
+            assert_eq!(got, want, "round {round}: site {q:?}");
+        }
+    }
+}
