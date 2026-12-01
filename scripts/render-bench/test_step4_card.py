@@ -12,8 +12,11 @@ import importlib.util
 import json
 from pathlib import Path
 import re
+import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -86,7 +89,7 @@ class Reduce(unittest.TestCase):
             self.assertEqual(set(summary['marched']), {'lit', 'no_ao'})
             self.assertIn('before the run', summary['marched']['no_ao'])
             self.assertIn('after the run', summary['marched']['lit'])
-            self.assertEqual(set(summary['arms']), set(bench.ARMS))
+            self.assertEqual(set(summary['arms']), set(bench.DEFAULT_ARMS))
             self.assertEqual(json.loads((out / 'light.json').read_text())['marched'], summary['marched'])
         with tempfile.TemporaryDirectory() as temp:
             out = Path(temp)
@@ -129,8 +132,17 @@ class Reduce(unittest.TestCase):
 
 @unittest.skipUnless(SPECS.is_dir(), 'the 3070 specs live in the main checkout')
 class Specs(unittest.TestCase):
+    RELAXED_ARMS = ('lit', 'plants_1x', 'plant_box_light', 'terrain_cap', 'no_fine',
+                    'relaxed', 'relaxed_no_plant_shade')
+
     def test_each_3070_spec_opens_the_3070_and_stages_what_the_run_reads(self):
-        for name, size in (('step4-light-world5-1440p-3070.json', '2560x1440'), ('step4-light-world5-1080p-3070.json', '1920x1080')):
+        for label, size, arms in (
+            ('1440p', '2560x1440', bench.DEFAULT_ARMS),
+            ('1080p', '1920x1080', bench.DEFAULT_ARMS),
+            ('720p', '1280x720', bench.DEFAULT_ARMS),
+            ('1440p-relaxed', '2560x1440', self.RELAXED_ARMS),
+        ):
+            name = f'step4-light-world5-{label}-3070.json'
             with self.subTest(name=name):
                 s = json.loads((SPECS / name).read_text())
                 self.assertEqual(s['gpu'], '3070')
@@ -152,14 +164,55 @@ class Specs(unittest.TestCase):
                                       + (ROOT / 'crates/cubarium/src/voxel/buildings.rs').read_text()):
                     self.assertIn(f'{fixture}/{art}', staged, f'the app reads {art}')
                 for source in s['files']:
-                    self.assertTrue(Path(source).exists(), source)
+                    self.assertTrue((ROOT / source).exists(), source)
                 # One phase: labd times only on the 5090, so `run` is the job's own command, with
                 # the 3070's flags.
                 self.assertNotIn('timing', s)
-                run = bench.arguments(s['argv'][2:])
+                with mock.patch.dict(bench.os.environ, s['env'], clear=True):
+                    run = bench.arguments(s['argv'][2:])
                 self.assertEqual(run.stage, 'run')
+                self.assertEqual(run.arms, arms)
+                self.assertEqual(run.binary, '{bin}')
                 self.assertGreaterEqual(run.settle_factor, 1)
                 self.assertTrue(run.allow_march and run.keep_going)
+
+    def test_new_specs_validate_and_plan_their_binary_and_run_phases(self):
+        with mock.patch.object(sys, 'path', [str(ROOT / 'scripts/lab'), *sys.path]):
+            from labkit.core import Context
+            from labkit.kinds.command import Command
+        ctx = Context(SimpleNamespace(repo=ROOT))
+        kind = Command()
+        for label, card in (('720p', '3070'), ('1440p-relaxed', '3070'), ('1440p-relaxed', '5090')):
+            name = f'step4-light-world5-{label}-{card}.json'
+            with self.subTest(name=name):
+                s = json.loads((SPECS / name).read_text())
+                s['_cwd'] = str(ROOT)
+                tasks = kind.plan(SimpleNamespace(spec=kind.validate(s, ctx), out=Path('/job/out')), ctx)
+                self.assertEqual(Path(s['binary']['tree']), ROOT)
+                self.assertTrue(s['binary']['pinned'])
+                if card == '5090':
+                    self.assertEqual([task.name for task in tasks], ['run', 'run-timing'])
+                    self.assertFalse(tasks[-1].gpu_share)
+                    self.assertEqual(s['env']['STEP4_LIGHT_SIZE'], '2560x1440')
+                    self.assertEqual(bench.card_env(s['env'])[1]['MESA_VK_DEVICE_SELECT'],
+                                     s['env']['MESA_VK_DEVICE_SELECT'])
+                    self.assertEqual(tasks[-1].cwd, str(ROOT))
+                    self.assertTrue(bench.SAVE.is_dir())
+                    for name in ('scripts/run-study.py', 'config/desktop/terrarium-wide.toml', 'assets'):
+                        self.assertTrue((ROOT / name).exists(), name)
+                    self.assertTrue((bench.primary() / 'art').is_dir())
+                else:
+                    self.assertEqual([task.name for task in tasks], ['run'])
+                    self.assertEqual(tasks[0].cwd, '{job}/inputs/tree')
+                for task in tasks:
+                    self.assertEqual(task.gpu, card)
+                    self.assertEqual(len(task.inputs), 1)
+                    with mock.patch.dict(bench.os.environ, s['env'], clear=True):
+                        args = bench.arguments(task.argv[2:])
+                    self.assertEqual(args.binary, '{input:' + task.inputs[0] + '}')
+                    self.assertEqual(args.arms, bench.DEFAULT_ARMS if label == '720p' else self.RELAXED_ARMS)
+                self.assertEqual(args.stage, 'run')
+                self.assertEqual(tasks[-1].done_marker, 'world5/light.json')
 
 
 if __name__ == '__main__':
