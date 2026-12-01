@@ -431,3 +431,63 @@ fn close_replace_and_stop_during_presentation_with_a_revision_away() {
         completed.recv_timeout(Duration::from_secs(3)).expect(operation);
     }
 }
+
+#[test]
+fn a_new_world_reusing_the_last_frame_tag_delivers_its_own_completion() {
+    let start = Instant::now();
+    let mut pace = Pace::of_fps(60.);
+    pace.tried(start, Try::Began);
+    let first = pace.wait(start, Some(Try::Began), Some(0));
+    assert!(matches!(first, Wait::Frame { tag: 0, .. }));
+    pace.finished(0);
+    // The old world's only frame is delivered. There is a pass with an empty ring.
+    let _ = pace.wait(start + Duration::from_millis(1), None, None);
+    // Install another world: its FreeFlight's first frame also has tag zero, but
+    // a different queue submission. Its finished picture is owed to the mailbox.
+    let next = start + PERIOD;
+    assert!(pace.due(next));
+    pace.tried(next, Try::Began);
+    let finished = next + Duration::from_millis(1);
+    let delivery = match pace.wait(next, Some(Try::Began), Some(0)) {
+        Wait::Frame { until, .. } => finished.min(until),
+        Wait::Bell { until } => until,
+    };
+    assert_eq!(delivery, finished, "another world's completion suppressed the new frame's wake");
+}
+
+#[test]
+fn release_before_on_or_after_the_cap_survives_back_to_back_refusals() {
+    // First, both flight positions are occupied. Once the oldest completes, the
+    // simulated app can still own every handoff image. No actual start is chargeable
+    // until both resources and the cap permit it.
+    let base = Instant::now();
+    let us = Duration::from_micros(1);
+    for complete in [2*PERIOD-us, 2*PERIOD, 2*PERIOD+us] {
+        for release in [2*PERIOD-us, 2*PERIOD, 2*PERIOD+us, 2*PERIOD+2*us] {
+            let mut pace = Pace::of_fps(60.);
+            pace.tried(base, Try::Began);
+            pace.tried(base+PERIOD, Try::Began);
+            let mut t = 2*PERIOD;
+            let mut started = None;
+            for _ in 0..4 {
+                if pace.due(base+t) && t >= complete && t >= release {
+                    started = Some(t);
+                    break;
+                }
+                assert!(pace.due(base+t), "a refusal spent another period");
+                pace.tried(base+t, Try::Refused);
+                // Both flights complete as a burst. Their slots can remain with the app.
+                let oldest = (t < complete).then_some(0);
+                let wait = pace.wait(base+t, Some(Try::Refused), oldest);
+                let end = wait.until()-base;
+                assert!(end > t && end <= t+PERIOD);
+                t = match wait {
+                    Wait::Frame { tag, .. } if complete <= end => { pace.finished(tag); complete }
+                    Wait::Bell { .. } if t < release && release <= end => release,
+                    _ => end,
+                };
+            }
+            assert_eq!(started, Some((2*PERIOD).max(complete).max(release)));
+        }
+    }
+}
