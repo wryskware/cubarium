@@ -116,7 +116,7 @@ fn vanish_queue_generated_departures_match_play_every_post() {
                 post.animal_changes = Changes::between(&previous, &ids, tick, still);
                 previous = ids;
                 if let Some(waiting) = input.take() {
-                    post.animal_changes.prepend(waiting);
+                    post.animal_changes.prepend(waiting, |_| false);
                 }
                 if calls == 0 && (kinds ^ frames ^ id as u32) & 1 == 0 {
                     input = Some(post.animal_changes);
@@ -247,6 +247,22 @@ fn vanish_queue_request_acknowledges_only_played_samples() {
 }
 
 #[test]
+fn vanish_queue_a_paused_removal_after_an_unplayed_return_clears_the_old_fade() {
+    let f = Fixture::new();
+    let mut pair = Pair::default();
+    pair.reset(1, Some(f.post(1, 10, false, [1])));
+    let mut presenter = Presenter::new(&f);
+    assert_eq!(presenter.frame(&pair, 10, &f), BTreeSet::from([1]));
+    pair.publish(f.post(2, 11, false, []));
+    assert_eq!(presenter.frame(&pair, 11, &f), BTreeSet::from([1]), "fixture: the original body is fading");
+    pair.note_drawn(1, &presenter.track);
+    presenter.frame(&pair, 11, &f);
+    pair.publish(f.post(3, 11, true, [1]));
+    pair.publish(f.post(4, 11, true, []));
+    assert_eq!(presenter.frame(&pair, 11, &f), BTreeSet::new());
+}
+
+#[test]
 fn vanish_queue_stays_bounded_and_reset_discards_stalled_world() {
     let f = Fixture::new();
     let mut pair = Pair::default();
@@ -280,7 +296,8 @@ fn vanish_queue_worker_lane_keeps_an_edit_when_run_resumes_before_pickup() {
     // Model the worker between pickups. Use its actual post entry point,
     // then pick up exactly the roster the real worker would receive.
     let mut worker = Worker {
-        lane: Arc::new(PackLane::default()), handle: None, generation: 1, sequence: 1,
+        lane: Arc::new(PackLane::default()), output: Arc::new(Mutex::new(Pair::default())),
+        handle: None, generation: 1, sequence: 1,
         previous_ids: [animal].into_iter().collect(),
     };
     worker.post(1, 10, FaunaView { animals: &[], ..view }, true);

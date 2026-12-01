@@ -1741,6 +1741,10 @@ impl FigureTrack {
         self.push_roster(tick, specs, now_s, still, true, change);
     }
 
+    pub(crate) fn drawn_keys(&self) -> impl Iterator<Item = (u64, u8)> + '_ {
+        self.live.iter().filter_map(|(&key, l)| l.drawn.then_some(key))
+    }
+
     fn push_roster(
         &mut self, tick: u64, specs: &[Spec], now_s: f64, still: bool, handoff: bool,
         change: impl Fn((u64, u8)) -> Option<RosterChange>,

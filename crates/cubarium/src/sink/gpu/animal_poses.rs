@@ -45,19 +45,18 @@ impl<K: Copy + Eq + Hash> Changes<K> {
 
     /// A discarded roster contributes each figure's own arrival or departure to the
     /// surviving roster, with its original clock and mode; an entirely unseen life can
-    /// be elided. Only keys in the range's starting and ending rosters need space.
-    fn prepend(&mut self, mut earlier: Self) {
+    /// be elided. Space is bounded by the endpoint rosters and figures the reader can
+    /// still draw, including departures whose fade is already in progress.
+    fn prepend(&mut self, mut earlier: Self, observable: impl Fn(K) -> bool) {
         for (key, later) in self.0.drain() {
             if let Some(change) = earlier.0.get_mut(&key) {
                 change.last = later.last;
                 change.removed_while_still |= later.removed_while_still;
-                if change.first_arrived && !change.last.arrived {
-                    earlier.0.remove(&key);
-                }
             } else {
                 earlier.0.insert(key, later);
             }
         }
+        earlier.0.retain(|&key, change| !change.first_arrived || change.last.arrived || observable(key));
         *self = earlier;
     }
 }
@@ -187,6 +186,7 @@ pub(super) struct Pair {
     /// The newest sequence the presenter of this world said it played ([`Pair::after`]).
     played: std::cell::Cell<u64>,
     offered: std::cell::Cell<[u64; 2]>,
+    drawn: FxHashSet<FigureKey>,
     /// The queue's newest sample (its back), kept beside it for the tests that edit it.
     #[cfg(test)]
     newest: Option<Arc<Sample>>,
@@ -214,7 +214,7 @@ impl Pair {
         }
         sample.meter("pose_published", 0);
         if let Some(previous) = self.queue.back() {
-            sample.record_changes(previous);
+            sample.record_changes(previous, self.observable());
         }
         let merge = self.queue.back().is_some_and(|s| {
             s.tick == sample.tick && s.still == sample.still && !self.offered.get().contains(&s.sequence)
@@ -248,7 +248,21 @@ impl Pair {
         let discarded = self.queue.remove(index).expect("sample to compact");
         if discarded.sequence > self.played.get() {
             let earlier = Arc::try_unwrap(discarded).map_or_else(|s| s.changes.clone(), |s| s.changes);
-            Arc::make_mut(&mut self.queue[index]).changes.prepend(earlier);
+            let mut changes = std::mem::take(&mut Arc::make_mut(&mut self.queue[index]).changes);
+            let observable = std::cell::OnceCell::new();
+            changes.prepend(earlier, |key| observable.get_or_init(|| self.observable().collect::<FxHashSet<_>>()).contains(&key));
+            Arc::make_mut(&mut self.queue[index]).changes = changes;
+        }
+    }
+
+    fn observable(&self) -> impl Iterator<Item = FigureKey> + '_ {
+        self.drawn.iter().copied().chain(self.queue.iter().flat_map(|s| s.specs.iter().map(|s| s.key)))
+    }
+
+    pub fn note_drawn(&mut self, generation: u64, track: &figure::FigureTrack) {
+        if self.generation == generation {
+            self.drawn.clear();
+            self.drawn.extend(track.drawn_keys());
         }
     }
 
@@ -274,6 +288,7 @@ impl Pair {
 
 pub(super) struct Worker {
     lane: Arc<PackLane<Input>>,
+    output: Arc<Mutex<Pair>>,
     handle: Option<JoinHandle<()>>,
     generation: u64,
     sequence: u64,
@@ -284,6 +299,7 @@ impl Worker {
     pub fn start(mut producer: Producer, generation: u64, output: Arc<Mutex<Pair>>) -> std::io::Result<Self> {
         let lane = Arc::new(PackLane::<Input>::default());
         let input = lane.clone();
+        let published = output.clone();
         let previous_ids = std::mem::take(&mut producer.initial_ids);
         let handle = std::thread::Builder::new().name("cubarium-animal-poses".into()).spawn(move || {
             loop {
@@ -293,10 +309,10 @@ impl Worker {
                 let roster = pending.posted.take().expect("a posted pose roster");
                 drop(pending);
                 let sample = producer.build_input(generation, roster);
-                output.lock().unwrap_or_else(|e| e.into_inner()).publish(sample);
+                published.lock().unwrap_or_else(|e| e.into_inner()).publish(sample);
             }
         })?;
-        Ok(Self { lane, handle: Some(handle), generation, sequence: 1, previous_ids })
+        Ok(Self { lane, output, handle: Some(handle), generation, sequence: 1, previous_ids })
     }
 
     /// `still` marks an edit to a world that was paused when the roster changed.
@@ -308,7 +324,11 @@ impl Worker {
         let mut lane = self.lane.lock();
         if lane.quit { return; }
         if let Some(waiting) = lane.posted.take() {
-            input.changes.prepend(waiting.changes);
+            let observable = std::cell::OnceCell::<FxHashSet<u64>>::new();
+            input.changes.prepend(waiting.changes, |id| {
+                observable.get_or_init(|| self.output.lock().unwrap_or_else(|e| e.into_inner())
+                    .observable().map(|key| key.0).collect()).contains(&id)
+            });
         }
         lane.posted = Some(input);
         drop(lane);
@@ -329,16 +349,22 @@ impl Drop for Worker {
 }
 
 impl Sample {
-    fn record_changes(&mut self, previous: &Self) {
+    fn record_changes(&mut self, previous: &Self, observable: impl Iterator<Item = FigureKey>) {
         let before = previous.specs.iter().map(|s| s.key).collect::<FxHashSet<_>>();
         let after = self.specs.iter().map(|s| s.key).collect::<FxHashSet<_>>();
         self.changes = Changes::between(&before, &after, self.tick, self.still);
         let animal_changes = std::mem::take(&mut self.animal_changes);
-        for &key in before.union(&after) {
+        if animal_changes.0.is_empty() { return; }
+        for key in before.union(&after).copied().chain(observable) {
             if let Some(&change) = animal_changes.0.get(&key.0)
                 && change.last.arrived == after.contains(&key)
             {
-                self.changes.0.insert(key, Change { first_arrived: !before.contains(&key), ..change });
+                let first_arrived = if before.contains(&key) || after.contains(&key) {
+                    !before.contains(&key)
+                } else {
+                    change.first_arrived
+                };
+                self.changes.0.insert(key, Change { first_arrived, ..change });
             }
         }
     }

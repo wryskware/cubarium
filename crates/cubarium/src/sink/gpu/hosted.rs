@@ -1715,7 +1715,13 @@ impl Shared {
     }
 
     fn apply_poses(&self, st: &mut SinkState) {
-        let samples = self.poses.lock().unwrap_or_else(|e| e.into_inner()).after(st.generation, st.poses.sequence());
+        let samples = {
+            let mut poses = self.poses.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(track) = &st.sink.figure_track {
+                poses.note_drawn(st.generation, track);
+            }
+            poses.after(st.generation, st.poses.sequence())
+        };
         for sample in samples.into_iter().flatten() {
             let sink = &mut st.sink;
             let Some(track) = &mut sink.figure_track else { return };
