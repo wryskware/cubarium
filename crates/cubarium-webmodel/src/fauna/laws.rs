@@ -14,7 +14,7 @@
 //! dark-active body spends the day, how crowded a nest site is. Those are fitted
 //! ([`super::fits`]).
 
-use cubarium_voxel_fauna::{DT, Food, FounderPhysiology, SpeciesConfig};
+use cubarium_voxel_fauna::{DT, FaunaConfig, Food, Founder, FounderPhysiology, SpeciesConfig};
 
 /// One body's stocks, in the sim's organic units: structure, reserve, the brood earmarked
 /// inside the reserve, and the stomach's raw food per class; the eating and emergency latches.
@@ -189,7 +189,8 @@ pub fn digested_share(tau: f64, dt: f64) -> f64 {
 
 /// **Digestion and assimilation** over `dt` (`step.rs` `digest`, `assimilate_food`,
 /// `n_pool_step`): each class's pool empties at `S/τ`, `τ` shortened for a small body by the
-/// gut's mass exponent (`Gut::throughput_factor`); the classes' yields are scaled together to
+/// gut's mass exponent (`Gut::throughput_factor`) and lengthened for juvenile lanternjaw
+/// carrion (`FaunaConfig::digestion_food_factor`); the classes' yields are scaled together to
 /// the reserve's room `reserve_cap · body − reserve`; what the yield does not absorb is dung;
 /// a mature body earmarks `brood_share` of what was placed as its brood, up to
 /// `Reproduction::brood_target`.
@@ -201,7 +202,8 @@ pub fn digested_share(tau: f64, dt: f64) -> f64 {
 /// room, then decays at `n_pool_half_life_s` and is held to `n_pool_cap · n_tissue · body`
 /// (the lost N leaves the body). Fully funded open-loop inputs may omit their mineral amount
 /// (taken as `n_tissue` per unit).
-pub fn digest(phys: &FounderPhysiology, b: &mut Body, dt: f64) -> Flows {
+pub fn digest(config: &FaunaConfig, founder: Founder, b: &mut Body, dt: f64) -> Flows {
+    let phys = config.founder(founder);
     let sc = &phys.core;
     let mut f = Flows::default();
     if b.stomach_total() > 0.0 {
@@ -217,7 +219,11 @@ pub fn digest(phys: &FounderPhysiology, b: &mut Body, dt: f64) -> Flows {
             if !(p > 0.0) {
                 continue;
             }
-            let tau = phys.gut.digestion_s[food.index()] / speed;
+            let rate = speed * config.digestion_food_factor(founder, b.body, food);
+            if rate <= 0.0 {
+                continue;
+            }
+            let tau = phys.gut.digestion_s[food.index()] / rate;
             raw[food.index()] = p * digested_share(tau, dt);
             let mineral = b.stomach_mineral[food.index()].unwrap_or(sc.n_tissue * p);
             n_share[food.index()] = phys.digestibility_for(food).clamp(0.0, 1.0) * mineral / p;
@@ -347,12 +353,19 @@ pub fn bite_want(phys: &FounderPhysiology, b: &Body, dt: f64) -> f64 {
 /// reserve has room, `yield · k · body · throughput / τ` for one food class. The yardstick a
 /// realized intake is measured against. This is the absorbed-energy ceiling: mineral
 /// limits its tissue share, while the remaining share can pay running costs from fuel.
-pub fn gut_ceiling_per_s(phys: &FounderPhysiology, body: f64, food: Food) -> f64 {
+pub fn gut_ceiling_per_s(config: &FaunaConfig, founder: Founder, body: f64, food: Food) -> f64 {
+    let phys = config.founder(founder);
+    let rate = phys.gut.throughput_factor(body, phys.core.body_max)
+        * config.digestion_food_factor(founder, body, food);
+    gut_ceiling_at_rate(phys, body, food, rate)
+}
+
+pub(super) fn gut_ceiling_at_rate(phys: &FounderPhysiology, body: f64, food: Food, rate: f64) -> f64 {
     let tau = phys.gut.digestion_s[food.index()];
     if !(tau > 0.0) {
         return 0.0;
     }
-    phys.yield_for(food).clamp(0.0, 1.0) * phys.gut.capacity(body) * phys.gut.throughput_factor(body, phys.core.body_max) / tau
+    phys.yield_for(food).clamp(0.0, 1.0) * phys.gut.capacity(body) * rate / tau
 }
 
 /// **The wound one strike makes** (`hunt::profitability`, `hunt.rs:218-224`, the wound

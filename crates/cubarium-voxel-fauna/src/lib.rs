@@ -3068,16 +3068,25 @@ impl Default for FaunaConfig {
 
 impl FaunaConfig {
     /// Interpolate first-instar performance by structure up to breeding size.
-    fn lanternjaw_juvenile_factor(&self, a: &Animal, at_hatch: f64) -> f64 {
-        if a.founder != Some(Founder::Lanternjaw) {
+    fn lanternjaw_juvenile_factor(&self, founder: Founder, body: f64, at_hatch: f64) -> f64 {
+        if founder != Founder::Lanternjaw {
             return 1.0;
         }
         let sc = &self.founder(Founder::Lanternjaw).core;
-        if a.body >= sc.birth_body || sc.birth_body <= sc.body_min {
+        if body >= sc.birth_body || sc.birth_body <= sc.body_min {
             return 1.0;
         }
-        let grown = ((a.body - sc.body_min) / (sc.birth_body - sc.body_min)).max(0.0);
+        let grown = ((body - sc.body_min) / (sc.birth_body - sc.body_min)).max(0.0);
         at_hatch + grown * (1.0 - at_hatch)
+    }
+
+    /// Food-specific multiplier on the gut's size-adjusted digestion throughput.
+    pub fn digestion_food_factor(&self, founder: Founder, body: f64, food: Food) -> f64 {
+        if food == Food::Carrion {
+            self.lanternjaw_juvenile_factor(founder, body, self.hatchling_carrion_throughput_fraction)
+        } else {
+            1.0
+        }
     }
 
     /// The placeholder tables before [`shipped_mass_scale`]: every lineage at mass 1. For

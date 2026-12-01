@@ -524,14 +524,16 @@ fn the_gut_ceiling_and_mass_exponent_are_the_sims_digestion() {
                 let sim_tick = fauna.view().ledger.digested_by_founder[f.index()] - d0;
                 let mut b = Body { body: a0.body, reserve: a0.reserve, ..Body::default() };
                 b.stomach[food.index()] = s0;
-                let model_tick = laws::digest(&ph, &mut b, DT).digested;
+                let model_tick = laws::digest(&cfg, f, &mut b, DT).digested;
                 assert!(close(model_tick, sim_tick, 1e-9), "{} e {e} B {:.4}: one tick model {model_tick} sim {sim_tick}", f.name(), a0.body);
                 // The ceiling: the sim's tick rate at a full stomach, times the yield.
                 let k = ph.gut.capacity(a0.body);
                 let sim_ceiling = ph.yield_for(food) * sim_tick / DT * k / s0;
-                let ceiling = laws::gut_ceiling_per_s(&ph, a0.body, food);
+                let ceiling = laws::gut_ceiling_per_s(&cfg, f, a0.body, food);
                 assert!(close(ceiling, sim_ceiling, 1e-9), "{} e {e} B {:.4}: ceiling model {ceiling} sim {sim_ceiling}", f.name(), a0.body);
-                per_body.push((a0.body, sim_ceiling / a0.body));
+                // Factor out juvenile digestion only for the mass exponent check below.
+                let food_factor = cfg.digestion_food_factor(f, a0.body, food);
+                per_body.push((a0.body, sim_ceiling / a0.body / food_factor));
                 // Twenty more sim ticks against the model's one-second compound.
                 let a1 = *fauna.view().animal(id).unwrap();
                 let s1 = a1.stomach.pools[food.index()].organic;
@@ -542,7 +544,7 @@ fn the_gut_ceiling_and_mass_exponent_are_the_sims_digestion() {
                 let sim_s = fauna.view().ledger.digested_by_founder[f.index()] - d1;
                 let mut b = Body { body: a1.body, reserve: a1.reserve, ..Body::default() };
                 b.stomach[food.index()] = s1;
-                let model_s = laws::digest(&ph, &mut b, 1.0).digested;
+                let model_s = laws::digest(&cfg, f, &mut b, 1.0).digested;
                 assert!(close(model_s, sim_s, 1e-4), "{} e {e}: one second model {model_s} sim {sim_s}", f.name());
             }
             // The mass exponent: the per-unit-body ceiling of the small body over the adult's
@@ -552,6 +554,45 @@ fn the_gut_ceiling_and_mass_exponent_are_the_sims_digestion() {
             assert!(close(cs / cb, (bs / bb).powf(e - 1.0), 1e-6), "{} e {e}: sim ratio {} vs law {}", f.name(), cs / cb, (bs / bb).powf(e - 1.0));
         }
     }
+}
+
+#[test]
+fn lanternjaw_carrion_throughput_uses_the_configured_fraction_until_breeding_size() {
+    let f = Founder::Lanternjaw;
+    let food = Food::Carrion;
+    let mut cfg = patch();
+    let ph = &mut cfg.founders[f.index()];
+    ph.core.body_min = 1.0;
+    ph.core.birth_body = 3.0;
+    ph.core.body_max = 4.0;
+    ph.gut.mass_exponent = 1.0;
+    ph.gut.digestion_s[food.index()] = 10.0;
+    for (at_hatch, halfway) in [(0.0, 0.5), (0.4, 0.7)] {
+        cfg.hatchling_carrion_throughput_fraction = at_hatch;
+        let ph = cfg.founder(f);
+        for (body, expected) in [(1.0, at_hatch), (2.0, halfway), (3.0, 1.0), (4.0, 1.0)] {
+            let mut b = Body { body, ..Body::default() };
+            b.stomach[food.index()] = 0.5;
+            let digested = laws::digest(&cfg, f, &mut b, DT).digested;
+            assert!(close(digested, 0.5 * DT * expected / 10.0, 1e-12));
+            let ceiling = laws::gut_ceiling_per_s(&cfg, f, body, food);
+            let full_rate = ph.yield_for(food) * ph.gut.capacity(body) / 10.0;
+            assert!(close(ceiling, full_rate * expected, 1e-12));
+        }
+    }
+}
+
+#[test]
+fn dormant_egg_upkeep_compounds_over_the_sim_ticks_in_a_model_step() {
+    let f = Founder::Lanternjaw;
+    let mut cfg = patch();
+    cfg.predation.egg_upkeep_per_s = 0.25 / DT;
+    let mut m = model(&cfg, Fits::unfitted(), 2.0 * DT, &[f]);
+    m.eggs.push(EggCohort { lineage: f, n: 1.0, organic: 4.0, dormant: true, ..Default::default() });
+    m.step(&Supply::default());
+    // Four units become three on the first tick and 2.25 on the second.
+    assert!(close(m.eggs[0].organic, 2.25, 1e-12));
+    assert!(close(m.ledger[f.index()].bank_upkeep, 1.75, 1e-12));
 }
 
 // ===================================================================================
@@ -803,7 +844,7 @@ fn config_flow_digestion_time_compounds_per_tick() {
         let s0 = 0.5 * ph.gut.capacity(b0);
         let mut b = Body { body: b0, reserve: 0.0, ..Body::default() };
         b.stomach[Food::Litter.index()] = s0;
-        let got = laws::digest(&ph, &mut b, 1.0).digested;
+        let got = laws::digest(&cfg, f, &mut b, 1.0).digested;
         let tau = ph.gut.digestion_s[Food::Litter.index()] / (b0 / ph.core.body_max).powf(ph.gut.mass_exponent - 1.0);
         let mut s = s0;
         for _ in 0..TICK_HZ {

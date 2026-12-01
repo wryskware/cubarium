@@ -135,8 +135,8 @@ fn laws_cmd(args: &[String]) {
         let r = sc.reproduction;
         let diet: Vec<&str> = ph.diet.foods().map(|x| x.name()).collect();
         let main_food = ph.diet.foods().next().unwrap_or(Food::Litter);
-        let ceil_adult = laws::gut_ceiling_per_s(ph, sc.body_max, main_food) * 7200.0 / sc.body_max;
-        let ceil_hatch = laws::gut_ceiling_per_s(ph, sc.body_min, main_food) * 7200.0 / sc.body_min;
+        let ceil_adult = laws::gut_ceiling_per_s(&p.fauna, f, sc.body_max, main_food) * 7200.0 / sc.body_max;
+        let ceil_hatch = laws::gut_ceiling_per_s(&p.fauna, f, sc.body_min, main_food) * 7200.0 / sc.body_min;
         let need = sc.maintenance_per_s * 7200.0;
         println!(
             "{},active={:?},diet={diet:?},body_min={:.4},birth_body={:.4},body_max={:.4},reserve_cap={},growth_max_day={:.4},need_day={:.4},motor_day={:.4},ceiling_per_body_day(adult/hatchling,{})={:.3}/{:.3},mode={:?},egg={:.4},floor={:.4},clutch_max={},brood_share={},hold_s={:.0},interval_s={:.0},incubation_s={:.0},gestation_s={:.0},nest={}m/{},lifespan_h={:.1},founding={}",
@@ -377,7 +377,7 @@ fn gut_r(p: &cubarium_voxel_sim::params::Params, f: Founder, food: Food, body: f
     let mut ceil = 0.0;
     for _ in 0..1800 {
         let b = m.pops[f.index()][0].b.body;
-        ceil += laws::gut_ceiling_per_s(&ph, b, food);
+        ceil += laws::gut_ceiling_per_s(&p.fauna, f, b, food);
         m.step(&s);
     }
     (m.ledger[f.index()].flows.assimilated - a0) / ceil
@@ -554,7 +554,7 @@ fn fit_all_with(gdir: &Path, lj: Option<&Path>, quiet: bool, obs_only: bool) -> 
                 // Realized share of the gut ceiling while awake (the capgnawer's litter share
                 // is taken off below).
                 let food = fit_food(f);
-                let ceil = laws::gut_ceiling_per_s(&pf, body, food) / body * 7200.0 * bd * aw;
+                let ceil = laws::gut_ceiling_per_s(&p.fauna, f, body, food) / body * 7200.0 * bd * aw;
                 let s0 = stock_of(log.stocks.get(&m0), food);
                 let s1 = stock_of(log.stocks.get(&m1), food);
                 let stock = 0.5 * (s0 + s1);

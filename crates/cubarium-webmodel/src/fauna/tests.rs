@@ -19,8 +19,9 @@ use super::rng::{Draws, Rng};
 use crate::exchange::Supply;
 
 // Fuel checks use hand-built food and physiology, never a shipped nectar yield.
-fn fuel_fixture(cap: f64) -> (cubarium_voxel_fauna::FounderPhysiology, Body) {
-    let mut p = *FaunaConfig::default().founder(Founder::Bellwing);
+fn fuel_fixture(cap: f64) -> (FaunaConfig, Body) {
+    let mut cfg = FaunaConfig::default();
+    let p = &mut cfg.founders[Founder::Bellwing.index()];
     p.core.body_max = 1.0;
     p.core.birth_body = 0.5;
     p.core.reserve_cap = 1.0;
@@ -39,16 +40,17 @@ fn fuel_fixture(cap: f64) -> (cubarium_voxel_fauna::FounderPhysiology, Body) {
     };
     b.stomach[Food::Nectar.index()] = 0.5;
     b.stomach_mineral[Food::Nectar.index()] = Some(0.01);
-    (p, b)
+    (cfg, b)
 }
 
 #[test]
 fn unfunded_absorption_is_fuel_and_cannot_build_tissue() {
-    let (p, mut b) = fuel_fixture(0.4);
+    let (cfg, mut b) = fuel_fixture(0.4);
+    let p = cfg.founder(Founder::Bellwing);
     let before = b.organic();
     let tissue_before = b.body + b.reserve;
     let mineral = b.stomach_mineral[Food::Nectar.index()].unwrap();
-    let f = laws::digest(&p, &mut b, cubarium_voxel_fauna::DT);
+    let f = laws::digest(&cfg, Founder::Bellwing, &mut b, cubarium_voxel_fauna::DT);
     assert!(b.fuel > 0.0);
     assert!((b.body + b.reserve - tissue_before - mineral / p.core.n_tissue).abs() < 1e-12);
     assert!((b.organic() + f.egested + f.digestion_heat - before).abs() < 1e-12);
@@ -64,17 +66,19 @@ fn unfunded_absorption_is_fuel_and_cannot_build_tissue() {
 
 #[test]
 fn fuel_cap_books_only_overflow_as_digestion_heat() {
-    let (p, mut b) = fuel_fixture(0.05);
+    let (cfg, mut b) = fuel_fixture(0.05);
+    let p = cfg.founder(Founder::Bellwing);
     let before = b.organic();
-    let f = laws::digest(&p, &mut b, cubarium_voxel_fauna::DT);
+    let f = laws::digest(&cfg, Founder::Bellwing, &mut b, cubarium_voxel_fauna::DT);
     assert!(b.fuel <= p.core.fuel_cap * b.body);
     assert!(f.digestion_heat > 0.0);
     assert!((b.organic() + f.egested + f.digestion_heat - before).abs() < 1e-12);
-    let (mut funded, mut b) = fuel_fixture(0.4);
+    let (mut cfg, mut b) = fuel_fixture(0.4);
+    let funded = &mut cfg.founders[Founder::Bellwing.index()];
     b.stomach_mineral[Food::Nectar.index()] =
         Some(funded.core.n_tissue * b.stomach[Food::Nectar.index()]);
     funded.core.birth_body = b.body + 1.0;
-    let f = laws::digest(&funded, &mut b, cubarium_voxel_fauna::DT);
+    let f = laws::digest(&cfg, Founder::Bellwing, &mut b, cubarium_voxel_fauna::DT);
     assert_eq!(b.fuel, 0.0);
     assert_eq!(f.digestion_heat, 0.0);
 }
@@ -82,8 +86,9 @@ fn fuel_cap_books_only_overflow_as_digestion_heat() {
 #[test]
 fn fuel_preserves_tissue_under_the_same_running_costs() {
     let run = |cap| {
-        let (p, mut b) = fuel_fixture(cap);
-        laws::digest(&p, &mut b, cubarium_voxel_fauna::DT);
+        let (cfg, mut b) = fuel_fixture(cap);
+        let p = cfg.founder(Founder::Bellwing);
+        laws::digest(&cfg, Founder::Bellwing, &mut b, cubarium_voxel_fauna::DT);
         let cost = 0.2;
         let (paid, _) = laws::respire(&p.core, &mut b, cost);
         assert!((paid - cost).abs() < 1e-12);
@@ -94,7 +99,8 @@ fn fuel_preserves_tissue_under_the_same_running_costs() {
 
 #[test]
 fn mineral_free_food_digests_beside_a_reserve_blocked_pool() {
-    let (mut p, mut b) = fuel_fixture(0.4);
+    let (mut cfg, mut b) = fuel_fixture(0.4);
+    let p = &mut cfg.founders[Founder::Bellwing.index()];
     b.reserve = p.core.reserve_of(b.body);
     b.stomach_mineral[Food::Nectar.index()] = Some(0.0);
     p.yield_by_food[Food::Foliage.index()] = p.yield_for(Food::Nectar);
@@ -104,7 +110,7 @@ fn mineral_free_food_digests_beside_a_reserve_blocked_pool() {
     let reserve = b.reserve;
     let foliage = b.stomach[Food::Foliage.index()];
     let nectar = b.stomach[Food::Nectar.index()];
-    let f = laws::digest(&p, &mut b, cubarium_voxel_fauna::DT);
+    let f = laws::digest(&cfg, Founder::Bellwing, &mut b, cubarium_voxel_fauna::DT);
     assert_eq!(b.reserve, reserve);
     assert_eq!(b.stomach[Food::Foliage.index()], foliage);
     assert_eq!(b.stomach[Food::Nectar.index()], 0.0);
@@ -114,7 +120,8 @@ fn mineral_free_food_digests_beside_a_reserve_blocked_pool() {
 
 #[test]
 fn fresh_carcass_fuel_does_not_turn_into_mineral_or_tissue() {
-    let (mut p, mut prey) = fuel_fixture(0.4);
+    let (mut cfg, mut prey) = fuel_fixture(0.4);
+    let p = &mut cfg.founders[Founder::Bellwing.index()];
     let mineral = prey.mineral(p.core.n_tissue);
     prey.fuel = p.core.fuel_cap * prey.body;
     assert_eq!(prey.mineral(p.core.n_tissue), mineral);
@@ -128,8 +135,9 @@ fn fresh_carcass_fuel_does_not_turn_into_mineral_or_tissue() {
     hunter.b.stomach_mineral[Food::Carrion.index()] = Some(swallowed_mineral);
     p.yield_by_food[Food::Carrion.index()] = p.yield_for(Food::Nectar);
     p.gut.digestion_s[Food::Carrion.index()] = cubarium_voxel_fauna::DT;
-    laws::digest(&p, &mut hunter.b, cubarium_voxel_fauna::DT);
-    assert!(hunter.b.reserve <= swallowed_mineral / p.core.n_tissue + 1e-12);
+    let n_tissue = p.core.n_tissue;
+    laws::digest(&cfg, Founder::Bellwing, &mut hunter.b, cubarium_voxel_fauna::DT);
+    assert!(hunter.b.reserve <= swallowed_mineral / n_tissue + 1e-12);
     assert!(hunter.b.fuel > 0.0);
 }
 
@@ -408,7 +416,8 @@ fn adult_budget_matches_the_sim() {
 /// the sim's own methods, and `digested_share` compounding the sim's per-tick `S · DT / τ`.
 #[test]
 fn gut_ceiling_is_the_sims_digestion() {
-    let cfg = FaunaConfig::default();
+    let mut cfg = FaunaConfig::default();
+    cfg.hatchling_carrion_throughput_fraction = 1.0;
     for f in [Founder::Blind, Founder::Capgnawer, Founder::RippleSnail, Founder::Lanternjaw] {
         let ph = cfg.founder(f);
         let food = ph.diet.foods().next().unwrap();
@@ -422,7 +431,7 @@ fn gut_ceiling_is_the_sims_digestion() {
             }
             let model = k * laws::digested_share(tau, 1.0);
             assert!(close(model, k - s, 1e-9));
-            let ceiling = laws::gut_ceiling_per_s(ph, body, food);
+            let ceiling = laws::gut_ceiling_per_s(&cfg, f, body, food);
             assert!(close(ceiling, ph.yield_for(food) * k / tau, 1e-12));
         }
     }
@@ -578,17 +587,18 @@ fn upkeep_follows_its_knobs() {
 /// `(body / body_max)^(e − 1)` and leaves the adult's alone.
 #[test]
 fn mass_exponent_moves_the_small_bodys_ceiling() {
-    let cfg = FaunaConfig::default();
-    let mut ph = *cfg.founder(Founder::Blind);
+    let mut cfg = FaunaConfig::default();
+    let f = Founder::Blind;
+    let ph = cfg.founder(f);
     let food = Food::Litter;
     let (small, big) = (ph.core.body_min, ph.core.body_max);
-    ph.gut.mass_exponent = 1.0;
-    let (s1, b1) = (laws::gut_ceiling_per_s(&ph, small, food), laws::gut_ceiling_per_s(&ph, big, food));
+    cfg.founders[f.index()].gut.mass_exponent = 1.0;
+    let (s1, b1) = (laws::gut_ceiling_per_s(&cfg, f, small, food), laws::gut_ceiling_per_s(&cfg, f, big, food));
     for e in [0.5, 0.75, 0.9] {
-        ph.gut.mass_exponent = e;
-        let s = laws::gut_ceiling_per_s(&ph, small, food);
+        cfg.founders[f.index()].gut.mass_exponent = e;
+        let s = laws::gut_ceiling_per_s(&cfg, f, small, food);
         assert!(close(s / s1, (small / big).powf(e - 1.0), 1e-12));
-        assert!(close(laws::gut_ceiling_per_s(&ph, big, food), b1, 1e-12));
+        assert!(close(laws::gut_ceiling_per_s(&cfg, f, big, food), b1, 1e-12));
     }
 }
 

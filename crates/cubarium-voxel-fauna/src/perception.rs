@@ -842,7 +842,7 @@ pub(crate) fn refresh<L: crate::own::Rules + ?Sized>(
     if want.carcasses {
         let config = &fauna.layer().core().config;
         let scan = config.hunt.carcass_scan_m.max(0.0)
-            * config.lanternjaw_juvenile_factor(&a, config.hatchling_carcass_range_fraction);
+            * config.lanternjaw_juvenile_factor(founder, a.body, config.hatchling_carcass_range_fraction);
         let mut near: Vec<(f64, (u32, u32, u32))> = fauna
             .carcass_sites_now(fv)
             .iter()

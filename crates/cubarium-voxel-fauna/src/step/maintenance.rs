@@ -1218,11 +1218,7 @@ pub(super) fn digest(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, threads
             if !(p.organic > 0.0) {
                 continue;
             }
-            let rate = if food == Food::Carrion {
-                speed * config.lanternjaw_juvenile_factor(a, config.hatchling_carrion_throughput_fraction)
-            } else {
-                speed
-            };
+            let rate = speed * config.digestion_food_factor(f, a.body, food);
             if rate <= 0.0 {
                 continue;
             }
