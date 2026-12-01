@@ -515,8 +515,16 @@ fn shadow_green(pic: &Pic, x: f32, y: f32) -> f32 {
 /// edge is the top of the wall projected along the sun ray onto the floor. Use
 /// that construction to select a strip of uniform soil, and the exact picture's
 /// dark and bright plateaus to locate its half-intensity crossing in each row.
+///
+/// The bound is half the projected face plus half a pixel (the parent's ruling, 2026-12-01,
+/// replacing its own half-face bound). One light a face, taken at the face's centre, can
+/// move an edge by half the face. One light a PIXEL, which is what the owner accepted ("one
+/// lit square a pixel is fine"), then places that edge on the pixel grid, where the exact
+/// rule placed it by sample coverage inside the pixel: up to half a pixel more. The case
+/// that set this: 4x, 0.5 px a texel, yaw 245, pitch 60 moved 1.1091 px where half the
+/// face is 0.9715 px; straight views stayed inside half a face.
 #[test]
-fn shadow_edges_move_at_most_half_the_projected_face() {
+fn shadow_edges_move_at_most_half_the_projected_face_and_half_a_pixel() {
     let mut failures = Vec::new();
     for slope in [-0.72f32, 0.78] {
         let mut p = one_light_params(0.8);
@@ -594,9 +602,9 @@ fn shadow_edges_move_at_most_half_the_projected_face() {
                         if shift > worst.0 { worst = (shift, y); }
                     }
                     assert!(profiles >= 3, "too little of the edge on screen");
-                    if worst.0 > half_face_px {
+                    if worst.0 > half_face_px + 0.5 {
                         save_pair(&format!("edge-{slope}-{yaw}-{px}-{samples}"), ("exact", &old), ("face", &new));
-                        failures.push(format!("{samples}x, slope {slope}, yaw {yaw}, pitch {pitch}, {px} px, row {}: edge moved {:.4} px, bound {half_face_px:.4} px", worst.1, worst.0));
+                        failures.push(format!("{samples}x, slope {slope}, yaw {yaw}, pitch {pitch}, {px} px, row {}: edge moved {:.4} px, bound {:.4} px", worst.1, worst.0, half_face_px + 0.5));
                     }
                 }
             }
