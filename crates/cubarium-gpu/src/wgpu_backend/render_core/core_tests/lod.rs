@@ -584,6 +584,7 @@ fn one_light_preserves_close_pixels_and_lists_no_subpixel_terrain() {
                       baseline.listed, baseline.jobs, counts.one_light_pixels);
             assert!(baseline.listed > 0);
             assert_eq!(heads, [[0, 0, 1, 0]; 2], "pixel and job dispatch arguments");
+            assert!(counts.shade_suns <= PIC.0 * PIC.1, "more than one primary ray per pixel");
             assert_eq!(counts.one_light_pixels, baseline.listed);
             assert_eq!((counts.listed, counts.representative_reads, counts.jobs, counts.extra_suns), (0, 0, 0, 0));
         } else {

@@ -382,7 +382,7 @@ fn msPixelRay(p: vec2<i32>) -> vec3<f32> {
 // texels cannot change its LOD. Parallel rays have zero slope. A zero band disables sharing.
 fn msOneWeight(g: ptr<function, MsGroups>) -> f32 {
     var w = 0.0;
-    if (any(msCap.band.xy != vec2(0.0)) && (*g).known > 0 && cam.dirY.w < 0.5) {
+    if (any(msCap.band.xy != vec2(0.0)) && ((*g).best >= 0 || (*g).known > 1) && cam.dirY.w < 0.5) {
         w = 1.0;
         for (var i = 0; i < (*g).known && w > 0.0; i++) {
             let v = (*g).vis[i];
@@ -499,7 +499,7 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
         key = g.keys[g.best];
         if (h.kind == KIND_TERRAIN) { key.y |= (u32(matOf(v)) << 13u) | (sh.bands << 15u); }
     }
-    if (weight == 1.0 && (g.best >= 0 || g.known > 1)) { sum = one.sum; }
+    if (weight == 1.0) { sum = one.sum; }
     else if (weight > 0.0 && g.known == 1 && g.best >= 0) { sum = mix(sum, one.sum, weight); }
     if (g.sky > 0) {
         let sky = rcSkyDir(d);
