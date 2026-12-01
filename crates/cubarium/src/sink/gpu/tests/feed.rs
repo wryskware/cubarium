@@ -350,3 +350,30 @@ mod independent;
 /// APP-POST-TESTS: the column compare on a world taller than one mask word.
 #[path = "feed_app_post_independent.rs"]
 mod app_post_independent;
+
+#[test]
+fn flood_packets_are_the_fresh_byte_diff_across_plane_and_word_boundaries() {
+    let c = Config { width: 128, depth: 4, ..config(Topology::Torus, 0.0) };
+    for threads in [1, 2, 8] {
+        let mut w = bed(&c);
+        let mut tap = Tap::new();
+        tap.feed = FieldFeed::new(Arc::new(rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap()));
+        tap.post(&w, "dry");
+        for z in 0..c.depth {
+            for (x, y, fill) in [(63, 14, 0.25), (64, 11, 0.75), (127, 15, 0.5)] {
+                pour(&mut w, x, y, z, fill);
+            }
+        }
+        water::step(&mut w, threads);
+        tap.post(&w, "flooded");
+        for _ in 0..3 {
+            water::step(&mut w, threads);
+            tap.post(&w, "draining");
+        }
+        assert!(tap.feed.water.wet_column_fills > 0);
+    }
+}
+
+/// FLOOD-TICK-TESTS: the records emitted from ordered planes on every plane grouping.
+#[path = "feed_flood_tick_independent.rs"]
+mod flood_tick_independent;

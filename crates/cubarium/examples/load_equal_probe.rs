@@ -8,10 +8,11 @@
 //! differs is printed (or `equal`), with the bytes' hashes at the end.
 //!
 //! ```text
-//! load_equal_probe save=DIR out=DIR [threads=8] [warm=5] [ticks=20] [dump=DIR] [sleep=off] [senses=carry]
+//! load_equal_probe save=DIR out=DIR [threads=8] [warm=5] [ticks=20] [dump=DIR] [sleep=off|wake] [senses=carry]
 //! ```
 //! With `--hold`, hold one renderer publication across each step of the
-//! never-loaded arm. The default (`--no-hook`) leaves the layers unshared.
+//! never-loaded arm. With `sleep=wake`, reset only the running arm's water-sleep history at
+//! the checkpoint, as loading the world does. The default (`--no-hook`) leaves the layers unshared.
 //! `CUBARIUM_WATER_GPU=off`: the water is the CPU's (the law is the CPU route's).
 
 use std::hash::{Hash, Hasher};
@@ -29,7 +30,7 @@ fn arg(args: &[String], key: &str) -> Option<String> {
 fn ready(exec: &SimParams, dir: &std::path::Path, carry: Option<cubarium_voxel_fauna::Senses>) -> Result<Sim> {
     let prepared = prepare_loaded(exec, dir).map_err(anyhow::Error::msg)?;
     // `senses=carry`: the loaded run takes the running one's cue fields and trends instead of
-    // a freshly settled set (the app's load settles a new one: those are not saved).
+    // its saved cue history (or a freshly settled field for old saves).
     let mut sim = match carry {
         Some(senses) => Sim::new(prepared.world, prepared.flora, prepared.fauna, exec.sim_config(), Some(senses)),
         None => create::ready_sim(prepared.world, prepared.flora, prepared.fauna, exec.sim_config()),
@@ -83,7 +84,11 @@ fn main() -> Result<()> {
         step(&mut a);
     }
     let (w, f, fa) = a.layers();
-    store::save_whole(&out, w, f, fa)?;
+    store::save_whole(&out, w, f, &fa.clone_for_save())?;
+    if arg(&args, "sleep").as_deref() == Some("wake") {
+        let config = a.world().config().water_sleep;
+        a.world_mut().set_water_sleep(config);
+    }
     for e in std::fs::read_dir(&out)? {
         let e = e?;
         println!("saved {}: {} bytes", e.file_name().to_string_lossy(), e.metadata()?.len());
@@ -118,6 +123,13 @@ fn main() -> Result<()> {
             if first[k].is_none() && ba[k] != bb[k] {
                 first[k] = Some(t);
                 println!("tick {t}: {} differ first", names[k]);
+                if k == 0 {
+                    let (live, loaded) = (a.world().view(), b.world().view());
+                    if let Some((i, (x, y))) = live.free.iter().zip(loaded.free).enumerate()
+                        .find(|(_, (x, y))| x.to_bits() != y.to_bits()) {
+                        println!("world.free at {:?}: never saved {x:?}, loaded {y:?}", live.config.coords(i));
+                    }
+                }
             }
         }
     }
