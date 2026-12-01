@@ -267,12 +267,12 @@ fn a_hand_built_view_over_another_cover_or_log_is_read_whole() {
             cover_journal: match journal { Some(true) => ov.cover_journal, Some(false) => live.cover_journal, None => None },
             ..live
         };
-        assert!(fv.cover_cursor().is_none(), "{what}: a hand-built view gets no cursor");
         let view = r.world.view();
         r.cached.refresh_clocked(&view, &fv, nf(), true);
         let mut fresh = Beacons::default();
         fresh.refresh_clocked(&view, &fv, nf(), true);
         assert_full_build(&r.cached, &fresh, &r.world, &mut r.rng, what);
+        assert!(fv.cover_cursor().is_none(), "{what}: a hand-built view gets no cursor");
         // And back on the live layer.
         r.read(&format!("live after {what}"), nf());
     }
