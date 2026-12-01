@@ -7,7 +7,7 @@
 //! ```text
 //! cargo run --release -p cubarium --example vine_tile_capture -- --load DIR --out FILE.png \
 //!     [--config config/desktop/terrarium.toml] [--tiles on|off|config] [--fixed] \
-//!     [--no-vines] [--count-only] [--size 960x640] [--zoom 40] [--pitch 20]
+//!     [--no-vines] [--count-only | --count-frame] [--size 960x640] [--zoom 40] [--pitch 20]
 //!     [--fixed-scale PX]
 //! ```
 //!
@@ -134,6 +134,7 @@ fn main() -> Result<()> {
     let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let (mut load, mut out, mut config) = (None::<PathBuf>, None::<PathBuf>, PathBuf::from("config/desktop/terrarium.toml"));
     let (mut tiles, mut fixed, mut no_vines, mut count_only) = ("config".to_string(), false, false, false);
+    let mut count_frame = false;
     let (mut size, mut zoom, mut pitch) = ((960u32, 640u32), 40.0f32, 20.0f32);
     let mut fixed_scale = None;
     let mut it = std::env::args().skip(1);
@@ -147,6 +148,7 @@ fn main() -> Result<()> {
             "--fixed" => fixed = true,
             "--no-vines" => no_vines = true,
             "--count-only" => count_only = true,
+            "--count-frame" => count_frame = true,
             "--size" => {
                 let s = v()?;
                 let (w, h) = s.split_once('x').context("--size WxH")?;
@@ -240,6 +242,7 @@ fn main() -> Result<()> {
         return Ok(());
     }
     let out = out.context("--out FILE.png")?;
+    ensure!(!count_frame || !fixed, "--count-frame needs the free camera");
 
     // The config as written, or with `vine_tiles` forced.
     let config = if tiles == "config" {
@@ -272,13 +275,14 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
-    let session = Session::new(SessionOptions::default());
+    let session = Session::new(SessionOptions { feed: false, ..Default::default() });
     let hosted = Hosted::new(HostedOptions { config, root: root.clone(), screen: size, fps: 60.0, highlight_mix: 0.4 })?;
     session.set_hook(Some(hosted.hook()));
     if !fixed {
         // As the app's world view does before its world (APP-LOCKED-ORTHO).
         hosted.set_core_only(true);
         hosted.free_set_size(size);
+        println!("vine_tile_capture: render-core-only sink, vine_tiles = {}", strip_cfg.vine_tiles);
     }
     session.install(Prepared { world, flora, fauna, label: format!("vine_tile_capture {}", load.display()), exec: SimParams::default() });
     session.command(cubarium_observatory::Command::Pause);
@@ -314,6 +318,9 @@ fn main() -> Result<()> {
                     hosted.free_zoom(cam.zoom / zoom);
                     println!("vine_tile_capture: zoom the other way: {:?}", hosted.free_camera().unwrap());
                 }
+                if count_frame {
+                    hosted.free_count_next();
+                }
                 aimed = true;
             }
             hosted.recycle(fr);
@@ -333,6 +340,13 @@ fn main() -> Result<()> {
         std::thread::sleep(Duration::from_millis(5));
     }
     let fr = last.context("no frame")?;
+    if count_frame {
+        let c = hosted.free_take_counts().context("no counted free frame")?;
+        println!(
+            "vine_tile_capture: {} plant instances, {} plant fragments, {} extra light jobs",
+            c.life.plant_instances, c.plant_frags, c.jobs
+        );
+    }
     println!(
         "vine_tile_capture: frame {}x{} free {} tick {} lighting_ready {} after {:.1} s; shown camera {:?}",
         fr.width, fr.height, fr.free, fr.tick, fr.lighting_ready, t0.elapsed().as_secs_f64(), hosted.free_shown_camera()
