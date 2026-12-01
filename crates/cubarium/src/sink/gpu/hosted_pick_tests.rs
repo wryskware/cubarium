@@ -394,7 +394,7 @@ fn kind_of(t: [u32; 4]) -> u32 {
 /// **FIGURE-PICK: a pixel of an animal's drawn body picks it, however far from its anchor;
 /// ground beside it and an animal behind terrain do not.** A soil floor with two awake
 /// browsers in the open and a third behind a stone wall (from the camera), seen zoomed in
-/// (about 8 px a voxel) through the hosted free camera, the pick radius the app's 5 px. For
+/// (about 14 px a voxel) through the hosted free camera, the pick radius the app's 5 px. For
 /// each browser in the open, alone on screen: the oracle is the render core's surface
 /// output read whole, where the figure pass marks the pixels an animal covers (kind 3);
 /// the pointer goes to such a pixel (all its neighbours covered too) farthest from the
@@ -450,9 +450,9 @@ fn figure_pick_a_body_pixel_far_from_the_anchor_picks_its_animal_and_terrain_hid
         [a, b, hidden].iter().all(|id| ids.contains(id)).then_some(ids)
     });
     assert_eq!(drawn.len(), 3, "fixture: just the three browsers drawn: {drawn:?}");
-    // About 8 px a voxel at the focus.
+    // At 14 px a voxel the coarse body reaches past the old anchor test, with floor still in view.
     let cam = until(&host, Duration::from_secs(30), "the free camera framed", || host.free_camera());
-    let want = SIZE.1 as f32 / (2.0 * 8.0 * (free_cam::FOV_Y_DEG.to_radians() * 0.5).tan());
+    let want = SIZE.1 as f32 / (2.0 * 14.0 * (free_cam::FOV_Y_DEG.to_radians() * 0.5).tan());
     host.free_zoom(want / cam.zoom);
     let anchor = |id: u64| host.shared.animal_world(id).expect("the animal's place");
     let radius = 5.0;
@@ -733,8 +733,8 @@ fn figure_pick_indep_a_pick_names_its_own_frames_figure_at_the_wrapped_cell_it_s
 /// figure a few pixels big picks from just off its body, and never from far off it or through
 /// a wall.** A 128-wide floor: browser N, and F 4 voxels behind it (from the camera) and 2 to
 /// the east; a lone browser L far from them; a rock wall with browser H behind it.
-/// Zoomed in (about 8 px a voxel) on N and F: the pointer where one of F's posed model cells
-/// projects but the surface output shows a figure nearer than F's depth (N in front) names N;
+/// Zoomed in (about 8 px a voxel) and looking down at 20° on N and F: the pointer where one of F's
+/// posed model cells projects but the surface output shows a figure nearer than F's depth names N;
 /// a figure pixel at F's depth names F. Zoomed out (about 1.5 px a voxel) on L, pick radius
 /// the app's 5 px: a floor pixel 1–2 px from L's covered pixels (floor behind L) names L; one
 /// 5 + 4 voxels' pixels or more from every figure pixel names none; the wall where H's place
@@ -762,7 +762,8 @@ fn figure_pick_indep_the_nearer_figure_picks_and_a_small_one_picks_only_near_and
     let up = |p: [f32; 3], k: f32| [p[0], p[1] + k, p[2]];
     let radius = 5.0;
 
-    // N in front of F.
+    // The shallower pitch puts N in front of F's coarse body while leaving part of F exposed.
+    host.free_orbit(0.0, -10.0);
     let mid = [(n.2[0] + f.2[0]) * 0.5, n.2[1] + 0.5, (n.2[2] + f.2[2]) * 0.5];
     let (cam, size, vpx) = indep_look(&host, mid, 8.0, "on N and F");
     assert!((6.0..=11.0).contains(&vpx), "fixture: about 8 px a voxel, {vpx}");
@@ -807,6 +808,7 @@ fn figure_pick_indep_the_nearer_figure_picks_and_a_small_one_picks_only_near_and
     assert_eq!(pick.animal, Some(f.0), "F where the surface shows it: {pick:?}");
 
     // L small, far zoom.
+    host.free_orbit(0.0, 10.0);
     let (cam, size, vpx) = indep_look(&host, up(l.2, 0.5), 1.5, "on L, far");
     assert!((1.0..=2.5).contains(&vpx), "fixture: about 1.5 px a voxel, {vpx}");
     let at_l = host.free_world_screen(up(l.2, 0.5)).expect("L on screen");
