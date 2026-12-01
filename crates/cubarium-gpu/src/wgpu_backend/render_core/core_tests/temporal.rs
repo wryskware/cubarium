@@ -161,3 +161,34 @@ fn temporal_upscale_cold_frame_repeats_the_independently_drawn_scene_samples() {
     assert!(core.surface_texel((96, 0)).is_none());
     rig.no_errors();
 }
+
+#[test]
+fn temporal_upscale_settles_after_a_continuous_turn() {
+    let Some(mut rig) = rig() else { return };
+    let scene = sparse();
+    rig.load(&scene);
+    let mut core = rig.core();
+    core.sync_meshes(&rig.gpu, &rig.r, &scene.cells).unwrap();
+    let cam = CoreCamera::perspective([18., 3., 10.], 21., 37., 47., 28.);
+    let size = (97, 63);
+    for render_ratio in [1.5, 2.] {
+        let settings = Settings { render_ratio, ..SETTINGS };
+        let look = CoreLook { primary: Primary::Mesh { samples: 1 }, water: false, life: false,
+            temporal: Some(settings), ..CoreLook::default() };
+        let render = |core: &mut RenderCore, cam: CoreCamera| core.render(&rig.gpu, &rig.r, &cam.view(size), look, size).unwrap().0;
+        for i in 0..settings.phases()+4 {
+            render(&mut core, CoreCamera { yaw_deg: cam.yaw_deg - (settings.phases()+4-i) as f32 * 0.25, ..cam });
+        }
+        let moving = render(&mut core, cam);
+        let mut last = moving.clone();
+        let mut late: f64 = 0.;
+        for i in 0..2*settings.phases() {
+            let frame = render(&mut core, cam);
+            if i > settings.phases() { late = late.max(rms(&last, &frame)); }
+            last = frame;
+        }
+        assert!(late < 1., "ratio {render_ratio}, adjacent RMS {late}");
+        assert!(rms(&last, &moving) > 1., "the stationary reconstruction acquired new detail");
+    }
+    rig.no_errors();
+}

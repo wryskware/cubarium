@@ -101,7 +101,10 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
         low = clamp(vec2i(floor(lowCentre - u.jitter.xy)), vec2i(0), lowSize - 1);
         // Distance from this sample's actual location, in output pixels.
         let delta = (vec2f(low) + 0.5 + u.jitter.xy - lowCentre) * vec2f(size) / vec2f(lowSize);
-        confidence = max(1.0 / 255.0, exp(-5.0 * dot(delta, delta)));
+        // A stationary pixel can wait a whole cycle for closer samples. Moving pixels
+        // need support from the current frame and use the wider kernel below.
+        let falloff = select(5.0, 10.0, u.flags.x != 0.0);
+        confidence = max(1.0 / 255.0, exp(-falloff * dot(delta, delta)));
     }
     let cur = textureLoad(scene, low, 0);
     let s = textureLoad(ids, low, 0);
