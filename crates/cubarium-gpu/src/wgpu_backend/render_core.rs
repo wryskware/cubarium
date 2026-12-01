@@ -547,6 +547,8 @@ pub struct WorkCounts {
     /// ONE-LIGHT-3: pixels in the blend to one light (`[light] one_light_full_px` to 1 px)
     /// listed for the extra pass with a shared light beside their exact texels (`shadeOne`).
     pub one_light_blend: u32,
+    /// ONE-LIGHT-4: pixels under one light whose shadow-edge exchange changed them (`shadeMix`).
+    pub one_light_mixed: u32,
     /// Plants: the visibility pass's fragments run and written; the shade pass's pixels with a
     /// layer sample, the samples, those behind the core's surface, the distinct texels shaded,
     /// their sun queries, and the pixels a plant covers.
@@ -2231,6 +2233,7 @@ impl RenderCore {
             listed_texels: m[18],
             one_light_pixels: m[19],
             one_light_blend: m[20],
+            one_light_mixed: m[21],
             plant_frags: p[0],
             plant_neighbour_frags: p[8],
             plant_hole_free_frags: p[13],

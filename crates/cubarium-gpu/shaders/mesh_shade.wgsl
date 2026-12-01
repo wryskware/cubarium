@@ -207,6 +207,7 @@ const MS_N_REP_READS = 17u;     // first samples loaded to recover listed texels
 const MS_N_ONE_LIGHT = 19u;     // multi-texel pixels resolved without listing
 const MS_N_LISTED_TEXELS = 18u; // distinct non-sky texels in the pixels shade actually lists
 const MS_N_BLEND = 20u;         // blend pixels listed with a shared light beside them (`shadeOne`)
+const MS_N_MIXED = 21u;         // ONE-LIGHT-4: pixels the shadow-edge exchange changed (`shadeMix`)
 
 fn msTally(i: u32, k: u32) {
     if (msCount.on != 0u && k != 0u) { atomicAdd(&msCount.n[i], k); }
@@ -835,6 +836,7 @@ fn shadeMix(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
     if (!changed) { return; }
+    msTally(MS_N_MIXED, 1u);
     let n = f32(max(i32(textureNumSamples(visTex)), 1));
     let main = vec3(unpack2x16float(msMix[at + 6u]), unpack2x16float(msMix[at + 7u]).x);
     textureStore(outColour, p, vec4(max(main + (sum - centre) / n, vec3(0.0)), 1.0));

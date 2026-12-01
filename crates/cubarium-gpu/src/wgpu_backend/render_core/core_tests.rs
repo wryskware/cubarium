@@ -1604,6 +1604,8 @@ mod lod;
 
 // ONE-LIGHT's one lit square a pixel under one pixel (ONE-LIGHT-TESTS).
 mod one_light_independent;
+// ONE-LIGHT-4: the anchor knob, the off-screen anchor and the group-free exchange.
+mod one_light_anchor;
 
 // MESH-GLYPHS on the mesh primary, the synced pool, the emitter word, LOD-EDGES' classes
 // (RENDER-TESTS-A).
