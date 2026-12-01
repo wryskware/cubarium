@@ -31,10 +31,6 @@ name = "far512_capture"
 required-features = ["rtx"]
 
 [[example]]
-name = "sun_map_pairs"
-required-features = ["rtx"]
-
-[[example]]
 name = "wrap_capture"
 required-features = ["rtx"]
 

@@ -145,7 +145,6 @@ const FIXED: CoreLook = CoreLook {
     water_screen: None,
     water_weather: None,
     // RTX-APP: the ray primary marches its sun on every device.
-    sun_map: false,
     sun: cubarium_gpu::wgpu_backend::render_core::SunPath::March,
 };
 

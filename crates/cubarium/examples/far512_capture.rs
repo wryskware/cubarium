@@ -168,7 +168,6 @@ fn counts(c: &WorkCounts) -> Vec<String> {
     let sun = if c.hardware_sun { "hardware" } else { "march" };
     let l = &c.life;
     let mut out = vec![
-        format!("    world sun map: {:?}", c.sun_map),
         format!(
             "    shade: {} main texels ({} stamped), {} sun queries ({sun}), {} pixels listed",
             c.main, c.main_stamped, c.shade_suns, c.listed
@@ -539,7 +538,6 @@ fn main() -> Result<()> {
         RenderCore::new(gpu, renderer)?
     };
     let mut app = free_cam::app_look();
-    app.sun_map = std::env::var_os("FAR_SUN_MAP").as_deref() == Some(std::ffi::OsStr::new("1"));
     {
         let (gpu, renderer) = sink.renderer_parts();
         core.sync_meshes(gpu, renderer, sink.cells())?;
