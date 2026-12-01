@@ -38,6 +38,8 @@ pub(super) enum Proof {
     Specks,
     Times,
     Film,
+    /// Work counts of the far camera, exact rule then one light (counting on).
+    Counts,
 }
 
 type Images = [Vec<u8>; 3];
@@ -158,6 +160,21 @@ pub(super) fn compare(host: &Hosted, size: (u32, u32), cameras: &Path, report: &
                     Ok(rgba)
                 })?;
             }
+            return Ok(());
+        }
+        if proof == Proof::Counts {
+            let view = cams.get("far").context("missing far camera")?.view().view(size);
+            core.set_counting(gpu, true);
+            let mut counts = serde_json::Map::new();
+            for (arm, exact) in [("exact", true), ("one", false)] {
+                if exact { core.set_shade_cap(legacy); } else { core.use_configured_shade_cap(); }
+                core.render(gpu, renderer, &view, look, size)?;
+                let n = core.work_counts(gpu)?;
+                ensure!(n.hardware_sun, "counted frame lost hardware sun");
+                counts.insert(arm.into(), super::counts_json(&n));
+            }
+            core.set_counting(gpu, false);
+            std::fs::write(dir.join("counts.json"), serde_json::to_vec_pretty(&counts)?)?;
             return Ok(());
         }
         if proof == Proof::Times {

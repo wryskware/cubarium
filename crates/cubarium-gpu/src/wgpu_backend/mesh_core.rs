@@ -521,7 +521,11 @@ impl ExtraJobs {
 
 /// The shade passes' entry points, by kind: every pixel's main texel, the extra pass, and
 /// FAR-512's split of it (its plan and its jobs).
-pub(crate) const SHADE_ENTRIES: [&str; 4] = ["shade", "extra", "extraPlan", "extraJob"];
+pub(crate) const SHADE_ENTRIES: [&str; SHADE_KINDS] = ["shade", "extra", "extraPlan", "extraJob", "shadeOne"];
+/// The shade passes' entry points: `shade`, the extra pass's three, and ONE-LIGHT's `shadeOne`.
+pub(crate) const SHADE_KINDS: usize = 5;
+/// `shadeOne`'s kind: a shade-group pass, not an extra one.
+const SHADE_ONE: usize = 4;
 
 /// A frame's draws, made ready ([`MeshCore::prepare`]).
 struct Prepared {
@@ -1554,7 +1558,7 @@ impl MeshPipelines {
 
     /// The shade pass of `kind` ([`SHADE_ENTRIES`]).
     fn make_shade(&self, gpu: &Gpu, ms: bool, shadows: bool, kind: usize) -> wgpu::ComputePipeline {
-        let extra = kind > 0;
+        let extra = kind > 0 && kind != SHADE_ONE;
         let outs = if extra { &self.extra_layouts } else { &self.out_layouts };
         let layout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("mesh shade"),
@@ -1566,6 +1570,8 @@ impl MeshPipelines {
             .iter()
             .map(|(k, v)| (k.as_str(), if k == "1" && !shadows { 0.0 } else { *v }))
             .chain(cfg!(test).then_some(("MS_GROUP_ORACLE", 1.0)))
+            // DEV-ONLY (ONE-LIGHT-3 measurement): the shade passes' switch bits.
+            .chain(std::env::var("CUBARIUM_MS_DEV").ok().and_then(|v| v.parse::<u32>().ok()).map(|v| ("MS_DEV", f64::from(v))))
             .collect();
         let (module, constants) = self.shade_modules[usize::from(ms)].for_pipeline(gpu, &[SHADE_ENTRIES[kind]], &constants);
         crate::pipeline_cache::compute_pipeline(&gpu.device, &wgpu::ComputePipelineDescriptor {
@@ -3038,13 +3044,13 @@ impl MeshCore {
     ) {
         let raster = &self.pipes.rasters[&(samples, prep.ccw, prep.sliced)];
         let kinds = |kind: usize| &self.pipes.shades[&(samples > 1, shadows, kind)];
-        let (shade, extra, plan, job) = (kinds(0), kinds(1), kinds(2), kinds(3));
+        let (shade, extra, plan, job, one) = (kinds(0), kinds(1), kinds(2), kinds(3), kinds(SHADE_ONE));
         // RTX-MESH: the trial's shade passes in place of these, its TLAS in group 3.
         // WARM-KEY: only where they were compiled for this frame's sample count.
         #[cfg(feature = "rtx")]
         let rt = self.rt_shade.as_ref().filter(|_| shadows).and_then(|o| o.pipes[usize::from(samples > 1)].as_ref().map(|p| (p, &o.group)));
         #[cfg(feature = "rtx")]
-        let (shade, extra, plan, job) = rt.map_or((shade, extra, plan, job), |([s, e, p, j], _)| (s, e, p, j));
+        let (shade, extra, plan, job, one) = rt.map_or((shade, extra, plan, job, one), |([s, e, p, j, o], _)| (s, e, p, j, o));
         self.counts.begin(gpu);
         stamp(encoder, 0);
         {
@@ -3140,6 +3146,20 @@ impl MeshCore {
                 pass.set_bind_group(3, group, &[]);
             }
             pass.dispatch_workgroups(size.0.div_ceil(8), size.1.div_ceil(8), 1);
+            // ONE-LIGHT-3: the pixels it marked lit under one light, a pass of their own
+            // (timed with the shade's); none to mark without the one-light band.
+            if self.one_light_band != [0.0; 2] {
+                pass.set_pipeline(one);
+                pass.set_immediates(0, bytemuck::cast_slice(&cap));
+                pass.set_bind_group(0, world, &[0]);
+                pass.set_bind_group(1, cam_group, &[]);
+                pass.set_bind_group(2, g.out_group, &[]);
+                #[cfg(feature = "rtx")]
+                if let Some((_, group)) = rt {
+                    pass.set_bind_group(3, group, &[]);
+                }
+                pass.dispatch_workgroups(size.0.div_ceil(8), size.1.div_ceil(8), 1);
+            }
         }
         stamp(encoder, 2);
         // FAR-512: the extra pass's shades within the cap planned, then shaded a texel a

@@ -89,7 +89,7 @@ impl RtxMode {
 pub(super) struct ShadeOverride {
     /// Each kind of [`super::SHADE_ENTRIES`], one sample and multisampled; `None` for a
     /// sample count whose passes were not compiled (WARM-KEY: that count marches).
-    pub(super) pipes: [Option<[wgpu::ComputePipeline; 4]>; 2],
+    pub(super) pipes: [Option<[wgpu::ComputePipeline; super::SHADE_KINDS]>; 2],
     pub(super) group: wgpu::BindGroup,
     /// WATER-SPEED: the water layer's shade and extra passes with its mirror rays (and sun)
     /// in hardware, one sample and multisampled (each where compiled); WATER-V2's screen
@@ -224,7 +224,7 @@ pub struct RtxPipelines {
     layout: wgpu::BindGroupLayout,
     /// The shade modules, one sample and multisampled, each made when a mode first needs it.
     modules: [Option<wgpu::ShaderModule>; 2],
-    shades: HashMap<RtxMode, [wgpu::ComputePipeline; 4]>,
+    shades: HashMap<RtxMode, [wgpu::ComputePipeline; super::SHADE_KINDS]>,
     /// WATER-SPEED: the water shade's passes over the same structures
     /// (`super::water::WaterPipelines::compile_rtx`), and WATER-V2's screen water, one sample
     /// and multisampled, each where a mode of that count was asked for.
@@ -424,8 +424,8 @@ impl RtxPipelines {
             self.plants_terrain = Some(t?);
         }
         for (m, p) in sun {
-            let [a, b, c, d] = p;
-            self.shades.insert(m, [a?, b?, c?, d?]);
+            let [a, b, c, d, e] = p;
+            self.shades.insert(m, [a?, b?, c?, d?, e?]);
         }
         for (ms, w) in water {
             self.water[usize::from(ms)] = Some(w?);
@@ -486,11 +486,11 @@ fn compile_shades(
     mesh: &MeshPipelines,
     rt: &wgpu::BindGroupLayout,
     todo: &[RtxMode],
-) -> Vec<(RtxMode, [Result<wgpu::ComputePipeline>; 4])> {
+) -> Vec<(RtxMode, [Result<wgpu::ComputePipeline>; super::SHADE_KINDS])> {
     let make = |mode: RtxMode, kind: usize| -> Result<wgpu::ComputePipeline> {
         let ms = mode.multisampled;
         let module = modules[usize::from(ms)].as_ref().context("the hardware sun's shade module was not made")?;
-        let extra = kind > 0;
+        let extra = kind > 0 && kind != super::SHADE_ONE;
         let outs = if extra { &mesh.extra_layouts[usize::from(ms)] } else { &mesh.out_layouts[usize::from(ms)] };
         let pl = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("mesh rtx shade"),
@@ -504,6 +504,8 @@ fn compile_shades(
             MeshSun::HardwarePlantMarch => 3.0,
             _ => 1.0,
         }));
+        // DEV-ONLY (ONE-LIGHT-3 measurement): the shade passes' switch bits.
+        if let Some(v) = std::env::var("CUBARIUM_MS_DEV").ok().and_then(|v| v.parse::<u32>().ok()) { c.push(("MS_DEV", f64::from(v))); }
         // APP-LEAK: a ray-query compile waits its turn (`pipeline_cache::ray_query_turn`).
         crate::pipeline_cache::ray_query_turn(|| {
             gpu.validated("mesh rtx shade", || {
@@ -523,7 +525,7 @@ fn compile_shades(
     };
     std::thread::scope(|scope| {
         let make = &make;
-        let jobs: Vec<_> = todo.iter().map(|&m| (m, [0, 1, 2, 3].map(|kind| scope.spawn(move || make(m, kind))))).collect();
+        let jobs: Vec<_> = todo.iter().map(|&m| (m, std::array::from_fn::<_, { super::SHADE_KINDS }, _>(|kind| scope.spawn(move || make(m, kind))))).collect();
         jobs.into_iter()
             .map(|(m, p)| {
                 let join = |j: std::thread::ScopedJoinHandle<'_, Result<wgpu::ComputePipeline>>| {
