@@ -282,30 +282,25 @@ pub fn fennec(path: &Path, per_world: u16) -> Result<Model> {
 }
 
 
-/// Load only when enabled: switching the trial off never reads or allocates fine models.
-pub fn load(config: &super::FineConfig, emission: bool, world_voxel_m: f64) -> Result<Option<Vec<Model>>> {
+/// Load the fine bloomcrown when enabled. Animals load their rigs independently.
+pub fn load_plant(config: &super::FineConfig, emission: bool, world_voxel_m: f64) -> Result<Option<Model>> {
     if !config.enabled { return Ok(None); }
     for (name, px) in [("normal_px", config.normal_px), ("fine_px", config.fine_px)] {
         ensure!(px.is_finite() && px > 0.0, "render.fine.{name} must be finite and positive");
     }
-    let dir = &config.models_dir;
-    let animal = read_fvx(&dir.join("frondgrazer.fvx"))?;
-    ensure!(animal.bones.len() <= usize::from(cubarium_gpu::fine::MAX_BONES), "too many fine bones");
-    let plant = read_fvx(&dir.join("bloomcrown.fvx"))?;
+    let plant = read_fvx(&config.models_dir.join("bloomcrown.fvx"))?;
     ensure!(world_voxel_m.is_finite() && world_voxel_m > 0.0, "fine models need a positive world voxel size");
-    let mut models = vec![frondgrazer(&animal)?, bloomcrown(&plant, emission)?];
-    for (m, file) in models.iter_mut().zip([&animal, &plant]) {
-        let scale = file.voxel_m * f32::from(file.per_world) / world_voxel_m as f32;
-        m.finest *= scale;
-        m.centre = m.centre.map(|x| x * scale);
-        m.radius *= scale;
-        m.top *= scale;
-        for level in &mut m.levels {
-            level.size *= scale;
-            level.origin = level.origin.map(|x| x * scale);
-        }
+    let mut model = bloomcrown(&plant, emission)?;
+    let scale = plant.voxel_m * f32::from(plant.per_world) / world_voxel_m as f32;
+    model.finest *= scale;
+    model.centre = model.centre.map(|x| x * scale);
+    model.radius *= scale;
+    model.top *= scale;
+    for level in &mut model.levels {
+        level.size *= scale;
+        level.origin = level.origin.map(|x| x * scale);
     }
-    Ok(Some(models))
+    Ok(Some(model))
 }
 
 /// SHREDDER-APP: the founder a rig entry's lineage name (`[render.fine.rigs.<name>]`) names.
@@ -432,8 +427,25 @@ mod tests {
     #[test]
     fn disabled_fine_needs_no_models() {
         let config = super::super::FineConfig { enabled: false, normal_px: f32::NAN, ..Default::default() };
-        assert!(super::load(&config, true, 0.125).unwrap().is_none());
+        assert!(super::load_plant(&config, true, 0.125).unwrap().is_none());
         assert!(super::load_rigs(&config, 0.125).is_empty());
+    }
+
+    #[test]
+    fn a_fine_bloomcrown_loads_without_the_old_static_animal_model() {
+        let dir = std::env::temp_dir().join(format!("fine-plant-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut file = b"FVX1\x00".to_vec();
+        file.extend(0.125f32.to_le_bytes());
+        file.extend(1u16.to_le_bytes());
+        file.extend(b"\x01\x04plum\x00"); // One material, zero bones.
+        file.extend(1u32.to_le_bytes());
+        file.extend([0, 0, 0, 0, 0, 0, 0, super::Tag::Trunk.to_byte(), 0]);
+        std::fs::write(dir.join("bloomcrown.fvx"), file).unwrap();
+        let config = super::super::FineConfig { enabled: true, models_dir: dir.clone(), ..Default::default() };
+        let model = super::load_plant(&config, true, 0.125);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(model.unwrap().unwrap().name, "bloomcrown");
     }
 
     #[test]
