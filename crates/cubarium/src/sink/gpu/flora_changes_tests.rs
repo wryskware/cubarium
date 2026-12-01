@@ -571,3 +571,7 @@ mod sim2render;
 /// APP-POST: the post's cuts against what they replaced, on these fixtures.
 #[path = "app_post_tests.rs"]
 mod app_post;
+
+/// APP-POST-TESTS: the independent pass on the lane's stale buffers and the listed ground copy.
+#[path = "app_post_independent_tests.rs"]
+mod app_post_independent;
