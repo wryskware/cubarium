@@ -854,11 +854,12 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         if carried || (feed.fine_next.is_none() && feed.fine_plants.is_none() && feed.withholds()) {
             feed.fine_next.clone_from(&self.packer.fed_plants);
         }
-        let f = feed.frame(&self.gpu, &mut self.renderer, core, carried, self.clock_s, uploads);
-        // PRESENT-PACE: the frame is submitted: a revision forked in it, and its steps, go to
-        // the revision thread (a split feed's).
-        feed.hand_revision(&self.gpu);
-        let f = f?;
+        let f = feed.frame(&self.gpu, &mut self.renderer, core, carried, self.clock_s, uploads)?;
+        // PRESENT-PACE: the frame is submitted: a revision forked in it, and this frame's steps,
+        // go to the revision thread (a split feed's). A skipped frame ran no steps, nor does it.
+        if !f.skipped {
+            feed.hand_revision(&self.gpu);
+        }
         if f.sky_swapped && self.sky_fade_s > 0.0 && self.frames > 0 {
             self.renderer.set_sky_lift(1.0);
             self.sky_fade = Some(self.presenter_now.unwrap_or_else(Instant::now));
