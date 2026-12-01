@@ -219,3 +219,17 @@ fn a_still_update_shows_its_own_changes_at_once_and_keeps_the_running_ramps() {
         assert!(out > 0.0 && out < 1.0, "still {still}: the running let-go is not ramping out ({out})");
     }
 }
+
+#[test]
+fn vanish_glow_running_release_survives_a_paused_move_elsewhere() {
+    let mut g = GlowEase::new(ease(2.0));
+    let colour = [0.25, 0.5, 1.0];
+    g.update(0.0, [lantern(1, colour, 1.0), lantern(2, colour, 1.0)]);
+    g.update(1.0, [lantern(2, colour, 1.0)]);
+    let half = g.value(1, 2.0).expect("running light is fading");
+    assert!(half.1 > 0.0 && half.1 < 1.0);
+    g.update_as(2.0, [lantern(3, colour, 1.0)], true);
+    assert_eq!(g.value(1, 2.0), Some(half), "the running release stayed halfway");
+    assert_eq!(g.value(2, 2.0), None, "the edited source's old site is dark");
+    assert_eq!(g.value(3, 2.0), Some((colour, 1.0)), "the edited source's new site is fully lit");
+}
