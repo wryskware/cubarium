@@ -1062,7 +1062,8 @@ fn refresh_sky_cache(flora: &mut Flora, world: &World) {
     if flora.sky_version != Some(version) {
         let edits: Option<Vec<cubarium_voxel::edit_log::Edit>> = flora
             .sky_version
-            .filter(|_| id.is_some() && flora.sky_world == id)
+            // A loaded cache binds to its paired world's journal on first use.
+            .filter(|_| id.is_some() && (flora.sky_world.is_none() || flora.sky_world == id))
             .and_then(|v| view.terrain_changes_since(v))
             .map(Iterator::collect);
         match edits {

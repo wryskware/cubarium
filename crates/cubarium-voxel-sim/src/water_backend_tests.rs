@@ -52,6 +52,7 @@ fn without_a_gpu_the_gpu_backend_steps_as_the_cpu_does() {
     #[cfg(feature = "gpu-water")]
     assert!(on_gpu.is_off(), "the failed opener turned the GPU off");
     // The backend is a numerics switch: set back, the two worlds save the same.
+    cpu.set_water_backend(WaterBackend::Cpu);
     gpu.set_water_backend(WaterBackend::Cpu);
     assert!(cpu.save() == gpu.save(), "the worlds' saves differ");
 }

@@ -143,20 +143,13 @@ pub fn rank(cols: u32, (i, j, k): (u32, u32, u32)) -> (u32, u64) {
     (k, d(i) * d(i) + d(j) * d(j))
 }
 
-/// The piles, by id (in [`ColonyState`]; saved), and the placement's retry clock (not saved).
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+/// The piles, by id (in [`ColonyState`]; saved), and the tick when placement may next be tried.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Piles {
     pub list: Vec<Pile>,
     /// The tick before which a placement that found no footprint does not look again.
-    #[serde(skip)]
+    #[serde(default)]
     pub next_try: u64,
-}
-
-impl PartialEq for Piles {
-    /// The piles alone (the retry clock is derived).
-    fn eq(&self, other: &Piles) -> bool {
-        self.list == other.list
-    }
 }
 
 impl Piles {

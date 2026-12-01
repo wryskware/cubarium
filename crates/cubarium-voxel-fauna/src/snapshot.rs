@@ -265,7 +265,21 @@ struct EnvelopeOut<'a> {
     schema: u32,
     #[serde(with = "cubarium_voxel::statecodec::bytes")]
     config: Vec<u8>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    explicit_retired: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    retain_dust: bool,
+    /// SAVE-LAW: the layer was past its startup ([`FaunaCore::startup`]) and held no walking
+    /// route state: a load leaves its routes to be built when first asked, not prepared.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    empty_routes: bool,
     fauna: &'a FaunaCore,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    routes: Option<Box<crate::encounter::route_history::RouteHistory>>,
+    /// SAVE-LAW: the vine nesters' open air and the tick it was built (`FaunaCore::open_air`),
+    /// past the layer's startup.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    open_air: Option<&'a (u64, std::sync::Arc<crate::flight::OpenAir>)>,
     /// ECS-S7a: each body's record, in id order: its `Animal` and its saved side state.
     bodies: Vec<(&'a crate::Animal, crate::side::SavedSides)>,
     /// CONTRACTS: each brain's memory that has one (§11.3), restored before its next sample.
@@ -278,7 +292,17 @@ struct EnvelopeIn {
     _schema: u32,
     #[serde(with = "cubarium_voxel::statecodec::bytes")]
     config: Vec<u8>,
+    #[serde(default)]
+    explicit_retired: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    retain_dust: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    empty_routes: bool,
     fauna: FaunaCore,
+    #[serde(default)]
+    routes: Option<Box<crate::encounter::route_history::RouteHistory>>,
+    #[serde(default)]
+    open_air: Option<(u64, std::sync::Arc<crate::flight::OpenAir>)>,
     bodies: Vec<(crate::Animal, crate::side::SavedSides)>,
     brains: Vec<(u64, crate::BrainMemory)>,
 }
@@ -302,10 +326,18 @@ pub fn encode(fauna: &Fauna) -> Vec<u8> {
 pub fn encode_core_only(fauna: &(impl crate::live::AsSee + ?Sized)) -> Vec<u8> {
     let fauna = &fauna.see();
     assert!(fauna.anchored_aside.is_empty(), "cannot save fauna during an unfinished tick: anchored bodies are set aside");
+    let startup = fauna.at_startup();
     cubarium_voxel::statecodec::encode(&EnvelopeOut {
         schema: SCHEMA,
+        explicit_retired: cubarium_voxel::savedoc::explicit_retired(&*fauna.config, &FaunaConfig::default(), crate::registry::registry()),
         config: cubarium_voxel::savedoc::to_doc(&*fauna.config),
+        retain_dust: fauna.animals.iter().any(|a| [a.reserve, a.fuel, a.fuel_energy, a.mineral, a.n_pool, a.energy].iter().any(|&n| n < 0.0)),
+        // SAVE-LAW: at its startup the layer's session caches are what preparation builds again
+        // from this save, so they are left out, and a load prepares them as the start did.
+        empty_routes: !startup && fauna.route_water.is_none() && fauna.saved_routes.is_none(),
         fauna: fauna.core(),
+        routes: if startup { None } else { crate::encounter::route_history::RouteHistory::capture(fauna.core()) },
+        open_air: if startup { None } else { fauna.open_air.as_ref() },
         bodies: fauna.animals.iter().map(|a| (a, fauna.side.saved_of(a.id))).collect(),
         brains: brains_of(fauna),
     })
@@ -396,7 +428,7 @@ pub(crate) fn decode_over(
             // SAVE-DEFAULTS: a knob at a retired default takes its current one, applied below
             // as a live change (`Fauna::replace_config`) once the layer stands as saved.
             let (current, moved) =
-                cubarium_voxel::savedoc::take_new_defaults(config.clone(), defaults, registry)
+                cubarium_voxel::savedoc::take_snapshot_defaults(config.clone(), defaults, registry, &env.explicit_retired)
                     .context("the voxel fauna snapshot's config")?;
             cubarium_voxel::savedoc::note_moved("voxel fauna", &moved);
             if !moved.is_empty() {
@@ -404,6 +436,11 @@ pub(crate) fn decode_over(
             }
             let mut core = env.fauna;
             core.config = std::sync::Arc::new(config);
+            core.saved_routes = env.routes;
+            core.open_air = env.open_air;
+            // A save with no route fields was written at its startup (or by an older writer): the
+            // loaded layer stands at its startup, and preparing it builds what the start built.
+            core.startup = (core.saved_routes.is_none() && !env.empty_routes).then_some(core.tick);
             // ECS-S8b: the bodies and their side state into the roster before the layer is made
             // (its entities spawn from them); the stocks' float dust cleared first.
             let mut rows = Vec::with_capacity(env.bodies.len());
@@ -418,7 +455,7 @@ pub(crate) fn decode_over(
             for (id, m) in env.brains {
                 table.load_brain_memory(id, m);
             }
-            clear_dust(&mut rows);
+            if !env.retain_dust { clear_dust(&mut rows); }
             let mut fauna = Fauna::from_parts(core, crate::live::Roster::of(rows, table));
             if !rest.is_empty() {
                 let (exts, tail): (TrailerIn, &[u8]) = cubarium_voxel::statecodec::decode_prefix(rest)
@@ -569,7 +606,8 @@ fn validate(fauna: &Fauna) -> Result<(), String> {
             ("absorbed-N pool", a.n_pool),
             ("energy", a.energy),
         ] {
-            if !value.is_finite() || value < 0.0 {
+            let minimum = if field == "body" { 0.0 } else { -DUST_PER_BODY * a.body.abs() };
+            if !value.is_finite() || value < minimum {
                 return Err(format!(
                     "animal #{}'s {field} is {value}, not a finite nonnegative stock",
                     a.id
@@ -982,7 +1020,7 @@ mod tests {
 
     fn with_doc(fauna: &Fauna, doc: Vec<u8>) -> Vec<u8> {
         let bodies = fauna.animals().iter().map(|a| (a, fauna.side().saved_of(a.id))).collect();
-        cubarium_voxel::statecodec::encode(&EnvelopeOut { schema: SCHEMA, config: doc, fauna, bodies, brains: Vec::new() })
+        cubarium_voxel::statecodec::encode(&EnvelopeOut { schema: SCHEMA, explicit_retired: Vec::new(), config: doc, retain_dust: false, empty_routes: false, fauna, routes: None, open_air: None, bodies, brains: Vec::new() })
     }
 
     /// The config document as a CBOR tree, edited by `f`.
@@ -1225,7 +1263,9 @@ mod tests {
         ] {
             let mut a = animal(0, body);
             set(&mut a, -0.5 * dust);
-            let back = decode(&encode(&layer(vec![a], 1))).expect("dust loads");
+            let f = layer(vec![a], 1);
+            assert_eq!(decode(&encode(&f)).unwrap().animals()[0], a, "new snapshot preserves {field}");
+            let back = decode(&with_doc(&f, cubarium_voxel::savedoc::to_doc(f.config()))).expect("legacy dust loads");
             let mut want = a;
             set(&mut want, 0.0);
             assert_eq!(back.view().animals, &[want][..], "{field}");

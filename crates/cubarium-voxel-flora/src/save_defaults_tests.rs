@@ -21,7 +21,7 @@ fn defaults_at_40() -> FloraConfig {
 }
 
 fn load(flora: &Flora, world: Option<&World>) -> Flora {
-    decode_over(&encode(flora), world, &defaults_at_40(), crate::registry::registry()).expect("the layer loads")
+    decode_over(&crate::snapshot::encode_before_explicit_settings(flora), world, &defaults_at_40(), crate::registry::registry()).expect("the layer loads")
 }
 
 #[test]
