@@ -22,6 +22,8 @@
 //! (count, bytes), largest first; then the peak and the labels held at it. `--out` writes the
 //! same as JSON. It uses only the hosted API main had before RF-SWITCH and the shared device
 //! ([`cubarium::sink::gpu::voxel::warm::shared_gpu`]), so it builds on either side.
+// The counted frame is one `json!` object of many fields: more than the default expansion depth.
+#![recursion_limit = "256"]
 #[path = "hosted_capture/live.rs"]
 mod live;
 
