@@ -26,10 +26,10 @@
 //!   moved by one cell meets another answer; posts in the ask layer (rock, a trunk with a faded
 //!   cell); a second caster layer high up, reached across empty 16^3 bricks.
 //!
-//! The one allowance is the old SUN-MAP-TESTS one, as narrow: a ray that passes within 2e-4
-//! voxel of a cell's edge (two lattice planes at once, [`grazes`]) touches the cells round that
-//! edge at a point alone, and which of them a march takes there is the float's last bit and its
-//! axis order. Those asks are counted and printed, not held to.
+//! The one allowance is the old SUN-MAP-TESTS one, a step narrower ([`grazes`]): a ray that
+//! passes within 2e-4 voxel of a cell's edge (two lattice planes it crosses at once) touches the
+//! cells round that edge at a point alone, and which of them a march takes there is the float's
+//! last bit and its axis order. Those asks are counted and printed, not held to.
 //! GPU only; skips without an adapter.
 #![forbid(unsafe_code)]
 
@@ -177,19 +177,22 @@ fn face_asks() -> Vec<Ask> {
 /// at once) before it leaves the scene's top, from its start on (SUN-MAP-TESTS' allowance, as
 /// narrow). There two cells touch the ray at a point alone, and which of them a march takes is
 /// a matter of `f32` and of the order it steps its axes in.
+///
+/// One step narrower than SUN-MAP-TESTS': an axis the sun has no part of (below `rcRcp`'s
+/// 1e-7) is no tie, so a ray lying in one of its lattice planes (straight up from a point on a
+/// cell's side face) is held. Neither march ever steps that axis: the walk keeps its start
+/// cell's, and `rcSkip` says it does too ("along an axis the ray does not move on ... it keeps
+/// `c`'s, as the walk does"). The old test excused every such ray.
 fn grazes(p: [f32; 3], sun: [f32; 3]) -> bool {
     let (p, s) = (p.map(f64::from), sun.map(f64::from));
     let near = |v: f64| (v - v.round()).abs() < 2e-4;
+    let moves = |a: usize| sun[a].abs() > 1e-7;
     let t_end = (f64::from(H) - p[1]) / s[1];
-    (0..3).any(|a| {
-        if s[a].abs() < 1e-9 {
-            // Along a plane of the lattice: each crossing of another axis is on an edge.
-            return near(p[a]);
-        }
+    (0..3).filter(|&a| moves(a)).any(|a| {
         let (x0, x1) = (p[a], p[a] + s[a] * t_end);
         (x0.min(x1).floor() as i64..=x0.max(x1).ceil() as i64).any(|k| {
             let t = (k as f64 - p[a]) / s[a];
-            (-1e-9..=t_end).contains(&t) && (0..3).any(|b| b != a && near(p[b] + s[b] * t))
+            (-1e-9..=t_end).contains(&t) && (0..3).any(|b| b != a && moves(b) && near(p[b] + s[b] * t))
         })
     })
 }
@@ -310,6 +313,8 @@ fn the_march_that_skips_empty_bricks_answers_what_a_walk_of_every_cell_answers()
     let figures = figure_asks();
     let faces = face_asks();
     let mut failures = Vec::new();
+    // How many failures each sun and each kind of ask has, so a failure names where it sits.
+    let mut tally: std::collections::BTreeMap<String, usize> = Default::default();
     let mut excused = Vec::new();
     let (mut held, mut asked) = (0usize, 0usize);
     let (mut dark, mut lit, mut part) = (0usize, 0usize, 0usize);
@@ -334,6 +339,7 @@ fn the_march_that_skips_empty_bricks_answers_what_a_walk_of_every_cell_answers()
             held_here += 1;
             if skip != walk {
                 failures.push(format!("{name}: {what} {p:?} from {cell:?}: the walk of every cell {walk}, skipping empty bricks {skip}"));
+                *tally.entry(format!("{name}: {what}")).or_default() += 1;
             }
         }
         assert!(held_here * 2 > asks.len(), "fixture: under {name} the edge allowance excused most asks ({held_here} of {} held)", asks.len());
@@ -347,6 +353,6 @@ fn the_march_that_skips_empty_bricks_answers_what_a_walk_of_every_cell_answers()
         excused.len(),
         &excused[..excused.len().min(4)]
     );
-    assert!(failures.is_empty(), "{} asks where skipping empty bricks changed the sun's answer: {:#?}", failures.len(), &failures[..failures.len().min(12)]);
+    assert!(failures.is_empty(), "{} asks where skipping empty bricks changed the sun's answer ({tally:#?}): {:#?}", failures.len(), &failures[..failures.len().min(12)]);
     assert!(dark > 0 && lit > 0 && part > 0, "fixture: the walk never answered one of dark, lit, part lit");
 }
