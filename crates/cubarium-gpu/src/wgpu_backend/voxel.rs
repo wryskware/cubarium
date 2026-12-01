@@ -377,10 +377,6 @@ impl VoxelRenderer {
         }
     }
 
-    pub(super) fn sun_plant_sizes(&self) -> (u64, &[EmitCell]) {
-        (self.emit_version, &self.emit_cells)
-    }
-
     /// This frame's emitting cells (GLOW-EASE, [`EmitCell`]): each draws its own colour and
     /// on share instead of its style's emission, from this frame on, until the next call.
     /// A change redraws the lit tier. An empty list draws every emitter from its style.
