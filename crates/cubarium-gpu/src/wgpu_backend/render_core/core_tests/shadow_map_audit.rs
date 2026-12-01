@@ -406,6 +406,7 @@ fn moving_regular_and_fine_animals_replace_their_depths_on_the_next_frame() {
     let look = cached(false);
     set_sun(&mut f.rig,[0.5,1.,0.]);
     f.publish(look,1.);
+    f.core.set_fine_poses(vec![[[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,0.]]]);
     for new_z in [6.,16.] {
         let tile = FigureTile {
             first:0,count:1,pos:[14.5,8.,new_z+0.5],axes:[[1.,0.,0.],[0.,1.,0.],[0.,0.,1.]],
@@ -415,7 +416,7 @@ fn moving_regular_and_fine_animals_replace_their_depths_on_the_next_frame() {
             id:42,a:tile,b:None,weight_b:0.,alpha:1.,highlight:0.
         }],palette:vec![PaletteEntry {base:GREY,emit:None}],..Default::default() });
         let animal = FineInstance { key:70,model:0,place:FinePlace::Posed {
-            pos:[25.,G,new_z],heading:std::f32::consts::FRAC_PI_2,first:0,count:0
+            pos:[25.,G,new_z],heading:std::f32::consts::FRAC_PI_2,first:0,count:1
         }};
         f.core.set_fine_instances(vec![animal],look_now(),Some(0));
         f.frame(look);
@@ -447,4 +448,29 @@ fn night_ends_pending_daylight_work_on_a_paused_view() {
     set_sun(&mut f.rig,[1.,0.01,0.]);
     f.frame(look);
     assert!(!f.core.shadow_work_pending(),"the hosted presenter would keep submitting a night frame for disabled shadows");
+}
+
+#[test]
+fn offscreen_posed_fine_box_casts_to_the_same_receiver_after_resize() {
+    let mut f = Field::new(false,&[[0;3]]);
+    let look = cached(true);
+    set_sun(&mut f.rig,[4.,1.,0.]);
+    f.core.set_fine(&f.rig.gpu,&f.rig.r,Some(FineScene {
+        models:vec![block("animal",2,4,1,GREY)], ..Default::default()
+    })).unwrap();
+    f.core.set_fine_poses(vec![[[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,0.]]]);
+    f.core.set_fine_instances(vec![FineInstance { key:1,model:0,place:FinePlace::Posed {
+        pos:[33.,G,11.],heading:std::f32::consts::FRAC_PI_2,first:0,count:1,
+    }}],look_now(),Some(0));
+    f.publish(look,1.);
+    // At the top y=6, x=34 casts to x=18 on the floor (q.x=10).
+    // Zooming around that receiver keeps the animal beyond the visible edge.
+    for (height,size) in [(36.,PIC),(3.,(63,47))] {
+        let view = CoreCamera::orthographic([18.,G,12.],0.,PITCH_MAX,height).view(size);
+        f.core.render(&f.rig.gpu,&f.rig.r,&view,look,size).unwrap();
+        let stats = f.core.fine_stats().unwrap();
+        if height<4. { assert_eq!(stats.instances,0,"the narrow camera must exclude the animal"); }
+        f.depths(false).expect(10.,12.,6.);
+    }
+    f.rig.no_errors();
 }

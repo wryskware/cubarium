@@ -4,7 +4,11 @@ use super::*;
 
 #[test]
 fn app_default_picture_and_pick_bytes_on_a_shared_device() {
+    #[cfg(feature="rtx")]
+    crate::wgpu_backend::allow_ray_queries(true);
     let mut rig = rig().expect("device required for frame comparison");
+    #[cfg(feature="rtx")]
+    crate::wgpu_backend::allow_ray_queries(false);
     let scene = sparse();
     rig.load(&scene);
     let mut core = rig.core();
