@@ -146,6 +146,7 @@ const FIXED: CoreLook = CoreLook {
     water_weather: None,
     // RTX-APP: the ray primary marches its sun on every device.
     sun: cubarium_gpu::wgpu_backend::render_core::SunPath::March,
+    figure_sun: cubarium_gpu::wgpu_backend::render_core::FigureSun::March,
 };
 
 fn times_line(t: &Option<CoreTimes>) -> String {

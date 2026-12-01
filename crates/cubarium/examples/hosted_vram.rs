@@ -73,6 +73,9 @@ struct Args {
     /// STEP4-MEASURE: print the run's `LIGHT_FRAME` line (pass means and one counted frame).
     #[arg(long)]
     light_frame: bool,
+    /// Body-cube sun path to measure.
+    #[arg(long, value_enum)]
+    figure_sun: Option<live::FigureSunArg>,
     /// STEP4-MEASURE: `app` (the app's sun) or `terrain` (the terrain alone in hardware:
     /// timing only, a different picture).
     #[arg(long, default_value = "app")]
@@ -91,6 +94,8 @@ fn counts_json(c: &cubarium_gpu::wgpu_backend::render_core::WorkCounts) -> serde
         "plant_suns": c.plant_suns, "plant_shown": c.plant_shown, "mesh_laps": c.mesh_laps, "glyph_laps": c.glyph_laps,
         "plant_cells": c.life.plant_cells, "plant_instances": c.life.plant_instances,
         "figure_draws": c.life.figure_draws, "figure_instances": c.life.figure_instances,
+        "figure_frags": c.figure_frags, "figure_suns": c.figure_suns,
+        "figure_cube_suns": c.figure_cube_suns,
         "hardware_sun": c.hardware_sun, "water_pixels": c.water.pixels, "water_traces": c.water.traces,
     })
 }
@@ -191,7 +196,8 @@ fn light_frame(live: &mut Live, before: &cubarium::sink::gpu::voxel::hosted::Hos
         "hardware_sun_before": hardware_sun_before,
         "frames": frames, "frame_gpu_ms": (after.free_gpu_ms - before.free_gpu_ms) / frames as f64,
         "terrain_shade_ms": mean("free_shade") + mean("free_extra"), "plant_pass_ms": mean("free_plants"),
-        "figure_pass_ms": mean("free_figures"), "passes": passes, "counts": counts_json(&counts),
+        "figure_pass_ms": mean("free_figures"), "figure_cube_sun_ms": mean("free_figure_cube_sun"),
+        "passes": passes, "counts": counts_json(&counts),
     });
     println!("LIGHT_FRAME {metric}");
     Ok(())
@@ -243,6 +249,9 @@ fn main() -> Result<()> {
     let t0 = Instant::now();
     set_phase("install");
     let mut live = Live::open(&config, &root, size, world, flora, fauna, !args.no_warm)?;
+    if let Some(mode) = args.figure_sun {
+        mode.apply(&live);
+    }
     if args.fine {
         live.host.set_fine_enabled(true);
     }

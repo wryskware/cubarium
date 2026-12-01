@@ -966,12 +966,13 @@ impl PackLaps {
 /// sky and sun, its figures alone and its bloom. FREE-WATER: then the free water's parts: its
 /// build, its raster alone, its every-pixel shade (with the copies of the core's images) and
 /// its pass over the listed pixels (their sum is `free_water`).
-pub const PASS_NAMES: [&str; 29] = [
+pub const PASS_NAMES: [&str; 30] = [
     "fixed_upload", "fixed_world", "fixed_present", "fixed_walk", "fixed_plants", "fixed_after_walk",
     "fixed_weather", "free_primary", "free_raster", "free_shade", "free_extra", "free_water", "free_flag",
     "free_refine", "free_plants", "free_figures", "free_atmos", "free_particles", "free_bloom",
     "free_resolve", "free_particle_prep_cpu", "free_particle_upload_cpu", "fixed_sky_sun", "fixed_figures",
     "fixed_bloom", "free_water_build", "free_water_raster", "free_water_shade", "free_water_extra",
+    "free_figure_cube_sun",
 ];
 
 /// STEP4-MEASURE: [`HostedStats::plant_passes`]' names: of `free_plants`, the visibility pass
@@ -1839,10 +1840,12 @@ impl Shared {
         }
     }
 
-    /// Resolve `[water]` for the free camera. Report invalid settings and fall back
-    /// to traced water. The fixed view and cube never use this look.
-    fn free_water(&self) -> CoreLook {
+    /// Resolve the presentation config for the free camera.
+    fn free_look(&self) -> CoreLook {
         let mut look = free_cam::app_look();
+        if self.cfg.light.figure_sun_per_cube {
+            look.figure_sun = cubarium_gpu::wgpu_backend::render_core::FigureSun::PerCube;
+        }
         if let Err(e) = self.cfg.water.apply(&mut look) {
             eprintln!("cubarium: [water]: {e:#}; the free camera draws today's water");
         }
@@ -1949,7 +1952,7 @@ impl Shared {
             && let Ok(mut c) = self.controls.lock()
             && c.free.is_none()
         {
-            c.free = Some(FreeState::fresh(self.options.screen, self.free_water()));
+            c.free = Some(FreeState::fresh(self.options.screen, self.free_look()));
         }
         let free_asked = self.controls.lock().is_ok_and(|c| c.free.is_some());
         // The render core's pipelines (RCG-WARM): compiled off the frame path, from when a
@@ -2255,6 +2258,7 @@ impl Shared {
                     for (acc, ms) in s.passes[25..].iter_mut().zip(water) {
                         *acc += ms;
                     }
+                    s.passes[29] += t.figure_cube_sun;
                     let plants = [t.plant_vis, t.plant_cull, t.plant_plan, t.plant_jobs, t.plant_shade];
                     for (acc, ms) in s.plant_passes.iter_mut().zip(plants) {
                         *acc += ms;
@@ -3017,7 +3021,7 @@ impl Hosted {
     pub fn set_free(&self, on: bool) {
         if let Ok(mut c) = self.shared.controls.lock() {
             match (on, &mut c.free) {
-                (true, None) => c.free = Some(FreeState::fresh(self.shared.options.screen, self.shared.free_water())),
+                (true, None) => c.free = Some(FreeState::fresh(self.shared.options.screen, self.shared.free_look())),
                 // A torus world has no fixed view (WRAP-APP), nor any world of a renderer
                 // drawing through the core only (APP-LOCKED-ORTHO): the free camera stays.
                 (false, Some(_)) if self.free_only() => {}
