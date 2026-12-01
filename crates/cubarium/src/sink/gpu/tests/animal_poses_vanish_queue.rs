@@ -256,3 +256,23 @@ fn vanish_queue_worker_lane_keeps_an_edit_when_run_resumes_before_pickup() {
     assert!(!presenter.frame(&pair, 11, &f).contains(&animal),
         "one paused removal and a quiet running post before pickup made the removed animal fade");
 }
+
+#[test]
+fn vanish_queue_running_birth_and_death_use_mains_fade_curve() {
+    let f = Fixture::new();
+    let mut pair = Pair::default();
+    pair.reset(1, Some(f.post(1, 10, false, [1])));
+    let mut p = Presenter::new(&f);
+    p.frame(&pair, 10, &f);
+    pair.publish(f.post(2, 11, false, [2]));
+    p.frame(&pair, 11, &f);
+    // Main's figure.rs uses smoothstep(t/fade_s) on birth and its complement
+    // on death. Evaluate the quarter points by hand on this fixture's 5 s fade.
+    for (fraction, born) in [(0.0, 0.0), (0.25, 0.15625), (0.5, 0.5), (0.75, 0.84375), (1.0, 1.0)] {
+        let t = 11.0 + fraction * 5.0 * f64::from(TICK_HZ);
+        let figures = p.track.frame(t, None, &f.sample.models).0.figures;
+        let alpha = |id| figures.iter().find(|figure| figure.id == id).map_or(0.0, |figure| figure.alpha);
+        assert!((alpha(1) - (1.0 - born)).abs() < 1e-6, "death at {fraction}: {}", alpha(1));
+        assert!((alpha(2) - born).abs() < 1e-6, "birth at {fraction}: {}", alpha(2));
+    }
+}

@@ -185,7 +185,7 @@ fn wall_camera() -> CoreCamera {
 
 #[test]
 fn vanish_device_still_vine_tiles_match_fresh_install() {
-    let _queues = super::super::super::super::light::preview_queues();
+    let _queues = crate::sink::gpu::light::preview_queues();
     let mut d = driver(false, false);
     let camera = wall_camera();
 
@@ -209,7 +209,7 @@ fn vanish_device_still_vine_tiles_match_fresh_install() {
 
 #[test]
 fn vanish_device_still_bloomcrown_glow_matches_fresh_install() {
-    let _queues = super::super::super::super::light::preview_queues();
+    let _queues = crate::sink::gpu::light::preview_queues();
     let camera = CoreCamera::orthographic([15.5, 4.0, 5.5], 0.0, 32.0, 13.0);
     for fine in [false, true] {
         let mut d = driver(fine, true);
@@ -233,7 +233,7 @@ fn vanish_device_still_bloomcrown_glow_matches_fresh_install() {
 
 #[test]
 fn vanish_device_still_vine_flowers_match_fresh_install() {
-    let _queues = super::super::super::super::light::preview_queues();
+    let _queues = crate::sink::gpu::light::preview_queues();
     for fine in [false, true] {
         let mut d = driver(fine, true);
         let mut live = plot(true);
@@ -258,7 +258,7 @@ fn vanish_device_still_vine_flowers_match_fresh_install() {
 
 #[test]
 fn vanish_device_ripe_fine_plant_draws_from_the_first_frame() {
-    let _queues = super::super::super::super::light::preview_queues();
+    let _queues = crate::sink::gpu::light::preview_queues();
     let mut d = driver(true, false);
     let mut live = plot(false);
     ripe(&mut live, 10);
@@ -272,4 +272,30 @@ fn vanish_device_ripe_fine_plant_draws_from_the_first_frame() {
     d.host.set_fine_enabled(false);
     let far = picture(&d, "same plant in the far model only");
     assert!(changed(&far, &fresh) > 0, "fixture: the first frame really used the close fine model");
+}
+
+#[test]
+fn vanish_device_pause_preserves_an_existing_vine_and_glow_ramp() {
+    let _queues = crate::sink::gpu::light::preview_queues();
+    let mut d = driver(false, true);
+    let mut live = plot(true);
+    let (_, face) = vine(&mut live, 10);
+    let camera = CoreCamera::orthographic([10.5, 3.5, 5.5], 0.0, 22.0, 5.0);
+    let bare = first(&mut d, &live, camera);
+    live.world.advance_tick();
+    flower(&mut live, face);
+    let start = seconds(&live);
+    let _ = version(&mut d, &live, true, start);
+    let mid = start + 1.0;
+    d.at(mid);
+    let halfway = picture(&d, "running ease halfway through, then paused");
+    assert!(changed(&halfway, &bare) > 0, "fixture: the running change is visible");
+    // Hidden behind the wall and outside the camera. Its edit still causes
+    // a new snapshot at the same clock, like a distant paused player edit.
+    live.world.apply(Command::SetMaterial { x: 27, y: 3, z: 10, material: Material::Rock });
+    let edited = version(&mut d, &live, false, mid);
+    same(&edited, &halfway, "an unrelated still version preserves the running transition");
+    d.at(start + 2.0);
+    let settled = picture(&d, "both running ramps finished");
+    assert!(changed(&settled, &halfway) > 0, "fixture: the paused picture was intermediate");
 }
