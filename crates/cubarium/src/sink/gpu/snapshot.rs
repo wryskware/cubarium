@@ -788,6 +788,8 @@ impl SnapshotCopier {
             _ => None,
         };
         let live_records = live.is_some() && flora.field.is_empty();
+        let cursor_at = snap.scene_cursor;
+        let fresh = snap.flora.ground.is_empty() && snap.flora.stands.is_empty();
         let touched = snap.scene_cursor
             .filter(|_| live_records && world_id == snap.world_id && flora.tick >= snap.flora.tick && snap.flora.config == *flora.config)
             .and_then(|cursor| flora.touched_since(cursor));
@@ -813,7 +815,8 @@ impl SnapshotCopier {
         let ms = |t: std::time::Instant| t.elapsed().as_secs_f64() * 1e3;
         let (mut fields_ms, mut stands_ms, mut ground_ms, mut rest_ms, mut changes_ms) = (0.0, 0.0, 0.0, 0.0, 0.0);
         let FloraPart { config, tick, stands, ground, ledger, cover, burrs } = f;
-        let (mut stands_copied, mut ground_copied) = (0, 0);
+        let (mut stands_copied, mut ground_copied) = (0, GroundCopied::default());
+        let pool_at = std::time::Instant::now();
         pool.install(|| {
             rayon::scope(|s| {
                 s.spawn(|_| {
@@ -882,13 +885,29 @@ impl SnapshotCopier {
         });
         if timed {
             parts.extend([
+                ("scene pool wall", ms(pool_at)),
                 ("copy terrain", terrain_ms),
                 ("feed fields", fields_ms),
                 ("copy stands", stands_ms),
                 ("#copied stand records", stands_copied as f64),
-                ("#copied ground records", ground_copied as f64),
+                ("#copied ground records", ground_copied.copied as f64),
+                ("#listed ground sites", ground_copied.listed as f64),
+                ("#ground entries", flora.ground.len() as f64),
+                ("#stand entries", flora.stands.len() as f64),
+                ("#no cursor", f64::from(u8::from(cursor_at.is_none()))),
+                ("#cursor refused", f64::from(u8::from(cursor_at.is_some() && touched.is_none()))),
+                ("#ground all", f64::from(u8::from(touched.as_ref().is_some_and(|t| t.ground_all)))),
+                ("#stand splices", f64::from(u8::from(touched.as_ref().is_some_and(|t| t.splices.is_some())))),
                 ("flora changes", changes_ms),
                 ("copy ground", ground_ms),
+                (if touched.is_some() { "copy ground listed" } else { "copy ground whole" }, ground_ms),
+                (if touched.is_some() { "copy stands listed" } else { "copy stands whole" }, stands_ms),
+                ("#new buffer", f64::from(u8::from(fresh))),
+                ("#ground shifts", ground_copied.shifts as f64),
+                ("feed water", feed.laps[0]),
+                ("feed pore", feed.laps[1]),
+                ("#feed water path", feed.laps[2]),
+                ("#feed water cells", feed.laps[3]),
                 ("copy cover+animals", rest_ms),
             ]);
         }
@@ -1086,17 +1105,95 @@ fn copy_stands(out: &mut Vec<Stand>, live: &[Stand], touched: Option<&cubarium_v
     copied
 }
 
-fn copy_ground_sites(out: &mut Vec<Ground>, flora: FloraView<'_>, touched: Option<&cubarium_voxel_flora::TouchedSince<'_>>) -> usize {
+/// What a scene fill's ground copy did ([`copy_ground_sites`]): entries copied (listed sites
+/// once each, or the whole layer), the list's length with its repeats, and entries inserted
+/// or removed.
+#[derive(Clone, Copy, Debug, Default)]
+struct GroundCopied {
+    copied: usize,
+    listed: usize,
+    shifts: usize,
+}
+
+/// Listed ground sites a parallel run of [`copy_ground_sites`] copies (a work size).
+const GROUND_RUN: usize = 1024;
+
+/// The first index at or after `from` whose site is not below `site`, in `s` sorted by site:
+/// a galloping search from `from`, so ascending sites cost about the log of the gap between
+/// them, not of the layer.
+fn seek_site(s: &[Ground], from: usize, site: cubarium_voxel_flora::Site) -> usize {
+    let (mut lo, mut hi, mut step) = (from, from, 1);
+    while hi < s.len() && s[hi].site < site {
+        lo = hi + 1;
+        hi += step;
+        step *= 2;
+    }
+    let hi = hi.min(s.len());
+    lo + s[lo..hi].partition_point(|g| g.site < site)
+}
+
+/// The ground as the live layer has it: the listed sites only, when the change list can say
+/// (each site once, in site order, one forward pass over both layers; an arrival inserted and
+/// a departure removed), else the whole layer. APP-POST: the list names a site as often as it
+/// moved, in the order it moved, and each entry is read from the live layer as it stands, so
+/// one ascending pass leaves `out` as the old per-entry binary searches did.
+fn copy_ground_sites(out: &mut Vec<Ground>, flora: FloraView<'_>, touched: Option<&cubarium_voxel_flora::TouchedSince<'_>>) -> GroundCopied {
     if let Some(t) = touched.filter(|t| !t.ground_all) {
-        for &site in t.ground {
-            match (out.binary_search_by_key(&site, |g| g.site), flora.ground_at(site)) {
-                (Ok(i), Some(g)) => copy_ground(&mut out[i], g),
-                (Err(i), Some(g)) => out.insert(i, g.clone()),
-                (Ok(i), None) => { out.remove(i); }
-                (Err(_), None) => {}
+        let mut sites = t.ground.to_vec();
+        sites.sort_unstable();
+        sites.dedup();
+        let live = flora.ground;
+        // In parallel runs of sites: each run writes only the entries of `out` from its first
+        // site's index to the next run's (every site it holds is below the next run's first),
+        // and lists its inserts (`Some(live index)`) and removals (`None`) at their index in
+        // `out` before any of them, in ascending site order. The copy is bound by memory
+        // latency (cold entries of a large layer), so the runs overlap their misses.
+        let runs: Vec<&[cubarium_voxel_flora::Site]> = sites.chunks(GROUND_RUN).collect();
+        let starts: Vec<usize> = runs.iter().map(|r| seek_site(out, 0, r[0])).collect();
+        let mut parts: Vec<(usize, &mut [Ground], &[cubarium_voxel_flora::Site])> = Vec::with_capacity(runs.len());
+        let mut rest: &mut [Ground] = out.as_mut_slice();
+        for (k, run) in runs.iter().enumerate().rev() {
+            let (head, tail) = rest.split_at_mut(starts[k]);
+            parts.push((starts[k], tail, run));
+            rest = head;
+        }
+        parts.reverse();
+        use rayon::prelude::*;
+        let done: Vec<(usize, Vec<(usize, Option<usize>)>)> = parts
+            .into_par_iter()
+            .map(|(base, out, run)| {
+                let (mut shifts, mut copied) = (Vec::new(), 0);
+                let (mut li, mut oi) = (seek_site(live, 0, run[0]), 0);
+                for &site in run {
+                    li = seek_site(live, li, site);
+                    oi = seek_site(out, oi, site);
+                    let here = li < live.len() && live[li].site == site;
+                    let held = oi < out.len() && out[oi].site == site;
+                    match (held, here) {
+                        (true, true) => {
+                            copy_ground(&mut out[oi], &live[li]);
+                            copied += 1;
+                        }
+                        (false, true) => shifts.push((base + oi, Some(li))),
+                        (true, false) => shifts.push((base + oi, None)),
+                        (false, false) => {}
+                    }
+                }
+                (copied, shifts)
+            })
+            .collect();
+        let copied: usize = done.iter().map(|d| d.0).sum();
+        let shifts: Vec<(usize, Option<usize>)> = done.into_iter().flat_map(|d| d.1).collect();
+        // Last first: each touches only the entries at and after its own index.
+        for &(at, from) in shifts.iter().rev() {
+            match from {
+                Some(li) => out.insert(at, live[li].clone()),
+                None => {
+                    out.remove(at);
+                }
             }
         }
-        return t.ground.len();
+        return GroundCopied { copied: copied + shifts.len(), listed: t.ground.len(), shifts: shifts.len() };
     }
     out.truncate(flora.ground.len());
     let kept = out.len();
@@ -1104,7 +1201,7 @@ fn copy_ground_sites(out: &mut Vec<Ground>, flora: FloraView<'_>, touched: Optio
         copy_ground(g, src);
     }
     out.extend_from_slice(&flora.ground[kept..]);
-    flora.ground.len()
+    GroundCopied { copied: flora.ground.len(), listed: flora.ground.len(), shifts: 0 }
 }
 
 /// RB-PACK-2: `*d = s.clone()` without a new seed-bank vector: every field (the pattern is
