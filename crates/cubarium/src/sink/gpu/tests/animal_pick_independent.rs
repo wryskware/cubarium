@@ -55,10 +55,10 @@ fn setup(name: &str, live: &Live, fed: bool) -> Option<Driver> {
             "ANIMAL-PICK independent GPU: {} ({:04x}:{:04x})",
             info.name, info.vendor, info.device
         );
-        // The invocation selects the 5090. Refuse to render on the display card.
-        assert!(!info.name.contains("5080"), "display GPU is forbidden");
-        if std::env::var("MESA_VK_DEVICE_SELECT").as_deref() == Ok("10de:2b85!") {
-            assert_eq!((info.vendor, info.device), (0x10de, 0x2b85));
+        if let Some(expected) = selected_lab_gpu() {
+            assert_eq!((info.vendor, info.device), expected);
+        } else {
+            assert!(!info.name.contains("5080"), "display GPU requires an explicit lab lane");
         }
     }
     d.host.with_free(|f| {
