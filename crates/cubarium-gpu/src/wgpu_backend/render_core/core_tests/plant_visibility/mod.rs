@@ -956,7 +956,9 @@ fn census_classifies_real_cell_edges_in_output_pixels() {
     // the output-pixel footprint stays the one given to the parallel camera.
     for (voxels_per_pixel, band) in [(1.25, 0), (1.0, 1), (0.4, 2), (0.2, 3)] {
         let view = parallel(FOCUS, false, voxels_per_pixel);
-        audit.frame(&view);
+        let original = audit.frame(&view);
+        let indexed = audit.frame_with_indices(&view, true);
+        audit.compare("across a pixel in projected size", &original, &indexed);
         let counts = audit.core.work_counts(&audit.rig.gpu).unwrap();
         let instances: u32 = counts.plant_census_cells.chunks_exact(4).map(|s| s[band]).sum();
         assert!(instances > 0);
@@ -971,6 +973,7 @@ fn census_classifies_real_cell_edges_in_output_pixels() {
 fn indexed_quads_preserve_holes_seams_and_republished_picks() {
     let Some(mut audit) = Audit::new() else { return };
     assert!(!CoreLook::default().indexed_plant_quads);
+    audit.core.set_counting(&audit.rig.gpu, true);
     let seam = parallel([W as f32, 8.5, 10.5], false, 0.125);
     let root = wood([W-1, 8, 10]);
     let rear = wood([0, 8, 11]);
@@ -978,7 +981,13 @@ fn indexed_quads_preserve_holes_seams_and_republished_picks() {
     for (label, front_cell) in [("open crown", front), ("browsed crown", Cell { dying: true, age: GROW, ..front })] {
         audit.publish(&[stand(root, 0.0), stand(front_cell, 0.0), stand(rear, 0.0)]);
         let reference = audit.frame(&seam);
+        let before = audit.core.work_counts(&audit.rig.gpu).unwrap().plant_statistics;
         let indexed = audit.frame_with_indices(&seam, true);
+        let after = audit.core.work_counts(&audit.rig.gpu).unwrap().plant_statistics;
+        if let (Some(original), Some(reused)) = (before, after) {
+            assert!(reused[0] < original[0], "the indexed draw must reuse vertex results");
+            assert_eq!(original[1..3], reused[1..3], "both draws assemble and clip the same triangles");
+        }
         assert!(indexed.picked(0) && indexed.picked(2), "both sides of the wrap and the rear stand through the hole");
         assert_eq!(indexed.picked(1), !front_cell.dying, "published grazing reaches the next draw");
         audit.compare(label, &reference, &indexed);
