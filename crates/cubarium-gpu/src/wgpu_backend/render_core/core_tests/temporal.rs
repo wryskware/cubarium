@@ -97,6 +97,8 @@ fn temporal_resolve_under_the_sky_holds_still_and_reprojects_a_small_turn() {
     rig.load(&scene);
     let mut core = RenderCore::new(&rig.gpu, &rig.r).expect("render core");
     core.sync_meshes(&rig.gpu, &rig.r, &scene.cells).unwrap();
+    // The weather eases on this clock: held, the sky itself does not move.
+    core.set_presentation_seconds(Some(0.0));
     let cam = CoreCamera::perspective([18., 3., 10.], 21., 37., 47., 28.);
     let off = CoreLook { primary: Primary::Mesh { samples: 1 }, water: false, life: false, ..CoreLook::default() };
     let on = CoreLook { temporal: Some(SETTINGS), ..off };

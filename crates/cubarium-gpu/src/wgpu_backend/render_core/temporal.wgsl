@@ -190,7 +190,9 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
                     let r = select(a, 0.0, still);
                     env = vec2f(min(z, carried(e.x, k, z, r)), max(z, carried(e.y, k, z, r)));
                     if (still) {
-                        let moved = lumaCode(result.rgb) - lumaCode(hist.rgb);
+                        // Settled, the envelope follows the mean's slow drift (the day's light);
+                        // while a cycle comes in it is the samples' own range.
+                        let moved = select(0, lumaCode(result.rgb) - lumaCode(hist.rgb), hn >= period);
                         lum = vec2i(min(code, clamp(l.x + moved, 0, 4095)), max(code, clamp(l.y + moved, 0, 4095)));
                     }
                 }
@@ -200,5 +202,5 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
     }
     if (animal) { n = 0u; }
     textureStore(outColour, p, result);
-    textureStore(outFacts, p, vec2u(pack2x16float(env), n | (u32(lum.x) << 8u) | (u32(lum.y) << 20u)));
+    textureStore(outFacts, p, vec4u(pack2x16float(env), n | (u32(lum.x) << 8u) | (u32(lum.y) << 20u), 0u, 0u));
 }
