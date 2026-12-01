@@ -1285,3 +1285,8 @@ impl cubarium_voxel::memory::HeapBytes for Touch {
         r.vec(&child(path, "boxes"), &self.boxes);
     }
 }
+
+/// MARKS-TESTS: the film marks' pass against main's walk, version by version.
+#[cfg(test)]
+#[path = "stand_film_tests.rs"]
+mod film_tests;
