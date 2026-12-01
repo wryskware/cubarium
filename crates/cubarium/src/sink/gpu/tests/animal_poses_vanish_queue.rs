@@ -298,7 +298,9 @@ fn vanish_device_pose_batch_stages_models_and_uses_the_last_samples_lists() {
 
     let _queues = crate::sink::gpu::light::preview_queues();
     let device = crate::sink::gpu::open_device().expect("the assigned device");
-    assert_eq!(device.adapter.get_info().device, 0x2b85);
+    if std::env::var("MESA_VK_DEVICE_SELECT").as_deref() == Ok("10de:2b85!") {
+        assert_eq!(device.adapter.get_info().device, 0x2b85);
+    }
     let c = config(cubarium_voxel::Topology::Ring);
     let rig = Rig::new(&c);
     let mut host = super::independent::hosted();

@@ -75,10 +75,23 @@ fn seconds(live: &Live) -> f64 {
 }
 
 fn first(d: &mut Driver, live: &Live, camera: CoreCamera) -> Vec<u8> {
+    first_with(d, live, camera, |_| {})
+}
+
+fn first_with(d: &mut Driver, live: &Live, camera: CoreCamera, configure: impl FnOnce(&mut SinkState)) -> Vec<u8> {
     let _ = d.host.take_frame();
     d.install(live);
     d.host.shared.pose_worker.lock().unwrap().take();
     assert!(d.hook.fed, "fixture: the installed world uses the GPU feed");
+    {
+        let mut guard = d.host.shared.sink.lock().unwrap();
+        let st = guard.as_mut().unwrap();
+        if std::env::var("MESA_VK_DEVICE_SELECT").as_deref() == Ok("10de:2b85!") {
+            let info = st.sink.gpu.adapter.get_info();
+            assert_eq!((info.vendor, info.device), (0x10de, 0x2b85));
+        }
+        configure(st);
+    }
     d.at(seconds(live));
     // The first non-drawing pass creates the core's build job. Frame the first
     // visible image with the same camera as every comparison in the case.
@@ -367,4 +380,24 @@ fn vanish_device_still_lanternjaw_lure_matches_fresh_install() {
             l.fauna.body_mut(id).pose.x += distance;
         }, "paused luminous animal moved");
     }
+}
+
+#[test]
+fn vanish_device_first_frame_of_nonfine_scene_matches_main_install_inputs() {
+    let _queues = crate::sink::gpu::light::preview_queues();
+    let mut d = driver(true, true);
+    let mut live = plot(true);
+    let (_, face) = vine(&mut live, 8);
+    flower(&mut live, face);
+    live.seed(19, 2, Species::Vaulttree);
+    let cam = CoreCamera::orthographic([15.0, 4.5, 4.0], 0.0, 30.0, 12.0);
+    let current = first(&mut d, &live, cam);
+    // Main's split_fed called split_with before populating either of these
+    // fields. Its fresh Packer supplies None / empty. For this first frame
+    // there are no posts, and the fixture has no eligible fine plant or animal.
+    let main_inputs = first_with(&mut d, &live, cam, |state| {
+        state.sink.packer.fed_plants = None;
+        state.sink.packer.fine_bloomcrowns.clear();
+    });
+    same(&current, &main_inputs, "first-frame terrain, non-fine plant, vine and light");
 }
