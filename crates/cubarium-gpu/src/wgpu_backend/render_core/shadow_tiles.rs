@@ -180,6 +180,12 @@ impl Cache {
         (&front.map, front.frame.window.unwrap().a)
     }
 
+    #[cfg(test)]
+    pub(crate) fn building_indexed_pages(&self) -> usize {
+        let epoch = self.back.as_ref().expect("projection under construction");
+        epoch.tiles.iter().flatten().map(|member| member.0).collect::<BTreeSet<_>>().len()
+    }
+
     pub(crate) fn sync(&mut self, feed: &LifeFeed, dims: Dims, mask: u32, filtered: bool) {
         let (id, rev, records) = feed.shadow_inputs();
         self.records = Some(records.clone());
