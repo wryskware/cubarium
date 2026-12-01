@@ -1360,7 +1360,7 @@ struct Shared {
     /// STEP4-MEASURE: a tool asked for one counted free frame ([`Hosted::free_count_next`]),
     /// and the counts of the last one ([`Hosted::free_take_counts`]). Nothing is counted,
     /// read or kept while no one asks.
-    count_ask: AtomicBool,
+    count_ask: std::sync::atomic::AtomicU8,
     counts: Mutex<Option<cubarium_gpu::wgpu_backend::render_core::WorkCounts>>,
     /// PRESENT-PACE: what the presenter sleeps on between passes when no frame of its own is
     /// on the GPU: rung by the handoff when a slot comes free, and by a shutdown.
@@ -1381,6 +1381,13 @@ struct Pass {
 
 /// A device, a world layout and the effect switches to compile the render core for.
 type CoreJob = (Arc<cubarium_gpu::Gpu>, wgpu::BindGroupLayout, cubarium_gpu::voxel::VoxelParams);
+
+#[repr(u8)]
+enum CountAsk {
+    None,
+    Next,
+    Still,
+}
 
 impl Shared {
     fn fail(&self, e: anyhow::Error) {
@@ -2442,9 +2449,9 @@ impl Shared {
         // still going up in slices, keep the frames coming (a still camera on a paused world
         // included) until they are in.
         let owed_work = st.sink.mesh_work_pending() || st.sink.renderer.slicing() || st.sink.feed_owed();
-        let counting = self.count_ask.load(Ordering::SeqCst);
+        let count_ask = self.count_ask.load(Ordering::SeqCst);
         let mut tried = pace::Try::Idle;
-        if st.free_drawn != Some(key) || fine_fading || owed_work || counting {
+        if st.free_drawn != Some(key) || fine_fading || owed_work || count_ask == CountAsk::Still as u8 {
             let upload = st.free_uploaded != Some(version);
             let lit = !st.sink.light_pending() && !st.sink.light_fading();
             let meta = FreeMeta {
@@ -2475,6 +2482,7 @@ impl Shared {
             // STEP4-MEASURE: a tool's counted frame (nothing happens unless one asked).
             // COUNT-LOAD: asked before a new world's first frame, that frame (which makes the
             // core) counts; the request is answered only by a frame read back, never dropped.
+            let counting = count_ask != CountAsk::None as u8;
             if counting {
                 st.sink.free_set_counting(true);
             }
@@ -2491,7 +2499,7 @@ impl Shared {
                 && let Some(counts) = st.sink.free_work_counts()?
             {
                 st.sink.free_set_counting(false);
-                self.count_ask.store(false, Ordering::SeqCst);
+                self.count_ask.store(CountAsk::None as u8, Ordering::SeqCst);
                 if let Ok(mut c) = self.counts.lock() {
                     *c = Some(counts);
                 }
@@ -2907,7 +2915,7 @@ impl Hosted {
             stand_ask: StandAsk::default(),
             pick_serial: AtomicU64::new(0),
             resend_planes: AtomicBool::new(false),
-            count_ask: AtomicBool::new(false),
+            count_ask: std::sync::atomic::AtomicU8::new(CountAsk::None as u8),
             counts: Mutex::new(None),
             bell: Arc::default(),
             #[cfg(test)]
@@ -3617,9 +3625,14 @@ impl Hosted {
     /// STEP4-MEASURE, **tools only**: count the work of the next free frame the presenter
     /// submits (`RenderCore::set_counting`); [`Self::free_take_counts`] hands the counts over.
     /// The presenter waits on the GPU to read them: never the app's call. The request waits for
-    /// the next presenter pass, including over a paused world with a still camera.
+    /// the next frame that would already be drawn. Move the camera to count a new view.
     pub fn free_count_next(&self) {
-        self.shared.count_ask.store(true, Ordering::SeqCst);
+        self.shared.count_ask.store(CountAsk::Next as u8, Ordering::SeqCst);
+    }
+
+    /// Tools only: count the current view, even when the world and camera are still.
+    pub fn free_count_still(&self) {
+        self.shared.count_ask.store(CountAsk::Still as u8, Ordering::SeqCst);
         self.shared.bell.ring();
     }
 

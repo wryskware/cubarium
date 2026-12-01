@@ -328,7 +328,7 @@ fn main() -> Result<()> {
         if count_frame && !count_asked && fr.lighting_ready
             && hosted.free_shown_camera() == hosted.free_camera()
         {
-            hosted.free_count_next();
+            hosted.free_count_still();
             count_asked = true;
         }
         if fr.lighting_ready && settled_at.is_none() {
