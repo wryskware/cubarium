@@ -501,6 +501,14 @@ var<workgroup> msPatch: array<vec4<i32>, 64>;
 var<workgroup> msPigment: array<vec3<f32>, 64>;
 var<workgroup> msGain: array<vec3<f32>, 64>;
 var<workgroup> msRadiance: array<vec4<f32>, 64>;
+// `shadeOne`'s lights, one per distinct anchor of the group: each lane's anchor (cell,
+// normal as x + 2y + 4z; 0 none), each lane's light, each light's anchor and terms.
+var<workgroup> msAnchors: array<vec4<i32>, 64>;
+var<workgroup> msLightOf: array<u32, 64>;
+var<workgroup> msLights: array<vec4<i32>, 64>;
+var<workgroup> msLightTerms: array<vec4<f32>, 64>;
+var<workgroup> msLightBlue: array<f32, 64>;
+var<workgroup> msLightCount: atomic<u32>;
 
 // Every pixel: its samples' main texel shaded (the core's centre ray), the core's outputs
 // written, and the pixel listed when another terrain texel shares it. A pixel under one
@@ -645,12 +653,44 @@ fn shadeOne(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invoca
     RC_DEPTH = msDepth(hb.p);
     RC_SUN = -1.0;
     var one: MsOne;
-    var oneT: MsTerms;
+    // The light at the anchor face's central texel, made once for every pixel of the group
+    // whose anchor it is (a face spans several pixels at these sizes): the group's distinct
+    // anchors are numbered, then lit a thread each, so a warp traces as many rays as there
+    // are distinct anchors rather than one a pixel. The light depends on the anchor alone.
+    var me = vec4(0);
+    if (live) { me = vec4(anchor.c, anchor.n.x + 2 * anchor.n.y + 4 * anchor.n.z); }
+    if (lane == 0u) { atomicStore(&msLightCount, 0u); }
+    msAnchors[lane] = me;
+    workgroupBarrier();
+    var leader = lane;
     if (live) {
+        for (var j = 0u; j < lane; j++) {
+            if (all(msAnchors[j] == me)) { leader = j; break; }
+        }
+        if (leader == lane) {
+            let slot = atomicAdd(&msLightCount, 1u);
+            msLightOf[lane] = slot;
+            msLights[slot] = me;
+        }
+    }
+    workgroupBarrier();
+    if (lane < atomicLoad(&msLightCount) && (MS_DEV & 256u) == 0u) {
+        let a = msLights[lane];
+        let c = a.xyz;
+        let n = vec3(select(0, sign(a.w), abs(a.w) == 1), select(0, sign(a.w), abs(a.w) == 2), select(0, sign(a.w), abs(a.w) == 4));
         // Anchor the ray in the world. Subpixel motion within this face cannot move
         // a shadow query from one side of an occluder to the other.
-        let o = anchor.c + anchor.n;
-        oneT = msTerms(anchor.c, anchor.n, rcFrameAt(anchor.c, anchor.n, S / 2, S / 2), canopyAt(o.x, o.z, anchor.c.y));
+        let o = c + n;
+        let t = msTerms(c, n, rcFrameAt(c, n, S / 2, S / 2), canopyAt(o.x, o.z, c.y));
+        msLightTerms[lane] = vec4(t.ambient, t.sun, t.local.xy);
+        msLightBlue[lane] = t.local.z;
+    }
+    workgroupBarrier();
+    var oneT: MsTerms;
+    if (live) {
+        let slot = msLightOf[leader];
+        let t = msLightTerms[slot];
+        oneT = MsTerms(t.x, t.y, vec3(t.zw, msLightBlue[slot]));
     }
     one.cell = anchor.c;
     one.sun = oneT.sun;
@@ -718,7 +758,7 @@ fn shadeOne(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invoca
             one.sum = max(one.sum, vec3(0.0));
         }
     }
-    if (live) { msTally(MS_N_SHADE_SUNS, RC_SUNS); }
+    msTally(MS_N_SHADE_SUNS, RC_SUNS);
     if (band) {
         // The extra pass lights its texels exactly and blends this beside them.
         let m = msKeys[pixel];
