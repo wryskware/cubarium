@@ -180,6 +180,9 @@ fn under_way(world: &World, fauna: &Fauna) -> Vec<String> {
 /// difference into `fails`.
 fn sweep(seed: u64, topology: Topology, run: u32, after: u32, every: u32, threads: usize, seen: &mut BTreeMap<String, u32>, fails: &mut Vec<String>) -> usize {
     let (mut w, mut f, mut a) = populated(seed, topology);
+    // The never-saved run is a real run: prepared at founding as `Sim::new` prepares it (and as
+    // a load prepares the layer it reads back).
+    a.prepare_routes(&w.view(), threads);
     let mut kept = vec![save(&w, &f, &a)];
     let mut ways = vec![under_way(&w, &a)];
     for _ in 0..run + after {
