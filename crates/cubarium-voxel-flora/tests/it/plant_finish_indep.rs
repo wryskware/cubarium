@@ -370,6 +370,48 @@ fn a_quiet_world_whose_lists_keep_their_lengths_steps_as_main() {
     }
 }
 
+/// **The film's reads under a world that changes between plant steps**: the ponds drained
+/// (`RemoveWater`) a few ticks after one plant step and flooded again
+/// later, the film's spread off so its receivers stay the same sites from step to step.
+/// Film read on another step than the one it steps on would still see the water.
+#[test]
+fn a_pond_drained_and_flooded_between_plant_steps_steps_as_main() {
+    let world = ground();
+    let mut c = FloraConfig { step_every: E, plant_slices: 1, plant_slice_tile: 0, ..FloraConfig::default() };
+    c.film_spread_per_s = 0.0;
+    let mut flora = Flora::new(c);
+    assert!(flora.seed_film(&world) >= 8, "fixture: film on the ponds' floors");
+    let start = (world, flora);
+    let cells: Vec<(i64, u32)> = (12..=15).flat_map(|x| [(x, 0), (x, D - 1)]).collect();
+    for threads in [1, 2, 8] {
+        let run_with_water = |order: Order| {
+            let (mut world, mut flora) = (start.0.clone(), start.1.clone());
+            let mut out = Vec::new();
+            for t in 0..6 * E {
+                tick(t, order, PLAIN, threads, &mut flora, &mut world);
+                out.push(snap(&flora, &world));
+                if t == E + 2 {
+                    for &(x, z) in &cells {
+                        world.apply(WorldCommand::RemoveWater { x, y: 2, z, volume_m3: 10.0 });
+                    }
+                }
+                if t == 3 * E + 2 {
+                    for &(x, z) in &cells {
+                        world.apply(WorldCommand::AddWater { x, y: 2, z, volume_m3: 1.0 });
+                    }
+                }
+            }
+            (out, flora)
+        };
+        let label = format!("drained pond, {threads} threads");
+        let (want, end) = run_with_water(Order::Whole);
+        assert!(end.view().ledger.film_to_litter > 0.0, "{label}: fixture: no film died on the drained floor");
+        assert!(end.view().ledger.film_produced > 0.0, "{label}: fixture: no film grew");
+        let (got, _) = run_with_water(Order::Parts);
+        assert_same(&label, &want, &got);
+    }
+}
+
 /// The fixture check behind the busy script: the drain makes a shortfall the settle books
 /// off who planned to drink (stands' `water_m3`, vines' `drank_m3`), on the first plant
 /// tick, through the parts.
