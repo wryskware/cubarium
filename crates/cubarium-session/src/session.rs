@@ -697,7 +697,7 @@ impl Session {
             std::thread::Builder::new()
                 .name("cubarium-session-loop".into())
                 .spawn(move || {
-                    options.worker_reserve = options.worker_reserve.saturating_sub(cpus.place_sim());
+                    options.worker_reserve = cpus.place_loop(options.worker_reserve);
                     Loop::new(options, to_reader, shared).main(sim_rx)
                 })
                 .expect("spawning the session's loop")

@@ -44,9 +44,16 @@ impl HostedCpus {
         }
     }
 
-    /// Logical CPUs already withheld by affinity, for automatic pool sizing.
-    pub(crate) fn place_sim(&self) -> usize {
-        if Self::place(&self.sim) { self.presenter.len() } else { 0 }
+    pub(crate) fn place_sim(&self) -> bool {
+        Self::place(&self.sim)
+    }
+
+    /// Preserve the automatic worker budget even when a cgroup quota is
+    /// narrower than its CPU mask. Affinity can already supply part of the reserve.
+    pub(crate) fn place_loop(&self, reserve: usize) -> usize {
+        let allowed = || std::thread::available_parallelism().map_or(1, |n| n.get());
+        let workers = allowed().saturating_sub(reserve).max(1);
+        if self.place_sim() { allowed().saturating_sub(workers) } else { reserve }
     }
 
     pub fn place_presenter(&self) {
