@@ -114,6 +114,16 @@ fn vine_mesh_fed_cover_only_edits_and_world_install() {
     vine_at(&d, &replaced, (72, 64), [11, 3, 5], "first frame of the replacement world");
 }
 
+fn stand_at(d: &Driver, pixel: (usize, usize)) -> Option<u64> {
+    use cubarium_gpu::wgpu_backend::life_feed::plant_pick_slot;
+
+    let guard = d.host.shared.sink.lock().unwrap();
+    let sink = &guard.as_ref().unwrap().sink;
+    let raw = sink.core.as_ref().unwrap().0.read_surface(&sink.gpu).unwrap();
+    let slot = plant_pick_slot(raw[offset(pixel)])?;
+    sink.feed_world.as_ref().unwrap().stand_of_slot(slot)
+}
+
 #[test]
 fn vine_mesh_fed_stand_keeps_its_cell() {
     let _queues = crate::sink::gpu::light::preview_queues();
@@ -125,12 +135,13 @@ fn vine_mesh_fed_stand_keeps_its_cell() {
     let plant = first(&mut d, &live, camera());
     assert!(d.expanded().iter().any(|&(cell, id, scale)| cell == [10, 3, 5] && id == stand && scale > 0.0),
         "fixture: the Bloomcrown's foot occupies [10, 3, 5]");
-    assert_eq!(surface(&d)[offset(LOWER_PIXEL)].unwrap().cell, [10, 3, 5], "fixture: the foot is visible");
+    assert_eq!(stand_at(&d, LOWER_PIXEL), Some(stand), "fixture: the foot is visible");
 
     let root = Site { x: 11, ..ROOT };
     let id = seed(&mut live, root, Face::new(11, 3, 6, FaceDir::NegZ));
     assert!(live.flora.cover_face(&live.world, id, LOWER, 1.0));
     let both = version(&mut d, &live, false, seconds(&live));
+    assert_eq!(stand_at(&d, LOWER_PIXEL), Some(stand), "the stand owns the overlap");
     assert_eq!(rgba(&both, LOWER_PIXEL), rgba(&plant, LOWER_PIXEL), "the stand keeps its pixel");
     vine_at(&d, &both, (72, 64), [11, 3, 5], "the stand does not erase the neighboring cover");
 
