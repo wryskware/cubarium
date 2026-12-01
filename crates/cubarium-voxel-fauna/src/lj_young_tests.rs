@@ -44,6 +44,9 @@ const MAX_TICKS: u32 = 6_000;
 /// growth, so its body stays at `body_min` and starving is its reserve running out.
 fn config() -> FaunaConfig {
     let mut c = hunting_config();
+    // The fed twin's carcass is a metre away; make the test's search distance explicit.
+    c.hunt.carcass_scan_m = 3.0;
+    c.hatchling_carcass_range_fraction = 0.5;
     c.hatch_quest = true;
     c.hatch_chance_per_dusk = 1.0;
     c.parasite_switch = true;
@@ -132,7 +135,7 @@ fn free_young(food_m: Option<f64>, threads: usize) -> (World, Flora, Fauna, u64)
     let id = hatch(&mut fauna, &world, &mut flora);
     assert!(fauna.side().hatch_quests.contains_key(&id), "no host in contact: it hatches free and looks for one");
     if let Some(d) = food_m {
-        assert!(d <= fauna.config().hunt.carcass_scan_m, "the case's carcass is within the scan");
+        assert!(d <= fauna.config().hunt.carcass_scan_m * fauna.config().hatchling_carcass_range_fraction, "the case's carcass is within the scan");
         let (x, z) = egg_m();
         carcass_at(&mut flora, x + d, z, 0.5);
     }
