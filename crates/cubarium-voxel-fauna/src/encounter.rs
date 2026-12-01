@@ -2579,6 +2579,22 @@ impl RouteGraph {
         wet.iter().find(|&&(_, _, _, land, _, _)| *asked.entry(land).or_insert_with(|| (w.out)(land))).map(way)
     }
 
+    /// A wade can end only within the search square, with an open graph
+    /// node at most `own_cols` farther away. The expanded square includes
+    /// that node even if it lies across either seam or on a different level.
+    fn has_wade_destination(&self, start: Site, max_cols: u32, own_cols: u32, open_min: usize) -> bool {
+        if self.node_count() < open_min {
+            return false;
+        }
+        let wrap = self.route_wrap();
+        let r = i64::from(max_cols) + i64::from(own_cols);
+        let (x, z) = (i64::from(start.x), i64::from(start.z));
+        let xs = wrap.x_interval(x - r, x + r);
+        let Some(zs) = wrap.z_interval(z - r, z + r) else { return false };
+        zs.iter().any(|z| xs.iter().any(|x| self.index.column(x, z)
+            .any(|i| self.is_node(i) && self.component_len(i) >= open_min)))
+    }
+
     /// **WADE-OUT, the way out through the water**: for a body held on `site` — out of its
     /// depth, or on a pocket of its graph (a component under `open_min` nodes) — the walk its
     /// own body takes, out to `max_cols` columns round `site`, to a face whose water it wades
@@ -2595,7 +2611,27 @@ impl RouteGraph {
     /// under; `None` when there is no such way in reach. An escape only, as DROP's jump is: no
     /// route ever wades past its body's depth.
     #[allow(clippy::too_many_arguments)]
+    #[track_caller]
     pub fn wade_way(
+        &self,
+        view: &VoxelView<'_>,
+        site: Site,
+        r: f64,
+        headroom: u32,
+        step: crate::StepLimits,
+        (wade_m, under_m, max_under): (f64, f64, u32),
+        own_cols: u32,
+        open_min: usize,
+        max_cols: u32,
+        accept: &mut dyn FnMut(Site) -> bool,
+    ) -> Option<(Vec<Site>, f64, u32)> {
+        self.search_wade_way::<true>(view, site, r, headroom, step, (wade_m, under_m, max_under),
+            own_cols, open_min, max_cols, accept)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[track_caller]
+    fn search_wade_way<const CHECK_DESTINATION: bool>(
         &self,
         view: &VoxelView<'_>,
         site: Site,
@@ -2629,11 +2665,33 @@ impl RouteGraph {
         let mut heap = std::collections::BinaryHeap::new();
         best.insert(site, (0, 0, site));
         heap.push(std::cmp::Reverse((0u64, site.x, site.y, site.z)));
+        #[cfg(feature = "profile")]
+        let report = {
+            static TRACE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("CUBARIUM_WADE_TRACE").is_some());
+            let caller = std::panic::Location::caller();
+            move |nodes: usize, reached: bool| {
+                if *TRACE {
+                    eprintln!("WADE tick={} caller={} start={},{},{} radius={} head={} step={},{} depths={},{} under={} own={} open={} reach={} nodes={} reached={}",
+                        view.tick, caller.line(), site.x, site.y, site.z, r, headroom, step.down, step.up,
+                        wade_m, under_m, max_under, own_cols, open_min, max_cols, nodes, reached);
+                }
+            }
+        };
+        // Pay for the column scan only on walks that have already spread out.
+        let mut checked_destination = false;
         while let Some(std::cmp::Reverse((cost, x, y, z))) = heap.pop() {
             let f = Site { x, y, z };
             let (c, under, _) = best[&f];
             if cost > c {
                 continue;
+            }
+            if CHECK_DESTINATION && !checked_destination && best.len() >= 64 {
+                checked_destination = true;
+                if !self.has_wade_destination(site, max_cols, own_cols, open_min) {
+                    #[cfg(feature = "profile")]
+                    report(best.len(), false);
+                    return None;
+                }
             }
             if f != site && water(f) <= wade_m && open(f) && accept(f) {
                 let mut faces = vec![f];
@@ -2644,6 +2702,8 @@ impl RouteGraph {
                 }
                 faces.reverse();
                 let deepest = faces.iter().map(|&f| water(f)).fold(0.0, f64::max);
+                #[cfg(feature = "profile")]
+                report(best.len(), true);
                 return Some((faces, deepest, under));
             }
             let (fx, fz) = centre(f);
@@ -2658,18 +2718,24 @@ impl RouteGraph {
                     continue;
                 };
                 let n = Site { x: nx as u32, y: ny, z: nz as u32 };
+                let previous = best.get(&n).map(|&(c, _, _)| c);
+                // Even a dry edge costs one. An already cheaper visit wins
+                // for either depth, without reading the water column.
+                if previous.is_some_and(|c| c <= cost + 1) {
+                    continue;
+                }
                 let is_under = water(n) > under_m;
                 let n_under = under + u32::from(is_under);
                 if n_under > max_under {
                     continue;
                 }
                 let n_cost = cost + 1 + if is_under { heavy } else { 0 };
-                if best.get(&n).is_some_and(|&(c, _, _)| c <= n_cost) {
+                if is_under && previous.is_some_and(|c| c <= n_cost) {
                     continue;
                 }
                 let (cx, cz) = centre(n);
                 let (mx, mz) = (fx + 0.5 * dx as f64 * v, fz + 0.5 * dz as f64 * v);
-                if !(clear(cx, cz, ny) && clear(mx, mz, f.y) && clear(mx, mz, ny)) {
+                if !(clear(cx, cz, ny) && clear(mx, mz, f.y) && (ny == f.y || clear(mx, mz, ny))) {
                     continue;
                 }
                 if crate::body::motor_walk(view, (fx, fz), (fx + dx as f64 * v, fz + dz as f64 * v), f.y, r, f64::INFINITY, headroom, step) != Some(ny) {
@@ -2679,6 +2745,8 @@ impl RouteGraph {
                 heap.push(std::cmp::Reverse((n_cost, n.x, n.y, n.z)));
             }
         }
+        #[cfg(feature = "profile")]
+        report(best.len(), false);
         None
     }
 
@@ -2733,7 +2801,7 @@ impl RouteGraph {
                 }
                 let (cx, cz) = centre(n);
                 let (mx, mz) = (fx + 0.5 * dx as f64 * v, fz + 0.5 * dz as f64 * v);
-                if !(clear(cx, cz, ny) && clear(mx, mz, f.y) && clear(mx, mz, ny)) {
+                if !(clear(cx, cz, ny) && clear(mx, mz, f.y) && (ny == f.y || clear(mx, mz, ny))) {
                     continue;
                 }
                 if span(nx, i64::from(site.x)) > i64::from(max_cols) || self.route_wrap().dz(i64::from(site.z), i64::from(nz)).abs() > i64::from(max_cols) {
@@ -3567,12 +3635,59 @@ mod path_export_tests;
 mod path_export_indep_tests;
 
 #[cfg(test)]
+#[path = "wade_flood_tick_indep_tests.rs"]
+mod wade_flood_tick_indep_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::body::{mouth_foliage_stand, mouth_foliage_stands};
     use crate::manifest::Founder;
     use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, Material, World};
     use cubarium_voxel_flora::{Command as FloraCommand, Flora, FloraConfig, Species as Plant};
+
+    #[test]
+    fn wade_destination_bound_matches_the_full_search_at_seams_and_masked_goals() {
+        use cubarium_voxel::Topology;
+        for topology in [Topology::Ring, Topology::Torus] {
+            let world = World::empty(VoxelConfig {
+                width: 22, depth: 22, height: 5, voxel_m: 1.0, topology, ..Default::default()
+            });
+            let start = Site { x: 2, y: 0, z: 2 };
+            // The only open component is six columns away across the seam.
+            // Its adjacent landing face lies exactly five columns from the start.
+            for (x, z) in [(18, 2), (2, 18)] {
+                let faces = vec![Site { x, y: 0, z }, Site { x, y: 0, z: z - 1 }];
+                let graph = RouteGraph::from_raw(RawGraph {
+                    index: NodeIndex::of_faces(22, 22, &faces), faces,
+                    adj: Csr::from_lists(vec![vec![1], vec![0]]), lines: None,
+                    climb: 1, width: 22, depth: 22, wrap_z: topology.wraps_z(), voxel_m: 1.0,
+                });
+                let across = x == 18 || topology.wraps_z();
+                assert_eq!(graph.has_wade_destination(start, 5, 1, 2), across);
+                assert!(!graph.has_wade_destination(start, 5, 0, 2));
+                let (masked, _) = graph.rewet(&[(1, true)]);
+                assert!(!masked.has_wade_destination(start, 22, 1, 2));
+                for (g, reach, min) in [(&graph, 5, 2), (&graph, 4, 2), (&masked, 5, 2), (&masked, 5, 1)] {
+                    let run = |bounded| {
+                        let mut offers = Vec::new();
+                        let mut accept = |f| { offers.push(f); offers.len() > 1 };
+                        let limits = crate::StepLimits { up: 1, down: 1 };
+                        let view = world.view();
+                        let result = if bounded {
+                            g.wade_way(&view, start, 0.1, 1, limits, (0.0, 0.0, 0), 1, min, reach, &mut accept)
+                        } else {
+                            g.search_wade_way::<false>(&view, start, 0.1, 1, limits, (0.0, 0.0, 0), 1, min, reach, &mut accept)
+                        };
+                        (result, offers)
+                    };
+                    let slow = run(false);
+                    assert_eq!(slow.0.is_some(), across && reach == 5 && min <= g.node_count());
+                    assert_eq!(run(true), slow);
+                }
+            }
+        }
+    }
 
     /// The same flat fixture `body`'s own tests use: 8 × 6 × 6 at 0.25 m, soil in
     /// 1..=2, so the ground is a support face at y = 2.

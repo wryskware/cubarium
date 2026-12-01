@@ -465,3 +465,16 @@ fn the_repair_at_the_edges_is_the_lists_index() {
     edit_and_check("one slab wide: all", 1, 8, true, &slab, &slab, &[]);
     edit_and_check("a torus, the z seam", w, 5, true, &[(3, 0), (3, 4), (4, 4), (9, 0)], &[(3, 4), (9, 0)], &[(4, 0)]);
 }
+
+#[test]
+fn a_batch_of_births_preserves_every_stand_and_reports_its_final_slots() {
+    let config = FloraConfig::default();
+    let mut stands = list_of(&config, &[(2, 0), (5, 0), (9, 0)]);
+    let mut births = list_of(&config, &[(1, 0), (3, 0), (4, 0), (10, 0)]);
+    births.reverse();
+    let mut expected = stands.clone();
+    expected.extend_from_slice(&births);
+    expected.sort_by_key(|s| config.stand_key(s));
+    assert_eq!(crate::step::insert_sorted_at(&config, &mut stands, births), [0, 2, 3, 6]);
+    assert_eq!(stands, expected);
+}

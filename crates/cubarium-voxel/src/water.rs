@@ -7172,6 +7172,10 @@ mod lake_sleep_testpass_tests;
 mod water_columns_indep_tests;
 
 #[cfg(test)]
+#[path = "water_journal_flood_tick_indep_tests.rs"]
+mod water_journal_flood_tick_indep_tests;
+
+#[cfg(test)]
 #[path = "water_active_indep_tests.rs"]
 mod water_active_indep_tests;
 #[cfg(test)]
