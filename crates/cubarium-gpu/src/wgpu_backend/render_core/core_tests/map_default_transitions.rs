@@ -13,7 +13,7 @@ fn late_failure(label: &'static str) {
         }
     }
     f.rig.load(&wall);
-    f.core.mesh_stale_under(None);
+    f.core = f.rig.core();
     f.core.sync_meshes(&f.rig.gpu, &f.rig.r, &wall.cells).unwrap();
     f.view = two_views([19., G, 12.], 10.)[0].1;
     let map = CoreLook::app();
@@ -46,9 +46,12 @@ fn late_failure(label: &'static str) {
         count.fetch_add(1, Ordering::Relaxed);
         true
     })));
-    for _ in 0..3 {
+    for frame in 1..=3 {
         let actual = f.rig.shot(&mut f.core, &f.view, map);
-        assert!(actual.rgba == reference.rgba, "{label}: fallback must draw the marched frame including its shadow");
+        let different = actual.rgba.chunks_exact(4).zip(reference.rgba.chunks_exact(4))
+            .filter(|(a, b)| a != b).count();
+        assert_eq!(different, 0, "{label} frame {frame}: floor luminance {} vs marched {}",
+            lum(&actual, receiver), lum(&reference, receiver));
         assert!(actual.surface == reference.surface, "{label}: changed visibility or pick");
         assert!(!f.core.shadow_work_pending(), "{label}: paused fallback still owes map frames");
     }
