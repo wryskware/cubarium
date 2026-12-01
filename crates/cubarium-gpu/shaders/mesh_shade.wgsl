@@ -380,17 +380,17 @@ fn msPixelRay(p: vec2<i32>) -> vec3<f32> {
 
 // Evaluate size at the centres of the covered world faces. Moving a sample across its
 // texels cannot change its LOD. Parallel rays have zero slope. A zero band disables sharing.
-fn msOneWeight(g: ptr<function, MsGroups>) -> f32 {
+fn msFootprint(g: ptr<function, MsGroups>) -> f32 {
     var w = 0.0;
     if (any(msCap.band.xy != vec2(0.0)) && ((*g).best >= 0 || (*g).known > 1) && cam.dirY.w < 0.5) {
-        w = 1.0;
+        w = 2.0;
         for (var i = 0; i < (*g).known && w > 0.0; i++) {
             let v = (*g).vis[i];
             if ((v.w & 16u) != 0u) { w = 0.0; break; }
             let t = msDecode(v);
             // The closest covered face controls the blend at a depth discontinuity.
             let centre = vec3<f32>(t.c) + 0.5 + 0.5 * vec3<f32>(t.n);
-            w = min(w, smoothstep(0.0, 1.0, msCap.band.x * msDepth(centre) + msCap.band.y));
+            w = min(w, msCap.band.x * msDepth(centre) + msCap.band.y);
             if (msCap.band.z != 0.0) {
                 let o = t.c + t.n;
                 if (rcShown(o) && terrainAt(o.x, o.y, o.z).g != 0u) { w = 0.0; }
@@ -403,87 +403,177 @@ fn msOneWeight(g: ptr<function, MsGroups>) -> f32 {
 struct MsOne {
     sum: vec3<f32>,
     centre: Shade,
+    pigment: vec3<f32>,
+    gain: vec3<f32>,
+    cell: vec3<i32>,
 }
 
-// One light at a fixed point on the dominant face, shared by the covered materials. No
-// screen-neighbour choice. Coverage, including the sky, is still the raster's sample count.
-fn msOne(g: ptr<function, MsGroups>, d: vec3<f32>) -> MsOne {
+// One incident light for the pixel. Preserve the direction of its direct component:
+// a covered rear face receives ambient even when its neighbour faces the sun.
+struct MsLight {
+    local: vec3<f32>,
+    ambient: f32,
+    sun: f32,
+    cell: vec3<i32>,
+}
+
+fn msLight(g: ptr<function, MsGroups>) -> MsLight {
     // Count face coverage independently of the partition into texels. A 2:2 face tie
     // follows a world key even if a different MSAA sample was rasterized first.
     var best = 0;
     var most = 0;
+    var bestFacing = false;
     for (var i = 0; i < (*g).known; i++) {
         let k = (*g).keys[i];
+        let facing = dot(vec3<f32>(msNormalOf(i32(k.y & 7u))), u.sunK.xyz) > 0.0;
         var coverage = 0;
         for (var j = 0; j < (*g).known; j++) {
             let other = (*g).keys[j];
-            if (other.x == k.x && ((k.y ^ other.y) & 7u) == 0u) { coverage += (*g).count[j]; }
+            if (other.x == k.x && ((k.y ^ other.y) & 7u) == 0u) {
+                coverage += (*g).count[j];
+            }
         }
         let b = (*g).keys[best];
         let first = k.x < b.x || (k.x == b.x && (k.y & 7u) < (b.y & 7u));
-        if (coverage > most || (coverage == most && first)) { best = i; most = coverage; }
-        if (2 * most > (*g).n) { break; }
+        if ((facing && !bestFacing) || (facing == bestFacing && (coverage > most || (coverage == most && first)))) {
+            best = i;
+            most = coverage;
+            bestFacing = facing;
+        }
+        if (bestFacing && 2 * most > (*g).n) { break; }
     }
     let h = msDecode((*g).vis[best]);
-    let f = rcFrameAt(h.c, h.n, S / 2, S / 2);
-    let o = h.c + h.n;
-    // litBy is affine in the material. Recover its additive sun tint so it also
-    // shows on a dark material under the representative face's light.
-    RC_SUN = -1.0;
-    var white = vec3(1.0);
-    var tint = vec3(0.0);
-    if (LIT) {
-        white = rcLit(white, h.c, h.n, f, canopyAt(o.x, o.z, h.c.y));
-        let ndl = max(dot(vec3<f32>(h.n), u.sunK.xyz), 0.0);
-        tint = u.sunLean.rgb * clamp(u.sunK.w * RC_SUN * ndl, 0.0, 1.0);
-    } else if (h.n.y > 0) {
-        let roof = roofShade(roofGap(h.c.x, h.c.y, h.c.z));
-        white = blockLit(white, roof);
-        tint = blockLit(tint, roof);
+    let key = (*g).keys[best];
+    var du = 0u;
+    var dv = 0u;
+    for (var i = 0; i < (*g).known; i++) {
+        let k = (*g).keys[i];
+        if (k.x == key.x && ((k.y ^ key.y) & 7u) == 0u) {
+            du += ((k.y >> 3u) & 15u) * u32((*g).count[i]);
+            dv += ((k.y >> 7u) & 15u) * u32((*g).count[i]);
+        }
     }
-    let scale = white - tint;
+    let f = rcFrameAt(h.c, h.n, i32((du + u32(most / 2)) / u32(most)), i32((dv + u32(most / 2)) / u32(most)));
+    let o = h.c + h.n;
+    var ambient = 1.0;
+    var local = vec3(0.0);
+    var sun = 0.0;
+    if (LIT) {
+        var ao = 1.0;
+        if (AO) { ao = rcCrease(o, f.U, f.V, f.du, f.dv); }
+        ambient = rcSky(o) * ao * canopyAt(o.x, o.z, h.c.y);
+        local = glowAt(f.pc + 0.5 * vec3<f32>(h.n));
+        if (bestFacing && u.sunK.y > 0.0) {
+            sun = rcSun(f.pc, o);
+            RC_SUNS += 1u;
+        }
+    }
+    RC_SUN = sun;
+    return MsLight(local, ambient, sun, h.c);
+}
+
+fn msOne(g: ptr<function, MsGroups>, d: vec3<f32>) -> MsOne {
+    let light = msLight(g);
+    // One incident light, separated into its direct and ambient components. The
+    // sample's normal chooses the Lambert tint and whether it faces the direct light.
+    let ambient = ladderLight(light.ambient, 0.0, light.local);
+    let direct = ladderLight(light.ambient, light.sun, light.local);
     var result: MsOne;
+    result.cell = light.cell;
     for (var i = 0; i < (*g).known; i++) {
         let t = msDecode((*g).vis[i]);
         let v = at(t.c.x, t.c.y, t.c.z);
-        let frame = rcFrame(t.c, t.n, t.p);
+        let f = rcFrame(t.c, t.n, t.p);
         let up = vec3(0, 1, 0);
         let openUp = !rcSolid(t.c + up);
-        let body = rcFaceMaterial(t.c, t.n, v, frame, openUp);
+        let body = rcFaceMaterial(t.c, t.n, v, f, openUp);
         let front = t.c + t.n;
         let edged = t.n.y == 0 && EDGE_MODE != 0u && openUp;
         let riser = edged && rcInZ(front.z) && !rcSolid(front) && rcSolid(front - up);
-        let own = body * scale + tint;
-        let sh = rcFaceColour(t.c, t.n, frame, d, body, own, own, riser, edged && !riser && frame.dv == 0);
-        result.sum += sh.rgb * f32((*g).count[i]);
+        let ndl = max(dot(vec3<f32>(t.n), u.sunK.xyz), 0.0);
+        let tint = clamp(u.sunK.w * light.sun * ndl, 0.0, 1.0);
+        let gain = select(ambient, direct, ndl > 0.0) * (1.0 - tint);
+        var own = body;
+        var top = body;
+        if (LIT) {
+            own = body * gain + u.sunLean.rgb * tint;
+            if (edged) { top = mix(body * direct, u.sunLean.rgb, clamp(u.sunK.w * light.sun * u.sunK.y, 0.0, 1.0)); }
+        } else if (t.n.y > 0 || edged) {
+            top = blockLit(body, roofShade(roofGap(t.c.x, t.c.y, t.c.z)));
+            if (t.n.y > 0) { own = top; }
+        }
+        let sh = rcFaceColour(t.c, t.n, f, d, body, own, top, riser, edged && !riser && f.dv == 0);
+        let count = f32((*g).count[i]);
+        result.sum += sh.rgb * count;
+        result.pigment += body * count;
+        result.gain += gain * count;
         if (i == (*g).best) { result.centre = sh; }
     }
+    result.gain /= f32((*g).n);
     return result;
 }
+
+// A diffuse footprint filter. Subtract the pigment difference under the two pixels'
+// mean light before exchanging radiance: texture coverage on an evenly lit plane stays
+// exact. Sharing the exchange weight preserves the pair's total linear colour.
+var<workgroup> msPatch: array<vec4<i32>, 64>;
+var<workgroup> msPigment: array<vec3<f32>, 64>;
+var<workgroup> msGain: array<vec3<f32>, 64>;
+var<workgroup> msRadiance: array<vec4<f32>, 64>;
 
 // Every pixel: its samples' main texel shaded (the core's centre ray), the core's outputs
 // written, and the pixel listed when another terrain texel shares it.
 @compute @workgroup_size(8, 8)
-fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
+fn shade(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
     rcSetup();
     let size = rcSize();
-    if (gid.x >= size.x || gid.y >= size.y) { return; }
+    let inside = gid.x < size.x && gid.y < size.y;
     let p = vec2<i32>(gid.xy);
     let d = msPixelRay(p);
-    var g = msGroups(p);
+    var g: MsGroups;
+    if (inside) { g = msGroups(p); }
     var rgb = vec3(0.0);
     var key = vec2(0u, 7u);
     var depth = SKY_DEPTH;
     var sum = vec3(0.0);
     var stamped = false;
     RC_EMIT = vec3(0.0);
-    let weight = msOneWeight(&g);
+    let footprint = msFootprint(&g);
+    let weight = smoothstep(0.0, 1.0, footprint);
     var one: MsOne;
-    if (weight == 1.0 || (weight > 0.0 && g.known == 1 && g.best >= 0)) {
+    if (inside && (weight == 1.0 || (weight > 0.0 && g.known == 1 && g.best >= 0))) {
         RC_DEPTH = msDepth(msDecode(g.vis[max(g.best, 0)]).p);
-        RC_SUN = -1.0;
         one = msOne(&g, d);
     }
+    if (LIT && any(msCap.band.xy != vec2(0.0))) {
+        let valid = inside && g.sky == 0 && weight == 1.0;
+        let amount = smoothstep(1.0, 1.25, footprint);
+        msPatch[lane] = vec4(one.cell, i32(valid));
+        msPigment[lane] = one.pigment;
+        msGain[lane] = one.gain;
+        msRadiance[lane] = vec4(one.sum, amount);
+        workgroupBarrier();
+        if (valid) {
+            let centre = one.sum;
+            let xy = vec2<i32>(i32(lane % 8u), i32(lane / 8u));
+            for (var j = -1; j <= 1; j++) {
+                for (var i = -1; i <= 1; i++) {
+                    if (i == 0 && j == 0) { continue; }
+                    let q = xy + vec2(i,j);
+                    if (any(q < vec2(0)) || any(q >= vec2(8))) { continue; }
+                    let other = u32(q.y * 8 + q.x);
+                    let neighbour = msPatch[other];
+                    if (neighbour.w == 0 || any(abs(neighbour.xyz - one.cell) > vec3(2))) { continue; }
+                    let w = min(amount, msRadiance[other].a) / 9.0;
+                    let pigment = (msPigment[other] - one.pigment) * (msGain[other] + one.gain) * 0.5;
+                    one.sum += w * (msRadiance[other].rgb - centre - pigment);
+                }
+            }
+            one.centre.rgb = max(one.centre.rgb + (one.sum - centre) / f32(g.n), vec3(0.0));
+            one.sum = max(one.sum, vec3(0.0));
+        }
+    }
+    if (!inside) { return; }
     if (g.best >= 0) {
         let h = msDecode(g.vis[g.best]);
         let f = rcFrame(h.c, h.n, h.p);
@@ -793,7 +883,8 @@ fn extra(@builtin(global_invocation_id) gid: vec3<u32>) {
     for (var i = 0; i < g.known; i++) {
         sum += col[i] * f32(g.count[i]);
     }
-    let weight = msOneWeight(&g);
+    let footprint = msFootprint(&g);
+    let weight = smoothstep(0.0, 1.0, footprint);
     if (weight > 0.0) {
         RC_DEPTH = msDepth(msDecode(g.vis[max(g.best, 0)]).p);
         sum = mix(sum, msOne(&g, d).sum, weight);
