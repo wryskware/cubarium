@@ -744,11 +744,10 @@ impl SnapshotCopier {
 
     /// Publish the cover records and lend the immutable roster and host cohorts to the packet.
     pub fn fill_live_scene(&mut self, view: &VoxelView<'_>, flora: &cubarium_voxel_flora::Flora, fauna: &cubarium_voxel_fauna::Fauna, feed: &mut FieldFeed, snap: &mut PackSnapshot) {
-        let shared = SceneShares { cover: self.render_cover.read(flora), burrs: flora.shared_burrs(), fauna: fauna.render_inputs() };
-        self.fill_scene_parts(view, flora.view(), fauna.view(), Some(shared), feed, snap);
+        self.fill_scene_parts(view, flora.view(), fauna.view(), Some((flora, fauna.render_inputs())), feed, snap);
     }
 
-    fn fill_scene_parts(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>, fauna: FaunaView<'_>, shared: Option<SceneShares>, feed: &mut FieldFeed, snap: &mut PackSnapshot) {
+    fn fill_scene_parts(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>, fauna: FaunaView<'_>, live: Option<(&cubarium_voxel_flora::Flora, cubarium_voxel_fauna::RenderInputs)>, feed: &mut FieldFeed, snap: &mut PackSnapshot) {
         let at = std::time::Instant::now();
         let timed = crate::sink::gpu::pack_timer::enabled();
         let mut parts = std::mem::take(&mut snap.copy_parts);
@@ -788,7 +787,7 @@ impl SnapshotCopier {
             }
             _ => None,
         };
-        let live_records = shared.is_some() && flora.field.is_empty();
+        let live_records = live.is_some() && flora.field.is_empty();
         let touched = snap.scene_cursor
             .filter(|_| live_records && world_id == snap.world_id && flora.tick >= snap.flora.tick && snap.flora.config == *flora.config)
             .and_then(|cursor| flora.touched_since(cursor));
@@ -808,10 +807,8 @@ impl SnapshotCopier {
         w.weather = view.weather;
         let terrain_ms = at.elapsed().as_secs_f64() * 1e3;
 
-        let share_scene = shared.is_some();
-        snap.scene_shares = shared;
-        let SnapshotCopier { tufts, material_feed, flora_track, .. } = self;
-        let PackSnapshot { flora: f, fauna: a, fields, feed_material, flora_changes: changes, .. } = snap;
+        let SnapshotCopier { tufts, material_feed, flora_track, render_cover, .. } = self;
+        let PackSnapshot { flora: f, fauna: a, scene_shares, fields, feed_material, flora_changes: changes, .. } = snap;
         let pool = feed.pool().clone();
         let ms = |t: std::time::Instant| t.elapsed().as_secs_f64() * 1e3;
         let (mut fields_ms, mut stands_ms, mut ground_ms, mut rest_ms, mut changes_ms) = (0.0, 0.0, 0.0, 0.0, 0.0);
@@ -861,7 +858,10 @@ impl SnapshotCopier {
                 s.spawn(|_| {
                     let t = std::time::Instant::now();
                     ledger.clone_from(flora.ledger);
-                    if !share_scene {
+                    *scene_shares = live.map(|(plants, fauna)| SceneShares {
+                        cover: render_cover.read(plants), burrs: plants.shared_burrs(), fauna,
+                    });
+                    if scene_shares.is_none() {
                         cover.clone_from(flora.cover);
                         a.animals.clear();
                         a.animals.extend_from_slice(fauna.animals);
