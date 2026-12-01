@@ -1378,6 +1378,7 @@ struct Shared {
 /// device), which the presenter waits on.
 #[derive(Default)]
 struct Pass {
+    camera: Option<(u64, bool)>,
     tried: Option<pace::Try>,
     oldest: Option<(u64, wgpu::SubmissionIndex, Arc<cubarium_gpu::Gpu>)>,
 }
@@ -1908,11 +1909,7 @@ impl Shared {
         }
         // FRAME-HANDOFF: both read-back rings hand frames over where the app asked for it.
         let handoff = self.handoff.lock().ok().and_then(|h| h.clone());
-        // The strip ring exists only once a strip is drawn (STRIP-LAZY); each pass sets it again.
-        if let Some(ring) = st.ring.as_mut() {
-            ring.set_handoff(handoff.clone());
-        }
-        st.free_flight.set_handoff(handoff);
+        st.free_flight.set_handoff(handoff.clone());
         // Finished frames, oldest first.
         let mut out = Vec::new();
         let mut copy_ms = 0.0;
@@ -2008,6 +2005,7 @@ impl Shared {
             // has them a submit sooner, and a frame they replace unseen gives its handoff slot
             // back for the frame begun now.
             let ticket = st.warm_ticket;
+            let camera = Some((st.generation, true));
             self.post_frames(std::mem::take(&mut frames), ticket);
             let mut tried = None;
             if due && st.ready {
@@ -2017,7 +2015,7 @@ impl Shared {
             let oldest = st.free_flight.oldest().map(|(tag, at)| (tag, at, gpu.clone()));
             drop(guard);
             self.post_frames(frames, ticket);
-            return Ok(Pass { tried, oldest });
+            return Ok(Pass { tried, oldest, camera });
         }
         // There is no fixed picture to show while the core is warming (a torus, or a renderer
         // drawing through the core only): no frame of this world is handed over before the
@@ -2083,7 +2081,17 @@ impl Shared {
         if due && st.ready && st.ring.is_none() {
             st.ring = Some(ReadbackRing::new(&gpu, st.sink.renderer.raster_size(), RING)?);
         }
-        if due && st.ready && st.ring.as_ref().is_some_and(|ring| ring.can_submit_source(&st.sink.renderer)) {
+        let mut tried = due.then_some(pace::Try::Idle);
+        if due && st.ready {
+            let ring = st.ring.as_mut().expect("ready fixed camera has a ring");
+            ring.set_handoff(handoff);
+            if ring.in_flight() >= RING || st.sink.renderer.frames_in_flight() >= st.sink.renderer.frame_capacity() {
+                tried = Some(pace::Try::FlightFull);
+            } else if !ring.can_submit() {
+                tried = Some(pace::Try::Refused);
+            }
+        }
+        if due && st.ready && tried == Some(pace::Try::Idle) {
             let view_x = self.controls.lock().map_or(0, |c| c.view_x);
             let figures = st.sink.figures_on();
             let (highlight, motion) = self.apply_figure_controls(st);
@@ -2123,6 +2131,7 @@ impl Shared {
                 let carries = st.sink.renderer.waiting_carried().is_some();
                 st.sink.feed_frame(carries)?;
                 if st.ring.as_mut().unwrap().submit_source(&gpu, &mut st.sink.renderer, (), tag)? {
+                    tried = Some(pace::Try::Began);
                     // APP-CACHE: what this frame compiled reaches the disk even on a kill.
                     warm::save_soon(&gpu, "a hosted frame");
                     st.sink.frames += 1;
@@ -2149,11 +2158,12 @@ impl Shared {
                     if let Ok(mut s) = self.stats.lock() {
                         s.record_ms += at.elapsed().as_secs_f64() * 1e3;
                     }
+                } else {
+                    tried = Some(pace::Try::Refused);
                 }
             }
         }
-        // The fixed view keeps the cap as a grid of tries: a due pass counts as begun.
-        let tried = due.then_some(if st.ready { pace::Try::Began } else { pace::Try::Idle });
+        let camera = Some((st.generation, false));
         let oldest = st.ring.as_ref().and_then(|ring| ring.oldest()).map(|(tag, at)| (tag, at, gpu.clone()));
         let ticket = st.warm_ticket;
         drop(guard);
@@ -2173,7 +2183,7 @@ impl Shared {
             s.frames += out.len() as u64;
         }
         self.post_frames(out, ticket);
-        Ok(Pass { tried, oldest })
+        Ok(Pass { tried, oldest, camera })
     }
 
     /// Frames finished, oldest first, into the mailbox (the newest wins; a replaced one's
@@ -2464,7 +2474,13 @@ impl Shared {
                 st.sink.free_set_counting(true);
             }
             let sub = st.sink.free_submit(&mut st.free_flight, &cam.view(size), fs.look, size, upload, meta)?;
-            tried = if sub.refused { pace::Try::Refused } else { pace::Try::Began };
+            tried = if !sub.refused {
+                pace::Try::Began
+            } else if st.free_flight.in_flight() >= free_cam::FREE_RING {
+                pace::Try::FlightFull
+            } else {
+                pace::Try::Refused
+            };
             if counting
                 && sub.submitted
                 && let Some(counts) = st.sink.free_work_counts()?
@@ -2740,6 +2756,7 @@ fn presenter_main(shared: Arc<Shared>) {
         if shared.quit.load(Ordering::Relaxed) {
             break;
         }
+        pace.set_camera(pass.camera);
         let wait = pace.wait(Instant::now(), tried, pass.oldest.as_ref().map(|o| o.0));
         #[cfg(test)]
         present_pace_independent::at_wait(&shared, &pass, wait);

@@ -23,8 +23,10 @@ pub enum Try {
     /// A picture began (its frame was submitted, or its uploads went up and the frame was
     /// withheld, or it faulted): the next may begin a period after this pass began.
     Began,
-    /// Refused for want of room before any work: it begins as soon as room comes.
+    /// A handoff slot is unavailable. Its owner rings the bell on release.
     Refused,
+    /// A flight position is unavailable. Retiring the oldest frame makes room.
+    FlightFull,
     /// Nothing to draw (the picture would not change), or nothing to draw with: it stays
     /// due, and the next pass looks again within a period.
     Idle,
@@ -55,12 +57,13 @@ pub struct Pace {
     last: Option<Instant>,
     /// The frame the GPU last reported finished while it was the oldest in flight.
     finished: Option<u64>,
+    camera: Option<(u64, bool)>,
 }
 
 impl Pace {
     /// A pace of at most one picture start every `period`.
     pub fn new(period: Duration) -> Pace {
-        Pace { period, last: None, finished: None }
+        Pace { period, last: None, finished: None, camera: None }
     }
 
     /// The period of `fps` pictures a second (clamped to 1..=1000).
@@ -85,18 +88,29 @@ impl Pace {
         self.finished = Some(tag);
     }
 
+    /// Each world and each of its two cameras owns a separate sequence of tags.
+    pub fn set_camera(&mut self, camera: Option<(u64, bool)>) {
+        if self.camera != camera {
+            self.finished = None;
+            self.camera = camera;
+        }
+    }
+
     /// What to wait for after a pass ending at `now`: `tried`, what the pass did with its
     /// picture (`None`: it was not due); `oldest`, the tag of the oldest frame in flight.
-    pub fn wait(&self, now: Instant, tried: Option<Try>, oldest: Option<u64>) -> Wait {
+    pub fn wait(&mut self, now: Instant, tried: Option<Try>, oldest: Option<u64>) -> Wait {
+        if self.finished != oldest {
+            self.finished = None;
+        }
         let until = match tried {
             // Still due: the cap as the timeout, woken sooner by room coming.
-            Some(Try::Refused | Try::Idle) => now + self.period,
+            Some(Try::Refused | Try::FlightFull | Try::Idle) => now + self.period,
             // The next start: a period after the last (now, if that has passed; before any
             // start, a period from now).
             Some(Try::Began) | None => self.last.map_or(now + self.period, |l| (l + self.period).max(now)),
         };
         match oldest {
-            Some(tag) if self.finished != Some(tag) => Wait::Frame { tag, until },
+            Some(tag) if self.finished != Some(tag) && tried != Some(Try::Refused) => Wait::Frame { tag, until },
             _ => Wait::Bell { until },
         }
     }

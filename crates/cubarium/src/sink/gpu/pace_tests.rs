@@ -65,6 +65,7 @@ fn run(sim: &Sim, horizon: Duration) -> Out {
         let room = flight.len() < sim.ring && sim.slot_at.is_none_or(|s| t >= s);
         let tried = due.then(|| match () {
             _ if sim.idle => Try::Idle,
+            _ if flight.len() >= sim.ring => Try::FlightFull,
             _ if !room => Try::Refused,
             _ => {
                 out.starts.push(at);
@@ -216,4 +217,48 @@ fn an_idle_presenter_looks_again_within_a_period_and_begins_at_once_when_due() {
     assert!(pace.due(t0 + period() + 3 * MS), "still due after a refusal and an idle pass");
     assert_eq!(pace.wait(t0 + 5 * MS, None, None), Wait::Bell { until: t0 + period() });
     assert_eq!(pace.wait(t0 + 20 * MS, None, Some(3)), Wait::Frame { tag: 3, until: t0 + 20 * MS });
+}
+
+#[test]
+fn replacing_a_world_or_switching_cameras_without_an_empty_pass_rearms_the_tag() {
+    let at = Instant::now();
+    let mut pace = Pace::of_fps(60.);
+    for camera in [(1, false), (1, true), (2, true)] {
+        pace.set_camera(Some(camera));
+        assert!(matches!(pace.wait(at, None, Some(0)), Wait::Frame { tag: 0, .. }));
+        pace.finished(0);
+        pace.set_camera(Some(camera));
+        assert!(matches!(pace.wait(at, None, Some(0)), Wait::Bell { .. }));
+    }
+}
+
+#[test]
+fn every_handoff_release_wakes_a_refusal_with_a_flight_still_pending() {
+    use cubarium_gpu::handoff::{Bell, Show, SlotRing, SlotTicket};
+    use std::sync::{Arc, Mutex};
+
+    let at = Instant::now();
+    let mut pace = Pace::of_fps(60.);
+    let bell = Arc::new(Bell::default());
+    let ring = Arc::new(Mutex::new(SlotRing::new(1)));
+    ring.lock().unwrap().set_bell(Some(bell.clone()));
+    for release in ["app", "unseen", "unsubmitted"] {
+        let (slot, serial) = ring.lock().unwrap().begin().unwrap();
+        let ticket = SlotTicket::new(ring.clone(), 1, slot, serial, (1, 1));
+        let seen = bell.count();
+        let Wait::Bell { until } = pace.wait(at, Some(Try::Refused), Some(1)) else {
+            panic!("{release} cannot interrupt a device wait");
+        };
+        match release {
+            "app" => {
+                ticket.mark_done();
+                assert_eq!(ticket.show(), Show::Shown);
+                assert!(ring.lock().unwrap().release(slot, serial));
+            }
+            "unseen" => { ticket.mark_done(); drop(ticket); }
+            _ => ticket.unsubmitted(),
+        }
+        assert_ne!(bell.wait_past(seen, until), seen);
+        assert!(ring.lock().unwrap().has_free());
+    }
 }

@@ -221,7 +221,7 @@ fn generated_delivery_schedules_start_at_the_first_eligible_instant() {
             let i = starts.len();
             let tried = pace.due(base + now).then(|| {
                 if now < ready { return Try::Idle; }
-                if i - retired >= 2 { return Try::Refused; }
+                if i - retired >= 2 { return Try::FlightFull; }
                 let cap = starts.last().map_or(Duration::ZERO, |&last| last + PERIOD);
                 let room = if i < 2 { Duration::ZERO } else { finishes[i-2] };
                 let earliest = cap.max(room).max(ready);
@@ -475,10 +475,11 @@ fn release_before_on_or_after_the_cap_survives_back_to_back_refusals() {
                     break;
                 }
                 assert!(pace.due(base+t), "a refusal spent another period");
-                pace.tried(base+t, Try::Refused);
+                let refused = if t < complete { Try::FlightFull } else { Try::Refused };
+                pace.tried(base+t, refused);
                 // Both flights complete as a burst. Their slots can remain with the app.
                 let oldest = (t < complete).then_some(0);
-                let wait = pace.wait(base+t, Some(Try::Refused), oldest);
+                let wait = pace.wait(base+t, Some(refused), oldest);
                 let end = wait.until()-base;
                 assert!(end > t && end <= t+PERIOD);
                 t = match wait {
