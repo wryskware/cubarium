@@ -268,3 +268,20 @@ fn every_shipped_preset_has_the_code_default_bodies() {
     }
     assert!(wrong.is_empty(), "{} fields differ from the code's default bodies:\n{}", wrong.len(), wrong.join("\n"));
 }
+
+/// At the last viable dusk the dormant parcel still pays for the young's structure.
+#[test]
+fn a_dormant_lanternjaw_egg_covers_the_whole_viability_spread() {
+    use cubarium_voxel_fauna::DT;
+    let covers = |label: &str, fauna: &FaunaConfig| {
+        let core = &fauna.founder(Founder::Lanternjaw).core;
+        let p = &fauna.predation;
+        let ticks = (p.egg_viability_median_s * p.egg_viability_spread / DT).ceil();
+        let remaining = core.reproduction.egg_organic * (1.0 - DT * p.egg_upkeep_per_s).powf(ticks);
+        assert!(remaining >= core.body_min, "{label}: {remaining} left for {} structure", core.body_min);
+    };
+    covers("code defaults", &FaunaConfig::default());
+    for path in PRESETS.into_iter().chain(["config/desktop/terrarium-512.toml"]) {
+        covers(path, &resolved(path).fauna);
+    }
+}

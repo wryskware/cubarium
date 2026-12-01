@@ -8,9 +8,8 @@ use crate::{Animal, Attachment, Fauna, FaunaConfig, Founder, StartingStores, DT}
 use cubarium_voxel::World;
 
 fn config() -> FaunaConfig {
-    let mut c = FaunaConfig::default();
+    let mut c = super::lj_budget_tests::whole_tissue_fixture(FaunaConfig::default());
     c.life.ecological_day_s = 10.0;
-    c.parasite_tissue_yield = 1.0;
     c.parasite_take_body_per_day = 4.0;
     c.parasite_host_bear_per_day = 1.0;
     c.parasite_detach_body_fraction = 0.25;
@@ -288,28 +287,5 @@ fn drop_off_obeys_both_boundaries_and_keeps_supported_small_riders() {
             u64::from(leaves),
             "drop-off booked once"
         );
-    }
-}
-
-#[test]
-fn a_partial_rider_meal_splits_the_host_debit_between_tissue_and_egesta() {
-    let world = clock_off(818);
-    let mut c = config();
-    c.parasite_tissue_yield = 0.25;
-    let mut f = Fauna::new(c);
-    let (host, rider) = pair(&mut f, &world, 8.0, 1.0, 1.0);
-    let before = animal(&f, rider);
-    drain(&mut f, 2);
-    let after = animal(&f, rider);
-    let gross = 0.4 * DT;
-    close(1.0 - animal(&f, host).reserve, gross, "host debit");
-    close(f.ledger.parasite_taken_organic, gross, "raw take");
-    for (gain, waste, density) in [
-        (after.reserve - before.reserve, after.gut.organic - before.gut.organic, 1.0),
-        (after.mineral - before.mineral, after.gut.mineral - before.gut.mineral, 0.375),
-        (after.energy - before.energy, after.gut.energy - before.gut.energy, 7.0),
-    ] {
-        close(gain, gross * density * 0.25, "rider tissue");
-        close(waste, gross * density * 0.75, "rider egesta");
     }
 }

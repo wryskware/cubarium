@@ -809,15 +809,15 @@ fn a_hosts_departure_of_any_cause_frees_every_rider() {
             },
             2,
         );
-        // A small host avoids subtracting a calf-sized mineral stock to recover two eggs.
-        let host = s.add(Founder::Blind, StartingStores::FULL, 0.0);
+        // A young grazer keeps the two eggs above roundoff when its mineral leaves the ledger.
+        let host = s.add(Founder::Browser, StartingStores { body: 0.125, reserve: 1.0 }, 0.0);
         s.past_next_dusk();
         let riders = riders_of(&s.fauna, host);
         assert_eq!(riders.len(), 2, "{cause:?}: two riders");
         let spot = animal(&s.fauna, host).site;
         match cause {
             Departure::Starved => {
-                let min = s.fauna.config.founder(Founder::Blind).core.body_min;
+                let min = s.fauna.config.founder(Founder::Browser).core.body_min;
                 set_stores(&mut s.fauna, host, 0.5 * min, 0.0);
                 s.step();
             }
@@ -846,7 +846,7 @@ fn a_hosts_departure_of_any_cause_frees_every_rider() {
             "{cause:?}: the host is gone"
         );
         assert_eq!(
-            s.fauna.ledger.departed_founder(Founder::Blind, cause),
+            s.fauna.ledger.departed_founder(Founder::Browser, cause),
             1,
             "{cause:?}: booked as itself"
         );
@@ -1364,7 +1364,7 @@ fn a_riders_take_never_exceeds_what_its_host_bears() {
 /// A complete ride fits in a few hundred ticks; no tuned value is asserted.
 fn short_ride_config() -> FaunaConfig {
     let mut c = config();
-    let day = 200.0 * DT;
+    let day = 40.0 * DT;
     let scale = c.life.ecological_day_s / day;
     c.life.ecological_day_s = day;
     for p in &mut c.founders {
@@ -1379,7 +1379,7 @@ fn ticks_to_drop_off_with_take(take_scale: f64) -> u64 {
     s.fauna.set_births_enabled(false);
     // Both arms hatch with identical stores on the same host; change only the take.
     s.fauna.config_mut().parasite_take_body_per_day *= take_scale;
-    for t in 0..1_200 {
+    for t in 0..240 {
         assert!(s.fauna.animals().iter().any(|a| a.id == host), "the host survives");
         if animal(&s.fauna, rider).attached.is_none() {
             s.assert_closes("take-driven drop-off");
@@ -1421,7 +1421,7 @@ fn a_host_survives_a_full_ride_from_hatch_to_drop_off() {
             *s.fauna.config_mut() = short_ride_config();
             s.fauna.set_births_enabled(false);
             let mut dropped = false;
-            for _ in 0..1_200 {
+            for _ in 0..240 {
                 let h = s.fauna.animals().iter().find(|a| a.id == host).expect("one ride must not kill its host");
                 let minimum = s.fauna.config.founder(founder).core.body_min;
                 assert!(h.body > minimum, "{} stays above its death threshold", founder.name());
