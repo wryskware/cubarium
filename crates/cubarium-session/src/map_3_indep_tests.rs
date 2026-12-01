@@ -570,3 +570,8 @@ fn removed_rows_are_one_per_transaction_and_follow_undo_and_redo() {
     edit(&s, json!({"op": "redo"})).expect("redo the stroke");
     assert_eq!(removed_rows(&s), 1, "redo brings the stroke's row back");
 }
+
+// EDITOR-VANISH: hand life edits reach the renderer while the editor world is paused.
+#[cfg(test)]
+#[path = "map_vanish_tests.rs"]
+mod vanish;

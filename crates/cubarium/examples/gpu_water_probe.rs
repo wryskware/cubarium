@@ -8,7 +8,7 @@
 //! ```text
 //! gpu_water_probe save=DIR arm=NAME backend=cpu|gpu [threads=10] [rain=dry|steady|none]
 //!     [warm_ticks=600] [ticks=2400] [window=300] [max_wall_s=180] [pulse_m3=2621.44]
-//!     [save_out=DIR]
+//!     [save_out=DIR] [per_tick=0|1] [set=KNOB=VALUE ...]
 //! ```
 //!
 //! JSONL to stdout: `start`, one `window` per `window` ticks, `summary`. SIM-BENCH: each
@@ -18,9 +18,15 @@
 //! three ticks after the load (`first_ticks_ms`) and the warm ticks' `warm_tick_ms`; the bench
 //! (`scripts/sim-bench/`) reads these. FIRST-TICK: `warmed` also carries the first tick's own
 //! phases (`first_tick_phases_ms`) and its write-side rules (`first_tick_rules`: ms, bodies
-//! run for, taken over), and `save_out` writes the stepped world whole at the end.
+//! run for, taken over), and `save_out` writes the stepped world whole at the end. TICK-TAIL:
+//! `per_tick=1` adds one `tick` record per measured tick (off by default): the world's tick at
+//! the step's start, its wall ms, and every phase and named spot that ran in it with its ms
+//! and write-side rule that ran in it with its ms, and the untimed spots' counts (phases nest as in `phase_order`; a spot or
+//! rule timed across a pool's tasks can exceed the wall).
 
 #![recursion_limit = "256"]
+
+mod bench_knobs;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -64,7 +70,56 @@ fn phase_ms(ticks: u64) -> BTreeMap<String, f64> {
         .into_iter()
         .filter(|&p| profile::nanos(p) > 0)
         .map(|p| (format!("{p:?}"), profile::nanos(p) as f64 / 1e6 / ticks as f64))
+        .chain(profile::spot::read().into_iter().filter(|(name, _, _)| name.starts_with("gpu."))
+            .map(|(name, ns, _)| (name.to_owned(), ns as f64 / 1e6 / ticks as f64)))
         .collect()
+}
+
+/// Every phase clock, named spot and write-side rule's clock as it stands: what a tick's record
+/// is the difference of.
+type Clocks = (Vec<u64>, BTreeMap<&'static str, (u64, u64)>, Vec<u64>);
+
+fn clocks() -> Clocks {
+    (
+        Phase::ALL.into_iter().map(profile::nanos).collect(),
+        profile::spot::read().into_iter().map(|(n, ns, calls)| (n, (ns, calls))).collect(),
+        profile::rules::Rule::ALL.iter().map(|&r| profile::rules::read(r)[0]).collect(),
+    )
+}
+
+/// One tick's record (`per_tick=1`): the phases, spots and rules that moved since `before`, in ms.
+fn tick_record(arm: &str, tick: u64, ms: f64, before: &Clocks) -> Value {
+    let (phases, spots, rules) = clocks();
+    let phase: BTreeMap<String, f64> = Phase::ALL
+        .into_iter()
+        .zip(phases.iter().zip(&before.0))
+        .filter(|(_, (a, b))| a > b)
+        .map(|(p, (a, b))| (format!("{p:?}"), (a - b) as f64 / 1e6))
+        .collect();
+    let moved = |n: &&str, (ns, calls): (u64, u64)| {
+        let (b_ns, b_calls) = before.1.get(n).copied().unwrap_or((0, 0));
+        (ns.saturating_sub(b_ns), calls.saturating_sub(b_calls))
+    };
+    let spot: BTreeMap<&str, f64> = spots
+        .iter()
+        .map(|(n, &v)| (*n, moved(n, v).0))
+        .filter(|(_, d)| *d > 0)
+        .map(|(n, d)| (n, d as f64 / 1e6))
+        .collect();
+    // Spots that count work untimed (`spot::count`): their calls are the count.
+    let counted: BTreeMap<&str, u64> = spots
+        .iter()
+        .map(|(n, &v)| (*n, moved(n, v)))
+        .filter(|(_, (ns, calls))| *ns == 0 && *calls > 0)
+        .map(|(n, (_, calls))| (n, calls))
+        .collect();
+    let rule: BTreeMap<String, f64> = profile::rules::Rule::ALL
+        .iter()
+        .zip(rules.iter().zip(&before.2))
+        .filter(|(_, (a, b))| a > b)
+        .map(|(r, (a, b))| (r.name().to_string(), (a - b) as f64 / 1e6))
+        .collect();
+    json!({"kind": "tick", "arm": arm, "tick": tick, "ms": ms, "phases_ms": phase, "spots_ms": spot, "counts": counted, "rules_ms": rule})
 }
 
 /// One tick's wall time over `ms` (unsorted): p50, p95, p99 and max by nearest rank
@@ -168,14 +223,18 @@ fn main() -> Result<()> {
     let max_wall_s = get("max_wall_s", 180.0);
     let pulse_m3 = get("pulse_m3", 2621.44);
     let rain = arg(&args, "rain").unwrap_or_else(|| "dry".into());
+    let per_tick = get("per_tick", 0.0) != 0.0;
     ensure!(matches!(rain.as_str(), "none" | "dry" | "steady"), "rain=none|dry|steady");
 
     cubarium_voxel::set_thread_override(threads);
     cubarium_voxel_sim::prepare_compute_pool(threads);
     let exec = SimParams { threads, ..SimParams::default() };
     let t_load = Instant::now();
-    let prepared = prepare_loaded(&exec, &save).map_err(anyhow::Error::msg)?;
+    let mut prepared = prepare_loaded(&exec, &save).map_err(anyhow::Error::msg)?;
     let load_s = t_load.elapsed().as_secs_f64();
+    // SIM-BENCH preparation checks for this capability before staging an arm with sets.
+    const BENCH_PROBE_SET_V1: &str = "overrides";
+    let overrides = bench_knobs::apply(&mut prepared, &args)?;
     let mut sim = create::ready_sim(prepared.world, prepared.flora, prepared.fauna, exec.sim_config());
     create::set_water_every(&mut sim, exec.water_every);
     create::open_closed_outlet(&mut sim);
@@ -192,7 +251,7 @@ fn main() -> Result<()> {
             "sim_threads": sim.config().threads, "overlap": sim.config().overlap,
             "size": [c.width, c.height, c.depth], "tick": sim.world().tick(), "load_s": load_s, "rain": rain,
             "substeps": c.water_substeps, "slow_water_every": c.slow_water_every,
-            "profile_kernels": std::env::var("CUBARIUM_WATER_GPU_PROFILE").ok()})
+            (BENCH_PROBE_SET_V1): overrides, "profile_kernels": std::env::var("CUBARIUM_WATER_GPU_PROFILE").ok()})
     );
     let step = |sim: &mut Sim| {
         match rain.as_str() {
@@ -243,9 +302,15 @@ fn main() -> Result<()> {
         let mut tick_ms = Vec::with_capacity(n as usize);
         let t = Instant::now();
         for _ in 0..n {
+            let before = per_tick.then(clocks);
+            let at = sim.world().tick();
             let t_tick = Instant::now();
             step(&mut sim);
-            tick_ms.push(t_tick.elapsed().as_secs_f64() * 1e3);
+            let ms = t_tick.elapsed().as_secs_f64() * 1e3;
+            tick_ms.push(ms);
+            if let Some(before) = &before {
+                println!("{}", tick_record(&arm, at, ms, before));
+            }
             gpu.add(&sim);
             all.add(&sim);
         }
@@ -278,7 +343,7 @@ fn main() -> Result<()> {
             "tick_ms": tick_stats(&all_tick_ms), "phase_order": phase_order, "threads": threads, "water_leg": p("WaterLeg"), "fauna": p("FaunaStep"),
             "flora": p("FloraStep"), "measured_ticks": measured, "wall_s": wall, "load_s": load_s, "warm_s": warm_s,
             "phases_ms_per_tick": per, "gpu": all.json(), "gpu_off": sim.water_backend().is_off(),
-            "device": sim.water_backend().device()})
+            "device": sim.water_backend().device(), (BENCH_PROBE_SET_V1): overrides})
     );
     // FIRST-TICK: the stepped world written whole, to compare the saved state of two builds.
     if let Some(out) = arg(&args, "save_out") {

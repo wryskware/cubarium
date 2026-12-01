@@ -592,7 +592,7 @@ pub(super) fn circadian(
     // ECS-S2, component mode: each body settles its own rest from its own state and the
     // frozen layer. A body whose heuristic would ask the route caches (a pack adult's walk
     // home, a glider's better roost) bails, untouched, to the serial lane below.
-    let settled = bodies.each_body(fauna, threads, |core, a, out: &mut Emit<'_, Option<Settled>>| {
+    let settled = bodies.each_body_balanced(fauna, threads, |core, a, out: &mut Emit<'_, Option<Settled>>| {
         let mut me = *a;
         let mut s = Settled::default();
         let Some(before) = circadian_before(core, &c, &mut me, &mut s) else {
@@ -630,6 +630,8 @@ pub(super) fn circadian(
     // run in a lane over the frozen roster's rows (ECS-S8b: `Bodies::refresh_lane`), and each
     // redone body's apply in an apply over the frozen view, so the next one reads it.
     let mut redone = Vec::new();
+    #[cfg(feature = "profile")]
+    cubarium_voxel::profile::spot::count("circadian.bailed", bailed.len() as u64);
     for id in bailed {
         let Ok(i) = bodies.roster().binary_search_by_key(&id, |a| a.id) else {
             continue;

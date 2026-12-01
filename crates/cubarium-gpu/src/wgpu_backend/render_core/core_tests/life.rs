@@ -312,6 +312,76 @@ fn one_cell_model(rig: &mut Rig) {
     assert!(rig.r.put_figure_models(0, &[FigureVoxel::new([0; 3], 0, CLASS_NONE, false, 63, 0)]));
 }
 
+fn figure_sun_scene(rig: &mut Rig) -> CoreView {
+    one_cell_model(rig);
+    // Open sun, a roof displaced toward the sun, a trunk canopy and a roof
+    // whose projected edge at x ~= 25.6 crosses the fourth cube.
+    let figures = [5.5, 11.5, 18.5, 25.5].into_iter().enumerate().map(|(i, x)| {
+        figure(i as u64, tile([x, 2.0, 12.5], 0), None, 0.0)
+    }).collect();
+    rig.r.set_figures(FigureFrame {
+        figures,
+        palette: palette(&[[0.7, 0.4, 0.1]]),
+        ..Default::default()
+    });
+    let mut scene = Scene::empty().floor();
+    for z in 8..12 {
+        for x in 13..17 { scene.solid(x, 8, z, 2); }
+        for x in 20..24 { scene.part(x, 8, z, PART_TRUNK); }
+        scene.solid(29, 8, z, 2);
+    }
+    rig.load(&scene);
+    CoreCamera::orthographic([16.0, 3.0, 12.5], 0.0, 90.0, 17.0).view(PIC)
+}
+
+#[test]
+fn figure_sun_counts_fragment_asks_and_one_answer_per_drawn_cube() {
+    let Some(mut rig) = life_rig(false) else { return };
+    let view = figure_sun_scene(&mut rig);
+    let mut core = rig.core();
+    let ordinary = CoreLook { water: false, ..life() };
+    let reference = rig.shot(&mut core, &view, ordinary);
+    core.set_counting(&rig.gpu, true);
+    let counted = rig.shot(&mut core, &view, ordinary);
+    let counts = core.work_counts(&rig.gpu).unwrap();
+    assert_eq!(reference.rgba, counted.rgba);
+    assert_eq!(reference.surface, counted.surface);
+    assert!(counts.figure_frags > 4 && counts.figure_suns > 4);
+    assert_eq!(counts.figure_cube_suns, 0);
+    let trial = CoreLook { figure_sun: super::super::FigureSun::PerCube, ..ordinary };
+    let cached = rig.shot(&mut core, &view, trial);
+    let counts = core.work_counts(&rig.gpu).unwrap();
+    assert_eq!(counts.figure_cube_suns, 4);
+    assert_eq!(counts.figure_suns, 0);
+    assert_eq!(reference.surface, cached.surface);
+    let mut centre = [false; 4];
+    let mut crossed_edge = false;
+    for (i, ((a, b), s)) in reference.rgba.chunks_exact(4).zip(cached.rgba.chunks_exact(4))
+        .zip(&reference.surface).enumerate()
+    {
+        if kind(*s) != 3 {
+            continue;
+        }
+        let figure = s[0] as usize;
+        if figure == 3 && a != b {
+            crossed_edge = true;
+        }
+        // The top-down view's middle row, within half a pixel of each cap centre.
+        let centre_x = f64::from(PIC.0) / 2.0
+            + ([5.5, 11.5, 18.5, 25.5][figure] - 16.0) * f64::from(PIC.1) / 17.0;
+        if i % PIC.0 as usize == centre_x.floor() as usize && i / PIC.0 as usize == PIC.1 as usize / 2 {
+            assert_eq!(a, b, "the cap centre of figure {figure}");
+            centre[figure] = true;
+        }
+    }
+    assert_eq!(centre, [true; 4]);
+    assert!(crossed_edge, "the shadow line crosses the fourth cube");
+    let switched_off = rig.shot(&mut core, &view, ordinary);
+    assert_eq!(reference.rgba, switched_off.rgba);
+    assert_eq!(core.work_counts(&rig.gpu).unwrap().figure_cube_suns, 0);
+    rig.no_errors();
+}
+
 fn life() -> CoreLook {
     CoreLook { life: true, ..plain() }
 }
@@ -966,6 +1036,25 @@ fn the_plant_visibility_keeps_the_last_cell_and_counting_picture() {
         assert!(last.rgba == first.rgba, "counting {counting}: the last cell changes the picture");
         assert!(last.surface == first.surface, "counting {counting}: the last cell changes the surface or depth");
     }
+    rig.no_errors();
+}
+
+/// Two coincident trunk instances pass the glyph test, but only the first passes
+/// strict depth. A counted draw must preserve that distinction.
+#[test]
+fn plant_counts_separate_candidates_from_depth_writes() {
+    let Some(mut rig) = life_rig(true) else { return };
+    let cell = pack_cell([DRY.0, DRY.1, DRY.2], 0, 0.0, false, SETTLED, 0);
+    load_plants(&mut rig, &trunks(), vec![cell, cell]);
+    let mut core = rig.core();
+    core.set_counting(&rig.gpu, true);
+    let _ = rig.shot(&mut core, &down(), life());
+    let counts = core.work_counts(&rig.gpu).unwrap();
+    assert!(counts.plant_samples > 0);
+    assert_eq!(counts.life.plant_cells, 2);
+    assert_eq!(counts.plant_depth_writes, counts.plant_samples);
+    assert_eq!(counts.plant_written, 2 * counts.plant_samples);
+    assert_eq!(counts.plant_write_limit_samples, 0);
     rig.no_errors();
 }
 

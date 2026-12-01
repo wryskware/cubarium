@@ -42,6 +42,7 @@ fn sources() -> Vec<(String, String)> {
         ("canopy build (paged)".to_owned(), super::life_feed::plant_shader::canopy()),
         ("glow build".to_owned(), include_str!("../../shaders/glow_build.wgsl").to_owned()),
         ("glow terrain".to_owned(), include_str!("../../shaders/glow_terrain.wgsl").to_owned()),
+        ("plant depth write sum".to_owned(), include_str!("render_core/plant_vis_count.wgsl").to_owned()),
         ("life cull".to_owned(), include_str!("../../shaders/life_cull.wgsl").to_owned()),
         ("life scan".to_owned(), include_str!("../../shaders/life_scan.wgsl").to_owned()),
         ("plant occupancy".to_owned(), include_str!("../../shaders/plant_occupancy.wgsl").to_owned()),
@@ -93,7 +94,8 @@ const SITES: &[(&str, usize, &str)] = &[
     ("wgpu_backend/life_feed.rs", 2, "life expand, life colour (paged)"),
     ("wgpu_backend/life_planes.rs", 1, "canopy build (paged), glow build, life colour (paged), life expand, glow terrain"),
     ("wgpu_backend/life_draw.rs", 2, "life colour; probe_shown_cells (tests only)"),
-    ("wgpu_backend/life_cull.rs", 1, "life cull, life scan"),
+    ("wgpu_backend/render_core/plant_vis_count.rs", 1, "plant depth write sum"),
+    ("wgpu_backend/life_cull.rs", 2, "life cull, life scan; capture reference from git"),
     ("wgpu_backend/world_feed.rs", 1, "feed scatter"),
     ("wgpu_backend/world_feed/sky.rs", 1, "feed sky"),
     ("wgpu_backend/world_feed/compose.rs", 1, "feed compose"),
@@ -109,14 +111,14 @@ const SITES: &[(&str, usize, &str)] = &[
     ("wgpu_backend/render_core/plant_resolve.rs", 1, "plant resolve"),
     ("wgpu_backend/render_core/fine.rs", 2, "fine (layer, sun)"),
     ("wgpu_backend/render_core/fine_live.rs", 2, "fine live compute, fine live draw"),
-    ("wgpu_backend/render_core/life.rs", 5, "plant rtx (both), life plant (both), life figure, ALL (fullscreen, twice)"),
+    ("wgpu_backend/render_core/life.rs", 6, "plant rtx (both), life plant (both), life figure, ALL (fullscreen, twice); capture reference from git"),
     ("wgpu_backend/mesh_core.rs", 3, "mesh terrain raster, core post, ALL (fullscreen)"),
     ("wgpu_backend/mesh_core/water.rs", 2, "water raster, water rtx"),
     ("wgpu_backend/mesh_core/rtx.rs", 1, "mesh rtx"),
 ];
 
 /// WGSL whose modules only the `rtx` feature builds (and [`sources`] lists).
-const RTX_ONLY: &[&str] = &["shaders/mesh_rtx.wgsl"];
+const RTX_ONLY: &[&str] = &["shaders/mesh_rtx.wgsl", "shaders/rcore_water_rtx.wgsl"];
 
 fn src_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("src")
@@ -181,14 +183,157 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// The function names a WGSL text defines.
-fn wgsl_functions(text: &str) -> Vec<String> {
-    text.lines()
-        .filter_map(|l| l.trim_start().strip_prefix("fn "))
-        .filter_map(|rest| rest.split(['(', '<', ' ']).next())
-        .filter(|n| !n.is_empty())
-        .map(str::to_owned)
-        .collect()
+/// `text` without its comments: a `//` comment to its line's end (the newline kept), a
+/// `/* … */` block (nested, as WGSL nests them) as one space. WGSL has no string or character
+/// literals, so nothing else can hold a comment's opening.
+fn strip_comments(text: &str) -> String {
+    let b = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let (mut i, mut from) = (0, 0);
+    while i < b.len() {
+        match (b[i], b.get(i + 1)) {
+            (b'/', Some(b'/')) => {
+                out.push_str(&text[from..i]);
+                i = text[i..].find('\n').map_or(b.len(), |n| i + n);
+                from = i;
+            }
+            (b'/', Some(b'*')) => {
+                out.push_str(&text[from..i]);
+                out.push(' ');
+                let mut depth = 0usize;
+                while i < b.len() {
+                    match (b[i], b.get(i + 1)) {
+                        (b'/', Some(b'*')) => (depth, i) = (depth + 1, i + 2),
+                        (b'*', Some(b'/')) => {
+                            (depth, i) = (depth - 1, i + 2);
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                        _ => i += 1,
+                    }
+                }
+                from = i.min(b.len());
+            }
+            _ => i += 1,
+        }
+    }
+    out.push_str(&text[from.min(b.len())..]);
+    out
+}
+
+fn ident_char(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || c == b'_'
+}
+
+/// The functions a WGSL text defines, each as (its name, its text from `fn` to its closing
+/// brace, comments stripped). Read by token: a definition is the keyword `fn` at module scope
+/// (outside every brace), wherever its attributes sit (an entry point's `@compute
+/// @workgroup_size(...)`, on its line, the line above or split across lines), and its body is
+/// the braces that balance after its signature. Comments are stripped first, so a `fn` or a
+/// brace in a comment is neither a definition nor part of one's shape.
+fn wgsl_functions(text: &str) -> Vec<(String, String)> {
+    let text = strip_comments(text);
+    let b = text.as_bytes();
+    let mut out = Vec::new();
+    let (mut i, mut depth) = (0usize, 0usize);
+    while i < b.len() {
+        let c = b[i];
+        if c == b'{' {
+            depth += 1;
+        } else if c == b'}' {
+            depth = depth.saturating_sub(1);
+        } else if ident_char(c) && (i == 0 || !ident_char(b[i - 1])) {
+            let end = i + b[i..].iter().take_while(|&&c| ident_char(c)).count();
+            if depth == 0 && &text[i..end] == "fn" {
+                let start = i;
+                let mut k = end + b[end..].iter().take_while(|c| c.is_ascii_whitespace()).count();
+                let name_end = k + b[k..].iter().take_while(|&&c| ident_char(c)).count();
+                let name = text[k..name_end].to_owned();
+                // A signature holds no braces: the body is the first `{` after the name.
+                let Some(open) = text[name_end..].find('{').map(|o| name_end + o) else { break };
+                let mut level = 0usize;
+                k = b.len();
+                for (j, &c) in b.iter().enumerate().skip(open) {
+                    match c {
+                        b'{' => level += 1,
+                        b'}' => {
+                            level -= 1;
+                            if level == 0 {
+                                k = j + 1;
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if !name.is_empty() {
+                    out.push((name, text[start..k].to_owned()));
+                }
+                i = k;
+                continue;
+            }
+            i = end;
+            continue;
+        }
+        i += 1;
+    }
+    out
+}
+
+/// A function's text as compared: its tokens' whitespace collapsed to one space.
+fn normal(f: &str) -> String {
+    f.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The edits the app makes to a WGSL file's text before it builds a module of it, each a
+/// chain applied in order (`plant_shader::colour` edits after `page_bytes`'s). The guard
+/// holds a function whose edited text a listed source shows, and only that.
+fn app_edits() -> Vec<Vec<(&'static str, &'static str)>> {
+    use super::life_feed::plant_shader::{COLOUR_EDITS, PAGE_BYTES_EDITS};
+    use super::world_feed::life_bins::LifeBins;
+    vec![PAGE_BYTES_EDITS.to_vec(), [PAGE_BYTES_EDITS, COLOUR_EDITS].concat(), LifeBins::COMPOSE_EDITS.to_vec()]
+}
+
+/// The functions of `included` (path, text) that no listed source (`all`, joined) holds.
+/// [`unlisted_edited`] with no edits.
+fn unlisted(included: &[(String, String)], all: &str) -> Vec<String> {
+    unlisted_edited(included, all, &[])
+}
+
+/// The functions of `included` (path, text) that no listed source (`all`, joined) holds.
+/// REVIEW-RENDER-FIX (the wave review's finding 9) and REVIEW-RENDER-FIX2: judged by text,
+/// not by name alone, so a new module whose function names all occur in other shaders is
+/// still seen. A listed function of the same name holds one when its text is the same,
+/// comments stripped and whitespace collapsed, as the file's or as the file's after one of
+/// `edits` (the edits the app makes before it builds a module of the file: [`app_edits`]).
+/// Nothing looser: a rule that held a function with a line or two differing could not tell a
+/// line the app replaces from a ray query or a `return` in a loop the 3070 checks never read.
+fn unlisted_edited(included: &[(String, String)], all: &str, edits: &[Vec<(&str, &str)>]) -> Vec<String> {
+    let mut listed: BTreeMap<String, std::collections::BTreeSet<String>> = BTreeMap::new();
+    for (name, body) in wgsl_functions(all) {
+        listed.entry(name).or_default().insert(normal(&body));
+    }
+    let mut missing = Vec::new();
+    for (file, text) in included {
+        let raw = wgsl_functions(text);
+        // The file as the app edits it, function by function where an edit chain leaves the
+        // same functions in the same order (the edits change bodies, never definitions).
+        let versions: Vec<Vec<(String, String)>> = edits
+            .iter()
+            .map(|chain| wgsl_functions(&chain.iter().fold(text.clone(), |s, (from, to)| s.replace(from, to))))
+            .filter(|v| v.len() == raw.len() && v.iter().zip(&raw).all(|(a, b)| a.0 == b.0))
+            .collect();
+        for (n, (name, body)) in raw.iter().enumerate() {
+            let held = listed.get(name).is_some_and(|candidates| {
+                std::iter::once(body).chain(versions.iter().map(|v| &v[n].1)).any(|b| candidates.contains(&normal(b)))
+            });
+            if !held {
+                missing.push(format!("{file}: fn {name}"));
+            }
+        }
+    }
+    missing
 }
 
 #[test]
@@ -225,21 +370,42 @@ fn every_module_the_crate_builds_is_listed() {
     );
 
     let all: String = sources().into_iter().map(|(_, s)| s).collect::<Vec<_>>().join("\n");
-    let mut missing = Vec::new();
-    for (file, by) in &included {
+    let texts: Vec<(String, String)> = included
+        .iter()
         // Built only with the `rtx` feature, where sources() lists its modules.
-        if !cfg!(feature = "rtx") && RTX_ONLY.iter().any(|f| file.ends_with(f)) {
-            continue;
-        }
-        let text = std::fs::read_to_string(file).unwrap();
-        for f in wgsl_functions(&text) {
-            if !all.contains(&format!("fn {f}(")) && !all.contains(&format!("fn {f}<")) {
-                missing.push(format!("{} (included by {by}): fn {f}", file.display()));
-            }
-        }
-    }
+        .filter(|(file, _)| cfg!(feature = "rtx") || !RTX_ONLY.iter().any(|f| file.ends_with(f)))
+        .map(|(file, by)| (format!("{} (included by {by})", file.display()), std::fs::read_to_string(file).unwrap()))
+        .collect();
+    let defined: usize = texts.iter().map(|(_, t)| wgsl_functions(t).len()).sum();
+    assert!(defined > 100, "fixture: the included WGSL defines {defined} functions (the scan is broken)");
+    let missing = unlisted_edited(&texts, &all, &app_edits());
     eprintln!("{} WGSL files included by the crate's code, {} module sites", included.len(), found.values().sum::<usize>());
     assert!(missing.is_empty(), "functions of WGSL the crate includes that no listed source holds (list the module in sources()):\n{}", missing.join("\n"));
+}
+
+/// **The listing guard sees a module whose functions are named as other shaders' are, and an
+/// entry point with its attributes on its `fn` line** (REVIEW-RENDER-FIX, the wave review's
+/// finding 9). Hand-made texts: the listed sources hold `fn main` and `fn shade` with other
+/// bodies; a new file defining `@compute @workgroup_size(1) fn main()` and `fn shade` must
+/// report both; a file listed verbatim, nothing; a file listed with one line of five replaced
+/// (a module built from it), nothing when that edit is one the app declares and the function
+/// when it is not (REVIEW-RENDER-FIX2: an undeclared differing line is unread text); a `fn`
+/// named in a comment is no definition.
+#[test]
+fn the_listing_guard_sees_a_new_module_by_its_text_not_its_names() {
+    let listed = "fn shade(x: f32) -> f32 { return x * 2.0; }\n@compute @workgroup_size(64)\nfn main() { let a = shade(1.0); }\n";
+    let new = "// fn listed_nowhere() is only a comment\nfn shade(x: f32) -> f32 { return x + 1.0; }\n@compute @workgroup_size(1) fn main() { let b = shade(2.0); }\n";
+    let found = wgsl_functions(new);
+    assert_eq!(found.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["shade", "main"], "{found:?}");
+    assert!(found[1].1.starts_with("fn main() {") && found[1].1.ends_with('}'), "{found:?}");
+    let missing = unlisted(&[("new.wgsl".to_owned(), new.to_owned())], listed);
+    assert_eq!(missing, ["new.wgsl: fn shade", "new.wgsl: fn main"]);
+    assert!(unlisted(&[("old.wgsl".to_owned(), listed.to_owned())], &format!("x\n{listed}y")).is_empty());
+    let file = "fn walk(n: u32) -> u32 {\n    var s = 0u;\n    let o0 = offsets[n];\n    s = s + o0;\n    s = s * 3u;\n    return s;\n}\n";
+    let built = file.replace("let o0 = offsets[n];", "let o0 = offsets[directory(n)];");
+    let walk = [("walk.wgsl".to_owned(), file.to_owned())];
+    assert!(unlisted_edited(&walk, &built, &[vec![("let o0 = offsets[n];", "let o0 = offsets[directory(n)];")]]).is_empty(), "a module built from its file with one line replaced");
+    assert_eq!(unlisted(&walk, &built), ["walk.wgsl: fn walk"], "the same line differing, no edit declared");
 }
 
 /// The voxel renderer's walk (`shader::ALL`, world.wgsl and voxel.wgsl) returns from inside
@@ -323,3 +489,6 @@ fn the_check_counts_the_storage_buffers_a_stage_reaches() {
     let (lines, _) = report(&[("wide".to_owned(), source)], &[]);
     assert_eq!(lines, vec![format!("storage buffers: wide wide: {} > {STORAGE_BUFFERS}", STORAGE_BUFFERS + 1)]);
 }
+
+#[path = "single_exit_tests/guard_independent.rs"]
+mod guard_independent;

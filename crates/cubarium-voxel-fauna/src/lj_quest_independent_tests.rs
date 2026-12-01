@@ -535,7 +535,7 @@ fn tally_still_balances_when_a_seeking_juvenile_grows() {
 }
 
 #[test]
-fn saving_mid_quest_loads_the_same_parcel_as_a_free_juvenile() {
+fn saving_mid_quest_loads_the_same_parcel_still_on_its_quest() {
     let (w, mut flora, mut f) = scene(knobs());
     let id = quest(&mut f, &w, &mut flora, EGG, 71);
     f.tick += 2;
@@ -551,13 +551,47 @@ fn saving_mid_quest_loads_the_same_parcel_as_a_free_juvenile() {
     );
     assert_eq!(a.attached, None);
     assert!(a.body < loaded.config().founder(Founder::Lanternjaw).core.birth_body);
-    assert_eq!((loaded.hatch_seekers(), loaded.host_seekers()), (0, 0));
-    assert_eq!(loaded.hatch_quests(), crate::HatchQuestTally::default());
+    // LOAD-EQUAL: the quest is saved (until then it loaded a free juvenile).
+    assert_eq!((loaded.hatch_seekers(), loaded.host_seekers()), (f.hatch_seekers(), f.host_seekers()));
+    // The readout counts from the load, and the one quest in flight at the load set out within it.
+    assert_eq!(loaded.hatch_quests(), crate::HatchQuestTally { set_out: 1, ..crate::HatchQuestTally::default() });
     same_stocks(before, stocks(&loaded));
-    host(&mut loaded, 8.5, 8.5);
+    let expected_host = host(&mut loaded, 8.5, 8.5);
     seek(&mut loaded, &w);
-    assert_eq!(loaded.animal_by_id(id).unwrap().attached, None);
+    host(&mut f, 8.5, 8.5);
+    seek(&mut f, &w);
+    assert_eq!(loaded.animal_by_id(id).unwrap().attached, Some(Attachment { host: expected_host }));
+    assert_eq!(loaded.animal_by_id(id).unwrap().attached, f.animal_by_id(id).unwrap().attached, "a host taken as the layer never saved takes it");
     balanced(&loaded);
+}
+
+/// Colony defaults share the fauna replacement path. An over-cap fuel store makes its
+/// application (and the untouched path when the knob was set) observable on a live body.
+#[test]
+fn moved_colony_upkeep_applies_the_live_config_and_keeps_the_hatch_quest() {
+    use cubarium_voxel::registry::{Range, Registry, Row};
+    let row = Row::new("fauna.colony.worker_death_per_s", "1/s", Range::any(), "").retired(&[0.25]);
+    let table = Registry::new("fauna", vec![row], vec![], vec![]);
+    for (saved, expected) in [(0.25, 0.5), (0.125, 0.125)] {
+        let mut config = knobs();
+        config.colony.worker_death_per_s = saved;
+        let (world, mut plants, mut fauna) = scene(config);
+        let id = quest(&mut fauna, &world, &mut plants, EGG, 71);
+        let cap = fauna.config().founder(Founder::Lanternjaw).core.fuel_cap * fauna.animal_by_id(id).unwrap().body;
+        fauna.body_mut(id).fuel = cap + 1.0;
+        let mut defaults = fauna.config().clone();
+        defaults.colony.worker_death_per_s = 0.5;
+        let loaded = crate::snapshot::decode_over(&fauna.save(), &defaults, &table).unwrap();
+        assert_eq!(loaded.config().colony.worker_death_per_s, expected);
+        let fuel = loaded.animal_by_id(id).unwrap().fuel;
+        if saved == expected {
+            assert_eq!(fuel, cap + 1.0);
+        } else {
+            assert!((fuel - cap).abs() < 1e-12);
+        }
+        assert!(loaded.side().hatch_quests.contains_key(&id));
+        assert_eq!((loaded.hatch_seekers(), loaded.hatch_quests().set_out), (1, 1));
+    }
 }
 
 fn field<'a>(v: &'a mut ciborium::Value, name: &str) -> &'a mut ciborium::Value {

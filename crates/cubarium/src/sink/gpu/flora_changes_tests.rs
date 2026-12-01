@@ -199,7 +199,7 @@ fn check(was: &Held, now: &Held, c: &StandChanges, label: &str) {
 
 /// One fill of `snap` from the live layer through the hosted post's path.
 fn post(copier: &mut SnapshotCopier, feed: &mut FieldFeed, world: &World, flora: &Flora, fauna: &Fauna, snap: &mut PackSnapshot) {
-    copier.fill_scene(&world.view(), flora.view(), fauna.view(), feed, snap);
+    copier.fill_live_scene(&world.view(), flora, fauna, feed, snap);
 }
 
 /// **A reader following every fill, and one following every fifth, recover each snapshot's
@@ -498,6 +498,82 @@ fn marks_only_passes_match_a_fresh_encoding_through_ground_only_ticks_vine_edits
     assert!(vine_moved, "fixture: the edit moved marks on the vine's wall");
 }
 
+#[test]
+fn live_scene_shares_quiet_glow_and_copies_only_touched_records() {
+    let (world, mut flora) = busy_at(20, 0.25);
+    use cubarium_voxel_fauna::{Command as AnimalCommand, Founder, StartingStores};
+    let mut fauna = Fauna::new(FaunaConfig::default());
+    assert!(fauna.apply(&world, AnimalCommand::IntroduceFounder {
+        x: 3, z: 1, founder: Founder::Browser, stores: StartingStores::FULL, heading_rad: 0.0,
+    }));
+    let mut snap = PackSnapshot::default();
+    let mut copier = SnapshotCopier::new(0);
+    let mut feed = producer();
+    let mut enc = Encoder::new(&encoder_config(&world), models(&world)).unwrap();
+    let site = flora.view().stands[0].site;
+    let litter = Deposit { kind: DepositKind::Litter, organic: 0.25, mineral: 0.0, energy: 0.25 };
+    assert!(flora.deposit(site, litter));
+    let mut last_glow = None;
+    for k in 0..3 {
+        if k == 2 {
+            let stand = *flora.view().stand_at(site).unwrap();
+            assert!(flora.take_foliage(site, stand.foliage * 0.4).is_some());
+            assert!(flora.deposit(site, litter));
+        }
+        copier.fill_live_scene(&world.view(), &flora, &fauna, &mut feed, &mut snap);
+        let (_, f, a) = snap.scene_views();
+        let live = flora.view();
+        assert_eq!(f.stands, live.stands);
+        assert_eq!(f.ground, live.ground);
+        assert!(!std::ptr::eq(f.cover, live.cover), "a packet leaves the step its working cover");
+        assert!(f.cover.iter().eq(live.cover.iter()));
+        assert_eq!(f.cover.vines(), live.cover.vines());
+        assert!(std::ptr::eq(a.larvae, fauna.view().larvae));
+        assert!(std::ptr::eq(a.animals, fauna.view().animals));
+        assert!(std::ptr::eq(a.config, fauna.view().config));
+        assert!(std::ptr::eq(a.clutches, fauna.view().clutches));
+        assert!(std::ptr::eq(a.colony_events, fauna.view().colony_events));
+        assert!(std::ptr::eq(f.burrs, live.burrs));
+        let packet = enc.encode_snapshot(&mut snap, f64::from(k) * 0.05);
+        if k > 0 {
+            assert!(Arc::ptr_eq(last_glow.as_ref().unwrap(), packet.glow.as_ref().unwrap()));
+        }
+        if k > 0 && crate::sink::gpu::pack_timer::enabled() {
+            let count = |name| snap.copy_parts().iter().find(|p| p.0 == name).unwrap().1 as usize;
+            let want = usize::from(k == 2);
+            assert_eq!(count("#copied stand records"), want);
+            assert_eq!(count("#copied ground records"), want);
+            let phases = crate::sink::gpu::pack_timer::phases();
+            let sites = phases.iter().rfind(|p| p.0 == "#mark sites").unwrap().1 as usize;
+            assert_eq!(sites, want);
+            eprintln!("animal bytes before {} after 0; mark sites before {} after {sites}",
+                std::mem::size_of_val(fauna.view().animals), live.ground.len());
+            eprintln!("scene records before {}/{} after {}/{}; stand bytes {}/{}",
+                live.stands.len(), live.ground.len(), want, want,
+                std::mem::size_of_val(live.stands), want * std::mem::size_of::<Stand>());
+        }
+        last_glow = packet.glow;
+    }
+    let held_count = snap.scene_views().2.animals.len();
+    assert!(fauna.apply(&world, AnimalCommand::IntroduceFounder {
+        x: 4, z: 1, founder: Founder::Browser, stores: StartingStores::FULL, heading_rad: 0.0,
+    }));
+    assert_eq!(fauna.view().animals.len(), held_count + 1);
+    assert_eq!(snap.scene_views().2.animals.len(), held_count);
+}
+
 /// STEP3-FLORA-TESTS: the independent pass's tests, on these fixtures.
 #[path = "flora_changes_independent_tests.rs"]
 mod independent;
+
+/// SIM2RENDER-TESTS: the independent pass's checks of packing by change, on these fixtures.
+#[path = "sim2render_independent_tests.rs"]
+mod sim2render;
+
+/// APP-POST: the post's cuts against what they replaced, on these fixtures.
+#[path = "app_post_tests.rs"]
+mod app_post;
+
+/// APP-POST-TESTS: the independent pass on the lane's stale buffers and the listed ground copy.
+#[path = "app_post_independent_tests.rs"]
+mod app_post_independent;

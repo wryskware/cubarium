@@ -88,6 +88,11 @@ pub struct PackSnapshot {
     /// Which world it is of, for a host that installs worlds while snapshots are in flight
     /// (the hosted renderer's install count). The copier leaves it alone.
     pub generation: u64,
+    /// EDITOR-VANISH: every change since the last snapshot posted was made with the world
+    /// not running (an edit to a paused world, the Map Editor's): what it removed or added
+    /// is drawn gone or whole at once, not faded in or out on the frame clock, which a world
+    /// that does not run holds still. The host sets it; the copier leaves it alone.
+    pub still: bool,
     world: WorldPart,
     flora: FloraPart,
     fauna: FaunaPart,
@@ -137,6 +142,9 @@ pub struct PackSnapshot {
     /// STEP3-FLORA: its flora's changes since an earlier fill ([`flora_changes`]); `None`
     /// before its first fill.
     flora_changes: Option<flora_changes::Held>,
+    /// This buffer's live journal position, independent of the encoder's packet base.
+    scene_cursor: Option<cubarium_voxel_flora::TouchCursor>,
+    scene_shares: Option<SceneShares>,
 }
 
 struct WorldPart {
@@ -177,6 +185,7 @@ impl Default for PackSnapshot {
     fn default() -> PackSnapshot {
         PackSnapshot {
             generation: 0,
+            still: false,
             world: WorldPart {
                 config: Config::default(),
                 material: Arc::new(Vec::new()),
@@ -196,7 +205,7 @@ impl Default for PackSnapshot {
                 stands: Vec::new(),
                 ground: Vec::new(),
                 ledger: FloraLedger::default(),
-                cover: Cover::default(),
+                cover: Default::default(),
                 burrs: Vec::new(),
             },
             fauna: FaunaPart {
@@ -228,6 +237,8 @@ impl Default for PackSnapshot {
             producer_ms: 0.0,
             fields: FieldDelta::default(),
             flora_changes: None,
+            scene_cursor: None,
+            scene_shares: None,
         }
     }
 }
@@ -343,6 +354,16 @@ impl PackSnapshot {
         (view, self.flora_view(), self.fauna_view())
     }
 
+    pub(crate) fn shared_cover(&self) -> Option<&Arc<Cover>> {
+        self.scene_shares.as_ref().map(|s| &s.cover)
+    }
+
+    /// A spent buffer no longer has a reader. Release the simulation's COW data before
+    /// the next tick writes it, keeping the private stand/ground buffers for reuse.
+    pub(crate) fn release_scene(&mut self) {
+        self.scene_shares = None;
+    }
+
     fn flora_view(&self) -> FloraView<'_> {
         let f = &self.flora;
         FloraView {
@@ -351,10 +372,11 @@ impl PackSnapshot {
             stands: &f.stands,
             ground: &f.ground,
             ledger: &f.ledger,
-            cover: &f.cover,
+            cover: self.shared_cover().map_or(&f.cover, Arc::as_ref),
+            cover_journal: None,
             // No crown cache, no field: as `Mirror::views`.
             crowns: CrownCache::none(),
-            burrs: &f.burrs,
+            burrs: self.scene_shares.as_ref().map_or(&f.burrs[..], |s| s.burrs.as_slice()),
             field: cubarium_voxel_flora::GroundCover::none(),
         }
     }
@@ -362,13 +384,13 @@ impl PackSnapshot {
     fn fauna_view(&self) -> FaunaView<'_> {
         let a = &self.fauna;
         FaunaView {
-            config: &a.config,
+            config: self.scene_shares.as_ref().map_or(&a.config, |s| &*s.fauna.config),
             tick: a.tick,
-            animals: &a.animals,
-            clutches: &a.clutches,
-            larvae: &a.larvae,
+            animals: self.scene_shares.as_ref().map_or(&a.animals[..], |s| s.fauna.animals.as_slice()),
+            clutches: self.scene_shares.as_ref().map_or(&a.clutches[..], |s| s.fauna.clutches.as_slice()),
+            larvae: self.scene_shares.as_ref().map_or(&a.larvae, |s| &*s.fauna.larvae),
             ledger: &a.ledger,
-            colony_events: &a.colony_events,
+            colony_events: self.scene_shares.as_ref().map_or(&a.colony_events[..], |s| s.fauna.events.as_slice()),
         }
     }
 }
@@ -430,6 +452,7 @@ pub struct SnapshotCopier {
     material_feed: MaterialFeed,
     /// STEP3-FLORA: its place in the live flora's change list ([`flora_changes`]).
     flora_track: FloraTrack,
+    render_cover: cubarium_voxel_flora::RenderCover,
 }
 
 /// Every copier's soil copies, numbered from 1 across the process, so a mirror fed by a
@@ -458,6 +481,7 @@ impl SnapshotCopier {
             soil_how: 0.0,
             material_feed: MaterialFeed::new(),
             flora_track: FloraTrack::default(),
+            render_cover: Default::default(),
         }
     }
 
@@ -481,6 +505,7 @@ impl SnapshotCopier {
         self.soil_key = None;
         self.material_feed.reset();
         self.flora_track.reset();
+        self.render_cover = Default::default();
     }
 
     /// Copy what the pack reads of this tick's world into `snap`.
@@ -506,6 +531,8 @@ impl SnapshotCopier {
         let world_id = view.terrain_cache_key().map(|k| k.0);
         // STEP3-FLORA: no reader took the snapshot since its last fill.
         let flora_kept = !snap.applied;
+        snap.scene_cursor = None;
+        snap.release_scene();
         // What the snapshot's terrain differs in from the copier's previous fill: `Some`
         // bricks, or `None` for whole.
         let mut dirty: Option<Vec<u32>> = Some(Vec::new());
@@ -718,6 +745,15 @@ impl SnapshotCopier {
     /// A snapshot refilled before the encoder took its lists ([`PackSnapshot::take_feed`])
     /// keeps them, the new records merged in, so nothing is lost.
     pub fn fill_scene(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>, fauna: FaunaView<'_>, feed: &mut FieldFeed, snap: &mut PackSnapshot) {
+        self.fill_scene_parts(view, flora, fauna, None, feed, snap);
+    }
+
+    /// Publish the cover records and lend the immutable roster and host cohorts to the packet.
+    pub fn fill_live_scene(&mut self, view: &VoxelView<'_>, flora: &cubarium_voxel_flora::Flora, fauna: &cubarium_voxel_fauna::Fauna, feed: &mut FieldFeed, snap: &mut PackSnapshot) {
+        self.fill_scene_parts(view, flora.view(), fauna.view(), Some((flora, fauna.render_inputs())), feed, snap);
+    }
+
+    fn fill_scene_parts(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>, fauna: FaunaView<'_>, live: Option<(&cubarium_voxel_flora::Flora, cubarium_voxel_fauna::RenderInputs)>, feed: &mut FieldFeed, snap: &mut PackSnapshot) {
         let at = std::time::Instant::now();
         let timed = crate::sink::gpu::pack_timer::enabled();
         let mut parts = std::mem::take(&mut snap.copy_parts);
@@ -757,6 +793,13 @@ impl SnapshotCopier {
             }
             _ => None,
         };
+        let live_records = live.is_some() && flora.field.is_empty();
+        let cursor_at = snap.scene_cursor;
+        let fresh = snap.flora.ground.is_empty() && snap.flora.stands.is_empty();
+        let touched = snap.scene_cursor
+            .filter(|_| live_records && world_id == snap.world_id && flora.tick >= snap.flora.tick && snap.flora.config == *flora.config)
+            .and_then(|cursor| flora.touched_since(cursor));
+        snap.scene_cursor = live_records.then(|| flora.touch_cursor());
         snap.world_id = world_id;
         let w = &mut snap.world;
         w.config.clone_from(view.config);
@@ -772,11 +815,14 @@ impl SnapshotCopier {
         w.weather = view.weather;
         let terrain_ms = at.elapsed().as_secs_f64() * 1e3;
 
-        let SnapshotCopier { tufts, material_feed, flora_track, .. } = self;
-        let PackSnapshot { flora: f, fauna: a, fields, feed_material, flora_changes: changes, .. } = snap;
+        let SnapshotCopier { tufts, material_feed, flora_track, render_cover, .. } = self;
+        let PackSnapshot { flora: f, fauna: a, scene_shares, fields, feed_material, flora_changes: changes, .. } = snap;
         let pool = feed.pool().clone();
         let ms = |t: std::time::Instant| t.elapsed().as_secs_f64() * 1e3;
         let (mut fields_ms, mut stands_ms, mut ground_ms, mut rest_ms, mut changes_ms) = (0.0, 0.0, 0.0, 0.0, 0.0);
+        let FloraPart { config, tick, stands, ground, ledger, cover, burrs } = f;
+        let (mut stands_copied, mut ground_copied) = (0, GroundCopied::default());
+        let pool_at = std::time::Instant::now();
         pool.install(|| {
             rayon::scope(|s| {
                 s.spawn(|_| {
@@ -793,17 +839,16 @@ impl SnapshotCopier {
                     }
                     fields_ms = ms(t);
                 });
-                let FloraPart { config, tick, stands, ground, ledger, cover, burrs } = f;
                 s.spawn(|_| {
                     let t = std::time::Instant::now();
-                    config.clone_from(flora.config);
+                    if config != flora.config { config.clone_from(flora.config); }
                     *tick = flora.tick;
                     if flora.field.is_empty() {
-                        stands.clear();
-                        stands.extend_from_slice(flora.stands);
+                        stands_copied = copy_stands(stands, flora.stands, touched.as_ref());
                     } else {
                         tufts.update(flora, view.config.width, view.config.depth);
                         crate::voxel::tufts::merge_into(flora.stands, tufts.drawn(), stands);
+                        stands_copied = stands.len();
                     }
                     stands_ms = ms(t);
                 });
@@ -816,41 +861,59 @@ impl SnapshotCopier {
                 });
                 s.spawn(|_| {
                     let t = std::time::Instant::now();
-                    ground.truncate(flora.ground.len());
-                    let have = ground.len();
-                    for (d, s) in ground.iter_mut().zip(flora.ground) {
-                        copy_ground(d, s);
-                    }
-                    ground.extend_from_slice(&flora.ground[have..]);
+                    ground_copied = copy_ground_sites(ground, flora, touched.as_ref());
                     ground_ms = ms(t);
                 });
                 s.spawn(|_| {
                     let t = std::time::Instant::now();
                     ledger.clone_from(flora.ledger);
-                    cover.clone_from(flora.cover);
-                    burrs.clear();
-                    burrs.extend_from_slice(flora.burrs);
-                    a.config.clone_from(fauna.config);
+                    *scene_shares = live.map(|(plants, fauna)| SceneShares {
+                        cover: render_cover.read(plants), burrs: plants.shared_burrs(), fauna,
+                    });
+                    if scene_shares.is_none() {
+                        cover.clone_from(flora.cover);
+                        a.animals.clear();
+                        a.animals.extend_from_slice(fauna.animals);
+                        a.larvae.clone_from(fauna.larvae);
+                        burrs.clear();
+                        burrs.extend_from_slice(flora.burrs);
+                        a.config.clone_from(fauna.config);
+                        a.clutches.clear();
+                        a.clutches.extend_from_slice(fauna.clutches);
+                        a.colony_events.clear();
+                        a.colony_events.extend_from_slice(fauna.colony_events);
+                    }
                     a.tick = fauna.tick;
-                    a.animals.clear();
-                    a.animals.extend_from_slice(fauna.animals);
-                    a.clutches.clear();
-                    a.clutches.extend_from_slice(fauna.clutches);
                     a.ledger = *fauna.ledger;
-                    a.larvae.clone_from(fauna.larvae);
-                    a.colony_events.clear();
-                    a.colony_events.extend_from_slice(fauna.colony_events);
                     rest_ms = ms(t);
                 });
             });
         });
         if timed {
             parts.extend([
+                ("scene pool wall", ms(pool_at)),
                 ("copy terrain", terrain_ms),
                 ("feed fields", fields_ms),
                 ("copy stands", stands_ms),
+                ("#copied stand records", stands_copied as f64),
+                ("#copied ground records", ground_copied.copied as f64),
+                ("#listed ground sites", ground_copied.listed as f64),
+                ("#ground entries", flora.ground.len() as f64),
+                ("#stand entries", flora.stands.len() as f64),
+                ("#no cursor", f64::from(u8::from(cursor_at.is_none()))),
+                ("#cursor refused", f64::from(u8::from(cursor_at.is_some() && touched.is_none()))),
+                ("#ground all", f64::from(u8::from(touched.as_ref().is_some_and(|t| t.ground_all)))),
+                ("#stand splices", f64::from(u8::from(touched.as_ref().is_some_and(|t| t.splices.is_some())))),
                 ("flora changes", changes_ms),
                 ("copy ground", ground_ms),
+                (if touched.is_some() { "copy ground listed" } else { "copy ground whole" }, ground_ms),
+                (if touched.is_some() { "copy stands listed" } else { "copy stands whole" }, stands_ms),
+                ("#new buffer", f64::from(u8::from(fresh))),
+                ("#ground shifts", ground_copied.shifts as f64),
+                ("feed water", feed.laps[0]),
+                ("feed pore", feed.laps[1]),
+                ("#feed water path", feed.laps[2]),
+                ("#feed water cells", feed.laps[3]),
                 ("copy cover+animals", rest_ms),
             ]);
         }
@@ -1004,6 +1067,147 @@ impl SnapshotCopier {
         self.spare = prev.filter(|_| local).map(|v| (v, current));
         None
     }
+}
+
+struct SceneShares {
+    cover: Arc<Cover>,
+    burrs: Arc<Vec<Burr>>,
+    fauna: cubarium_voxel_fauna::RenderInputs,
+}
+
+// The render snapshot follows the stock journal. The drink receipt and fragmentation
+// clock it excludes are simulation observations, never inputs to a drawn frame.
+fn copy_stands(out: &mut Vec<Stand>, live: &[Stand], touched: Option<&cubarium_voxel_flora::TouchedSince<'_>>) -> usize {
+    let Some(t) = touched.filter(|t| t.splices.as_ref().map_or(out.len() == live.len(), |s| {
+        s.from_len as usize == out.len() && s.to_len as usize == live.len()
+    })) else {
+        out.clear();
+        out.extend_from_slice(live);
+        return live.len();
+    };
+    if live.is_empty() {
+        out.clear();
+        return 0;
+    }
+    let mut copied = 0;
+    if let Some(splices) = &t.splices {
+        out.resize(live.len(), live[0]);
+        // Read each new run and any kept stretch whose index shifted straight from
+        // the live array. A kept stretch at its old index already has the right rows.
+        for (i, edit) in splices.list().iter().enumerate() {
+            let mut range = edit.new_range();
+            if edit.old_range().end != range.end {
+                range.end = splices.list().get(i + 1).map_or(live.len(), |next| next.new as usize);
+            }
+            copied += range.len();
+            out[range.clone()].copy_from_slice(&live[range]);
+        }
+    }
+    for &index in t.stands.iter() {
+        let i = index as usize;
+        out[i] = live[i];
+        copied += 1;
+    }
+    copied
+}
+
+/// What a scene fill's ground copy did ([`copy_ground_sites`]): entries copied (listed sites
+/// once each, or the whole layer), the list's length with its repeats, and entries inserted
+/// or removed.
+#[derive(Clone, Copy, Debug, Default)]
+struct GroundCopied {
+    copied: usize,
+    listed: usize,
+    shifts: usize,
+}
+
+/// Listed ground sites a parallel run of [`copy_ground_sites`] copies (a work size).
+const GROUND_RUN: usize = 1024;
+
+/// The first index at or after `from` whose site is not below `site`, in `s` sorted by site:
+/// a galloping search from `from`, so ascending sites cost about the log of the gap between
+/// them, not of the layer.
+fn seek_site(s: &[Ground], from: usize, site: cubarium_voxel_flora::Site) -> usize {
+    let (mut lo, mut hi, mut step) = (from, from, 1);
+    while hi < s.len() && s[hi].site < site {
+        lo = hi + 1;
+        hi += step;
+        step *= 2;
+    }
+    let hi = hi.min(s.len());
+    lo + s[lo..hi].partition_point(|g| g.site < site)
+}
+
+/// The ground as the live layer has it: the listed sites only, when the change list can say
+/// (each site once, in site order, one forward pass over both layers; an arrival inserted and
+/// a departure removed), else the whole layer. APP-POST: the list names a site as often as it
+/// moved, in the order it moved, and each entry is read from the live layer as it stands, so
+/// one ascending pass leaves `out` as the old per-entry binary searches did.
+fn copy_ground_sites(out: &mut Vec<Ground>, flora: FloraView<'_>, touched: Option<&cubarium_voxel_flora::TouchedSince<'_>>) -> GroundCopied {
+    if let Some(t) = touched.filter(|t| !t.ground_all) {
+        let mut sites = t.ground.to_vec();
+        sites.sort_unstable();
+        sites.dedup();
+        let live = flora.ground;
+        // In parallel runs of sites: each run writes only the entries of `out` from its first
+        // site's index to the next run's (every site it holds is below the next run's first),
+        // and lists its inserts (`Some(live index)`) and removals (`None`) at their index in
+        // `out` before any of them, in ascending site order. The copy is bound by memory
+        // latency (cold entries of a large layer), so the runs overlap their misses.
+        let runs: Vec<&[cubarium_voxel_flora::Site]> = sites.chunks(GROUND_RUN).collect();
+        let starts: Vec<usize> = runs.iter().map(|r| seek_site(out, 0, r[0])).collect();
+        let mut parts: Vec<(usize, &mut [Ground], &[cubarium_voxel_flora::Site])> = Vec::with_capacity(runs.len());
+        let mut rest: &mut [Ground] = out.as_mut_slice();
+        for (k, run) in runs.iter().enumerate().rev() {
+            let (head, tail) = rest.split_at_mut(starts[k]);
+            parts.push((starts[k], tail, run));
+            rest = head;
+        }
+        parts.reverse();
+        use rayon::prelude::*;
+        let done: Vec<(usize, Vec<(usize, Option<usize>)>)> = parts
+            .into_par_iter()
+            .map(|(base, out, run)| {
+                let (mut shifts, mut copied) = (Vec::new(), 0);
+                let (mut li, mut oi) = (seek_site(live, 0, run[0]), 0);
+                for &site in run {
+                    li = seek_site(live, li, site);
+                    oi = seek_site(out, oi, site);
+                    let here = li < live.len() && live[li].site == site;
+                    let held = oi < out.len() && out[oi].site == site;
+                    match (held, here) {
+                        (true, true) => {
+                            copy_ground(&mut out[oi], &live[li]);
+                            copied += 1;
+                        }
+                        (false, true) => shifts.push((base + oi, Some(li))),
+                        (true, false) => shifts.push((base + oi, None)),
+                        (false, false) => {}
+                    }
+                }
+                (copied, shifts)
+            })
+            .collect();
+        let copied: usize = done.iter().map(|d| d.0).sum();
+        let shifts: Vec<(usize, Option<usize>)> = done.into_iter().flat_map(|d| d.1).collect();
+        // Last first: each touches only the entries at and after its own index.
+        for &(at, from) in shifts.iter().rev() {
+            match from {
+                Some(li) => out.insert(at, live[li].clone()),
+                None => {
+                    out.remove(at);
+                }
+            }
+        }
+        return GroundCopied { copied: copied + shifts.len(), listed: t.ground.len(), shifts: shifts.len() };
+    }
+    out.truncate(flora.ground.len());
+    let kept = out.len();
+    for (g, src) in out.iter_mut().zip(flora.ground) {
+        copy_ground(g, src);
+    }
+    out.extend_from_slice(&flora.ground[kept..]);
+    GroundCopied { copied: flora.ground.len(), listed: flora.ground.len(), shifts: 0 }
 }
 
 /// RB-PACK-2: `*d = s.clone()` without a new seed-bank vector: every field (the pattern is
@@ -1216,37 +1420,7 @@ impl Mirror {
         view.outlet = w.outlet;
         view.spring = w.spring;
         view.weather = w.weather;
-        let f = &snap.flora;
-        let flora = FloraView {
-            config: &f.config,
-            tick: f.tick,
-            stands: &f.stands,
-            ground: &f.ground,
-            ledger: &f.ledger,
-            cover: &f.cover,
-            // RB-PACK-2: no crown cache. It is a memo of each stand's crown (a reader without
-            // one computes the same crown), the pack reads it only through
-            // `FloraView::layers` / `crown_voxels` for the stands it rebuilds, and with the
-            // ground cover's tufts merged in its entries no longer line up with the stands
-            // anyway. Copying it cost a few ms of the session thread every fill.
-            crowns: CrownCache::none(),
-            burrs: &f.burrs,
-            // The ground-cover field travels as tufts among the stands (GROUNDCOVER-4,
-            // `SnapshotCopier::fill`), so the copy omits it.
-            field: cubarium_voxel_flora::GroundCover::none(),
-        };
-        let a = &snap.fauna;
-        let fauna = FaunaView {
-            config: &a.config,
-            tick: a.tick,
-            animals: &a.animals,
-            clutches: &a.clutches,
-            // The effects presenter needs the hosts for colony grounds.
-            larvae: &a.larvae,
-            ledger: &a.ledger,
-            colony_events: &a.colony_events,
-        };
-        (view, flora, fauna)
+        (view, snap.flora_view(), snap.fauna_view())
     }
 
     /// RB-PACK-2: the copy held to the world it was copied from, for the oracle: `None` when
@@ -1298,6 +1472,15 @@ impl Mirror {
 impl cubarium_voxel::memory::HeapBytes for PackSnapshot {
     fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, path: &str) {
         use cubarium_voxel::memory::child;
+        if let Some(s) = &self.scene_shares {
+            s.cover.heap_bytes(r, &child(path, "flora.cover"));
+            s.burrs.heap_bytes(r, &child(path, "flora.burrs"));
+            s.fauna.config.heap_bytes(r, &child(path, "fauna.config"));
+            s.fauna.animals.heap_bytes(r, &child(path, "fauna.animals"));
+            s.fauna.larvae.heap_bytes(r, &child(path, "fauna.larvae"));
+            s.fauna.clutches.heap_bytes(r, &child(path, "fauna.clutches"));
+            s.fauna.events.heap_bytes(r, &child(path, "fauna.colony_events"));
+        }
         self.world.heap_bytes(r, &child(path, "world"));
         self.flora.heap_bytes(r, &child(path, "flora"));
         self.fauna.heap_bytes(r, &child(path, "fauna"));
@@ -1347,6 +1530,7 @@ impl cubarium_voxel::memory::HeapBytes for SnapshotCopier {
         use cubarium_voxel::memory::child;
         self.material.heap_bytes(r, &child(path, "material"));
         self.spare.heap_bytes(r, &child(path, "spare"));
+        self.render_cover.heap_bytes(r, &child(path, "cover"));
         self.tufts.heap_bytes(r, &child(path, "tufts"));
     }
 }

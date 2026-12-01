@@ -151,6 +151,10 @@ pub struct FieldFeed {
     pool: Arc<rayon::ThreadPool>,
     water: WaterShadow,
     pore: PoreShadow,
+    /// APP-POST (measurement): the last fill's water and pore ms, the water's path (0 none
+    /// moved, 1 the changed bricks, 2 the wet set, 3 every cell, 4 whole) and the cells it
+    /// visited.
+    pub(crate) laps: [f64; 4],
 }
 
 /// **The hosted app's feed pool**: the session thread's producer ([`FieldFeed`]) and the pack
@@ -169,7 +173,7 @@ impl FieldFeed {
     /// A producer that fans out on `pool` (the sim's water pool). Its first fill sends both
     /// channels whole.
     pub fn new(pool: Arc<rayon::ThreadPool>) -> FieldFeed {
-        FieldFeed { pool, water: WaterShadow::default(), pore: PoreShadow::default() }
+        FieldFeed { pool, water: WaterShadow::default(), pore: PoreShadow::default(), laps: [0.0; 4] }
     }
 
     /// Forget what was sent: the next fill sends both channels whole (an install, a
@@ -191,10 +195,13 @@ impl FieldFeed {
     /// run at once on the pool. `view` is the live world at a period end.
     pub fn fill(&mut self, view: &VoxelView<'_>, out: &mut FieldDelta) {
         out.clear();
-        let FieldFeed { pool, water, pore } = self;
-        pool.install(|| {
-            rayon::join(|| water.fill(view, &mut out.water), || pore.fill(view, &mut out.pore));
+        let FieldFeed { pool, water, pore, laps } = self;
+        let ms = |t: std::time::Instant| t.elapsed().as_secs_f64() * 1e3;
+        let ((w_ms, path, cells), p_ms) = pool.install(|| {
+            rayon::join(|| { let t = std::time::Instant::now(); let (path, cells) = water.fill(view, &mut out.water); (ms(t), path, cells) },
+                || { let t = std::time::Instant::now(); pore.fill(view, &mut out.pore); ms(t) })
         });
+        *laps = [w_ms, p_ms, f64::from(path), cells as f64];
     }
 
     /// The pool it fans out on (the scene parts of a post share it:
@@ -221,12 +228,19 @@ struct WaterShadow {
     dims: (usize, usize, usize),
     /// The byte last sent per cell, texture order.
     bytes: Vec<u8>,
-    /// A bit per cell whose byte is not 0, and how many.
+    /// Nonzero water bytes in simulation order. Only occupied words enter a wet-set compare.
     held: Vec<u64>,
+    held_words: std::collections::BTreeSet<usize>,
     held_count: usize,
-    /// Scratch: a bit per cell to compare this fill; the wet set.
     want: Vec<u64>,
+    words: Vec<usize>,
     wet: Vec<usize>,
+    /// Candidate bitmap words touched on the last sparse compare.
+    #[cfg(test)]
+    compared_words: usize,
+    /// Fills that compared the wet set from its column masks ([`WaterShadow::compare_wet`]).
+    #[cfg(test)]
+    pub(crate) wet_column_fills: usize,
     /// The journal's key at the last fill; `None`: compare every cell.
     key: Option<(u64, u64)>,
     /// The world the shadow is of; `None`: no valid shadow, send whole.
@@ -234,56 +248,81 @@ struct WaterShadow {
 }
 
 impl WaterShadow {
-    fn fill(&mut self, view: &VoxelView<'_>, out: &mut Lane) {
+    fn fill(&mut self, view: &VoxelView<'_>, out: &mut Lane) -> (u8, usize) {
         let (w, h, d) = dims(view);
         let n = w * h * d;
+        #[cfg(test)]
+        { self.compared_words = 0; }
         if !(self.world.is_some() && self.world == world_of(view) && self.dims == (w, h, d) && self.bytes.len() == n) {
             self.whole(view, out);
-            return;
+            return (4, n);
         }
         let Some(ch) = self.key.and_then(|k| view.free_water_changes_since(k)) else {
             // The journal cannot say: every cell against the shadow.
             self.key = view.free_water_key();
             self.compare(view, None, out);
-            return;
+            return (3, n);
         };
         self.key = Some(ch.key());
         if ch.is_empty() {
-            return;
+            return (0, 0);
         }
         // The changed bricks' cells while they are no more than the cells holding water;
         // else the cells wet now and the cells that held water (rain rewrites every wet
         // brick each tick); with no trusted wet set, every cell.
         let brick_cells = ch.len() * (BRICK as usize).pow(3);
-        let mut want = std::mem::take(&mut self.want);
-        want.clear();
-        want.resize(n.div_ceil(64), 0);
-        let every = if !ch.is_dense() && brick_cells <= self.held_count {
+        let sparse = !ch.is_dense() && brick_cells <= self.held_count;
+        // APP-POST: the wet set and the held cells straight from the set's column masks, in
+        // parallel, when its columns run in whole source words ([`WaterShadow::compare_wet`]).
+        if !sparse
+            && (w * d) % 64 == 0
+            && let Some((cols, _)) = view.wet_solid_masks()
+        {
+            let visited = self.compare_wet(view, cols, out);
+            return (2, visited);
+        }
+        let mut words = std::mem::take(&mut self.words);
+        let path;
+        if sparse {
+            path = (1, brick_cells);
             let b = BRICK as usize;
             for (bx, by, bz) in ch.iter() {
-                let (bx, by, bz) = (bx as usize, by as usize, bz as usize);
-                for z in bz * b..(bz * b + b).min(d) {
-                    for y in by * b..(by * b + b).min(h) {
-                        for x in bx * b..(bx * b + b).min(w) {
-                            set(&mut want, (z * h + y) * w + x);
+                let (bx, by, bz) = (bx as usize * b, by as usize * b, bz as usize * b);
+                for y in by..(by + b).min(h) {
+                    for z in bz..(bz + b).min(d) {
+                        for x in bx..(bx + b).min(w) {
+                            self.want_cell((y * d + z) * w + x, &mut words);
                         }
                     }
                 }
             }
-            false
         } else if view.wet_cells(&mut self.wet) {
-            want.copy_from_slice(&self.held);
-            for &src in &self.wet {
-                let (x, rest) = (src % w, src / w);
-                let (z, y) = (rest % d, rest / d);
-                set(&mut want, (z * h + y) * w + x);
+            path = (2, self.wet.len() + self.held_count);
+            for &i in &self.held_words {
+                self.want[i] = self.held[i];
+                words.push(i);
             }
-            false
+            for j in 0..self.wet.len() {
+                self.want_cell(self.wet[j], &mut words);
+            }
         } else {
-            true
-        };
-        self.compare(view, (!every).then_some(&want[..]), out);
-        self.want = want;
+            self.compare(view, None, out);
+            self.words = words;
+            return (3, n);
+        }
+        #[cfg(test)]
+        { self.compared_words = words.len(); }
+        words.sort_unstable();
+        self.compare(view, Some(&words), out);
+        for i in words.drain(..) { self.want[i] = 0; }
+        self.words = words;
+        path
+    }
+
+    fn want_cell(&mut self, src: usize, words: &mut Vec<usize>) {
+        let i = src / 64;
+        if self.want[i] == 0 { words.push(i); }
+        self.want[i] |= 1 << (src % 64);
     }
 
     /// Every cell quantised afresh into the shadow, and sent whole.
@@ -297,87 +336,149 @@ impl WaterShadow {
         self.bytes.resize(n, 0);
         self.held.clear();
         self.held.resize(n.div_ceil(64), 0);
-        let free = view.free;
-        self.held_count = self
-            .bytes
-            .par_chunks_mut(CHUNK)
-            .zip(self.held.par_chunks_mut(CHUNK / 64))
-            .enumerate()
-            .map(|(k, (bytes, held))| {
-                let mut count = 0;
-                for (j, b) in bytes.iter_mut().enumerate() {
-                    let t = k * CHUNK + j;
-                    *b = free_byte(free, src_of(t, w, h, d));
-                    if *b != 0 {
-                        held[j / 64] |= 1 << (j % 64);
-                        count += 1;
-                    }
+        self.want.clear();
+        self.want.resize(self.held.len(), 0);
+        self.held_words.clear();
+        self.held_count = 0;
+        // Transpose rows only at this whole-image boundary.
+        if n != 0 {
+            self.bytes.par_chunks_mut(w * h).enumerate().for_each(|(z, plane)| {
+                for (y, row) in plane.chunks_mut(w).enumerate() {
+                    let src = (y * d + z) * w;
+                    for (x, b) in row.iter_mut().enumerate() { *b = free_byte(view.free, src + x); }
                 }
-                count
-            })
-            .sum();
+            });
+        }
+        self.held.par_iter_mut().enumerate().for_each(|(i, held)| {
+            for src in i * 64..((i + 1) * 64).min(n) {
+                if self.bytes[tex_of(src, w, h, d)] != 0 { *held |= 1 << (src % 64); }
+            }
+        });
+        for (i, &bits) in self.held.iter().enumerate().filter(|(_, bits)| **bits != 0) {
+            self.held_words.insert(i);
+            self.held_count += bits.count_ones() as usize;
+        }
         out.whole = true;
         out.vals.extend_from_slice(&self.bytes);
     }
 
-    /// Compare the cells `want` marks (all of them when `None`) with the shadow, update it
-    /// and record each one that moved.
-    fn compare(&mut self, view: &VoxelView<'_>, want: Option<&[u64]>, out: &mut Lane) {
+    /// Compare in source order. Only changed bytes are sorted into wire order.
+    fn compare(&mut self, view: &VoxelView<'_>, words: Option<&[usize]>, out: &mut Lane) {
         let (w, h, d) = self.dims;
-        let free = view.free;
-        let parts: Vec<(Vec<u32>, Vec<u8>, isize)> = self
-            .bytes
-            .par_chunks_mut(CHUNK)
-            .zip(self.held.par_chunks_mut(CHUNK / 64))
-            .enumerate()
-            .map(|(k, (bytes, held))| {
-                let (base, len) = (k * CHUNK, bytes.len());
-                let (mut cells, mut vals, mut net) = (Vec::new(), Vec::new(), 0isize);
-                let mut visit = |j: usize| {
-                    let t = base + j;
-                    let b = free_byte(free, src_of(t, w, h, d));
-                    let was = bytes[j];
-                    if b != was {
-                        bytes[j] = b;
-                        let bit = 1u64 << (j % 64);
-                        if was == 0 {
-                            held[j / 64] |= bit;
-                            net += 1;
-                        } else if b == 0 {
-                            held[j / 64] &= !bit;
-                            net -= 1;
-                        }
-                        cells.push(t as u32);
-                        vals.push(b);
+        let n = self.bytes.len();
+        let visit = |src: usize| {
+            let t = tex_of(src, w, h, d);
+            let b = free_byte(view.free, src);
+            (b != self.bytes[t]).then_some((t as u32, src, b))
+        };
+        let changed: Vec<_> = match words {
+            Some(words) => words.par_chunks(CHUNK / 64).flat_map_iter(|chunk| {
+                let mut part = Vec::new();
+                for &i in chunk {
+                    let mut bits = self.want[i];
+                    while bits != 0 {
+                        part.extend(visit(i * 64 + bits.trailing_zeros() as usize));
+                        bits &= bits - 1;
                     }
-                };
-                match want {
-                    Some(want) => {
-                        let words = &want[base / 64..(base / 64 + CHUNK / 64).min(want.len())];
-                        for (i, &word) in words.iter().enumerate() {
-                            let mut word = word;
-                            while word != 0 {
-                                visit(i * 64 + word.trailing_zeros() as usize);
-                                word &= word - 1;
+                }
+                part
+            }).collect(),
+            None => (0..n).into_par_iter().filter_map(visit).collect(),
+        };
+        self.apply(changed, out);
+    }
+
+    /// **The wet-set compare from the set's column masks** (APP-POST): the same cells as the
+    /// wet-set path of [`WaterShadow::fill`] (every cell holding water now, from `cols`, and
+    /// every cell the shadow holds water in, from `held`), each visited once, with no list of
+    /// the wet cells, no word list and no sort. `cols` holds `ceil(h / 128)` row masks a
+    /// column (`z · w + x`, word `y / 128`, bit `y % 128`). With `w · d` a multiple of 64, the
+    /// cells of 64 columns `64c..64c + 64` in row `y` are exactly source word `y · w · d / 64 +
+    /// c`: runs of 64 columns share no word, so they run in parallel. The records are the
+    /// changed cells in texture order, as [`WaterShadow::compare`]'s. The cells visited.
+    fn compare_wet(&mut self, view: &VoxelView<'_>, cols: &[u128], out: &mut Lane) -> usize {
+        let (w, h, d) = self.dims;
+        let runs = w * d / 64;
+        let per = h.div_ceil(128);
+        let (bytes, held) = (&self.bytes, &self.held);
+        let visit = |src: usize| {
+            let t = tex_of(src, w, h, d);
+            let b = free_byte(view.free, src);
+            (b != bytes[t]).then_some((t as u32, src, b))
+        };
+        let parts: Vec<(usize, usize, Vec<(u32, usize, u8)>)> = (0..runs)
+            .into_par_iter()
+            .with_min_len(16)
+            .map_init(
+                || vec![0u64; h],
+                |rows, c| {
+                    rows.fill(0);
+                    for k in 0..64 {
+                        let col = c * 64 + k;
+                        for (j, &mask) in cols[col * per..(col + 1) * per].iter().enumerate() {
+                            let mut m = mask;
+                            while m != 0 {
+                                let y = j * 128 + m.trailing_zeros() as usize;
+                                if y < h {
+                                    rows[y] |= 1 << k;
+                                }
+                                m &= m - 1;
                             }
                         }
                     }
-                    None => (0..len).for_each(&mut visit),
-                }
-                (cells, vals, net)
-            })
+                    let (mut words, mut cells, mut part) = (0, 0, Vec::new());
+                    for (y, &wet) in rows.iter().enumerate() {
+                        let i = y * runs + c;
+                        let mut bits = wet | held[i];
+                        if bits != 0 {
+                            words += 1;
+                            cells += bits.count_ones() as usize;
+                        }
+                        while bits != 0 {
+                            part.extend(visit(i * 64 + bits.trailing_zeros() as usize));
+                            bits &= bits - 1;
+                        }
+                    }
+                    (words, cells, part)
+                },
+            )
             .collect();
-        for (cells, vals, net) in parts {
-            out.cells.extend_from_slice(&cells);
-            out.vals.extend_from_slice(&vals);
-            self.held_count = self.held_count.checked_add_signed(net).expect("the wet count stays positive");
+        #[cfg(test)]
+        {
+            self.compared_words = parts.iter().map(|p| p.0).sum();
+            self.wet_column_fills += 1;
+        }
+        let visited = parts.iter().map(|p| p.1).sum();
+        let changed: Vec<_> = parts.into_iter().flat_map(|p| p.2).collect();
+        self.apply(changed, out);
+        visited
+    }
+
+    /// The changed cells (`(texture index, source index, byte)`, any order) into the shadow
+    /// and `out`, in texture order.
+    fn apply(&mut self, mut changed: Vec<(u32, usize, u8)>, out: &mut Lane) {
+        changed.par_sort_unstable_by_key(|r| r.0);
+        for (t, src, b) in changed {
+            let old = std::mem::replace(&mut self.bytes[t as usize], b);
+            let (i, bit) = (src / 64, 1u64 << (src % 64));
+            if old == 0 {
+                if self.held[i] == 0 { self.held_words.insert(i); }
+                self.held[i] |= bit;
+                self.held_count += 1;
+            } else if b == 0 {
+                self.held[i] &= !bit;
+                if self.held[i] == 0 { self.held_words.remove(&i); }
+                self.held_count -= 1;
+            }
+            out.cells.push(t);
+            out.vals.push(b);
         }
     }
 }
 
-#[inline]
-fn set(bits: &mut [u64], i: usize) {
-    bits[i / 64] |= 1 << (i % 64);
+/// Texture index of a simulation cell.
+fn tex_of(src: usize, w: usize, h: usize, d: usize) -> usize {
+    (src / w % d * h + src / w / d) * w + src % w
 }
 
 /// The world a view is of ([`VoxelView::terrain_cache_key`]'s identity); `None` for a
@@ -406,8 +507,8 @@ fn free_byte(free: &[f64], src: usize) -> u8 {
 struct PoreShadow {
     dims: (usize, usize, usize),
     cols: Vec<Vec<PoreSeg>>,
-    /// Scratch: a bit per column to read this fill.
-    want: Vec<u64>,
+    /// Unique horizontal brick coordinates from the soil journal, in row order.
+    blocks: Vec<(usize, usize)>,
     /// The journal's key at the last fill; `None`: compare every column.
     key: Option<(u64, u64)>,
     /// The world the shadow is of; `None`: no valid shadow, send whole.
@@ -431,52 +532,54 @@ impl PoreShadow {
         }
         // The columns of the bricks the journal names; every column when it is dense or
         // the journal cannot say.
-        let all = changes.as_ref().is_none_or(|ch| ch.is_dense());
-        if let Some(ch) = changes.as_ref().filter(|_| !all) {
-            self.want.clear();
-            self.want.resize((w * d).div_ceil(64), 0);
-            let b = BRICK as usize;
-            for (bx, _, bz) in ch.iter() {
-                let (bx, bz) = (bx as usize, bz as usize);
-                for z in bz * b..(bz * b + b).min(d) {
-                    for x in bx * b..(bx * b + b).min(w) {
-                        let col = z * w + x;
-                        self.want[col / 64] |= 1 << (col % 64);
-                    }
-                }
+        let b = BRICK as usize;
+        let mut rows = Vec::new();
+        if let Some(ch) = changes.as_ref().filter(|ch| !ch.is_dense()) {
+            self.blocks.clear();
+            self.blocks.extend(ch.iter().map(|(bx, _, bz)| (bz as usize, bx as usize))
+                .filter(|&(bz, bx)| bz < d.div_ceil(b) && bx < w.div_ceil(b)));
+            self.blocks.sort_unstable();
+            self.blocks.dedup();
+            let mut remaining = self.cols.as_mut_slice();
+            let mut first = 0;
+            for band in self.blocks.chunk_by(|a, b| a.0 == b.0) {
+                let z = band[0].0 * b;
+                let end = (z + b).min(d);
+                let (_, at) = remaining.split_at_mut((z - first) * w);
+                let (band_rows, rest) = at.split_at_mut((end - z) * w);
+                remaining = rest;
+                first = end;
+                rows.extend(band_rows.chunks_mut(w).enumerate().map(|(i, row)| (z + i, row, band)));
             }
+        } else {
+            rows.extend(self.cols.chunks_mut(w).enumerate().map(|(z, row)| (z, row, &[][..])));
         }
-        let want = &self.want;
         let zero = pore_byte(0.0);
-        // A row of columns (one `z`) per task: its records are one ascending run of the lane.
-        let parts: Vec<Vec<(u32, u8)>> = self
-            .cols
-            .par_chunks_mut(w)
-            .enumerate()
-            .map(|(z, row)| {
-                let (mut new, mut recs) = (Vec::new(), Vec::new());
-                for (x, old) in row.iter_mut().enumerate() {
-                    let col = z * w + x;
-                    if !all && want[col / 64] & (1 << (col % 64)) == 0 {
-                        continue;
-                    }
+        // Each task emits one ascending run. Sparse rows read only the named x ranges.
+        let parts: Vec<_> = rows.into_par_iter().map(|(z, row, blocks)| {
+            let (mut new, mut recs) = (Vec::new(), Vec::new());
+            let mut visit = |range: std::ops::Range<usize>| {
+                for x in range {
+                    let old = &mut row[x];
                     new.clear();
-                    pore_column(view, col, &mut new);
-                    if *old == new {
-                        continue;
-                    }
+                    pore_column(view, z * w + x, &mut new);
+                    if *old == new { continue; }
                     pore_diff(old, &new, zero, |lo, hi| {
                         for y in lo as usize..(hi as usize).saturating_add(1).min(h) {
                             recs.push((((z * h + y) * w + x) as u32, byte_at(&new, y as u32, zero)));
                         }
                     });
-                    old.clear();
-                    old.extend_from_slice(&new);
+                    old.clone_from(&new);
                 }
-                recs.sort_unstable_by_key(|r| r.0);
-                recs
-            })
-            .collect();
+            };
+            if blocks.is_empty() {
+                visit(0..w);
+            } else {
+                for &(_, bx) in blocks { visit(bx * b..((bx + 1) * b).min(w)); }
+            }
+            recs.sort_unstable_by_key(|r| r.0);
+            recs
+        }).collect();
         for recs in parts {
             out.cells.extend(recs.iter().map(|r| r.0));
             out.vals.extend(recs.iter().map(|r| r.1));

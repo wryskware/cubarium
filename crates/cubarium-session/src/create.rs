@@ -6,7 +6,7 @@ use std::path::Path;
 
 use anyhow::Result;
 use cubarium_voxel::{Command as VoxelCommand, World};
-use cubarium_voxel_fauna::{Fauna, Founder, Senses};
+use cubarium_voxel_fauna::{Fauna, Founder};
 use cubarium_voxel_flora::Flora;
 use cubarium_voxel_sim::found::{LAKE_SEED_TRIES, LayerConfig, Seeds, found, generate_with_a_lake};
 use cubarium_voxel_sim::params::Params;
@@ -238,9 +238,7 @@ pub fn populate(
 /// An empty world has no litter, so the field is empty and its update is a walk over
 /// nothing.
 pub fn ready_sim(world: World, flora: Flora, fauna: Fauna, config: SimConfig) -> Sim {
-    let mut senses = Senses::with_cue(fauna.config().cue);
-    senses.settle(&world.view(), &flora.view());
-    Sim::new(world, flora, fauna, config, Some(senses))
+    Sim::with_live_senses(world, flora, fauna, config)
 }
 
 /// The display's water fidelity (`water_every`, live by default); a coarse one is said,

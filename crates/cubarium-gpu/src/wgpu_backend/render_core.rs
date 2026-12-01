@@ -41,6 +41,8 @@ pub mod life;
 mod layer_b;
 pub mod particles;
 pub mod plant_cull;
+mod plant_replay;
+pub use plant_replay::PlantReplay;
 pub mod plan;
 pub mod plan_marks;
 pub(crate) mod plan_pass;
@@ -187,6 +189,17 @@ pub struct CoreLook {
     /// RTX-APP: how the mesh primary's sun ray finds what stops it (the march by default;
     /// the app's [`CoreLook::app`] traces it in hardware where it can).
     pub sun: SunPath,
+    /// How the body-cube raster samples direct sun. Fine models have their own raster.
+    pub figure_sun: FigureSun,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FigureSun {
+    /// The reference software walk, independently of the terrain's sun path.
+    #[default]
+    March,
+    /// Share a top-centre sun answer across each posed body cube.
+    PerCube,
 }
 
 /// RTX-APP (Wrysk, 2026-10-20: "yes enable in app"): how the mesh primary's sun ray (its
@@ -280,6 +293,19 @@ impl CoreLook {
             ..Self::default()
         }
     }
+
+    /// **The hardware sun's pipelines a frame of this look draws with** (WARM-KEY): its sun at
+    /// its mesh's sample count; `None` where none is traced (the ray primary, or the march).
+    /// What the app warms ahead ([`super::mesh_core::rtx::RtxPipelines::build_for`]).
+    #[cfg(feature = "rtx")]
+    pub fn hardware_sun_mode(&self) -> Option<super::mesh_core::rtx::RtxMode> {
+        match self.primary {
+            Primary::Mesh { samples } if self.sun.hardware() => {
+                Some(super::mesh_core::rtx::RtxMode { sun: self.sun.mesh_sun(), multisampled: samples > 1 })
+            }
+            _ => None,
+        }
+    }
 }
 
 impl Default for CoreLook {
@@ -299,6 +325,7 @@ impl Default for CoreLook {
             water_screen: None,
             water_weather: None,
             sun: SunPath::March,
+            figure_sun: FigureSun::March,
         }
     }
 }
@@ -407,6 +434,8 @@ pub struct CoreTimes {
     pub extra_jobs: f64,
     /// The animals (RC-LIFE): their layers and the composite.
     pub figures: f64,
+    /// Time within the figure pass spent building the per-cube sun answers.
+    pub figure_cube_sun: f64,
     /// RC-SKY: the sky and weather pass, and the bloom.
     pub atmos: f64,
     pub bloom: f64,
@@ -454,6 +483,7 @@ impl CoreTimes {
             extra_plan: if mesh { ms(12, 16) } else { 0.0 },
             extra_jobs: if mesh { ms(16, 17) } else { 0.0 },
             figures: ms(4, 5),
+            figure_cube_sun: ms(4, 23),
             water: ms(5, 7),
             water_raster: ms(5, 6),
             water_build: ms(5, 19),
@@ -516,6 +546,16 @@ pub struct WorkCounts {
     /// layer sample, the samples, those behind the core's surface, the distinct texels shaded,
     /// their sun queries, and the pixels a plant covers.
     pub plant_frags: u32,
+    /// Candidates whose rest-coordinate neighbour across the face contains a plant.
+    pub plant_neighbour_frags: u32,
+    /// Fragments certified opaque by the uploaded glyph tile and current material.
+    pub plant_hole_free_frags: u32,
+    /// Candidates beyond the core surface and its plant depth bias (before glyph/depth rejection).
+    pub plant_terrain_frags: u32,
+    /// Successful hardware depth writes, summed up to 2048 per sample.
+    pub plant_depth_writes: u32,
+    /// Samples at the 2048-write bound. Zero means the sum is exact.
+    pub plant_write_limit_samples: u32,
     pub plant_written: u32,
     pub plant_pixels: u32,
     pub plant_samples: u32,
@@ -523,6 +563,12 @@ pub struct WorkCounts {
     pub plant_texels: u32,
     pub plant_suns: u32,
     pub plant_shown: u32,
+    /// Body-cube fragment invocations in the counted raster, and their direct sun lookups.
+    /// A shaded rim can ask alongside the face. Fine models use a separate raster.
+    pub figure_frags: u32,
+    pub figure_suns: u32,
+    /// Top-centre sun lookups in the per-cube compute pass.
+    pub figure_cube_suns: u32,
     /// The mesh raster's laps, the terrain's and the stamped cells'.
     pub mesh_laps: u32,
     pub glyph_laps: u32,
@@ -533,7 +579,7 @@ pub struct WorkCounts {
 }
 
 /// The timestamps [`RenderCore::record`] writes.
-pub const STAMPS: u32 = 23;
+pub const STAMPS: u32 = 24;
 
 /// The core's outputs for the passes that attach next (`shaders/rcore.wgsl` documents each
 /// texel). All are the picture's size, one texel a pixel, from the centre ray, but
@@ -730,6 +776,9 @@ struct HardwareSun {
     /// the plants' sun is traced in hardware too where the terrain's is (default on).
     epoch: u64,
     plants_off: bool,
+    /// WARM-KEY: the terrain quads a frame of the first build makes (`None`:
+    /// [`super::mesh_core::rtx::FIRST_BUILD_QUADS`]; 0: all at once).
+    first_quads: Option<u64>,
 }
 
 #[cfg(feature = "rtx")]
@@ -1888,8 +1937,32 @@ impl RenderCore {
     pub fn set_hardware_sun(&mut self, gpu: &Gpu, pipes: super::mesh_core::rtx::RtxPipelines) -> Result<()> {
         ensure!(gpu.ray_queries(), "the hardware sun needs a device with ray queries");
         ensure!(pipes.fits(gpu, &self.mesh_pipes), "these hardware sun pipelines were built for another device or mesh pipelines");
+        // WARM-KEY: structures already made draw with the new set (more modes, compiled since;
+        // WARM-KEY-FIX: from the next frame, its shade and water passes taken again).
+        if let Some(rtx) = self.hw.rtx.as_mut() {
+            rtx.set_pipelines(gpu, pipes.clone())?;
+        }
         self.hw.pipes = Some(pipes);
         Ok(())
+    }
+
+    /// **The hardware sun mode a frame of `look` would trace in but whose pipelines are not
+    /// here** (WARM-KEY): `None` when they are, or when `look` traces nothing. Until they are
+    /// handed in ([`Self::set_hardware_sun`], compiled off the frame path) the sun is marched.
+    #[cfg(feature = "rtx")]
+    pub fn hardware_sun_missing(&self, look: &CoreLook) -> Option<super::mesh_core::rtx::RtxMode> {
+        // STEP4-MEASURE: the timing-only terrain sun's modes the core adds to a set here on
+        // their first frame ([`Self::hardware_sun_frame`]); with none here they are missing.
+        let mode = look.hardware_sun_mode().filter(|m| m.sun != super::mesh_core::rtx::MeshSun::HardwareTerrain || self.hw.pipes.is_none())?;
+        (!self.hw.pipes.as_ref().is_some_and(|p| p.has(mode))).then_some(mode)
+    }
+
+    /// WARM-KEY: the terrain quads a frame of the hardware sun's first build makes from the next
+    /// build on (0: all in one frame, as before; the default
+    /// [`super::mesh_core::rtx::FIRST_BUILD_QUADS`]).
+    #[cfg(feature = "rtx")]
+    pub fn set_hardware_sun_first_build(&mut self, quads: u64) {
+        self.hw.first_quads = Some(quads);
     }
 
     /// FAR-512: whether the plants' sun is traced in hardware where the terrain's is (on by
@@ -1947,14 +2020,27 @@ impl RenderCore {
     }
 
     /// The hardware sun for this mesh frame: the acceleration structures built (the first
-    /// frame) or brought up to the chunks remeshed since, and the shade passes swapped; or,
-    /// where `sun` is the march, the device has no ray queries or the pipelines are not here
-    /// yet, the march (and the structures dropped).
+    /// frames, WARM-KEY: a budget a frame, the march until they are whole) or brought up to
+    /// the chunks remeshed since, and the shade passes swapped; or, where `look`'s sun is the
+    /// march, the device has no ray queries or the pipelines for its mode are not here yet,
+    /// the march (and the structures dropped).
     #[cfg(feature = "rtx")]
-    fn hardware_sun_frame(&mut self, gpu: &Gpu, sun: SunPath) -> Result<()> {
+    fn hardware_sun_frame(&mut self, gpu: &Gpu, look: &CoreLook) -> Result<()> {
         use super::mesh_core::rtx::MeshRtx;
+        let mode = look.hardware_sun_mode();
+        // STEP4-MEASURE: the timing-only terrain sun's modes compile on the first frame that
+        // asks, on the frame path, into the set here (the app never asks; with no set here
+        // the host is told they are missing, as any mode's, [`Self::hardware_sun_missing`]).
+        if let Some(m) = mode.filter(|m| m.sun == super::mesh_core::rtx::MeshSun::HardwareTerrain)
+            && gpu.ray_queries()
+            && self.mesh.is_some()
+            && let Some(p) = self.hw.pipes.as_ref().filter(|p| !p.has(m))
+        {
+            let grown = p.with_modes(gpu, &[m])?;
+            self.set_hardware_sun(gpu, grown)?;
+        }
         let Some(mesh) = self.mesh.as_mut() else { return Ok(()) };
-        let pipes = self.hw.pipes.as_ref().filter(|_| sun.hardware() && gpu.ray_queries());
+        let pipes = self.hw.pipes.as_ref().filter(|p| gpu.ray_queries() && mode.is_some_and(|m| p.has(m)));
         let Some(pipes) = pipes else {
             if self.hw.rtx.take().is_some() {
                 MeshRtx::detach(mesh);
@@ -1964,24 +2050,20 @@ impl RenderCore {
         };
         let built = match self.hw.rtx.as_mut() {
             None => {
-                let (rtx, built) = MeshRtx::with_pipelines(gpu, mesh, pipes.clone(), false)?;
+                let quads = self.hw.first_quads.unwrap_or(super::mesh_core::rtx::FIRST_BUILD_QUADS);
+                let (rtx, built) = MeshRtx::with_pipelines_budgeted(gpu, mesh, pipes.clone(), quads)?;
                 self.hw.rtx = Some(rtx);
                 built
             }
             Some(rtx) => rtx.sync_frame(gpu, mesh)?,
         };
         self.hw.remember_build(built);
-        // STEP4-MEASURE: the timing-only terrain sun compiles when first asked for (the app
-        // never asks; a no-op once compiled).
-        if sun == SunPath::HardwareTerrain
-            && let Some(rtx) = self.hw.rtx.as_mut()
-        {
-            rtx.prepare(gpu, &[sun.mesh_sun()])?;
+        // WARM-KEY: traced only against whole structures; the march until then. WARM-KEY-FIX:
+        // drawn says whether this frame's sample count has its traced passes in use.
+        self.hw.drawn = false;
+        if let (Some(rtx), Some(mode)) = (self.hw.rtx.as_ref().filter(|r| r.complete()), mode) {
+            self.hw.drawn = rtx.shade(mesh, mode);
         }
-        if let Some(rtx) = &self.hw.rtx {
-            rtx.shade(mesh, sun.mesh_sun());
-        }
-        self.hw.drawn = true;
         Ok(())
     }
 
@@ -2106,6 +2188,10 @@ impl RenderCore {
         };
         let p = self.life.work_counts(gpu)?;
         let laps = self.mesh.as_ref().map_or((0, 0), |m| m.last_laps);
+        let mut life = self.life.last_draws;
+        life.plant_cells += p[12];
+        life.plant_instances += p[16..32].iter().copied().map(u64::from).sum::<u64>()
+            + u64::from(life.plant_laps.saturating_sub(16)) * u64::from(p[12]);
         Ok(WorkCounts {
             main: m[0],
             listed: m[1],
@@ -2127,6 +2213,11 @@ impl RenderCore {
             representative_reads: m[17],
             listed_texels: m[18],
             plant_frags: p[0],
+            plant_neighbour_frags: p[8],
+            plant_hole_free_frags: p[13],
+            plant_terrain_frags: p[9],
+            plant_depth_writes: p[10],
+            plant_write_limit_samples: p[11],
             plant_written: p[1],
             plant_pixels: p[2],
             plant_samples: p[3],
@@ -2134,9 +2225,12 @@ impl RenderCore {
             plant_texels: p[5],
             plant_suns: p[6],
             plant_shown: p[7],
+            figure_frags: p[8],
+            figure_suns: p[9],
+            figure_cube_suns: p[10],
             mesh_laps: laps.0,
             glyph_laps: laps.1,
-            life: self.life.last_draws,
+            life,
             hardware_sun: self.hardware_sun_drawn(),
             water: if self.drew_water { self.water_layer.work_counts(gpu)? } else { Default::default() },
         })
@@ -2635,7 +2729,7 @@ impl RenderCore {
         if mesh_samples.is_some() {
             self.bring_meshes_up(gpu, renderer)?;
             #[cfg(feature = "rtx")]
-            self.hardware_sun_frame(gpu, look.sun)?;
+            self.hardware_sun_frame(gpu, &look)?;
         }
         if let Some(mesh) = self.mesh.as_mut() {
             mesh.set_traced_water(mesh_samples.is_some() && look.water && look.water_screen.is_none() && look.water_weather.is_none());
@@ -2861,13 +2955,15 @@ impl RenderCore {
             };
             #[cfg(not(feature = "rtx"))]
             let hw = None;
-            self.life.record(gpu, encoder, renderer, world, view, size, core, hw, |e, i| stamp(e, [4, 5, 14, 20, 21, 22][i as usize]));
+            self.life.record(gpu, encoder, renderer, world, view, size, core, hw, look.figure_sun,
+                |e, i| stamp(e, [4, 5, 14, 20, 21, 22, 23][i as usize]));
         } else {
             stamp(encoder, 20);
             stamp(encoder, 14);
             stamp(encoder, 21);
             stamp(encoder, 22);
             stamp(encoder, 4);
+            stamp(encoder, 23);
             stamp(encoder, 5);
         }
         if look.water {

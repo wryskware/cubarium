@@ -174,7 +174,7 @@ pub use recipe::{
 pub use snapshot::SchemaMismatch;
 pub use viability::{BandResult, PoreBand, Viability, ViabilitySpec};
 pub use world::{
-    CellEdit, Command, Committed, SETTLE_REST, SETTLE_WINDOW, Settle, VoxelView, World, default_threads,
+    CellEdit, Command, Committed, PassageStamp, SETTLE_REST, SETTLE_WINDOW, Settle, VoxelView, World, default_threads,
     set_thread_override, thread_override,
 };
 
@@ -186,3 +186,9 @@ pub const DT: f64 = 1.0 / TICK_HZ as f64;
 
 /// Read-only retained heap diagnostics.
 pub mod memory;
+pub mod shared;
+
+#[cfg(test)]
+mod save_law_scratch_tests;
+#[cfg(test)]
+mod save_law_world_indep_tests;

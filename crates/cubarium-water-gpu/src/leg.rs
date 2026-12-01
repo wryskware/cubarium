@@ -214,13 +214,13 @@ impl GpuLeg {
         if let Some(why) = bridge::unsupported(w) {
             bail!(Unsupported(why));
         }
-        let (groups, pairs) = self.follow(w, frozen.before.as_mut())?;
+        let (groups, pairs) = cubarium_voxel::voxel_spot!("gpu.follow", { self.follow(w, frozen.before.as_mut()) })?;
         // The audit's check of the mirror and the journal: the world's water as it goes up.
         let world = self.water.as_ref().is_some_and(|g| g.options().audit).then(|| {
             w.view().free.iter().map(|&f| u64::from(bridge::units(f))).sum::<u64>()
         });
-        let room_entries = self.rooms.refresh(w, &self.infil, threads);
-        let (mut plan, pending) = bridge::begin(w);
+        let room_entries = cubarium_voxel::voxel_spot!("gpu.rooms", { self.rooms.refresh(w, &self.infil, threads) });
+        let (mut plan, pending) = cubarium_voxel::voxel_spot!("gpu.weather", { bridge::begin(w) });
         if plan.rain_open_exact > 0.0 {
             let exact = plan.rain_open_exact + self.rain_carry;
             let u = exact.floor().clamp(0.0, f64::from(bridge::ONE));
@@ -235,19 +235,29 @@ impl GpuLeg {
                 tick.saved_fills = saved_fills.unwrap_or(0);
                 let start = std::time::Instant::now();
                 let plane = w.config().water_grid().plane();
+                // At one delta per column or more, visiting the ordered plane costs
+                // fewer visits than sorting all deltas just to select candidate columns.
                 let columns = if tick.infil_units == 0 {
-                    Vec::new()
+                    Some(Vec::new())
+                } else if tick.scattered_cells >= plane {
+                    None
                 } else {
-                    fills.infiltration_columns(plane, &self.infil, &tick.got)
+                    Some(cubarium_voxel::voxel_spot!("gpu.infil_columns", {
+                        fills.infiltration_columns(plane, &self.infil, &tick.got)
+                    }))
                 };
-                fills.scatter(w, threads);
-                tick.infiltration_columns = columns.len();
+                cubarium_voxel::voxel_spot!("gpu.mirror", { fills.scatter(w, threads) });
+                tick.infiltration_columns = columns.as_ref().map_or(plane, Vec::len);
                 let elapsed = start.elapsed().as_secs_f64() * 1e3;
                 tick.scatter_ms += elapsed;
                 tick.wall_ms += elapsed;
-                self.key = Some(bridge::key(w));
+                self.key = Some(cubarium_voxel::voxel_spot!("gpu.seal", { bridge::key(w) }));
                 if let Some(a) = tick.audit.as_mut() {
                     a.world = world;
+                }
+                // On a sparse tick the list already rules out a dense wet plane.
+                if columns.is_none() {
+                    cubarium_voxel::voxel_spot!("gpu.receipts", { self.rooms.note_receipts(&tick.got) });
                 }
                 let out = bridge::Outcome {
                     rain_units: tick.rain_units,
@@ -260,7 +270,7 @@ impl GpuLeg {
                     q: std::mem::take(&mut tick.q),
                     speed: tick.speed,
                 };
-                bridge::finish_columns(w, pending, &self.infil, out, Some(&columns));
+                cubarium_voxel::voxel_spot!("gpu.settle", { bridge::finish_columns_on(w, pending, &self.infil, out, columns.as_deref(), threads) });
                 if let Some(view) = checkpoint {
                     bridge::defer_pipe_state(w, tick.speed, move || {
                         bytemuck::cast_slice::<u8, [f32; 2]>(&view).iter()

@@ -6,13 +6,49 @@ tick's p50 / p95 / p99 / max, the first tick after the load, and the mean time o
 
 ```sh
 scripts/sim-bench/submit.py --base 9af48acad --tip 70c4f9b7d          # prepares and submits
-scripts/sim-bench/submit.py --base A --tip B --tip C --no-submit       # spec.json only
+scripts/sim-bench/submit.py --base A --tip B --tip C --no-submit       # prepare without submitting
 ```
 
+The probe can override the config stored in the fixture before its first warm tick.
+Here `BASE_REF` and `TIP_REF` are commit refs, and `TIP_REF` includes knob support:
+
+```sh
+python3 scripts/sim-bench/submit.py --base "$BASE_REF" --tip "$TIP_REF" --set world.water_sleep.still_head_cells=4e-4
+python3 scripts/sim-bench/submit.py --base "$TIP_REF" --tip "$TIP_REF" --base-set flora.plant_slices=1 --set flora.plant_slices=20
+```
+
+Repeat `--set KNOB=VALUE` for edits shared by all tip arms and `--base-set KNOB=VALUE`
+for edits shared by both base passes per condition. `--no-submit` writes the spec and
+prints the planned probe command for each arm. Each distinct commit builds once.
+
+Both probes take repeated `set=KNOB=VALUE` arguments in order. Use registry names from
+`design/parameters.md` (`world.` is optional for world knobs). Flora values use the
+registry's authored units. World overrides cover the running water solver's rates,
+cadence, sleep, pipes and flow thresholds. World geometry, terrain, soil layout,
+weather, stored budgets, the backend, plant voxel size and animal founding parameters
+are refused. The timing probe writes applied values to its start and summary JSON
+records, and both probes print the old and new values to stderr.
+
 Outputs: `<main checkout>/runs/sim-bench/<stamp>-<base8>-<tip8>/run/`: `table.txt` (read this),
-`table.tsv`, `phases.tsv` (every phase in tick order, per arm), `arms/<arm>.jsonl` (the probe's
+`summary.txt`, `table.tsv`, `phases.tsv` (every phase in tick order, per arm), `arms/<arm>.jsonl` (the probe's
 windows), `build-<sha>.log`, `host.json`, `manifest.json`, `arms.json`; marker `SIM_BENCH_DONE` or
 `SIM_BENCH_FAILED` (with the reason). `prep/` holds what was staged; `spec.json` the job.
+
+## Timing the GPU water route
+
+```sh
+scripts/sim-bench/submit.py --water gpu --base main --tip main
+```
+
+The job builds each commit's own probe, checks each binary for two measured ticks on the
+shared 5090 lane, then takes the exclusive timing phase once for all dry and rainy arms.
+Each arm uses one L3 group and defaults to 12 sim threads on the desktop. The host CPU
+is shared. Read the two base timings and the load averages in `arms.json` together.
+
+The GPU route requires GPU-LEG clocks. An incomplete arm, a CPU fallback on any measured
+tick, or a device other than the RTX 5090 fails the run. The table reports the full WaterLeg,
+device time, readback wait and each measured water CPU phase. Device time overlaps biology.
+Use `--no-submit` to inspect the spec and the exact arm commands, including knob overrides.
 
 ## What it runs
 
@@ -57,3 +93,8 @@ A commit whose own `gpu_water_probe.rs` does not report `tick_ms` (anything befo
 gets `scripts/sim-bench/probe-before-water-cpu.rs` put in its place for the build. That copy is written
 against the water API from before WATER-CPU (dc2fce4a0); the one commit that has the new API and no
 `tick_ms` is dc2fce4a0 itself, which therefore cannot be a base or a tip.
+
+An arm with overrides requires its commit's own knob-capable probe. Preparation
+fails if that probe predates `set=` support. This keeps each override on a build
+that has the matching config and registry APIs. Arms using the saved values can
+still use older probes and the existing overlay.

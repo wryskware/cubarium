@@ -97,6 +97,8 @@ pub struct VoxelRenderer {
     dummy_depth: Plane,
     world: Vec<Plane>,
     tex_mask: u32,
+    /// Bit (part * 8 + glyph) for plant glyphs whose whole front and cap atlas tile is filled.
+    pub(super) solid_plant_glyphs: u32,
     vine_on: bool,
     sunvis: SunVisVolume,
     bloom: Option<Bloom>,
@@ -1279,6 +1281,7 @@ impl VoxelRenderer {
             dummy_depth,
             world,
             tex_mask: textures.mask(),
+            solid_plant_glyphs: 0,
             vine_on: textures.vine_on,
             sunvis,
             bloom,
@@ -1565,9 +1568,7 @@ impl VoxelRenderer {
     /// no frame uploads them from a pack. After [`Self::take_feed_planes`], before any core.
     pub fn take_feed_life(&mut self, gpu: &Gpu) -> Result<()> {
         ensure!(self.feed.volume, "the volume is the feed's first");
-        if let Some(m) = self.params.plants.as_mut() {
-            m.feed_life = true;
-        }
+        self.params = self.params.with_feed_life();
         self.feed.life = true;
         self.feed_emit = Some(upload::buffer(gpu, "feed emitter table", (EMIT_TABLE * 16) as u64, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST));
         self.feed_emit_view = 0;
@@ -1861,6 +1862,30 @@ fn ring_slot_bytes(p: &VoxelParams, world: &[Plane], uniform_stride: u64) -> u64
         + super::walk_skip::WalkSkip::list_bytes((p.width, p.height, p.depth))
         + 4096
 }
+fn solid_plant_glyphs(atlas: &[u8], s: u32, rise: u32) -> u32 {
+    let tile_size = s as usize * (s + rise) as usize;
+    let mut mask = 0;
+    for tile in 8 * usize::from(PART_TRUNK)..8 * (usize::from(PART_CROWN_HEART) + 1) {
+        let texels = &atlas[tile * tile_size..(tile + 1) * tile_size];
+        if texels.iter().all(|q| q >> 2 != 63) { mask |= 1 << tile; }
+    }
+    mask
+}
+
+#[test]
+fn solid_plant_glyphs_require_every_front_and_cap_texel() {
+    let (s, rise) = (4, 2);
+    let stride = 24;
+    let mut atlas = vec![0; MAX_GLYPHS * stride];
+    for (tile, offset) in [(8, 0), (9, 15), (18, 16), (31, 23)] {
+        atlas[tile * stride + offset] = 0xff;
+    }
+    let mask = solid_plant_glyphs(&atlas, s, rise);
+    for tile in 8..32 {
+        assert_eq!(mask & (1 << tile) != 0, ![8, 9, 18, 31].contains(&tile));
+    }
+}
+
 fn extent(size: (u32, u32, u32)) -> wgpu::Extent3d {
     wgpu::Extent3d {
         width: size.0,
@@ -2218,6 +2243,13 @@ impl VoxelRenderer {
             }
             }
             let (cw, ch) = self.params.canopy_extent();
+            if slow[PLANE_GLYPHS] {
+                // Follow the upload actually recorded, not the newest staged pack. A partial
+                // atlas write cannot certify the untouched rows of the live texture.
+                self.solid_plant_glyphs = if boxes[PLANE_GLYPHS].is_none() {
+                    solid_plant_glyphs(&b.glyphs, self.params.s, self.params.rise)
+                } else { 0 };
+            }
             let planes: [(bool, usize, (u32, u32, u32), u32, &[u8]); 6] = [
                 (slow[PLANE_ROOF], 1, (w, h, dd), 1, &b.roof),
                 (

@@ -60,7 +60,7 @@ pub fn chunk_of(config: &Config, cell: usize) -> u32 {
 
 /// **One committed material change**: cell `cell` (`Config::index`) went from `was` to
 /// `now` in the batch that made terrain version `version`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Edit {
     pub cell: u32,
     pub was: Material,
@@ -212,7 +212,7 @@ impl SkyCone {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 struct Entry {
     edit: Edit,
     /// The solid version after its batch.
@@ -220,7 +220,7 @@ struct Entry {
 }
 
 /// The world's terrain change record ([`crate::edit_log`]).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct TerrainLog {
     /// Batches with at least one solidity flip committed since the world was built or
     /// decoded.
@@ -324,6 +324,21 @@ impl TerrainLog {
             return None;
         };
         Some(self.entries.range(start..).map(|e| e.edit))
+    }
+
+    pub(crate) fn rewind(&self, revision: u64, materials: &mut [Material]) -> Option<()> {
+        let _ = self.since(revision)?;
+        for entry in self.entries.iter().rev().take_while(|e| e.solid > revision) {
+            *materials.get_mut(entry.edit.cell as usize)? = entry.edit.was;
+        }
+        Some(())
+    }
+
+    pub(crate) fn valid(&self, cells: usize, terrain: u64) -> bool {
+        self.entries.len() <= TERRAIN_LOG_CAP && self.solid <= terrain && self.solid_from <= self.solid
+            && self.from.is_none_or(|v| v <= terrain)
+            && self.entries.iter().all(|e| (e.edit.cell as usize) < cells && e.edit.version <= terrain && e.solid <= self.solid)
+            && self.entries.iter().zip(self.entries.iter().skip(1)).all(|(a,b)| a.solid <= b.solid && a.edit.version <= b.edit.version)
     }
 
     /// How many edits the ring holds now (at most [`TERRAIN_LOG_CAP`]).

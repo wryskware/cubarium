@@ -401,6 +401,20 @@ number as a tunable knob:
   Adding, removing or retuning a knob needs **no** `SCHEMA` bump. A change to the state's
   layout, or to what a field or knob means, still bumps it and refuses older saves
   ("always fresh, never migrate" holds for those). Each `SCHEMA` comment says which is which.
+- **Changing a default: saves follow** (Wrysk, 2026-11-30: "yes existing saves take new
+  defaults"). A save stores its whole config, so it holds the old default as if someone had
+  chosen it. When you change a knob's default, add the old value to its registry row,
+  `.retired(&[old])` for a scalar or `.retired_at(&["element"], &[old])` for a wildcard
+  (one display key per wildcard, integer literals for integer knobs). Run
+  `cargo run -p cubarium-voxel-sim --example params -- --write design/parameters.md`
+  to refresh both the Markdown and `crates/cubarium-voxel-sim/params/defaults.txt`.
+  Each layer's tests flag changed defaults until the record is refreshed and ask whether
+  saves should follow. A save holding a retired value then loads at the new
+  default, one stderr line per knob moved (`old -> new`), applied the way a live change of
+  that knob is; any other saved value is kept, and so is anything a map file or config TOML
+  names. A value someone set to exactly the old default moves too. Only knobs a loaded layer
+  can take changed and that are not rescaled with the voxel may list retired defaults; a
+  default whose saves should keep the old value (a structural knob) gets no entry.
 
 ## Balance through roles — Wrysk, 2026-10-05
 

@@ -1851,11 +1851,21 @@ impl Animals {
         flora: &cubarium_voxel_flora::FloraView<'_>,
         config: &FaunaConfig,
     ) {
+        self.stamp_carcass_sites(view, flora.config, config, flora.ground.iter());
+    }
+
+    pub(crate) fn stamp_carcass_sites<'a>(
+        &mut self,
+        view: &VoxelView<'_>,
+        flora: &cubarium_voxel_flora::FloraConfig,
+        config: &FaunaConfig,
+        sites: impl Iterator<Item = &'a cubarium_voxel_flora::Ground>,
+    ) {
         let v = view.config.voxel_m;
         if !(v > 0.0) {
             return;
         }
-        for g in flora.ground.iter() {
+        for g in sites {
             let Some(carcass) = g.carcass else { continue };
             let Some(&founder) = Founder::ALL.get(usize::from(carcass.lineage)) else {
                 continue;
@@ -1868,7 +1878,7 @@ impl Animals {
             let phys = config.founder(founder);
             let y = g.site.y + 1;
             let (cx, cz) = (i64::from(g.site.x), i64::from(g.site.z));
-            if carcass.remains(g.carrion, flora.config) {
+            if carcass.remains(g.carrion, flora) {
                 let Some(style) = self.flat_style(srgb_linear(REMAINS_SRGB), false) else {
                     return;
                 };

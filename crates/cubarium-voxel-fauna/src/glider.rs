@@ -2350,6 +2350,14 @@ fn fruit_offers_from(fauna: &crate::live::See<'_>, i: usize, view: &VoxelView<'_
     let cos_half = table.sight_half_angle_deg.to_radians().cos() - 1e-12;
     let (fx, fz) = a.pose.forward();
     let mut seen: Vec<Offer> = Vec::new();
+    let threads = fauna.core().pool_threads.max(1);
+    // TICK-TAIL: a vine face's patch of beads (`patches`) is summed only for an offer whose line
+    // is clear, after the clear test below, instead of for every face in sight: the patch
+    // depends on the face alone and the sort and the line test read nothing of the offer's
+    // fare, so the offers that come out are the same. Until then such an offer's fare is held
+    // here (by its place in `seen`): where the patch is read, the face's own beads, and the
+    // larvae added to it since, which are added after the beads, as they were.
+    let mut held: rustc_hash::FxHashMap<usize, PatchHeld> = rustc_hash::FxHashMap::default();
     if range > 0.0 {
         // REFLEX-FIX: only the stands in the columns within `range` (every stand farther
         // across is beyond it); the offers are sorted by distance and unique key below, so
@@ -2392,26 +2400,33 @@ fn fruit_offers_from(fauna: &crate::live::See<'_>, i: usize, view: &VoxelView<'_
                 Box::new(fv.cover.wall_covered_in_columns(move |x| col_m(x) <= lim))
             }
         };
-        for fruit in walls.filter(|f| f.fruit > 0.0 && !f.face.dir.is_underside()) {
+        // TICK-TAIL-2: a face's test reads the frozen view and plants alone, so a long list of
+        // faces is tested on the pool in contiguous chunks ([`pool_map`]) and the offers are
+        // pushed in the order the faces were gathered, as one pass pushed them.
+        let walls: Vec<&cubarium_voxel_flora::CoveredFace> = walls.filter(|f| f.fruit > 0.0 && !f.face.dir.is_underside()).collect();
+        let s = shape(&phys, a.body);
+        let wall_offer = |fruit: &&cubarium_voxel_flora::CoveredFace| -> Option<(f64, VineFace, Site, (f64, f64, f64), f64)> {
             let face = fruit.face;
-            let Some((x, y, z)) = face.front(view) else { continue };
+            let (x, y, z) = face.front(view)?;
             let (sx, sz, my) = ((f64::from(x) + 0.5) * v, (f64::from(z) + 0.5) * v, (f64::from(y) + 0.5) * v);
             let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (sx, sz));
             let dh = dx.hypot(dz);
             let d3 = dh.hypot(my - origin.1);
-            if d3 > range || (dh > 0.0 && (dx * fx + dz * fz) / dh < cos_half) { continue; }
-            let Some(foot) = flight::support_below(view, sx, sz, my) else { continue };
-            let (low, high) = body_rows(crate::surface_m(foot.y, v), shape(&phys, a.body), v);
-            if !(low..=high).any(|row| row >= 0 && fv.cover.face(VineFace::new(face.x, row as u32, face.z, face.dir)).is_some()) { continue; }
+            if d3 > range || (dh > 0.0 && (dx * fx + dz * fz) / dh < cos_half) { return None; }
+            let foot = flight::support_below(view, sx, sz, my)?;
+            let (low, high) = body_rows(crate::surface_m(foot.y, v), s, v);
+            if !(low..=high).any(|row| row >= 0 && fv.cover.face(VineFace::new(face.x, row as u32, face.z, face.dir)).is_some()) { return None; }
+            Some((d3, face, foot, (sx, my, sz), fruit.fruit))
+        };
+        for (d3, face, foot, at, own) in pool_map(threads, &walls, wall_offer).into_iter().flatten() {
             let mut fare = Fare::default();
-            let stock = if patches {
+            if patches {
                 let reach = shape(&phys, a.body).r + phys.body_at(a.body).mouth_reach_m;
-                flight::vine_patch(view, fv, (sx, my, sz), reach, cubarium_voxel_flora::SpurPhase::Fruit).iter().map(|r| r.stock).sum::<f64>().max(fruit.fruit)
+                held.insert(seen.len(), PatchHeld { reach, own, larvae: Vec::new() });
             } else {
-                fruit.fruit
-            };
-            fare.vine_fruit(fv, &phys, stock);
-            seen.push((d3, vine_fruit_key(view, face), foot, (sx, my, sz), fare));
+                fare.vine_fruit(fv, &phys, own);
+            }
+            seen.push((d3, vine_fruit_key(view, face), foot, at, fare));
         }
     }
     // LARVA §4: a host's larvae are seen by close search, within its larva sight.
@@ -2444,8 +2459,11 @@ fn fruit_offers_from(fauna: &crate::live::See<'_>, i: usize, view: &VoxelView<'_
                         continue;
                     }
                     // Seen with its fruit: the larvae join that source's offer.
-                    if let Some(s) = seen.iter_mut().find(|s| s.1 == id) {
-                        s.4.larvae(fauna, &phys, h.lineage, tissue);
+                    if let Some(k) = seen.iter().position(|s| s.1 == id) {
+                        match held.get_mut(&k) {
+                            Some(p) => p.larvae.push((h.lineage, tissue)),
+                            None => seen[k].4.larvae(fauna, &phys, h.lineage, tissue),
+                        }
                         continue;
                     }
                     let mut fare = Fare::default();
@@ -2455,8 +2473,11 @@ fn fruit_offers_from(fauna: &crate::live::See<'_>, i: usize, view: &VoxelView<'_
                 crate::larva::LarvaHost::Vine(owner) => {
                     let Some(&(d3, face, foot, (sx, my, sz))) = vine_faces.get(&owner) else { continue };
                     let key = vine_fruit_key(view, face);
-                    if let Some(s) = seen.iter_mut().find(|s| s.1 == key) {
-                        s.4.larvae(fauna, &phys, h.lineage, tissue);
+                    if let Some(k) = seen.iter().position(|s| s.1 == key) {
+                        match held.get_mut(&k) {
+                            Some(p) => p.larvae.push((h.lineage, tissue)),
+                            None => seen[k].4.larvae(fauna, &phys, h.lineage, tissue),
+                        }
                         continue;
                     }
                     let mut fare = Fare::default();
@@ -2466,10 +2487,75 @@ fn fruit_offers_from(fauna: &crate::live::See<'_>, i: usize, view: &VoxelView<'_
             }
         }
     }
-    seen.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1)));
+    // Each offer with its place in `seen` as gathered, for its held patch.
+    let mut seen: Vec<(usize, Offer)> = seen.into_iter().enumerate().collect();
+    seen.sort_by(|(_, p), (_, q)| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1)));
     // EDGE: of those it sees, the nearest it can walk to on its route graph.
-    let clear: Vec<Offer> = seen.into_iter().filter(|s| crate::perception::line_clear(view, a.id, origin, s.3)).collect();
-    Some(clear)
+    // TICK-TAIL-2: each line is a pure test of the frozen view, on the pool for a long list.
+    let open = pool_map(threads, &seen, |(_, s)| crate::perception::line_clear(view, a.id, origin, s.3));
+    let mut clear: Vec<(usize, Offer)> = seen.into_iter().zip(open).filter(|(_, open)| *open).map(|(o, _)| o).collect();
+    // The held patches of the offers left: the beads, then the larvae, as gathered.
+    // TICK-TAIL-2: each patch is a pure sum over the frozen plants (in its own order), on the
+    // pool for a long list; the fares then take them in order, as before.
+    let stocks = pool_map(threads, &clear, |(k, o)| {
+        held.get(k).map(|p| flight::vine_patch(view, fv, o.3, p.reach, cubarium_voxel_flora::SpurPhase::Fruit).iter().map(|r| r.stock).sum::<f64>().max(p.own))
+    });
+    for ((k, o), stock) in clear.iter_mut().zip(stocks) {
+        let (Some(p), Some(stock)) = (held.get(k), stock) else { continue };
+        o.4.vine_fruit(fv, &phys, stock);
+        for &(lineage, tissue) in &p.larvae {
+            o.4.larvae(fauna, &phys, lineage, tissue);
+        }
+    }
+    Some(clear.into_iter().map(|(_, o)| o).collect())
+}
+
+/// TICK-TAIL-2: the least items a pool job of [`pool_map`] takes: below it a list runs on the
+/// calling thread (a job costs a few microseconds to hand out; one item a fraction of one).
+const POOL_MAP_MIN: usize = 256;
+
+/// **`f` of each of `items`, in order** (TICK-TAIL-2): on the compute pool in at most
+/// `threads` contiguous chunks of at least [`POOL_MAP_MIN`] items when the list is that long,
+/// else on this thread. `f` reads only what it borrows, so the results are those of one pass
+/// whatever the thread count; the chunks come back in order ([`crate::par::run`]).
+fn pool_map<T: Sync, R: Send + 'static>(threads: usize, items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let ranges = crate::par::ranges(items.len(), threads, POOL_MAP_MIN);
+    // While this thread waits on the pool it runs other bodies of the pass, whose rules may
+    // come here too. One that does runs its list on this thread instead of waiting again, so
+    // a body's rule nests at most one deep on a thread however many bodies the world has (a
+    // second wait inside the first would nest without bound on the pool's 2 MiB stacks).
+    if ranges.len() <= 1 || POOL_MAP_WAITING.get() {
+        return items.iter().map(&f).collect();
+    }
+    struct Waiting;
+    impl Drop for Waiting {
+        fn drop(&mut self) {
+            POOL_MAP_WAITING.set(false);
+        }
+    }
+    POOL_MAP_WAITING.set(true);
+    let _waiting = Waiting;
+    let f = &f;
+    let jobs: Vec<crate::par::Job<'_, Vec<R>>> = ranges.into_iter().map(|r| {
+        let part = &items[r];
+        Box::new(move || part.iter().map(f).collect::<Vec<R>>()) as crate::par::Job<'_, Vec<R>>
+    }).collect();
+    crate::par::run(threads, jobs).into_iter().flatten().collect()
+}
+
+thread_local! {
+    /// Whether this thread is inside a [`pool_map`] wait on the pool (it changes no result: a
+    /// list mapped on this thread and one mapped on the pool give the same values in order).
+    static POOL_MAP_WAITING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// A vine fruit offer's fare held back until its line is found clear ([`fruit_offers_from`]):
+/// the reach its patch of beads is read within, its own face's beads, and the larvae added to
+/// it since (lineage, tissue), in order.
+struct PatchHeld {
+    reach: f64,
+    own: f64,
+    larvae: Vec<(crate::Founder, f64)>,
 }
 
 /// **The covered wall faces (not undersides) a leafy-face search reads** within `reach_m` of
@@ -3280,4 +3366,34 @@ impl crate::Fauna {
 mod seedporter_index_tests;
 
 #[cfg(test)]
+#[path = "tick_tail_fruit_indep_tests.rs"]
+mod tick_tail_fruit_indep_tests;
+
+#[cfg(test)]
 mod maps_independent_tests;
+
+#[cfg(test)]
+mod pool_map_tests {
+    use super::{POOL_MAP_MIN, pool_map};
+
+    /// TICK-TAIL-2: `pool_map` gives what one pass in order gives, at any thread count, for a
+    /// list below one job's least, of exactly a few jobs' worth, and of an uneven length.
+    #[test]
+    fn pool_map_is_the_serial_map_in_order_at_any_thread_count() {
+        for n in [0, 1, POOL_MAP_MIN - 1, 4 * POOL_MAP_MIN, 7 * POOL_MAP_MIN + 13] {
+            let items: Vec<u64> = (0..n as u64).map(|k| k.wrapping_mul(0x9E37_79B9_7F4A_7C15)).collect();
+            let serial: Vec<u64> = items.iter().map(|x| x.rotate_left(7) ^ 3).collect();
+            for threads in [1, 2, 3, 8] {
+                assert_eq!(pool_map(threads, &items, |x| x.rotate_left(7) ^ 3), serial, "{n} items at {threads} threads");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "tick_tail_2_nest_indep_tests.rs"]
+mod tick_tail_2_nest_indep_tests;
+
+#[cfg(test)]
+#[path = "tick_tail_2_fruit_indep_tests.rs"]
+mod tick_tail_2_fruit_indep_tests;

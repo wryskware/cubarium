@@ -233,6 +233,17 @@ fn settled(base: &World, table: &bridge::Infiltration, got: &[u32], columns: Opt
 }
 
 #[test]
+fn water_dense_receipts_keep_spill_order_across_worker_boundaries() {
+    let mut base = soiled(32, 17);
+    let table = bridge::infiltration(&mut base);
+    let got = vec![2 * ONE; table.len()];
+    let serial = settled(&base, &table, &got, None);
+    let (_, pending) = bridge::begin(&mut base);
+    bridge::finish_columns_on(&mut base, pending, &table, Outcome { got, ..Outcome::default() }, None, 3);
+    assert_eq!(base.save(), serial.save());
+}
+
+#[test]
 fn water_lean_settling_only_changed_columns_equals_settling_every_column() {
     let mut rng = Rng(0x5EED_0003);
     let mut base = soiled(13, 7);

@@ -276,6 +276,7 @@ pub fn rooms_on(w: &World, t: &Infiltration, out: &mut Vec<u32>, threads: usize)
 pub struct RoomCache {
     values: Vec<u32>,
     previous: Option<RoomVersion>,
+    dense_receipts: bool,
 }
 
 struct RoomVersion {
@@ -288,8 +289,21 @@ struct RoomVersion {
 impl RoomCache {
     pub fn values(&self) -> &[u32] { &self.values }
 
+    /// A downpour already tells us when a linear refresh will be cheaper than
+    /// sealing the journal and projecting its bricks back onto infiltration runs.
+    pub fn note_receipts(&mut self, got: &[u32]) {
+        self.dense_receipts = !got.is_empty() && got.iter().filter(|&&v| v != 0).count() > got.len() / 2;
+    }
+
     /// Number of infiltration entries whose capacity was calculated.
     pub fn refresh(&mut self, w: &World, table: &Infiltration, threads: usize) -> usize {
+        if std::mem::take(&mut self.dense_receipts) {
+            // No key was taken. The first sparse tick rebuilds once to establish
+            // a key, including any intervening plant withdrawals or terrain edit.
+            self.previous = None;
+            rooms_on(w, table, &mut self.values, threads);
+            return self.values.len();
+        }
         if table.is_empty() {
             self.values.clear();
             self.previous = None;
@@ -373,7 +387,7 @@ pub struct Pending {
 /// sleep, so a CPU tick after a GPU one starts awake.
 pub fn begin(w: &mut World) -> (Plan, Pending) {
     super::begin(w);
-    w.water_sleep = SleepCache::default();
+    w.water_sleep = SleepCache { force_written: w.water_sleep.force_written, ..SleepCache::default() };
     let unit = unit_m3(w);
     let mut plan = Plan::default();
     let mut pending = Pending::default();
@@ -507,9 +521,9 @@ impl BeforeWater {
     }
 
     pub fn read(&mut self, w: &mut World, read: impl FnOnce(&World)) {
-        self.swap(w);
+        crate::voxel_spot!("gpu.frozen_swap", { self.swap(w) });
         read(w);
-        self.swap(w);
+        crate::voxel_spot!("gpu.frozen_swap", { self.swap(w) });
     }
 }
 
@@ -521,7 +535,7 @@ fn remember(before: &mut Option<&mut BeforeWater>, i: usize, old: f64, units: u3
 
 pub fn writes_for_upload(w: &mut World, since: Option<(u64, u64)>, mut before: Option<&mut BeforeWater>) -> Writes {
     let Some(since) = since else { return Writes::All };
-    let Some(changes) = w.free.journal().changes_since(since) else { return Writes::All };
+    let Some(changes) = crate::voxel_spot!("gpu.write_journal", { w.free.journal().changes_since(since) }) else { return Writes::All };
     // GPU-WATER-FIX: the exact cells when every write since the key went through the cell log
     // (`FreeWater::log_take`): a tick's lake drain, outlet, spring and spills, not their bricks.
     if let Some(log) = w.free.log_take() {
@@ -543,7 +557,7 @@ pub fn writes_for_upload(w: &mut World, since: Option<(u64, u64)>, mut before: O
     let mut bricks: Vec<(u32, u32)> = changes.iter().map(|(bx, by, bz)| (bz * bx_n + bx, by)).collect();
     bricks.sort_unstable();
     let material = &w.material;
-    let (free, _marks) = w.free.split_mut();
+    let free = w.free.cells_for_gpu_snap();
     let mut groups: Vec<[u32; 3]> = Vec::new();
     let mut pairs: Vec<[u32; 2]> = Vec::with_capacity(bricks.len() * (b * b * b) as usize);
     let mut dried = Vec::new();
@@ -598,7 +612,7 @@ fn exact_writes(w: &mut World, log: Vec<u32>, mut before: Option<&mut BeforeWate
     keys.sort_unstable();
     keys.dedup();
     let material = &w.material;
-    let (free, _marks) = w.free.split_mut();
+    let free = w.free.cells_for_gpu_snap();
     let mut groups: Vec<[u32; 3]> = Vec::new();
     let mut pairs: Vec<[u32; 2]> = Vec::with_capacity(keys.len());
     let mut dried = Vec::new();
@@ -637,7 +651,7 @@ pub fn fills(w: &mut World) -> Vec<u32> {
 pub fn fills_for_upload(w: &mut World, mut before: Option<&mut BeforeWater>) -> Vec<u32> {
     super::begin(w);
     let material = &w.material;
-    let (free, _marks) = w.free.split_mut();
+    let free = w.free.cells_for_gpu_snap();
     let mut out = Vec::with_capacity(free.len());
     let mut dried = Vec::new();
     let mut gained = 0.0;
@@ -722,6 +736,21 @@ impl Fills {
     pub fn infiltration_columns(&self, plane: usize, table: &Infiltration, got: &[u32]) -> Vec<u32> {
         let mut columns = Vec::new();
         match self {
+            Self::Cells(cells) if cells.len() >= plane.div_ceil(64) => {
+                // A bit per column also orders the receipts. Keep the short-list
+                // path below for large worlds with only a handful of deltas.
+                let mut seen = vec![0u64; plane.div_ceil(64)];
+                for &[i, _] in cells {
+                    let col = i as usize % plane;
+                    seen[col / 64] |= 1 << (col % 64);
+                }
+                for (word, mut bits) in seen.into_iter().enumerate() {
+                    while bits != 0 {
+                        columns.push((64 * word + bits.trailing_zeros() as usize) as u32);
+                        bits &= bits - 1;
+                    }
+                }
+            }
             Self::Cells(cells) => {
                 for &[i, _] in cells {
                     let col = (i as usize % plane) as u32;
@@ -846,6 +875,11 @@ pub fn finish(w: &mut World, pending: Pending, infil: &Infiltration, out: Outcom
 /// Settle changed columns in ascending order, retaining the original soil overflow order.
 /// Every positive infiltration called the kernel's put(), including cells dry at tick end.
 pub fn finish_columns(w: &mut World, pending: Pending, infil: &Infiltration, out: Outcome, columns: Option<&[u32]>) {
+    finish_columns_on(w, pending, infil, out, columns, 1);
+}
+
+/// Settle a dense set of receipts across the caller's water pool.
+pub fn finish_columns_on(w: &mut World, pending: Pending, infil: &Infiltration, out: Outcome, columns: Option<&[u32]>, threads: usize) {
     let unit = unit_m3(w);
     // Rain: credited; the closed budget refunds the rest to each store its share.
     let sky = pending.sky;
@@ -898,30 +932,8 @@ pub fn finish_columns(w: &mut World, pending: Pending, infil: &Infiltration, out
     // Infiltration: into the top layer of each run; what a bucket could not take after all
     // (rounding) goes back to the cell it came from.
     let plane = w.config.width as usize * w.config.depth as usize;
-    let mats = w.config.materials;
-    let mut settle_column = |col: usize| {
-        let (a, b) = (infil.offsets[col] as usize, infil.offsets[col + 1] as usize);
-        for e in a..b {
-            let got = out.got.get(e).copied().unwrap_or(0);
-            if got == 0 {
-                continue;
-            }
-            let v = f64::from(got) * unit;
-            let taken = w.soil.add(&mats, infil.runs[e] as usize, 0, v);
-            let back = v - taken;
-            if back > 0.0 {
-                let i = infil.rows[e] as usize * plane + col;
-                let put = add_free(w, i, back);
-                if back - put > 0.0 {
-                    spill_to_nearest_void(w, i, back - put);
-                }
-            }
-        }
-    };
-    if let Some(columns) = columns {
-        for &col in columns { settle_column(col as usize); }
-    } else if !out.got.is_empty() {
-        for col in 0..plane { settle_column(col); }
+    if !out.got.is_empty() {
+        settle_infiltration(w, infil, &out.got, columns, threads);
     }
     // A column full to the ceiling: what it could not take goes to the nearest room.
     let height = w.config.height as usize;
@@ -940,6 +952,70 @@ pub fn finish_columns(w: &mut World, pending: Pending, infil: &Infiltration, out
             w.pipe_flow.z[c] = f64::from(q[1]);
         }
         w.pipe_flow.speed = f64::from(out.speed);
+    }
+}
+
+fn refund_infiltration(w: &mut World, i: usize, back: f64) {
+    let put = add_free(w, i, back);
+    if back > put {
+        spill_to_nearest_void(w, i, back - put);
+    }
+}
+
+fn settle_infiltration(w: &mut World, infil: &Infiltration, receipts: &[u32], columns: Option<&[u32]>, threads: usize) {
+    let plane = w.config.water_grid().plane();
+    let unit = unit_m3(w);
+    #[cfg(feature = "parallel")]
+    if columns.is_none() && pooled(plane, threads) {
+        use rayon::prelude::*;
+        let mats = w.config.materials;
+        let (geo, chunks) = w.soil.column_chunks(BUCKET_GRAIN);
+        let refunds: Vec<_> = cubarium_rules::water::host::pool(threads).install(|| {
+            chunks.into_par_iter().map(|mut chunk| {
+                let mut refunds = Vec::new();
+                for col in chunk.first..chunk.first + chunk.columns() {
+                    for e in infil.offsets[col] as usize..infil.offsets[col + 1] as usize {
+                        let got = receipts.get(e).copied().unwrap_or(0);
+                        if got == 0 { continue; }
+                        let v = f64::from(got) * unit;
+                        let back = v - chunk.infiltrate(&geo, &mats, col, infil.runs[e] as usize, v);
+                        if back > 0.0 {
+                            refunds.push((infil.rows[e] as usize * plane + col, back));
+                        }
+                    }
+                }
+                refunds
+            }).collect()
+        });
+        // Neighbouring spills compete for free water. Refunds read no soil, so
+        // applying them after the bucket writes in the original order is exact.
+        for (i, back) in refunds.into_iter().flatten() {
+            refund_infiltration(w, i, back);
+        }
+        return;
+    }
+    let _ = threads;
+    let mats = w.config.materials;
+    let mut settle_column = |col: usize| {
+        let (a, b) = (infil.offsets[col] as usize, infil.offsets[col + 1] as usize);
+        for e in a..b {
+            let got = receipts.get(e).copied().unwrap_or(0);
+            if got == 0 {
+                continue;
+            }
+            let v = f64::from(got) * unit;
+            let taken = w.soil.add_at(&mats, infil.runs[e] as usize, 0, v, Some(w.soil.soil_col(col)));
+            let back = v - taken;
+            if back > 0.0 {
+                let i = infil.rows[e] as usize * plane + col;
+                refund_infiltration(w, i, back);
+            }
+        }
+    };
+    if let Some(columns) = columns {
+        for &col in columns { settle_column(col as usize); }
+    } else {
+        for col in 0..plane { settle_column(col); }
     }
 }
 
@@ -1017,6 +1093,13 @@ mod tests {
         let mut dense = Vec::new();
         rooms_on(&w, &table, &mut dense, 1);
         assert_eq!(cache.values(), dense);
+        cache.note_receipts(&[1, 1]);
+        assert_eq!(cache.refresh(&w, &table, 2), 2);
+        assert!(w.soil.take(&m, soil, 0, room / 4.0) > 0.0);
+        assert_eq!(cache.refresh(&w, &table, 2), 2);
+        rooms_on(&w, &table, &mut dense, 1);
+        assert_eq!(cache.values(), dense);
+        assert_eq!(cache.refresh(&w, &table, 1), 0);
     }
 
     #[test]

@@ -301,7 +301,12 @@ fn rcBounds(o: vec3<f32>, d: vec3<f32>, rcp: vec3<f32>, st: vec3<i32>, c: vec3<i
 }
 
 // The cell after the `B`^3 brick holding `c`, where the ray leaves it. A brick at the ring's
-// seam stops at the seam (and on a torus, at the z seam too).
+// seam stops at the seam (and on a torus, at the z seam too). Along the other axes it is the
+// cell the ray is in there, never behind `c`: the walk of every cell from `c`
+// only goes on from `c`, and `floor` alone would put back a cell a ray that starts on `c`'s far
+// face (a point on a cell's edge) or outside `c` (a figure asks from half a voxel off its
+// cell), or one whose step along an axis is too small to move it off a whole number in `f32`;
+// along an axis the ray does not move on (`rcRcp`'s 1e-7) it keeps `c`'s, as the walk does.
 fn rcSkip(o: vec3<f32>, d: vec3<f32>, rcp: vec3<f32>, st: vec3<i32>, c: vec3<i32>, B: i32) -> Cursor {
     let wx = wrapX(c.x);
     let bx = (wx / B) * B;
@@ -319,6 +324,7 @@ fn rcSkip(o: vec3<f32>, d: vec3<f32>, rcp: vec3<f32>, st: vec3<i32>, c: vec3<i32
     cur.axis = select(select(2, 1, tb.y < tb.z), 0, tb.x < tb.y && tb.x < tb.z);
     cur.t = min(tb.x, min(tb.y, tb.z));
     var n = clamp(vec3<i32>(floor(o + d * cur.t)), lo, hi - vec3(1));
+    n = select(c, select(min(n, c), max(n, c), st > vec3(0)), abs(d) > vec3(1e-7));
     if (cur.axis == 0) { n.x = select(lo.x - 1, hi.x, st.x > 0); }
     else if (cur.axis == 1) { n.y = select(lo.y - 1, hi.y, st.y > 0); }
     else { n.z = select(lo.z - 1, hi.z, st.z > 0); }

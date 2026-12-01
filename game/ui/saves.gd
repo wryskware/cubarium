@@ -15,6 +15,8 @@ const AUTOSAVE_SUFFIX := " (autosave)"
 const HOME := "world-home"
 ## A folder set aside to be deleted: `<root>.staging/.discard-<n>-<name>`.
 const DISCARD := ".discard-"
+## A thumbnail being written, before it is renamed into its save: `<root>.staging/.thumb-<n>.png`.
+const THUMB_TEMP := ".thumb-"
 
 var root := ""
 var staging := ""
@@ -22,6 +24,7 @@ var staging := ""
 ## results each frame.
 var files := SaveFiles.new()
 var _discards := 0
+var _thumb_temps := 0
 
 
 func _init(root_dir: String) -> void:
@@ -35,14 +38,18 @@ func _init(root_dir: String) -> void:
 ## autosave in world_save.rs) moves the slot to `<root>.staging/.previous-<name>` and then
 ## moves the new save in; a crash between the two leaves only the previous save, which is
 ## moved back when its slot is missing; when the slot is there the new save had moved in, and
-## the stale previous one is deleted. Returns the names restored. Folders set aside to be
-## deleted that the app closed before deleting are deleted now, off the app's thread.
+## the stale previous one is set aside now and deleted off the app's thread. Returns the names
+## restored. Folders set aside to be deleted, and thumbnails half written, that the app closed
+## before deleting are deleted now, off the app's thread.
 func recover() -> Array:
 	var restored := []
 	var d := DirAccess.open(staging)
 	if d == null:
 		return restored
 	d.include_hidden = true
+	for f in d.get_files():
+		if f.begins_with(THUMB_TEMP):
+			files.submit({"kind": "remove", "path": staging.path_join(f)})
 	for dir in d.get_directories():
 		if dir.begins_with(DISCARD):
 			files.submit({"kind": "remove", "path": staging.path_join(dir)})
@@ -55,8 +62,12 @@ func recover() -> Array:
 		if exists(slot):
 			# The new save moved in before the crash: this previous one is stale. Left in
 			# place it would come back as the slot the next time the player deleted or
-			# renamed that slot (found by APP-SAVE-STALL's independent tests).
-			files.submit({"kind": "remove", "path": staging.path_join(dir)})
+			# renamed that slot (found by APP-SAVE-STALL's independent tests). It is renamed
+			# aside here, not deleted under its own name later: until the save files' thread
+			# reached it, a delete or rename of the slot and a crash would still bring it back,
+			# and the extension's autosave takes this very name for its live backup
+			# (world_save.rs `replace_slot`), which that delete would then remove (REVIEW-APP-FIX).
+			discard(staging.path_join(dir))
 			continue
 		if DirAccess.rename_absolute(staging.path_join(dir), path_of(slot)) == OK:
 			restored.append(slot)
@@ -182,6 +193,15 @@ func begin(slot: String) -> String:
 	return dir
 
 
+## The job (for `files`) that writes `image` as the thumbnail of the save folder `dir`: written
+## in staging first, then renamed into the folder, unless that folder is renamed or deleted
+## meanwhile (`discard`, `rename`): then nothing is written.
+func thumb_job(dir: String, image: Image) -> Dictionary:
+	_thumb_temps += 1
+	return {"kind": "thumb", "dir": dir, "image": image,
+		"temp": staging.path_join("%s%d-%d.png" % [THUMB_TEMP, Time.get_ticks_usec(), _thumb_temps])}
+
+
 ## The job (for `files`) that moves a finished save from staging into its slot, replacing
 ## what was there, with its thumbnail and home link; its result's `problem` is "" or why not.
 func commit_job(slot: String, thumb: Image, home := "") -> Dictionary:
@@ -200,6 +220,7 @@ func commit(slot: String, thumb: Image, home := "") -> String:
 func discard(path: String) -> void:
 	if not DirAccess.dir_exists_absolute(path):
 		return
+	files.call_off_thumbs(path)
 	DirAccess.make_dir_recursive_absolute(staging)
 	_discards += 1
 	var aside := staging.path_join("%s%d-%d-%s" % [DISCARD, Time.get_ticks_usec(), _discards, path.get_file()])
@@ -220,6 +241,7 @@ func rename(slot: String, to: String) -> String:
 		return ""
 	if exists(to):
 		return "There is already a save called \"%s\"." % to
+	files.call_off_thumbs(path_of(slot))
 	var err := DirAccess.rename_absolute(path_of(slot), path_of(to))
 	if err != OK:
 		return "Could not rename it (%s)." % error_string(err)

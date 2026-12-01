@@ -273,16 +273,7 @@ impl Params {
                 t.rows().len()
             ));
             for row in t.rows() {
-                let values: Vec<&str> = dump
-                    .iter()
-                    .filter(|l| l.row.path == row.path)
-                    .map(|l| l.value.as_str())
-                    .collect();
-                let value = match values.len() {
-                    0 => "(absent)".to_string(),
-                    1..=6 => values.join(", "),
-                    n => format!("{} … ({n} values)", values[..4].join(", ")),
-                };
+                let value = cubarium_voxel::registry::dump_cell(&dump, row);
                 let search = match row.search {
                     Some((lo, hi)) => format!("{lo}–{hi}{}", if row.log { " log" } else { "" }),
                     None if row.evolve => "yes".into(),
@@ -350,7 +341,7 @@ impl Params {
         }
         let table = registry::shade_cap();
         let dump = table.dump(&registry::ShadeCapConfig::default())?;
-        md.push_str("\n**`light.*`** (free-camera far-zoom shade cap; `[light]` in the desktop config)\n\n| path | value | unit | range | what |\n| --- | --- | --- | --- | --- |\n");
+        md.push_str("\n**`light.*`** (free-camera shading controls; `[light]` in the desktop config)\n\n| path | value | unit | range | what |\n| --- | --- | --- | --- | --- |\n");
         for line in dump {
             md.push_str(&format!("| `{}` | {} | {} | {} | {} |\n", line.path, line.value, line.row.unit, line.row.range, line.row.what));
         }

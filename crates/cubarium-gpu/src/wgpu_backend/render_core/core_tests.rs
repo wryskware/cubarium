@@ -20,6 +20,8 @@ use crate::voxel::{
 use crate::wgpu_backend::Gpu;
 
 mod plant_dispatch;
+mod plant_face_coverage;
+mod plant_visibility;
 mod independent_plant_dispatch;
 mod rf_vram_independent;
 mod life_local_independent;
@@ -1818,6 +1820,8 @@ mod fine_style;
 mod fine_shadow;
 // MODELS-SHADOW-TESTS: an independent pass over the fine sun shadow and the hidden cells.
 mod fine_shadow_independent;
+// SUN-MAP-OUT-TESTS: the sun's march skipping empty bricks answers what a walk of every cell does.
+mod skip_march;
 // STEP3-LIGHT-TESTS: the plant light pages against the stamped volume.
 mod plant_light_independent;
 

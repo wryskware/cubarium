@@ -25,6 +25,7 @@ postcard = { version = "1", features = ["use-std"] }
 serde = { version = "1", features = ["derive"] }
 anyhow = { workspace = true }
 rustc-hash = { workspace = true }
+smallvec = "1"
 bevy_tasks = { workspace = true, optional = true }
 # ECS-S1b: the animals' home is a bevy `World` (design/fauna-ecs-plan-2026-10-19.md §1).
 bevy_ecs = { workspace = true }

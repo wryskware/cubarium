@@ -161,6 +161,7 @@ pub struct GlowEase {
     last: Option<f64>,
     released: Vec<u32>,
     gone: Vec<u32>,
+    first_retiring: Option<f64>,
 }
 
 impl GlowEase {
@@ -171,6 +172,7 @@ impl GlowEase {
             last: None,
             released: Vec::new(),
             gone: Vec::new(),
+            first_retiring: None,
         }
     }
 
@@ -179,6 +181,16 @@ impl GlowEase {
     /// one no longer targeted ramps to nothing; the first update and a jump of the clock
     /// ([`JUMP_S`]) draw every target as it stands.
     pub fn update(&mut self, now: f64, targets: impl IntoIterator<Item = Target>) {
+        self.update_as(now, targets, false);
+    }
+
+    /// [`GlowEase::update`]; `still`: EDITOR-VANISH, every change since the last update was
+    /// made with the world not running (an edit to a paused world), whose presenter clock
+    /// stands still, so a ramp started now would never move: a cell the edit lit (new, or
+    /// its target moved) shows its target at once, and one it let go of is gone at once
+    /// ([`GlowEase::gone`], not [`GlowEase::released`]). A ramp already under way toward a
+    /// target this update keeps it, and keeps its own pace.
+    pub fn update_as(&mut self, now: f64, targets: impl IntoIterator<Item = Target>, still: bool) {
         let snap = self.ease.fade_s <= 0.0
             || match self.last {
                 None => true,
@@ -196,33 +208,56 @@ impl GlowEase {
             let i = self.instances.entry(t.cell).or_insert(Instance {
                 kind: t.kind,
                 seed: t.seed,
-                ramp: Ramp { from: [0.0; 4], to, start: now },
+                ramp: Ramp { from: if still { to } else { [0.0; 4] }, to, start: now },
                 live: true,
             });
             i.kind = t.kind;
             i.seed = t.seed;
             i.live = true;
-            retarget(&mut i.ramp, to, now, fade, snap);
+            // A still update moves only what it retargets; a ramp heading here keeps its pace.
+            let moved = !heads_to(&i.ramp, to);
+            retarget(&mut i.ramp, to, now, fade, snap || (still && moved));
         }
         for c in was {
             if let Some(i) = self.instances.get_mut(&c)
                 && !i.live
             {
+                if still {
+                    self.instances.remove(&c);
+                    self.gone.push(c);
+                    continue;
+                }
                 self.released.push(c);
                 retarget(&mut i.ramp, [0.0; 4], now, fade, snap);
             }
         }
         let gone = &mut self.gone;
+        self.first_retiring = None;
         self.instances.retain(|&c, i| {
             let keep = i.live || (!snap && (i.ramp.to != [0.0; 4] || !i.ramp.done(now, fade)));
             if !keep {
                 gone.push(c);
+            } else if !i.live {
+                self.first_retiring = Some(self.first_retiring.map_or(i.ramp.start, |s| s.min(i.ramp.start)));
             }
             keep
         });
         self.released.sort_unstable();
         self.gone.sort_unstable();
         self.last = Some(now);
+    }
+
+    /// Advance a known-identical target list without visiting its cells. A clock jump
+    /// still snaps the ramps and a release that finishes still removes its emitter.
+    pub(crate) fn advance_unchanged(&mut self, now: f64) -> bool {
+        if self.last.is_none_or(|last| now < last || now - last > JUMP_S)
+            || self.first_retiring.is_some_and(|start| now - start >= f64::from(self.ease.fade_s))
+            || !self.released.is_empty() || !self.gone.is_empty()
+        {
+            return false;
+        }
+        self.last = Some(now);
+        true
     }
 
     /// The cells the last update let go of (targeted the update before, not this one),
@@ -239,6 +274,11 @@ impl GlowEase {
     /// Whether `cell` is ramping out: no longer targeted, not yet at nothing.
     pub fn holds(&self, cell: u32) -> bool {
         self.instances.get(&cell).is_some_and(|i| !i.live)
+    }
+
+    /// Whether the last target list contained this cell.
+    pub(crate) fn targeted(&self, cell: u32) -> bool {
+        self.instances.get(&cell).is_some_and(|i| i.live)
     }
 
     /// Whether any cell is ramping out.
@@ -280,10 +320,15 @@ fn retarget(ramp: &mut Ramp, to: [f32; 4], now: f64, fade: f64, snap: bool) {
         *ramp = Ramp { from: to, to, start: now };
         return;
     }
-    if ramp.to.iter().zip(&to).all(|(a, b)| (a - b).abs() <= SAME) {
+    if heads_to(ramp, to) {
         return;
     }
     *ramp = Ramp { from: ramp.at(now, fade), to, start: now };
+}
+
+/// Whether `ramp` already heads to `to` (within [`SAME`]).
+fn heads_to(ramp: &Ramp, to: [f32; 4]) -> bool {
+    ramp.to.iter().zip(&to).all(|(a, b)| (a - b).abs() <= SAME)
 }
 
 /// **The lantern flicker**: smooth band-limited noise in `[−1, 1]`, mean 0 over time.

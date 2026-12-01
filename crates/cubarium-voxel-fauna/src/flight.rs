@@ -1281,12 +1281,28 @@ fn bloom_in_reach_among<'a>(view: &VoxelView<'_>, fv: &FloraView<'_>, p: (f64, f
 /// radius²)` in voxels: read once per fan rather than once per ray. Bucketed by block
 /// (FAUNA-MAPS M2, [`BloomBlocks`]) when built for a stage, so a ray's hit tests only the
 /// heads that reach its block.
+#[derive(Clone, Debug)]
 pub(crate) struct Blooms(Vec<(i64, i64, i64, f64)>, Option<BloomBlocks>);
+
+/// FAUNA-FLOOR: the stage's blooms kept across ticks ([`bloom_cache`]).
+#[path = "bloom_cache.rs"]
+mod bloom_cache;
+pub(crate) use bloom_cache::BloomCache;
+
+/// One stand's head as a fan reads it, `(x, z, cell layer, radius²)` in voxels: its top
+/// foliage layer, when it holds nectar ([`Blooms::of`]'s entry for it).
+fn bloom_entry(fv: &FloraView<'_>, s: &cubarium_voxel_flora::Stand) -> Option<(i64, i64, i64, f64)> {
+    if !(s.nectar > 0.0) {
+        return None;
+    }
+    bloom_layer(fv, s).map(|l| (i64::from(s.site.x), i64::from(s.site.z), l.cell, l.radius_v * l.radius_v))
+}
 
 /// **The blooms by block** (FAUNA-MAPS M2, `fauna.maps.bloom_block_m`): per block of `side`
 /// columns, the heads whose disc box reaches it (CSR), and the heads too wide to bucket. The
 /// hit test reads the same predicate over a superset of the heads that can satisfy it, so its
 /// answer is the scan's (oracle row `bloom_hit`).
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct BloomBlocks {
     side: i64,
     nbx: usize,
@@ -1418,18 +1434,7 @@ impl Blooms {
     }
 
     pub(crate) fn of(fv: &FloraView<'_>) -> Blooms {
-        Blooms(
-            fv.stands
-                .iter()
-                .filter(|s| s.nectar > 0.0)
-                .filter_map(|s| {
-                    bloom_layer(fv, s).map(|l| {
-                        (i64::from(s.site.x), i64::from(s.site.z), l.cell, l.radius_v * l.radius_v)
-                    })
-                })
-                .collect(),
-            None,
-        )
+        Blooms(fv.stands.iter().filter_map(|s| bloom_entry(fv, s)).collect(), None)
     }
 
     /// [`Blooms::of`], bucketed in blocks of `block_m` (FAUNA-MAPS M2): what a stage lends its
@@ -1839,6 +1844,7 @@ pub fn flyer_sheltered(view: &VoxelView<'_>, fv: &FloraView<'_>, a: &Animal, ban
 /// under standing water, and no higher than `band_max_m` over the support face below them,
 /// split into 6-connected components (a point body), with the largest named the open air.
 /// `founder_tally reach`'s rule.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct OpenAir {
     width: usize,
     height: usize,
@@ -1968,8 +1974,9 @@ impl OpenAir {
         if y >= self.height {
             return false;
         }
-        let k = (z as usize * self.height + y) * self.width + x as usize;
-        k < self.cells && self.open[k / 64] & (1 << (k % 64)) != 0
+        let Some(k) = (z as usize).checked_mul(self.height).and_then(|n| n.checked_add(y))
+            .and_then(|n| n.checked_mul(self.width)).and_then(|n| n.checked_add(x as usize)) else { return false };
+        k < self.cells && self.open.get(k / 64).is_some_and(|word| word & (1 << (k % 64)) != 0)
     }
 }
 

@@ -292,6 +292,78 @@ impl Connectivity {
     }
 }
 
+/// Sparse concentration history at the last update of one cue. Cell indices
+/// survive a terrain edit which renumbers or removes support faces.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+struct SavedCue {
+    terrain: Option<u64>,
+    #[serde(with = "saved_levels")]
+    levels: Vec<(usize, f64)>,
+}
+
+/// Store gaps between sorted active cell indices. Group equal-significance
+/// bytes of the concentrations so disk compression can see their common
+/// prefixes while preserving every bit used by the next diffusion step.
+mod saved_levels {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize, Deserialize)]
+    struct Packed {
+        #[serde(with = "cubarium_voxel::statecodec::compact")]
+        gaps: Vec<usize>,
+        #[serde(with = "cubarium_voxel::statecodec::bytes")]
+        values: Vec<u8>,
+    }
+
+    pub(super) fn serialize<S: Serializer>(levels: &[(usize, f64)], serializer: S) -> Result<S::Ok, S::Error> {
+        let mut previous = 0;
+        let gaps = levels.iter().map(|&(cell, _)| {
+            let gap = cell - previous;
+            previous = cell;
+            gap
+        }).collect();
+        let mut values = vec![0; levels.len() * 8];
+        for (i, (_, level)) in levels.iter().enumerate() {
+            for (lane, byte) in level.to_le_bytes().into_iter().enumerate() {
+                values[lane * levels.len() + i] = byte;
+            }
+        }
+        Packed { gaps, values }.serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<(usize, f64)>, D::Error> {
+        use serde::de::Error;
+        let Packed { gaps, values } = Packed::deserialize(deserializer)?;
+        let count = gaps.len();
+        if count.checked_mul(8) != Some(values.len()) {
+            return Err(D::Error::custom("wrong number of saved cue concentrations"));
+        }
+        let mut cell = 0usize;
+        gaps.into_iter().enumerate().map(|(i, gap)| {
+            cell = cell.checked_add(gap).ok_or_else(|| D::Error::custom("saved cue cell out of range"))?;
+            if i > 0 && gap == 0 {
+                return Err(D::Error::custom("duplicate saved cue cell"));
+            }
+            let bytes = std::array::from_fn(|lane| values[lane * count + i]);
+            Ok((cell, f64::from_le_bytes(bytes)))
+        }).collect()
+    }
+}
+
+/// The ambient receptors' history between samples. The next phase is given by
+/// the saved fauna tick. Connectivity, diffusion scratch and lighting are derived.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, bevy_ecs::prelude::Resource)]
+pub struct SavedSenses {
+    // Retained in the extension layout. The loaded fauna config supplies the
+    // active settings, including any defaults migrated at load.
+    cue: CueConfig,
+    detritus: SavedCue,
+    fungal: SavedCue,
+    film: SavedCue,
+    #[serde(with = "cubarium_voxel::statecodec::compact")]
+    trends: std::collections::BTreeMap<u64, f64>,
+}
+
 /// The **detritus** cue field: one value per support-layer node.
 ///
 /// Named for what it carries since decisions §3: the source at a face is the **litter
@@ -325,6 +397,8 @@ pub(crate) struct DetritusField {
     /// default) or saprotroph cap stock (the capgnawer's fungal field, roster R1). The
     /// transport, decay, threshold and emission curve are the same for both.
     source: CueSource,
+    /// Levels awaiting their first update on edited terrain.
+    loaded: Option<SavedCue>,
     /// Cue units per node; zero where the node holds nothing (every held value is at
     /// least [`CueConfig::threshold`]).
     value: Vec<f64>,
@@ -373,6 +447,18 @@ fn detritus_of(g: &Ground) -> f64 {
 }
 
 impl DetritusField {
+    fn snapshot(&self) -> SavedCue {
+        if let Some(saved) = &self.loaded {
+            return saved.clone();
+        }
+        let mut levels: Vec<_> = self.active.iter().map(|&n| {
+            let i = n as usize;
+            (self.graph.cell[i], self.value[i])
+        }).collect();
+        levels.sort_unstable_by_key(|&(cell, _)| cell);
+        SavedCue { terrain: (self.graph.width != 0).then_some(self.graph.version), levels }
+    }
+
     fn ensure_graph(&mut self, view: &VoxelView<'_>) {
         if self.graph.current(view) {
             return;
@@ -399,6 +485,17 @@ impl DetritusField {
             if let Some(m) = graph.node(i64::from(x), y, z) {
                 value[m as usize] = self.value[n as usize];
                 active.push(m);
+            }
+        }
+        if let Some(saved) = self.loaded.take() {
+            for (cell, level) in saved.levels {
+                if cell < view.config.cells() {
+                    let (x, y, z) = view.config.coords(cell);
+                    if let Some(n) = graph.node(i64::from(x), y, z) {
+                        value[n as usize] = level;
+                        active.push(n);
+                    }
+                }
             }
         }
         self.value = value;
@@ -791,6 +888,33 @@ impl Senses {
         }
     }
 
+    /// Save just active support cells and each receptor's smoothed last reading.
+    pub fn snapshot(&self) -> SavedSenses {
+        SavedSenses {
+            cue: self.field.cue,
+            detritus: self.field.snapshot(),
+            fungal: self.fungal.snapshot(),
+            film: self.film.snapshot(),
+            trends: self.chem_trend.iter().map(|(&id, t)| (id, t.smoothed)).collect(),
+        }
+    }
+
+    /// Restore each field on its own saved terrain. A stale field samples as
+    /// invalid until its phase, when surviving cells carry their old values.
+    /// The caller supplies the loaded layer's settings for future field updates.
+    pub fn restore(saved: SavedSenses, view: &VoxelView<'_>, cue: CueConfig) -> Self {
+        let mut senses = Self::with_cue(cue);
+        senses.chem_trend = saved.trends.into_iter().map(|(id, smoothed)| (id, ChemTrend { smoothed })).collect();
+        for (f, old) in [(&mut senses.field, saved.detritus), (&mut senses.fungal, saved.fungal), (&mut senses.film, saved.film)] {
+            let current = old.terrain == Some(view.terrain_version);
+            f.loaded = Some(old);
+            if current {
+                f.ensure_graph(view);
+            }
+        }
+        senses
+    }
+
     /// Empty the per-body trend stores. They are **episode-private** state (a trend
     /// history is a controller's memory, not the field's), so a driver reusing a settled
     /// field for an unchanged source layout calls this on its `clone()` before the first
@@ -886,29 +1010,39 @@ impl Senses {
         self.film.update(view, fv);
     }
 
-    /// [`Senses::update`] as three independent jobs, one per field (ECS-S6): the detritus,
+    /// [`Senses::update`] as independent jobs, one per field (ECS-S6): the detritus,
     /// fungal and film fields share nothing but what they read (the world and the plants), so
     /// the step runs them side by side ([`crate::par::run`]) and each comes out as its own
     /// serial update would leave it, whatever the thread count. Each large cue sweep
     /// uses disjoint node ranges on that same pool; sparse sweeps stay serial.
+    ///
+    /// FIELD-PHASES: only the fields `due` names (detritus, fungal, film), each on its own
+    /// phase of the update period; for the same reason, which tick a field updates on changes
+    /// nothing in the others.
     pub(crate) fn update_jobs<'a>(
         &'a mut self,
         view: &'a VoxelView<'a>,
         fv: &'a FloraView<'a>,
         threads: usize,
-    ) -> [crate::par::Job<'a, ()>; 3] {
+        due: [bool; 3],
+    ) -> Vec<crate::par::Job<'a, ()>> {
         let Senses { field, fungal, film, .. } = self;
-        [
-            Box::new(move || {
-                field.update_with_threads(view, fv, threads);
-            }),
-            Box::new(move || {
-                fungal.update_with_threads(view, fv, threads);
-            }),
-            Box::new(move || {
-                film.update_with_threads(view, fv, threads);
-            }),
-        ]
+        let mut jobs: Vec<crate::par::Job<'a, ()>> = Vec::with_capacity(3);
+        for (k, f) in [field, fungal, film].into_iter().enumerate() {
+            if due[k] {
+                jobs.push(Box::new(move || {
+                    f.update_with_threads(view, fv, threads);
+                }));
+            }
+        }
+        jobs
+    }
+
+    /// The three cue fields' bit-exact text (detritus, fungal, film), for a test that tells
+    /// which of them a tick updated.
+    #[cfg(test)]
+    pub(crate) fn fields_text(&self) -> [String; 3] {
+        [format!("{:?}", self.field), format!("{:?}", self.fungal), format!("{:?}", self.film)]
     }
 
     /// Settle the field against a layout: at most [`SETTLE_MAX_UPDATES`] updates, stopping
@@ -2833,6 +2967,53 @@ mod tests {
         let (updates, converged) = senses.settle(&v, &fv);
         assert!(converged, "the field converged after {updates} updates");
         (world, flora, senses)
+    }
+
+    #[test]
+    fn load_equal_cue_fields_keep_values_with_new_config_defaults() {
+        use cubarium_voxel::registry::{Range, Registry, Row};
+        use cubarium_voxel::statecodec::{decode, encode};
+
+        let world = flat_world();
+        let view = world.view();
+        let mut config = crate::FaunaConfig::default();
+        config.cue.half_life_s = 3.0;
+        config.cue.fungal_half_life_s = 7.0;
+        let mut defaults = config.clone();
+        defaults.cue.half_life_s = 6.0;
+        defaults.cue.fungal_half_life_s = 9.0;
+        let table = Registry::new("fauna", vec![
+            Row::new("fauna.cue.half_life_s", "s", Range::positive(), "").retired(&[3.0]),
+            Row::new("fauna.cue.fungal_half_life_s", "s", Range::positive(), "").retired(&[5.0]),
+        ], vec![], vec![]);
+        let mut fauna = crate::Fauna::new(config.clone());
+        let source = |level| SavedCue {
+            terrain: Some(view.terrain_version),
+            levels: vec![(view.config.index(2, 2, 2), level)],
+        };
+        let saved = SavedSenses {
+            cue: config.cue,
+            detritus: source(0.5),
+            fungal: source(0.25),
+            film: source(0.125),
+            trends: [(1, 0.75)].into_iter().collect(),
+        };
+        fauna.set_pending_exts(vec![("ambient_cues".into(), encode(&saved))]);
+
+        let loaded = crate::snapshot::decode_over(&fauna.save(), &defaults, &table).unwrap();
+        let cue = loaded.config().cue;
+        assert_eq!(cue.half_life_s, defaults.cue.half_life_s);
+        assert_eq!(cue.fungal_half_life_s, config.cue.fungal_half_life_s);
+        let extensions = loaded.save_exts();
+        let restored = Senses::restore(decode(&extensions[0].1).unwrap(), &view, cue);
+        assert_eq!(restored.field.cue, cue);
+        assert_eq!(restored.film.cue, cue);
+        assert_eq!(restored.fungal.cue.half_life_s, cue.fungal_half_life_s);
+        let back = restored.snapshot();
+        assert_eq!(encode(&back.detritus), encode(&saved.detritus));
+        assert_eq!(encode(&back.fungal), encode(&saved.fungal));
+        assert_eq!(encode(&back.film), encode(&saved.film));
+        assert_eq!(back.trends, saved.trends);
     }
 
     #[test]

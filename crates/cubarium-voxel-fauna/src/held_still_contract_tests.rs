@@ -221,29 +221,18 @@ fn held_still_no_way_found_does_not_renew() {
 }
 
 #[test]
-fn held_still_save_omits_hold_and_its_field() {
+fn held_still_save_keeps_the_hold() {
     let mut e = Edge::new();
     e.begin();
     e.stand(e.beside, 1.0);
     let held_save = e.fauna.save();
+    // LOAD-EQUAL: the escape hold is saved (until then a load dropped it).
     let mut loaded = Fauna::load(&held_save).expect("held body save loads");
-    assert!(
-        loaded
-            .lane(|cx| out_of_pit(cx, e.index, &e.world.view(), WALK))
-            .is_none(),
-        "save/load must not carry the escape hold"
+    assert_eq!(loaded.side().pit_escape.get(&e.id), e.fauna.side().pit_escape.get(&e.id), "the hold loads as it was");
+    assert!(e.fauna.side().pit_escape.get(&e.id).is_some(), "fixture: a hold");
+    let (got, want) = (
+        loaded.lane(|cx| out_of_pit(cx, e.index, &e.world.view(), WALK)),
+        e.fauna.lane(|cx| out_of_pit(cx, e.index, &e.world.view(), WALK)),
     );
-    e.fauna.lane(|cx| {
-        cx.side.pit_escape.remove(&e.id);
-    });
-    assert_eq!(
-        held_save,
-        e.fauna.save(),
-        "session hold must not change saved bytes"
-    );
-    let fields = serde_json::to_value(crate::side::SavedSides::default()).unwrap();
-    assert!(
-        fields.get("pit_escape").is_none(),
-        "session hold must not add even an empty positional save field"
-    );
+    assert_eq!(format!("{got:?}"), format!("{want:?}"), "the loaded body answers as the body never saved");
 }

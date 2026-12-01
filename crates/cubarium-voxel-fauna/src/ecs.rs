@@ -129,6 +129,22 @@ pub struct Bodies<'w, 's> {
     brains: Query<'w, 's, (&'static AnimalId, &'static mut Brain)>,
 }
 
+/// **One body's emissions into a parallel pass's queue** (TICK-TAIL-2): its rules run into a
+/// buffer of their own and the buffer joins this thread's queue after, so no rule runs while
+/// the queue's thread-local borrow is held. A rule may hand work to the compute pool
+/// (`glider::pool_map`), and while it waits the pool runs other bodies of the pass on this
+/// thread, which take the queue too ("RefCell already borrowed" when the borrow spanned the
+/// rules). The pass sorts what it gathers by (id, seq), so where an emission sits in a queue
+/// changes nothing.
+#[cfg(feature = "parallel")]
+fn emit_into<T: Send>(parts: &bevy_utils::Parallel<Vec<(u64, u32, T)>>, id: u64, run: impl FnOnce(&mut Emit<'_, T>)) {
+    let mut buf = Vec::new();
+    run(&mut Emit { id, seq: 0, out: &mut buf });
+    if !buf.is_empty() {
+        parts.scope(|local| local.append(&mut buf));
+    }
+}
+
 /// One body's output of a parallel pass ([`Bodies::each_body`]): pushed in order, tagged with
 /// the body's id and a sequence number, so the serial apply reads them by `(id, sequence)`.
 pub(crate) struct Emit<'a, T> {
@@ -184,15 +200,35 @@ impl Bodies<'_, '_> {
     pub(crate) fn lane<R>(&mut self, core: &mut FaunaCore, f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
         let aside: Vec<u64> = core.anchored_aside.iter().map(|a| a.id).collect();
         let mut over = Overlay::default();
-        let (out, wrote) = {
+        let (out, wrote, wrote_rows, mut left) = {
             let items = self.query.iter_mut().map(|(id, body, listed, _)| (id.0, body, listed));
             let mut store = Comps::new(items, &mut self.pending.0, &aside);
             let side = LiveSide::over(self.roster.side(), &mut over);
             let out = f(&mut Cx::new(core, &mut store, side));
-            (out, store.wrote)
+            (out, store.wrote, store.wrote_rows, std::mem::take(&mut store.left))
         };
         if wrote {
-            *self.sync = RosterSync::ComponentsAhead;
+            if !wrote_rows && *self.sync == RosterSync::Fresh {
+                // FAUNA-FLOOR: the lane only set bodies aside (unlisted, their bodies as they
+                // were) on a roster that held the components: the gather would give the same rows
+                // less theirs, so those rows leave and the roster stays current.
+                left.sort_unstable();
+                let rows = self.roster.sync_rows();
+                rows.retain(|r| left.binary_search(&r.id).is_err());
+                #[cfg(feature = "profile")]
+                cubarium_voxel::profile::add(cubarium_voxel::profile::Count::FaunaGathersSpared, 1);
+                #[cfg(debug_assertions)]
+                {
+                    let rows = self.roster.to_vec();
+                    self.gather();
+                    debug_assert!(
+                        rows.len() == self.roster.len() && rows.iter().zip(self.roster.iter()).all(|(a, b)| same(a, b)),
+                        "FAUNA-FLOOR: a set-aside lane's rows are a gather's"
+                    );
+                }
+            } else {
+                *self.sync = RosterSync::ComponentsAhead;
+            }
         }
         self.close_side(over);
         out
@@ -285,8 +321,7 @@ impl Bodies<'_, '_> {
     fn gather(&mut self) {
         #[cfg(feature = "profile")]
         cubarium_voxel::profile::add(cubarium_voxel::profile::Count::FaunaGathers, 1);
-        let rows = self.roster.sync_rows();
-        rows.clear();
+        let rows = self.roster.clear_rows();
         for &(_, e) in &self.index.0 {
             if let Ok((_, body, listed, _)) = self.query.get(e)
                 && listed.0
@@ -309,6 +344,32 @@ impl Bodies<'_, '_> {
         T: Send,
         F: Fn(&See<'_>, &mut Animal, &mut Emit<'_, T>) + Send + Sync,
     {
+        self.each_body_batched(core, threads, false, each)
+    }
+
+    /// [`Bodies::each_body`] split into several batches a worker ([`JOB_BATCHING`]), for a pass
+    /// whose bodies cost unevenly (the act's motion and plans, the parents' site queries, the
+    /// circadian rest asks): a worker that finishes its batch takes the next, so the pass is not
+    /// as long as its heaviest single split (FAUNA-FLOOR). Only the split changes: every body is
+    /// still visited once on the same frozen view, and the outputs come back sorted by
+    /// `(body id, sequence)`, so the result is [`Bodies::each_body`]'s.
+    pub(crate) fn each_body_balanced<T, F>(&mut self, core: &FaunaCore, threads: usize, each: F) -> Vec<(u64, T)>
+    where
+        T: Send,
+        F: Fn(&See<'_>, &mut Animal, &mut Emit<'_, T>) + Send + Sync,
+    {
+        self.each_body_batched(core, threads, true, each)
+    }
+
+    fn each_body_batched<T, F>(&mut self, core: &FaunaCore, threads: usize, balanced: bool, each: F) -> Vec<(u64, T)>
+    where
+        T: Send,
+        F: Fn(&See<'_>, &mut Animal, &mut Emit<'_, T>) + Send + Sync,
+    {
+        #[cfg(test)]
+        let balanced = balanced && !BALANCED_OFF.with(|c| c.get());
+        #[cfg(not(feature = "parallel"))]
+        let _ = balanced;
         *self.sync = RosterSync::ComponentsAhead;
         let fz = See::frozen(core, &self.roster);
         let fz = &fz;
@@ -335,9 +396,13 @@ impl Bodies<'_, '_> {
                 let parts: bevy_utils::Parallel<Vec<(u64, u32, T)>> = bevy_utils::Parallel::default();
                 let each = &each;
                 let parts_ref = &parts;
-                self.query.par_iter_mut().for_each(move |(id, mut body, listed, _)| {
+                let mut pass = self.query.par_iter_mut();
+                if balanced {
+                    pass = pass.batching_strategy(JOB_BATCHING);
+                }
+                pass.for_each(move |(id, mut body, listed, _)| {
                     if listed.0 {
-                        parts_ref.scope(|local| each(fz, &mut body.0, &mut Emit { id: id.0, seq: 0, out: local }));
+                        emit_into(parts_ref, id.0, |e| each(fz, &mut body.0, e));
                     }
                 });
                 let mut parts = parts;
@@ -444,7 +509,7 @@ impl Bodies<'_, '_> {
                     .par_iter_many_unique_mut(entities)
                     .batching_strategy(JOB_BATCHING)
                     .for_each(move |(id, mut brain)| {
-                        parts_ref.scope(|local| each(fz, id.0, &mut brain.0, &mut Emit { id: id.0, seq: 0, out: local }));
+                        emit_into(parts_ref, id.0, |e| each(fz, id.0, &mut brain.0, e));
                     });
                 let mut parts = parts;
                 parts.drain_into(&mut out);
@@ -497,7 +562,7 @@ impl Bodies<'_, '_> {
                         .batching_strategy(JOB_BATCHING)
                         .for_each(move |(id, mut body, listed, mut sides)| {
                             if listed.0 {
-                                parts_ref.scope(|local| each(fz, id.0, &mut body.0, &mut sides, &mut Emit { id: id.0, seq: 0, out: local }));
+                                emit_into(parts_ref, id.0, |e| each(fz, id.0, &mut body.0, &mut sides, e));
                             }
                         });
                     let mut parts = parts;
@@ -1244,3 +1309,18 @@ pub fn heap_bytes(world: &EcsWorld, r: &mut cubarium_voxel::memory::Report, p: &
         column!(Brain, "brain_slots");
     }
 }
+
+#[cfg(test)]
+#[path = "balanced_pass_tests.rs"]
+mod balanced_pass_tests;
+
+#[cfg(test)]
+thread_local! {
+    /// Test plumbing (FAUNA-FLOOR independent pass): every balanced pass split as the plain
+    /// one, for a tick against the tick before the change.
+    pub(crate) static BALANCED_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+#[path = "fauna_floor_ecs_indep_tests.rs"]
+mod fauna_floor_ecs_indep_tests;

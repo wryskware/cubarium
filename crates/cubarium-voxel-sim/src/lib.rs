@@ -514,6 +514,12 @@ impl Sim {
         cubarium_voxel_colony::install(&mut fauna).unwrap_or_else(|e| {
             panic!("the animal layer's colony state does not read (load it with saved::decode_fauna): {e:#}")
         });
+        let senses = senses.map(|initial| {
+            fauna.install_save_ext(std::sync::Arc::new(saved::AmbientCues))
+                .expect("load saved animals through saved::decode_fauna");
+            fauna.ecs_mut().remove_resource::<cubarium_voxel_fauna::SavedSenses>()
+                .map_or(initial, |saved| Senses::restore(saved, &world.view(), fauna.config().cue))
+        });
         let ecs = fauna.ecs_mut();
         // The animal tick between its parts (every schedule splits it round the colony pass).
         ecs.init_resource::<BioStage>();
@@ -681,6 +687,20 @@ impl Sim {
         }
     }
 
+    /// Construct the live receptors before the first tick. Founders and saves
+    /// predating cue history settle against the initial stocks.
+    pub fn with_live_senses(world: cubarium_voxel::World, flora: Flora, mut fauna: Fauna, config: SimConfig) -> Sim {
+        fauna.install_save_ext(std::sync::Arc::new(saved::AmbientCues)).expect("load saved animals through saved::decode_fauna");
+        let senses = if let Some(saved) = fauna.ecs_mut().remove_resource::<cubarium_voxel_fauna::SavedSenses>() {
+            Senses::restore(saved, &world.view(), fauna.config().cue)
+        } else {
+            let mut initial = Senses::with_cue(fauna.config().cue);
+            initial.settle(&world.view(), &flora.view());
+            initial
+        };
+        Sim::new(world, flora, fauna, config, Some(senses))
+    }
+
     /// **The ambient assembly** of founded layers: the sense field settled against them as
     /// they stand, the live schedule, and — under a closed water budget — the outlet
     /// opened, because there it is the return flow into the atmosphere, not an export,
@@ -692,9 +712,7 @@ impl Sim {
         fauna: Fauna,
         config: SimConfig,
     ) -> Sim {
-        let mut senses = Senses::with_cue(fauna.config().cue);
-        senses.settle(&world.view(), &flora.view());
-        let mut sim = Sim::new(world, flora, fauna, config, Some(senses));
+        let mut sim = Sim::with_live_senses(world, flora, fauna, config);
         if sim.world().config().closed_water_budget && !sim.world().outlet_open() {
             sim.world_mut()
                 .apply(cubarium_voxel::Command::SetOutlet { open: true });
@@ -1225,12 +1243,12 @@ fn sys_begin(mut w: ResMut<VoxelWorld>) {
     water::begin(&mut w.0);
 }
 
-fn sys_rain(mut w: ResMut<VoxelWorld>) {
-    water::rain(&mut w.0);
+fn sys_rain(mut w: ResMut<VoxelWorld>, config: Res<SimConfig>, pool: Option<Res<WaterPool>>) {
+    water::rain_with(&mut w.0, water_threads(&config, pool.as_deref()));
 }
 
-fn sys_evaporate(mut w: ResMut<VoxelWorld>) {
-    water::evaporate(&mut w.0);
+fn sys_evaporate(mut w: ResMut<VoxelWorld>, config: Res<SimConfig>, pool: Option<Res<WaterPool>>) {
+    water::evaporate_with(&mut w.0, water_threads(&config, pool.as_deref()));
 }
 
 /// The free-water substep loop: the [`Substep`] schedule, run `water_substeps` times.
@@ -1482,8 +1500,8 @@ pub(crate) fn run_water_leg(w: &mut cubarium_voxel::World, threads: usize, backe
 
 fn finish_water_leg(w: &mut cubarium_voxel::World, threads: usize, ran: GpuRan) {
     if ran == GpuRan::No {
-        water::rain(w);
-        water::evaporate(w);
+        water::rain_with(w, threads);
+        water::evaporate_with(w, threads);
     }
     if ran != GpuRan::Yes {
         run_cpu_substeps(w, threads);

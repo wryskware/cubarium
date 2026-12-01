@@ -13,16 +13,30 @@ step 4 needs (STEP4-SCOPE section 5, "What could not be measured"). Arms on the 
 Each arm prints one `LIGHT_FRAME` line (`hosted_vram --light-frame`): the free passes' mean GPU
 ms over the run (the plant pass split into visibility, cull, plan, jobs and shade), and one
 counted frame after the timed ones (texels, listed pixels, sun queries by pass, probes and
-probes lost, plant fragments run and written, samples and those behind terrain, texels).
+probes lost, plant fragments run and written, samples and those behind terrain, texels), and
+whether a counted frame just before the timed window traced its sun in hardware
+(`hardware_sun_before`): a sun arm must trace in both, so none of its timed frames marched.
 
     python3 step4-light-world5.py build OUT   # CPU: the example from HEAD, into OUT
     python3 step4-light-world5.py ready OUT   # the save and the binary are there
-    python3 step4-light-world5.py run OUT     # GPU: every arm, then reduce
+    python3 step4-light-world5.py run OUT     # GPU: the selected arms, then reduce
     python3 step4-light-world5.py reduce OUT  # OUT/*.log -> OUT/light.json (no GPU)
+
+Run and reduce accept `--arms a,b,c` or `STEP4_LIGHT_ARMS`. The four arms above are the default.
+
+The card is the RTX 5090 unless `STEP4_LIGHT_GPU` names another lane (`CARDS`). Off the desktop
+(BASE-3070: the RTX 3070 in wardian, a labd ssh lane that cannot build) labd builds the binary
+and stages it, the save and a tree holding `scripts/`, `config/`, `assets/` and the art the app
+reads; `ready` and `run` take them by flag (`--binary`, `--save`, `--fixture`), and `run` can
+lengthen the settles (`--settle-factor`), keep a marched sun as a reported fact rather than a
+refusal (`--allow-march`), go on past an arm that died (`--keep-going`) and keep `nvidia-smi`
+before and after each arm (`--gpu-snapshots`). Without flags every stage runs as before.
 """
+import argparse
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -30,19 +44,47 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 SAVE = Path("/home/wrysk/wryskware/cubarium/runs/saves/world5-67153")
-ENV = dict(os.environ, MESA_VK_DEVICE_SELECT="10de:2b85!", CUBARIUM_GPU="5090")
+# The cards the bench may open, by labd lane: the device selector and the `CUBARIUM_GPU` name
+# (a substring of the adapter's). Never the RTX 5080: it is the owner's display card.
+CARDS = {"5090": "10de:2b85!", "3070": "10de:2484!"}
+
+
+def card_env(environ):
+    """(card, the environment every command runs with): the RTX 5090 unless `STEP4_LIGHT_GPU`
+    names another card of `CARDS`; its selector and name replace whatever the caller set."""
+    card = environ.get("STEP4_LIGHT_GPU") or "5090"
+    if card not in CARDS:
+        raise ValueError(f"STEP4_LIGHT_GPU={card!r}: the bench opens only {', '.join(CARDS)}")
+    return card, dict(environ, MESA_VK_DEVICE_SELECT=CARDS[card], CUBARIUM_GPU=card)
+
+
+CARD, ENV = card_env(os.environ)
 BINARY = "hosted_vram"
-# Arm: (extra [light] lines for a private config copy, hosted_vram flags, settle s). The
+# The picture's size, `WIDTHxHEIGHT`; 4K unless `STEP4_LIGHT_SIZE` names another (the owner plays at 1440p).
+WIDTH, HEIGHT = os.environ.get("STEP4_LIGHT_SIZE", "3840x2160").split("x")
+# Arm: (extra TOML lines by table for a private config copy, hosted_vram flags, settle s). The
 # app's hardware sun is compiled off the frame path and arrives well after the first frame
 # (a 5 s settle at 720p still marched, 2026-11-29); the terrain sun's passes then compile on
 # its first frame. The settles cover both; `reduce` refuses a sun arm that did not trace.
+DEFAULT_ARMS = ("lit", "no_shadow", "no_ao", "terrain_sun")
+DEFAULT_FLAGS = ("--fine",)
+TERRAIN_FLAGS = (*DEFAULT_FLAGS, "--sun", "terrain")
+PLANTS_1X = {"plants": ("supersample = 1",)}
+PLANT_BOX_LIGHT = "shade_cap_plants_under_px = 1000"
+TERRAIN_CAP = "shade_cap_under_px = 1000"
+RELAXED = {**PLANTS_1X, "light": (PLANT_BOX_LIGHT, TERRAIN_CAP)}
 ARMS = {
-    "lit": ("", [], 60),
-    "no_shadow": ("shadows = false\n", [], 60),
-    "no_ao": ("ao = 0.0\n", [], 60),
-    "terrain_sun": ("", ["--sun", "terrain"], 90),
+    "lit": ({}, DEFAULT_FLAGS, 60),
+    "no_shadow": ({"light": ("shadows = false",)}, DEFAULT_FLAGS, 60),
+    "no_ao": ({"light": ("ao = 0.0",)}, DEFAULT_FLAGS, 60),
+    "terrain_sun": ({}, TERRAIN_FLAGS, 90),
+    "plants_1x": (PLANTS_1X, DEFAULT_FLAGS, 60),
+    "plant_box_light": ({"light": (PLANT_BOX_LIGHT,)}, DEFAULT_FLAGS, 60),
+    "terrain_cap": ({"light": (TERRAIN_CAP,)}, DEFAULT_FLAGS, 60),
+    "no_fine": ({}, (), 60),
+    "relaxed": (RELAXED, DEFAULT_FLAGS, 60),
+    "relaxed_no_plant_shade": (RELAXED, TERRAIN_FLAGS, 90),
 }
-TRACED = ("lit", "no_ao", "terrain_sun")
 
 
 def primary():
@@ -74,26 +116,65 @@ def build(out):
     (out / "revision.json").write_text(json.dumps({"revision": revision}) + "\n")
 
 
-def configs(out):
+def configs(out, arms=DEFAULT_ARMS):
     base = (ROOT / "config/desktop/terrarium-wide.toml").read_text()
-    assert "[light]" not in base, "the desktop config gained a [light] table: merge the arms' lines into it"
     paths = {}
-    for arm, (light, _, _) in ARMS.items():
+    for arm in arms:
+        tables, _, _ = ARMS[arm]
+        config = base
+        for table, lines in tables.items():
+            extra = "\n".join(lines) + "\n"
+            header = re.search(rf"^[ \t]*\[{re.escape(table)}\][ \t]*(?:#[^\n]*)?$", config, re.MULTILINE)
+            if header:
+                end = header.end()
+                config = config[:end] + "\n" + extra + config[end:]
+            else:
+                config += f"\n[{table}]\n{extra}"
         path = out / f"{arm}.toml"
-        path.write_text(base + (f"\n[light]\n{light}" if light else ""))
+        path.write_text(config)
         paths[arm] = path
     return paths
 
 
-def measure(out, arm, config, fixture):
-    _, flags, settle = ARMS[arm]
+def settle_for(arm, factor=1.0):
+    """The arm's settle in whole seconds, `factor` times the one `ARMS` gives (a slower card's
+    pipelines and hardware sun arrive later)."""
+    if not factor >= 1.0:
+        raise ValueError(f"settle factor {factor}: a settle shorter than the 5090's marched there")
+    return int(round(ARMS[arm][2] * factor))
+
+
+def gpu_snapshot(path):
+    """`nvidia-smi` as the arm starts or ends: the card's memory and every process on it (a
+    screensaver or another task drawing during the timed window shows here). Best effort."""
+    try:
+        done = subprocess.run(["nvidia-smi"], capture_output=True, text=True, timeout=20)
+        path.write_text(done.stdout + done.stderr)
+    except (OSError, subprocess.SubprocessError) as error:
+        path.write_text(f"nvidia-smi: {error}\n")
+
+
+def measure(out, arm, config, fixture, binary=None, save=SAVE, settle_factor=1.0, keep_going=False, snapshots=False):
+    """Run one arm. Returns its exit status; nonzero only with `keep_going` (written to OUT/ARM.rc
+    for `reduce`), otherwise a failed arm raises as before."""
+    _, flags, _ = ARMS[arm]
     log = out / f"{arm}.log"
     memory = out / f"{arm}.json"
-    command = [ROOT / "scripts/run-study.py", "--slot", "0", "--", out / BINARY, "--save", SAVE,
-               "--config", config, "--width", "3840", "--height", "2160", "--fine",
-               "--settle", str(settle), "--run", "30", "--light-frame", "--out", memory, *flags]
+    command = [ROOT / "scripts/run-study.py", "--slot", "0", "--", binary or out / BINARY, "--save", save,
+               "--config", config, "--width", WIDTH, "--height", HEIGHT, *flags,
+               "--settle", str(settle_for(arm, settle_factor)), "--run", "30", "--light-frame", "--out", memory]
+    if snapshots:
+        gpu_snapshot(out / f"{arm}.gpu-before.txt")
     with log.open("w") as stream:
-        subprocess.run(command, cwd=fixture, env=ENV, stdout=stream, stderr=subprocess.STDOUT, check=True)
+        done = subprocess.run(command, cwd=fixture, env=ENV, stdout=stream, stderr=subprocess.STDOUT, check=not keep_going)
+    if snapshots:
+        gpu_snapshot(out / f"{arm}.gpu-after.txt")
+    rc = out / f"{arm}.rc"
+    if done.returncode:
+        rc.write_text(f"{done.returncode}\n")
+    elif rc.exists():
+        rc.unlink()
+    return done.returncode
 
 
 def light_line(log):
@@ -121,63 +202,127 @@ def derived(c):
     }
 
 
-def reduce(out):
-    results = {}
-    for arm in ARMS:
+def reduce(out, card=None, allow_march=False, arms=DEFAULT_ARMS):
+    """OUT/*.log -> OUT/light.json. `card`: the name the device must carry (the bench's card).
+    `allow_march`: a traced arm whose sun marched is kept and listed under `marched` instead of
+    refused (a card that never traces in hardware still gets its numbers, plainly marked).
+    An arm that `measure` recorded as failed (OUT/ARM.rc) is listed under `failed` with its
+    status and the log's last lines; any other arm without its one line is still refused."""
+    card = card or CARD
+    results, marched, failed = {}, {}, {}
+    for arm in arms:
         log = out / f"{arm}.log"
         if not log.is_file():
+            continue
+        rc = out / f"{arm}.rc"
+        if rc.is_file():
+            failed[arm] = {"rc": int(rc.read_text().strip() or 1), "tail": log.read_text(errors="replace").splitlines()[-20:]}
             continue
         data = light_line(log)
         if data["counts"]["main"] == 0:
             raise RuntimeError(f"{log}: the counted frame shaded no texel (a frame before the core?)")
-        if arm in TRACED and not data["counts"]["hardware_sun"]:
-            raise RuntimeError(f"{log}: the counted frame marched its sun: the hardware sun was not ready")
+        # Both flags must be the JSON boolean true the example writes: a string ("false"),
+        # a number or null proves nothing, and a truthiness test would read "false" as true.
+        if arm != "no_shadow" and data["counts"].get("hardware_sun") is not True:
+            if not allow_march:
+                raise RuntimeError(f"{log}: the counted frame marched its sun: the hardware sun was not ready")
+            marched[arm] = "the counted frame after the run marched"
+        # The counted frame after the run alone would accept an arm whose hardware sun came
+        # up mid-run (its means part march, part trace); the one before the window opens
+        # proves the whole window traced (once up, the hardware sun stays).
+        elif arm != "no_shadow" and data.get("hardware_sun_before") is not True:
+            if not allow_march:
+                raise RuntimeError(f"{log}: the sun marched as the timed run began: the hardware sun came up mid-run")
+            marched[arm] = "the counted frame before the run marched: the window is part march, part trace"
         memory = out / f"{arm}.json"
         if memory.is_file():
             m = json.loads(memory.read_text())
-            if "5090" not in m["device"]:
-                raise RuntimeError(f"{memory}: not the 5090: {m['device']}")
+            if card not in m["device"]:
+                raise RuntimeError(f"{memory}: not the {card}: {m['device']}")
             data["device"] = m["device"]
             data["peak_live_mib"] = m["peak"]["live_mib"]
         data["derived"] = derived(data["counts"])
         results[arm] = data
-    if "lit" not in results:
-        raise RuntimeError(f"no lit arm in {out}")
-    lit = results["lit"]
-    # Each arm's price: what the lit frame spends that the arm does not (ms, per pass).
-    deltas = {}
-    for arm, data in results.items():
-        if arm == "lit":
-            continue
-        deltas[arm] = {k: lit["passes"][k] - data["passes"][k] for k in lit["passes"] if k in data["passes"]}
-        deltas[arm]["frame_gpu_ms"] = lit["frame_gpu_ms"] - data["frame_gpu_ms"]
-    summary = {"arms": results, "lit_minus_arm_ms": deltas}
+    if "lit" in arms and "lit" not in results:
+        raise RuntimeError(f"no lit arm in {out}" + (f"; failed arms: {', '.join(failed)}" if failed else ""))
+    if not results and not failed:
+        raise RuntimeError(f"no selected arm logs in {out}")
+    summary = {"arms": results}
+    if "lit" in results:
+        lit = results["lit"]
+        # Each arm's price: what the lit frame spends that the arm does not (ms, per pass).
+        deltas = {}
+        for arm, data in results.items():
+            if arm == "lit":
+                continue
+            deltas[arm] = {k: lit["passes"][k] - data["passes"][k] for k in lit["passes"] if k in data["passes"]}
+            deltas[arm]["frame_gpu_ms"] = lit["frame_gpu_ms"] - data["frame_gpu_ms"]
+        summary["lit_minus_arm_ms"] = deltas
+    if marched:
+        summary["marched"] = marched
+    if failed:
+        summary["failed"] = failed
     (out / "light.json").write_text(json.dumps(summary, indent=2) + "\n")
     return summary
 
 
-def main():
-    out = Path(sys.argv[2]).resolve()
+def arm_names(value):
+    arms = tuple(name.strip() for name in value.split(","))
+    for arm in arms:
+        if arm not in ARMS:
+            raise argparse.ArgumentTypeError(f"unknown arm {arm!r}; choose from {', '.join(ARMS)}")
+    if len(set(arms)) != len(arms):
+        raise argparse.ArgumentTypeError("each arm may appear only once")
+    return arms
+
+
+def arguments(argv):
+    parser = argparse.ArgumentParser(description="the step 4 light split bench")
+    parser.add_argument("stage", choices=("build", "ready", "run", "reduce"))
+    parser.add_argument("out")
+    parser.add_argument("--binary", help="the hosted_vram to run (default OUT/hosted_vram, from `build`)")
+    parser.add_argument("--save", default=str(SAVE), help="the World 5 save")
+    parser.add_argument("--fixture", help="a tree holding art/, assets/ and config/ to run in "
+                        "(default OUT/fixture, linked to this checkout's)")
+    parser.add_argument("--settle-factor", type=float, default=1.0, help="every arm's settle times this (>= 1)")
+    parser.add_argument("--allow-march", action="store_true", help="report a marched sun instead of refusing it")
+    parser.add_argument("--keep-going", action="store_true", help="run every arm even if one dies; reduce lists it")
+    parser.add_argument("--gpu-snapshots", action="store_true", help="nvidia-smi before and after each arm")
+    parser.add_argument("--arms", type=arm_names, default=os.environ.get("STEP4_LIGHT_ARMS") or DEFAULT_ARMS,
+                        help=f"comma-separated arms for run and reduce (default: {','.join(DEFAULT_ARMS)})")
+    return parser.parse_args(argv)
+
+
+def main(argv=None):
+    args = arguments(sys.argv[1:] if argv is None else argv)
+    out = Path(args.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
-    stage = sys.argv[1]
-    if stage == "build":
+    binary = Path(args.binary).resolve() if args.binary else out / BINARY
+    save = Path(args.save)
+    fixture = Path(args.fixture).resolve() if args.fixture else None
+    settle_for(next(iter(ARMS)), args.settle_factor)   # refuse a bad factor before anything runs
+    if args.stage == "build":
         build(out)
-    elif stage == "ready":
-        assert SAVE.is_dir() and (out / BINARY).is_file()
-    elif stage == "run":
-        fixture = out / "fixture"
-        fixture.mkdir(exist_ok=True)
-        for name, source in (("art", primary() / "art"), ("assets", ROOT / "assets"), ("config", ROOT / "config")):
-            if not (fixture / name).exists():
-                (fixture / name).symlink_to(source, target_is_directory=True)
-        paths = configs(out)
-        for arm in ARMS:
-            measure(out, arm, paths[arm], fixture)
-        reduce(out)
-    elif stage == "reduce":
-        reduce(out)
-    else:
-        raise ValueError(stage)
+    elif args.stage == "ready":
+        assert save.is_dir(), f"no save at {save}"
+        assert binary.is_file(), f"no binary at {binary}"
+        if fixture:
+            missing = [name for name in ("art", "assets", "config") if not (fixture / name).is_dir()]
+            assert not missing, f"{fixture} lacks {', '.join(missing)}"
+        print(f"ready: {binary} on the {CARD} ({ENV['MESA_VK_DEVICE_SELECT']}), save {save}, {WIDTH}x{HEIGHT}")
+    elif args.stage == "run":
+        if fixture is None:
+            fixture = out / "fixture"
+            fixture.mkdir(exist_ok=True)
+            for name, source in (("art", primary() / "art"), ("assets", ROOT / "assets"), ("config", ROOT / "config")):
+                if not (fixture / name).exists():
+                    (fixture / name).symlink_to(source, target_is_directory=True)
+        paths = configs(out, args.arms)
+        for arm in args.arms:
+            measure(out, arm, paths[arm], fixture, binary, save, args.settle_factor, args.keep_going, args.gpu_snapshots)
+        reduce(out, allow_march=args.allow_march, arms=args.arms)
+    elif args.stage == "reduce":
+        reduce(out, allow_march=args.allow_march, arms=args.arms)
 
 
 if __name__ == "__main__":

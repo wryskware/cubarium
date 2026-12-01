@@ -66,6 +66,16 @@ use super::prepared::{Handover, PackSide, Prep, PrepCtx, Refused, StandAsk};
 // still beside main's).
 #[cfg(test)]
 thread_local!(static NO_FEED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+
+/// Whether a live world installed on this thread opens the GPU world (RENDER-FEED): always
+/// in the app. The install asks it, and so does the warm-up (WARM-KEY: its render core is
+/// built for the fed world's key, [`super::warm::start`]).
+pub(super) fn live_worlds_fed() -> bool {
+    #[cfg(test)]
+    return !NO_FEED.with(|c| c.get());
+    #[cfg(not(test))]
+    true
+}
 use crate::voxel::effects::ParticleLevel;
 use crate::voxel::figure::{AnimalDraw, EnvPins, FigureMotion, FigurePick};
 use crate::voxel::project::Projection;
@@ -83,6 +93,10 @@ use plan_view::PlanView;
 #[path = "free_cam.rs"]
 pub mod free_cam;
 use free_cam::{Collide, FreeFlight, FreeRig, SurfaceHit};
+
+/// PRESENT-PACE: when the presenter begins a picture, and what it waits for.
+#[path = "pace.rs"]
+mod pace;
 
 #[path = "warm_progress.rs"]
 mod warm_progress;
@@ -276,6 +290,15 @@ impl<T> Mailbox<T> {
 /// window is never lost) and the copy is paid only for a snapshot that will be packed. The
 /// pack thread takes the posted snapshot, packs it, and gives its buffer back to be filled
 /// again. A snapshot is owned by one side at a time: the pack never reads one being filled.
+///
+/// APP-POST: **every buffer given back is kept** (at most [`PackLane::SPARES`]), and the loop
+/// claims the one given back last, the newest fill. A pack that finished before the loop
+/// claimed the buffer before it used to replace that buffer, so the loop's next claim, while
+/// the pack held the only other one, made a new buffer and copied the scene whole (on World 5,
+/// 22 ms of ground and 5 of stands against about 2 each by the change list, on 6-25% of
+/// posts). Only buffers move: what is filled, posted and
+/// packed, and when, is as before. A buffer is made only while none is spare and none is
+/// posted, so the pack holds the only other one: there are never more than two.
 pub struct PackLane<S> {
     state: Mutex<Lane<S>>,
     moved: Condvar,
@@ -283,7 +306,8 @@ pub struct PackLane<S> {
 
 struct Lane<S> {
     posted: Option<S>,
-    spare: Option<S>,
+    /// Buffers given back, oldest first.
+    spare: Vec<S>,
     quit: bool,
     /// RB-UNTANGLE-3: the pack thread has work besides a snapshot ([`PackLane::poke`]).
     poked: bool,
@@ -291,21 +315,32 @@ struct Lane<S> {
 
 impl<S> Default for PackLane<S> {
     fn default() -> Self {
-        PackLane { state: Mutex::new(Lane { posted: None, spare: None, quit: false, poked: false }), moved: Condvar::new() }
+        PackLane { state: Mutex::new(Lane { posted: None, spare: Vec::new(), quit: false, poked: false }), moved: Condvar::new() }
     }
 }
 
 impl<S> PackLane<S> {
+    /// The most buffers kept spare (a bound; two is all the lane ever makes).
+    pub const SPARES: usize = 2;
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Lane<S>> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// The copier's turn: while the slot is free, `Some` of a spent buffer to fill again
-    /// (or `None` inside: make one); `None` while a posted snapshot still waits, or after
-    /// [`PackLane::quit`].
+    /// (the one given back last), or `None` inside: make one; `None` while a posted snapshot
+    /// still waits, or after [`PackLane::quit`].
     pub fn claim(&self) -> Option<Option<S>> {
         let mut l = self.lock();
-        (!l.quit && l.posted.is_none()).then(|| l.spare.take())
+        (!l.quit && l.posted.is_none()).then(|| l.spare.pop())
+    }
+
+    /// Keep a buffer given back (the oldest goes past [`PackLane::SPARES`]).
+    fn keep(l: &mut Lane<S>, s: S) {
+        l.spare.push(s);
+        if l.spare.len() > Self::SPARES {
+            l.spare.remove(0);
+        }
     }
 
     /// Hand a filled snapshot to the pack thread. False after [`PackLane::quit`].
@@ -332,7 +367,7 @@ impl<S> PackLane<S> {
             }
             if let Some(s) = l.posted.take() {
                 if let Some(old) = held.replace(s) {
-                    l.spare = Some(old);
+                    Self::keep(&mut l, old);
                 }
                 l.poked = false;
                 return true;
@@ -358,7 +393,7 @@ impl<S> PackLane<S> {
 
     /// A snapshot packed (or of a world no longer shown): its buffer back for the copier.
     pub fn done(&self, s: S) {
-        self.lock().spare = Some(s);
+        Self::keep(&mut self.lock(), s);
     }
 
     /// Stop: the pack thread's wait returns false, and nothing more is posted.
@@ -790,6 +825,10 @@ pub struct HostedStats {
     /// RB-PACK: each pack phase's cumulative ms over the published packs, when the laps are
     /// on ([`crate::sink::gpu::pack_timer`]); `#` names are cumulative counts.
     pub pack_laps: PackLaps,
+    /// APP-POST: the loop hook's period by part, cumulative ms (`hook ...` the hook's own
+    /// steps, every period that posted or copied; the rest the snapshot fill's parts, over
+    /// `snapshots`), when the laps are on ([`crate::sink::gpu::pack_timer`]).
+    pub post_laps: PackLaps,
     /// RF-SWITCH 4b (plan §7, the bench's keys; measurement only). The session post's
     /// producer (water and pore records) ms over `producers` posts (the post itself is
     /// `snapshot_ms` over `snapshots`); the encoder's ms on the pack thread (the fed
@@ -931,12 +970,13 @@ impl PackLaps {
 /// sky and sun, its figures alone and its bloom. FREE-WATER: then the free water's parts: its
 /// build, its raster alone, its every-pixel shade (with the copies of the core's images) and
 /// its pass over the listed pixels (their sum is `free_water`).
-pub const PASS_NAMES: [&str; 29] = [
+pub const PASS_NAMES: [&str; 30] = [
     "fixed_upload", "fixed_world", "fixed_present", "fixed_walk", "fixed_plants", "fixed_after_walk",
     "fixed_weather", "free_primary", "free_raster", "free_shade", "free_extra", "free_water", "free_flag",
     "free_refine", "free_plants", "free_figures", "free_atmos", "free_particles", "free_bloom",
     "free_resolve", "free_particle_prep_cpu", "free_particle_upload_cpu", "fixed_sky_sun", "fixed_figures",
     "fixed_bloom", "free_water_build", "free_water_raster", "free_water_shade", "free_water_extra",
+    "free_figure_cube_sun",
 ];
 
 /// STEP4-MEASURE: [`HostedStats::plant_passes`]' names: of `free_plants`, the visibility pass
@@ -1327,6 +1367,21 @@ struct Shared {
     /// read or kept while no one asks.
     count_ask: AtomicBool,
     counts: Mutex<Option<cubarium_gpu::wgpu_backend::render_core::WorkCounts>>,
+    /// PRESENT-PACE: what the presenter sleeps on between passes when no frame of its own is
+    /// on the GPU: rung by the handoff when a slot comes free, and by a shutdown.
+    bell: Arc<cubarium_gpu::handoff::Bell>,
+    #[cfg(test)]
+    wait_probe: Mutex<Option<present_pace_independent::WaitProbe>>,
+}
+
+/// PRESENT-PACE: what one presenter pass did: what it did with a due picture (`None`: no
+/// world, or not due) and the oldest frame it has in flight (its tag and submission, on its
+/// device), which the presenter waits on.
+#[derive(Default)]
+struct Pass {
+    camera: Option<(u64, bool)>,
+    tried: Option<pace::Try>,
+    oldest: Option<(u64, wgpu::SubmissionIndex, Arc<cubarium_gpu::Gpu>)>,
 }
 
 /// A device, a world layout and the effect switches to compile the render core for.
@@ -1475,6 +1530,9 @@ impl Shared {
         // so does the pack thread waiting for a snapshot (one mid-pack finishes it first).
         STAGE_TURNS.wake();
         self.lane.quit();
+        // PRESENT-PACE: the presenter sleeping on the bell looks at the flag now; one in its
+        // GPU wait looks within a period.
+        self.bell.ring();
         self.pose_worker.lock().unwrap_or_else(|e| e.into_inner()).take();
         let threads = std::mem::take(&mut *self.threads.lock().unwrap_or_else(|e| e.into_inner()));
         for t in &threads {
@@ -1624,8 +1682,8 @@ impl Shared {
             }
         }
         // The presenter adopts it at its next frame: wake it now rather than at its period.
-        if let Some(t) = self.threads.lock().ok().and_then(|t| t.first().map(|h| h.thread().clone())) {
-            t.unpark();
+        if published {
+            self.bell.ring();
         }
         packed
     }
@@ -1641,9 +1699,7 @@ impl Shared {
             let generation = side.generation;
             drop(guard);
             self.handover.publish_whole(generation, w);
-            if let Some(t) = self.threads.lock().ok().and_then(|t| t.first().map(|h| h.thread().clone())) {
-                t.unpark();
-            }
+            self.bell.ring();
         }
     }
 
@@ -1680,7 +1736,13 @@ impl Shared {
     }
 
     fn apply_poses(&self, st: &mut SinkState) {
-        let samples = self.poses.lock().unwrap_or_else(|e| e.into_inner()).after(st.generation, st.poses.sequence());
+        let samples = {
+            let mut poses = self.poses.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(track) = &st.sink.figure_track {
+                poses.note_drawn(st.generation, track);
+            }
+            poses.after(st.generation, st.poses.sequence())
+        };
         for sample in samples.into_iter().flatten() {
             let sink = &mut st.sink;
             let Some(track) = &mut sink.figure_track else { return };
@@ -1698,7 +1760,7 @@ impl Shared {
                 if sink.renderer.world_inputs().is_some() { return; }
             }
             sink.feed_figures = Some((sample.models.clone(), sample.revision));
-            track.push(sample.tick, &sample.specs, sample.sim_s);
+            sample.play(track);
             sink.figure_tick = None;
             sink.packer.fine_animals.clone_from(&sample.fine);
             if let Some(feed) = &mut sink.feed_world {
@@ -1798,10 +1860,12 @@ impl Shared {
         }
     }
 
-    /// Resolve `[water]` for the free camera. Report invalid settings and fall back
-    /// to traced water. The fixed view and cube never use this look.
-    fn free_water(&self) -> CoreLook {
+    /// Resolve the presentation config for the free camera.
+    fn free_look(&self) -> CoreLook {
         let mut look = free_cam::app_look();
+        if self.cfg.light.figure_sun_per_cube {
+            look.figure_sun = cubarium_gpu::wgpu_backend::render_core::FigureSun::PerCube;
+        }
         if let Err(e) = self.cfg.water.apply(&mut look) {
             eprintln!("cubarium: [water]: {e:#}; the free camera draws today's water");
         }
@@ -1827,8 +1891,9 @@ impl Shared {
     }
 
     /// One pass of the presenter: hand back finished frames, and draw a new one if one is
-    /// due and the picture would change. Returns whether frames are in flight.
-    fn present(&self, due: bool) -> Result<bool> {
+    /// due and the picture would change. Returns what it did with the picture and the
+    /// oldest frame still in flight ([`Pass`]).
+    fn present(&self, due: bool) -> Result<Pass> {
         let waiting = Instant::now();
         let mut guard = self.sink.lock().map_err(|_| anyhow::anyhow!("the renderer's lock is poisoned"))?;
         let wait_ms = waiting.elapsed().as_secs_f64() * 1e3;
@@ -1837,7 +1902,7 @@ impl Shared {
             s.present_calls += 1;
         }
         meter_event("present", wait_ms, 0.0);
-        let Some(st) = guard.as_mut() else { return Ok(false) };
+        let Some(st) = guard.as_mut() else { return Ok(Pass::default()) };
         self.apply_particles(&mut st.sink);
         // RB-UNTANGLE: the newest prepared world, at this frame boundary.
         self.adopt_ready(st);
@@ -1851,11 +1916,7 @@ impl Shared {
         }
         // FRAME-HANDOFF: both read-back rings hand frames over where the app asked for it.
         let handoff = self.handoff.lock().ok().and_then(|h| h.clone());
-        // The strip ring exists only once a strip is drawn (STRIP-LAZY); each pass sets it again.
-        if let Some(ring) = st.ring.as_mut() {
-            ring.set_handoff(handoff.clone());
-        }
-        st.free_flight.set_handoff(handoff);
+        st.free_flight.set_handoff(handoff.clone());
         // Finished frames, oldest first.
         let mut out = Vec::new();
         let mut copy_ms = 0.0;
@@ -1908,7 +1969,7 @@ impl Shared {
             && let Ok(mut c) = self.controls.lock()
             && c.free.is_none()
         {
-            c.free = Some(FreeState::fresh(self.options.screen, self.free_water()));
+            c.free = Some(FreeState::fresh(self.options.screen, self.free_look()));
         }
         let free_asked = self.controls.lock().is_ok_and(|c| c.free.is_some());
         // The render core's pipelines (RCG-WARM): compiled off the frame path, from when a
@@ -1947,30 +2008,27 @@ impl Shared {
             // Finished frames first (every pass, due or not), then a new one when due.
             let mut frames = Vec::new();
             self.free_deliver(st, false, &mut frames)?;
+            // PRESENT-PACE: handed over before the next frame is begun, not after it: the app
+            // has them a submit sooner, and a frame they replace unseen gives its handoff slot
+            // back for the frame begun now.
+            let ticket = st.warm_ticket;
+            let camera = Some((st.generation, true));
+            self.post_frames(std::mem::take(&mut frames), ticket);
+            let mut tried = None;
             if due && st.ready {
                 st.free_held = true;
-                self.present_free(st, &mut frames)?;
+                tried = Some(self.present_free(st, &mut frames)?);
             }
-            let busy = st.free_flight.in_flight() > 0;
-            let ticket = st.warm_ticket;
+            let oldest = st.free_flight.oldest().map(|(tag, at)| (tag, at, gpu.clone()));
             drop(guard);
-            for f in frames {
-                let old = self.mailbox.post(f);
-                self.warm_progress.finish(ticket);
-                if let Some(old) = old
-                    && let Ok(mut s) = self.spare.lock()
-                    && s.len() < 4
-                {
-                    s.push(old.rgba);
-                }
-            }
-            return Ok(busy);
+            self.post_frames(frames, ticket);
+            return Ok(Pass { tried, oldest, camera });
         }
         // There is no fixed picture to show while the core is warming (a torus, or a renderer
         // drawing through the core only): no frame of this world is handed over before the
         // core's first, so the app's loading screen waits for that one.
         if core_only {
-            return Ok(false);
+            return Ok(Pass::default());
         }
         if st.free_held {
             // Off the free camera: its frames still in flight are not shown, and what the core
@@ -2030,7 +2088,17 @@ impl Shared {
         if due && st.ready && st.ring.is_none() {
             st.ring = Some(ReadbackRing::new(&gpu, st.sink.renderer.raster_size(), RING)?);
         }
-        if due && st.ready && st.ring.as_ref().is_some_and(|ring| ring.can_submit_source(&st.sink.renderer)) {
+        let mut tried = due.then_some(pace::Try::Idle);
+        if due && st.ready {
+            let ring = st.ring.as_mut().expect("ready fixed camera has a ring");
+            ring.set_handoff(handoff);
+            if ring.in_flight() >= RING || st.sink.renderer.frames_in_flight() >= st.sink.renderer.frame_capacity() {
+                tried = Some(pace::Try::FlightFull);
+            } else if !ring.can_submit() {
+                tried = Some(pace::Try::Refused);
+            }
+        }
+        if due && st.ready && tried == Some(pace::Try::Idle) {
             let view_x = self.controls.lock().map_or(0, |c| c.view_x);
             let figures = st.sink.figures_on();
             let (highlight, motion) = self.apply_figure_controls(st);
@@ -2070,6 +2138,7 @@ impl Shared {
                 let carries = st.sink.renderer.waiting_carried().is_some();
                 st.sink.feed_frame(carries)?;
                 if st.ring.as_mut().unwrap().submit_source(&gpu, &mut st.sink.renderer, (), tag)? {
+                    tried = Some(pace::Try::Began);
                     // APP-CACHE: what this frame compiled reaches the disk even on a kill.
                     warm::save_soon(&gpu, "a hosted frame");
                     st.sink.frames += 1;
@@ -2096,10 +2165,13 @@ impl Shared {
                     if let Ok(mut s) = self.stats.lock() {
                         s.record_ms += at.elapsed().as_secs_f64() * 1e3;
                     }
+                } else {
+                    tried = Some(pace::Try::Refused);
                 }
             }
         }
-        let busy = st.ring.as_ref().is_some_and(|ring| ring.in_flight() > 0);
+        let camera = Some((st.generation, false));
+        let oldest = st.ring.as_ref().and_then(|ring| ring.oldest()).map(|(tag, at)| (tag, at, gpu.clone()));
         let ticket = st.warm_ticket;
         drop(guard);
         if let Ok(mut s) = self.stats.lock() {
@@ -2117,7 +2189,14 @@ impl Shared {
             }
             s.frames += out.len() as u64;
         }
-        for f in out {
+        self.post_frames(out, ticket);
+        Ok(Pass { tried, oldest, camera })
+    }
+
+    /// Frames finished, oldest first, into the mailbox (the newest wins; a replaced one's
+    /// buffer is kept for reuse, and its handoff slot, never shown, comes free).
+    fn post_frames(&self, frames: Vec<HostedFrame>, ticket: Ticket) {
+        for f in frames {
             let old = self.mailbox.post(f);
             self.warm_progress.finish(ticket);
             if let Some(old) = old
@@ -2127,7 +2206,6 @@ impl Shared {
                 s.push(old.rgba);
             }
         }
-        Ok(busy)
     }
 }
 
@@ -2214,6 +2292,7 @@ impl Shared {
                     for (acc, ms) in s.passes[25..].iter_mut().zip(water) {
                         *acc += ms;
                     }
+                    s.passes[29] += t.figure_cube_sun;
                     let plants = [t.plant_vis, t.plant_cull, t.plant_plan, t.plant_jobs, t.plant_shade];
                     for (acc, ms) in s.plant_passes.iter_mut().zip(plants) {
                         *acc += ms;
@@ -2266,7 +2345,7 @@ impl Shared {
     /// read back asynchronously, handed over by [`Self::free_deliver`] a pass or so later;
     /// at once into `out` when the fallback is on); then pick under the cursor when it moved
     /// or the picture changed.
-    fn present_free(&self, st: &mut SinkState, out: &mut Vec<HostedFrame>) -> Result<()> {
+    fn present_free(&self, st: &mut SinkState, out: &mut Vec<HostedFrame>) -> Result<pace::Try> {
         let now = Instant::now();
         // The world's laps (x round, z round on a torus): the rig keeps its focus on the first.
         let wraps = {
@@ -2282,9 +2361,9 @@ impl Shared {
         let elevation = today_elevation(&st.overview);
         let params = st.sink.renderer.params();
         let fs = {
-            let Ok(mut c) = self.controls.lock() else { return Ok(()) };
+            let Ok(mut c) = self.controls.lock() else { return Ok(pace::Try::Idle) };
             let Controls { free, plan, .. } = &mut *c;
-            let Some(fs) = free.as_mut() else { return Ok(()) };
+            let Some(fs) = free.as_mut() else { return Ok(pace::Try::Idle) };
             fs.elevation_deg = elevation;
             if fs.rig.is_none() {
                 let mut rig = FreeRig::new(framing.flatten().unwrap_or_else(|| {
@@ -2326,7 +2405,7 @@ impl Shared {
         if let Ok(mut s) = self.stats.lock() {
             s.free_fit_step = st.free_flight.fit.step() as u32;
         }
-        let Some(plan) = plan else { return Ok(()) };
+        let Some(plan) = plan else { return Ok(pace::Try::Idle) };
         let size = plan.size;
         if size != fs.drawn
             && let Ok(mut c) = self.controls.lock()
@@ -2366,6 +2445,7 @@ impl Shared {
         // still going up in slices, keep the frames coming (a still camera on a paused world
         // included) until they are in.
         let owed_work = st.sink.mesh_work_pending() || st.sink.renderer.slicing() || st.sink.feed_owed();
+        let mut tried = pace::Try::Idle;
         if st.free_drawn != Some(key) || fine_fading || owed_work {
             let upload = st.free_uploaded != Some(version);
             let lit = !st.sink.light_pending() && !st.sink.light_fading();
@@ -2395,14 +2475,28 @@ impl Shared {
             let bytes_before = st.sink.renderer.upload_totals().0;
             let creates = meter_on().then(|| st.sink.gpu.creation_counts());
             // STEP4-MEASURE: a tool's counted frame (nothing happens unless one asked).
-            let counting = self.count_ask.load(Ordering::SeqCst) && st.sink.free_set_counting(true);
+            // COUNT-LOAD: asked before a new world's first frame, that frame (which makes the
+            // core) counts; the request is answered only by a frame read back, never dropped.
+            let counting = self.count_ask.load(Ordering::SeqCst);
+            if counting {
+                st.sink.free_set_counting(true);
+            }
             let sub = st.sink.free_submit(&mut st.free_flight, &cam.view(size), fs.look, size, upload, meta)?;
-            if counting && sub.submitted {
-                let counts = st.sink.free_work_counts()?;
+            tried = if !sub.refused {
+                pace::Try::Began
+            } else if st.free_flight.in_flight() >= free_cam::FREE_RING {
+                pace::Try::FlightFull
+            } else {
+                pace::Try::Refused
+            };
+            if counting
+                && sub.submitted
+                && let Some(counts) = st.sink.free_work_counts()?
+            {
                 st.sink.free_set_counting(false);
                 self.count_ask.store(false, Ordering::SeqCst);
                 if let Ok(mut c) = self.counts.lock() {
-                    *c = counts;
+                    *c = Some(counts);
                 }
             }
             // APP-STALL: the submit's CPU parts (its uploads include the GPU world's frame).
@@ -2513,7 +2607,7 @@ impl Shared {
                 }
             }
         }
-        Ok(())
+        Ok(tried)
     }
 
     /// The free camera that starts where today's view looks (`today`: the app's camera).
@@ -2637,25 +2731,29 @@ fn spawn_on(shared: &Arc<Shared>, name: &str, work: impl FnOnce(&Arc<Shared>) + 
     true
 }
 
+/// The presenter: a pass (hand back finished frames; begin a picture when due), then a
+/// bounded wait for what lets the next pass do something (PRESENT-PACE, `pace.rs`): the
+/// oldest frame in flight finishing on the GPU, or the bell (a handoff slot free, a
+/// shutdown), or the next start a period after the last, or (a picture due and refused, or
+/// nothing to draw) one period. Never a poll, and never longer than a period.
 fn presenter_main(shared: Arc<Shared>) {
-    let period = Duration::from_secs_f64(1.0 / shared.options.fps.clamp(1.0, 1000.0));
-    let mut next = Instant::now();
+    let mut pace = pace::Pace::of_fps(shared.options.fps);
     while !shared.quit.load(Ordering::Relaxed) {
-        let now = Instant::now();
-        let due = now >= next;
-        if due {
-            next += period;
-            if next < now {
-                next = now + period;
-            }
-        }
-        let busy = match shared.present(due) {
-            Ok(b) => b,
+        // Counted before the pass: a slot freed during it wakes the wait at once.
+        let seen = shared.bell.count();
+        let at = Instant::now();
+        let due = pace.due(at);
+        let pass = match shared.present(due) {
+            Ok(pass) => pass,
             Err(e) => {
                 shared.fail(e);
-                false
+                Pass::default()
             }
         };
+        let tried = due.then(|| pass.tried.unwrap_or(pace::Try::Idle));
+        if let Some(t) = tried {
+            pace.tried(at, t);
+        }
         // The render core's pipelines the presenter claimed, compiled beside it (RCG-WARM).
         if let Some((gpu, layout, params)) = shared.core_job.lock().ok().and_then(|mut j| j.take()) {
             let (l, p) = (layout.clone(), params);
@@ -2663,10 +2761,22 @@ fn presenter_main(shared: Arc<Shared>) {
                 warm::release_core(&layout, &params);
             }
         }
-        // Poll finished frames often; otherwise sleep to the next frame. Parked, not slept,
-        // so a shutdown's unpark ends the wait at once.
-        let until = next.saturating_duration_since(Instant::now());
-        std::thread::park_timeout(if busy { until.min(Duration::from_micros(500)) } else { until.min(period) });
+        if shared.quit.load(Ordering::Relaxed) {
+            break;
+        }
+        pace.set_camera(pass.camera);
+        let wait = pace.wait(Instant::now(), tried, pass.oldest.as_ref().map(|o| o.0));
+        #[cfg(test)]
+        present_pace_independent::at_wait(&shared, &pass, wait);
+        if let (pace::Wait::Frame { tag, until }, Some((_, submission, gpu))) = (wait, pass.oldest) {
+            // The GPU's own wait (its callbacks run here, as a poll's would). Finished: the
+            // next pass hands it back. A deadline, or a device lost: the bell, to the deadline.
+            if let Ok(true) = gpu.wait_until(submission, until) {
+                pace.finished(tag);
+                continue;
+            }
+        }
+        shared.bell.wait_past(seen, wait.until());
     }
 }
 
@@ -2682,12 +2792,18 @@ fn pack_main(shared: &Arc<Shared>) {
         let Some(snap) = held.as_mut() else { continue };
         retry = match shared.pack_snapshot(snap, &mut solid) {
             Packed::Done | Packed::Stale => {
-                if let Some(s) = held.take() {
+                if let Some(mut s) = held.take() {
+                    s.release_scene();
                     shared.lane.done(s);
                 }
                 None
             }
-            Packed::AwaitingLight => Some(RESTAGE_EVERY),
+            Packed::AwaitingLight => {
+                if crate::sink::gpu::pack_timer::enabled() && let Ok(mut s) = shared.stats.lock() {
+                    s.post_laps.add(&[("#pack awaiting light", 1.0)]);
+                }
+                Some(RESTAGE_EVERY)
+            }
         };
     }
 }
@@ -2734,6 +2850,10 @@ impl Hosted {
     /// Read the presentation config and start the presenter (it draws nothing until a world
     /// is given).
     pub fn new(options: HostedOptions) -> Result<Hosted> {
+        Self::with_placement(options, cubarium_session::HostedCpus::current(super::WORKER_RESERVE))
+    }
+
+    pub fn with_placement(options: HostedOptions, placement: cubarium_session::HostedCpus) -> Result<Hosted> {
         let mut cfg = load_config(&options.config)
             .with_context(|| format!("the presentation config {}", options.config.display()))?;
         let pins = cfg.figures.apply_env_overrides()?;
@@ -2793,12 +2913,18 @@ impl Hosted {
             resend_planes: AtomicBool::new(false),
             count_ask: AtomicBool::new(false),
             counts: Mutex::new(None),
+            bell: Arc::default(),
+            #[cfg(test)]
+            wait_probe: Mutex::default(),
         });
         let presenter = {
             let shared = shared.clone();
             std::thread::Builder::new()
                 .name("cubarium-hosted-presenter".into())
-                .spawn(move || presenter_main(shared))
+                .spawn(move || {
+                    placement.place_presenter();
+                    presenter_main(shared);
+                })
                 .context("spawning the presenter")?
         };
         shared.threads.lock().unwrap_or_else(|e| e.into_inner()).push(presenter);
@@ -2824,6 +2950,7 @@ impl Hosted {
             feed: super::feed::FieldFeed::new(super::feed::shared_pool()),
             generation: 0,
             fed: false,
+            ran: false,
         })
     }
 
@@ -2895,8 +3022,16 @@ impl Hosted {
     /// FRAME-HANDOFF: hand frames over through `handoff` from the next frame on (`None`: read
     /// them back, the default).
     pub fn set_handoff(&self, handoff: Option<Arc<dyn cubarium_gpu::handoff::FrameHandoff>>) {
+        // PRESENT-PACE: a slot coming free wakes a presenter refused for want of one.
+        if let Some(h) = &handoff {
+            h.set_bell(Some(self.shared.bell.clone()));
+        }
         if let Ok(mut h) = self.shared.handoff.lock() {
+            let replaced = h.as_ref().is_some_and(|old| handoff.as_ref().is_none_or(|new| !Arc::ptr_eq(old, new)));
             *h = handoff;
+            if replaced {
+                self.shared.bell.ring();
+            }
         }
     }
 
@@ -2962,16 +3097,14 @@ impl Hosted {
     pub fn set_free(&self, on: bool) {
         if let Ok(mut c) = self.shared.controls.lock() {
             match (on, &mut c.free) {
-                (true, None) => c.free = Some(FreeState::fresh(self.shared.options.screen, self.shared.free_water())),
+                (true, None) => c.free = Some(FreeState::fresh(self.shared.options.screen, self.shared.free_look())),
                 // A torus world has no fixed view (WRAP-APP), nor any world of a renderer
                 // drawing through the core only (APP-LOCKED-ORTHO): the free camera stays.
                 (false, Some(_)) if self.free_only() => {}
                 (false, Some(_)) => c.free = None,
-                _ => {}
+                _ => return,
             }
-        }
-        if let Some(t) = self.shared.threads.lock().ok().and_then(|t| t.first().map(|t| t.thread().clone())) {
-            t.unpark();
+            self.shared.bell.ring();
         }
     }
 
@@ -3524,6 +3657,17 @@ impl Hosted {
         Ok(Some(([p.width, p.height, p.depth], st.sink.staged_tick(), feed.settled(), bytemuck::cast_slice(&texels).to_vec())))
     }
 
+    /// Headless capture only. Keep the installed renderer locked across both arms so
+    /// neither the simulation nor the presentation worker can advance the adopted feed.
+    pub fn replay_plant_visibility(&self, camera: CoreCamera, look: CoreLook, size: (u32, u32),
+        plant: &str, cull: &str) -> Result<cubarium_gpu::wgpu_backend::render_core::PlantReplay> {
+        let mut guard = self.shared.sink.lock().map_err(|_| anyhow::anyhow!("renderer lock poisoned"))?;
+        let st = guard.as_mut().ok_or_else(|| anyhow::anyhow!("no installed renderer"))?;
+        let sink = &mut st.sink;
+        let (core, _) = sink.core.as_mut().ok_or_else(|| anyhow::anyhow!("no free camera frame"))?;
+        core.replay_plant_visibility(&sink.gpu, &sink.renderer, &camera.view(size), look, size, plant, cull)
+    }
+
     /// The last thing that went wrong, if anything.
     pub fn error(&self) -> Option<String> {
         self.shared.error.lock().ok()?.clone()
@@ -3643,6 +3787,10 @@ struct LiveHook {
     /// RF-SWITCH 4b: the installed world is fed (its pack side packs nothing): posts carry
     /// the scene and the producer's records only ([`SnapshotCopier::fill_scene`]).
     fed: bool,
+    /// EDITOR-VANISH: the world ran (a period stepped it, or found it unpaused) since the
+    /// last snapshot posted. A snapshot posted without it is `still`: its changes were edits
+    /// to a world that does not run, drawn at once ([`PackSnapshot::still`]).
+    ran: bool,
 }
 
 impl LiveHook {
@@ -3678,18 +3826,23 @@ impl LiveHook {
             snap.drop_feed();
         }
         if self.fed {
-            // RF-SWITCH 4b: the scene alone (terrain shared, flora and fauna copied) and the
+            // RF-SWITCH 4b: the scene alone (shared buffers and journalled flora) and the
             // producer's records: no water, pore or soil copy.
-            self.copier.fill_scene(&view, flora.view(), fauna.view(), &mut self.feed, &mut snap);
+            self.copier.fill_live_scene(&view, flora, fauna, &mut self.feed, &mut snap);
         } else {
             self.copier.fill(&view, flora.view(), fauna.view(), &mut snap);
             self.copier.fill_feed(&view, &mut self.feed, &mut snap);
         }
         snap.generation = self.generation;
+        snap.still = !std::mem::take(&mut self.ran);
         let ms = snap.copy_ms();
         let producer_ms = snap.producer_ms();
+        let parts = crate::sink::gpu::pack_timer::enabled().then(|| snap.copy_parts().to_vec());
         self.shared.lane.post(snap);
         if let Ok(mut s) = self.shared.stats.lock() {
+            if let Some(parts) = parts {
+                s.post_laps.add(&parts);
+            }
             s.snapshot_ms += ms;
             s.snapshots += 1;
             s.producer_ms += producer_ms;
@@ -3728,6 +3881,7 @@ impl LoopHook for LiveHook {
         self.shared.pose_worker.lock().unwrap_or_else(|e| e.into_inner()).take();
         self.copier.reset();
         self.fed = false;
+        self.ran = !clock.paused;
         if let Ok(mut c) = self.shared.clock.lock() {
             *c = Clock::still(clock.tick);
         }
@@ -3738,13 +3892,11 @@ impl LoopHook for LiveHook {
                 // RENDER-FEED (RF-SWITCH): the live world's volume is composed on the GPU from
                 // the encoder's lists; its sky baked resident (the pack bakes none). Before the
                 // world is staged, so the pack never waits for a sky plane.
-                #[cfg(test)]
-                let feed = !NO_FEED.with(|c| c.get());
-                #[cfg(not(test))]
-                let feed = true;
-                if feed && let Err(e) = sink.open_feed(&self.shared.cfg, world.config()) {
+                if live_worlds_fed() && let Err(e) = sink.open_feed(&self.shared.cfg, world.config()) {
                     eprintln!("cubarium: the GPU world could not start; the volume goes up from the CPU: {e:#}");
                 }
+                // PRESENT-PACE: its plant revisions step off the presenter.
+                sink.split_feed_revisions();
                 // RENDER-FEED (§4.6): the world's whole lists, made here; the presenter's
                 // renderer starts from them, the pack thread's encoder goes on from them. Made
                 // before the world is staged, so the first pack's style plane is the encoder's
@@ -3841,13 +3993,24 @@ impl LoopHook for LiveHook {
     }
 
     fn period(&mut self, world: &World, flora: &Flora, fauna: &Fauna, moved: bool, clock: HookClock) {
+        let timed = crate::sink::gpu::pack_timer::enabled();
+        let at = Instant::now();
         self.clock(clock);
         self.publish_plan(fauna);
+        let plan_ms = at.elapsed().as_secs_f64() * 1e3;
+        let at = Instant::now();
+        let running = clock.stepped > 0 || !clock.paused;
+        self.ran |= running;
         if moved && let Some(worker) = self.shared.pose_worker.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-            worker.post(self.generation, world.tick(), fauna.view());
+            worker.post(self.generation, world.tick(), fauna.view(), !running);
         }
+        let pose_ms = at.elapsed().as_secs_f64() * 1e3;
         if moved || self.owed {
+            let at = Instant::now();
             self.owed = !self.post(world, flora, fauna);
+            if timed && let Ok(mut s) = self.shared.stats.lock() {
+                s.post_laps.add(&[("hook plan", plan_ms), ("hook poses", pose_ms), ("hook post", at.elapsed().as_secs_f64() * 1e3), ("#hook periods", 1.0)]);
+            }
         }
     }
 
@@ -4074,6 +4237,87 @@ mod tests {
         lane.quit();
         let seen = packer.join().expect("no torn or stale snapshot");
         assert!(seen > 0);
+    }
+
+    /// APP-POST: **a pack that finishes before the loop claims again keeps both buffers**: the
+    /// loop then claims the one packed last (the newest fill), and the next claim, while the
+    /// pack holds that one, gets the other instead of nothing (nothing meant a new buffer,
+    /// filled whole). Two buffers in all, never a third.
+    #[test]
+    fn a_pack_done_before_the_next_claim_keeps_both_buffers_and_the_newest_is_claimed_first() {
+        let lane: PackLane<Vec<u64>> = PackLane::default();
+        let mut held = None;
+        assert_eq!(lane.claim(), Some(None), "no buffer yet: the loop makes the first");
+        assert!(lane.post(vec![1]));
+        assert!(lane.wait(&mut held, None));
+        assert_eq!(lane.claim(), Some(None), "the pack holds the only one: the loop makes the second");
+        assert!(lane.post(vec![2]));
+        lane.done(held.take().unwrap());
+        assert!(lane.wait(&mut held, None));
+        assert_eq!(held, Some(vec![2]));
+        // The pack finishes 2 while 1 is still spare (the loop is stepping).
+        lane.done(held.take().unwrap());
+        assert_eq!(lane.claim(), Some(Some(vec![2])), "the buffer packed last, the newest fill");
+        assert!(lane.post(vec![3]));
+        assert!(lane.wait(&mut held, None));
+        assert_eq!(lane.claim(), Some(Some(vec![1])), "the other buffer, not a new one");
+        assert!(lane.post(vec![4]));
+        // Spares never pile up past the bound, whatever comes back.
+        lane.done(held.take().unwrap());
+        lane.done(vec![9]);
+        lane.done(vec![10]);
+        assert_eq!(lane.lock().spare, vec![vec![9], vec![10]], "the oldest goes past the bound of {}", PackLane::<Vec<u64>>::SPARES);
+        assert!(lane.wait(&mut held, None));
+        assert_eq!(held, Some(vec![4]));
+        assert_eq!(lane.claim(), Some(Some(vec![10])));
+    }
+
+    /// APP-POST: **a slow and uneven pack against a loop that posts whenever the slot is
+    /// free**: every posted version is packed exactly once and in order (the lane never
+    /// displaces a posted snapshot: a busy slot leaves the world owed and the next period posts
+    /// the newer version), the loop never holds more than two buffers, and a quit in the middle
+    /// ends both sides (every wait bounded).
+    #[test]
+    fn under_a_slow_pack_versions_go_in_order_none_posted_is_lost_and_two_buffers_suffice() {
+        let lane = Arc::new(PackLane::<(u64, u64)>::default());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let packer = {
+            let lane = lane.clone();
+            std::thread::spawn(move || {
+                let (mut held, mut packed) = (None, Vec::new());
+                let mut k = 0u64;
+                while lane.wait(&mut held, None) {
+                    let (buffer, version) = held.take().unwrap();
+                    packed.push(version);
+                    // Uneven work: some packs end before the loop's next period, some span
+                    // several (the work, not a wait for readiness).
+                    k += 1;
+                    std::thread::sleep(Duration::from_micros([50, 1500, 200, 4000, 0][(k % 5) as usize]));
+                    lane.done((buffer, version));
+                }
+                let _ = tx.send(packed);
+            })
+        };
+        let (mut made, mut version, mut posted) = (0u64, 0u64, Vec::new());
+        let at = Instant::now();
+        while version < 600 && at.elapsed() < Duration::from_secs(20) {
+            version += 1;
+            if let Some(spare) = lane.claim() {
+                let buffer = spare.map_or_else(|| { made += 1; made }, |(b, _)| b);
+                posted.push(version);
+                lane.post((buffer, version));
+            }
+            std::thread::sleep(Duration::from_micros(700));
+        }
+        lane.quit();
+        let packed = rx.recv_timeout(Duration::from_secs(10)).expect("the pack thread ends after the quit");
+        packer.join().expect("the pack thread");
+        assert!(made <= 2, "{made} buffers made: a third means a buffer was dropped");
+        assert!(packed.windows(2).all(|w| w[0] < w[1]), "versions packed out of order");
+        // Every posted version but possibly the last (the quit may beat its take) was packed.
+        let n = packed.len();
+        assert!(n + 1 >= posted.len() && posted[..n] == packed[..], "a posted version was lost or one never posted packed");
+        assert!(posted.len() < version as usize, "fixture: the slow pack left the world owed at some periods");
     }
 
     fn queued(turns: &StageTurns, n: usize) {
@@ -4641,3 +4885,7 @@ fn meter_pack(ms: f64) {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "present_pace_independent.rs"]
+mod present_pace_independent;

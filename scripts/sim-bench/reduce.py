@@ -13,6 +13,7 @@ beside the plants and animals, so phase sums are not the tick.
 
 import json
 from pathlib import Path
+import shlex
 import sys
 
 MAIN = ["WaterLeg", "FloraStep", "FaunaStep", "Colony", "FaunaSync", "Settle", "Crowns", "Propagate", "Drink"]
@@ -27,13 +28,32 @@ def summary(path):
     return start, warm, end, windows
 
 
+def check_gpu_summary(path, end, ticks):
+    if not end:
+        raise ValueError(f"{path}: missing summary")
+    device = end.get("device") or ""
+    gpu = end.get("gpu", {})
+    if not device.partition(" (")[0].endswith("RTX 5090") or end.get("gpu_off") is not False:
+        raise ValueError(f"{path}: expected an active RTX 5090, got {device!r}, gpu_off={end.get('gpu_off')}")
+    if (ticks <= 0 or end.get("measured_ticks") != ticks or gpu.get("gpu_ticks") != ticks
+            or gpu.get("cpu_ticks") != 0):
+        raise ValueError(f"{path}: expected {ticks} measured GPU ticks, got {end.get('measured_ticks')} "
+                         f"measured, {gpu.get('gpu_ticks')} GPU, {gpu.get('cpu_ticks')} CPU")
+    if gpu.get("gpu_ms", 0) <= 0 or "gpu.follow" not in end.get("phases_ms_per_tick", {}):
+        raise ValueError(f"{path}: missing device timestamps or GPU-LEG CPU clocks")
+
+
 def main():
     out = Path(sys.argv[1])
     manifest = json.loads((out / "manifest.json").read_text())
     host = json.loads((out / "host.json").read_text())
+    gpu = manifest.get("water") == "gpu"
     rows, order = [], []
     for arm in manifest["arms"]:
-        start, warm, end, windows = summary(out / "arms" / f"{arm['name']}.jsonl")
+        path = out / "arms" / f"{arm['name']}.jsonl"
+        start, warm, end, windows = summary(path)
+        if gpu:
+            check_gpu_summary(path, end, manifest["probe"]["ticks"])
         if end is None:
             raise SystemExit(f"{arm['name']}: no summary line")
         order = order or [name for name, _ in end.get("phase_order", [])]
@@ -41,15 +61,23 @@ def main():
     totals = {name for r in rows for name, total in r["end"].get("phase_order", []) if total}
 
     p = manifest["probe"]
+    overrides = []
+    for row in rows:
+        arm = row["arm"]
+        sets = arm.get("sets", [])
+        expected = [assignment.split("=", 1)[0].strip() for assignment in sets]
+        applied = [edit["knob"] for edit in row["end"].get("overrides", [])]
+        if applied != expected:
+            raise SystemExit(f"{arm['name']}: expected override names {expected!r}, got {applied!r}")
+        overrides.append(f"{arm['name']} overrides: " + (shlex.join(sets) if sets else "saved values"))
     head = [
         f"SIM-BENCH {manifest['label']}  host {host['host']} ({host['cpu'].split(':')[-1].strip()}), "
         f"{host['nproc']} logical CPUs; L3 groups: {host['groups']!s}".replace("\n", "; "),
-        f"each arm alone on run-study slot 0 (one L3 group), sim threads {p['threads']} (the app's: an L3 "
-        f"group's 12 less the app's WORKER_RESERVE 4); load avg start {host.get('loadavg_start')} end "
+        f"each arm on run-study slot 0 (one L3 group), sim threads {p['threads']}; load avg start {host.get('loadavg_start')} end "
         f"{host.get('loadavg_end')}",
-        "WATER ON THE CPU in every arm (probe backend=cpu, CUBARIUM_WATER_GPU=off; labd sets it off on every "
-        "task off a GPU lane, and the execution host has no GPU lane). The app on the desktop steps water "
-        "on the 5090: its WaterLeg is not this one.",
+        ("RTX 5090 exclusive timing phase, shared desktop CPU. "
+         "WaterLeg includes the readback wait and excludes biology; device work can overlap biology."
+         if gpu else "WATER ON THE CPU in every arm (backend=cpu, CUBARIUM_WATER_GPU=off)."),
         f"fixture {manifest['save_label']} (tick {rows[0]['start'].get('tick')}, schema 29 save), identical "
         f"bytes for every arm (sha256 checked before and after); warm {p['warm_ticks']} ticks, then "
         f"{p['ticks']} measured ticks in windows of {p['window']}",
@@ -57,10 +85,13 @@ def main():
         "water keeps rising through the window)",
         "probe overlaid from the bench (the commit's own probe lacked tick_ms; the sim is the commit's): "
         + ", ".join(f"{c[:12]}={'yes' if v else 'no'}" for c, v in manifest["overlay"].items()),
+        *overrides,
         "",
     ]
     cols = ["cond", "arm", "commit", "ticks/s", "mean", "p50", "p95", "p99", "max", "n", "first_ms", "warm_ms", "load_s",
             "wet_cells"] + MAIN
+    device_fields = ("gpu_ms", "readback_wait_ms", "upload_ms", "scatter_ms") if gpu else ()
+    cols.extend(device_fields)
     table = []
     for r in rows:
         e, a, tk = r["end"], r["arm"], r["end"].get("tick_ms", {})
@@ -71,16 +102,28 @@ def main():
                      + [str(e.get("measured_ticks")), f"{(r['warm'].get('first_ticks_ms') or [float('nan')])[0]:.0f}",
                         f"{r['warm'].get('warm_ms_per_tick', float('nan')):.1f}",
                         f"{e.get('load_s', float('nan')):.2f}", str(wet)]
-                     + [f"{ph.get(k, 0.0):.2f}" for k in MAIN])
+                     + [f"{ph.get(k, 0.0):.2f}" for k in MAIN] + [f"{e['gpu'][k]:.3f}" for k in device_fields])
     widths = [max(len(c), *(len(t[i]) for t in table)) for i, c in enumerate(cols)]
     fmt = lambda cells: "  ".join(c.rjust(w) for c, w in zip(cells, widths))
     text = head + ["ms per tick (wall); first_ms = the first tick after the load (not in the measured ticks); warm_ms = the warm ticks' mean; phase columns are mean ms/tick of that phase:", fmt(cols)] + [fmt(t) for t in table]
 
+    if gpu:
+        text.extend(["", "Water CPU phases (ms/tick). Follow includes write_journal; weather includes Rain."])
+        phases = [row["end"]["phases_ms_per_tick"] for row in rows]
+        clocks = sorted({k for ph in phases for k in ph if k.startswith("gpu.")})
+        arms = [row["arm"]["name"] for row in rows]
+        widths = [max(len(arm), 8) for arm in arms]
+        text.append(f"{'phase':24}" + "  ".join(a.rjust(w) for a, w in zip(arms, widths)))
+        for k in [*clocks, "Drain", "WaterTable", "Spring", "Outlet"]:
+            text.append(f"{k:24}" + "  ".join(f"{ph.get(k, 0):{w}.3f}" for ph, w in zip(phases, widths)))
+
     # Tip against the mean of the bases, per condition, with the base spread as the noise.
     text += ["", "== tip vs base (base = mean of the two base runs; spread = |base1 - base2|) =="]
-    keys = ["mean", "p50", "p95", "p99", "max", "first_ms"] + MAIN
+    keys = ["mean", "p50", "p95", "p99", "max", "first_ms"] + MAIN + list(device_fields)
 
     def value(r, k):
+        if k in device_fields:
+            return r["end"]["gpu"][k]
         if k == "mean":
             return r["end"]["ms_per_tick"]
         if k == "first_ms":
@@ -104,7 +147,9 @@ def main():
                 t = value(tip, k)
                 pct = (t - b) / b * 100 if b else float("nan")
                 text.append(f"  {k:>10}  base {b:9.2f}  spread {spread:7.2f}  tip {t:9.2f}  delta {t - b:+8.2f}  {pct:+6.1f}%")
-    (out / "table.txt").write_text("\n".join(text) + "\n")
+    report = "\n".join(text) + "\n"
+    (out / "table.txt").write_text(report)
+    (out / "summary.txt").write_text(report)
     (out / "table.tsv").write_text("\n".join("\t".join(r) for r in [cols] + table) + "\n")
 
     names = [r["arm"]["name"] for r in rows]

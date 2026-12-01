@@ -56,11 +56,42 @@ pub fn restore(fauna: &mut Fauna, policy: &[Founder]) -> Result<(), String> {
 /// whose bodies no longer stand). A colony payload that does not read or breaks its rules is
 /// an `Err` here, never a panic in
 /// [`crate::Sim::new`]; a refusal installs nothing. Other extensions' bytes stay opaque and
-/// pending. Every tool that loads a layer to step it reads it through this (or [`decode`] /
-/// [`load`], which do).
+/// pending. When the saved world is available, [`decode_fauna_in_world`] also restores
+/// scent on its terrain.
 pub fn decode_fauna(bytes: &[u8]) -> anyhow::Result<Fauna> {
-    let mut fauna = Fauna::load(bytes)?;
+    install_colony(Fauna::load(bytes)?)
+}
+
+/// Read the animal and colony layers with scent ready to sample on the loaded terrain.
+pub fn decode_fauna_in_world(bytes: &[u8], world: &World) -> anyhow::Result<Fauna> {
+    install_colony(Fauna::load_in_world(bytes, world)?)
+}
+
+/// SenseField belongs to the coupled schedule. Like colony state it travels in
+/// the named animal trailer, including through a bare load/save or clone.
+pub(crate) struct AmbientCues;
+
+impl cubarium_voxel_fauna::SaveExt for AmbientCues {
+    fn name(&self) -> &'static str { "ambient_cues" }
+
+    fn save(&self, world: &bevy_ecs::world::World) -> Option<Vec<u8>> {
+        use cubarium_voxel::statecodec::encode;
+        if let Some(field) = world.get_resource::<crate::SenseField>() {
+            return Some(encode(&field.0.snapshot()));
+        }
+        world.get_resource::<cubarium_voxel_fauna::SavedSenses>().map(encode)
+    }
+
+    fn load(&self, world: &mut bevy_ecs::world::World, bytes: &[u8]) -> anyhow::Result<()> {
+        let saved: cubarium_voxel_fauna::SavedSenses = cubarium_voxel::statecodec::decode(bytes)?;
+        world.insert_resource(saved);
+        Ok(())
+    }
+}
+
+fn install_colony(mut fauna: Fauna) -> anyhow::Result<Fauna> {
     cubarium_voxel_colony::install(&mut fauna).map_err(|e| e.context("the animal layer's colony state"))?;
+    fauna.install_save_ext(std::sync::Arc::new(AmbientCues))?;
     Ok(fauna)
 }
 
@@ -68,7 +99,7 @@ pub fn decode_fauna(bytes: &[u8]) -> anyhow::Result<Fauna> {
 pub fn decode(world: &[u8], flora: &[u8], fauna: &[u8], policy: &[Founder]) -> Result<(World, Flora, Fauna), String> {
     let world = World::load(world).map_err(|e| format!("world: {e:#}"))?;
     let flora = cubarium_voxel_flora::snapshot::decode_in_world(flora, &world).map_err(|e| format!("flora: {e:#}"))?;
-    let mut fauna = decode_fauna(fauna).map_err(|e| format!("fauna: {e:#}"))?;
+    let mut fauna = decode_fauna_in_world(fauna, &world).map_err(|e| format!("fauna: {e:#}"))?;
     restore(&mut fauna, policy)?;
     Ok((world, flora, fauna))
 }

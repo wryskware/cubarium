@@ -45,7 +45,7 @@ use crate::{Animal, FaunaCore};
 /// ([`Roster::sync_rows`], [`Roster::side_sync`]).
 #[derive(Resource, Clone, Debug, Default)]
 pub struct Roster {
-    rows: Vec<Animal>,
+    rows: std::sync::Arc<Vec<Animal>>,
     side: SideTable,
     /// The ids a lane wrote side state for with no entity to hold it (a pending spawn's, or a
     /// gone body's), for the barrier's prune.
@@ -55,13 +55,35 @@ pub struct Roster {
 impl Roster {
     /// A frozen view of `rows` (id order) and their side state.
     pub(crate) fn of(rows: Vec<Animal>, side: SideTable) -> Roster {
-        Roster { rows, side, homeless: Vec::new() }
+        Roster { rows: rows.into(), side, homeless: Vec::new() }
     }
 
     /// The rows, to write: **the sync points only** (`crate::ecs`'s gathers), a decode, and the
     /// circadian bail lane's one-row refresh.
     pub(crate) fn sync_rows(&mut self) -> &mut Vec<Animal> {
-        &mut self.rows
+        // APP-TICK: a reader holding the rows makes this a whole clone; timed with the frame
+        // log on (measurement only).
+        if std::sync::Arc::strong_count(&self.rows) > 1 && cubarium_voxel::shared::cow_meter_on() {
+            cubarium_voxel::voxel_spot!("cow.animal_rows", {
+                let _ = std::sync::Arc::make_mut(&mut self.rows);
+            });
+        }
+        std::sync::Arc::make_mut(&mut self.rows)
+    }
+
+    /// A gather replaces every row. When a reader holds the old roster, start empty.
+    pub(crate) fn clear_rows(&mut self) -> &mut Vec<Animal> {
+        if std::sync::Arc::get_mut(&mut self.rows).is_none() {
+            self.rows = std::sync::Arc::new(Vec::with_capacity(self.rows.len()));
+        }
+        let rows = self.sync_rows();
+        rows.clear();
+        rows
+    }
+
+    /// The frozen body rows held for an asynchronous reader.
+    pub fn shared_animals(&self) -> std::sync::Arc<Vec<Animal>> {
+        self.rows.clone()
     }
 
     /// The side projection, read.
@@ -147,6 +169,11 @@ pub(crate) struct Comps<'w> {
     aside: Vec<Comp<'w>>,
     /// Whether the lane may have written a body.
     pub(crate) wrote: bool,
+    /// FAUNA-FLOOR: whether it may have written a body other than by setting bodies aside
+    /// ([`Store::set_aside`]): a row written, removed, kept or added, or a body put back.
+    pub(crate) wrote_rows: bool,
+    /// FAUNA-FLOOR: the ids it set aside (unlisted, their bodies untouched), id order.
+    pub(crate) left: Vec<u64>,
 }
 
 impl<'w> Comps<'w> {
@@ -167,7 +194,7 @@ impl<'w> Comps<'w> {
         }
         rows.sort_unstable_by_key(|c| c.id);
         set.sort_unstable_by_key(|c| c.id);
-        Comps { rows, pending, aside: set, wrote: false }
+        Comps { rows, pending, aside: set, wrote: false, wrote_rows: false, left: Vec::new() }
     }
 }
 
@@ -183,6 +210,7 @@ impl Store for Comps<'_> {
     }
     fn row_mut(&mut self, i: usize) -> &mut Animal {
         self.wrote = true;
+        self.wrote_rows = true;
         let n = self.rows.len();
         match self.rows.get_mut(i) {
             Some(c) => &mut c.body.0,
@@ -191,6 +219,7 @@ impl Store for Comps<'_> {
     }
     fn remove(&mut self, i: usize) -> Animal {
         self.wrote = true;
+        self.wrote_rows = true;
         let n = self.rows.len();
         if i < n {
             let mut c = self.rows.remove(i);
@@ -202,6 +231,7 @@ impl Store for Comps<'_> {
     }
     fn retain(&mut self, keep: &mut dyn FnMut(&Animal) -> bool) {
         self.wrote = true;
+        self.wrote_rows = true;
         self.rows.retain_mut(|c| {
             let k = keep(&c.body.0);
             if !k {
@@ -213,6 +243,7 @@ impl Store for Comps<'_> {
     }
     fn push(&mut self, a: Animal) {
         self.wrote = true;
+        self.wrote_rows = true;
         debug_assert!(
             self.pending.last().map(|p| p.id).or(self.rows.last().map(|c| c.id)).is_none_or(|last| a.id > last),
             "a pending spawn's id rises above every body's"
@@ -226,6 +257,7 @@ impl Store for Comps<'_> {
     }
     fn rows_mut(&mut self) -> Vec<&mut Animal> {
         self.wrote = true;
+        self.wrote_rows = true;
         self.rows.iter_mut().map(|c| &mut c.body.0).chain(self.pending.iter_mut()).collect()
     }
     fn set_aside(&mut self, pick: &dyn Fn(&Animal) -> bool) -> Vec<Animal> {
@@ -239,6 +271,7 @@ impl Store for Comps<'_> {
             if pick(&c.body.0) {
                 c.listed.0 = false;
                 out.push(c.body.0);
+                self.left.push(c.id);
                 self.aside.push(c);
             } else {
                 keep.push(c);
@@ -253,6 +286,7 @@ impl Store for Comps<'_> {
             return;
         }
         self.wrote = true;
+        self.wrote_rows = true;
         for a in back {
             let Ok(k) = self.aside.binary_search_by_key(&a.id, |c| c.id) else {
                 debug_assert!(false, "a body put back that this lane did not hold aside: {}", a.id);
@@ -899,7 +933,7 @@ impl crate::Fauna {
     book_writes!();
 }
 
-crate::memory::owner!(Roster { vectors [rows, homeless] maps [] fields [side] });
+crate::memory::owner!(Roster { vectors [homeless] maps [] fields [rows, side] });
 impl<T: cubarium_voxel::memory::HeapBytes> cubarium_voxel::memory::HeapBytes for Books<T> {
     const HAS_HEAP: bool = T::HAS_HEAP;
     fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {

@@ -223,6 +223,20 @@ pub struct VoxelView<'a> {
     free_journal: Option<&'a crate::water_journal::WaterJournal>,
 }
 
+/// Lets a layer saving independently of the world omit a map invalidated by
+/// a passage edit. The overlap reader shares its live world's revision.
+#[derive(Clone, Debug)]
+pub struct PassageStamp {
+    revision: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    at: u64,
+}
+
+impl PassageStamp {
+    pub fn current(&self) -> bool {
+        self.at == self.revision.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
 impl<'a> VoxelView<'a> {
     /// Runtime world identity and terrain revision for caches of material-derived data.
     /// A clone or decoded world has a fresh identity; a terrain-only view has none.
@@ -235,6 +249,33 @@ impl<'a> VoxelView<'a> {
     /// door. `None` for a terrain-only view, like [`VoxelView::terrain_cache_key`].
     pub fn solid_cache_key(&self) -> Option<(u64, u64)> {
         self.sky_memo.map(|memo| (memo.id, self.solid_version))
+    }
+
+    /// Reconstruct a sampler's old passage geometry for snapshot restoration.
+    /// If the bounded journal has expired, provide a placeholder tagged with
+    /// the expired revision. Its next terrain check must take the whole rebuild.
+    pub fn with_route_terrain<T>(&self, revision: u64, read: impl FnOnce(&VoxelView<'_>) -> T) -> T {
+        if self.solid_version == revision { return read(self); }
+        let mut prior = *self;
+        prior.solid_version = revision;
+        let Some(log) = self.solid_log.filter(|log| log.since(revision).is_some()) else {
+            return read(&prior);
+        };
+        let mut material = self.material.to_vec();
+        log.rewind(revision, &mut material).expect("validated terrain journal");
+        let mut prior = VoxelView::of_terrain(self.config, &material, self.ledger);
+        // Terrain exporters may inspect the standing depth even for an
+        // unlimited wade. The restored mask below owns the historical read.
+        prior.free = self.free;
+        prior.sky_memo = self.sky_memo;
+        prior.solid_version = revision;
+        prior.solid_log = Some(log);
+        read(&prior)
+    }
+
+    /// Watch the passage geometry this view reads, including after the borrow ends.
+    pub fn passage_stamp(&self) -> Option<PassageStamp> {
+        Some(PassageStamp { revision: self.sky_memo?.passage_revision.clone(), at: self.solid_version })
     }
 
     /// The cells whose passage class changed after solid version `v`, oldest first, or `None`
@@ -1267,7 +1308,8 @@ pub struct World {
     /// **Training only, and not state:** how many ticks one water step stands for
     /// ([`World::set_water_every`]). `1` — what every world is built and decoded with — is
     /// the live tick: the water leg every tick at [`crate::DT`]. Not serialized, so no
-    /// snapshot can carry the coarse mode into a live run.
+    /// snapshot can carry the coarse mode into a live run: a run's cadence is one of its
+    /// inputs (like its thread count), and a resume supplies it again.
     pub(crate) water_every: u32,
     /// **A cache, not state:** every cell's [`VoxelView::sky_visibility`] once computed,
     /// for the terrain version it was computed on ([`SkyMemo`]).
@@ -1276,9 +1318,7 @@ pub struct World {
     /// freed with it ([`crate::water::ExchangeScratch`]). Not serialized; a clone starts
     /// without any.
     pub(crate) water_scratch: crate::water::ExchangeScratch,
-    /// **A cache, not state:** which water columns are asleep (SLEEPING-WATER,
-    /// [`crate::water::SleepCache`]). Not serialized: a decoded world starts with every column
-    /// awake; a clone keeps it.
+    /// Sleep history for the next fall and exchange, and the current substep’s scratch.
     pub(crate) water_sleep: crate::water::SleepCache,
     /// **A cache, not state:** the cells the water table can seep into — void cells over
     /// permeable porous ground — in index order, for the terrain version they were read at
@@ -1287,10 +1327,8 @@ pub struct World {
     /// **A cache, not state:** the rows sealed raised lakes stand in, per column, for the
     /// terrain version and declarations they were read at ([`crate::raised::Seal`]).
     pub(crate) raised_seal: crate::raised::Seal,
-    /// **A cache, not state:** the solid version and the ring of recent solidity flips
-    /// ([`crate::edit_log`]). Fed by both terrain write paths, `Command::SetMaterial` and
-    /// [`crate::generate::repair_isolated`]. Not serialized: a decoded world starts at
-    /// version 0 under a fresh identity.
+    /// Recent material edits and their revisions, shared by incremental readers.
+    /// A checkpoint retains the bounded ring for route and sky readers that lag behind it.
     pub(crate) solid_log: crate::edit_log::SolidLog,
     /// **A cache, not state** (GPU-WATER-D): while the GPU water backend runs the tick's rain,
     /// what the weather reserved for it ([`crate::water::gpu::SkyCapture`]); `None` otherwise.
@@ -1315,6 +1353,7 @@ pub(crate) struct SkyMemo {
     /// Runtime identity for terrain-derived caches held by readers of this world.
     id: u64,
     data: std::sync::Arc<SkyMemoData>,
+    passage_revision: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 struct SkyMemoData {
@@ -1346,6 +1385,7 @@ impl Default for SkyMemo {
         static NEXT_ID: AtomicU64 = AtomicU64::new(1);
         SkyMemo {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            passage_revision: Default::default(),
             data: std::sync::Arc::new(SkyMemoData {
                 version: std::sync::atomic::AtomicU64::new(u64::MAX),
                 slots: std::sync::OnceLock::new(),
@@ -1357,7 +1397,10 @@ impl Default for SkyMemo {
 
 impl Clone for SkyMemo {
     fn clone(&self) -> Self {
-        SkyMemo::default()
+        let memo = SkyMemo::default();
+        let revision = self.passage_revision.load(std::sync::atomic::Ordering::Relaxed);
+        memo.passage_revision.store(revision, std::sync::atomic::Ordering::Relaxed);
+        memo
     }
 }
 
@@ -1384,6 +1427,7 @@ impl SkyMemo {
     /// runtime identity: its external terrain caches still belong to that world.
     pub(crate) fn share_from(&mut self, live: &Self) {
         self.data = live.data.clone();
+        self.passage_revision = live.passage_revision.clone();
     }
 
     fn slot(&self, version: u64, config: &Config, i: usize) -> Option<&std::sync::atomic::AtomicU64> {
@@ -1999,6 +2043,8 @@ impl World {
     /// The world a save holds ([`crate::snapshot`]): its state and its config, with every
     /// cache empty (the water active sets are built by the decoder after validation).
     pub(crate) fn from_state(config: Config, s: crate::snapshot::State) -> World {
+        let sky_memo = SkyMemo::default();
+        sky_memo.passage_revision.store(s.terrain_log.version(), std::sync::atomic::Ordering::Relaxed);
         World {
             config,
             material: std::sync::Arc::new(s.material),
@@ -2023,12 +2069,12 @@ impl World {
             void_runs: VoidRuns::default(),
             solid: SolidColumns::default(),
             water_every: 1,
-            sky_memo: SkyMemo::default(),
+            sky_memo,
             water_scratch: crate::water::ExchangeScratch::default(),
             water_sleep: crate::water::SleepCache::default(),
             seep_sites: crate::water::SeepSites::default(),
             raised_seal: crate::raised::Seal::default(),
-            solid_log: crate::edit_log::SolidLog::default(),
+            solid_log: s.terrain_log,
             sky_capture: None,
         }
     }
@@ -2382,6 +2428,52 @@ impl World {
         self.water_sleep.state.reset();
     }
 
+    /// Whether [`World::set_loaded_knob`] admits the world knob `name` (`world.<field>...`):
+    /// the fields read by the running water solver. A knob with retired defaults
+    /// ([`crate::registry::Row::retired`]) must be one of these, so that a save loading at
+    /// its new default is a change a loaded world can take (the load builds the solver's
+    /// sleep cache afresh, as [`World::set_loaded_knob`] resets it).
+    pub fn loaded_knob_admitted(name: &str) -> bool {
+        matches!(
+            name.split('.').nth(1),
+            Some("water_sleep" | "pipes" | "water_substeps" | "slow_water_every"
+                | "free_transfer_cap" | "free_flow_deadband" | "film_retention_rock_m"
+                | "film_retention_soil_m" | "film_hold_m" | "standing_support_fill"
+                | "rain_m_per_s" | "evaporation_m_per_s" | "outlet_m3_per_s"
+                | "outlet_weir_per_tick" | "spring_k_m2_per_s" | "reentry_m3_per_s"
+                | "reentry_floor_head_m" | "lake_drain_m2_per_s")
+        )
+    }
+
+    /// Change a registered parameter on a loaded world. Only fields read by the running
+    /// water solver are admitted here. Geometry, soil layout, stores, and weather state
+    /// were built under the saved config and would need their own replacement procedure.
+    pub fn set_loaded_knob(
+        &mut self,
+        name: &str,
+        value: crate::registry::toml::Value,
+    ) -> Result<(crate::registry::toml::Value, crate::registry::toml::Value), String> {
+        let registry = crate::registry::world();
+        if registry.row_for(name).is_none() {
+            return Err(format!("unknown parameter `{name}`"));
+        }
+        if !World::loaded_knob_admitted(name) {
+            return Err(format!("`{name}` cannot be changed on a loaded world"));
+        }
+        let mut config = self.config.clone();
+        // These immutable fields can be any u64. TOML only represents signed integers.
+        config.seed = 0;
+        config.noise_seed = 0;
+        let old = registry.get(&config, name)?;
+        registry.set(&mut config, name, value).map_err(|e| format!("`{name}`: {e}"))?;
+        let new = registry.get(&config, name)?;
+        config.seed = self.config.seed;
+        config.noise_seed = self.config.noise_seed;
+        self.config = config;
+        self.water_sleep.state.reset();
+        Ok((old, new))
+    }
+
     /// GPU-WATER-D: which backend steps the water's substeps (`Config::water_backend`) on a
     /// built world. A numerics switch like the sleep's: the state is the same either way.
     pub fn set_water_backend(&mut self, backend: crate::WaterBackend) {
@@ -2493,7 +2585,9 @@ impl World {
         if !edits.is_empty() {
             let old = self.terrain_version;
             self.terrain_version += 1;
-            self.solid_log.commit(&self.config, self.terrain_version, edits);
+            if self.solid_log.commit(&self.config, self.terrain_version, edits) {
+                self.sky_memo.passage_revision.store(self.solid_version(), std::sync::atomic::Ordering::Relaxed);
+            }
             self.sky_memo.follow(&self.config, old, self.terrain_version, edits);
         }
         Committed {

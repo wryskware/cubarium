@@ -14,6 +14,7 @@
 //! loads and stores, which compile to the plain moves a pointer would. No `unsafe`: the
 //! crate forbids it (Wrysk, 2026-10-08).
 
+use super::sleep::{ColumnPass, ColumnSet, columns};
 use core::marker::PhantomData;
 use core::ops::Range;
 use core::sync::atomic::Ordering::Relaxed;
@@ -50,7 +51,8 @@ pub trait ExchangeBackend {
     /// some, which wakes it (`sleep.woke`) and commits them; proposals into it are made and
     /// committed as into any column. Only awake, looked-at and confined wet columns have their
     /// heads computed (the others keep what they last had: their water has not changed and
-    /// nothing reads them). `sleep.gave` and `sleep.took` say which columns proposed and were
+    /// nothing reads them); an awake wet column is computed whether `sleep.heads` marks it or
+    /// not, since water can reach a column after the mask was made. `sleep.gave` and `sleep.took` say which columns proposed and were
     /// proposed into. `None` is every column awake, exactly [`ExchangeBackend::exchange`].
     fn exchange_sleeping(
         &mut self,
@@ -99,6 +101,10 @@ fn awake(asleep: Option<&[u8]>, col: usize) -> bool {
 /// proposal and delta buffers are left zero at the end of each exchange.
 #[derive(Default)]
 struct Scratch {
+    previous: ColumnSet,
+    pressure: ColumnSet,
+    credits: ColumnSet,
+    commits: ColumnSet,
     full: Vec<u128>,
     /// The confined rows ([`super::confined_words`]): the full rows that carry head through
     /// submerged water.
@@ -120,6 +126,39 @@ struct Scratch {
 }
 
 impl Scratch {
+    /// Confined sleepers still transmit head even across a sleeping lake. Include their
+    /// receivers, and keep a dormant wet column's last heads exactly as the plane pass did.
+    fn prepare(&mut self, grid: Grid, wet: &[u128], pass: Option<&mut ColumnPass<'_>>) {
+        self.ensure(grid);
+        let plane = grid.plane();
+        let words = grid.mask_words();
+        if self.fresh { self.previous.reset(plane); }
+        if let Some(p) = pass {
+            if self.fresh { p.set.all(plane); }
+            if !p.dense {
+                if !self.fresh {
+                    for col in columns(Some(&self.pressure), 0..plane) { p.set.include(grid, col); }
+                }
+                self.previous.departed(p.set, |col| {
+                    let range = col * words..(col + 1) * words;
+                    if wet[range.clone()].iter().all(|&m| m == 0) {
+                        clear_words(&mut self.full[range.clone()]);
+                        clear_words(&mut self.confined[range]);
+                    }
+                });
+                self.previous.clone_from(p.set);
+                self.credits.reset(plane);
+                self.commits.reset(plane);
+            } else {
+                self.previous.all(plane);
+            }
+            p.visits.rule += if p.dense { 4 * plane as u64 } else { 2 * p.set.len() };
+        } else {
+            self.previous.all(plane);
+        }
+        self.pressure.reset(plane);
+    }
+
     /// Each per-cell and per-column buffer's address range, `(name, start, bytes)`: for a
     /// resident-page reading; addresses as numbers, never dereferenced.
     fn spans(&self) -> [(&'static str, usize, usize); 8] {
@@ -140,7 +179,8 @@ impl Scratch {
 
     /// Bytes of buffer held (capacity).
     fn bytes(&self) -> usize {
-        16 * (self.full.capacity() + self.confined.capacity() + self.touched.capacity())
+        self.previous.bytes() + self.pressure.bytes() + self.credits.bytes() + self.commits.bytes()
+            + 16 * (self.full.capacity() + self.confined.capacity() + self.touched.capacity())
             + 8 * (self.head.capacity()
                 + self.drive[0].capacity()
                 + self.drive[1].capacity()
@@ -237,16 +277,17 @@ fn serial_exchange<L: Layout>(
     sleep: Option<&mut SleepPass<'_>>,
     marks: super::Marks<'_>,
 ) -> isize {
-    sc.ensure(grid);
     let plane = grid.plane();
     let words = layout.words();
     assert!(soil.is_empty() || soil.len() == plane * words);
     assert!(sky.is_empty() || sky.len() == plane);
-    let fresh = std::mem::take(&mut sc.fresh);
-    let (asleep, heads_mask, mut out) = match sleep {
-        Some(s) => (Some(s.asleep), Some(s.heads), Some((&mut *s.woke, &mut *s.gave, &mut *s.took))),
-        None => (None, None, None),
+    let (mut plan, asleep, heads_mask, mut out) = match sleep {
+        Some(s) => (s.columns.as_mut(), Some(s.asleep), Some(s.heads), Some((&mut *s.woke, &mut *s.gave, &mut *s.took))),
+        None => (None, None, None, None),
     };
+    sc.prepare(grid, wet, plan.as_deref_mut());
+    let fresh = std::mem::take(&mut sc.fresh);
+    let selected = plan.as_ref().filter(|p| !p.dense).map(|p| &*p.set);
     if sc.edges.is_empty() {
         sc.edges.push(Vec::new());
     }
@@ -267,9 +308,12 @@ fn serial_exchange<L: Layout>(
     // A: heads, full masks, both drive buffers. A wet column that is neither awake, nor looked
     // at, nor confined keeps what it had: it is a sleeper beside nothing awake, its water has
     // not changed, and no proposal reads it this substep. A dry column's masks are cleared
-    // whatever the masks say: a neighbour's push walks it.
+    // whatever the masks say: a neighbour's push walks it. An awake wet column always has its
+    // heads computed, marked in `heads` or not: the mask was made after the fall, and a column
+    // the pipes or a delivery wetted since then proposes this substep from its own heads
+    // (SAVE-LAW-2: it used to read heads left from the last substep it was wet in, or zeros).
     let mut any_confined = false;
-    for col in 0..plane {
+    for col in columns(selected, 0..plane) {
         let w = layout.column(wet, col);
         let fm = &mut full[col * words..(col + 1) * words];
         let cm = &mut confined[col * words..(col + 1) * words];
@@ -278,7 +322,7 @@ fn serial_exchange<L: Layout>(
             clear_words(cm);
             continue;
         }
-        if !(fresh || on(heads_mask, col) || cm.iter().any(|&m| m != 0)) {
+        if !(fresh || awake(asleep, col) || on(heads_mask, col) || cm.iter().any(|&m| m != 0)) {
             continue;
         }
         let [d0, d1] = drive;
@@ -289,11 +333,15 @@ fn serial_exchange<L: Layout>(
             d1[i] = h;
         });
         super::confined_words(grid, layout, layout.column(void, col), fm, cm);
-        any_confined |= cm.iter().any(|&m| m != 0);
+        if cm.iter().any(|&m| m != 0) {
+            any_confined = true;
+            sc.pressure.insert(col);
+        }
     }
     // Head through submerged water: Jacobi, the buffers alternating, over every column with
     // confined rows, asleep or not (a sleeper's driving head reaches it from up to
     // `HEAD_PASSES` columns away).
+    let mut head_visits = 0;
     let mut cur = 0;
     if any_confined {
         for _ in 0..HEAD_PASSES {
@@ -304,7 +352,9 @@ fn serial_exchange<L: Layout>(
                 (&b[0], &mut a[0])
             };
             let mut raised = false;
-            for col in 0..plane {
+            let confined_set = selected.map(|_| &sc.pressure);
+            head_visits += confined_set.map_or(plane as u64, ColumnSet::len);
+            for col in columns(confined_set, 0..plane) {
                 if layout.column(confined, col).iter().any(|&m| m != 0) {
                     raised |= column_drive_pass(grid, layout, col, &*wet, confined, src, |i, h| {
                         dst[i] = h;
@@ -332,7 +382,7 @@ fn serial_exchange<L: Layout>(
 
     // B: the proposals, kept: every awake column's, and every looked-at sleeper's (one that
     // makes any wakes and runs this substep).
-    for col in 0..plane {
+    for col in columns(selected, 0..plane) {
         if layout.column(wet, col).iter().all(|&m| m == 0) {
             continue;
         }
@@ -343,6 +393,11 @@ fn serial_exchange<L: Layout>(
         let before = edges.len();
         column_edges(&field, p, col, |from, to_col, to_row, q| {
             let t = to_row * plane + to_col;
+            if selected.is_some() {
+                sc.credits.insert(to_col);
+                sc.commits.insert(to_col);
+                sc.commits.insert(col);
+            }
             proposed[t] += q;
             touched[layout.index(to_col, to_row)] |= 1u128 << (to_row % MASK_ROWS);
             edges.push(((from * plane + col) as u32, t as u32, q));
@@ -357,7 +412,7 @@ fn serial_exchange<L: Layout>(
         }
     }
     // C: every cell's net change: credits by column, debits by kept proposal.
-    for col in 0..plane {
+    for col in columns(selected.map(|_| &sc.credits), 0..plane) {
         let t = layout.column(touched, col);
         if t.iter().any(|&m| m != 0) {
             column_credits_words(&field, col, t, proposed, |i, d| delta[i] += d);
@@ -372,7 +427,7 @@ fn serial_exchange<L: Layout>(
     // D: commit, keeping the wet masks. A sleeper that did not run has no debits: only the
     // rows proposed into change.
     let mut count = 0isize;
-    for col in 0..plane {
+    for col in columns(selected.map(|_| &sc.commits), 0..plane) {
         let mut changed = 0u32;
         let ran = awake(asleep, col) || out.as_ref().is_some_and(|(woke, _, _)| woke[col] != 0);
         // Added to, never overwritten: under the virtual pipes this pass runs after them
@@ -411,6 +466,10 @@ fn serial_exchange<L: Layout>(
             }
         }
         marks.put(col, changed);
+    }
+    if let Some(p) = plan {
+        p.visits.head += head_visits;
+        if !p.dense { p.visits.rule += sc.credits.len() + sc.commits.len(); }
     }
     count
 }
@@ -520,6 +579,17 @@ impl<'a> Exec<'a> {
         return self.pool.is_none();
         #[cfg(not(feature = "par"))]
         true
+    }
+
+    /// Independent pools can have very different numbers of members. Let workers steal
+    /// individual pools, retaining result order for the subsequent commit.
+    pub(super) fn pools<R: Send>(&self, lists: &[Vec<u32>], f: impl Fn(&[u32]) -> R + Sync) -> Vec<R> {
+        #[cfg(feature = "par")]
+        if let Some(pool) = self.pool {
+            use rayon::prelude::*;
+            return pool.install(|| lists.par_iter().map(|members| f(members)).collect());
+        }
+        lists.iter().map(|members| f(members)).collect()
     }
 
     /// `f` over every column, in chunks; the chunks' results in column order, so a sum
@@ -831,6 +901,15 @@ pub fn fall_free<G: Fn(usize) -> Ground + Sync>(
     sleep: Option<super::sleep::SleepFall<'_>>,
     marks: super::Marks<'_>,
 ) -> (isize, Vec<u32>, Vec<u32>) {
+    let (delta, woke, drift, _) = fall_free_counted(exec, grid, voxel, free, wet, ground, sleep, marks);
+    (delta, woke, drift)
+}
+
+/// As `fall_free`, also returning the fill reads for its sleeper checks.
+pub fn fall_free_counted<G: Fn(usize) -> Ground + Sync>(
+    exec: Exec<'_>, grid: Grid, voxel: f64, free: &mut [f64], wet: &mut [u128], ground: &G,
+    sleep: Option<super::sleep::SleepFall<'_>>, marks: super::Marks<'_>,
+) -> (isize, Vec<u32>, Vec<u32>, u64) {
     by_layout!(grid, fall_free_in(exec, grid, voxel, free, wet, ground, sleep, marks))
 }
 
@@ -844,15 +923,17 @@ fn fall_free_in<L: Layout, G: Fn(usize) -> Ground + Sync>(
     ground: &G,
     sleep: Option<super::sleep::SleepFall<'_>>,
     marks: super::Marks<'_>,
-) -> (isize, Vec<u32>, Vec<u32>) {
+) -> (isize, Vec<u32>, Vec<u32>, u64) {
     let plane = grid.plane();
     let words = layout.words();
     assert!(free.len() == grid.cells() && wet.len() == plane * words);
     let free = F64s::new(free);
     let mut total = 0;
+    let mut reads = 0;
     let (mut woken, mut drifted) = (Vec::new(), Vec::new());
-    for (d, wk, dr) in exec.columns_with_one(plane, words, wet, |cols, wet| {
+    for (d, wk, dr, n) in exec.columns_with_one(plane, words, wet, |cols, wet| {
         let mut delta = 0;
+        let mut reads = 0;
         let (mut woke, mut drift) = (Vec::new(), Vec::new());
         for (k, col) in cols.enumerate() {
             let own = &mut wet[k * words..(k + 1) * words];
@@ -860,20 +941,38 @@ fn fall_free_in<L: Layout, G: Fn(usize) -> Ground + Sync>(
             if let Some(s) = sleep
                 && s.asleep[col] != 0
             {
+                if !marks.written(col) && !dry {
+                    continue;
+                }
                 let mut loose = false;
                 if !dry {
                     let mut sig = 0.0;
+                    let mut previous = None;
                     for y in super::mask_rows(own) {
                         let i = y * plane + col;
-                        sig += free.load(i);
+                        reads += 1;
+                        let fill = free.load(i);
+                        sig += fill;
                         if y > 0 && !loose {
                             let below = i - plane;
-                            loose = !ground(below).solid && 1.0 - free.load(below) > super::ROOM_EPS;
+                            if !ground(below).solid {
+                                let under = match previous {
+                                    Some((row, f)) if row + 1 == y => f,
+                                    _ => {
+                                        reads += 1;
+                                        free.load(below)
+                                    }
+                                };
+                                loose = 1.0 - under > super::ROOM_EPS;
+                            }
                         }
+                        previous = Some((y, fill));
                     }
                     if !loose {
                         if (sig - s.anchor[col]).abs() > s.eps {
                             drift.push(col as u32);
+                        } else {
+                            marks.checked_fall(col);
                         }
                         continue;
                     }
@@ -901,13 +1000,14 @@ fn fall_free_in<L: Layout, G: Fn(usize) -> Ground + Sync>(
             delta += sets.delta;
             marks.put(col, sets.changed);
         }
-        (delta, woke, drift)
+        (delta, woke, drift, reads)
     }) {
         total += d;
+        reads += n;
         woken.extend(wk);
         drifted.extend(dr);
     }
-    (total, woken, drifted)
+    (total, woken, drifted, reads)
 }
 
 /// The pore store of a host that keeps none per cell: [`fall_free`] never touches it.
@@ -1345,13 +1445,13 @@ pub use par::{Parallel, pool};
 
 #[cfg(feature = "par")]
 mod par {
-    use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+    use core::sync::atomic::{AtomicU8, Ordering};
     use std::sync::{Arc, Mutex};
 
     use rayon::prelude::*;
 
     use super::{
-        ExchangeBackend, F64s, Field, Grid, HEAD_PASSES, Layout, MASK_ROWS, One, Params, Scratch,
+        ColumnSet, columns, ExchangeBackend, F64s, Field, Grid, HEAD_PASSES, Layout, MASK_ROWS, One, Params, Scratch,
         SleepPass, Stride, awake, clear_words, column_credits_words, column_drive_pass,
         column_edges, column_heads_words, commit, flip_wet, looked, moved, on,
     };
@@ -1452,12 +1552,13 @@ mod par {
         marks: super::super::Marks<'_>,
     ) -> isize {
         let grain = this.grain;
-        let (asleep, heads_mask, mut out) = match sleep {
-            Some(s) => (Some(s.asleep), Some(s.heads), Some((&mut *s.woke, &mut *s.gave, &mut *s.took))),
-            None => (None, None, None),
+        let (mut plan, asleep, heads_mask, mut out) = match sleep {
+            Some(s) => (s.columns.as_mut(), Some(s.asleep), Some(s.heads), Some((&mut *s.woke, &mut *s.gave, &mut *s.took))),
+            None => (None, None, None, None),
         };
         let sc = &mut this.sc;
-        sc.ensure(grid);
+        sc.prepare(grid, wet, plan.as_deref_mut());
+        let selected = plan.as_ref().filter(|p| !p.dense).map(|p| &*p.set);
         let fresh = std::mem::take(&mut sc.fresh);
         let plane = grid.plane();
         let words = layout.words();
@@ -1484,57 +1585,72 @@ mod par {
             confined,
             ..
         } = sc;
-        this.pool.install(|| {
+        let (count, head_visits) = this.pool.install(|| {
             // A: heads, full masks, both drive buffers.
-            let any_full = AtomicBool::new(false);
+            let mut head_visits = 0;
+            let mut any_full = false;
             {
                 let wet: &[u128] = wet;
                 let [d0, d1] = drive;
                 let (h, d0, d1) = (F64s::new(head), F64s::new(d0), F64s::new(d1));
                 let free: &[f64] = free;
-                full.par_chunks_mut(words)
-                    .zip(confined.par_chunks_mut(words))
+                let confined_lists: Vec<_> = full.par_chunks_mut(grain * words)
+                    .zip(confined.par_chunks_mut(grain * words))
                     .enumerate()
-                    .with_min_len(grain)
-                    .for_each(|(col, (fm, cm))| {
-                        let w = layout.column(wet, col);
-                        if w.iter().all(|&m| m == 0) {
-                            clear_words(fm);
-                            clear_words(cm);
-                        } else if fresh || on(heads_mask, col) || cm.iter().any(|&m| m != 0) {
-                            // Otherwise a wet column keeps what it had (as Serial).
-                            // Store each visited cell directly; comparing adds three loads.
-                            column_heads_words(grid, layout, col, w, fm, free, |i, v| {
-                                h.store(i, v);
-                                d0.store(i, v);
-                                d1.store(i, v);
-                            });
-                            super::super::confined_words(grid, layout, layout.column(void, col), fm, cm);
-                            if cm.iter().any(|&m| m != 0) {
-                                any_full.store(true, Ordering::Relaxed);
+                    .map(|(chunk, (full, confined))| {
+                        let mut list = Vec::new();
+                        let start = chunk * grain;
+                        for col in columns(selected, start..start + full.len() / words) {
+                            let j = (col - start) * words;
+                            let (fm, cm) = (&mut full[j..j + words], &mut confined[j..j + words]);
+                            let w = layout.column(wet, col);
+                            if w.iter().all(|&m| m == 0) {
+                                clear_words(fm);
+                                clear_words(cm);
+                            } else if fresh || awake(asleep, col) || on(heads_mask, col) || cm.iter().any(|&m| m != 0) {
+                                // Otherwise a wet column keeps what it had (as Serial;
+                                // an awake one is always computed).
+                                // Store each visited cell directly; comparing adds three loads.
+                                column_heads_words(grid, layout, col, w, fm, free, |i, v| {
+                                    h.store(i, v);
+                                    d0.store(i, v);
+                                    d1.store(i, v);
+                                });
+                                super::super::confined_words(grid, layout, layout.column(void, col), fm, cm);
+                                if cm.iter().any(|&m| m != 0) {
+                                    list.push(col);
+                                }
                             }
                         }
-                    });
+                        list
+                    }).collect();
+                for col in confined_lists.into_iter().flatten() {
+                    any_full = true;
+                    sc.pressure.insert(col);
+                }
             }
             // Head through submerged water.
             let mut cur = 0;
-            if any_full.into_inner() {
+            if any_full {
                 for _ in 0..HEAD_PASSES {
                     let [a, b] = &mut *drive;
                     let (src, dst) = if cur == 0 { (&*a, b) } else { (&*b, a) };
                     let (src, dst) = (&src[..], F64s::new(dst));
                     let confined: &[u128] = confined;
                     let wet: &[u128] = wet;
-                    let raised = (0..plane)
-                        .into_par_iter()
-                        .with_min_len(grain)
-                        .filter(|&col| layout.column(confined, col).iter().any(|&m| m != 0))
-                        .map(|col| {
-                            column_drive_pass(grid, layout, col, wet, confined, src, |i, v| {
-                                dst.store(i, v);
-                            })
-                        })
-                        .reduce(|| false, |a, b| a | b);
+                    let confined_set = selected.map(|_| &sc.pressure);
+                    head_visits += confined_set.map_or(plane as u64, ColumnSet::len);
+                    let raised = (0..chunks).into_par_iter().map(|chunk| {
+                        let mut raised = false;
+                        for col in columns(confined_set, chunk * grain..((chunk + 1) * grain).min(plane)) {
+                            if layout.column(confined, col).iter().any(|&m| m != 0) {
+                                raised |= column_drive_pass(grid, layout, col, wet, confined, src, |i, v| {
+                                    dst.store(i, v);
+                                });
+                            }
+                        }
+                        raised
+                    }).reduce(|| false, |a, b| a | b);
                     cur ^= 1;
                     if !raised {
                         break;
@@ -1564,7 +1680,7 @@ mod par {
                 edges.par_iter_mut().zip(gave_lists.par_iter_mut()).enumerate().for_each(|(c, (list, gv))| {
                     list.clear();
                     gv.clear();
-                    for col in c * grain..((c + 1) * grain).min(plane) {
+                    for col in columns(selected, c * grain..((c + 1) * grain).min(plane)) {
                         if layout.column(field.wet, col).iter().all(|&m| m == 0) {
                             continue;
                         }
@@ -1590,8 +1706,13 @@ mod par {
                         }
                     }
                 }
-                for &(_, to, q) in edges.iter().flatten() {
+                for &(from, to, q) in edges.iter().flatten() {
                     let to = to as usize;
+                    if selected.is_some() {
+                        sc.credits.insert(to % plane);
+                        sc.commits.insert(to % plane);
+                        sc.commits.insert(from as usize % plane);
+                    }
                     proposed[to] += q;
                     let y = to / plane;
                     touched[layout.index(to % plane, y)] |= 1u128 << (y % MASK_ROWS);
@@ -1605,7 +1726,7 @@ mod par {
                 let touched: &[u128] = touched;
                 let free: &[f64] = field.free;
                 edges.par_iter().enumerate().for_each(|(c, list)| {
-                    for col in c * grain..((c + 1) * grain).min(plane) {
+                    for col in columns(selected.map(|_| &sc.credits), c * grain..((c + 1) * grain).min(plane)) {
                         let t = layout.column(touched, col);
                         if t.iter().any(|&m| m != 0) {
                             column_credits_words(&field, col, t, proposed, |i, v| {
@@ -1634,54 +1755,95 @@ mod par {
                 .map(|(c, (tch, wt))| {
                     let mut count = 0isize;
                     // Added to, never overwritten (as Serial): the pipes' marks stand.
-                    if let Some(tk) = took {
-                        for (j, t) in tch.chunks(words).enumerate() {
-                            if t.iter().any(|&m| m != 0) {
-                                tk[c * grain + j].store(1, Ordering::Relaxed);
-                            }
+                    let start = c * grain;
+                    for col in columns(selected.map(|_| &sc.commits), start..start + tch.len() / words) {
+                        let j = (col - start) * words;
+                        let touched = &mut tch[j..j + words];
+                        if let Some(tk) = took && touched.iter().any(|&m| m != 0) {
+                            tk[col].store(1, Ordering::Relaxed);
                         }
-                    }
-                    let mut changed = 0u32;
-                    for (k, (t, word)) in tch.iter_mut().zip(wt.iter_mut()).enumerate() {
-                        let col = c * grain + k / words;
+                        let mut changed = 0u32;
                         // A sleeper that did not run has no debits: only the rows proposed
                         // into change (as Serial).
                         let ran = awake(asleep, col) || woke.is_some_and(|w| w[col] != 0);
-                        let tv = *t;
-                        if tv != 0 {
-                            *t = 0;
-                        }
-                        let mut rows = if ran { *word | tv } else { tv };
-                        while rows != 0 {
-                            let bit = rows.trailing_zeros() as usize;
-                            let y = (k % words) * MASK_ROWS + bit;
-                            rows &= rows - 1;
-                            let i = y * plane + col;
-                            let dv = d.load(i);
-                            if dv.to_bits() != 0 {
-                                d.store(i, 0.0);
+                        for (k, (t, word)) in touched.iter_mut().zip(&mut wt[j..j + words]).enumerate() {
+                            let tv = *t;
+                            if tv != 0 {
+                                *t = 0;
                             }
-                            pr.clear(i);
-                            if dv != 0.0 {
-                                let old = fr.load(i);
-                                let new = commit(old, dv);
-                                fr.store(i, new);
-                                if marks.is_on() && new.to_bits() != old.to_bits() {
-                                    changed |= marks.rows(y);
+                            let mut rows = if ran { *word | tv } else { tv };
+                            while rows != 0 {
+                                let bit = rows.trailing_zeros() as usize;
+                                let y = k * MASK_ROWS + bit;
+                                rows &= rows - 1;
+                                let i = y * plane + col;
+                                let dv = d.load(i);
+                                if dv.to_bits() != 0 {
+                                    d.store(i, 0.0);
                                 }
-                                flip_wet(word, &mut count, bit, old, new);
+                                pr.clear(i);
+                                if dv != 0.0 {
+                                    let old = fr.load(i);
+                                    let new = commit(old, dv);
+                                    fr.store(i, new);
+                                    if marks.is_on() && new.to_bits() != old.to_bits() {
+                                        changed |= marks.rows(y);
+                                    }
+                                    flip_wet(word, &mut count, bit, old, new);
+                                }
                             }
                         }
-                        // A column's words are consecutive: its marks go in after its last.
-                        if k % words == words - 1 {
-                            marks.put(col, changed);
-                            changed = 0;
-                        }
+                        marks.put(col, changed);
                     }
                     count
                 })
                 .collect();
-            counts.into_iter().sum()
-        })
+            (counts.into_iter().sum(), head_visits)
+        });
+        if let Some(p) = plan {
+            p.visits.head += head_visits;
+            if !p.dense { p.visits.rule += sc.credits.len() + sc.commits.len(); }
+        }
+        count
     }
+    #[cfg(test)]
+    mod active_tests {
+        use super::*;
+        use crate::water::host::Exec;
+        use crate::water::sleep::{Sleep, SleepParams};
+
+        #[test]
+        fn exchange_chunks_splitting_bitmap_words_match_the_plane_at_each_tick() {
+            let grid = Grid { width: 67, depth: 3, height: 3, wrap_z: true };
+            let plane = grid.plane();
+            let mut void = vec![7; plane];
+            let mut wet = vec![0; plane];
+            let mut free = vec![0.0; grid.cells()];
+            // A confined row and a free surface straddle both kinds of boundary.
+            for col in [0, 36, 63, 64, 66, plane - 1] {
+                wet[col] = 1;
+                free[col] = 1.0;
+                if col == 63 { void[col] = 1; }
+            }
+            let p = Params { min_spread: 1e-6, transfer_cap: 0.25, deadband: 1e-6,
+                retain_rock: 0.0, retain_soil: 0.0 };
+            let sp = SleepParams { eps: 1e-6, rest_substeps: 2, pool_wake: 0.0, edge_head: 0.0 };
+            let mut fast = (Sleep::default(), Parallel::new(2), free.clone(), wet.clone());
+            let mut full = (Sleep::default(), Parallel::new(2), free, wet);
+            fast.1.grain = 37;
+            full.0.force_plane(true);
+            for _ in 0..8 {
+                for (sleep, backend, free, wet) in [&mut fast, &mut full] {
+                    sleep.begin(plane);
+                    sleep.after_fall_with_faces(&Exec::serial(), grid, One, wet, &[], &[], None);
+                    backend.exchange_sleeping(grid, free, &void, &[], &[], wet, &p, Some(&mut sleep.pass()));
+                    sleep.update(&Exec::serial(), grid, One, free, wet, &void, &sp);
+                }
+                assert_eq!(fast.3, full.3);
+                assert!(fast.2.iter().zip(&full.2).all(|(a, b)| a.to_bits() == b.to_bits()));
+                assert_eq!(fast.0.stats, full.0.stats);
+            }
+        }
+    }
+
 }

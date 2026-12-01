@@ -18,6 +18,7 @@
 //! Each crate owns its table: `cubarium_voxel::registry::world()`,
 //! `cubarium_voxel_flora::registry()`, `cubarium_voxel_fauna::registry()`.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use serde::Serialize;
@@ -230,6 +231,45 @@ impl fmt::Display for Range {
     }
 }
 
+/// A numeric save value, retaining every bit of integer knobs and their log entries.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum KnobNumber {
+    Integer(i128),
+    Float(f64),
+}
+
+impl KnobNumber {
+    pub(crate) fn from_cbor(v: &ciborium::Value) -> Option<Self> {
+        match v {
+            ciborium::Value::Integer(i) => Some(Self::Integer((*i).into())),
+            ciborium::Value::Float(x) => Some(Self::Float(*x)),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn matches(self, other: Self) -> bool {
+        match (self, other) {
+            (Self::Integer(a), Self::Integer(b)) => a == b,
+            (Self::Float(a), Self::Float(b)) => a.to_bits() == b.to_bits(),
+            // Previously integer defaults were declared as floats. Convert only in the
+            // exact direction. Check the range first so the float-to-integer cast cannot saturate.
+            (Self::Integer(i), Self::Float(f)) | (Self::Float(f), Self::Integer(i)) => {
+                f.fract() == 0.0 && (i128::MIN as f64..-(i128::MIN as f64)).contains(&f)
+                    && f as i128 == i
+            }
+        }
+    }
+}
+
+impl std::fmt::Display for KnobNumber {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Integer(i) => write!(f, "{i}"),
+            Self::Float(x) => write!(f, "{x}"),
+        }
+    }
+}
+
 /// One declared parameter.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
@@ -259,6 +299,11 @@ pub struct Row {
     pub provenance: &'static str,
     /// One line on what it is.
     pub what: &'static str,
+    /// **Defaults this knob used to have** (SAVE-DEFAULTS, Wrysk 2026-11-30: "yes existing
+    /// saves take new defaults"): a saved config whose value here is one of these loads with
+    /// the knob's current default ([`crate::savedoc::take_new_defaults`]); any other saved
+    /// value is kept. Empty for most rows. See [`Row::retired`].
+    retired: Vec<(&'static [&'static str], KnobNumber)>,
 }
 
 impl Row {
@@ -278,6 +323,7 @@ impl Row {
             grade: "-",
             provenance: "placeholder",
             what,
+            retired: Vec::new(),
         }
     }
     /// Marked for evolution over `[lo, hi]`.
@@ -314,6 +360,42 @@ impl Row {
     pub fn prov(mut self, provenance: &'static str) -> Row {
         self.provenance = provenance;
         self
+    }
+    /// **Retire old defaults**: when a knob's default changes and saves holding the old one
+    /// should follow, list the old value here (one entry per past default; keep them listed
+    /// for as long as saves made under them should load). A saved value equal to one of them
+    /// loads as the current default, logged once per load; any other saved value is the
+    /// author's or the user's and is kept. A value the user set to exactly a retired default
+    /// is indistinguishable from an untouched one and moves too (the owner accepted that).
+    /// A retired value equal to the current default changes nothing. Saves and map files
+    /// follow; a config TOML that names the value keeps it. Declare it only on a knob a
+    /// loaded layer can take changed (the world's: [`crate::World::loaded_knob_admitted`]),
+    /// and not on a voxel-scaled row (its saved value is rescaled, so it would not match).
+    pub fn retired<T: Copy + Into<ciborium::Value>>(self, old_defaults: &[T]) -> Row {
+        self.retired_at(&[], old_defaults)
+    }
+
+    /// One key per wildcard, in path order, using the registry's display name (or
+    /// the decimal array index for an unnamed element). Calls accumulate past defaults.
+    pub fn retired_at<T: Copy + Into<ciborium::Value>>(mut self, keys: &'static [&'static str], old_defaults: &[T]) -> Row {
+        for &v in old_defaults {
+            let number = KnobNumber::from_cbor(&v.into()).expect("retired defaults must be numbers");
+            self.retired.push((keys, number));
+        }
+        self
+    }
+
+    pub fn has_retired_defaults(&self) -> bool {
+        !self.retired.is_empty()
+    }
+
+    /// Match the wildcard keys after the registry has selected this row.
+    fn was_default(&self, path: &str, value: KnobNumber) -> bool {
+        self.retired.iter().any(|(keys, old)| {
+            old.matches(value) && self.path.split('.').zip(path.split('.'))
+                .filter_map(|(pattern, key)| (pattern == "*").then_some(key))
+                .eq(keys.iter().copied())
+        })
     }
     /// The same row under `prefix` (`"fauna.founders.*.core"` + `"maintenance_per_s"`).
     pub fn under(mut self, prefix: &str) -> Row {
@@ -438,6 +520,11 @@ impl Registry {
         let mut exact = std::collections::HashMap::new();
         let mut wild = Vec::new();
         for (i, row) in rows.iter().enumerate() {
+            for (keys, _) in &row.retired {
+                assert_eq!(keys.len(), row.wildcards(), "{} needs one retired-default key per wildcard", row.path);
+            }
+            assert!(root != "world" || !row.has_retired_defaults() || crate::World::loaded_knob_admitted(&row.path),
+                "a loaded world cannot take a retired default for {}", row.path);
             if row.wildcards() == 0 {
                 exact.insert(row.path.clone(), i);
             } else {
@@ -544,6 +631,12 @@ impl Registry {
             .map(|&i| &self.rows[i])
             .filter(|r| r.matches(&shown) || r.matches(&canon))
             .min_by_key(|r| r.wildcards())
+    }
+
+    /// Whether this concrete knob once held `value` as a default. Fixed segments of
+    /// a row may be indexed or named. Wildcard keys use the element's display name.
+    pub fn was_default(&self, path: &str, value: KnobNumber) -> bool {
+        self.row_for(path).is_some_and(|row| row.has_retired_defaults() && row.was_default(&self.display(path), value))
     }
 
     /// Whether `path` lies in an opaque subtree (opaque paths name no aliased element).
@@ -843,6 +936,92 @@ impl Registry {
             _ => return Err(unknown(path)),
         }
         Ok(())
+    }
+}
+
+/// The value cell `design/parameters.md` shows for `row`, from a [`Registry::dump`]: its
+/// values joined in full so a change to any element is visible, `(absent)` for none.
+pub fn dump_cell(lines: &[DumpLine], row: &Row) -> String {
+    let values: Vec<&str> = lines.iter().filter(|l| l.row.path == row.path).map(|l| l.value.as_str()).collect();
+    match values.len() {
+        0 => "(absent)".to_string(),
+        _ => values.join(", "),
+    }
+}
+
+/// Project the generated parameter tables onto sorted `path<TAB>value` records.
+/// A repeated path is allowed in the Markdown only if both cells show the same value.
+pub fn defaults_record_from_markdown(markdown: &str) -> Result<String, String> {
+    let mut cells = BTreeMap::new();
+    for line in markdown.lines().filter_map(|line| line.strip_prefix("| `")) {
+        let (path, cells_after_path) = line.split_once("` | ")
+            .ok_or_else(|| format!("malformed parameter row: {line}"))?;
+        let (value, _) = cells_after_path.split_once(" | ")
+            .ok_or_else(|| format!("missing default cell for `{path}`"))?;
+        if let Some(prior) = cells.insert(path, value) {
+            if prior != value {
+                return Err(format!("conflicting default cells for `{path}`: {prior} and {value}"));
+            }
+        }
+    }
+    if cells.is_empty() {
+        return Err("the parameter dump shows no rows".into());
+    }
+    let mut record = String::new();
+    for (path, value) in cells {
+        record.push_str(path);
+        record.push('\t');
+        record.push_str(value);
+        record.push('\n');
+    }
+    Ok(record)
+}
+
+impl Registry {
+    /// **Defaults that moved since the defaults record was generated** (SAVE-DEFAULTS'
+    /// guard): one line per row whose value cell in `record` differs from `cfg`'s
+    /// (the code defaults). A row the record lacks (a new knob) is not listed.
+    /// Retuning a default stays one regeneration away; the line asks whether saves holding
+    /// the old value should follow ([`Row::retired`]), so a default change cannot reach a
+    /// merge without that question showing up.
+    pub fn defaults_moved_since<T: Serialize>(&self, cfg: &T, record: &str) -> Result<Vec<String>, String> {
+        let lines = self.dump(cfg)?;
+        let prefix = format!("{}.", self.root);
+        let mut shown = BTreeMap::new();
+        for line in record.lines().filter(|line| line.starts_with(&prefix)) {
+            let (path, value) = line.split_once('\t')
+                .ok_or_else(|| format!("malformed defaults record row: {line}"))?;
+            if shown.insert(path, value).is_some() {
+                return Err(format!("duplicate defaults record row for `{path}`"));
+            }
+        }
+        if shown.is_empty() {
+            return Err(format!("the defaults record shows no row of `{}.*`", self.root));
+        }
+        let mut out = Vec::new();
+        for row in &self.rows {
+            let Some(&was) = shown.get(row.path.as_str()) else { continue };
+            let now = dump_cell(&lines, row);
+            if was == now {
+                continue;
+            }
+            let prior = was.parse::<i128>().map(KnobNumber::Integer).ok()
+                .or_else(|| was.parse::<f64>().ok().map(KnobNumber::Float));
+            let retired = row.wildcards() == 0 && prior.is_some_and(|v| row.was_default(&row.path, v));
+            out.push(format!(
+                "`{}`: the defaults record shows {was}, the code's default is now {now}: {} then regenerate both outputs \
+                 (cargo run -p cubarium-voxel-sim --example params -- --write design/parameters.md)",
+                row.path,
+                if retired {
+                    "saves holding the old value follow (it is a retired default);".to_string()
+                } else if row.wildcards() != 0 {
+                    "if saves should follow, declare each changed element with `.retired_at(keys, &[old])`;".to_string()
+                } else {
+                    format!("if saves holding {was} should take the new default, add `.retired(&[{was}])` to its row;")
+                }
+            ));
+        }
+        Ok(out)
     }
 }
 
@@ -1374,7 +1553,7 @@ pub fn torus_zoom() -> &'static Registry {
     ], Vec::new(), Vec::new()))
 }
 
-/// Free-camera far-zoom shade cap knobs, stored under `[light]` in the desktop config.
+/// Free-camera shading controls stored under `[light]` in the desktop config.
 ///
 /// Both thresholds are measured in 1080p reference pixels and scaled by `render_height / 1080.0`
 /// so a 4K pixel (half the angle of a 1080p pixel) uses 2× the raw pixel threshold.
@@ -1385,6 +1564,8 @@ pub struct ShadeCapConfig {
     pub shade_cap_under_px: f32,
     /// Plant face-texel span in 1080p pixels under which a plant cell shades as one box (`0` off).
     pub shade_cap_plants_under_px: f32,
+    /// Share a top-centre direct-sun sample across each posed animal body cube.
+    pub figure_sun_per_cube: bool,
 }
 
 impl Default for ShadeCapConfig {
@@ -1392,11 +1573,12 @@ impl Default for ShadeCapConfig {
         Self {
             shade_cap_under_px: 1.0,
             shade_cap_plants_under_px: 0.0,
+            figure_sun_per_cube: false,
         }
     }
 }
 
-/// `[light]` free-camera far-zoom shade cap controls (in 1080p reference pixels).
+/// `[light]` free-camera shading controls.
 pub fn shade_cap() -> &'static Registry {
     static TABLE: std::sync::OnceLock<Registry> = std::sync::OnceLock::new();
     TABLE.get_or_init(|| Registry::new("light", vec![
@@ -1404,6 +1586,8 @@ pub fn shade_cap() -> &'static Registry {
             "free camera: face-texel span at 1080p under which the extra pass caps shaded texels per pixel (scaled by render height / 1080; 0 off)"),
         Row::new("light.shade_cap_plants_under_px", "1080p px", Range::nonneg(),
             "free camera: plant face-texel span at 1080p under which a plant cell shades as one box (scaled by render height / 1080; 0 off)"),
+        Row::new("light.figure_sun_per_cube", "bool", Range::fraction(),
+            "free camera: share one direct-sun sample across each animal body cube"),
     ], Vec::new(), Vec::new()))
 }
 
@@ -1466,15 +1650,18 @@ mod shade_cap_tests {
         let cfg = ShadeCapConfig {
             shade_cap_under_px: 1.0,
             shade_cap_plants_under_px: 0.5,
+            figure_sun_per_cube: true,
         };
         let value = to_value(&cfg).unwrap();
         let copy: ShadeCapConfig = from_value(value).unwrap();
         assert_eq!(copy.shade_cap_under_px, cfg.shade_cap_under_px);
         assert_eq!(copy.shade_cap_plants_under_px, cfg.shade_cap_plants_under_px);
+        assert!(copy.figure_sun_per_cube);
         let table = shade_cap();
         table.check(&copy).unwrap();
         let dump = table.dump(&copy).unwrap();
-        assert_eq!(dump.len(), 2);
+        assert_eq!(dump.len(), 3);
+        assert!(dump.iter().any(|d| d.path == "light.figure_sun_per_cube" && d.value == "true"));
         assert!(dump.iter().any(|d| d.path == "light.shade_cap_under_px" && d.value == "1.0"));
         assert!(dump.iter().any(|d| d.path == "light.shade_cap_plants_under_px" && d.value == "0.5"));
         for bad in [-0.1, f32::NAN, f32::INFINITY] {

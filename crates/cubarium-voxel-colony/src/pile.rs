@@ -143,20 +143,13 @@ pub fn rank(cols: u32, (i, j, k): (u32, u32, u32)) -> (u32, u64) {
     (k, d(i) * d(i) + d(j) * d(j))
 }
 
-/// The piles, by id (in [`ColonyState`]; saved), and the placement's retry clock (not saved).
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+/// The piles, by id (in [`ColonyState`]; saved), and the tick when placement may next be tried.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Piles {
     pub list: Vec<Pile>,
     /// The tick before which a placement that found no footprint does not look again.
-    #[serde(skip)]
+    #[serde(default)]
     pub next_try: u64,
-}
-
-impl PartialEq for Piles {
-    /// The piles alone (the retry clock is derived).
-    fn eq(&self, other: &Piles) -> bool {
-        self.list == other.list
-    }
 }
 
 impl Piles {
@@ -353,7 +346,7 @@ fn footprint_ok(world: &VoxelView<'_>, x0: i64, z0: i64, cols: u32, rise: f64, g
     for i in 0..cols {
         for j in 0..cols {
             let (x, z) = col(i64::from(i), i64::from(j))?;
-            let top = world.surface_y(i64::from(x), z)?;
+            let top = surface_y(world, i64::from(x), z)?;
             if row.is_some_and(|r| r != top + 1) {
                 return None;
             }
@@ -375,6 +368,22 @@ fn footprint_ok(world: &VoxelView<'_>, x0: i64, z0: i64, cols: u32, rise: f64, g
         }
     }
     row
+}
+
+/// **[`VoxelView::surface_y`] off column `(x, z)`'s solid bits** (TICK-TAIL-2): its top cell
+/// when that is solid, else its highest support face, which is its highest solid. The scan
+/// reads `material_at` row by row from the top of the world; the pile search asks the first
+/// column of every corner within `pile.search_m` (World 5 tick 162729: 7,213 corners, 12 ms on
+/// one tick). The boundary's view is the live world's, whose bits the animals' support
+/// queries read all tick; debug builds check each answer against the scan.
+fn surface_y(world: &VoxelView<'_>, x: i64, z: u32) -> Option<u32> {
+    let h = world.config.height;
+    if h == 0 {
+        return None;
+    }
+    let top = if world.is_solid(x, h - 1, z) { Some(h - 1) } else { world.highest_support_in(x, z, 0, h.saturating_sub(2)) };
+    debug_assert_eq!(top, world.surface_y(x, z), "TICK-TAIL-2: column ({x}, {z})'s surface off its bits");
+    top
 }
 
 /// **The nearest clear flat footprint to column `(cx, cz)`** within `pile.search_m` (module
@@ -538,3 +547,7 @@ pub struct PileRow {
 pub fn rows(state: &ColonyState, voxel_m: f64, width: u32) -> Vec<PileRow> {
     state.piles.list.iter().map(|p| PileRow { id: p.id, building: p.building, at: p.centre(voxel_m, width), origin: p.origin, cols: p.cols, piled: piled(state, p) as u32, capacity: p.capacity() }).collect()
 }
+
+#[cfg(test)]
+#[path = "pile_surface_indep_tests.rs"]
+mod pile_surface_indep_tests;

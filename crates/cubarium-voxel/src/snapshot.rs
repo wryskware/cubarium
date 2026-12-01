@@ -133,6 +133,12 @@ pub(crate) struct State {
     pub(crate) lake_datum_y: Option<u32>,
     #[serde(deserialize_with = "de_pipes")]
     pub(crate) pipe_flow: crate::water::PipeFlow,
+    #[serde(default)]
+    wall_clock_s: Option<f64>,
+    #[serde(default)]
+    pub(crate) terrain_log: crate::edit_log::TerrainLog,
+    #[serde(default)]
+    sleep: Option<cubarium_rules::water::sleep::History>,
 }
 
 /// [`State`] as a save writes it, borrowed from the world.
@@ -158,6 +164,9 @@ struct StateOut<'a> {
     lake_drain: &'a Vec<(u32, u32, u32)>,
     lake_datum_y: Option<u32>,
     pipe_flow: PipesOut<'a>,
+    wall_clock_s: Option<f64>,
+    terrain_log: &'a crate::edit_log::TerrainLog,
+    sleep: Option<cubarium_rules::water::sleep::History>,
 }
 
 impl<'a> StateOut<'a> {
@@ -179,6 +188,9 @@ impl<'a> StateOut<'a> {
             spring_cell: w.spring_cell,
             lake_drain: &w.lake_drain,
             lake_datum_y: w.lake_datum_y,
+            wall_clock_s: w.weather.wall_clock_s,
+            terrain_log: &w.solid_log,
+            sleep: w.sleep_history(),
             pipe_flow: PipesOut { x: &w.pipe_flow.x, z: &w.pipe_flow.z, speed: w.pipe_flow.speed },
         }
     }
@@ -353,6 +365,9 @@ pub mod v29 {
             spring_cell: p.spring_cell,
             lake_drain: p.lake_drain,
             lake_datum_y: p.lake_datum_y,
+            wall_clock_s: None,
+            terrain_log: Default::default(),
+            sleep: None,
             pipe_flow: crate::water::PipeFlow::Cpu(crate::water::PipeValues { x, z, speed }),
         };
         Ok((env.config, state))
@@ -423,6 +438,8 @@ struct EnvelopeOut<'a> {
     schema: u32,
     #[serde(with = "serde_bytes")]
     config: Vec<u8>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    explicit_retired: Vec<String>,
     world: StateOut<'a>,
 }
 
@@ -431,6 +448,8 @@ struct EnvelopeIn {
     #[serde(rename = "schema")]
     _schema: u32,
     config: serde_bytes::ByteBuf,
+    #[serde(default)]
+    explicit_retired: Vec<String>,
     world: State,
 }
 
@@ -438,6 +457,7 @@ pub fn encode(world: &World) -> Vec<u8> {
     crate::statecodec::encode(&EnvelopeOut {
         schema: SCHEMA,
         config: crate::savedoc::to_doc(&world.config),
+        explicit_retired: crate::savedoc::explicit_retired(&world.config, &Config::default(), crate::registry::world()),
         world: StateOut::of(world),
     })
 }
@@ -456,6 +476,7 @@ pub fn cold_copy(world: &World) -> World {
         atmosphere_m3: w.atmosphere_m3,
         cloud_m3: w.cloud_m3,
         reservoir_m3: w.reservoir_m3,
+        wall_clock_s: w.weather.wall_clock_s,
         weather: w.weather,
         outlet_open: w.outlet_open,
         tick: w.tick,
@@ -465,6 +486,8 @@ pub fn cold_copy(world: &World) -> World {
         spring_cell: w.spring_cell,
         lake_drain: w.lake_drain,
         lake_datum_y: w.lake_datum_y,
+        terrain_log: Default::default(),
+        sleep: None,
         pipe_flow: w.pipe_flow,
     };
     World::from_state(w.config, state)
@@ -514,9 +537,67 @@ fn head(bytes: &[u8]) -> Option<crate::statecodec::Head> {
     use crate::statecodec::Head;
     match crate::statecodec::head(bytes)? {
         Head::Named(t) => Some(Head::Named(t)),
-        Head::Positional(t) if (1..=v29::SCHEMA).contains(&t) => Some(Head::Positional(t)),
+        Head::Positional(v29::SCHEMA) => Some(Head::Positional(v29::SCHEMA)),
+        Head::Positional(t) if (1..v29::SCHEMA).contains(&t) && old_shape(t, bytes) => Some(Head::Positional(t)),
         Head::Positional(_) => None,
     }
+}
+
+/// Whether `bytes` (old tag `tag` at the front) has what a positional world of that schema
+/// held after its tag (REVIEW-SIM-FIX, REVIEW-SIM-FIX4; read at every schema bump in git).
+/// Each tag is judged by its own layout: a schema-23 document read as an inline config
+/// passes by chance (its `"width"` key reads as a positive f64), so judging 23 to 28 by both
+/// would let damage behind a real document pass as old.
+///
+/// - **schemas 1 to 22** (`cd8c1300d` .. `783676799`, `postcard(Envelope { schema, world })`):
+///   the world's first field was its config, whose first four were `width`, `height`, `depth`
+///   (u32 varints) and `voxel_m` (a little-endian f64, positive and finite in any world that
+///   ran);
+/// - **schemas 23 to 28** (`f4f2c2fb9` .. `d912fd085`, `postcard(EnvelopeOut { schema, config,
+///   world })`): the config as a length-prefixed CBOR document ([`crate::savedoc::to_doc`]),
+///   a map that names `width`, `height` and `depth` as integers (`Config` always wrote them:
+///   none is skipped or renamed in any of those schemas), and then, the world's config being
+///   `#[serde(skip)]`, its first field `material: Vec<Material>`, whose length prefix is the
+///   world's cell count (`World::empty` and the generator make one entry per cell, and
+///   `validate_loaded` refuses any other count). Schema 29 has the same layout; it is read
+///   whole by [`v29::read`], which tells damage itself.
+fn old_shape(tag: u32, bytes: &[u8]) -> bool {
+    fn varint(b: &mut &[u8], max_bytes: usize) -> Option<u64> {
+        let mut v = 0u64;
+        for i in 0..max_bytes {
+            let (&x, rest) = b.split_first()?;
+            *b = rest;
+            v |= u64::from(x & 0x7f) << (7 * i);
+            if x < 0x80 {
+                return Some(v);
+            }
+        }
+        None
+    }
+    fn config_head(mut b: &[u8]) -> bool {
+        (0..3).all(|_| varint(&mut b, 5).is_some_and(|v| v <= u64::from(u32::MAX)))
+            && b.get(..8).and_then(|f| <[u8; 8]>::try_from(f).ok()).map(f64::from_le_bytes).is_some_and(|v| v.is_finite() && v > 0.0)
+    }
+    /// The cell count a config document names: a CBOR map with integer `width`, `height` and
+    /// `depth` that fit a `u32`.
+    fn doc_cells(doc: &[u8]) -> Option<u64> {
+        use ciborium::Value;
+        let Value::Map(m) = ciborium::from_reader::<Value, _>(doc).ok()? else { return None };
+        let dim = |key: &str| {
+            m.iter().find_map(|(k, v)| match (k, v) {
+                (Value::Text(k), Value::Integer(i)) if k == key => u32::try_from(i128::from(*i)).ok().map(u64::from),
+                _ => None,
+            })
+        };
+        dim("width")?.checked_mul(dim("height")?)?.checked_mul(dim("depth")?)
+    }
+    fn doc_then_material(mut b: &[u8]) -> bool {
+        let Some(n) = varint(&mut b, 10).and_then(|n| usize::try_from(n).ok()) else { return false };
+        let (Some(doc), Some(mut after)) = (b.get(..n), b.get(n..)) else { return false };
+        doc_cells(doc).is_some_and(|cells| varint(&mut after, 10) == Some(cells))
+    }
+    let Some(rest) = bytes.get(1..) else { return false };
+    if tag <= 22 { config_head(rest) } else { doc_then_material(rest) }
 }
 
 /// The schema of a saved world (named or positional), if it has one.
@@ -533,7 +614,7 @@ pub fn decode(bytes: &[u8]) -> anyhow::Result<World> {
     let decoded = crate::savefile::decompress(bytes)
         .context("a damaged voxel world file: its compression does not decode")?;
     let bytes = decoded.as_ref();
-    let (doc, state) = match head(bytes)
+    let (doc, mut state, explicit) = match head(bytes)
         .context("not a voxel world snapshot (a damaged file, or not a world at all)")?
     {
         Head::Named(SCHEMA) => {
@@ -543,9 +624,12 @@ pub fn decode(bytes: &[u8]) -> anyhow::Result<World> {
                      build that changed what the state holds without a default or a bump)"
                 )
             })?;
-            (env.config.into_vec(), env.world)
+            (env.config.into_vec(), env.world, env.explicit_retired)
         }
-        Head::Positional(v29::SCHEMA) => v29::read(bytes)?,
+        Head::Positional(v29::SCHEMA) => {
+            let (doc, state) = v29::read(bytes)?;
+            (doc, state, Vec::new())
+        }
         Head::Named(found) | Head::Positional(found) => {
             return Err(SchemaMismatch { found, expected: SCHEMA }.into());
         }
@@ -554,6 +638,13 @@ pub fn decode(bytes: &[u8]) -> anyhow::Result<World> {
         crate::savedoc::from_doc_skipping(&doc, &Config::default(), crate::config::SKIPPED_FIELDS)
             .context("the voxel world snapshot's config")?;
     crate::savedoc::note_ignored("voxel world", &ignored);
+    // A migrated water knob starts awake, like the equivalent live edit.
+    let (config, moved) = crate::savedoc::take_snapshot_defaults(config, &Config::default(), crate::registry::world(), &explicit)
+        .context("the voxel world snapshot's config")?;
+    crate::savedoc::note_moved("voxel world", &moved);
+    anyhow::ensure!(state.terrain_log.valid(state.material.len(), state.terrain_version), "invalid terrain edit history");
+    state.weather.wall_clock_s = state.wall_clock_s;
+    let history = state.sleep.take();
     let mut world = World::from_state(config, state);
     world
         .validate_loaded()
@@ -561,6 +652,9 @@ pub fn decode(bytes: &[u8]) -> anyhow::Result<World> {
     // The water active sets are not serialized — they are a cache of the arrays — so a
     // decoded world builds them before anything can iterate them.
     world.rebuild_active_sets();
+    if let Some(history) = history && moved.is_empty() {
+        world.restore_sleep_history(history)?;
+    }
     Ok(world)
 }
 
@@ -645,6 +739,7 @@ mod tests {
         crate::statecodec::encode(&super::EnvelopeOut {
             schema: super::SCHEMA,
             config: doc,
+            explicit_retired: Vec::new(),
             world: super::StateOut::of(world),
         })
     }
@@ -921,3 +1016,6 @@ mod tests {
 #[cfg(test)]
 #[path = "world_save_indep_tests.rs"]
 mod world_save_indep_tests;
+#[cfg(test)]
+#[path = "review_sim_fix_tests.rs"]
+mod review_sim_fix_tests;

@@ -158,7 +158,7 @@ fn a_hound_lying_up_never_presses_the_cliff_it_would_walk_off_into() {
     assert!(4.97f64.hypot(0.61) < tac.retreat_m, "the case needs the point inside retreat_m");
     fauna.body_mut(id).wound = tac.lie_up_wound;
     fauna.side_mut(|s| {
-        s.lying_up.insert(id, ());
+        s.lying_up.insert(id, crate::side::On);
         s.hounds.insert(id, crate::Hound { gave_up_at, gave_up_tick: 1, ..Default::default() });
     });
     let mut flora = Flora::new(FloraConfig::default());

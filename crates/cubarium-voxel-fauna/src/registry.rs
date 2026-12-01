@@ -235,6 +235,8 @@ fn founder_rows() -> Vec<Row> {
         r("larva.starve_s", "s", nonneg, "LARVA-FIX: a hatched larva whose leaf does not pay its upkeep this long dies (early-instar caterpillars die in ~1-3 days unfed of a 2-4-week larval period; recalled)").optional(),
         r("larva.cover_full", "share", fraction, "BW-COVER (Wrysk 2026-11-04): the share of a full crown's larvae (eggs included) no searching eater finds; every larva eater (seedporter, colony, browser) finds only the rest; background loss untouched; vines carry none; 0.7 a plausible start, not measured").optional(),
         r("larva.cover_shape", "exponent", Range::positive(), "BW-COVER: cover = cover_full x fullness^this, fullness a crown's foliage over alpha x W; 2 thins cover faster than leaf (half a crown hides a quarter), 1 linear").optional(),
+        r("larva.lay_least_loaded", "switch", fraction, "ECO-BW (Wrysk 2026-11-30, spread clutches to unused leafy crowns): a layer takes the crown in her nest search with the fewest larvae (eggs included) per unit of edible leaf, the nearest among equals, and lays where she is only at that crown; no cap, with every crown loaded she lays on the least loaded (false: the nearest crown)").optional().prov("decision"),
+        r("larva.lay_feed_first", "switch", fraction, "ECO-BW (Wrysk 2026-11-30, let starving bellwings feed before a laying trip; with no food in reach she searches; full of eggs she may lay before eating): a layer whose emergency latch is on (starving: on at wake_hunger, off below emergency_clear_hunger) and who is not full of eggs (what she holds for eggs, her brood or with no brood her reserve, short of her full clutch plus the floor) flies to no host she is not at; her own steering feeds her or searches and the flight waits; at a host she is at she still lays; adds no threshold of its own (false: she flies whatever her reserve)").optional().prov("decision"),
         r("dispersal.group_max", "bodies", nonneg, "closed-world dispersal: a transitioning young leaves when its pack or herd's established members plus itself exceed this; dependent young never count, and at adult only grown members (body at or past birth_body) count (VH-STAY)"),
         r("dispersal.enabled", "switch", fraction, "closed-world dispersal switch (false by default; true enables it)").optional(),
         r("dispersal.at", "transition", nonneg, "closed-world dispersal transition: adult (breeding size) or independent (pack pup age)").optional(),
@@ -709,7 +711,8 @@ fn founder_rows() -> Vec<Row> {
         r("pack.tactics.retreat_m", "m", nonneg, "VH-TACTICS: ...walking this far off the kicker that hurt it, or the nearest it senses, and resting there while it senses it, before any walk home (HOUND-WOUND); with no kicker, this far off the point it gave up at when it cannot go home").optional(),
         r("pack.tactics.lie_up_wound", "wound", fraction, "HOUND-WOUND: a hound whose own wound reaches this starts no hunt (no test, commitment, cue taken up or switch; a test in hand is broken off) until healed under hunt_again_wound; it still feeds, rests and provisions, follows a regroup howl when hungry, else walks off the kicker and lies up (1: off)").optional(),
         r("pack.tactics.hunt_again_wound", "wound", fraction, "HOUND-WOUND: ...a hound lying up hunts again once its wound heals under this (hysteresis)").optional(),
-        r("pack.tactics.desperate_s", "s", nonneg, "VH-MEND: a hound lying up that has starved this long (its emergency latch on, its stomach empty) gets up despite the wound: it tests and commits, and its own wound no longer gives its chase up; fed or out of the emergency the clock restarts (inf: never)").optional(),
+        r("pack.tactics.desperate_s", "s", nonneg, "VH-MEND: a hound lying up that has starved this long (its emergency latch on, no meal building its reserve) gets up despite the wound: it tests and commits, and its own wound no longer gives its chase up; a meal building reserve (clock_reset_reserve) or out of the emergency the clock restarts (inf: never)").optional(),
+        r("pack.tactics.clock_reset_reserve", "x reserve", fraction, "VH-CLOCK: before desperation the starving clock restarts only once the hound's reserve has risen this share of its full reserve above its lowest since the clock started (scraps upkeep burns, or a reserve jittering at zero, leave it running)").optional(),
         r("pack.tactics.dc_margin_m", "m", nonneg, "VH-TACTICS: encircle: dc is a kicker's reach as judged plus this").optional(),
         r("pack.tactics.da_factor", "x dc", nonneg, "VH-TACTICS: encircle: packmates and kin within this x dc of the target repel (Escobedo: 1.5)").optional(),
         r("pack.tactics.dc_lame_factor", "x dc", nonneg, "VH-TACTICS: encircle: dc x this for a lame target").optional(),
@@ -1354,4 +1357,25 @@ fn species_rules(at: &str, sc: &SpeciesConfig, larva: bool) -> Result<(), String
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod save_defaults_tests {
+    /// SAVE-DEFAULTS' guard on a default changing: the animal layer's code defaults are the
+    /// values in the generated defaults record (`Registry::defaults_moved_since`); a failure asks
+    /// whether saves holding the old value should follow (`Row::retired`).
+    #[test]
+    fn the_animal_defaults_are_the_ones_the_parameter_dump_shows() {
+        let record = include_str!("../../cubarium-voxel-sim/params/defaults.txt");
+        let moved = super::registry().defaults_moved_since(&crate::FaunaConfig::default(), record).unwrap();
+        assert!(moved.is_empty(), "{}", moved.join("\n"));
+    }
+
+    /// A knob with retired defaults is not rescaled with the voxel.
+    #[test]
+    fn no_animal_knob_with_retired_defaults_is_rescaled() {
+        for row in super::registry().rows().iter().filter(|r| r.has_retired_defaults()) {
+            assert_eq!(row.scale, cubarium_voxel::registry::Scale::None, "`{}`", row.path);
+        }
+    }
 }

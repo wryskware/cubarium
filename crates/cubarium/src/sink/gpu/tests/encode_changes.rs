@@ -62,6 +62,77 @@ fn same(a: &Encoded, b: &Encoded, what: &str) {
     assert!(glow(a) == glow(b), "{what}: steady glow");
 }
 
+/// The same encoder and changes, with a render-only cover or the full simulation copy.
+#[test]
+fn published_cover_packets_match_full_cover_packets() {
+    let (mut world, mut flora) = busy(20);
+    let fauna = Fauna::new(FaunaConfig::default());
+    let (mut live, mut full) = pair(&world, true);
+    full.set_sparse(true);
+    let (mut lc, mut fc) = (SnapshotCopier::new(0), SnapshotCopier::new(0));
+    let (mut lf, mut ff) = (FieldFeed::new(pool()), FieldFeed::new(pool()));
+    let (mut ls, mut fs) = (PackSnapshot::default(), PackSnapshot::default());
+    let face = flora.view().cover.iter().next().unwrap().face;
+    let nectar = flora.config().latticevine.nectar_per_flower();
+    for i in 0..8 {
+        match i {
+            1 => assert!(flora.set_spur(face, cubarium_voxel_flora::SpurPhase::Flower, nectar)),
+            2 => assert!(flora.take_nectar(face, nectar / 2.0).is_some()),
+            3 => assert!(flora.take_nectar(face, nectar).is_some()),
+            5.. => tick(&mut flora, &mut world),
+            _ => {}
+        }
+        lc.fill_live_scene(&world.view(), &flora, &fauna, &mut lf, &mut ls);
+        fc.fill_scene(&world.view(), flora.view(), fauna.view(), &mut ff, &mut fs);
+        let now = f64::from(i) * cubarium_voxel::DT;
+        let a = live.encode_snapshot(&mut ls, now);
+        let b = full.encode_snapshot(&mut fs, now);
+        same(&a, &b, &format!("cover publication {i}"));
+        assert_eq!((&a.material, &a.fields, &a.freed), (&b.material, &b.fields, &b.freed));
+        for clock in [now, now + 0.25] {
+            assert!(a.glow.as_ref().unwrap().at(clock) == b.glow.as_ref().unwrap().at(clock));
+        }
+    }
+}
+
+/// The film's current strength and the time it has eased both matter. The dense
+/// encoder revisits every site, including sites whose last film was just removed.
+#[test]
+fn sparse_film_matches_the_full_walk_through_edits_removals_and_quiet_frames() {
+    use cubarium_voxel_flora::Ground;
+    let world = plot(24, 8, 0.25, |_| 0.6);
+    let flora = Flora::new(FloraConfig { voxel_m: 0.25, ..Default::default() });
+    let fauna = Fauna::new(FaunaConfig::default());
+    let (mut sparse, mut dense) = pair(&world, true);
+    let mut ground = Vec::<Ground>::new();
+    let mut rng = 71u32;
+    let mut marked = false;
+    for frame in 0..120 {
+        let mut delta = StandChanges::default();
+        if frame < 88 && frame % 4 != 3 {
+            rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+            let site = Site { x: (rng >> 16) % 8, y: 2, z: 1 };
+            let slot = ground.binary_search_by_key(&site, |g| g.site);
+            if rng % 3 == 0 {
+                if let Ok(i) = slot { ground.remove(i); }
+            } else {
+                let stock = flora.config().film_capacity_per_m2 * 0.25_f64.powi(2)
+                    * f64::from(1 + (rng >> 8) % 8) / 8.0;
+                let i = slot.unwrap_or_else(|i| { ground.insert(i, Ground::new(site, 0.0)); i });
+                ground[i].film = stock;
+            }
+            delta.ground.push(site);
+        }
+        let f = FloraView { ground: &ground, ..flora.view() };
+        let now = f64::from(frame) * 0.11;
+        let a = sparse.encode_since(&world.view(), f, fauna.view(), now, Some(&delta));
+        let b = dense.encode_since(&world.view(), f, fauna.view(), now, Some(&delta));
+        marked |= !a.marks.words.is_empty();
+        same(&a, &b, &format!("film frame {frame}"));
+    }
+    assert!(marked);
+}
+
 /// A soil strip `width × depth` at `voxel_m`, two voxels deep, row `z` wetted to `pore(z)` of
 /// its capacity, and a rock wall across `z = 6` (`x` 14..=22, `y` 3..=5).
 fn plot(width: u32, depth: u32, voxel_m: f64, pore: impl Fn(u32) -> f64) -> World {
@@ -503,3 +574,11 @@ fn a_new_slot_is_new_geometry_boxed_round_its_cells() {
 /// STEP3-ENCODE-TESTS: the independent checks.
 #[path = "encode_changes_independent.rs"]
 mod independent;
+
+/// APP-SHARES-TESTS: the published cover's packets against the whole cover's.
+#[path = "encode_app_shares_indep.rs"]
+mod app_shares_indep;
+
+/// MARKS-INDEP: the film schedule's packets against main's walk on a live pond.
+#[path = "marks_walk_indep.rs"]
+mod marks_walk_indep;

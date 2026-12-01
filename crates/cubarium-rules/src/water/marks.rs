@@ -18,13 +18,26 @@
 //! [`Marks::none`] marks nothing: what a caller without a journal (a test, a trial driver)
 //! passes.
 
-use core::sync::atomic::AtomicU32;
+use core::sync::atomic::{AtomicU32, AtomicU16};
 use core::sync::atomic::Ordering::Relaxed;
+
+const FALL: u16 = 1;
+const POOL: u16 = 2;
+// Upper bits hold the only row written since the pool summary, plus one.
+// Zero means unknown. Rows too high to fit always take the full check.
+const ROW_SHIFT: u32 = 2;
+
+/// A host collecting the columns written between two water passes.
+pub trait ColumnWrites: Sync {
+    fn record(&self, col: usize);
+}
 
 /// One word per column of band bits, shared by a phase's tasks ([`crate::water::marks`]).
 #[derive(Clone, Copy)]
 pub struct Marks<'a> {
     cols: &'a [AtomicU32],
+    written: &'a [AtomicU16],
+    listener: Option<&'a dyn ColumnWrites>,
     /// `log2` of the rows per band.
     shift: u32,
     /// The world's height in rows (the last row is `height - 1`).
@@ -34,16 +47,85 @@ pub struct Marks<'a> {
 impl Marks<'static> {
     /// Marks nothing.
     pub const fn none() -> Marks<'static> {
-        Marks { cols: &[], shift: 0, height: 0 }
+        Marks { cols: &[], written: &[], listener: None, shift: 0, height: 0 }
     }
 }
 
 impl<'a> Marks<'a> {
+    /// Initial state for a new or invalidated sleep tracker.
+    pub const WRITTEN: u16 = FALL | POOL;
+
     /// Over `cols` (one word per column), bands of `1 << shift` rows, a world `height` rows
     /// tall. `(height - 1) >> shift` must be under 32.
     pub fn new(cols: &'a [AtomicU32], shift: u32, height: usize) -> Marks<'a> {
         assert!(height == 0 || ((height - 1) >> shift) < 32, "a column's bands must fit one word");
-        Marks { cols, shift, height }
+        Marks { cols, written: &[], listener: None, shift, height }
+    }
+
+    /// Track changes independently of the renderer sealing its journal. Without tracking,
+    /// consumers must treat every column as written.
+    pub fn track(mut self, written: &'a [AtomicU16]) -> Self {
+        debug_assert!(written.is_empty() || written.len() == self.cols.len());
+        self.written = written;
+        self
+    }
+
+    pub fn listen(mut self, listener: &'a dyn ColumnWrites) -> Self {
+        self.listener = Some(listener);
+        self
+    }
+
+    #[inline]
+    pub fn tracks_sleep(&self) -> bool {
+        !self.written.is_empty()
+    }
+
+    /// Whether the fall must check a sleeping column. A write also invalidates its pool
+    /// summary, which can outlive the fall check (a sub-tolerance change still shares).
+    #[inline]
+    pub fn written(&self, col: usize) -> bool {
+        self.written.is_empty() || self.written[col].load(Relaxed) & FALL != 0
+    }
+
+    /// The fall established that this sleeper has no work until the next write.
+    #[inline]
+    pub fn checked_fall(&self, col: usize) {
+        if !self.written.is_empty() {
+            let flag = &self.written[col];
+            flag.store(flag.load(Relaxed) & !FALL, Relaxed);
+        }
+    }
+
+    /// The pool needs the member's current signature and stack.
+    #[inline]
+    pub fn pool_written(&self, col: usize) -> bool {
+        self.written.is_empty() || self.written[col].load(Relaxed) & POOL != 0
+    }
+
+    /// True when every fill write since the pool last cached its stack was in this row.
+    #[inline]
+    pub fn only_row(&self, col: usize, row: u32) -> bool {
+        self.written.get(col).is_some_and(|flag| {
+            let encoded = u32::from(flag.load(Relaxed) >> ROW_SHIFT);
+            encoded != 0 && encoded - 1 == row
+        })
+    }
+
+    /// The pool cached the current stack and re-anchored the member.
+    #[inline]
+    pub fn anchored(&self, col: usize) {
+        if !self.written.is_empty() {
+            let flag = &self.written[col];
+            flag.store(flag.load(Relaxed) & FALL, Relaxed);
+        }
+    }
+
+    /// A fill write or a change of the column's supporting terrain.
+    #[inline]
+    pub fn disturb(&self, col: usize) {
+        if !self.written.is_empty() && self.written[col].load(Relaxed) != Self::WRITTEN {
+            self.written[col].store(Self::WRITTEN, Relaxed);
+        }
     }
 
     /// Whether these marks record anything.
@@ -83,6 +165,16 @@ impl<'a> Marks<'a> {
         if bits == 0 || self.cols.is_empty() {
             return;
         }
+        self.disturb(col);
+        self.mark_bands(col, bits);
+    }
+
+    #[inline]
+    fn mark_bands(&self, col: usize, bits: u32) {
+        // Renderer bits may already be set when a later pass starts listening.
+        if let Some(listener) = self.listener {
+            listener.record(col);
+        }
         let a = &self.cols[col];
         if a.load(Relaxed) & bits != bits {
             a.fetch_or(bits, Relaxed);
@@ -93,7 +185,26 @@ impl<'a> Marks<'a> {
     #[inline(always)]
     pub fn mark(&self, col: usize, y: usize) {
         if self.is_on() {
-            self.put(col, self.rows(y));
+            if let Some(flag) = self.written.get(col) {
+                let row = if y < usize::from(u16::MAX >> ROW_SHIFT) {
+                    ((y + 1) as u16) << ROW_SHIFT
+                } else {
+                    0
+                };
+                // Parallel callers may mark different rows of the same column.
+                // Losing the exact row is safe. Losing the other caller's write isn't.
+                let mut old = flag.load(Relaxed);
+                loop {
+                    let keep = old & POOL == 0 || old >> ROW_SHIFT == row >> ROW_SHIFT;
+                    let next = Self::WRITTEN | if keep { row } else { 0 };
+                    if next == old { break; }
+                    match flag.compare_exchange_weak(old, next, Relaxed, Relaxed) {
+                        Ok(_) => break,
+                        Err(other) => old = other,
+                    }
+                }
+            }
+            self.mark_bands(col, self.rows(y));
         }
     }
 }
@@ -101,6 +212,30 @@ impl<'a> Marks<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cached_surface_is_valid_only_for_writes_to_its_own_row() {
+        let cols = [AtomicU32::new(0)];
+        let flags = [AtomicU16::new(Marks::WRITTEN)];
+        let m = Marks::new(&cols, 1, 64).track(&flags);
+        m.mark(0, 5);
+        assert!(!m.only_row(0, 5)); // Unknown since load.
+        m.anchored(0);
+        m.mark(0, 5);
+        m.mark(0, 5);
+        m.checked_fall(0);
+        assert!(m.only_row(0, 5));
+        assert!(m.pool_written(0));
+        assert!(!m.written(0));
+        m.mark(0, 4); // Same journal band.
+        assert!(!m.only_row(0, 5));
+        assert!(!m.only_row(0, 4));
+        assert!(m.written(0));
+        m.anchored(0);
+        m.mark(0, 5);
+        m.disturb(0); // Terrain edit, unknown row.
+        assert!(!m.only_row(0, 5));
+    }
 
     #[test]
     fn a_row_marks_its_band_and_the_bands_either_side_it_touches() {

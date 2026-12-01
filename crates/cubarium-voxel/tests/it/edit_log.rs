@@ -387,7 +387,11 @@ fn a_decoded_or_cloned_world_reads_under_its_own_key() {
     set(&mut world, 2, 2, 1, Material::Rock);
     let key = world.view().solid_cache_key().expect("key");
     assert_eq!(key.1, 2, "two flips");
-    let decoded = World::load(&world.save()).expect("round trip");
+    let saved = World::load(&world.save()).expect("round trip");
+    assert_eq!(saved.solid_version(), key.1);
+    assert_eq!(saved.solid_log().len(), world.solid_log().len());
+    assert_ne!(saved.view().solid_cache_key().unwrap().0, key.0);
+    let decoded = World::load(&cubarium_voxel::snapshot::v29::encode_for_tests(&world)).expect("legacy save");
     assert_eq!(
         decoded.solid_version(),
         0,
