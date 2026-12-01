@@ -189,4 +189,6 @@ pub mod memory;
 pub mod shared;
 
 #[cfg(test)]
+mod save_law_scratch_tests;
+#[cfg(test)]
 mod save_law_world_indep_tests;
