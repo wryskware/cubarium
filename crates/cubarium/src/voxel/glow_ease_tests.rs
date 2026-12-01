@@ -179,3 +179,43 @@ fn the_first_update_and_a_jump_draw_targets_as_they_stand() {
     assert!(g.value(2, 200.0).is_none(), "the jump forgot the cell let go");
     assert_eq!(g.value(4, 200.0).unwrap().0, [1.0; 3], "and drew the new one as it stands");
 }
+
+/// **EDITOR-VANISH-FIX2: a still update (an edit to a paused world, whose clock stands) shows
+/// its own changes at once and leaves the running ramps alone.** Fade 2 s. At t 1 (running)
+/// cell 1 lights and cell 2 lets go (both start ramps). At the same clock a still update
+/// lights cell 3, moves cell 4's target, lets go of cell 5, and keeps 1's target. Held at
+/// t 1 (the clock never moves): 3 and 4 show their targets whole, 5 is gone (not held), 1 and
+/// 2 are where their running ramps stand (1 dark, 2 lit, as at their start) and still finish
+/// on their own pace once the clock moves. The same update not still starts ramps instead.
+#[test]
+fn a_still_update_shows_its_own_changes_at_once_and_keeps_the_running_ramps() {
+    let e = ease(2.0);
+    let (a, b) = ([0.9, 0.5, 0.2], [0.1, 0.4, 0.8]);
+    for still in [true, false] {
+        let mut g = GlowEase::new(e);
+        g.update(0.0, [lantern(2, a, 1.0), lantern(4, a, 1.0), lantern(5, a, 1.0)]);
+        g.update(1.0, [lantern(1, a, 1.0), lantern(4, a, 1.0), lantern(5, a, 1.0)]);
+        assert!(g.holds(2), "fixture: 2 ramps out from the running update");
+        g.update_as(1.0, [lantern(1, a, 1.0), lantern(3, b, 1.0), lantern(4, b, 0.5)], still);
+        let v = |c: u32, t: f64| g.value(c, t);
+        if still {
+            assert_eq!(v(3, 1.0), Some((b, 1.0)), "the cell a paused edit lit is not whole at once");
+            assert_eq!(v(4, 1.0), Some(([b[0] * 0.5, b[1] * 0.5, b[2] * 0.5], 0.5)), "the target a paused edit moved is not shown at once");
+            assert_eq!(v(5, 1.0), None, "the cell a paused edit let go of is still drawn");
+            assert!(g.gone().contains(&5) && !g.released().contains(&5) && !g.holds(5), "the cell let go of while paused is held to fade");
+        } else {
+            assert_eq!(v(3, 1.0), Some(([0.0; 3], 0.0)), "a running light-up no longer starts dark");
+            assert_eq!(v(4, 1.0), Some((a, 1.0)), "a running retarget no longer starts from what it showed");
+            assert!(g.holds(5) && g.released().contains(&5), "a running let-go no longer fades");
+        }
+        // The running ramps, either way: where they stood, then on their own pace.
+        assert_eq!(v(1, 1.0), Some(([0.0; 3], 0.0)), "still {still}: the running light-up was snapped");
+        assert_eq!(v(1, 3.0), Some((a, 1.0)), "still {still}: the running light-up does not finish on its pace");
+        let mid = v(1, 2.0).unwrap().1;
+        assert!(mid > 0.0 && mid < 1.0, "still {still}: the running light-up is not ramping ({mid})");
+        assert_eq!(v(2, 1.0), Some((a, 1.0)), "still {still}: the running let-go was snapped");
+        assert!(g.holds(2), "still {still}: the running let-go is no longer held");
+        let out = v(2, 2.0).unwrap().1;
+        assert!(out > 0.0 && out < 1.0, "still {still}: the running let-go is not ramping out ({out})");
+    }
+}

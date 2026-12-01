@@ -736,7 +736,8 @@ impl Encoder {
                     self.vine_cells.insert(t, v);
                     if self.vine_fades.on() {
                         match old {
-                            Some(o) if o.kind == v.kind => {
+                            // EDITOR-VANISH: a still version's tile change shows at once.
+                            Some(o) if o.kind == v.kind && !(self.still && o.texel_bytes() != v.texel_bytes()) => {
                                 let ((_, ob, oa), (_, nb, na)) = (o.texel_bytes(), v.texel_bytes());
                                 self.vine_fades.switch(t, (ob, oa), (nb, na), now);
                             }

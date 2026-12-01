@@ -1043,8 +1043,10 @@ pub struct Encoder {
     settle_all: bool,
     /// EDITOR-VANISH: the next version's changes were made with the world not running
     /// ([`super::snapshot::PackSnapshot::still`]): a stand it adds or changes is recorded
-    /// settled and one it drops is removed at once, with no fade. Fades already under way
-    /// keep theirs.
+    /// settled and one it drops is removed at once, with no fade; a mark emitter or vine
+    /// flower it lights or lets go of, and a vine tile it changes, show so at once
+    /// (EDITOR-VANISH-FIX2). Fades already under way keep theirs. Held through the version
+    /// being encoded, cleared at its end.
     still: bool,
     /// The water and pore lanes as the receiver holds them (whole lanes; not whole until a
     /// whole field delta passed): the image a field list past the cap goes whole from.
@@ -1386,7 +1388,8 @@ impl Encoder {
         let jump = self.last_tick.is_some_and(|t| tick.abs_diff(t) > SETTLE_GAP);
         self.last_tick = Some(tick);
         let settle = std::mem::take(&mut self.settle_all) || jump;
-        let still = std::mem::take(&mut self.still);
+        // Read by the marks' vine swaps and glow ramps too; cleared once the version is made.
+        let still = self.still;
         for (img, lane) in [(&mut self.field_img.water, &fields.water), (&mut self.field_img.pore, &fields.pore)] {
             if lane.whole || img.whole {
                 img.merge(lane.clone());
@@ -1442,6 +1445,7 @@ impl Encoder {
         }
         next(2);
         out.laps = laps;
+        self.still = false;
         out
     }
 
@@ -1540,7 +1544,8 @@ impl Encoder {
                 if self.vine_fades.on() {
                     for (&t, v) in &self.vine_cells {
                         match old.get(&t) {
-                            Some(o) if o.kind == v.kind => {
+                            // EDITOR-VANISH: a still version's tile change shows at once.
+                            Some(o) if o.kind == v.kind && !(self.still && o.texel_bytes() != v.texel_bytes()) => {
                                 let ((_, ob, oa), (_, nb, na)) = (o.texel_bytes(), v.texel_bytes());
                                 self.vine_fades.switch(t, (ob, oa), (nb, na), now);
                             }
@@ -1678,7 +1683,8 @@ impl Encoder {
                     }
                 }
                 targets.sort_unstable_by_key(|t| t.cell);
-                ease.update(now, targets);
+                // EDITOR-VANISH: a still version's emitters lit or let go at once.
+                ease.update_as(now, targets, self.still);
             }
             None if self.emission => {
                 for g in self.stands.stamped() {
