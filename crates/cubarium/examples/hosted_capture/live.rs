@@ -81,6 +81,22 @@ pub struct Shot {
     pub perspective: bool,
 }
 
+#[derive(Clone, Copy, Debug, clap::ValueEnum)]
+pub enum FigureSunArg {
+    March,
+    PerCube,
+}
+
+impl FigureSunArg {
+    pub fn apply(self, live: &Live) {
+        use cubarium_gpu::wgpu_backend::render_core::FigureSun;
+        live.host.free_edit_look(|look| look.figure_sun = match self {
+            Self::March => FigureSun::March,
+            Self::PerCube => FigureSun::PerCube,
+        });
+    }
+}
+
 impl Shot {
     /// The camera this shot asks of a picture of `size`: as `feed_capture` frames it.
     pub fn camera(&self, size: (u32, u32)) -> CoreCamera {
