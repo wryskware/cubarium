@@ -151,32 +151,63 @@ fn every_rendered_frame_matches_the_inline_revision_at_the_same_clock() {
 }
 
 #[test]
-fn a_delayed_first_step_cannot_change_the_frame_of_publication() {
+fn delayed_revisions_publish_whole_in_order_and_catch_up_within_eight_frames() {
     let (mut local, shape) = fixture();
     let (mut split, _) = fixture();
     let gate = gate(&mut split);
+    let snapshot = |s: &mut VoxelGpuSink<Offscreen>| (fronts(s), picture(s));
+    let old = snapshot(&mut local);
+    let remove_a = |s: &mut VoxelGpuSink<Offscreen>| {
+        s.stage_lists(Box::new(Encoded {
+            tick: 3, shapes_from: shape + 1, removes: vec![A], ..Default::default()
+        }));
+    };
+    // The inline feed supplies both complete endpoints at the same frozen draw clock.
     births(&mut local, shape);
-    births(&mut split, shape);
     local.feed_frame(true).unwrap();
+    for _ in 0..8 {
+        local.feed_frame(false).unwrap();
+        if fronts(&local)[1].id[0] == B { break; }
+    }
+    let born = snapshot(&mut local);
+    assert_eq!(born.0.map(|r| r.id[0]), [A, B]);
+    remove_a(&mut local);
+    local.feed_frame(true).unwrap();
+    let removed = snapshot(&mut local);
+    assert_eq!(removed.0[0].bits & encode::BIT_ALIVE, 0);
+    assert_eq!(removed.0[1].id[0], B);
+    assert!(old.1 != born.1 && born.1 != removed.1 && old.1 != removed.1);
+
+    births(&mut split, shape);
     split.feed_frame(true).unwrap();
     gate.entered.recv_timeout(GUARD).unwrap();
-    // A valid interleaving: the next presenter pass wins the CPU before the worker.
-    // A tiny local revision can finish on its fork frame and publish on the next.
-    let mut published = false;
-    for frame in 1..=4 {
-        local.feed_frame(false).unwrap();
-        split.feed_frame(false).unwrap();
-        let reference = fronts(&local);
-        let got = picture(&mut split);
-        let want = picture(&mut local);
-        let different = got.chunks_exact(4).zip(want.chunks_exact(4)).filter(|(a,b)| a != b).count();
-        assert_eq!(fronts(&split).map(|r| r.id), reference.map(|r| r.id),
-            "frame {frame} after the fork, {different} pixels differ while worker is delayed");
-        assert_eq!(different, 0, "frame {frame} after the fork");
-        if reference[0].id[0] == A { published = true; break; }
+    assert!(snapshot(&mut split) == old);
+    remove_a(&mut split);
+    for _ in 0..3 {
+        split.feed_frame(true).unwrap();
+        assert!(snapshot(&mut split) == old, "a held revision changed records or pixels");
     }
+
     gate.release.send(()).unwrap();
-    assert!(published, "inline oracle did not publish the two-slot edit");
+    gate.tick_done.recv_timeout(GUARD).unwrap();
+    let states = [old, born, removed];
+    let mut last = 0;
+    // Two one-slot batches, publication, then the queued removal. Allow eight
+    // presenter frames with a worker tick scheduled between successive pictures.
+    for frame in 1..=8 {
+        split.feed_frame(false).unwrap();
+        let observed = snapshot(&mut split);
+        let state = states.iter().position(|s| *s == observed)
+            .unwrap_or_else(|| panic!("frame {frame} has torn records or pixels"));
+        assert!((last..=last+1).contains(&state), "frame {frame}: {last} -> {state}");
+        last = state;
+        if feed(&split).life().revision_away()
+            && feed(&split).revisions.as_ref().unwrap().lock().back.is_none()
+        {
+            gate.tick_done.recv_timeout(GUARD).unwrap();
+        }
+    }
+    assert_eq!(last, 2, "did not reach the inline sink within eight frames");
 }
 
 #[test]
