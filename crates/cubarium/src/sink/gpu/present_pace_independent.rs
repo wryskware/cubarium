@@ -168,14 +168,10 @@ fn all_rings_during_a_pass_are_visible_before_its_wait() {
 
 #[test]
 fn simulation_period_posts_while_the_renderer_is_stalled() {
-    use super::{HookClock, Hosted, HostedOptions, LiveHook, LoopHook, Projection, SnapshotCopier};
+    use super::{HookClock, LiveHook, LoopHook, Projection, SnapshotCopier};
     use super::super::encode::tests::{Rig, config};
     use cubarium_voxel::config::Topology;
-    let root = crate::manifest_dir().join("../..");
-    let host = Hosted::new(HostedOptions {
-        config: root.join("config/desktop/voxel.toml"), root,
-        screen: (64, 64), fps: 60.0, highlight_mix: 0.0,
-    }).unwrap();
+    let host = empty_host();
     let shared = host.shared.clone();
     let rig = Rig::new(&config(Topology::Ring));
     let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
@@ -282,7 +278,7 @@ fn empty_host() -> super::Hosted {
     }).unwrap()
 }
 
-fn install_for_fixed_view(host: &super::Hosted) {
+fn fixed_world() -> (super::VoxelGpuSink<super::Offscreen>, super::Projection) {
     use super::super::{OffscreenOptions, SkyBake, VoxelGpuSink};
     use super::super::encode::tests::{Rig, config};
     let rig = Rig::new(&config(cubarium_voxel::config::Topology::Ring));
@@ -292,6 +288,11 @@ fn install_for_fixed_view(host: &super::Hosted) {
     let mut sink = VoxelGpuSink::offscreen_with(&cfg, proj, None,
         OffscreenOptions { sky: SkyBake::Never, ..Default::default() }).unwrap();
     assert!(sink.stage_world(&rig.world, &rig.flora, &rig.fauna));
+    (sink, proj)
+}
+
+fn install_for_fixed_view(host: &super::Hosted) {
+    let (sink, proj) = fixed_world();
     let ticket = host.shared.warm_progress.begin();
     host.shared.install(sink, proj, true, ticket).unwrap();
     host.shared.bell.ring();
@@ -366,4 +367,67 @@ fn shutdown_mid_submit_joins_after_the_submit_is_released() {
     install_for_fixed_view(&host);
     submitting.recv_timeout(Duration::from_secs(5)).expect("inside submit");
     shutdown_at_checkpoint(host, release);
+}
+
+#[test]
+fn a_fixed_camera_refused_its_first_slot_keeps_its_picture_due() {
+    use cubarium_gpu::handoff::{FrameHandoff, HandedCopy};
+    struct Full;
+    impl FrameHandoff for Full {
+        fn has_room(&self, _: (u32,u32)) -> bool { false }
+        fn begin(&self, _: &cubarium_gpu::Gpu, _: &wgpu::Texture) -> Option<(HandedCopy, Arc<SlotTicket>)> {
+            panic!("submit to a full handoff")
+        }
+        fn also_read_back(&self) -> bool { false }
+    }
+    let host = empty_host();
+    host.set_handoff(Some(Arc::new(Full)));
+    install_for_fixed_view(&host);
+    let pass = host.shared.present(true).unwrap();
+    assert!(pass.oldest.is_none());
+    let at = Instant::now();
+    let mut pace = Pace::of_fps(60.);
+    pace.tried(at, pass.tried.expect("ready fixed world"));
+    assert!(pace.due(at + Duration::from_micros(1)), "charged a period for a refused fixed picture");
+}
+
+#[test]
+fn close_replace_and_stop_during_presentation_with_a_revision_away() {
+    use super::super::feed_world::tests::present_plant_independent::world_with_revision_away;
+    for operation in ["close", "replace", "shutdown"] {
+        let host = empty_host();
+        let next = (operation == "replace").then(fixed_world);
+        let (sink, proj, finish_tick) = world_with_revision_away();
+        let (entered, waiting) = std::sync::mpsc::channel();
+        let (release, resume) = std::sync::mpsc::channel();
+        *host.shared.wait_probe.lock().unwrap() = Some(WaitProbe {
+            frame: true, action: Box::new(move |gpu| {
+                gpu.unwrap().queue.on_submitted_work_done(move || {
+                    entered.send(()).unwrap();
+                    let _ = resume.recv_timeout(Duration::from_secs(3));
+                });
+            }),
+        });
+        host.shared.install(sink, proj, true, host.shared.warm_progress.begin()).unwrap();
+        host.shared.bell.ring();
+        waiting.recv_timeout(Duration::from_secs(3)).expect("presenter in GPU wait");
+        let (called, calling) = std::sync::mpsc::channel();
+        let (done, completed) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            called.send(()).unwrap();
+            match next {
+                Some((sink, proj)) => {
+                    host.shared.install(sink, proj, true, host.shared.warm_progress.begin()).unwrap();
+                }
+                None if operation == "close" => host.hook().closed(),
+                None => { host.stopper().shutdown(); }
+            }
+            drop(host);
+            done.send(()).unwrap();
+        });
+        calling.recv_timeout(Duration::from_secs(1)).unwrap();
+        release.send(()).unwrap();
+        finish_tick();
+        completed.recv_timeout(Duration::from_secs(3)).expect(operation);
+    }
 }

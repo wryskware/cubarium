@@ -246,3 +246,25 @@ fn loss_reported_by_a_callback_inside_a_gpu_wait_reaches_the_presenter() {
     assert!(surfaced.unwrap_err().to_string().contains("device lost during wait"));
     assert!(Instant::now() < deadline);
 }
+
+/// The teardown caller releases the held plant tick after the world has requested quit.
+pub(in crate::sink::gpu::voxel) fn world_with_revision_away()
+    -> (VoxelGpuSink<Offscreen>, Projection, impl FnOnce())
+{
+    let (mut sink, shape) = fixture();
+    let c = cubarium_voxel::Config { width: 48, depth: 24, ..config(Topology::Ring) };
+    let cfg = VoxelConfig::default();
+    let proj = Projection::new(cfg.tilt_degrees, 4, cfg.raster_height, &c).unwrap();
+    let gate = gate(&mut sink);
+    births(&mut sink, shape);
+    sink.feed_frame(true).unwrap();
+    gate.entered.recv_timeout(GUARD).unwrap();
+    let inner = feed(&sink).revisions.as_ref().unwrap().inner.clone();
+    (sink, proj, move || {
+        let (lock, _) = inner.cv.wait_timeout_while(inner.slot.lock().unwrap(), GUARD, |s| !s.quit).unwrap();
+        let quit = lock.quit;
+        drop(lock);
+        gate.release.send(()).unwrap();
+        assert!(quit, "world never requested the worker to quit");
+    })
+}
