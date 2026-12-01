@@ -91,3 +91,33 @@ fn vanish_indep_a_death_while_running_still_fades_when_a_paused_edit_follows_bef
         assert!(!ids.contains(&b), "frame between the posts {frame_between}: the animal removed while paused is still drawn; played {got:?}");
     }
 }
+
+/// **An animal added by a paused edit is drawn whole at once; one born while the world runs
+/// still fades in.** Tick 9 shows `a` alone (played). At tick 10 `b` comes, once in a still
+/// sample (an editor placement, paused) and once in a running one (a birth). Drawn at the
+/// clock of tick 10 (no time since): the still one at full weight, the running one at the
+/// very start of its fade-in (today's look). Rejects a track that fades in what a paused
+/// edit added (invisible while the frame clock is held) and one that drops the running fade.
+#[test]
+fn vanish_indep_an_animal_added_while_paused_is_whole_at_once_and_a_running_birth_fades_in() {
+    let c = config(cubarium_voxel::Topology::Ring);
+    let rig = Rig::new(&c);
+    let roster = two(&rig, &c);
+    let b = roster[1].id;
+    let view = rig.fauna.view();
+    for still in [true, false] {
+        let mut p = Producer::new(&VoxelConfig::default(), &c, None);
+        let s9 = p.build(1, 1, 9, Instant::now(), FaunaView { animals: &roster[..1], ..view });
+        let s10 = p.build(1, 2, 10, Instant::now(), FaunaView { animals: &roster, ..view });
+        let mut track = FigureTrack::new(FigureConfig::default(), c.width);
+        track.push_as(s9.tick, &s9.specs, s9.sim_s, false);
+        track.push_as(s10.tick, &s10.specs, s10.sim_s, still);
+        let (frame, _) = track.frame(10.0, None, &s10.models);
+        let alpha = frame.figures.iter().filter(|f| f.id == b).map(|f| f.alpha).fold(None, |m: Option<f32>, a| Some(m.map_or(a, |m| m.max(a))));
+        if still {
+            assert_eq!(alpha, Some(1.0), "an animal placed while paused is not drawn whole at once (alpha {alpha:?})");
+        } else {
+            assert!(alpha.is_none_or(|a| a < 0.01), "a birth while the world runs no longer fades in (alpha {alpha:?} at its first frame)");
+        }
+    }
+}
