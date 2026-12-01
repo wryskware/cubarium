@@ -841,6 +841,49 @@ fn a_hound_lying_up_is_excused_and_a_starving_one_not_lying_up_is_frozen() {
     assert_eq!(w.frozen_bodies(f, &stage), 1, "starving and held still all window: frozen");
 }
 
+/// **VEILHOUND-IDLE: a pack digesting at dusk is idle; held still with the eating latch on, it
+/// is frozen.** The continuation run's failed window, rebuilt by hand: six pack bodies on
+/// their pack's steer read once a second for three minutes, four asleep and two awake and
+/// resting, unmoved and unbitten, with the emergency latch on. With the two's eating latch
+/// off (stomachs past their appetite line: digesting) the lineage is idle by choice and the
+/// check passes. With it on (stomachs down to the appetite line, and still no bite, no step)
+/// the two are hungry and held still at every reading: the lineage is frozen and fails.
+#[test]
+fn a_pack_digesting_at_dusk_is_idle_and_one_held_hungry_is_frozen() {
+    use cubarium_voxel_fauna::{PackMember, State, Steer};
+    let (sim, cfg, _) = verdict_fixture("vh-idle", 6);
+    let bodies = founder_bodies(sim.fauna());
+    let f = bodies[0].1;
+    assert!(bodies.iter().all(|b| b.1 == f) && bodies.len() == 6, "fixture: one lineage of six");
+    let window = |eating: bool| {
+        let mut w = Window::open(&sim);
+        w.awake[f.index()] = true;
+        for _ in 0..180 {
+            for (k, &(id, g)) in bodies.iter().enumerate() {
+                let mut a = hungry_rester(sim.fauna(), id);
+                a.pack = Some(PackMember { pack: 1, pup: false, calling_ticks: 0 });
+                if k < 4 {
+                    a.state = State::Asleep;
+                } else {
+                    a.emergency = true;
+                    a.eating = eating;
+                }
+                w.read(g, &a, Some(Steer::Pack), false, false);
+            }
+        }
+        w
+    };
+    let digesting = window(false);
+    assert_eq!(digesting.frozen_bodies(f, &cfg), 0, "digesting is not held");
+    let ok = digesting.verdict(&sim, &cfg).expect("a pack asleep and digesting passes");
+    assert!(ok.contains(&format!("{} idle", f.name())), "{ok}");
+    let hungry = window(true);
+    assert_eq!(hungry.frozen_bodies(f, &cfg), 2, "the two held hungry are frozen");
+    let why = hungry.verdict(&sim, &cfg).expect_err("held still with the eating latch on fails");
+    assert!(why.contains(&format!("{} frozen", f.name())), "{why}");
+    std::fs::remove_dir_all(&cfg.dir).ok();
+}
+
 /// **HELD-STILL: a body that bit between its samples is feeding, not held.** `Cropping` is
 /// the state of a bite's tick only, so a 1 Hz sample can miss every bite of a body cropping
 /// at each controller period. A hungry rester that bit before each of its samples is never

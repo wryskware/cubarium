@@ -103,7 +103,7 @@ pub trait FrameSource {
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
 use wgpu::util::DeviceExt;
@@ -613,6 +613,20 @@ impl Gpu {
             }
         }
     }
+    /// PRESENT-PACE: **wait for `submission` until `deadline`, as an idle wait**: true once it
+    /// has finished (its callbacks have run on this thread's poll), false at the deadline. A
+    /// deadline passing is no fault (the caller only waits for whichever comes first: this
+    /// frame, or the time to begin the next); a lost or faulted device fails at once, unpolled.
+    /// Not counted in [`Self::waits`] (no frame waits on it).
+    pub fn wait_until(&self, submission: wgpu::SubmissionIndex, deadline: Instant) -> Result<bool> {
+        self.check_alive()?;
+        let timeout = deadline.saturating_duration_since(Instant::now());
+        match self.device.poll(wgpu::PollType::Wait { submission_index: Some(submission), timeout: Some(timeout) }) {
+            Ok(_) => Ok(true),
+            Err(wgpu::PollError::Timeout) => Ok(false),
+            Err(error) => Err(error.into()),
+        }
+    }
     /// **A poll that never blocks** (map callbacks, finished submissions): as
     /// `device.poll(Poll)`, but a lost or faulted device fails at once and is not polled
     /// (SKYCUT-BOUND: wgpu panics polling a lost device; [`Self::wait_off_frame`] does the same).
@@ -1008,6 +1022,9 @@ struct ReadbackSlot {
     /// handoff takes every frame (at 3840x2160 each is 32 MiB).
     buffer: Option<wgpu::Buffer>,
     ready: MapReply,
+    // Map and handoff callbacks may be dispatched by another device poller.
+    callbacks: Arc<crate::handoff::Bell>,
+    callbacks_due: u64,
     tag: u64,
     submission: Option<wgpu::SubmissionIndex>,
     /// The frame's bytes were copied into `buffer` and it is mapping (false: handed over in
@@ -1047,6 +1064,8 @@ impl ReadbackRing {
             .map(|_| ReadbackSlot {
                 buffer: None,
                 ready: Arc::new(Mutex::new(None)),
+                callbacks: Arc::default(),
+                callbacks_due: 0,
                 tag: 0,
                 submission: None,
                 read_back: false,
@@ -1072,6 +1091,13 @@ impl ReadbackRing {
 
     pub fn in_flight(&self) -> usize {
         self.flight.len()
+    }
+
+    /// PRESENT-PACE: the oldest frame in flight, its tag and its submission (what finishes
+    /// first: the queue runs in order).
+    pub fn oldest(&self) -> Option<(u64, wgpu::SubmissionIndex)> {
+        let slot = &self.slots[*self.flight.front()?];
+        Some((slot.tag, slot.submission.clone()?))
     }
 
     /// VRAM: the slots holding a read-back buffer (made at a slot's first frame read back).
@@ -1269,8 +1295,13 @@ impl ReadbackRing {
             Some((copy, ticket)) => {
                 // Our GPU's side of the hand-over: the slot is offered once this finishes.
                 let done = ticket.clone();
-                match copy.submit(commands, move || done.mark_done()) {
+                let callbacks = slot.callbacks.clone();
+                match copy.submit(commands, move || {
+                    done.mark_done();
+                    callbacks.ring();
+                }) {
                     Ok(submission) => {
+                        slot.callbacks_due = slot.callbacks_due.wrapping_add(1);
                         slot.handoff = Some(ticket);
                         submission
                     }
@@ -1288,12 +1319,15 @@ impl ReadbackRing {
         slot.submission = Some(submission);
         if read_back {
             let ready = slot.ready.clone();
+            let callbacks = slot.callbacks.clone();
+            slot.callbacks_due = slot.callbacks_due.wrapping_add(1);
             slot.buffer
                 .as_ref()
                 .expect("a read-back slot's buffer")
                 .slice(..)
                 .map_async(wgpu::MapMode::Read, move |result| {
                     *ready.lock().expect("readback callback mutex") = Some(result);
+                    callbacks.ring();
                 });
         }
         self.flight.push_back(i);
@@ -1384,11 +1418,27 @@ impl ReadbackRing {
     ) -> Result<usize> {
         let mut count = 0;
         while let Some(&i) = self.flight.front() {
-            if let Err(error) = gpu.wait(self.slots[i].submission.clone(), Duration::from_secs(30)) {
+            let timeout = Duration::from_secs(30);
+            let deadline = Instant::now() + timeout;
+            let slot = &self.slots[i];
+            if let Err(error) = gpu.wait(slot.submission.clone(), timeout) {
                 self.cancel();
                 return Err(error.into());
             }
+            let mut seen = slot.callbacks.count();
+            while seen != slot.callbacks_due {
+                let next = slot.callbacks.wait_past(seen, deadline);
+                if next == seen {
+                    self.cancel();
+                    anyhow::bail!("timed out waiting for frame callbacks");
+                }
+                seen = next;
+            }
             count += self.poll_rows(gpu, &mut done)?;
+            if self.flight.front() == Some(&i) {
+                self.cancel();
+                anyhow::bail!("frame callbacks finished without handing back the frame");
+            }
         }
         Ok(count)
     }
@@ -1401,6 +1451,8 @@ impl ReadbackRing {
                 buffer.unmap();
             }
             slot.ready = Arc::new(Mutex::new(None));
+            slot.callbacks = Arc::default();
+            slot.callbacks_due = 0;
             slot.submission = None;
             // A slot whose copy may still be running is never reused (`SlotRing::dropped`).
             slot.handoff = None;
@@ -1463,3 +1515,7 @@ mod ray_query_tests {
         assert!(!asks_ray_queries(false, F::empty()));
     }
 }
+
+#[cfg(test)]
+#[path = "wgpu_backend/present_drain_independent.rs"]
+mod present_drain_independent;

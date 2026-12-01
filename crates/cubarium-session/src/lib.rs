@@ -25,6 +25,8 @@ pub mod guide;
 pub mod hook;
 pub mod load_meter;
 pub mod params;
+mod placement;
+pub use placement::HostedCpus;
 pub mod replies;
 mod session;
 pub mod store;

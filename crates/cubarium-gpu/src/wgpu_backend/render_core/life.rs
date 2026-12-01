@@ -495,6 +495,10 @@ pub(crate) struct PlantHw<'a> {
     pub epoch: u64,
 }
 
+#[path = "plant_vis_count.rs"]
+mod plant_vis_count;
+use plant_vis_count::VisibilityCount;
+
 struct Image {
     view: wgpu::TextureView,
     /// Logical texture bytes, from the descriptor (driver overhead excluded).
@@ -502,6 +506,9 @@ struct Image {
 }
 
 fn image(gpu: &Gpu, label: &str, size: (u32, u32), format: wgpu::TextureFormat, samples: u32) -> Image {
+    let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+    #[cfg(test)]
+    let usage = if label == "core plant ids" { usage | wgpu::TextureUsages::COPY_SRC } else { usage };
     let texture = gpu.sized_texture(&wgpu::TextureDescriptor {
         label: Some(label),
         size: wgpu::Extent3d {
@@ -513,7 +520,7 @@ fn image(gpu: &Gpu, label: &str, size: (u32, u32), format: wgpu::TextureFormat, 
         sample_count: samples,
         dimension: wgpu::TextureDimension::D2,
         format,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        usage,
         view_formats: &[],
     });
     Image {
@@ -776,13 +783,15 @@ pub(super) struct Life {
     /// RC-LOD: plant cells whose face texels span fewer pixels than this are shaded as one
     /// box (one texel a face); 0 shades every texel.
     plant_lod: f32,
+    test_all_glyphs: bool,
+    cover_faces: bool,
     /// FAR-512: the plant passes' work counters (`rcore_plant.wgsl` `plantCount`), the
     /// visibility pass's counting build (made when counting first starts), and what the last
     /// frame drew.
     counts: crate::wgpu_backend::work_count::WorkCounter,
     /// MODELS-SHADOW: the core's fine sun buffer the camera group binds.
     extra: wgpu::Buffer,
-    vis_count: Option<wgpu::RenderPipeline>,
+    vis_count: Option<VisibilityCount>,
     pub(super) last_draws: LifeDraws,
     /// FAR-512: the hardware plant shade's group 3, for (structures, targets) `.0` and the
     /// shade's layout `.1` (WARM-KEY-FIX: a set of hardware sun pipelines compiled apart).
@@ -1262,6 +1271,8 @@ impl Life {
             plant_data_compute_groups: Vec::new(),
             targets: None,
             plant_lod: 0.0,
+            cover_faces: std::env::var_os("CUBARIUM_PLANT_BENCH_KEEP_SHARED").is_none(),
+            test_all_glyphs: std::env::var_os("CUBARIUM_PLANT_BENCH_TEST_ALL_GLYPHS").is_some(),
             counts,
             extra: extra.clone(),
             vis_count: None,
@@ -1565,21 +1576,42 @@ impl Life {
         self.counts.set(gpu, on);
         if on && self.vis_count.is_none() {
             if let Some(pl) = &self.plant {
-                let constants: Vec<(&str, f64)> = pl.constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();
-                let [w, d, c] = &pl.vis_layouts;
-                self.vis_count = Some(render_pipeline(
-                    gpu,
-                    "core plant visibility (counting)",
-                    &[Some(w), Some(d), Some(c)],
-                    64,
-                    (&pl.module, "rcPlantVert", &constants),
-                    (&pl.module, "rcPlantVisCount", &constants),
-                    &[plain(wgpu::TextureFormat::Rg32Uint)],
-                    true,
-                    1,
-                ));
+                self.vis_count = Some(VisibilityCount::new(gpu, pl));
             }
         }
+    }
+
+    pub(super) fn reference_visibility(&self, gpu: &Gpu, plant: &str, cull: &str)
+        -> Result<(wgpu::RenderPipeline, Option<LifeCull>)> {
+        let pl = self.plant.as_ref().ok_or_else(|| anyhow!("capture needs the plant pass"))?;
+        ensure!(pl.feed_life, "capture needs live GPU plants");
+        let source = plant_source_for(true)?.replacen(PLANT, plant, 1);
+        gpu.validated("reference plant visibility", || {
+            let module = gpu.cached_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("reference plants"), source: wgpu::ShaderSource::Wgsl(source.into()),
+            });
+            let constants: Vec<_> = pl.constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+            let [w, d, c] = &pl.vis_layouts;
+            let vis = render_pipeline(gpu, "reference plant visibility", &[Some(w), Some(d), Some(c)], 64,
+                (&module, "rcPlantVert", &constants), (&module, "rcPlantVis", &constants),
+                &[plain(wgpu::TextureFormat::Rg32Uint)], true, 1);
+            Ok((vis, Some(LifeCull::capture_reference(gpu, cull))))
+        })
+    }
+
+    pub(super) fn swap_visibility(&mut self, other: &mut (wgpu::RenderPipeline, Option<LifeCull>)) {
+        std::mem::swap(&mut self.plant.as_mut().unwrap().vis, &mut other.0);
+        std::mem::swap(&mut self.life_cull, &mut other.1);
+    }
+
+    #[cfg(test)]
+    pub(super) fn plant_sample_ids(&self) -> &wgpu::Texture {
+        self.targets.as_ref().expect("plant targets").plant_ids.view.texture()
+    }
+
+    #[cfg(test)]
+    pub(super) fn cull_list(&self) -> &wgpu::Buffer {
+        self.life_cull.as_ref().expect("plant cull").list()
     }
 
     /// FAR-512: the last frame's plant counters (`rcore_plant.wgsl`'s `PL_N_*`), with counting
@@ -1742,7 +1774,8 @@ impl Life {
         }
         let (w, _, d) = self.world_size;
         gpu.queue.write_buffer(&self.life_buffer, 0, &life_block(view, w, size));
-        let lod: Vec<u8> = [self.plant_lod, 0.0, 0.0, 0.0].iter().flat_map(|v| v.to_le_bytes()).collect();
+        let mask = if self.test_all_glyphs { 0 } else { renderer.solid_plant_glyphs };
+        let lod: Vec<u8> = [self.plant_lod, (mask & 65535) as f32, (mask >> 16) as f32, u8::from(self.cover_faces) as f32].iter().flat_map(|v| v.to_le_bytes()).collect();
         gpu.queue.write_buffer(&self.life_buffer, LIFE_BYTES - 16, &lod);
         let (frame, _, plant_pass) = renderer.life_inputs();
         // RF-LIFE: under FEED_LIFE the plant pass draws the GPU expansion, nothing without one.
@@ -1751,7 +1784,8 @@ impl Life {
         let mut culled = None;
         let feed = match self.life_draw.clone().filter(|_| self.feeds_life()) {
             Some(ld) => {
-                let cull = self.life_cull.get_or_insert_with(|| LifeCull::new(gpu));
+                let cull = self.life_cull.get_or_insert_with(|| LifeCull::for_visibility(gpu));
+                cull.solid_glyphs = mask;
                 if self.cull_life && ld.out.slots > 0 {
                     let (wf, df) = (w as f32, d as f32);
                     let wrap_z = self.wrap_z;
@@ -1783,6 +1817,17 @@ impl Life {
         self.counts.begin(gpu);
         let mut drew = LifeDraws::default();
 
+        let counting = self.vis_count.as_ref().filter(|_| self.counts.on());
+        let writes = counting.map(|_| image(gpu, "plant sample depth writes",
+            (size.0 * self.plant_aa, size.1 * self.plant_aa), wgpu::TextureFormat::R16Float, 1));
+        let count_depth = counting.map(|c| group(gpu, "counted terrain depth", &c.depth_layout,
+            &[(17, wgpu::BindingResource::TextureView(core.depth))]));
+        let colour = [
+            Some(attachment(&t.plant_ids.view, Some(wgpu::Color::TRANSPARENT))),
+            writes.as_ref().map(|im| attachment(&im.view, Some(wgpu::Color::TRANSPARENT))),
+        ];
+        let vis_targets = &colour[..if counting.is_some() { 2 } else { 1 }];
+
         // The plants.
         let mut occluded = false;
         if let (Some(pl), Some(((data, compute), ld))) = (&self.plant, &feed) {
@@ -1804,12 +1849,12 @@ impl Life {
             {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("core plant visibility"),
-                    color_attachments: &[Some(attachment(&t.plant_ids.view, Some(wgpu::Color::TRANSPARENT)))],
+                    color_attachments: vis_targets,
                     depth_stencil_attachment: Some(depth_attachment(&t.plant_depth.view)),
                     ..Default::default()
                 });
-                let counting = self.vis_count.as_ref().filter(|_| self.counts.on());
-                pass.set_pipeline(counting.unwrap_or(&pl.vis));
+                pass.set_pipeline(counting.map_or(&pl.vis, |c| &c.vis));
+                if let Some(group) = &count_depth { pass.set_bind_group(3, group, &[]); }
                 drew.plant_laps = laps.len() as u32;
                 pass.set_bind_group(0, world, &[0]);
                 pass.set_bind_group(1, data, &[]);
@@ -1828,6 +1873,13 @@ impl Life {
                             pass.draw_indirect(&ld.args, 0);
                         }
                     }
+                }
+            }
+            if counting.is_some() {
+                self.counts.indirect_instances(encoder, 12, &ld.args, 0);
+                for j in 0..laps.len().min(super::super::life_feed::CULL_LAPS) {
+                    let (args, index) = culled.as_ref().map_or((&ld.args, 0), |c| (&c.args, j));
+                    self.counts.indirect_instances(encoder, 16 + j, args, index);
                 }
             }
             mark(encoder, 2);
@@ -1869,13 +1921,13 @@ impl Life {
             {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("core plant visibility"),
-                    color_attachments: &[Some(attachment(&t.plant_ids.view, Some(wgpu::Color::TRANSPARENT)))],
+                    color_attachments: vis_targets,
                     depth_stencil_attachment: Some(depth_attachment(&t.plant_depth.view)),
                     ..Default::default()
                 });
                 if let Some((data, n, ..)) = inputs.filter(|i| i.1 > 0) {
-                    let counting = self.vis_count.as_ref().filter(|_| self.counts.on());
-                    pass.set_pipeline(counting.unwrap_or(&pl.vis));
+                    pass.set_pipeline(counting.map_or(&pl.vis, |c| &c.vis));
+                    if let Some(group) = &count_depth { pass.set_bind_group(3, group, &[]); }
                     drew.plant_cells = n;
                     drew.plant_laps = laps.len() as u32;
                     pass.set_bind_group(0, world, &[0]);
@@ -2051,6 +2103,9 @@ impl Life {
             mark(encoder, 6);
         }
         mark(encoder, 1);
+        if let (Some(count), Some(writes)) = (counting, writes) {
+            count.sum(gpu, encoder, &writes.view, &self.counts, (size.0 * self.plant_aa, size.1 * self.plant_aa));
+        }
         self.counts.finish(encoder);
         self.last_draws = drew;
     }

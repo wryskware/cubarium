@@ -22,6 +22,8 @@
 //! (count, bytes), largest first; then the peak and the labels held at it. `--out` writes the
 //! same as JSON. It uses only the hosted API main had before RF-SWITCH and the shared device
 //! ([`cubarium::sink::gpu::voxel::warm::shared_gpu`]), so it builds on either side.
+// The counted frame is one `json!` object of many fields: more than the default expansion depth.
+#![recursion_limit = "256"]
 #[path = "hosted_capture/live.rs"]
 mod live;
 
@@ -73,6 +75,11 @@ struct Args {
     /// STEP4-MEASURE: print the run's `LIGHT_FRAME` line (pass means and one counted frame).
     #[arg(long)]
     light_frame: bool,
+    /// Compare main's plant shaders (in DIR/main) against this build on one locked GPU snapshot.
+    #[arg(long)]
+    plant_replay: Option<PathBuf>,
+    #[arg(long, default_value = "middle")]
+    replay_zoom: String,
     /// Body-cube sun path to measure.
     #[arg(long, value_enum)]
     figure_sun: Option<live::FigureSunArg>,
@@ -90,6 +97,9 @@ fn counts_json(c: &cubarium_gpu::wgpu_backend::render_core::WorkCounts) -> serde
         "borrowed": c.borrowed, "fallback": c.fallback, "shaded": c.shaded, "probes": c.probes,
         "probes_lost": c.probes_lost, "probes_reused": c.probes_reused, "jobs": c.jobs, "extra_suns": c.extra_suns,
         "plant_frags": c.plant_frags, "plant_written": c.plant_written, "plant_pixels": c.plant_pixels,
+        "plant_neighbour_frags": c.plant_neighbour_frags, "plant_terrain_frags": c.plant_terrain_frags,
+        "plant_depth_writes": c.plant_depth_writes, "plant_write_limit_samples": c.plant_write_limit_samples,
+        "plant_laps": c.life.plant_laps, "plant_hole_free_frags": c.plant_hole_free_frags,
         "plant_samples": c.plant_samples, "plant_hidden": c.plant_hidden, "plant_texels": c.plant_texels,
         "plant_suns": c.plant_suns, "plant_shown": c.plant_shown, "mesh_laps": c.mesh_laps, "glyph_laps": c.glyph_laps,
         "plant_cells": c.life.plant_cells, "plant_instances": c.life.plant_instances,
@@ -203,6 +213,54 @@ fn light_frame(live: &mut Live, before: &cubarium::sink::gpu::voxel::hosted::Hos
     Ok(())
 }
 
+fn replay(live: &mut Live, root: &Path, zoom: &str, fine: bool) -> Result<()> {
+    let factor = match zoom {
+        "near" => 0.25, "middle" => 1.0, "far" => 2.0,
+        _ => anyhow::bail!("unknown replay zoom {zoom}"),
+    };
+    let plant = std::fs::read_to_string(root.join("main/rcore_plant.wgsl"))?;
+    let cull = std::fs::read_to_string(root.join("main/life_cull.wgsl"))?;
+    let dir = root.join(if fine { "fine-on" } else { "fine-off" }).join(zoom);
+    std::fs::create_dir_all(&dir)?;
+    live.host.set_fine_enabled(fine);
+    let mut camera = live.host.free_camera().context("free camera")?;
+    camera.zoom *= factor;
+    // Keep the hosted fine-model preparation close to the requested view. The
+    // replay uses this exact camera even if interactive zoom encounters its ceiling.
+    live.host.free_zoom(factor);
+    live.session.console("weather downpour");
+    live.session.console("speed 1");
+    live.session.console("p off");
+    let mut mismatch = false;
+    for phase in 0..6 {
+        // Six samples over the default 30-second gust, including its 2.3-second flutter.
+        live.run_for(6.1)?;
+        let look = live.host.free_look().context("free camera look")?;
+        let capture = live.host.replay_plant_visibility(camera, look, live.size, &plant, &cull)?;
+        let [a, b] = &capture.frames;
+        let colour = a.0.chunks_exact(4).zip(b.0.chunks_exact(4)).filter(|(x,y)| x != y).count();
+        let pick = a.1.iter().zip(&b.1).filter(|(x,y)| x[..2] != y[..2]).count();
+        let surface = a.1.iter().zip(&b.1).filter(|(x,y)| x != y).count();
+        mismatch |= colour + surface != 0;
+        let result = json!({"phase":phase,"zoom":camera.zoom,"fine":fine,"size":capture.size,
+            "clock":capture.clock,"tip_range":capture.tip_range,"growing":capture.growing,
+            "fading":capture.fading,"colour_pixels":colour,"pick_pixels":pick,"full_surface_pixels":surface});
+        println!("PLANT_REPLAY {result}");
+        std::fs::write(dir.join(format!("{phase}.json")), result.to_string())?;
+        for (arm, (rgba, ids)) in ["main", "branch"].into_iter().zip(capture.frames) {
+            let prefix = format!("{phase}-{arm}");
+            let png = std::fs::File::create(dir.join(format!("{prefix}.png")))?;
+            let mut encoder = png::Encoder::new(std::io::BufWriter::new(png), live.size.0, live.size.1);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder.write_header()?.write_image_data(&rgba)?;
+            std::fs::write(dir.join(format!("{prefix}.rgba32uint")), bytemuck::cast_slice(&ids))?;
+        }
+    }
+    anyhow::ensure!(!mismatch, "plant replay differed; per-phase counts in {}", dir.display());
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let args = Args::parse();
@@ -270,6 +328,7 @@ fn main() -> Result<()> {
     let n = live.run_for(args.settle)?;
     eprintln!("hosted_vram: {n} settle frames");
     phases.push(show(&format!("settled {}x{}", size.0, size.1), &read(&gpu.device).unwrap_or_default(), args.top));
+    if let Some(dir) = &args.plant_replay { replay(&mut live, dir, &args.replay_zoom, args.fine)?; }
     for s in sizes {
         set_phase(&format!("resize to {}x{}", s.0, s.1));
         live.host.free_set_size(s);

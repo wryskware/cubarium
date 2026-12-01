@@ -705,9 +705,7 @@ impl Session {
         let editor = job.editor.clone();
         let id = job.id;
         let failed_reply = reply.clone();
-        let handle = std::thread::Builder::new()
-            .name(format!("cubarium-map-{op}"))
-            .spawn(move || {
+        let handle = self.spawn_sim_worker(format!("cubarium-map-{op}"), move || {
                 let _busy = busy;
                 let result = match work {
                     Work::Save(dir, name, thumb) => job.save(&tx, &dir, name, thumb).map(Some),
