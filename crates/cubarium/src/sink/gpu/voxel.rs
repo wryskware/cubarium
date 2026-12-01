@@ -812,6 +812,18 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         self.feed_world.is_some()
     }
 
+    /// Choose the vine representation before the first pack. The hosted encoder takes
+    /// the same setting from the packer when it makes the render feed's first lists.
+    fn pack_core_vines(&mut self) {
+        self.packer.core_vines = true;
+        self.packer.vine_tiles = false;
+        self.packer.stands.set_vine_cells(true);
+    }
+
+    fn core_vines(&self) -> bool {
+        self.packer.core_vines
+    }
+
     /// RF-SWITCH 4b: the GPU world's last timed frame ([`feed_world::FeedWorld::take_times`]),
     /// once.
     pub(super) fn feed_times(&mut self) -> Option<feed_world::FeedTimes> {
@@ -2482,6 +2494,8 @@ struct Packer {
     vines_moved: bool,
     /// Whether the latticevine is the tile layer (textures on) rather than plain cells.
     vine_tiles: bool,
+    /// The staged volume serves only the render core.
+    core_vines: bool,
     /// Faces to draw instead of the flora's own cover: a fixture posing spur phases and
     /// dormancy by hand.
     cover_override: Option<Vec<FaceDraw>>,
@@ -3057,6 +3071,7 @@ impl Packer {
             effects: Default::default(),
             stands,
             vine_tiles: tiles,
+            core_vines: false,
             candle: (p.lit && emission.on && emission.candle.on()).then_some(emission.candle),
             candle_class: Vec::new(),
             incremental: true,
@@ -3923,7 +3938,7 @@ impl Packer {
     }
 
     /// The style key a plant part draws with, resolved once a tick.
-    fn plant_key(&mut self, part: Part) -> Option<StyleKey> {
+    fn plant_key(&mut self, part: Part, owner: Option<usize>) -> Option<StyleKey> {
         let index = usize::from(part.style()?);
         if let Some((tick, key)) = self.plant_keys.get(index)
             && *tick == self.keys_tick
@@ -3935,7 +3950,13 @@ impl Packer {
         let cell = stands.model_cell(part);
         let faces = cell.map_or([None; 2], |(sp, tag)| self.species.faces(sp, tag));
         let emit = stands.emission(part).map(|e| emit_key(e, stands.emits_whole(part)));
-        let key = (style, role_of(cell.map(|(_, tag)| tag)), faces, emit);
+        // The only crown stamp without a stand owner is a plain vine.
+        let role = if self.core_vines && owner.is_none() && matches!(part, Part::Crown { .. }) {
+            cubarium_gpu::voxel::ROLE_VINE_MARK
+        } else {
+            role_of(cell.map(|(_, tag)| tag))
+        };
+        let key = (style, role, faces, emit);
         if self.plant_keys.len() <= index {
             self.plant_keys.resize(index + 1, (0, key));
         }
@@ -4063,7 +4084,7 @@ impl Packer {
             0
         };
         let owner = stands.owner(xi, y, z);
-        let mut key = self.plant_key(p);
+        let mut key = self.plant_key(p, owner);
         if curve != 0
             && let Some(k) = &mut key
             && let Some(emit) = &mut k.3

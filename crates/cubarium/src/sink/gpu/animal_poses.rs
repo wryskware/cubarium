@@ -600,10 +600,10 @@ mod tests {
         let c = config(cubarium_voxel::Topology::Ring);
         let rig = Rig::new(&c);
         let manifest = crate::manifest_dir();
-        let mut host = Hosted::new(HostedOptions {
+        let mut host = crate::sink::gpu::voxel::hosted::hosted_frame_tests::TestHost::from(Hosted::new(HostedOptions {
             config: manifest.join("voxel.example.toml"), root: manifest.join("../.."),
             screen: (96, 64), fps: 60.0, highlight_mix: 0.4,
-        }).unwrap();
+        }).unwrap());
         host.shared.shutdown();
         let shared = Arc::get_mut(&mut host.shared).unwrap();
         shared.quit.store(false, std::sync::atomic::Ordering::SeqCst);
