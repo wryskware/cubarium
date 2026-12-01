@@ -3837,6 +3837,8 @@ impl LoopHook for LiveHook {
                 if live_worlds_fed() && let Err(e) = sink.open_feed(&self.shared.cfg, world.config()) {
                     eprintln!("cubarium: the GPU world could not start; the volume goes up from the CPU: {e:#}");
                 }
+                // PRESENT-PACE: its plant revisions step off the presenter.
+                sink.split_feed_revisions();
                 // RENDER-FEED (§4.6): the world's whole lists, made here; the presenter's
                 // renderer starts from them, the pack thread's encoder goes on from them. Made
                 // before the world is staged, so the first pack's style plane is the encoder's

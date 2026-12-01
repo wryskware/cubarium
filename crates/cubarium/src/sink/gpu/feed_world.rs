@@ -38,7 +38,8 @@ use anyhow::{Context, Result};
 use cubarium_gpu::Gpu;
 use cubarium_gpu::voxel::{MAX_STYLES, VoxelStyle};
 use cubarium_gpu::wgpu_backend::life_feed::{
-    GlowParams, GpuInstance, LifeDraw, PlantOccupancy, KeyLayout as GpuKeys, LifeFeed, PLANT_ROLE_BASE, PLANT_ROLES, ShapeCell as GpuCell, ShapeLib as GpuShapes,
+    GlowParams, GpuInstance, LifeDraw, PlantOccupancy, KeyLayout as GpuKeys, LifeFeed, PLANT_ROLE_BASE, PLANT_ROLES, RevisionWork, ShapeCell as GpuCell,
+    ShapeLib as GpuShapes,
 };
 use cubarium_gpu::wgpu_backend::render_core::{RenderCore, TerrainChange};
 use cubarium_gpu::wgpu_backend::sky_bake::SkyBakeTables;
@@ -180,6 +181,9 @@ pub(super) struct FeedWorld {
     /// FRAME-TAILS: the last frame's CPU milliseconds outside the plant revision's steps,
     /// which this frame's revision budget makes room for ([`plant_budget`]).
     other_ms: f64,
+    /// PRESENT-PACE: the thread a split revision's steps run on ([`FeedWorld::split_revisions`];
+    /// started by the first revision handed to it).
+    revisions: Option<RevisionWorker>,
 }
 
 /// RF-SWITCH 4b: **the GPU world's stages a frame, timed** ([`FeedWorld::take_times`]): the
@@ -314,6 +318,7 @@ impl FeedWorld {
             other_ms: 0.0,
             timing: Default::default(),
             timed: false,
+            revisions: None,
         })
     }
 
@@ -336,6 +341,42 @@ impl FeedWorld {
             dirty_all: true,
         });
         Ok(())
+    }
+
+    /// PRESENT-PACE: **the plant revision's steps run off the presenter from now on**: each
+    /// revision forked in a frame goes, once that frame is submitted
+    /// ([`FeedWorld::hand_revision`]), to a thread of this world's own, which runs each later
+    /// frame's steps (the budget the presenter would have given them) and hands it back
+    /// planned; the frame after publishes it, as before.
+    pub(super) fn split_revisions(&mut self) {
+        self.life.set_revision_split(true);
+    }
+
+    /// PRESENT-PACE: after a frame's submit: hand a revision forked in it to the revision
+    /// thread (started here, on the presenter, so it runs where the presenter may), and the
+    /// frame's steps to one away. A thread that cannot start leaves the revision here.
+    pub(super) fn hand_revision(&mut self, gpu: &std::sync::Arc<Gpu>) {
+        let clock = self.life.revision_clock();
+        if let Some(work) = self.life.take_revision() {
+            if self.revisions.is_none() {
+                match RevisionWorker::start(gpu.clone(), plant_budget(0.0)) {
+                    Ok(w) => self.revisions = Some(w),
+                    Err(e) => {
+                        eprintln!("cubarium: the plant revision thread did not start; revisions step on the presenter: {e:#}");
+                        self.life.set_revision_split(false);
+                        self.life.bring_back(work);
+                        return;
+                    }
+                }
+            }
+            if let Some(w) = &self.revisions {
+                w.hand(Some(work), clock);
+            }
+        } else if self.life.revision_away()
+            && let Some(w) = &self.revisions
+        {
+            w.hand(None, clock);
+        }
     }
 
     /// **A pick's stand** (RF-SWITCH 3): the stand whose instance holds `slot` in the versions
@@ -623,6 +664,15 @@ impl FeedWorld {
         // APP-STALL: this frame's CPU time, metered (`feed_cpu`) under CUBARIUM_FRAME_LOG.
         let metered = cpu_meter_on();
         let began = std::time::Instant::now();
+        // PRESENT-PACE: a revision the thread finished comes back before this frame's steps
+        // (which publish it first); its error, if it had one, is this frame's, after the submit.
+        let mut away_failed = Ok(());
+        if let Some(w) = &self.revisions
+            && let Some((work, result)) = w.take_back()
+        {
+            self.life.bring_back(work);
+            away_failed = result;
+        }
         let mut waited_ms = 0.0;
         if carried {
             for v in self.pending.iter_mut() {
@@ -845,6 +895,7 @@ impl FeedWorld {
         }
         self.ring = Some(ring);
         recorded?;
+        away_failed?;
         self.applied += out.applied as u64;
         Ok(out)
     }
@@ -919,6 +970,110 @@ fn copy_plane(encoder: &mut wgpu::CommandEncoder, src: &wgpu::Buffer, dst: &wgpu
         for y in 0..h {
             let offset = u64::from((z * h + y) * row);
             copy(encoder, offset, wgpu::Origin3d { x: 0, y, z }, wgpu::Extent3d { width: w, height: 1, depth_or_array_layers: 1 });
+        }
+    }
+}
+
+/// PRESENT-PACE: **the thread a split plant revision steps on** (`plant_revision.rs`). The
+/// presenter hands it the revision forked in a frame and, each frame after, that frame's
+/// canopy clock (a tick); it runs one tick's steps at a time, into an encoder of its own
+/// submitted before it hands the revision back planned. Ticks it could not keep up with
+/// fold into one (their steps' budgets are the frames', not owed). Its waits end at a tick,
+/// a shutdown, or a second; dropping it joins it after at most the tick it is on.
+struct RevisionWorker {
+    inner: std::sync::Arc<WorkerInner>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+#[derive(Default)]
+struct WorkerInner {
+    slot: std::sync::Mutex<WorkerSlot>,
+    cv: std::sync::Condvar,
+}
+
+#[derive(Default)]
+struct WorkerSlot {
+    work: Option<RevisionWork>,
+    tick: Option<f32>,
+    back: Option<(RevisionWork, Result<()>)>,
+    quit: bool,
+}
+
+impl RevisionWorker {
+    fn start(gpu: std::sync::Arc<Gpu>, budget_ms: f64) -> Result<RevisionWorker> {
+        let inner = std::sync::Arc::new(WorkerInner::default());
+        let worker = inner.clone();
+        let thread = std::thread::Builder::new()
+            .name("cubarium-plant-revision".into())
+            .spawn(move || revision_main(&worker, &gpu, budget_ms))
+            .context("spawning the plant revision thread")?;
+        Ok(RevisionWorker { inner, thread: Some(thread) })
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, WorkerSlot> {
+        self.inner.slot.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A revision forked this frame (`work`), and this frame's tick at canopy clock `clock`.
+    fn hand(&self, work: Option<RevisionWork>, clock: f32) {
+        let mut s = self.lock();
+        if work.is_some() {
+            s.work = work;
+        }
+        s.tick = Some(clock);
+        self.inner.cv.notify_all();
+    }
+
+    /// The revision, back: planned, or stopped by an error (it steps on the presenter then).
+    fn take_back(&self) -> Option<(RevisionWork, Result<()>)> {
+        self.lock().back.take()
+    }
+}
+
+impl Drop for RevisionWorker {
+    fn drop(&mut self) {
+        self.lock().quit = true;
+        self.inner.cv.notify_all();
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+fn revision_main(inner: &WorkerInner, gpu: &Gpu, budget_ms: f64) {
+    let mut s = inner.slot.lock().unwrap_or_else(|e| e.into_inner());
+    loop {
+        if s.quit {
+            return;
+        }
+        let (Some(clock), true) = (s.tick, s.work.is_some()) else {
+            s = inner.cv.wait_timeout(s, std::time::Duration::from_secs(1)).unwrap_or_else(|e| e.into_inner()).0;
+            continue;
+        };
+        s.tick = None;
+        let mut work = s.work.take().expect("a revision");
+        drop(s);
+        let began = std::time::Instant::now();
+        let mut encoder = gpu.encoder("plant revision steps");
+        let stepped = work.step_frame(gpu, &mut encoder, clock, Some(budget_ms));
+        // Submitted whatever happened (what was recorded advanced the revision), and before
+        // the revision goes back: its publish is recorded after every step's commands.
+        let submitted = gpu.check_alive().map(|()| {
+            gpu.queue.submit([encoder.finish()]);
+        });
+        if cpu_meter_on() {
+            let wall_s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64();
+            // The steps' named parts on this thread (the presenter's `feed_cpu` no longer has them).
+            let parts: serde_json::Map<String, serde_json::Value> = LifeFeed::take_cpu_parts().into_iter()
+                .map(|(k, ms)| (k.to_string(), serde_json::json!(ms))).collect();
+            eprintln!("RENDER_METER {}", serde_json::json!({"event":"plant_steps","wall_s":wall_s,
+                "ms":began.elapsed().as_secs_f64() * 1e3,"planned":work.planned(),"parts":parts}));
+        }
+        s = inner.slot.lock().unwrap_or_else(|e| e.into_inner());
+        match stepped.and_then(|planned| submitted.map(|()| planned)) {
+            Ok(false) => s.work = Some(work),
+            Ok(true) => s.back = Some((work, Ok(()))),
+            Err(e) => s.back = Some((work, Err(e))),
         }
     }
 }
