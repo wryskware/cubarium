@@ -2250,6 +2250,7 @@ mod tests {
             ground: &ground,
             ledger: &ledger,
             cover: &cubarium_voxel_flora::Cover::default(),
+            cover_journal: None,
             crowns: cubarium_voxel_flora::CrownCache::none(),
             burrs: &[],
             field: cubarium_voxel_flora::GroundCover::none(),

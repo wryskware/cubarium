@@ -5106,6 +5106,14 @@ pub(crate) fn find_stand(
     stands.binary_search_by(|s| config.stand_key(s).cmp(&(site, layer)))
 }
 
+/// Which cover and change log belong together in a live view. A hand-built
+/// view may replace either reference, in which case the log cannot vouch for it.
+#[derive(Clone, Copy, Debug)]
+pub struct CoverJournal<'a> {
+    cover: &'a Cover,
+    touched: &'a Touched,
+}
+
 /// Read-only access for drawing and inspection.
 #[derive(Clone, Copy, Debug)]
 pub struct FloraView<'a> {
@@ -5120,6 +5128,7 @@ pub struct FloraView<'a> {
     /// The latticevines and their covered faces: what the tile layer draws from
     /// ([`Cover::draw`]).
     pub cover: &'a Cover,
+    pub cover_journal: Option<CoverJournal<'a>>,
     /// The stands' cached crown geometry and the columns each can reach
     /// ([`CrownCache`]). Read through [`FloraView::cached_crown`], which checks each entry
     /// against its stand, and [`FloraView::stands_near`]; a view built by hand passes
@@ -5136,6 +5145,14 @@ impl<'a> FloraView<'a> {
     /// this view whole keeps it.
     pub fn touch_cursor(&self) -> TouchCursor {
         self.crowns.touched.cursor()
+    }
+
+    /// A cursor for both stands and cover. Its log survives moving the live
+    /// cover on write. Cloning the plant layer or loading one starts a new log.
+    pub fn cover_cursor(&self) -> Option<TouchCursor> {
+        let journal = self.cover_journal?;
+        (std::ptr::eq(self.cover, journal.cover) && std::ptr::eq(&self.crowns.touched, journal.touched))
+            .then(|| self.touch_cursor())
     }
 
     /// **What consumers' takes and deposits moved since `cursor`** ([`Touched::since`]), or
@@ -6675,6 +6692,7 @@ impl Flora {
             ground: &self.ground,
             ledger: &self.ledger,
             cover: &self.cover,
+            cover_journal: Some(CoverJournal { cover: &self.cover, touched: &self.crowns.touched }),
             crowns: &self.crowns,
             burrs: &self.burrs,
             field: &self.field,

@@ -335,3 +335,29 @@ fn the_patched_beacons_are_a_full_build_through_terrain_edits_a_load_and_a_clone
         assert!(b.full >= 2, "seed {seed}: the terrain edits build whole ({} full)", b.full);
     }
 }
+
+#[test]
+fn a_held_cover_follows_the_live_journal_only_on_the_live_view() {
+    let (world, mut flora, _, _, _) = spread_scene(3, 14);
+    let full = crate::FaunaConfig::default().scent.nectar_full;
+    let mut cached = Beacons::default();
+    cached.refresh_clocked(&world.view(), &flora.view(), full, true);
+    let old = flora.shared_cover();
+    let face = *old.flowers().next().unwrap();
+    assert!(flora.take_nectar(face.face, face.nectar).is_some());
+    let live = FloraView { tick: flora.tick() + 1, ..flora.view() };
+    assert_eq!(old.face(face.face), Some(&face));
+    assert_eq!(live.cover.face(face.face).unwrap().nectar, 0.0);
+    cached.refresh_clocked(&world.view(), &live, full, true);
+    assert_eq!(cached.listed, 1, "the COW detach kept the journal");
+    let mut fresh = Beacons::default();
+    fresh.refresh_clocked(&world.view(), &live, full, true);
+    assert_full_build(&cached, &fresh, &world, &mut Rng(17), "after draining the flower");
+    let retired = FloraView { cover: &old, tick: live.tick + 1, ..live };
+    assert!(retired.cover_cursor().is_none());
+    cached.refresh_clocked(&world.view(), &retired, full, true);
+    assert_eq!(cached.listed, 1);
+    let mut fresh = Beacons::default();
+    fresh.refresh_clocked(&world.view(), &retired, full, true);
+    assert_full_build(&cached, &fresh, &world, &mut Rng(18), "held flower with the live crowns");
+}

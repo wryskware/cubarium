@@ -367,6 +367,7 @@ impl PackSnapshot {
             ground: &f.ground,
             ledger: &f.ledger,
             cover: self.shared_cover().map_or(&f.cover, Arc::as_ref),
+            cover_journal: None,
             // No crown cache, no field: as `Mirror::views`.
             crowns: CrownCache::none(),
             burrs: self.scene_shares.as_ref().map_or(&f.burrs[..], |s| s.burrs.as_slice()),
