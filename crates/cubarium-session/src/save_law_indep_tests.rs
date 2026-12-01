@@ -659,8 +659,8 @@ fn save_law_saved_again_along_one_line_at_8_threads() {
     chained(8);
 }
 
-/// Probe for the report: does the straight run depend on its thread count? (Not the law; the
-/// law holds per thread count.)
+/// The straight run does not depend on its thread count here (what the crossed test stands on;
+/// not the law, which holds per thread count).
 #[test]
 fn straight_runs_at_1_and_8_threads_compared() {
     cubarium_voxel_sim::prepare_compute_pool(8);
@@ -673,11 +673,9 @@ fn straight_runs_at_1_and_8_threads_compared() {
         inputs(&mut one, k);
         inputs(&mut eight, k);
         if let Some(d) = differs(&bytes(&one), &bytes(&eight)) {
-            eprintln!("THREADS: the straight runs at 1 and 8 threads first differ at +{k}: {d}");
-            return;
+            panic!("the straight runs at 1 and 8 threads first differ at +{k}: {d}");
         }
     }
-    eprintln!("THREADS: the straight runs at 1 and 8 threads are equal for 40 ticks");
 }
 
 /// **The walkers' water read held long** (`route_water_every_s` 10 s, so a read stands 200
@@ -696,4 +694,57 @@ fn save_law_walkers_on_a_stale_water_read_at_1_thread() {
         sets: &["fauna.teachers.route_water_every_s=10"],
     };
     report("stale-read", &law, &run(&law, "stale-read"));
+}
+
+/// **Crossed thread counts** (not the law, which holds per thread count): saved from a run at 8
+/// threads, resumed at 1. The straight runs at 1 and 8 threads are the same run here
+/// (`straight_runs_at_1_and_8_threads_compared`), so the resumed copy must be too.
+#[test]
+fn save_law_saved_at_8_threads_resumed_at_1() {
+    let law = Law { seed: 7, threads: 8, water_every: 1, saves: 1..=32, horizon: 6, long: vec![3, 46, 60], resumed_threads: 1, sets: &[] };
+    report("crossed", &law, &run(&law, "crossed"));
+}
+
+/// **Cross-version probe** (run by hand in two trees, compared outside): with
+/// `CUBARIUM_SAVE_LAW_OUT=DIR CUBARIUM_SAVE_LAW_TREE=base|branch CUBARIUM_SAVE_LAW_THREADS=N`,
+/// writes (1) the never-saved run's three layers at +60 and (2) a save of that run at +20
+/// (written only by the `base` tree: main's writer), then that save resumed and stepped to +60,
+/// its layers written at +21, +30 and +60. Run in the base tree first. The comparison projects
+/// the branch's layers onto main's field names: equal for (1) is "no result changes for a world
+/// never saved"; equal for (2) is "an old save loads and steps as main does".
+#[test]
+#[ignore = "cross-version probe, run by hand"]
+fn cross_version_probe() {
+    let out = PathBuf::from(std::env::var("CUBARIUM_SAVE_LAW_OUT").expect("CUBARIUM_SAVE_LAW_OUT"));
+    let tree = std::env::var("CUBARIUM_SAVE_LAW_TREE").expect("CUBARIUM_SAVE_LAW_TREE");
+    let threads: usize = std::env::var("CUBARIUM_SAVE_LAW_THREADS").map_or(1, |t| t.parse().unwrap());
+    cubarium_voxel_sim::prepare_compute_pool(threads);
+    let scratch = Scratch::new("cross");
+    let write = |dir: PathBuf, sim: &Sim| {
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, b) in ["world", "flora", "fauna"].iter().zip(bytes(sim)) {
+            std::fs::write(dir.join(format!("{name}.msgpack")), b).unwrap();
+        }
+    };
+    let here = out.join(format!("{tree}-{threads}"));
+    let old = out.join(format!("old-save-{threads}"));
+    let mut straight = make(&scratch.0, 7, threads, 1, &[]);
+    for k in 1..=60 {
+        straight.step();
+        inputs(&mut straight, k);
+        if k == 20 && tree == "base" {
+            let (w, f, a) = straight.layers();
+            store::save_whole(&old, w, f, a).unwrap();
+        }
+    }
+    write(here.join("straight-60"), &straight);
+    let mut resumed = resume(&old, threads);
+    for k in 21..=60 {
+        resumed.step();
+        inputs(&mut resumed, k);
+        if [21, 30, 60].contains(&k) {
+            write(here.join(format!("resumed-{k}")), &resumed);
+        }
+    }
+    eprintln!("CROSS {tree} at {threads} threads written to {}", here.display());
 }
