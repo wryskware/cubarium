@@ -232,6 +232,8 @@ pub struct VoxelGpuSink<T: SinkTarget = GpuTarget> {
     plan_cells: plan_cells::PresenterPlan,
     /// Turns a tick's world into texels.
     packer: Packer,
+    /// This hosted world's staged volume is dedicated to the render core.
+    core_vines: bool,
     capture: Option<PathBuf>,
     /// The lit tier's water animation rate (`[light] water_hz`).
     water_hz: f32,
@@ -521,6 +523,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             free_counting: false,
             plan_cells: Default::default(),
             packer,
+            core_vines: false,
             capture: options.capture,
             water_hz: cfg.light.water_hz,
             water_smooth: cfg.light.water_smooth,
@@ -810,6 +813,14 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
     /// Whether this sink's volume is the GPU world's ([`Self::open_feed`]).
     pub(super) fn feeds(&self) -> bool {
         self.feed_world.is_some()
+    }
+
+    /// Choose the vine representation before the first pack. The hosted encoder takes
+    /// the same setting from the packer when it makes the render feed's first lists.
+    fn pack_core_vines(&mut self) {
+        self.core_vines = true;
+        self.packer.vine_tiles = false;
+        self.packer.stands.set_vine_cells(true);
     }
 
     /// RF-SWITCH 4b: the GPU world's last timed frame ([`feed_world::FeedWorld::take_times`]),

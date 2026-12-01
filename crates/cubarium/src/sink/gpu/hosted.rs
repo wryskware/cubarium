@@ -1309,13 +1309,8 @@ struct Shared {
     quit: AtomicBool,
     /// [`HostedStats::unlit`].
     unlit: AtomicBool,
-    /// Whether the world staged wraps in z (a torus): free camera only (Wrysk 2026-10-23,
-    /// "square can be free only"), so the fixed view is never drawn for it ([`Hosted::free_only`]).
-    torus: AtomicBool,
-    /// RF-SWITCH 4a: whether the world staged is a live world the GPU world composes (the
-    /// render feed): drawn through the core only, as a torus is. Written by the presenter
-    /// each pass; read by [`Hosted::free_only`] on the app's thread.
-    fed: AtomicBool,
+    /// The installed world's pack is dedicated to the render core ([`Hosted::free_only`]).
+    world_core_only: AtomicBool,
     /// APP-LOCKED-ORTHO (Wrysk 2026-10-25: "the two render modes were the same for everything
     /// but the camera"): every world this renderer draws goes through the render core, as a
     /// torus does; the fixed view (the slab walk) is never drawn ([`Hosted::set_core_only`]).
@@ -1427,7 +1422,13 @@ impl Shared {
             if terrain { self.warm_progress.complete(ticket, Stage::Terrain); }
             if all || still.is_some() { self.warm_progress.complete(ticket, Stage::Plants); }
         });
-        let sink = VoxelGpuSink::offscreen_with(&cfg, proj, models, options)?;
+        let mut sink = VoxelGpuSink::offscreen_with(&cfg, proj, models, options)?;
+        // The app and explicitly core-only captures, torus worlds and the live GPU feed
+        // can use plain vine cells. Shared sinks deliberately keep tile packing when the
+        // atlas is enabled: the fixed view draws those tiles and the free camera skips them.
+        if world.wrap().wrap_z || self.core_only.load(Ordering::SeqCst) {
+            sink.pack_core_vines();
+        }
         // A missing/failed background warm-up compiled on this worker instead.
         self.warm_progress.complete(ticket, Stage::Terrain);
         self.warm_progress.complete(ticket, Stage::Plants);
@@ -1445,7 +1446,8 @@ impl Shared {
         // of a renderer drawing through the render core only (made lazily if it is asked).
         // RF-SWITCH 4a: nor a live world on the GPU world (the render feed): drawn through the
         // core only, its plants the colour table's.
-        let ring = if sink.renderer.params().wrap_z || self.core_only.load(Ordering::SeqCst) || sink.feeds() {
+        let world_core_only = sink.core_vines;
+        let ring = if world_core_only || sink.renderer.params().wrap_z || self.core_only.load(Ordering::SeqCst) || sink.feeds() {
             None
         } else {
             Some(ReadbackRing::new(&sink.gpu, sink.renderer.raster_size(), RING)?)
@@ -1512,6 +1514,7 @@ impl Shared {
                 *self.figures.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 self.poses.lock().unwrap_or_else(|e| e.into_inner()).reset(generation, initial);
                 self.plan_cells.lock().unwrap_or_else(|e| e.into_inner()).install(generation);
+                self.world_core_only.store(world_core_only, Ordering::SeqCst);
                 s.replace(state)
             }
         });
@@ -1957,14 +1960,8 @@ impl Shared {
         }
         // A torus world is drawn through the free camera only: it opens in it, and the fixed
         // view is never asked for it (`set_free(false)` is refused while it is staged).
-        let torus = st.ready && st.sink.renderer.params().wrap_z;
-        self.torus.store(torus, Ordering::SeqCst);
-        // APP-LOCKED-ORTHO: so is every world of a renderer drawing through the core only.
-        // RF-SWITCH 4a: and every live world the GPU world composes (the render feed): the fixed
-        // view's plant list and style slots are the packer's, which the feed does not keep.
-        let fed = st.ready && st.sink.feeds();
-        self.fed.store(fed, Ordering::SeqCst);
-        let core_only = torus || fed || (st.ready && self.core_only.load(Ordering::SeqCst));
+        let core_only = st.ready && (st.sink.core_vines || st.sink.renderer.params().wrap_z
+            || st.sink.feeds() || self.core_only.load(Ordering::SeqCst));
         if core_only
             && let Ok(mut c) = self.controls.lock()
             && c.free.is_none()
@@ -2890,8 +2887,7 @@ impl Hosted {
             baseline_s: std::sync::atomic::AtomicU32::new(1),
             quit: AtomicBool::new(false),
             unlit: AtomicBool::new(false),
-            torus: AtomicBool::new(false),
-            fed: AtomicBool::new(false),
+            world_core_only: AtomicBool::new(false),
             core_only: AtomicBool::new(false),
             still_lighting: std::sync::atomic::AtomicU8::new(1),
             still_asked: AtomicU64::new(0),
@@ -3116,14 +3112,15 @@ impl Hosted {
     /// 2026-10-23 call). The app hides the fixed view's toggle while it is; `set_free(false)`
     /// does nothing then.
     pub fn free_only(&self) -> bool {
-        self.shared.torus.load(Ordering::SeqCst) || self.shared.fed.load(Ordering::SeqCst) || self.shared.core_only.load(Ordering::SeqCst)
+        self.shared.world_core_only.load(Ordering::SeqCst) || self.shared.core_only.load(Ordering::SeqCst)
     }
 
     /// **APP-LOCKED-ORTHO** (Wrysk 2026-10-25): draw every world through the render core, a
     /// strip as a torus is drawn. On: it opens in the free camera, `set_free(false)` does
     /// nothing, the fixed view's read-back ring is not made, and no frame of a world is handed
     /// over before the core's first of it. The app's view sets it before its world; the LED
-    /// cube, the Tachyon panel and the CLI never do, and keep the fixed view.
+    /// cube, the Tachyon panel and the CLI never do, and keep the fixed view. A world
+    /// packed for the core stays core-only until replaced.
     pub fn set_core_only(&self, on: bool) {
         self.shared.core_only.store(on, Ordering::SeqCst);
         if on {
@@ -3894,6 +3891,9 @@ impl LoopHook for LiveHook {
                 // world is staged, so the pack never waits for a sky plane.
                 if live_worlds_fed() && let Err(e) = sink.open_feed(&self.shared.cfg, world.config()) {
                     eprintln!("cubarium: the GPU world could not start; the volume goes up from the CPU: {e:#}");
+                }
+                if sink.feeds() {
+                    sink.pack_core_vines();
                 }
                 // PRESENT-PACE: its plant revisions step off the presenter.
                 sink.split_feed_revisions();
