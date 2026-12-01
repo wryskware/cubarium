@@ -120,13 +120,14 @@ pub struct CubariumSession {
 #[godot_api]
 impl IRefCounted for CubariumSession {
     fn init(base: Base<RefCounted>) -> Self {
-        let session = Session::new(SessionOptions {
+        let placement = cubarium_session::HostedCpus::current(cubarium::sink::gpu::voxel::WORKER_RESERVE);
+        let session = Session::with_placement(SessionOptions {
             worker_reserve: cubarium::sink::gpu::voxel::WORKER_RESERVE,
             // The live app draws through the renderer's loop hook; the view feed is built
             // only for a `subscribe_view()` caller (RB-FEED).
             feed: false,
             ..SessionOptions::default()
-        });
+        }, placement);
         teardown::session(session.stopper());
         world_save::init(|| {
             // `user://saves` globalized, as the shell's default root.

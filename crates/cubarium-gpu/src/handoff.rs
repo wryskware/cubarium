@@ -53,11 +53,53 @@ pub enum SlotState {
     Lost,
 }
 
+/// PRESENT-PACE: **a wake-up that counts**: whoever frees what a waiter waits for rings it
+/// ([`Bell::ring`]); the waiter waits for a ring after the count it last saw, or a deadline
+/// ([`Bell::wait_past`]). A ring before the wait is never lost (the count moved), and every
+/// wait ends by its deadline. The hosted presenter waits on one for a handoff slot coming
+/// free (Godot's release, a frame replaced unseen) and for its shutdown.
+#[derive(Debug, Default)]
+pub struct Bell {
+    rung: Mutex<u64>,
+    cv: std::sync::Condvar,
+}
+
+impl Bell {
+    /// Wake every waiter (and the next one that waits past an older count).
+    pub fn ring(&self) {
+        let mut n = self.rung.lock().unwrap_or_else(|e| e.into_inner());
+        *n = n.wrapping_add(1);
+        self.cv.notify_all();
+    }
+
+    /// The count now: a later [`Bell::wait_past`] of it returns at the next ring.
+    pub fn count(&self) -> u64 {
+        *self.rung.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Wait until the count passes `seen` or `deadline` passes, whichever is first. The count
+    /// then (`!= seen`: rung).
+    pub fn wait_past(&self, seen: u64, deadline: std::time::Instant) -> u64 {
+        let mut n = self.rung.lock().unwrap_or_else(|e| e.into_inner());
+        while *n == seen {
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                break;
+            }
+            n = self.cv.wait_timeout(n, deadline - now).unwrap_or_else(|e| e.into_inner()).0;
+        }
+        *n
+    }
+}
+
 /// One generation of slots (one size; a bigger frame makes a new generation).
 #[derive(Debug)]
 pub struct SlotRing {
     slots: Vec<SlotState>,
     next_serial: u64,
+    /// PRESENT-PACE: rung whenever a slot comes free (a renderer refused for want of one waits
+    /// on it).
+    bell: Option<Arc<Bell>>,
 }
 
 /// What [`SlotRing::show`] found.
@@ -71,7 +113,18 @@ pub enum Show {
 
 impl SlotRing {
     pub fn new(slots: usize) -> SlotRing {
-        SlotRing { slots: vec![SlotState::Free; slots], next_serial: 1 }
+        SlotRing { slots: vec![SlotState::Free; slots], next_serial: 1, bell: None }
+    }
+
+    /// PRESENT-PACE: ring `bell` whenever a slot comes free from now on.
+    pub fn set_bell(&mut self, bell: Option<Arc<Bell>>) {
+        self.bell = bell;
+    }
+
+    fn freed(&self) {
+        if let Some(b) = &self.bell {
+            b.ring();
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -121,6 +174,7 @@ impl SlotRing {
             && *s == (SlotState::Writing { serial })
         {
             *s = SlotState::Free;
+            self.freed();
         }
     }
 
@@ -140,6 +194,7 @@ impl SlotRing {
         match self.slots.get_mut(slot) {
             Some(s) if *s == (SlotState::Shown { serial }) => {
                 *s = SlotState::Free;
+                self.freed();
                 true
             }
             _ => false,
@@ -152,7 +207,10 @@ impl SlotRing {
     pub fn dropped(&mut self, slot: usize, serial: u64) {
         if let Some(s) = self.slots.get_mut(slot) {
             match *s {
-                SlotState::Written { serial: n } if n == serial => *s = SlotState::Free,
+                SlotState::Written { serial: n } if n == serial => {
+                    *s = SlotState::Free;
+                    self.freed();
+                }
                 SlotState::Writing { serial: n } if n == serial => *s = SlotState::Lost,
                 _ => {}
             }
@@ -234,6 +292,9 @@ pub trait FrameHandoff: Send + Sync {
     /// Read each frame back as well (the verify mode and the self-check: the app compares
     /// the two).
     fn also_read_back(&self) -> bool;
+    /// PRESENT-PACE: ring `bell` whenever a slot comes free (`None`: stop). A renderer refused
+    /// for want of a slot ([`FrameHandoff::has_room`] false) waits on it, not a fixed period.
+    fn set_bell(&self, _bell: Option<Arc<Bell>>) {}
 }
 
 /// **A frame's copy into a slot, ready to submit.** Only the handoff's Vulkan side makes one
@@ -460,6 +521,58 @@ mod tests {
     fn ticket(r: &Arc<Mutex<SlotRing>>) -> Option<SlotTicket> {
         let (slot, serial) = r.lock().unwrap().begin()?;
         Some(SlotTicket::new(r.clone(), 1, slot, serial, (4, 4)))
+    }
+
+    /// PRESENT-PACE: every way a slot comes free rings the bell, and only those; a ring
+    /// before the wait is not lost; a wait with no ring ends at its deadline.
+    #[test]
+    fn a_slot_coming_free_rings_the_bell_and_a_wait_is_bounded() {
+        use std::time::{Duration, Instant};
+        let bell = Arc::new(Bell::default());
+        let r = ring(3);
+        r.lock().unwrap().set_bell(Some(bell.clone()));
+        let rings = || bell.count();
+        let n0 = rings();
+        // Released by the app after it showed the frame.
+        let t = ticket(&r).unwrap();
+        t.mark_done();
+        assert_eq!(rings(), n0, "written: not free");
+        assert_eq!(t.show(), Show::Shown);
+        let (slot, serial) = (t.slot, t.serial);
+        drop(t);
+        assert_eq!(rings(), n0, "shown: still the app's");
+        assert!(r.lock().unwrap().release(slot, serial));
+        assert_eq!(rings(), n0 + 1, "released");
+        // Replaced unseen (written, its ticket dropped).
+        let t = ticket(&r).unwrap();
+        t.mark_done();
+        drop(t);
+        assert_eq!(rings(), n0 + 2, "dropped unseen");
+        // Never submitted.
+        let t = ticket(&r).unwrap();
+        t.unsubmitted();
+        assert_eq!(rings(), n0 + 3, "unsubmitted");
+        drop(t);
+        // Lost (dropped while our GPU may still write it): not free, no ring.
+        let t = ticket(&r).unwrap();
+        drop(t);
+        assert_eq!(rings(), n0 + 3, "lost");
+        // A ring before the wait returns it at once; no ring: the deadline.
+        let seen = rings() - 1;
+        let at = Instant::now();
+        assert_ne!(bell.wait_past(seen, at + Duration::from_secs(5)), seen);
+        assert!(at.elapsed() < Duration::from_secs(1));
+        let at = Instant::now();
+        let n = rings();
+        assert_eq!(bell.wait_past(n, at + Duration::from_millis(30)), n);
+        assert!(at.elapsed() >= Duration::from_millis(30) && at.elapsed() < Duration::from_secs(2));
+        // A ring from another thread ends the wait (before or during it, either way).
+        let b = bell.clone();
+        let ringer = std::thread::spawn(move || b.ring());
+        let at = Instant::now();
+        assert_eq!(bell.wait_past(n, at + Duration::from_secs(10)), n + 1);
+        assert!(at.elapsed() < Duration::from_secs(5));
+        ringer.join().unwrap();
     }
 
     #[test]

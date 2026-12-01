@@ -832,6 +832,11 @@ impl<M> FreeFlight<M> {
         self.flight.len()
     }
 
+    /// PRESENT-PACE: the oldest frame in flight, its tag and submission (`None`: none).
+    pub fn oldest(&self) -> Option<(u64, wgpu::SubmissionIndex)> {
+        self.ring.as_ref()?.0.oldest()
+    }
+
     /// Whether the last upload-only walk frame has finished (or there was none).
     fn upload_free(&self) -> bool {
         self.upload_done.as_ref().is_none_or(|d| d.load(Ordering::Acquire))
@@ -1004,6 +1009,10 @@ impl FreeFit {
 pub struct FreeSubmit {
     /// A frame went to the GPU (false: the ring was full; try again on a later pass).
     pub submitted: bool,
+    /// PRESENT-PACE: refused before any work for want of room: both frames in flight, or no
+    /// handoff slot free. Nothing was uploaded or drawn; the frame may begin once a frame is
+    /// handed back or a slot comes free.
+    pub refused: bool,
     /// An upload-only walk frame went first.
     pub uploaded: bool,
     /// The world's upload was asked for but held back (the last one is still on the GPU):
@@ -1168,6 +1177,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         }
         flight.ring.as_mut().unwrap().0.set_handoff(flight.handoff.clone());
         if !flight.ring.as_ref().unwrap().0.can_submit() {
+            out.refused = true;
             out.wall_ms = at.elapsed().as_secs_f64() * 1e3;
             return Ok(out);
         }
