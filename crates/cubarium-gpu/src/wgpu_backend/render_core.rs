@@ -188,8 +188,7 @@ pub struct CoreLook {
     pub water_screen: Option<screen_water::ScreenWater>,
     /// Free-camera weather mapping; takes precedence over a fixed screen preset.
     pub water_weather: Option<screen_water::WeatherWater>,
-    /// RTX-APP: how the mesh primary's sun ray finds what stops it (the march by default;
-    /// the app's [`CoreLook::app`] traces it in hardware where it can).
+    /// The mesh sun. The reference marches, and the app defaults to the filtered map.
     pub sun: SunPath,
     pub shadow_growth_steps: u32,
     pub shadow_index_pages_per_frame: u32,
@@ -215,8 +214,7 @@ pub enum FigureSun {
 }
 
 /// RTX-APP (Wrysk, 2026-10-20: "yes enable in app"): how the mesh primary's sun ray (its
-/// shade passes' `rcSun`) finds what stops it. Both give the march's picture; only the cost
-/// differs. The ray primary and animal passes march; the water passes and, unless disabled
+/// shade passes' `rcSun`) finds what stops it. The ray primary and animal passes march; the water passes and, unless disabled
 /// with `RenderCore::set_plant_hardware_sun`, the plant shade share the mesh hardware sun.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SunPath {
@@ -231,7 +229,7 @@ pub enum SunPath {
     /// RF-SWITCH 4a (render-feed plan §2.4): the terrain traced in hardware, then the march
     /// over the bricks holding sun-stopping parts (`MeshSun::HardwarePlantMarch`): plants
     /// leave the chunk meshes under the render feed, so their shadows come from the volume's
-    /// parts, not stop geometry. The app's ([`CoreLook::app`]); the march where
+    /// parts, not stop geometry. The traced setting uses the march where
     /// [`Self::Hardware`] would march.
     HardwarePlantMarch,
     /// STEP4-MEASURE, **timing only, never a look**: the terrain traced in hardware alone,
@@ -795,7 +793,9 @@ pub struct RenderCore {
     /// MODELS-SHADOW: the fine models' sun map and the hidden cells ([`fine_sun`]).
     fine_sun: fine_sun::FineSun,
     shadow_cache: Option<life::shadow_tiles::Cache>,
-    raster_sun: Option<life::raster_sun::Pipelines>,
+    map_pipelines: SharedMapPipelines,
+    map_failed: bool,
+    raster_cull: Option<life::raster_sun::PlantCull>,
     #[cfg(feature = "rtx")]
     raster_receivers: Option<life::raster_sun::Receivers>,
     /// RTX-APP: the hardware sun ([`SunPath::Hardware`]).
@@ -1011,6 +1011,21 @@ fn ceil_div(a: u32, b: u32) -> u32 {
     a.div_ceil(b)
 }
 
+fn check_map_support(allowed: wgpu::TextureUsages, limit: u32) -> Result<()> {
+    use wgpu::TextureUsages as U;
+    ensure!(allowed.contains(U::RENDER_ATTACHMENT | U::COPY_SRC | U::COPY_DST), "depth format lacks attachment or copy support");
+    ensure!(limit >= fine_sun::MAP, "texture limit below sun map size");
+    Ok(())
+}
+
+struct MapPipelines {
+    raster: life::raster_sun::Pipelines,
+    tiles: life::shadow_tiles::Pipes,
+}
+
+// None inside the cell means compilation failed. A frame only reads the cell.
+type SharedMapPipelines = std::sync::Arc<std::sync::OnceLock<Option<MapPipelines>>>;
+
 /// The render core's shader pipelines and their bind group layouts: everything
 /// [`RenderCore::new`] compiles, built on their own so an app can compile them ahead of the
 /// first free frame, on a thread of its own (RCG-WARM; on a cold driver cache the core's
@@ -1019,6 +1034,7 @@ fn ceil_div(a: u32, b: u32) -> u32 {
 /// drawing ([`Self::fits`]). The life passes' compile with them (WARM-LIFE).
 #[derive(Clone)]
 pub struct CorePipelines {
+    map_pipelines: SharedMapPipelines,
     /// The device they were compiled on ([`Gpu::id`]).
     device: u64,
     world_layout: wgpu::BindGroupLayout,
@@ -1105,6 +1121,13 @@ impl CorePipelines {
     /// switches (the lit tier only), with the life passes' for `p`'s plant drawing. Blocks
     /// for as long as the driver takes; safe on any thread (the device is shared).
     pub fn build(gpu: &Gpu, world_layout: &wgpu::BindGroupLayout, p: &VoxelParams) -> Result<Self> {
+        let pipes = Self::build_base(gpu, world_layout, p)?;
+        pipes.warm_map(gpu);
+        Ok(pipes)
+    }
+
+    /// Publish the march first so the hosted frame can draw during the map build.
+    pub fn build_base(gpu: &Gpu, world_layout: &wgpu::BindGroupLayout, p: &VoxelParams) -> Result<Self> {
         ensure!(p.lit, "the render core draws the lit tier");
         let spec_bits = Self::spec_of(p);
         let made = gpu.validated("the render core's pipelines", || {
@@ -1112,6 +1135,35 @@ impl CorePipelines {
         })?;
         gpu.check_alive()?;
         Ok(made)
+    }
+
+    pub fn map_warm_finished(&self) -> bool { self.map_pipelines.get().is_some() }
+
+    /// Compile once per published core key. Only warm-up workers (or synchronous
+    /// tool constructors) enter this method. Frames read the result with get().
+    pub fn warm_map(&self, gpu: &Gpu) {
+        self.map_pipelines.get_or_init(|| {
+            let at = std::time::Instant::now();
+            let build = || -> Result<MapPipelines> {
+                let supported = gpu.adapter.get_texture_format_features(fine_sun::MAP_FORMAT);
+                check_map_support(supported.allowed_usages, gpu.device.limits().max_texture_dimension_2d)?;
+                Ok(MapPipelines {
+                    raster: life::raster_sun::Pipelines::new(gpu, &self.world_layout, &self.life, Specialization(self.spec), self.wrap_z)?,
+                    tiles: life::shadow_tiles::Pipes::new(gpu, &self.world_layout, self.wrap_z)?,
+                })
+            };
+            let (result, fault) = crate::pipeline_cache::compile_turn(|| gpu.scoped(build));
+            match fault.map_or(result, |e| Err(anyhow::anyhow!(e))) {
+                Ok(pipes) => {
+                    eprintln!("cubarium: sun map pipelines compiled in {:.1} ms", at.elapsed().as_secs_f64() * 1000.);
+                    Some(pipes)
+                }
+                Err(e) => {
+                    eprintln!("cubarium: using traced sun because sun map pipelines are unavailable: {}", format!("{e:#}").split_whitespace().collect::<Vec<_>>().join(" "));
+                    None
+                }
+            }
+        });
     }
 
     fn compile(gpu: &Gpu, world_layout: &wgpu::BindGroupLayout, spec_bits: [bool; super::shader::SPEC_IDS], wrap_z: bool, plant_models: bool) -> Result<Self> {
@@ -1150,6 +1202,7 @@ impl CorePipelines {
         let Rest { flag, sky, particles, sky_cut, level1, level2, resolve } = shared.rest(gpu, world_layout, &constants)?;
         let Shared { cam_layout, primary_layout, refine_layout, flag_layout, resolve_layout, build1_layout, build2_layout, region_layout, .. } = shared;
         Ok(Self {
+            map_pipelines: Default::default(),
             device: gpu.id(),
             world_layout: world_layout.clone(),
             spec: spec_bits,
@@ -1613,7 +1666,9 @@ impl RenderCore {
             sky_cut,
             fine_sun,
             shadow_cache: None,
-            raster_sun: None,
+            map_pipelines: pipes.map_pipelines.clone(),
+            map_failed: false,
+            raster_cull: None,
             #[cfg(feature = "rtx")]
             raster_receivers: None,
             #[cfg(feature = "rtx")]
@@ -2509,6 +2564,18 @@ impl RenderCore {
         self.split_plants = on;
     }
 
+    pub fn map_warm_finished(&self) -> bool { self.map_pipelines.get().is_some() }
+
+    /// A snapshot for both the frame and its idle key. Once warming completes a
+    /// paused camera draws again only if its effective sun has actually changed.
+    pub fn ready_look(&self, mut look: CoreLook) -> CoreLook {
+        if matches!(look.sun, SunPath::Cached { .. } | SunPath::Raster { .. })
+            && (self.map_failed || self.map_pipelines.get().and_then(Option::as_ref).is_none()) {
+            look.sun = SunPath::HardwarePlantMarch;
+        }
+        look
+    }
+
     /// A still camera continues rendering until its receiver tiles are complete.
     pub fn shadow_work_pending(&self) -> bool { self.shadow_cache.as_ref().is_some_and(|c| c.pending) }
 
@@ -2780,6 +2847,7 @@ impl RenderCore {
         size: (u32, u32),
         timing: Option<&super::timing::Frame>,
     ) -> Result<()> {
+        let mut look = self.ready_look(look);
         let sky = self.sky_look.resolved_focus(view, size, self.world_size, self.wrap_z);
         let plan_on = look.plan.amount > 0.0;
         let plan_only = look.plan.amount >= 1.0;
@@ -2914,15 +2982,27 @@ impl RenderCore {
         let mut raster = life::raster_sun::Frame::new(look.sun, self.world_size, self.wrap_z, renderer.world_sun());
         let mut cached = None;
         if matches!(look.sun, SunPath::Cached { .. }) && let Some(r) = &raster && r.window.is_some() {
-            let (active,map,counts) = self.shadow_cache.get_or_insert_with(Default::default)
-                .update(gpu,encoder,renderer,world,&self.life,view,r,look,top)?;
-            if std::env::var_os("CUBARIUM_SHADOW_COUNTS").is_some() {
-                eprintln!("shadow_tiles tiles={} candidates={} caster_triangles={} clears={} copies_bytes={} swap={} indexed_pages={}", counts.tiles,
-                    counts.blocks*32, counts.blocks as u64 * 32 * u64::from(life::shadow_tiles::TRIANGLES_PER_CELL), counts.clears,
-                    u64::from(r.side).pow(2)*4,u8::from(counts.swapped),counts.indexed);
+            let pipes = self.map_pipelines.get().unwrap().as_ref().unwrap();
+            let updated = self.shadow_cache.get_or_insert_with(Default::default)
+                .update(gpu,encoder,renderer,world,&self.life,view,&pipes.tiles,r,look,top);
+            match updated {
+                Ok((active, map, counts)) => {
+                    if std::env::var_os("CUBARIUM_SHADOW_COUNTS").is_some() {
+                        eprintln!("shadow_tiles tiles={} candidates={} caster_triangles={} clears={} copies_bytes={} swap={} indexed_pages={}", counts.tiles,
+                            counts.blocks*32, counts.blocks as u64 * 32 * u64::from(life::shadow_tiles::TRIANGLES_PER_CELL), counts.clears,
+                            u64::from(r.side).pow(2)*4,u8::from(counts.swapped),counts.indexed);
+                    }
+                    raster = Some(active);
+                    cached = Some(map);
+                }
+                Err(e) => {
+                    self.map_failed = true;
+                    self.shadow_cache = None;
+                    look.sun = SunPath::March;
+                    raster = None;
+                    eprintln!("cubarium: using traced sun because its map could not be allocated: {}", format!("{e:#}").split_whitespace().collect::<Vec<_>>().join(" "));
+                }
             }
-            raster = Some(active);
-            cached = Some(map);
         } else if let Some(c) = &mut self.shadow_cache {
             c.pause();
         }
@@ -2939,13 +3019,11 @@ impl RenderCore {
             raster.as_ref().is_some_and(|r| r.still_plants));
         self.fine_sun.resize_map(gpu, side);
         if let Some(r) = &raster && r.window.is_some() {
-            if self.raster_sun.is_none() {
-                self.raster_sun = Some(life::raster_sun::Pipelines::new(gpu, renderer, &self.life)?);
-            }
+            let pipes = self.map_pipelines.get().unwrap().as_ref().unwrap();
             if let Some(map) = &cached {
                 encoder.copy_texture_to_texture(map.as_image_copy(),self.fine_sun.map.as_image_copy(),map.size());
             }
-            self.raster_sun.as_mut().unwrap().record(gpu, encoder, r, &self.fine_sun.view, cached.is_some(), &mut self.life,
+            pipes.raster.record(&mut self.raster_cull, gpu, encoder, r, &self.fine_sun.view, cached.is_some(), &mut self.life,
                 self.mesh.as_ref(), renderer, world, top, &stamp)?;
         } else {
             stamp(encoder, 23);
@@ -3559,7 +3637,7 @@ impl RenderCore {
     ///   ([`CorePipelines::fits`]), so a renderer of the same world and switches matches them.
     pub fn rebind(&mut self, gpu: &Gpu, renderer: &VoxelRenderer) {
         self.shadow_cache = None;
-        self.raster_sun = None;
+        self.raster_cull = None;
         #[cfg(feature = "rtx")]
         { self.raster_receivers = None; }
         self.bricks.build1 = group(gpu, "core bricks 1", &self.bricks.build1_layout, &[

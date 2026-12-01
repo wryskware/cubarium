@@ -632,7 +632,7 @@ fn build_core_only(gpu: &Gpu, layout: &wgpu::BindGroupLayout, params: &VoxelPara
     let mut unwound = Unwound(Some(key.clone()));
     let at = Instant::now();
     CORE_BUILDS.fetch_add(1, Ordering::SeqCst);
-    let made = CorePipelines::build(gpu, layout, params);
+    let made = CorePipelines::build_base(gpu, layout, params);
     let ms = at.elapsed().as_secs_f64() * 1e3;
     unwound.0 = None;
     let mut store = CORE.lock().unwrap_or_else(|e| e.into_inner());
@@ -650,6 +650,7 @@ fn build_core_only(gpu: &Gpu, layout: &wgpu::BindGroupLayout, params: &VoxelPara
         }
     };
     drop(store);
+    if let Some(p) = &made { p.warm_map(gpu); }
     save_now(gpu, "the render core's build");
     made
 }

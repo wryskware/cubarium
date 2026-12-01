@@ -1,10 +1,10 @@
-//! Development-only whole-world directional shadow pass. Reads the live mesh,
+//! Whole-world directional shadow pass. Reads the live mesh,
 //! figure pose and plant expansion in the same submission as the camera.
 use super::*;
 use crate::wgpu_backend::{
     mesh_core::MeshCore,
     render_core::{
-        CorePipelines, SunPath,
+        SunPath,
         fine_sun::{MAP, MAP_FORMAT, SunWindow},
     },
 };
@@ -134,22 +134,45 @@ pub(crate) fn depth_pass<'a>(
     })
 }
 
+#[derive(Clone)]
 pub(crate) struct Pipelines {
     terrain: wgpu::RenderPipeline,
     plants: [wgpu::RenderPipeline; 2],
     figures: wgpu::RenderPipeline,
+}
+
+pub(crate) struct PlantCull {
     coarse_args: wgpu::Buffer,
     cull: LifeCull,
+}
+
+impl PlantCull {
+    fn new(gpu: &Gpu) -> Self {
+        let args = gpu.buffer(&wgpu::BufferDescriptor {
+            label: Some("sun proxy draw"),
+            size: 16 * crate::wgpu_backend::life_feed::CULL_LAPS as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::INDIRECT,
+            mapped_at_creation: false,
+        });
+        gpu.queue.write_buffer(
+            &args,
+            0,
+            bytemuck::cast_slice(&[[6u32, 0, 0, 0]; crate::wgpu_backend::life_feed::CULL_LAPS]),
+        );
+        Self { coarse_args: args, cull: LifeCull::new(gpu) }
+    }
 }
 
 impl Pipelines {
     pub(in crate::wgpu_backend::render_core) fn new(
         gpu: &Gpu,
-        r: &VoxelRenderer,
-        life: &Life,
+        world_layout: &wgpu::BindGroupLayout,
+        life: &LifePipelines,
+        spec: Specialization,
+        wrap_z: bool,
     ) -> Result<Self> {
-        let spec = Specialization(CorePipelines::spec_of(&r.params()));
-        let plant_layout = plant_data_layout(gpu, life.feeds_life());
+        let fed = spec.0[shader::FEED_LIFE];
+        let plant_layout = plant_data_layout(gpu, fed);
         let build = |src: &str,
                      vertex: &str,
                      frag: Option<&str>,
@@ -161,7 +184,7 @@ impl Pipelines {
                 label: Some(vertex),
                 source: wgpu::ShaderSource::Wgsl(src.into()),
             });
-            let groups = [Some(r.world_layout()), data, Some(&life.cam_layout)];
+            let groups = [Some(world_layout), data, Some(&life.cam_layout)];
             let layout = gpu
                 .device
                 .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -173,7 +196,7 @@ impl Pipelines {
             if vertex == "rcPlantVert" {
                 spec.0[10] = true;
             }
-            let constants = module_constants(src, spec, life.wrap_z)?;
+            let constants = module_constants(src, spec, wrap_z)?;
             let mut cs: Vec<_> = constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();
             if data.is_some() {
                 cs.push(("SUN_CASTER", f64::from(mode)));
@@ -219,18 +242,7 @@ impl Pipelines {
             );
             Ok(pipe)
         };
-        let p = plant_source_for(life.feeds_life())?;
-        let args = gpu.buffer(&wgpu::BufferDescriptor {
-            label: Some("sun proxy draw"),
-            size: 16 * crate::wgpu_backend::life_feed::CULL_LAPS as u64,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::INDIRECT,
-            mapped_at_creation: false,
-        });
-        gpu.queue.write_buffer(
-            &args,
-            0,
-            bytemuck::cast_slice(&[[6u32, 0, 0, 0]; crate::wgpu_backend::life_feed::CULL_LAPS]),
-        );
+        let p = plant_source_for(fed)?;
         Ok(Self {
             terrain: build(TERRAIN, "terrainSunVertex", None, None, 48, 0)?,
             plants: [
@@ -252,13 +264,12 @@ impl Pipelines {
                 32,
                 1,
             )?,
-            coarse_args: args,
-            cull: LifeCull::new(gpu),
         })
     }
 
     pub(in crate::wgpu_backend::render_core) fn record(
-        &mut self,
+        &self,
+        plant_cull: &mut Option<PlantCull>,
         gpu: &Gpu,
         enc: &mut wgpu::CommandEncoder,
         r: &Frame,
@@ -321,10 +332,11 @@ impl Pipelines {
                 .iter()
                 .map(|&(x, z)| [x as f32 * w as f32, 0., z as f32 * d as f32])
                 .collect();
-            let culled = self
+            let plant_cull = plant_cull.get_or_insert_with(|| PlantCull::new(gpu));
+            let culled = plant_cull
                 .cull
                 .record(gpu, enc, &ld, vp, &offsets, life.cord_reach, &[])?;
-            let list = self.cull.list().clone();
+            let list = plant_cull.cull.list().clone();
             if let Some((data, _)) = life.feed_groups(gpu, &ld, &list) {
                 let args = culled.as_ref().map_or(&ld.args, |c| &c.args);
                 if r.coarse {
@@ -333,7 +345,7 @@ impl Pipelines {
                         enc.copy_buffer_to_buffer(
                             args,
                             16 * j + 4,
-                            &self.coarse_args,
+                            &plant_cull.coarse_args,
                             16 * j + 4,
                             4,
                         );
@@ -358,7 +370,7 @@ impl Pipelines {
                     };
                     pass.set_immediates(0, bytemuck::bytes_of(&push));
                     pass.draw_indirect(
-                        if r.coarse { &self.coarse_args } else { args },
+                        if r.coarse { &plant_cull.coarse_args } else { args },
                         if culled.is_some() { 16 * j as u64 } else { 0 },
                     );
                 }
@@ -448,7 +460,7 @@ impl Receivers {
                 let source = terrain_ray_source(&source)?;
                 let cs = module_constants(
                     &source,
-                    Specialization(CorePipelines::spec_of(&r.params())),
+                    Specialization(crate::wgpu_backend::render_core::CorePipelines::spec_of(&r.params())),
                     life.wrap_z,
                 )?;
                 let mut cs: Vec<_> = cs.iter().map(|(k, v)| (k.as_str(), *v)).collect();

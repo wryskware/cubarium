@@ -756,3 +756,33 @@ fn flooding_every_column_leaves_settled_plant_depths_current() {
 
 #[path = "shadow_hold.rs"]
 mod shadow_hold;
+
+#[test]
+fn map_default_allocation_failure_draws_the_traced_picture_once() {
+    use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+    let mut rig = rig().expect("GPU for allocation fallback");
+    let scene = sparse();
+    rig.load(&scene);
+    let mut core = rig.core();
+    core.sync_meshes(&rig.gpu, &rig.r, &scene.cells).unwrap();
+    let view = CoreCamera::framing([16., 3., 12.], 210., 60., 35., 22., PIC).view(PIC);
+    let map = CoreLook::app();
+    let traced = CoreLook { sun: SunPath::HardwarePlantMarch, ..map };
+    let reference = rig.shot(&mut core, &view, traced);
+    assert!(reference.rgba.chunks_exact(4).any(|p| p != &reference.rgba[..4]));
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let count = attempts.clone();
+    rig.gpu.set_fail_hook(Some(Arc::new(move |_, label, _| {
+        if label != "retained plant depths" { return false; }
+        count.fetch_add(1, Ordering::Relaxed);
+        true
+    })));
+    for _ in 0..2 {
+        let fallback = rig.shot(&mut core, &view, map);
+        assert!(fallback.rgba == reference.rgba && fallback.surface == reference.surface);
+        assert_eq!(core.ready_look(map).sun, traced.sun);
+    }
+    rig.gpu.set_fail_hook(None);
+    assert_eq!(attempts.load(Ordering::Relaxed), 1);
+    rig.no_errors();
+}

@@ -272,3 +272,36 @@ fn render_core_first_frame_through_warm_pipelines_creates_no_pipeline() {
     drop((warm, cold));
     rig.no_errors();
 }
+
+#[test]
+fn map_default_published_core_draws_during_warmup_and_switches_without_compiling() {
+    use crate::wgpu_backend::render_core::SunPath;
+    let mut rig = plants_rig().expect("GPU for map warm-up");
+    everything(&mut rig);
+    let pipes = CorePipelines::build_base(&rig.gpu, rig.r.world_layout(), &rig.r.params()).unwrap();
+    let mut core = RenderCore::with_pipelines(&rig.gpu, &rig.r, &pipes).unwrap();
+    let view = over_all();
+    let app = CoreLook::app();
+    let traced = CoreLook { sun: SunPath::HardwarePlantMarch, ..app };
+    assert!(!core.map_warm_finished());
+    assert_eq!(core.ready_look(app).sun, traced.sun);
+    let before = rig.shot(&mut core, &view, app);
+    assert!(before.rgba == rig.shot(&mut core, &view, traced).rgba);
+    pipes.warm_map(&rig.gpu);
+    assert_eq!(core.ready_look(app).sun, app.sun);
+    let counts = live(&rig.gpu);
+    for look in [app, traced, app] {
+        rig.shot(&mut core, &view, look);
+        assert_eq!(live(&rig.gpu), counts, "the switch allocated a pipeline or shader module");
+    }
+    rig.no_errors();
+}
+
+#[test]
+fn map_default_requires_copy_destination_on_the_depth_format() {
+    use wgpu::TextureUsages as U;
+    let traced = U::RENDER_ATTACHMENT | U::COPY_SRC;
+    let side = super::super::fine_sun::MAP;
+    assert!(super::super::check_map_support(traced, side).is_err());
+    assert!(super::super::check_map_support(traced | U::COPY_DST, side).is_ok());
+}

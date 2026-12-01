@@ -42,7 +42,8 @@ fn tile_range(lo: f32, hi: f32, origin: f32, scale: f32, side: u32) -> std::ops:
 }
 
 impl Epoch {
-    fn new(gpu: &Gpu, frame: Frame, side: u32) -> Self {
+    fn new(gpu: &Gpu, frame: Frame, side: u32) -> Result<Self> {
+        let scope = gpu.fault_scope();
         let map = gpu.texture(
             "retained plant depths",
             wgpu::Extent3d {
@@ -54,13 +55,15 @@ impl Epoch {
             MAP_FORMAT,
             wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         );
+        let view = map.create_view(&Default::default());
+        if let Some(fault) = scope.end() { anyhow::bail!("retained plant depths: {fault}"); }
         let row = MAP / side;
         let count = (row * row) as usize;
-        Self {
+        Ok(Self {
             side,
             row,
             frame,
-            view: map.create_view(&Default::default()),
+            view,
             map,
             tiles: vec![BTreeSet::new(); count],
             dirty: vec![false; count],
@@ -69,7 +72,7 @@ impl Epoch {
             cursor: 0,
             next_page: Some(0),
             edits: BTreeSet::new(),
-        }
+        })
     }
 
     /// A page's casters changed. A page the indexing has not reached yet is left to it.
@@ -219,7 +222,6 @@ pub(crate) struct Cache {
     front: Option<Epoch>,
     back: Option<Epoch>,
     settings: Option<(i32, bool, u32)>,
-    pipes: Option<Pipes>,
 }
 
 impl Cache {
@@ -350,6 +352,7 @@ impl Cache {
         world: &wgpu::BindGroup,
         life: &Life,
         view: &CoreView,
+        p: &Pipes,
         requested: &Frame,
         look: CoreLook,
         top: i32,
@@ -387,9 +390,10 @@ impl Cache {
             }
         }
         let desired = requested.window.unwrap();
-        let front = self
-            .front
-            .get_or_insert_with(|| Epoch::new(gpu, requested.clone(), side));
+        if self.front.is_none() {
+            self.front = Some(Epoch::new(gpu, requested.clone(), side)?);
+        }
+        let front = self.front.as_mut().unwrap();
         // A projection under way is kept only while it is nearer the present sun than the
         // one shown: a sun turned back abandons it, and whatever is swapped in is nearer.
         let shown = front.drift(&desired, dims.1);
@@ -397,12 +401,8 @@ impl Cache {
             self.back = None;
         }
         if self.back.is_none() && shown > look.shadow_drift_texels.max(0.) {
-            self.back = Some(Epoch::new(gpu, requested.clone(), side));
+            self.back = Some(Epoch::new(gpu, requested.clone(), side)?);
         }
-        if self.pipes.is_none() {
-            self.pipes = Some(Pipes::new(gpu, renderer)?);
-        }
-        let p = self.pipes.as_ref().unwrap();
         let mut counts = Counts::default();
         let cap =
             (look.shadow_tiles_per_frame as usize).clamp(1, ((MAP / side).pow(2) - 1) as usize);
@@ -502,14 +502,15 @@ fn caster_indices() -> Vec<u16> {
         .collect()
 }
 
-struct Pipes {
+#[derive(Clone)]
+pub(in crate::wgpu_backend::render_core) struct Pipes {
     indices: wgpu::Buffer,
     draw: wgpu::RenderPipeline,
     clear: wgpu::RenderPipeline,
     data: wgpu::BindGroupLayout,
 }
 impl Pipes {
-    fn new(gpu: &Gpu, r: &VoxelRenderer) -> Result<Self> {
+    pub(in crate::wgpu_backend::render_core) fn new(gpu: &Gpu, world_layout: &wgpu::BindGroupLayout, wrap_z: bool) -> Result<Self> {
         let src = source()?;
         let module = gpu.cached_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("retained plant casters"),
@@ -521,7 +522,7 @@ impl Pipes {
             &(0..4).map(storage_entry).collect::<Vec<_>>(),
         );
         let build = |clear| {
-            let groups = [Some(r.world_layout()), Some(&data)];
+            let groups = [Some(world_layout), Some(&data)];
             let layout = gpu
                 .device
                 .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -548,7 +549,7 @@ impl Pipes {
                         }),
                         buffers: if clear { &[] } else { &blocks },
                         compilation_options: wgpu::PipelineCompilationOptions {
-                            constants: &[("WRAP_Z", f64::from(r.params().wrap_z))],
+                            constants: &[("WRAP_Z", f64::from(wrap_z))],
                             ..Default::default()
                         },
                     },
@@ -647,15 +648,18 @@ impl Pipes {
         if blocks.is_empty() && clear.is_empty() {
             return Ok(());
         }
-        let jobs = (!blocks.is_empty()).then(|| {
-            use wgpu::util::DeviceExt;
-            gpu.device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("dirty shadow pages"),
-                    contents: bytemuck::cast_slice(&blocks),
-                    usage: wgpu::BufferUsages::VERTEX,
-                })
-        });
+        let jobs = if blocks.is_empty() { None } else {
+            let bytes = bytemuck::cast_slice(&blocks);
+            let (buffer, fault) = gpu.scoped(|| gpu.buffer(&wgpu::BufferDescriptor {
+                label: Some("dirty shadow pages"),
+                size: bytes.len() as u64,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+            if let Some(fault) = fault { anyhow::bail!("plant caster list: {fault}"); }
+            gpu.queue.write_buffer(&buffer, 0, bytes);
+            Some(buffer)
+        };
         let scissor = |pass: &mut wgpu::RenderPass<'_>, i: usize| {
             pass.set_scissor_rect(
                 i as u32 % e.row * e.side,

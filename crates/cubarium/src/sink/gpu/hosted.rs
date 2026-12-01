@@ -2008,6 +2008,9 @@ impl Shared {
         if !free_asked || core_usable {
             self.warm_progress.complete(st.warm_ticket, Stage::Core);
         }
+        if !free_asked || st.sink.core.as_ref().is_some_and(|(core, _)| core.map_warm_finished()) {
+            self.warm_progress.complete(st.warm_ticket, Stage::SunMap);
+        }
         st.sink.set_free_live(free_asked && core_usable);
         if free_asked && core_usable {
             // A walk frame finishing now would only flash the old view; the walk's in flight
@@ -2029,7 +2032,8 @@ impl Shared {
             // back for the frame begun now.
             let ticket = st.warm_ticket;
             let camera = Some((st.generation, true));
-            self.post_frames(std::mem::take(&mut frames), ticket);
+            let warming_map = st.sink.core.as_ref().is_none_or(|(c, _)| !c.map_warm_finished());
+            self.post_frames(std::mem::take(&mut frames), ticket, warming_map);
             let mut tried = None;
             if due && st.ready {
                 st.free_held = true;
@@ -2037,7 +2041,7 @@ impl Shared {
             }
             let oldest = st.free_flight.oldest().map(|(tag, at)| (tag, at, gpu.clone()));
             drop(guard);
-            self.post_frames(frames, ticket);
+            self.post_frames(frames, ticket, warming_map);
             return Ok(Pass { tried, oldest, camera });
         }
         // There is no fixed picture to show while the core is warming (a torus, or a renderer
@@ -2206,16 +2210,20 @@ impl Shared {
             }
             s.frames += out.len() as u64;
         }
-        self.post_frames(out, ticket);
+        self.post_frames(out, ticket, free_asked);
         Ok(Pass { tried, oldest, camera })
     }
 
     /// Frames finished, oldest first, into the mailbox (the newest wins; a replaced one's
     /// buffer is kept for reuse, and its handoff slot, never shown, comes free).
-    fn post_frames(&self, frames: Vec<HostedFrame>, ticket: Ticket) {
+    fn post_frames(&self, frames: Vec<HostedFrame>, ticket: Ticket, warming_map: bool) {
         for f in frames {
             let old = self.mailbox.post(f);
-            self.warm_progress.finish(ticket);
+            if warming_map {
+                self.warm_progress.complete(ticket, Stage::Frame);
+            } else {
+                self.warm_progress.finish(ticket);
+            }
             if let Some(old) = old
                 && let Ok(mut s) = self.spare.lock()
                 && s.len() < 4
@@ -2378,7 +2386,7 @@ impl Shared {
         let ground = self.pick.lock().ok().and_then(|p| p.clone());
         let elevation = today_elevation(&st.overview);
         let params = st.sink.renderer.params();
-        let fs = {
+        let mut fs = {
             let Ok(mut c) = self.controls.lock() else { return Ok(pace::Try::Idle) };
             let Controls { free, plan, .. } = &mut *c;
             let Some(fs) = free.as_mut() else { return Ok(pace::Try::Idle) };
@@ -2416,6 +2424,14 @@ impl Shared {
             frame.look.plan = plan.advance(dt, &self.cfg.plan);
             frame
         };
+        if let Some((core, _)) = &st.sink.core {
+            fs.look = core.ready_look(fs.look);
+        } else if matches!(fs.look.sun, cubarium_gpu::wgpu_backend::render_core::SunPath::Cached { .. })
+            && let CoreWarm::Ready(p) = warm::core_for(&st.sink.renderer)
+            && !p.map_warm_finished()
+        {
+            fs.look.sun = free_cam::sun_path(cubarium_voxel::registry::SunShadows::Traced);
+        }
         let cam = fs.rig.unwrap().camera();
         // FREE-CAM-OOM: the size the fit draws the asked one at (smaller only after an
         // allocation failed); nothing when nothing fits (the last frame stays shown).
@@ -2464,7 +2480,19 @@ impl Shared {
         // still going up in slices, keep the frames coming (a still camera on a paused world
         // included) until they are in.
         let shadow_work = st.sink.core.as_ref().is_some_and(|(c,_)| c.shadow_work_pending());
-        let owed_work = shadow_work || st.sink.mesh_work_pending() || st.sink.renderer.slicing() || st.sink.feed_owed();
+        #[cfg(feature = "rtx")]
+        let traced_work = st.sink.core.as_ref().is_some_and(|(core, _)| {
+            let look = super::sun_allowed(fs.look);
+            if !st.sink.gpu.ray_queries() || look.hardware_sun_mode().is_none() || core.hardware_sun_drawn() {
+                return false;
+            }
+            core.hardware_sun_missing(&look).map_or(core.hardware_sun_ready(), |mode| {
+                warm::hardware_sun_for(&st.sink.gpu, core.mesh_pipelines(), mode).is_some()
+            })
+        });
+        #[cfg(not(feature = "rtx"))]
+        let traced_work = false;
+        let owed_work = traced_work || shadow_work || st.sink.mesh_work_pending() || st.sink.renderer.slicing() || st.sink.feed_owed();
         let mut tried = pace::Try::Idle;
         if st.free_drawn != Some(key) || fine_fading || owed_work {
             let upload = st.free_uploaded != Some(version);
