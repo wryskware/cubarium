@@ -3199,7 +3199,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.lanternjaw.core.reproduction.gestation_s` | 0.0 | s | [0, inf) | 60–36000 log | D | placeholder | a gestation's length |
 | `fauna.founders.lanternjaw.core.reproduction.young_per_birth` | 1 | young | [0, inf) | yes | B | decision | young per live birth for a non-pack lineage; seedporter 2 (marmosets usually bear twins) |
 | `fauna.founders.lanternjaw.core.reproduction.gestation_loss_fraction` | 0.25 | fraction | [0, 1] | 0–1 | C | placeholder | organic respired when a gestation fails |
-| `fauna.founders.lanternjaw.core.reproduction.birth_interval_s` | 43200.0 | s | [0, inf) | 300–10000 log | B | derived | refractory after a birth or a laying |
+| `fauna.founders.lanternjaw.core.reproduction.birth_interval_s` | 43200.0 | s | [0, inf) | 300–86400 log | B | derived | refractory after a birth or a laying |
 | `fauna.founders.lanternjaw.core.reproduction.clutch_size` | 3 | eggs | [0, inf) | yes | D | derived | eggs per clutch (an egg-layer's at least 1) |
 | `fauna.founders.lanternjaw.core.reproduction.egg_organic` | 0.125 | org-units per egg | [0, inf) | yes | D | placeholder | one egg; at least the lineage's body_min |
 | `fauna.founders.lanternjaw.core.reproduction.litter_min` | 0.0 | organic units | [0, inf) | 0–0.2 | - | placeholder | litter an egg-layer's face must hold (more than this) for it to lay |
@@ -8304,9 +8304,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founding.clearance_margin_m` | 0.03 | m | [0, inf) |  | - | placeholder | slack added to the founder's disc radius when choosing where founders may be placed |
 | `fauna.founding.reference_land_m2` | 0.0 | m2 | [0, inf) |  | - | decision | dry support area the founding counts are written for; positive scales counts and plant founder caps by the world's own area (0: counts as written) |
 | `fauna.hatch_chance_per_dusk` | 0.6666666666666666 | probability per dusk | [0, 1] |  | - | placeholder | a dormant egg past its footfall gate hatches at one dusk |
-| `fauna.parasite_attach_radius_m` | 0.3 | m | [0, inf) | 0.25–2 | N | placeholder | host search radius from a hatching egg |
+| `fauna.parasite_attach_radius_m` | 0.3 | m | [0, inf) | 0.099–2 | N | placeholder | host search radius from a hatching egg |
 | `fauna.parasite_max_per_host` | 1 | count | [0, inf) | 0–4 | N | placeholder | riders one host carries (0: no hatchling rides; with hatch_quest off, dormant eggs never hatch) |
-| `fauna.parasite_take_body_per_day` | 1.0 | rider's own body per ecological day | [0, inf) | 0.5–8 log | N | placeholder | LANTERNJAW-LIFE: a rider's take withdrawn from its host; grows with the rider |
+| `fauna.parasite_take_body_per_day` | 1.0 | rider's own body per ecological day | [0, inf) | 0.125–8 log | N | placeholder | LANTERNJAW-LIFE: a rider's take withdrawn from its host; grows with the rider |
 | `fauna.parasite_host_bear_per_day` | 0.35 | host body per ecological day | [0, inf) | 0.1–2 log | N | placeholder | LANTERNJAW-LIFE: the most a host gives a rider; a rider wanting more has outgrown it and drops off, a host that cannot bear a hatchling is no host |
 | `fauna.parasite_detach_body_fraction` | 0.09 | fraction of lineage body_max | (0, 1] | 0.05–0.5 | N | placeholder | a rider drops off at this size |
 | `fauna.parasite_switch` | true | switch | [0, 1] |  | N | decision | LJ-HOSTSWITCH: a rider that outgrew its host below drop-off size looks for one that bears it before going free (false: it goes free) |

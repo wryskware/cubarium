@@ -776,7 +776,9 @@ fn rows() -> Vec<Row> {
         let at = format!("fauna.founders.{}", f.name());
         rows.extend(species_rows().into_iter().map(|row| {
             let row = match (f, row.path.as_str()) {
-                (Founder::Lanternjaw, "reproduction.birth_interval_s") => row.retired(&[7200.0]),
+                (Founder::Lanternjaw, "reproduction.birth_interval_s") => {
+                    row.search(300.0, 86400.0).retired(&[7200.0])
+                }
                 (Founder::Lanternjaw, "reproduction.egg_organic") => row.retired(&[0.156]),
                 _ => row,
             };
@@ -795,11 +797,11 @@ fn rows() -> Vec<Row> {
     rows.extend(knob_rows());
     rows.extend([
         r("fauna.hatch_chance_per_dusk", "probability per dusk", Range::fraction(), "a dormant egg past its footfall gate hatches at one dusk"),
-        r("fauna.parasite_attach_radius_m", "m", Range::nonneg(), "host search radius from a hatching egg").search(0.25, 2.0).grade("N").retired(&[0.75]),
+        r("fauna.parasite_attach_radius_m", "m", Range::nonneg(), "host search radius from a hatching egg").search(0.099, 2.0).grade("N").retired(&[0.75]),
         r("fauna.parasite_max_per_host", "count", Range::nonneg(), "riders one host carries (0: no hatchling rides; with hatch_quest off, dormant eggs never hatch)")
             .search(0.0, 4.0).grade("N"),
         r("fauna.parasite_take_body_per_day", "rider's own body per ecological day", Range::nonneg(), "LANTERNJAW-LIFE: a rider's take withdrawn from its host; grows with the rider")
-            .search(0.5, 8.0).log().grade("N").retired(&[4.0]),
+            .search(0.125, 8.0).log().grade("N").retired(&[4.0]),
         r("fauna.parasite_host_bear_per_day", "host body per ecological day", Range::nonneg(), "LANTERNJAW-LIFE: the most a host gives a rider; a rider wanting more has outgrown it and drops off, a host that cannot bear a hatchling is no host")
             .search(0.1, 2.0).log().grade("N").retired(&[1.8]),
         r("fauna.parasite_detach_body_fraction", "fraction of lineage body_max", Range::closed(0.0, 1.0).open_lo(), "a rider drops off at this size")
