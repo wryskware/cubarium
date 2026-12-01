@@ -1585,8 +1585,6 @@ pub fn run_voxel(args: &Voxel, stop: &AtomicBool) -> Result<()> {
                     no_egg_bank: args.no_egg_bank,
                 },
             )?;
-            let mut sim_config = sim_config;
-            if resumed { sim_config.water_every = world.water_every(); }
             Ok((
                 cubarium_session::create::ready_sim(world, flora, fauna, sim_config),
                 scene_label,
@@ -1598,7 +1596,7 @@ pub fn run_voxel(args: &Voxel, stop: &AtomicBool) -> Result<()> {
 
     // The display's water fidelity is its config's (`water_every`, live by default); a
     // coarse one is said, since it changes how fast water spreads on screen.
-    if !resumed { cubarium_session::create::set_water_every(&mut sim, cfg.sim.water_every); }
+    cubarium_session::create::set_water_every(&mut sim, cfg.sim.water_every);
 
     // The world that was built is the world the config drew, unless a snapshot was
     // resumed that describes a different one — then the founding output is on the wrong

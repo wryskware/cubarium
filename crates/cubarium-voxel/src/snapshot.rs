@@ -135,15 +135,11 @@ pub(crate) struct State {
     pub(crate) pipe_flow: crate::water::PipeFlow,
     #[serde(default)]
     wall_clock_s: Option<f64>,
-    #[serde(default = "live_water_every")]
-    pub(crate) water_every: u32,
     #[serde(default)]
     pub(crate) terrain_log: crate::edit_log::TerrainLog,
     #[serde(default)]
     sleep: Option<cubarium_rules::water::sleep::History>,
 }
-
-fn live_water_every() -> u32 { 1 }
 
 /// [`State`] as a save writes it, borrowed from the world.
 #[derive(Serialize)]
@@ -169,7 +165,6 @@ struct StateOut<'a> {
     lake_datum_y: Option<u32>,
     pipe_flow: PipesOut<'a>,
     wall_clock_s: Option<f64>,
-    water_every: u32,
     terrain_log: &'a crate::edit_log::TerrainLog,
     sleep: Option<cubarium_rules::water::sleep::History>,
 }
@@ -194,7 +189,6 @@ impl<'a> StateOut<'a> {
             lake_drain: &w.lake_drain,
             lake_datum_y: w.lake_datum_y,
             wall_clock_s: w.weather.wall_clock_s,
-            water_every: w.water_every,
             terrain_log: &w.solid_log,
             sleep: w.sleep_history(),
             pipe_flow: PipesOut { x: &w.pipe_flow.x, z: &w.pipe_flow.z, speed: w.pipe_flow.speed },
@@ -372,7 +366,6 @@ pub mod v29 {
             lake_drain: p.lake_drain,
             lake_datum_y: p.lake_datum_y,
             wall_clock_s: None,
-            water_every: 1,
             terrain_log: Default::default(),
             sleep: None,
             pipe_flow: crate::water::PipeFlow::Cpu(crate::water::PipeValues { x, z, speed }),
@@ -493,7 +486,6 @@ pub fn cold_copy(world: &World) -> World {
         spring_cell: w.spring_cell,
         lake_drain: w.lake_drain,
         lake_datum_y: w.lake_datum_y,
-        water_every: w.water_every,
         terrain_log: Default::default(),
         sleep: None,
         pipe_flow: w.pipe_flow,
@@ -650,7 +642,6 @@ pub fn decode(bytes: &[u8]) -> anyhow::Result<World> {
     let (config, moved) = crate::savedoc::take_snapshot_defaults(config, &Config::default(), crate::registry::world(), &explicit)
         .context("the voxel world snapshot's config")?;
     crate::savedoc::note_moved("voxel world", &moved);
-    anyhow::ensure!(state.water_every > 0, "invalid water_every in world snapshot");
     anyhow::ensure!(state.terrain_log.valid(state.material.len(), state.terrain_version), "invalid terrain edit history");
     state.weather.wall_clock_s = state.wall_clock_s;
     let history = state.sleep.take();

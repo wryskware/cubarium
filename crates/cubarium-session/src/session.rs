@@ -1716,9 +1716,7 @@ pub fn prepare_loaded_metered(exec: &SimParams, dir: &Path, meter: &LoadMeter) -
         },
     )
     .map_err(|e| format!("{e:#}"))?;
-    let mut exec = exec.clone();
-    exec.water_every = world.water_every();
-    Ok(Prepared { world, flora, fauna, label: format!("loaded {}", dir.display()), exec })
+    Ok(Prepared { world, flora, fauna, label: format!("loaded {}", dir.display()), exec: exec.clone() })
 }
 
 // --- The loop ---------------------------------------------------------------------------

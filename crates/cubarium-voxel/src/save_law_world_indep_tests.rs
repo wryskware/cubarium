@@ -188,9 +188,17 @@ fn law(seed: u64, threads: usize, reached: &mut Reached, off: u32) -> Option<Str
     if !same(&control.save(), &want[TICKS as usize]) {
         return Some(format!("seed {seed}: saving every tick moved the straight run"));
     }
+    // A resume supplies the run's inputs again: the thread count (passed to every step) and the
+    // water cadence, which is a run input and not saved state (every world decodes at 1).
+    let every = straight.water_every();
+    let resume = |w: World| -> World {
+        let mut w = w;
+        w.set_water_every(every);
+        w
+    };
     // Loaded from every tick's save and stepped to the end.
     for s in 0..TICKS {
-        let mut resumed = World::load(&want[s as usize]).unwrap_or_else(|e| panic!("seed {seed}: the save at +{s} loads: {e:#}"));
+        let mut resumed = resume(World::load(&want[s as usize]).unwrap_or_else(|e| panic!("seed {seed}: the save at +{s} loads: {e:#}")));
         if !same(&resumed.save(), &want[s as usize]) {
             return Some(format!("seed {seed}: the save at +{s} does not round-trip"));
         }
@@ -203,11 +211,11 @@ fn law(seed: u64, threads: usize, reached: &mut Reached, off: u32) -> Option<Str
         }
     }
     // One line saved and loaded at every tick of its life (and twice with no step at +0).
-    let mut line = World::load(&World::load(&want[0]).unwrap().save()).unwrap();
+    let mut line = resume(World::load(&World::load(&want[0]).unwrap().save()).unwrap());
     for k in 1..=TICKS {
         line.step_with(threads);
         inputs(&mut line, seed, k, off);
-        line = World::load(&line.save()).unwrap();
+        line = resume(World::load(&line.save()).unwrap());
         if !same(&line.save(), &want[k as usize]) {
             return Some(format!("seed {seed}: the line saved every tick differs at +{k}: {}", first_field(&want[k as usize], &line.save())));
         }

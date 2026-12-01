@@ -259,7 +259,7 @@ fn advance(load: &Path, stops: &[Stop], prefix: &Path, threads: usize) -> Result
         prepared.world,
         prepared.flora,
         prepared.fauna,
-        prepared.exec.sim_config(),
+        exec.sim_config(),
     );
     let mut step_time = Duration::ZERO;
     let mut steps = 0u64;

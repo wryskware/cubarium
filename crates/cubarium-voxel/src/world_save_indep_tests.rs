@@ -322,7 +322,7 @@ fn the_named_save_holds_every_state_field_by_name() {
     let mut env = envelope(&w.save());
     let state = map(entry(&mut env, "world"), "the state");
     let want: std::collections::BTreeSet<String> = SAVED.iter().copied()
-        .chain(["sleep", "water_every", "wall_clock_s", "terrain_log"]).map(str::to_owned).collect();
+        .chain(["sleep", "wall_clock_s", "terrain_log"]).map(str::to_owned).collect();
     assert_eq!(keys(state), want, "the named world state");
     assert_eq!(keys(map(entry(state, "soil"), "soil")), derive_keys(&w.soil), "the soil's fields");
     assert_eq!(keys(map(entry(state, "pipe_flow"), "pipe_flow")), derive_keys(&w.pipe_flow), "the pipes' fields");

@@ -1305,7 +1305,11 @@ pub struct World {
     /// lookup reads ([`SolidColumns`]). Not serialized: a decoded world rebuilds it with
     /// its active sets.
     pub(crate) solid: SolidColumns,
-    /// The saved water cadence. Older saves use the live cadence of one tick.
+    /// **Training only, and not state:** how many ticks one water step stands for
+    /// ([`World::set_water_every`]). `1` — what every world is built and decoded with — is
+    /// the live tick: the water leg every tick at [`crate::DT`]. Not serialized, so no
+    /// snapshot can carry the coarse mode into a live run: a run's cadence is one of its
+    /// inputs (like its thread count), and a resume supplies it again.
     pub(crate) water_every: u32,
     /// **A cache, not state:** every cell's [`VoxelView::sky_visibility`] once computed,
     /// for the terrain version it was computed on ([`SkyMemo`]).
@@ -2064,7 +2068,7 @@ impl World {
             wet: crate::sparse::CellSet::default(),
             void_runs: VoidRuns::default(),
             solid: SolidColumns::default(),
-            water_every: s.water_every,
+            water_every: 1,
             sky_memo,
             water_scratch: crate::water::ExchangeScratch::default(),
             water_sleep: crate::water::SleepCache::default(),
@@ -2407,7 +2411,7 @@ impl World {
     /// water table, the spring and the outlet — run on one tick in `every`, as one step of
     /// `every` ticks' worth at the same per-second rates, while the vertical phases — rain,
     /// evaporation, infiltration and fall — still run every tick. `1` is the live tick and
-    /// the value for a new world or a legacy save; the host may override it from its
+    /// the value a world is built or decoded with; the host may override it from its
     /// config. The exchange relaxes once per coarse step, so free water spreads sideways
     /// `every` times slower in simulated time.
     ///

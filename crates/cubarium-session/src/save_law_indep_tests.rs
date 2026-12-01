@@ -368,9 +368,10 @@ fn save(sim: &Sim, dir: &Path) {
 }
 
 /// The session's resume (`prepare_loaded`, then `Loop::install`'s `ready_sim` and
-/// `set_water_every`).
-fn resume(dir: &Path, threads: usize) -> Sim {
-    let p = crate::prepare_loaded(&params(threads, 1), dir).expect("the save loads");
+/// `set_water_every`), with the run's inputs supplied again: its thread count and its water
+/// cadence (a run input from the session's settings, not saved state).
+fn resume(dir: &Path, threads: usize, water_every: u32) -> Sim {
+    let p = crate::prepare_loaded(&params(threads, water_every), dir).expect("the save loads");
     let mut sim = crate::create::ready_sim(p.world, p.flora, p.fauna, p.exec.sim_config());
     crate::create::set_water_every(&mut sim, p.exec.water_every);
     sim
@@ -526,7 +527,7 @@ fn run(law: &Law, tag: &str) -> Vec<(u64, u64, String)> {
     points.dedup();
     for s in points {
         let last = if law.long.contains(&s) { end } else { s + law.horizon };
-        let mut resumed = resume(&scratch.0.join(s.to_string()), law.resumed_threads);
+        let mut resumed = resume(&scratch.0.join(s.to_string()), law.resumed_threads, law.water_every);
         if let Some(d) = differs(&want[s as usize], &bytes(&resumed)) {
             found.push((s, s, format!("as loaded: {d}")));
             continue;
@@ -623,7 +624,7 @@ fn chained(threads: usize) {
             save(&straight, &scratch.0.join("start"));
         }
     }
-    let mut line = resume(&scratch.0.join("start"), threads);
+    let mut line = resume(&scratch.0.join("start"), threads, 1);
     let mut n = 0;
     let mut k = chain[0];
     let mut rest = &chain[1..];
@@ -632,7 +633,7 @@ fn chained(threads: usize) {
             n += 1;
             let dir = scratch.0.join(format!("line-{n}"));
             save(&line, &dir);
-            line = resume(&dir, threads);
+            line = resume(&dir, threads, 1);
             assert!(differs(&want[at as usize], &bytes(&line)).is_none(), "chained ({threads} threads): save {n} at +{at}, as loaded: {}", differs(&want[at as usize], &bytes(&line)).unwrap());
             rest = tail;
         }
@@ -738,7 +739,7 @@ fn cross_version_probe() {
         }
     }
     write(here.join("straight-60"), &straight);
-    let mut resumed = resume(&old, threads);
+    let mut resumed = resume(&old, threads, 1);
     for k in 21..=60 {
         resumed.step();
         inputs(&mut resumed, k);
