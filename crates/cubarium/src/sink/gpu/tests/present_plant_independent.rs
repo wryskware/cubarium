@@ -202,3 +202,47 @@ fn faulted_device_wait_reports_the_original_reason_by_the_deadline() {
     assert_eq!(gpu.wait_until(submission, deadline).unwrap_err().to_string(), expected);
     assert!(Instant::now() < deadline);
 }
+
+#[test]
+fn revision_worker_returns_the_same_fault_as_the_main_device_path() {
+    use cubarium_gpu::wgpu_backend::life_feed::{self, GpuInstance, KeyLayout, LifeFeed, ShapeLib};
+    let gpu = std::sync::Arc::new(crate::sink::gpu::open_device().unwrap());
+    let mut lib = ShapeLib::new(KeyLayout { materials: 8, bands: 4, wilt_levels: 5, warm: 7, lip_material: 6 });
+    let shape = lib.push(&[life_feed::ShapeCell { offset: [0,0,0], tag: 0, material: 1, rank: 0 }], 1, None).unwrap();
+    let mut life = LifeFeed::new(&gpu, (8, 8, 8), true, &lib).unwrap();
+    life.set_revision_budget(1);
+    life.set_revision_split(true);
+    let record = |slot| GpuInstance {
+        id: [slot+1,0], slot, shape, prev_shape: shape, anchor: encode::pack_anchor(slot, 2, 2),
+        bits: encode::BIT_ALIVE, fill: [encode::FULL; 4], prev_fill: [encode::FULL; 4], ..Default::default()
+    };
+    for edits in [vec![record(0)], vec![record(1), record(2)]] {
+        life.upsert(&edits);
+        let mut enc = gpu.encoder("fork fixture");
+        life.record_expand(&gpu, &mut enc, None).unwrap();
+        gpu.queue.submit([enc.finish()]);
+    }
+    let worker = RevisionWorker::start(gpu.clone(), 3.).unwrap();
+    let (done, tick_done) = mpsc::channel();
+    worker.lock().after_steps = Some(done);
+    let lost = gpu.clone();
+    worker.lock().before_steps = Some(Box::new(move || lost.fault("revision device loss")));
+    worker.hand(Some(life.take_revision().expect("forked edit")), 0.);
+    tick_done.recv_timeout(GUARD).unwrap();
+    let (_, err) = worker.take_back().expect("faulted revision handed back");
+    assert_eq!(err.unwrap_err().to_string(), gpu.poll_now().unwrap_err().to_string());
+}
+
+#[test]
+fn loss_reported_by_a_callback_inside_a_gpu_wait_reaches_the_presenter() {
+    let gpu = std::sync::Arc::new(crate::sink::gpu::open_device().unwrap());
+    let submission = gpu.queue.submit([gpu.encoder("frame about to complete").finish()]);
+    let lost = gpu.clone();
+    gpu.queue.on_submitted_work_done(move || lost.fault("device lost during wait"));
+    let deadline = Instant::now() + GUARD;
+    let result = gpu.wait_until(submission, deadline);
+    // On main the next pass propagates poll_now's error through Shared::fail.
+    let surfaced = result.and_then(|_| gpu.poll_now().map(|_| ()));
+    assert!(surfaced.unwrap_err().to_string().contains("device lost during wait"));
+    assert!(Instant::now() < deadline);
+}
