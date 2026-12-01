@@ -243,7 +243,18 @@ pub(crate) struct Inc {
     ground: Vec<(Site, [u8; 4])>,
     /// Each film mark's site and level last rebuild.
     film: Vec<(Site, u8)>,
+    /// The reference walk only ([`Inc::film_every`]): the film marks not yet at their target,
+    /// every one visited every rebuild (main's walk before MARKS).
     film_moving: FxHashSet<Site>,
+    /// MARKS: the film marks not yet at their target, by site, with the target each was last
+    /// read at ([`step_film`]).
+    film_easing: Vec<(Site, Option<f32>)>,
+    /// MARKS: the flora config the film targets were last read with; a change visits every
+    /// moving mark (a target is a function of the stock and the config).
+    film_config: Option<cubarium_voxel_flora::FloraConfig>,
+    /// MARKS (tests and the `--check-film` probe): visit every moving film mark every rebuild,
+    /// as before the schedule. Kept across a reset.
+    pub(crate) film_every: bool,
     seed_expiries: BTreeSet<(u64, Site)>,
     ground_tick: u64,
     pub(crate) reset: bool,
@@ -455,6 +466,7 @@ pub(super) fn rebuild(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>
         *inc = Inc {
             started: true,
             dirty: std::mem::take(&mut inc.dirty),
+            film_every: inc.film_every,
             ..Inc::default()
         };
         s.styles.clear();
@@ -822,12 +834,83 @@ fn patch_site<T: Copy>(list: &mut Vec<(Site, T)>, site: Site, value: Option<T>) 
     }
 }
 
+/// One rebuild's easing of a drawn film mark at `from` toward `target` (its stock's strength;
+/// `None`: the film is gone) by `k`: the mark's next drawn strength, `None` once it has dimmed
+/// out. The arithmetic of [`ease_film`], mark by mark.
+#[inline]
+fn eased(from: f32, target: Option<f32>, k: f32) -> Option<f32> {
+    match target {
+        Some(t) if k >= 1.0 => Some(t),
+        Some(t) => Some(from + (t - from) * k),
+        None => Some(from * (1.0 - k)).filter(|d| d * FILM_LEVELS >= 0.5),
+    }
+}
+
+/// **MARKS: the film marks easing toward their targets, stepped in one pass.** A film mark
+/// not at its target is stepped every rebuild ([`eased`]) for as long as it eases; on World 5
+/// that is 79,000 marks a version, of which a handful change level. Main visited each through
+/// the whole per-site walk (the ground lookup, the ground marks, three binary searches, a hash
+/// set), about 0.5 µs a mark. Here the marks the journal does not list are stepped in one
+/// sequential merge of this list with [`Stands::film_drawn`] (both by site), with the target
+/// each was last read at, which is its target still: the journal lists every site whose
+/// ground moved, and a config change sends every moving mark through the walk. A mark whose
+/// step keeps its level is written in place; one whose level changes, or that dims out, is
+/// left unstepped and goes through the walk, which steps it from the same strength with the
+/// same target, so it draws as main's did. Every mark is stepped once a rebuild with main's
+/// arithmetic in main's order of rebuilds: the drawn strengths, levels, styles and packets are
+/// main's, bit for bit. (Composing the easing over several rebuilds instead would round
+/// differently.)
+fn step_film(s: &mut Stands, k: f32, listed: &[Site], visit: &mut Vec<Site>) -> usize {
+    let mut easing = std::mem::take(&mut inc(s).film_easing);
+    let mut kept = 0usize;
+    let mut stepped = 0usize;
+    let mut j = 0usize;
+    let mut l = 0usize;
+    let drawn_list = &mut s.film_drawn;
+    for e in 0..easing.len() {
+        let (site, target) = easing[e];
+        while l < listed.len() && listed[l] < site {
+            l += 1;
+        }
+        if listed.get(l) == Some(&site) {
+            // The walk reads it again (its stock moved).
+            continue;
+        }
+        while j < drawn_list.len() && drawn_list[j].0 < site {
+            j += 1;
+        }
+        let Some(slot) = drawn_list.get_mut(j).filter(|p| p.0 == site) else {
+            // Not drawn (never: an easing mark is drawn): the walk decides.
+            visit.push(site);
+            continue;
+        };
+        stepped += 1;
+        let d = slot.1;
+        match eased(d, target, k) {
+            Some(n) if film_level(n) == film_level(d) => {
+                slot.1 = n;
+                if Some(n) != target {
+                    easing[kept] = (site, target);
+                    kept += 1;
+                }
+            }
+            // A level change or a mark dimming out: the walk steps it.
+            _ => visit.push(site),
+        }
+    }
+    easing.truncate(kept);
+    inc(s).film_easing = easing;
+    stepped
+}
+
 fn marks_at_sites(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>, touch: Option<&Touch>, changed: &[Site]) {
     let k = s.film_step();
+    let every = inc(s).film_every;
     // APP-TICK (measurement only, with the pack laps on): where the sites come from, and how
     // many of them move a mark.
     crate::sink::gpu::pack_timer::count!("#journal sites", changed.len());
-    crate::sink::gpu::pack_timer::count!("#film moving", inc(s).film_moving.len());
+    let moving = if every { inc(s).film_moving.len() } else { inc(s).film_easing.len() };
+    crate::sink::gpu::pack_timer::count!("#film moving", moving);
     let (mut ground_changes, mut film_changes) = (0usize, 0usize);
     let mut sites = changed.to_vec();
     while let Some(&(at, site)) = inc(s).seed_expiries.first() {
@@ -835,14 +918,33 @@ fn marks_at_sites(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>, to
         inc(s).seed_expiries.pop_first();
         sites.push(site);
     }
-    sites.extend(inc(s).film_moving.iter().copied());
     if let Some(t) = touch {
         sites.extend(t.cells.iter().filter_map(|&(x, y, z)| Some(Site { x, y: y.checked_sub(1)?, z })));
+    }
+    if every {
+        sites.extend(inc(s).film_moving.iter().copied());
+    } else {
+        sites.sort_unstable();
+        sites.dedup();
+        let i = inc(s);
+        if i.film_config.as_ref() != Some(flora.config) {
+            // A target reads the config: when it moved, every moving mark goes through the walk.
+            i.film_config = Some(flora.config.clone());
+            sites.extend(i.film_easing.drain(..).map(|(site, _)| site));
+        } else {
+            let mut visit = Vec::new();
+            let stepped = step_film(s, k, &sites, &mut visit);
+            crate::sink::gpu::pack_timer::count!("#film stepped", stepped);
+            crate::sink::gpu::pack_timer::count!("#film to the walk", visit.len());
+            sites.extend(visit);
+        }
     }
     sites.sort_unstable();
     sites.dedup();
     crate::sink::gpu::pack_timer::count!("#mark sites", sites.len());
-    for site in sites {
+    // The marks the walk leaves easing, merged into the list after it (by site).
+    let mut easing: Vec<(Site, Option<f32>)> = Vec::new();
+    for &site in &sites {
         let g = flora.ground_at(site);
         let now = g.map(|g| cubarium_session::view_state::ground_marks(g, flora.tick, flora.config));
         let was = patch_site(&mut inc(s).ground, site, now).unwrap_or_default();
@@ -857,19 +959,39 @@ fn marks_at_sites(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>, to
         }
         let target = g.filter(|g| g.film > 0.0).map(|g| cubarium_session::view_state::film_strength(g.film, flora.config));
         let old = s.film_drawn.binary_search_by_key(&site, |p| p.0).ok().map(|i| s.film_drawn[i].1);
-        let from = old.unwrap_or_default();
-        let drawn = match target {
-            Some(t) if k >= 1.0 => Some(t),
-            Some(t) => Some(from + (t - from) * k),
-            None => Some(from * (1.0 - k)).filter(|d| d * FILM_LEVELS >= 0.5),
-        };
-        if drawn != target { inc(s).film_moving.insert(site); } else { inc(s).film_moving.remove(&site); }
+        let drawn = eased(old.unwrap_or_default(), target, k);
+        if every {
+            if drawn != target { inc(s).film_moving.insert(site); } else { inc(s).film_moving.remove(&site); }
+        } else if drawn != target {
+            easing.push((site, target));
+        }
         if old != drawn { patch_site(&mut s.film_drawn, site, drawn); }
         let level = drawn.map(film_level);
         if old.map(film_level) != level || (force && level.is_some()) {
             film_changes += 1;
             patch_site(&mut inc(s).film, site, level);
             film_change(s, view, site, level);
+        }
+    }
+    if !every {
+        // The list after the pass holds no site the walk visited (`step_film` left out the
+        // listed ones and those it sent): a merge of the two.
+        let i = inc(s);
+        if !easing.is_empty() {
+            let kept = std::mem::take(&mut i.film_easing);
+            let mut merged = Vec::with_capacity(kept.len() + easing.len());
+            let (mut a, mut b) = (kept.into_iter().peekable(), easing.into_iter().peekable());
+            loop {
+                let take_a = match (a.peek(), b.peek()) {
+                    (None, None) => break,
+                    (Some(x), Some(y)) => x.0 < y.0,
+                    (Some(_), None) => true,
+                    (None, Some(_)) => false,
+                };
+                merged.push(if take_a { a.next() } else { b.next() }.expect("peeked"));
+            }
+            merged.dedup_by_key(|e| e.0);
+            i.film_easing = merged;
         }
     }
     crate::sink::gpu::pack_timer::count!("#ground mark changes", ground_changes);
@@ -939,14 +1061,27 @@ fn marks(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>, touch: Opti
     s.ease_film_marks(flora);
     let mut moving = std::mem::take(&mut inc(s).film_moving);
     moving.clear();
+    let mut easing = std::mem::take(&mut inc(s).film_easing);
+    easing.clear();
+    let every = inc(s).film_every;
     let mut ground = flora.ground.iter().peekable();
     for &(site, drawn) in &s.film_drawn {
         while ground.peek().is_some_and(|g| g.site < site) { ground.next(); }
         let target = ground.peek().filter(|g| g.site == site && g.film > 0.0)
             .map(|g| cubarium_session::view_state::film_strength(g.film, flora.config));
-        if Some(drawn) != target { moving.insert(site); }
+        if Some(drawn) != target {
+            if every {
+                moving.insert(site);
+            } else {
+                easing.push((site, target));
+            }
+        }
     }
-    inc(s).film_moving = moving;
+    // MARKS: the moving marks with their targets, for the journal rebuilds' pass.
+    let i = inc(s);
+    i.film_easing = easing;
+    i.film_config = Some(flora.config.clone());
+    i.film_moving = moving;
     lap!("film ease");
     let old = std::mem::take(&mut inc(s).film);
     let new: Vec<(Site, u8)> = s.film_drawn.iter().map(|&(site, d)| (site, film_level(d))).collect();
@@ -1107,6 +1242,7 @@ impl cubarium_voxel::memory::HeapBytes for Inc {
         r.vec(&child(path, "dirty"), &self.dirty);
         r.vec(&child(path, "ground"), &self.ground);
         r.vec(&child(path, "film"), &self.film);
+        r.vec(&child(path, "film_easing"), &self.film_easing);
         crate::memory::map(
             r,
             &child(path, "by_stand.payload_lower_bound"),
