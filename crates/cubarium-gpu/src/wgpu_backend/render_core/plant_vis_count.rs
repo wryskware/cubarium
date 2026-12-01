@@ -8,6 +8,9 @@ use crate::wgpu_backend::work_count::WorkCounter;
 pub(super) struct VisibilityCount {
     pub(super) vis: wgpu::RenderPipeline,
     pub(super) depth_layout: wgpu::BindGroupLayout,
+    pub(super) stats: Option<super::plant_stats::VisStats>,
+    pub(super) census: wgpu::ComputePipeline,
+    pub(super) args_layout: wgpu::BindGroupLayout,
     reduce: wgpu::ComputePipeline,
     reduce_layout: wgpu::BindGroupLayout,
 }
@@ -40,7 +43,12 @@ impl VisibilityCount {
         let reduce_layout = layout(gpu, "plant depth write sum", &[texture_entry(0, float, false),
             crate::wgpu_backend::work_count::layout_entry(1, wgpu::ShaderStages::COMPUTE)]);
         let reduce = compute_pipeline(gpu, "plant depth write sum", &[Some(&reduce_layout)], &module, "totalWrites", &[]);
-        Self { vis, depth_layout, reduce, reduce_layout }
+        let mut args_entry = super::storage_entry(57);
+        args_entry.visibility = wgpu::ShaderStages::COMPUTE;
+        let args_layout = layout(gpu, "counted plant draw arguments", &[args_entry]);
+        let census = compute_pipeline(gpu, "plant cell census",
+            &[Some(w), Some(&pl.compute_layout), Some(c), Some(&args_layout)], &pl.module, "countPlantCells", &constants);
+        Self { vis, depth_layout, reduce, reduce_layout, stats: super::plant_stats::VisStats::new(gpu), args_layout, census }
     }
 
     pub(super) fn sum(&self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder,

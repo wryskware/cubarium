@@ -93,6 +93,9 @@ struct Args {
     /// Print the work counters from a paused, stationary view without a timed run.
     #[arg(long)]
     count_only: bool,
+    /// Count four fixed quarter turns of the benchmark orbit on one paused feed.
+    #[arg(long)]
+    plant_orbit_count: bool,
     /// STEP4-MEASURE: print the run's `LIGHT_FRAME` line (pass means and one counted frame).
     #[arg(long)]
     light_frame: bool,
@@ -132,6 +135,8 @@ fn counts_json(c: &cubarium_gpu::wgpu_backend::render_core::WorkCounts) -> serde
         "other": c.other, "other_stamped": c.other_stamped, "reused": c.reused, "capped_px": c.capped_px,
         "borrowed": c.borrowed, "fallback": c.fallback, "shaded": c.shaded, "probes": c.probes,
         "probes_lost": c.probes_lost, "probes_reused": c.probes_reused, "jobs": c.jobs, "extra_suns": c.extra_suns,
+        "plant_statistics": c.plant_statistics, "plant_census_cells": c.plant_census_cells,
+        "plant_census_fragments": c.plant_census_fragments, "plant_certified_fragments": c.plant_certified_fragments,
         "plant_frags": c.plant_frags, "plant_written": c.plant_written, "plant_pixels": c.plant_pixels,
         "plant_neighbour_frags": c.plant_neighbour_frags, "plant_terrain_frags": c.plant_terrain_frags,
         "plant_depth_writes": c.plant_depth_writes, "plant_write_limit_samples": c.plant_write_limit_samples,
@@ -482,6 +487,23 @@ fn main() -> Result<()> {
     eprintln!("hosted_vram: {n} settle frames");
     phases.push(show(&format!("settled {}x{}", size.0, size.1), &read(&gpu.device).unwrap_or_default(), args.top));
     if let Some(dir) = &args.taa_capture { temporal::capture(&mut live, dir, args.cameras.as_ref().unwrap(), args.proof)?; }
+    if args.plant_orbit_count {
+        let cam = live.host.free_camera().context("no benchmark camera")?;
+        live.host.with_frozen_free_view(cam, size, |gpu, renderer, core, look| {
+            core.set_counting(gpu, true);
+            let result = (|| -> Result<()> {
+                for angle in [0.0, 90.0, 180.0, 270.0] {
+                    let mut pose = cam;
+                    pose.yaw_deg += angle;
+                    core.render(gpu, renderer, &pose.view(size), look, size)?;
+                    println!("PLANT_ORBIT {}", json!({"yaw": pose.yaw_deg, "counts": counts_json(&core.work_counts(gpu)?)}));
+                }
+                Ok(())
+            })();
+            core.set_counting(gpu, false);
+            result
+        })?;
+    }
     if args.count_only {
         live.host.free_count_next();
         let start = Instant::now();

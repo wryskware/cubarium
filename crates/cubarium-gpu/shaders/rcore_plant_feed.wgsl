@@ -84,6 +84,12 @@ fn lifeVoxel(i: u32, c: vec4<u32>, v: ptr<function, vec4<u32>>) -> bool {
     return true;
 }
 
+// ModelKey::index puts the nine contiguous species planes first.
+fn censusSpecies(i: u32) -> u32 {
+    let species = lifeKeys[i] / max(lifeDraw.keys / 9u, 1u);
+    return select(select(2u, 1u, species == 4u), 0u, species == 2u);
+}
+
 fn lifeEmits(r: Row) -> bool {
     return max(r.emit.x, max(r.emit.y, r.emit.z)) > 0.0;
 }

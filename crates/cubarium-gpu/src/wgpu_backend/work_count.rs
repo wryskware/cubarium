@@ -17,7 +17,7 @@ pub(crate) struct WorkCounter {
 impl WorkCounter {
     /// The counters after the four-word header (a shader's struct may declare fewer: the
     /// mesh's and the plants' 28, the water's 48).
-    pub const SLOTS: usize = 48;
+    pub const SLOTS: usize = 57;
     const BYTES: u64 = 16 + 4 * Self::SLOTS as u64;
 
     pub fn new(gpu: &Gpu, label: &str) -> Self {

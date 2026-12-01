@@ -576,6 +576,12 @@ pub struct WorkCounts {
     /// layer sample, the samples, those behind the core's surface, the distinct texels shaded,
     /// their sun queries, and the pixels a plant covers.
     pub plant_frags: u32,
+    /// Springturf, velvetpad, other, each split at projected cell edges of 1, 2 and 4 pixels.
+    pub plant_census_cells: [u32; 12],
+    pub plant_census_fragments: [u32; 12],
+    pub plant_certified_fragments: u32,
+    /// Ordinary visibility vertex invocations, clipper inputs and outputs, fragment invocations.
+    pub plant_statistics: Option<[u64; 4]>,
     /// Candidates whose rest-coordinate neighbour across the face contains a plant.
     pub plant_neighbour_frags: u32,
     /// Fragments certified opaque by the uploaded glyph tile and current material.
@@ -2261,6 +2267,10 @@ impl RenderCore {
             representative_reads: m[17],
             listed_texels: m[18],
             plant_frags: p[0],
+            plant_census_cells: p[44..56].try_into().unwrap(),
+            plant_census_fragments: p[32..44].try_into().unwrap(),
+            plant_certified_fragments: p[56],
+            plant_statistics: self.life.visibility_statistics(gpu)?,
             plant_neighbour_frags: p[8],
             plant_hole_free_frags: p[13],
             plant_terrain_frags: p[9],
