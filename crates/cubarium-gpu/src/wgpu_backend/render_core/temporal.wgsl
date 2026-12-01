@@ -7,6 +7,7 @@
 // Facts (rg32uint): x the depth envelope, pack2x16float(nearest, farthest) view depth its
 // samples saw, in the camera that wrote it (SKY_D for sky); y the frames of history n (0: none,
 // never read as history) | the square-root luma envelope's low code << 8 | high code << 20.
+// Upsampling uses four bytes instead: n, accumulated kernel mass in sixteenths, low/high luma.
 
 struct Params {
     previous: mat4x4f,
@@ -93,12 +94,15 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
     if (any(p >= size)) { return; }
     tally(0u, 1u);
     let upscale = any(size != lowSize);
-    let centre = vec2f(p) + 0.5;
-    let lowCentre = centre * vec2f(lowSize) / vec2f(size);
-    let low = clamp(vec2i(floor(lowCentre - u.jitter.xy)), vec2i(0), lowSize - 1);
-    // Distance from this sample's actual location, in OUTPUT pixels.
-    let delta = (vec2f(low) + 0.5 + u.jitter.xy - lowCentre) * vec2f(size) / vec2f(lowSize);
-    let confidence = max(1.0 / 255.0, exp(-5.0 * dot(delta, delta)));
+    var low = p;
+    var confidence = 1.0;
+    if (upscale) {
+        let lowCentre = (vec2f(p) + 0.5) * vec2f(lowSize) / vec2f(size);
+        low = clamp(vec2i(floor(lowCentre - u.jitter.xy)), vec2i(0), lowSize - 1);
+        // Distance from this sample's actual location, in output pixels.
+        let delta = (vec2f(low) + 0.5 + u.jitter.xy - lowCentre) * vec2f(size) / vec2f(lowSize);
+        confidence = max(1.0 / 255.0, exp(-5.0 * dot(delta, delta)));
+    }
     let cur = textureLoad(scene, low, 0);
     let s = textureLoad(ids, low, 0);
     let z = depthOf(s);
@@ -215,7 +219,7 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
                     // The previous mass is in sixteenths, independent of the sample count.
                     mass = weightedMass / weight + confidence;
                     if (still) {
-                        a = select(confidence * u.blend.x, confidence / mass, hn < period);
+                        a = select(confidence * u.blend.x, confidence / mass, min(hn, u.oldForward.w) < period);
                     } else {
                         // Expected Gaussian mass per scene texel (integral pi/5).
                         let expected = 0.62832 * f32(lowSize.x) / f32(size.x) * f32(lowSize.y) / f32(size.y);
@@ -243,6 +247,10 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
                     }
                     tally(3u, 8u);
                     hist = vec4f(clamp(hist.rgb, cl, ch), hist.a);
+                }
+                if (upscale && (!still || live)) {
+                    // Only the mass that survived the moving/live blend carries into a stop.
+                    mass = confidence / max(a, 1e-6);
                 }
                 if (!changed) {
                     result = mix(hist, cur, a);

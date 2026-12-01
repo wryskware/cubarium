@@ -1,7 +1,7 @@
 //! Development free-camera temporal resolve (TAA-PROTO, TAA-2): one sample a pixel, its
 //! position moved by a Halton(2,3) cycle, and one compute pass over buffers the frame already
 //! made. The scene is drawn once, jittered: the surface (and so a pick) is the jittered
-//! frame's, within half a pixel of the pointer. The resolve runs on the world's colour after
+//! frame's nearest sample (at native size, within half a pixel on either axis). The resolve runs on the world's colour after
 //! the water and life passes and before the atmosphere, so the sky, the weather (rain
 //! streaks), the particles and the bloom are drawn after it from the centred camera and never
 //! enter history. History is linear colour plus a word of facts about it (`temporal.wgsl`).
@@ -16,7 +16,8 @@
 //!   neighbourhood, so an edge the jitter crosses keeps its history and a disocclusion drops
 //!   it. A tap magnified past `zoom_limit` (a zoom cut) is dropped too.
 //! - **stillness**: on an unchanged camera a pixel averages one whole jitter cycle exactly,
-//!   then holds (each new sample weighs `1 / still_frames`).
+//!   then holds (each new sample weighs `1 / still_frames` at native size). Upsampling
+//!   accumulates by sample proximity in output pixels, reserving one byte of facts for mass.
 //! - **the life clock**: while the frame clock holds, animals, plants and water are as still as
 //!   the terrain. While it runs, an animal pixel takes its sample alone and is never history
 //!   (so nothing trails behind it), and plant and water pixels keep a short history
@@ -60,6 +61,7 @@ pub(super) fn scene_size(output: (u32, u32), ratio: f32) -> (u32, u32) {
 
 /// Nearest jittered scene texel at an output pixel centre, as in temporal.wgsl.
 pub(super) fn sample_at(pixel: (u32, u32), output: (u32, u32), scene: (u32, u32), jitter: [f32; 2]) -> (u32, u32) {
+    if output == scene { return pixel; }
     let at = |p: u32, o: u32, s: u32, j: f32| (((p as f32 + 0.5) * s as f32 / o as f32 - j) as u32).min(s - 1);
     (at(pixel.0, output.0, scene.0, jitter[0]), at(pixel.1, output.1, scene.1, jitter[1]))
 }
