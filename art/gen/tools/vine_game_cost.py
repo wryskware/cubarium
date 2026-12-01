@@ -63,7 +63,7 @@ def classify(camera, cells, dims, target, weights, cubes=None, quads=None):
     existing_draws=np.zeros(4,int)
     existing_cubes=existing_quads=0
     existing_resident=np.zeros_like(resident)
-    cube_count=quad_count=0
+    cube_count=quad_count=fine_quads=0
     # Bound laps by the same fully hazed ground distance the default app uses.
     ranges=[range(math.floor((eye[a]-full)/dims[a]),math.ceil((eye[a]+full)/dims[a])+1) for a in (0,2)]
     for ix in ranges[0]:
@@ -87,7 +87,9 @@ def classify(camera, cells, dims, target, weights, cubes=None, quads=None):
                 existing_cubes+=int(cubes[ids,existing_lod].sum())
                 existing_quads+=int(quads[ids,existing_lod].sum())
                 cube_count+=int(cubes[ids,lod].sum())
-                quad_count+=int(quads[ids,lod].sum())
+                submitted=quads[ids,lod]
+                quad_count+=int(submitted.sum())
+                fine_quads+=int(submitted[lod<3].sum())
             seen[ids]=True
             resident[ids,lod]=True
     result=dict(canonical_all=anchor_counts.tolist(), existing_lap_lods=existing_draws.tolist(),first_lap=first.tolist(),copies=draws.tolist(),unique_faces=int(weights[seen].sum()))
@@ -95,7 +97,7 @@ def classify(camera, cells, dims, target, weights, cubes=None, quads=None):
         result.update(existing_drawn_cubes=existing_cubes,existing_drawn_quads=existing_quads,
                       existing_held_cubes=int(cubes[existing_resident].sum()),
                       existing_fine_bytes=int(8*(quads[:,:3]*existing_resident[:,:3]).sum()),
-                      cubes=cube_count,quads=quad_count,held_cubes=int(cubes[resident].sum()),
+                      cubes=cube_count,quads=quad_count,drawn_fine_quads=fine_quads,held_cubes=int(cubes[resident].sum()),
                       held_quad_bytes=int(8*quads[resident].sum()),fine_quad_bytes=int(8*(quads[:,:3]*resident[:,:3]).sum()))
     return result
 
