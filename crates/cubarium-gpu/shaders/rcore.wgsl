@@ -864,7 +864,8 @@ fn drawnCell(p: i32) -> bool { return isBlockPart(p) || p == SPROUT; }
 
 fn rcVineMark(v: vec4<u32>) -> bool {
     // life_feed::PLANT_ROLE_BASE: the final five slots belong to plant instances.
-    return partOf(v) == CROWN && (!FEED_LIFE || v.a < 251u)
+    let part = partOf(v);
+    return (part == CROWN || part == CROWN_HEART) && (!FEED_LIFE || v.a < 251u)
         && i32(stylePigment(0, v).a + 0.5) == 5; // voxel::ROLE_VINE_MARK
 }
 
@@ -873,8 +874,7 @@ fn rcVineMark(v: vec4<u32>) -> bool {
 // still use the crown glyph here and in the mesh primary.
 fn rcPassed(v: vec4<u32>) -> bool {
     if (!PLANTS_PASSED || !plantBlockPart(partOf(v))) { return false; }
-    if (!FEED_LIFE) { return v.g == 0u; }
-    return !rcVineMark(v);
+    return (FEED_LIFE || v.g == 0u) && !rcVineMark(v);
 }
 
 // Whether the glyph draws this texel: `rcGlyphFace`'s hole tests alone, for the walk.
