@@ -2882,7 +2882,8 @@ impl MeshCore {
         });
         let list = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("mesh extra list"),
-            size: 16 + 4 * u64::from(size.0) * u64::from(size.1),
+            // ONE-LIGHT-3: each entry, then two words an entry for the blend's shared light.
+            size: 16 + 12 * u64::from(size.0) * u64::from(size.1),
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
@@ -3523,7 +3524,8 @@ impl MeshCore {
         });
         let list = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("mesh extra list"),
-            size: 16 + 4 * u64::from(size.0) * u64::from(size.1),
+            // ONE-LIGHT-3: each entry, then two words an entry for the blend's shared light.
+            size: 16 + 12 * u64::from(size.0) * u64::from(size.1),
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });

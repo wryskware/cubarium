@@ -596,6 +596,45 @@ fn one_light_preserves_close_pixels_and_lists_no_subpixel_terrain() {
     rig.no_errors();
 }
 
+/// ONE-LIGHT-3: `shade` marks the pixels `shadeOne` lights in the reuse keys, and a blend
+/// pixel's shared light lies beside its list entry; neither may outlive its frame. So each
+/// rule draws the same picture and surface whichever rule drew the frame before, in the
+/// middle of the 0.8-1 px blend (an orthographic view: every texel spans 1 / 1.125 pixel,
+/// weight one half) and well under 0.8 px. The blend lists its multi-texel pixels with a
+/// shared light; under 0.8 px nothing is listed.
+#[test]
+fn one_light_frames_carry_nothing_into_the_next() {
+    let Some(mut rig) = rig_with_params(crate::voxel::VoxelParams { shade_cap_texels: 1, ..params() }) else { return };
+    rig.load(&sparse());
+    let mut core = rig.core();
+    core.set_counting(&rig.gpu, true);
+    let s = rig.r.params().s as f32;
+    for (texels_a_pixel, blend) in [(1.125, true), (2.5, false)] {
+        let view = CoreCamera::orthographic([20.0, 4.0, 12.0], 20.0, 65.0, PIC.1 as f32 * texels_a_pixel / s).view(PIC);
+        let mut shots = Vec::new();
+        for exact in [true, false, true, false] {
+            if exact { core.set_shade_cap(ShadeCap::default().for_height(PIC.1)); } else { core.use_configured_shade_cap(); }
+            shots.push(rig.shot(&mut core, &view, mesh_look()));
+            let counts = core.work_counts(&rig.gpu).unwrap();
+            if exact {
+                assert_eq!((counts.one_light_pixels, counts.one_light_blend), (0, 0), "the exact rule took a shared light");
+            } else if blend {
+                assert!(counts.one_light_blend > 0 && counts.one_light_blend <= counts.listed, "blend: {counts:?}");
+                assert_eq!(counts.one_light_pixels, 0, "a multi-texel pixel at weight 1/2 took the shared light alone");
+            } else {
+                assert_eq!((counts.listed, counts.one_light_blend), (0, 0), "far: {counts:?}");
+                assert!(counts.one_light_pixels > 0);
+            }
+        }
+        for (a, b, what) in [(0, 2, "exact"), (1, 3, "one light")] {
+            assert!(differing(&shots[a], &shots[b]).is_empty(), "{what} after the other rule changed pixels ({texels_a_pixel} texels a pixel)");
+            assert_eq!(shots[a].surface, shots[b].surface, "{what}: the surface changed");
+        }
+        assert!(!differing(&shots[0], &shots[1]).is_empty(), "the rules drew the same picture at {texels_a_pixel} texels a pixel");
+    }
+    rig.no_errors();
+}
+
 /// Uniformly lit soil has no light detail to lose. A cyan dot in each violet tile must
 /// retain its sample coverage at every phase, even when all four samples meet different
 /// texels. A pointwise one-code tolerance also bounds the amplitude of every normalized

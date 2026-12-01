@@ -544,8 +544,11 @@ pub struct WorkCounts {
     pub listed_texels: u32,
     /// Multi-texel pixels resolved before reserving an extra-list entry.
     pub one_light_pixels: u32,
-    /// DEV-ONLY (ONE-LIGHT-3): the mesh shade pass's development counters 20..28.
-    pub mesh_dev: [u32; 8],
+    /// ONE-LIGHT-3: pixels in the 0.8-1 px blend listed for the extra pass with a shared light
+    /// made beside their exact texels (`shadeOne`).
+    pub one_light_blend: u32,
+    /// DEV-ONLY (ONE-LIGHT-3): the mesh shade pass's development counters 21..28.
+    pub mesh_dev: [u32; 7],
     /// Plants: the visibility pass's fragments run and written; the shade pass's pixels with a
     /// layer sample, the samples, those behind the core's surface, the distinct texels shaded,
     /// their sun queries, and the pixels a plant covers.
@@ -2218,7 +2221,8 @@ impl RenderCore {
             representative_reads: m[17],
             listed_texels: m[18],
             one_light_pixels: m[19],
-            mesh_dev: m[20..28].try_into().unwrap(),
+            one_light_blend: m[20],
+            mesh_dev: m[21..28].try_into().unwrap(),
             plant_frags: p[0],
             plant_neighbour_frags: p[8],
             plant_hole_free_frags: p[13],
