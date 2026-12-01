@@ -863,7 +863,7 @@ pub struct LifeDraws {
     pub figure_instances: u64,
     /// FIGURE-WHY: body-cube instances the lap cull left out (an instance a lap not in view),
     /// those a fine model stands in for (once a layer), the drawn instances by the distance
-    /// band of their tile's anchor from the eye ([`super::figure_why::BAND_EDGES`]), the bytes
+    /// band of their tile's anchor, in pixels a world voxel ([`super::figure_why::BAND_EDGES`]), the bytes
     /// the frame uploaded for the body cubes (their buffers and the fine models' figure
     /// records), and the pixels of animal layers A and B the frame drew (each cleared and
     /// stored at four samples a pixel; 0: not drawn).
@@ -2158,7 +2158,6 @@ impl Life {
             let stats = self.fig_stats.as_ref().filter(|_| self.counts.on());
             let rounds: &[bool] = if stats.is_some() { &[false, true] } else { &[self.counts.on()] };
             let mut written = [false; super::figure_why::STAT_QUERIES as usize];
-            let eye = view.eye;
             for (round, &counted) in rounds.iter().enumerate() {
                 let tally = round + 1 == rounds.len();
                 let stats = stats.filter(|_| !counted);
@@ -2214,8 +2213,9 @@ impl Life {
                         let mut in_view = 0;
                         for (lap, lap_z, at) in self.tile_laps(view, &fig_laps, packed.reach.get(tile as usize).copied()) {
                             in_view += 1;
-                            let distance = ((at[0] - eye[0]).powi(2) + (at[1] - eye[1]).powi(2) + (at[2] - eye[2]).powi(2)).sqrt();
-                            if !why.draws_coarse() || !why.draws_at(distance) {
+                            // FIGURE-WHY: how far, as the pixels a world voxel spans there.
+                            let px = super::fine::px_per_voxel(view, size, at);
+                            if !why.draws_coarse() || !why.draws_at(px) {
                                 continue;
                             }
                             let push = FigurePush {
@@ -2229,7 +2229,7 @@ impl Life {
                                     let n = u64::from(drawn.end - drawn.start);
                                     drew.figure_draws += 1;
                                     drew.figure_instances += n;
-                                    drew.figure_instances_by_band[super::figure_why::band(distance)] += n;
+                                    drew.figure_instances_by_band[super::figure_why::band(px)] += n;
                                 }
                                 pass.draw(0..36, drawn);
                             }

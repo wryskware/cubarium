@@ -25,15 +25,19 @@ use super::plant_why::{PlantStats, apply_for};
 /// The environment variable naming the probe.
 pub const ENV: &str = "CUBARIUM_FIGURE_WHY";
 
-/// The distance bands (world voxels from the eye to a body's anchor on its lap) the counted
-/// frame splits the body cubes into: below each edge, and past the last.
-pub const BAND_EDGES: [f32; 4] = [32.0, 64.0, 128.0, 256.0];
-/// [`FigureWhy::NearOnly`]: body cubes past this many voxels from the eye are not drawn.
-pub const NEAR: f32 = 128.0;
+/// The distance bands the counted frame splits the body cubes into, by how far they are in the
+/// picture's terms: the pixels a world voxel spans at the tile's anchor on its lap
+/// ([`super::fine::px_per_voxel`]), below each edge and from the last up. (World 5's orbit
+/// sees every body from more than 256 voxels, so bands of voxels from the eye say nothing.)
+pub const BAND_EDGES: [f32; 4] = [0.5, 1.0, 2.0, 4.0];
+/// [`FigureWhy::NearOnly`]: body cubes whose world voxel spans fewer pixels than this are not
+/// drawn. (World 5's orbit at 2560x1440, counted on the RTX 5080: none under 1 px a voxel,
+/// 38 % from 1 to 2, 56 % from 2 to 4, 6 % from 4 up; so 2 leaves out the farthest third.)
+pub const NEAR_PX: f32 = 2.0;
 
-/// The band (index into `BAND_EDGES.len() + 1` bands) of a body `distance` voxels away.
-pub fn band(distance: f32) -> usize {
-    BAND_EDGES.iter().position(|&edge| distance < edge).unwrap_or(BAND_EDGES.len())
+/// The band (index into `BAND_EDGES.len() + 1` bands) of a body drawn at `px` pixels a voxel.
+pub fn band(px: f32) -> usize {
+    BAND_EDGES.iter().position(|&edge| px < edge).unwrap_or(BAND_EDGES.len())
 }
 
 /// One probe of the animal pass (see each variant), or none.
@@ -77,7 +81,7 @@ pub enum FigureWhy {
     /// After the first frame that uploads them, the body cubes' buffers and the fine models'
     /// entries and bones are not uploaded again (the frames draw the first one's data).
     StillUploads,
-    /// Body cubes whose anchor is past [`NEAR`] voxels from the eye are not drawn.
+    /// Body cubes drawn at fewer than [`NEAR_PX`] pixels a world voxel are not drawn.
     NearOnly,
 }
 
@@ -230,9 +234,9 @@ impl FigureWhy {
         !matches!(self, Self::NoDraw | Self::NoFine)
     }
 
-    /// Whether a body-cube tile `distance` voxels from the eye is drawn.
-    pub fn draws_at(self, distance: f32) -> bool {
-        self != Self::NearOnly || distance <= NEAR
+    /// Whether a body-cube tile drawn at `px` pixels a world voxel is drawn.
+    pub fn draws_at(self, px: f32) -> bool {
+        self != Self::NearOnly || px >= NEAR_PX
     }
 
     /// The instance ranges one body-cube draw of `first..first + count` is made as: itself
@@ -409,7 +413,7 @@ mod tests {
         assert!(!FigureWhy::NoDraw.draws_coarse() && !FigureWhy::NoDraw.draws_fine());
         assert!(!FigureWhy::NoCoarse.draws_coarse() && FigureWhy::NoCoarse.draws_fine());
         assert!(FigureWhy::NoFine.draws_coarse() && !FigureWhy::NoFine.draws_fine());
-        assert!(FigureWhy::NearOnly.draws_at(NEAR) && !FigureWhy::NearOnly.draws_at(NEAR + 1.0));
+        assert!(FigureWhy::NearOnly.draws_at(NEAR_PX) && !FigureWhy::NearOnly.draws_at(0.99 * NEAR_PX));
         assert!(FigureWhy::StillUploads.uploads_coarse());
         assert!(!FigureWhy::StillUploads.uploads_coarse());
     }
@@ -417,10 +421,10 @@ mod tests {
     #[test]
     fn bands_split_at_their_edges() {
         assert_eq!(band(0.0), 0);
-        assert_eq!(band(31.9), 0);
-        assert_eq!(band(32.0), 1);
-        assert_eq!(band(255.0), 3);
-        assert_eq!(band(256.0), 4);
+        assert_eq!(band(0.49), 0);
+        assert_eq!(band(0.5), 1);
+        assert_eq!(band(3.9), 3);
+        assert_eq!(band(4.0), 4);
         assert_eq!(band(f32::INFINITY), 4);
     }
 
