@@ -32,7 +32,7 @@ struct Args {
     width: u32,
     #[arg(long, default_value_t = 1440)]
     height: u32,
-    #[arg(long, value_delimiter = ',', default_value = "today,map_plants,map_all,map_plants_coarse,map_all_coarse,map_all_1024,map_all_coarse_1024,today@end")]
+    #[arg(long, value_delimiter = ',', default_value = "today,map_plants,map_all,map_plants_coarse,map_all_coarse,map_plants_1024,map_all_1024,map_plants_coarse_1024,map_all_coarse_1024,today@end")]
     variants: Vec<String>,
     /// Cameras from an earlier run (`cameras.json`), so another size draws the same views.
     #[arg(long)]
@@ -44,7 +44,7 @@ struct Args {
     /// The longest wait for a variant's hardware sun and lighting, seconds.
     #[arg(long, default_value_t = 120.0)]
     ready: f64,
-    /// Variants to film, in turn (`--film v0,v5`).
+    /// Variants to film in turn, for example `--film today,map_all`.
     #[arg(long, value_delimiter = ',')]
     film: Vec<String>,
     #[arg(long, default_value_t = 10.0)]
@@ -185,7 +185,7 @@ fn look_of(name: &str) -> &str {
     name.split('@').next().unwrap_or(name)
 }
 
-/// The newest frame drawn with camera `want` (bounded; the newest frame anyway, said).
+/// Require the requested tick, submitted camera and shadow path in the same returned frame.
 fn frame_at(live: &mut Live, want: &CoreCamera, tick: u64, variant: &str) -> Result<(cubarium::sink::gpu::voxel::hosted::HostedFrame, bool)> {
     let sun = shadow::path(look_of(variant))?;
     let start = Instant::now();
@@ -210,6 +210,7 @@ fn main() -> Result<()> {
     let mut args = Args::parse();
     args.variants.retain(|v| !v.is_empty());
     args.film.retain(|v| !v.is_empty());
+    ensure!(!args.sun_hour || args.film.len() == 1, "each moving-sun film starts from the saved tick and takes one variant");
     let root = std::env::current_dir()?;
     for v in args.variants.iter().chain(args.film.iter()) {
         shadow::edit(look_of(v)).map(drop)?;

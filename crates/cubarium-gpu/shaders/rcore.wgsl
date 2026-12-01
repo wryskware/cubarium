@@ -211,7 +211,7 @@ fn rcRasterSun(receiver: vec3<f32>) -> f32 {
     q.x -= f32(W) * floor(q.x / f32(W));
     if (WRAP_Z) { q.y -= f32(D) * floor(q.y / f32(D)); }
     let t = vec2<i32>(floor(q * vec2(rxF(16), rxF(17))));
-    if (any(t < vec2(0)) || any(t >= vec2<i32>(rcExtra[1], rcExtra[2]))) { return 1.0; }
+    if (any(t < vec2(0)) || any(t >= vec2<i32>(vec2(rcExtra[1], rcExtra[2])))) { return 1.0; }
     return select(1.0, 0.0, rxHeight(t, i32(rcExtra[1])) > p.y + rxF(19));
 }
 

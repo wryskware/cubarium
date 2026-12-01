@@ -284,6 +284,11 @@ impl FineFrame {
         }
     }
 
+    pub(super) fn use_receiver_pipelines(&mut self, fine: &wgpu::RenderPipeline, live: &wgpu::RenderPipeline) {
+        self.pipeline = fine.clone();
+        if let Some(f) = &mut self.live { f.pipeline = live.clone(); }
+    }
+
     /// Whether frame figure `index` is drawn by a fine instance instead.
     pub(super) fn hides(&self, index: usize) -> bool {
         self.hidden.get(index).copied().unwrap_or(false)

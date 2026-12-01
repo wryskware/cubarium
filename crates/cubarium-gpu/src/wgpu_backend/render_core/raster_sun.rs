@@ -370,6 +370,112 @@ impl Pipelines {
     }
 }
 
+/// The hybrid path also traces terrain for fragments of regular, fine and live figures.
+pub(in crate::wgpu_backend::render_core) struct Receivers {
+    pub(super) figures: wgpu::RenderPipeline,
+    pub(super) fine: wgpu::RenderPipeline,
+    pub(super) live: wgpu::RenderPipeline,
+    pub(super) images: wgpu::BindGroupLayout,
+}
+
+#[cfg(feature = "rtx")]
+impl Receivers {
+    pub(in crate::wgpu_backend::render_core) fn new(
+        gpu: &Gpu,
+        r: &VoxelRenderer,
+        life: &Life,
+    ) -> Result<Self> {
+        use wgpu::TextureFormat as F;
+        let images = layout(
+            gpu,
+            "animal terrain ray",
+            &[
+                texture_entry(
+                    16,
+                    wgpu::TextureSampleType::Float { filterable: false },
+                    false,
+                ),
+                wgpu::BindGroupLayoutEntry {
+                    binding: PLANT_TLAS,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::AccelerationStructure {
+                        vertex_return: false,
+                    },
+                    count: None,
+                },
+            ],
+        );
+        let build =
+            |source: String, data: &wgpu::BindGroupLayout, vs: &str, fs: &str| -> Result<_> {
+                let source = terrain_ray_source(&source)?;
+                let cs = module_constants(
+                    &source,
+                    Specialization(CorePipelines::spec_of(&r.params())),
+                    life.wrap_z,
+                )?;
+                let mut cs: Vec<_> = cs.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+                cs.push(("MR_SUN", 2.));
+                let module = gpu.cached_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some(fs),
+                    source: wgpu::ShaderSource::Wgsl(source.into()),
+                });
+                Ok(render_pipeline(
+                    gpu,
+                    fs,
+                    &[
+                        Some(r.world_layout()),
+                        Some(data),
+                        Some(&life.cam_layout),
+                        Some(&images),
+                    ],
+                    32,
+                    (&module, vs, &cs),
+                    (&module, fs, &cs),
+                    &[
+                        plain(F::Rgba16Float),
+                        plain(F::R32Uint),
+                        plain(F::Rgba16Float),
+                    ],
+                    true,
+                    FIG_SAMPLES,
+                ))
+            };
+        let mut entries: Vec<_> = (0..6).map(storage_entry).collect();
+        entries.push(wgpu::BindGroupLayoutEntry {
+            binding: 6,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        });
+        let fine = layout(gpu, "core fine data", &entries);
+        let live = layout(gpu, "live draw data", &[storage_entry(0), storage_entry(1)]);
+        Ok(Self {
+            figures: build(
+                figure_source()?,
+                &life.data_layout,
+                "rcFigVert",
+                "rcFigFrag",
+            )?,
+            fine: build(
+                crate::wgpu_backend::render_core::fine::fine_source()?,
+                &fine,
+                "rcFineVert",
+                "rcFineFrag",
+            )?,
+            live: build(
+                crate::wgpu_backend::render_core::fine_live::live_draw_source()?,
+                &live,
+                "rcLiveVert",
+                "rcLiveFrag",
+            )?,
+            images,
+        })
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

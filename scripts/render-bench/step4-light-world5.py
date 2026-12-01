@@ -226,6 +226,10 @@ def reduce(out, card=None, allow_march=False, arms=DEFAULT_ARMS):
             raise RuntimeError(f"{log}: the counted frame shaded no texel (a frame before the core?)")
         # Both flags must be the JSON boolean true the example writes: a string ("false"),
         # a number or null proves nothing, and a truthiness test would read "false" as true.
+        if arm.startswith("map_all") and (
+            data["counts"].get("hardware_sun") is not False or data.get("hardware_sun_before") is not False
+        ):
+            raise RuntimeError(f"{log}: a mapped-only run must confirm the hardware sun was off at both ends")
         if arm != "no_shadow" and not arm.startswith("map_all") and data["counts"].get("hardware_sun") is not True:
             if not allow_march:
                 raise RuntimeError(f"{log}: the counted frame marched its sun: the hardware sun was not ready")

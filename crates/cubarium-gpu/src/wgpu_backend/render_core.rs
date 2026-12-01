@@ -714,6 +714,8 @@ pub struct RenderCore {
     /// MODELS-SHADOW: the fine models' sun map and the hidden cells ([`fine_sun`]).
     fine_sun: fine_sun::FineSun,
     raster_sun: Option<life::raster_sun::Pipelines>,
+    #[cfg(feature = "rtx")]
+    raster_receivers: Option<life::raster_sun::Receivers>,
     /// RTX-APP: the hardware sun ([`SunPath::Hardware`]).
     #[cfg(feature = "rtx")]
     hw: HardwareSun,
@@ -1527,6 +1529,8 @@ impl RenderCore {
             sky_cut,
             fine_sun,
             raster_sun: None,
+            #[cfg(feature = "rtx")]
+            raster_receivers: None,
             #[cfg(feature = "rtx")]
             hw: HardwareSun::default(),
             water_layer,
@@ -2922,7 +2926,16 @@ impl RenderCore {
             };
             #[cfg(not(feature = "rtx"))]
             let hw = None;
-            self.life.record(gpu, encoder, renderer, world, view, size, core, hw, |e, i| stamp(e, [4, 5, 14, 20, 21, 22][i as usize]));
+            #[cfg(feature = "rtx")]
+            let hybrid = if self.hw.drawn && matches!(look.sun, SunPath::Raster { terrain_ray: true, .. }) {
+                if self.raster_receivers.is_none() {
+                    self.raster_receivers = Some(life::raster_sun::Receivers::new(gpu, renderer, &self.life)?);
+                }
+                self.raster_receivers.as_ref().zip(self.hw.rtx.as_ref().map(|r| r.tlas()))
+            } else { None };
+            #[cfg(not(feature = "rtx"))]
+            let hybrid = None;
+            self.life.record(gpu, encoder, renderer, world, view, size, core, hw, hybrid, |e, i| stamp(e, [4, 5, 14, 20, 21, 22][i as usize]));
         } else {
             stamp(encoder, 20);
             stamp(encoder, 14);
@@ -3382,6 +3395,8 @@ impl RenderCore {
     ///   ([`CorePipelines::fits`]), so a renderer of the same world and switches matches them.
     pub fn rebind(&mut self, gpu: &Gpu, renderer: &VoxelRenderer) {
         self.raster_sun = None;
+        #[cfg(feature = "rtx")]
+        { self.raster_receivers = None; }
         self.bricks.build1 = group(gpu, "core bricks 1", &self.bricks.build1_layout, &[
             (0, wgpu::BindingResource::TextureView(renderer.light_volume_view())),
             (1, wgpu::BindingResource::TextureView(&self.bricks.l1.view)),

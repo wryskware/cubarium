@@ -1004,3 +1004,37 @@ fn only_the_replaced_stand_loses_its_voxel_shadow_and_the_fine_scene_survives_a_
     }
     rig.no_errors();
 }
+
+#[test]
+fn raster_map_moves_and_clears_a_casters_shadow_on_the_first_frame() {
+    let Some(mut rig) = rig() else { return };
+    let scene = Scene::empty().floor();
+    rig.load(&scene);
+    let look = CoreLook {
+        sun: super::super::SunPath::Raster {
+            terrain_ray: false, coarse: false, small: true, draw_only: false,
+        },
+        ..CoreLook::app()
+    };
+    let view = two_views([20., G, 10.], 28.)[0].1;
+    let mut core = rig.core();
+    core.set_fine(&rig.gpu, &rig.r, Some(FineScene {
+        models: vec![block("column", 2, 8, 1, GREY)], ..Default::default()
+    })).unwrap();
+    let first = set_sun(&mut rig, [0.6, 0.8, 0.0]);
+    let point = shade_of(first, 20., 9., 5.);
+    let bare = shoot(&rig, &mut core, &scene, &view, look);
+    let px = floor_at(&view, &bare, point[0], point[1], "floor below the sunward column");
+    core.set_fine_instances(vec![building(1, 0, [19., G, 8.])], look_now(), Some(0));
+    let shadow = shoot(&rig, &mut core, &scene, &view, look);
+    assert!(lum(&shadow,px) < lum(&bare,px));
+    set_sun(&mut rig, [-0.6, 0.8, 0.0]);
+    let moved = shoot(&rig, &mut core, &scene, &view, look);
+    core.set_fine_instances(vec![], look_now(), Some(0));
+    let clear = shoot(&rig, &mut core, &scene, &view, look);
+    assert_eq!(lum(&moved,px),lum(&clear,px), "the old shadow survived the sun turn");
+    set_sun(&mut rig, first);
+    let removed = shoot(&rig, &mut core, &scene, &view, look);
+    assert_eq!(lum(&removed,px),lum(&bare,px), "the deleted column still casts");
+    rig.no_errors();
+}

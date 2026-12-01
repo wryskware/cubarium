@@ -405,7 +405,11 @@ pub fn plant_hw_source() -> Result<String> {
 /// [`plant_hw_source`] for a renderer with `FEED_LIFE` (`feed_life`, [`plant_source_for`]).
 #[cfg(feature = "rtx")]
 pub fn plant_hw_source_for(feed_life: bool) -> Result<String> {
-    let plants = plant_source_for(feed_life)?;
+    terrain_ray_source(&plant_source_for(feed_life)?)
+}
+
+#[cfg(feature = "rtx")]
+pub(crate) fn terrain_ray_source(plants: &str) -> Result<String> {
     ensure!(plants.matches("fn rcSun(").count() == 1, "the plant source: expected one `fn rcSun(`");
     let rtx = super::super::mesh_core::rtx::RTX;
     let sun = rtx.split("// --- the probe").next().unwrap_or(rtx);
@@ -1584,6 +1588,7 @@ impl Life {
         size: (u32, u32),
         core: CoreTargets<'_>,
         hw: Option<PlantHw<'_>>,
+        hybrid: Option<(&raster_sun::Receivers, &wgpu::Tlas)>,
         mut mark: impl FnMut(&mut wgpu::CommandEncoder, u32),
     ) {
         self.ensure_targets(gpu, size, &core);
@@ -1633,7 +1638,10 @@ impl Life {
         };
         mark(encoder, 3);
         let mut shade_marked = false;
-        let fine = self.fine.take().filter(|f| f.draws_any());
+        let mut fine = self.fine.take().filter(|f| f.draws_any());
+        if let (Some(fine),Some((pipes,_))) = (&mut fine,hybrid) {
+            fine.use_receiver_pipelines(&pipes.fine, &pipes.live);
+        }
         let packed = figures::pack_core(frame, self.s);
         let fine_b = fine.as_ref().is_some_and(|f| f.has_b());
         let has_b = packed.core_has_b() || fine_b;
@@ -1828,6 +1836,12 @@ impl Life {
             if let Some(f) = &fine {
                 gpu.queue.write_buffer(&self.fig_buffers[1], (packed.figs.len() * 48) as u64, f.fig_bytes());
             }
+            let images = if occluded { &t.fig_images } else { &t.fig_images_core };
+            let hardware_images = hybrid.map(|(pipes,tlas)| group(gpu, "animal terrain ray", &pipes.images, &[
+                (16, wgpu::BindingResource::TextureView(if occluded { &t.occluder.view } else { core.depth })),
+                (PLANT_TLAS, tlas.as_binding()),
+            ]));
+            let images = hardware_images.as_ref().unwrap_or(images);
             let (ox, oy) = t.b_origin;
             for (layer, b, origin, draw) in [(&t.a, false, t.a_origin, draw_a), (&t.b, true, t.b_origin, draw_b)] {
                 if !draw {
@@ -1846,11 +1860,11 @@ impl Life {
                 // The screen viewport shifted to the layer's origin; fragments add the
                 // same offset when reading the full-screen occluder.
                 pass.set_viewport(-(origin.0 as f32), -(origin.1 as f32), size.0 as f32, size.1 as f32, 0.0, 1.0);
-                pass.set_pipeline(&self.fig_layer);
+                pass.set_pipeline(hybrid.map_or(&self.fig_layer, |(pipes,_)| &pipes.figures));
                 pass.set_bind_group(0, world, &[0]);
                 pass.set_bind_group(1, &self.fig_data, &[]);
                 pass.set_bind_group(2, &self.cam_group, &[]);
-                pass.set_bind_group(3, if occluded { &t.fig_images } else { &t.fig_images_core }, &[]);
+                pass.set_bind_group(3, images, &[]);
                 drew.figure_laps = fig_laps.len() as u32;
                 for (tile, first, count, fig, is_b) in packed.core_draws() {
                     if is_b != b || count == 0 || fine.as_ref().is_some_and(|f| f.hides(packed.core_frame_index(fig))) {
@@ -1870,7 +1884,6 @@ impl Life {
                     }
                 }
                 if let Some(f) = &fine {
-                    let images = if occluded { &t.fig_images } else { &t.fig_images_core };
                     f.draw(&mut pass, b, world, &self.cam_group, images, packed.figs.len() as u32, origin);
                 }
             }

@@ -69,6 +69,9 @@ fn sources() -> Vec<(String, String)> {
     {
         out.push(("mesh rtx (1 sample)".to_owned(), super::mesh_core::rtx::source(false).unwrap()));
         out.push(("mesh rtx".to_owned(), super::mesh_core::rtx::source(true).unwrap()));
+        for (name,src) in [("figure",life::figure_source()),("fine",fine::fine_source()),("live",fine_live::live_draw_source())] {
+            out.push((format!("{name} terrain ray"),life::terrain_ray_source(&src.unwrap()).unwrap()));
+        }
         out.push(("plant rtx".to_owned(), life::plant_hw_source().unwrap()));
         out.push(("plant rtx (feed life)".to_owned(), life::plant_hw_source_for(true).unwrap()));
         for (ms, direct) in [(false, false), (false, true), (true, false), (true, true)] {
@@ -110,7 +113,7 @@ const SITES: &[(&str, usize, &str)] = &[
     ("wgpu_backend/render_core/plant_resolve.rs", 1, "plant resolve"),
     ("wgpu_backend/render_core/fine.rs", 2, "fine (layer, sun)"),
     ("wgpu_backend/render_core/fine_live.rs", 2, "fine live compute, fine live draw"),
-    ("wgpu_backend/render_core/raster_sun.rs", 1, "sun terrain, life plant, life figure"),
+    ("wgpu_backend/render_core/raster_sun.rs", 2, "sun terrain, life plant, life figure"),
     ("wgpu_backend/render_core/life.rs", 5, "plant rtx (both), life plant (both), life figure, ALL (fullscreen, twice)"),
     ("wgpu_backend/mesh_core.rs", 3, "mesh terrain raster, core post, ALL (fullscreen)"),
     ("wgpu_backend/mesh_core/water.rs", 2, "water raster, water rtx"),
