@@ -5397,6 +5397,11 @@ struct FaunaDoc {
     core: FaunaCore,
     animals: Vec<Animal>,
     sides: Vec<(u64, side::SavedSides)>,
+    /// SAVE-LAW: the layer's startup marker ([`FaunaCore::startup`]), which a save states through
+    /// its route fields and the document, holding no session caches, carries by itself: a layer
+    /// read back saves as the one written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    startup: Option<u64>,
 }
 
 /// The test-editing document (`FaunaDoc`): the core only, **not a save** (no extension state).
@@ -5408,16 +5413,20 @@ impl Serialize for Fauna {
             core: &'a FaunaCore,
             animals: &'a [Animal],
             sides: Vec<(u64, side::SavedSides)>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            startup: Option<u64>,
         }
         let (core, roster) = (self.core(), self.roster());
-        DocRef { core, animals: roster, sides: roster.iter().map(|a| (a.id, roster.side().saved_of(a.id))).collect() }.serialize(s)
+        let sides = roster.iter().map(|a| (a.id, roster.side().saved_of(a.id))).collect();
+        DocRef { core, animals: roster, sides, startup: core.startup }.serialize(s)
     }
 }
 
 /// The test-editing document (`FaunaDoc`) read back: a layer with no extension state.
 impl<'de> Deserialize<'de> for Fauna {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Fauna, D::Error> {
-        let FaunaDoc { core, animals, sides } = FaunaDoc::deserialize(d)?;
+        let FaunaDoc { mut core, animals, sides, startup } = FaunaDoc::deserialize(d)?;
+        core.startup = startup;
         let mut table = side::SideTable::default();
         for (id, s) in sides {
             table.put_saved(id, s);
