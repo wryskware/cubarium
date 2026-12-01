@@ -217,13 +217,16 @@ fn replay(live: &mut Live, root: &Path, zoom: &str, fine: bool) -> Result<()> {
     live.host.set_fine_enabled(fine);
     let mut camera = live.host.free_camera().context("free camera")?;
     camera.zoom *= factor;
-    live.aim(&camera)?;
+    // Keep the hosted fine-model preparation close to the requested view. The
+    // replay uses this exact camera even if interactive zoom encounters its ceiling.
+    live.host.free_zoom(factor);
     live.session.console("weather downpour");
     live.session.console("speed 1");
     live.session.console("p off");
     let mut mismatch = false;
     for phase in 0..6 {
-        live.run_for(0.7)?;
+        // Six samples over the default 30-second gust, including its 2.3-second flutter.
+        live.run_for(6.1)?;
         let look = live.host.free_look().context("free camera look")?;
         let capture = live.host.replay_plant_visibility(camera, look, live.size, &plant, &cull)?;
         let [a, b] = &capture.frames;
