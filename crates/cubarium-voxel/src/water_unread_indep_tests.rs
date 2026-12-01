@@ -296,6 +296,32 @@ fn the_driven_tick_is_the_real_tick() {
 // ---------------------------------------------------------------- writers, whole ticks
 
 #[test]
+fn a_sleeping_pool_resumes_its_next_tick() {
+    let mut cfg = config(2, 1, 3, Topology::Ring);
+    cfg.water_sleep.rest_substeps = 1;
+    cfg.water_substeps = 1;
+    let tilt = cfg.water_sleep.still_head_cells * 0.125;
+    let mut live = World::empty(cfg);
+    // The two open columns have a small head difference. The pipes move
+    // water while awake, but their still faces allow both columns to sleep.
+    add(&mut live, 0, 1, 0, 0.5);
+    add(&mut live, 1, 1, 0, 0.5 + tilt);
+    live.step_with(1);
+    assert!(live.water_column_asleep(0) && live.water_column_asleep(1));
+    let mut resumed = World::load(&live.save()).unwrap();
+    assert!(live.save() == resumed.save(), "the checkpoint itself must round-trip");
+    live.step_with(1);
+    resumed.step_with(1);
+    for (i, (&expected, &actual)) in live.view().free.iter().zip(resumed.view().free).enumerate() {
+        assert_eq!(expected.to_bits(), actual.to_bits(), "free water at cell {i}");
+    }
+    assert_eq!(live.pipe_flow.x, resumed.pipe_flow.x, "x discharge");
+    assert_eq!(live.pipe_flow.z, resumed.pipe_flow.z, "z discharge");
+    assert_eq!(live.pipe_flow.speed, resumed.pipe_flow.speed, "pipe speed");
+    assert!(live.save() == resumed.save(), "the next world tick must round-trip");
+}
+
+#[test]
 fn rain_and_evaporation_cycles_match_a_full_read() {
     // Rain on, off, on at another rate, then evaporation hard enough to dry the pan's one
     // partial cell and the shelf: each phase starts from a sleeping lake.
@@ -564,6 +590,10 @@ fn save_and_load_mid_tick_match_a_full_read() {
             });
             t.ticks(5);
         }
+        // A load restarts statistics while retaining sleepers. Make a new
+        // sleep transition in the final statistics window as well.
+        t.both(|w| w.set_water_sleep(w.config.water_sleep));
+        t.ticks(5);
         t.assert_exercised(10);
     }
 }

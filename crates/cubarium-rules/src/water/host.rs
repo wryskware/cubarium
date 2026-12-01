@@ -51,7 +51,8 @@ pub trait ExchangeBackend {
     /// some, which wakes it (`sleep.woke`) and commits them; proposals into it are made and
     /// committed as into any column. Only awake, looked-at and confined wet columns have their
     /// heads computed (the others keep what they last had: their water has not changed and
-    /// nothing reads them). `sleep.gave` and `sleep.took` say which columns proposed and were
+    /// nothing reads them); an awake wet column is computed whether `sleep.heads` marks it or
+    /// not, since water can reach a column after the mask was made. `sleep.gave` and `sleep.took` say which columns proposed and were
     /// proposed into. `None` is every column awake, exactly [`ExchangeBackend::exchange`].
     fn exchange_sleeping(
         &mut self,
@@ -307,7 +308,10 @@ fn serial_exchange<L: Layout>(
     // A: heads, full masks, both drive buffers. A wet column that is neither awake, nor looked
     // at, nor confined keeps what it had: it is a sleeper beside nothing awake, its water has
     // not changed, and no proposal reads it this substep. A dry column's masks are cleared
-    // whatever the masks say: a neighbour's push walks it.
+    // whatever the masks say: a neighbour's push walks it. An awake wet column always has its
+    // heads computed, marked in `heads` or not: the mask was made after the fall, and a column
+    // the pipes or a delivery wetted since then proposes this substep from its own heads
+    // (SAVE-LAW-2: it used to read heads left from the last substep it was wet in, or zeros).
     let mut any_confined = false;
     for col in columns(selected, 0..plane) {
         let w = layout.column(wet, col);
@@ -318,7 +322,7 @@ fn serial_exchange<L: Layout>(
             clear_words(cm);
             continue;
         }
-        if !(fresh || on(heads_mask, col) || cm.iter().any(|&m| m != 0)) {
+        if !(fresh || awake(asleep, col) || on(heads_mask, col) || cm.iter().any(|&m| m != 0)) {
             continue;
         }
         let [d0, d1] = drive;
@@ -1603,8 +1607,9 @@ mod par {
                             if w.iter().all(|&m| m == 0) {
                                 clear_words(fm);
                                 clear_words(cm);
-                            } else if fresh || on(heads_mask, col) || cm.iter().any(|&m| m != 0) {
-                                // Otherwise a wet column keeps what it had (as Serial).
+                            } else if fresh || awake(asleep, col) || on(heads_mask, col) || cm.iter().any(|&m| m != 0) {
+                                // Otherwise a wet column keeps what it had (as Serial;
+                                // an awake one is always computed).
                                 // Store each visited cell directly; comparing adds three loads.
                                 column_heads_words(grid, layout, col, w, fm, free, |i, v| {
                                     h.store(i, v);

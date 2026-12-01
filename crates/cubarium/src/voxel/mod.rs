@@ -1521,7 +1521,7 @@ pub fn run_voxel(args: &Voxel, stop: &AtomicBool) -> Result<()> {
         }
     };
 
-    let (mut sim, scene_label) = match args.arena {
+    let (mut sim, scene_label, resumed) = match args.arena {
         Some(arena) => {
             let (founder, driver) = sensing_driver(args, arena)?;
             // On the run's own parameter set, as a founded world would be.
@@ -1560,6 +1560,7 @@ pub fn run_voxel(args: &Voxel, stop: &AtomicBool) -> Result<()> {
             (
                 arena.into_sim_prepared(SimConfig::with_threads(1), senses),
                 format!("sensing {} arena seed {}", founder.name(), args.arena_seed),
+                false,
             )
         }
         None => found_while_presenting(
@@ -1587,6 +1588,7 @@ pub fn run_voxel(args: &Voxel, stop: &AtomicBool) -> Result<()> {
             Ok((
                 cubarium_session::create::ready_sim(world, flora, fauna, sim_config),
                 scene_label,
+                resumed,
             ))
             },
         )?,
@@ -1649,7 +1651,7 @@ pub fn run_voxel(args: &Voxel, stop: &AtomicBool) -> Result<()> {
     );
     // Under a closed budget the outlet is the return flow, so a closed world starts with
     // it open; `o` still toggles it.
-    cubarium_session::create::open_closed_outlet(&mut sim);
+    if !resumed { cubarium_session::create::open_closed_outlet(&mut sim); }
     // `--weather-force MODE`: a development capture's rain, starting now.
     if let Some(mode) = &args.weather_force {
         use cubarium_voxel::weather::RainMode;

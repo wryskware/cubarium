@@ -35,6 +35,11 @@ fn world_at(still: f64) -> World {
     World::from_terrain(config.clone(), vec![Material::Air; config.cells()]).expect("a small world")
 }
 
+/// Existing saves predate the writer's explicit-retired marker.
+pub(super) fn existing_save(world: &World) -> Vec<u8> {
+    snapshot::v29::encode_for_tests(world)
+}
+
 fn next_up(x: f64) -> f64 {
     f64::from_bits(x.to_bits() + 1)
 }
@@ -57,7 +62,7 @@ fn a_value_one_rounding_step_off_a_retired_default_is_kept() {
             "saved at {saved:e} (never a default) must be kept"
         );
     }
-    let loaded = snapshot::decode(&snapshot::encode(&world_at(RETIRED))).expect("loads");
+    let loaded = snapshot::decode(&existing_save(&world_at(RETIRED))).expect("loads");
     assert_eq!(loaded.config().water_sleep.still_head_cells, current, "1e-4 takes today's default");
 }
 
@@ -78,7 +83,7 @@ fn a_save_without_a_retired_value_round_trips_byte_for_byte_and_a_second_load_mo
     assert_eq!(loaded.config(), &config, "no knob moved");
     assert_eq!(snapshot::encode(&loaded), saved, "the save written after the load is the save loaded");
 
-    let first = snapshot::decode(&snapshot::encode(&world_at(RETIRED))).expect("loads");
+    let first = snapshot::decode(&existing_save(&world_at(RETIRED))).expect("loads");
     let resaved = snapshot::encode(&first);
     let second = snapshot::decode(&resaved).expect("loads again");
     assert_eq!(second.config(), first.config());
@@ -124,7 +129,7 @@ fn log_child() {
         return;
     }
     eprintln!("MARK-RETIRED");
-    snapshot::decode(&snapshot::encode(&world_at(RETIRED))).expect("loads");
+    snapshot::decode(&existing_save(&world_at(RETIRED))).expect("loads");
     eprintln!("MARK-SET");
     snapshot::decode(&snapshot::encode(&world_at(3e-4))).expect("loads");
     eprintln!("MARK-END");

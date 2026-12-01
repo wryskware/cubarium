@@ -321,8 +321,9 @@ fn the_named_save_holds_every_state_field_by_name() {
     let w = rich();
     let mut env = envelope(&w.save());
     let state = map(entry(&mut env, "world"), "the state");
-    let want: std::collections::BTreeSet<String> = SAVED.iter().map(|s| s.to_string()).collect();
-    assert_eq!(keys(state), want, "the state's fields are the schema-29 world's");
+    let want: std::collections::BTreeSet<String> = SAVED.iter().copied()
+        .chain(["sleep", "wall_clock_s", "terrain_log"]).map(str::to_owned).collect();
+    assert_eq!(keys(state), want, "the named world state");
     assert_eq!(keys(map(entry(state, "soil"), "soil")), derive_keys(&w.soil), "the soil's fields");
     assert_eq!(keys(map(entry(state, "pipe_flow"), "pipe_flow")), derive_keys(&w.pipe_flow), "the pipes' fields");
     assert_eq!(keys(map(entry(state, "weather"), "weather")), derive_keys(&w.weather), "the weather's fields");
@@ -427,14 +428,24 @@ fn a_stepped_world_loads_and_steps_on_as_the_original_through_both_formats() {
     for (form, bytes) in [("the named save", &named), ("a schema-29 save", &schema29)] {
         let mut back = World::load(bytes).unwrap_or_else(|e| panic!("{form}: {e:#}"));
         assert_same(&back, &w, &format!("{form}, as loaded"));
-        assert_eq!(back.save(), named, "{form}: a loaded world saves to the same bytes");
+        let mut expected = w.clone();
+        if bytes == &schema29 {
+            // The positional writer predates water sleep history.
+            expected.water_sleep = Default::default();
+            expected.solid_log = Default::default();
+            assert!(back.save() == expected.save(), "{form}: the old default");
+            for _ in 0..ON { expected.step_with(1); }
+        } else {
+            assert!(back.save() == named, "{form}: a loaded world saves to the same bytes");
+            expected = original.clone();
+        }
         for _ in 0..ON {
             back.step_with(1);
         }
-        assert_same(&back, &original, &format!("{form}, {ON} ticks on"));
+        assert_same(&back, &expected, &format!("{form}, {ON} ticks on"));
         assert_eq!(
             back.view().total_water_m3().to_bits(),
-            original.view().total_water_m3().to_bits(),
+            expected.view().total_water_m3().to_bits(),
             "{form}: the water total {ON} ticks on"
         );
     }
@@ -594,4 +605,20 @@ fn a_missing_field_defaults_only_where_allowed_and_unknown_fields_are_ignored_at
     }
     let back = World::load(&reencode(env)).unwrap_or_else(|e| panic!("unknown fields are ignored: {e:#}"));
     assert_same(&back, &w, "a save with unknown fields at every level");
+}
+
+#[test]
+fn a_local_day_with_an_injected_clock_replays_after_load() {
+    let mut config = Config { width: 4, height: 6, depth: 2, ..Config::default() };
+    config.day.mode = crate::weather::DayMode::Local;
+    let mut straight = World::empty(config);
+    straight.set_wall_clock(Some(1_730_097_123.5));
+    straight.step_with(1);
+    let mut resumed = World::load(&straight.save()).unwrap();
+    assert_eq!(resumed.weather.wall_clock_s, straight.weather.wall_clock_s);
+    for _ in 0..3 {
+        straight.step_with(1);
+        resumed.step_with(1);
+        assert_eq!(resumed.save(), straight.save());
+    }
 }
