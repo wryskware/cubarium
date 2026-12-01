@@ -134,30 +134,44 @@ fn vanish_queue_generated_departures_match_play_every_post() {
 }
 
 #[test]
-fn vanish_queue_running_birth_then_death_before_a_frame_still_leaves_a_fade() {
+fn vanish_queue_running_birth_then_death_at_the_same_tick_still_leaves_a_fade() {
+    check_transient_departure(11, false);
+}
+
+#[test]
+fn vanish_queue_running_birth_then_death_over_three_running_posts_still_leaves_a_fade() {
+    check_transient_departure(12, true);
+}
+
+fn check_transient_departure(death_tick: u64, third_post: bool) {
     let f = Fixture::new();
-    for death_tick in [11, 12] {
-        let initial = f.post(1, 10, false, []);
-        let birth = f.post(2, 11, false, [1]);
-        let death = f.post(3, death_tick, false, []);
-        let mut pair = Pair::default();
-        pair.reset(1, Some(initial.clone()));
-        let mut actual = Presenter::new(&f);
-        let mut reference = Presenter::new(&f);
-        actual.frame(&pair, 10, &f);
-        pair.publish(birth.clone());
-        pair.publish(death.clone());
-        if death_tick != birth.tick {
-            // The next running post is quiet. Three running snapshots are reachable
-            // even after the presenter has acknowledged the original empty world.
-            pair.publish(f.post(4, 13, false, []));
+    let initial = f.post(1, 10, false, []);
+    let birth = f.post(2, 11, false, [1]);
+    let death = f.post(3, death_tick, false, []);
+    let mut pair = Pair::default();
+    pair.reset(1, Some(initial.clone()));
+    let mut actual = Presenter::new(&f);
+    let mut reference = Presenter::new(&f);
+    actual.frame(&pair, 10, &f);
+    pair.publish(birth.clone());
+    pair.publish(death.clone());
+    let mut last_tick = death_tick;
+    if third_post {
+        last_tick += 1;
+        // A quiet third running post can arrive before the reader's next frame.
+        let quiet = f.post(4, last_tick, false, []);
+        pair.publish(quiet.clone());
+        for post in [initial, birth, death, quiet] {
+            reference.play(&post);
         }
+    } else {
         for post in [initial, birth, death] {
             reference.play(&post);
         }
-        assert_eq!(reference.draw(death_tick, &f), BTreeSet::from([1]), "the reference shows the departure");
-        assert_eq!(actual.frame(&pair, death_tick, &f), BTreeSet::from([1]), "birth at 11, death at {death_tick}, no intervening frame");
     }
+    let expected = reference.draw(last_tick, &f);
+    assert_eq!(expected, BTreeSet::from([1]), "the reference shows the departure");
+    assert_eq!(actual.frame(&pair, last_tick, &f), expected, "birth at 11, death at {death_tick}, no intervening frame");
 }
 
 fn full(f: &Fixture) -> (Pair, Presenter) {
@@ -275,4 +289,102 @@ fn vanish_queue_running_birth_and_death_use_mains_fade_curve() {
         assert!((alpha(1) - (1.0 - born)).abs() < 1e-6, "death at {fraction}: {}", alpha(1));
         assert!((alpha(2) - born).abs() < 1e-6, "birth at {fraction}: {}", alpha(2));
     }
+}
+
+#[test]
+fn vanish_device_pose_batch_stages_models_and_uses_the_last_samples_lists() {
+    use cubarium_voxel_fauna::{Founder, State};
+    use crate::sink::gpu::voxel::FineAnimal;
+
+    let _queues = crate::sink::gpu::light::preview_queues();
+    let device = crate::sink::gpu::open_device().expect("the assigned device");
+    assert_eq!(device.adapter.get_info().device, 0x2b85);
+    let c = config(cubarium_voxel::Topology::Ring);
+    let rig = Rig::new(&c);
+    let mut host = super::independent::hosted();
+    Arc::get_mut(&mut host.shared).unwrap().cfg.light.emission = true;
+    let mut hook = host.hook();
+    let tick = rig.world.tick();
+    hook.installed(&rig.world, &rig.flora, &rig.fauna, cubarium_session::HookClock {
+        tick, stepped: 0, speed: 1.0, paused: true,
+    });
+    host.shared.pose_worker.lock().unwrap().take();
+    let (generation, lib) = {
+        let g = host.shared.sink.lock().unwrap();
+        let st = g.as_ref().unwrap();
+        assert!(st.sink.packer.published_poses);
+        (st.generation, st.sink.packer.models.clone())
+    };
+    let mut producer = Producer::new(&host.shared.cfg, &c, lib);
+    let view = rig.fauna.view();
+    let mut roster = view.animals[..1].to_vec();
+    let initial = producer.build(generation, 1, tick, Instant::now(), FaunaView { animals: &roster, ..view });
+    let old_revision = initial.revision;
+    host.shared.poses.lock().unwrap().reset(generation, Some(initial.clone()));
+    super::independent::first_frames(&host);
+
+    let mut still = initial.clone();
+    still.sequence = 2;
+    still.still = true;
+    still.fine = vec![FineAnimal { id: 80, founder: Founder::Browser, eating: false }];
+    still.emitters = Arc::from([([1, 2, 3], [0.5, 0.25, 0.125])]);
+    let mut running = initial;
+    running.sequence = 3;
+    running.fine.clear();
+    running.emitters = Arc::from([([4, 2, 3], [0.25, 0.25, 0.125])]);
+    {
+        let mut pair = host.shared.poses.lock().unwrap();
+        pair.publish(still);
+        pair.publish(running.clone());
+    }
+    {
+        let mut guard = host.shared.sink.lock().unwrap();
+        let st = guard.as_mut().unwrap();
+        host.shared.apply_poses(st);
+        assert_eq!(st.poses.sequence(), 3, "two available samples apply in the same call");
+        assert_eq!(st.sink.packer.fine_animals, running.fine);
+        assert_eq!(st.sink.feed_world.as_ref().unwrap().animal_emitters.as_ref(), running.emitters.as_ref());
+    }
+
+    let mut lantern = roster[0].clone();
+    lantern.id += 1000;
+    lantern.founder = Some(Founder::Lanternjaw);
+    lantern.founder_state.lure = 1.0;
+    lantern.state = State::Walking;
+    roster.push(lantern.clone());
+    let mut added = producer.build(generation, 4, tick, Instant::now(), FaunaView { animals: &roster, ..view });
+    assert!(added.revision > old_revision, "fixture: new model data");
+    assert!(!added.emitters.is_empty(), "fixture: the Lanternjaw emits light");
+    added.still = true;
+    let mut removed = added.clone();
+    removed.sequence = 5;
+    removed.still = false;
+    removed.specs.retain(|spec| spec.key.0 != lantern.id);
+    removed.fine.retain(|animal| animal.id != lantern.id);
+    removed.emitters = Arc::from([]);
+    {
+        let mut pair = host.shared.poses.lock().unwrap();
+        pair.publish(added);
+        pair.publish(removed.clone());
+    }
+    {
+        let mut guard = host.shared.sink.lock().unwrap();
+        let st = guard.as_mut().unwrap();
+        host.shared.apply_poses(st);
+        assert_eq!(st.poses.sequence(), 3, "a model is unusable before its upload");
+        assert_eq!(st.models_staged, removed.revision);
+        assert!(st.models_submitted < removed.revision);
+    }
+    for _ in 0..6 {
+        host.shared.present(true).unwrap();
+    }
+    let guard = host.shared.sink.lock().unwrap();
+    let st = guard.as_ref().unwrap();
+    assert_eq!(st.poses.sequence(), 5);
+    assert!(st.models_submitted >= removed.revision, "the new model was submitted before playback");
+    assert_eq!(st.sink.packer.fine_animals, removed.fine);
+    assert!(st.sink.feed_world.as_ref().unwrap().animal_emitters.is_empty(), "no earlier emitter survives the release");
+    let (_, drawn) = st.free_figures.back().expect("a submitted frame");
+    assert!(drawn.figures.iter().any(|f| f.id == lantern.id), "running departure fades");
+    assert!(drawn.figures.iter().all(|f| (f.first + f.count) as usize <= st.models_submitted));
 }

@@ -46,3 +46,33 @@ fn vanish_encoder_vine_tile_changes_at_once_while_another_is_still_fading() {
     assert_eq!(swap(&edit, cb, 2.0), None, "the paused tile still draws its old contribution");
     assert_eq!(swap(&edit, ca, 3.01), None, "the running swap ends on its own clock");
 }
+
+#[test]
+fn vanish_encoder_running_bite_keeps_mains_foliage_transition_window() {
+    let c = config(Topology::Ring);
+    let w = world(&c);
+    let mut flora_cfg = FloraConfig::default();
+    flora_cfg.founder_wood_fractions = [1.0; 5];
+    let mut f = Flora::new(flora_cfg);
+    let fauna = Fauna::new(FaunaConfig::default());
+    let site = site(&w, 24, 3);
+    seed(&mut f, &w, 24, 3, Species::Umbrellafrond, 1.0);
+    let mut cfg = voxel_cfg(&c);
+    cfg.light.colour_fade_s = 2.0;
+    cfg.foliage_fade_s = 1.0;
+    let mut enc = Encoder::new(&cfg, models(&c)).unwrap();
+    let prior = enc.whole(&w.view(), f.view(), fauna.view(), FieldDelta::default(), 0.0);
+    let original = prior.upserts.first().expect("fixture: original stand");
+    f.take_foliage(site, 1.0e9).expect("fixture: bite removes edible foliage");
+    let post = enc.encode_since(&w.view(), f.view(), fauna.view(), 1.0, None);
+    let bitten = post.upserts.first().expect("a bite redraws the stand");
+    assert_eq!(bitten.stand_id(), original.stand_id());
+    assert_eq!(bitten.prev_fill, original.fill, "the running bite fades from the old foliage");
+    assert!(bitten.fill.iter().zip(bitten.prev_fill).any(|(&new, old)| new < old));
+    assert_eq!(bitten.bits & BIT_SETTLED, 0);
+    // Main retains the old reads until max(foliage fade, colour fade) after
+    // the edit. Check that this version's schedule has the same boundary.
+    let before = enc.encode_since(&w.view(), f.view(), fauna.view(), 2.99, None);
+    assert!(before.upserts.iter().all(|r| r.bits & BIT_SETTLED == 0));
+    assert_eq!(enc.live[&bitten.slot].fade_end, Some(3.0));
+}

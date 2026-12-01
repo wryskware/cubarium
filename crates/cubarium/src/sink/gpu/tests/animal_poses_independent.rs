@@ -141,7 +141,7 @@ fn indep_a_departure_shifts_no_other_body_and_a_returning_id_is_one_body_at_its_
 
 /// The implementer's hosted setup: no pack worker, so the installed world is the only world
 /// version; the presenter is driven by hand through `present`.
-fn hosted() -> super::super::Hosted {
+pub(super) fn hosted() -> super::super::Hosted {
     use super::super::{Hosted, HostedOptions};
     let manifest = crate::manifest_dir();
     let mut host = Hosted::new(HostedOptions {
@@ -159,7 +159,7 @@ fn hosted() -> super::super::Hosted {
 }
 
 /// Free camera on, render core built, a few frames drawn.
-fn first_frames(host: &super::super::Hosted) {
+pub(super) fn first_frames(host: &super::super::Hosted) {
     use cubarium_gpu::wgpu_backend::render_core::{CoreLook, Primary};
     assert!(host.error().is_none(), "{:?}", host.error());
     host.set_free(true);
