@@ -8,19 +8,25 @@
 //! cargo run --release -p cubarium --example vine_tile_capture -- --load DIR --out FILE.png \
 //!     [--config config/desktop/terrarium.toml] [--tiles on|off|config] [--fixed] \
 //!     [--no-vines] [--count-only] [--size 960x640] [--zoom 40] [--pitch 20]
+//!     [--fixed-scale PX]
 //! ```
 //!
 //! `--load` (left out: a small built ring, [`fixture`]) is a saved state: `world.voxel`/`flora.bin`/`fauna.bin`, or the app's
 //! `world-<tick>.voxel`/`flora-<tick>.bin`/`fauna-<tick>.bin`. `--no-vines` clears every
 //! vine first (the picture the vine is compared with). `--count-only` prints the covered
 //! faces and the chosen view and opens no device. The simulation is paused at once.
+//! `--fixed-scale` aims at a face visible in the fixed strip at PX pixels per voxel.
+//! With `--fixed` it draws a centered crop through the headless strip renderer,
+//! including on saves that the app can only show through the free camera.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 
 use cubarium::sink::gpu::voxel::hosted::{Hosted, HostedOptions};
+use cubarium::sink::gpu::voxel::{VoxelGpuSink, VoxelGpuSinkOptions};
+use cubarium::voxel::{VoxelConfig, project::Projection, textures::Image};
 use cubarium_session::{Prepared, Session, SessionOptions, SimParams};
 use cubarium_voxel::World;
 use cubarium_voxel_flora::{FaceDir, Flora};
@@ -97,11 +103,39 @@ fn fixture() -> (World, Flora, cubarium_voxel_fauna::Fauna) {
     (world, flora, cubarium_voxel_fauna::Fauna::new(Default::default()))
 }
 
+fn fixed_crop(
+    cfg: &VoxelConfig,
+    mut proj: Projection,
+    world: &World,
+    flora: &Flora,
+    fauna: &cubarium_voxel_fauna::Fauna,
+    focus: [f32; 3],
+    size: (u32, u32),
+) -> Result<Image> {
+    let full_height = u32::from(proj.raster_h);
+    proj.raster_w = u16::try_from(size.0)?;
+    proj.raster_h = u16::try_from(size.1)?;
+    let x = (focus[0] * proj.s as f32 - size.0 as f32 / 2.0).round() as i32;
+    let row = proj.base as f32 - focus[1] * proj.s as f32 - focus[2] * proj.rise as f32;
+    let y = (row - size.1 as f32 / 2.0).round() as i32;
+    let mut sink = VoxelGpuSink::new(cfg, proj, VoxelGpuSinkOptions {
+        models: cubarium::voxel::load_models(cfg),
+        ..Default::default()
+    })?;
+    ensure!(sink.stage_world(world, flora, fauna), "the strip renderer refused its first pack");
+    sink.set_view_x(x);
+    sink.renderer_mut().set_view_y(y, full_height);
+    sink.set_clock(world.tick(), 0.0);
+    sink.render()?;
+    Ok(Image { w: size.0, h: size.1, rgba: sink.read_raster()? })
+}
+
 fn main() -> Result<()> {
     let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let (mut load, mut out, mut config) = (None::<PathBuf>, None::<PathBuf>, PathBuf::from("config/desktop/terrarium.toml"));
     let (mut tiles, mut fixed, mut no_vines, mut count_only) = ("config".to_string(), false, false, false);
     let (mut size, mut zoom, mut pitch) = ((960u32, 640u32), 40.0f32, 20.0f32);
+    let mut fixed_scale = None;
     let mut it = std::env::args().skip(1);
     while let Some(k) = it.next() {
         let mut v = || it.next().with_context(|| format!("{k} needs a value"));
@@ -120,6 +154,11 @@ fn main() -> Result<()> {
             }
             "--zoom" => zoom = v()?.parse()?,
             "--pitch" => pitch = v()?.parse()?,
+            "--fixed-scale" => {
+                let scale: u32 = v()?.parse()?;
+                ensure!((1..=64).contains(&scale), "--fixed-scale must be in 1..=64");
+                fixed_scale = Some(scale);
+            }
             _ => bail!("unexpected argument {k}"),
         }
     }
@@ -133,6 +172,13 @@ fn main() -> Result<()> {
     // The covered faces, and the side face with the most covered side faces of its direction
     // within 3 voxels whose air runs clear for 24 voxels along its normal.
     let c = world.config().clone();
+    let config = root.join(config);
+    let config_text = std::fs::read_to_string(&config)?;
+    let mut strip_cfg: VoxelConfig = toml::from_str(&config_text)?;
+    strip_cfg.sim.world = c.clone();
+    let strip = fixed_scale
+        .map(|s| Projection::new(strip_cfg.tilt_degrees, s, 0, &c))
+        .transpose()?;
     let draws = flora.view().cover.draw();
     let mut by_dir = std::collections::BTreeMap::<String, usize>::new();
     for d in &draws {
@@ -163,6 +209,19 @@ fn main() -> Result<()> {
         if f.y + 1 >= c.height || !clear(i64::from(f.x), f.y, i64::from(f.z), n) {
             continue;
         }
+        if let Some(proj) = strip {
+            // The strip sees NegZ fronts. Along its center ray, avoid rock fronts
+            // and caps in every slab before this face.
+            let ray = |z| f.y as f32 + 0.5 + (f.z - z) as f32 * proj.rise as f32 / proj.s as f32;
+            if f.dir != FaceDir::NegZ || f.z == 0 || (0..f.z).any(|z| {
+                [ray(z), ray(z + 1)].into_iter().any(|y| {
+                    let y = y.floor() as u32;
+                    y < c.height && wv.is_solid(i64::from(f.x), y, z)
+                })
+            }) {
+                continue;
+            }
+        }
         let near = side
             .iter()
             .filter(|e| e.face.dir == f.dir && e.face.x.abs_diff(f.x) <= 3 && e.face.y.abs_diff(f.y) <= 3 && e.face.z.abs_diff(f.z) <= 3)
@@ -183,7 +242,6 @@ fn main() -> Result<()> {
     let out = out.context("--out FILE.png")?;
 
     // The config as written, or with `vine_tiles` forced.
-    let config = root.join(&config);
     let config = if tiles == "config" {
         config
     } else {
@@ -192,8 +250,8 @@ fn main() -> Result<()> {
             "off" => false,
             _ => bail!("--tiles on|off|config"),
         };
-        let text = std::fs::read_to_string(&config)?;
-        let mut lines: Vec<String> = text.lines().filter(|l| !l.trim_start().starts_with("vine_tiles")).map(str::to_string).collect();
+        strip_cfg.vine_tiles = on;
+        let mut lines: Vec<String> = config_text.lines().filter(|l| !l.trim_start().starts_with("vine_tiles")).map(str::to_string).collect();
         let at = lines.iter().position(|l| l.trim_start().starts_with('[')).unwrap_or(lines.len());
         lines.insert(at, format!("vine_tiles = {on}"));
         let p = out.with_extension("toml");
@@ -206,6 +264,12 @@ fn main() -> Result<()> {
             flora.clear_vines_at(r);
         }
         println!("vine_tile_capture: vines cleared, {} covered faces left", flora.view().cover.draw().len());
+    }
+    if fixed && let Some(proj) = strip {
+        let img = fixed_crop(&strip_cfg, proj, &world, &flora, &fauna, focus, size)?;
+        println!("vine_tile_capture: fixed strip crop {}x{}, tick {}, scale {} px/voxel", size.0, size.1, world.tick(), proj.s);
+        cubarium::voxel::textures::write_png(&out, &img)?;
+        return Ok(());
     }
 
     let session = Session::new(SessionOptions::default());
