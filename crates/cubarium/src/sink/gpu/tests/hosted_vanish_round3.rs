@@ -1,0 +1,275 @@
+//! The owner's paused-edit rule on the hosted device. A fresh install of
+//! exactly the edited layers is the pixel oracle, with the camera and clock held.
+#![forbid(unsafe_code)]
+
+use super::*;
+use cubarium_gpu::wgpu_backend::render_core::{Primary, SunPath};
+use cubarium_voxel_flora::{Face, FaceDir, SpurPhase, VineSeed};
+
+const SIZE: (u32, u32) = (160, 112);
+const TICK: u64 = 20;
+
+fn driver(fine: bool, emission: bool) -> Driver {
+    let manifest = crate::manifest_dir();
+    let mut host = Hosted::new(HostedOptions {
+        config: manifest.join("voxel.example.toml"),
+        root: manifest.join("../.."),
+        screen: SIZE,
+        fps: 60.0,
+        highlight_mix: 0.4,
+    }).expect("headless hosted renderer");
+    host.shared.shutdown();
+    let shared = Arc::get_mut(&mut host.shared).expect("only the test owns the renderer");
+    shared.lane = PackLane::default();
+    shared.quit.store(false, Ordering::SeqCst);
+    shared.packing.store(true, Ordering::SeqCst);
+    let cfg = &mut shared.cfg;
+    cfg.textures = true;
+    cfg.vine_tiles = true;
+    cfg.lighting = crate::voxel::Lighting::Lit;
+    cfg.light.emission = emission;
+    cfg.light.emit_fade_s = 2.0;
+    cfg.light.colour_fade_s = 2.0;
+    cfg.light.sky_fade_s = 0.0;
+    cfg.light.volumetric = false;
+    cfg.light.flower_cycle = false;
+    cfg.light.lantern_flicker = 0.0;
+    cfg.light.candle_min = 1.0;
+    cfg.plants.jitter = 0.0;
+    host.set_fine_enabled(fine);
+    host.set_free(true);
+    host.free_set_size(SIZE);
+    host.free_set_look(CoreLook { primary: Primary::Ray, sun: SunPath::March, ..Default::default() });
+    let pool = Arc::new(rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap());
+    let hook = LiveHook {
+        shared: host.shared.clone(),
+        proj: None,
+        owed: false,
+        copier: SnapshotCopier::new(host.shared.cfg.pack.pore_sweep),
+        feed: crate::sink::gpu::voxel::feed::FieldFeed::new(pool),
+        generation: 0,
+        fed: false,
+        ran: false,
+    };
+    Driver { host, hook, now: 0.0, check_meshes: false }
+}
+
+fn plot(wall: bool) -> Live {
+    let mut live = Live::new(Topology::Ring);
+    for _ in 0..TICK {
+        live.world.advance_tick();
+    }
+    if wall {
+        for x in 6..=24 {
+            for y in 3..=7 {
+                live.world.apply(Command::SetMaterial { x, y, z: 6, material: Material::Rock });
+            }
+        }
+    }
+    live
+}
+
+fn seconds(live: &Live) -> f64 {
+    live.world.tick() as f64 / f64::from(cubarium_voxel::TICK_HZ)
+}
+
+fn first(d: &mut Driver, live: &Live, camera: CoreCamera) -> Vec<u8> {
+    let _ = d.host.take_frame();
+    d.install(live);
+    d.host.shared.pose_worker.lock().unwrap().take();
+    assert!(d.hook.fed, "fixture: the installed world uses the GPU feed");
+    d.at(seconds(live));
+    // The first non-drawing pass creates the core's build job. Frame the first
+    // visible image with the same camera as every comparison in the case.
+    d.host.shared.present(false).unwrap();
+    if let Some((gpu, layout, params)) = d.host.shared.core_job.lock().unwrap().take() {
+        warm::build_core(&gpu, &layout, &params);
+    }
+    d.host.with_free(|f| {
+        f.rig = Some(FreeRig::new(camera));
+        f.locked = false;
+        f.perspective = false;
+        f.collide = Collide::Off;
+    });
+    picture(d, "first picture of a fresh install")
+}
+
+fn picture(d: &Driver, what: &str) -> Vec<u8> {
+    let generation = d.hook.generation;
+    for _ in 0..12 {
+        if let Some(frame) = d.frame() && frame.free && frame.generation == generation {
+            assert_eq!((frame.width, frame.height), SIZE);
+            assert_eq!(frame.rgba.len(), (SIZE.0 * SIZE.1 * 4) as usize);
+            return frame.rgba;
+        }
+    }
+    panic!("{what}: no free picture after twelve presenter calls");
+}
+
+fn version(d: &mut Driver, live: &Live, ran: bool, now: f64) -> Vec<u8> {
+    d.host.shared.present(false).unwrap();
+    let _ = d.host.take_frame();
+    let (world, flora, fauna) = (&live.world, &live.flora, &live.fauna);
+    d.hook.period(world, flora, fauna, true, HookClock {
+        tick: world.tick(), stepped: u64::from(ran), speed: 1.0, paused: !ran,
+    });
+    d.at(now);
+    d.pack_posted();
+    picture(d, "picture of the adopted version")
+}
+
+fn changed(a: &[u8], b: &[u8]) -> usize {
+    a.chunks_exact(4).zip(b.chunks_exact(4)).filter(|(a, b)| a != b).count()
+}
+
+fn same(a: &[u8], b: &[u8], what: &str) {
+    let n = changed(a, b);
+    assert_eq!(n, 0, "{what}: {n} differing pixels");
+}
+
+fn saved(live: &Live) -> (u64, Vec<u8>, Vec<u8>, Vec<u8>) {
+    (live.world.tick(), live.world.save(), cubarium_voxel_flora::snapshot::encode(&live.flora), live.fauna.save())
+}
+
+fn edit_case(
+    d: &mut Driver,
+    mut live: Live,
+    camera: CoreCamera,
+    edit: impl FnOnce(&mut Live),
+    what: &str,
+) {
+    let base = first(d, &live, camera);
+    edit(&mut live);
+    let before_draw = saved(&live);
+    let edited = version(d, &live, false, seconds(&live));
+    assert!(before_draw == saved(&live), "{what}: drawing changed the tick or a saved layer");
+    let reference = first(d, &live, camera);
+    assert!(changed(&base, &reference) > 0, "{what}: the edit must be visible in the fixture");
+    same(&edited, &reference, what);
+}
+
+fn vine(live: &mut Live, x: u32) -> (u64, Face) {
+    let face = Face::new(x, 3, 6, FaceDir::NegZ);
+    let id = live.flora.seed_vine(&live.world, VineSeed {
+        root: Site { x, y: 2, z: 5 }, first: face, reserve: 20.0, lineage: None,
+    }).expect("fixture: seed on the front of the wall");
+    (id, face)
+}
+
+fn flower(live: &mut Live, face: Face) {
+    assert!(live.flora.set_spur(face, SpurPhase::Flower, 0.1), "fixture: open the flower");
+}
+
+fn darken(live: &mut Live, face: Face) {
+    assert!(live.flora.set_spur(face, SpurPhase::Fruit, 0.1), "fixture: flower turns to fruit");
+}
+
+fn ripe(live: &mut Live, x: i64) {
+    let mut cfg = FloraConfig::default();
+    cfg.founder_wood_fractions = [1.0; 5];
+    let sc = cfg.species_mut(Species::Bloomcrown);
+    sc.pollination_floor = 1.0;
+    sc.flower_s = 0.0;
+    sc.fruit_rest_s = 0.0;
+    sc.fruit_drop_s = 1.0e9;
+    sc.fruit_per_s = sc.fruit_cap.max(1.0e-6) * 10.0;
+    let wood = sc.wood_max;
+    live.flora = Flora::new(cfg);
+    assert!(live.flora.apply(&live.world, PlantCommand::Seed { x, z: 5, species: Species::Bloomcrown, wood }));
+    live.flora.stagger_founder_crops(&live.world);
+}
+
+fn wall_camera() -> CoreCamera {
+    CoreCamera::orthographic([15.5, 4.0, 5.5], 0.0, 22.0, 13.0)
+}
+
+#[test]
+fn vanish_device_still_vine_tiles_match_fresh_install() {
+    let _queues = super::super::super::super::light::preview_queues();
+    let mut d = driver(false, false);
+    let camera = wall_camera();
+
+    let mut live = plot(true);
+    let (id, face) = vine(&mut live, 10);
+    let upper = Face::new(10, 4, 6, FaceDir::NegZ);
+    edit_case(&mut d, live, camera, |l| {
+        assert!(l.flora.cover_face(&l.world, id, upper, 1.0));
+    }, "paused face gained (including changed neighbour tile)");
+
+    let mut live = plot(true);
+    vine(&mut live, 10);
+    edit_case(&mut d, live, camera, |l| {
+        l.flora.clear_sites(&l.world, &[Site { x: 10, y: 2, z: 5 }]);
+    }, "paused face lost");
+
+    let mut live = plot(true);
+    vine(&mut live, 10);
+    edit_case(&mut d, live, camera, |l| flower(l, face), "paused face changes tile from leaf to flower");
+}
+
+#[test]
+fn vanish_device_still_bloomcrown_glow_matches_fresh_install() {
+    let _queues = super::super::super::super::light::preview_queues();
+    let camera = CoreCamera::orthographic([15.5, 4.0, 5.5], 0.0, 32.0, 13.0);
+    for fine in [false, true] {
+        let mut d = driver(fine, true);
+        let mut live = plot(false);
+        ripe(&mut live, 10);
+        let id = live.flora.view().stands[0].id;
+        edit_case(&mut d, live, camera, |l| {
+            l.flora.remove_stand(&l.world, id).expect("remove the ripe stand");
+        }, &format!("fine {fine}: emitter removed"));
+        edit_case(&mut d, plot(false), camera, |l| ripe(l, 10), &format!("fine {fine}: emitter added"));
+        let mut live = plot(false);
+        ripe(&mut live, 10);
+        edit_case(&mut d, live, camera, |l| {
+            l.flora.remove_stand(&l.world, l.flora.view().stands[0].id).unwrap();
+            let wood = l.flora.config().species(Species::Bloomcrown).wood_max;
+            assert!(l.flora.apply(&l.world, PlantCommand::Seed { x: 20, z: 5, species: Species::Bloomcrown, wood }));
+            l.flora.stagger_founder_crops(&l.world);
+        }, &format!("fine {fine}: emitter moved"));
+    }
+}
+
+#[test]
+fn vanish_device_still_vine_flowers_match_fresh_install() {
+    let _queues = super::super::super::super::light::preview_queues();
+    for fine in [false, true] {
+        let mut d = driver(fine, true);
+        let mut live = plot(true);
+        let (_, a) = vine(&mut live, 10);
+        edit_case(&mut d, live, wall_camera(), |l| flower(l, a), "paused flower added");
+
+        let mut live = plot(true);
+        let (_, a) = vine(&mut live, 10);
+        flower(&mut live, a);
+        edit_case(&mut d, live, wall_camera(), |l| darken(l, a), "paused flower removed");
+
+        let mut live = plot(true);
+        let (_, a) = vine(&mut live, 10);
+        let (_, b) = vine(&mut live, 20);
+        flower(&mut live, a);
+        edit_case(&mut d, live, wall_camera(), |l| {
+            darken(l, a);
+            flower(l, b);
+        }, "paused flower moved");
+    }
+}
+
+#[test]
+fn vanish_device_ripe_fine_plant_draws_from_the_first_frame() {
+    let _queues = super::super::super::super::light::preview_queues();
+    let mut d = driver(true, false);
+    let mut live = plot(false);
+    ripe(&mut live, 10);
+    let cam = CoreCamera::orthographic([10.5, 4.0, 5.5], 0.0, 22.0, 7.0);
+    let fresh = first(&mut d, &live, cam);
+    let paused = version(&mut d, &live, false, seconds(&live));
+    same(&fresh, &paused, "first frame vs paused no-change version");
+    live.world.advance_tick();
+    let ran = version(&mut d, &live, true, seconds(&live));
+    same(&fresh, &ran, "first frame vs one running tick without a scene change");
+    d.host.set_fine_enabled(false);
+    let far = picture(&d, "same plant in the far model only");
+    assert!(changed(&far, &fresh) > 0, "fixture: the first frame really used the close fine model");
+}

@@ -1465,3 +1465,6 @@ mod animal_pick_independent;
 
 #[path = "fallback_period_independent.rs"]
 mod fallback_period_independent;
+
+#[path = "hosted_vanish_round3.rs"]
+mod vanish_round3;
