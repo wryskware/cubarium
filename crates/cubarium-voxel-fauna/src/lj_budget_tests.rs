@@ -54,6 +54,48 @@ fn a_partial_rider_meal_splits_the_host_debit_between_tissue_and_egesta() {
 }
 
 #[test]
+fn a_later_rider_gets_the_unused_part_of_the_hosts_allowance() {
+    let world = clock_off(818);
+    let mut c = FaunaConfig::default();
+    c.parasite_max_per_host = 2;
+    c.life.ecological_day_s = 4.0 * DT;
+    c.parasite_host_bear_per_day = 1.0;
+    c.parasite_take_body_per_day = 1.0;
+    c.parasite_tissue_yield = 0.5;
+    let mut f = Fauna::new(c);
+    let host = introduce(&mut f, &world, Founder::Browser, StartingStores::FULL);
+    {
+        let mut h = f.body_mut(host);
+        h.body = 1.0;
+        h.reserve = 0.0;
+        h.mineral = 0.125;
+        h.energy = 4.0;
+    }
+    let riders = [0.25, 1.0].map(|mass| {
+        let id = introduce(&mut f, &world, Founder::Lanternjaw, StartingStores::FULL);
+        f.body_mut(id).body = mass;
+        f.body_mut(id).attached = Some(Attachment { host });
+        animal(&f, id)
+    });
+    f.in_stage(|c, b| drain_riders(c, b, 2));
+    // The allowance is 1/4. The first rider wants 1/16, the second wants 1/4.
+    for (before, meal) in riders.into_iter().zip([0.0625, 0.1875]) {
+        let after = animal(&f, before.id);
+        for (gain, waste, density) in [
+            (after.reserve - before.reserve, after.gut.organic - before.gut.organic, 1.0),
+            (after.mineral - before.mineral, after.gut.mineral - before.gut.mineral, 0.125),
+            (after.energy - before.energy, after.gut.energy - before.gut.energy, 4.0),
+        ] {
+            let half = meal * density * 0.5;
+            assert!((gain - half).abs() < 1e-12 && (waste - half).abs() < 1e-12);
+        }
+    }
+    let h = animal(&f, host);
+    assert_eq!((h.body, h.mineral, h.energy), (0.75, 0.09375, 3.0));
+    assert_eq!(f.ledger.parasite_taken_organic, 0.25);
+}
+
+#[test]
 fn a_last_dusk_hatch_keeps_the_unspent_yolk_and_all_its_mineral() {
     use super::predation_fixture::{assert_closes, SURFACE_Y};
     use crate::Command;

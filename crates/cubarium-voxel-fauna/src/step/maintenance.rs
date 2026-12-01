@@ -214,22 +214,24 @@ pub(super) fn drain_riders(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, t
         return;
     }
     riders.sort_unstable_by_key(|&(host, rider, _)| (host, rider));
-    // 2. each host gives to its riders, in rider id order, the take of each read off the
-    //    host as the riders before it left it (the roster loop's order on one host: riders
-    //    on different hosts never meet, and a host is never itself a rider);
+    // 2. each host shares one allowance based on its starting structure, in rider id order.
     let riders = &riders;
     let mut given: Vec<(u64, Drained)> = bodies
         .each_body(fauna, threads, |_, host, out: &mut Emit<'_, Drained>| {
             let id = host.id;
             let start = riders.partition_point(|&(h, _, _)| h < id);
+            let mut allowance = bear_per_s * host.body * DT;
             for &(_, rider, rider_body) in riders[start..].iter().take_while(|&&(h, _, _)| h == id) {
-                let rate = crate::rider_take_per_s(config, rider_body).min(bear_per_s * host.body);
-                let want = rate * DT;
+                if allowance <= 0.0 {
+                    break;
+                }
+                let want = (crate::rider_take_per_s(config, rider_body) * DT).min(allowance);
                 // LJ-RIDER: tissue only, the host's fuel untouched. The take used to go through
                 // `withdraw_parts`, fuel first: on a fed host nearly all of it was fuel, which
                 // the rider kept only up to its fuel cap and respired past it, so its reserve
                 // got next to nothing and young riders on well-fed hosts starved.
                 let (tissue, from_body) = withdraw_tissue(host, want);
+                allowance -= tissue.organic;
                 if host.founder.is_some() && from_body > 0.0 {
                     host.founder_state.feedback.structural_loss += from_body;
                 }
