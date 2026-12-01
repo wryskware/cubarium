@@ -19,6 +19,17 @@ fn driver_vt(fine: bool, emission: bool, tex: bool, tiles: bool) -> Driver {
 }
 
 fn driver_with_plant_draw(fine: bool, emission: bool, tex: bool, tiles: bool, plants: Option<PlantDraw>) -> Driver {
+    driver_configured(fine, emission, tex, tiles, plants, |_| {})
+}
+
+fn driver_configured(
+    fine: bool,
+    emission: bool,
+    tex: bool,
+    tiles: bool,
+    plants: Option<PlantDraw>,
+    configure: impl FnOnce(&mut crate::voxel::VoxelConfig),
+) -> Driver {
     let manifest = crate::manifest_dir();
     let mut host = Hosted::new(HostedOptions {
         config: manifest.join("voxel.example.toml"),
@@ -50,6 +61,7 @@ fn driver_with_plant_draw(fine: bool, emission: bool, tex: bool, tiles: bool, pl
         cfg.figures.plants = plants;
         cfg.light.colour_fade_s = 0.0;
     }
+    configure(cfg);
     host.set_fine_enabled(fine);
     host.set_free(true);
     host.free_set_size(SIZE);
@@ -119,7 +131,10 @@ fn first_with_feed(d: &mut Driver, live: &Live, camera: CoreCamera, fed: bool, c
     d.host.with_free(|f| {
         f.rig = Some(FreeRig::new(camera));
         f.locked = false;
-        f.perspective = false;
+        f.perspective = matches!(
+            camera.projection,
+            cubarium_gpu::wgpu_backend::render_core::Projection::Perspective { .. }
+        );
         f.collide = Collide::Off;
     });
     picture(d, "first picture of a fresh install")
@@ -657,3 +672,6 @@ fn vanish_device_first_frame_of_nonfine_scene_matches_main_install_inputs() {
     same(&current, &main_inputs, "first-frame terrain, non-fine plant, vine and light");
 }
 
+
+#[path = "vine_cells_independent.rs"]
+mod vine_cells_independent;

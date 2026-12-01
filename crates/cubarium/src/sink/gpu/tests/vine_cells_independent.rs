@@ -1,0 +1,315 @@
+//! Hand-placed cover through the hosted mesh primary and the live feed.
+#![forbid(unsafe_code)]
+
+use super::*;
+
+const ROOT: Site = Site { x: 10, y: 2, z: 5 };
+const LOWER: Face = Face { x: 10, y: 3, z: 6, dir: FaceDir::NegZ };
+const UPPER: Face = Face { y: 4, ..LOWER };
+
+// Straight along +z, 112 pixels over 14 voxels. The axes are +x right, +y up.
+// x=10.5 is two voxels left of center (80-16); y=3.5 and 4.5 are
+// one voxel below and at center (56+8 and 56).
+const LOWER_PIXEL: (usize, usize) = (64, 64);
+const UPPER_PIXEL: (usize, usize) = (64, 56);
+const BARE_PIXEL: (usize, usize) = (80, 64);
+
+fn camera() -> CoreCamera {
+    CoreCamera::orthographic([12.5, 4.5, 5.5], 0.0, 0.0, 14.0)
+}
+
+fn mesh(tiles: bool) -> Driver {
+    let d = driver_configured(false, false, true, tiles, Some(PlantDraw::Models), |cfg| {
+        // Use constant ambient light in the lit tier required by the mesh core.
+        cfg.light.ambient_floor = 1.0;
+        cfg.light.ambient_tint = 0.0;
+        cfg.light.ao = 0.0;
+        cfg.light.sun = [0.0, -1.0, 0.0];
+    });
+    d.host.free_set_look(CoreLook { sun: SunPath::March, ..free_cam::app_look() });
+    d
+}
+
+fn seed(live: &mut Live, root: Site, first: Face) -> u64 {
+    live.flora.seed_vine(&live.world, VineSeed { root, first, reserve: 20.0, lineage: None })
+        .expect("fixture: eligible cover and root")
+}
+
+fn offset((x, y): (usize, usize)) -> usize {
+    y * SIZE.0 as usize + x
+}
+
+fn rgba(image: &[u8], pixel: (usize, usize)) -> &[u8] {
+    let i = offset(pixel) * 4;
+    &image[i..i + 4]
+}
+
+fn surface(d: &Driver) -> Vec<Option<SurfaceHit>> {
+    let guard = d.host.shared.sink.lock().unwrap();
+    let sink = &guard.as_ref().unwrap().sink;
+    sink.core.as_ref().unwrap().0.read_surface(&sink.gpu).unwrap()
+        .into_iter().map(SurfaceHit::decode).collect()
+}
+
+fn vine_at(d: &Driver, frame: &[u8], pixel: (usize, usize), cell: [u32; 3], what: &str) {
+    let h = surface(d)[offset(pixel)].unwrap_or_else(|| panic!("{what}: no surface at {pixel:?}, expected {cell:?}"));
+    assert_eq!((h.kind, h.cell), (2, cell), "{what} at {pixel:?}");
+    let c = rgba(frame, pixel);
+    // The full leaf swatch is blue with a cyan glint. Check hue, allowing lighting
+    // and tonemapping to set its intensity.
+    assert!(c[2] > c[1] && c[1] > c[0], "{what}: expected blue foliage at {pixel:?}, got {c:?}");
+}
+
+fn no_plant(d: &Driver, pixel: (usize, usize), what: &str) {
+    assert!(
+        !surface(d)[offset(pixel)].is_some_and(|h| h.kind == 2),
+        "{what}: a plant appeared at {pixel:?}"
+    );
+}
+
+#[test]
+fn vine_mesh_fed_cover_only_edits_and_world_install() {
+    let _queues = crate::sink::gpu::light::preview_queues();
+    let _device = crate::sink::gpu::GpuShutdownGuard;
+    let mut d = mesh(true);
+    let mut live = plot(true);
+    let ground = live.world.save();
+    let bare = first(&mut d, &live, camera());
+
+    let id = seed(&mut live, ROOT, LOWER);
+    let seeded = version(&mut d, &live, false, seconds(&live));
+    vine_at(&d, &seeded, LOWER_PIXEL, [10, 3, 5], "first frame after seeding");
+    no_plant(&d, UPPER_PIXEL, "the upper face has no cover");
+    no_plant(&d, BARE_PIXEL, "a neighboring face has no cover");
+    assert_eq!(rgba(&seeded, BARE_PIXEL), rgba(&bare, BARE_PIXEL));
+    let (_, world, flora, fauna) = saved(&live);
+
+    assert!(live.flora.cover_face(&live.world, id, UPPER, 1.0));
+    let extra_root = Site { x: 11, ..ROOT };
+    seed(&mut live, extra_root, Face::new(11, 3, 6, FaceDir::NegZ));
+    let grown = version(&mut d, &live, false, seconds(&live));
+    vine_at(&d, &grown, UPPER_PIXEL, [10, 4, 5], "first frame after growth");
+    vine_at(&d, &grown, (72, 64), [11, 3, 5], "second root's only face");
+
+    assert_eq!(live.flora.clear_vines_at(extra_root), 1);
+    let lost = version(&mut d, &live, false, seconds(&live));
+    no_plant(&d, (72, 64), "first frame after one face is lost");
+    vine_at(&d, &lost, UPPER_PIXEL, [10, 4, 5], "the other vine is intact");
+
+    assert_eq!(live.flora.clear_vines_at(ROOT), 1);
+    assert!(live.world.save() == ground, "all edits changed only flora");
+    let gone = version(&mut d, &live, false, seconds(&live));
+    no_plant(&d, LOWER_PIXEL, "first frame after losing the two-face root");
+    no_plant(&d, UPPER_PIXEL, "its upper face also disappears");
+    assert_eq!(rgba(&gone, UPPER_PIXEL), rgba(&bare, UPPER_PIXEL));
+
+    // Reuse the renderer and repopulate both cells before loading the earlier save.
+    let id = seed(&mut live, ROOT, LOWER);
+    assert!(live.flora.cover_face(&live.world, id, UPPER, 1.0));
+    let grown = version(&mut d, &live, false, seconds(&live));
+    vine_at(&d, &grown, UPPER_PIXEL, [10, 4, 5], "before the load");
+    let (world, flora, fauna) = cubarium_voxel_sim::saved::decode(&world, &flora, &fauna, &[]).unwrap();
+    let loaded = first(&mut d, &Live { world, flora, fauna }, camera());
+    vine_at(&d, &loaded, LOWER_PIXEL, [10, 3, 5], "first frame of the loaded save");
+    no_plant(&d, UPPER_PIXEL, "the saved vine has only one face");
+
+    let mut replacement = plot(true);
+    seed(&mut replacement, extra_root, Face::new(11, 3, 6, FaceDir::NegZ));
+    let replaced = first(&mut d, &replacement, camera());
+    no_plant(&d, LOWER_PIXEL, "the replaced world's vine is gone");
+    vine_at(&d, &replaced, (72, 64), [11, 3, 5], "first frame of the replacement world");
+}
+
+#[test]
+fn vine_mesh_fed_stand_keeps_its_cell() {
+    let _queues = crate::sink::gpu::light::preview_queues();
+    let _device = crate::sink::gpu::GpuShutdownGuard;
+    let mut d = mesh(true);
+    let mut live = plot(true);
+    let bare = first(&mut d, &live, camera());
+    ripe(&mut live, 10);
+    let stand = live.flora.view().stands[0].id;
+    let plant = first(&mut d, &live, camera());
+    assert!(d.expanded().iter().any(|&(cell, id, scale)| cell == [10, 3, 5] && id == stand && scale > 0.0),
+        "fixture: the Bloomcrown's foot occupies [10, 3, 5]");
+    // The stand's model need only cover part of the eight-pixel-square voxel.
+    // A before/after control in its interior identifies pixels it actually draws.
+    let pixels = (61..67).flat_map(|y| (61..67).map(move |x| (x, y)));
+    let occupied: Vec<_> = pixels.filter(|&p| rgba(&plant, p) != rgba(&bare, p)).collect();
+    assert!(!occupied.is_empty(), "fixture: the foot is visible in the overlap voxel");
+
+    let root = Site { x: 11, ..ROOT };
+    let id = seed(&mut live, root, Face::new(11, 3, 6, FaceDir::NegZ));
+    assert!(live.flora.cover_face(&live.world, id, LOWER, 1.0));
+    let both = version(&mut d, &live, false, seconds(&live));
+    for p in occupied {
+        assert_eq!(rgba(&both, p), rgba(&plant, p), "the stand keeps its pixel at {p:?}");
+    }
+    vine_at(&d, &both, (72, 64), [11, 3, 5], "the stand does not erase the neighboring cover");
+
+    let _ = live.flora.excavate(ROOT);
+    assert!(live.flora.view().stands.is_empty());
+    let uncovered = version(&mut d, &live, false, seconds(&live));
+    vine_at(&d, &uncovered, LOWER_PIXEL, [10, 3, 5], "unchanged cover shows when the stand goes");
+}
+
+#[test]
+fn vine_mesh_fed_animal_keeps_its_cell() {
+    use cubarium_voxel_fauna::{Command as AnimalCommand, Founder, StartingStores};
+
+    let _queues = crate::sink::gpu::light::preview_queues();
+    let _device = crate::sink::gpu::GpuShutdownGuard;
+    let mut d = mesh(true);
+    let mut live = plot(false);
+    // The front of the frondgrazer model reaches the voxel at z=4.
+    // A rock to its left has a +x face whose air voxel is [10, 3, 4].
+    live.world.apply(Command::SetMaterial { x: 9, y: 3, z: 4, material: Material::Rock });
+    assert!(live.fauna.apply(&live.world, AnimalCommand::IntroduceFounder {
+        x: 10,
+        z: 5,
+        founder: Founder::Browser,
+        stores: StartingStores::FULL,
+        heading_rad: 0.0,
+    }));
+    let animal = live.fauna.view().animals[0].id;
+    live.fauna.body_mut(animal).pose.z = 5.75 * live.world.config().voxel_m;
+    first(&mut d, &live, camera());
+    let before = version(&mut d, &live, false, seconds(&live));
+
+    let hits = surface(&d);
+    let figures = d.host.figure_pick().expect("the installed world's figures");
+    let rays = d.host.free_shown_camera().unwrap().view(SIZE).rays;
+    let occupied: Vec<_> = (61..67).flat_map(|y| (61..67).map(move |x| (x, y)))
+        .filter(|&(x, y)| {
+            let Some(hit) = hits[offset((x, y))] else { return false };
+            if !hit.figure().is_some_and(|index| figures.figures[index].id == animal) {
+                return false;
+            }
+            // A parallel ray's depth is its distance along the viewing axis. A
+            // silhouette projected here from another voxel would not test overlap.
+            let (origin, direction) = rays.at([x as f32 + 0.5, y as f32 + 0.5]);
+            [10.0, 3.0, 4.0].into_iter().enumerate().all(|(axis, lo)| {
+                let at = origin[axis] + hit.depth * direction[axis];
+                (lo..lo + 1.0).contains(&at)
+            })
+        })
+        .collect();
+    assert!(!occupied.is_empty(),
+        "fixture: the frondgrazer is visible in the overlap voxel, figures {:?}", figures.figures);
+
+    seed(&mut live, Site { z: 4, ..ROOT }, Face::new(9, 3, 4, FaceDir::PosX));
+    let covered = version(&mut d, &live, false, seconds(&live));
+    let hits = surface(&d);
+    let figures = d.host.figure_pick().expect("the same world's figures");
+    for p in occupied {
+        let hit = hits[offset(p)];
+        let owner = hit.and_then(|h| h.figure()).map(|index| figures.figures[index].id);
+        assert_eq!(owner, Some(animal), "the frondgrazer keeps its pixel at {p:?}, got {hit:?}");
+        assert_eq!(rgba(&covered, p), rgba(&before, p), "the figure's pixel is unchanged at {p:?}");
+    }
+}
+
+#[test]
+fn vine_mesh_core_ignores_tile_switch() {
+    let _queues = crate::sink::gpu::light::preview_queues();
+    let _device = crate::sink::gpu::GpuShutdownGuard;
+    let mut live = plot(true);
+    seed(&mut live, ROOT, LOWER);
+    for fed in [true, false] {
+        let _cpu = (!fed).then(CpuVinePack::enter);
+        let tiles_on = {
+            let mut d = mesh(true);
+            // A live feed is dedicated automatically. An unfed capture opts in.
+            if !fed { d.host.set_core_only(true); }
+            let frame = first_with_feed(&mut d, &live, camera(), fed, |_| {});
+            vine_at(&d, &frame, LOWER_PIXEL, [10, 3, 5], "core-only sink with tiles on");
+            frame
+        };
+        let mut d = mesh(false);
+        if !fed { d.host.set_core_only(true); }
+        let tiles_off = first_with_feed(&mut d, &live, camera(), fed, |_| {});
+        vine_at(&d, &tiles_off, LOWER_PIXEL, [10, 3, 5], "core-only sink with tiles off");
+        same(&tiles_on, &tiles_off, &format!("core-only free picture ignores the tile switch (fed={fed})"));
+    }
+}
+
+#[test]
+fn vine_mesh_shared_keeps_the_fixed_strip() {
+    let _queues = crate::sink::gpu::light::preview_queues();
+    let _device = crate::sink::gpu::GpuShutdownGuard;
+    let mut live = plot(true);
+    let bare = plot(true);
+    seed(&mut live, ROOT, LOWER);
+    let _cpu = CpuVinePack::enter();
+    let mut d = mesh(true);
+    let mut shared = |live: &Live| {
+        d.host.set_free(true);
+        let free = first_with_feed(&mut d, live, camera(), false, |_| {});
+        no_plant(&d, LOWER_PIXEL, "the shared free camera skips the fixed-view tile");
+        d.host.set_free(false);
+        let fixed = (0..12).find_map(|_| d.frame().filter(|f| !f.free && f.generation == d.hook.generation))
+            .expect("the same shared sink draws the fixed strip");
+        let proj = d.host.shared.sink.lock().unwrap().as_ref().unwrap().proj;
+        (free, fixed, proj)
+    };
+    let (base_free, base_fixed, _) = shared(&bare);
+    let (free, fixed, proj) = shared(&live);
+    same(&base_free, &free, "the shared sink's free picture is the bare wall");
+    assert_eq!((base_fixed.width, base_fixed.height), (fixed.width, fixed.height));
+    // The strip projects x directly, and raises the row by depth. Allow the
+    // tile either on the wall or in the air voxel directly in front.
+    let width = fixed.width as usize;
+    let top = (proj.base - (4 * proj.s + 6 * proj.rise) as i32).max(0) as usize;
+    let bottom = (proj.base - (3 * proj.s + 5 * proj.rise) as i32) as usize;
+    let left = (10 * proj.s) as usize;
+    let right = (11 * proj.s) as usize;
+    assert!((top..bottom).any(|y| (left..right).any(|x| {
+        let i = (y * width + x) * 4;
+        base_fixed.rgba[i..i + 4] != fixed.rgba[i..i + 4]
+    })), "the fixed picture shows the tile on the projected wall face");
+    if let Some(dir) = std::env::var_os("CUBARIUM_VANISH_DUMP") {
+        let dir = std::path::Path::new(&dir);
+        std::fs::write(dir.join("independent-shared-free.rgba"), &free).unwrap();
+        std::fs::write(dir.join("independent-shared-fixed.rgba"), &fixed.rgba).unwrap();
+    }
+}
+
+#[test]
+fn vine_mesh_fed_wrap_draws_one_cell_on_the_air_side() {
+    let _queues = crate::sink::gpu::light::preview_queues();
+    let _device = crate::sink::gpu::GpuShutdownGuard;
+    let mut d = mesh(true);
+    for (topology, support, dir, cell, camera) in [
+        (Topology::Ring, [31, 3, 6], FaceDir::PosX, [0, 3, 6],
+            CoreCamera::orthographic([0.5, 3.5, 6.5], 0.0, 0.0, 5.6)),
+        // A near perspective eye looks straight into the +z seam, from z=4.75.
+        (Topology::Torus, [10, 3, 0], FaceDir::NegZ, [10, 3, 11],
+            CoreCamera::perspective([10.5, 3.5, 11.5], 0.0, 0.0, 45.0, 6.75)),
+    ] {
+        let mut live = Live::new(topology);
+        let [x, y, z] = support;
+        live.world.apply(Command::SetMaterial { x: x.into(), y, z, material: Material::Rock });
+        let [x, y, z] = cell;
+        seed(&mut live, Site { x, y: y - 1, z }, Face::new(support[0], support[1], support[2], dir));
+        let frame = first(&mut d, &live, camera);
+        // Both views center the wrapped air cell. Its half-width is 10 px
+        // in the ring and 56 / (2 * 6.25 * tan(22.5°)) ≈ 10.82 px in the
+        // torus. Allow one pixel at the outline for subpixel edge samples.
+        vine_at(&d, &frame, (80, 56), cell, &format!("{topology:?}: the wrapped air cell is centered"));
+        let hits = surface(&d);
+        if topology == Topology::Torus {
+            assert!(hits[offset((80, 56))].unwrap().depth < 12.0, "the near seam is visible");
+        }
+        for (i, h) in hits.into_iter().enumerate() {
+            // A perspective torus shows farther laps of the whole world. The seam in
+            // this lap is 6.25 voxels from the eye; the next copy is 12 voxels farther.
+            if let Some(h) = h.filter(|h| h.kind == 2 && (topology == Topology::Ring || h.depth < 12.0)) {
+                assert_eq!(h.cell, cell, "{topology:?}: another vine cell at pixel {i}");
+                let (x, y) = (i % SIZE.0 as usize, i / SIZE.0 as usize);
+                assert!((68..92).contains(&x) && (44..68).contains(&y),
+                    "{topology:?}: duplicated or misplaced vine at {x},{y}; camera {:?}",
+                    d.host.free_shown_camera());
+            }
+        }
+    }
+}
