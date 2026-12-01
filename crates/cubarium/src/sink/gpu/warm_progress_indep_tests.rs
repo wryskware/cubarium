@@ -146,7 +146,7 @@ fn completions_from_any_earlier_install_never_touch_the_current_one() {
     assert!(done.ready && done.done == done.total, "{done:?}");
 }
 
-fn host() -> Hosted {
+fn host() -> crate::sink::gpu::voxel::hosted::hosted_frame_tests::TestHost {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap();
     Hosted::new(HostedOptions {
         config: root.join("config/desktop/terrarium-512.toml"),
@@ -156,6 +156,7 @@ fn host() -> Hosted {
         highlight_mix: 0.4,
     })
     .unwrap()
+    .into()
 }
 
 /// `h.warm_progress()` on this thread while another thread holds the renderer's locks. The
