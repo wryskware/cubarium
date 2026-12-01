@@ -650,6 +650,7 @@ fn rider_on_host(seed: u64, host_reserve: impl Fn(f64) -> f64) -> (Fauna, u64, u
     let world = clock_off(seed);
     let mut c = config(Founder::Browser, 0.5);
     c.parasite_take_body_per_day = c.life.ecological_day_s * 0.2;
+    c.parasite_tissue_yield = 1.0;
     c.parasite_host_bear_per_day = c.life.ecological_day_s * 0.2;
     let host_core = c.founders[Founder::Browser.index()].core;
     let mut fauna = Fauna::new(c);

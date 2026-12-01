@@ -25,7 +25,7 @@ pub(crate) fn grooming_of(f: Founder) -> Grooming {
     if f == Founder::Seedporter {
         Grooming {
             groom_radius_m: 0.5,
-            groom_s: 10.0,
+            groom_s: 5.0,
             groom_seek_m: 4.0,
         }
     } else {

@@ -74,6 +74,7 @@ fn rider_config() -> FaunaConfig {
     // The host bears far more than either take: the take is the rider's own.
     c.parasite_host_bear_per_day = c.life.ecological_day_s * 50.0;
     // Each rider keeps all it takes.
+    c.parasite_tissue_yield = 1.0;
     c.founders[LJ.index()].core.fuel_cap = 1e3;
     c
 }

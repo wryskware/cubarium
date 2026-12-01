@@ -782,28 +782,38 @@ fn rows() -> Vec<Row> {
             };
             row.under(&format!("{at}.core"))
         }));
-        rows.extend(founder_rows().into_iter().map(|row| row.under(&at)));
+        rows.extend(founder_rows().into_iter().map(|row| {
+            let row = if f == Founder::Seedporter && row.path == "grooming.groom_s" {
+                row.retired(&[10.0])
+            } else {
+                row
+            };
+            row.under(&at)
+        }));
         rows.extend(crate::brain_knobs::arbitration_rows(&format!("{at}.brain")));
     }
     rows.extend(knob_rows());
     rows.extend([
         r("fauna.hatch_chance_per_dusk", "probability per dusk", Range::fraction(), "a dormant egg past its footfall gate hatches at one dusk"),
-        r("fauna.parasite_attach_radius_m", "m", Range::nonneg(), "host search radius from a hatching egg").search(0.25, 2.0).grade("N"),
+        r("fauna.parasite_attach_radius_m", "m", Range::nonneg(), "host search radius from a hatching egg").search(0.25, 2.0).grade("N").retired(&[0.75]),
         r("fauna.parasite_max_per_host", "count", Range::nonneg(), "riders one host carries (0: no hatchling rides; with hatch_quest off, dormant eggs never hatch)")
             .search(0.0, 4.0).grade("N"),
-        r("fauna.parasite_take_body_per_day", "rider's own body per ecological day", Range::nonneg(), "LANTERNJAW-LIFE: a rider's take from its host, into its reserve; grows with the rider")
-            .search(0.5, 8.0).log().grade("N"),
+        r("fauna.parasite_take_body_per_day", "rider's own body per ecological day", Range::nonneg(), "LANTERNJAW-LIFE: a rider's take withdrawn from its host; grows with the rider")
+            .search(0.5, 8.0).log().grade("N").retired(&[4.0]),
         r("fauna.parasite_host_bear_per_day", "host body per ecological day", Range::nonneg(), "LANTERNJAW-LIFE: the most a host gives a rider; a rider wanting more has outgrown it and drops off, a host that cannot bear a hatchling is no host")
-            .search(0.1, 2.0).log().grade("N"),
+            .search(0.1, 2.0).log().grade("N").retired(&[1.8]),
         r("fauna.parasite_detach_body_fraction", "fraction of lineage body_max", Range::closed(0.0, 1.0).open_lo(), "a rider drops off at this size")
-            .search(0.15, 0.5).grade("N"),
+            .search(0.05, 0.5).grade("N").retired(&[0.28]),
         // LJ-HOSTSWITCH (Wrysk 2026-10-10: an outgrown larva looks for a bigger host).
         r("fauna.parasite_switch", "switch", Range::fraction(), "LJ-HOSTSWITCH: a rider that outgrew its host below drop-off size looks for one that bears it before going free (false: it goes free)")
             .grade("N").prov("decision").optional(),
         r("fauna.parasite_switch_radius_m", "m", Range::nonneg(), "LJ-HOSTSWITCH: how far an outgrown rider senses a host that bears it and walks to it")
-            .search(1.0, 8.0).grade("N"),
+            .search(1.0, 8.0).grade("N").retired(&[3.0]),
         r("fauna.parasite_switch_give_up_s", "s", Range::nonneg(), "LJ-HOSTSWITCH: how long an outgrown rider looks for a new host before going free")
-            .search(60.0, 3600.0).log().grade("N"),
+            .search(60.0, 3600.0).log().grade("N").retired(&[600.0]),
+        r("fauna.parasite_tissue_yield", "fraction retained", Range::fraction(), "host meal incorporated by the rider; the remainder is egested"),
+        r("fauna.hatchling_carcass_range_fraction", "fraction of scan radius", Range::fraction(), "lanternjaw carcass detection at hatch, rising with structure to adult range"),
+        r("fauna.hatchling_carrion_throughput_fraction", "fraction of gut throughput", Range::fraction(), "lanternjaw meat digestion at hatch, rising with structure to ordinary size-adjusted throughput"),
         // LJ-QUEST (Wrysk 2026-10-27, "yes do A": a hostless hatchling looks for a host, then lives free).
         r("fauna.hatch_quest", "switch", Range::fraction(), "LJ-QUEST: an egg that hatches with no host in contact hatches anyway and looks for one by LJ-HOSTSWITCH's rule, then lives free (false: it stays in the bank)")
             .grade("N").prov("decision").optional(),

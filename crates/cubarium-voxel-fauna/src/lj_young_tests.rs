@@ -262,3 +262,44 @@ fn a_save_taken_mid_meal_loads_and_steps_as_the_world_never_saved() {
     }
     assert!(alive(&loaded, id));
 }
+
+#[test]
+fn growth_extends_the_carcass_scan_and_speeds_the_same_meal() {
+    use crate::perception::{self, Want};
+    use cubarium_voxel_flora::Taken;
+    let world = clock_off(48);
+    let mut flora = Flora::new(FloraConfig::default());
+    let mut c = config();
+    c.hunt.carcass_scan_m = 4.0;
+    c.hatchling_carcass_range_fraction = 0.25;
+    c.hatchling_carrion_throughput_fraction = 0.5;
+    let meat = crate::Food::Carrion.index();
+    let p = &mut c.founders[LJ.index()];
+    p.core.body_min = 0.125;
+    p.core.birth_body = 0.625;
+    p.core.reproduction.egg_organic = 0.15;
+    p.gut.mass_exponent = 1.0;
+    p.gut.digestion_s[meat] = 2.0;
+    let mut fauna = Fauna::new(c);
+    let (x, z) = egg_m();
+    let near = carcass_at(&mut flora, x + 0.75, z, 1.0);
+    let far = carcass_at(&mut flora, x + 2.0, z, 1.0);
+    let id = introduce(&mut fauna, &world, LJ, StartingStores::FULL);
+    place(&mut fauna, id, x, z, EAST);
+    for (body, sees_far, throughput) in [(0.125, false, 0.5), (0.375, true, 0.75), (0.625, true, 1.0)] {
+        {
+            let mut a = fauna.body_mut(id);
+            a.body = body;
+            a.reserve = 0.0;
+            a.stomach.pools[meat] = Taken { organic: 0.01, mineral: 0.001, energy: 0.02 };
+        }
+        fauna.lane(|cx| perception::refresh(cx, 0, &world.view(), &flora.view(), None,
+            Want { carcasses: true, ..Default::default() }));
+        let seen: Vec<_> = fauna.percept(id).unwrap().carcass_sites().collect();
+        assert!(seen.contains(&near));
+        assert_eq!(seen.contains(&far), sees_far);
+        fauna.in_stage(|c, b| super::maintenance::digest(c, b, 1));
+        let used = 0.01 - animal(&fauna, id).stomach.pools[meat].organic;
+        assert!((used - 0.01 * crate::DT * throughput / 2.0).abs() < 1e-12);
+    }
+}

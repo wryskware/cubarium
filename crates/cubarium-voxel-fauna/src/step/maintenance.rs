@@ -239,16 +239,21 @@ pub(super) fn drain_riders(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, t
         .map(|(_, d)| (d.rider, d))
         .collect();
     given.sort_unstable_by_key(|&(rider, _)| rider);
-    // 3. each rider takes it into its reserve, mineral and energy, as the host gave it.
+    // 3. each rider retains its digestible share at the host's tissue density.
     let given = &given;
     let kept = bodies.each_body(fauna, threads, |_, rider, out: &mut Emit<'_, Kept>| {
         let Ok(k) = given.binary_search_by_key(&rider.id, |&(r, _)| r) else {
             return;
         };
         let d = &given[k].1;
-        rider.reserve += d.tissue.organic;
-        rider.mineral += d.tissue.mineral;
-        rider.energy += d.tissue.energy;
+        let mut waste = d.tissue;
+        let kept = take_from_pool(&mut waste, d.tissue.organic * config.parasite_tissue_yield);
+        rider.reserve += kept.organic;
+        rider.mineral += kept.mineral;
+        rider.energy += kept.energy;
+        rider.gut.organic += waste.organic;
+        rider.gut.mineral += waste.mineral;
+        rider.gut.energy += waste.energy;
         out.push(Kept { taken_organic: d.tissue.organic, host_founder: d.host_founder });
     });
     // The serial apply, in rider id order: the roster loop's bookings in its order.
@@ -1210,7 +1215,15 @@ pub(super) fn digest(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, threads
             if !(p.organic > 0.0) {
                 continue;
             }
-            let tau = phys.gut.digestion_s[food.index()] / speed;
+            let rate = if food == Food::Carrion {
+                speed * config.lanternjaw_juvenile_factor(a, config.hatchling_carrion_throughput_fraction)
+            } else {
+                speed
+            };
+            if rate <= 0.0 {
+                continue;
+            }
+            let tau = phys.gut.digestion_s[food.index()] / rate;
             let d = if tau > 0.0 { (p.organic * DT / tau).min(p.organic) } else { p.organic };
             let funded = if sc.n_tissue > 0.0 {
                 phys.digestibility_for(food).clamp(0.0, 1.0) * p.mineral / (sc.n_tissue * p.organic)

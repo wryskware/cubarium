@@ -1745,3 +1745,42 @@ fn hatch_quests_step_the_same_on_one_thread_and_four() {
 // Independent requirement-derived LJ-QUEST examples, with their own fixtures.
 #[path = "lj_quest_independent_tests.rs"]
 mod lj_quest_independent_tests;
+
+#[test]
+fn laying_spends_only_affordable_eggs_and_starts_recovery_after_the_first_clutch() {
+    let world = clock_off(48);
+    let mut flora = Flora::new(FloraConfig::default());
+    let mut c = hunting_config();
+    let lj = Founder::Lanternjaw;
+    let p = &mut c.founders[lj.index()];
+    p.core.body_max = 2.0;
+    p.core.reserve_cap = 0.5;
+    p.core.maintenance_per_s = 0.0;
+    p.motor_respiration_per_s = 0.0;
+    p.gut.s0 = 0.0;
+    let rule = &mut p.core.reproduction;
+    rule.egg_organic = 0.2;
+    rule.surplus_floor = 0.15;
+    rule.clutch_max = 6;
+    rule.surplus_hold_s = DT;
+    rule.clutch_hold_max_s = 0.0;
+    rule.birth_interval_s = 4.0 * DT;
+    c.predation.egg_upkeep_per_s = 0.0;
+    let mut fauna = Fauna::new(c);
+    let id = introduce(&mut fauna, &world, lj, StartingStores::FULL);
+    drive(&mut fauna, id, 0.0, false);
+    fauna.step_with(&world, &mut flora, 1);
+    assert_eq!(fauna.clutches.len(), 4);
+    assert!((animal(&fauna, id).reserve - 0.2).abs() < 1e-10);
+    for egg in &fauna.clutches {
+        assert!((egg.organic - 0.2).abs() < 1e-12);
+    }
+    // A replenished reserve cannot pay for another clutch until recovery finishes.
+    fauna.body_mut(id).reserve = 1.0;
+    for _ in 0..4 {
+        fauna.step_with(&world, &mut flora, 1);
+        assert_eq!(fauna.clutches.len(), 4);
+    }
+    fauna.step_with(&world, &mut flora, 1);
+    assert_eq!(fauna.clutches.len(), 8);
+}
