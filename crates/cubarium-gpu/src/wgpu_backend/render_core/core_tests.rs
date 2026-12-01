@@ -1602,6 +1602,9 @@ mod warm;
 // RC-LOD: the far-zoom shade cap, the lap law and the plants' one box (LOD-TESTS).
 mod lod;
 
+// ONE-LIGHT's one lit square a pixel under one pixel (ONE-LIGHT-TESTS).
+mod one_light_independent;
+
 // MESH-GLYPHS on the mesh primary, the synced pool, the emitter word, LOD-EDGES' classes
 // (RENDER-TESTS-A).
 mod mesh_glyphs;
