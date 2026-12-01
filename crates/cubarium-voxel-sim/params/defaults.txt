@@ -3319,7 +3319,7 @@ fauna.founders.lanternjaw.core.maintenance_per_s	0.000009722222222222223
 fauna.founders.lanternjaw.core.n_pool_cap	0.05
 fauna.founders.lanternjaw.core.n_pool_half_life_s	900.0
 fauna.founders.lanternjaw.core.n_tissue	0.05
-fauna.founders.lanternjaw.core.reproduction.birth_interval_s	7200.0
+fauna.founders.lanternjaw.core.reproduction.birth_interval_s	43200.0
 fauna.founders.lanternjaw.core.reproduction.breeding_phase	0.0
 fauna.founders.lanternjaw.core.reproduction.breeding_window	0.0
 fauna.founders.lanternjaw.core.reproduction.brood_share	0.75
@@ -3327,7 +3327,7 @@ fauna.founders.lanternjaw.core.reproduction.clutch_hold_max_s	1800.0
 fauna.founders.lanternjaw.core.reproduction.clutch_max	7
 fauna.founders.lanternjaw.core.reproduction.clutch_size	3
 fauna.founders.lanternjaw.core.reproduction.egg_fungus_radius_m	0.0
-fauna.founders.lanternjaw.core.reproduction.egg_organic	0.156
+fauna.founders.lanternjaw.core.reproduction.egg_organic	0.125
 fauna.founders.lanternjaw.core.reproduction.gestation_loss_fraction	0.25
 fauna.founders.lanternjaw.core.reproduction.gestation_s	0.0
 fauna.founders.lanternjaw.core.reproduction.gestation_upkeep_factor	1.0
@@ -5553,7 +5553,7 @@ fauna.founders.seedporter.glider.roost_ledge_min_m	1.0
 fauna.founders.seedporter.glider.roost_reserve_share	0.5
 fauna.founders.seedporter.glider.roost_search_m	4.0
 fauna.founders.seedporter.grooming.groom_radius_m	0.5
-fauna.founders.seedporter.grooming.groom_s	10.0
+fauna.founders.seedporter.grooming.groom_s	5.0
 fauna.founders.seedporter.grooming.groom_seek_m	4.0
 fauna.founders.seedporter.gut.bite_per_body_s	0.00025926000000000004
 fauna.founders.seedporter.gut.digestion_s.*	385.71318367661803, 385.71318367661803, 385.71318367661803, 385.71318367661803, 385.71318367661803, 385.71318367661803, 385.71318367661803, 385.71318367661803
@@ -5946,6 +5946,8 @@ fauna.frondgrazer.reproduction.young_per_birth	1
 fauna.frondgrazer.reserve_cap	0.5
 fauna.hatch_chance_per_dusk	0.6666666666666666
 fauna.hatch_quest	true
+fauna.hatchling_carcass_range_fraction	0.15
+fauna.hatchling_carrion_throughput_fraction	0.25
 fauna.hunt.attack_decision_s	20.0
 fauna.hunt.attack_explore	1.0
 fauna.hunt.attack_half_s	60.0
@@ -6010,14 +6012,15 @@ fauna.maps.bloom_block_m	1.0
 fauna.maps.forage_block_m	1.0
 fauna.maps.forage_safety_refresh_s	10.0
 fauna.maps.water_film_every_s	2.0
-fauna.parasite_attach_radius_m	0.75
-fauna.parasite_detach_body_fraction	0.28
-fauna.parasite_host_bear_per_day	1.8
+fauna.parasite_attach_radius_m	0.3
+fauna.parasite_detach_body_fraction	0.09
+fauna.parasite_host_bear_per_day	0.35
 fauna.parasite_max_per_host	1
 fauna.parasite_switch	true
-fauna.parasite_switch_give_up_s	600.0
-fauna.parasite_switch_radius_m	3.0
-fauna.parasite_take_body_per_day	4.0
+fauna.parasite_switch_give_up_s	120.0
+fauna.parasite_switch_radius_m	1.0
+fauna.parasite_take_body_per_day	1.0
+fauna.parasite_tissue_yield	0.6
 fauna.perception.bin_m	2.0
 fauna.perception.give_up_s	10.0
 fauna.perception.hearing_near_m	0.5
