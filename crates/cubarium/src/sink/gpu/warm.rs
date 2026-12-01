@@ -664,7 +664,8 @@ use cubarium_gpu::wgpu_backend::mesh_core::{MeshPipelines, rtx::{RtxMode, RtxPip
 /// look traced nothing.
 #[cfg(feature = "rtx")]
 pub(crate) fn app_sun_mode() -> Option<RtxMode> {
-    super::hosted::free_cam::app_look().hardware_sun_mode()
+    use cubarium_gpu::wgpu_backend::render_core::{CoreLook, SunPath};
+    CoreLook { sun: SunPath::HardwarePlantMarch, ..CoreLook::app() }.hardware_sun_mode()
 }
 
 /// What one hardware sun build is for: the device, the mesh pipelines, the mode.

@@ -239,12 +239,14 @@ pub enum SunPath {
     /// and interim animals cast no shade. Against [`Self::HardwarePlantMarch`] it prices the
     /// march over the sun-stopping bricks. Its passes compile on the first frame that asks.
     HardwareTerrain,
-    /// Development comparison. The app keeps HardwarePlantMarch.
+    /// Plant depths retained across frames, with dynamic terrain and animal casters.
     Cached { include_ground: bool, filtered: bool },
     Raster { terrain_ray: bool, coarse: bool, small: bool, draw_only: bool },
 }
 
 impl SunPath {
+    pub const FILTERED_MAP: Self = Self::Cached { include_ground: false, filtered: true };
+
     /// Whether the sun is traced in hardware where the device can.
     pub fn hardware(self) -> bool {
         matches!(self, Self::Hardware | Self::HardwarePlantMarch | Self::HardwareTerrain | Self::Raster { terrain_ray: true, .. })
@@ -305,7 +307,7 @@ impl CoreLook {
     pub fn app() -> Self {
         Self {
             primary: MESH_4X,
-            sun: SunPath::HardwarePlantMarch,
+            sun: SunPath::FILTERED_MAP,
             ..Self::default()
         }
     }

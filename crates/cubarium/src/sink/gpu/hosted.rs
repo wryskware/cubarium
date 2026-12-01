@@ -1139,6 +1139,7 @@ struct Controls {
     fine: Option<bool>,
     /// The fine models' detail a viewer picked ([`Hosted::set_fine_detail`]).
     fine_detail: Option<crate::voxel::FineDetail>,
+    sun_shadows: cubarium_voxel::registry::SunShadows,
     /// How rigged fine animals draw, as a viewer picked ([`Hosted::set_fine_animal_draw`]).
     fine_draw: Option<crate::voxel::FineAnimalDraw>,
     /// MODELS-WORLD: the buildings' settings as the dev menu left them
@@ -1867,8 +1868,9 @@ impl Shared {
     }
 
     /// Resolve the presentation config for the free camera.
-    fn free_look(&self) -> CoreLook {
+    fn free_look(&self, sun_shadows: cubarium_voxel::registry::SunShadows) -> CoreLook {
         let mut look = free_cam::app_look();
+        look.sun = free_cam::sun_path(sun_shadows);
         look.shadow_growth_steps = self.cfg.light.shadow_growth_steps;
         look.shadow_index_pages_per_frame = self.cfg.light.shadow_index_pages_per_frame;
         look.shadow_tile_texels = self.cfg.light.shadow_tile_texels;
@@ -1983,7 +1985,7 @@ impl Shared {
             && let Ok(mut c) = self.controls.lock()
             && c.free.is_none()
         {
-            c.free = Some(FreeState::fresh(self.options.screen, self.free_look()));
+            c.free = Some(FreeState::fresh(self.options.screen, self.free_look(c.sun_shadows)));
         }
         let free_asked = self.controls.lock().is_ok_and(|c| c.free.is_some());
         // The render core's pipelines (RCG-WARM): compiled off the frame path, from when a
@@ -2891,6 +2893,7 @@ impl Hosted {
         }
         cfg.render.buildings.models_dir = rooted(&cfg.render.buildings.models_dir);
         cfg.textures_dir = rooted(&cfg.textures_dir);
+        let sun_shadows = cfg.light.sun_shadows;
         let shared = Arc::new(Shared {
             warm_progress: Progress::default(),
             options,
@@ -2902,7 +2905,7 @@ impl Hosted {
             clock: Mutex::new(Clock::still(0)),
             poses: Default::default(),
             pose_worker: Mutex::new(None),
-            controls: Mutex::new(Controls { plan, view_x: 0, camera: None, highlight: None, motion: None, drawn: None, free: None, particles: None, fine: None, fine_detail: None, fine_draw: None, buildings: None }),
+            controls: Mutex::new(Controls { plan, view_x: 0, camera: None, highlight: None, motion: None, drawn: None, free: None, particles: None, fine: None, fine_detail: None, sun_shadows, fine_draw: None, buildings: None }),
             pick: Mutex::new(None),
             figures: Mutex::new(None),
             stats: Mutex::new(HostedStats::default()),
@@ -3118,7 +3121,7 @@ impl Hosted {
     pub fn set_free(&self, on: bool) {
         if let Ok(mut c) = self.shared.controls.lock() {
             match (on, &mut c.free) {
-                (true, None) => c.free = Some(FreeState::fresh(self.shared.options.screen, self.shared.free_look())),
+                (true, None) => c.free = Some(FreeState::fresh(self.shared.options.screen, self.shared.free_look(c.sun_shadows))),
                 // A torus world has no fixed view (WRAP-APP), nor any world of a renderer
                 // drawing through the core only (APP-LOCKED-ORTHO): the free camera stays.
                 (false, Some(_)) if self.free_only() => {}
@@ -3364,6 +3367,20 @@ impl Hosted {
     /// Whether the view is asked locked ([`Self::free_set_locked`]), framed yet or not.
     pub fn free_locked(&self) -> bool {
         self.shared.controls.lock().is_ok_and(|c| c.free.is_some_and(|f| f.locked))
+    }
+
+    pub fn set_sun_shadows(&self, choice: cubarium_voxel::registry::SunShadows) {
+        if let Ok(mut c) = self.shared.controls.lock() {
+            c.sun_shadows = choice;
+            if let Some(free) = &mut c.free {
+                free.look.sun = free_cam::sun_path(choice);
+            }
+        }
+        self.shared.bell.ring();
+    }
+
+    pub fn sun_shadows(&self) -> cubarium_voxel::registry::SunShadows {
+        self.shared.controls.lock().unwrap_or_else(|e| e.into_inner()).sun_shadows
     }
 
     /// How the core draws (edge rules, antialiasing).
