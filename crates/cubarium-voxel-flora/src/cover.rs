@@ -921,6 +921,16 @@ impl Cover {
         })
     }
 
+    /// Fine presenter input from the live cover. The optional pair is the derived
+    /// (parent, distance to root). A root has an indexed pair with no parent.
+    /// Unindexed covers and stripped render snapshots have no pair. Reading never
+    /// rebuilds paths, allocates, or changes the saved records.
+    pub fn runner_draws(&self) -> impl Iterator<Item = (FaceDraw, Option<(Option<Face>, u32)>)> + '_ {
+        self.face_draws().enumerate().map(|(slot, draw)| {
+            (draw, self.rt.extra.get(slot).map(|e| (e.parent, e.dist)))
+        })
+    }
+
     /// One [`FaceDraw`] per covered face, sorted by face: the presenter's whole read.
     pub fn draw(&self) -> Vec<FaceDraw> {
         let mut out: Vec<FaceDraw> = self
