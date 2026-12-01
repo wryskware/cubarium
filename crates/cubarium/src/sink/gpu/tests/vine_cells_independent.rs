@@ -223,30 +223,30 @@ fn vine_mesh_fed_wrap_draws_one_cell_on_the_air_side() {
     let _queues = crate::sink::gpu::light::preview_queues();
     let _device = crate::sink::gpu::GpuShutdownGuard;
     let mut d = mesh(true);
-    // The orthographic eye starts 600 voxels back even in this tiny torus.
-    // Keep the torus laps visible while checking where the mesh places the cell.
-    d.host.free_set_look(CoreLook { sun: SunPath::March, haze: false, ..free_cam::app_look() });
-    for (topology, support, dir, cell, focus) in [
-        (Topology::Ring, [31, 3, 6], FaceDir::PosX, [0, 3, 6], [0.5, 3.5, 6.5]),
-        (Topology::Torus, [10, 3, 0], FaceDir::NegZ, [10, 3, 11], [10.5, 3.5, 11.5]),
+    for (topology, support, dir, cell, camera) in [
+        (Topology::Ring, [31, 3, 6], FaceDir::PosX, [0, 3, 6],
+            CoreCamera::orthographic([0.5, 3.5, 6.5], 0.0, 0.0, 5.6)),
+        // A near perspective eye looks straight into the +z seam, from z=4.75.
+        (Topology::Torus, [10, 3, 0], FaceDir::NegZ, [10, 3, 11],
+            CoreCamera::perspective([10.5, 3.5, 11.5], 0.0, 0.0, 45.0, 6.75)),
     ] {
         let mut live = Live::new(topology);
         let [x, y, z] = support;
         live.world.apply(Command::SetMaterial { x: x.into(), y, z, material: Material::Rock });
         let [x, y, z] = cell;
         seed(&mut live, Site { x, y: y - 1, z }, Face::new(support[0], support[1], support[2], dir));
-        let camera = CoreCamera::orthographic(focus, 0.0, 0.0, 5.6);
         let frame = first(&mut d, &live, camera);
-        // Both views center the wrapped air cell. At 20 px/voxel its square
-        // spans columns 70..90 and rows 46..66. Allow a one-pixel edge
-        // sample. The next lap is offscreen.
+        // Both views center the wrapped air cell. Its half-width is 10 px
+        // in the ring and 56 / (2 * 6.25 * tan(22.5°)) ≈ 10.82 px in the
+        // torus. Allow one pixel at the outline for subpixel edge samples.
         vine_at(&d, &frame, (80, 56), cell, &format!("{topology:?}: the wrapped air cell is centered"));
         for (i, h) in surface(&d).into_iter().enumerate() {
             if let Some(h) = h.filter(|h| h.kind == 2) {
                 assert_eq!(h.cell, cell, "{topology:?}: another vine cell at pixel {i}");
                 let (x, y) = (i % SIZE.0 as usize, i / SIZE.0 as usize);
-                assert!((69..91).contains(&x) && (45..67).contains(&y),
-                    "{topology:?}: duplicated or misplaced vine at {x},{y}");
+                assert!((68..92).contains(&x) && (44..68).contains(&y),
+                    "{topology:?}: duplicated or misplaced vine at {x},{y}; camera {:?}",
+                    d.host.free_shown_camera());
             }
         }
     }

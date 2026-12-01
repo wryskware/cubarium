@@ -131,7 +131,10 @@ fn first_with_feed(d: &mut Driver, live: &Live, camera: CoreCamera, fed: bool, c
     d.host.with_free(|f| {
         f.rig = Some(FreeRig::new(camera));
         f.locked = false;
-        f.perspective = false;
+        f.perspective = matches!(
+            camera.projection,
+            cubarium_gpu::wgpu_backend::render_core::Projection::Perspective { .. }
+        );
         f.collide = Collide::Off;
     });
     picture(d, "first picture of a fresh install")
