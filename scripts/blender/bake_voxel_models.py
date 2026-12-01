@@ -168,6 +168,25 @@ AS_SPECIMEN = {"bellwing", "capgnawer", "ripple-snail", "seedporter", "chorister
 # k = 0, its one-voxel body on the anchor's row; `floor=None` as on the candidates' sheet.
 LARVAE = {"lanternjaw-larva": "leechfork"}
 
+# SIZE-TRUE (Wrysk 2026-11-30: "lets keep the display representative of the actual
+# simulation"): founders (and their pose models) baked at the simulation's body size. The
+# half-voxel rule rounds every extent up by about a voxel (the 3-voxel littershredder baked
+# 4 long and 3 across its legs); for these, a cell is kept only inside the body's box
+# rounded to the nearest whole cells (`true_box`), so the adults are the sim's 3 x 1 x 1 and
+# 6 x 3 x 3 voxels. The other founders keep the old rule until they are rebaked on purpose.
+TRUE_SIZE = {"littershredder", "frondgrazer", "frondgrazer-hunker"}
+
+# SIZE-OPTIONS A, "legs": a true-size founder standing on legs under a shield, and the
+# height (reference metres, scaled with the bin) of the shield's rim. At the true size the
+# half-voxel rule fills every cell under the rim that a leg or the belly comes within half a
+# voxel of, so the standing frondgrazer was a solid block with no leg row: the class path's
+# torso (the fullest row, `sleep::classify`) was row 0 and it never settled. Under the rim a
+# cell is kept only where a part (a leg, a hoof, the belly) holds the cell's centre, so the
+# row under the shield is the legs, the torso the shield's row over it. A bin one row tall
+# has no row to spare for legs and keeps its row as the half-voxel rule fills it. The
+# standing body only: its pose models (the hunker, its shield on the ground) keep the rule.
+LEG_ROW = {"frondgrazer": A.FG_RIM}
+
 KIND = {"Foliage": L.F, "Trunk": L.T, "Drape": L.D, "Mat": L.MAT}
 
 
@@ -541,12 +560,14 @@ def bake_plant(sp, vox, out_dir):
     return file, size, meta, [{"name": n, "start": s} for n, s, _ in table]
 
 
-def voxelize_animal(objs, vox, floor=0, bones=None):
+def voxelize_animal(objs, vox, floor=0, bones=None, legs_below=None):
     """{(i, j, k): slot}: `voxelize`'s rule for an animal, whose lofts carry several
     materials on one closed mesh (a flank, a back stripe, a belly): a cell is in or out by
     the whole mesh, and takes the material of the face nearest it. A single-material accent
     part claims cells as `voxelize`'s accents do. Cells below `floor` (the ground, k = 0)
-    are dropped; `floor=None` keeps a pose's parts that hang below its perch. With a dict
+    are dropped; `floor=None` keeps a pose's parts that hang below its perch. A cell whose
+    centre is under `legs_below` (metres over the ground; `LEG_ROW`) is kept only when its
+    centre is inside a part, not within half a voxel outside it. With a dict
     `bones`, each cell's rig bone (its part's `ob["bone"]`, the root's when it has none, or
     by the cell's position for a part split across a joint: `animal_models.part_bone`) is
     recorded there the way its material is: from the part that claimed it."""
@@ -582,6 +603,7 @@ def voxelize_animal(objs, vox, floor=0, bones=None):
                     if floor is not None and k < floor:
                         continue
                     c = Vector(((i + 0.5) * vox, (j + 0.5) * vox, (k + 0.5) * vox))
+                    strict = legs_below is not None and c.z < legs_below
                     best, best_d, best_bone = None, 1e9, None
                     for bvh, plo, phi, face_slot, bone in parts:
                         if any(c[a] < plo[a] - half or c[a] > phi[a] + half for a in range(3)):
@@ -596,7 +618,7 @@ def voxelize_animal(objs, vox, floor=0, bones=None):
                         # a bell does not take the bell's cell), in the material of its face
                         # nearest the centre; outside, within half a voxel: nearest first
                         d = -1.0 - dist if (c - loc).dot(nor) < 0 else dist
-                        if d <= half and d < best_d:
+                        if (d < 0 if strict else d <= half) and d < best_d:
                             best, best_d, best_bone = slot, d, bone
                     if best is not None:
                         cells[(i, j, k)] = best
@@ -692,6 +714,91 @@ def own_cells(objs, vox, cells, bones):
             j += side
         claimed[(i, j, k)] = g
         cells[(i, j, k)], bones[(i, j, k)] = slot, bone
+
+
+def nearest_cells(v):
+    """`v` cells rounded to the nearest whole number of them (halves up), at least one."""
+    return max(1, math.floor(v + 0.5))
+
+
+def true_box(objs, dims, vox, own=False):
+    """SIZE-TRUE: the cells (per axis, a `range` of i, j, k) a body of the sim's `dims`
+    (length, width, height in metres) fills, rounded to the nearest whole cells: along its
+    length and width as many as the dimension rounds to, centred as nearly as whole cells
+    allow on the middle of the built model's extent; up from the ground (k = 0) as many as
+    its height rounds to. `own` (a pose of the body, `FOUNDER_POSES`): each dimension no
+    more than the built pose's own extent (its height over the ground line), so a pose
+    smaller than the standing body (the hunker, its shield down) is its own size, not the
+    standing body's box filled by the half-voxel rule."""
+    lo, hi = [math.inf] * 3, [-math.inf] * 3
+    for ob in objs:
+        if not any(animal_role(A.slot_of(m.name)) for m in ob.data.materials):
+            continue
+        for v in ob.data.vertices:
+            for a in range(3):
+                lo[a] = min(lo[a], v.co[a])
+                hi[a] = max(hi[a], v.co[a])
+    if own:
+        dims = [min(dims[0], hi[0] - lo[0]), min(dims[1], hi[1] - lo[1]),
+                min(dims[2], max(hi[2], 0.0) - max(lo[2], 0.0))]
+    box = []
+    for a in range(2):
+        n = nearest_cells(dims[a] / vox)
+        start = math.floor((lo[a] + hi[a]) / (2 * vox) - n / 2 + 0.5)
+        box.append(range(start, start + n))
+    box.append(range(0, nearest_cells(dims[2] / vox)))
+    return box
+
+
+def in_box(cells, box):
+    """`cells` (a dict by (i, j, k)) without those outside `box` (`true_box`)."""
+    return {key: v for key, v in cells.items() if all(key[a] in box[a] for a in range(3))}
+
+
+def leg_columns(objs, vox, cells, bones, box, below):
+    """A, "legs" (`LEG_ROW`): each leg (the parts on one `leg*` rig bone) keeps, in every row
+    whose centre is under the rim `below`, the cell it passes through: the column (x, y) of
+    the middle of its parts' extent within the row, moved into `box` (the true size) when it
+    falls just outside it. A leg is thinner than a voxel and its axis rarely holds a cell's
+    centre, so the leg row's cells are claimed as an accent claims the one cell its centre
+    is in. The cell takes the material of the leg's part nearest the cell's centre, and the
+    leg's bone. A cell already held keeps what it holds."""
+    groups = {}
+    for ob in objs:
+        b = ob.get("bone", "")
+        if b.startswith("leg") and any(animal_role(A.slot_of(m.name)) for m in ob.data.materials):
+            groups.setdefault(b, []).append(ob)
+    for name, obs in sorted(groups.items()):
+        for k in range(box[2].start, box[2].stop):
+            if (k + 0.5) * vox >= below:
+                continue
+            vs = [v.co for ob in obs for v in ob.data.vertices if k * vox <= v.co.z < (k + 1) * vox]
+            if not vs:
+                continue
+            mid = [(min(v[a] for v in vs) + max(v[a] for v in vs)) / 2 for a in range(2)]
+            i, j = (min(max(math.floor(mid[a] / vox), box[a].start), box[a].stop - 1) for a in range(2))
+            if (i, j, k) in cells:
+                continue
+            c = Vector(((i + 0.5) * vox, (j + 0.5) * vox, (k + 0.5) * vox))
+            near = []
+            for ob in obs:
+                loc, _, index, dist = BakeBVH([v.co.copy() for v in ob.data.vertices], ob.data).find_nearest(c)
+                if loc is not None:
+                    near.append((dist, A.slot_of(ob.data.materials[ob.data.polygons[index].material_index].name)))
+            cells[(i, j, k)] = min(near)[1]
+            if bones is not None:
+                bones[(i, j, k)] = name
+
+
+def founder_bin_box(f, n, objs, vox):
+    """SIZE-TRUE: bin `n`'s `true_box` for a founder in `TRUE_SIZE` (the sim's body at the
+    bin's scale, as `build_founder_bin` sizes it), else None."""
+    if f["name"] not in TRUE_SIZE:
+        return None
+    s0 = (f["body_min"] / f["body_max"]) ** (1.0 / 3.0)
+    s = s0 + (1.0 - s0) * n / (BINS - 1)
+    return true_box(objs, [f[k] * s for k in ("adult_length_m", "adult_width_m", "adult_height_m")], vox,
+                    own=f["name"] in FOUNDER_POSES)
 
 
 def animal_cells(objs, vox, floor=0):
@@ -1007,7 +1114,18 @@ def bake_animal(f, vox, out_dir):
     for n in range(BINS):
         length, width, objs = build_founder_bin(f, n, vox)
         bones = {} if rigged else None
-        raw = loftstrider_cells(objs, vox, bones) if name == "loftstrider" else voxelize_animal(objs, vox, 0, bones)
+        box = founder_bin_box(f, n, objs, vox)
+        # A, "legs": the bin's height scale is its length's (`build_founder_bin`)
+        legs = LEG_ROW[name] * length / f["adult_length_m"] if name in LEG_ROW and box and len(box[2]) >= 2 else None
+        raw = (loftstrider_cells(objs, vox, bones) if name == "loftstrider"
+               else voxelize_animal(objs, vox, 0, bones, legs_below=legs))
+        if legs is not None:
+            leg_columns(objs, vox, raw, bones, box, legs)
+        if box is not None:
+            raw = in_box(raw, box)
+            if bones is not None:
+                bones = in_box(bones, box)
+            print(f"{vox} m {name} bin {n}: true size {[len(r) for r in box]} cells, x {box[0]} y {box[1]}", flush=True)
         if name in BIN_RIGS:
             # the bin is its own build, in metres
             rig_bins.append((length, 1.0 / vox, raw, bones, BIN_RIGS[name](n, bones, vox)))
@@ -1154,6 +1272,15 @@ def main():
             manifest["detail"][sp["name"]] = {"bytes": size, "steps": meta} | (
                 {"states": states} if len(states) > 1 else {})
             print(f"{vox} m {sp['name']}: {len(meta)} steps, {size} bytes", flush=True)
+        # the founders' poses first: a founder's state rig reads its pose's freshly written
+        # `.cvm` (`STATE_RIGS`), so one `--only frondgrazer,frondgrazer-hunker` pass is
+        # whole; their manifest entries go in after the founders', where they always were
+        posed = []
+        for name, base in FOUNDER_POSES.items():
+            f = next((f for f in src["founders"] if f["name"] == base), None)
+            if (ONLY and name not in ONLY) or f is None or name not in A.REF:
+                continue
+            posed.append((name, base, bake_animal(dict(f, name=name), vox, out_dir)))
         for f in src["founders"]:
             if (ONLY and f["name"] not in ONLY) or f["name"] not in A.REF or f["name"] in AS_SPECIMEN:
                 continue
@@ -1165,11 +1292,7 @@ def main():
                 manifest["specimens"][f["name"]] = file  # gallery alias; never overwrite the bins
             manifest["detail"][f["name"]] = {"bytes": size, "bins": meta}
             print(f"{vox} m {f['name']}: {len(meta)} bins, {size} bytes", flush=True)
-        for name, base in FOUNDER_POSES.items():
-            f = next((f for f in src["founders"] if f["name"] == base), None)
-            if (ONLY and name not in ONLY) or f is None or name not in A.REF:
-                continue
-            file, size, meta, _ = bake_animal(dict(f, name=name), vox, out_dir)
+        for name, base, (file, size, meta, _) in posed:
             manifest["specimens"][name] = file
             manifest["detail"][name] = {"bytes": size, "bins": meta}
             print(f"{vox} m {name}: {base}'s pose, {len(meta)} bins, {size} bytes", flush=True)
