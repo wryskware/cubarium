@@ -6044,7 +6044,7 @@ fauna.predation.dodge_condition_floor	0.5
 fauna.predation.dodge_rear_aspect	0.5
 fauna.predation.egg_footfall_max	10
 fauna.predation.egg_footfall_min	2
-fauna.predation.egg_upkeep_per_s	0.000005
+fauna.predation.egg_upkeep_per_s	1.55e-6
 fauna.predation.egg_viability_median_s	43200.0
 fauna.predation.egg_viability_spread	2.0
 fauna.predation.flee_sight_m	3.0
