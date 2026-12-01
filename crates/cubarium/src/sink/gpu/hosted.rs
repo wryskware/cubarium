@@ -1369,6 +1369,8 @@ struct Shared {
     /// PRESENT-PACE: what the presenter sleeps on between passes when no frame of its own is
     /// on the GPU: rung by the handoff when a slot comes free, and by a shutdown.
     bell: Arc<cubarium_gpu::handoff::Bell>,
+    #[cfg(test)]
+    wait_probe: Mutex<Option<present_pace_independent::WaitProbe>>,
 }
 
 /// PRESENT-PACE: what one presenter pass did: what it did with a due picture (`None`: no
@@ -2739,6 +2741,8 @@ fn presenter_main(shared: Arc<Shared>) {
             break;
         }
         let wait = pace.wait(Instant::now(), tried, pass.oldest.as_ref().map(|o| o.0));
+        #[cfg(test)]
+        present_pace_independent::at_wait(&shared, &pass, wait);
         if let (pace::Wait::Frame { tag, until }, Some((_, submission, gpu))) = (wait, pass.oldest) {
             // The GPU's own wait (its callbacks run here, as a poll's would). Finished: the
             // next pass hands it back. A deadline, or a device lost: the bell, to the deadline.
@@ -2881,6 +2885,8 @@ impl Hosted {
             count_ask: AtomicBool::new(false),
             counts: Mutex::new(None),
             bell: Arc::default(),
+            #[cfg(test)]
+            wait_probe: Mutex::default(),
         });
         let presenter = {
             let shared = shared.clone();
@@ -4825,3 +4831,7 @@ fn meter_pack(ms: f64) {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "present_pace_independent.rs"]
+mod present_pace_independent;

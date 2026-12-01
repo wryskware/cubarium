@@ -1484,3 +1484,7 @@ mod ray_query_tests {
         assert!(!asks_ray_queries(false, F::empty()));
     }
 }
+
+#[cfg(test)]
+#[path = "wgpu_backend/present_drain_independent.rs"]
+mod present_drain_independent;
