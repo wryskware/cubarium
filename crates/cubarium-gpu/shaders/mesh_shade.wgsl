@@ -204,6 +204,7 @@ const MS_N_JOBS = 15u;          // extra: full shades the split's job pass made 
 
 const MS_N_GROUP_READS = 16u;   // samples loaded to group by key
 const MS_N_REP_READS = 17u;     // first samples loaded to recover listed texels
+const MS_N_ONE_LIGHT = 19u;     // multi-texel pixels resolved without listing
 const MS_N_LISTED_TEXELS = 18u; // distinct non-sky texels in the pixels shade actually lists
 
 fn msTally(i: u32, k: u32) {
@@ -382,16 +383,15 @@ fn msPixelRay(p: vec2<i32>) -> vec3<f32> {
 fn msOneWeight(g: ptr<function, MsGroups>) -> f32 {
     var w = 0.0;
     if (any(msCap.band.xy != vec2(0.0)) && (*g).known > 0 && cam.dirY.w < 0.5) {
-        let h = msDecode((*g).vis[max((*g).best, 0)]);
-        let centre = vec3<f32>(h.c) + 0.5 + 0.5 * vec3<f32>(h.n);
-        w = smoothstep(0.0, 1.0, msCap.band.x * msDepth(centre) + msCap.band.y);
+        w = 1.0;
         for (var i = 0; i < (*g).known && w > 0.0; i++) {
-            // Stamped animals and plants keep their own emitter and light. Traced water
-            // needs the exact per-sample floors it borrows from the terrain.
             let v = (*g).vis[i];
-            if ((v.w & 16u) != 0u) { w = 0.0; }
-            else if (msCap.band.z != 0.0) {
-                let t = msDecode(v);
+            if ((v.w & 16u) != 0u) { w = 0.0; break; }
+            let t = msDecode(v);
+            // The closest covered face controls the blend at a depth discontinuity.
+            let centre = vec3<f32>(t.c) + 0.5 + 0.5 * vec3<f32>(t.n);
+            w = min(w, smoothstep(0.0, 1.0, msCap.band.x * msDepth(centre) + msCap.band.y));
+            if (msCap.band.z != 0.0) {
                 let o = t.c + t.n;
                 if (rcShown(o) && terrainAt(o.x, o.y, o.z).g != 0u) { w = 0.0; }
             }
@@ -411,12 +411,34 @@ fn msOne(g: ptr<function, MsGroups>, d: vec3<f32>) -> MsOne {
     let h = msDecode((*g).vis[max((*g).best, 0)]);
     let f = rcFrameAt(h.c, h.n, S / 2, S / 2);
     let o = h.c + h.n;
-    let light = rcLit(vec3(1.0), h.c, h.n, f, canopyAt(o.x, o.z, h.c.y));
+    // litBy is affine in the material. Recover its additive sun tint so it also
+    // shows on a dark material under the representative face's light.
+    RC_SUN = -1.0;
+    var white = vec3(1.0);
+    var tint = vec3(0.0);
+    if (LIT) {
+        white = rcLit(white, h.c, h.n, f, canopyAt(o.x, o.z, h.c.y));
+        let ndl = max(dot(vec3<f32>(h.n), u.sunK.xyz), 0.0);
+        tint = u.sunLean.rgb * clamp(u.sunK.w * RC_SUN * ndl, 0.0, 1.0);
+    } else if (h.n.y > 0) {
+        let roof = roofShade(roofGap(h.c.x, h.c.y, h.c.z));
+        white = blockLit(white, roof);
+        tint = blockLit(tint, roof);
+    }
+    let scale = white - tint;
     var result: MsOne;
     for (var i = 0; i < (*g).known; i++) {
         let t = msDecode((*g).vis[i]);
         let v = at(t.c.x, t.c.y, t.c.z);
-        let sh = rcSolidMaterial(t.c, t.n, v, rcFrame(t.c, t.n, t.p), d, true, light);
+        let frame = rcFrame(t.c, t.n, t.p);
+        let up = vec3(0, 1, 0);
+        let openUp = !rcSolid(t.c + up);
+        let body = rcFaceMaterial(t.c, t.n, v, frame, openUp);
+        let front = t.c + t.n;
+        let edged = t.n.y == 0 && EDGE_MODE != 0u && openUp;
+        let riser = edged && rcInZ(front.z) && !rcSolid(front) && rcSolid(front - up);
+        let own = body * scale + tint;
+        let sh = rcFaceColour(t.c, t.n, frame, d, body, own, own, riser, edged && !riser && frame.dv == 0);
         result.sum += sh.rgb * f32((*g).count[i]);
         if (i == (*g).best) { result.centre = sh; }
     }
@@ -487,7 +509,7 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
         msTally(MS_N_MAIN, select(0u, 1u, g.best >= 0));
         msTally(MS_N_MAIN_STAMPED, select(0u, 1u, stamped));
         msTally(MS_N_LISTED, select(0u, 1u, listed));
-        msTally(19u, select(0u, 1u, g.known > 1 && weight == 1.0));
+        msTally(MS_N_ONE_LIGHT, select(0u, 1u, g.known > 1 && weight == 1.0));
         msTally(MS_N_LISTED_TEXELS, select(0u, u32(g.known), listed));
         msTally(MS_N_SHADE_SUNS, RC_SUNS);
     }

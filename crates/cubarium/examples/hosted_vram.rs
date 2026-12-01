@@ -24,6 +24,8 @@
 //! ([`cubarium::sink::gpu::voxel::warm::shared_gpu`]), so it builds on either side.
 #[path = "hosted_capture/live.rs"]
 mod live;
+#[path = "hosted_capture/one_light.rs"]
+mod one_light;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -73,6 +75,9 @@ struct Args {
     /// STEP4-MEASURE: print the run's `LIGHT_FRAME` line (pass means and one counted frame).
     #[arg(long)]
     light_frame: bool,
+    /// Compare terrain lighting on one frozen hosted frame using close/mid/far cameras from JSON.
+    #[arg(long, requires_all = ["light_frame", "out"])]
+    one_light_cameras: Option<PathBuf>,
     /// STEP4-MEASURE: `app` (the app's sun) or `terrain` (the terrain alone in hardware:
     /// timing only, a different picture).
     #[arg(long, default_value = "app")]
@@ -83,6 +88,7 @@ struct Args {
 fn counts_json(c: &cubarium_gpu::wgpu_backend::render_core::WorkCounts) -> serde_json::Value {
     json!({
         "main": c.main, "main_stamped": c.main_stamped, "listed": c.listed, "shade_suns": c.shade_suns,
+        "one_light_pixels": c.one_light_pixels, "representative_reads": c.representative_reads,
         "other": c.other, "other_stamped": c.other_stamped, "reused": c.reused, "capped_px": c.capped_px,
         "borrowed": c.borrowed, "fallback": c.fallback, "shaded": c.shaded, "probes": c.probes,
         "probes_lost": c.probes_lost, "probes_reused": c.probes_reused, "jobs": c.jobs, "extra_suns": c.extra_suns,
@@ -261,6 +267,11 @@ fn main() -> Result<()> {
     let n = live.run_for(args.settle)?;
     eprintln!("hosted_vram: {n} settle frames");
     phases.push(show(&format!("settled {}x{}", size.0, size.1), &read(&gpu.device).unwrap_or_default(), args.top));
+    if let Some(cameras) = args.one_light_cameras.as_ref() {
+        let counts = counted_frame(&mut live)?;
+        anyhow::ensure!(counts.hardware_sun && !live.host.stats().unlit, "hardware sun or scene lighting unavailable");
+        one_light::compare(&live.host, size, cameras, args.out.as_ref().unwrap())?;
+    }
     for s in sizes {
         set_phase(&format!("resize to {}x{}", s.0, s.1));
         live.host.free_set_size(s);

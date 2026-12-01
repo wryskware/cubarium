@@ -3557,6 +3557,25 @@ impl Hosted {
         s
     }
 
+    /// Draw comparison frames against the same installed GPU world, figure poses and
+    /// presentation clock. The presenter resumes after the diagnostic releases the sink.
+    pub fn with_frozen_free_frame<R>(&self, draw: impl FnOnce(
+        &cubarium_gpu::Gpu, &cubarium_gpu::VoxelRenderer,
+        &mut cubarium_gpu::wgpu_backend::render_core::RenderCore, CoreLook,
+    ) -> Result<R>) -> Result<R> {
+        let mut guard = self.shared.sink.lock().map_err(|_| anyhow::anyhow!("presenter lock poisoned"))?;
+        let st = guard.as_mut().context("no installed world")?;
+        self.shared.free_deliver(st, true, &mut Vec::new())?;
+        let look = st.free_drawn.as_ref().context("no free frame")?.2;
+        let sink = &mut st.sink;
+        let core = &mut sink.core.as_mut().context("no free render core")?.0;
+        let result = draw(&sink.gpu, &sink.renderer, core, look);
+        core.use_configured_shade_cap();
+        core.set_counting(&sink.gpu, false);
+        st.free_drawn = None;
+        result
+    }
+
     /// RF-SWITCH 4c, **diagnostics only** (the capture's texel diff, plan §7): the live
     /// world's voxel volume as the GPU world composed it (`rgba8uint`, index
     /// `(z·height + y)·width + x`), its `[width, height, depth]`, the tick last adopted and
