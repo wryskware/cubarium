@@ -29,7 +29,10 @@ struct Epoch {
     dirty: Vec<bool>,
     blank: Vec<bool>,
     cursor: usize,
+    /// Every page below this one is indexed (`None`: all of them).
     next_page: Option<u32>,
+    /// Pages whose casters changed since they were indexed, applied under the page limit.
+    edits: BTreeSet<u32>,
 }
 
 fn tile_range(lo: f32, hi: f32, origin: f32, scale: f32, side: u32) -> std::ops::Range<i32> {
@@ -63,13 +66,46 @@ impl Epoch {
             blank: vec![true; count],
             cursor: 0,
             next_page: Some(0),
+            edits: BTreeSet::new(),
         }
+    }
+
+    /// A page's casters changed. A page the indexing has not reached yet is left to it.
+    fn queue(&mut self, brick: u32) {
+        if self.next_page.is_none_or(|next| brick < next) {
+            self.edits.insert(brick);
+        }
+    }
+
+    /// Re-index up to `budget` changed pages; how many.
+    fn apply(&mut self, dims: Dims, pages: &BTreeMap<u32, u32>, budget: usize) -> usize {
+        let mut n = 0;
+        while n < budget {
+            let Some(brick) = self.edits.pop_first() else { break };
+            self.touch(brick, pages.contains_key(&brick), dims);
+            n += 1;
+        }
+        n
+    }
+
+    /// The sun's displacement from this projection, map texels at the world's height.
+    fn drift(&self, sun: &fine_sun::SunWindow, height: u32) -> f32 {
+        let old = self.frame.window.unwrap();
+        ((old.a - sun.a).abs() * old.kx).max((old.b - sun.b).abs() * old.kz) * height as f32
+    }
+
+    /// Visible tiles still owed a repaint.
+    fn owed(&self, visible: &[bool]) -> usize {
+        visible.iter().zip(&self.dirty).filter(|(v, d)| **v && **d).count()
     }
 
     fn index(&mut self, dims: Dims, pages: &BTreeMap<u32, u32>, budget: usize) -> usize {
         let Some(start) = self.next_page else {
             return 0;
         };
+        if budget == 0 {
+            return 0;
+        }
         let mut keys = pages.range(start..).map(|(&id, _)| id);
         let mut n = 0;
         for id in keys.by_ref().take(budget) {
@@ -186,7 +222,7 @@ impl Cache {
         epoch.tiles.iter().flatten().map(|member| member.0).collect::<BTreeSet<_>>().len()
     }
 
-    pub(crate) fn sync(&mut self, feed: &LifeFeed, dims: Dims, mask: u32, filtered: bool) {
+    pub(crate) fn sync(&mut self, feed: &LifeFeed, mask: u32, filtered: bool) {
         let (id, rev, records) = feed.shadow_inputs();
         self.records = Some(records.clone());
         let reset = self
@@ -218,7 +254,7 @@ impl Cache {
             }
             if old.is_some() || n != 0 {
                 for e in self.front.iter_mut().chain(&mut self.back) {
-                    e.touch(brick, n != 0, dims);
+                    e.queue(brick);
                 }
             }
         };
@@ -271,7 +307,7 @@ impl Cache {
             }
             for e in self.front.iter_mut().chain(&mut self.back) {
                 for &id in &changed {
-                    e.touch(id, true, dims);
+                    e.queue(id);
                 }
             }
             return;
@@ -322,7 +358,7 @@ impl Cache {
                 self.fades.retain(|id, end| {
                     if self.pages.contains_key(id) {
                         for e in self.front.iter_mut().chain(&mut self.back) {
-                            e.touch(*id, true, dims);
+                            e.queue(*id);
                         }
                     }
                     *end > ld.clock
@@ -333,10 +369,13 @@ impl Cache {
         let front = self
             .front
             .get_or_insert_with(|| Epoch::new(gpu, requested.clone(), side));
-        let old = front.frame.window.unwrap();
-        let drift = ((old.a - desired.a).abs() * old.kx).max((old.b - desired.b).abs() * old.kz)
-            * dims.1 as f32;
-        if self.back.is_none() && drift > look.shadow_drift_texels.max(0.) {
+        // A projection under way is kept only while it is nearer the present sun than the
+        // one shown: a sun turned back abandons it, and whatever is swapped in is nearer.
+        let shown = front.drift(&desired, dims.1);
+        if self.back.as_ref().is_some_and(|b| b.drift(&desired, dims.1) >= shown) {
+            self.back = None;
+        }
+        if self.back.is_none() && shown > look.shadow_drift_texels.max(0.) {
             self.back = Some(Epoch::new(gpu, requested.clone(), side));
         }
         if self.pipes.is_none() {
@@ -346,66 +385,47 @@ impl Cache {
         let mut counts = Counts::default();
         let cap =
             (look.shadow_tiles_per_frame as usize).clamp(1, ((MAP / side).pow(2) - 1) as usize);
+        // One page limit over every path a page reaches a projection by: the shown map's
+        // edits and indexing first, then the new projection's.
+        let mut pages_left = look.shadow_index_pages_per_frame.max(1) as usize;
+        for e in self.front.iter_mut().chain(self.back.iter_mut()) {
+            let n = e.apply(dims, &self.pages, pages_left);
+            let n = n + e.index(dims, &self.pages, pages_left - n);
+            pages_left -= n;
+            counts.indexed += n;
+        }
+        // Indexed: its tiles can be painted. Ready: nothing about its casters is still owed.
+        let indexed = |e: &Epoch| e.next_page.is_none();
+        let ready = |e: &Epoch| indexed(e) && e.edits.is_empty();
+        let front_visible = self.front.as_ref().unwrap().visible(view, dims, life.wrap_z);
+        let back_visible = self.back.as_ref().map(|e| e.visible(view, dims, life.wrap_z));
+        // The new projection keeps up to half the tiles while it has visible work.
+        let back_owed = match (&self.back, &back_visible) {
+            (Some(e), Some(v)) if indexed(e) => e.owed(v),
+            _ => 0,
+        };
         let mut budget = cap;
-        let mut index_budget = look.shadow_index_pages_per_frame.max(1) as usize;
-        let active = self.front.as_ref().unwrap();
-        let active_visible = active.visible(view, dims, life.wrap_z);
-        let active_owed = active_visible
-            .iter()
-            .zip(&active.dirty)
-            .filter(|(v, d)| **v && **d)
-            .count();
-        let mut swap = false;
-        // Give the new projection a share even during continuous flora changes.
-        for (building, e) in self
-            .back
-            .iter_mut()
-            .map(|e| (true, e))
-            .chain(self.front.iter_mut().map(|e| (false, e)))
-        {
-            let indexed = e.index(dims, &self.pages, index_budget);
-            counts.indexed += indexed;
-            index_budget -= indexed;
-            if e.next_page.is_some() {
-                continue;
-            }
-            let visible = if building {
-                e.visible(view, dims, life.wrap_z)
-            } else {
-                active_visible.clone()
-            };
-            let allowance = if building {
-                cap - active_owed.min(cap / 2)
-            } else {
-                budget
-            };
+        let hold = look.shadow_hold_tiles;
+        if let Some(e) = self.front.as_mut().filter(|e| indexed(e)) {
             let before = counts.tiles;
-            p.paint(
-                gpu,
-                enc,
-                e,
-                &self.pages,
-                life,
-                self.records.as_ref(),
-                world,
-                visible.as_slice(),
-                allowance,
-                self.excluded,
-                top,
-                filtered,
-                &mut counts,
-            )?;
+            p.paint(gpu, enc, e, &self.pages, life, self.records.as_ref(), world,
+                &front_visible, cap - back_owed.min(cap / 2), hold, self.excluded, top, filtered, &mut counts)?;
             budget -= counts.tiles - before;
-            if building {
-                swap = visible.iter().zip(&e.dirty).all(|(v, d)| !(*v && *d));
-            }
+        }
+        let mut swap = false;
+        if let (Some(e), Some(visible)) = (self.back.as_mut(), &back_visible)
+            && indexed(e)
+        {
+            p.paint(gpu, enc, e, &self.pages, life, self.records.as_ref(), world,
+                visible, budget, false, self.excluded, top, filtered, &mut counts)?;
+            swap = ready(e) && e.owed(visible) == 0;
         }
         if swap {
             self.front = self.back.take();
         }
         let front = self.front.as_ref().unwrap();
         let mut frame = front.frame.clone();
-        let visible = front.visible(view, dims, life.wrap_z);
+        let visible = if swap { back_visible.unwrap() } else { front_visible };
         let rows: Vec<_> = visible
             .chunks(front.row as usize)
             .map(|row| row.iter().any(|&x| x))
@@ -414,9 +434,8 @@ impl Cache {
             .map(|x| visible[x..].iter().step_by(front.row as usize).any(|&v| v))
             .collect();
         frame.receiver_axes = Some((columns, rows));
-        self.pending = front.next_page.is_some()
-            || self.back.is_some()
-            || visible.iter().zip(&front.dirty).any(|(v, d)| *v && *d);
+        frame.still_plants = true;
+        self.pending = !ready(front) || self.back.is_some() || front.owed(&visible) > 0;
         counts.swapped = swap;
         if filtered {
             frame.mode = 4;
@@ -438,7 +457,24 @@ pub(crate) struct Counts {
     pub clears: usize,
 }
 
+/// Claim entries a caster draw instance covers.
+const CELLS_PER_BLOCK: u32 = 32;
+/// Corners of a stopping cell's sun-facing faces: the top's four and three lower ones.
+const CORNERS_PER_CELL: u32 = 7;
+/// Triangles a stopping cell casts: its top and the two sides turned to the sun.
+pub(crate) const TRIANGLES_PER_CELL: u32 = 6;
+
+/// The faces of [`CELLS_PER_BLOCK`] cells over their shared corners (`cachedPlant`): top
+/// 0-1-2-3, the x side 1-4-5-2 and the z side 3-2-5-6.
+fn caster_indices() -> Vec<u16> {
+    const FACES: [u16; 18] = [0, 1, 2, 0, 2, 3, 1, 4, 5, 1, 5, 2, 3, 2, 5, 3, 5, 6];
+    (0..CELLS_PER_BLOCK as u16)
+        .flat_map(|c| FACES.map(|k| k + c * CORNERS_PER_CELL as u16))
+        .collect()
+}
+
 struct Pipes {
+    indices: wgpu::Buffer,
     draw: wgpu::RenderPipeline,
     clear: wgpu::RenderPipeline,
     data: wgpu::BindGroupLayout,
@@ -506,7 +542,14 @@ impl Pipes {
                 },
             )
         };
+        use wgpu::util::DeviceExt;
+        let indices = gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("plant caster faces"),
+            contents: bytemuck::cast_slice(&caster_indices()),
+            usage: wgpu::BufferUsages::INDEX,
+        });
         Ok(Self {
+            indices,
             draw: build(false),
             clear: build(true),
             data,
@@ -525,6 +568,7 @@ impl Pipes {
         world: &wgpu::BindGroup,
         visible: &[bool],
         budget: usize,
+        hold: bool,
         excluded: u32,
         top: i32,
         filtered: bool,
@@ -539,16 +583,21 @@ impl Pipes {
             if !visible[i] || !e.dirty[i] {
                 continue;
             }
-            if !e.blank[i] {
+            // Past the budget a held tile keeps its last depths (a removed caster lingers
+            // until the repaint) rather than losing every caster's shadow at once.
+            let painted = draws.len() < budget;
+            if !e.blank[i] && (painted || !hold) {
                 clear.push(i);
                 e.blank[i] = true;
             }
-            if draws.len() >= budget {
+            if !painted {
                 continue;
             }
             let start = blocks.len() as u32;
             for &(brick, x, z) in &e.tiles[i] {
-                for first in (0..pages[&brick]).step_by(32) {
+                // A removed page whose edit is still queued has nothing left to draw.
+                let n = pages.get(&brick).copied().unwrap_or(0);
+                for first in (0..n).step_by(CELLS_PER_BLOCK as usize) {
                     blocks.push([brick as i32, first as i32, x, z]);
                 }
             }
@@ -628,10 +677,12 @@ impl Pipes {
             pass.set_bind_group(1, &group, &[]);
             pass.set_immediates(0, bytemuck::cast_slice(&u));
             pass.set_vertex_buffer(0, jobs.slice(..));
+            pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint16);
+            let n = CELLS_PER_BLOCK * TRIANGLES_PER_CELL * 3;
             for (i, range) in draws {
                 if !range.is_empty() {
                     scissor(&mut pass, i);
-                    pass.draw(0..32 * 6, range);
+                    pass.draw_indexed(0..n, 0, range);
                 }
             }
         }

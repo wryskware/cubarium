@@ -706,3 +706,6 @@ fn flooding_every_column_leaves_settled_plant_depths_current() {
     map.expect(10.5, 10.5, 0.);
     f.rig.no_errors();
 }
+
+#[path = "shadow_hold.rs"]
+mod shadow_hold;

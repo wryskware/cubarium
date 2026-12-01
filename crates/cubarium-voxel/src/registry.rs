@@ -1579,6 +1579,8 @@ pub struct ShadeCapConfig {
     pub shadow_tiles_per_frame: u32,
     pub shadow_drift_texels: f32,
     pub shadow_ground_mask: u32,
+    /// A dirty cached plant tile keeps its last depths until it is repainted (false: cleared at once).
+    pub shadow_hold_tiles: bool,
 
 }
 
@@ -1609,6 +1611,7 @@ impl Default for ShadeCapConfig {
             shadow_tiles_per_frame: 8,
             shadow_drift_texels: 4.0,
             shadow_ground_mask: 20,
+            shadow_hold_tiles: false,
 
         }
     }
@@ -1640,6 +1643,8 @@ pub fn shade_cap() -> &'static Registry {
             "maximum projected displacement at world height before starting the next plant map"),
         Row::new("light.shadow_ground_mask", "species bits", Range::nonneg(),
             "species omitted from cached sun casters (springturf and velvetpad by default)"),
+        Row::new("light.shadow_hold_tiles", "bool", Range::fraction(),
+            "a dirty cached plant tile keeps its last depths until repainted (a removed caster lingers); false clears it at once (a hole until repainted)"),
         Row::new("light.figure_sun_per_cube", "bool", Range::fraction(),
             "free camera: share one direct-sun sample across each animal body cube"),
     ], Vec::new(), Vec::new()))
@@ -1714,6 +1719,7 @@ mod shade_cap_tests {
             shadow_tiles_per_frame: 5,
             shadow_drift_texels: 2.5,
             shadow_ground_mask: 4,
+            shadow_hold_tiles: true,
         };
         let value = to_value(&cfg).unwrap();
         let copy: ShadeCapConfig = from_value(value).unwrap();
@@ -1723,7 +1729,8 @@ mod shade_cap_tests {
         let table = shade_cap();
         table.check(&copy).unwrap();
         let dump = table.dump(&copy).unwrap();
-        assert_eq!(dump.len(), 12);
+        assert_eq!(dump.len(), 13);
+        assert!(dump.iter().any(|d| d.path == "light.shadow_hold_tiles" && d.value == "true"));
         for (key,value) in [("shadow_growth_steps","7"),("shadow_index_pages_per_frame","72"),
             ("shadow_tile_texels","64"),("shadow_tiles_per_frame","5"),("shadow_drift_texels","2.5"),
             ("shadow_ground_mask","4")] {

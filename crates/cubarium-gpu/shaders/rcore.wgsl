@@ -200,13 +200,43 @@ fn rxHeight(t: vec2<i32>, mw: i32) -> f32 {
     return f32(v) / 65535.0 * rxF(20);
 }
 
-// One nearest height from this frame's raster. The same y=0 projection draws all casters.
+// The face a sun ask stands on: `p` on the boundary of open cell `cell`, the face's outward
+// normal; zero where that is not clear (near an edge, or a point lifted off its face).
+fn rxFaceNormal(p: vec3<f32>, cell: vec3<i32>) -> vec3<f32> {
+    let d = p - (vec3<f32>(cell) + 0.5);
+    let a = abs(d);
+    let m = max(a.x, max(a.y, a.z));
+    let second = a.x + a.y + a.z - m - min(a.x, min(a.y, a.z));
+    var n = vec3(0.0);
+    if (m >= 0.485 && second < m - 0.005) {
+        if (a.x == m) { n.x = -sign(d.x); } else if (a.y == m) { n.y = -sign(d.y); } else { n.z = -sign(d.z); }
+    }
+    return n;
+}
+
+// How far above the receiver a map texel `dq` voxels from the receiver's own (along the
+// map's axes) must reach to shade it: the height bias plus how far the receiver's own face
+// rises toward that texel (exact for the face's plane, so a face never shades itself and a
+// floor keeps its contact), or `fixed` where the face is not known.
+fn rxLift(n: vec3<f32>, dq: vec2<f32>, fixed: f32) -> f32 {
+    let ns = n.x * rxF(12) + n.y + n.z * rxF(13);
+    var lift = fixed;
+    if (ns > 1e-3) { lift = rxF(19) + max(0.0, -(n.x * dq.x + n.z * dq.y) / ns); }
+    return lift;
+}
+
+// One nearest height (or four, filtered) from this frame's raster. The same y=0 projection
+// draws all casters. `p` stands on a face of open cell `cell`.
 var<private> RC_PLANT_CENTRE: vec3<f32>;
 var<private> RC_PLANT_BOX: vec4<f32>;
-fn rcRasterSun(receiver: vec3<f32>) -> f32 {
+fn rcRasterSun(receiver: vec3<f32>, cell: vec3<i32>) -> f32 {
     if (rcExtra[0] == 0u) { return 1.0; }
-    var p = receiver;
-    if (RC_PLANT_BOX.w != 0.0) { p = RC_PLANT_BOX.xyz + (receiver - RC_PLANT_CENTRE) * RC_PLANT_BOX.w; }
+    var n = rxFaceNormal(receiver, cell);
+    if (any(RC_FINE_SHIFT != vec3(0.0))) { n = vec3(0.0); }
+    var p = receiver + RC_FINE_SHIFT;
+    // Swaying casters (the full raster) shade a plant face where it is drawn; the cached
+    // map's casters stand still, as its receivers then do (`rcExtra[25]`).
+    if (RC_PLANT_BOX.w != 0.0 && rcExtra[25] == 0u) { p = RC_PLANT_BOX.xyz + (p - RC_PLANT_CENTRE) * RC_PLANT_BOX.w; }
     var q = p.xz - p.y * vec2(rxF(12), rxF(13)) - vec2(rxF(14), rxF(15));
     q.x -= f32(W) * floor(q.x / f32(W));
     if (WRAP_Z) { q.y -= f32(D) * floor(q.y / f32(D)); }
@@ -221,7 +251,8 @@ fn rcRasterSun(receiver: vec3<f32>) -> f32 {
             var tap = base + d;
             tap.x = wrapMod(tap.x, size.x);
             if (WRAP_Z) { tap.y = wrapMod(tap.y, size.y); }
-            if (tap.y >= 0 && tap.y < size.y && rxHeight(tap, size.x) > p.y + rxF(21)) {
+            let dq = (vec2<f32>(base + d) + 0.5 - uv) / vec2(rxF(16), rxF(17));
+            if (tap.y >= 0 && tap.y < size.y && rxHeight(tap, size.x) > p.y + rxLift(n, dq, rxF(21))) {
                 blocked += select(1.-f.x, f.x, d.x == 1) * select(1.-f.y, f.y, d.y == 1);
             }
         }
@@ -229,7 +260,8 @@ fn rcRasterSun(receiver: vec3<f32>) -> f32 {
     }
     let t = vec2<i32>(floor(uv));
     if (any(t < vec2(0)) || any(t >= vec2<i32>(vec2(rcExtra[1], rcExtra[2])))) { return 1.0; }
-    return select(1.0, 0.0, rxHeight(t, i32(rcExtra[1])) > p.y + rxF(19));
+    let dq = (vec2<f32>(t) + 0.5 - uv) / vec2(rxF(16), rxF(17));
+    return select(1.0, 0.0, rxHeight(t, i32(rcExtra[1])) > p.y + rxLift(n, dq, rxF(19)));
 }
 
 // How much of the sun the fine models leave world point `p`: 1 lit, 0 in a model's shadow
@@ -476,11 +508,11 @@ fn rcSun(p: vec3<f32>, cell: vec3<i32>) -> f32 {
     if (!SHADOWS) { return 1.0; }
     let mode = rcExtra[24];
     if (mode == 3u) { return 1.0; }
-    if (mode == 2u || mode == 4u) { return rcRasterSun(p + RC_FINE_SHIFT); }
+    if (mode == 2u || mode == 4u) { return rcRasterSun(p, cell); }
     if (mode == 0u && figureShades(p)) { return 0.0; }
     // MODELS-SHADOW: the fine models' share first (`rcFineSun`).
     var through = 1.0;
-    if (mode == 0u) { through = rcFineSun(p); } else { through = rcRasterSun(p + RC_FINE_SHIFT); }
+    if (mode == 0u) { through = rcFineSun(p); } else { through = rcRasterSun(p, cell); }
     if (through <= 0.0) { return 0.0; }
     let L = u.sunK.xyz;
     let st = vec3<i32>(sign(L));

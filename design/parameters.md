@@ -8461,6 +8461,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `light.one_light_anchor` | "face" | mode (face, texel) | (-inf, inf) | one light: the texel whose light a pixel takes on its most-covered sun-facing face: its central texel (face) or the texel under the pixel's centre (texel) |
 | `light.shadow_drift_texels` | 4.0 | map texels | [0, inf) | maximum projected displacement at world height before starting the next plant map |
 | `light.shadow_ground_mask` | 20 | species bits | [0, inf) | species omitted from cached sun casters (springturf and velvetpad by default) |
+| `light.shadow_hold_tiles` | false | bool | [0, 1] | a dirty cached plant tile keeps its last depths until repainted (a removed caster lingers); false clears it at once (a hole until repainted) |
 | `light.shadow_growth_steps` | 4 | steps | [0, inf) | samples of a cell grow interval for cached fractional coverage (minimum one) |
 | `light.shadow_index_pages_per_frame` | 512 | pages | [0, inf) | maximum source pages indexed per frame for a new sun projection (minimum one) |
 | `light.shadow_tile_texels` | 128 | texels | [0, inf) | cached depth tile width, rounded up to a power of two between 16 and half the map |

@@ -199,6 +199,8 @@ pub struct CoreLook {
     /// A frozen-world headless capture can replay the configured day separately.
     pub capture_day: Option<[f32; 3]>,
     pub shadow_ground_mask: u32,
+    /// A dirty cached plant tile keeps its last depths until it is repainted.
+    pub shadow_hold_tiles: bool,
     /// How the body-cube raster samples direct sun. Fine models have their own raster.
     pub figure_sun: FigureSun,
 }
@@ -346,6 +348,7 @@ impl Default for CoreLook {
             shadow_drift_texels: 4.,
             capture_day: None,
             shadow_ground_mask: 20,
+            shadow_hold_tiles: false,
             figure_sun: FigureSun::March,
         }
     }
@@ -1714,12 +1717,13 @@ impl RenderCore {
         if regions.is_empty() {
             return Ok(Some(0.0));
         }
+        self.terrain_moved(terrain);
         let mut encoder = gpu.encoder("core bricks");
         let timing = self.brick_timing.begin(gpu, 2);
         if let Some(t) = &timing {
             t.stamp(&mut encoder, 0);
         }
-        self.encode_patch(gpu, &mut encoder, regions, terrain);
+        self.encode_patch(gpu, &mut encoder, regions);
         if let Some(t) = timing {
             t.stamp(&mut encoder, 1);
             self.brick_timing.finish(&mut encoder, t);
@@ -1736,17 +1740,8 @@ impl RenderCore {
     /// Record the rebuild of each region's level-1 bricks, then the level-2 bricks over them,
     /// into `encoder` (the region table is written on the queue, so it lands before the
     /// encoder's next submission).
-    fn encode_patch(&self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, regions: &[((u32, u32, u32), (u32, u32, u32))], terrain: TerrainChange<'_>) {
-        // SKY-CUT: the slicer's fan follows the terrain (here, so the waited patch and the
-        // frame's own record_tiles both mark it): all of it for a change of unknown extent,
-        // the cones over the changed boxes alone when the caller knows them (DIG-PATH).
-        if !regions.is_empty() {
-            match terrain {
-                TerrainChange::Unknown => self.sky_cut.invalidate(),
-                TerrainChange::None => {}
-                TerrainChange::Cells(boxes) => self.sky_cut.invalidate_cells(boxes),
-            }
-        }
+    fn encode_patch(&self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, regions: &[((u32, u32, u32), (u32, u32, u32))]) {
+        // What follows the terrain is told by the callers ([`Self::terrain_moved`]).
         let (w, h, d) = self.world_size;
         let mut bytes = vec![0u8; REGION_STRIDE as usize * 2 * regions.len()];
         let put = |bytes: &mut [u8], slot: usize, origin: (u32, u32, u32), count: (u32, u32, u32)| {
@@ -2517,7 +2512,7 @@ impl RenderCore {
 
     pub fn sync_shadow_feed(&mut self, feed: &super::life_feed::LifeFeed, look: CoreLook) {
         if let SunPath::Cached { include_ground, filtered } = look.sun {
-            self.shadow_cache.get_or_insert_with(Default::default).sync(feed,self.world_size,
+            self.shadow_cache.get_or_insert_with(Default::default).sync(feed,
                 if include_ground { 0 } else { look.shadow_ground_mask }, filtered);
         } else {
             self.shadow_cache = None;
@@ -2920,11 +2915,16 @@ impl RenderCore {
             let (active,map,counts) = self.shadow_cache.get_or_insert_with(Default::default)
                 .update(gpu,encoder,renderer,world,&self.life,view,r,look,top)?;
             if std::env::var_os("CUBARIUM_SHADOW_COUNTS").is_some() {
-                eprintln!("shadow_tiles tiles={} candidates={} clears={} copies_bytes={} swap={} indexed_pages={}", counts.tiles,
-                    counts.blocks*32, counts.clears, u64::from(r.side).pow(2)*4,u8::from(counts.swapped),counts.indexed);
+                eprintln!("shadow_tiles tiles={} candidates={} caster_triangles={} clears={} copies_bytes={} swap={} indexed_pages={}", counts.tiles,
+                    counts.blocks*32, counts.blocks as u64 * 32 * u64::from(life::shadow_tiles::TRIANGLES_PER_CELL), counts.clears,
+                    u64::from(r.side).pow(2)*4,u8::from(counts.swapped),counts.indexed);
             }
             raster = Some(active);
             cached = Some(map);
+        } else if let Some(c) = &mut self.shadow_cache {
+            // Nothing is owed while the map is not read (night, or another sun path): what
+            // is dirty stays dirty and is repainted when the sun returns.
+            c.pending = false;
         }
         let mut window = raster.as_ref().and_then(|r| r.window);
         if look.life && let Some(f) = &mut self.fine {
@@ -2935,7 +2935,8 @@ impl RenderCore {
         }
         let casting = self.life.fine.as_ref().filter(|_| window.is_some()).map_or(&[][..], |f| f.casting_plants.as_slice());
         let side = raster.as_ref().map_or(fine_sun::MAP, |r| r.side);
-        self.fine_sun.write(gpu, window, casting, raster.as_ref().map_or(0, |r| r.mode), side);
+        self.fine_sun.write(gpu, window, casting, raster.as_ref().map_or(0, |r| r.mode), side,
+            raster.as_ref().is_some_and(|r| r.still_plants));
         self.fine_sun.resize_map(gpu, side);
         if let Some(r) = &raster && r.window.is_some() {
             if self.raster_sun.is_none() {
@@ -3446,12 +3447,14 @@ impl RenderCore {
                     if let Some(t) = tiles {
                         self.water_layer.mark_tiles(t);
                     }
+                    self.terrain_moved(terrain);
                 }
-                self.encode_patch(gpu, encoder, &regions, terrain)
+                self.encode_patch(gpu, encoder, &regions)
             }
             None => {
                 self.water_layer.mark_stale();
-                self.encode_patch(gpu, encoder, &all, terrain)
+                self.terrain_moved(terrain);
+                self.encode_patch(gpu, encoder, &all)
             }
         }
     }
@@ -3462,16 +3465,29 @@ impl RenderCore {
     /// GPU world's own hierarchy pass rebuilds them (`WorldFeed::record_hierarchy`, over
     /// [`Self::bricks`]), and the meshes are the pack thread's.
     pub fn feed_columns(&mut self, water: Option<&[TileBox]>, terrain: TerrainChange<'_>) {
-        if !matches!(terrain,TerrainChange::None | TerrainChange::Cells([])) && let Some(c) = &mut self.shadow_cache { c.invalidate(terrain, self.world_size, self.wrap_z); }
         match water {
             None => self.water_layer.mark_stale(),
             Some([]) => {}
             Some(tiles) => self.water_layer.mark_tiles(tiles),
         }
+        self.terrain_moved(terrain);
+    }
+
+    /// **The one place a terrain change reaches what follows the terrain**: the slicer's sky
+    /// fan (SKY-CUT, DIG-PATH) and the cached sun map's plant casters, whose burial reads the
+    /// cells (a dig can uncover a plant). Every path that changes the cells calls it: a waited
+    /// patch ([`Self::patch`]), a recorded one ([`Self::record_tiles_typed`]) and the GPU
+    /// world's columns ([`Self::feed_columns`]).
+    fn terrain_moved(&mut self, terrain: TerrainChange<'_>) {
         match terrain {
             TerrainChange::Unknown => self.sky_cut.invalidate(),
             TerrainChange::None => {}
             TerrainChange::Cells(boxes) => self.sky_cut.invalidate_cells(boxes),
+        }
+        if !matches!(terrain, TerrainChange::None | TerrainChange::Cells([]))
+            && let Some(c) = &mut self.shadow_cache
+        {
+            c.invalidate(terrain, self.world_size, self.wrap_z);
         }
     }
 

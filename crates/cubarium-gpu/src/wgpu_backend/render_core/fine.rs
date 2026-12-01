@@ -949,13 +949,35 @@ impl FinePass {
             if in_laps.is_empty() {
                 // MODELS-SHADOW: out of sight, a still model whose shadow reaches the view casts
                 // at the level it would show (a rigged or swaying one casts once in sight).
-                if shadow_seen && bone_span.is_none() && posed.is_none() && sway[2] < 0.5 && alpha > 0.0 {
+                // The rasterised sun map culls casters by where their shadow can fall alone:
+                // there an animal out of sight casts in its pose too, and its body cubes
+                // (`hidden`) do not cast beside it.
+                let still = bone_span.is_none() && posed.is_none() && sway[2] < 0.5;
+                if shadow_seen && (still || raster.is_some()) && alpha > 0.0 {
                     let lm = &self.scene.models[inst.model];
                     let level = LodState::new(ideal, lm.levels.len().min(255) as u8).level();
                     if lm.levels.get(level as usize).is_some_and(|l| !l.faces.is_empty()) {
+                        let rows = match (bone_span, posed) {
+                            _ if still => None,
+                            (Some((first, n)), None) if lm.rigged => frame.bones.get(first as usize..(first + n) as usize),
+                            (_, Some((first, n))) => self.poses.get(first as usize..(first + n) as usize),
+                            _ => None,
+                        };
+                        let bone_base = match rows {
+                            Some(rows) if bones.len() + rows.len() <= MAX_FINE_BONES => {
+                                let at = bones.len() as i32;
+                                bones.extend_from_slice(rows);
+                                at
+                            }
+                            _ => -1,
+                        };
                         let c = world_of(lm);
-                        casts.push(((inst.model, level), entry_of(lm, level, pos, axes, sway, -1, 0, pal_of[inst.model], 0, [0.0, 0.0, 0.0, alpha.clamp(0.0, 1.0)]), c, lm.radius + 1.0));
+                        let r = lm.radius + if still { 1.0 } else { CULL_MARGIN };
+                        casts.push(((inst.model, level), entry_of(lm, level, pos, axes, sway, bone_base, 0, pal_of[inst.model], 0, [0.0, 0.0, 0.0, alpha.clamp(0.0, 1.0)]), c, r));
                         casters += 1;
+                        if raster.is_some() && frame_index >= 0 {
+                            hidden[frame_index as usize] = true;
+                        }
                     }
                 }
                 // Out of sight it takes the style and the model asked for at once.

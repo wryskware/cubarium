@@ -783,6 +783,7 @@ pub struct LightConfig {
     pub shadow_tiles_per_frame: u32,
     pub shadow_drift_texels: f32,
     pub shadow_ground_mask: u32,
+    pub shadow_hold_tiles: bool,
 
     /// `0` (or `1`): the light is smooth, sky x AO x canopy, the glow and the sun applied as
     /// continuous values (the default; Wrysk, 2026-09-24). `2` or more: the ambient is
@@ -1034,6 +1035,7 @@ impl Default for LightConfig {
             shadow_tiles_per_frame: cubarium_voxel::registry::ShadeCapConfig::default().shadow_tiles_per_frame,
             shadow_drift_texels: cubarium_voxel::registry::ShadeCapConfig::default().shadow_drift_texels,
             shadow_ground_mask: cubarium_voxel::registry::ShadeCapConfig::default().shadow_ground_mask,
+            shadow_hold_tiles: cubarium_voxel::registry::ShadeCapConfig::default().shadow_hold_tiles,
 
             levels: 0,
             ambient_gain: 1.4,
