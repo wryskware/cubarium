@@ -1165,8 +1165,16 @@ fn copy_ground_sites(out: &mut Vec<Ground>, flora: FloraView<'_>, touched: Optio
                 let (mut shifts, mut copied) = (Vec::new(), 0);
                 let (mut li, mut oi) = (seek_site(live, 0, run[0]), 0);
                 for &site in run {
-                    li = seek_site(live, li, site);
-                    oi = seek_site(out, oi, site);
+                    let next = seek_site(live, li, site);
+                    // Between insertions and removals both cursors move the
+                    // same distance. Confirm the key before using that slot.
+                    let guess = oi + (next - li);
+                    oi = if out.get(guess).is_some_and(|g| g.site == site) {
+                        guess
+                    } else {
+                        seek_site(out, oi, site)
+                    };
+                    li = next;
                     let here = li < live.len() && live[li].site == site;
                     let held = oi < out.len() && out[oi].site == site;
                     match (held, here) {

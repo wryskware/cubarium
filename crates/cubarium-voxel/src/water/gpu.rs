@@ -788,12 +788,24 @@ impl Fills {
                         band.1.push(slice);
                     }
                 }
+                let power_of_two = plane.is_power_of_two();
+                let column = |i: usize| if power_of_two { i & (plane - 1) } else { i % plane };
+                let row_shift = plane.trailing_zeros();
                 if let Self::Cells(pairs) = self {
                     // Compact emits entire workgroup runs together. Assign their slices
                     // without copying the cell payload again when partitioning the bands.
-                    let band_of = |pair: &[u32; 2]| (pair[0] as usize % plane) / width;
-                    for run in pairs.chunk_by(|a, b| band_of(a) == band_of(b)) {
-                        bands[band_of(&run[0])].2.push(run);
+                    let mut rest = pairs.as_slice();
+                    while let Some(&[i, _]) = rest.first() {
+                        let band = column(i as usize) / width;
+                        let first = band * width;
+                        // One band division per run. An out-of-order column below
+                        // this band wraps to a distance greater than its width.
+                        let len = rest[1..].iter()
+                            .take_while(|p| column(p[0] as usize).wrapping_sub(first) < width)
+                            .count() + 1;
+                        let (run, tail) = rest.split_at(len);
+                        bands[band].2.push(run);
+                        rest = tail;
                     }
                 }
                 let count: isize = cubarium_rules::water::host::pool(threads).install(|| {
@@ -815,7 +827,8 @@ impl Fills {
                             Self::Cells(_) => {
                                 for &[i, u] in changes.into_iter().flatten() {
                                     let i = i as usize;
-                                    let (y, col) = (i / plane, i % plane);
+                                    let y = if power_of_two { i >> row_shift } else { i / plane };
+                                    let col = column(i);
                                     put(&mut rows[y][col - first], y, col, u);
                                 }
                             }
