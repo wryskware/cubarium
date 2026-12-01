@@ -22,6 +22,12 @@ twice the size. Writes into OUT_DIR:
     vine-<name>.glb             the close wall of each column (rock and vine as two objects)
     vine-counts.json            cubes and drawn faces per covered face, by level
     panels/                     every panel on its own
+
+    python3 art/gen/tools/vine_fine_mock.py --mix OUT_DIR
+
+The second round (see "round 2: the mixes" below): billow clumps growing on a runner tree,
+after Wrysk's words on the first sheet. Writes vine-mix-sheet.png, one vine-<column>.glb per
+column, vine-mix-counts.json and panels/ into OUT_DIR, in about 10 seconds.
 """
 
 from __future__ import annotations
@@ -253,13 +259,16 @@ class Scene:
                 f.spur = phase
                 free.remove(f)
 
-    def state(self, dormant=False, full=False):
+    def state(self, dormant=False, full=False, uniform=None):
         """Set the wall's state: as grown, dormant (leafless; flowers and buds stop, fruit
-        hangs on), or every face full with no spur (the cost ceiling)."""
+        hangs on), every face full with no spur (the cost ceiling), or one leafiness on
+        every face with the wall's own spurs (`uniform`; 0 is dormant)."""
+        if uniform is not None and uniform <= 0:
+            dormant, uniform = True, None
         for f in self.covered:
             if not hasattr(f, "L0"):
                 f.L0, f.spur0 = f.L, f.spur
-            f.L = 0.0 if dormant else 1.0 if full else f.L0
+            f.L = 0.0 if dormant else 1.0 if full else f.L0 if uniform is None else uniform
             f.spur = (f.spur0 if f.spur0 == "fruit" else "bare") if dormant else "bare" if full else f.spur0
 
 
@@ -872,11 +881,12 @@ def stamp(a, b):
 STAMPS = {"front": stamp(EX, EY), "side": stamp(EZ, EY), "top": stamp(EX, EZ)}
 
 
-def tones():
+def tones(pal=None):
+    pal = pal or PAL
     out = {}
     for name, k in TONE.items():
-        t = np.zeros((len(PAL), 3), np.uint8)
-        for i, (_, rgb) in enumerate(PAL):
+        t = np.zeros((len(pal), 3), np.uint8)
+        for i, (_, rgb) in enumerate(pal):
             c = ((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255)
             t[i] = [round(c[a] + (INK[a] - c[a]) * k) for a in range(3)]
         out[name] = t
@@ -886,9 +896,10 @@ def tones():
 TONES = tones()
 
 
-def render(occ: np.ndarray) -> Image.Image:
+def render(occ: np.ndarray, tone_table=None) -> Image.Image:
     """Orthographic, from the front right and above: every cell's front (+z), side (+x)
     and top (+y) face that has no cell before it, painted back to front."""
+    tone_table = tone_table or TONES
     X, Y, Z = occ.shape
     W, H = X * EX[0] - Z * EZ[0], Y * -EY[1] + X * EX[1] + Z * EZ[1]
     ox, oy = -Z * EZ[0], Y * -EY[1]
@@ -916,16 +927,16 @@ def render(occ: np.ndarray) -> Image.Image:
                 continue
             st = STAMPS[name]
             ix = (py[sel, None] + st[None, :, 1]) * W + px[sel, None] + st[None, :, 0]
-            flat[ix.ravel()] = np.repeat(TONES[name][col[sel]], len(st), axis=0)
+            flat[ix.ravel()] = np.repeat(tone_table[name][col[sel]], len(st), axis=0)
     return Image.fromarray(img)
 
 
-def picture(rock, grid, size):
+def picture(rock, grid, size, tone_table=None):
     occ = rock.copy()
     if grid is not None:
         up = np.kron(grid, np.ones((size,) * 3, np.uint8)) if size > 1 else grid
         occ = np.where(up > 0, up, occ)
-    return render(occ)
+    return render(occ, tone_table)
 
 
 # ------------------------------------------------------------------ models (.glb)
@@ -1165,5 +1176,665 @@ def main():
     print("sheet", sheet.size)
 
 
+# ------------------------------------------------------------------ round 2: the mixes
+#
+# Wrysk on the first sheet (2026-12-01): "i mean i actually like the billow mat a lot. 1 is
+# good too if we were mixing. definitely the bare vines should be either 1 or 2. 2 is kinda
+# more visible". So: billow clumps for leaves, a runner tree (candidate 2's or 1's) leafless,
+# candidate 1's scales as a possible fringe. `--mix OUT_DIR` draws those combinations.
+#
+# Every mix is authored at 1/8 voxel. The billow's clumps stay 1/4-voxel cubes, written as
+# 2 x 2 x 2 blocks on the even cells of the 1/8 grid, so the 1/4 level of the chain gives
+# them back unchanged; runners, twigs, scales, flowers and fruit are single 1/8 cubes.
+
+
+def skeleton_tracery(cv: Canvas):
+    """Candidate 2's leafless tree, cube for cube (checked against `build_tracery` in
+    `main_mix`): thick-rooted runners, a side twig or two per face, the bare stalks of about
+    60 % of its leaf places. Returns per face the leaf places as buds (i, j, eagerness) and
+    the runner and twig cells."""
+    run = draw_runners(cv, thick=True)
+    out = {}
+    for f in cv.sc.covered:
+        node, paths = run[f.id]
+        paths = list(paths)
+        for t in range(1 + (0 if f.child_sides else 1)):
+            hs = h32(f.id, 32, t)
+            target = ([1, 6][hs & 1] + (hs >> 2) % 2 - (hs & 1), [1, 6][hs >> 1 & 1] + (hs >> 3) % 2 - (hs >> 1 & 1))
+            tw = line4(node, target)
+            for i, j in tw[1:]:
+                cv.put(f, i, j, 0, C["runner"], over=False)
+            paths.append(tw)
+        buds = []
+        for pi, p in enumerate(paths):
+            gap = 4 + h32(f.id, pi, 33) % 2
+            for n in range(1 + h32(f.id, pi, 34) % 3, len(p), gap):
+                i, j = p[n]
+                q = p[n + 1] if n + 1 < len(p) else p[n - 1]
+                di, dj = abs(q[0] - i), abs(q[1] - j)
+                hs = h32(f.id, pi, n, 35)
+                side = 1 if (n // gap + hs) % 2 else -1
+                away = (dj * side, di * side)
+                if f.side_face and away[1] > 0:
+                    away = (0, -1)
+                reach = 1 + (hs >> 3) % 2
+                if hs % 5 < 3:
+                    for m in range(1, reach + 1):
+                        cv.put(f, i + away[0] * m, j + away[1] * m, 0, C["runner"], over=False)
+                buds.append((i + away[0] * (reach + 1), j + away[1] * (reach + 1), 1.0 - h01(f.id, pi, n, 36)))
+        out[f.id] = dict(buds=buds, cells=[c for p in paths for c in p])
+    return out
+
+
+def skeleton_shingle(cv: Canvas):
+    """Candidate 1's leafless tree, cube for cube: runners one cube wide, a bare twig of 1
+    or 2 cubes off about every third runner cube. The twig ends are the buds, and the
+    face's node is one too (a face may have no twig; with the node, a face has about as
+    many buds as candidate 2's tree gives it, so A and B carry the same amount of leaf)."""
+    run = draw_runners(cv)
+    twigs(cv, run)
+    out = {}
+    for f in cv.sc.covered:
+        node = run[f.id][0]
+        buds = [(node[0], node[1], h01(f.id, 23))]
+        for p in run[f.id][1]:
+            for n in range(1, len(p) - 1):
+                hs = h32(f.id, p[n][0], p[n][1], 21)
+                if hs % 3:
+                    continue
+                di, dj = p[n + 1][0] - p[n][0], p[n + 1][1] - p[n][1]
+                side = 1 if hs & 4 else -1
+                m = 1 + (hs >> 4) % 2
+                buds.append((p[n][0] - dj * side * m, p[n][1] + di * side * m, h01(f.id, p[n][0], p[n][1], 22)))
+        out[f.id] = dict(buds=buds, cells=[c for p in run[f.id][1] for c in p])
+    return out
+
+
+EDGE_SPILL = 1  # quarter-voxel cells of mat allowed past a covered face's edge onto bare rock
+
+
+def clump_depth(f: Face, i, j, pk, u0, v0, buds, runs):
+    """Depth of the leaf mat, in quarter-voxel cubes (a float before rounding), at the point
+    (i, j) of a face, in quarter-voxel cells. Round 1's billow height field, limited by
+    domes that grow from the buds on the runners as leafiness rises:
+
+    - every bud carries a dome of radius (0.3 + L + 0.8 L^2) x (0.4 + 1.1 x its eagerness)
+      cells, 0.7 deep at its rim and 1.2 deeper per cell inward;
+    - above leafiness 0.6 the runner itself carries a low dome, radius 3 (L - 0.6);
+    - at leafiness 0.9 the whole face closes over;
+    - the depth is the lower of the dome and the billow field, the field being round 1's
+      (0.45 + 4 x noise + wobble) times min(1, 0.5 + 0.7 L), so a young clump is already a
+      lump and not a film, and at leafiness 1 the field is round 1's exactly."""
+    a, b = (i + 0.5) / 4, (j + 0.5) / 4
+    inside = 0 <= a <= 1 and 0 <= b <= 1
+    L = lsm(f, a, b)
+    if L <= 0.02:
+        return 0.0, L
+    cx, cy = i + 0.5, j + 0.5
+    grow = 0.3 + L + 0.8 * L * L
+    dome = -1.0
+    for bx, by, e in buds:
+        r = grow * (0.4 + 1.1 * e)
+        d = math.hypot(cx - bx, cy - by)
+        if d < r:
+            dome = max(dome, (r - d) * 1.2 + 0.7)
+    rr = (L - 0.6) * 3
+    if rr > 0:
+        for rx, ry in runs:
+            d = math.hypot(cx - rx, cy - ry)
+            if d < rr:
+                dome = max(dome, (rr - d) * 1.2 + 0.7)
+    if inside and L >= 0.9:
+        dome = 3.0
+    if dome < 0:
+        return 0.0, L
+    qi, qj = math.floor(i), math.floor(j)
+    u, v = u0 + i, v0 + j
+    n = 0.62 * vnoise(pk, u, v, 5.3) + 0.38 * vnoise(pk + 1, u, v, 2.3)
+    field = min(1.0, 0.5 + 0.7 * L) * (0.45 + 4.0 * n + (h01(pk, u0 + qi, v0 + qj, 7) - 0.5) * 0.6)
+    return min(dome, field), L
+
+
+def edge_rule(f: Face, i, j, pk, u, v, depth):
+    """The cover's edge wanders instead of following the face grid. Toward a neighbour the
+    simulation has bare (or no face at all): a slow noise along the wall decides whether the
+    mat stops one cell short of the face edge, ends on it one cube deep, or spills one cell
+    past it one cube deep; the next cell in is at most two or three deep. Never more than
+    EDGE_SPILL cell past the edge."""
+    w = vnoise(pk + 31, u, v, 2.3) * 0.7 + h01(pk, u, v, 32) * 0.3
+    for side, out, de in ((LEFT, i < 0, i), (RIGHT, i > 3, 3 - i), (DOWN, j < 0, j), (UP, j > 3, 3 - j)):
+        g = f.nb[side]
+        if g is not None and g.covered:
+            if out and g.d != f.d:
+                depth = min(depth, 2)  # round a corner onto another covered face
+            continue
+        if out:
+            depth = min(depth, 1) if w > 0.55 else 0
+        elif de == 0:
+            depth = 0 if w < 0.3 else min(depth, 1 if w < 0.62 else 2)
+        elif de == 1:
+            depth = min(depth, 2 if w < 0.45 else 3)
+    return depth
+
+
+def mix_mat(sc: Scene, skel, tone_by_depth=False) -> Canvas:
+    """The leaf mat of the mixes, on a quarter-voxel canvas: `clump_depth` rounded to 0..3
+    cubes, coloured as round 1's billow, with `edge_rule` at the cover's edges. A face's
+    clumps may reach two cells into a covered neighbour in the same plane and EDGE_SPILL
+    cell past any other edge. Strands hang only free: from a lower edge with no rock face
+    under it in the same plane, and from undersides."""
+    q = Canvas(sc, 4)
+    for f in sc.covered:
+        if f.L <= 0:
+            continue
+        pk, u0, v0 = f.plane(4)
+        buds = [((bi + 0.5) / 2, (bj + 0.5) / 2, e) for bi, bj, e in skel[f.id]["buds"]]
+        runs = [((ci + 0.5) / 2, (cj + 0.5) / 2) for ci, cj in skel[f.id]["cells"]]
+        depth, leaf = {}, {}
+        for i in range(-2, 6):
+            for j in range(-2, 6):
+                oi, oj = max(-i, i - 3, 0), max(-j, j - 3, 0)
+                if oi and oj:
+                    continue
+                if oi or oj:
+                    g = f.nb[(LEFT if i < 0 else RIGHT) if oi else (DOWN if j < 0 else UP)]
+                    reach = 2 if (g is not None and g.covered and g.d == f.d) else EDGE_SPILL
+                    if oi + oj > reach:
+                        continue
+                d, L = clump_depth(f, i, j, pk, u0, v0, buds, runs)
+                d = int(min(3, max(0, round(d))))
+                depth[i, j] = edge_rule(f, i, j, pk, u0 + i, v0 + j, d)
+                leaf[i, j] = L
+        for (i, j), d in depth.items():
+            if not d:
+                continue
+            u, v = u0 + i, v0 + j
+            crest = d == 3 or (d == 2 and all(
+                depth.get((i + a, j + b), 0) < 2 for a, b in ((1, 0), (-1, 0), (0, 1), (0, -1))))
+            body = tone(pk, u, v, leaf[i, j] + (0.25 if d >= 2 else -0.25), 2.6)
+            if tone_by_depth:  # D: a clump is full blue where it is deep, whatever the face's leafiness
+                body = tone(pk, u, v, 1.0 if d >= 2 else 0.35, 2.6)
+            inside = 0 <= i < 4 and 0 <= j < 4
+            for k in range(d):
+                tip = k == d - 1 and crest and h01(pk, u, v, 9) < 0.16
+                q.put(f, i, j, k, C["leaf_tip"] if tip else body, over=inside)
+        mix_strands(q, f)
+    return q
+
+
+def mix_strands(q: Canvas, f: Face):
+    """Round 1's billow strands, growing with leafiness and hanging only in free air."""
+    starts, lens = [], []
+    length = lambda *key: 1 + int(h01(*key) ** 1.5 * 7 * (0.3 + 0.7 * f.L))
+    g = f.nb[DOWN]
+    if f.side_face and (g is None or g.d != f.d) and q.sc.air(f.cell(4, 2, -1, 0), 4):
+        for i in range(4):
+            if h01(f.id, i, 51) < 0.55 and f.L > 0.08 + 0.5 * h01(f.id, i, 56):
+                starts.append((i, -1, h32(f.id, i, 52) % 2))
+                lens.append(length(f.id, i, 53))
+    if f.d == "DN":
+        for i in range(4):
+            for j in range(4):
+                if h01(f.id, i, j, 54) < 0.3 and f.L > 0.08 + 0.5 * h01(f.id, i, j, 57):
+                    starts.append((i, j, 0))
+                    lens.append(length(f.id, i, j, 55) + 1)
+    strands(q, f, starts, lens, False, False)
+
+
+def blit_quarter(cv: Canvas, q: Canvas):
+    """Write a quarter-voxel canvas into a 1/8 canvas as 2 x 2 x 2 blocks; returns the set
+    of 1/8 cells written."""
+    done = set()
+    for (x, y, z), col in q.cells.items():
+        for a in (0, 1):
+            for b in (0, 1):
+                for c in (0, 1):
+                    cv.cells[2 * x + a, 2 * y + b, 2 * z + c] = col
+                    done.add((2 * x + a, 2 * y + b, 2 * z + c))
+    return done
+
+
+def bevel(cv: Canvas, q: Canvas):
+    """Knock the corners off the clumps at 1/8 voxel: of the eight 1/8 cubes of a
+    quarter-voxel leaf cube, drop each whose three outward neighbours (quarter cells, in
+    its own three directions) are all open air. Edges stay square. Nothing is added, so the
+    1/4 level of the chain gets the same cubes back."""
+    sc = cv.sc
+    solid = lambda c: c in q.cells or not sc.air(c, 4)
+    for (x, y, z) in q.cells:
+        for a in (0, 1):
+            for b in (0, 1):
+                for c in (0, 1):
+                    if not (solid((x + 2 * a - 1, y, z)) or solid((x, y + 2 * b - 1, z))
+                            or solid((x, y, z + 2 * c - 1))):
+                        cv.cells.pop((2 * x + a, 2 * y + b, 2 * z + c), None)
+
+
+def fringe_scales(cv: Canvas, skel, mat: set):
+    """Candidate 1's leaf scales, only as a fringe: a scale of candidate 1's grid is drawn
+    where its seed is not under a clump and either (a) lies within 3 cubes of a clump's
+    edge (chance 0.9, 0.6, 0.25 at 1, 2, 3 cubes, times min(1, 0.4 + 1.2 L)), so the mat
+    steps down through leaves to the rock, or (b) lies within 2 cubes of a runner or twig,
+    with chance 0.8 x (1 - |L - 0.5| / 0.35), so runners carry loose leaves only while
+    leafiness is middling. Scale cells under a clump are left to the clump; none lies more
+    than 2 cubes past an edge onto bare rock."""
+    sc = cv.sc
+    for f in sc.covered:
+        if f.L <= 0:
+            continue
+        pk, u0, v0 = f.plane(8)
+        runner = set(skel[f.id]["cells"])
+        under = lambda i, j: f.cell(8, i, j, 0) in mat
+        for gv in range((v0 + 9) // 3, v0 // 3 - 1, -1):
+            off = h32(pk, gv, 1) % 4
+            for gu in range((u0 - off) // 4 - 1, (u0 + 8 - off) // 4 + 2):
+                u = 4 * gu + off + h32(pk, gu, gv, 2) % 3 - 1
+                v = 3 * gv + h32(pk, gu, gv, 3) % 2
+                i, j = u - u0, v - v0
+                if not (0 <= i < 8 and 0 <= j < 8) or under(i, j):
+                    continue
+                L = lsm(f, (i + 0.5) / 8, (j + 0.5) / 8)
+                dm = min((max(abs(a), abs(b)) for a in range(-3, 4) for b in range(-3, 4)
+                          if under(i + a, j + b)), default=None)
+                dr = min((max(abs(a), abs(b)) for a in range(-2, 3) for b in range(-2, 3)
+                          if (i + a, j + b) in runner), default=None)
+                p = 0.0
+                if dm is not None:
+                    p = (0.9, 0.6, 0.25)[dm - 1] * min(1.0, 0.4 + 1.2 * L)
+                if dr is not None:
+                    p = max(p, 0.8 * (1 - abs(L - 0.5) / 0.35))
+                if h01(pk, gu, gv, 5) >= p:
+                    continue
+                hs = h32(pk, gu, gv, 4)
+                w = (3 + hs % 2) if L < 0.5 else (4 + hs % 3)
+                rows = 3 + (hs >> 2) % 2
+                col = tone(pk, u, v, L, 9.0)
+                new = col == C["leaf"] and h01(pk, gu, gv, 6) < 0.06 + 0.26 * L
+                for r in range(rows):
+                    narrow = r == 0 or r == rows - 1
+                    a0, a1 = -(w // 2) + (1 if narrow else 0), w - w // 2 - 1 - (1 if narrow else 0)
+                    for a in range(a0, a1 + 1):
+                        ci, cj = i + a, j - r
+                        if under(ci, cj):
+                            continue
+                        past = 0
+                        for side, e in ((LEFT, -ci), (RIGHT, ci - 7), (DOWN, -cj), (UP, cj - 7)):
+                            g = f.nb[side]
+                            if e > 0 and not (g is not None and g.covered):
+                                past = max(past, e)
+                        if past > 2:
+                            continue
+                        if r:
+                            cv.put(f, ci, cj, 0, col, over=False)
+                        cv.put(f, ci, cj, 1 if r else 0, C["leaf_tip"] if new and r == rows - 1 else col)
+
+
+def accent_fine(cv: Canvas, f: Face, i, j):
+    """The spur at 1/8 voxel, after the dossier (D15): a flower is two or three narrow
+    trumpets fanned downward from a dark stalk, lilac, one cube wide and two long, each
+    ending in a cyan mouth that stands one cube forward; a fruit is a hanging bunch of 7
+    to 9 magenta beads, one cube each, with a cyan seed or two; a bud is a closed violet
+    teardrop with a lilac tip. It sits one cube proud of the deepest leaf under it, on a
+    stalk from the surface."""
+    if f.spur == "bare":
+        return
+    hs = h32(f.id, 41)
+    if f.side_face:
+        k = 1 + max(cv.top(f, i + a, j - h) for a in range(-2, 3) for h in range(5))
+        for kk in range(cv.top(f, i, j) + 1, k):
+            cv.put(f, i, j, kk, C["runner"])
+    else:
+        k = cv.top(f, i, j) + 1
+    put = lambda a, h, o, col: cv.put(f, *hang(f, i, j, k, a, h, o), col)
+    put(0, 0, 0, C["runner"])
+    if f.spur == "flower":
+        s = 1 if hs & 1 else -1
+        put(0, 1, 0, C["runner"])
+        trumpets = [[(0, 2), (0, 3)][: 1 + (hs >> 1) % 2], [(s, 1), (2 * s, 2)]]
+        if hs % 3:
+            trumpets.append([(-s, 1), (-2 * s, 2)])
+        for cells in trumpets:
+            for a, h in cells:
+                put(a, h, 0, C["bell"])
+            a, h = cells[-1]
+            put(a, h + 1, 0, C["leaf_tip"])
+            put(a, h + 1, 1, C["leaf_tip"])
+    elif f.spur == "fruit":
+        s = 1 if hs & 1 else 0
+        for a, h, o in [(0, 1, 0), (1, 1, 0), (-1 + s, 2, 0), (s, 2, 0), (1 + s, 2, 0), (s, 3, 0), (s, 2, 1)]:
+            put(a, h, o, C["bead"])
+        put(1 - s, 1, 1, C["leaf_tip"])
+        if hs & 2:
+            put(s, 3, 1, C["bead"])
+        if hs & 4:
+            put(1 - s, 3, 0, C["bead"])
+        if hs & 8:
+            put(-1 + 2 * s, 2, 1, C["leaf_tip"])
+    else:
+        put(0, 1, 0, C["runner"])
+        put(0, 2, 0, C["bell"])
+
+
+def build_mix(sc: Scene, skeleton, fringe=False, soft=False) -> Canvas:
+    """A mix at 1/8 voxel: the runner tree, the leaf mat over it, the fringe if asked, then
+    the spurs. The tree does not depend on leafiness, so a vine that leafs out and goes
+    bare again shows the same stems."""
+    cv = Canvas(sc, 8)
+    skel = skeleton(cv)
+    q = mix_mat(sc, skel, tone_by_depth=soft)
+    mat = blit_quarter(cv, q)
+    if soft:
+        bevel(cv, q)
+    if fringe:
+        fringe_scales(cv, skel, mat)
+    for f in sc.covered:
+        accent_fine(cv, f, *spur_spot(f, 8, skel[f.id]["cells"]))
+    return cv
+
+
+MIXES = [
+    ("billow-on-runners", "A  BILLOW ON RUNNERS",
+     ["leafless: candidate 2's runner tree, exactly", "1/4 clumps grow from its leaf places; 1/8 flowers"],
+     lambda sc: build_mix(sc, skeleton_tracery)),
+    ("billow-on-shingle-runners", "B  BILLOW ON SHINGLE RUNNERS",
+     ["leafless: candidate 1's runner tree, exactly", "1/4 clumps grow from its twig ends; 1/8 flowers"],
+     lambda sc: build_mix(sc, skeleton_shingle)),
+    ("billow-shingle-fringe", "C  BILLOW WITH SHINGLE FRINGE",
+     ["A, plus candidate 1's 1/8 leaf scales round the", "clumps and along runners at middling leafiness"],
+     lambda sc: build_mix(sc, skeleton_tracery, fringe=True)),
+    ("billow-soft", "D  SOFT BILLOW (my mix)",
+     ["A, with the clumps' corners knocked off at 1/8", "and clumps full blue at any leafiness"],
+     lambda sc: build_mix(sc, skeleton_tracery, soft=True)),
+]
+
+
+# The palette option (one labelled panel pair; a palette change is the owner's call). Every
+# tone is a dossier colour or a mix of two: stems 60 % of the way from the young runner
+# #3A1A7A to the holdfast pad's lilac rim #B99BE6, nodes that lilac, the dark leaf replaced
+# by the full blue, and the full blue moved 35 % toward the tip cyan #42C5F8.
+BRIGHT = {"runner_old": 0x8667BB, "runner": 0x8667BB, "holdfast": 0xB99BE6, "leaf_dark": 0x2B6AD0, "leaf": 0x338ADE}
+LEAFING = (0.0, 0.25, 0.5, 0.75, 1.0)
+
+
+def face_cover(sc: Scene, grid: np.ndarray, size: int) -> float:
+    """Share of a covered face's area hidden by vine seen face-on, at one level: the mean,
+    over covered faces, of the level's columns in the air voxel before the face that hold
+    a cube."""
+    r = F // size
+    total = 0.0
+    for f in sc.covered:
+        n = f.frame["n"]
+        v = (f.x + n[0], f.y + n[1], f.z + n[2])
+        block = grid[v[0] * r:(v[0] + 1) * r, v[1] * r:(v[1] + 1) * r, v[2] * r:(v[2] + 1) * r] > 0
+        total += block.any(axis=[abs(c) for c in n].index(1)).mean()
+    return total / len(sc.covered)
+
+
+def level_rows(sc: Scene, levels):
+    n = len(sc.covered)
+    rows = []
+    for s, g in levels:
+        cubes, faces = counts(g)
+        rows.append(dict(cube=f"1/{F // s}", cubes=cubes, faces=faces, cubes_per_face=round(cubes / n, 1),
+                         faces_per_face=round(faces / n, 1), cover=round(face_cover(sc, g, s), 3)))
+    return rows
+
+
+def wrap(dr, text, f, width):
+    lines, line = [], ""
+    for word in text.split():
+        trial = (line + " " + word).strip()
+        if line and dr.textlength(trial, font=f) > width:
+            lines.append(line)
+            line = word
+        else:
+            line = trial
+    return lines + [line]
+
+
+def main_mix():
+    out = pathlib.Path(sys.argv[1])
+    (out / "panels").mkdir(parents=True, exist_ok=True)
+    sc = Scene()
+    rock = rock_grid()
+    solid = rock > 0
+    n_faces = len(sc.covered)
+
+    # ---- checks: the leafless mixes are candidates 2 and 1 cube for cube (spurs aside),
+    # and the full mat is round 1's billow away from the cover's edges
+    sc.state(dormant=True)
+    for f in sc.covered:
+        f.spur = "bare"
+    for skeleton, ref in ((skeleton_tracery, build_tracery), (skeleton_shingle, build_shingle)):
+        assert build_mix(sc, skeleton).cells == ref(sc, True).cells, skeleton.__name__
+    sc.state(full=True)
+    old = build_billow(sc, False).cells
+    new = mix_mat(sc, skeleton_tracery(Canvas(sc, 8))).cells
+    same = sum(1 for c, col in old.items() if new.get(c) == col)
+    stats = {"covered_faces": n_faces, "columns": {},
+             "full_mat_vs_round_1": dict(round_1_cubes=len(old), mix_cubes=len(new), same_cube_same_colour=same)}
+    print("leafless trees match candidates 2 and 1; full mat:", stats["full_mat_vs_round_1"], flush=True)
+
+    builders = [("billow-round-1", "ROUND 1  BILLOW MAT (unchanged)",
+                 ["the first sheet's candidate 3, for reference", "everything in 1/4-voxel cubes"],
+                 lambda sc: build_billow(sc, all(f.L <= 0 for f in sc.covered)))] + MIXES
+    columns = []
+    for key, title, subs, build in builders:
+        per, col = {}, dict(key=key, title=title, subs=subs)
+        sc.state()
+        cv = build(sc)
+        levels = chain(cv)
+        col["finest"] = F // levels[0][0]
+        col["wall"] = {F // s: picture(rock, g, s) for s, g in levels}
+        per["wall"] = level_rows(sc, levels)
+        write_glb(out / f"vine-{key}.glb",
+                  [("rock", rock_parts()), ("vine", mesh_parts(levels[0][1], VOXEL_M / cv.fc,
+                                                            solid[::levels[0][0], ::levels[0][0], ::levels[0][0]]))])
+        if key == "billow-on-runners":
+            bright = [(name, BRIGHT.get(name, rgb)) for name, rgb in PAL]
+            bt = tones(bright)
+            col["bright_wall"] = picture(rock, levels[0][1], levels[0][0], bt)
+        sc.state(dormant=True)
+        levels = chain(build(sc))
+        col["leafless"] = {F // s: picture(rock, g, s) for s, g in levels}
+        per["leafless"] = level_rows(sc, levels)
+        if key == "billow-on-runners":
+            col["bright_leafless"] = picture(rock, levels[0][1], levels[0][0], bt)
+        sc.state(full=True)
+        per["full"] = level_rows(sc, chain(build(sc)))
+        col["leafing"] = [col["leafless"][col["finest"]]]
+        for L in LEAFING[1:]:
+            sc.state(uniform=L)
+            levels = chain(build(sc))
+            col["leafing"].append(picture(rock, levels[0][1], levels[0][0]))
+            per[f"leafiness {L}"] = level_rows(sc, levels)
+            if L == 0.5:
+                s, g = next(lv for lv in levels if lv[0] == 2)
+                col["leafing_mid"] = picture(rock, g, s)
+        sc.state()
+        stats["columns"][key] = per
+        columns.append(col)
+        print(key, json.dumps([(r["cube"], r["cubes_per_face"], r["faces_per_face"], r["cover"]) for r in per["wall"]]),
+              flush=True)
+    (out / "vine-mix-counts.json").write_text(json.dumps(stats, indent=1))
+
+    # ---- lay the sheet out
+    first = columns[0]["wall"][4]
+    pw, ph = first.size[0] // SS, first.size[1] // SS
+    gut, head, cap = 20, 200, 70
+    hw, hh = (pw - gut) // 2, ph // 2
+    tw = (pw - 2 * 10) // 3
+    th = tw * ph // pw
+    strip = ph // 4 + 44
+    f_big, f_sub, f_row, f_cap, f_txt = font(40), font(27), font(44), font(22), font(27)
+    sheet = Image.new("RGB", (10, 10))
+    dr = ImageDraw.Draw(sheet)
+
+    a = stats["columns"]["billow-on-runners"]
+    r1 = stats["columns"]["billow-round-1"]
+    pct = lambda rows: ", ".join(f"{r['cube']} {round(100 * r['cover'])} %" for r in rows)
+    notes = [
+        ("HOW THE CUBE SIZES SIT TOGETHER",
+         "Every mix is one model authored at 1/8 voxel. Clumps and strands stay 1/4-voxel cubes, written as 2 x 2 x 2 "
+         "blocks on the even cells of the 1/8 grid; runners, twigs, leaf scales, flowers and fruit are single 1/8 cubes. "
+         "At the 1/8 level a runner is half as thick as a clump cube and runs under the clumps. At the 1/4 level the "
+         "clumps come back cube for cube and every 1/8 cube becomes a 1/4 cube, so runners and flowers are as thick as "
+         "the clumps. At 1/2 and at the world voxel all of it is one blocky cover."),
+        ("THE EDGE OF THE COVER",
+         "Toward rock the simulation has bare, the mat stops a cell short, ends one cube deep, or spills past the face "
+         "edge, by a slow noise along the wall. Limit: one 1/4-voxel cell (two 1/8 cubes, 3 cm) past the edge, one cube "
+         "deep; C's leaf scales two 1/8 cubes. Onto a covered face in the same plane a clump may reach two cells. Strands "
+         "hang only in free air (off lips and undersides), never down a bare rock face. The first column is before."),
+        ("FAR LEVELS, HONESTLY",
+         "The chain keeps a coarse cell when any fine cube lies near its middle (the ball rule), so nothing thin "
+         "vanishes: it thickens. Share of a covered face hidden by vine, column A as grown: " + pct(a["wall"]) +
+         ". Leafless: " + pct(a["leafless"]) + ". Round 1's billow as grown: " + pct(r1["wall"]) +
+         ". A leafy wall changes little. A leafless one goes from thin stems to solid dark blocks, which at the "
+         "world voxel is today's plain-cell look."),
+        ("PALETTE OPTION (the four panels on the left; a palette change is the owner's call)",
+         "colours::vine is used everywhere else on this sheet. The option, shown on column A only: stems #8667BB (between "
+         "the young runner #3A1A7A and the holdfast pad's lilac #B99BE6), nodes #B99BE6, and leaves #2B6AD0 and #338ADE "
+         "in place of #1E2798 and #2B6AD0. Flowers, fruit and tips are unchanged."),
+    ]
+    text_w = 2 * pw + gut - 20
+    note_lines = []
+    for title, body in notes:
+        note_lines.append((title, True))
+        note_lines += [(ln, False) for ln in wrap(dr, body, f_txt, text_w)]
+        note_lines.append(("", False))
+    last_h = max(hh, len(note_lines) * 36)
+
+    rows = [("CLOSE: the finest level, leafiness falling left to right", ph),
+            ("MID: the 1/4-voxel level", hh),
+            ("FAR: the 1/2-voxel level, then the world voxel", hh),
+            ("LEAFLESS: dormant in drought (finest level; fruit hangs on)", ph),
+            ("LEAFLESS, FAR: the 1/2-voxel level, then the world voxel", hh),
+            ("LEAFING OUT: one leafiness on every face, 0 to 1 (finest level); last, 0.5 at the 1/4 level", 2 * th + 10),
+            ("AS THE GAME PICKS A LEVEL: every cube about 2 px on a 1080p screen. Top: as grown; below: leafless", 2 * strip),
+            ("PALETTE OPTION on column A; flowers before and after; notes", last_h)]
+    W = gut + len(columns) * (pw + gut)
+    H = head + sum(cap + h + gut for _, h in rows)
+    sheet = Image.new("RGB", (W, H), BG)
+    dr = ImageDraw.Draw(sheet)
+    dr.rectangle([0, 0, W, head], fill=(0x1A, 0x14, 0x2E))
+
+    def label(x, y, text, f=f_cap, fill=INKC):
+        box = dr.textbbox((x, y), text, font=f)
+        dr.rectangle([box[0] - 6, box[1] - 4, box[2] + 6, box[3] + 4], fill=(0x0C, 0x08, 0x18))
+        dr.text((x, y), text, font=f, fill=fill)
+
+    def save(im, name):
+        im = shrink(im, SS)
+        im.save(out / "panels" / f"{name}.png")
+        return im
+
+    for ci, col in enumerate(columns):
+        x0 = gut + ci * (pw + gut)
+        dr.text((x0 + pw // 2, 50), col["title"], font=f_big, fill=INKC, anchor="mm")
+        for n, sub in enumerate(col["subs"]):
+            dr.text((x0 + pw // 2, 112 + 38 * n), sub, font=f_sub, fill=DIM, anchor="mm")
+        finest = col["finest"]
+        wall = lambda d: col["wall"][min(d, finest)]
+        bare = lambda d: col["leafless"][min(d, finest)]
+        for d, im in col["wall"].items():
+            save(im, f"{ci}-{d}")
+        for d, im in col["leafless"].items():
+            save(im, f"{ci}-leafless-{d}")
+        for L, im in zip(LEAFING, col["leafing"]):
+            save(im, f"{ci}-leafing-{L}")
+        y = head
+        for ri, (rtitle, rh) in enumerate(rows):
+            if ci == 0:
+                dr.text((gut, y + cap // 2), rtitle, font=f_row, fill=INKC, anchor="lm")
+            y += cap
+            if ri == 0:
+                sheet.paste(shrink(wall(8), SS), (x0, y))
+                label(x0 + 10, y + 10, f"cubes of 1/{finest} voxel" if finest == 4 else "clumps 1/4 voxel, the rest 1/8")
+            elif ri == 1:
+                sheet.paste(shrink(wall(4), SS * 2), (x0, y))
+                label(x0 + 10, y + 10, "at its distance")
+                cx, cy = int(pw * 0.30), int(ph * 0.16)
+                sheet.paste(shrink(wall(4), SS).crop((cx, cy, cx + hw, cy + hh)), (x0 + hw + gut, y))
+                label(x0 + hw + gut + 10, y + 10, "the same level, seen close")
+            elif ri in (2, 4):
+                pick = wall if ri == 2 else bare
+                sheet.paste(shrink(pick(2), SS * 2), (x0, y))
+                label(x0 + 10, y + 10, "1/2 voxel, drawn 2x its distance")
+                sheet.paste(shrink(pick(1), SS * 2), (x0 + hw + gut, y))
+                label(x0 + hw + gut + 10, y + 10, "world voxel, drawn 4x its distance")
+            elif ri == 3:
+                sheet.paste(shrink(bare(8), SS), (x0, y))
+                label(x0 + 10, y + 10, {"billow-round-1": "round 1's dormant billow", "billow-on-runners": "candidate 2's tree",
+                                        "billow-on-shingle-runners": "candidate 1's tree"}.get(col["key"], "the same tree as A"))
+            elif ri == 5:
+                cells = [(f"leafiness {L:g}", im) for L, im in zip(LEAFING, col["leafing"])]
+                cells.append(("0.5 at the 1/4 level", col["leafing_mid"]))
+                for n, (text, im) in enumerate(cells):
+                    px, py = x0 + (n % 3) * (tw + 10), y + (n // 3) * (th + 10)
+                    sheet.paste(im.resize((tw, th), Image.LANCZOS), (px, py))
+                    label(px + 6, py + 6, text)
+            elif ri == 6:
+                for line, pick in enumerate((wall, bare)):
+                    x, yy = x0, y + line * strip
+                    for d, k in ((8, 4), (4, 8), (2, 16), (1, 32)):
+                        im = shrink(pick(d), SS * k)
+                        sheet.paste(im, (x, yy + (strip - im.size[1])))
+                        dr.text((x + im.size[0] // 2, yy + 14), f"1/{d}" if d > 1 else "1", font=f_cap, fill=DIM, anchor="mm")
+                        x += im.size[0] + 40
+            y += rh + gut
+
+    # ---- the last row: the palette pair beside colours::vine, the flowers, the notes
+    y = H - gut - last_h
+    a_col = next(c for c in columns if c["key"] == "billow-on-runners")
+    quads = [("A leafless, colours::vine", a_col["leafless"][8]), ("A leafless, PALETTE OPTION", a_col["bright_leafless"]),
+             ("A as grown, colours::vine", a_col["wall"][8]), ("A as grown, PALETTE OPTION", a_col["bright_wall"])]
+    for n, (text, im) in enumerate(quads):
+        px = gut + n * (hw + gut)
+        sheet.paste(shrink(im, SS * 2), (px, y))
+        label(px + 10, y + 10, text)
+    save(a_col["bright_leafless"], "palette-option-leafless")
+    save(a_col["bright_wall"], "palette-option-as-grown")
+    sw_y = y + hh + 12
+    if last_h >= hh + 60:
+        x = gut
+        for name, rgb in (("stem", 0x8667BB), ("node", 0xB99BE6), ("leaf", 0x2B6AD0), ("leaf", 0x338ADE)):
+            dr.rectangle([x, sw_y, x + 40, sw_y + 40], fill=(rgb >> 16, rgb >> 8 & 255, rgb & 255))
+            dr.text((x + 52, sw_y + 20), f"{name} #{rgb:06X}", font=f_cap, fill=INKC, anchor="lm")
+            x += 250
+        dr.text((x + 20, sw_y + 20), "in place of", font=f_cap, fill=DIM, anchor="lm")
+        x += 190
+        for name, rgb in (("stem", 0x2A0E4A), ("stem", 0x3A1A7A), ("node", 0x510B6D), ("leaf", 0x1E2798), ("leaf", 0x2B6AD0)):
+            dr.rectangle([x, sw_y, x + 40, sw_y + 40], fill=(rgb >> 16, rgb >> 8 & 255, rgb & 255), outline=DIM)
+            dr.text((x + 52, sw_y + 20), f"{name} #{rgb:06X}", font=f_cap, fill=INKC, anchor="lm")
+            x += 250
+    x2 = gut + 2 * (pw + gut)
+    crop = (300, 250, 300 + hw, 250 + hh)  # the flowers at the wall's upper left, at twice the close row's size
+    for n, (text, im) in enumerate((("BEFORE: round 1, 2x", columns[0]["wall"][4]),
+                                    ("AFTER: column A, 2x", a_col["wall"][8]))):
+        sheet.paste(im.crop(crop), (x2 + n * (hw + gut), y))
+        label(x2 + n * (hw + gut) + 10, y + 10, text)
+    ty = sw_y + 80  # cost, under the palette panels
+    dr.text((gut, ty), "COST: cubes (drawn cube faces) per covered face, the wall as grown, by level", font=font(28), fill=INKC)
+    for n, head_text in enumerate(("1/8 voxel", "1/4 voxel", "1/2 voxel", "world voxel")):
+        dr.text((gut + 760 + 330 * n, ty + 44), head_text, font=f_txt, fill=DIM)
+    for r, c in enumerate(columns):
+        yy = ty + 44 + 36 * (r + 1)
+        dr.text((gut, yy), c["title"], font=f_txt, fill=(0xC8, 0xBE, 0xE6))
+        for row in stats["columns"][c["key"]]["wall"]:
+            n = {"1/8": 0, "1/4": 1, "1/2": 2, "1/1": 3}[row["cube"]]
+            dr.text((gut + 760 + 330 * n, yy), f"{row['cubes_per_face']:g} ({row['faces_per_face']:g})", font=f_txt,
+                    fill=(0xC8, 0xBE, 0xE6))
+    x3, ty = gut + 3 * (pw + gut) + 10, y
+    for text, bold in note_lines:
+        dr.text((x3, ty), text, font=f_txt if not bold else font(28), fill=INKC if bold else (0xC8, 0xBE, 0xE6))
+        ty += 36
+    sheet.save(out / "vine-mix-sheet.png")
+    print("sheet", sheet.size)
+
+
 if __name__ == "__main__":
-    main()
+    if sys.argv[1] == "--mix":
+        sys.argv.pop(1)
+        main_mix()
+    else:
+        main()
