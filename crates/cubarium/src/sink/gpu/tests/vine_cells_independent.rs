@@ -313,3 +313,98 @@ fn vine_mesh_fed_wrap_draws_one_cell_on_the_air_side() {
         }
     }
 }
+
+fn vine_pixel_pick(d: &Driver, (x, y): (usize, usize)) -> FreePick {
+    let at = (x as u32, y as u32);
+    d.host.free_set_pointer(Some(at), 0.0);
+    for _ in 0..12 {
+        let _ = d.frame();
+        if let Some(pick) = d.host.free_pick().filter(|pick| pick.at == at) {
+            return pick;
+        }
+    }
+    panic!("no hosted pick at {at:?}");
+}
+
+#[test]
+fn vine_cells_coarse_figure_straddles_cover_and_picks() {
+    use cubarium_voxel_fauna::{Command as AnimalCommand, Founder, StartingStores};
+
+    let _queues = crate::sink::gpu::light::preview_queues();
+    let _device = crate::sink::gpu::GpuShutdownGuard;
+    let mut d = mesh(true);
+    let mut live = plot(false);
+    // The wall runs beside the animal. Only one +x face will be covered.
+    for z in 2..=8 {
+        live.world.apply(Command::SetMaterial { x: 9, y: 3, z, material: Material::Rock });
+    }
+    assert!(live.fauna.apply(&live.world, AnimalCommand::IntroduceFounder {
+        x: 10,
+        z: 5,
+        founder: Founder::Browser,
+        stores: StartingStores::FULL,
+        heading_rad: 0.0,
+    }));
+    let animal = live.fauna.view().animals[0].id;
+    live.fauna.body_mut(animal).pose.z = 5.75 * live.world.config().voxel_m;
+    let cam = CoreCamera::orthographic([10.5, 3.75, 5.5], 0.0, 0.0, 7.0);
+    first(&mut d, &live, cam);
+    let before = version(&mut d, &live, false, seconds(&live));
+
+    let hits = surface(&d);
+    let figures = d.host.figure_pick().unwrap();
+    let rays = d.host.free_shown_camera().unwrap().view(SIZE).rays;
+    let point = |p: (usize, usize)| {
+        let hit = hits[offset(p)]?;
+        let i = hit.figure()?;
+        if figures.figures[i].id != animal { return None; }
+        let (o, d) = rays.at([p.0 as f32 + 0.5, p.1 as f32 + 0.5]);
+        Some(std::array::from_fn::<_, 3, _>(|axis| o[axis] + hit.depth * d[axis]))
+    };
+    // Use interior samples for exact colour comparisons. At an antialiased edge the
+    // uncovered samples can legitimately change from sky or rock to vine.
+    let body: Vec<_> = (1..SIZE.1 as usize - 1).flat_map(|y| (1..SIZE.0 as usize - 1).map(move |x| (x, y)))
+        .filter_map(|p @ (x, y)| {
+            let at = point(p)?;
+            let interior = (y - 1..=y + 1).all(|v| (x - 1..=x + 1).all(|u| point((u, v)).is_some()));
+            interior.then_some((p, at))
+        })
+        .collect();
+    let &(inside, at) = body.iter().find(|(_, [x, y, z])| {
+        (10.1..10.9).contains(x) && (3.1..3.9).contains(y) && (2.05..8.95).contains(z)
+            && z.fract() > 0.05 && z.fract() < 0.95
+    }).expect("fixture: a visible interior animal pixel in a coverable air voxel");
+    let z = at[2].floor() as u32;
+    let air = [10, 3, z];
+    let &(outside, _) = body.iter().find(|(_, [x, y, _])| {
+        *x < 9.9 || *x > 11.1 || *y > 4.1 || *y < 2.9
+    }).expect("fixture: another interior pixel projects clear of the vine");
+
+    seed(&mut live, Site { x: 10, y: 2, z }, Face::new(9, 3, z, FaceDir::PosX));
+    let covered = version(&mut d, &live, false, seconds(&live));
+    let covered_hits = surface(&d);
+    for p in [inside, outside] {
+        assert_eq!(rgba(&covered, p), rgba(&before, p), "the figure keeps its colour at {p:?}");
+        let hit = covered_hits[offset(p)].expect("the figure has a surface");
+        assert!(hit.figure().is_some(), "expected a figure at {p:?}, got {hit:?}");
+        assert_eq!(hit.depth.to_bits(), hits[offset(p)].unwrap().depth.to_bits(), "figure depth at {p:?}");
+    }
+    let pick = vine_pixel_pick(&d, inside);
+    assert_eq!((pick.animal, pick.hit.map(|h| h.kind)), (Some(animal), Some(3)), "animal over {air:?}: {pick:?}");
+}
+
+#[test]
+fn vine_cells_unoccupied_cover_draws_and_picks() {
+    let _queues = crate::sink::gpu::light::preview_queues();
+    let _device = crate::sink::gpu::GpuShutdownGuard;
+    let mut d = mesh(true);
+    let mut live = plot(true);
+    let before = first(&mut d, &live, camera());
+    seed(&mut live, ROOT, LOWER);
+    let covered = version(&mut d, &live, false, seconds(&live));
+    assert_ne!(rgba(&covered, LOWER_PIXEL), rgba(&before, LOWER_PIXEL));
+    vine_at(&d, &covered, LOWER_PIXEL, [10, 3, 5], "plain vine");
+    let pick = vine_pixel_pick(&d, LOWER_PIXEL);
+    assert_eq!((pick.animal, pick.stand, pick.hit.map(|h| (h.kind, h.cell))),
+        (None, None, Some((2, [10, 3, 5]))), "{pick:?}");
+}

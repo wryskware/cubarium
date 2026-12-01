@@ -308,6 +308,10 @@ struct Shot {
 impl Rig {
     /// Stage `scene` whole and draw a walk frame, which uploads it.
     fn load(&mut self, scene: &Scene) {
+        self.load_style(scene, VoxelStyle::new([0.7, 0.2, 0.1], [0.7, 0.2, 0.1], [0.7, 0.2, 0.1]));
+    }
+
+    fn load_style(&mut self, scene: &Scene, style: VoxelStyle) {
         self.key += 1;
         let p = self.r.params();
         let ok = self.r.stage([self.key; SLOW_PLANES], |st| {
@@ -318,7 +322,7 @@ impl Rig {
             st.sky.copy_from_slice(&scene.sky);
             st.canopy.fill(0);
             st.glow.fill(0);
-            st.styles[1] = VoxelStyle::new([0.7, 0.2, 0.1], [0.7, 0.2, 0.1], [0.7, 0.2, 0.1]);
+            st.styles[1] = style;
         });
         assert!(ok, "no staging slot free");
         self.r.force_look_for_test(crate::weather::noon(&p));
