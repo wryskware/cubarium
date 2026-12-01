@@ -367,6 +367,7 @@ impl PackSnapshot {
             ground: &f.ground,
             ledger: &f.ledger,
             cover: self.shared_cover().map_or(&f.cover, Arc::as_ref),
+            cover_journal: None,
             // No crown cache, no field: as `Mirror::views`.
             crowns: CrownCache::none(),
             burrs: self.scene_shares.as_ref().map_or(&f.burrs[..], |s| s.burrs.as_slice()),
@@ -445,6 +446,7 @@ pub struct SnapshotCopier {
     material_feed: MaterialFeed,
     /// STEP3-FLORA: its place in the live flora's change list ([`flora_changes`]).
     flora_track: FloraTrack,
+    render_cover: cubarium_voxel_flora::RenderCover,
 }
 
 /// Every copier's soil copies, numbered from 1 across the process, so a mirror fed by a
@@ -473,6 +475,7 @@ impl SnapshotCopier {
             soil_how: 0.0,
             material_feed: MaterialFeed::new(),
             flora_track: FloraTrack::default(),
+            render_cover: Default::default(),
         }
     }
 
@@ -496,6 +499,7 @@ impl SnapshotCopier {
         self.soil_key = None;
         self.material_feed.reset();
         self.flora_track.reset();
+        self.render_cover = Default::default();
     }
 
     /// Copy what the pack reads of this tick's world into `snap`.
@@ -738,13 +742,12 @@ impl SnapshotCopier {
         self.fill_scene_parts(view, flora, fauna, None, feed, snap);
     }
 
-    /// The live session can lend its immutable roster, host cohorts and vine cover to the packet.
+    /// Publish the cover records and lend the immutable roster and host cohorts to the packet.
     pub fn fill_live_scene(&mut self, view: &VoxelView<'_>, flora: &cubarium_voxel_flora::Flora, fauna: &cubarium_voxel_fauna::Fauna, feed: &mut FieldFeed, snap: &mut PackSnapshot) {
-        let shared = SceneShares { cover: flora.shared_cover(), burrs: flora.shared_burrs(), fauna: fauna.render_inputs() };
-        self.fill_scene_parts(view, flora.view(), fauna.view(), Some(shared), feed, snap);
+        self.fill_scene_parts(view, flora.view(), fauna.view(), Some((flora, fauna.render_inputs())), feed, snap);
     }
 
-    fn fill_scene_parts(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>, fauna: FaunaView<'_>, shared: Option<SceneShares>, feed: &mut FieldFeed, snap: &mut PackSnapshot) {
+    fn fill_scene_parts(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>, fauna: FaunaView<'_>, live: Option<(&cubarium_voxel_flora::Flora, cubarium_voxel_fauna::RenderInputs)>, feed: &mut FieldFeed, snap: &mut PackSnapshot) {
         let at = std::time::Instant::now();
         let timed = crate::sink::gpu::pack_timer::enabled();
         let mut parts = std::mem::take(&mut snap.copy_parts);
@@ -784,7 +787,7 @@ impl SnapshotCopier {
             }
             _ => None,
         };
-        let live_records = shared.is_some() && flora.field.is_empty();
+        let live_records = live.is_some() && flora.field.is_empty();
         let touched = snap.scene_cursor
             .filter(|_| live_records && world_id == snap.world_id && flora.tick >= snap.flora.tick && snap.flora.config == *flora.config)
             .and_then(|cursor| flora.touched_since(cursor));
@@ -804,10 +807,8 @@ impl SnapshotCopier {
         w.weather = view.weather;
         let terrain_ms = at.elapsed().as_secs_f64() * 1e3;
 
-        let share_scene = shared.is_some();
-        snap.scene_shares = shared;
-        let SnapshotCopier { tufts, material_feed, flora_track, .. } = self;
-        let PackSnapshot { flora: f, fauna: a, fields, feed_material, flora_changes: changes, .. } = snap;
+        let SnapshotCopier { tufts, material_feed, flora_track, render_cover, .. } = self;
+        let PackSnapshot { flora: f, fauna: a, scene_shares, fields, feed_material, flora_changes: changes, .. } = snap;
         let pool = feed.pool().clone();
         let ms = |t: std::time::Instant| t.elapsed().as_secs_f64() * 1e3;
         let (mut fields_ms, mut stands_ms, mut ground_ms, mut rest_ms, mut changes_ms) = (0.0, 0.0, 0.0, 0.0, 0.0);
@@ -857,7 +858,10 @@ impl SnapshotCopier {
                 s.spawn(|_| {
                     let t = std::time::Instant::now();
                     ledger.clone_from(flora.ledger);
-                    if !share_scene {
+                    *scene_shares = live.map(|(plants, fauna)| SceneShares {
+                        cover: render_cover.read(plants), burrs: plants.shared_burrs(), fauna,
+                    });
+                    if scene_shares.is_none() {
                         cover.clone_from(flora.cover);
                         a.animals.clear();
                         a.animals.extend_from_slice(fauna.animals);
@@ -1423,6 +1427,7 @@ impl cubarium_voxel::memory::HeapBytes for SnapshotCopier {
         use cubarium_voxel::memory::child;
         self.material.heap_bytes(r, &child(path, "material"));
         self.spare.heap_bytes(r, &child(path, "spare"));
+        self.render_cover.heap_bytes(r, &child(path, "cover"));
         self.tufts.heap_bytes(r, &child(path, "tufts"));
     }
 }

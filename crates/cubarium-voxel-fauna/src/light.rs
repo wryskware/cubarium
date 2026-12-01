@@ -399,7 +399,7 @@ pub struct Beacons {
     /// While the build's key holds and the list reaches back to
     /// it, a new tick re-reads only the built entries whose stand or vine faces it names: every
     /// other one is, to the bit, what the last read found.
-    touch: Option<(cubarium_voxel_flora::TouchCursor, usize)>,
+    touch: Option<cubarium_voxel_flora::TouchCursor>,
     /// How many of `sources` lead with a [`Source::Stand`] (ascending in `at`, as built).
     stand_sources: usize,
     /// Every vine bloom member's `(slot, entry)`, by slot.
@@ -760,8 +760,7 @@ impl Beacons {
             self.key = None;
         }
         let key = BuildKey::of(view, fv, nectar_full);
-        // The cover read last, too: a view built by hand over another is read whole.
-        let cover_at = fv.cover as *const cubarium_voxel_flora::Cover as usize;
+        let touch = fv.cover_cursor();
         // PLANT-SPREAD C: a spread plant step keeps the generation and edits the stand list by
         // splices, which the change list carries: the build holds but for the stand count.
         // PLANT-SPREAD F: it steps its vines too and lists every face slot it moved, so the
@@ -770,15 +769,13 @@ impl Beacons {
             Some(_) => BuildKey { stands: key.stands, faces: key.faces, vines: key.vines, ..k } == key,
             None => BuildKey { stands: key.stands, ..k } == key,
         });
-        let listed = if plant_clock && held {
+        let listed = if plant_clock && held && touch.is_some() {
             self.touch
-                .filter(|t| t.1 == cover_at)
-                .and_then(|t| fv.touched_since(t.0))
+                .and_then(|cursor| fv.touched_since(cursor))
                 .filter(|l| l.splices.is_some() || self.key == Some(key))
         } else {
             None
         };
-        let touch = Some((fv.touch_cursor(), cover_at));
         let epoch = Some(fv.crowns.spread_epoch());
         if let Some(listed) = listed {
             // PLANT-SPREAD C oracle `beacons_splice`: after splices, a fresh build's list and

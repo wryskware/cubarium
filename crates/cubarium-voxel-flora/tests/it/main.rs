@@ -44,6 +44,7 @@ mod plant_schedule_indep;
 mod plant_clock_rates;
 mod plant_water;
 mod registry;
+mod render_cover_indep;
 mod registry_split_agree;
 mod replacement;
 mod round5a;

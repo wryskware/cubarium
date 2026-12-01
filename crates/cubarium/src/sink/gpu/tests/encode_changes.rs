@@ -62,6 +62,39 @@ fn same(a: &Encoded, b: &Encoded, what: &str) {
     assert!(glow(a) == glow(b), "{what}: steady glow");
 }
 
+/// The same encoder and changes, with a render-only cover or the full simulation copy.
+#[test]
+fn published_cover_packets_match_full_cover_packets() {
+    let (mut world, mut flora) = busy(20);
+    let fauna = Fauna::new(FaunaConfig::default());
+    let (mut live, mut full) = pair(&world, true);
+    full.set_sparse(true);
+    let (mut lc, mut fc) = (SnapshotCopier::new(0), SnapshotCopier::new(0));
+    let (mut lf, mut ff) = (FieldFeed::new(pool()), FieldFeed::new(pool()));
+    let (mut ls, mut fs) = (PackSnapshot::default(), PackSnapshot::default());
+    let face = flora.view().cover.iter().next().unwrap().face;
+    let nectar = flora.config().latticevine.nectar_per_flower();
+    for i in 0..8 {
+        match i {
+            1 => assert!(flora.set_spur(face, cubarium_voxel_flora::SpurPhase::Flower, nectar)),
+            2 => assert!(flora.take_nectar(face, nectar / 2.0).is_some()),
+            3 => assert!(flora.take_nectar(face, nectar).is_some()),
+            5.. => tick(&mut flora, &mut world),
+            _ => {}
+        }
+        lc.fill_live_scene(&world.view(), &flora, &fauna, &mut lf, &mut ls);
+        fc.fill_scene(&world.view(), flora.view(), fauna.view(), &mut ff, &mut fs);
+        let now = f64::from(i) * cubarium_voxel::DT;
+        let a = live.encode_snapshot(&mut ls, now);
+        let b = full.encode_snapshot(&mut fs, now);
+        same(&a, &b, &format!("cover publication {i}"));
+        assert_eq!((&a.material, &a.fields, &a.freed), (&b.material, &b.fields, &b.freed));
+        for clock in [now, now + 0.25] {
+            assert!(a.glow.as_ref().unwrap().at(clock) == b.glow.as_ref().unwrap().at(clock));
+        }
+    }
+}
+
 /// The film's current strength and the time it has eased both matter. The dense
 /// encoder revisits every site, including sites whose last film was just removed.
 #[test]
@@ -541,3 +574,7 @@ fn a_new_slot_is_new_geometry_boxed_round_its_cells() {
 /// STEP3-ENCODE-TESTS: the independent checks.
 #[path = "encode_changes_independent.rs"]
 mod independent;
+
+/// APP-SHARES-TESTS: the published cover's packets against the whole cover's.
+#[path = "encode_app_shares_indep.rs"]
+mod app_shares_indep;

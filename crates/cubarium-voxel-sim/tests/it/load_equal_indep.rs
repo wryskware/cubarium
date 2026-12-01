@@ -160,3 +160,56 @@ fn the_sims_load_path_steps_as_the_sim_never_saved() {
     }
     assert!(fails.is_empty(), "{} loads differ from the sim never saved:\n{}", fails.len(), fails.join("\n"));
 }
+
+/// A reader across the write, with a flowering wall and a flying forager.
+fn check_render_share_saves(threads: usize) {
+    use cubarium_voxel_flora::{Face, FaceDir, SpurPhase, VineSeed};
+    cubarium_voxel_sim::prepare_compute_pool(threads);
+    let mut world = flat_world(16);
+    world.apply(WorldCommand::SetMaterial { x: 8, y: TOP + 1, z: 4, material: Material::Rock });
+    let mut flora = Flora::new(FloraConfig { voxel_m: V, step_every: 4, plant_slices: 4, ..FloraConfig::default() });
+    let root = Site { x: 8, y: TOP, z: 5 };
+    let face = Face::new(8, TOP + 1, 4, FaceDir::PosZ);
+    flora.seed_vine(&world, VineSeed { root, first: face, reserve: 1.0, lineage: None }).unwrap();
+    assert!(flora.set_spur(face, SpurPhase::Flower, flora.config().latticevine.nectar_per_flower()));
+    let mut fauna = Fauna::new(FaunaConfig::default());
+    assert!(fauna.apply(&world, FaunaCommand::IntroduceFounder {
+        x: 6, z: 5, founder: Founder::Bellwing, stores: StartingStores::FULL, heading_rad: 0.0,
+    }));
+    let start = (world.save(), cubarium_voxel_flora::snapshot::encode(&flora), fauna.save());
+    let load = |b: &Bytes| {
+        let (w, f, a) = saved::decode(&b.0, &b.1, &b.2, &[]).unwrap();
+        Sim::new(w, f, a, SimConfig::with_threads(threads), None)
+    };
+    let (mut lone, mut held) = (load(&start), load(&start));
+    let mut publication = cubarium_voxel_flora::RenderCover::default();
+    for tick in 1..=12 {
+        let reader = (publication.read(held.flora()), held.flora().shared_burrs(), held.fauna().render_inputs());
+        lone.step();
+        held.step();
+        drop(reader);
+        let want = bytes(&lone);
+        let got = bytes(&held);
+        for (name, a, b) in [("world", &want.0, &got.0), ("plants", &want.1, &got.1), ("animals", &want.2, &got.2)] {
+            assert!(a == b, "{threads} threads, tick {tick}, {name}");
+        }
+        if tick == 6 {
+            held = load(&got);
+        }
+    }
+}
+
+#[test]
+fn held_render_saves_1_thread() {
+    check_render_share_saves(1);
+}
+
+#[test]
+fn held_render_saves_2_threads() {
+    check_render_share_saves(2);
+}
+
+#[test]
+fn held_render_saves_8_threads() {
+    check_render_share_saves(8);
+}
