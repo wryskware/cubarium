@@ -260,3 +260,110 @@ fn generated_delivery_schedules_start_at_the_first_eligible_instant() {
         assert_eq!(starts.len(), 32, "no progress within the event/period bound, seed {seed}");
     }
 }
+
+pub(super) struct WaitProbe {
+    frame: bool,
+    action: Box<dyn FnOnce(Option<&cubarium_gpu::Gpu>) + Send>,
+}
+
+pub(super) fn at_wait(shared: &super::Shared, pass: &super::Pass, wait: Wait) {
+    let probe = {
+        let mut p = shared.wait_probe.lock().unwrap();
+        p.take_if(|p| p.frame == matches!(wait, Wait::Frame { .. }))
+    };
+    if let Some(p) = probe { (p.action)(pass.oldest.as_ref().map(|x| x.2.as_ref())); }
+}
+
+fn empty_host() -> super::Hosted {
+    let root = crate::manifest_dir().join("../..");
+    super::Hosted::new(super::HostedOptions {
+        config: root.join("config/desktop/voxel.toml"), root, screen: (64,64),
+        fps: 60., highlight_mix: 0.,
+    }).unwrap()
+}
+
+fn install_for_fixed_view(host: &super::Hosted) {
+    use super::super::{OffscreenOptions, SkyBake, VoxelGpuSink};
+    use super::super::encode::tests::{Rig, config};
+    let rig = Rig::new(&config(cubarium_voxel::config::Topology::Ring));
+    let mut cfg = rig.cfg().clone();
+    cfg.px_per_voxel = 4;
+    let proj = super::Projection::new(30., 4, 0, rig.world.config()).unwrap();
+    let mut sink = VoxelGpuSink::offscreen_with(&cfg, proj, None,
+        OffscreenOptions { sky: SkyBake::Never, ..Default::default() }).unwrap();
+    assert!(sink.stage_world(&rig.world, &rig.flora, &rig.fauna));
+    let ticket = host.shared.warm_progress.begin();
+    host.shared.install(sink, proj, true, ticket).unwrap();
+    host.shared.bell.ring();
+}
+
+#[test]
+fn shutdown_at_the_bell_boundary_is_counted() {
+    let host = empty_host();
+    let (entered, at_wait) = std::sync::mpsc::channel();
+    let (release, go) = std::sync::mpsc::channel();
+    *host.shared.wait_probe.lock().unwrap() = Some(WaitProbe {
+        frame: false, action: Box::new(move |_| {
+            entered.send(()).unwrap();
+            let _ = go.recv_timeout(Duration::from_secs(2));
+        }),
+    });
+    host.shared.bell.ring();
+    at_wait.recv_timeout(Duration::from_secs(2)).unwrap();
+    shutdown_at_checkpoint(host, release);
+}
+
+fn shutdown_at_checkpoint(host: super::Hosted, release: std::sync::mpsc::Sender<()>) {
+    let seen = host.shared.bell.count();
+    let stop = host.stopper();
+    let (done, stopped) = std::sync::mpsc::channel();
+    std::thread::spawn(move || { done.send(stop.shutdown()).unwrap(); });
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let ring = host.shared.bell.wait_past(seen, deadline);
+    release.send(()).unwrap();
+    assert_ne!(ring, seen, "shutdown did not signal the presenter");
+    assert_eq!(stopped.recv_timeout(Duration::from_secs(2)), Ok(true));
+}
+
+#[test]
+fn shutdown_during_a_device_wait_joins_the_presenter() {
+    let host = empty_host();
+    let (entered, at_wait) = std::sync::mpsc::channel();
+    let (release, go) = std::sync::mpsc::channel();
+    *host.shared.wait_probe.lock().unwrap() = Some(WaitProbe {
+        frame: true, action: Box::new(move |gpu| {
+            gpu.unwrap().queue.on_submitted_work_done(move || {
+                entered.send(()).unwrap();
+                let _ = go.recv_timeout(Duration::from_secs(3));
+            });
+        }),
+    });
+    install_for_fixed_view(&host);
+    at_wait.recv_timeout(Duration::from_secs(5)).expect("actual wait callback");
+    shutdown_at_checkpoint(host, release);
+}
+
+#[test]
+fn shutdown_mid_submit_joins_after_the_submit_is_released() {
+    use cubarium_gpu::handoff::{FrameHandoff, HandedCopy};
+    struct StopInSubmit {
+        entered: std::sync::mpsc::Sender<()>,
+        go: Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+    impl FrameHandoff for StopInSubmit {
+        fn has_room(&self, _: (u32,u32)) -> bool { true }
+        fn begin(&self, _: &cubarium_gpu::Gpu, _: &wgpu::Texture) -> Option<(HandedCopy, Arc<SlotTicket>)> {
+            self.entered.send(()).unwrap();
+            let _ = self.go.lock().unwrap().recv_timeout(Duration::from_secs(3));
+            None
+        }
+        fn also_read_back(&self) -> bool { true }
+    }
+    let host = empty_host();
+    let (entered, submitting) = std::sync::mpsc::channel();
+    let (release, go) = std::sync::mpsc::channel();
+    host.set_handoff(Some(Arc::new(StopInSubmit { entered, go: Mutex::new(go) })));
+    install_for_fixed_view(&host);
+    submitting.recv_timeout(Duration::from_secs(5)).expect("inside submit");
+    shutdown_at_checkpoint(host, release);
+}
