@@ -113,6 +113,12 @@ fn runners_join_across_the_ring_and_both_torus_laps() {
         a.draw.dormant = true;
         b.draw.dormant = true;
         let bake = |a, b| Wall::new(&w, [a, b]).cubes(&Look::default(), |_| false);
+        let leafy = |mut a: Input, mut b: Input| {
+            a.draw.dormant = false;
+            b.draw.dormant = false;
+            bake(a, b)
+        };
+        let first_leafy = leafy(a, b);
         let got = bake(a, b);
         assert!(got.keys().any(|p| p[axis] == 255 && {
             let mut across = *p;
@@ -127,6 +133,7 @@ fn runners_join_across_the_ring_and_both_torus_laps() {
         a.draw.dormant = false;
         b.draw.dormant = false;
         let shifted = bake(a, b);
+        assert_eq!(first_leafy, shifted);
         let wall = Wall::new(&w, [a, b]);
         assert!(shifted.values().any(|c| c.1 == Tone::Leaf));
         for item in wall.faces.values() {
@@ -190,9 +197,44 @@ fn shared_front_voxel_is_the_existing_plain_cell_including_its_accent() {
     let a = face(6, 5, FaceDir::PosZ);
     let mut b = face(5, 6, FaceDir::PosX);
     b.draw.spur = SpurPhase::Fruit;
-    let plain = Wall::new(&w, [a, b]).plain();
+    let plain = Wall::new(&w, [a, b]).plain(|_| None);
     assert_eq!(plain, vine::cells(&[a.draw, b.draw], &w, |_| None));
     assert_eq!(plain.len(), 1);
     assert_eq!(plain[0].accent, Accent::Fruit);
     assert_eq!([plain[0].x, plain[0].y, plain[0].z], [6, 6, 6]);
+}
+
+#[test]
+fn the_ball_mask_preserves_undrawn_child_weights() {
+    let [_, quarter, half] = levels([([0, 0, 0], Tone::Bell)]);
+    assert_eq!(quarter.grid.cover, vec![1.0 / 8.0]);
+    assert_eq!(quarter.drawn, vec![true]);
+    assert_eq!(half.grid.cover, vec![1.0 / 64.0]);
+    assert_eq!(half.grid.colour, vec![Tone::Bell as u16]);
+    assert_eq!(half.drawn, vec![false]);
+}
+
+#[test]
+fn spurs_go_bare_except_for_retained_fruit() {
+    let w = config();
+    for (spur, dormant, expected) in [
+        (SpurPhase::Bud, false, Some(Tone::Bell)),
+        (SpurPhase::Flower, false, Some(Tone::Tip)),
+        (SpurPhase::Fruit, true, Some(Tone::Bead)),
+        (SpurPhase::Flower, true, None),
+    ] {
+        let mut f = face(8, 5, FaceDir::PosZ);
+        f.draw.spur = spur;
+        f.draw.dormant = dormant;
+        f.draw.leafiness = 0.0;
+        let c = Wall::new(&w, [f]).cubes(&Look::default(), |p| p[2] <= 5);
+        if let Some(tone) = expected {
+            assert!(c.values().any(|v| v.1 == tone));
+        } else {
+            assert!(
+                c.values()
+                    .all(|v| matches!(v.1, Tone::Node | Tone::Runner | Tone::OldRunner))
+            );
+        }
+    }
 }

@@ -265,26 +265,38 @@ impl<'a> Wall<'a> {
     }
 
     /// Last level uses the presenter's cell arbitration, density and accent.
-    pub fn plain(&self) -> Vec<vine::VineCell> {
+    pub fn plain(
+        &self,
+        root: impl Fn(u64) -> Option<cubarium_voxel_flora::Site>,
+    ) -> Vec<vine::VineCell> {
         let draws: Vec<_> = self.faces.values().map(|i| i.draw).collect();
-        vine::cells(&draws, self.world, |_| None)
+        vine::cells(&draws, self.world, root)
     }
 }
 
-/// Downsample a local, contiguous (unwrapped) brick. Halving is anchored to
-/// world zero. Only the three sub-voxel levels pass through the ball mask.
-pub fn levels(cubes: impl IntoIterator<Item = (Cell, Tone)>) -> [Grid; 3] {
+/// Occupancy statistics survive the choice of silhouette at each level. The
+/// drawing mask is separate so a clipped corner still contributes its weight
+/// and colour at the next level.
+pub struct VineLevel {
+    pub grid: Grid,
+    pub drawn: Vec<bool>,
+}
+
+/// Downsample one contiguous output brick in world-aligned coordinates.
+/// At a seam, use one brick per canonical interval (or unwrap its cells
+/// together first). The fourth level is Wall::plain, on the same world cells.
+pub fn levels(cubes: impl IntoIterator<Item = (Cell, Tone)>) -> [VineLevel; 3] {
     let finest = Grid::from_cells(cubes.into_iter().map(|(p, t)| (p, t as u16, 0)));
     let quarter = finest.downsample();
     let half = quarter.downsample();
-    let mut grids = [finest, quarter, half];
-    for i in 1..3 {
-        let mask = grids[i].ball(&grids[0], i as u32);
-        for (weight, keep) in grids[i].cover.iter_mut().zip(mask) {
-            if !keep {
-                *weight = 0.0;
-            }
-        }
-    }
-    grids
+    let masks = [
+        finest.mask(1.0),
+        quarter.ball(&finest, 1),
+        half.ball(&finest, 2),
+    ];
+    let mut masks = masks.into_iter();
+    [finest, quarter, half].map(|grid| VineLevel {
+        grid,
+        drawn: masks.next().unwrap(),
+    })
 }

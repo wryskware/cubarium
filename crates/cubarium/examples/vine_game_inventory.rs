@@ -3,8 +3,8 @@
 //! world scale. One model per occupied world cell, so interfaces between two
 //! patches count twice. The unmodified plain pass handles the last level.
 use anyhow::{Context, Result, ensure};
+use cubarium::voxel::vine_fine::VineLevel;
 use cubarium::voxel::vine_fine::{Cell, HALO, Input, Look, Tone, Wall, levels};
-use cubarium_gpu::fine::Grid;
 use cubarium_voxel::World;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -14,10 +14,11 @@ use std::{
 };
 
 const BRICK: i32 = 32;
-fn counts(g: &Grid) -> (usize, usize) {
+fn counts(level: &VineLevel) -> (usize, usize) {
+    let g = &level.grid;
     let (mut cubes, mut joins) = (0, 0);
-    for (s, &w) in g.cover.iter().enumerate() {
-        if w <= 0.0 {
+    for (s, &drawn) in level.drawn.iter().enumerate() {
+        if !drawn {
             continue;
         }
         cubes += 1;
@@ -25,7 +26,7 @@ fn counts(g: &Grid) -> (usize, usize) {
         for axis in 0..3 {
             let mut q = p;
             q[axis] += 1;
-            joins += usize::from(g.index(q).is_some_and(|n| g.cover[n] > 0.0));
+            joins += usize::from(g.index(q).is_some_and(|n| level.drawn[n]));
         }
     }
     (cubes, 6 * cubes - 2 * joins)

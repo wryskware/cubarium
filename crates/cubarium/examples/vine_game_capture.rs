@@ -77,12 +77,13 @@ fn inputs(fixture: &Fixture, leaf: Option<f64>) -> Vec<Input> {
         .collect()
 }
 
-fn model(grid: &Grid, scale: i32, name: &str, look: &Look) -> Result<Model> {
-    let cells = grid
-        .cover
+fn model(level: &vine_fine::VineLevel, scale: i32, name: &str, look: &Look) -> Result<Model> {
+    let grid = &level.grid;
+    let cells = level
+        .drawn
         .iter()
         .enumerate()
-        .filter(|(_, w)| **w > 0.0)
+        .filter(|(_, w)| **w)
         .map(|(s, _)| (grid.voxel(s), grid.colour[s], 0));
     let palette = look
         .palette()
@@ -216,7 +217,7 @@ fn main() -> Result<()> {
                             p[n] += depth;
                             p[(n + 1) % 3] += u;
                             p[(n + 2) % 3] += v;
-                            g.index(p).is_some_and(|s| g.cover[s] > 0.0)
+                            g.grid.index(p).is_some_and(|s| g.drawn[s])
                         }) {
                             projected += 1;
                         }
@@ -232,7 +233,7 @@ fn main() -> Result<()> {
             models.push(m);
         }
         let plain = Grid::from_cells(
-            wall.plain()
+            wall.plain(|_| None)
                 .iter()
                 .map(|c| ([c.x as i32, c.y as i32, c.z as i32], 0, 0)),
         );
