@@ -268,6 +268,9 @@ fn opened(name: &str, fine: bool) -> Option<(Hosted, Box<dyn LoopHook>)> {
 #[test]
 fn vanish_indep_a_tree_removed_or_added_while_paused_draws_as_the_world_installed_without_or_with_it() {
     let _queues = preview_queues();
+    // FIX4: the renderers, then the shared device, are let go before the process ends, on a
+    // failure too: a device kept past the test crashed or hung its exit in the driver.
+    let _device = crate::sink::gpu::GpuShutdownGuard;
     for fine in [true, false] {
         let Some((host, mut hook)) = opened(&format!("vi-tree-{fine}"), fine) else { return };
         let focus = [10.5, 4.0, 8.5];
@@ -288,6 +291,9 @@ fn vanish_indep_a_tree_removed_or_added_while_paused_draws_as_the_world_installe
 #[test]
 fn vanish_indep_a_bloomcrown_and_ground_cover_removed_or_added_while_paused_draw_as_fresh_installs() {
     let _queues = preview_queues();
+    // FIX4: the renderers, then the shared device, are let go before the process ends, on a
+    // failure too: a device kept past the test crashed or hung its exit in the driver.
+    let _device = crate::sink::gpu::GpuShutdownGuard;
     let Some((host, mut hook)) = opened("vi-small", true) else { return };
     let focus = [10.5, 2.0, 8.5];
     let first = |l: &mut Layers| {
@@ -327,6 +333,9 @@ fn vanish_indep_a_bloomcrown_and_ground_cover_removed_or_added_while_paused_draw
 #[test]
 fn vanish_indep_a_vine_removed_or_added_while_paused_draws_as_fresh_installs() {
     let _queues = preview_queues();
+    // FIX4: the renderers, then the shared device, are let go before the process ends, on a
+    // failure too: a device kept past the test crashed or hung its exit in the driver.
+    let _device = crate::sink::gpu::GpuShutdownGuard;
     let Some((host, mut hook)) = opened("vi-vine", true) else { return };
     let root = Site { x: 10, y: 1, z: 5 };
     let seed = move |l: &mut Layers| {
@@ -352,6 +361,9 @@ fn vanish_indep_a_vine_removed_or_added_while_paused_draws_as_fresh_installs() {
 #[test]
 fn vanish_indep_an_animal_removed_added_or_moved_and_a_tree_moved_while_paused_draw_as_fresh_installs() {
     let _queues = preview_queues();
+    // FIX4: the renderers, then the shared device, are let go before the process ends, on a
+    // failure too: a device kept past the test crashed or hung its exit in the driver.
+    let _device = crate::sink::gpu::GpuShutdownGuard;
     for fine in [true, false] {
         let Some((host, mut hook)) = opened(&format!("vi-animal-{fine}"), fine) else { return };
         let focus = [31.5, 2.0, 8.5];
@@ -427,6 +439,9 @@ fn kind_at(host: &Hosted, at: (u32, u32)) -> u32 {
 #[test]
 fn vanish_indep_a_fade_under_way_at_the_pause_keeps_it_while_an_editor_removal_of_another_vanishes() {
     let _queues = preview_queues();
+    // FIX4: the renderers, then the shared device, are let go before the process ends, on a
+    // failure too: a device kept past the test crashed or hung its exit in the driver.
+    let _device = crate::sink::gpu::GpuShutdownGuard;
     let Some((host, mut s)) = live_scene("vi-mixed") else { return };
     let stand_b = {
         let root = Site { x: 22, y: 1, z: 8 };
@@ -599,6 +614,9 @@ fn colonist(l: &mut Layers, x: u32) -> u64 {
 #[test]
 fn vanish_indep_a_ripe_bloomcrown_removed_or_added_while_paused_draws_as_fresh_installs() {
     let _queues = preview_queues();
+    // FIX4: the renderers, then the shared device, are let go before the process ends, on a
+    // failure too: a device kept past the test crashed or hung its exit in the driver.
+    let _device = crate::sink::gpu::GpuShutdownGuard;
     let Some((host, mut hook)) = opened("vi-ripe", true) else { return };
     let focus = [10.5, 2.0, 8.5];
     let ripe = || {
@@ -622,6 +640,9 @@ fn vanish_indep_a_ripe_bloomcrown_removed_or_added_while_paused_draws_as_fresh_i
 #[test]
 fn vanish_indep_an_interim_animal_removed_or_added_while_paused_draws_as_fresh_installs() {
     let _queues = preview_queues();
+    // FIX4: the renderers, then the shared device, are let go before the process ends, on a
+    // failure too: a device kept past the test crashed or hung its exit in the driver.
+    let _device = crate::sink::gpu::GpuShutdownGuard;
     let Some((host, mut hook)) = opened("vi-interim", true) else { return };
     let lib = crate::voxel::model::ModelLibrary::load(&crate::manifest_dir().join("../../assets/voxel-models"), Config::default().voxel_m).expect("the model library");
     assert!(lib.animal(cubarium_voxel_fauna::Founder::Colonist).is_none(), "fixture: the colonist has no model (it is drawn as the interim block)");

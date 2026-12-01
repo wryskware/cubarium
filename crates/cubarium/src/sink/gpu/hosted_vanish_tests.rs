@@ -51,6 +51,9 @@ fn paused_until(host: &Hosted, at: (u32, u32), what: &str, ok: impl Fn(&FreePick
 
 fn vanish_and_appear_while_paused(name: &str, fine: bool) {
     let _queues = preview_queues();
+    // FIX4: the renderers, then the shared device, are let go before the process ends, on a
+    // failure too: a device kept past the test crashed or hung its exit in the driver.
+    let _device = crate::sink::gpu::GpuShutdownGuard;
     let Some((host, mut s)) = live_scene(name) else { return };
     host.set_fine_enabled(fine);
 
@@ -129,6 +132,9 @@ fn vanish_paused_fine_off_a_removed_plant_and_animal_leave_and_added_ones_come_a
 #[test]
 fn vanish_running_a_removal_while_the_world_runs_still_fades() {
     let _queues = preview_queues();
+    // FIX4: the renderers, then the shared device, are let go before the process ends, on a
+    // failure too: a device kept past the test crashed or hung its exit in the driver.
+    let _device = crate::sink::gpu::GpuShutdownGuard;
     let Some((host, mut s)) = live_scene("vanish-running") else { return };
     let cfg = &host.shared.cfg;
     assert!(cfg.foliage_fade_s > 0.2 && cfg.figures.fade_s > 0.2, "fixture: fades longer than a tick ({}, {})", cfg.foliage_fade_s, cfg.figures.fade_s);
@@ -190,6 +196,9 @@ fn vanish_running_a_removal_while_the_world_runs_still_fades() {
 fn vanish_paused_many_removed_in_one_edit_leave_the_whole_picture() {
     use cubarium_voxel_flora::{PlantStage, Site, Species};
     let _queues = preview_queues();
+    // FIX4: the renderers, then the shared device, are let go before the process ends, on a
+    // failure too: a device kept past the test crashed or hung its exit in the driver.
+    let _device = crate::sink::gpu::GpuShutdownGuard;
     let Some((host, mut s)) = live_scene("vanish-many") else { return };
     for x in [16, 20, 24, 28] {
         s.flora.place_plant(&s.world, Species::Velvetpad, Site { x, y: 1, z: 8 }, PlantStage::Mature).expect("fixture: a velvetpad");
