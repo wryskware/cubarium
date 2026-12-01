@@ -284,3 +284,59 @@ fn runner_nodes_connect_round_convex_and_concave_edges_and_over_a_tread() {
         assert!(c.keys().all(|p| !rock.contains(&p.map(|x| x / 8))));
     }
 }
+
+#[test]
+fn live_parent_and_private_cold_walk_agree_without_changing_saved_records() {
+    use cubarium_voxel::{CellEdit, Material, World};
+    use cubarium_voxel_flora::{Flora, FloraConfig, Site, VineSeed, snapshot};
+    let w = config();
+    let mut world = World::empty(w.clone());
+    world.apply_batch(&[
+        CellEdit {
+            x: 8,
+            y: 3,
+            z: 4,
+            material: Material::Soil,
+        },
+        CellEdit {
+            x: 8,
+            y: 4,
+            z: 5,
+            material: Material::Rock,
+        },
+        CellEdit {
+            x: 8,
+            y: 5,
+            z: 5,
+            material: Material::Rock,
+        },
+    ]);
+    let first = Face::new(8, 4, 5, FaceDir::NegZ);
+    let child = Face::new(8, 5, 5, FaceDir::NegZ);
+    let mut flora = Flora::new(FloraConfig::default());
+    let id = flora
+        .seed_vine(
+            &world,
+            VineSeed {
+                root: Site { x: 8, y: 3, z: 4 },
+                first,
+                reserve: 1.0,
+                lineage: None,
+            },
+        )
+        .unwrap();
+    assert!(flora.cover_face(&world, id, child, 0.5));
+    let live = flora
+        .view()
+        .cover
+        .runner_draws()
+        .find(|(d, _)| d.face == child)
+        .unwrap();
+    assert_eq!(live.1, Some((Some(first), 1)));
+    let saved = snapshot::encode(&flora);
+    let cold = snapshot::decode_in_world(&saved, &world).unwrap();
+    let before = snapshot::encode(&cold);
+    let restored = cold.view().cover.restored_runner_draws(&w, cold.config());
+    assert!(restored.contains(&(live.0, Some(first), 1)));
+    assert_eq!(before, snapshot::encode(&cold));
+}
