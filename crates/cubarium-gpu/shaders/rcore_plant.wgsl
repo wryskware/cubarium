@@ -151,8 +151,19 @@ fn rcPlantVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_inde
 
 // The sample's words: `rcore_plant_id.wgsl` (prepended).
 
+// The atlas proof covers every front/cap texel, including the bottom's last front row.
+// Use the colour row and glyph chosen for this very fragment (including a retarget fade
+// or the emissive glyph bit). Only leaf and drape roles can discard on material alpha.
+fn plantHoleFree(v: vec4<u32>) -> bool {
+    let part = partOf(v);
+    let role = i32(stylePigment(0, v).a + 0.5);
+    let mask = u32(life.lod.y) | (u32(life.lod.z) << 16u);
+    return plantBlockPart(part) && !ownCord(v) && (role <= ROLE_BARK || role > ROLE_DRAPE)
+        && (mask & (1u << u32(part * 8 + glyphOf(v)))) != 0u;
+}
+
 // A fragment's sample, or false where the glyph or the leaf has a hole (discarded).
-fn plantVisOf(in: PlantV, out: ptr<function, vec2<u32>>) -> bool {
+fn plantVisOf(in: PlantV, out: ptr<function, vec2<u32>>, holeFree: ptr<function, bool>) -> bool {
     let inst = i32(in.vId >> 3u);
     let k = i32(in.vId & 7u);
     let c = cells[inst];
@@ -169,7 +180,8 @@ fn plantVisOf(in: PlantV, out: ptr<function, vec2<u32>>) -> bool {
     let n = lifeFaceN(k);
     let du = clamp(i32(floor(uv.x * f32(S))), 0, S - 1);
     let dv = clamp(i32(floor(uv.y * f32(S))), 0, S - 1);
-    if (!rcGlyphOpaque(p, n, v, rcFrameAt(p, n, du, dv))) { return false; }
+    *holeFree = plantHoleFree(v);
+    if (!*holeFree && !rcGlyphOpaque(p, n, v, rcFrameAt(p, n, du, dv))) { return false; }
     let texel = u32(k) | (u32(du) << 3u) | (u32(dv) << 7u);
     *out = plantIdPack(u32(inst + 1), texel, in.vDepth);
     return true;
@@ -179,7 +191,8 @@ fn plantVisOf(in: PlantV, out: ptr<function, vec2<u32>>) -> bool {
 fn rcPlantVis(in: PlantV) -> @location(0) vec2<u32> {
     rcSetup();
     var out: vec2<u32>;
-    if (!plantVisOf(in, &out)) { discard; }
+    var holeFree = false;
+    if (!plantVisOf(in, &out, &holeFree)) { discard; }
     return out;
 }
 
@@ -203,7 +216,9 @@ fn rcPlantVisCount(in: PlantV) -> CountedPlant {
     let pixel = vec2<i32>(in.position.xy) / pc.k.y;
     if (in.vDepth > textureLoad(plantCoreDepth, pixel, 0).x + life.k.y) { plantTally(9u, 1u); }
     var out: vec2<u32>;
-    if (!plantVisOf(in, &out)) { discard; }
+    var holeFree = false;
+    if (!plantVisOf(in, &out, &holeFree)) { discard; }
+    if (holeFree) { plantTally(13u, 1u); }
     plantTally(PL_N_WRITTEN, 1u);
     // Blending adds one only when the original strict depth test accepts the write.
     return CountedPlant(out, 1.0);

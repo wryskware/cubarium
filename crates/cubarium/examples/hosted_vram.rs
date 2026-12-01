@@ -89,7 +89,7 @@ fn counts_json(c: &cubarium_gpu::wgpu_backend::render_core::WorkCounts) -> serde
         "plant_frags": c.plant_frags, "plant_written": c.plant_written, "plant_pixels": c.plant_pixels,
         "plant_neighbour_frags": c.plant_neighbour_frags, "plant_terrain_frags": c.plant_terrain_frags,
         "plant_depth_writes": c.plant_depth_writes, "plant_write_limit_samples": c.plant_write_limit_samples,
-        "plant_laps": c.life.plant_laps,
+        "plant_laps": c.life.plant_laps, "plant_hole_free_frags": c.plant_hole_free_frags,
         "plant_samples": c.plant_samples, "plant_hidden": c.plant_hidden, "plant_texels": c.plant_texels,
         "plant_suns": c.plant_suns, "plant_shown": c.plant_shown, "mesh_laps": c.mesh_laps, "glyph_laps": c.glyph_laps,
         "plant_cells": c.life.plant_cells, "plant_instances": c.life.plant_instances,

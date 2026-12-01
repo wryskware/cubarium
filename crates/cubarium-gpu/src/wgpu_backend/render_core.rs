@@ -531,6 +531,8 @@ pub struct WorkCounts {
     pub plant_frags: u32,
     /// Candidates whose rest-coordinate neighbour across the face contains a plant.
     pub plant_neighbour_frags: u32,
+    /// Fragments certified opaque by the uploaded glyph tile and current material.
+    pub plant_hole_free_frags: u32,
     /// Candidates beyond the core surface and its plant depth bias (before glyph/depth rejection).
     pub plant_terrain_frags: u32,
     /// Successful hardware depth writes, summed up to 2048 per sample.
@@ -2189,6 +2191,7 @@ impl RenderCore {
             listed_texels: m[18],
             plant_frags: p[0],
             plant_neighbour_frags: p[8],
+            plant_hole_free_frags: p[13],
             plant_terrain_frags: p[9],
             plant_depth_writes: p[10],
             plant_write_limit_samples: p[11],
