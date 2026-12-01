@@ -1834,10 +1834,12 @@ impl Shared {
         }
     }
 
-    /// Resolve `[water]` for the free camera. Report invalid settings and fall back
-    /// to traced water. The fixed view and cube never use this look.
-    fn free_water(&self) -> CoreLook {
+    /// Resolve the presentation config for the free camera.
+    fn free_look(&self) -> CoreLook {
         let mut look = free_cam::app_look();
+        if self.cfg.light.figure_sun_per_cube {
+            look.figure_sun = cubarium_gpu::wgpu_backend::render_core::FigureSun::PerCube;
+        }
         if let Err(e) = self.cfg.water.apply(&mut look) {
             eprintln!("cubarium: [water]: {e:#}; the free camera draws today's water");
         }
@@ -1944,7 +1946,7 @@ impl Shared {
             && let Ok(mut c) = self.controls.lock()
             && c.free.is_none()
         {
-            c.free = Some(FreeState::fresh(self.options.screen, self.free_water()));
+            c.free = Some(FreeState::fresh(self.options.screen, self.free_look()));
         }
         let free_asked = self.controls.lock().is_ok_and(|c| c.free.is_some());
         // The render core's pipelines (RCG-WARM): compiled off the frame path, from when a
@@ -3012,7 +3014,7 @@ impl Hosted {
     pub fn set_free(&self, on: bool) {
         if let Ok(mut c) = self.shared.controls.lock() {
             match (on, &mut c.free) {
-                (true, None) => c.free = Some(FreeState::fresh(self.shared.options.screen, self.shared.free_water())),
+                (true, None) => c.free = Some(FreeState::fresh(self.shared.options.screen, self.shared.free_look())),
                 // A torus world has no fixed view (WRAP-APP), nor any world of a renderer
                 // drawing through the core only (APP-LOCKED-ORTHO): the free camera stays.
                 (false, Some(_)) if self.free_only() => {}
