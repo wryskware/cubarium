@@ -44,9 +44,6 @@ const MAX_TICKS: u32 = 6_000;
 /// growth, so its body stays at `body_min` and starving is its reserve running out.
 fn config() -> FaunaConfig {
     let mut c = hunting_config();
-    // The fed twin's carcass is a metre away; make the test's search distance explicit.
-    c.hunt.carcass_scan_m = 3.0;
-    c.hatchling_carcass_range_fraction = 0.5;
     c.hatch_quest = true;
     c.hatch_chance_per_dusk = 1.0;
     c.parasite_switch = true;
@@ -166,9 +163,9 @@ fn a_hostless_young_lives_on_carrion_in_reach_and_starves_without_it() {
     assert_eq!(fauna.ledger.departed_founder(LJ, Departure::Starved), 1, "it starved, not another death");
     assert_eq!(eaten(&fauna), 0.0);
 
-    // With a carcass 1 m ahead: the same young eats from it, and lives through its twin's
+    // With a carcass one face ahead: the same young eats from it, and lives through its twin's
     // death to the end of the case.
-    let (world, mut flora, mut fauna, id) = free_young(Some(1.0), 1);
+    let (world, mut flora, mut fauna, id) = free_young(Some(VOXEL_M), 1);
     let carrion0 = carrion_total(&flora);
     for t in 1..=MAX_TICKS {
         fauna.step_with(&world, &mut flora, 1);
@@ -223,7 +220,7 @@ fn pool_of_eight() {
 #[test]
 fn a_free_young_at_its_carcass_is_the_same_at_one_two_and_eight_threads() {
     pool_of_eight();
-    let mut runs: Vec<(World, Flora, Fauna, u64)> = [1usize, 2, 8].into_iter().map(|n| free_young(Some(1.0), n)).collect();
+    let mut runs: Vec<(World, Flora, Fauna, u64)> = [1usize, 2, 8].into_iter().map(|n| free_young(Some(VOXEL_M), n)).collect();
     for t in 1..=3_000u32 {
         for (k, n) in [1usize, 2, 8].into_iter().enumerate() {
             let (world, flora, fauna, _) = &mut runs[k];
@@ -246,7 +243,7 @@ fn a_free_young_at_its_carcass_is_the_same_at_one_two_and_eight_threads() {
 /// it holds, its hunt memory and its heuristic's included).
 #[test]
 fn a_save_taken_mid_meal_loads_and_steps_as_the_world_never_saved() {
-    let (world, mut flora, mut fauna, id) = free_young(Some(1.0), 1);
+    let (world, mut flora, mut fauna, id) = free_young(Some(VOXEL_M), 1);
     step_until(&mut fauna, &world, &mut flora, MAX_TICKS, |f| eaten(f) > 0.0).expect("it reaches the carcass");
     for _ in 0..20 {
         fauna.step_with(&world, &mut flora, 1);
