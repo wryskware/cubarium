@@ -1543,6 +1543,10 @@ pub struct ShadeCapConfig {
     pub shade_cap_plants_under_px: f32,
     /// Share a top-centre direct-sun sample across each posed animal body cube.
     pub figure_sun_per_cube: bool,
+    pub shadow_tiles_per_frame: u32,
+    pub shadow_drift_texels: f32,
+    pub shadow_ground_mask: u32,
+
 }
 
 impl Default for ShadeCapConfig {
@@ -1551,6 +1555,10 @@ impl Default for ShadeCapConfig {
             shade_cap_under_px: 1.0,
             shade_cap_plants_under_px: 0.0,
             figure_sun_per_cube: false,
+            shadow_tiles_per_frame: 8,
+            shadow_drift_texels: 4.0,
+            shadow_ground_mask: 20,
+
         }
     }
 }
@@ -1563,6 +1571,12 @@ pub fn shade_cap() -> &'static Registry {
             "free camera: face-texel span at 1080p under which the extra pass caps shaded texels per pixel (scaled by render height / 1080; 0 off)"),
         Row::new("light.shade_cap_plants_under_px", "1080p px", Range::nonneg(),
             "free camera: plant face-texel span at 1080p under which a plant cell shades as one box (scaled by render height / 1080; 0 off)"),
+        Row::new("light.shadow_tiles_per_frame", "tiles", Range::nonneg(),
+            "maximum dirty plant depth tiles rasterised per frame in the development cached map"),
+        Row::new("light.shadow_drift_texels", "map texels", Range::nonneg(),
+            "maximum projected displacement at world height before starting the next plant map"),
+        Row::new("light.shadow_ground_mask", "species bits", Range::nonneg(),
+            "species omitted from cached sun casters (springturf and velvetpad by default)"),
         Row::new("light.figure_sun_per_cube", "bool", Range::fraction(),
             "free camera: share one direct-sun sample across each animal body cube"),
     ], Vec::new(), Vec::new()))
@@ -1628,6 +1642,7 @@ mod shade_cap_tests {
             shade_cap_under_px: 1.0,
             shade_cap_plants_under_px: 0.5,
             figure_sun_per_cube: true,
+            ..Default::default()
         };
         let value = to_value(&cfg).unwrap();
         let copy: ShadeCapConfig = from_value(value).unwrap();
@@ -1637,7 +1652,7 @@ mod shade_cap_tests {
         let table = shade_cap();
         table.check(&copy).unwrap();
         let dump = table.dump(&copy).unwrap();
-        assert_eq!(dump.len(), 3);
+        assert_eq!(dump.len(), 6);
         assert!(dump.iter().any(|d| d.path == "light.figure_sun_per_cube" && d.value == "true"));
         assert!(dump.iter().any(|d| d.path == "light.shade_cap_under_px" && d.value == "1.0"));
         assert!(dump.iter().any(|d| d.path == "light.shade_cap_plants_under_px" && d.value == "0.5"));

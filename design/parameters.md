@@ -8452,6 +8452,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `light.shade_cap_plants_under_px` | 0.0 | 1080p px | [0, inf) | free camera: plant face-texel span at 1080p under which a plant cell shades as one box (scaled by render height / 1080; 0 off) |
 | `light.shade_cap_under_px` | 1.0 | 1080p px | [0, inf) | free camera: face-texel span at 1080p under which the extra pass caps shaded texels per pixel (scaled by render height / 1080; 0 off) |
 | `light.figure_sun_per_cube` | false | bool | [0, 1] | free camera: share one direct-sun sample across each animal body cube |
+| `light.shadow_tiles_per_frame` | 8 | tiles | [0, ∞) | maximum dirty plant depth tiles rasterised per frame in the development cached map |
+| `light.shadow_drift_texels` | 4.0 | map texels | [0, ∞) | maximum projected displacement at world height before starting the next plant map |
+| `light.shadow_ground_mask` | 20 | species bits | [0, ∞) | species omitted from cached sun casters (springturf and velvetpad by default) |
 
 **`water.*`** (thin-water depth fade, both GPU cameras)
 
