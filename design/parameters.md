@@ -8453,6 +8453,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `light.shade_cap_plants_under_px` | 0.0 | 1080p px | [0, inf) | free camera: plant face-texel span at 1080p under which a plant cell shades as one box (scaled by render height / 1080; 0 off) |
 | `light.shade_cap_texels` | 1 | texels | [0, inf) | terrain light budget: 1 shares one light below a target pixel, 3 restores the previous class-aware cap, 0 shades every texel |
 | `light.shade_cap_under_px` | 1.0 | px | [0, inf) | terrain cap threshold (0 off): one light uses target pixels up to 1 px; other budgets scale this from 1080p |
+| `light.one_light_anchor` | "face" | mode (face, texel) | (-inf, inf) | one light: the texel whose light a pixel takes on its most-covered sun-facing face: its central texel (face) or the texel under the pixel's centre (texel) |
 | `light.figure_sun_per_cube` | false | bool | [0, 1] | free camera: share one direct-sun sample across each animal body cube |
 
 **`water.*`** (thin-water depth fade, both GPU cameras)
