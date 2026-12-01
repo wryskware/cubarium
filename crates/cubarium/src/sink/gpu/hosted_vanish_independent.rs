@@ -94,27 +94,41 @@ fn install(host: &Hosted, hook: &mut Box<dyn LoopHook>, l: &Layers, focus: [f32;
     host.set_free(true);
     host.free_edit_look(|l| l.sun = SunPath::March);
     host.free_set_focus(focus);
-    settled(host, what);
+    // The pick fixtures' `settled` drains the frames it waits through, and a paused presenter
+    // draws nothing more once the camera rests: the frames are kept here instead.
+    let landed = |c: &CoreCamera| {
+        host.free_camera().is_some_and(|t| {
+            (0..3).all(|i| (t.focus[i] - c.focus[i]).abs() < 1e-3)
+                && ((t.yaw_deg - c.yaw_deg + 540.0).rem_euclid(360.0) - 180.0).abs() < 1e-3
+                && (t.zoom / c.zoom - 1.0).abs() < 1e-4
+        })
+    };
     let start = Instant::now();
-    let (mut last, mut prev, mut since): (Option<HostedFrame>, Option<Vec<u8>>, Instant) = (None, None, Instant::now());
+    let (mut last, mut since, mut seen): (Option<HostedFrame>, Instant, u32) = (None, Instant::now(), 0);
     loop {
         if let Some(e) = host.error() {
             panic!("the renderer failed: {e}");
         }
         while let Some(f) = host.take_frame() {
+            seen += 1;
             if f.generation == g && f.free {
-                prev = last.take().map(|l| l.rgba);
                 last = Some(f);
                 since = Instant::now();
             }
         }
+        let shown = *host.shared.free_shown.lock().unwrap();
         if let Some(f) = &last
             && f.lighting_ready
-            && (since.elapsed() > Duration::from_millis(500) || prev.as_ref().is_some_and(|p| *p == f.rgba))
+            && shown.is_some_and(|s| landed(&s.0))
+            && since.elapsed() > Duration::from_millis(500)
         {
             return f.rgba.clone();
         }
-        assert!(start.elapsed() < Duration::from_secs(60), "{what}: the installed picture never settled (a frame: {}, lit: {:?})", last.is_some(), last.as_ref().map(|f| f.lighting_ready));
+        assert!(
+            start.elapsed() < Duration::from_secs(60),
+            "{what}: the installed picture never settled ({seen} frames taken; the newest of this world: {:?})",
+            last.as_ref().map(|f| (f.generation, f.free, f.lighting_ready))
+        );
         std::thread::sleep(Duration::from_millis(5));
     }
 }
@@ -340,14 +354,14 @@ fn poses_at(host: &Hosted, tick: u64, what: &str) {
     });
 }
 
-/// No instance of `stand` is alive in the presenter's image of the lists (its leaving record
-/// reached the presenter), bounded.
+/// Every instance of `stand` in the presenter's image of the lists is leaving or gone (its
+/// leaving record reached the presenter), bounded.
 fn leaving(host: &Hosted, stand: u64, what: &str) {
     until(host, Duration::from_secs(30), what, || {
         while host.take_frame().is_some() {}
         let guard = host.shared.sink.lock().ok()?;
         let img = &guard.as_ref()?.sink.split()?.feed_image;
-        (!img.instances.values().any(|r| r.stand_id() == stand && r.alive())).then_some(())
+        (!img.instances.values().any(|r| r.stand_id() == stand && r.alive() && !r.leaving())).then_some(())
     });
 }
 
