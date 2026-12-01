@@ -813,6 +813,18 @@ impl WorldRenderer {
         self.hosted.as_ref().map_or_else(GString::new, |h| GString::from(h.fine_detail().name()))
     }
 
+    #[func]
+    fn set_sun_shadows(&self, choice: GString) {
+        if let Some(host) = &self.hosted && let Ok(choice) = choice.to_string().parse() {
+            host.set_sun_shadows(choice);
+        }
+    }
+
+    #[func]
+    fn sun_shadows(&self) -> GString {
+        GString::from(self.hosted.as_ref().map_or("map", |h| h.sun_shadows().name()))
+    }
+
     /// How rigged fine animals draw, "skin" (bending voxels) or "live" (the posed mesh
     /// voxelised each frame); the Settings choice. Anything else is ignored.
     #[func]

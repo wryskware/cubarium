@@ -7542,6 +7542,7 @@ light.shadow_hold_tiles	true
 light.shadow_index_pages_per_frame	512
 light.shadow_tile_texels	128
 light.shadow_tiles_per_frame	8
+light.sun_shadows	"map"
 light.torus_haze_curve	2.0
 light.torus_haze_enabled	true
 light.torus_haze_ramp_worlds	1.0

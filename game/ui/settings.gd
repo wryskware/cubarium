@@ -28,6 +28,8 @@ signal scope_changed(enabled: bool)
 signal particles_changed(level: String)
 signal fine_changed(enabled: bool)
 signal fine_detail_changed(detail: String)
+const SUN_SHADOWS := ["map", "traced"]
+signal sun_shadows_changed(choice: String)
 signal fine_draw_changed(draw: String)
 
 ## The slider's stops, left to right.
@@ -54,6 +56,7 @@ var fine_draw := "skin"
 @onready var _fine: NeonCheckbox = %FineModels
 @onready var _particles: NeonDotSlider = %Particles
 @onready var _fine_detail: NeonDotSlider = %FineDetail
+@onready var _sun_shadows: NeonDotSlider = %SunShadows
 @onready var _fine_draw: NeonDotSlider = %FineDraw
 ## The fields' scroll (tests and pictures read and set it).
 @onready var scroll: ScrollContainer = %FormScroll
@@ -68,6 +71,7 @@ func _ready() -> void:
 	_particles.changed.connect(_on_particles)
 	_fine.toggled.connect(func(on: bool): fine_changed.emit(on))
 	_fine_detail.changed.connect(_on_fine_detail)
+	_sun_shadows.changed.connect(func(i: int): sun_shadows_changed.emit(SUN_SHADOWS[i]))
 	_fine_draw.changed.connect(_on_fine_draw)
 	if shell == null:
 		# By itself: the sample page stays as laid out.
@@ -206,6 +210,8 @@ func subpixel_enabled() -> bool:
 
 
 func _sync() -> void:
+	if shell != null and shell.has_method("current_sun_shadows"):
+		_sun_shadows.index = maxi(0, SUN_SHADOWS.find(shell.current_sun_shadows()))
 	_scope.set_pressed_no_signal(scope_enabled)
 	_scope.queue_redraw()
 	_movement.index = MOVEMENTS.find(movement)
