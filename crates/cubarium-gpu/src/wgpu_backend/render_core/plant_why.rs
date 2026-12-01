@@ -380,6 +380,7 @@ mod tests {
     fn every_probe_changes_what_it_names_and_its_sources_validate() {
         let cull = include_str!("../../../shaders/life_cull.wgsl");
         let sources = |feed: bool| {
+            #[cfg_attr(not(feature = "rtx"), allow(unused_mut))]
             let mut all = vec![super::super::life::plant_source_for(feed).unwrap()];
             // The hardware sun's plant source: the same edits, made before its sun is added.
             #[cfg(feature = "rtx")]
