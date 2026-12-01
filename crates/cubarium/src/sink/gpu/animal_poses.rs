@@ -103,12 +103,34 @@ impl Producer {
     }
 }
 
+/// **The pose hand-off** between the worker and the presenter (EDITOR-VANISH-FIX2): the
+/// samples a presenter may still need, oldest first, compacted as they come.
+///
+/// A still sample's flag is true only against the sample published just before it (its
+/// predecessor), so the presenter may draw its changes at once only from its predecessor's
+/// world. The queue therefore never drops a still sample's predecessor before the presenter
+/// has played it, and hands samples over in order, at most two a frame (the newest waits a
+/// frame when more are due). What it may drop: a sample replaced at its tick by one of the
+/// same kind (both running or both still: their changes compose), the oldest of three
+/// running samples in a row (running changes compose and every departure in them fades), and
+/// what the presenter has played (it says so each frame, [`Pair::after`]), the newest two
+/// aside. So whatever posts land between two frames, what left while the world ran fades,
+/// what a paused edit removed or added shows at once, and no sample plays twice or out of
+/// order. A presenter that stops asking keeps at most [`HELD`] samples: past that the oldest
+/// go, and with them the edits that followed them, whose changes then reach it inside a
+/// running change and fade.
 #[derive(Default)]
 pub(super) struct Pair {
     generation: u64,
-    previous: Option<Arc<Sample>>,
+    queue: std::collections::VecDeque<Arc<Sample>>,
+    /// The newest sequence the presenter of this world said it played ([`Pair::after`]).
+    played: std::cell::Cell<u64>,
+    /// The queue's newest sample (its back), kept beside it for the tests that edit it.
     newest: Option<Arc<Sample>>,
 }
+
+/// The samples [`Pair`] holds at most for a presenter that stops asking.
+const HELD: usize = 16;
 
 impl Pair {
     pub fn reset(&mut self, generation: u64, initial: Option<Sample>) {
@@ -120,24 +142,47 @@ impl Pair {
     }
 
     fn publish(&mut self, sample: Sample) {
-        if self.generation != sample.generation || self.newest.as_ref().is_some_and(|s| s.sequence >= sample.sequence) {
+        if self.generation != sample.generation || self.queue.back().is_some_and(|s| s.sequence >= sample.sequence) {
             return;
         }
-        // A sample at the newest one's tick replaces it, with one exception (EDITOR-VANISH): a
-        // still sample (an edit with the world not running) never replaces a running one. A
-        // presenter that has not played the running one yet then plays both, in order, so what
-        // left while the world ran still fades and what the edit removed goes at once.
-        let same_tick = self.newest.as_ref().is_some_and(|s| s.tick == sample.tick);
-        let edit_after_run = self.newest.as_ref().is_some_and(|s| !s.still && sample.still);
-        if !same_tick || edit_after_run {
-            self.previous = self.newest.take();
-        }
         sample.meter("pose_published", 0);
-        self.newest = Some(Arc::new(sample));
+        // A sample at the newest one's tick replaces it only when both ran or both are still
+        // (EDITOR-VANISH): a still one never replaces a running one, nor a running one a
+        // still one, so a presenter that has not played the first plays both, in order.
+        if self.queue.back().is_some_and(|s| s.tick == sample.tick && s.still == sample.still) {
+            self.queue.pop_back();
+        }
+        self.queue.push_back(Arc::new(sample));
+        let n = self.queue.len();
+        if n >= 3 && self.queue.range(n - 3..).all(|s| !s.still) {
+            self.queue.remove(n - 3);
+        }
+        let played = self.played.get();
+        while self.queue.len() > 2 && self.queue.front().is_some_and(|s| s.sequence <= played) {
+            self.queue.pop_front();
+        }
+        while self.queue.len() > HELD {
+            self.queue.pop_front();
+            while self.queue.len() > 2 && self.queue.front().is_some_and(|s| s.still) {
+                self.queue.pop_front();
+            }
+        }
+        self.newest = self.queue.back().cloned();
     }
 
+    /// The presenter's call each frame, `sequence` the last sample it played: the samples
+    /// of world `generation` after it, oldest first and at most two, the newest last
+    /// ([`None`, newest] when one); more due wait for the next call.
     pub fn after(&self, generation: u64, sequence: u64) -> [Option<Arc<Sample>>; 2] {
-        [&self.previous, &self.newest].map(|s| s.as_ref().filter(|s| s.generation == generation && s.sequence > sequence).cloned())
+        if generation == self.generation {
+            self.played.set(self.played.get().max(sequence));
+        }
+        let mut due = self.queue.iter().filter(|s| s.generation == generation && s.sequence > sequence);
+        match (due.next(), due.next()) {
+            (None, _) => [None, None],
+            (Some(a), None) => [None, Some(a.clone())],
+            (Some(a), Some(b)) => [Some(a.clone()), Some(b.clone())],
+        }
     }
 }
 
@@ -266,6 +311,10 @@ impl Playback {
 #[cfg(test)]
 #[path = "tests/animal_poses_independent.rs"]
 mod independent;
+
+#[cfg(test)]
+#[path = "tests/animal_poses_handoff.rs"]
+mod handoff;
 
 #[cfg(test)]
 mod tests {
