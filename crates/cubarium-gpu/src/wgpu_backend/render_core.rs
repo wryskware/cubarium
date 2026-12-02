@@ -3037,11 +3037,11 @@ impl RenderCore {
         let life_moves = self.life_clock.is_some_and(|c| c != clock);
         self.life_clock = Some(clock);
         let laps = [self.world_size.0 as f32, if self.wrap_z { self.world_size.2 as f32 } else { 0.0 }];
-        let facts = temporal::FrameFacts { size, settings, epoch: look.camera_epoch, laps, life_moves };
+        let facts = temporal::FrameFacts { size, settings, epoch: look.camera_epoch, sun: look.sun, laps, life_moves };
         let jittered = taa.begin(*view, facts);
         let scene = temporal::scene_size(size, settings.render_ratio);
         let drawn = self.record_world(gpu, encoder, renderer, &jittered, look, scene, timing, Some((&mut taa, view)));
-        self.temporal = Some(taa);
+        self.temporal = drawn.is_ok().then_some(taa);
         drawn
     }
 
@@ -3486,7 +3486,8 @@ impl RenderCore {
         let centred;
         let (view, resolved) = match temporal.as_mut() {
             Some((taa, c)) => {
-                taa.record(gpu, encoder, t.final_colour(look.water), t.final_surface(look.water), self.counting);
+                taa.record(gpu, encoder, t.final_colour(look.water), t.final_surface(look.water),
+                    (look.sun, self.hardware_sun_drawn()), self.counting);
                 encoder.copy_buffer_to_buffer(&self.cam_centred, 0, &self.cam_buffer, 0, CAM_BYTES);
                 centred = CoreView { rays: c.rays, view_proj: c.view_proj, ..*view };
                 (&centred, Some(&**taa))

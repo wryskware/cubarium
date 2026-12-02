@@ -10,7 +10,7 @@
 //! - **the camera**: bit-for-bit unchanged, a pixel's history is its own (no reprojection);
 //!   moved, the centred cameras reproject it by depth, the previous one carried by whole laps
 //!   across the world's wrap seam. A cut (an explicit one, a jump or turn past the knobs, a
-//!   resize, a load, a rebind, a changed setting) starts history cold.
+//!   resize, a load, a rebind, a changed setting or a different sun path) starts history cold.
 //! - **depth**: each history texel keeps the nearest and farthest depth its samples saw (its
 //!   jitter envelope); a tap is used where that envelope meets the depths of the current 3x3
 //!   neighbourhood, so an edge the jitter crosses keeps its history and a disocclusion drops
@@ -24,7 +24,7 @@
 //!   (`live_frames`), the water's clamped to its 3x3 neighbourhood.
 //! - **a change on a still camera** (a moving sun shadow, wetting, an edit at the same depth):
 //!   a sample outside the pixel's own jitter-cycle luma envelope by `change` restarts it.
-use super::{CS, CoreView, Gpu, Image, compute, entry, float2d, group, image, layout, sampled, storage, uniform};
+use super::{CS, CoreView, Gpu, Image, SunPath, compute, entry, float2d, group, image, layout, sampled, storage, uniform};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settings {
@@ -143,6 +143,7 @@ pub struct FrameFacts {
     pub size: (u32, u32),
     pub settings: Settings,
     pub epoch: u64,
+    pub sun: SunPath,
     /// The ring's width and the torus's depth (0 on a ring), voxels.
     pub laps: [f32; 2],
     /// The life clock (animals, plant sway, water) moved since the last frame.
@@ -171,6 +172,8 @@ pub(super) struct Resolve {
     /// Frames the camera has been unchanged, saturating.
     still: u32,
     previous: Option<(CoreView, Settings, u64)>,
+    /// The selected sun and whether it used hardware rays in the previous resolve.
+    previous_sun: Option<(SunPath, bool)>,
     rows: [[f32; 4]; PARAM_ROWS],
 }
 
@@ -215,13 +218,14 @@ impl Resolve {
         });
         let counts = super::super::work_count::WorkCounter::new(gpu, "temporal work");
         Self { size, pipes: pipes.clone(), params, colour, meta, output, counts, read: 0, phase: 0, jitter: [0.; 2], still: 0, previous: None,
-            rows: [[0.; 4]; PARAM_ROWS] }
+            previous_sun: None, rows: [[0.; 4]; PARAM_ROWS] }
     }
 
     /// The frame's jittered view; its parameters are kept for [`Self::record`].
     pub fn begin(&mut self, view: CoreView, f: FrameFacts) -> CoreView {
         let s = f.settings;
-        let previous = self.previous.map(|(p, ps, pe)| (carry_laps(p, &view, f.laps), ps, pe)).filter(|(p, ps, pe)| {
+        let previous = self.previous.filter(|_| self.previous_sun.is_some_and(|(sun, _)| sun == f.sun))
+            .map(|(p, ps, pe)| (carry_laps(p, &view, f.laps), ps, pe)).filter(|(p, ps, pe)| {
             let distance: f32 = (0..3).map(|k| (p.eye[k] - view.eye[k]).powi(2)).sum();
             let cosine: f32 = (0..3).map(|k| p.forward[k] * view.forward[k]).sum();
             *ps == s && *pe == f.epoch && p.slice == view.slice && (p.rays.dir_x == [0.; 3]) == (view.rays.dir_x == [0.; 3])
@@ -278,7 +282,15 @@ impl Resolve {
     }
 
     /// Resolve `src` (the world's jittered colour) with `surface` into the other history.
-    pub fn record(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, src: &Image, surface: &Image, counting: bool) {
+    pub fn record(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, src: &Image, surface: &Image,
+        sun: (SunPath, bool), counting: bool) {
+        if self.previous_sun.replace(sun) != Some(sun) {
+            // A failed map allocation or newly ready hardware rays can change the sun after begin.
+            // Use the sample already drawn and start the history again from it.
+            self.rows[14][2] = 0.0;
+            self.still = 0;
+            self.phase = 0;
+        }
         self.counts.set(gpu, counting);
         self.counts.begin(gpu);
         let write = 1 - self.read;
