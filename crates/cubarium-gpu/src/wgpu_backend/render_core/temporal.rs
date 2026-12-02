@@ -11,10 +11,9 @@
 //!   moved, the centred cameras reproject it by depth, the previous one carried by whole laps
 //!   across the world's wrap seam. A cut (an explicit one, a jump or turn past the knobs, a
 //!   resize, a load, a rebind, a changed setting or a different sun path) starts history cold.
-//! - **depth**: each history texel keeps the nearest and farthest depth its samples saw (its
-//!   jitter envelope); a tap is used where that envelope meets the depths of the current 3x3
-//!   neighbourhood, so an edge the jitter crosses keeps its history and a disocclusion drops
-//!   it. A tap magnified past `zoom_limit` (a zoom cut) is dropped too.
+//! - **surface**: moving taps must agree on the terrain face and its plane, or the life
+//!   kind and its depth. A stationary footprint spanning planes integrates normally but
+//!   cannot lend its colour to a moving camera. Zoom magnification also limits each tap.
 //! - **stillness**: on an unchanged camera a pixel averages one whole jitter cycle exactly,
 //!   then holds (each new sample weighs `1 / still_frames` at native size). Upsampling
 //!   accumulates by sample proximity in output pixels, reserving one byte of facts for mass.
@@ -40,8 +39,7 @@ pub struct Settings {
     pub live_frames: f32,
     /// Relative view-depth slack of the depth test.
     pub depth_tolerance: f32,
-    /// On a still camera, how far (square-root luma, 0..1) a sample may leave its pixel's
-    /// jitter envelope before the pixel restarts.
+    /// Relative square-root luma slack beyond a stationary pixel's learned jitter range.
     pub change: f32,
     /// A history tap magnified past this (its footprint over the pixel's) is dropped.
     pub zoom_limit: f32,
@@ -148,6 +146,7 @@ pub struct FrameFacts {
     pub laps: [f32; 2],
     /// The life clock (animals, plant sway, water) moved since the last frame.
     pub life_moves: bool,
+    pub life_drawn: bool,
 }
 
 #[derive(Clone)]
@@ -160,6 +159,7 @@ pub(super) struct Pipelines {
 pub(super) struct Resolve {
     /// The picture size its history is.
     pub(super) size: (u32, u32),
+    pub(super) coverage: Image,
     pipes: Pipelines,
     pub(super) counts: super::super::work_count::WorkCounter,
     params: wgpu::Buffer,
@@ -168,6 +168,7 @@ pub(super) struct Resolve {
     output: [wgpu::BindGroup; 2],
     read: usize,
     phase: u32,
+    scene_changed: bool,
     pub(super) jitter: [f32; 2],
     /// Frames the camera has been unchanged, saturating.
     still: u32,
@@ -190,6 +191,7 @@ impl Pipelines {
             entry(4, storage(F::Rgba16Float, D2), CS), entry(5, storage(F::Rg32Uint, D2), CS),
             entry(6, uniform(false), CS), super::super::work_count::layout_entry(7, CS),
             entry(8, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), CS),
+            entry(9, float2d(), CS), entry(10, float2d(), CS),
         ]);
         let sampler = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("temporal history"), mag_filter: wgpu::FilterMode::Linear,
@@ -204,7 +206,7 @@ impl Pipelines {
 }
 
 impl Resolve {
-    pub fn new(gpu: &Gpu, size: (u32, u32), display: &wgpu::BindGroupLayout, pipes: &Pipelines) -> Self {
+    pub fn new(gpu: &Gpu, size: (u32, u32), scene: (u32, u32), display: &wgpu::BindGroupLayout, pipes: &Pipelines) -> Self {
         use wgpu::{TextureFormat as F, TextureUsages as U};
         let usage = U::TEXTURE_BINDING | U::STORAGE_BINDING;
         let colour = ["temporal colour even", "temporal colour odd"].map(|label| image(gpu, label, (size.0, size.1, 1),
@@ -217,8 +219,16 @@ impl Resolve {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
         let counts = super::super::work_count::WorkCounter::new(gpu, "temporal work");
-        Self { size, pipes: pipes.clone(), params, colour, meta, output, counts, read: 0, phase: 0, jitter: [0.; 2], still: 0, previous: None,
+        let coverage = image(gpu, "temporal figure coverage", (scene.0, scene.1, 1),
+            wgpu::TextureDimension::D2, F::R8Unorm, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING);
+        Self { size, coverage, pipes: pipes.clone(), params, colour, meta, output, counts, read: 0, phase: 0,
+            scene_changed: false, jitter: [0.; 2], still: 0, previous: None,
             previous_sun: None, rows: [[0.; 4]; PARAM_ROWS] }
+    }
+
+    /// Keep the allocated history and continue the jitter cycle after a terrain edit.
+    pub(super) fn invalidate_scene(&mut self) {
+        self.scene_changed = true;
     }
 
     /// The frame's jittered view; its parameters are kept for [`Self::record`].
@@ -232,7 +242,7 @@ impl Resolve {
                 && distance <= s.cut_distance.powi(2) && cosine >= s.cut_angle.to_radians().cos()
         });
         let still = previous.is_some_and(|(p, _, _)| p.rays == view.rays && p.view_proj == view.view_proj);
-        self.still = if still { self.still.saturating_add(1) } else { 0 };
+        self.still = if still && !self.scene_changed { self.still.saturating_add(1) } else { 0 };
         let scene = scene_size(f.size, s.render_ratio);
         let period = s.phases();
         let j = if previous.is_none() { self.phase = 0; [0.; 2] } else {
@@ -253,9 +263,10 @@ impl Resolve {
             row(r.dir_x, 0.), row(r.dir_y, 0.),
             row(view.forward, px_prev / px_now.max(1e-12)), row(p.eye, f32::from(persp)), row(p.forward, self.still.min(1 << 20) as f32),
             [rcp(s.still_frames), rcp(s.move_frames), rcp(s.live_frames), s.depth_tolerance],
-            [f32::from(still), f32::from(f.life_moves), f32::from(previous.is_some()), period as f32],
-            [j[0], j[1], 0., 0.],
+            [f32::from(still), f32::from(f.life_moves), f32::from(previous.is_some() && !self.scene_changed), period as f32],
+            [j[0], j[1], f32::from(f.life_drawn), 0.],
         ];
+        self.scene_changed = false;
         self.previous = Some((view, s, f.epoch));
         self.jitter = j;
         let mut low = view;
@@ -283,7 +294,7 @@ impl Resolve {
 
     /// Resolve `src` (the world's jittered colour) with `surface` into the other history.
     pub fn record(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, src: &Image, surface: &Image,
-        sun: (SunPath, bool), counting: bool) {
+        plant_occluder: Option<&wgpu::TextureView>, sun: (SunPath, bool), counting: bool) {
         if self.previous_sun.replace(sun) != Some(sun) {
             // A failed map allocation or newly ready hardware rays can change the sun after begin.
             // Use the sample already drawn and start the history again from it.
@@ -294,13 +305,15 @@ impl Resolve {
         self.counts.set(gpu, counting);
         self.counts.begin(gpu);
         let write = 1 - self.read;
+        self.rows[15][3] = f32::from(plant_occluder.is_some());
         gpu.queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&self.rows));
         let tv = wgpu::BindingResource::TextureView;
         let bind = group(gpu, "temporal frame", &self.pipes.layout, &[
             (0, tv(&src.view)), (1, tv(&surface.view)), (2, tv(&self.colour[self.read].view)),
             (3, tv(&self.meta[self.read].view)), (4, tv(&self.colour[write].view)), (5, tv(&self.meta[write].view)),
             (6, self.params.as_entire_binding()), (7, self.counts.binding()),
-            (8, wgpu::BindingResource::Sampler(&self.pipes.sampler)),
+            (8, wgpu::BindingResource::Sampler(&self.pipes.sampler)), (9, tv(&self.coverage.view)),
+            (10, tv(plant_occluder.unwrap_or(&self.coverage.view))),
         ]);
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("temporal resolve"), timestamp_writes: None });
         pass.set_pipeline(&self.pipes.pipe);

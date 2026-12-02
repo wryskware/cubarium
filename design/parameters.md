@@ -8465,7 +8465,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `light.shadow_index_pages_per_frame` | 512 | pages | [0, inf) | maximum source pages indexed per frame for a new sun projection (minimum one) |
 | `light.shadow_tile_texels` | 128 | texels | [0, inf) | cached depth tile width, rounded up to a power of two between 16 and half the map |
 | `light.shadow_tiles_per_frame` | 8 | tiles | [0, inf) | per-frame repaint budget for cached plant depths. A returning held tile repaints before it is sampled |
-| `light.taa_change` | 0.029999999329447746 | sqrt luma | [0, 1] | Still camera: square-root luma a sample may leave its pixel's jitter envelope by before it restarts |
+| `light.taa_change` | 0.029999999329447746 | fraction | [0, 1] | Stationary restart tolerance as a fraction of the current sample's square-root luma |
 | `light.taa_cut_angle` | 20.0 | degrees | [0, inf) | View rotation in one frame that discards history |
 | `light.taa_cut_distance` | 16.0 | voxels | [0, inf) | Eye translation in one frame that discards history |
 | `light.taa_depth_tolerance` | 0.019999999552965164 | fraction | [0, 1] | Relative view-depth slack of the history depth test |

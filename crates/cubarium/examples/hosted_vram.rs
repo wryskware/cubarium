@@ -185,7 +185,7 @@ struct Args {
 fn counts_json(c: &cubarium_gpu::wgpu_backend::render_core::WorkCounts) -> serde_json::Value {
     let mut counts = json!({
         "temporal_pixels": c.temporal_reads[0], "temporal_fact_taps": c.temporal_reads[1],
-        "temporal_neighbour_surfaces": c.temporal_reads[2], "temporal_neighbour_colours": c.temporal_reads[3],
+        "temporal_coverage_reads": c.temporal_reads[2], "temporal_neighbour_colours": c.temporal_reads[3],
         "temporal_colour_taps": c.temporal_reads[4], "temporal_cold": c.temporal_reads[5],
         "image_aa_lanes": c.image_aa_reads,
         "scene_draws": c.scene_draws,
