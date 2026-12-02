@@ -17,7 +17,7 @@ const N: u32 = 64;
 const TOP: f32 = 8.0;
 const FRAME: f32 = 1.0 / 60.0;
 
-fn host(cam: CoreCamera, torus: bool) -> Hosted {
+fn make_host(cam: CoreCamera, torus: bool) -> Hosted {
     let root = crate::manifest_dir().join("../..");
     let host = Hosted::new(HostedOptions {
         config: root.join("config/desktop/terrarium.toml"),
@@ -114,7 +114,7 @@ fn wheel_in_ends_zoom_min_from_the_seen_ground_and_never_passes_it() {
                 let cam = CoreCamera::perspective([20.0, focus_y, 30.0], yaw, pitch, free_cam::FOV_Y_DEG, 80.0);
                 let (ground, t) = seen_ground(&cam);
                 let case = format!("focus y {focus_y}, pitch {pitch}, yaw {yaw}");
-                let host = host(cam, true);
+                let host = make_host(cam, true);
                 deliver(&host, Some(cam));
                 host.free_wheel_zoom(0.8);
                 let r = rig(&host);
@@ -151,7 +151,7 @@ fn wheel_in_ends_zoom_min_from_the_seen_ground_and_never_passes_it() {
 fn wheel_on_sky_zooms_toward_the_focus_as_today() {
     // (a) The delivered picture's middle texel is sky (the renderer leaves no camera).
     let cam = CoreCamera::perspective([20.0, 26.0, 30.0], 0.0, 35.0, free_cam::FOV_Y_DEG, 80.0);
-    let host = host(cam, true);
+    let host = make_host(cam, true);
     deliver(&host, None);
     host.free_wheel_zoom(0.8);
     let r = rig(&host);
@@ -160,7 +160,7 @@ fn wheel_on_sky_zooms_toward_the_focus_as_today() {
     assert_eq!(r.current, cam, "the drawn camera is not touched");
     // (b) A ring: the middle ray passes over the strip's back wall and leaves the world.
     let cam = CoreCamera::perspective([32.0, 20.0, 60.0], 0.0, 20.0, free_cam::FOV_Y_DEG, 80.0);
-    let host = host(cam, false);
+    let host = make_host(cam, false);
     deliver(&host, Some(cam));
     host.free_wheel_zoom(0.8);
     let r = rig(&host);
@@ -184,7 +184,7 @@ fn wheel_during_an_orbit_or_pan_ease_holds_the_shown_middle_ground() {
     let pan_held: &dyn Fn(&mut FreeRig) = &pan;
     let orbit_let_go: &dyn Fn(&mut FreeRig) = &|r: &mut FreeRig| { orbit(r); r.let_go(); };
     for (name, gesture) in [("orbit held", orbit_held), ("orbit let go", orbit_let_go), ("pan", pan_held)] {
-        let host = host(start, true);
+        let host = make_host(start, true);
         with_rig(&host, |r| {
             gesture(r);
             r.advance(FRAME, w);
@@ -214,11 +214,11 @@ fn wheel_across_a_seam_takes_the_nearest_lap() {
         let (yaw, focus) = if torus { (45.0, [63.0, 26.0, 63.0]) } else { (90.0, [63.0, 26.0, 20.0]) };
         let shown = CoreCamera::perspective(focus, yaw, 35.0, free_cam::FOV_Y_DEG, 60.0);
         let (ground, _) = seen_ground(&shown);
-        let host = host(shown, torus);
+        let host = make_host(shown, torus);
         // The presenter has eased on and wrapped its focus onto the first lap, while the
         // picture delivered still carries the focus on the far side of the seam.
         with_rig(&host, |r| {
-            r.target.pan(4.0, 0.0);
+            r.target.pan(0.0, 8.0); // forward: +x at yaw 90, +x and +z at yaw 45
             for _ in 0..3 { r.advance(FRAME, w); }
         });
         assert!(rig(&host).current.focus[0] < 32.0, "fixture: the drawn focus wrapped onto the first lap");
@@ -239,7 +239,7 @@ fn wheel_across_a_seam_takes_the_nearest_lap() {
 fn wheel_while_following_or_locked_zooms_as_before() {
     let cam = CoreCamera::perspective([20.0, 26.0, 30.0], 0.0, 35.0, free_cam::FOV_Y_DEG, 80.0);
     // Following: the animal is the focus; the wheel only changes the distance.
-    let host = host(cam, true);
+    let host = make_host(cam, true);
     host.with_free(|fs| fs.follow = Some(7));
     deliver(&host, Some(cam));
     host.free_wheel_zoom(0.8);
@@ -247,7 +247,7 @@ fn wheel_while_following_or_locked_zooms_as_before() {
     assert_eq!(r.target.focus, cam.focus, "following keeps the focus on the animal");
     assert!((r.target.zoom - 0.8 * cam.zoom).abs() < 1e-4);
     // The locked orthographic view: the picture's height scales about the focus.
-    let host = host(cam, true);
+    let host = make_host(cam, true);
     with_rig(&host, |r| r.lock(30.0));
     let before = rig(&host);
     assert_eq!(before.target.projection, Lens::Orthographic, "fixture: locked is orthographic");
