@@ -151,6 +151,21 @@ class RendererDouble:
 	func pick(_x: int, _y: int, _radius: float) -> int:
 		return -1
 
+	func animal_motion() -> Dictionary:
+		return {"movement": "smooth", "subpixel": true}
+
+	func particle_level() -> String:
+		return "off"
+
+	func fine_detail() -> String:
+		return "normal"
+
+	func fine_animal_draw() -> String:
+		return "skin"
+
+	func sun_shadows() -> String:
+		return "map"
+
 	func set_plan_view(_on: bool) -> void:
 		pass
 
@@ -253,14 +268,19 @@ func reserved_keys_are_inert(view, witness: KeyWitness, context: String) -> void
 	check(renderer.state() == before and witness.presses == keys, "B3 inert keys in " + context)
 
 
-func no_reserved_actions() -> bool:
-	var reserved := RegEx.create_from_string("^(V|F([1-9]|1[0-2]))$")
+func reserved_actions() -> PackedStringArray:
+	var function_key := RegEx.create_from_string("^F([1-9]|1[0-2])$")
+	var actions := PackedStringArray()
 	for action in InputMap.get_actions():
 		for event in InputMap.action_get_events(action):
-			if event is InputEventKey and (reserved.search(OS.get_keycode_string(event.keycode)) != null \
-					or reserved.search(OS.get_keycode_string(event.physical_keycode)) != null):
-				return false
-	return true
+			if not event is InputEventKey:
+				continue
+			var v: bool = KEY_V in [event.keycode, event.physical_keycode]
+			var modified: bool = event.is_command_or_control_pressed() or event.alt_pressed or event.shift_pressed
+			if (v and not modified) or function_key.search(OS.get_keycode_string(event.keycode)) != null \
+					or function_key.search(OS.get_keycode_string(event.physical_keycode)) != null:
+				actions.append(action)
+	return actions
 
 
 func has_visible_label(page: Node, caption: String) -> bool:
@@ -302,12 +322,12 @@ func run() -> void:
 	button(MOUSE_BUTTON_LEFT, false, at + delta)
 	check(renderer.follow_id == -1 and not renderer.held, "A4 a drag clears follow and release ends the drag")
 
-	check(no_reserved_actions(), "B3 no reserved keyboard actions")
+	var actions := reserved_actions()
+	check(actions.is_empty(), "B3 no reserved keyboard actions (%s)" % ", ".join(actions))
 	for fixed in [false, true]:
 		main.open_settings()
-		check(not main.settings_page.fixed_camera,
-			"B2 opens with active setting before choosing %s" % fixed)
 		if not fixed:
+			check(not main.settings_page.fixed_camera, "B2 Fixed Camera switch starts off")
 			check(has_visible_label(main.settings_page, "Fixed Camera") \
 				and has_visible_label(main.settings_page, "For ambient mode."), "B2 Settings wording")
 		main.settings_page.choose_fixed_camera(fixed)
@@ -344,6 +364,7 @@ func run() -> void:
 	check(main.has_world() and main.world_view.locked_view() and main.world_view.renderer.locked,
 		"B2 fresh shell honors stored Fixed Camera")
 	main.open_settings()
+	check(main.settings_page.fixed_camera, "B2 Settings displays stored Fixed Camera")
 	main.settings_page.choose_fixed_camera(false)
 	check(not main.world_view.locked_view() and not main.world_view.renderer.locked \
 		and saved.load(main.settings_path) == OK and saved.get_value("view", "fixed_camera", null) == false,

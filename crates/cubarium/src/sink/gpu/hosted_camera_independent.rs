@@ -42,7 +42,8 @@ fn host(camera: CoreCamera, ground: bool) -> Hosted {
         let mut solid = vec![0; 32 * 64];
         // A full single-cell layer at y=7. Its upper face is y=8.
         solid[7 * 64..8 * 64].fill(u64::MAX);
-        *host.shared.pick.lock().unwrap() = Some(PickMap::new(&projection, Arc::new(solid), &[], 0));
+        let map = PickMap::new(&projection, Arc::new(solid), &[], 0);
+        *host.shared.pick.lock().unwrap() = Some(Arc::new(map));
     }
     host
 }
