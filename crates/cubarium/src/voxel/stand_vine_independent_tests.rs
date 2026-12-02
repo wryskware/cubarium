@@ -252,3 +252,31 @@ fn vine_work_scales_with_changed_winners() {
         work(&mut s, &world, &flora, &[], (0, 0, 0));
     }
 }
+
+#[test]
+fn vine_stamp_restyle_reaches_the_unchanged_flower() {
+    let (mut world, flora) = plot(Topology::Ring);
+    let flower = Face::new(7, 3, 6, FaceDir::NegZ);
+    let distant = Face::new(23, 3, 6, FaceDir::NegZ);
+    rock(&mut world, flower);
+    rock(&mut world, distant);
+    let mut draws = vec![FaceDraw { spur: SpurPhase::Flower, ..draw(flower) }, draw(distant)];
+    let mut inc = stands(true);
+    inc.set_emission(false);
+    inc.set_cover_draws(Some(draws.clone()));
+    inc.rebuild(&world.view(), flora.view());
+    assert_eq!(resolved(&inc, (7, 3, 5)).emission, None, "initially unlit");
+
+    // The emission setting applies to the next rebuild. The far-face edit makes
+    // this a cover update even on the old path that restamped the entire cover.
+    inc.set_emission(true);
+    draws[1].spur = SpurPhase::Fruit;
+    inc.set_cover_draws(Some(draws.clone()));
+    inc.rebuild(&world.view(), flora.view());
+
+    let mut whole = stands(false);
+    whole.set_cover_draws(Some(draws));
+    whole.rebuild(&world.view(), flora.view());
+    assert!(resolved(&whole, (7, 3, 5)).emission.is_some(), "fixture: a lit flower");
+    compare(&inc, &whole, "turn on emission while editing a remote face");
+}
