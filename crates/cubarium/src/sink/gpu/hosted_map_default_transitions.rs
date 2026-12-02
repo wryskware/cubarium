@@ -36,22 +36,29 @@ fn resolve_default_and_explicit_config_reach_the_free_camera() {
     assert_eq!(other.free_look().unwrap().temporal.unwrap().render_ratio, 2.);
 }
 
+/// Switching sampling restarts the scene: each first frame after a change is its cold frame.
+/// RESOLVE-TESTS-2, by the parent's requirements of 2026-12-02: a change of sampling (the
+/// antialiasing, or the scale under Smooth) starts the fit afresh (R1, R2), so after a step
+/// down a scale change draws the full picture again, its scene cold at the size the fit then
+/// has; with no change the fit chooses the picture and the scale divides it (R4). The fit's
+/// schedule is explicit (strikes 2, no retry or forgetting within the test).
 #[test]
 fn switching_sampling_restarts_the_scene_at_the_fitted_size() {
     use cubarium_voxel::registry::Antialiasing::{FourSamples, Smooth};
     let _queues = preview_queues();
-    let h = paused();
+    let h = paused_fit("sampling-restart", 2);
     let mut state = install(&h, &wall(Topology::Ring, 4));
     let output = (97, 63);
     h.free_set_size(output);
-    let draw = |st: &mut SinkState, scene: (u32, u32)| {
-        let frame = step(&h, st).expect("sampling change draws");
-        assert_eq!((frame.width, frame.height), output);
+    let frame = |st: &mut SinkState, picture: (u32, u32), scene: (u32, u32), when: &str| {
+        let frame = step(&h, st).unwrap_or_else(|| panic!("{when}: no frame"));
+        assert_eq!((frame.width, frame.height), picture, "{when}: the picture");
         let core = &st.sink.core.as_ref().unwrap().0;
         let (surface, _) = core.surface_texel((0, 0)).unwrap();
-        assert_eq!((surface.width(), surface.height()), scene);
+        assert_eq!((surface.width(), surface.height()), scene, "{when}: the scene");
         frame.rgba
     };
+    let draw = |st: &mut SinkState, scene: (u32, u32)| frame(st, output, scene, "sampling change");
     h.set_antialiasing(Smooth);
     h.set_render_ratio(1.5);
     let cold = draw(&mut state, (65, 42));
@@ -59,7 +66,7 @@ fn switching_sampling_restarts_the_scene_at_the_fitted_size() {
     h.set_render_ratio(2.);
     draw(&mut state, (49, 32));
     h.set_render_ratio(1.);
-    draw(&mut state, output);
+    let cold_full = draw(&mut state, output);
     h.set_render_ratio(1.5);
     compare(&draw(&mut state, (65, 42)), &cold, "return to the first render scale");
     h.set_antialiasing(FourSamples);
@@ -67,20 +74,32 @@ fn switching_sampling_restarts_the_scene_at_the_fitted_size() {
     h.set_antialiasing(Smooth);
     compare(&draw(&mut state, (65, 42)), &cold, "return from four samples");
 
+    // Hand-worked: 3/4 of 97 x 63 is 73 x 47 (72.75, 47.25); at 67 % its scene is 49 x 31
+    // (48.67, 31.33), at 100 % 73 x 47. No ties.
+    let fitted = (73, 47);
     let fault = cubarium_gpu::wgpu_backend::memory::GpuFault::OutOfMemory("test allocation".into());
-    for _ in 0..h.shared.cfg.render.fit.strikes.max(1) {
-        state.free_flight.fit.failed(output, &fault, Instant::now(), String::new);
-    }
-    for (ratio, scene) in [(1., (73, 47)), (1.5, (49, 31)), (2., (37, 24))] {
-        h.set_render_ratio(ratio);
-        let frame = step(&h, &mut state).unwrap();
-        assert_eq!((frame.width, frame.height), (73, 47));
-        let (surface, _) = state.sink.core.as_ref().unwrap().0.surface_texel((0, 0)).unwrap();
-        assert_eq!((surface.width(), surface.height()), scene);
-        assert_eq!(h.stats().free_fit_notice, free_cam::FitNotice::LowerResolution as u8);
+    let low = free_cam::FitNotice::LowerResolution as u8;
+    let full = free_cam::FitNotice::Full as u8;
+    let notice = || (h.stats().free_fit_notice, h.stats().free_fit_step);
+    let strikes = h.shared.cfg.render.fit.strikes;
+    assert_eq!(strikes, 2, "fixture: the strikes set by paused_fit");
+    for (ratio, scene, next, next_scene, next_cold) in [(1.5, (49, 31), 1., output, &cold_full), (1., fitted, 1.5, (65, 42), &cold)] {
+        // R4: earned faults with no sampling change since: the fit's smaller picture, the scale
+        // dividing it; it stays while nothing changes (Smooth draws every pass).
+        for _ in 0..strikes {
+            state.free_flight.fit.failed(output, &fault, Instant::now(), String::new);
+        }
+        frame(&mut state, fitted, scene, &format!("the fitted picture at ratio {ratio}"));
+        assert_eq!(notice(), (low, 3), "fitted at ratio {ratio}: (notice, fit step)");
+        frame(&mut state, fitted, scene, &format!("the fitted picture stays at ratio {ratio}"));
+        assert_eq!(notice(), (low, 3), "no change at ratio {ratio}: (notice, fit step)");
+        // R1: the other scale chosen: afresh at the full size, its scene's history cold.
+        h.set_render_ratio(next);
+        let after = frame(&mut state, output, next_scene, &format!("the scale changed from {ratio} to {next} while stepped down"));
+        assert_eq!(notice(), (full, 0), "a scale change under Smooth starts the fit afresh");
+        compare(&after, next_cold, &format!("the first frame after {ratio} -> {next} while stepped down"));
     }
 }
-
 #[test]
 fn config_reaches_the_free_camera_on_creation_and_reentry() {
     assert_eq!(free_cam::app_look().sun, sun(Map));
@@ -97,6 +116,19 @@ fn config_reaches_the_free_camera_on_creation_and_reentry() {
         h.set_free(true);
         assert_eq!(h.free_look().unwrap().sun, sun(other));
     }
+}
+
+/// [`paused`] with the fit's schedule explicit: `strikes` faults a step, no try back up and
+/// no failure forgotten within a test.
+fn paused_fit(name: &str, strikes: u32) -> TestHost {
+    let h = host_configured(name, &format!("antialiasing = 'four_samples'\n[render.fit]\nstrikes = {strikes}\nretry_s = 1000000.0\nretry_max_s = 1000000.0\nforget_s = 1000000000.0\n"));
+    h.shared.shutdown();
+    h.shared.quit.store(false, Ordering::SeqCst);
+    h.shared.lane.lock().quit = false;
+    h.set_free(true);
+    h.free_set_sync(true);
+    h.free_set_size(SIZE);
+    h
 }
 
 fn paused() -> TestHost {
