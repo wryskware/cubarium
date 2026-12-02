@@ -8,12 +8,14 @@ extends SceneTree
 ## the running world: the Field guide tab from G, the pause menu, the Settings tab from
 ## the menu's shortcut (Movement focused, then Stepped with Subpixel focused), the Field
 ## guide tab from the menu, the tab strip focused. With `--no-world` instead of `--open`:
-## the pause menu and the Settings tab with no world (Field guide off). `--dots VARIANT`
-## draws Gridlite's unlit dots another way (tests/dot_variants.gd).
+## the pause menu and the Settings tab with no world (Field guide off). `--settings-bottom`
+## scrolls the Settings form to the end for its pictures. `--dots VARIANT` draws Gridlite's
+## unlit dots another way (tests/dot_variants.gd).
 
 var main
 var out := ""
 var started := 0
+var settings_bottom := false
 
 
 func _initialize() -> void:
@@ -27,6 +29,7 @@ func _initialize() -> void:
 			"--out": out = args[i + 1]
 			"--open": save = args[i + 1]
 			"--no-world": no_world = true
+			"--settings-bottom": settings_bottom = true
 			"--dots": preload("res://tests/dot_variants.gd").apply_neon(args[i + 1])
 	DirAccess.make_dir_recursive_absolute(out)
 	if save == "" and not no_world:
@@ -58,7 +61,7 @@ func run(save: String) -> void:
 		await shot("tabs-nw-1-pause-menu")
 		main._on_menu("settings")
 		await seconds(0.5)
-		await shot("tabs-nw-2-settings")
+		await shot("tabs-nw-2-settings", true)
 		done()
 		return
 
@@ -77,15 +80,15 @@ func run(save: String) -> void:
 
 	main._on_menu("settings")
 	await seconds(0.8)
-	await shot("tabs-3-settings")
+	await shot("tabs-3-settings", true)
 	main.settings_page.choose_movement("stepped")
 	main.settings_page._subpixel.grab_focus()
 	await seconds(0.5)
-	await shot("tabs-4-settings-stepped")
+	await shot("tabs-4-settings-stepped", true)
 	main.settings_page.choose_movement("smooth")
 	main.tabbed.buttons["settings"].grab_focus()
 	await seconds(0.3)
-	await shot("tabs-5-settings-tab-focused")
+	await shot("tabs-5-settings-tab-focused", true)
 	main.close_tabbed()
 
 	main._on_menu("guide")
@@ -107,8 +110,12 @@ func done() -> void:
 	quit(0)
 
 
-func shot(name: String) -> void:
+func shot(name: String, is_settings := false) -> void:
 	await frames(3)
+	if is_settings and settings_bottom:
+		var scroll: ScrollContainer = main.settings_page.scroll
+		var bar := scroll.get_v_scroll_bar()
+		scroll.scroll_vertical = ceili(bar.max_value - bar.page)
 	await RenderingServer.frame_post_draw
 	var img := root.get_texture().get_image()
 	img.save_png(out.path_join(name + ".png"))

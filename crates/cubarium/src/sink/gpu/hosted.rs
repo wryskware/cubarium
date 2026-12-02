@@ -107,6 +107,9 @@ use warm_progress::{Progress, Stage, Ticket};
 #[path = "hosted_free_tests.rs"]
 mod free_tests;
 #[cfg(test)]
+#[path = "hosted_camera_independent.rs"]
+mod camera_independent;
+#[cfg(test)]
 #[path = "hosted_warm_tests.rs"]
 mod hosted_warm_tests;
 /// RENDER-TESTS-B: the free camera's frame handoff, edits, lift and core claims (GPU).
