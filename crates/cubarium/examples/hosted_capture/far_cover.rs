@@ -144,14 +144,16 @@ fn stills(gpu: &cubarium_gpu::Gpu, r: &cubarium_gpu::VoxelRenderer, core: &mut R
         let (lo, hi) = (far.px * (1.0 - far.band / 2.0), far.px * (1.0 + far.band / 2.0));
         let mut xs = Vec::new();
         let mut ys = Vec::new();
-        if surface.len() == (sw * sh) as usize {
+        // The surface is the scene's or the output's size.
+        let (gw, gh) = if surface.len() == (sw * sh) as usize { (sw, sh) } else { size };
+        if surface.len() == (gw * gh) as usize {
             for (i, s) in surface.iter().enumerate() {
                 let depth = f32::from_bits(s[2]);
                 if depth <= 0.0 || !depth.is_finite() { continue; }
                 let px = 0.5 * sh as f32 * up / depth;
                 if px >= lo && px <= hi {
-                    xs.push(((i as u32 % sw) as f32 * size.0 as f32 / sw as f32) as u32);
-                    ys.push(((i as u32 / sw) as f32 * size.1 as f32 / sh as f32) as u32);
+                    xs.push(((i as u32 % gw) as f32 * size.0 as f32 / gw as f32) as u32);
+                    ys.push(((i as u32 / gw) as f32 * size.1 as f32 / gh as f32) as u32);
                 }
             }
         }
@@ -171,6 +173,34 @@ fn stills(gpu: &cubarium_gpu::Gpu, r: &cubarium_gpu::VoxelRenderer, core: &mut R
     let crefs: Vec<&[u8]> = crops.iter().map(|p| p.as_slice()).collect();
     sheet(&out.join(format!("{name}-crop.png")), &beside(&crefs, c.0, c.1), (c.0 * arms.len() as u32, c.1), &names)?;
     println!("FAR_CROP {name}: {c:?} output pixels at {corner:?}");
+    // The picture's mean colour and its luminance's spread (contrast) per arm, and each arm's
+    // difference from the first, four times over, as a picture.
+    for ((label, _), p) in arms.iter().zip(&pics) {
+        let n = (size.0 * size.1) as f64;
+        let mut sum = [0f64; 3];
+        let (mut l1, mut l2) = (0f64, 0f64);
+        for px in p.chunks_exact(4) {
+            for k in 0..3 { sum[k] += f64::from(px[k]); }
+            let l = 0.2126 * f64::from(px[0]) + 0.7152 * f64::from(px[1]) + 0.0722 * f64::from(px[2]);
+            l1 += l;
+            l2 += l * l;
+        }
+        let mean = l1 / n;
+        println!("FAR_TONE {name} {label}: mean rgb [{:.2}, {:.2}, {:.2}], mean luma {mean:.2}, luma sd {:.2}",
+            sum[0] / n, sum[1] / n, sum[2] / n, (l2 / n - mean * mean).max(0.0).sqrt());
+    }
+    for ((label, _), p) in arms.iter().zip(&pics).skip(1) {
+        let mut diff = vec![255u8; p.len()];
+        let mut changed = 0u64;
+        for ((d, a), b) in diff.chunks_exact_mut(4).zip(pics[0].chunks_exact(4)).zip(p.chunks_exact(4)) {
+            let e = (0..3).map(|k| a[k].abs_diff(b[k])).max().unwrap();
+            changed += u64::from(e > 8);
+            let v = e.saturating_mul(4);
+            d[..3].copy_from_slice(&[v, v, v]);
+        }
+        cubarium_gpu::target::write_png(&out.join(format!("{name}-{label}-difference.png")), size.0, size.1, &diff)?;
+        println!("FAR_DIFF {name} {label}: {changed} pixels differ by more than 8 of 255 in a channel");
+    }
     // Picks: on each far arm, the plant pixels whose stand differs from every cell's (the
     // first arm) at the same pixel, and those that name no stand where every cell's do.
     let base = &surfaces[0];
