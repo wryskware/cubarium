@@ -2416,6 +2416,7 @@ struct Packer {
     /// FINE-VOXEL trial, SHREDDER-APP: the adults that may be drawn fine (every lineage's;
     /// the presenter draws those whose species has a fine model), and whether each is eating.
     fine_animals: Vec<FineAnimal>,
+    vine_source: Option<Arc<crate::voxel::vine_fine::live::Source>>,
     fine_bloomcrowns: Vec<u64>,
     /// RF-SWITCH 4b: the fine bloomcrowns as the encoder's instances (`plant` is the slot),
     /// when a fed pack sent them; `None`: the plant tracker's slots ([`Packer::plants`]).
@@ -3096,6 +3097,7 @@ impl Packer {
             figure_models: FigureModels::default(),
             figure_specs: Vec::new(),
             fine_animals: Vec::new(),
+            vine_source: None,
             fine_bloomcrowns: Vec::new(),
             fed_plants: None,
             figure_cells: Default::default(),

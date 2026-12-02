@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 mod growth;
+pub mod live;
 #[cfg(test)]
 mod tests;
 
@@ -90,7 +91,7 @@ impl Look {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Input {
     pub draw: FaceDraw,
     pub parent: Option<Face>,
