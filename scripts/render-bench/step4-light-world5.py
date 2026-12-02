@@ -89,6 +89,12 @@ ARMS = {
        for name, ratio in (("quality", 1.5), ("performance", 2.0))},
     "one_sample": (PLANTS_1X, (*DEFAULT_FLAGS, "--one-sample"), 60),
     "one_sample_map": (PLANTS_1X, (*DEFAULT_FLAGS, "--one-sample", "--shadow", "map_all_cached_filtered"), 90),
+    # IMAGE-AA: a single-frame filter over the displayed picture (`light.image_aa`), on one
+    # sample with the cached sun, and after native TAA-2.
+    **{f"{base}_{name}_map": ({**PLANTS_1X, "light": (f"image_aa = {mode}",)},
+        (*DEFAULT_FLAGS, flag, "--shadow", "map_all_cached_filtered"), 90)
+       for base, flag in (("one_sample", "--one-sample"), ("taa", "--taa"))
+       for name, mode in (("fxaa", 1), ("smaa", 2), ("smaa_surface", 3))},
     "no_shadow": ({"light": ("shadows = false",)}, DEFAULT_FLAGS, 60),
     "no_ao": ({"light": ("ao = 0.0",)}, DEFAULT_FLAGS, 60),
     "terrain_sun": ({}, TERRAIN_FLAGS, 90),

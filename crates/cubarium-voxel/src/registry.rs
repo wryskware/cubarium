@@ -1561,6 +1561,9 @@ pub struct ShadeCapConfig {
     pub taa_history_filter: f32,
     pub taa_cut_distance: f32,
     pub taa_cut_angle: f32,
+    /// IMAGE-AA: a single-frame edge filter over the displayed picture: 0 off, 1 FXAA,
+    /// 2 SMAA (luma edges), 3 SMAA (surface edges).
+    pub image_aa: u32,
 
 }
 
@@ -1587,6 +1590,7 @@ impl Default for ShadeCapConfig {
             taa_history_filter: 1.0,
             taa_cut_distance: 16.0,
             taa_cut_angle: 20.0,
+            image_aa: 0,
 
         }
     }
@@ -1634,6 +1638,8 @@ pub fn shade_cap() -> &'static Registry {
             "Eye translation in one frame that discards history"),
         Row::new("light.taa_cut_angle", "degrees", Range::nonneg(),
             "View rotation in one frame that discards history"),
+        Row::new("light.image_aa", "mode", Range::closed(0., 3.),
+            "Development single-frame antialiasing of the displayed picture: 0 off, 1 FXAA, 2 SMAA (luma edges), 3 SMAA (surface edges)"),
         Row::new("light.figure_sun_per_cube", "bool", Range::fraction(),
             "free camera: share one direct-sun sample across each animal body cube"),
     ], Vec::new(), Vec::new()))
@@ -1715,8 +1721,9 @@ mod shade_cap_tests {
         let table = shade_cap();
         table.check(&copy).unwrap();
         let dump = table.dump(&copy).unwrap();
-        // Nine shade and shadow rows and the development resolve's eleven (`light.taa_*`).
-        assert_eq!(dump.len(), 9 + 11);
+        // Nine shade and shadow rows, the development resolve's eleven (`light.taa_*`) and
+        // the image filter's switch (`light.image_aa`).
+        assert_eq!(dump.len(), 9 + 11 + 1);
         for (key,value) in [("shadow_growth_steps","7"),("shadow_index_pages_per_frame","72"),
             ("shadow_tile_texels","64"),("shadow_tiles_per_frame","5"),("shadow_drift_texels","2.5"),
             ("shadow_ground_mask","4")] {

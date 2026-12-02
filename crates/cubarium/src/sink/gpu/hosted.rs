@@ -1876,6 +1876,7 @@ impl Shared {
         look.shadow_tiles_per_frame = self.cfg.light.shadow_tiles_per_frame;
         look.shadow_drift_texels = self.cfg.light.shadow_drift_texels;
         look.shadow_ground_mask = self.cfg.light.shadow_ground_mask;
+        look.image_aa = cubarium_gpu::wgpu_backend::render_core::image_aa::ImageAa::from_mode(self.cfg.light.image_aa);
 
         if self.cfg.light.figure_sun_per_cube {
             look.figure_sun = cubarium_gpu::wgpu_backend::render_core::FigureSun::PerCube;

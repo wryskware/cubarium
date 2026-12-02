@@ -34,6 +34,7 @@
 
 pub mod camera;
 pub mod temporal;
+pub mod image_aa;
 pub mod core_modules;
 pub mod fine;
 pub mod fine_live;
@@ -199,6 +200,8 @@ pub struct CoreLook {
     pub capture_day: Option<[f32; 3]>,
     pub shadow_ground_mask: u32,
     pub temporal: Option<temporal::Settings>,
+    /// IMAGE-AA: a single-frame edge filter over the displayed picture (off by default).
+    pub image_aa: image_aa::ImageAa,
     /// Incremented for explicit cuts, even a small set_focus.
     pub camera_epoch: u64,
     /// How the body-cube raster samples direct sun. Fine models have their own raster.
@@ -349,6 +352,7 @@ impl Default for CoreLook {
             capture_day: None,
             shadow_ground_mask: 20,
             temporal: None,
+            image_aa: image_aa::ImageAa::Off,
             camera_epoch: 0,
             figure_sun: FigureSun::March,
         }
@@ -544,6 +548,11 @@ pub struct WorkCounts {
     /// reads (live water), history colour taps, and pixels started cold although history
     /// existed (`render_core/temporal.wgsl`).
     pub temporal_reads: [u32; 6],
+    /// IMAGE-AA's filter (`render_core/image_aa/*.wgsl`), by lane. FXAA: pixels, texture
+    /// reads, pixels past the early exit. SMAA: edge pixels run, edge-pass reads, pixels with
+    /// an edge (the stencil), weight pixels run, weight-pass reads, blend pixels, blend-pass
+    /// reads, pixels that blended.
+    pub image_aa_reads: [u32; 8],
     /// The scene draws recorded for the last frame (the temporal resolve draws it once).
     pub scene_draws: u32,
     /// Shade: pixels whose main texel was shaded (of them stamped cells'), pixels listed for
@@ -674,6 +683,8 @@ struct Targets {
     motion: Image,
     motion_on: bool,
     srgb: Image,
+    /// IMAGE-AA: `srgb` through a non-sRGB view (the encoded values).
+    srgb_encoded: wgpu::TextureView,
     ray: Option<RayTargets>,
     primary_group: wgpu::BindGroup,
     resolve_group: [wgpu::BindGroup; 2],
@@ -744,6 +755,8 @@ pub struct RenderCore {
     brick_timing: super::timing::Timing,
     prev_view_proj: Option<Mat4>,
     temporal: Option<temporal::Resolve>,
+    /// IMAGE-AA: the filter's targets at the output size, while one is on.
+    image_aa: Option<image_aa::Filter>,
     /// TAA-2: the centred camera block, copied over `cam_buffer` after the temporal resolve
     /// so the atmosphere, particles and bloom draw from the centred camera.
     cam_centred: wgpu::Buffer,
@@ -1577,6 +1590,7 @@ impl RenderCore {
             brick_timing: super::timing::Timing::default(),
             prev_view_proj: None,
             temporal: None,
+            image_aa: None,
             cam_centred: gpu.buffer(&wgpu::BufferDescriptor {
                 label: Some("core camera centred"),
                 size: CAM_BYTES,
@@ -2262,8 +2276,16 @@ impl RenderCore {
             }
             _ => [0; 6],
         };
+        let image_aa_reads = match &self.image_aa {
+            Some(f) if f.counts.on() => {
+                let c = f.counts.read(gpu)?;
+                std::array::from_fn(|i| c[i])
+            }
+            _ => [0; 8],
+        };
         Ok(WorkCounts {
             temporal_reads,
+            image_aa_reads,
             scene_draws: self.scene_draws,
             main: m[0],
             listed: m[1],
@@ -2613,6 +2635,7 @@ impl RenderCore {
     /// nothing made then is drawn with).
     pub fn release_targets(&mut self) {
         self.temporal = None;
+        self.image_aa = None;
         self.targets = None;
         self.plan_marks.release_target();
         if let Some(plan) = &mut self.plan_pass { plan.targets = None; }
@@ -2668,7 +2691,15 @@ impl RenderCore {
         let surface = image(gpu, "core surface", s, d2, F::Rgba32Uint, rw);
         // VRAM: the motion at the picture's size only while asked for.
         let motion = image(gpu, "core motion", if self.motion { s } else { (1, 1, 1) }, d2, F::Rg32Float, rw);
-        let srgb = image(gpu, "core srgb", (output_size.0, output_size.1, 1), d2, F::Rgba8UnormSrgb, U::RENDER_ATTACHMENT | U::COPY_SRC);
+        // IMAGE-AA: FXAA writes the encoded picture through a non-sRGB view of it.
+        let srgb_texture = gpu.sized_texture(&wgpu::TextureDescriptor {
+            label: Some("core srgb"),
+            size: wgpu::Extent3d { width: output_size.0, height: output_size.1, depth_or_array_layers: 1 },
+            mip_level_count: 1, sample_count: 1, dimension: d2, format: F::Rgba8UnormSrgb,
+            usage: U::RENDER_ATTACHMENT | U::COPY_SRC, view_formats: &[image_aa::ENCODED],
+        });
+        let srgb_encoded = srgb_texture.create_view(&wgpu::TextureViewDescriptor { format: Some(image_aa::ENCODED), ..Default::default() });
+        let srgb = Image { view: srgb_texture.create_view(&Default::default()), texture: srgb_texture };
         fn tv(i: &Image) -> wgpu::BindingResource<'_> {
             wgpu::BindingResource::TextureView(&i.view)
         }
@@ -2697,6 +2728,7 @@ impl RenderCore {
             motion,
             motion_on: self.motion,
             srgb,
+            srgb_encoded,
             ray: None,
             primary_group,
             resolve_group,
@@ -3283,11 +3315,23 @@ impl RenderCore {
         } else {
             normal_resolve
         };
+        // IMAGE-AA: with a filter on, the display resolve draws the filter's input and the
+        // filter writes the picture (`render_core/image_aa.rs` says why it runs here).
+        let filter = match look.image_aa {
+            image_aa::ImageAa::Off => {
+                self.image_aa = None;
+                None
+            }
+            _ => {
+                let f = self.image_aa.take().filter(|f| f.size == size).unwrap_or_else(|| image_aa::Filter::new(gpu, size));
+                Some(f)
+            }
+        };
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("core resolve"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &t.srgb.view,
+                    view: filter.as_ref().map_or(&t.srgb.view, |f| &f.input),
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
@@ -3303,6 +3347,11 @@ impl RenderCore {
             pass.set_pipeline(&self.resolve);
             pass.set_bind_group(0, resolve_group, &[]);
             pass.draw(0..3, 0..1);
+        }
+        if let Some(mut f) = filter {
+            let surface = t.final_surface(look.water);
+            f.record(gpu, encoder, look.image_aa, &t.srgb.view, &t.srgb_encoded, Some((&surface.view, t.size)), self.counting);
+            self.image_aa = Some(f);
         }
         stamp(encoder, 10);
         if let Some(ray) = &t.ray {
@@ -3718,6 +3767,8 @@ mod tests {
         validate(super::plan_pass::SOURCE);
         validate(super::BRICKS);
         validate(include_str!("../../shaders/rcore_bloom.wgsl"));
+        validate(super::image_aa::FXAA_SOURCE);
+        validate(super::image_aa::SMAA_SOURCE);
         validate(&format!("{}\n{}", super::source().unwrap(), super::strip_imports(super::skycut::SKYCUT)));
         validate(&super::particles::source().unwrap());
         // WRAP-RENDER: each module the core's constants go to resolves on a torus and a ring.

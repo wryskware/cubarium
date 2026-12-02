@@ -8469,6 +8469,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `light.taa_still_frames` | 64.0 | frames | [0, inf) | History length on an unchanged camera once a jitter cycle is in |
 | `light.taa_zoom_limit` | 1.5 | ratio | [0, inf) | History tap magnification (old footprint over new) past which it is dropped |
 | `light.figure_sun_per_cube` | false | bool | [0, 1] | free camera: share one direct-sun sample across each animal body cube |
+| `light.image_aa` | 0 | mode | [0, 3] | Development single-frame antialiasing of the displayed picture: 0 off, 1 FXAA, 2 SMAA (luma edges), 3 SMAA (surface edges) |
 
 **`water.*`** (thin-water depth fade, both GPU cameras)
 

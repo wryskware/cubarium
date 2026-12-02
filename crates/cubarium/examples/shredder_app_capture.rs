@@ -629,6 +629,7 @@ fn temporal_walk(cfg: &VoxelConfig, run: &mut Run, n: usize, resolve: &str, rain
         "off" => {}
         _ => anyhow::bail!("--resolve must be off, one or on"),
     }
+    look.image_aa = cubarium_gpu::wgpu_backend::render_core::image_aa::ImageAa::from_mode(cfg.light.image_aa);
     let size = (960, 540);
     let (view, frames, film) = if rain {
         // A dry bank next to a wet column keeps the moving surface and its edge in view.
