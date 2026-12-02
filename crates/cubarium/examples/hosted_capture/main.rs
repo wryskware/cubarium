@@ -626,15 +626,17 @@ fn main() -> Result<()> {
             png(&dir.join("000000.png"), &f)?;
             if args.fine {
                 live.host.with_frozen_free_frame(|_, renderer, core, _| {
-                    let names: Vec<String> = core.fine_models().unwrap_or(&[]).iter().map(|m| m.name.clone()).collect();
+                    let models = core.fine_models().unwrap_or(&[]);
+                    let names: Vec<String> = models.iter().map(|m| m.name.clone()).collect();
+                    let faces = |m: usize, l: u8| models.get(m).and_then(|m| m.levels.get(usize::from(l))).map_or(0, |l| l.faces.len());
                     eprintln!("hosted_capture: {label} tick {} frame clock {:?} fine clock {:.3} stats {:?}",
-                        f.tick, renderer.frame_clock(), core.fine_clock(), core.fine_stats().map(|s| (s.instances, s.per_level, s.faces)));
+                        f.tick, renderer.frame_clock(), core.fine_clock(), core.fine_stats().map(|s| (s.instances, s.entries, s.draws, s.per_level, s.faces, s.live, s.casters, s.cast_faces)));
                     for p in core.fine_picks() {
                         let (px_out, px_render) = if by_render { (p.px * ratio, p.px) } else { (p.px, p.px / ratio) };
                         let x = (p.ndc[0] * 0.5 + 0.5) * size.0 as f32;
                         let y = (0.5 - p.ndc[1] * 0.5) * size.1 as f32;
-                        eprintln!("pick {label} key {} model {} level {} ideal {:.3} px_out {:.3} px_render {:.3} at {:.1} {:.1}",
-                            p.key, names.get(p.model).map_or("?", |n| n.as_str()), p.level, p.ideal, px_out, px_render, x, y);
+                        eprintln!("pick {label} key {} model {} level {} ideal {:.3} px_out {:.3} px_render {:.3} at {:.1} {:.1} faces {}",
+                            p.key, names.get(p.model).map_or("?", |n| n.as_str()), p.level, p.ideal, px_out, px_render, x, y, faces(p.model, p.level));
                     }
                     Ok(())
                 })?;
