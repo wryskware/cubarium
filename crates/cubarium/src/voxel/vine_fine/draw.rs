@@ -120,6 +120,8 @@ pub struct Presenter {
     /// merely to rediscover that it cannot fit.
     costs: FxHashMap<Key, usize>,
     ready: FxHashMap<Key, Faces>,
+    /// Packed GPU allocations still referenced by a draw or an upload.
+    allocated: FxHashSet<Key>,
     book: FxHashMap<(Cell, (i32, i32)), LodState>,
     pub counts: Counts,
     pub frames: u64,
@@ -281,6 +283,7 @@ impl Presenter {
     ) -> Vec<CopyDraw> {
         let mut draws = Vec::new();
         let mut kept = FxHashSet::default();
+        let mut retained = FxHashSet::default();
         let mut seen = FxHashSet::default();
         let mut drawn = FxHashSet::default();
         let window = self.threads.max(1) * JOBS_PER_WORKER;
@@ -289,23 +292,43 @@ impl Presenter {
         let previous = std::mem::take(&mut self.last);
         let mut quads = 0;
         let mut bytes = 0;
-        for v in visible {
+        'copies: for v in visible {
             let id = (v.brick, v.lap);
             let key = |l| (v.brick, v.rev, l);
+            let cost = |k: &Key| self.costs.get(k).copied().unwrap_or(0) as u64;
+            let membership = source.membership.get(&v.brick).copied().unwrap_or(0);
+            let held = previous.get(&id).copied().and_then(|k| {
+                let faces = self.ready.get(&k)?;
+                let ranges = if k.1 < membership {
+                    let entry = self.survivors.entry(k).or_insert((k.1, None));
+                    if entry.0 != membership {
+                        *entry = (membership, self.owners.get(&k).and_then(|runs| surviving_ranges(source, runs)));
+                    }
+                    entry.1.clone()
+                } else {
+                    None
+                };
+                let n = ranges.as_ref().map_or(faces.len() as u64,
+                    |runs| runs.iter().map(|r| u64::from(r.end - r.start)).sum());
+                let extra = if kept.contains(&k) { 0 } else { cost(&k) * 8 };
+                (n > 0 && quads + n <= qcap && bytes + extra <= bcap).then_some((k, ranges, n, extra))
+            });
             let mut a = v.a;
             let mut b = v.b;
+            let mut available = None;
             loop {
                 let layers = [Some(a), b.map(|p| p.0)].map(|l| l.filter(|&n| n < WORLD).map(key));
                 let keys = || layers.iter().flatten().copied();
                 seen.extend(keys());
                 if keys().next().is_none() {
-                    self.counts.copies_by_level[3] += 1;
                     break;
                 }
-                let cost = |k: &Key| self.costs.get(k).copied().unwrap_or(0) as u64;
                 let q = keys().map(|k| cost(&k)).sum::<u64>();
                 let mem = keys().filter(|k| !kept.contains(k)).map(|k| cost(&k) * 8).sum::<u64>();
-                if qcap == 0 || bcap == 0 || quads + q > qcap || bytes + mem > bcap {
+                // An incomplete replacement and the held mesh may both need space.
+                let reserve = held.as_ref().map_or(0, |(k, _, _, extra)|
+                    if keys().any(|next| next == *k) { 0 } else { *extra });
+                if qcap == 0 || bcap == 0 || quads + q > qcap || bytes + mem + reserve > bcap {
                     if a == v.a && b == v.b { self.counts.demoted += 1; }
                     a = b.map_or_else(|| (a + 1).min(WORLD), |p| a.max(p.0));
                     b = None;
@@ -314,6 +337,7 @@ impl Presenter {
                 let mut complete = true;
                 for k in keys() {
                     if let Some(faces) = self.ready.get(&k) {
+                        retained.insert(k);
                         if !drawn.contains(&k) {
                             let budget = if self.counts.upload_writes < UPLOAD_WRITES {
                                 UPLOAD_BYTES - self.counts.upload_bytes
@@ -322,8 +346,10 @@ impl Presenter {
                             self.counts.upload_bytes += sent;
                             self.counts.upload_writes += u32::from(sent != 0);
                             if done { drawn.insert(k); } else { complete = false; }
+                            if (done || sent > 0 || self.allocated.contains(&k)) && kept.insert(k) {
+                                bytes += faces.len() as u64 * 8;
+                            }
                         }
-                        if kept.insert(k) { bytes += faces.len() as u64 * 8; }
                     } else {
                         complete = false;
                         if requests.len() < window && requested.insert(k) { requests.push(k); }
@@ -331,38 +357,7 @@ impl Presenter {
                 }
                 if !complete {
                     self.counts.waiting += 1;
-                    // Keep the last visible revision, including a budget-selected coarser
-                    // level. Repeated growth publications may arrive before any job finishes.
-                    let held = previous.get(&id).copied().filter(|k|
-                        self.ready.get(k).is_some_and(|faces| upload(faces, 0).0))
-                        .or_else(|| keys().find(|k| drawn.contains(k)));
-                    if let Some(k) = held {
-                        let n = self.ready[&k].len() as u64;
-                        let extra = if kept.contains(&k) { 0 } else { n * 8 };
-                        if quads + n <= qcap && bytes + extra <= bcap {
-                            quads += n;
-                            bytes += extra;
-                            kept.insert(k);
-                            seen.insert(k);
-                            self.last.insert(id, k);
-                            self.counts.copies_by_level[k.2 as usize] += 1;
-                            let membership = source.membership.get(&v.brick).copied().unwrap_or(0);
-                            let ranges = if k.1 >= membership { None } else {
-                                let entry = self.survivors.entry(k).or_insert((k.1, None));
-                                if entry.0 != membership {
-                                    *entry = (membership, self.owners.get(&k).and_then(|runs| surviving_ranges(source, runs)));
-                                }
-                                entry.1.clone()
-                            };
-                            draws.push(CopyDraw { origin: v.origin, lap: v.lap, ranges,
-                                layers: [Some(self.ready[&k].clone()), None], weight_b: 0. });
-                            self.book.insert(id, LodState::new(f32::from(k.2), 4));
-                            break;
-                        }
-                        self.counts.demoted += 1;
-                    }
-                    if b.is_some() { self.book.insert(id, LodState::new(f32::from(WORLD), 4)); }
-                    self.counts.copies_by_level[3] += 1;
+                    available = keys().find(|k| drawn.contains(k)).map(|k| (k, None, cost(&k)));
                     break;
                 }
                 quads += q;
@@ -377,7 +372,28 @@ impl Presenter {
                 }
                 draws.push(CopyDraw { origin: v.origin, lap: v.lap, ranges: None,
                     layers: layers.map(|k| k.map(|k| self.ready[&k].clone())), weight_b });
-                break;
+                continue 'copies;
+            }
+            // A rejected, unfinished or superseded request can fall back to the
+            // last complete mesh, even when all candidate levels exceeded a cap.
+            let fallback = held.filter(|(k, _, _, _)|
+                drawn.contains(k) || upload(&self.ready[k], 0).0)
+                .map(|(k, ranges, n, _)| (k, ranges, n))
+                .or(available);
+            if let Some((k, ranges, n)) = fallback {
+                quads += n;
+                if kept.insert(k) { bytes += cost(&k) * 8; }
+                drawn.insert(k);
+                retained.insert(k);
+                seen.insert(k);
+                self.last.insert(id, k);
+                self.counts.copies_by_level[k.2 as usize] += 1;
+                draws.push(CopyDraw { origin: v.origin, lap: v.lap, ranges,
+                    layers: [Some(self.ready[&k].clone()), None], weight_b: 0. });
+                self.book.insert(id, LodState::new(f32::from(k.2), 4));
+            } else {
+                if b.is_some() { self.book.insert(id, LodState::new(f32::from(WORLD), 4)); }
+                self.counts.copies_by_level[3] += 1;
             }
         }
         if self.worker.is_none() && !requests.is_empty() {
@@ -386,10 +402,11 @@ impl Presenter {
         if let Some(worker) = &self.worker {
             worker.prioritize(source, &requests, &mut self.received);
         }
-        self.owners.retain(|k, _| kept.contains(k));
-        self.survivors.retain(|k, _| kept.contains(k));
-        self.ready.retain(|k, _| kept.contains(k));
+        self.owners.retain(|k, _| retained.contains(k));
+        self.survivors.retain(|k, _| retained.contains(k));
+        self.ready.retain(|k, _| retained.contains(k));
         self.costs.retain(|k, _| seen.contains(k));
+        self.allocated = kept;
         self.counts.submitted_quads = quads;
         self.counts.resident_bytes = bytes;
         draws
@@ -602,5 +619,77 @@ mod tests {
         assert_eq!(draws.len(), 1, "a refused allocation hid the complete mesh");
         assert!(Arc::ptr_eq(draws[0].layers[0].as_ref().unwrap(), &old));
         assert!(draws[0].layers[1].is_none());
+    }
+
+    #[test]
+    fn vine_replacement_over_the_quad_cap_keeps_the_resident_mesh() {
+        let source = Arc::new(empty_source(Config::default()));
+        let mut presenter = Presenter::default();
+        let old = Arc::new(vec![[0, 0]]);
+        let key = ([0; 3], 1, 0);
+        presenter.costs.insert(key, old.len());
+        presenter.ready.insert(key, old.clone());
+        let first = presenter.admit(&source, vec![copy(0, None)], 1, 64, |_, _| (true, 8));
+        assert_eq!(first.len(), 1);
+
+        for level in 0..3 {
+            let key = ([0; 3], 2, level);
+            presenter.costs.insert(key, 2);
+            presenter.ready.insert(key, Arc::new(vec![[0, 0]; 2]));
+        }
+        presenter.counts = Counts::default();
+        let changed = Visible { rev: 2, ..copy(0, None) };
+        let draws = presenter.admit(&source, vec![changed], 1, 64, |faces, bytes| {
+            assert!(Arc::ptr_eq(faces, &old), "over-cap geometry began uploading");
+            assert_eq!(bytes, 0);
+            (true, 0)
+        });
+        assert_eq!(draws.len(), 1);
+        assert!(Arc::ptr_eq(draws[0].layers[0].as_ref().unwrap(), &old));
+        assert_eq!((presenter.counts.submitted_quads, presenter.counts.resident_bytes), (1, 8));
+    }
+
+    #[test]
+    fn superseding_a_staged_vine_level_releases_its_bytes_after_the_frame() {
+        let source = Arc::new(empty_source(Config::default()));
+        let mut presenter = Presenter::default();
+        let old = Arc::new(vec![[0, 0]]);
+        let staged = Arc::new(vec![[1, 0]; 2]);
+        let replacement = Arc::new(vec![[2, 0]; 2]);
+        let put = |presenter: &mut Presenter, rev, level, faces: &Faces| {
+            let key = ([0; 3], rev, level);
+            presenter.costs.insert(key, faces.len());
+            presenter.ready.insert(key, faces.clone());
+        };
+        put(&mut presenter, 1, 0, &old);
+        presenter.admit(&source, vec![copy(0, None)], 3, 24, |_, _| (true, 8));
+        put(&mut presenter, 2, 1, &staged);
+
+        for sent in [8, 0] {
+            presenter.counts = Counts::default();
+            let changed = Visible { rev: 2, a: 1, ..copy(0, None) };
+            let draws = presenter.admit(&source, vec![changed], 3, 24, |faces, _| {
+                if Arc::ptr_eq(faces, &old) { (true, 0) } else { (false, sent) }
+            });
+            assert!(Arc::ptr_eq(draws[0].layers[0].as_ref().unwrap(), &old));
+            assert_eq!((presenter.counts.submitted_quads, presenter.counts.resident_bytes), (1, 24));
+        }
+
+        put(&mut presenter, 2, 2, &replacement);
+        for (complete, expected, quads, bytes) in [(false, &old, 1, 8), (true, &replacement, 2, 16)] {
+            presenter.counts = Counts::default();
+            let changed = Visible { rev: 2, a: 2, ..copy(0, None) };
+            let draws = presenter.admit(&source, vec![changed], 3, 24, |faces, _| {
+                if Arc::ptr_eq(faces, &old) { (true, 0) } else {
+                    assert!(Arc::ptr_eq(faces, &replacement));
+                    (complete, if complete { 16 } else { 0 })
+                }
+            });
+            assert!(Arc::ptr_eq(draws[0].layers[0].as_ref().unwrap(), expected));
+            assert_eq!((presenter.counts.submitted_quads, presenter.counts.resident_bytes), (quads, bytes));
+        }
+        assert!(presenter.admit(&source, Vec::new(), 3, 24, |_, _| unreachable!()).is_empty());
+        assert_eq!(presenter.counts.resident_bytes, 0);
+        assert!(presenter.allocated.is_empty());
     }
 }

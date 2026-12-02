@@ -130,13 +130,17 @@ impl MeshCore {
     pub(crate) fn upload_vine(&mut self, gpu: &Gpu, faces: &Faces, budget: usize) -> (bool, usize) {
         let v = &mut self.vines;
         let key = Arc::as_ptr(faces) as usize;
-        if faces.is_empty() || v.held.contains_key(&key) { return (true, 0); }
-        v.requested.insert(key);
+        if faces.is_empty() { return (true, 0); }
+        if v.held.contains_key(&key) {
+            v.requested.insert(key);
+            return (true, 0);
+        }
         let size = faces.len() * 8;
         if !v.staging.contains_key(&key) {
             if budget == 0 || size > v.allocation_left { return (false, 0); }
             v.allocation_left -= size;
         }
+        v.requested.insert(key);
         let (_, buffer, offset) = v.staging.entry(key).or_insert_with(|| {
             let buffer = gpu.buffer(&wgpu::BufferDescriptor {
                 label: Some("vine packed quads"), size: size as u64,
@@ -213,6 +217,9 @@ impl MeshCore {
         rows.extend(coverage.into_iter().map(|([x, y, z], ranks)| [x, y, z, ranks]));
         rows[first_coverage..].sort_unstable();
         v.staging.retain(|key, _| v.requested.contains(key));
+        // A complete side can be requested while its fade partner is still
+        // staging. Keep it charged and reusable until that request is dropped.
+        held.extend(v.held.drain().filter(|(key, _)| v.requested.contains(key)));
         v.requested.clear();
         v.held = held;
         let mut table_bytes = 0;
