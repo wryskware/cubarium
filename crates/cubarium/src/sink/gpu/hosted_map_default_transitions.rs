@@ -1,0 +1,285 @@
+//! Drive the paused presenter's frame boundaries in order. The camera, world
+//! clock and daylight are fixed. Each reference starts with a new render core.
+use super::*;
+use cubarium_voxel::{Topology, registry::SunShadows};
+use SunShadows::{Map, Traced};
+
+fn sun(choice: SunShadows) -> SunPath {
+    match choice {
+        Map => SunPath::Cached { include_ground: false, filtered: true },
+        Traced => SunPath::HardwarePlantMarch,
+    }
+}
+
+#[test]
+fn config_reaches_the_free_camera_on_creation_and_reentry() {
+    assert_eq!(free_cam::app_look().sun, sun(Map));
+    assert!(free_cam::app_look().shadow_hold_tiles);
+    for (fields, first, other) in [("", Map, Traced), ("sun_shadows = 'traced'", Traced, Map),
+        ("sun_shadows = 'map'", Map, Traced)] {
+        let h = host_configured("sun-config", fields);
+        h.set_free(true);
+        assert_eq!(h.free_look().unwrap().sun, sun(first), "config {fields:?}");
+        assert_eq!(h.sun_shadows(), first);
+        assert!(h.free_look().unwrap().shadow_hold_tiles);
+        h.set_free(false);
+        h.set_sun_shadows(other);
+        h.set_free(true);
+        assert_eq!(h.free_look().unwrap().sun, sun(other));
+    }
+}
+
+fn paused() -> Hosted {
+    let h = manual_host("sun-transitions");
+    h.set_free(true);
+    h.free_set_sync(true);
+    h.free_set_size(SIZE);
+    h
+}
+
+fn install(h: &Hosted, world: &World) -> SinkState {
+    let (flora, fauna) = bare();
+    let mut sink = staged_sink(world, &flora, &fauna);
+    let mut buildings = sink.buildings_config().clone();
+    buildings.enabled = false; // No authored buildings or asynchronous model arrivals.
+    sink.set_buildings_config(buildings);
+    let layout = sink.renderer.world_layout();
+    let p = sink.renderer.params();
+    if warm::claim_core(layout, &p) {
+        warm::build_core(&sink.gpu, layout, &p);
+    }
+    let CoreWarm::Ready(base) = warm::core_for(&sink.renderer) else { panic!("warm worker did not publish the core") };
+    assert!(base.map_warm_finished(), "warm worker returned with the map still uncompiled");
+    install_sink(h, world, sink)
+}
+
+fn install_sink(h: &Hosted, world: &World, sink: VoxelGpuSink<Offscreen>) -> SinkState {
+    let p = sink.renderer.params();
+    let cfg = VoxelConfig::default();
+    let proj = Projection::new(cfg.tilt_degrees, cfg.px_per_voxel, 0, world.config()).unwrap();
+    h.shared.install(sink, proj, true, h.shared.warm_progress.begin()).unwrap();
+    let focus = [5_f32.min(p.width as f32 / 2.), 2., 7_f32.min(p.depth as f32 / 2.)];
+    h.with_free(|f| {
+        let mut rig = FreeRig::new(CoreCamera::orthographic(focus, 0., 89., 12.));
+        rig.ease_s = 0.; // The torus constrains zoom; finish that move before comparing.
+        f.rig = Some(rig);
+        f.locked = false;
+        f.collide = Collide::Off;
+    });
+    h.shared.sink.lock().unwrap().take().unwrap()
+}
+
+fn step(h: &Hosted, state: &mut SinkState) -> Option<HostedFrame> {
+    let mut frames = Vec::new();
+    let outcome = h.shared.present_free(state, &mut frames).unwrap();
+    assert!(frames.len() <= 1);
+    assert_eq!(outcome == pace::Try::Idle, frames.is_empty(), "paused synchronous host");
+    frames.pop()
+}
+
+fn picture(h: &Hosted, state: &mut SinkState, choice: SunShadows, size: (u32, u32)) -> Vec<u8> {
+    let frame = step(h, state).expect("a changed view must draw");
+    assert_eq!(frame.generation, state.generation);
+    assert_eq!((frame.width, frame.height), size);
+    assert_eq!(frame.capture_view.unwrap().1, sun(choice));
+    assert!(frame.rgba.len() == (size.0 * size.1 * 4) as usize);
+    assert!(frame.rgba.chunks_exact(4).any(|p| p != &frame.rgba[..4]), "empty control picture");
+    // The bare worlds contain no plant pages, particles or moving figures.
+    assert!(step(h, state).is_none(), "paused host submitted again without work");
+    frame.rgba
+}
+
+fn compare(actual: &[u8], expected: &[u8], when: &str) {
+    assert_eq!(actual.len(), expected.len());
+    let differences = actual.chunks_exact(4).zip(expected.chunks_exact(4)).filter(|(a, b)| a != b).count();
+    assert_eq!(differences, 0, "{when}: differing pixels from a fresh start under the same sun");
+}
+
+fn wall(topology: Topology, x_wall: u32) -> World {
+    let c = Config { width: 32, height: 16, depth: 16, topology, ..Config::default() };
+    let mut world = World::empty(c.clone());
+    for z in 0..c.depth {
+        for x in 0..c.width {
+            set(&mut world, x, 0, z, Material::Bedrock);
+            set(&mut world, x, 1, z, Material::Soil);
+        }
+    }
+    for z in 5..11 {
+        for y in 2..9 {
+            set(&mut world, x_wall, y, z, Material::Rock);
+        }
+    }
+    world
+}
+
+fn fresh(world: &World, mode: SunShadows, size: (u32, u32)) -> Vec<u8> {
+    let h = paused();
+    // Explicit benchmark look; independent of the preference setter and its default.
+    h.free_edit_look(|l| {
+        l.sun = sun(mode);
+        l.shadow_hold_tiles = true;
+    });
+    h.free_set_size(size);
+    let mut state = install(&h, world);
+    picture(&h, &mut state, mode, size)
+}
+
+#[test]
+fn paused_default_resize_and_double_switch_match_fresh_pictures() {
+    let _queues = preview_queues();
+    let h = paused();
+    let world = wall(Topology::Ring, 4);
+    let mut state = install(&h, &world);
+    assert!(!state.sink.gpu.ray_queries(), "exercise a device opened without ray queries");
+    assert_eq!(h.sun_shadows(), Map);
+    assert!(h.free_look().unwrap().shadow_hold_tiles);
+    let original = picture(&h, &mut state, Map, SIZE);
+    compare(&original, &fresh(&world, Map, SIZE), "default");
+    for (choice, size) in [(Traced, SIZE), (Traced, (71, 49)), (Map, (71, 49)), (Map, SIZE)] {
+        h.set_sun_shadows(choice);
+        h.free_set_size(size);
+        let pixels = picture(&h, &mut state, choice, size);
+        compare(&pixels, &fresh(&world, choice, size), "switch or resize");
+        if size == SIZE && choice == Traced {
+            assert_ne!(differing(&original, &pixels), 0, "the wall must distinguish the two suns");
+        }
+    }
+    h.set_sun_shadows(Traced);
+    h.set_sun_shadows(Map);
+    // Either reuse the previous correct frame or submit the final choice once.
+    if let Some(frame) = step(&h, &mut state) {
+        assert_eq!(frame.capture_view.unwrap().1, sun(Map));
+        compare(&frame.rgba, &original, "two choices before one frame");
+    }
+    assert!(step(&h, &mut state).is_none());
+}
+
+#[test]
+fn loaded_world_and_editor_map_keep_the_viewers_choice() {
+    use cubarium_session::store::{META_FILE, load_save, save_whole};
+    let _queues = preview_queues();
+    let root = crate::manifest_dir().join("..");
+    let editor_path = root.join("cubarium-session/tests/data/map-9187b737");
+    let (_, editor) = cubarium_voxel::map::load_map(&editor_path).unwrap();
+    let old = std::fs::read(root.join("cubarium-voxel/src/testdata/world-schema29.voxel")).unwrap();
+    let saved = World::load(&cubarium_voxel::savefile::decompress(&old).unwrap()).unwrap();
+    // Use the actual old terrain bytes and matching slot metadata. Empty,
+    // current-format entity layers keep the pictured geometry fully specified.
+    let slot = std::env::temp_dir().join(format!("sun-schema29-{}", std::process::id()));
+    std::fs::create_dir(&slot).unwrap();
+    let (flora, fauna) = bare();
+    let mut meta = save_whole(&slot, &saved, &flora, &fauna).unwrap();
+    meta.schema.world = 29;
+    std::fs::write(slot.join(format!("world-{}.voxel", saved.tick())), old).unwrap();
+    std::fs::write(slot.join(META_FILE), serde_json::to_vec(&meta).unwrap()).unwrap();
+    let (first, moved, torus) = (wall(Topology::Ring, 4), wall(Topology::Ring, 8), wall(Topology::Torus, 6));
+    let hosts = [paused(), paused()];
+    for (case, world) in [("first", &first), ("moved wall", &moved), ("torus", &torus),
+        ("old save", &saved), ("editor map", &editor)] {
+        let map = fresh(world, Map, SIZE);
+        let traced = fresh(world, Traced, SIZE);
+        for (h, before, after, expected, next) in [
+            (&hosts[0], Map, Traced, &map, &traced),
+            (&hosts[1], Traced, Map, &traced, &map),
+        ] {
+            h.set_sun_shadows(before);
+            let mut state = match case {
+                "old save" => install(h, &load_save(&slot).unwrap().world),
+                "editor map" => install(h, &cubarium_voxel::map::load_map(&editor_path).unwrap().1),
+                _ => install(h, world),
+            };
+            let shown = picture(h, &mut state, before, SIZE);
+            compare(&shown, expected, &format!("load {case} under {before:?}"));
+            h.set_sun_shadows(after);
+            let switched = picture(h, &mut state, after, SIZE);
+            compare(&switched, next, &format!("switch after load {case}"));
+            *h.shared.sink.lock().unwrap() = Some(state);
+        }
+    }
+    std::fs::remove_dir_all(slot).unwrap();
+}
+
+#[cfg(feature = "rtx")]
+#[test]
+fn paused_switch_uses_the_ready_sun_as_each_worker_finishes() {
+    use cubarium_gpu::wgpu_backend::allow_ray_queries;
+    let _queues = preview_queues();
+    allow_ray_queries(true);
+    let h = paused();
+    let world = wall(Topology::Ring, 4);
+    let (flora, fauna) = bare();
+    let mut sink = staged_sink(&world, &flora, &fauna);
+    let mut buildings = sink.buildings_config().clone();
+    buildings.enabled = false;
+    sink.set_buildings_config(buildings);
+    let gpu = sink.gpu.clone();
+    assert!(gpu.ray_queries(), "hardware-sun readiness needs a ray-query device");
+    let (base, finish_hardware) = warm::warm_tests::with_suns_pending(&gpu, &sink.renderer);
+    let mut st = install_sink(&h, &world, sink);
+
+    // Neither sun has compiled. The default must draw now with the march.
+    let march = step(&h, &mut st).unwrap();
+    assert!(!st.sink.core.as_ref().unwrap().0.hardware_sun_drawn());
+    assert!(!base.map_warm_finished());
+    h.set_sun_shadows(Traced);
+    assert!(step(&h, &mut st).is_none_or(|f| f.rgba == march.rgba));
+
+    // Request the map before it is ready. The unchanged march can be reused.
+    // The worker then completes with no further input to wake the paused view.
+    h.set_sun_shadows(Map);
+    assert!(step(&h, &mut st).is_none_or(|f| f.rgba == march.rgba));
+    base.warm_map(&gpu);
+    let map = picture(&h, &mut st, Map, SIZE);
+    assert!(map != march.rgba, "the wall distinguishes the filtered map from marching");
+
+    // Switch while hardware is still pending. Its publication must wake this
+    // unchanged picture once, with no camera input, and then the host can idle.
+    h.set_sun_shadows(Traced);
+    compare(&step(&h, &mut st).unwrap().rgba, &march.rgba, "hardware still warming");
+    assert!(!st.sink.core.as_ref().unwrap().0.hardware_sun_drawn());
+    finish_hardware();
+    let frame = step(&h, &mut st).expect("hardware sun became ready over a paused world");
+    assert!(st.sink.core.as_ref().unwrap().0.hardware_sun_drawn());
+    assert_eq!(frame.capture_view.unwrap().1, sun(Traced));
+    compare(&frame.rgba, &fresh(&world, Traced, SIZE), "newly ready hardware vs a fresh traced start");
+    assert!(step(&h, &mut st).is_none());
+    h.set_sun_shadows(Map);
+    compare(&picture(&h, &mut st, Map, SIZE), &map, "return from hardware");
+    allow_ray_queries(false);
+}
+
+#[cfg(feature = "gpu-counters")]
+#[test]
+fn warmed_host_creates_no_pipelines_on_frame_boundaries() {
+    let _queues = preview_queues();
+    let h = paused();
+    warm::compile_now(&h.shared.cfg, SIZE).unwrap();
+    let world = wall(Topology::Ring, 4);
+    let mut state = install(&h, &world);
+    let counts = |st: &SinkState| {
+        let c = st.sink.gpu.device.get_internal_counters().hal;
+        (c.render_pipelines.read(), c.compute_pipelines.read(), c.shader_modules.read())
+    };
+    let mut changes = Vec::new();
+    for (when, choice, size) in [
+        ("start", Map, SIZE), ("switch to traced", Traced, SIZE),
+        ("resize traced", Traced, (71, 49)), ("switch to map", Map, (71, 49)),
+        ("resize map", Map, SIZE), ("load", Map, SIZE),
+    ] {
+        if when == "load" {
+            *h.shared.sink.lock().unwrap() = Some(state);
+            state = install(&h, &world);
+        }
+        h.set_sun_shadows(choice);
+        h.free_set_size(size);
+        let before = counts(&state);
+        assert!(before.0 > 0 && before.1 > 0, "pipeline counters must be enabled");
+        eprintln!("frame boundary begins: {when}");
+        let frame = step(&h, &mut state).expect(when);
+        eprintln!("frame boundary ends: {when}");
+        assert_eq!(frame.capture_view.unwrap().1, sun(choice));
+        let after = counts(&state);
+        if before != after { changes.push((when, before, after)); }
+    }
+    assert!(changes.is_empty(), "on-frame (render, compute, shader module) changes: {changes:?}");
+}

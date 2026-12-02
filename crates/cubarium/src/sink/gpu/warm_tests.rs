@@ -170,3 +170,15 @@ fn warm_ready_pipelines_go_only_to_the_renderers_they_fit() {
 // ASTRA-RENDER-TESTS-1: R1, the fallback warm-ups owned by stop (independent pass).
 #[path = "warm_astra_tests.rs"]
 mod astra_tests;
+
+// Publish the same base pipelines the worker hands off, with both sun builds
+// held between frames. The caller advances each build explicitly.
+#[cfg(feature = "rtx")]
+pub(crate) fn with_suns_pending<'a>(gpu: &'a Gpu, renderer: &VoxelRenderer) -> (CorePipelines, impl FnOnce() + use<'a>) {
+    let base = CorePipelines::build_base(gpu, renderer.world_layout(), &renderer.params()).unwrap();
+    let mode = app_sun_mode().unwrap();
+    assert!(claim_hardware_sun(gpu, base.mesh(), mode));
+    CORE.lock().unwrap().ready.push(base.clone());
+    let mesh = base.mesh().clone();
+    (base, move || build_hardware_sun(gpu, &mesh, mode))
+}

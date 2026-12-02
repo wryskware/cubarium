@@ -29,6 +29,13 @@ fn fixture_with_height(height: u32) -> (Config, World, VoxelGpuSink<Offscreen>) 
             set(&mut world, x, 1, z, Material::Soil);
         }
     }
+    let (flora, fauna) = bare();
+    let sink = staged_sink(&world, &flora, &fauna);
+    (c, world, sink)
+}
+
+fn staged_sink(world: &World, flora: &Flora, fauna: &Fauna) -> VoxelGpuSink<Offscreen> {
+    let c = world.config();
     // The render core draws only the lit tier; the sky is never baked, so no sky-worker
     // readiness loop gates the frames.
     let mut cfg = VoxelConfig {
@@ -53,10 +60,9 @@ fn fixture_with_height(height: u32) -> (Config, World, VoxelGpuSink<Offscreen>) 
         },
     )
     .expect("lab GPU required");
-    let (flora, fauna) = bare();
-    assert!(sink.stage_world(&world, &flora, &fauna));
+    assert!(sink.stage_world(world, flora, fauna));
     sink.set_clock(0, 0.0);
-    (c, world, sink)
+    sink
 }
 
 fn camera() -> CoreCamera {
@@ -496,3 +502,6 @@ fn present_wakes_for_a_prepared_snapshot_a_whole_mesh_and_a_camera_switch() {
 mod hosted_shadow_map_audit;
 #[path = "hosted_one_light_independent.rs"]
 mod one_light;
+
+#[path = "hosted_map_default_transitions.rs"]
+mod hosted_map_default_transitions;

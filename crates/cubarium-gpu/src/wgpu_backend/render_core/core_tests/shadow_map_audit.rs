@@ -786,3 +786,6 @@ fn map_default_allocation_failure_draws_the_traced_picture_once() {
     assert_eq!(attempts.load(Ordering::Relaxed), 1);
     rig.no_errors();
 }
+
+#[path = "map_default_transitions.rs"]
+mod map_default_transitions;
