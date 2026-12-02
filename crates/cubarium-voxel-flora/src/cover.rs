@@ -570,6 +570,8 @@ struct Runtime {
     /// POLLINATION-2: the blooms, slot for slot ([`Cover::bloom_of`]).
     blooms: crate::bloom::BloomTree,
     extra: Vec<FaceExtra>,
+    /// Read-only render publication. Parent storage slot (u32::MAX for none) and path length.
+    render_paths: Vec<[u32; 2]>,
     aux: Vec<VineAux>,
     /// Root site → the vine rooted there.
     roots: FxHashMap<Site, VineId>,
@@ -637,7 +639,13 @@ impl RenderCover {
                 Cover {
                     vines: live.vines.clone(),
                     faces: live.faces.clone(),
-                    rt: Runtime { lookup, flower_slots: live.rt.flower_slots.clone(), ..Default::default() },
+                    rt: Runtime {
+                        render_paths: live.rt.extra.iter().map(|e| [
+                            e.parent.and_then(|f| live.rt.index.get(&f).copied()).unwrap_or(u32::MAX),
+                            e.dist,
+                        ]).collect(),
+                        lookup, flower_slots: live.rt.flower_slots.clone(), ..Default::default()
+                    },
                     ..Default::default()
                 }
             });
@@ -923,11 +931,15 @@ impl Cover {
 
     /// Fine presenter input from the live cover. The optional pair is the derived
     /// (parent, distance to root). A root has an indexed pair with no parent.
-    /// Unindexed covers and stripped render snapshots have no pair. Reading never
+    /// An unindexed cover has no pair. Render snapshots carry compact path rows. Reading never
     /// rebuilds paths, allocates, or changes the saved records.
     pub fn runner_draws(&self) -> impl Iterator<Item = (FaceDraw, Option<(Option<Face>, u32)>)> + '_ {
         self.face_draws().enumerate().map(|(slot, draw)| {
-            (draw, self.rt.extra.get(slot).map(|e| (e.parent, e.dist)))
+            let path = self.rt.extra.get(slot).map(|e| (e.parent, e.dist)).or_else(||
+                self.rt.render_paths.get(slot).map(|&[parent, dist]| (
+                    self.faces.get(parent as usize).map(|c| c.face), dist,
+                )));
+            (draw, path)
         })
     }
 
@@ -4393,6 +4405,7 @@ impl cubarium_voxel::memory::HeapBytes for Runtime {
     fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
         use cubarium_voxel::memory::child;
         r.vec(&child(p, "extra"), &self.extra);
+        r.vec(&child(p, "render paths"), &self.render_paths);
         r.vec(&child(p, "aux"), &self.aux);
         r.vec(&child(p, "dirty"), &self.dirty);
         r.vec(&child(p, "nbuf"), &self.nbuf);

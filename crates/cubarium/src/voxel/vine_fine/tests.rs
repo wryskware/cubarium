@@ -333,6 +333,8 @@ fn live_parent_and_private_cold_walk_agree_without_changing_saved_records() {
         .find(|(d, _)| d.face == child)
         .unwrap();
     assert_eq!(live.1, Some((Some(first), 1)));
+    let picture = cubarium_voxel_flora::RenderCover::default().read(&flora);
+    assert_eq!(picture.runner_draws().find(|(d, _)| d.face == child), Some(live));
     let saved = snapshot::encode(&flora);
     let cold = snapshot::decode_in_world(&saved, &world).unwrap();
     let before = snapshot::encode(&cold);
