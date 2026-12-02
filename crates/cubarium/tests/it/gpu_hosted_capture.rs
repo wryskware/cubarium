@@ -144,6 +144,9 @@ fn one_light_live_session_reloads_the_saved_floor_after_replacement() {
     let size = (47, 31);
     let mut live = Live::open(&config, &root, size, w, f, a, false).unwrap();
     let limit = Duration::from_secs(30);
+    // The first frame also waits for the render core's pipelines, which compile for over a
+    // minute on a cold cache with the host busy (63 s seen); later frames reuse them.
+    let first = Duration::from_secs(240);
     let saved = dir.join("saved");
     let mut initial = None;
     for (index, height) in [2, 6, 2].into_iter().enumerate() {
@@ -158,7 +161,7 @@ fn one_light_live_session_reloads_the_saved_floor_after_replacement() {
             }
             live.session.console("p on");
         }
-        let frame = live.settled(Duration::ZERO, Duration::ZERO, limit).expect("free frame of this generation");
+        let frame = live.settled(Duration::ZERO, Duration::ZERO, if index == 0 { first } else { limit }).expect("free frame of this generation");
         assert_eq!(frame.generation, (index+1) as u64);
         live.pause_at(None, limit).unwrap();
         if index == 0 { live.session.save_blocking(&saved, limit).expect("session saved the low floor"); }
