@@ -43,6 +43,37 @@ pub(super) enum Need {
     Full,
 }
 
+/// A bit per screen tile. The mesh shader reads one word only at a visible vine.
+pub(crate) struct FigureTiles {
+    pub words: [u32; 4096],
+    tile_size: [u32; 2],
+}
+
+impl FigureTiles {
+    pub fn new((w, h): (u32, u32)) -> Self {
+        Self { words: [0; 4096], tile_size: [w.div_ceil(512), h.div_ceil(256)] }
+    }
+
+    pub(super) fn add(&mut self, need: Need) {
+        match need {
+            Need::None => (),
+            Need::Full => self.words.fill(u32::MAX),
+            Need::Rect([x0, y0, x1, y1]) => {
+                let [w, h] = self.tile_size;
+                let (left, right) = (x0 / w, (x1 - 1) / w);
+                for word in left / 32..=right / 32 {
+                    let lo = left.saturating_sub(word * 32);
+                    let hi = (right - word * 32).min(31);
+                    let bits = (u32::MAX << lo) & (u32::MAX >> (31 - hi));
+                    for row in y0 / h..=(y1 - 1) / h {
+                        self.words[(16 * row + word) as usize] |= bits;
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The union of screen boxes, in pixels, of a frame's B spheres.
 pub(super) struct Cover {
     size: (u32, u32),
@@ -71,10 +102,25 @@ impl Cover {
     /// stretch the union toward it: a wrap copy just past an edge, or one beside the eye,
     /// would otherwise widen the rect across the screen (or to all of it) to reach it.
     pub(super) fn sphere(&mut self, view: &CoreView, c: [f32; 3], r: f32) {
-        if self.full {
+        self.box_bounds(view, c.map(|v| v - r), c.map(|v| v + r));
+    }
+
+    pub(super) fn box_bounds(&mut self, view: &CoreView, lo: [f32; 3], hi: [f32; 3]) {
+        if self.full { return; }
+        if !lo.into_iter().chain(hi).all(f32::is_finite) {
+            self.full = true;
             return;
         }
-        if !(r.is_finite() && c.iter().all(|v| v.is_finite())) {
+        let corners: [[f32; 4]; 8] = std::array::from_fn(|i| {
+            let p = [0, 1, 2].map(|k| if i & (1 << k) == 0 { lo[k] } else { hi[k] });
+            transform(&view.view_proj, p, 1.0)
+        });
+        self.clip_box(corners);
+    }
+
+    pub(super) fn clip_box(&mut self, corners: [[f32; 4]; 8]) {
+        if self.full { return; }
+        if !corners.iter().flatten().all(|v| v.is_finite()) {
             self.full = true;
             return;
         }
@@ -82,10 +128,6 @@ impl Cover {
         // Clip-space half-spaces, valid behind the eye too: x and y within the screen plus
         // the pad (in NDC), and in front of the eye (no clip z in 0..=w has w <= 0).
         let (kx, ky) = (1.0 + 2.0 * PAD_PX / w, 1.0 + 2.0 * PAD_PX / h);
-        let corners: [[f32; 4]; 8] = std::array::from_fn(|i| {
-            let p = [0, 1, 2].map(|k| c[k] + if i & (1 << k) == 0 { -r } else { r });
-            transform(&view.view_proj, p, 1.0)
-        });
         let outside = |q: &[f32; 4]| {
             u32::from(q[0] < -kx * q[3])
                 | u32::from(q[0] > kx * q[3]) << 1
@@ -108,6 +150,20 @@ impl Cover {
             }
             self.lo = [self.lo[0].min(x), self.lo[1].min(y)];
             self.hi = [self.hi[0].max(x), self.hi[1].max(y)];
+        }
+    }
+
+    /// Project once for both the layer rectangle and the union of occupied tiles.
+    pub(super) fn figure_sphere(&mut self, view: &CoreView, c: [f32; 3], r: f32, tiles: Option<&mut FigureTiles>) {
+        if let Some(tiles) = tiles {
+            let mut one = Self::new(self.size);
+            one.sphere(view, c, r);
+            tiles.add(one.need());
+            self.full |= one.full;
+            self.lo = [self.lo[0].min(one.lo[0]), self.lo[1].min(one.lo[1])];
+            self.hi = [self.hi[0].max(one.hi[0]), self.hi[1].max(one.hi[1])];
+        } else {
+            self.sphere(view, c, r);
         }
     }
 

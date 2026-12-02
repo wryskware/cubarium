@@ -32,7 +32,7 @@ struct PlantCount {
     pad0: u32,
     pad1: u32,
     pad2: u32,
-    n: array<atomic<u32>, 48>,
+    n: array<atomic<u32>, 72>,
 }
 @group(2) @binding(5) var<storage, read_write> plantCount: PlantCount;
 const PL_N_FRAGS = 0u;     // visibility: fragments run
@@ -322,10 +322,39 @@ struct CountedPlant {
 }
 
 // FAR-512: the visibility pass's counting build (`Life::set_counting`), the same samples.
+// Account for the actual swayed, growing cell in this lap. Vertical projection
+// scale is independent of camera yaw and applies to parallel views as well.
+fn censusBin(i: u32) -> u32 {
+    let c = cells[i];
+    var centre: vec3<f32>;
+    var h: f32;
+    plantBox(c, &centre, &h);
+    centre.x += f32(pc.k.z) * life.k.x;
+    if (WRAP_Z) { centre.z += f32(pc.k.w * D); }
+    let clip = life.viewProj * vec4(centre, 1.0);
+    let up = vec3(life.viewProj[0].y, life.viewProj[1].y, life.viewProj[2].y);
+    let edge = h * life.k.w * length(up) / max(clip.w, 1e-6);
+    return censusSpecies(i) * 4u + u32(edge >= 1.0) + u32(edge >= 2.0) + u32(edge >= 4.0);
+}
+
+@group(3) @binding(57) var<storage, read> censusDraws: array<vec4<u32>>;
+@compute @workgroup_size(256)
+fn countPlantCells(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
+    let ordinal = id.x + id.y * groups.x * 256u;
+    if (ordinal < censusDraws[u32(pc.k.x)].y) {
+        setWorld();
+        let i = lifeCellOf(ordinal) & 0x7fffffffu;
+        if (i < arrayLength(&cells)) { plantTally(44u + censusBin(i), 1u); }
+    }
+}
+
 @fragment
 fn rcPlantVisCount(in: PlantV) -> CountedPlant {
     rcSetup();
     plantTally(PL_N_FRAGS, 1u);
+    // FAR-COVER-2: fragment bins follow the cell bins and the far draw's counters.
+    plantTally(60u + censusBin(in.vId >> 3u), 1u);
+    plantTally(56u, in.certified);
     // This measures adjacency at rest, including holed and sheared neighbours.
     // The composed volume holds one winner per voxel, not every plant instance.
     let neighbour = plantCellAt(cells[in.vId >> 3u]) + lifeFaceN(i32(in.vId & 7u));
@@ -359,7 +388,7 @@ fn plantOneBox(z: f32) -> bool {
 
 struct PlantShadeOut {
     @location(0) colour: vec4<f32>,
-    @location(1) occluder: f32,
+    @location(1) occluder: vec2<f32>,
 }
 
 // A pixel's plant samples in front of the core's surface grouped by texel: each texel's key,
@@ -547,7 +576,7 @@ fn rcPlantShade(@builtin(position) fragCoord: vec4<f32>) -> PlantShadeOut {
     let wz = depth.r;
     var out: PlantShadeOut;
     out.colour = vec4(0.0);
-    out.occluder = lifeOccluder(depth);
+    out.occluder = select(vec2(select(depth.r, depth.g, depth.g != 0.0), 0.0), depth.rg, RC_FIGURE_WALK);
     let aa = clamp(pc.k.y, 1, 4);
     let g = plantGroups(px, wz);
     let m = g.m;
@@ -590,7 +619,7 @@ fn rcPlantShade(@builtin(position) fragCoord: vec4<f32>) -> PlantShadeOut {
     if (cover <= 0.0) { return out; }
     let inv = 1.0 / f32(aa * aa);
     out.colour = vec4(col * inv, cover * inv);
-    out.occluder = min(out.occluder, zNear);
+    out.occluder = lifePlantLimit(depth.rg, zNear);
     if (cover * inv >= 0.5) {
         let c = cells[i32(g.keys[best].x) - 1];
         let p = plantCellAt(c);

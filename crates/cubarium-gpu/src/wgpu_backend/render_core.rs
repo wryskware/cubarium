@@ -33,12 +33,15 @@
 #![forbid(unsafe_code)]
 
 pub mod camera;
+pub mod temporal;
+pub mod image_aa;
 pub mod core_modules;
 pub mod fine;
 pub mod fine_live;
 pub mod fine_sun;
 pub mod life;
 mod layer_b;
+mod vine_bounds;
 pub mod particles;
 pub mod plant_cull;
 pub mod plant_why;
@@ -168,6 +171,11 @@ pub struct CoreLook {
     /// The animal and plant passes (RC-LIFE): today's figures, and today's plant pass where
     /// the renderer draws plants as models (whose dry cells the walk then leaves out).
     pub life: bool,
+    /// Reuse the shared corners of each plant visibility quad. On by default.
+    pub indexed_plant_quads: bool,
+    /// FAR-COVER-2 trial: beyond a handover size, plant cells drawn as one box a 2x2x2 block
+    /// of the world grid ([`life::plant_far`]); `None` (the default) draws every cell.
+    pub far_cover: Option<life::plant_far::FarSettings>,
     /// Today's haze by world z.
     pub haze: bool,
     pub aa: Antialias,
@@ -198,6 +206,11 @@ pub struct CoreLook {
     /// A frozen-world headless capture can replay the configured day separately.
     pub capture_day: Option<[f32; 3]>,
     pub shadow_ground_mask: u32,
+    pub temporal: Option<temporal::Settings>,
+    /// IMAGE-AA: a single-frame edge filter over the displayed picture (off by default).
+    pub image_aa: image_aa::ImageAa,
+    /// Incremented for explicit cuts, even a small set_focus.
+    pub camera_epoch: u64,
     /// A dirty cached plant tile keeps its last depths until it is repainted.
     pub shadow_hold_tiles: bool,
     /// How the body-cube raster samples direct sun. Fine models have their own raster.
@@ -324,16 +337,19 @@ impl CoreLook {
     }
 }
 
-impl Default for CoreLook {
-    fn default() -> Self {
+impl CoreLook {
+    /// The default look is also available to the headless examples' constant presets.
+    pub const fn defaults() -> Self {
         Self {
-            plan: Default::default(),
+            plan: plan::PlanLook::NORMAL,
             primary: Primary::Ray,
             edges: EdgeRules::Fixed,
             stamped: true,
             life: true,
+            indexed_plant_quads: true,
+            far_cover: None,
             haze: true,
-            aa: Antialias::default(),
+            aa: Antialias::Adaptive { threshold: DEFAULT_THRESHOLD },
             skip: true,
             water: true,
             water_smooth: false,
@@ -348,10 +364,17 @@ impl Default for CoreLook {
             shadow_drift_texels: 4.,
             capture_day: None,
             shadow_ground_mask: 20,
+            temporal: None,
+            image_aa: image_aa::ImageAa::Off,
+            camera_epoch: 0,
             shadow_hold_tiles: true,
             figure_sun: FigureSun::March,
         }
     }
+}
+
+impl Default for CoreLook {
+    fn default() -> Self { Self::defaults() }
 }
 
 /// A box of dirty cells, every level: x round the ring (`x.end` may pass the width and
@@ -473,6 +496,7 @@ pub struct CoreTimes {
     pub particle_submitted: u32,
     pub particle_prep: f64,
     pub particle_upload: f64,
+    /// The display resolve, and TAA-2's temporal resolve when it runs.
     pub resolve: f64,
     pub refined: u32,
 }
@@ -517,14 +541,15 @@ impl CoreTimes {
             water_tiles: 0,
             water_extra: ms(13, 7),
             water_listed,
-            atmos: ms(7, 8),
+            atmos: ms(28, 8),
             particles: ms(8, 18),
             bloom: ms(18, 9),
             particle_base: parts.counts.base,
             particle_submitted: parts.counts.submitted,
             particle_prep: parts.prep_ms,
             particle_upload: parts.upload_ms,
-            resolve: ms(9, 10),
+            // TAA-2: the temporal resolve (stamps 7 to 28; nothing without it) and the display.
+            resolve: ms(9, 10) + ms(7, 28),
             refined,
         }
     }
@@ -537,6 +562,17 @@ impl CoreTimes {
 /// `RenderCore::set_plant_hardware_sun`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct WorkCounts {
+    /// TAA-2's resolve: pixels, history fact taps, neighbour surface reads, neighbour colour
+    /// reads (live water), history colour taps, and pixels started cold although history
+    /// existed (`render_core/temporal.wgsl`).
+    pub temporal_reads: [u32; 6],
+    /// IMAGE-AA's filter (`render_core/image_aa/*.wgsl`), by lane. FXAA: pixels, texture
+    /// reads, pixels past the early exit. SMAA: edge pixels run, edge-pass reads, pixels with
+    /// an edge (the stencil), weight pixels run, weight-pass reads, blend pixels, blend-pass
+    /// reads, pixels that blended.
+    pub image_aa_reads: [u32; 8],
+    /// The scene draws recorded for the last frame (the temporal resolve draws it once).
+    pub scene_draws: u32,
     /// Shade: pixels whose main texel was shaded (of them stamped cells'), pixels listed for
     /// the extra pass, sun queries.
     pub main: u32,
@@ -576,10 +612,33 @@ pub struct WorkCounts {
     pub one_light_blend: u32,
     /// ONE-LIGHT-4: pixels under one light whose shadow-edge exchange changed them (`shadeMix`).
     pub one_light_mixed: u32,
+    /// Mesh main pass: vine pixels and figure-depth walks. The detailed study also counts
+    /// walk steps, brick/voxel texture loads, packed map height reads and sun march steps.
+    pub vine_pixels: u32,
+    pub vine_walks: u32,
+    /// Indirect list length and nonempty blocker dispatches in the detailed study.
+    pub vine_compacted_pixels: u32,
+    pub vine_dispatches: u32,
+    pub vine_steps: u32,
+    pub vine_walk_reads: u32,
+    pub terrain_map_reads: u32,
+    pub terrain_sun_steps: u32,
+    /// Deferred figure-fragment vine queries, steps and brick/voxel reads (detailed study).
+    pub figure_vine_walks: u32,
+    pub figure_vine_steps: u32,
+    pub figure_vine_reads: u32,
+    /// Raster fragments requesting a vine tile in the detailed read study.
+    pub figure_vine_requests: u32,
     /// Plants: the visibility pass's fragments run and written; the shade pass's pixels with a
     /// layer sample, the samples, those behind the core's surface, the distinct texels shaded,
     /// their sun queries, and the pixels a plant covers.
     pub plant_frags: u32,
+    /// Springturf, velvetpad, other, each split at projected cell edges of 1, 2 and 4 pixels.
+    pub plant_census_cells: [u32; 12],
+    pub plant_census_fragments: [u32; 12],
+    pub plant_certified_fragments: u32,
+    /// Ordinary visibility vertex invocations, clipper inputs and outputs, fragment invocations.
+    pub plant_statistics: Option<[u64; 4]>,
     /// Candidates whose rest-coordinate neighbour across the face contains a plant.
     pub plant_neighbour_frags: u32,
     /// Fragments certified opaque by the uploaded glyph tile and current material.
@@ -597,6 +656,17 @@ pub struct WorkCounts {
     pub plant_texels: u32,
     pub plant_suns: u32,
     pub plant_shown: u32,
+    /// FAR-COVER-2: the far blocks listed (all laps), whether their list ran out of room,
+    /// listed blocks by the render pixels one voxel spans at their centre (under 1, 1 to 2,
+    /// 2 to 4, 4 and over), the voxels they stand for; the far draw's fragments run, written
+    /// and written by filling (no voxel under them).
+    pub far_blocks: u32,
+    pub far_overflow: u32,
+    pub far_blocks_by_px: [u32; 4],
+    pub far_voxels: u32,
+    pub far_frags: u32,
+    pub far_written: u32,
+    pub far_filled: u32,
     /// PLANT-WHY: the instances each lap's draw asked for (the first 16 laps), the light jobs
     /// the plan listed (before the room's cap), the job pass's sun queries (of `plant_suns`;
     /// the rest are the shade's own), and the texels the shade lit itself (no room for jobs).
@@ -628,7 +698,7 @@ pub struct WorkCounts {
 }
 
 /// The timestamps [`RenderCore::record`] writes.
-pub const STAMPS: u32 = 28;
+pub const STAMPS: u32 = 29;
 
 /// The core's outputs for the passes that attach next (`shaders/rcore.wgsl` documents each
 /// texel). All are the picture's size, one texel a pixel, from the centre ray, but
@@ -647,7 +717,8 @@ pub struct CoreOutputs<'a> {
     /// producer that draws no water, or with the water off.
     pub water: Option<&'a wgpu::TextureView>,
     /// rg32float: view depth along the camera's axis in red, voxels (1e30: sky).
-    /// Green is a figure-only occlusion depth where a plain vine was hit, or zero.
+    /// Green is zero for regular depth, a figure-only depth through a vine, or -1e30
+    /// for a one-sample vine whose figure-only depth is resolved at the figure fragment.
     pub depth: &'a wgpu::TextureView,
     /// rgba32uint: the cell; its face, texel, kind, material and edge bands; the depth's bits;
     /// the light its emitter texel sends the bloom (sRGB, pack4x8unorm; through the water in
@@ -666,6 +737,7 @@ struct Image {
 }
 
 struct Targets {
+    output_size: (u32, u32),
     size: (u32, u32),
     /// Which allocation these are (ASTRA D2): every pass that binds them keys its own
     /// groups on it, so a pass idle while they were replaced (one or more times) rebinds.
@@ -687,6 +759,8 @@ struct Targets {
     motion: Image,
     motion_on: bool,
     srgb: Image,
+    /// IMAGE-AA: `srgb` through a non-sRGB view (the encoded values).
+    srgb_encoded: wgpu::TextureView,
     ray: Option<RayTargets>,
     primary_group: wgpu::BindGroup,
     resolve_group: [wgpu::BindGroup; 2],
@@ -757,6 +831,18 @@ pub struct RenderCore {
     timing: super::timing::Timing,
     brick_timing: super::timing::Timing,
     prev_view_proj: Option<Mat4>,
+    temporal_pipes: temporal::Pipelines,
+    temporal: Option<temporal::Resolve>,
+    /// IMAGE-AA: the filter's targets at the output size, while one is on.
+    image_aa_pipes: image_aa::Pipelines,
+    image_aa: Option<image_aa::Filter>,
+    /// TAA-2: the centred camera block, copied over `cam_buffer` after the temporal resolve
+    /// so the atmosphere, particles and bloom draw from the centred camera.
+    cam_centred: wgpu::Buffer,
+    /// TAA-2: the frame clock and fine clock the last temporal frame drew at (the life clock).
+    life_clock: Option<(crate::voxel::FrameClock, f64)>,
+    fine_clock: f64,
+    scene_draws: u32,
     /// VRAM: the motion drawn ([`Self::set_motion`]); off, nothing reads it.
     motion: bool,
     sky: sky::CoreSky,
@@ -788,6 +874,7 @@ pub struct RenderCore {
     split_extra: bool,
     /// FIX-R4: the debug switch [`RenderCore::set_recast_probes`] (default off).
     recast_probes: bool,
+    vine_depth_reference: Option<VineDepthReference>,
     /// FAR-512: the plant shade split (its texels lit a texel a thread; default on).
     split_plants: bool,
     /// SKY-CUT: the slicer's sky fan per cell, shared with the mesh primary.
@@ -1065,6 +1152,8 @@ pub struct CorePipelines {
     /// layer's (WATER-RASTER).
     mesh: super::mesh_core::MeshPipelines,
     sky_cut: skycut::SkyCutPipelines,
+    temporal: temporal::Pipelines,
+    image_aa: image_aa::Pipelines,
 }
 
 impl CorePipelines {
@@ -1202,7 +1291,7 @@ impl CorePipelines {
             (primary, refine, life, mesh)
         });
         let (primary, refine, life, mesh) = (primary?, refine?, life?, mesh?);
-        let Rest { flag, sky, particles, sky_cut, level1, level2, resolve, fine } = shared.rest(gpu, world_layout, &constants)?;
+        let Rest { flag, sky, particles, sky_cut, level1, level2, resolve, fine, temporal, image_aa } = shared.rest(gpu, world_layout, &constants)?;
         let Shared { cam_layout, primary_layout, refine_layout, flag_layout, resolve_layout, build1_layout, build2_layout, region_layout, .. } = shared;
         Ok(Self {
             map_pipelines: Default::default(),
@@ -1228,6 +1317,8 @@ impl CorePipelines {
             particles,
             life,
             fine,
+            temporal,
+            image_aa,
             mesh,
             sky_cut,
         })
@@ -1236,7 +1327,7 @@ impl CorePipelines {
     /// CORE-3070: compile only `parts` of the core's pipelines for `p`, for separating a
     /// driver compiler crash: `primary`, `refine`, `life` (the life passes'), `mesh` (the mesh
     /// primary's and the water layer's), `rest` (flag, sky, particles, sky cut, bricks,
-    /// resolve, fine models), or `full` ([`Self::build`] as the app compiles them). `concurrent`: each part
+    /// resolve, fine models, temporal and image AA), or `full` ([`Self::build`] as the app compiles them). `concurrent`: each part
     /// on a thread of its own at once; otherwise in the order given on this thread. Each part
     /// validates on its own thread; the pipelines are dropped. Returns each part's wall ms.
     pub fn probe(gpu: &Gpu, world_layout: &wgpu::BindGroupLayout, p: &VoxelParams, parts: &[&str], concurrent: bool) -> Result<Vec<(String, f64)>> {
@@ -1307,6 +1398,8 @@ struct Rest {
     level2: wgpu::ComputePipeline,
     resolve: wgpu::RenderPipeline,
     fine: fine::FinePipelines,
+    temporal: temporal::Pipelines,
+    image_aa: image_aa::Pipelines,
 }
 
 impl Shared {
@@ -1457,7 +1550,9 @@ impl Shared {
             cache: gpu.disk_pipeline_cache(),
         });
         let fine = fine::FinePipelines::build(gpu, world_layout, self.spec_bits, self.wrap_z)?;
-        Ok(Rest { flag, sky, particles, sky_cut, level1, level2, resolve, fine })
+        let temporal = temporal::Pipelines::build(gpu);
+        let image_aa = image_aa::Pipelines::build(gpu);
+        Ok(Rest { flag, sky, particles, sky_cut, level1, level2, resolve, fine, temporal, image_aa })
     }
 }
 
@@ -1481,6 +1576,14 @@ pub fn core_spirv(spec_bits: [bool; super::shader::SPEC_IDS], wrap_z: bool) -> R
         module.entry_points.iter().map(|e| e.name.clone()).collect()
     };
     Ok(names.into_iter().zip(words).collect())
+}
+
+/// Reference paths for the headless single-sample picture comparison.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug)]
+pub enum VineDepthReference {
+    Terrain,
+    Figure,
 }
 
 impl RenderCore {
@@ -1546,6 +1649,8 @@ impl RenderCore {
             sky: sky_pipes,
             mesh: mesh_pipes,
             fine: fine_pipes,
+            temporal: temporal_pipes,
+            image_aa: image_aa_pipes,
             sky_cut: sky_cut_pipes,
             ..
         } = pipes.clone();
@@ -1646,6 +1751,19 @@ impl RenderCore {
             timing: super::timing::Timing::default(),
             brick_timing: super::timing::Timing::default(),
             prev_view_proj: None,
+            temporal_pipes,
+            temporal: None,
+            image_aa_pipes,
+            image_aa: None,
+            cam_centred: gpu.buffer(&wgpu::BufferDescriptor {
+                label: Some("core camera centred"),
+                size: CAM_BYTES,
+                usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            life_clock: None,
+            fine_clock: 0.0,
+            scene_draws: 0,
             motion: false,
             sky,
             sky_look: SkyLook::default(),
@@ -1670,6 +1788,7 @@ impl RenderCore {
             floor_room_cap: 0,
             split_extra: true,
             recast_probes: false,
+            vine_depth_reference: None,
             split_plants: true,
             sky_cut,
             fine_sun,
@@ -2313,14 +2432,33 @@ impl RenderCore {
             None => [0; super::work_count::WorkCounter::SLOTS],
         };
         let p = self.life.work_counts(gpu)?;
+        let far = match &self.life.far { Some(f) if f.counting && f.drew => f.counts(gpu)?, _ => [0; 8] };
         let laps = self.mesh.as_ref().map_or((0, 0), |m| m.last_laps);
         let mut life = self.life.last_draws;
+        let plant_stats = self.life.vis_stats(gpu)?;
         life.plant_cells += p[12];
         let fed = p[16..32].iter().copied().map(u64::from).sum::<u64>()
             + u64::from(life.plant_laps.saturating_sub(16)) * u64::from(p[12]);
+        let temporal_reads = match &self.temporal {
+            Some(taa) if taa.counts.on() => {
+                let c = taa.counts.read(gpu)?;
+                [c[0], c[1], c[2], c[3], c[4], c[5]]
+            }
+            _ => [0; 6],
+        };
+        let image_aa_reads = match &self.image_aa {
+            Some(f) if f.counts.on() => {
+                let c = f.counts.read(gpu)?;
+                std::array::from_fn(|i| c[i])
+            }
+            _ => [0; 8],
+        };
         life.plant_instances += fed;
         life.plant_vertices += fed * u64::from(p[life::PLANT_VERTICES_SLOT]);
         Ok(WorkCounts {
+            temporal_reads,
+            image_aa_reads,
+            scene_draws: self.scene_draws,
             main: m[0],
             listed: m[1],
             shade_suns: m[2],
@@ -2343,7 +2481,23 @@ impl RenderCore {
             one_light_pixels: m[19],
             one_light_blend: m[20],
             one_light_mixed: m[21],
+            vine_pixels: m[22],
+            vine_walks: m[27],
+            vine_compacted_pixels: m[28],
+            vine_dispatches: m[29],
+            vine_steps: m[23],
+            vine_walk_reads: m[24],
+            terrain_map_reads: m[25],
+            terrain_sun_steps: m[26],
+            figure_vine_walks: p[39],
+            figure_vine_steps: p[40],
+            figure_vine_reads: p[41],
+            figure_vine_requests: p[42],
             plant_frags: p[0],
+            plant_census_cells: p[life::PLANT_CELL_CENSUS_SLOT..56].try_into().unwrap(),
+            plant_census_fragments: p[60..72].try_into().unwrap(),
+            plant_certified_fragments: p[56],
+            plant_statistics: plant_stats.as_ref().map(|s| [s.vertices, s.primitives_in, s.primitives_out, s.fragments]),
             plant_neighbour_frags: p[8],
             plant_hole_free_frags: p[13],
             plant_terrain_frags: p[9],
@@ -2356,11 +2510,18 @@ impl RenderCore {
             plant_texels: p[5],
             plant_suns: p[6],
             plant_shown: p[7],
+            far_blocks: far[0],
+            far_overflow: far[1],
+            far_blocks_by_px: [far[2], far[3], far[4], far[5]],
+            far_voxels: far[6],
+            far_frags: p[57],
+            far_written: p[58],
+            far_filled: p[59],
             plant_instances_by_lap: p[16..32].try_into().expect("16 lap slots"),
             plant_jobs_listed: p[32],
             plant_job_suns: p[33],
             plant_self_lit: p[34],
-            plant_stats: self.life.vis_stats(gpu)?,
+            plant_stats,
             figure_frags: p[life::FIGURE_FRAGS_SLOT],
             figure_suns: p[life::FIGURE_FRAGS_SLOT + 1],
             figure_cube_suns: p[life::FIGURE_FRAGS_SLOT + 2],
@@ -2385,6 +2546,12 @@ impl RenderCore {
     /// default), the full shade takes the probe's answer. The same picture.
     pub fn set_recast_probes(&mut self, on: bool) {
         self.recast_probes = on;
+    }
+
+    /// Compare the same loaded scene with an original vine shader path.
+    #[doc(hidden)]
+    pub fn set_vine_depth_reference(&mut self, reference: Option<VineDepthReference>) {
+        self.vine_depth_reference = reference;
     }
 
     /// FAR-512: draw each animal tile only on the laps where it can be in view (on by
@@ -2542,6 +2709,7 @@ impl RenderCore {
 
     /// FINE-VOXEL trial: the frame clock (seconds) the next frame's level picks and fades run on.
     pub fn set_fine_clock(&mut self, seconds: f64) {
+        self.fine_clock = seconds;
         if let Some(f) = &mut self.fine {
             f.set_clock(seconds);
         }
@@ -2577,6 +2745,11 @@ impl RenderCore {
         self.split_plants = on;
     }
 
+    /// FAR-COVER-2: the far level's bricks still to build (0 without one), and what it held
+    /// and did.
+    pub fn far_cover_waiting(&self) -> usize { self.life.far.as_ref().map_or(0, |f| f.waiting()) }
+    pub fn far_cover_stats(&self) -> Option<life::plant_far::FarStats> { self.life.far.as_ref().map(|f| f.stats) }
+
     pub fn map_warm_finished(&self) -> bool { self.map_pipelines.get().is_some() }
 
     /// A snapshot for both the frame and its idle key. Once warming completes a
@@ -2593,6 +2766,8 @@ impl RenderCore {
     pub fn shadow_work_pending(&self) -> bool { self.shadow_cache.as_ref().is_some_and(|c| c.pending) }
 
     pub fn sync_shadow_feed(&mut self, feed: &super::life_feed::LifeFeed, look: CoreLook) {
+        // FAR-COVER-2: the far level keeps up with the feed once a look has asked for it.
+        self.life.sync_far_cover(feed, look.far_cover.is_some());
         if let SunPath::Cached { include_ground, filtered } = look.sun {
             self.shadow_cache.get_or_insert_with(Default::default).sync(feed,
                 if include_ground { 0 } else { look.shadow_ground_mask }, filtered);
@@ -2675,6 +2850,7 @@ impl RenderCore {
 
     /// Forget last frame's view: the next frame's motion is zero.
     pub fn reset_history(&mut self) {
+        self.temporal = None;
         self.prev_view_proj = None;
     }
 
@@ -2693,6 +2869,8 @@ impl RenderCore {
     /// made, not after), when the free camera is put away, and after an allocation failed (so
     /// nothing made then is drawn with).
     pub fn release_targets(&mut self) {
+        self.temporal = None;
+        self.image_aa = None;
         self.targets = None;
         self.plan_marks.release_target();
         if let Some(plan) = &mut self.plan_pass { plan.targets = None; }
@@ -2725,8 +2903,8 @@ impl RenderCore {
     }
 
     /// Whether the targets were made anew.
-    fn ensure_targets(&mut self, gpu: &Gpu, size: (u32, u32)) -> bool {
-        if self.targets.as_ref().is_some_and(|t| t.size == size && t.motion_on == self.motion) {
+    fn ensure_targets(&mut self, gpu: &Gpu, size: (u32, u32), output_size: (u32, u32)) -> bool {
+        if self.targets.as_ref().is_some_and(|t| t.size == size && t.output_size == output_size && t.motion_on == self.motion) {
             return false;
         }
         // FREE-CAM-OOM: the old size's images go before the new size's are made.
@@ -2748,7 +2926,15 @@ impl RenderCore {
         let surface = image(gpu, "core surface", s, d2, F::Rgba32Uint, rw);
         // VRAM: the motion at the picture's size only while asked for.
         let motion = image(gpu, "core motion", if self.motion { s } else { (1, 1, 1) }, d2, F::Rg32Float, rw);
-        let srgb = image(gpu, "core srgb", s, d2, F::Rgba8UnormSrgb, U::RENDER_ATTACHMENT | U::COPY_SRC);
+        // IMAGE-AA: FXAA writes the encoded picture through a non-sRGB view of it.
+        let srgb_texture = gpu.sized_texture(&wgpu::TextureDescriptor {
+            label: Some("core srgb"),
+            size: wgpu::Extent3d { width: output_size.0, height: output_size.1, depth_or_array_layers: 1 },
+            mip_level_count: 1, sample_count: 1, dimension: d2, format: F::Rgba8UnormSrgb,
+            usage: U::RENDER_ATTACHMENT | U::COPY_SRC, view_formats: &[image_aa::ENCODED],
+        });
+        let srgb_encoded = srgb_texture.create_view(&wgpu::TextureViewDescriptor { format: Some(image_aa::ENCODED), ..Default::default() });
+        let srgb = Image { view: srgb_texture.create_view(&Default::default()), texture: srgb_texture };
         fn tv(i: &Image) -> wgpu::BindingResource<'_> {
             wgpu::BindingResource::TextureView(&i.view)
         }
@@ -2763,7 +2949,7 @@ impl RenderCore {
         });
         self.target_generation += 1;
         self.targets = Some(Targets {
-            size,
+            output_size, size,
             generation: self.target_generation,
             colour,
             wet,
@@ -2777,6 +2963,7 @@ impl RenderCore {
             motion,
             motion_on: self.motion,
             srgb,
+            srgb_encoded,
             ray: None,
             primary_group,
             resolve_group,
@@ -2860,8 +3047,44 @@ impl RenderCore {
         size: (u32, u32),
         timing: Option<&super::timing::Frame>,
     ) -> Result<()> {
-        let mut look = self.ready_look(look);
-        let sky = self.sky_look.resolved_focus(view, size, self.world_size, self.wrap_z);
+        let look = self.ready_look(look);
+        self.scene_draws = 0;
+        // TAA-2: the plan view keeps today's single centred draw (its passes read the surface).
+        let Some(settings) = look.temporal.filter(|_| look.plan.amount <= 0.0) else {
+            self.temporal = None;
+            return self.record_world(gpu, encoder, renderer, view, look, size, timing, None);
+        };
+        ensure!(look.primary == (Primary::Mesh { samples: 1 }), "temporal resolve needs the one-sample mesh");
+        let mut taa = self.temporal.take().filter(|t| t.size == size)
+            .unwrap_or_else(|| temporal::Resolve::new(gpu, size, &self.resolve_layout, &self.temporal_pipes));
+        // The life clock: animals, plant sway and water move only when it moves.
+        let clock = (renderer.frame_clock(), self.fine_clock);
+        let life_moves = self.life_clock.is_some_and(|c| c != clock);
+        self.life_clock = Some(clock);
+        let laps = [self.world_size.0 as f32, if self.wrap_z { self.world_size.2 as f32 } else { 0.0 }];
+        let facts = temporal::FrameFacts { size, settings, epoch: look.camera_epoch, sun: look.sun, laps, life_moves };
+        let jittered = taa.begin(*view, facts);
+        let scene = temporal::scene_size(size, settings.render_ratio);
+        let drawn = self.record_world(gpu, encoder, renderer, &jittered, look, scene, timing, Some((&mut taa, view)));
+        self.temporal = drawn.is_ok().then_some(taa);
+        drawn
+    }
+
+    fn record_world(
+        &mut self,
+        gpu: &Gpu,
+        encoder: &mut wgpu::CommandEncoder,
+        renderer: &VoxelRenderer,
+        view: &CoreView,
+        mut look: CoreLook,
+        size: (u32, u32),
+        timing: Option<&super::timing::Frame>,
+        mut temporal: Option<(&mut temporal::Resolve, &CoreView)>,
+    ) -> Result<()> {
+        self.scene_draws += 1;
+        // The atmosphere's framing is the centred camera's.
+        let output_size = temporal.as_ref().map_or(size, |t| t.0.size);
+        let sky = self.sky_look.resolved_focus(temporal.as_ref().map_or(view, |t| t.1), output_size, self.world_size, self.wrap_z);
         let plan_on = look.plan.amount > 0.0;
         let plan_only = look.plan.amount >= 1.0;
         let normal_sky = sky.on && !plan_only;
@@ -2884,7 +3107,7 @@ impl RenderCore {
         let (_, world) = renderer
             .world_inputs()
             .context("the renderer has not finished a frame yet")?;
-        let rebuilt = self.ensure_targets(gpu, size);
+        let rebuilt = self.ensure_targets(gpu, size, output_size);
         self.ensure_ray_targets(gpu, matches!(look.primary, Primary::Ray));
         let mesh_samples = match look.primary {
             Primary::Ray => None,
@@ -2933,7 +3156,12 @@ impl RenderCore {
         put(r.dir, top as f32);
         put(r.dir_x, samples as f32);
         put(r.dir_y, f32::from(plan_only));
-        put(view.forward, 0.0);
+        let vine_mode = match self.vine_depth_reference {
+            Some(VineDepthReference::Terrain) => 2.0,
+            Some(VineDepthReference::Figure) => 3.0,
+            None => f32::from(mesh_samples == Some(1) && super::mesh_core::vine_feedback()),
+        };
+        put(view.forward, vine_mode);
         let prev = self.prev_view_proj.unwrap_or(view.view_proj);
         for col in prev {
             for x in col {
@@ -2966,6 +3194,19 @@ impl RenderCore {
         }
         debug_assert_eq!(block.len() as u64, CAM_BYTES, "the camera block is CoreCam's size");
         gpu.queue.write_buffer(&self.cam_buffer, 0, &block);
+        if let Some((_, c)) = &temporal {
+            // TAA-2: the same block with the centred rays, copied over the camera after the
+            // resolve (a queue write would land before the whole submission).
+            let r = &c.rays;
+            for (i, v) in [r.origin, r.origin_x, r.origin_y, r.dir, r.dir_x, r.dir_y].iter().enumerate() {
+                for k in 0..3 {
+                    block[16 * i + 4 * k..16 * i + 4 * k + 4].copy_from_slice(&v[k].to_le_bytes());
+                }
+            }
+            block[12..16].copy_from_slice(&(output_size.0 as f32).to_le_bytes());
+            block[28..32].copy_from_slice(&(output_size.1 as f32).to_le_bytes());
+            gpu.queue.write_buffer(&self.cam_centred, 0, &block);
+        }
         let (threshold, adaptive) = match look.aa {
             Antialias::Adaptive { threshold } => (threshold, 1.0f32),
             _ => (1.0, 0.0),
@@ -3019,10 +3260,13 @@ impl RenderCore {
         } else if let Some(c) = &mut self.shadow_cache {
             c.pause();
         }
+        let mut tiles = (mesh_samples == Some(1) && super::mesh_core::masked_vines())
+            .then(|| layer_b::FigureTiles::new(size));
         let mut window = raster.as_ref().and_then(|r| r.window);
         if look.life && let Some(f) = &mut self.fine {
             let life_tips = self.life.life_draw.as_ref().filter(|_| self.life.feeds_life()).map(|ld| &ld.slots);
-            let frame = f.prepare(gpu, renderer, view, size, life_tips, raster.as_ref())?;
+            let frame = f.prepare(gpu, renderer, view, size, life_tips, raster.as_ref(),
+                tiles.as_mut().filter(|_| super::mesh_core::geometry_vine_bounds()))?;
             window = frame.sun_window().or(window);
             self.life.fine = Some(frame);
         }
@@ -3050,6 +3294,7 @@ impl RenderCore {
         if window.is_some() { self.fine_sun.record_copy(encoder); }
         stamp(encoder, 26);
         let t = self.targets.as_ref().unwrap();
+        let figure_layers = look.life.then(|| self.life.plan_figures(renderer, view, size, tiles.as_mut()));
         let eff_cap = self.effective_shade_cap(size.1);
         if let (Some(samples), Some(mesh)) = (mesh_samples, self.mesh.as_mut()) {
             // MESH-PRIMARY: the meshes rastered into the core's own targets.
@@ -3082,6 +3327,9 @@ impl RenderCore {
             mesh.set_split_extra(self.split_extra);
             mesh.set_recast_probes(self.recast_probes);
             let glyphs = look.stamped.then_some(passed);
+            if let Some(mask) = &tiles {
+                gpu.queue.write_buffer(&mesh.figure_tiles, 0, bytemuck::cast_slice(&mask.words));
+            }
             mesh.record_into(gpu, encoder, world, &self.cam_group, view, samples, size, out, glyphs, &inner)?;
         } else {
             stamp(encoder, 11);
@@ -3141,7 +3389,7 @@ impl RenderCore {
                 ..Default::default()
             });
         }
-        if look.life {
+        if let Some(layers) = figure_layers {
             let core = life::CoreTargets {
                 colour: if look.water { &t.life.view } else { &t.final_.view },
                 depth: &t.depth.view,
@@ -3172,8 +3420,11 @@ impl RenderCore {
             } else { None };
             #[cfg(not(feature = "rtx"))]
             let hybrid = None;
-            self.life.record(gpu, encoder, renderer, world, view, size, core, hw, hybrid, look.figure_sun,
+            self.life.record(gpu, encoder, renderer, world, view, size, core, layers, hw, hybrid, look.figure_sun, look.indexed_plant_quads, look.far_cover,
                 |e, i| stamp(e, [4, 5, 14, 20, 21, 22, 27][i as usize]));
+            if mesh_samples == Some(1) && super::mesh_core::vine_feedback() {
+                self.life.save_vine_feedback(encoder, &self.mesh.as_ref().unwrap().figure_tiles);
+            }
         } else {
             stamp(encoder, 20);
             stamp(encoder, 14);
@@ -3269,14 +3520,33 @@ impl RenderCore {
         self.drew_water = look.water;
         self.water_none = !look.water;
         let t = self.targets.as_ref().unwrap();
+        // TAA-2: the world's colour resolved with its history before the atmosphere; from here
+        // on the camera is the centred one (the block copied over the camera's), so the sky,
+        // weather, particles and bloom are drawn unjittered and never enter history.
+        let centred;
+        let (view, resolved) = match temporal.as_mut() {
+            Some((taa, c)) => {
+                taa.record(gpu, encoder, t.final_colour(look.water), t.final_surface(look.water),
+                    (look.sun, self.hardware_sun_drawn()), self.counting);
+                encoder.copy_buffer_to_buffer(&self.cam_centred, 0, &self.cam_buffer, 0, CAM_BYTES);
+                centred = CoreView { rays: c.rays, view_proj: c.view_proj, ..*view };
+                (&centred, Some(&**taa))
+            }
+            None => (view, None),
+        };
+        let size = output_size;
+        let jitter = resolved.map_or([0.; 2], |r| r.jitter);
+        stamp(encoder, 28);
         let normal_resolve = if normal_sky {
             let params = renderer.params();
-            self.sky.record_atmos(gpu, encoder, world, &self.cam_group, view, &sky, &params, look.water);
+            self.sky.record_atmos(gpu, encoder, world, &self.cam_group, view, &sky, &params, look.water, jitter,
+                resolved.map(|r| (&r.resolved().view, &t.final_surface(look.water).view)));
             stamp(encoder, 8);
             // PARTICLE-CORE: over the sky pass's picture, before the bloom.
             let st = self.sky.targets.as_ref().unwrap();
             let dims = [self.world_size.0 as f32, self.world_size.1 as f32, self.world_size.2 as f32];
             let out = particles::ParticleTargets {
+                jitter,
                 lit: &st.lit.view,
                 bloom_src: &st.bloom_src.view,
                 surface: &t.final_surface(look.water).view,
@@ -3296,7 +3566,7 @@ impl RenderCore {
                 stamp(encoder, 18);
                 stamp(encoder, 9);
             }
-            &t.resolve_group[usize::from(look.water)]
+            resolved.map_or(&t.resolve_group[usize::from(look.water)], |r| r.display())
         };
         self.drew_plan = plan_on;
         let resolve_group = if plan_on {
@@ -3319,11 +3589,23 @@ impl RenderCore {
         } else {
             normal_resolve
         };
+        // IMAGE-AA: with a filter on, the display resolve draws the filter's input and the
+        // filter writes the picture (`render_core/image_aa.rs` says why it runs here).
+        let filter = match look.image_aa {
+            image_aa::ImageAa::Off => {
+                self.image_aa = None;
+                None
+            }
+            _ => {
+                let f = self.image_aa.take().filter(|f| f.size == size).unwrap_or_else(|| image_aa::Filter::new(gpu, size));
+                Some(f)
+            }
+        };
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("core resolve"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &t.srgb.view,
+                    view: filter.as_ref().map_or(&t.srgb.view, |f| &f.input),
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
@@ -3339,6 +3621,11 @@ impl RenderCore {
             pass.set_pipeline(&self.resolve);
             pass.set_bind_group(0, resolve_group, &[]);
             pass.draw(0..3, 0..1);
+        }
+        if let Some(mut f) = filter {
+            let surface = t.final_surface(look.water);
+            f.record(gpu, encoder, &self.image_aa_pipes, look.image_aa, &t.srgb.view, &t.srgb_encoded, Some((&surface.view, t.size)), self.counting);
+            self.image_aa = Some(f);
         }
         stamp(encoder, 10);
         if let Some(ray) = &t.ray {
@@ -3438,7 +3725,27 @@ impl RenderCore {
         }
         drop(bytes);
         buffer.unmap();
+        if t.output_size != t.size {
+            let jitter = self.temporal.as_ref().map_or([0.; 2], |r| r.jitter);
+            let mut expanded = Vec::with_capacity(t.output_size.0 as usize * t.output_size.1 as usize);
+            for y in 0..t.output_size.1 {
+                for x in 0..t.output_size.0 {
+                    let (sx, sy) = temporal::sample_at((x, y), t.output_size, t.size, jitter);
+                    expanded.push(out[(sy * w + sx) as usize]);
+                }
+            }
+            return Ok(expanded);
+        }
         Ok(out)
+    }
+
+    /// The scene texture and texel answering a pick on the last submitted output grid.
+    pub fn surface_texel(&self, pixel: (u32, u32)) -> Option<(&wgpu::Texture, (u32, u32))> {
+        let t = self.targets.as_ref()?;
+        if pixel.0 >= t.output_size.0 || pixel.1 >= t.output_size.1 { return None; }
+        let jitter = self.temporal.as_ref().map_or([0.; 2], |r| r.jitter);
+        let at = temporal::sample_at(pixel, t.output_size, t.size, jitter);
+        Some((&t.final_surface(self.drew_water).texture, at))
     }
 
     /// One pixel of the surface output, `(x, y)` from the top left of the last drawn
@@ -3446,9 +3753,7 @@ impl RenderCore {
     /// under the cursor, one texel read back rather than the whole picture (RC-GODOT).
     pub fn read_surface_at(&self, gpu: &Gpu, x: u32, y: u32) -> Result<Option<[u32; 4]>> {
         let t = self.targets.as_ref().context("nothing drawn yet")?;
-        if x >= t.size.0 || y >= t.size.1 {
-            return Ok(None);
-        }
+        let Some((_, (x, y))) = self.surface_texel((x, y)) else { return Ok(None) };
         let buffer = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("core surface texel"),
             size: 256,
@@ -3524,6 +3829,7 @@ impl RenderCore {
     /// meshes stale. A tile whose cells changed only in water or appearance never sends the
     /// mesh primary back to its classes, however many tiles there are.
     pub fn record_tiles_typed(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, tiles: Option<&[TileBox]>, terrain: TerrainChange<'_>, mesh: MeshMark<'_>) {
+        if tiles.is_none() { self.temporal = None; }
         let all = [((0, 0, 0), self.bricks.dims1)];
         let regions = tiles.and_then(|t| self.tile_regions(t));
         match mesh {
@@ -3649,6 +3955,7 @@ impl RenderCore {
     /// - layouts and pipelines: the world layout is shared by its entries on the device
     ///   ([`CorePipelines::fits`]), so a renderer of the same world and switches matches them.
     pub fn rebind(&mut self, gpu: &Gpu, renderer: &VoxelRenderer) {
+        self.temporal = None;
         self.shadow_cache = None;
         self.raster_cull = None;
         #[cfg(feature = "rtx")]
@@ -3749,6 +4056,14 @@ mod tests {
         validate(super::plan_pass::SOURCE);
         validate(super::BRICKS);
         validate(include_str!("../../shaders/rcore_bloom.wgsl"));
+        for counted in [false, true] {
+            for base in [super::image_aa::FXAA_SOURCE, super::image_aa::SMAA_SOURCE] {
+                let source = super::image_aa::source(base, counted);
+                // The app's filters never write storage (early stencil holds for SMAA's weights).
+                assert_eq!(source.contains("atomicAdd"), counted);
+                validate(&source);
+            }
+        }
         validate(&format!("{}\n{}", super::source().unwrap(), super::strip_imports(super::skycut::SKYCUT)));
         validate(&super::particles::source().unwrap());
         // WRAP-RENDER: each module the core's constants go to resolves on a torus and a ring.

@@ -48,6 +48,11 @@ def write_arm(out, arm, frame_ms, passes, before=None, **count_over):
 
 
 class Arms(unittest.TestCase):
+    def test_every_arm_selects_exactly_one_sun(self):
+        for name, (_, flags, _) in bench.ARMS.items():
+            with self.subTest(arm=name):
+                self.assertEqual(flags.count('--shadow') + flags.count('--sun'), 1)
+
     def test_lit_and_filtered_map_request_their_own_sun(self):
         with tempfile.TemporaryDirectory() as temp:
             out = Path(temp)
@@ -58,6 +63,66 @@ class Arms(unittest.TestCase):
                     argv = run.call_args.args[0]
                     self.assertEqual(argv.count('--shadow'), 1)
                     self.assertEqual(argv[argv.index('--shadow') + 1], expected)
+
+    def test_terrain_shade_probes_keep_the_orbit_config_and_only_switch_one_shader_feature(self):
+        for probe in ("merged", "no_vine_depth", "figure_walk", "masked_inline", "masked_compact", "feedback", "fixed_bias", "no_footprint"):
+            arm = f"one_sample_map_{probe}"
+            self.assertEqual(bench.ARMS[arm], bench.ARMS["one_sample_map"])
+            self.assertEqual(bench.ARM_ENV[arm], {"CUBARIUM_SHADE_COST": probe})
+            self.assertNotIn(arm, bench.DEFAULT_ARMS)
+
+    def test_timed_terrain_arms_do_not_inherit_the_counted_shader(self):
+        study = {"CUBARIUM_SHADE_COST": "fixed_bias", "CUBARIUM_SHADE_READS": "1"}
+        with tempfile.TemporaryDirectory() as temp, mock.patch.dict(bench.ENV, study), \
+                mock.patch.object(bench.subprocess, "run", return_value=mock.Mock(returncode=0)) as run:
+            out = Path(temp)
+            for name in ("one_sample_map", "one_sample_map_merged"):
+                bench.measure(out, name, out / "config.toml", out)
+            default, merged = [call.kwargs["env"] for call in run.call_args_list]
+            self.assertNotIn("CUBARIUM_SHADE_COST", default)
+            self.assertEqual(merged["CUBARIUM_SHADE_COST"], "merged")
+            for env in (default, merged):
+                self.assertNotIn("CUBARIUM_SHADE_READS", env)
+
+    def test_indexed_arm_changes_only_the_plant_draw_switch(self):
+        config, flags, settle = bench.ARMS["one_sample_map"]
+        self.assertEqual(bench.ARMS["one_sample_map_indexed"],
+                         (config, (*flags, "--indexed-plant-quads"), settle))
+        self.assertEqual(bench.ARMS["one_sample_map_non_indexed"],
+                         (config, (*flags, "--non-indexed-plant-quads"), settle))
+        self.assertNotIn("one_sample_map_indexed", bench.DEFAULT_ARMS)
+
+    def test_far_arms_add_only_the_far_switch_to_the_quality_arm(self):
+        config, flags, settle = bench.ARMS["taa_quality_map"]
+        for px in ("1.5", "2", "3"):
+            self.assertEqual(bench.ARMS[f"taa_quality_map_far{px}"], (config, (*flags, "--far-cover", px), settle))
+            self.assertEqual(bench.ARMS[f"taa_quality_map_indexed_far{px}"],
+                             (config, (*flags, "--indexed-plant-quads", "--far-cover", px), settle))
+            self.assertEqual(bench.ARMS[f"taa_quality_map_non_indexed_far{px}"],
+                             (config, (*flags, "--non-indexed-plant-quads", "--far-cover", px), settle))
+            self.assertNotIn(f"taa_quality_map_far{px}", bench.DEFAULT_ARMS)
+
+    def test_temporal_arms_preserve_the_reference_and_select_the_expected_sun(self):
+        import tomllib
+        names = ('one_sample', 'taa')
+        arms = tuple(name + suffix for name in names for suffix in ('', '_map'))
+        with tempfile.TemporaryDirectory() as temp:
+            paths = bench.configs(Path(temp), arms)
+            for arm in arms:
+                with self.subTest(arm=arm):
+                    config = tomllib.loads(paths[arm].read_text())
+                    self.assertEqual(config['plants']['supersample'], 1)
+                    self.assertNotIn(arm, bench.DEFAULT_ARMS)
+                    flags = bench.ARMS[arm][1]
+                    self.assertIn('--one-sample' if arm.startswith('one_sample') else '--taa', flags)
+                    self.assertEqual('map_all_cached_filtered' in flags, arm.endswith('_map'))
+                    self.assertIn('--fine', flags)
+                    mapped = arm.endswith('_map')
+                    write_arm(Path(temp), arm, 8., {}, hardware_sun=not mapped, before=not mapped)
+                    self.assertIn(arm, bench.reduce(Path(temp), arms=(arm,))['arms'])
+                    write_arm(Path(temp), arm, 8., {}, hardware_sun=mapped, before=not mapped)
+                    with self.assertRaises(RuntimeError):
+                        bench.reduce(Path(temp), arms=(arm,))
 
     def test_config_copies_change_only_the_selected_arms_settings(self):
         base = tomllib.loads((ROOT / 'config/desktop/terrarium-wide.toml').read_text())

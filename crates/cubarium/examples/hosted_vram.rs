@@ -16,6 +16,8 @@
 //! texels, listed pixels, sun queries by pass, probes, plant fragments, samples and
 //! texels), taken after the timed frames so counting never weighs on their times.
 //! `--shadow V` (SHADOW-LOOK) draws variant V of `hosted_capture/shadow.rs` instead.
+//! Without an override, plant and far-cover captures use the filtered map, and temporal
+//! and one-light captures use the traced sun, as do plant orbit counts and replays.
 //! `--sun terrain` draws with the timing-only terrain sun (`SunPath::HardwareTerrain`:
 //! plants, logs and interim animals cast no shade) to price the plant march.
 //!
@@ -29,6 +31,12 @@
 mod live;
 #[path = "hosted_capture/shadow.rs"]
 mod shadow;
+#[path = "hosted_capture/temporal.rs"]
+mod temporal;
+#[path = "hosted_capture/plant_quads.rs"]
+mod plant_quads;
+#[path = "hosted_capture/far_cover.rs"]
+mod far_cover;
 #[path = "hosted_capture/one_light.rs"]
 mod one_light;
 
@@ -77,6 +85,62 @@ struct Args {
     /// The fine models on, as the app's Settings default has them (`FINE_DEFAULT`).
     #[arg(long)]
     fine: bool,
+    /// Use the single-sample mesh primary. The bench config sets plant supersampling to one.
+    #[arg(long)]
+    one_sample: bool,
+    /// Reuse plant quad corners in the visibility pass (the default).
+    #[arg(long, conflicts_with = "non_indexed_plant_quads")]
+    indexed_plant_quads: bool,
+    /// Draw plant quads without indices for comparison.
+    #[arg(long)]
+    non_indexed_plant_quads: bool,
+    /// Run the development temporal resolve at one terrain sample.
+    #[arg(long)]
+    taa: bool,
+    /// Directory for temporal comparison media, with camera poses supplied separately.
+    #[arg(long, requires = "cameras")]
+    taa_capture: Option<PathBuf>,
+    #[arg(long)]
+    cameras: Option<PathBuf>,
+    #[arg(long, value_enum, default_value = "all")]
+    proof: temporal::Proof,
+    /// Print the work counters from a paused, stationary view without a timed run.
+    #[arg(long)]
+    count_only: bool,
+    /// Count four fixed quarter turns of the benchmark orbit on one paused feed.
+    #[arg(long)]
+    plant_orbit_count: bool,
+    /// Compare the counted frame with the original terrain and figure walks on the same feed.
+    /// Prime animal coverage at the preceding pose of the 12 degrees/sec, 60 fps orbit.
+    #[arg(long, requires = "plant_orbit_count")]
+    vine_depth_check: bool,
+    /// Arms for the orbit count or far capture. In the count, `cells` uses non-indexed
+    /// quads, `indexed` uses indexed quads, and `far<PX>` accepts `-indexed`, `-fill`
+    /// and `-band<B>`. The capture uses the same quad mode for every arm.
+    #[arg(long, value_delimiter = ',', default_value = "cells,indexed")]
+    orbit_arms: Vec<String>,
+    /// FAR-COVER-2: the far level of the plant cells at this handover (render pixels of a
+    /// voxel's edge), from the install on (`--far-band`, `--far-fill`, `--far-budget`).
+    #[arg(long)]
+    far_cover: Option<f32>,
+    #[arg(long, default_value_t = 0.5)]
+    far_band: f32,
+    #[arg(long)]
+    far_fill: bool,
+    #[arg(long, default_value_t = 256)]
+    far_budget: u32,
+    /// FAR-COVER-2: stills, crops and picks of `--orbit-arms` at the supplied camera poses.
+    #[arg(long, requires = "cameras")]
+    far_capture: Option<PathBuf>,
+    /// With `--far-capture`: the far orbit film of the arms in place of the stills.
+    #[arg(long)]
+    far_film: bool,
+    /// Paired cell / indexed-cell stills at the supplied camera poses.
+    #[arg(long, requires = "cameras")]
+    plant_capture: Option<PathBuf>,
+    /// Record the paired far orbit film in place of the three stills.
+    #[arg(long, requires = "plant_capture")]
+    plant_film: bool,
     /// STEP4-MEASURE: print the run's `LIGHT_FRAME` line (pass means and one counted frame).
     #[arg(long)]
     light_frame: bool,
@@ -120,11 +184,28 @@ struct Args {
 /// One counted frame as JSON (`WorkCounts`' fields by name).
 fn counts_json(c: &cubarium_gpu::wgpu_backend::render_core::WorkCounts) -> serde_json::Value {
     let mut counts = json!({
+        "temporal_pixels": c.temporal_reads[0], "temporal_fact_taps": c.temporal_reads[1],
+        "temporal_neighbour_surfaces": c.temporal_reads[2], "temporal_neighbour_colours": c.temporal_reads[3],
+        "temporal_colour_taps": c.temporal_reads[4], "temporal_cold": c.temporal_reads[5],
+        "image_aa_lanes": c.image_aa_reads,
+        "scene_draws": c.scene_draws,
         "main": c.main, "main_stamped": c.main_stamped, "listed": c.listed, "shade_suns": c.shade_suns,
+        "group_reads": c.group_reads, "vine_pixels": c.vine_pixels, "vine_walks": c.vine_walks,
+        "vine_compacted_pixels": c.vine_compacted_pixels, "vine_dispatches": c.vine_dispatches,
+        "vine_steps": c.vine_steps,
+        "shade_read_study": std::env::var("CUBARIUM_SHADE_READS").as_deref() == Ok("1"),
+        "vine_walk_reads": c.vine_walk_reads, "terrain_map_reads": c.terrain_map_reads,
+        "terrain_sun_steps": c.terrain_sun_steps, "figure_vine_walks": c.figure_vine_walks,
+        "figure_vine_steps": c.figure_vine_steps, "figure_vine_reads": c.figure_vine_reads,
+        "figure_vine_requests": c.figure_vine_requests,
         "one_light_pixels": c.one_light_pixels, "representative_reads": c.representative_reads, "one_light_blend": c.one_light_blend, "one_light_mixed": c.one_light_mixed,
         "other": c.other, "other_stamped": c.other_stamped, "reused": c.reused, "capped_px": c.capped_px,
         "borrowed": c.borrowed, "fallback": c.fallback, "shaded": c.shaded, "probes": c.probes,
         "probes_lost": c.probes_lost, "probes_reused": c.probes_reused, "jobs": c.jobs, "extra_suns": c.extra_suns,
+        "plant_statistics": c.plant_statistics, "plant_census_cells": c.plant_census_cells,
+        "plant_census_fragments": c.plant_census_fragments, "plant_certified_fragments": c.plant_certified_fragments,
+        "far_blocks": c.far_blocks, "far_overflow": c.far_overflow, "far_blocks_by_px": c.far_blocks_by_px,
+        "far_voxels": c.far_voxels, "far_frags": c.far_frags, "far_written": c.far_written, "far_filled": c.far_filled,
         "plant_frags": c.plant_frags, "plant_written": c.plant_written, "plant_pixels": c.plant_pixels,
         "plant_neighbour_frags": c.plant_neighbour_frags, "plant_terrain_frags": c.plant_terrain_frags,
         "plant_depth_writes": c.plant_depth_writes, "plant_write_limit_samples": c.plant_write_limit_samples,
@@ -435,9 +516,35 @@ fn replay(live: &mut Live, root: &Path, zoom: &str, fine: bool) -> Result<()> {
     Ok(())
 }
 
+/// FAR-COVER-2: an orbit arm by name: whether it indexes quad corners, and its far level.
+fn orbit_arm(name: &str, base: cubarium_gpu::wgpu_backend::render_core::life::plant_far::FarSettings)
+    -> Result<(bool, Option<cubarium_gpu::wgpu_backend::render_core::life::plant_far::FarSettings>)> {
+    let mut parts = name.split('-');
+    let head = parts.next().unwrap_or_default();
+    let (mut indexed, mut far) = match head {
+        "cells" => (false, None),
+        "indexed" => (true, None),
+        h if h.starts_with("far") => (false, Some(cubarium_gpu::wgpu_backend::render_core::life::plant_far::FarSettings {
+            px: h[3..].parse().with_context(|| format!("arm {name}: far<PX>"))?, ..base })),
+        _ => anyhow::bail!("unknown orbit arm {name}"),
+    };
+    for p in parts {
+        match (p, far.as_mut()) {
+            ("indexed", _) => indexed = true,
+            ("fill", Some(f)) => f.fill = true,
+            (b, Some(f)) if b.starts_with("band") => f.band = b[4..].parse().with_context(|| format!("arm {name}: band<B>"))?,
+            _ => anyhow::bail!("unknown orbit arm part {p} in {name}"),
+        }
+    }
+    Ok((indexed, far))
+}
+
 fn main() -> Result<()> {
     let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let args = Args::parse();
+    if args.vine_depth_check {
+        cubarium_gpu::wgpu_backend::mesh_core::enable_vine_depth_comparison();
+    }
     let root = std::env::current_dir()?;
     let (world, flora, fauna) = load(&args.save)?;
     let config = root.join(&args.config);
@@ -493,8 +600,34 @@ fn main() -> Result<()> {
     if args.fine {
         live.host.set_fine_enabled(true);
     }
+    if args.one_sample {
+        live.host.free_edit_look(|look| {
+            use cubarium_gpu::wgpu_backend::render_core::{Antialias, Primary};
+            look.primary = Primary::Mesh { samples: 1 };
+            look.aa = Antialias::None;
+        });
+    }
+    if args.non_indexed_plant_quads {
+        live.host.free_edit_look(|l| l.indexed_plant_quads = false);
+    } else if args.indexed_plant_quads {
+        live.host.free_edit_look(|l| l.indexed_plant_quads = true);
+    }
+    let far_base = cubarium_gpu::wgpu_backend::render_core::life::plant_far::FarSettings {
+        px: args.far_cover.unwrap_or(2.0), band: args.far_band, fill: args.far_fill, budget: args.far_budget,
+    };
+    if args.far_cover.is_some() { live.host.free_edit_look(|l| l.far_cover = Some(far_base)); }
+    let orbit_arms = args.orbit_arms.iter().map(|a| orbit_arm(a, far_base)).collect::<Result<Vec<_>>>()?;
+    if args.taa { live.host.free_enable_temporal(); }
+    use cubarium_voxel::registry::SunShadows;
     match args.sun.as_str() {
-        "app" if args.one_light_cameras.is_some() => live.host.set_sun_shadows(cubarium_voxel::registry::SunShadows::Traced),
+        "app" if args.shadow.is_none() && (args.plant_capture.is_some() || args.far_capture.is_some()) => {
+            live.host.set_sun_shadows(SunShadows::Map);
+        }
+        "app" if args.shadow.is_none() && (args.taa_capture.is_some() || args.one_light_cameras.is_some()
+            || args.plant_orbit_count || args.plant_replay.is_some()) =>
+        {
+            live.host.set_sun_shadows(SunShadows::Traced);
+        }
         "app" => {}
         "terrain" => live.host.free_edit_look(|l| l.sun = cubarium_gpu::wgpu_backend::render_core::SunPath::HardwareTerrain),
         other => anyhow::bail!("--sun takes app or terrain, not {other}"),
@@ -514,6 +647,89 @@ fn main() -> Result<()> {
     let n = live.run_for(args.settle)?;
     eprintln!("hosted_vram: {n} settle frames");
     phases.push(show(&format!("settled {}x{}", install_size.0, install_size.1), &read(&gpu.device).unwrap_or_default(), args.top));
+    if let Some(dir) = &args.taa_capture { temporal::capture(&mut live, dir, args.cameras.as_ref().unwrap(), args.proof)?; }
+    if let Some(dir) = &args.plant_capture {
+        plant_quads::capture(&mut live, dir, args.cameras.as_ref().unwrap(), args.plant_film)?;
+    }
+    if let Some(dir) = &args.far_capture {
+        let arms: Vec<far_cover::Arm> = args.orbit_arms.iter().zip(&orbit_arms).map(|(n, a)| (n.clone(), a.1)).collect();
+        far_cover::capture(&mut live, dir, args.cameras.as_ref().unwrap(), &arms, args.far_film)?;
+    }
+    if args.plant_orbit_count {
+        let cam = live.host.free_camera().context("no benchmark camera")?;
+        live.host.with_frozen_free_view(cam, size, |gpu, renderer, core, look| {
+            // FAR-COVER-2: the far level built through before any arm is counted.
+            if let Some(far) = orbit_arms.iter().find_map(|a| a.1) {
+                let mode = cubarium_gpu::wgpu_backend::render_core::CoreLook { far_cover: Some(far), ..look };
+                let mut n = 0;
+                while core.far_cover_waiting() > 0 && n < 400 {
+                    core.render(gpu, renderer, &cam.view(size), mode, size)?;
+                    n += 1;
+                }
+                anyhow::ensure!(core.far_cover_waiting() == 0, "the far level still has bricks to build");
+                eprintln!("hosted_vram: far level built after {n} more frames");
+            }
+            core.set_counting(gpu, true);
+            let result = (|| -> Result<()> {
+                for angle in [0.0, 90.0, 180.0, 270.0] {
+                    let mut pose = cam;
+                    pose.yaw_deg += angle;
+                    for (name, (indexed, far)) in args.orbit_arms.iter().zip(&orbit_arms) {
+                        let mode = cubarium_gpu::wgpu_backend::render_core::CoreLook { indexed_plant_quads: *indexed, far_cover: *far, ..look };
+                        if args.vine_depth_check {
+                            core.set_presentation_seconds(Some(0.0));
+                            core.set_fine_clock(0.0);
+                            let mut previous = pose;
+                            previous.yaw_deg -= 12.0 / 60.0;
+                            core.render(gpu, renderer, &previous.view(size), mode, size)?;
+                            for _ in 0..128 {
+                                if !core.shadow_work_pending() { break; }
+                                core.render(gpu, renderer, &previous.view(size), mode, size)?;
+                            }
+                            anyhow::ensure!(!core.shadow_work_pending(), "shadow map still updating at yaw {angle}");
+                        }
+                        let (rgba, _) = core.render(gpu, renderer, &pose.view(size), mode, size)?;
+                        let stats = core.far_cover_stats().map(|s| json!({"frames": s.frames, "built": s.built, "built_last": s.built_last,
+                            "built_max": s.built_max, "waiting": s.waiting, "changed": s.changed, "restarts": s.restarts,
+                            "pages": s.pages, "bytes": s.bytes}));
+                        println!("PLANT_ORBIT {}", json!({"yaw": pose.yaw_deg, "arm": name, "indexed": indexed,
+                            "far": far.map(|f| json!({"px": f.px, "band": f.band, "fill": f.fill})),
+                            "counts": counts_json(&core.work_counts(gpu)?), "far_stats": stats}));
+                        if args.vine_depth_check {
+                            let surface = core.read_surface(gpu)?;
+                            use cubarium_gpu::wgpu_backend::render_core::VineDepthReference;
+                            for path in [VineDepthReference::Terrain, VineDepthReference::Figure] {
+                                core.set_vine_depth_reference(Some(path));
+                                let (reference, _) = core.render(gpu, renderer, &pose.view(size), mode, size)?;
+                                let picks = core.read_surface(gpu)?;
+                                let diff = rgba.iter().zip(&reference).filter(|(a, b)| a != b).count();
+                                let pick_diff = surface.iter().zip(&picks).filter(|(a, b)| a != b).count();
+                                println!("VINE_FRAME yaw={angle} reference={path:?} differing_rgba_bytes={diff} differing_picks={pick_diff}");
+                                anyhow::ensure!(diff == 0 && pick_diff == 0, "vine-depth mismatch against {path:?} at yaw {angle}");
+                            }
+                            core.set_vine_depth_reference(None);
+                        }
+                    }
+                }
+                Ok(())
+            })();
+            core.set_counting(gpu, false);
+            result
+        })?;
+    }
+    if args.count_only {
+        live.host.free_count_still();
+        let start = Instant::now();
+        loop {
+            live.drain();
+            if let Some(c) = live.host.free_take_counts() {
+                println!("COUNT_FRAME {}", counts_json(&c));
+                break;
+            }
+            anyhow::ensure!(start.elapsed() < Duration::from_secs(30), "the counted frame never came");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
     if let Some(cameras) = args.one_light_cameras.as_ref() {
         let start = Instant::now();
         loop {
@@ -548,6 +764,19 @@ fn main() -> Result<()> {
     if !args.shadow_cycle.is_empty() {
         shadow_cycle(&mut live, &args, size)?;
     }
+    let far_upkeep = |live: &mut Live, when: &str| -> Result<()> {
+        if args.far_cover.is_none() { return Ok(()); }
+        let cam = live.host.free_camera().context("no camera")?;
+        let s = live.host.with_frozen_free_view(cam, size, |_, _, core, _| Ok(core.far_cover_stats()))?;
+        if let Some(s) = s {
+            println!("FAR_UPKEEP {}", json!({"when": when, "frames": s.frames, "built": s.built, "built_max": s.built_max,
+                "waiting": s.waiting, "changed": s.changed, "restarts": s.restarts, "pages": s.pages, "bytes": s.bytes,
+                "changed_built": s.changed_built, "changed_frames": s.changed_frames, "changed_max": s.changed_max,
+                "changed_wait_max": s.changed_wait_max}));
+        }
+        Ok(())
+    };
+    if args.run > 0.0 { far_upkeep(&mut live, "before the run")?; }
     if args.run > 0.0 {
         set_phase("running");
         // REVIEW-RENDER-FIX: whether the sun traced in hardware as the timed window opens (a
@@ -589,6 +818,7 @@ fn main() -> Result<()> {
         }
         live.session.console("p on");
         eprintln!("hosted_vram: {n} frames running");
+        far_upkeep(&mut live, "after the run")?;
         println!("== running {:.0} s: largest live {:.1} MiB (paused {:.1}); labels that grew:", args.run, mib(most_live), mib(base.live));
         let mut grew: Vec<_> = most.iter().map(|(k, v)| (k.clone(), v.1, base.by_label.get(k).map_or(0, |b| b.1))).filter(|r| r.1 > r.2).collect();
         grew.sort_by(|a, b| (b.1 - b.2).cmp(&(a.1 - a.2)));

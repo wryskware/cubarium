@@ -128,8 +128,8 @@ impl PlantWhy {
             )],
             // SHADOW-MAP (2026-12-01): the plant vertex shader projects through lifeProject.
             Self::TinyPrims => &[(
-                "    out.position = lifeProject(p);\n",
-                "    out.position = lifeProject(ctr + (p - ctr) * 0.1);\n",
+                "    out.position = lifeProject(p);\n    out.vId = (u32(inst)",
+                "    out.position = lifeProject(ctr + (p - ctr) * 0.1);\n    out.vId = (u32(inst)",
             )],
             Self::DepthOnly => &[(VIS_BODY, "fn rcPlantVis(in: PlantV) -> @location(0) vec2<u32> {\n    return vec2(1u, 0u);\n}\n")],
             Self::FlatFragment => &[(
@@ -170,8 +170,8 @@ impl PlantWhy {
                     "        let eligible = live && !(cullScale(c) <= 0.0) && !hiddenSlot(c.y & 0x7FFFFu) && (c.y & 1u) == 0u;\n",
                 ),
                 (
-                    "    if (cullScale(c) <= 0.0 || hiddenSlot(c.y & 0x7FFFFu)) { return false; }\n",
-                    "    if (cullScale(c) <= 0.0 || hiddenSlot(c.y & 0x7FFFFu) || (c.y & 1u) != 0u) { return false; }\n",
+                    "    if (cullScale(c) <= 0.0 || hiddenSlot(c.y & 0x7FFFFu) || farCovered(c, j)) { return false; }\n",
+                    "    if (cullScale(c) <= 0.0 || hiddenSlot(c.y & 0x7FFFFu) || farCovered(c, j) || (c.y & 1u) != 0u) { return false; }\n",
                 ),
             ],
             _ => &[],
@@ -370,8 +370,8 @@ mod tests {
     fn off_leaves_the_sources_and_the_draws_as_they_are() {
         let plant = super::super::life::plant_source_for(true).unwrap();
         assert_eq!(PlantWhy::Off.edit_plant(plant.clone()).unwrap(), plant);
-        let cull = include_str!("../../../shaders/life_cull.wgsl");
-        assert_eq!(PlantWhy::Off.edit_cull(cull).unwrap(), cull);
+        let cull = crate::wgpu_backend::life_feed::cull_source();
+        assert_eq!(PlantWhy::Off.edit_cull(&cull).unwrap(), cull);
         assert_eq!(PlantWhy::Off.sample_writes(), wgpu::ColorWrites::ALL);
         let laps = [(-1, 0), (0, 0), (1, 0)];
         assert!(laps.iter().all(|&l| PlantWhy::Off.draws_lap(l, (0, 0), &laps)));
@@ -379,7 +379,7 @@ mod tests {
 
     #[test]
     fn every_probe_changes_what_it_names_and_its_sources_validate() {
-        let cull = include_str!("../../../shaders/life_cull.wgsl");
+        let cull = crate::wgpu_backend::life_feed::cull_source();
         let sources = |feed: bool| {
             #[cfg_attr(not(feature = "rtx"), allow(unused_mut))]
             let mut all = vec![super::super::life::plant_source_for(feed).unwrap()];
@@ -397,7 +397,7 @@ mod tests {
                     .validate(&module)
                     .unwrap_or_else(|e| panic!("{p:?} feed {feed}: {e:?}"));
             }
-            let edited = p.edit_cull(cull).unwrap();
+            let edited = p.edit_cull(&cull).unwrap();
             assert_eq!(edited != cull, p == PlantWhy::HalfStands, "{p:?}");
             let module = naga::front::wgsl::parse_str(&edited).unwrap();
             naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())

@@ -1537,6 +1537,7 @@ impl Shared {
         if let Ok(mut c) = self.controls.lock()
             && let Some(fs) = c.free.as_mut()
         {
+            if fs.look.temporal.is_some() { fs.look.camera_epoch = fs.look.camera_epoch.wrapping_add(1); }
             fs.rig = None;
             fs.follow = None;
         }
@@ -1919,6 +1920,7 @@ impl Shared {
         look.shadow_tiles_per_frame = self.cfg.light.shadow_tiles_per_frame;
         look.shadow_drift_texels = self.cfg.light.shadow_drift_texels;
         look.shadow_ground_mask = self.cfg.light.shadow_ground_mask;
+        look.image_aa = cubarium_gpu::wgpu_backend::render_core::image_aa::ImageAa::from_mode(self.cfg.light.image_aa);
         look.shadow_hold_tiles = self.cfg.light.shadow_hold_tiles;
 
         if self.cfg.light.figure_sun_per_cube {
@@ -2533,7 +2535,7 @@ impl Shared {
         let owed_work = traced_work || shadow_work || st.sink.mesh_work_pending() || st.sink.renderer.slicing() || st.sink.feed_owed();
         let count_ask = self.count_ask.load(Ordering::SeqCst);
         let mut tried = pace::Try::Idle;
-        if st.free_drawn != Some(key) || fine_fading || owed_work || count_ask == CountAsk::Still as u8 {
+        if st.free_drawn != Some(key) || fine_fading || owed_work || fs.look.temporal.is_some() || count_ask == CountAsk::Still as u8 {
             let upload = st.free_uploaded != Some(version);
             let lit = !st.sink.light_pending() && !st.sink.light_fading();
             let day_ready = fs.look.capture_day.is_none() || st.sink.renderer.capture_sun_is_bound();
@@ -3244,15 +3246,21 @@ impl Hosted {
     /// and drawn (no ease), so pictures taken apart are of the very same view. Off a framed
     /// camera (before the first free frame) it does nothing.
     pub fn free_place(&self, cam: CoreCamera) {
-        self.with_rig(|r, _| {
-            r.target = cam;
-            r.current = cam;
+        self.with_free(|fs| {
+            if let Some(r) = fs.rig.as_mut() {
+                if fs.look.temporal.is_some() && r.current != cam {
+                    fs.look.camera_epoch = fs.look.camera_epoch.wrapping_add(1);
+                }
+                r.target = cam;
+                r.current = cam;
+            }
         });
     }
 
     /// Frame the free camera from today's view again, on the next frame.
     pub fn free_reset(&self) {
         self.with_free(|fs| {
+            if fs.look.temporal.is_some() { fs.look.camera_epoch = fs.look.camera_epoch.wrapping_add(1); }
             fs.rig = None;
             fs.follow = None;
         });
@@ -3537,6 +3545,11 @@ impl Hosted {
         self.with_free(|fs| f(&mut fs.look));
     }
 
+    /// Enable the development resolve with this desktop config's temporal controls.
+    pub fn free_enable_temporal(&self) {
+        self.free_edit_look(|look| self.shared.cfg.light.apply_temporal(look));
+    }
+
     /// Keep animal `id` at the focus, easing (`None`: stop).
     pub fn free_follow(&self, id: Option<u64>) {
         self.with_free(|fs| fs.follow = id);
@@ -3600,6 +3613,7 @@ impl Hosted {
         }
         let Some(wraps) = self.shared.pick.lock().ok().and_then(|m| m.as_ref().map(|m| m.wraps())) else { return };
         self.with_free(|fs| {
+            if fs.look.temporal.is_some() { fs.look.camera_epoch = fs.look.camera_epoch.wrapping_add(1); }
             fs.follow = None;
             if let Some(r) = fs.rig.as_mut() {
                 r.look_at(p, wraps);
@@ -3864,6 +3878,25 @@ impl Hosted {
     /// Whether the current camera is waiting for a retained plant tile or a projection.
     pub fn shadow_map_pending(&self) -> bool {
         self.shared.sink.lock().ok().and_then(|g| g.as_ref().and_then(|s| s.sink.core.as_ref().map(|(c,_)| c.shadow_work_pending()))).unwrap_or(false)
+    }
+
+    /// Run a headless colour comparison on one installed world at a settled pose.
+    pub fn with_frozen_free_view<R>(&self, cam: CoreCamera, size: (u32, u32), draw: impl FnOnce(
+        &cubarium_gpu::Gpu, &cubarium_gpu::VoxelRenderer,
+        &mut cubarium_gpu::wgpu_backend::render_core::RenderCore, CoreLook,
+    ) -> Result<R>) -> Result<R> {
+        let mut guard = self.shared.sink.lock().map_err(|_| anyhow::anyhow!("presenter lock poisoned"))?;
+        let st = guard.as_mut().context("no installed world")?;
+        self.shared.free_deliver(st, true, &mut Vec::new())?;
+        let look = st.last_free_look.context("no free frame")?;
+        let sink = &mut st.sink;
+        sink.prepare_fine(size, &cam.view(size))?;
+        let core = &mut sink.core.as_mut().context("no render core")?.0;
+        core.reset_history();
+        let result = draw(&sink.gpu, &sink.renderer, core, look);
+        core.reset_history();
+        st.free_drawn = None;
+        result
     }
 
     /// Replay the ground-cover switch A/B/A on the same bound world, pose, water and camera.

@@ -61,6 +61,8 @@ fn stand(cell: Cell, tip: f32) -> Plant {
     }
 }
 
+mod far_cover;
+
 type Visibility = (wgpu::RenderPipeline, Option<LifeCull>);
 
 struct Audit {
@@ -269,8 +271,13 @@ impl Audit {
     }
 
     fn frame(&mut self, view: &CoreView) -> Frame {
+        self.frame_with_indices(view, false)
+    }
+
+    fn frame_with_indices(&mut self, view: &CoreView, indexed_plant_quads: bool) -> Frame {
         self.core.reset_history();
         let look = CoreLook {
+            indexed_plant_quads,
             life: true,
             water: false,
             haze: false,
@@ -938,6 +945,95 @@ fn generated_forests_match_main_at_near_middle_and_far_zoom() {
                 "forest {grove} {zoom} must show plants"
             );
         }
+    }
+    audit.finish();
+}
+
+#[test]
+fn census_classifies_real_cell_edges_in_output_pixels() {
+    let Some(mut audit) = Audit::new() else { return };
+    audit.publish(&[stand(wood([20, 8, 10]), 0.0)]);
+    audit.core.set_counting(&audit.rig.gpu, true);
+    // One full-grown voxel. Supersampling increases the sample count while
+    // the output-pixel footprint stays the one given to the parallel camera.
+    for (voxels_per_pixel, band) in [(1.25, 0), (1.0, 1), (0.4, 2), (0.2, 3)] {
+        let view = parallel(FOCUS, false, voxels_per_pixel);
+        let original = audit.frame(&view);
+        let indexed = audit.frame_with_indices(&view, true);
+        audit.compare("across a pixel in projected size", &original, &indexed);
+        let counts = audit.core.work_counts(&audit.rig.gpu).unwrap();
+        let instances: u32 = counts.plant_census_cells.chunks_exact(4).map(|s| s[band]).sum();
+        assert!(instances > 0);
+        assert_eq!(u64::from(instances), counts.life.plant_instances);
+        let fragments: u32 = counts.plant_census_fragments.chunks_exact(4).map(|s| s[band]).sum();
+        assert_eq!(fragments, counts.plant_frags);
+    }
+    audit.finish();
+}
+
+#[test]
+fn indexed_quads_preserve_holes_seams_and_republished_picks() {
+    let Some(mut audit) = Audit::new() else { return };
+    let indexed_default = CoreLook::app().indexed_plant_quads;
+    assert!(indexed_default);
+    audit.publish(&[stand(wood([20, 8, 10]), 0.0), stand(crown([21, 8, 10]), 0.0)]);
+    let mid = parallel(FOCUS, false, 0.125);
+    let reference = audit.frame_with_indices(&mid, false);
+    let indexed = audit.frame_with_indices(&mid, indexed_default);
+    assert!(indexed.picked(0) && indexed.picked(1), "both plants are visible within the ring");
+    audit.compare("within the ring", &reference, &indexed);
+    audit.core.set_counting(&audit.rig.gpu, true);
+    let seam = parallel([W as f32, 8.5, 10.5], false, 0.125);
+    let root = wood([W-1, 8, 10]);
+    let rear = wood([0, 8, 11]);
+    let front = crown([0, 8, 10]);
+    for (label, front_cell) in [("open crown", front), ("browsed crown", Cell { dying: true, age: GROW, ..front })] {
+        audit.publish(&[stand(root, 0.0), stand(front_cell, 0.0), stand(rear, 0.0)]);
+        let reference = audit.frame(&seam);
+        let before = audit.core.work_counts(&audit.rig.gpu).unwrap().plant_statistics;
+        let indexed = audit.frame_with_indices(&seam, indexed_default);
+        let after = audit.core.work_counts(&audit.rig.gpu).unwrap().plant_statistics;
+        if let (Some(original), Some(reused)) = (before, after) {
+            assert!(reused[0] < original[0], "the indexed draw must reuse vertex results");
+            assert_eq!(original[1..3], reused[1..3], "both draws assemble and clip the same triangles");
+        }
+        assert!(indexed.picked(0) && indexed.picked(2), "both sides of the wrap and the rear stand through the hole");
+        assert_eq!(indexed.picked(1), !front_cell.dying, "published grazing reaches the next draw");
+        audit.compare(label, &reference, &indexed);
+        let restored = audit.frame(&seam);
+        audit.compare("switch off again", &reference, &restored);
+    }
+    audit.finish();
+}
+
+#[test]
+fn indexed_commands_fit_the_lap_limit_and_reuse_storage_after_grazing() {
+    let Some(mut audit) = Audit::new() else { return };
+    let pipes = crate::wgpu_backend::life_feed::CullPipelines::build(&audit.rig.gpu);
+    let mut cull = LifeCull::for_visibility(&audit.rig.gpu, &pipes);
+    cull.set_indexed(&audit.rig.gpu, true);
+    let view = parallel(FOCUS, false, 0.125);
+    let laps = [[0.0; 3]; CULL_LAPS];
+    let mut first_buffers = None;
+    for (age, expected) in [(0.0, 1), (GROW, 0)] {
+        let cell = Cell { dying: true, age, ..wood([20, 8, 10]) };
+        let draw = audit.publish(&[stand(cell, 0.0)]);
+        let gpu = &audit.rig.gpu;
+        let mut enc = gpu.encoder("maximum indexed plant commands");
+        let listed = cull.record(gpu, &mut enc, &draw, view.view_proj, &laps, 0.0, &[]).unwrap().unwrap();
+        gpu.queue.submit([enc.finish()]);
+        let args = read_words(gpu, &listed.args, listed.args.size()).unwrap();
+        for lap in 0..laps.len() {
+            let direct = &args[4*lap..4*lap+4];
+            let start = listed.indexed_args_offset(lap) as usize / 4;
+            assert_eq!(direct[1], expected, "current plant count at lap {lap}");
+            assert_eq!(&args[start..start+5], &[direct[0], expected, 0, direct[2], 0]);
+        }
+        assert_eq!(listed.indexed_args_offset(laps.len()-1) + 20, listed.args.size());
+        let buffers = (listed.args, listed.quads.expect("one shared index buffer"));
+        if let Some(before) = &first_buffers {
+            assert_eq!(before, &buffers, "a flora change reuses both fixed-size buffers");
+        } else { first_buffers = Some(buffers); }
     }
     audit.finish();
 }

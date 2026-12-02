@@ -24,7 +24,7 @@ struct LifeDrawParams {
     keys: u32,
     fade: f32,
     slot_cap: u32,
-    _pad0: u32,
+    speciesStride: u32,
     _pad1: u32,
     _pad2: u32,
 }
@@ -82,6 +82,12 @@ fn lifeVoxel(i: u32, c: vec4<u32>, v: ptr<function, vec4<u32>>) -> bool {
     if (plantBlockPart(partOf(here))) { b = here.b; }
     *v = vec4(((c.w >> 24u) & 63u) << 2u, 0u, b, 0u);
     return true;
+}
+
+// ModelKey::index puts the nine contiguous species planes first.
+fn censusSpecies(i: u32) -> u32 {
+    let species = lifeKeys[i] / max(lifeDraw.speciesStride, 1u);
+    return select(select(2u, 1u, species == 4u), 0u, species == 2u);
 }
 
 fn lifeEmits(r: Row) -> bool {

@@ -784,6 +784,19 @@ pub struct LightConfig {
     pub shadow_tiles_per_frame: u32,
     pub shadow_drift_texels: f32,
     pub shadow_ground_mask: u32,
+    pub taa_render_ratio: f32,
+    pub taa_period: u32,
+    pub taa_still_frames: f32,
+    pub taa_move_frames: f32,
+    pub taa_live_frames: f32,
+    pub taa_depth_tolerance: f32,
+    pub taa_change: f32,
+    pub taa_zoom_limit: f32,
+    pub taa_history_filter: f32,
+    pub taa_cut_distance: f32,
+    pub taa_cut_angle: f32,
+    /// IMAGE-AA: the single-frame filter over the displayed picture (`ImageAa::from_mode`).
+    pub image_aa: u32,
     pub shadow_hold_tiles: bool,
 
     /// `0` (or `1`): the light is smooth, sky x AO x canopy, the glow and the sun applied as
@@ -1014,6 +1027,28 @@ pub enum DaySky {
     Lilac,
 }
 
+impl LightConfig {
+    /// Opt-in single-sample temporal resolve for development tools.
+    pub fn apply_temporal(&self, look: &mut cubarium_gpu::wgpu_backend::render_core::CoreLook) {
+        use cubarium_gpu::wgpu_backend::render_core::{temporal::Settings, Antialias, Primary};
+        look.primary = Primary::Mesh { samples: 1 };
+        look.aa = Antialias::None;
+        look.temporal = Some(Settings {
+            render_ratio: self.taa_render_ratio,
+            period: self.taa_period,
+            still_frames: self.taa_still_frames,
+            move_frames: self.taa_move_frames,
+            live_frames: self.taa_live_frames,
+            depth_tolerance: self.taa_depth_tolerance,
+            change: self.taa_change,
+            zoom_limit: self.taa_zoom_limit,
+            history_filter: self.taa_history_filter,
+            cut_distance: self.taa_cut_distance,
+            cut_angle: self.taa_cut_angle,
+        });
+    }
+}
+
 impl Default for LightConfig {
     fn default() -> LightConfig {
         LightConfig {
@@ -1037,6 +1072,18 @@ impl Default for LightConfig {
             shadow_tiles_per_frame: cubarium_voxel::registry::ShadeCapConfig::default().shadow_tiles_per_frame,
             shadow_drift_texels: cubarium_voxel::registry::ShadeCapConfig::default().shadow_drift_texels,
             shadow_ground_mask: cubarium_voxel::registry::ShadeCapConfig::default().shadow_ground_mask,
+            taa_render_ratio: cubarium_voxel::registry::ShadeCapConfig::default().taa_render_ratio,
+            taa_period: cubarium_voxel::registry::ShadeCapConfig::default().taa_period,
+            taa_still_frames: cubarium_voxel::registry::ShadeCapConfig::default().taa_still_frames,
+            taa_move_frames: cubarium_voxel::registry::ShadeCapConfig::default().taa_move_frames,
+            taa_live_frames: cubarium_voxel::registry::ShadeCapConfig::default().taa_live_frames,
+            taa_depth_tolerance: cubarium_voxel::registry::ShadeCapConfig::default().taa_depth_tolerance,
+            taa_change: cubarium_voxel::registry::ShadeCapConfig::default().taa_change,
+            taa_zoom_limit: cubarium_voxel::registry::ShadeCapConfig::default().taa_zoom_limit,
+            taa_history_filter: cubarium_voxel::registry::ShadeCapConfig::default().taa_history_filter,
+            taa_cut_distance: cubarium_voxel::registry::ShadeCapConfig::default().taa_cut_distance,
+            taa_cut_angle: cubarium_voxel::registry::ShadeCapConfig::default().taa_cut_angle,
+            image_aa: cubarium_voxel::registry::ShadeCapConfig::default().image_aa,
             shadow_hold_tiles: cubarium_voxel::registry::ShadeCapConfig::default().shadow_hold_tiles,
 
             levels: 0,

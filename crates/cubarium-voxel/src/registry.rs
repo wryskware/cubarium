@@ -1606,6 +1606,21 @@ pub struct ShadeCapConfig {
     pub shadow_tiles_per_frame: u32,
     pub shadow_drift_texels: f32,
     pub shadow_ground_mask: u32,
+    /// Output to scene dimension ratio for temporal upsampling.
+    pub taa_render_ratio: f32,
+    pub taa_period: u32,
+    pub taa_still_frames: f32,
+    pub taa_move_frames: f32,
+    pub taa_live_frames: f32,
+    pub taa_depth_tolerance: f32,
+    pub taa_change: f32,
+    pub taa_zoom_limit: f32,
+    pub taa_history_filter: f32,
+    pub taa_cut_distance: f32,
+    pub taa_cut_angle: f32,
+    /// IMAGE-AA: a single-frame edge filter over the displayed picture: 0 off, 1 FXAA,
+    /// 2 SMAA (luma edges), 3 SMAA (surface edges).
+    pub image_aa: u32,
     /// A dirty cached plant tile keeps its last depths until it is repainted (false: cleared at once).
     pub shadow_hold_tiles: bool,
 
@@ -1639,6 +1654,18 @@ impl Default for ShadeCapConfig {
             shadow_tiles_per_frame: 8,
             shadow_drift_texels: 4.0,
             shadow_ground_mask: 20,
+            taa_render_ratio: 1.0,
+            taa_period: 8,
+            taa_still_frames: 64.0,
+            taa_move_frames: 2.0,
+            taa_live_frames: 4.0,
+            taa_depth_tolerance: 0.02,
+            taa_change: 0.03,
+            taa_zoom_limit: 1.5,
+            taa_history_filter: 1.0,
+            taa_cut_distance: 16.0,
+            taa_cut_angle: 20.0,
+            image_aa: 0,
             shadow_hold_tiles: true,
 
         }
@@ -1673,6 +1700,30 @@ pub fn shade_cap() -> &'static Registry {
             "maximum projected displacement at world height before starting the next plant map"),
         Row::new("light.shadow_ground_mask", "species bits", Range::nonneg(),
             "species omitted from cached sun casters (springturf and velvetpad by default)"),
+        Row::new("light.taa_render_ratio", "ratio", Range::closed(1., 2.),
+            "Output pixels per scene pixel along each axis in the development temporal resolve (1 native)"),
+        Row::new("light.taa_period", "frames", Range::nonneg(),
+            "Length of the repeating Halton(2,3) jitter cycle (minimum one)"),
+        Row::new("light.taa_still_frames", "frames", Range::nonneg(),
+            "History length on an unchanged camera once a jitter cycle is in"),
+        Row::new("light.taa_move_frames", "frames", Range::nonneg(),
+            "Longest history while the camera moves"),
+        Row::new("light.taa_live_frames", "frames", Range::nonneg(),
+            "Longest history of plant and water pixels while the life clock runs"),
+        Row::new("light.taa_depth_tolerance", "fraction", Range::fraction(),
+            "Relative view-depth slack of the history depth test"),
+        Row::new("light.taa_change", "sqrt luma", Range::fraction(),
+            "Still camera: square-root luma a sample may leave its pixel's jitter envelope by before it restarts"),
+        Row::new("light.taa_zoom_limit", "ratio", Range::nonneg(),
+            "History tap magnification (old footprint over new) past which it is dropped"),
+        Row::new("light.taa_history_filter", "mode", Range::fraction(),
+            "Moving camera: history between texels, 0 bilinear or 1 Catmull-Rom kept inside its four texels"),
+        Row::new("light.taa_cut_distance", "voxels", Range::nonneg(),
+            "Eye translation in one frame that discards history"),
+        Row::new("light.taa_cut_angle", "degrees", Range::nonneg(),
+            "View rotation in one frame that discards history"),
+        Row::new("light.image_aa", "mode", Range::closed(0., 3.),
+            "Development single-frame antialiasing of the displayed picture: 0 off, 1 FXAA, 2 SMAA (luma edges), 3 SMAA (surface edges)"),
         Row::new("light.shadow_hold_tiles", "bool", Range::fraction(),
             "true keeps a dirty cached plant tile's last depths until repaint. False clears the tile at once and leaves a hole until repaint"),
         Row::new("light.figure_sun_per_cube", "bool", Range::fraction(),
@@ -1751,6 +1802,7 @@ mod shade_cap_tests {
             shadow_drift_texels: 2.5,
             shadow_ground_mask: 4,
             shadow_hold_tiles: false,
+            ..Default::default()
         };
         let value = to_value(&cfg).unwrap();
         let copy: ShadeCapConfig = from_value(value).unwrap();
@@ -1760,7 +1812,7 @@ mod shade_cap_tests {
         let table = shade_cap();
         table.check(&copy).unwrap();
         let dump = table.dump(&copy).unwrap();
-        assert_eq!(dump.len(), 14);
+        assert_eq!(dump.len(), 14 + 11 + 1);
         assert!(dump.iter().any(|d| d.path == "light.shadow_hold_tiles" && d.value == "false"));
         assert!(dump.iter().any(|d| d.path == "light.sun_shadows" && d.value == "\"traced\""));
         let defaults: ShadeCapConfig = from_value(to_value(&toml::Table::new()).unwrap()).unwrap();

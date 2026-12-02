@@ -20,7 +20,8 @@
 //                        colour)
 //   depth   rg32float    r: view depth along `cam.fwd` from the eye (perspective) or ray
 //                        plane (parallel), voxels; SKY_DEPTH where the ray met nothing.
-//                        g: figure-only depth through a plain vine, or zero
+//                        g: figure-only depth through a plain vine, zero for regular depth,
+//                        or -SKY_DEPTH for a vine resolved by the figure fragment
 //   surface rgba32uint   x: the cell, x | y << 12 | z << 21 (x on the ring's first lap)
 //                        y: face k (0 -z front, 1 +y top, 2 +z back, 3 -x, 4 +x, 5 -y
 //                        bottom, 7 sky) | du << 3 | dv << 7 | kind << 11 (0 sky, 1
@@ -58,7 +59,7 @@ struct CoreCam {
     dir: vec4<f32>,      // the direction at pixel (0, 0), unnormalised; w: the visible top
     dirX: vec4<f32>,     // w: samples per pixel axis in the primary pass (1: one ray)
     dirY: vec4<f32>,     // w: settled plan mode, terrain needs visibility only
-    fwd: vec4<f32>,      // the view axis (unit)
+    fwd: vec4<f32>,      // xyz: view axis (unit); w: vine mode (1 records requests, 2/3 select the capture references)
     prevVP: mat4x4<f32>, // last frame's view-projection, in this frame's coordinates
     opts: vec4<u32>,     // edge rules (0 off, 1 fixed, 2 facing); stamped cells (bit 0), the
                          // plant pass draws the dry plant cells (bit 1); haze; skip off
@@ -194,8 +195,18 @@ fn rcHidden(c: vec3<i32>) -> bool {
 var<private> RC_FINE_SHIFT: vec3<f32>;
 
 // A texel's height in the fine sun map, voxels.
+// Detailed counts are specialised away except in a requested mesh shade study.
+const RC_FIGURE_WALK = false;
+const RC_VINE_FEEDBACK = false;
+const RC_COUNT_SHADE_READS = false;
+const RC_FIXED_FILTER_BIAS = false;
+var<private> RC_MAP_READS: u32;
+var<private> RC_WALK_READS: u32;
+var<private> RC_SUN_STEPS: u32;
+
 fn rxHeight(t: vec2<i32>, mw: i32) -> f32 {
     let i = u32(t.y * mw + t.x);
+    if (RC_COUNT_SHADE_READS) { RC_MAP_READS++; }
     let w = rcExtra[rcExtra[3] + i / 2u];
     let v = select(w & 0xFFFFu, w >> 16u, (i & 1u) == 1u);
     return f32(v) / 65535.0 * rxF(20);
@@ -220,6 +231,7 @@ fn rxFaceNormal(p: vec3<f32>, cell: vec3<i32>) -> vec3<f32> {
 // rises toward that texel (exact for the face's plane, so a face never shades itself and a
 // floor keeps its contact), or `fixed` where the face is not known.
 fn rxLift(n: vec3<f32>, dq: vec2<f32>, fixed: f32) -> f32 {
+    if (RC_FIXED_FILTER_BIAS) { return fixed; }
     let ns = n.x * rxF(12) + n.y + n.z * rxF(13);
     var lift = fixed;
     if (ns > 1e-3) { lift = rxF(19) + max(0.0, -(n.x * dq.x + n.z * dq.y) / ns); }
@@ -463,12 +475,14 @@ fn rcFirst(o: vec3<f32>, d: vec3<f32>, rcp: vec3<f32>, st: vec3<i32>, start: Cur
             if (any(b1 != known)) {
                 // A 16^3 brick holding water is walked in 4^3 bricks, so the water a ray
                 // passes is known to a 4^3 brick (RC_SEEN, for the water passes).
+                if (RC_COUNT_SHADE_READS) { RC_WALK_READS++; }
                 let k2 = textureLoad(brick2, rcB2(c), 0).r;
                 if ((k2 & (mask | select(0u, BIT_WATER, WATER_ON))) == 0u) {
                     cur = rcSkip(o, d, rcp, st, c, 16);
                     tMax = rcBounds(o, d, rcp, st, cur.c);
                     continue;
                 }
+                if (RC_COUNT_SHADE_READS) { RC_WALK_READS++; }
                 let k1 = textureLoad(brick1, b1, 0).r;
                 RC_SEEN |= k1;
                 if ((k1 & mask) == 0u) {
@@ -479,6 +493,7 @@ fn rcFirst(o: vec3<f32>, d: vec3<f32>, rcp: vec3<f32>, st: vec3<i32>, start: Cur
                 known = b1;
             }
         }
+        if (RC_COUNT_SHADE_READS) { RC_WALK_READS++; }
         let v = at(c.x, c.y, c.z);
         // MODELS-SHADOW: a hidden cell (a building model stands there) is walked past.
         let solid = solidV(v);
@@ -532,6 +547,7 @@ fn rcSun(p: vec3<f32>, cell: vec3<i32>) -> f32 {
     for (var i = 0; i < MAX_STEPS; i++) {
         let c = cur.c;
         if (c.y >= TOP || offZ(c.z) || cur.t > tCap) { break; }
+        if (RC_COUNT_SHADE_READS) { RC_SUN_STEPS++; }
         if (c.y < 0) { through = 0.0; break; }
         if (SKIP) {
             let b1 = rcB1(c);
@@ -1212,15 +1228,16 @@ fn rcProbeAt(q: vec2<f32>, tStart: f32) -> Probe {
 
 // The cube is the vine's visual stand-in. Only the terrain and other opaque marks
 // on the ray behind it can block an animal. A zero override keeps the regular depth.
+fn rcBehindVine(q: vec2<f32>) -> f32 {
+    RC_IGNORE_VINES = true;
+    let hit = rcProbeAt(q, 0.0);
+    RC_IGNORE_VINES = false;
+    return select(SKY_DEPTH, hit.t * dot(hit.d, cam.fwd.xyz), hit.kind != KIND_SKY);
+}
+
 fn rcFigureDepth(q: vec2<f32>, kind: u32, v: vec4<u32>) -> f32 {
-    var depth = 0.0;
-    if (kind == KIND_STAMPED && rcVineMark(v)) {
-        RC_IGNORE_VINES = true;
-        let hit = rcProbeAt(q, 0.0);
-        RC_IGNORE_VINES = false;
-        depth = select(SKY_DEPTH, hit.t * dot(hit.d, cam.fwd.xyz), hit.kind != KIND_SKY);
-    }
-    return depth;
+    if (kind == KIND_STAMPED && rcVineMark(v)) { return rcBehindVine(q); }
+    return 0.0;
 }
 
 // The texel a probe met, as the surface output stores it: a texel's shade depends on
@@ -1250,7 +1267,21 @@ fn rcShade(pr: Probe) -> Shade {
 
 // --- the passes ------------------------------------------------------------------------------
 
+// Pick the nearest jittered scene sample to an output pixel (clamp at the image border).
+fn rcScenePixel(p: vec2i, outputSize: vec2u, sceneSize: vec2u, jitter: vec2f) -> vec2i {
+    if (all(outputSize == sceneSize)) { return p; }
+    let low = (vec2f(p) + 0.5) * vec2f(sceneSize) / vec2f(outputSize) - jitter;
+    return clamp(vec2i(floor(low)), vec2i(0), vec2i(sceneSize) - 1);
+}
+
 fn rcSize() -> vec2<u32> { return vec2(u32(cam.origin.w), u32(cam.originX.w)); }
+
+// Shared by the terrain query producer and the figure raster's feedback.
+fn rcFigureTileBit(p: vec2<u32>) -> vec2<u32> {
+    let grid = vec2(512u, 256u);
+    let tile = p / ((rcSize() + grid - 1u) / grid);
+    return vec2(tile.y * 16u + tile.x / 32u, 1u << (tile.x % 32u));
+}
 
 @compute @workgroup_size(8, 8)
 fn primary(@builtin(global_invocation_id) gid: vec3<u32>) {

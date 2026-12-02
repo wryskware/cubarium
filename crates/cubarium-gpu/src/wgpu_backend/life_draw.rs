@@ -78,7 +78,8 @@ pub(crate) struct DrawParams {
     pub keys: u32,
     pub fade: f32,
     pub slot_cap: u32,
-    pub _pad: [u32; 3],
+    pub species_stride: u32,
+    pub _pad: [u32; 2],
 }
 
 /// **What the plant pass draws under `FEED_LIFE`**, from one [`LifeFeed::record_draw`]:
@@ -174,7 +175,9 @@ impl LifeFeed {
             keys: colour.keys,
             fade: colour.fade,
             slot_cap: out.slot_cap,
-            _pad: [0; 3],
+            // ModelKey's five kind classes, material, band, wilt and 24 state combinations.
+            species_stride: 5 * self.keys.materials.max(1) * self.keys.bands.max(1) * self.keys.wilt_levels.max(1) * 24,
+            _pad: [0; 2],
         };
         let mut staging = Staging::default();
         staging.put(bytemuck::bytes_of(&colour), &d.colour);

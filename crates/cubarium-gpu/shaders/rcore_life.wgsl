@@ -32,10 +32,56 @@ fn lifeProject(p: vec3<f32>) -> vec4<f32> {
     return vec4(xy * vec2(2., -2.) + vec2(-1., 1.), p.y / rxF(20), 1.);
 }
 
-// The primary depth carries an optional figure-only depth behind a vine. The plant
-// pass folds plants into that depth and supplies it in R32Float (green reads as zero).
-fn lifeOccluder(depth: vec4<f32>) -> f32 {
-    return select(depth.r, depth.g, depth.g != 0.0);
+// The life counter reserves 0–35 for the base plant passes, 36–38 for figures, and
+// 44–71 for plant census and far draws. Counted draws write the counters.
+// Ordinary one-sample draws use the tail to request next frame’s vine tiles.
+struct FigCount {
+    on: u32,
+    pad0: u32,
+    pad1: u32,
+    pad2: u32,
+    n: array<atomic<u32>, 72>,
+    vineTiles: array<atomic<u32>>,
+}
+@group(2) @binding(5) var<storage, read_write> figCount: FigCount;
+// Slots 39..42 count the fragment walks and tile requests across all animal models.
+const FIG_N_VINE_WALKS = 39u;
+const FIG_N_VINE_STEPS = 40u;
+const FIG_N_VINE_READS = 41u;
+const FIG_N_VINE_REQUESTS = 42u;
+
+// Fold a visible plant into the figure limit. For a deferred vine, r keeps the
+// original zero-hit fallback, g carries the negative plant limit (initially -sky).
+// A plant at or before the near plane already bounds every nonnegative ray hit.
+fn lifePlantLimit(depth: vec2<f32>, plant: f32) -> vec2<f32> {
+    if (RC_FIGURE_WALK && depth.y < 0.0 && plant > 0.0) { return vec2(min(depth.x, plant), -min(-depth.y, plant)); }
+    let limit = select(depth.x, depth.y, depth.y > 0.0);
+    let closest = min(limit, plant);
+    // Preserve a resolved vine's marker when folding in the plant limit.
+    return vec2(closest, select(0.0, closest, RC_VINE_FEEDBACK && depth.y > 0.0 && closest > 0.0));
+}
+
+fn lifeFigureHidden(depth: vec2<f32>, px: vec2<i32>, z: f32) -> bool {
+    var limit = select(depth.x, depth.y, depth.y > 0.0);
+    if (RC_VINE_FEEDBACK && depth.y != 0.0 && cam.fwd.w == 1.0) {
+        let bit = rcFigureTileBit(vec2<u32>(px));
+        atomicOr(&figCount.vineTiles[bit.x], bit.y);
+        if (RC_COUNT_SHADE_READS && figCount.on != 0u) {
+            atomicAdd(&figCount.n[FIG_N_VINE_REQUESTS], 1u);
+        }
+    }
+    if (RC_FIGURE_WALK && depth.y < 0.0) {
+        let plant = -depth.y;
+        if (z > plant + life.k.y) { return true; }
+        let behind = rcBehindVine(vec2<f32>(px) + 0.5);
+        if (RC_COUNT_SHADE_READS && figCount.on != 0u) {
+            atomicAdd(&figCount.n[FIG_N_VINE_WALKS], 1u);
+            atomicAdd(&figCount.n[FIG_N_VINE_STEPS], RC_STEPS);
+            atomicAdd(&figCount.n[FIG_N_VINE_READS], RC_WALK_READS);
+        }
+        if (behind != 0.0) { limit = min(plant, behind); }
+    }
+    return z > limit + life.k.y;
 }
 
 // Whether a face with normal `n` through `centre` faces the camera.

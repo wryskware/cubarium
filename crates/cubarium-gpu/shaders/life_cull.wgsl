@@ -38,6 +38,11 @@ struct CullParams {
     flatCull: u32,
     drawFlags: u32,
     glyphMask: u32,
+    // FAR-COVER-2: the far level's handover (render pixels of a voxel's edge; 0: off), its
+    // band and the render height (`plant_far_rule.wgsl`).
+    farPx: f32,
+    farBand: f32,
+    farHeight: f32,
 }
 
 @group(0) @binding(0) var<uniform> cp: CullParams;
@@ -87,6 +92,22 @@ fn certifiedOpaque(address: u32, c: vec4<u32>) -> bool {
     var glyph = (c.w >> 27u) & 7u;
     if (part != 1u && any(colourColumns[base + 3u].xyz > vec3(0.0))) { glyph |= 4u; }
     return (cp.glyphMask & (1u << (part * 8u + glyph))) != 0u;
+}
+
+// FAR-COVER-2: this frame's far switch, the brick grid's width and height, a spare word, then
+// per brick its far page plus one where the far level stands for its cells (`plant_far.wgsl`).
+@group(0) @binding(14) var<storage, read> farBricks: array<u32>;
+
+// FAR-COVER-2: whether lap `j` draws cell `c` as part of its far block instead
+// (`plant_far_rule.wgsl`, asked with `FAR_KEEP`). A drape cord never is.
+fn farCovered(c: vec4<u32>, j: u32) -> bool {
+    if (cp.farPx <= 0.0 || farBricks[0] == 0u) { return false; }
+    if (((c.w >> 24u) & 7u) == 2u && ((c.w >> 30u) & 1u) != 0u) { return false; }
+    let p = vec3<u32>(c.x & 4095u, (c.x >> 12u) & 1023u, c.x >> 22u);
+    let brick = (p.x >> 3u) + farBricks[1] * ((p.y >> 3u) + farBricks[2] * (p.z >> 3u));
+    if (4u + brick >= arrayLength(&farBricks) || farBricks[4u + brick] == 0u) { return false; }
+    let corner = vec3<i32>(p & vec3(~1u));
+    return farBlockGoes(cp.viewProj, cp.farHeight, cp.farPx, cp.farBand, corner, cp.laps[j].xyz, FAR_KEEP);
 }
 
 var<workgroup> tmp: array<u32, 256>;
@@ -167,7 +188,7 @@ fn cellBounds(c: vec4<u32>) -> Bounds {
 }
 
 fn seen(c: vec4<u32>, j: u32) -> bool {
-    if (cullScale(c) <= 0.0 || hiddenSlot(c.y & 0x7FFFFu)) { return false; }
+    if (cullScale(c) <= 0.0 || hiddenSlot(c.y & 0x7FFFFu) || farCovered(c, j)) { return false; }
     let bounds = cellBounds(c);
     return !bounds.bounded || inView(bounds.lo + cp.laps[j].xyz, bounds.hi + cp.laps[j].xyz);
 }
@@ -323,7 +344,7 @@ fn cull_count(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_in
         var mask = 0u;
         for (var j = 0u; j < cp.nLaps; j++) {
             let off = cp.laps[j].xyz;
-            if (eligible && !covered && chunkSeen[j] != 0u && (!bounds.bounded || inView(bounds.lo + off, bounds.hi + off))) {
+            if (eligible && !covered && chunkSeen[j] != 0u && (!bounds.bounded || inView(bounds.lo + off, bounds.hi + off)) && !farCovered(c, j)) {
                 mask |= 1u << j;
                 atomicAdd(&sums[j], 1u);
             }
@@ -449,5 +470,13 @@ fn cull_write(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_in
         // Vertex indices 36..54 select camera-facing faces; indices 0..36 draw all six.
         args[li * 4u + 2u] = select(0u, 36u, (cp.drawFlags & 1u) != 0u);
         args[li * 4u + 3u] = 0u;
+        if ((cp.drawFlags & 8u) != 0u) {
+            let at = 4u * CULL_LAPS + 5u * li;
+            args[at] = args[li * 4u];
+            args[at + 1u] = args[li * 4u + 1u];
+            args[at + 2u] = 0u;
+            args[at + 3u] = args[li * 4u + 2u]; // base vertex selects three or six faces
+            args[at + 4u] = 0u;
+        }
     }
 }

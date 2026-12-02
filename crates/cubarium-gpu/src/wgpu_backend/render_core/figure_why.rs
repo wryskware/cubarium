@@ -428,7 +428,7 @@ mod tests {
         assert_eq!(band(f32::INFINITY), 4);
     }
 
-    /// The animals' counter slots in the shader are the ones Rust reads, past every plant slot.
+    /// The animal counter slots are the ones Rust reads and fit between the plant ranges.
     #[test]
     fn the_animal_counter_slots_are_the_ones_read_and_past_the_plants() {
         let fig = include_str!("../../../shaders/rcore_figure.wgsl");
@@ -437,6 +437,10 @@ mod tests {
             assert!(fig.contains(&format!("const {name} = {}u;", first + i)), "{name} at slot {}", first + i);
         }
         assert!(first > super::super::life::PLANT_VERTICES_SLOT);
+        let census = super::super::life::PLANT_CELL_CENSUS_SLOT;
+        let plant = include_str!("../../../shaders/rcore_plant.wgsl");
+        assert!(plant.contains(&format!("plantTally({census}u + censusBin(i)")));
+        assert!(first + 2 < census);
         assert!(first + 2 < crate::wgpu_backend::work_count::WorkCounter::SLOTS);
     }
 }
