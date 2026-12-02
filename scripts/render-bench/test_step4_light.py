@@ -48,6 +48,11 @@ def write_arm(out, arm, frame_ms, passes, before=None, **count_over):
 
 
 class Arms(unittest.TestCase):
+    def test_every_arm_selects_exactly_one_sun(self):
+        for name, (_, flags, _) in bench.ARMS.items():
+            with self.subTest(arm=name):
+                self.assertEqual(flags.count('--shadow') + flags.count('--sun'), 1)
+
     def test_lit_and_filtered_map_request_their_own_sun(self):
         with tempfile.TemporaryDirectory() as temp:
             out = Path(temp)

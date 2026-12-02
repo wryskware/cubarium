@@ -16,6 +16,8 @@
 //! texels, listed pixels, sun queries by pass, probes, plant fragments, samples and
 //! texels), taken after the timed frames so counting never weighs on their times.
 //! `--shadow V` (SHADOW-LOOK) draws variant V of `hosted_capture/shadow.rs` instead.
+//! Without an override, plant and far-cover captures use the filtered map, and temporal
+//! and one-light captures use the traced sun.
 //! `--sun terrain` draws with the timing-only terrain sun (`SunPath::HardwareTerrain`:
 //! plants, logs and interim animals cast no shade) to price the plant march.
 //!
@@ -607,8 +609,14 @@ fn main() -> Result<()> {
     if args.far_cover.is_some() { live.host.free_edit_look(|l| l.far_cover = Some(far_base)); }
     let orbit_arms = args.orbit_arms.iter().map(|a| orbit_arm(a, far_base)).collect::<Result<Vec<_>>>()?;
     if args.taa { live.host.free_enable_temporal(); }
+    use cubarium_voxel::registry::SunShadows;
     match args.sun.as_str() {
-        "app" if args.one_light_cameras.is_some() => live.host.set_sun_shadows(cubarium_voxel::registry::SunShadows::Traced),
+        "app" if args.shadow.is_none() && (args.plant_capture.is_some() || args.far_capture.is_some()) => {
+            live.host.set_sun_shadows(SunShadows::Map);
+        }
+        "app" if args.shadow.is_none() && (args.taa_capture.is_some() || args.one_light_cameras.is_some()) => {
+            live.host.set_sun_shadows(SunShadows::Traced);
+        }
         "app" => {}
         "terrain" => live.host.free_edit_look(|l| l.sun = cubarium_gpu::wgpu_backend::render_core::SunPath::HardwareTerrain),
         other => anyhow::bail!("--sun takes app or terrain, not {other}"),
