@@ -379,6 +379,9 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   hours (e.g. roughly 6–8 h at 1× so annual events like a Veilhound litter are visible within a
   few sittings), and the Core dry/wet cycle is a progressive escalating schedule (longer dry
   seasons, shorter wet seasons over time) — separate from the fixed biological year.
+  Same day, on fast-forward speed: "yes there will be 2x/3x although we're currently struggling
+  just to get 1x.." So 2×/3× speed is planned (design pacing should read cleanly at 1× and
+  benefit from 2×/3× once performance allows).
 - **Colony agriculture, domesticated grazers, pests, and invasive species** (2026-12-02, a leaning
   while sizing colony pacing and scenarios, not yet fleshed out or built): "i was also just
   thinking though colonists should have to set up agriculture so maybe thats part of having enough

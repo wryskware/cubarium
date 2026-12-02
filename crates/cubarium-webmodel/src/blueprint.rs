@@ -931,13 +931,21 @@ pub enum PacingSetting {
     /// Fast single-sitting 12-min day (`K_day = K_metab = 120x`, life-history/plants `720x`
     /// = 12.2 h bio-year, `2.5x` TURF-FIX water per real second).
     FastSitting720x,
+    /// 8-hour biological year (40 twelve-minute days, `K_life = 1,095x`) with `K_metab = 180x`
+    /// (1.5x day clock, `48-60 m` mammal fasts, `24 h` FG/VH & `48 h` LS lifespans, `2.5x` water).
+    BioYear8h,
+    /// 6-hour biological year (30 twelve-minute days, `K_life = 1,460x`) with `K_metab = 180x`
+    /// (`18 h` FG/VH & `36 h` LS lifespans, `30 m` fast crops, `2.5x` water).
+    BioYear6h,
 }
 
 impl PacingSetting {
-    pub const ALL: [PacingSetting; 3] = [
+    pub const ALL: [PacingSetting; 5] = [
         PacingSetting::Pure120x,
         PacingSetting::Balanced360x,
         PacingSetting::FastSitting720x,
+        PacingSetting::BioYear8h,
+        PacingSetting::BioYear6h,
     ];
 
     pub fn code(self) -> &'static str {
@@ -945,6 +953,8 @@ impl PacingSetting {
             PacingSetting::Pure120x => "P2",
             PacingSetting::Balanced360x => "P1",
             PacingSetting::FastSitting720x => "P3",
+            PacingSetting::BioYear8h => "P4",
+            PacingSetting::BioYear6h => "P5",
         }
     }
 
@@ -953,6 +963,8 @@ impl PacingSetting {
             PacingSetting::Pure120x => "P2: 12m Day Pure Unified 120x (73h bio-yr, 1.0x water)",
             PacingSetting::Balanced360x => "P1: 12m Day Balanced (120x metab / 360x life, 2.0x water)",
             PacingSetting::FastSitting720x => "P3: 12m Day Fast Sitting (120x metab / 720x life, 2.5x water)",
+            PacingSetting::BioYear8h => "P4: 12m Day 8h Bio-Year (180x metab / 1095x life, 2.5x water)",
+            PacingSetting::BioYear6h => "P5: 12m Day 6h Bio-Year (180x metab / 1460x life, 2.5x water)",
         }
     }
 
@@ -960,9 +972,14 @@ impl PacingSetting {
         12.0
     }
 
-    /// Animal metabolism clock over nature (matched directly to the 12-min day clock = 120x).
+    /// Animal metabolism clock over nature (`120x` = 12-min day clock; `180x` = 1.5x day clock).
     pub fn k_metab(self) -> f64 {
-        120.0
+        match self {
+            PacingSetting::Pure120x
+            | PacingSetting::Balanced360x
+            | PacingSetting::FastSitting720x => 120.0,
+            PacingSetting::BioYear8h | PacingSetting::BioYear6h => 180.0,
+        }
     }
 
     /// Plant growth, senescence, animal lifespan & reproduction clock over nature.
@@ -971,6 +988,8 @@ impl PacingSetting {
             PacingSetting::Pure120x => 120.0,
             PacingSetting::Balanced360x => 360.0,
             PacingSetting::FastSitting720x => 720.0,
+            PacingSetting::BioYear8h => 1095.0, // 8.0 h = 40 twelve-minute days
+            PacingSetting::BioYear6h => 1460.0, // 6.0 h = 30 twelve-minute days
         }
     }
 
@@ -979,7 +998,9 @@ impl PacingSetting {
         match self {
             PacingSetting::Pure120x => 1.0,
             PacingSetting::Balanced360x => 2.0,
-            PacingSetting::FastSitting720x => 2.5,
+            PacingSetting::FastSitting720x
+            | PacingSetting::BioYear8h
+            | PacingSetting::BioYear6h => 2.5,
         }
     }
 
@@ -989,17 +1010,15 @@ impl PacingSetting {
             PacingSetting::Pure120x => 20.0,
             PacingSetting::Balanced360x => 6.0,
             PacingSetting::FastSitting720x => 3.0,
+            PacingSetting::BioYear8h => 3.0,
+            PacingSetting::BioYear6h => 2.3,
         }
     }
 
-    /// Working Core maintenance dry cycle (days between dry spells, duration in days).
-    /// Separate from the biological year (`k_life`), per lore (Core maintenance cycle).
+    /// Working Cycle-1 Core maintenance dry cycle (days wet, days dry). Progressive cycles
+    /// lengthen dry spells and shorten wet spells over time, separate from the bio year.
     pub fn core_dry_cycle_days(self) -> (f64, f64) {
-        match self {
-            PacingSetting::Pure120x => (7.0, 2.5),
-            PacingSetting::Balanced360x => (7.0, 2.5),
-            PacingSetting::FastSitting720x => (7.0, 2.5),
-        }
+        (7.0, 2.5)
     }
 }
 
@@ -1148,9 +1167,10 @@ pub fn build_pacing_params(setting: PacingSetting, p_world: f64) -> Params {
         ph.core.birth_body = spec.dry_kg * spec.breed_frac;
         ph.core.n_tissue = 0.035;
 
+        let night_adj = (k_day / k_metab).min(1.0);
         let slp = match spec.thermo {
-            Thermo::Endotherm => 0.50,
-            Thermo::Ectotherm | Thermo::Moth => 0.30,
+            Thermo::Endotherm => 0.50 * night_adj,
+            Thermo::Ectotherm | Thermo::Moth => 0.30 * night_adj,
         };
         let eff_frac = DAYLIGHT + (1.0 - DAYLIGHT) * slp;
         let upk_s = (spec.bmr_per_earth_day * (k_metab / k_day)) / (day_s * eff_frac);
@@ -1439,36 +1459,41 @@ pub fn compute_scenario_timings(
     ]
 }
 
-/// Render the 12-minute-day pacing comparison & 4-scenario timing matrix.
+/// Render the 12-minute-day pacing comparison & 4-scenario timing matrix across all 5
+/// 12-minute candidates (`P2`, `P1`, `P3`, `P4` 8h bio-yr, `P5` 6h bio-yr) vs. Today.
 pub fn render_pacing_comparison(
     today: &AuditReport,
     p2: &AuditReport,
     p1: &AuditReport,
     p3: &AuditReport,
+    p4: &AuditReport,
+    p5: &AuditReport,
     today_bite_by_lineage: &[(String, f64)],
 ) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "=== 12-MINUTE DAY PACING BLUEPRINT COMPARISON (512x512 = 0.41 ha, 1 org = 1 kg dry) ===");
     let _ = writeln!(out, "Baseline (TODAY column): {}", today.source_label);
-    let _ = writeln!(out, "Working pacing target (Wrysk, 2026-12-02 leaning): 12-min day (8m sun / 4m night), first dry season 5-10 days (60-120 min).\n");
+    let _ = writeln!(out, "Working pacing target (Wrysk, 2026-12-02 leanings): 12-min day (8m sun / 4m night), first dry 5-10d (60-120m) escalating over time, bio-yr < 12h, 2x/3x speed planned.\n");
 
     let _ = writeln!(
         out,
-        "## 1. Player-Visible Side-by-Side (Today 2h day vs P2 12m Pure 120x vs P1 12m Balanced 360x vs P3 12m Fast 720x)"
+        "## 1. Player-Visible Side-by-Side (Today 2h vs P1 24h-yr vs P3 12h-yr vs P4 8h-yr vs P5 6h-yr)"
     );
     let _ = writeln!(
         out,
-        "  {:<14} | {:>19} | {:>19} | {:>19} | {:>19}",
+        "  {:<14} | {:>19} | {:>19} | {:>19} | {:>19} | {:>19}",
         "Lineage",
         "TODAY (2h, 10h yr)",
-        "P2 (12m, 120x, P20)",
-        "P1 (12m, 360x, P6)",
-        "P3 (12m, 720x, P3)"
+        "P1 (360x/24h, P6)",
+        "P3 (720x/12h, P3)",
+        "P4 (1095x/8h, P3)",
+        "P5 (1460x/6h,P2.3)"
     );
     let _ = writeln!(
         out,
-        "  {:<14} | {:>5} {:>5} {:>4} {:>3} | {:>5} {:>5} {:>4} {:>3} | {:>5} {:>5} {:>4} {:>3} | {:>5} {:>5} {:>4} {:>3}",
+        "  {:<14} | {:>5} {:>5} {:>4} {:>3} | {:>5} {:>5} {:>4} {:>3} | {:>5} {:>5} {:>4} {:>3} | {:>5} {:>5} {:>4} {:>3} | {:>5} {:>5} {:>4} {:>3}",
         "",
+        "fst_m", "tot%", "lf_h", "c20",
         "fst_m", "tot%", "lf_h", "c20",
         "fst_m", "tot%", "lf_h", "c20",
         "fst_m", "tot%", "lf_h", "c20",
@@ -1502,27 +1527,30 @@ pub fn render_pacing_comparison(
         let name = display_founder(f);
         let _ = writeln!(
             out,
-            "  {:<14} | {} | {} | {} | {}",
+            "  {:<14} | {} | {} | {} | {} | {}",
             name,
             cell(today, name),
-            cell(p2, name),
             cell(p1, name),
             cell(p3, name),
+            cell(p4, name),
+            cell(p5, name),
         );
     }
 
     let _ = writeln!(
         out,
-        "\n## 2. Bite Scaling, Derived Turnovers & Derived Predator TE (from laws::digest)"
+        "\n## 2. Bite Scaling & Lifetime Turnovers (P2 73h-yr, P1 24h-yr, P3 12h-yr, P4 8h-yr, P5 6h-yr)"
     );
     let _ = writeln!(
         out,
-        "  {:<14} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9}",
-        "Lineage", "P2_biteX", "P1_biteX", "P3_biteX", "P2_turn", "P1_turn", "P3_turn"
+        "  {:<14} {:>8} {:>8} {:>8} {:>8} {:>8} | {:>7} {:>7} {:>7} {:>7} {:>7}",
+        "Lineage", "P2_btX", "P1_btX", "P3_btX", "P4_btX", "P5_btX", "P2_trn", "P1_trn", "P3_trn", "P4_trn", "P5_trn"
     );
     let pp2 = build_pacing_params(PacingSetting::Pure120x, PacingSetting::Pure120x.default_p_world());
     let pp1 = build_pacing_params(PacingSetting::Balanced360x, PacingSetting::Balanced360x.default_p_world());
     let pp3 = build_pacing_params(PacingSetting::FastSitting720x, PacingSetting::FastSitting720x.default_p_world());
+    let pp4 = build_pacing_params(PacingSetting::BioYear8h, PacingSetting::BioYear8h.default_p_world());
+    let pp5 = build_pacing_params(PacingSetting::BioYear6h, PacingSetting::BioYear6h.default_p_world());
     for f in lint::body_founders() {
         let name = display_founder(f);
         let base_b = today_bite_by_lineage
@@ -1532,37 +1560,41 @@ pub fn render_pacing_comparison(
         let b2 = pp2.fauna.founder(f).gut.bite_per_body_s / base_b;
         let b1 = pp1.fauna.founder(f).gut.bite_per_body_s / base_b;
         let b3 = pp3.fauna.founder(f).gut.bite_per_body_s / base_b;
-        let t2 = p2.fauna.iter().find(|r| r.lineage == name).map_or(0.0, |r| r.lifetime_turnovers);
-        let t1 = p1.fauna.iter().find(|r| r.lineage == name).map_or(0.0, |r| r.lifetime_turnovers);
-        let t3 = p3.fauna.iter().find(|r| r.lineage == name).map_or(0.0, |r| r.lifetime_turnovers);
+        let b4 = pp4.fauna.founder(f).gut.bite_per_body_s / base_b;
+        let b5 = pp5.fauna.founder(f).gut.bite_per_body_s / base_b;
+        let turn = |r: &AuditReport| r.fauna.iter().find(|x| x.lineage == name).map_or(0.0, |x| x.lifetime_turnovers);
         let _ = writeln!(
             out,
-            "  {:<14} {:>8.2}x {:>8.2}x {:>8.2}x {:>8.1}x {:>8.1}x {:>8.1}x",
-            name, b2, b1, b3, t2, t1, t3
+            "  {:<14} {:>7.2}x {:>7.2}x {:>7.2}x {:>7.2}x {:>7.2}x | {:>6.1}x {:>6.1}x {:>6.1}x {:>6.1}x {:>6.1}x",
+            name, b2, b1, b3, b4, b5, turn(p2), turn(p1), turn(p3), turn(p4), turn(p5)
         );
     }
 
-    let _ = writeln!(out, "\n## 3. Milestone Scenario Timings (Real Minutes @ 1x; 3x fast-forward = divide by 3)");
+    let _ = writeln!(out, "\n## 3. Milestone Scenario Timings (Real Minutes @ 1x and @ 3x fast-forward)");
     for (title, rep, dry_every, dry_len, broken) in [
         ("TODAY (2h day, dry every 5d = 10h, 1d dry = 2h)", today, 5.0, 1.0, true),
-        ("P2: 12m Pure 120x (Core dry every 7d = 84m, 2.5d = 30m)", p2, 7.0, 2.5, false),
-        ("P1: 12m Balanced 360x (Core dry every 7d = 84m, 2.5d = 30m)", p1, 7.0, 2.5, false),
-        ("P3: 12m Fast Sitting 720x (Core dry every 7d = 84m, 2.5d = 30m)", p3, 7.0, 2.5, false),
+        ("P2: 12m Pure 120x / 73h yr (Cycle 1 dry 7d = 84m, 2.5d = 30m)", p2, 7.0, 2.5, false),
+        ("P1: 12m Balanced 360x / 24h yr (Cycle 1 dry 7d = 84m, 2.5d = 30m)", p1, 7.0, 2.5, false),
+        ("P3: 12m Fast Sitting 720x / 12h yr (Cycle 1 dry 7d = 84m, 2.5d = 30m)", p3, 7.0, 2.5, false),
+        ("P4: 12m 8h Bio-Year 1095x / 180x metab (Cycle 1 dry 7d = 84m, 2.5d = 30m)", p4, 7.0, 2.5, false),
+        ("P5: 12m 6h Bio-Year 1460x / 180x metab (Cycle 1 dry 7d = 84m, 2.5d = 30m)", p5, 7.0, 2.5, false),
     ] {
         let _ = writeln!(out, "\n### {title}");
         let _ = writeln!(
             out,
-            "  {:<4} {:<30} {:>10} {:>12}  {}",
-            "ID", "Scenario", "first_1x", "conseq_1x", "mechanism detail"
+            "  {:<4} {:<30} {:>13} {:>16}  {}",
+            "ID", "Scenario", "first (1x/3x)", "conseq (1x/3x)", "mechanism detail"
         );
         for sc in compute_scenario_timings(rep, dry_every, dry_len, broken) {
-            let cons = sc
-                .consequence_min
-                .map_or_else(|| "never".into(), |m| format!("{m:6.0}m ({:.1}h)", m / 60.0));
+            let first = format!("{:>4.0}m/{:>3.0}m", sc.first_sign_min, sc.first_sign_min / 3.0);
+            let cons = sc.consequence_min.map_or_else(
+                || "never".into(),
+                |m| format!("{:>5.0}m/{:>4.0}m", m, m / 3.0),
+            );
             let _ = writeln!(
                 out,
-                "  {:<4} {:<30} {:>7.0}m   {:>12}  {}",
-                sc.id, sc.name, sc.first_sign_min, cons, sc.detail
+                "  {:<4} {:<30} {:>13} {:>16}  {}",
+                sc.id, sc.name, first, cons, sc.detail
             );
         }
     }

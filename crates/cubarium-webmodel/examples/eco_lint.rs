@@ -175,7 +175,15 @@ fn run_pacing(args: &[String]) {
         PacingSetting::FastSitting720x,
         PacingSetting::FastSitting720x.default_p_world(),
     );
-    let cmp = blueprint::render_pacing_comparison(&today, &r2, &r1, &r3, &today_bites);
+    let r4 = blueprint::audit_pacing(
+        PacingSetting::BioYear8h,
+        PacingSetting::BioYear8h.default_p_world(),
+    );
+    let r5 = blueprint::audit_pacing(
+        PacingSetting::BioYear6h,
+        PacingSetting::BioYear6h.default_p_world(),
+    );
+    let cmp = blueprint::render_pacing_comparison(&today, &r2, &r1, &r3, &r4, &r5, &today_bites);
     print!("{cmp}");
 
     if let Some(out_dir) = arg(args, "out=") {
@@ -191,11 +199,15 @@ fn run_pacing(args: &[String]) {
         write("p2-pure-120x.txt", &format_text(&r2));
         write("p1-balanced-360x.txt", &format_text(&r1));
         write("p3-fast-sitting-720x.txt", &format_text(&r3));
+        write("p4-bio-year-8h.txt", &format_text(&r4));
+        write("p5-bio-year-6h.txt", &format_text(&r5));
         eprintln!("Wrote 12-minute pacing reports to {}", dir.display());
     } else {
         println!("\n{}", format_text(&r2));
         println!("\n{}", format_text(&r1));
         println!("\n{}", format_text(&r3));
+        println!("\n{}", format_text(&r4));
+        println!("\n{}", format_text(&r5));
     }
 }
 
