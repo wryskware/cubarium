@@ -30,12 +30,11 @@ fn ramp(a: f64, sc: &SpeciesConfig) -> f64 {
 fn box_cells(c: &VoxelConfig, view: &cubarium_voxel::VoxelView<'_>, x: u32, y: u32, z: u32, sc: &SpeciesConfig, out: &mut Vec<usize>) {
     out.clear();
     let span = sc.rooting_depth.min(y + 1);
-    let r = i64::from(sc.rooting_radius);
-    for dz in -r..=r {
-        let zz = (i64::from(z) + dz).rem_euclid(i64::from(c.depth)) as u32;
+    let wrap = c.wrap();
+    for zz in wrap.z_span(z, sc.rooting_radius).iter() {
         for yy in y + 1 - span..=y {
-            for dx in -r..=r {
-                let xx = (i64::from(x) + dx).rem_euclid(i64::from(c.width));
+            for x in wrap.x_span(x, sc.rooting_radius).iter() {
+                let xx = i64::from(x);
                 let i = c.index(xx, yy, zz);
                 if view.material[i] == Material::Soil {
                     out.push(i);
@@ -90,29 +89,29 @@ fn budget(save: PathBuf) -> Result<()> {
     for sp in Species::ALL {
         let sc = fc.species(sp);
         println!("species {} depth {} radius {} transp {:e} wilt {} full {} cure_water {} resume {} cure_after_s {} alpha {} wood_max {} foliage_kg {} sla {}",
-            sp.name(), sc.rooting_depth, sc.rooting_radius, sc.transpiration_m3_per_s, sc.wilt_water, sc.full_water,
+            sp.name(), sc.rooting_depth, sc.rooting_radius, sc.transpiration_m_per_s, sc.wilt_water, sc.full_water,
             sc.cure_water, sc.cure_resume_water, sc.cure_after_s, sc.alpha, sc.wood_max, sc.foliage_kg_per_unit,
             sc.specific_leaf_area_m2_per_kg);
     }
     let fv = p.flora.view();
+    anyhow::ensure!(fv.field.cells().is_empty(), "this stand budget needs a stand-based save");
+    let (areas, _) = p.flora.transpiring_ground_m2(c);
     // Per soil cell: the draw at mu = 1, air = 1 (m3/s), by species: each stand's demand
     // spread evenly over its box (the drink's share is proportional to drinkable water,
     // even over a box of even fill).
-    // Index COUNT holds cured stands of every species: the drink draws for them too.
+    // Index COUNT keeps the dormant cohort visible even when it draws zero.
     let n = Species::COUNT + 1;
     let mut dens: FxHashMap<u32, Vec<f64>> = FxHashMap::default();
     let mut cells = Vec::new();
     let mut foliage = vec![Vec::new(); n];
     let mut stands_n = vec![0usize; n];
-    for s in fv.stands {
+    for (s, &area) in fv.stands.iter().zip(&areas) {
         let sc = fc.species(s.species);
-        let d = sc.transpiration_m3_per_s * s.foliage;
-        if d <= 0.0 {
-            continue;
-        }
+        let d = sc.transpiration_m_per_s * area;
         let slot = if s.cured { Species::COUNT } else { s.species.index() };
         stands_n[slot] += 1;
         foliage[slot].push(s.foliage);
+        if d <= 0.0 { continue; }
         box_cells(c, &view, s.site.x, s.site.y, s.site.z, sc, &mut cells);
         if cells.is_empty() {
             continue;
@@ -136,7 +135,7 @@ fn budget(save: PathBuf) -> Result<()> {
     let mut own_total = 0.0;
     let mut cap_total = 0.0;
     let mut neighbours = Vec::new();
-    for s in fv.stands {
+    for (s, &area) in fv.stands.iter().zip(&areas) {
         if s.species != Species::Springturf || s.cured {
             continue;
         }
@@ -153,7 +152,7 @@ fn budget(save: PathBuf) -> Result<()> {
                 }
             }
         }
-        let own = turf.transpiration_m3_per_s * s.foliage;
+        let own = turf.transpiration_m_per_s * area;
         let total: f64 = draw.iter().sum();
         // How many green turf stands share its box: stands whose sites lie within 2r+1.
         neighbours.push((draw[ti] / own.max(1e-30)) as f64);
@@ -222,7 +221,7 @@ fn budget(save: PathBuf) -> Result<()> {
     println!("draw on turf boxes at mu=1 air=1: total {:.4} m3/s; own {:.4}", total_draw, own_total);
     for k in 0..n {
         let name = if k < Species::COUNT { Species::ALL[k].name() } else { "CURED(all species)" };
-        if by_species[k] > 0.0 {
+        if by_species[k] > 0.0 || k == Species::COUNT {
             println!("  from {} {:.4} m3/s share {:.4}", name, by_species[k], by_species[k] / total_draw);
         }
     }
@@ -312,7 +311,7 @@ fn plot(save: PathBuf, start_hour: f64, game_hours: f64, foliage: f64, rows: u32
     let l0 = world.view().ledger.transpiration_out;
     let aq0 = world.config().aquifer_volume_for_head(world.aquifer_head_m());
     println!("plot {}x{} columns, soil rows 1..={rows}, seeded {seeded} turf, start {start_hour} h, foliage {foliage}, wood {wood:.4}, game hour {hour_s} s", w, d);
-    println!("tick game_h daylight plant_night green cured foliage_sum soil_above_wp_m3 root_rows_available transpired_m3 aquifer_gain_m3 free_m3 unaccounted_m3");
+    println!("tick game_h daylight plant_night green cured foliage_sum soil_above_wp_m3 root_rows_available transpired_m3 aquifer_gain_m3 free_m3 unaccounted_m3 median_box_available");
     for k in 0..=ticks {
         if k % every == 0 {
             let fv = flora.view();
@@ -324,9 +323,18 @@ fn plot(save: PathBuf, start_hour: f64, game_hours: f64, foliage: f64, rows: u32
             let tr = v.ledger.transpiration_out - l0;
             let aq = world.config().aquifer_volume_for_head(world.aquifer_head_m()) - aq0;
             let free: f64 = v.free.iter().sum::<f64>() * vol;
-            println!("{} {:.2} {:.2} {:.2} {} {} {:.3} {:.6} {:.4} {:.6} {:.6} {:.6} {:.2e}",
+            let mut cells = Vec::new();
+            let mut boxes = Vec::new();
+            for stand in fv.stands {
+                let site = stand.site;
+                box_cells(v.config, &v, site.x, site.y, site.z, &turf, &mut cells);
+                if !cells.is_empty() {
+                    boxes.push(cells.iter().map(|&i| (v.pore(i) - wp) / (fcap - wp)).sum::<f64>() / cells.len() as f64);
+                }
+            }
+            println!("{} {:.2} {:.2} {:.2} {} {} {:.3} {:.6} {:.4} {:.6} {:.6} {:.6} {:.2e} {:.5}",
                 k, k as f64 * DT / hour_s, world.life_daylight(), world.plant_night_scale(), green, cured, fol, s, a, tr, aq, free,
-                s0 - s - tr - aq - free);
+                s0 - s - tr - aq - free, pct(&mut boxes, 50));
         }
         if k < ticks {
             world.step();
