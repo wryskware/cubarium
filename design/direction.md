@@ -573,6 +573,13 @@ ambient piece stays a mode.
   its that its orthographic too". The LED cube and Tachyon panel keep the fixed renderer.
 - **Free camera look** (2026-10-19): smooth antialiased edges ("smooth is a lot better look than the
   pixel version"); falling water a soft sheet ("i guess C is okay. i dont love it").
+- **Free-camera render scale** (2026-12-02, leaning): Wrysk saw the six World 5 looks in
+  `art/gen/runs/aa-pick-2026-12-02/` side by side, moving and stopped. At 2560×1440 on the
+  RTX 3070, four samples took 52.9 ms, one sample with SMAA about 23.0 ms, and our full-size
+  temporal resolve 23.2 ms with either two or eight moving-history frames. At 67 % our resolve
+  took 16.2 ms and FSR took 18.9 ms against the 16.67 ms budget. On the recommendation to use
+  our resolve at 67 % with eight moving-history frames by default and offer full size in
+  Settings, Wrysk said "yah that scale sounds fine."
 - **Nothing pops** (2026-09-24, 10-10): "glowy things should never change brightness
   discontinuously"; every effect and every plant colour, tone or glow change eases on the frame
   clock.
