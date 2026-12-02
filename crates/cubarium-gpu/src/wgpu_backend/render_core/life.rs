@@ -1895,6 +1895,7 @@ impl Life {
                     let hidden = self.fine.as_ref().map_or(&[][..], |f| &f.hidden_plants[..]);
                     culled = cull.record(gpu, encoder, &ld, view.view_proj, &offsets, self.cord_reach, hidden).ok().flatten();
                     far_frame = far.filter(|_| culled.is_some()).map(|(frame, _)| (frame, far_cover.is_some_and(|s| s.fill)));
+                    if let Some(fc) = self.far.as_mut() { fc.drew = far_frame.is_some(); }
                 }
                 let list = cull.list().clone();
                 self.feed_groups(gpu, &ld, &list).map(|g| (g, ld))

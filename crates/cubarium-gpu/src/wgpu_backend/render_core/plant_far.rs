@@ -144,8 +144,10 @@ pub(crate) struct FarCover {
     clear_all: bool,
     gpu: Option<FarGpu>,
     pub(crate) stats: FarStats,
-    /// The counters of the last counted frame's far cull, kept for [`FarCover::counts`].
+    /// Whether the far cull counts its listed blocks this frame (counting frames).
     pub(crate) counting: bool,
+    /// Whether the last frame the plant pass drew used the far level.
+    pub(crate) drew: bool,
 }
 
 impl FarCover {
@@ -164,6 +166,7 @@ impl FarCover {
             gpu: None,
             stats: FarStats::default(),
             counting: false,
+            drew: false,
         }
     }
 
@@ -251,7 +254,7 @@ impl FarCover {
             return;
         }
         let g = self.gpu.as_mut().expect("far level on the GPU");
-        let cap = pages.next_power_of_two().max(64);
+        let cap = (pages + pages / 4).max(64);
         let entries = u64::from(cap) * PAGE_ENTRIES;
         let words = STORE + entries * ENTRY_WORDS + entries * LIST_PER_ENTRY;
         let far = storage(gpu, "plant far blocks", words * 4, wgpu::BufferUsages::empty());

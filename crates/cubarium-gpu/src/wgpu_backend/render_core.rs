@@ -2279,7 +2279,7 @@ impl RenderCore {
             None => [0; super::work_count::WorkCounter::SLOTS],
         };
         let p = self.life.work_counts(gpu)?;
-        let far = match &self.life.far { Some(f) if f.counting => f.counts(gpu)?, _ => [0; 8] };
+        let far = match &self.life.far { Some(f) if f.counting && f.drew => f.counts(gpu)?, _ => [0; 8] };
         let laps = self.mesh.as_ref().map_or((0, 0), |m| m.last_laps);
         let mut life = self.life.last_draws;
         life.plant_cells += p[12];
@@ -2316,7 +2316,7 @@ impl RenderCore {
             listed_texels: m[18],
             plant_frags: p[0],
             plant_census_cells: p[44..56].try_into().unwrap(),
-            plant_census_fragments: p[32..44].try_into().unwrap(),
+            plant_census_fragments: p[60..72].try_into().unwrap(),
             plant_certified_fragments: p[56],
             plant_statistics: self.life.visibility_statistics(gpu)?,
             plant_neighbour_frags: p[8],

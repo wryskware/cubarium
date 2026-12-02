@@ -347,7 +347,8 @@ fn countPlantCells(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_wo
 fn rcPlantVisCount(in: PlantV) -> CountedPlant {
     rcSetup();
     plantTally(PL_N_FRAGS, 1u);
-    plantTally(32u + censusBin(in.vId >> 3u), 1u);
+    // FAR-COVER-2: from slot 60 (32..34 are the figure counters': they overwrote these bins).
+    plantTally(60u + censusBin(in.vId >> 3u), 1u);
     plantTally(56u, in.certified);
     // This measures adjacency at rest, including holed and sheared neighbours.
     // The composed volume holds one winner per voxel, not every plant instance.

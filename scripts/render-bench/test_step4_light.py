@@ -54,6 +54,14 @@ class Arms(unittest.TestCase):
                          (config, (*flags, "--indexed-plant-quads"), settle))
         self.assertNotIn("one_sample_map_indexed", bench.DEFAULT_ARMS)
 
+    def test_far_arms_add_only_the_far_switch_to_the_quality_arm(self):
+        config, flags, settle = bench.ARMS["taa_quality_map"]
+        for px in ("1.5", "2", "3"):
+            self.assertEqual(bench.ARMS[f"taa_quality_map_far{px}"], (config, (*flags, "--far-cover", px), settle))
+            self.assertEqual(bench.ARMS[f"taa_quality_map_indexed_far{px}"],
+                             (config, (*flags, "--indexed-plant-quads", "--far-cover", px), settle))
+            self.assertNotIn(f"taa_quality_map_far{px}", bench.DEFAULT_ARMS)
+
     def test_temporal_arms_preserve_the_reference_and_select_the_expected_sun(self):
         import tomllib
         names = ('one_sample', 'taa')

@@ -87,6 +87,14 @@ ARMS = {
     **{f"taa_{name}_map": ({**PLANTS_1X, "light": (f"taa_render_ratio = {ratio}",)},
         (*DEFAULT_FLAGS, "--taa", "--shadow", "map_all_cached_filtered"), 90)
        for name, ratio in (("quality", 1.5), ("performance", 2.0))},
+    # FAR-COVER-2: the far level of the plant cells on the quality arm, at handovers of 1.5, 2
+    # and 3 render pixels of a voxel's edge, with and without indexed quad corners.
+    **{f"taa_quality_map{quads}{far}": ({**PLANTS_1X, "light": ("taa_render_ratio = 1.5",)},
+        (*DEFAULT_FLAGS, "--taa", "--shadow", "map_all_cached_filtered", *quad_flags, *far_flags), 90)
+       for quads, quad_flags in (("", ()), ("_indexed", ("--indexed-plant-quads",)))
+       for far, far_flags in (("", ()), ("_far1.5", ("--far-cover", "1.5")), ("_far2", ("--far-cover", "2")),
+                              ("_far3", ("--far-cover", "3")))
+       if quads or far},
     "one_sample": (PLANTS_1X, (*DEFAULT_FLAGS, "--one-sample"), 60),
     "one_sample_map_indexed": (PLANTS_1X, (*DEFAULT_FLAGS, "--one-sample", "--shadow", "map_all_cached_filtered", "--indexed-plant-quads"), 90),
     "one_sample_map": (PLANTS_1X, (*DEFAULT_FLAGS, "--one-sample", "--shadow", "map_all_cached_filtered"), 90),

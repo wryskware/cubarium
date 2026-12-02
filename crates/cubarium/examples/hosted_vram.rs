@@ -33,6 +33,8 @@ mod shadow;
 mod temporal;
 #[path = "hosted_capture/plant_quads.rs"]
 mod plant_quads;
+#[path = "hosted_capture/far_cover.rs"]
+mod far_cover;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -101,6 +103,26 @@ struct Args {
     /// Count four fixed quarter turns of the benchmark orbit on one paused feed.
     #[arg(long)]
     plant_orbit_count: bool,
+    /// FAR-COVER-2: the orbit count's arms (and the far capture's): `cells`, `indexed`,
+    /// `far<PX>` with `-indexed`, `-fill`, `-band<B>` (e.g. `far2-indexed`, `far1.5-band0`).
+    #[arg(long, value_delimiter = ',', default_value = "cells,indexed")]
+    orbit_arms: Vec<String>,
+    /// FAR-COVER-2: the far level of the plant cells at this handover (render pixels of a
+    /// voxel's edge), from the install on (`--far-band`, `--far-fill`, `--far-budget`).
+    #[arg(long)]
+    far_cover: Option<f32>,
+    #[arg(long, default_value_t = 0.5)]
+    far_band: f32,
+    #[arg(long)]
+    far_fill: bool,
+    #[arg(long, default_value_t = 256)]
+    far_budget: u32,
+    /// FAR-COVER-2: stills, crops and picks of `--orbit-arms` at the supplied camera poses.
+    #[arg(long, requires = "cameras")]
+    far_capture: Option<PathBuf>,
+    /// With `--far-capture`: the far orbit film of the arms in place of the stills.
+    #[arg(long)]
+    far_film: bool,
     /// Paired cell / indexed-cell stills at the supplied camera poses.
     #[arg(long, requires = "cameras")]
     plant_capture: Option<PathBuf>,
@@ -150,6 +172,8 @@ fn counts_json(c: &cubarium_gpu::wgpu_backend::render_core::WorkCounts) -> serde
         "probes_lost": c.probes_lost, "probes_reused": c.probes_reused, "jobs": c.jobs, "extra_suns": c.extra_suns,
         "plant_statistics": c.plant_statistics, "plant_census_cells": c.plant_census_cells,
         "plant_census_fragments": c.plant_census_fragments, "plant_certified_fragments": c.plant_certified_fragments,
+        "far_blocks": c.far_blocks, "far_overflow": c.far_overflow, "far_blocks_by_px": c.far_blocks_by_px,
+        "far_voxels": c.far_voxels, "far_frags": c.far_frags, "far_written": c.far_written, "far_filled": c.far_filled,
         "plant_frags": c.plant_frags, "plant_written": c.plant_written, "plant_pixels": c.plant_pixels,
         "plant_neighbour_frags": c.plant_neighbour_frags, "plant_terrain_frags": c.plant_terrain_frags,
         "plant_depth_writes": c.plant_depth_writes, "plant_write_limit_samples": c.plant_write_limit_samples,
@@ -419,6 +443,29 @@ fn replay(live: &mut Live, root: &Path, zoom: &str, fine: bool) -> Result<()> {
     Ok(())
 }
 
+/// FAR-COVER-2: an orbit arm by name: whether it indexes quad corners, and its far level.
+fn orbit_arm(name: &str, base: cubarium_gpu::wgpu_backend::render_core::life::plant_far::FarSettings)
+    -> Result<(bool, Option<cubarium_gpu::wgpu_backend::render_core::life::plant_far::FarSettings>)> {
+    let mut parts = name.split('-');
+    let head = parts.next().unwrap_or_default();
+    let (mut indexed, mut far) = match head {
+        "cells" => (false, None),
+        "indexed" => (true, None),
+        h if h.starts_with("far") => (false, Some(cubarium_gpu::wgpu_backend::render_core::life::plant_far::FarSettings {
+            px: h[3..].parse().with_context(|| format!("arm {name}: far<PX>"))?, ..base })),
+        _ => anyhow::bail!("unknown orbit arm {name}"),
+    };
+    for p in parts {
+        match (p, far.as_mut()) {
+            ("indexed", _) => indexed = true,
+            ("fill", Some(f)) => f.fill = true,
+            (b, Some(f)) if b.starts_with("band") => f.band = b[4..].parse().with_context(|| format!("arm {name}: band<B>"))?,
+            _ => anyhow::bail!("unknown orbit arm part {p} in {name}"),
+        }
+    }
+    Ok((indexed, far))
+}
+
 fn main() -> Result<()> {
     let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let args = Args::parse();
@@ -479,6 +526,11 @@ fn main() -> Result<()> {
         });
     }
     if args.indexed_plant_quads { live.host.free_edit_look(|l| l.indexed_plant_quads = true); }
+    let far_base = cubarium_gpu::wgpu_backend::render_core::life::plant_far::FarSettings {
+        px: args.far_cover.unwrap_or(2.0), band: args.far_band, fill: args.far_fill, budget: args.far_budget,
+    };
+    if args.far_cover.is_some() { live.host.free_edit_look(|l| l.far_cover = Some(far_base)); }
+    let orbit_arms = args.orbit_arms.iter().map(|a| orbit_arm(a, far_base)).collect::<Result<Vec<_>>>()?;
     if args.taa { live.host.free_enable_temporal(); }
     match args.sun.as_str() {
         "app" => {}
@@ -504,18 +556,38 @@ fn main() -> Result<()> {
     if let Some(dir) = &args.plant_capture {
         plant_quads::capture(&mut live, dir, args.cameras.as_ref().unwrap(), args.plant_film)?;
     }
+    if let Some(dir) = &args.far_capture {
+        let arms: Vec<far_cover::Arm> = args.orbit_arms.iter().zip(&orbit_arms).map(|(n, a)| (n.clone(), a.1)).collect();
+        far_cover::capture(&mut live, dir, args.cameras.as_ref().unwrap(), &arms, args.far_film)?;
+    }
     if args.plant_orbit_count {
         let cam = live.host.free_camera().context("no benchmark camera")?;
         live.host.with_frozen_free_view(cam, size, |gpu, renderer, core, look| {
+            // FAR-COVER-2: the far level built through before any arm is counted.
+            if let Some(far) = orbit_arms.iter().find_map(|a| a.1) {
+                let mode = cubarium_gpu::wgpu_backend::render_core::CoreLook { far_cover: Some(far), ..look };
+                let mut n = 0;
+                while core.far_cover_waiting() > 0 && n < 400 {
+                    core.render(gpu, renderer, &cam.view(size), mode, size)?;
+                    n += 1;
+                }
+                anyhow::ensure!(core.far_cover_waiting() == 0, "the far level still has bricks to build");
+                eprintln!("hosted_vram: far level built after {n} more frames");
+            }
             core.set_counting(gpu, true);
             let result = (|| -> Result<()> {
                 for angle in [0.0, 90.0, 180.0, 270.0] {
                     let mut pose = cam;
                     pose.yaw_deg += angle;
-                    for indexed in [false, true] {
-                        let mode = cubarium_gpu::wgpu_backend::render_core::CoreLook { indexed_plant_quads: indexed, ..look };
+                    for (name, (indexed, far)) in args.orbit_arms.iter().zip(&orbit_arms) {
+                        let mode = cubarium_gpu::wgpu_backend::render_core::CoreLook { indexed_plant_quads: *indexed, far_cover: *far, ..look };
                         core.render(gpu, renderer, &pose.view(size), mode, size)?;
-                        println!("PLANT_ORBIT {}", json!({"yaw": pose.yaw_deg, "indexed": indexed, "counts": counts_json(&core.work_counts(gpu)?)}));
+                        let stats = core.far_cover_stats().map(|s| json!({"frames": s.frames, "built": s.built, "built_last": s.built_last,
+                            "built_max": s.built_max, "waiting": s.waiting, "changed": s.changed, "restarts": s.restarts,
+                            "pages": s.pages, "bytes": s.bytes}));
+                        println!("PLANT_ORBIT {}", json!({"yaw": pose.yaw_deg, "arm": name, "indexed": indexed,
+                            "far": far.map(|f| json!({"px": f.px, "band": f.band, "fill": f.fill})),
+                            "counts": counts_json(&core.work_counts(gpu)?), "far_stats": stats}));
                     }
                 }
                 Ok(())
