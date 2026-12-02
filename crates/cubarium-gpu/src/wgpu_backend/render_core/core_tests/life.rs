@@ -547,6 +547,62 @@ fn vine_figure_occlusion(base: CoreLook) {
     rig.no_errors();
 }
 
+/// A figure passes across a fine vine quad with open air behind both. The
+/// uncovered reference proves that supporting rock cannot satisfy the depth test.
+#[test]
+fn animal_crosses_fine_vine_depth_in_both_directions() {
+    use crate::voxel::{PART_CROWN_HEART, ROLE_VINE_MARK};
+    use crate::wgpu_backend::render_core::vine::CopyDraw;
+    let Some(mut rig) = life_rig(false) else { return };
+    one_cell_model(&mut rig);
+    let mut scene = Scene::empty();
+    scene.part(11, 5, 6, PART_CROWN_HEART);
+    let blue = [0.1, 0.2, 0.7];
+    rig.load_style(&scene, VoxelStyle::new(blue, blue, blue).with_role(ROLE_VINE_MARK));
+    let mut core = rig.core();
+    core.sync_meshes(&rig.gpu, &rig.r, &scene.cells).unwrap();
+    let view = CoreCamera::orthographic([11.5,5.5,6.5], 0., 0., 4.).view(PIC);
+    let fine = || CopyDraw {
+        origin: [8,0,0], lap: (0,0), ranges: None, weight_b: 0.,
+        layers: [Some(std::sync::Arc::new(vec![[26 | 42 << 6 | 52 << 12 | 2 << 21 | 2 << 23, 0]])), None],
+    };
+    for samples in [1,4] {
+        let look = CoreLook { primary: Primary::Mesh { samples }, water: false, haze: false,
+            stamped: true, ..life() };
+        rig.r.set_figures(FigureFrame::default());
+        core.set_vine_draws(&rig.gpu, vec![fine()]);
+        core.set_counting(&rig.gpu, true);
+        let wall = rig.shot(&mut core, &view, look);
+        assert!(core.work_counts(&rig.gpu).unwrap().fine_vine_pixels > 0);
+        let covered: Vec<_> = (0..wall.surface.len()).filter(|&p|
+            kind(wall.surface[p]) == 2 && wall.surface[p][0] == cell(11,5,6)).collect();
+        assert!(covered.len() > 4);
+        for (z, expected) in [(5., 3), (8., 2), (5., 3)] {
+            rig.r.set_figures(FigureFrame {
+                figures: vec![figure(7, tile([11.5, 5.0, z], 0), None, 0.)],
+                palette: palette(&[[0.7,0.1,0.03]]), ..Default::default()
+            });
+            let draw = rig.shot(&mut core, &view, look);
+            assert!(covered.iter().all(|&p| kind(draw.surface[p]) == expected),
+                "figure at z={z}, samples={samples}");
+        }
+        // Leave the old mesh installed while removing the plain mark. The same
+        // rear figure now shows through its old pixels on this very draw.
+        rig.r.set_figures(FigureFrame {
+            figures: vec![figure(7, tile([11.5, 5.0, 8.], 0), None, 0.)],
+            palette: palette(&[[0.7,0.1,0.03]]), ..Default::default()
+        });
+        rig.load_style(&Scene::empty(), VoxelStyle::new(blue,blue,blue).with_role(ROLE_VINE_MARK));
+        core.sync_meshes(&rig.gpu, &rig.r, &Scene::empty().cells).unwrap();
+        let gone = rig.shot(&mut core, &view, look);
+        assert_eq!(core.work_counts(&rig.gpu).unwrap().fine_vine_pixels, 0);
+        assert!(covered.iter().all(|&p| kind(gone.surface[p]) == 3));
+        rig.load_style(&scene, VoxelStyle::new(blue,blue,blue).with_role(ROLE_VINE_MARK));
+        core.sync_meshes(&rig.gpu, &rig.r, &scene.cells).unwrap();
+    }
+    rig.no_errors();
+}
+
 /// The final colour (rgba16f, linear, before the sky passes), a pixel at a time.
 fn final_colour(gpu: &Gpu, core: &RenderCore) -> Vec<[f32; 4]> {
     let f16 = |b: u16| -> f32 {
