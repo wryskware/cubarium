@@ -86,7 +86,7 @@ fn far_blocks_take_over_below_the_handover_and_cells_above_it() {
         let settings = far(handover, 64);
         build(&mut audit, &view, settings, 8);
         // Every lap the view sees draws the stand once: its cell, or its block.
-        shot(&mut audit, &view, None);
+        let cells_frame = shot(&mut audit, &view, None);
         let laps: u32 = audit.core.work_counts(&audit.rig.gpu).unwrap().plant_census_cells.iter().sum();
         assert!(laps > 0);
         let frame = shot(&mut audit, &view, Some(settings));
@@ -99,7 +99,9 @@ fn far_blocks_take_over_below_the_handover_and_cells_above_it() {
         } else {
             assert_eq!((counts.far_blocks, cells), (0, laps), "{label}: the cell itself");
         }
-        assert!(frame.picked(0), "{label}: the stand is picked either way");
+        // A pixel names a plant where it is at least half plant: as the cells did.
+        assert_eq!(frame.picked(0), cells_frame.picked(0), "{label}: the stand is picked as the cells picked it");
+        assert_eq!(picks(&frame), picks(&cells_frame), "{label}: every pixel picks what the cells' picked");
     }
     audit.finish();
 }
