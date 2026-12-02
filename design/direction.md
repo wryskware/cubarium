@@ -745,6 +745,15 @@ ambient piece stays a mode.
 
 ## Ideas not decided
 
+- **Running the world at 3x** (2026-12-02, a leaning and a request for suggestions, nothing decided): "at
+  some point we are going to want to be able to run the world at 3x. im pretty sure the only way we can
+  get there is if we start cutting some stuff from the simulation. if theres more optimization to be
+  found, sure, but i think we've already got all of the low hanging fruit." Asked for suggestions that
+  change "the amount that we need to compute each tick? or even find a way to do fewer ticks. or maybe
+  like its possible to run 5hz ticks and fidelity is not hugely affected. or maybe we decouple more
+  things from a global world tick like we did with plant and water updates. so movement is still fluid
+  but some other systems have more relaxed timing." What may be cut is not chosen. Study (evidence, not
+  a decision): `design/7_Research/sim-3x-structural-2026-12-02.md`, on branch `sim-3x-study` until merged.
 - **Colonist party mode** (2026-10-26, "for much later"): "one of them can DJ and they have a party with a
   bunch of cool LED lights (we do the lighting to animate it too) and music and dancing, and like even the
   animals can get involved if theyre on friendly terms with the colonists. like loftstriders wander over and
