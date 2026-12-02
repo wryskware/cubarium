@@ -155,7 +155,7 @@ ARM_ENV.update({f"fw_{probe}": {"CUBARIUM_FIGURE_WHY": probe} for probe in FIGUR
 ARMS.update({arm: ({}, DEFAULT_FLAGS, 60) for arm in ARM_ENV})
 # Each intervention starts at the merged one-sample shader. The fixed bias keeps the
 # four taps and the current map contents. Only terrain shade uses these study switches.
-for probe in ("merged", "no_vine_depth", "figure_walk", "fixed_bias", "no_footprint"):
+for probe in ("merged", "no_vine_depth", "figure_walk", "masked_inline", "fixed_bias", "no_footprint"):
     arm = f"one_sample_map_{probe}"
     ARMS[arm] = ARMS["one_sample_map"]
     ARM_ENV[arm] = {"CUBARIUM_SHADE_COST": probe}

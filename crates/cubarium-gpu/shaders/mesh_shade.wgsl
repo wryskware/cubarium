@@ -100,6 +100,7 @@ fn msShade(h: MsHit, v: vec4<u32>, f: RcFace, d: vec3<f32>) -> Shade {
 
 const MS_MAX = 8;
 const MS_MASK_VINE_DEPTH = false;
+const MS_COMPACT_VINES = false;
 @group(2) @binding(42) var<uniform> msFigureTiles: array<vec4<u32>, 256>;
 fn msFigureTile(p: vec2<u32>) -> bool {
     let grid = vec2(256u, 128u);
@@ -604,6 +605,14 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (h.kind == KIND_STAMPED && rcVineMark(v)) {
             if (MS_DEFER_VINE_DEPTH) {
                 figureDepth = -SKY_DEPTH;
+            } else if (MS_COMPACT_VINES) {
+                if (msFigureTile(gid.xy)) {
+                    // One sample has no extra texels. Its idle list has room for
+                    // every pixel; save the ordinary depth bits with the request.
+                    let i = msReservePixel();
+                    msList.px[2u * i] = gid.y * size.x + gid.x;
+                    msList.px[2u * i + 1u] = bitcast<u32>(depth);
+                }
             } else if (!MS_SKIP_VINE_DEPTH && (!MS_MASK_VINE_DEPTH || msFigureTile(vec2<u32>(p)))) {
                 figureDepth = rcBehindVine(vec2<f32>(p) + 0.5);
                 msTally(MS_N_VINE_WALKS, 1u);
@@ -656,14 +665,19 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (listed && !band) { msListPixel(p, pixel, g.n, word, vec4(0.0)); }
 }
 
-// List a pixel for the extra pass with its shared-light sum and blend weight (`msStash`).
-fn msListPixel(p: vec2<i32>, pixel: u32, n: i32, word: u32, stash: vec4<f32>) {
+fn msReservePixel() -> u32 {
     let i = atomicAdd(&msList.head.count, 1u);
     if (i % 64u == 0u) {
         let grow = msDispatchGrow(i / 64u, i / 64u + 1u);
         atomicAdd(&msList.head.groups, grow.x);
         atomicAdd(&msList.head.y, grow.y);
     }
+    return i;
+}
+
+// List a pixel for the extra pass with its shared-light sum and blend weight (`msStash`).
+fn msListPixel(p: vec2<i32>, pixel: u32, n: i32, word: u32, stash: vec4<f32>) {
+    let i = msReservePixel();
     var entry = u32(p.x) | (u32(p.y) << 16u);
     if (n == 8) { entry = pixel | ((word >> 11u) << 28u); }
     msList.px[i] = entry;
@@ -1004,6 +1018,20 @@ fn extra(@builtin(global_invocation_id) gid: vec3<u32>) {
     rcSetup();
     let li = msListIndex(gid);
     if (li >= refineList.args.w) { return; }
+    if (MS_COMPACT_VINES) {
+        let pixel = refineList.px[2u * li];
+        let width = rcSize().x;
+        let p = vec2<i32>(vec2(pixel % width, pixel / width));
+        let depth = bitcast<f32>(refineList.px[2u * li + 1u]);
+        let blocker = rcBehindVine(vec2<f32>(p) + 0.5);
+        textureStore(outDepth, p, vec4(depth, blocker, 0.0, 0.0));
+        msTally(MS_N_VINE_WALKS, 1u);
+        if (RC_COUNT_SHADE_READS) {
+            msTally(MS_N_VINE_STEPS, RC_STEPS);
+            msTally(MS_N_WALK_READS, RC_WALK_READS);
+        }
+        return;
+    }
     let packed = refineList.px[li];
     let p = msListedPixel(packed, rcSize().x);
     let size = vec2<i32>(rcSize());

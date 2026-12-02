@@ -1279,20 +1279,26 @@ pub(super) fn enable_shade_read_counts(source: String) -> String {
     }
 }
 
+fn shade_cost() -> &'static str {
+    static MODE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    MODE.get_or_init(|| std::env::var("CUBARIUM_SHADE_COST").unwrap_or_default())
+}
+
 pub(super) fn masked_vines() -> bool {
-    std::env::var("CUBARIUM_SHADE_COST").unwrap_or_default().is_empty()
+    matches!(shade_cost(), "" | "masked_inline")
 }
 
 pub(super) fn figure_walk() -> bool {
-    std::env::var("CUBARIUM_SHADE_COST").as_deref() == Ok("figure_walk")
+    shade_cost() == "figure_walk"
 }
 
 /// The shade source for a one-sample visibility image (a plain texture), the terrain's and the
 /// water's.
 pub(crate) fn one_sample(ms_source: &str) -> String {
-    let probe = std::env::var("CUBARIUM_SHADE_COST").unwrap_or_default();
-    let switch = match probe.as_str() {
-        "" => Some("MS_MASK_VINE_DEPTH"),
+    let probe = shade_cost();
+    let switch = match probe {
+        "" => Some("MS_COMPACT_VINES"),
+        "masked_inline" => Some("MS_MASK_VINE_DEPTH"),
         "figure_walk" => Some("MS_DEFER_VINE_DEPTH"),
         "merged" => None,
         "no_vine_depth" => Some("MS_SKIP_VINE_DEPTH"),
@@ -1438,6 +1444,7 @@ impl MeshPipelines {
         });
         let extra_layouts = [false, true].map(|ms| {
             layout(gpu, "mesh extra", &[
+                entry(1, storage(F::Rg32Float), cs),
                 entry(4, wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Storage { read_only: true },
                     has_dynamic_offset: false,
@@ -2966,6 +2973,7 @@ impl MeshCore {
         let px = u64::from(size.0) * u64::from(size.1);
         let jobs = extra_jobs(gpu, size, samples, self.floor_room_cap, self.traced_water, job_room::cap(px));
         let mut extra: Vec<(u32, wgpu::BindingResource<'_>)> = vec![
+            (1, tv(&depth_out)),
             (4, list.as_entire_binding()),
             (5, tv(&final_)),
             (6, tv(&colour)),
@@ -3256,7 +3264,12 @@ impl MeshCore {
         stamp(encoder, 2);
         // FAR-512: the extra pass's shades within the cap planned, then shaded a texel a
         // thread; `extra` takes them (or, split off, shades them all itself as before).
-        if self.split_extra {
+        if self.split_extra && samples == 1 && shade_cost().is_empty() {
+            // This sample count has no extra texels. Its list feeds only the
+            // blocker queries, directly in the existing extra dispatch.
+            stamp(encoder, 6);
+            stamp(encoder, 7);
+        } else if self.split_extra {
             gpu.queue.write_buffer(&g.jobs.jobs, 0, bytemuck::cast_slice(&[0u32, 0, 1, 0]));
             for (label, pipe, args) in [("mesh extra plan", plan, g.list), ("mesh extra jobs", job, &g.jobs.args)] {
                 if label == "mesh extra jobs" {
@@ -3498,7 +3511,7 @@ impl MeshCore {
         self.last_laps = (self.cull.out.laps.len() as u32, self.cull.out.glyph_laps.len() as u32);
         self.motion_passes += u64::from(groups.motion_group.is_some());
         self.encode(gpu, encoder, &prep, samples, true, size, world, cam_group, groups, stamp);
-        if self.split_extra {
+        if self.split_extra && !(samples == 1 && shade_cost().is_empty()) {
             self.job_counts.read(encoder, &a.jobs.jobs);
         }
         Ok(prep.draws)
@@ -3582,6 +3595,7 @@ impl MeshCore {
         jobs: &ExtraJobs,
     ) -> wgpu::BindGroup {
         let mut extra: Vec<(u32, wgpu::BindingResource<'_>)> = vec![
+            (1, wgpu::BindingResource::TextureView(out.depth)),
             (4, list.as_entire_binding()),
             (5, wgpu::BindingResource::TextureView(out.final_)),
             (6, wgpu::BindingResource::TextureView(out.centre)),
