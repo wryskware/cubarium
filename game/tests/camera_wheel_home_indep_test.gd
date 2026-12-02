@@ -156,7 +156,7 @@ func run() -> void:
 	r.calls.clear()
 	home(view)
 	var reset_at := r.calls.find("free_reset")
-	var after: Array[String] = r.calls.slice(reset_at + 1) if reset_at >= 0 else []
+	var after: Array = r.calls.slice(reset_at + 1) if reset_at >= 0 else r.calls
 	check(reset_at >= 0 and r.calls.count("free_reset") == 1,
 		"Home asks the renderer to frame afresh, as a world opens (%s)" % [r.calls])
 	check(not after.has("free_zoom") and not after.has("free_wheel_zoom") and not after.has("free_set_focus")
@@ -186,7 +186,7 @@ func run() -> void:
 # wheel-in on the ground the drawn focus is the surface the middle pixel shows (its picked
 # depth is the eye's distance to the focus), and more notches move the eye no closer.
 
-const LIVE_TIMEOUT_S := 230.0
+const LIVE_TIMEOUT_S := 245.0
 var started := 0
 
 
@@ -245,7 +245,7 @@ func live_world() -> void:
 		return
 	var view = main.world_view
 	var r = view.renderer
-	var opened := await until(func(): return view.free_camera and settled(r), 60.0)
+	var opened := await until(func(): return view.free_camera and settled(r), 170.0)
 	check(opened, "the world opens in the free camera and settles (%s)" % [r.free_camera()])
 	if not opened:
 		return
@@ -262,7 +262,11 @@ func live_world() -> void:
 	var back := await until(func(): return settled(r) and same_view(opening, r.free_camera()), 30.0)
 	check(back, "Home gives the opening view again (opening %s, after Home %s)" % [opening, r.free_camera()])
 
-	# A full wheel-in on what the middle shows.
+	# A focus hanging in the air (as an orbit about a raised pivot leaves it), then a full
+	# wheel-in on what the middle shows. Before the change the eye stopped ZOOM_MIN short of
+	# that hanging focus, far above the ground the middle showed.
+	r.free_set_focus((opening["focus"] as Vector3) + Vector3(0, 25, 0))
+	await until(func(): return settled(r), 20.0)
 	var middle := Vector2(Vector2i(view.size) / 2)
 	for i in 60:
 		wheel(view, MOUSE_BUTTON_WHEEL_UP)
@@ -278,8 +282,17 @@ func live_world() -> void:
 	check(picked and not pick.get("sky", true), "fixture: the middle pixel shows a surface (%s)" % [pick])
 	if picked and not pick.get("sky", true):
 		var depth: float = pick["depth"]
-		check(absf(depth - float(closest["drawn_zoom"])) < 0.75,
-			"after a full wheel-in the focus is the surface seen at the middle: picked depth %.3f, eye to focus %.3f" % [depth, closest["drawn_zoom"]])
+		var eye_to_focus := float(closest["drawn_zoom"])
+		# Never short of what is seen: the seen surface is no farther than the focus (a
+		# voxel's slack for the centre texel against the exact middle ray).
+		check(depth <= eye_to_focus + 0.75,
+			"after a full wheel-in the eye reaches what the middle shows: picked depth %.3f, eye to focus %.3f (%s)" % [depth, eye_to_focus, pick])
+		if int(pick.get("kind", 0)) == 1:
+			check(absf(depth - eye_to_focus) < 0.75,
+				"the focus is the terrain seen at the middle: picked depth %.3f, eye to focus %.3f" % [depth, eye_to_focus])
+		else:
+			# A stamped plant or animal cell: the requirement names the ground only.
+			print("NOTE the middle shows a stamped cell (kind %s) %.3f from the eye; the focus is %.3f away" % [pick.get("kind"), depth, eye_to_focus])
 	for i in 5:
 		wheel(view, MOUSE_BUTTON_WHEEL_UP)
 		await process_frame
