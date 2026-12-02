@@ -1170,14 +1170,16 @@ impl FreeFit {
         self.faults += 1;
         if self.episode.is_none() {
             self.episode = Some(now);
-            self.notes.push(format!(
+            // One line: wgpu's error text spans several ("Caused by:", the call and label).
+            let line = format!(
                 "cubarium video memory: a free-camera frame at {}x{} failed (step {}, {}): {fault}; {}",
                 drawn.0,
                 drawn.1,
                 self.drawing() + 1,
                 self.describe(self.drawing(), drawn),
                 detail()
-            ));
+            );
+            self.notes.push(line.split_whitespace().collect::<Vec<_>>().join(" "));
         }
         let px = Self::pixels(drawn);
         if let Some(up) = self.attempt.take() {
@@ -2220,6 +2222,24 @@ mod tests {
         fit.drew(t);
         let back = fit.take_notes();
         assert!(back.len() == 1 && back[0].contains("full quality again"), "{back:?}");
+    }
+
+    /// VRAM-FIT: the first fault's log entry is one line, though wgpu's error text (and so the
+    /// fault's) spans several; the call and label in it are kept.
+    #[test]
+    fn the_first_fault_is_logged_on_one_line() {
+        let t0 = Instant::now();
+        let mut fit = FreeFit::default();
+        let asked = (100, 100);
+        fit.plan(asked, 2, t0, |_| true);
+        let fault = cubarium_gpu::wgpu_backend::memory::GpuFault::Validation(
+            "Validation Error\n\nCaused by:\n  In Device::create_texture, label = 'core colour'\n    Not enough memory left".into(),
+        );
+        fit.failed(asked, &fault, t0, || "the app's VRAM 5 MiB;\nthe card 1 MiB free".to_string());
+        let notes = fit.take_notes();
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(!notes[0].contains('\n') && !notes[0].contains('\r'), "{:?}", notes[0]);
+        assert!(notes[0].contains("label = 'core colour'") && notes[0].contains("the card 1 MiB free"), "{:?}", notes[0]);
     }
 
     /// VRAM-FIT: the notice follows the step earned (a try in flight does not change it).

@@ -36,6 +36,10 @@ mod rb_untangle;
 #[path = "hosted_frame_rb3_independent_tests.rs"]
 mod rb3_gpu;
 
+/// VRAM-FIT: the presenter's fit when allocations fail for a while, end to end.
+#[path = "hosted_fit_tests.rs"]
+mod fit;
+
 /// STEP4-MEASURE-TESTS: the presenter's one counted frame.
 #[path = "hosted_count_tests.rs"]
 mod count;
