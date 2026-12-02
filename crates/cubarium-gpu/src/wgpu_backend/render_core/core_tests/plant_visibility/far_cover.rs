@@ -74,6 +74,43 @@ fn brick_of([x, y, z]: [u32; 3]) -> u32 {
     x / 8 + bw * (y / 8 + bh * (z / 8))
 }
 
+#[cfg(feature = "gpu-counters")]
+#[test]
+fn a_warmed_core_creates_no_pipelines_when_render_switches_change() {
+    use crate::wgpu_backend::render_core::{Primary, image_aa::ImageAa};
+    let mut audit = Audit::new().expect("GPU for the warm pipeline counters");
+    let (feed, _) = feed_of(&mut audit, &[[20, 8, 10]]);
+    let gpu = &audit.rig.gpu;
+    let counts = || {
+        let hal = gpu.device.get_internal_counters().hal;
+        (hal.render_pipelines.read(), hal.compute_pipelines.read(), hal.shader_modules.read())
+    };
+    let before = counts();
+    assert!(before.0 > 0 && before.1 > 0);
+    let view = parallel(FOCUS, false, 1.0);
+    let far = Some(far(2.0, 1));
+    for (mode, indexed, counted, size, far) in [
+        (ImageAa::Off, true, false, PIC, None),
+        (ImageAa::Fxaa, false, false, PIC, far),
+        (ImageAa::Smaa, true, true, PIC, far),
+        (ImageAa::SmaaSurface, true, false, (PIC.0 - 1, PIC.1), far),
+    ] {
+        let look = CoreLook {
+            primary: Primary::Mesh { samples: if mode == ImageAa::Off { 4 } else { 1 } },
+            temporal: (mode == ImageAa::Smaa).then_some(super::super::temporal::SETTINGS),
+            image_aa: mode,
+            indexed_plant_quads: indexed,
+            water: true,
+            ..look(far)
+        };
+        audit.core.sync_shadow_feed(&feed, look);
+        audit.core.set_counting(gpu, counted);
+        audit.core.render(gpu, &audit.rig.r, &view, look, size).unwrap();
+        assert_eq!(counts(), before, "{mode:?}, indexed {indexed}, counted {counted}, {size:?}");
+    }
+    audit.finish();
+}
+
 #[test]
 fn far_blocks_take_over_below_the_handover_and_cells_above_it() {
     let Some(mut audit) = Audit::new() else { return };

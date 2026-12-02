@@ -1,7 +1,7 @@
 use super::*;
 use crate::wgpu_backend::render_core::{CorePipelines, Primary, SunPath, temporal::Settings};
 
-const SETTINGS: Settings = Settings {
+pub(super) const SETTINGS: Settings = Settings {
     render_ratio: 1., period: 8, still_frames: 64., move_frames: 8., live_frames: 4., depth_tolerance: 0.02,
     change: 0.03, zoom_limit: 1.5, history_filter: 1., cut_distance: 10., cut_angle: 20.,
 };

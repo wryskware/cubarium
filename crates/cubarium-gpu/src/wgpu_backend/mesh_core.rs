@@ -1300,8 +1300,8 @@ pub(crate) fn one_sample(ms_source: &str) -> String {
 
 /// The mesh primary's shader pipelines and layouts (MESH-PRIMARY): built once a device and
 /// world layout, ahead of need with the render core's (`CorePipelines`), so the first mesh
-/// frame compiles nothing at the sample count the app draws ([`MeshPipelines::WARM_SAMPLES`]).
-/// Other sample counts, one sample, and the study's shadows-off shade compile on first use.
+/// frame compiles nothing at four samples (the app default) or one sample.
+/// The eight-sample raster and the standalone study's shadows-off shade compile on first use.
 /// Cheap to clone (wgpu handles).
 #[derive(Clone)]
 pub struct MeshPipelines {
@@ -1364,15 +1364,14 @@ impl MeshPipelines {
         self.wrap_z
     }
 
-    /// The sample count compiled ahead: the architecture's 4x MSAA (§1.1).
+    /// The app's default sample count: the architecture's 4x MSAA (§1.1).
     pub const WARM_SAMPLES: u32 = 4;
 
     /// Compile for worlds of `world_layout`, shading through `cam_layout` (the render core's
     /// camera group) with the core's effect switches `spec` ([`super::render_core::CorePipelines::spec_of`]),
     /// for a world that wraps in z too (`wrap_z`, a torus: `WRAP_Z` set) or not.
-    /// With `warm`, the passes [`Self::WARM_SAMPLES`] draws with are compiled now (the two
-    /// shade passes side by side, each on a thread of its own as the core's are); otherwise
-    /// they compile on first use.
+    /// With `warm`, compile the four- and one-sample passes now; otherwise they compile
+    /// on first use.
     pub fn build(gpu: &Gpu, world_layout: &wgpu::BindGroupLayout, cam_layout: &wgpu::BindGroupLayout, spec: [bool; super::shader::SPEC_IDS], wrap_z: bool, warm: bool) -> Result<Self> {
         use wgpu::ShaderStages as St;
         use wgpu::TextureFormat as F;
@@ -1537,40 +1536,46 @@ impl MeshPipelines {
             water,
         };
         if warm {
-            let ms = Self::WARM_SAMPLES > 1;
-            // Each kind on a thread of its own (the extra passes beside the shade).
-            let made: Vec<Result<wgpu::ComputePipeline>> = std::thread::scope(|s| {
-                let p = &pipes;
-                let threads: Vec<_> = (1..SHADE_ENTRIES.len())
-                    .map(|kind| {
-                        crate::pipeline_cache::spawn_compile(s, "cubarium-mesh-extra", move || {
-                            gpu.validated("mesh extra", || Ok(p.make_shade(gpu, ms, true, kind)))
-                        })
-                    })
-                    .collect();
-                let mut out = vec![gpu.validated("mesh shade", || Ok(p.make_shade(gpu, ms, true, 0)))];
-                for (i, t) in threads.into_iter().enumerate() {
-                    out.push(match t {
-                        Ok(t) => t.join().map_err(|_| anyhow::anyhow!("the mesh extra compile panicked")).and_then(|r| r),
-                        Err(_) => gpu.validated("mesh extra", || Ok(p.make_shade(gpu, ms, true, i + 1))),
-                    });
-                }
-                out
-            });
-            for (kind, pipe) in made.into_iter().enumerate() {
-                pipes.shades.insert((ms, true, kind), pipe?);
+            for samples in [Self::WARM_SAMPLES, 1] {
+                pipes.warm_samples(gpu, samples)?;
             }
-            for ccw in [false, true] {
-                for sliced in [false, true] {
-                    let r = gpu.validated("mesh raster", || Ok(pipes.make_raster(gpu, Self::WARM_SAMPLES, ccw, sliced, false)))?;
-                    pipes.rasters.insert((Self::WARM_SAMPLES, ccw, sliced), r);
-                    let g = gpu.validated("mesh glyph raster", || Ok(pipes.make_raster(gpu, Self::WARM_SAMPLES, ccw, sliced, true)))?;
-                    pipes.glyph_rasters.insert((Self::WARM_SAMPLES, ccw, sliced), g);
-                }
-            }
-            pipes.warm_water(gpu, Self::WARM_SAMPLES)?;
         }
         Ok(pipes)
+    }
+
+    fn warm_samples(&mut self, gpu: &Gpu, samples: u32) -> Result<()> {
+        let ms = samples > 1;
+        // Each kind on a thread of its own (the extra passes beside the shade).
+        let made: Vec<Result<wgpu::ComputePipeline>> = std::thread::scope(|s| {
+            let p = &*self;
+            let threads: Vec<_> = (1..SHADE_ENTRIES.len())
+                .map(|kind| {
+                    crate::pipeline_cache::spawn_compile(s, "cubarium-mesh-extra", move || {
+                        gpu.validated("mesh extra", || Ok(p.make_shade(gpu, ms, true, kind)))
+                    })
+                })
+                .collect();
+            let mut out = vec![gpu.validated("mesh shade", || Ok(p.make_shade(gpu, ms, true, 0)))];
+            for (i, t) in threads.into_iter().enumerate() {
+                out.push(match t {
+                    Ok(t) => t.join().map_err(|_| anyhow::anyhow!("the mesh extra compile panicked")).and_then(|r| r),
+                    Err(_) => gpu.validated("mesh extra", || Ok(p.make_shade(gpu, ms, true, i + 1))),
+                });
+            }
+            out
+        });
+        for (kind, pipe) in made.into_iter().enumerate() {
+            self.shades.insert((ms, true, kind), pipe?);
+        }
+        for ccw in [false, true] {
+            for sliced in [false, true] {
+                let r = gpu.validated("mesh raster", || Ok(self.make_raster(gpu, samples, ccw, sliced, false)))?;
+                self.rasters.insert((samples, ccw, sliced), r);
+                let g = gpu.validated("mesh glyph raster", || Ok(self.make_raster(gpu, samples, ccw, sliced, true)))?;
+                self.glyph_rasters.insert((samples, ccw, sliced), g);
+            }
+        }
+        self.warm_water(gpu, samples)
     }
 
     /// The terrain's raster, or (`glyph`) the stamped cells'.
