@@ -3237,3 +3237,7 @@ impl cubarium_voxel::memory::HeapBytes for Stands {
 #[cfg(test)]
 #[path = "stand_pick_tests.rs"]
 mod pick_tests;
+
+#[cfg(test)]
+#[path = "stand_vine_independent_tests.rs"]
+mod vine_independent_tests;
