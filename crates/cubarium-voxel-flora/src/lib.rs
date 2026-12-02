@@ -91,6 +91,7 @@ mod film;
 /// The ground-cover field (GROUNDCOVER-1): see [`groundcover`].
 pub mod groundcover;
 mod canopy_water;
+#[cfg(test)] mod turf_water_independent_tests;
 /// The ground-cover field's spread, seeds and succession (GROUNDCOVER-2): see
 /// [`groundcover_spread`].
 pub mod groundcover_spread;
