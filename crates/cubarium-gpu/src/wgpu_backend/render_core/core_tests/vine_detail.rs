@@ -64,3 +64,31 @@ fn counted_fine_vine_picks_its_plain_owner_and_disabling_restores_every_pixel() 
     }
     rig.no_errors();
 }
+
+#[test]
+fn held_and_staged_vine_buffers_share_one_byte_cap() {
+    let Some(mut rig) = rig_with_params(params()) else { return };
+    rig.load(&Scene::empty());
+    let mut core = rig.core();
+    core.sync_meshes(&rig.gpu, &rig.r, &Scene::empty().cells).unwrap();
+    let held = Arc::new(vec![[0, 0]]);
+    let staged = Arc::new(vec![[1, 0], [2, 0]]);
+    let next = Arc::new(vec![[3, 0]]);
+    let draw = || CopyDraw {
+        origin: [0; 3], lap: (0, 0), ranges: None, weight_b: 0.,
+        layers: [Some(held.clone()), None],
+    };
+
+    core.begin_vine_uploads(24);
+    assert_eq!(core.upload_vine(&rig.gpu, &held, 8), (true, 8));
+    assert_eq!(core.upload_vine(&rig.gpu, &staged, 8), (false, 8));
+    core.set_vine_draws(&rig.gpu, vec![draw()]);
+
+    // Eight bytes on screen plus a sixteen-byte allocation half written.
+    core.begin_vine_uploads(24);
+    assert_eq!(core.upload_vine(&rig.gpu, &next, 8), (false, 0));
+    core.set_vine_draws(&rig.gpu, vec![draw()]); // the camera drops the staged request
+    core.begin_vine_uploads(24);
+    assert_eq!(core.upload_vine(&rig.gpu, &next, 8), (true, 8));
+    rig.no_errors();
+}
