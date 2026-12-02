@@ -504,6 +504,8 @@ impl Figures {
         }
         true
     }
+    pub(crate) fn model_cells(&self) -> &[FigureVoxel] { &self.models }
+
     pub fn voxels(&self) -> usize {
         self.models.len()
     }

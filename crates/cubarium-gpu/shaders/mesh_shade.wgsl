@@ -121,6 +121,29 @@ fn msShade(h: MsHit, v: vec4<u32>, f: RcFace, d: vec3<f32>) -> Shade {
 }
 
 const MS_MAX = 8;
+const MS_COMPARE_VINE_DEPTH = false;
+const MS_MASK_VINE_DEPTH = false;
+const MS_COMPACT_VINES = false;
+@group(2) @binding(42) var<uniform> msFigureTiles: array<vec4<u32>, 1024>;
+fn msFigureTile(p: vec2<u32>) -> bool {
+    let bit = rcFigureTileBit(p);
+    return (msFigureTiles[bit.x / 4u][bit.x % 4u] & bit.y) != 0u;
+}
+// Reproject only the request footprint. The result always comes from the
+// current pixel's current ray; motion, cuts and disocclusions can only miss.
+fn msVineRequested(p: vec2<u32>, world: vec3<f32>) -> bool {
+    var at = p;
+    if (RC_VINE_FEEDBACK) {
+        let clip = cam.prevVP * vec4(world, 1.0);
+        if (clip.w > 0.0) {
+            let uv = clip.xy / clip.w * vec2(0.5, -0.5) + 0.5;
+            if (all(uv >= vec2(0.0)) && all(uv < vec2(1.0))) {
+                at = min(vec2<u32>(uv * vec2<f32>(rcSize())), rcSize() - 1u);
+            }
+        }
+    }
+    return msFigureTile(at);
+}
 const MS_SKIP_VINE_DEPTH = false;
 const MS_DEFER_VINE_DEPTH = false;
 const MS_SKIP_FOOTPRINT = false;
@@ -207,7 +230,7 @@ struct MsCount {
     pad0: u32,
     pad1: u32,
     pad2: u32,
-    n: array<atomic<u32>, 29>,
+    n: array<atomic<u32>, 31>,
 }
 @group(2) @binding(14) var<storage, read_write> msCount: MsCount;
 const MS_N_MAIN = 0u;           // shade: pixels whose main texel was shaded
@@ -240,6 +263,9 @@ const MS_N_WALK_READS = 24u;
 const MS_N_MAP_READS = 25u;
 const MS_N_SUN_STEPS = 26u;
 const MS_N_VINE_WALKS = 27u;
+const MS_N_VINE_LIST_LENGTH = 28u;
+const MS_N_VINE_DISPATCHES = 29u;
+const MS_N_FINE_VINE_PIXELS = 30u;
 
 fn msTally(i: u32, k: u32) {
     if (msCount.on != 0u && k != 0u) { atomicAdd(&msCount.n[i], k); }
@@ -619,16 +645,28 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
         // A vine cell never hides a figure: what figures test against is the first blocker
         // beyond it, at relaxed (one-light) pixels too.
         if (h.kind == KIND_STAMPED && h.vine == 1u && rcVineMark(v)) {
-            if (MS_DEFER_VINE_DEPTH) {
+            if (MS_COMPARE_VINE_DEPTH && cam.fwd.w == 2.0) {
+                figureDepth = rcBehindVine(vec2<f32>(p) + 0.5);
+            } else if (MS_DEFER_VINE_DEPTH || (MS_COMPARE_VINE_DEPTH && cam.fwd.w == 3.0)) {
                 figureDepth = -SKY_DEPTH;
-            } else if (!MS_SKIP_VINE_DEPTH) {
+            } else if (MS_COMPACT_VINES) {
+                if (msVineRequested(gid.xy, h.p)) {
+                    // One sample has no extra texels. Its idle list has room for
+                    // every pixel; save the ordinary depth bits with the request.
+                    let i = msReservePixel();
+                    msList.px[2u * i] = gid.y * size.x + gid.x;
+                    msList.px[2u * i + 1u] = bitcast<u32>(depth);
+                } else if (RC_VINE_FEEDBACK) {
+                    figureDepth = -SKY_DEPTH;
+                }
+            } else if (!MS_SKIP_VINE_DEPTH && (!MS_MASK_VINE_DEPTH || msFigureTile(vec2<u32>(p)))) {
                 figureDepth = rcBehindVine(vec2<f32>(p) + 0.5);
                 msTally(MS_N_VINE_WALKS, 1u);
                 if (RC_COUNT_SHADE_READS) { msTally(MS_N_VINE_STEPS, RC_STEPS); }
             }
             msTally(MS_N_VINES, 1u);
         }
-        if (h.vine >= 2u) { msTally(28u, 1u); }
+        if (h.vine >= 2u) { msTally(MS_N_FINE_VINE_PIXELS, 1u); }
         stamped = h.kind != KIND_TERRAIN;
         key = g.keys[g.best];
         if (!relax) {
@@ -674,14 +712,19 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (listed && !band) { msListPixel(p, pixel, g.n, word, vec4(0.0)); }
 }
 
-// List a pixel for the extra pass with its shared-light sum and blend weight (`msStash`).
-fn msListPixel(p: vec2<i32>, pixel: u32, n: i32, word: u32, stash: vec4<f32>) {
+fn msReservePixel() -> u32 {
     let i = atomicAdd(&msList.head.count, 1u);
     if (i % 64u == 0u) {
         let grow = msDispatchGrow(i / 64u, i / 64u + 1u);
         atomicAdd(&msList.head.groups, grow.x);
         atomicAdd(&msList.head.y, grow.y);
     }
+    return i;
+}
+
+// List a pixel for the extra pass with its shared-light sum and blend weight (`msStash`).
+fn msListPixel(p: vec2<i32>, pixel: u32, n: i32, word: u32, stash: vec4<f32>) {
+    let i = msReservePixel();
     var entry = u32(p.x) | (u32(p.y) << 16u);
     if (n == 8) { entry = pixel | ((word >> 11u) << 28u); }
     msList.px[i] = entry;
@@ -1022,6 +1065,24 @@ fn extra(@builtin(global_invocation_id) gid: vec3<u32>) {
     rcSetup();
     let li = msListIndex(gid);
     if (li >= refineList.args.w) { return; }
+    if (MS_COMPACT_VINES) {
+        if (RC_COUNT_SHADE_READS && li == 0u) {
+            msTally(MS_N_VINE_LIST_LENGTH, refineList.args.w);
+            msTally(MS_N_VINE_DISPATCHES, 1u);
+        }
+        let pixel = refineList.px[2u * li];
+        let width = rcSize().x;
+        let p = vec2<i32>(vec2(pixel % width, pixel / width));
+        let depth = bitcast<f32>(refineList.px[2u * li + 1u]);
+        let blocker = rcBehindVine(vec2<f32>(p) + 0.5);
+        textureStore(outDepth, p, vec4(depth, blocker, 0.0, 0.0));
+        msTally(MS_N_VINE_WALKS, 1u);
+        if (RC_COUNT_SHADE_READS) {
+            msTally(MS_N_VINE_STEPS, RC_STEPS);
+            msTally(MS_N_WALK_READS, RC_WALK_READS);
+        }
+        return;
+    }
     let packed = refineList.px[li];
     let p = msListedPixel(packed, rcSize().x);
     let size = vec2<i32>(rcSize());

@@ -436,7 +436,7 @@ fn vine_cells_leave_skin_and_live_figures_visible_in_front_of_the_wall() {
 }
 
 #[test]
-fn one_sample_vines_defer_skin_and_live_depth_to_the_figure() {
+fn one_sample_vines_bound_skin_and_live_depth_to_the_figure() {
     vine_figure_occlusion(CoreLook { primary: Primary::Mesh { samples: 1 }, ..life() });
 }
 
@@ -499,7 +499,18 @@ fn vine_figure_occlusion(base: CoreLook) {
         if mesh {
             let n = core.work_counts(&rig.gpu).unwrap();
             assert!(n.vine_pixels > 0);
-            assert_eq!(n.vine_walks, 0, "terrain did a figure-only walk");
+            if super::super::super::mesh_core::vine_feedback() {
+                let repeat = rig.shot(&mut core, &view, look);
+                assert_eq!(repeat.surface, covered.surface);
+                assert_eq!(repeat.rgba, covered.rgba);
+                let warm = core.work_counts(&rig.gpu).unwrap();
+                assert!(warm.vine_walks > 0, "the raster requested this vine tile");
+            } else if super::super::super::mesh_core::figure_walk() {
+                assert_eq!(n.vine_walks, 0, "the figure-walk control traces in raster only");
+            } else {
+                assert!(n.vine_walks > 0, "a vine inside a figure bound needs its blocker");
+                assert_eq!(n.figure_vine_walks, 0, "animal fragments must never trace");
+            }
         }
         let stats = core.fine_stats().unwrap();
         assert_eq!((stats.instances, stats.live), (1, u32::from(draw == FineStyle::Live)));
@@ -518,6 +529,21 @@ fn vine_figure_occlusion(base: CoreLook) {
     let behind = rig.shot(&mut core, &view, look);
     assert_eq!((kind(behind.surface[centre]), behind.surface[centre][0]), (2, cell(11, 5, 6)));
     assert_eq!(kind(behind.surface[pixels[1]]), 3);
+    if mesh {
+        // The previous frame had a model here. Removing it must clear its tiles
+        // even though the visible vine and the terrain mesh have not changed.
+        rig.r.set_figures(FigureFrame::default());
+        let empty = rig.shot(&mut core, &view, look);
+        assert_eq!(kind(empty.surface[centre]), 2);
+        if super::super::super::mesh_core::vine_feedback() {
+            rig.shot(&mut core, &view, look);
+        }
+        let n = core.work_counts(&rig.gpu).unwrap();
+        assert!(n.vine_pixels > 0);
+        if super::super::super::mesh_core::vine_feedback() || super::super::super::mesh_core::masked_vines() {
+            assert_eq!(n.vine_walks, 0, "an empty animal layer needs no vine walks");
+        }
+    }
     rig.no_errors();
 }
 

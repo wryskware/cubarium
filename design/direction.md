@@ -211,6 +211,13 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   also present" — judged by at least one continuous meadow patch, not a share number.
 - **Springturf spreads** (2026-10-04): wind seeds, burrs carried by animals, runners. In drought
   "grass should go dormant in drought and not starve".
+- **Springturf stays green between rains** (2026-12-02, after a replayed day of World 5 showed the
+  whole meadow woken by an afternoon rain, its root water gone about 1.5 game hours after the rain
+  stopped, and all of it straw by midnight; asked whether turf should stay green through an ordinary
+  gap between rains and go straw only in a real dry spell): "yah turf should stay green between
+  rains, do the water budget". So the straw state is for real dry spells, not for the hours after a
+  rain; what counts as a real dry spell is not settled. The water budget comes before any number
+  changes.
 - **Glowcap**: caves and dark overhangs ("really love", 2026-10-01); coexists with plants ("normal
   mushrooms grow under trees and are symbiotes"); stands get eaten (2026-10-07: "theyre still
   growing too fast ... and not getting eaten"). Candle-like flicker; not near-IR.

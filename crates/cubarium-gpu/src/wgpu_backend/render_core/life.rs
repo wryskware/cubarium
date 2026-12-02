@@ -60,10 +60,26 @@ pub(super) fn regrouped(plant_pass: bool) -> String {
         .replace("@group(9)", "@group(3)");
     // RC-WATER's functions, which the walk's hooks call (no bindings of their own).
     let core = format!("{core}\n{}", super::strip_imports(include_str!("../../../shaders/rcore_water.wgsl")));
+    let core = if super::super::mesh_core::vine_feedback() {
+        core.replace("const RC_VINE_FEEDBACK = false;", "const RC_VINE_FEEDBACK = true;")
+    } else { core };
+    // Keep the original benchmark controls on the same raster pipeline. Only
+    // the projected-bounds candidates can discard the fallback and its channel.
+    let core = if !super::super::mesh_core::masked_vines() || super::super::mesh_core::compare_vine_depth() {
+        core.replace("const RC_FIGURE_WALK = false;", "const RC_FIGURE_WALK = true;")
+    } else { core };
     if plant_pass {
         core.replace("const PLANT_PASS = false;", "const PLANT_PASS = true;")
     } else {
         super::super::mesh_core::enable_shade_read_counts(core)
+    }
+}
+
+fn occluder_format() -> wgpu::TextureFormat {
+    if super::super::mesh_core::masked_vines() && !super::super::mesh_core::compare_vine_depth() {
+        wgpu::TextureFormat::R32Float
+    } else {
+        wgpu::TextureFormat::Rg32Float
     }
 }
 
@@ -495,7 +511,7 @@ fn build_plant_hw_shade_now(gpu: &Gpu, world_layout: &wgpu::BindGroupLayout, spe
             64,
             (&vertex, "main", &[]),
             (&module, "rcPlantShade", &constants),
-            &[over(wgpu::TextureFormat::Rgba16Float), plain(wgpu::TextureFormat::Rg32Float)],
+            &[over(wgpu::TextureFormat::Rgba16Float), plain(occluder_format())],
             false,
             1,
         );
@@ -761,6 +777,12 @@ fn record_cube_sun(
         (17, answers.as_entire_binding()),
     ]);
     Some(FigureCubeFrame { offsets, images })
+}
+
+pub(super) struct FigureLayers {
+    packed: figures::Packed,
+    laps: Vec<(i32, i32)>,
+    needs: [super::layer_b::Need; 2],
 }
 
 pub(super) struct Life {
@@ -1115,7 +1137,7 @@ impl LifePipelines {
                     64,
                     (&vertex, "main", &[]),
                     (&module, "rcPlantShade", &constants),
-                    &[over(F::Rgba16Float), plain(F::Rg32Float)],
+                    &[over(F::Rgba16Float), plain(occluder_format())],
                     false,
                     1,
                 );
@@ -1315,7 +1337,8 @@ impl Life {
             "these life pipelines were built for a renderer that {} plants as models",
             if pipes.plant_models() { "draws" } else { "does not draw" }
         );
-        let counts = crate::wgpu_backend::work_count::WorkCounter::new(gpu, "plant work counters");
+        let feedback_bytes = if super::super::mesh_core::vine_feedback() { super::super::mesh_core::VINE_TILE_BYTES as u64 } else { 4 };
+        let counts = crate::wgpu_backend::work_count::WorkCounter::with_tail(gpu, "plant work counters", feedback_bytes);
         let life_buffer = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("core life camera"),
             size: LIFE_BYTES,
@@ -1565,7 +1588,7 @@ impl Life {
         let psize = if self.plant.is_some() { (size.0 * aa, size.1 * aa) } else { (1, 1) };
         let plant_ids = image(gpu, "core plant ids", psize, F::Rg32Uint, 1);
         let plant_depth = image(gpu, "core plant depth", psize, F::Depth32Float, 1);
-        let occluder = image(gpu, "core occluder", size, F::Rg32Float, 1);
+        let occluder = image(gpu, "core occluder", size, occluder_format(), 1);
         let tv = wgpu::BindingResource::TextureView;
         let fig_images = group(gpu, "core animal images", &self.fig_images_layout, &[(16, tv(&occluder.view))]);
         let fig_images_core = group(gpu, "core animal images", &self.fig_images_layout, &[(16, tv(core.depth))]);
@@ -1641,6 +1664,20 @@ impl Life {
         }
     }
 
+    pub(super) fn save_vine_feedback(&self, encoder: &mut wgpu::CommandEncoder, mask: &wgpu::Buffer) {
+        self.counts.copy_and_clear_tail(encoder, mask);
+    }
+
+    pub(super) fn plan_figures(&self, renderer: &VoxelRenderer, view: &CoreView, size: (u32, u32),
+        tiles: Option<&mut super::layer_b::FigureTiles>) -> FigureLayers {
+        let (frame, models, _) = renderer.life_inputs();
+        let packed = figures::pack_core(frame, self.s);
+        let laps = life_laps(view, self.world_size, self.wrap_z, 48.0);
+        let fine = self.fine.as_ref().filter(|f| f.draws_any());
+        let needs = self.layer_needs(view, size, frame, &packed, fine, &laps, tiles, models.model_cells());
+        FigureLayers { packed, laps, needs }
+    }
+
     /// Each layer covers its drawn tiles' spheres on the draw loop's own laps, including
     /// fine replacements. Recomputed every frame so poses, movement and fades stay inside.
     fn layer_needs(
@@ -1651,6 +1688,8 @@ impl Life {
         packed: &figures::Packed,
         fine: Option<&super::fine::FineFrame>,
         laps: &[(i32, i32)],
+        mut tiles: Option<&mut super::layer_b::FigureTiles>,
+        models: &[figures::FigureVoxel],
     ) -> [super::layer_b::Need; 2] {
         let mut covers = [super::layer_b::Cover::new(size), super::layer_b::Cover::new(size)];
         for (cover, full) in covers.iter_mut().zip([self.full_layer_a, self.full_layer_b]) {
@@ -1658,7 +1697,9 @@ impl Life {
                 cover.full();
             }
         }
-        for (tile, _, count, fig, is_b) in packed.core_draws() {
+        let tight = tiles.is_some() && super::super::mesh_core::geometry_vine_bounds();
+        let mut model_bounds = std::collections::HashMap::new();
+        for (tile, first, count, fig, is_b) in packed.core_draws() {
             let index = packed.core_frame_index(fig);
             if count == 0 || fine.is_some_and(|f| f.hides(index)) {
                 continue;
@@ -1666,16 +1707,42 @@ impl Life {
             let cover = &mut covers[usize::from(is_b)];
             let Some(t) = frame.figures.get(index).and_then(|f| if is_b { f.b } else { Some(f.a) }) else {
                 cover.full();
+                if let Some(t) = tiles.as_deref_mut() { t.add(super::layer_b::Need::Full); }
                 continue;
             };
+            let projected = tight.then(|| {
+                let shape = model_bounds.entry((first, count)).or_insert_with(|| {
+                    let cells = models.get(first as usize..(first + count) as usize)?;
+                    Some(super::vine_bounds::ModelBounds::coarse(cells))
+                });
+                let settle = (t.pose[0].abs() + t.pose[1].abs()).max(t.pose[2].abs() + t.pose[3].abs());
+                shape.as_ref().map_or(super::vine_bounds::ProjectedBox::Full, |s|
+                    s.project(view, t.axes, packed.core_tile_bones(tile), settle))
+            });
             for (_, _, base) in self.tile_laps(view, laps, packed.reach.get(tile as usize).copied()) {
-                super::layer_b::tile_spheres(&t, &frame.bones, base, |c, r| cover.sphere(view, c, r));
+                if let (Some(shape), Some(mask)) = (&projected, tiles.as_deref_mut()) {
+                    mask.add(shape.screen(view, size, base));
+                }
+                super::layer_b::tile_spheres(&t, &frame.bones, base, |c, r| cover.figure_sphere(view, c, r, tiles.as_deref_mut().filter(|_| !tight)));
             }
         }
         if let Some(f) = fine {
             for (cover, b) in covers.iter_mut().zip([false, true]) {
                 for &(c, r) in f.spheres(b) {
                     cover.sphere(view, c, r + if b { FIGURE_CULL_MARGIN } else { 0.0 });
+                }
+            }
+            if let Some(tiles) = tiles.filter(|_| !tight) {
+                // During a fine LOD/style transition B may carry another rig or
+                // LIVE lattice. Its allocation can exceed its planned rectangle.
+                if f.has_b() {
+                    tiles.add(super::layer_b::Need::Full);
+                } else {
+                    for (c, r) in f.tile_spheres() {
+                        let mut bound = super::layer_b::Cover::new(size);
+                        bound.sphere(view, c, r);
+                        tiles.add(bound.need());
+                    }
                 }
             }
         }
@@ -1929,6 +1996,7 @@ impl Life {
         view: &CoreView,
         size: (u32, u32),
         core: CoreTargets<'_>,
+        layers: FigureLayers,
         hw: Option<PlantHw<'_>>,
         hybrid: Option<(&raster_sun::Receivers, &wgpu::Tlas)>,
         figure_sun: super::FigureSun,
@@ -1958,7 +2026,7 @@ impl Life {
         let mask = if self.test_all_glyphs { 0 } else { renderer.solid_plant_glyphs };
         let lod: Vec<u8> = [self.plant_lod, (mask & 65535) as f32, (mask >> 16) as f32, u8::from(self.cover_faces) as f32].iter().flat_map(|v| v.to_le_bytes()).collect();
         gpu.queue.write_buffer(&self.life_buffer, LIFE_BYTES - 16, &lod);
-        let (frame, _, plant_pass) = renderer.life_inputs();
+        let (_, _, plant_pass) = renderer.life_inputs();
         // RF-LIFE: under FEED_LIFE the plant pass draws the GPU expansion, nothing without one.
         // RF-SWITCH: culled first on the GPU, each lap's cells that can be in view.
         let plant_laps = life_laps(view, self.world_size, self.wrap_z, 8.0 + 2.0 * self.cord_reach);
@@ -2011,11 +2079,9 @@ impl Life {
         if let (Some(fine),Some((pipes,_))) = (&mut fine,hybrid) {
             fine.use_receiver_pipelines(&pipes.fine, &pipes.live);
         }
-        let packed = figures::pack_core(frame, self.s);
+        let FigureLayers { packed, laps: fig_laps, needs } = layers;
         let fine_b = fine.as_ref().is_some_and(|f| f.has_b());
         let has_b = packed.core_has_b() || fine_b;
-        let fig_laps = life_laps(view, self.world_size, self.wrap_z, 48.0);
-        let needs = self.layer_needs(view, size, frame, &packed, fine.as_ref(), &fig_laps);
         self.fit_layers(gpu, needs, core.surface);
         // An unused layer can retain old contents: the composite must not read it.
         let [draw_a, draw_b] = needs.map(|n| n != super::layer_b::Need::None);
