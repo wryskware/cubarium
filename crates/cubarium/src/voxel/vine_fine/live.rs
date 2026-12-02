@@ -20,6 +20,8 @@ pub struct Source {
     /// Only bricks within reach of cover. Revisions include neighbouring inputs and rock.
     pub bricks: BTreeMap<Cell, u64>,
     pub clusters: BTreeMap<Cell, BTreeSet<Cell>>,
+    /// Revision of the last addition, removal or ownership transfer in the halo.
+    pub(super) membership: FxHashMap<Cell, u64>,
     faces: FxHashMap<Cell, Arc<Bucket>>,
     solid: Arc<Vec<u64>>,
 }
@@ -140,11 +142,13 @@ impl Publisher {
                 world_id: Arc::new(()),
                 bricks: Default::default(),
                 clusters: Default::default(),
+                membership: Default::default(),
                 faces: Default::default(),
                 solid: Default::default(),
             })
         });
         let mut changed = FxHashSet::default();
+        let mut membership = FxHashSet::default();
         let halo = |changed: &mut FxHashSet<Cell>, p: Cell| {
             region(cfg, p.map(|v| v - HALO), p.map(|v| v + HALO), |b| {
                 changed.insert(b);
@@ -206,7 +210,11 @@ impl Publisher {
             for (i, input) in writes {
                 let f = input.draw.face;
                 let p = rock(f);
-                if removed.remove(&f) != Some(input) {
+                let old = removed.remove(&f);
+                if !first && old.is_none_or(|r| r.draw.owner != input.draw.owner) {
+                    halo(&mut membership, p);
+                }
+                if old != Some(input) {
                     halo(&mut changed, p);
                 }
                 // Swap removal can move an unchanged face to a new storage slot. Each
@@ -225,6 +233,7 @@ impl Publisher {
                     s.faces.remove(&b);
                 }
                 halo(&mut changed, p);
+                halo(&mut membership, p);
             }
         }
         if first || whole {
@@ -286,6 +295,11 @@ impl Publisher {
                         }
                     },
                 );
+                if !near {
+                    s.membership.remove(&b);
+                } else if membership.contains(&b) {
+                    s.membership.insert(b, self.revision);
+                }
                 s.set_brick(b, near.then_some(self.revision));
             }
         }
@@ -374,8 +388,16 @@ pub(super) struct OwnerRun {
 
 impl Source {
     pub(super) fn survives(&self, run: &OwnerRun) -> bool {
-        self.faces.get(&brick(rock(run.face))).and_then(|bucket| bucket.get(&run.face))
-            .is_some_and(|(_, input)| input.draw.owner == run.owner)
+        let record = |face: Face| self.faces.get(&brick(rock(face))).and_then(|bucket| bucket.get(&face));
+        if !record(run.face).is_some_and(|(_, i)| i.draw.owner == run.owner) { return false; }
+        let Some((x, y, z)) = crate::voxel::vine::front_cell(run.face, &self.config) else { return false; };
+        cubarium_voxel_flora::FaceDir::ALL.into_iter().filter_map(|dir| {
+            let (dx, dy, dz) = dir.offset();
+            let [x,y,z] = super::canonical([x as i32-dx as i32, y as i32-dy as i32, z as i32-dz as i32], 1, &self.config);
+            let face = Face::new(x as u32, y.try_into().ok()?, z.try_into().ok()?, dir);
+            let (slot, i) = record(face)?;
+            Some((crate::voxel::vine::CellKind::of(dir), *slot, i.draw.owner))
+        }).min().is_some_and(|(_, _, owner)| owner == run.owner)
     }
 
     pub(super) fn set_brick(&mut self, b: Cell, revision: Option<u64>) {
@@ -542,6 +564,7 @@ pub(super) fn empty_source(config: Config) -> Source {
         world_id: Arc::new(()),
         bricks: Default::default(),
         clusters: Default::default(),
+        membership: Default::default(),
         faces: Default::default(),
         solid: Default::default(),
     }

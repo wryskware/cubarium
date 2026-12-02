@@ -345,10 +345,11 @@ impl Presenter {
                             seen.insert(k);
                             self.last.insert(id, k);
                             self.counts.copies_by_level[k.2 as usize] += 1;
-                            let ranges = if k.1 == v.rev { None } else {
+                            let membership = source.membership.get(&v.brick).copied().unwrap_or(0);
+                            let ranges = if k.1 >= membership { None } else {
                                 let entry = self.survivors.entry(k).or_insert((k.1, None));
-                                if entry.0 != v.rev {
-                                    *entry = (v.rev, self.owners.get(&k).and_then(|runs| surviving_ranges(source, runs)));
+                                if entry.0 != membership {
+                                    *entry = (membership, self.owners.get(&k).and_then(|runs| surviving_ranges(source, runs)));
                                 }
                                 entry.1.clone()
                             };
