@@ -32,10 +32,45 @@ fn lifeProject(p: vec3<f32>) -> vec4<f32> {
     return vec4(xy * vec2(2., -2.) + vec2(-1., 1.), p.y / rxF(20), 1.);
 }
 
-// The primary depth carries an optional figure-only depth behind a vine. The plant
-// pass folds plants into that depth and supplies it in R32Float (green reads as zero).
-fn lifeOccluder(depth: vec4<f32>) -> f32 {
-    return select(depth.r, depth.g, depth.g != 0.0);
+// The life counter reserves 0–35 for the base plant passes, 36–38 for figures, and
+// 44–71 for plant census and far draws. Only counted entry points and the explicit read study write the figure
+// counters, so ordinary figure draws retain early depth tests.
+struct FigCount {
+    on: u32,
+    pad0: u32,
+    pad1: u32,
+    pad2: u32,
+    n: array<atomic<u32>, 72>,
+}
+@group(2) @binding(5) var<storage, read_write> figCount: FigCount;
+// Slots 39..41 count the actual fragment walks across coarse, fine and live models.
+const FIG_N_VINE_WALKS = 39u;
+const FIG_N_VINE_STEPS = 40u;
+const FIG_N_VINE_READS = 41u;
+
+// Fold a visible plant into the figure limit. For a deferred vine, r keeps the
+// original zero-hit fallback, g carries the negative plant limit (initially -sky).
+// A plant at or before the near plane already bounds every nonnegative ray hit.
+fn lifePlantLimit(depth: vec2<f32>, plant: f32) -> vec2<f32> {
+    if (depth.y < 0.0 && plant > 0.0) { return vec2(min(depth.x, plant), -min(-depth.y, plant)); }
+    let limit = select(depth.x, depth.y, depth.y > 0.0);
+    return vec2(min(limit, plant), 0.0);
+}
+
+fn lifeFigureHidden(depth: vec2<f32>, px: vec2<i32>, z: f32) -> bool {
+    var limit = select(depth.x, depth.y, depth.y > 0.0);
+    if (depth.y < 0.0) {
+        let plant = -depth.y;
+        if (z > plant + life.k.y) { return true; }
+        let behind = rcBehindVine(vec2<f32>(px) + 0.5);
+        if (RC_COUNT_SHADE_READS && figCount.on != 0u) {
+            atomicAdd(&figCount.n[FIG_N_VINE_WALKS], 1u);
+            atomicAdd(&figCount.n[FIG_N_VINE_STEPS], RC_STEPS);
+            atomicAdd(&figCount.n[FIG_N_VINE_READS], RC_WALK_READS);
+        }
+        if (behind != 0.0) { limit = min(plant, behind); }
+    }
+    return z > limit + life.k.y;
 }
 
 // Whether a face with normal `n` through `centre` faces the camera.

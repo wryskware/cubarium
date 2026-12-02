@@ -63,7 +63,7 @@ pub(super) fn regrouped(plant_pass: bool) -> String {
     if plant_pass {
         core.replace("const PLANT_PASS = false;", "const PLANT_PASS = true;")
     } else {
-        core
+        super::super::mesh_core::enable_shade_read_counts(core)
     }
 }
 
@@ -495,7 +495,7 @@ fn build_plant_hw_shade_now(gpu: &Gpu, world_layout: &wgpu::BindGroupLayout, spe
             64,
             (&vertex, "main", &[]),
             (&module, "rcPlantShade", &constants),
-            &[over(wgpu::TextureFormat::Rgba16Float), plain(wgpu::TextureFormat::R32Float)],
+            &[over(wgpu::TextureFormat::Rgba16Float), plain(wgpu::TextureFormat::Rg32Float)],
             false,
             1,
         );
@@ -1107,7 +1107,7 @@ impl LifePipelines {
                     64,
                     (&vertex, "main", &[]),
                     (&module, "rcPlantShade", &constants),
-                    &[over(F::Rgba16Float), plain(F::R32Float)],
+                    &[over(F::Rgba16Float), plain(F::Rg32Float)],
                     false,
                     1,
                 );
@@ -1536,7 +1536,7 @@ impl Life {
         let psize = if self.plant.is_some() { (size.0 * aa, size.1 * aa) } else { (1, 1) };
         let plant_ids = image(gpu, "core plant ids", psize, F::Rg32Uint, 1);
         let plant_depth = image(gpu, "core plant depth", psize, F::Depth32Float, 1);
-        let occluder = image(gpu, "core occluder", size, F::R32Float, 1);
+        let occluder = image(gpu, "core occluder", size, F::Rg32Float, 1);
         let tv = wgpu::BindingResource::TextureView;
         let fig_images = group(gpu, "core animal images", &self.fig_images_layout, &[(16, tv(&occluder.view))]);
         let fig_images_core = group(gpu, "core animal images", &self.fig_images_layout, &[(16, tv(core.depth))]);
@@ -1703,7 +1703,8 @@ impl Life {
                 self.vis_stats = super::plant_why::VisStats::new(gpu);
             }
         }
-        if on && self.fig_stats.is_none() {
+        // The detailed vine study counts actual fragment walks in one draw of each layer.
+        if on && self.fig_stats.is_none() && !super::super::mesh_core::shade_read_study() {
             self.fig_stats = super::plant_why::VisStats::with(gpu, "animal layer statistics", super::figure_why::STAT_QUERIES);
         }
     }

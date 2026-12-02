@@ -328,11 +328,24 @@ fn vine_pixel_pick(d: &Driver, (x, y): (usize, usize)) -> FreePick {
 
 #[test]
 fn vine_cells_coarse_figure_straddles_cover_and_picks() {
+    figure_straddles_vine(false);
+}
+
+#[test]
+fn one_sample_vine_depth_keeps_the_coarse_figure_and_pick() {
+    figure_straddles_vine(true);
+}
+
+fn figure_straddles_vine(one_sample: bool) {
     use cubarium_voxel_fauna::{Command as AnimalCommand, Founder, StartingStores};
 
     let _queues = crate::sink::gpu::light::preview_queues();
     let _device = crate::sink::gpu::GpuShutdownGuard;
     let mut d = mesh(true);
+    if one_sample {
+        use cubarium_gpu::wgpu_backend::render_core::{Antialias, Primary};
+        d.host.free_edit_look(|l| { l.primary = Primary::Mesh { samples: 1 }; l.aa = Antialias::None; });
+    }
     let mut live = plot(false);
     // The wall runs beside the animal. Only one +x face will be covered.
     for z in 2..=8 {

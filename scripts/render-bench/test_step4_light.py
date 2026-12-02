@@ -48,6 +48,13 @@ def write_arm(out, arm, frame_ms, passes, before=None, **count_over):
 
 
 class Arms(unittest.TestCase):
+    def test_terrain_shade_probes_keep_the_orbit_config_and_only_switch_one_shader_feature(self):
+        for probe in ("merged", "no_vine_depth", "fixed_bias", "no_footprint"):
+            arm = f"one_sample_map_{probe}"
+            self.assertEqual(bench.ARMS[arm], bench.ARMS["one_sample_map"])
+            self.assertEqual(bench.ARM_ENV[arm], {"CUBARIUM_SHADE_COST": probe})
+            self.assertNotIn(arm, bench.DEFAULT_ARMS)
+
     def test_indexed_arm_changes_only_the_plant_draw_switch(self):
         config, flags, settle = bench.ARMS["one_sample_map"]
         self.assertEqual(bench.ARMS["one_sample_map_indexed"],

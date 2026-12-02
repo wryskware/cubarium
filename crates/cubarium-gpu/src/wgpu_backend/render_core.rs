@@ -618,6 +618,10 @@ pub struct WorkCounts {
     pub vine_walk_reads: u32,
     pub terrain_map_reads: u32,
     pub terrain_sun_steps: u32,
+    /// Deferred figure-fragment vine queries, steps and brick/voxel reads (detailed study).
+    pub figure_vine_walks: u32,
+    pub figure_vine_steps: u32,
+    pub figure_vine_reads: u32,
     /// Plants: the visibility pass's fragments run and written; the shade pass's pixels with a
     /// layer sample, the samples, those behind the core's surface, the distinct texels shaded,
     /// their sun queries, and the pixels a plant covers.
@@ -706,7 +710,8 @@ pub struct CoreOutputs<'a> {
     /// producer that draws no water, or with the water off.
     pub water: Option<&'a wgpu::TextureView>,
     /// rg32float: view depth along the camera's axis in red, voxels (1e30: sky).
-    /// Green is a figure-only occlusion depth where a plain vine was hit, or zero.
+    /// Green is zero for regular depth, a figure-only depth through a vine, or -1e30
+    /// for a one-sample vine whose figure-only depth is resolved at the figure fragment.
     pub depth: &'a wgpu::TextureView,
     /// rgba32uint: the cell; its face, texel, kind, material and edge bands; the depth's bits;
     /// the light its emitter texel sends the bloom (sRGB, pack4x8unorm; through the water in
@@ -2386,6 +2391,9 @@ impl RenderCore {
             vine_walk_reads: m[24],
             terrain_map_reads: m[25],
             terrain_sun_steps: m[26],
+            figure_vine_walks: p[39],
+            figure_vine_steps: p[40],
+            figure_vine_reads: p[41],
             plant_frags: p[0],
             plant_census_cells: p[life::PLANT_CELL_CENSUS_SLOT..56].try_into().unwrap(),
             plant_census_fragments: p[60..72].try_into().unwrap(),

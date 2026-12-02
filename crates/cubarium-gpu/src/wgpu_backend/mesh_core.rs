@@ -1265,12 +1265,26 @@ pub(crate) fn shade_sources() -> Result<[String; 2]> {
     Ok(shade_sources_from(&super::render_core::source()?))
 }
 
+/// Count individual memory operations only in a study process, outside timed arms.
+pub(super) fn shade_read_study() -> bool {
+    std::env::var("CUBARIUM_SHADE_READS").as_deref() == Ok("1")
+}
+
+pub(super) fn enable_shade_read_counts(source: String) -> String {
+    if shade_read_study() {
+        source.replace("const RC_COUNT_SHADE_READS = false;", "const RC_COUNT_SHADE_READS = true;")
+    } else {
+        source
+    }
+}
+
 /// The shade source for a one-sample visibility image (a plain texture), the terrain's and the
 /// water's.
 pub(crate) fn one_sample(ms_source: &str) -> String {
     let probe = std::env::var("CUBARIUM_SHADE_COST").unwrap_or_default();
     let switch = match probe.as_str() {
-        "" | "merged" => None,
+        "" => Some("MS_DEFER_VINE_DEPTH"),
+        "merged" => None,
         "no_vine_depth" => Some("MS_SKIP_VINE_DEPTH"),
         "fixed_bias" => Some("RC_FIXED_FILTER_BIAS"),
         "no_footprint" => Some("MS_SKIP_FOOTPRINT"),
@@ -1280,10 +1294,7 @@ pub(crate) fn one_sample(ms_source: &str) -> String {
     if let Some(name) = switch {
         source = source.replace(&format!("const {name} = false;"), &format!("const {name} = true;"));
     }
-    if std::env::var("CUBARIUM_SHADE_READS").as_deref() == Ok("1") {
-        source = source.replace("const RC_COUNT_SHADE_READS = false;", "const RC_COUNT_SHADE_READS = true;");
-    }
-    source
+    enable_shade_read_counts(source)
         .replace("texture_multisampled_2d<u32>", "texture_2d<u32>")
         .replace("i32(textureNumSamples(visTex))", "1")
         .replace("i32(textureNumSamples(waterVis))", "1")

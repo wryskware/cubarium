@@ -14,6 +14,7 @@ use crate::figures::{
 };
 use crate::plants::{PlantMotion, PlantRec, SETTLED, pack_cell};
 use crate::wgpu_backend::render_core::life::laps;
+use crate::wgpu_backend::render_core::Primary;
 
 // --- the ring's laps (CPU) ---------------------------------------------------------------------
 
@@ -431,6 +432,15 @@ fn life() -> CoreLook {
 
 #[test]
 fn vine_cells_leave_skin_and_live_figures_visible_in_front_of_the_wall() {
+    vine_figure_occlusion(life());
+}
+
+#[test]
+fn one_sample_vines_defer_skin_and_live_depth_to_the_figure() {
+    vine_figure_occlusion(CoreLook { primary: Primary::Mesh { samples: 1 }, ..life() });
+}
+
+fn vine_figure_occlusion(base: CoreLook) {
     use crate::fine::{FineStyle, LodLook};
     use crate::frig::{IDENTITY, bending_cylinder};
     use crate::voxel::{PART_CROWN_HEART, ROLE_VINE_MARK};
@@ -467,7 +477,12 @@ fn vine_cells_leave_skin_and_live_figures_visible_in_front_of_the_wall() {
     let view = CoreCamera::orthographic([11.5, 5.5, 6.5], 0.0, 0.0, 4.0).view(PIC);
     let centre = (PIC.0 * (PIC.1 / 2) + PIC.0 / 2) as usize;
     let pixels = [centre, centre + 16];
-    let look = CoreLook { water: false, haze: false, ..life() };
+    let look = CoreLook { water: false, haze: false, ..base };
+    let mesh = matches!(look.primary, Primary::Mesh { .. });
+    if mesh {
+        core.sync_meshes(&rig.gpu, &rig.r, &scene.cells).unwrap();
+        core.set_counting(&rig.gpu, true);
+    }
     let styles = [FineStyle::Skin, FineStyle::Live];
     let before = styles.map(|draw| {
         core.set_fine_style(draw);
@@ -477,9 +492,15 @@ fn vine_cells_leave_skin_and_live_figures_visible_in_front_of_the_wall() {
     scene.part(11, 5, 6, PART_CROWN_HEART);
     rig.load_style(&scene, style);
     core.rebuild_bricks(&rig.gpu).unwrap();
+    if mesh { core.sync_meshes(&rig.gpu, &rig.r, &scene.cells).unwrap(); }
     for (draw, before) in styles.into_iter().zip(before) {
         core.set_fine_style(draw);
         let covered = rig.shot(&mut core, &view, look);
+        if mesh {
+            let n = core.work_counts(&rig.gpu).unwrap();
+            assert!(n.vine_pixels > 0);
+            assert_eq!(n.vine_steps, 0, "terrain did a figure-only walk");
+        }
         let stats = core.fine_stats().unwrap();
         assert_eq!((stats.instances, stats.live), (1, u32::from(draw == FineStyle::Live)));
         for p in pixels {

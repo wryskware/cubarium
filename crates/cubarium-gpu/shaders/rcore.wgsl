@@ -20,7 +20,8 @@
 //                        colour)
 //   depth   rg32float    r: view depth along `cam.fwd` from the eye (perspective) or ray
 //                        plane (parallel), voxels; SKY_DEPTH where the ray met nothing.
-//                        g: figure-only depth through a plain vine, or zero
+//                        g: figure-only depth through a plain vine, zero for regular depth,
+//                        or -SKY_DEPTH for a vine resolved by the figure fragment
 //   surface rgba32uint   x: the cell, x | y << 12 | z << 21 (x on the ring's first lap)
 //                        y: face k (0 -z front, 1 +y top, 2 +z back, 3 -x, 4 +x, 5 -y
 //                        bottom, 7 sky) | du << 3 | dv << 7 | kind << 11 (0 sky, 1
@@ -1225,15 +1226,16 @@ fn rcProbeAt(q: vec2<f32>, tStart: f32) -> Probe {
 
 // The cube is the vine's visual stand-in. Only the terrain and other opaque marks
 // on the ray behind it can block an animal. A zero override keeps the regular depth.
+fn rcBehindVine(q: vec2<f32>) -> f32 {
+    RC_IGNORE_VINES = true;
+    let hit = rcProbeAt(q, 0.0);
+    RC_IGNORE_VINES = false;
+    return select(SKY_DEPTH, hit.t * dot(hit.d, cam.fwd.xyz), hit.kind != KIND_SKY);
+}
+
 fn rcFigureDepth(q: vec2<f32>, kind: u32, v: vec4<u32>) -> f32 {
-    var depth = 0.0;
-    if (kind == KIND_STAMPED && rcVineMark(v)) {
-        RC_IGNORE_VINES = true;
-        let hit = rcProbeAt(q, 0.0);
-        RC_IGNORE_VINES = false;
-        depth = select(SKY_DEPTH, hit.t * dot(hit.d, cam.fwd.xyz), hit.kind != KIND_SKY);
-    }
-    return depth;
+    if (kind == KIND_STAMPED && rcVineMark(v)) { return rcBehindVine(q); }
+    return 0.0;
 }
 
 // The texel a probe met, as the surface output stores it: a texel's shade depends on

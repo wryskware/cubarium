@@ -100,6 +100,7 @@ fn msShade(h: MsHit, v: vec4<u32>, f: RcFace, d: vec3<f32>) -> Shade {
 
 const MS_MAX = 8;
 const MS_SKIP_VINE_DEPTH = false;
+const MS_DEFER_VINE_DEPTH = false;
 const MS_SKIP_FOOTPRINT = false;
 
 // FAR-512: the extra pass split in three (`mesh_core::MeshCore::set_split_extra`): `extraPlan`
@@ -591,8 +592,12 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
         let v = at(h.c.x, h.c.y, h.c.z);
         // A vine cell never hides a figure: what figures test against is the first blocker
         // beyond it, at relaxed (one-light) pixels too.
-        if (!MS_SKIP_VINE_DEPTH) { figureDepth = rcFigureDepth(vec2<f32>(p) + 0.5, h.kind, v); }
-        if (msCount.on != 0u && h.kind == KIND_STAMPED && rcVineMark(v)) {
+        if (h.kind == KIND_STAMPED && rcVineMark(v)) {
+            if (MS_DEFER_VINE_DEPTH) {
+                figureDepth = -SKY_DEPTH;
+            } else if (!MS_SKIP_VINE_DEPTH) {
+                figureDepth = rcBehindVine(vec2<f32>(p) + 0.5);
+            }
             msTally(MS_N_VINES, 1u);
             msTally(MS_N_VINE_STEPS, RC_STEPS);
         }

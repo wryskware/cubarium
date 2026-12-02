@@ -34,17 +34,6 @@ struct Pal {
 @group(3) @binding(19) var<storage, read> figCubeJobs: array<vec4<u32>>;
 override FIG_CACHED_SUN: bool = false;
 
-// The life counter reserves 0–35 for the base plant passes, 36–38 for figures, and
-// 44–71 for plant census and far draws. Only counted entry points write the figure
-// counters, so ordinary figure draws retain early depth tests.
-struct FigCount {
-    on: u32,
-    pad0: u32,
-    pad1: u32,
-    pad2: u32,
-    n: array<atomic<u32>, 72>,
-}
-@group(2) @binding(5) var<storage, read_write> figCount: FigCount;
 const FIG_N_FRAGS = 36u;
 const FIG_N_SUNS = 37u;
 const FIG_N_CUBE_SUNS = 38u;
@@ -250,7 +239,7 @@ fn rcFigShade(f: FigV, cubeSun: f32) -> FigOut {
     rcSetup();
     // LAYER-B-RECT: a layer drawn with its texel (0, 0) at screen pixel `pc.atlas.xy`.
     let px = vec2<i32>(f.position.xy) + vec2<i32>(pc.atlas.xy);
-    if (lifeDepth(f.vWorld) > lifeOccluder(textureLoad(figOccluder, px, 0)) + life.k.y) { discard; }
+    if (lifeFigureHidden(textureLoad(figOccluder, px, 0).rg, px, lifeDepth(f.vWorld))) { discard; }
     let face = f.vInfo.w & 7;
     let top = face == 3 || face == 2;
     let du = clamp(i32(floor(f.vFace.x * f32(S))), 0, S - 1);
