@@ -113,6 +113,10 @@ mod camera_independent;
 #[cfg(test)]
 #[path = "hosted_wheel_independent.rs"]
 mod free_cam_wheel_independent;
+/// CAM-COLLIDE: the wheel and the pick map against the eye's clearance (no GPU).
+#[cfg(test)]
+#[path = "hosted_clear_tests.rs"]
+mod free_cam_clear_hosted;
 #[cfg(test)]
 #[path = "hosted_warm_tests.rs"]
 mod hosted_warm_tests;

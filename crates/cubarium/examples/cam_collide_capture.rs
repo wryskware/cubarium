@@ -200,7 +200,14 @@ fn main() -> Result<()> {
                 {
                     png(&args.out.join("marker-orbit.png"), &f)?;
                     let at = pivot.and_then(|p| live.host.free_world_screen(p));
-                    cases.insert("marker-orbit".into(), json!({ "anchor": at, "pivot": pivot, "camera": format!("{cam:?}") }));
+                    // The drawn focus (the picture's middle, in the air while the eye is held
+                    // up) and the ground under it.
+                    let f3 = cam.focus;
+                    let g = tops.at(f3[0].floor() as i32, f3[2].floor() as i32) as f32;
+                    let focus_at = live.host.free_world_screen(f3);
+                    let under = live.host.free_world_screen([f3[0], g, f3[2]]);
+                    cases.insert("marker-orbit".into(), json!({ "anchor": at, "pivot": pivot, "focus": f3, "focus_at": focus_at,
+                        "ground_under_focus_at": under, "pitch": cam.pitch_deg, "camera": format!("{cam:?}") }));
                 }
             }
             live.host.free_orbit_end();
@@ -256,7 +263,10 @@ fn main() -> Result<()> {
                     png(&args.out.join("marker-wheel.png"), &f)?;
                     // The anchor: the ground (or plant) point the wheel zooms toward, the asked focus.
                     let at = live.host.free_world_screen(cam.focus);
-                    cases.insert("marker-wheel".into(), json!({ "anchor": at, "focus": cam.focus }));
+                    let g = tops.at(cam.focus[0].floor() as i32, cam.focus[2].floor() as i32) as f32;
+                    let under = live.host.free_world_screen([cam.focus[0], g, cam.focus[2]]);
+                    cases.insert("marker-wheel".into(), json!({ "anchor": at, "focus": cam.focus, "ground_under_anchor_at": under,
+                        "pitch": cam.pitch_deg }));
                 }
             }
             let f = settle(&mut live)?;
