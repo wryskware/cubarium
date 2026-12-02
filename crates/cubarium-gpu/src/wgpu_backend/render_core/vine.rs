@@ -5,7 +5,10 @@ use crate::Gpu;
 use std::sync::Arc;
 
 pub type Faces = Arc<Vec<[u32; 2]>>;
+pub type Ranges = Arc<Vec<std::ops::Range<u32>>>;
 pub struct CopyDraw {
+    /// Surviving source faces while holding a stale, single-layer brick.
+    pub ranges: Option<Ranges>,
     pub origin: [i32; 3],
     pub lap: (i32, i32),
     /// None denotes the plain mark. B takes a fraction of samples as its fade advances.
@@ -55,13 +58,18 @@ impl RenderCore {
         }
     }
 
+    pub fn submitted_vine_cells(&self) -> [[u64; 8]; 3] {
+        self.mesh.as_ref().map_or([[0; 8]; 3], |m| m.submitted_vine_cells())
+    }
+
+    pub fn begin_vine_uploads(&mut self, cap: u32) {
+        if let Some(m) = &mut self.mesh { m.begin_vine_uploads(cap as usize); }
+    }
     pub fn upload_vine(&mut self, gpu: &Gpu, faces: &Faces, budget: usize) -> (bool, usize) {
         self.mesh.as_mut().map_or((false, 0), |mesh| mesh.upload_vine(gpu, faces, budget))
     }
 
-    pub fn set_vine_draws(&mut self, gpu: &Gpu, copies: Vec<CopyDraw>) {
-        if let Some(mesh) = &mut self.mesh {
-            mesh.set_vines(gpu, copies);
-        }
+    pub fn set_vine_draws(&mut self, gpu: &Gpu, copies: Vec<CopyDraw>) -> usize {
+        self.mesh.as_mut().map_or(0, |mesh| mesh.set_vines(gpu, copies))
     }
 }

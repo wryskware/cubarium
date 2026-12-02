@@ -270,7 +270,19 @@ impl Publisher {
         }
     }
 }
+/// Consecutive packed quads belonging to the same source face.
+pub(super) struct OwnerRun {
+    pub end: u32,
+    pub face: Face,
+    pub owner: u64,
+}
+
 impl Source {
+    pub(super) fn survives(&self, run: &OwnerRun) -> bool {
+        self.faces.get(&brick(rock(run.face))).and_then(|bucket| bucket.get(&run.face))
+            .is_some_and(|(_, input)| input.draw.owner == run.owner)
+    }
+
     pub(super) fn set_brick(&mut self, b: Cell, revision: Option<u64>) {
         let cluster = b.map(|v| v / CLUSTER_BRICKS);
         if let Some(revision) = revision {
@@ -289,6 +301,10 @@ impl Source {
     /// Packed exposed quads of one physical brick at one level. A quad keeps its pick
     /// cell even when a strand or the billow spills outside the face's own front cell.
     pub fn bake(&self, b: Cell, level: usize) -> Vec<[u32; 2]> {
+        self.bake_with_owners(b, level).0
+    }
+
+    pub(super) fn bake_with_owners(&self, b: Cell, level: usize) -> (Vec<[u32; 2]>, Vec<OwnerRun>) {
         let cfg = &self.config;
         let lo = b.map(|v| v * SIDE);
         let mut rows = Vec::new();
@@ -308,7 +324,7 @@ impl Source {
             },
         );
         if rows.is_empty() {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         }
         let mut winners = FxHashMap::default();
         let front = |f| {
@@ -347,12 +363,12 @@ impl Source {
             let local = std::array::from_fn(|a| p[a] - lo[a] * 8);
             cells.push((local, paint.tone as u16, 0));
             // The original ordered layer gave the first finest coordinate the pick.
-            let owner = (local, if winners.contains_key(&air) { air } else { pick });
+            let owner = (local, if winners.contains_key(&air) { air } else { pick }, paint.face);
             owners.entry(local.map(|v| v >> level))
-                .and_modify(|old: &mut (Cell, Cell)| *old = (*old).min(owner)).or_insert(owner);
+                .and_modify(|old: &mut (Cell, Cell, Face)| *old = (*old).min(owner)).or_insert(owner);
         }
         if cells.is_empty() {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         }
         use cubarium_gpu::fine::Grid;
         let finest = Grid::from_cells(cells);
@@ -366,6 +382,7 @@ impl Source {
             (grid, drawn)
         };
         let mut faces = Vec::new();
+        let mut runs: Vec<OwnerRun> = Vec::new();
         for (i, &occupied) in drawn.iter().enumerate() {
             if !occupied {
                 continue;
@@ -373,7 +390,8 @@ impl Source {
             let q = grid.voxel(i);
             let p = q.map(|v| v << level);
             let air: Cell = std::array::from_fn(|a| lo[a] + p[a] / 8);
-            let pick = owners[&q].1;
+            let (_, pick, face) = owners[&q];
+            let first = faces.len();
             let delta = |a: usize, period: i32| {
                 let mut d = pick[a] - air[a];
                 if period > 0 {
@@ -409,8 +427,16 @@ impl Source {
                     owner,
                 ]);
             }
+            if faces.len() != first {
+                let end = faces.len() as u32;
+                if let Some(last) = runs.last_mut().filter(|last| last.face == face) {
+                    last.end = end;
+                } else {
+                    runs.push(OwnerRun { end, face, owner: wall.faces[&face].draw.owner });
+                }
+            }
         }
-        faces
+        (faces, runs)
     }
 }
 
@@ -470,5 +496,17 @@ mod tests {
         assert!(!expected.is_empty());
         put(&mut s, 0, side);
         assert_eq!(s.bake(b, 0), expected);
+        let (_, runs) = s.bake_with_owners(b, 0);
+        assert!(runs.iter().all(|r| s.survives(r)));
+        // Remove one vine while another still owns the shared pick cell. A stale
+        // brick must clip the removed contributor even though the cell is marked.
+        Arc::make_mut(s.faces.get_mut(&brick(rock(flush.draw.face))).unwrap()).remove(&flush.draw.face);
+        assert!(runs.iter().all(|r| !s.survives(r)));
+        let mixed = [
+            OwnerRun { face: side.draw.face, owner: side.draw.owner, end: 3 },
+            OwnerRun { face: flush.draw.face, owner: flush.draw.owner, end: 7 },
+            OwnerRun { face: side.draw.face, owner: side.draw.owner, end: 11 },
+        ];
+        assert_eq!(super::super::draw::surviving_ranges(&s, &mixed).unwrap().as_ref(), &[0..3, 7..11]);
     }
 }

@@ -1110,9 +1110,14 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         let now = self.presenter_now.unwrap_or_else(Instant::now).saturating_duration_since(self.opened).as_secs_f64();
         let limits = look.vine_limits.filter(|_| look.stamped && look.plan.amount == 0.);
         let view = core.vine_view(view,look);
+        if let Some((_, bytes)) = limits { core.begin_vine_uploads(bytes); }
         let copies = self.vine_presenter.frame(self.packer.vine_source.as_ref(),&view,size,lod,now,limits,
             |faces, budget| core.upload_vine(&self.gpu, faces, budget));
-        core.set_vine_draws(&self.gpu,copies);
+        let table = core.set_vine_draws(&self.gpu,copies);
+        let c = &mut self.vine_presenter.counts;
+        c.table_bytes = table;
+        c.peak_total_bytes = c.peak_total_bytes.max(c.upload_bytes + table);
+        c.peak_total_writes = c.peak_total_writes.max(c.upload_writes + u32::from(table != 0));
     }
 
     fn prepare_fine(&mut self, size: (u32, u32), view: &cubarium_gpu::wgpu_backend::render_core::CoreView) -> Result<()> {

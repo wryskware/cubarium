@@ -38,6 +38,7 @@ fn counted_fine_vine_picks_its_plain_owner_and_disabling_restores_every_pixel() 
         core.set_vine_draws(
             &rig.gpu,
             vec![CopyDraw {
+                ranges: None,
                 origin: [8, 0, 0],
                 lap: (0, 0),
                 weight_b: 0.,

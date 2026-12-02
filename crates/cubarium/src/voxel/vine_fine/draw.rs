@@ -2,7 +2,7 @@
 //! The render thread only tries channels; it never waits for a bake or a slot.
 use super::{
     Cell,
-    live::{CLUSTER_BRICKS, SIDE, Source},
+    live::{CLUSTER_BRICKS, OwnerRun, SIDE, Source},
 };
 use cubarium_gpu::{
     fine::{LodLook, LodState, ideal_level},
@@ -11,7 +11,7 @@ use cubarium_gpu::{
         render_core::{
             CoreView,
             fine::px_per_voxel,
-            vine::{CopyDraw, Faces},
+            vine::{CopyDraw, Faces, Ranges},
         },
     },
 };
@@ -23,7 +23,7 @@ use std::sync::{
 
 type Key = (Cell, u64, u8);
 type Job = (Key, Arc<Source>);
-type Answer = (Key, Faces);
+type Answer = (Key, Faces, Vec<OwnerRun>);
 const WORLD: u8 = 3;
 const JOBS_PER_WORKER: usize = 24;
 const UPLOAD_BYTES: usize = 512 * 1024;
@@ -40,6 +40,9 @@ pub struct Counts {
     pub workers: usize,
     pub upload_writes: u32,
     pub upload_bytes: usize,
+    pub table_bytes: usize,
+    pub peak_total_bytes: usize,
+    pub peak_total_writes: u32,
     pub peak_upload_writes: u32,
     pub peak_upload_bytes: usize,
     pub fading: u32,
@@ -64,8 +67,8 @@ impl Worker {
                 loop {
                     let job = work.lock().unwrap().recv();
                     let Ok((key, source)) = job else { break };
-                    let faces = Arc::new(source.bake(key.0, key.2 as usize));
-                    if report.send((key, faces)).is_err() {
+                    let (faces, runs) = source.bake_with_owners(key.0, key.2 as usize);
+                    if report.send((key, Arc::new(faces), runs)).is_err() {
                         break;
                     }
                 }
@@ -80,6 +83,8 @@ pub struct Presenter {
     worker: Option<Worker>,
     threads: usize,
     last: FxHashMap<CopyId, Key>,
+    owners: FxHashMap<Key, Vec<OwnerRun>>,
+    survivors: FxHashMap<Key, (u64, Option<Ranges>)>,
     queued: FxHashSet<Key>,
     /// Keep counts after evicting a level, so a demoted copy never requests it again
     /// merely to rediscover that it cannot fit.
@@ -88,6 +93,25 @@ pub struct Presenter {
     book: FxHashMap<(Cell, (i32, i32)), LodState>,
     pub counts: Counts,
     pub frames: u64,
+}
+
+pub(super) fn surviving_ranges(source: &Source, runs: &[OwnerRun]) -> Option<Ranges> {
+    let mut ranges = Vec::<std::ops::Range<u32>>::new();
+    let mut start = 0;
+    let mut missing = false;
+    for run in runs {
+        if source.survives(run) {
+            if let Some(last) = ranges.last_mut().filter(|r| r.end == start) {
+                last.end = run.end;
+            } else {
+                ranges.push(start..run.end);
+            }
+        } else {
+            missing = true;
+        }
+        start = run.end;
+    }
+    missing.then(|| Arc::new(ranges))
 }
 
 struct Visible {
@@ -122,13 +146,15 @@ impl Presenter {
         let previous = self.counts;
         self.counts = Counts::default();
         let (Some(source), Some((qcap, bcap))) = (source, limits) else {
+            self.owners.clear();
+            self.survivors.clear();
             self.last.clear();
             self.ready.clear();
             self.book.clear();
             self.costs.clear();
             self.frames = 0;
             if let Some(worker) = &self.worker {
-                for (k, _) in worker.done.try_iter() {
+                for (k, _, _) in worker.done.try_iter() {
                     self.queued.remove(&k);
                 }
             }
@@ -137,9 +163,10 @@ impl Presenter {
         self.frames += 1;
         self.counts.workers = self.threads.max(1);
         if let Some(w) = &self.worker {
-            for (k, faces) in w.done.try_iter() {
+            for (k, faces, runs) in w.done.try_iter() {
                 self.queued.remove(&k);
                 if source.bricks.get(&k.0) == Some(&k.1) {
+                    self.owners.insert(k, runs);
                     self.costs.insert(k, faces.len());
                     self.ready.insert(k, faces);
                 }
@@ -206,6 +233,8 @@ impl Presenter {
         let draws = self.admit(source, visible, u64::from(qcap), u64::from(bcap), upload);
         self.counts.peak_upload_bytes = previous.peak_upload_bytes.max(self.counts.upload_bytes);
         self.counts.peak_upload_writes = previous.peak_upload_writes.max(self.counts.upload_writes);
+        self.counts.peak_total_writes = previous.peak_total_writes;
+        self.counts.peak_total_bytes = previous.peak_total_bytes;
         let first_ready = previous.first_ready_frame;
         self.counts.first_ready_frame = if first_ready == 0 && !self.pending() {
             self.frames
@@ -292,7 +321,14 @@ impl Presenter {
                             seen.insert(k);
                             self.last.insert(id, k);
                             self.counts.copies_by_level[k.2 as usize] += 1;
-                            draws.push(CopyDraw { origin: v.origin, lap: v.lap,
+                            let ranges = if k.1 == v.rev { None } else {
+                                let entry = self.survivors.entry(k).or_insert((k.1, None));
+                                if entry.0 != v.rev {
+                                    *entry = (v.rev, self.owners.get(&k).and_then(|runs| surviving_ranges(source, runs)));
+                                }
+                                entry.1.clone()
+                            };
+                            draws.push(CopyDraw { origin: v.origin, lap: v.lap, ranges,
                                 layers: [Some(self.ready[&k].clone()), None], weight_b: 0. });
                             self.book.insert(id, LodState::new(f32::from(k.2), 4));
                             break;
@@ -313,11 +349,13 @@ impl Presenter {
                 if let Some(k) = layers[usize::from(weight_b >= 0.5)].or(layers[0]).or(layers[1]) {
                     self.last.insert(id, k);
                 }
-                draws.push(CopyDraw { origin: v.origin, lap: v.lap,
+                draws.push(CopyDraw { origin: v.origin, lap: v.lap, ranges: None,
                     layers: layers.map(|k| k.map(|k| self.ready[&k].clone())), weight_b });
                 break;
             }
         }
+        self.owners.retain(|k, _| kept.contains(k));
+        self.survivors.retain(|k, _| kept.contains(k));
         self.ready.retain(|k, _| kept.contains(k));
         self.costs.retain(|k, _| seen.contains(k));
         self.counts.submitted_quads = quads;
@@ -398,6 +436,35 @@ mod tests {
         assert_eq!(p.counts.waiting, 1);
         assert_eq!((p.counts.submitted_quads, p.counts.resident_bytes), (4, 32));
         assert_eq!(p.book[&([0; 3], (0, 0))].level(), 0);
+    }
+
+    #[test]
+    fn changing_bricks_keep_their_last_draw_through_growth_rock_edits_and_partial_uploads() {
+        let source = Arc::new(empty_source(Config::default()));
+        let mut p = Presenter::default();
+        let old = Arc::new(vec![[10, 0]; 4]);
+        let new = Arc::new(vec![[20, 0]; 5]);
+        let key = |rev| ([0; 3], rev, 0);
+        p.ready.insert(key(1), old.clone());
+        p.costs.insert(key(1), 4);
+        p.admit(&source, vec![copy(0,None)], 10, 80, |_,_| (true,0));
+        let next = |rev| Visible { rev, ..copy(0,None) };
+        for rev in [2,3] {
+            p.queued.insert(key(rev));
+            let draw = p.admit(&source, vec![next(rev)], 10, 80, |_,_| (true,0));
+            assert!(Arc::ptr_eq(&old, draw[0].layers[0].as_ref().unwrap()));
+            assert_eq!(p.counts.resident_bytes, 32);
+        }
+        p.ready.insert(key(3), new.clone());
+        p.costs.insert(key(3), 5);
+        let held = p.admit(&source, vec![next(3)], 10, 80, |_,_| (false,8));
+        assert!(Arc::ptr_eq(&old, held[0].layers[0].as_ref().unwrap()));
+        assert_eq!(p.counts.resident_bytes, (4 + 5) * 8);
+        let swap = p.admit(&source, vec![next(3)], 10, 80, |_,_| (true,32));
+        assert!(Arc::ptr_eq(&new, swap[0].layers[0].as_ref().unwrap()));
+        assert_eq!(p.counts.resident_bytes, 40);
+        assert!(p.admit(&source, vec![], 10, 80, |_,_| (true,0)).is_empty());
+        assert!(p.ready.is_empty() && p.last.is_empty());
     }
 
     #[test]
