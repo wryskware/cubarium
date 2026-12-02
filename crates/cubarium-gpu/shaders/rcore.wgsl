@@ -59,7 +59,7 @@ struct CoreCam {
     dir: vec4<f32>,      // the direction at pixel (0, 0), unnormalised; w: the visible top
     dirX: vec4<f32>,     // w: samples per pixel axis in the primary pass (1: one ray)
     dirY: vec4<f32>,     // w: settled plan mode, terrain needs visibility only
-    fwd: vec4<f32>,      // the view axis (unit)
+    fwd: vec4<f32>,      // xyz: view axis (unit); w: vine mode (1 records requests, 2/3 select the capture references)
     prevVP: mat4x4<f32>, // last frame's view-projection, in this frame's coordinates
     opts: vec4<u32>,     // edge rules (0 off, 1 fixed, 2 facing); stamped cells (bit 0), the
                          // plant pass draws the dry plant cells (bit 1); haze; skip off
@@ -196,6 +196,8 @@ var<private> RC_FINE_SHIFT: vec3<f32>;
 
 // A texel's height in the fine sun map, voxels.
 // Detailed counts are specialised away except in a requested mesh shade study.
+const RC_FIGURE_WALK = false;
+const RC_VINE_FEEDBACK = false;
 const RC_COUNT_SHADE_READS = false;
 const RC_FIXED_FILTER_BIAS = false;
 var<private> RC_MAP_READS: u32;
@@ -1273,6 +1275,13 @@ fn rcScenePixel(p: vec2i, outputSize: vec2u, sceneSize: vec2u, jitter: vec2f) ->
 }
 
 fn rcSize() -> vec2<u32> { return vec2(u32(cam.origin.w), u32(cam.originX.w)); }
+
+// Shared by the terrain query producer and the figure raster's feedback.
+fn rcFigureTileBit(p: vec2<u32>) -> vec2<u32> {
+    let grid = vec2(512u, 256u);
+    let tile = p / ((rcSize() + grid - 1u) / grid);
+    return vec2(tile.y * 16u + tile.x / 32u, 1u << (tile.x % 32u));
+}
 
 @compute @workgroup_size(8, 8)
 fn primary(@builtin(global_invocation_id) gid: vec3<u32>) {

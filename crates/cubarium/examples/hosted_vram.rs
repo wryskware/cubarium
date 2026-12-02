@@ -110,6 +110,10 @@ struct Args {
     /// Count four fixed quarter turns of the benchmark orbit on one paused feed.
     #[arg(long)]
     plant_orbit_count: bool,
+    /// Compare the counted frame with the original terrain and figure walks on the same feed.
+    /// Prime animal coverage at the preceding pose of the 12 degrees/sec, 60 fps orbit.
+    #[arg(long, requires = "plant_orbit_count")]
+    vine_depth_check: bool,
     /// Arms for the orbit count or far capture. In the count, `cells` uses non-indexed
     /// quads, `indexed` uses indexed quads, and `far<PX>` accepts `-indexed`, `-fill`
     /// and `-band<B>`. The capture uses the same quad mode for every arm.
@@ -187,11 +191,13 @@ fn counts_json(c: &cubarium_gpu::wgpu_backend::render_core::WorkCounts) -> serde
         "scene_draws": c.scene_draws,
         "main": c.main, "main_stamped": c.main_stamped, "listed": c.listed, "shade_suns": c.shade_suns,
         "group_reads": c.group_reads, "vine_pixels": c.vine_pixels, "vine_walks": c.vine_walks,
+        "vine_compacted_pixels": c.vine_compacted_pixels, "vine_dispatches": c.vine_dispatches,
         "vine_steps": c.vine_steps,
         "shade_read_study": std::env::var("CUBARIUM_SHADE_READS").as_deref() == Ok("1"),
         "vine_walk_reads": c.vine_walk_reads, "terrain_map_reads": c.terrain_map_reads,
         "terrain_sun_steps": c.terrain_sun_steps, "figure_vine_walks": c.figure_vine_walks,
         "figure_vine_steps": c.figure_vine_steps, "figure_vine_reads": c.figure_vine_reads,
+        "figure_vine_requests": c.figure_vine_requests,
         "one_light_pixels": c.one_light_pixels, "representative_reads": c.representative_reads, "one_light_blend": c.one_light_blend, "one_light_mixed": c.one_light_mixed,
         "other": c.other, "other_stamped": c.other_stamped, "reused": c.reused, "capped_px": c.capped_px,
         "borrowed": c.borrowed, "fallback": c.fallback, "shaded": c.shaded, "probes": c.probes,
@@ -536,6 +542,9 @@ fn orbit_arm(name: &str, base: cubarium_gpu::wgpu_backend::render_core::life::pl
 fn main() -> Result<()> {
     let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let args = Args::parse();
+    if args.vine_depth_check {
+        cubarium_gpu::wgpu_backend::mesh_core::enable_vine_depth_comparison();
+    }
     let root = std::env::current_dir()?;
     let (world, flora, fauna) = load(&args.save)?;
     let config = root.join(&args.config);
@@ -667,13 +676,39 @@ fn main() -> Result<()> {
                     pose.yaw_deg += angle;
                     for (name, (indexed, far)) in args.orbit_arms.iter().zip(&orbit_arms) {
                         let mode = cubarium_gpu::wgpu_backend::render_core::CoreLook { indexed_plant_quads: *indexed, far_cover: *far, ..look };
-                        core.render(gpu, renderer, &pose.view(size), mode, size)?;
+                        if args.vine_depth_check {
+                            core.set_presentation_seconds(Some(0.0));
+                            core.set_fine_clock(0.0);
+                            let mut previous = pose;
+                            previous.yaw_deg -= 12.0 / 60.0;
+                            core.render(gpu, renderer, &previous.view(size), mode, size)?;
+                            for _ in 0..128 {
+                                if !core.shadow_work_pending() { break; }
+                                core.render(gpu, renderer, &previous.view(size), mode, size)?;
+                            }
+                            anyhow::ensure!(!core.shadow_work_pending(), "shadow map still updating at yaw {angle}");
+                        }
+                        let (rgba, _) = core.render(gpu, renderer, &pose.view(size), mode, size)?;
                         let stats = core.far_cover_stats().map(|s| json!({"frames": s.frames, "built": s.built, "built_last": s.built_last,
                             "built_max": s.built_max, "waiting": s.waiting, "changed": s.changed, "restarts": s.restarts,
                             "pages": s.pages, "bytes": s.bytes}));
                         println!("PLANT_ORBIT {}", json!({"yaw": pose.yaw_deg, "arm": name, "indexed": indexed,
                             "far": far.map(|f| json!({"px": f.px, "band": f.band, "fill": f.fill})),
                             "counts": counts_json(&core.work_counts(gpu)?), "far_stats": stats}));
+                        if args.vine_depth_check {
+                            let surface = core.read_surface(gpu)?;
+                            use cubarium_gpu::wgpu_backend::render_core::VineDepthReference;
+                            for path in [VineDepthReference::Terrain, VineDepthReference::Figure] {
+                                core.set_vine_depth_reference(Some(path));
+                                let (reference, _) = core.render(gpu, renderer, &pose.view(size), mode, size)?;
+                                let picks = core.read_surface(gpu)?;
+                                let diff = rgba.iter().zip(&reference).filter(|(a, b)| a != b).count();
+                                let pick_diff = surface.iter().zip(&picks).filter(|(a, b)| a != b).count();
+                                println!("VINE_FRAME yaw={angle} reference={path:?} differing_rgba_bytes={diff} differing_picks={pick_diff}");
+                                anyhow::ensure!(diff == 0 && pick_diff == 0, "vine-depth mismatch against {path:?} at yaw {angle}");
+                            }
+                            core.set_vine_depth_reference(None);
+                        }
                     }
                 }
                 Ok(())

@@ -576,7 +576,7 @@ fn rcPlantShade(@builtin(position) fragCoord: vec4<f32>) -> PlantShadeOut {
     let wz = depth.r;
     var out: PlantShadeOut;
     out.colour = vec4(0.0);
-    out.occluder = depth.rg;
+    out.occluder = select(vec2(select(depth.r, depth.g, depth.g != 0.0), 0.0), depth.rg, RC_FIGURE_WALK);
     let aa = clamp(pc.k.y, 1, 4);
     let g = plantGroups(px, wz);
     let m = g.m;

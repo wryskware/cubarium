@@ -41,6 +41,7 @@ pub mod fine_live;
 pub mod fine_sun;
 pub mod life;
 mod layer_b;
+mod vine_bounds;
 pub mod particles;
 pub mod plant_cull;
 pub mod plant_why;
@@ -615,6 +616,9 @@ pub struct WorkCounts {
     /// walk steps, brick/voxel texture loads, packed map height reads and sun march steps.
     pub vine_pixels: u32,
     pub vine_walks: u32,
+    /// Indirect list length and nonempty blocker dispatches in the detailed study.
+    pub vine_compacted_pixels: u32,
+    pub vine_dispatches: u32,
     pub vine_steps: u32,
     pub vine_walk_reads: u32,
     pub terrain_map_reads: u32,
@@ -623,6 +627,8 @@ pub struct WorkCounts {
     pub figure_vine_walks: u32,
     pub figure_vine_steps: u32,
     pub figure_vine_reads: u32,
+    /// Raster fragments requesting a vine tile in the detailed read study.
+    pub figure_vine_requests: u32,
     /// Plants: the visibility pass's fragments run and written; the shade pass's pixels with a
     /// layer sample, the samples, those behind the core's surface, the distinct texels shaded,
     /// their sun queries, and the pixels a plant covers.
@@ -868,6 +874,7 @@ pub struct RenderCore {
     split_extra: bool,
     /// FIX-R4: the debug switch [`RenderCore::set_recast_probes`] (default off).
     recast_probes: bool,
+    vine_depth_reference: Option<VineDepthReference>,
     /// FAR-512: the plant shade split (its texels lit a texel a thread; default on).
     split_plants: bool,
     /// SKY-CUT: the slicer's sky fan per cell, shared with the mesh primary.
@@ -1571,6 +1578,14 @@ pub fn core_spirv(spec_bits: [bool; super::shader::SPEC_IDS], wrap_z: bool) -> R
     Ok(names.into_iter().zip(words).collect())
 }
 
+/// Reference paths for the headless single-sample picture comparison.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug)]
+pub enum VineDepthReference {
+    Terrain,
+    Figure,
+}
+
 impl RenderCore {
     /// The camera group (`rcore.wgsl`'s group 1): the camera block, the bricks, the sky cut's
     /// cells.
@@ -1773,6 +1788,7 @@ impl RenderCore {
             floor_room_cap: 0,
             split_extra: true,
             recast_probes: false,
+            vine_depth_reference: None,
             split_plants: true,
             sky_cut,
             fine_sun,
@@ -2467,6 +2483,8 @@ impl RenderCore {
             one_light_mixed: m[21],
             vine_pixels: m[22],
             vine_walks: m[27],
+            vine_compacted_pixels: m[28],
+            vine_dispatches: m[29],
             vine_steps: m[23],
             vine_walk_reads: m[24],
             terrain_map_reads: m[25],
@@ -2474,6 +2492,7 @@ impl RenderCore {
             figure_vine_walks: p[39],
             figure_vine_steps: p[40],
             figure_vine_reads: p[41],
+            figure_vine_requests: p[42],
             plant_frags: p[0],
             plant_census_cells: p[life::PLANT_CELL_CENSUS_SLOT..56].try_into().unwrap(),
             plant_census_fragments: p[60..72].try_into().unwrap(),
@@ -2527,6 +2546,12 @@ impl RenderCore {
     /// default), the full shade takes the probe's answer. The same picture.
     pub fn set_recast_probes(&mut self, on: bool) {
         self.recast_probes = on;
+    }
+
+    /// Compare the same loaded scene with an original vine shader path.
+    #[doc(hidden)]
+    pub fn set_vine_depth_reference(&mut self, reference: Option<VineDepthReference>) {
+        self.vine_depth_reference = reference;
     }
 
     /// FAR-512: draw each animal tile only on the laps where it can be in view (on by
@@ -3131,7 +3156,12 @@ impl RenderCore {
         put(r.dir, top as f32);
         put(r.dir_x, samples as f32);
         put(r.dir_y, f32::from(plan_only));
-        put(view.forward, 0.0);
+        let vine_mode = match self.vine_depth_reference {
+            Some(VineDepthReference::Terrain) => 2.0,
+            Some(VineDepthReference::Figure) => 3.0,
+            None => f32::from(mesh_samples == Some(1) && super::mesh_core::vine_feedback()),
+        };
+        put(view.forward, vine_mode);
         let prev = self.prev_view_proj.unwrap_or(view.view_proj);
         for col in prev {
             for x in col {
@@ -3230,10 +3260,13 @@ impl RenderCore {
         } else if let Some(c) = &mut self.shadow_cache {
             c.pause();
         }
+        let mut tiles = (mesh_samples == Some(1) && super::mesh_core::masked_vines())
+            .then(|| layer_b::FigureTiles::new(size));
         let mut window = raster.as_ref().and_then(|r| r.window);
         if look.life && let Some(f) = &mut self.fine {
             let life_tips = self.life.life_draw.as_ref().filter(|_| self.life.feeds_life()).map(|ld| &ld.slots);
-            let frame = f.prepare(gpu, renderer, view, size, life_tips, raster.as_ref())?;
+            let frame = f.prepare(gpu, renderer, view, size, life_tips, raster.as_ref(),
+                tiles.as_mut().filter(|_| super::mesh_core::geometry_vine_bounds()))?;
             window = frame.sun_window().or(window);
             self.life.fine = Some(frame);
         }
@@ -3261,6 +3294,7 @@ impl RenderCore {
         if window.is_some() { self.fine_sun.record_copy(encoder); }
         stamp(encoder, 26);
         let t = self.targets.as_ref().unwrap();
+        let figure_layers = look.life.then(|| self.life.plan_figures(renderer, view, size, tiles.as_mut()));
         let eff_cap = self.effective_shade_cap(size.1);
         if let (Some(samples), Some(mesh)) = (mesh_samples, self.mesh.as_mut()) {
             // MESH-PRIMARY: the meshes rastered into the core's own targets.
@@ -3293,6 +3327,9 @@ impl RenderCore {
             mesh.set_split_extra(self.split_extra);
             mesh.set_recast_probes(self.recast_probes);
             let glyphs = look.stamped.then_some(passed);
+            if let Some(mask) = &tiles {
+                gpu.queue.write_buffer(&mesh.figure_tiles, 0, bytemuck::cast_slice(&mask.words));
+            }
             mesh.record_into(gpu, encoder, world, &self.cam_group, view, samples, size, out, glyphs, &inner)?;
         } else {
             stamp(encoder, 11);
@@ -3352,7 +3389,7 @@ impl RenderCore {
                 ..Default::default()
             });
         }
-        if look.life {
+        if let Some(layers) = figure_layers {
             let core = life::CoreTargets {
                 colour: if look.water { &t.life.view } else { &t.final_.view },
                 depth: &t.depth.view,
@@ -3383,8 +3420,11 @@ impl RenderCore {
             } else { None };
             #[cfg(not(feature = "rtx"))]
             let hybrid = None;
-            self.life.record(gpu, encoder, renderer, world, view, size, core, hw, hybrid, look.figure_sun, look.indexed_plant_quads, look.far_cover,
+            self.life.record(gpu, encoder, renderer, world, view, size, core, layers, hw, hybrid, look.figure_sun, look.indexed_plant_quads, look.far_cover,
                 |e, i| stamp(e, [4, 5, 14, 20, 21, 22, 27][i as usize]));
+            if mesh_samples == Some(1) && super::mesh_core::vine_feedback() {
+                self.life.save_vine_feedback(encoder, &self.mesh.as_ref().unwrap().figure_tiles);
+            }
         } else {
             stamp(encoder, 20);
             stamp(encoder, 14);
