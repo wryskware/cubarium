@@ -1396,3 +1396,52 @@ fn a_model_put_after_a_zoom_draws_in_the_rebound_core() {
     assert_eq!(got, want, "the rebound core's animal differs from a fresh core's");
     rig.no_errors();
 }
+
+#[test]
+fn brick_edge_spur_uses_its_source_pick_and_its_own_depth() {
+    use crate::voxel::{PART_CROWN_HEART, ROLE_VINE_MARK};
+    use crate::wgpu_backend::render_core::vine::CopyDraw;
+    let Some(mut rig) = life_rig(false) else { return };
+    one_cell_model(&mut rig);
+    let mut scene = Scene::empty();
+    scene.part(7, 5, 6, PART_CROWN_HEART);
+    let blue = [0.1, 0.2, 0.7];
+    let style = VoxelStyle::new(blue, blue, blue).with_role(ROLE_VINE_MARK);
+    rig.load_style(&scene, style);
+    let mut core = rig.core();
+    core.sync_meshes(&rig.gpu, &rig.r, &scene.cells).unwrap();
+    // The spur's quarter-cell front is at z=6.5, just across the x=8 brick edge.
+    // Its signed three-bit x offset points one cell left to the plain source.
+    let front = 42 << 6 | 52 << 12 | 1 << 21;
+    core.set_vine_draws(&rig.gpu, vec![CopyDraw {
+        origin: [8, 0, 0], lap: (0, 0), ranges: None, weight_b: 0.,
+        layers: [Some(std::sync::Arc::new(vec![[front, 7]])), None],
+    }]);
+    let view = CoreCamera::orthographic([8.125, 5.375, 6.5], 0., 0., 2.).view(PIC);
+    let centre = (PIC.0 * (PIC.1 / 2) + PIC.0 / 2) as usize;
+    for samples in [1, 4] {
+        let look = CoreLook { primary: Primary::Mesh { samples }, water: false, haze: false,
+            stamped: true, ..life() };
+        // The animal's front is z - 0.5. Both positions put it inside the
+        // spill voxel, on opposite sides of the spur's actual depth plane.
+        for (z, expected) in [(6.875, 3), (7.125, 2)] {
+            rig.r.set_figures(FigureFrame {
+                figures: vec![figure(7, tile([8.125, 5., z], 0), None, 0.)],
+                palette: palette(&[[0.7, 0.1, 0.03]]), ..Default::default()
+            });
+            let hit = rig.shot(&mut core, &view, look).surface[centre];
+            assert_eq!(kind(hit), expected, "z={z}, samples={samples}");
+            if expected == 2 {
+                assert_eq!(hit[0], cell(7, 5, 6), "spur must pick its source");
+            }
+        }
+        let empty = Scene::empty();
+        rig.load_style(&empty, style);
+        core.sync_meshes(&rig.gpu, &rig.r, &empty.cells).unwrap();
+        assert_eq!(kind(rig.shot(&mut core, &view, look).surface[centre]), 3,
+            "removing the source exposes the rear animal on this draw");
+        rig.load_style(&scene, style);
+        core.sync_meshes(&rig.gpu, &rig.r, &scene.cells).unwrap();
+    }
+    rig.no_errors();
+}
