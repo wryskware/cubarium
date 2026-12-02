@@ -415,3 +415,63 @@ class FigureWhyArms(unittest.TestCase):
         self.assertEqual(set(names) - set(bench.FIGURE_WHY), {'off'}, 'a probe has no bench arm')
         for probe in bench.FIGURE_WHY:
             self.assertIn(f'fw_{probe}', bench.ARMS)
+
+
+class OrbitDistance(unittest.TestCase):
+    """BENCH-DIST: `STEP4_LIGHT_DISTANCE` reaches every hosted_vram run as `--orbit-distance`,
+    is absent from the command when unset, and light.json records it with each arm's reported
+    distances (made-up lines: 947 asked, the opening 139)."""
+
+    def commands(self, environ):
+        with tempfile.TemporaryDirectory() as temp, mock.patch.dict(os.environ, environ, clear=False), \
+                mock.patch.object(bench.subprocess, 'run', return_value=mock.Mock(returncode=0)) as run:
+            out = Path(temp)
+            for arm in ('lit', 'no_shadow'):
+                bench.measure(out, arm, out / 'c.toml', out)
+            return [[str(a) for a in call.args[0]] for call in run.call_args_list]
+
+    def test_the_distance_is_passed_to_every_run(self):
+        for argv in self.commands({'STEP4_LIGHT_DISTANCE': '947'}):
+            self.assertEqual(argv.count('--orbit-distance'), 1)
+            self.assertEqual(float(argv[argv.index('--orbit-distance') + 1]), 947.0)
+            # After the `--` of run-study.py: an argument of hosted_vram, not of the launcher.
+            self.assertGreater(argv.index('--orbit-distance'), argv.index('--'))
+
+    def test_unset_or_empty_passes_nothing(self):
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop('STEP4_LIGHT_DISTANCE', None)
+            for argv in self.commands({}):
+                self.assertNotIn('--orbit-distance', argv)
+        for argv in self.commands({'STEP4_LIGHT_DISTANCE': ''}):
+            self.assertNotIn('--orbit-distance', argv)
+
+    def test_a_bad_distance_is_refused_before_a_run(self):
+        for bad in ('0', '-5', 'far', 'inf', 'nan'):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.commands({'STEP4_LIGHT_DISTANCE': bad})
+
+    def test_light_json_records_the_asked_distance_and_each_arms_report(self):
+        with tempfile.TemporaryDirectory() as temp, mock.patch.dict(os.environ, {'STEP4_LIGHT_DISTANCE': '947'}):
+            out = Path(temp)
+            for arm, used in (('lit', 947.0), ('no_shadow', 946.5)):
+                write_arm(out, arm, 10., {})
+                log = out / f'{arm}.log'
+                text = log.read_text()
+                line = json.loads(text.split('LIGHT_FRAME ', 1)[1].split('\n', 1)[0])
+                line.update(distance=used, opening_distance=139.25, asked_distance=947.0, eye_lift=0.0)
+                log.write_text('LIGHT_FRAME ' + json.dumps(line) + '\n')
+            bench.reduce(out, arms=('lit', 'no_shadow'))
+            saved = json.loads((out / 'light.json').read_text())
+        self.assertEqual(saved['orbit_distance'], 947.0)
+        self.assertEqual(saved['distances']['lit'], {'distance': 947.0, 'opening_distance': 139.25,
+                                                     'asked_distance': 947.0, 'eye_lift': 0.0})
+        self.assertEqual(saved['distances']['no_shadow']['distance'], 946.5)
+
+    def test_light_json_without_a_distance_records_none(self):
+        with tempfile.TemporaryDirectory() as temp, mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop('STEP4_LIGHT_DISTANCE', None)
+            out = Path(temp)
+            write_arm(out, 'lit', 10., {})
+            saved = bench.reduce(out, arms=('lit',))
+        self.assertIsNone(saved['orbit_distance'])
+        self.assertEqual(saved['distances']['lit']['distance'], None)

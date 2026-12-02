@@ -7,8 +7,14 @@
 //! ```text
 //! cargo run --release -p cubarium --features rtx --example hosted_vram -- \
 //!     --save DIR [--width 3840 --height 2160] [--resize 2560x1440,3840x2160] [--settle 20] \
-//!     [--hold 10] [--out report.json] [--top 40] [--run 30 --light-frame] [--sun terrain]
+//!     [--hold 10] [--out report.json] [--top 40] [--run 30 --light-frame] [--sun terrain] \
+//!     [--orbit-distance 947]
 //! ```
+//!
+//! BENCH-DIST: `--orbit-distance V` sets the free camera V voxels from its focus once the free
+//! view opens (the opening distance moved with CAM-ZOOM: World 5 opened at 947, now 139). The
+//! `LIGHT_FRAME`, `COUNT_FRAME` and `PLANT_ORBIT` lines carry `distance` (used),
+//! `opening_distance`, `asked_distance` and `eye_lift` (the ground clearance's lift, 0 if idle).
 //!
 //! STEP4-MEASURE: with `--run` and `--light-frame` it also prints one `LIGHT_FRAME {json}`
 //! line after the run: the passes' mean GPU ms over the run's free frames (the plant pass
@@ -185,6 +191,66 @@ struct Args {
     cycles: u32,
     #[arg(long, default_value_t = 4.0)]
     window: f64,
+    /// BENCH-DIST: the free camera's distance from its focus (voxels), set once the free view
+    /// opens and before anything is measured, as the wheel sets it (held to ZOOM_MIN..ZOOM_MAX),
+    /// so `--run`, `--light-frame`, `--count-only`, `--plant-orbit-count` and the shadow cycle
+    /// measure that view rather than the opening one. Unset: the opening view, as before.
+    #[arg(long)]
+    orbit_distance: Option<f32>,
+}
+
+/// BENCH-DIST: the free camera's distance as the host opened it and as asked (`--orbit-distance`).
+#[derive(Clone, Copy)]
+struct Distance {
+    opening: f32,
+    asked: Option<f32>,
+}
+
+impl Distance {
+    /// After the first free frame: read the opening distance and, if one is asked, set it through
+    /// the free camera's zoom ([`cubarium::sink::gpu::voxel::hosted::Hosted::free_zoom`], the
+    /// wheel's own step, clamped there to ZOOM_MIN..ZOOM_MAX), then let the drawn camera ease
+    /// onto it.
+    fn open(live: &mut Live, asked: Option<f32>) -> Result<Distance> {
+        let opening = live.host.free_camera().context("no free camera after the first frame")?.zoom;
+        if let Some(d) = asked {
+            anyhow::ensure!(d.is_finite() && d > 0.0, "--orbit-distance takes a positive number of voxels, not {d}");
+            live.host.free_zoom(d / opening);
+            let start = Instant::now();
+            loop {
+                live.drain();
+                let want = live.host.free_camera().context("no free camera")?.zoom;
+                if live.host.free_shown_camera().is_some_and(|c| (c.zoom / want - 1.0).abs() < 1e-4) { break; }
+                anyhow::ensure!(start.elapsed() < Duration::from_secs(30), "the camera never reached {want} voxels");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            eprintln!("hosted_vram: orbit distance {} voxels (asked {d}, opening {opening})",
+                live.host.free_camera().map_or(f32::NAN, |c| c.zoom));
+        }
+        Ok(Distance { opening, asked })
+    }
+
+    /// The distance fields of a JSON line: the drawn camera's distance now (`distance`, else the
+    /// asked camera's), the eye's lift by the ground clearance (`eye_lift`: how far the drawn
+    /// focus sits from the asked one, 0 when the clearance does not act), the opening distance
+    /// and the asked one (`null` without `--orbit-distance`).
+    fn json(self, live: &Live) -> serde_json::Value {
+        let asked_cam = live.host.free_camera();
+        let shown = live.host.free_shown_camera().or(asked_cam);
+        let lift = match (shown, asked_cam) {
+            (Some(a), Some(b)) => (0..3).map(|i| (a.focus[i] - b.focus[i]).powi(2)).sum::<f32>().sqrt(),
+            _ => f32::NAN,
+        };
+        json!({"distance": shown.map(|c| c.zoom), "eye_lift": lift, "opening_distance": self.opening,
+            "asked_distance": self.asked})
+    }
+
+    /// Merge [`Self::json`]'s fields into the object `v`.
+    fn add_to(self, live: &Live, v: &mut serde_json::Value) {
+        if let (Some(o), serde_json::Value::Object(d)) = (v.as_object_mut(), self.json(live)) {
+            o.extend(d);
+        }
+    }
 }
 
 /// One counted frame as JSON (`WorkCounts`' fields by name).
@@ -344,7 +410,7 @@ fn counted_frame(live: &mut Live) -> Result<cubarium_gpu::wgpu_backend::render_c
 /// `hardware_sun_before`: whether the counted frame taken just before the timed window traced
 /// its sun in hardware (REVIEW-RENDER-FIX: with the one after, the whole window traced; the
 /// hardware sun, once compiled, stays).
-fn light_frame(live: &mut Live, before: &cubarium::sink::gpu::voxel::hosted::HostedStats, hardware_sun_before: bool) -> Result<()> {
+fn light_frame(live: &mut Live, before: &cubarium::sink::gpu::voxel::hosted::HostedStats, hardware_sun_before: bool, distance: Distance) -> Result<()> {
     use cubarium::sink::gpu::voxel::hosted::{PASS_NAMES, PLANT_PASS_NAMES};
     let after = live.host.stats();
     let frames = after.pass_free_n - before.pass_free_n;
@@ -359,7 +425,10 @@ fn light_frame(live: &mut Live, before: &cubarium::sink::gpu::voxel::hosted::Hos
         passes.insert(name.to_string(), json!((after.plant_passes[i] - before.plant_passes[i]) / frames as f64));
     }
     let counts = counted_frame(live)?;
+    let d = distance.json(live);
     let metric = json!({
+        "distance": d["distance"], "opening_distance": d["opening_distance"],
+        "asked_distance": d["asked_distance"], "eye_lift": d["eye_lift"],
         "hardware_sun_before": hardware_sun_before,
         "configured_sun": live.host.sun_shadows().name(),
         "frames": frames, "frame_gpu_ms": (after.free_gpu_ms - before.free_gpu_ms) / frames as f64,
@@ -657,6 +726,7 @@ fn main() -> Result<()> {
     set_phase("first frame");
     live.first_frame(Duration::from_secs(240))?;
     eprintln!("hosted_vram: first free frame after {:.1} s", t0.elapsed().as_secs_f64());
+    let distance = Distance::open(&mut live, args.orbit_distance)?;
     phases.push(show(&format!("first frame {}x{}", install_size.0, install_size.1), &read(&gpu.device).unwrap_or_default(), args.top));
     set_phase(&format!("settle {}x{}", install_size.0, install_size.1));
     let n = live.run_for(args.settle)?;
@@ -672,6 +742,7 @@ fn main() -> Result<()> {
     }
     if args.plant_orbit_count {
         let cam = live.host.free_camera().context("no benchmark camera")?;
+        let distance_json = distance.json(&live);
         live.host.with_frozen_free_view(cam, size, |gpu, renderer, core, look| {
             // FAR-COVER-2: the far level built through before any arm is counted.
             if let Some(far) = orbit_arms.iter().find_map(|a| a.1) {
@@ -707,9 +778,13 @@ fn main() -> Result<()> {
                         let stats = core.far_cover_stats().map(|s| json!({"frames": s.frames, "built": s.built, "built_last": s.built_last,
                             "built_max": s.built_max, "waiting": s.waiting, "changed": s.changed, "restarts": s.restarts,
                             "pages": s.pages, "bytes": s.bytes}));
-                        println!("PLANT_ORBIT {}", json!({"yaw": pose.yaw_deg, "arm": name, "indexed": indexed,
+                        let mut line = json!({"yaw": pose.yaw_deg, "arm": name, "indexed": indexed,
                             "far": far.map(|f| json!({"px": f.px, "band": f.band, "fill": f.fill})),
-                            "counts": counts_json(&core.work_counts(gpu)?), "far_stats": stats}));
+                            "counts": counts_json(&core.work_counts(gpu)?), "far_stats": stats});
+                        if let (Some(o), Some(d)) = (line.as_object_mut(), distance_json.as_object()) {
+                            o.extend(d.clone());
+                        }
+                        println!("PLANT_ORBIT {line}");
                         if args.vine_depth_check {
                             let surface = core.read_surface(gpu)?;
                             use cubarium_gpu::wgpu_backend::render_core::VineDepthReference;
@@ -738,7 +813,9 @@ fn main() -> Result<()> {
         loop {
             live.drain();
             if let Some(c) = live.host.free_take_counts() {
-                println!("COUNT_FRAME {}", counts_json(&c));
+                let mut line = counts_json(&c);
+                distance.add_to(&live, &mut line);
+                println!("COUNT_FRAME {line}");
                 break;
             }
             anyhow::ensure!(start.elapsed() < Duration::from_secs(30), "the counted frame never came");
@@ -829,7 +906,7 @@ fn main() -> Result<()> {
         }
         if std::env::var_os("CUBARIUM_SHADOW_COUNTS").is_some() { eprintln!("SHADOW_COUNT_END"); }
         if args.light_frame {
-            light_frame(&mut live, &before, hardware_sun_before)?;
+            light_frame(&mut live, &before, hardware_sun_before, distance)?;
         }
         live.session.console("p on");
         eprintln!("hosted_vram: {n} frames running");

@@ -41,6 +41,12 @@ reversed), reduces each and writes OUT/rounds.json (each arm's medians over the 
 `python3 step4-light-world5.py rounds OUT --arms ...` reduces round directories filled one arm
 at a time and writes the same.
 
+BENCH-DIST: `STEP4_LIGHT_DISTANCE` (voxels) runs every arm with the free camera that far from
+its focus (`hosted_vram --orbit-distance`); unset, the view the host opens with. CAM-ZOOM moved
+World 5's opening distance from 947 voxels to 139, so `STEP4_LIGHT_DISTANCE=947` measures the
+view older numbers were taken at. light.json records it (`orbit_distance`) and each arm's
+reported distance (`distances`: used, opening, asked, and the ground clearance's eye lift).
+
 The card is the RTX 5090 unless `STEP4_LIGHT_GPU` names another lane (`CARDS`). Off the desktop
 (BASE-3070: the RTX 3070 in wardian, a labd ssh lane that cannot build) labd builds the binary
 and stages it, the save and a tree holding `scripts/`, `config/`, `assets/` and the art the app
@@ -77,6 +83,18 @@ def card_env(environ):
 
 CARD, ENV = card_env(os.environ)
 BINARY = "hosted_vram"
+
+
+def orbit_distance(environ=None):
+    """BENCH-DIST: `STEP4_LIGHT_DISTANCE` as a float (voxels), or None when unset or empty
+    (the opening view). Read when used, so a caller's environment at that moment rules."""
+    raw = (os.environ if environ is None else environ).get("STEP4_LIGHT_DISTANCE", "").strip()
+    if not raw:
+        return None
+    value = float(raw)
+    if not value > 0 or value == float("inf"):
+        raise ValueError(f"STEP4_LIGHT_DISTANCE={raw!r}: a positive number of voxels")
+    return value
 # The picture's size, `WIDTHxHEIGHT`; 4K unless `STEP4_LIGHT_SIZE` names another (the owner plays at 1440p).
 WIDTH, HEIGHT = os.environ.get("STEP4_LIGHT_SIZE", "3840x2160").split("x")
 # Arm: (extra TOML lines by table for a private config copy, hosted_vram flags, settle s). The
@@ -263,6 +281,9 @@ def measure(out, arm, config, fixture, binary=None, save=SAVE, settle_factor=1.0
     command = [ROOT / "scripts/run-study.py", "--slot", "0", "--", binary or out / BINARY, "--save", save,
                "--config", config, "--width", WIDTH, "--height", HEIGHT, *flags,
                "--settle", str(settle_for(arm, settle_factor)), "--run", "30", "--light-frame", "--out", memory]
+    distance = orbit_distance()
+    if distance is not None:
+        command += ["--orbit-distance", repr(distance)]
     if snapshots:
         gpu_snapshot(out / f"{arm}.gpu-before.txt")
     env = dict(ENV)
@@ -363,7 +384,11 @@ def reduce(out, card=None, allow_march=False, arms=DEFAULT_ARMS):
         raise RuntimeError(f"no lit arm in {out}" + (f"; failed arms: {', '.join(failed)}" if failed else ""))
     if not results and not failed:
         raise RuntimeError(f"no selected arm logs in {out}")
-    summary = {"arms": results}
+    # BENCH-DIST: the asked distance and what each arm reports it drew at (None: an older binary).
+    summary = {"orbit_distance": orbit_distance(),
+               "distances": {arm: {k: data.get(k) for k in ("distance", "opening_distance", "asked_distance", "eye_lift")}
+                             for arm, data in results.items()},
+               "arms": results}
     if "lit" in results:
         lit = results["lit"]
         # Each arm's price: what the lit frame spends that the arm does not (ms, per pass).
