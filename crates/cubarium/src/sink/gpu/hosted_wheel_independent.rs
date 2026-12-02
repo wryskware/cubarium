@@ -2,7 +2,7 @@
 //! with no device: the delivered picture's camera (`wheel_shown`) and the pick map are put
 //! in place as a renderer would leave them. Requirement (Wrysk, 2026-12-02, "yah do 2"):
 //! zooming in approaches the ground seen at the middle of the picture, closest `ZOOM_MIN`
-//! from it and never through it; bringing the focus onto that ground does not move the
+//! from it (CAM-COLLIDE: or where the eye's clearance first meets the ground) and never through it; bringing the focus onto that ground does not move the
 //! picture, even while the camera eases, from the picture shown; on sky, today's zoom
 //! toward the focus; following and the locked view keep their old zoom; laps still wrap.
 //! The ground is a flat world whose solid cells fill levels 0..=7, so its top face is
@@ -104,16 +104,23 @@ fn assert_same_view(a: &CoreCamera, b: &CoreCamera, w: Wraps, what: &str) {
     assert!((a.yaw_deg - b.yaw_deg).abs() < 1e-4 && (a.pitch_deg - b.pitch_deg).abs() < 1e-4, "{what}: the view turned");
 }
 
+/// CAM-COLLIDE (R2) replaced the old stop, `ZOOM_MIN` along the ray: a full wheel-in now ends
+/// where the eye's clearance box first touches the terrain on the way to `ZOOM_MIN` from the
+/// seen ground, whichever comes first. Over this flat ground at tilt `p` the box first touches
+/// with the eye `EYE_CLEARANCE` over the ground, `EYE_CLEARANCE / sin p` along the ray.
 #[test]
-fn wheel_in_ends_zoom_min_from_the_seen_ground_and_never_passes_it() {
+fn wheel_in_ends_where_the_eyes_clearance_meets_the_seen_ground_and_never_passes_it() {
+    use super::free_cam::clear::EYE_CLEARANCE;
     let w = wraps(true);
     // The focus hanging in the air (an orbit, a pan over lower ground) and inside the hill.
     for focus_y in [26.0, 3.0] {
-        for pitch in [12.0, 35.0, 70.0, 90.0] {
+        for pitch in [12.0f32, 35.0, 70.0, 90.0] {
             for yaw in [0.0, 130.0] {
                 let cam = CoreCamera::perspective([20.0, focus_y, 30.0], yaw, pitch, free_cam::FOV_Y_DEG, 80.0);
                 let (ground, t) = seen_ground(&cam);
                 let case = format!("focus y {focus_y}, pitch {pitch}, yaw {yaw}");
+                let stop = (EYE_CLEARANCE / pitch.to_radians().sin()).max(ZOOM_MIN);
+                let floor = stop * pitch.to_radians().sin();
                 let host = make_host(cam, true);
                 deliver(&host, Some(cam));
                 host.free_wheel_zoom(0.8);
@@ -121,6 +128,7 @@ fn wheel_in_ends_zoom_min_from_the_seen_ground_and_never_passes_it() {
                 // At the moment the focus moves to the ground, the picture stays.
                 assert_same_view(&cam, &r.current, w, &case);
                 assert!(same_place(r.target.focus, ground, w, 1e-2), "{case}: the goal's focus {:?} is not the seen ground {ground:?}", r.target.focus);
+                assert!(0.8 * t > stop, "fixture {case}: one notch stays short of the stop");
                 assert!((r.target.zoom - 0.8 * t).abs() < 1e-2, "{case}: one notch from the ground's distance {t}: {}", r.target.zoom);
                 // Many notches, each on the picture then shown, eased between.
                 for i in 0..240 {
@@ -131,17 +139,17 @@ fn wheel_in_ends_zoom_min_from_the_seen_ground_and_never_passes_it() {
                     with_rig(&host, |r| { r.advance(FRAME, w); });
                     let c = rig(&host).current;
                     let e = c.eye();
-                    assert!(e[1] > TOP, "{case}, frame {i}: the eye went through the ground: {e:?}");
+                    assert!(e[1] >= TOP + floor - 2e-3, "{case}, frame {i}: the eye passed the clearance over the ground ({floor}): {e:?}");
                     assert_centred(&c, ground, w, &case);
                 }
                 let r = rig(&host);
-                assert_eq!(r.target.zoom, ZOOM_MIN, "{case}: a full wheel-in reaches the closest zoom");
+                assert!((r.target.zoom - stop).abs() < 1e-2, "{case}: a full wheel-in ends {} from the ground (want {stop})", r.target.zoom);
                 let c = r.current;
                 assert!(same_place(c.focus, ground, w, 1e-2), "{case}: the drawn focus left the seen ground: {:?}", c.focus);
                 let e = c.eye();
                 let gap = w.nearest(e, ground);
                 let dist = (0..3).map(|i| (gap[i] - e[i]).powi(2)).sum::<f32>().sqrt();
-                assert!((dist - ZOOM_MIN).abs() < 1e-2, "{case}: the eye ends {dist} from the seen ground, not ZOOM_MIN");
+                assert!((dist - stop).abs() < 1e-2, "{case}: the eye ends {dist} from the seen ground, not {stop}");
             }
         }
     }
