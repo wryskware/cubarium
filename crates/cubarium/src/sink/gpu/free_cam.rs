@@ -1009,12 +1009,33 @@ pub const FIT_SCALES: [f32; 4] = [0.75, 0.5, 1.0 / 3.0, 0.25];
 
 /// The steps of [`FreeFit`]: full settings, the plants' job room halved, plants without
 /// supersampling, each of [`FIT_SCALES`] (plants without supersampling too), then nothing.
-const FIT_STEPS: usize = 3 + FIT_SCALES.len() + 1;
+pub const FIT_STEPS: usize = 3 + FIT_SCALES.len() + 1;
 
-/// **FREE-CAM-OOM: how the free camera fits the device's memory.** A frame whose allocations
-/// fail (out of memory, or anything else its recording raised) is not submitted: the
-/// core's targets made for it are dropped, the step is marked as failing at that many
-/// pixels, and the next frame tries the next step:
+/// The last step of [`FreeFit`]: nothing drawn.
+const FIT_NOTHING: usize = FIT_STEPS - 1;
+
+pub use crate::voxel::FitSchedule;
+
+/// VRAM-FIT: what the player is told of the fit's step (the app shows a notice for all but
+/// [`FitNotice::Full`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FitNotice {
+    /// Full settings, or the halved plant job room (the same picture).
+    Full = 0,
+    /// The plants without supersampling, at the full size.
+    LowerQuality = 1,
+    /// A smaller picture stretched over the view.
+    LowerResolution = 2,
+    /// Nothing drawn: the last picture stays while the fit retries.
+    Nothing = 3,
+}
+
+/// **FREE-CAM-OOM / VRAM-FIT: how the free camera fits the device's memory.** A frame whose
+/// allocations fail (out of memory, or anything else its recording raised) is not submitted:
+/// the core's targets made for it are dropped, the frames in flight are let finish so those
+/// images are really freed, and the next frame tries again. A step down is earned:
+/// [`FitSchedule::strikes`] faults at one step, each tried again after the freeing (a
+/// burst of faults inside one frame is one fault), before the next step is tried:
 ///
 /// 1. the configured settings at the asked size (the normal case: the picture unchanged);
 /// 2. the plants' job room halved (two jobs a pixel, same picture and supersampling,
@@ -1025,19 +1046,43 @@ const FIT_STEPS: usize = 3 + FIT_SCALES.len() + 1;
 ///    the app stretches it over the view);
 /// 5. nothing: no frame is drawn and the last one shown stays.
 ///
-/// A step that draws is kept for that size. A new size starts again at step 1, skipping the
-/// steps already known to fail at as many pixels or fewer, so a window dragged through
-/// sizes that do not fit does not try them each again. [`FreeFit::reset`] (the free
-/// camera put away) forgets what failed.
+/// **No step is final.** After a step down the fit tries one step back up after
+/// [`FitSchedule::retry_s`], first asking the device for the room the step adds (a cheap
+/// allocation, no frame lost when there is none); a try that fails doubles the wait up to
+/// [`FitSchedule::retry_max_s`], one that draws is kept and the next try up follows, so
+/// the picture comes back, smallest first, and climbs to full quality as memory frees.
+/// A new size starts again at step 1, skipping the steps that failed at as many pixels or
+/// fewer within [`FitSchedule::forget_s`]. [`FreeFit::reset`] (the free camera put away)
+/// forgets what failed. Its log lines ([`FreeFit::take_notes`]): the first fault of an
+/// episode, each step change and each recovery.
 #[derive(Clone, Debug, Default)]
 pub struct FreeFit {
     asked: Option<(u32, u32)>,
+    /// The step earned: drawing, or [`FIT_NOTHING`].
     step: usize,
-    /// Per step, the fewest pixels it failed to draw at.
-    failed_at: [Option<u64>; FIT_STEPS],
-    /// Allocation faults so far, and the steps whose first use was logged.
+    /// Faults at `step` since it last drew.
+    strikes: u32,
+    /// A step above `step` being tried back up.
+    attempt: Option<usize>,
+    /// Per step, the fewest pixels it failed to draw at, and when.
+    failed_at: [Option<(u64, Instant)>; FIT_STEPS],
+    /// Since when the fit waits to try back up, and how many tries failed in a row (each
+    /// doubles the wait): the wait is worked out from the schedule when asked, so a changed
+    /// schedule applies at once.
+    since: Option<Instant>,
+    backoffs: u32,
+    sched: FitSchedule,
+    /// The picture's bytes a pixel, measured after a fault (the allocator's bytes with the
+    /// pictures freed, `base`, against those once a frame drew again).
+    bpp: Option<f64>,
+    base: Option<u64>,
+    /// When the episode's first fault came (`None`: at full quality).
+    episode: Option<Instant>,
+    /// The step last announced in the log.
+    told: usize,
     faults: u64,
-    logged: u32,
+    tries: u64,
+    notes: Vec<String>,
 }
 
 /// What a [`FreeFit`] step draws: size, plant supersample cap and job room (None: configured).
@@ -1050,7 +1095,7 @@ pub struct FitStep {
 
 impl FreeFit {
     fn scale_of(step: usize) -> f32 {
-        if step < 3 { 1.0 } else { FIT_SCALES[step - 3] }
+        if step < 3 { 1.0 } else { FIT_SCALES[(step - 3).min(FIT_SCALES.len() - 1)] }
     }
 
     fn step_size(asked: (u32, u32), step: usize) -> (u32, u32) {
@@ -1058,69 +1103,234 @@ impl FreeFit {
         (((asked.0 as f32 * k).round() as u32).max(1), ((asked.1 as f32 * k).round() as u32).max(1))
     }
 
-    fn known_failing(&self, asked: (u32, u32), step: usize, plants_full: u32) -> bool {
-        // Neither a smaller job room nor removing supersampling helps single-sample plants.
-        if (step == 1 || step == 2) && plants_full <= 1 {
-            return true;
-        }
-        let (w, h) = Self::step_size(asked, step);
-        self.failed_at[step].is_some_and(|px| u64::from(w) * u64::from(h) >= px)
+    fn pixels(size: (u32, u32)) -> u64 {
+        u64::from(size.0) * u64::from(size.1)
     }
 
-    /// What to draw `asked` with (`None`: nothing fits), the plants supersampled
-    /// `plants_full` as configured (0: not known yet).
-    pub fn plan(&mut self, asked: (u32, u32), plants_full: u32) -> Option<FitStep> {
+    /// Neither a smaller job room nor removing supersampling helps single-sample plants.
+    fn pointless(step: usize, plants_full: u32) -> bool {
+        (step == 1 || step == 2) && plants_full <= 1
+    }
+
+    fn known_failing(&self, asked: (u32, u32), step: usize, plants_full: u32, now: Instant) -> bool {
+        if Self::pointless(step, plants_full) {
+            return true;
+        }
+        let px = Self::pixels(Self::step_size(asked, step));
+        let forget = std::time::Duration::from_secs_f64(self.sched.forget_s.max(0.0));
+        self.failed_at[step].is_some_and(|(at_px, at)| px >= at_px && now.saturating_duration_since(at) < forget)
+    }
+
+    fn remember(&mut self, step: usize, px: u64, now: Instant) {
+        let at = &mut self.failed_at[step.min(FIT_NOTHING)];
+        *at = Some((at.map_or(px, |(p, _)| p.min(px)), now));
+    }
+
+    /// The wait before the next try back up, seconds.
+    fn wait_s(&self) -> f64 {
+        let first = self.sched.retry_s.max(0.0);
+        (first * 2f64.powi(self.backoffs.min(30) as i32)).min(self.sched.retry_max_s.max(first))
+    }
+
+    fn due(&self, now: Instant) -> bool {
+        self.since.is_some_and(|s| now.saturating_duration_since(s).as_secs_f64() >= self.wait_s())
+    }
+
+    fn back_off(&mut self, now: Instant) {
+        self.since = Some(now);
+        self.backoffs += 1;
+    }
+
+    fn wait_afresh(&mut self, now: Instant) {
+        self.since = Some(now);
+        self.backoffs = 0;
+    }
+
+    /// The bytes trying `up` needs free, from the measured bytes a pixel (`None`: unknown).
+    fn room_needed(&self, asked: (u32, u32), up: usize) -> Option<u64> {
+        let bpp = self.bpp?;
+        let now_px = if self.step >= FIT_NOTHING { 0 } else { Self::pixels(Self::step_size(asked, self.step)) };
+        let up_px = Self::pixels(Self::step_size(asked, up));
+        Some((bpp * (self.sched.room_margin.max(1.0) * up_px as f64 - now_px as f64)).max(0.0) as u64)
+    }
+
+    /// The schedule its retries keep ([`FitSchedule`]); the owner sets it from the config.
+    pub fn set_schedule(&mut self, sched: FitSchedule) {
+        self.sched = sched;
+    }
+
+    /// What to draw `asked` with (`None`: nothing fits, the last picture stays), the plants
+    /// supersampled `plants_full` as configured (0: not known yet), at `now`. When a try
+    /// back up is due, `room` is asked whether the device has the bytes it adds free (not
+    /// asked while the bytes a pixel are unknown).
+    pub fn plan(&mut self, asked: (u32, u32), plants_full: u32, now: Instant, room: impl FnOnce(u64) -> bool) -> Option<FitStep> {
         if self.asked != Some(asked) {
             self.asked = Some(asked);
             self.step = 0;
+            self.strikes = 0;
+            self.attempt = None;
         }
-        while self.step < FIT_STEPS - 1 && self.known_failing(asked, self.step, plants_full) {
+        while self.step < FIT_NOTHING && self.known_failing(asked, self.step, plants_full, now) {
             self.step += 1;
+            self.strikes = 0;
         }
-        (self.step < FIT_STEPS - 1).then(|| FitStep {
-            size: Self::step_size(asked, self.step),
-            plant_cap: self.plant_cap(),
-            plant_room: self.plant_room(),
-        })
+        if self.step > 0 && self.since.is_none() && self.attempt.is_none() {
+            self.wait_afresh(now);
+        }
+        if self.attempt.is_none() && self.step > 0 && self.due(now) {
+            let up = (0..self.step).rev().find(|&s| !Self::pointless(s, plants_full)).unwrap_or(0);
+            self.tries += 1;
+            if self.room_needed(asked, up).is_none_or(room) {
+                self.attempt = Some(up);
+                self.since = None;
+            } else {
+                self.back_off(now);
+            }
+        }
+        self.announce(now);
+        let s = self.drawing();
+        (s < FIT_NOTHING).then(|| FitStep { size: Self::step_size(asked, s), plant_cap: self.plant_cap(), plant_room: self.plant_room() })
     }
 
-    /// The plan's step failed to draw `drawn` (its size): the next one is tried. Returns the
-    /// line to log, once for each step a run first falls back to.
-    pub fn failed(&mut self, drawn: (u32, u32), fault: &cubarium_gpu::wgpu_backend::memory::GpuFault) -> Option<String> {
+    /// The step the next frame draws: a try back up, or the step earned.
+    pub fn drawing(&self) -> usize {
+        self.attempt.unwrap_or(self.step)
+    }
+
+    /// The plan's step failed to draw `drawn` (its size) at `now`: a try back up is given up
+    /// (the wait doubles); otherwise the step earns a strike, and steps down once it has
+    /// [`FitSchedule::strikes`]. The episode's first fault is logged with `detail` (what
+    /// failed, the memory on the device and the card).
+    pub fn failed(&mut self, drawn: (u32, u32), fault: &cubarium_gpu::wgpu_backend::memory::GpuFault, now: Instant, detail: impl FnOnce() -> String) {
         self.faults += 1;
-        let px = u64::from(drawn.0) * u64::from(drawn.1);
-        let at = &mut self.failed_at[self.step.min(FIT_STEPS - 1)];
-        *at = Some(at.map_or(px, |p| p.min(px)));
-        let failed = self.step;
-        self.step = (self.step + 1).min(FIT_STEPS - 1);
-        let next = match self.step {
-            1 => "the plants' job room halved (same picture, slower where plants are dense)".to_string(),
+        if self.episode.is_none() {
+            self.episode = Some(now);
+            // One line: wgpu's error text spans several ("Caused by:", the call and label).
+            let line = format!(
+                "cubarium video memory: a free-camera frame at {}x{} failed (step {}, {}): {fault}; {}",
+                drawn.0,
+                drawn.1,
+                self.drawing() + 1,
+                self.describe(self.drawing(), drawn),
+                detail()
+            );
+            self.notes.push(line.split_whitespace().collect::<Vec<_>>().join(" "));
+        }
+        let px = Self::pixels(drawn);
+        if let Some(up) = self.attempt.take() {
+            self.remember(up, px, now);
+            self.back_off(now);
+            return;
+        }
+        self.strikes += 1;
+        if self.strikes < self.sched.strikes.max(1) {
+            return;
+        }
+        self.strikes = 0;
+        self.remember(self.step, px, now);
+        self.step = (self.step + 1).min(FIT_NOTHING);
+        self.wait_afresh(now);
+    }
+
+    /// A frame drew at the plan's step: a try back up is kept (the next try follows after
+    /// [`FitSchedule::retry_s`]), and the step's strikes are cleared.
+    pub fn drew(&mut self, now: Instant) {
+        self.strikes = 0;
+        if let Some(up) = self.attempt.take() {
+            self.step = up;
+            self.failed_at[up] = None;
+            if up > 0 {
+                self.wait_afresh(now);
+            } else {
+                self.since = None;
+                self.backoffs = 0;
+            }
+        }
+        self.announce(now);
+    }
+
+    fn describe(&self, step: usize, at: (u32, u32)) -> String {
+        match step {
+            0 => "full quality".to_string(),
+            1 => "the plants' job room halved, the same picture".to_string(),
             2 => "the plants without supersampling".to_string(),
-            s if s < FIT_STEPS - 1 => {
-                let (w, h) = self.asked.map_or(drawn, |a| Self::step_size(a, s));
+            s if s < FIT_NOTHING => {
+                let (w, h) = self.asked.map_or(at, |a| Self::step_size(a, s));
                 format!("the picture at {w}x{h}, stretched over the view")
             }
-            _ => "no frames (the last one stays) until the view is resized or the free camera turned off and on".to_string(),
+            _ => "nothing (the last picture stays)".to_string(),
+        }
+    }
+
+    /// One line a step change: down, back up, and back to full quality (the episode's end).
+    fn announce(&mut self, now: Instant) {
+        if self.step == self.told {
+            return;
+        }
+        let at = self.asked.unwrap_or((0, 0));
+        let line = if self.step > self.told {
+            let retry = self.wait_s();
+            format!(
+                "cubarium video memory: drawing {} from now on (step {}, {} faults); trying back up in {retry:.0} s",
+                self.describe(self.step, at),
+                self.step + 1,
+                self.faults
+            )
+        } else if self.step > 0 {
+            format!("cubarium video memory: back up to {} (step {}, {} tries)", self.describe(self.step, at), self.step + 1, self.tries)
+        } else {
+            let took = self.episode.map_or(0.0, |e| now.saturating_duration_since(e).as_secs_f64());
+            self.episode = None;
+            format!("cubarium video memory: full quality again after {took:.0} s ({} faults, {} tries)", self.faults, self.tries)
         };
-        let first = self.logged & (1 << failed) == 0;
-        self.logged |= 1 << failed;
-        first.then(|| format!("cubarium free camera: {fault} at {}x{} (step {}); drawing {next} from now on", drawn.0, drawn.1, failed + 1))
+        self.told = self.step;
+        self.notes.push(line);
+    }
+
+    /// The log lines since the last call (the first fault of an episode, step changes,
+    /// recoveries): a few an episode, never one a frame.
+    pub fn take_notes(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.notes)
+    }
+
+    /// VRAM-FIT: the pictures were freed after a fault, with the device's allocator at
+    /// `bytes`: the next frame drawn measures the picture's bytes a pixel against it.
+    pub fn freed(&mut self, bytes: Option<u64>) {
+        self.base = bytes;
+    }
+
+    /// Whether a measure is owed ([`Self::freed`], then [`Self::measured`]).
+    pub fn measuring(&self) -> bool {
+        self.base.is_some()
+    }
+
+    /// A frame of `drawn` drew with the allocator at `bytes` after [`Self::freed`].
+    pub fn measured(&mut self, drawn: (u32, u32), bytes: u64) {
+        if let Some(base) = self.base.take()
+            && bytes > base
+        {
+            self.bpp = Some((bytes - base) as f64 / Self::pixels(drawn).max(1) as f64);
+        }
     }
 
     /// Forget what failed (the free camera put away: memory may have been freed since).
     pub fn reset(&mut self) {
-        let (faults, logged) = (self.faults, self.logged);
-        *self = Self { faults, logged, ..Self::default() };
+        let (faults, tries, sched, bpp) = (self.faults, self.tries, self.sched, self.bpp);
+        let mut notes = std::mem::take(&mut self.notes);
+        if self.step != 0 {
+            notes.push("cubarium video memory: the free camera was put away; it starts again at full quality".to_string());
+        }
+        *self = Self { faults, tries, sched, bpp, notes, ..Self::default() };
     }
 
-    /// The plants' supersample cap of the step in use (`None`: as configured).
+    /// The plants' supersample cap of the step drawn (`None`: as configured).
     pub fn plant_cap(&self) -> Option<u32> {
-        (self.step > 1).then_some(1)
+        (self.drawing() > 1).then_some(1)
     }
 
-    /// The plants' job room in use (`None`: one job per sample, up to four).
+    /// The plants' job room drawn with (`None`: one job per sample, up to four).
     pub fn plant_room(&self) -> Option<u64> {
-        (self.step == 1).then_some(2)
+        (self.drawing() == 1).then_some(2)
     }
 
     /// Allocation faults so far.
@@ -1128,9 +1338,24 @@ impl FreeFit {
         self.faults
     }
 
-    /// The step in use (0: full settings, the last: nothing drawn).
+    /// Tries back up so far (those refused for want of room included).
+    pub fn tries(&self) -> u64 {
+        self.tries
+    }
+
+    /// The step earned (0: full settings, the last: nothing drawn).
     pub fn step(&self) -> usize {
         self.step
+    }
+
+    /// VRAM-FIT: what the player is told of the step earned.
+    pub fn notice(&self) -> FitNotice {
+        match self.step {
+            0 | 1 => FitNotice::Full,
+            2 => FitNotice::LowerQuality,
+            s if s < FIT_NOTHING => FitNotice::LowerResolution,
+            _ => FitNotice::Nothing,
+        }
     }
 }
 
@@ -1215,6 +1440,23 @@ pub fn brick_tiles(bricks: &[u32], size: (u32, u32, u32)) -> Vec<TileBox> {
     tiles
 }
 
+/// VRAM-FIT: the first fault of an episode, for the log: which allocation (wgpu names its
+/// label; its bytes as last asked through the device's helpers), the app's own VRAM when the
+/// frame failed (`held`) and the card's free memory where the driver reports it.
+fn fault_detail(gpu: &cubarium_gpu::Gpu, fault: &cubarium_gpu::wgpu_backend::memory::GpuFault, held: Option<u64>) -> String {
+    let mib = |b: u64| b as f64 / (1u64 << 20) as f64;
+    let what = match fault.label() {
+        Some(l) => match gpu.bytes_asked(l) {
+            Some(b) => format!("allocation '{l}' of {:.1} MiB", mib(b)),
+            None => format!("allocation '{l}' (its size not recorded)"),
+        },
+        None => "the allocation not named by the driver".to_string(),
+    };
+    let app = held.map_or("the app's VRAM not reported".to_string(), |b| format!("the app's VRAM {:.0} MiB", mib(b)));
+    let card = gpu.card_free_bytes().map_or("the card's free memory not reported".to_string(), |b| format!("the card {:.0} MiB free", mib(b)));
+    format!("{what}; {app}; {card}")
+}
+
 impl<T: SinkTarget> VoxelGpuSink<T> {
     /// Draw `view` at `size` through the render core and read it back synchronously: a
     /// [`Self::free_submit`] waited for. The tools' path, and the app's fallback
@@ -1273,6 +1515,32 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         Ok(())
     }
 
+    /// VRAM-FIT-3: **`step` run in a fault scope of its own**, for the free camera's steps
+    /// before its frame's scope opens (the core made, its first meshes built, meshes staged,
+    /// the fine models prepared): what it raised, rather than the device's handler printing it
+    /// and later work tripping over invalid objects (a failed submit waited on, a core kept
+    /// with buffers that never were). Some fault: the step's own error is its consequence and
+    /// dropped; the caller discards what the step made and charges the fit
+    /// ([`Self::free_fault`]). No fault: the step's result.
+    fn guarded(&mut self, step: impl FnOnce(&mut Self) -> Result<()>) -> Result<Option<cubarium_gpu::wgpu_backend::memory::GpuFault>> {
+        let gpu = self.gpu.clone();
+        let scope = gpu.fault_scope();
+        let done = step(self);
+        match scope.end() {
+            Some(fault) => Ok(Some(fault)),
+            None => done.map(|()| None),
+        }
+    }
+
+    /// VRAM-FIT-3: a step that may have made the core's world-sized objects (the core
+    /// itself, its meshes or their pool) faulted: the whole core is dropped, so none of it is
+    /// kept or drawn with, and the next try makes it again as a world's first frame does.
+    fn free_core_fault<M>(&mut self, flight: &mut FreeFlight<M>, size: (u32, u32), fault: cubarium_gpu::wgpu_backend::memory::GpuFault, at: Instant) -> FreeSubmit {
+        let out = self.free_fault(flight, size, fault, at);
+        self.core = None;
+        out
+    }
+
     pub fn free_submit<M>(
         &mut self,
         flight: &mut FreeFlight<M>,
@@ -1325,7 +1593,9 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         // first meshes owed whole from the pack and built from them, frames withheld until.
         let feeds = split && self.feeds();
         if feeds && mesh_look && self.core.is_none() && !first {
-            self.make_core()?;
+            if let Some(fault) = self.guarded(Self::make_core)? {
+                return Ok(self.free_core_fault(flight, size, fault, at));
+            }
             flight.bricks_at = Some(self.renderer.content_version());
             flight.bricks_owed = false;
             if let Some(s) = self.split.as_mut() {
@@ -1335,10 +1605,16 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         }
         let mut first_built = false;
         if feeds && mesh_look && !self.core_has_meshes() && self.core.is_some() {
-            if let Some(w) = self.take_mesh_batch(false).and_then(|b| b.whole)
-                && let Some((core, _)) = self.core.as_mut()
-            {
-                core.build_meshes_from(&self.gpu, &self.renderer, *w)?;
+            if let Some(w) = self.take_mesh_batch(false).and_then(|b| b.whole) {
+                // VRAM-FIT-3: a fault drops the core; the next try makes it again and asks
+                // for whole meshes afresh (above).
+                let fault = self.guarded(|s| match s.core.as_mut() {
+                    Some((core, _)) => core.build_meshes_from(&s.gpu, &s.renderer, *w),
+                    None => Ok(()),
+                })?;
+                if let Some(fault) = fault {
+                    return Ok(self.free_core_fault(flight, size, fault, at));
+                }
                 first_built = true;
             }
         }
@@ -1352,19 +1628,32 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         } else if core_meshes {
             let staging = self.core.as_ref().is_some_and(|(c, _)| c.mesh_staging());
             let budget = self.install_budget();
-            if let Some(b) = self.take_mesh_batch(false).filter(|b| !b.is_empty() || staging)
-                && let Some((core, _)) = self.core.as_mut()
-                && let Some(r) = core.install_meshes(&self.gpu, if feeds { &[] } else { &self.packer.delta.master }, b.into_work(budget))?
-            {
-                staged = r;
-                if r.no_room
-                    && let Some(s) = self.split.as_mut()
+            if let Some(b) = self.take_mesh_batch(false).filter(|b| !b.is_empty() || staging) {
+                // VRAM-FIT-3: staging grows the mesh pool; a fault drops the core (its pool
+                // may hold a buffer that never was), made again with its meshes whole.
+                let mut installed = None;
+                let fault = self.guarded(|s| {
+                    if let Some((core, _)) = s.core.as_mut() {
+                        installed = core.install_meshes(&s.gpu, if feeds { &[] } else { &s.packer.delta.master }, b.into_work(budget))?;
+                    }
+                    Ok(())
+                })?;
+                if let Some(fault) = fault {
+                    return Ok(self.free_core_fault(flight, size, fault, at));
+                }
+                if let Some(r) = installed
+                    && let Some((core, _)) = self.core.as_mut()
                 {
-                    // RB-UNTANGLE-3: no room in the pool (past the device's limit): whole
-                    // meshes, a pool laid out afresh, instead of meshing the world here.
-                    s.meshes.drop_for_whole();
-                    s.ask_owed();
-                    core.abandon_meshes();
+                    staged = r;
+                    if r.no_room
+                        && let Some(s) = self.split.as_mut()
+                    {
+                        // RB-UNTANGLE-3: no room in the pool (past the device's limit): whole
+                        // meshes, a pool laid out afresh, instead of meshing the world here.
+                        s.meshes.drop_for_whole();
+                        s.ask_owed();
+                        core.abandon_meshes();
+                    }
                 }
             }
         }
@@ -1380,6 +1669,10 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         let mut took_pack = false;
         let mut uploads = None;
         let mut tiles: Option<Vec<TileBox>> = Some(Vec::new());
+        // VRAM-FIT-3: the uploads and the GPU world's frame (which may grow its own and the
+        // core's buffers) in a fault scope, closed once they are submitted: what they raised
+        // drops the core (made again whole) and charges the fit, never the device's handler.
+        let upload_scope = self.gpu.fault_scope();
         if want && !first && !flight.upload_free() {
             out.upload_owed = true;
         } else if want && hold && had_pack && !self.renderer.held_frame_carries() {
@@ -1405,7 +1698,12 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             let recorded = self.renderer.record(&self.gpu, &mut encoder, None);
             self.renderer.set_hold(false);
             self.renderer.set_upload_only(false);
-            recorded?;
+            if let Err(e) = recorded {
+                return match upload_scope.end() {
+                    Some(fault) => Ok(self.free_core_fault(flight, size, fault, at)),
+                    None => Err(e),
+                };
+            }
             took_pack = had_pack && self.renderer.waiting_carried().is_none();
             let done = Arc::new(AtomicBool::new(false));
             let flag = done.clone();
@@ -1431,6 +1729,9 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         // frame or an error before the feed can record still submits the upload.
         let fed = if self.feeds() { self.feed_frame_after(took_pack, &mut uploads) } else { Ok(()) };
         if let Some(upload) = uploads { self.gpu.queue.submit([upload]); }
+        if let Some(fault) = upload_scope.end() {
+            return Ok(self.free_core_fault(flight, size, fault, at));
+        }
         fed?;
         out.cpu.uploads_ms = uploads_at.elapsed().as_secs_f64() * 1e3;
         // RB-UNTANGLE-4: the flip: everything staged, once written, shown in the frame whose
@@ -1491,7 +1792,9 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         let shape = if out.uploaded { self.packer.take_core_shape() } else { super::super::prepared::CoreShape::Nothing };
         match &mut self.core {
             None => {
-                self.make_core()?;
+                if let Some(fault) = self.guarded(Self::make_core)? {
+                    return Ok(self.free_core_fault(flight, size, fault, at));
+                }
                 flight.bricks_at = version;
                 // Its bricks are built whole: nothing owed from a frame withheld before it.
                 flight.bricks_owed = false;
@@ -1515,7 +1818,14 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             Some(_) => {}
         }
         let prepare_at = Instant::now();
-        self.prepare_fine(size, view)?;
+        // VRAM-FIT-3: the fine models' buffers made in a scope of their own; a fault turns the
+        // fine pass off (made again whole on the next try) and charges the fit.
+        if let Some(fault) = self.guarded(|s| s.prepare_fine(size, view))? {
+            if let Some((core, _)) = self.core.as_mut() {
+                core.set_fine(&self.gpu, &self.renderer, None)?;
+            }
+            return Ok(self.free_fault(flight, size, fault, at));
+        }
         self.prepare_vines(view,size,look);
         out.cpu.prepare_fine_ms = prepare_at.elapsed().as_secs_f64() * 1e3;
         let record_at = Instant::now();
@@ -1646,6 +1956,14 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         let mesh = matches!(look.primary, cubarium_gpu::wgpu_backend::render_core::Primary::Mesh { .. });
         flight.flight.push_back((tag, at, mesh, meta));
         out.submitted = true;
+        // VRAM-FIT: a frame drawn after a fault measures the picture's bytes a pixel, and
+        // keeps the fit's step (a try back up included).
+        if flight.fit.measuring()
+            && let Some(bytes) = self.gpu.allocated_bytes()
+        {
+            flight.fit.measured(size, bytes);
+        }
+        flight.fit.drew(Instant::now());
         // APP-CACHE: the core this frame may have compiled reaches the disk even on a kill.
         warm::save_soon(&self.gpu, "a free-camera frame");
         out.wall_ms = at.elapsed().as_secs_f64() * 1e3;
@@ -1684,16 +2002,25 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
     /// FREE-CAM-OOM: a free frame at `size` raised `fault` while it was made: nothing of it
     /// was submitted. Everything the core sized by the picture is dropped (nothing made then
     /// is drawn with), the bricks are rebuilt whole with the next upload (a patch recorded
-    /// into the frame was lost with it), and the flight's fit steps down
-    /// ([`FreeFit::failed`]; its first fall to each step is logged).
+    /// into the frame was lost with it), and the flight's fit takes the fault
+    /// ([`FreeFit::failed`]). VRAM-FIT: the frames in flight are let finish and dropped, so
+    /// the images just released are really freed before the next frame tries again (they
+    /// were still the GPU's until its work on them was done), and the allocator's bytes then
+    /// are what the next frame drawn measures the picture against.
     fn free_fault<M>(&mut self, flight: &mut FreeFlight<M>, size: (u32, u32), fault: cubarium_gpu::wgpu_backend::memory::GpuFault, at: Instant) -> FreeSubmit {
+        let held = self.gpu.allocated_bytes();
         if let Some((core, _)) = self.core.as_mut() {
             core.release_targets();
         }
         flight.bricks_at = None;
-        if let Some(line) = flight.fit.failed(size, &fault) {
-            eprintln!("{line}");
+        if let Err(e) = self.free_drop(flight) {
+            eprintln!("cubarium free camera: the frames in flight were not finished after a fault: {e:#}");
         }
+        // VRAM-FIT-3: the pick probes too (made in the frame's scope, they may be what failed).
+        flight.probes = None;
+        flight.fit.freed(self.gpu.allocated_bytes());
+        let gpu = &self.gpu;
+        flight.fit.failed(size, &fault, Instant::now(), || fault_detail(gpu, &fault, held));
         FreeSubmit { faulted: true, out_of_memory: fault.out_of_memory(), wall_ms: at.elapsed().as_secs_f64() * 1e3, ..FreeSubmit::default() }
     }
 
@@ -1762,13 +2089,21 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             return Ok(false);
         }
         let Some((surface, at)) = self.core.as_ref().and_then(|(c, _)| c.surface_texel(p.at)) else { return Ok(false) };
+        // VRAM-FIT-3: the probes made and the pick recorded in a fault scope: a fault drops
+        // the probes (made again on a later pick), submits nothing and reads nothing.
+        let scope = self.gpu.fault_scope();
         let probes = flight.probes.get_or_insert_with(|| TexelProbe::new(&self.gpu, PROBE_SLOTS));
         let mut encoder = self.gpu.encoder("free camera pick");
         flight.probe_serial += 1;
-        if !probes.record(&mut encoder, surface, at, (tag, ProbeKind::Cursor(flight.probe_serial - 1, p))) {
+        let recorded = probes.record(&mut encoder, surface, at, (tag, ProbeKind::Cursor(flight.probe_serial - 1, p)));
+        // Closed before the submit, as the frame's: nothing invalid is submitted.
+        let commands = recorded.then(|| encoder.finish());
+        if scope.end().is_some() {
+            flight.probes = None;
             return Ok(false);
         }
-        self.gpu.queue.submit([encoder.finish()]);
+        let Some(commands) = commands else { return Ok(false) };
+        self.gpu.queue.submit([commands]);
         probes.arm();
         Ok(true)
     }
@@ -1818,21 +2153,32 @@ mod tests {
         cubarium_gpu::wgpu_backend::memory::GpuFault::OutOfMemory("Out of Memory".into())
     }
 
-    /// FREE-CAM-OOM: each failure steps down once: halved plant room, plants without
-    /// supersampling, then smaller pictures with aspect kept, and finally nothing.
+    fn secs(t0: Instant, s: f64) -> Instant {
+        t0 + std::time::Duration::from_secs_f64(s)
+    }
+
+    /// A fit stepping down at every fault (one strike), never retrying within the test.
+    fn one_strike() -> FreeFit {
+        let mut fit = FreeFit::default();
+        fit.set_schedule(FitSchedule { strikes: 1, retry_s: 1e6, retry_max_s: 1e6, forget_s: 1e6, room_margin: 1.0 });
+        fit
+    }
+
+    /// FREE-CAM-OOM: with one strike, each failure steps down once: halved plant room,
+    /// plants without supersampling, then smaller pictures with aspect kept, and finally
+    /// nothing.
     #[test]
     fn the_fit_steps_down_once_a_failure_and_ends_drawing_nothing() {
-        let mut fit = FreeFit::default();
+        let t0 = Instant::now();
+        let mut fit = one_strike();
         let asked = (1000, 600);
         let full = FitStep { size: asked, plant_cap: None, plant_room: None };
-        assert_eq!(fit.plan(asked, 2), Some(full), "nothing failed: as configured");
-        assert_eq!(fit.plan(asked, 2), Some(full), "a step that draws is kept");
+        assert_eq!(fit.plan(asked, 2, t0, |_| true), Some(full), "nothing failed: as configured");
+        assert_eq!(fit.plan(asked, 2, t0, |_| true), Some(full), "a step that draws is kept");
         let mut seen = vec![];
-        let mut drawn = asked;
-        while let Some(step) = fit.plan(asked, 2) {
+        while let Some(step) = fit.plan(asked, 2, t0, |_| true) {
             seen.push(step);
-            fit.failed(drawn, &oom());
-            drawn = fit.plan(asked, 2).map_or(drawn, |s| s.size);
+            fit.failed(step.size, &oom(), t0, String::new);
         }
         let want: Vec<FitStep> = std::iter::once(full)
             .chain(std::iter::once(FitStep { size: asked, plant_cap: None, plant_room: Some(2) }))
@@ -1844,91 +2190,203 @@ mod tests {
             }))
             .collect();
         assert_eq!(seen, want);
-        assert_eq!(fit.plan(asked, 2), None, "past the smallest picture nothing is drawn");
+        assert_eq!(fit.plan(asked, 2, t0, |_| true), None, "past the smallest picture nothing is drawn");
         assert_eq!(fit.faults(), want.len() as u64);
+        assert_eq!(fit.notice(), FitNotice::Nothing);
+    }
+
+    /// VRAM-FIT: a step down is earned: with two strikes the first fault tries the same step
+    /// again, the second steps down; a frame drawn in between clears the strike.
+    #[test]
+    fn a_step_down_takes_the_configured_strikes_and_a_draw_clears_them() {
+        let t0 = Instant::now();
+        let mut fit = FreeFit::default();
+        fit.set_schedule(FitSchedule { strikes: 2, retry_s: 1e6, ..FitSchedule::default() });
+        let asked = (400, 300);
+        let full = fit.plan(asked, 2, t0, |_| true).unwrap();
+        fit.failed(asked, &oom(), t0, String::new);
+        assert_eq!(fit.plan(asked, 2, t0, |_| true), Some(full), "one fault: the same step again");
+        fit.drew(t0);
+        fit.failed(asked, &oom(), t0, String::new);
+        assert_eq!(fit.plan(asked, 2, t0, |_| true), Some(full), "the draw cleared the first strike");
+        fit.failed(asked, &oom(), t0, String::new);
+        assert_eq!(fit.step(), 1, "two faults in a row: one step down");
     }
 
     /// A new size starts from full settings again, but skips a step already failing at as
     /// many pixels or fewer; a reset forgets that; unsupersampled plants skip their step.
     #[test]
     fn a_new_size_retries_what_may_fit_and_a_reset_forgets() {
-        let mut fit = FreeFit::default();
-        fit.plan((1000, 1000), 2);
-        fit.failed((1000, 1000), &oom());
-        assert_eq!(fit.plan((1000, 1000), 2).map(|s| s.plant_room), Some(Some(2)));
-        let bigger = fit.plan((1200, 1000), 2).unwrap();
+        let t0 = Instant::now();
+        let mut fit = one_strike();
+        fit.plan((1000, 1000), 2, t0, |_| true);
+        fit.failed((1000, 1000), &oom(), t0, String::new);
+        assert_eq!(fit.plan((1000, 1000), 2, t0, |_| true).map(|s| s.plant_room), Some(Some(2)));
+        let bigger = fit.plan((1200, 1000), 2, t0, |_| true).unwrap();
         assert_eq!(bigger, FitStep { size: (1200, 1000), plant_cap: None, plant_room: Some(2) }, "full failed at fewer pixels: skipped");
-        let smaller = fit.plan((800, 600), 2).unwrap();
+        let smaller = fit.plan((800, 600), 2, t0, |_| true).unwrap();
         assert_eq!(smaller, FitStep { size: (800, 600), plant_cap: None, plant_room: None }, "full may fit a smaller picture");
-        fit.plan((1000, 1000), 2);
+        fit.plan((1000, 1000), 2, t0, |_| true);
         fit.reset();
-        assert_eq!(fit.plan((1000, 1000), 2).unwrap().plant_cap, None, "a reset forgets what failed");
-        fit.failed((1000, 1000), &oom());
-        assert_eq!(fit.plan((1000, 1000), 1).unwrap(), FitStep { size: (750, 750), plant_cap: Some(1), plant_room: None }, "no supersampled plants: their step is skipped");
+        assert_eq!(fit.plan((1000, 1000), 2, t0, |_| true).unwrap().plant_cap, None, "a reset forgets what failed");
+        fit.failed((1000, 1000), &oom(), t0, String::new);
+        assert_eq!(fit.plan((1000, 1000), 1, t0, |_| true).unwrap(), FitStep { size: (750, 750), plant_cap: Some(1), plant_room: None }, "no supersampled plants: their step is skipped");
     }
 
+    /// VRAM-FIT: a remembered failure expires: after `forget_s` a new size tries the step
+    /// that failed again.
     #[test]
-    fn free_fit_first_fault_keeps_full_size_and_supersampled_plants() {
+    fn a_remembered_failure_expires() {
+        let t0 = Instant::now();
         let mut fit = FreeFit::default();
-        let asked = (320, 200);
-        fit.plan(asked, 2).unwrap();
-        let line = fit.failed(asked, &oom()).unwrap();
-        let step = fit.plan(asked, 2).unwrap();
-        assert_eq!(step.size, asked);
-        assert_eq!(step.plant_cap, None, "halving the room keeps plant supersampling");
-        assert_eq!(step.plant_room, Some(2));
-        assert!(line.contains("job room halved"));
-        assert_eq!(fit.plan(asked, 2), Some(step), "a successful step is kept");
+        fit.set_schedule(FitSchedule { strikes: 1, retry_s: 1e6, retry_max_s: 1e6, forget_s: 10.0, room_margin: 1.0 });
+        fit.plan((1000, 1000), 2, t0, |_| true);
+        fit.failed((1000, 1000), &oom(), t0, String::new);
+        assert_eq!(fit.plan((1100, 1000), 2, secs(t0, 9.0), |_| true).unwrap().plant_room, Some(2), "still remembered");
+        assert_eq!(fit.plan((1200, 1000), 2, secs(t0, 11.0), |_| true).unwrap().plant_room, None, "forgotten: full settings tried again");
     }
 
+    /// VRAM-FIT: **no step is final.** From nothing the fit tries one step up after the wait,
+    /// smallest picture first, and climbs back to full quality one step a try once frames
+    /// draw again, with no new size asked.
     #[test]
-    fn free_fit_second_fault_removes_plant_supersampling_at_full_size() {
+    fn from_nothing_the_fit_climbs_back_to_full_quality_by_itself() {
+        let t0 = Instant::now();
         let mut fit = FreeFit::default();
-        let asked = (320, 200);
-        for _ in 0..2 {
-            let step = fit.plan(asked, 2).unwrap();
-            fit.failed(step.size, &oom());
+        fit.set_schedule(FitSchedule { strikes: 1, retry_s: 1.0, retry_max_s: 8.0, forget_s: 1e6, room_margin: 1.0 });
+        let asked = (800, 600);
+        while let Some(s) = fit.plan(asked, 2, t0, |_| true) {
+            fit.failed(s.size, &oom(), t0, String::new);
         }
-        let step = fit.plan(asked, 2).unwrap();
-        assert_eq!(step.size, asked);
-        assert_eq!(step.plant_cap, Some(1));
-        assert_eq!(step.plant_room, None, "single-sample plants use their normal one-job pool");
+        assert_eq!(fit.plan(asked, 2, secs(t0, 0.5), |_| true), None, "no try before the wait");
+        let mut t = 1.0;
+        let mut sizes = vec![];
+        while fit.step() > 0 {
+            let step = fit.plan(asked, 2, secs(t0, t), |_| true).expect("a due try draws");
+            sizes.push(step.size);
+            fit.drew(secs(t0, t));
+            t += 1.0;
+            assert!(t < 30.0, "never climbed back");
+        }
+        assert_eq!(sizes.first(), Some(&(200, 150)), "the smallest picture first");
+        assert_eq!(sizes.last(), Some(&asked), "full quality last");
+        assert_eq!(sizes.len(), FIT_STEPS - 1, "one step a try");
+        assert_eq!(fit.notice(), FitNotice::Full);
     }
 
+    /// VRAM-FIT: a try that fails (no room, or the frame faults) keeps the step earned and
+    /// doubles the wait, up to the longest; tries go on for as long as the failure lasts.
     #[test]
-    fn free_fit_failed_rooms_are_skipped_at_equal_or_more_pixels_and_retried_below() {
+    fn failed_tries_back_off_to_the_longest_wait_and_keep_going() {
+        let t0 = Instant::now();
         let mut fit = FreeFit::default();
-        let asked = (320, 200);
-        for _ in 0..2 {
-            let step = fit.plan(asked, 2).unwrap();
-            fit.failed(step.size, &oom());
+        fit.set_schedule(FitSchedule { strikes: 1, retry_s: 1.0, retry_max_s: 8.0, forget_s: 1e6, room_margin: 1.0 });
+        let asked = (800, 600);
+        let s = fit.plan(asked, 2, t0, |_| true).unwrap();
+        fit.failed(s.size, &oom(), t0, String::new);
+        fit.drew(t0);
+        // The bytes a pixel known: tries ask for room first, and there is none.
+        fit.freed(Some(1000));
+        fit.measured(asked, 1000 + 4 * 800 * 600);
+        let mut tries_at = vec![];
+        let mut t = 0.0;
+        while t < 60.0 {
+            let before = fit.tries();
+            let step = fit.plan(asked, 2, secs(t0, t), |_| false).unwrap();
+            assert_eq!(step.plant_room, Some(2), "every frame meanwhile draws at the step earned");
+            if fit.tries() > before {
+                tries_at.push(t);
+            }
+            t += 0.25;
         }
-        for size in [(400, 200), (200, 320)] {
-            let step = fit.plan(size, 2).unwrap();
-            assert_eq!(step.size, size, "both failed rooms are skipped");
-            assert_eq!(step.plant_cap, Some(1));
-        }
-        let smaller = (160, 200);
-        assert_eq!(fit.plan(smaller, 2).unwrap().plant_cap, None);
-        fit.failed(smaller, &oom());
-        let retried = fit.plan(smaller, 2).unwrap();
-        assert_eq!(retried.size, smaller);
-        assert_eq!(retried.plant_cap, None, "the halved room is retried below its failure threshold");
-        assert_eq!(retried.plant_room, Some(2));
-        fit.reset();
-        assert_eq!(fit.plan(asked, 2), Some(FitStep { size: asked, plant_cap: None, plant_room: None }));
+        let gaps: Vec<f64> = tries_at.windows(2).map(|w| w[1] - w[0]).collect();
+        assert!(gaps.len() >= 4, "tries go on: {tries_at:?}");
+        assert!(gaps.windows(2).all(|g| g[1] >= g[0] - 0.25), "the wait never shrinks while tries fail: {gaps:?}");
+        assert!(gaps.iter().all(|&g| g <= 8.0 + 0.25), "never longer than the longest wait: {gaps:?}");
+        assert!(gaps.last().unwrap() >= &7.75, "the wait reaches the longest: {gaps:?}");
+        // A frame that faults on a try counts as a failed try, not a step down.
+        let step = fit.step();
+        let t = secs(t0, 200.0);
+        let tried = fit.plan(asked, 2, t, |_| true).unwrap();
+        assert_eq!(tried.plant_room, None, "a try back up to full settings");
+        fit.failed(tried.size, &oom(), t, String::new);
+        assert_eq!(fit.step(), step, "a failed try keeps the step earned");
+        assert_eq!(fit.plan(asked, 2, t, |_| true).unwrap().plant_room, Some(2));
     }
 
-    /// The first fall to each step is logged, later ones are not.
+    /// VRAM-FIT: the log: one line for the episode's first fault (with the detail), one a
+    /// step change and one at full quality again; none for a strike or a failed try.
     #[test]
-    fn each_step_logs_its_first_fall_only() {
+    fn the_log_has_the_first_fault_each_step_change_and_the_recovery_only() {
+        let t0 = Instant::now();
         let mut fit = FreeFit::default();
-        fit.plan((100, 100), 2);
-        assert!(fit.failed((100, 100), &oom()).is_some_and(|l| l.contains("100x100") && l.contains("job room halved")));
-        fit.reset();
-        fit.plan((100, 100), 2);
-        assert!(fit.failed((100, 100), &oom()).is_none(), "step 1's fall was logged already");
-        assert!(fit.failed((100, 100), &oom()).is_some(), "step 2's first fall is logged");
+        fit.set_schedule(FitSchedule { strikes: 2, retry_s: 1.0, retry_max_s: 4.0, forget_s: 1e6, room_margin: 1.0 });
+        let asked = (100, 100);
+        fit.plan(asked, 2, t0, |_| true);
+        fit.failed(asked, &oom(), t0, || "DETAIL".to_string());
+        let first = fit.take_notes();
+        assert_eq!(first.len(), 1);
+        assert!(first[0].contains("100x100") && first[0].contains("Out of Memory") && first[0].contains("DETAIL"), "{first:?}");
+        fit.plan(asked, 2, t0, |_| true);
+        fit.failed(asked, &oom(), t0, || panic!("the detail is asked once an episode"));
+        fit.plan(asked, 2, t0, |_| true);
+        let down = fit.take_notes();
+        assert_eq!(down.len(), 1, "{down:?}");
+        assert!(down[0].contains("job room halved"));
+        for i in 0..20 {
+            fit.plan(asked, 2, t0, |_| true);
+            fit.drew(t0);
+            assert!(fit.take_notes().is_empty(), "frame {i} logged");
+        }
+        let t = secs(t0, 1.0);
+        let tried = fit.plan(asked, 2, t, |_| true).unwrap();
+        fit.failed(tried.size, &oom(), t, String::new);
+        fit.plan(asked, 2, t, |_| true);
+        assert!(fit.take_notes().is_empty(), "a failed try is not a step change");
+        let t = secs(t0, 10.0);
+        fit.plan(asked, 2, t, |_| true);
+        fit.drew(t);
+        let back = fit.take_notes();
+        assert!(back.len() == 1 && back[0].contains("full quality again"), "{back:?}");
+    }
+
+    /// VRAM-FIT: the first fault's log entry is one line, though wgpu's error text (and so the
+    /// fault's) spans several; the call and label in it are kept.
+    #[test]
+    fn the_first_fault_is_logged_on_one_line() {
+        let t0 = Instant::now();
+        let mut fit = FreeFit::default();
+        let asked = (100, 100);
+        fit.plan(asked, 2, t0, |_| true);
+        let fault = cubarium_gpu::wgpu_backend::memory::GpuFault::Validation(
+            "Validation Error\n\nCaused by:\n  In Device::create_texture, label = 'core colour'\n    Not enough memory left".into(),
+        );
+        fit.failed(asked, &fault, t0, || "the app's VRAM 5 MiB;\nthe card 1 MiB free".to_string());
+        let notes = fit.take_notes();
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(!notes[0].contains('\n') && !notes[0].contains('\r'), "{:?}", notes[0]);
+        assert!(notes[0].contains("label = 'core colour'") && notes[0].contains("the card 1 MiB free"), "{:?}", notes[0]);
+    }
+
+    /// VRAM-FIT: the notice follows the step earned (a try in flight does not change it).
+    #[test]
+    fn the_notice_follows_the_step_earned() {
+        let t0 = Instant::now();
+        let mut fit = one_strike();
+        let asked = (400, 400);
+        let mut seen = vec![fit.notice()];
+        while let Some(s) = fit.plan(asked, 2, t0, |_| true) {
+            fit.failed(s.size, &oom(), t0, String::new);
+            fit.plan(asked, 2, t0, |_| true);
+            seen.push(fit.notice());
+        }
+        seen.dedup();
+        assert_eq!(seen, vec![FitNotice::Full, FitNotice::LowerQuality, FitNotice::LowerResolution, FitNotice::Nothing]);
+        let later = secs(t0, 2e6);
+        fit.plan(asked, 2, later, |_| true).expect("a try");
+        assert_eq!(fit.notice(), FitNotice::Nothing, "a try is not yet earned");
+        fit.drew(later);
+        assert_eq!(fit.notice(), FitNotice::LowerResolution);
     }
 
     fn rig() -> FreeRig {

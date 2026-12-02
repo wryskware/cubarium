@@ -791,6 +791,44 @@ func close_screen(screen: Control) -> void:
 		menu.focus_first()
 
 
+## VRAM-FIT: what the player reads while the world is drawn smaller, or not at all, for want
+## of video memory (the world view's `video_memory_state()`); held in the notices until full
+## quality is back. No numbers: what is happening, in plain words.
+const VIDEO_MEMORY_NOTICES := [
+	"",
+	"Video memory is short: drawing at lower quality.",
+	"Video memory is short: drawing at a lower resolution.",
+	"Can't draw the world: video memory is full. Retrying…",
+]
+var _video_memory := 0
+
+
+func _show_video_memory() -> void:
+	if notices == null:
+		return
+	var state := 0
+	if world_view != null and is_instance_valid(world_view) and world_view.has_method("video_memory_state"):
+		state = int(world_view.video_memory_state())
+	if state == _video_memory:
+		return
+	_video_memory = state
+	var text := video_memory_notice(state)
+	if text == "":
+		notices.release("video memory")
+	else:
+		notices.hold("video memory", text, video_memory_warns(state))
+
+
+## The notice for video-memory state `state` ("" for none: full quality).
+static func video_memory_notice(state: int) -> String:
+	return VIDEO_MEMORY_NOTICES[state] if state > 0 and state < VIDEO_MEMORY_NOTICES.size() else ""
+
+
+## Whether it is shown as a warning (nothing drawn); a smaller picture is a plain notice.
+static func video_memory_warns(state: int) -> bool:
+	return state == VIDEO_MEMORY_NOTICES.size() - 1
+
+
 func close_all() -> void:
 	dialog.cancel()
 	picker.leave()
@@ -806,6 +844,7 @@ func close_all() -> void:
 func _process(delta: float) -> void:
 	for n in session.take_notices():
 		_on_notice(n)
+	_show_video_memory()
 	for n in session.take_save_notices():
 		_on_autosave_notice(n)
 	for r in saves.files.take():

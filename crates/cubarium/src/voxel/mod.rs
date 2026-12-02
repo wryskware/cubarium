@@ -579,11 +579,50 @@ pub struct RenderConfig {
     pub fine: FineConfig,
     /// MODELS-WORLD: the colony's buildings as fine models, and each one's candidate.
     pub buildings: buildings::BuildingsConfig,
+    /// VRAM-FIT: when the free camera, short of video memory, steps down and tries back up
+    /// (`[render.fit]`).
+    pub fit: FitSchedule,
 }
 
 impl Default for RenderConfig {
     fn default() -> RenderConfig {
-        RenderConfig { walk_skip: true, fine: FineConfig::default(), buildings: buildings::BuildingsConfig::default() }
+        RenderConfig { walk_skip: true, fine: FineConfig::default(), buildings: buildings::BuildingsConfig::default(), fit: FitSchedule::default() }
+    }
+}
+
+/// VRAM-FIT: **how the free camera's fit to the device's memory steps down and climbs back**
+/// (`[render.fit]`; the steps are the free camera's `FreeFit`). Times are seconds of real
+/// time.
+///
+/// ```toml
+/// [render.fit]
+/// strikes = 2          # faults at one step (each tried again once its images were freed) before a step down
+/// retry_s = 2.0        # after a step down, the wait before the first try back up
+/// retry_max_s = 60.0   # each failed try doubles the wait, up to this
+/// forget_s = 120.0     # a step that failed is skipped at a new picture size for this long
+/// room_margin = 1.25   # a try first checks for this times the picture bytes it adds
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FitSchedule {
+    /// Faults at one step before the fit steps down (at least 1): after each, the failed
+    /// frame's images are freed and the next frame tries the same step again.
+    pub strikes: u32,
+    /// Seconds after a step down before the first try one step back up.
+    pub retry_s: f64,
+    /// The longest wait between tries, seconds: a try that fails doubles the wait up to this.
+    pub retry_max_s: f64,
+    /// Seconds a step that failed is remembered (skipped when the picture's size changes);
+    /// the card's memory changes with other programs, so it is not remembered for good.
+    pub forget_s: f64,
+    /// A try back up first checks the device has room for this times the picture bytes the
+    /// step adds (measured after a fault); with no room the try fails without a frame lost.
+    pub room_margin: f64,
+}
+
+impl Default for FitSchedule {
+    fn default() -> FitSchedule {
+        FitSchedule { strikes: 2, retry_s: 2.0, retry_max_s: 60.0, forget_s: 120.0, room_margin: 1.25 }
     }
 }
 

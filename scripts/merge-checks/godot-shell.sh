@@ -10,7 +10,8 @@
 # default). The two phases are separate processes and another job may check out another commit
 # between them, so each takes the tree's lock and `test` rebuilds when the tree is not at <sha>.
 # Results go to <outdir>: build.log, shell_test.log, quit_test.log, godot-lib.log, result.txt, and
-# DONE or FAILED. The app's tests open a Vulkan device: labd's 5090 lane sets
+# DONE or FAILED. VRAM-FIT: Godot's own log files go to <outdir>/godot-logs/, never to the player's
+# app log folder (it keeps a few rotations, and test runs pushed crash logs out). The app's tests open a Vulkan device: labd's 5090 lane sets
 # MESA_VK_DEVICE_SELECT for the GPU phase; the build phase opens none.
 set -uo pipefail
 stage=$1; sha=$2; out=$3
@@ -54,12 +55,13 @@ if [[ "$(git rev-parse HEAD)" != "$sha" || "$(cat "$stamp" 2>/dev/null)" != "$sh
 fi
 
 fail=0
-timeout 600 godot --headless --path game --script res://tests/shell_test.gd > "$out/shell_test.log" 2>&1
+mkdir -p "$out/godot-logs"
+timeout 600 godot --headless --log-file "$out/godot-logs/shell_test.log" --path game --script res://tests/shell_test.gd > "$out/shell_test.log" 2>&1
 shell_rc=$?; shell_fails=$(grep -c '^FAIL' "$out/shell_test.log"); shell_passes=$(grep -c '^PASS' "$out/shell_test.log")
 [[ $shell_rc == 0 && $shell_fails == 0 ]] || fail=1
 
 rm -rf "$out/quit-saves"
-timeout 300 godot --headless --path game --script res://tests/quit_test.gd -- \
+timeout 300 godot --headless --log-file "$out/godot-logs/quit_test.log" --path game --script res://tests/quit_test.gd -- \
     --saves "$out/quit-saves" --at running --run-s 3 --timeout 200 > "$out/quit_test.log" 2>&1
 quit_rc=$?; quit_fails=$(grep -c '^FAIL' "$out/quit_test.log")
 [[ $quit_rc == 0 && $quit_fails == 0 ]] || fail=1

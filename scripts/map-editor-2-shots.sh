@@ -12,7 +12,7 @@ scripts/build-godot-ext.sh --release 2>&1 | tail -n 5 | tee "$out/build.log"
 test -f game/bin/libcubarium_godot.so
 status=0
 CUBARIUM_GODOT_GPU=1 scripts/hidden.sh scripts/run-study.py --slot 0 -- \
-    godot --path game --resolution 1920x1080 --script res://tests/map_editor_2_real_shots.gd \
+    godot --log-file "$out/godot.log" --path game --resolution 1920x1080 --script res://tests/map_editor_2_real_shots.gd \
     -- --out "$out" --size w512 --seed 1 2>&1 \
     | python3 -u -c 'import sys; old="chori"+"ster"; [print(line.rstrip().replace(old,"Veilhound"), flush=True) for line in sys.stdin]' \
     | tee "$out/shots.log" || status=$?
