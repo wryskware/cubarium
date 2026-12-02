@@ -29,7 +29,7 @@ use super::super::voxel::VoxelRenderer;
 use super::CoreView;
 use crate::figures;
 use crate::plants;
-use crate::wgpu_backend::life_feed::{LifeCull, LifeDraw};
+use crate::wgpu_backend::life_feed::{CullPipelines, LifeCull, LifeDraw, LifeFeed};
 
 /// Samples a pixel of the animals' layers.
 pub const FIG_SAMPLES: u32 = 4;
@@ -808,7 +808,7 @@ pub(super) struct Life {
     test_all_glyphs: bool,
     cover_faces: bool,
     /// FAR-512: the plant passes' work counters (`rcore_plant.wgsl` `plantCount`), the
-    /// visibility pass's counting build (made when counting first starts), and what the last
+    /// visibility pass's counting build, and what the last
     /// frame drew.
     counts: crate::wgpu_backend::work_count::WorkCounter,
     /// MODELS-SHADOW: the core's fine sun buffer the camera group binds.
@@ -846,15 +846,14 @@ pub(super) struct Life {
     pub(super) life_draw: Option<LifeDraw>,
     /// Its group 1 (render passes, compute passes), kept while it binds the same buffers.
     life_groups: Option<(Vec<wgpu::Buffer>, wgpu::BindGroup, wgpu::BindGroup)>,
-    /// RF-SWITCH: the cull of its cells on the GPU (made on first use), and whether it runs
+    /// RF-SWITCH: the cull of its cells on the GPU, and whether it runs
     /// (on by default; off draws every cell on every lap, a bench's and a test's switch).
+    feed_pipes: Option<FeedPipelines>,
     life_cull: Option<LifeCull>,
     pub(super) cull_life: bool,
-    /// FAR-COVER-2: the far level of the plant cells (made when a look first asks for it,
-    /// [`super::RenderCore::sync_shadow_feed`]), its draw's pipeline, and its draw's group 1
-    /// (the cells' with the far buffer at binding 7), kept while it binds the same buffers.
+    /// FAR-COVER-2: the far level of the plant cells (made when a look first asks for it),
+    /// and its draw's group 1, kept while it binds the same buffers.
     pub(super) far: Option<plant_far::FarCover>,
-    far_vis: Option<wgpu::RenderPipeline>,
     far_group: Option<(Vec<wgpu::Buffer>, wgpu::BindGroup)>,
 }
 
@@ -1053,6 +1052,15 @@ pub(super) struct LifePipelines {
     fig_cubes: FigureCubePipelines,
     fig_composite: wgpu::RenderPipeline,
     plant: Option<PlantPipelines>,
+    vis_count: Option<VisibilityCount>,
+    feed: Option<FeedPipelines>,
+}
+
+#[derive(Clone)]
+struct FeedPipelines {
+    cull: CullPipelines,
+    far: plant_far::Pipes,
+    far_vis: wgpu::RenderPipeline,
 }
 
 impl LifePipelines {
@@ -1070,7 +1078,7 @@ impl LifePipelines {
         });
 
         // The plants, when the renderer draws them as models.
-        let plants = || -> Result<PlantPipelines> {
+        let plants = || {
             gpu.validated("core plant pipelines", || {
                 let feed_life = spec.0[shader::FEED_LIFE];
                 let source = plant_source_for(feed_life)?;
@@ -1116,7 +1124,7 @@ impl LifePipelines {
                 let plan = compute_pipeline(gpu, "core plant plan", &layouts, &module, "rcPlantPlan", &constants);
                 let args = compute_pipeline(gpu, "core plant arguments", &layouts, &module, "rcPlantArgs", &constants);
                 let job = compute_pipeline(gpu, "core plant jobs", &layouts, &module, "rcPlantJob", &constants);
-                Ok(PlantPipelines {
+                let plant = PlantPipelines {
                     feed_life,
                     data_layout: data_layout.clone(),
                     compute_layout: compute_data.clone(),
@@ -1129,7 +1137,14 @@ impl LifePipelines {
                     module: module.clone(),
                     constants: constants.iter().map(|&(k, v)| (k.to_string(), v)).collect(),
                     vis_layouts: [world_layout.clone(), data_layout.clone(), cam_layout.clone()],
-                })
+                };
+                let vis_count = VisibilityCount::new(gpu, &plant);
+                let feed = feed_life.then(|| FeedPipelines {
+                    cull: CullPipelines::build(gpu),
+                    far: plant_far::Pipes::build(gpu),
+                    far_vis: plant_far_pipeline(gpu, &plant, "rcPlantFarVis", None),
+                });
+                Ok((plant, vis_count, feed))
             })
         };
 
@@ -1228,7 +1243,7 @@ impl LifePipelines {
             (animals, plant)
         });
         let (data_layout, fig_images_layout, comp_layout, fig_layer, fig_count_layer, fig_composite, fig_cubes) = animals?;
-        let plant = plant?;
+        let (plant, vis_count, feed) = plant?.map_or((None, None, None), |(plant, count, feed)| (Some(plant), Some(count), feed));
         Ok(Self {
             cam_layout,
             data_layout,
@@ -1239,6 +1254,8 @@ impl LifePipelines {
             fig_cubes,
             fig_composite,
             plant,
+            vis_count,
+            feed,
         })
     }
 
@@ -1365,7 +1382,7 @@ impl Life {
             test_all_glyphs: std::env::var_os("CUBARIUM_PLANT_BENCH_TEST_ALL_GLYPHS").is_some(),
             counts,
             extra: extra.clone(),
-            vis_count: None,
+            vis_count: pipes.vis_count.clone(),
             vis_stats: None,
             stats_drawn: false,
             fig_stats: None,
@@ -1380,13 +1397,25 @@ impl Life {
             full_layer_b: false,
             full_layer_a: false,
             life_draw: None,
+            feed_pipes: pipes.feed.clone(),
             life_cull: None,
             cull_life: true,
             life_groups: None,
             far: None,
-            far_vis: None,
             far_group: None,
         })
+    }
+
+    pub(super) fn sync_far_cover(&mut self, feed: &LifeFeed, on: bool) {
+        if !on {
+            self.far = None;
+        } else if let Some(pipes) = &self.feed_pipes {
+            let grid = feed.brick_grid();
+            if self.far.as_ref().is_none_or(|far| far.grid() != grid) {
+                self.far = Some(plant_far::FarCover::new(grid, &pipes.far));
+            }
+            self.far.as_mut().unwrap().sync(feed);
+        }
     }
 
     /// RF-LIFE: whether the plant pass draws the GPU expansion (built with `FEED_LIFE`).
@@ -1697,11 +1726,8 @@ impl Life {
     /// visibility pass then draws with its counting build, the same samples).
     pub(super) fn set_counting(&mut self, gpu: &Gpu, on: bool) {
         self.counts.set(gpu, on);
-        if on && self.vis_count.is_none() {
-            if let Some(pl) = &self.plant {
-                self.vis_count = Some(VisibilityCount::new(gpu, pl));
-                self.vis_stats = super::plant_why::VisStats::new(gpu);
-            }
+        if on && self.vis_count.is_some() && self.vis_stats.is_none() {
+            self.vis_stats = super::plant_why::VisStats::new(gpu);
         }
         // The detailed vine study counts actual fragment walks in one draw of each layer.
         if on && self.fig_stats.is_none() && !super::super::mesh_core::shade_read_study() {
@@ -1941,7 +1967,9 @@ impl Life {
         let why = super::plant_why::PlantWhy::get();
         let feed = match self.life_draw.clone().filter(|_| self.feeds_life()) {
             Some(ld) => {
-                let cull = self.life_cull.get_or_insert_with(|| LifeCull::for_visibility(gpu));
+                let cull = self.life_cull.get_or_insert_with(|| {
+                    LifeCull::for_visibility(gpu, &self.feed_pipes.as_ref().expect("warmed feed cull").cull)
+                });
                 cull.solid_glyphs = mask;
                 if self.cull_life && ld.out.slots > 0 {
                     cull.set_indexed(gpu, indexed_plant_quads);
@@ -1971,15 +1999,12 @@ impl Life {
             }
             None => None,
         };
-        // FAR-COVER-2: the far draw's group and pipeline (made on first use).
+        // FAR-COVER-2: the far draw's group.
         let far_group = match (&far_frame, &feed) {
             (Some((frame, _)), Some((_, ld))) => self.far_group(gpu, ld, &frame.far),
             _ => None,
         };
         if let Some(fc) = self.far.as_mut() { fc.drew = far_group.is_some(); }
-        if far_group.is_some() && self.far_vis.is_none() {
-            self.far_vis = self.plant.as_ref().map(|pl| plant_far_pipeline(gpu, pl, "rcPlantFarVis", None));
-        }
         mark(encoder, 3);
         let mut shade_marked = false;
         let mut fine = self.fine.take().filter(|f| f.draws_any());
@@ -2035,6 +2060,7 @@ impl Life {
             };
             // PLANT-WHY: the laps a probe draws (all of them unless one says otherwise).
             let drawn: Vec<bool> = laps.iter().map(|&l| why.draws_lap(l, eye_lap, laps)).collect();
+            let far_vis = self.feed_pipes.as_ref().map(|p| &p.far_vis);
             let draw = |pass: &mut wgpu::RenderPass<'_>, far_pipe: Option<&wgpu::RenderPipeline>| {
                 pass.set_bind_group(0, world, &[0]);
                 pass.set_bind_group(1, data, &[]);
@@ -2109,7 +2135,7 @@ impl Life {
                     });
                     pass.set_pipeline(&pl.vis);
                     stats.begin(&mut pass);
-                    draw(&mut pass, self.far_vis.as_ref());
+                    draw(&mut pass, far_vis);
                     pass.end_pipeline_statistics_query();
                 }
                 stats.resolve(encoder);
@@ -2126,7 +2152,7 @@ impl Life {
                 if let Some(group) = &count_depth { pass.set_bind_group(3, group, &[]); }
                 drew.plant_laps = laps.len() as u32;
                 drew.plant_draws = drawn.iter().filter(|&&d| d).count() as u32 + u32::from(far_group.is_some());
-                draw(&mut pass, counting.map_or(self.far_vis.as_ref(), |c| c.far_vis.as_ref()));
+                draw(&mut pass, counting.map_or(far_vis, |c| c.far_vis.as_ref()));
             }
             if counting.is_some() {
                 self.counts.indirect_instances(encoder, 12, &ld.args, 0);

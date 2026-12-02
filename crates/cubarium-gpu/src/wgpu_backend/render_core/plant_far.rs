@@ -119,11 +119,32 @@ pub(crate) struct FarFrame {
     pub args: wgpu::Buffer,
 }
 
-struct Pipes {
+#[derive(Clone)]
+pub(super) struct Pipes {
     build: wgpu::ComputePipeline,
     begin: wgpu::ComputePipeline,
     cull: wgpu::ComputePipeline,
     finish: wgpu::ComputePipeline,
+}
+
+impl Pipes {
+    pub(super) fn build(gpu: &Gpu) -> Self {
+        let module = gpu.cached_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("plant far level"),
+            source: wgpu::ShaderSource::Wgsl(source().into()),
+        });
+        let make = |entry: &str| {
+            crate::pipeline_cache::compute_pipeline(&gpu.device, &wgpu::ComputePipelineDescriptor {
+                label: Some(entry),
+                layout: None,
+                module: &module,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache: gpu.disk_pipeline_cache(),
+            })
+        };
+        Self { build: make("far_build"), begin: make("far_begin"), cull: make("far_cull"), finish: make("far_finish") }
+    }
 }
 
 /// The far level's GPU side, made on its first recorded frame.
@@ -133,10 +154,10 @@ struct FarGpu {
     args: wgpu::Buffer,
     params: wgpu::Buffer,
     jobs: wgpu::Buffer,
-    pipes: Pipes,
 }
 
 pub(crate) struct FarCover {
+    pipes: Pipes,
     grid: (u32, u32, u32),
     journal: Option<crate::wgpu_backend::life_feed::ShadowJournal>,
     seen: Option<u64>,
@@ -160,8 +181,9 @@ pub(crate) struct FarCover {
 
 impl FarCover {
     /// The far level of a feed whose brick grid is `grid`; its GPU side comes with its first frame.
-    pub(crate) fn new(grid: (u32, u32, u32)) -> FarCover {
+    pub(super) fn new(grid: (u32, u32, u32), pipes: &Pipes) -> FarCover {
         FarCover {
+            pipes: pipes.clone(),
             grid,
             journal: None,
             seen: None,
@@ -179,20 +201,6 @@ impl FarCover {
     }
 
     fn make_gpu(gpu: &Gpu, grid: (u32, u32, u32)) -> FarGpu {
-        let module = gpu.cached_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("plant far level"),
-            source: wgpu::ShaderSource::Wgsl(source().into()),
-        });
-        let make = |entry: &str| {
-            crate::pipeline_cache::compute_pipeline(&gpu.device, &wgpu::ComputePipelineDescriptor {
-                label: Some(entry),
-                layout: None,
-                module: &module,
-                entry_point: Some(entry),
-                compilation_options: Default::default(),
-                cache: gpu.disk_pipeline_cache(),
-            })
-        };
         let bricks = grid.0 * grid.1 * grid.2;
         let table = storage(gpu, "plant far bricks", (BRICK_HEAD + u64::from(bricks)) * 4, wgpu::BufferUsages::empty());
         gpu.queue.write_buffer(&table, 4, bytemuck::cast_slice(&[grid.0, grid.1]));
@@ -207,7 +215,6 @@ impl FarCover {
                 mapped_at_creation: false,
             }),
             jobs: storage(gpu, "plant far jobs", 8, wgpu::BufferUsages::empty()),
-            pipes: Pipes { build: make("far_build"), begin: make("far_begin"), cull: make("far_cull"), finish: make("far_finish") },
         }
     }
 
@@ -377,28 +384,28 @@ impl FarCover {
                 g.jobs = storage(gpu, "plant far jobs", bytes.next_power_of_two(), wgpu::BufferUsages::empty());
             }
             gpu.queue.write_buffer(&g.jobs, 0, bytemuck::cast_slice(&jobs));
-            let group = bind(&g.pipes.build, "plant far build", &[
+            let group = bind(&self.pipes.build, "plant far build", &[
                 (0, &g.params), (1, &ld.out.bins.offsets), (2, &ld.out.bins.cells), (3, &ld.out.cells),
                 (4, &g.jobs), (5, &g.far), (6, &g.bricks),
             ]);
-            pass.set_pipeline(&g.pipes.build);
+            pass.set_pipeline(&self.pipes.build);
             pass.set_bind_group(0, &group, &[]);
             pass.dispatch_workgroups(jobs.len() as u32, 1, 1);
         }
-        let group = bind(&g.pipes.begin, "plant far begin", &[(6, &g.bricks), (7, &g.args)]);
-        pass.set_pipeline(&g.pipes.begin);
+        let group = bind(&self.pipes.begin, "plant far begin", &[(6, &g.bricks), (7, &g.args)]);
+        pass.set_pipeline(&self.pipes.begin);
         pass.set_bind_group(0, &group, &[]);
         pass.dispatch_workgroups(1, 1, 1);
         if entries > 0 {
-            let group = bind(&g.pipes.cull, "plant far cull", &[(0, &g.params), (5, &g.far), (6, &g.bricks), (7, &g.args)]);
-            pass.set_pipeline(&g.pipes.cull);
+            let group = bind(&self.pipes.cull, "plant far cull", &[(0, &g.params), (5, &g.far), (6, &g.bricks), (7, &g.args)]);
+            pass.set_pipeline(&self.pipes.cull);
             pass.set_bind_group(0, &group, &[]);
             let groups = entries.div_ceil(64);
             let gx = groups.min(65535);
             pass.dispatch_workgroups(gx, groups.div_ceil(gx), 1);
         }
-        let group = bind(&g.pipes.finish, "plant far finish", &[(0, &g.params), (6, &g.bricks), (7, &g.args)]);
-        pass.set_pipeline(&g.pipes.finish);
+        let group = bind(&self.pipes.finish, "plant far finish", &[(0, &g.params), (6, &g.bricks), (7, &g.args)]);
+        pass.set_pipeline(&self.pipes.finish);
         pass.set_bind_group(0, &group, &[]);
         pass.dispatch_workgroups(1, 1, 1);
         drop(pass);

@@ -149,13 +149,18 @@ pub struct FrameFacts {
     pub life_moves: bool,
 }
 
+#[derive(Clone)]
+pub(super) struct Pipelines {
+    pipe: wgpu::ComputePipeline,
+    sampler: wgpu::Sampler,
+    layout: wgpu::BindGroupLayout,
+}
+
 pub(super) struct Resolve {
     /// The picture size its history is.
     pub(super) size: (u32, u32),
-    pipe: wgpu::ComputePipeline,
-    sampler: wgpu::Sampler,
+    pipes: Pipelines,
     pub(super) counts: super::super::work_count::WorkCounter,
-    layout: wgpu::BindGroupLayout,
     params: wgpu::Buffer,
     colour: [Image; 2],
     meta: [Image; 2],
@@ -172,9 +177,9 @@ pub(super) struct Resolve {
 /// `temporal.wgsl`'s `Params`, in rows of four floats.
 const PARAM_ROWS: usize = 16;
 
-impl Resolve {
-    pub fn new(gpu: &Gpu, size: (u32, u32), display: &wgpu::BindGroupLayout) -> Self {
-        use wgpu::{TextureFormat as F, TextureViewDimension::D2, TextureUsages as U};
+impl Pipelines {
+    pub(super) fn build(gpu: &Gpu) -> Self {
+        use wgpu::{TextureFormat as F, TextureViewDimension::D2};
         let layout = layout(gpu, "temporal", &[
             entry(0, float2d(), CS), entry(1, sampled(wgpu::TextureSampleType::Uint, D2), CS),
             entry(2, sampled(wgpu::TextureSampleType::Float { filterable: true }, D2), CS),
@@ -191,6 +196,13 @@ impl Resolve {
             label: Some("temporal resolve"), source: wgpu::ShaderSource::Wgsl(include_str!("temporal.wgsl").into()),
         });
         let pipe = compute(gpu, "temporal resolve", &module, "resolve", &[Some(&layout)], &[]);
+        Self { pipe, sampler, layout }
+    }
+}
+
+impl Resolve {
+    pub fn new(gpu: &Gpu, size: (u32, u32), display: &wgpu::BindGroupLayout, pipes: &Pipelines) -> Self {
+        use wgpu::{TextureFormat as F, TextureUsages as U};
         let usage = U::TEXTURE_BINDING | U::STORAGE_BINDING;
         let colour = ["temporal colour even", "temporal colour odd"].map(|label| image(gpu, label, (size.0, size.1, 1),
             wgpu::TextureDimension::D2, F::Rgba16Float, usage));
@@ -202,7 +214,7 @@ impl Resolve {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
         let counts = super::super::work_count::WorkCounter::new(gpu, "temporal work");
-        Self { size, pipe, sampler, layout, params, colour, meta, output, counts, read: 0, phase: 0, jitter: [0.; 2], still: 0, previous: None,
+        Self { size, pipes: pipes.clone(), params, colour, meta, output, counts, read: 0, phase: 0, jitter: [0.; 2], still: 0, previous: None,
             rows: [[0.; 4]; PARAM_ROWS] }
     }
 
@@ -272,14 +284,14 @@ impl Resolve {
         let write = 1 - self.read;
         gpu.queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&self.rows));
         let tv = wgpu::BindingResource::TextureView;
-        let bind = group(gpu, "temporal frame", &self.layout, &[
+        let bind = group(gpu, "temporal frame", &self.pipes.layout, &[
             (0, tv(&src.view)), (1, tv(&surface.view)), (2, tv(&self.colour[self.read].view)),
             (3, tv(&self.meta[self.read].view)), (4, tv(&self.colour[write].view)), (5, tv(&self.meta[write].view)),
             (6, self.params.as_entire_binding()), (7, self.counts.binding()),
-            (8, wgpu::BindingResource::Sampler(&self.sampler)),
+            (8, wgpu::BindingResource::Sampler(&self.pipes.sampler)),
         ]);
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("temporal resolve"), timestamp_writes: None });
-        pass.set_pipeline(&self.pipe);
+        pass.set_pipeline(&self.pipes.pipe);
         pass.set_bind_group(0, &bind, &[]);
         pass.dispatch_workgroups(self.size.0.div_ceil(8), self.size.1.div_ceil(8), 1);
         drop(pass);

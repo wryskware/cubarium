@@ -2059,6 +2059,7 @@ mod planes;
 mod draw;
 #[path = "life_cull.rs"]
 mod cull;
+pub(crate) use cull::CullPipelines;
 pub use cull::{ALL_CELLS, CULL_LAPS, CULL_MARGIN, Culled, LifeCull, list_room};
 pub(crate) use cull::FarInput;
 #[cfg(test)]

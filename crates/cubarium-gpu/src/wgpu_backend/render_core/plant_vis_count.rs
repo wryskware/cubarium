@@ -1,10 +1,11 @@
-//! Counters for the plant list and the depth test. Resources exist only for counted frames.
+//! Counters for the plant list and the depth test. Uses the shared warm pipelines.
 //! One is blended into each sample on a successful depth write. Half floats count exactly
 //! up to 2048. Report every sample at the limit so a saturated count is identifiable.
 
 use super::{Gpu, PlantPipelines, compute_pipeline, group, layout, plain, render_pipeline, texture_entry};
 use crate::wgpu_backend::work_count::WorkCounter;
 
+#[derive(Clone)]
 pub(super) struct VisibilityCount {
     pub(super) vis: wgpu::RenderPipeline,
     pub(super) depth_layout: wgpu::BindGroupLayout,

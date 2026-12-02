@@ -825,8 +825,10 @@ pub struct RenderCore {
     timing: super::timing::Timing,
     brick_timing: super::timing::Timing,
     prev_view_proj: Option<Mat4>,
+    temporal_pipes: temporal::Pipelines,
     temporal: Option<temporal::Resolve>,
     /// IMAGE-AA: the filter's targets at the output size, while one is on.
+    image_aa_pipes: image_aa::Pipelines,
     image_aa: Option<image_aa::Filter>,
     /// TAA-2: the centred camera block, copied over `cam_buffer` after the temporal resolve
     /// so the atmosphere, particles and bloom draw from the centred camera.
@@ -1143,6 +1145,8 @@ pub struct CorePipelines {
     /// layer's (WATER-RASTER).
     mesh: super::mesh_core::MeshPipelines,
     sky_cut: skycut::SkyCutPipelines,
+    temporal: temporal::Pipelines,
+    image_aa: image_aa::Pipelines,
 }
 
 impl CorePipelines {
@@ -1280,7 +1284,7 @@ impl CorePipelines {
             (primary, refine, life, mesh)
         });
         let (primary, refine, life, mesh) = (primary?, refine?, life?, mesh?);
-        let Rest { flag, sky, particles, sky_cut, level1, level2, resolve, fine } = shared.rest(gpu, world_layout, &constants)?;
+        let Rest { flag, sky, particles, sky_cut, level1, level2, resolve, fine, temporal, image_aa } = shared.rest(gpu, world_layout, &constants)?;
         let Shared { cam_layout, primary_layout, refine_layout, flag_layout, resolve_layout, build1_layout, build2_layout, region_layout, .. } = shared;
         Ok(Self {
             map_pipelines: Default::default(),
@@ -1306,6 +1310,8 @@ impl CorePipelines {
             particles,
             life,
             fine,
+            temporal,
+            image_aa,
             mesh,
             sky_cut,
         })
@@ -1314,7 +1320,7 @@ impl CorePipelines {
     /// CORE-3070: compile only `parts` of the core's pipelines for `p`, for separating a
     /// driver compiler crash: `primary`, `refine`, `life` (the life passes'), `mesh` (the mesh
     /// primary's and the water layer's), `rest` (flag, sky, particles, sky cut, bricks,
-    /// resolve, fine models), or `full` ([`Self::build`] as the app compiles them). `concurrent`: each part
+    /// resolve, fine models, temporal and image AA), or `full` ([`Self::build`] as the app compiles them). `concurrent`: each part
     /// on a thread of its own at once; otherwise in the order given on this thread. Each part
     /// validates on its own thread; the pipelines are dropped. Returns each part's wall ms.
     pub fn probe(gpu: &Gpu, world_layout: &wgpu::BindGroupLayout, p: &VoxelParams, parts: &[&str], concurrent: bool) -> Result<Vec<(String, f64)>> {
@@ -1385,6 +1391,8 @@ struct Rest {
     level2: wgpu::ComputePipeline,
     resolve: wgpu::RenderPipeline,
     fine: fine::FinePipelines,
+    temporal: temporal::Pipelines,
+    image_aa: image_aa::Pipelines,
 }
 
 impl Shared {
@@ -1535,7 +1543,9 @@ impl Shared {
             cache: gpu.disk_pipeline_cache(),
         });
         let fine = fine::FinePipelines::build(gpu, world_layout, self.spec_bits, self.wrap_z)?;
-        Ok(Rest { flag, sky, particles, sky_cut, level1, level2, resolve, fine })
+        let temporal = temporal::Pipelines::build(gpu);
+        let image_aa = image_aa::Pipelines::build(gpu);
+        Ok(Rest { flag, sky, particles, sky_cut, level1, level2, resolve, fine, temporal, image_aa })
     }
 }
 
@@ -1624,6 +1634,8 @@ impl RenderCore {
             sky: sky_pipes,
             mesh: mesh_pipes,
             fine: fine_pipes,
+            temporal: temporal_pipes,
+            image_aa: image_aa_pipes,
             sky_cut: sky_cut_pipes,
             ..
         } = pipes.clone();
@@ -1724,7 +1736,9 @@ impl RenderCore {
             timing: super::timing::Timing::default(),
             brick_timing: super::timing::Timing::default(),
             prev_view_proj: None,
+            temporal_pipes,
             temporal: None,
+            image_aa_pipes,
             image_aa: None,
             cam_centred: gpu.buffer(&wgpu::BufferDescriptor {
                 label: Some("core camera centred"),
@@ -2728,12 +2742,7 @@ impl RenderCore {
 
     pub fn sync_shadow_feed(&mut self, feed: &super::life_feed::LifeFeed, look: CoreLook) {
         // FAR-COVER-2: the far level keeps up with the feed once a look has asked for it.
-        if look.far_cover.is_some() && self.life.far.as_ref().is_none_or(|f| f.grid() != feed.brick_grid()) {
-            self.life.far = Some(life::plant_far::FarCover::new(feed.brick_grid()));
-        }
-        if let Some(far) = &mut self.life.far {
-            far.sync(feed);
-        }
+        self.life.sync_far_cover(feed, look.far_cover.is_some());
         if let SunPath::Cached { include_ground, filtered } = look.sun {
             self.shadow_cache.get_or_insert_with(Default::default).sync(feed,
                 if include_ground { 0 } else { look.shadow_ground_mask }, filtered);
@@ -3022,7 +3031,7 @@ impl RenderCore {
         };
         ensure!(look.primary == (Primary::Mesh { samples: 1 }), "temporal resolve needs the one-sample mesh");
         let mut taa = self.temporal.take().filter(|t| t.size == size)
-            .unwrap_or_else(|| temporal::Resolve::new(gpu, size, &self.resolve_layout));
+            .unwrap_or_else(|| temporal::Resolve::new(gpu, size, &self.resolve_layout, &self.temporal_pipes));
         // The life clock: animals, plant sway and water move only when it moves.
         let clock = (renderer.frame_clock(), self.fine_clock);
         let life_moves = self.life_clock.is_some_and(|c| c != clock);
@@ -3574,7 +3583,7 @@ impl RenderCore {
         }
         if let Some(mut f) = filter {
             let surface = t.final_surface(look.water);
-            f.record(gpu, encoder, look.image_aa, &t.srgb.view, &t.srgb_encoded, Some((&surface.view, t.size)), self.counting);
+            f.record(gpu, encoder, &self.image_aa_pipes, look.image_aa, &t.srgb.view, &t.srgb_encoded, Some((&surface.view, t.size)), self.counting);
             self.image_aa = Some(f);
         }
         stamp(encoder, 10);

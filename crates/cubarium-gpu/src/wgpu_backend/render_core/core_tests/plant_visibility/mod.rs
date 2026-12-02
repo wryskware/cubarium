@@ -1009,7 +1009,8 @@ fn indexed_quads_preserve_holes_seams_and_republished_picks() {
 #[test]
 fn indexed_commands_fit_the_lap_limit_and_reuse_storage_after_grazing() {
     let Some(mut audit) = Audit::new() else { return };
-    let mut cull = LifeCull::for_visibility(&audit.rig.gpu);
+    let pipes = crate::wgpu_backend::life_feed::CullPipelines::build(&audit.rig.gpu);
+    let mut cull = LifeCull::for_visibility(&audit.rig.gpu, &pipes);
     cull.set_indexed(&audit.rig.gpu, true);
     let view = parallel(FOCUS, false, 0.125);
     let laps = [[0.0; 3]; CULL_LAPS];

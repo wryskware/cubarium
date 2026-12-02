@@ -119,12 +119,17 @@ struct CullGroups {
     scans: [wgpu::BindGroup; 3],
 }
 
-/// The cull's pipelines and buffers, grown to the cells and laps they serve.
-pub struct LifeCull {
+#[derive(Clone)]
+pub(crate) struct CullPipelines {
     count: wgpu::ComputePipeline,
     write: wgpu::ComputePipeline,
     order: wgpu::ComputePipeline,
     scan: [wgpu::ComputePipeline; 3],
+}
+
+/// The cull's buffers, grown to the cells and laps they serve.
+pub struct LifeCull {
+    pipes: CullPipelines,
     params: wgpu::Buffer,
     scan_params: wgpu::Buffer,
     counts: wgpu::Buffer,
@@ -153,8 +158,8 @@ pub struct LifeCull {
     far_none: wgpu::Buffer,
 }
 
-impl LifeCull {
-    pub fn new(gpu: &Gpu) -> LifeCull {
+impl CullPipelines {
+    pub(crate) fn build(gpu: &Gpu) -> Self {
         let module = |label, src: &str| {
             gpu.cached_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some(label),
@@ -180,11 +185,23 @@ impl LifeCull {
                 },
             )
         };
-        LifeCull {
+        Self {
             count: make(&cull, "cull_count"),
             write: make(&cull, "cull_write"),
             order: make(&cull, "order_chunks"),
             scan: [make(&scan, "scan_blocks"), make(&scan, "scan_sums"), make(&scan, "scan_add")],
+        }
+    }
+}
+
+impl LifeCull {
+    pub fn new(gpu: &Gpu) -> Self {
+        Self::with_pipelines(gpu, &CullPipelines::build(gpu))
+    }
+
+    pub(crate) fn with_pipelines(gpu: &Gpu, pipes: &CullPipelines) -> Self {
+        Self {
+            pipes: pipes.clone(),
             params: uniform(gpu, "life cull params", std::mem::size_of::<CullParams>() as u64),
             scan_params: uniform(gpu, "life cull scan params", std::mem::size_of::<ScanParams>() as u64),
             counts: storage(gpu, "life cull counts", 16, wgpu::BufferUsages::empty()),
@@ -219,8 +236,8 @@ impl LifeCull {
 
     /// The core's vertex shader also accepts three candidate faces per box, starting
     /// at vertex 36. Keep the six-face indirect ABI for standalone users of the cull.
-    pub(crate) fn for_visibility(gpu: &Gpu) -> Self {
-        let mut cull = Self::new(gpu);
+    pub(crate) fn for_visibility(gpu: &Gpu, pipes: &CullPipelines) -> Self {
+        let mut cull = Self::with_pipelines(gpu, pipes);
         cull.omit_coincident = std::env::var_os("CUBARIUM_PLANT_BENCH_KEEP_SHARED").is_none();
         cull.compact_faces = std::env::var_os("CUBARIUM_PLANT_BENCH_SIX_FACES").is_none();
         cull.order_chunks = !cull.flat && std::env::var_os("CUBARIUM_PLANT_BENCH_LIST_ORDER").is_none();
@@ -248,8 +265,8 @@ impl LifeCull {
             label: Some(entry), layout: None, module: &shader, entry_point: Some(entry),
             compilation_options: Default::default(), cache: gpu.disk_pipeline_cache(),
         });
-        cull.count = pipeline("cull_count");
-        cull.write = pipeline("cull_write");
+        cull.pipes.count = pipeline("cull_count");
+        cull.pipes.write = pipeline("cull_write");
         cull.legacy_bindings = true;
         cull.flat = true;
         cull
@@ -368,36 +385,36 @@ impl LifeCull {
             let mut inputs = entries.to_vec();
             if !self.legacy_bindings { inputs.extend([(9, &out.keys), (10, &out.prev_keys),
                 (11, &draw.params), (12, &out.rows), (13, &out.row_of)]); }
-            let count = bind(gpu, &self.count, "life cull count", &inputs);
+            let count = bind(gpu, &self.pipes.count, "life cull count", &inputs);
             let mut all = entries.to_vec();
             all.extend([(5, &self.list), (6, &self.args)]);
-            let write = bind(gpu, &self.write, "life cull write", &all);
-            let order = bind(gpu, &self.order, "order plant chunks", &[(0, &self.params), (4, &self.counts)]);
-            let scans = self.scan.each_ref().map(|p| {
+            let write = bind(gpu, &self.pipes.write, "life cull write", &all);
+            let order = bind(gpu, &self.pipes.order, "order plant chunks", &[(0, &self.params), (4, &self.counts)]);
+            let scans = self.pipes.scan.each_ref().map(|p| {
                 bind(gpu, p, "life cull scan", &[(0, &self.scan_params), (1, &self.counts), (2, &self.sums)])
             });
             self.groups = Some(CullGroups { front: front.map(Clone::clone), count, write, order, scans });
         }
         let groups = self.groups.as_ref().unwrap();
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("life cull"), timestamp_writes: None });
-        pass.set_pipeline(&self.count);
+        pass.set_pipeline(&self.pipes.count);
         pass.set_bind_group(0, &groups.count, &[]);
         pass.dispatch_workgroups(blocks, 1, 1);
-        pass.set_pipeline(&self.scan[0]);
+        pass.set_pipeline(&self.pipes.scan[0]);
         pass.set_bind_group(0, &groups.scans[0], &[]);
         pass.dispatch_workgroups(scan.blocks.max(1), 1, 1);
-        pass.set_pipeline(&self.scan[1]);
+        pass.set_pipeline(&self.pipes.scan[1]);
         pass.set_bind_group(0, &groups.scans[1], &[]);
         pass.dispatch_workgroups(1, 1, 1);
-        pass.set_pipeline(&self.scan[2]);
+        pass.set_pipeline(&self.pipes.scan[2]);
         pass.set_bind_group(0, &groups.scans[2], &[]);
         pass.dispatch_workgroups(scan.blocks.max(1), 1, 1);
         if self.order_chunks {
-            pass.set_pipeline(&self.order);
+            pass.set_pipeline(&self.pipes.order);
             pass.set_bind_group(0, &groups.order, &[]);
             pass.dispatch_workgroups(blocks.div_ceil(16 * 32), laps.len() as u32, 1);
         }
-        pass.set_pipeline(&self.write);
+        pass.set_pipeline(&self.pipes.write);
         pass.set_bind_group(0, &groups.write, &[]);
         pass.dispatch_workgroups(blocks, 1, 1);
         drop(pass);

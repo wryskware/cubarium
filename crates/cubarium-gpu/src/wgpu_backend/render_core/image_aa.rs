@@ -64,7 +64,7 @@ pub const SMAA_SOURCE: &str = include_str!("image_aa/smaa.wgsl");
 /// The counters' only write, in both shaders. A fragment shader that may write storage loses
 /// early fragment tests (so SMAA's weight pass would run every pixel, the stencil applied
 /// after it), so the app's pipelines are built from the source with it removed, and the
-/// counted ones only for a counted frame.
+/// counted ones are used only for a counted frame.
 const TALLY: &str = "if (counts.on != 0u) { atomicAdd(&counts.lanes[lane], n); }";
 
 pub(in crate::wgpu_backend) fn source(base: &str, counted: bool) -> String {
@@ -84,7 +84,8 @@ pub fn bytes_held(mode: ImageAa, size: (u32, u32)) -> u64 {
     }
 }
 
-struct Smaa {
+#[derive(Clone)]
+struct SmaaPipelines {
     edge_luma: wgpu::RenderPipeline,
     edge_surface: wgpu::RenderPipeline,
     weight: wgpu::RenderPipeline,
@@ -94,6 +95,9 @@ struct Smaa {
     weight_layout: wgpu::BindGroupLayout,
     blend_layout: wgpu::BindGroupLayout,
     edge_empty: wgpu::BindGroup,
+}
+
+struct SmaaTargets {
     edges: wgpu::TextureView,
     weights: wgpu::TextureView,
     stencil: wgpu::TextureView,
@@ -102,12 +106,19 @@ struct Smaa {
     info: wgpu::Buffer,
 }
 
+#[derive(Clone)]
 struct Fxaa {
     pipe: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
 }
 
-/// The filter's targets and pipelines at one output size (made again on a resize).
+#[derive(Clone)]
+pub(super) struct Pipelines {
+    fxaa: [Fxaa; 2],
+    smaa: [SmaaPipelines; 2],
+}
+
+/// The filter's targets at one output size (made again on a resize).
 pub(super) struct Filter {
     pub(super) size: (u32, u32),
     /// The display resolve's target (tests write a picture into it directly).
@@ -118,10 +129,7 @@ pub(super) struct Filter {
     input_encoded: wgpu::TextureView,
     sampler: wgpu::Sampler,
     pub(super) counts: super::super::work_count::WorkCounter,
-    fxaa: Option<Fxaa>,
-    smaa: Option<Smaa>,
-    /// Whether `fxaa` and `smaa` were built counting.
-    counted: bool,
+    smaa: Option<SmaaTargets>,
 }
 
 const FS: wgpu::ShaderStages = wgpu::ShaderStages::FRAGMENT;
@@ -175,6 +183,97 @@ fn pipeline(gpu: &Gpu, label: &str, layouts: &[Option<&wgpu::BindGroupLayout>], 
     })
 }
 
+impl Pipelines {
+    pub(super) fn build(gpu: &Gpu) -> Self {
+        Self {
+            fxaa: [false, true].map(|counted| Self::fxaa(gpu, counted)),
+            smaa: [false, true].map(|counted| Self::smaa(gpu, counted)),
+        }
+    }
+
+    fn fxaa(gpu: &Gpu, counted: bool) -> Fxaa {
+        let layout = layout(gpu, "fxaa", &[
+            entry(0, filterable(), FS),
+            entry(1, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), FS),
+            super::super::work_count::layout_entry(2, FS),
+        ]);
+        let vertex = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("fullscreen"),
+            source: wgpu::ShaderSource::Wgsl(super::super::shader::Shader::Fullscreen.runtime_source().into()),
+        });
+        let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("fxaa"), source: wgpu::ShaderSource::Wgsl(source(FXAA_SOURCE, counted).into()),
+        });
+        let pipe = pipeline(gpu, "fxaa", &[Some(&layout)], (&vertex, "main"), (&module, "fragment"), ENCODED, None);
+        Fxaa { pipe, layout }
+    }
+
+    fn smaa(gpu: &Gpu, counted: bool) -> SmaaPipelines {
+        let tex = |b| entry(b, filterable(), FS);
+        let common = layout(gpu, "smaa", &[
+            tex(0), entry(1, uniform(false), VF),
+            entry(2, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), FS),
+            super::super::work_count::layout_entry(3, FS),
+        ]);
+        let edge_surface_layout = layout(gpu, "smaa surface edges", &[
+            entry(0, sampled(wgpu::TextureSampleType::Uint, wgpu::TextureViewDimension::D2), FS),
+        ]);
+        let edge_empty_layout = layout(gpu, "smaa luma edges", &[]);
+        let weight_layout = layout(gpu, "smaa weights", &[tex(1), tex(2), tex(3)]);
+        let blend_layout = layout(gpu, "smaa blend", &[tex(4), tex(5)]);
+        let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("smaa"), source: wgpu::ShaderSource::Wgsl(source(SMAA_SOURCE, counted).into()),
+        });
+        let write = wgpu::StencilFaceState {
+            compare: wgpu::CompareFunction::Always, fail_op: wgpu::StencilOperation::Replace,
+            depth_fail_op: wgpu::StencilOperation::Replace, pass_op: wgpu::StencilOperation::Replace,
+        };
+        let test = wgpu::StencilFaceState {
+            compare: wgpu::CompareFunction::Equal, fail_op: wgpu::StencilOperation::Keep,
+            depth_fail_op: wgpu::StencilOperation::Keep, pass_op: wgpu::StencilOperation::Keep,
+        };
+        let edge_vs = (&module, "edge_detection_vertex_main");
+        let edge_luma = pipeline(gpu, "smaa luma edges", &[Some(&common), Some(&edge_empty_layout)], edge_vs,
+            (&module, "luma_edge_detection_fragment_main"), wgpu::TextureFormat::Rg8Unorm, Some(write));
+        let edge_surface = pipeline(gpu, "smaa surface edges", &[Some(&common), Some(&edge_surface_layout)], edge_vs,
+            (&module, "surface_edge_detection_fragment_main"), wgpu::TextureFormat::Rg8Unorm, Some(write));
+        let weight = pipeline(gpu, "smaa weights", &[Some(&common), Some(&weight_layout)],
+            (&module, "blending_weight_calculation_vertex_main"), (&module, "blending_weight_calculation_fragment_main"),
+            wgpu::TextureFormat::Rgba8Unorm, Some(test));
+        let blend = pipeline(gpu, "smaa blend", &[Some(&common), Some(&blend_layout)],
+            (&module, "neighborhood_blending_vertex_main"), (&module, "neighborhood_blending_fragment_main"),
+            INPUT, None);
+        let edge_empty = group(gpu, "smaa luma edges", &edge_empty_layout, &[]);
+        SmaaPipelines { edge_luma, edge_surface, weight, blend, common, edge_surface_layout, weight_layout, blend_layout, edge_empty }
+    }
+}
+
+impl SmaaTargets {
+    fn new(gpu: &Gpu, size: (u32, u32)) -> Self {
+        use wgpu::TextureUsages as U;
+        let rw = U::RENDER_ATTACHMENT | U::TEXTURE_BINDING;
+        let edges = texture2d(gpu, "smaa edges", size, wgpu::TextureFormat::Rg8Unorm, rw, &[]).create_view(&Default::default());
+        let weights = texture2d(gpu, "smaa weights", size, wgpu::TextureFormat::Rgba8Unorm, rw, &[]).create_view(&Default::default());
+        let stencil = texture2d(gpu, "smaa stencil", size, wgpu::TextureFormat::Stencil8, U::RENDER_ATTACHMENT, &[]).create_view(&Default::default());
+        let lut = |label, dims: (u32, u32), format, bytes: &[u8], texel: u32| {
+            let t = texture2d(gpu, label, dims, format, U::TEXTURE_BINDING | U::COPY_DST, &[]);
+            gpu.queue.write_texture(t.as_image_copy(), bytes,
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(dims.0 * texel), rows_per_image: Some(dims.1) },
+                wgpu::Extent3d { width: dims.0, height: dims.1, depth_or_array_layers: 1 });
+            t.create_view(&Default::default())
+        };
+        let area = lut("smaa area", (160, 560), wgpu::TextureFormat::Rg8Unorm, AREA, 2);
+        let search = lut("smaa search", (64, 16), wgpu::TextureFormat::R8Unorm, SEARCH, 1);
+        let info = gpu.buffer(&wgpu::BufferDescriptor {
+            label: Some("smaa info"), size: 32, mapped_at_creation: false,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let (w, h) = (size.0 as f32, size.1 as f32);
+        gpu.queue.write_buffer(&info, 0, bytemuck::cast_slice(&[1. / w, 1. / h, w, h, w, h, SURFACE_DEPTH_STEP, 0.]));
+        Self { edges, weights, stencil, area, search, info }
+    }
+}
+
 impl Filter {
     pub fn new(gpu: &Gpu, size: (u32, u32)) -> Self {
         use wgpu::TextureUsages as U;
@@ -189,114 +288,18 @@ impl Filter {
             input_texture: input,
             sampler,
             counts: super::super::work_count::WorkCounter::new(gpu, "image aa work"),
-            fxaa: None,
             smaa: None,
-            counted: false,
         }
-    }
-
-    /// Pipelines for a counted frame, or the app's (see [`TALLY`]).
-    fn build_for(&mut self, counted: bool) {
-        if counted != self.counted {
-            self.fxaa = None;
-            self.smaa = None;
-            self.counted = counted;
-        }
-    }
-
-    fn fxaa(&mut self, gpu: &Gpu) {
-        if self.fxaa.is_some() { return; }
-        self.fxaa = Some({
-            let layout = layout(gpu, "fxaa", &[
-                entry(0, filterable(), FS),
-                entry(1, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), FS),
-                super::super::work_count::layout_entry(2, FS),
-            ]);
-            let vertex = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("fullscreen"),
-                source: wgpu::ShaderSource::Wgsl(super::super::shader::Shader::Fullscreen.runtime_source().into()),
-            });
-            let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("fxaa"), source: wgpu::ShaderSource::Wgsl(source(FXAA_SOURCE, self.counted).into()),
-            });
-            let pipe = pipeline(gpu, "fxaa", &[Some(&layout)], (&vertex, "main"), (&module, "fragment"), ENCODED, None);
-            Fxaa { pipe, layout }
-        });
-    }
-
-    fn smaa(&mut self, gpu: &Gpu) {
-        if self.smaa.is_some() { return; }
-        let size = self.size;
-        self.smaa = Some({
-            use wgpu::TextureUsages as U;
-            let tex = |b| entry(b, filterable(), FS);
-            let common = layout(gpu, "smaa", &[
-                tex(0), entry(1, uniform(false), VF),
-                entry(2, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), FS),
-                super::super::work_count::layout_entry(3, FS),
-            ]);
-            let edge_surface_layout = layout(gpu, "smaa surface edges", &[
-                entry(0, sampled(wgpu::TextureSampleType::Uint, wgpu::TextureViewDimension::D2), FS),
-            ]);
-            let edge_empty_layout = layout(gpu, "smaa luma edges", &[]);
-            let weight_layout = layout(gpu, "smaa weights", &[tex(1), tex(2), tex(3)]);
-            let blend_layout = layout(gpu, "smaa blend", &[tex(4), tex(5)]);
-            let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("smaa"), source: wgpu::ShaderSource::Wgsl(source(SMAA_SOURCE, self.counted).into()),
-            });
-            let write = wgpu::StencilFaceState {
-                compare: wgpu::CompareFunction::Always, fail_op: wgpu::StencilOperation::Replace,
-                depth_fail_op: wgpu::StencilOperation::Replace, pass_op: wgpu::StencilOperation::Replace,
-            };
-            let test = wgpu::StencilFaceState {
-                compare: wgpu::CompareFunction::Equal, fail_op: wgpu::StencilOperation::Keep,
-                depth_fail_op: wgpu::StencilOperation::Keep, pass_op: wgpu::StencilOperation::Keep,
-            };
-            let edge_vs = (&module, "edge_detection_vertex_main");
-            let edge_luma = pipeline(gpu, "smaa luma edges", &[Some(&common), Some(&edge_empty_layout)], edge_vs,
-                (&module, "luma_edge_detection_fragment_main"), wgpu::TextureFormat::Rg8Unorm, Some(write));
-            let edge_surface = pipeline(gpu, "smaa surface edges", &[Some(&common), Some(&edge_surface_layout)], edge_vs,
-                (&module, "surface_edge_detection_fragment_main"), wgpu::TextureFormat::Rg8Unorm, Some(write));
-            let weight = pipeline(gpu, "smaa weights", &[Some(&common), Some(&weight_layout)],
-                (&module, "blending_weight_calculation_vertex_main"), (&module, "blending_weight_calculation_fragment_main"),
-                wgpu::TextureFormat::Rgba8Unorm, Some(test));
-            let blend = pipeline(gpu, "smaa blend", &[Some(&common), Some(&blend_layout)],
-                (&module, "neighborhood_blending_vertex_main"), (&module, "neighborhood_blending_fragment_main"),
-                INPUT, None);
-            let edge_empty = group(gpu, "smaa luma edges", &edge_empty_layout, &[]);
-            let rw = U::RENDER_ATTACHMENT | U::TEXTURE_BINDING;
-            let edges = texture2d(gpu, "smaa edges", size, wgpu::TextureFormat::Rg8Unorm, rw, &[]).create_view(&Default::default());
-            let weights = texture2d(gpu, "smaa weights", size, wgpu::TextureFormat::Rgba8Unorm, rw, &[]).create_view(&Default::default());
-            let stencil = texture2d(gpu, "smaa stencil", size, wgpu::TextureFormat::Stencil8, U::RENDER_ATTACHMENT, &[]).create_view(&Default::default());
-            let lut = |label, dims: (u32, u32), format, bytes: &[u8], texel: u32| {
-                let t = texture2d(gpu, label, dims, format, U::TEXTURE_BINDING | U::COPY_DST, &[]);
-                gpu.queue.write_texture(t.as_image_copy(), bytes,
-                    wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(dims.0 * texel), rows_per_image: Some(dims.1) },
-                    wgpu::Extent3d { width: dims.0, height: dims.1, depth_or_array_layers: 1 });
-                t.create_view(&Default::default())
-            };
-            let area = lut("smaa area", (160, 560), wgpu::TextureFormat::Rg8Unorm, AREA, 2);
-            let search = lut("smaa search", (64, 16), wgpu::TextureFormat::R8Unorm, SEARCH, 1);
-            let info = gpu.buffer(&wgpu::BufferDescriptor {
-                label: Some("smaa info"), size: 32, mapped_at_creation: false,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            });
-            let (w, h) = (size.0 as f32, size.1 as f32);
-            gpu.queue.write_buffer(&info, 0, bytemuck::cast_slice(&[1. / w, 1. / h, w, h, w, h, SURFACE_DEPTH_STEP, 0.]));
-            Smaa { edge_luma, edge_surface, weight, blend, common, edge_surface_layout, weight_layout, blend_layout, edge_empty,
-                edges, weights, stencil, area, search, info }
-        });
     }
 
     /// Filter [`Self::input`] into `output` (the core's sRGB picture, `output_encoded` its
     /// non-sRGB view). `surface`: the surface words and their size, for
     /// [`ImageAa::SmaaSurface`] (luma edges without them).
     #[allow(clippy::too_many_arguments)]
-    pub fn record(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, mode: ImageAa, output: &wgpu::TextureView,
+    pub fn record(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, pipes: &Pipelines, mode: ImageAa, output: &wgpu::TextureView,
         output_encoded: &wgpu::TextureView, surface: Option<(&wgpu::TextureView, (u32, u32))>, counting: bool) {
         self.counts.set(gpu, counting);
         self.counts.begin(gpu);
-        self.build_for(counting);
         let attach = |view, load| Some(wgpu::RenderPassColorAttachment {
             view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
         });
@@ -305,8 +308,7 @@ impl Filter {
         match mode {
             ImageAa::Off => {}
             ImageAa::Fxaa => {
-                self.fxaa(gpu);
-                let f = self.fxaa.as_ref().unwrap();
+                let f = &pipes.fxaa[usize::from(counting)];
                 let bind = group(gpu, "fxaa", &f.layout, &[(0, tv(&self.input_encoded)),
                     (1, wgpu::BindingResource::Sampler(&self.sampler)), (2, self.counts.binding())]);
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -317,21 +319,21 @@ impl Filter {
                 pass.draw(0..3, 0..1);
             }
             ImageAa::Smaa | ImageAa::SmaaSurface => {
-                self.smaa(gpu);
-                let s = self.smaa.as_ref().unwrap();
+                let s = &pipes.smaa[usize::from(counting)];
+                let t = self.smaa.get_or_insert_with(|| SmaaTargets::new(gpu, self.size));
                 if let Some((_, size)) = surface {
-                    gpu.queue.write_buffer(&s.info, 16, bytemuck::cast_slice(&[size.0 as f32, size.1 as f32, SURFACE_DEPTH_STEP, 0.]));
+                    gpu.queue.write_buffer(&t.info, 16, bytemuck::cast_slice(&[size.0 as f32, size.1 as f32, SURFACE_DEPTH_STEP, 0.]));
                 }
-                let common = group(gpu, "smaa", &s.common, &[(0, tv(&self.input_encoded)), (1, s.info.as_entire_binding()),
+                let common = group(gpu, "smaa", &s.common, &[(0, tv(&self.input_encoded)), (1, t.info.as_entire_binding()),
                     (2, wgpu::BindingResource::Sampler(&self.sampler)), (3, self.counts.binding())]);
                 let stencil = |load| Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &s.stencil, depth_ops: None, stencil_ops: Some(wgpu::Operations { load, store: wgpu::StoreOp::Store }),
+                    view: &t.stencil, depth_ops: None, stencil_ops: Some(wgpu::Operations { load, store: wgpu::StoreOp::Store }),
                 });
                 {
                     let surface_group = surface.filter(|_| mode == ImageAa::SmaaSurface)
                         .map(|(view, _)| group(gpu, "smaa surface edges", &s.edge_surface_layout, &[(0, tv(view))]));
                     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                        label: Some("smaa edges"), color_attachments: &[attach(&s.edges, clear)],
+                        label: Some("smaa edges"), color_attachments: &[attach(&t.edges, clear)],
                         depth_stencil_attachment: stencil(wgpu::LoadOp::Clear(0)), ..Default::default()
                     });
                     match &surface_group {
@@ -349,9 +351,9 @@ impl Filter {
                     pass.draw(0..3, 0..1);
                 }
                 {
-                    let g = group(gpu, "smaa weights", &s.weight_layout, &[(1, tv(&s.edges)), (2, tv(&s.search)), (3, tv(&s.area))]);
+                    let g = group(gpu, "smaa weights", &s.weight_layout, &[(1, tv(&t.edges)), (2, tv(&t.search)), (3, tv(&t.area))]);
                     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                        label: Some("smaa weights"), color_attachments: &[attach(&s.weights, clear)],
+                        label: Some("smaa weights"), color_attachments: &[attach(&t.weights, clear)],
                         depth_stencil_attachment: stencil(wgpu::LoadOp::Load), ..Default::default()
                     });
                     pass.set_pipeline(&s.weight);
@@ -361,7 +363,7 @@ impl Filter {
                     pass.draw(0..3, 0..1);
                 }
                 {
-                    let g = group(gpu, "smaa blend", &s.blend_layout, &[(4, tv(&s.weights)), (5, tv(&self.input))]);
+                    let g = group(gpu, "smaa blend", &s.blend_layout, &[(4, tv(&t.weights)), (5, tv(&self.input))]);
                     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                         label: Some("smaa blend"), color_attachments: &[attach(output, clear)], ..Default::default()
                     });

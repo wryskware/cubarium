@@ -139,6 +139,7 @@ pub(crate) struct Pipelines {
     terrain: wgpu::RenderPipeline,
     plants: [wgpu::RenderPipeline; 2],
     figures: wgpu::RenderPipeline,
+    plant_cull: Option<super::CullPipelines>,
 }
 
 pub(crate) struct PlantCull {
@@ -147,7 +148,7 @@ pub(crate) struct PlantCull {
 }
 
 impl PlantCull {
-    fn new(gpu: &Gpu) -> Self {
+    fn new(gpu: &Gpu, pipes: &super::CullPipelines) -> Self {
         let args = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("sun proxy draw"),
             size: 16 * crate::wgpu_backend::life_feed::CULL_LAPS as u64,
@@ -159,7 +160,7 @@ impl PlantCull {
             0,
             bytemuck::cast_slice(&[[6u32, 0, 0, 0]; crate::wgpu_backend::life_feed::CULL_LAPS]),
         );
-        Self { coarse_args: args, cull: LifeCull::new(gpu) }
+        Self { coarse_args: args, cull: LifeCull::with_pipelines(gpu, pipes) }
     }
 }
 
@@ -256,6 +257,7 @@ impl Pipelines {
                 )?,
                 build(&p, "rcPlantVert", None, Some(&plant_layout), 64, 2)?,
             ],
+            plant_cull: life.feed.as_ref().map(|p| p.cull.clone()),
             figures: build(
                 &figure_source()?,
                 "rcFigVert",
@@ -332,7 +334,9 @@ impl Pipelines {
                 .iter()
                 .map(|&(x, z)| [x as f32 * w as f32, 0., z as f32 * d as f32])
                 .collect();
-            let plant_cull = plant_cull.get_or_insert_with(|| PlantCull::new(gpu));
+            let plant_cull = plant_cull.get_or_insert_with(|| {
+                PlantCull::new(gpu, self.plant_cull.as_ref().expect("warmed feed cull"))
+            });
             let culled = plant_cull
                 .cull
                 .record(gpu, enc, &ld, vp, &offsets, life.cord_reach, &[])?;
