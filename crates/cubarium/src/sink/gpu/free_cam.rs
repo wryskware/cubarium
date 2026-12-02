@@ -1535,9 +1535,13 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
     /// VRAM-FIT-3: a step that may have made the core's world-sized objects (the core
     /// itself, its meshes or their pool) faulted: the whole core is dropped, so none of it is
     /// kept or drawn with, and the next try makes it again as a world's first frame does.
-    fn free_core_fault<M>(&mut self, flight: &mut FreeFlight<M>, size: (u32, u32), fault: cubarium_gpu::wgpu_backend::memory::GpuFault, at: Instant) -> FreeSubmit {
+    pub(super) fn free_core_fault<M>(&mut self, flight: &mut FreeFlight<M>, size: (u32, u32), fault: cubarium_gpu::wgpu_backend::memory::GpuFault, at: Instant) -> FreeSubmit {
         let out = self.free_fault(flight, size, fault, at);
         self.core = None;
+        // VINE-VRAM: the fine vine's meshes went with the core: forgotten by its presenter at
+        // once (nothing of them is charged or awaited; the frames go on until they are asked
+        // for again, so the core is made again with no input).
+        self.forget_vines();
         out
     }
 
@@ -1826,7 +1830,12 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             }
             return Ok(self.free_fault(flight, size, fault, at));
         }
-        self.prepare_vines(view,size,look);
+        // VINE-VRAM: the fine latticevine's meshes, uploads and copy table in a fault scope of
+        // their own; a fault forgets every vine mesh (plain marks meanwhile, made again from the
+        // next frame) and charges the fit like the fine models'.
+        if let Some(fault) = self.prepare_vines(view, size, look) {
+            return Ok(self.free_fault(flight, size, fault, at));
+        }
         out.cpu.prepare_fine_ms = prepare_at.elapsed().as_secs_f64() * 1e3;
         let record_at = Instant::now();
         let (core, _) = self.core.as_mut().unwrap();

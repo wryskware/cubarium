@@ -297,6 +297,9 @@ pub struct VoxelGpuSink<T: SinkTarget = GpuTarget> {
     /// The figures between ticks, when animals are drawn as models (`[figures] animals`).
     figure_track: Option<FigureTrack>,
     vine_presenter: crate::voxel::vine_fine::draw::Presenter,
+    /// VINE-VRAM: the core's set of vine allocations the presenter last uploaded into
+    /// ([`RenderCore::vine_epoch`]): when it changes, what was uploaded is gone.
+    vine_epoch: Option<u64>,
     fine_config: crate::voxel::FineConfig,
     fine_models: Option<Vec<cubarium_gpu::fine::Model>>,
     /// FINE-ON: why the fine models could not be read, once tried (drawn without them, never
@@ -494,6 +497,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                 FigureTrack::new(cfg.figures.clone(), params.width).wrapping_z(params.wrap_z.then_some(params.depth))
             }),
             vine_presenter: crate::voxel::vine_fine::draw::Presenter::with_workers(cfg.light.vine_fine_workers),
+            vine_epoch: None,
             fine_config: cfg.render.fine.clone(),
             fine_models: None,
             fine_unavailable: None,
@@ -1103,21 +1107,55 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         }
     }
 
+    /// The fine latticevine's frame: its visible copies chosen, their packed meshes uploaded
+    /// within the frame's budget, and the draw list and coverage set on the core.
+    /// VINE-VRAM: **every vine allocation and upload in a fault scope of its own** (the packed
+    /// meshes' buffers and their writes, the copy table grown and written; the table's growth
+    /// in a nested scope that keeps the valid table bound). A fault forgets every vine mesh on
+    /// the core and in the presenter (plain marks draw meanwhile; they are baked and uploaded
+    /// again from the next frame) and is handed back for the caller to charge to the fit. A
+    /// refusal by the vine's own caps allocates nothing and is no fault. When the core's vine
+    /// allocations are gone for any other reason (a core dropped by the fit and made again),
+    /// the presenter forgets what it uploaded before choosing this frame's copies.
     fn prepare_vines(&mut self, view: &cubarium_gpu::wgpu_backend::render_core::CoreView,
-                     size: (u32,u32), look: cubarium_gpu::wgpu_backend::render_core::CoreLook) {
-        let Some((core,_)) = &mut self.core else { return };
+                     size: (u32,u32), look: cubarium_gpu::wgpu_backend::render_core::CoreLook) -> Option<cubarium_gpu::wgpu_backend::memory::GpuFault> {
+        let Some((core,_)) = &mut self.core else { return None };
+        let epoch = core.vine_epoch();
+        if epoch != self.vine_epoch {
+            if self.vine_epoch.is_some() { self.vine_presenter.forget_device(); }
+            self.vine_epoch = epoch;
+        }
         let lod = cubarium_gpu::fine::LodLook {target_px: self.fine_config.target_px(size.1), ..Default::default()};
         let now = self.presenter_now.unwrap_or_else(Instant::now).saturating_duration_since(self.opened).as_secs_f64();
         let limits = look.vine_limits.filter(|_| look.stamped && look.plan.amount == 0.);
         let view = core.vine_view(view,look);
+        let scope = self.gpu.fault_scope();
         if let Some((_, bytes)) = limits { core.begin_vine_uploads(bytes); }
         let copies = self.vine_presenter.frame(self.packer.vine_source.as_ref(),&view,size,lod,now,limits,
             |faces, budget| core.upload_vine(&self.gpu, faces, budget));
         let table = core.set_vine_draws(&self.gpu,copies);
+        let fault = scope.end();
+        let table = match (fault, table) {
+            (None, Ok(table)) => table,
+            (Some(fault), _) | (None, Err(fault)) => {
+                core.forget_vines();
+                self.vine_presenter.forget_device();
+                self.vine_epoch = core.vine_epoch();
+                return Some(fault);
+            }
+        };
         let c = &mut self.vine_presenter.counts;
         c.table_bytes = table;
         c.peak_total_bytes = c.peak_total_bytes.max(c.upload_bytes + table);
         c.peak_total_writes = c.peak_total_writes.max(c.upload_writes + u32::from(table != 0));
+        None
+    }
+
+    /// VINE-VRAM: the core's vine meshes are gone with it (a core dropped by the fit): the
+    /// presenter forgets them now; the next core's are new ([`RenderCore::vine_epoch`]).
+    fn forget_vines(&mut self) {
+        self.vine_presenter.forget_device();
+        self.vine_epoch = None;
     }
 
     fn prepare_fine(&mut self, size: (u32, u32), view: &cubarium_gpu::wgpu_backend::render_core::CoreView) -> Result<()> {

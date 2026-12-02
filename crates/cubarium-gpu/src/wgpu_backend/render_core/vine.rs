@@ -69,7 +69,21 @@ impl RenderCore {
         self.mesh.as_mut().map_or((false, 0), |mesh| mesh.upload_vine(gpu, faces, budget))
     }
 
-    pub fn set_vine_draws(&mut self, gpu: &Gpu, copies: Vec<CopyDraw>) -> usize {
-        self.mesh.as_mut().map_or(0, |mesh| mesh.set_vines(gpu, copies))
+    /// This frame's vine copies; the table bytes written. VINE-VRAM: `Err` when a larger copy
+    /// table could not be made (the vines are then forgotten by the caller).
+    pub fn set_vine_draws(&mut self, gpu: &Gpu, copies: Vec<CopyDraw>) -> Result<usize, crate::wgpu_backend::memory::GpuFault> {
+        self.mesh.as_mut().map_or(Ok(0), |mesh| mesh.set_vines(gpu, copies))
+    }
+
+    /// VINE-VRAM: the set of vine allocations the core holds (`None`: no meshes yet). It
+    /// changes whenever they are gone: a new core, new meshes, or [`Self::forget_vines`].
+    pub fn vine_epoch(&self) -> Option<u64> {
+        self.mesh.as_ref().map(|m| m.vine_epoch())
+    }
+
+    /// VINE-VRAM: forget every staged and resident vine mesh and this frame's vine draws (a
+    /// fault in their allocations or uploads): plain marks draw until they are uploaded again.
+    pub fn forget_vines(&mut self) {
+        if let Some(m) = &mut self.mesh { m.forget_vines(); }
     }
 }

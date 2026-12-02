@@ -4043,7 +4043,9 @@ impl Hosted {
         let look = st.last_free_look.context("no free frame")?;
         let sink = &mut st.sink;
         sink.prepare_fine(size, &cam.view(size))?;
-        sink.prepare_vines(&cam.view(size),size,look);
+        if let Some(fault) = sink.prepare_vines(&cam.view(size),size,look) {
+            anyhow::bail!("the fine vine's allocations failed: {fault}");
+        }
         let core = &mut sink.core.as_mut().context("no render core")?.0;
         core.reset_history();
         let result = draw(&sink.gpu, &sink.renderer, core, look);

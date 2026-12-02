@@ -39,7 +39,17 @@ impl Coverage {
     }
 }
 
+/// VINE-VRAM: a fresh number for each set of vine allocations a mesh core holds, so a
+/// presenter can tell that what it uploaded is gone (a new core, or the vines forgotten).
+static EPOCHS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn next_epoch() -> u64 {
+    EPOCHS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 pub(super) struct Vines {
+    /// Which set of allocations this is ([`MeshCore::vine_epoch`]).
+    epoch: u64,
     table: wgpu::Buffer,
     pub(super) rows: Vec<[i32; 4]>,
     pub(super) copy_count: usize,
@@ -52,6 +62,7 @@ pub(super) struct Vines {
 impl Vines {
     pub(super) fn new(gpu: &Gpu) -> Self {
         Self {
+            epoch: next_epoch(),
             table: Self::table(gpu, 1),
             rows: Vec::new(),
             copy_count: 0,
@@ -77,6 +88,15 @@ impl Vines {
         cam: &wgpu::Buffer,
         laps: &wgpu::Buffer,
     ) -> wgpu::BindGroup {
+        Self::group_of(&self.table, gpu, pipes, cam, laps)
+    }
+    fn group_of(
+        table: &wgpu::Buffer,
+        gpu: &Gpu,
+        pipes: &MeshPipelines,
+        cam: &wgpu::Buffer,
+        laps: &wgpu::Buffer,
+    ) -> wgpu::BindGroup {
         group(
             gpu,
             "mesh glyph raster",
@@ -91,7 +111,7 @@ impl Vines {
                         size: wgpu::BufferSize::new(16),
                     }),
                 ),
-                (2, self.table.as_entire_binding()),
+                (2, table.as_entire_binding()),
             ],
         )
     }
@@ -119,6 +139,28 @@ impl MeshCore {
             }
         }
         counts
+    }
+
+    /// VINE-VRAM: the set of vine allocations this core holds (changes when they are forgotten).
+    pub(crate) fn vine_epoch(&self) -> u64 {
+        self.vines.epoch
+    }
+
+    /// VINE-VRAM: **every packed vine mesh, staged or resident, forgotten**, with the draw list
+    /// and coverage rows: what a fault in the vine's allocations or uploads may have left
+    /// invalid is never drawn again. The copy table and its group stay (a table that could not
+    /// be grown is never installed, [`Self::set_vines`]); with no rows nothing reads it, and
+    /// the plain marks draw where fine detail was.
+    pub(crate) fn forget_vines(&mut self) {
+        let v = &mut self.vines;
+        v.epoch = next_epoch();
+        v.held.clear();
+        v.staging.clear();
+        v.requested.clear();
+        v.draws.clear();
+        v.rows.clear();
+        v.copy_count = 0;
+        v.allocation_left = 0;
     }
 
     pub(crate) fn begin_vine_uploads(&mut self, cap: usize) {
@@ -158,7 +200,11 @@ impl MeshCore {
         (*offset == size, send)
     }
 
-    pub(crate) fn set_vines(&mut self, gpu: &Gpu, mut copies: Vec<CopyDraw>) -> usize {
+    /// The copies drawn this frame and their coverage rows; the bytes written to the table.
+    /// VINE-VRAM: a larger table is made in a fault scope of its own and installed only when
+    /// it was made: a refused one hands its fault back (the caller forgets the vines) and the
+    /// valid table and group stay bound.
+    pub(crate) fn set_vines(&mut self, gpu: &Gpu, mut copies: Vec<CopyDraw>) -> Result<usize, crate::wgpu_backend::memory::GpuFault> {
         let v = &mut self.vines;
         copies.sort_unstable_by_key(|c| c.origin);
         let mut held = HashMap::new();
@@ -225,8 +271,16 @@ impl MeshCore {
         let mut table_bytes = 0;
         if rows != v.rows {
             if rows.len() as u64 * 16 > v.table.size() {
-                v.table = Vines::table(gpu, rows.len().next_power_of_two());
-                self.glyph_group = v.group(gpu, &self.pipes, &self.raster_cam, &self.lap_buffer);
+                let ((table, group), fault) = gpu.scoped(|| {
+                    let table = Vines::table(gpu, rows.len().next_power_of_two());
+                    let group = Vines::group_of(&table, gpu, &self.pipes, &self.raster_cam, &self.lap_buffer);
+                    (table, group)
+                });
+                if let Some(fault) = fault {
+                    return Err(fault);
+                }
+                v.table = table;
+                self.glyph_group = group;
             }
             table_bytes = rows.len() * 16;
             if !rows.is_empty() {
@@ -235,6 +289,6 @@ impl MeshCore {
             }
             v.rows = rows;
         }
-        table_bytes
+        Ok(table_bytes)
     }
 }

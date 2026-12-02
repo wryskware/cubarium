@@ -668,3 +668,7 @@ fn vine_stamp_picks_match_fresh_installs_across_fine_detail_and_reload() {
         assert_eq!(picks(&d), expected, "freshly installed picks at step {step}");
     }
 }
+
+/// VINE-VRAM: the fine vine under the free camera's video-memory fit.
+#[path = "vine_fit.rs"]
+mod vine_fit;

@@ -570,7 +570,7 @@ fn animal_crosses_fine_vine_depth_in_both_directions() {
         let look = CoreLook { primary: Primary::Mesh { samples }, water: false, haze: false,
             stamped: true, ..life() };
         rig.r.set_figures(FigureFrame::default());
-        core.set_vine_draws(&rig.gpu, vec![fine()]);
+        core.set_vine_draws(&rig.gpu, vec![fine()]).unwrap();
         core.set_counting(&rig.gpu, true);
         let wall = rig.shot(&mut core, &view, look);
         assert!(core.work_counts(&rig.gpu).unwrap().fine_vine_pixels > 0);
@@ -1416,7 +1416,7 @@ fn brick_edge_spur_uses_its_source_pick_and_its_own_depth() {
     core.set_vine_draws(&rig.gpu, vec![CopyDraw {
         origin: [8, 0, 0], lap: (0, 0), ranges: None, weight_b: 0.,
         layers: [Some(std::sync::Arc::new(vec![[front, 7]])), None],
-    }]);
+    }]).unwrap();
     let view = CoreCamera::orthographic([8.125, 5.375, 6.5], 0., 0., 2.).view(PIC);
     let centre = (PIC.0 * (PIC.1 / 2) + PIC.0 / 2) as usize;
     for samples in [1, 4] {

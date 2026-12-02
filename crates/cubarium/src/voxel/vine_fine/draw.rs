@@ -22,8 +22,9 @@ use std::sync::{
 };
 
 type Key = (Cell, u64, u8);
-type Job = (Key, Arc<Source>);
-type Answer = (Key, Faces, Vec<OwnerRun>);
+/// A bake asked for, and the presenter's generation that asked ([`Presenter::forget_device`]).
+type Job = (Key, Arc<Source>, u64);
+type Answer = (Key, Faces, Vec<OwnerRun>, u64);
 const WORLD: u8 = 3;
 const JOBS_PER_WORKER: usize = 24;
 const UPLOAD_BYTES: usize = 512 * 1024;
@@ -78,7 +79,7 @@ impl Worker {
             std::thread::Builder::new().name(format!("vine bake {i}")).spawn(move || {
                 let (lock, bell) = &*work;
                 loop {
-                    let (key, source) = {
+                    let (key, source, generation) = {
                         let queue = lock.lock().unwrap();
                         let mut queue = bell.wait_while(queue, |q| !q.stopped && q.pending.is_empty()).unwrap();
                         if queue.stopped { break; }
@@ -87,20 +88,20 @@ impl Worker {
                         job
                     };
                     let (faces, runs) = source.bake_with_owners(key.0, key.2 as usize, Some(&cache));
-                    if report.send((key, Arc::new(faces), runs)).is_err() { break; }
+                    if report.send((key, Arc::new(faces), runs, generation)).is_err() { break; }
                 }
             })?;
         }
         Ok(worker)
     }
 
-    fn prioritize(&self, source: &Arc<Source>, requests: &[Key], received: &mut Vec<Key>) {
+    fn prioritize(&self, source: &Arc<Source>, requests: &[Key], received: &mut Vec<Key>, generation: u64) {
         let (lock, bell) = &*self.work;
         let Ok(mut queue) = lock.try_lock() else { return };
         for k in received.drain(..) { queue.active.remove(&k); }
         queue.pending.clear();
         for k in requests {
-            if !queue.active.contains(k) { queue.pending.push_back((*k, source.clone())); }
+            if !queue.active.contains(k) { queue.pending.push_back((*k, source.clone(), generation)); }
         }
         drop(queue);
         bell.notify_all();
@@ -123,6 +124,12 @@ pub struct Presenter {
     /// Packed GPU allocations still referenced by a draw or an upload.
     allocated: FxHashSet<Key>,
     book: FxHashMap<(Cell, (i32, i32)), LodState>,
+    /// VINE-VRAM: bumped when what was uploaded is gone ([`Self::forget_device`]); bakes
+    /// asked before it are discarded when they arrive.
+    generation: u64,
+    /// VINE-VRAM: forgotten since the last frame: the visible bricks are owed a request, so
+    /// the presenter keeps drawing until they are asked for again ([`Self::pending`]).
+    forgotten: bool,
     pub counts: Counts,
     pub frames: u64,
 }
@@ -163,7 +170,29 @@ impl Presenter {
     }
 
     pub fn pending(&self) -> bool {
-        self.counts.waiting > 0 || self.counts.fading > 0
+        self.forgotten || self.counts.waiting > 0 || self.counts.fading > 0
+    }
+
+    /// VINE-VRAM: **the device's vine meshes are gone** (the render core dropped or made anew,
+    /// or the vines forgotten after a fault in their allocations): everything this presenter
+    /// knew of them is forgotten, as for a fresh build (what is allocated, held or charged,
+    /// the baked meshes, the levels and the counts), so no stale mesh is drawn, charged or
+    /// awaited. The plain marks show until the visible bricks are baked and uploaded again,
+    /// asked for by the next frame. The bake workers keep running; a bake asked before this
+    /// is discarded when it arrives.
+    pub fn forget_device(&mut self) {
+        let worker = self.worker.take();
+        // The keys of bakes already answered still leave the workers' in-flight set.
+        let received = std::mem::take(&mut self.received);
+        *self = Self {
+            threads: self.threads,
+            worker,
+            received,
+            generation: self.generation + 1,
+            forgotten: true,
+            frames: self.frames,
+            ..Default::default()
+        };
     }
 
     pub fn frame(
@@ -186,14 +215,15 @@ impl Presenter {
             *self = Self { threads: self.threads, ..Default::default() };
         }
         self.world_id = Some(source.world_id.clone());
+        self.forgotten = false;
         let previous = self.counts;
         self.counts = Counts::default();
         self.frames += 1;
         self.counts.workers = self.threads.max(1);
         if let Some(w) = &self.worker {
-            for (k, faces, runs) in w.done.try_iter() {
+            for (k, faces, runs, generation) in w.done.try_iter() {
                 self.received.push(k);
-                if source.bricks.get(&k.0) == Some(&k.1) {
+                if generation == self.generation && source.bricks.get(&k.0) == Some(&k.1) {
                     self.owners.insert(k, runs);
                     self.costs.insert(k, faces.len());
                     self.ready.insert(k, faces);
@@ -400,7 +430,7 @@ impl Presenter {
             self.worker = Worker::new(self.threads.max(1)).ok();
         }
         if let Some(worker) = &self.worker {
-            worker.prioritize(source, &requests, &mut self.received);
+            worker.prioritize(source, &requests, &mut self.received, self.generation);
         }
         self.owners.retain(|k, _| retained.contains(k));
         self.survivors.retain(|k, _| retained.contains(k));
@@ -519,13 +549,13 @@ mod tests {
         let source = Arc::new(empty_source(Config::default()));
         let worker = Worker { work: Arc::default(), done: channel().1 };
         let key = |x| ([x,0,0], 1, 0);
-        worker.prioritize(&source, &[key(0), key(1), key(2)], &mut Vec::new());
+        worker.prioritize(&source, &[key(0), key(1), key(2)], &mut Vec::new(), 0);
         {
             let mut q = worker.work.0.lock().unwrap();
             let job = q.pending.pop_front().unwrap();
             q.active.insert(job.0);
         }
-        worker.prioritize(&source, &[key(9), key(0), key(8)], &mut Vec::new());
+        worker.prioritize(&source, &[key(9), key(0), key(8)], &mut Vec::new(), 0);
         assert_eq!(worker.work.0.lock().unwrap().pending.iter().map(|j| j.0).collect::<Vec<_>>(),
             [key(9), key(8)]);
     }
@@ -691,5 +721,51 @@ mod tests {
         assert!(presenter.admit(&source, Vec::new(), 3, 24, |_, _| unreachable!()).is_empty());
         assert_eq!(presenter.counts.resident_bytes, 0);
         assert!(presenter.allocated.is_empty());
+    }
+
+    /// VINE-VRAM: the device's vine meshes gone (a core dropped by the fit, or the vines
+    /// forgotten after a fault): the presenter starts afresh with the same bake workers. A bake
+    /// asked before arrives afterwards and is never drawn; its key leaves the workers' in-flight
+    /// set, so the brick is asked for again under the new generation and drawn once that bake
+    /// arrives. Rejects a presenter that drops its workers, that draws a stale bake, or that
+    /// never asks again for a brick whose bake was in flight.
+    #[test]
+    fn forgetting_the_device_keeps_the_workers_and_discards_earlier_bakes() {
+        let c = Config { width: 32, height: 16, depth: 32, topology: Topology::Torus, ..Default::default() };
+        let mut source = empty_source(c);
+        source.set_brick([0; 3], Some(1));
+        let source = Arc::new(source);
+        let (report, done) = channel();
+        let mut p = Presenter { threads: 1, ..Default::default() };
+        p.worker = Some(Worker { work: Arc::default(), done });
+        let work = p.worker.as_ref().unwrap().work.clone();
+        let size = (320, 180);
+        let view = CoreCamera::perspective([4., 4., 4.], 0., 5., 45., 12.).view(size);
+        let look = LodLook { target_px: px_per_voxel(&view, size, [4.; 3]) * 0.125, ..Default::default() };
+        let frame = |p: &mut Presenter| p.frame(Some(&source), &view, size, look, 0., Some((1000, 1000)), |_, _| (true, 0));
+        assert!(frame(&mut p).is_empty(), "nothing baked yet: plain marks");
+        // A worker takes the first bake asked (generation 0) ...
+        let (key, _, asked_in) = {
+            let mut q = work.0.lock().unwrap();
+            let job = q.pending.pop_front().expect("a bake asked for");
+            q.active.insert(job.0);
+            job
+        };
+        assert_eq!(asked_in, 0);
+        p.forget_device();
+        assert!(p.worker.as_ref().is_some_and(|w| Arc::ptr_eq(&w.work, &work)), "the same bake workers");
+        assert!(p.pending(), "a forgotten presenter owes the next frame its requests");
+        // ... and answers after the forget.
+        let faces = || Arc::new(vec![[0u32; 2]; 3]);
+        report.send((key, faces(), Vec::new(), asked_in)).unwrap();
+        assert!(frame(&mut p).is_empty(), "a bake asked before the forget is drawn");
+        assert!(p.ready.is_empty(), "a bake asked before the forget is kept");
+        {
+            let q = work.0.lock().unwrap();
+            assert!(!q.active.contains(&key), "the discarded bake's key stays in flight");
+            assert!(q.pending.iter().any(|j| j.0 == key && j.2 == 1), "the brick is not asked for again under the new generation");
+        }
+        report.send((key, faces(), Vec::new(), 1)).unwrap();
+        assert!(!frame(&mut p).is_empty(), "the bake asked again is drawn");
     }
 }
