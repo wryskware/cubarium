@@ -1472,7 +1472,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                     Some(p) if p.size == size => {
                         let probes = flight.probes.get_or_insert_with(|| TexelProbe::new(&self.gpu, PROBE_SLOTS));
                         flight.probe_serial += 1;
-                        core.surface_texture().is_some_and(|s| probes.record(&mut encoder, s, p.at, (tag, flight.probe_serial - 1, p)))
+                        core.surface_texel(p.at).is_some_and(|(s, at)| probes.record(&mut encoder, s, at, (tag, flight.probe_serial - 1, p)))
                     }
                     _ => false,
                 };
@@ -1623,11 +1623,11 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         if flight.ring.as_ref().is_none_or(|(_, s)| *s != p.size) {
             return Ok(false);
         }
-        let Some(surface) = self.core.as_ref().and_then(|(c, _)| c.surface_texture()) else { return Ok(false) };
+        let Some((surface, at)) = self.core.as_ref().and_then(|(c, _)| c.surface_texel(p.at)) else { return Ok(false) };
         let probes = flight.probes.get_or_insert_with(|| TexelProbe::new(&self.gpu, PROBE_SLOTS));
         let mut encoder = self.gpu.encoder("free camera pick");
         flight.probe_serial += 1;
-        if !probes.record(&mut encoder, surface, p.at, (tag, flight.probe_serial - 1, p)) {
+        if !probes.record(&mut encoder, surface, at, (tag, flight.probe_serial - 1, p)) {
             return Ok(false);
         }
         self.gpu.queue.submit([encoder.finish()]);

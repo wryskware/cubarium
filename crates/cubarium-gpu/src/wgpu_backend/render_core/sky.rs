@@ -305,12 +305,12 @@ impl CoreSky {
     }
 
     pub(super) fn ensure_targets(&mut self, gpu: &Gpu, core: &Targets, resolve_layout: &wgpu::BindGroupLayout) {
-        if self.targets.as_ref().is_some_and(|t| t.size == core.size && t.generation == core.generation) {
+        if self.targets.as_ref().is_some_and(|t| t.size == core.output_size && t.generation == core.generation) {
             return;
         }
         use wgpu::TextureFormat as F;
         use wgpu::TextureUsages as U;
-        let size = core.size;
+        let size = core.output_size;
         let d2 = wgpu::TextureDimension::D2;
         let rw = U::STORAGE_BINDING | U::TEXTURE_BINDING | U::COPY_SRC;
         let img = |label: &str, s: (u32, u32)| image(gpu, label, (s.0, s.1, 1), d2, F::Rgba16Float, rw);
@@ -385,6 +385,8 @@ impl CoreSky {
         look: &SkyLook,
         params: &VoxelParams,
         water: bool,
+        jitter: [f32; 2],
+        resolved: Option<(&wgpu::TextureView, &wgpu::TextureView)>,
     ) {
         let t = self.targets.as_ref().expect("sky targets");
         let (w, h) = t.size;
@@ -408,9 +410,17 @@ impl CoreSky {
             -down[0], -down[1], -down[2], if look.map == SkyMap::Dome { 1.0 } else { 0.0 },
             eye[0], eye[1], eye[2], if perspective { 1.0 } else { 0.0 },
             sky_px, ring, yaw, if look.weather { 1.0 } else { 0.0 },
-            vpp, look.focus_depth - 0.5 * params.depth as f32, 0.0, 0.0,
+            vpp, look.focus_depth - 0.5 * params.depth as f32, jitter[0], jitter[1],
         ];
         gpu.queue.write_buffer(&self.sky_buffer, 0, bytemuck::cast_slice(&block));
+        // TAA-2: the temporal resolve's colour (with the frame's surface) in place of the world's.
+        let resolved = resolved.map(|(colour, surface)| group(gpu, "core sky resolved", &self.atmos_layout, &[
+            (9, wgpu::BindingResource::TextureView(colour)),
+            (11, wgpu::BindingResource::TextureView(surface)),
+            (13, wgpu::BindingResource::TextureView(&t.lit.view)),
+            (14, wgpu::BindingResource::TextureView(&t.bloom_src.view)),
+            (15, self.sky_buffer.as_entire_binding()),
+        ]));
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("core sky"),
@@ -419,7 +429,7 @@ impl CoreSky {
             pass.set_pipeline(&self.atmos);
             pass.set_bind_group(0, world, &[0]);
             pass.set_bind_group(1, cam_group, &[]);
-            pass.set_bind_group(2, &t.atmos_group[usize::from(water)], &[]);
+            pass.set_bind_group(2, resolved.as_ref().unwrap_or(&t.atmos_group[usize::from(water)]), &[]);
             pass.dispatch_workgroups(w.div_ceil(8), h.div_ceil(8), 1);
         }
     }

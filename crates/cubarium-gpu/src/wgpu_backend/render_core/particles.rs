@@ -642,6 +642,7 @@ pub(super) struct CoreParticles {
 
 /// The images the pass reads and draws into, and their allocation ([`super::Targets::generation`]).
 pub(super) struct ParticleTargets<'a> {
+    pub jitter: [f32; 2],
     pub lit: &'a wgpu::TextureView,
     pub bloom_src: &'a wgpu::TextureView,
     pub surface: &'a wgpu::TextureView,
@@ -712,7 +713,9 @@ impl CoreParticles {
         }
         gpu.queue.write_buffer(inst, 0, &self.bytes);
         let look = book.look();
-        let cam = cam_block(view, size, &look, dims[1] as u32);
+        let mut cam = cam_block(view, size, &look, dims[1] as u32);
+        cam[31] = out.jitter[0];
+        cam[35] = out.jitter[1];
         gpu.queue.write_buffer(&self.cam_buffer, 0, bytemuck::cast_slice(&cam));
         self.stats.upload_ms = t1.elapsed().as_secs_f64() * 1e3;
         self.stats.upload_bytes = self.bytes.len() as u64 + CAM_BYTES;

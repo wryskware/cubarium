@@ -56,7 +56,7 @@ class Arms(unittest.TestCase):
 
     def test_temporal_arms_preserve_the_reference_and_select_the_expected_sun(self):
         import tomllib
-        names = ('one_sample', 'taa_plain', 'taa_crisp')
+        names = ('one_sample', 'taa')
         arms = tuple(name + suffix for name in names for suffix in ('', '_map'))
         with tempfile.TemporaryDirectory() as temp:
             paths = bench.configs(Path(temp), arms)
@@ -69,9 +69,6 @@ class Arms(unittest.TestCase):
                     self.assertIn('--one-sample' if arm.startswith('one_sample') else '--taa', flags)
                     self.assertEqual('map_all_cached_filtered' in flags, arm.endswith('_map'))
                     self.assertIn('--fine', flags)
-                    if arm.startswith('taa_crisp'):
-                        self.assertLess(config['light']['taa_clamp'], 1)
-                        self.assertLess(config['light']['taa_flat_history'], 1)
                     mapped = arm.endswith('_map')
                     write_arm(Path(temp), arm, 8., {}, hardware_sun=not mapped, before=not mapped)
                     self.assertIn(arm, bench.reduce(Path(temp), arms=(arm,))['arms'])

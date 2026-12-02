@@ -1178,6 +1178,13 @@ fn rcShade(pr: Probe) -> Shade {
 
 // --- the passes ------------------------------------------------------------------------------
 
+// Pick the nearest jittered scene sample to an output pixel (clamp at the image border).
+fn rcScenePixel(p: vec2i, outputSize: vec2u, sceneSize: vec2u, jitter: vec2f) -> vec2i {
+    if (all(outputSize == sceneSize)) { return p; }
+    let low = (vec2f(p) + 0.5) * vec2f(sceneSize) / vec2f(outputSize) - jitter;
+    return clamp(vec2i(floor(low)), vec2i(0), vec2i(sceneSize) - 1);
+}
+
 fn rcSize() -> vec2<u32> { return vec2(u32(cam.origin.w), u32(cam.originX.w)); }
 
 @compute @workgroup_size(8, 8)

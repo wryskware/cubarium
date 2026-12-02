@@ -482,6 +482,7 @@ pub struct CoreTimes {
     pub particle_submitted: u32,
     pub particle_prep: f64,
     pub particle_upload: f64,
+    /// The display resolve, and TAA-2's temporal resolve when it runs.
     pub resolve: f64,
     pub refined: u32,
 }
@@ -526,14 +527,15 @@ impl CoreTimes {
             water_tiles: 0,
             water_extra: ms(13, 7),
             water_listed,
-            atmos: ms(7, 8),
+            atmos: ms(28, 8),
             particles: ms(8, 18),
             bloom: ms(18, 9),
             particle_base: parts.counts.base,
             particle_submitted: parts.counts.submitted,
             particle_prep: parts.prep_ms,
             particle_upload: parts.upload_ms,
-            resolve: ms(9, 10),
+            // TAA-2: the temporal resolve (stamps 7 to 28; nothing without it) and the display.
+            resolve: ms(9, 10) + ms(7, 28),
             refined,
         }
     }
@@ -546,8 +548,12 @@ impl CoreTimes {
 /// `RenderCore::set_plant_hardware_sun`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct WorkCounts {
-    /// Temporal pixels, bilinear history taps and additional neighbourhood colour reads.
-    pub temporal_reads: [u32; 3],
+    /// TAA-2's resolve: pixels, history fact taps, neighbour surface reads, neighbour colour
+    /// reads (live water), history colour taps, and pixels started cold although history
+    /// existed (`render_core/temporal.wgsl`).
+    pub temporal_reads: [u32; 6],
+    /// The scene draws recorded for the last frame (the temporal resolve draws it once).
+    pub scene_draws: u32,
     /// Shade: pixels whose main texel was shaded (of them stamped cells'), pixels listed for
     /// the extra pass, sun queries.
     pub main: u32,
@@ -623,7 +629,7 @@ pub struct WorkCounts {
 }
 
 /// The timestamps [`RenderCore::record`] writes.
-pub const STAMPS: u32 = 28;
+pub const STAMPS: u32 = 29;
 
 /// The core's outputs for the passes that attach next (`shaders/rcore.wgsl` documents each
 /// texel). All are the picture's size, one texel a pixel, from the centre ray, but
@@ -660,6 +666,7 @@ struct Image {
 }
 
 struct Targets {
+    output_size: (u32, u32),
     size: (u32, u32),
     /// Which allocation these are (ASTRA D2): every pass that binds them keys its own
     /// groups on it, so a pass idle while they were replaced (one or more times) rebinds.
@@ -751,6 +758,13 @@ pub struct RenderCore {
     brick_timing: super::timing::Timing,
     prev_view_proj: Option<Mat4>,
     temporal: Option<temporal::Resolve>,
+    /// TAA-2: the centred camera block, copied over `cam_buffer` after the temporal resolve
+    /// so the atmosphere, particles and bloom draw from the centred camera.
+    cam_centred: wgpu::Buffer,
+    /// TAA-2: the frame clock and fine clock the last temporal frame drew at (the life clock).
+    life_clock: Option<(crate::voxel::FrameClock, f64)>,
+    fine_clock: f64,
+    scene_draws: u32,
     /// VRAM: the motion drawn ([`Self::set_motion`]); off, nothing reads it.
     motion: bool,
     sky: sky::CoreSky,
@@ -1577,6 +1591,15 @@ impl RenderCore {
             brick_timing: super::timing::Timing::default(),
             prev_view_proj: None,
             temporal: None,
+            cam_centred: gpu.buffer(&wgpu::BufferDescriptor {
+                label: Some("core camera centred"),
+                size: CAM_BYTES,
+                usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            life_clock: None,
+            fine_clock: 0.0,
+            scene_draws: 0,
             motion: false,
             sky,
             sky_look: SkyLook::default(),
@@ -2249,12 +2272,13 @@ impl RenderCore {
         let temporal_reads = match &self.temporal {
             Some(taa) if taa.counts.on() => {
                 let c = taa.counts.read(gpu)?;
-                [c[0], c[1], c[2]]
+                [c[0], c[1], c[2], c[3], c[4], c[5]]
             }
-            _ => [0; 3],
+            _ => [0; 6],
         };
         Ok(WorkCounts {
             temporal_reads,
+            scene_draws: self.scene_draws,
             main: m[0],
             listed: m[1],
             shade_suns: m[2],
@@ -2291,9 +2315,9 @@ impl RenderCore {
             plant_texels: p[5],
             plant_suns: p[6],
             plant_shown: p[7],
-            figure_frags: p[8],
-            figure_suns: p[9],
-            figure_cube_suns: p[10],
+            figure_frags: p[32],
+            figure_suns: p[33],
+            figure_cube_suns: p[34],
             mesh_laps: laps.0,
             glyph_laps: laps.1,
             life,
@@ -2465,6 +2489,7 @@ impl RenderCore {
 
     /// FINE-VOXEL trial: the frame clock (seconds) the next frame's level picks and fades run on.
     pub fn set_fine_clock(&mut self, seconds: f64) {
+        self.fine_clock = seconds;
         if let Some(f) = &mut self.fine {
             f.set_clock(seconds);
         }
@@ -2638,8 +2663,8 @@ impl RenderCore {
     }
 
     /// Whether the targets were made anew.
-    fn ensure_targets(&mut self, gpu: &Gpu, size: (u32, u32)) -> bool {
-        if self.targets.as_ref().is_some_and(|t| t.size == size && t.motion_on == self.motion) {
+    fn ensure_targets(&mut self, gpu: &Gpu, size: (u32, u32), output_size: (u32, u32)) -> bool {
+        if self.targets.as_ref().is_some_and(|t| t.size == size && t.output_size == output_size && t.motion_on == self.motion) {
             return false;
         }
         // FREE-CAM-OOM: the old size's images go before the new size's are made.
@@ -2661,7 +2686,7 @@ impl RenderCore {
         let surface = image(gpu, "core surface", s, d2, F::Rgba32Uint, rw);
         // VRAM: the motion at the picture's size only while asked for.
         let motion = image(gpu, "core motion", if self.motion { s } else { (1, 1, 1) }, d2, F::Rg32Float, rw);
-        let srgb = image(gpu, "core srgb", s, d2, F::Rgba8UnormSrgb, U::RENDER_ATTACHMENT | U::COPY_SRC);
+        let srgb = image(gpu, "core srgb", (output_size.0, output_size.1, 1), d2, F::Rgba8UnormSrgb, U::RENDER_ATTACHMENT | U::COPY_SRC);
         fn tv(i: &Image) -> wgpu::BindingResource<'_> {
             wgpu::BindingResource::TextureView(&i.view)
         }
@@ -2676,7 +2701,7 @@ impl RenderCore {
         });
         self.target_generation += 1;
         self.targets = Some(Targets {
-            size,
+            output_size, size,
             generation: self.target_generation,
             colour,
             wet,
@@ -2773,32 +2798,26 @@ impl RenderCore {
         size: (u32, u32),
         timing: Option<&super::timing::Frame>,
     ) -> Result<()> {
-        let Some(settings) = look.temporal else {
+        self.scene_draws = 0;
+        // TAA-2: the plan view keeps today's single centred draw (its passes read the surface).
+        let Some(settings) = look.temporal.filter(|_| look.plan.amount <= 0.0) else {
             self.temporal = None;
-            return self.record_world(gpu, encoder, renderer, view, look, size, timing, None, false);
+            return self.record_world(gpu, encoder, renderer, view, look, size, timing, None);
         };
         ensure!(look.primary == (Primary::Mesh { samples: 1 }), "temporal resolve needs the one-sample mesh");
-        if self.ensure_targets(gpu, size) { self.water_none = false; }
-        let mut taa = self.temporal.take().unwrap_or_else(|| temporal::Resolve::new(gpu, size, &self.resolve_layout));
-        let jittered = taa.begin(*view, size, settings, look.camera_epoch);
-        if jittered == *view {
-            self.record_world(gpu, encoder, renderer, view, look, size, timing, Some(&mut taa), false)?;
-            if let Some(f) = timing { f.stamp(encoder, 10); }
-            self.temporal = Some(taa);
-            return Ok(());
-        }
-        // Camera uniforms throughout the existing renderer are queue writes. Close the colour
-        // batch before writing the centred camera; both submissions stay ordered on the GPU.
-        let (colour, fault) = gpu.scoped(|| {
-            self.record_world(gpu, encoder, renderer, &jittered, look, size, timing, Some(&mut taa), false)?;
-            Ok::<_, anyhow::Error>(std::mem::replace(encoder, gpu.encoder("centred pick surface")).finish())
-        });
-        if let Some(fault) = fault { anyhow::bail!("{fault}"); }
-        gpu.queue.submit([colour?]);
-        self.record_world(gpu, encoder, renderer, view, look, size, None, None, true)?;
-        if let Some(f) = timing { f.stamp(encoder, 10); }
+        let mut taa = self.temporal.take().filter(|t| t.size == size)
+            .unwrap_or_else(|| temporal::Resolve::new(gpu, size, &self.resolve_layout));
+        // The life clock: animals, plant sway and water move only when it moves.
+        let clock = (renderer.frame_clock(), self.fine_clock);
+        let life_moves = self.life_clock.is_some_and(|c| c != clock);
+        self.life_clock = Some(clock);
+        let laps = [self.world_size.0 as f32, if self.wrap_z { self.world_size.2 as f32 } else { 0.0 }];
+        let facts = temporal::FrameFacts { size, settings, epoch: look.camera_epoch, laps, life_moves };
+        let jittered = taa.begin(*view, facts);
+        let scene = temporal::scene_size(size, settings.render_ratio);
+        let drawn = self.record_world(gpu, encoder, renderer, &jittered, look, scene, timing, Some((&mut taa, view)));
         self.temporal = Some(taa);
-        Ok(())
+        drawn
     }
 
     fn record_world(
@@ -2810,10 +2829,12 @@ impl RenderCore {
         look: CoreLook,
         size: (u32, u32),
         timing: Option<&super::timing::Frame>,
-        temporal: Option<&mut temporal::Resolve>,
-        surface_only: bool,
+        mut temporal: Option<(&mut temporal::Resolve, &CoreView)>,
     ) -> Result<()> {
-        let sky = self.sky_look.resolved_focus(view, size, self.world_size, self.wrap_z);
+        self.scene_draws += 1;
+        // The atmosphere's framing is the centred camera's.
+        let output_size = temporal.as_ref().map_or(size, |t| t.0.size);
+        let sky = self.sky_look.resolved_focus(temporal.as_ref().map_or(view, |t| t.1), output_size, self.world_size, self.wrap_z);
         let plan_on = look.plan.amount > 0.0;
         let plan_only = look.plan.amount >= 1.0;
         let normal_sky = sky.on && !plan_only;
@@ -2836,7 +2857,7 @@ impl RenderCore {
         let (_, world) = renderer
             .world_inputs()
             .context("the renderer has not finished a frame yet")?;
-        let rebuilt = self.ensure_targets(gpu, size);
+        let rebuilt = self.ensure_targets(gpu, size, output_size);
         self.ensure_ray_targets(gpu, matches!(look.primary, Primary::Ray));
         let mesh_samples = match look.primary {
             Primary::Ray => None,
@@ -2918,6 +2939,19 @@ impl RenderCore {
         }
         debug_assert_eq!(block.len() as u64, CAM_BYTES, "the camera block is CoreCam's size");
         gpu.queue.write_buffer(&self.cam_buffer, 0, &block);
+        if let Some((_, c)) = &temporal {
+            // TAA-2: the same block with the centred rays, copied over the camera after the
+            // resolve (a queue write would land before the whole submission).
+            let r = &c.rays;
+            for (i, v) in [r.origin, r.origin_x, r.origin_y, r.dir, r.dir_x, r.dir_y].iter().enumerate() {
+                for k in 0..3 {
+                    block[16 * i + 4 * k..16 * i + 4 * k + 4].copy_from_slice(&v[k].to_le_bytes());
+                }
+            }
+            block[12..16].copy_from_slice(&(output_size.0 as f32).to_le_bytes());
+            block[28..32].copy_from_slice(&(output_size.1 as f32).to_le_bytes());
+            gpu.queue.write_buffer(&self.cam_centred, 0, &block);
+        }
         let (threshold, adaptive) = match look.aa {
             Antialias::Adaptive { threshold } => (threshold, 1.0f32),
             _ => (1.0, 0.0),
@@ -2946,7 +2980,7 @@ impl RenderCore {
         // anything is shaded with the sun ([`fine_sun`]).
         let mut raster = life::raster_sun::Frame::new(look.sun, self.world_size, self.wrap_z, renderer.world_sun());
         let mut cached = None;
-        if !surface_only && matches!(look.sun, SunPath::Cached { .. }) && let Some(r) = &raster && r.window.is_some() {
+        if matches!(look.sun, SunPath::Cached { .. }) && let Some(r) = &raster && r.window.is_some() {
             let (active,map,counts) = self.shadow_cache.get_or_insert_with(Default::default)
                 .update(gpu,encoder,renderer,world,&self.life,view,r,look,top)?;
             if std::env::var_os("CUBARIUM_SHADOW_COUNTS").is_some() {
@@ -2963,34 +2997,30 @@ impl RenderCore {
             window = frame.sun_window().or(window);
             self.life.fine = Some(frame);
         }
-        // The centred picking draw can sample the completed colour pass's sun map.
-        // Advance the tile budget and rasterize shadow casters only once per picture.
-        if !surface_only {
-            let casting = self.life.fine.as_ref().filter(|_| window.is_some()).map_or(&[][..], |f| f.casting_plants.as_slice());
-            let side = raster.as_ref().map_or(fine_sun::MAP, |r| r.side);
-            self.fine_sun.write(gpu, window, casting, raster.as_ref().map_or(0, |r| r.mode), side);
-            self.fine_sun.resize_map(gpu, side);
-            if let Some(r) = &raster && r.window.is_some() {
-                if self.raster_sun.is_none() {
-                    self.raster_sun = Some(life::raster_sun::Pipelines::new(gpu, renderer, &self.life)?);
-                }
-                if let Some(map) = &cached {
-                    encoder.copy_texture_to_texture(map.as_image_copy(),self.fine_sun.map.as_image_copy(),map.size());
-                }
-                self.raster_sun.as_mut().unwrap().record(gpu, encoder, r, &self.fine_sun.view, cached.is_some(), &mut self.life,
-                    self.mesh.as_ref(), renderer, world, top, &stamp)?;
-            } else {
-                stamp(encoder, 23);
-                stamp(encoder, 24);
-                if window.is_some() && let Some(frame) = &self.life.fine {
-                    let mut pass = life::raster_sun::depth_pass(encoder, &self.fine_sun.view, "core fine sun", true);
-                    frame.draw_sun(&mut pass);
-                }
+        let casting = self.life.fine.as_ref().filter(|_| window.is_some()).map_or(&[][..], |f| f.casting_plants.as_slice());
+        let side = raster.as_ref().map_or(fine_sun::MAP, |r| r.side);
+        self.fine_sun.write(gpu, window, casting, raster.as_ref().map_or(0, |r| r.mode), side);
+        self.fine_sun.resize_map(gpu, side);
+        if let Some(r) = &raster && r.window.is_some() {
+            if self.raster_sun.is_none() {
+                self.raster_sun = Some(life::raster_sun::Pipelines::new(gpu, renderer, &self.life)?);
             }
-            stamp(encoder, 25);
-            if window.is_some() { self.fine_sun.record_copy(encoder); }
-            stamp(encoder, 26);
+            if let Some(map) = &cached {
+                encoder.copy_texture_to_texture(map.as_image_copy(),self.fine_sun.map.as_image_copy(),map.size());
+            }
+            self.raster_sun.as_mut().unwrap().record(gpu, encoder, r, &self.fine_sun.view, cached.is_some(), &mut self.life,
+                self.mesh.as_ref(), renderer, world, top, &stamp)?;
+        } else {
+            stamp(encoder, 23);
+            stamp(encoder, 24);
+            if window.is_some() && let Some(frame) = &self.life.fine {
+                let mut pass = life::raster_sun::depth_pass(encoder, &self.fine_sun.view, "core fine sun", true);
+                frame.draw_sun(&mut pass);
+            }
         }
+        stamp(encoder, 25);
+        if window.is_some() { self.fine_sun.record_copy(encoder); }
+        stamp(encoder, 26);
         let t = self.targets.as_ref().unwrap();
         let eff_cap = self.effective_shade_cap(size.1);
         if let (Some(samples), Some(mesh)) = (mesh_samples, self.mesh.as_mut()) {
@@ -3202,16 +3232,33 @@ impl RenderCore {
         stamp(encoder, 7);
         self.drew_water = look.water;
         self.water_none = !look.water;
-        if surface_only { return Ok(()); }
         let t = self.targets.as_ref().unwrap();
+        // TAA-2: the world's colour resolved with its history before the atmosphere; from here
+        // on the camera is the centred one (the block copied over the camera's), so the sky,
+        // weather, particles and bloom are drawn unjittered and never enter history.
+        let centred;
+        let (view, resolved) = match temporal.as_mut() {
+            Some((taa, c)) => {
+                taa.record(gpu, encoder, t.final_colour(look.water), t.final_surface(look.water), self.counting);
+                encoder.copy_buffer_to_buffer(&self.cam_centred, 0, &self.cam_buffer, 0, CAM_BYTES);
+                centred = CoreView { rays: c.rays, view_proj: c.view_proj, ..*view };
+                (&centred, Some(&**taa))
+            }
+            None => (view, None),
+        };
+        let size = output_size;
+        let jitter = resolved.map_or([0.; 2], |r| r.jitter);
+        stamp(encoder, 28);
         let normal_resolve = if normal_sky {
             let params = renderer.params();
-            self.sky.record_atmos(gpu, encoder, world, &self.cam_group, view, &sky, &params, look.water);
+            self.sky.record_atmos(gpu, encoder, world, &self.cam_group, view, &sky, &params, look.water, jitter,
+                resolved.map(|r| (&r.resolved().view, &t.final_surface(look.water).view)));
             stamp(encoder, 8);
             // PARTICLE-CORE: over the sky pass's picture, before the bloom.
             let st = self.sky.targets.as_ref().unwrap();
             let dims = [self.world_size.0 as f32, self.world_size.1 as f32, self.world_size.2 as f32];
             let out = particles::ParticleTargets {
+                jitter,
                 lit: &st.lit.view,
                 bloom_src: &st.bloom_src.view,
                 surface: &t.final_surface(look.water).view,
@@ -3231,7 +3278,7 @@ impl RenderCore {
                 stamp(encoder, 18);
                 stamp(encoder, 9);
             }
-            &t.resolve_group[usize::from(look.water)]
+            resolved.map_or(&t.resolve_group[usize::from(look.water)], |r| r.display())
         };
         self.drew_plan = plan_on;
         let resolve_group = if plan_on {
@@ -3254,17 +3301,6 @@ impl RenderCore {
         } else {
             normal_resolve
         };
-        let timed_temporal = temporal.is_some();
-        let resolve_group = if let Some(taa) = temporal {
-            let src = if plan_on {
-                &self.plan_pass.as_ref().unwrap().targets.as_ref().unwrap().shown
-            } else if normal_sky {
-                &self.sky.targets.as_ref().unwrap().shown
-            } else {
-                t.final_colour(look.water)
-            };
-            taa.record(gpu, encoder, src, t.final_surface(look.water), renderer.look().rain, self.counting)
-        } else { resolve_group };
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("core resolve"),
@@ -3286,7 +3322,7 @@ impl RenderCore {
             pass.set_bind_group(0, resolve_group, &[]);
             pass.draw(0..3, 0..1);
         }
-        if !timed_temporal { stamp(encoder, 10); }
+        stamp(encoder, 10);
         if let Some(ray) = &t.ray {
             encoder.copy_buffer_to_buffer(&ray.list, 0, &self.head_read, 0, 16);
         }
@@ -3384,7 +3420,27 @@ impl RenderCore {
         }
         drop(bytes);
         buffer.unmap();
+        if t.output_size != t.size {
+            let jitter = self.temporal.as_ref().map_or([0.; 2], |r| r.jitter);
+            let mut expanded = Vec::with_capacity(t.output_size.0 as usize * t.output_size.1 as usize);
+            for y in 0..t.output_size.1 {
+                for x in 0..t.output_size.0 {
+                    let (sx, sy) = temporal::sample_at((x, y), t.output_size, t.size, jitter);
+                    expanded.push(out[(sy * w + sx) as usize]);
+                }
+            }
+            return Ok(expanded);
+        }
         Ok(out)
+    }
+
+    /// The scene texture and texel answering a pick on the last submitted output grid.
+    pub fn surface_texel(&self, pixel: (u32, u32)) -> Option<(&wgpu::Texture, (u32, u32))> {
+        let t = self.targets.as_ref()?;
+        if pixel.0 >= t.output_size.0 || pixel.1 >= t.output_size.1 { return None; }
+        let jitter = self.temporal.as_ref().map_or([0.; 2], |r| r.jitter);
+        let at = temporal::sample_at(pixel, t.output_size, t.size, jitter);
+        Some((&t.final_surface(self.drew_water).texture, at))
     }
 
     /// One pixel of the surface output, `(x, y)` from the top left of the last drawn
@@ -3392,9 +3448,7 @@ impl RenderCore {
     /// under the cursor, one texel read back rather than the whole picture (RC-GODOT).
     pub fn read_surface_at(&self, gpu: &Gpu, x: u32, y: u32) -> Result<Option<[u32; 4]>> {
         let t = self.targets.as_ref().context("nothing drawn yet")?;
-        if x >= t.size.0 || y >= t.size.1 {
-            return Ok(None);
-        }
+        let Some((_, (x, y))) = self.surface_texel((x, y)) else { return Ok(None) };
         let buffer = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("core surface texel"),
             size: 256,

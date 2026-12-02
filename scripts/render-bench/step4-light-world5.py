@@ -80,10 +80,13 @@ ARMS = {
     **{name: ({}, (*DEFAULT_FLAGS, "--shadow", name), 90)
        for name in ("map_all_cached", "map_all_cached_ground", "map_all_cached_filtered")},
     "lit": ({}, DEFAULT_FLAGS, 60),
-    **{f"taa_{variant}{suffix}": (config, (*DEFAULT_FLAGS, "--taa", *sun), settle)
-       for variant, config in (("plain", PLANTS_1X),
-                               ("crisp", {**PLANTS_1X, "light": ("taa_clamp = 0.55", "taa_flat_history = 0.3")}))
+    # TAA-2: one sample a pixel with the temporal resolve (one scene draw). Its knobs change
+    # no work, so one arm (and its cached-sun twin) times every setting.
+    **{f"taa{suffix}": (PLANTS_1X, (*DEFAULT_FLAGS, "--taa", *sun), settle)
        for suffix, sun, settle in (("", (), 60), ("_map", ("--shadow", "map_all_cached_filtered"), 90))},
+    **{f"taa_{name}_map": ({**PLANTS_1X, "light": (f"taa_render_ratio = {ratio}",)},
+        (*DEFAULT_FLAGS, "--taa", "--shadow", "map_all_cached_filtered"), 90)
+       for name, ratio in (("quality", 1.5), ("performance", 2.0))},
     "one_sample": (PLANTS_1X, (*DEFAULT_FLAGS, "--one-sample"), 60),
     "one_sample_map_indexed": (PLANTS_1X, (*DEFAULT_FLAGS, "--one-sample", "--shadow", "map_all_cached_filtered", "--indexed-plant-quads"), 90),
     "one_sample_map": (PLANTS_1X, (*DEFAULT_FLAGS, "--one-sample", "--shadow", "map_all_cached_filtered"), 90),
