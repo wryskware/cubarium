@@ -1434,6 +1434,9 @@ struct Shared {
     /// CAM-COLLIDE: how far in front of that picture's eye its middle shows a plant or an
     /// animal (the render core's middle texel), voxels; `None`: terrain or nothing there.
     wheel_seen: Mutex<Option<f32>>,
+    /// CAM-COLLIDE (a development hook for before-and-after captures): the wheel counts what
+    /// `wheel_seen` names (`true`, the app's) or terrain alone, as before (`false`).
+    wheel_sees: AtomicBool,
     /// The live world's snapshots, from the loop to the pack thread (H3).
     lane: PackLane<Box<PackSnapshot>>,
     /// The pack thread has been started.
@@ -3066,6 +3069,7 @@ impl Hosted {
             free_shown: Mutex::new(None),
             wheel_shown: Mutex::new(None),
             wheel_seen: Mutex::new(None),
+            wheel_sees: AtomicBool::new(true),
             lane: PackLane::default(),
             packing: AtomicBool::new(false),
             core_job: Mutex::new(None),
@@ -3436,7 +3440,7 @@ impl Hosted {
         use cubarium_gpu::wgpu_backend::render_core::camera::{ZOOM_MIN, visible_top};
         if !factor.is_finite() || factor <= 0.0 { return; }
         let shown = self.shared.wheel_shown.lock().ok().and_then(|s| *s);
-        let seen = self.shared.wheel_seen.lock().ok().and_then(|s| *s);
+        let seen = self.shared.wheel_seen.lock().ok().and_then(|s| *s).filter(|_| self.shared.wheel_sees.load(Ordering::Relaxed));
         let map = self.pick_map();
         self.with_free(|fs| {
             let Some(r) = fs.rig.as_mut() else { return };
@@ -3463,6 +3467,12 @@ impl Hosted {
                 r.zoom_by(factor);
             }
         });
+    }
+
+    /// CAM-COLLIDE (a development hook for before-and-after captures): the wheel counts a plant
+    /// or an animal the middle shows (`true`, the default) or terrain alone (`false`, before).
+    pub fn free_set_wheel_sees(&self, on: bool) {
+        self.shared.wheel_sees.store(on, Ordering::Relaxed);
     }
 
     /// CAM (Wrysk, 2026-12-01: "panning should feel 1:1 with the mouse movement at all zoom
