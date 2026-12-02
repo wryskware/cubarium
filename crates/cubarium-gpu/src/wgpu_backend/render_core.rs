@@ -689,6 +689,8 @@ struct Image {
 }
 
 struct Targets {
+    /// Offset of the sample in these surface words, retained across history resets.
+    surface_jitter: [f32; 2],
     output_size: (u32, u32),
     size: (u32, u32),
     /// Which allocation these are (ASTRA D2): every pass that binds them keys its own
@@ -2758,6 +2760,7 @@ impl RenderCore {
         });
         self.target_generation += 1;
         self.targets = Some(Targets {
+            surface_jitter: [0.; 2],
             output_size, size,
             generation: self.target_generation,
             colour,
@@ -3301,6 +3304,7 @@ impl RenderCore {
         }
         stamp(encoder, 7);
         self.drew_water = look.water;
+        self.targets.as_mut().unwrap().surface_jitter = temporal.as_ref().map_or([0.; 2], |(r, _)| r.jitter);
         self.water_none = !look.water;
         let t = self.targets.as_ref().unwrap();
         // TAA-2: the world's colour resolved with its history before the atmosphere; from here
@@ -3508,7 +3512,7 @@ impl RenderCore {
         drop(bytes);
         buffer.unmap();
         if t.output_size != t.size {
-            let jitter = self.temporal.as_ref().map_or([0.; 2], |r| r.jitter);
+            let jitter = t.surface_jitter;
             let mut expanded = Vec::with_capacity(t.output_size.0 as usize * t.output_size.1 as usize);
             for y in 0..t.output_size.1 {
                 for x in 0..t.output_size.0 {
@@ -3525,7 +3529,7 @@ impl RenderCore {
     pub fn surface_texel(&self, pixel: (u32, u32)) -> Option<(&wgpu::Texture, (u32, u32))> {
         let t = self.targets.as_ref()?;
         if pixel.0 >= t.output_size.0 || pixel.1 >= t.output_size.1 { return None; }
-        let jitter = self.temporal.as_ref().map_or([0.; 2], |r| r.jitter);
+        let jitter = t.surface_jitter;
         let at = temporal::sample_at(pixel, t.output_size, t.size, jitter);
         Some((&t.final_surface(self.drew_water).texture, at))
     }
