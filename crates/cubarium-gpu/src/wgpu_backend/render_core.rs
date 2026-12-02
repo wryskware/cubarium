@@ -747,6 +747,7 @@ pub struct RenderCore {
     sky_cut_gen: u64,
     bricks: Bricks,
     life: life::Life,
+    fine_pipes: fine::FinePipelines,
     /// FINE-VOXEL trial: the fine models' pass, when a scene is set ([`RenderCore::set_fine`]).
     fine: Option<fine::FinePass>,
     targets: Option<Targets>,
@@ -1059,6 +1060,7 @@ pub struct CorePipelines {
     sky: sky::SkyPipelines,
     particles: particles::ParticlePipelines,
     life: life::LifePipelines,
+    fine: fine::FinePipelines,
     /// MESH-PRIMARY's, at [`super::mesh_core::MeshPipelines::WARM_SAMPLES`], with the water
     /// layer's (WATER-RASTER).
     mesh: super::mesh_core::MeshPipelines,
@@ -1200,7 +1202,7 @@ impl CorePipelines {
             (primary, refine, life, mesh)
         });
         let (primary, refine, life, mesh) = (primary?, refine?, life?, mesh?);
-        let Rest { flag, sky, particles, sky_cut, level1, level2, resolve } = shared.rest(gpu, world_layout, &constants)?;
+        let Rest { flag, sky, particles, sky_cut, level1, level2, resolve, fine } = shared.rest(gpu, world_layout, &constants)?;
         let Shared { cam_layout, primary_layout, refine_layout, flag_layout, resolve_layout, build1_layout, build2_layout, region_layout, .. } = shared;
         Ok(Self {
             map_pipelines: Default::default(),
@@ -1225,6 +1227,7 @@ impl CorePipelines {
             sky,
             particles,
             life,
+            fine,
             mesh,
             sky_cut,
         })
@@ -1233,7 +1236,7 @@ impl CorePipelines {
     /// CORE-3070: compile only `parts` of the core's pipelines for `p`, for separating a
     /// driver compiler crash: `primary`, `refine`, `life` (the life passes'), `mesh` (the mesh
     /// primary's and the water layer's), `rest` (flag, sky, particles, sky cut, bricks,
-    /// resolve), or `full` ([`Self::build`] as the app compiles them). `concurrent`: each part
+    /// resolve, fine models), or `full` ([`Self::build`] as the app compiles them). `concurrent`: each part
     /// on a thread of its own at once; otherwise in the order given on this thread. Each part
     /// validates on its own thread; the pipelines are dropped. Returns each part's wall ms.
     pub fn probe(gpu: &Gpu, world_layout: &wgpu::BindGroupLayout, p: &VoxelParams, parts: &[&str], concurrent: bool) -> Result<Vec<(String, f64)>> {
@@ -1303,6 +1306,7 @@ struct Rest {
     level1: wgpu::ComputePipeline,
     level2: wgpu::ComputePipeline,
     resolve: wgpu::RenderPipeline,
+    fine: fine::FinePipelines,
 }
 
 impl Shared {
@@ -1452,7 +1456,8 @@ impl Shared {
             multiview_mask: None,
             cache: gpu.disk_pipeline_cache(),
         });
-        Ok(Rest { flag, sky, particles, sky_cut, level1, level2, resolve })
+        let fine = fine::FinePipelines::build(gpu, world_layout, self.spec_bits, self.wrap_z)?;
+        Ok(Rest { flag, sky, particles, sky_cut, level1, level2, resolve, fine })
     }
 }
 
@@ -1540,6 +1545,7 @@ impl RenderCore {
             region_layout,
             sky: sky_pipes,
             mesh: mesh_pipes,
+            fine: fine_pipes,
             sky_cut: sky_cut_pipes,
             ..
         } = pipes.clone();
@@ -1632,6 +1638,7 @@ impl RenderCore {
                 build2,
             },
             life,
+            fine_pipes,
             fine: None,
             targets: None,
             target_generation: 0,
@@ -2408,10 +2415,15 @@ impl RenderCore {
         self.life.layer_b()
     }
 
-    /// FINE-VOXEL trial (off by default): draw `scene`'s fine models from their level chains
-    /// with the animals ([`fine`]); `None` turns it off. Compiles its pipeline here.
+    /// Draw `scene`'s fine models with the animals using the warmed pipelines.
+    /// `None` turns the fine pass off.
     pub fn set_fine(&mut self, gpu: &Gpu, renderer: &VoxelRenderer, scene: Option<FineScene>) -> Result<()> {
-        self.fine = scene.map(|s| fine::FinePass::new(gpu, renderer, s)).transpose()?;
+        self.fine = if let Some(scene) = scene {
+            ensure!(self.fine_pipes.fits(renderer), "the fine pipelines were built for another world layout or effect set");
+            Some(fine::FinePass::new(gpu, &self.fine_pipes, scene)?)
+        } else {
+            None
+        };
         Ok(())
     }
 

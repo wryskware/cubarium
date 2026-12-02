@@ -255,6 +255,7 @@ fn warmed_host_creates_no_pipelines_on_frame_boundaries() {
     let h = paused();
     warm::compile_now(&h.shared.cfg, SIZE).unwrap();
     let world = wall(Topology::Ring, 4);
+    let replacement = wall(Topology::Torus, 6);
     let mut state = install(&h, &world);
     let counts = |st: &SinkState| {
         let c = st.sink.gpu.device.get_internal_counters().hal;
@@ -265,12 +266,18 @@ fn warmed_host_creates_no_pipelines_on_frame_boundaries() {
         ("start", Map, SIZE), ("switch to traced", Traced, SIZE),
         ("resize traced", Traced, (71, 49)), ("switch to map", Map, (71, 49)),
         ("resize map", Map, SIZE), ("load", Map, SIZE),
+        ("replace with torus under traced", Traced, SIZE),
     ] {
-        if when == "load" {
-            *h.shared.sink.lock().unwrap() = Some(state);
-            state = install(&h, &world);
-        }
+        let next_world = match when {
+            "load" => Some(&world),
+            "replace with torus under traced" => Some(&replacement),
+            _ => None,
+        };
         h.set_sun_shadows(choice);
+        if let Some(next_world) = next_world {
+            *h.shared.sink.lock().unwrap() = Some(state);
+            state = install(&h, next_world);
+        }
         h.free_set_size(size);
         let before = counts(&state);
         assert!(before.0 > 0 && before.1 > 0, "pipeline counters must be enabled");

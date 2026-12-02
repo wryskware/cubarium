@@ -539,53 +539,71 @@ fn storage(gpu: &Gpu, label: &str, bytes: u64) -> wgpu::Buffer {
     })
 }
 
-impl FinePass {
-    /// Compile the pass for `renderer`'s world (its layout and effect switches) and upload
-    /// `scene`'s models.
-    pub(super) fn new(gpu: &Gpu, renderer: &VoxelRenderer, scene: FineScene) -> Result<FinePass> {
+/// Shared across every fine scene of a warmed core. Models and poses are bound at draw time.
+#[derive(Clone)]
+pub(super) struct FinePipelines {
+    world_layout: wgpu::BindGroupLayout,
+    spec_bits: [bool; shader::SPEC_IDS],
+    wrap_z: bool,
+    data_layout: wgpu::BindGroupLayout,
+    pipeline: wgpu::RenderPipeline,
+    sun_pipeline: wgpu::RenderPipeline,
+}
+
+impl FinePipelines {
+    pub(super) fn build(
+        gpu: &Gpu,
+        world_layout: &wgpu::BindGroupLayout,
+        spec_bits: [bool; shader::SPEC_IDS],
+        wrap_z: bool,
+    ) -> Result<Self> {
         use wgpu::TextureFormat as F;
         use wgpu::TextureSampleType as T;
-        let spec = Specialization(super::CorePipelines::spec_of(&renderer.params()));
-        let mut data_entries: Vec<_> = (0..6).map(life::storage_entry).collect();
-        data_entries.push(wgpu::BindGroupLayoutEntry {
-            binding: 6,
-            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-            ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
-            count: None,
-        });
-        let data_layout = life::layout(gpu, "core fine data", &data_entries);
-        let cam_layout = life::cam_layout(gpu);
-        let images_layout = life::layout(gpu, "core animal images", &[life::texture_entry(16, T::Float { filterable: false }, false)]);
-        let pipeline = gpu.validated("core fine pipeline", || {
+        gpu.validated("core fine pipelines", || {
+            let mut data_entries: Vec<_> = (0..6).map(life::storage_entry).collect();
+            data_entries.push(wgpu::BindGroupLayoutEntry {
+                binding: 6,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+                count: None,
+            });
+            let data_layout = life::layout(gpu, "core fine data", &data_entries);
+            let cam_layout = life::cam_layout(gpu);
+            let images_layout = life::layout(gpu, "core animal images", &[life::texture_entry(16, T::Float { filterable: false }, false)]);
             let source = fine_source()?;
-            let constants = life::module_constants(&source, spec, renderer.params().wrap_z)?;
+            let constants = life::module_constants(&source, Specialization(spec_bits), wrap_z)?;
             let constants: Vec<_> = constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();
             let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("core fine"),
                 source: wgpu::ShaderSource::Wgsl(source.as_str().into()),
             });
-            Ok(life::render_pipeline(
+            let pipeline = life::render_pipeline(
                 gpu,
                 "core fine layer",
-                &[Some(renderer.world_layout()), Some(&data_layout), Some(&cam_layout), Some(&images_layout)],
+                &[Some(world_layout), Some(&data_layout), Some(&cam_layout), Some(&images_layout)],
                 32,
                 (&module, "rcFineVert", &constants),
                 (&module, "rcFineFrag", &constants),
                 &[life::plain(F::Rgba16Float), life::plain(F::R32Uint), life::plain(F::Rgba16Float)],
                 true,
                 life::FIG_SAMPLES,
-            ))
-        })?;
-        let sun_pipeline = gpu.validated("core fine sun pipeline", || {
-            let source = fine_source()?;
-            let constants = life::module_constants(&source, spec, renderer.params().wrap_z)?;
-            let constants: Vec<_> = constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();
-            let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("core fine sun"),
-                source: wgpu::ShaderSource::Wgsl(source.as_str().into()),
-            });
-            Ok(sun_pipeline(gpu, &data_layout, &module, &constants))
-        })?;
+            );
+            let sun_pipeline = sun_pipeline(gpu, &data_layout, &module, &constants);
+            Ok(Self { world_layout: world_layout.clone(), spec_bits, wrap_z, data_layout, pipeline, sun_pipeline })
+        })
+    }
+
+    pub(super) fn fits(&self, renderer: &VoxelRenderer) -> bool {
+        let p = renderer.params();
+        self.world_layout == *renderer.world_layout()
+            && self.spec_bits == super::CorePipelines::spec_of(&p)
+            && self.wrap_z == p.wrap_z
+    }
+}
+
+impl FinePass {
+    /// Upload the scene using the core's warmed pipelines.
+    pub(super) fn new(gpu: &Gpu, pipes: &FinePipelines, scene: FineScene) -> Result<FinePass> {
         let sun_uniform = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("core fine sun frame"),
             size: 32,
@@ -606,12 +624,12 @@ impl FinePass {
         gpu.queue.write_buffer(&quads, 0, bytemuck::cast_slice(&quad_indices));
         gpu.check_alive()?;
         Ok(FinePass {
-            pipeline,
-            sun_pipeline,
+            pipeline: pipes.pipeline.clone(),
+            sun_pipeline: pipes.sun_pipeline.clone(),
             sun_uniform,
             shadow_plants: false,
             shadows: true,
-            data_layout,
+            data_layout: pipes.data_layout.clone(),
             faces: faces_buf,
             palette: palette_buf,
             entries,
