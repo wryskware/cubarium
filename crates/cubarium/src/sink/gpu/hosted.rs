@@ -117,6 +117,11 @@ mod free_cam_wheel_independent;
 #[cfg(test)]
 #[path = "hosted_clear_tests.rs"]
 mod free_cam_clear_hosted;
+/// CAM-COLLIDE, the independent pass: the eye's clearance through the rig, a pick map and the
+/// wheel (no GPU).
+#[cfg(test)]
+#[path = "hosted_collide_independent.rs"]
+mod free_cam_collide_independent;
 #[cfg(test)]
 #[path = "hosted_warm_tests.rs"]
 mod hosted_warm_tests;
