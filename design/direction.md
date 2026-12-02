@@ -386,6 +386,13 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   biological year rows in `design/handoffs/ecology-12m-pacing-blueprint-2026-12-02.md`: "i think
   8h is fine". So the working biological year is **8 real hours** (40 twelve-minute days, matching
   today's 24 h / 48 h mammal lifespans; still a working leaning until Stage C is authorised).
+  Same day, on saves across the `1 org = 1 kg dry` unit change (Decision 4): "what i dont want is
+  code that has to support both versions. if that means throwing out existing worlds, the only
+  real cost of that is that established worlds we use to test have to be regenerated. so
+  potentially converting is useful, but again, not code i want to maintain." So Stage C Package 1
+  will NOT carry dual-version save/sim support in the codebase; existing worlds can be
+  regenerated (or converted via a disposable one-off migration only if needed to fork a grown
+  test save, never maintained in runtime).
 - **Colony agriculture, domesticated grazers, pests, and invasive species** (2026-12-02, a leaning
   while sizing colony pacing and scenarios, not yet fleshed out or built): "i was also just
   thinking though colonists should have to set up agriculture so maybe thats part of having enough
