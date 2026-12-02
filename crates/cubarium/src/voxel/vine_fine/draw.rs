@@ -1,0 +1,269 @@
+//! Per-visible-copy LOD and admission. A worker owns each immutable bake input.
+//! The render thread only tries channels; it never waits for a bake or a slot.
+use super::{
+    Cell,
+    live::{SIDE, Source},
+};
+use cubarium_gpu::{
+    fine::{LodLook, LodState, ideal_level},
+    wgpu_backend::{
+        mesh_core::{haze_reach, in_view, laps_2d},
+        render_core::{
+            CoreView,
+            fine::px_per_voxel,
+            vine::{CopyDraw, Faces},
+        },
+    },
+};
+use rustc_hash::{FxHashMap, FxHashSet};
+use std::sync::{
+    Arc,
+    mpsc::{Receiver, SyncSender, channel, sync_channel},
+};
+
+type Key = (Cell, u64, u8);
+type Job = (Key, Arc<Source>);
+type Answer = (Key, Faces);
+const WORLD: u8 = 3;
+const QUEUED: usize = 8;
+
+#[derive(Clone, Copy, Default, Debug, serde::Serialize)]
+pub struct Counts {
+    pub copies_by_level: [u32; 4],
+    pub submitted_quads: u64,
+    pub resident_bytes: u64,
+    pub demoted: u32,
+    pub waiting: u32,
+    pub fading: u32,
+}
+struct Worker {
+    jobs: SyncSender<Job>,
+    done: Receiver<Answer>,
+}
+impl Worker {
+    fn new() -> std::io::Result<Self> {
+        let (jobs, work) = sync_channel::<Job>(QUEUED);
+        let (report, done) = channel();
+        std::thread::Builder::new()
+            .name("vine brick bake".into())
+            .spawn(move || {
+                while let Ok((key, source)) = work.recv() {
+                    let faces = Arc::new(source.bake(key.0, key.2 as usize));
+                    if report.send((key, faces)).is_err() {
+                        break;
+                    }
+                }
+            })?;
+        Ok(Self { jobs, done })
+    }
+}
+
+#[derive(Default)]
+pub struct Presenter {
+    worker: Option<Worker>,
+    queued: FxHashSet<Key>,
+    /// Keep counts after evicting a level, so a demoted copy never requests it again
+    /// merely to rediscover that it cannot fit.
+    costs: FxHashMap<Key, usize>,
+    ready: FxHashMap<Key, Faces>,
+    book: FxHashMap<(Cell, (i32, i32)), LodState>,
+    pub counts: Counts,
+    pub frames: u64,
+}
+
+struct Visible {
+    brick: Cell,
+    rev: u64,
+    lap: (i32, i32),
+    origin: Cell,
+    pixels: f32,
+    a: u8,
+    b: Option<(u8, f32)>,
+}
+impl Presenter {
+    pub fn pending(&self) -> bool {
+        self.counts.waiting > 0 || self.counts.fading > 0
+    }
+
+    pub fn frame(
+        &mut self,
+        source: Option<&Arc<Source>>,
+        view: &CoreView,
+        size: (u32, u32),
+        look: LodLook,
+        now: f64,
+        limits: Option<(u32, u32)>,
+    ) -> Vec<CopyDraw> {
+        self.counts = Counts::default();
+        let (Some(source), Some((qcap, bcap))) = (source, limits) else {
+            self.ready.clear();
+            self.book.clear();
+            self.costs.clear();
+            self.frames = 0;
+            if let Some(worker) = &self.worker {
+                for (k, _) in worker.done.try_iter() {
+                    self.queued.remove(&k);
+                }
+            }
+            return Vec::new();
+        };
+        self.frames += 1;
+        if let Some(w) = &self.worker {
+            for (k, faces) in w.done.try_iter() {
+                self.queued.remove(&k);
+                if source.bricks.get(&k.0) == Some(&k.1) {
+                    self.costs.insert(k, faces.len());
+                    self.ready.insert(k, faces);
+                }
+            }
+        }
+        let c = &source.config;
+        let dims = [c.width, c.height, c.depth].map(|v| v as f32);
+        let laps = laps_2d(view, dims, c.topology.wraps_z(), 0.);
+        let mut old = std::mem::take(&mut self.book);
+        let mut visible = Vec::new();
+        for (lx, lz) in laps.in_view(view, dims, 0.) {
+            for (&brick, &rev) in &source.bricks {
+                let mut origin = brick.map(|v| v * SIDE);
+                origin[0] += lx * c.width as i32;
+                origin[2] += lz * c.depth as i32;
+                let lo = origin.map(|v| v as f32);
+                let hi = lo.map(|v| v + SIDE as f32);
+                if lo[1] >= view.visible_top(c.height) as f32
+                    || !in_view(&view.view_proj, lo, hi)
+                    || !haze_reach(view, lo, hi)
+                {
+                    continue;
+                }
+                let centre = lo.map(|v| v + SIDE as f32 * 0.5);
+                let pixels = px_per_voxel(view, size, centre);
+                let ideal = ideal_level(pixels, 0.125, look.target_px);
+                let id = (brick, (lx, lz));
+                let mut lod = old.remove(&id).unwrap_or_else(|| LodState::new(ideal, 4));
+                lod.update(ideal, 4, now, &look);
+                let (a, b) = lod.draw(now, &look);
+                if a == WORLD && b.is_none() {
+                    self.counts.copies_by_level[3] += 1;
+                    continue;
+                }
+                self.book.insert(id, lod);
+                visible.push(Visible {
+                    brick,
+                    rev,
+                    lap: (lx, lz),
+                    origin,
+                    pixels,
+                    a,
+                    b,
+                });
+            }
+        }
+        visible
+            .sort_unstable_by(|a, b| b.pixels.total_cmp(&a.pixels).then(a.origin.cmp(&b.origin)));
+        self.admit(source, visible, u64::from(qcap), u64::from(bcap))
+    }
+
+    fn admit(
+        &mut self,
+        source: &Arc<Source>,
+        visible: Vec<Visible>,
+        qcap: u64,
+        bcap: u64,
+    ) -> Vec<CopyDraw> {
+        let mut draws = Vec::new();
+        let mut kept = FxHashSet::default();
+        let mut seen = FxHashSet::default();
+        let mut quads = 0;
+        let mut bytes = 0;
+        for v in visible {
+            let key = |l| (v.brick, v.rev, l);
+            let mut a = v.a;
+            let mut b = v.b;
+            loop {
+                let keys: Vec<_> = [Some(a), b.map(|p| p.0)]
+                    .into_iter()
+                    .flatten()
+                    .filter(|&l| l < WORLD)
+                    .map(key)
+                    .collect();
+                if keys.is_empty() {
+                    self.counts.copies_by_level[3] += 1;
+                    break;
+                }
+                seen.extend(keys.iter().copied());
+                let mut q = 0;
+                let mut mem = 0;
+                for k in &keys {
+                    let count = self.costs.get(k).copied().unwrap_or(0) as u64;
+                    q += count;
+                    if !kept.contains(k) {
+                        mem += count * 8;
+                    }
+                }
+                if qcap == 0 || bcap == 0 || quads + q > qcap || bytes + mem > bcap {
+                    if a == v.a && b == v.b {
+                        self.counts.demoted += 1;
+                    }
+                    a = b.map_or(a, |p| a.max(p.0)).saturating_add(1).min(WORLD);
+                    b = None;
+                    continue;
+                }
+                let missing = keys
+                    .iter()
+                    .filter(|k| !self.ready.contains_key(k))
+                    .copied()
+                    .collect::<Vec<_>>();
+                if !missing.is_empty() {
+                    for k in missing {
+                        if self.queued.len() < QUEUED && !self.queued.contains(&k) {
+                            if self.worker.is_none() {
+                                self.worker = Worker::new().ok();
+                            }
+                            if self
+                                .worker
+                                .as_ref()
+                                .is_some_and(|w| w.jobs.try_send((k, source.clone())).is_ok())
+                            {
+                                self.queued.insert(k);
+                            }
+                        }
+                    }
+                    // Keep the available half of a fade while its partner is being baked.
+                    kept.extend(keys.iter().filter(|k| self.ready.contains_key(k)).copied());
+                    bytes += keys
+                        .iter()
+                        .filter(|k| self.ready.contains_key(k))
+                        .map(|k| self.costs[k] as u64 * 8)
+                        .sum::<u64>()
+                        .min(mem);
+                    self.counts.waiting += 1;
+                    self.counts.copies_by_level[3] += 1;
+                    break;
+                }
+                quads += q;
+                bytes += mem;
+                kept.extend(keys);
+                self.counts.copies_by_level[a as usize] += 1;
+                if let Some((other, _)) = b {
+                    self.counts.copies_by_level[other as usize] += 1;
+                    self.counts.fading += 1;
+                }
+                draws.push(CopyDraw {
+                    origin: v.origin,
+                    lap: v.lap,
+                    layers: [
+                        self.ready.get(&key(a)).cloned(),
+                        b.and_then(|p| self.ready.get(&key(p.0)).cloned()),
+                    ],
+                    weight_b: b.map_or(0., |p| p.1),
+                });
+                break;
+            }
+        }
+        self.ready.retain(|k, _| kept.contains(k));
+        self.costs.retain(|k, _| seen.contains(k));
+        self.counts.submitted_quads = quads;
+        self.counts.resident_bytes = bytes;
+        draws
+    }
+}

@@ -296,6 +296,7 @@ pub struct VoxelGpuSink<T: SinkTarget = GpuTarget> {
     // --- the model pass (H2) ---
     /// The figures between ticks, when animals are drawn as models (`[figures] animals`).
     figure_track: Option<FigureTrack>,
+    vine_presenter: crate::voxel::vine_fine::draw::Presenter,
     fine_config: crate::voxel::FineConfig,
     fine_models: Option<Vec<cubarium_gpu::fine::Model>>,
     /// FINE-ON: why the fine models could not be read, once tried (drawn without them, never
@@ -492,6 +493,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             figure_track: models_on.then(|| {
                 FigureTrack::new(cfg.figures.clone(), params.width).wrapping_z(params.wrap_z.then_some(params.depth))
             }),
+            vine_presenter: Default::default(),
             fine_config: cfg.render.fine.clone(),
             fine_models: None,
             fine_unavailable: None,
@@ -1099,6 +1101,16 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             walk_min_bl_s: c.walk_min_bl_s,
             speed_smooth_s: c.speed_smooth_s,
         }
+    }
+
+    fn prepare_vines(&mut self, view: &cubarium_gpu::wgpu_backend::render_core::CoreView,
+                     size: (u32,u32), look: cubarium_gpu::wgpu_backend::render_core::CoreLook) {
+        let Some((core,_)) = &mut self.core else { return };
+        let lod = cubarium_gpu::fine::LodLook {target_px: self.fine_config.target_px(size.1), ..Default::default()};
+        let now = self.presenter_now.unwrap_or_else(Instant::now).saturating_duration_since(self.opened).as_secs_f64();
+        let limits = look.vine_limits.filter(|_| look.stamped && look.plan.amount == 0.);
+        let copies = self.vine_presenter.frame(self.packer.vine_source.as_ref(),view,size,lod,now,limits);
+        core.set_vine_draws(&self.gpu,copies);
     }
 
     fn prepare_fine(&mut self, size: (u32, u32), view: &cubarium_gpu::wgpu_backend::render_core::CoreView) -> Result<()> {

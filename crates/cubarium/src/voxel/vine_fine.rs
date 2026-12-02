@@ -17,6 +17,7 @@ use std::collections::BTreeMap;
 
 mod growth;
 pub mod live;
+pub mod draw;
 #[cfg(test)]
 mod tests;
 

@@ -15,6 +15,8 @@ pub struct CopyDraw {
 
 impl RenderCore {
     pub fn set_vine_draws(&mut self, gpu: &Gpu, copies: Vec<CopyDraw>) {
-        if let Some(mesh) = &mut self.mesh { mesh.set_vines(gpu, copies); }
+        if let Some(mesh) = &mut self.mesh {
+            mesh.set_vines(gpu, copies);
+        }
     }
 }

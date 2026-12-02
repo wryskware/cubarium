@@ -1599,6 +1599,12 @@ pub struct ShadeCapConfig {
     pub shade_cap_plants_under_px: f32,
     /// Share a top-centre direct-sun sample across each posed animal body cube.
     pub figure_sun_per_cube: bool,
+    /// Draw sub-voxel latticevine in the free camera.
+    pub vine_fine: bool,
+    /// Maximum submitted vine quads per frame, including visible copies and fades.
+    pub vine_fine_quads: u32,
+    /// Maximum resident bytes of packed vine faces, shared across copies.
+    pub vine_fine_bytes: u32,
     pub sun_shadows: SunShadows,
     pub shadow_growth_steps: u32,
     pub shadow_index_pages_per_frame: u32,
@@ -1647,6 +1653,9 @@ impl Default for ShadeCapConfig {
             one_light_anchor: OneLightAnchor::Face,
             shade_cap_plants_under_px: 0.0,
             figure_sun_per_cube: false,
+            vine_fine: true,
+            vine_fine_quads: 500_000,
+            vine_fine_bytes: 8 * 1024 * 1024,
             sun_shadows: SunShadows::default(),
             shadow_growth_steps: 4,
             shadow_index_pages_per_frame: 512,
@@ -1686,6 +1695,12 @@ pub fn shade_cap() -> &'static Registry {
             "terrain cap threshold (0 off): one light uses target pixels up to 1 px; other budgets scale this from 1080p"),
         Row::new("light.shade_cap_plants_under_px", "1080p px", Range::nonneg(),
             "free camera: plant face-texel span at 1080p under which a plant cell shades as one box (scaled by render height / 1080; 0 off)"),
+        Row::new("light.vine_fine", "bool", Range::fraction(),
+            "Draw sub-voxel latticevine in the free camera."),
+        Row::new("light.vine_fine_quads", "quads", Range::nonneg(),
+            "Maximum submitted vine quads per frame, including visible copies and fades."),
+        Row::new("light.vine_fine_bytes", "bytes", Range::nonneg(),
+            "Maximum resident bytes of packed vine faces, shared across copies."),
         Row::new("light.sun_shadows", "mode (map, traced)", Range::any(),
             "direct sun: filtered cached shadow map or traced shadows (software march without ray queries)"),
         Row::new("light.shadow_growth_steps", "steps", Range::nonneg(),

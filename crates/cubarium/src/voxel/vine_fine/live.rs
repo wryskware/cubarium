@@ -25,8 +25,12 @@ pub struct Publisher {
     pub source: Option<Arc<Source>>,
 }
 
-fn brick(p: Cell) -> Cell { p.map(|v| v.div_euclid(SIDE)) }
-fn rock(f: Face) -> Cell { [f.x as i32, f.y as i32, f.z as i32] }
+fn brick(p: Cell) -> Cell {
+    p.map(|v| v.div_euclid(SIDE))
+}
+fn rock(f: Face) -> Cell {
+    [f.x as i32, f.y as i32, f.z as i32]
+}
 
 /// Enumerate intersecting bricks on canonical intervals, including partial last bricks.
 fn region(c: &Config, lo: Cell, hi: Cell, mut visit: impl FnMut(Cell)) {
@@ -37,39 +41,93 @@ fn region(c: &Config, lo: Cell, hi: Cell, mut visit: impl FnMut(Cell)) {
             let w = if wraps { v.rem_euclid(n as i32) } else { v };
             if (0..n as i32).contains(&w) {
                 let b = w / SIDE;
-                if !out.contains(&b) { out.push(b); }
+                if !out.contains(&b) {
+                    out.push(b);
+                }
                 v += (SIDE - w % SIDE).min(n as i32 - w);
-            } else if w < 0 { v = 0; } else { break; }
+            } else if w < 0 {
+                v = 0;
+            } else {
+                break;
+            }
         }
         out
     };
     let xs = axis(0, c.width, true);
     let ys = axis(1, c.height, false);
     let zs = axis(2, c.depth, c.topology.wraps_z());
-    for &x in &xs { for &y in &ys { for &z in &zs { visit([x,y,z]); } } }
+    for &x in &xs {
+        for &y in &ys {
+            for &z in &zs {
+                visit([x, y, z]);
+            }
+        }
+    }
+}
+
+/// Distance from a rock voxel to an output brick, across the closest world seam.
+fn reach(cfg: &Config, b: Cell, p: Cell) -> i32 {
+    let axis = |a: usize, period: i32| {
+        let lo = b[a] * SIDE;
+        let hi = (lo + SIDE).min([cfg.width, cfg.height, cfg.depth][a] as i32) - 1;
+        let gap = |v: i32| (lo - v).max(v - hi).max(0);
+        if period > 0 {
+            gap(p[a]).min(gap(p[a] - period)).min(gap(p[a] + period))
+        } else {
+            gap(p[a])
+        }
+    };
+    axis(0, cfg.width as i32).max(axis(1, 0)).max(axis(
+        2,
+        if cfg.topology.wraps_z() {
+            cfg.depth as i32
+        } else {
+            0
+        },
+    ))
 }
 
 impl Publisher {
-    pub fn update(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>, same_cover: bool,
-                  whole: bool, material: &[u32]) {
-        if self.source.is_none() && flora.cover.face_count() == 0 { return; }
-        if self.source.is_some() && same_cover && !whole && material.is_empty() { return; }
+    pub fn update(
+        &mut self,
+        view: &VoxelView<'_>,
+        flora: FloraView<'_>,
+        same_cover: bool,
+        whole: bool,
+        material: &[u32],
+    ) {
+        if self.source.is_none() && flora.cover.face_count() == 0 {
+            return;
+        }
+        if self.source.is_some() && same_cover && !whole && material.is_empty() {
+            return;
+        }
         let cfg = view.config;
         let first = self.source.is_none();
-        let source = self.source.get_or_insert_with(|| Arc::new(Source {
-            config: cfg.clone(), bricks: Default::default(), faces: Default::default(), solid: Default::default(),
-        }));
+        let source = self.source.get_or_insert_with(|| {
+            Arc::new(Source {
+                config: cfg.clone(),
+                bricks: Default::default(),
+                faces: Default::default(),
+                solid: Default::default(),
+            })
+        });
         let mut changed = FxHashSet::default();
         let halo = |changed: &mut FxHashSet<Cell>, p: Cell| {
-            region(cfg, p.map(|v| v-HALO), p.map(|v| v+HALO), |b| { changed.insert(b); });
+            region(cfg, p.map(|v| v - HALO), p.map(|v| v + HALO), |b| {
+                changed.insert(b);
+            });
         };
         if first || !same_cover {
             let cover = flora.cover;
             // A fresh decode has records and an index, but the simulation hasn't walked its
             // trees. Restore on a private copy just for that publication.
-            let cold = cover.face_count() > 0 && cover.runner_draws().all(|(_, p)| p.is_none_or(|(_, d)| d == u32::MAX));
+            let cold = cover.face_count() > 0
+                && cover
+                    .runner_draws()
+                    .all(|(_, p)| p.is_none_or(|(_, d)| d == u32::MAX));
             let restored;
-            let rows: Box<dyn Iterator<Item=_>> = if cold {
+            let rows: Box<dyn Iterator<Item = _>> = if cold {
                 restored = cover.restored_runner_draws(cfg, flora.config);
                 Box::new(restored.into_iter())
             } else {
@@ -81,17 +139,36 @@ impl Publisher {
             let mut len = 0;
             for (i, (draw, parent, distance)) in rows.enumerate() {
                 len = i + 1;
-                let input = Input { draw, parent, distance, lip_root: cover.vine(draw.owner).is_some_and(|v| draw.face.y <= v.root.y) };
+                let mut draw = draw;
+                draw.leafiness = if draw.dormant {
+                    0.
+                } else {
+                    draw.leafiness.min(Look::default().full_at)
+                };
+                let input = Input {
+                    draw,
+                    parent,
+                    distance,
+                    lip_root: cover
+                        .vine(draw.owner)
+                        .is_some_and(|v| draw.face.y <= v.root.y),
+                };
                 let old = self.slots.get(i).copied();
-                if old == Some(input) { continue; }
+                if old == Some(input) {
+                    continue;
+                }
                 let source = Arc::make_mut(source);
                 if let Some(old) = old {
                     self.slots[i] = input;
-                    if old.draw.face != draw.face { source.remove(i, old, &mut changed); }
-                } else { self.slots.push(input); }
+                    if old.draw.face != draw.face {
+                        source.remove(i, old, &mut changed);
+                    }
+                } else {
+                    self.slots.push(input);
+                }
                 let p = rock(draw.face);
-                Arc::make_mut(source.faces.entry(brick(p)).or_default()).insert(i,input);
-                halo(&mut changed,p);
+                Arc::make_mut(source.faces.entry(brick(p)).or_default()).insert(i, input);
+                halo(&mut changed, p);
             }
             while self.slots.len() > len {
                 let old = self.slots.pop().unwrap();
@@ -100,29 +177,40 @@ impl Publisher {
         }
         if first || whole {
             let mut bits = vec![0u64; view.material.len().div_ceil(64)];
-            for (i,m) in view.material.iter().enumerate() {
-                bits[i/64] |= u64::from(m.is_solid()) << (i%64);
+            for (i, m) in view.material.iter().enumerate() {
+                bits[i / 64] |= u64::from(m.is_solid()) << (i % 64);
             }
             if !first {
-                for (word, (&old,&new)) in source.solid.iter().zip(&bits).enumerate() {
+                for (word, (&old, &new)) in source.solid.iter().zip(&bits).enumerate() {
                     let mut diff = old ^ new;
                     while diff != 0 {
-                        let i = word*64 + diff.trailing_zeros() as usize;
+                        let i = word * 64 + diff.trailing_zeros() as usize;
                         let plane = i / cfg.width as usize;
-                        halo(&mut changed, [(i % cfg.width as usize) as i32, (plane / cfg.depth as usize) as i32, (plane % cfg.depth as usize) as i32]);
-                        diff &= diff-1;
+                        halo(
+                            &mut changed,
+                            [
+                                (i % cfg.width as usize) as i32,
+                                (plane / cfg.depth as usize) as i32,
+                                (plane % cfg.depth as usize) as i32,
+                            ],
+                        );
+                        diff &= diff - 1;
                     }
                 }
             }
             Arc::make_mut(source).solid = Arc::new(bits);
         } else {
             for &t in material {
-                let p = [(t%cfg.width) as i32, ((t/cfg.width)%cfg.height) as i32, (t/cfg.width/cfg.height) as i32];
-                let i = cfg.index(p[0] as i64,p[1] as u32,p[2] as u32);
-                let mask = 1u64 << (i%64);
-                if (source.solid[i/64] & mask != 0) != view.material[i].is_solid() {
-                    Arc::make_mut(&mut Arc::make_mut(source).solid)[i/64] ^= mask;
-                    halo(&mut changed,p);
+                let p = [
+                    (t % cfg.width) as i32,
+                    ((t / cfg.width) % cfg.height) as i32,
+                    (t / cfg.width / cfg.height) as i32,
+                ];
+                let i = cfg.index(p[0] as i64, p[1] as u32, p[2] as u32);
+                let mask = 1u64 << (i % 64);
+                if (source.solid[i / 64] & mask != 0) != view.material[i].is_solid() {
+                    Arc::make_mut(&mut Arc::make_mut(source).solid)[i / 64] ^= mask;
+                    halo(&mut changed, p);
                 }
             }
         }
@@ -130,10 +218,27 @@ impl Publisher {
             self.revision += 1;
             let s = Arc::make_mut(source);
             for b in changed {
-                let lo = b.map(|v| v*SIDE);
+                let lo = b.map(|v| v * SIDE);
                 let mut near = false;
-                region(cfg, lo.map(|v| v-HALO), lo.map(|v| v+SIDE-1+HALO), |n| { near |= s.faces.contains_key(&n); });
-                if near { s.bricks.insert(b,self.revision); } else { s.bricks.remove(&b); }
+                region(
+                    cfg,
+                    lo.map(|v| v - HALO),
+                    lo.map(|v| v + SIDE - 1 + HALO),
+                    |n| {
+                        if !near {
+                            near = s.faces.get(&n).is_some_and(|bucket| {
+                                bucket
+                                    .values()
+                                    .any(|r| reach(cfg, b, rock(r.draw.face)) <= 3)
+                            });
+                        }
+                    },
+                );
+                if near {
+                    s.bricks.insert(b, self.revision);
+                } else {
+                    s.bricks.remove(&b);
+                }
             }
         }
     }
@@ -144,68 +249,133 @@ impl Source {
         let b = brick(p);
         let bucket = Arc::make_mut(self.faces.get_mut(&b).unwrap());
         bucket.remove(&i);
-        if bucket.is_empty() { self.faces.remove(&b); }
-        region(&self.config,p.map(|v|v-HALO),p.map(|v|v+HALO),|b| { changed.insert(b); });
+        if bucket.is_empty() {
+            self.faces.remove(&b);
+        }
+        region(
+            &self.config,
+            p.map(|v| v - HALO),
+            p.map(|v| v + HALO),
+            |b| {
+                changed.insert(b);
+            },
+        );
     }
 
     /// Packed exposed quads of one physical brick at one level. A quad keeps its pick
     /// cell even when a strand or the billow spills outside the face's own front cell.
-    pub fn bake(&self, b: Cell, level: usize) -> Vec<[u32;2]> {
+    pub fn bake(&self, b: Cell, level: usize) -> Vec<[u32; 2]> {
         let cfg = &self.config;
-        let lo = b.map(|v| v*SIDE);
+        let lo = b.map(|v| v * SIDE);
         let mut rows = Vec::new();
-        region(cfg,lo.map(|v|v-HALO),lo.map(|v|v+SIDE-1+HALO),|n| {
-            if let Some(bucket) = self.faces.get(&n) { rows.extend(bucket.iter().map(|(&i,&r)| (i,r))); }
-        });
-        if rows.is_empty() { return Vec::new(); }
+        region(
+            cfg,
+            lo.map(|v| v - HALO),
+            lo.map(|v| v + SIDE - 1 + HALO),
+            |n| {
+                if let Some(bucket) = self.faces.get(&n) {
+                    rows.extend(
+                        bucket
+                            .iter()
+                            .filter(|(_, r)| reach(cfg, b, rock(r.draw.face)) <= HALO)
+                            .map(|(&i, &r)| (i, r)),
+                    );
+                }
+            },
+        );
+        if rows.is_empty() {
+            return Vec::new();
+        }
         let mut winners = FxHashMap::default();
-        let front = |f| crate::voxel::vine::front_cell(f,cfg).map(|(x,y,z)| [x as i32,y as i32,z as i32]);
-        for &(i,r) in &rows {
+        let front = |f| {
+            crate::voxel::vine::front_cell(f, cfg).map(|(x, y, z)| [x as i32, y as i32, z as i32])
+        };
+        for &(i, r) in &rows {
             if let Some(p) = front(r.draw.face) {
-                let priority = (crate::voxel::vine::CellKind::of(r.draw.face.dir), i, r.draw.owner);
+                let priority = (
+                    crate::voxel::vine::CellKind::of(r.draw.face.dir),
+                    i,
+                    r.draw.owner,
+                );
                 let best = winners.entry(p).or_insert(priority);
                 *best = (*best).min(priority);
             }
         }
-        let wall = Wall::new(cfg,rows.into_iter().map(|(_,r)|r).filter(|r| {
-            front(r.draw.face).is_some_and(|p| winners[&p].2 == r.draw.owner)
-        }));
-        let cubes = wall.cubes(&Look::default(), |[x,y,z]| {
-            let i = cfg.index(x as i64,y as u32,z as u32);
-            self.solid[i/64] & (1 << (i%64)) != 0
+        let wall = Wall::new(
+            cfg,
+            rows.into_iter()
+                .map(|(_, r)| r)
+                .filter(|r| front(r.draw.face).is_some_and(|p| winners[&p].2 == r.draw.owner)),
+        );
+        let cubes = wall.cubes(&Look::default(), |[x, y, z]| {
+            let i = cfg.index(x as i64, y as u32, z as u32);
+            self.solid[i / 64] & (1 << (i % 64)) != 0
         });
         let mut owners = FxHashMap::default();
         let mut cells = Vec::new();
-        for (p,(f,t)) in cubes {
-            let air = p.map(|v|v.div_euclid(8));
-            if brick(air) != b { continue; }
-            let Some(pick) = front(f) else {continue};
-            let local = std::array::from_fn(|a|p[a]-lo[a]*8);
-            cells.push((local,t));
-            owners.entry(local.map(|v|v >> level)).or_insert(if winners.contains_key(&air) {air} else {pick});
+        for (p, (f, t)) in cubes {
+            let air = p.map(|v| v.div_euclid(8));
+            if brick(air) != b {
+                continue;
+            }
+            let Some(pick) = front(f) else { continue };
+            let local = std::array::from_fn(|a| p[a] - lo[a] * 8);
+            cells.push((local, t));
+            owners
+                .entry(local.map(|v| v >> level))
+                .or_insert(if winners.contains_key(&air) {
+                    air
+                } else {
+                    pick
+                });
         }
-        if cells.is_empty() { return Vec::new(); }
+        if cells.is_empty() {
+            return Vec::new();
+        }
         let g = &levels(cells)[level];
         let mut faces = Vec::new();
-        for (i,&drawn) in g.drawn.iter().enumerate() {
-            if !drawn {continue;}
+        for (i, &drawn) in g.drawn.iter().enumerate() {
+            if !drawn {
+                continue;
+            }
             let q = g.grid.voxel(i);
-            let p = q.map(|v|v << level);
-            let air: Cell = std::array::from_fn(|a|lo[a]+p[a]/8);
+            let p = q.map(|v| v << level);
+            let air: Cell = std::array::from_fn(|a| lo[a] + p[a] / 8);
             let pick = owners[&q];
-            let delta = |a:usize, period:i32| {
-                let mut d = pick[a]-air[a];
-                if period > 0 { d = (d+period/2).rem_euclid(period)-period/2; }
+            let delta = |a: usize, period: i32| {
+                let mut d = pick[a] - air[a];
+                if period > 0 {
+                    d = (d + period / 2).rem_euclid(period) - period / 2;
+                }
                 debug_assert!((-4..4).contains(&d));
                 (d as u32) & 7
             };
-            let owner = delta(0,cfg.width as i32) | delta(1,0)<<3 | delta(2,if cfg.topology.wraps_z(){cfg.depth as i32}else{0})<<6;
-            for (k,(axis,sign)) in [(2,-1),(1,1),(2,1),(0,-1),(0,1),(1,-1)].into_iter().enumerate() {
-                let mut other=q;
-                other[axis]+=sign;
-                if g.grid.index(other).is_some_and(|s|g.drawn[s]) {continue;}
-                let xyz = p[0] as u32 | (p[1] as u32)<<6 | (p[2] as u32)<<12;
-                faces.push([xyz | (k as u32)<<18 | (level as u32)<<21 | u32::from(g.grid.colour[i])<<23, owner]);
+            let owner = delta(0, cfg.width as i32)
+                | delta(1, 0) << 3
+                | delta(
+                    2,
+                    if cfg.topology.wraps_z() {
+                        cfg.depth as i32
+                    } else {
+                        0
+                    },
+                ) << 6;
+            for (k, (axis, sign)) in [(2, -1), (1, 1), (2, 1), (0, -1), (0, 1), (1, -1)]
+                .into_iter()
+                .enumerate()
+            {
+                let mut other = q;
+                other[axis] += sign;
+                if g.grid.index(other).is_some_and(|s| g.drawn[s]) {
+                    continue;
+                }
+                let xyz = p[0] as u32 | (p[1] as u32) << 6 | (p[2] as u32) << 12;
+                faces.push([
+                    xyz | (k as u32) << 18
+                        | (level as u32) << 21
+                        | u32::from(g.grid.colour[i]) << 23,
+                    owner,
+                ]);
             }
         }
         faces

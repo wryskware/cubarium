@@ -1168,6 +1168,7 @@ struct Controls {
     fine: Option<bool>,
     /// The fine models' detail a viewer picked ([`Hosted::set_fine_detail`]).
     fine_detail: Option<crate::voxel::FineDetail>,
+    vine_fine: bool,
     sun_shadows: cubarium_voxel::registry::SunShadows,
     /// How rigged fine animals draw, as a viewer picked ([`Hosted::set_fine_animal_draw`]).
     fine_draw: Option<crate::voxel::FineAnimalDraw>,
@@ -2428,7 +2429,7 @@ impl Shared {
         let params = st.sink.renderer.params();
         let mut fs = {
             let Ok(mut c) = self.controls.lock() else { return Ok(pace::Try::Idle) };
-            let Controls { free, plan, .. } = &mut *c;
+            let Controls { free, plan, vine_fine, .. } = &mut *c;
             let Some(fs) = free.as_mut() else { return Ok(pace::Try::Idle) };
             fs.elevation_deg = elevation;
             if fs.rig.is_none() {
@@ -2461,6 +2462,7 @@ impl Shared {
             rig.advance_over_torus(dt, wraps, collide, |x, z| ground.as_ref().and_then(|m| m.ground(x, z)),
                 fs.size, &params);
             let mut frame = *fs;
+            frame.look.vine_limits = (*vine_fine && !fs.locked).then_some((self.cfg.light.vine_fine_quads, self.cfg.light.vine_fine_bytes));
             frame.look.plan = plan.advance(dt, &self.cfg.plan);
             frame
         };
@@ -2532,7 +2534,7 @@ impl Shared {
         });
         #[cfg(not(feature = "rtx"))]
         let traced_work = false;
-        let owed_work = traced_work || shadow_work || st.sink.mesh_work_pending() || st.sink.renderer.slicing() || st.sink.feed_owed();
+        let owed_work = st.sink.vine_presenter.pending() || traced_work || shadow_work || st.sink.mesh_work_pending() || st.sink.renderer.slicing() || st.sink.feed_owed();
         let count_ask = self.count_ask.load(Ordering::SeqCst);
         let mut tried = pace::Try::Idle;
         if st.free_drawn != Some(key) || fine_fading || owed_work || fs.look.temporal.is_some() || count_ask == CountAsk::Still as u8 {
@@ -2963,6 +2965,7 @@ impl Hosted {
         }
         cfg.render.buildings.models_dir = rooted(&cfg.render.buildings.models_dir);
         cfg.textures_dir = rooted(&cfg.textures_dir);
+        let vine_fine = cfg.light.vine_fine;
         let sun_shadows = cfg.light.sun_shadows;
         let shared = Arc::new(Shared {
             warm_progress: Progress::default(),
@@ -2975,7 +2978,7 @@ impl Hosted {
             clock: Mutex::new(Clock::still(0)),
             poses: Default::default(),
             pose_worker: Mutex::new(None),
-            controls: Mutex::new(Controls { plan, view_x: 0, camera: None, highlight: None, motion: None, drawn: None, free: None, particles: None, fine: None, fine_detail: None, sun_shadows, fine_draw: None, buildings: None }),
+            controls: Mutex::new(Controls { plan, view_x: 0, camera: None, highlight: None, motion: None, drawn: None, free: None, particles: None, fine: None, fine_detail: None, vine_fine, sun_shadows, fine_draw: None, buildings: None }),
             pick: Mutex::new(None),
             figures: Mutex::new(None),
             stats: Mutex::new(HostedStats::default()),
@@ -3502,6 +3505,15 @@ impl Hosted {
         self.shared.controls.lock().is_ok_and(|c| c.free.is_some_and(|f| f.locked))
     }
 
+    pub fn set_vine_fine(&self, enabled: bool) {
+        if let Ok(mut c) = self.shared.controls.lock() { c.vine_fine = enabled; }
+        self.shared.bell.ring();
+    }
+
+    pub fn vine_fine(&self) -> bool {
+        self.shared.controls.lock().unwrap_or_else(|e| e.into_inner()).vine_fine
+    }
+
     pub fn set_sun_shadows(&self, choice: cubarium_voxel::registry::SunShadows) {
         if let Ok(mut c) = self.shared.controls.lock() {
             c.sun_shadows = choice;
@@ -3880,6 +3892,13 @@ impl Hosted {
         self.shared.sink.lock().ok().and_then(|g| g.as_ref().and_then(|s| s.sink.core.as_ref().map(|(c,_)| c.shadow_work_pending()))).unwrap_or(false)
     }
 
+    /// Counts from the last vine preparation, for headless captures.
+    pub fn vine_counts(&self) -> Option<(u64, crate::voxel::vine_fine::draw::Counts)> {
+        let guard = self.shared.sink.lock().ok()?;
+        let p = &guard.as_ref()?.sink.vine_presenter;
+        Some((p.frames, p.counts))
+    }
+
     /// Run a headless colour comparison on one installed world at a settled pose.
     pub fn with_frozen_free_view<R>(&self, cam: CoreCamera, size: (u32, u32), draw: impl FnOnce(
         &cubarium_gpu::Gpu, &cubarium_gpu::VoxelRenderer,
@@ -3891,6 +3910,7 @@ impl Hosted {
         let look = st.last_free_look.context("no free frame")?;
         let sink = &mut st.sink;
         sink.prepare_fine(size, &cam.view(size))?;
+        sink.prepare_vines(&cam.view(size),size,look);
         let core = &mut sink.core.as_mut().context("no render core")?.0;
         core.reset_history();
         let result = draw(&sink.gpu, &sink.renderer, core, look);
