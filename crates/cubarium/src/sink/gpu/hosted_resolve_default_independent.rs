@@ -179,3 +179,30 @@ fn an_output_size_change_at_67_and_50_percent_restarts_the_history() {
         compare(&frame(&mut st, a, scene_a, "back to a"), &cold_a, &format!("ratio {ratio}: {b:?} -> {a:?}"));
     }
 }
+
+/// **The same through the presenter: a plant step earned at 4 samples, then Smooth.** The
+/// app's chain (hosted.rs `present_free` hands the fit the plants' configured supersample at
+/// four samples and 1 under the resolve). At 104 x 64 and four samples one fault earns step 1
+/// (the full picture, notice "full"); Smooth at 67 % is then chosen with no new fault: the
+/// picture stays 104 x 64 over a 69 x 43 scene and the notice is not "lower resolution".
+#[test]
+fn through_the_presenter_smooth_after_an_earned_plant_step_keeps_the_full_picture() {
+    let _queues = preview_queues();
+    let out = (104, 64);
+    let h = manual_configured("resolve-fit-plants",
+        "\n[render.fit]\nstrikes = 1\nretry_s = 1000000.0\nretry_max_s = 1000000.0\nforget_s = 1000000.0\nroom_margin = 1.0\n", out);
+    let mut st = install(&h, &wall(Topology::Ring, 4));
+    h.set_antialiasing(FourSamples);
+    assert_eq!(drawn(&h, &mut st, "four samples"), (out, out));
+    let plants = st.sink.free_plant_supersample();
+    assert!(plants >= 2, "fixture: the plants' configured supersample is {plants}; the plant steps need 2 or more");
+    st.free_flight.fit.failed(out, &GpuFault::OutOfMemory("RESOLVE-TESTS allocation".into()), Instant::now(), String::new);
+    assert_eq!(drawn(&h, &mut st, "four samples, step 1"), (out, out));
+    assert_eq!(h.stats().free_fit_notice, FitNotice::Full as u8, "fixture: step 1 is the same picture");
+    h.set_antialiasing(Smooth);
+    h.set_render_ratio(1.5);
+    let got = drawn(&h, &mut st, "smooth after step 1");
+    let s = h.stats();
+    assert_eq!(got, (out, (69, 43)), "Smooth after an earned plant step, no new fault (fit step {})", s.free_fit_step);
+    assert_ne!(s.free_fit_notice, FitNotice::LowerResolution as u8, "Smooth after an earned plant step: the notice");
+}
