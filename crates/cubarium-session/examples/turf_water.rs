@@ -107,6 +107,11 @@ fn budget(save: PathBuf) -> Result<()> {
         ms.sort_by(f64::total_cmp);
         eprintln!("transpiring_ground_m2 over {} stands: min {:.3} ms, median {:.3} ms, max {:.3} ms",
             areas.len(), ms[0], ms[10], ms[19]);
+        let mut ms: Vec<_> = p.flora.time_transpiring_ground_slices(c).into_iter()
+            .map(|t| t.as_secs_f64() * 1e3).collect();
+        ms.sort_by(f64::total_cmp);
+        eprintln!("transpiring_ground_m2 over {} slices: min {:.3} ms, median {:.3} ms, max {:.3} ms",
+            ms.len(), ms[0], ms[ms.len() / 2], ms[ms.len() - 1]);
     }
     // Per soil cell: the draw at mu = 1, air = 1 (m3/s), by species: each stand's demand
     // spread evenly over its box (the drink's share is proportional to drinkable water,

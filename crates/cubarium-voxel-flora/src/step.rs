@@ -365,6 +365,17 @@ impl std::fmt::Debug for PlantStep {
 /// reads read: the decomposition snapshot, terrain pruning, the sky cache's version,
 /// the cover's prep, drowning, and the vines' drink wants. Writes the layer.
 fn prep(flora: &mut Flora, world: &World, threads: usize, span: u64, act: Active) -> PlantStep {
+    prep_with_areas(flora, world, threads, span, act, Flora::step_ground_m2)
+}
+
+fn prep_with_areas(
+    flora: &mut Flora,
+    world: &World,
+    threads: usize,
+    span: u64,
+    act: Active,
+    ground_areas: impl FnOnce(&Flora, &cubarium_voxel::Config, &Active, &[u32]) -> (Vec<f64>, Vec<f64>),
+) -> PlantStep {
     let dt = span_dt(span);
     // PLANT-SPREAD F: a spread step lists the ground it moves from here.
     let listing = crate::spread::GroundListing::begin(!act.is_all());
@@ -460,16 +471,6 @@ fn prep(flora: &mut Flora, world: &World, threads: usize, span: u64, act: Active
         } = &mut scratch;
         *vine_seep_from = cubarium_voxel::voxel_spot!("drink.vine_wants", { crate::cover::drink_wants(flora, &view, vine_box, vine_drinkable, vine_wants, dt, threads) });
     });
-    let (stand_areas, field_areas) = flora.transpiring_ground_m2(world.config());
-    let (field_reads, field_receivers) = cubarium_voxel::voxel_phase!(Drink, {
-        let view = world.view();
-        let DrinkScratch { field_wants, field_ids, .. } = &mut scratch;
-        let Flora { config, field, .. } = &mut *flora;
-        let reads = cubarium_voxel::voxel_spot!("drink.field_wants", { crate::groundcover::drink_wants(config, field, &field_areas, &view, field_wants, field_ids, dt) });
-        (reads, crate::groundcover::receivers(config, field))
-    });
-    cubarium_voxel::voxel_seq_next!(spots, "plant.prep_tail");
-    let field_covers = crate::groundcover_spread::receiver_covers(&flora.field);
     // PLANT-SPREAD F: what this part moved of the ground (the drowned stands' remains, all
     // through the marked writes) is listed now, for the readers beside the plant reads; the
     // slice's own entries at the step's end.
@@ -480,6 +481,17 @@ fn prep(flora: &mut Flora, world: &World, threads: usize, span: u64, act: Active
     if !act.is_all() {
         publish_spliced(flora, world, false, pruned_ground, pruned_ground);
     }
+    let mine = flora.spread_edits.as_ref().map_or(&[][..], |edits| &edits.mine);
+    let (stand_areas, field_areas) = ground_areas(flora, world.config(), &act, mine);
+    let (field_reads, field_receivers) = cubarium_voxel::voxel_phase!(Drink, {
+        let view = world.view();
+        let DrinkScratch { field_wants, field_ids, .. } = &mut scratch;
+        let Flora { config, field, .. } = &mut *flora;
+        let reads = cubarium_voxel::voxel_spot!("drink.field_wants", { crate::groundcover::drink_wants(config, field, &field_areas, &view, field_wants, field_ids, dt) });
+        (reads, crate::groundcover::receivers(config, field))
+    });
+    cubarium_voxel::voxel_seq_next!(spots, "plant.prep_tail");
+    let field_covers = crate::groundcover_spread::receiver_covers(&flora.field);
     PlantStep {
         span,
         act,
@@ -2446,7 +2458,7 @@ fn drink_read(
             saturated as f64 / root.cells.len() as f64
         };
         out.push(d);
-        let demand = (sc.transpiration_m_per_s * stand_areas[i] * d.moisture * air * dt).max(0.0);
+        let demand = (sc.transpiration_m_per_s * stand_areas[k] * d.moisture * air * dt).max(0.0);
         share_over_box(demand, &root.cells, drinkable, |v, share| {
             bands[v / DRINK_BAND].push((v as u32, k as u32, share));
         });
@@ -2522,7 +2534,7 @@ fn drink_reads(
     let n = mine.len();
     let view = world.view();
     for_chunks(n, threads, chunks, DrinkChunk::default, |range, chunk| {
-        drink_read(flora, stand_areas, sky, &view, &mine[range], chunk, dt)
+        drink_read(flora, &stand_areas[range.clone()], sky, &view, &mine[range], chunk, dt)
     });
     *used = chunk_count(n, threads);
     // Seed vine/field keys, then prepare each band's unique keys with a bounded
@@ -5999,6 +6011,121 @@ mod runner_support_tests;
 mod tests {
     use super::*;
     use crate::Species;
+
+    #[test]
+    fn sliced_ground_areas_and_steps_match_the_whole_world_pass_bit_for_bit() {
+        use crate::spread::SliceMap;
+        use cubarium_voxel::{Config, Topology};
+
+        for topology in [Topology::Ring, Topology::Torus] {
+            for tile in [0, 3] {
+                let mut world = World::empty(Config {
+                    width: 13, depth: 10, height: 6, topology, voxel_m: 0.25,
+                    ..Config::default()
+                });
+                let voxel_m = world.config().voxel_m;
+                let mut config = FloraConfig {
+                    step_every: 4, plant_slices: 4, plant_slice_tile: tile,
+                    groundcover_field: true, groundcover_founder_cover: 0.37,
+                    ..FloraConfig::for_voxel_size(voxel_m)
+                };
+                for species in [Species::Bloomcrown, Species::Vaulttree, Species::Springturf] {
+                    let sc = config.species_mut(species);
+                    sc.transpiration_m_per_s = 0.002;
+                    sc.foliage_kg_per_unit = 1.0;
+                    sc.specific_leaf_area_m2_per_kg = 10.0;
+                    sc.rooting_radius = 0;
+                    sc.wilt_water = 0.0;
+                    sc.full_water = 0.5;
+                    sc.propagule_rate = 0.0;
+                    if !sc.ground_cover {
+                        sc.crown_radius_m = [3.25 * voxel_m; 2];
+                        sc.profile = crate::SpeciesConfig::one_stage(vec![
+                            crate::SpeciesConfig::foliage_layer([0.5, 1.0], 1.0, 1.0, 0.0),
+                        ]);
+                    }
+                }
+                let mut flora = Flora::new(config);
+                let face_water = world.config().materials.field_capacity(Material::Soil)
+                    * world.config().materials.pore_capacity(Material::Soil) * world.config().voxel_volume();
+                for z in 0..10 {
+                    for x in 0..13 {
+                        world.apply(WorldCommand::AddWater { x, y: 1, z, volume_m3: face_water });
+                        world.apply(WorldCommand::SetMaterial { x, y: 1, z, material: Material::Soil });
+                    }
+                }
+                // x=12 is across the x seam from x=0, and z=9 is across the z seam
+                // only on the torus. x=2 and x=4 straddle the first band/tile boundary.
+                for (x, z, species) in [
+                    (0, 0, Species::Vaulttree), (12, 0, Species::Bloomcrown),
+                    (0, 9, Species::Vaulttree), (2, 2, Species::Bloomcrown),
+                    (4, 2, Species::Vaulttree), (6, 4, Species::Bloomcrown),
+                    (9, 6, Species::Vaulttree), (12, 0, Species::Springturf),
+                    (0, 9, Species::Springturf), (3, 2, Species::Springturf),
+                    (4, 2, Species::Springturf), (10, 6, Species::Springturf),
+                ] {
+                    let wood = flora.config.species(species).wood_max;
+                    assert!(flora.apply(&world, crate::Command::Seed { x, z, species, wood }));
+                }
+                // Add unequal sub-face cover to the closed columns, so the order of
+                // floating-point additions and the omission of a competitor are observable.
+                flora.stands.iter_mut().find(|s| s.site.x == 2).unwrap().foliage *= 0.037;
+                flora.stands.iter_mut().find(|s| s.site.x == 6).unwrap().cured = true;
+                flora.field.cells.iter_mut().find(|c| c.site.x == 10).unwrap().stocks[0].cured = true;
+                let (_, field) = flora.transpiring_ground_m2(world.config());
+                assert!(field[0] < 0.37 * world.config().cell_area(), "fixture must exceed closure");
+
+                // Field mode forces whole steps. Switching it off leaves existing stocks
+                // in the field, so the stand clock can slice while the field still drinks.
+                flora.config.groundcover_field = false;
+                let wood = flora.config.springturf.wood_max;
+                assert!(flora.apply(&world, crate::Command::Seed { x: 1, z: 2, species: Species::Springturf, wood }));
+                let mut reference = flora.clone();
+                let mut reference_world = world.clone();
+                let mut worldless = flora.clone();
+                worldless.crowns = Default::default();
+                let mut visited = [false; 4];
+                for _ in 0..4 {
+                    world.step();
+                    reference_world.step();
+                    let (span, act) = advance(&mut reference, true, &reference_world).unwrap();
+                    let step_slice = act.index();
+                    visited[step_slice as usize] = true;
+                    let mut step = prep_with_areas(&mut reference, &reference_world, 2, span, act, |f, grid, act, mine| {
+                        let (all, field) = f.transpiring_ground_m2(grid);
+                        let expected: Vec<_> = mine.iter().map(|&i| all[i as usize]).collect();
+                        let (got, got_field) = f.step_ground_m2(grid, act, mine);
+                        let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+                        assert_eq!(bits(&got), bits(&expected), "{topology:?}, tile={tile}, slice={}", act.index());
+                        assert_eq!(bits(&got_field), bits(&field), "{topology:?}, tile={tile}, slice={}", act.index());
+                        (expected, field)
+                    });
+                    step.read(&reference, &reference_world, 2);
+                    drink_close(&mut reference, &mut step, &mut Target::Now(&mut reference_world), 2);
+                    finish_step(&mut reference, &reference_world, step, 2);
+                    flora.step_clocked(&mut world, 2);
+                    assert!(crate::snapshot::encode(&flora) == crate::snapshot::encode(&reference),
+                        "flora differs after {topology:?}, tile={tile}, slice={}", step_slice);
+                }
+                assert!(visited.into_iter().all(|v| v));
+
+                let grid = world.config();
+                let (all, field) = worldless.transpiring_ground_m2(grid);
+                let map = SliceMap::new(4, tile, grid.wrap());
+                for k in 0..map.count() {
+                    let act = Active::slice(map.clone(), k);
+                    let mine = act.stands(&worldless.stands);
+                    let (got, got_field) = worldless.step_ground_m2(grid, &act, &mine);
+                    assert_eq!(got.len(), mine.len());
+                    for (area, i) in got.into_iter().zip(mine) {
+                        assert_eq!(area.to_bits(), all[i as usize].to_bits());
+                    }
+                    assert_eq!(got_field.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+                        field.iter().map(|x| x.to_bits()).collect::<Vec<_>>());
+                }
+            }
+        }
+    }
 
     #[test]
     fn cached_root_coordinates_read_live_material_and_water() {
