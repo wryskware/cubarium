@@ -31,6 +31,7 @@ struct Params {
 @group(0) @binding(4) var outColour: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(5) var outFacts: texture_storage_2d<rg32uint, write>;
 @group(0) @binding(6) var<uniform> u: Params;
+@group(0) @binding(9) var coverage: texture_2d<f32>;
 @group(0) @binding(8) var linear: sampler;
 
 // Lanes: pixels, history fact taps, neighbour surface reads, neighbour colour reads (live
@@ -81,13 +82,13 @@ fn catmullRom(was: vec2f, size: vec2f) -> vec4f {
 
 // Coplanar terrain texels can share a footprint even when they belong to different cells.
 // Face codes follow rcFace. Other surfaces use their kind and linear depth.
-const MIXED = 65535u;
+const MIXED = 32767u;
 fn surfaceKey(s: vec4u) -> u32 {
     let face = s.y & 7u;
     let kind = (s.y >> 11u) & 3u;
-    var key = 0xf000u + kind;
+    var key = 0x7000u + kind;
     if (face == 7u) {
-        key = 0xf004u;
+        key = 0x7004u;
     } else if (kind == 1u) {
         var plane = s.x >> 21u;
         if (face == 1u || face == 5u) { plane = (s.x >> 12u) & 511u; }
@@ -124,7 +125,12 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
     let kind = (s.y >> 11u) & 3u;
     let water = (s.w >> 24u) != 0u;
     let lifeMoves = u.flags.y != 0.0;
-    let animal = lifeMoves && kind == 3u;
+    var touched = false;
+    if (u.jitter.z != 0.0) {
+        touched = textureLoad(coverage, low, 0).r != 0.0;
+        tally(2u, 1u);
+    }
+    let animal = lifeMoves && touched;
     let live = lifeMoves && !animal && (kind == 2u || water);
     let still = u.flags.x != 0.0;
     let period = u.flags.w;
@@ -180,12 +186,13 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
                     let m = textureLoad(facts, at, 0);
                     tally(1u, 1u);
                     let tn = m.y & 255u;
-                    let oldKey = m.x >> 16u;
+                    let oldKey = (m.x >> 16u) & 32767u;
+                    let oldAnimal = (m.x >> 31u) != 0u;
                     let oldDepth = unpack2x16float(m.x).x;
                     let matches = oldKey == key && (kind == 1u || abs(oldDepth - z*k) <= u.blend.w*z*k || sky);
                     // A stationary mixed edge can integrate all its jitter phases.
                     // It cannot lend its mixture to either surface during reprojection.
-                    if (tn != 0u && (still || matches)) {
+                    if (tn != 0u && !(lifeMoves && oldAnimal) && (still || matches)) {
                         tally(4u, 1u);
                         let h = textureLoad(history, at, 0);
                         sum += w * h;
@@ -194,6 +201,7 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
                         weight += w;
                         frames += w * f32(tn);
                         mixed = mixed || oldKey != key;
+                        touched = touched || oldAnimal;
                         if (upscale) {
                             weightedMass += w * f32((m.y >> 8u) & 255u) / 16.0;
                             l = vec2i(min(l.x, i32((m.y >> 16u) & 255u) * 16),
@@ -275,5 +283,5 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
         let m = u32(clamp(round(16.0 * select(mass, confidence, n <= 1u)), 1.0, 255.0));
         packed = n | (m << 8u) | ((u32(lum.x) >> 4u) << 16u) | ((u32(lum.y) >> 4u) << 24u);
     }
-    textureStore(outFacts, p, vec4u((pack2x16float(vec2f(z, 0.0)) | (storedKey << 16u)), packed, 0u, 0u));
+    textureStore(outFacts, p, vec4u((pack2x16float(vec2f(z, 0.0)) | (storedKey << 16u) | (u32(touched) << 31u)), packed, 0u, 0u));
 }

@@ -340,8 +340,7 @@ const FIG_SAMPLES = 4;
 // `pc.k.x`: whether any figure drew tile B this frame; `pc.k.yz` (LAYER-B-RECT): the screen
 // pixel layer B's texel (0, 0) stands for. `pc.k.w` enables A at `pc.atlas.xy`.
 // Outside either layer no pixel had a fragment; do not read outside its rect.
-@fragment
-fn rcFigComposite(@builtin(position) fragCoord: vec4<f32>) -> @location(0) vec4<f32> {
+fn figComposite(fragCoord: vec4f) -> vec4f {
     let px = vec2<i32>(fragCoord.xy);
     let pa = px - vec2<i32>(pc.atlas.xy);
     let useA = pc.k.w != 0 && all(pa >= vec2(0)) && all(pa < vec2<i32>(textureDimensions(layerAFig)));
@@ -409,4 +408,16 @@ fn rcFigComposite(@builtin(position) fragCoord: vec4<f32>) -> @location(0) vec4<
             pack4x8unorm(vec4(rcSrgb(emit / f32(FIG_SAMPLES)), 0.0))));
     }
     return out;
+}
+
+@fragment
+fn rcFigComposite(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+    return figComposite(pos);
+}
+
+struct FigCoverage { @location(0) colour: vec4f, @location(1) touched: f32 }
+@fragment
+fn rcFigCoverage(@builtin(position) pos: vec4f) -> FigCoverage {
+    // figComposite discards zero coverage. Even one surviving MSAA sample colours history.
+    return FigCoverage(figComposite(pos), 1.0);
 }

@@ -146,11 +146,13 @@ pub struct FrameFacts {
     pub laps: [f32; 2],
     /// The life clock (animals, plant sway, water) moved since the last frame.
     pub life_moves: bool,
+    pub life_drawn: bool,
 }
 
 pub(super) struct Resolve {
     /// The picture size its history is.
     pub(super) size: (u32, u32),
+    pub(super) coverage: Image,
     pipe: wgpu::ComputePipeline,
     sampler: wgpu::Sampler,
     pub(super) counts: super::super::work_count::WorkCounter,
@@ -173,7 +175,7 @@ pub(super) struct Resolve {
 const PARAM_ROWS: usize = 16;
 
 impl Resolve {
-    pub fn new(gpu: &Gpu, size: (u32, u32), display: &wgpu::BindGroupLayout) -> Self {
+    pub fn new(gpu: &Gpu, size: (u32, u32), scene: (u32,u32), display: &wgpu::BindGroupLayout) -> Self {
         use wgpu::{TextureFormat as F, TextureViewDimension::D2, TextureUsages as U};
         let layout = layout(gpu, "temporal", &[
             entry(0, float2d(), CS), entry(1, sampled(wgpu::TextureSampleType::Uint, D2), CS),
@@ -181,6 +183,7 @@ impl Resolve {
             entry(3, sampled(wgpu::TextureSampleType::Uint, D2), CS),
             entry(4, storage(F::Rgba16Float, D2), CS), entry(5, storage(F::Rg32Uint, D2), CS),
             entry(6, uniform(false), CS), super::super::work_count::layout_entry(7, CS),
+            entry(9, float2d(), CS),
             entry(8, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), CS),
         ]);
         let sampler = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
@@ -202,7 +205,9 @@ impl Resolve {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
         let counts = super::super::work_count::WorkCounter::new(gpu, "temporal work");
-        Self { size, pipe, sampler, layout, params, colour, meta, output, counts, read: 0, phase: 0, scene_changed: false, jitter: [0.; 2], still: 0, previous: None,
+        let coverage = image(gpu, "temporal figure coverage", (scene.0, scene.1, 1),
+            wgpu::TextureDimension::D2, F::R8Unorm, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING);
+        Self { size, coverage, pipe, sampler, layout, params, colour, meta, output, counts, read: 0, phase: 0, scene_changed: false, jitter: [0.; 2], still: 0, previous: None,
             rows: [[0.; 4]; PARAM_ROWS] }
     }
 
@@ -243,7 +248,7 @@ impl Resolve {
             row(view.forward, px_prev / px_now.max(1e-12)), row(p.eye, f32::from(persp)), row(p.forward, self.still.min(1 << 20) as f32),
             [rcp(s.still_frames), rcp(s.move_frames), rcp(s.live_frames), s.depth_tolerance],
             [f32::from(still), f32::from(f.life_moves), f32::from(previous.is_some() && !self.scene_changed), period as f32],
-            [j[0], j[1], 0., 0.],
+            [j[0], j[1], f32::from(f.life_drawn), 0.],
         ];
         self.scene_changed = false;
         self.previous = Some((view, s, f.epoch));
@@ -282,7 +287,7 @@ impl Resolve {
             (0, tv(&src.view)), (1, tv(&surface.view)), (2, tv(&self.colour[self.read].view)),
             (3, tv(&self.meta[self.read].view)), (4, tv(&self.colour[write].view)), (5, tv(&self.meta[write].view)),
             (6, self.params.as_entire_binding()), (7, self.counts.binding()),
-            (8, wgpu::BindingResource::Sampler(&self.sampler)),
+            (8, wgpu::BindingResource::Sampler(&self.sampler)), (9, tv(&self.coverage.view)),
         ]);
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("temporal resolve"), timestamp_writes: None });
         pass.set_pipeline(&self.pipe);

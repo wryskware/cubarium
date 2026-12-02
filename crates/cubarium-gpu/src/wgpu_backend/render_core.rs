@@ -2866,16 +2866,17 @@ impl RenderCore {
             return self.record_world(gpu, encoder, renderer, view, look, size, timing, None);
         };
         ensure!(look.primary == (Primary::Mesh { samples: 1 }), "temporal resolve needs the one-sample mesh");
-        let mut taa = self.temporal.take().filter(|t| t.size == size)
-            .unwrap_or_else(|| temporal::Resolve::new(gpu, size, &self.resolve_layout));
+        let scene = temporal::scene_size(size, settings.render_ratio);
+        let mut taa = self.temporal.take().filter(|t| t.size == size &&
+            (t.coverage.texture.width(), t.coverage.texture.height()) == scene)
+            .unwrap_or_else(|| temporal::Resolve::new(gpu, size, scene, &self.resolve_layout));
         // The life clock: animals, plant sway and water move only when it moves.
         let clock = (renderer.frame_clock(), self.fine_clock);
         let life_moves = self.life_clock.is_some_and(|c| c != clock);
         self.life_clock = Some(clock);
         let laps = [self.world_size.0 as f32, if self.wrap_z { self.world_size.2 as f32 } else { 0.0 }];
-        let facts = temporal::FrameFacts { size, settings, epoch: look.camera_epoch, laps, life_moves };
+        let facts = temporal::FrameFacts { size, settings, epoch: look.camera_epoch, laps, life_moves, life_drawn: look.life };
         let jittered = taa.begin(*view, facts);
-        let scene = temporal::scene_size(size, settings.render_ratio);
         let drawn = self.record_world(gpu, encoder, renderer, &jittered, look, scene, timing, Some((&mut taa, view)));
         self.temporal = Some(taa);
         drawn
@@ -3180,6 +3181,7 @@ impl RenderCore {
         }
         if look.life {
             let core = life::CoreTargets {
+                figure_coverage: temporal.as_ref().map(|(r, _)| &r.coverage.view),
                 colour: if look.water { &t.life.view } else { &t.final_.view },
                 depth: &t.depth.view,
                 surface: &t.surface.view,
