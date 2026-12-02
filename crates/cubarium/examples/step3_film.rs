@@ -337,6 +337,7 @@ fn main() -> Result<()> {
     let t0 = Instant::now();
     let mut live = Live::open(&root.join(&args.config), &root, size, world, flora, fauna, true)?;
     live.host.set_sun_shadows(cubarium_voxel::registry::SunShadows::Traced);
+    live.host.set_antialiasing(cubarium_voxel::registry::Antialiasing::FourSamples);
     live.host.set_fine_enabled(args.fine);
     live.pause_at(None, Duration::from_secs(240))?;
     live.first_frame(Duration::from_secs(240))?;

@@ -12,6 +12,76 @@ fn sun(choice: SunShadows) -> SunPath {
 }
 
 #[test]
+fn resolve_default_and_explicit_config_reach_the_free_camera() {
+    use cubarium_voxel::registry::Antialiasing;
+    let h = host_configured("resolve-default", "");
+    h.set_free(true);
+    let app = free_cam::app_look();
+    let look = h.free_look().unwrap();
+    assert_eq!(app.temporal, look.temporal);
+    assert_eq!(look.primary, cubarium_gpu::wgpu_backend::render_core::Primary::Mesh { samples: 1 });
+    assert_eq!(look.sun, SunPath::FILTERED_MAP);
+    assert!(look.far_cover.is_none());
+    assert_eq!(look.image_aa, cubarium_gpu::wgpu_backend::render_core::image_aa::ImageAa::Off);
+    let settings = look.temporal.unwrap();
+    assert_eq!((settings.render_ratio, settings.move_frames), (1.5, 8.));
+    let other = host_configured("explicit-sampling", "antialiasing = 'four_samples'\ntaa_render_ratio = 2.0");
+    other.set_free(true);
+    let four = other.free_look().unwrap();
+    assert_eq!(four.primary, CoreLook::four_samples().primary);
+    assert!(four.temporal.is_none());
+    other.set_free(false);
+    other.set_antialiasing(Antialiasing::Smooth);
+    other.set_free(true);
+    assert_eq!(other.free_look().unwrap().temporal.unwrap().render_ratio, 2.);
+}
+
+#[test]
+fn switching_sampling_restarts_the_scene_at_the_fitted_size() {
+    use cubarium_voxel::registry::Antialiasing::{FourSamples, Smooth};
+    let _queues = preview_queues();
+    let h = paused();
+    let mut state = install(&h, &wall(Topology::Ring, 4));
+    let output = (97, 63);
+    h.free_set_size(output);
+    let draw = |st: &mut SinkState, scene: (u32, u32)| {
+        let frame = step(&h, st).expect("sampling change draws");
+        assert_eq!((frame.width, frame.height), output);
+        let core = &st.sink.core.as_ref().unwrap().0;
+        let (surface, _) = core.surface_texel((0, 0)).unwrap();
+        assert_eq!((surface.width(), surface.height()), scene);
+        frame.rgba
+    };
+    h.set_antialiasing(Smooth);
+    h.set_render_ratio(1.5);
+    let cold = draw(&mut state, (65, 42));
+    draw(&mut state, (65, 42));
+    h.set_render_ratio(2.);
+    draw(&mut state, (49, 32));
+    h.set_render_ratio(1.);
+    draw(&mut state, output);
+    h.set_render_ratio(1.5);
+    compare(&draw(&mut state, (65, 42)), &cold, "return to the first render scale");
+    h.set_antialiasing(FourSamples);
+    draw(&mut state, output);
+    h.set_antialiasing(Smooth);
+    compare(&draw(&mut state, (65, 42)), &cold, "return from four samples");
+
+    let fault = cubarium_gpu::wgpu_backend::memory::GpuFault::OutOfMemory("test allocation".into());
+    for _ in 0..h.shared.cfg.render.fit.strikes.max(1) {
+        state.free_flight.fit.failed(output, &fault, Instant::now(), String::new);
+    }
+    for (ratio, scene) in [(1., (73, 47)), (1.5, (49, 31)), (2., (37, 24))] {
+        h.set_render_ratio(ratio);
+        let frame = step(&h, &mut state).unwrap();
+        assert_eq!((frame.width, frame.height), (73, 47));
+        let (surface, _) = state.sink.core.as_ref().unwrap().0.surface_texel((0, 0)).unwrap();
+        assert_eq!((surface.width(), surface.height()), scene);
+        assert_eq!(h.stats().free_fit_notice, free_cam::FitNotice::LowerResolution as u8);
+    }
+}
+
+#[test]
 fn config_reaches_the_free_camera_on_creation_and_reentry() {
     assert_eq!(free_cam::app_look().sun, sun(Map));
     assert!(free_cam::app_look().shadow_hold_tiles);

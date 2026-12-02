@@ -1,5 +1,5 @@
 //! GLOWCAP-3-DRAW captures (2026-10-27): one saved world's glowcaps drawn headless (never a
-//! window) by the free camera's render core in the app's look (`free_cam::app_look()`,
+//! window) by the free camera's render core in the original comparison look (`CoreLook::four_samples()`,
 //! Mesh{4}, stamped plant models; the march's sun, so no `rtx` build is needed), at noon and
 //! at night (`--weather-preview fixed:…`, the world itself untouched). Built on two commits,
 //! the same save, the same cameras: the two pictures differ only by how stands are drawn.
@@ -16,12 +16,11 @@ use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
 use cubarium::sink::GpuTargetKind;
-use cubarium::sink::gpu::voxel::hosted::free_cam;
 use cubarium::sink::gpu::voxel::{VoxelGpuSink, VoxelGpuSinkOptions};
 use cubarium::sink::gpu::weather::WeatherPreview;
 use cubarium::voxel::VoxelConfig;
 use cubarium::voxel::project::Projection;
-use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, RenderCore, SkyLook, SunPath};
+use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, CoreLook, RenderCore, SkyLook, SunPath};
 use cubarium_voxel_flora::Species;
 use cubarium_voxel_sim::{Sim, SimConfig};
 
@@ -151,7 +150,7 @@ fn main() -> Result<()> {
         let (gpu, renderer) = sink.renderer_parts();
         let mut core = RenderCore::new(gpu, renderer)?;
         core.sync_meshes(gpu, renderer, sink.cells())?;
-        let mut look = free_cam::app_look();
+        let mut look = CoreLook::four_samples();
         look.sun = SunPath::March;
         for (name, cam) in &views {
             core.set_sky(SkyLook::for_camera(cam));

@@ -108,7 +108,7 @@ fn a_racks_timber_leaves_the_picture_under_its_own_candidate_and_comes_back_when
     let Some(mut scene) = Scene::with(library("timber"), timber_world, top_down(8.0), |_| {}, true) else { return };
     // The app's primary (the meshes, which leave the hidden cells out); the harness's default
     // is the ray reference.
-    scene.host.free_edit_look(|l| l.primary = CoreLook::app().primary);
+    scene.host.set_antialiasing(cubarium_voxel::registry::Antialiasing::FourSamples);
     let timber_box = ([11.25, 3.0, 4.25], [11.75, 3.0, 4.75]);
     let model_box = ([10.25, 2.0, 4.25], [10.75, 2.0, 4.75]);
     let today = scene.settled();

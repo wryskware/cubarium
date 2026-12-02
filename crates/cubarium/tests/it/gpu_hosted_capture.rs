@@ -165,6 +165,7 @@ fn one_light_live_session_reloads_the_saved_floor_after_replacement() {
         assert_eq!(frame.generation, (index+1) as u64);
         live.pause_at(None, limit).unwrap();
         if index == 0 { live.session.save_blocking(&saved, limit).expect("session saved the low floor"); }
+        live.host.set_antialiasing(cubarium_voxel::registry::Antialiasing::FourSamples);
         live.host.with_frozen_free_frame(|gpu, renderer, core, mut look| {
             look.water = false;
             look.life = false;

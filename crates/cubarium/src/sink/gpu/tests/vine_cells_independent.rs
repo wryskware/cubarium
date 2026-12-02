@@ -26,7 +26,7 @@ fn mesh(tiles: bool) -> Driver {
         cfg.light.ao = 0.0;
         cfg.light.sun = [0.0, -1.0, 0.0];
     });
-    d.host.free_set_look(CoreLook { sun: SunPath::March, ..free_cam::app_look() });
+    d.host.free_set_look(CoreLook { sun: SunPath::March, ..CoreLook::four_samples() });
     d
 }
 

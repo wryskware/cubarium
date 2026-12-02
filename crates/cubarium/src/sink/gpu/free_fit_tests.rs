@@ -79,7 +79,7 @@ fn staged() -> Option<VoxelGpuSink<Offscreen>> {
 }
 
 fn look() -> CoreLook {
-    CoreLook { sun: SunPath::March, ..free_cam::app_look() }
+    CoreLook { sun: SunPath::March, ..CoreLook::four_samples() }
 }
 
 fn view(size: (u32, u32)) -> CoreView {

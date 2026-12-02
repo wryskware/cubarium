@@ -1,4 +1,4 @@
-//! Frozen app frames with each supported sun and the experimental switches at their defaults.
+//! Frozen four-sample reference frames with the cached and traced suns.
 //! To export the d852dce71 reference, run this fixture against that revision on the same
 //! adapter and with the same features, setting CUBARIUM_SHADOW_OFF_BYTES to an output
 //! directory with traced/ and map/ subdirectories.
@@ -26,7 +26,7 @@ fn app_default_picture_and_pick_bytes_on_a_shared_device() {
     }
     let view = CoreCamera::framing([16., 3., 12.], 210., 60., 35., 22., PIC).view(PIC);
     for (arm, sun) in [("traced", SunPath::HardwarePlantMarch), ("map", SunPath::FILTERED_MAP)] {
-        let look = CoreLook { sun, ..CoreLook::app() };
+        let look = CoreLook { sun, ..CoreLook::four_samples() };
         assert_eq!(core.ready_look(look).sun, sun);
         let before = rig.shot(&mut core, &view, look);
         #[cfg(feature = "rtx")]

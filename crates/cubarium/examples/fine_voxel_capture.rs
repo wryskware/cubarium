@@ -1067,7 +1067,7 @@ fn run() -> Result<()> {
     // `px_per_voxel` stays the config's: the free camera's life passes take their face texels
     // from it (today's figures' and plants' look in the app).
     cubarium_gpu::wgpu_backend::allow_ray_queries(true);
-    let mut run = Run { out: a.out.clone(), size, look: free_cam::traced_look(), log: String::new(), t0: Instant::now() };
+    let mut run = Run { out: a.out.clone(), size, look: free_cam::traced_four_samples(), log: String::new(), t0: Instant::now() };
     if a.mode.starts_with("skin") {
         return skin_main(&a, &cfg, &mut run, smoke);
     }
@@ -2226,7 +2226,7 @@ fn app_frame<T: SinkTarget>(sink: &mut VoxelGpuSink<T>, h: &mut AppHerd, last_ti
     }
     sink.set_presenter_clock(Some(film0 + Duration::from_secs_f64(t)));
     sink.set_clock(1000 + k, (t * HZ).fract());
-    sink.free_frame(view, free_cam::traced_look(), size, upload)
+    sink.free_frame(view, free_cam::traced_four_samples(), size, upload)
 }
 
 // LIVE-VRAM: exact bytes for every allocation, including block membership, rather than a
@@ -2347,7 +2347,7 @@ fn app_main(argv: &[String]) -> Result<()> {
         Some(arm)
     } else { None };
     cubarium_gpu::wgpu_backend::allow_ray_queries(true);
-    let mut run = Run { out: out.clone(), size: if smoke { (160, 90) } else { (3840, 2160) }, look: free_cam::traced_look(), log: String::new(), t0: Instant::now() };
+    let mut run = Run { out: out.clone(), size: if smoke { (160, 90) } else { (3840, 2160) }, look: free_cam::traced_four_samples(), log: String::new(), t0: Instant::now() };
     if vram_only {
         let size = flag("--size").context(usage)?;
         let (w, h) = size.split_once('x').context(usage)?;

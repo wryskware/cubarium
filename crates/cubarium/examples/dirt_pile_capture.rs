@@ -134,7 +134,7 @@ fn main() -> Result<()> {
         sink.wait_sky(Duration::from_millis(20));
     }
     sink.set_clock(0, 0.0);
-    let look = CoreLook { sun: SunPath::March, ..free_cam::app_look() };
+    let look = CoreLook { sun: SunPath::March, ..CoreLook::four_samples() };
     let centre = [f64::from(p.origin[0]) + f64::from(p.cols) / 2.0, f64::from(p.origin[1]) + 1.0, f64::from(p.origin[2]) + f64::from(p.cols) / 2.0];
     let mid = [(centre[0] + 46.0) / 2.0, centre[1], (centre[2] + 24.0) / 2.0];
     let views: [(&str, [f64; 3], f32, f32, f32, &str); 3] = [

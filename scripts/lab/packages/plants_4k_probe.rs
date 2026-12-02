@@ -82,7 +82,7 @@ fn main() -> Result<()> {
         let (gpu, renderer) = sink.renderer_parts();
         RenderCore::new(gpu, renderer)?
     };
-    let mut look = free_cam::traced_look();
+    let mut look = free_cam::traced_four_samples();
     core.set_presentation_seconds(Some(0.0));
     let (gpu, renderer) = sink.renderer_parts();
     core.sync_meshes(gpu, renderer, sink.cells())?;

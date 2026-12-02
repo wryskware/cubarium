@@ -20,7 +20,7 @@ use std::time::Instant;
 
 use anyhow::{Context, Result};
 use cubarium_gpu::wgpu_backend::TexelProbe;
-use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, CoreLook, CoreTimes, CoreView, Projection, RenderCore, StreamLook, TileBox};
+use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, CoreLook, CoreTimes, CoreView, Projection, RenderCore, TileBox};
 
 use super::super::{SinkTarget, VoxelGpuSink, warm};
 
@@ -30,18 +30,17 @@ pub const FOV_Y_DEG: f32 = 35.0;
 /// (study choice; today's view eases its pan over 0.12 s and its zoom over 0.10 s).
 pub const EASE_S: f32 = 0.10;
 
-/// The app's free-camera look: today's edge rules, and the falling water as RC-STREAM's
-/// soft translucent sheet (C; Wrysk, 2026-10-20: "i guess C is okay. i dont love it though.
-/// might wanna keep the RC-WATER still and put it under a toggle or revisit later"), with
-/// RC-WATER's flat rule (`StreamLook::Flat`, `CoreLook::default()`'s) one toggle away; on
-/// the app's primary and sun ([`CoreLook::app`]: MESH-GLYPHS' mesh at 4x).
+/// The default free-camera picture, including the viewer config's sampling defaults.
 pub fn app_look() -> CoreLook {
-    CoreLook { stream: StreamLook::Sheet, ..CoreLook::app() }
+    let light = crate::voxel::LightConfig::default();
+    let mut look = CoreLook::four_samples();
+    light.apply_antialiasing(&mut look, light.antialiasing, light.taa_render_ratio);
+    look
 }
 
-/// The former app look for hardware-sun comparisons and their software reference.
-pub fn traced_look() -> CoreLook {
-    CoreLook { sun: sun_path(cubarium_voxel::registry::SunShadows::Traced), ..app_look() }
+/// Four samples and the hardware sun for the historical capture fixtures.
+pub fn traced_four_samples() -> CoreLook {
+    CoreLook { sun: sun_path(cubarium_voxel::registry::SunShadows::Traced), ..CoreLook::four_samples() }
 }
 
 pub fn sun_path(choice: cubarium_voxel::registry::SunShadows) -> cubarium_gpu::wgpu_backend::render_core::SunPath {

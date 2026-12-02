@@ -32,7 +32,6 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail, ensure};
 use cubarium::present::srgb_linear;
 use cubarium::sink::GpuTargetKind;
-use cubarium::sink::gpu::voxel::hosted::free_cam;
 use cubarium::sink::gpu::voxel::{VoxelGpuSink, VoxelGpuSinkOptions};
 use cubarium::voxel::fine::read_fvx;
 use cubarium::voxel::project::Projection;
@@ -197,7 +196,7 @@ fn stage(world: &World, flora: &Flora, fauna: &Fauna, models: Vec<Model>, device
     core.set_fine(gpu, renderer, Some(FineScene { models, ..FineScene::default() }))?;
     *device = format!("device: {} (ray queries {}); sun: marched\n", gpu.name, gpu.ray_queries());
     eprint!("{device}");
-    Ok(Stage { sink, core, look: CoreLook { sun: SunPath::March, ..free_cam::app_look() } })
+    Ok(Stage { sink, core, look: CoreLook { sun: SunPath::March, ..CoreLook::four_samples() } })
 }
 
 fn f32s<const N: usize>(v: &Value, key: &str) -> Result<[f32; N]> {

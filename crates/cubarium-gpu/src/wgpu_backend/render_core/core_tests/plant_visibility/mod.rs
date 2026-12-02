@@ -974,7 +974,7 @@ fn census_classifies_real_cell_edges_in_output_pixels() {
 #[test]
 fn indexed_quads_preserve_holes_seams_and_republished_picks() {
     let Some(mut audit) = Audit::new() else { return };
-    let indexed_default = CoreLook::app().indexed_plant_quads;
+    let indexed_default = CoreLook::four_samples().indexed_plant_quads;
     assert!(indexed_default);
     audit.publish(&[stand(wood([20, 8, 10]), 0.0), stand(crown([21, 8, 10]), 0.0)]);
     let mid = parallel(FOCUS, false, 0.125);

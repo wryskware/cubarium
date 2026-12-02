@@ -1188,6 +1188,8 @@ struct Controls {
     /// The fine models' detail a viewer picked ([`Hosted::set_fine_detail`]).
     fine_detail: Option<crate::voxel::FineDetail>,
     sun_shadows: cubarium_voxel::registry::SunShadows,
+    antialiasing: cubarium_voxel::registry::Antialiasing,
+    render_ratio: f32,
     /// How rigged fine animals draw, as a viewer picked ([`Hosted::set_fine_animal_draw`]).
     fine_draw: Option<crate::voxel::FineAnimalDraw>,
     /// MODELS-WORLD: the buildings' settings as the dev menu left them
@@ -1977,9 +1979,10 @@ impl Shared {
     }
 
     /// Resolve the presentation config for the free camera.
-    fn free_look(&self, sun_shadows: cubarium_voxel::registry::SunShadows) -> CoreLook {
-        let mut look = free_cam::app_look();
-        look.sun = free_cam::sun_path(sun_shadows);
+    fn free_look(&self, controls: &Controls) -> CoreLook {
+        let mut look = CoreLook::four_samples();
+        self.cfg.light.apply_antialiasing(&mut look, controls.antialiasing, controls.render_ratio);
+        look.sun = free_cam::sun_path(controls.sun_shadows);
         look.shadow_growth_steps = self.cfg.light.shadow_growth_steps;
         look.shadow_index_pages_per_frame = self.cfg.light.shadow_index_pages_per_frame;
         look.shadow_tile_texels = self.cfg.light.shadow_tile_texels;
@@ -2089,7 +2092,7 @@ impl Shared {
             && let Ok(mut c) = self.controls.lock()
             && c.free.is_none()
         {
-            c.free = Some(FreeState::fresh(self.options.screen, self.free_look(c.sun_shadows)));
+            c.free = Some(FreeState::fresh(self.options.screen, self.free_look(&c)));
         }
         let free_asked = self.controls.lock().is_ok_and(|c| c.free.is_some());
         // The render core's pipelines (RCG-WARM): compiled off the frame path, from when a
@@ -2574,7 +2577,8 @@ impl Shared {
         // VRAM-FIT: a try back up first asks the device for the room it adds.
         st.free_flight.fit.set_schedule(self.cfg.render.fit);
         let gpu = st.sink.gpu.clone();
-        let plan = st.free_flight.fit.plan(fs.size, st.sink.free_plant_supersample(), Instant::now(), |bytes| gpu.room_for(bytes));
+        let plant_samples = if fs.look.temporal.is_some() { 1 } else { st.sink.free_plant_supersample() };
+        let plan = st.free_flight.fit.plan(fs.size, plant_samples, Instant::now(), |bytes| gpu.room_for(bytes));
         self.publish_fit(st);
         let Some(plan) = plan else { return Ok(pace::Try::Idle) };
         if st.free_fit_drawn != Some(plan) {
@@ -3067,6 +3071,8 @@ impl Hosted {
         cfg.render.buildings.models_dir = rooted(&cfg.render.buildings.models_dir);
         cfg.textures_dir = rooted(&cfg.textures_dir);
         let sun_shadows = cfg.light.sun_shadows;
+        let antialiasing = cfg.light.antialiasing;
+        let render_ratio = cfg.light.taa_render_ratio;
         let shared = Arc::new(Shared {
             warm_progress: Progress::default(),
             options,
@@ -3078,7 +3084,7 @@ impl Hosted {
             clock: Mutex::new(Clock::still(0)),
             poses: Default::default(),
             pose_worker: Mutex::new(None),
-            controls: Mutex::new(Controls { plan, view_x: 0, camera: None, highlight: None, motion: None, drawn: None, free: None, particles: None, fine: None, fine_detail: None, sun_shadows, fine_draw: None, buildings: None }),
+            controls: Mutex::new(Controls { plan, view_x: 0, camera: None, highlight: None, motion: None, drawn: None, free: None, particles: None, fine: None, fine_detail: None, sun_shadows, antialiasing, render_ratio, fine_draw: None, buildings: None }),
             pick: Mutex::new(None),
             figures: Mutex::new(None),
             stats: Mutex::new(HostedStats::default()),
@@ -3296,7 +3302,7 @@ impl Hosted {
     pub fn set_free(&self, on: bool) {
         if let Ok(mut c) = self.shared.controls.lock() {
             match (on, &mut c.free) {
-                (true, None) => c.free = Some(FreeState::fresh(self.shared.options.screen, self.shared.free_look(c.sun_shadows))),
+                (true, None) => c.free = Some(FreeState::fresh(self.shared.options.screen, self.shared.free_look(&c))),
                 // A torus world has no fixed view (WRAP-APP), nor any world of a renderer
                 // drawing through the core only (APP-LOCKED-ORTHO): the free camera stays.
                 (false, Some(_)) if self.free_only() => {}
@@ -3639,6 +3645,38 @@ impl Hosted {
         self.shared.bell.ring();
     }
 
+    pub fn set_antialiasing(&self, mode: cubarium_voxel::registry::Antialiasing) {
+        self.change_sampling(Some(mode), None);
+    }
+
+    pub fn set_render_ratio(&self, ratio: f32) {
+        if (1.0..=2.0).contains(&ratio) {
+            self.change_sampling(None, Some(ratio));
+        }
+    }
+
+    // Keep preferences even while the free camera is away. Install both together so a
+    // presenter sees one coherent look, and cut history even after a quick switch back.
+    fn change_sampling(&self, mode: Option<cubarium_voxel::registry::Antialiasing>, ratio: Option<f32>) {
+        let mut c = self.shared.controls.lock().unwrap_or_else(|e| e.into_inner());
+        let mode = mode.unwrap_or(c.antialiasing);
+        let ratio = ratio.unwrap_or(c.render_ratio);
+        let changed = (mode, ratio) != (c.antialiasing, c.render_ratio);
+        c.antialiasing = mode;
+        c.render_ratio = ratio;
+        if let Some(free) = &mut c.free {
+            self.shared.cfg.light.apply_antialiasing(&mut free.look, mode, ratio);
+            if changed { free.look.camera_epoch = free.look.camera_epoch.wrapping_add(1); }
+        }
+        drop(c);
+        self.shared.bell.ring();
+    }
+
+    pub fn sampling(&self) -> (cubarium_voxel::registry::Antialiasing, f32) {
+        let c = self.shared.controls.lock().unwrap_or_else(|e| e.into_inner());
+        (c.antialiasing, c.render_ratio)
+    }
+
     pub fn sun_shadows(&self) -> cubarium_voxel::registry::SunShadows {
         self.shared.controls.lock().unwrap_or_else(|e| e.into_inner()).sun_shadows
     }
@@ -3672,7 +3710,7 @@ impl Hosted {
         self.with_free(|fs| f(&mut fs.look));
     }
 
-    /// Enable the development resolve with this desktop config's temporal controls.
+    /// Select temporal sampling using the desktop config's render ratio and history controls.
     pub fn free_enable_temporal(&self) {
         self.free_edit_look(|look| self.shared.cfg.light.apply_temporal(look));
     }

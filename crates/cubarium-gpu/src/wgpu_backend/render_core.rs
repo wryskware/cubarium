@@ -115,7 +115,7 @@ pub enum Primary {
     /// each distinct face texel shaded once and the pixel their coverage-weighted mean. The
     /// terrain and (MESH-GLYPHS) the volume's stamped cells, each sample of a stamped cell's
     /// face kept where its glyph is opaque, as the ray's walk stops. The water's surfaces are
-    /// rastered at the same samples (WATER-RASTER). The app's pick ([`CoreLook::app`]).
+    /// rastered at the same samples (WATER-RASTER).
     Mesh { samples: u32 },
 }
 
@@ -311,11 +311,8 @@ impl StreamLook {
 }
 
 impl CoreLook {
-    /// What the app's free camera draws with (MESH-GLYPHS, `design/render-architecture-2026-10-20.md`
-    /// §1.1): the default look on the mesh primary at 4x ([`MESH_4X`]). The ray primary stays
-    /// one switch away (`primary: Primary::Ray`) and is the reference for tests and captures,
-    /// which keep [`CoreLook::default`].
-    pub fn app() -> Self {
+    /// Full-size four-sample free camera with the filtered cached sun.
+    pub fn four_samples() -> Self {
         Self {
             primary: MESH_4X,
             sun: SunPath::FILTERED_MAP,
@@ -834,6 +831,7 @@ pub struct RenderCore {
     brick_timing: super::timing::Timing,
     prev_view_proj: Option<Mat4>,
     temporal_pipes: temporal::Pipelines,
+    fit_plant_cap: Option<u32>,
     temporal: Option<temporal::Resolve>,
     /// IMAGE-AA: the filter's targets at the output size, while one is on.
     image_aa_pipes: image_aa::Pipelines,
@@ -1754,6 +1752,7 @@ impl RenderCore {
             brick_timing: super::timing::Timing::default(),
             prev_view_proj: None,
             temporal_pipes,
+            fit_plant_cap: None,
             temporal: None,
             image_aa_pipes,
             image_aa: None,
@@ -2890,7 +2889,7 @@ impl RenderCore {
     /// (`None`: as configured; `Some(1)` is the plants without supersampling, their edges
     /// stepped at the picture's pixels). A change drops the plant targets.
     pub fn cap_plant_supersample(&mut self, cap: Option<u32>) {
-        self.life.cap_plant_aa(cap);
+        self.fit_plant_cap = cap;
     }
 
     /// The plants' supersample drawn, and as configured.
@@ -3051,6 +3050,7 @@ impl RenderCore {
         timing: Option<&super::timing::Frame>,
     ) -> Result<()> {
         let look = self.ready_look(look);
+        self.life.cap_plant_aa(if look.temporal.is_some() { Some(1) } else { self.fit_plant_cap });
         self.scene_draws = 0;
         // TAA-2: the plan view keeps today's single centred draw (its passes read the surface).
         let Some(settings) = look.temporal.filter(|_| look.plan.amount <= 0.0) else {

@@ -817,6 +817,7 @@ pub struct LightConfig {
     /// Share each body cube’s top-centre sun answer across its fragments in the free camera.
     pub figure_sun_per_cube: bool,
     pub sun_shadows: cubarium_voxel::registry::SunShadows,
+    pub antialiasing: cubarium_voxel::registry::Antialiasing,
     pub shadow_growth_steps: u32,
     pub shadow_index_pages_per_frame: u32,
     pub shadow_tile_texels: u32,
@@ -1067,13 +1068,33 @@ pub enum DaySky {
 }
 
 impl LightConfig {
-    /// Opt-in single-sample temporal resolve for development tools.
+    /// Apply the viewer's choice without disturbing water, shadows or other look overrides.
+    pub fn apply_antialiasing(&self, look: &mut cubarium_gpu::wgpu_backend::render_core::CoreLook,
+        mode: cubarium_voxel::registry::Antialiasing, ratio: f32) {
+        match mode {
+            cubarium_voxel::registry::Antialiasing::Smooth => {
+                self.apply_temporal_at(look, ratio);
+            }
+            cubarium_voxel::registry::Antialiasing::FourSamples => {
+                let four = cubarium_gpu::wgpu_backend::render_core::CoreLook::four_samples();
+                look.primary = four.primary;
+                look.aa = four.aa;
+                look.temporal = None;
+            }
+        }
+    }
+
+    /// Single-sample temporal resolve using this config's history controls.
     pub fn apply_temporal(&self, look: &mut cubarium_gpu::wgpu_backend::render_core::CoreLook) {
+        self.apply_temporal_at(look, self.taa_render_ratio);
+    }
+
+    fn apply_temporal_at(&self, look: &mut cubarium_gpu::wgpu_backend::render_core::CoreLook, ratio: f32) {
         use cubarium_gpu::wgpu_backend::render_core::{temporal::Settings, Antialias, Primary};
         look.primary = Primary::Mesh { samples: 1 };
         look.aa = Antialias::None;
         look.temporal = Some(Settings {
-            render_ratio: self.taa_render_ratio,
+            render_ratio: ratio,
             period: self.taa_period,
             still_frames: self.taa_still_frames,
             move_frames: self.taa_move_frames,
@@ -1105,6 +1126,7 @@ impl Default for LightConfig {
             shade_cap_plants_under_px: cubarium_voxel::registry::ShadeCapConfig::default().shade_cap_plants_under_px,
             figure_sun_per_cube: cubarium_voxel::registry::ShadeCapConfig::default().figure_sun_per_cube,
             sun_shadows: cubarium_voxel::registry::SunShadows::default(),
+            antialiasing: cubarium_voxel::registry::Antialiasing::default(),
             shadow_growth_steps: cubarium_voxel::registry::ShadeCapConfig::default().shadow_growth_steps,
             shadow_index_pages_per_frame: cubarium_voxel::registry::ShadeCapConfig::default().shadow_index_pages_per_frame,
             shadow_tile_texels: cubarium_voxel::registry::ShadeCapConfig::default().shadow_tile_texels,

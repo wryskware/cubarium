@@ -125,7 +125,7 @@ fn terrain(c: &Config) -> World {
 
 /// The app's look on the march (the hardware sun is RTX-APP's own tests').
 fn look() -> CoreLook {
-    CoreLook { sun: SunPath::March, ..free_cam::app_look() }
+    CoreLook { sun: SunPath::March, ..CoreLook::four_samples() }
 }
 
 fn grab(rows: cubarium_gpu::wgpu_backend::ReadbackRows<'_>) -> Vec<u8> {
@@ -373,7 +373,7 @@ fn test_host_the_shared_device_goes_with_the_last_test_host() {
 /// A hosted renderer on a small lit presentation config of its own, that lets the shared
 /// device go when dropped ([`TestHost`]).
 pub(super) fn host(name: &str) -> TestHost {
-    host_configured(name, "")
+    host_configured(name, "antialiasing = 'four_samples'")
 }
 
 fn host_configured(name: &str, light_fields: &str) -> TestHost {

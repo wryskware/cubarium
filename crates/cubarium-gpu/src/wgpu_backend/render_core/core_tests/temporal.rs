@@ -26,7 +26,7 @@ fn temporal_history_restarts_as_the_default_map_finishes_warming() {
     core.sync_meshes(&rig.gpu, &rig.r, &scene.cells).unwrap();
     core.set_counting(&rig.gpu, true);
     let look = CoreLook {
-        primary: Primary::Mesh { samples: 1 }, temporal: Some(SETTINGS), ..CoreLook::app()
+        primary: Primary::Mesh { samples: 1 }, temporal: Some(SETTINGS), ..CoreLook::four_samples()
     };
     let view = CoreCamera::perspective([18., 3., 10.], 21., 37., 47., 28.).view(PIC);
     assert_eq!(core.ready_look(look).sun, SunPath::HardwarePlantMarch);
