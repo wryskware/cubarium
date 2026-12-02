@@ -86,6 +86,7 @@ var autoload := true
 var start_new := false
 var launch_antialiasing := ""
 var launch_render_scale := 0
+var launch_vine_fine: Variant = null
 var launch_sun_shadows := ""
 var screensaver := false
 ## The screensaver's save: "" for the one Continue opens, a slot name, or a save folder's path.
@@ -218,6 +219,10 @@ func _ready() -> void:
 		world_view.set_render_scale(launch_render_scale)
 	elif settings.has_section_key("view", "render_scale"):
 		world_view.set_render_scale(settings.get_value("view", "render_scale"))
+	if launch_vine_fine != null:
+		world_view.set_vine_fine(bool(launch_vine_fine))
+	elif settings.has_section_key("view", "vine_fine"):
+		world_view.set_vine_fine(settings.get_value("view", "vine_fine"))
 	if launch_sun_shadows != "":
 		world_view.set_sun_shadows(launch_sun_shadows)
 	elif settings.has_section_key("view", "sun_shadows"):
@@ -266,6 +271,11 @@ func _read_args() -> void:
 					launch_render_scale = args[i + 1].to_int()
 				else:
 					push_error("--render-scale takes 100, 67 or 50")
+			"--vine-fine":
+				if i + 1 < args.size() and args[i + 1] in ["on", "off"]:
+					launch_vine_fine = args[i + 1] == "on"
+				else:
+					push_error("--vine-fine takes on or off")
 			"--sun-shadows":
 				if i + 1 < args.size() and args[i + 1] in ["map", "traced"]:
 					launch_sun_shadows = args[i + 1]
@@ -419,6 +429,7 @@ func _build_ui() -> void:
 	settings_page.fine_detail_changed.connect(_on_fine_detail_changed)
 	settings_page.antialiasing_changed.connect(_on_antialiasing_changed)
 	settings_page.render_scale_changed.connect(_on_render_scale_changed)
+	settings_page.vine_fine_changed.connect(_on_vine_fine_changed)
 	settings_page.sun_shadows_changed.connect(_on_sun_shadows_changed)
 	settings_page.fine_draw_changed.connect(_on_fine_draw_changed)
 	settings_page.fixed_camera_changed.connect(_on_fixed_camera_changed)
@@ -1184,6 +1195,16 @@ func current_render_scale() -> int:
 func _on_render_scale_changed(choice: int) -> void:
 	world_view.set_render_scale(choice)
 	settings.set_value("view", "render_scale", choice)
+	settings.save(settings_path)
+
+
+func current_vine_fine() -> bool:
+	return world_view.vine_fine() if world_view.has_method("vine_fine") else true
+
+
+func _on_vine_fine_changed(enabled: bool) -> void:
+	world_view.set_vine_fine(enabled)
+	settings.set_value("view", "vine_fine", enabled)
 	settings.save(settings_path)
 
 

@@ -138,6 +138,7 @@ pub(super) struct Feed {
     effects: crate::voxel::effects::Effects,
     // Only the CPU-packed fallback transports its animal state here.
     packed_animals: Option<(FigureModels, Vec<super::FineAnimal>)>,
+    vine_source: Option<Arc<crate::voxel::vine_fine::live::Source>>,
     fine_bloomcrowns: Vec<u64>,
     /// RF-SWITCH 4b: a fed pack's fine bloomcrowns as instances ([`Packer::fed_plants`]).
     fed_plants: Option<Vec<plants::PlantSlot>>,
@@ -1118,6 +1119,7 @@ impl PackSide {
     pub(super) fn feed_meshes(&mut self, snap: &mut PackSnapshot, p: &mut Prepared, ctx: &PrepCtx) {
         let (Some(enc), Some(lists)) = (self.encoder.as_deref(), p.lists.as_deref()) else { return };
         let (view, _, _) = snap.scene_views();
+        p.feed.vine_source = enc.vine_detail.source.clone();
         if self.fed() {
             // STEP3-ENCODE: the fine bloomcrowns as the encoder keeps them (by the stands each
             // version moved), not a scan of every stand.
@@ -1550,6 +1552,7 @@ impl Packer {
             plants: self.plants.as_ref().map(|t| t.presenter_copy()),
             effects: self.effects.presenter_copy(),
             packed_animals: packed_animals.then(|| (self.figure_models.clone(), self.fine_animals.clone())),
+            vine_source: self.vine_source.clone(),
             fine_bloomcrowns: self.fine_bloomcrowns.clone(),
             fed_plants: self.fed_plants.clone(),
             style_overflow: self.style_overflow,
@@ -1607,6 +1610,7 @@ impl Packer {
             self.figure_models = models;
             self.fine_animals = fine;
         }
+        self.vine_source = f.vine_source;
         self.fine_bloomcrowns = f.fine_bloomcrowns;
         self.fed_plants = f.fed_plants;
         self.style_overflow = f.style_overflow;
@@ -1685,6 +1689,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
     /// packs one.
     pub(super) fn split_fed(&mut self, generation: u64, encoder: super::encode::Encoder, now: f64, mesh: MeshPrep) -> PackSide {
         self.packer.fine_bloomcrowns.clear();
+        self.packer.vine_source = encoder.vine_detail.source.clone();
         self.packer.fine_bloomcrowns.extend_from_slice(encoder.fine_bloomcrowns());
         self.packer.fed_plants = Some(encoder.fine_plants(&self.packer.fine_bloomcrowns));
         let mut side = self.split_with(generation, true);
@@ -1958,6 +1963,7 @@ impl Packer {
             plants: None,
             effects: Default::default(),
             packed_animals: None,
+            vine_source: None,
             fine_bloomcrowns: Vec::new(),
             fed_plants: None,
             style_overflow: 0,

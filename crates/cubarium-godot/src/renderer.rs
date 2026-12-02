@@ -872,6 +872,14 @@ impl WorldRenderer {
     }
 
     #[func]
+    fn set_vine_fine(&self, enabled: bool) {
+        if let Some(h) = &self.hosted { h.set_vine_fine(enabled); }
+    }
+
+    #[func]
+    fn vine_fine(&self) -> bool { self.hosted.as_ref().is_none_or(|h| h.vine_fine()) }
+
+    #[func]
     fn set_sun_shadows(&self, choice: GString) {
         if let Some(host) = &self.hosted && let Ok(choice) = choice.to_string().parse() {
             host.set_sun_shadows(choice);

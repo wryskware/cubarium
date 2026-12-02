@@ -8476,7 +8476,11 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `light.taa_render_ratio` | 1.5 | ratio | [1, 2] | Output pixels per scene pixel along each axis in the temporal resolve (1 native) |
 | `light.taa_still_frames` | 64.0 | frames | [0, inf) | History length on an unchanged camera once a jitter cycle is in |
 | `light.taa_zoom_limit` | 1.5 | ratio | [0, inf) | History tap magnification (old footprint over new) past which it is dropped |
+| `light.vine_fine_bytes` | 8388608 | bytes | [0, inf) | Maximum resident bytes of packed vine faces, shared across copies. |
+| `light.vine_fine_quads` | 500000 | quads | [0, inf) | Maximum submitted vine quads per frame, including visible copies and fades. |
+| `light.vine_fine_workers` | 4 | threads | [0, inf) | Maximum background vine bakers (1–8, up to half the available CPUs). |
 | `light.one_light_anchor` | "face" | mode (face, texel) | (-inf, inf) | one light: the texel whose light a pixel takes on its most-covered sun-facing face: its central texel (face) or the texel under the pixel's centre (texel) |
+| `light.vine_fine` | true | bool | [0, 1] | Draw sub-voxel latticevine in the free camera. |
 | `light.antialiasing` | "smooth" | mode (smooth, four_samples) | (-inf, inf) | free camera: temporal resolve at the selected render scale or four samples at full size |
 | `light.sun_shadows` | "map" | mode (map, traced) | (-inf, inf) | direct sun: filtered cached shadow map or traced shadows (software march without ray queries) |
 | `light.shadow_hold_tiles` | true | bool | [0, 1] | true keeps a dirty cached plant tile's last depths until repaint. False clears the tile at once and leaves a hole until repaint |

@@ -21,6 +21,7 @@ use crate::wgpu_backend::Gpu;
 
 mod plant_dispatch;
 mod temporal;
+mod vine_detail;
 mod image_aa;
 mod taa_independent;
 mod plant_face_coverage;

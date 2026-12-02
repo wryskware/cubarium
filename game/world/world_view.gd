@@ -241,6 +241,7 @@ var fine_detail_override := ""
 var fine_draw_override := ""
 var antialiasing_override := ""
 var render_scale_override := 0
+var vine_fine_override: Variant = null
 var sun_shadows_override := ""
 var frame_generation := -1
 var frame_tick := -1
@@ -811,6 +812,16 @@ func render_scale() -> int:
 	if render_scale_override != 0:
 		return render_scale_override
 	return renderer.render_scale() if renderer != null else 67
+func set_vine_fine(enabled: bool) -> void:
+	vine_fine_override = enabled
+	if renderer != null:
+		renderer.set_vine_fine(enabled)
+
+
+func vine_fine() -> bool:
+	if vine_fine_override != null:
+		return bool(vine_fine_override)
+	return renderer.vine_fine() if renderer != null else true
 
 
 func set_sun_shadows(choice: String) -> void:
@@ -1233,6 +1244,8 @@ func _begin() -> void:
 			renderer.set_antialiasing(antialiasing_override)
 		if render_scale_override != 0:
 			renderer.set_render_scale(render_scale_override)
+		if vine_fine_override != null:
+			renderer.set_vine_fine(bool(vine_fine_override))
 		if sun_shadows_override != "":
 			renderer.set_sun_shadows(sun_shadows_override)
 		if fine_draw_override != "":

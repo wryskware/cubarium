@@ -547,6 +547,62 @@ fn vine_figure_occlusion(base: CoreLook) {
     rig.no_errors();
 }
 
+/// A figure passes across a fine vine quad with open air behind both. The
+/// uncovered reference proves that supporting rock cannot satisfy the depth test.
+#[test]
+fn animal_crosses_fine_vine_depth_in_both_directions() {
+    use crate::voxel::{PART_CROWN_HEART, ROLE_VINE_MARK};
+    use crate::wgpu_backend::render_core::vine::CopyDraw;
+    let Some(mut rig) = life_rig(false) else { return };
+    one_cell_model(&mut rig);
+    let mut scene = Scene::empty();
+    scene.part(11, 5, 6, PART_CROWN_HEART);
+    let blue = [0.1, 0.2, 0.7];
+    rig.load_style(&scene, VoxelStyle::new(blue, blue, blue).with_role(ROLE_VINE_MARK));
+    let mut core = rig.core();
+    core.sync_meshes(&rig.gpu, &rig.r, &scene.cells).unwrap();
+    let view = CoreCamera::orthographic([11.5,5.5,6.5], 0., 0., 4.).view(PIC);
+    let fine = || CopyDraw {
+        origin: [8,0,0], lap: (0,0), ranges: None, weight_b: 0.,
+        layers: [Some(std::sync::Arc::new(vec![[26 | 42 << 6 | 52 << 12 | 2 << 21 | 2 << 23, 0]])), None],
+    };
+    for samples in [1,4] {
+        let look = CoreLook { primary: Primary::Mesh { samples }, water: false, haze: false,
+            stamped: true, ..life() };
+        rig.r.set_figures(FigureFrame::default());
+        core.set_vine_draws(&rig.gpu, vec![fine()]).unwrap();
+        core.set_counting(&rig.gpu, true);
+        let wall = rig.shot(&mut core, &view, look);
+        assert!(core.work_counts(&rig.gpu).unwrap().fine_vine_pixels > 0);
+        let covered: Vec<_> = (0..wall.surface.len()).filter(|&p|
+            kind(wall.surface[p]) == 2 && wall.surface[p][0] == cell(11,5,6)).collect();
+        assert!(covered.len() > 4);
+        for (z, expected) in [(5., 3), (8., 2), (5., 3)] {
+            rig.r.set_figures(FigureFrame {
+                figures: vec![figure(7, tile([11.5, 5.0, z], 0), None, 0.)],
+                palette: palette(&[[0.7,0.1,0.03]]), ..Default::default()
+            });
+            let draw = rig.shot(&mut core, &view, look);
+            assert!(covered.iter().all(|&p| kind(draw.surface[p]) == expected),
+                "figure at z={z}, samples={samples}");
+        }
+        // Leave the old mesh installed while removing the plain mark. The same
+        // rear figure now shows through its old pixels on this very draw.
+        rig.r.set_figures(FigureFrame {
+            figures: vec![figure(7, tile([11.5, 5.0, 8.], 0), None, 0.)],
+            palette: palette(&[[0.7,0.1,0.03]]), ..Default::default()
+        });
+        rig.load_style(&Scene::empty(), VoxelStyle::new(blue,blue,blue).with_role(ROLE_VINE_MARK));
+        core.sync_meshes(&rig.gpu, &rig.r, &Scene::empty().cells).unwrap();
+        let gone = rig.shot(&mut core, &view, look);
+        assert_eq!(core.work_counts(&rig.gpu).unwrap().fine_vine_pixels, 0);
+        assert!(covered.iter().all(|&p| kind(gone.surface[p]) == 3));
+        rig.load_style(&scene, VoxelStyle::new(blue,blue,blue).with_role(ROLE_VINE_MARK));
+        core.sync_meshes(&rig.gpu, &rig.r, &scene.cells).unwrap();
+    }
+    rig.no_errors();
+}
+
 /// The final colour (rgba16f, linear, before the sky passes), a pixel at a time.
 fn final_colour(gpu: &Gpu, core: &RenderCore) -> Vec<[f32; 4]> {
     let f16 = |b: u16| -> f32 {
@@ -1419,6 +1475,55 @@ fn the_render_scale_changes_no_fine_level_and_the_figure_still_picks() {
         assert!((pick.ideal - 1.25).abs() < 0.02, "{name}: ideal level {} (1.25 asked)", pick.ideal);
         assert_eq!((pick.model, pick.level), (0, 1), "{name}: {pick:?}");
         assert_eq!((kind(hit), hit[0]), (3, 0), "{name}: the centre pixel names the figure");
+    }
+    rig.no_errors();
+}
+
+#[test]
+fn brick_edge_spur_uses_its_source_pick_and_its_own_depth() {
+    use crate::voxel::{PART_CROWN_HEART, ROLE_VINE_MARK};
+    use crate::wgpu_backend::render_core::vine::CopyDraw;
+    let Some(mut rig) = life_rig(false) else { return };
+    one_cell_model(&mut rig);
+    let mut scene = Scene::empty();
+    scene.part(7, 5, 6, PART_CROWN_HEART);
+    let blue = [0.1, 0.2, 0.7];
+    let style = VoxelStyle::new(blue, blue, blue).with_role(ROLE_VINE_MARK);
+    rig.load_style(&scene, style);
+    let mut core = rig.core();
+    core.sync_meshes(&rig.gpu, &rig.r, &scene.cells).unwrap();
+    // The spur's quarter-cell front is at z=6.5, just across the x=8 brick edge.
+    // Its signed three-bit x offset points one cell left to the plain source.
+    let front = 42 << 6 | 52 << 12 | 1 << 21;
+    core.set_vine_draws(&rig.gpu, vec![CopyDraw {
+        origin: [8, 0, 0], lap: (0, 0), ranges: None, weight_b: 0.,
+        layers: [Some(std::sync::Arc::new(vec![[front, 7]])), None],
+    }]).unwrap();
+    let view = CoreCamera::orthographic([8.125, 5.375, 6.5], 0., 0., 2.).view(PIC);
+    let centre = (PIC.0 * (PIC.1 / 2) + PIC.0 / 2) as usize;
+    for samples in [1, 4] {
+        let look = CoreLook { primary: Primary::Mesh { samples }, water: false, haze: false,
+            stamped: true, ..life() };
+        // The animal's front is z - 0.5. Both positions put it inside the
+        // spill voxel, on opposite sides of the spur's actual depth plane.
+        for (z, expected) in [(6.875, 3), (7.125, 2)] {
+            rig.r.set_figures(FigureFrame {
+                figures: vec![figure(7, tile([8.125, 5., z], 0), None, 0.)],
+                palette: palette(&[[0.7, 0.1, 0.03]]), ..Default::default()
+            });
+            let hit = rig.shot(&mut core, &view, look).surface[centre];
+            assert_eq!(kind(hit), expected, "z={z}, samples={samples}");
+            if expected == 2 {
+                assert_eq!(hit[0], cell(7, 5, 6), "spur must pick its source");
+            }
+        }
+        let empty = Scene::empty();
+        rig.load_style(&empty, style);
+        core.sync_meshes(&rig.gpu, &rig.r, &empty.cells).unwrap();
+        assert_eq!(kind(rig.shot(&mut core, &view, look).surface[centre]), 3,
+            "removing the source exposes the rear animal on this draw");
+        rig.load_style(&scene, style);
+        core.sync_meshes(&rig.gpu, &rig.r, &scene.cells).unwrap();
     }
     rig.no_errors();
 }

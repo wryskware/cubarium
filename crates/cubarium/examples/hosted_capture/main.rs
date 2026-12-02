@@ -54,6 +54,7 @@ use cubarium_voxel::World;
 use cubarium_voxel_fauna::Fauna;
 use cubarium_voxel_flora::{Flora, Species};
 use live::{Live, Shot};
+mod vine_wall;
 use serde_json::json;
 
 #[derive(Parser)]
@@ -112,6 +113,23 @@ struct Args {
     antialiasing: Option<cubarium_voxel::registry::Antialiasing>,
     #[arg(long, value_parser = ["100", "67", "50"])]
     render_scale: Option<String>,
+    /// Wait for the visible vine bricks and record their actual submitted work.
+    #[arg(long, value_parser = ["on","off"])]
+    vine_fine: Option<String>,
+    /// Capture the single-sample path with the configured temporal resolve.
+    #[arg(long)]
+    taa: bool,
+    /// Record the wall at rest while enabling detail from an empty cache (seconds).
+    #[arg(long, default_value_t = 0.)]
+    vine_fill: f64,
+    /// Start a shower and advance the save before freezing the still pair.
+    #[arg(long)]
+    shower_still: bool,
+    #[arg(long)]
+    indexed_plant_quads: bool,
+    /// Advance the world during the orbit.
+    #[arg(long)]
+    orbit_live: bool,
     /// Compare the standard body-cube sun with the software reference or the per-cube trial.
     #[arg(long, value_enum)]
     figure_sun: Option<live::FigureSunArg>,
@@ -190,6 +208,9 @@ fn shots(args: &Args, world: &World, flora: &Flora) -> Result<BTreeMap<String, S
         // No roofed glowcaps: the forest, at the cave's framing.
         ("cave".to_string(), Shot { focus: cave.unwrap_or(forest), yaw_deg: 30.0, pitch_deg: 15.0, across: 32.0, perspective: true }),
     ]);
+    if args.cameras.iter().any(|n| n == "wall") || args.orbit_camera == "wall" {
+        if let Some(s) = vine_wall::shot(world,flora) { all.insert("wall".into(),s); }
+    }
     if let Some(path) = &args.camera_file {
         all.extend(serde_json::from_reader::<_, BTreeMap<String, Shot>>(std::fs::File::open(path)?)?);
     }
@@ -408,6 +429,20 @@ fn png(path: &Path, f: &cubarium::sink::gpu::voxel::hosted::HostedFrame) -> Resu
     cubarium_gpu::target::write_png(path, f.width, f.height, &f.rgba)
 }
 
+fn wait_for_vines(live: &mut Live, detail: bool, camera: &str) -> Result<cubarium::voxel::vine_fine::draw::Counts> {
+    let deadline = Instant::now() + Duration::from_secs(140);
+    loop {
+        if let Some((n, c)) = live.host.vine_counts()
+            && (!detail || n > 0) && c.waiting == 0 && c.fading == 0 {
+            return Ok(c);
+        }
+        if let Some(e) = live.host.error() { bail!("{e}"); }
+        ensure!(Instant::now() < deadline, "vine wall did not finish at {camera}: {:?}", live.host.vine_counts());
+        live.drain();
+        std::thread::sleep(Duration::from_millis(4));
+    }
+}
+
 /// `seconds` of real time at `fps`: the newest frame drawn in each slot (a slot no frame
 /// fell in repeats the one before, the first the picture already up), `during(elapsed)`
 /// called between frames.
@@ -415,6 +450,7 @@ fn record(live: &mut Live, dir: &Path, seconds: f64, fps: u32, mut during: impl 
     std::fs::create_dir_all(dir)?;
     let slots = (seconds * f64::from(fps)).round().max(1.0) as usize;
     let mut kept: Vec<Option<cubarium::sink::gpu::voxel::hosted::HostedFrame>> = (0..slots).map(|_| None).collect();
+    let mut last = live.latest.clone();
     let start = Instant::now();
     loop {
         let e = start.elapsed().as_secs_f64();
@@ -432,7 +468,6 @@ fn record(live: &mut Live, dir: &Path, seconds: f64, fps: u32, mut during: impl 
         std::thread::sleep(Duration::from_millis(1));
     }
     // A slot before the clip's first new frame shows the picture already up.
-    let mut last = live.latest.clone();
     let mut drawn = 0;
     for (i, slot) in kept.into_iter().enumerate() {
         if slot.is_some() {
@@ -562,7 +597,10 @@ fn main() -> Result<()> {
     if let Some(scale) = &args.render_scale {
         live.host.set_render_ratio(match scale.as_str() { "100" => 1., "50" => 2., _ => 1.5 });
     }
+    if let Some(v) = &args.vine_fine { live.host.set_vine_fine(v == "on"); }
     if let Some(choice) = args.sun_shadows { live.host.set_sun_shadows(choice); }
+    if args.taa { live.host.free_enable_temporal(); }
+    if args.indexed_plant_quads { live.host.free_edit_look(|look| look.indexed_plant_quads = true); }
     if let Some(mode) = args.figure_sun {
         mode.apply(&live);
     }
@@ -573,6 +611,15 @@ fn main() -> Result<()> {
     let frames = live.run_for(args.settle)?;
     eprintln!("hosted_capture: {frames} settle frames; generation {}", live.generation);
     ensure!(live.generation > 0, "no free frame of the world in the settle time");
+    let mut weather_mode = None;
+    if args.shower_still {
+        live.session.console("weather shower");
+        live.pause_at(Some(at + 40), Duration::from_secs(30))?;
+        let world = live.copy_world(Duration::from_secs(10))?.0;
+        let mode = world.weather().mode();
+        ensure!(mode == cubarium_voxel::weather::RainMode::Shower, "shower still has weather {mode:?}");
+        weather_mode = Some(format!("{mode:?}"));
+    }
     let mut shown = BTreeMap::new();
     if args.start {
         let f = live.settled(Duration::from_millis(800), Duration::from_millis(500), Duration::from_secs(8))?;
@@ -582,9 +629,69 @@ fn main() -> Result<()> {
         shown.insert("start".to_string(), json!({"shown": format!("{:?}", live.host.free_shown_camera()), "tick": f.tick, "generation": f.generation}));
     }
     for name in &args.cameras {
+        let detail = args.vine_fine.as_deref() == Some("on");
+        if detail { live.host.set_vine_fine(false); }
         let cam = chosen[name].camera(size);
         live.aim(&cam)?;
-        let f = live.settled(Duration::from_millis(800), Duration::from_millis(500), Duration::from_secs(8))?;
+        let mut f = live.settled(Duration::from_millis(800), Duration::from_millis(500), Duration::from_secs(8))?;
+        let mut vine = json!(null);
+        if args.vine_fine.is_some() {
+            if detail {
+                ensure!(live.host.vine_counts().is_some_and(|(n,_)| n == 0), "could not clear the prior vine camera");
+                live.host.set_vine_fine(true);
+            }
+            let counts = wait_for_vines(&mut live, detail, name)?;
+            // Lock the same installed presenter through count, draw and readback. A free
+            // handoff can still contain the preceding frame when the last bake completes.
+            let (rgba, stats, reference) = live.host.with_frozen_free_frame(|gpu,r,core,look| {
+                use cubarium_gpu::wgpu_backend::render_core::SunPath;
+                core.set_counting(gpu,true);
+                core.set_fine_clock(0.);
+                core.set_presentation_seconds(Some(0.));
+                core.reset_water_weather();
+                let view = cam.view(size);
+                let render = |core: &mut cubarium_gpu::wgpu_backend::render_core::RenderCore| -> Result<Vec<u8>> {
+                    core.reset_history();
+                    let phases = look.temporal.map_or(1, |settings| 2 * settings.phases());
+                    let mut rgba = Vec::new();
+                    for _ in 0..phases { rgba = core.render(gpu,r,&view,look,size)?.0; }
+                    Ok(rgba)
+                };
+                let rgba = render(core)?;
+                let n = core.work_counts(gpu)?;
+                let tones = core.submitted_vine_cells();
+                let visible = core.visible_vine_pixels(gpu,r,&view,look,size)?;
+                let cached = matches!(look.sun, SunPath::Cached { .. });
+                if let Some(sun) = args.sun_shadows {
+                    use cubarium_voxel::registry::SunShadows;
+                    ensure!(match sun {
+                        SunShadows::Map => cached && !core.shadow_work_pending(),
+                        SunShadows::Traced => !cached && core.hardware_sun_drawn(),
+                    }, "requested sun unavailable at {name}");
+                }
+                ensure!(!args.taa || look.temporal.is_some(), "unexpected temporal setting at {name}");
+                let stats = json!({"frames_to_ready":counts.first_ready_frame, "counts":counts,
+                    "plain_pixels":n.vine_pixels, "fine_pixels":n.fine_vine_pixels,
+                    "visible_fine_pick_pixels":visible, "sun":format!("{:?}",look.sun),
+                    "adapter":gpu.name,"weather":weather_mode,"submitted_exposed_cells_by_level_and_tone":tones,"indexed_plant_quads":look.indexed_plant_quads,"sun_direction":r.sun_direction(),"primary":format!("{:?}",look.primary),"temporal":look.temporal.is_some()});
+                let reference = if detail {
+                    core.set_vine_draws(gpu,Vec::new()).map_err(|f| anyhow::anyhow!("{f}"))?;
+                    let plain = render(core)?;
+                    Some((plain,core.work_counts(gpu)?.vine_pixels))
+                } else { None };
+                Ok((rgba,stats,reference))
+            })?;
+            f.rgba = rgba;
+            vine = stats;
+            if let Some((plain,pixels)) = reference {
+                let dir = out.join(name);
+                std::fs::create_dir_all(&dir)?;
+                cubarium_gpu::target::write_png(&dir.join("plain.png"), size.0,size.1,&plain)?;
+                vine["plain_reference_pixels"] = json!(pixels);
+            }
+            std::fs::create_dir_all(out)?;
+            std::fs::write(out.join(format!("{name}-counts.json")),serde_json::to_vec_pretty(&vine)?)?;
+        }
         let dir = out.join(name);
         std::fs::create_dir_all(&dir)?;
         if args.fine {
@@ -595,7 +702,7 @@ fn main() -> Result<()> {
             })?;
         }
         png(&dir.join("000000.png"), &f)?;
-        shown.insert(name.clone(), json!({"asked": format!("{cam:?}"), "shown": format!("{:?}", live.host.free_shown_camera()), "tick": f.tick, "generation": f.generation}));
+        shown.insert(name.clone(), json!({"vine":vine,"asked": format!("{cam:?}"), "shown": format!("{:?}", live.host.free_shown_camera()), "tick": f.tick, "generation": f.generation}));
     }
     for arm in &args.sampling {
         let (mode, ratio, by_render) = match arm.as_str() {
@@ -645,11 +752,36 @@ fn main() -> Result<()> {
         }
     }
     let mut clips = BTreeMap::new();
+    if args.vine_fill > 0. {
+        let cam = chosen[&args.orbit_camera].camera(size);
+        live.host.set_vine_fine(false);
+        live.aim(&cam)?;
+        live.settled(Duration::from_millis(800), Duration::from_millis(500), Duration::from_secs(8))?;
+        ensure!(live.host.vine_counts().is_some_and(|(n,_)| n == 0), "cache did not clear");
+        let before = live.clock().map(|c| c.tick);
+        live.session.console("speed 1");
+        live.session.console("p off");
+        let mut started = false;
+        let drawn = record(&mut live, &out.join("fill"), args.vine_fill, args.fps, |l,_| {
+            if !started {
+                l.host.set_vine_fine(args.vine_fine.as_deref() == Some("on"));
+                started = true;
+            }
+        })?;
+        live.session.console("p on");
+        clips.insert("fill".into(), json!({"frames_drawn":drawn, "ticks":[before,live.clock().map(|c|c.tick)],
+            "counts":live.host.vine_counts()}));
+    }
     if args.orbit > 0.0 {
         let cam = chosen[&args.orbit_camera].camera(size);
         live.aim(&cam)?;
         live.settled(Duration::from_millis(800), Duration::from_millis(500), Duration::from_secs(8))?;
         let (yaw0, deg, secs) = (cam.yaw_deg, args.orbit_degrees, args.orbit);
+        let start_counts = if let Some(v) = &args.vine_fine {
+            Some(wait_for_vines(&mut live, v == "on", &args.orbit_camera)?)
+        } else { None };
+        if args.orbit_live { live.session.console("speed 1"); live.session.console("p off"); }
+        let tick_start = live.clock().map(|c| c.tick);
         let drawn = record(&mut live, &out.join("orbit"), secs, args.fps, |l, e| {
             if let Some(c) = l.host.free_camera() {
                 let want = yaw0 + deg * (e / secs) as f32;
@@ -659,7 +791,8 @@ fn main() -> Result<()> {
                 }
             }
         })?;
-        clips.insert("orbit".to_string(), json!({"camera": args.orbit_camera, "seconds": secs, "degrees": deg, "frames_drawn": drawn}));
+        if args.orbit_live { live.session.console("p on"); }
+        clips.insert("orbit".to_string(), json!({"camera": args.orbit_camera, "start_counts":start_counts, "seconds": secs, "degrees": deg, "frames_drawn": drawn,"ticks":[tick_start,live.clock().map(|c|c.tick)]}));
     }
     for event in &args.events {
         let cam = chosen[&args.event_camera].camera(size);

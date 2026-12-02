@@ -979,6 +979,8 @@ const SETTLE_GAP: u64 = 100;
 
 /// **The encoder** (§1.2): one per hosted live world, on the pack thread.
 pub struct Encoder {
+    pub(super) vine_detail: crate::voxel::vine_fine::live::Publisher,
+    vine_detail_cover: std::sync::Weak<cubarium_voxel_flora::Cover>,
     lib: Arc<ModelLibrary>,
     shapes: ShapeLib,
     /// Shapes the receiver holds: `shapes.shapes[..sent_shapes]`.
@@ -1132,6 +1134,7 @@ impl Encoder {
             visits: Visits::default(),
             changes: Vec::new(),
             shape_boxes: Vec::new(),
+            vine_detail: Default::default(), vine_detail_cover: Default::default(),
             vine_voxels: None,
         };
         enc.fresh_stands();
@@ -1261,6 +1264,8 @@ impl Encoder {
 
     /// Forget everything the receiver holds: the next version is drawn whole.
     fn forget(&mut self) {
+        self.vine_detail.forget();
+        self.vine_detail_cover = Default::default();
         self.glow_packet = None;
         self.material.reset();
         self.fresh_stands();
@@ -1404,6 +1409,11 @@ impl Encoder {
             lap = t;
         };
         out.flora = tag;
+        if !self.tiles {
+            let same = cover.is_some_and(|v| self.vine_detail_cover.ptr_eq(&Arc::downgrade(v)));
+            self.vine_detail.update(view, flora, same, out.material.whole, &out.material.cells);
+            self.vine_detail_cover = cover.map(Arc::downgrade).unwrap_or_default();
+        }
         self.encode_marks(view, flora, fauna, &out.material, now, since.filter(|c| self.sparse && !c.ground_all).map(|c| c.ground.as_slice()), &mut out.marks);
         next(0);
         out.mark_laps = self.mark_laps;

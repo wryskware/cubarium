@@ -735,6 +735,10 @@ ambient piece stays a mode.
   into solid ground (water is fine); zoom and orbit should agree about how near the ground the camera
   can get, and what the camera is anchored to should be easy to read (how is open); the orbit drag's
   left-right direction is flipped (done, be8e87b1b).
+  2026-12-02, shown three mock-ups of an anchor marker (A a ring on the ground, B a ring with a drop
+  line, C no marker and the pointer becoming an orbit or zoom glyph at the anchor while the gesture
+  runs): "probably choice C for the anchor. idk if we need a marker but could try it i guess...".
+  A leaning to try C; whether any marker stays is undecided until they have played it.
 - **Weather and season readout, earned by the colony** (2026-12-01, a leaning, nothing built): "we should probably
   show what season it is in the UI although maybe we dont actually until the colonists have built a weather
   beacon.. we could have it start out by showing like obvious feelz data like "warm" "cold" "downpour" "drizzle"
