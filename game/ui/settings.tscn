@@ -207,6 +207,7 @@ focus_neighbor_bottom = NodePath("../../../ParticlesField/Row/Particles")
 toggle_mode = true
 button_pressed = true
 script = ExtResource("6_check")
+text = "Show the zoom scope"
 
 [node name="Note" type="MarginContainer" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/ScopeField"]
 layout_mode = 2
@@ -296,6 +297,7 @@ focus_neighbor_bottom = NodePath("../../../FineDetailField/Row/FineDetail")
 toggle_mode = true
 button_pressed = false
 script = ExtResource("6_check")
+text = "Use fine models"
 
 [node name="Note" type="MarginContainer" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/FineField"]
 layout_mode = 2
