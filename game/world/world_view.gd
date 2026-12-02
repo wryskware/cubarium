@@ -118,6 +118,18 @@ const FREE_EDGE_PX := 6.0
 ## A plain map-editor overview, steered through the normal free-camera controls.
 const MAP_YAW := 45.0
 const MAP_PITCH := 45.0
+## CAM-ANCHOR (Wrysk 2026-12-02, mock-up C; a trial, the look theirs): while an orbit drag runs
+## the pointer is captured (hidden, given back where it was pressed) and the orbit glyph is drawn
+## at the press, the point the drag turns about; while a wheel zoom runs the pointer shows as
+## the zoom glyph. False: the pointer as before, no glyph.
+const ANCHOR_GLYPH := true
+const GLYPHS := preload("res://ui/camera_glyphs.gd")
+## The shape the zoom glyph stands in for (no other control uses it; Input.CURSOR_CROSS too).
+const ZOOM_CURSOR := Control.CURSOR_CROSS
+## The zoom glyph stays at least this long after the last notch, and until the drawn zoom has
+## reached the asked one; never longer than ZOOM_GLYPH_MAX_S (a camera that never reports it).
+const ZOOM_GLYPH_MIN_S := 0.25
+const ZOOM_GLYPH_MAX_S := 3.0
 
 ## Area-average in linear light for fractional fits; nearest at whole pixel scales.
 ## All samples use the same baseline camera transform as picking, follow and captures.
@@ -184,6 +196,7 @@ var input_enabled := true:
 		if not v:
 			_dragging = false
 			_set_hovered(-1)
+			_anchor_cut()
 
 ## A presentation config to use instead of the desktop terrarium's (an absolute path, or
 ## relative to the repository root). Set before `attach` or `show_view`.
@@ -213,6 +226,16 @@ var _orbiting := false
 ## ORBIT-PIVOT: the picture pixel an orbit drag was pressed at; the pick stays there while it
 ## drags, so the renderer can read the surface it turns about.
 var _orbit_at := Vector2(-1, -1)
+## CAM-ANCHOR: the view point an orbit drag was pressed at ((−1, −1): none), the pointer mode
+## to give back (−1: the pointer is not captured by this view), the orbit glyph drawn there,
+## the time of the last zoom notch (−1: no zoom glyph) and the zoom cursor's side in pixels.
+var _anchor_press := Vector2(-1, -1)
+## CAM-ANCHOR's switch for this view: ANCHOR_GLYPH (the tests turn it off before `_ready`).
+var anchor_glyph := ANCHOR_GLYPH
+var _anchor_mode := -1
+var _orbit_glyph: TextureRect
+var _zoom_glyph_ms := -1
+var _zoom_cursor_px := 0
 ## PLAN-VIEW: the picture pixel the pick is held at while a click waits for it ((−1, −1): none).
 var _pick_hold := Vector2(-1, -1)
 ## The animals' live settings asked for, [movement, subpixel, startup]; [] for the config's.
@@ -367,9 +390,19 @@ func _ready() -> void:
 	_scope_material.shader = SCOPE
 	_scope.material = _scope_material
 	add_child(_scope)
+	if anchor_glyph:
+		_orbit_glyph = TextureRect.new()
+		_orbit_glyph.name = "OrbitGlyph"
+		_orbit_glyph.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_orbit_glyph.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		_orbit_glyph.stretch_mode = TextureRect.STRETCH_SCALE
+		_orbit_glyph.size = Vector2.ONE * GLYPHS.SIZE_PX
+		_orbit_glyph.visible = false
+		add_child(_orbit_glyph)
 
 
 func _exit_tree() -> void:
+	_anchor_cut()
 	_close_frame_log()
 	if renderer != null:
 		renderer.detach()
@@ -681,6 +714,7 @@ func attach(p_session) -> void:
 
 
 func detach() -> void:
+	_anchor_cut()
 	_close_frame_log()
 	if renderer != null:
 		renderer.detach()
@@ -1172,6 +1206,8 @@ func _process(delta: float) -> void:
 	else:
 		_center = _center.lerp(_center_to, 1.0 - exp(-delta / _ease_s))
 	_apply_pan()
+	if anchor_glyph:
+		_anchor_process()
 	if free_camera and renderer != null:
 		var inside := _mouse.x >= 0.0 and input_enabled and not _dragging and not _orbiting
 		# ORBIT-PIVOT: an orbit drag keeps the pick at its press pixel (the surface it turns about).
@@ -1633,9 +1669,14 @@ func _gui_input(event: InputEvent) -> void:
 	if not _input_allowed():
 		_dragging = false
 		_end_orbit()
+		_zoom_glyph_off()
 		return
-	if event is InputEventMouseMotion:
+	if event is InputEventMouseMotion and not (anchor_glyph and _anchor_mode >= 0):
 		_mouse = event.position
+	# CAM-ANCHOR: an orbit's release ends it (and gives the pointer back) whoever takes it.
+	if anchor_glyph and _orbiting and event is InputEventMouseButton and not event.pressed \
+			and event.button_index in [MOUSE_BUTTON_RIGHT, MOUSE_BUTTON_MIDDLE]:
+		_end_orbit()
 	if tool != null and tool.tool_input(event):
 		accept_event()
 		return
@@ -1678,6 +1719,8 @@ func _free_gui_input(event: InputEvent) -> void:
 				renderer.free_wheel_zoom(factor)
 			else:
 				renderer.free_zoom(factor)
+			if anchor_glyph and not locked_view():
+				_zoom_glyph_on()
 		accept_event()
 	elif event is InputEventMouseButton and event.button_index in [MOUSE_BUTTON_RIGHT, MOUSE_BUTTON_MIDDLE]:
 		# Locked, the view keeps its side and tilt: no orbit.
@@ -1687,6 +1730,8 @@ func _free_gui_input(event: InputEvent) -> void:
 			_orbit_at = _screen_to_picture(event.position)
 			if renderer.has_method("free_orbit_begin"):
 				renderer.free_orbit_begin(_orbit_at)
+			if anchor_glyph:
+				_anchor_begin(event.position)
 		else:
 			_end_orbit()
 		accept_event()
@@ -1709,7 +1754,8 @@ func _free_gui_input(event: InputEvent) -> void:
 			_dragging = false
 		accept_event()
 	elif event is InputEventMouseMotion:
-		_mouse = event.position
+		if not (anchor_glyph and _anchor_mode >= 0):
+			_mouse = event.position
 		if _orbiting:
 			# Wrysk, 2026-12-02: "left/right orbiting is inverted and confusing". Dragging right now
 			# carries the near side of what the camera turns about to the right, with the cursor.
@@ -1741,6 +1787,129 @@ func _end_orbit() -> void:
 	_orbit_at = Vector2(-1, -1)
 	if was and free_camera and renderer != null and renderer.has_method("free_orbit_end"):
 		renderer.free_orbit_end()
+	_anchor_release()
+
+
+## CAM-ANCHOR: an orbit drag pressed at view point `at`: the pointer is captured (hidden; the
+## drag reads only motion) and the orbit glyph is drawn at the press. The renderer holds the
+## pivot on its press pixel while the drag turns about it (ORBIT-PIVOT's `orbit_about`) and
+## tells nothing more of where it is drawn, so the glyph stays at the press point.
+func _anchor_begin(at: Vector2) -> void:
+	_zoom_glyph_off()
+	_anchor_press = at
+	if _anchor_mode < 0:
+		var mode := Input.mouse_mode
+		_anchor_mode = Input.MOUSE_MODE_VISIBLE if mode in [Input.MOUSE_MODE_CAPTURED, Input.MOUSE_MODE_CONFINED_HIDDEN] else mode
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	if _orbit_glyph != null:
+		var px := GLYPHS.side_px(_ui_scale())
+		if _orbit_glyph.texture == null or _orbit_glyph.texture.get_width() != px:
+			_orbit_glyph.texture = ImageTexture.create_from_image(GLYPHS.image("orbit", px))
+		_orbit_glyph.size = Vector2.ONE * GLYPHS.SIZE_PX
+		_orbit_glyph.position = at - _orbit_glyph.size * 0.5
+		_orbit_glyph.visible = true
+
+
+## CAM-ANCHOR: the orbit glyph goes and the pointer comes back where the drag was pressed.
+## Wayland cannot move a free pointer but puts a captured one back at the hint given while it
+## is captured; X11 moves it once it is free: so the press point is given both before and after.
+func _anchor_release() -> void:
+	if _orbit_glyph != null:
+		_orbit_glyph.visible = false
+	if _anchor_mode < 0:
+		return
+	var mode := _anchor_mode
+	_anchor_mode = -1
+	var back := _anchor_press
+	_anchor_press = Vector2(-1, -1)
+	var to := get_global_transform_with_canvas() * back if is_inside_tree() else back
+	if is_inside_tree() and back.x >= 0.0:
+		get_viewport().warp_mouse(to)
+	Input.mouse_mode = mode
+	if is_inside_tree() and back.x >= 0.0:
+		get_viewport().warp_mouse(to)
+		_mouse = back
+
+
+## CAM-ANCHOR: every way the gesture can be cut off (focus lost, input off, hidden, detached,
+## leaving the tree) ends the orbit and the zoom glyph, so the pointer is never left captured.
+func _anchor_cut() -> void:
+	if not anchor_glyph:
+		return
+	_end_orbit()
+	_zoom_glyph_off()
+
+
+## CAM-ANCHOR: a wheel notch: the pointer shows as the zoom glyph (a system cursor, so it moves
+## with the pointer and nothing lags) until the zoom settles.
+func _zoom_glyph_on() -> void:
+	if _orbiting:
+		return
+	var px := GLYPHS.side_px(_ui_scale())
+	if px != _zoom_cursor_px:
+		_zoom_cursor_px = px
+		Input.set_custom_mouse_cursor(GLYPHS.image("zoom", px), Input.CURSOR_CROSS, Vector2.ONE * (px * 0.5))
+	_zoom_glyph_ms = Time.get_ticks_msec()
+	mouse_default_cursor_shape = ZOOM_CURSOR
+
+
+func _zoom_glyph_off() -> void:
+	if _zoom_glyph_ms < 0:
+		return
+	_zoom_glyph_ms = -1
+	mouse_default_cursor_shape = Control.CURSOR_ARROW
+
+
+## CAM-ANCHOR, each frame: the zoom glyph goes once the drawn zoom has reached the asked one and
+## ZOOM_GLYPH_MIN_S has passed since the last notch; a pointer captured by no running orbit is
+## given back.
+func _anchor_process() -> void:
+	if _anchor_mode >= 0 and not _orbiting:
+		_anchor_release()
+	elif _orbiting and not _input_allowed():
+		_anchor_cut()
+	if _zoom_glyph_ms < 0:
+		return
+	var since := (Time.get_ticks_msec() - _zoom_glyph_ms) / 1000.0
+	if since >= ZOOM_GLYPH_MAX_S or not _input_allowed() or not free_camera or renderer == null or locked_view():
+		_zoom_glyph_off()
+	elif since >= ZOOM_GLYPH_MIN_S and zoom_settled():
+		_zoom_glyph_off()
+
+
+## Whether the free camera's drawn zoom has reached the asked one (true without a camera).
+func zoom_settled() -> bool:
+	if renderer == null or not free_camera:
+		return true
+	var c: Dictionary = renderer.free_camera()
+	if not c.has("drawn_zoom"):
+		return true
+	var want := float(c["zoom"])
+	return absf(float(c["drawn_zoom"]) - want) <= 0.001 * maxf(absf(want), 1.0)
+
+
+## The UI's scale where this view is drawn (1 at the 1920×1080 design size).
+func _ui_scale() -> float:
+	if not is_inside_tree():
+		return 1.0
+	var s := get_global_transform_with_canvas().get_scale()
+	return maxf(0.25, absf(s.y))
+
+
+## CAM-ANCHOR, for the tests: the view point the orbit glyph is drawn at ((−1, −1): not drawn),
+## whether this view holds the pointer captured, and whether the pointer shows the zoom glyph.
+func orbit_glyph_at() -> Vector2:
+	if _orbit_glyph == null or not _orbit_glyph.visible:
+		return Vector2(-1, -1)
+	return _orbit_glyph.position + _orbit_glyph.size * 0.5
+
+
+func pointer_captured() -> bool:
+	return _anchor_mode >= 0
+
+
+func zoom_glyph_shown() -> bool:
+	return _zoom_glyph_ms >= 0 and mouse_default_cursor_shape == ZOOM_CURSOR
 
 
 ## Screen pixels as picture pixels (the free camera's picture covers the view); a screen
@@ -1769,6 +1938,11 @@ func _notification(what: int) -> void:
 		_mouse = Vector2(-1, -1)
 		if not _dragging:
 			_set_hovered(-1)
+		_zoom_glyph_off()
+	elif what in [NOTIFICATION_APPLICATION_FOCUS_OUT, NOTIFICATION_WM_WINDOW_FOCUS_OUT]:
+		_anchor_cut()
+	elif what == NOTIFICATION_VISIBILITY_CHANGED and not is_visible_in_tree():
+		_anchor_cut()
 	elif what == NOTIFICATION_RESIZED:
 		_apply_pan()
 		if free_camera and renderer != null:
