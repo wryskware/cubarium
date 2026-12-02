@@ -1384,6 +1384,8 @@ struct Shared {
     /// asked for, never a newer one of the same frame.
     pick_serial: AtomicU64,
     free_shown: Mutex<Option<(CoreCamera, (u32, u32))>>,
+    /// Delivered camera and raster size only when its centre texel has a surface.
+    wheel_shown: Mutex<Option<(CoreCamera, (u32, u32))>>,
     /// The live world's snapshots, from the loop to the pack thread (H3).
     lane: PackLane<Box<PackSnapshot>>,
     /// The pack thread has been started.
@@ -2388,6 +2390,9 @@ impl Shared {
             }
             out.push(HostedFrame { rgba: buf, handoff, ..meta.frame });
         }
+        if let (Ok(shown), Ok(mut wheel)) = (self.free_shown.lock(), self.wheel_shown.lock()) {
+            *wheel = if st.free_flight.middle_visible() { *shown } else { None };
+        }
         if n > 0
             && let Ok(mut s) = self.stats.lock()
         {
@@ -2579,6 +2584,7 @@ impl Shared {
                 size,
                 look: fs.look,
             };
+            st.free_flight.probe_middle = fs.perspective && !fs.locked;
             st.free_flight.set_probe(probe);
             let bytes_before = st.sink.renderer.upload_totals().0;
             let creates = meter_on().then(|| st.sink.gpu.creation_counts());
@@ -3008,6 +3014,7 @@ impl Hosted {
             free_pick: Mutex::new(None),
             plan_cells: Mutex::default(),
             free_shown: Mutex::new(None),
+            wheel_shown: Mutex::new(None),
             lane: PackLane::default(),
             packing: AtomicBool::new(false),
             core_job: Mutex::new(None),
@@ -3374,7 +3381,7 @@ impl Hosted {
     /// Following keeps the animal as the focus, and orthographic zoom scales the view.
     pub fn free_wheel_zoom(&self, factor: f32) {
         if !factor.is_finite() || factor <= 0.0 { return; }
-        let shown = self.shared.free_shown.lock().ok().and_then(|s| *s);
+        let shown = self.shared.wheel_shown.lock().ok().and_then(|s| *s);
         let map = self.pick_map();
         self.with_free(|fs| {
             let Some(r) = fs.rig.as_mut() else { return };
