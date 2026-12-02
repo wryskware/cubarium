@@ -88,6 +88,12 @@ struct Args {
     /// Use the single-sample mesh primary. The bench config sets plant supersampling to one.
     #[arg(long)]
     one_sample: bool,
+    /// Select the full-size four-sample reference independently of the configured scale.
+    #[arg(long, conflicts_with_all = ["one_sample", "taa"])]
+    four_samples: bool,
+    /// Omit the fine models (enabled in the app).
+    #[arg(long, conflicts_with = "fine")]
+    no_fine: bool,
     /// Reuse plant quad corners in the visibility pass (the default).
     #[arg(long, conflicts_with = "non_indexed_plant_quads")]
     indexed_plant_quads: bool,
@@ -355,6 +361,7 @@ fn light_frame(live: &mut Live, before: &cubarium::sink::gpu::voxel::hosted::Hos
     let counts = counted_frame(live)?;
     let metric = json!({
         "hardware_sun_before": hardware_sun_before,
+        "configured_sun": live.host.sun_shadows().name(),
         "frames": frames, "frame_gpu_ms": (after.free_gpu_ms - before.free_gpu_ms) / frames as f64,
         "terrain_shade_ms": mean("free_shade") + mean("free_extra"), "plant_pass_ms": mean("free_plants"),
         "figure_pass_ms": mean("free_figures"), "figure_cube_sun_ms": mean("free_figure_cube_sun"),
@@ -597,14 +604,16 @@ fn main() -> Result<()> {
     if let Some(mode) = args.figure_sun {
         mode.apply(&live);
     }
-    if args.fine {
-        live.host.set_fine_enabled(true);
+    live.host.set_fine_enabled(!args.no_fine);
+    if args.four_samples {
+        live.host.set_antialiasing(cubarium_voxel::registry::Antialiasing::FourSamples);
     }
     if args.one_sample {
         live.host.free_edit_look(|look| {
             use cubarium_gpu::wgpu_backend::render_core::{Antialias, Primary};
             look.primary = Primary::Mesh { samples: 1 };
             look.aa = Antialias::None;
+            look.temporal = None;
         });
     }
     if args.non_indexed_plant_quads {
@@ -752,7 +761,7 @@ fn main() -> Result<()> {
             one_light::compare(&live.host, size, cameras, args.out.as_ref().unwrap(), proof, crop)?;
         }
     }
-    if let Some(dir) = &args.plant_replay { replay(&mut live, dir, &args.replay_zoom, args.fine)?; }
+    if let Some(dir) = &args.plant_replay { replay(&mut live, dir, &args.replay_zoom, !args.no_fine)?; }
     for s in sizes {
         set_phase(&format!("resize to {}x{}", s.0, s.1));
         live.host.free_set_size(s);

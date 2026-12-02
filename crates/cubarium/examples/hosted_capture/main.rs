@@ -108,6 +108,10 @@ struct Args {
     /// Override the viewer's configured sun shadows (map or traced).
     #[arg(long)]
     sun_shadows: Option<cubarium_voxel::registry::SunShadows>,
+    #[arg(long)]
+    antialiasing: Option<cubarium_voxel::registry::Antialiasing>,
+    #[arg(long, value_parser = ["100", "67", "50"])]
+    render_scale: Option<String>,
     /// Compare the standard body-cube sun with the software reference or the per-cube trial.
     #[arg(long, value_enum)]
     figure_sun: Option<live::FigureSunArg>,
@@ -547,6 +551,10 @@ fn main() -> Result<()> {
     let t0 = Instant::now();
     let mut live = Live::open(&config, &root, size, world, flora, fauna, !args.no_warm)?;
     live.host.set_fine_enabled(args.fine);
+    if let Some(mode) = args.antialiasing { live.host.set_antialiasing(mode); }
+    if let Some(scale) = &args.render_scale {
+        live.host.set_render_ratio(match scale.as_str() { "100" => 1., "50" => 2., _ => 1.5 });
+    }
     if let Some(choice) = args.sun_shadows { live.host.set_sun_shadows(choice); }
     if let Some(mode) = args.figure_sun {
         mode.apply(&live);
@@ -572,6 +580,13 @@ fn main() -> Result<()> {
         let f = live.settled(Duration::from_millis(800), Duration::from_millis(500), Duration::from_secs(8))?;
         let dir = out.join(name);
         std::fs::create_dir_all(&dir)?;
+        if args.fine {
+            live.host.with_frozen_free_frame(|_, _, core, _| {
+                let count = core.fine_stats().map_or(0, |stats| stats.instances);
+                eprintln!("hosted_capture: {name} drew {count} fine instances");
+                Ok(())
+            })?;
+        }
         png(&dir.join("000000.png"), &f)?;
         shown.insert(name.clone(), json!({"asked": format!("{cam:?}"), "shown": format!("{:?}", live.host.free_shown_camera()), "tick": f.tick, "generation": f.generation}));
     }

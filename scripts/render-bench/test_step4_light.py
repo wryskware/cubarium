@@ -37,12 +37,14 @@ def counts(**over):
     return c
 
 
-def write_arm(out, arm, frame_ms, passes, before=None, **count_over):
+def write_arm(out, arm, frame_ms, passes, before=None, configured_sun=None, **count_over):
     # `before`: the counted frame before the timed window traced (by default as the one after).
     c = counts(**count_over)
     line = {'frames': 100, 'frame_gpu_ms': frame_ms, 'terrain_shade_ms': 0.0, 'plant_pass_ms': 0.0,
             'figure_pass_ms': 0.0, 'passes': passes, 'counts': c,
             'hardware_sun_before': c['hardware_sun'] if before is None else before}
+    if configured_sun is not None:
+        line['configured_sun'] = configured_sun
     # The log as the bench writes it: the example's stderr and stdout together, one LIGHT_FRAME line.
     (out / f'{arm}.log').write_text('hosted_vram: paused at tick 3\nLIGHT_BEGIN\nLIGHT_FRAME ' + json.dumps(line) + '\n== running 30 s\n')
 
@@ -51,7 +53,21 @@ class Arms(unittest.TestCase):
     def test_every_arm_selects_exactly_one_sun(self):
         for name, (_, flags, _) in bench.ARMS.items():
             with self.subTest(arm=name):
-                self.assertEqual(flags.count('--shadow') + flags.count('--sun'), 1)
+                if name == 'app_default':
+                    self.assertEqual(bench.ARMS[name][:2], ({}, ()))
+                else:
+                    self.assertEqual(flags.count('--shadow') + flags.count('--sun'), 1)
+                    self.assertEqual(sum(f in flags for f in ('--taa', '--one-sample', '--four-samples')), 1)
+
+    def test_no_switch_arm_checks_the_sun_the_app_requested(self):
+        with tempfile.TemporaryDirectory() as temp:
+            out = Path(temp)
+            for sun, traced in [('map', False), ('traced', True)]:
+                write_arm(out, 'app_default', 10., {}, configured_sun=sun, hardware_sun=traced)
+                self.assertIn('app_default', bench.reduce(out, arms=('app_default',))['arms'])
+                write_arm(out, 'app_default', 10., {}, configured_sun=sun, hardware_sun=not traced)
+                with self.assertRaises(RuntimeError):
+                    bench.reduce(out, arms=('app_default',))
 
     def test_lit_and_filtered_map_request_their_own_sun(self):
         with tempfile.TemporaryDirectory() as temp:

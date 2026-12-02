@@ -4,7 +4,7 @@ The lighting bench of step 3 (`step3-light-world5.py`) on one revision, with the
 step 4 needs (STEP4-SCOPE section 5, "What could not be measured"). Arms on the same camera
 (the `hosted_vram` run: speed 1, a downpour, the camera orbiting 12 degrees a second):
 
-- `lit`: the app's look and sun (`SunPath::HardwarePlantMarch`);
+- `lit`: the historical full-size four-sample frame with traced sun;
 - `no_shadow`: `[light] shadows = false` alone (the sun march compiled out);
 - `no_ao`: `[light] ao = 0.0` alone (the AO crease compiled out, `voxel.rs` `ao > 0`);
 - `terrain_sun`: the app's look with the timing-only terrain sun (`--sun terrain`:
@@ -30,7 +30,7 @@ Compare `one_sample_map_merged` (walk at every vine), `_no_vine_depth` (omit the
 `_feedback` (reproject requested tiles and resolve misses in the figure raster), and
 `one_sample_map` (compact queries under the posed cells and fine faces drawn this frame).
 `_fixed_bias` and `_no_footprint` each change one feature of the merged arm.
-`taa_quality_map` measures the default at two-thirds scale.
+`taa_quality_map` keeps the two-frame comparison. `app_default` takes no look switches.
 
 PLANT-WHY: the `pw_*` arms are probes of what bounds the plant passes (`ARM_ENV`, read by the
 binary from `CUBARIUM_PLANT_WHY`; `render_core::plant_why` says what each changes). `run
@@ -164,6 +164,20 @@ for probe in ("merged", "no_vine_depth", "figure_walk", "masked_inline", "masked
     ARM_ENV[arm] = {"CUBARIUM_SHADE_COST": probe}
 ARMS["pw_3x"] = ({"plants": ("supersample = 3",)}, DEFAULT_FLAGS, 60)
 ARMS["figure_cube"] = ({}, (*DEFAULT_FLAGS, "--figure-sun", "per-cube"), 60)
+
+# Freeze historical arms at the inputs they measured. Only app_default follows the viewer.
+for arm, (tables, flags, settle) in ARMS.copy().items():
+    if "--taa" in flags:
+        light = tables.get("light", ())
+        if not any(line.startswith("taa_render_ratio") for line in light):
+            light += ("taa_render_ratio = 1.0",)
+        tables = {**tables, "light": (*light, "taa_move_frames = 2.0")}
+    elif "--one-sample" not in flags:
+        flags = (*flags, "--four-samples")
+    if arm == "no_fine":
+        flags = (*flags, "--no-fine")
+    ARMS[arm] = (tables, flags, settle)
+ARMS["app_default"] = ({}, (), 90)
 
 
 def primary():
@@ -310,6 +324,10 @@ def reduce(out, card=None, allow_march=False, arms=DEFAULT_ARMS):
         # Both flags must be the JSON boolean true the example writes: a string ("false"),
         # a number or null proves nothing, and a truthiness test would read "false" as true.
         mapped_only = any(flag.startswith("map_all") for flag in ARMS[arm][1])
+        if arm == "app_default":
+            if data.get("configured_sun") not in ("map", "traced"):
+                raise RuntimeError(f"{log}: missing the app's configured sun")
+            mapped_only = data["configured_sun"] == "map"
         if mapped_only and (
             data["counts"].get("hardware_sun") is not False or data.get("hardware_sun_before") is not False
         ):
