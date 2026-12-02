@@ -148,6 +148,7 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
             let d = normalize(u.dir.xyz + q.x * u.dx.xyz + q.y * u.dy.xyz);
             var clip = u.previous * vec4f(d, 0.0);
             if (sky) {
+                inside = u.forward.w <= u.ox.w;
                 // Parallel sky rays name one direction everywhere: the same pixel.
                 if (clip.w == 0.0) { clip = vec4f(q / vec2f(size) * vec2f(2.0, -2.0) + vec2f(-1.0, 1.0), 0.0, 1.0); }
             } else {
