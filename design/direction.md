@@ -339,6 +339,18 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   count.. anyway thats what the audit will be for along with looking for suggestions on how to make
   all the numbers more cohesive". Wrysk is asking another thread (neon) for an ecology audit. Not a
   rule yet: the multiple is unsettled, and breeding cycles may not fit it.
+- **Clocks scaled to a play sitting, tested against milestone scenarios** (2026-12-02, on being
+  asked to choose a biological clock from the ecology blueprint; a direction for how to decide,
+  no clock chosen): "i want to hold off. we really need to scale the clocks based on players' mean
+  sitting time. and i think we need to make some tangible scenarios to test this against. like we
+  know we want something bad to happen if the player cuts down all or too many trees. we should
+  come up with a few scenarios that would be easy enough to see the consequences of and could
+  result from player decisions. then we can see if our clocks make these realistic within the span
+  of a play session. for reference, we can ask what the expected play time is in timberborn before
+  the first drought and first badwater, as those are the two key milestones that gate your initial
+  colony. we basically need a few milestones like that in this game." The clock decision and the
+  ecology refactor that depends on it (Stage C of the 2026-12-02 audit) wait on this. The
+  scenarios and the sitting time are not chosen yet.
 - **Nursing, pup-feeding and healing at what an animal can earn, from real biology** (2026-11-02, on the Food
   Book finding that all three run 4–124× above the giver's surplus and stop only at a reserve floor, or at empty
   for healing): "yeah we can do option 2 i guess. we should try to match more realistic numbers from biology."
