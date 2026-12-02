@@ -354,6 +354,14 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   Same day, asking for other colony sims' milestones to compare: "afaic, both day and year clocks
   are variables we're deciding. we could have much faster days like timberborne." So the 2-hour
   game day is open too, not only the year.
+  After the comparison in `design/7_Research/colony-pacing-2026-12-02.md` (other colony sims put
+  their first gate 45 minutes to 2 hours in, with days of 5 to 17 real minutes): "yeah makes
+  sense. and i think shorter days makes a lot of sense so you can see colonists going to sleep and
+  arent waiting like 40 minutes for the colony to wake up so you can work again lol. so yeah i
+  think the answer to the first dry season is we should follow what these games do for the first
+  milestone, somewhere between 1-2hr normal speed, with my lean closer to 60-90min". So: the
+  first dry season about 1 to 2 real hours in at normal speed, leaning 60 to 90 minutes; days
+  much shorter than today's 2 hours. The day length itself is not chosen yet.
 - **Nursing, pup-feeding and healing at what an animal can earn, from real biology** (2026-11-02, on the Food
   Book finding that all three run 4–124× above the giver's surplus and stop only at a reserve floor, or at empty
   for healing): "yeah we can do option 2 i guess. we should try to match more realistic numbers from biology."
