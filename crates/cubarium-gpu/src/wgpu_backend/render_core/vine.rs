@@ -55,6 +55,10 @@ impl RenderCore {
         }
     }
 
+    pub fn upload_vine(&mut self, gpu: &Gpu, faces: &Faces, budget: usize) -> (bool, usize) {
+        self.mesh.as_mut().map_or((false, 0), |mesh| mesh.upload_vine(gpu, faces, budget))
+    }
+
     pub fn set_vine_draws(&mut self, gpu: &Gpu, copies: Vec<CopyDraw>) {
         if let Some(mesh) = &mut self.mesh {
             mesh.set_vines(gpu, copies);

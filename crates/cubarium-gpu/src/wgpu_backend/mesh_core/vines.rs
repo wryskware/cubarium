@@ -6,6 +6,8 @@ pub(super) struct Vines {
     table: wgpu::Buffer,
     pub(super) rows: Vec<[i32; 4]>,
     held: HashMap<usize, (Faces, wgpu::Buffer)>,
+    staging: HashMap<usize, (Faces, wgpu::Buffer, usize)>,
+    requested: std::collections::HashSet<usize>,
     draws: Vec<(u32, u32, usize)>,
 }
 impl Vines {
@@ -14,6 +16,8 @@ impl Vines {
             table: Self::table(gpu, 1),
             rows: Vec::new(),
             held: HashMap::new(),
+            staging: HashMap::new(),
+            requested: Default::default(),
             draws: Vec::new(),
         }
     }
@@ -60,6 +64,30 @@ impl Vines {
     }
 }
 impl MeshCore {
+    pub(crate) fn upload_vine(&mut self, gpu: &Gpu, faces: &Faces, budget: usize) -> (bool, usize) {
+        let v = &mut self.vines;
+        let key = Arc::as_ptr(faces) as usize;
+        if faces.is_empty() || v.held.contains_key(&key) { return (true, 0); }
+        v.requested.insert(key);
+        if budget == 0 && !v.staging.contains_key(&key) { return (false, 0); }
+        let size = faces.len() * 8;
+        let (_, buffer, offset) = v.staging.entry(key).or_insert_with(|| {
+            let buffer = gpu.buffer(&wgpu::BufferDescriptor {
+                label: Some("vine packed quads"), size: size as u64,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            (faces.clone(), buffer, 0)
+        });
+        let send = (size - *offset).min(budget);
+        if send != 0 {
+            let data = bytemuck::cast_slice(faces.as_slice());
+            gpu.queue.write_buffer(buffer, *offset as u64, &data[*offset..*offset + send]);
+            *offset += send;
+        }
+        (*offset == size, send)
+    }
+
     pub(crate) fn set_vines(&mut self, gpu: &Gpu, mut copies: Vec<CopyDraw>) {
         let v = &mut self.vines;
         copies.sort_unstable_by_key(|c| c.origin);
@@ -77,6 +105,11 @@ impl MeshCore {
                 let key = Arc::as_ptr(&faces) as usize;
                 held.entry(key).or_insert_with(|| {
                     v.held.remove(&key).unwrap_or_else(|| {
+                        if let Some((held, buf, uploaded)) = v.staging.remove(&key) {
+                            debug_assert_eq!(uploaded, held.len() * 8);
+                            return (held, buf);
+                        }
+                        // Direct fixture callers can install an already prepared draw list.
                         let buf = gpu.buffer(&wgpu::BufferDescriptor {
                             label: Some("vine packed quads"),
                             size: faces.len() as u64 * 8,
@@ -95,6 +128,8 @@ impl MeshCore {
                 ));
             }
         }
+        v.staging.retain(|key, _| v.requested.contains(key));
+        v.requested.clear();
         v.held = held;
         if rows != v.rows {
             if rows.len() as u64 * 16 > v.table.size() {

@@ -1605,6 +1605,8 @@ pub struct ShadeCapConfig {
     pub vine_fine_quads: u32,
     /// Maximum resident bytes of packed vine faces, shared across copies.
     pub vine_fine_bytes: u32,
+    /// Maximum background vine bakers (1–8, up to half the available CPUs).
+    pub vine_fine_workers: u32,
     pub sun_shadows: SunShadows,
     pub shadow_growth_steps: u32,
     pub shadow_index_pages_per_frame: u32,
@@ -1656,6 +1658,7 @@ impl Default for ShadeCapConfig {
             vine_fine: true,
             vine_fine_quads: 500_000,
             vine_fine_bytes: 8 * 1024 * 1024,
+            vine_fine_workers: 4,
             sun_shadows: SunShadows::default(),
             shadow_growth_steps: 4,
             shadow_index_pages_per_frame: 512,
@@ -1699,6 +1702,8 @@ pub fn shade_cap() -> &'static Registry {
             "Draw sub-voxel latticevine in the free camera."),
         Row::new("light.vine_fine_quads", "quads", Range::nonneg(),
             "Maximum submitted vine quads per frame, including visible copies and fades."),
+        Row::new("light.vine_fine_workers", "threads", Range::nonneg(),
+            "Maximum background vine bakers (1–8, up to half the available CPUs)."),
         Row::new("light.vine_fine_bytes", "bytes", Range::nonneg(),
             "Maximum resident bytes of packed vine faces, shared across copies."),
         Row::new("light.sun_shadows", "mode (map, traced)", Range::any(),

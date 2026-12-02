@@ -784,6 +784,8 @@ pub struct LightConfig {
     pub vine_fine_quads: u32,
     /// Maximum resident bytes of packed vine faces, shared across copies.
     pub vine_fine_bytes: u32,
+    /// Maximum background vine bakers (1–8, up to half the available CPUs).
+    pub vine_fine_workers: u32,
     pub sun_shadows: cubarium_voxel::registry::SunShadows,
     pub shadow_growth_steps: u32,
     pub shadow_index_pages_per_frame: u32,
@@ -1075,6 +1077,7 @@ impl Default for LightConfig {
             vine_fine: cubarium_voxel::registry::ShadeCapConfig::default().vine_fine,
             vine_fine_quads: cubarium_voxel::registry::ShadeCapConfig::default().vine_fine_quads,
             vine_fine_bytes: cubarium_voxel::registry::ShadeCapConfig::default().vine_fine_bytes,
+            vine_fine_workers: cubarium_voxel::registry::ShadeCapConfig::default().vine_fine_workers,
             sun_shadows: cubarium_voxel::registry::SunShadows::default(),
             shadow_growth_steps: cubarium_voxel::registry::ShadeCapConfig::default().shadow_growth_steps,
             shadow_index_pages_per_frame: cubarium_voxel::registry::ShadeCapConfig::default().shadow_index_pages_per_frame,

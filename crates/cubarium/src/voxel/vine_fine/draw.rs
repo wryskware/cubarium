@@ -17,7 +17,7 @@ use cubarium_gpu::{
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     mpsc::{Receiver, SyncSender, channel, sync_channel},
 };
 
@@ -25,7 +25,10 @@ type Key = (Cell, u64, u8);
 type Job = (Key, Arc<Source>);
 type Answer = (Key, Faces);
 const WORLD: u8 = 3;
-const QUEUED: usize = 8;
+const JOBS_PER_WORKER: usize = 24;
+const UPLOAD_BYTES: usize = 512 * 1024;
+const UPLOAD_WRITES: u32 = 64;
+type CopyId = (Cell, (i32, i32));
 
 #[derive(Clone, Copy, Default, Debug, serde::Serialize)]
 pub struct Counts {
@@ -34,6 +37,11 @@ pub struct Counts {
     pub resident_bytes: u64,
     pub demoted: u32,
     pub waiting: u32,
+    pub workers: usize,
+    pub upload_writes: u32,
+    pub upload_bytes: usize,
+    pub peak_upload_writes: u32,
+    pub peak_upload_bytes: usize,
     pub fading: u32,
     /// First fully ready frame since detail was enabled; zero while still cold.
     pub first_ready_frame: u64,
@@ -43,19 +51,26 @@ struct Worker {
     done: Receiver<Answer>,
 }
 impl Worker {
-    fn new() -> std::io::Result<Self> {
-        let (jobs, work) = sync_channel::<Job>(QUEUED);
+    fn new(threads: usize) -> std::io::Result<Self> {
+        let (jobs, work) = sync_channel::<Job>(threads * JOBS_PER_WORKER);
         let (report, done) = channel();
-        std::thread::Builder::new()
-            .name("vine brick bake".into())
+        let work = Arc::new(Mutex::new(work));
+        for i in 0..threads {
+            let work = work.clone();
+            let report = report.clone();
+            std::thread::Builder::new()
+            .name(format!("vine bake {i}"))
             .spawn(move || {
-                while let Ok((key, source)) = work.recv() {
+                loop {
+                    let job = work.lock().unwrap().recv();
+                    let Ok((key, source)) = job else { break };
                     let faces = Arc::new(source.bake(key.0, key.2 as usize));
                     if report.send((key, faces)).is_err() {
                         break;
                     }
                 }
             })?;
+        }
         Ok(Self { jobs, done })
     }
 }
@@ -63,6 +78,8 @@ impl Worker {
 #[derive(Default)]
 pub struct Presenter {
     worker: Option<Worker>,
+    threads: usize,
+    last: FxHashMap<CopyId, Key>,
     queued: FxHashSet<Key>,
     /// Keep counts after evicting a level, so a demoted copy never requests it again
     /// merely to rediscover that it cannot fit.
@@ -83,6 +100,11 @@ struct Visible {
     b: Option<(u8, f32)>,
 }
 impl Presenter {
+    pub fn with_workers(limit: u32) -> Self {
+        let cpus = std::thread::available_parallelism().map_or(1, usize::from);
+        Self { threads: (limit as usize).clamp(1, 8).min((cpus / 2).max(1)), ..Default::default() }
+    }
+
     pub fn pending(&self) -> bool {
         self.counts.waiting > 0 || self.counts.fading > 0
     }
@@ -95,10 +117,12 @@ impl Presenter {
         look: LodLook,
         now: f64,
         limits: Option<(u32, u32)>,
+        upload: impl FnMut(&Faces, usize) -> (bool, usize),
     ) -> Vec<CopyDraw> {
-        let first_ready = self.counts.first_ready_frame;
+        let previous = self.counts;
         self.counts = Counts::default();
         let (Some(source), Some((qcap, bcap))) = (source, limits) else {
+            self.last.clear();
             self.ready.clear();
             self.book.clear();
             self.costs.clear();
@@ -111,6 +135,7 @@ impl Presenter {
             return Vec::new();
         };
         self.frames += 1;
+        self.counts.workers = self.threads.max(1);
         if let Some(w) = &self.worker {
             for (k, faces) in w.done.try_iter() {
                 self.queued.remove(&k);
@@ -178,7 +203,10 @@ impl Presenter {
         }
         visible
             .sort_unstable_by(|a, b| b.pixels.total_cmp(&a.pixels).then(a.origin.cmp(&b.origin)));
-        let draws = self.admit(source, visible, u64::from(qcap), u64::from(bcap));
+        let draws = self.admit(source, visible, u64::from(qcap), u64::from(bcap), upload);
+        self.counts.peak_upload_bytes = previous.peak_upload_bytes.max(self.counts.upload_bytes);
+        self.counts.peak_upload_writes = previous.peak_upload_writes.max(self.counts.upload_writes);
+        let first_ready = previous.first_ready_frame;
         self.counts.first_ready_frame = if first_ready == 0 && !self.pending() {
             self.frames
         } else {
@@ -193,101 +221,100 @@ impl Presenter {
         visible: Vec<Visible>,
         qcap: u64,
         bcap: u64,
+        mut upload: impl FnMut(&Faces, usize) -> (bool, usize),
     ) -> Vec<CopyDraw> {
         let mut draws = Vec::new();
         let mut kept = FxHashSet::default();
         let mut seen = FxHashSet::default();
+        let mut drawn = FxHashSet::default();
+        let previous = std::mem::take(&mut self.last);
         let mut quads = 0;
         let mut bytes = 0;
         for v in visible {
+            let id = (v.brick, v.lap);
             let key = |l| (v.brick, v.rev, l);
             let mut a = v.a;
             let mut b = v.b;
             loop {
-                let keys: Vec<_> = [Some(a), b.map(|p| p.0)]
-                    .into_iter()
-                    .flatten()
-                    .filter(|&l| l < WORLD)
-                    .map(key)
-                    .collect();
-                if keys.is_empty() {
+                let layers = [Some(a), b.map(|p| p.0)].map(|l| l.filter(|&n| n < WORLD).map(key));
+                let keys = || layers.iter().flatten().copied();
+                seen.extend(keys());
+                if keys().next().is_none() {
                     self.counts.copies_by_level[3] += 1;
                     break;
                 }
-                seen.extend(keys.iter().copied());
-                let mut q = 0;
-                let mut mem = 0;
-                for k in &keys {
-                    let count = self.costs.get(k).copied().unwrap_or(0) as u64;
-                    q += count;
-                    if !kept.contains(k) {
-                        mem += count * 8;
-                    }
-                }
+                let cost = |k: &Key| self.costs.get(k).copied().unwrap_or(0) as u64;
+                let q = keys().map(|k| cost(&k)).sum::<u64>();
+                let mem = keys().filter(|k| !kept.contains(k)).map(|k| cost(&k) * 8).sum::<u64>();
                 if qcap == 0 || bcap == 0 || quads + q > qcap || bytes + mem > bcap {
-                    if a == v.a && b == v.b {
-                        self.counts.demoted += 1;
-                    }
+                    if a == v.a && b == v.b { self.counts.demoted += 1; }
                     a = b.map_or_else(|| (a + 1).min(WORLD), |p| a.max(p.0));
                     b = None;
                     continue;
                 }
-                let missing = keys
-                    .iter()
-                    .filter(|k| !self.ready.contains_key(k))
-                    .copied()
-                    .collect::<Vec<_>>();
-                if !missing.is_empty() {
-                    for k in missing {
-                        if self.queued.len() < QUEUED && !self.queued.contains(&k) {
-                            if self.worker.is_none() {
-                                self.worker = Worker::new().ok();
-                            }
-                            if self
-                                .worker
-                                .as_ref()
-                                .is_some_and(|w| w.jobs.try_send((k, source.clone())).is_ok())
-                            {
+                let mut complete = true;
+                for k in keys() {
+                    if let Some(faces) = self.ready.get(&k) {
+                        if !drawn.contains(&k) {
+                            let budget = if self.counts.upload_writes < UPLOAD_WRITES {
+                                UPLOAD_BYTES - self.counts.upload_bytes
+                            } else { 0 };
+                            let (done, sent) = upload(faces, budget);
+                            self.counts.upload_bytes += sent;
+                            self.counts.upload_writes += u32::from(sent != 0);
+                            if done { drawn.insert(k); } else { complete = false; }
+                        }
+                        if kept.insert(k) { bytes += faces.len() as u64 * 8; }
+                    } else {
+                        complete = false;
+                        let threads = self.threads.max(1);
+                        if self.queued.len() < threads * JOBS_PER_WORKER && !self.queued.contains(&k) {
+                            if self.worker.is_none() { self.worker = Worker::new(threads).ok(); }
+                            if self.worker.as_ref().is_some_and(|w| w.jobs.try_send((k, source.clone())).is_ok()) {
                                 self.queued.insert(k);
                             }
                         }
                     }
+                }
+                if !complete {
                     self.counts.waiting += 1;
-                    if let Some((next, _)) = b {
-                        // Hold the current level until both sides can draw. Restart the
-                        // transition on the first frame with its destination resident.
-                        let available = if a == WORLD || self.ready.contains_key(&key(a)) {
-                            a
-                        } else if self.ready.contains_key(&key(next)) {
-                            next
-                        } else {
-                            WORLD
-                        };
-                        self.book.insert((v.brick, v.lap), LodState::new(f32::from(available), 4));
-                        a = available;
-                        b = None;
-                        continue;
+                    // Keep the last visible revision, including a budget-selected coarser
+                    // level. Repeated growth publications may arrive before any job finishes.
+                    let held = previous.get(&id).copied().filter(|k| self.ready.contains_key(k))
+                        .or_else(|| keys().find(|k| drawn.contains(k)));
+                    if let Some(k) = held {
+                        let n = self.ready[&k].len() as u64;
+                        let extra = if kept.contains(&k) { 0 } else { n * 8 };
+                        if quads + n <= qcap && bytes + extra <= bcap {
+                            quads += n;
+                            bytes += extra;
+                            kept.insert(k);
+                            seen.insert(k);
+                            self.last.insert(id, k);
+                            self.counts.copies_by_level[k.2 as usize] += 1;
+                            draws.push(CopyDraw { origin: v.origin, lap: v.lap,
+                                layers: [Some(self.ready[&k].clone()), None], weight_b: 0. });
+                            self.book.insert(id, LodState::new(f32::from(k.2), 4));
+                            break;
+                        }
+                        self.counts.demoted += 1;
                     }
+                    if b.is_some() { self.book.insert(id, LodState::new(f32::from(WORLD), 4)); }
                     self.counts.copies_by_level[3] += 1;
                     break;
                 }
                 quads += q;
-                bytes += mem;
-                kept.extend(keys);
                 self.counts.copies_by_level[a as usize] += 1;
                 if let Some((other, _)) = b {
                     self.counts.copies_by_level[other as usize] += 1;
                     self.counts.fading += 1;
                 }
-                draws.push(CopyDraw {
-                    origin: v.origin,
-                    lap: v.lap,
-                    layers: [
-                        self.ready.get(&key(a)).cloned(),
-                        b.and_then(|p| self.ready.get(&key(p.0)).cloned()),
-                    ],
-                    weight_b: b.map_or(0., |p| p.1),
-                });
+                let weight_b = b.map_or(0., |p| p.1);
+                if let Some(k) = layers[usize::from(weight_b >= 0.5)].or(layers[0]).or(layers[1]) {
+                    self.last.insert(id, k);
+                }
+                draws.push(CopyDraw { origin: v.origin, lap: v.lap,
+                    layers: layers.map(|k| k.map(|k| self.ready[&k].clone())), weight_b });
                 break;
             }
         }
@@ -324,7 +351,7 @@ mod tests {
         let mut p = Presenter::default();
         let key = |level| ([0; 3], 1, level);
         p.queued.insert(key(0));
-        assert!(p.admit(&source, vec![copy(0, None)], 20, 160).is_empty());
+        assert!(p.admit(&source, vec![copy(0, None)], 20, 160, |_, _| (true, 0)).is_empty());
         assert_eq!(p.counts.waiting, 1);
         let fill = |p: &mut Presenter| {
             for (l, n) in [(0, 4), (1, 2), (2, 1)] {
@@ -334,7 +361,7 @@ mod tests {
         };
         fill(&mut p);
         let fade = Some((1, 0.5));
-        let draws = p.admit(&source, vec![copy(0, fade), copy(1, None)], 10, 48);
+        let draws = p.admit(&source, vec![copy(0, fade), copy(1, None)], 10, 48, |_, _| (true, 0));
         assert_eq!(draws.len(), 2);
         assert!(Arc::ptr_eq(
             draws[0].layers[0].as_ref().unwrap(),
@@ -347,7 +374,7 @@ mod tests {
         // Six faces exceed either limit. The coarser half alone fits.
         for (q, b) in [(5, 48), (6, 40)] {
             fill(&mut p);
-            let draws = p.admit(&source, vec![copy(0, fade)], q, b);
+            let draws = p.admit(&source, vec![copy(0, fade)], q, b, |_, _| (true, 0));
             assert_eq!(draws.len(), 1);
             assert_eq!(draws[0].layers[0].as_ref().unwrap().len(), 2);
             assert_eq!((p.counts.submitted_quads, p.counts.resident_bytes), (2, 16));
@@ -364,7 +391,7 @@ mod tests {
         p.queued.insert(arriving);
         p.ready.insert(outgoing, Arc::new(vec![[0; 2]; 4]));
         p.costs.insert(outgoing, 4);
-        let draws = p.admit(&source, vec![copy(0, Some((1, 0.5)))], 4, 32);
+        let draws = p.admit(&source, vec![copy(0, Some((1, 0.5)))], 4, 32, |_, _| (true, 0));
         assert_eq!(draws.len(), 1);
         assert_eq!(draws[0].layers[0].as_ref().unwrap().len(), 4);
         assert!(draws[0].layers[1].is_none());
@@ -402,7 +429,7 @@ mod tests {
             size,
             look,
             0.,
-            Some((1000, 1000)),
+            Some((1000, 1000)), |_, _| (true, 0),
         );
         let level = |lap| {
             draws.iter().find(|d| d.lap == (0, lap)).unwrap().layers[0]

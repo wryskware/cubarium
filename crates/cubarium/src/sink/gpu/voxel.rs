@@ -493,7 +493,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             figure_track: models_on.then(|| {
                 FigureTrack::new(cfg.figures.clone(), params.width).wrapping_z(params.wrap_z.then_some(params.depth))
             }),
-            vine_presenter: Default::default(),
+            vine_presenter: crate::voxel::vine_fine::draw::Presenter::with_workers(cfg.light.vine_fine_workers),
             fine_config: cfg.render.fine.clone(),
             fine_models: None,
             fine_unavailable: None,
@@ -1110,7 +1110,8 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         let now = self.presenter_now.unwrap_or_else(Instant::now).saturating_duration_since(self.opened).as_secs_f64();
         let limits = look.vine_limits.filter(|_| look.stamped && look.plan.amount == 0.);
         let view = core.vine_view(view,look);
-        let copies = self.vine_presenter.frame(self.packer.vine_source.as_ref(),&view,size,lod,now,limits);
+        let copies = self.vine_presenter.frame(self.packer.vine_source.as_ref(),&view,size,lod,now,limits,
+            |faces, budget| core.upload_vine(&self.gpu, faces, budget));
         core.set_vine_draws(&self.gpu,copies);
     }
 
