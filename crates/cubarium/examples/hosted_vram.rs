@@ -17,7 +17,7 @@
 //! texels), taken after the timed frames so counting never weighs on their times.
 //! `--shadow V` (SHADOW-LOOK) draws variant V of `hosted_capture/shadow.rs` instead.
 //! Without an override, plant and far-cover captures use the filtered map, and temporal
-//! and one-light captures use the traced sun.
+//! and one-light captures use the traced sun, as do plant orbit counts and replays.
 //! `--sun terrain` draws with the timing-only terrain sun (`SunPath::HardwareTerrain`:
 //! plants, logs and interim animals cast no shade) to price the plant march.
 //!
@@ -614,7 +614,9 @@ fn main() -> Result<()> {
         "app" if args.shadow.is_none() && (args.plant_capture.is_some() || args.far_capture.is_some()) => {
             live.host.set_sun_shadows(SunShadows::Map);
         }
-        "app" if args.shadow.is_none() && (args.taa_capture.is_some() || args.one_light_cameras.is_some()) => {
+        "app" if args.shadow.is_none() && (args.taa_capture.is_some() || args.one_light_cameras.is_some()
+            || args.plant_orbit_count || args.plant_replay.is_some()) =>
+        {
             live.host.set_sun_shadows(SunShadows::Traced);
         }
         "app" => {}
