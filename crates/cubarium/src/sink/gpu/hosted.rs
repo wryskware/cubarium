@@ -2634,6 +2634,11 @@ impl Shared {
         // allocation failed); nothing when nothing fits (the last frame stays shown).
         // VRAM-FIT: a try back up first asks the device for the room it adds.
         st.free_flight.fit.set_schedule(self.cfg.render.fit);
+        // RESOLVE-FIT: a change of the antialiasing choice or the render scale starts the fit
+        // afresh (the frames in flight let finish first when it had stepped down).
+        if st.sink.free_resample(&mut st.free_flight, free_cam::FitSampling::of(&fs.look))? {
+            st.free_drawn = None;
+        }
         let gpu = st.sink.gpu.clone();
         let plant_samples = if fs.look.temporal.is_some() { 1 } else { st.sink.free_plant_supersample() };
         let plan = st.free_flight.fit.plan(fs.size, plant_samples, Instant::now(), |bytes| gpu.room_for(bytes));

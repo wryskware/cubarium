@@ -1195,7 +1195,12 @@ pub enum FitNotice {
 /// the picture comes back, smallest first, and climbs to full quality as memory frees.
 /// A new size starts again at step 1, skipping the steps that failed at as many pixels or
 /// fewer within [`FitSchedule::forget_s`]. [`FreeFit::reset`] (the free camera put away)
-/// forgets what failed. Its log lines ([`FreeFit::take_notes`]): the first fault of an
+/// forgets what failed. RESOLVE-FIT: so does a change of sampling ([`FreeFit::set_sampling`]:
+/// the antialiasing choice or the render scale; or the plants' supersample handed to
+/// [`FreeFit::plan`]): what was learned under one says nothing of the memory another needs,
+/// so the fit starts afresh at full quality for the new one. Under single-sample plants the
+/// two plant steps change nothing ([`FreeFit::pointless`]): a step down passes over them in
+/// one move and a climb back skips them; they are never remembered as failing. Its log lines ([`FreeFit::take_notes`]): the first fault of an
 /// episode, each step change and each recovery.
 #[derive(Clone, Debug, Default)]
 pub struct FreeFit {
@@ -1225,6 +1230,27 @@ pub struct FreeFit {
     faults: u64,
     tries: u64,
     notes: Vec<String>,
+    /// RESOLVE-FIT: the sampling the steps were learned under ([`FreeFit::set_sampling`]).
+    sampling: Option<FitSampling>,
+    /// RESOLVE-FIT: the plants' supersample last handed to [`FreeFit::plan`] (0 never kept:
+    /// it means not known yet).
+    plants: Option<u32>,
+}
+
+/// RESOLVE-FIT: what of a look sets the free camera's memory per pixel, and so what the fit
+/// learns under: the primary pass (and its samples), the antialiasing, and the resolve's
+/// render scale (`None`: no resolve). [`FitSampling::of`] a look.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FitSampling {
+    primary: cubarium_gpu::wgpu_backend::render_core::Primary,
+    aa: cubarium_gpu::wgpu_backend::render_core::Antialias,
+    ratio: Option<f32>,
+}
+
+impl FitSampling {
+    pub fn of(look: &CoreLook) -> Self {
+        Self { primary: look.primary, aa: look.aa, ratio: look.temporal.map(|t| t.render_ratio) }
+    }
 }
 
 /// What a [`FreeFit`] step draws: size, plant supersample cap and job room (None: configured).
@@ -1254,10 +1280,9 @@ impl FreeFit {
         (step == 1 || step == 2) && plants_full <= 1
     }
 
-    fn known_failing(&self, asked: (u32, u32), step: usize, plants_full: u32, now: Instant) -> bool {
-        if Self::pointless(step, plants_full) {
-            return true;
-        }
+    /// Whether `step` failed at as many pixels or fewer within [`FitSchedule::forget_s`] (a
+    /// pointless step is passed over by the caller, never counted as failing).
+    fn known_failing(&self, asked: (u32, u32), step: usize, now: Instant) -> bool {
         let px = Self::pixels(Self::step_size(asked, step));
         let forget = std::time::Duration::from_secs_f64(self.sched.forget_s.max(0.0));
         self.failed_at[step].is_some_and(|(at_px, at)| px >= at_px && now.saturating_duration_since(at) < forget)
@@ -1306,13 +1331,29 @@ impl FreeFit {
     /// back up is due, `room` is asked whether the device has the bytes it adds free (not
     /// asked while the bytes a pixel are unknown).
     pub fn plan(&mut self, asked: (u32, u32), plants_full: u32, now: Instant, room: impl FnOnce(u64) -> bool) -> Option<FitStep> {
+        // RESOLVE-FIT: 0 is "not known yet" (no core, or one dropped after a fault): the last
+        // supersample known stands; a known one that changed is a change of sampling.
+        let plants_full = match (plants_full, self.plants) {
+            (0, known) => known.unwrap_or(0),
+            (now_full, Some(was)) if now_full != was => {
+                self.start_afresh("the plants' supersample changed");
+                self.plants = Some(now_full);
+                now_full
+            }
+            (now_full, _) => {
+                self.plants = Some(now_full);
+                now_full
+            }
+        };
         if self.asked != Some(asked) {
             self.asked = Some(asked);
             self.step = 0;
             self.strikes = 0;
             self.attempt = None;
         }
-        while self.step < FIT_NOTHING && self.known_failing(asked, self.step, plants_full, now) {
+        // A step down passes over the pointless plant steps in the same move as the steps
+        // known to fail.
+        while self.step < FIT_NOTHING && (Self::pointless(self.step, plants_full) || self.known_failing(asked, self.step, now)) {
             self.step += 1;
             self.strikes = 0;
         }
@@ -1453,6 +1494,43 @@ impl FreeFit {
         {
             self.bpp = Some((bytes - base) as f64 / Self::pixels(drawn).max(1) as f64);
         }
+    }
+
+    /// RESOLVE-FIT: the sampling the next frames draw with (the antialiasing choice and the
+    /// render scale, [`FitSampling::of`] the look). The first one is only noted; a change
+    /// starts the fit afresh ([`Self::start_afresh`]). True when the fit had stepped down,
+    /// tried back up or was in an episode: the owner then lets the frames in flight finish
+    /// and frees the old targets before the new ones are made, as after a fault.
+    pub fn set_sampling(&mut self, sampling: FitSampling) -> bool {
+        match self.sampling.replace(sampling) {
+            Some(was) if was != sampling => {
+                // The plants' supersample changes with the choice: not a second change.
+                self.plants = None;
+                self.start_afresh("the antialiasing or render scale changed")
+            }
+            _ => false,
+        }
+    }
+
+    /// Start afresh at full quality for a new sampling: what failed, the bytes a pixel, the
+    /// retry schedule's wait, the strikes and the episode are forgotten (a fault from here is
+    /// a new episode's first). True when there was anything to forget; one log line then.
+    fn start_afresh(&mut self, why: &str) -> bool {
+        let stepped = self.step != 0 || self.attempt.is_some() || self.episode.is_some() || self.strikes != 0;
+        if stepped {
+            self.notes.push(format!("cubarium video memory: {why}; the fit starts again at full quality"));
+        }
+        self.step = 0;
+        self.told = 0;
+        self.strikes = 0;
+        self.attempt = None;
+        self.failed_at = Default::default();
+        self.since = None;
+        self.backoffs = 0;
+        self.bpp = None;
+        self.base = None;
+        self.episode = None;
+        stepped
     }
 
     /// Forget what failed (the free camera put away: memory may have been freed since).
@@ -2168,6 +2246,22 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
     /// The render core's plants' supersample as configured (0: no core yet).
     pub fn free_plant_supersample(&self) -> u32 {
         self.core.as_ref().map_or(0, |(c, _)| c.plant_supersample().1)
+    }
+
+    /// RESOLVE-FIT: the free frames from now on draw with `sampling` ([`FreeFit::set_sampling`]).
+    /// A change while the fit had stepped down starts it afresh at full quality, and first,
+    /// in the order a fault frees them ([`Self::free_fault`]), the core's picture-sized images
+    /// are released and the frames in flight let finish and dropped: the new sampling's
+    /// targets are not made while the old ones are still the GPU's. True when that happened.
+    pub fn free_resample<M>(&mut self, flight: &mut FreeFlight<M>, sampling: FitSampling) -> Result<bool> {
+        if !flight.fit.set_sampling(sampling) {
+            return Ok(false);
+        }
+        if let Some((core, _)) = self.core.as_mut() {
+            core.release_targets();
+        }
+        self.free_drop(flight)?;
+        Ok(true)
     }
 
     /// FREE-CAM-OOM: the free camera put away: its frames in flight dropped (as
