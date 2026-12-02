@@ -1,4 +1,4 @@
-"""Compare the same hosted World 5 downpour at 4K on the two renderer revisions."""
+"""Compare the same hosted World 5 downpour at 4K with the traced sun on both revisions."""
 import json
 import os
 from pathlib import Path
@@ -47,6 +47,10 @@ def build(arm, revision):
         end = "pass.dispatch_workgroups_indirect(&c.args, 0);"
         edit(compose, end, end + "\n        drop(pass);\n        if let Some(s) = sample { s.finish(gpu,encoder,1); }")
         example = src / "crates/cubarium/examples/hosted_vram.rs"
+        # The baseline predates --shadow. Use the hosted look API available in both builds.
+        edit(example, "if args.fine {", 'live.host.free_edit_look(|look| {\n'
+             '        look.sun = cubarium_gpu::wgpu_backend::render_core::SunPath::HardwarePlantMarch;\n'
+             '    });\n    if args.fine {')
         edit(example, 'set_phase("running");', 'set_phase("running");\n        let before = live.host.stats();\n        eprintln!("LIGHT_BEGIN");')
         edit(example, 'live.session.console("p on");', '''let after = live.host.stats();
         let frames = after.pass_free_n - before.pass_free_n;
