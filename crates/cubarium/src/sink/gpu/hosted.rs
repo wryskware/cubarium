@@ -1364,6 +1364,8 @@ struct Shared {
     figures: Mutex<Option<Arc<FigurePick>>>,
     stats: Mutex<HostedStats>,
     error: Mutex<Option<String>>,
+    /// VRAM-FIT-3: how often [`Shared::fail`] prints.
+    fail_log: Mutex<FailLog>,
     /// VRAM-FIT: the free camera fit's log lines not yet taken by the app
     /// ([`Hosted::take_fit_notes`]).
     fit_notes: Mutex<Vec<String>>,
@@ -1454,10 +1456,46 @@ enum CountAsk {
     Still,
 }
 
+/// VRAM-FIT-3: the shortest time between two of the renderer's error lines.
+const FAIL_LOG_EVERY: Duration = Duration::from_secs(10);
+
+/// VRAM-FIT-3: **the renderer's error lines, bounded.** The first error is printed at once;
+/// those that follow within [`FAIL_LOG_EVERY`] of the last line printed are only counted, and
+/// the first after it is printed with that count. An error every pass, for good, prints a line
+/// every ten seconds, never one a frame.
+#[derive(Debug, Default)]
+struct FailLog {
+    /// When the last line was printed.
+    printed: Option<Instant>,
+    /// Errors since then not printed.
+    held: u64,
+}
+
+impl FailLog {
+    /// The line to print for `text` at `now` (`None`: counted, not printed).
+    fn note(&mut self, text: &str, now: Instant) -> Option<String> {
+        if self.printed.is_some_and(|t| now.saturating_duration_since(t) < FAIL_LOG_EVERY) {
+            self.held += 1;
+            return None;
+        }
+        let line = match std::mem::take(&mut self.held) {
+            0 => text.to_string(),
+            n => format!("{text} (and {n} more renderer errors since the last line)"),
+        };
+        self.printed = Some(now);
+        Some(line)
+    }
+}
+
 impl Shared {
     fn fail(&self, e: anyhow::Error) {
         let text = format!("{e:#}");
-        eprintln!("cubarium hosted renderer: {text}");
+        // VRAM-FIT-3: an error that persists (the presenter fails every pass) is printed
+        // once, then at most once every [`FAIL_LOG_EVERY`] with how many came between.
+        let line = self.fail_log.lock().unwrap_or_else(|e| e.into_inner()).note(&text, Instant::now());
+        if let Some(line) = line {
+            eprintln!("cubarium hosted renderer: {line}");
+        }
         if let Ok(mut s) = self.error.lock() {
             *s = Some(text);
         }
@@ -3045,6 +3083,7 @@ impl Hosted {
             figures: Mutex::new(None),
             stats: Mutex::new(HostedStats::default()),
             error: Mutex::new(None),
+            fail_log: Mutex::new(FailLog::default()),
             fit_notes: Mutex::new(Vec::new()),
             generation: AtomicU64::new(0),
             baseline_s: std::sync::atomic::AtomicU32::new(1),
@@ -5262,3 +5301,29 @@ fn meter_pack(ms: f64) {
 #[cfg(test)]
 #[path = "present_pace_independent.rs"]
 mod present_pace_independent;
+
+#[cfg(test)]
+mod fail_log_tests {
+    use super::{FAIL_LOG_EVERY, FailLog};
+    use std::time::{Duration, Instant};
+
+    /// VRAM-FIT-3: an error every pass for a minute prints its first at once, then at most one
+    /// line per interval, and the count of those held back reaches the log.
+    #[test]
+    fn a_persisting_renderer_error_logs_once_then_at_a_bounded_rate() {
+        let mut log = FailLog::default();
+        let t0 = Instant::now();
+        let pass = Duration::from_millis(8);
+        let mut lines = Vec::new();
+        for i in 0..7500u32 {
+            if let Some(l) = log.note(&format!("submission {i} failed"), t0 + pass * i) {
+                lines.push((i, l));
+            }
+        }
+        assert_eq!(lines[0], (0, "submission 0 failed".to_string()), "the first error is printed at once");
+        let span = pass * 7500;
+        let most = (span.as_secs_f64() / FAIL_LOG_EVERY.as_secs_f64()).ceil() as usize + 1;
+        assert!(lines.len() >= 2 && lines.len() <= most, "{} lines over {span:?}: {lines:?}", lines.len());
+        assert!(lines[1].1.contains("more renderer errors"), "a later line says how many were held back: {:?}", lines[1]);
+    }
+}

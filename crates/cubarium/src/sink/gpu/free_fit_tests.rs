@@ -642,3 +642,65 @@ fn a_core_first_made_while_memory_is_short_ends_in_the_full_picture() {
     assert!(errors.is_empty(), "a core that could not be made ended in renderer errors, not a step down; {summary}");
     assert!(notices.iter().any(|&n| n != FitNotice::Full), "nothing could be drawn and the player was not told; {summary}");
 }
+
+/// **VRAM-FIT-3: the fine pass made while video memory is short.** The core is made; the
+/// fine pass (the animals' and buildings' models, its instance lists) is made by the frame's
+/// preparation, before the frame's own fault scope. Every allocation labelled `core fine`
+/// fails for a while: no pass ends in a renderer error, nothing reaches the device's
+/// uncaptured handler, nothing invalid is drawn, the fit leaves full quality (the player is
+/// told); once the allocations succeed, the full-quality frame comes back by itself and is
+/// the reference drawn with the fine pass before. Rejects a fine pass kept with buffers that
+/// never were (every later frame faults), and a fault that escapes to the handler or to the
+/// presenter as an error.
+#[test]
+fn a_fine_pass_made_while_memory_is_short_ends_in_the_full_picture() {
+    let _queues = preview_queues();
+    let Some(mut sink) = staged() else { return };
+    sink.set_fine_enabled(true);
+    let reference = sink.free_frame(&view(SIZE), look(), SIZE, true).unwrap().rgba;
+    assert!(sink.fine_stats().is_some(), "the fixture draws with a fine pass");
+    put_away(&mut sink);
+    // As when the fine pass is first asked for: the core made, the fine pass not yet.
+    let (core, _) = sink.core.as_mut().unwrap();
+    core.set_fine(&sink.gpu, &sink.renderer, None).unwrap();
+    let failing = Arc::new(AtomicBool::new(true));
+    let fails = failing.clone();
+    let hook = Hook::set(&sink, move |_, label, _| fails.load(Ordering::SeqCst) && label.starts_with("core fine"));
+    let mut flight = FreeFlight::<(u32, u32)>::default();
+    // No try back up while it fails (a try's fault is the try's, not the step's: tried every
+    // pass, the fit would stay a step down); tries due at once after.
+    let schedule = |retry_s| FitSchedule { strikes: 1, retry_s, retry_max_s: retry_s, forget_s: 1e6, room_margin: 1.0 };
+    flight.fit.set_schedule(schedule(1e6));
+    let mut errors = Vec::new();
+    let mut notices = Vec::new();
+    for i in 0..9 {
+        match try_pass(&mut sink, &mut flight, SIZE) {
+            Ok((_, sub, frame)) => assert!(!sub.submitted && frame.is_none(), "pass {i}: a frame drawn while the fine pass cannot be made"),
+            Err(e) => errors.push(format!("pass {i}: {e:#}")),
+        }
+        notices.push(flight.fit.notice());
+    }
+    let device_errors = sink.gpu.take_errors();
+    failing.store(false, Ordering::SeqCst);
+    flight.fit.set_schedule(schedule(0.0));
+    let full = FitStep { size: SIZE, plant_cap: None, plant_room: None };
+    let mut back = None;
+    for i in 0..40 {
+        match try_pass(&mut sink, &mut flight, SIZE) {
+            Ok((Some(step), sub, frame)) if sub.submitted && step == full && flight.fit.step() == 0 => {
+                back = frame;
+                break;
+            }
+            Ok(_) => {}
+            Err(e) => errors.push(format!("after the failures, pass {i}: {e:#}")),
+        }
+    }
+    drop(hook);
+    let summary = format!("renderer errors {errors:?}; notices while failing {notices:?}; errors at the device's handler {device_errors:?}");
+    assert!(errors.is_empty(), "a fine pass that could not be made ended in renderer errors; {summary}");
+    assert!(device_errors.is_empty(), "the fine pass's failures reached the device's handler; {summary}");
+    assert!(notices.iter().any(|&n| n != FitNotice::Full), "nothing could be drawn and the player was not told; {summary}");
+    assert!(back.is_some(), "the full picture never came back once memory freed; {summary}");
+    assert!(sink.fine_stats().is_some(), "the fine pass was made again");
+    assert!(back.as_ref() == Some(&reference), "the full picture back differs from the reference; {summary}");
+}

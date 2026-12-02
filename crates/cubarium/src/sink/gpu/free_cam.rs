@@ -1515,6 +1515,32 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         Ok(())
     }
 
+    /// VRAM-FIT-3: **`step` run in a fault scope of its own**, for the free camera's steps
+    /// before its frame's scope opens (the core made, its first meshes built, meshes staged,
+    /// the fine models prepared): what it raised, rather than the device's handler printing it
+    /// and later work tripping over invalid objects (a failed submit waited on, a core kept
+    /// with buffers that never were). Some fault: the step's own error is its consequence and
+    /// dropped; the caller discards what the step made and charges the fit
+    /// ([`Self::free_fault`]). No fault: the step's result.
+    fn guarded(&mut self, step: impl FnOnce(&mut Self) -> Result<()>) -> Result<Option<cubarium_gpu::wgpu_backend::memory::GpuFault>> {
+        let gpu = self.gpu.clone();
+        let scope = gpu.fault_scope();
+        let done = step(self);
+        match scope.end() {
+            Some(fault) => Ok(Some(fault)),
+            None => done.map(|()| None),
+        }
+    }
+
+    /// VRAM-FIT-3: a step that may have made the core's world-sized objects (the core
+    /// itself, its meshes or their pool) faulted: the whole core is dropped, so none of it is
+    /// kept or drawn with, and the next try makes it again as a world's first frame does.
+    fn free_core_fault<M>(&mut self, flight: &mut FreeFlight<M>, size: (u32, u32), fault: cubarium_gpu::wgpu_backend::memory::GpuFault, at: Instant) -> FreeSubmit {
+        let out = self.free_fault(flight, size, fault, at);
+        self.core = None;
+        out
+    }
+
     pub fn free_submit<M>(
         &mut self,
         flight: &mut FreeFlight<M>,
@@ -1567,7 +1593,9 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         // first meshes owed whole from the pack and built from them, frames withheld until.
         let feeds = split && self.feeds();
         if feeds && mesh_look && self.core.is_none() && !first {
-            self.make_core()?;
+            if let Some(fault) = self.guarded(Self::make_core)? {
+                return Ok(self.free_core_fault(flight, size, fault, at));
+            }
             flight.bricks_at = Some(self.renderer.content_version());
             flight.bricks_owed = false;
             if let Some(s) = self.split.as_mut() {
@@ -1577,10 +1605,16 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         }
         let mut first_built = false;
         if feeds && mesh_look && !self.core_has_meshes() && self.core.is_some() {
-            if let Some(w) = self.take_mesh_batch(false).and_then(|b| b.whole)
-                && let Some((core, _)) = self.core.as_mut()
-            {
-                core.build_meshes_from(&self.gpu, &self.renderer, *w)?;
+            if let Some(w) = self.take_mesh_batch(false).and_then(|b| b.whole) {
+                // VRAM-FIT-3: a fault drops the core; the next try makes it again and asks
+                // for whole meshes afresh (above).
+                let fault = self.guarded(|s| match s.core.as_mut() {
+                    Some((core, _)) => core.build_meshes_from(&s.gpu, &s.renderer, *w),
+                    None => Ok(()),
+                })?;
+                if let Some(fault) = fault {
+                    return Ok(self.free_core_fault(flight, size, fault, at));
+                }
                 first_built = true;
             }
         }
@@ -1594,19 +1628,32 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         } else if core_meshes {
             let staging = self.core.as_ref().is_some_and(|(c, _)| c.mesh_staging());
             let budget = self.install_budget();
-            if let Some(b) = self.take_mesh_batch(false).filter(|b| !b.is_empty() || staging)
-                && let Some((core, _)) = self.core.as_mut()
-                && let Some(r) = core.install_meshes(&self.gpu, if feeds { &[] } else { &self.packer.delta.master }, b.into_work(budget))?
-            {
-                staged = r;
-                if r.no_room
-                    && let Some(s) = self.split.as_mut()
+            if let Some(b) = self.take_mesh_batch(false).filter(|b| !b.is_empty() || staging) {
+                // VRAM-FIT-3: staging grows the mesh pool; a fault drops the core (its pool
+                // may hold a buffer that never was), made again with its meshes whole.
+                let mut installed = None;
+                let fault = self.guarded(|s| {
+                    if let Some((core, _)) = s.core.as_mut() {
+                        installed = core.install_meshes(&s.gpu, if feeds { &[] } else { &s.packer.delta.master }, b.into_work(budget))?;
+                    }
+                    Ok(())
+                })?;
+                if let Some(fault) = fault {
+                    return Ok(self.free_core_fault(flight, size, fault, at));
+                }
+                if let Some(r) = installed
+                    && let Some((core, _)) = self.core.as_mut()
                 {
-                    // RB-UNTANGLE-3: no room in the pool (past the device's limit): whole
-                    // meshes, a pool laid out afresh, instead of meshing the world here.
-                    s.meshes.drop_for_whole();
-                    s.ask_owed();
-                    core.abandon_meshes();
+                    staged = r;
+                    if r.no_room
+                        && let Some(s) = self.split.as_mut()
+                    {
+                        // RB-UNTANGLE-3: no room in the pool (past the device's limit): whole
+                        // meshes, a pool laid out afresh, instead of meshing the world here.
+                        s.meshes.drop_for_whole();
+                        s.ask_owed();
+                        core.abandon_meshes();
+                    }
                 }
             }
         }
@@ -1622,6 +1669,10 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         let mut took_pack = false;
         let mut uploads = None;
         let mut tiles: Option<Vec<TileBox>> = Some(Vec::new());
+        // VRAM-FIT-3: the uploads and the GPU world's frame (which may grow its own and the
+        // core's buffers) in a fault scope, closed once they are submitted: what they raised
+        // drops the core (made again whole) and charges the fit, never the device's handler.
+        let upload_scope = self.gpu.fault_scope();
         if want && !first && !flight.upload_free() {
             out.upload_owed = true;
         } else if want && hold && had_pack && !self.renderer.held_frame_carries() {
@@ -1647,7 +1698,12 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             let recorded = self.renderer.record(&self.gpu, &mut encoder, None);
             self.renderer.set_hold(false);
             self.renderer.set_upload_only(false);
-            recorded?;
+            if let Err(e) = recorded {
+                return match upload_scope.end() {
+                    Some(fault) => Ok(self.free_core_fault(flight, size, fault, at)),
+                    None => Err(e),
+                };
+            }
             took_pack = had_pack && self.renderer.waiting_carried().is_none();
             let done = Arc::new(AtomicBool::new(false));
             let flag = done.clone();
@@ -1673,6 +1729,9 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         // frame or an error before the feed can record still submits the upload.
         let fed = if self.feeds() { self.feed_frame_after(took_pack, &mut uploads) } else { Ok(()) };
         if let Some(upload) = uploads { self.gpu.queue.submit([upload]); }
+        if let Some(fault) = upload_scope.end() {
+            return Ok(self.free_core_fault(flight, size, fault, at));
+        }
         fed?;
         out.cpu.uploads_ms = uploads_at.elapsed().as_secs_f64() * 1e3;
         // RB-UNTANGLE-4: the flip: everything staged, once written, shown in the frame whose
@@ -1733,7 +1792,9 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         let shape = if out.uploaded { self.packer.take_core_shape() } else { super::super::prepared::CoreShape::Nothing };
         match &mut self.core {
             None => {
-                self.make_core()?;
+                if let Some(fault) = self.guarded(Self::make_core)? {
+                    return Ok(self.free_core_fault(flight, size, fault, at));
+                }
                 flight.bricks_at = version;
                 // Its bricks are built whole: nothing owed from a frame withheld before it.
                 flight.bricks_owed = false;
@@ -1757,7 +1818,14 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             Some(_) => {}
         }
         let prepare_at = Instant::now();
-        self.prepare_fine(size, view)?;
+        // VRAM-FIT-3: the fine models' buffers made in a scope of their own; a fault turns the
+        // fine pass off (made again whole on the next try) and charges the fit.
+        if let Some(fault) = self.guarded(|s| s.prepare_fine(size, view))? {
+            if let Some((core, _)) = self.core.as_mut() {
+                core.set_fine(&self.gpu, &self.renderer, None)?;
+            }
+            return Ok(self.free_fault(flight, size, fault, at));
+        }
         out.cpu.prepare_fine_ms = prepare_at.elapsed().as_secs_f64() * 1e3;
         let record_at = Instant::now();
         let (core, _) = self.core.as_mut().unwrap();
@@ -1947,6 +2015,8 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         if let Err(e) = self.free_drop(flight) {
             eprintln!("cubarium free camera: the frames in flight were not finished after a fault: {e:#}");
         }
+        // VRAM-FIT-3: the pick probes too (made in the frame's scope, they may be what failed).
+        flight.probes = None;
         flight.fit.freed(self.gpu.allocated_bytes());
         let gpu = &self.gpu;
         flight.fit.failed(size, &fault, Instant::now(), || fault_detail(gpu, &fault, held));
@@ -2018,13 +2088,21 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             return Ok(false);
         }
         let Some((surface, at)) = self.core.as_ref().and_then(|(c, _)| c.surface_texel(p.at)) else { return Ok(false) };
+        // VRAM-FIT-3: the probes made and the pick recorded in a fault scope: a fault drops
+        // the probes (made again on a later pick), submits nothing and reads nothing.
+        let scope = self.gpu.fault_scope();
         let probes = flight.probes.get_or_insert_with(|| TexelProbe::new(&self.gpu, PROBE_SLOTS));
         let mut encoder = self.gpu.encoder("free camera pick");
         flight.probe_serial += 1;
-        if !probes.record(&mut encoder, surface, at, (tag, ProbeKind::Cursor(flight.probe_serial - 1, p))) {
+        let recorded = probes.record(&mut encoder, surface, at, (tag, ProbeKind::Cursor(flight.probe_serial - 1, p)));
+        // Closed before the submit, as the frame's: nothing invalid is submitted.
+        let commands = recorded.then(|| encoder.finish());
+        if scope.end().is_some() {
+            flight.probes = None;
             return Ok(false);
         }
-        self.gpu.queue.submit([encoder.finish()]);
+        let Some(commands) = commands else { return Ok(false) };
+        self.gpu.queue.submit([commands]);
         probes.arm();
         Ok(true)
     }
