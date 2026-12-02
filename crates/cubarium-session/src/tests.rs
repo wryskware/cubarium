@@ -2299,3 +2299,57 @@ fn an_app_session_builds_no_feed_until_a_view_subscribes() {
     assert!(whole.frame.is_some(), "the frame comes with it");
     assert!(session.status().feed_updates >= 1);
 }
+
+// --- a world installed paused (FRAME-REPRO) ---------------------------------------------------
+
+/// Every clock the loop hands the hook: the install's (`true`), then each period's.
+struct Clocks(std::sync::Arc<std::sync::Mutex<Vec<(bool, crate::HookClock)>>>);
+
+impl crate::LoopHook for Clocks {
+    fn installed(&mut self, _: &cubarium_voxel::World, _: &cubarium_voxel_flora::Flora, _: &cubarium_voxel_fauna::Fauna, clock: crate::HookClock) {
+        self.0.lock().unwrap().push((true, clock));
+    }
+    fn period(&mut self, _: &cubarium_voxel::World, _: &cubarium_voxel_flora::Flora, _: &cubarium_voxel_fauna::Fauna, _: bool, clock: crate::HookClock) {
+        self.0.lock().unwrap().push((false, clock));
+    }
+}
+
+/// FRAME-REPRO: a session made `paused` installs its first world paused. The install's own
+/// clock already says so, so a presenter told of the install (the hosted renderer's frame
+/// clock) holds at the installed tick from its first frame; and the world never steps while
+/// the loop runs on at full speed for a second (twenty periods, about twenty ticks had it
+/// run). The default session's install still says running. Before, the capture helper made
+/// a running session and paused it with a `p on` after the install: the hook heard
+/// `paused: false` at the install, and a frozen capture drew whatever fraction of a tick the
+/// presenter's clock had run before the pause arrived.
+#[test]
+fn a_session_made_paused_installs_its_world_paused_and_never_steps_it() {
+    for paused in [true, false] {
+        let scratch = Scratch::new("installed-paused");
+        let s = spec(&scratch.0, 5);
+        let prepared = prepare_new(&s.sim_params().unwrap(), &s).expect("a tiny world founds");
+        let tick = prepared.world.tick();
+        let session = Session::new(SessionOptions { paused, ..options() });
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        session.set_hook(Some(Box::new(Clocks(seen.clone()))));
+        session.install(prepared);
+        let st = wait(&session, "the world is installed", |st| st.running && st.generation == 1);
+        assert_eq!(st.paused, paused, "the installed world's state is the session's option");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while seen.lock().unwrap().iter().filter(|(install, _)| !install).count() < 20 {
+            assert!(Instant::now() < deadline, "twenty loop periods within 20 s");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let seen = seen.lock().unwrap().clone();
+        let (install, first) = seen[0];
+        assert!(install, "the install is the hook's first call: {seen:?}");
+        assert_eq!(first.tick, tick, "installed at the prepared world's tick");
+        assert_eq!(first.paused, paused, "the install's clock carries the option (paused {paused}): {first:?}");
+        if paused {
+            for (_, c) in &seen {
+                assert!(c.paused && c.tick == tick && c.stepped == 0, "a world made paused never runs or steps: {c:?} in {seen:?}");
+            }
+            assert_eq!(session.status().tick, tick, "the world stands at its installed tick");
+        }
+    }
+}
