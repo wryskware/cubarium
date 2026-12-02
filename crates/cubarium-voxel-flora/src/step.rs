@@ -4414,11 +4414,14 @@ pub(crate) fn grow_stand_cause(
         match cure_step(sc, stand.cured, &mut stand.dry_s, &read, dt) {
             CureStep::Green => {}
             CureStep::Wake => {
+                trace_cure("wake", stand, &read, climate);
                 stand.cured = false;
                 book.woke = true;
             }
             CureStep::Dormant => return dormant(config, stand, g, upkeep * night, book, dt),
             CureStep::Cure => {
+                let clause = if read.available < sc.cure_water { "low_water" } else { "water_short" };
+                trace_cure(clause, stand, &read, climate);
                 cure(config, stand, g, book);
                 return dormant(config, stand, g, upkeep * night, book, dt);
             }
@@ -5523,6 +5526,18 @@ pub fn water_short(sc: &SpeciesConfig, r: &CureRead) -> Option<bool> {
         return None;
     }
     Some(at(r.moisture) < sc.cure_cover)
+}
+
+/// Optional study stream, emitted only at actual stand transitions and before shedding.
+fn trace_cure(clause: &str, stand: &Stand, r: &CureRead, climate: Climate) {
+    static ENABLED: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| std::env::var_os("CUBARIUM_TRACE_CURES").is_some());
+    if *ENABLED {
+        let Site { x, y, z } = stand.site;
+        eprintln!("transition,{clause},{},{},{x},{y},{z},{},{},{},{},{},{},{},{},{},{}",
+            stand.species.name(), stand.id, r.available, r.moisture, r.light_eff, r.mineral,
+            r.stress, r.wood, r.foliage, stand.dry_s, climate.daylight, climate.night);
+    }
 }
 
 /// What the curing clock does to a stand this tick.
