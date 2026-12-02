@@ -1283,7 +1283,7 @@ pub(super) fn enable_shade_read_counts(source: String) -> String {
 pub(crate) fn one_sample(ms_source: &str) -> String {
     let probe = std::env::var("CUBARIUM_SHADE_COST").unwrap_or_default();
     let switch = match probe.as_str() {
-        "" => Some("MS_DEFER_VINE_DEPTH"),
+        "" | "figure_walk" => Some("MS_DEFER_VINE_DEPTH"),
         "merged" => None,
         "no_vine_depth" => Some("MS_SKIP_VINE_DEPTH"),
         "fixed_bias" => Some("RC_FIXED_FILTER_BIAS"),
