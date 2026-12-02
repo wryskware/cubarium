@@ -48,6 +48,17 @@ def write_arm(out, arm, frame_ms, passes, before=None, **count_over):
 
 
 class Arms(unittest.TestCase):
+    def test_lit_and_filtered_map_request_their_own_sun(self):
+        with tempfile.TemporaryDirectory() as temp:
+            out = Path(temp)
+            for arm, expected in [('lit', 'traced'), ('map_all_cached_filtered', 'map_all_cached_filtered')]:
+                with self.subTest(arm=arm), mock.patch.object(bench.subprocess, 'run') as run:
+                    run.return_value.returncode = 0
+                    bench.measure(out, arm, out / 'view.toml', out)
+                    argv = run.call_args.args[0]
+                    self.assertEqual(argv.count('--shadow'), 1)
+                    self.assertEqual(argv[argv.index('--shadow') + 1], expected)
+
     def test_config_copies_change_only_the_selected_arms_settings(self):
         base = tomllib.loads((ROOT / 'config/desktop/terrarium-wide.toml').read_text())
         plants = {'plants': {'supersample': 1}}

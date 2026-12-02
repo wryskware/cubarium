@@ -52,20 +52,8 @@ fn install_sink(h: &Hosted, world: &World, sink: VoxelGpuSink<Offscreen>) -> Sin
 }
 
 fn step(h: &Hosted, state: &mut SinkState) -> Option<HostedFrame> {
-    #[cfg(feature = "gpu-counters")]
-    let pipelines = |state: &SinkState| {
-        let c = state.sink.gpu.device.get_internal_counters().hal;
-        (c.render_pipelines.read(), c.compute_pipelines.read(), c.shader_modules.read())
-    };
-    #[cfg(feature = "gpu-counters")]
-    let before = pipelines(state);
     let mut frames = Vec::new();
     let outcome = h.shared.present_free(state, &mut frames).unwrap();
-    #[cfg(feature = "gpu-counters")]
-    {
-        assert!(before.0 > 0 && before.1 > 0, "pipeline counters must be enabled");
-        assert_eq!(pipelines(state), before, "host frame compiled a shader or pipeline");
-    }
     assert!(frames.len() <= 1);
     assert_eq!(outcome == pace::Try::Idle, frames.is_empty(), "paused synchronous host");
     frames.pop()
@@ -221,4 +209,40 @@ fn paused_switch_uses_the_ready_sun_as_each_worker_finishes() {
     h.set_sun_shadows(Map);
     compare(&picture(&h, &mut st, Map, SIZE), &map, "return from hardware");
     allow_ray_queries(false);
+}
+
+#[cfg(feature = "gpu-counters")]
+#[test]
+fn warmed_host_creates_no_pipelines_on_frame_boundaries() {
+    let _queues = preview_queues();
+    let h = paused();
+    warm::compile_now(&h.shared.cfg, SIZE).unwrap();
+    let world = wall(Topology::Ring, 4);
+    let mut state = install(&h, &world);
+    let counts = |st: &SinkState| {
+        let c = st.sink.gpu.device.get_internal_counters().hal;
+        (c.render_pipelines.read(), c.compute_pipelines.read(), c.shader_modules.read())
+    };
+    let mut changes = Vec::new();
+    for (when, choice, size) in [
+        ("start", Map, SIZE), ("switch to traced", Traced, SIZE),
+        ("resize traced", Traced, (71, 49)), ("switch to map", Map, (71, 49)),
+        ("resize map", Map, SIZE), ("load", Map, SIZE),
+    ] {
+        if when == "load" {
+            *h.shared.sink.lock().unwrap() = Some(state);
+            state = install(&h, &world);
+        }
+        h.set_sun_shadows(choice);
+        h.free_set_size(size);
+        let before = counts(&state);
+        assert!(before.0 > 0 && before.1 > 0, "pipeline counters must be enabled");
+        eprintln!("frame boundary begins: {when}");
+        let frame = step(&h, &mut state).expect(when);
+        eprintln!("frame boundary ends: {when}");
+        assert_eq!(frame.capture_view.unwrap().1, sun(choice));
+        let after = counts(&state);
+        if before != after { changes.push((when, before, after)); }
+    }
+    assert!(changes.is_empty(), "on-frame (render, compute, shader module) changes: {changes:?}");
 }
