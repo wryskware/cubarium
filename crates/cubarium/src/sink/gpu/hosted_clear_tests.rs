@@ -113,8 +113,9 @@ fn free_cam_clear_the_pick_map_finds_solid_cells_as_one_by_one_does_on_rings_and
         seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
         seed ^ (seed >> 29)
     };
-    // Sparse: each cell solid with chance 1 in 1024 (ten random words and-ed).
-    let solid: Vec<u64> = (0..(w * h * d) as usize / 64).map(|_| (0..10).fold(u64::MAX, |m, _| m & next())).collect();
+    // Sparse: each cell solid with chance 1 in 128 (seven random words and-ed), so a box of a
+    // hundred-odd cells holds terrain about as often as not.
+    let solid: Vec<u64> = (0..(w * h * d) as usize / 64).map(|_| (0..7).fold(u64::MAX, |m, _| m & next())).collect();
     let cam = CoreCamera::perspective([0.0; 3], 0.0, 45.0, free_cam::FOV_Y_DEG, 10.0);
     for torus in [false, true] {
         let host = host_over(cam, solid.clone(), h as u32, torus);
