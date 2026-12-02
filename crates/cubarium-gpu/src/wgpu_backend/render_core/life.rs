@@ -60,7 +60,10 @@ pub(super) fn regrouped(plant_pass: bool) -> String {
         .replace("@group(9)", "@group(3)");
     // RC-WATER's functions, which the walk's hooks call (no bindings of their own).
     let core = format!("{core}\n{}", super::strip_imports(include_str!("../../../shaders/rcore_water.wgsl")));
-    let core = if super::super::mesh_core::figure_walk() {
+    let core = if super::super::mesh_core::vine_feedback() {
+        core.replace("const RC_VINE_FEEDBACK = false;", "const RC_VINE_FEEDBACK = true;")
+    } else { core };
+    let core = if super::super::mesh_core::figure_walk() || super::super::mesh_core::vine_feedback() {
         core.replace("const RC_FIGURE_WALK = false;", "const RC_FIGURE_WALK = true;")
     } else { core };
     if plant_pass {
@@ -71,7 +74,7 @@ pub(super) fn regrouped(plant_pass: bool) -> String {
 }
 
 fn occluder_format() -> wgpu::TextureFormat {
-    if super::super::mesh_core::figure_walk() { wgpu::TextureFormat::Rg32Float } else { wgpu::TextureFormat::R32Float }
+    if super::super::mesh_core::figure_walk() || super::super::mesh_core::vine_feedback() { wgpu::TextureFormat::Rg32Float } else { wgpu::TextureFormat::R32Float }
 }
 
 /// The animals' WGSL: `voxel.wgsl`, `rcore.wgsl` (regrouped), the shared block,
@@ -1311,7 +1314,8 @@ impl Life {
             "these life pipelines were built for a renderer that {} plants as models",
             if pipes.plant_models() { "draws" } else { "does not draw" }
         );
-        let counts = crate::wgpu_backend::work_count::WorkCounter::new(gpu, "plant work counters");
+        let feedback_bytes = if super::super::mesh_core::vine_feedback() { 4096 } else { 4 };
+        let counts = crate::wgpu_backend::work_count::WorkCounter::with_tail(gpu, "plant work counters", feedback_bytes);
         let life_buffer = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("core life camera"),
             size: LIFE_BYTES,
@@ -1623,6 +1627,10 @@ impl Life {
             let comp = self.comp_group(gpu, &t.a, &t.b, surface);
             self.targets.as_mut().unwrap().comp_images = comp;
         }
+    }
+
+    pub(super) fn save_vine_feedback(&self, encoder: &mut wgpu::CommandEncoder, mask: &wgpu::Buffer) {
+        self.counts.copy_and_clear_tail(encoder, mask);
     }
 
     pub(super) fn plan_figures(&self, renderer: &VoxelRenderer, view: &CoreView, size: (u32, u32),

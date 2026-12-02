@@ -1288,6 +1288,14 @@ pub(super) fn masked_vines() -> bool {
     matches!(shade_cost(), "" | "masked_inline")
 }
 
+pub(super) fn vine_feedback() -> bool {
+    shade_cost() == "feedback"
+}
+
+fn compact_vines() -> bool {
+    shade_cost().is_empty() || vine_feedback()
+}
+
 pub(super) fn figure_walk() -> bool {
     shade_cost() == "figure_walk"
 }
@@ -1299,6 +1307,7 @@ pub(crate) fn one_sample(ms_source: &str) -> String {
     let switch = match probe {
         "" => Some("MS_COMPACT_VINES"),
         "masked_inline" => Some("MS_MASK_VINE_DEPTH"),
+        "feedback" => Some("MS_COMPACT_VINES"),
         "figure_walk" => Some("MS_DEFER_VINE_DEPTH"),
         "merged" => None,
         "no_vine_depth" => Some("MS_SKIP_VINE_DEPTH"),
@@ -1307,6 +1316,9 @@ pub(crate) fn one_sample(ms_source: &str) -> String {
         _ => panic!("unknown CUBARIUM_SHADE_COST {probe:?}"),
     };
     let mut source = ms_source.to_owned();
+    if vine_feedback() {
+        source = source.replace("const RC_VINE_FEEDBACK = false;", "const RC_VINE_FEEDBACK = true;");
+    }
     if let Some(name) = switch {
         source = source.replace(&format!("const {name} = false;"), &format!("const {name} = true;"));
     }
@@ -3264,7 +3276,7 @@ impl MeshCore {
         stamp(encoder, 2);
         // FAR-512: the extra pass's shades within the cap planned, then shaded a texel a
         // thread; `extra` takes them (or, split off, shades them all itself as before).
-        if self.split_extra && samples == 1 && shade_cost().is_empty() {
+        if self.split_extra && samples == 1 && compact_vines() {
             // This sample count has no extra texels. Its list feeds only the
             // blocker queries, directly in the existing extra dispatch.
             stamp(encoder, 6);
@@ -3511,7 +3523,7 @@ impl MeshCore {
         self.last_laps = (self.cull.out.laps.len() as u32, self.cull.out.glyph_laps.len() as u32);
         self.motion_passes += u64::from(groups.motion_group.is_some());
         self.encode(gpu, encoder, &prep, samples, true, size, world, cam_group, groups, stamp);
-        if self.split_extra && !(samples == 1 && shade_cost().is_empty()) {
+        if self.split_extra && !(samples == 1 && compact_vines()) {
             self.job_counts.read(encoder, &a.jobs.jobs);
         }
         Ok(prep.draws)

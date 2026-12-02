@@ -24,10 +24,11 @@ whether a counted frame just before the timed window traced its sun in hardware
 
 Run and reduce accept `--arms a,b,c` or `STEP4_LIGHT_ARMS`. The four arms above are the default.
 Arms use indexed plant quads by default. Names containing `_non_indexed` select the old draw.
-For terrain shade, compare `one_sample_map` (vine pixels in projected figure tiles),
-`one_sample_map_figure_walk` (walk from each covered animal fragment) and
-`one_sample_map_merged` (figure depth in the terrain shader). The `_no_vine_depth`,
-`_fixed_bias` and `_no_footprint` suffixes each change just that feature of the merged arm.
+Compare `one_sample_map_merged` (walk at every vine), `_no_vine_depth` (omit the blocker),
+`_figure_walk` (walk in the raster fragments), `_masked_inline` (projected figure bounds),
+`one_sample_map` (compact the same bounded queries into the one-sample extra pass) and
+`_feedback` (compact last frame's requested tiles, resolve misses in the figure raster).
+`_fixed_bias` and `_no_footprint` each change one feature of the merged arm.
 `taa_quality_map` measures the default at two-thirds scale.
 
 PLANT-WHY: the `pw_*` arms are probes of what bounds the plant passes (`ARM_ENV`, read by the
@@ -154,8 +155,8 @@ FIGURE_WHY = ("no_draw", "no_coarse", "no_fine", "tiny", "no_sun", "sun_dormant"
 ARM_ENV.update({f"fw_{probe}": {"CUBARIUM_FIGURE_WHY": probe} for probe in FIGURE_WHY})
 ARMS.update({arm: ({}, DEFAULT_FLAGS, 60) for arm in ARM_ENV})
 # Each intervention starts at the merged one-sample shader. The fixed bias keeps the
-# four taps and the current map contents. Only terrain shade uses these study switches.
-for probe in ("merged", "no_vine_depth", "figure_walk", "masked_inline", "fixed_bias", "no_footprint"):
+# four taps and the current map contents. The vine arms also select the matching animal pipelines.
+for probe in ("merged", "no_vine_depth", "figure_walk", "masked_inline", "feedback", "fixed_bias", "no_footprint"):
     arm = f"one_sample_map_{probe}"
     ARMS[arm] = ARMS["one_sample_map"]
     ARM_ENV[arm] = {"CUBARIUM_SHADE_COST": probe}

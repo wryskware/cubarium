@@ -499,8 +499,16 @@ fn vine_figure_occlusion(base: CoreLook) {
         if mesh {
             let n = core.work_counts(&rig.gpu).unwrap();
             assert!(n.vine_pixels > 0);
-            assert!(n.vine_walks > 0, "a vine inside a figure bound needs its blocker");
-            assert_eq!(n.figure_vine_walks, 0, "animal fragments must never trace");
+            if super::super::super::mesh_core::vine_feedback() {
+                let repeat = rig.shot(&mut core, &view, look);
+                assert_eq!(repeat.surface, covered.surface);
+                assert_eq!(repeat.rgba, covered.rgba);
+                let warm = core.work_counts(&rig.gpu).unwrap();
+                assert!(warm.vine_walks > 0, "the raster requested this vine tile");
+            } else {
+                assert!(n.vine_walks > 0, "a vine inside a figure bound needs its blocker");
+                assert_eq!(n.figure_vine_walks, 0, "animal fragments must never trace");
+            }
         }
         let stats = core.fine_stats().unwrap();
         assert_eq!((stats.instances, stats.live), (1, u32::from(draw == FineStyle::Live)));
@@ -525,6 +533,9 @@ fn vine_figure_occlusion(base: CoreLook) {
         rig.r.set_figures(FigureFrame::default());
         let empty = rig.shot(&mut core, &view, look);
         assert_eq!(kind(empty.surface[centre]), 2);
+        if super::super::super::mesh_core::vine_feedback() {
+            rig.shot(&mut core, &view, look);
+        }
         let n = core.work_counts(&rig.gpu).unwrap();
         assert!(n.vine_pixels > 0);
         assert_eq!(n.vine_walks, 0, "an empty animal layer needs no vine walks");

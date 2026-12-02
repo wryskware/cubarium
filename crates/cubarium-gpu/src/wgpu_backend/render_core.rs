@@ -865,6 +865,7 @@ pub struct RenderCore {
     split_extra: bool,
     /// FIX-R4: the debug switch [`RenderCore::set_recast_probes`] (default off).
     recast_probes: bool,
+    all_vine_tiles: bool,
     /// FAR-512: the plant shade split (its texels lit a texel a thread; default on).
     split_plants: bool,
     /// SKY-CUT: the slicer's sky fan per cell, shared with the mesh primary.
@@ -1697,6 +1698,7 @@ impl RenderCore {
             floor_room_cap: 0,
             split_extra: true,
             recast_probes: false,
+            all_vine_tiles: false,
             split_plants: true,
             sky_cut,
             fine_sun,
@@ -2451,6 +2453,13 @@ impl RenderCore {
         self.recast_probes = on;
     }
 
+    /// Differential oracle for a frozen single-sample frame. Prefetch every
+    /// vine blocker, including pixels outside the predicted animal coverage.
+    #[doc(hidden)]
+    pub fn set_all_vine_tiles(&mut self, on: bool) {
+        self.all_vine_tiles = on;
+    }
+
     /// FAR-512: draw each animal tile only on the laps where it can be in view (on by
     /// default: the same picture), or on every lap the view sees, as before.
     pub fn set_cull_figure_laps(&mut self, on: bool) {
@@ -3195,7 +3204,9 @@ impl RenderCore {
             mesh.set_split_extra(self.split_extra);
             mesh.set_recast_probes(self.recast_probes);
             let glyphs = look.stamped.then_some(passed);
-            if let Some(mask) = &tiles {
+            if self.all_vine_tiles {
+                gpu.queue.write_buffer(&mesh.figure_tiles, 0, &[255; 4096]);
+            } else if let Some(mask) = &tiles {
                 gpu.queue.write_buffer(&mesh.figure_tiles, 0, bytemuck::cast_slice(&mask.words));
             }
             mesh.record_into(gpu, encoder, world, &self.cam_group, view, samples, size, out, glyphs, &inner)?;
@@ -3290,6 +3301,9 @@ impl RenderCore {
             let hybrid = None;
             self.life.record(gpu, encoder, renderer, world, view, size, core, layers, hw, hybrid, look.figure_sun, look.indexed_plant_quads, look.far_cover,
                 |e, i| stamp(e, [4, 5, 14, 20, 21, 22, 27][i as usize]));
+            if mesh_samples == Some(1) && super::mesh_core::vine_feedback() {
+                self.life.save_vine_feedback(encoder, &self.mesh.as_ref().unwrap().figure_tiles);
+            }
         } else {
             stamp(encoder, 20);
             stamp(encoder, 14);

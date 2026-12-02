@@ -108,6 +108,10 @@ struct Args {
     /// Count four fixed quarter turns of the benchmark orbit on one paused feed.
     #[arg(long)]
     plant_orbit_count: bool,
+    /// Check the same frame with every vine resolved after counting it. The
+    /// predictor sees the preceding pose of the 12 degrees/sec, 60 fps orbit.
+    #[arg(long, requires = "plant_orbit_count")]
+    vine_depth_check: bool,
     /// Arms for the orbit count or far capture. In the count, `cells` uses non-indexed
     /// quads, `indexed` uses indexed quads, and `far<PX>` accepts `-indexed`, `-fill`
     /// and `-band<B>`. The capture uses the same quad mode for every arm.
@@ -656,13 +660,36 @@ fn main() -> Result<()> {
                     pose.yaw_deg += angle;
                     for (name, (indexed, far)) in args.orbit_arms.iter().zip(&orbit_arms) {
                         let mode = cubarium_gpu::wgpu_backend::render_core::CoreLook { indexed_plant_quads: *indexed, far_cover: *far, ..look };
-                        core.render(gpu, renderer, &pose.view(size), mode, size)?;
+                        if args.vine_depth_check {
+                            core.set_presentation_seconds(Some(0.0));
+                            core.set_fine_clock(0.0);
+                            let mut previous = pose;
+                            previous.yaw_deg -= 12.0 / 60.0;
+                            core.render(gpu, renderer, &previous.view(size), mode, size)?;
+                            for _ in 0..128 {
+                                if !core.shadow_work_pending() { break; }
+                                core.render(gpu, renderer, &previous.view(size), mode, size)?;
+                            }
+                            anyhow::ensure!(!core.shadow_work_pending(), "shadow map still updating at yaw {angle}");
+                        }
+                        let (rgba, _) = core.render(gpu, renderer, &pose.view(size), mode, size)?;
                         let stats = core.far_cover_stats().map(|s| json!({"frames": s.frames, "built": s.built, "built_last": s.built_last,
                             "built_max": s.built_max, "waiting": s.waiting, "changed": s.changed, "restarts": s.restarts,
                             "pages": s.pages, "bytes": s.bytes}));
                         println!("PLANT_ORBIT {}", json!({"yaw": pose.yaw_deg, "arm": name, "indexed": indexed,
                             "far": far.map(|f| json!({"px": f.px, "band": f.band, "fill": f.fill})),
                             "counts": counts_json(&core.work_counts(gpu)?), "far_stats": stats}));
+                        if args.vine_depth_check {
+                            let surface = core.read_surface(gpu)?;
+                            core.set_all_vine_tiles(true);
+                            let (reference, _) = core.render(gpu, renderer, &pose.view(size), mode, size)?;
+                            let picks = core.read_surface(gpu)?;
+                            core.set_all_vine_tiles(false);
+                            let diff = rgba.iter().zip(&reference).filter(|(a,b)| a != b).count();
+                            let pick_diff = surface.iter().zip(&picks).filter(|(a,b)| a != b).count();
+                            println!("VINE_FRAME yaw={angle} differing_rgba_bytes={diff} differing_picks={pick_diff}");
+                            anyhow::ensure!(diff == 0 && pick_diff == 0, "vine-depth mismatch at yaw {angle}");
+                        }
                     }
                 }
                 Ok(())

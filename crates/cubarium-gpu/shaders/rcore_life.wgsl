@@ -41,6 +41,7 @@ struct FigCount {
     pad1: u32,
     pad2: u32,
     n: array<atomic<u32>, 72>,
+    vineTiles: array<atomic<u32>>,
 }
 @group(2) @binding(5) var<storage, read_write> figCount: FigCount;
 // Slots 39..41 count the actual fragment walks across coarse, fine and live models.
@@ -54,11 +55,17 @@ const FIG_N_VINE_READS = 41u;
 fn lifePlantLimit(depth: vec2<f32>, plant: f32) -> vec2<f32> {
     if (RC_FIGURE_WALK && depth.y < 0.0 && plant > 0.0) { return vec2(min(depth.x, plant), -min(-depth.y, plant)); }
     let limit = select(depth.x, depth.y, depth.y > 0.0);
-    return vec2(min(limit, plant), 0.0);
+    let closest = min(limit, plant);
+    // Preserve a resolved vine's marker when folding in the plant limit.
+    return vec2(closest, select(0.0, closest, RC_VINE_FEEDBACK && depth.y > 0.0 && closest > 0.0));
 }
 
 fn lifeFigureHidden(depth: vec2<f32>, px: vec2<i32>, z: f32) -> bool {
     var limit = select(depth.x, depth.y, depth.y > 0.0);
+    if (RC_VINE_FEEDBACK && depth.y != 0.0) {
+        let bit = rcFigureTileBit(vec2<u32>(px));
+        atomicOr(&figCount.vineTiles[bit.x], bit.y);
+    }
     if (RC_FIGURE_WALK && depth.y < 0.0) {
         let plant = -depth.y;
         if (z > plant + life.k.y) { return true; }

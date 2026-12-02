@@ -103,10 +103,8 @@ const MS_MASK_VINE_DEPTH = false;
 const MS_COMPACT_VINES = false;
 @group(2) @binding(42) var<uniform> msFigureTiles: array<vec4<u32>, 256>;
 fn msFigureTile(p: vec2<u32>) -> bool {
-    let grid = vec2(256u, 128u);
-    let tile = p / ((rcSize() + grid - 1u) / grid);
-    let word = tile.y * 8u + tile.x / 32u;
-    return (msFigureTiles[word / 4u][word % 4u] & (1u << (tile.x % 32u))) != 0u;
+    let bit = rcFigureTileBit(p);
+    return (msFigureTiles[bit.x / 4u][bit.x % 4u] & bit.y) != 0u;
 }
 const MS_SKIP_VINE_DEPTH = false;
 const MS_DEFER_VINE_DEPTH = false;
@@ -612,6 +610,8 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
                     let i = msReservePixel();
                     msList.px[2u * i] = gid.y * size.x + gid.x;
                     msList.px[2u * i + 1u] = bitcast<u32>(depth);
+                } else if (RC_VINE_FEEDBACK) {
+                    figureDepth = -SKY_DEPTH;
                 }
             } else if (!MS_SKIP_VINE_DEPTH && (!MS_MASK_VINE_DEPTH || msFigureTile(vec2<u32>(p)))) {
                 figureDepth = rcBehindVine(vec2<f32>(p) + 0.5);

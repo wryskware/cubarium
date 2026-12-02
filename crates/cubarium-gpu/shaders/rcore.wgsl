@@ -197,6 +197,7 @@ var<private> RC_FINE_SHIFT: vec3<f32>;
 // A texel's height in the fine sun map, voxels.
 // Detailed counts are specialised away except in a requested mesh shade study.
 const RC_FIGURE_WALK = false;
+const RC_VINE_FEEDBACK = false;
 const RC_COUNT_SHADE_READS = false;
 const RC_FIXED_FILTER_BIAS = false;
 var<private> RC_MAP_READS: u32;
@@ -1274,6 +1275,13 @@ fn rcScenePixel(p: vec2i, outputSize: vec2u, sceneSize: vec2u, jitter: vec2f) ->
 }
 
 fn rcSize() -> vec2<u32> { return vec2(u32(cam.origin.w), u32(cam.originX.w)); }
+
+// Shared by the terrain query producer and the figure raster's feedback.
+fn rcFigureTileBit(p: vec2<u32>) -> vec2<u32> {
+    let grid = vec2(256u, 128u);
+    let tile = p / ((rcSize() + grid - 1u) / grid);
+    return vec2(tile.y * 8u + tile.x / 32u, 1u << (tile.x % 32u));
+}
 
 @compute @workgroup_size(8, 8)
 fn primary(@builtin(global_invocation_id) gid: vec3<u32>) {
