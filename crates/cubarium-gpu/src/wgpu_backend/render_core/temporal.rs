@@ -162,6 +162,7 @@ pub(super) struct Resolve {
     output: [wgpu::BindGroup; 2],
     read: usize,
     phase: u32,
+    scene_changed: bool,
     pub(super) jitter: [f32; 2],
     /// Frames the camera has been unchanged, saturating.
     still: u32,
@@ -202,8 +203,13 @@ impl Resolve {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
         let counts = super::super::work_count::WorkCounter::new(gpu, "temporal work");
-        Self { size, pipe, sampler, layout, params, colour, meta, output, counts, read: 0, phase: 0, jitter: [0.; 2], still: 0, previous: None,
+        Self { size, pipe, sampler, layout, params, colour, meta, output, counts, read: 0, phase: 0, scene_changed: false, jitter: [0.; 2], still: 0, previous: None,
             rows: [[0.; 4]; PARAM_ROWS] }
+    }
+
+    /// Keep the allocated history and continue the jitter cycle after a terrain edit.
+    pub(super) fn invalidate_scene(&mut self) {
+        self.scene_changed = true;
     }
 
     /// The frame's jittered view; its parameters are kept for [`Self::record`].
@@ -237,9 +243,10 @@ impl Resolve {
             row(r.dir_x, 0.), row(r.dir_y, 0.),
             row(view.forward, px_prev / px_now.max(1e-12)), row(p.eye, f32::from(persp)), row(p.forward, self.still.min(1 << 20) as f32),
             [rcp(s.still_frames), rcp(s.move_frames), rcp(s.live_frames), s.depth_tolerance],
-            [f32::from(still), f32::from(f.life_moves), f32::from(previous.is_some()), period as f32],
+            [f32::from(still), f32::from(f.life_moves), f32::from(previous.is_some() && !self.scene_changed), period as f32],
             [j[0], j[1], 0., 0.],
         ];
+        self.scene_changed = false;
         self.previous = Some((view, s, f.epoch));
         self.jitter = j;
         let mut low = view;

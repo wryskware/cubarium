@@ -3662,6 +3662,12 @@ impl RenderCore {
     /// patch ([`Self::patch`]), a recorded one ([`Self::record_tiles_typed`]) and the GPU
     /// world's columns ([`Self::feed_columns`]).
     fn terrain_moved(&mut self, terrain: TerrainChange<'_>) {
+        // An edit changes coverage and can cast a shadow beyond the dirty cells.
+        if !matches!(terrain, TerrainChange::None | TerrainChange::Cells([]))
+            && let Some(taa) = &mut self.temporal
+        {
+            taa.invalidate_scene();
+        }
         match terrain {
             TerrainChange::Unknown => self.sky_cut.invalidate(),
             TerrainChange::None => {}
