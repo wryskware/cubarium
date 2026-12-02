@@ -1407,14 +1407,14 @@ impl Life {
     }
 
     pub(super) fn sync_far_cover(&mut self, feed: &LifeFeed, on: bool) {
-        if !on {
-            self.far = None;
-        } else if let Some(pipes) = &self.feed_pipes {
+        if on && let Some(pipes) = &self.feed_pipes {
             let grid = feed.brick_grid();
             if self.far.as_ref().is_none_or(|far| far.grid() != grid) {
                 self.far = Some(plant_far::FarCover::new(grid, &pipes.far));
             }
-            self.far.as_mut().unwrap().sync(feed);
+        }
+        if let Some(far) = &mut self.far {
+            far.sync(feed);
         }
     }
 
