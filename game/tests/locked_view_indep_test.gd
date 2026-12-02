@@ -2,13 +2,16 @@ extends SceneTree
 ## APP-LOCKED-ORTHO, the independent pass: the world view's side of Wrysk's decision, against
 ## a stub renderer that records what it is asked, headless:
 ##   godot --headless --path game --script res://tests/locked_view_indep_test.gd
-## - a live world asks for the render core only before it attaches, and opens locked; a
-##   candidate's view (new-world thumbnails) never asks for it;
+## - a live world asks for the render core only before it attaches, and opens free (CAM,
+##   Wrysk 2026-12-01: the free camera is the world default); Settings' Fixed Camera
+##   (`set_camera_locked`, the shell's call) locks it; a candidate's view (new-world
+##   thumbnails) never asks for the core;
 ## - the app re-applying the free camera (colony mode, main.gd's fixed-view request) never
 ##   unlocks it;
 ## - locked, every pan key, the left drag and the wheel reach the camera exactly as they do
 ##   free (the same calls, the same amounts): only orbit differs;
-## - V pressed in the middle of an orbit drag stops the orbit;
+## - V does nothing (no key frees or locks the camera); Fixed Camera turned on in the middle
+##   of an orbit drag stops the orbit;
 ## - the map overview keeps a locked view's side and tilt (no orbit), and still frames it.
 ## Relations only: no tuned pan, zoom or turn rate is pinned.
 
@@ -187,7 +190,7 @@ func run() -> void:
 			"a candidate's view (input %s) is drawn by the fixed renderer (%s)" % [input, cr.calls])
 		cv.queue_free()
 
-	# --- a live world: the render core only, asked before it attaches, opened locked ---
+	# --- a live world: the render core only, asked before it attaches, opened free ---
 	var view := new_view()
 	await process_frame
 	var r := RendererStub.new()
@@ -200,14 +203,19 @@ func run() -> void:
 	var core_at := r.calls.find("set_core_only true")
 	check(core_at >= 0 and core_at < r.calls.find("attach"),
 		"a live world asks for the render core only before it attaches (%s)" % [r.calls])
-	check(view.free_camera and r.free and view.locked_view() and not r.locked_asked.is_empty()
-		and not r.locked_asked.has(false), "a live world opens locked (%s)" % [r.locked_asked])
+	check(view.free_camera and r.free and not view.locked_view() and not r.locked_asked.is_empty()
+		and not r.locked_asked.has(true), "a live world opens free (%s)" % [r.locked_asked])
+	# Settings' Fixed Camera on: the shell locks it, at once.
+	view.set_camera_locked(true)
+	check(view.free_camera and view.locked_view() and r.locked_asked[-1] == true,
+		"Fixed Camera locks the running world's camera (%s)" % [r.locked_asked])
+	var asked := r.locked_asked.size()
 
 	# The app re-applies the free camera (colony mode on and off, main.gd asking the fixed view).
 	view.set_free_camera(true)
 	view.set_free_camera(false)
 	view.set_free_camera(true)
-	check(view.free_camera and view.locked_view() and not r.locked_asked.has(false)
+	check(view.free_camera and view.locked_view() and not r.locked_asked.slice(asked).has(false)
 		and not r.calls.has("set_free false"),
 		"re-applying the free camera neither unlocks it nor asks the fixed view (%s, %s)" % [r.locked_asked, r.calls])
 
@@ -230,8 +238,11 @@ func run() -> void:
 	check(locked_drag.length() > 0.0 and locked_in < 1.0 and locked_out > 1.0,
 		"locked, a left drag pans (%s) and the wheel zooms in (%.3f) and out (%.3f)" % [locked_drag, locked_in, locked_out])
 
+	asked = r.locked_asked.size()
 	press_key(view, KEY_V)
-	check(not view.locked_view() and r.locked_asked[-1] == false, "V frees the camera")
+	check(view.locked_view() and r.locked_asked.size() == asked, "V neither frees nor locks the camera (%s)" % [r.locked_asked])
+	view.set_camera_locked(false)
+	check(not view.locked_view() and r.locked_asked[-1] == false, "Fixed Camera off frees the camera")
 	var same := true
 	for i in key_sets.size():
 		var p := key_pan(view, r, key_sets[i])
@@ -245,13 +256,13 @@ func run() -> void:
 		and is_equal_approx(wheel_zoom(view, r, MOUSE_BUTTON_WHEEL_DOWN), locked_out),
 		"the wheel zooms the same locked as free")
 
-	# --- V in the middle of an orbit drag stops the orbit ---
+	# --- Fixed Camera on in the middle of an orbit drag stops the orbit ---
 	r.orbit = Vector2.ZERO
 	view._gui_input(button(MOUSE_BUTTON_RIGHT, true, Vector2(400, 300)))
 	view._gui_input(motion(Vector2(20, 5), Vector2(420, 305)))
 	var orbited := r.orbit
-	press_key(view, KEY_V)
-	check(view.locked_view(), "V locks again")
+	view.set_camera_locked(true)
+	check(view.locked_view(), "Fixed Camera locks again")
 	view._gui_input(motion(Vector2(25, -10), Vector2(445, 295)))
 	view._gui_input(motion(Vector2(-15, 30), Vector2(430, 325)))
 	view._gui_input(button(MOUSE_BUTTON_RIGHT, false, Vector2(430, 325)))
