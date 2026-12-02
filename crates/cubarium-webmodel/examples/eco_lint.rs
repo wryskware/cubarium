@@ -95,18 +95,23 @@ fn print_provenance(
         .iter()
         .filter(|r| r.kind == OverrideKind::MapClockOrPresentation)
         .count();
-    let n_eco = rows
+    let n_es = rows
         .iter()
-        .filter(|r| r.kind == OverrideKind::EcologicalOverride)
+        .filter(|r| r.kind == OverrideKind::EsDumpFossil)
+        .count();
+    let n_delib = rows
+        .iter()
+        .filter(|r| r.kind == OverrideKind::DeliberateOverride)
         .count();
 
     println!("# Preset Override Provenance: `{label}`\n");
     println!(
-        "Total flattened assignments: **{}** (`{}` equal-to-default removable, `{}` map/clock/presentation, `{}` ecological overrides).\n",
+        "Total flattened assignments: **{}** (`{}` equal-to-default removable, `{}` map/clock/presentation, `{}` ES-dump fossils, `{}` deliberate species/owner overrides).\n",
         rows.len(),
         n_eq,
         n_map,
-        n_eco
+        n_es,
+        n_delib
     );
 
     for (title, target_kind) in [
@@ -116,8 +121,12 @@ fn print_provenance(
             OverrideKind::MapClockOrPresentation,
         ),
         (
-            "3. Ecological Overrides & Fossils",
-            OverrideKind::EcologicalOverride,
+            "3a. ES-Dump Fossils (2026-10-02 C2-mean Curiosity Gate)",
+            OverrideKind::EsDumpFossil,
+        ),
+        (
+            "3b. Deliberate Species & Owner Overrides (Preserve / Review Before Stripping)",
+            OverrideKind::DeliberateOverride,
         ),
     ] {
         println!("## {title}\n");

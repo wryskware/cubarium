@@ -12,7 +12,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use cubarium_voxel::material::Material;
-use cubarium_voxel::weather::NATURE_DAY_S;
+use cubarium_voxel::weather::{NATURE_DAY_S, evaporation_scale};
 use cubarium_voxel::{Config as WorldConfig, World};
 use cubarium_voxel_fauna::{
     BirthMode, DT, Fauna, FaunaConfig, Food, Founder, FounderPhysiology,
@@ -54,9 +54,13 @@ pub fn body_founders() -> Vec<Founder> {
 pub struct SaveSnapshot {
     pub minute: u64,
     pub dry_land_m2: f64,
+    pub open_water_m2: f64,
     pub total_footprint_m2: f64,
+    pub weather_rh: f64,
+    pub weather_temp_c: f64,
     pub living_stands: BTreeMap<String, usize>,
     pub groundcover_faces: BTreeMap<String, f64>,
+    pub groundcover_cured_faces: BTreeMap<String, f64>,
     pub standing_foliage: BTreeMap<String, f64>,
     pub max_leaf_npp_per_day: BTreeMap<String, f64>,
     pub low_browse_npp_per_day: f64,
@@ -75,20 +79,77 @@ pub struct SaveSnapshot {
     pub colony_count: usize,
 }
 
+/// Resolve `(world_file, flora_file, fauna_file)` in a save directory, supporting both
+/// app/session saves (`world-<tick>.voxel` / `.bin`, `flora-<tick>.bin`, `fauna-<tick>.bin`,
+/// picking the newest tick) and study saves (`world.bin` / `world.voxel`, `flora.bin`, `fauna.bin`).
+pub fn resolve_save_files(dir: &Path) -> Result<(std::path::PathBuf, std::path::PathBuf, std::path::PathBuf), String> {
+    if !dir.is_dir() {
+        return Err(format!("{} is not a save directory", dir.display()));
+    }
+    // 1. Check app/session ticked layout: `world-<tick>.voxel` or `world-<tick>.bin`.
+    let mut best: Option<(u64, std::path::PathBuf)> = None;
+    let entries = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let tick = name
+            .strip_prefix("world-")
+            .and_then(|s| s.strip_suffix(".voxel").or_else(|| s.strip_suffix(".bin")))
+            .and_then(|n| n.parse::<u64>().ok());
+        if let Some(t) = tick
+            && best.as_ref().is_none_or(|(bt, _)| t > *bt)
+        {
+            best = Some((t, path));
+        }
+    }
+    if let Some((tick, world_path)) = best {
+        let flora_path = dir.join(format!("flora-{tick}.bin"));
+        let fauna_path = dir.join(format!("fauna-{tick}.bin"));
+        if flora_path.is_file() && fauna_path.is_file() {
+            return Ok((world_path, flora_path, fauna_path));
+        }
+        return Err(format!(
+            "{}: found {} but missing flora-{tick}.bin or fauna-{tick}.bin",
+            dir.display(),
+            world_path.display()
+        ));
+    }
+    // 2. Fallback to plain study layout (`world.bin` or `world.voxel`, `flora.bin`, `fauna.bin`).
+    let world_path = if dir.join("world.bin").is_file() {
+        dir.join("world.bin")
+    } else if dir.join("world.voxel").is_file() {
+        dir.join("world.voxel")
+    } else {
+        return Err(format!(
+            "{}: no world-<tick>.voxel, world.bin, or world.voxel found",
+            dir.display()
+        ));
+    };
+    let flora_path = dir.join("flora.bin");
+    let fauna_path = dir.join("fauna.bin");
+    if !flora_path.is_file() || !fauna_path.is_file() {
+        return Err(format!(
+            "{}: missing flora.bin or fauna.bin beside {}",
+            dir.display(),
+            world_path.display()
+        ));
+    }
+    Ok((world_path, flora_path, fauna_path))
+}
+
 /// Load a save directory read-only and extract its resolved configs and living snapshot.
 pub fn load_save(dir: &Path) -> Result<(WorldConfig, FloraConfig, FaunaConfig, SaveSnapshot), String> {
-    let read = |n: &str| {
-        std::fs::read(dir.join(n)).map_err(|e| format!("{}: {e}", dir.join(n).display()))
-    };
-    let world_file = if dir.join("world.bin").is_file() {
-        "world.bin"
-    } else {
-        "world.voxel"
-    };
-    let world = World::load(&read(world_file)?).map_err(|e| format!("world: {e:#}"))?;
-    let flora = cubarium_voxel_flora::snapshot::decode_in_world(&read("flora.bin")?, &world)
+    let (world_path, flora_path, fauna_path) = resolve_save_files(dir)?;
+    let read = |p: &Path| std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()));
+    let world = World::load(&read(&world_path)?).map_err(|e| format!("world: {e:#}"))?;
+    let flora = cubarium_voxel_flora::snapshot::decode_in_world(&read(&flora_path)?, &world)
         .map_err(|e| format!("flora: {e:#}"))?;
-    let fauna = cubarium_voxel_sim::saved::decode_fauna_in_world(&read("fauna.bin")?, &world)
+    let fauna = cubarium_voxel_sim::saved::decode_fauna_in_world(&read(&fauna_path)?, &world)
         .map_err(|e| format!("fauna: {e:#}"))?;
     let minute = match std::fs::read_to_string(dir.join("minute")) {
         Ok(text) => text
@@ -126,12 +187,19 @@ pub fn snapshot_from_layers(
     let total_footprint_m2 = f64::from(wcfg.width) * f64::from(wcfg.depth) * face_area;
     let wv = world.view();
     let mut dry_faces = 0usize;
+    let mut open_water_cols = 0usize;
     for z in 0..wcfg.depth {
         for x in 0..wcfg.width {
+            let mut col_wet = false;
             for y in wv.supports_in_column(i64::from(x), z) {
                 if wv.water_depth_m(i64::from(x), y, z) <= 0.005 {
                     dry_faces += 1;
+                } else {
+                    col_wet = true;
                 }
+            }
+            if col_wet {
+                open_water_cols += 1;
             }
         }
     }
@@ -140,7 +208,10 @@ pub fn snapshot_from_layers(
     let mut snap = SaveSnapshot {
         minute,
         dry_land_m2: dry_faces as f64 * face_area,
+        open_water_m2: open_water_cols as f64 * face_area,
         total_footprint_m2,
+        weather_rh: f64::from(wv.weather.rh),
+        weather_temp_c: f64::from(wv.weather.temperature_c),
         vine_faces: fv.cover.face_count(),
         ..SaveSnapshot::default()
     };
@@ -196,6 +267,9 @@ pub fn snapshot_from_layers(
             let sc = fcfg.species(s.species);
             let name = s.species.name().to_string();
             *snap.groundcover_faces.entry(name.clone()).or_insert(0.0) += s.cover * faces;
+            if s.cured {
+                *snap.groundcover_cured_faces.entry(name.clone()).or_insert(0.0) += s.cover * faces;
+            }
             *snap.standing_foliage.entry(name.clone()).or_insert(0.0) += s.foliage;
             if !s.cured {
                 let gpp = sc.assimilation * s.foliage * sun_up_s;
@@ -300,8 +374,15 @@ pub struct HydrologySummary {
     pub rain_r0_mm_per_sim_h: f64,
     pub downpour_mm_per_sim_h: f64,
     pub drizzle_mm_per_sim_h: f64,
-    pub evap_mm_per_sim_h: f64,
-    pub evap_mm_per_game_day: f64,
+    pub evap_ref_rh: f64,
+    pub evap_ref_temp_c: f64,
+    pub evap_nominal_mm_per_sim_h: f64,
+    pub evap_nominal_mm_per_game_day: f64,
+    pub evap_eval_label: String,
+    pub evap_scaled_mm_per_sim_h: f64,
+    pub evap_scaled_mm_per_game_day: f64,
+    pub open_water_m2: Option<f64>,
+    pub evap_scaled_m3_per_game_day: Option<f64>,
     pub soil_avail_mm_per_m: f64,
     pub springturf_root_depth_m: f64,
     pub springturf_root_avail_mm: f64,
@@ -689,6 +770,29 @@ pub fn audit_resolved(
     // §1.2b Hydrology & decomposition.
     let r0 = world.rain_m_per_s;
     let evap = world.evaporation_m_per_s;
+    let evap_ref_rh = (1.0 - world.climate.evaporation_rh_span).clamp(0.0, 1.0);
+    let evap_ref_temp_c = world.climate.temperature_c;
+    let (evap_eval_label, eval_rh, eval_t) = if let Some(s) = save {
+        (
+            format!("save instant RH={:.2}, T={:.1}C", s.weather_rh, s.weather_temp_c),
+            s.weather_rh,
+            s.weather_temp_c,
+        )
+    } else {
+        (
+            format!("illustrative RH=0.80, T={:.1}C", evap_ref_temp_c),
+            0.80,
+            evap_ref_temp_c,
+        )
+    };
+    let evap_scale = if world.closed_water_budget {
+        evaporation_scale(&world.climate, eval_rh, eval_t)
+    } else {
+        1.0
+    };
+    let evap_scaled = evap * evap_scale;
+    let open_water_m2 = save.map(|s| s.open_water_m2);
+    let evap_scaled_m3_per_game_day = open_water_m2.map(|a| evap_scaled * day_s * a);
     let mats = &world.materials;
     let avail_frac = mats.pore_capacity(Material::Soil)
         * (mats.field_capacity(Material::Soil) - mats.wilting_point(Material::Soil)).max(0.0);
@@ -703,8 +807,15 @@ pub fn audit_resolved(
         rain_r0_mm_per_sim_h: r0 * 3600.0 * 1000.0,
         downpour_mm_per_sim_h: r0 * world.climate.downpour.rate_r0 * 3600.0 * 1000.0,
         drizzle_mm_per_sim_h: r0 * world.climate.drizzle.rate_r0 * 3600.0 * 1000.0,
-        evap_mm_per_sim_h: evap * 3600.0 * 1000.0,
-        evap_mm_per_game_day: evap * day_s * 1000.0,
+        evap_ref_rh,
+        evap_ref_temp_c,
+        evap_nominal_mm_per_sim_h: evap * 3600.0 * 1000.0,
+        evap_nominal_mm_per_game_day: evap * day_s * 1000.0,
+        evap_eval_label,
+        evap_scaled_mm_per_sim_h: evap_scaled * 3600.0 * 1000.0,
+        evap_scaled_mm_per_game_day: evap_scaled * day_s * 1000.0,
+        open_water_m2,
+        evap_scaled_m3_per_game_day,
         soil_avail_mm_per_m: avail_frac * 1000.0,
         springturf_root_depth_m: st_root_depth_m,
         springturf_root_avail_mm: st_root_avail_m * 1000.0,
@@ -1115,10 +1226,21 @@ fn compute_carrying(
     let footprint_m2 = f64::from(world.width) * f64::from(world.depth) * world.voxel_m * world.voxel_m;
 
     let (source, low_browse, all_browse, litter, caps, fruit, nectar, film) = if let Some(s) = save {
+        let turf_tot = s.groundcover_faces.get("springturf").copied().unwrap_or(0.0);
+        let turf_cured = s
+            .groundcover_cured_faces
+            .get("springturf")
+            .copied()
+            .unwrap_or(0.0);
+        let cured_pct = if turf_tot > 0.0 {
+            turf_cured / turf_tot * 100.0
+        } else {
+            0.0
+        };
         (
             format!(
-                "save @ min {} (dry land {:.1} m2 of {:.1} m2 footprint)",
-                s.minute, s.dry_land_m2, s.total_footprint_m2
+                "UPPER BOUND (full sun, no shade/water limit, cured turf=0) on save @ min {} | dry {:.1} m2, water {:.1} m2, footprint {:.1} m2 | cured springturf {:.1}%",
+                s.minute, s.dry_land_m2, s.open_water_m2, s.total_footprint_m2, cured_pct
             ),
             s.low_browse_npp_per_day,
             s.all_browse_npp_per_day,
@@ -1329,9 +1451,31 @@ pub fn format_text(r: &AuditReport) -> String {
     );
     let _ = writeln!(
         out,
-        "  Open-water evap (RH=0.6)     : {:.1} mm/sim-h ({:.1} mm/game-day)",
-        h.evap_mm_per_sim_h, h.evap_mm_per_game_day
+        "  Open-water evap (raw @ RH={:.2}, T={:.1}C): {:.1} mm/sim-h ({:.1} mm/game-day)",
+        h.evap_ref_rh,
+        h.evap_ref_temp_c,
+        h.evap_nominal_mm_per_sim_h,
+        h.evap_nominal_mm_per_game_day
     );
+    if let (Some(water_m2), Some(m3_d)) = (h.open_water_m2, h.evap_scaled_m3_per_game_day) {
+        let _ = writeln!(
+            out,
+            "  Open-water evap ({}): {:.1} mm/sim-h ({:.1} mm/game-day -> {:.1} m3/game-day over {:.1} m2 water)",
+            h.evap_eval_label,
+            h.evap_scaled_mm_per_sim_h,
+            h.evap_scaled_mm_per_game_day,
+            m3_d,
+            water_m2
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "  Open-water evap ({}): {:.1} mm/sim-h ({:.1} mm/game-day)",
+            h.evap_eval_label,
+            h.evap_scaled_mm_per_sim_h,
+            h.evap_scaled_mm_per_game_day
+        );
+    }
     let _ = writeln!(
         out,
         "  Soil avail water             : {:.1} mm/m | Springturf root {:.2} m = {:.1} mm (drains in {} sim-min @ air=1)",
@@ -1493,7 +1637,8 @@ pub fn format_text(r: &AuditReport) -> String {
 pub enum OverrideKind {
     EqualToDefault,
     MapClockOrPresentation,
-    EcologicalOverride,
+    EsDumpFossil,
+    DeliberateOverride,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -1546,18 +1691,21 @@ pub fn preset_provenance(preset_path: &Path) -> Result<Vec<ProvenanceRow>, Strin
         let def_str = lookup_default(&def_map, &path);
         let (equal, ratio) = compare_values(&preset_str, &def_str);
 
-        let kind = if equal && !is_map_or_clock {
-            OverrideKind::EqualToDefault
-        } else if is_map_or_clock {
-            OverrideKind::MapClockOrPresentation
-        } else {
-            OverrideKind::EcologicalOverride
-        };
-
         let origin_hint = comments
             .get(&path)
             .cloned()
             .unwrap_or_else(|| infer_origin(&path, &preset_str));
+
+        let is_es_fossil = is_es_dump_fossil(&path, &preset_str, &origin_hint);
+        let kind = if equal && !is_map_or_clock {
+            OverrideKind::EqualToDefault
+        } else if is_map_or_clock {
+            OverrideKind::MapClockOrPresentation
+        } else if is_es_fossil {
+            OverrideKind::EsDumpFossil
+        } else {
+            OverrideKind::DeliberateOverride
+        };
 
         rows.push(ProvenanceRow {
             path,
@@ -1634,12 +1782,13 @@ fn extract_toml_comments(raw: &str) -> BTreeMap<String, String> {
     let mut map = BTreeMap::new();
     let mut section = String::new();
     let mut pending_comment = String::new();
-    let mut section_comment = String::new();
+    let mut active_block_comment = String::new();
 
     for line in raw.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() {
             pending_comment.clear();
+            active_block_comment.clear();
             continue;
         }
         if let Some(rest) = trimmed.strip_prefix('#') {
@@ -1657,7 +1806,9 @@ fn extract_toml_comments(raw: &str) -> BTreeMap<String, String> {
         if trimmed.starts_with('[') && trimmed.ends_with(']') {
             let hdr = trimmed.trim_start_matches('[').trim_end_matches(']').trim();
             section = hdr.replace('"', "");
-            section_comment = std::mem::take(&mut pending_comment);
+            // A comment directly above a `[section]` header applies only until a key-level
+            // comment replaces it; clear `pending_comment` so it does not leak past key blocks.
+            active_block_comment = std::mem::take(&mut pending_comment);
             continue;
         }
         if let Some((lhs, rhs)) = trimmed.split_once('=') {
@@ -1667,11 +1818,13 @@ fn extract_toml_comments(raw: &str) -> BTreeMap<String, String> {
             } else {
                 format!("{section}.{k}")
             };
+            if !pending_comment.is_empty() {
+                active_block_comment = std::mem::take(&mut pending_comment);
+            }
             let inline = rhs.split_once('#').map(|(_, c)| c.trim().to_string());
             let hint = inline
                 .filter(|s| !s.is_empty())
-                .or_else(|| (!pending_comment.is_empty()).then(|| pending_comment.clone()))
-                .or_else(|| (!section_comment.is_empty()).then(|| section_comment.clone()))
+                .or_else(|| (!active_block_comment.is_empty()).then(|| active_block_comment.clone()))
                 .unwrap_or_default();
             if !hint.is_empty() {
                 let cleaned = sanitize_comment(&hint);
@@ -1684,10 +1837,43 @@ fn extract_toml_comments(raw: &str) -> BTreeMap<String, String> {
                 };
                 map.insert(full, short);
             }
-            pending_comment.clear();
         }
     }
     map
+}
+
+fn is_es_dump_fossil(path: &str, preset_val: &str, origin_hint: &str) -> bool {
+    let h = origin_hint.to_ascii_lowercase();
+    if h.contains("curiosity gate") || h.contains("c2-mean") || h.contains("es dump") {
+        return true;
+    }
+    // Deliberate exact formulas (e.g., LEAF-LIFE 1/(days*36000/365), CARE-COSTS wound_heal_per_s)
+    // carry many digits too; never classify those as ES fossils.
+    if h.contains("leaf-life")
+        || h.contains("care-costs")
+        || h.contains("wrysk")
+        || h.contains("dry-season")
+        || h.contains("dormancy")
+        || h.contains("glowcap")
+        || h.contains("role call")
+        || h.contains("ls-nurse")
+        || h.contains("ls-browse")
+        || h.contains("life-history")
+        || h.contains("detritus web")
+        || h.contains("generation time")
+        || h.contains("lj-grow")
+        || h.contains("lj-quest")
+        || h.contains("sp-")
+        || h.contains("shredder-nest")
+        || h.contains("bw-cycle")
+        || h.contains("larva")
+    {
+        return false;
+    }
+    // Otherwise, 13+ decimal digits on a flora/fauna rate or yield is the Oct-2 C2-mean ES dump.
+    (path.starts_with("flora.") || path.starts_with("fauna."))
+        && preset_val.contains('.')
+        && preset_val.len() >= 13
 }
 
 fn sanitize_comment(s: &str) -> String {
@@ -1862,5 +2048,87 @@ mod tests {
         let hint = comments.get("flora.springturf.alpha").unwrap();
         assert!(hint.ends_with("..."));
         assert!(hint.chars().count() <= 110);
+    }
+
+    /// Mechanism test: `resolve_save_files` resolves newest ticked app-layout saves
+    /// (`world-<tick>.voxel`, `flora-<tick>.bin`, `fauna-<tick>.bin`) and plain study saves.
+    #[test]
+    fn resolve_save_files_handles_app_ticked_and_study_layouts() {
+        let base = std::env::temp_dir().join(format!("eco_lint_save_test_{}", std::process::id()));
+        let app_dir = base.join("app");
+        let study_dir = base.join("study");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&app_dir).unwrap();
+        std::fs::create_dir_all(&study_dir).unwrap();
+
+        for name in [
+            "world-100.voxel",
+            "flora-100.bin",
+            "fauna-100.bin",
+            "world-250.voxel",
+            "flora-250.bin",
+            "fauna-250.bin",
+            "meta.json",
+        ] {
+            std::fs::write(app_dir.join(name), b"").unwrap();
+        }
+        let (w, fl, fa) = resolve_save_files(&app_dir).unwrap();
+        assert_eq!(w.file_name().unwrap(), "world-250.voxel");
+        assert_eq!(fl.file_name().unwrap(), "flora-250.bin");
+        assert_eq!(fa.file_name().unwrap(), "fauna-250.bin");
+
+        for name in ["world.bin", "flora.bin", "fauna.bin"] {
+            std::fs::write(study_dir.join(name), b"").unwrap();
+        }
+        let (w2, fl2, fa2) = resolve_save_files(&study_dir).unwrap();
+        assert_eq!(w2.file_name().unwrap(), "world.bin");
+        assert_eq!(fl2.file_name().unwrap(), "flora.bin");
+        assert_eq!(fa2.file_name().unwrap(), "fauna.bin");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Mechanism test: open-water evaporation scaling follows `weather::evaporation_scale`.
+    #[test]
+    fn open_water_evap_applies_humidity_law() {
+        let mut p = Params::defaults();
+        p.world.closed_water_budget = true;
+        p.world.evaporation_m_per_s = 2e-5;
+        p.world.climate.evaporation_rh_span = 0.4;
+        // At RH = 0.80 (half of span 0.4 from saturation) and T = mean, scale is exactly 0.5.
+        let rep = audit_params(&p, "evap");
+        assert!((rep.hydrology.evap_ref_rh - 0.6).abs() < 1e-9);
+        assert!(
+            (rep.hydrology.evap_scaled_mm_per_sim_h / rep.hydrology.evap_nominal_mm_per_sim_h - 0.5)
+                .abs()
+                < 1e-9
+        );
+    }
+
+    /// Mechanism test: key-block comments override section comments and distinguish
+    /// curiosity-gate ES fossils from deliberate owner packages.
+    #[test]
+    fn provenance_comments_keep_block_scope_and_split_fossils() {
+        let raw = "\
+# Roster R2b: glassfilm\n\
+[flora]\n\
+seed_film_at_founding = true\n\
+# The curiosity gate's ecology.\n\
+decomposition = 0.0006885983393755254\n\
+wood_decomposition = 0.00006885983393755254\n";
+        let c = extract_toml_comments(raw);
+        let wd = c.get("flora.wood_decomposition").unwrap();
+        assert!(wd.contains("curiosity gate"));
+        assert!(!wd.contains("glassfilm"));
+        assert!(is_es_dump_fossil(
+            "flora.wood_decomposition",
+            "0.00006885983393755254",
+            wd
+        ));
+        assert!(!is_es_dump_fossil(
+            "flora.seed_film_at_founding",
+            "true",
+            c.get("flora.seed_film_at_founding").unwrap()
+        ));
     }
 }
