@@ -113,6 +113,15 @@ mod camera_independent;
 #[cfg(test)]
 #[path = "hosted_wheel_independent.rs"]
 mod free_cam_wheel_independent;
+/// CAM-COLLIDE: the wheel and the pick map against the eye's clearance (no GPU).
+#[cfg(test)]
+#[path = "hosted_clear_tests.rs"]
+mod free_cam_clear_hosted;
+/// CAM-COLLIDE, the independent pass: the eye's clearance through the rig, a pick map and the
+/// wheel (no GPU).
+#[cfg(test)]
+#[path = "hosted_collide_independent.rs"]
+mod free_cam_collide_independent;
 #[cfg(test)]
 #[path = "hosted_warm_tests.rs"]
 mod hosted_warm_tests;
@@ -553,6 +562,20 @@ impl PickMap {
         (self.wrap_z || (0.0..self.depth as f32).contains(&z) || o[1] + t * d[1] > 1e-3).then_some(t)
     }
 
+    /// CAM-COLLIDE: whether any bit of `[a, b)` in the world's order is solid.
+    fn any_bit(&self, a: usize, b: usize) -> bool {
+        if a >= b {
+            return false;
+        }
+        let (w0, w1) = (a / 64, (b - 1) / 64);
+        (w0..=w1).any(|w| {
+            let lo = if w == w0 { a % 64 } else { 0 };
+            let hi = if w == w1 { (b - 1) % 64 + 1 } else { 64 };
+            let mask = if hi - lo == 64 { u64::MAX } else { ((1u64 << (hi - lo)) - 1) << lo };
+            self.solid.get(w).is_some_and(|v| v & mask != 0)
+        })
+    }
+
     fn is_solid(&self, x: u32, y: u32, z: u32) -> bool {
         let i = ((y * self.depth + z) * self.width + x) as usize;
         self.solid.get(i / 64).is_some_and(|w| w >> (i % 64) & 1 == 1)
@@ -710,6 +733,33 @@ fn top_solid(m: &PickMap) -> i32 {
             })
         })
         .map_or(0, |y| y as i32)
+}
+
+/// CAM-COLLIDE: the eye's clearance reads the world's solid cells a row of x at a time (64 to
+/// a word): x round the ring, z round a torus or off a ring's strip empty, above the world air.
+impl free_cam::clear::EyeTerrain for PickMap {
+    fn any_solid(&self, lo: [i32; 3], hi: [i32; 3]) -> bool {
+        let (w, h, d) = (self.width as i64, self.height as i64, self.depth as i64);
+        if w == 0 || d == 0 || hi[0] < lo[0] {
+            return false;
+        }
+        let (y0, y1) = (i64::from(lo[1]).max(0), i64::from(hi[1]).min(h - 1));
+        let n = i64::from(hi[0]) - i64::from(lo[0]) + 1;
+        let xs = i64::from(lo[0]).rem_euclid(w);
+        // The row's x cells as at most two runs on the first lap.
+        let runs: [(i64, i64); 2] = if n >= w { [(0, w), (0, 0)] } else if xs + n <= w { [(xs, xs + n), (0, 0)] } else { [(xs, w), (0, xs + n - w)] };
+        let zs = if self.wrap_z { i64::from(lo[2])..=i64::from(hi[2]).min(i64::from(lo[2]) + d - 1) } else { i64::from(lo[2]).max(0)..=i64::from(hi[2]).min(d - 1) };
+        for z in zs {
+            let z = if self.wrap_z { z.rem_euclid(d) } else if (0..d).contains(&z) { z } else { continue };
+            for y in y0..=y1 {
+                let row = ((y * d + z) * w) as usize;
+                if runs.iter().any(|&(a, b)| self.any_bit(row + a as usize, row + b as usize)) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
 }
 
 // --- the shared state ---------------------------------------------------------------------
@@ -1403,6 +1453,12 @@ struct Shared {
     free_shown: Mutex<Option<(CoreCamera, (u32, u32))>>,
     /// Delivered camera and raster size only when its centre texel has a surface.
     wheel_shown: Mutex<Option<(CoreCamera, (u32, u32))>>,
+    /// CAM-COLLIDE: how far in front of that picture's eye its middle shows a plant or an
+    /// animal (the render core's middle texel), voxels; `None`: terrain or nothing there.
+    wheel_seen: Mutex<Option<f32>>,
+    /// CAM-COLLIDE (a development hook for before-and-after captures): the wheel counts what
+    /// `wheel_seen` names (`true`, the app's) or terrain alone, as before (`false`).
+    wheel_sees: AtomicBool,
     /// The live world's snapshots, from the loop to the pack thread (H3).
     lane: PackLane<Box<PackSnapshot>>,
     /// The pack thread has been started.
@@ -2447,8 +2503,9 @@ impl Shared {
             }
             out.push(HostedFrame { rgba: buf, handoff, ..meta.frame });
         }
-        if let (Ok(shown), Ok(mut wheel)) = (self.free_shown.lock(), self.wheel_shown.lock()) {
+        if let (Ok(shown), Ok(mut wheel), Ok(mut seen)) = (self.free_shown.lock(), self.wheel_shown.lock(), self.wheel_seen.lock()) {
             *wheel = if st.free_flight.middle_visible() { *shown } else { None };
+            *seen = st.free_flight.middle_hit().filter(|h| h.kind != 1).map(|h| h.depth).filter(|d| d.is_finite() && *d > 0.0);
         }
         if n > 0
             && let Ok(mut s) = self.stats.lock()
@@ -2557,7 +2614,8 @@ impl Shared {
                 Some(None) => fs.follow = None,
                 None => {}
             }
-            rig.advance_over_torus(dt, wraps, collide, |x, z| ground.as_ref().and_then(|m| m.ground(x, z)),
+            let terrain = ground.as_deref().map(|m| m as &dyn free_cam::clear::EyeTerrain);
+            rig.advance_framed(dt, wraps, collide, |x, z| ground.as_ref().and_then(|m| m.ground(x, z)), terrain,
                 fs.size, &params);
             let mut frame = *fs;
             frame.look.plan = plan.advance(dt, &self.cfg.plan);
@@ -3105,6 +3163,8 @@ impl Hosted {
             plan_cells: Mutex::default(),
             free_shown: Mutex::new(None),
             wheel_shown: Mutex::new(None),
+            wheel_seen: Mutex::new(None),
+            wheel_sees: AtomicBool::new(true),
             lane: PackLane::default(),
             packing: AtomicBool::new(false),
             core_job: Mutex::new(None),
@@ -3467,11 +3527,15 @@ impl Hosted {
         }
     }
 
-    /// The wheel aims at the terrain in the middle of the delivered picture.
+    /// The wheel aims at what the middle of the delivered picture shows: the terrain there, or
+    /// a plant or an animal in front of it (CAM-COLLIDE). It comes no nearer than `ZOOM_MIN`
+    /// from that, nor than the eye's clearance lets it ([`free_cam::Collide::Clear`]).
     /// Following keeps the animal as the focus, and orthographic zoom scales the view.
     pub fn free_wheel_zoom(&self, factor: f32) {
+        use cubarium_gpu::wgpu_backend::render_core::camera::{ZOOM_MIN, visible_top};
         if !factor.is_finite() || factor <= 0.0 { return; }
         let shown = self.shared.wheel_shown.lock().ok().and_then(|s| *s);
+        let seen = self.shared.wheel_seen.lock().ok().and_then(|s| *s).filter(|_| self.shared.wheel_sees.load(Ordering::Relaxed));
         let map = self.pick_map();
         self.with_free(|fs| {
             let Some(r) = fs.rig.as_mut() else { return };
@@ -3479,13 +3543,31 @@ impl Hosted {
                 && let Some((cam, size)) = shown
                 && matches!(cam.projection, cubarium_gpu::wgpu_backend::render_core::Projection::Perspective { .. })
                 && let Some(m) = map
-                && let Some(distance) = m.middle_ground(cam, size)
+                && let Some(distance) = match (m.middle_ground(cam, size), seen) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                }
             {
-                r.zoom_to_ground(cam, distance.max(f32::EPSILON), factor, m.wraps());
+                let distance = distance.max(f32::EPSILON);
+                let nearest = match fs.collide {
+                    Collide::Clear { clearance } if clearance > 0.0 => {
+                        let rule = free_cam::clear::Clearance::new(Some(&*m as &dyn free_cam::clear::EyeTerrain), clearance, visible_top(cam.slice, m.height));
+                        let go = (distance - ZOOM_MIN).max(0.0);
+                        (distance - rule.reach(cam.eye(), cam.basis().0, go)).max(ZOOM_MIN)
+                    }
+                    _ => ZOOM_MIN,
+                };
+                r.zoom_to_ground_near(cam, distance, factor, m.wraps(), nearest);
             } else {
                 r.zoom_by(factor);
             }
         });
+    }
+
+    /// CAM-COLLIDE (a development hook for before-and-after captures): the wheel counts a plant
+    /// or an animal the middle shows (`true`, the default) or terrain alone (`false`, before).
+    pub fn free_set_wheel_sees(&self, on: bool) {
+        self.shared.wheel_sees.store(on, Ordering::Relaxed);
     }
 
     /// CAM (Wrysk, 2026-12-01: "panning should feel 1:1 with the mouse movement at all zoom
