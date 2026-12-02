@@ -683,6 +683,7 @@ struct Targets {
 
 /// What the passes draw into and read from: the core's outputs at this size.
 pub(super) struct CoreTargets<'a> {
+    pub figure_coverage: Option<&'a wgpu::TextureView>,
     pub colour: &'a wgpu::TextureView,
     pub depth: &'a wgpu::TextureView,
     pub surface: &'a wgpu::TextureView,
@@ -812,7 +813,7 @@ pub(super) struct Life {
     fig_count_layer: wgpu::RenderPipeline,
     fig_cubes: FigureCubePipelines,
     fig_cube_answers: Option<wgpu::Buffer>,
-    fig_composite: wgpu::RenderPipeline,
+    fig_composite: [wgpu::RenderPipeline; 2],
     fig_images_layout: wgpu::BindGroupLayout,
     comp_layout: wgpu::BindGroupLayout,
     /// RB-UNTANGLE-5: `fig_data`'s layout, to bind a replacement renderer's models ([`Life::rebind`]).
@@ -846,6 +847,7 @@ pub(super) struct Life {
     fig_stats: Option<super::plant_why::VisStats>,
     fig_stats_drawn: bool,
     pub(super) last_draws: LifeDraws,
+    plant_shade_drawn: bool,
     /// FAR-512: the hardware plant shade's group 3, for (structures, targets) `.0` and the
     /// shade's layout `.1` (WARM-KEY-FIX: a set of hardware sun pipelines compiled apart).
     hw_images: Option<((u64, u64), wgpu::BindGroupLayout, wgpu::BindGroup)>,
@@ -1072,7 +1074,7 @@ pub(super) struct LifePipelines {
     fig_layer: wgpu::RenderPipeline,
     fig_count_layer: wgpu::RenderPipeline,
     fig_cubes: FigureCubePipelines,
-    fig_composite: wgpu::RenderPipeline,
+    fig_composite: [wgpu::RenderPipeline; 2],
     plant: Option<PlantPipelines>,
     vis_count: Option<VisibilityCount>,
     feed: Option<FeedPipelines>,
@@ -1235,17 +1237,21 @@ impl LifePipelines {
                     images_layout: cube_images_layout,
                     compute_layout: cube_compute_layout,
                 };
-                let fig_composite = render_pipeline(
+                let composite = |entry, targets: &[Option<wgpu::ColorTargetState>]| render_pipeline(
                     gpu,
                     "core animal composite",
                     &[None, Some(&data_layout), Some(&cam_layout), Some(&comp_layout)],
                     32,
                     (&vertex, "main", &[]),
-                    (&module, "rcFigComposite", &constants),
-                    &[over(F::Rgba16Float)],
+                    (&module, entry, &constants),
+                    targets,
                     false,
                     1,
                 );
+                let fig_composite = [
+                    composite("rcFigComposite", &[over(F::Rgba16Float)]),
+                    composite("rcFigCoverage", &[over(F::Rgba16Float), plain(F::R8Unorm)]),
+                ];
                 Ok((data_layout, fig_images_layout, comp_layout, fig_layer, fig_count_layer, fig_composite, fig_cubes))
             })
         };
@@ -1411,6 +1417,7 @@ impl Life {
             fig_stats: None,
             fig_stats_drawn: false,
             last_draws: LifeDraws::default(),
+            plant_shade_drawn: false,
             hw_images: None,
             serial: 0,
             split_shade: true,
@@ -1777,6 +1784,10 @@ impl Life {
             }
             Some((lap, lap_z, [x, pos[1], z]))
         })
+    }
+
+    pub(super) fn plant_occluder(&self) -> Option<&wgpu::TextureView> {
+        self.targets.as_ref().filter(|_| self.plant_shade_drawn).map(|t| &t.occluder.view)
     }
 
     /// VRAM-LAYER-A: layer A's screen origin, size and bytes (with targets).
@@ -2508,12 +2519,15 @@ impl Life {
                     fig_stats_drawn = true;
                 }
             }
+            let coverage = core.figure_coverage.map(|v| attachment(v, Some(wgpu::Color::TRANSPARENT)));
+            let targets = [Some(attachment(core.colour, None)), coverage];
+            let count = if core.figure_coverage.is_some() { 2 } else { 1 };
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("core animal composite"),
-                color_attachments: &[Some(attachment(core.colour, None))],
+                color_attachments: &targets[..count],
                 ..Default::default()
             });
-            pass.set_pipeline(&self.fig_composite);
+            pass.set_pipeline(&self.fig_composite[count - 1]);
             pass.set_bind_group(1, &self.fig_data, &[]);
             pass.set_bind_group(2, &self.cam_group, &[]);
             pass.set_bind_group(3, &t.comp_images, &[]);
@@ -2524,6 +2538,13 @@ impl Life {
             pass.set_immediates(0, bytemuck::bytes_of(&push));
             pass.draw(0..3, 0..1);
         } else {
+            if let Some(mask) = core.figure_coverage {
+                let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("empty temporal figure coverage"),
+                    color_attachments: &[Some(attachment(mask, Some(wgpu::Color::TRANSPARENT)))],
+                    ..Default::default()
+                });
+            }
             mark(encoder, 6);
         }
         mark(encoder, 1);
@@ -2531,6 +2552,7 @@ impl Life {
             count.sum(gpu, encoder, &writes.view, &self.counts, (size.0 * self.plant_aa, size.1 * self.plant_aa));
         }
         self.counts.finish(encoder);
+        self.plant_shade_drawn = occluded;
         self.last_draws = drew;
         self.stats_drawn = stats_drawn;
         self.fig_stats_drawn = fig_stats_drawn;

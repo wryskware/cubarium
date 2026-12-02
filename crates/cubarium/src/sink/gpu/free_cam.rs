@@ -417,6 +417,25 @@ impl FreeRig {
         self.target.zoom_by(factor);
     }
 
+    /// A wheel gesture takes over the displayed view, including an unfinished pan
+    /// or orbit. Start both ends of the zoom ease on the same ground point. If
+    /// several wheel events reach the same picture, accumulate them on the goal.
+    pub(super) fn zoom_to_ground(&mut self, mut shown: CoreCamera, depth: f32, factor: f32, wraps: Wraps) {
+        shown.focus = wraps.nearest(self.current.focus, shown.focus);
+        shown.refocus(depth);
+        let on_ground = |c: CoreCamera| {
+            let p = wraps.nearest(c.focus, shown.focus);
+            (0..3).all(|i| (p[i] - c.focus[i]).abs() < 1e-3)
+                && (c.yaw_deg - shown.yaw_deg).abs() < 1e-3
+                && (c.pitch_deg - shown.pitch_deg).abs() < 1e-3
+        };
+        if !on_ground(self.target) || !on_ground(self.current) {
+            self.current = shown;
+            self.target = CoreCamera { slice: self.target.slice, ..shown };
+        }
+        self.zoom_by(factor);
+    }
+
     /// A drag of `(dx, dy)` pixels on a `size` picture: the ground at the focus follows the
     /// cursor (a drag with no press point: [`Self::pan_grab`] holds the point pressed on).
     pub fn pan_pixels(&mut self, dx: f32, dy: f32, size: (u32, u32)) {
@@ -852,8 +871,13 @@ pub struct FreeCpu {
 /// frame of latency.
 pub const FREE_RING: usize = 2;
 
-/// Picks read back at once (ASTRA D4): one with each frame in flight and two between frames.
-const PROBE_SLOTS: usize = FREE_RING + 2;
+/// One cursor and one centre texel per frame, plus two between-frame cursor picks.
+const PROBE_SLOTS: usize = 2 * FREE_RING + 2;
+
+enum ProbeKind {
+    Cursor(u64, ProbeAt),
+    Middle,
+}
 
 /// What a free frame's pick reads (ASTRA D4): the picture pixel under the cursor, the pick
 /// radius, and the camera and picture size the frame is drawn with, handed back with the
@@ -889,7 +913,10 @@ pub struct FreeFlight<M> {
     /// handed over. Each probe also carries its serial: those below `pick_floor` were
     /// forgotten ([`FreeFlight::forget_picks`]) and hand nothing back.
     probe: Option<ProbeAt>,
-    probes: Option<TexelProbe<(u64, u64, ProbeAt)>>,
+    probes: Option<TexelProbe<(u64, ProbeKind)>>,
+    /// The hosted perspective view also reads its centre, independently of the cursor.
+    pub(super) probe_middle: bool,
+    middle_hits: VecDeque<(u64, bool)>,
     picked: VecDeque<(u64, ProbeAt, Option<SurfaceHit>)>,
     delivered: Option<u64>,
     probe_serial: u64,
@@ -911,6 +938,8 @@ impl<M> Default for FreeFlight<M> {
             bricks_owed: false,
             probe: None,
             probes: None,
+            probe_middle: false,
+            middle_hits: VecDeque::new(),
             picked: VecDeque::new(),
             delivered: None,
             probe_serial: 0,
@@ -953,6 +982,12 @@ impl<M> FreeFlight<M> {
     /// Where the frames submitted from now on read their pick (`None`: no pick).
     pub fn set_probe(&mut self, probe: Option<ProbeAt>) {
         self.probe = probe;
+    }
+
+    /// Whether the surface buffer actually contains geometry at the middle of the
+    /// last delivered frame. A ray can meet a lap that the renderer culled.
+    pub(super) fn middle_visible(&self) -> bool {
+        self.middle_hits.iter().any(|&(tag, hit)| hit && self.delivered == Some(tag))
     }
 
     /// FRAME-HANDOFF: hand the frames submitted from now on over through `handoff`.
@@ -1804,12 +1839,18 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         let sent = match recorded.and_then(|()| core.resolved().context("the render core resolved nothing")) {
             Err(e) => Err(e),
             Ok(texture) => {
+                if flight.probe_middle
+                    && let Some((surface, at)) = core.surface_texel((size.0 / 2, size.1 / 2))
+                {
+                    let probes = flight.probes.get_or_insert_with(|| TexelProbe::new(&self.gpu, PROBE_SLOTS));
+                    probes.record(&mut encoder, surface, at, (tag, ProbeKind::Middle));
+                }
                 // ASTRA D4: the pick under the cursor read in this frame's own submission.
                 probed = match flight.probe {
                     Some(p) if p.size == size => {
                         let probes = flight.probes.get_or_insert_with(|| TexelProbe::new(&self.gpu, PROBE_SLOTS));
                         flight.probe_serial += 1;
-                        core.surface_texel(p.at).is_some_and(|(s, at)| probes.record(&mut encoder, s, at, (tag, flight.probe_serial - 1, p)))
+                        core.surface_texel(p.at).is_some_and(|(s, at)| probes.record(&mut encoder, s, at, (tag, ProbeKind::Cursor(flight.probe_serial - 1, p))))
                     }
                     _ => false,
                 };
@@ -1940,6 +1981,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             p.clear();
         }
         flight.picked.clear();
+        flight.middle_hits.clear();
         Ok(())
     }
 
@@ -1979,7 +2021,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         let probes = flight.probes.get_or_insert_with(|| TexelProbe::new(&self.gpu, PROBE_SLOTS));
         let mut encoder = self.gpu.encoder("free camera pick");
         flight.probe_serial += 1;
-        if !probes.record(&mut encoder, surface, at, (tag, flight.probe_serial - 1, p)) {
+        if !probes.record(&mut encoder, surface, at, (tag, ProbeKind::Cursor(flight.probe_serial - 1, p))) {
             return Ok(false);
         }
         self.gpu.queue.submit([encoder.finish()]);
@@ -1993,12 +2035,17 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
     pub fn free_picks<M>(&mut self, flight: &mut FreeFlight<M>, mut done: impl FnMut(u64, ProbeAt, Option<SurfaceHit>)) -> Result<usize> {
         if let Some(probes) = &mut flight.probes {
             let (picked, floor) = (&mut flight.picked, flight.pick_floor);
-            probes.poll(&self.gpu, |(tag, serial, p), b| {
-                if serial < floor {
-                    return;
-                }
+            probes.poll(&self.gpu, |(tag, kind), b| {
                 let word = |i: usize| u32::from_le_bytes([b[4 * i], b[4 * i + 1], b[4 * i + 2], b[4 * i + 3]]);
-                picked.push_back((tag, p, SurfaceHit::decode([word(0), word(1), word(2), word(3)])));
+                let hit = SurfaceHit::decode([word(0), word(1), word(2), word(3)]);
+                match kind {
+                    ProbeKind::Cursor(serial, p) if serial >= floor => picked.push_back((tag, p, hit)),
+                    ProbeKind::Cursor(_, _) => {}
+                    ProbeKind::Middle => {
+                        if flight.middle_hits.len() == FREE_RING + 1 { flight.middle_hits.pop_front(); }
+                        flight.middle_hits.push_back((tag, hit.is_some()));
+                    }
+                }
             })?;
         }
         let mut n = 0;
@@ -2312,6 +2359,32 @@ mod tests {
         }
         assert_eq!(r.current, r.target);
         assert_eq!(r.current.zoom, cap);
+    }
+
+    #[test]
+    fn wheel_uses_the_shown_ray_through_an_ease_and_compounds_before_the_next_frame() {
+        let wraps = Wraps::of(128, 64, true);
+        let shown = CoreCamera::perspective([120.0, 32.0, 55.0], 0.0, 30.0, 50.0, 100.0);
+        let mut rig = FreeRig::new(shown);
+        rig.orbit(25.0, 10.0);
+        rig.pan_views(0.1, 0.1);
+        rig.advance(0.02, wraps); // presenter is already ahead of the delivered frame
+        let depth = 100.0 + 32.0 / 0.5;
+        rig.zoom_to_ground(shown, depth, 0.5, wraps);
+        for (a, b) in rig.current.eye().into_iter().zip(shown.eye()) {
+            assert!((a - b).abs() < 1e-4);
+        }
+        rig.zoom_to_ground(shown, depth, 0.5, wraps);
+        assert_eq!(rig.target.zoom, depth / 4.0);
+        let ground = rig.target.focus;
+        for _ in 0..60 {
+            rig.advance(1.0 / 60.0, wraps);
+            let cam = rig.camera();
+            assert!(cam.focus[1].abs() < 1e-4);
+            let p = wraps.nearest(cam.focus, ground);
+            let q = cam.view((800, 600)).project(p, (800, 600)).unwrap();
+            assert!((q[0] - 400.0).hypot(q[1] - 300.0) < 0.01);
+        }
     }
 
     #[test]

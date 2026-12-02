@@ -179,7 +179,14 @@ impl Params {
             with_seeds_masked(&mut self.world, |w| registry::world().apply_table(w, &world))
                 .map_err(|e| format!("[world]: {e}"))?;
         }
-        if let Some(flora) = table("flora")? {
+        if let Some(mut flora) = table("flora")? {
+            // Old config files store a volume per foliage unit. It has no depth
+            // equivalent. Keep the current species default (or an explicit new rate).
+            for sp in cubarium_voxel_flora::Species::ALL {
+                if let Some(knobs) = flora.get_mut(sp.name()).and_then(toml::Value::as_table_mut) {
+                    knobs.remove("transpiration_m3_per_s");
+                }
+            }
             cubarium_voxel_flora::registry()
                 .apply_table(&mut self.flora, &flora)
                 .map_err(|e| format!("[flora]: {e}"))?;

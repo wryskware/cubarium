@@ -44,6 +44,10 @@ mod fit;
 #[path = "hosted_count_tests.rs"]
 mod count;
 
+/// TAA-TESTS: the image filter's config switch reaches the free camera.
+#[path = "hosted_taa_independent_tests.rs"]
+mod taa_independent;
+
 fn bare() -> (Flora, Fauna) {
     (Flora::new(FloraConfig::default()), Fauna::new(FaunaConfig::default()))
 }
@@ -929,4 +933,46 @@ rig = "off"
         assert_eq!(host.stats().snapshots, stats.snapshots);
         assert_eq!(host.stats().packs, stats.packs);
     }
+}
+
+#[test]
+fn a_hosted_pick_between_load_and_redraw_reads_the_shown_scaled_frame() {
+    let _queues = preview_queues();
+    let c = Config { width: 32, height: 12, depth: 16, ..Config::default() };
+    let Some(mut sink) = lit_sink(&c) else { return };
+    stage(&mut sink, &terrain(&c));
+    let mut look = look();
+    let mut cfg = VoxelConfig::default();
+    cfg.light.taa_render_ratio = 1.5;
+    cfg.light.apply_temporal(&mut look);
+    let cam = CoreCamera::orthographic([16., 3., 8.], 15., 65., 16.);
+    let mut flight = FreeFlight::default();
+    for i in 0..3 {
+        assert!(sink.free_submit(&mut flight, &cam.view(SIZE), look, SIZE, i == 0, ()).unwrap().submitted);
+        sink.free_poll(&mut flight, true, |_, _, _, _| {}).unwrap();
+    }
+    let core = &sink.core.as_ref().unwrap().0;
+    let shown = core.read_surface(&sink.gpu).unwrap();
+    let mut texels = std::collections::HashMap::new();
+    for (i, words) in shown.iter().enumerate() {
+        let at = (i as u32 % SIZE.0, i as u32 / SIZE.0);
+        let (_, texel) = core.surface_texel(at).unwrap();
+        texels.insert(texel, free_cam::SurfaceHit::decode(*words));
+    }
+    let (at, expected) = shown.iter().enumerate().find_map(|(i, words)| {
+        let at = (i as u32 % SIZE.0, i as u32 / SIZE.0);
+        let (surface, _) = core.surface_texel(at)?;
+        let centre = |x, s, o| ((x as f32 + 0.5) * s as f32 / o as f32) as u32;
+        let unjittered = (centre(at.0, surface.width(), SIZE.0), centre(at.1, surface.height(), SIZE.1));
+        let hit = free_cam::SurfaceHit::decode(*words)?;
+        (texels.get(&unjittered)? != &Some(hit)).then_some((at, hit))
+    }).expect("a visible pick whose unjittered texel answers differently");
+    let proj = Projection::new(cfg.tilt_degrees, cfg.px_per_voxel, cfg.raster_height, &c).unwrap();
+    let next = sink.projected_renderer(&cfg, proj).unwrap();
+    sink.replace_renderer(next);
+    assert!(sink.free_probe(&mut flight, free_cam::ProbeAt { at, radius: 0., cam, size: SIZE }).unwrap());
+    sink.gpu.wait(None, Duration::from_secs(10)).unwrap();
+    let mut answers = Vec::new();
+    sink.free_picks(&mut flight, |tag, probe, hit| answers.push((tag, probe.at, hit))).unwrap();
+    assert_eq!(answers, vec![(2, at, Some(expected))]);
 }

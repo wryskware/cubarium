@@ -710,7 +710,17 @@ fn an_old_save_loads_with_the_new_state_empty_and_steps() {
     }
     let now = save(&w, &f, &a);
     assert_eq!(old_field_differing(&old.0, &now.0, "world"), None, "fixture: the old save's world is this run's at tick 60");
-    assert!(old.1 == now.1, "fixture: the old save's plants are this run's at tick 60");
+    // The plants: every part the old save names is this run's, except the config. TURF-FIX
+    // (2026-12-02) replaced the per-foliage `transpiration_m3_per_s` by the per-ground
+    // `transpiration_m_per_s`, so the saved config document differs by that knob and the two
+    // saves cannot be equal byte for byte; the plants' own state at tick 60 still is.
+    {
+        let read = |b: &[u8]| cubarium_voxel::statecodec::decode::<Saved>(b).expect("a named save reads");
+        let (was, is) = (read(&old.1), read(&now.1));
+        let (was, is) = (fields(&was), fields(&is));
+        let differing: Vec<&str> = was.iter().filter(|(k, v)| is.get(*k) != Some(*v)).map(|(k, _)| *k).collect();
+        assert_eq!(differing, ["config"], "fixture: the old save's plants are this run's at tick 60, but for the config");
+    }
     let (mut lw, mut lf, mut la) = load(&old, 1);
     let s = la.side();
     assert!(la.last_call.is_empty(), "no cooldowns in an old save");

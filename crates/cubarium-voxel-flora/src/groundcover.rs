@@ -20,7 +20,7 @@
 //! from a per-cell constant: with `A = cover · faces` the occupied area in faces, the base
 //! fills to `A · wood_max` (one full-cover face carries one adult stand's wood: today a stand
 //! holds one face), foliage to `alpha · W`, reserve to `reserve_cap · W`; maintenance,
-//! growth rates and transpiration are proportional to `W` and `P`; the mineral Monod term
+//! growth rates follow `W` and `P`, and green leaves transpire over their covered area. The mineral Monod term
 //! reads the cell's pool **per face**. So the rules are linear in the totals and in `A`, and
 //! the **refinement property** holds: one cell of four faces holding totals `S` earns and
 //! carries exactly what four one-face cells holding `S / 4` each do under the same light,
@@ -55,7 +55,7 @@
 //!   rock-supported cushion thus drinks from the soil pocket beside it and from nothing on
 //!   bare rock; cover beside a wet pocket reads it at its weight. `μ` is the species' ramp of
 //!   the weighted mean available water; the waterlogged share is the weighted share of
-//!   reached soil cells at `saturated_pore`; the demand `transpiration · P · μ` is shared over
+//!   reached soil cells at `saturated_pore`. The demand (depth rate × covered m² × μ × air × dt) is shared over
 //!   the reached cells by weight times drinkable water and joins the stands' and vines'
 //!   per-voxel split (one withdrawal per voxel, proportional shares).
 //! - **Light** from the **individual** crowns only (`step::light_per_stand`): the sky over
@@ -533,6 +533,7 @@ pub(crate) struct FieldRead {
 pub(crate) fn drink_wants(
     config: &FloraConfig,
     field: &mut GroundCover,
+    areas: &[f64],
     view: &VoxelView<'_>,
     wants: &mut Vec<(u32, u32, f64)>,
     ids: &mut Vec<(Site, Species)>,
@@ -576,7 +577,7 @@ pub(crate) fn drink_wants(
             {
                 read.moisture = 0.0;
             }
-            let demand = (sc.transpiration_m3_per_s * s.foliage * read.moisture * air * dt).max(0.0);
+            let demand = (sc.transpiration_m_per_s * areas[k] * read.moisture * air * dt).max(0.0);
             if demand > 0.0 && stock > 0.0 {
                 for &(v, w) in entries {
                     let d = w * (view.pore(v as usize) - wp).max(0.0) * cap * volume;

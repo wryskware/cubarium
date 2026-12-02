@@ -191,7 +191,7 @@ fn a_coarse_drink_never_takes_a_root_box_below_its_wilting_point() {
     let mut world = plot(12, wp + 0.02);
     let mut config = with_clock(FloraConfig::default(), 50);
     // A thirst far past what the box holds in one coarse step.
-    config.species_mut(Species::Bloomcrown).transpiration_m3_per_s = 10.0;
+    config.species_mut(Species::Bloomcrown).transpiration_m_per_s = 10.0;
     let mut flora = seeded(&world, config);
     let held: f64 = (0..12i64)
         .flat_map(|x| (1..=2u32).flat_map(move |y| (0..2u32).map(move |z| (x, y, z))))

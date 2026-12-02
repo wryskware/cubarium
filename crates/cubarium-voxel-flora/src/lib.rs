@@ -90,6 +90,8 @@ mod built_landing_tests;
 mod film;
 /// The ground-cover field (GROUNDCOVER-1): see [`groundcover`].
 pub mod groundcover;
+mod canopy_water;
+#[cfg(test)] mod turf_water_independent_tests;
 /// The ground-cover field's spread, seeds and succession (GROUNDCOVER-2): see
 /// [`groundcover_spread`].
 pub mod groundcover_spread;
@@ -1416,10 +1418,10 @@ pub struct SpeciesConfig {
     /// wetland plant needs ground wetter than drained (`wilt_water` 1.0).
     pub wilt_water: f64,
     pub full_water: f64,
-    /// Water transpired per second per unit foliage at `μ = 1`, cubic metres. Withdrawn
+    /// Water depth in metres per second over closed canopy at full moisture and air demand. Withdrawn
     /// from the root box through `Command::WithdrawPore`, never by reading `pore` twice,
     /// and never below a cell's wilting point: water under it is not the plant's to take.
-    pub transpiration_m3_per_s: f64,
+    pub transpiration_m_per_s: f64,
     /// A seed cohort may germinate only on a site whose root box's mean **available
     /// water** is at least this — the same scale as `wilt_water` and `full_water` — and
     /// whose sky visibility is at least `establish_light_min`.
@@ -2235,15 +2237,8 @@ impl SpeciesConfig {
             // half, germinates on a fifth of it.
             wilt_water: 0.1,
             full_water: 0.5,
-            // Package F measurement (a v1_base number: proposed, Fable's call). At 2e-5 a
-            // founder drew its root box from field capacity to the wilting point in
-            // 10–30 min, while a default-preset shower (0.4 m³ over 576 m², ~0.7 mm)
-            // gives a 3×3 root footprint ~1/20 of that demand back: bloomcrown,
-            // vaulttree and lanternberry starved in full light at μ ≈ 0.1 on either
-            // soil. At 1e-6 a full-grown bloomcrown (P 1.2) asks ~2× the mean rain on
-            // its footprint, so boxes dry between showers and under dense cover only,
-            // and every upland species holds its donors for 3 h (nofauna census).
-            transpiration_m3_per_s: 1e-6,
+            // Closed canopy, wet roots and dry air: 48 mm per 7,200-second game day.
+            transpiration_m_per_s: 0.048 / 7200.0,
             establish_water_min: 0.2,
             establish_light_min: 0.3,
             saturated_pore: 0.95,
@@ -3019,7 +3014,7 @@ impl SpeciesConfig {
     ///   one water read for every stand is the model's rule and a fungus is not exempted
     ///   from it here. **Bare rock means no soil voxel anywhere in that box** — a rock face
     ///   with a soil pocket inside the box reads that pocket's water and is not bare.
-    ///   `transpiration_m3_per_s` **0.0** — it reads the moisture and withdraws nothing, so
+    ///   `transpiration_m_per_s` **0.0** — it reads the moisture and withdraws nothing, so
     ///   a fungus takes no water away from the plants it lives among.
     /// - **The dark** (2026-10-01): a cave floor or the face under an overhang is the one
     ///   exception to the two rules above. There the cave damp stands in for soil water and
@@ -3139,7 +3134,7 @@ impl SpeciesConfig {
             stress_rate_per_s: 0.1,
             relax_rate_per_s: 0.05,
             drown_depth_m: 0.05,
-            transpiration_m3_per_s: 0.0,
+            transpiration_m_per_s: 0.0,
             // Spores: land only on a face whose box holds the substrate (and
             // the damp) it needs, within a wide `hop` 6 — the next log over, not only its
             // own. The shortest bank, 2 h, the bottom of the spores' range: a grove's
@@ -3666,7 +3661,7 @@ pub struct FloraConfig {
     /// air saturates; above a moderate deficit the stomata close as `D` rises and `E`
     /// levels off (Monteith 1995, *Plant Cell Environ.* 18:357; Oren et al. 1999, *Plant
     /// Cell Environ.* 22:1515, `g_s` referenced at `D` = 1 kPa) — the plateau at 1, which
-    /// is the species' configured `transpiration_m3_per_s`.
+    /// is the species' configured `transpiration_m_per_s`.
     ///
     /// The cut is the air's, not the soil's: income, wilting and dormancy read the soil's
     /// `μ` (a stand's and a stock's `moisture`) and a vine's share of its **cut** demand

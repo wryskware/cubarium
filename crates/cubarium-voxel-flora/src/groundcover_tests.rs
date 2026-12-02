@@ -901,7 +901,7 @@ fn a_rock_cushion_drinks_from_the_wet_pocket_beside_it_and_from_nothing_on_bare_
         let k = c.species_mut(CUSHION);
         k.rooting_depth = 2;
         k.rooting_radius = 1;
-        k.transpiration_m3_per_s = 1e-4;
+        k.transpiration_m_per_s = 1e-4;
         k.wilt_water = 0.0;
         k.full_water = 2.0;
         k.dark_damp = 0.0;

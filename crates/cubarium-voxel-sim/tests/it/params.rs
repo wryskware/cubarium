@@ -16,6 +16,21 @@ fn browser_upkeep(p: &Params) -> f64 {
     p.fauna.founder(Founder::Browser).core.maintenance_per_s
 }
 
+#[test]
+fn old_foliage_rates_load_at_the_species_ground_rate() {
+    let file = doc("[flora.springturf]
+transpiration_m3_per_s = 123.0
+[flora.glowcap]
+transpiration_m3_per_s = 456.0
+[flora.latticevine]
+transpiration_m3_per_s = 0.125");
+    let loaded = Params::resolve(&Layers { file: Some(file), ..Layers::default() }).unwrap();
+    let base = FloraConfig::default();
+    assert_eq!(loaded.flora.springturf.transpiration_m_per_s, base.springturf.transpiration_m_per_s);
+    assert_eq!(loaded.flora.glowcap.transpiration_m_per_s, base.glowcap.transpiration_m_per_s);
+    assert_eq!(loaded.flora.latticevine.transpiration_m3_per_s, 0.125);
+}
+
 /// **Test 3**: an unknown path in the TOML layer and in `--set` is an error naming the
 /// path.
 #[test]
