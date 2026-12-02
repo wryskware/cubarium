@@ -1201,6 +1201,9 @@ fn vines(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>) {
     }
     inc(s).restyled = false;
     let claims = collect(s, |s| s.place_vines(view, flora));
+    // TICK: how often the vines restamp, and how many cells each restamp claims.
+    crate::sink::gpu::pack_timer::count!("#vine restamps", 1);
+    crate::sink::gpu::pack_timer::count!("#vine cells", claims.len());
     let i = inc(s);
     i.vine_key = Some(key);
     let force = i.restyled;
@@ -1234,6 +1237,7 @@ fn resolve(s: &mut Stands) {
     let mut changed = std::mem::take(&mut inc.changed);
     changed.sort_unstable();
     changed.dedup();
+    crate::sink::gpu::pack_timer::count!("#resolved cells", changed.len());
     for &cell in &changed {
         let mut best: Option<((u8, u64, u32), Part, u32)> = None;
         if let Some(list) = inc.cell_claims.get(&cell) {
