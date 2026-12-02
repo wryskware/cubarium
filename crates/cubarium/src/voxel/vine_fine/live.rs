@@ -492,7 +492,7 @@ impl Source {
             let local: Cell = std::array::from_fn(|a| p[a] - lo[a] * 8);
             let q = local.map(|v| v >> level);
             // The ordered specimen layer gives the first finest coordinate the pick.
-            let owner = (local, if winners.contains_key(&air) { air } else { pick }, paint.face);
+            let owner = (local, pick, paint.face);
             let (samples, current) = blocks.entry(q).or_insert_with(|| (Samples::default(), owner));
             samples.add(local, level, paint.tone as usize);
             *current = (*current).min(owner);
