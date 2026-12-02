@@ -381,5 +381,22 @@ fn warmed_host_creates_no_pipelines_on_frame_boundaries() {
         let after = counts(&state);
         if before != after { changes.push((when, before, after)); }
     }
+    use cubarium_voxel::registry::Antialiasing::{FourSamples, Smooth};
+    for (when, sun, mode, ratio) in [
+        ("smooth traced", Traced, Smooth, 1.5),
+        ("smooth map", Map, Smooth, 1.5),
+        ("resize scene", Map, Smooth, 2.0),
+        ("full scene", Map, Smooth, 1.0),
+        ("four samples", Map, FourSamples, 1.0),
+    ] {
+        let before = counts(&state);
+        h.set_sun_shadows(sun);
+        h.set_render_ratio(ratio);
+        h.set_antialiasing(mode);
+        let frame = step(&h, &mut state).expect(when);
+        assert!(frame.rgba.chunks_exact(4).any(|p| p != &frame.rgba[..4]), "{when}: empty frame");
+        let after = counts(&state);
+        if before != after { changes.push((when, before, after)); }
+    }
     assert!(changes.is_empty(), "on-frame (render, compute, shader module) changes: {changes:?}");
 }
