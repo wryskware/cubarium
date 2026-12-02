@@ -604,8 +604,14 @@ fn main() -> Result<()> {
     if let Some(mode) = args.figure_sun {
         mode.apply(&live);
     }
-    live.host.set_fine_enabled(!args.no_fine);
-    if args.four_samples {
+    // These named comparisons predate the new app look. Preserve their reference arm
+    // when repeated from a recorded command, including whether fine models were loaded.
+    let historical_comparison = args.taa_capture.is_some() || args.one_light_cameras.is_some()
+        || args.plant_replay.is_some() || args.plant_capture.is_some() || args.far_capture.is_some()
+        || args.plant_orbit_count || !args.shadow_cycle.is_empty();
+    let fine = args.fine || (!historical_comparison && !args.no_fine);
+    live.host.set_fine_enabled(fine);
+    if args.four_samples || (historical_comparison && !args.one_sample && !args.taa) {
         live.host.set_antialiasing(cubarium_voxel::registry::Antialiasing::FourSamples);
     }
     if args.one_sample {
@@ -761,7 +767,7 @@ fn main() -> Result<()> {
             one_light::compare(&live.host, size, cameras, args.out.as_ref().unwrap(), proof, crop)?;
         }
     }
-    if let Some(dir) = &args.plant_replay { replay(&mut live, dir, &args.replay_zoom, !args.no_fine)?; }
+    if let Some(dir) = &args.plant_replay { replay(&mut live, dir, &args.replay_zoom, fine)?; }
     for s in sizes {
         set_phase(&format!("resize to {}x{}", s.0, s.1));
         live.host.free_set_size(s);
