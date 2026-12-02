@@ -11,10 +11,9 @@
 //!   moved, the centred cameras reproject it by depth, the previous one carried by whole laps
 //!   across the world's wrap seam. A cut (an explicit one, a jump or turn past the knobs, a
 //!   resize, a load, a rebind, a changed setting) starts history cold.
-//! - **depth**: each history texel keeps the nearest and farthest depth its samples saw (its
-//!   jitter envelope); a tap is used where that envelope meets the depths of the current 3x3
-//!   neighbourhood, so an edge the jitter crosses keeps its history and a disocclusion drops
-//!   it. A tap magnified past `zoom_limit` (a zoom cut) is dropped too.
+//! - **surface**: moving taps must agree on the terrain face and its plane, or the life
+//!   kind and its depth. A stationary footprint spanning planes integrates normally but
+//!   cannot lend its colour to a moving camera. Zoom magnification also limits each tap.
 //! - **stillness**: on an unchanged camera a pixel averages one whole jitter cycle exactly,
 //!   then holds (each new sample weighs `1 / still_frames` at native size). Upsampling
 //!   accumulates by sample proximity in output pixels, reserving one byte of facts for mass.
