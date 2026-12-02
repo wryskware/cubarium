@@ -418,6 +418,20 @@ fn png(path: &Path, f: &cubarium::sink::gpu::voxel::hosted::HostedFrame) -> Resu
     cubarium_gpu::target::write_png(path, f.width, f.height, &f.rgba)
 }
 
+fn wait_for_vines(live: &mut Live, detail: bool, camera: &str) -> Result<cubarium::voxel::vine_fine::draw::Counts> {
+    let deadline = Instant::now() + Duration::from_secs(140);
+    loop {
+        if let Some((n, c)) = live.host.vine_counts()
+            && (!detail || n > 0) && c.waiting == 0 && c.fading == 0 {
+            return Ok(c);
+        }
+        if let Some(e) = live.host.error() { bail!("{e}"); }
+        ensure!(Instant::now() < deadline, "vine wall did not finish at {camera}: {:?}", live.host.vine_counts());
+        live.drain();
+        std::thread::sleep(Duration::from_millis(4));
+    }
+}
+
 /// `seconds` of real time at `fps`: the newest frame drawn in each slot (a slot no frame
 /// fell in repeats the one before, the first the picture already up), `during(elapsed)`
 /// called between frames.
@@ -582,9 +596,14 @@ fn main() -> Result<()> {
     let frames = live.run_for(args.settle)?;
     eprintln!("hosted_capture: {frames} settle frames; generation {}", live.generation);
     ensure!(live.generation > 0, "no free frame of the world in the settle time");
+    let mut weather_mode = None;
     if args.shower_still {
         live.session.console("weather shower");
         live.pause_at(Some(at + 40), Duration::from_secs(30))?;
+        let world = live.copy_world(Duration::from_secs(10))?.0;
+        let mode = world.weather().mode();
+        ensure!(mode == cubarium_voxel::weather::RainMode::Shower, "shower still has weather {mode:?}");
+        weather_mode = Some(format!("{mode:?}"));
     }
     let mut shown = BTreeMap::new();
     if args.start {
@@ -606,17 +625,7 @@ fn main() -> Result<()> {
                 ensure!(live.host.vine_counts().is_some_and(|(n,_)| n == 0), "could not clear the prior vine camera");
                 live.host.set_vine_fine(true);
             }
-            let deadline = Instant::now() + Duration::from_secs(140);
-            let counts = loop {
-                if let Some((n,c)) = live.host.vine_counts()
-                    && (!detail || n > 0) && c.waiting == 0 && c.fading == 0 {
-                    break c;
-                }
-                if let Some(e) = live.host.error() { bail!("{e}"); }
-                ensure!(Instant::now() < deadline, "vine wall did not finish at {name}: {:?}",live.host.vine_counts());
-                live.drain();
-                std::thread::sleep(Duration::from_millis(4));
-            };
+            let counts = wait_for_vines(&mut live, detail, name)?;
             // Lock the same installed presenter through count, draw and readback. A free
             // handoff can still contain the preceding frame when the last bake completes.
             let (rgba, stats, reference) = live.host.with_frozen_free_frame(|gpu,r,core,look| {
@@ -649,7 +658,7 @@ fn main() -> Result<()> {
                 let stats = json!({"frames_to_ready":counts.first_ready_frame, "counts":counts,
                     "plain_pixels":n.vine_pixels, "fine_pixels":n.fine_vine_pixels,
                     "visible_fine_pick_pixels":visible, "sun":format!("{:?}",look.sun),
-                    "submitted_exposed_cells_by_level_and_tone":tones,"indexed_plant_quads":look.indexed_plant_quads,"sun_direction":r.sun_direction(),"primary":format!("{:?}",look.primary),"temporal":look.temporal.is_some()});
+                    "adapter":gpu.name,"weather":weather_mode,"submitted_exposed_cells_by_level_and_tone":tones,"indexed_plant_quads":look.indexed_plant_quads,"sun_direction":r.sun_direction(),"primary":format!("{:?}",look.primary),"temporal":look.temporal.is_some()});
                 let reference = if detail {
                     core.set_vine_draws(gpu,Vec::new());
                     let plain = render(core)?;
@@ -699,6 +708,9 @@ fn main() -> Result<()> {
         live.aim(&cam)?;
         live.settled(Duration::from_millis(800), Duration::from_millis(500), Duration::from_secs(8))?;
         let (yaw0, deg, secs) = (cam.yaw_deg, args.orbit_degrees, args.orbit);
+        let start_counts = if let Some(v) = &args.vine_fine {
+            Some(wait_for_vines(&mut live, v == "on", &args.orbit_camera)?)
+        } else { None };
         if args.orbit_live { live.session.console("speed 1"); live.session.console("p off"); }
         let tick_start = live.clock().map(|c| c.tick);
         let drawn = record(&mut live, &out.join("orbit"), secs, args.fps, |l, e| {
@@ -711,7 +723,7 @@ fn main() -> Result<()> {
             }
         })?;
         if args.orbit_live { live.session.console("p on"); }
-        clips.insert("orbit".to_string(), json!({"camera": args.orbit_camera, "seconds": secs, "degrees": deg, "frames_drawn": drawn,"ticks":[tick_start,live.clock().map(|c|c.tick)]}));
+        clips.insert("orbit".to_string(), json!({"camera": args.orbit_camera, "start_counts":start_counts, "seconds": secs, "degrees": deg, "frames_drawn": drawn,"ticks":[tick_start,live.clock().map(|c|c.tick)]}));
     }
     for event in &args.events {
         let cam = chosen[&args.event_camera].camera(size);
