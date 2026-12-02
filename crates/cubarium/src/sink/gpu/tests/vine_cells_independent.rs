@@ -153,17 +153,38 @@ fn vine_mesh_fed_stand_keeps_its_cell() {
     vine_at(&d, &uncovered, LOWER_PIXEL, [10, 3, 5], "unchanged cover shows when the stand goes");
 }
 
-#[test]
-fn vine_mesh_fed_animal_keeps_its_cell() {
+/// Present until the fine vine presenter has nothing waiting or fading and the picture has
+/// stopped changing, and return the newest free picture. A bake runs on worker threads, so the
+/// first picture after an edit may still show the plain mark.
+fn fine_settled(d: &Driver, mut picture: Vec<u8>) -> Vec<u8> {
+    let generation = d.hook.generation;
+    for _ in 0..60 {
+        let ready = d.host.vine_counts()
+            .is_some_and(|(_, c)| c.submitted_quads > 0 && c.waiting == 0 && c.fading == 0);
+        match d.frame() {
+            Some(f) if f.free && f.generation == generation => picture = f.rgba,
+            Some(_) => {}
+            None if ready => return picture,
+            None => {}
+        }
+    }
+    assert!(d.host.vine_counts().is_some_and(|(_, c)| c.submitted_quads > 0 && c.waiting == 0),
+        "fine vine detail never settled: {:?}", d.host.vine_counts());
+    picture
+}
+
+/// The animal fixture: a frondgrazer whose front reaches the air voxel [10, 3, 4] beside a
+/// rock at [9, 3, 4]. Without the animal, the same world and vine.
+fn animal_fixture(with_animal: bool) -> (Live, Option<u64>) {
     use cubarium_voxel_fauna::{Command as AnimalCommand, Founder, StartingStores};
 
-    let _queues = crate::sink::gpu::light::preview_queues();
-    let _device = crate::sink::gpu::GpuShutdownGuard;
-    let mut d = mesh(true);
     let mut live = plot(false);
     // The front of the frondgrazer model reaches the voxel at z=4.
     // A rock to its left has a +x face whose air voxel is [10, 3, 4].
     live.world.apply(Command::SetMaterial { x: 9, y: 3, z: 4, material: Material::Rock });
+    if !with_animal {
+        return (live, None);
+    }
     assert!(live.fauna.apply(&live.world, AnimalCommand::IntroduceFounder {
         x: 10,
         z: 5,
@@ -173,17 +194,23 @@ fn vine_mesh_fed_animal_keeps_its_cell() {
     }));
     let animal = live.fauna.view().animals[0].id;
     live.fauna.body_mut(animal).pose.z = 5.75 * live.world.config().voxel_m;
-    first(&mut d, &live, camera());
-    let before = version(&mut d, &live, false, seconds(&live));
+    (live, Some(animal))
+}
 
-    let hits = surface(&d);
+fn animal_vine() -> (Site, Face) {
+    (Site { z: 4, ..ROOT }, Face::new(9, 3, 4, FaceDir::PosX))
+}
+
+/// The pixels where the frondgrazer's surface lies inside the vine's air voxel [10, 3, 4].
+fn animal_in_cell(d: &Driver, animal: u64) -> Vec<((usize, usize), f32)> {
+    let hits = surface(d);
     let figures = d.host.figure_pick().expect("the installed world's figures");
     let rays = d.host.free_shown_camera().unwrap().view(SIZE).rays;
-    let occupied: Vec<_> = (61..67).flat_map(|y| (61..67).map(move |x| (x, y)))
-        .filter(|&(x, y)| {
-            let Some(hit) = hits[offset((x, y))] else { return false };
+    (61..67).flat_map(|y| (61..67).map(move |x| (x, y)))
+        .filter_map(|(x, y)| {
+            let hit = hits[offset((x, y))]?;
             if !hit.figure().is_some_and(|index| figures.figures[index].id == animal) {
-                return false;
+                return None;
             }
             // A parallel ray's depth is its distance along the viewing axis. A
             // silhouette projected here from another voxel would not test overlap.
@@ -191,22 +218,120 @@ fn vine_mesh_fed_animal_keeps_its_cell() {
             [10.0, 3.0, 4.0].into_iter().enumerate().all(|(axis, lo)| {
                 let at = origin[axis] + hit.depth * direction[axis];
                 (lo..lo + 1.0).contains(&at)
-            })
+            }).then_some(((x, y), hit.depth))
         })
-        .collect();
-    assert!(!occupied.is_empty(),
-        "fixture: the frondgrazer is visible in the overlap voxel, figures {:?}", figures.figures);
+        .collect()
+}
 
-    seed(&mut live, Site { z: 4, ..ROOT }, Face::new(9, 3, 4, FaceDir::PosX));
+/// Plain vine marks: a figure standing in the covered air voxel keeps every pixel there.
+#[test]
+fn vine_mesh_fed_animal_keeps_its_cell() {
+    let _queues = crate::sink::gpu::light::preview_queues();
+    let _device = crate::sink::gpu::GpuShutdownGuard;
+    let mut d = mesh(true);
+    d.host.set_vine_fine(false);
+    let (mut live, animal) = animal_fixture(true);
+    let animal = animal.unwrap();
+    first(&mut d, &live, camera());
+    let before = version(&mut d, &live, false, seconds(&live));
+    let occupied = animal_in_cell(&d, animal);
+    assert!(!occupied.is_empty(), "fixture: the frondgrazer is visible in the overlap voxel");
+
+    let (root, face) = animal_vine();
+    seed(&mut live, root, face);
     let covered = version(&mut d, &live, false, seconds(&live));
     let hits = surface(&d);
     let figures = d.host.figure_pick().expect("the same world's figures");
-    for p in occupied {
+    for (p, _) in occupied {
         let hit = hits[offset(p)];
         let owner = hit.and_then(|h| h.figure()).map(|index| figures.figures[index].id);
         assert_eq!(owner, Some(animal), "the frondgrazer keeps its pixel at {p:?}, got {hit:?}");
         assert_eq!(rgba(&covered, p), rgba(&before, p), "the figure's pixel is unchanged at {p:?}");
     }
+    dump("plain-animal-at-vine", &[("plain", &covered)]);
+}
+
+/// Fine vine detail has real depth: the leaf mat stands off the rock face by up to a quarter
+/// voxel, with spill of at most another quarter. The plain expectation above (every animal
+/// pixel in the covered voxel survives) held because a plain mark has no depth for an animal
+/// to be behind. What it checked still holds: where the animal's body is nearer the camera
+/// than the vine, the animal is drawn and picked with its colour unchanged. Where a leaf cube
+/// lies between the eye and the body (the body pressed into the mat), the leaf is drawn and
+/// picked as the vine cell. The vine's own depth comes from the same world without the animal.
+#[test]
+fn vine_mesh_fed_fine_animal_keeps_its_cell_where_it_is_in_front() {
+    let _queues = crate::sink::gpu::light::preview_queues();
+    let _device = crate::sink::gpu::GpuShutdownGuard;
+    let (root, face) = animal_vine();
+
+    // The vine alone, drawn fine.
+    let mut d = mesh(true);
+    d.host.set_vine_fine(true);
+    let (mut bare, _) = animal_fixture(false);
+    first(&mut d, &bare, camera());
+    seed(&mut bare, root, face);
+    let frame = version(&mut d, &bare, false, seconds(&bare));
+    let vine_only = fine_settled(&d, frame);
+    let leaf = surface(&d);
+    let rays = d.host.free_shown_camera().unwrap().view(SIZE).rays;
+    let mut leaves = 0;
+    for (i, h) in leaf.iter().enumerate() {
+        let Some(h) = h.filter(|h| h.kind == 2) else { continue };
+        leaves += 1;
+        assert_eq!(h.cell, [10, 3, 4], "only the seeded vine cell at pixel {i}");
+        // A plain mark fills the voxel to x = 11; fine detail stays within half a voxel of
+        // the face at x = 10 (mat and spill). The ray's x is exact for this camera.
+        let (o, _) = rays.at([(i % SIZE.0 as usize) as f32 + 0.5, (i / SIZE.0 as usize) as f32 + 0.5]);
+        assert!(o[0] > 10.0 - 0.25 && o[0] < 10.5, "fine vine at x={} (pixel {i}) is not fine detail", o[0]);
+    }
+    assert!(leaves > 0, "fixture: the fine vine is drawn");
+    drop(d);
+
+    let mut d = mesh(true);
+    d.host.set_vine_fine(true);
+    let (mut live, animal) = animal_fixture(true);
+    let animal = animal.unwrap();
+    first(&mut d, &live, camera());
+    let before = version(&mut d, &live, false, seconds(&live));
+    let occupied = animal_in_cell(&d, animal);
+    assert!(!occupied.is_empty(), "fixture: the frondgrazer is visible in the overlap voxel");
+    let body: usize = surface(&d).iter()
+        .filter(|h| h.is_some_and(|h| h.kind == 3)).count();
+
+    seed(&mut live, root, face);
+    let frame = version(&mut d, &live, false, seconds(&live));
+    let covered = fine_settled(&d, frame);
+    let hits = surface(&d);
+    let figures = d.host.figure_pick().expect("the same world's figures");
+    // A leaf nearer than the body by more than depth precision (1/64 voxel) is in front.
+    let leaf_in_front = |p: (usize, usize), animal_depth: f32| leaf[offset(p)]
+        .is_some_and(|h| h.kind == 2 && h.depth < animal_depth - 1.0 / 64.0);
+    let mut hidden = 0;
+    for &(p, depth) in &occupied {
+        let hit = hits[offset(p)];
+        if leaf_in_front(p, depth) {
+            hidden += 1;
+            let h = hit.unwrap_or_else(|| panic!("a leaf in front of the frondgrazer at {p:?}"));
+            assert_eq!((h.kind, h.cell), (2, [10, 3, 4]), "the leaf in front of the body at {p:?}");
+            assert!((h.depth - leaf[offset(p)].unwrap().depth).abs() < 1.0 / 64.0,
+                "the leaf in front is the vine's own surface at {p:?}: {h:?}");
+            continue;
+        }
+        let owner = hit.and_then(|h| h.figure()).map(|index| figures.figures[index].id);
+        assert_eq!(owner, Some(animal), "the frondgrazer is in front of the vine and keeps its pixel at {p:?}, got {hit:?}");
+        // A pixel beside a leaf edge may blend that leaf's samples.
+        let (x, y) = p;
+        let beside_leaf = (y - 1..=y + 1).any(|v| (x - 1..=x + 1)
+            .any(|u| leaf[offset((u, v))].is_some_and(|h| h.kind == 2)));
+        if !beside_leaf {
+            assert_eq!(rgba(&covered, p), rgba(&before, p), "the figure's pixel is unchanged at {p:?}");
+        }
+    }
+    assert!(hidden < occupied.len(), "the frondgrazer still reads in the vine's voxel");
+    let shown: usize = hits.iter().filter(|h| h.is_some_and(|h| h.kind == 3)).count();
+    eprintln!("fine vine over the frondgrazer: {hidden} of {} pixels in the covered voxel hidden; \
+        {shown} of {body} animal pixels in the frame still show", occupied.len());
+    dump("fine-animal-at-vine", &[("plain-before", &before), ("fine", &covered), ("vine-only", &vine_only)]);
 }
 
 #[test]
@@ -278,40 +403,99 @@ fn vine_mesh_shared_keeps_the_fixed_strip() {
 fn vine_mesh_fed_wrap_draws_one_cell_on_the_air_side() {
     let _queues = crate::sink::gpu::light::preview_queues();
     let _device = crate::sink::gpu::GpuShutdownGuard;
-    let mut d = mesh(true);
-    for (topology, support, dir, cell, camera) in [
-        (Topology::Ring, [31, 3, 6], FaceDir::PosX, [0, 3, 6],
-            CoreCamera::orthographic([0.5, 3.5, 6.5], 0.0, 0.0, 5.6)),
-        // A near perspective eye looks straight into the +z seam, from z=4.75.
-        (Topology::Torus, [10, 3, 0], FaceDir::NegZ, [10, 3, 11],
-            CoreCamera::perspective([10.5, 3.5, 11.5], 0.0, 0.0, 45.0, 6.75)),
-    ] {
-        let mut live = Live::new(topology);
-        let [x, y, z] = support;
-        live.world.apply(Command::SetMaterial { x: x.into(), y, z, material: Material::Rock });
-        let [x, y, z] = cell;
-        seed(&mut live, Site { x, y: y - 1, z }, Face::new(support[0], support[1], support[2], dir));
-        let frame = first(&mut d, &live, camera);
-        // Both views center the wrapped air cell. Its half-width is 10 px
-        // in the ring and 56 / (2 * 6.25 * tan(22.5°)) ≈ 10.82 px in the
-        // torus. Allow one pixel at the outline for subpixel edge samples.
-        vine_at(&d, &frame, (80, 56), cell, &format!("{topology:?}: the wrapped air cell is centered"));
-        let hits = surface(&d);
-        if topology == Topology::Torus {
-            assert!(hits[offset((80, 56))].unwrap().depth < 12.0, "the near seam is visible");
-        }
-        for (i, h) in hits.into_iter().enumerate() {
-            // A perspective torus shows farther laps of the whole world. The seam in
-            // this lap is 6.25 voxels from the eye; the next copy is 12 voxels farther.
-            if let Some(h) = h.filter(|h| h.kind == 2 && (topology == Topology::Ring || h.depth < 12.0)) {
-                assert_eq!(h.cell, cell, "{topology:?}: another vine cell at pixel {i}");
-                let (x, y) = (i % SIZE.0 as usize, i / SIZE.0 as usize);
-                assert!((68..92).contains(&x) && (44..68).contains(&y),
-                    "{topology:?}: duplicated or misplaced vine at {x},{y}; camera {:?}",
-                    d.host.free_shown_camera());
+    for fine in [false, true] {
+        let mut d = mesh(true);
+        d.host.set_vine_fine(fine);
+        for (topology, support, dir, cell, camera) in [
+            (Topology::Ring, [31, 3, 6], FaceDir::PosX, [0, 3, 6],
+                CoreCamera::orthographic([0.5, 3.5, 6.5], 0.0, 0.0, 5.6)),
+            // A near perspective eye looks straight into the +z seam, from z=4.75.
+            (Topology::Torus, [10, 3, 0], FaceDir::NegZ, [10, 3, 11],
+                CoreCamera::perspective([10.5, 3.5, 11.5], 0.0, 0.0, 45.0, 6.75)),
+        ] {
+            let mut live = Live::new(topology);
+            let [x, y, z] = support;
+            live.world.apply(Command::SetMaterial { x: x.into(), y, z, material: Material::Rock });
+            let [x, y, z] = cell;
+            seed(&mut live, Site { x, y: y - 1, z }, Face::new(support[0], support[1], support[2], dir));
+            let frame = first(&mut d, &live, camera);
+            if fine {
+                fine_seam(&d, fine_settled(&d, frame), topology, cell);
+                continue;
+            }
+            // Both views center the wrapped air cell. Its half-width is 10 px
+            // in the ring and 56 / (2 * 6.25 * tan(22.5°)) ≈ 10.82 px in the
+            // torus. Allow one pixel at the outline for subpixel edge samples.
+            vine_at(&d, &frame, (80, 56), cell, &format!("{topology:?}: the wrapped air cell is centered"));
+            let hits = surface(&d);
+            if topology == Topology::Torus {
+                assert!(hits[offset((80, 56))].unwrap().depth < 12.0, "the near seam is visible");
+            }
+            for (i, h) in hits.into_iter().enumerate() {
+                // A perspective torus shows farther laps of the whole world. The seam in
+                // this lap is 6.25 voxels from the eye; the next copy is 12 voxels farther.
+                if let Some(h) = h.filter(|h| h.kind == 2 && (topology == Topology::Ring || h.depth < 12.0)) {
+                    assert_eq!(h.cell, cell, "{topology:?}: another vine cell at pixel {i}");
+                    let (x, y) = (i % SIZE.0 as usize, i / SIZE.0 as usize);
+                    assert!((68..92).contains(&x) && (44..68).contains(&y),
+                        "{topology:?}: duplicated or misplaced vine at {x},{y}; camera {:?}",
+                        d.host.free_shown_camera());
+                }
             }
         }
     }
+}
+
+/// The seam case with fine vine detail. The plain mark fills the whole air cell, so the plain
+/// case can ask for the cell's centre pixel; fine detail stands at most half a voxel off the
+/// face (a mat up to a quarter voxel deep and spill of at most another quarter), so a view
+/// along the face (the ring) does not reach the cell's centre. What the plain case checks
+/// still holds and is checked from each vine pixel's surface point: the wrapped copy in view
+/// draws the vine on the air side of the seam, inside its air cell widened by the spill, never
+/// in the rock and never as the plain cell, and every pixel (and a pick) names that vine cell.
+fn fine_seam(d: &Driver, frame: Vec<u8>, topology: Topology, cell: [u32; 3]) {
+    let hits = surface(d);
+    let rays = d.host.free_shown_camera().unwrap().view(SIZE).rays;
+    // The face plane, the axis it is normal to, and which way the air lies, in this lap's
+    // coordinates: the ring's rock [31, 3, 6] shows at x = -1 with its +x face at x = 0; the
+    // torus's rock [10, 3, 0] shows at z = 12 with its -z face at z = 12.
+    let (axis, plane, out) = match topology {
+        Topology::Ring => (0, 0.0, 1.0),
+        _ => (2, 12.0, -1.0),
+    };
+    let lo = std::array::from_fn::<f32, 3, _>(|a| if a == axis {
+        if out > 0.0 { plane } else { plane - 1.0 }
+    } else {
+        cell[a] as f32 - 0.25
+    });
+    let hi = std::array::from_fn::<f32, 3, _>(|a| if a == axis { lo[a] + 1.0 } else { cell[a] as f32 + 1.25 });
+    // Surface points come from one pixel's sample; allow 1/16 voxel.
+    let tol = 1.0 / 16.0;
+    let mut drawn = Vec::new();
+    for (i, h) in hits.iter().enumerate() {
+        // The perspective torus's next lap is 12 voxels farther than this seam.
+        let Some(h) = h.filter(|h| h.kind == 2 && (topology == Topology::Ring || h.depth < 12.0)) else { continue };
+        let (x, y) = (i % SIZE.0 as usize, i / SIZE.0 as usize);
+        assert_eq!(h.cell, cell, "{topology:?} fine: another vine cell at {x},{y}");
+        let (o, dir) = rays.at([x as f32 + 0.5, y as f32 + 0.5]);
+        let p = std::array::from_fn::<f32, 3, _>(|a| o[a] + h.depth * dir[a]);
+        assert!((0..3).all(|a| p[a] > lo[a] - tol && p[a] < hi[a] + tol),
+            "{topology:?} fine: vine at {x},{y} lies at {p:?}, outside the air cell {lo:?}..{hi:?}");
+        // On the air side, within mat and spill of the face: a plain cell would reach the far
+        // side of the air cell.
+        let off = (p[axis] - plane) * out;
+        assert!(off > -tol && off < 0.5 + tol,
+            "{topology:?} fine: vine at {x},{y} stands {off} voxels off the seam's face, at {p:?}");
+        drawn.push((x, y));
+    }
+    assert!(!drawn.is_empty(), "{topology:?} fine: the wrapped copy draws the vine");
+    let counts = d.host.vine_counts().map(|(_, c)| c);
+    assert!(counts.is_some_and(|c| c.submitted_quads > 0), "{topology:?}: fine quads submitted: {counts:?}");
+    // The drawn pixel nearest the picture's centre picks the same cell.
+    let &at = drawn.iter().min_by_key(|(x, y)| (*x as i64 - 80).pow(2) + (*y as i64 - 56).pow(2)).unwrap();
+    let pick = vine_pixel_pick(d, at);
+    assert_eq!(pick.hit.map(|h| (h.kind, h.cell)), Some((2, cell)), "{topology:?} fine: pick at {at:?}: {pick:?}");
+    dump(&format!("fine-seam-{topology:?}"), &[("fine", &frame)]);
 }
 
 fn vine_pixel_pick(d: &Driver, (x, y): (usize, usize)) -> FreePick {
