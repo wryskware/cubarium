@@ -235,6 +235,9 @@ func run() -> void:
 	drag(view, MOUSE_BUTTON_RIGHT, Vector2(400, 300), [Vector2(10, 0)])
 	var turn_10 := r.orbit
 	check(turn_10.x != 0.0 and turn_10.y == 0.0, "a sideways orbit drag turns and does not tilt (%s)" % turn_10)
+	# Positive yaw turns the view to its right, so the camera swings left about the pivot and the
+	# pivot's near side follows the cursor (Wrysk, 2026-12-02: the opposite read as inverted).
+	check(turn_10.x > 0.0, "dragging right turns the view to the right, the near side following the cursor (%s)" % turn_10)
 	r.clear()
 	drag(view, MOUSE_BUTTON_RIGHT, Vector2(400, 300), [Vector2(0, 10)])
 	var tilt_10 := r.orbit
