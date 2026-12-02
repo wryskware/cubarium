@@ -43,6 +43,37 @@ pub(super) enum Need {
     Full,
 }
 
+/// A bit per screen tile. The mesh shader reads one word only at a visible vine.
+pub(crate) struct FigureTiles {
+    pub words: [u32; 1024],
+    tile_size: [u32; 2],
+}
+
+impl FigureTiles {
+    pub fn new((w, h): (u32, u32)) -> Self {
+        Self { words: [0; 1024], tile_size: [w.div_ceil(256), h.div_ceil(128)] }
+    }
+
+    pub(super) fn add(&mut self, need: Need) {
+        match need {
+            Need::None => (),
+            Need::Full => self.words.fill(u32::MAX),
+            Need::Rect([x0, y0, x1, y1]) => {
+                let [w, h] = self.tile_size;
+                let (left, right) = (x0 / w, (x1 - 1) / w);
+                for word in left / 32..=right / 32 {
+                    let lo = left.saturating_sub(word * 32);
+                    let hi = (right - word * 32).min(31);
+                    let bits = (u32::MAX << lo) & (u32::MAX >> (31 - hi));
+                    for row in y0 / h..=(y1 - 1) / h {
+                        self.words[(8 * row + word) as usize] |= bits;
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The union of screen boxes, in pixels, of a frame's B spheres.
 pub(super) struct Cover {
     size: (u32, u32),
@@ -108,6 +139,20 @@ impl Cover {
             }
             self.lo = [self.lo[0].min(x), self.lo[1].min(y)];
             self.hi = [self.hi[0].max(x), self.hi[1].max(y)];
+        }
+    }
+
+    /// Project once for both the layer rectangle and the union of occupied tiles.
+    pub(super) fn figure_sphere(&mut self, view: &CoreView, c: [f32; 3], r: f32, tiles: Option<&mut FigureTiles>) {
+        if let Some(tiles) = tiles {
+            let mut one = Self::new(self.size);
+            one.sphere(view, c, r);
+            tiles.add(one.need());
+            self.full |= one.full;
+            self.lo = [self.lo[0].min(one.lo[0]), self.lo[1].min(one.lo[1])];
+            self.hi = [self.hi[0].max(one.hi[0]), self.hi[1].max(one.hi[1])];
+        } else {
+            self.sphere(view, c, r);
         }
     }
 

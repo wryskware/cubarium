@@ -24,7 +24,8 @@ whether a counted frame just before the timed window traced its sun in hardware
 
 Run and reduce accept `--arms a,b,c` or `STEP4_LIGHT_ARMS`. The four arms above are the default.
 Arms use indexed plant quads by default. Names containing `_non_indexed` select the old draw.
-For terrain shade, compare `one_sample_map` (figure depth on demand) with
+For terrain shade, compare `one_sample_map` (vine pixels in projected figure tiles),
+`one_sample_map_figure_walk` (walk from each covered animal fragment) and
 `one_sample_map_merged` (figure depth in the terrain shader). The `_no_vine_depth`,
 `_fixed_bias` and `_no_footprint` suffixes each change just that feature of the merged arm.
 `taa_quality_map` measures the default at two-thirds scale.

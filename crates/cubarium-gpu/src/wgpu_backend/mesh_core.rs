@@ -695,6 +695,7 @@ fn push_draw(args: &mut Vec<[u32; 5]>, first: usize, base: u32, quads: u32) {
 mod cull;
 
 pub struct MeshCore {
+    pub(super) figure_tiles: wgpu::Buffer,
     /// CPU bounds and draw buffers, reused until the next frame.
     cull: cull::Cull,
     last_cull_ms: f64,
@@ -1278,12 +1279,21 @@ pub(super) fn enable_shade_read_counts(source: String) -> String {
     }
 }
 
+pub(super) fn masked_vines() -> bool {
+    std::env::var("CUBARIUM_SHADE_COST").unwrap_or_default().is_empty()
+}
+
+pub(super) fn figure_walk() -> bool {
+    std::env::var("CUBARIUM_SHADE_COST").as_deref() == Ok("figure_walk")
+}
+
 /// The shade source for a one-sample visibility image (a plain texture), the terrain's and the
 /// water's.
 pub(crate) fn one_sample(ms_source: &str) -> String {
     let probe = std::env::var("CUBARIUM_SHADE_COST").unwrap_or_default();
     let switch = match probe.as_str() {
-        "" | "figure_walk" => Some("MS_DEFER_VINE_DEPTH"),
+        "" => Some("MS_MASK_VINE_DEPTH"),
+        "figure_walk" => Some("MS_DEFER_VINE_DEPTH"),
         "merged" => None,
         "no_vine_depth" => Some("MS_SKIP_VINE_DEPTH"),
         "fixed_bias" => Some("RC_FIXED_FILTER_BIAS"),
@@ -1423,6 +1433,7 @@ impl MeshPipelines {
                 entry(11, storage_rw(), cs),
                 entry(14, storage_rw(), cs),
                 entry(16, storage_rw(), cs),
+                entry(42, uniform(false), cs),
             ])
         });
         let extra_layouts = [false, true].map(|ms| {
@@ -1934,7 +1945,16 @@ impl MeshCore {
         });
         let chunks = solid.chunk_dims();
         let n = (chunks[0] * chunks[1] * chunks[2]) as usize;
+        let figure_tiles = gpu.buffer(&wgpu::BufferDescriptor {
+            label: Some("figure screen tiles"),
+            size: 4096,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        // Standalone mesh callers have no figure planner. Keep their full depth override.
+        gpu.queue.write_buffer(&figure_tiles, 0, &[255; 4096]);
         let core = Self {
+            figure_tiles,
             cull: cull::Cull::default(),
             last_cull_ms: 0.0,
             world,
@@ -2941,6 +2961,7 @@ impl MeshCore {
             (11, keys.as_entire_binding()),
             (14, self.counts.binding()),
             (16, mix.as_entire_binding()),
+            (42, self.figure_tiles.as_entire_binding()),
         ]);
         let px = u64::from(size.0) * u64::from(size.1);
         let jobs = extra_jobs(gpu, size, samples, self.floor_room_cap, self.traced_water, job_room::cap(px));
@@ -3523,6 +3544,7 @@ impl MeshCore {
             (11, keys.as_entire_binding()),
             (14, self.counts.binding()),
             (16, mix.as_entire_binding()),
+            (42, self.figure_tiles.as_entire_binding()),
         ]);
         let px = u64::from(size.0) * u64::from(size.1);
         let jobs = extra_jobs(gpu, size, samples, self.floor_room_cap, self.traced_water, self.job_room.for_picture(px, self.job_floor));

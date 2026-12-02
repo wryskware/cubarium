@@ -3160,6 +3160,9 @@ impl RenderCore {
         if window.is_some() { self.fine_sun.record_copy(encoder); }
         stamp(encoder, 26);
         let t = self.targets.as_ref().unwrap();
+        let mut tiles = (mesh_samples == Some(1) && super::mesh_core::masked_vines())
+            .then(|| layer_b::FigureTiles::new(size));
+        let figure_layers = look.life.then(|| self.life.plan_figures(renderer, view, size, tiles.as_mut()));
         let eff_cap = self.effective_shade_cap(size.1);
         if let (Some(samples), Some(mesh)) = (mesh_samples, self.mesh.as_mut()) {
             // MESH-PRIMARY: the meshes rastered into the core's own targets.
@@ -3192,6 +3195,9 @@ impl RenderCore {
             mesh.set_split_extra(self.split_extra);
             mesh.set_recast_probes(self.recast_probes);
             let glyphs = look.stamped.then_some(passed);
+            if let Some(mask) = &tiles {
+                gpu.queue.write_buffer(&mesh.figure_tiles, 0, bytemuck::cast_slice(&mask.words));
+            }
             mesh.record_into(gpu, encoder, world, &self.cam_group, view, samples, size, out, glyphs, &inner)?;
         } else {
             stamp(encoder, 11);
@@ -3251,7 +3257,7 @@ impl RenderCore {
                 ..Default::default()
             });
         }
-        if look.life {
+        if let Some(layers) = figure_layers {
             let core = life::CoreTargets {
                 colour: if look.water { &t.life.view } else { &t.final_.view },
                 depth: &t.depth.view,
@@ -3282,7 +3288,7 @@ impl RenderCore {
             } else { None };
             #[cfg(not(feature = "rtx"))]
             let hybrid = None;
-            self.life.record(gpu, encoder, renderer, world, view, size, core, hw, hybrid, look.figure_sun, look.indexed_plant_quads, look.far_cover,
+            self.life.record(gpu, encoder, renderer, world, view, size, core, layers, hw, hybrid, look.figure_sun, look.indexed_plant_quads, look.far_cover,
                 |e, i| stamp(e, [4, 5, 14, 20, 21, 22, 27][i as usize]));
         } else {
             stamp(encoder, 20);

@@ -52,14 +52,14 @@ const FIG_N_VINE_READS = 41u;
 // original zero-hit fallback, g carries the negative plant limit (initially -sky).
 // A plant at or before the near plane already bounds every nonnegative ray hit.
 fn lifePlantLimit(depth: vec2<f32>, plant: f32) -> vec2<f32> {
-    if (depth.y < 0.0 && plant > 0.0) { return vec2(min(depth.x, plant), -min(-depth.y, plant)); }
+    if (RC_FIGURE_WALK && depth.y < 0.0 && plant > 0.0) { return vec2(min(depth.x, plant), -min(-depth.y, plant)); }
     let limit = select(depth.x, depth.y, depth.y > 0.0);
     return vec2(min(limit, plant), 0.0);
 }
 
 fn lifeFigureHidden(depth: vec2<f32>, px: vec2<i32>, z: f32) -> bool {
     var limit = select(depth.x, depth.y, depth.y > 0.0);
-    if (depth.y < 0.0) {
+    if (RC_FIGURE_WALK && depth.y < 0.0) {
         let plant = -depth.y;
         if (z > plant + life.k.y) { return true; }
         let behind = rcBehindVine(vec2<f32>(px) + 0.5);

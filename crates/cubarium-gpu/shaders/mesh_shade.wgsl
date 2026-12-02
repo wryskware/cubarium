@@ -99,6 +99,14 @@ fn msShade(h: MsHit, v: vec4<u32>, f: RcFace, d: vec3<f32>) -> Shade {
 }
 
 const MS_MAX = 8;
+const MS_MASK_VINE_DEPTH = false;
+@group(2) @binding(42) var<uniform> msFigureTiles: array<vec4<u32>, 256>;
+fn msFigureTile(p: vec2<u32>) -> bool {
+    let grid = vec2(256u, 128u);
+    let tile = p / ((rcSize() + grid - 1u) / grid);
+    let word = tile.y * 8u + tile.x / 32u;
+    return (msFigureTiles[word / 4u][word % 4u] & (1u << (tile.x % 32u))) != 0u;
+}
 const MS_SKIP_VINE_DEPTH = false;
 const MS_DEFER_VINE_DEPTH = false;
 const MS_SKIP_FOOTPRINT = false;
@@ -596,7 +604,7 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (h.kind == KIND_STAMPED && rcVineMark(v)) {
             if (MS_DEFER_VINE_DEPTH) {
                 figureDepth = -SKY_DEPTH;
-            } else if (!MS_SKIP_VINE_DEPTH) {
+            } else if (!MS_SKIP_VINE_DEPTH && (!MS_MASK_VINE_DEPTH || msFigureTile(vec2<u32>(p)))) {
                 figureDepth = rcBehindVine(vec2<f32>(p) + 0.5);
                 msTally(MS_N_VINE_WALKS, 1u);
                 if (RC_COUNT_SHADE_READS) { msTally(MS_N_VINE_STEPS, RC_STEPS); }

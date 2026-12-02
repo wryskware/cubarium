@@ -196,6 +196,7 @@ var<private> RC_FINE_SHIFT: vec3<f32>;
 
 // A texel's height in the fine sun map, voxels.
 // Detailed counts are specialised away except in a requested mesh shade study.
+const RC_FIGURE_WALK = false;
 const RC_COUNT_SHADE_READS = false;
 const RC_FIXED_FILTER_BIAS = false;
 var<private> RC_MAP_READS: u32;

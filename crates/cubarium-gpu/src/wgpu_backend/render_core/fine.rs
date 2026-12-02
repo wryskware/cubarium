@@ -226,6 +226,9 @@ pub(super) struct FineFrame {
     b_spheres: Vec<([f32; 3], f32)>,
     /// Posed bounds of layer A's SKIN faces and LIVE lattices.
     a_spheres: Vec<([f32; 3], f32)>,
+    /// End of each per-instance, per-lap group. A skinned centre can interpolate
+    /// between distant bones, so its mask spans the hull of the whole group.
+    a_sphere_ends: Vec<usize>,
     pub(super) plant_cells: Option<(wgpu::Buffer, u32)>,
     /// RF-SWITCH 4a: the plant indices a fine instance stands in for, ascending (under
     /// FEED_LIFE their slots: the plant pass's cull draws none of their cells).
@@ -248,6 +251,20 @@ struct SunFrame {
 }
 
 impl FineFrame {
+    pub(super) fn tile_spheres(&self) -> impl Iterator<Item = ([f32; 3], f32)> + '_ {
+        let mut start = 0;
+        self.a_sphere_ends.iter().map(move |&end| {
+            let group = &self.a_spheres[start..end];
+            start = end;
+            let (centre, mut radius) = group[0];
+            for &(c, r) in &group[1..] {
+                let delta = sub(c, centre);
+                radius = radius.max(r + delta.iter().map(|d| d * d).sum::<f32>().sqrt());
+            }
+            (centre, radius)
+        })
+    }
+
     /// Whether anything draws.
     pub(super) fn draws_any(&self) -> bool {
         !self.draws.is_empty() || self.live.as_ref().is_some_and(|l| l.any)
@@ -807,6 +824,7 @@ impl FinePass {
         self.appeared.retain(|k, _| keys.contains(k));
         let forgot = std::mem::take(&mut self.forgot);
         let mut b_spheres: Vec<([f32; 3], f32)> = Vec::new();
+        let mut a_sphere_ends = Vec::new();
         let mut a_spheres: Vec<([f32; 3], f32)> = Vec::new();
         // MODELS-SHADOW: the sun, and each casting layer's entry (one lap: the map's window
         // takes whole laps off), with its model's centre and radius for the window.
@@ -1098,6 +1116,7 @@ impl FinePass {
                                 for &(i, _, _) in in_laps.iter().filter(|l| l.0 < 31) {
                                     let (dx, dz) = lap_shifts[i];
                                     a_spheres.push(([c[0] + dx, c[1], c[2] + dz], r));
+                                    a_sphere_ends.push(a_spheres.len());
                                 }
                             }
                         }
@@ -1120,6 +1139,7 @@ impl FinePass {
                         skin_spheres(ma.centre, ma.radius, axes, base, rows, edge,
                             |c, r| a_spheres.push((c, r)));
                     }
+                    a_sphere_ends.push(a_spheres.len());
                 }
             }
             if let Some(&(mb, _, _, _)) = layers.iter().find(|l| l.2) {
@@ -1291,7 +1311,7 @@ impl FinePass {
         self.stats.cast_faces = sun.as_ref().map_or(0, |s| s.faces);
         casting_plants.sort_unstable();
         casting_plants.dedup();
-        Ok(FineFrame { casting_plants, pipeline: self.pipeline.clone(), group, draws, quads, figs, hidden, has_b, b_spheres, a_spheres, plant_cells, hidden_plants, live, sun })
+        Ok(FineFrame { casting_plants, pipeline: self.pipeline.clone(), group, draws, quads, figs, hidden, has_b, b_spheres, a_spheres, a_sphere_ends, plant_cells, hidden_plants, live, sun })
     }
 }
 
