@@ -1832,7 +1832,8 @@ mod shade_cap_tests {
         let table = shade_cap();
         table.check(&copy).unwrap();
         let dump = table.dump(&copy).unwrap();
-        assert_eq!(dump.len(), 14 + 11 + 1);
+        // The shade cap's knobs, the shadow map's, the sun choice, and the fine latticevine's four.
+        assert_eq!(dump.len(), 14 + 11 + 1 + 4);
         assert!(dump.iter().any(|d| d.path == "light.shadow_hold_tiles" && d.value == "false"));
         assert!(dump.iter().any(|d| d.path == "light.sun_shadows" && d.value == "\"traced\""));
         let defaults: ShadeCapConfig = from_value(to_value(&toml::Table::new()).unwrap()).unwrap();
