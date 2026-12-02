@@ -5,22 +5,30 @@
 //! Usage:
 //!   eco_lint [config=FILE] [save=DIR] [set=PATH=VALUE ...] [json]
 //!   eco_lint provenance=FILE [compare=FILE2]
+//!   eco_lint blueprint [baseline=FILE] [p1=F] [p2=F] [p3=F] [out=DIR]
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use cubarium_voxel_sim::params::Params;
+use cubarium_webmodel::blueprint::{self, BlueprintSetting};
 use cubarium_webmodel::fauna::config;
 use cubarium_webmodel::lint::{
-    self, OverrideKind, audit_params, audit_resolved, format_text, load_save, preset_provenance,
+    self, OverrideKind, audit_params, audit_resolved, display_founder, format_text, load_save,
+    preset_provenance,
 };
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "-h" || a == "--help") {
         eprintln!(
-            "Usage:\n  eco_lint [config=FILE] [save=DIR] [set=PATH=VALUE ...] [json]\n  eco_lint provenance=FILE [compare=FILE2]"
+            "Usage:\n  eco_lint [config=FILE] [save=DIR] [set=PATH=VALUE ...] [json]\n  eco_lint provenance=FILE [compare=FILE2]\n  eco_lint blueprint [baseline=FILE] [p1=F] [p2=F] [p3=F] [out=DIR]"
         );
+        return;
+    }
+
+    if args.iter().any(|a| a == "blueprint") {
+        run_blueprint(&args);
         return;
     }
 
@@ -80,6 +88,64 @@ fn arg(args: &[String], prefix: &str) -> Option<String> {
 fn die(msg: &str) -> ! {
     eprintln!("eco_lint: {msg}");
     std::process::exit(1);
+}
+
+fn run_blueprint(args: &[String]) {
+    let base_params = if let Some(path) = arg(args, "baseline=") {
+        config::load(&PathBuf::from(&path), &[]).unwrap_or_else(|e| die(&e))
+    } else {
+        Params::defaults()
+    };
+    let mut base_512 = base_params.clone();
+    base_512.world.width = 512;
+    base_512.world.height = 256;
+    base_512.world.depth = 512;
+    base_512.world.voxel_m = 0.125;
+    let today = audit_params(&base_512, "Today baseline (512x512)");
+    let today_bites: Vec<(String, f64)> = lint::body_founders()
+        .into_iter()
+        .map(|f| {
+            (
+                display_founder(f).to_string(),
+                base_params.fauna.founder(f).gut.bite_per_body_s,
+            )
+        })
+        .collect();
+
+    let parse_p = |prefix: &str, s: BlueprintSetting| {
+        arg(args, prefix)
+            .and_then(|v| v.parse::<f64>().ok())
+            .unwrap_or_else(|| s.default_p_world())
+    };
+    let p1 = parse_p("p1=", BlueprintSetting::FixedStatusQuo);
+    let p2 = parse_p("p2=", BlueprintSetting::Unified365x);
+    let p3 = parse_p("p3=", BlueprintSetting::Unified876x);
+
+    let r1 = blueprint::audit_setting(BlueprintSetting::FixedStatusQuo, p1);
+    let r2 = blueprint::audit_setting(BlueprintSetting::Unified365x, p2);
+    let r3 = blueprint::audit_setting(BlueprintSetting::Unified876x, p3);
+    let r2_earth1x = blueprint::audit_setting(BlueprintSetting::Unified365x, 1.0);
+
+    let cmp = blueprint::render_comparison(&today, &r1, &r2, &r3, &r2_earth1x, &today_bites);
+    print!("{cmp}");
+
+    if let Some(out_dir) = arg(args, "out=") {
+        let dir = PathBuf::from(&out_dir);
+        std::fs::create_dir_all(&dir).unwrap_or_else(|e| die(&format!("mkdir {}: {e}", dir.display())));
+        let write = |name: &str, content: &str| {
+            let p = dir.join(name);
+            std::fs::write(&p, content).unwrap_or_else(|e| die(&format!("write {}: {e}", p.display())));
+        };
+        write("comparison.txt", &cmp);
+        write("s1-fixed-status-quo.txt", &format_text(&r1));
+        write("s2-unified-365x.txt", &format_text(&r2));
+        write("s3-unified-876x.txt", &format_text(&r3));
+        eprintln!("Wrote Stage B lint reports to {}", dir.display());
+    } else {
+        println!("\n{}", format_text(&r1));
+        println!("\n{}", format_text(&r2));
+        println!("\n{}", format_text(&r3));
+    }
 }
 
 fn print_provenance(

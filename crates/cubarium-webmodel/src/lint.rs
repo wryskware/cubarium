@@ -472,6 +472,7 @@ pub struct FaunaRow {
 #[derive(Clone, Debug, Serialize)]
 pub struct ReproRow {
     pub lineage: String,
+    pub breeds: bool,
     pub mode: String,
     pub breed_over_max: f64,
     pub unit_cost: f64,
@@ -504,7 +505,7 @@ pub struct CarryingRow {
     pub save_total: Option<usize>,
 }
 
-/// Stage A2 Gap 2: 1× real-time feeding and travel time budget.
+/// Stage A2 Gap 2 + Stage B Note 6: 1× real-time feeding and search/travel time budget.
 #[derive(Clone, Debug, Serialize)]
 pub struct TimeBudgetRow {
     pub lineage: String,
@@ -514,6 +515,10 @@ pub struct TimeBudgetRow {
     pub eat_min_full_stock: f64,
     pub eat_share_full_pct: f64,
     pub eat_share_half_pct: f64,
+    pub search_min_per_day: f64,
+    pub search_share_pct: f64,
+    pub forage_total_pct: f64,
+    pub bite_mult_for_20pct: f64,
     pub gut_duty_cycle_pct: f64,
     pub fast_awake_min: f64,
     pub fast_walk_min: f64,
@@ -1006,11 +1011,15 @@ pub fn audit_resolved(
 
         // Reproduction & care ledger.
         let r = sc.reproduction;
-        let mode_str = match (f, r.mode) {
-            (Founder::Bellwing, _) => "Larva",
-            (Founder::Lanternjaw, BirthMode::Eggs) => "DormantEgg",
-            (_, BirthMode::Eggs) => "Eggs",
-            (_, BirthMode::Gestation) => "Gestation",
+        let mode_str = if !r.breeds {
+            "Colony"
+        } else {
+            match (f, r.mode) {
+                (Founder::Bellwing, _) => "Larva",
+                (Founder::Lanternjaw, BirthMode::Eggs) => "DormantEgg",
+                (_, BirthMode::Eggs) => "Eggs",
+                (_, BirthMode::Gestation) => "Gestation",
+            }
         };
         let is_egg = matches!(r.mode, BirthMode::Eggs) || f == Founder::Bellwing;
         let unit_cost = if is_egg { r.egg_organic } else { sc.birth_cost };
@@ -1027,7 +1036,9 @@ pub fn audit_resolved(
             0.0
         }) + r.birth_interval_s
             + r.surplus_hold_s;
-        let pot_yr = if r.litters_per_year > 0 {
+        let pot_yr = if !r.breeds {
+            0.0
+        } else if r.litters_per_year > 0 {
             f64::from(r.litters_per_year) * f64::from(per_event)
         } else if cyc_s > 0.0 {
             (year_s / cyc_s) * f64::from(per_event)
@@ -1036,13 +1047,13 @@ pub fn audit_resolved(
         };
         let pot_life = pot_yr * (0.7 * life_y);
         let res_cap_ad = sc.reserve_of(sc.body_max);
-        let ev_over_res = if res_cap_ad > 0.0 {
+        let ev_over_res = if r.breeds && res_cap_ad > 0.0 {
             (unit_cost * f64::from(per_event)) / res_cap_ad
         } else {
             0.0
         };
 
-        let gest_draw_s = if r.mode == BirthMode::Gestation && r.gestation_s > 0.0 {
+        let gest_draw_s = if r.breeds && r.mode == BirthMode::Gestation && r.gestation_s > 0.0 {
             (sc.birth_cost * f64::from(r.young_per_birth.max(1))) / r.gestation_s
         } else {
             0.0
@@ -1067,6 +1078,7 @@ pub fn audit_resolved(
 
         repro_rows.push(ReproRow {
             lineage: name.clone(),
+            breeds: r.breeds,
             mode: mode_str.to_string(),
             breed_over_max: if sc.body_max > 0.0 {
                 sc.birth_body / sc.body_max
@@ -1137,6 +1149,27 @@ pub fn audit_resolved(
         };
         let fast_walk_m = fast_walk_s * cruise_m_per_s;
         let half_world_m = 0.5 * f64::from(world.width) * voxel_m;
+        // Stage B Note 6: explicit 1x search/travel time to reach food patches or prey.
+        // Derived in the config's own organic units from standing patch parcel Q_patch and
+        // nominal patch spacing d_patch (with a 2.5x search/failed-hunt overhead for hunters).
+        let (q_patch, d_patch_m) = patch_parcel_and_spacing(f, p_food, flora, fauna, voxel_m, half_world_m);
+        let patches_per_day = if q_patch > 0.0 {
+            typical_daily_raw_need / q_patch
+        } else {
+            0.0
+        };
+        let search_s = if cruise_m_per_s > 0.0 {
+            (patches_per_day * d_patch_m) / cruise_m_per_s
+        } else {
+            0.0
+        };
+        let search_share_pct = if awake_s > 0.0 {
+            search_s / awake_s * 100.0
+        } else {
+            0.0
+        };
+        let forage_total_pct = eat_share_full_pct + search_share_pct;
+        let bite_mult_for_20pct = eat_share_full_pct / 20.0;
         let kills_note = match f {
             Founder::Chorister => {
                 let fg_carcass = fauna.founder(Founder::Browser).core.body_max * 1.25;
@@ -1169,6 +1202,10 @@ pub fn audit_resolved(
             eat_min_full_stock: eat_s_full / 60.0,
             eat_share_full_pct,
             eat_share_half_pct: eat_share_full_pct * 2.0,
+            search_min_per_day: search_s / 60.0,
+            search_share_pct,
+            forage_total_pct,
+            bite_mult_for_20pct,
             gut_duty_cycle_pct,
             fast_awake_min: fast_awake_s / 60.0,
             fast_walk_min: fast_walk_s / 60.0,
@@ -1219,7 +1256,7 @@ pub fn audit_resolved(
         }
     }
     for r in &repro_rows {
-        if r.gestation_share_of_surplus > 1.0 {
+        if r.breeds && r.gestation_share_of_surplus > 1.0 {
             flags.push(format!(
                 "gestation exceeds surplus: {} draws {:.2}x adult full-stomach reserve gain",
                 r.lineage, r.gestation_share_of_surplus
@@ -1249,6 +1286,67 @@ pub fn audit_resolved(
         carrying,
         time_budget: time_budget_rows,
         flags,
+    }
+}
+
+/// Harvestable organic parcel per food patch (`Q_patch`, in the config's own organic units)
+/// and nominal patch-to-patch travel distance (`d_patch_m`, including 2.5x hunt/attempt
+/// overhead for active predators).
+fn patch_parcel_and_spacing(
+    f: Founder,
+    food: Food,
+    flora: &FloraConfig,
+    fauna: &FaunaConfig,
+    voxel_m: f64,
+    half_world_m: f64,
+) -> (f64, f64) {
+    let face_area = voxel_m * voxel_m;
+    match (f, food) {
+        (Founder::Loftstrider, Food::Foliage) => {
+            let vt = &flora.vaulttree;
+            let q = 0.15 * vt.alpha * vt.wood_max;
+            let d = (2.0 * vt.crown_radius_m[1]).max(2.0);
+            (q, d)
+        }
+        (_, Food::Foliage) => {
+            let st = &flora.springturf;
+            let q = 0.50 * st.alpha * st.wood_max;
+            (q, 2.0 * voxel_m)
+        }
+        (_, Food::Nectar) => (0.80 * flora.bloomcrown.nectar_cap, 1.5),
+        (_, Food::Fruit) => (0.80 * flora.lanternberry.fruit_cap, 3.0),
+        (_, Food::Film) => (0.50 * flora.film_capacity_per_m2 * face_area, voxel_m),
+        (_, Food::Litter) => {
+            let st_leaf = flora.springturf.alpha * flora.springturf.wood_max;
+            let q = 0.50 * fauna.founding.starter_litter_organic.max(0.10 * st_leaf);
+            (q, voxel_m)
+        }
+        (_, Food::CapTissue) => {
+            let gc = &flora.glowcap;
+            (0.80 * gc.alpha * gc.wood_max, 0.5)
+        }
+        (Founder::Chorister, Food::Carrion) => {
+            let fg = fauna.founder(Founder::Browser).core.body_max;
+            // 1/4 share of a Frondgrazer carcass per pack member; ~60 m search+chase x 2.5 attempts/kill.
+            let q = 0.25 * 1.25 * fg;
+            let d = 60.0_f64.min(2.0 * half_world_m).max(1.0) * 2.5;
+            (q, d)
+        }
+        (Founder::Lanternjaw, Food::Carrion) => {
+            let bw = fauna.founder(Founder::Bellwing).core.body_max * 1.3;
+            let ls = fauna.founder(Founder::Blind).core.body_max * 0.5;
+            let q = bw.max(ls);
+            let d = 10.0_f64.min(half_world_m).max(1.0) * 2.5;
+            (q, d)
+        }
+        (Founder::Colonist, Food::Carrion) => {
+            let fg = fauna.founder(Founder::Browser).core.body_max;
+            (0.50 * fg, 20.0_f64.min(half_world_m).max(1.0))
+        }
+        (_, Food::Carrion) | (_, Food::Larva) => {
+            let bw = fauna.founder(Founder::Bellwing).core.body_max;
+            (bw.max(1e-6), 5.0_f64.min(half_world_m).max(1.0))
+        }
     }
 }
 
@@ -1650,22 +1748,24 @@ pub fn format_text(r: &AuditReport) -> String {
         );
     }
 
-    let _ = writeln!(out, "\n## 1.7 Feeding & Travel Time Budget at 1x Movement");
+    let _ = writeln!(out, "\n## 1.7 Feeding & Search/Travel Time Budget at 1x Movement");
     let _ = writeln!(
         out,
-        "  {:<15} {:<10} {:>5} {:>6} {:>7} {:>7} {:>6} {:>7} {:>7} {:>7} {}",
-        "Lineage", "food", "m/s", "eat_m", "eat%fl", "eat%hf", "gut%d", "f_wlk_m", "walk_m", "w/0.5W", "kills_note"
+        "  {:<15} {:<10} {:>5} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6} {:>7} {:>7} {:>6} {}",
+        "Lineage", "food", "m/s", "eat_m", "eat%f", "srch_m", "srch%", "tot%", "gut%d", "f_wlk_m", "walk_m", "w/0.5W", "kills_note"
     );
     for t in &r.time_budget {
         let _ = writeln!(
             out,
-            "  {:<15} {:<10} {:5.2} {:6.2} {:7.2} {:7.2} {:6.1} {:7.1} {:7.0} {:7.1} {}",
+            "  {:<15} {:<10} {:5.2} {:6.2} {:6.1} {:6.2} {:6.1} {:6.1} {:6.1} {:7.1} {:7.0} {:6.1} {}",
             t.lineage,
             t.primary_food,
             t.cruise_m_per_s,
             t.eat_min_full_stock,
             t.eat_share_full_pct,
-            t.eat_share_half_pct,
+            t.search_min_per_day,
+            t.search_share_pct,
+            t.forage_total_pct,
             t.gut_duty_cycle_pct,
             t.fast_walk_min,
             t.fast_walk_m,
@@ -2189,5 +2289,37 @@ wood_decomposition = 0.00006885983393755254\n";
             "true",
             c.get("flora.seed_film_at_founding").unwrap()
         ));
+    }
+
+    /// Mechanism test: 1x search/travel time scales inversely with cruise speed and
+    /// linearly with daily metabolic intake when patch parcel is held fixed.
+    #[test]
+    fn search_travel_time_scales_with_need_and_inversely_with_speed() {
+        let mut base = Params::defaults();
+        base.world.width = 256;
+        base.world.voxel_m = 0.25;
+        let ph = &mut base.fauna.founders[Founder::Browser.index()];
+        ph.adult_length_m = 1.0;
+        ph.cruise_body_lengths_per_s = 1.0;
+        ph.core.body_max = 10.0;
+        ph.core.maintenance_per_s = 1e-5;
+        ph.motor_respiration_per_s = 0.0;
+
+        let mut fast = base.clone();
+        fast.fauna.founders[Founder::Browser.index()].cruise_body_lengths_per_s = 2.0;
+
+        let mut hungry = base.clone();
+        hungry.fauna.founders[Founder::Browser.index()].core.maintenance_per_s = 2e-5;
+
+        let rb = audit_params(&base, "base");
+        let rf = audit_params(&fast, "fast");
+        let rh = audit_params(&hungry, "hungry");
+        let tb = rb.time_budget.iter().find(|r| r.lineage == "frondgrazer").unwrap();
+        let tf = rf.time_budget.iter().find(|r| r.lineage == "frondgrazer").unwrap();
+        let th = rh.time_budget.iter().find(|r| r.lineage == "frondgrazer").unwrap();
+
+        assert!(tb.search_min_per_day > 0.0);
+        assert!((tb.search_min_per_day / tf.search_min_per_day - 2.0).abs() < 1e-9);
+        assert!((th.search_min_per_day / tb.search_min_per_day - 2.0).abs() < 1e-9);
     }
 }

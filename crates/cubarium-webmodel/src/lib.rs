@@ -6,6 +6,7 @@
 //! the animals return a [`Take`] and what they give back ([`Returns`]). Each half can run
 //! on its own against the other half's recorded sim values (open loop), then together.
 
+pub mod blueprint;
 pub mod exchange;
 pub mod fauna;
 pub mod flora;

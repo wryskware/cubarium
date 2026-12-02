@@ -1,0 +1,41 @@
+=== STAGE B BLUEPRINT COMPARISON (512x512 = 0.41 ha, 1 org = 1 kg dry) ===
+
+## Player-Visible Side-by-Side (Today vs S1 Fixed Status Quo vs S2 Unified 365x vs S3 Unified 876x)
+  Lineage        |   TODAY (w5/preset) |    S1 (day, P=0.5x) |    S2 (365x, P=15x) |    S3 (876x, P=15x)
+                 | fst_m  tot% lf_h c20 | fst_m  tot% lf_h c20 | fst_m  tot% lf_h c20 | fst_m  tot% lf_h c20
+  bellwing       | 400.0   5.9   12 999 |  60.0  10.3   12 587 |   6.7   9.6    6 585 |   2.8   9.6    2 582
+  ripple-snail   |  2100  10.5   24 999 | 450.0   9.8   24 792 |  50.4  10.5   36 812 |  20.8  11.9   15 811
+  littershredder |  1400  10.3   24 999 | 360.0  15.6   24 999 |  67.2  14.5   36 902 |  27.7  14.9   15 900
+  capgnawer      |  1400  10.4   24 999 | 360.0  11.3   24  13 |  75.5  15.7   36  25 |  31.2  24.4   15  25
+  seedporter     | 525.0  11.4   32 999 | 166.7  12.6   32  58 |  11.6  10.8   72  42 |   4.8  10.7   30  42
+  lanternjaw     | 685.7   8.2   24 999 | 300.0   4.1   24 4.2 | 111.9  12.3   48  15 |  46.2  18.0   20  15
+  frondgrazer    | 700.0  11.7   24 999 | 208.3  12.9   24  37 |  19.3  52.9   72  36 |   8.0 114.4   30  36
+  veilhound      | 900.0   7.5   24 196 | 180.0   9.8   24 1.4 |  24.2  19.0   72 1.9 |  10.0  35.3   30 1.9
+  loftstrider    |  1050  19.7   48 999 | 400.0  10.9   48  17 |  35.1  12.4  144  17 |  14.5  17.2   60  17
+  colonist       | 626.9  11.1   48 248 | 208.3  10.0   48  10 |  18.7   9.4  120 9.5 |   7.7  10.9   50 9.5
+
+## Bite-Rate Scaling Required vs Today's bite_per_body_s (to keep eat <= ~10-14% of awake time)
+  Lineage          S1_biteX   S2_biteX   S3_biteX    S1_turn    S2_turn    S3_turn
+  bellwing            0.79x      10.6x      25.8x       0.9x       6.0x       6.1x
+  ripple-snail        2.17x      26.8x      64.9x       0.5x       9.6x       9.7x
+  littershredder      1.06x       8.5x      20.7x       0.6x       7.2x       7.3x
+  capgnawer           1.67x      11.9x      28.9x       0.6x       6.4x       6.5x
+  seedporter          1.00x      20.1x      48.7x       1.6x      72.4x      73.1x
+  lanternjaw          2.80x       3.5x       8.5x       0.8x       6.4x       6.5x
+  frondgrazer         1.11x      15.0x      36.4x       1.0x      43.4x      43.8x
+  veilhound           0.98x      10.9x      26.5x       1.2x      40.2x      40.6x
+  loftstrider         1.39x      21.1x      51.1x       1.2x      54.7x      55.2x
+  colonist            1.02x      16.0x      38.8x       1.9x      75.1x      75.8x
+
+## Explicit Plant Productivity Multiplier P_world (512x512 = 0.41 ha, unified clock cap@20% offtake)
+  Lineage        guild_resource           Earth 1x     P=5x    P=10x    P=15x    P=20x
+  bellwing       nectar/d                     39.0    195.0    390.0    585.0    780.0
+  ripple-snail   glassfilm NPP/d              54.2    270.8    541.5    812.3   1083.0
+  littershredder litterfall/d                902.3   4511.5   9022.9  13534.4  18045.9
+  capgnawer      glowcap cap NPP/d             1.7      8.4     16.8     25.3     33.7
+  seedporter     fruit/d                       2.8     14.1     28.3     42.4     56.6
+  lanternjaw     small+calf prey (~10% TE)      1.0      5.1     10.1     15.2     20.2
+  frondgrazer    low browse NPP/d              2.4     12.0     24.0     36.0     48.1
+  veilhound      herbivore prey (~10% TE)      0.1      0.6      1.3      1.9      2.5
+  loftstrider    all browse NPP/d              1.1      5.5     11.0     16.5     22.1
+  colonist       prey+fruit/d                  0.6      3.2      6.3      9.5     12.7
