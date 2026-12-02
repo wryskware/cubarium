@@ -30,7 +30,9 @@ Compare `one_sample_map_merged` (walk at every vine), `_no_vine_depth` (omit the
 `_feedback` (reproject requested tiles and resolve misses in the figure raster), and
 `one_sample_map` (compact queries under the posed cells and fine faces drawn this frame).
 `_fixed_bias` and `_no_footprint` each change one feature of the merged arm.
-`taa_quality_map` keeps the two-frame comparison. `app_default` takes no look switches.
+`taa_quality_map` keeps the two-frame comparison. `app_default` takes no look switches;
+`app_default_render_levels` is it with the fine levels picked by the render target's pixels
+(`CUBARIUM_LEVELS_BY=render`, the pick before RESOLVE-LEVELS).
 
 PLANT-WHY: the `pw_*` arms are probes of what bounds the plant passes (`ARM_ENV`, read by the
 binary from `CUBARIUM_PLANT_WHY`; `render_core::plant_why` says what each changes). `run
@@ -178,6 +180,11 @@ for arm, (tables, flags, settle) in ARMS.copy().items():
         flags = (*flags, "--no-fine")
     ARMS[arm] = (tables, flags, settle)
 ARMS["app_default"] = ({}, (), 90)
+# RESOLVE-LEVELS: the app's look with the fine levels picked by the render target's pixels, as
+# before they followed the output picture (fewer, coarser fine faces under Smooth below 100 %).
+FOLLOWS_VIEWER = ("app_default", "app_default_render_levels")
+ARMS["app_default_render_levels"] = ARMS["app_default"]
+ARM_ENV["app_default_render_levels"] = {"CUBARIUM_LEVELS_BY": "render"}
 
 
 def primary():
@@ -324,7 +331,7 @@ def reduce(out, card=None, allow_march=False, arms=DEFAULT_ARMS):
         # Both flags must be the JSON boolean true the example writes: a string ("false"),
         # a number or null proves nothing, and a truthiness test would read "false" as true.
         mapped_only = any(flag.startswith("map_all") for flag in ARMS[arm][1])
-        if arm == "app_default":
+        if arm in FOLLOWS_VIEWER:
             if data.get("configured_sun") not in ("map", "traced"):
                 raise RuntimeError(f"{log}: missing the app's configured sun")
             mapped_only = data["configured_sun"] == "map"

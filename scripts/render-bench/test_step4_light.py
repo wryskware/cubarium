@@ -53,11 +53,16 @@ class Arms(unittest.TestCase):
     def test_every_arm_selects_exactly_one_sun(self):
         for name, (_, flags, _) in bench.ARMS.items():
             with self.subTest(arm=name):
-                if name == 'app_default':
+                if name in bench.FOLLOWS_VIEWER:
                     self.assertEqual(bench.ARMS[name][:2], ({}, ()))
                 else:
                     self.assertEqual(flags.count('--shadow') + flags.count('--sun'), 1)
                     self.assertEqual(sum(f in flags for f in ('--taa', '--one-sample', '--four-samples')), 1)
+
+    def test_the_render_levels_arm_is_the_app_with_the_old_level_pick(self):
+        self.assertEqual(bench.ARMS['app_default_render_levels'], bench.ARMS['app_default'])
+        self.assertEqual(bench.ARM_ENV['app_default_render_levels'], {'CUBARIUM_LEVELS_BY': 'render'})
+        self.assertNotIn('app_default', bench.ARM_ENV)
 
     def test_no_switch_arm_checks_the_sun_the_app_requested(self):
         with tempfile.TemporaryDirectory() as temp:
