@@ -685,6 +685,10 @@ ambient piece stays a mode.
   always be the world default. make the toggle in settings and not a keybind, and call it something like "Fixed
   Camera" and maybe a note its like "for ambient mode"." Settings checkbox words, same day ("your copy sounds
   fine"): "Lock the view", "Show the zoom scope", "Use fine models".
+  2026-12-02, offered three follow-ups the camera work left unbuilt (1 the forward key as fast on
+  screen as the sideways ones; 2 the camera's focus kept on the ground so the wheel zooms toward what
+  is seen; 3 a closer opening view on a wrapping world, which today shows the world twice): "yah do 2
+  and 3 and ill get back to you on 1". 2 and 3 are to be built; 1 is undecided.
 - **Weather and season readout, earned by the colony** (2026-12-01, a leaning, nothing built): "we should probably
   show what season it is in the UI although maybe we dont actually until the colonists have built a weather
   beacon.. we could have it start out by showing like obvious feelz data like "warm" "cold" "downpour" "drizzle"
