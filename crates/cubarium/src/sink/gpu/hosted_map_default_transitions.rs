@@ -21,18 +21,30 @@ fn paused() -> Hosted {
 
 fn install(h: &Hosted, world: &World) -> SinkState {
     let (flora, fauna) = bare();
-    let sink = staged_sink(world, &flora, &fauna);
+    let mut sink = staged_sink(world, &flora, &fauna);
+    let mut buildings = sink.buildings_config().clone();
+    buildings.enabled = false; // No authored buildings or asynchronous model arrivals.
+    sink.set_buildings_config(buildings);
     let layout = sink.renderer.world_layout();
     let p = sink.renderer.params();
     if warm::claim_core(layout, &p) {
         warm::build_core(&sink.gpu, layout, &p);
     }
+    let CoreWarm::Ready(base) = warm::core_for(&sink.renderer) else { panic!("warm worker did not publish the core") };
+    assert!(base.map_warm_finished(), "warm worker returned with the map still uncompiled");
+    install_sink(h, world, sink)
+}
+
+fn install_sink(h: &Hosted, world: &World, sink: VoxelGpuSink<Offscreen>) -> SinkState {
+    let p = sink.renderer.params();
     let cfg = VoxelConfig::default();
     let proj = Projection::new(cfg.tilt_degrees, cfg.px_per_voxel, 0, world.config()).unwrap();
     h.shared.install(sink, proj, true, h.shared.warm_progress.begin()).unwrap();
     let focus = [5_f32.min(p.width as f32 / 2.), 2., 7_f32.min(p.depth as f32 / 2.)];
     h.with_free(|f| {
-        f.rig = Some(FreeRig::new(CoreCamera::orthographic(focus, 0., 89., 12.)));
+        let mut rig = FreeRig::new(CoreCamera::orthographic(focus, 0., 89., 12.));
+        rig.ease_s = 0.; // The torus constrains zoom; finish that move before comparing.
+        f.rig = Some(rig);
         f.locked = false;
         f.collide = Collide::Off;
     });
@@ -40,8 +52,20 @@ fn install(h: &Hosted, world: &World) -> SinkState {
 }
 
 fn step(h: &Hosted, state: &mut SinkState) -> Option<HostedFrame> {
+    #[cfg(feature = "gpu-counters")]
+    let pipelines = |state: &SinkState| {
+        let c = state.sink.gpu.device.get_internal_counters().hal;
+        (c.render_pipelines.read(), c.compute_pipelines.read(), c.shader_modules.read())
+    };
+    #[cfg(feature = "gpu-counters")]
+    let before = pipelines(state);
     let mut frames = Vec::new();
     let outcome = h.shared.present_free(state, &mut frames).unwrap();
+    #[cfg(feature = "gpu-counters")]
+    {
+        assert!(before.0 > 0 && before.1 > 0, "pipeline counters must be enabled");
+        assert_eq!(pipelines(state), before, "host frame compiled a shader or pipeline");
+    }
     assert!(frames.len() <= 1);
     assert_eq!(outcome == pace::Try::Idle, frames.is_empty(), "paused synchronous host");
     frames.pop()
@@ -150,4 +174,51 @@ fn loaded_world_and_editor_map_keep_the_viewers_choice() {
             *h.shared.sink.lock().unwrap() = Some(state);
         }
     }
+}
+
+#[cfg(feature = "rtx")]
+#[test]
+fn paused_switch_uses_the_ready_sun_as_each_worker_finishes() {
+    use cubarium_gpu::wgpu_backend::allow_ray_queries;
+    let _queues = preview_queues();
+    allow_ray_queries(true);
+    let h = paused();
+    let world = wall(Topology::Ring, 4);
+    let (flora, fauna) = bare();
+    let mut sink = staged_sink(&world, &flora, &fauna);
+    let mut buildings = sink.buildings_config().clone();
+    buildings.enabled = false;
+    sink.set_buildings_config(buildings);
+    let gpu = sink.gpu.clone();
+    assert!(gpu.ray_queries(), "hardware-sun readiness needs a ray-query device");
+    let (base, finish_hardware) = warm::warm_tests::with_suns_pending(&gpu, &sink.renderer);
+    let mut st = install_sink(&h, &world, sink);
+
+    // Neither sun has compiled. The default must draw now with the march.
+    let march = step(&h, &mut st).unwrap();
+    assert!(!st.sink.core.as_ref().unwrap().0.hardware_sun_drawn());
+    assert!(!base.map_warm_finished());
+    h.set_sun_shadows(Traced);
+    assert!(step(&h, &mut st).is_none_or(|f| f.rgba == march.rgba));
+
+    // The map completes while traced was requested. It cannot take over that view.
+    base.warm_map(&gpu);
+    assert!(step(&h, &mut st).is_none_or(|f| f.rgba == march.rgba));
+    h.set_sun_shadows(Map);
+    let map = picture(&h, &mut st, Map, SIZE);
+    assert!(map != march.rgba, "the wall distinguishes the filtered map from marching");
+
+    // Switch while hardware is still pending. Its publication must wake this
+    // unchanged picture once, with no camera input, and then the host can idle.
+    h.set_sun_shadows(Traced);
+    compare(&step(&h, &mut st).unwrap().rgba, &march.rgba, "hardware still warming");
+    assert!(!st.sink.core.as_ref().unwrap().0.hardware_sun_drawn());
+    finish_hardware();
+    let frame = step(&h, &mut st).expect("hardware sun became ready over a paused world");
+    assert!(st.sink.core.as_ref().unwrap().0.hardware_sun_drawn());
+    assert_eq!(frame.capture_view.unwrap().1, sun(Traced));
+    assert!(step(&h, &mut st).is_none());
+    h.set_sun_shadows(Map);
+    compare(&picture(&h, &mut st, Map, SIZE), &map, "return from hardware");
+    allow_ray_queries(false);
 }

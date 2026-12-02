@@ -68,3 +68,33 @@ fn second_projection_failure_keeps_wall_shadow() {
 fn dirty_page_failure_keeps_wall_shadow() {
     late_failure("dirty shadow pages");
 }
+
+#[test]
+fn switching_away_with_tiles_pending_then_returning_after_a_removal() {
+    let mut f = Field::new(false, &[[0; 3]]);
+    let map = CoreLook { shadow_index_pages_per_frame: 1, shadow_tiles_per_frame: 1,
+        shadow_tile_texels: 512, ..CoreLook::app() };
+    let traced = CoreLook { sun: SunPath::HardwarePlantMarch, ..map };
+    set_sun(&mut f.rig, [0., 1., 0.]);
+    f.feed.upsert(&[instance(0, f.shape, (10, 6, 10)), instance(1, f.shape, (24, 8, 12))]);
+    f.publish(map, 1.);
+    f.settle(map, 32);
+    f.depths(true).expect(10.5, 10.5, 7.);
+    set_sun(&mut f.rig, [0.5, 1., 0.]);
+    f.frame(map);
+    assert!(f.core.shadow_work_pending(), "two source pages and only one page per frame");
+    f.publish(traced, 1.);
+    f.frame(traced);
+    assert!(!f.core.shadow_work_pending(), "the traced view owes no map tiles");
+    f.feed.remove(&[0]);
+    f.publish(traced, 1.);
+    f.publish(map, 1.);
+    f.settle(map, 32);
+    let depth = f.depths(true);
+    // Both the old overhead sample and the removed stand's projected footprint
+    // must be empty. The other top casts 9 * 0.5 voxels back along x.
+    depth.expect(10.5, 10.5, 0.);
+    depth.expect(7., 10.5, 0.);
+    depth.expect(20., 12.5, 9.);
+    f.rig.no_errors();
+}
