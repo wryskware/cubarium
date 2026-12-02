@@ -2,7 +2,7 @@
 //! specific leaf area sets how much of it green foliage can cover. Root geometry only
 //! determines where the resulting volume can be withdrawn.
 use crate::spread::{Active, SliceMap};
-use crate::{Flora, Species, SpeciesConfig, Stand, Trophic};
+use crate::{Flora, Site, Species, SpeciesConfig, Stand, Trophic};
 use cubarium_voxel::{Config, Wrap};
 use rustc_hash::FxHashMap;
 use std::ops::Range;
@@ -48,6 +48,7 @@ impl Flora {
         let field = stocks.into_iter().map(|(col, area)| share(col, area)).collect();
         (areas, field)
     }
+
     /// Stand areas in the order of the step's stand list, followed by every field stock's
     /// area in flat order. The field's drink reads every stock on every slice.
     pub(crate) fn step_ground_m2(&self, grid: &Config, act: &Active, mine: &[u32]) -> (Vec<f64>, Vec<f64>) {
@@ -58,18 +59,19 @@ impl Flora {
         let face = grid.cell_area();
         let mut columns = Vec::with_capacity(mine.len());
         let mut plants = Vec::with_capacity(mine.len());
-        let mut totals = FxHashMap::with_capacity_and_hasher(mine.len(), Default::default());
+        let mut totals = ColumnTotals::default();
         for &i in mine {
             let stand = &self.stands[i as usize];
             let start = columns.len();
-            let area = stand_cover(self.config.species(stand.species), stand, grid.voxel_m, face, wrap, &mut columns);
-            for &col in &columns[start..] {
-                totals.insert(col, 0.0);
+            let area = slice_cover(self.config.species(stand.species), stand, grid.voxel_m, face, wrap, &mut columns);
+            for range in &columns[start..] {
+                totals.mark(range.clone());
             }
             plants.push((columns.len(), area));
         }
         for cell in self.field.cells() {
-            totals.insert(column(wrap, cell.site.x, cell.site.z), 0.0);
+            let col = column(wrap, cell.site.x, cell.site.z);
+            totals.mark(col..col + 1);
         }
         let candidates = self.area_neighbours(grid, wrap, &totals);
         let mut scratch = Vec::new();
@@ -83,25 +85,19 @@ impl Flora {
             if mine.get(active) == Some(&i) {
                 let start = if active == 0 { 0 } else { plants[active - 1].0 };
                 let (end, area) = plants[active];
-                for col in &columns[start..end] {
-                    *totals.get_mut(col).unwrap() += area;
-                }
+                totals.add(&columns[start..end], area);
                 active += 1;
             } else {
                 let stand = &self.stands[i as usize];
                 scratch.clear();
-                let area = stand_cover(self.config.species(stand.species), stand, grid.voxel_m, face, wrap, &mut scratch);
-                for col in &scratch {
-                    if let Some(total) = totals.get_mut(col) {
-                        *total += area;
-                    }
-                }
+                let area = slice_cover(self.config.species(stand.species), stand, grid.voxel_m, face, wrap, &mut scratch);
+                totals.add(&scratch, area);
             }
         }
         let mut stocks = Vec::new();
         for cell in self.field.cells() {
             let col = column(wrap, cell.site.x, cell.site.z);
-            let total = totals.get_mut(&col).unwrap();
+            let total = totals.at_mut(col);
             for stock in &cell.stocks {
                 let area = stock_cover(self, cell, stock, face);
                 *total += area / f64::from(cell.faces.max(1));
@@ -109,38 +105,45 @@ impl Flora {
             }
         }
 
-        let share = |col: usize, area: f64| area * (face / totals[&col].max(face));
+        let share = |total: f64, area: f64| area * (face / total.max(face));
         let mut start = 0;
         let areas = plants.into_iter().map(|(end, area)| {
-            let covered = columns[start..end].iter().map(|&col| share(col, area)).sum();
+            let covered = columns[start..end].iter().flat_map(|range| totals.values(range.clone()))
+                .map(|total| share(total, area)).sum();
             start = end;
             covered
         }).collect();
-        let field = stocks.into_iter().map(|(col, area)| share(col, area)).collect();
+        let field = stocks.into_iter().map(|(col, area)| share(totals.at(col), area)).collect();
         (areas, field)
     }
 
-    fn area_neighbours(&self, grid: &Config, wrap: Wrap, totals: &FxHashMap<usize, f64>) -> Vec<u32> {
+    fn area_neighbours(&self, grid: &Config, wrap: Wrap, totals: &ColumnTotals) -> Vec<u32> {
         // Reach boxes cover all the profile's layers, regardless of which ones still have
         // foliage. A mycelium bite can change the profile between crown refreshes. A fungus
         // with a possible multi-column crown therefore needs the geometry-independent search.
         let indexed = self.config.voxel_m == grid.voxel_m
             && self.crowns.wrap() == Some(wrap)
+            && self.crowns.indexed == Some(self.stands.len())
             && !Species::ALL.iter().any(|&sp| {
                 let sc = self.config.species(sp);
                 sc.trophic == Trophic::Saprotroph && radius_bound(sc, grid.voxel_m) > 0
             });
         if indexed {
-            let mut candidates = Vec::with_capacity(totals.len());
-            for &col in totals.keys() {
-                let (x, z) = (col % wrap.width as usize, col / wrap.width as usize);
-                let Some(near) = self.crowns.near_column(self.stands.len(), wrap.width, wrap.depth, x as i64, z as u32) else {
-                    return self.area_neighbours_by_site(grid, wrap, totals);
-                };
-                candidates.extend(near);
+            let mut seen = FxHashMap::<u32, u64>::default();
+            let mut slots = Vec::new();
+            for col in totals.wanted() {
+                for &slot in self.crowns.reach.column_slots(col) {
+                    let word = seen.entry(slot / 64).or_default();
+                    let bit = 1 << (slot % 64);
+                    if *word & bit == 0 {
+                        *word |= bit;
+                        slots.push(slot);
+                    }
+                }
             }
+            slots.sort_unstable();
+            let mut candidates: Vec<_> = self.crowns.reach.dense_ranks(&slots).collect();
             candidates.sort_unstable();
-            candidates.dedup();
             return candidates;
         }
         self.area_neighbours_by_site(grid, wrap, totals)
@@ -148,11 +151,11 @@ impl Flora {
 
     /// Walk the union of the requested columns' radius-wide boxes in site order.
     /// This also works after a worldless decode, or with another grid's voxel size.
-    fn area_neighbours_by_site(&self, grid: &Config, wrap: Wrap, totals: &FxHashMap<usize, f64>) -> Vec<u32> {
+    fn area_neighbours_by_site(&self, grid: &Config, wrap: Wrap, totals: &ColumnTotals) -> Vec<u32> {
         let reach = Species::ALL.iter().map(|&sp| radius_bound(self.config.species(sp), grid.voxel_m))
             .max().unwrap_or(0).min(wrap.width.max(wrap.depth));
         let mut rows: FxHashMap<u32, Vec<Range<u32>>> = FxHashMap::default();
-        for &col in totals.keys() {
+        for col in totals.wanted() {
             let x = (col % wrap.width as usize) as u32;
             let z = (col / wrap.width as usize) as u32;
             let zs = wrap.z_span(z, reach).runs();
@@ -206,11 +209,92 @@ impl Flora {
     }
 }
 
+// Allocate only pages containing requested columns. The mask drives the reach query.
+// Totals for the other slots in those pages can be added along with their neighbours.
+const PAGE: usize = u64::BITS as usize;
+
+struct ColumnPage {
+    wanted: u64,
+    totals: [f64; PAGE],
+}
+
+#[derive(Default)]
+struct ColumnTotals {
+    index: FxHashMap<usize, usize>,
+    pages: Vec<ColumnPage>,
+}
+
+fn page_parts(range: Range<usize>) -> impl Iterator<Item = (usize, Range<usize>)> {
+    (range.start / PAGE..range.end.div_ceil(PAGE)).map(move |page| {
+        let base = page * PAGE;
+        (page, range.start.saturating_sub(base)..(range.end - base).min(PAGE))
+    })
+}
+
+impl ColumnTotals {
+    fn mark(&mut self, range: Range<usize>) {
+        for (page, offsets) in page_parts(range) {
+            let i = *self.index.entry(page).or_insert_with(|| {
+                let i = self.pages.len();
+                self.pages.push(ColumnPage { wanted: 0, totals: [0.0; PAGE] });
+                i
+            });
+            self.pages[i].wanted |= (u64::MAX >> (PAGE - offsets.len())) << offsets.start;
+        }
+    }
+
+    fn wanted(&self) -> impl Iterator<Item = usize> {
+        let mut pages: Vec<_> = self.index.iter().map(|(&page, &i)| (page, self.pages[i].wanted)).collect();
+        pages.sort_unstable_by_key(|&(page, _)| page);
+        pages.into_iter().flat_map(|(page, mut bits)| {
+            std::iter::from_fn(move || {
+                if bits == 0 {
+                    return None;
+                }
+                let col = page * PAGE + bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                Some(col)
+            })
+        })
+    }
+
+    fn add(&mut self, ranges: &[Range<usize>], area: f64) {
+        for range in ranges {
+            for (page, offsets) in page_parts(range.clone()) {
+                if let Some(&i) = self.index.get(&page) {
+                    for total in &mut self.pages[i].totals[offsets] {
+                        *total += area;
+                    }
+                }
+            }
+        }
+    }
+
+    fn values(&self, range: Range<usize>) -> impl Iterator<Item = f64> + '_ {
+        page_parts(range).flat_map(|(page, offsets)| &self.pages[self.index[&page]].totals[offsets]).copied()
+    }
+
+    fn at(&self, col: usize) -> f64 {
+        self.pages[self.index[&(col / PAGE)]].totals[col % PAGE]
+    }
+
+    fn at_mut(&mut self, col: usize) -> &mut f64 {
+        &mut self.pages[self.index[&(col / PAGE)]].totals[col % PAGE]
+    }
+}
+
 fn column(wrap: Wrap, x: u32, z: u32) -> usize {
     z as usize * wrap.width as usize + x as usize
 }
 
-fn stand_cover(sc: &SpeciesConfig, stand: &Stand, voxel_m: f64, face: f64, wrap: Wrap, columns: &mut Vec<usize>) -> f64 {
+fn stand_cover(
+    sc: &SpeciesConfig,
+    stand: &Stand,
+    voxel_m: f64,
+    face: f64,
+    wrap: Wrap,
+    columns: &mut Vec<usize>,
+) -> f64 {
     let leaf = green_leaf_area(sc, stand.foliage, stand.cured);
     let start = columns.len();
     if leaf > 0.0 {
@@ -219,20 +303,82 @@ fn stand_cover(sc: &SpeciesConfig, stand: &Stand, voxel_m: f64, face: f64, wrap:
         if radius < 1.0 {
             columns.push(column(wrap, site.x, site.z));
         } else {
-            let span = radius.floor() as u32;
-            for z in wrap.z_span(site.z, span).iter() {
-                let dz = wrap.dz(site.z.into(), z.into()) as f64;
-                for x in wrap.x_span(site.x, span).iter() {
-                    let dx = wrap.dx(site.x.into(), x.into()) as f64;
-                    if dx * dx + dz * dz <= radius * radius {
-                        columns.push(column(wrap, x, z));
-                    }
-                }
-            }
+            disc_columns(wrap, site, radius, columns);
         }
     }
     let count = columns.len() - start;
     (leaf / count.max(1) as f64).min(face)
+}
+
+fn disc_columns(wrap: Wrap, site: Site, radius: f64, columns: &mut Vec<usize>) {
+    let span = radius.floor() as u32;
+    for z in wrap.z_span(site.z, span).iter() {
+        let dz = wrap.dz(site.z.into(), z.into()) as f64;
+        for x in wrap.x_span(site.x, span).iter() {
+            let dx = wrap.dx(site.x.into(), x.into()) as f64;
+            if dx * dx + dz * dz <= radius * radius {
+                columns.push(column(wrap, x, z));
+            }
+        }
+    }
+}
+
+fn slice_cover(
+    sc: &SpeciesConfig,
+    stand: &Stand,
+    voxel_m: f64,
+    face: f64,
+    wrap: Wrap,
+    runs: &mut Vec<Range<usize>>,
+) -> f64 {
+    let leaf = green_leaf_area(sc, stand.foliage, stand.cured);
+    let start = runs.len();
+    if leaf > 0.0 {
+        let radius = crown_radius(sc, stand, voxel_m);
+        if radius < 1.0 {
+            let col = column(wrap, stand.site.x, stand.site.z);
+            runs.push(col..col + 1);
+        } else {
+            disc_rows(wrap, stand.site, radius, |r| runs.push(r));
+        }
+    }
+    let count: usize = runs[start..].iter().map(|r| r.len()).sum();
+    (leaf / count.max(1) as f64).min(face)
+}
+
+/// Emit the accepted part of each row in the same order as the full disc walk.
+fn disc_rows(wrap: Wrap, site: Site, radius: f64, mut emit: impl FnMut(Range<usize>)) {
+    let span = radius.floor() as u32;
+    let max_dx = span.min(wrap.width / 2);
+    let radius_sq = radius * radius;
+    let whole_x = wrap.x_span(site.x, span).len == wrap.width;
+    for z in wrap.z_span(site.z, span).iter() {
+        let dz = wrap.dz(site.z.into(), z.into()) as f64;
+        let dz_sq = dz * dz;
+        // Use the square root to find the boundary cheaply, then apply the original
+        // rounded comparison to both sides. The predicate is monotone in |dx|.
+        let contains = |dx: u32| f64::from(dx) * f64::from(dx) + dz_sq <= radius_sq;
+        let mut reach = ((radius_sq - dz_sq).sqrt() as u32).min(max_dx);
+        while reach > 0 && !contains(reach) {
+            reach -= 1;
+        }
+        while reach < max_dx && contains(reach + 1) {
+            reach += 1;
+        }
+        if !contains(reach) {
+            continue;
+        }
+        let mut runs = wrap.x_span(site.x, reach).runs();
+        // A full x span starts at zero, so a clipped row that crosses the seam
+        // visits its low run first. Otherwise it keeps the original span's order.
+        if whole_x {
+            runs.swap(0, 1);
+        }
+        let row = column(wrap, 0, z);
+        for r in runs.into_iter().filter(|r| !r.is_empty()) {
+            emit(row + r.start as usize..row + r.end as usize);
+        }
+    }
 }
 
 fn stock_cover(flora: &Flora, cell: &crate::groundcover::FieldCell, stock: &crate::groundcover::CoverStock, face: f64) -> f64 {
@@ -283,6 +429,26 @@ mod tests {
     use super::*;
     use crate::{Command, FloraConfig, Species};
     use cubarium_voxel::{Command as WorldCommand, DT, Material, World};
+
+    #[test]
+    fn disc_rows_match_the_ordered_column_walk() {
+        let mut walked = Vec::new();
+        let mut rows = Vec::new();
+        for wrap in [Wrap::ring(8, 7), Wrap::torus(7, 8)] {
+            for x in 0..wrap.width {
+                for z in 0..wrap.depth {
+                    let site = Site { x, y: 0, z };
+                    for radius in [1.0, 2.0f64.sqrt().next_down(), 2.0f64.sqrt(), 2.25, 4.0, 5.5, f64::INFINITY] {
+                        walked.clear();
+                        rows.clear();
+                        disc_columns(wrap, site, radius, &mut walked);
+                        disc_rows(wrap, site, radius, |r| rows.extend(r));
+                        assert_eq!(rows, walked, "{wrap:?}, {site:?}, radius={radius}");
+                    }
+                }
+            }
+        }
+    }
 
     // One square metre, subdivided into 1 or 4 soil columns. Every bloomcrown
     // spans it; the soil and the air multipliers both equal one.

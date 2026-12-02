@@ -109,17 +109,24 @@ impl Reach {
     }
 
     pub fn column(&self, col: Option<usize>) -> impl ExactSizeIterator<Item = u32> + '_ {
+        self.dense_ranks(col.map_or(&[], |i| self.column_slots(i)))
+    }
+
+    /// Stable slots may be deduplicated across columns before resolving their ranks.
+    pub(super) fn column_slots(&self, col: usize) -> &[u32] {
+        &self.columns[col]
+    }
+
+    pub(super) fn dense_ranks<'a>(&'a self, slots: &'a [u32]) -> impl ExactSizeIterator<Item = u32> + 'a {
         let (mut last_x, mut base) = (u32::MAX, 0);
-        col.map_or(&[][..], |i| self.columns[i].as_slice())
-            .iter()
-            .map(move |&slot| {
-                let (x, offset) = self.positions[slot as usize];
-                if last_x != x {
-                    last_x = x;
-                    base = self.base(x as usize);
-                }
-                base + offset
-            })
+        slots.iter().map(move |&slot| {
+            let (x, offset) = self.positions[slot as usize];
+            if last_x != x {
+                last_x = x;
+                base = self.base(x as usize);
+            }
+            base + offset
+        })
     }
 
     fn key(&self, slot: u32) -> (Site, FaceLayer) {
