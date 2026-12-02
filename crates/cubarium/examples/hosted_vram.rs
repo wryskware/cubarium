@@ -755,6 +755,9 @@ fn main() -> Result<()> {
         let cam = live.host.free_shown_camera().context("no shown camera")?;
         live.host.with_frozen_free_frame(|gpu,renderer,core,look| {
             let view = cam.view(size);
+            core.set_fine_clock(0.);
+            core.set_presentation_seconds(Some(0.));
+            core.reset_history();
             core.set_counting(gpu,false);
             core.render(gpu,renderer,&view,look,size)?;
             let before = core.hardware_sun_drawn();

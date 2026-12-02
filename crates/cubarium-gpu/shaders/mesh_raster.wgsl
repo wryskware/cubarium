@@ -136,8 +136,10 @@ fn mrGlyphCell(c: vec3<i32>) -> bool {
 @group(3) @binding(2) var<storage, read> vineCopies: array<vec4<i32>>;
 
 fn vineSide(px: vec2<f32>, flags: i32) -> u32 {
-    let p = vec2<u32>(px);
-    let threshold = ((p.x * 73u + p.y * 151u) ^ ((p.x ^ p.y) * 13u)) & 255u;
+    // The existing fine pass's complementary 4x4 Bayer shares, in 1/256 units.
+    let p = vec2<u32>(px) & vec2u(3u);
+    let order = array(0u,8u,2u,10u,12u,4u,14u,6u,3u,11u,1u,9u,15u,7u,13u,5u);
+    let threshold = order[p.y * 4u + p.x] * 16u + 8u;
     return select(0u, 1u, threshold < u32(flags >> 2));
 }
 fn vineReplaces(c: vec3<i32>, px: vec2<f32>) -> bool {
