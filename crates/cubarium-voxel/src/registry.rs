@@ -1743,7 +1743,7 @@ mod shade_cap_tests {
             one_light_full_px: 0.75,
             one_light_anchor: OneLightAnchor::Texel,
             figure_sun_per_cube: true,
-            sun_shadows: SunShadows::default(),
+            sun_shadows: SunShadows::Traced,
             shadow_growth_steps: 7,
             shadow_index_pages_per_frame: 72,
             shadow_tile_texels: 64,
@@ -1760,10 +1760,14 @@ mod shade_cap_tests {
         let table = shade_cap();
         table.check(&copy).unwrap();
         let dump = table.dump(&copy).unwrap();
-        assert_eq!(dump.len(), 13);
+        assert_eq!(dump.len(), 14);
         assert!(dump.iter().any(|d| d.path == "light.shadow_hold_tiles" && d.value == "false"));
+        assert!(dump.iter().any(|d| d.path == "light.sun_shadows" && d.value == "\"traced\""));
         let defaults: ShadeCapConfig = from_value(to_value(&toml::Table::new()).unwrap()).unwrap();
+        table.check(&defaults).unwrap();
         assert!(defaults.shadow_hold_tiles);
+        assert_eq!(defaults.sun_shadows, SunShadows::Map);
+        assert!(toml::from_str::<ShadeCapConfig>("sun_shadows = \"other\"").is_err());
         for (key,value) in [("shadow_growth_steps","7"),("shadow_index_pages_per_frame","72"),
             ("shadow_tile_texels","64"),("shadow_tiles_per_frame","5"),("shadow_drift_texels","2.5"),
             ("shadow_ground_mask","4")] {
