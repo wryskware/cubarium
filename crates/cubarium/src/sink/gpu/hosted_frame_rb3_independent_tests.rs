@@ -345,6 +345,7 @@ fn rb3_gpu_paused_whole_request_wakes_and_installs_without_a_snapshot() {
                 frame: HostedFrame::default(),
                 cam: camera(),
                 size: SIZE,
+                look: mesh_look(),
             },
         )
         .unwrap();

@@ -1205,6 +1205,7 @@ struct FreeMeta {
     frame: HostedFrame,
     cam: CoreCamera,
     size: (u32, u32),
+    look: CoreLook,
 }
 
 /// The renderer for one world, and its read-back ring. The ring is declared first so it
@@ -1223,15 +1224,16 @@ struct SinkState {
     ready: bool,
     /// The content version last submitted.
     drawn_version: Option<u64>,
-    /// The free camera's last frame (camera, size, look, content version), the content
-    /// version last uploaded for it, and the cursor last handled (`Some(pointer)`: its pick
-    /// taken, or "no pick" published for a pointer cleared or off the picture; `None`: not
-    /// yet handled).
+    /// The key of a current free draw. Pending work can invalidate it while a completed
+    /// frame of this world still exists.
     free_drawn: Option<(CoreCamera, (u32, u32), CoreLook, u64, u64, (bool, crate::voxel::FineDetail, crate::voxel::FineAnimalDraw, u64), (Option<u64>, Option<FigureMotion>))>,
+    /// The look handed over with the latest completed free frame of this world.
+    last_free_look: Option<CoreLook>,
     plan_revision: u64,
     /// MODELS-WORLD: the standing buildings' revision last handed to the sink.
     standing_seen: u64,
     free_uploaded: Option<u64>,
+    /// The cursor last handled (`Some(pointer)`, with or without a hit).
     free_picked: Option<Option<(u32, u32, f32)>>,
     /// The free camera's frames in flight (APP-FRAME).
     free_flight: FreeFlight<FreeMeta>,
@@ -1486,6 +1488,7 @@ impl Shared {
             ready,
             drawn_version: None,
             free_drawn: None,
+            last_free_look: None,
             plan_revision: 0,
             standing_seen: 0,
             free_uploaded: None,
@@ -2062,6 +2065,7 @@ impl Shared {
         } else if st.free_flight.in_flight() > 0 {
             st.sink.free_drop(&mut st.free_flight)?;
         }
+        st.last_free_look = None;
         if st.free_drawn.take().is_some() {
             st.free_flight.forget_uploads();
             st.free_uploaded = None;
@@ -2335,6 +2339,7 @@ impl Shared {
             if let Ok(mut s) = self.free_shown.lock() {
                 *s = Some((meta.cam, meta.size));
             }
+            st.last_free_look = Some(meta.look);
             if meta.frame.lighting_ready && self.unlit.load(Ordering::Relaxed) {
                 self.unlit.store(false, Ordering::SeqCst);
             }
@@ -2526,6 +2531,7 @@ impl Shared {
                 },
                 cam,
                 size,
+                look: fs.look,
             };
             st.free_flight.set_probe(probe);
             let bytes_before = st.sink.renderer.upload_totals().0;
@@ -3744,7 +3750,7 @@ impl Hosted {
         let mut guard = self.shared.sink.lock().map_err(|_| anyhow::anyhow!("presenter lock poisoned"))?;
         let st = guard.as_mut().context("no installed world")?;
         self.shared.free_deliver(st, true, &mut Vec::new())?;
-        let look = st.free_drawn.as_ref().context("no free frame")?.2;
+        let look = st.last_free_look.context("no free frame")?;
         let sink = &mut st.sink;
         let core = &mut sink.core.as_mut().context("no free render core")?.0;
         let result = draw(&sink.gpu, &sink.renderer, core, look);
@@ -3779,7 +3785,7 @@ impl Hosted {
         use cubarium_gpu::wgpu_backend::render_core::SunPath;
         let mut guard = self.shared.sink.lock().map_err(|_| anyhow::anyhow!("renderer lock poisoned"))?;
         let st = guard.as_mut().ok_or_else(|| anyhow::anyhow!("no installed renderer"))?;
-        let (_, _, mut look, ..) = st.free_drawn.ok_or_else(|| anyhow::anyhow!("no completed free view"))?;
+        let mut look = st.last_free_look.context("no completed free view")?;
         let sink = &mut st.sink;
         let feed = sink.feed_world.as_ref().ok_or_else(|| anyhow::anyhow!("no plant feed"))?.shadow_feed();
         let (core,_) = sink.core.as_mut().ok_or_else(|| anyhow::anyhow!("no render core"))?;

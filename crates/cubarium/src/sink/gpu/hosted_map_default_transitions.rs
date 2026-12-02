@@ -155,6 +155,29 @@ fn paused_default_resize_and_double_switch_match_fresh_pictures() {
 }
 
 #[test]
+fn a_frozen_capture_keeps_the_delivered_look_while_a_redraw_is_pending() {
+    let _queues = preview_queues();
+    let h = paused();
+    let world = wall(Topology::Ring, 4);
+    let mut state = install(&h, &world);
+    let frame = step(&h, &mut state).expect("the installed world drew a free frame");
+    assert_eq!(frame.capture_view.unwrap().1, sun(Map));
+    *h.shared.sink.lock().unwrap() = Some(state);
+
+    h.set_sun_shadows(Traced);
+    // A frozen draw invalidates the presenter's redraw key. Until the presenter
+    // submits again, another capture still uses the free frame that was delivered.
+    for _ in 0..2 {
+        let drawn = h.with_frozen_free_frame(|_, _, _, look| Ok(look.sun)).unwrap();
+        assert_eq!(drawn, sun(Map));
+    }
+
+    let replacement = install(&h, &wall(Topology::Ring, 8));
+    *h.shared.sink.lock().unwrap() = Some(replacement);
+    assert!(h.with_frozen_free_frame(|_, _, _, _| Ok(())).is_err());
+}
+
+#[test]
 fn loaded_world_and_editor_map_keep_the_viewers_choice() {
     use cubarium_session::store::{META_FILE, load_save, save_whole};
     let _queues = preview_queues();
