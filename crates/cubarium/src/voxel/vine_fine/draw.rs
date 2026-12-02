@@ -252,13 +252,22 @@ impl Presenter {
                             }
                         }
                     }
-                    // Keep the available half of a fade while its partner is being baked.
-                    for k in &keys {
-                        if self.ready.contains_key(k) && kept.insert(*k) {
-                            bytes += self.costs[k] as u64 * 8;
-                        }
-                    }
                     self.counts.waiting += 1;
+                    if let Some((next, _)) = b {
+                        // Hold the current level until both sides can draw. Restart the
+                        // transition on the first frame with its destination resident.
+                        let available = if a == WORLD || self.ready.contains_key(&key(a)) {
+                            a
+                        } else if self.ready.contains_key(&key(next)) {
+                            next
+                        } else {
+                            WORLD
+                        };
+                        self.book.insert((v.brick, v.lap), LodState::new(f32::from(available), 4));
+                        a = available;
+                        b = None;
+                        continue;
+                    }
                     self.counts.copies_by_level[3] += 1;
                     break;
                 }
@@ -344,6 +353,24 @@ mod tests {
             assert_eq!((p.counts.submitted_quads, p.counts.resident_bytes), (2, 16));
             assert_eq!(p.ready.len(), 1);
         }
+    }
+
+    #[test]
+    fn an_unbuilt_level_does_not_hide_the_current_mesh_during_a_fade() {
+        let source = Arc::new(empty_source(Config::default()));
+        let mut p = Presenter::default();
+        let outgoing = ([0; 3], 1, 0);
+        let arriving = ([0; 3], 1, 1);
+        p.queued.insert(arriving);
+        p.ready.insert(outgoing, Arc::new(vec![[0; 2]; 4]));
+        p.costs.insert(outgoing, 4);
+        let draws = p.admit(&source, vec![copy(0, Some((1, 0.5)))], 4, 32);
+        assert_eq!(draws.len(), 1);
+        assert_eq!(draws[0].layers[0].as_ref().unwrap().len(), 4);
+        assert!(draws[0].layers[1].is_none());
+        assert_eq!(p.counts.waiting, 1);
+        assert_eq!((p.counts.submitted_quads, p.counts.resident_bytes), (4, 32));
+        assert_eq!(p.book[&([0; 3], (0, 0))].level(), 0);
     }
 
     #[test]
