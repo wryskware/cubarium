@@ -785,10 +785,17 @@ fn rows() -> Vec<Row> {
             row.under(&format!("{at}.core"))
         }));
         rows.extend(founder_rows().into_iter().map(|row| {
-            let row = if f == Founder::Seedporter && row.path == "grooming.groom_s" {
-                row.retired(&[10.0])
-            } else {
-                row
+            let row = match (f, row.path.as_str()) {
+                (Founder::Seedporter, "grooming.groom_s") => row.retired(&[10.0]),
+                (Founder::Seedporter, "nursing.nurse_rate_per_s") => row.retired(&[2e-4]),
+                (Founder::Chorister, "pack.provision_rate_per_s") => row.retired(&[0.01, 1.6e-4]),
+                (Founder::Chorister, "gut.mass_exponent") => row.retired(&[0.75]),
+                (Founder::Chorister, "yield_by_food.*") => row.retired_at(&["carrion"], &[0.5, 0.6]),
+                (Founder::Blind | Founder::Colony, "yield_by_food.*") => row.retired_at(&["carrion"], &[0.5]),
+                (Founder::Seedporter, "yield_by_food.*") => row
+                    .retired_at(&["carrion"], &[0.5])
+                    .retired_at(&["larva"], &[0.5]),
+                _ => row,
             };
             row.under(&at)
         }));
@@ -1051,8 +1058,9 @@ fn knob_rows() -> Vec<Row> {
         p("egg_footfall_max", "distinct prey", nonneg, "highest footfall threshold a dormant egg draws").search(4.0, 20.0),
         p("egg_viability_median_s", "s", pos, "median viability of a dormant egg").search(3600.0, 172800.0).log(),
         p("egg_viability_spread", "factor", Range::at_least(1.0), "the viability draw's multiplicative spread each way").search(1.0, 4.0),
-        p("wound_heal_per_s", "wound/s", nonneg, "the rate a wound heals; CARE-COSTS (Wrysk 2026-11-02): a half wound closes in 1.5 game days, 0.5 / 10,800 s").search(1e-6, 1e-2).log().prov("decision"),
-        p("heal_cost", "organic per wound per body", nonneg, "organic matter a unit of wound costs to heal, per unit of body; CARE-COSTS: +30 % of the Veilhound's awake upkeep at full speed (injury raises metabolism 10-50 %), a half wound 3.6 % of a body").search(0.0, 1.0).prov("derived"),
+        p("wound_heal_per_s", "wound/s", nonneg, "the rate a wound heals; CARE-COSTS (Wrysk 2026-11-02): a half wound closes in 1.5 game days, 0.5 / 10,800 s").search(1e-6, 1e-2).log().prov("decision")
+            .retired(&[0.5 / 1800.0, 0.00045544584368506117]),
+        p("heal_cost", "organic per wound per body", nonneg, "organic matter a unit of wound costs to heal, per unit of body; CARE-COSTS: +30 % of the Veilhound's awake upkeep at full speed (injury raises metabolism 10-50 %), a half wound 3.6 % of a body").search(0.0, 1.0).prov("derived").retired(&[1.0]),
         p("heal_reserve_floor", "fraction", fraction, "CARE-COSTS: a body heals only from reserve above this fraction of its reserve cap, like nursing's floor (0: down to empty)").prov("decision"),
         // Pre-C dormant respiration in bare worlds and in the shipped terraria.
         p("egg_upkeep_per_s", "per s", nonneg, "what a dormant egg respires per unit of its own organic matter")
