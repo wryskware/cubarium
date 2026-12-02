@@ -123,7 +123,13 @@ pub struct Live {
 impl Live {
     /// The app's renderer on presentation config `config` (relative asset paths from
     /// `root`), drawing `size` pictures through the core alone, and a session that installs
-    /// `world` and pauses it before its first tick (it runs at the slowest speed until then).
+    /// `world` paused at its own tick. FRAME-REPRO: installed paused, not paused by a
+    /// `p on` sent after the install: until that line reached the loop the presenter's frame
+    /// clock ran on from the tick at the slowest speed, so a capture of the installed tick
+    /// drew it at whatever fraction past it the frames drawn meanwhile had reached (0, 0.64,
+    /// 0.65 and 0.75 of a tick in four runs of World 5; the clock never runs back), and what
+    /// moves on the frame clock differed from run to run (plant surfaces by a hair in depth,
+    /// their colours and the light on the terrain by up to 80 levels a channel).
     pub fn open(config: &Path, root: &Path, size: (u32, u32), world: World, flora: Flora, fauna: Fauna, warm: bool) -> Result<Live> {
         // The app's device: ray queries where the adapter has them (a build with `rtx`).
         cubarium_gpu::wgpu_backend::allow_ray_queries(cfg!(feature = "rtx"));
@@ -135,7 +141,7 @@ impl Live {
         host.set_core_only(true);
         host.free_set_size(size);
         host.free_set_locked(false);
-        let session = Session::new(SessionOptions { speed: cubarium_session::MIN_SPEED, ..SessionOptions::default() });
+        let session = Session::new(SessionOptions { speed: cubarium_session::MIN_SPEED, paused: true, ..SessionOptions::default() });
         let tap = Arc::new(Mutex::new(Tapped::default()));
         session.set_hook(Some(Box::new(Tap { inner: host.hook(), state: tap.clone() })));
         session.install(Prepared { world, flora, fauna, label: "hosted capture".into(), exec: SimParams::default() });

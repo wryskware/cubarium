@@ -69,6 +69,12 @@ pub struct SessionOptions {
     pub cadence: Cadence,
     /// The speed a session's first world starts at; later worlds keep the current one.
     pub speed: f64,
+    /// FRAME-REPRO: whether the session's first world starts paused (later worlds keep the
+    /// current state). Its install then tells the loop hook it is paused, so a presenter's
+    /// frame clock holds at the installed tick from the first frame: a capture of a frozen
+    /// world draws that tick, not a fraction past it that depends on how many frames came
+    /// before a `p on` reached the loop.
+    pub paused: bool,
     /// Life events held for [`Session::take_events`] before the oldest are dropped.
     pub max_events: usize,
     /// Terrain draws a candidate makes before it reports that none could take the
@@ -95,6 +101,7 @@ impl Default for SessionOptions {
             feed_config: FeedConfig::default(),
             cadence: Cadence::default(),
             speed: 1.0,
+            paused: false,
             max_events: 4096,
             terrain_tries: TERRAIN_TRIES,
             placement_tries: cubarium_voxel_sim::found::PLACEMENT_TRIES,
@@ -1869,6 +1876,7 @@ impl ToSim {
 impl Loop {
     fn new(options: SessionOptions, out: Sender<ToReader>, shared: Arc<Shared>) -> Loop {
         let speed = options.speed.clamp(MIN_SPEED, MAX_SPEED);
+        let paused = options.paused;
         Loop {
             options,
             out,
@@ -1876,7 +1884,7 @@ impl Loop {
             run: None,
             generation: 0,
             speed,
-            paused: false,
+            paused,
             writer: None,
             writing: Arc::new(AtomicBool::new(false)),
             next: Instant::now(),
