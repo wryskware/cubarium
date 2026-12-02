@@ -80,16 +80,24 @@ fn perspective_drag_recovers_from_the_horizon() {
 #[test]
 fn orthographic_drag_keeps_the_grabbed_point_in_the_depth_range() {
     let point = [0.0, 12.0, 0.0];
-    let mut camera = CoreCamera::orthographic(point, 0.0, PITCH_MIN, ZOOM_MAX);
     let press = [400.0, 300.0];
     let cursor = [400.0, 330.0];
-    assert_pixel(&camera, point, press);
-    assert!(camera.hold_under(point, cursor, SIZE));
-    assert_pixel(&camera, point, cursor);
-    let projected = camera.view(SIZE).project(point, SIZE).unwrap();
-    assert!(
-        (0.0..=1.0).contains(&projected[2]),
-        "width 800, height 600, zoom {ZOOM_MAX}, pitch {PITCH_MIN}: {point:?}, {press:?} -> {cursor:?}, clip depth {}",
-        projected[2]
-    );
+    // A locked 256 x 48 ring at a fixed-view scale of 2 px and rise of 1 px.
+    // Locked::zoom_max caps height at width / aspect, and from above at the depth too.
+    let side_pitch = 1.0_f32.atan2(2.0).to_degrees();
+    let side_cap = 256.0 * SIZE.1 as f32 / SIZE.0 as f32;
+    for (pitch, cap) in [(side_pitch, side_cap), (PITCH_MAX, side_cap.min(48.0))] {
+        for zoom in [ZOOM_MIN, cap] {
+            let mut camera = CoreCamera::orthographic(point, 0.0, pitch, zoom);
+            assert_pixel(&camera, point, press);
+            assert!(camera.hold_under(point, cursor, SIZE));
+            assert_pixel(&camera, point, cursor);
+            let projected = camera.view(SIZE).project(point, SIZE).unwrap();
+            assert!(
+                (0.0..=1.0).contains(&projected[2]),
+                "{SIZE:?}, zoom {zoom}, pitch {pitch}: {point:?}, {press:?} -> {cursor:?}, clip depth {}",
+                projected[2]
+            );
+        }
+    }
 }
