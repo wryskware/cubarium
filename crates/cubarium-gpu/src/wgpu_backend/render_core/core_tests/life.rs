@@ -499,7 +499,7 @@ fn vine_figure_occlusion(base: CoreLook) {
         if mesh {
             let n = core.work_counts(&rig.gpu).unwrap();
             assert!(n.vine_pixels > 0);
-            assert_eq!(n.vine_steps, 0, "terrain did a figure-only walk");
+            assert_eq!(n.vine_walks, 0, "terrain did a figure-only walk");
         }
         let stats = core.fine_stats().unwrap();
         assert_eq!((stats.instances, stats.live), (1, u32::from(draw == FineStyle::Live)));

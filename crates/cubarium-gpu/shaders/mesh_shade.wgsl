@@ -217,6 +217,7 @@ const MS_N_VINE_STEPS = 23u;
 const MS_N_WALK_READS = 24u;
 const MS_N_MAP_READS = 25u;
 const MS_N_SUN_STEPS = 26u;
+const MS_N_VINE_WALKS = 27u;
 
 fn msTally(i: u32, k: u32) {
     if (msCount.on != 0u && k != 0u) { atomicAdd(&msCount.n[i], k); }
@@ -597,9 +598,10 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
                 figureDepth = -SKY_DEPTH;
             } else if (!MS_SKIP_VINE_DEPTH) {
                 figureDepth = rcBehindVine(vec2<f32>(p) + 0.5);
+                msTally(MS_N_VINE_WALKS, 1u);
+                if (RC_COUNT_SHADE_READS) { msTally(MS_N_VINE_STEPS, RC_STEPS); }
             }
             msTally(MS_N_VINES, 1u);
-            msTally(MS_N_VINE_STEPS, RC_STEPS);
         }
         stamped = h.kind != KIND_TERRAIN;
         key = g.keys[g.best];

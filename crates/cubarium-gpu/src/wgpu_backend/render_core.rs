@@ -611,9 +611,10 @@ pub struct WorkCounts {
     pub one_light_blend: u32,
     /// ONE-LIGHT-4: pixels under one light whose shadow-edge exchange changed them (`shadeMix`).
     pub one_light_mixed: u32,
-    /// Mesh main pass: vine pixels and figure-depth walk steps. The detailed read study
-    /// also counts brick/voxel texture loads, packed map height reads and sun march steps.
+    /// Mesh main pass: vine pixels and figure-depth walks. The detailed study also counts
+    /// walk steps, brick/voxel texture loads, packed map height reads and sun march steps.
     pub vine_pixels: u32,
+    pub vine_walks: u32,
     pub vine_steps: u32,
     pub vine_walk_reads: u32,
     pub terrain_map_reads: u32,
@@ -2387,6 +2388,7 @@ impl RenderCore {
             one_light_blend: m[20],
             one_light_mixed: m[21],
             vine_pixels: m[22],
+            vine_walks: m[27],
             vine_steps: m[23],
             vine_walk_reads: m[24],
             terrain_map_reads: m[25],
