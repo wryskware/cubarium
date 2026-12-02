@@ -219,8 +219,11 @@ fn far_blocks_feed_the_same_figure_occluder_as_cells() {
     let cells = shot(&mut audit, &view, None);
     let pixel = picks(&cells).iter().position(|pick| *pick == Some(0)).expect("visible cell");
     let occluder_at = |audit: &Audit| {
-        let depth = read_raw(&audit.rig.gpu, audit.core.life.plant_figure_occluder(), 8);
-        f32::from_le_bytes(depth[8 * pixel..8 * pixel + 4].try_into().unwrap())
+        let texture = audit.core.life.plant_figure_occluder();
+        let stride = texture.format().block_copy_size(None).unwrap();
+        let depth = read_raw(&audit.rig.gpu, texture, stride);
+        let at = pixel * stride as usize;
+        f32::from_le_bytes(depth[at..at + 4].try_into().unwrap())
     };
     let cell_depth = occluder_at(&audit);
     let blocks = shot(&mut audit, &view, Some(settings));
