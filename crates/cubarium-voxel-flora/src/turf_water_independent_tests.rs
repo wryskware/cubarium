@@ -54,7 +54,7 @@ fn config() -> FloraConfig {
         let sc = fc.species_mut(species);
         sc.transpiration_m_per_s = RATE;
         sc.wood_max = 1.0;
-        sc.alpha = 1.0;
+        sc.alpha = if species == TURF { 1.0 } else { 5.0 };
         sc.rooting_depth = 1;
         sc.rooting_radius = 0;
         sc.foliage_kg_per_unit = 0.25;
@@ -68,7 +68,12 @@ fn config() -> FloraConfig {
         sc.profile = SpeciesConfig::one_stage(vec![SpeciesConfig::foliage_layer(
             [0.0, 1.0], 1.0, 1.0, 0.5,
         )]);
-        sc.crown_radius_m = 0.125;
+        sc.crown_radius_m = [0.125; 2];
+        sc.maintenance = 0.0;
+        sc.senescence = 0.0;
+        sc.foliage_rate = 0.0;
+        sc.wood_rate = 0.0;
+        sc.propagule_rate = 0.0;
     }
     fc
 }
@@ -182,7 +187,7 @@ fn closed_crown_shares_with_turf_across_ring_and_torus_seams() {
         let mut fc = config();
         fc.groundcover_field = true;
         // Radius 1.5 includes the four diagonals: these crowns each cover nine columns.
-        fc.bloomcrown.crown_radius_m = 1.5;
+        fc.bloomcrown.crown_radius_m = [1.5; 2];
         let mut flora = Flora::new(fc);
         plant(&mut flora, &world, 0, tree_z, TREE, 9.0);
         seed(&mut flora, &world, 3, turf_z, TURF);
@@ -203,7 +208,7 @@ fn zero_rate_and_cured_neighbours_do_not_reduce_the_green_share() {
             let mut world = plot(3, 3, 1.0, Topology::Ring, 0.75, true);
             let mut fc = config();
             fc.groundcover_field = field;
-            fc.bloomcrown.crown_radius_m = 1.5;
+            fc.bloomcrown.crown_radius_m = [1.5; 2];
             fc.springturf.cure_after_s = DT;
             fc.springturf.cure_resume_water = 0.9;
             if !cured {
@@ -307,9 +312,7 @@ fn crossing_a_slice_boundary_preserves_each_crowns_share() {
         fc.plant_slice_tile = tile;
         for species in [TREE, OTHER] {
             let sc = fc.species_mut(species);
-            sc.crown_radius_m = 1.5;
-            // Leave room for both fixture crowns' full leaf stocks.
-            sc.alpha = 5.0;
+            sc.crown_radius_m = [1.5; 2];
         }
         let mut flora = Flora::new(fc);
         plant(&mut flora, &world, 2, 1, TREE, 9.0);
@@ -336,5 +339,47 @@ fn crossing_a_slice_boundary_preserves_each_crowns_share() {
         near(stand_receipt(&flora, 2, 1), 2.0 * PULSE * areas[0], "first crown receipt");
         near(stand_receipt(&flora, 3, 1), 2.0 * PULSE * areas[1], "second crown receipt");
         near(world.view().ledger.transpiration_out - before, 2.0 * PULSE * 10.5, "one full period");
+    }
+}
+
+#[test]
+fn a_vine_drinks_its_configured_volume_per_full_face() {
+    use cubarium_voxel::{Face, FaceDir};
+    use super::VineSeed;
+
+    for (voxel_m, faces) in [(1.0, 1), (0.5, 3)] {
+        for seep_drinker in [false, true] {
+            let mut world = plot(4, 1, voxel_m, Topology::Ring, 1.0, true);
+            for y in 2..=4 {
+                world.apply(WorldCommand::SetMaterial { x: 2, y, z: 0, material: Material::Rock });
+            }
+            let mut fc = config();
+            let vine = &mut fc.latticevine;
+            vine.rooting_depth = 1;
+            vine.rooting_radius = 0;
+            vine.transpiration_m3_per_s = RATE;
+            vine.wilt_water = 0.0;
+            vine.full_water = 0.5;
+            vine.seep_drinker = seep_drinker;
+            vine.spread_cost = 1e12;
+            vine.sister_cost = 1e12;
+            vine.spur_reserve_min = 1e12;
+            let mut flora = Flora::new(fc);
+            let wall = |y| Face::new(2, y, 0, FaceDir::NegX);
+            let id = flora.seed_vine(&world, VineSeed {
+                root: at(1, 0), first: wall(2), reserve: 1.0, lineage: None,
+            }).expect("wall face at the foot");
+            for y in 3..=faces + 1 {
+                assert!(flora.cover_face(&world, id, wall(y), 1.0));
+            }
+            let before = world.pore_m3();
+            flora.step(&mut world);
+            // The configured knob is m³/s per full face. One face draws RATE·DT,
+            // three draw 3·RATE·DT even when those faces have smaller area.
+            let want = f64::from(faces) * PULSE;
+            near(flora.view().cover.vine(id).unwrap().drank_m3, want, "vine receipt");
+            near(before - world.pore_m3(), want, "soil lost to vine");
+            near(world.atmosphere_m3(), want, "vine water reached the air");
+        }
     }
 }
