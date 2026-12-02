@@ -206,6 +206,12 @@ fn a_still_pointer_picks_what_the_world_puts_under_it() {
     let cell = (22u32, 1u32, 8u32);
     let top = [cell.0 as f32 + 0.5, cell.1 as f32 + 1.0, cell.2 as f32 + 0.5];
     host.free_set_focus(top);
+    // The focus projects onto the picture's exact middle, a pixel corner: from far off, the
+    // pixel beside that corner also shows the next cell. Come close enough that the cell is
+    // several pixels deep, whatever distance the view opened at (CAM-ZOOM moved it).
+    if let Some(c) = host.free_camera() {
+        host.free_zoom(12.0 / c.zoom);
+    }
     let px = aim(&host, top, "the bare floor cell on screen");
     host.free_set_pointer(Some(px), 0.0);
     let floor = pick_at(&host, px, Duration::from_secs(30), "the pick of the bare floor", |p| p.hit.is_some() && p.animal.is_none());
