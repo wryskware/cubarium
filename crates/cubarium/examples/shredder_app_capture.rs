@@ -3,7 +3,7 @@
 //! Built with `--features rtx` (the app's hardware sun where the device has ray queries).
 //!
 //! ```text
-//! shredder_app_capture speeds|film|close|cost|smoke|size|poses|taa-walk|taa-rain OUT --config TOML [--root DIR] [--size WxHxD] [--shredders N] [--species S --count N --name NAME --warm S --pool S --before-models DIR --fine-off --models DIR]
+//! shredder_app_capture speeds|film|close|cost|smoke|size|poses|taa-walk|taa-rain|saved-walk OUT --config TOML [--root DIR] [--save DIR --cameras JSON] [--size WxHxD] [--shredders N] [--species S --count N --name NAME --warm S --pool S --before-models DIR --fine-off --models DIR]
 //! ```
 //!
 //! The fixture: the config's world founded at a small size (seed 53, 11:00), the flattest dry
@@ -1128,12 +1128,94 @@ fn temporal_walk(cfg: &VoxelConfig, run: &mut Run, n: usize, resolve: &str, rain
     Ok(())
 }
 
+// Deterministic 60 Hz replay of a saved herd at a fixed camera. All arms advance the
+// same saved world, including its controllers, at its ordinary tick rate.
+fn saved_walk(cfg: &VoxelConfig, save: &Path, cameras: &Path, run: &mut Run) -> Result<()> {
+    #[derive(serde::Deserialize)]
+    struct Pose { focus: [f32; 3], yaw: f32, pitch: f32, fov: f32, zoom: f32 }
+    let poses: BTreeMap<String, Pose> = serde_json::from_slice(&std::fs::read(cameras)?)?;
+    let pose = poses.get("mid").context("missing mid camera")?;
+    let size = (1920, 1080);
+    let view = CoreCamera::perspective(pose.focus, pose.yaw, pose.pitch, pose.fov, pose.zoom).view(size);
+    let mut saved = cubarium_session::store::load_save(save)?;
+    cubarium_voxel_sim::habitat::reinstall_heuristics(&mut saved.fauna);
+    let sim = Sim::ambient(saved.world, saved.flora, saved.fauna, cfg.sim.sim_config());
+    let start = sim.world().tick();
+    let mut f = Fixture {
+        sim, centre: [pose.focus[0] as f64, pose.focus[2] as f64], ground: pose.focus[1] as u32,
+        shredders: vec![], grazers: vec![], subjects: vec![],
+    };
+    let mut sink = new_sink(cfg, &f)?;
+    let mut look = free_cam::app_look();
+    cfg.light.apply_temporal(&mut look);
+    let initial = f.sim.fauna().view().animals.to_vec();
+    stage(&mut sink, &f, &initial, start)?;
+    sink.set_fine_enabled(true);
+    let film0 = Instant::now();
+    sink.set_presenter_clock(Some(film0));
+    sink.set_clock(start, 0.);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    sink.free_frame(&view, look, size, true)?;
+    while !sink.free_core_state().is_some_and(|s| s.0) || sink.fine_stats().is_none() {
+        ensure!(Instant::now() < deadline, "saved walk needs the hardware sun and fine models");
+        sink.free_frame(&view, look, size, false)?;
+    }
+    look.camera_epoch += 1;
+    for _ in 0..2 * look.temporal.context("saved-walk requires temporal resolve")?.phases() {
+        sink.free_frame(&view, look, size, false)?;
+    }
+    let mut pipe = Pipe::new(&run.out.join("walk.mkv"), size)?;
+    let mut tick = start;
+    let mut candidates = BTreeMap::new();
+    let mut best = (0., 0, [0.; 2], [0.; 2]);
+    for i in 0..120 {
+        let t = f64::from(i) / f64::from(FPS);
+        let next = start + (t * HZ).floor() as u64;
+        let upload = next != tick;
+        if upload {
+            f.sim.step();
+            tick = f.sim.world().tick();
+            ensure!(tick == next, "tick {tick}, expected {next}");
+            stage(&mut sink, &f, f.sim.fauna().view().animals, tick)?;
+        }
+        sink.set_presenter_clock(Some(film0 + Duration::from_secs_f64(t)));
+        sink.set_clock(tick, (t * HZ).fract());
+        let frame = sink.free_frame(&view, look, size, upload)?;
+        if i % 20 == 0 || i == 119 {
+            let picks = sink.figure_pick();
+            let animals = f.sim.fauna().view().animals;
+            for figure in &picks.figures {
+                let Some(animal) = animals.iter().find(|a| a.id == figure.id) else { continue };
+                if !matches!(animal.founder, Some(Founder::Blind | Founder::Browser)) { continue; }
+                let Some([x,y,_]) = view.project(figure.pos, size) else { continue };
+                if x < 12. || y < 12. || x >= size.0 as f32 - 12. || y >= size.1 as f32 - 12. { continue; }
+                let shown = [-4, 0, 4].into_iter().any(|dy| [-4, 0, 4].into_iter().any(|dx| {
+                    sink.free_surface_at((x as i32 + dx) as u32, (y as i32 + dy) as u32)
+                        .ok().flatten().and_then(|h| h.figure())
+                        .and_then(|k| picks.figures.get(k).map(|f| f.id)) == Some(figure.id)
+                }));
+                if shown {
+                    let (start, walked) = candidates.entry(figure.id).or_insert(([x,y], false));
+                    *walked |= animal.state == State::Walking;
+                    let distance = (x-start[0]).hypot(y-start[1]);
+                    if *walked && distance > best.0 { best = (distance, figure.id, *start, [x,y]); }
+                }
+            }
+        }
+        pipe.put(&frame.rgba)?;
+    }
+    pipe.finish()?;
+    run.note(format!("saved walk from tick {start} through {tick}: visible animal {} moves {:.1} px from {:?} to {:?}", best.1, best.0, best.2, best.3));
+    ensure!(best.0 > 2., "no verified walking animal in view");
+    Ok(())
+}
+
 fn main() -> Result<()> {
     // Stops the background pipeline builds and lets the shared device go before the process
     // exits (without it the driver was still compiling at exit: SIGSEGV / double free).
     let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let argv: Vec<String> = std::env::args().skip(1).collect();
-    let usage = "shredder_app_capture speeds|film|close|cost|smoke|size|poses|taa-walk|taa-rain OUT --config TOML [--root DIR] [--size WxHxD] [--shredders N] [--species S --count N --name NAME --warm S --pool S --before-models DIR --fine-off --models DIR --stills]";
+    let usage = "shredder_app_capture speeds|film|close|cost|smoke|size|poses|taa-walk|taa-rain|saved-walk OUT --config TOML [--root DIR] [--save DIR --cameras JSON] [--size WxHxD] [--shredders N] [--species S --count N --name NAME --warm S --pool S --before-models DIR --fine-off --models DIR --stills]";
     let mode = argv.first().context(usage)?.clone();
     let out = PathBuf::from(argv.get(1).context(usage)?);
     let flag = |k: &str| argv.iter().position(|x| x == k).and_then(|i| argv.get(i + 1)).cloned();
@@ -1173,6 +1255,8 @@ fn main() -> Result<()> {
         cubarium_gpu::wgpu_backend::allow_ray_queries(true);
     }
     match mode.as_str() {
+        "saved-walk" => saved_walk(&cfg, Path::new(&flag("--save").context("--save directory")?),
+            Path::new(&flag("--cameras").context("--cameras file")?), &mut run)?,
         "taa-walk" | "taa-rain" => temporal_walk(&cfg, &mut run, n, flag("--resolve").as_deref().unwrap_or("off"), mode == "taa-rain")?,
         "speeds" => speeds(&cfg, &mut run, n, flag("--seconds").map_or(Ok(60.0), |s| s.parse())?)?,
         "film" => films(&cfg, &mut run, n, false, false)?,
