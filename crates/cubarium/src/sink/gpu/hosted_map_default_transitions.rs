@@ -207,10 +207,11 @@ fn paused_switch_uses_the_ready_sun_as_each_worker_finishes() {
     h.set_sun_shadows(Traced);
     assert!(step(&h, &mut st).is_none_or(|f| f.rgba == march.rgba));
 
-    // The map completes while traced was requested. It cannot take over that view.
-    base.warm_map(&gpu);
-    assert!(step(&h, &mut st).is_none_or(|f| f.rgba == march.rgba));
+    // Request the map before it is ready. The unchanged march can be reused.
+    // The worker then completes with no further input to wake the paused view.
     h.set_sun_shadows(Map);
+    assert!(step(&h, &mut st).is_none_or(|f| f.rgba == march.rgba));
+    base.warm_map(&gpu);
     let map = picture(&h, &mut st, Map, SIZE);
     assert!(map != march.rgba, "the wall distinguishes the filtered map from marching");
 
@@ -223,6 +224,7 @@ fn paused_switch_uses_the_ready_sun_as_each_worker_finishes() {
     let frame = step(&h, &mut st).expect("hardware sun became ready over a paused world");
     assert!(st.sink.core.as_ref().unwrap().0.hardware_sun_drawn());
     assert_eq!(frame.capture_view.unwrap().1, sun(Traced));
+    compare(&frame.rgba, &fresh(&world, Traced, SIZE), "newly ready hardware vs a fresh traced start");
     assert!(step(&h, &mut st).is_none());
     h.set_sun_shadows(Map);
     compare(&picture(&h, &mut st, Map, SIZE), &map, "return from hardware");
