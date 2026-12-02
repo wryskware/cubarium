@@ -545,14 +545,24 @@ fn dispatch(device: &wgpu::Device, queue: &wgpu::Queue, group: &Group, main: boo
 #[test]
 #[ignore = "study: explicit labd 5090 differential, no local GPU runs"]
 fn core_3070_gpu_differential() {
+    gpu_differential("5090");
+}
+
+#[test]
+#[ignore = "study: explicit RTX 5080 device lane"]
+fn core_3070_rtx5080_differential() {
+    gpu_differential("5080");
+}
+
+fn gpu_differential(card: &str) {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends: wgpu::Backends::VULKAN,
         ..wgpu::InstanceDescriptor::new_without_display_handle()
     });
     let adapter = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN))
         .into_iter()
-        .find(|a| a.get_info().name.contains("5090"))
-        .expect("required lab 5090, never fall back or skip");
+        .find(|a| a.get_info().name.contains(card))
+        .unwrap_or_else(|| panic!("required lab {card}, never fall back or skip"));
     let info = adapter.get_info();
     assert_eq!(
         info.device_type,

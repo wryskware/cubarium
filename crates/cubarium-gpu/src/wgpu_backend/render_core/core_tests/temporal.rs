@@ -192,3 +192,46 @@ fn temporal_upscale_settles_after_a_continuous_turn() {
     }
     rig.no_errors();
 }
+
+#[test]
+fn one_sample_with_a_cached_map_shades_each_visible_texel_once_under_jitter() {
+    use crate::wgpu_backend::{mesh_core::ShadeCap, render_core::SunPath};
+    let mut rig = rig_with_params(VoxelParams { shade_cap_texels: 1, ..params() }).unwrap();
+    let scene = sparse();
+    rig.load(&scene);
+    let mut core = rig.core();
+    core.sync_meshes(&rig.gpu, &rig.r, &scene.cells).unwrap();
+    core.set_counting(&rig.gpu, true);
+    let view = CoreCamera::orthographic([20., 4., 12.], 20., 65., 40.).view(PIC);
+    let look = CoreLook {
+        primary: Primary::Mesh { samples: 1 },
+        sun: SunPath::Cached { include_ground: false, filtered: true },
+        temporal: Some(Settings { render_ratio: 1.5, ..SETTINGS }),
+        water: false, life: false, ..CoreLook::default()
+    };
+    // Compare the same second (jittered) frame with exact and configured lighting.
+    let jittered = |core: &mut RenderCore| {
+        core.reset_history();
+        rig.shot(core, &view, look);
+        rig.shot(core, &view, look)
+    };
+    core.set_shade_cap(ShadeCap::OFF);
+    let exact = jittered(&mut core);
+    core.use_configured_shade_cap();
+    let shared = jittered(&mut core);
+    assert!(shared.rgba == exact.rgba && shared.surface == exact.surface);
+
+    let surface = core.surface_texture().unwrap();
+    assert_eq!((surface.width(), surface.height()), (64, 43));
+    let words = read_raw(&rig.gpu, surface, 16);
+    let visible = words.chunks_exact(16)
+        .filter(|w| face(bytemuck::pod_read_unaligned(w)) != 7)
+        .count() as u32;
+    let counts = core.work_counts(&rig.gpu).unwrap();
+    assert!(visible > 0);
+    assert_eq!(counts.main, visible);
+    assert_eq!(counts.group_reads, surface.width() * surface.height());
+    assert_eq!((counts.one_light_pixels, counts.one_light_blend, counts.one_light_mixed), (0, 0, 0));
+    assert_eq!((counts.listed, counts.shaded, counts.scene_draws), (0, 0, 1));
+    rig.no_errors();
+}
