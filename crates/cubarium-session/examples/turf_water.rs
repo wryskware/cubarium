@@ -96,6 +96,18 @@ fn budget(save: PathBuf) -> Result<()> {
     let fv = p.flora.view();
     anyhow::ensure!(fv.field.cells().is_empty(), "this stand budget needs a stand-based save");
     let (areas, _) = p.flora.transpiring_ground_m2(c);
+    if std::env::var_os("TURF_WATER_TIME_AREAS").is_some() {
+        // The cost of the ground-area pass the plant step makes once a step.
+        let mut ms = Vec::new();
+        for _ in 0..20 {
+            let t = std::time::Instant::now();
+            std::hint::black_box(p.flora.transpiring_ground_m2(c));
+            ms.push(t.elapsed().as_secs_f64() * 1e3);
+        }
+        ms.sort_by(f64::total_cmp);
+        eprintln!("transpiring_ground_m2 over {} stands: min {:.3} ms, median {:.3} ms, max {:.3} ms",
+            areas.len(), ms[0], ms[10], ms[19]);
+    }
     // Per soil cell: the draw at mu = 1, air = 1 (m3/s), by species: each stand's demand
     // spread evenly over its box (the drink's share is proportional to drinkable water,
     // even over a box of even fill).
