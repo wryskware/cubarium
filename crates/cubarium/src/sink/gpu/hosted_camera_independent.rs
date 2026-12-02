@@ -1,5 +1,5 @@
 use super::*;
-use cubarium_gpu::wgpu_backend::render_core::camera::{Vec3, ZOOM_MAX, ZOOM_MIN};
+use cubarium_gpu::wgpu_backend::render_core::camera::{Projection as Lens, Vec3, ZOOM_MAX, ZOOM_MIN};
 
 const SIZE: (u32, u32) = (801, 601);
 const PRESS: [f32; 2] = [400.5, 300.5];
@@ -131,23 +131,31 @@ fn hosted_pan_crosses_equal_picture_heights_at_the_middle() {
     for zoom in [ZOOM_MIN, 32.0, ZOOM_MAX] {
         for level in [6.5, 8.0, 10.0] {
             let focus = [32.5, level, 32.5];
-            let camera = CoreCamera::perspective(focus, 0.0, 30.0, 90.0, zoom);
-            for ground in [true, false] {
-                let point = if ground { terrain_at_middle(focus) } else { focus };
-                assert_pixel(camera, point, PRESS);
-                let host = host(camera, ground);
-                // Lateral motion leaves view depth unchanged: an eighth of a picture
-                // height travels exactly an eighth of the picture height in pixels.
-                host.free_pan_views(0.125, 0.0);
-                assert_pixel(host.free_camera().unwrap(), point, [PRESS[0] - SIZE.1 as f32 / 8.0, PRESS[1]]);
-                host.free_place(camera);
-                // Moving forward by one eighth of a picture height moves the centre
-                // point up relative to the eye by sin(30°) times that much. Its depth
-                // decreases by cos(30°) times the same world-space motion. At FOV
-                // 90° one picture height is twice the depth.
-                host.free_pan_views(0.0, 0.125);
-                let shift = (0.125 * 0.5) / (1.0 - 0.125 * 3.0_f32.sqrt());
-                assert_pixel(host.free_camera().unwrap(), point, [PRESS[0], PRESS[1] + SIZE.1 as f32 * shift]);
+            // Moving forward by one eighth of a picture height moves the centre
+            // point up relative to the eye by sin(30°) times that much. Perspective
+            // also loses depth by cos(30°) times the same motion. At FOV 90° a picture
+            // height is twice the depth.
+            let forward_shift = 0.125 * 0.5;
+            let cameras = [
+                (CoreCamera::perspective(focus, 0.0, 30.0, 90.0, zoom),
+                    forward_shift / (1.0 - 0.125 * 3.0_f32.sqrt())),
+                (CoreCamera::orthographic(focus, 0.0, 30.0, zoom), forward_shift),
+            ];
+            for (camera, shift) in cameras {
+                for ground in [true, false] {
+                    let point = if ground { terrain_at_middle(focus) } else { focus };
+                    assert_pixel(camera, point, PRESS);
+                    let host = host(camera, ground);
+                    // Lateral motion leaves view depth unchanged: an eighth of a
+                    // picture height travels exactly an eighth of that many pixels.
+                    host.free_pan_views(0.125, 0.0);
+                    assert_pixel(host.free_camera().unwrap(), point,
+                        [PRESS[0] - SIZE.1 as f32 / 8.0, PRESS[1]]);
+                    host.free_place(camera);
+                    host.free_pan_views(0.0, 0.125);
+                    assert_pixel(host.free_camera().unwrap(), point,
+                        [PRESS[0], PRESS[1] + SIZE.1 as f32 * shift]);
+                }
             }
         }
     }
@@ -180,9 +188,13 @@ fn hosted_pan_releases_follow_on_motion() {
 fn locked_drag_keeps_its_anchor_across_wrapped_seams() {
     for torus in [false, true] {
         let wraps = free_cam::Wraps::of(32, 24, torus);
-        let camera = CoreCamera::orthographic([31.0, 12.0, 23.0], 0.0, 90.0, 12.0);
+        // A 90° perspective lens at distance 6 frames a 12-voxel picture height.
+        let camera = CoreCamera::perspective([31.0, 12.0, 23.0], 0.0, 90.0, 90.0, 6.0);
         let mut rig = FreeRig::new(camera);
+        rig.ease_s = 0.0;
         rig.lock(90.0);
+        rig.advance(0.0, wraps);
+        assert_eq!(rig.camera().projection, Lens::Orthographic);
         rig.ease_s = 0.125;
         let first_lap = [1.0, 12.0, if torus { 1.0 } else { 25.0 }];
         let initial_lap = [33.0, 12.0, 25.0];
