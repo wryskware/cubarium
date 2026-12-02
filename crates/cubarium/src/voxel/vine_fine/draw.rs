@@ -576,4 +576,31 @@ mod tests {
         };
         assert!(level(0) < level(1));
     }
+
+    #[test]
+    fn refused_level_upload_keeps_the_resident_revision() {
+        let source = Arc::new(empty_source(Config::default()));
+        let mut presenter = Presenter::default();
+        let old = Arc::new(vec![[0, 0]]);
+        let next = Arc::new(vec![[1 << 21, 0]]);
+        let old_key = ([0; 3], 1, 0);
+        let next_key = ([0; 3], 2, 1);
+        presenter.costs.insert(old_key, 1);
+        presenter.ready.insert(old_key, old.clone());
+        let first = presenter.admit(&source, vec![copy(0, None)], 1, 8, |_, _| (true, 8));
+        assert_eq!(first.len(), 1);
+
+        // A new revision and level arrive together. Either quad fits alone.
+        // The allocator still holds the old eight bytes and declines to stage
+        // the replacement this frame. The old mesh remains complete and fits.
+        presenter.costs.insert(next_key, 1);
+        presenter.ready.insert(next_key, next);
+        presenter.counts = Counts::default();
+        let changed = Visible { rev: 2, a: 1, ..copy(0, None) };
+        let draws = presenter.admit(&source, vec![changed], 1, 8,
+            |faces, _| (Arc::ptr_eq(faces, &old), 0));
+        assert_eq!(draws.len(), 1, "a refused allocation hid the complete mesh");
+        assert!(Arc::ptr_eq(draws[0].layers[0].as_ref().unwrap(), &old));
+        assert!(draws[0].layers[1].is_none());
+    }
 }
