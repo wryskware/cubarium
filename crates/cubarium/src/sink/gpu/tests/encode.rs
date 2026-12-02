@@ -1079,3 +1079,68 @@ fn a_growing_plant_remeshes_no_terrain_chunk() {
 
 #[path = "encode_vanish_round3.rs"]
 mod vanish_round3;
+
+#[test]
+fn vine_stamp_feed_publishes_only_changed_marks() {
+    use cubarium_voxel_flora::{Face, FaceDir, SpurPhase, VineSeed};
+
+    let mut r = Rig::new(&config(Topology::Ring));
+    seed(&mut r.flora, &r.world, 16, 2, Species::Bloomcrown, 0.8);
+    let a = Face::new(5, 3, 5, FaceDir::NegZ);
+    let b = Face::new(4, 3, 4, FaceDir::PosX);
+    let c = Face::new(7, 3, 5, FaceDir::NegZ);
+    let control = Face::new(9, 3, 5, FaceDir::NegZ);
+    for (face, root) in [
+        (a, Site { x: 5, y: 2, z: 4 }),
+        (b, Site { x: 4, y: 3, z: 4 }),
+        (c, Site { x: 7, y: 2, z: 4 }),
+        (control, Site { x: 9, y: 2, z: 4 }),
+    ] {
+        set(&mut r.world, face.x.into(), face.y, face.z, Material::Rock);
+        assert!(r.flora.seed_vine(&r.world, VineSeed { root, first: face, reserve: 1.0, lineage: None }).is_some());
+    }
+    use super::super::snapshot::{PackSnapshot, SnapshotCopier};
+
+    let mut copier = SnapshotCopier::new(0);
+    let mut snap = PackSnapshot::default();
+    let mut post = |r: &mut Rig, label: Option<&str>| {
+        copier.fill_live_scene(&r.world.view(), &r.flora, &r.fauna, &mut r.feed, &mut snap);
+        let label = label?;
+        let packet = r.enc.encode_snapshot(&mut snap, r.now);
+        r.image.apply(&packet);
+        r.check(label);
+        Some(packet)
+    };
+    let index = |x| cubarium_gpu::voxel::VoxelStaging::index(32, 14, x, 3, 4) as u32;
+    let first = post(&mut r, Some("vine publication baseline")).unwrap();
+    assert!(first.marks.whole);
+    assert_eq!(first.marks.cells, [index(5), index(7), index(9)]);
+    let stand = r.flora.view().stands[0].id;
+    assert!(r.image().slots.values().any(|&id| id == stand), "the packed stand has a pick slot");
+
+    r.world.advance_tick();
+    assert!(post(&mut r, Some("untouched")).unwrap().marks.is_empty());
+
+    assert!(r.flora.set_spur(b, SpurPhase::Flower, 1.0));
+    r.world.advance_tick();
+    assert!(post(&mut r, Some("losing face changes")).unwrap().marks.is_empty());
+
+    // Skip the intermediate version. The new one owes both visible changes.
+    assert!(r.flora.set_spur(a, SpurPhase::Fruit, 1.0));
+    r.world.advance_tick();
+    assert!(post(&mut r, None).is_none());
+    assert!(r.flora.set_spur(c, SpurPhase::Flower, 1.0));
+    r.world.advance_tick();
+    let both = post(&mut r, Some("skipped a version with a visible change")).unwrap();
+    assert!(!both.marks.whole);
+    assert_eq!(both.marks.cells, [index(5), index(7)]);
+    assert!(both.marks.words.iter().all(|&word| word != 0));
+    assert!(both.upserts.is_empty() && both.removes.is_empty(), "the stand's instance and pick slot stay put");
+
+    assert_eq!(r.flora.clear_vines_at(Site { x: 5, y: 2, z: 4 }), 1);
+    r.world.advance_tick();
+    let revealed = post(&mut r, Some("expose the previously losing flower")).unwrap();
+    assert!(!revealed.marks.whole);
+    assert_eq!(revealed.marks.cells, [index(5)]);
+    assert_ne!(revealed.marks.words[0], 0);
+}
