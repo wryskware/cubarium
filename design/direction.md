@@ -361,7 +361,14 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   think the answer to the first dry season is we should follow what these games do for the first
   milestone, somewhere between 1-2hr normal speed, with my lean closer to 60-90min". So: the
   first dry season about 1 to 2 real hours in at normal speed, leaning 60 to 90 minutes; days
-  much shorter than today's 2 hours. The day length itself is not chosen yet.
+  much shorter than today's 2 hours.
+  Offered 8, 10 or 15 real minutes a day: "maybe do 12 and we can adjust later? my feeling is that
+  theres a fair bit of stuff we can observe the world doing at night which could be interesting so
+  having the extra 40 seconds of night might be interesting. idk? and the first dry season can come
+  anywhere from 5-10 day cycles (1-2hr) depending on how we tune difficulty or what prep actually
+  looks like." So the working number is a 12-minute day (a leaning, to adjust later; nights are
+  meant to be worth watching), the first dry season 5 to 10 days in. Not built: today's clocks
+  stand until the ecology is re-worked against these.
 - **Nursing, pup-feeding and healing at what an animal can earn, from real biology** (2026-11-02, on the Food
   Book finding that all three run 4–124× above the giver's surplus and stop only at a reserve floor, or at empty
   for healing): "yeah we can do option 2 i guess. we should try to match more realistic numbers from biology."
