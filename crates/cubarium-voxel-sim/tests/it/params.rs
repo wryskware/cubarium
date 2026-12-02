@@ -105,12 +105,12 @@ fn later_layers_win() {
         genome: Some(&double),
         sets: vec![
             "fauna.founders.frondgrazer.core.maintenance_per_s=0.003".into(),
-            "world.climate.dry_gap_min_s=200".into(),
+            "world.climate.dry_gap_min_s=150".into(),
         ],
     })
     .expect("the --set layer");
     assert_eq!(browser_upkeep(&set), 0.003);
-    assert_eq!(set.world.climate.dry_gap_min_s, 200.0);
+    assert_eq!(set.world.climate.dry_gap_min_s, 150.0);
     // Nothing else moved.
     assert_eq!(set.fauna.founder(Founder::Blind), shipped.fauna.founder(Founder::Blind));
     assert_eq!(set.flora, shipped.flora);

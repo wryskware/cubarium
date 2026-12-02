@@ -27,6 +27,7 @@ const MID_Z: f64 = D as f64 * VOXEL_M / 2.0;
 /// Cubarium year by the world's tick.
 fn arena() -> World {
     let mut climate = cubarium_voxel::weather::Climate::default();
+    climate.bio_year_days = 10.0;
     climate.dry_season = false;
     climate.dry_season_every_days = 10.0;
     climate.dry_season_phase_days = 0.0;

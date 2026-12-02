@@ -399,6 +399,7 @@ fn loftstrider_season_limits_conceptions_and_births_follow_gestation() {
             ..DayClock::default()
         },
         climate: Climate {
+            bio_year_days: 1.0,
             dry_season: false,
             dry_season_every_days: 1.0,
             dry_season_phase_days: 0.0,

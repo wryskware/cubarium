@@ -498,9 +498,12 @@ pub fn build_params(setting: BlueprintSetting, p_world: f64) -> Params {
     p.world.day.length_min = DAY_MIN;
     p.world.day.daylight = DAYLIGHT;
     p.world.day.plant_night_factor = pnf;
+    p.world.climate.bio_year_days = year_days;
     p.world.climate.dry_season = true;
     p.world.climate.dry_season_every_days = year_days;
     p.world.climate.dry_season_len_days = 1.0;
+    p.world.climate.dry_season_len_step_days = 0.0;
+    p.world.climate.dry_season_wet_step_days = 0.0;
 
     // Flora: 1 org = 1 kg dry everywhere (foliage_kg_per_unit = 1.0), TURF-FIX transpiration untouched.
     let face_area = VOXEL_M * VOXEL_M;
@@ -1052,11 +1055,12 @@ pub fn build_pacing_params(setting: PacingSetting, p_world: f64) -> Params {
     p.world.day.length_min = day_min;
     p.world.day.daylight = DAYLIGHT;
     p.world.day.plant_night_factor = pnf;
+    p.world.climate.bio_year_days = bio_year_days;
     p.world.climate.dry_season = true;
-    // Record biological year days here so eco_lint computes true lifespan_years & yng/yr;
-    // the separate Core maintenance dry cycle (e.g. 7 days = 84 min) is evaluated in scenario timings.
-    p.world.climate.dry_season_every_days = bio_year_days;
-    p.world.climate.dry_season_len_days = setting.core_dry_cycle_days().1;
+    let (core_wet0, core_dry0) = setting.core_dry_cycle_days();
+    p.world.climate.dry_season_phase_days = core_wet0;
+    p.world.climate.dry_season_every_days = core_wet0 + core_dry0;
+    p.world.climate.dry_season_len_days = core_dry0;
 
     // Flora: 1 org = 1 kg dry, water scaled by w_mult × TURF-FIX per real second (not 10x!).
     let face_area = VOXEL_M * VOXEL_M;

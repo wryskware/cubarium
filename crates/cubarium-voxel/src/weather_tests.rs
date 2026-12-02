@@ -598,6 +598,7 @@ fn convective_rain_reads_moisture_and_drizzle_reads_rh() {
             initial_atmosphere_m3: 1.0,
             rain_m_per_s: 1e-2,
             day: DayClock {
+                length_min: 120.0,
                 start_hour: 24.0 * (rise + (set - rise) * 2.0 / 3.0),
                 ..day
             },
@@ -727,6 +728,8 @@ fn seasonal(every: f64, len: f64, phase: f64, rain: f64) -> Climate {
     c.dry_season_every_days = every;
     c.dry_season_len_days = len;
     c.dry_season_phase_days = phase;
+    c.dry_season_len_step_days = 0.0;
+    c.dry_season_wet_step_days = 0.0;
     c.dry_season_rain = rain;
     // DRY-SEASON's season, kept as levers by CORE-SEASON: the valve held, no warmth, no cloud
     // stage. These tests pin those levers; CORE-SEASON's season has its own.
@@ -902,44 +905,162 @@ fn the_season_knobs_flow_from_toml_and_through_a_snapshot() {
     assert_eq!(back.climate, c.climate);
 }
 
-/// LIFE-HISTORY: the year is the season cycle on its knobs — `every` world days long, phase 0
-/// at a season's start (`phase` days in), year −1 before it — and it runs with the dry season
-/// switched off.
+/// ECO-C2: the biological year (`bio_year_days`) is cleanly decoupled from the Core's
+/// dry-season schedule — changing `dry_season_*` knobs or toggling `dry_season` never alters
+/// `Climate::year` or `Climate::year_s`.
 #[test]
-fn the_year_follows_the_season_knobs_and_runs_with_the_season_off() {
-    for (every, len, phase) in [(5.0, 1.0, 5.0), (3.0, 0.5, 2.0), (2.0, 0.25, 0.0)] {
-        for on in [true, false] {
-            let mut c = seasonal(every, len, phase, 0.0);
-            c.dry_season = on;
+fn the_biological_year_follows_bio_year_days_independently_of_dry_season() {
+    for bio_days in [40.0, 12.0, 3.0] {
+        for (dry_on, phase, every, len, lstep, wstep) in [
+            (true, 7.0, 9.5, 2.5, 0.5, 0.5),
+            (false, 5.0, 5.0, 1.0, 0.0, 0.0),
+            (true, 0.0, 2.0, 1.0, 0.25, 0.25),
+        ] {
+            let mut c = calm();
+            c.bio_year_days = bio_days;
+            c.dry_season = dry_on;
+            c.dry_season_phase_days = phase;
+            c.dry_season_every_days = every;
+            c.dry_season_len_days = len;
+            c.dry_season_len_step_days = lstep;
+            c.dry_season_wet_step_days = wstep;
             for clock in [DayClock::default(), DayClock { length_min: 45.0, ..DayClock::default() }] {
-                let at = |d: f64| c.year(&clock, tick_at(&clock, d)).expect("a year with a period");
-                for d in [0.0, 0.3, phase, phase + 0.1, phase + every * 1.5, phase + every * 7.25] {
+                let at = |d: f64| c.year(&clock, tick_at(&clock, d)).expect("a biological year");
+                assert_eq!(at(0.0).number, 0);
+                assert!(at(0.0).phase < 1e-9);
+                for d in [0.0, 0.3, bio_days * 0.5, bio_days, bio_days * 2.75] {
                     let y = at(d);
-                    let want = (d - phase) / every;
-                    assert_eq!(y.number, want.floor() as i64, "on {on} every {every} phase {phase} day {d}");
+                    let want = d / bio_days;
+                    assert_eq!(y.number, want.floor() as i64, "bio {bio_days} day {d}");
                     assert!((y.phase - (want - want.floor())).abs() < 1e-6, "{y:?} at day {d}");
                     assert!((0.0..1.0).contains(&y.phase));
                 }
-                assert_eq!(at(phase).number, 0, "year 0 opens at the first season's start");
-                assert!(at(phase).phase < 1e-6);
-                if phase > 0.0 {
-                    assert_eq!(at(phase - 0.01).number, -1, "year -1 before the first season");
-                }
-                // The season holds over phases [0, len / every) of every year from year 0.
-                if on {
-                    for k in 0..3 {
-                        let d = phase + f64::from(k) * every + 0.5 * len;
-                        assert!(c.in_dry_season(&clock, tick_at(&clock, d)));
-                        assert!(at(d).phase < len / every);
-                    }
-                }
-                assert!((c.year_s(&clock) - every * clock.day_s()).abs() < 1e-9);
+                assert!((c.year_s(&clock) - bio_days * clock.day_s()).abs() < 1e-9);
             }
         }
     }
-    // No period: no year.
-    let c = seasonal(0.0, 1.0, 5.0, 0.0);
-    assert!(c.year(&DayClock::default(), 1000).is_none());
+    // Zero bio_year_days disables the biological year even while dry seasons remain active.
+    let mut c = seasonal(4.0, 1.0, 2.0, 0.0);
+    c.bio_year_days = 0.0;
+    let clock = DayClock::default();
+    assert!(c.year(&clock, tick_at(&clock, 2.5)).is_none());
+    assert_eq!(c.year_s(&clock), 0.0);
+    assert!(c.in_dry_season(&clock, tick_at(&clock, 2.5)));
+}
+
+/// ECO-C2: the O(1) progressive Core dry-season schedule matches brute-force cycle summation
+/// across varied step/cap/floor configurations, lengthens dry spells and shortens wet spells
+/// monotonically up to their bounds, and disables cleanly when `dry_season_len_days == 0`.
+#[test]
+fn progressive_core_dry_season_escalates_monotonically_and_matches_cycle_sum() {
+    let cases = [
+        // (phase, every, len, len_step, len_max, wet_step, wet_min)
+        (7.0, 9.5, 2.5, 0.5, 6.0, 0.5, 3.0),
+        (5.0, 8.0, 1.5, 0.75, 4.0, 1.25, 2.0),
+        (2.0, 6.0, 1.0, 0.0, 6.0, 0.5, 1.5),
+        (3.0, 5.0, 1.0, 0.4, 2.5, 0.0, 1.0),
+        (0.0, 4.0, 1.0, 2.0, 2.0, 5.0, 0.5),
+    ];
+    let clock = DayClock { length_min: 12.0, ..DayClock::default() };
+    for (phase, every, len, lstep, lmax, wstep, wmin) in cases {
+        let mut c = calm();
+        c.dry_season = true;
+        c.dry_season_phase_days = phase;
+        c.dry_season_every_days = every;
+        c.dry_season_len_days = len;
+        c.dry_season_len_step_days = lstep;
+        c.dry_season_len_max_days = lmax;
+        c.dry_season_wet_step_days = wstep;
+        c.dry_season_wet_min_days = wmin;
+
+        // Nothing before the first dry season.
+        if phase > 0.0 {
+            assert!(!c.in_dry_season(&clock, tick_at(&clock, 0.0)));
+            assert!(!c.in_dry_season(&clock, tick_at(&clock, phase - 0.05)));
+            assert!(c.dry_season_cycle(&clock, tick_at(&clock, phase - 0.05)).is_none());
+        }
+
+        // Walk cycles 0..14 explicitly and check exact boundaries and monotonicity.
+        let mut cursor = phase;
+        let mut prev_dry = 0.0_f64;
+        let mut prev_wet = f64::INFINITY;
+        for k in 0..15u64 {
+            let (d_len, w_len) = c.dry_season_cycle_lengths(k);
+            assert!(d_len >= prev_dry - 1e-12, "dry non-decreasing at cycle {k}");
+            assert!(w_len <= prev_wet + 1e-12, "wet non-increasing at cycle {k}");
+            assert!(d_len <= lmax.max(len) + 1e-12);
+            let w0 = (every - len).max(0.0);
+            assert!(w_len >= wmin.min(w0) - 1e-12);
+            prev_dry = d_len;
+            prev_wet = w_len;
+
+            let mid_dry = cursor + 0.5 * d_len;
+            let cyc_dry = c.dry_season_cycle(&clock, tick_at(&clock, mid_dry)).expect("in cycle");
+            assert_eq!(cyc_dry.cycle, k, "case ({phase},{every},{len},{lstep},{lmax},{wstep},{wmin}) cycle {k} dry");
+            assert!(cyc_dry.in_dry);
+            assert!(c.in_dry_season(&clock, tick_at(&clock, mid_dry)));
+
+            if w_len > 0.1 {
+                let mid_wet = cursor + d_len + 0.5 * w_len;
+                let cyc_wet = c.dry_season_cycle(&clock, tick_at(&clock, mid_wet)).expect("in cycle");
+                assert_eq!(cyc_wet.cycle, k, "case ({phase},{every},{len},{lstep},{lmax},{wstep},{wmin}) cycle {k} wet");
+                assert!(!cyc_wet.in_dry);
+                assert!(!c.in_dry_season(&clock, tick_at(&clock, mid_wet)));
+            }
+            cursor += d_len + w_len;
+        }
+
+        // Disabling via dry_season_len_days = 0 suppresses all seasons even with positive steps.
+        let mut disabled = c;
+        disabled.dry_season_len_days = 0.0;
+        assert!(!disabled.in_dry_season(&clock, tick_at(&clock, phase + 0.5)));
+    }
+}
+
+/// ECO-C2: progressive dry-season knobs and `bio_year_days` round-trip through TOML and a
+/// world snapshot, and save/load across a progressive dry-season boundary on a 12-min day
+/// reproduces the unsplit run byte-for-byte with closed water conservation.
+#[test]
+fn progressive_schedule_and_bio_year_roundtrip_and_preserve_load_equal() {
+    let cfg: Config = toml::from_str(
+        "[day]\nlength_min = 12.0\n\
+         [climate]\npreset = \"tropical_jungle\"\nbio_year_days = 36.0\n\
+         dry_season = true\ndry_season_phase_days = 1.0\ndry_season_every_days = 3.0\n\
+         dry_season_len_days = 0.5\ndry_season_len_step_days = 0.25\ndry_season_len_max_days = 2.0\n\
+         dry_season_wet_step_days = 0.25\ndry_season_wet_min_days = 1.0\n",
+    )
+    .expect("valid climate table");
+    assert_eq!(cfg.day.length_min, 12.0);
+    assert_eq!(cfg.climate.bio_year_days, 36.0);
+    assert_eq!(cfg.climate.dry_season_len_step_days, 0.25);
+    assert_eq!(cfg.climate.dry_season_len_max_days, 2.0);
+    assert_eq!(cfg.climate.dry_season_wet_step_days, 0.25);
+    assert_eq!(cfg.climate.dry_season_wet_min_days, 1.0);
+    let back = through_a_save(&cfg);
+    assert_eq!(back.climate, cfg.climate);
+    assert_eq!(back.day, cfg.day);
+
+    // Save/load across the cycle-0 onset boundary (day 1.0 on a 12-min day).
+    let mut w_full = sky_world(cfg.climate, 1.0);
+    w_full.config.day = cfg.day;
+    let boundary = tick_at(&cfg.day, 1.0);
+    w_full.tick = boundary - 10;
+    let mut w_split = World::load(&w_full.save()).expect("load");
+    for _ in 0..25 {
+        w_full.step();
+    }
+    for _ in 0..10 {
+        w_split.step();
+    }
+    assert!(!w_split.in_dry_season() || w_split.tick == boundary);
+    let mut w_resumed = World::load(&w_split.save()).expect("mid load");
+    for _ in 0..15 {
+        w_resumed.step();
+    }
+    assert!(w_resumed.in_dry_season());
+    assert_eq!(w_resumed.weather(), w_full.weather());
+    assert!((w_resumed.atmosphere_m3 - w_full.atmosphere_m3).abs() < 1e-12);
+    assert!(w_resumed.view().total_residual().abs() < 1e-12);
 }
 
 /// The window test wraps the year's end, and a width of 0 is no window.

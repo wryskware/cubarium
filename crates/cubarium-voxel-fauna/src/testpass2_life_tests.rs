@@ -22,6 +22,7 @@ const LJ: Founder = Founder::Lanternjaw;
 fn year_world(seed: u64, width: u32) -> World {
     let depth = 12u32;
     let mut climate = cubarium_voxel::weather::Climate::default();
+    climate.bio_year_days = 1.0;
     climate.dry_season = false;
     climate.dry_season_every_days = 1.0;
     climate.dry_season_len_days = 0.2;

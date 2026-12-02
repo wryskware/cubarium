@@ -220,19 +220,19 @@ impl Lifted {
     }
 }
 
-/// The Cubarium year a conception fell in that came `gestation_ticks` before a birth
-/// `age_ticks` before `view`'s tick ([`cubarium_voxel::weather::Climate::year`]'s clock, run
-/// back past tick 0 when it must); `None` with no year.
+/// The Cubarium biological year a conception fell in that came `gestation_ticks` before a
+/// birth `age_ticks` before `view`'s tick ([`cubarium_voxel::weather::Climate::year`]'s
+/// clock, run back past tick 0 when it must); `None` with no year.
 fn conception_year(view: &VoxelView<'_>, age_ticks: u64, gestation_ticks: u64) -> Option<i64> {
     let c = view.config;
     let day_s = c.day.day_s();
-    let every = c.climate.dry_season_every_days;
+    let every = c.climate.bio_year_days;
     if !(every > 0.0) || !(day_s > 0.0) {
         return None;
     }
     let ticks = view.tick as f64 - age_ticks as f64 - gestation_ticks as f64;
     let days = ticks * cubarium_voxel::DT / day_s;
-    Some(((days - c.climate.dry_season_phase_days) / every).floor() as i64)
+    Some((days / every).floor() as i64)
 }
 
 /// Where a body would stand: its support face, pose and mode.

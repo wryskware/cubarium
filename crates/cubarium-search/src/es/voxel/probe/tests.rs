@@ -53,7 +53,8 @@ fn knobs(horizons_s: Vec<f64>) -> ProbeKnobs {
 /// A feed-scene world on the "clone", run until its lanternjaws sample.
 fn world(l: &ProbeLineage) -> Sim {
     let cfg = mode_scenes::Config { duration_s: 10.0, ..mode_scenes::Config::default() };
-    let mut sim = mode_scenes::found(&cfg, ModeScene::Feed, 3).unwrap().sim;
+    let base = mode_scenes::found(&cfg, ModeScene::Feed, 3).unwrap().sim;
+    let mut sim = SimStart::capture(&base, &[]).open(1, 1).unwrap();
     l.install(&mut sim);
     for _ in 0..12 {
         sim.step();

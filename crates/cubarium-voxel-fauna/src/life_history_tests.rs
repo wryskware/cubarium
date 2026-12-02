@@ -28,6 +28,7 @@ const DAY_MIN: f64 = 1.0;
 fn year_world(seed: u64, year_days: f64) -> World {
     let (width, depth) = (48u32, 12u32);
     let mut climate = cubarium_voxel::weather::Climate::default();
+    climate.bio_year_days = year_days;
     climate.dry_season = false;
     climate.dry_season_every_days = year_days;
     climate.dry_season_len_days = 0.2 * year_days.max(0.0);

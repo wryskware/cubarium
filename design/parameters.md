@@ -4,7 +4,7 @@
 
 Every number of the voxel world's `Config`, the plants' `FloraConfig` and the animals' `FaunaConfig`, one row per path, at the code defaults (`design/ecology-parameter-registry-2026-09-28.md`, package R1). Set them in a config TOML's `[world]` / `[flora]` / `[fauna]` tables or with `--set PATH=VALUE`; a run writes its resolved set as `params.toml` beside its output.
 
-**`world.*`** (787 rows)
+**`world.*`** (792 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -63,7 +63,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.outlet_weir_per_tick` | 0.05 | fraction of a brim-full cell per tick | [0, 1] | 0.01–0.2 log | C | tuned:T6 'a weir, not a straw' | the outlet weir's share of a brim-full sill cell passed per tick (head^1.5) |
 | `world.slow_water_every` | 20 | water steps | [1, inf) |  | N | numerics | the slow water clock: drainage and the water table run on one water step in this many, each covering that many steps' time (1: every step) |
 | `world.water_backend` | "gpu" | mode (cpu, gpu) | (-inf, inf) |  | N | numerics | what steps the free water: gpu (the default: the substep loop as compute shaders in fixed point with one readback a tick; soil drainage, the table and the outlet stay on the CPU; falls back to the CPU where no Vulkan adapter has the 12 storage buffers a stage it binds and where the device is refused: CUBARIUM_WATER_GPU=off, as labd sets off its GPU lanes; an agent's run that names no card in CUBARIUM_GPU; a test without CUBARIUM_WATER_GPU_TESTS=1) or cpu |
-| `world.day.length_min` | 120.0 | min of sim time | (0, inf) |  | C | decision | one day and night (cycle); the 'day' the climate counts in |
+| `world.day.length_min` | 12.0 | min of sim time | (0, inf) |  | C | decision | one day and night (cycle); the 'day' the climate counts in |
 | `world.day.daylight` | 0.67 | fraction of the cycle | [0.05, 0.95] | 0.4–0.7 | B | decision | the share of the cycle the sun is up |
 | `world.day.start_hour` | 8.0 | h on the day's 24 h clock | [0, 24) |  | - | decision | where a fresh world starts |
 | `world.day.latitude` | (absent) | deg north | [-90, 90] |  | - | decision | local clock: the place whose sunrise the day follows |
@@ -72,7 +72,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.day.twilight_deg` | 6.0 | deg | (0, 90] | 3–12 | - | physical (civil twilight) | civil twilight: daylight is a smoothstep of the elevation over +/- this |
 | `world.day.temperature_peak_fraction` | 0.6666666666666666 | fraction of the daylight from sunrise | (0, 1] | 0.5–0.8 | - | physical | where in the daylight the temperature and the afternoon convection peak |
 | `world.day.civil_daylight` | 0.5 | fraction of the day | [0.05, 0.95] | 0.4–0.6 | - | decision | the civil clock's daylight (local without a place; a clock that is off), centred on noon |
-| `world.day.plant_night_factor` | 0.05 | fraction of the daytime rate | [0, 1] | yes | - | decision | plant maintenance and senescence in the dark (1: no night rule) |
+| `world.day.plant_night_factor` | 0.11 | fraction of the daytime rate | [0, 1] | yes | - | decision | plant maintenance and senescence in the dark (1: no night rule) |
 | `world.climate.weather_speed` | "auto" | x nature | (0, inf) | 1–12 log | C | decision | how much faster than nature the weather runs, when fixed ("auto" otherwise) |
 | `world.climate.temperature_c` | 26.0 | degC | [0, inf] |  | A | preset | mean air temperature |
 | `world.climate.diurnal_c` | 3.0 | degC | [0, inf] | 2–5 | A | preset | diurnal swing, +/- |
@@ -88,14 +88,19 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.climate.capacity_share` | 0.03 | fraction of the world's water | (0, inf] | 0.01–0.1 log | A | preset | what the air holds at the mean temperature |
 | `world.climate.afternoon_width` | 0.08 | fraction of the cycle | [0, inf] |  | A | preset | the afternoon convection bump's width |
 | `world.climate.cooling_cap_c_per_h` | 3.0 | degC per sim hour | [0, inf] |  | N | numerics | cap on the cooling rate K |
-| `world.climate.dry_gap_min_s` | 300.0 | s | [0, inf] | 0–1800 | C | decision | shortest wait after an event before a natural start (0/0: off) |
-| `world.climate.dry_gap_max_s` | 900.0 | s | [0, inf] | 0–1800 | C | decision | longest wait after an event before a natural start |
-| `world.climate.dry_season_every_days` | 5.0 | world days | [0, inf) | 3–20 | C | model:meadow §11.6 | one dry season starts every this many world days (0: none) |
-| `world.climate.dry_season_len_days` | 1.0 | world days | [0, inf) | 0.25–2 | C | model:meadow §11.6 | how long a dry season lasts (0: none) |
-| `world.climate.dry_season_phase_days` | 5.0 | world days | [0, inf) |  | - | decision | world days from the founding to the first season |
+| `world.climate.dry_gap_min_s` | 60.0 | s | [0, inf] | 0–1800 | C | decision | shortest wait after an event before a natural start (0/0: off) |
+| `world.climate.dry_gap_max_s` | 180.0 | s | [0, inf] | 0–1800 | C | decision | longest wait after an event before a natural start |
+| `world.climate.bio_year_days` | 40.0 | world days | [0, inf) | 10–120 | C | decision (Wrysk 2026-12-02: 8 h bio-year = 40 twelve-minute days) | biological year length in world days (0: no year clock); decoupled from the Core dry-season cycle |
+| `world.climate.dry_season_every_days` | 9.5 | world days | [0, inf) | 3–20 | C | decision (Wrysk 2026-12-02: 5-10 day first dry cycle) | cycle-0 Core wet+dry period in world days (0: none) |
+| `world.climate.dry_season_len_days` | 2.5 | world days | [0, inf) | 0.25–5 | C | decision (Wrysk 2026-12-02: progressive Core dry cycle) | cycle-0 dry season length in world days (0: none) |
+| `world.climate.dry_season_phase_days` | 7.0 | world days | [0, inf) | 3–15 | C | decision (Wrysk 2026-12-02: first dry season 5-10 days in) | world days from founding to the first dry season |
+| `world.climate.dry_season_len_step_days` | 0.5 | world days per cycle | [0, inf) | 0–2 | C | decision (Wrysk 2026-12-02: dry seasons get longer over time) | additional world days added to each subsequent dry season (0: flat) |
+| `world.climate.dry_season_len_max_days` | 6.0 | world days | [0, inf) | 1–15 | C | decision (ECO-C2 progressive Core dry cap) | upper cap on a progressive dry season's length |
+| `world.climate.dry_season_wet_step_days` | 0.5 | world days per cycle | [0, inf) | 0–2 | C | decision (Wrysk 2026-12-02: wet seasons get shorter over time) | world days subtracted from each subsequent wet spell (0: flat) |
+| `world.climate.dry_season_wet_min_days` | 3.0 | world days | [0, inf) | 1–10 | C | decision (ECO-C2 progressive Core wet floor) | lower floor on a progressive wet spell's length |
 | `world.climate.dry_season_rain` | 1.0 | x the natural hazards | [0, inf) | 0–1 | C | measured:DRY-SEASON fixture; 1 since CORE-SEASON (the Core and the warmth dry the season) | the natural rain hazards' multiplier inside a season (0: no natural rain) |
 | `world.climate.dry_season_warm_c` | 4.0 | degC | (-inf, inf) | 0–6 | C | decision (Wrysk 2026-10-19: warmer, clear skies); a tropical dry season's 2-4 degC | the air runs this much warmer inside a dry season (the Core's cooling is off) |
-| `world.climate.dry_season_warm_min` | 30.0 | min of sim time | [0, inf) | 5–60 | - | placeholder | the season's warmth comes in and goes out over this |
+| `world.climate.dry_season_warm_min` | 6.0 | min of sim time | [0, inf) | 5–60 | - | placeholder | the season's warmth comes in and goes out over this |
 | `world.climate.fog_form_rh` | 0.9 | RH | [0, inf] |  | - | visual | fog forms at or above (visual only) |
 | `world.climate.fog_clear_rh` | 0.85 | RH | [0, inf] |  | - | visual | fog clears below (visual only) |
 | `world.climate.fog_span_rh` | 0.15 | RH | [0, inf] |  | - | visual | fog density span (visual only) |
@@ -8037,8 +8042,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.settlement.pile.gap_m` | 0.25 | m | [0, inf) |  | N | placeholder | DIRT-PILE: the clear walkway kept round a pile's footprint (no building, plan cell, order cell or other pile) |
 | `fauna.settlement.pile.retry_s` | 30.0 | s | [0, inf) |  | N | placeholder | DIRT-PILE: after a placement found no footprint, seconds before it looks again |
 | `fauna.settlement.latrine.max_hold_days` | 1.0 | world days | (0, inf) |  | N | placeholder | LATRINE: a colonist holding anything this long needs to go however little it holds (Wrysk: at least once a game day) |
-| `fauna.settlement.latrine.urgent_after_s` | 600.0 | s | [0, inf) |  | N | placeholder | LATRINE: game seconds a due need waits for the colonist's job to end before it is urgent and the colonist drops its work |
-| `fauna.settlement.latrine.hold_s` | 300.0 | s | [0, inf) |  | N | placeholder | LATRINE: game seconds an urgent colonist has to reach its place before it goes where it stands (an accident) |
+| `fauna.settlement.latrine.urgent_after_s` | 60.0 | s | [0, inf) |  | N | placeholder | LATRINE: game seconds a due need waits for the colonist's job to end before it is urgent and the colonist drops its work |
+| `fauna.settlement.latrine.hold_s` | 30.0 | s | [0, inf) |  | N | placeholder | LATRINE: game seconds an urgent colonist has to reach its place before it goes where it stands (an accident) |
 | `fauna.settlement.latrine.use_s` | 30.0 | s | [0, inf) |  | N | placeholder | LATRINE: game seconds going takes (latrine, away from camp, or where it stands by choice) |
 | `fauna.settlement.latrine.away_m` | 10.0 | m | [0, inf) |  | N | placeholder | LATRINE: with no latrine in reach, the nearest reachable dry ground at least this far from every store and camp building, off plan cells and blueprints |
 | `fauna.settlement.latrine.users` | 1 | colonists | (0, inf) |  | N | placeholder | LATRINE: colonists one latrine takes at once (others go to the next latrine, or away) |

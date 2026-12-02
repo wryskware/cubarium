@@ -359,7 +359,14 @@ pub struct ClockSummary {
     pub k_day: f64,
     pub year_days: f64,
     pub year_s: f64,
+    pub dry_season_enabled: bool,
+    pub dry_season_phase_days: f64,
+    pub dry_season_cycle0_wet_days: f64,
     pub dry_season_days: f64,
+    pub dry_season_len_step_days: f64,
+    pub dry_season_len_max_days: f64,
+    pub dry_season_wet_step_days: f64,
+    pub dry_season_wet_min_days: f64,
     pub k_year: f64,
     pub k_year_over_k_day: f64,
     pub weather_speed: f64,
@@ -670,10 +677,10 @@ pub fn audit_resolved(
     let night_s = day_s * (1.0 - daylight);
     let pnf = world.day.plant_night_factor;
     let eff_day_s = sun_up_s + night_s * pnf;
-    let year_days = if world.climate.dry_season_every_days > 0.0 {
-        world.climate.dry_season_every_days
+    let year_days = if world.climate.bio_year_days > 0.0 {
+        world.climate.bio_year_days
     } else {
-        5.0
+        40.0
     };
     let year_s = year_days * day_s;
     let k_day = NATURE_DAY_S / day_s;
@@ -692,7 +699,14 @@ pub fn audit_resolved(
         k_day,
         year_days,
         year_s,
+        dry_season_enabled: world.climate.dry_season,
+        dry_season_phase_days: world.climate.dry_season_phase_days,
+        dry_season_cycle0_wet_days: (world.climate.dry_season_every_days - world.climate.dry_season_len_days).max(0.0),
         dry_season_days: world.climate.dry_season_len_days,
+        dry_season_len_step_days: world.climate.dry_season_len_step_days,
+        dry_season_len_max_days: world.climate.dry_season_len_max_days,
+        dry_season_wet_step_days: world.climate.dry_season_wet_step_days,
+        dry_season_wet_min_days: world.climate.dry_season_wet_min_days,
         k_year,
         k_year_over_k_day: k_year / k_day,
         weather_speed,
@@ -1591,18 +1605,38 @@ pub fn format_text(r: &AuditReport) -> String {
     );
     let _ = writeln!(
         out,
-        "  Year (season cyc) : {:.1} world days = {:.1} h ({:.0} s) -> K_year = {:.1}x nature (K_year/K_day = {:.1}x)",
+        "  Biological year   : {:.1} world days = {:.1} h ({:.0} s) -> K_year = {:.1}x nature (K_year/K_day = {:.1}x)",
         c.year_days,
         c.year_s / 3600.0,
         c.year_s,
         c.k_year,
         c.k_year_over_k_day
     );
+    let dry_state = if c.dry_season_enabled { "on" } else { "off" };
+    let prog = if c.dry_season_len_step_days > 0.0 || c.dry_season_wet_step_days > 0.0 {
+        format!(
+            "progressive: +{:.1}d dry (cap {:.1}d), -{:.1}d wet (floor {:.1}d)",
+            c.dry_season_len_step_days,
+            c.dry_season_len_max_days,
+            c.dry_season_wet_step_days,
+            c.dry_season_wet_min_days,
+        )
+    } else {
+        format!("flat every {:.1}d", c.dry_season_cycle0_wet_days + c.dry_season_days)
+    };
     let _ = writeln!(
         out,
-        "  Dry season        : {:.1} world days ({:.1} h) | Weather speed: {:.2}x | Plant night factor: {:.3}",
+        "  Core dry cycle    : {} | 1st dry @ day {:.1} ({:.0} min), len {:.1} d ({:.0} min) | {}",
+        dry_state,
+        c.dry_season_phase_days,
+        c.dry_season_phase_days * c.day_s / 60.0,
         c.dry_season_days,
-        c.dry_season_days * c.day_s / 3600.0,
+        c.dry_season_days * c.day_s / 60.0,
+        prog
+    );
+    let _ = writeln!(
+        out,
+        "  Weather / night   : Weather speed: {:.2}x | Plant night factor: {:.3}",
         c.weather_speed,
         c.plant_night_factor
     );
@@ -2424,5 +2458,40 @@ wood_decomposition = 0.00006885983393755254\n";
         assert!(te_low > 0.15 && te_low < 0.35, "low-turnover TE={te_low}");
         assert!(te_high > 0.01 && te_high < 0.03, "high-turnover endotherm TE={te_high}");
         assert!(te_nlim < te_low * 0.5, "N-limited TE={te_nlim} vs {te_low}");
+    }
+
+    /// ECO-C2 mechanism test: `eco_lint` reports the biological year from `bio_year_days`
+    /// independently of the Core progressive dry-season schedule.
+    #[test]
+    fn lint_decouples_biological_year_from_progressive_core_dry_cycle() {
+        let mut a = Params::defaults();
+        a.world.day.length_min = 12.0;
+        a.world.climate.bio_year_days = 40.0;
+        a.world.climate.dry_season = true;
+        a.world.climate.dry_season_phase_days = 7.0;
+        a.world.climate.dry_season_every_days = 9.5;
+        a.world.climate.dry_season_len_days = 2.5;
+        a.world.climate.dry_season_len_step_days = 0.5;
+        a.world.climate.dry_season_len_max_days = 6.0;
+        a.world.climate.dry_season_wet_step_days = 0.5;
+        a.world.climate.dry_season_wet_min_days = 3.0;
+
+        let mut b = a.clone();
+        b.world.climate.dry_season_phase_days = 5.0;
+        b.world.climate.dry_season_every_days = 6.5;
+        b.world.climate.dry_season_len_days = 1.5;
+
+        let ra = audit_params(&a, "a");
+        let rb = audit_params(&b, "b");
+        assert!((ra.clocks.year_days - 40.0).abs() < 1e-12);
+        assert!((ra.clocks.year_s - 28_800.0).abs() < 1e-9);
+        assert!((rb.clocks.year_days - ra.clocks.year_days).abs() < 1e-12);
+        assert!((rb.clocks.k_year - ra.clocks.k_year).abs() < 1e-9);
+        assert!((ra.clocks.dry_season_phase_days - 7.0).abs() < 1e-12);
+        assert!((rb.clocks.dry_season_phase_days - 5.0).abs() < 1e-12);
+        let text = format_text(&ra);
+        assert!(text.contains("Biological year"));
+        assert!(text.contains("Core dry cycle"));
+        assert!(text.contains("progressive:"));
     }
 }

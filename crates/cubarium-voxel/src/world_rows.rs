@@ -247,17 +247,39 @@ pub(crate) fn rows() -> Vec<Row> {
             .search(0.0, 1800.0)
             .grade("C")
             .prov("decision"),
-        // The dry season (DRY-SEASON, 2026-10-06; the switch `climate.dry_season` is a bool).
-        p("climate.dry_season_every_days", "world days", nonneg, "one dry season starts every this many world days (0: none)")
+        // Biological year and Core dry-season cycle (DRY-SEASON -> CORE-SEASON -> ECO-C2).
+        p("climate.bio_year_days", "world days", nonneg, "biological year length in world days (0: no year clock); decoupled from the Core dry-season cycle")
+            .search(10.0, 120.0)
+            .grade("C")
+            .prov("decision (Wrysk 2026-12-02: 8 h bio-year = 40 twelve-minute days)"),
+        p("climate.dry_season_every_days", "world days", nonneg, "cycle-0 Core wet+dry period in world days (0: none)")
             .search(3.0, 20.0)
             .grade("C")
-            .prov("model:meadow §11.6"),
-        p("climate.dry_season_len_days", "world days", nonneg, "how long a dry season lasts (0: none)")
-            .search(0.25, 2.0)
+            .prov("decision (Wrysk 2026-12-02: 5-10 day first dry cycle)"),
+        p("climate.dry_season_len_days", "world days", nonneg, "cycle-0 dry season length in world days (0: none)")
+            .search(0.25, 5.0)
             .grade("C")
-            .prov("model:meadow §11.6"),
-        p("climate.dry_season_phase_days", "world days", nonneg, "world days from the founding to the first season")
-            .prov("decision"),
+            .prov("decision (Wrysk 2026-12-02: progressive Core dry cycle)"),
+        p("climate.dry_season_phase_days", "world days", nonneg, "world days from founding to the first dry season")
+            .search(3.0, 15.0)
+            .grade("C")
+            .prov("decision (Wrysk 2026-12-02: first dry season 5-10 days in)"),
+        p("climate.dry_season_len_step_days", "world days per cycle", nonneg, "additional world days added to each subsequent dry season (0: flat)")
+            .search(0.0, 2.0)
+            .grade("C")
+            .prov("decision (Wrysk 2026-12-02: dry seasons get longer over time)"),
+        p("climate.dry_season_len_max_days", "world days", nonneg, "upper cap on a progressive dry season's length")
+            .search(1.0, 15.0)
+            .grade("C")
+            .prov("decision (ECO-C2 progressive Core dry cap)"),
+        p("climate.dry_season_wet_step_days", "world days per cycle", nonneg, "world days subtracted from each subsequent wet spell (0: flat)")
+            .search(0.0, 2.0)
+            .grade("C")
+            .prov("decision (Wrysk 2026-12-02: wet seasons get shorter over time)"),
+        p("climate.dry_season_wet_min_days", "world days", nonneg, "lower floor on a progressive wet spell's length")
+            .search(1.0, 10.0)
+            .grade("C")
+            .prov("decision (ECO-C2 progressive Core wet floor)"),
         p("climate.dry_season_rain", "x the natural hazards", nonneg, "the natural rain hazards' multiplier inside a season (0: no natural rain)")
             .search(0.0, 1.0)
             .grade("C")

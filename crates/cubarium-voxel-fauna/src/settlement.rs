@@ -179,7 +179,7 @@ pub struct LatrineKnobs {
 
 impl Default for LatrineKnobs {
     fn default() -> LatrineKnobs {
-        LatrineKnobs { max_hold_days: 1.0, urgent_after_s: 600.0, hold_s: 300.0, use_s: 30.0, away_m: 10.0, users: 1, screen_cells: 2 }
+        LatrineKnobs { max_hold_days: 1.0, urgent_after_s: 60.0, hold_s: 30.0, use_s: 30.0, away_m: 10.0, users: 1, screen_cells: 2 }
     }
 }
 

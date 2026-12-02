@@ -1271,13 +1271,42 @@ impl FaunaModel {
                 let total: f64 = hosts.iter().map(|(_, n)| n).sum();
                 if hatch > 0.0 && total > 0.0 {
                     e.n -= hatch;
-                    for (g, n) in hosts {
-                        let mut c = Cohort::new(hatch * n / total, sc.body_min, (e.organic - sc.body_min).max(0.0));
-                        c.native = true;
-                        c.host = Some(g);
-                        self.ledger[e.lineage.index()].riders_attached += c.n;
-                        self.ledger[e.lineage.index()].hatched += c.n;
-                        hatchlings.push((e.lineage, c));
+                    let reserve = (e.organic - sc.body_min).max(0.0);
+                    if self.draws.is_twin() {
+                        let count = hatch.round() as u64;
+                        let mut per_host = vec![0u64; hosts.len()];
+                        for _ in 0..count {
+                            let mut pick = self.draws.unit() * total;
+                            let mut chosen = hosts.len() - 1;
+                            for (idx, &(_, n)) in hosts.iter().enumerate() {
+                                pick -= n;
+                                if pick <= 0.0 {
+                                    chosen = idx;
+                                    break;
+                                }
+                            }
+                            per_host[chosen] += 1;
+                        }
+                        for ((g, _), k) in hosts.into_iter().zip(per_host) {
+                            if k == 0 {
+                                continue;
+                            }
+                            let mut c = Cohort::new(k as f64, sc.body_min, reserve);
+                            c.native = true;
+                            c.host = Some(g);
+                            self.ledger[e.lineage.index()].riders_attached += c.n;
+                            self.ledger[e.lineage.index()].hatched += c.n;
+                            hatchlings.push((e.lineage, c));
+                        }
+                    } else {
+                        for (g, n) in hosts {
+                            let mut c = Cohort::new(hatch * n / total, sc.body_min, reserve);
+                            c.native = true;
+                            c.host = Some(g);
+                            self.ledger[e.lineage.index()].riders_attached += c.n;
+                            self.ledger[e.lineage.index()].hatched += c.n;
+                            hatchlings.push((e.lineage, c));
+                        }
                     }
                 }
             }
