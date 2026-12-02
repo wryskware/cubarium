@@ -243,6 +243,13 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
 - **Latticevine** (dossier D15): rock-face ivy; takes the tallest walls, grows up walls and down
   from overhangs, spreads by runners, dormant in drought; must be easy to see ("i cant really tell
   where any latticevine is", 2026-10-02).
+- **Fine latticevine ships as is** (2026-12-02, shown the in-world films and stills of the
+  sub-voxel vine in the free camera, art/gen/runs/vine-fine-2-2026-12-02/, with its weak points
+  named: the leafed mat reads as a flat plate face-on; dark runners nearly vanish in purple
+  recesses; at mid distance the cliff becomes scattered magenta and cyan dots; a brief stipple on
+  pink tips under the temporal resolve; offered "ship as is", "thin the mid-distance dots first"
+  or "ship with the switch off"): "yeah ship vine as is". So the fine vine is on by default
+  (`light.vine_fine`), the weak points left as they are for now.
 - **Near-IR flowers** (2026-10-08): "theyre meant to reflect near IR from the red dwarf sun, not
   emit it". Flowers reflect and go dark at night; only the lanternjaw lure emits, mimicking a full
   flower; nectar is near-IR reflective, so a drained flower dims.
