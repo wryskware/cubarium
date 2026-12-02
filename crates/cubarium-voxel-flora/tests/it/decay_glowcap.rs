@@ -240,7 +240,7 @@ fn fungus_config() -> FloraConfig {
     s.rooting_depth = 1;
     s.dark_uptake_per_s = 0.0;
     s.propagule_rate = 0.0;
-    s.transpiration_m3_per_s = 0.0;
+    s.transpiration_m_per_s = 0.0;
     s.wilt_water = 0.0;
     s.full_water = 0.5;
     s.sun_shade_max = 0.5;

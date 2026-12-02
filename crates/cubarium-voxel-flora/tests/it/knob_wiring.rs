@@ -133,7 +133,7 @@ fn the_worlds_soil_pore_capacity_changes_what_a_stand_drinks() {
         let pore = soil.wilting_point + 0.05 * (soil.field_capacity - soil.wilting_point);
         let mut world = plain(config, pore);
         let mut fc = FloraConfig::default();
-        fc.stonecushion.transpiration_m3_per_s = 1.0e3;
+        fc.stonecushion.transpiration_m_per_s = 1.0e3;
         let mut flora = Flora::new(fc);
         seed(&mut flora, &world, 3, Species::Stonecushion);
         for _ in 0..10 {

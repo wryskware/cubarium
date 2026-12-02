@@ -26,7 +26,7 @@ use cubarium_voxel_flora::{
 const TOP: u32 = 8;
 const WIDTH: u32 = 13;
 
-/// The plant thirst every arm uses, m³ per second per unit of foliage (or leafiness): small
+/// Stand and field depth rate (m/s), or vine volume rate (m³/s per full face): small
 /// enough that one tick's drink is a sliver of any root box, so the draw is the demand and
 /// never the supply.
 const THIRST: f64 = 1e-6;
@@ -164,7 +164,7 @@ fn config(floor: f64, vref: f64, seep: bool) -> FloraConfig {
     };
     for s in [Species::Bloomcrown, Species::Springturf] {
         let sc = c.species_mut(s);
-        sc.transpiration_m3_per_s = THIRST;
+        sc.transpiration_m_per_s = THIRST;
         sc.wilt_water = 0.2;
         sc.full_water = 0.6;
         sc.rooting_depth = 2;

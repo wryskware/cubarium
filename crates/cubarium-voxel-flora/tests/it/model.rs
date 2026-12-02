@@ -379,14 +379,18 @@ fn one_shared_voxel(pore: f64) -> World {
 /// demand. The two ledgers must agree to the bit — the flora crate's `transpired_m3` is
 /// the core's `transpiration_out`, not a parallel accounting of it.
 ///
-/// `transpiration_m3_per_s` is 500 for both species here against the placeholder 2e-5:
+/// Both test species have a high depth rate and cover 0.2 m² each:
 /// scarcity is the point, since with water to spare each stand simply gets what it asked
-/// for and the split is never exercised. Nothing else is changed.
+/// for and the split is never exercised.
 #[test]
 fn one_voxel_shared_by_two_species_splits_exactly_by_demand() {
     let mut config = FloraConfig::default();
-    config.bloomcrown.transpiration_m3_per_s = 500.0;
-    config.umbrellafrond.transpiration_m3_per_s = 500.0;
+    for sc in [&mut config.bloomcrown, &mut config.umbrellafrond] {
+        sc.transpiration_m_per_s = 500.0;
+        sc.specific_leaf_area_m2_per_kg = 20.0;
+        sc.foliage_kg_per_unit = 0.1;
+        sc.alpha = 1.0;
+    }
 
     // Wet enough that bloomcrown is at full moisture and umbrellafrond, a wetland plant,
     // is part way up its ramp: available water 1.3 on package F's scale.
@@ -447,8 +451,8 @@ fn one_voxel_shared_by_two_species_splits_exactly_by_demand() {
         u.moisture
     );
 
-    let demand_b = bs.transpiration_m3_per_s * (bs.alpha * 0.1) * b.moisture * cubarium_voxel::DT;
-    let demand_u = us.transpiration_m3_per_s * (us.alpha * 0.1) * u.moisture * cubarium_voxel::DT;
+    let demand_b = bs.transpiration_m_per_s * 0.2 * b.moisture * cubarium_voxel::DT;
+    let demand_u = us.transpiration_m_per_s * 0.2 * u.moisture * cubarium_voxel::DT;
     assert!(
         demand_b / 5.0 > per_voxel,
         "the fixture has to be starved to test a split"

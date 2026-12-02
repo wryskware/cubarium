@@ -381,7 +381,7 @@ fn a_lanternberry_grove_fruits_out_of_step_and_an_eaten_bush_rests() {
     let mut w = world(20, 12, 20, &[], noon());
     // The plain is never stepped (no rain), so the bushes drink nothing and it never dries.
     let mut c = FloraConfig::default();
-    c.lanternberry.transpiration_m3_per_s = 0.0;
+    c.lanternberry.transpiration_m_per_s = 0.0;
     // The whole layer on each plant step rather than spread over the clock in slices (a
     // scheduling numeric: every site steps once per `step_every` ticks either way).
     c.plant_slices = 1;
@@ -493,7 +493,7 @@ fn a_founder_takes_the_big_sheer_wall_over_a_taller_staircase() {
 fn grove_fruiting_share(flower_s: f64, fruit_drop_s: f64, fruit_rest_s: f64) -> f64 {
     let mut w = world(20, 12, 20, &[], noon());
     let mut c = FloraConfig::default();
-    c.lanternberry.transpiration_m3_per_s = 0.0;
+    c.lanternberry.transpiration_m_per_s = 0.0;
     c.plant_slices = 1;
     c.lanternberry.flower_s = flower_s;
     c.lanternberry.fruit_drop_s = fruit_drop_s;
