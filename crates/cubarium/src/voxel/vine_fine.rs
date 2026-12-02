@@ -164,7 +164,7 @@ struct Paint {
     face: Face,
     tone: Tone,
 }
-type Layer = BTreeMap<Cell, Paint>;
+type Layer = rustc_hash::FxHashMap<Cell, Paint>;
 fn ink(layer: &mut Layer, p: Cell, paint: Paint) {
     layer
         .entry(p)
@@ -233,37 +233,43 @@ impl<'a> Wall<'a> {
     /// Finest cubes with the winning source face, suitable for grouping by output
     /// cell/slice. Solid receives canonical world voxel addresses only.
     pub fn cubes(&self, look: &Look, solid: impl Fn(Cell) -> bool) -> BTreeMap<Cell, (Face, Tone)> {
-        let mut stems = Layer::new();
-        let mut quarters = Layer::new();
+        self.paint(look, solid, |_| true, |_| true)
+            .into_iter().map(|(p, c)| (p, (c.face, c.tone))).collect()
+    }
+
+    fn paint(&self, look: &Look, solid: impl Fn(Cell) -> bool,
+             grow: impl Fn(Face) -> bool, expand: impl Fn(Cell) -> bool) -> Layer {
+        let mut stems = Layer::default();
+        let mut quarters = Layer::default();
         let mut spurs = Vec::new();
         for (&f, input) in &self.faces {
+            if !grow(f) { continue; }
             let tree = growth::tree(self, *input, &solid, &mut stems);
             growth::clumps(self, *input, look, &tree, &solid, &mut quarters);
             spurs.push((f, tree.spot));
         }
         for (&p, paint) in &quarters {
+            if !expand(p) { continue; }
+            let supported: [[bool; 2]; 3] = std::array::from_fn(|axis|
+                [-1, 1].map(|step| {
+                    let mut q = p;
+                    q[axis] += step;
+                    quarters.contains_key(&canonical(q, 4, self.world)) || !self.air(q, 4, &solid)
+                }));
             for bits in 0..8 {
                 let b: Cell = std::array::from_fn(|a| (bits >> a) & 1);
-                let supported = (0..3).any(|a| {
-                    let mut q = p;
-                    q[a] += 2 * b[a] - 1;
-                    quarters.contains_key(&canonical(q, 4, self.world)) || !self.air(q, 4, &solid)
-                });
-                if supported {
+                if (0..3).any(|a| supported[a][b[a] as usize]) {
                     let q = std::array::from_fn(|a| 2 * p[a] + b[a]);
                     ink(&mut stems, q, *paint);
                 }
             }
         }
-        let mut accents = Layer::new();
+        let mut accents = Layer::default();
         for (f, spot) in spurs {
             growth::accent(self, self.faces[&f], spot, &stems, &solid, &mut accents);
         }
         stems.extend(accents);
         stems
-            .into_iter()
-            .map(|(p, c)| (p, (c.face, c.tone)))
-            .collect()
     }
 
     /// Last level uses the presenter's cell arbitration, density and accent.

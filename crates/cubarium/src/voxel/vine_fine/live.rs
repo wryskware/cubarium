@@ -1,6 +1,6 @@
 //! Read-only input to a brick bake. The pack thread compares the same storage slots as
 //! the plain stamp. A posted picture shares untouched buckets with the preceding picture.
-use super::{Cell, HALO, Input, Look, Wall, levels};
+use super::{Cell, HALO, Input, Look, Wall};
 use cubarium_voxel::{Config, VoxelView};
 use cubarium_voxel_flora::{Face, FloraView};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -331,41 +331,49 @@ impl Source {
                 .map(|(_, r)| r)
                 .filter(|r| front(r.draw.face).is_some_and(|p| winners[&p].2 == r.draw.owner)),
         );
-        let cubes = wall.cubes(&Look::default(), |[x, y, z]| {
+        let cubes = wall.paint(&Look::default(), |[x, y, z]| {
             let i = cfg.index(x as i64, y as u32, z as u32);
             self.solid[i / 64] & (1 << (i % 64)) != 0
-        });
+        }, |f| reach(cfg, b, rock(f)) <= 5,
+           |q| reach(cfg, b, q.map(|v| v.div_euclid(4))) <= 2);
         let mut owners = FxHashMap::default();
         let mut cells = Vec::new();
-        for (p, (f, t)) in cubes {
+        for (p, paint) in cubes {
             let air = p.map(|v| v.div_euclid(8));
             if brick(air) != b {
                 continue;
             }
-            let Some(pick) = front(f) else { continue };
+            let Some(pick) = front(paint.face) else { continue };
             let local = std::array::from_fn(|a| p[a] - lo[a] * 8);
-            cells.push((local, t));
-            owners
-                .entry(local.map(|v| v >> level))
-                .or_insert(if winners.contains_key(&air) {
-                    air
-                } else {
-                    pick
-                });
+            cells.push((local, paint.tone as u16, 0));
+            // The original ordered layer gave the first finest coordinate the pick.
+            let owner = (local, if winners.contains_key(&air) { air } else { pick });
+            owners.entry(local.map(|v| v >> level))
+                .and_modify(|old: &mut (Cell, Cell)| *old = (*old).min(owner)).or_insert(owner);
         }
         if cells.is_empty() {
             return Vec::new();
         }
-        let g = &levels(cells)[level];
+        use cubarium_gpu::fine::Grid;
+        let finest = Grid::from_cells(cells);
+        let (grid, drawn) = if level == 0 {
+            let drawn = finest.mask(1.);
+            (finest, drawn)
+        } else {
+            let mut grid = finest.downsample();
+            if level == 2 { grid = grid.downsample(); }
+            let drawn = grid.ball(&finest, level as u32);
+            (grid, drawn)
+        };
         let mut faces = Vec::new();
-        for (i, &drawn) in g.drawn.iter().enumerate() {
-            if !drawn {
+        for (i, &occupied) in drawn.iter().enumerate() {
+            if !occupied {
                 continue;
             }
-            let q = g.grid.voxel(i);
+            let q = grid.voxel(i);
             let p = q.map(|v| v << level);
             let air: Cell = std::array::from_fn(|a| lo[a] + p[a] / 8);
-            let pick = owners[&q];
+            let pick = owners[&q].1;
             let delta = |a: usize, period: i32| {
                 let mut d = pick[a] - air[a];
                 if period > 0 {
@@ -390,14 +398,14 @@ impl Source {
             {
                 let mut other = q;
                 other[axis] += sign;
-                if g.grid.index(other).is_some_and(|s| g.drawn[s]) {
+                if grid.index(other).is_some_and(|s| drawn[s]) {
                     continue;
                 }
                 let xyz = p[0] as u32 | (p[1] as u32) << 6 | (p[2] as u32) << 12;
                 faces.push([
                     xyz | (k as u32) << 18
                         | (level as u32) << 21
-                        | u32::from(g.grid.colour[i]) << 23,
+                        | u32::from(grid.colour[i]) << 23,
                     owner,
                 ]);
             }

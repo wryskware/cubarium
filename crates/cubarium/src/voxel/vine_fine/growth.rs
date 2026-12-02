@@ -252,16 +252,17 @@ pub(super) fn clumps(
                     dome = dome.max(0.7 + 1.2 * rem);
                 }
             };
-            for &(p, e) in &tree.buds {
-                grow((0.3 + l + 0.8 * l * l) * (0.4 + 1.1 * e), p);
-            }
-            if l > 0.6 {
-                for &p in &tree.runs {
-                    grow((l - 0.6) * 3.0, p);
-                }
-            }
             if l >= 0.9 && margins.iter().all(|&v| v >= 0) {
                 dome = 3.0;
+            } else {
+                for &(p, e) in &tree.buds {
+                    grow((0.3 + l + 0.8 * l * l) * (0.4 + 1.1 * e), p);
+                }
+                if l > 0.6 {
+                    for &p in &tree.runs {
+                        grow((l - 0.6) * 3.0, p);
+                    }
+                }
             }
             if dome == 0.0 {
                 continue;
