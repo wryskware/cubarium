@@ -1086,14 +1086,14 @@ fn vine_stamp_feed_publishes_only_changed_marks() {
 
     let mut r = Rig::new(&config(Topology::Ring));
     seed(&mut r.flora, &r.world, 16, 2, Species::Bloomcrown, 0.8);
-    let a = Face::new(0, 3, 5, FaceDir::NegZ);
-    let b = Face::new(31, 3, 4, FaceDir::PosX);
-    let c = Face::new(5, 3, 5, FaceDir::NegZ);
+    let a = Face::new(5, 3, 5, FaceDir::NegZ);
+    let b = Face::new(4, 3, 4, FaceDir::PosX);
+    let c = Face::new(7, 3, 5, FaceDir::NegZ);
     let control = Face::new(9, 3, 5, FaceDir::NegZ);
     for (face, root) in [
-        (a, Site { x: 0, y: 2, z: 4 }),
-        (b, Site { x: 31, y: 3, z: 4 }),
-        (c, Site { x: 5, y: 2, z: 4 }),
+        (a, Site { x: 5, y: 2, z: 4 }),
+        (b, Site { x: 4, y: 3, z: 4 }),
+        (c, Site { x: 7, y: 2, z: 4 }),
         (control, Site { x: 9, y: 2, z: 4 }),
     ] {
         set(&mut r.world, face.x.into(), face.y, face.z, Material::Rock);
@@ -1114,7 +1114,7 @@ fn vine_stamp_feed_publishes_only_changed_marks() {
     let index = |x| cubarium_gpu::voxel::VoxelStaging::index(32, 14, x, 3, 4) as u32;
     let first = post(&mut r, Some("vine publication baseline")).unwrap();
     assert!(first.marks.whole);
-    assert_eq!(first.marks.cells, [index(0), index(5), index(9)]);
+    assert_eq!(first.marks.cells, [index(5), index(7), index(9)]);
     let stand = r.flora.view().stands[0].id;
     assert!(r.image().slots.values().any(|&id| id == stand), "the packed stand has a pick slot");
 
@@ -1133,14 +1133,14 @@ fn vine_stamp_feed_publishes_only_changed_marks() {
     r.world.advance_tick();
     let both = post(&mut r, Some("skipped a version with a visible change")).unwrap();
     assert!(!both.marks.whole);
-    assert_eq!(both.marks.cells, [index(0), index(5)]);
+    assert_eq!(both.marks.cells, [index(5), index(7)]);
     assert!(both.marks.words.iter().all(|&word| word != 0));
     assert!(both.upserts.is_empty() && both.removes.is_empty(), "the stand's instance and pick slot stay put");
 
-    assert_eq!(r.flora.clear_vines_at(Site { x: 0, y: 2, z: 4 }), 1);
+    assert_eq!(r.flora.clear_vines_at(Site { x: 5, y: 2, z: 4 }), 1);
     r.world.advance_tick();
     let revealed = post(&mut r, Some("expose the previously losing flower")).unwrap();
     assert!(!revealed.marks.whole);
-    assert_eq!(revealed.marks.cells, [index(0)]);
+    assert_eq!(revealed.marks.cells, [index(5)]);
     assert_ne!(revealed.marks.words[0], 0);
 }
