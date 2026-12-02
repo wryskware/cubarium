@@ -37,6 +37,7 @@ pub mod temporal;
 pub mod image_aa;
 pub mod core_modules;
 pub mod fine;
+pub mod vine;
 pub mod fine_live;
 pub mod fine_sun;
 pub mod life;
@@ -172,6 +173,8 @@ pub struct CoreLook {
     pub life: bool,
     /// Reuse the shared corners of each plant visibility quad. On by default.
     pub indexed_plant_quads: bool,
+    /// Submitted quads and resident packed bytes for free-camera vine detail.
+    pub vine_limits: Option<(u32, u32)>,
     /// FAR-COVER-2 trial: beyond a handover size, plant cells drawn as one box a 2x2x2 block
     /// of the world grid ([`life::plant_far`]); `None` (the default) draws every cell.
     pub far_cover: Option<life::plant_far::FarSettings>,
@@ -346,6 +349,7 @@ impl CoreLook {
             stamped: true,
             life: true,
             indexed_plant_quads: true,
+            vine_limits: None,
             far_cover: None,
             haze: true,
             aa: Antialias::Adaptive { threshold: DEFAULT_THRESHOLD },

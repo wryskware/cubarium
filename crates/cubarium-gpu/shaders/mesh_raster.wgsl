@@ -132,6 +132,33 @@ fn mrGlyphCell(c: vec3<i32>) -> bool {
     return !solidV(v) && drawnCell(partOf(v));
 }
 
+// Sorted by unwrapped brick origin, so a distant copy can still draw the plain mark.
+@group(3) @binding(2) var<storage, read> vineCopies: array<vec4<i32>>;
+
+fn vineSide(px: vec2<f32>, flags: i32) -> u32 {
+    let p = vec2<u32>(px);
+    let threshold = ((p.x * 73u + p.y * 151u) ^ ((p.x ^ p.y) * 13u)) & 255u;
+    return select(0u, 1u, threshold < u32(flags >> 2));
+}
+fn vineReplaces(c: vec3<i32>, px: vec2<f32>) -> bool {
+    let shift = vec3<i32>(i32(lapU.lap.x * rc.info.x), 0, i32(lapU.lap.y * rc.info.w));
+    let key = (c - shift) / 8 * 8 + shift;
+    var lo = 0u;
+    var hi = rc.opts.y;
+    while (lo < hi) {
+        let m = (lo + hi) / 2u;
+        let q = vineCopies[m].xyz;
+        let less = q.x < key.x || (q.x == key.x && (q.y < key.y || (q.y == key.y && q.z < key.z)));
+        if (less) { lo = m + 1u; } else { hi = m; }
+    }
+    var replace = false;
+    if (lo < rc.opts.y) {
+        let row = vineCopies[lo];
+        replace = all(row.xyz == key) && (u32(row.w) & (1u << vineSide(px, row.w))) != 0u;
+    }
+    return replace;
+}
+
 @fragment
 fn fsGlyph(i: VOut) -> @location(0) vec4<u32> {
     setWorld();
@@ -159,7 +186,58 @@ fn fsGlyph(i: VOut) -> @location(0) vec4<u32> {
     // the glyph (`rcProbeAt`).
     let v = at(s.c.x, s.c.y, s.c.z);
     if (softMark(v) || rcPassed(v)) { discard; }
+    if (rc.opts.y > 0u && rcVineMark(v) && vineReplaces(s.c, i.pos.xy)) { discard; }
     let face = rcFrame(s.c, s.n, i.p);
     if (!rcGlyphOpaque(s.c, s.n, v, face)) { discard; }
     return mrVis(i, s, true);
+}
+
+struct VineVertex {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) @interpolate(perspective, sample) p: vec3<f32>,
+    @location(1) @interpolate(flat) cell: vec3<i32>,
+    @location(2) @interpolate(flat) data: vec4<u32>,
+}
+@vertex
+fn vsVine(@location(0) packed: vec2<u32>, @builtin(vertex_index) vertex: u32) -> VineVertex {
+    let row = vineCopies[vertex / 12u];
+    let q = vec3<u32>(packed.x, packed.x >> 6u, packed.x >> 12u) & vec3u(63u);
+    let k = (packed.x >> 18u) & 7u;
+    let n = msNormal(k);
+    let a = select(select(2, 1, n.y != 0), 0, n.x != 0);
+    let cube = 1u << ((packed.x >> 21u) & 3u);
+    let uv = array<vec2<u32>, 6>(vec2u(0,0), vec2u(1,0), vec2u(1,1), vec2u(0,0), vec2u(1,1), vec2u(0,1))[vertex % 6u];
+    var corner = q;
+    corner[a] += select(0u, cube, n[a] > 0);
+    corner[(a+1)%3] += select(uv.y,uv.x,n[a] > 0) * cube;
+    corner[(a+2)%3] += select(uv.x,uv.y,n[a] > 0) * cube;
+    var out: VineVertex;
+    out.p = vec3<f32>(row.xyz) + vec3<f32>(corner) * 0.125;
+    out.pos = rc.vp * vec4(out.p,1.0);
+    out.pos.z = out.pos.w - out.pos.z;
+    out.cell = row.xyz + vec3<i32>(q / 8u);
+    let plane = (corner[a] - select(0u,1u,n[a]>0)) & 7u;
+    out.data = vec4(k | (plane << 3u), packed.y, (packed.x >> 23u) & 7u, u32(row.w) << 1u | ((vertex / 6u) & 1u));
+    return out;
+}
+@fragment
+fn fsVine(i: VineVertex) -> @location(0) vec4<u32> {
+    setWorld();
+    if ((SLICED && i.cell.y >= i32(rc.info.y)) || vineSide(i.pos.xy,i32(i.data.w >> 1u)) != (i.data.w & 1u)) { discard; }
+    let n = msNormal(i.data.x & 7u);
+    let a = select(select(2, 1, n.y != 0), 0, n.x != 0);
+    var sample: MrSample;
+    sample.c = i.cell; sample.n = n; sample.ua = (a+1)%3; sample.va = (a+2)%3;
+    let delta = vec3<i32>(vec3<u32>(i.data.y, i.data.y >> 3u, i.data.y >> 6u) & vec3u(7u));
+    let pick = i.cell + ((delta ^ vec3(4)) - vec3(4));
+    if (!rcVineMark(at(pick.x,pick.y,pick.z))) { discard; }
+    var v: VOut;
+    v.p = i.p; v.k = i.data.x & 7u;
+    var vis = mrVis(v,sample,false);
+    let uv = vec2<u32>(vis.z & 255u, vis.z >> 8u);
+    let plane = i.data.x >> 3u;
+    vis.z = select(32768u | i.data.y | (plane << 9u) | ((uv.x >> 6u) << 12u) | ((uv.y >> 7u) << 14u),
+                   plane | ((uv.x >> 2u) << 3u) | ((uv.y >> 2u) << 9u), i.data.y == 0u);
+    vis.w |= (2u + i.data.z) << 4u;
+    return vis;
 }

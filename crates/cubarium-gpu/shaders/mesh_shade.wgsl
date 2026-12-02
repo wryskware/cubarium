@@ -24,6 +24,8 @@
 @group(2) @binding(8) var visTex: texture_multisampled_2d<u32>;
 
 struct MsHit {
+    pick: vec3<i32>,
+    vine: u32,
     c: vec3<i32>,    // the cell, x unwrapped (on its lap)
     n: vec3<i32>,
     p: vec3<f32>,    // the sample's point on the face
@@ -46,7 +48,7 @@ fn msDecode(v: vec4<u32>) -> MsHit {
     let lap = i32(v.w >> 8u) - 128;
     var h: MsHit;
     h.n = msNormalOf(i32((v.w >> 1u) & 7u));
-    h.kind = select(KIND_TERRAIN, KIND_STAMPED, (v.w & 16u) != 0u);
+    h.kind = select(KIND_TERRAIN, KIND_STAMPED, (v.w & 240u) != 0u);
     h.c = vec3(i32(cell & 0xFFFu) + lap * W, i32((cell >> 12u) & 0x1FFu), i32(cell >> 21u));
     if (WRAP_Z) {
         // A torus (TORUS-VIS): 12-bit slot in v.w[8..15] | cell[28..31] << 8, cell in 10+8+10 bits.
@@ -75,6 +77,17 @@ fn msDecode(v: vec4<u32>) -> MsHit {
     p[ua] += fu;
     p[va] += fv;
     p[a] += select(0.0, 1.0, h.n[a] > 0);
+    h.pick = h.c;
+    h.vine = (v.w >> 4u) & 15u;
+    if (h.vine >= 2u) {
+        let spill = (v.z & 32768u) != 0u;
+        let delta = vec3<i32>(vec3<u32>(v.z, v.z >> 3u, v.z >> 6u) & vec3u(7u));
+        h.pick += select(vec3(0), (delta ^ vec3(4)) - vec3(4), spill);
+        let plane = select(v.z & 7u, (v.z >> 9u) & 7u, spill);
+        p[a] = f32(h.c[a]) + f32(plane + select(0u,1u,h.n[a] > 0)) * 0.125;
+        p[ua] = f32(h.c[ua]) + select((f32((v.z >> 3u) & 63u)+0.5)/64.0, (f32((v.z >> 12u)&3u)+0.5)/4.0, spill);
+        p[va] = f32(h.c[va]) + select((f32((v.z >> 9u) & 63u)+0.5)/64.0, (f32((v.z >> 14u)&1u)+0.5)/2.0, spill);
+    }
     h.p = p;
     return h;
 }
@@ -89,6 +102,15 @@ fn msShade(h: MsHit, v: vec4<u32>, f: RcFace, d: vec3<f32>) -> Shade {
     if (h.kind == KIND_TERRAIN) {
         // The settled plan consumes the terrain hit without lighting its texel.
         if (cam.dirY.w < 0.5) { s = rcSolidFace(h.c, h.n, v, f, d); }
+    } else if (h.vine >= 2u) {
+        // Same eight sRGB swatches as vine_fine::Look. Lift the receiver out of the
+        // plain caster retained in the world's shadow representation.
+        let palette = array<u32,8>(0x1e2798u,0x2b6ad0u,0x42c5f8u,0x2a0e4au,0x3a1a7au,0x510b6du,0xb99be6u,0xff2afcu);
+        let rgb = palette[h.vine-2u];
+        let base = rcLinear(vec3<f32>(vec3<u32>(rgb >> 16u,rgb >> 8u,rgb) & vec3u(255u))/255.0);
+        var face = f;
+        face.pc = h.p + vec3<f32>(h.n)*0.51;
+        s.rgb = hazed(rcLit(base,h.c,h.n,face,canopyAt(h.c.x,h.c.z,h.c.y)),rcHaze(rcHazeZ(face,h.n)));
     } else {
         s.bands = 0u;
         var rgb = vec3(0.0);
@@ -245,6 +267,9 @@ struct MsGroups {
 fn msKey(v: vec4<u32>) -> vec2<u32> {
     let h = msDecode(v);
     let f = rcFrame(h.c, h.n, h.p);
+    if (h.vine >= 2u) {
+        return vec2(msCell(h.pick), u32(f.k) | ((h.vine-2u)<<3u) | (h.kind<<11u));
+    }
     return vec2(msCell(h.c), u32(f.k) | (u32(f.du) << 3u) | (u32(f.dv) << 7u) | (h.kind << 11u));
 }
 
@@ -398,7 +423,7 @@ fn msFootprint(g: ptr<function, MsGroups>) -> f32 {
         w = 2.0;
         for (var i = 0; i < (*g).known && w > 0.0; i++) {
             let v = (*g).vis[i];
-            if ((v.w & 16u) != 0u) { w = 0.0; break; }
+            if ((v.w & 240u) != 0u) { w = 0.0; break; }
             let t = msDecode(v);
             // The closest covered face controls the blend at a depth discontinuity.
             let centre = vec3<f32>(t.c) + 0.5 + 0.5 * vec3<f32>(t.n);
@@ -593,7 +618,7 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
         let v = at(h.c.x, h.c.y, h.c.z);
         // A vine cell never hides a figure: what figures test against is the first blocker
         // beyond it, at relaxed (one-light) pixels too.
-        if (h.kind == KIND_STAMPED && rcVineMark(v)) {
+        if (h.kind == KIND_STAMPED && h.vine == 1u && rcVineMark(v)) {
             if (MS_DEFER_VINE_DEPTH) {
                 figureDepth = -SKY_DEPTH;
             } else if (!MS_SKIP_VINE_DEPTH) {
