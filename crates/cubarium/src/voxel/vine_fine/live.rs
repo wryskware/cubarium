@@ -16,6 +16,7 @@ type Bucket = BTreeMap<Face, (usize, Input)>;
 #[derive(Clone)]
 pub struct Source {
     pub config: Config,
+    world_id: Arc<()>,
     /// Only bricks within reach of cover. Revisions include neighbouring inputs and rock.
     pub bricks: BTreeMap<Cell, u64>,
     pub clusters: BTreeMap<Cell, BTreeSet<Cell>>,
@@ -136,6 +137,7 @@ impl Publisher {
         let source = self.source.get_or_insert_with(|| {
             Arc::new(Source {
                 config: cfg.clone(),
+                world_id: Arc::new(()),
                 bricks: Default::default(),
                 clusters: Default::default(),
                 faces: Default::default(),
@@ -320,6 +322,49 @@ impl Samples {
     }
 }
 
+struct Stamp {
+    world: Arc<()>,
+    revision: u64,
+    face: Face,
+    spot: super::UV,
+    // The face is common to every sample, so store it once.
+    layers: [Vec<(Cell, super::Tone, u8)>; 2],
+}
+
+/// Direct-mapped, bounded sharing of face growth across intersecting halos and
+/// LODs. The locks belong to the bakers. A miss never holds a lock during growth.
+pub(super) struct StampCache(Vec<std::sync::Mutex<Option<Arc<Stamp>>>>);
+impl Default for StampCache {
+    fn default() -> Self {
+        Self((0..4096).map(|_| Default::default()).collect())
+    }
+}
+impl StampCache {
+    fn apply(&self, world: &Arc<()>, revision: u64, face: Face, stems: &mut super::Layer,
+             quarters: &mut super::Layer, make: impl FnOnce(&mut super::Layer, &mut super::Layer) -> super::UV) -> super::UV {
+        use std::hash::BuildHasher;
+        let hash = rustc_hash::FxBuildHasher.hash_one(face);
+        let slot = &self.0[hash as usize % self.0.len()];
+        let hit = slot.lock().unwrap().as_ref().filter(|s|
+            s.revision == revision && s.face == face && Arc::ptr_eq(&s.world, world)).cloned();
+        let stamp = hit.unwrap_or_else(|| {
+            let mut a = super::Layer::default();
+            let mut b = super::Layer::default();
+            let spot = make(&mut a, &mut b);
+            let stamp = Arc::new(Stamp { world: world.clone(), revision, face, spot,
+                layers: [a,b].map(|layer| layer.into_iter().map(|(p,c)| (p,c.tone,c.priority)).collect()) });
+            *slot.lock().unwrap() = Some(stamp.clone());
+            stamp
+        });
+        for (dst, src) in [stems, quarters].into_iter().zip(&stamp.layers) {
+            for &(p, tone, priority) in src {
+                super::ink(dst, p, super::Paint { face, tone, priority });
+            }
+        }
+        stamp.spot
+    }
+}
+
 /// Consecutive packed quads belonging to the same source face.
 pub(super) struct OwnerRun {
     pub end: u32,
@@ -351,10 +396,10 @@ impl Source {
     /// Packed exposed quads of one physical brick at one level. A quad keeps its pick
     /// cell even when a strand or the billow spills outside the face's own front cell.
     pub fn bake(&self, b: Cell, level: usize) -> Vec<[u32; 2]> {
-        self.bake_with_owners(b, level).0
+        self.bake_with_owners(b, level, None).0
     }
 
-    pub(super) fn bake_with_owners(&self, b: Cell, level: usize) -> (Vec<[u32; 2]>, Vec<OwnerRun>) {
+    pub(super) fn bake_with_owners(&self, b: Cell, level: usize, cache: Option<&StampCache>) -> (Vec<[u32; 2]>, Vec<OwnerRun>) {
         let cfg = &self.config;
         let lo = b.map(|v| v * SIDE);
         let mut rows = Vec::new();
@@ -397,11 +442,26 @@ impl Source {
                 .map(|(_, r)| r)
                 .filter(|r| front(r.draw.face).is_some_and(|p| winners[&p].2 == r.draw.owner)),
         );
-        let cubes = wall.paint(&Look::default(), |[x, y, z]| {
+        let solid = |[x, y, z]: Cell| {
             let i = cfg.index(x as i64, y as u32, z as u32);
             self.solid[i / 64] & (1 << (i % 64)) != 0
-        }, |f| might_paint(cfg, b, f, 2),
-           |q| reach(cfg, b, q.map(|v| v.div_euclid(4))) <= 2);
+        };
+        let look = Look::default();
+        let cubes = wall.paint(&solid, |f| might_paint(cfg, b, f, 2),
+            |q| reach(cfg, b, q.map(|v| v.div_euclid(4))) <= 2,
+            |input, stems, quarters| {
+                let f = input.draw.face;
+                let p = rock(f);
+                let grow = |a: &mut super::Layer, b: &mut super::Layer| wall.grow(input, &look, &solid, a, b);
+                // At most three more cells are needed for a neighbour, its front
+                // arbitration, and stair links. Never share a truncated halo seed.
+                if let Some(cache) = cache && reach(cfg, b, p) <= HALO - 3
+                    && let Some(&revision) = self.bricks.get(&brick(p)) {
+                    cache.apply(&self.world_id, revision, f, stems, quarters, grow)
+                } else {
+                    grow(stems, quarters)
+                }
+            });
         let mut blocks = FxHashMap::default();
         for (p, paint) in cubes {
             let air = p.map(|v| v.div_euclid(8));
@@ -479,6 +539,7 @@ impl Source {
 pub(super) fn empty_source(config: Config) -> Source {
     Source {
         config,
+        world_id: Arc::new(()),
         bricks: Default::default(),
         clusters: Default::default(),
         faces: Default::default(),
@@ -509,6 +570,7 @@ mod tests {
                     parent: None, distance: 0, lip_root: false,
                 };
                 Arc::make_mut(s.faces.entry(brick(rock(face))).or_default()).insert(face, (inputs.len(), input));
+                s.set_brick(brick(rock(face)), Some(1));
                 inputs.push(input);
                 let i = s.config.index(x.into(), y, z);
                 bits[i / 64] |= 1 << (i % 64);
@@ -524,6 +586,7 @@ mod tests {
             let b = brick(p.map(|v| v / 8));
             bricks.entry(b).or_default().push((std::array::from_fn(|a| p[a] - b[a]*64), tone));
         }
+        let cache = StampCache::default();
         for (b, cells) in bricks {
             for (level, g) in levels(cells).iter().enumerate() {
                 let mut expected = Vec::new();
@@ -542,6 +605,8 @@ mod tests {
                 }
                 let actual: Vec<_> = s.bake(b, level).into_iter().map(|p| p[0]).collect();
                 assert_eq!(actual, expected, "brick {b:?}, level {level}");
+                let (cached, _) = s.bake_with_owners(b, level, Some(&cache));
+                assert_eq!(cached, s.bake(b, level), "shared seeds changed geometry or picks");
             }
         }
     }
@@ -586,7 +651,7 @@ mod tests {
         assert!(!expected.is_empty());
         put(&mut s, 0, side);
         assert_eq!(s.bake(b, 0), expected);
-        let (_, runs) = s.bake_with_owners(b, 0);
+        let (_, runs) = s.bake_with_owners(b, 0, None);
         assert!(runs.iter().all(|r| s.survives(r)));
         // Remove one vine while another still owns the shared pick cell. A stale
         // brick must clip the removed contributor even though the cell is marked.

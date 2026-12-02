@@ -2,7 +2,7 @@
 //! The render thread only tries channels; it never waits for a bake or a slot.
 use super::{
     Cell,
-    live::{CLUSTER_BRICKS, OwnerRun, SIDE, Source},
+    live::{CLUSTER_BRICKS, OwnerRun, SIDE, Source, StampCache},
 };
 use cubarium_gpu::{
     fine::{LodLook, LodState, ideal_level},
@@ -17,8 +17,8 @@ use cubarium_gpu::{
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::{
-    Arc, Mutex,
-    mpsc::{Receiver, SyncSender, channel, sync_channel},
+    Arc, Mutex, Condvar,
+    mpsc::{Receiver, channel},
 };
 
 type Key = (Cell, u64, u8);
@@ -49,32 +49,61 @@ pub struct Counts {
     /// First fully ready frame since detail was enabled; zero while still cold.
     pub first_ready_frame: u64,
 }
+#[derive(Default)]
+struct Queue {
+    pending: std::collections::VecDeque<Job>,
+    active: FxHashSet<Key>,
+    stopped: bool,
+}
 struct Worker {
-    jobs: SyncSender<Job>,
+    work: Arc<(Mutex<Queue>, Condvar)>,
     done: Receiver<Answer>,
+}
+impl Drop for Worker {
+    fn drop(&mut self) {
+        let (lock, bell) = &*self.work;
+        lock.lock().unwrap().stopped = true;
+        bell.notify_all();
+    }
 }
 impl Worker {
     fn new(threads: usize) -> std::io::Result<Self> {
-        let (jobs, work) = sync_channel::<Job>(threads * JOBS_PER_WORKER);
         let (report, done) = channel();
-        let work = Arc::new(Mutex::new(work));
+        let worker = Self { work: Arc::default(), done };
+        let cache = Arc::new(StampCache::default());
         for i in 0..threads {
-            let work = work.clone();
+            let cache = cache.clone();
+            let work = worker.work.clone();
             let report = report.clone();
-            std::thread::Builder::new()
-            .name(format!("vine bake {i}"))
-            .spawn(move || {
+            std::thread::Builder::new().name(format!("vine bake {i}")).spawn(move || {
+                let (lock, bell) = &*work;
                 loop {
-                    let job = work.lock().unwrap().recv();
-                    let Ok((key, source)) = job else { break };
-                    let (faces, runs) = source.bake_with_owners(key.0, key.2 as usize);
-                    if report.send((key, Arc::new(faces), runs)).is_err() {
-                        break;
-                    }
+                    let (key, source) = {
+                        let queue = lock.lock().unwrap();
+                        let mut queue = bell.wait_while(queue, |q| !q.stopped && q.pending.is_empty()).unwrap();
+                        if queue.stopped { break; }
+                        let job = queue.pending.pop_front().unwrap();
+                        queue.active.insert(job.0);
+                        job
+                    };
+                    let (faces, runs) = source.bake_with_owners(key.0, key.2 as usize, Some(&cache));
+                    if report.send((key, Arc::new(faces), runs)).is_err() { break; }
                 }
             })?;
         }
-        Ok(Self { jobs, done })
+        Ok(worker)
+    }
+
+    fn prioritize(&self, source: &Arc<Source>, requests: &[Key], received: &mut Vec<Key>) {
+        let (lock, bell) = &*self.work;
+        let Ok(mut queue) = lock.try_lock() else { return };
+        for k in received.drain(..) { queue.active.remove(&k); }
+        queue.pending.clear();
+        for k in requests {
+            if !queue.active.contains(k) { queue.pending.push_back((*k, source.clone())); }
+        }
+        drop(queue);
+        bell.notify_all();
     }
 }
 
@@ -85,7 +114,7 @@ pub struct Presenter {
     last: FxHashMap<CopyId, Key>,
     owners: FxHashMap<Key, Vec<OwnerRun>>,
     survivors: FxHashMap<Key, (u64, Option<Ranges>)>,
-    queued: FxHashSet<Key>,
+    received: Vec<Key>,
     /// Keep counts after evicting a level, so a demoted copy never requests it again
     /// merely to rediscover that it cannot fit.
     costs: FxHashMap<Key, usize>,
@@ -153,18 +182,15 @@ impl Presenter {
             self.book.clear();
             self.costs.clear();
             self.frames = 0;
-            if let Some(worker) = &self.worker {
-                for (k, _, _) in worker.done.try_iter() {
-                    self.queued.remove(&k);
-                }
-            }
+            self.worker = None;
+            self.received.clear();
             return Vec::new();
         };
         self.frames += 1;
         self.counts.workers = self.threads.max(1);
         if let Some(w) = &self.worker {
             for (k, faces, runs) in w.done.try_iter() {
-                self.queued.remove(&k);
+                self.received.push(k);
                 if source.bricks.get(&k.0) == Some(&k.1) {
                     self.owners.insert(k, runs);
                     self.costs.insert(k, faces.len());
@@ -256,6 +282,9 @@ impl Presenter {
         let mut kept = FxHashSet::default();
         let mut seen = FxHashSet::default();
         let mut drawn = FxHashSet::default();
+        let window = self.threads.max(1) * JOBS_PER_WORKER;
+        let mut requests = Vec::with_capacity(window);
+        let mut requested = FxHashSet::default();
         let previous = std::mem::take(&mut self.last);
         let mut quads = 0;
         let mut bytes = 0;
@@ -296,20 +325,15 @@ impl Presenter {
                         if kept.insert(k) { bytes += faces.len() as u64 * 8; }
                     } else {
                         complete = false;
-                        let threads = self.threads.max(1);
-                        if self.queued.len() < threads * JOBS_PER_WORKER && !self.queued.contains(&k) {
-                            if self.worker.is_none() { self.worker = Worker::new(threads).ok(); }
-                            if self.worker.as_ref().is_some_and(|w| w.jobs.try_send((k, source.clone())).is_ok()) {
-                                self.queued.insert(k);
-                            }
-                        }
+                        if requests.len() < window && requested.insert(k) { requests.push(k); }
                     }
                 }
                 if !complete {
                     self.counts.waiting += 1;
                     // Keep the last visible revision, including a budget-selected coarser
                     // level. Repeated growth publications may arrive before any job finishes.
-                    let held = previous.get(&id).copied().filter(|k| self.ready.contains_key(k))
+                    let held = previous.get(&id).copied().filter(|k|
+                        self.ready.get(k).is_some_and(|faces| upload(faces, 0).0))
                         .or_else(|| keys().find(|k| drawn.contains(k)));
                     if let Some(k) = held {
                         let n = self.ready[&k].len() as u64;
@@ -354,6 +378,12 @@ impl Presenter {
                 break;
             }
         }
+        if self.worker.is_none() && !requests.is_empty() {
+            self.worker = Worker::new(self.threads.max(1)).ok();
+        }
+        if let Some(worker) = &self.worker {
+            worker.prioritize(source, &requests, &mut self.received);
+        }
         self.owners.retain(|k, _| kept.contains(k));
         self.survivors.retain(|k, _| kept.contains(k));
         self.ready.retain(|k, _| kept.contains(k));
@@ -388,7 +418,6 @@ mod tests {
         let source = Arc::new(empty_source(Config::default()));
         let mut p = Presenter::default();
         let key = |level| ([0; 3], 1, level);
-        p.queued.insert(key(0));
         assert!(p.admit(&source, vec![copy(0, None)], 20, 160, |_, _| (true, 0)).is_empty());
         assert_eq!(p.counts.waiting, 1);
         let fill = |p: &mut Presenter| {
@@ -425,8 +454,6 @@ mod tests {
         let source = Arc::new(empty_source(Config::default()));
         let mut p = Presenter::default();
         let outgoing = ([0; 3], 1, 0);
-        let arriving = ([0; 3], 1, 1);
-        p.queued.insert(arriving);
         p.ready.insert(outgoing, Arc::new(vec![[0; 2]; 4]));
         p.costs.insert(outgoing, 4);
         let draws = p.admit(&source, vec![copy(0, Some((1, 0.5)))], 4, 32, |_, _| (true, 0));
@@ -450,14 +477,14 @@ mod tests {
         p.admit(&source, vec![copy(0,None)], 10, 80, |_,_| (true,0));
         let next = |rev| Visible { rev, ..copy(0,None) };
         for rev in [2,3] {
-            p.queued.insert(key(rev));
             let draw = p.admit(&source, vec![next(rev)], 10, 80, |_,_| (true,0));
             assert!(Arc::ptr_eq(&old, draw[0].layers[0].as_ref().unwrap()));
             assert_eq!(p.counts.resident_bytes, 32);
         }
         p.ready.insert(key(3), new.clone());
         p.costs.insert(key(3), 5);
-        let held = p.admit(&source, vec![next(3)], 10, 80, |_,_| (false,8));
+        let held = p.admit(&source, vec![next(3)], 10, 80, |f,_|
+            if Arc::ptr_eq(f, &old) { (true,0) } else { (false,8) });
         assert!(Arc::ptr_eq(&old, held[0].layers[0].as_ref().unwrap()));
         assert_eq!(p.counts.resident_bytes, (4 + 5) * 8);
         let swap = p.admit(&source, vec![next(3)], 10, 80, |_,_| (true,32));

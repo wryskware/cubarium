@@ -233,20 +233,27 @@ impl<'a> Wall<'a> {
     /// Finest cubes with the winning source face, suitable for grouping by output
     /// cell/slice. Solid receives canonical world voxel addresses only.
     pub fn cubes(&self, look: &Look, solid: impl Fn(Cell) -> bool) -> BTreeMap<Cell, (Face, Tone)> {
-        self.paint(look, solid, |_| true, |_| true)
+        self.paint(&solid, |_| true, |_| true, |input, stems, quarters|
+            self.grow(input, look, &solid, stems, quarters))
             .into_iter().map(|(p, c)| (p, (c.face, c.tone))).collect()
     }
 
-    fn paint(&self, look: &Look, solid: impl Fn(Cell) -> bool,
-             grow: impl Fn(Face) -> bool, expand: impl Fn(Cell) -> bool) -> Layer {
+    fn grow(&self, input: Input, look: &Look, solid: &impl Fn(Cell) -> bool,
+            stems: &mut Layer, quarters: &mut Layer) -> UV {
+        let tree = growth::tree(self, input, solid, stems);
+        growth::clumps(self, input, look, &tree, solid, quarters);
+        tree.spot
+    }
+
+    fn paint(&self, solid: &impl Fn(Cell) -> bool, grow: impl Fn(Face) -> bool,
+             expand: impl Fn(Cell) -> bool,
+             mut stamp: impl FnMut(Input, &mut Layer, &mut Layer) -> UV) -> Layer {
         let mut stems = Layer::default();
         let mut quarters = Layer::default();
         let mut spurs = Vec::new();
         for (&f, input) in &self.faces {
             if !grow(f) { continue; }
-            let tree = growth::tree(self, *input, &solid, &mut stems);
-            growth::clumps(self, *input, look, &tree, &solid, &mut quarters);
-            spurs.push((f, tree.spot));
+            spurs.push((f, stamp(*input, &mut stems, &mut quarters)));
         }
         for (&p, paint) in &quarters {
             if !expand(p) { continue; }
