@@ -4,16 +4,21 @@ use super::{Cell, HALO, Input, Look, Wall, levels};
 use cubarium_voxel::{Config, VoxelView};
 use cubarium_voxel_flora::{Face, FloraView};
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 pub const SIDE: i32 = 8;
-type Bucket = BTreeMap<usize, Input>;
+pub const CLUSTER_BRICKS: i32 = 8;
+type Bucket = BTreeMap<Face, (usize, Input)>;
 
 #[derive(Clone)]
 pub struct Source {
     pub config: Config,
     /// Only bricks within reach of cover. Revisions include neighbouring inputs and rock.
     pub bricks: BTreeMap<Cell, u64>,
+    pub clusters: BTreeMap<Cell, BTreeSet<Cell>>,
     faces: FxHashMap<Cell, Arc<Bucket>>,
     solid: Arc<Vec<u64>>,
 }
@@ -88,6 +93,11 @@ fn reach(cfg: &Config, b: Cell, p: Cell) -> i32 {
 }
 
 impl Publisher {
+    pub fn forget(&mut self) {
+        self.source = None;
+        self.slots.clear();
+    }
+
     pub fn update(
         &mut self,
         view: &VoxelView<'_>,
@@ -108,6 +118,7 @@ impl Publisher {
             Arc::new(Source {
                 config: cfg.clone(),
                 bricks: Default::default(),
+                clusters: Default::default(),
                 faces: Default::default(),
                 solid: Default::default(),
             })
@@ -137,6 +148,8 @@ impl Publisher {
                 }))
             };
             let mut len = 0;
+            let mut removed = FxHashMap::default();
+            let mut writes = Vec::new();
             for (i, (draw, parent, distance)) in rows.enumerate() {
                 len = i + 1;
                 let mut draw = draw;
@@ -157,22 +170,40 @@ impl Publisher {
                 if old == Some(input) {
                     continue;
                 }
-                let source = Arc::make_mut(source);
                 if let Some(old) = old {
+                    removed.insert(old.draw.face, old);
                     self.slots[i] = input;
-                    if old.draw.face != draw.face {
-                        source.remove(i, old, &mut changed);
-                    }
                 } else {
                     self.slots.push(input);
                 }
-                let p = rock(draw.face);
-                Arc::make_mut(source.faces.entry(brick(p)).or_default()).insert(i, input);
-                halo(&mut changed, p);
+                writes.push((i, input));
             }
             while self.slots.len() > len {
                 let old = self.slots.pop().unwrap();
-                Arc::make_mut(source).remove(self.slots.len(), old, &mut changed);
+                removed.insert(old.draw.face, old);
+            }
+            for (i, input) in writes {
+                let f = input.draw.face;
+                let p = rock(f);
+                if removed.remove(&f) != Some(input) {
+                    halo(&mut changed, p);
+                }
+                // Swap removal can move an unchanged face to a new storage slot. Each
+                // direction has its own plain priority and a front has at most one face
+                // of a given direction. Updating its tie breaker needs no geometry bake.
+                let s = Arc::make_mut(source);
+                Arc::make_mut(s.faces.entry(brick(p)).or_default()).insert(f, (i, input));
+            }
+            for f in removed.into_keys() {
+                let p = rock(f);
+                let b = brick(p);
+                let s = Arc::make_mut(source);
+                let bucket = Arc::make_mut(s.faces.get_mut(&b).unwrap());
+                bucket.remove(&f);
+                if bucket.is_empty() {
+                    s.faces.remove(&b);
+                }
+                halo(&mut changed, p);
             }
         }
         if first || whole {
@@ -229,37 +260,30 @@ impl Publisher {
                             near = s.faces.get(&n).is_some_and(|bucket| {
                                 bucket
                                     .values()
-                                    .any(|r| reach(cfg, b, rock(r.draw.face)) <= 3)
+                                    .any(|(_, r)| reach(cfg, b, rock(r.draw.face)) <= 3)
                             });
                         }
                     },
                 );
-                if near {
-                    s.bricks.insert(b, self.revision);
-                } else {
-                    s.bricks.remove(&b);
-                }
+                s.set_brick(b, near.then_some(self.revision));
             }
         }
     }
 }
 impl Source {
-    fn remove(&mut self, i: usize, old: Input, changed: &mut FxHashSet<Cell>) {
-        let p = rock(old.draw.face);
-        let b = brick(p);
-        let bucket = Arc::make_mut(self.faces.get_mut(&b).unwrap());
-        bucket.remove(&i);
-        if bucket.is_empty() {
-            self.faces.remove(&b);
+    pub(super) fn set_brick(&mut self, b: Cell, revision: Option<u64>) {
+        let cluster = b.map(|v| v / CLUSTER_BRICKS);
+        if let Some(revision) = revision {
+            if self.bricks.insert(b, revision).is_none() {
+                self.clusters.entry(cluster).or_default().insert(b);
+            }
+        } else if self.bricks.remove(&b).is_some() {
+            let group = self.clusters.get_mut(&cluster).unwrap();
+            group.remove(&b);
+            if group.is_empty() {
+                self.clusters.remove(&cluster);
+            }
         }
-        region(
-            &self.config,
-            p.map(|v| v - HALO),
-            p.map(|v| v + HALO),
-            |b| {
-                changed.insert(b);
-            },
-        );
     }
 
     /// Packed exposed quads of one physical brick at one level. A quad keeps its pick
@@ -276,9 +300,9 @@ impl Source {
                 if let Some(bucket) = self.faces.get(&n) {
                     rows.extend(
                         bucket
-                            .iter()
+                            .values()
                             .filter(|(_, r)| reach(cfg, b, rock(r.draw.face)) <= HALO)
-                            .map(|(&i, &r)| (i, r)),
+                            .copied(),
                     );
                 }
             },
@@ -379,5 +403,64 @@ impl Source {
             }
         }
         faces
+    }
+}
+
+#[cfg(test)]
+pub(super) fn empty_source(config: Config) -> Source {
+    Source {
+        config,
+        bricks: Default::default(),
+        clusters: Default::default(),
+        faces: Default::default(),
+        solid: Default::default(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cubarium_voxel_flora::{FaceDir, FaceDraw, SpurPhase};
+
+    #[test]
+    fn two_owners_facing_one_air_cell_draw_only_the_plain_winner() {
+        let make = |face, owner| Input {
+            draw: FaceDraw {
+                face,
+                owner,
+                leafiness: 0.5,
+                rooted: true,
+                dormant: false,
+                spur: SpurPhase::Bare,
+            },
+            parent: None,
+            distance: 0,
+            lip_root: false,
+        };
+        let flush = make(Face::new(8, 6, 5, FaceDir::NegZ), 19);
+        let side = make(Face::new(7, 6, 4, FaceDir::PosX), 7);
+        let mut s = empty_source(Config {
+            width: 32,
+            height: 16,
+            depth: 32,
+            ..Default::default()
+        });
+        let mut bits = vec![0u64; (32 * 16 * 32) / 64];
+        for r in [side, flush] {
+            let f = r.draw.face;
+            let i = s.config.index(f.x.into(), f.y, f.z);
+            bits[i / 64] |= 1 << (i % 64);
+        }
+        s.solid = Arc::new(bits);
+        let put = |s: &mut Source, order, r: Input| {
+            let f = r.draw.face;
+            Arc::make_mut(s.faces.entry(brick(rock(f))).or_default()).insert(f, (order, r));
+        };
+        put(&mut s, 1, flush);
+        let b = [1, 0, 0];
+        let expected = s.bake(b, 0);
+        assert!(!expected.is_empty());
+        put(&mut s, 0, side);
+        assert_eq!(s.bake(b, 0), expected);
     }
 }

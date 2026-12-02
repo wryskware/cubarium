@@ -1264,7 +1264,7 @@ impl Encoder {
 
     /// Forget everything the receiver holds: the next version is drawn whole.
     fn forget(&mut self) {
-        self.vine_detail = Default::default();
+        self.vine_detail.forget();
         self.vine_detail_cover = Default::default();
         self.glow_packet = None;
         self.material.reset();

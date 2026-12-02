@@ -2,7 +2,7 @@
 //! The render thread only tries channels; it never waits for a bake or a slot.
 use super::{
     Cell,
-    live::{SIDE, Source},
+    live::{CLUSTER_BRICKS, SIDE, Source},
 };
 use cubarium_gpu::{
     fine::{LodLook, LodState, ideal_level},
@@ -35,6 +35,8 @@ pub struct Counts {
     pub demoted: u32,
     pub waiting: u32,
     pub fading: u32,
+    /// First fully ready frame since detail was enabled; zero while still cold.
+    pub first_ready_frame: u64,
 }
 struct Worker {
     jobs: SyncSender<Job>,
@@ -94,6 +96,7 @@ impl Presenter {
         now: f64,
         limits: Option<(u32, u32)>,
     ) -> Vec<CopyDraw> {
+        let first_ready = self.counts.first_ready_frame;
         self.counts = Counts::default();
         let (Some(source), Some((qcap, bcap))) = (source, limits) else {
             self.ready.clear();
@@ -123,44 +126,65 @@ impl Presenter {
         let mut old = std::mem::take(&mut self.book);
         let mut visible = Vec::new();
         for (lx, lz) in laps.in_view(view, dims, 0.) {
-            for (&brick, &rev) in &source.bricks {
-                let mut origin = brick.map(|v| v * SIDE);
-                origin[0] += lx * c.width as i32;
-                origin[2] += lz * c.depth as i32;
-                let lo = origin.map(|v| v as f32);
-                let hi = lo.map(|v| v + SIDE as f32);
-                if lo[1] >= view.visible_top(c.height) as f32
-                    || !in_view(&view.view_proj, lo, hi)
-                    || !haze_reach(view, lo, hi)
-                {
-                    continue;
+            let at = |p: Cell, step| {
+                [
+                    p[0] * step + lx * c.width as i32,
+                    p[1] * step,
+                    p[2] * step + lz * c.depth as i32,
+                ]
+            };
+            let in_picture = |lo: [f32; 3], edge: i32| {
+                let hi = lo.map(|v| v + edge as f32);
+                lo[1] < view.visible_top(c.height) as f32
+                    && in_view(&view.view_proj, lo, hi)
+                    && haze_reach(view, lo, hi)
+            };
+            let edge = SIDE * CLUSTER_BRICKS;
+            for (_, bricks) in source
+                .clusters
+                .iter()
+                .filter(|(g, _)| in_picture(at(**g, edge).map(|v| v as f32), edge))
+            {
+                for &brick in bricks {
+                    let rev = source.bricks[&brick];
+                    let origin = at(brick, SIDE);
+                    let lo = origin.map(|v| v as f32);
+                    if !in_picture(lo, SIDE) {
+                        continue;
+                    }
+                    let centre = lo.map(|v| v + SIDE as f32 * 0.5);
+                    let pixels = px_per_voxel(view, size, centre);
+                    let ideal = ideal_level(pixels, 0.125, look.target_px);
+                    let id = (brick, (lx, lz));
+                    let mut lod = old.remove(&id).unwrap_or_else(|| LodState::new(ideal, 4));
+                    lod.update(ideal, 4, now, &look);
+                    let (a, b) = lod.draw(now, &look);
+                    self.book.insert(id, lod);
+                    if a == WORLD && b.is_none() {
+                        self.counts.copies_by_level[3] += 1;
+                        continue;
+                    }
+                    visible.push(Visible {
+                        brick,
+                        rev,
+                        lap: (lx, lz),
+                        origin,
+                        pixels,
+                        a,
+                        b,
+                    });
                 }
-                let centre = lo.map(|v| v + SIDE as f32 * 0.5);
-                let pixels = px_per_voxel(view, size, centre);
-                let ideal = ideal_level(pixels, 0.125, look.target_px);
-                let id = (brick, (lx, lz));
-                let mut lod = old.remove(&id).unwrap_or_else(|| LodState::new(ideal, 4));
-                lod.update(ideal, 4, now, &look);
-                let (a, b) = lod.draw(now, &look);
-                if a == WORLD && b.is_none() {
-                    self.counts.copies_by_level[3] += 1;
-                    continue;
-                }
-                self.book.insert(id, lod);
-                visible.push(Visible {
-                    brick,
-                    rev,
-                    lap: (lx, lz),
-                    origin,
-                    pixels,
-                    a,
-                    b,
-                });
             }
         }
         visible
             .sort_unstable_by(|a, b| b.pixels.total_cmp(&a.pixels).then(a.origin.cmp(&b.origin)));
-        self.admit(source, visible, u64::from(qcap), u64::from(bcap))
+        let draws = self.admit(source, visible, u64::from(qcap), u64::from(bcap));
+        self.counts.first_ready_frame = if first_ready == 0 && !self.pending() {
+            self.frames
+        } else {
+            first_ready
+        };
+        draws
     }
 
     fn admit(
@@ -204,7 +228,7 @@ impl Presenter {
                     if a == v.a && b == v.b {
                         self.counts.demoted += 1;
                     }
-                    a = b.map_or(a, |p| a.max(p.0)).saturating_add(1).min(WORLD);
+                    a = b.map_or_else(|| (a + 1).min(WORLD), |p| a.max(p.0));
                     b = None;
                     continue;
                 }
@@ -229,13 +253,11 @@ impl Presenter {
                         }
                     }
                     // Keep the available half of a fade while its partner is being baked.
-                    kept.extend(keys.iter().filter(|k| self.ready.contains_key(k)).copied());
-                    bytes += keys
-                        .iter()
-                        .filter(|k| self.ready.contains_key(k))
-                        .map(|k| self.costs[k] as u64 * 8)
-                        .sum::<u64>()
-                        .min(mem);
+                    for k in &keys {
+                        if self.ready.contains_key(k) && kept.insert(*k) {
+                            bytes += self.costs[k] as u64 * 8;
+                        }
+                    }
                     self.counts.waiting += 1;
                     self.counts.copies_by_level[3] += 1;
                     break;
@@ -265,5 +287,101 @@ impl Presenter {
         self.counts.submitted_quads = quads;
         self.counts.resident_bytes = bytes;
         draws
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::voxel::vine_fine::live::empty_source;
+    use cubarium_gpu::wgpu_backend::render_core::CoreCamera;
+    use cubarium_voxel::{Config, Topology};
+
+    fn copy(lap: i32, fade: Option<(u8, f32)>) -> Visible {
+        Visible {
+            brick: [0; 3],
+            rev: 1,
+            lap: (0, lap),
+            origin: [0, 0, 32 * lap],
+            pixels: 1.,
+            a: 0,
+            b: fade,
+        }
+    }
+
+    #[test]
+    fn unbuilt_stays_plain_and_both_fade_layers_and_laps_pay_their_cost() {
+        let source = Arc::new(empty_source(Config::default()));
+        let mut p = Presenter::default();
+        let key = |level| ([0; 3], 1, level);
+        p.queued.insert(key(0));
+        assert!(p.admit(&source, vec![copy(0, None)], 20, 160).is_empty());
+        assert_eq!(p.counts.waiting, 1);
+        let fill = |p: &mut Presenter| {
+            for (l, n) in [(0, 4), (1, 2), (2, 1)] {
+                p.ready.insert(key(l), Arc::new(vec![[0; 2]; n]));
+                p.costs.insert(key(l), n);
+            }
+        };
+        fill(&mut p);
+        let fade = Some((1, 0.5));
+        let draws = p.admit(&source, vec![copy(0, fade), copy(1, None)], 10, 48);
+        assert_eq!(draws.len(), 2);
+        assert!(Arc::ptr_eq(
+            draws[0].layers[0].as_ref().unwrap(),
+            draws[1].layers[0].as_ref().unwrap()
+        ));
+        assert_eq!(
+            (p.counts.submitted_quads, p.counts.resident_bytes),
+            (10, 48)
+        );
+        // Six faces exceed either limit. The coarser half alone fits.
+        for (q, b) in [(5, 48), (6, 40)] {
+            fill(&mut p);
+            let draws = p.admit(&source, vec![copy(0, fade)], q, b);
+            assert_eq!(draws.len(), 1);
+            assert_eq!(draws[0].layers[0].as_ref().unwrap().len(), 2);
+            assert_eq!((p.counts.submitted_quads, p.counts.resident_bytes), (2, 16));
+            assert_eq!(p.ready.len(), 1);
+        }
+    }
+
+    #[test]
+    fn near_and_far_copies_of_one_brick_take_different_levels() {
+        let c = Config {
+            width: 32,
+            height: 16,
+            depth: 32,
+            topology: Topology::Torus,
+            ..Default::default()
+        };
+        let mut source = empty_source(c);
+        source.set_brick([0; 3], Some(1));
+        let mut p = Presenter::default();
+        for l in 0..3 {
+            let k = ([0; 3], 1, l);
+            p.ready.insert(k, Arc::new(vec![[l as u32, 0]]));
+            p.costs.insert(k, 1);
+        }
+        let size = (320, 180);
+        let view = CoreCamera::perspective([4., 4., 4.], 0., 5., 45., 12.).view(size);
+        let look = LodLook {
+            target_px: px_per_voxel(&view, size, [4.; 3]) * 0.125,
+            ..Default::default()
+        };
+        let draws = p.frame(
+            Some(&Arc::new(source)),
+            &view,
+            size,
+            look,
+            0.,
+            Some((1000, 1000)),
+        );
+        let level = |lap| {
+            draws.iter().find(|d| d.lap == (0, lap)).unwrap().layers[0]
+                .as_ref()
+                .unwrap()[0][0]
+        };
+        assert!(level(0) < level(1));
     }
 }

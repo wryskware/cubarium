@@ -334,11 +334,83 @@ fn live_parent_and_private_cold_walk_agree_without_changing_saved_records() {
         .unwrap();
     assert_eq!(live.1, Some((Some(first), 1)));
     let picture = cubarium_voxel_flora::RenderCover::default().read(&flora);
-    assert_eq!(picture.runner_draws().find(|(d, _)| d.face == child), Some(live));
+    assert_eq!(
+        picture.runner_draws().find(|(d, _)| d.face == child),
+        Some(live)
+    );
     let saved = snapshot::encode(&flora);
     let cold = snapshot::decode_in_world(&saved, &world).unwrap();
     let before = snapshot::encode(&cold);
     let restored = cold.view().cover.restored_runner_draws(&w, cold.config());
     assert!(restored.contains(&(live.0, Some(first), 1)));
     assert_eq!(before, snapshot::encode(&cold));
+}
+
+#[test]
+fn rock_edits_and_moved_roots_invalidate_only_their_old_and_new_halos() {
+    use cubarium_voxel::{CellEdit, Material, World};
+    use cubarium_voxel_flora::{Flora, FloraConfig, Site, VineSeed};
+    let c = Config {
+        width: 96,
+        ..config()
+    };
+    let mut world = World::empty(c.clone());
+    let mut flora = Flora::new(FloraConfig::default());
+    let root = |x| Site { x, y: 3, z: 4 };
+    let seed = |x| VineSeed {
+        root: root(x),
+        first: Face::new(x, 4, 5, FaceDir::NegZ),
+        reserve: 1.,
+        lineage: None,
+    };
+    for x in [8, 40, 72] {
+        world.apply_batch(&[
+            CellEdit {
+                x,
+                y: 3,
+                z: 4,
+                material: Material::Soil,
+            },
+            CellEdit {
+                x,
+                y: 4,
+                z: 5,
+                material: Material::Rock,
+            },
+        ]);
+    }
+    for x in [8, 40] {
+        flora.seed_vine(&world, seed(x)).unwrap();
+    }
+    let mut feed = live::Publisher::default();
+    feed.update(&world.view(), flora.view(), false, true, &[]);
+    let old = feed.source.clone().unwrap();
+    let near = [1, 0, 0];
+    let far = [5, 0, 0];
+    assert!(!old.bake(near, 0).is_empty());
+    world.apply_batch(&[CellEdit {
+        x: 9,
+        y: 4,
+        z: 4,
+        material: Material::Rock,
+    }]);
+    feed.update(
+        &world.view(),
+        flora.view(),
+        true,
+        false,
+        &[9 + c.width * (4 + c.height * 4)],
+    );
+    let edited = feed.source.clone().unwrap();
+    assert_ne!(old.bricks[&near], edited.bricks[&near]);
+    assert_eq!(old.bricks[&far], edited.bricks[&far]);
+    assert_eq!(flora.clear_vines_at(root(8)), 1);
+    flora.seed_vine(&world, seed(72)).unwrap();
+    feed.update(&world.view(), flora.view(), false, false, &[]);
+    let moved = feed.source.unwrap();
+    assert!(!moved.bricks.contains_key(&near));
+    assert!(moved.bake(near, 0).is_empty());
+    assert!(!moved.bake([9, 0, 0], 0).is_empty());
+    assert_eq!(old.bricks[&far], moved.bricks[&far]);
+    assert_eq!(old.bake(far, 0), moved.bake(far, 0));
 }

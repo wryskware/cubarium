@@ -1109,7 +1109,8 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         let lod = cubarium_gpu::fine::LodLook {target_px: self.fine_config.target_px(size.1), ..Default::default()};
         let now = self.presenter_now.unwrap_or_else(Instant::now).saturating_duration_since(self.opened).as_secs_f64();
         let limits = look.vine_limits.filter(|_| look.stamped && look.plan.amount == 0.);
-        let copies = self.vine_presenter.frame(self.packer.vine_source.as_ref(),view,size,lod,now,limits);
+        let view = core.vine_view(view,look);
+        let copies = self.vine_presenter.frame(self.packer.vine_source.as_ref(),&view,size,lod,now,limits);
         core.set_vine_draws(&self.gpu,copies);
     }
 

@@ -14,6 +14,18 @@ pub struct CopyDraw {
 }
 
 impl RenderCore {
+    /// Apply the mesh primary's full-haze cutoff before selecting visible vine copies.
+    pub fn vine_view(&self, view: &super::CoreView, look: super::CoreLook) -> super::CoreView {
+        super::CoreView {
+            haze_full: super::haze_cull_depth(
+                look,
+                self.cull_haze_laps && self.sky_look.on,
+                self.haze_full(),
+            ),
+            ..*view
+        }
+    }
+
     pub fn set_vine_draws(&mut self, gpu: &Gpu, copies: Vec<CopyDraw>) {
         if let Some(mesh) = &mut self.mesh {
             mesh.set_vines(gpu, copies);
