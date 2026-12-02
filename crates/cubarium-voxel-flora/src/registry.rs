@@ -174,8 +174,8 @@ fn species_rows() -> Vec<Row> {
             .scale(Scale::Length).grade("C"),
         r("wilt_water", "available water (0 wp, 1 fc)", finite, "mu = 0 at and below").evolve().grade("B").prov("measured"),
         r("full_water", "available water", finite, "mu = 1 at and above").evolve().grade("B").prov("measured"),
-        r("transpiration_m3_per_s", "m3/s per unit foliage at mu = 1", nonneg, "water drawn from the root box")
-            .grade("D").prov("measured"),
+        r("transpiration_m_per_s", "m/s over closed canopy", nonneg, "depth drawn per square metre of covered ground at full moisture and air demand")
+            .scale(Scale::None).grade("D").prov("derived: 48 mm per game day"),
         r("establish_water_min", "available water", finite, "germination moisture gate").evolve().grade("B"),
         r("establish_light_min", "sky visibility", finite, "germination light gate").evolve().grade("C"),
         r("saturated_pore", "pore fraction of capacity", finite, "a root voxel at or above this is saturated")

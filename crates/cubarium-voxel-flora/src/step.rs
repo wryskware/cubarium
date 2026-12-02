@@ -343,6 +343,7 @@ pub struct PlantStep {
     /// The ground-cover field's per-stock root reads (prep) and light (reads), and its
     /// light receivers, in field order ([`crate::groundcover`]).
     field_reads: Vec<crate::groundcover::FieldRead>,
+    stand_areas: Vec<f64>,
     field_receivers: Vec<Stand>,
     field_light: Vec<f64>,
     /// Each field receiver's cover, for the field's shade on stands (GROUNDCOVER-2).
@@ -459,11 +460,12 @@ fn prep(flora: &mut Flora, world: &World, threads: usize, span: u64, act: Active
         } = &mut scratch;
         *vine_seep_from = cubarium_voxel::voxel_spot!("drink.vine_wants", { crate::cover::drink_wants(flora, &view, vine_box, vine_drinkable, vine_wants, dt, threads) });
     });
+    let (stand_areas, field_areas) = flora.transpiring_ground_m2(world.config());
     let (field_reads, field_receivers) = cubarium_voxel::voxel_phase!(Drink, {
         let view = world.view();
         let DrinkScratch { field_wants, field_ids, .. } = &mut scratch;
         let Flora { config, field, .. } = &mut *flora;
-        let reads = cubarium_voxel::voxel_spot!("drink.field_wants", { crate::groundcover::drink_wants(config, field, &view, field_wants, field_ids, dt) });
+        let reads = cubarium_voxel::voxel_spot!("drink.field_wants", { crate::groundcover::drink_wants(config, field, &field_areas, &view, field_wants, field_ids, dt) });
         (reads, crate::groundcover::receivers(config, field))
     });
     cubarium_voxel::voxel_seq_next!(spots, "plant.prep_tail");
@@ -492,6 +494,7 @@ fn prep(flora: &mut Flora, world: &World, threads: usize, span: u64, act: Active
         moisture: Vec::new(),
         field_reads,
         field_receivers,
+        stand_areas,
         field_light: Vec::new(),
         field_covers,
         drink_split: None,
@@ -524,7 +527,7 @@ impl PlantStep {
         self.film_open = film_open;
         self.field_light = field_light;
         cubarium_voxel::voxel_phase!(Drink, {
-            cubarium_voxel::voxel_spot!("drink.reads", { drink_reads(flora, &self.sky, world, threads, &mut self.scratch, self.climate.dt, &self.act) })
+            cubarium_voxel::voxel_spot!("drink.reads", { drink_reads(flora, &self.stand_areas, &self.sky, world, threads, &mut self.scratch, self.climate.dt, &self.act) })
         });
     }
 
@@ -2381,6 +2384,7 @@ pub(crate) fn read_root_box(
 /// demand shared over its box into `chunk.bands`.
 fn drink_read(
     flora: &Flora,
+    stand_areas: &[f64],
     sky: &[(Site, f64)],
     view: &VoxelView<'_>,
     mine: &[u32],
@@ -2442,7 +2446,7 @@ fn drink_read(
             saturated as f64 / root.cells.len() as f64
         };
         out.push(d);
-        let demand = (sc.transpiration_m3_per_s * stand.foliage * d.moisture * air * dt).max(0.0);
+        let demand = (sc.transpiration_m_per_s * stand_areas[i] * d.moisture * air * dt).max(0.0);
         share_over_box(demand, &root.cells, drinkable, |v, share| {
             bands[v / DRINK_BAND].push((v as u32, k as u32, share));
         });
@@ -2485,6 +2489,7 @@ pub(crate) fn share_over_box(
 /// added into its observational `taken_m3` differs (`the_scratch_drink_is_the_sorted_sweep`).
 fn drink_reads(
     flora: &Flora,
+    stand_areas: &[f64],
     sky: &[(Site, f64)],
     world: &World,
     threads: usize,
@@ -2517,7 +2522,7 @@ fn drink_reads(
     let n = mine.len();
     let view = world.view();
     for_chunks(n, threads, chunks, DrinkChunk::default, |range, chunk| {
-        drink_read(flora, sky, &view, &mine[range], chunk, dt)
+        drink_read(flora, stand_areas, sky, &view, &mine[range], chunk, dt)
     });
     *used = chunk_count(n, threads);
     // Seed vine/field keys, then prepare each band's unique keys with a bounded
@@ -2737,14 +2742,15 @@ fn drink(flora: &mut Flora, target: &mut Target<'_>, threads: usize, dt: f64) ->
         } = &mut scratch;
         *vine_seep_from = crate::cover::drink_wants(flora, &view, vine_box, vine_drinkable, vine_wants, dt, threads);
     }
+    let (stand_areas, field_areas) = flora.transpiring_ground_m2(target.world().config());
     {
         let view = target.world().view();
         let DrinkScratch { field_wants, field_ids, .. } = &mut scratch;
         let Flora { config, field, .. } = &mut *flora;
-        crate::groundcover::drink_wants(config, field, &view, field_wants, field_ids, dt);
+        crate::groundcover::drink_wants(config, field, &field_areas, &view, field_wants, field_ids, dt);
     }
     let sky = std::mem::take(&mut flora.sky);
-    drink_reads(flora, &sky, target.world(), threads, &mut scratch, dt, &Active::all());
+    drink_reads(flora, &stand_areas, &sky, target.world(), threads, &mut scratch, dt, &Active::all());
     flora.sky = sky;
     let out = drink_settle(flora, target, threads, &mut scratch);
     flora.drink.0 = scratch;
@@ -6781,6 +6787,7 @@ mod tests {
     /// With the soil buckets (WATER-TABLE (b)) the voxels of one bucket share its water, so a
     /// bound read after a neighbour's withdrawal would be another plan, not the same one.
     fn drink_sorted_sweep(flora: &mut Flora, world: &mut World) -> Vec<Drink> {
+        let (stand_areas, _) = flora.transpiring_ground_m2(world.config());
         let mut out = vec![Drink::default(); flora.stands.len()];
         let mut wants: Vec<(usize, usize, f64)> = Vec::new();
         let before = world.clone();
@@ -6806,7 +6813,7 @@ mod tests {
                 }
                 out[i].saturated = saturated_fraction(&view, &box_, sc);
                 let air = flora.config.transpiration_scale_of(&view);
-                let demand = (sc.transpiration_m3_per_s * stand.foliage * out[i].moisture * air * DT)
+                let demand = (sc.transpiration_m_per_s * stand_areas[i] * out[i].moisture * air * DT)
                     .max(0.0);
                 if demand <= 0.0 || box_.is_empty() {
                     continue;
@@ -6863,7 +6870,7 @@ mod tests {
             let (mut flora, mut world) = crowded_on(width, depth, fill, 7, base);
             let mut reference = world.clone();
             let mut scratch = DrinkScratch::default();
-            drink_reads(&flora, &[], &world, 4, &mut scratch, DT, &Active::all());
+            drink_reads(&flora, &flora.transpiring_ground_m2(world.config()).0, &[], &world, 4, &mut scratch, DT, &Active::all());
             let mut memory = cubarium_voxel::memory::Report::default();
             cubarium_voxel::memory::HeapBytes::heap_bytes(&scratch, &mut memory, "drink");
             let bytes: usize = memory.rows.iter().filter(|(p, _)| p.starts_with("drink.cell"))

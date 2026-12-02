@@ -533,6 +533,7 @@ pub(crate) struct FieldRead {
 pub(crate) fn drink_wants(
     config: &FloraConfig,
     field: &mut GroundCover,
+    areas: &[f64],
     view: &VoxelView<'_>,
     wants: &mut Vec<(u32, u32, f64)>,
     ids: &mut Vec<(Site, Species)>,
@@ -576,7 +577,7 @@ pub(crate) fn drink_wants(
             {
                 read.moisture = 0.0;
             }
-            let demand = (sc.transpiration_m3_per_s * s.foliage * read.moisture * air * dt).max(0.0);
+            let demand = (sc.transpiration_m_per_s * areas[k] * read.moisture * air * dt).max(0.0);
             if demand > 0.0 && stock > 0.0 {
                 for &(v, w) in entries {
                     let d = w * (view.pore(v as usize) - wp).max(0.0) * cap * volume;
