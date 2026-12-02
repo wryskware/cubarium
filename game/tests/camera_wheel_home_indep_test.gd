@@ -176,5 +176,116 @@ func run() -> void:
 	old_view.queue_free()
 
 	await process_frame
+	await live_world()
 	print("camera_wheel_home_indep_test: %s" % ("PASS" if failures == 0 else "%d FAILED" % failures))
 	quit(1 if failures > 0 else 0)
+
+
+# --- the running app on a real saved world (GPU): `-- --saves DIR --slot NAME` ---------------
+# Home gives the opening view again (a world opens with the same fresh framing); after a full
+# wheel-in on the ground the drawn focus is the surface the middle pixel shows (its picked
+# depth is the eye's distance to the focus), and more notches move the eye no closer.
+
+const LIVE_TIMEOUT_S := 230.0
+var started := 0
+
+
+func elapsed() -> float:
+	return (Time.get_ticks_msec() - started) / 1000.0
+
+
+func until(cond: Callable, timeout_s: float) -> bool:
+	var deadline := Time.get_ticks_msec() + int(timeout_s * 1000.0)
+	while not cond.call():
+		if Time.get_ticks_msec() > deadline or elapsed() > LIVE_TIMEOUT_S:
+			return false
+		await process_frame
+	return true
+
+
+## The drawn camera has landed on the asked one.
+func settled(r) -> bool:
+	var c: Dictionary = r.free_camera()
+	if not c.has("drawn_zoom"):
+		return false
+	return absf(c["drawn_zoom"] - c["zoom"]) <= 1e-4 * c["zoom"] and (c["drawn_focus"] as Vector3).is_equal_approx(c["focus"]) \
+		and is_equal_approx(c["drawn_pitch"], c["pitch"]) and is_equal_approx(c["drawn_yaw"], c["yaw"])
+
+
+func same_view(a: Dictionary, b: Dictionary) -> bool:
+	return (a["focus"] as Vector3).distance_to(b["focus"]) < 0.05 and absf(a["yaw"] - b["yaw"]) < 1e-3 \
+		and absf(a["pitch"] - b["pitch"]) < 1e-3 and absf(a["zoom"] - b["zoom"]) <= 1e-3 * a["zoom"]
+
+
+func live_world() -> void:
+	var saves_dir := ""
+	var slot := ""
+	var args := OS.get_cmdline_user_args()
+	for i in args.size() - 1:
+		if args[i] == "--saves":
+			saves_dir = args[i + 1]
+		elif args[i] == "--slot":
+			slot = args[i + 1]
+	if saves_dir == "" or slot == "":
+		print("SKIP the live-world checks (give -- --saves DIR --slot NAME)")
+		return
+	started = Time.get_ticks_msec()
+	root.size = Vector2i(1920, 1080)
+	var main = load("res://main.tscn").instantiate()
+	main.saves_root = saves_dir
+	main.settings_path = saves_dir + ".cfg"
+	main.quit_hook = func(): pass
+	root.add_child(main)
+	for i in 3:
+		await process_frame
+	main.load_slot(slot)
+	var loaded := await until(func(): return main.busy() == "" and main.has_world(), 150.0)
+	check(loaded, "the world \"%s\" loads (%.0f s)" % [slot, elapsed()])
+	if not loaded:
+		return
+	var view = main.world_view
+	var r = view.renderer
+	var opened := await until(func(): return view.free_camera and settled(r), 60.0)
+	check(opened, "the world opens in the free camera and settles (%s)" % [r.free_camera()])
+	if not opened:
+		return
+	var opening: Dictionary = r.free_camera()
+	print("opening view: %s" % [opening])
+
+	# Move away: an orbit, a pan, a zoom; then Home.
+	r.free_orbit(30.0, 12.0)
+	r.free_pan_views(0.3, -0.2)
+	r.free_zoom(0.6)
+	await until(func(): return settled(r), 20.0)
+	check(not same_view(opening, r.free_camera()), "fixture: the camera moved away (%s)" % [r.free_camera()])
+	home(view)
+	var back := await until(func(): return settled(r) and same_view(opening, r.free_camera()), 30.0)
+	check(back, "Home gives the opening view again (opening %s, after Home %s)" % [opening, r.free_camera()])
+
+	# A full wheel-in on what the middle shows.
+	var middle := Vector2(Vector2i(view.size) / 2)
+	for i in 60:
+		wheel(view, MOUSE_BUTTON_WHEEL_UP)
+		await process_frame
+		await process_frame
+	await until(func(): return settled(r), 20.0)
+	var closest: Dictionary = r.free_camera()
+	view.hold_pick(middle)
+	var picked := await until(func():
+		var p: Dictionary = r.free_pick()
+		return p.get("at", Vector2i(-1, -1)) == Vector2i(middle) and settled(r), 20.0)
+	var pick: Dictionary = r.free_pick()
+	check(picked and not pick.get("sky", true), "fixture: the middle pixel shows a surface (%s)" % [pick])
+	if picked and not pick.get("sky", true):
+		var depth: float = pick["depth"]
+		check(absf(depth - float(closest["drawn_zoom"])) < 0.75,
+			"after a full wheel-in the focus is the surface seen at the middle: picked depth %.3f, eye to focus %.3f" % [depth, closest["drawn_zoom"]])
+	for i in 5:
+		wheel(view, MOUSE_BUTTON_WHEEL_UP)
+		await process_frame
+	await until(func(): return settled(r), 20.0)
+	check(absf(float(r.free_camera()["zoom"]) - float(closest["zoom"])) < 1e-4 * float(closest["zoom"]),
+		"more notches bring the eye no closer than the closest zoom (%.4f then %.4f)" % [closest["zoom"], r.free_camera()["zoom"]])
+	view.hold_pick(Vector2(-1, -1))
+	main.queue_free()
+	await process_frame
