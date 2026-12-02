@@ -107,6 +107,9 @@ use warm_progress::{Progress, Stage, Ticket};
 #[path = "hosted_free_tests.rs"]
 mod free_tests;
 #[cfg(test)]
+#[path = "hosted_camera_independent.rs"]
+mod camera_independent;
+#[cfg(test)]
 #[path = "hosted_warm_tests.rs"]
 mod hosted_warm_tests;
 /// RENDER-TESTS-B: the free camera's frame handoff, edits, lift and core claims (GPU).
@@ -510,6 +513,28 @@ impl PickMap {
         };
         let x = x.rem_euclid(self.width as i32) as u32;
         (0..self.height).rev().find(|&y| self.is_solid(x, y, z as u32)).map(|y| (y + 1) as f32)
+    }
+
+    /// CAM: whether cell `(x, y, z)` is solid, `x` on any lap round the ring (and `z` on a
+    /// torus); off a ring's strip or above the world, not.
+    pub fn solid_at(&self, x: i32, y: i32, z: i32) -> bool {
+        if self.width == 0 || self.depth == 0 || !(0..self.height as i32).contains(&y) {
+            return false;
+        }
+        let z = if self.wrap_z {
+            z.rem_euclid(self.depth as i32)
+        } else if (0..self.depth as i32).contains(&z) {
+            z
+        } else {
+            return false;
+        };
+        self.is_solid(x.rem_euclid(self.width as i32) as u32, y as u32, z as u32)
+    }
+
+    /// CAM: how far along the ray from `o` in unit direction `d` it first meets the world's
+    /// terrain (its solid cells, or under level 0), within `reach` voxels.
+    pub fn march(&self, o: [f32; 3], d: [f32; 3], reach: f32) -> Option<f32> {
+        cubarium_gpu::wgpu_backend::render_core::camera::first_solid(o, d, reach, self.height, |x, y, z| self.solid_at(x, y, z)).0
     }
 
     fn is_solid(&self, x: u32, y: u32, z: u32) -> bool {
@@ -1020,7 +1045,11 @@ impl FreePick {
         if self.at.0.abs_diff(at.0) > slop || self.at.1.abs_diff(at.1) > slop {
             return None;
         }
-        Some(self.hit.and_then(|h| free_cam::surface_point(&self.cam, self.size, self.at, h.depth)))
+        Some(self.surface_point())
+    }
+
+    fn surface_point(&self) -> Option<[f32; 3]> {
+        self.hit.and_then(|h| free_cam::surface_point(&self.cam, self.size, self.at, h.depth))
     }
 }
 
@@ -3318,7 +3347,56 @@ impl Hosted {
         }
     }
 
-    /// A drag of `(dx, dy)` picture pixels: the ground follows the cursor. Stops following.
+    /// CAM (Wrysk, 2026-12-01: "panning should feel 1:1 with the mouse movement at all zoom
+    /// levels"): a pan drag is pressed at picture point `at` (pixels). The point it holds under
+    /// the cursor comes from a pick of that exact pixel in the view shown, or the terrain the
+    /// press ray in that view first meets ([`PickMap::march`]). Sky uses the shown focus's
+    /// level. A press does not stop following (it may be a click).
+    pub fn free_pan_begin(&self, at: (f32, f32)) {
+        if !(at.0.is_finite() && at.1.is_finite()) {
+            return;
+        }
+        let shown = self.shared.free_shown.lock().ok().and_then(|s| *s);
+        let pick = self.free_pick();
+        let map = self.shared.pick.lock().ok().and_then(|p| p.clone());
+        let wraps = map.as_ref().map(|m| m.wraps()).unwrap_or_default();
+        self.with_free(|fs| {
+            let Some(r) = fs.rig.as_mut() else { return };
+            let (cam, size) = shown.unwrap_or_else(|| (r.camera(), fs.drawn));
+            let q = [at.0, at.1];
+            let px = (at.0 >= 0.0 && at.1 >= 0.0).then(|| (at.0 as u32, at.1 as u32));
+            let surface = match pick.filter(|p| Some(p.at) == px && p.cam == cam && p.size == size) {
+                Some(p) => p.surface_point(),
+                None => map.as_ref().and_then(|m| {
+                    let (o, d, reach) = cam.ray(q, size);
+                    m.march(o, d, reach).map(|t| [o[0] + d[0] * t, o[1] + d[1] * t, o[2] + d[2] * t])
+                }),
+            };
+            r.pan_grab_from(cam, q, surface, size, wraps);
+        });
+    }
+
+    /// CAM: the pan drag's cursor is at picture point `at` (pixels): the point its press holds
+    /// goes under it. Stops following.
+    pub fn free_pan_to(&self, at: (f32, f32)) {
+        if at.0.is_finite() && at.1.is_finite() {
+            self.with_free(|fs| {
+                fs.follow = None;
+                let size = fs.drawn;
+                if let Some(r) = fs.rig.as_mut() {
+                    r.pan_to([at.0, at.1], size);
+                }
+            });
+        }
+    }
+
+    /// CAM: the pan drag is let go.
+    pub fn free_pan_end(&self) {
+        self.with_rig(|r, _| r.pan_let_go());
+    }
+
+    /// A drag of `(dx, dy)` picture pixels: the ground at the focus follows the cursor. Stops
+    /// following. (The app's drag holds the point pressed on: [`Self::free_pan_begin`].)
     pub fn free_pan_pixels(&self, dx: f32, dy: f32) {
         if dx.is_finite() && dy.is_finite() {
             self.with_free(|fs| {
@@ -3331,16 +3409,24 @@ impl Hosted {
         }
     }
 
-    /// Move `right` and `forward` picture heights over the ground. Stops following.
+    /// Move `right` and `forward` picture heights over the ground. Stops following. CAM: a
+    /// picture height at the terrain the middle of the picture shows (its ray marched through
+    /// the world's solid cells, [`PickMap::march`]), so that ground crosses the picture at the
+    /// same rate at every zoom; at the focus when the middle shows none.
     pub fn free_pan_views(&self, right: f32, forward: f32) {
-        if right.is_finite() && forward.is_finite() {
-            self.with_free(|fs| {
-                fs.follow = None;
-                if let Some(r) = fs.rig.as_mut() {
-                    r.pan_views(right, forward);
-                }
-            });
+        if !(right.is_finite() && forward.is_finite()) {
+            return;
         }
+        let mut ray = None;
+        self.with_rig(|r, size| ray = Some(r.middle_ray(size)));
+        let map = self.shared.pick.lock().ok().and_then(|p| p.clone());
+        let depth = ray.zip(map).and_then(|((o, d, reach), m)| m.march(o, d, reach));
+        self.with_free(|fs| {
+            fs.follow = None;
+            if let Some(r) = fs.rig.as_mut() {
+                r.pan_views_at(right, forward, depth);
+            }
+        });
     }
 
     /// Step the max visible level by `steps` (positive shows more; the first step down cuts

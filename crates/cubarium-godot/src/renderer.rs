@@ -452,7 +452,33 @@ impl WorldRenderer {
         }
     }
 
-    /// A drag of `delta` picture pixels: the ground follows the cursor.
+    /// CAM: a pan drag is pressed at picture point `at` (pixels): the surface under it (sky:
+    /// the focus's level) is held under the cursor while it drags ([`Self::free_pan_to`]).
+    #[func]
+    fn free_pan_begin(&self, at: Vector2) {
+        if let Some(h) = &self.hosted {
+            h.free_pan_begin((at.x, at.y));
+        }
+    }
+
+    /// CAM: the pan drag's cursor is at picture point `at` (pixels; it may be off the
+    /// picture): the point its press holds goes under it. Stops following.
+    #[func]
+    fn free_pan_to(&self, at: Vector2) {
+        if let Some(h) = &self.hosted {
+            h.free_pan_to((at.x, at.y));
+        }
+    }
+
+    /// CAM: the pan drag is let go.
+    #[func]
+    fn free_pan_end(&self) {
+        if let Some(h) = &self.hosted {
+            h.free_pan_end();
+        }
+    }
+
+    /// A drag of `delta` picture pixels: the ground at the focus follows the cursor.
     #[func]
     fn free_pan_pixels(&self, delta: Vector2) {
         if let Some(h) = &self.hosted {

@@ -42,9 +42,13 @@ this one.
 | `config_path` | another presentation config (set before `attach`/`show_view`) |
 | `pick(point)`, `animal_screen(id)`, `screen_to_raster(p)`, `raster_to_screen(r)` | for tools and tests |
 
-**Live camera**: starts locked orthographic. Q/E turn to the next cardinal side, T toggles
-the top view, V frees or locks the camera, and drag, keys, stick and wheel pan or zoom.
-Unlocked, right or middle drag orbits.
+**Live camera**: starts free (perspective): right or middle drag orbits about the surface
+under the press, Q/E turn, and drag, keys, stick, the screen's edge and the wheel pan or
+zoom. A left drag keeps the surface under its press under the cursor; the keys move the
+ground at the picture's middle at one rate at every zoom. Settings' Fixed Camera ("for
+ambient mode", stored as `[view] fixed_camera` in user://shell.cfg) locks it orthographic,
+at once: Q/E turn to the next cardinal side, T toggles the top view, and orbit drags do
+nothing. No key frees or locks it.
 
 **Fixed-view panning and zoom**: mouse drag, arrows/WASD, gamepad left stick, eased. `x` turns round the ring
 without end. The renderer turns its raster by whole pixels (a uniform in `voxel.frag`

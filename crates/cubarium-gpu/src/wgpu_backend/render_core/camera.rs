@@ -28,6 +28,10 @@ mod zoom_tests;
 #[path = "camera_orbit_tests.rs"]
 mod orbit_tests;
 
+#[cfg(test)]
+#[path = "camera_pan_tests.rs"]
+mod pan_tests;
+
 pub type Vec3 = [f32; 3];
 /// Column-major (`m[c][r]`), as WGSL's `mat4x4<f32>` takes it.
 pub type Mat4 = [[f32; 4]; 4];
@@ -266,10 +270,69 @@ impl CoreCamera {
 
     /// The picture's height at the focus, voxels.
     pub fn picture_height(&self) -> f32 {
+        self.picture_height_at(self.zoom)
+    }
+
+    /// CAM: the picture's height `depth` voxels in front of the eye (along its forward), voxels:
+    /// what a picture height of motion is for something that far away. Orthographic, the same
+    /// at every depth (its height).
+    pub fn picture_height_at(&self, depth: f32) -> f32 {
         match self.projection {
-            Projection::Perspective { fov_y_deg } => 2.0 * self.zoom * (fov_y_deg.to_radians() * 0.5).tan(),
+            Projection::Perspective { fov_y_deg } => 2.0 * depth * (fov_y_deg.to_radians() * 0.5).tan(),
             Projection::Orthographic => self.zoom,
         }
+    }
+
+    /// CAM (Wrysk, 2026-12-01: "panning should feel 1:1 with the mouse movement at all zoom
+    /// levels"): move the focus over the level (its height, the turn, tilt and zoom kept) so
+    /// that world point `p` is on the ray through picture point `q` (pixels, y down) of a `size`
+    /// picture: `p` lands under `q`. The camera moves rigidly, so the ray's direction is the
+    /// same before and after and only its start moves: it must come to `p`'s level ahead of it,
+    /// within twice the view's reach (room for a point the picture draws at its far edge to go
+    /// on along it; nearer the horizon a pixel is worth ever more ground). Returns whether it
+    /// moved; `false` leaves the camera as it was (the ray runs level, or in perspective away
+    /// from `p`'s level or too far: at or past the horizon).
+    pub fn hold_under(&mut self, p: Vec3, q: [f32; 2], size: (u32, u32)) -> bool {
+        let rays = self.view(size).rays;
+        let (o, d) = rays.at(q);
+        if d[1].abs() < 1e-6 {
+            return false;
+        }
+        let t = (p[1] - o[1]) / d[1];
+        // Parallel rays land a point on its pixel from either side of the plane they start
+        // from: only a perspective ray has an ahead and a horizon.
+        let parallel = self.projection == Projection::Orthographic;
+        if !(parallel || (t > 0.0 && t <= 2.0 * rays.reach)) {
+            return false;
+        }
+        // The ray must start at `p - t d`: the whole camera moves by that less where it starts.
+        let (mx, mz) = (p[0] - d[0] * t - o[0], p[2] - d[2] * t - o[2]);
+        if !(mx.is_finite() && mz.is_finite()) {
+            return false;
+        }
+        self.focus[0] += mx;
+        self.focus[2] += mz;
+        true
+    }
+
+    /// CAM: where the ray through picture point `q` of a `size` picture meets the level
+    /// `y = level` ahead of it, within the view's reach (`None`: it does not).
+    pub fn level_point(&self, q: [f32; 2], size: (u32, u32), level: f32) -> Option<Vec3> {
+        let rays = self.view(size).rays;
+        let (o, d) = rays.at(q);
+        if d[1].abs() < 1e-6 {
+            return None;
+        }
+        let t = (level - o[1]) / d[1];
+        (t > 0.0 && t <= rays.reach).then(|| add(o, scale(d, t)))
+    }
+
+    /// CAM: the ray through picture point `q` of a `size` picture (start, unit direction) and
+    /// how far it reaches, voxels.
+    pub fn ray(&self, q: [f32; 2], size: (u32, u32)) -> (Vec3, Vec3, f32) {
+        let rays = self.view(size).rays;
+        let (o, d) = rays.at(q);
+        (o, d, rays.reach)
     }
 
     pub fn basis(&self) -> (Vec3, Vec3, Vec3) {
@@ -457,6 +520,67 @@ impl CoreView {
     pub fn visible_top(&self, height: u32) -> i32 {
         visible_top(self.slice, height)
     }
+}
+
+/// CAM: how far along the ray from `o` in unit direction `d` it first enters a solid cell of a
+/// world `height` voxels tall, within `reach` voxels: a cell walk (Amanatides and Woo), one
+/// cell a step. `solid(x, y, z)` names the solid cells (any `x` and `z`: the caller wraps its
+/// laps); under level 0 is ground. `None`: nothing within reach. Also returns the cells
+/// visited (the work done).
+pub fn first_solid(o: Vec3, d: Vec3, reach: f32, height: u32, solid: impl Fn(i32, i32, i32) -> bool) -> (Option<f32>, u32) {
+    let top = height as f32;
+    // The part of the ray inside the world's levels [0, top].
+    let (mut t0, mut t1) = (0.0f32, reach);
+    if d[1].abs() < 1e-9 {
+        if !(0.0..top).contains(&o[1]) {
+            return (None, 0);
+        }
+    } else {
+        let (a, b) = ((0.0 - o[1]) / d[1], (top - o[1]) / d[1]);
+        t0 = t0.max(a.min(b));
+        t1 = t1.min(a.max(b));
+    }
+    if !(t0 <= t1) || !t0.is_finite() {
+        return (None, 0);
+    }
+    // The ray leaves the world's levels downward at t1: the ground under it, if within reach.
+    let floor = (d[1] < 0.0 && (o[1] + d[1] * t1) <= 1e-3).then_some(t1);
+    let at = |t: f32| add(o, scale(d, t));
+    let start = at(t0);
+    let mut cell = [0i32; 3];
+    let mut step = [0i32; 3];
+    let mut next = [f32::INFINITY; 3];
+    let mut delta = [f32::INFINITY; 3];
+    for i in 0..3 {
+        cell[i] = start[i].floor() as i32;
+        if i == 1 {
+            // Entering at the top or bottom face, the start may round onto the next level.
+            cell[1] = cell[1].clamp(0, height.max(1) as i32 - 1);
+        }
+        if d[i] > 0.0 {
+            step[i] = 1;
+            delta[i] = 1.0 / d[i];
+            next[i] = t0 + ((cell[i] + 1) as f32 - start[i]) / d[i];
+        } else if d[i] < 0.0 {
+            step[i] = -1;
+            delta[i] = -1.0 / d[i];
+            next[i] = t0 + (cell[i] as f32 - start[i]) / d[i];
+        }
+    }
+    let mut t = t0;
+    let mut visited = 0;
+    let most = (3.0 * (t1 - t0) + 8.0).min(1.0e6) as u32;
+    while t <= t1 && visited < most {
+        visited += 1;
+        if (0..height as i32).contains(&cell[1]) && solid(cell[0], cell[1], cell[2]) {
+            return (Some(t), visited);
+        }
+        let i = if next[0] <= next[1] && next[0] <= next[2] { 0 } else if next[1] <= next[2] { 1 } else { 2 };
+        t = next[i];
+        next[i] += delta[i];
+        cell[i] += step[i];
+    }
+    (floor, visited)
 }
 
 /// The slicer: cells at y >= this are hidden. `slice` is the highest visible level.
