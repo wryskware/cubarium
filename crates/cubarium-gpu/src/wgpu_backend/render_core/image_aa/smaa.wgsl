@@ -81,7 +81,8 @@ struct NeighborhoodBlendingVaryings {
 @group(0) @binding(2) var color_sampler: sampler;
 
 // Lanes: edge pixels run, edge-pass reads, pixels that found an edge (the stencil), weight
-// pixels run, weight-pass reads, blend pixels, blend-pass reads, pixels that blended.
+// pixels holding an edge, their weight-pass reads, blend pixels, blend-pass reads, pixels
+// that blended.
 struct Counts { on: u32, pad0: u32, pad1: u32, pad2: u32, lanes: array<atomic<u32>, 8> }
 @group(0) @binding(3) var<storage, read_write> counts: Counts;
 
@@ -609,12 +610,16 @@ fn detect_vertical_corner_pattern(weights: vec2<f32>, tex_coord: vec4<f32>, d: v
 @fragment
 fn blending_weight_calculation_fragment_main(in: BlendingWeightCalculationVaryings)
         -> @location(0) vec4<f32> {
-    tally(3u, 1u);
     let subsample_indices = vec4(0.0);  // Just pass zero for SMAA 1x, see @SUBSAMPLE_INDICES.
 
     var weights = vec4(0.0);
 
     var e = sample(edges_texture, in.tex_coord).rg;
+    // Counted where an edge survived: the counted pipeline loses early stencil, so it runs
+    // every pixel; the app's runs the stencil's pixels, of which a luma edge's local contrast
+    // adaptation can have cleared both edges (each such pixel reads one texel and writes 0).
+    let counted = e.r > 0.0 || e.g > 0.0;
+    if (counted) { tally(3u, 1u); }
     // The reference returns early on a diagonal; one exit here (the RTX 3070's rule).
     var diagonal = false;
 
@@ -709,7 +714,7 @@ fn blending_weight_calculation_fragment_main(in: BlendingWeightCalculationVaryin
         weights = vec4(weights.rg, detect_vertical_corner_pattern(weights.ba, coords.xyxz, d));
     }
 
-    tally(4u, reads);
+    if (counted) { tally(4u, reads); }
     return weights;
 }
 

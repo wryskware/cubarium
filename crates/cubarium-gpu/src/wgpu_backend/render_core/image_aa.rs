@@ -61,6 +61,17 @@ const SEARCH: &[u8] = include_bytes!("image_aa/smaa_search.bin");
 pub const FXAA_SOURCE: &str = include_str!("image_aa/fxaa.wgsl");
 pub const SMAA_SOURCE: &str = include_str!("image_aa/smaa.wgsl");
 
+/// The counters' only write, in both shaders. A fragment shader that may write storage loses
+/// early fragment tests (so SMAA's weight pass would run every pixel, the stencil applied
+/// after it), so the app's pipelines are built from the source with it removed, and the
+/// counted ones only for a counted frame.
+const TALLY: &str = "if (counts.on != 0u) { atomicAdd(&counts.lanes[lane], n); }";
+
+pub(super) fn source(base: &str, counted: bool) -> String {
+    assert!(base.contains(TALLY), "the counter's write is where `TALLY` says");
+    if counted { base.to_string() } else { base.replace(TALLY, "") }
+}
+
 /// Bytes the filter holds at `size` for `mode` (textures only; the lookup tables are SMAA's
 /// 160 x 560 RG8 area and 64 x 16 R8 search texture). The stencil is counted at a byte a
 /// pixel (a driver may pad it).
@@ -99,7 +110,9 @@ struct Fxaa {
 /// The filter's targets and pipelines at one output size (made again on a resize).
 pub(super) struct Filter {
     pub(super) size: (u32, u32),
-    _input: wgpu::Texture,
+    /// The display resolve's target (tests write a picture into it directly).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) input_texture: wgpu::Texture,
     /// The display resolve's attachment (sRGB view: it encodes on write).
     pub(super) input: wgpu::TextureView,
     input_encoded: wgpu::TextureView,
@@ -107,6 +120,8 @@ pub(super) struct Filter {
     pub(super) counts: super::super::work_count::WorkCounter,
     fxaa: Option<Fxaa>,
     smaa: Option<Smaa>,
+    /// Whether `fxaa` and `smaa` were built counting.
+    counted: bool,
 }
 
 const FS: wgpu::ShaderStages = wgpu::ShaderStages::FRAGMENT;
@@ -163,7 +178,7 @@ fn pipeline(gpu: &Gpu, label: &str, layouts: &[Option<&wgpu::BindGroupLayout>], 
 impl Filter {
     pub fn new(gpu: &Gpu, size: (u32, u32)) -> Self {
         use wgpu::TextureUsages as U;
-        let input = texture2d(gpu, "image aa input", size, INPUT, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING, &[ENCODED]);
+        let input = texture2d(gpu, "image aa input", size, INPUT, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING | U::COPY_DST, &[ENCODED]);
         let sampler = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("image aa"), mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default()
         });
@@ -171,11 +186,21 @@ impl Filter {
             size,
             input: input.create_view(&Default::default()),
             input_encoded: view_as(&input, ENCODED),
-            _input: input,
+            input_texture: input,
             sampler,
             counts: super::super::work_count::WorkCounter::new(gpu, "image aa work"),
             fxaa: None,
             smaa: None,
+            counted: false,
+        }
+    }
+
+    /// Pipelines for a counted frame, or the app's (see [`TALLY`]).
+    fn build_for(&mut self, counted: bool) {
+        if counted != self.counted {
+            self.fxaa = None;
+            self.smaa = None;
+            self.counted = counted;
         }
     }
 
@@ -192,7 +217,7 @@ impl Filter {
                 source: wgpu::ShaderSource::Wgsl(super::super::shader::Shader::Fullscreen.runtime_source().into()),
             });
             let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("fxaa"), source: wgpu::ShaderSource::Wgsl(FXAA_SOURCE.into()),
+                label: Some("fxaa"), source: wgpu::ShaderSource::Wgsl(source(FXAA_SOURCE, self.counted).into()),
             });
             let pipe = pipeline(gpu, "fxaa", &[Some(&layout)], (&vertex, "main"), (&module, "fragment"), ENCODED, None);
             Fxaa { pipe, layout }
@@ -217,7 +242,7 @@ impl Filter {
             let weight_layout = layout(gpu, "smaa weights", &[tex(1), tex(2), tex(3)]);
             let blend_layout = layout(gpu, "smaa blend", &[tex(4), tex(5)]);
             let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("smaa"), source: wgpu::ShaderSource::Wgsl(SMAA_SOURCE.into()),
+                label: Some("smaa"), source: wgpu::ShaderSource::Wgsl(source(SMAA_SOURCE, self.counted).into()),
             });
             let write = wgpu::StencilFaceState {
                 compare: wgpu::CompareFunction::Always, fail_op: wgpu::StencilOperation::Replace,
@@ -271,6 +296,7 @@ impl Filter {
         output_encoded: &wgpu::TextureView, surface: Option<(&wgpu::TextureView, (u32, u32))>, counting: bool) {
         self.counts.set(gpu, counting);
         self.counts.begin(gpu);
+        self.build_for(counting);
         let attach = |view, load| Some(wgpu::RenderPassColorAttachment {
             view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
         });

@@ -3767,8 +3767,14 @@ mod tests {
         validate(super::plan_pass::SOURCE);
         validate(super::BRICKS);
         validate(include_str!("../../shaders/rcore_bloom.wgsl"));
-        validate(super::image_aa::FXAA_SOURCE);
-        validate(super::image_aa::SMAA_SOURCE);
+        for counted in [false, true] {
+            for base in [super::image_aa::FXAA_SOURCE, super::image_aa::SMAA_SOURCE] {
+                let source = super::image_aa::source(base, counted);
+                // The app's filters never write storage (early stencil holds for SMAA's weights).
+                assert_eq!(source.contains("atomicAdd"), counted);
+                validate(&source);
+            }
+        }
         validate(&format!("{}\n{}", super::source().unwrap(), super::strip_imports(super::skycut::SKYCUT)));
         validate(&super::particles::source().unwrap());
         // WRAP-RENDER: each module the core's constants go to resolves on a torus and a ring.
