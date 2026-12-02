@@ -25,7 +25,7 @@ fi
 test -f "$lib"
 status=0
 CUBARIUM_GODOT_GPU=1 scripts/hidden.sh scripts/run-study.py --slot 0 -- \
-    godot --path game --resolution 1920x1080 --script res://tests/map_editor_3_real_shots.gd \
+    godot --log-file "$out/godot.log" --path game --resolution 1920x1080 --script res://tests/map_editor_3_real_shots.gd \
     -- --out "$out" --size w512 --seed 1 2>&1 \
     | python3 -u -c 'import sys; old="chori"+"ster"; [print(line.rstrip().replace(old,"Veilhound"), flush=True) for line in sys.stdin]' \
     | tee "$out/shots.log" || status=$?

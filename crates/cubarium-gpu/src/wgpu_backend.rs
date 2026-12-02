@@ -144,6 +144,9 @@ pub struct Gpu {
     id: u64,
     /// FREE-CAM-OOM: allocations made to fail ([`Gpu::set_fail_hook`]; tests).
     fail_hook: std::sync::RwLock<Option<memory::FailHook>>,
+    /// VRAM-FIT: the latest allocations asked through the helpers, by label and bytes
+    /// ([`Gpu::bytes_asked`]): what a fault's log line names.
+    asked: std::sync::Mutex<memory::Asked>,
     /// FREE-THREAD: what a frame frees off its thread ([`Gpu::free_off_frame`]), joined when
     /// the device goes ([`Gpu::close_off_frame`]).
     off_frame: off_frame::OffFrame,
@@ -471,6 +474,7 @@ impl Gpu {
             waits: Default::default(),
             id: NEXT_GPU_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             fail_hook: Default::default(),
+            asked: Default::default(),
             off_frame: Default::default(),
             instance,
             adapter,

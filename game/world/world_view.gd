@@ -1146,6 +1146,7 @@ func _process(delta: float) -> void:
 			_handoff_service()
 			_last_handoff_service_ms = (Time.get_ticks_usec() - servicing) / 1000.0
 		_take_frame()
+		_log_video_memory()
 	_input_pan(delta)
 	_follow()
 	_zoom = lerpf(_zoom, _zoom_to, 1.0 - exp(-delta / ZOOM_EASE_S))
@@ -1228,6 +1229,24 @@ func _begin() -> void:
 				renderer.show_candidate(what[1], what[2])
 			else:
 				renderer.show_thumbnail(what[1], what[2])
+
+
+## VRAM-FIT: the renderer's video-memory lines (the first fault of an episode with what
+## failed, each step down or back up, full quality again) into the app's log: a few an
+## episode, never one a frame.
+func _log_video_memory() -> void:
+	if not renderer.has_method("take_video_memory_notes"):
+		return
+	for line in renderer.take_video_memory_notes():
+		print(line)
+
+
+## VRAM-FIT: what the player is told of the picture's fit to video memory: 0 full quality,
+## 1 lower quality, 2 lower resolution, 3 nothing drawn (video memory full, retrying).
+func video_memory_state() -> int:
+	if renderer == null or _static or not renderer.has_method("video_memory_state"):
+		return 0
+	return int(renderer.video_memory_state())
 
 
 ## RF-VRAM: whether the app was started with `--print-world-fps` (Godot's own arguments, as

@@ -31,6 +31,48 @@ impl GpuFault {
             GpuFault::OutOfMemory(m) | GpuFault::Validation(m) => m,
         }
     }
+    /// VRAM-FIT: the label of the resource whose making raised it, where wgpu's text names
+    /// one (`label = '...'`).
+    pub fn label(&self) -> Option<&str> {
+        let m = self.message();
+        let at = m.find("label = '")? + "label = '".len();
+        let len = m[at..].find('\'')?;
+        Some(&m[at..at + len])
+    }
+}
+
+/// VRAM-FIT: wgpu's error text with its sources, so an out-of-memory error says where it
+/// came from (wgpu prints only "Out of Memory"; its source names the call and the label).
+pub fn error_text(e: &wgpu::Error) -> String {
+    let mut s = e.to_string();
+    let mut src = std::error::Error::source(e);
+    while let Some(cause) = src {
+        let c = cause.to_string();
+        if !c.is_empty() && !s.contains(&c) {
+            s.push_str(": ");
+            s.push_str(&c);
+        }
+        src = cause.source();
+    }
+    s
+}
+
+/// VRAM-FIT: the latest allocations asked through a device's helpers (label, bytes), newest
+/// last, a few dozen at most.
+#[derive(Default)]
+pub struct Asked(std::collections::VecDeque<(String, u64)>);
+
+impl Asked {
+    const KEEP: usize = 64;
+    fn note(&mut self, label: &str, bytes: u64) {
+        if self.0.len() >= Self::KEEP {
+            self.0.pop_front();
+        }
+        self.0.push_back((label.to_string(), bytes));
+    }
+    fn bytes_of(&self, label: &str) -> Option<u64> {
+        self.0.iter().rev().find(|(l, _)| l == label).map(|&(_, b)| b)
+    }
 }
 
 impl std::fmt::Display for GpuFault {
@@ -123,8 +165,8 @@ impl FaultScope {
         let v = pollster::block_on(self.validation.pop());
         let o = pollster::block_on(self.oom.pop());
         match (o, v) {
-            (Some(e), _) => Some(GpuFault::OutOfMemory(e.to_string())),
-            (None, Some(e)) => Some(GpuFault::Validation(e.to_string())),
+            (Some(e), _) => Some(GpuFault::OutOfMemory(error_text(&e))),
+            (None, Some(e)) => Some(GpuFault::Validation(error_text(&e))),
             (None, None) => None,
         }
     }
@@ -155,6 +197,47 @@ impl Gpu {
         Some(MemoryReport::from_allocations(r.total_allocated_bytes, reserved, r.allocations.into_iter().map(|a| (a.name, a.size))))
     }
 
+    /// VRAM-FIT: the device allocator's live bytes (`None` where the backend keeps no report).
+    pub fn allocated_bytes(&self) -> Option<u64> {
+        self.device.generate_allocator_report().map(|r| r.total_allocated_bytes)
+    }
+
+    /// VRAM-FIT: the card's free memory as its driver reports it (`None`: not reported).
+    /// NVIDIA's `nvidia-smi`, matched to this adapter's PCI address, waited for at most half
+    /// a second; for a log line, never a frame.
+    pub fn card_free_bytes(&self) -> Option<u64> {
+        let info = self.adapter.get_info();
+        if info.vendor != 0x10de {
+            return None;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let out = std::process::Command::new("nvidia-smi")
+                .args(["--query-gpu=pci.bus_id,memory.free", "--format=csv,noheader,nounits"])
+                .output();
+            let _ = tx.send(out);
+        });
+        let out = rx.recv_timeout(std::time::Duration::from_millis(500)).ok()?.ok()?;
+        let text = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
+        let rows: Vec<(String, u64)> = text
+            .lines()
+            .filter_map(|l| {
+                let (bus, mib) = l.split_once(',')?;
+                Some((bus.trim().to_string(), mib.trim().parse::<u64>().ok()?))
+            })
+            .collect();
+        // wgpu writes `dddd:bb:dd.f`, nvidia-smi `dddddddd:bb:dd.f`: the bus, device and
+        // function name the card.
+        let ours = info.device_pci_bus_id.to_ascii_lowercase();
+        let tail = |s: &str| s.split_once(':').map(|(_, t)| t.to_string());
+        let mib = match tail(&ours) {
+            Some(t) => rows.iter().find(|(bus, _)| tail(bus).as_deref() == Some(t.as_str())).map(|r| r.1),
+            None if rows.len() == 1 => Some(rows[0].1),
+            None => None,
+        }?;
+        Some(mib << 20)
+    }
+
     /// Make the allocations `hook` picks fail from now on (`None`: none), as an allocation
     /// the device has no memory for would: the texture or buffer comes back invalid and a
     /// validation error is raised. Applies to the textures and buffers made through this
@@ -164,8 +247,42 @@ impl Gpu {
     }
 
     pub(crate) fn fails(&self, label: &str, bytes: u64) -> bool {
+        self.asked.lock().unwrap_or_else(|e| e.into_inner()).note(label, bytes);
         let hook = self.fail_hook.read().unwrap_or_else(|e| e.into_inner()).clone();
         hook.is_some_and(|h| h(self, label, bytes))
+    }
+
+    /// VRAM-FIT: the bytes last asked under `label` through this device's helpers (`None`:
+    /// not among the latest few dozen).
+    pub fn bytes_asked(&self, label: &str) -> Option<u64> {
+        self.asked.lock().unwrap_or_else(|e| e.into_inner()).bytes_of(label)
+    }
+
+    /// VRAM-FIT: **whether the device has room for `bytes` more right now**: that many bytes
+    /// of device memory made (in buffers of at most 512 MiB, or the device's buffer limit)
+    /// and freed at once, never used, inside a fault scope. Cheap next to a frame: no picture
+    /// is released for it, so a free-camera retry that finds no room costs no frame.
+    pub fn room_for(&self, bytes: u64) -> bool {
+        if bytes == 0 {
+            return true;
+        }
+        let chunk = self.device.limits().max_buffer_size.min(512 << 20).max(4) & !3;
+        let scope = self.fault_scope();
+        let mut held = Vec::new();
+        let mut left = bytes;
+        while left > 0 {
+            let size = left.min(chunk).max(4).div_ceil(4) * 4;
+            held.push(self.buffer(&wgpu::BufferDescriptor {
+                label: Some("fit headroom probe"),
+                size,
+                usage: wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            }));
+            left = left.saturating_sub(size);
+        }
+        let fault = scope.end();
+        drop(held);
+        fault.is_none()
     }
 
     /// `desc`'s texture, or, when the fail hook picks it, an invalid one (no usage: wgpu
