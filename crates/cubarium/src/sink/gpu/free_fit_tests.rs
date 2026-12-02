@@ -567,3 +567,78 @@ fn vram_by_picture_size_study() {
         }
     }
 }
+
+// --- VRAM-FIT-TESTS: the independent pass ---------------------------------------------------
+
+/// [`pass`], with the submit's error handed back instead of unwrapped: a renderer error is
+/// what the test looks at.
+fn try_pass(sink: &mut VoxelGpuSink<Offscreen>, flight: &mut FreeFlight<(u32, u32)>, asked: (u32, u32)) -> Result<(Option<FitStep>, FreeSubmit, Option<Vec<u8>>)> {
+    let plants = sink.free_plant_supersample();
+    let gpu = sink.gpu.clone();
+    let Some(step) = flight.fit.plan(asked, plants, Instant::now(), |bytes| gpu.room_for(bytes)) else { return Ok((None, FreeSubmit::default(), None)) };
+    let sub = sink.free_submit(flight, &view(step.size), look(), step.size, false, step.size)?;
+    let mut got = None;
+    sink.free_poll(flight, true, |_, rows, _, _| {
+        let mut b = Vec::new();
+        rows.copy_into(&mut b);
+        got = Some(b);
+    })?;
+    Ok((Some(step), sub, got))
+}
+
+/// **VRAM-FIT-TESTS: a render core first made while video memory is short ends in the full
+/// picture, not a dead renderer.** The free camera's first frame in a world makes its render
+/// core; here every allocation of the core fails (labels `core ...`: its once-made buffers
+/// and its picture's images alike) for a while, as on a card already full. Requirement 1 (no
+/// dead picture while the game can draw anything) and 4 (the player is told): while it
+/// fails, nothing invalid is drawn, no pass ends in a renderer error (the presenter would
+/// report it and the app has no picture), and the fit leaves full quality (its notice is
+/// what the player reads). Once the allocations succeed again, with the same size asked
+/// every pass and tries due at once, the full-quality frame comes back and is the reference
+/// (the same view drawn before the core was dropped). Rejects a core kept with invalid
+/// buffers (frames that fault for ever after memory frees), and a core failure that reaches
+/// the presenter as an error with no step and no notice.
+#[test]
+fn a_core_first_made_while_memory_is_short_ends_in_the_full_picture() {
+    let _queues = preview_queues();
+    let Some(mut sink) = staged() else { return };
+    let reference = sink.free_frame(&view(SIZE), look(), SIZE, true).unwrap().rgba;
+    put_away(&mut sink);
+    // As before the free camera's first frame in this world: no core yet.
+    sink.core = None;
+    let failing = Arc::new(AtomicBool::new(true));
+    let fails = failing.clone();
+    let hook = Hook::set(&sink, move |_, label, _| fails.load(Ordering::SeqCst) && label.starts_with("core "));
+    let mut flight = FreeFlight::<(u32, u32)>::default();
+    flight.fit.set_schedule(FitSchedule { strikes: 1, retry_s: 0.0, retry_max_s: 0.0, forget_s: 1e6, room_margin: 1.0 });
+    let mut errors = Vec::new();
+    let mut notices = Vec::new();
+    // Seven steps down and two tries from nothing.
+    for i in 0..9 {
+        match try_pass(&mut sink, &mut flight, SIZE) {
+            Ok((_, sub, frame)) => assert!(!sub.submitted && frame.is_none(), "pass {i}: a frame drawn while every core allocation fails"),
+            Err(e) => errors.push(format!("pass {i}: {e:#}")),
+        }
+        notices.push(flight.fit.notice());
+    }
+    let device_errors = sink.gpu.take_errors();
+    failing.store(false, Ordering::SeqCst);
+    let full = FitStep { size: SIZE, plant_cap: None, plant_room: None };
+    let mut back = None;
+    for i in 0..40 {
+        match try_pass(&mut sink, &mut flight, SIZE) {
+            Ok((Some(step), sub, frame)) if sub.submitted && step == full && flight.fit.step() == 0 => {
+                back = frame;
+                break;
+            }
+            Ok(_) => {}
+            Err(e) => errors.push(format!("after the failures, pass {i}: {e:#}")),
+        }
+    }
+    drop(hook);
+    let summary = format!("renderer errors {errors:?}; notices while failing {notices:?}; errors at the device's handler {}", device_errors.len());
+    assert!(back.is_some(), "the full picture never came back once memory freed; {summary}");
+    assert!(back.as_ref() == Some(&reference), "the full picture back differs from the reference; {summary}");
+    assert!(errors.is_empty(), "a core that could not be made ended in renderer errors, not a step down; {summary}");
+    assert!(notices.iter().any(|&n| n != FitNotice::Full), "nothing could be drawn and the player was not told; {summary}");
+}
