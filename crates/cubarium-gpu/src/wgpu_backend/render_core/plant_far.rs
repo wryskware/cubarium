@@ -83,6 +83,13 @@ pub struct FarStats {
     /// Pages allocated, and the bytes of the far buffers.
     pub pages: u32,
     pub bytes: u64,
+    /// Of the bricks built, those a change named (not a restart): in all, the frames that
+    /// built any, the most in one frame, and the most frames one waited from its change
+    /// being taken to its build.
+    pub changed_built: u64,
+    pub changed_frames: u64,
+    pub changed_max: u32,
+    pub changed_wait_max: u64,
 }
 
 #[repr(C)]
@@ -137,8 +144,9 @@ pub(crate) struct FarCover {
     pages: BTreeMap<u32, u32>,
     free: Vec<u32>,
     page_cap: u32,
-    /// Bricks to build, each with the least published revision to build it from.
-    queue: BTreeMap<u32, u64>,
+    /// Bricks to build: each with the least published revision to build it from, the frame
+    /// it was queued at and whether a restart queued it.
+    queue: BTreeMap<u32, (u64, u64, bool)>,
     /// Bricks to draw as cells from this frame (their table entries cleared first).
     clear: BTreeSet<u32>,
     clear_all: bool,
@@ -222,7 +230,8 @@ impl FarCover {
                 for brick in bricks {
                     self.clear.insert(brick);
                     if feed.shadow_page_capacity(brick, 0) > 0 {
-                        self.queue.insert(brick, rev);
+                        let since = self.queue.get(&brick).map_or(self.stats.frames, |q| q.1);
+                        self.queue.insert(brick, (rev, since, false));
                     } else {
                         self.queue.remove(&brick);
                         if let Some(page) = self.pages.remove(&brick) { self.free.push(page); }
@@ -235,7 +244,7 @@ impl FarCover {
                 self.clear.clear();
                 self.free.extend(self.pages.values());
                 self.pages.clear();
-                self.queue = feed.shadow_pages().map(|b| (b, rev)).collect();
+                self.queue = feed.shadow_pages().map(|b| (b, (rev, self.stats.frames, true))).collect();
             }
         }
         self.journal = Some(id.clone());
@@ -298,11 +307,15 @@ impl FarCover {
         }
         // Build: the queue's first bricks whose change the drawn revision has.
         let drawn = ld.out.revision;
-        let ready: Vec<u32> = self.queue.iter().filter(|&(_, &rev)| rev <= drawn).map(|(&b, _)| b)
+        let ready: Vec<u32> = self.queue.iter().filter(|&(_, q)| q.0 <= drawn).map(|(&b, _)| b)
             .take(settings.budget as usize).collect();
         let mut jobs = Vec::with_capacity(ready.len());
+        let mut changed = 0;
         for brick in ready {
-            self.queue.remove(&brick);
+            if let Some((_, since, false)) = self.queue.remove(&brick) {
+                changed += 1;
+                self.stats.changed_wait_max = self.stats.changed_wait_max.max(self.stats.frames - since);
+            }
             let page = match self.pages.get(&brick) {
                 Some(&p) => p,
                 None => {
@@ -349,6 +362,9 @@ impl FarCover {
         self.stats.built += jobs.len() as u64;
         self.stats.built_last = jobs.len() as u32;
         self.stats.built_max = self.stats.built_max.max(jobs.len() as u32);
+        self.stats.changed_built += u64::from(changed);
+        self.stats.changed_frames += u64::from(changed > 0);
+        self.stats.changed_max = self.stats.changed_max.max(changed);
         self.stats.waiting = self.queue.len() as u32;
         self.stats.pages = self.pages.len() as u32;
         let bind = |pipe: &wgpu::ComputePipeline, label: &str, entries: &[(u32, &wgpu::Buffer)]| {

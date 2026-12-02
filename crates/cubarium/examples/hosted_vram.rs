@@ -621,6 +621,19 @@ fn main() -> Result<()> {
     if !args.shadow_cycle.is_empty() {
         shadow_cycle(&mut live, &args, size)?;
     }
+    let far_upkeep = |live: &mut Live, when: &str| -> Result<()> {
+        if args.far_cover.is_none() { return Ok(()); }
+        let cam = live.host.free_camera().context("no camera")?;
+        let s = live.host.with_frozen_free_view(cam, size, |_, _, core, _| Ok(core.far_cover_stats()))?;
+        if let Some(s) = s {
+            println!("FAR_UPKEEP {}", json!({"when": when, "frames": s.frames, "built": s.built, "built_max": s.built_max,
+                "waiting": s.waiting, "changed": s.changed, "restarts": s.restarts, "pages": s.pages, "bytes": s.bytes,
+                "changed_built": s.changed_built, "changed_frames": s.changed_frames, "changed_max": s.changed_max,
+                "changed_wait_max": s.changed_wait_max}));
+        }
+        Ok(())
+    };
+    if args.run > 0.0 { far_upkeep(&mut live, "before the run")?; }
     if args.run > 0.0 {
         set_phase("running");
         // REVIEW-RENDER-FIX: whether the sun traced in hardware as the timed window opens (a
@@ -662,6 +675,7 @@ fn main() -> Result<()> {
         }
         live.session.console("p on");
         eprintln!("hosted_vram: {n} frames running");
+        far_upkeep(&mut live, "after the run")?;
         println!("== running {:.0} s: largest live {:.1} MiB (paused {:.1}); labels that grew:", args.run, mib(most_live), mib(base.live));
         let mut grew: Vec<_> = most.iter().map(|(k, v)| (k.clone(), v.1, base.by_label.get(k).map_or(0, |b| b.1))).filter(|r| r.1 > r.2).collect();
         grew.sort_by(|a, b| (b.1 - b.2).cmp(&(a.1 - a.2)));
