@@ -54,6 +54,7 @@ use cubarium_voxel::World;
 use cubarium_voxel_fauna::Fauna;
 use cubarium_voxel_flora::{Flora, Species};
 use live::{Live, Shot};
+mod vine_wall;
 use serde_json::json;
 
 #[derive(Parser)]
@@ -108,6 +109,12 @@ struct Args {
     /// Override the viewer's configured sun shadows (map or traced).
     #[arg(long)]
     sun_shadows: Option<cubarium_voxel::registry::SunShadows>,
+    /// Wait for the visible vine bricks and record their actual submitted work.
+    #[arg(long, value_parser = ["on","off"])]
+    vine_fine: Option<String>,
+    /// Advance the world during the orbit.
+    #[arg(long)]
+    orbit_live: bool,
     /// Compare the standard body-cube sun with the software reference or the per-cube trial.
     #[arg(long, value_enum)]
     figure_sun: Option<live::FigureSunArg>,
@@ -179,6 +186,9 @@ fn shots(args: &Args, world: &World, flora: &Flora) -> Result<BTreeMap<String, S
         // No roofed glowcaps: the forest, at the cave's framing.
         ("cave".to_string(), Shot { focus: cave.unwrap_or(forest), yaw_deg: 30.0, pitch_deg: 15.0, across: 32.0, perspective: true }),
     ]);
+    if args.cameras.iter().any(|n| n == "wall") || args.orbit_camera == "wall" {
+        if let Some(s) = vine_wall::shot(world,flora) { all.insert("wall".into(),s); }
+    }
     if let Some(path) = &args.camera_file {
         all.extend(serde_json::from_reader::<_, BTreeMap<String, Shot>>(std::fs::File::open(path)?)?);
     }
@@ -547,6 +557,7 @@ fn main() -> Result<()> {
     let t0 = Instant::now();
     let mut live = Live::open(&config, &root, size, world, flora, fauna, !args.no_warm)?;
     live.host.set_fine_enabled(args.fine);
+    if let Some(v) = &args.vine_fine { live.host.set_vine_fine(v == "on"); }
     if let Some(choice) = args.sun_shadows { live.host.set_sun_shadows(choice); }
     if let Some(mode) = args.figure_sun {
         mode.apply(&live);
@@ -567,13 +578,28 @@ fn main() -> Result<()> {
         shown.insert("start".to_string(), json!({"shown": format!("{:?}", live.host.free_shown_camera()), "tick": f.tick, "generation": f.generation}));
     }
     for name in &args.cameras {
+        let before = live.host.vine_counts().map_or(0,|p|p.0);
         let cam = chosen[name].camera(size);
         live.aim(&cam)?;
         let f = live.settled(Duration::from_millis(800), Duration::from_millis(500), Duration::from_secs(8))?;
+        let (f, vine) = if args.vine_fine.as_deref() == Some("on") {
+            let deadline = Instant::now() + Duration::from_secs(140);
+            let mut last = f;
+            loop {
+                if let Some((frames, counts)) = live.host.vine_counts()
+                    && counts.waiting == 0 && counts.fading == 0 && frames > before
+                {
+                    break (last, json!({"frames_to_ready":frames-before,"counts":counts}));
+                }
+                ensure!(Instant::now() < deadline,"vine wall did not finish at {name}: {:?}",live.host.vine_counts());
+                if let Some(frame) = live.drain() { last = frame; }
+                std::thread::sleep(Duration::from_millis(8));
+            }
+        } else {(f,json!(null))};
         let dir = out.join(name);
         std::fs::create_dir_all(&dir)?;
         png(&dir.join("000000.png"), &f)?;
-        shown.insert(name.clone(), json!({"asked": format!("{cam:?}"), "shown": format!("{:?}", live.host.free_shown_camera()), "tick": f.tick, "generation": f.generation}));
+        shown.insert(name.clone(), json!({"vine":vine,"asked": format!("{cam:?}"), "shown": format!("{:?}", live.host.free_shown_camera()), "tick": f.tick, "generation": f.generation}));
     }
     let mut clips = BTreeMap::new();
     if args.orbit > 0.0 {
@@ -581,6 +607,7 @@ fn main() -> Result<()> {
         live.aim(&cam)?;
         live.settled(Duration::from_millis(800), Duration::from_millis(500), Duration::from_secs(8))?;
         let (yaw0, deg, secs) = (cam.yaw_deg, args.orbit_degrees, args.orbit);
+        if args.orbit_live { live.session.console("speed 1"); live.session.console("p off"); }
         let drawn = record(&mut live, &out.join("orbit"), secs, args.fps, |l, e| {
             if let Some(c) = l.host.free_camera() {
                 let want = yaw0 + deg * (e / secs) as f32;
@@ -590,6 +617,7 @@ fn main() -> Result<()> {
                 }
             }
         })?;
+        if args.orbit_live { live.session.console("p on"); }
         clips.insert("orbit".to_string(), json!({"camera": args.orbit_camera, "seconds": secs, "degrees": deg, "frames_drawn": drawn}));
     }
     for event in &args.events {

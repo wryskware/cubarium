@@ -140,6 +140,9 @@ struct Args {
     /// STEP4-MEASURE: print the run's `LIGHT_FRAME` line (pass means and one counted frame).
     #[arg(long)]
     light_frame: bool,
+    /// Replay the same paused World 5 close view throughout the timing window.
+    #[arg(long, requires = "light_frame")]
+    frozen_vines: bool,
     /// Compare terrain lighting on one frozen hosted frame using close/mid/far cameras from JSON.
     #[arg(long, requires_all = ["light_frame", "out"])]
     one_light_cameras: Option<PathBuf>,
@@ -635,6 +638,10 @@ fn main() -> Result<()> {
     eprintln!("hosted_vram: first free frame after {:.1} s", t0.elapsed().as_secs_f64());
     phases.push(show(&format!("first frame {}x{}", install_size.0, install_size.1), &read(&gpu.device).unwrap_or_default(), args.top));
     set_phase(&format!("settle {}x{}", install_size.0, install_size.1));
+    if args.frozen_vines {
+        live.host.free_place(cubarium_gpu::wgpu_backend::render_core::CoreCamera::perspective(
+            [78.80925,27.007225,399.67487],0.,26.565052,35.,101.49103));
+    }
     let n = live.run_for(args.settle)?;
     eprintln!("hosted_vram: {n} settle frames");
     phases.push(show(&format!("settled {}x{}", install_size.0, install_size.1), &read(&gpu.device).unwrap_or_default(), args.top));
@@ -742,7 +749,34 @@ fn main() -> Result<()> {
         Ok(())
     };
     if args.run > 0.0 { far_upkeep(&mut live, "before the run")?; }
-    if args.run > 0.0 {
+    if args.frozen_vines {
+        let (_, vines) = live.host.vine_counts().context("no hosted vine frame")?;
+        anyhow::ensure!(vines.waiting == 0 && vines.fading == 0, "vine bricks still building; increase settle");
+        let cam = live.host.free_shown_camera().context("no shown camera")?;
+        live.host.with_frozen_free_frame(|gpu,renderer,core,look| {
+            let view = cam.view(size);
+            core.set_counting(gpu,false);
+            core.render(gpu,renderer,&view,look,size)?;
+            let before = core.hardware_sun_drawn();
+            let start = Instant::now();
+            let mut sum = [0.;5];
+            let mut frames = 0u32;
+            while start.elapsed().as_secs_f64() < args.run {
+                let (_, t) = core.render(gpu,renderer,&view,look,size)?;
+                let t = t.context("GPU timestamps unavailable")?;
+                for (out,v) in sum.iter_mut().zip([t.frame()+t.resolve,t.raster,t.shade,t.extra,t.resolve]) { *out += v; }
+                frames += 1;
+            }
+            anyhow::ensure!(frames > 0, "empty timing window");
+            let [frame,raster,shade,extra,resolve] = sum.map(|v|v/f64::from(frames));
+            core.set_counting(gpu,true);
+            core.render(gpu,renderer,&view,look,size)?;
+            let counts = core.work_counts(gpu)?;
+            println!("LIGHT_FRAME {}",json!({"hardware_sun_before":before,"counts":counts_json(&counts),
+                "frames":frames,"frame_gpu_ms":frame,"vine":vines,"passes":{"free_raster":raster,"free_shade":shade,"free_extra":extra,"resolve":resolve}}));
+            Ok(())
+        })?;
+    } else if args.run > 0.0 {
         set_phase("running");
         // REVIEW-RENDER-FIX: whether the sun traced in hardware as the timed window opens (a
         // counted frame of its own, outside the window's means).
