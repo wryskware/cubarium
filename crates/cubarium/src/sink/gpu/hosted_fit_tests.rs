@@ -92,7 +92,7 @@ fn notice(host: &Hosted) -> u8 {
 /// **VRAM-FIT-TESTS: a steady view short of memory for a while comes back whole on its own.**
 /// The shape of the session that crashed: one window size the whole time, a world that does
 /// not move (a still world, no input during the shortage or after it), memory short for
-/// longer than many retries, then free again. The free camera is drawn at 120 x 80, put
+/// longer than many retries, then free again. The free camera is drawn at 96 x 64, put
 /// away (its picture's images freed, the core kept) and put back at the same size while
 /// every allocation of the core and the fit's headroom probe fails: the presenter steps down
 /// to drawing nothing. The shortage is held 6 s, then ends with nothing else asked.
@@ -125,14 +125,18 @@ fn a_steady_view_short_of_memory_for_a_while_comes_back_whole_on_its_own() {
     let prepared = Arc::new(Prepared { world: terrain(&c), flora, fauna, label: String::new(), exec: cubarium_session::SimParams::default() });
     host.show_still(move || Some(prepared), 0, false);
     until(&host, Duration::from_secs(60), "today's first frame", || host.take_frame().map(|_| ()));
-    let asked = (120, 80);
-    host.free_set_size(asked);
+    let t0 = Instant::now();
+    let phase = |what: &str| eprintln!("VRAM-FIT-TESTS phase at {:.2} s: {what}", t0.elapsed().as_secs_f64());
+    // The window's size: the free camera starts at the host's screen size each time it is
+    // turned on, and no other size is ever asked.
+    let asked = (96, 64);
     host.set_free(true);
     until(&host, Duration::from_secs(90), "a free frame at the asked size", || host.take_frame().filter(|f| f.free && (f.width, f.height) == asked).map(|_| ()));
     let put_away = |what: &str| {
         host.set_free(false);
         until(&host, Duration::from_secs(30), what, || host.take_frame().filter(|f| !f.free).map(|_| ()));
     };
+    phase("free frame at the asked size drawn");
     put_away("today's view after the free camera was put away");
     let _ = host.take_fit_notes();
 
@@ -149,6 +153,7 @@ fn a_steady_view_short_of_memory_for_a_while_comes_back_whole_on_its_own() {
         notes.extend(host.take_fit_notes());
         (notice(&host) == free_cam::FitNotice::Nothing as u8).then_some(())
     });
+    phase("down to nothing");
     let faults_at_nothing = host.stats().free_faults;
     let notes_at_nothing = notes.len();
     let held = Instant::now();
@@ -167,8 +172,12 @@ fn a_steady_view_short_of_memory_for_a_while_comes_back_whole_on_its_own() {
     let tries = host.stats().free_faults - faults_at_nothing;
     assert_eq!(free_frames, 0, "free frames handed over while every core allocation failed");
     assert!(tries >= 10, "the fit stopped trying while memory stayed short: {tries} failed tries in 6 s");
-    assert_eq!(&notes[notes_at_nothing..], &[] as &[String], "failed tries wrote log lines ({tries} tries)");
+    // The step down to nothing is published to the stats a moment before its line is queued:
+    // that one line may be read during the hold. Any other line there is a failed try's.
+    let held_lines: Vec<&String> = notes[notes_at_nothing..].iter().filter(|n| !(n.contains("nothing") && n.contains("from now on"))).collect();
+    assert!(held_lines.is_empty(), "failed tries wrote log lines ({tries} tries): {held_lines:?}");
 
+    phase("held; memory freed");
     failing.store(false, Ordering::SeqCst);
     let stopped = Instant::now();
     until(&host, Duration::from_secs(30), "the full picture back", || {
@@ -186,6 +195,7 @@ fn a_steady_view_short_of_memory_for_a_while_comes_back_whole_on_its_own() {
     assert!(back_s < 3.0, "the full picture came back {back_s:.2} s after memory freed (the longest wait is 0.1 s)");
     assert!(notes.len() <= 1 + 2 * (free_cam::FIT_STEPS - 1), "{} log lines for one episode: {notes:?}", notes.len());
 
+    phase("full picture back");
     // A second shortage, and the free camera put away during it.
     put_away("today's view before the second shortage");
     failing.store(true, Ordering::SeqCst);
@@ -194,6 +204,7 @@ fn a_steady_view_short_of_memory_for_a_while_comes_back_whole_on_its_own() {
         while host.take_frame().is_some() {}
         (notice(&host) != free_cam::FitNotice::Full as u8).then_some(())
     });
+    phase("second shortage: notice up");
     host.set_free(false);
     until(&host, Duration::from_secs(10), "the notice gone with the free camera put away", || {
         while host.take_frame().is_some() {}
