@@ -816,6 +816,7 @@ pub(super) struct Life {
     fig_stats: Option<super::plant_why::VisStats>,
     fig_stats_drawn: bool,
     pub(super) last_draws: LifeDraws,
+    plant_shade_drawn: bool,
     /// FAR-512: the hardware plant shade's group 3, for (structures, targets) `.0` and the
     /// shade's layout `.1` (WARM-KEY-FIX: a set of hardware sun pipelines compiled apart).
     hw_images: Option<((u64, u64), wgpu::BindGroupLayout, wgpu::BindGroup)>,
@@ -1335,6 +1336,7 @@ impl Life {
             fig_stats: None,
             fig_stats_drawn: false,
             last_draws: LifeDraws::default(),
+            plant_shade_drawn: false,
             hw_images: None,
             serial: 0,
             split_shade: true,
@@ -1616,6 +1618,10 @@ impl Life {
             }
             Some((lap, lap_z, [x, pos[1], z]))
         })
+    }
+
+    pub(super) fn plant_occluder(&self) -> Option<&wgpu::TextureView> {
+        self.targets.as_ref().filter(|_| self.plant_shade_drawn).map(|t| &t.occluder.view)
     }
 
     /// VRAM-LAYER-A: layer A's screen origin, size and bytes (with targets).
@@ -2318,6 +2324,7 @@ impl Life {
             count.sum(gpu, encoder, &writes.view, &self.counts, (size.0 * self.plant_aa, size.1 * self.plant_aa));
         }
         self.counts.finish(encoder);
+        self.plant_shade_drawn = occluded;
         self.last_draws = drew;
         self.stats_drawn = stats_drawn;
         self.fig_stats_drawn = fig_stats_drawn;

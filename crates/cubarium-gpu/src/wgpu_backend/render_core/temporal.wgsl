@@ -31,10 +31,11 @@ struct Params {
 @group(0) @binding(4) var outColour: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(5) var outFacts: texture_storage_2d<rg32uint, write>;
 @group(0) @binding(6) var<uniform> u: Params;
+@group(0) @binding(10) var plantOccluder: texture_2d<f32>;
 @group(0) @binding(9) var coverage: texture_2d<f32>;
 @group(0) @binding(8) var linear: sampler;
 
-// Lanes: pixels, history fact taps, figure coverage reads, neighbour colour reads (live
+// Lanes: pixels, history fact taps, figure/plant coverage reads, neighbour colour reads (live
 // water), history colour taps, pixels started cold although history existed.
 struct Counts { on: u32, pad0: u32, pad1: u32, pad2: u32, lanes: array<atomic<u32>, 6> }
 @group(0) @binding(7) var<storage, read_write> counts: Counts;
@@ -131,7 +132,16 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
         tally(2u, 1u);
     }
     let animal = lifeMoves && touched;
-    let live = lifeMoves && !animal && (kind == 2u || water);
+    var plant = kind == 2u;
+    if (u.jitter.w != 0.0 && !plant && !touched) {
+        // Plant shading lowers the occluder for any covered sample, including
+        // fractional coverage that leaves the original pick beneath the canopy.
+        plant = textureLoad(plantOccluder, low, 0).r < z;
+        tally(2u, 1u);
+    }
+    let contact = u32(plant) | (u32(water) << 1u);
+    var storedContact = contact;
+    let live = lifeMoves && !animal && contact != 0u;
     let still = u.flags.x != 0.0;
     let period = u.flags.w;
     let code = lumaCode(cur.rgb);
@@ -189,11 +199,12 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
                     let tn = m.y & 255u;
                     let oldKey = (m.x >> 16u) & 32767u;
                     let oldAnimal = (m.x >> 31u) != 0u;
-                    let oldDepth = unpack2x16float(m.x & 32767u).x;
+                    let oldDepth = unpack2x16float(m.x & 32764u).x;
+                    let oldContact = m.x & 3u;
                     let matches = oldKey == key && (kind == 1u || abs(oldDepth - z*k) <= u.blend.w*z*k || sky);
                     // A stationary mixed edge can integrate all its jitter phases.
                     // It cannot lend its mixture to either surface during reprojection.
-                    if (tn != 0u && !(lifeMoves && oldAnimal) && (still || matches)) {
+                    if (tn != 0u && !(lifeMoves && (oldAnimal || oldContact != contact)) && (still || matches)) {
                         calibrated = still && (m.x & 32768u) != 0u;
                         tally(4u, 1u);
                         let h = textureLoad(history, at, 0);
@@ -204,6 +215,7 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
                         frames += w * f32(tn);
                         mixed = mixed || oldKey != key;
                         touched = touched || oldAnimal;
+                        storedContact |= oldContact;
                         if (upscale) {
                             weightedMass += w * f32((m.y >> 8u) & 255u) / 16.0;
                             l = vec2i(min(l.x, i32((m.y >> 16u) & 255u) * 16),
@@ -288,5 +300,5 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
         let m = u32(clamp(round(16.0 * select(mass, confidence, n <= 1u)), 1.0, 255.0));
         packed = n | (m << 8u) | ((u32(lum.x) >> 4u) << 16u) | ((u32(lum.y) >> 4u) << 24u);
     }
-    textureStore(outFacts, p, vec4u((pack2x16float(vec2f(z, 0.0)) | (u32(calibrated) << 15u) | (storedKey << 16u) | (u32(touched) << 31u)), packed, 0u, 0u));
+    textureStore(outFacts, p, vec4u(((pack2x16float(vec2f(z, 0.0)) & 32764u) | storedContact | (u32(calibrated) << 15u) | (storedKey << 16u) | (u32(touched) << 31u)), packed, 0u, 0u));
 }

@@ -1,7 +1,7 @@
 use super::*;
 use crate::wgpu_backend::render_core::{Primary, temporal::Settings};
 
-const SETTINGS: Settings = Settings {
+pub(super) const SETTINGS: Settings = Settings {
     render_ratio: 1., period: 8, still_frames: 64., move_frames: 8., live_frames: 4., depth_tolerance: 0.02,
     change: 0.03, zoom_limit: 1.5, history_filter: 1., cut_distance: 10., cut_angle: 20.,
 };
@@ -233,5 +233,39 @@ fn one_sample_with_a_cached_map_shades_each_visible_texel_once_under_jitter() {
     assert_eq!(counts.group_reads, surface.width() * surface.height());
     assert_eq!((counts.one_light_pixels, counts.one_light_blend, counts.one_light_mixed), (0, 0, 0));
     assert_eq!((counts.listed, counts.shaded, counts.scene_draws), (0, 0, 1));
+    rig.no_errors();
+}
+
+#[test]
+fn a_receding_pool_reveals_its_dry_floor_on_a_stopped_camera() {
+    let Some(mut rig) = rig() else { return };
+    let dry = Scene::empty().floor();
+    let mut wet = dry.clone();
+    for z in 6..18 {
+        for x in 12..28 {
+            for y in 2..5 { water(&mut wet, x, y, z, 1.); }
+        }
+    }
+    rig.load(&wet);
+    let mut core = rig.core();
+    core.sync_meshes(&rig.gpu, &rig.r, &wet.cells).unwrap();
+    let view = CoreCamera::orthographic([20., 3., 12.], 0., 90., 20.).view(PIC);
+    let look = CoreLook { temporal: Some(SETTINGS), water: true, life: false, primary: Primary::Mesh { samples: 1 }, ..plain() };
+    for i in 0..16 {
+        core.set_fine_clock(f64::from(i));
+        rig.shot(&mut core, &view, look);
+    }
+    let old = rig.shot(&mut core, &view, look);
+    rig.load(&dry);
+    core.update_tiles_with(&rig.gpu, &[TileBox { x: 12..28, z: 6..18 }], super::super::TerrainChange::None).unwrap();
+    core.set_fine_clock(17.);
+    let got = rig.shot(&mut core, &view, look);
+    let sample = super::super::temporal::shift(view, PIC, core.temporal.as_ref().unwrap().jitter);
+    let now = rig.shot(&mut core, &sample, CoreLook { temporal: None, ..look });
+    let drained: Vec<_> = (0..old.surface.len()).filter(|&p| old.surface[p][3] >> 24 != 0
+        && now.surface[p][3] >> 24 == 0 && diff(&now.rgba, p, &old.rgba, p) > 24).collect();
+    assert!(drained.len() > 100);
+    let worst = drained.iter().map(|&p| diff(&got.rgba, p, &now.rgba, p)).max().unwrap();
+    assert!(worst <= 1, "a newly exposed floor pixel retained {worst} levels of water colour");
     rig.no_errors();
 }

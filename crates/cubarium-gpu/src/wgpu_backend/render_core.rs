@@ -549,7 +549,7 @@ impl CoreTimes {
 /// `RenderCore::set_plant_hardware_sun`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct WorkCounts {
-    /// TAA-2's resolve: pixels, history fact taps, figure coverage reads, neighbour colour
+    /// TAA-2's resolve: pixels, history fact taps, figure/plant coverage reads, neighbour colour
     /// reads (live water), history colour taps, and pixels started cold although history
     /// existed (`render_core/temporal.wgsl`).
     pub temporal_reads: [u32; 6],
@@ -3315,7 +3315,8 @@ impl RenderCore {
         let centred;
         let (view, resolved) = match temporal.as_mut() {
             Some((taa, c)) => {
-                taa.record(gpu, encoder, t.final_colour(look.water), t.final_surface(look.water), self.counting);
+                let occluder = if look.life { self.life.plant_occluder() } else { None };
+                taa.record(gpu, encoder, t.final_colour(look.water), t.final_surface(look.water), occluder, self.counting);
                 encoder.copy_buffer_to_buffer(&self.cam_centred, 0, &self.cam_buffer, 0, CAM_BYTES);
                 centred = CoreView { rays: c.rays, view_proj: c.view_proj, ..*view };
                 (&centred, Some(&**taa))

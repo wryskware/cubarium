@@ -989,3 +989,29 @@ fn a_counted_frame_with_no_probe_keeps_the_picture_and_reports_its_draws() {
     eprintln!("counted plant frame: {n:?}");
     audit.finish();
 }
+
+#[test]
+fn a_swaying_crown_reveals_clean_sky_between_its_extrema_on_a_stopped_camera() {
+    let Some(mut audit) = Audit::new() else { return };
+    let draw = audit.publish(&[stand(Cell { weight: 1., ..crown([20, 8, 10]) }, -1.5)]);
+    audit.core.sync_meshes(&audit.rig.gpu, &audit.rig.r, &Scene::empty().cells).unwrap();
+    let view = parallel(FOCUS, false, 0.12);
+    let look = CoreLook { temporal: Some(super::temporal::SETTINGS), primary: super::super::Primary::Mesh { samples: 1 },
+        life: true, water: false, haze: false, ..plain() };
+    for i in 0..16 {
+        audit.core.set_fine_clock(f64::from(i));
+        audit.rig.shot(&mut audit.core, &view, look);
+    }
+    let old = audit.rig.shot(&mut audit.core, &view, look);
+    audit.rig.gpu.queue.write_buffer(&draw.slots, 0, bytemuck::bytes_of(&1.5f32));
+    audit.core.set_fine_clock(17.);
+    let got = audit.rig.shot(&mut audit.core, &view, look);
+    let sample = super::super::temporal::shift(view, PIC, audit.core.temporal.as_ref().unwrap().jitter);
+    let now = audit.rig.shot(&mut audit.core, &sample, CoreLook { temporal: None, ..look });
+    let exposed: Vec<_> = (0..old.surface.len()).filter(|&p| face(now.surface[p]) == 7
+        && diff(&old.rgba, p, &now.rgba, p) > 24).collect();
+    assert!(exposed.len() > 8 && now.surface.iter().any(|s| kind(*s) == 2));
+    let worst = exposed.iter().map(|&p| diff(&got.rgba, p, &now.rgba, p)).max().unwrap();
+    assert!(worst <= 1, "sway left {worst} colour levels on newly exposed sky");
+    audit.rig.no_errors();
+}

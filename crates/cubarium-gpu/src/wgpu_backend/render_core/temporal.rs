@@ -182,7 +182,7 @@ impl Resolve {
             entry(3, sampled(wgpu::TextureSampleType::Uint, D2), CS),
             entry(4, storage(F::Rgba16Float, D2), CS), entry(5, storage(F::Rg32Uint, D2), CS),
             entry(6, uniform(false), CS), super::super::work_count::layout_entry(7, CS),
-            entry(9, float2d(), CS),
+            entry(9, float2d(), CS), entry(10, float2d(), CS),
             entry(8, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), CS),
         ]);
         let sampler = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
@@ -276,10 +276,11 @@ impl Resolve {
     }
 
     /// Resolve `src` (the world's jittered colour) with `surface` into the other history.
-    pub fn record(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, src: &Image, surface: &Image, counting: bool) {
+    pub fn record(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, src: &Image, surface: &Image, plant_occluder: Option<&wgpu::TextureView>, counting: bool) {
         self.counts.set(gpu, counting);
         self.counts.begin(gpu);
         let write = 1 - self.read;
+        self.rows[15][3] = f32::from(plant_occluder.is_some());
         gpu.queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&self.rows));
         let tv = wgpu::BindingResource::TextureView;
         let bind = group(gpu, "temporal frame", &self.layout, &[
@@ -287,6 +288,7 @@ impl Resolve {
             (3, tv(&self.meta[self.read].view)), (4, tv(&self.colour[write].view)), (5, tv(&self.meta[write].view)),
             (6, self.params.as_entire_binding()), (7, self.counts.binding()),
             (8, wgpu::BindingResource::Sampler(&self.sampler)), (9, tv(&self.coverage.view)),
+            (10, tv(plant_occluder.unwrap_or(&self.coverage.view))),
         ]);
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("temporal resolve"), timestamp_writes: None });
         pass.set_pipeline(&self.pipe);
