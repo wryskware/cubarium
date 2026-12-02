@@ -923,7 +923,11 @@ impl Stands {
     /// Give styles the dossiers' emissive colours ([`colours::plant_emission`],
     /// [`colours::vine_emission`]) from the next rebuild on.
     pub fn set_emission(&mut self, on: bool) {
-        self.emission = on;
+        if self.emission != on {
+            // Both vine and model styles cache emission, even when their claims stay put.
+            self.reset_incremental();
+            self.emission = on;
+        }
     }
 
     /// The emissive colour a part paints its emitting texels in, in linear light, or

@@ -1,6 +1,5 @@
 //! Plain vine cells at version boundaries, against a fresh whole stamp.
 use super::*;
-use crate::sink::gpu::pack_timer;
 use cubarium_voxel::{Command, Config, Material, Topology, World};
 use cubarium_voxel_flora::{Face, FaceDir, Flora, FloraConfig, Ground, Site, SpurPhase, VineSeed};
 use std::collections::BTreeSet;
@@ -225,19 +224,12 @@ fn vine_versions_equal_whole_stamps_at_both_seams() {
     }
 }
 
-fn work(s: &mut Stands, world: &World, flora: &Flora, expected_cells: &[Pos], expected_counts: (u32, u32, u32)) {
-    pack_timer::start();
+fn work(s: &mut Stands, world: &World, flora: &Flora, expected_cells: &[Pos], expected_counts: (usize, usize, usize)) {
     s.rebuild(&world.view(), flora.view());
     let expected: BTreeSet<_> = expected_cells.iter().copied().collect();
     assert_eq!(s.dirty().iter().map(|&i| s.xyz(i)).collect::<BTreeSet<_>>(), expected);
     assert_eq!(s.dirty().len(), expected.len());
-    if pack_timer::enabled() {
-        let phases = pack_timer::phases();
-        let counter = |key| phases.iter().find(|(name, _)| *name == key).unwrap().1;
-        let (restamps, stamped, resolved) = expected_counts;
-        assert_eq!((counter("#vine restamps"), counter("#vine cells"), counter("#resolved cells")),
-            (f64::from(restamps), f64::from(stamped), f64::from(resolved)));
-    }
+    assert_eq!(s.inc.as_ref().unwrap().stamp_counts(), expected_counts);
 }
 
 #[test]

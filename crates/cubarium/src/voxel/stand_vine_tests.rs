@@ -88,6 +88,26 @@ fn plain_vine_edits_dirty_only_the_changed_claim_and_keep_the_whole_stamps_winne
 }
 
 #[test]
+fn turning_emission_off_clears_retained_flower_styles() {
+    let (world, flora) = plot();
+    let mut s = grid(true);
+    s.set_cover_draws(Some(vec![draw(3, 3, 2, FaceDir::NegZ, 1.0, SpurPhase::Flower)]));
+    s.rebuild(&world.view(), flora.view());
+    assert!(s.emission(s.at(3, 3, 1)).is_some());
+
+    s.set_emission(false);
+    s.rebuild(&world.view(), flora.view());
+    let part = s.at(3, 3, 1);
+    assert!(matches!(part, Part::Crown { heart: true, .. }));
+    assert_eq!(s.emission(part), None);
+    assert!(s.dirty().contains(&(s.index(3, 3, 1) as u32)));
+
+    s.set_emission(false);
+    s.rebuild(&world.view(), flora.view());
+    assert!(s.dirty().is_empty());
+}
+
+#[test]
 fn live_vine_growth_and_uprooting_match_a_fresh_world_version() {
     let (mut world, mut flora) = plot();
     let face = |x, y| Face::new(x, y, 4, FaceDir::NegZ);

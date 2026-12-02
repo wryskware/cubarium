@@ -279,6 +279,11 @@ pub(crate) struct Inc {
 }
 
 impl Inc {
+    /// Vine restamps, vine cells stamped, and distinct cells resolved in the last rebuild.
+    pub(super) fn stamp_counts(&self) -> (usize, usize, usize) {
+        (usize::from(self.vines.restamped), self.vines.restamped_cells, self.changed.len())
+    }
+
     /// The rebuild's sequence number (one more each rebuild; it starts again with the state).
     pub(crate) fn seq(&self) -> u64 {
         self.seen
@@ -1211,7 +1216,7 @@ struct VineStamps {
     faces: Vec<PlainFace>,
     cells: FxHashMap<VinePos, VineVoxel>,
     topology: Option<cubarium_voxel::Topology>,
-    #[cfg(test)]
+    restamped: bool,
     restamped_cells: usize,
 }
 
@@ -1254,7 +1259,7 @@ impl VineStamps {
 }
 
 fn vines(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>, touch: Option<&Touch>) {
-    use crate::sink::gpu::pack_timer::{count, enabled};
+    use crate::sink::gpu::pack_timer::enabled;
     let mut vines = std::mem::take(&mut inc(s).vines);
     vines.topology = Some(view.config.topology);
     let scan = enabled().then(std::time::Instant::now);
@@ -1314,10 +1319,8 @@ fn vines(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>, touch: Opti
             }
         }
     }
-    count!("#vine restamps", usize::from(changed != 0 || inc(s).restyled));
-    count!("#vine cells", restamped);
-    #[cfg(test)]
-    { vines.restamped_cells = restamped; }
+    vines.restamped = changed != 0 || inc(s).restyled;
+    vines.restamped_cells = restamped;
     inc(s).vines = vines;
 }
 
@@ -1337,7 +1340,6 @@ fn resolve(s: &mut Stands) {
     let mut changed = std::mem::take(&mut inc.changed);
     changed.sort_unstable();
     changed.dedup();
-    crate::sink::gpu::pack_timer::count!("#resolved cells", changed.len());
     for &cell in &changed {
         let mut best: Option<((u8, u64, u32), Part, u32)> = None;
         if let Some(list) = inc.cell_claims.get(&cell) {
@@ -1381,6 +1383,15 @@ fn resolve(s: &mut Stands) {
     }
     inc.dirty.extend_from_slice(&changed);
     inc.changed = changed;
+    if crate::sink::gpu::pack_timer::enabled() {
+        use crate::sink::gpu::pack_timer::tally;
+        let (restamps, stamped, resolved) = inc.stamp_counts();
+        if s.vine_cells {
+            tally("#vine restamps", restamps as f64);
+            tally("#vine cells", stamped as f64);
+        }
+        tally("#resolved cells", resolved as f64);
+    }
     s.inc = Some(inc);
 }
 
