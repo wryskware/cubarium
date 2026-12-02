@@ -34,6 +34,7 @@
 
 pub mod camera;
 pub mod temporal;
+pub mod image_aa;
 pub mod core_modules;
 pub mod fine;
 pub mod fine_live;
@@ -42,6 +43,8 @@ pub mod life;
 mod layer_b;
 pub mod particles;
 pub mod plant_cull;
+pub mod plant_why;
+pub mod figure_why;
 mod plant_replay;
 pub use plant_replay::PlantReplay;
 pub mod plan;
@@ -167,7 +170,7 @@ pub struct CoreLook {
     /// The animal and plant passes (RC-LIFE): today's figures, and today's plant pass where
     /// the renderer draws plants as models (whose dry cells the walk then leaves out).
     pub life: bool,
-    /// Trial: reuse the two shared corners of every plant visibility quad.
+    /// Reuse the shared corners of each plant visibility quad. On by default.
     pub indexed_plant_quads: bool,
     /// FAR-COVER-2 trial: beyond a handover size, plant cells drawn as one box a 2x2x2 block
     /// of the world grid ([`life::plant_far`]); `None` (the default) draws every cell.
@@ -204,8 +207,12 @@ pub struct CoreLook {
     pub capture_day: Option<[f32; 3]>,
     pub shadow_ground_mask: u32,
     pub temporal: Option<temporal::Settings>,
+    /// IMAGE-AA: a single-frame edge filter over the displayed picture (off by default).
+    pub image_aa: image_aa::ImageAa,
     /// Incremented for explicit cuts, even a small set_focus.
     pub camera_epoch: u64,
+    /// A dirty cached plant tile keeps its last depths until it is repainted.
+    pub shadow_hold_tiles: bool,
     /// How the body-cube raster samples direct sun. Fine models have their own raster.
     pub figure_sun: FigureSun,
 }
@@ -338,7 +345,7 @@ impl CoreLook {
             edges: EdgeRules::Fixed,
             stamped: true,
             life: true,
-            indexed_plant_quads: false,
+            indexed_plant_quads: true,
             far_cover: None,
             haze: true,
             aa: Antialias::Adaptive { threshold: DEFAULT_THRESHOLD },
@@ -357,7 +364,9 @@ impl CoreLook {
             capture_day: None,
             shadow_ground_mask: 20,
             temporal: None,
+            image_aa: image_aa::ImageAa::Off,
             camera_epoch: 0,
+            shadow_hold_tiles: true,
             figure_sun: FigureSun::March,
         }
     }
@@ -556,6 +565,11 @@ pub struct WorkCounts {
     /// reads (live water), history colour taps, and pixels started cold although history
     /// existed (`render_core/temporal.wgsl`).
     pub temporal_reads: [u32; 6],
+    /// IMAGE-AA's filter (`render_core/image_aa/*.wgsl`), by lane. FXAA: pixels, texture
+    /// reads, pixels past the early exit. SMAA: edge pixels run, edge-pass reads, pixels with
+    /// an edge (the stencil), weight pixels run, weight-pass reads, blend pixels, blend-pass
+    /// reads, pixels that blended.
+    pub image_aa_reads: [u32; 8],
     /// The scene draws recorded for the last frame (the temporal resolve draws it once).
     pub scene_draws: u32,
     /// Shade: pixels whose main texel was shaded (of them stamped cells'), pixels listed for
@@ -590,6 +604,13 @@ pub struct WorkCounts {
     pub representative_reads: u32,
     /// Distinct non-sky texels in the pixels sent to the terrain extra passes.
     pub listed_texels: u32,
+    /// Multi-texel pixels resolved before reserving an extra-list entry.
+    pub one_light_pixels: u32,
+    /// ONE-LIGHT-3: pixels in the blend to one light (`[light] one_light_full_px` to 1 px)
+    /// listed for the extra pass with a shared light beside their exact texels (`shadeOne`).
+    pub one_light_blend: u32,
+    /// ONE-LIGHT-4: pixels under one light whose shadow-edge exchange changed them (`shadeMix`).
+    pub one_light_mixed: u32,
     /// Plants: the visibility pass's fragments run and written; the shade pass's pixels with a
     /// layer sample, the samples, those behind the core's surface, the distinct texels shaded,
     /// their sun queries, and the pixels a plant covers.
@@ -628,12 +649,27 @@ pub struct WorkCounts {
     pub far_frags: u32,
     pub far_written: u32,
     pub far_filled: u32,
+    /// PLANT-WHY: the instances each lap's draw asked for (the first 16 laps), the light jobs
+    /// the plan listed (before the room's cap), the job pass's sun queries (of `plant_suns`;
+    /// the rest are the shade's own), and the texels the shade lit itself (no room for jobs).
+    pub plant_instances_by_lap: [u32; 16],
+    pub plant_jobs_listed: u32,
+    pub plant_job_suns: u32,
+    pub plant_self_lit: u32,
+    /// PLANT-WHY: the visibility pass's pipeline statistics as the timed frames draw it
+    /// (`None` where the device has no statistics queries or the plants are not fed).
+    pub plant_stats: Option<plant_why::PlantStats>,
     /// Body-cube fragment invocations in the counted raster, and their direct sun lookups.
     /// A shaded rim can ask alongside the face. Fine models use a separate raster.
     pub figure_frags: u32,
     pub figure_suns: u32,
     /// Top-centre sun lookups in the per-cube compute pass.
     pub figure_cube_suns: u32,
+    /// FIGURE-WHY: the animal layers' pipeline statistics as the timed frames draw them, the
+    /// body cubes' and the fine models' (`None` where the device has no statistics queries or
+    /// no animal was drawn), and the fine pass's draws (`None` without fine models).
+    pub figure_stats: Option<figure_why::FigureStats>,
+    pub fine: Option<FineStats>,
     /// The mesh raster's laps, the terrain's and the stamped cells'.
     pub mesh_laps: u32,
     pub glyph_laps: u32,
@@ -662,7 +698,8 @@ pub struct CoreOutputs<'a> {
     /// depth there; one sample: the centre ray's), voxels; 1e30 for none. `None` from a
     /// producer that draws no water, or with the water off.
     pub water: Option<&'a wgpu::TextureView>,
-    /// r32float: view depth along the camera's axis, voxels (1e30: sky).
+    /// rg32float: view depth along the camera's axis in red, voxels (1e30: sky).
+    /// Green is a figure-only occlusion depth where a plain vine was hit, or zero.
     pub depth: &'a wgpu::TextureView,
     /// rgba32uint: the cell; its face, texel, kind, material and edge bands; the depth's bits;
     /// the light its emitter texel sends the bloom (sRGB, pack4x8unorm; through the water in
@@ -703,6 +740,8 @@ struct Targets {
     motion: Image,
     motion_on: bool,
     srgb: Image,
+    /// IMAGE-AA: `srgb` through a non-sRGB view (the encoded values).
+    srgb_encoded: wgpu::TextureView,
     ray: Option<RayTargets>,
     primary_group: wgpu::BindGroup,
     resolve_group: [wgpu::BindGroup; 2],
@@ -773,6 +812,8 @@ pub struct RenderCore {
     brick_timing: super::timing::Timing,
     prev_view_proj: Option<Mat4>,
     temporal: Option<temporal::Resolve>,
+    /// IMAGE-AA: the filter's targets at the output size, while one is on.
+    image_aa: Option<image_aa::Filter>,
     /// TAA-2: the centred camera block, copied over `cam_buffer` after the temporal resolve
     /// so the atmosphere, particles and bloom draw from the centred camera.
     cam_centred: wgpu::Buffer,
@@ -801,7 +842,10 @@ pub struct RenderCore {
     /// RC-LOD: the mesh primary's far-zoom shading cap (base values in 1080p pixels unless
     /// pinned by [`Self::set_shade_cap`]).
     shade_cap: super::mesh_core::ShadeCap,
-    shade_cap_pinned: bool,
+    shade_cap_pinned: Option<super::mesh_core::ShadeCap>,
+    /// ONE-LIGHT-4: the one-light anchor pinned by [`Self::set_one_light_anchor`] (`None`:
+    /// the renderer's `[light] one_light_anchor`).
+    one_light_anchor: Option<crate::voxel::OneLightAnchor>,
     /// WATER-FAR-3 diagnostics: [`RenderCore::set_water_floor_room_cap`].
     floor_room_cap: u64,
     /// FAR-512: the mesh primary's extra pass split (its shades a texel a thread; default on).
@@ -1297,7 +1341,7 @@ impl Shared {
         ]);
         let primary_layout = layout(gpu, "core primary outputs", &[
             entry(0, storage(F::Rgba16Float, V::D2), CS),
-            entry(1, storage(F::R32Float, V::D2), CS),
+            entry(1, storage(F::Rg32Float, V::D2), CS),
             entry(2, storage(F::Rgba32Uint, V::D2), CS),
             entry(3, storage(F::Rg32Float, V::D2), CS),
         ]);
@@ -1606,6 +1650,7 @@ impl RenderCore {
             brick_timing: super::timing::Timing::default(),
             prev_view_proj: None,
             temporal: None,
+            image_aa: None,
             cam_centred: gpu.buffer(&wgpu::BufferDescriptor {
                 label: Some("core camera centred"),
                 size: CAM_BYTES,
@@ -1629,11 +1674,13 @@ impl RenderCore {
             torus_haze_enabled: p.torus_haze_enabled,
             cull_haze_laps: true,
             shade_cap: super::mesh_core::ShadeCap {
+                texels: p.shade_cap_texels,
                 under_px: p.shade_cap_under_px,
                 plants_under_px: p.shade_cap_plants_under_px,
                 ..super::mesh_core::ShadeCap::default()
             },
-            shade_cap_pinned: false,
+            shade_cap_pinned: None,
+            one_light_anchor: None,
             floor_room_cap: 0,
             split_extra: true,
             recast_probes: false,
@@ -1747,12 +1794,13 @@ impl RenderCore {
         if regions.is_empty() {
             return Ok(Some(0.0));
         }
+        self.terrain_moved(terrain);
         let mut encoder = gpu.encoder("core bricks");
         let timing = self.brick_timing.begin(gpu, 2);
         if let Some(t) = &timing {
             t.stamp(&mut encoder, 0);
         }
-        self.encode_patch(gpu, &mut encoder, regions, terrain);
+        self.encode_patch(gpu, &mut encoder, regions);
         if let Some(t) = timing {
             t.stamp(&mut encoder, 1);
             self.brick_timing.finish(&mut encoder, t);
@@ -1769,17 +1817,8 @@ impl RenderCore {
     /// Record the rebuild of each region's level-1 bricks, then the level-2 bricks over them,
     /// into `encoder` (the region table is written on the queue, so it lands before the
     /// encoder's next submission).
-    fn encode_patch(&self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, regions: &[((u32, u32, u32), (u32, u32, u32))], terrain: TerrainChange<'_>) {
-        // SKY-CUT: the slicer's fan follows the terrain (here, so the waited patch and the
-        // frame's own record_tiles both mark it): all of it for a change of unknown extent,
-        // the cones over the changed boxes alone when the caller knows them (DIG-PATH).
-        if !regions.is_empty() {
-            match terrain {
-                TerrainChange::Unknown => self.sky_cut.invalidate(),
-                TerrainChange::None => {}
-                TerrainChange::Cells(boxes) => self.sky_cut.invalidate_cells(boxes),
-            }
-        }
+    fn encode_patch(&self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, regions: &[((u32, u32, u32), (u32, u32, u32))]) {
+        // What follows the terrain is told by the callers ([`Self::terrain_moved`]).
         let (w, h, d) = self.world_size;
         let mut bytes = vec![0u8; REGION_STRIDE as usize * 2 * regions.len()];
         let put = |bytes: &mut [u8], slot: usize, origin: (u32, u32, u32), count: (u32, u32, u32)| {
@@ -2195,19 +2234,26 @@ impl RenderCore {
     /// RC-LOD: the mesh primary's far-zoom shading cap from the next frame on
     /// ([`super::mesh_core::ShadeCap`]; `ShadeCap::OFF` shades every texel).
     pub fn set_shade_cap(&mut self, cap: super::mesh_core::ShadeCap) {
-        self.shade_cap = cap;
-        self.shade_cap_pinned = true;
+        self.shade_cap_pinned = Some(cap);
+    }
+
+    /// Resume the configured terrain budget and resolution scaling after an explicit cap.
+    pub fn use_configured_shade_cap(&mut self) {
+        self.shade_cap_pinned = None;
+    }
+
+    /// ONE-LIGHT-4: draw one light from `anchor` from the next frame on, whatever the
+    /// renderer's `[light] one_light_anchor` says (`None`: the configured one again). For
+    /// comparisons drawn in one process, both anchors at the same frozen moment.
+    pub fn set_one_light_anchor(&mut self, anchor: Option<crate::voxel::OneLightAnchor>) {
+        self.one_light_anchor = anchor;
     }
 
     /// CAP-4K: the effective far-zoom shading cap for a frame `height` pixels tall: scales the
     /// 1080p base `under_px` and `plants_under_px` by `height / 1080`, unless a caller pinned
     /// raw target-pixel thresholds via [`Self::set_shade_cap`].
     pub fn effective_shade_cap(&self, height: u32) -> super::mesh_core::ShadeCap {
-        if self.shade_cap_pinned {
-            self.shade_cap
-        } else {
-            self.shade_cap.for_height(height)
-        }
+        self.shade_cap_pinned.unwrap_or_else(|| self.shade_cap.for_height(height))
     }
 
     /// WATER-FAR: on the mesh primary, the water's floors from the mesh's extra pass (the
@@ -2282,8 +2328,9 @@ impl RenderCore {
         let far = match &self.life.far { Some(f) if f.counting && f.drew => f.counts(gpu)?, _ => [0; 8] };
         let laps = self.mesh.as_ref().map_or((0, 0), |m| m.last_laps);
         let mut life = self.life.last_draws;
+        let plant_stats = self.life.vis_stats(gpu)?;
         life.plant_cells += p[12];
-        life.plant_instances += p[16..32].iter().copied().map(u64::from).sum::<u64>()
+        let fed = p[16..32].iter().copied().map(u64::from).sum::<u64>()
             + u64::from(life.plant_laps.saturating_sub(16)) * u64::from(p[12]);
         let temporal_reads = match &self.temporal {
             Some(taa) if taa.counts.on() => {
@@ -2292,8 +2339,18 @@ impl RenderCore {
             }
             _ => [0; 6],
         };
+        let image_aa_reads = match &self.image_aa {
+            Some(f) if f.counts.on() => {
+                let c = f.counts.read(gpu)?;
+                std::array::from_fn(|i| c[i])
+            }
+            _ => [0; 8],
+        };
+        life.plant_instances += fed;
+        life.plant_vertices += fed * u64::from(p[life::PLANT_VERTICES_SLOT]);
         Ok(WorkCounts {
             temporal_reads,
+            image_aa_reads,
             scene_draws: self.scene_draws,
             main: m[0],
             listed: m[1],
@@ -2314,11 +2371,14 @@ impl RenderCore {
             group_reads: m[16],
             representative_reads: m[17],
             listed_texels: m[18],
+            one_light_pixels: m[19],
+            one_light_blend: m[20],
+            one_light_mixed: m[21],
             plant_frags: p[0],
             plant_census_cells: p[44..56].try_into().unwrap(),
             plant_census_fragments: p[60..72].try_into().unwrap(),
             plant_certified_fragments: p[56],
-            plant_statistics: self.life.visibility_statistics(gpu)?,
+            plant_statistics: plant_stats.as_ref().map(|s| [s.vertices, s.primitives_in, s.primitives_out, s.fragments]),
             plant_neighbour_frags: p[8],
             plant_hole_free_frags: p[13],
             plant_terrain_frags: p[9],
@@ -2338,9 +2398,16 @@ impl RenderCore {
             far_frags: p[57],
             far_written: p[58],
             far_filled: p[59],
-            figure_frags: p[32],
-            figure_suns: p[33],
-            figure_cube_suns: p[34],
+            plant_instances_by_lap: p[16..32].try_into().expect("16 lap slots"),
+            plant_jobs_listed: p[32],
+            plant_job_suns: p[33],
+            plant_self_lit: p[34],
+            plant_stats,
+            figure_frags: p[life::FIGURE_FRAGS_SLOT],
+            figure_suns: p[life::FIGURE_FRAGS_SLOT + 1],
+            figure_cube_suns: p[life::FIGURE_FRAGS_SLOT + 2],
+            figure_stats: self.life.fig_stats(gpu)?,
+            fine: self.fine_stats(),
             mesh_laps: laps.0,
             glyph_laps: laps.1,
             life,
@@ -2548,12 +2615,12 @@ impl RenderCore {
         self.split_plants = on;
     }
 
-    /// A still camera continues rendering until its receiver tiles are complete.
     /// FAR-COVER-2: the far level's bricks still to build (0 without one), and what it held
     /// and did.
     pub fn far_cover_waiting(&self) -> usize { self.life.far.as_ref().map_or(0, |f| f.waiting()) }
     pub fn far_cover_stats(&self) -> Option<life::plant_far::FarStats> { self.life.far.as_ref().map(|f| f.stats) }
 
+    /// A still camera continues rendering until its receiver tiles are complete.
     pub fn shadow_work_pending(&self) -> bool { self.shadow_cache.as_ref().is_some_and(|c| c.pending) }
 
     pub fn sync_shadow_feed(&mut self, feed: &super::life_feed::LifeFeed, look: CoreLook) {
@@ -2565,7 +2632,7 @@ impl RenderCore {
             far.sync(feed);
         }
         if let SunPath::Cached { include_ground, filtered } = look.sun {
-            self.shadow_cache.get_or_insert_with(Default::default).sync(feed,self.world_size,
+            self.shadow_cache.get_or_insert_with(Default::default).sync(feed,
                 if include_ground { 0 } else { look.shadow_ground_mask }, filtered);
         } else {
             self.shadow_cache = None;
@@ -2666,6 +2733,7 @@ impl RenderCore {
     /// nothing made then is drawn with).
     pub fn release_targets(&mut self) {
         self.temporal = None;
+        self.image_aa = None;
         self.targets = None;
         self.plan_marks.release_target();
         if let Some(plan) = &mut self.plan_pass { plan.targets = None; }
@@ -2717,11 +2785,19 @@ impl RenderCore {
         let wet_surface = image(gpu, "core surface with water", s, d2, F::Rgba32Uint, rw);
         let final_wet = image(gpu, "core final colour with water", s, d2, F::Rgba16Float, rw);
         let life = image(gpu, "core life layer", s, d2, F::Rgba16Float, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING | U::COPY_SRC);
-        let depth = image(gpu, "core depth", s, d2, F::R32Float, rw);
+        let depth = image(gpu, "core depth", s, d2, F::Rg32Float, rw);
         let surface = image(gpu, "core surface", s, d2, F::Rgba32Uint, rw);
         // VRAM: the motion at the picture's size only while asked for.
         let motion = image(gpu, "core motion", if self.motion { s } else { (1, 1, 1) }, d2, F::Rg32Float, rw);
-        let srgb = image(gpu, "core srgb", (output_size.0, output_size.1, 1), d2, F::Rgba8UnormSrgb, U::RENDER_ATTACHMENT | U::COPY_SRC);
+        // IMAGE-AA: FXAA writes the encoded picture through a non-sRGB view of it.
+        let srgb_texture = gpu.sized_texture(&wgpu::TextureDescriptor {
+            label: Some("core srgb"),
+            size: wgpu::Extent3d { width: output_size.0, height: output_size.1, depth_or_array_layers: 1 },
+            mip_level_count: 1, sample_count: 1, dimension: d2, format: F::Rgba8UnormSrgb,
+            usage: U::RENDER_ATTACHMENT | U::COPY_SRC, view_formats: &[image_aa::ENCODED],
+        });
+        let srgb_encoded = srgb_texture.create_view(&wgpu::TextureViewDescriptor { format: Some(image_aa::ENCODED), ..Default::default() });
+        let srgb = Image { view: srgb_texture.create_view(&Default::default()), texture: srgb_texture };
         fn tv(i: &Image) -> wgpu::BindingResource<'_> {
             wgpu::BindingResource::TextureView(&i.view)
         }
@@ -2750,6 +2826,7 @@ impl RenderCore {
             motion,
             motion_on: self.motion,
             srgb,
+            srgb_encoded,
             ray: None,
             primary_group,
             resolve_group,
@@ -3019,11 +3096,14 @@ impl RenderCore {
             let (active,map,counts) = self.shadow_cache.get_or_insert_with(Default::default)
                 .update(gpu,encoder,renderer,world,&self.life,view,r,look,top)?;
             if std::env::var_os("CUBARIUM_SHADOW_COUNTS").is_some() {
-                eprintln!("shadow_tiles tiles={} candidates={} clears={} copies_bytes={} swap={} indexed_pages={}", counts.tiles,
-                    counts.blocks*32, counts.clears, u64::from(r.side).pow(2)*4,u8::from(counts.swapped),counts.indexed);
+                eprintln!("shadow_tiles tiles={} candidates={} caster_triangles={} clears={} copies_bytes={} swap={} indexed_pages={}", counts.tiles,
+                    counts.blocks*32, counts.blocks as u64 * 32 * u64::from(life::shadow_tiles::TRIANGLES_PER_CELL), counts.clears,
+                    u64::from(r.side).pow(2)*4,u8::from(counts.swapped),counts.indexed);
             }
             raster = Some(active);
             cached = Some(map);
+        } else if let Some(c) = &mut self.shadow_cache {
+            c.pause();
         }
         let mut window = raster.as_ref().and_then(|r| r.window);
         if look.life && let Some(f) = &mut self.fine {
@@ -3034,7 +3114,8 @@ impl RenderCore {
         }
         let casting = self.life.fine.as_ref().filter(|_| window.is_some()).map_or(&[][..], |f| f.casting_plants.as_slice());
         let side = raster.as_ref().map_or(fine_sun::MAP, |r| r.side);
-        self.fine_sun.write(gpu, window, casting, raster.as_ref().map_or(0, |r| r.mode), side);
+        self.fine_sun.write(gpu, window, casting, raster.as_ref().map_or(0, |r| r.mode), side,
+            raster.as_ref().is_some_and(|r| r.still_plants));
         self.fine_sun.resize_map(gpu, side);
         if let Some(r) = &raster && r.window.is_some() {
             if self.raster_sun.is_none() {
@@ -3076,7 +3157,15 @@ impl RenderCore {
                 7 => stamp(e, 17),
                 _ => {}
             };
-            mesh.set_shade_cap(eff_cap);
+            let cap = eff_cap;
+            let shared = self.shade_cap_pinned.is_none() && cap.texels == 1;
+            mesh.one_light_band = if shared {
+                super::mesh_core::one_light_band(view, renderer.params().s, samples, self.shade_cap.under_px, renderer.params().one_light_full_px)
+            } else { [0.0; 2] };
+            let anchor = self.one_light_anchor.unwrap_or(renderer.params().one_light_anchor);
+            mesh.one_light_texel = anchor == crate::voxel::OneLightAnchor::Texel;
+            // The enlarged side of the blend keeps the previous class-aware cap.
+            mesh.set_shade_cap(if shared { super::mesh_core::ShadeCap { texels: 3, ..cap } } else { cap });
             mesh.set_floor_room_cap(self.floor_room_cap);
             mesh.set_split_extra(self.split_extra);
             mesh.set_recast_probes(self.recast_probes);
@@ -3336,11 +3425,23 @@ impl RenderCore {
         } else {
             normal_resolve
         };
+        // IMAGE-AA: with a filter on, the display resolve draws the filter's input and the
+        // filter writes the picture (`render_core/image_aa.rs` says why it runs here).
+        let filter = match look.image_aa {
+            image_aa::ImageAa::Off => {
+                self.image_aa = None;
+                None
+            }
+            _ => {
+                let f = self.image_aa.take().filter(|f| f.size == size).unwrap_or_else(|| image_aa::Filter::new(gpu, size));
+                Some(f)
+            }
+        };
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("core resolve"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &t.srgb.view,
+                    view: filter.as_ref().map_or(&t.srgb.view, |f| &f.input),
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
@@ -3356,6 +3457,11 @@ impl RenderCore {
             pass.set_pipeline(&self.resolve);
             pass.set_bind_group(0, resolve_group, &[]);
             pass.draw(0..3, 0..1);
+        }
+        if let Some(mut f) = filter {
+            let surface = t.final_surface(look.water);
+            f.record(gpu, encoder, look.image_aa, &t.srgb.view, &t.srgb_encoded, Some((&surface.view, t.size)), self.counting);
+            self.image_aa = Some(f);
         }
         stamp(encoder, 10);
         if let Some(ray) = &t.ray {
@@ -3574,12 +3680,14 @@ impl RenderCore {
                     if let Some(t) = tiles {
                         self.water_layer.mark_tiles(t);
                     }
+                    self.terrain_moved(terrain);
                 }
-                self.encode_patch(gpu, encoder, &regions, terrain)
+                self.encode_patch(gpu, encoder, &regions)
             }
             None => {
                 self.water_layer.mark_stale();
-                self.encode_patch(gpu, encoder, &all, terrain)
+                self.terrain_moved(terrain);
+                self.encode_patch(gpu, encoder, &all)
             }
         }
     }
@@ -3590,16 +3698,29 @@ impl RenderCore {
     /// GPU world's own hierarchy pass rebuilds them (`WorldFeed::record_hierarchy`, over
     /// [`Self::bricks`]), and the meshes are the pack thread's.
     pub fn feed_columns(&mut self, water: Option<&[TileBox]>, terrain: TerrainChange<'_>) {
-        if !matches!(terrain,TerrainChange::None | TerrainChange::Cells([])) && let Some(c) = &mut self.shadow_cache { c.invalidate(terrain, self.world_size, self.wrap_z); }
         match water {
             None => self.water_layer.mark_stale(),
             Some([]) => {}
             Some(tiles) => self.water_layer.mark_tiles(tiles),
         }
+        self.terrain_moved(terrain);
+    }
+
+    /// **The one place a terrain change reaches what follows the terrain**: the slicer's sky
+    /// fan (SKY-CUT, DIG-PATH) and the cached sun map's plant casters, whose burial reads the
+    /// cells (a dig can uncover a plant). Every path that changes the cells calls it: a waited
+    /// patch ([`Self::patch`]), a recorded one ([`Self::record_tiles_typed`]) and the GPU
+    /// world's columns ([`Self::feed_columns`]).
+    fn terrain_moved(&mut self, terrain: TerrainChange<'_>) {
         match terrain {
             TerrainChange::Unknown => self.sky_cut.invalidate(),
             TerrainChange::None => {}
             TerrainChange::Cells(boxes) => self.sky_cut.invalidate_cells(boxes),
+        }
+        if !matches!(terrain, TerrainChange::None | TerrainChange::Cells([]))
+            && let Some(c) = &mut self.shadow_cache
+        {
+            c.invalidate(terrain, self.world_size, self.wrap_z);
         }
     }
 
@@ -3771,6 +3892,14 @@ mod tests {
         validate(super::plan_pass::SOURCE);
         validate(super::BRICKS);
         validate(include_str!("../../shaders/rcore_bloom.wgsl"));
+        for counted in [false, true] {
+            for base in [super::image_aa::FXAA_SOURCE, super::image_aa::SMAA_SOURCE] {
+                let source = super::image_aa::source(base, counted);
+                // The app's filters never write storage (early stencil holds for SMAA's weights).
+                assert_eq!(source.contains("atomicAdd"), counted);
+                validate(&source);
+            }
+        }
         validate(&format!("{}\n{}", super::source().unwrap(), super::strip_imports(super::skycut::SKYCUT)));
         validate(&super::particles::source().unwrap());
         // WRAP-RENDER: each module the core's constants go to resolves on a torus and a ring.

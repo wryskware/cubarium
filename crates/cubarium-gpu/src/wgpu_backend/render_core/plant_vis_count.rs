@@ -8,7 +8,6 @@ use crate::wgpu_backend::work_count::WorkCounter;
 pub(super) struct VisibilityCount {
     pub(super) vis: wgpu::RenderPipeline,
     pub(super) depth_layout: wgpu::BindGroupLayout,
-    pub(super) stats: Option<super::plant_stats::VisStats>,
     pub(super) census: wgpu::ComputePipeline,
     pub(super) args_layout: wgpu::BindGroupLayout,
     /// FAR-COVER-2: the far blocks' counting build (FEED_LIFE only).
@@ -51,7 +50,7 @@ impl VisibilityCount {
         let census = compute_pipeline(gpu, "plant cell census",
             &[Some(w), Some(&pl.compute_layout), Some(c), Some(&args_layout)], &pl.module, "countPlantCells", &constants);
         let far_vis = pl.feed_life.then(|| super::plant_far_pipeline(gpu, pl, "rcPlantFarVisCount", Some(&depth_layout)));
-        Self { vis, depth_layout, reduce, reduce_layout, stats: super::plant_stats::VisStats::new(gpu), args_layout, census, far_vis }
+        Self { vis, depth_layout, reduce, reduce_layout, args_layout, census, far_vis }
     }
 
     pub(super) fn sum(&self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder,

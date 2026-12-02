@@ -21,6 +21,7 @@ use crate::wgpu_backend::Gpu;
 
 mod plant_dispatch;
 mod temporal;
+mod image_aa;
 mod plant_face_coverage;
 mod plant_visibility;
 mod independent_plant_dispatch;
@@ -309,6 +310,10 @@ struct Shot {
 impl Rig {
     /// Stage `scene` whole and draw a walk frame, which uploads it.
     fn load(&mut self, scene: &Scene) {
+        self.load_style(scene, VoxelStyle::new([0.7, 0.2, 0.1], [0.7, 0.2, 0.1], [0.7, 0.2, 0.1]));
+    }
+
+    fn load_style(&mut self, scene: &Scene, style: VoxelStyle) {
         self.key += 1;
         let p = self.r.params();
         let ok = self.r.stage([self.key; SLOW_PLANES], |st| {
@@ -319,7 +324,7 @@ impl Rig {
             st.sky.copy_from_slice(&scene.sky);
             st.canopy.fill(0);
             st.glow.fill(0);
-            st.styles[1] = VoxelStyle::new([0.7, 0.2, 0.1], [0.7, 0.2, 0.1], [0.7, 0.2, 0.1]);
+            st.styles[1] = style;
         });
         assert!(ok, "no staging slot free");
         self.r.force_look_for_test(crate::weather::noon(&p));
@@ -1603,6 +1608,11 @@ mod warm;
 // RC-LOD: the far-zoom shade cap, the lap law and the plants' one box (LOD-TESTS).
 mod lod;
 
+// ONE-LIGHT's one lit square a pixel under one pixel (ONE-LIGHT-TESTS).
+mod one_light_independent;
+// ONE-LIGHT-4: the anchor knob, the off-screen anchor and the group-free exchange.
+mod one_light_anchor;
+
 // MESH-GLYPHS on the mesh primary, the synced pool, the emitter word, LOD-EDGES' classes
 // (RENDER-TESTS-A).
 mod mesh_glyphs;
@@ -1830,3 +1840,5 @@ mod w5_independent;
 
 // VRAM-TESTS: the job room, the motion switch and the labels, checked independently.
 mod vram_independent;
+
+mod shadow_off_audit;

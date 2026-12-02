@@ -47,6 +47,15 @@ const LOOK: CoreLook = CoreLook {
     water_weather: None,
     // RTX-APP: these arms set the mesh path's sun themselves; the core marches.
     sun: cubarium_gpu::wgpu_backend::render_core::SunPath::March,
+    // The cached sun map's knobs at their defaults (these looks march the sun: unused here).
+    shadow_growth_steps: 4,
+    shadow_index_pages_per_frame: 512,
+    shadow_tile_texels: 128,
+    shadow_tiles_per_frame: 8,
+    shadow_drift_texels: 4.,
+    capture_day: None,
+    shadow_ground_mask: 20,
+    shadow_hold_tiles: true,
     figure_sun: cubarium_gpu::wgpu_backend::render_core::FigureSun::March,
     ..CoreLook::defaults()
 };

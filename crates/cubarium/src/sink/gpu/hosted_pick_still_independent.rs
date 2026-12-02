@@ -125,7 +125,7 @@ impl LiveScene {
     }
 }
 
-fn live_scene(name: &str) -> Option<(Hosted, LiveScene)> {
+fn live_scene(name: &str) -> Option<(TestHost, LiveScene)> {
     use cubarium_voxel_flora::{PlantStage, Site, Species};
     if crate::sink::gpu::open_device().is_err() {
         eprintln!("skipped: no GPU device");

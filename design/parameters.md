@@ -2067,7 +2067,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.groundcover_root_side_weight` | 1.0 | weight vs own column | [0, inf) | 0–1 | - | placeholder | ground-cover field: root-access weight of each other column of the rooting_radius footprint against 1 for the face's own (moisture read and drink share) |
 | `flora.groundcover_founder_cover` | 1.0 | fraction of a face | [0, 1] | 0.25–1 | - | placeholder | ground-cover field: cover one founder fills on its face, its stocks at a founder stand's per-face fill |
 
-**`fauna.*`** (6245 rows)
+**`fauna.*`** (6248 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -3199,9 +3199,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.lanternjaw.core.reproduction.gestation_s` | 0.0 | s | [0, inf) | 60–36000 log | D | placeholder | a gestation's length |
 | `fauna.founders.lanternjaw.core.reproduction.young_per_birth` | 1 | young | [0, inf) | yes | B | decision | young per live birth for a non-pack lineage; seedporter 2 (marmosets usually bear twins) |
 | `fauna.founders.lanternjaw.core.reproduction.gestation_loss_fraction` | 0.25 | fraction | [0, 1] | 0–1 | C | placeholder | organic respired when a gestation fails |
-| `fauna.founders.lanternjaw.core.reproduction.birth_interval_s` | 7200.0 | s | [0, inf) | 300–10000 log | B | derived | refractory after a birth or a laying |
+| `fauna.founders.lanternjaw.core.reproduction.birth_interval_s` | 43200.0 | s | [0, inf) | 300–86400 log | B | derived | refractory after a birth or a laying |
 | `fauna.founders.lanternjaw.core.reproduction.clutch_size` | 3 | eggs | [0, inf) | yes | D | derived | eggs per clutch (an egg-layer's at least 1) |
-| `fauna.founders.lanternjaw.core.reproduction.egg_organic` | 0.156 | org-units per egg | [0, inf) | yes | D | placeholder | one egg; at least the lineage's body_min |
+| `fauna.founders.lanternjaw.core.reproduction.egg_organic` | 0.125 | org-units per egg | [0, inf) | yes | D | placeholder | one egg; at least the lineage's body_min |
 | `fauna.founders.lanternjaw.core.reproduction.litter_min` | 0.0 | organic units | [0, inf) | 0–0.2 | - | placeholder | litter an egg-layer's face must hold (more than this) for it to lay |
 | `fauna.founders.lanternjaw.core.reproduction.incubation_s` | 0.0 | s | [0, inf) | 60–6000 log | B | placeholder | a clutch incubates this long |
 | `fauna.founders.lanternjaw.core.reproduction.clutch_max` | 7 | eggs | [0, inf) | 0–8 | - | placeholder | clutch from surplus: most eggs a clutch holds, sized at laying from the reserve above the floor (0: the fixed clutch_size) |
@@ -6050,7 +6050,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.seedporter.nursing.leash_m` | 3.0 | m | [0, inf) |  | - | placeholder | SP-FOLLOW: a sated dependent young forages on its own within this of its mother and goes back past it; a hungry one goes to her as to food (0: drift only); young primates forage within a few metres of the mother |
 | `fauna.founders.seedporter.nursing.mother_memory_s` | 120.0 | s | [0, inf) |  | - | placeholder | SP-FOLLOW: out of its senses, a dependent young heads for where it last sensed its mother this long (0: only in sense); a separated infant searches where it lost her for minutes |
 | `fauna.founders.seedporter.grooming.groom_radius_m` | 0.5 | m | [0, inf) |  | - | placeholder | SP-GROOM: contact to pick a troop-mate's larva (0 off); primates groom within arm's reach, about one body length |
-| `fauna.founders.seedporter.grooming.groom_s` | 10.0 | s | [0, inf) |  | - | placeholder | SP-GROOM: continuous contact per larva (0 off); bouts take minutes, one parasite seconds to tens of seconds |
+| `fauna.founders.seedporter.grooming.groom_s` | 5.0 | s | [0, inf) |  | - | placeholder | SP-GROOM: continuous contact per larva (0 off); bouts take minutes, one parasite seconds to tens of seconds |
 | `fauna.founders.seedporter.grooming.groom_seek_m` | 4.0 | m | [0, inf) |  | - | placeholder | SP-GROOM: notice infested kin within actual sight; primates approach nearby troop members to groom |
 | `fauna.founders.seedporter.intent.hold_s` | 1.0 | s | [0, inf) |  | - | placeholder | CONTRACTS: the least time an intent is held before another may replace it (an early end skips it); §2.2 ~1 s, a decision every few controller samples; the tree-guard colony's is minutes (COLONY C5: its change runs in hours, a sample every 10 s) |
 | `fauna.founders.seedporter.intent.switch_margin` | 0.1 | probability | [0, 1] |  | - | placeholder | CONTRACTS: after the hold, a new intent replaces the held one only when this much more probable (the colony's read once its minutes-long hold has passed) |
@@ -8139,7 +8139,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.predation.wound_heal_per_s` | 0.000046296296296296294 | wound/s | [0, inf) | 0.000001–0.01 log | - | decision | the rate a wound heals; CARE-COSTS (Wrysk 2026-11-02): a half wound closes in 1.5 game days, 0.5 / 10,800 s |
 | `fauna.predation.heal_cost` | 0.072 | organic per wound per body | [0, inf) | 0–1 | - | derived | organic matter a unit of wound costs to heal, per unit of body; CARE-COSTS: +30 % of the Veilhound's awake upkeep at full speed (injury raises metabolism 10-50 %), a half wound 3.6 % of a body |
 | `fauna.predation.heal_reserve_floor` | 0.25 | fraction | [0, 1] |  | - | decision | CARE-COSTS: a body heals only from reserve above this fraction of its reserve cap, like nursing's floor (0: down to empty) |
-| `fauna.predation.egg_upkeep_per_s` | 0.000005 | per s | [0, inf) | 0.0000001–0.0001 log | - | placeholder | what a dormant egg respires per unit of its own organic matter |
+| `fauna.predation.egg_upkeep_per_s` | 0.00000155 | per s | [0, inf) | 0.0000001–0.0001 log | - | placeholder | what a dormant egg respires per unit of its own organic matter |
 | `fauna.predation.alert_s` | 60.0 | s | [0, inf) | 0–600 | - | placeholder | how long a hit keeps its prey awake |
 | `fauna.predation.wound_slow` | 0.5 | per wound | [0, 1] | 0–1 | - | decision | speed is multiplied by 1 - this x wound |
 | `fauna.predation.recovery_speed` | 0.5 | x speed | [0, 1] | 0.1–1 | - | decision | a strike's recovery is walked at this fraction of the speed |
@@ -8304,14 +8304,17 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founding.clearance_margin_m` | 0.03 | m | [0, inf) |  | - | placeholder | slack added to the founder's disc radius when choosing where founders may be placed |
 | `fauna.founding.reference_land_m2` | 0.0 | m2 | [0, inf) |  | - | decision | dry support area the founding counts are written for; positive scales counts and plant founder caps by the world's own area (0: counts as written) |
 | `fauna.hatch_chance_per_dusk` | 0.6666666666666666 | probability per dusk | [0, 1] |  | - | placeholder | a dormant egg past its footfall gate hatches at one dusk |
-| `fauna.parasite_attach_radius_m` | 0.75 | m | [0, inf) | 0.25–2 | N | placeholder | host search radius from a hatching egg |
+| `fauna.parasite_attach_radius_m` | 0.3 | m | [0, inf) | 0.099–2 | N | placeholder | host search radius from a hatching egg |
 | `fauna.parasite_max_per_host` | 1 | count | [0, inf) | 0–4 | N | placeholder | riders one host carries (0: no hatchling rides; with hatch_quest off, dormant eggs never hatch) |
-| `fauna.parasite_take_body_per_day` | 4.0 | rider's own body per ecological day | [0, inf) | 0.5–8 log | N | placeholder | LANTERNJAW-LIFE: a rider's take from its host, into its reserve; grows with the rider |
-| `fauna.parasite_host_bear_per_day` | 1.8 | host body per ecological day | [0, inf) | 0.1–2 log | N | placeholder | LANTERNJAW-LIFE: the most a host gives a rider; a rider wanting more has outgrown it and drops off, a host that cannot bear a hatchling is no host |
-| `fauna.parasite_detach_body_fraction` | 0.28 | fraction of lineage body_max | (0, 1] | 0.15–0.5 | N | placeholder | a rider drops off at this size |
+| `fauna.parasite_take_body_per_day` | 1.0 | rider's own body per ecological day | [0, inf) | 0.125–8 log | N | placeholder | LANTERNJAW-LIFE: a rider's take withdrawn from its host; grows with the rider |
+| `fauna.parasite_host_bear_per_day` | 0.35 | host body per ecological day | [0, inf) | 0.1–2 log | N | placeholder | LANTERNJAW-LIFE: the most a host gives a rider; a rider wanting more has outgrown it and drops off, a host that cannot bear a hatchling is no host |
+| `fauna.parasite_detach_body_fraction` | 0.09 | fraction of lineage body_max | (0, 1] | 0.05–0.5 | N | placeholder | a rider drops off at this size |
 | `fauna.parasite_switch` | true | switch | [0, 1] |  | N | decision | LJ-HOSTSWITCH: a rider that outgrew its host below drop-off size looks for one that bears it before going free (false: it goes free) |
-| `fauna.parasite_switch_radius_m` | 3.0 | m | [0, inf) | 1–8 | N | placeholder | LJ-HOSTSWITCH: how far an outgrown rider senses a host that bears it and walks to it |
-| `fauna.parasite_switch_give_up_s` | 600.0 | s | [0, inf) | 60–3600 log | N | placeholder | LJ-HOSTSWITCH: how long an outgrown rider looks for a new host before going free |
+| `fauna.parasite_switch_radius_m` | 1.0 | m | [0, inf) | 1–8 | N | placeholder | LJ-HOSTSWITCH: how far an outgrown rider senses a host that bears it and walks to it |
+| `fauna.parasite_switch_give_up_s` | 120.0 | s | [0, inf) | 60–3600 log | N | placeholder | LJ-HOSTSWITCH: how long an outgrown rider looks for a new host before going free |
+| `fauna.parasite_tissue_yield` | 0.6 | fraction retained | [0, 1] |  | - | placeholder | host meal incorporated by the rider; the remainder is egested |
+| `fauna.hatchling_carcass_range_fraction` | 0.15 | fraction of scan radius | [0, 1] |  | - | placeholder | lanternjaw carcass detection at hatch, rising with structure to adult range |
+| `fauna.hatchling_carrion_throughput_fraction` | 0.25 | fraction of gut throughput | [0, 1] |  | - | placeholder | lanternjaw meat digestion at hatch, rising with structure to ordinary size-adjusted throughput |
 | `fauna.hatch_quest` | true | switch | [0, 1] |  | N | decision | LJ-QUEST: an egg that hatches with no host in contact hatches anyway and looks for one by LJ-HOSTSWITCH's rule, then lives free (false: it stays in the bank) |
 | `fauna.lineage_body_ceiling` | 2500 | bodies | [0, inf) |  | N | decision | COMPUTE GUARD, not ecology: living bodies a lineage may hold before breeding is refused and logged (0 off) |
 | `fauna.route_clearance_m` | 0.0 | m | [0, inf) |  | N | placeholder | ROUTE-WALK: slack added to the adult footprint radius where the live route graph judges a body stands and steps (0: the bare disc the motor walks with) |
@@ -8419,15 +8422,17 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `render.fine.rigs.frondgrazer.offset.2` | 0.0 | world voxels | (-inf, inf) | a species' rig: its origin from the figure's anchor along forward, up and side (the coarse model's middle) |
 | `render.fine.rigs.frondgrazer.per_world` | 32 | voxels a world voxel | [1, inf) | a species' rig: its finest voxels along a world voxel's edge (a power of two) |
 | `render.fine.rigs.frondgrazer.rest_at_s` | 0.0 | s | [0, inf) | a species' rig: the time into rest_clip held at rest |
+| `render.fine.rigs.frondgrazer.scale` | 1.0 | x rig size | (0, inf) | a species' rig: drawn this many times its own size (mesh, bones, clip moves and walk speed), to match its coarse model |
 | `render.fine.rigs.frondgrazer.walk_rate` | 1.0 | x speed ratio | (0, inf) | a species' rig: walk clip rate = this x drawn ground speed / the clip's own speed |
 | `render.fine.rigs.frondgrazer.walk_rate_max` | 1000.0 | x clip rate | (0, inf) | a species' rig: the walk clip's rate while walking is at most this many times its own |
 | `render.fine.rigs.frondgrazer.walk_rate_min` | 0.0 | x clip rate | [0, inf) | a species' rig: the walk clip's rate while walking is at least this many times its own |
 | `render.fine.rigs.littershredder.levels` | 7 | levels | [1, inf) | a species' rig: levels in its chain, each half the last (at most log2(per_world) + 1) |
-| `render.fine.rigs.littershredder.offset.0` | -0.5 | world voxels | (-inf, inf) | a species' rig: its origin from the figure's anchor along forward, up and side (the coarse model's middle) |
+| `render.fine.rigs.littershredder.offset.0` | 0.0 | world voxels | (-inf, inf) | a species' rig: its origin from the figure's anchor along forward, up and side (the coarse model's middle) |
 | `render.fine.rigs.littershredder.offset.1` | 0.01600000075995922 | world voxels | (-inf, inf) | a species' rig: its origin from the figure's anchor along forward, up and side (the coarse model's middle) |
 | `render.fine.rigs.littershredder.offset.2` | 0.0 | world voxels | (-inf, inf) | a species' rig: its origin from the figure's anchor along forward, up and side (the coarse model's middle) |
 | `render.fine.rigs.littershredder.per_world` | 64 | voxels a world voxel | [1, inf) | a species' rig: its finest voxels along a world voxel's edge (a power of two) |
 | `render.fine.rigs.littershredder.rest_at_s` | 0.0 | s | [0, inf) | a species' rig: the time into rest_clip held at rest |
+| `render.fine.rigs.littershredder.scale` | 1.0 | x rig size | (0, inf) | a species' rig: drawn this many times its own size (mesh, bones, clip moves and walk speed), to match its coarse model |
 | `render.fine.rigs.littershredder.walk_rate` | 0.28 | x speed ratio | (0, inf) | a species' rig: walk clip rate = this x drawn ground speed / the clip's own speed |
 | `render.fine.rigs.littershredder.walk_rate_max` | 2.0 | x clip rate | (0, inf) | a species' rig: the walk clip's rate while walking is at most this many times its own |
 | `render.fine.rigs.littershredder.walk_rate_min` | 0.75 | x clip rate | [0, inf) | a species' rig: the walk clip's rate while walking is at least this many times its own |
@@ -8449,14 +8454,18 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 
 | path | value | unit | range | what |
 | --- | --- | --- | --- | --- |
+| `light.one_light_full_px` | 0.800000011920929 | px | [0, 1] | one light: the texel size in target pixels at and under which a terrain pixel takes one light; from it up to 1 px the two rules blend (needs shade_cap_texels = 1) |
 | `light.shade_cap_plants_under_px` | 0.0 | 1080p px | [0, inf) | free camera: plant face-texel span at 1080p under which a plant cell shades as one box (scaled by render height / 1080; 0 off) |
-| `light.shade_cap_under_px` | 1.0 | 1080p px | [0, inf) | free camera: face-texel span at 1080p under which the extra pass caps shaded texels per pixel (scaled by render height / 1080; 0 off) |
+| `light.shade_cap_texels` | 1 | texels | [0, inf) | terrain light budget: 1 shares one light below a target pixel, 3 restores the previous class-aware cap, 0 shades every texel |
+| `light.shade_cap_under_px` | 1.0 | px | [0, inf) | terrain cap threshold (0 off): one light uses target pixels up to 1 px; other budgets scale this from 1080p |
+| `light.one_light_anchor` | "face" | mode (face, texel) | (-inf, inf) | one light: the texel whose light a pixel takes on its most-covered sun-facing face: its central texel (face) or the texel under the pixel's centre (texel) |
 | `light.shadow_drift_texels` | 4.0 | map texels | [0, inf) | maximum projected displacement at world height before starting the next plant map |
 | `light.shadow_ground_mask` | 20 | species bits | [0, inf) | species omitted from cached sun casters (springturf and velvetpad by default) |
+| `light.shadow_hold_tiles` | true | bool | [0, 1] | true keeps a dirty cached plant tile's last depths until repaint. False clears the tile at once and leaves a hole until repaint |
 | `light.shadow_growth_steps` | 4 | steps | [0, inf) | samples of a cell grow interval for cached fractional coverage (minimum one) |
 | `light.shadow_index_pages_per_frame` | 512 | pages | [0, inf) | maximum source pages indexed per frame for a new sun projection (minimum one) |
 | `light.shadow_tile_texels` | 128 | texels | [0, inf) | cached depth tile width, rounded up to a power of two between 16 and half the map |
-| `light.shadow_tiles_per_frame` | 8 | tiles | [0, inf) | maximum dirty plant depth tiles rasterised per frame in the development cached map |
+| `light.shadow_tiles_per_frame` | 8 | tiles | [0, inf) | per-frame repaint budget for cached plant depths. A returning held tile repaints before it is sampled |
 | `light.taa_change` | 0.03 | sqrt luma | [0, 1] | Still camera: square-root luma a sample may leave its pixel's jitter envelope by before it restarts |
 | `light.taa_cut_angle` | 20.0 | degrees | [0, inf) | View rotation in one frame that discards history |
 | `light.taa_cut_distance` | 16.0 | voxels | [0, inf) | Eye translation in one frame that discards history |
@@ -8469,6 +8478,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `light.taa_still_frames` | 64.0 | frames | [0, inf) | History length on an unchanged camera once a jitter cycle is in |
 | `light.taa_zoom_limit` | 1.5 | ratio | [0, inf) | History tap magnification (old footprint over new) past which it is dropped |
 | `light.figure_sun_per_cube` | false | bool | [0, 1] | free camera: share one direct-sun sample across each animal body cube |
+| `light.image_aa` | 0 | mode | [0, 3] | Development single-frame antialiasing of the displayed picture: 0 off, 1 FXAA, 2 SMAA (luma edges), 3 SMAA (surface edges) |
 
 **`water.*`** (thin-water depth fade, both GPU cameras)
 

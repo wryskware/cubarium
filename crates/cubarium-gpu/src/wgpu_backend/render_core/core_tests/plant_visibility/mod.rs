@@ -974,7 +974,14 @@ fn census_classifies_real_cell_edges_in_output_pixels() {
 #[test]
 fn indexed_quads_preserve_holes_seams_and_republished_picks() {
     let Some(mut audit) = Audit::new() else { return };
-    assert!(!CoreLook::default().indexed_plant_quads);
+    let indexed_default = CoreLook::app().indexed_plant_quads;
+    assert!(indexed_default);
+    audit.publish(&[stand(wood([20, 8, 10]), 0.0), stand(crown([21, 8, 10]), 0.0)]);
+    let mid = parallel(FOCUS, false, 0.125);
+    let reference = audit.frame_with_indices(&mid, false);
+    let indexed = audit.frame_with_indices(&mid, indexed_default);
+    assert!(indexed.picked(0) && indexed.picked(1), "both plants are visible within the ring");
+    audit.compare("within the ring", &reference, &indexed);
     audit.core.set_counting(&audit.rig.gpu, true);
     let seam = parallel([W as f32, 8.5, 10.5], false, 0.125);
     let root = wood([W-1, 8, 10]);
@@ -984,7 +991,7 @@ fn indexed_quads_preserve_holes_seams_and_republished_picks() {
         audit.publish(&[stand(root, 0.0), stand(front_cell, 0.0), stand(rear, 0.0)]);
         let reference = audit.frame(&seam);
         let before = audit.core.work_counts(&audit.rig.gpu).unwrap().plant_statistics;
-        let indexed = audit.frame_with_indices(&seam, true);
+        let indexed = audit.frame_with_indices(&seam, indexed_default);
         let after = audit.core.work_counts(&audit.rig.gpu).unwrap().plant_statistics;
         if let (Some(original), Some(reused)) = (before, after) {
             assert!(reused[0] < original[0], "the indexed draw must reuse vertex results");
@@ -1027,5 +1034,53 @@ fn indexed_commands_fit_the_lap_limit_and_reuse_storage_after_grazing() {
             assert_eq!(before, &buffers, "a flora change reuses both fixed-size buffers");
         } else { first_buffers = Some(buffers); }
     }
+    audit.finish();
+}
+
+/// PLANT-WHY: with no probe named, a counted frame (which draws the visibility pass twice: as
+/// the timed frames draw it, under a statistics query, then with the counting build, which
+/// clears and redraws every sample) leaves the picture, the pick and the layer as the uncounted
+/// frame has them, and reports the pass's draws, vertices, jobs and statistics in their own
+/// relations: one draw a lap, three candidate faces (18 vertices) an instance, the instances by
+/// lap summing to the instances, every listed job one of the shade's distinct texels.
+#[test]
+fn a_counted_frame_with_no_probe_keeps_the_picture_and_reports_its_draws() {
+    use crate::wgpu_backend::render_core::plant_why::PlantWhy;
+    let Some(mut audit) = Audit::new() else {
+        return;
+    };
+    assert_eq!(PlantWhy::get(), PlantWhy::Off, "run with CUBARIUM_PLANT_WHY unset");
+    audit.publish(&[
+        stand(wood([20, 8, 10]), 0.0),
+        stand(crown([21, 8, 10]), 0.3),
+        stand(wood([22, 8, 12]), -0.2),
+    ]);
+    let view = perspective([21.0, 8.5, 10.5], 40.0, 31.0, 8.0);
+    let plain = audit.frame(&view);
+    audit.core.set_counting(&audit.rig.gpu, true);
+    let counted = audit.frame(&view);
+    let n = audit.core.work_counts(&audit.rig.gpu).expect("work counts");
+    audit.core.set_counting(&audit.rig.gpu, false);
+    audit.compare("counted against uncounted", &plain, &counted);
+    let again = audit.frame(&view);
+    audit.compare("uncounted after a counted frame", &plain, &again);
+
+    let life = n.life;
+    assert!(life.plant_laps > 0 && life.plant_instances > 0, "{n:?}");
+    assert_eq!(life.plant_draws, life.plant_laps, "{n:?}");
+    assert_eq!(life.plant_vertices, 18 * life.plant_instances, "{n:?}");
+    let by_lap: u64 = n.plant_instances_by_lap.iter().copied().map(u64::from).sum();
+    assert_eq!(by_lap, life.plant_instances, "{n:?}");
+    assert!(n.plant_texels > 0 && n.plant_job_suns <= n.plant_suns, "{n:?}");
+    if n.plant_jobs_listed > 0 {
+        assert_eq!(n.plant_jobs_listed, n.plant_texels, "{n:?}");
+    }
+    let has_stats = audit.rig.gpu.device.features().contains(wgpu::Features::PIPELINE_STATISTICS_QUERY);
+    assert_eq!(n.plant_stats.is_some(), has_stats, "{n:?}");
+    if let Some(s) = n.plant_stats {
+        assert!(s.vertices > 0 && s.fragments > 0, "{s:?}");
+        assert!(0 < s.primitives_out && s.primitives_out <= s.primitives_in, "{s:?}");
+    }
+    eprintln!("counted plant frame: {n:?}");
     audit.finish();
 }

@@ -43,6 +43,11 @@ const PL_N_HIDDEN = 4u;    // shade: samples behind the core's surface
 const PL_N_TEXELS = 5u;    // shade: distinct texels shaded
 const PL_N_SUNS = 6u;      // shade: sun queries
 const PL_N_SHOWN = 7u;     // shade: pixels a plant covers
+// PLANT-WHY: the light jobs the plan listed (before the room's cap), the job pass's sun
+// queries (of PL_N_SUNS), and the texels the shade lit itself (no room for its jobs).
+const PL_N_JOBS_LISTED = 32u;
+const PL_N_JOB_SUNS = 33u;
+const PL_N_SELF_LIT = 34u;
 
 fn plantTally(i: u32, k: u32) {
     if (plantCount.on != 0u && k != 0u) { atomicAdd(&plantCount.n[i], k); }
@@ -347,7 +352,7 @@ fn countPlantCells(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_wo
 fn rcPlantVisCount(in: PlantV) -> CountedPlant {
     rcSetup();
     plantTally(PL_N_FRAGS, 1u);
-    // FAR-COVER-2: from slot 60 (32..34 are the figure counters': they overwrote these bins).
+    // FAR-COVER-2: fragment bins follow the cell bins and the far draw's counters.
     plantTally(60u + censusBin(in.vId >> 3u), 1u);
     plantTally(56u, in.certified);
     // This measures adjacency at rest, including holed and sheared neighbours.
@@ -532,7 +537,9 @@ fn rcPlantPlan(@builtin(global_invocation_id) gid: vec3<u32>) {
 // Only stored jobs need threads: pixels that ran out of room shade themselves.
 @compute @workgroup_size(1)
 fn rcPlantArgs() {
-    let count = min(atomicLoad(&plantJobs.head.count), arrayLength(&plantJobs.job));
+    let listed = atomicLoad(&plantJobs.head.count);
+    plantTally(PL_N_JOBS_LISTED, listed);
+    let count = min(listed, arrayLength(&plantJobs.job));
     let groups = (count + 63u) / 64u;
     let rows = max(1u, (groups + 65534u) / 65535u);
     atomicStore(&plantJobs.head.groups, (groups + rows - 1u) / rows);
@@ -555,17 +562,21 @@ fn rcPlantJob(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgr
     var out = vec4(bitcast<vec3<u32>>(rgb), plantPackLight(RC_EMIT));
     if (!drawn) { out.x = PLANT_JOB_HOLE; }
     plantJobs.job[index] = PlantJob(out);
-    if (plantCount.on != 0u) { plantTally(PL_N_SUNS, RC_SUNS); }
+    if (plantCount.on != 0u) {
+        plantTally(PL_N_SUNS, RC_SUNS);
+        plantTally(PL_N_JOB_SUNS, RC_SUNS);
+    }
 }
 
 @fragment
 fn rcPlantShade(@builtin(position) fragCoord: vec4<f32>) -> PlantShadeOut {
     rcSetup();
     let px = vec2<i32>(fragCoord.xy);
-    let wz = textureLoad(plantCoreDepth, px, 0).r;
+    let depth = textureLoad(plantCoreDepth, px, 0);
+    let wz = depth.r;
     var out: PlantShadeOut;
     out.colour = vec4(0.0);
-    out.occluder = wz;
+    out.occluder = lifeOccluder(depth);
     let aa = clamp(pc.k.y, 1, 4);
     let g = plantGroups(px, wz);
     let m = g.m;
@@ -603,11 +614,12 @@ fn rcPlantShade(@builtin(position) fragCoord: vec4<f32>) -> PlantShadeOut {
     if (plantCount.on != 0u) {
         plantTally(PL_N_SUNS, RC_SUNS);
         plantTally(PL_N_SHOWN, select(0u, 1u, cover > 0.0));
+        plantTally(PL_N_SELF_LIT, select(0u, u32(m), jobs == 0u));
     }
     if (cover <= 0.0) { return out; }
     let inv = 1.0 / f32(aa * aa);
     out.colour = vec4(col * inv, cover * inv);
-    out.occluder = min(wz, zNear);
+    out.occluder = min(out.occluder, zNear);
     if (cover * inv >= 0.5) {
         let c = cells[i32(g.keys[best].x) - 1];
         let p = plantCellAt(c);

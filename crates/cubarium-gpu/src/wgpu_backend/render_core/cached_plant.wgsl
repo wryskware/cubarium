@@ -1,5 +1,8 @@
 // A block of 32 claim entries from one retained 8³ plant page. A draw covers
 // only pages projecting into the scissored tile, including overlapping laps.
+// Each stopping cell casts the faces the sun meets: its top and the sides turned to the
+// sun, as seven shared corners (`CORNERS_PER_CELL`, indexed by the draw), so a ray entering
+// the cell's side stops where the solid cell would stop it.
 struct ShadowPush {
     projection: vec4<f32>, // slopes, x0 and z0
     scale: vec4<f32>,      // NDC scales x/z, reciprocal world height, fade seconds
@@ -15,7 +18,7 @@ var<immediate> shadow: ShadowPush;
 fn cachedPlant(@location(0) job: vec4<i32>, @builtin(vertex_index) vertex: u32) -> @builtin(position) vec4<f32> {
     setWorld();
     let span = pages[job.x];
-    let i = span.x + u32(job.y) + vertex / 6u;
+    let i = span.x + u32(job.y) + vertex / 7u;
     var out = vec4(2., 2., 0., 1.);
     if (i < span.y) {
         let e = claims[i];
@@ -40,12 +43,13 @@ fn cachedPlant(@location(0) job: vec4<i32>, @builtin(vertex_index) vertex: u32) 
             let coverage = select(1., fraction, shadow.flags.z != 0u);
             let hash = f32(cellHash(atCell.x, atCell.y, atCell.z, 33) & 65535u) / 65536.;
             if (hash < coverage) {
-                let corner = array(vec2(-.5,-.5),vec2(.5,-.5),vec2(.5,.5),
-                                   vec2(-.5,-.5),vec2(.5,.5),vec2(-.5,.5))[vertex % 6u];
-                var face = vec3(corner.x, .5, corner.y);
-                if (abs(toward.x) >= max(1., abs(toward.z))) { face = vec3(sign(toward.x)*.5, corner.x, corner.y); }
-                else if (abs(toward.z) > 1.) { face = vec3(corner.x, corner.y, sign(toward.z)*.5); }
-                let p = vec3<f32>(atCell) + .5 + face + vec3(f32(job.z * W), 0., f32(job.w * D));
+                // The top's four corners, then the three lower corners of the two sides
+                // turned to the sun (x at `s.x`, z at `s.z`).
+                let s = vec2(select(-.5, .5, toward.x >= 0.), select(-.5, .5, toward.z >= 0.));
+                let corner = array(vec3(-s.x, .5, -s.y), vec3(s.x, .5, -s.y), vec3(s.x, .5, s.y),
+                                   vec3(-s.x, .5, s.y), vec3(s.x, -.5, -s.y), vec3(s.x, -.5, s.y),
+                                   vec3(-s.x, -.5, s.y))[vertex % 7u];
+                let p = vec3<f32>(atCell) + .5 + corner + vec3(f32(job.z * W), 0., f32(job.w * D));
                 let q = p.xz - p.y * shadow.projection.xy - shadow.projection.zw;
                 out = vec4(q * shadow.scale.xy + vec2(-1.,1.), p.y * shadow.scale.z, 1.);
             }

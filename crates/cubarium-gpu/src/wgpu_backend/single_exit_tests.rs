@@ -66,6 +66,13 @@ fn sources() -> Vec<(String, String)> {
         ("sky bake".to_owned(), super::sky_bake::SOURCE.to_owned()),
         ("present".to_owned(), include_str!("../../shaders/present.wgsl").to_owned()),
     ];
+    for (name, source) in [("FXAA", render_core::image_aa::FXAA_SOURCE),
+                           ("SMAA", render_core::image_aa::SMAA_SOURCE)] {
+        for counted in [false, true] {
+            let variant = if counted { "counted" } else { "display" };
+            out.push((format!("{name} ({variant})"), render_core::image_aa::source(source, counted)));
+        }
+    }
     for shader in ALL {
         out.push((shader.name().to_owned(), shader.runtime_source().to_owned()));
     }
@@ -121,6 +128,7 @@ const SITES: &[(&str, usize, &str)] = &[
     ("wgpu_backend/render_core/shadow_tiles.rs", 1, "retained plant casters"),
     ("wgpu_backend/render_core/plant_far.rs", 1, "plant far"),
     ("wgpu_backend/render_core/temporal.rs", 1, "temporal resolve"),
+    ("wgpu_backend/render_core/image_aa.rs", 3, "fullscreen, FXAA, SMAA"),
     ("wgpu_backend/render_core/raster_sun.rs", 2, "sun terrain, life plant, life figure"),
     ("wgpu_backend/render_core/life.rs", 6, "plant rtx (both), life plant (both), life figure, ALL (fullscreen, twice); capture reference from git"),
     ("wgpu_backend/mesh_core.rs", 3, "mesh terrain raster, core post, ALL (fullscreen)"),

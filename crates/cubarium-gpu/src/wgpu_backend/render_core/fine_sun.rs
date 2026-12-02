@@ -266,10 +266,11 @@ impl FineSun {
 
     /// Write this frame's header (the map on in `window`, off for `None`) and the hidden
     /// cells when they changed.
-    pub(crate) fn write(&mut self, gpu: &Gpu, window: Option<SunWindow>, casting_plants: &[u32], mode: u32, side: u32) {
+    pub(crate) fn write(&mut self, gpu: &Gpu, window: Option<SunWindow>, casting_plants: &[u32], mode: u32, side: u32, still_plants: bool) {
         let [w, h, _] = self.world;
         let mut head = self.header;
         head[24] = mode;
+        head[25] = u32::from(still_plants);
         head[1] = side;
         head[2] = side;
         head[0] = u32::from(window.is_some());

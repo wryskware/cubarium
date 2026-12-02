@@ -54,6 +54,18 @@
 
 use anyhow::{Result, bail};
 
+/// ONE-LIGHT-4 (`[light] one_light_anchor`): where a terrain pixel under one light takes that
+/// light. Which ships is the owner's look call; `Face` is the ONE-LIGHT-3 rule.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OneLightAnchor {
+    /// The central texel of the pixel's most-covered sun-facing face: one light a face.
+    #[default]
+    Face,
+    /// The texel under the pixel's centre on that face: one light a texel, a shadow edge
+    /// where the exact rule puts it to within a pixel.
+    Texel,
+}
+
 /// `voxel.frag`'s SMOOTH_SUN: the sun's share of the light when it is smooth.
 const SMOOTH_SUN: f32 = 1.0 / 3.0;
 /// How many plant styles one frame may paint with.
@@ -538,6 +550,8 @@ pub const ROLE_LEAF: u8 = 2;
 pub const ROLE_DRAPE: u8 = 3;
 /// A baked model's accent (bloom, fruit): opaque and untextured.
 pub const ROLE_ACCENT: u8 = 4;
+/// An untextured crown mark with no plant-pass instance, such as a plain latticevine cell.
+pub const ROLE_VINE_MARK: u8 = 5;
 
 /// Every face texture at one level of detail, as one `R8G8B8A8_UNORM` atlas uploaded once.
 ///
@@ -1075,9 +1089,16 @@ pub struct VoxelParams {
     pub torus_zoom_haze_fraction: f32,
     /// Enable torus distance haze; off also disables the old base haze.
     pub torus_haze_enabled: bool,
-    /// Free-camera face-texel span in 1080p pixels under which the extra pass caps shaded
-    /// texels per pixel (`0` off; scaled by `render_height / 1080.0`).
+    /// Terrain cap threshold, zero to disable. A one-light budget uses target pixels up
+    /// to one pixel. Other budgets scale the threshold from a 1080p reference height.
     pub shade_cap_under_px: f32,
+    /// Terrain light budget. One shares a light across subpixel samples, three restores the legacy cap, zero disables capping.
+    pub shade_cap_texels: u32,
+    /// One light: the texel size in target pixels at and under which a terrain pixel takes one
+    /// light (`shade_cap_texels` 1); from it up to one pixel the two rules blend.
+    pub one_light_full_px: f32,
+    /// ONE-LIGHT-4: which texel's light a pixel under one light takes ([`OneLightAnchor`]).
+    pub one_light_anchor: OneLightAnchor,
     /// Free-camera plant face-texel span in 1080p pixels under which a plant cell shades
     /// as one box (`0` off; scaled by `render_height / 1080.0`).
     pub shade_cap_plants_under_px: f32,
@@ -2642,6 +2663,17 @@ mod water_film_tests;
 pub(crate) mod tests {
     use super::*;
 
+    /// The fixture's one-light anchor: `Face` (the config's default), or `Texel` under
+    /// `CUBARIUM_TEST_ONE_LIGHT_ANCHOR=texel`, so a suite that keeps the configured rule (the
+    /// independent one-light tests) can be run once per anchor without editing it.
+    pub(crate) fn test_one_light_anchor() -> OneLightAnchor {
+        match std::env::var("CUBARIUM_TEST_ONE_LIGHT_ANCHOR").as_deref() {
+            Ok("texel") => OneLightAnchor::Texel,
+            Ok("face") | Err(_) => OneLightAnchor::Face,
+            Ok(other) => panic!("CUBARIUM_TEST_ONE_LIGHT_ANCHOR must be face or texel, not {other:?}"),
+        }
+    }
+
     pub(crate) fn params() -> VoxelParams {
         VoxelParams {
             s: 4,
@@ -2701,6 +2733,9 @@ pub(crate) mod tests {
             torus_zoom_haze_fraction: 0.9,
             torus_haze_enabled: true,
             shade_cap_under_px: 1.0,
+            shade_cap_texels: 3, // Reference fixture for the legacy three-texel cap.
+            one_light_full_px: 0.8,
+            one_light_anchor: test_one_light_anchor(),
             shade_cap_plants_under_px: 0.0,
             ambient_colour: [1.0; 3],
             sun: [0.0; 3],

@@ -136,7 +136,7 @@ fn plan_mark_cost_two_adjoining_cells() { mark_cost(16, 2, 1); }
 fn plan_mark_cost_full_layer() { mark_cost(512, 512, 512); }
 
 struct Scene {
-    host: Hosted,
+    host: crate::sink::gpu::voxel::hosted::hosted_frame_tests::TestHost,
     world: World,
     flora: Flora,
     fauna: Fauna,
@@ -173,13 +173,13 @@ impl Scene {
         }
 
         let manifest = crate::manifest_dir();
-        let mut host = Hosted::new(HostedOptions {
+        let mut host = crate::sink::gpu::voxel::hosted::hosted_frame_tests::TestHost::from(Hosted::new(HostedOptions {
             config: manifest.join("voxel.example.toml"),
             root: manifest.join("../.."),
             screen: SIZE,
             fps: 60.0,
             highlight_mix: 0.4,
-        }).expect("hosted renderer");
+        }).expect("hosted renderer"));
         // Join the idle presenter and submit frames on this test thread.
         host.shared.shutdown();
         let shared = Arc::get_mut(&mut host.shared).expect("idle presenter joined");

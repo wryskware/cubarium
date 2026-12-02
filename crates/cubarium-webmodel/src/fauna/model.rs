@@ -691,7 +691,7 @@ impl FaunaModel {
                     fl.motor += paid;
                     fl.from_body += fb;
                 }
-                let d = laws::digest(&phys, &mut c.b, dt);
+                let d = laws::digest(&self.config, f, &mut c.b, dt);
                 fl += d;
                 let before = c.b.body;
                 fl.growth += laws::grow(&phys.core, &mut c.b, dt);
@@ -713,7 +713,7 @@ impl FaunaModel {
             l.awake_s += lsum.1;
             l.body_s += lsum.2;
         }
-        self.riders(dt);
+        self.riders(dt, &mut ret);
         self.provision(dt, &awake_of);
         self.behavior_response(dt, &awake_of);
         self.share_feasts();
@@ -889,18 +889,19 @@ impl FaunaModel {
     }
 
     /// **The parasite riders** (`drain_riders`, `drop_off_grown`, LANTERNJAW-LIFE): each rider
-    /// takes `parasite_take_body_per_day / ecological_day_s` of its **own** body per second
-    /// into its reserve, at most `parasite_host_bear_per_day` of its host's mean body (from the
-    /// host's reserve, then structure, spread over the host lineage's cohorts). All taken
-    /// tissue enters the rider's reserve: neither body's fuel moves and nothing is respired.
-    /// Mineral stays in the shared animal inventory; this model infers tissue mineral from
-    /// each lineage's `n_tissue` and has no tissue energy stock, so it cannot retain a different
-    /// host density in the rider's reserve. A rider drops off
+    /// asks for `parasite_take_body_per_day / ecological_day_s` of its own body per second.
+    /// Rider cohorts draw in order from the host lineage's cohorts, sharing each host cohort's
+    /// allowance based on its starting body. The host pays reserve then structure. The rider
+    /// keeps `parasite_tissue_yield` in reserve and returns the rest to litter as egesta.
+    /// The model infers tissue mineral from each lineage's `n_tissue` and tracks the total
+    /// mineral in a shared inventory. A rider drops off
     /// free at `parasite_detach_body_fraction · body_max` or once its host no longer bears it
     /// (`cubarium_voxel_fauna::host_bears`). A rider whose host lineage is gone is freed.
-    fn riders(&mut self, dt: f64) {
+    fn riders(&mut self, dt: f64, ret: &mut Returns) {
         let day = self.config.life.ecological_day_s;
-        let bear_per_s = if day > 0.0 { self.config.parasite_host_bear_per_day / day } else { 0.0 };
+        let bear = if day > 0.0 { self.config.parasite_host_bear_per_day / day * dt } else { 0.0 };
+        let tissue_yield = self.config.parasite_tissue_yield.clamp(0.0, 1.0);
+        let mut allowances: [Option<Vec<f64>>; Founder::COUNT] = std::array::from_fn(|_| None);
         for f in Founder::ALL {
             let detach = self.config.parasite_detach_body_fraction * self.phys(f).core.body_max;
             let n = self.pops[f.index()].len();
@@ -914,21 +915,23 @@ impl FaunaModel {
                 }
                 let riders = self.pops[f.index()][k].n;
                 let rider_body = self.pops[f.index()][k].b.body;
-                let want_each = cubarium_voxel_fauna::rider_take_per_s(&self.config, rider_body)
-                    .min(bear_per_s * hc.mean_body)
-                    * dt;
+                let want_each = (cubarium_voxel_fauna::rider_take_per_s(&self.config, rider_body) * dt)
+                    .min(bear * hc.mean_body);
                 let want = want_each * riders;
-                // From the host lineage pro rata to its bodies.
+                let available = allowances[host.index()].get_or_insert_with(|| {
+                    self.pops[host.index()].iter().map(|h| bear * h.b.body.max(0.0)).collect()
+                });
+                // Divide the request by host count, capped by each host's remaining allowance.
                 let hsc = self.phys(host).core;
                 let mut got = 0.0;
-                for h in self.pops[host.index()].iter_mut() {
-                    let share = h.n / hc.n;
-                    let each = want * share / h.n.max(1e-12);
-                    if !(each > 0.0) { continue; }
+                for (h, remaining) in self.pops[host.index()].iter_mut().zip(available) {
+                    let each = (want / hc.n).min(*remaining);
+                    if !(each > 0.0 && h.n > 0.0) { continue; }
                     let from_reserve = each.min(h.b.reserve.max(0.0));
                     let from_body = (each - from_reserve).min(h.b.body.max(0.0));
                     h.b.reserve -= from_reserve;
                     h.b.body -= from_body;
+                    *remaining -= from_reserve + from_body;
                     // Preserve the host's brood earmark within its remaining reserve.
                     h.b.brood = (h.b.brood - hsc.reproduction.brood_share * from_reserve)
                         .max(0.0).min(h.b.reserve.max(0.0));
@@ -936,9 +939,12 @@ impl FaunaModel {
                 }
                 self.ledger[host.index()].rider_loss += got;
                 self.ledger[f.index()].rider_take += got;
+                let kept = got * tissue_yield;
+                let egested = got - kept;
+                self.ledger[f.index()].flows.egested += egested;
+                ret.litter += egested;
                 let r = &mut self.pops[f.index()][k];
-                let each = got / riders.max(1e-12);
-                r.b.reserve += each;
+                r.b.reserve += kept / riders.max(1e-12);
                 if r.b.body >= detach || !cubarium_voxel_fauna::host_bears(&self.config, r.b.body, hc.mean_body) {
                     r.host = None;
                     self.ledger[f.index()].dropoffs += r.n;
@@ -1228,9 +1234,9 @@ impl FaunaModel {
                 }
                 continue;
             }
-            // The bank (`egg_upkeep`, `step.rs:933-947`; viability, `Dormancy::draw`).
+            // Compound the bank's per-tick respiration over the model step (`egg_upkeep`).
             let pc = self.config.predation;
-            let paid = (pc.egg_upkeep_per_s * e.organic * dt).min(e.organic);
+            let paid = e.organic * laws::digested_share(1.0 / pc.egg_upkeep_per_s, dt);
             e.organic -= paid;
             self.ledger[e.lineage.index()].bank_upkeep += paid * e.n;
             let lo = pc.egg_viability_median_s / pc.egg_viability_spread.max(1.0);

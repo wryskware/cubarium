@@ -18,8 +18,9 @@
 //                        something (0 sky), so the sky pass (`rcore_sky.wgsl`) can put the
 //                        whole sky in for the placeholder one (the refined copy is the final
 //                        colour)
-//   depth   r32float     view depth along `cam.fwd` from the eye (perspective) or the ray
-//                        plane (parallel), voxels; SKY_DEPTH where the ray met nothing
+//   depth   rg32float    r: view depth along `cam.fwd` from the eye (perspective) or ray
+//                        plane (parallel), voxels; SKY_DEPTH where the ray met nothing.
+//                        g: figure-only depth through a plain vine, or zero
 //   surface rgba32uint   x: the cell, x | y << 12 | z << 21 (x on the ring's first lap)
 //                        y: face k (0 -z front, 1 +y top, 2 +z back, 3 -x, 4 +x, 5 -y
 //                        bottom, 7 sky) | du << 3 | dv << 7 | kind << 11 (0 sky, 1
@@ -40,7 +41,7 @@
 // The plant and animal passes (`rcore_plant.wgsl`, `rcore_figure.wgsl`, RC-LIFE) draw over
 // the colour after the refine pass, before the sky, premultiplied (so its alpha stays the
 // share that met something), and write their pixels' surface (their view depth and glow);
-// the depth output stays the volume's.
+// the primary depth output stays the volume's.
 //   motion  rg32float    where the surface was last frame minus where it is now, pixels
 //                        (`cam.prevVP`); the history hook for a temporal pass
 // The normal is the face's: k names it.
@@ -83,7 +84,7 @@ struct CoreCam {
 @group(1) @binding(10) var<storage, read> rcExtra: array<u32>;
 
 @group(2) @binding(0) var outColour: texture_storage_2d<rgba16float, write>;
-@group(2) @binding(1) var outDepth: texture_storage_2d<r32float, write>;
+@group(2) @binding(1) var outDepth: texture_storage_2d<rg32float, write>;
 @group(2) @binding(2) var outSurface: texture_storage_2d<rgba32uint, write>;
 @group(2) @binding(3) var outMotion: texture_storage_2d<rg32float, write>;
 
@@ -200,13 +201,43 @@ fn rxHeight(t: vec2<i32>, mw: i32) -> f32 {
     return f32(v) / 65535.0 * rxF(20);
 }
 
-// One nearest height from this frame's raster. The same y=0 projection draws all casters.
+// The face a sun ask stands on: `p` on the boundary of open cell `cell`, the face's outward
+// normal; zero where that is not clear (near an edge, or a point lifted off its face).
+fn rxFaceNormal(p: vec3<f32>, cell: vec3<i32>) -> vec3<f32> {
+    let d = p - (vec3<f32>(cell) + 0.5);
+    let a = abs(d);
+    let m = max(a.x, max(a.y, a.z));
+    let second = a.x + a.y + a.z - m - min(a.x, min(a.y, a.z));
+    var n = vec3(0.0);
+    if (m >= 0.485 && second < m - 0.005) {
+        if (a.x == m) { n.x = -sign(d.x); } else if (a.y == m) { n.y = -sign(d.y); } else { n.z = -sign(d.z); }
+    }
+    return n;
+}
+
+// How far above the receiver a map texel `dq` voxels from the receiver's own (along the
+// map's axes) must reach to shade it: the height bias plus how far the receiver's own face
+// rises toward that texel (exact for the face's plane, so a face never shades itself and a
+// floor keeps its contact), or `fixed` where the face is not known.
+fn rxLift(n: vec3<f32>, dq: vec2<f32>, fixed: f32) -> f32 {
+    let ns = n.x * rxF(12) + n.y + n.z * rxF(13);
+    var lift = fixed;
+    if (ns > 1e-3) { lift = rxF(19) + max(0.0, -(n.x * dq.x + n.z * dq.y) / ns); }
+    return lift;
+}
+
+// One nearest height (or four, filtered) from this frame's raster. The same y=0 projection
+// draws all casters. `p` stands on a face of open cell `cell`.
 var<private> RC_PLANT_CENTRE: vec3<f32>;
 var<private> RC_PLANT_BOX: vec4<f32>;
-fn rcRasterSun(receiver: vec3<f32>) -> f32 {
+fn rcRasterSun(receiver: vec3<f32>, cell: vec3<i32>) -> f32 {
     if (rcExtra[0] == 0u) { return 1.0; }
-    var p = receiver;
-    if (RC_PLANT_BOX.w != 0.0) { p = RC_PLANT_BOX.xyz + (receiver - RC_PLANT_CENTRE) * RC_PLANT_BOX.w; }
+    var n = rxFaceNormal(receiver, cell);
+    if (any(RC_FINE_SHIFT != vec3(0.0))) { n = vec3(0.0); }
+    var p = receiver + RC_FINE_SHIFT;
+    // Swaying casters (the full raster) shade a plant face where it is drawn; the cached
+    // map's casters stand still, as its receivers then do (`rcExtra[25]`).
+    if (RC_PLANT_BOX.w != 0.0 && rcExtra[25] == 0u) { p = RC_PLANT_BOX.xyz + (p - RC_PLANT_CENTRE) * RC_PLANT_BOX.w; }
     var q = p.xz - p.y * vec2(rxF(12), rxF(13)) - vec2(rxF(14), rxF(15));
     q.x -= f32(W) * floor(q.x / f32(W));
     if (WRAP_Z) { q.y -= f32(D) * floor(q.y / f32(D)); }
@@ -221,7 +252,8 @@ fn rcRasterSun(receiver: vec3<f32>) -> f32 {
             var tap = base + d;
             tap.x = wrapMod(tap.x, size.x);
             if (WRAP_Z) { tap.y = wrapMod(tap.y, size.y); }
-            if (tap.y >= 0 && tap.y < size.y && rxHeight(tap, size.x) > p.y + rxF(21)) {
+            let dq = (vec2<f32>(base + d) + 0.5 - uv) / vec2(rxF(16), rxF(17));
+            if (tap.y >= 0 && tap.y < size.y && rxHeight(tap, size.x) > p.y + rxLift(n, dq, rxF(21))) {
                 blocked += select(1.-f.x, f.x, d.x == 1) * select(1.-f.y, f.y, d.y == 1);
             }
         }
@@ -229,7 +261,8 @@ fn rcRasterSun(receiver: vec3<f32>) -> f32 {
     }
     let t = vec2<i32>(floor(uv));
     if (any(t < vec2(0)) || any(t >= vec2<i32>(vec2(rcExtra[1], rcExtra[2])))) { return 1.0; }
-    return select(1.0, 0.0, rxHeight(t, i32(rcExtra[1])) > p.y + rxF(19));
+    let dq = (vec2<f32>(t) + 0.5 - uv) / vec2(rxF(16), rxF(17));
+    return select(1.0, 0.0, rxHeight(t, i32(rcExtra[1])) > p.y + rxLift(n, dq, rxF(19)));
 }
 
 // How much of the sun the fine models leave world point `p`: 1 lit, 0 in a model's shadow
@@ -410,6 +443,8 @@ struct Hit {
     found: bool,
 }
 
+var<private> RC_IGNORE_VINES: bool;
+
 // The first cell from `start` on whose bricks hold `mask` and which is terrain, or a stamped
 // plant or animal cell when those are drawn.
 fn rcFirst(o: vec3<f32>, d: vec3<f32>, rcp: vec3<f32>, st: vec3<i32>, start: Cursor, t1: f32, mask: u32) -> Hit {
@@ -447,7 +482,8 @@ fn rcFirst(o: vec3<f32>, d: vec3<f32>, rcp: vec3<f32>, st: vec3<i32>, start: Cur
         let v = at(c.x, c.y, c.z);
         // MODELS-SHADOW: a hidden cell (a building model stands there) is walked past.
         let solid = solidV(v);
-        if ((solid && !rcHidden(c)) || (!solid && STAMPED && drawnCell(partOf(v)) && !softMark(v) && !rcPassed(v))) {
+        if ((solid && !rcHidden(c)) || (!solid && STAMPED && drawnCell(partOf(v)) && !softMark(v) && !rcPassed(v)
+            && !(RC_IGNORE_VINES && rcVineMark(v)))) {
             h.c = c;
             h.axis = cur.axis;
             h.t = cur.t;
@@ -476,11 +512,11 @@ fn rcSun(p: vec3<f32>, cell: vec3<i32>) -> f32 {
     if (!SHADOWS) { return 1.0; }
     let mode = rcExtra[24];
     if (mode == 3u) { return 1.0; }
-    if (mode == 2u || mode == 4u) { return rcRasterSun(p + RC_FINE_SHIFT); }
+    if (mode == 2u || mode == 4u) { return rcRasterSun(p, cell); }
     if (mode == 0u && figureShades(p)) { return 0.0; }
     // MODELS-SHADOW: the fine models' share first (`rcFineSun`).
     var through = 1.0;
-    if (mode == 0u) { through = rcFineSun(p); } else { through = rcRasterSun(p + RC_FINE_SHIFT); }
+    if (mode == 0u) { through = rcFineSun(p); } else { through = rcRasterSun(p, cell); }
     if (through <= 0.0) { return 0.0; }
     let L = u.sunK.xyz;
     let st = vec3<i32>(sign(L));
@@ -805,14 +841,11 @@ struct Shade {
     bands: u32,
 }
 
-fn rcSolidFace(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace, d: vec3<f32>) -> Shade {
-    var s: Shade;
-    s.bands = 0u;
+fn rcFaceMaterial(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace, openUp: bool) -> vec3<f32> {
     let xw = wrapX(c.x);
     let zw = wrapZ(c.z);
     let m = matOf(v);
     let up = vec3(0, 1, 0);
-    let openUp = !rcSolid(c + up);
     let side = n.y == 0;
     var slot = 2 * (m - 1) + 1;
     var tdv = f.dv;
@@ -826,22 +859,14 @@ fn rcSolidFace(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace, d: vec3<f32>
     if (EDGE_MODE != 0u && m != 0 && u.roofK.z > 0.0) {
         body = body * (1.0 + faceGrain(xw, c.y, zw, f.du, f.dv + 100 * f.k) * (u.roofK.z / 0.04));
     }
-    let o = c + n;
-    // A side's edge rows that lean toward the top's light: the riser, the rim.
-    let edged = side && !(EDGE_MODE == 0u || n.y < 0);
-    let riser = edged && openUp && rcInZ(o.z) && !rcSolid(o) && rcSolid(o - up);
-    let rimRow = edged && !riser && f.dv == 0 && openUp;
-    var own: vec3<f32>;
-    var lit = vec3(0.0);
-    if (LIT) {
-        // WATER-RQ: the face's light and the top's from one call (`rcLights`).
-        let ls = rcLights(body, body, c, n, f, canopyAt(o.x, o.z, c.y), canopyAt(c.x, c.z, c.y), true, riser || rimRow, false);
-        own = ls.own;
-        lit = ls.top;
-    } else {
-        own = select(body, blockLit(body, roofShade(roofGap(c.x, c.y, c.z))), n.y > 0);
-        if (riser || rimRow) { lit = rcTopLight(body, c, n, f.pc, canopyAt(c.x, c.z, c.y)); }
-    }
+    return body;
+}
+
+fn rcFaceColour(c: vec3<i32>, n: vec3<i32>, f: RcFace, d: vec3<f32>, body: vec3<f32>,
+                own: vec3<f32>, lit: vec3<f32>, riser: bool, rimRow: bool) -> Shade {
+    var s: Shade;
+    let side = n.y == 0;
+    let up = vec3(0, 1, 0);
     let zq = rcHazeZ(f, n);
     // One `return` (CORE-3070: see rcProbeFrom).
     if (EDGE_MODE == 0u || n.y < 0) {
@@ -889,14 +914,48 @@ fn rcSolidFace(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace, d: vec3<f32>
     return s;
 }
 
+fn rcSolidFace(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace, d: vec3<f32>) -> Shade {
+    let up = vec3(0, 1, 0);
+    let openUp = !rcSolid(c + up);
+    let body = rcFaceMaterial(c, n, v, f, openUp);
+    let o = c + n;
+    // A side's edge rows that lean toward the top's light: the riser, the rim.
+    let edged = n.y == 0 && !(EDGE_MODE == 0u || n.y < 0);
+    let riser = edged && openUp && rcInZ(o.z) && !rcSolid(o) && rcSolid(o - up);
+    let rimRow = edged && !riser && f.dv == 0 && openUp;
+    var own: vec3<f32>;
+    var lit = vec3(0.0);
+    if (LIT) {
+        // WATER-RQ: the face's light and the top's from one call (`rcLights`).
+        let ls = rcLights(body, body, c, n, f, canopyAt(o.x, o.z, c.y), canopyAt(c.x, c.z, c.y), true, riser || rimRow, false);
+        own = ls.own;
+        lit = ls.top;
+    } else {
+        own = select(body, blockLit(body, roofShade(roofGap(c.x, c.y, c.z))), n.y > 0);
+        if (riser || rimRow) { lit = rcTopLight(body, c, n, f.pc, canopyAt(c.x, c.z, c.y)); }
+    }
+    return rcFaceColour(c, n, f, d, body, own, lit, riser, rimRow);
+}
+
 // --- stamped plants and animals: their glyph's front rows on every side, its cap on top -----
 // (the study's interim, until the plant and animal passes attach)
 
 fn drawnCell(p: i32) -> bool { return isBlockPart(p) || p == SPROUT; }
 
+fn rcVineMark(v: vec4<u32>) -> bool {
+    // life_feed::PLANT_ROLE_BASE: the final five slots belong to plant instances.
+    let part = partOf(v);
+    return (part == CROWN || part == CROWN_HEART) && (!FEED_LIFE || v.a < 251u)
+        && i32(stylePigment(0, v).a + 0.5) == 5; // voxel::ROLE_VINE_MARK
+}
+
 // A dry plant cell the plant pass draws (`plantHidden`'s rule, by the look's flag); under
-// FEED_LIFE every plant cell, wet or dry: the plant pass draws them all, under the water.
-fn rcPassed(v: vec4<u32>) -> bool { return PLANTS_PASSED && (v.g == 0u || FEED_LIFE) && plantBlockPart(partOf(v)); }
+// FEED_LIFE it also draws wet plant instances. Plain vine marks have no instance and
+// still use the crown glyph here and in the mesh primary.
+fn rcPassed(v: vec4<u32>) -> bool {
+    if (!PLANTS_PASSED || !plantBlockPart(partOf(v))) { return false; }
+    return (FEED_LIFE || v.g == 0u) && !rcVineMark(v);
+}
 
 // Whether the glyph draws this texel: `rcGlyphFace`'s hole tests alone, for the walk.
 fn rcGlyphOpaque(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace) -> bool {
@@ -1151,6 +1210,19 @@ fn rcProbeAt(q: vec2<f32>, tStart: f32) -> Probe {
     return pr;
 }
 
+// The cube is the vine's visual stand-in. Only the terrain and other opaque marks
+// on the ray behind it can block an animal. A zero override keeps the regular depth.
+fn rcFigureDepth(q: vec2<f32>, kind: u32, v: vec4<u32>) -> f32 {
+    var depth = 0.0;
+    if (kind == KIND_STAMPED && rcVineMark(v)) {
+        RC_IGNORE_VINES = true;
+        let hit = rcProbeAt(q, 0.0);
+        RC_IGNORE_VINES = false;
+        depth = select(SKY_DEPTH, hit.t * dot(hit.d, cam.fwd.xyz), hit.kind != KIND_SKY);
+    }
+    return depth;
+}
+
 // The texel a probe met, as the surface output stores it: a texel's shade depends on
 // nothing else (but the Facing edge weights, which turn smoothly with the ray).
 fn rcKey(pr: Probe) -> vec2<u32> {
@@ -1231,7 +1303,7 @@ fn primary(@builtin(global_invocation_id) gid: vec3<u32>) {
     } else {
         prev = cam.prevVP * vec4(pr.d, 0.0);
     }
-    textureStore(outDepth, p, vec4(depth, 0.0, 0.0, 0.0));
+    textureStore(outDepth, p, vec4(depth, rcFigureDepth(px + 0.5, pr.kind, pr.v), 0.0, 0.0));
     var key = rcKey(pr);
     if (pr.kind == KIND_TERRAIN) { key.y |= (u32(matOf(pr.v)) << 13u) | (sh.bands << 15u); }
     textureStore(outSurface, p, vec4(key, bitcast<u32>(depth), emitted));

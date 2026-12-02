@@ -1163,3 +1163,6 @@ fn cached_growth_and_horizon_choices_on_a_frozen_receiver() {
     capture(&rig,&mut core,&mut feed,1.,true,"horizon-fade");
     rig.no_errors();
 }
+
+#[path = "shadow_map_audit.rs"]
+mod shadow_map_audit;

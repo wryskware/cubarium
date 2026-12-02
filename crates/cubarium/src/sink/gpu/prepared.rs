@@ -1568,6 +1568,7 @@ impl Packer {
         let tiny = VoxelParams { width: 1, height: 1, depth: 1, lit: false, ..*p };
         let mut t = Packer::new(&tiny, self.models.clone(), self.vine_tiles, self.species.clone(), Emission::OFF);
         t.light = None;
+        t.core_vines = self.core_vines;
         t.figures = self.figures;
         t.published_poses = self.published_poses;
         t.incremental = self.incremental;

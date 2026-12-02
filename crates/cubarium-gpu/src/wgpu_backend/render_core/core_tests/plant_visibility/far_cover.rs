@@ -205,3 +205,30 @@ fn the_switch_off_draws_what_it_drew_before_the_far_level() {
     audit.compare("far level switched off", &before, &after);
     audit.finish();
 }
+
+
+#[test]
+fn far_blocks_feed_the_same_figure_occluder_as_cells() {
+    let Some(mut audit) = Audit::new() else { return };
+    let (feed, _) = feed_of(&mut audit, &[[20, 8, 10]]);
+    let settings = far(100.0, 64);
+    audit.core.sync_shadow_feed(&feed, look(Some(settings)));
+    let view = parallel(FOCUS, false, 0.125);
+    build(&mut audit, &view, settings, 8);
+    audit.core.set_counting(&audit.rig.gpu, true);
+    let cells = shot(&mut audit, &view, None);
+    let pixel = picks(&cells).iter().position(|pick| *pick == Some(0)).expect("visible cell");
+    let occluder_at = |audit: &Audit| {
+        let depth = read_raw(&audit.rig.gpu, audit.core.life.plant_figure_occluder(), 4);
+        f32::from_le_bytes(depth[4 * pixel..4 * (pixel + 1)].try_into().unwrap())
+    };
+    let cell_depth = occluder_at(&audit);
+    let blocks = shot(&mut audit, &view, Some(settings));
+    assert_eq!(picks(&blocks)[pixel], Some(0));
+    assert!(audit.core.work_counts(&audit.rig.gpu).unwrap().far_written > 0);
+    let block_depth = occluder_at(&audit);
+    let visible_depth = f32::from_bits(cells.image.surface[pixel][2]);
+    assert_eq!(cell_depth, visible_depth, "the plant limits figure depth");
+    assert!((cell_depth - block_depth).abs() < 1e-4, "{cell_depth} vs {block_depth}");
+    audit.finish();
+}

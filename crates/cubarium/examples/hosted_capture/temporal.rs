@@ -49,14 +49,18 @@ pub fn capture(live: &mut Live, dir: &Path, cameras: &Path, proof: Proof) -> Res
         let start = std::time::Instant::now();
         loop {
             live.run_for(0.15)?;
-            if live.latest.as_ref().is_some_and(|f| f.lighting_ready && f.capture_view.is_some_and(|(shown,_)| super::live::close(&shown,&cam,1e-4))) { break; }
+            if live.latest.as_ref().is_some_and(|f| f.lighting_ready && f.capture_view.is_some_and(|(shown,_)| super::live::close(&shown,&cam,1e-4))) && !live.host.shadow_map_pending() { break; }
             ensure!(start.elapsed() < Duration::from_secs(45), "no lit matched {name} frame");
         }
         live.host.with_frozen_free_view(cam,size,|gpu,r,core,look| {
             ensure!(!bilinear || look.temporal.is_some_and(|t| t.render_ratio == 1.), "bilinear proof needs native TAA-2 at the input size");
             let render = |core: &mut cubarium_gpu::wgpu_backend::render_core::RenderCore, c: CoreCamera| -> Result<Vec<u8>> {
                 let bytes = core.render(gpu,r,&c.view(size),look,size)?.0;
-                ensure!(core.hardware_sun_drawn(),"capture lost the hardware sun");
+                if matches!(look.sun, cubarium_gpu::wgpu_backend::render_core::SunPath::Cached { .. }) {
+                    ensure!(!core.shadow_work_pending(), "capture has unsettled cached sun tiles");
+                } else {
+                    ensure!(core.hardware_sun_drawn(), "capture lost the hardware sun");
+                }
                 Ok(bytes)
             };
             if stills {

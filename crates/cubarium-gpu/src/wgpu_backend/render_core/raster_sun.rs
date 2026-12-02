@@ -17,6 +17,8 @@ pub(crate) struct Frame {
     pub(crate) side: u32,
     pub(crate) mode: u32,
     pub(crate) receiver_axes: Option<(Vec<bool>, Vec<bool>)>,
+    /// The plant casters stand still (the cached map): plant receivers ask at rest too.
+    pub(crate) still_plants: bool,
     coarse: bool,
     pub(super) laps: Vec<(i32, i32)>,
 }
@@ -101,6 +103,7 @@ impl Frame {
             },
             coarse,
             receiver_axes: None,
+            still_plants: false,
             laps,
         })
     }

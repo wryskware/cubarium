@@ -77,16 +77,17 @@ fn rcPlantFarVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_i
     let ni = lifeFaceN(k);
     let n = vec3<f32>(ni);
     let fc = ctr + n * ext;
-    if (mask == 0u || !lifeFacing(n, fc)) { return farCull(); }
-    let ab = CORNER[vertex % 6];
-    let u = plantFaceU(ni);
-    let v = plantFaceV(ni);
-    let p = fc + u * (ab.x - 0.5) * 2.0 * dot(abs(u), ext) + v * (0.5 - ab.y) * 2.0 * dot(abs(v), ext);
-    var out: FarV;
-    out.position = lifeProject(p);
-    out.vId = (entry << 3u) | u32(k);
-    out.world = p - off;
-    out.vDepth = lifeDepth(p);
+    var out = farCull();
+    if (mask != 0u && lifeFacing(n, fc)) {
+        let ab = CORNER[vertex % 6];
+        let u = plantFaceU(ni);
+        let v = plantFaceV(ni);
+        let p = fc + u * (ab.x - 0.5) * 2.0 * dot(abs(u), ext) + v * (0.5 - ab.y) * 2.0 * dot(abs(v), ext);
+        out.position = lifeProject(p);
+        out.vId = (entry << 3u) | u32(k);
+        out.world = p - off;
+        out.vDepth = lifeDepth(p);
+    }
     return out;
 }
 

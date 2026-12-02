@@ -521,7 +521,25 @@ impl ExtraJobs {
 
 /// The shade passes' entry points, by kind: every pixel's main texel, the extra pass, and
 /// FAR-512's split of it (its plan and its jobs).
-pub(crate) const SHADE_ENTRIES: [&str; 4] = ["shade", "extra", "extraPlan", "extraJob"];
+pub(crate) const SHADE_ENTRIES: [&str; SHADE_KINDS] = ["shade", "extra", "extraPlan", "extraJob", "shadeOne", "shadeMix"];
+/// The shade passes' entry points: `shade`, the extra pass's three, ONE-LIGHT's `shadeOne` and
+/// ONE-LIGHT-4's `shadeMix` (its shadow-edge exchange).
+pub(crate) const SHADE_KINDS: usize = 6;
+/// `shadeOne`'s kind: a shade-group pass, not an extra one.
+const SHADE_ONE: usize = 4;
+/// `shadeMix`'s kind: a shade-group pass after `shadeOne`.
+const SHADE_MIX: usize = 5;
+
+/// Whether shade kind `kind` is one of the extra pass's (its group, not the shade outputs').
+pub(super) fn extra_kind(kind: usize) -> bool {
+    (1..SHADE_ONE).contains(&kind)
+}
+
+/// ONE-LIGHT-4: `shadeOne`'s exchange inputs for `shadeMix`, eight words a pixel
+/// (`mesh_shade.wgsl` `msMix`); none to keep at one sample (no one light there).
+fn mix_bytes(size: (u32, u32), samples: u32) -> u64 {
+    if samples > 1 { 32 * u64::from(size.0) * u64::from(size.1) } else { 32 }
+}
 
 /// A frame's draws, made ready ([`MeshCore::prepare`]).
 struct Prepared {
@@ -623,7 +641,24 @@ impl Default for ShadeCap {
 }
 
 /// The extra pass's immediate block (`msCap`).
-pub(crate) const CAP_IMMEDIATES: u32 = 16;
+pub(crate) const CAP_IMMEDIATES: u32 = 32;
+
+/// A pixel footprint in face texels is affine in axial depth (constant for parallel rays).
+/// From one texel per pixel down to `full_px` (a texel's size in pixels: one light there and
+/// under it), ease between the looks: the shaders' footprint is 0 at one texel per pixel and
+/// 1 at `1 / full_px` texels per pixel (`full_px` 0.8: one more MSAA sample's share at 4x).
+pub(super) fn one_light_band(view: &CoreView, s: u32, samples: u32, under_px: f32, full_px: f32) -> [f32; 2] {
+    if under_px <= 0.0 || samples <= 1 || !(full_px > 0.0) { return [0.0; 2]; }
+    let norm = |a: [f32; 3]| a.iter().map(|x| x * x).sum::<f32>().sqrt();
+    let axial: f32 = view.rays.dir.iter().zip(view.forward).map(|(a, b)| a * b).sum();
+    // Footprint units a texel per pixel past one: 1 / (1 / full - 1), to five decimals (so
+    // 0.8, not exact in binary, is exactly 4); 1 px is a step.
+    let f = f64::from(full_px.min(0.9999));
+    let k = ((f / (1.0 - f)) * 1e5).round() as f32 / 1e5;
+    let scale = s as f32 * k * under_px.min(1.0);
+    [scale * norm(view.rays.dir_y) / axial.abs().max(1e-6),
+     scale * norm(view.rays.origin_y) - k]
+}
 
 struct Cap {
     top: u32,
@@ -719,6 +754,10 @@ pub struct MeshCore {
     hidden_owed: bool,
     /// RC-LOD: the far-zoom cap on the extra pass.
     shade_cap: ShadeCap,
+    pub(super) one_light_band: [f32; 2],
+    /// ONE-LIGHT-4: a relaxed pixel takes the light of the texel under its centre, not its
+    /// face's central texel (`[light] one_light_anchor = "texel"`).
+    pub(super) one_light_texel: bool,
     /// WATER-FAR-3 diagnostics: the floors buffer's room capped at these bytes (0: the
     /// device's), [`MeshCore::set_floor_room_cap`].
     floor_room_cap: u64,
@@ -1350,13 +1389,14 @@ impl MeshPipelines {
         let out_layouts = [false, true].map(|ms| {
             layout(gpu, "mesh shade outputs", &[
                 entry(0, storage(F::Rgba16Float), cs),
-                entry(1, storage(F::R32Float), cs),
+                entry(1, storage(F::Rg32Float), cs),
                 entry(2, storage(F::Rgba32Uint), cs),
                 entry(5, storage(F::Rgba16Float), cs),
                 entry(8, texture(wgpu::TextureSampleType::Uint, ms, wgpu::TextureViewDimension::D2), cs),
                 entry(10, storage_rw(), cs),
                 entry(11, storage_rw(), cs),
                 entry(14, storage_rw(), cs),
+                entry(16, storage_rw(), cs),
             ])
         });
         let extra_layouts = [false, true].map(|ms| {
@@ -1549,12 +1589,12 @@ impl MeshPipelines {
 
     /// The shade pass of `kind` ([`SHADE_ENTRIES`]).
     fn make_shade(&self, gpu: &Gpu, ms: bool, shadows: bool, kind: usize) -> wgpu::ComputePipeline {
-        let extra = kind > 0;
+        let extra = extra_kind(kind);
         let outs = if extra { &self.extra_layouts } else { &self.out_layouts };
         let layout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("mesh shade"),
             bind_group_layouts: &[Some(&self.world_layout), Some(&self.cam_layout), Some(&outs[usize::from(ms)])],
-            immediate_size: if extra { CAP_IMMEDIATES } else { 0 },
+            immediate_size: CAP_IMMEDIATES,
         });
         let constants: Vec<(&str, f64)> = self
             .constants
@@ -1911,6 +1951,8 @@ impl MeshCore {
             pending: None,
             hidden_owed: false,
             shade_cap: ShadeCap::OFF,
+            one_light_band: [0.0; 2],
+            one_light_texel: false,
             floor_room_cap: 0,
             pool_room_cap: None,
             traced_water: false,
@@ -2855,25 +2897,14 @@ impl MeshCore {
         let depth = image(gpu, "mesh depth buffer", size, samples, DEPTH, U::RENDER_ATTACHMENT);
         let colour = image(gpu, "mesh centre colour", size, 1, F::Rgba16Float, rw);
         let final_ = image(gpu, "mesh final colour", size, 1, F::Rgba16Float, rw);
-        let depth_out = image(gpu, "mesh view depth", size, 1, F::R32Float, rw);
+        let depth_out = image(gpu, "mesh view depth", size, 1, F::Rg32Float, rw);
         let surface = image(gpu, "mesh surface", size, 1, F::Rgba32Uint, rw);
         let motion = image(gpu, "mesh motion", size, 1, F::Rg32Float, rw);
         let srgb = image(gpu, "mesh srgb", size, 1, F::Rgba8UnormSrgb, U::RENDER_ATTACHMENT | U::COPY_SRC);
         fn tv(i: &Image) -> wgpu::BindingResource<'_> {
             wgpu::BindingResource::TextureView(&i.view)
         }
-        let keys = gpu.buffer(&wgpu::BufferDescriptor {
-            label: Some("mesh main texels"),
-            size: 8 * u64::from(size.0) * u64::from(size.1),
-            usage: wgpu::BufferUsages::STORAGE,
-            mapped_at_creation: false,
-        });
-        let list = gpu.buffer(&wgpu::BufferDescriptor {
-            label: Some("mesh extra list"),
-            size: 16 + 4 * u64::from(size.0) * u64::from(size.1),
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
-            mapped_at_creation: false,
-        });
+        let (list, keys, mix) = self.lists(gpu, size, samples);
         let out_group = group(gpu, "mesh shade outputs", &self.pipes.out_layouts[usize::from(samples > 1)], &[
             (0, tv(&colour)),
             (1, tv(&depth_out)),
@@ -2883,6 +2914,7 @@ impl MeshCore {
             (10, list.as_entire_binding()),
             (11, keys.as_entire_binding()),
             (14, self.counts.binding()),
+            (16, mix.as_entire_binding()),
         ]);
         let px = u64::from(size.0) * u64::from(size.1);
         let jobs = extra_jobs(gpu, size, samples, self.floor_room_cap, self.traced_water, job_room::cap(px));
@@ -3052,13 +3084,13 @@ impl MeshCore {
     ) {
         let raster = &self.pipes.rasters[&(samples, prep.ccw, prep.sliced)];
         let kinds = |kind: usize| &self.pipes.shades[&(samples > 1, shadows, kind)];
-        let (shade, extra, plan, job) = (kinds(0), kinds(1), kinds(2), kinds(3));
+        let (shade, extra, plan, job, one, mix) = (kinds(0), kinds(1), kinds(2), kinds(3), kinds(SHADE_ONE), kinds(SHADE_MIX));
         // RTX-MESH: the trial's shade passes in place of these, its TLAS in group 3.
         // WARM-KEY: only where they were compiled for this frame's sample count.
         #[cfg(feature = "rtx")]
         let rt = self.rt_shade.as_ref().filter(|_| shadows).and_then(|o| o.pipes[usize::from(samples > 1)].as_ref().map(|p| (p, &o.group)));
         #[cfg(feature = "rtx")]
-        let (shade, extra, plan, job) = rt.map_or((shade, extra, plan, job), |([s, e, p, j], _)| (s, e, p, j));
+        let (shade, extra, plan, job, one, mix) = rt.map_or((shade, extra, plan, job, one, mix), |([s, e, p, j, o, m], _)| (s, e, p, j, o, m));
         self.counts.begin(gpu);
         stamp(encoder, 0);
         {
@@ -3134,12 +3166,20 @@ impl MeshCore {
             }
         }
         stamp(encoder, 1);
+        let mut cap = [0.0; 8];
+        cap[..4].copy_from_slice(&self.shade_cap.immediates(self.recast_probes, self.regroup_samples));
+        // ONE-LIGHT-4: `msCap.cap.w`'s bit 8, the texel anchor (`[light] one_light_anchor`).
+        if self.one_light_texel { cap[3] = f32::from(cap[3] as u8 | 8); }
+        cap[4..6].copy_from_slice(&self.one_light_band);
+        cap[6] = f32::from(u8::from(self.traced_water));
+        cap[7] = f32::from(u8::from(self.split_extra));
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("mesh shade"),
                 timestamp_writes: None,
             });
             pass.set_pipeline(shade);
+            pass.set_immediates(0, bytemuck::cast_slice(&cap));
             pass.set_bind_group(0, world, &[0]);
             pass.set_bind_group(1, cam_group, &[]);
             pass.set_bind_group(2, g.out_group, &[]);
@@ -3148,6 +3188,23 @@ impl MeshCore {
                 pass.set_bind_group(3, group, &[]);
             }
             pass.dispatch_workgroups(size.0.div_ceil(8), size.1.div_ceil(8), 1);
+            // ONE-LIGHT-3: the pixels it marked lit under one light, a pass of their own
+            // (timed with the shade's); none to mark without the one-light band.
+            if self.one_light_band != [0.0; 2] {
+                pass.set_pipeline(one);
+                pass.set_immediates(0, bytemuck::cast_slice(&cap));
+                pass.set_bind_group(0, world, &[0]);
+                pass.set_bind_group(1, cam_group, &[]);
+                pass.set_bind_group(2, g.out_group, &[]);
+                #[cfg(feature = "rtx")]
+                if let Some((_, group)) = rt {
+                    pass.set_bind_group(3, group, &[]);
+                }
+                pass.dispatch_workgroups(size.0.div_ceil(8), size.1.div_ceil(8), 1);
+                // ONE-LIGHT-4: the shadow-edge exchange over every relaxed pixel's neighbours.
+                pass.set_pipeline(mix);
+                pass.dispatch_workgroups(size.0.div_ceil(8), size.1.div_ceil(8), 1);
+            }
         }
         stamp(encoder, 2);
         // FAR-512: the extra pass's shades within the cap planned, then shaded a texel a
@@ -3163,7 +3220,7 @@ impl MeshCore {
                     timestamp_writes: None,
                 });
                 pass.set_pipeline(pipe);
-                pass.set_immediates(0, bytemuck::cast_slice(&self.shade_cap.immediates(self.recast_probes, self.regroup_samples)));
+                pass.set_immediates(0, bytemuck::cast_slice(&cap));
                 pass.set_bind_group(0, world, &[0]);
                 pass.set_bind_group(1, cam_group, &[]);
                 pass.set_bind_group(2, g.extra_group, &[]);
@@ -3176,8 +3233,6 @@ impl MeshCore {
                 // The core's stamps 16 and 17: after the plan, after the jobs.
                 stamp(encoder, if label == "mesh extra plan" { 6 } else { 7 });
             }
-        } else {
-            encoder.clear_buffer(&g.jobs.base, 0, None);
         }
         // WATER-FAR: the floors' entries afresh (the extra pass lends them with the water on).
         encoder.clear_buffer(&g.jobs.floors, 0, Some(16));
@@ -3187,7 +3242,7 @@ impl MeshCore {
                 timestamp_writes: None,
             });
             pass.set_pipeline(extra);
-            pass.set_immediates(0, bytemuck::cast_slice(&self.shade_cap.immediates(self.recast_probes, self.regroup_samples)));
+            pass.set_immediates(0, bytemuck::cast_slice(&cap));
             pass.set_bind_group(0, world, &[0]);
             pass.set_bind_group(1, cam_group, &[]);
             pass.set_bind_group(2, g.extra_group, &[]);
@@ -3402,6 +3457,11 @@ impl MeshCore {
         Ok(prep.draws)
     }
 
+    #[cfg(test)]
+    pub(super) fn test_extra_list(&self) -> &wgpu::Buffer {
+        &self.attached.as_ref().expect("mesh targets for the last frame").list
+    }
+
     /// What the water layer reads of the last frame drawn into the core's targets: the
     /// visibility, the depth buffer and the main texels' keys (WATER-RASTER).
     pub(crate) fn water_inputs(&self) -> Option<water::MeshInputs<'_>> {
@@ -3425,7 +3485,7 @@ impl MeshCore {
         use wgpu::TextureUsages as U;
         let vis = image(gpu, "mesh visibility", size, samples, VIS, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING);
         let depth = image(gpu, "mesh depth buffer", size, samples, DEPTH, U::RENDER_ATTACHMENT);
-        let (list, keys) = self.lists(gpu, size);
+        let (list, keys, mix) = self.lists(gpu, size, samples);
         let ms = usize::from(samples > 1);
         let out_group = group(gpu, "mesh shade outputs", &self.pipes.out_layouts[ms], &[
             (0, wgpu::BindingResource::TextureView(out.centre)),
@@ -3436,6 +3496,7 @@ impl MeshCore {
             (10, list.as_entire_binding()),
             (11, keys.as_entire_binding()),
             (14, self.counts.binding()),
+            (16, mix.as_entire_binding()),
         ]);
         let px = u64::from(size.0) * u64::from(size.1);
         let jobs = extra_jobs(gpu, size, samples, self.floor_room_cap, self.traced_water, self.job_room.for_picture(px, self.job_floor));
@@ -3503,8 +3564,9 @@ impl MeshCore {
         self.job_counts.taken
     }
 
-    /// The extra pass's pixel list and the main texels' keys, for a picture of `size`.
-    fn lists(&self, gpu: &Gpu, size: (u32, u32)) -> (wgpu::Buffer, wgpu::Buffer) {
+    /// The extra pass's pixel list, the main texels' keys and the one-light exchange's inputs
+    /// (ONE-LIGHT-4, [`mix_bytes`]), for a picture of `size` at `samples`.
+    fn lists(&self, gpu: &Gpu, size: (u32, u32), samples: u32) -> (wgpu::Buffer, wgpu::Buffer, wgpu::Buffer) {
         let keys = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("mesh main texels"),
             size: 8 * u64::from(size.0) * u64::from(size.1),
@@ -3513,11 +3575,18 @@ impl MeshCore {
         });
         let list = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("mesh extra list"),
-            size: 16 + 4 * u64::from(size.0) * u64::from(size.1),
+            // ONE-LIGHT-3: each entry, then two words an entry for the blend's shared light.
+            size: 16 + 12 * u64::from(size.0) * u64::from(size.1),
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
-        (list, keys)
+        let mix = gpu.buffer(&wgpu::BufferDescriptor {
+            label: Some("mesh one-light exchange"),
+            size: mix_bytes(size, samples),
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
+        (list, keys, mix)
     }
 
     /// Draw a frame and wait for it: the sRGB picture (RGBA8) and each pass's GPU time.

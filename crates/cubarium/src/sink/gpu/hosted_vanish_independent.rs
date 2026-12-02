@@ -252,7 +252,7 @@ fn with_tree(species: Species) -> impl Fn() -> Layers {
     }
 }
 
-fn opened(name: &str, fine: bool) -> Option<(Hosted, Box<dyn LoopHook>)> {
+fn opened(name: &str, fine: bool) -> Option<(TestHost, Box<dyn LoopHook>)> {
     if crate::sink::gpu::open_device().is_err() {
         eprintln!("skipped: no GPU device");
         return None;
