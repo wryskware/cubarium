@@ -719,7 +719,9 @@ fn smooth(ratio: f32) -> CoreLook {
 /// first (`free_resample`), the plants' supersample as the presenter hands it (1 under the
 /// resolve), the plan, a frame submitted and waited for. The plan's step index rides along.
 fn pass_as(sink: &mut VoxelGpuSink<Offscreen>, flight: &mut FreeFlight<(u32, u32)>, asked: (u32, u32), look: CoreLook) -> (Option<FitStep>, usize, FreeSubmit, Option<Vec<u8>>) {
-    sink.free_resample(flight, free_cam::FitSampling::of(&look)).unwrap();
+    let choice = look.temporal.map_or(free_cam::FitSampling::new(cubarium_voxel::registry::Antialiasing::FourSamples, 1.0),
+        |t| free_cam::FitSampling::new(cubarium_voxel::registry::Antialiasing::Smooth, t.render_ratio));
+    sink.free_resample(flight, choice).unwrap();
     let plants = if look.temporal.is_some() { 1 } else { sink.free_plant_supersample() };
     let gpu = sink.gpu.clone();
     let plan = flight.fit.plan(asked, plants, Instant::now(), |bytes| gpu.room_for(bytes));

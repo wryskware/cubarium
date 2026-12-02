@@ -2636,7 +2636,11 @@ impl Shared {
         st.free_flight.fit.set_schedule(self.cfg.render.fit);
         // RESOLVE-FIT: a change of the antialiasing choice or the render scale starts the fit
         // afresh (the frames in flight let finish first when it had stepped down).
-        if st.sink.free_resample(&mut st.free_flight, free_cam::FitSampling::of(&fs.look))? {
+        let (antialiasing, render_ratio) = {
+            let c = self.controls.lock().unwrap_or_else(|e| e.into_inner());
+            (c.antialiasing, c.render_ratio)
+        };
+        if st.sink.free_resample(&mut st.free_flight, free_cam::FitSampling::new(antialiasing, render_ratio))? {
             st.free_drawn = None;
         }
         let gpu = st.sink.gpu.clone();

@@ -1196,11 +1196,12 @@ pub enum FitNotice {
 /// A new size starts again at step 1, skipping the steps that failed at as many pixels or
 /// fewer within [`FitSchedule::forget_s`]. [`FreeFit::reset`] (the free camera put away)
 /// forgets what failed. RESOLVE-FIT: so does a change of sampling ([`FreeFit::set_sampling`]:
-/// the antialiasing choice or the render scale; or the plants' supersample handed to
-/// [`FreeFit::plan`]): what was learned under one says nothing of the memory another needs,
-/// so the fit starts afresh at full quality for the new one. Under single-sample plants the
-/// two plant steps change nothing ([`FreeFit::pointless`]): a step down passes over them in
-/// one move and a climb back skips them; they are never remembered as failing. Its log lines ([`FreeFit::take_notes`]): the first fault of an
+/// the antialiasing choice or the render scale): what was learned under one says nothing of
+/// the memory another needs, so the fit starts afresh at full quality for the new one. Under
+/// single-sample plants the two plant steps change nothing ([`FreeFit::pointless`]): a step
+/// down passes over them in one move and a climb back skips them; they are never remembered
+/// as failing, and one drawn before the plants became single-sample is the full picture
+/// (step 1). Its log lines ([`FreeFit::take_notes`]): the first fault of an
 /// episode, each step change and each recovery.
 #[derive(Clone, Debug, Default)]
 pub struct FreeFit {
@@ -1235,21 +1236,23 @@ pub struct FreeFit {
     /// RESOLVE-FIT: the plants' supersample last handed to [`FreeFit::plan`] (0 never kept:
     /// it means not known yet).
     plants: Option<u32>,
+    /// RESOLVE-FIT: the step a frame last drew at, while the fit still stands there.
+    drew_at: Option<usize>,
 }
 
-/// RESOLVE-FIT: what of a look sets the free camera's memory per pixel, and so what the fit
-/// learns under: the primary pass (and its samples), the antialiasing, and the resolve's
-/// render scale (`None`: no resolve). [`FitSampling::of`] a look.
+/// RESOLVE-FIT: the viewer's sampling choice the fit learns under: the antialiasing and,
+/// under "Smooth", the render scale (four samples ignore the scale, so a scale changed
+/// meanwhile is no change of what is drawn).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FitSampling {
-    primary: cubarium_gpu::wgpu_backend::render_core::Primary,
-    aa: cubarium_gpu::wgpu_backend::render_core::Antialias,
+    antialiasing: cubarium_voxel::registry::Antialiasing,
     ratio: Option<f32>,
 }
 
 impl FitSampling {
-    pub fn of(look: &CoreLook) -> Self {
-        Self { primary: look.primary, aa: look.aa, ratio: look.temporal.map(|t| t.render_ratio) }
+    pub fn new(antialiasing: cubarium_voxel::registry::Antialiasing, render_ratio: f32) -> Self {
+        let smooth = antialiasing == cubarium_voxel::registry::Antialiasing::Smooth;
+        Self { antialiasing, ratio: smooth.then_some(render_ratio) }
     }
 }
 
@@ -1332,24 +1335,28 @@ impl FreeFit {
     /// asked while the bytes a pixel are unknown).
     pub fn plan(&mut self, asked: (u32, u32), plants_full: u32, now: Instant, room: impl FnOnce(u64) -> bool) -> Option<FitStep> {
         // RESOLVE-FIT: 0 is "not known yet" (no core, or one dropped after a fault): the last
-        // supersample known stands; a known one that changed is a change of sampling.
-        let plants_full = match (plants_full, self.plants) {
-            (0, known) => known.unwrap_or(0),
-            (now_full, Some(was)) if now_full != was => {
-                self.start_afresh("the plants' supersample changed");
-                self.plants = Some(now_full);
-                now_full
-            }
-            (now_full, _) => {
-                self.plants = Some(now_full);
-                now_full
-            }
+        // supersample known stands.
+        let plants_full = if plants_full == 0 {
+            self.plants.unwrap_or(0)
+        } else {
+            self.plants = Some(plants_full);
+            plants_full
         };
         if self.asked != Some(asked) {
             self.asked = Some(asked);
             self.step = 0;
             self.strikes = 0;
             self.attempt = None;
+            self.drew_at = None;
+        }
+        // RESOLVE-FIT: a plant step that drew, its plants since single-sample: it draws the
+        // full picture (the plant steps change nothing now), which has so drawn; no step down.
+        if self.attempt.is_none() && Self::pointless(self.step, plants_full) && self.drew_at == Some(self.step) {
+            self.failed_at[..=self.step].fill(None);
+            self.step = 0;
+            self.drew_at = Some(0);
+            self.since = None;
+            self.backoffs = 0;
         }
         // A step down passes over the pointless plant steps in the same move as the steps
         // known to fail.
@@ -1412,6 +1419,7 @@ impl FreeFit {
         self.strikes = 0;
         self.remember(self.step, px, now);
         self.step = (self.step + 1).min(FIT_NOTHING);
+        self.drew_at = None;
         self.wait_afresh(now);
     }
 
@@ -1429,6 +1437,7 @@ impl FreeFit {
                 self.backoffs = 0;
             }
         }
+        self.drew_at = Some(self.step);
         self.announce(now);
     }
 
@@ -1496,15 +1505,14 @@ impl FreeFit {
         }
     }
 
-    /// RESOLVE-FIT: the sampling the next frames draw with (the antialiasing choice and the
-    /// render scale, [`FitSampling::of`] the look). The first one is only noted; a change
+    /// RESOLVE-FIT: the sampling the next frames draw with (the viewer's antialiasing choice
+    /// and render scale, [`FitSampling::new`]). The first one is only noted; a change
     /// starts the fit afresh ([`Self::start_afresh`]). True when the fit had stepped down,
     /// tried back up or was in an episode: the owner then lets the frames in flight finish
     /// and frees the old targets before the new ones are made, as after a fault.
     pub fn set_sampling(&mut self, sampling: FitSampling) -> bool {
         match self.sampling.replace(sampling) {
             Some(was) if was != sampling => {
-                // The plants' supersample changes with the choice: not a second change.
                 self.plants = None;
                 self.start_afresh("the antialiasing or render scale changed")
             }
@@ -1530,6 +1538,7 @@ impl FreeFit {
         self.bpp = None;
         self.base = None;
         self.episode = None;
+        self.drew_at = None;
         stepped
     }
 
