@@ -1299,6 +1299,7 @@ fn compact_vines() -> bool {
     shade_cost() == "masked_compact" || vine_feedback()
 }
 
+#[cfg(test)]
 pub(super) fn figure_walk() -> bool {
     shade_cost() == "figure_walk"
 }

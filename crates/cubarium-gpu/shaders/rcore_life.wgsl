@@ -33,8 +33,8 @@ fn lifeProject(p: vec3<f32>) -> vec4<f32> {
 }
 
 // The life counter reserves 0–35 for the base plant passes, 36–38 for figures, and
-// 44–71 for plant census and far draws. Only counted entry points and the explicit read study write the figure
-// counters, so ordinary figure draws retain early depth tests.
+// 44–71 for plant census and far draws. Counted draws write the counters.
+// Ordinary one-sample draws use the tail to request next frame’s vine tiles.
 struct FigCount {
     on: u32,
     pad0: u32,

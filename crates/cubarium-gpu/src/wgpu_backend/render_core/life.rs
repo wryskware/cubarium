@@ -63,7 +63,9 @@ pub(super) fn regrouped(plant_pass: bool) -> String {
     let core = if super::super::mesh_core::vine_feedback() {
         core.replace("const RC_VINE_FEEDBACK = false;", "const RC_VINE_FEEDBACK = true;")
     } else { core };
-    let core = if super::super::mesh_core::figure_walk() || super::super::mesh_core::vine_feedback() {
+    // Keep the original benchmark controls on the same raster pipeline. Only
+    // the projected-bounds candidates can discard the fallback and its channel.
+    let core = if !super::super::mesh_core::masked_vines() {
         core.replace("const RC_FIGURE_WALK = false;", "const RC_FIGURE_WALK = true;")
     } else { core };
     if plant_pass {
@@ -74,7 +76,11 @@ pub(super) fn regrouped(plant_pass: bool) -> String {
 }
 
 fn occluder_format() -> wgpu::TextureFormat {
-    if super::super::mesh_core::figure_walk() || super::super::mesh_core::vine_feedback() { wgpu::TextureFormat::Rg32Float } else { wgpu::TextureFormat::R32Float }
+    if super::super::mesh_core::masked_vines() {
+        wgpu::TextureFormat::R32Float
+    } else {
+        wgpu::TextureFormat::Rg32Float
+    }
 }
 
 /// The animals' WGSL: `voxel.wgsl`, `rcore.wgsl` (regrouped), the shared block,

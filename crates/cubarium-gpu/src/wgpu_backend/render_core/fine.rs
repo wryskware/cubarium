@@ -824,6 +824,7 @@ impl FinePass {
         self.appeared.retain(|k, _| keys.contains(k));
         let forgot = std::mem::take(&mut self.forgot);
         let mut b_spheres: Vec<([f32; 3], f32)> = Vec::new();
+        let project_vine_bounds = super::super::mesh_core::masked_vines();
         let mut a_sphere_ends = Vec::new();
         let mut a_spheres: Vec<([f32; 3], f32)> = Vec::new();
         // MODELS-SHADOW: the sun, and each casting layer's entry (one lap: the map's window
@@ -1116,7 +1117,7 @@ impl FinePass {
                                 for &(i, _, _) in in_laps.iter().filter(|l| l.0 < 31) {
                                     let (dx, dz) = lap_shifts[i];
                                     a_spheres.push(([c[0] + dx, c[1], c[2] + dz], r));
-                                    a_sphere_ends.push(a_spheres.len());
+                                    if project_vine_bounds { a_sphere_ends.push(a_spheres.len()); }
                                 }
                             }
                         }
@@ -1139,7 +1140,7 @@ impl FinePass {
                         skin_spheres(ma.centre, ma.radius, axes, base, rows, edge,
                             |c, r| a_spheres.push((c, r)));
                     }
-                    a_sphere_ends.push(a_spheres.len());
+                    if project_vine_bounds { a_sphere_ends.push(a_spheres.len()); }
                 }
             }
             if let Some(&(mb, _, _, _)) = layers.iter().find(|l| l.2) {
