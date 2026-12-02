@@ -101,6 +101,9 @@ struct Args {
     /// Enable fine models for these stills.
     #[arg(long)]
     fine: bool,
+    /// Override the viewer's configured sun shadows (map or traced).
+    #[arg(long)]
+    sun_shadows: Option<cubarium_voxel::registry::SunShadows>,
     /// Compare the standard body-cube sun with the software reference or the per-cube trial.
     #[arg(long, value_enum)]
     figure_sun: Option<live::FigureSunArg>,
@@ -540,6 +543,7 @@ fn main() -> Result<()> {
     let t0 = Instant::now();
     let mut live = Live::open(&config, &root, size, world, flora, fauna, !args.no_warm)?;
     live.host.set_fine_enabled(args.fine);
+    if let Some(choice) = args.sun_shadows { live.host.set_sun_shadows(choice); }
     if let Some(mode) = args.figure_sun {
         mode.apply(&live);
     }

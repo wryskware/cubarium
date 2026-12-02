@@ -137,7 +137,7 @@ fn side(
         let (gpu, renderer) = sink.renderer_parts();
         RenderCore::new(gpu, renderer)?
     };
-    let mut look = free_cam::app_look();
+    let mut look = free_cam::traced_look();
     {
         let (gpu, renderer) = sink.renderer_parts();
         core.sync_meshes(gpu, renderer, sink.cells())?;

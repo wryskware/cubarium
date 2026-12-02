@@ -3,7 +3,7 @@ use anyhow::{Result, bail};
 use cubarium_gpu::wgpu_backend::render_core::{CoreLook, SunPath};
 
 pub fn path(name: &str) -> Result<SunPath> {
-    if name == "today" {
+    if matches!(name, "traced" | "today") {
         return Ok(SunPath::HardwarePlantMarch);
     }
     if let Some(option) = name.strip_prefix("map_all_cached") {

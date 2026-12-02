@@ -206,7 +206,7 @@ fn main() -> Result<()> {
     let (w, h, d) = (p.width, p.height, p.depth);
     let hw = cubarium_gpu::wgpu_backend::ray_queries_allowed() && live.renderer_parts().0.ray_queries();
     note(&mut log, format!("arm {arm}; world {w}x{h}x{d}; picture {}x{}; device {}; hardware sun {hw}; first sky plane in {sky0:.1} s", size.0, size.1, live.renderer_parts().0.name));
-    let mesh = free_cam::app_look();
+    let mesh = free_cam::traced_look();
     let ray = CoreLook { primary: Primary::Ray, ..mesh };
     let mut flight = FreeFlight::<u32>::default();
     // Warm: the core built, the hardware sun compiled and drawn (bounded).

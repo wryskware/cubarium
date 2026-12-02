@@ -145,7 +145,7 @@ fn main() -> Result<()> {
             cloud_cover: if storm { 1.0 } else { 0.0 },
             ..cubarium_gpu::weather::Weather::CLEAR_NOON
         });
-    let mut look: CoreLook = cubarium::sink::gpu::voxel::hosted::free_cam::app_look();
+    let mut look: CoreLook = cubarium::sink::gpu::voxel::hosted::free_cam::traced_look();
     cfg.water.apply(&mut look)?;
     if weather == "today" {
         look.water_screen = None;

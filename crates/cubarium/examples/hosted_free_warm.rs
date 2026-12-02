@@ -11,9 +11,9 @@
 //!     [--free-after 0] [--timeout 240] [--load DIR] [--rtx] [--hold 0]
 //! ```
 //!
-//! `--rtx` opens the app's device as the Godot app does (`wgpu_backend::allow_ray_queries`:
-//! ray queries where the adapter has them; RTX-APP): the free camera marches its sun until the
-//! hardware sun's pipelines are compiled, then traces it (the sink logs when). `--hold S` keeps
+//! The probe selects the traced sun. With `--features rtx` and `--rtx`, it enables ray queries
+//! where the adapter has them: the free camera marches its sun until the hardware pipelines
+//! are ready, then traces it (the sink logs when). `--hold S` keeps
 //! taking free frames S seconds after the first, and prints their count and longest gap.
 //!
 //! `--load` runs a saved state (`cubarium_voxel_sim::saved`) instead of founding a candidate.
@@ -64,6 +64,7 @@ fn main() -> Result<()> {
         fps: 60.0,
         highlight_mix: 0.4,
     })?;
+    hosted.set_sun_shadows(cubarium_voxel::registry::SunShadows::Traced);
     if warm {
         hosted.warm_pipelines();
     }

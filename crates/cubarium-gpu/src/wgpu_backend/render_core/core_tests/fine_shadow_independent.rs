@@ -123,7 +123,7 @@ fn mean_lum(shot: &Shot, ps: &[usize]) -> f32 {
 /// The ray primary and the app's look (the mesh at 4x; its sun the hardware's where the core has
 /// it, the march here, as in every build without the hardware sun handed in).
 fn primaries() -> [(&'static str, CoreLook); 2] {
-    [("ray", CoreLook::default()), ("app mesh", CoreLook::app())]
+    [("ray", CoreLook::default()), ("marched mesh", CoreLook { sun: super::super::SunPath::March, ..CoreLook::app() })]
 }
 
 fn shoot(rig: &Rig, core: &mut RenderCore, scene: &Scene, view: &CoreView, look: CoreLook) -> Shot {

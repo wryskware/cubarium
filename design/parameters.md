@@ -8458,14 +8458,15 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `light.shade_cap_plants_under_px` | 0.0 | 1080p px | [0, inf) | free camera: plant face-texel span at 1080p under which a plant cell shades as one box (scaled by render height / 1080; 0 off) |
 | `light.shade_cap_texels` | 1 | texels | [0, inf) | terrain light budget: 1 shares one light below a target pixel, 3 restores the previous class-aware cap, 0 shades every texel |
 | `light.shade_cap_under_px` | 1.0 | px | [0, inf) | terrain cap threshold (0 off): one light uses target pixels up to 1 px; other budgets scale this from 1080p |
-| `light.one_light_anchor` | "face" | mode (face, texel) | (-inf, inf) | one light: the texel whose light a pixel takes on its most-covered sun-facing face: its central texel (face) or the texel under the pixel's centre (texel) |
 | `light.shadow_drift_texels` | 4.0 | map texels | [0, inf) | maximum projected displacement at world height before starting the next plant map |
 | `light.shadow_ground_mask` | 20 | species bits | [0, inf) | species omitted from cached sun casters (springturf and velvetpad by default) |
-| `light.shadow_hold_tiles` | true | bool | [0, 1] | true keeps a dirty cached plant tile's last depths until repaint. False clears the tile at once and leaves a hole until repaint |
 | `light.shadow_growth_steps` | 4 | steps | [0, inf) | samples of a cell grow interval for cached fractional coverage (minimum one) |
 | `light.shadow_index_pages_per_frame` | 512 | pages | [0, inf) | maximum source pages indexed per frame for a new sun projection (minimum one) |
 | `light.shadow_tile_texels` | 128 | texels | [0, inf) | cached depth tile width, rounded up to a power of two between 16 and half the map |
 | `light.shadow_tiles_per_frame` | 8 | tiles | [0, inf) | per-frame repaint budget for cached plant depths. A returning held tile repaints before it is sampled |
+| `light.one_light_anchor` | "face" | mode (face, texel) | (-inf, inf) | one light: the texel whose light a pixel takes on its most-covered sun-facing face: its central texel (face) or the texel under the pixel's centre (texel) |
+| `light.sun_shadows` | "map" | mode (map, traced) | (-inf, inf) | direct sun: filtered cached shadow map or traced shadows (software march without ray queries) |
+| `light.shadow_hold_tiles` | true | bool | [0, 1] | true keeps a dirty cached plant tile's last depths until repaint. False clears the tile at once and leaves a hole until repaint |
 | `light.figure_sun_per_cube` | false | bool | [0, 1] | free camera: share one direct-sun sample across each animal body cube |
 
 **`water.*`** (thin-water depth fade, both GPU cameras)

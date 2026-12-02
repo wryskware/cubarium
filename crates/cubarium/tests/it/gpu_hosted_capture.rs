@@ -67,6 +67,7 @@ fn the_capture_tools_settled_frame_is_the_apps_picture_at_the_camera_asked() {
     /// Pixels allowed to differ by more than 24 per channel between two settled frames of one
     /// camera: the plants' wind and the water's motion on a small world.
     const SAME_OFF: f64 = 0.05;
+    let _device = cubarium::sink::gpu::GpuShutdownGuard;
     if let Err(e) = cubarium_gpu::Gpu::open_with_cache_dir(None) {
         eprintln!("skipped: no GPU device: {e:#}");
         return;
@@ -121,6 +122,7 @@ fn one_light_live_session_reloads_the_saved_floor_after_replacement() {
     use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, Primary};
     use cubarium_session::{Prepared, SimParams};
 
+    let _device = cubarium::sink::gpu::GpuShutdownGuard;
     let dir = std::env::temp_dir().join(format!("one-light-session-{}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
     let config = dir.join("scene.toml");

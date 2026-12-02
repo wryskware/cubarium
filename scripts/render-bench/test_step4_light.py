@@ -48,6 +48,17 @@ def write_arm(out, arm, frame_ms, passes, before=None, **count_over):
 
 
 class Arms(unittest.TestCase):
+    def test_lit_and_filtered_map_request_their_own_sun(self):
+        with tempfile.TemporaryDirectory() as temp:
+            out = Path(temp)
+            for arm, expected in [('lit', 'traced'), ('map_all_cached_filtered', 'map_all_cached_filtered')]:
+                with self.subTest(arm=arm), mock.patch.object(bench.subprocess, 'run') as run:
+                    run.return_value.returncode = 0
+                    bench.measure(out, arm, out / 'view.toml', out)
+                    argv = run.call_args.args[0]
+                    self.assertEqual(argv.count('--shadow'), 1)
+                    self.assertEqual(argv[argv.index('--shadow') + 1], expected)
+
     def test_config_copies_change_only_the_selected_arms_settings(self):
         base = tomllib.loads((ROOT / 'config/desktop/terrarium-wide.toml').read_text())
         plants = {'plants': {'supersample': 1}}
@@ -112,6 +123,8 @@ class Arms(unittest.TestCase):
                 self.assertIn('--fine', command)
             self.assertEqual(second[second.index('--sun') + 1], 'terrain')
             self.assertNotIn('--sun', third)
+            for command in (first, third):
+                self.assertEqual(command[command.index('--shadow') + 1], 'traced')
             summary = json.loads((out / 'light.json').read_text())
             self.assertEqual(list(summary['arms']), ['no_fine', 'relaxed_no_plant_shade', 'relaxed'])
             self.assertNotIn('lit_minus_arm_ms', summary)
@@ -304,7 +317,9 @@ class FigureWhyArms(unittest.TestCase):
             args = [str(a) for a in cube.args[0]]
             self.assertEqual(args[args.index('--figure-sun') + 1], 'per-cube')
             self.assertIn('--fine', args)
-            self.assertNotIn('--figure-sun', [str(a) for a in lit.args[0]])
+            lit_args = [str(a) for a in lit.args[0]]
+            self.assertNotIn('--figure-sun', lit_args)
+            self.assertEqual(lit_args[lit_args.index('--shadow') + 1], 'traced')
 
     def test_every_figure_probe_is_one_the_binary_knows(self):
         source = (ROOT / 'crates/cubarium-gpu/src/wgpu_backend/render_core/figure_why.rs').read_text()
