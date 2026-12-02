@@ -444,7 +444,12 @@ fn two_stands_sharing_a_root_box_take_their_demand_and_the_core_books_the_sum() 
     // Ample water on any soil: eight tenths of what drained ground offers, full
     // moisture for an upland bloomcrown (package F's scale).
     let mut world = shared_root_world(soil_pore_at(0.8));
-    let mut flora = Flora::new(FloraConfig::default());
+    let mut config = FloraConfig::default();
+    // Two sparse crowns on separate 1 m² columns: 0.2 m² of leaf per foliage unit.
+    config.bloomcrown.specific_leaf_area_m2_per_kg = 2.0;
+    config.bloomcrown.foliage_kg_per_unit = 0.1;
+    config.bloomcrown.alpha = 1.0;
+    let mut flora = Flora::new(config);
     assert!(flora.apply(
         &world,
         Command::Seed {
@@ -474,7 +479,7 @@ fn two_stands_sharing_a_root_box_take_their_demand_and_the_core_books_the_sum() 
     // The demand is read before income and senescence move the foliage, so it is the
     // seeded foliage, alpha times the seeded wood.
     let sc = flora.config().species(Species::Bloomcrown);
-    let want_a = sc.transpiration_m3_per_s * (sc.alpha * 0.1) * a.moisture * cubarium_voxel::DT;
+    let want_a = sc.transpiration_m_per_s * 0.02 * a.moisture * cubarium_voxel::DT;
     // Only to about 1e-9 of itself: the core keeps pore water as a *fraction* of the
     // voxel's capacity, and a withdrawal this small (1e-7 of the cell's stock) is
     // quantized by the ulp of that fraction. The ledger still books exactly what the
@@ -506,7 +511,7 @@ fn two_stands_sharing_a_root_box_take_their_demand_and_the_core_books_the_sum() 
     assert_residuals(&flora, "after one shared drink");
 }
 
-/// Starved: `transpiration_m3_per_s` is 500 here against the placeholder 2e-5, so the
+/// With a deliberately high depth rate the soil is supply limited: the
 /// two stands between them ask for more than the whole strip's drinkable water in one
 /// tick. One withdrawal per voxel, capped by the water above the wilting point, split
 /// proportional to demand; the box is left at the wilting point and not below it.
@@ -517,7 +522,10 @@ fn a_starved_shared_root_box_is_emptied_once_and_split_by_demand() {
         cubarium_voxel::Materials::DEFAULT.wilting_point(Material::Soil),
     ));
     let mut config = FloraConfig::default();
-    config.bloomcrown.transpiration_m3_per_s = 500.0;
+    config.bloomcrown.transpiration_m_per_s = 500.0;
+    config.bloomcrown.specific_leaf_area_m2_per_kg = 2.0;
+    config.bloomcrown.foliage_kg_per_unit = 0.1;
+    config.bloomcrown.alpha = 1.0;
     let mut flora = Flora::new(config);
     assert!(flora.apply(
         &world,

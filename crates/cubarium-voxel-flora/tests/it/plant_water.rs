@@ -201,7 +201,7 @@ fn drinking_never_takes_pore_water_below_the_wilting_point() {
     // Just above the wilting point, with a thirst no box can satisfy: stonecushion wilts
     // only at zero available water, so it keeps drinking all the way down.
     let mut config = FloraConfig::default();
-    config.stonecushion.transpiration_m3_per_s = 1.0e3;
+    config.stonecushion.transpiration_m_per_s = 1.0e3;
     let mut world = plain(7, soil_pore_at(0.05));
     let mut flora = Flora::new(config);
     let wood = flora.config().species(Species::Stonecushion).wood_max;

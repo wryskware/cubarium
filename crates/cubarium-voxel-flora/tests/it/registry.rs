@@ -65,7 +65,7 @@ fn the_old_flora_validator_refusals_still_refuse() {
         "nutrient_half",
         "nutrient_draw_max",
         "light_half",
-        "transpiration_m3_per_s",
+        "transpiration_m_per_s",
         "stress_rate_per_s",
         "relax_rate_per_s",
         "drown_depth_m",

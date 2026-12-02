@@ -49,7 +49,7 @@ fn noon_plain() -> World {
 fn flora_config() -> FloraConfig {
     let mut c = FloraConfig::default();
     let b = &mut c.bloomcrown;
-    b.transpiration_m3_per_s = 0.0;
+    b.transpiration_m_per_s = 0.0;
     b.propagule_rate = 0.0;
     b.fruit_per_s = 1e-2;
     b.fruit_cap = CAP;
