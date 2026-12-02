@@ -372,6 +372,13 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   Same day, on the four-scenario test set (meeting the first dry season unprepared, felling too
   many trees, killing off the Veilhounds, and hunting out the grazers): "your four suggestions
   sound like a good set."
+  Same day, on biological year length and progressive dry/wet cycles: "well yeah bio year should
+  at least be visible to players after a few sessions. 12h might even be a bit long for that
+  assuming like veilhounds have a litter once a year at most. dry seasons should get longer and
+  wet seasons shorter as we progress." So: the biological year should be shorter than 12 real
+  hours (e.g. roughly 6–8 h at 1× so annual events like a Veilhound litter are visible within a
+  few sittings), and the Core dry/wet cycle is a progressive escalating schedule (longer dry
+  seasons, shorter wet seasons over time) — separate from the fixed biological year.
 - **Colony agriculture, domesticated grazers, pests, and invasive species** (2026-12-02, a leaning
   while sizing colony pacing and scenarios, not yet fleshed out or built): "i was also just
   thinking though colonists should have to set up agriculture so maybe thats part of having enough
