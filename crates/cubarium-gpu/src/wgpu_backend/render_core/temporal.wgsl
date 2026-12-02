@@ -4,7 +4,7 @@
 // history taps (facts, and colour where the facts hold); water while the life clock runs also
 // reads its eight neighbours' colour. Writes the resolved colour and the pixel's facts.
 //
-// Facts (rg32uint): x holds half-float sample depth and a 16-bit surface key (MIXED for
+// Facts (rg32uint): x holds half-float sample depth and a surface key and flags (MIXED for
 // a stationary footprint spanning surfaces); y holds the frames of history n (0: none,
 // never read as history) | the square-root luma envelope's low code << 8 | high code << 20.
 // Upsampling uses four bytes instead: n, accumulated kernel mass in sixteenths, low/high luma.
@@ -34,7 +34,7 @@ struct Params {
 @group(0) @binding(9) var coverage: texture_2d<f32>;
 @group(0) @binding(8) var linear: sampler;
 
-// Lanes: pixels, history fact taps, neighbour surface reads, neighbour colour reads (live
+// Lanes: pixels, history fact taps, figure coverage reads, neighbour colour reads (live
 // water), history colour taps, pixels started cold although history existed.
 struct Counts { on: u32, pad0: u32, pad1: u32, pad2: u32, lanes: array<atomic<u32>, 6> }
 @group(0) @binding(7) var<storage, read_write> counts: Counts;
@@ -142,6 +142,7 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
     let key = surfaceKey(s);
     var storedKey = key;
     var lum = vec2i(code, code);
+    var calibrated = false;
     if (!animal && u.flags.z != 0.0) {
         // Where this pixel's surface was: itself on an unchanged camera, else by depth.
         var was = vec2f(p);
@@ -188,11 +189,12 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
                     let tn = m.y & 255u;
                     let oldKey = (m.x >> 16u) & 32767u;
                     let oldAnimal = (m.x >> 31u) != 0u;
-                    let oldDepth = unpack2x16float(m.x).x;
+                    let oldDepth = unpack2x16float(m.x & 32767u).x;
                     let matches = oldKey == key && (kind == 1u || abs(oldDepth - z*k) <= u.blend.w*z*k || sky);
                     // A stationary mixed edge can integrate all its jitter phases.
                     // It cannot lend its mixture to either surface during reprojection.
                     if (tn != 0u && !(lifeMoves && oldAnimal) && (still || matches)) {
+                        calibrated = still && (m.x & 32768u) != 0u;
                         tally(4u, 1u);
                         let h = textureLoad(history, at, 0);
                         sum += w * h;
@@ -239,9 +241,10 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
                 // A partly rejected footprint trusts history by the share that held.
                 a = 1.0 - (1.0 - a) * weight;
                 // Still and settled: a sample outside the pixel's own jitter envelope changed.
-                let slack = i32(u.origin.w * 4095.0);
-                let settled = still && !live && min(hn, u.oldForward.w) >= period;
-                let changed = settled && (code < l.x - slack || code > l.y + slack);
+                let slack = max(1, i32(u.origin.w * f32(code)));
+                // Learn a complete repeating cycle (the first cold sample was centred).
+                calibrated = still && !live && (calibrated || min(hn, u.oldForward.w) > period);
+                let changed = calibrated && (code < l.x - slack || code > l.y + slack);
                 if (water && live) {
                     var cl = cur.rgb;
                     var ch = cur.rgb;
@@ -261,15 +264,17 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
                     // Only the mass that survived the moving/live blend carries into a stop.
                     mass = confidence / max(a, 1e-6);
                 }
-                if (!changed) {
+                if (changed) {
+                    // Keep the learned within-pixel variation while the illumination changes.
+                    // Relearning it from a moving stripe would turn its travel into permanent slack.
+                    let shift = code - lumaCode(hist.rgb);
+                    lum = clamp(l + vec2i(shift), vec2i(0), vec2i(4095));
+                } else {
                     result = mix(hist, cur, a);
                     n = min(u32(hn + 0.5) + 1u, 255u);
                     if (mixed) { storedKey = MIXED; }
                     if (still) {
-                        // Settled, the envelope follows the mean's slow drift (the day's light);
-                        // while a cycle comes in it is the samples' own range.
-                        let moved = select(0, lumaCode(result.rgb) - lumaCode(hist.rgb), hn >= period);
-                        lum = vec2i(min(code, clamp(l.x + moved, 0, 4095)), max(code, clamp(l.y + moved, 0, 4095)));
+                        lum = select(vec2i(min(code, l.x), max(code, l.y)), l, calibrated);
                     }
                 }
             }
@@ -283,5 +288,5 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
         let m = u32(clamp(round(16.0 * select(mass, confidence, n <= 1u)), 1.0, 255.0));
         packed = n | (m << 8u) | ((u32(lum.x) >> 4u) << 16u) | ((u32(lum.y) >> 4u) << 24u);
     }
-    textureStore(outFacts, p, vec4u((pack2x16float(vec2f(z, 0.0)) | (storedKey << 16u) | (u32(touched) << 31u)), packed, 0u, 0u));
+    textureStore(outFacts, p, vec4u((pack2x16float(vec2f(z, 0.0)) | (u32(calibrated) << 15u) | (storedKey << 16u) | (u32(touched) << 31u)), packed, 0u, 0u));
 }

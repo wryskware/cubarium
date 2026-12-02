@@ -39,8 +39,7 @@ pub struct Settings {
     pub live_frames: f32,
     /// Relative view-depth slack of the depth test.
     pub depth_tolerance: f32,
-    /// On a still camera, how far (square-root luma, 0..1) a sample may leave its pixel's
-    /// jitter envelope before the pixel restarts.
+    /// Relative square-root luma slack beyond a stationary pixel's learned jitter range.
     pub change: f32,
     /// A history tap magnified past this (its footprint over the pixel's) is dropped.
     pub zoom_limit: f32,
@@ -226,7 +225,7 @@ impl Resolve {
                 && distance <= s.cut_distance.powi(2) && cosine >= s.cut_angle.to_radians().cos()
         });
         let still = previous.is_some_and(|(p, _, _)| p.rays == view.rays && p.view_proj == view.view_proj);
-        self.still = if still { self.still.saturating_add(1) } else { 0 };
+        self.still = if still && !self.scene_changed { self.still.saturating_add(1) } else { 0 };
         let scene = scene_size(f.size, s.render_ratio);
         let period = s.phases();
         let j = if previous.is_none() { self.phase = 0; [0.; 2] } else {

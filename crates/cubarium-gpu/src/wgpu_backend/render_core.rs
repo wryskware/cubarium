@@ -549,7 +549,7 @@ impl CoreTimes {
 /// `RenderCore::set_plant_hardware_sun`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct WorkCounts {
-    /// TAA-2's resolve: pixels, history fact taps, neighbour surface reads, neighbour colour
+    /// TAA-2's resolve: pixels, history fact taps, figure coverage reads, neighbour colour
     /// reads (live water), history colour taps, and pixels started cold although history
     /// existed (`render_core/temporal.wgsl`).
     pub temporal_reads: [u32; 6],
