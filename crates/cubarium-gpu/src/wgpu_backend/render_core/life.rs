@@ -863,6 +863,8 @@ pub(super) const PLANT_VERTICES_SLOT: usize = 35;
 /// FIGURE-WHY: the first of the animals' counter slots (`rcore_figure.wgsl`'s `FIG_N_FRAGS`,
 /// then `FIG_N_SUNS` and `FIG_N_CUBE_SUNS`), between the base plant counters and census.
 pub(super) const FIGURE_FRAGS_SLOT: usize = 36;
+/// First of the twelve cell census slots, followed by the far draw and fragment census.
+pub(super) const PLANT_CELL_CENSUS_SLOT: usize = 44;
 
 /// FAR-512: voxels past a figure tile's sphere its cells may still be drawn (the pose's settle
 /// and breath, a rigged part's bones), when a lap's draws are culled.
@@ -876,8 +878,9 @@ pub struct LifeDraws {
     pub plant_cells: u32,
     pub plant_laps: u32,
     pub plant_instances: u64,
-    /// PLANT-WHY: the visibility pass's draws (one an indirect draw a lap under `FEED_LIFE`)
-    /// and the vertices they ask for (instances times each instance's vertices).
+    /// PLANT-WHY: the visibility pass's draws (one indirect cell draw per lap under
+    /// `FEED_LIFE`, plus a far draw when active). Vertex references count the cells, with
+    /// actual vertex invocations measured by the visibility statistics.
     pub plant_draws: u32,
     pub plant_vertices: u64,
     /// The animals: laps, draws and instances (figure parts) drawn in all.

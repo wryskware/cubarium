@@ -108,8 +108,9 @@ struct Args {
     /// Count four fixed quarter turns of the benchmark orbit on one paused feed.
     #[arg(long)]
     plant_orbit_count: bool,
-    /// FAR-COVER-2: the orbit count's arms (and the far capture's): `cells`, `indexed`,
-    /// `far<PX>` with `-indexed`, `-fill`, `-band<B>` (e.g. `far2-indexed`, `far1.5-band0`).
+    /// Arms for the orbit count or far capture. In the count, `cells` uses non-indexed
+    /// quads, `indexed` uses indexed quads, and `far<PX>` accepts `-indexed`, `-fill`
+    /// and `-band<B>`. The capture uses the same quad mode for every arm.
     #[arg(long, value_delimiter = ',', default_value = "cells,indexed")]
     orbit_arms: Vec<String>,
     /// FAR-COVER-2: the far level of the plant cells at this handover (render pixels of a

@@ -23,6 +23,7 @@ whether a counted frame just before the timed window traced its sun in hardware
     python3 step4-light-world5.py reduce OUT  # OUT/*.log -> OUT/light.json (no GPU)
 
 Run and reduce accept `--arms a,b,c` or `STEP4_LIGHT_ARMS`. The four arms above are the default.
+Arms use indexed plant quads by default. Names containing `_non_indexed` select the old draw.
 
 PLANT-WHY: the `pw_*` arms are probes of what bounds the plant passes (`ARM_ENV`, read by the
 binary from `CUBARIUM_PLANT_WHY`; `render_core::plant_why` says what each changes). `run
@@ -411,7 +412,8 @@ def arguments(argv):
     parser.add_argument("--rounds", type=int, default=0, help="run: interleaved rounds of the arms into "
                         "OUT/roundN (each reversed from the last), then OUT/rounds.json; 0: one pass into OUT")
     parser.add_argument("--arms", type=arm_names, default=os.environ.get("STEP4_LIGHT_ARMS") or DEFAULT_ARMS,
-                        help=f"comma-separated arms for run and reduce (default: {','.join(DEFAULT_ARMS)})")
+                        help=f"comma-separated arms for run and reduce (default: {','.join(DEFAULT_ARMS)}); "
+                             "arms with _non_indexed disable the default indexed plant quads")
     return parser.parse_args(argv)
 
 

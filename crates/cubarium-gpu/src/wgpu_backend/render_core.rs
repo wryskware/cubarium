@@ -2375,7 +2375,7 @@ impl RenderCore {
             one_light_blend: m[20],
             one_light_mixed: m[21],
             plant_frags: p[0],
-            plant_census_cells: p[44..56].try_into().unwrap(),
+            plant_census_cells: p[life::PLANT_CELL_CENSUS_SLOT..56].try_into().unwrap(),
             plant_census_fragments: p[60..72].try_into().unwrap(),
             plant_certified_fragments: p[56],
             plant_statistics: plant_stats.as_ref().map(|s| [s.vertices, s.primitives_in, s.primitives_out, s.fragments]),

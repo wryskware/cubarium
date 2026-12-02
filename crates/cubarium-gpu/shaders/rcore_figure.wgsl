@@ -34,11 +34,9 @@ struct Pal {
 @group(3) @binding(19) var<storage, read> figCubeJobs: array<vec4<u32>>;
 override FIG_CACHED_SUN: bool = false;
 
-// The life counter's slots 0..35 belong to plants (`rcore_plant.wgsl`'s `PL_N_*`, its counting
-// build's and its depth-write sum's, the lap copies) and 36..47 to the animals. FIGURE-WHY
-// (2026-12-01): the animals' counters sat in slots 8..10 under the plants' own, so each read
-// the other's sum. Only the counted entry point writes storage, so normal rendering retains
-// its early depth tests.
+// The life counter reserves 0–35 for the base plant passes, 36–38 for figures, and
+// 44–71 for plant census and far draws. Only counted entry points write the figure
+// counters, so ordinary figure draws retain early depth tests.
 struct FigCount {
     on: u32,
     pad0: u32,
