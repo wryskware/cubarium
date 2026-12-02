@@ -452,6 +452,14 @@ impl WorldRenderer {
         }
     }
 
+    /// Wheel zoom toward the ground seen at the middle of the picture.
+    #[func]
+    fn free_wheel_zoom(&self, factor: f64) {
+        if let Some(h) = &self.hosted {
+            h.free_wheel_zoom(factor as f32);
+        }
+    }
+
     /// CAM: a pan drag is pressed at picture point `at` (pixels): the surface under it (sky:
     /// the focus's level) is held under the cursor while it drags ([`Self::free_pan_to`]).
     #[func]
