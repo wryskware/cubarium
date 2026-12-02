@@ -1,8 +1,8 @@
 // TAA-2: the development temporal resolve (`render_core/temporal.rs` says what history trusts
-// and why). One thread a pixel, before the atmosphere. Reads: the world's jittered colour and
-// surface at the pixel and at most four
-// history taps (facts, and colour where the facts hold); water while the life clock runs also
-// reads its eight neighbours' colour. Writes the resolved colour and the pixel's facts.
+// and why). One thread per output pixel before atmosphere. Read the jittered colour, surface
+// and active coverage textures. Each of four reprojected taps reads facts, then colour if
+// accepted. The optional Catmull-Rom filter adds five bilinear reads. Only running water
+// reads its eight neighbours' colours. Write the resolved colour and the pixel's facts.
 //
 // Facts (rg32uint): x holds half-float sample depth and a surface key and flags (MIXED for
 // a stationary footprint spanning surfaces); y holds the frames of history n (0: none,
