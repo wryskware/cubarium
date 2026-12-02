@@ -115,6 +115,14 @@ struct Args {
     /// Capture the single-sample path with the configured temporal resolve.
     #[arg(long)]
     taa: bool,
+    /// Record the wall at rest while enabling detail from an empty cache (seconds).
+    #[arg(long, default_value_t = 0.)]
+    vine_fill: f64,
+    /// Start a shower and advance the save before freezing the still pair.
+    #[arg(long)]
+    shower_still: bool,
+    #[arg(long)]
+    indexed_plant_quads: bool,
     /// Advance the world during the orbit.
     #[arg(long)]
     orbit_live: bool,
@@ -563,6 +571,7 @@ fn main() -> Result<()> {
     if let Some(v) = &args.vine_fine { live.host.set_vine_fine(v == "on"); }
     if let Some(choice) = args.sun_shadows { live.host.set_sun_shadows(choice); }
     if args.taa { live.host.free_enable_temporal(); }
+    if args.indexed_plant_quads { live.host.free_edit_look(|look| look.indexed_plant_quads = true); }
     if let Some(mode) = args.figure_sun {
         mode.apply(&live);
     }
@@ -573,6 +582,10 @@ fn main() -> Result<()> {
     let frames = live.run_for(args.settle)?;
     eprintln!("hosted_capture: {frames} settle frames; generation {}", live.generation);
     ensure!(live.generation > 0, "no free frame of the world in the settle time");
+    if args.shower_still {
+        live.session.console("weather shower");
+        live.pause_at(Some(at + 40), Duration::from_secs(30))?;
+    }
     let mut shown = BTreeMap::new();
     if args.start {
         let f = live.settled(Duration::from_millis(800), Duration::from_millis(500), Duration::from_secs(8))?;
@@ -622,6 +635,7 @@ fn main() -> Result<()> {
                 };
                 let rgba = render(core)?;
                 let n = core.work_counts(gpu)?;
+                let tones = core.submitted_vine_cells();
                 let visible = core.visible_vine_pixels(gpu,r,&view,look,size)?;
                 let cached = matches!(look.sun, SunPath::Cached { .. });
                 if let Some(sun) = args.sun_shadows {
@@ -635,7 +649,7 @@ fn main() -> Result<()> {
                 let stats = json!({"frames_to_ready":counts.first_ready_frame, "counts":counts,
                     "plain_pixels":n.vine_pixels, "fine_pixels":n.fine_vine_pixels,
                     "visible_fine_pick_pixels":visible, "sun":format!("{:?}",look.sun),
-                    "sun_direction":r.sun_direction(),"primary":format!("{:?}",look.primary),"temporal":look.temporal.is_some()});
+                    "submitted_exposed_cells_by_level_and_tone":tones,"indexed_plant_quads":look.indexed_plant_quads,"sun_direction":r.sun_direction(),"primary":format!("{:?}",look.primary),"temporal":look.temporal.is_some()});
                 let reference = if detail {
                     core.set_vine_draws(gpu,Vec::new());
                     let plain = render(core)?;
@@ -660,6 +674,26 @@ fn main() -> Result<()> {
         shown.insert(name.clone(), json!({"vine":vine,"asked": format!("{cam:?}"), "shown": format!("{:?}", live.host.free_shown_camera()), "tick": f.tick, "generation": f.generation}));
     }
     let mut clips = BTreeMap::new();
+    if args.vine_fill > 0. {
+        let cam = chosen[&args.orbit_camera].camera(size);
+        live.host.set_vine_fine(false);
+        live.aim(&cam)?;
+        live.settled(Duration::from_millis(800), Duration::from_millis(500), Duration::from_secs(8))?;
+        ensure!(live.host.vine_counts().is_some_and(|(n,_)| n == 0), "cache did not clear");
+        let before = live.clock().map(|c| c.tick);
+        live.session.console("speed 1");
+        live.session.console("p off");
+        let mut started = false;
+        let drawn = record(&mut live, &out.join("fill"), args.vine_fill, args.fps, |l,_| {
+            if !started {
+                l.host.set_vine_fine(args.vine_fine.as_deref() == Some("on"));
+                started = true;
+            }
+        })?;
+        live.session.console("p on");
+        clips.insert("fill".into(), json!({"frames_drawn":drawn, "ticks":[before,live.clock().map(|c|c.tick)],
+            "counts":live.host.vine_counts()}));
+    }
     if args.orbit > 0.0 {
         let cam = chosen[&args.orbit_camera].camera(size);
         live.aim(&cam)?;
