@@ -23,6 +23,11 @@ class RendererStub:
 	var resets := 0
 	var begins: Array[Vector2] = []
 	var ends := 0
+	## CAM: a pan drag's press and the cursor's picture points; `pan_px` is the cursor's way
+	## from the press (what the renderer holds the point pressed on across).
+	var pan_presses: Array[Vector2] = []
+	var pan_tos: Array[Vector2] = []
+	var pan_ends := 0
 	func set_camera(_zoom: float, _center: Vector2, _screen: Vector2i) -> void:
 		pass
 	func take_frame():
@@ -60,6 +65,16 @@ class RendererStub:
 	func free_pan_pixels(d: Vector2) -> void:
 		calls.append("pan_px")
 		pan_px += d
+	func free_pan_begin(at: Vector2) -> void:
+		calls.append("pan_begin")
+		pan_presses.append(at)
+	func free_pan_to(at: Vector2) -> void:
+		calls.append("pan_to")
+		pan_tos.append(at)
+		pan_px = at - pan_presses.back()
+	func free_pan_end() -> void:
+		calls.append("pan_end")
+		pan_ends += 1
 	func free_pan_views(r: float, f: float) -> void:
 		calls.append("pan_views")
 		pan_views += Vector2(r, f)
@@ -81,6 +96,9 @@ class RendererStub:
 		pan_views = Vector2.ZERO
 		begins.clear()
 		ends = 0
+		pan_presses.clear()
+		pan_tos.clear()
+		pan_ends = 0
 
 
 func check(ok: bool, message: String) -> void:
@@ -182,15 +200,19 @@ func run() -> void:
 	keys_move(view, r, [KEY_W, KEY_Q], [0.1], false)
 	check(r.calls.is_empty(), "with the free camera off, wheel, drag and keys call nothing on it (%s)" % [r.calls])
 
-	# --- V toggles, Home reframes ---
+	# --- the view turns it on and off (no key: CAM, V is gone), Home reframes ---
 	press_key(view, KEY_V)
-	check(r.free and view.free_camera, "V turns the free camera on")
+	check(not r.free and not view.free_camera and r.calls.is_empty(), "V does not turn the free camera on (%s)" % [r.calls])
+	view.set_free_camera(true)
+	check(r.free and view.free_camera, "set_free_camera turns the free camera on")
 	check(r.size == Vector2i(800, 600), "at the view's size (%s)" % r.size)
 	press_key(view, KEY_HOME)
 	check(r.resets == 1, "Home frames it from today's view again")
 	press_key(view, KEY_V)
-	check(not r.free and not view.free_camera, "V again turns it off")
-	press_key(view, KEY_V)
+	check(r.free and view.free_camera, "V does not turn it off")
+	view.set_free_camera(false)
+	check(not r.free and not view.free_camera, "set_free_camera(false) turns it off")
+	view.set_free_camera(true)
 	check(r.free, "and on again")
 
 	# --- the wheel ---
@@ -260,6 +282,9 @@ func run() -> void:
 	r.clear()
 	drag(view, MOUSE_BUTTON_LEFT, Vector2(400, 300), [Vector2(3, 0), Vector2(9, -4), Vector2(-2, 6)])
 	check(near(r.pan_px, Vector2(10, 2)), "a left drag pans by the whole drag, the first slop included (%s)" % r.pan_px)
+	check(r.pan_presses == [Vector2(400, 300)] and r.pan_tos == [Vector2(412, 296), Vector2(410, 302)] and r.pan_ends == 1,
+		"CAM: the drag holds its press point and sends the cursor's picture points past the slop, then lets go once (%s, %s, %d)" % [r.pan_presses, r.pan_tos, r.pan_ends])
+	check(not r.calls.has("pan_px"), "CAM: no drag moves by pixels where the renderer holds the press point")
 	check(clicks[0] == 0 and r.orbit == Vector2.ZERO, "a drag is not a click and does not orbit")
 	r.clear()
 	drag(view, MOUSE_BUTTON_LEFT, Vector2(400, 300), [Vector2(2, 1), Vector2(1, 1)])
