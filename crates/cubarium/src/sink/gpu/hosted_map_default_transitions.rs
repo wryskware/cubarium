@@ -400,3 +400,7 @@ fn warmed_host_creates_no_pipelines_on_frame_boundaries() {
     }
     assert!(changes.is_empty(), "on-frame (render, compute, shader module) changes: {changes:?}");
 }
+
+/// RESOLVE-TESTS: the independent pass over the sampling choices and the fit.
+#[path = "hosted_resolve_default_independent.rs"]
+mod resolve_default_independent;
