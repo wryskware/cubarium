@@ -351,6 +351,9 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   colony. we basically need a few milestones like that in this game." The clock decision and the
   ecology refactor that depends on it (Stage C of the 2026-12-02 audit) wait on this. The
   scenarios and the sitting time are not chosen yet.
+  Same day, asking for other colony sims' milestones to compare: "afaic, both day and year clocks
+  are variables we're deciding. we could have much faster days like timberborne." So the 2-hour
+  game day is open too, not only the year.
 - **Nursing, pup-feeding and healing at what an animal can earn, from real biology** (2026-11-02, on the Food
   Book finding that all three run 4–124× above the giver's surplus and stop only at a reserve floor, or at empty
   for healing): "yeah we can do option 2 i guess. we should try to match more realistic numbers from biology."
