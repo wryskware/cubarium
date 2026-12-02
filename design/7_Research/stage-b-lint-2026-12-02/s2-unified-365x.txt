@@ -78,11 +78,11 @@
   littershredder  litterfall/d                   383.9    0.085     902.3    4511.5        -        -
   capgnawer       glowcap cap NPP/d               14.3    0.113      25.3     126.4        -        -
   seedporter      fruit/d                        248.4    1.171      42.4     212.1        -        -
-  lanternjaw      small+calf prey (~10% TE)       21.5    0.284      15.2      75.9        -        -
+  lanternjaw      small+calf (TE 5.3%)             7.4    0.284       5.2      26.0        -        -
   frondgrazer     low browse NPP/d              2236.4   12.408      36.0     180.2        -        -
-  veilhound       herbivore prey (~10% TE)        84.6    9.008       1.9       9.4        -        -
+  veilhound       herbivore prey (TE 2.1%)        18.0    9.008       0.4       2.0        -        -
   loftstrider     all browse NPP/d              4229.1   51.136      16.5      82.7        -        -
-  colonist        prey+fruit/d                   333.0    7.019       9.5      47.4        -        -
+  colonist        prey+fruit/d                   266.4    7.019       7.6      38.0        -        -
 
 ## 1.7 Feeding & Search/Travel Time Budget at 1x Movement
   Lineage         food         m/s  eat_m  eat%f srch_m  srch%   tot%  gut%d f_wlk_m  walk_m w/0.5W kills_note

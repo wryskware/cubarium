@@ -6,12 +6,13 @@
 //!   eco_lint [config=FILE] [save=DIR] [set=PATH=VALUE ...] [json]
 //!   eco_lint provenance=FILE [compare=FILE2]
 //!   eco_lint blueprint [baseline=FILE] [p1=F] [p2=F] [p3=F] [out=DIR]
+//!   eco_lint pacing [baseline=FILE] [out=DIR]
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use cubarium_voxel_sim::params::Params;
-use cubarium_webmodel::blueprint::{self, BlueprintSetting};
+use cubarium_webmodel::blueprint::{self, BlueprintSetting, PacingSetting};
 use cubarium_webmodel::fauna::config;
 use cubarium_webmodel::lint::{
     self, OverrideKind, audit_params, audit_resolved, display_founder, format_text, load_save,
@@ -22,13 +23,17 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "-h" || a == "--help") {
         eprintln!(
-            "Usage:\n  eco_lint [config=FILE] [save=DIR] [set=PATH=VALUE ...] [json]\n  eco_lint provenance=FILE [compare=FILE2]\n  eco_lint blueprint [baseline=FILE] [p1=F] [p2=F] [p3=F] [out=DIR]"
+            "Usage:\n  eco_lint [config=FILE] [save=DIR] [set=PATH=VALUE ...] [json]\n  eco_lint provenance=FILE [compare=FILE2]\n  eco_lint blueprint [baseline=FILE] [p1=F] [p2=F] [p3=F] [out=DIR]\n  eco_lint pacing [baseline=FILE] [out=DIR]"
         );
         return;
     }
 
     if args.iter().any(|a| a == "blueprint") {
         run_blueprint(&args);
+        return;
+    }
+    if args.iter().any(|a| a == "pacing") {
+        run_pacing(&args);
         return;
     }
 
@@ -90,18 +95,21 @@ fn die(msg: &str) -> ! {
     std::process::exit(1);
 }
 
-fn run_blueprint(args: &[String]) {
-    let base_params = if let Some(path) = arg(args, "baseline=") {
-        config::load(&PathBuf::from(&path), &[]).unwrap_or_else(|e| die(&e))
+fn load_baseline_512(args: &[String]) -> (Params, cubarium_webmodel::lint::AuditReport, Vec<(String, f64)>) {
+    let (base_params, base_label) = if let Some(path) = arg(args, "baseline=") {
+        (
+            config::load(&PathBuf::from(&path), &[]).unwrap_or_else(|e| die(&e)),
+            format!("{path} (512x512)"),
+        )
     } else {
-        Params::defaults()
+        (Params::defaults(), "code defaults (512x512)".to_string())
     };
     let mut base_512 = base_params.clone();
     base_512.world.width = 512;
     base_512.world.height = 256;
     base_512.world.depth = 512;
     base_512.world.voxel_m = 0.125;
-    let today = audit_params(&base_512, "Today baseline (512x512)");
+    let today = audit_params(&base_512, base_label);
     let today_bites: Vec<(String, f64)> = lint::body_founders()
         .into_iter()
         .map(|f| {
@@ -111,6 +119,11 @@ fn run_blueprint(args: &[String]) {
             )
         })
         .collect();
+    (base_params, today, today_bites)
+}
+
+fn run_blueprint(args: &[String]) {
+    let (_base_params, today, today_bites) = load_baseline_512(args);
 
     let parse_p = |prefix: &str, s: BlueprintSetting| {
         arg(args, prefix)
@@ -144,6 +157,44 @@ fn run_blueprint(args: &[String]) {
     } else {
         println!("\n{}", format_text(&r1));
         println!("\n{}", format_text(&r2));
+        println!("\n{}", format_text(&r3));
+    }
+}
+
+fn run_pacing(args: &[String]) {
+    let (_base_params, today, today_bites) = load_baseline_512(args);
+    let r2 = blueprint::audit_pacing(
+        PacingSetting::Pure120x,
+        PacingSetting::Pure120x.default_p_world(),
+    );
+    let r1 = blueprint::audit_pacing(
+        PacingSetting::Balanced360x,
+        PacingSetting::Balanced360x.default_p_world(),
+    );
+    let r3 = blueprint::audit_pacing(
+        PacingSetting::FastSitting720x,
+        PacingSetting::FastSitting720x.default_p_world(),
+    );
+    let cmp = blueprint::render_pacing_comparison(&today, &r2, &r1, &r3, &today_bites);
+    print!("{cmp}");
+
+    if let Some(out_dir) = arg(args, "out=") {
+        let dir = PathBuf::from(&out_dir);
+        std::fs::create_dir_all(&dir)
+            .unwrap_or_else(|e| die(&format!("mkdir {}: {e}", dir.display())));
+        let write = |name: &str, content: &str| {
+            let p = dir.join(name);
+            std::fs::write(&p, content)
+                .unwrap_or_else(|e| die(&format!("write {}: {e}", p.display())));
+        };
+        write("pacing-comparison.txt", &cmp);
+        write("p2-pure-120x.txt", &format_text(&r2));
+        write("p1-balanced-360x.txt", &format_text(&r1));
+        write("p3-fast-sitting-720x.txt", &format_text(&r3));
+        eprintln!("Wrote 12-minute pacing reports to {}", dir.display());
+    } else {
+        println!("\n{}", format_text(&r2));
+        println!("\n{}", format_text(&r1));
         println!("\n{}", format_text(&r3));
     }
 }

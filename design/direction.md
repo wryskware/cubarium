@@ -369,6 +369,21 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   looks like." So the working number is a 12-minute day (a leaning, to adjust later; nights are
   meant to be worth watching), the first dry season 5 to 10 days in. Not built: today's clocks
   stand until the ecology is re-worked against these.
+  Same day, on the four-scenario test set (meeting the first dry season unprepared, felling too
+  many trees, killing off the Veilhounds, and hunting out the grazers): "your four suggestions
+  sound like a good set."
+- **Colony agriculture, domesticated grazers, pests, and invasive species** (2026-12-02, a leaning
+  while sizing colony pacing and scenarios, not yet fleshed out or built): "i was also just
+  thinking though colonists should have to set up agriculture so maybe thats part of having enough
+  food. maybe its not so much an early gate thing but like their crops have to survive a dry season
+  too and also not get eaten by pests (we dont really have any pests yet though). guess i havent
+  fully fleshed it out but theres defintiely something there, whether or not we use it for this
+  pass. agriculture needs to be super important for the colony. crops as well as domesticated
+  grazers (potentially others). and potentially introduced invasive species!" So: agriculture (crops
+  that must survive dry seasons and pests, plus domesticated grazers and potentially other
+  livestock) is meant to be central to colony food supply, and introduced invasive species are a
+  potential later ecosystem pressure. Not built; keep crop/pasture dry-season survival and wild
+  herbivores/larvae acting as proto-pests in mind when sizing clocks.
 - **Nursing, pup-feeding and healing at what an animal can earn, from real biology** (2026-11-02, on the Food
   Book finding that all three run 4–124× above the giver's surplus and stop only at a reserve floor, or at empty
   for healing): "yeah we can do option 2 i guess. we should try to match more realistic numbers from biology."

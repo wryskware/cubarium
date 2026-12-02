@@ -1219,9 +1219,9 @@ pub fn audit_resolved(
         });
     }
 
-    // Stage A2 Gap 1: Carrying capacity vs save counts.
+    // Stage A2 Gap 1: Carrying capacity vs save counts (with predator TE derived from laws::digest).
     let (carrying_source, carrying) =
-        compute_carrying(&flora_rows, world, flora, &daily_need_by_founder, save);
+        compute_carrying(&flora_rows, world, flora, fauna, &daily_need_by_founder, save);
 
     // Non-gating observational flags.
     let mut flags = Vec::new();
@@ -1350,10 +1350,55 @@ fn patch_parcel_and_spacing(
     }
 }
 
+/// Derive realized secondary-production trophic transfer efficiency (`body_max / raw_food_life`)
+/// directly from [`laws::digest`], [`laws::upkeep_per_s`], [`laws::motor_per_s`], parental
+/// package cost, and median lifespan (assuming mean harvest age `0.55 × lifespan_median_s`).
+pub fn derived_trophic_efficiency(
+    world: &WorldConfig,
+    flora: &FloraConfig,
+    fauna: &FaunaConfig,
+    f: Founder,
+) -> f64 {
+    let ph = fauna.founder(f);
+    let sc = &ph.core;
+    if !(sc.body_max > 0.0) {
+        return 0.0;
+    }
+    let fd = primary_food_of(f, ph);
+    let mineral = food_mineral(flora, fauna, fd);
+    let (raw_s, to_res_s, to_fuel_s) = full_stomach_rates(fauna, f, sc.body_max, fd, mineral);
+    if !(raw_s > 0.0) {
+        return 0.0;
+    }
+    let y_eff = ((to_res_s + to_fuel_s) / raw_s).clamp(1e-6, 1.0);
+    let y_tissue = (to_res_s / raw_s).clamp(1e-6, 1.0);
+
+    let awake = world.day.daylight;
+    let typ_cost_s = laws::upkeep_per_s(ph, sc.body_max, awake)
+        + laws::motor_per_s(ph, sc.body_max, awake, 0.3);
+    let typ_per_body_s = typ_cost_s / sc.body_max;
+    let u_harvest = typ_per_body_s * (0.55 * sc.lifespan_median_s);
+
+    let is_egg = matches!(sc.reproduction.mode, BirthMode::Eggs) || f == Founder::Bellwing;
+    let pkg_frac = if is_egg {
+        sc.reproduction.egg_organic / sc.body_max
+    } else {
+        sc.birth_cost / sc.body_max
+    };
+    let growth_frac = ((sc.body_max - sc.body_min).max(0.0) / sc.body_max) + pkg_frac;
+    let raw_per_body = (growth_frac / y_tissue) + (u_harvest / y_eff);
+    if raw_per_body > 0.0 {
+        (1.0 / raw_per_body).clamp(0.0, 0.85)
+    } else {
+        0.0
+    }
+}
+
 fn compute_carrying(
     flora_rows: &[FloraRow],
     world: &WorldConfig,
     flora: &FloraConfig,
+    fauna: &FaunaConfig,
     daily_need: &[f64; Founder::COUNT],
     save: Option<&SaveSnapshot>,
 ) -> (String, Vec<CarryingRow>) {
@@ -1459,19 +1504,38 @@ fn compute_carrying(
         )
     };
 
-    // Estimate sustainable herbivore prey production for predators (~10% of 20%-offtake browse NPP).
-    let prey_prod_per_day = all_browse * 0.20 * 0.10;
-    let small_prey_prod_per_day = (nectar + fruit + film + caps) * 0.20 * 0.10 + prey_prod_per_day * 0.15;
+    // Derive herbivore and small-prey secondary production from laws::digest + life history
+    // (Stage B review caution #2: never assume a fixed 10% transfer efficiency).
+    let fg_te = derived_trophic_efficiency(world, flora, fauna, Founder::Browser);
+    let bw_te = derived_trophic_efficiency(world, flora, fauna, Founder::Bellwing);
+    let rs_te = derived_trophic_efficiency(world, flora, fauna, Founder::RippleSnail);
+    let cg_te = derived_trophic_efficiency(world, flora, fauna, Founder::Capgnawer);
+    let sp_te = derived_trophic_efficiency(world, flora, fauna, Founder::Seedporter);
 
+    let prey_prod_per_day = all_browse * 0.20 * fg_te;
+    let small_food = nectar + fruit + film + caps;
+    let small_prod_only = nectar * 0.20 * bw_te
+        + fruit * 0.20 * sp_te
+        + film * 0.20 * rs_te
+        + caps * 0.20 * cg_te;
+    let small_eff_te = if small_food > 0.0 {
+        small_prod_only / (small_food * 0.20)
+    } else {
+        bw_te
+    };
+    let small_prey_prod_per_day = small_prod_only + prey_prod_per_day * 0.15;
+
+    let vh_guild = format!("herbivore prey (TE {:.1}%)", fg_te * 100.0);
+    let lj_guild = format!("small+calf (TE {:.1}%)", small_eff_te * 100.0);
     let guilds: &[(Founder, &str, f64)] = &[
         (Founder::Bellwing, "nectar/d", nectar),
         (Founder::RippleSnail, "glassfilm NPP/d", film),
         (Founder::Blind, "litterfall/d", litter),
         (Founder::Capgnawer, "glowcap cap NPP/d", caps),
         (Founder::Seedporter, "fruit/d", fruit),
-        (Founder::Lanternjaw, "small+calf prey (~10% TE)", small_prey_prod_per_day),
+        (Founder::Lanternjaw, &lj_guild, small_prey_prod_per_day),
         (Founder::Browser, "low browse NPP/d", low_browse),
-        (Founder::Chorister, "herbivore prey (~10% TE)", prey_prod_per_day),
+        (Founder::Chorister, &vh_guild, prey_prod_per_day),
         (Founder::Loftstrider, "all browse NPP/d", all_browse),
         (Founder::Colonist, "prey+fruit/d", prey_prod_per_day + fruit),
     ];
@@ -2321,5 +2385,39 @@ wood_decomposition = 0.00006885983393755254\n";
         assert!(tb.search_min_per_day > 0.0);
         assert!((tb.search_min_per_day / tf.search_min_per_day - 2.0).abs() < 1e-9);
         assert!((th.search_min_per_day / tb.search_min_per_day - 2.0).abs() < 1e-9);
+    }
+
+    /// Mechanism test: derived trophic transfer efficiency drops as lifetime respiration
+    /// turnovers increase (matching real endotherm ~1-3% at high turnovers) and drops when
+    /// N-limitation cuts tissue assimilation in `laws::digest`.
+    #[test]
+    fn derived_trophic_efficiency_follows_turnovers_and_digest_n_limit() {
+        let mut low_turn = Params::defaults();
+        low_turn.flora.vaulttree.n_tissue = 0.05;
+        let ph = &mut low_turn.fauna.founders[Founder::Browser.index()];
+        ph.core.body_max = 10.0;
+        ph.core.body_min = 1.0;
+        ph.core.birth_cost = 1.5;
+        ph.core.n_tissue = 0.035;
+        ph.core.maintenance_per_s = 1e-5;
+        ph.motor_respiration_per_s = 0.0;
+        ph.sleep_upkeep = 1.0;
+        ph.core.lifespan_median_s = 100_000.0; // ~1 turnover
+        ph.yield_by_food[Food::Foliage.index()] = 0.50;
+        ph.protein_digestibility[Food::Foliage.index()] = 0.80;
+
+        let mut high_turn = low_turn.clone();
+        high_turn.fauna.founders[Founder::Browser.index()].core.lifespan_median_s = 4_000_000.0; // ~40 turnovers
+
+        let mut n_limited = low_turn.clone();
+        n_limited.flora.vaulttree.n_tissue = 0.005; // severe N shortage
+
+        let te_low = derived_trophic_efficiency(&low_turn.world, &low_turn.flora, &low_turn.fauna, Founder::Browser);
+        let te_high = derived_trophic_efficiency(&high_turn.world, &high_turn.flora, &high_turn.fauna, Founder::Browser);
+        let te_nlim = derived_trophic_efficiency(&n_limited.world, &n_limited.flora, &n_limited.fauna, Founder::Browser);
+
+        assert!(te_low > 0.15 && te_low < 0.35, "low-turnover TE={te_low}");
+        assert!(te_high > 0.01 && te_high < 0.03, "high-turnover endotherm TE={te_high}");
+        assert!(te_nlim < te_low * 0.5, "N-limited TE={te_nlim} vs {te_low}");
     }
 }
