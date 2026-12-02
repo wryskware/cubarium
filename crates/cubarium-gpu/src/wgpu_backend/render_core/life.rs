@@ -828,6 +828,10 @@ pub(super) struct Life {
     /// RC-LOD: plant cells whose face texels span fewer pixels than this are shaded as one
     /// box (one texel a face); 0 shades every texel.
     plant_lod: f32,
+    /// RESOLVE-LEVELS: the picture whose pixels choose levels (the far plant level's
+    /// handover, the figure probes' bands): the output picture, which under the temporal
+    /// resolve is larger than the target drawn into. (0, 0): the target's own size.
+    lod_size: (u32, u32),
     test_all_glyphs: bool,
     cover_faces: bool,
     /// FAR-512: the plant passes' work counters (`rcore_plant.wgsl` `plantCount`), the
@@ -1407,6 +1411,7 @@ impl Life {
             plant_data_compute_groups: Vec::new(),
             targets: None,
             plant_lod: 0.0,
+            lod_size: (0, 0),
             cover_faces: std::env::var_os("CUBARIUM_PLANT_BENCH_KEEP_SHARED").is_none(),
             test_all_glyphs: std::env::var_os("CUBARIUM_PLANT_BENCH_TEST_ALL_GLYPHS").is_some(),
             counts,
@@ -1883,6 +1888,11 @@ impl Life {
     }
 
     /// RC-LOD: plant cells under `under_px` pixels a texel are shaded as one box (0: off).
+    /// RESOLVE-LEVELS: the picture size levels are chosen for ((0, 0): the target's).
+    pub(super) fn set_lod_size(&mut self, size: (u32, u32)) {
+        self.lod_size = size;
+    }
+
     pub(super) fn set_plant_lod(&mut self, under_px: f32) {
         self.plant_lod = under_px;
     }
@@ -2016,6 +2026,7 @@ impl Life {
         mut mark: impl FnMut(&mut wgpu::CommandEncoder, u32),
     ) {
         self.ensure_targets(gpu, size, &core);
+        let lod_size = if self.lod_size.0 > 0 && self.lod_size.1 > 0 { self.lod_size } else { size };
         // FAR-512: the hardware plant shade's group, made again for new structures or targets.
         if let Some(h) = &hw
             && self.hw_images.as_ref().is_none_or(|(k, l, _)| *k != (h.epoch, self.serial) || *l != h.shade.images_layout)
@@ -2063,7 +2074,7 @@ impl Life {
                     let far = match (far_cover.filter(|_| why == super::plant_why::PlantWhy::Off), self.far.as_mut()) {
                         (Some(settings), Some(fc)) => {
                             fc.counting = self.counts.on();
-                            fc.record(gpu, encoder, &ld, view.view_proj, &offsets, size.1 as f32, settings)
+                            fc.record(gpu, encoder, &ld, view.view_proj, &offsets, lod_size.1 as f32, settings)
                         }
                         _ => None,
                     };
@@ -2472,7 +2483,7 @@ impl Life {
                         for (lap, lap_z, at) in self.tile_laps(view, &fig_laps, packed.reach.get(tile as usize).copied()) {
                             in_view += 1;
                             // FIGURE-WHY: how far, as the pixels a world voxel spans there.
-                            let px = super::fine::px_per_voxel(view, size, at);
+                            let px = super::fine::px_per_voxel(view, lod_size, at);
                             if !why.draws_coarse() || !why.draws_at(px) {
                                 continue;
                             }

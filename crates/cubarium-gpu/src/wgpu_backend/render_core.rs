@@ -62,7 +62,7 @@ use super::shader::Specialization;
 use super::voxel::VoxelRenderer;
 use crate::voxel::VoxelParams;
 pub use camera::{CoreCamera, CoreView, Mat4, Projection, RayMap};
-pub use fine::{FineCpu, FineInstance, FineLive, FinePlace, FineScene, FineStats};
+pub use fine::{FineCpu, FineInstance, FineLive, FinePick, FinePlace, FineScene, FineStats};
 pub use fine_live::{LiveArm, LiveCounts, LivePipelines, LiveStats, LiveTimes};
 pub use sky::{HazeRule, SkyLook, SkyMap, full_haze_coverage};
 
@@ -842,6 +842,10 @@ pub struct RenderCore {
     /// TAA-2: the frame clock and fine clock the last temporal frame drew at (the life clock).
     life_clock: Option<(crate::voxel::FrameClock, f64)>,
     fine_clock: f64,
+    /// RESOLVE-LEVELS: pick fine levels by the render target's pixels, as before the fix
+    /// (`CUBARIUM_LEVELS_BY=render`; the bench's `app_default_render_levels` arm). Off: by the
+    /// output picture's.
+    levels_by_render_px: bool,
     scene_draws: u32,
     /// VRAM: the motion drawn ([`Self::set_motion`]); off, nothing reads it.
     motion: bool,
@@ -1764,6 +1768,7 @@ impl RenderCore {
             }),
             life_clock: None,
             fine_clock: 0.0,
+            levels_by_render_px: std::env::var("CUBARIUM_LEVELS_BY").is_ok_and(|v| v == "render"),
             scene_draws: 0,
             motion: false,
             sky,
@@ -2708,6 +2713,11 @@ impl RenderCore {
         self.fine.as_ref().map(|f| f.buffer_bytes())
     }
 
+    /// RESOLVE-LEVELS: the frame clock the last [`Self::set_fine_clock`] gave (diagnostics).
+    pub fn fine_clock(&self) -> f64 {
+        self.fine_clock
+    }
+
     /// FINE-VOXEL trial: the frame clock (seconds) the next frame's level picks and fades run on.
     pub fn set_fine_clock(&mut self, seconds: f64) {
         self.fine_clock = seconds;
@@ -2738,6 +2748,18 @@ impl RenderCore {
     /// FINE-VOXEL trial: what the last frame drew.
     pub fn fine_stats(&self) -> Option<FineStats> {
         self.fine.as_ref().map(|f| f.stats)
+    }
+
+    /// RESOLVE-LEVELS: pick fine levels by the render target's pixels (the old pick; a
+    /// bench's or test's comparison) or, the default, by the output picture's.
+    pub fn set_levels_by_render_px(&mut self, on: bool) {
+        self.levels_by_render_px = on;
+    }
+
+    /// RESOLVE-LEVELS: each in-view fine instance's pick on the last frame (model, level, the
+    /// pixels a world voxel spans at its anchor in the picture levels are picked for).
+    pub fn fine_picks(&self) -> &[FinePick] {
+        self.fine.as_ref().map_or(&[], |f| f.picks.as_slice())
     }
 
     /// FAR-512: split the plant shade (its texels lit a texel a thread first: the same
@@ -3269,7 +3291,10 @@ impl RenderCore {
         let mut window = raster.as_ref().and_then(|r| r.window);
         if look.life && let Some(f) = &mut self.fine {
             let life_tips = self.life.life_draw.as_ref().filter(|_| self.life.feeds_life()).map(|ld| &ld.slots);
-            let frame = f.prepare(gpu, renderer, view, size, life_tips, raster.as_ref(),
+            // RESOLVE-LEVELS: levels are picked for the output picture (`levels_by_render_px`
+            // keeps the old pick on the render target, for the bench alone).
+            let lod_size = if self.levels_by_render_px { size } else { output_size };
+            let frame = f.prepare(gpu, renderer, view, size, lod_size, life_tips, raster.as_ref(),
                 tiles.as_mut().filter(|_| super::mesh_core::geometry_vine_bounds()))?;
             window = frame.sun_window().or(window);
             self.life.fine = Some(frame);
@@ -3402,6 +3427,7 @@ impl RenderCore {
                 generation: t.generation,
             };
             self.life.set_plant_lod(eff_cap.plants_under_px);
+            self.life.set_lod_size(if self.levels_by_render_px { size } else { output_size });
             self.life.set_split_shade(self.split_plants);
             // FAR-512: the plants' sun in hardware where the terrain's was this frame.
             #[cfg(feature = "rtx")]

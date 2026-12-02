@@ -157,6 +157,20 @@ pub struct FineStats {
     pub upload_bytes: u64,
 }
 
+/// **RESOLVE-LEVELS: one instance's pick on the last frame** (diagnostics and tests): the
+/// model and level it drew, the fractional level it asked for, the pixels a world voxel spans at
+/// its anchor in the picture the level is chosen for, and the anchor's place in that picture
+/// (normalised device coordinates, y up).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FinePick {
+    pub key: u64,
+    pub model: usize,
+    pub level: u8,
+    pub ideal: f32,
+    pub px: f32,
+    pub ndc: [f32; 2],
+}
+
 const ENTRY_BYTES: u64 = 8 * 16;
 /// Faces one indexed draw covers (the shared index buffer's quads); a longer level draws in
 /// chunks, each from its first vertex.
@@ -406,6 +420,8 @@ pub(super) struct FinePass {
     debug_levels: bool,
     pub(super) stats: FineStats,
     pub(super) cpu: FineCpu,
+    /// RESOLVE-LEVELS: each in-view instance's pick on the last frame.
+    pub(super) picks: Vec<FinePick>,
     /// FINE-RIG Arm LIVE, built the first frame a LIVE instance draws and kept while the pass
     /// lives; the style asked for, and each instance's style over time.
     live: Option<super::fine_live::LivePass>,
@@ -668,6 +684,7 @@ impl FinePass {
             debug_levels: false,
             stats: FineStats { model_bytes, ..FineStats::default() },
             cpu: FineCpu::default(),
+            picks: Vec::new(),
             live: None,
             style: FineStyle::Skin,
             styles: HashMap::new(),
@@ -801,7 +818,10 @@ impl FinePass {
     /// `life_tips`: RF-LIFE's per-slot tips (`LifeDraw::slots`, its first plane) when the plant
     /// pass draws the GPU expansion; a [`FinePlace::Plant`]'s plant is then its stand's slot,
     /// and its plant-pass cells are not left out (the expansion has no per-plant filter).
-    pub(super) fn prepare(&mut self, gpu: &Gpu, renderer: &VoxelRenderer, view: &CoreView, size: (u32, u32), life_tips: Option<&wgpu::Buffer>, raster: Option<&super::life::raster_sun::Frame>,
+    /// `size` is the target the frame is drawn into (its screen tiles); `lod_size` the picture
+    /// the levels are picked for (RESOLVE-LEVELS: the output picture, so a smaller render
+    /// target under the temporal resolve changes sharpness, never which level is drawn).
+    pub(super) fn prepare(&mut self, gpu: &Gpu, renderer: &VoxelRenderer, view: &CoreView, size: (u32, u32), lod_size: (u32, u32), life_tips: Option<&wgpu::Buffer>, raster: Option<&super::life::raster_sun::Frame>,
         mut tiles: Option<&mut super::layer_b::FigureTiles>) -> Result<FineFrame> {
         let prepare_at = std::time::Instant::now();
         let mut cpu = FineCpu::default();
@@ -819,6 +839,7 @@ impl FinePass {
         let mut bones: Vec<[[f32; 4]; 3]> = Vec::new();
         let mut figs: Vec<[u32; 12]> = Vec::new();
         let mut stats = FineStats { model_bytes: self.stats.model_bytes, ..FineStats::default() };
+        self.picks.clear();
         // FINE-RIG Arm LIVE: kept while the pass lives once it is made. LIVE-WARM-2: with the arm
         // promised (`set_live_arm`: its pipelines compiled, its buffers made and the rig
         // uploaded on a warm-up thread), LIVE is asked only once it is here; until then the
@@ -951,7 +972,8 @@ impl FinePass {
             let style_fading = style.is_some_and(|s| s.fading(now, &look));
             let swap_fading = swap.fading(now, &look);
             // The level, from the voxel the instance's anchor sees; held while a switch fades.
-            let ideal = ideal_level(px_per_voxel(view, size, pos), model.finest, look.target_px);
+            let anchor_px = px_per_voxel(view, lod_size, pos);
+            let ideal = ideal_level(anchor_px, model.finest, look.target_px);
             let (a, b) = match self.scene.level {
                 Some(l) => (l.min(levels.saturating_sub(1)), None),
                 None if style_fading || swap_fading => (self.book.get(inst.key).unwrap_or_else(|| LodState::new(ideal, levels)).level(), None),
@@ -1071,6 +1093,11 @@ impl FinePass {
             if frame_index >= 0 { hidden[frame_index as usize] = true; }
             stats.instances += 1;
             stats.per_level[(layers.last().map_or(a, |l| l.1) as usize).min(7)] += 1;
+            let ndc = transform(&view.view_proj, pos, 1.0);
+            self.picks.push(FinePick {
+                key: inst.key, model: model_a, level: layers.last().map_or(a, |l| l.1), ideal, px: anchor_px,
+                ndc: if ndc[3] > 1e-6 { [ndc[0] / ndc[3], ndc[1] / ndc[3]] } else { [f32::NAN; 2] },
+            });
             stats.fading += u32::from(layers.len() > 1 || appear_w < 1.0);
             stats.style_fading += u32::from(style_b.is_some());
             stats.live += u32::from(drawn_live);

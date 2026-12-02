@@ -115,6 +115,13 @@ struct Args {
     /// Compare the standard body-cube sun with the software reference or the per-cube trial.
     #[arg(long, value_enum)]
     figure_sun: Option<live::FigureSunArg>,
+    /// RESOLVE-LEVELS: after the cameras, each sampling arm in turn on each camera (`four`,
+    /// `s100`, `s67`, `s50`; `s67r`, `s50r`: Smooth with fine levels picked by the render
+    /// target's pixels, the pick before RESOLVE-LEVELS): the settled still
+    /// `OUT/<camera>-<arm>/000000.png`, and with `--fine` each fine instance's pick on stderr
+    /// (`pick ...` lines).
+    #[arg(long, value_delimiter = ',')]
+    sampling: Vec<String>,
     #[arg(long)]
     scenes: bool,
     #[arg(long)]
@@ -589,6 +596,51 @@ fn main() -> Result<()> {
         }
         png(&dir.join("000000.png"), &f)?;
         shown.insert(name.clone(), json!({"asked": format!("{cam:?}"), "shown": format!("{:?}", live.host.free_shown_camera()), "tick": f.tick, "generation": f.generation}));
+    }
+    for arm in &args.sampling {
+        let (mode, ratio, by_render) = match arm.as_str() {
+            "four" => (cubarium_voxel::registry::Antialiasing::FourSamples, 1.0, false),
+            "s100" => (cubarium_voxel::registry::Antialiasing::Smooth, 1.0, false),
+            "s67" => (cubarium_voxel::registry::Antialiasing::Smooth, 1.5, false),
+            "s50" => (cubarium_voxel::registry::Antialiasing::Smooth, 2.0, false),
+            "s67r" => (cubarium_voxel::registry::Antialiasing::Smooth, 1.5, true),
+            "s50r" => (cubarium_voxel::registry::Antialiasing::Smooth, 2.0, true),
+            _ => bail!("unknown sampling arm {arm:?}"),
+        };
+        live.host.set_antialiasing(mode);
+        live.host.set_render_ratio(ratio);
+        for name in &args.cameras {
+            let cam = chosen[name].camera(size);
+            live.aim(&cam)?;
+            live.settled(Duration::from_millis(400), Duration::from_millis(300), Duration::from_secs(8))?;
+            // Each arm picks afresh: no level kept by the last arm's hysteresis.
+            live.host.with_frozen_free_frame(|_, _, core, _| {
+                core.set_levels_by_render_px(by_render);
+                core.forget_fine_levels();
+                Ok(())
+            })?;
+            let f = live.settled(Duration::from_millis(1200), Duration::from_millis(500), Duration::from_secs(8))?;
+            let label = format!("{name}-{arm}");
+            let dir = out.join(&label);
+            std::fs::create_dir_all(&dir)?;
+            png(&dir.join("000000.png"), &f)?;
+            if args.fine {
+                live.host.with_frozen_free_frame(|_, renderer, core, _| {
+                    let names: Vec<String> = core.fine_models().unwrap_or(&[]).iter().map(|m| m.name.clone()).collect();
+                    eprintln!("hosted_capture: {label} tick {} frame clock {:?} fine clock {:.3} stats {:?}",
+                        f.tick, renderer.frame_clock(), core.fine_clock(), core.fine_stats().map(|s| (s.instances, s.per_level, s.faces)));
+                    for p in core.fine_picks() {
+                        let (px_out, px_render) = if by_render { (p.px * ratio, p.px) } else { (p.px, p.px / ratio) };
+                        let x = (p.ndc[0] * 0.5 + 0.5) * size.0 as f32;
+                        let y = (0.5 - p.ndc[1] * 0.5) * size.1 as f32;
+                        eprintln!("pick {label} key {} model {} level {} ideal {:.3} px_out {:.3} px_render {:.3} at {:.1} {:.1}",
+                            p.key, names.get(p.model).map_or("?", |n| n.as_str()), p.level, p.ideal, px_out, px_render, x, y);
+                    }
+                    Ok(())
+                })?;
+            }
+            shown.insert(label, json!({"arm": arm, "tick": f.tick, "generation": f.generation}));
+        }
     }
     let mut clips = BTreeMap::new();
     if args.orbit > 0.0 {
