@@ -68,6 +68,7 @@ class RendererDouble:
 	var side := 0
 	var top := false
 	var orbit := Vector2.ZERO
+	var pan := Vector2.ZERO
 	var follow_id := -1
 	var stream := ""
 	var resets := 0
@@ -126,6 +127,9 @@ class RendererDouble:
 
 	func free_orbit(yaw: float, pitch: float) -> void:
 		orbit += Vector2(yaw, pitch)
+
+	func free_pan_views(right: float, forward: float) -> void:
+		pan += Vector2(right, forward)
 
 	func free_follow(id: int) -> void:
 		follow_id = id
@@ -256,6 +260,31 @@ func opens_free(main) -> bool:
 		and not main.world_view.locked_view() and delta.x != 0.0 and delta.y != 0.0
 
 
+func key_and_stick_use_the_same_pan_units(renderer: RendererDouble) -> void:
+	var key := InputEventKey.new()
+	key.keycode = KEY_D
+	key.physical_keycode = KEY_D
+	key.pressed = true
+	var stick := InputEventJoypadMotion.new()
+	stick.axis = JOY_AXIS_LEFT_Y
+	stick.axis_value = -1.0
+	renderer.pan = Vector2.ZERO
+	Input.parse_input_event(key)
+	Input.parse_input_event(stick)
+	Input.flush_buffered_events()
+	# Both inputs are full strength in perpendicular directions in the same frames.
+	# The diagonal limit and frame time apply to them equally.
+	await frames(2)
+	var observed := renderer.pan
+	key.pressed = false
+	stick.axis_value = 0.0
+	Input.parse_input_event(key)
+	Input.parse_input_event(stick)
+	Input.flush_buffered_events()
+	check(observed.x > 0.0 and is_equal_approx(observed.x, observed.y),
+		"A3 D and a full forward stick use equal pan units (%s)" % observed)
+
+
 func reserved_keys_are_inert(view, witness: KeyWitness, context: String) -> void:
 	var renderer: RendererDouble = view.renderer
 	var before := renderer.state()
@@ -313,6 +342,7 @@ func run() -> void:
 	check(main.world_view.frame_generation == 2 and opens_free(main), "B1 replacement world opens free")
 
 	var renderer: RendererDouble = main.world_view.renderer
+	await key_and_stick_use_the_same_pan_units(renderer)
 	var at: Vector2 = main.world_view.get_global_rect().get_center()
 	main.world_view.follow(42)
 	button(MOUSE_BUTTON_LEFT, true, at)
