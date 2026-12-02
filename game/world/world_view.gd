@@ -1673,7 +1673,9 @@ func _free_gui_input(event: InputEvent) -> void:
 	elif event is InputEventMouseMotion:
 		_mouse = event.position
 		if _orbiting:
-			var dyaw: float = -event.relative.x * FREE_TURN_PER_PX
+			# Wrysk, 2026-12-02: "left/right orbiting is inverted and confusing". Dragging right now
+			# carries the near side of what the camera turns about to the right, with the cursor.
+			var dyaw: float = event.relative.x * FREE_TURN_PER_PX
 			var dpitch: float = event.relative.y * FREE_TILT_PER_PX
 			if renderer.has_method("free_orbit_drag"):
 				renderer.free_orbit_drag(dyaw, dpitch)
