@@ -285,7 +285,8 @@ fn collide_the_drawn_eye_is_never_inside_through_mixed_gestures_over_mesa_ridge_
 }
 
 /// A real pick map, `W` × `H` × `W`: ground levels 0..4; a mesa over the x seam (x 58..70 round
-/// the ring, z 20..40) to level 14; a thin wall at x 63 (z 44..60) to level 24; on a torus also a
+/// the ring, z 20..40) to level 14; a thin wall at x 1 (z 44..60) to level 24, just past the x
+/// seam; on a torus also a
 /// mesa over the z seam (x 20..30, z 58..70 round) to level 14.
 const W: u32 = 64;
 const H: u32 = 32;
@@ -296,7 +297,7 @@ fn map_solid(x: i32, y: i32, z: i32, torus: bool) -> bool {
     }
     let xr = |a: i32, b: i32| (a..b).contains(&x) || (a..b).contains(&(x + W as i32));
     let zr = |a: i32, b: i32| (a..b).contains(&z) || (a..b).contains(&(z + W as i32));
-    y < 4 || (xr(58, 70) && zr(20, 40) && y < 14) || (x == 63 && zr(44, 60) && y < 24) || (torus && xr(20, 30) && zr(58, 70) && y < 14)
+    y < 4 || (xr(58, 70) && zr(20, 40) && y < 14) || (x == 1 && zr(44, 60) && y < 24) || (torus && xr(20, 30) && zr(58, 70) && y < 14)
 }
 
 fn pick_map(torus: bool) -> PickMap {
@@ -351,6 +352,21 @@ fn collide_on_a_pick_map_the_rule_holds_across_ring_and_torus_seams_and_off_a_ri
         let case = if torus { "torus" } else { "ring" };
         assert!(same_point([e[0], 0.0, e[2]], [a[0], 0.0, a[2]], w, 1e-3), "{case}: the drawn eye {e:?} is not straight over the asked {a:?}");
         assert!((e[1] - (14.0 + C)).abs() < 2e-3, "{case}: over the seam mesa the drawn eye ends at {} (want its top 14 + the clearance)", e[1]);
+
+        // The asked eye at x 62.5 on the first lap, y 10, z 50.3: its box (x 62.5 ± C) reaches
+        // over the seam to the thin wall at x 1, which only the next lap's cells show. It ends
+        // straight over the asked eye at the wall's top plus the clearance.
+        assert!(C > 2.5 && C < 4.5, "fixture: the box over x 62.5 reaches x 1 past the seam and not the seam mesa's z");
+        let asked = eye_at([62.5, 10.0, 50.3], 90.0, 35.0, 12.0);
+        let mut r = FreeRig::new(CoreCamera::perspective([40.0, 4.0, 50.0], 90.0, 35.0, free_cam::FOV_Y_DEG, 12.0));
+        r.target = asked;
+        for frame in 0..900 {
+            step_map(&mut r, FRAME, &map);
+            assert_clear(r.current.eye(), &map_block(torus, None), &|| format!("{case}, to the wall past the seam, frame {frame}"));
+        }
+        let (e, a) = (r.current.eye(), r.target.eye());
+        assert!(same_point([e[0], 0.0, e[2]], [a[0], 0.0, a[2]], w, 1e-3), "{case}: the drawn eye {e:?} is not straight over the asked {a:?}");
+        assert!((e[1] - (24.0 + C)).abs() < 2e-3, "{case}: by the wall past the seam the drawn eye ends at {} (want its top 24 + the clearance)", e[1]);
     }
 }
 
@@ -423,6 +439,17 @@ fn collide_far_jumps_land_on_the_asked_camera_or_straight_over_it_at_the_lowest_
     r.target = cam([80.37, 6.0, 30.41]);
     settle(&mut r, 1200, w, top, "back out of the pit");
     assert_landed_on_asked(&r, w, "back out of the pit");
+
+    // (e) A far jump (Home, or following an animal from afar) on a wide torus: flat ground at
+    // 0 and one thin ridge to level 40 at x 512; the eye from x 500.3 to x 800.3, the ridge in
+    // between, both ends clear. The drawn camera goes over the ridge and lands on the asked.
+    const FAR: i32 = 1024;
+    let far_ridge: Top = |x, _z| if x.rem_euclid(FAR) == 512 { 40.0 } else { 0.0 };
+    let wf = torus(FAR);
+    let mut r = FreeRig::new(eye_at([500.3, C + 0.5, 30.4], 90.0, 30.0, 10.0));
+    r.target = eye_at([800.3, C + 0.5, 30.4], 90.0, 30.0, 10.0);
+    settle(&mut r, 1200, wf, far_ridge, "a far jump over a thin ridge");
+    assert_landed_on_asked(&r, wf, "a far jump over a thin ridge");
 }
 
 // --- R3: no pop, no shake --------------------------------------------------------------------
