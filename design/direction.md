@@ -382,6 +382,10 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   Same day, on fast-forward speed: "yes there will be 2x/3x although we're currently struggling
   just to get 1x.." So 2×/3× speed is planned (design pacing should read cleanly at 1× and
   benefit from 2×/3× once performance allows).
+  Same day, comparing the 8-hour (`P4`, 40 twelve-minute days) and 6-hour (`P5`, 30 days)
+  biological year rows in `design/handoffs/ecology-12m-pacing-blueprint-2026-12-02.md`: "i think
+  8h is fine". So the working biological year is **8 real hours** (40 twelve-minute days, matching
+  today's 24 h / 48 h mammal lifespans; still a working leaning until Stage C is authorised).
 - **Colony agriculture, domesticated grazers, pests, and invasive species** (2026-12-02, a leaning
   while sizing colony pacing and scenarios, not yet fleshed out or built): "i was also just
   thinking though colonists should have to set up agriculture so maybe thats part of having enough
