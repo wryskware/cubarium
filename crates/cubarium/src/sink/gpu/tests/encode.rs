@@ -1099,26 +1099,39 @@ fn vine_stamp_feed_publishes_only_changed_marks() {
         set(&mut r.world, face.x.into(), face.y, face.z, Material::Rock);
         assert!(r.flora.seed_vine(&r.world, VineSeed { root, first: face, reserve: 1.0, lineage: None }).is_some());
     }
+    use super::super::snapshot::{PackSnapshot, SnapshotCopier};
+
+    let mut copier = SnapshotCopier::new(0);
+    let mut snap = PackSnapshot::default();
+    let mut post = |r: &mut Rig, label: Option<&str>| {
+        copier.fill_live_scene(&r.world.view(), &r.flora, &r.fauna, &mut r.feed, &mut snap);
+        let label = label?;
+        let packet = r.enc.encode_snapshot(&mut snap, r.now);
+        r.image.apply(&packet);
+        r.check(label);
+        Some(packet)
+    };
     let index = |x| cubarium_gpu::voxel::VoxelStaging::index(32, 14, x, 3, 4) as u32;
-    let first = r.next_checked("vine publication baseline");
+    let first = post(&mut r, Some("vine publication baseline")).unwrap();
     assert!(first.marks.whole);
     assert_eq!(first.marks.cells, [index(0), index(5), index(9)]);
     let stand = r.flora.view().stands[0].id;
     assert!(r.image().slots.values().any(|&id| id == stand), "the packed stand has a pick slot");
 
     r.world.advance_tick();
-    assert!(r.next_checked("untouched").marks.is_empty());
+    assert!(post(&mut r, Some("untouched")).unwrap().marks.is_empty());
 
     assert!(r.flora.set_spur(b, SpurPhase::Flower, 1.0));
     r.world.advance_tick();
-    assert!(r.next_checked("losing face changes").marks.is_empty());
+    assert!(post(&mut r, Some("losing face changes")).unwrap().marks.is_empty());
 
     // Skip the intermediate version. The new one owes both visible changes.
     assert!(r.flora.set_spur(a, SpurPhase::Fruit, 1.0));
     r.world.advance_tick();
+    assert!(post(&mut r, None).is_none());
     assert!(r.flora.set_spur(c, SpurPhase::Flower, 1.0));
     r.world.advance_tick();
-    let both = r.next_checked("skipped a version with a visible change");
+    let both = post(&mut r, Some("skipped a version with a visible change")).unwrap();
     assert!(!both.marks.whole);
     assert_eq!(both.marks.cells, [index(0), index(5)]);
     assert!(both.marks.words.iter().all(|&word| word != 0));
@@ -1126,7 +1139,7 @@ fn vine_stamp_feed_publishes_only_changed_marks() {
 
     assert_eq!(r.flora.clear_vines_at(Site { x: 0, y: 2, z: 4 }), 1);
     r.world.advance_tick();
-    let revealed = r.next_checked("expose the previously losing flower");
+    let revealed = post(&mut r, Some("expose the previously losing flower")).unwrap();
     assert!(!revealed.marks.whole);
     assert_eq!(revealed.marks.cells, [index(0)]);
     assert_ne!(revealed.marks.words[0], 0);

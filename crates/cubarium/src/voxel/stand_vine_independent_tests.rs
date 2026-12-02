@@ -118,7 +118,8 @@ fn vine_versions_equal_whole_stamps_at_both_seams() {
         let mut ground = Vec::new();
         let mut override_draws = None;
         let mut rng = 71u32;
-        for version in 0..24 {
+        let mut stand = None;
+        for version in 0..30 {
             let mut touched = None;
             match version {
                 1 => assert!(flora.cover_face(&world, vine, runner, 0.0)),
@@ -174,6 +175,24 @@ fn vine_versions_equal_whole_stamps_at_both_seams() {
                 20 => inc.set_vine_cells(false),
                 21 => inc.set_vine_cells(true),
                 22 => assert_eq!(flora.clear_vines_at(floor), 1),
+                24 => {
+                    seed(&world, &mut flora, floor, low);
+                    let species = Species::Bloomcrown;
+                    let wood = flora.config().species(species).wood_max;
+                    assert!(flora.apply(&world, cubarium_voxel_flora::Command::SeedOnFace {
+                        site: floor, species, wood,
+                    }));
+                    stand = Some(flora.view().stands[0].id);
+                }
+                25 => assert!(flora.set_spur(low, SpurPhase::Flower, 1.0)),
+                26 => flora.remove_stand(&world, stand.unwrap()).unwrap(),
+                27 => {
+                    // The override interface can receive two draws of the same face.
+                    // At equal kinds, whole stamping takes the first draw.
+                    override_draws = Some(vec![draw(low), FaceDraw { spur: SpurPhase::Flower, ..draw(low) }]);
+                }
+                28 => override_draws.as_mut().unwrap().reverse(),
+                29 => override_draws = None,
                 _ => {}
             }
             let now = epoch + Duration::from_secs(24 * version);
@@ -191,13 +210,15 @@ fn vine_versions_equal_whole_stamps_at_both_seams() {
             // Hand-worked overlap: the -z face wins until removed, and an actual
             // floor mark outranks the surviving vine. Neither plant owns the cell.
             let at = resolved(&inc, seam);
-            assert_eq!(at.owner, None);
+            assert_eq!(at.owner, if (24..=25).contains(&version) { stand } else { None });
             match version {
                 0 => assert_eq!(at.part, Part::Crown { style: 0, heart: false }),
                 2 | 3 => assert!(at.emission.is_some(), "{topology:?}: the flower still wins"),
                 4 | 20 | 22 | 23 => assert_eq!(at.part, Part::None),
                 5 | 6 => assert_eq!((at.part, at.emission), (Part::Crown { style: 0, heart: true }, None)),
                 7 => assert_eq!(at.part, Part::Film(0)),
+                26 | 28 | 29 => assert!(at.emission.is_some(), "{topology:?}: the flower is exposed"),
+                27 => assert_eq!((at.part, at.emission), (Part::Crown { style: 0, heart: false }, None)),
                 _ => {}
             }
         }
