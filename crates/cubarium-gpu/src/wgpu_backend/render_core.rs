@@ -566,7 +566,7 @@ impl CoreTimes {
 /// `RenderCore::set_plant_hardware_sun`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct WorkCounts {
-    /// TAA-2's resolve: pixels, history fact taps, neighbour surface reads, neighbour colour
+    /// TAA-2's resolve: pixels, history fact taps, figure/plant coverage reads, neighbour colour
     /// reads (live water), history colour taps, and pixels started cold although history
     /// existed (`render_core/temporal.wgsl`).
     pub temporal_reads: [u32; 6],
@@ -743,6 +743,8 @@ struct Image {
 }
 
 struct Targets {
+    /// Offset of the sample in these surface words, retained across history resets.
+    surface_jitter: [f32; 2],
     output_size: (u32, u32),
     size: (u32, u32),
     /// Which allocation these are (ASTRA D2): every pass that binds them keys its own
@@ -2955,6 +2957,7 @@ impl RenderCore {
         });
         self.target_generation += 1;
         self.targets = Some(Targets {
+            surface_jitter: [0.; 2],
             output_size, size,
             generation: self.target_generation,
             colour,
@@ -3061,16 +3064,17 @@ impl RenderCore {
             return self.record_world(gpu, encoder, renderer, view, look, size, timing, None);
         };
         ensure!(look.primary == (Primary::Mesh { samples: 1 }), "temporal resolve needs the one-sample mesh");
-        let mut taa = self.temporal.take().filter(|t| t.size == size)
-            .unwrap_or_else(|| temporal::Resolve::new(gpu, size, &self.resolve_layout, &self.temporal_pipes));
+        let scene = temporal::scene_size(size, settings.render_ratio);
+        let mut taa = self.temporal.take().filter(|t| t.size == size &&
+            (t.coverage.texture.width(), t.coverage.texture.height()) == scene)
+            .unwrap_or_else(|| temporal::Resolve::new(gpu, size, scene, &self.resolve_layout, &self.temporal_pipes));
         // The life clock: animals, plant sway and water move only when it moves.
         let clock = (renderer.frame_clock(), self.fine_clock);
         let life_moves = self.life_clock.is_some_and(|c| c != clock);
         self.life_clock = Some(clock);
         let laps = [self.world_size.0 as f32, if self.wrap_z { self.world_size.2 as f32 } else { 0.0 }];
-        let facts = temporal::FrameFacts { size, settings, epoch: look.camera_epoch, sun: look.sun, laps, life_moves };
+        let facts = temporal::FrameFacts { size, settings, epoch: look.camera_epoch, sun: look.sun, laps, life_moves, life_drawn: look.life };
         let jittered = taa.begin(*view, facts);
-        let scene = temporal::scene_size(size, settings.render_ratio);
         let drawn = self.record_world(gpu, encoder, renderer, &jittered, look, scene, timing, Some((&mut taa, view)));
         self.temporal = drawn.is_ok().then_some(taa);
         drawn
@@ -3397,6 +3401,7 @@ impl RenderCore {
         }
         if let Some(layers) = figure_layers {
             let core = life::CoreTargets {
+                figure_coverage: temporal.as_ref().map(|(r, _)| &r.coverage.view),
                 colour: if look.water { &t.life.view } else { &t.final_.view },
                 depth: &t.depth.view,
                 surface: &t.surface.view,
@@ -3524,6 +3529,7 @@ impl RenderCore {
         }
         stamp(encoder, 7);
         self.drew_water = look.water;
+        self.targets.as_mut().unwrap().surface_jitter = temporal.as_ref().map_or([0.; 2], |(r, _)| r.jitter);
         self.water_none = !look.water;
         let t = self.targets.as_ref().unwrap();
         // TAA-2: the world's colour resolved with its history before the atmosphere; from here
@@ -3532,8 +3538,9 @@ impl RenderCore {
         let centred;
         let (view, resolved) = match temporal.as_mut() {
             Some((taa, c)) => {
+                let occluder = if look.life { self.life.plant_occluder() } else { None };
                 taa.record(gpu, encoder, t.final_colour(look.water), t.final_surface(look.water),
-                    (look.sun, self.hardware_sun_drawn()), self.counting);
+                    occluder, (look.sun, self.hardware_sun_drawn()), self.counting);
                 encoder.copy_buffer_to_buffer(&self.cam_centred, 0, &self.cam_buffer, 0, CAM_BYTES);
                 centred = CoreView { rays: c.rays, view_proj: c.view_proj, ..*view };
                 (&centred, Some(&**taa))
@@ -3732,7 +3739,7 @@ impl RenderCore {
         drop(bytes);
         buffer.unmap();
         if t.output_size != t.size {
-            let jitter = self.temporal.as_ref().map_or([0.; 2], |r| r.jitter);
+            let jitter = t.surface_jitter;
             let mut expanded = Vec::with_capacity(t.output_size.0 as usize * t.output_size.1 as usize);
             for y in 0..t.output_size.1 {
                 for x in 0..t.output_size.0 {
@@ -3749,7 +3756,7 @@ impl RenderCore {
     pub fn surface_texel(&self, pixel: (u32, u32)) -> Option<(&wgpu::Texture, (u32, u32))> {
         let t = self.targets.as_ref()?;
         if pixel.0 >= t.output_size.0 || pixel.1 >= t.output_size.1 { return None; }
-        let jitter = self.temporal.as_ref().map_or([0.; 2], |r| r.jitter);
+        let jitter = t.surface_jitter;
         let at = temporal::sample_at(pixel, t.output_size, t.size, jitter);
         Some((&t.final_surface(self.drew_water).texture, at))
     }
@@ -3882,6 +3889,12 @@ impl RenderCore {
     /// patch ([`Self::patch`]), a recorded one ([`Self::record_tiles_typed`]) and the GPU
     /// world's columns ([`Self::feed_columns`]).
     fn terrain_moved(&mut self, terrain: TerrainChange<'_>) {
+        // An edit changes coverage and can cast a shadow beyond the dirty cells.
+        if !matches!(terrain, TerrainChange::None | TerrainChange::Cells([]))
+            && let Some(taa) = &mut self.temporal
+        {
+            taa.invalidate_scene();
+        }
         match terrain {
             TerrainChange::Unknown => self.sky_cut.invalidate(),
             TerrainChange::None => {}

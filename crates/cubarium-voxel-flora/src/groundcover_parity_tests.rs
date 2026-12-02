@@ -261,7 +261,7 @@ fn the_field_reads_the_moisture_and_saturation_a_stand_on_its_face_reads() {
     }
     let mut off = drink_config(false);
     off.species_mut(TURF).saturated_pore = sat_pore;
-    off.species_mut(TURF).transpiration_m3_per_s = 0.0;
+    off.species_mut(TURF).transpiration_m_per_s = 0.0;
     let on = FloraConfig { groundcover_field: true, ..off.clone() };
     let mut seen_sat = 0usize;
     let mut stressed = 0usize;
@@ -327,7 +327,7 @@ fn cure_config(field: bool) -> FloraConfig {
     t.cure_max_s = 0.0;
     t.cure_cover = 0.0;
     t.cure_shed = 0.5;
-    t.transpiration_m3_per_s = 0.0;
+    t.transpiration_m_per_s = 0.0;
     c
 }
 

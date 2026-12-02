@@ -65,7 +65,7 @@ fn config(flower_s: f64, drop_s: f64, rest_s: f64) -> FloraConfig {
     l.fruit_drop_s = drop_s;
     l.fruit_rest_s = rest_s;
     l.propagule_rate = 0.0;
-    l.transpiration_m3_per_s = 0.0;
+    l.transpiration_m_per_s = 0.0;
     c
 }
 

@@ -23,6 +23,7 @@ mod plant_dispatch;
 mod temporal;
 mod vine_detail;
 mod image_aa;
+mod taa_independent;
 mod plant_face_coverage;
 mod plant_visibility;
 mod independent_plant_dispatch;

@@ -6383,7 +6383,7 @@ flora.bloomcrown.sun_cap_wet_shelter	0.0
 flora.bloomcrown.sun_dark_shelter	0.0
 flora.bloomcrown.sun_mycelium_loss_per_s	0.0
 flora.bloomcrown.sun_shade_max	0.0
-flora.bloomcrown.transpiration_m3_per_s	0.000001
+flora.bloomcrown.transpiration_m_per_s	0.000006666666666666667
 flora.bloomcrown.wald_mean_m	0.0
 flora.bloomcrown.wald_shape_m	0.0
 flora.bloomcrown.water_depth_min_m	0.0
@@ -6544,7 +6544,7 @@ flora.glowcap.sun_cap_wet_shelter	1.0
 flora.glowcap.sun_dark_shelter	1.0
 flora.glowcap.sun_mycelium_loss_per_s	0.0
 flora.glowcap.sun_shade_max	0.2
-flora.glowcap.transpiration_m3_per_s	0.0
+flora.glowcap.transpiration_m_per_s	0.0
 flora.glowcap.wald_mean_m	0.0
 flora.glowcap.wald_shape_m	0.0
 flora.glowcap.water_depth_min_m	0.0
@@ -6678,7 +6678,7 @@ flora.lanternberry.sun_cap_wet_shelter	0.0
 flora.lanternberry.sun_dark_shelter	0.0
 flora.lanternberry.sun_mycelium_loss_per_s	0.0
 flora.lanternberry.sun_shade_max	0.0
-flora.lanternberry.transpiration_m3_per_s	0.000001
+flora.lanternberry.transpiration_m_per_s	0.000006666666666666667
 flora.lanternberry.wald_mean_m	0.0
 flora.lanternberry.wald_shape_m	0.0
 flora.lanternberry.water_depth_min_m	0.0
@@ -6865,7 +6865,7 @@ flora.siphonreed.sun_cap_wet_shelter	0.0
 flora.siphonreed.sun_dark_shelter	0.0
 flora.siphonreed.sun_mycelium_loss_per_s	0.0
 flora.siphonreed.sun_shade_max	0.0
-flora.siphonreed.transpiration_m3_per_s	0.000001
+flora.siphonreed.transpiration_m_per_s	0.000006666666666666667
 flora.siphonreed.wald_mean_m	0.0
 flora.siphonreed.wald_shape_m	0.0
 flora.siphonreed.water_depth_min_m	0.1
@@ -6995,7 +6995,7 @@ flora.springturf.sun_cap_wet_shelter	0.0
 flora.springturf.sun_dark_shelter	0.0
 flora.springturf.sun_mycelium_loss_per_s	0.0
 flora.springturf.sun_shade_max	0.0
-flora.springturf.transpiration_m3_per_s	0.000001
+flora.springturf.transpiration_m_per_s	0.000006666666666666667
 flora.springturf.wald_mean_m	3.0
 flora.springturf.wald_shape_m	0.5
 flora.springturf.water_depth_min_m	0.0
@@ -7125,7 +7125,7 @@ flora.stonecushion.sun_cap_wet_shelter	0.0
 flora.stonecushion.sun_dark_shelter	0.0
 flora.stonecushion.sun_mycelium_loss_per_s	0.0
 flora.stonecushion.sun_shade_max	0.0
-flora.stonecushion.transpiration_m3_per_s	0.000001
+flora.stonecushion.transpiration_m_per_s	0.000006666666666666667
 flora.stonecushion.wald_mean_m	0.0
 flora.stonecushion.wald_shape_m	0.0
 flora.stonecushion.water_depth_min_m	0.0
@@ -7256,7 +7256,7 @@ flora.umbrellafrond.sun_cap_wet_shelter	0.0
 flora.umbrellafrond.sun_dark_shelter	0.0
 flora.umbrellafrond.sun_mycelium_loss_per_s	0.0
 flora.umbrellafrond.sun_shade_max	0.0
-flora.umbrellafrond.transpiration_m3_per_s	0.000001
+flora.umbrellafrond.transpiration_m_per_s	0.000006666666666666667
 flora.umbrellafrond.wald_mean_m	0.0
 flora.umbrellafrond.wald_shape_m	0.0
 flora.umbrellafrond.water_depth_min_m	0.0
@@ -7386,7 +7386,7 @@ flora.vaulttree.sun_cap_wet_shelter	0.0
 flora.vaulttree.sun_dark_shelter	0.0
 flora.vaulttree.sun_mycelium_loss_per_s	0.0
 flora.vaulttree.sun_shade_max	0.0
-flora.vaulttree.transpiration_m3_per_s	0.000001
+flora.vaulttree.transpiration_m_per_s	0.000006666666666666667
 flora.vaulttree.wald_mean_m	0.0
 flora.vaulttree.wald_shape_m	0.0
 flora.vaulttree.water_depth_min_m	0.0
@@ -7515,7 +7515,7 @@ flora.velvetpad.sun_cap_wet_shelter	0.0
 flora.velvetpad.sun_dark_shelter	0.0
 flora.velvetpad.sun_mycelium_loss_per_s	0.0
 flora.velvetpad.sun_shade_max	0.0
-flora.velvetpad.transpiration_m3_per_s	0.000001
+flora.velvetpad.transpiration_m_per_s	0.000006666666666666667
 flora.velvetpad.wald_mean_m	0.0
 flora.velvetpad.wald_shape_m	0.0
 flora.velvetpad.water_depth_min_m	0.0

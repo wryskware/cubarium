@@ -1,4 +1,4 @@
-use super::{CoreCamera, Projection, ZOOM_MAX, ZOOM_MIN};
+use super::{CoreCamera, PITCH_MAX, PITCH_MIN, Projection, ZOOM_MAX, ZOOM_MIN};
 
 fn camera(projection: Projection, pitch: f32, focus_y: f32) -> CoreCamera {
     CoreCamera {
@@ -125,5 +125,49 @@ fn torus_zoom_clamp_preserves_in_range_zoom_and_caps_excess() {
         camera.zoom = inside;
         camera.clamp_torus_zoom(size, 540.0, 1.2, 29.0, 75.0, 0.88);
         assert_eq!(camera.zoom, inside);
+    }
+}
+
+#[test]
+fn refocusing_on_the_floor_keeps_the_eye_and_every_ray() {
+    let size = (983, 711);
+    for pitch in [PITCH_MIN, 30.0, 68.0, PITCH_MAX] {
+        for focus_y in [-8.0, 0.0, 50.0] {
+            let mut cam = CoreCamera::perspective([91.0, focus_y, -43.0], 83.0, pitch, 50.0, 128.0);
+            let before = cam.view(size);
+            let distance = before.eye[1] / -before.forward[1];
+            cam.refocus(distance);
+            assert!(cam.focus[1].abs() < 1e-4);
+            for q in [[0.0, 0.0], [733.0, 497.0]] {
+                let (eye, dir) = before.rays.at(q);
+                let (e, d) = cam.view(size).rays.at(q);
+                assert!(eye.into_iter().zip(e).all(|(a, b)| (a - b).abs() < 1e-4));
+                assert_eq!(dir, d);
+            }
+            cam.zoom_by(0.0001);
+            assert!((cam.eye()[1] / -before.forward[1] - ZOOM_MIN).abs() < 1e-3);
+        }
+    }
+}
+
+#[test]
+fn opening_corners_cover_at_most_one_lap_and_use_the_limiting_axis() {
+    let (w, d) = (512.0, 160.0);
+    for size in [(1920, 1080), (2560, 1440), (3840, 2160), (900, 1200)] {
+        for torus in [false, true] {
+            let mut cam = CoreCamera::perspective([w / 2.0, 12.0, d / 2.0], 0.0, 45.0, 45.0, ZOOM_MAX);
+            cam.frame_one_lap(size, w as u32, d as u32, torus);
+            // Intersect corner rays with the floor. On a ring clip the far row
+            // against z=depth, interpolating the trapezoid's edge at that row.
+            let floor = |x, y| cam.level_point([x, y], size, 0.0).unwrap();
+            let far = floor(size.0 as f32, 0.0);
+            let near = floor(size.0 as f32, size.1 as f32);
+            let z = if torus { far[2] } else { far[2].min(d) };
+            let share = (z - near[2]) / (far[2] - near[2]);
+            let span_x = 2.0 * (near[0] + share * (far[0] - near[0]) - w / 2.0);
+            let span_z = far[2] - near[2];
+            assert!(span_x <= w + 0.001 && (!torus || span_z <= d + 0.001));
+            assert!((span_x - w).abs() < 0.001 || (torus && (span_z - d).abs() < 0.001));
+        }
     }
 }

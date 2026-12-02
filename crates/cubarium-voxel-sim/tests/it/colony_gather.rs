@@ -338,7 +338,7 @@ fn fruiting() -> (World, Flora, Site, f64) {
     l.fruit_rest_s = 0.0;
     l.fruit_mineral_fraction = 0.01;
     l.propagule_rate = 0.0;
-    l.transpiration_m3_per_s = 0.0;
+    l.transpiration_m_per_s = 0.0;
     let mut flora = Flora::new(c);
     let wood = flora.config().lanternberry.wood_max;
     assert!(flora.apply(&world, cubarium_voxel_flora::Command::Seed { x: 10, z: 6, species: Species::Lanternberry, wood }));

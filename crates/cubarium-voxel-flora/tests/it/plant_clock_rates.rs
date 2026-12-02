@@ -355,7 +355,7 @@ fn aeration_stress_and_grazing_defence_agree_at_every_shared_step() {
     {
         let sc = c.species_mut(Species::Bloomcrown);
         // The plants drink nothing, so both runs see one world.
-        sc.transpiration_m3_per_s = 0.0;
+        sc.transpiration_m_per_s = 0.0;
         sc.defence_half_life_s = 2.0;
     }
     assert!(c.species(Species::Bloomcrown).stress_rate_per_s > 0.0, "fixture: stress closes");

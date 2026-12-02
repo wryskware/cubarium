@@ -849,7 +849,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.bloomcrown.rooting_radius` | 1 | reference voxels (0.25 m) | [0, inf) |  | C | placeholder | root box half-width |
 | `flora.bloomcrown.wilt_water` | 0.05 | available water (0 wp, 1 fc) | (-inf, inf) | yes | B | measured | mu = 0 at and below |
 | `flora.bloomcrown.full_water` | 0.5 | available water | (-inf, inf) | yes | B | measured | mu = 1 at and above |
-| `flora.bloomcrown.transpiration_m3_per_s` | 0.000001 | m3/s per unit foliage at mu = 1 | [0, inf) |  | D | measured | water drawn from the root box |
+| `flora.bloomcrown.transpiration_m_per_s` | 0.000006666666666666667 | m/s over closed canopy | [0, inf) |  | D | derived: 48 mm per game day | depth drawn per square metre of covered ground at full moisture and air demand |
 | `flora.bloomcrown.establish_water_min` | 0.1 | available water | (-inf, inf) | yes | B | placeholder | germination moisture gate |
 | `flora.bloomcrown.establish_light_min` | 0.6 | sky visibility | (-inf, inf) | yes | C | placeholder | germination light gate |
 | `flora.bloomcrown.saturated_pore` | 0.95 | pore fraction of capacity | (-inf, inf) | 0.8–1 | B | placeholder | a root voxel at or above this is saturated |
@@ -978,7 +978,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.umbrellafrond.rooting_radius` | 1 | reference voxels (0.25 m) | [0, inf) |  | C | placeholder | root box half-width |
 | `flora.umbrellafrond.wilt_water` | 1.0 | available water (0 wp, 1 fc) | (-inf, inf) | yes | B | measured | mu = 0 at and below |
 | `flora.umbrellafrond.full_water` | 1.5 | available water | (-inf, inf) | yes | B | measured | mu = 1 at and above |
-| `flora.umbrellafrond.transpiration_m3_per_s` | 0.000001 | m3/s per unit foliage at mu = 1 | [0, inf) |  | D | measured | water drawn from the root box |
+| `flora.umbrellafrond.transpiration_m_per_s` | 0.000006666666666666667 | m/s over closed canopy | [0, inf) |  | D | derived: 48 mm per game day | depth drawn per square metre of covered ground at full moisture and air demand |
 | `flora.umbrellafrond.establish_water_min` | 1.2 | available water | (-inf, inf) | yes | B | placeholder | germination moisture gate |
 | `flora.umbrellafrond.establish_light_min` | 0.1 | sky visibility | (-inf, inf) | yes | C | placeholder | germination light gate |
 | `flora.umbrellafrond.saturated_pore` | 0.95 | pore fraction of capacity | (-inf, inf) | 0.8–1 | B | placeholder | a root voxel at or above this is saturated |
@@ -1107,7 +1107,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.springturf.rooting_radius` | 1 | reference voxels (0.25 m) | [0, inf) |  | C | placeholder | root box half-width |
 | `flora.springturf.wilt_water` | 0.0 | available water (0 wp, 1 fc) | (-inf, inf) | yes | B | measured | mu = 0 at and below |
 | `flora.springturf.full_water` | 0.3 | available water | (-inf, inf) | yes | B | measured | mu = 1 at and above |
-| `flora.springturf.transpiration_m3_per_s` | 0.000001 | m3/s per unit foliage at mu = 1 | [0, inf) |  | D | measured | water drawn from the root box |
+| `flora.springturf.transpiration_m_per_s` | 0.000006666666666666667 | m/s over closed canopy | [0, inf) |  | D | derived: 48 mm per game day | depth drawn per square metre of covered ground at full moisture and air demand |
 | `flora.springturf.establish_water_min` | 0.3 | available water | (-inf, inf) | yes | B | placeholder | germination moisture gate |
 | `flora.springturf.establish_light_min` | 0.75 | sky visibility | (-inf, inf) | yes | C | placeholder | germination light gate |
 | `flora.springturf.saturated_pore` | 0.95 | pore fraction of capacity | (-inf, inf) | 0.8–1 | B | placeholder | a root voxel at or above this is saturated |
@@ -1236,7 +1236,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.stonecushion.rooting_radius` | 1 | reference voxels (0.25 m) | [0, inf) |  | C | placeholder | root box half-width |
 | `flora.stonecushion.wilt_water` | 0.0 | available water (0 wp, 1 fc) | (-inf, inf) | yes | B | measured | mu = 0 at and below |
 | `flora.stonecushion.full_water` | 0.2 | available water | (-inf, inf) | yes | B | measured | mu = 1 at and above |
-| `flora.stonecushion.transpiration_m3_per_s` | 0.000001 | m3/s per unit foliage at mu = 1 | [0, inf) |  | D | measured | water drawn from the root box |
+| `flora.stonecushion.transpiration_m_per_s` | 0.000006666666666666667 | m/s over closed canopy | [0, inf) |  | D | derived: 48 mm per game day | depth drawn per square metre of covered ground at full moisture and air demand |
 | `flora.stonecushion.establish_water_min` | 0.05 | available water | (-inf, inf) | yes | B | placeholder | germination moisture gate |
 | `flora.stonecushion.establish_light_min` | 0.4 | sky visibility | (-inf, inf) | yes | C | placeholder | germination light gate |
 | `flora.stonecushion.saturated_pore` | 0.95 | pore fraction of capacity | (-inf, inf) | 0.8–1 | B | placeholder | a root voxel at or above this is saturated |
@@ -1365,7 +1365,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.velvetpad.rooting_radius` | 1 | reference voxels (0.25 m) | [0, inf) |  | C | placeholder | root box half-width |
 | `flora.velvetpad.wilt_water` | 0.25 | available water (0 wp, 1 fc) | (-inf, inf) | yes | B | measured | mu = 0 at and below |
 | `flora.velvetpad.full_water` | 0.9 | available water | (-inf, inf) | yes | B | measured | mu = 1 at and above |
-| `flora.velvetpad.transpiration_m3_per_s` | 0.000001 | m3/s per unit foliage at mu = 1 | [0, inf) |  | D | measured | water drawn from the root box |
+| `flora.velvetpad.transpiration_m_per_s` | 0.000006666666666666667 | m/s over closed canopy | [0, inf) |  | D | derived: 48 mm per game day | depth drawn per square metre of covered ground at full moisture and air demand |
 | `flora.velvetpad.establish_water_min` | 0.4 | available water | (-inf, inf) | yes | B | placeholder | germination moisture gate |
 | `flora.velvetpad.establish_light_min` | 0.05 | sky visibility | (-inf, inf) | yes | C | placeholder | germination light gate |
 | `flora.velvetpad.saturated_pore` | 0.95 | pore fraction of capacity | (-inf, inf) | 0.8–1 | B | placeholder | a root voxel at or above this is saturated |
@@ -1494,7 +1494,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.glowcap.rooting_radius` | 1 | reference voxels (0.25 m) | [0, inf) |  | C | placeholder | root box half-width |
 | `flora.glowcap.wilt_water` | 0.2 | available water (0 wp, 1 fc) | (-inf, inf) | yes | B | measured | mu = 0 at and below |
 | `flora.glowcap.full_water` | 0.9 | available water | (-inf, inf) | yes | B | measured | mu = 1 at and above |
-| `flora.glowcap.transpiration_m3_per_s` | 0.0 | m3/s per unit foliage at mu = 1 | [0, inf) |  | D | measured | water drawn from the root box |
+| `flora.glowcap.transpiration_m_per_s` | 0.0 | m/s over closed canopy | [0, inf) |  | D | derived: 48 mm per game day | depth drawn per square metre of covered ground at full moisture and air demand |
 | `flora.glowcap.establish_water_min` | 0.2 | available water | (-inf, inf) | yes | B | placeholder | germination moisture gate |
 | `flora.glowcap.establish_light_min` | 0.0 | sky visibility | (-inf, inf) | yes | C | placeholder | germination light gate |
 | `flora.glowcap.saturated_pore` | 0.95 | pore fraction of capacity | (-inf, inf) | 0.8–1 | B | placeholder | a root voxel at or above this is saturated |
@@ -1623,7 +1623,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.vaulttree.rooting_radius` | 2 | reference voxels (0.25 m) | [0, inf) |  | C | placeholder | root box half-width |
 | `flora.vaulttree.wilt_water` | 0.1 | available water (0 wp, 1 fc) | (-inf, inf) | yes | B | measured | mu = 0 at and below |
 | `flora.vaulttree.full_water` | 0.5 | available water | (-inf, inf) | yes | B | measured | mu = 1 at and above |
-| `flora.vaulttree.transpiration_m3_per_s` | 0.000001 | m3/s per unit foliage at mu = 1 | [0, inf) |  | D | measured | water drawn from the root box |
+| `flora.vaulttree.transpiration_m_per_s` | 0.000006666666666666667 | m/s over closed canopy | [0, inf) |  | D | derived: 48 mm per game day | depth drawn per square metre of covered ground at full moisture and air demand |
 | `flora.vaulttree.establish_water_min` | 0.2 | available water | (-inf, inf) | yes | B | placeholder | germination moisture gate |
 | `flora.vaulttree.establish_light_min` | 0.9 | sky visibility | (-inf, inf) | yes | C | placeholder | germination light gate |
 | `flora.vaulttree.saturated_pore` | 0.95 | pore fraction of capacity | (-inf, inf) | 0.8–1 | B | placeholder | a root voxel at or above this is saturated |
@@ -1752,7 +1752,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.lanternberry.rooting_radius` | 1 | reference voxels (0.25 m) | [0, inf) |  | C | placeholder | root box half-width |
 | `flora.lanternberry.wilt_water` | 0.1 | available water (0 wp, 1 fc) | (-inf, inf) | yes | B | measured | mu = 0 at and below |
 | `flora.lanternberry.full_water` | 0.5 | available water | (-inf, inf) | yes | B | measured | mu = 1 at and above |
-| `flora.lanternberry.transpiration_m3_per_s` | 0.000001 | m3/s per unit foliage at mu = 1 | [0, inf) |  | D | measured | water drawn from the root box |
+| `flora.lanternberry.transpiration_m_per_s` | 0.000006666666666666667 | m/s over closed canopy | [0, inf) |  | D | derived: 48 mm per game day | depth drawn per square metre of covered ground at full moisture and air demand |
 | `flora.lanternberry.establish_water_min` | 0.4 | available water | (-inf, inf) | yes | B | placeholder | germination moisture gate |
 | `flora.lanternberry.establish_light_min` | 0.35 | sky visibility | (-inf, inf) | yes | C | placeholder | germination light gate |
 | `flora.lanternberry.saturated_pore` | 0.95 | pore fraction of capacity | (-inf, inf) | 0.8–1 | B | placeholder | a root voxel at or above this is saturated |
@@ -1881,7 +1881,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.siphonreed.rooting_radius` | 1 | reference voxels (0.25 m) | [0, inf) |  | C | placeholder | root box half-width |
 | `flora.siphonreed.wilt_water` | 1.0 | available water (0 wp, 1 fc) | (-inf, inf) | yes | B | measured | mu = 0 at and below |
 | `flora.siphonreed.full_water` | 1.5 | available water | (-inf, inf) | yes | B | measured | mu = 1 at and above |
-| `flora.siphonreed.transpiration_m3_per_s` | 0.000001 | m3/s per unit foliage at mu = 1 | [0, inf) |  | D | measured | water drawn from the root box |
+| `flora.siphonreed.transpiration_m_per_s` | 0.000006666666666666667 | m/s over closed canopy | [0, inf) |  | D | derived: 48 mm per game day | depth drawn per square metre of covered ground at full moisture and air demand |
 | `flora.siphonreed.establish_water_min` | 1.2 | available water | (-inf, inf) | yes | B | placeholder | germination moisture gate |
 | `flora.siphonreed.establish_light_min` | 0.6 | sky visibility | (-inf, inf) | yes | C | placeholder | germination light gate |
 | `flora.siphonreed.saturated_pore` | 0.95 | pore fraction of capacity | (-inf, inf) | 0.8–1 | B | placeholder | a root voxel at or above this is saturated |
@@ -8465,7 +8465,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `light.shadow_index_pages_per_frame` | 512 | pages | [0, inf) | maximum source pages indexed per frame for a new sun projection (minimum one) |
 | `light.shadow_tile_texels` | 128 | texels | [0, inf) | cached depth tile width, rounded up to a power of two between 16 and half the map |
 | `light.shadow_tiles_per_frame` | 8 | tiles | [0, inf) | per-frame repaint budget for cached plant depths. A returning held tile repaints before it is sampled |
-| `light.taa_change` | 0.029999999329447746 | sqrt luma | [0, 1] | Still camera: square-root luma a sample may leave its pixel's jitter envelope by before it restarts |
+| `light.taa_change` | 0.029999999329447746 | fraction | [0, 1] | Stationary restart tolerance as a fraction of the current sample's square-root luma |
 | `light.taa_cut_angle` | 20.0 | degrees | [0, inf) | View rotation in one frame that discards history |
 | `light.taa_cut_distance` | 16.0 | voxels | [0, inf) | Eye translation in one frame that discards history |
 | `light.taa_depth_tolerance` | 0.019999999552965164 | fraction | [0, 1] | Relative view-depth slack of the history depth test |

@@ -1654,7 +1654,11 @@ func _free_gui_input(event: InputEvent) -> void:
 		if event.alt_pressed:
 			renderer.free_step_slice(int(direction))
 		else:
-			renderer.free_zoom(pow(ZOOM_WHEEL_STEP, -direction * maxf(event.factor, 1.0)))
+			var factor := pow(ZOOM_WHEEL_STEP, -direction * maxf(event.factor, 1.0))
+			if renderer.has_method("free_wheel_zoom"):
+				renderer.free_wheel_zoom(factor)
+			else:
+				renderer.free_zoom(factor)
 		accept_event()
 	elif event is InputEventMouseButton and event.button_index in [MOUSE_BUTTON_RIGHT, MOUSE_BUTTON_MIDDLE]:
 		# Locked, the view keeps its side and tilt: no orbit.
@@ -1688,7 +1692,9 @@ func _free_gui_input(event: InputEvent) -> void:
 	elif event is InputEventMouseMotion:
 		_mouse = event.position
 		if _orbiting:
-			var dyaw: float = -event.relative.x * FREE_TURN_PER_PX
+			# Wrysk, 2026-12-02: "left/right orbiting is inverted and confusing". Dragging right now
+			# carries the near side of what the camera turns about to the right, with the cursor.
+			var dyaw: float = event.relative.x * FREE_TURN_PER_PX
 			var dpitch: float = event.relative.y * FREE_TILT_PER_PX
 			if renderer.has_method("free_orbit_drag"):
 				renderer.free_orbit_drag(dyaw, dpitch)

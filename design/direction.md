@@ -218,6 +218,12 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   rains, do the water budget". So the straw state is for real dry spells, not for the hours after a
   rain; what counts as a real dry spell is not settled. The water budget comes before any number
   changes.
+  Then, shown the budget (98.6 % of the root zone's loss is the turf drinking; a full meadow drinks
+  23 mm a game hour, 100-200 times a real meadow per game day while rain is about 12 times nature;
+  straw turf keeps drinking) and offered drinking per area of ground at about a tenth of today
+  together with straw turf drinking nothing: "yah build 1 and 2". Both are to be built. Predicted
+  from a small model, not a run: 94-98 % of turf green through the replayed day; the dry season is
+  expected still to turn it straw.
 - **Glowcap**: caves and dark overhangs ("really love", 2026-10-01); coexists with plants ("normal
   mushrooms grow under trees and are symbiotes"); stands get eaten (2026-10-07: "theyre still
   growing too fast ... and not getting eaten"). Candle-like flicker; not near-IR.
@@ -325,6 +331,14 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
 
 ## Ecology targets and balance
 
+- **Rates held to a multiple of nature, tied to the day clock** (2026-12-02, a leaning and an
+  audit to come, after plant water use was found 100-200 times nature against rain at about 12
+  times): "this keeps coming up so i think we should come up with like general rules like "keep
+  everything in a 10-20x range of nature" where that number is closely related to how much faster
+  our day clock ticks. well actually i dunno cuz repro cycles are not 10-20x depending on how you
+  count.. anyway thats what the audit will be for along with looking for suggestions on how to make
+  all the numbers more cohesive". Wrysk is asking another thread (neon) for an ecology audit. Not a
+  rule yet: the multiple is unsettled, and breeding cycles may not fit it.
 - **Nursing, pup-feeding and healing at what an animal can earn, from real biology** (2026-11-02, on the Food
   Book finding that all three run 4–124× above the giver's surplus and stop only at a reserve floor, or at empty
   for healing): "yeah we can do option 2 i guess. we should try to match more realistic numbers from biology."
@@ -671,6 +685,19 @@ ambient piece stays a mode.
   always be the world default. make the toggle in settings and not a keybind, and call it something like "Fixed
   Camera" and maybe a note its like "for ambient mode"." Settings checkbox words, same day ("your copy sounds
   fine"): "Lock the view", "Show the zoom scope", "Use fine models".
+  2026-12-02, offered three follow-ups the camera work left unbuilt (1 the forward key as fast on
+  screen as the sideways ones; 2 the camera's focus kept on the ground so the wheel zooms toward what
+  is seen; 3 a closer opening view on a wrapping world, which today shows the world twice): "yah do 2
+  and 3 and ill get back to you on 1". 2 and 3 are to be built; 1 is undecided.
+  Later the same day, after playing the merged camera: "movement key panning does not need
+  adjustment" (so 1 is not built), and: "its possible to move the camera into mountains or mesas;
+  theres no ground collision. (or with water although im fine with that)"; "its somewhat
+  inconsistent. like you can mess around with orbiting and get the camera lower to the ground but
+  just plain zooming doesnt do that. its like hard to understand sometimes what your anchor is and
+  where "you" are."; "left/right orbiting is inverted and confusing." So: the camera should not pass
+  into solid ground (water is fine); zoom and orbit should agree about how near the ground the camera
+  can get, and what the camera is anchored to should be easy to read (how is open); the orbit drag's
+  left-right direction is flipped (done, be8e87b1b).
 - **Weather and season readout, earned by the colony** (2026-12-01, a leaning, nothing built): "we should probably
   show what season it is in the UI although maybe we dont actually until the colonists have built a weather
   beacon.. we could have it start out by showing like obvious feelz data like "warm" "cold" "downpour" "drizzle"
