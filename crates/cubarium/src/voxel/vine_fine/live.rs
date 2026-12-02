@@ -687,4 +687,40 @@ mod tests {
         ];
         assert_eq!(super::super::draw::surviving_ranges(&s, &mixed).unwrap().as_ref(), &[0..3, 7..11]);
     }
+
+    #[test]
+    fn spill_into_another_mark_keeps_the_painting_faces_pick() {
+        // An underside above a bare side runner. Both have their own plain
+        // mark. A strand hanging below the underside can enter the side mark.
+        let make = |face, owner, dormant| Input {
+            draw: FaceDraw { face, owner, dormant, rooted: true, leafiness: 1.,
+                spur: SpurPhase::Bare },
+            parent: None, distance: 0, lip_root: false,
+        };
+        let canopy = make(Face::new(7, 8, 7, FaceDir::Down), 7, false);
+        let runner = make(Face::new(8, 6, 7, FaceDir::NegX), 9, true);
+        let mut source = empty_source(Config { width: 16, height: 16, depth: 16,
+            ..Default::default() });
+        let mut bits = vec![0; 16 * 16 * 16 / 64];
+        for (slot, input) in [canopy, runner].into_iter().enumerate() {
+            let f = input.draw.face;
+            let i = source.config.index(f.x.into(), f.y, f.z);
+            bits[i / 64] |= 1 << (i % 64);
+            Arc::make_mut(source.faces.entry(brick(rock(f))).or_default()).insert(f, (slot, input));
+        }
+        source.solid = Arc::new(bits);
+        let cubes = Wall::new(&source.config, [canopy, runner]).cubes(&Look::default(),
+            |p| [rock(canopy.draw.face), rock(runner.draw.face)].contains(&p));
+        let mut crossed = 0;
+        for [packed, offset] in source.bake([0; 3], 0) {
+            let p = [0, 6, 12].map(|shift| ((packed >> shift) & 63u32) as i32);
+            let air = p.map(|n| n / 8);
+            if air != [7, 6, 7] || cubes[&p].0 != canopy.draw.face { continue; }
+            crossed += 1;
+            let signed = [0, 3, 6].map(|s| (((offset >> s) & 7u32) as i32 ^ 4) - 4);
+            let pick: Cell = std::array::from_fn(|i| air[i] + signed[i]);
+            assert_eq!(pick, [7, 7, 7], "underside cube {p:?} in the side runner's mark");
+        }
+        assert!(crossed > 0, "the underside must expose a strand inside the other mark");
+    }
 }
