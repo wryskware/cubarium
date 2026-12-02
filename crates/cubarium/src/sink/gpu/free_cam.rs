@@ -426,14 +426,19 @@ impl FreeRig {
     /// CAM (Wrysk, 2026-12-01: "panning should feel 1:1 with the mouse movement at all zoom
     /// levels"): a pan drag is pressed at picture point `q` of a `size` picture, over world
     /// point `surface` (what the cursor is over; `None`, sky: where the press's ray meets the
-    /// level of the asked focus). [`Self::pan_to`] keeps that point under the cursor, at every
+    /// level of the drawn focus). [`Self::pan_to`] keeps that point under the cursor, at every
     /// zoom and tilt, perspective or orthographic, locked or free.
     pub fn pan_grab(&mut self, q: [f32; 2], surface: Option<[f32; 3]>, size: (u32, u32), wraps: impl Into<Wraps>) {
+        self.pan_grab_from(self.camera(), q, surface, size, wraps);
+    }
+
+    /// Begin a drag using the camera of the picture handed over to the player.
+    pub(super) fn pan_grab_from(&mut self, shown: CoreCamera, q: [f32; 2], surface: Option<[f32; 3]>, size: (u32, u32), wraps: impl Into<Wraps>) {
         let wraps = wraps.into();
         let at = surface
             .filter(|p| p.iter().all(|v| v.is_finite()))
             .map(|p| wraps.nearest(self.target.focus, p))
-            .or_else(|| self.target.level_point(q, size, self.target.focus[1]));
+            .or_else(|| shown.level_point(q, size, shown.focus[1]));
         self.pan = Some(PanHold { at, last: q });
     }
 
@@ -443,7 +448,7 @@ impl FreeRig {
     /// stays until the cursor comes back. Not grabbed, this grabs at `q` (sky) first.
     pub fn pan_to(&mut self, q: [f32; 2], size: (u32, u32)) {
         if self.pan.is_none() {
-            self.pan_grab(q, None, size, Wraps::default());
+            self.pan_grab_from(self.target, q, None, size, Wraps::default());
         }
         let Some(hold) = &mut self.pan else { return };
         let last = std::mem::replace(&mut hold.last, q);

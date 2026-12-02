@@ -1045,7 +1045,11 @@ impl FreePick {
         if self.at.0.abs_diff(at.0) > slop || self.at.1.abs_diff(at.1) > slop {
             return None;
         }
-        Some(self.hit.and_then(|h| free_cam::surface_point(&self.cam, self.size, self.at, h.depth)))
+        Some(self.surface_point())
+    }
+
+    fn surface_point(&self) -> Option<[f32; 3]> {
+        self.hit.and_then(|h| free_cam::surface_point(&self.cam, self.size, self.at, h.depth))
     }
 }
 
@@ -3345,30 +3349,30 @@ impl Hosted {
 
     /// CAM (Wrysk, 2026-12-01: "panning should feel 1:1 with the mouse movement at all zoom
     /// levels"): a pan drag is pressed at picture point `at` (pixels). The point it holds under
-    /// the cursor is the surface the newest pick read there ([`FreePick::pivot_for`], as an
-    /// orbit drag's pivot), sky the level of the focus ([`FreeRig::pan_grab`]); when the newest
-    /// pick is of another pixel, the terrain the press's ray first meets in the world's solid
-    /// cells ([`PickMap::march`]). A press does not stop following (it may be a click).
+    /// the cursor comes from a pick of that exact pixel in the view shown, or the terrain the
+    /// press ray in that view first meets ([`PickMap::march`]). Sky uses the shown focus's
+    /// level. A press does not stop following (it may be a click).
     pub fn free_pan_begin(&self, at: (f32, f32)) {
         if !(at.0.is_finite() && at.1.is_finite()) {
             return;
         }
+        let shown = self.shared.free_shown.lock().ok().and_then(|s| *s);
         let pick = self.free_pick();
         let map = self.shared.pick.lock().ok().and_then(|p| p.clone());
         let wraps = map.as_ref().map(|m| m.wraps()).unwrap_or_default();
         self.with_free(|fs| {
-            let size = fs.drawn;
             let Some(r) = fs.rig.as_mut() else { return };
+            let (cam, size) = shown.unwrap_or_else(|| (r.camera(), fs.drawn));
             let q = [at.0, at.1];
             let px = (at.0 >= 0.0 && at.1 >= 0.0).then(|| (at.0 as u32, at.1 as u32));
-            let surface = match px.and_then(|px| pick.and_then(|p| p.pivot_for(px))) {
-                Some(found) => found,
+            let surface = match pick.filter(|p| Some(p.at) == px && p.cam == cam && p.size == size) {
+                Some(p) => p.surface_point(),
                 None => map.as_ref().and_then(|m| {
-                    let (o, d, reach) = r.camera().ray(q, size);
+                    let (o, d, reach) = cam.ray(q, size);
                     m.march(o, d, reach).map(|t| [o[0] + d[0] * t, o[1] + d[1] * t, o[2] + d[2] * t])
                 }),
             };
-            r.pan_grab(q, surface, size, wraps);
+            r.pan_grab_from(cam, q, surface, size, wraps);
         });
     }
 

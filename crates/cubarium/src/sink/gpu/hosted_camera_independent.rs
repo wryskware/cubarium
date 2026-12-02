@@ -127,6 +127,20 @@ fn hosted_sky_drag_grabs_the_plane_in_the_picture_during_easing() {
 }
 
 #[test]
+fn hosted_drag_marches_the_shown_camera_when_a_pick_is_from_another_view() {
+    let host = host(camera(), true);
+    let mut shown = camera();
+    shown.focus[0] -= 8.0;
+    *host.shared.free_shown.lock().unwrap() = Some((shown, SIZE));
+    publish_pick(&host, PICK_PIXEL, true);
+
+    host.free_pan_begin((PRESS[0], PRESS[1]));
+    host.free_pan_to((MOVE[0], MOVE[1]));
+    assert_pixel(host.free_camera().unwrap(), terrain_at_middle(shown.focus), MOVE);
+    host.free_pan_end();
+}
+
+#[test]
 fn hosted_pan_crosses_equal_picture_heights_at_the_middle() {
     for zoom in [ZOOM_MIN, 32.0, ZOOM_MAX] {
         for level in [6.5, 8.0, 10.0] {
