@@ -473,6 +473,7 @@ size_flags_vertical = 4
 focus_neighbor_top = NodePath("../../../SunShadowsField/Row/SunShadows")
 toggle_mode = true
 script = ExtResource("6_check")
+text = "Lock the view"
 
 [node name="Note" type="MarginContainer" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/FixedCameraField"]
 layout_mode = 2
