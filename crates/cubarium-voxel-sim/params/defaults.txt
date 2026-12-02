@@ -7562,6 +7562,9 @@ light.torus_haze_start_worlds	1.25
 light.torus_zoom_haze_fraction	0.8999999761581421
 light.torus_zoom_low_pitch_deg	35.0
 light.torus_zoom_steep_pitch_deg	75.0
+light.vine_fine	true
+light.vine_fine_bytes	8388608
+light.vine_fine_quads	500000
 map_life.checks_background_debounce_ms	1500
 map_life.checks_debounce_ms	250
 map_life.populate_tries	3
