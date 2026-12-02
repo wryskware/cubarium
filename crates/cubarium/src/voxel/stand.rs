@@ -1171,7 +1171,10 @@ impl Stands {
 
     /// Draw the latticevine as plain voxels or not (see [`Stands::vine_cells`]).
     pub fn set_vine_cells(&mut self, on: bool) {
-        self.vine_cells = on;
+        if self.vine_cells != on {
+            self.reset_incremental();
+            self.vine_cells = on;
+        }
     }
 
     /// Draw these covered faces instead of the flora's own; `None` goes back to them.
@@ -1201,31 +1204,7 @@ impl Stands {
             if self.collect.is_none() && self.grid.get(i) != Part::None {
                 continue;
             }
-            let key = c.density as usize * 4 + c.accent as usize;
-            let style = match styles[key] {
-                Some(s) => s,
-                None => {
-                    let sw = colours::vine(c.density, c.accent);
-                    let Some(s) = self.new_style(
-                        StyleId::Vine(key as u8),
-                        Style {
-                            wood: srgb_linear(sw.shadow),
-                            crown: srgb_linear(sw.body),
-                            heart: srgb_linear(sw.glint),
-                        },
-                    ) else {
-                        return;
-                    };
-                    if self.emission {
-                        let glow = colours::vine_emission(c.accent)
-                            .map(|rgb| colours::Glow { rgb, whole: false });
-                        self.set_emit(s, glow);
-                    }
-                    styles[key] = Some(s);
-                    s
-                }
-            };
-            let heart = c.accent != vine::Accent::None;
+            let Some(part) = self.vine_part(c.density, c.accent, &mut styles) else { return };
             self.place(
                 view,
                 Cell {
@@ -1233,9 +1212,31 @@ impl Stands {
                     y: c.y,
                     z: c.z,
                 },
-                Part::Crown { style, heart },
+                part,
             );
         }
+    }
+
+    fn vine_part(&mut self, density: vine::Density, accent: vine::Accent, styles: &mut [Option<u16>; 12]) -> Option<Part> {
+        let key = density as usize * 4 + accent as usize;
+        let style = match styles[key] {
+            Some(style) => style,
+            None => {
+                let sw = colours::vine(density, accent);
+                let style = self.new_style(StyleId::Vine(key as u8), Style {
+                    wood: srgb_linear(sw.shadow),
+                    crown: srgb_linear(sw.body),
+                    heart: srgb_linear(sw.glint),
+                })?;
+                if self.emission {
+                    let glow = colours::vine_emission(accent).map(|rgb| colours::Glow { rgb, whole: false });
+                    self.set_emit(style, glow);
+                }
+                styles[key] = Some(style);
+                style
+            }
+        };
+        Some(Part::Crown { style, heart: accent != vine::Accent::None })
     }
 
     /// What a stand's model stamp reads of the stand, beside its model's cells.
