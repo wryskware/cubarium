@@ -273,7 +273,8 @@ fn fast_donor(species: Species) -> FloraConfig {
     let mut config = FloraConfig::default().drop_seeds_checked_each_tick();
     {
         let sc = species_mut(&mut config, species);
-        sc.propagule_rate = 3.0;
+        let package = sc.alive_min / sc.propagule_split[0];
+        sc.propagule_rate = 2.5 * package * (1.0 + sc.build) / cubarium_voxel::DT;
         sc.reserve_cap = 40.0;
     }
     config
@@ -488,9 +489,11 @@ fn a_paid_springturf_birth_on_open_moist_soil_is_one_package_at_alive_min() {
         0,
         at(1),
     );
+    let expected_package = birth.flora.config().species(Species::Springturf).alive_min
+        / birth.flora.config().species(Species::Springturf).propagule_split[0];
     assert!(
-        (birth.package - 0.015).abs() < 1e-15,
-        "a {} package",
+        (birth.package - expected_package).abs() < 1e-15,
+        "a {} package against {expected_package}",
         birth.package
     );
     assert_paid_birth(&birth, Species::Springturf);
@@ -641,10 +644,11 @@ fn a_paid_stonecushion_birth_on_a_rock_ledge_beside_a_soil_pocket() {
         "{bare_gates:?}"
     );
 
+    let expected_package = sc.alive_min / sc.propagule_split[0];
     let birth = paid_birth(&mut world, config, Species::Stonecushion, 0, at(1));
     assert!(
-        (birth.package - 0.025).abs() < 1e-15,
-        "a {} package",
+        (birth.package - expected_package).abs() < 1e-15,
+        "a {} package against {expected_package}",
         birth.package
     );
     assert_paid_birth(&birth, Species::Stonecushion);
@@ -747,9 +751,11 @@ fn a_paid_velvetpad_birth_on_damp_aerated_soil() {
         0,
         at(1),
     );
+    let expected_package = birth.flora.config().species(Species::Velvetpad).alive_min
+        / birth.flora.config().species(Species::Velvetpad).propagule_split[0];
     assert!(
-        (birth.package - 0.0375).abs() < 1e-15,
-        "a {} package",
+        (birth.package - expected_package).abs() < 1e-15,
+        "a {} package against {expected_package}",
         birth.package
     );
     assert_paid_birth(&birth, Species::Velvetpad);

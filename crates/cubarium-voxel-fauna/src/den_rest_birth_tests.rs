@@ -705,13 +705,13 @@ fn nonpack_birth_conserves(young: Option<u32>, expected: usize) {
     assert_eq!(newborns.len(), expected);
     let after = &fauna.animals()[0];
     let paid = before.reserve - after.reserve;
-    assert!((paid - sc.birth_cost * expected as f64).abs() < 1e-14);
+    assert!((paid - sc.birth_cost * expected as f64).abs() < 1e-12 * paid.max(1.0));
     let organic: f64 = newborns.iter().map(|a| a.body + a.reserve).sum();
     let mineral: f64 = newborns.iter().map(|a| a.mineral).sum();
     let energy: f64 = newborns.iter().map(|a| a.energy).sum();
-    assert!((organic - paid).abs() < 1e-14);
-    assert!((mineral - (before.mineral - after.mineral)).abs() < 1e-14);
-    assert!((energy - (before.energy - after.energy)).abs() < 1e-14);
+    assert!((organic - paid).abs() < 1e-12 * before.body.max(1.0));
+    assert!((mineral - (before.mineral - after.mineral)).abs() < 1e-12 * before.mineral.max(1.0));
+    assert!((energy - (before.energy - after.energy)).abs() < 1e-12 * before.energy.max(1.0));
     assert!(after.reproduction.escrow.is_none());
 }
 

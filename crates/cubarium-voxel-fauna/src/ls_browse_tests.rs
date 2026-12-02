@@ -92,7 +92,7 @@ fn knobs(phys: FounderPhysiology, handling: f64, strip: f64) -> FounderPhysiolog
 /// one stand's foliage).
 fn config(handling: f64, strip: f64) -> FaunaConfig {
     let mut c = FaunaConfig::default();
-    let k = crate::COMMON_MASS_SCALE / c.founders[LS.index()].mass_scale;
+    let k = 4.0 * crate::COMMON_MASS_SCALE / c.founders[LS.index()].mass_scale;
     c.founders[LS.index()].scale_mass(k);
     c.founders[LS.index()] = knobs(c.founders[LS.index()], handling, strip);
     for f in [LS, FG] {
@@ -200,9 +200,10 @@ fn a_loftstriders_bite_shrinks_as_its_stand_is_stripped_far_above_bite_half_stoc
 fn fill_time(cfg: &FaunaConfig, limit: u64) -> Option<(u64, f64)> {
     let world = world();
     let mut flora = Flora::new(flora_config());
-    stand(&mut flora, &world, Plant::Vaulttree, 1.0, 20, 8);
+    stand(&mut flora, &world, Plant::Vaulttree, 0.3, 20, 8);
     let mut fauna = Fauna::new(cfg.clone());
     let id = body(&mut fauna, &world, LS, 16, 8);
+    fauna.body_mut(id).reserve = 0.05 * cfg.founder(LS).core.reserve_of(cfg.founder(LS).core.body_max);
     feed_still(&mut fauna, id);
     for t in 1..=limit {
         fauna.step(&world, &mut flora);
@@ -246,9 +247,10 @@ fn a_loftstrider_stripping_its_stand_falls_under_its_memory_and_leaves_before_it
     cfg.teachers.give_up_window_s = 0.0;
     let world = world();
     let mut flora = Flora::new(flora_config());
-    stand(&mut flora, &world, Plant::Vaulttree, 1.0, 20, 8);
+    stand(&mut flora, &world, Plant::Vaulttree, 0.3, 20, 8);
     let mut fauna = Fauna::new(cfg.clone());
     let id = body(&mut fauna, &world, LS, 16, 8);
+    fauna.body_mut(id).reserve = 0.05 * cfg.founder(LS).core.reserve_of(cfg.founder(LS).core.body_max);
     assert!(fauna.set_controller(id, crate::controller::heuristic(LS, cfg.teachers)));
     let (_, stock) = mouth(&fauna, &world, &flora, id).expect("fixture: the mouth reaches the stand");
     let i = index(&fauna, id);

@@ -75,8 +75,8 @@ fn crown_for(rise: i64) -> (Plant, f64) {
             Plant::Springturf,
             0.5 * FloraConfig::default().springturf.wood_max,
         ),
-        1 => (Plant::Bloomcrown, 0.12),
-        _ => (Plant::Bloomcrown, 0.30),
+        1 => (Plant::Bloomcrown, 0.20 * FloraConfig::default().bloomcrown.wood_max),
+        _ => (Plant::Bloomcrown, 0.50 * FloraConfig::default().bloomcrown.wood_max),
     }
 }
 

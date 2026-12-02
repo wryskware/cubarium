@@ -796,7 +796,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.landform.planned.stack.soil_level_reach_m` | (absent) | m | (0, inf) |  | - | placeholder | neighbourhood deciding level ground |
 | `world.landform.planned.stack.tidy_passes` | (absent) | sweeps | [0, 32] |  | - | placeholder | bounded final cleanup |
 
-**`flora.*`** (1266 rows)
+**`flora.*`** (1267 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -817,7 +817,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.bloomcrown.establish_substrate_min` | 0.0 | org-units | [0, inf) |  | C | placeholder | saprotroph: substrate a spore cohort needs in its box |
 | `flora.bloomcrown.substrate_reach_up_down` | 1 | reference voxels (0.25 m) | [0, inf) | yes | C | placeholder | saprotroph: the mycelium box's vertical reach |
 | `flora.bloomcrown.alpha` | 2.0 | foliage per unit wood | [0, inf) | 0.05–3 log | D | placeholder | foliage cap P_cap = alpha * W |
-| `flora.bloomcrown.wood_max` | 0.6 | org-units | (0, inf) | yes | D | placeholder | the most living wood one stand holds |
+| `flora.bloomcrown.wood_max` | 0.0228 | kg dry | (0, inf) | yes | D | placeholder | the most living wood one stand holds (per reference face for ground cover) |
 | `flora.bloomcrown.reserve_cap` | 0.5 | reserve per unit wood | [0, inf) | 0.1–2 log | B | placeholder | Q_max = q_cap * W |
 | `flora.bloomcrown.maintenance` | 0.0002 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
 | `flora.bloomcrown.senescence` | 0.00011265432098765431 | /s of foliage | [0, inf) | yes | B | placeholder | leaf fall m_p, to litter |
@@ -825,10 +825,10 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.bloomcrown.wood_rate` | 0.001 | /s per unit wood | [0, inf) | yes | C | placeholder | wood growth cap r_w |
 | `flora.bloomcrown.build` | 0.2 | fraction | [0, inf) | 0.1–0.5 log | A | placeholder | construction respiration c_g: a unit built costs 1 + c_g |
 | `flora.bloomcrown.dieback` | 1.0 | wood per unit unpaid upkeep | [0, inf) | 0.3–3 log | C | placeholder | kappa: wood lost per unit maintenance not paid |
-| `flora.bloomcrown.alive_min` | 0.02 | org-units | [0, inf) | yes | C | placeholder | W_min: a stand with less wood dies |
-| `flora.bloomcrown.donor_min` | 0.3 | org-units of wood | [0, inf) |  | C | placeholder | wood needed before sending propagules |
+| `flora.bloomcrown.alive_min` | 0.00076 | kg dry | [0, inf) | yes | C | placeholder | W_min: a stand with less wood dies (per reference face for ground cover) |
+| `flora.bloomcrown.donor_min` | 0.0114 | kg dry of wood | [0, inf) |  | C | placeholder | wood needed before sending propagules (per reference face for ground cover) |
 | `flora.bloomcrown.donor_reserve_floor` | 0.5 | fraction of Q_max | [0, inf) | 0–0.9 | C | placeholder | reserve a donor keeps back |
-| `flora.bloomcrown.propagule_rate` | 0.0004 | organic/s gross | [0, inf) | yes | D | placeholder | reserve set aside for seed per second |
+| `flora.bloomcrown.propagule_rate` | 0.0000152 | kg dry/s gross | [0, inf) | yes | D | placeholder | reserve set aside for seed per second (per reference face for ground cover) |
 | `flora.bloomcrown.propagule_cap_share` | 0.0 | fraction | [0, 1] | 0–1 | - | decision | share of the propagule rate that follows foliage fullness P / (alpha W): spores from the caps (0 off) |
 | `flora.bloomcrown.propagule_split.*` | 0.4, 0.4, 0.2 | fraction | [0, inf) | 0.1–0.8 | C | placeholder | how a landed package splits into wood, foliage and reserve (sums to 1) |
 | `flora.bloomcrown.energy_density` | 2.0 | energy per org-unit | [0, inf) |  | D | placeholder | e_v of plant tissue |
@@ -844,7 +844,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.bloomcrown.nutrient_draw_max` | 0.01 | /s per unit site mineral | [0, inf) | 0.003–0.1 log | D | placeholder | f_max: rate cap on income from the site's mineral |
 | `flora.bloomcrown.light_half` | 0.8 | fraction of open sky | [0, inf) | 0.05–1.5 | B | placeholder | light response half-saturation |
 | `flora.bloomcrown.specific_leaf_area_m2_per_kg` | 20.0 | m2 leaf per kg leaf dry mass | (0, inf) | 4–40 log | B | literature: Wright et al. 2004 GLOPNET; Poorter et al. 2009 LMA by growth form | SLA: leaf area per leaf mass; LAI = SLA * foliage_kg_per_unit * stock / disc area |
-| `flora.bloomcrown.foliage_kg_per_unit` | 0.038 | kg leaf dry mass per org-unit of foliage | (0, inf) | 0.001–1 log | C | derived: Asner et al. 2003 biome LAI of a closed stand of the real analog | stock-to-mass map: LAI_ref * A_closed / (SLA * alpha * W_max), A_closed the crown disc (one face for a ground cover) |
+| `flora.bloomcrown.foliage_kg_per_unit` | 1.0 | kg leaf dry mass per org-unit of foliage | (0, inf) | 0.001–1 log | C | derived: Asner et al. 2003 biome LAI of a closed stand of the real analog | stock-to-mass map: LAI_ref * A_closed / (SLA * alpha * W_max), A_closed the crown disc (one face for a ground cover) |
 | `flora.bloomcrown.rooting_depth` | 2 | reference voxels (0.25 m) | [0, inf) | yes | C | placeholder | root box depth below the support |
 | `flora.bloomcrown.rooting_radius` | 1 | reference voxels (0.25 m) | [0, inf) |  | C | placeholder | root box half-width |
 | `flora.bloomcrown.wilt_water` | 0.05 | available water (0 wp, 1 fc) | (-inf, inf) | yes | B | measured | mu = 0 at and below |
@@ -870,11 +870,11 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.bloomcrown.graze_refuge` | 0.15 | fraction of each layer's capacity | [0, 1) | 0–0.6 | B | placeholder | foliage no bite can take |
 | `flora.bloomcrown.defence_per_bite` | 0.003 | fraction toward 1 per bite | [0, 1] | yes | D | measured | induced defence rise |
 | `flora.bloomcrown.defence_half_life_s` | 1200.0 | s (<= 0: no decay) | (-inf, inf) | yes | D | placeholder | induced defence half-life once grazing stops |
-| `flora.bloomcrown.nectar_per_s` | 0.0001 | org-units/s per stand | [0, inf) |  | N | decision | reserve an adult stand moves into nectar per second, in daylight |
-| `flora.bloomcrown.nectar_cap` | 0.005 | org-units per stand | [0, inf) |  | N | decision | the most nectar an adult stand holds |
+| `flora.bloomcrown.nectar_per_s` | 0.0000038 | org-units/s per stand | [0, inf) |  | N | decision | reserve an adult stand moves into nectar per second, in daylight |
+| `flora.bloomcrown.nectar_cap` | 0.00019 | org-units per stand | [0, inf) |  | N | decision | the most nectar an adult stand holds |
 | `flora.bloomcrown.nectar_mineral_fraction` | 0.01 | fraction of organic | [0, 1] |  | N | decision | mineral a unit of nectar carries (pollen lumped in) |
-| `flora.bloomcrown.fruit_per_s` | 0.00028 | org-units/s per stand | [0, inf) |  | N | decision | reserve an adult stand moves into hanging fruit per second, in daylight |
-| `flora.bloomcrown.fruit_cap` | 4.0 | org-units per stand | [0, inf) |  | N | decision | the most fruit an adult stand holds |
+| `flora.bloomcrown.fruit_per_s` | 0.00001064 | org-units/s per stand | [0, inf) |  | N | decision | reserve an adult stand moves into hanging fruit per second, in daylight |
+| `flora.bloomcrown.fruit_cap` | 0.152 | org-units per stand | [0, inf) |  | N | decision | the most fruit an adult stand holds |
 | `flora.bloomcrown.fruit_drop_s` | 27000.0 | s | [0, inf) |  | N | decision | ripe fruit left uneaten this long falls to the litter at the stand's site |
 | `flora.bloomcrown.fruit_rest_s` | 7200.0 | s | [0, inf) | 0–14400 | - | placeholder | mean rest (exponential, per stand) after a crop falls uneaten or is eaten out before the stand flowers again; 0 none |
 | `flora.bloomcrown.flower_s` | 5400.0 | s | [0, inf) | 0–7200 | - | decision | FLOWER-FRUIT: a crop's flowers stand open this long (nectar, near-IR, visits counted) before the fruit sets; 0 no flowering stage, every crop sets in full |
@@ -946,7 +946,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.umbrellafrond.establish_substrate_min` | 0.0 | org-units | [0, inf) |  | C | placeholder | saprotroph: substrate a spore cohort needs in its box |
 | `flora.umbrellafrond.substrate_reach_up_down` | 1 | reference voxels (0.25 m) | [0, inf) | yes | C | placeholder | saprotroph: the mycelium box's vertical reach |
 | `flora.umbrellafrond.alpha` | 2.0 | foliage per unit wood | [0, inf) | 0.05–3 log | D | placeholder | foliage cap P_cap = alpha * W |
-| `flora.umbrellafrond.wood_max` | 0.6 | org-units | (0, inf) | yes | D | placeholder | the most living wood one stand holds |
+| `flora.umbrellafrond.wood_max` | 0.132 | kg dry | (0, inf) | yes | D | placeholder | the most living wood one stand holds (per reference face for ground cover) |
 | `flora.umbrellafrond.reserve_cap` | 0.5 | reserve per unit wood | [0, inf) | 0.1–2 log | B | placeholder | Q_max = q_cap * W |
 | `flora.umbrellafrond.maintenance` | 0.0002 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
 | `flora.umbrellafrond.senescence` | 0.00011265432098765431 | /s of foliage | [0, inf) | yes | B | placeholder | leaf fall m_p, to litter |
@@ -954,10 +954,10 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.umbrellafrond.wood_rate` | 0.001 | /s per unit wood | [0, inf) | yes | C | placeholder | wood growth cap r_w |
 | `flora.umbrellafrond.build` | 0.2 | fraction | [0, inf) | 0.1–0.5 log | A | placeholder | construction respiration c_g: a unit built costs 1 + c_g |
 | `flora.umbrellafrond.dieback` | 1.0 | wood per unit unpaid upkeep | [0, inf) | 0.3–3 log | C | placeholder | kappa: wood lost per unit maintenance not paid |
-| `flora.umbrellafrond.alive_min` | 0.02 | org-units | [0, inf) | yes | C | placeholder | W_min: a stand with less wood dies |
-| `flora.umbrellafrond.donor_min` | 0.3 | org-units of wood | [0, inf) |  | C | placeholder | wood needed before sending propagules |
+| `flora.umbrellafrond.alive_min` | 0.0044 | kg dry | [0, inf) | yes | C | placeholder | W_min: a stand with less wood dies (per reference face for ground cover) |
+| `flora.umbrellafrond.donor_min` | 0.066 | kg dry of wood | [0, inf) |  | C | placeholder | wood needed before sending propagules (per reference face for ground cover) |
 | `flora.umbrellafrond.donor_reserve_floor` | 0.5 | fraction of Q_max | [0, inf) | 0–0.9 | C | placeholder | reserve a donor keeps back |
-| `flora.umbrellafrond.propagule_rate` | 0.0002 | organic/s gross | [0, inf) | yes | D | placeholder | reserve set aside for seed per second |
+| `flora.umbrellafrond.propagule_rate` | 0.000044 | kg dry/s gross | [0, inf) | yes | D | placeholder | reserve set aside for seed per second (per reference face for ground cover) |
 | `flora.umbrellafrond.propagule_cap_share` | 0.0 | fraction | [0, 1] | 0–1 | - | decision | share of the propagule rate that follows foliage fullness P / (alpha W): spores from the caps (0 off) |
 | `flora.umbrellafrond.propagule_split.*` | 0.4, 0.4, 0.2 | fraction | [0, inf) | 0.1–0.8 | C | placeholder | how a landed package splits into wood, foliage and reserve (sums to 1) |
 | `flora.umbrellafrond.energy_density` | 2.0 | energy per org-unit | [0, inf) |  | D | placeholder | e_v of plant tissue |
@@ -973,7 +973,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.umbrellafrond.nutrient_draw_max` | 0.01 | /s per unit site mineral | [0, inf) | 0.003–0.1 log | D | placeholder | f_max: rate cap on income from the site's mineral |
 | `flora.umbrellafrond.light_half` | 0.15 | fraction of open sky | [0, inf) | 0.05–1.5 | B | placeholder | light response half-saturation |
 | `flora.umbrellafrond.specific_leaf_area_m2_per_kg` | 20.0 | m2 leaf per kg leaf dry mass | (0, inf) | 4–40 log | B | literature: Wright et al. 2004 GLOPNET; Poorter et al. 2009 LMA by growth form | SLA: leaf area per leaf mass; LAI = SLA * foliage_kg_per_unit * stock / disc area |
-| `flora.umbrellafrond.foliage_kg_per_unit` | 0.22 | kg leaf dry mass per org-unit of foliage | (0, inf) | 0.001–1 log | C | derived: Asner et al. 2003 biome LAI of a closed stand of the real analog | stock-to-mass map: LAI_ref * A_closed / (SLA * alpha * W_max), A_closed the crown disc (one face for a ground cover) |
+| `flora.umbrellafrond.foliage_kg_per_unit` | 1.0 | kg leaf dry mass per org-unit of foliage | (0, inf) | 0.001–1 log | C | derived: Asner et al. 2003 biome LAI of a closed stand of the real analog | stock-to-mass map: LAI_ref * A_closed / (SLA * alpha * W_max), A_closed the crown disc (one face for a ground cover) |
 | `flora.umbrellafrond.rooting_depth` | 4 | reference voxels (0.25 m) | [0, inf) | yes | C | placeholder | root box depth below the support |
 | `flora.umbrellafrond.rooting_radius` | 1 | reference voxels (0.25 m) | [0, inf) |  | C | placeholder | root box half-width |
 | `flora.umbrellafrond.wilt_water` | 1.0 | available water (0 wp, 1 fc) | (-inf, inf) | yes | B | measured | mu = 0 at and below |
@@ -1075,7 +1075,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.springturf.establish_substrate_min` | 0.0 | org-units | [0, inf) |  | C | placeholder | saprotroph: substrate a spore cohort needs in its box |
 | `flora.springturf.substrate_reach_up_down` | 1 | reference voxels (0.25 m) | [0, inf) | yes | C | placeholder | saprotroph: the mycelium box's vertical reach |
 | `flora.springturf.alpha` | 3.15 | foliage per unit wood | [0, inf) | 0.05–3 log | D | placeholder | foliage cap P_cap = alpha * W |
-| `flora.springturf.wood_max` | 0.3 | org-units | (0, inf) | yes | D | placeholder | the most living wood one stand holds |
+| `flora.springturf.wood_max` | 0.00252 | kg dry | (0, inf) | yes | D | placeholder | the most living wood one stand holds (per reference face for ground cover) |
 | `flora.springturf.reserve_cap` | 0.5 | reserve per unit wood | [0, inf) | 0.1–2 log | B | placeholder | Q_max = q_cap * W |
 | `flora.springturf.maintenance` | 0.0002 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
 | `flora.springturf.senescence` | 0.000337962962962963 | /s of foliage | [0, inf) | yes | B | placeholder | leaf fall m_p, to litter |
@@ -1083,10 +1083,10 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.springturf.wood_rate` | 0.01 | /s per unit wood | [0, inf) | yes | C | placeholder | wood growth cap r_w |
 | `flora.springturf.build` | 0.2 | fraction | [0, inf) | 0.1–0.5 log | A | placeholder | construction respiration c_g: a unit built costs 1 + c_g |
 | `flora.springturf.dieback` | 1.0 | wood per unit unpaid upkeep | [0, inf) | 0.3–3 log | C | placeholder | kappa: wood lost per unit maintenance not paid |
-| `flora.springturf.alive_min` | 0.006 | org-units | [0, inf) | yes | C | placeholder | W_min: a stand with less wood dies |
-| `flora.springturf.donor_min` | 0.03 | org-units of wood | [0, inf) |  | C | placeholder | wood needed before sending propagules |
+| `flora.springturf.alive_min` | 0.0000504 | kg dry | [0, inf) | yes | C | placeholder | W_min: a stand with less wood dies (per reference face for ground cover) |
+| `flora.springturf.donor_min` | 0.000252 | kg dry of wood | [0, inf) |  | C | placeholder | wood needed before sending propagules (per reference face for ground cover) |
 | `flora.springturf.donor_reserve_floor` | 0.5 | fraction of Q_max | [0, inf) | 0–0.9 | C | placeholder | reserve a donor keeps back |
-| `flora.springturf.propagule_rate` | 0.002 | organic/s gross | [0, inf) | yes | D | placeholder | reserve set aside for seed per second |
+| `flora.springturf.propagule_rate` | 0.0000168 | kg dry/s gross | [0, inf) | yes | D | placeholder | reserve set aside for seed per second (per reference face for ground cover) |
 | `flora.springturf.propagule_cap_share` | 0.0 | fraction | [0, 1] | 0–1 | - | decision | share of the propagule rate that follows foliage fullness P / (alpha W): spores from the caps (0 off) |
 | `flora.springturf.propagule_split.*` | 0.4, 0.4, 0.2 | fraction | [0, inf) | 0.1–0.8 | C | placeholder | how a landed package splits into wood, foliage and reserve (sums to 1) |
 | `flora.springturf.energy_density` | 2.0 | energy per org-unit | [0, inf) |  | D | placeholder | e_v of plant tissue |
@@ -1102,7 +1102,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.springturf.nutrient_draw_max` | 0.01 | /s per unit site mineral | [0, inf) | 0.003–0.1 log | D | placeholder | f_max: rate cap on income from the site's mineral |
 | `flora.springturf.light_half` | 1.0 | fraction of open sky | [0, inf) | 0.05–1.5 | B | placeholder | light response half-saturation |
 | `flora.springturf.specific_leaf_area_m2_per_kg` | 20.0 | m2 leaf per kg leaf dry mass | (0, inf) | 4–40 log | B | literature: Wright et al. 2004 GLOPNET; Poorter et al. 2009 LMA by growth form | SLA: leaf area per leaf mass; LAI = SLA * foliage_kg_per_unit * stock / disc area |
-| `flora.springturf.foliage_kg_per_unit` | 0.0021 | kg leaf dry mass per org-unit of foliage | (0, inf) | 0.001–1 log | C | derived: Asner et al. 2003 biome LAI of a closed stand of the real analog | stock-to-mass map: LAI_ref * A_closed / (SLA * alpha * W_max), A_closed the crown disc (one face for a ground cover) |
+| `flora.springturf.foliage_kg_per_unit` | 1.0 | kg leaf dry mass per org-unit of foliage | (0, inf) | 0.001–1 log | C | derived: Asner et al. 2003 biome LAI of a closed stand of the real analog | stock-to-mass map: LAI_ref * A_closed / (SLA * alpha * W_max), A_closed the crown disc (one face for a ground cover) |
 | `flora.springturf.rooting_depth` | 2 | reference voxels (0.25 m) | [0, inf) | yes | C | placeholder | root box depth below the support |
 | `flora.springturf.rooting_radius` | 1 | reference voxels (0.25 m) | [0, inf) |  | C | placeholder | root box half-width |
 | `flora.springturf.wilt_water` | 0.0 | available water (0 wp, 1 fc) | (-inf, inf) | yes | B | measured | mu = 0 at and below |
@@ -1204,7 +1204,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.stonecushion.establish_substrate_min` | 0.0 | org-units | [0, inf) |  | C | placeholder | saprotroph: substrate a spore cohort needs in its box |
 | `flora.stonecushion.substrate_reach_up_down` | 1 | reference voxels (0.25 m) | [0, inf) | yes | C | placeholder | saprotroph: the mycelium box's vertical reach |
 | `flora.stonecushion.alpha` | 2.0 | foliage per unit wood | [0, inf) | 0.05–3 log | D | placeholder | foliage cap P_cap = alpha * W |
-| `flora.stonecushion.wood_max` | 0.1 | org-units | (0, inf) | yes | D | placeholder | the most living wood one stand holds |
+| `flora.stonecushion.wood_max` | 0.0104 | kg dry | (0, inf) | yes | D | placeholder | the most living wood one stand holds (per reference face for ground cover) |
 | `flora.stonecushion.reserve_cap` | 0.5 | reserve per unit wood | [0, inf) | 0.1–2 log | B | placeholder | Q_max = q_cap * W |
 | `flora.stonecushion.maintenance` | 0.00005 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
 | `flora.stonecushion.senescence` | 0.00002777777777777778 | /s of foliage | [0, inf) | yes | B | placeholder | leaf fall m_p, to litter |
@@ -1212,10 +1212,10 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.stonecushion.wood_rate` | 0.0002 | /s per unit wood | [0, inf) | yes | C | placeholder | wood growth cap r_w |
 | `flora.stonecushion.build` | 0.2 | fraction | [0, inf) | 0.1–0.5 log | A | placeholder | construction respiration c_g: a unit built costs 1 + c_g |
 | `flora.stonecushion.dieback` | 1.0 | wood per unit unpaid upkeep | [0, inf) | 0.3–3 log | C | placeholder | kappa: wood lost per unit maintenance not paid |
-| `flora.stonecushion.alive_min` | 0.01 | org-units | [0, inf) | yes | C | placeholder | W_min: a stand with less wood dies |
-| `flora.stonecushion.donor_min` | 0.05 | org-units of wood | [0, inf) |  | C | placeholder | wood needed before sending propagules |
+| `flora.stonecushion.alive_min` | 0.00104 | kg dry | [0, inf) | yes | C | placeholder | W_min: a stand with less wood dies (per reference face for ground cover) |
+| `flora.stonecushion.donor_min` | 0.0052 | kg dry of wood | [0, inf) |  | C | placeholder | wood needed before sending propagules (per reference face for ground cover) |
 | `flora.stonecushion.donor_reserve_floor` | 0.5 | fraction of Q_max | [0, inf) | 0–0.9 | C | placeholder | reserve a donor keeps back |
-| `flora.stonecushion.propagule_rate` | 0.00005 | organic/s gross | [0, inf) | yes | D | placeholder | reserve set aside for seed per second |
+| `flora.stonecushion.propagule_rate` | 0.0000052 | kg dry/s gross | [0, inf) | yes | D | placeholder | reserve set aside for seed per second (per reference face for ground cover) |
 | `flora.stonecushion.propagule_cap_share` | 0.0 | fraction | [0, 1] | 0–1 | - | decision | share of the propagule rate that follows foliage fullness P / (alpha W): spores from the caps (0 off) |
 | `flora.stonecushion.propagule_split.*` | 0.4, 0.4, 0.2 | fraction | [0, inf) | 0.1–0.8 | C | placeholder | how a landed package splits into wood, foliage and reserve (sums to 1) |
 | `flora.stonecushion.energy_density` | 2.0 | energy per org-unit | [0, inf) |  | D | placeholder | e_v of plant tissue |
@@ -1231,7 +1231,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.stonecushion.nutrient_draw_max` | 0.01 | /s per unit site mineral | [0, inf) | 0.003–0.1 log | D | placeholder | f_max: rate cap on income from the site's mineral |
 | `flora.stonecushion.light_half` | 0.3 | fraction of open sky | [0, inf) | 0.05–1.5 | B | placeholder | light response half-saturation |
 | `flora.stonecushion.specific_leaf_area_m2_per_kg` | 8.0 | m2 leaf per kg leaf dry mass | (0, inf) | 4–40 log | B | literature: Wright et al. 2004 GLOPNET; Poorter et al. 2009 LMA by growth form | SLA: leaf area per leaf mass; LAI = SLA * foliage_kg_per_unit * stock / disc area |
-| `flora.stonecushion.foliage_kg_per_unit` | 0.026 | kg leaf dry mass per org-unit of foliage | (0, inf) | 0.001–1 log | C | derived: Asner et al. 2003 biome LAI of a closed stand of the real analog | stock-to-mass map: LAI_ref * A_closed / (SLA * alpha * W_max), A_closed the crown disc (one face for a ground cover) |
+| `flora.stonecushion.foliage_kg_per_unit` | 1.0 | kg leaf dry mass per org-unit of foliage | (0, inf) | 0.001–1 log | C | derived: Asner et al. 2003 biome LAI of a closed stand of the real analog | stock-to-mass map: LAI_ref * A_closed / (SLA * alpha * W_max), A_closed the crown disc (one face for a ground cover) |
 | `flora.stonecushion.rooting_depth` | 2 | reference voxels (0.25 m) | [0, inf) | yes | C | placeholder | root box depth below the support |
 | `flora.stonecushion.rooting_radius` | 1 | reference voxels (0.25 m) | [0, inf) |  | C | placeholder | root box half-width |
 | `flora.stonecushion.wilt_water` | 0.0 | available water (0 wp, 1 fc) | (-inf, inf) | yes | B | measured | mu = 0 at and below |
@@ -1333,7 +1333,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.velvetpad.establish_substrate_min` | 0.0 | org-units | [0, inf) |  | C | placeholder | saprotroph: substrate a spore cohort needs in its box |
 | `flora.velvetpad.substrate_reach_up_down` | 1 | reference voxels (0.25 m) | [0, inf) | yes | C | placeholder | saprotroph: the mycelium box's vertical reach |
 | `flora.velvetpad.alpha` | 1.0 | foliage per unit wood | [0, inf) | 0.05–3 log | D | placeholder | foliage cap P_cap = alpha * W |
-| `flora.velvetpad.wood_max` | 0.2 | org-units | (0, inf) | yes | D | placeholder | the most living wood one stand holds |
+| `flora.velvetpad.wood_max` | 0.0084 | kg dry | (0, inf) | yes | D | placeholder | the most living wood one stand holds (per reference face for ground cover) |
 | `flora.velvetpad.reserve_cap` | 0.5 | reserve per unit wood | [0, inf) | 0.1–2 log | B | placeholder | Q_max = q_cap * W |
 | `flora.velvetpad.maintenance` | 0.0002 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
 | `flora.velvetpad.senescence` | 0.00002777777777777778 | /s of foliage | [0, inf) | yes | B | placeholder | leaf fall m_p, to litter |
@@ -1341,10 +1341,10 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.velvetpad.wood_rate` | 0.002 | /s per unit wood | [0, inf) | yes | C | placeholder | wood growth cap r_w |
 | `flora.velvetpad.build` | 0.2 | fraction | [0, inf) | 0.1–0.5 log | A | placeholder | construction respiration c_g: a unit built costs 1 + c_g |
 | `flora.velvetpad.dieback` | 1.0 | wood per unit unpaid upkeep | [0, inf) | 0.3–3 log | C | placeholder | kappa: wood lost per unit maintenance not paid |
-| `flora.velvetpad.alive_min` | 0.015 | org-units | [0, inf) | yes | C | placeholder | W_min: a stand with less wood dies |
-| `flora.velvetpad.donor_min` | 0.1 | org-units of wood | [0, inf) |  | C | placeholder | wood needed before sending propagules |
+| `flora.velvetpad.alive_min` | 0.00063 | kg dry | [0, inf) | yes | C | placeholder | W_min: a stand with less wood dies (per reference face for ground cover) |
+| `flora.velvetpad.donor_min` | 0.0042 | kg dry of wood | [0, inf) |  | C | placeholder | wood needed before sending propagules (per reference face for ground cover) |
 | `flora.velvetpad.donor_reserve_floor` | 0.5 | fraction of Q_max | [0, inf) | 0–0.9 | C | placeholder | reserve a donor keeps back |
-| `flora.velvetpad.propagule_rate` | 0.0005 | organic/s gross | [0, inf) | yes | D | placeholder | reserve set aside for seed per second |
+| `flora.velvetpad.propagule_rate` | 0.000021 | kg dry/s gross | [0, inf) | yes | D | placeholder | reserve set aside for seed per second (per reference face for ground cover) |
 | `flora.velvetpad.propagule_cap_share` | 0.0 | fraction | [0, 1] | 0–1 | - | decision | share of the propagule rate that follows foliage fullness P / (alpha W): spores from the caps (0 off) |
 | `flora.velvetpad.propagule_split.*` | 0.4, 0.4, 0.2 | fraction | [0, inf) | 0.1–0.8 | C | placeholder | how a landed package splits into wood, foliage and reserve (sums to 1) |
 | `flora.velvetpad.energy_density` | 2.0 | energy per org-unit | [0, inf) |  | D | placeholder | e_v of plant tissue |
@@ -1360,7 +1360,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.velvetpad.nutrient_draw_max` | 0.01 | /s per unit site mineral | [0, inf) | 0.003–0.1 log | D | placeholder | f_max: rate cap on income from the site's mineral |
 | `flora.velvetpad.light_half` | 0.1 | fraction of open sky | [0, inf) | 0.05–1.5 | B | placeholder | light response half-saturation |
 | `flora.velvetpad.specific_leaf_area_m2_per_kg` | 20.0 | m2 leaf per kg leaf dry mass | (0, inf) | 4–40 log | B | literature: Wright et al. 2004 GLOPNET; Poorter et al. 2009 LMA by growth form | SLA: leaf area per leaf mass; LAI = SLA * foliage_kg_per_unit * stock / disc area |
-| `flora.velvetpad.foliage_kg_per_unit` | 0.0105 | kg leaf dry mass per org-unit of foliage | (0, inf) | 0.001–1 log | C | derived: Asner et al. 2003 biome LAI of a closed stand of the real analog | stock-to-mass map: LAI_ref * A_closed / (SLA * alpha * W_max), A_closed the crown disc (one face for a ground cover) |
+| `flora.velvetpad.foliage_kg_per_unit` | 1.0 | kg leaf dry mass per org-unit of foliage | (0, inf) | 0.001–1 log | C | derived: Asner et al. 2003 biome LAI of a closed stand of the real analog | stock-to-mass map: LAI_ref * A_closed / (SLA * alpha * W_max), A_closed the crown disc (one face for a ground cover) |
 | `flora.velvetpad.rooting_depth` | 2 | reference voxels (0.25 m) | [0, inf) | yes | C | placeholder | root box depth below the support |
 | `flora.velvetpad.rooting_radius` | 1 | reference voxels (0.25 m) | [0, inf) |  | C | placeholder | root box half-width |
 | `flora.velvetpad.wilt_water` | 0.25 | available water (0 wp, 1 fc) | (-inf, inf) | yes | B | measured | mu = 0 at and below |
@@ -1457,12 +1457,12 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.glowcap.cap_flush_dry` | 0.3 | moisture (0..1) | [0, 1] |  | - | placeholder | saprotroph: moisture at and below which no cap grows |
 | `flora.glowcap.cap_flush_wet` | 0.7 | moisture (0..1) | [0, 1] |  | - | placeholder | saprotroph: moisture from which caps flush at the full rate (0: off) |
 | `flora.glowcap.wood_max_per_substrate` | 0.005 | org of mycelium per org in the box | [0, inf) |  | - | placeholder | saprotroph: mycelium capacity added per unit of dead wood + litter in reach |
-| `flora.glowcap.wood_max_ceiling` | 1.0 | org-units | [0, inf) |  | - | placeholder | saprotroph: absolute ceiling on the food-grown mycelium |
+| `flora.glowcap.wood_max_ceiling` | 0.0156 | org-units | [0, inf) |  | - | placeholder | saprotroph: absolute ceiling on the food-grown mycelium |
 | `flora.glowcap.substrate_yield` | 0.4 | fraction | [0, 1] | 0.2–0.7 | A | placeholder | saprotroph: share of the substrate taken that becomes tissue |
-| `flora.glowcap.establish_substrate_min` | 0.02 | org-units | [0, inf) |  | C | placeholder | saprotroph: substrate a spore cohort needs in its box |
+| `flora.glowcap.establish_substrate_min` | 0.000312 | org-units | [0, inf) |  | C | placeholder | saprotroph: substrate a spore cohort needs in its box |
 | `flora.glowcap.substrate_reach_up_down` | 1 | reference voxels (0.25 m) | [0, inf) | yes | C | placeholder | saprotroph: the mycelium box's vertical reach |
 | `flora.glowcap.alpha` | 0.6 | foliage per unit wood | [0, inf) | 0.05–3 log | D | placeholder | foliage cap P_cap = alpha * W |
-| `flora.glowcap.wood_max` | 0.1 | org-units | (0, inf) | yes | D | placeholder | the most living wood one stand holds |
+| `flora.glowcap.wood_max` | 0.00156 | kg dry | (0, inf) | yes | D | placeholder | the most living wood one stand holds (per reference face for ground cover) |
 | `flora.glowcap.reserve_cap` | 0.5 | reserve per unit wood | [0, inf) | 0.1–2 log | B | placeholder | Q_max = q_cap * W |
 | `flora.glowcap.maintenance` | 0.0002 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
 | `flora.glowcap.senescence` | 0.00014 | /s of foliage | [0, inf) | yes | B | placeholder | leaf fall m_p, to litter |
@@ -1470,10 +1470,10 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.glowcap.wood_rate` | 0.002 | /s per unit wood | [0, inf) | yes | C | placeholder | wood growth cap r_w |
 | `flora.glowcap.build` | 0.2 | fraction | [0, inf) | 0.1–0.5 log | A | placeholder | construction respiration c_g: a unit built costs 1 + c_g |
 | `flora.glowcap.dieback` | 1.0 | wood per unit unpaid upkeep | [0, inf) | 0.3–3 log | C | placeholder | kappa: wood lost per unit maintenance not paid |
-| `flora.glowcap.alive_min` | 0.01 | org-units | [0, inf) | yes | C | placeholder | W_min: a stand with less wood dies |
-| `flora.glowcap.donor_min` | 0.05 | org-units of wood | [0, inf) |  | C | placeholder | wood needed before sending propagules |
+| `flora.glowcap.alive_min` | 0.000156 | kg dry | [0, inf) | yes | C | placeholder | W_min: a stand with less wood dies (per reference face for ground cover) |
+| `flora.glowcap.donor_min` | 0.00078 | kg dry of wood | [0, inf) |  | C | placeholder | wood needed before sending propagules (per reference face for ground cover) |
 | `flora.glowcap.donor_reserve_floor` | 0.5 | fraction of Q_max | [0, inf) | 0–0.9 | C | placeholder | reserve a donor keeps back |
-| `flora.glowcap.propagule_rate` | 0.0005 | organic/s gross | [0, inf) | yes | D | placeholder | reserve set aside for seed per second |
+| `flora.glowcap.propagule_rate` | 0.0000078 | kg dry/s gross | [0, inf) | yes | D | placeholder | reserve set aside for seed per second (per reference face for ground cover) |
 | `flora.glowcap.propagule_cap_share` | 1.0 | fraction | [0, 1] | 0–1 | - | decision | share of the propagule rate that follows foliage fullness P / (alpha W): spores from the caps (0 off) |
 | `flora.glowcap.propagule_split.*` | 0.4, 0.4, 0.2 | fraction | [0, inf) | 0.1–0.8 | C | placeholder | how a landed package splits into wood, foliage and reserve (sums to 1) |
 | `flora.glowcap.energy_density` | 2.0 | energy per org-unit | [0, inf) |  | D | placeholder | e_v of plant tissue |
@@ -1489,7 +1489,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.glowcap.nutrient_draw_max` | 0.01 | /s per unit site mineral | [0, inf) | 0.003–0.1 log | D | placeholder | f_max: rate cap on income from the site's mineral |
 | `flora.glowcap.light_half` | 0.5 | fraction of open sky | [0, inf) | 0.05–1.5 | B | placeholder | light response half-saturation |
 | `flora.glowcap.specific_leaf_area_m2_per_kg` | 20.0 | m2 leaf per kg leaf dry mass | (0, inf) | 4–40 log | B | literature: Wright et al. 2004 GLOPNET; Poorter et al. 2009 LMA by growth form | SLA: leaf area per leaf mass; LAI = SLA * foliage_kg_per_unit * stock / disc area |
-| `flora.glowcap.foliage_kg_per_unit` | 0.0156 | kg leaf dry mass per org-unit of foliage | (0, inf) | 0.001–1 log | C | derived: Asner et al. 2003 biome LAI of a closed stand of the real analog | stock-to-mass map: LAI_ref * A_closed / (SLA * alpha * W_max), A_closed the crown disc (one face for a ground cover) |
+| `flora.glowcap.foliage_kg_per_unit` | 1.0 | kg leaf dry mass per org-unit of foliage | (0, inf) | 0.001–1 log | C | derived: Asner et al. 2003 biome LAI of a closed stand of the real analog | stock-to-mass map: LAI_ref * A_closed / (SLA * alpha * W_max), A_closed the crown disc (one face for a ground cover) |
 | `flora.glowcap.rooting_depth` | 1 | reference voxels (0.25 m) | [0, inf) | yes | C | placeholder | root box depth below the support |
 | `flora.glowcap.rooting_radius` | 1 | reference voxels (0.25 m) | [0, inf) |  | C | placeholder | root box half-width |
 | `flora.glowcap.wilt_water` | 0.2 | available water (0 wp, 1 fc) | (-inf, inf) | yes | B | measured | mu = 0 at and below |
@@ -1591,7 +1591,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.vaulttree.establish_substrate_min` | 0.0 | org-units | [0, inf) |  | C | placeholder | saprotroph: substrate a spore cohort needs in its box |
 | `flora.vaulttree.substrate_reach_up_down` | 1 | reference voxels (0.25 m) | [0, inf) | yes | C | placeholder | saprotroph: the mycelium box's vertical reach |
 | `flora.vaulttree.alpha` | 2.0 | foliage per unit wood | [0, inf) | 0.05–3 log | D | placeholder | foliage cap P_cap = alpha * W |
-| `flora.vaulttree.wood_max` | 5.0 | org-units | (0, inf) | yes | D | placeholder | the most living wood one stand holds |
+| `flora.vaulttree.wood_max` | 2.1 | kg dry | (0, inf) | yes | D | placeholder | the most living wood one stand holds (per reference face for ground cover) |
 | `flora.vaulttree.reserve_cap` | 1.5 | reserve per unit wood | [0, inf) | 0.1–2 log | B | placeholder | Q_max = q_cap * W |
 | `flora.vaulttree.maintenance` | 0.0001 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
 | `flora.vaulttree.senescence` | 0.00011265432098765431 | /s of foliage | [0, inf) | yes | B | placeholder | leaf fall m_p, to litter |
@@ -1599,10 +1599,10 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.vaulttree.wood_rate` | 0.0003 | /s per unit wood | [0, inf) | yes | C | placeholder | wood growth cap r_w |
 | `flora.vaulttree.build` | 0.2 | fraction | [0, inf) | 0.1–0.5 log | A | placeholder | construction respiration c_g: a unit built costs 1 + c_g |
 | `flora.vaulttree.dieback` | 1.0 | wood per unit unpaid upkeep | [0, inf) | 0.3–3 log | C | placeholder | kappa: wood lost per unit maintenance not paid |
-| `flora.vaulttree.alive_min` | 0.02 | org-units | [0, inf) | yes | C | placeholder | W_min: a stand with less wood dies |
-| `flora.vaulttree.donor_min` | 2.5 | org-units of wood | [0, inf) |  | C | placeholder | wood needed before sending propagules |
+| `flora.vaulttree.alive_min` | 0.0084 | kg dry | [0, inf) | yes | C | placeholder | W_min: a stand with less wood dies (per reference face for ground cover) |
+| `flora.vaulttree.donor_min` | 1.05 | kg dry of wood | [0, inf) |  | C | placeholder | wood needed before sending propagules (per reference face for ground cover) |
 | `flora.vaulttree.donor_reserve_floor` | 0.5 | fraction of Q_max | [0, inf) | 0–0.9 | C | placeholder | reserve a donor keeps back |
-| `flora.vaulttree.propagule_rate` | 0.0008 | organic/s gross | [0, inf) | yes | D | placeholder | reserve set aside for seed per second |
+| `flora.vaulttree.propagule_rate` | 0.000336 | kg dry/s gross | [0, inf) | yes | D | placeholder | reserve set aside for seed per second (per reference face for ground cover) |
 | `flora.vaulttree.propagule_cap_share` | 0.0 | fraction | [0, 1] | 0–1 | - | decision | share of the propagule rate that follows foliage fullness P / (alpha W): spores from the caps (0 off) |
 | `flora.vaulttree.propagule_split.*` | 0.4, 0.4, 0.2 | fraction | [0, inf) | 0.1–0.8 | C | placeholder | how a landed package splits into wood, foliage and reserve (sums to 1) |
 | `flora.vaulttree.energy_density` | 2.0 | energy per org-unit | [0, inf) |  | D | placeholder | e_v of plant tissue |
@@ -1618,7 +1618,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.vaulttree.nutrient_draw_max` | 0.01 | /s per unit site mineral | [0, inf) | 0.003–0.1 log | D | placeholder | f_max: rate cap on income from the site's mineral |
 | `flora.vaulttree.light_half` | 0.6 | fraction of open sky | [0, inf) | 0.05–1.5 | B | placeholder | light response half-saturation |
 | `flora.vaulttree.specific_leaf_area_m2_per_kg` | 13.0 | m2 leaf per kg leaf dry mass | (0, inf) | 4–40 log | B | literature: Wright et al. 2004 GLOPNET; Poorter et al. 2009 LMA by growth form | SLA: leaf area per leaf mass; LAI = SLA * foliage_kg_per_unit * stock / disc area |
-| `flora.vaulttree.foliage_kg_per_unit` | 0.42 | kg leaf dry mass per org-unit of foliage | (0, inf) | 0.001–1 log | C | derived: Asner et al. 2003 biome LAI of a closed stand of the real analog | stock-to-mass map: LAI_ref * A_closed / (SLA * alpha * W_max), A_closed the crown disc (one face for a ground cover) |
+| `flora.vaulttree.foliage_kg_per_unit` | 1.0 | kg leaf dry mass per org-unit of foliage | (0, inf) | 0.001–1 log | C | derived: Asner et al. 2003 biome LAI of a closed stand of the real analog | stock-to-mass map: LAI_ref * A_closed / (SLA * alpha * W_max), A_closed the crown disc (one face for a ground cover) |
 | `flora.vaulttree.rooting_depth` | 6 | reference voxels (0.25 m) | [0, inf) | yes | C | placeholder | root box depth below the support |
 | `flora.vaulttree.rooting_radius` | 2 | reference voxels (0.25 m) | [0, inf) |  | C | placeholder | root box half-width |
 | `flora.vaulttree.wilt_water` | 0.1 | available water (0 wp, 1 fc) | (-inf, inf) | yes | B | measured | mu = 0 at and below |
@@ -1647,8 +1647,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.vaulttree.nectar_per_s` | 0.0 | org-units/s per stand | [0, inf) |  | N | decision | reserve an adult stand moves into nectar per second, in daylight |
 | `flora.vaulttree.nectar_cap` | 0.0 | org-units per stand | [0, inf) |  | N | decision | the most nectar an adult stand holds |
 | `flora.vaulttree.nectar_mineral_fraction` | 0.0 | fraction of organic | [0, 1] |  | N | decision | mineral a unit of nectar carries (pollen lumped in) |
-| `flora.vaulttree.fruit_per_s` | 0.00001 | org-units/s per stand | [0, inf) |  | N | decision | reserve an adult stand moves into hanging fruit per second, in daylight |
-| `flora.vaulttree.fruit_cap` | 0.02 | org-units per stand | [0, inf) |  | N | decision | the most fruit an adult stand holds |
+| `flora.vaulttree.fruit_per_s` | 0.0000042 | org-units/s per stand | [0, inf) |  | N | decision | reserve an adult stand moves into hanging fruit per second, in daylight |
+| `flora.vaulttree.fruit_cap` | 0.0084 | org-units per stand | [0, inf) |  | N | decision | the most fruit an adult stand holds |
 | `flora.vaulttree.fruit_drop_s` | 14400.0 | s | [0, inf) |  | N | decision | ripe fruit left uneaten this long falls to the litter at the stand's site |
 | `flora.vaulttree.fruit_rest_s` | 7200.0 | s | [0, inf) | 0–14400 | - | placeholder | mean rest (exponential, per stand) after a crop falls uneaten or is eaten out before the stand flowers again; 0 none |
 | `flora.vaulttree.flower_s` | 0.0 | s | [0, inf) | 0–7200 | - | decision | FLOWER-FRUIT: a crop's flowers stand open this long (nectar, near-IR, visits counted) before the fruit sets; 0 no flowering stage, every crop sets in full |
@@ -1720,7 +1720,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.lanternberry.establish_substrate_min` | 0.0 | org-units | [0, inf) |  | C | placeholder | saprotroph: substrate a spore cohort needs in its box |
 | `flora.lanternberry.substrate_reach_up_down` | 1 | reference voxels (0.25 m) | [0, inf) | yes | C | placeholder | saprotroph: the mycelium box's vertical reach |
 | `flora.lanternberry.alpha` | 2.0 | foliage per unit wood | [0, inf) | 0.05–3 log | D | placeholder | foliage cap P_cap = alpha * W |
-| `flora.lanternberry.wood_max` | 1.0 | org-units | (0, inf) | yes | D | placeholder | the most living wood one stand holds |
+| `flora.lanternberry.wood_max` | 0.069 | kg dry | (0, inf) | yes | D | placeholder | the most living wood one stand holds (per reference face for ground cover) |
 | `flora.lanternberry.reserve_cap` | 0.5 | reserve per unit wood | [0, inf) | 0.1–2 log | B | placeholder | Q_max = q_cap * W |
 | `flora.lanternberry.maintenance` | 0.0002 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
 | `flora.lanternberry.senescence` | 0.00011265432098765431 | /s of foliage | [0, inf) | yes | B | placeholder | leaf fall m_p, to litter |
@@ -1728,10 +1728,10 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.lanternberry.wood_rate` | 0.001 | /s per unit wood | [0, inf) | yes | C | placeholder | wood growth cap r_w |
 | `flora.lanternberry.build` | 0.2 | fraction | [0, inf) | 0.1–0.5 log | A | placeholder | construction respiration c_g: a unit built costs 1 + c_g |
 | `flora.lanternberry.dieback` | 1.0 | wood per unit unpaid upkeep | [0, inf) | 0.3–3 log | C | placeholder | kappa: wood lost per unit maintenance not paid |
-| `flora.lanternberry.alive_min` | 0.02 | org-units | [0, inf) | yes | C | placeholder | W_min: a stand with less wood dies |
-| `flora.lanternberry.donor_min` | 0.4 | org-units of wood | [0, inf) |  | C | placeholder | wood needed before sending propagules |
+| `flora.lanternberry.alive_min` | 0.00138 | kg dry | [0, inf) | yes | C | placeholder | W_min: a stand with less wood dies (per reference face for ground cover) |
+| `flora.lanternberry.donor_min` | 0.0276 | kg dry of wood | [0, inf) |  | C | placeholder | wood needed before sending propagules (per reference face for ground cover) |
 | `flora.lanternberry.donor_reserve_floor` | 0.7 | fraction of Q_max | [0, inf) | 0–0.9 | C | placeholder | reserve a donor keeps back |
-| `flora.lanternberry.propagule_rate` | 0.0012 | organic/s gross | [0, inf) | yes | D | placeholder | reserve set aside for seed per second |
+| `flora.lanternberry.propagule_rate` | 0.0000828 | kg dry/s gross | [0, inf) | yes | D | placeholder | reserve set aside for seed per second (per reference face for ground cover) |
 | `flora.lanternberry.propagule_cap_share` | 0.0 | fraction | [0, 1] | 0–1 | - | decision | share of the propagule rate that follows foliage fullness P / (alpha W): spores from the caps (0 off) |
 | `flora.lanternberry.propagule_split.*` | 0.4, 0.4, 0.2 | fraction | [0, inf) | 0.1–0.8 | C | placeholder | how a landed package splits into wood, foliage and reserve (sums to 1) |
 | `flora.lanternberry.energy_density` | 2.0 | energy per org-unit | [0, inf) |  | D | placeholder | e_v of plant tissue |
@@ -1747,7 +1747,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.lanternberry.nutrient_draw_max` | 0.01 | /s per unit site mineral | [0, inf) | 0.003–0.1 log | D | placeholder | f_max: rate cap on income from the site's mineral |
 | `flora.lanternberry.light_half` | 0.4 | fraction of open sky | [0, inf) | 0.05–1.5 | B | placeholder | light response half-saturation |
 | `flora.lanternberry.specific_leaf_area_m2_per_kg` | 13.0 | m2 leaf per kg leaf dry mass | (0, inf) | 4–40 log | B | literature: Wright et al. 2004 GLOPNET; Poorter et al. 2009 LMA by growth form | SLA: leaf area per leaf mass; LAI = SLA * foliage_kg_per_unit * stock / disc area |
-| `flora.lanternberry.foliage_kg_per_unit` | 0.069 | kg leaf dry mass per org-unit of foliage | (0, inf) | 0.001–1 log | C | derived: Asner et al. 2003 biome LAI of a closed stand of the real analog | stock-to-mass map: LAI_ref * A_closed / (SLA * alpha * W_max), A_closed the crown disc (one face for a ground cover) |
+| `flora.lanternberry.foliage_kg_per_unit` | 1.0 | kg leaf dry mass per org-unit of foliage | (0, inf) | 0.001–1 log | C | derived: Asner et al. 2003 biome LAI of a closed stand of the real analog | stock-to-mass map: LAI_ref * A_closed / (SLA * alpha * W_max), A_closed the crown disc (one face for a ground cover) |
 | `flora.lanternberry.rooting_depth` | 3 | reference voxels (0.25 m) | [0, inf) | yes | C | placeholder | root box depth below the support |
 | `flora.lanternberry.rooting_radius` | 1 | reference voxels (0.25 m) | [0, inf) |  | C | placeholder | root box half-width |
 | `flora.lanternberry.wilt_water` | 0.1 | available water (0 wp, 1 fc) | (-inf, inf) | yes | B | measured | mu = 0 at and below |
@@ -1773,11 +1773,11 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.lanternberry.graze_refuge` | 0.15 | fraction of each layer's capacity | [0, 1) | 0–0.6 | B | placeholder | foliage no bite can take |
 | `flora.lanternberry.defence_per_bite` | 0.003 | fraction toward 1 per bite | [0, 1] | yes | D | measured | induced defence rise |
 | `flora.lanternberry.defence_half_life_s` | 1200.0 | s (<= 0: no decay) | (-inf, inf) | yes | D | placeholder | induced defence half-life once grazing stops |
-| `flora.lanternberry.nectar_per_s` | 0.0001 | org-units/s per stand | [0, inf) |  | N | decision | reserve an adult stand moves into nectar per second, in daylight |
-| `flora.lanternberry.nectar_cap` | 0.005 | org-units per stand | [0, inf) |  | N | decision | the most nectar an adult stand holds |
+| `flora.lanternberry.nectar_per_s` | 0.0000069 | org-units/s per stand | [0, inf) |  | N | decision | reserve an adult stand moves into nectar per second, in daylight |
+| `flora.lanternberry.nectar_cap` | 0.000345 | org-units per stand | [0, inf) |  | N | decision | the most nectar an adult stand holds |
 | `flora.lanternberry.nectar_mineral_fraction` | 0.01 | fraction of organic | [0, 1] |  | N | decision | mineral a unit of nectar carries (pollen lumped in) |
-| `flora.lanternberry.fruit_per_s` | 0.0001 | org-units/s per stand | [0, inf) |  | N | decision | reserve an adult stand moves into hanging fruit per second, in daylight |
-| `flora.lanternberry.fruit_cap` | 0.02 | org-units per stand | [0, inf) |  | N | decision | the most fruit an adult stand holds |
+| `flora.lanternberry.fruit_per_s` | 0.0000069 | org-units/s per stand | [0, inf) |  | N | decision | reserve an adult stand moves into hanging fruit per second, in daylight |
+| `flora.lanternberry.fruit_cap` | 0.00138 | org-units per stand | [0, inf) |  | N | decision | the most fruit an adult stand holds |
 | `flora.lanternberry.fruit_drop_s` | 1800.0 | s | [0, inf) |  | N | decision | ripe fruit left uneaten this long falls to the litter at the stand's site |
 | `flora.lanternberry.fruit_rest_s` | 900.0 | s | [0, inf) | 0–14400 | - | placeholder | mean rest (exponential, per stand) after a crop falls uneaten or is eaten out before the stand flowers again; 0 none |
 | `flora.lanternberry.flower_s` | 900.0 | s | [0, inf) | 0–7200 | - | decision | FLOWER-FRUIT: a crop's flowers stand open this long (nectar, near-IR, visits counted) before the fruit sets; 0 no flowering stage, every crop sets in full |
@@ -1849,7 +1849,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.siphonreed.establish_substrate_min` | 0.0 | org-units | [0, inf) |  | C | placeholder | saprotroph: substrate a spore cohort needs in its box |
 | `flora.siphonreed.substrate_reach_up_down` | 1 | reference voxels (0.25 m) | [0, inf) | yes | C | placeholder | saprotroph: the mycelium box's vertical reach |
 | `flora.siphonreed.alpha` | 2.0 | foliage per unit wood | [0, inf) | 0.05–3 log | D | placeholder | foliage cap P_cap = alpha * W |
-| `flora.siphonreed.wood_max` | 0.3 | org-units | (0, inf) | yes | D | placeholder | the most living wood one stand holds |
+| `flora.siphonreed.wood_max` | 0.0132 | kg dry | (0, inf) | yes | D | placeholder | the most living wood one stand holds (per reference face for ground cover) |
 | `flora.siphonreed.reserve_cap` | 0.5 | reserve per unit wood | [0, inf) | 0.1–2 log | B | placeholder | Q_max = q_cap * W |
 | `flora.siphonreed.maintenance` | 0.0004 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
 | `flora.siphonreed.senescence` | 0.00011265432098765431 | /s of foliage | [0, inf) | yes | B | placeholder | leaf fall m_p, to litter |
@@ -1857,10 +1857,10 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.siphonreed.wood_rate` | 0.001 | /s per unit wood | [0, inf) | yes | C | placeholder | wood growth cap r_w |
 | `flora.siphonreed.build` | 0.2 | fraction | [0, inf) | 0.1–0.5 log | A | placeholder | construction respiration c_g: a unit built costs 1 + c_g |
 | `flora.siphonreed.dieback` | 1.0 | wood per unit unpaid upkeep | [0, inf) | 0.3–3 log | C | placeholder | kappa: wood lost per unit maintenance not paid |
-| `flora.siphonreed.alive_min` | 0.02 | org-units | [0, inf) | yes | C | placeholder | W_min: a stand with less wood dies |
-| `flora.siphonreed.donor_min` | 0.15 | org-units of wood | [0, inf) |  | C | placeholder | wood needed before sending propagules |
+| `flora.siphonreed.alive_min` | 0.00088 | kg dry | [0, inf) | yes | C | placeholder | W_min: a stand with less wood dies (per reference face for ground cover) |
+| `flora.siphonreed.donor_min` | 0.0066 | kg dry of wood | [0, inf) |  | C | placeholder | wood needed before sending propagules (per reference face for ground cover) |
 | `flora.siphonreed.donor_reserve_floor` | 0.5 | fraction of Q_max | [0, inf) | 0–0.9 | C | placeholder | reserve a donor keeps back |
-| `flora.siphonreed.propagule_rate` | 0.0003 | organic/s gross | [0, inf) | yes | D | placeholder | reserve set aside for seed per second |
+| `flora.siphonreed.propagule_rate` | 0.0000132 | kg dry/s gross | [0, inf) | yes | D | placeholder | reserve set aside for seed per second (per reference face for ground cover) |
 | `flora.siphonreed.propagule_cap_share` | 0.0 | fraction | [0, 1] | 0–1 | - | decision | share of the propagule rate that follows foliage fullness P / (alpha W): spores from the caps (0 off) |
 | `flora.siphonreed.propagule_split.*` | 0.4, 0.4, 0.2 | fraction | [0, inf) | 0.1–0.8 | C | placeholder | how a landed package splits into wood, foliage and reserve (sums to 1) |
 | `flora.siphonreed.energy_density` | 2.0 | energy per org-unit | [0, inf) |  | D | placeholder | e_v of plant tissue |
@@ -1876,7 +1876,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.siphonreed.nutrient_draw_max` | 0.01 | /s per unit site mineral | [0, inf) | 0.003–0.1 log | D | placeholder | f_max: rate cap on income from the site's mineral |
 | `flora.siphonreed.light_half` | 0.8 | fraction of open sky | [0, inf) | 0.05–1.5 | B | placeholder | light response half-saturation |
 | `flora.siphonreed.specific_leaf_area_m2_per_kg` | 15.0 | m2 leaf per kg leaf dry mass | (0, inf) | 4–40 log | B | literature: Wright et al. 2004 GLOPNET; Poorter et al. 2009 LMA by growth form | SLA: leaf area per leaf mass; LAI = SLA * foliage_kg_per_unit * stock / disc area |
-| `flora.siphonreed.foliage_kg_per_unit` | 0.044 | kg leaf dry mass per org-unit of foliage | (0, inf) | 0.001–1 log | C | derived: Asner et al. 2003 biome LAI of a closed stand of the real analog | stock-to-mass map: LAI_ref * A_closed / (SLA * alpha * W_max), A_closed the crown disc (one face for a ground cover) |
+| `flora.siphonreed.foliage_kg_per_unit` | 1.0 | kg leaf dry mass per org-unit of foliage | (0, inf) | 0.001–1 log | C | derived: Asner et al. 2003 biome LAI of a closed stand of the real analog | stock-to-mass map: LAI_ref * A_closed / (SLA * alpha * W_max), A_closed the crown disc (one face for a ground cover) |
 | `flora.siphonreed.rooting_depth` | 2 | reference voxels (0.25 m) | [0, inf) | yes | C | placeholder | root box depth below the support |
 | `flora.siphonreed.rooting_radius` | 1 | reference voxels (0.25 m) | [0, inf) |  | C | placeholder | root box half-width |
 | `flora.siphonreed.wilt_water` | 1.0 | available water (0 wp, 1 fc) | (-inf, inf) | yes | B | measured | mu = 0 at and below |
@@ -1971,30 +1971,30 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.latticevine.dry_spell_s` | 600.0 | s | [0, inf) | yes | C | placeholder | dry this long: dormant |
 | `flora.latticevine.wet_spell_s` | 300.0 | s | [0, inf) | yes | C | placeholder | wet this long: regreens |
 | `flora.latticevine.leaf_fall_s` | 60.0 | s | (0, inf) |  | C | placeholder | a dormant face drops its leaf over this |
-| `flora.latticevine.assimilation` | 0.00027 | organic/s per reference face | [0, inf) | yes | C | placeholder | income per full face in full light |
+| `flora.latticevine.assimilation` | 0.00003375 | organic/s per reference face | [0, inf) | yes | C | placeholder | income per full face in full light |
 | `flora.latticevine.underside_light` | 0.15 | fraction | [0, inf) | yes | B | placeholder | light factor on a downward face |
-| `flora.latticevine.leaf_mass` | 0.05 | org-units per reference face | (0, inf) | yes | C | placeholder | leaf tissue per full face |
-| `flora.latticevine.runner_mass` | 0.02 | org-units per reference face | [0, inf) | yes | C | placeholder | runner tissue per face |
-| `flora.latticevine.leaf_upkeep` | 0.00001 | organic/s per reference face | [0, inf) | yes | B | placeholder | leaf maintenance |
-| `flora.latticevine.wood_upkeep` | 0.000002 | organic/s per reference face | [0, inf) | yes | B | placeholder | runner maintenance |
+| `flora.latticevine.leaf_mass` | 0.00625 | org-units per reference face | (0, inf) | yes | C | placeholder | leaf tissue per full face |
+| `flora.latticevine.runner_mass` | 0.0025 | org-units per reference face | [0, inf) | yes | C | placeholder | runner tissue per face |
+| `flora.latticevine.leaf_upkeep` | 0.00000125 | organic/s per reference face | [0, inf) | yes | B | placeholder | leaf maintenance |
+| `flora.latticevine.wood_upkeep` | 0.00000025 | organic/s per reference face | [0, inf) | yes | B | placeholder | runner maintenance |
 | `flora.latticevine.regrow_rate` | 0.002 | leafiness/s | [0, inf) | yes | B | placeholder | a face's releafing rate |
-| `flora.latticevine.spread_cost` | 0.05 | org-units per reference face | [0, inf) | yes | C | placeholder | a new face's cost (at least its runner) |
+| `flora.latticevine.spread_cost` | 0.00625 | org-units per reference face | [0, inf) | yes | C | placeholder | a new face's cost (at least its runner) |
 | `flora.latticevine.spread_check_s` | 5.0 | s | (0, inf) |  | C | placeholder | how often a vine tries to spread |
-| `flora.latticevine.sister_cost` | 0.1 | org-units per reference face | [0, inf) | yes | C | placeholder | a sister vine's cost |
+| `flora.latticevine.sister_cost` | 0.0125 | org-units per reference face | [0, inf) | yes | C | placeholder | a sister vine's cost |
 | `flora.latticevine.sister_min_dist` | 4 | faces | [0, inf) | yes | C | placeholder | a sister roots at least this far along the cover |
 | `flora.latticevine.contest_threshold` | 0.2 | leafiness | [0, 1] | yes | C | placeholder | a face below this is contestable |
 | `flora.latticevine.contest_check_s` | 30.0 | s | (0, inf) |  | C | placeholder | the contest wheel's period |
-| `flora.latticevine.spur_reserve_min` | 0.005 | org-units per reference face | [0, inf) | yes | C | placeholder | reserve per face before a flowering cycle |
+| `flora.latticevine.spur_reserve_min` | 0.000625 | org-units per reference face | [0, inf) | yes | C | placeholder | reserve per face before a flowering cycle |
 | `flora.latticevine.spread_hold` | 2.0 | multiples of spur_reserve_min per face | [0, inf) | 0–6 | - | placeholder | reserve kept back from spreading and sisters for flowering; 0 spends it all |
 | `flora.latticevine.spur_share` | 0.1 | fraction of covered faces | [0, 1] | 0.02–0.5 | - | placeholder | long-run share of faces carrying a flower or fruit at once; each face rests a random (exponential) time between cycles |
 | `flora.latticevine.bud_s` | 60.0 | s | [0, inf) | yes | C | placeholder | bud phase |
 | `flora.latticevine.flower_s` | 120.0 | s | [0, inf) | yes | C | placeholder | flower phase |
 | `flora.latticevine.fruit_s` | 240.0 | s | [0, inf) | yes | C | placeholder | fruit phase |
 | `flora.latticevine.spent_s` | 60.0 | s | [0, inf) | yes | C | placeholder | spent phase |
-| `flora.latticevine.nectar_per_face_s` | 0.0000005555555555555555 | org-units/s per reference face | [0, inf) | yes | C | placeholder | long-run nectar a covered face offers: production per unit of vine area (a flower holds this times the mean cycle) |
+| `flora.latticevine.nectar_per_face_s` | 0.00000006944444444444444 | org-units/s per reference face | [0, inf) | yes | C | placeholder | long-run nectar a covered face offers: production per unit of vine area (a flower holds this times the mean cycle) |
 | `flora.latticevine.faces_per_bloom` | 30.0 | covered faces | [0, inf) |  | - | decision | POLLINATION (Wrysk: 'one bloom spans about 30 faces'): the covered faces of one direction are cut into blooms of about this many, whatever the coverage (POLLINATION-3: a touching patch under twice this is one bloom, a bigger one is cut into pieces of about this many): they start together, pool their nectar, read as one flower and one visit pollinates them all; 0: every face flowers alone |
 | `flora.latticevine.bloom_span_m` | 2.0 | m (a bloom's widest side) | [0, inf) | 1–4 | - | placeholder | POLLINATION-2: blooms are cut from cubes this wide (the largest power of two voxels within it), so thin cover makes smaller blooms, never wider ones; at or below one voxel every face flowers alone |
-| `flora.latticevine.fruit_per_face_s` | 0.000001388888888888889 | org-units/s per reference face | [0, inf) | yes | C | placeholder | long-run bead fruit a covered face sets: production per unit of vine area (a bunch holds this times the mean cycle) when every flower is pollinated |
+| `flora.latticevine.fruit_per_face_s` | 0.00000017361111111111112 | org-units/s per reference face | [0, inf) | yes | C | placeholder | long-run bead fruit a covered face sets: production per unit of vine area (a bunch holds this times the mean cycle) when every flower is pollinated |
 | `flora.latticevine.fruit_cost` | 2.5 | reserve per unit of fruit | [1, inf) | 1–4 | - | decision | FLOWER-FRUIT: reserve a unit of bead fruit costs; the overhead beyond the fruit is respired |
 | `flora.latticevine.pollination_floor` | 0.1 | fraction of a full bunch | [0, 1] | 0–0.5 | - | decision | FLOWER-FRUIT: the share of a full bunch a flower no pollinator visited sets |
 | `flora.latticevine.pollination_visits` | 1.0 | visits | [0, inf) | 0–4 | - | decision | FLOWER-FRUIT: pollinator visits to a flower that set a full bunch; 0 any visit |
@@ -2002,7 +2002,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.latticevine.mineral_fraction` | 0.01 | mineral per org-unit | [0, 1] |  | - | decision | vine tissue mineral: the store it draws from its root, and what its leaf, nectar and fruit carry |
 | `flora.latticevine.founders` | 6 | vines | [0, inf) | yes | C | placeholder | founder vines rooted on a fresh world: the floor under the area count |
 | `flora.latticevine.founders_per_m2` | 0.0625 | vines per m2 of world floor | [0, inf) | 0–0.25 | - | placeholder | founder vines per square metre: max(founders, round(this * area)) |
-| `flora.latticevine.founder_reserve` | 0.1 | org-units per reference face | [0, inf) | yes | C | placeholder | each founder's starting reserve |
+| `flora.latticevine.founder_reserve` | 0.0125 | org-units per reference face | [0, inf) | yes | C | placeholder | each founder's starting reserve |
 | `flora.latticevine.founder_spacing` | 8 | voxels (not rescaled) | [0, inf) | 2–24 | - | placeholder | the fewest voxels between two founders' roots |
 | `flora.latticevine.founder_spread_m` | 3.0 | m of floor | [0, inf) | 0–8 | - | placeholder | floor distance founders keep while the walls allow it; the rest fill at founder_spacing; 0 off |
 | `flora.latticevine.seed_max_age_s` | 28800.0 | s | [0, inf) | yes | C | placeholder | a banked latticevine seed (voided from a gut) older than this at its check falls to litter |
@@ -2039,19 +2039,19 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.min_layer_area_m2` | 0.0625 | m2 | (0, inf) | 0.01–0.25 | - | placeholder | floor on a foliage layer's area in the shade exponent |
 | `flora.founder_wood_fractions.*` | 0.3, 0.42, 0.55, 0.7, 0.85 | fraction of wood_max | [0, 1] | 0.1–1 | - | placeholder | founding: a founder's starting wood, cycled in placement order |
 | `flora.founder_canopy_shade` | 0.6 | fraction of sky | [0, 1] | 0.2–0.9 | - | placeholder | founding: sky a crown takes from the sites under it while placing |
-| `flora.founder_log_organic` | 0.4 | org-units | [0, inf) | 0.1–1 | - | placeholder | founding: dead wood laid under each glowcap founder |
+| `flora.founder_log_organic` | 0.168 | org-units | [0, inf) | 0.1–1 | - | placeholder | founding: dead wood laid under each glowcap founder |
 | `flora.founder_patch_spacing_m` | 1.5 | m | [0, inf) | 0.5–4 | - | placeholder | founding: least distance between two patch centres |
 | `flora.voxel_m` | 0.25 | m | (0, inf) |  | - | derived | the world's cell size, recorded (set from world.voxel_m) |
 | `flora.film_max_depth_m` | 3.5 | m | [0, inf) |  | - | placeholder | glassfilm: deepest standing water a site is wet-eligible under |
 | `flora.film_extinction_per_m` | 2.0 | /m | [0, inf) |  | - | placeholder | glassfilm: light extinction per metre of water |
 | `flora.film_light_half` | 0.15 | fraction of full light | [0, 0.5] | 0.05–0.5 | - | placeholder | glassfilm: light share at which film grows at half its full-light rate (0.5 = linear) |
 | `flora.film_growth_per_s` | 0.0015 | /s | [0, inf) |  | - | placeholder | glassfilm: logistic growth rate at full light |
-| `flora.film_capacity_per_m2` | 0.4 | org-units per m2 | [0, inf) |  | - | placeholder | glassfilm: carrying capacity per square metre |
+| `flora.film_capacity_per_m2` | 0.08 | org-units per m2 | [0, inf) |  | - | placeholder | glassfilm: carrying capacity per square metre |
 | `flora.film_graze_refuge` | 0.1 | fraction of capacity | [0, 1] | 0–0.5 | - | placeholder | glassfilm: share of a site's capacity a grazer cannot reach (the refuge it regrows from) |
 | `flora.film_land_moisture_min` | 0.9 | pore fill 0..1 | [0, inf) |  | - | placeholder | glassfilm on wet ground: least face pore fill a dry-surfaced face grows film at (above 1: no land film) |
 | `flora.film_land_growth_per_s` | 0.0005 | /s | [0, inf) |  | - | placeholder | glassfilm on wet ground: logistic growth rate at full light |
-| `flora.film_land_capacity_per_m2` | 0.2 | org-units per m2 | [0, inf) |  | - | placeholder | glassfilm on wet ground: carrying capacity per square metre at its moisture floor |
-| `flora.film_land_capacity_wet_per_m2` | 0.4 | org-units per m2 | [0, inf) |  | - | placeholder | glassfilm on wet ground: carrying capacity per square metre on saturated ground (pore fill 1); linear in pore fill from the face's floor |
+| `flora.film_land_capacity_per_m2` | 0.04 | org-units per m2 | [0, inf) |  | - | placeholder | glassfilm on wet ground: carrying capacity per square metre at its moisture floor |
+| `flora.film_land_capacity_wet_per_m2` | 0.08 | org-units per m2 | [0, inf) |  | - | placeholder | glassfilm on wet ground: carrying capacity per square metre on saturated ground (pore fill 1); linear in pore fill from the face's floor |
 | `flora.film_shore_band_m` | 0.5 | m | [0, inf) |  | - | placeholder | glassfilm on the shore: a dry-surfaced face within this horizontal distance of standing water at or below it is land-wet from film_shore_moisture_min (0: no shore band) |
 | `flora.film_shore_moisture_min` | 0.6 | pore fill 0..1 | [0, inf) |  | - | placeholder | glassfilm on the shore: least face pore fill a face in the shore band grows film at |
 | `flora.film_maintenance_per_s` | 0.0001 | /s | [0, inf) |  | - | placeholder | glassfilm: upkeep, respired |
@@ -2059,27 +2059,28 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.film_dry_death_per_s` | 0.005 | /s | [0, inf) |  | - | placeholder | glassfilm: loss on a dry or too-deep site, to litter |
 | `flora.film_wet_min_depth_m` | 0.01 | m | [0, inf) |  | - | placeholder | glassfilm: shallowest standing water a site is wet-eligible under (a residue is dry) |
 | `flora.film_gone_fraction` | 0.02 | fraction of capacity | [0, 1] |  | - | placeholder | glassfilm: dry film below this share of capacity dies whole to litter |
-| `flora.film_seed_per_m2` | 0.2 | org-units per m2 | [0, inf) |  | - | placeholder | glassfilm: founding film per square metre |
+| `flora.film_seed_per_m2` | 0.04 | org-units per m2 | [0, inf) |  | - | placeholder | glassfilm: founding film per square metre |
 | `flora.film_n_tissue` | 0.04 | mineral per org-unit | [0, inf) |  | - | placeholder | glassfilm: mineral per unit of film tissue, from the site's pool |
 | `flora.film_energy_density` | 2.0 | energy per org-unit | [0, inf) |  | - | placeholder | glassfilm: energy per unit of film tissue |
 | `flora.groundcover_cover_min` | 0.05 | fraction of a cell | [0, 1] | 0.01–0.2 log | - | placeholder | ground-cover field: a cover stock under this share of its cell dies whole to the cell's dead wood and litter (no immortal remnants) |
 | `flora.groundcover_drown_per_s` | 0.016666666666666666 | /s | [0, inf) | 0.0016666666666666668–0.2 log | - | placeholder | ground-cover field: share of a stock's cover (and stocks) per second that standing water deeper than its drown_depth_m kills |
 | `flora.groundcover_root_side_weight` | 1.0 | weight vs own column | [0, inf) | 0–1 | - | placeholder | ground-cover field: root-access weight of each other column of the rooting_radius footprint against 1 for the face's own (moisture read and drink share) |
 | `flora.groundcover_founder_cover` | 1.0 | fraction of a face | [0, 1] | 0.25–1 | - | placeholder | ground-cover field: cover one founder fills on its face, its stocks at a founder stand's per-face fill |
+| `flora.productivity_scale` | 1.0 | x | [0, inf) | 0.25–10 log | - | decision | explicit primary-production multiplier (P_world): scales photosynthetic assimilation, foliage/wood regrowth caps, fruit/nectar output, vine growth/flowers/fruit, and film growth without changing LAI, shading, or transpiration |
 
 **`fauna.*`** (6248 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `fauna.frondgrazer.maintenance_per_s` | 0.001 | org-units/s per unit body | [0, inf) | 0.0000005–0.004 log | B | placeholder | basal upkeep, paid from reserve then body: daily need f / 7200 s |
-| `fauna.frondgrazer.bite_half_stock` | 0.005 | org-units at the mouth | [0, inf) | 0.0001–0.05 log | C | tuned | K: a bite is want * E / (E + K) |
+| `fauna.frondgrazer.bite_half_stock` | 0.0004 | org-units at the mouth | [0, inf) | 0.0001–0.05 log | C | tuned | K: a bite is want * E / (E + K) |
 | `fauna.frondgrazer.n_tissue` | 0.05 | mineral per org-unit | [0, inf) | 0.01–0.12 log | A | placeholder | tissue stoichiometry: a bite builds at most mineral / n_tissue |
-| `fauna.frondgrazer.body_max` | 450.0 | org-units | [0, inf) |  | D | placeholder | adult structure |
-| `fauna.frondgrazer.growth_max_per_s` | 0.08549999999999999 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
+| `fauna.frondgrazer.body_max` | 5.5 | org-units | [0, inf) |  | D | placeholder | adult structure |
+| `fauna.frondgrazer.growth_max_per_s` | 0.0010450000000000001 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
 | `fauna.frondgrazer.growth_reserve_floor` | 0.5 | fraction of reserve cap | [0, 1] | 0–1 | D | placeholder | a young body's (under birth_body) reserve buffer held back from growth; its rate rises from zero here to full at capacity; overlaps brood |
-| `fauna.frondgrazer.body_min` | 45.0 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
-| `fauna.frondgrazer.birth_body` | 270.0 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
-| `fauna.frondgrazer.birth_cost` | 90.0 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
+| `fauna.frondgrazer.body_min` | 0.55 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
+| `fauna.frondgrazer.birth_body` | 3.3 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
+| `fauna.frondgrazer.birth_cost` | 1.1 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
 | `fauna.frondgrazer.reserve_cap` | 0.5 | fraction of body | [0, inf) | 0.2–5 | A | placeholder | ceiling on new intake into the reserve |
 | `fauna.frondgrazer.fuel_cap` | 0.2 | fraction of body | [0, inf) | yes | A | derived | nitrogen-free fat/sugar capacity; birds carry roughly 10–40% of lean mass as fat |
 | `fauna.frondgrazer.n_pool_half_life_s` | 900.0 | s | [0, inf) | 60–10800 log | C | placeholder | N-POOL: absorbed N not built into tissue decays to the dung at this half-life; ~3 h amino-acid oxidation on the 7200 s physiological day (Swick & Benevenga 1977; Waterlow 2006) |
@@ -2087,7 +2088,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.frondgrazer.drown_depth_m` | 0.2 | m | [0, inf) |  | D | placeholder | standing water that kills the heuristic body and a clutch |
 | `fauna.frondgrazer.energy_density` | 2.0 | energy per org-unit | [0, inf) |  | N | placeholder | energy an introduced animal arrives with |
 | `fauna.frondgrazer.lifespan_median_s` | 14400.0 | s | [0, inf) | 3600–172800 log | B | derived | median lifespan (0: none) |
-| `fauna.frondgrazer.reproduction.surplus_floor` | 45.0 | org-units above the package | [0, inf) | yes | C | placeholder | reserve margin above the package that counts as surplus |
+| `fauna.frondgrazer.reproduction.surplus_floor` | 0.55 | org-units above the package | [0, inf) | yes | C | placeholder | reserve margin above the package that counts as surplus |
 | `fauna.frondgrazer.reproduction.surplus_hold_s` | 900.0 | s | [0, inf) | 60–3600 log | C | derived | the window a surplus is judged over |
 | `fauna.frondgrazer.reproduction.surplus_share` | 0.8 | fraction of the hold | [0, 1] |  | - | decision | share of the hold spent in surplus before breeding |
 | `fauna.frondgrazer.reproduction.gestation_s` | 180.0 | s | [0, inf) | 60–36000 log | D | placeholder | a gestation's length |
@@ -2114,14 +2115,14 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.frondgrazer.reproduction.breeding_window` | 0.0 | share of the year | [0, inf) |  | - | placeholder | breeding season: the window's width (1 or more: the whole year) |
 | `fauna.frondgrazer.reproduction.gestation_upkeep_factor` | 1.0 | x basal upkeep | [0, inf) |  | - | placeholder | pregnancy: a gestating body's basal upkeep is multiplied by this (1: no raise) |
 | `fauna.founders.littershredder.core.maintenance_per_s` | 0.000004166666666666667 | org-units/s per unit body | [0, inf) | 0.0000005–0.004 log | B | placeholder | basal upkeep, paid from reserve then body: daily need f / 7200 s |
-| `fauna.founders.littershredder.core.bite_half_stock` | 0.00125 | org-units at the mouth | [0, inf) | 0.0001–0.05 log | C | tuned | K: a bite is want * E / (E + K) |
+| `fauna.founders.littershredder.core.bite_half_stock` | 0.0002 | org-units at the mouth | [0, inf) | 0.0001–0.05 log | C | tuned | K: a bite is want * E / (E + K) |
 | `fauna.founders.littershredder.core.n_tissue` | 0.05 | mineral per org-unit | [0, inf) | 0.01–0.12 log | A | placeholder | tissue stoichiometry: a bite builds at most mineral / n_tissue |
-| `fauna.founders.littershredder.core.body_max` | 0.75 | org-units | [0, inf) |  | D | placeholder | adult structure |
-| `fauna.founders.littershredder.core.growth_max_per_s` | 0.000204 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
+| `fauna.founders.littershredder.core.body_max` | 0.12 | org-units | [0, inf) |  | D | placeholder | adult structure |
+| `fauna.founders.littershredder.core.growth_max_per_s` | 0.00003264 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
 | `fauna.founders.littershredder.core.growth_reserve_floor` | 0.5 | fraction of reserve cap | [0, 1] | 0–1 | D | placeholder | a young body's (under birth_body) reserve buffer held back from growth; its rate rises from zero here to full at capacity; overlaps brood |
-| `fauna.founders.littershredder.core.body_min` | 0.1875 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
-| `fauna.founders.littershredder.core.birth_body` | 0.75 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
-| `fauna.founders.littershredder.core.birth_cost` | 0.375 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
+| `fauna.founders.littershredder.core.body_min` | 0.03 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
+| `fauna.founders.littershredder.core.birth_body` | 0.12 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
+| `fauna.founders.littershredder.core.birth_cost` | 0.06 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
 | `fauna.founders.littershredder.core.reserve_cap` | 0.5 | fraction of body | [0, inf) | 0.2–5 | A | placeholder | ceiling on new intake into the reserve |
 | `fauna.founders.littershredder.core.fuel_cap` | 0.2 | fraction of body | [0, inf) | yes | A | derived | nitrogen-free fat/sugar capacity; birds carry roughly 10–40% of lean mass as fat |
 | `fauna.founders.littershredder.core.n_pool_half_life_s` | 900.0 | s | [0, inf) | 60–10800 log | C | placeholder | N-POOL: absorbed N not built into tissue decays to the dung at this half-life; ~3 h amino-acid oxidation on the 7200 s physiological day (Swick & Benevenga 1977; Waterlow 2006) |
@@ -2129,7 +2130,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.littershredder.core.drown_depth_m` | 0.2 | m | [0, inf) |  | D | placeholder | standing water that kills the heuristic body and a clutch |
 | `fauna.founders.littershredder.core.energy_density` | 2.0 | energy per org-unit | [0, inf) |  | N | placeholder | energy an introduced animal arrives with |
 | `fauna.founders.littershredder.core.lifespan_median_s` | 86400.0 | s | [0, inf) | 3600–172800 log | B | derived | median lifespan (0: none) |
-| `fauna.founders.littershredder.core.reproduction.surplus_floor` | 0.0375 | org-units above the package | [0, inf) | yes | C | placeholder | reserve margin above the package that counts as surplus |
+| `fauna.founders.littershredder.core.reproduction.surplus_floor` | 0.006 | org-units above the package | [0, inf) | yes | C | placeholder | reserve margin above the package that counts as surplus |
 | `fauna.founders.littershredder.core.reproduction.surplus_hold_s` | 900.0 | s | [0, inf) | 60–3600 log | C | derived | the window a surplus is judged over |
 | `fauna.founders.littershredder.core.reproduction.surplus_share` | 0.8 | fraction of the hold | [0, 1] |  | - | decision | share of the hold spent in surplus before breeding |
 | `fauna.founders.littershredder.core.reproduction.gestation_s` | 0.0 | s | [0, inf) | 60–36000 log | D | placeholder | a gestation's length |
@@ -2137,7 +2138,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.littershredder.core.reproduction.gestation_loss_fraction` | 0.25 | fraction | [0, 1] | 0–1 | C | placeholder | organic respired when a gestation fails |
 | `fauna.founders.littershredder.core.reproduction.birth_interval_s` | 1800.0 | s | [0, inf) | 300–10000 log | B | derived | refractory after a birth or a laying |
 | `fauna.founders.littershredder.core.reproduction.clutch_size` | 1 | eggs | [0, inf) | yes | D | derived | eggs per clutch (an egg-layer's at least 1) |
-| `fauna.founders.littershredder.core.reproduction.egg_organic` | 0.24 | org-units per egg | [0, inf) | yes | D | placeholder | one egg; at least the lineage's body_min |
+| `fauna.founders.littershredder.core.reproduction.egg_organic` | 0.0384 | org-units per egg | [0, inf) | yes | D | placeholder | one egg; at least the lineage's body_min |
 | `fauna.founders.littershredder.core.reproduction.litter_min` | 0.0 | organic units | [0, inf) | 0–0.2 | - | placeholder | litter an egg-layer's face must hold (more than this) for it to lay |
 | `fauna.founders.littershredder.core.reproduction.incubation_s` | 300.0 | s | [0, inf) | 60–6000 log | B | placeholder | a clutch incubates this long |
 | `fauna.founders.littershredder.core.reproduction.clutch_max` | 0 | eggs | [0, inf) | 0–8 | - | placeholder | clutch from surplus: most eggs a clutch holds, sized at laying from the reserve above the floor (0: the fixed clutch_size) |
@@ -2431,8 +2432,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.littershredder.drop.water_max_m` | 0.0 | m | [0, inf) |  | - | placeholder | SP-CRAVE: deepest jump into water an adult takes, to the surface (a smaller body: x its height / the adult's); only into water it swims or wades out of, the wound from the height over the surface; last, after every dry jump (0: never into water) |
 | `fauna.founders.littershredder.wade.swim_out` | true | switch | [0, 1] |  | - | placeholder | WADE-OUT: held in water past its depth (or in a pocket ringed by it), it swims the least-deep way out within its drown clock (false: it stays) |
 | `fauna.founders.littershredder.agility` | 0.3 | fraction | [0, 1] |  | - | placeholder | the dodge's species factor |
-| `fauna.founders.littershredder.mass_scale` | 60.0 | x placeholder mass | (0, inf) |  | - | decision, digest | the org-unit mass scale the body was built at |
-| `fauna.founders.littershredder.taste_reference_food` | 1.5 | organic units per site | (0, inf) |  | - | decision, digest | default food reference for taste saturation; independent of body mass and scent emission |
+| `fauna.founders.littershredder.mass_scale` | 9.6 | x placeholder mass | (0, inf) |  | - | decision, digest | the org-unit mass scale the body was built at |
+| `fauna.founders.littershredder.taste_reference_food` | 0.05 | organic units per site | (0, inf) |  | - | decision, digest | default food reference for taste saturation; independent of body mass and scent emission |
 | `fauna.founders.littershredder.taste_reference` | (absent) | organic units per site | (0, inf) |  | - | decision, digest | food-reference override for taste saturation (absent: a film-only diet derives film_capacity_per_m2 x cell area on the world; else taste_reference_food) |
 | `fauna.founders.littershredder.hunter.strike_power` | (absent) | wound per hit | [0, inf) |  | - | placeholder | a hit adds power x (S_pred / S_prey) x (1 - armour) |
 | `fauna.founders.littershredder.hunter.prey_max_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | the size window: prey at most this x its own |
@@ -2646,14 +2647,14 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.littershredder.brain.temperature` | 1.0 | - | (0, inf) |  | - | placeholder | TWO-LAYER: fixed softmax temperature the brain's hold and margin read probabilities at |
 | `fauna.founders.littershredder.brain.intent_time_scale_s` | 10.0 | s | (0, inf) |  | - | placeholder | TWO-LAYER: the brain's time-in-intent input is 1 - exp(-t / this) |
 | `fauna.founders.frondgrazer.core.maintenance_per_s` | 0.000008333333333333334 | org-units/s per unit body | [0, inf) | 0.0000005–0.004 log | B | placeholder | basal upkeep, paid from reserve then body: daily need f / 7200 s |
-| `fauna.founders.frondgrazer.core.bite_half_stock` | 0.005 | org-units at the mouth | [0, inf) | 0.0001–0.05 log | C | tuned | K: a bite is want * E / (E + K) |
+| `fauna.founders.frondgrazer.core.bite_half_stock` | 0.0004 | org-units at the mouth | [0, inf) | 0.0001–0.05 log | C | tuned | K: a bite is want * E / (E + K) |
 | `fauna.founders.frondgrazer.core.n_tissue` | 0.05 | mineral per org-unit | [0, inf) | 0.01–0.12 log | A | placeholder | tissue stoichiometry: a bite builds at most mineral / n_tissue |
-| `fauna.founders.frondgrazer.core.body_max` | 450.0 | org-units | [0, inf) |  | D | placeholder | adult structure |
-| `fauna.founders.frondgrazer.core.growth_max_per_s` | 0.08549999999999999 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
+| `fauna.founders.frondgrazer.core.body_max` | 5.5 | org-units | [0, inf) |  | D | placeholder | adult structure |
+| `fauna.founders.frondgrazer.core.growth_max_per_s` | 0.0010450000000000001 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
 | `fauna.founders.frondgrazer.core.growth_reserve_floor` | 0.5 | fraction of reserve cap | [0, 1] | 0–1 | D | placeholder | a young body's (under birth_body) reserve buffer held back from growth; its rate rises from zero here to full at capacity; overlaps brood |
-| `fauna.founders.frondgrazer.core.body_min` | 45.0 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
-| `fauna.founders.frondgrazer.core.birth_body` | 270.0 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
-| `fauna.founders.frondgrazer.core.birth_cost` | 90.0 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
+| `fauna.founders.frondgrazer.core.body_min` | 0.55 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
+| `fauna.founders.frondgrazer.core.birth_body` | 3.3 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
+| `fauna.founders.frondgrazer.core.birth_cost` | 1.1 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
 | `fauna.founders.frondgrazer.core.reserve_cap` | 0.5 | fraction of body | [0, inf) | 0.2–5 | A | placeholder | ceiling on new intake into the reserve |
 | `fauna.founders.frondgrazer.core.fuel_cap` | 0.2 | fraction of body | [0, inf) | yes | A | derived | nitrogen-free fat/sugar capacity; birds carry roughly 10–40% of lean mass as fat |
 | `fauna.founders.frondgrazer.core.n_pool_half_life_s` | 900.0 | s | [0, inf) | 60–10800 log | C | placeholder | N-POOL: absorbed N not built into tissue decays to the dung at this half-life; ~3 h amino-acid oxidation on the 7200 s physiological day (Swick & Benevenga 1977; Waterlow 2006) |
@@ -2661,7 +2662,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.frondgrazer.core.drown_depth_m` | 0.2 | m | [0, inf) |  | D | placeholder | standing water that kills the heuristic body and a clutch |
 | `fauna.founders.frondgrazer.core.energy_density` | 2.0 | energy per org-unit | [0, inf) |  | N | placeholder | energy an introduced animal arrives with |
 | `fauna.founders.frondgrazer.core.lifespan_median_s` | 86400.0 | s | [0, inf) | 3600–172800 log | B | derived | median lifespan (0: none) |
-| `fauna.founders.frondgrazer.core.reproduction.surplus_floor` | 45.0 | org-units above the package | [0, inf) | yes | C | placeholder | reserve margin above the package that counts as surplus |
+| `fauna.founders.frondgrazer.core.reproduction.surplus_floor` | 0.55 | org-units above the package | [0, inf) | yes | C | placeholder | reserve margin above the package that counts as surplus |
 | `fauna.founders.frondgrazer.core.reproduction.surplus_hold_s` | 900.0 | s | [0, inf) | 60–3600 log | C | derived | the window a surplus is judged over |
 | `fauna.founders.frondgrazer.core.reproduction.surplus_share` | 0.8 | fraction of the hold | [0, 1] |  | - | decision | share of the hold spent in surplus before breeding |
 | `fauna.founders.frondgrazer.core.reproduction.gestation_s` | 180.0 | s | [0, inf) | 60–36000 log | D | placeholder | a gestation's length |
@@ -2963,8 +2964,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.frondgrazer.drop.water_max_m` | 0.0 | m | [0, inf) |  | - | placeholder | SP-CRAVE: deepest jump into water an adult takes, to the surface (a smaller body: x its height / the adult's); only into water it swims or wades out of, the wound from the height over the surface; last, after every dry jump (0: never into water) |
 | `fauna.founders.frondgrazer.wade.swim_out` | true | switch | [0, 1] |  | - | placeholder | WADE-OUT: held in water past its depth (or in a pocket ringed by it), it swims the least-deep way out within its drown clock (false: it stays) |
 | `fauna.founders.frondgrazer.agility` | 0.5 | fraction | [0, 1] |  | - | placeholder | the dodge's species factor |
-| `fauna.founders.frondgrazer.mass_scale` | 9000.0 | x placeholder mass | (0, inf) |  | - | decision, digest | the org-unit mass scale the body was built at |
-| `fauna.founders.frondgrazer.taste_reference_food` | 1.5 | organic units per site | (0, inf) |  | - | decision, digest | default food reference for taste saturation; independent of body mass and scent emission |
+| `fauna.founders.frondgrazer.mass_scale` | 110.0 | x placeholder mass | (0, inf) |  | - | decision, digest | the org-unit mass scale the body was built at |
+| `fauna.founders.frondgrazer.taste_reference_food` | 0.05 | organic units per site | (0, inf) |  | - | decision, digest | default food reference for taste saturation; independent of body mass and scent emission |
 | `fauna.founders.frondgrazer.taste_reference` | (absent) | organic units per site | (0, inf) |  | - | decision, digest | food-reference override for taste saturation (absent: a film-only diet derives film_capacity_per_m2 x cell area on the world; else taste_reference_food) |
 | `fauna.founders.frondgrazer.hunter.strike_power` | (absent) | wound per hit | [0, inf) |  | - | placeholder | a hit adds power x (S_pred / S_prey) x (1 - armour) |
 | `fauna.founders.frondgrazer.hunter.prey_max_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | the size window: prey at most this x its own |
@@ -3178,14 +3179,14 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.frondgrazer.brain.temperature` | 1.0 | - | (0, inf) |  | - | placeholder | TWO-LAYER: fixed softmax temperature the brain's hold and margin read probabilities at |
 | `fauna.founders.frondgrazer.brain.intent_time_scale_s` | 10.0 | s | (0, inf) |  | - | placeholder | TWO-LAYER: the brain's time-in-intent input is 1 - exp(-t / this) |
 | `fauna.founders.lanternjaw.core.maintenance_per_s` | 0.000009722222222222223 | org-units/s per unit body | [0, inf) | 0.0000005–0.004 log | B | placeholder | basal upkeep, paid from reserve then body: daily need f / 7200 s |
-| `fauna.founders.lanternjaw.core.bite_half_stock` | 0.0035 | org-units at the mouth | [0, inf) | 0.0001–0.05 log | C | tuned | K: a bite is want * E / (E + K) |
+| `fauna.founders.lanternjaw.core.bite_half_stock` | 0.0007 | org-units at the mouth | [0, inf) | 0.0001–0.05 log | C | tuned | K: a bite is want * E / (E + K) |
 | `fauna.founders.lanternjaw.core.n_tissue` | 0.05 | mineral per org-unit | [0, inf) | 0.01–0.12 log | A | placeholder | tissue stoichiometry: a bite builds at most mineral / n_tissue |
-| `fauna.founders.lanternjaw.core.body_max` | 2.1 | org-units | [0, inf) |  | D | placeholder | adult structure |
-| `fauna.founders.lanternjaw.core.growth_max_per_s` | 0.0006000000000000001 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
+| `fauna.founders.lanternjaw.core.body_max` | 0.42 | org-units | [0, inf) |  | D | placeholder | adult structure |
+| `fauna.founders.lanternjaw.core.growth_max_per_s` | 0.00011999999999999999 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
 | `fauna.founders.lanternjaw.core.growth_reserve_floor` | 0.5 | fraction of reserve cap | [0, 1] | 0–1 | D | placeholder | a young body's (under birth_body) reserve buffer held back from growth; its rate rises from zero here to full at capacity; overlaps brood |
-| `fauna.founders.lanternjaw.core.body_min` | 0.105 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
-| `fauna.founders.lanternjaw.core.birth_body` | 0.735 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
-| `fauna.founders.lanternjaw.core.birth_cost` | 0.3 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
+| `fauna.founders.lanternjaw.core.body_min` | 0.020999999999999998 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
+| `fauna.founders.lanternjaw.core.birth_body` | 0.147 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
+| `fauna.founders.lanternjaw.core.birth_cost` | 0.05999999999999999 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
 | `fauna.founders.lanternjaw.core.reserve_cap` | 0.6 | fraction of body | [0, inf) | 0.2–5 | A | placeholder | ceiling on new intake into the reserve |
 | `fauna.founders.lanternjaw.core.fuel_cap` | 0.2 | fraction of body | [0, inf) | yes | A | derived | nitrogen-free fat/sugar capacity; birds carry roughly 10–40% of lean mass as fat |
 | `fauna.founders.lanternjaw.core.n_pool_half_life_s` | 900.0 | s | [0, inf) | 60–10800 log | C | placeholder | N-POOL: absorbed N not built into tissue decays to the dung at this half-life; ~3 h amino-acid oxidation on the 7200 s physiological day (Swick & Benevenga 1977; Waterlow 2006) |
@@ -3193,7 +3194,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.lanternjaw.core.drown_depth_m` | 0.2 | m | [0, inf) |  | D | placeholder | standing water that kills the heuristic body and a clutch |
 | `fauna.founders.lanternjaw.core.energy_density` | 2.0 | energy per org-unit | [0, inf) |  | N | placeholder | energy an introduced animal arrives with |
 | `fauna.founders.lanternjaw.core.lifespan_median_s` | 86400.0 | s | [0, inf) | 3600–172800 log | B | derived | median lifespan (0: none) |
-| `fauna.founders.lanternjaw.core.reproduction.surplus_floor` | 0.12 | org-units above the package | [0, inf) | yes | C | placeholder | reserve margin above the package that counts as surplus |
+| `fauna.founders.lanternjaw.core.reproduction.surplus_floor` | 0.023999999999999997 | org-units above the package | [0, inf) | yes | C | placeholder | reserve margin above the package that counts as surplus |
 | `fauna.founders.lanternjaw.core.reproduction.surplus_hold_s` | 900.0 | s | [0, inf) | 60–3600 log | C | derived | the window a surplus is judged over |
 | `fauna.founders.lanternjaw.core.reproduction.surplus_share` | 0.8 | fraction of the hold | [0, 1] |  | - | decision | share of the hold spent in surplus before breeding |
 | `fauna.founders.lanternjaw.core.reproduction.gestation_s` | 0.0 | s | [0, inf) | 60–36000 log | D | placeholder | a gestation's length |
@@ -3201,7 +3202,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.lanternjaw.core.reproduction.gestation_loss_fraction` | 0.25 | fraction | [0, 1] | 0–1 | C | placeholder | organic respired when a gestation fails |
 | `fauna.founders.lanternjaw.core.reproduction.birth_interval_s` | 43200.0 | s | [0, inf) | 300–86400 log | B | derived | refractory after a birth or a laying |
 | `fauna.founders.lanternjaw.core.reproduction.clutch_size` | 3 | eggs | [0, inf) | yes | D | derived | eggs per clutch (an egg-layer's at least 1) |
-| `fauna.founders.lanternjaw.core.reproduction.egg_organic` | 0.125 | org-units per egg | [0, inf) | yes | D | placeholder | one egg; at least the lineage's body_min |
+| `fauna.founders.lanternjaw.core.reproduction.egg_organic` | 0.024999999999999994 | org-units per egg | [0, inf) | yes | D | placeholder | one egg; at least the lineage's body_min |
 | `fauna.founders.lanternjaw.core.reproduction.litter_min` | 0.0 | organic units | [0, inf) | 0–0.2 | - | placeholder | litter an egg-layer's face must hold (more than this) for it to lay |
 | `fauna.founders.lanternjaw.core.reproduction.incubation_s` | 0.0 | s | [0, inf) | 60–6000 log | B | placeholder | a clutch incubates this long |
 | `fauna.founders.lanternjaw.core.reproduction.clutch_max` | 7 | eggs | [0, inf) | 0–8 | - | placeholder | clutch from surplus: most eggs a clutch holds, sized at laying from the reserve above the floor (0: the fixed clutch_size) |
@@ -3495,8 +3496,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.lanternjaw.drop.water_max_m` | 0.0 | m | [0, inf) |  | - | placeholder | SP-CRAVE: deepest jump into water an adult takes, to the surface (a smaller body: x its height / the adult's); only into water it swims or wades out of, the wound from the height over the surface; last, after every dry jump (0: never into water) |
 | `fauna.founders.lanternjaw.wade.swim_out` | false | switch | [0, 1] |  | - | placeholder | WADE-OUT: held in water past its depth (or in a pocket ringed by it), it swims the least-deep way out within its drown clock (false: it stays) |
 | `fauna.founders.lanternjaw.agility` | 0.0 | fraction | [0, 1] |  | - | placeholder | the dodge's species factor |
-| `fauna.founders.lanternjaw.mass_scale` | 60.0 | x placeholder mass | (0, inf) |  | - | decision, digest | the org-unit mass scale the body was built at |
-| `fauna.founders.lanternjaw.taste_reference_food` | 1.5 | organic units per site | (0, inf) |  | - | decision, digest | default food reference for taste saturation; independent of body mass and scent emission |
+| `fauna.founders.lanternjaw.mass_scale` | 11.999999999999998 | x placeholder mass | (0, inf) |  | - | decision, digest | the org-unit mass scale the body was built at |
+| `fauna.founders.lanternjaw.taste_reference_food` | 0.05 | organic units per site | (0, inf) |  | - | decision, digest | default food reference for taste saturation; independent of body mass and scent emission |
 | `fauna.founders.lanternjaw.taste_reference` | (absent) | organic units per site | (0, inf) |  | - | decision, digest | food-reference override for taste saturation (absent: a film-only diet derives film_capacity_per_m2 x cell area on the world; else taste_reference_food) |
 | `fauna.founders.lanternjaw.hunter.strike_power` | 0.7 | wound per hit | [0, inf) |  | - | placeholder | a hit adds power x (S_pred / S_prey) x (1 - armour) |
 | `fauna.founders.lanternjaw.hunter.prey_max_ratio` | 1.5 | x own body | [0, inf) |  | - | placeholder | the size window: prey at most this x its own |
@@ -3710,14 +3711,14 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.lanternjaw.brain.temperature` | 1.0 | - | (0, inf) |  | - | placeholder | TWO-LAYER: fixed softmax temperature the brain's hold and margin read probabilities at |
 | `fauna.founders.lanternjaw.brain.intent_time_scale_s` | 10.0 | s | (0, inf) |  | - | placeholder | TWO-LAYER: the brain's time-in-intent input is 1 - exp(-t / this) |
 | `fauna.founders.capgnawer.core.maintenance_per_s` | 0.000004166666666666667 | org-units/s per unit body | [0, inf) | 0.0000005–0.004 log | B | placeholder | basal upkeep, paid from reserve then body: daily need f / 7200 s |
-| `fauna.founders.capgnawer.core.bite_half_stock` | 0.00125 | org-units at the mouth | [0, inf) | 0.0001–0.05 log | C | tuned | K: a bite is want * E / (E + K) |
+| `fauna.founders.capgnawer.core.bite_half_stock` | 0.0002 | org-units at the mouth | [0, inf) | 0.0001–0.05 log | C | tuned | K: a bite is want * E / (E + K) |
 | `fauna.founders.capgnawer.core.n_tissue` | 0.05 | mineral per org-unit | [0, inf) | 0.01–0.12 log | A | placeholder | tissue stoichiometry: a bite builds at most mineral / n_tissue |
-| `fauna.founders.capgnawer.core.body_max` | 1.2768 | org-units | [0, inf) |  | D | placeholder | adult structure |
-| `fauna.founders.capgnawer.core.growth_max_per_s` | 0.00034728959999999996 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
+| `fauna.founders.capgnawer.core.body_max` | 0.204288 | org-units | [0, inf) |  | D | placeholder | adult structure |
+| `fauna.founders.capgnawer.core.growth_max_per_s` | 0.000055566335999999995 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
 | `fauna.founders.capgnawer.core.growth_reserve_floor` | 0.25 | fraction of reserve cap | [0, 1] | 0–1 | D | placeholder | a young body's (under birth_body) reserve buffer held back from growth; its rate rises from zero here to full at capacity; overlaps brood |
-| `fauna.founders.capgnawer.core.body_min` | 0.3192 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
-| `fauna.founders.capgnawer.core.birth_body` | 1.2768 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
-| `fauna.founders.capgnawer.core.birth_cost` | 0.6384 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
+| `fauna.founders.capgnawer.core.body_min` | 0.051072 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
+| `fauna.founders.capgnawer.core.birth_body` | 0.204288 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
+| `fauna.founders.capgnawer.core.birth_cost` | 0.102144 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
 | `fauna.founders.capgnawer.core.reserve_cap` | 0.5 | fraction of body | [0, inf) | 0.2–5 | A | placeholder | ceiling on new intake into the reserve |
 | `fauna.founders.capgnawer.core.fuel_cap` | 0.2 | fraction of body | [0, inf) | yes | A | derived | nitrogen-free fat/sugar capacity; birds carry roughly 10–40% of lean mass as fat |
 | `fauna.founders.capgnawer.core.n_pool_half_life_s` | 900.0 | s | [0, inf) | 60–10800 log | C | placeholder | N-POOL: absorbed N not built into tissue decays to the dung at this half-life; ~3 h amino-acid oxidation on the 7200 s physiological day (Swick & Benevenga 1977; Waterlow 2006) |
@@ -3725,7 +3726,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.capgnawer.core.drown_depth_m` | 0.2 | m | [0, inf) |  | D | placeholder | standing water that kills the heuristic body and a clutch |
 | `fauna.founders.capgnawer.core.energy_density` | 2.0 | energy per org-unit | [0, inf) |  | N | placeholder | energy an introduced animal arrives with |
 | `fauna.founders.capgnawer.core.lifespan_median_s` | 86400.0 | s | [0, inf) | 3600–172800 log | B | derived | median lifespan (0: none) |
-| `fauna.founders.capgnawer.core.reproduction.surplus_floor` | 0.06384000000000001 | org-units above the package | [0, inf) | yes | C | placeholder | reserve margin above the package that counts as surplus |
+| `fauna.founders.capgnawer.core.reproduction.surplus_floor` | 0.0102144 | org-units above the package | [0, inf) | yes | C | placeholder | reserve margin above the package that counts as surplus |
 | `fauna.founders.capgnawer.core.reproduction.surplus_hold_s` | 900.0 | s | [0, inf) | 60–3600 log | C | derived | the window a surplus is judged over |
 | `fauna.founders.capgnawer.core.reproduction.surplus_share` | 0.8 | fraction of the hold | [0, 1] |  | - | decision | share of the hold spent in surplus before breeding |
 | `fauna.founders.capgnawer.core.reproduction.gestation_s` | 0.0 | s | [0, inf) | 60–36000 log | D | placeholder | a gestation's length |
@@ -3733,7 +3734,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.capgnawer.core.reproduction.gestation_loss_fraction` | 0.25 | fraction | [0, 1] | 0–1 | C | placeholder | organic respired when a gestation fails |
 | `fauna.founders.capgnawer.core.reproduction.birth_interval_s` | 1800.0 | s | [0, inf) | 300–10000 log | B | derived | refractory after a birth or a laying |
 | `fauna.founders.capgnawer.core.reproduction.clutch_size` | 1 | eggs | [0, inf) | yes | D | derived | eggs per clutch (an egg-layer's at least 1) |
-| `fauna.founders.capgnawer.core.reproduction.egg_organic` | 0.408576 | org-units per egg | [0, inf) | yes | D | placeholder | one egg; at least the lineage's body_min |
+| `fauna.founders.capgnawer.core.reproduction.egg_organic` | 0.06537216 | org-units per egg | [0, inf) | yes | D | placeholder | one egg; at least the lineage's body_min |
 | `fauna.founders.capgnawer.core.reproduction.litter_min` | 0.0 | organic units | [0, inf) | 0–0.2 | - | placeholder | litter an egg-layer's face must hold (more than this) for it to lay |
 | `fauna.founders.capgnawer.core.reproduction.incubation_s` | 300.0 | s | [0, inf) | 60–6000 log | B | placeholder | a clutch incubates this long |
 | `fauna.founders.capgnawer.core.reproduction.clutch_max` | 0 | eggs | [0, inf) | 0–8 | - | placeholder | clutch from surplus: most eggs a clutch holds, sized at laying from the reserve above the floor (0: the fixed clutch_size) |
@@ -4027,8 +4028,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.capgnawer.drop.water_max_m` | 0.0 | m | [0, inf) |  | - | placeholder | SP-CRAVE: deepest jump into water an adult takes, to the surface (a smaller body: x its height / the adult's); only into water it swims or wades out of, the wound from the height over the surface; last, after every dry jump (0: never into water) |
 | `fauna.founders.capgnawer.wade.swim_out` | true | switch | [0, 1] |  | - | placeholder | WADE-OUT: held in water past its depth (or in a pocket ringed by it), it swims the least-deep way out within its drown clock (false: it stays) |
 | `fauna.founders.capgnawer.agility` | 0.3 | fraction | [0, 1] |  | - | placeholder | the dodge's species factor |
-| `fauna.founders.capgnawer.mass_scale` | 60.0 | x placeholder mass | (0, inf) |  | - | decision, digest | the org-unit mass scale the body was built at |
-| `fauna.founders.capgnawer.taste_reference_food` | 1.5 | organic units per site | (0, inf) |  | - | decision, digest | default food reference for taste saturation; independent of body mass and scent emission |
+| `fauna.founders.capgnawer.mass_scale` | 9.6 | x placeholder mass | (0, inf) |  | - | decision, digest | the org-unit mass scale the body was built at |
+| `fauna.founders.capgnawer.taste_reference_food` | 0.05 | organic units per site | (0, inf) |  | - | decision, digest | default food reference for taste saturation; independent of body mass and scent emission |
 | `fauna.founders.capgnawer.taste_reference` | (absent) | organic units per site | (0, inf) |  | - | decision, digest | food-reference override for taste saturation (absent: a film-only diet derives film_capacity_per_m2 x cell area on the world; else taste_reference_food) |
 | `fauna.founders.capgnawer.hunter.strike_power` | (absent) | wound per hit | [0, inf) |  | - | placeholder | a hit adds power x (S_pred / S_prey) x (1 - armour) |
 | `fauna.founders.capgnawer.hunter.prey_max_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | the size window: prey at most this x its own |
@@ -4242,14 +4243,14 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.capgnawer.brain.temperature` | 1.0 | - | (0, inf) |  | - | placeholder | TWO-LAYER: fixed softmax temperature the brain's hold and margin read probabilities at |
 | `fauna.founders.capgnawer.brain.intent_time_scale_s` | 10.0 | s | (0, inf) |  | - | placeholder | TWO-LAYER: the brain's time-in-intent input is 1 - exp(-t / this) |
 | `fauna.founders.loftstrider.core.maintenance_per_s` | 0.000005555555555555556 | org-units/s per unit body | [0, inf) | 0.0000005–0.004 log | B | placeholder | basal upkeep, paid from reserve then body: daily need f / 7200 s |
-| `fauna.founders.loftstrider.core.bite_half_stock` | 0.005 | org-units at the mouth | [0, inf) | 0.0001–0.05 log | C | tuned | K: a bite is want * E / (E + K) |
+| `fauna.founders.loftstrider.core.bite_half_stock` | 0.0004 | org-units at the mouth | [0, inf) | 0.0001–0.05 log | C | tuned | K: a bite is want * E / (E + K) |
 | `fauna.founders.loftstrider.core.n_tissue` | 0.05 | mineral per org-unit | [0, inf) | 0.01–0.12 log | A | placeholder | tissue stoichiometry: a bite builds at most mineral / n_tissue |
-| `fauna.founders.loftstrider.core.body_max` | 1584.0 | org-units | [0, inf) |  | D | placeholder | adult structure |
-| `fauna.founders.loftstrider.core.growth_max_per_s` | 0.30096 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
+| `fauna.founders.loftstrider.core.body_max` | 36.0 | org-units | [0, inf) |  | D | placeholder | adult structure |
+| `fauna.founders.loftstrider.core.growth_max_per_s` | 0.006840000000000001 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
 | `fauna.founders.loftstrider.core.growth_reserve_floor` | 0.5 | fraction of reserve cap | [0, 1] | 0–1 | D | placeholder | a young body's (under birth_body) reserve buffer held back from growth; its rate rises from zero here to full at capacity; overlaps brood |
-| `fauna.founders.loftstrider.core.body_min` | 158.4 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
-| `fauna.founders.loftstrider.core.birth_body` | 950.4000000000001 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
-| `fauna.founders.loftstrider.core.birth_cost` | 316.8 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
+| `fauna.founders.loftstrider.core.body_min` | 3.6 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
+| `fauna.founders.loftstrider.core.birth_body` | 21.599999999999998 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
+| `fauna.founders.loftstrider.core.birth_cost` | 7.2 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
 | `fauna.founders.loftstrider.core.reserve_cap` | 0.5 | fraction of body | [0, inf) | 0.2–5 | A | placeholder | ceiling on new intake into the reserve |
 | `fauna.founders.loftstrider.core.fuel_cap` | 0.2 | fraction of body | [0, inf) | yes | A | derived | nitrogen-free fat/sugar capacity; birds carry roughly 10–40% of lean mass as fat |
 | `fauna.founders.loftstrider.core.n_pool_half_life_s` | 900.0 | s | [0, inf) | 60–10800 log | C | placeholder | N-POOL: absorbed N not built into tissue decays to the dung at this half-life; ~3 h amino-acid oxidation on the 7200 s physiological day (Swick & Benevenga 1977; Waterlow 2006) |
@@ -4257,7 +4258,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.loftstrider.core.drown_depth_m` | 0.2 | m | [0, inf) |  | D | placeholder | standing water that kills the heuristic body and a clutch |
 | `fauna.founders.loftstrider.core.energy_density` | 2.0 | energy per org-unit | [0, inf) |  | N | placeholder | energy an introduced animal arrives with |
 | `fauna.founders.loftstrider.core.lifespan_median_s` | 172800.0 | s | [0, inf) | 3600–172800 log | B | derived | median lifespan (0: none) |
-| `fauna.founders.loftstrider.core.reproduction.surplus_floor` | 158.4 | org-units above the package | [0, inf) | yes | C | placeholder | reserve margin above the package that counts as surplus |
+| `fauna.founders.loftstrider.core.reproduction.surplus_floor` | 3.6 | org-units above the package | [0, inf) | yes | C | placeholder | reserve margin above the package that counts as surplus |
 | `fauna.founders.loftstrider.core.reproduction.surplus_hold_s` | 1800.0 | s | [0, inf) | 60–3600 log | C | derived | the window a surplus is judged over |
 | `fauna.founders.loftstrider.core.reproduction.surplus_share` | 0.8 | fraction of the hold | [0, 1] |  | - | decision | share of the hold spent in surplus before breeding |
 | `fauna.founders.loftstrider.core.reproduction.gestation_s` | 3600.0 | s | [0, inf) | 60–36000 log | D | placeholder | a gestation's length |
@@ -4559,8 +4560,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.loftstrider.drop.water_max_m` | 0.0 | m | [0, inf) |  | - | placeholder | SP-CRAVE: deepest jump into water an adult takes, to the surface (a smaller body: x its height / the adult's); only into water it swims or wades out of, the wound from the height over the surface; last, after every dry jump (0: never into water) |
 | `fauna.founders.loftstrider.wade.swim_out` | true | switch | [0, 1] |  | - | placeholder | WADE-OUT: held in water past its depth (or in a pocket ringed by it), it swims the least-deep way out within its drown clock (false: it stays) |
 | `fauna.founders.loftstrider.agility` | 0.0 | fraction | [0, 1] |  | - | placeholder | the dodge's species factor |
-| `fauna.founders.loftstrider.mass_scale` | 9000.0 | x placeholder mass | (0, inf) |  | - | decision, digest | the org-unit mass scale the body was built at |
-| `fauna.founders.loftstrider.taste_reference_food` | 1.5 | organic units per site | (0, inf) |  | - | decision, digest | default food reference for taste saturation; independent of body mass and scent emission |
+| `fauna.founders.loftstrider.mass_scale` | 204.54545454545453 | x placeholder mass | (0, inf) |  | - | decision, digest | the org-unit mass scale the body was built at |
+| `fauna.founders.loftstrider.taste_reference_food` | 0.05 | organic units per site | (0, inf) |  | - | decision, digest | default food reference for taste saturation; independent of body mass and scent emission |
 | `fauna.founders.loftstrider.taste_reference` | (absent) | organic units per site | (0, inf) |  | - | decision, digest | food-reference override for taste saturation (absent: a film-only diet derives film_capacity_per_m2 x cell area on the world; else taste_reference_food) |
 | `fauna.founders.loftstrider.hunter.strike_power` | (absent) | wound per hit | [0, inf) |  | - | placeholder | a hit adds power x (S_pred / S_prey) x (1 - armour) |
 | `fauna.founders.loftstrider.hunter.prey_max_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | the size window: prey at most this x its own |
@@ -4774,14 +4775,14 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.loftstrider.brain.temperature` | 1.0 | - | (0, inf) |  | - | placeholder | TWO-LAYER: fixed softmax temperature the brain's hold and margin read probabilities at |
 | `fauna.founders.loftstrider.brain.intent_time_scale_s` | 10.0 | s | (0, inf) |  | - | placeholder | TWO-LAYER: the brain's time-in-intent input is 1 - exp(-t / this) |
 | `fauna.founders.ripple-snail.core.maintenance_per_s` | 0.000002777777777777778 | org-units/s per unit body | [0, inf) | 0.0000005–0.004 log | B | placeholder | basal upkeep, paid from reserve then body: daily need f / 7200 s |
-| `fauna.founders.ripple-snail.core.bite_half_stock` | 0.00125 | org-units at the mouth | [0, inf) | 0.0001–0.05 log | C | tuned | K: a bite is want * E / (E + K) |
+| `fauna.founders.ripple-snail.core.bite_half_stock` | 0.0002 | org-units at the mouth | [0, inf) | 0.0001–0.05 log | C | tuned | K: a bite is want * E / (E + K) |
 | `fauna.founders.ripple-snail.core.n_tissue` | 0.05 | mineral per org-unit | [0, inf) | 0.01–0.12 log | A | placeholder | tissue stoichiometry: a bite builds at most mineral / n_tissue |
-| `fauna.founders.ripple-snail.core.body_max` | 0.2911104 | org-units | [0, inf) |  | D | placeholder | adult structure |
-| `fauna.founders.ripple-snail.core.growth_max_per_s` | 0.0000791820288 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
+| `fauna.founders.ripple-snail.core.body_max` | 0.046577664 | org-units | [0, inf) |  | D | placeholder | adult structure |
+| `fauna.founders.ripple-snail.core.growth_max_per_s` | 0.000012669124607999998 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
 | `fauna.founders.ripple-snail.core.growth_reserve_floor` | 0.25 | fraction of reserve cap | [0, 1] | 0–1 | D | placeholder | a young body's (under birth_body) reserve buffer held back from growth; its rate rises from zero here to full at capacity; overlaps brood |
-| `fauna.founders.ripple-snail.core.body_min` | 0.0727776 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
-| `fauna.founders.ripple-snail.core.birth_body` | 0.2911104 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
-| `fauna.founders.ripple-snail.core.birth_cost` | 0.1455552 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
+| `fauna.founders.ripple-snail.core.body_min` | 0.011644416 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
+| `fauna.founders.ripple-snail.core.birth_body` | 0.046577664 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
+| `fauna.founders.ripple-snail.core.birth_cost` | 0.023288832 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
 | `fauna.founders.ripple-snail.core.reserve_cap` | 0.5 | fraction of body | [0, inf) | 0.2–5 | A | placeholder | ceiling on new intake into the reserve |
 | `fauna.founders.ripple-snail.core.fuel_cap` | 0.2 | fraction of body | [0, inf) | yes | A | derived | nitrogen-free fat/sugar capacity; birds carry roughly 10–40% of lean mass as fat |
 | `fauna.founders.ripple-snail.core.n_pool_half_life_s` | 900.0 | s | [0, inf) | 60–10800 log | C | placeholder | N-POOL: absorbed N not built into tissue decays to the dung at this half-life; ~3 h amino-acid oxidation on the 7200 s physiological day (Swick & Benevenga 1977; Waterlow 2006) |
@@ -4789,7 +4790,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.ripple-snail.core.drown_depth_m` | 0.2 | m | [0, inf) |  | D | placeholder | standing water that kills the heuristic body and a clutch |
 | `fauna.founders.ripple-snail.core.energy_density` | 2.0 | energy per org-unit | [0, inf) |  | N | placeholder | energy an introduced animal arrives with |
 | `fauna.founders.ripple-snail.core.lifespan_median_s` | 86400.0 | s | [0, inf) | 3600–172800 log | B | derived | median lifespan (0: none) |
-| `fauna.founders.ripple-snail.core.reproduction.surplus_floor` | 0.01455552 | org-units above the package | [0, inf) | yes | C | placeholder | reserve margin above the package that counts as surplus |
+| `fauna.founders.ripple-snail.core.reproduction.surplus_floor` | 0.0023288832 | org-units above the package | [0, inf) | yes | C | placeholder | reserve margin above the package that counts as surplus |
 | `fauna.founders.ripple-snail.core.reproduction.surplus_hold_s` | 900.0 | s | [0, inf) | 60–3600 log | C | derived | the window a surplus is judged over |
 | `fauna.founders.ripple-snail.core.reproduction.surplus_share` | 0.8 | fraction of the hold | [0, 1] |  | - | decision | share of the hold spent in surplus before breeding |
 | `fauna.founders.ripple-snail.core.reproduction.gestation_s` | 0.0 | s | [0, inf) | 60–36000 log | D | placeholder | a gestation's length |
@@ -4797,7 +4798,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.ripple-snail.core.reproduction.gestation_loss_fraction` | 0.25 | fraction | [0, 1] | 0–1 | C | placeholder | organic respired when a gestation fails |
 | `fauna.founders.ripple-snail.core.reproduction.birth_interval_s` | 1800.0 | s | [0, inf) | 300–10000 log | B | derived | refractory after a birth or a laying |
 | `fauna.founders.ripple-snail.core.reproduction.clutch_size` | 1 | eggs | [0, inf) | yes | D | derived | eggs per clutch (an egg-layer's at least 1) |
-| `fauna.founders.ripple-snail.core.reproduction.egg_organic` | 0.093155328 | org-units per egg | [0, inf) | yes | D | placeholder | one egg; at least the lineage's body_min |
+| `fauna.founders.ripple-snail.core.reproduction.egg_organic` | 0.01490485248 | org-units per egg | [0, inf) | yes | D | placeholder | one egg; at least the lineage's body_min |
 | `fauna.founders.ripple-snail.core.reproduction.litter_min` | 0.0 | organic units | [0, inf) | 0–0.2 | - | placeholder | litter an egg-layer's face must hold (more than this) for it to lay |
 | `fauna.founders.ripple-snail.core.reproduction.incubation_s` | 300.0 | s | [0, inf) | 60–6000 log | B | placeholder | a clutch incubates this long |
 | `fauna.founders.ripple-snail.core.reproduction.clutch_max` | 0 | eggs | [0, inf) | 0–8 | - | placeholder | clutch from surplus: most eggs a clutch holds, sized at laying from the reserve above the floor (0: the fixed clutch_size) |
@@ -5091,8 +5092,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.ripple-snail.drop.water_max_m` | 0.0 | m | [0, inf) |  | - | placeholder | SP-CRAVE: deepest jump into water an adult takes, to the surface (a smaller body: x its height / the adult's); only into water it swims or wades out of, the wound from the height over the surface; last, after every dry jump (0: never into water) |
 | `fauna.founders.ripple-snail.wade.swim_out` | true | switch | [0, 1] |  | - | placeholder | WADE-OUT: held in water past its depth (or in a pocket ringed by it), it swims the least-deep way out within its drown clock (false: it stays) |
 | `fauna.founders.ripple-snail.agility` | 0.3 | fraction | [0, 1] |  | - | placeholder | the dodge's species factor |
-| `fauna.founders.ripple-snail.mass_scale` | 60.0 | x placeholder mass | (0, inf) |  | - | decision, digest | the org-unit mass scale the body was built at |
-| `fauna.founders.ripple-snail.taste_reference_food` | 1.5 | organic units per site | (0, inf) |  | - | decision, digest | default food reference for taste saturation; independent of body mass and scent emission |
+| `fauna.founders.ripple-snail.mass_scale` | 9.6 | x placeholder mass | (0, inf) |  | - | decision, digest | the org-unit mass scale the body was built at |
+| `fauna.founders.ripple-snail.taste_reference_food` | 0.05 | organic units per site | (0, inf) |  | - | decision, digest | default food reference for taste saturation; independent of body mass and scent emission |
 | `fauna.founders.ripple-snail.taste_reference` | (absent) | organic units per site | (0, inf) |  | - | decision, digest | food-reference override for taste saturation (absent: a film-only diet derives film_capacity_per_m2 x cell area on the world; else taste_reference_food) |
 | `fauna.founders.ripple-snail.hunter.strike_power` | (absent) | wound per hit | [0, inf) |  | - | placeholder | a hit adds power x (S_pred / S_prey) x (1 - armour) |
 | `fauna.founders.ripple-snail.hunter.prey_max_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | the size window: prey at most this x its own |
@@ -5306,14 +5307,14 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.ripple-snail.brain.temperature` | 1.0 | - | (0, inf) |  | - | placeholder | TWO-LAYER: fixed softmax temperature the brain's hold and margin read probabilities at |
 | `fauna.founders.ripple-snail.brain.intent_time_scale_s` | 10.0 | s | (0, inf) |  | - | placeholder | TWO-LAYER: the brain's time-in-intent input is 1 - exp(-t / this) |
 | `fauna.founders.bellwing.core.maintenance_per_s` | 0.000020833333333333333 | org-units/s per unit body | [0, inf) | 0.0000005–0.004 log | B | placeholder | basal upkeep, paid from reserve then body: daily need f / 7200 s |
-| `fauna.founders.bellwing.core.bite_half_stock` | 0.002 | org-units at the mouth | [0, inf) | 0.0001–0.05 log | C | tuned | K: a bite is want * E / (E + K) |
+| `fauna.founders.bellwing.core.bite_half_stock` | 0.00002 | org-units at the mouth | [0, inf) | 0.0001–0.05 log | C | tuned | K: a bite is want * E / (E + K) |
 | `fauna.founders.bellwing.core.n_tissue` | 0.05 | mineral per org-unit | [0, inf) | 0.01–0.12 log | A | placeholder | tissue stoichiometry: a bite builds at most mineral / n_tissue |
-| `fauna.founders.bellwing.core.body_max` | 0.06 | org-units | [0, inf) |  | D | placeholder | adult structure |
-| `fauna.founders.bellwing.core.growth_max_per_s` | 0.00001632 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
+| `fauna.founders.bellwing.core.body_max` | 0.003 | org-units | [0, inf) |  | D | placeholder | adult structure |
+| `fauna.founders.bellwing.core.growth_max_per_s` | 0.000000816 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
 | `fauna.founders.bellwing.core.growth_reserve_floor` | 0.5 | fraction of reserve cap | [0, 1] | 0–1 | D | placeholder | a young body's (under birth_body) reserve buffer held back from growth; its rate rises from zero here to full at capacity; overlaps brood |
-| `fauna.founders.bellwing.core.body_min` | 0.006 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
-| `fauna.founders.bellwing.core.birth_body` | 0.03 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
-| `fauna.founders.bellwing.core.birth_cost` | 0.03 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
+| `fauna.founders.bellwing.core.body_min` | 0.00030000000000000003 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
+| `fauna.founders.bellwing.core.birth_body` | 0.0015 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
+| `fauna.founders.bellwing.core.birth_cost` | 0.0015 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
 | `fauna.founders.bellwing.core.reserve_cap` | 0.8 | fraction of body | [0, inf) | 0.2–5 | A | placeholder | ceiling on new intake into the reserve |
 | `fauna.founders.bellwing.core.fuel_cap` | 0.2 | fraction of body | [0, inf) | yes | A | derived | nitrogen-free fat/sugar capacity; birds carry roughly 10–40% of lean mass as fat |
 | `fauna.founders.bellwing.core.n_pool_half_life_s` | 900.0 | s | [0, inf) | 60–10800 log | C | placeholder | N-POOL: absorbed N not built into tissue decays to the dung at this half-life; ~3 h amino-acid oxidation on the 7200 s physiological day (Swick & Benevenga 1977; Waterlow 2006) |
@@ -5321,7 +5322,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.bellwing.core.drown_depth_m` | 0.2 | m | [0, inf) |  | D | placeholder | standing water that kills the heuristic body and a clutch |
 | `fauna.founders.bellwing.core.energy_density` | 2.0 | energy per org-unit | [0, inf) |  | N | placeholder | energy an introduced animal arrives with |
 | `fauna.founders.bellwing.core.lifespan_median_s` | 43200.0 | s | [0, inf) | 3600–172800 log | B | derived | median lifespan (0: none) |
-| `fauna.founders.bellwing.core.reproduction.surplus_floor` | 0.003 | org-units above the package | [0, inf) | yes | C | placeholder | reserve margin above the package that counts as surplus |
+| `fauna.founders.bellwing.core.reproduction.surplus_floor` | 0.00015000000000000001 | org-units above the package | [0, inf) | yes | C | placeholder | reserve margin above the package that counts as surplus |
 | `fauna.founders.bellwing.core.reproduction.surplus_hold_s` | 300.0 | s | [0, inf) | 60–3600 log | C | derived | the window a surplus is judged over |
 | `fauna.founders.bellwing.core.reproduction.surplus_share` | 0.8 | fraction of the hold | [0, 1] |  | - | decision | share of the hold spent in surplus before breeding |
 | `fauna.founders.bellwing.core.reproduction.gestation_s` | 0.0 | s | [0, inf) | 60–36000 log | D | placeholder | a gestation's length |
@@ -5329,7 +5330,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.bellwing.core.reproduction.gestation_loss_fraction` | 0.25 | fraction | [0, 1] | 0–1 | C | placeholder | organic respired when a gestation fails |
 | `fauna.founders.bellwing.core.reproduction.birth_interval_s` | 1800.0 | s | [0, inf) | 300–10000 log | B | derived | refractory after a birth or a laying |
 | `fauna.founders.bellwing.core.reproduction.clutch_size` | 1 | eggs | [0, inf) | yes | D | derived | eggs per clutch (an egg-layer's at least 1) |
-| `fauna.founders.bellwing.core.reproduction.egg_organic` | 0.0006000000000000001 | org-units per egg | [0, inf) | yes | D | placeholder | one egg; at least the lineage's body_min |
+| `fauna.founders.bellwing.core.reproduction.egg_organic` | 0.000030000000000000004 | org-units per egg | [0, inf) | yes | D | placeholder | one egg; at least the lineage's body_min |
 | `fauna.founders.bellwing.core.reproduction.litter_min` | 0.0 | organic units | [0, inf) | 0–0.2 | - | placeholder | litter an egg-layer's face must hold (more than this) for it to lay |
 | `fauna.founders.bellwing.core.reproduction.incubation_s` | 300.0 | s | [0, inf) | 60–6000 log | B | placeholder | a clutch incubates this long |
 | `fauna.founders.bellwing.core.reproduction.clutch_max` | 5 | eggs | [0, inf) | 0–8 | - | placeholder | clutch from surplus: most eggs a clutch holds, sized at laying from the reserve above the floor (0: the fixed clutch_size) |
@@ -5623,9 +5624,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.bellwing.drop.water_max_m` | 0.0 | m | [0, inf) |  | - | placeholder | SP-CRAVE: deepest jump into water an adult takes, to the surface (a smaller body: x its height / the adult's); only into water it swims or wades out of, the wound from the height over the surface; last, after every dry jump (0: never into water) |
 | `fauna.founders.bellwing.wade.swim_out` | true | switch | [0, 1] |  | - | placeholder | WADE-OUT: held in water past its depth (or in a pocket ringed by it), it swims the least-deep way out within its drown clock (false: it stays) |
 | `fauna.founders.bellwing.agility` | 0.0 | fraction | [0, 1] |  | - | placeholder | the dodge's species factor |
-| `fauna.founders.bellwing.mass_scale` | 60.0 | x placeholder mass | (0, inf) |  | - | decision, digest | the org-unit mass scale the body was built at |
-| `fauna.founders.bellwing.taste_reference_food` | 1.5 | organic units per site | (0, inf) |  | - | decision, digest | default food reference for taste saturation; independent of body mass and scent emission |
-| `fauna.founders.bellwing.taste_reference` | 0.02 | organic units per site | (0, inf) |  | - | decision, digest | food-reference override for taste saturation (absent: a film-only diet derives film_capacity_per_m2 x cell area on the world; else taste_reference_food) |
+| `fauna.founders.bellwing.mass_scale` | 3.0 | x placeholder mass | (0, inf) |  | - | decision, digest | the org-unit mass scale the body was built at |
+| `fauna.founders.bellwing.taste_reference_food` | 0.05 | organic units per site | (0, inf) |  | - | decision, digest | default food reference for taste saturation; independent of body mass and scent emission |
+| `fauna.founders.bellwing.taste_reference` | 0.0002 | organic units per site | (0, inf) |  | - | decision, digest | food-reference override for taste saturation (absent: a film-only diet derives film_capacity_per_m2 x cell area on the world; else taste_reference_food) |
 | `fauna.founders.bellwing.hunter.strike_power` | (absent) | wound per hit | [0, inf) |  | - | placeholder | a hit adds power x (S_pred / S_prey) x (1 - armour) |
 | `fauna.founders.bellwing.hunter.prey_max_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | the size window: prey at most this x its own |
 | `fauna.founders.bellwing.hunter.strike_reach_length_fraction` | (absent) | x body length | [0, inf) |  | - | placeholder | the strike capsule's reach |
@@ -5838,14 +5839,14 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.bellwing.brain.temperature` | 1.0 | - | (0, inf) |  | - | placeholder | TWO-LAYER: fixed softmax temperature the brain's hold and margin read probabilities at |
 | `fauna.founders.bellwing.brain.intent_time_scale_s` | 10.0 | s | (0, inf) |  | - | placeholder | TWO-LAYER: the brain's time-in-intent input is 1 - exp(-t / this) |
 | `fauna.founders.seedporter.core.maintenance_per_s` | 0.000011111111111111112 | org-units/s per unit body | [0, inf) | 0.0000005–0.004 log | B | placeholder | basal upkeep, paid from reserve then body: daily need f / 7200 s |
-| `fauna.founders.seedporter.core.bite_half_stock` | 0.005 | org-units at the mouth | [0, inf) | 0.0001–0.05 log | C | tuned | K: a bite is want * E / (E + K) |
+| `fauna.founders.seedporter.core.bite_half_stock` | 0.0004 | org-units at the mouth | [0, inf) | 0.0001–0.05 log | C | tuned | K: a bite is want * E / (E + K) |
 | `fauna.founders.seedporter.core.n_tissue` | 0.05 | mineral per org-unit | [0, inf) | 0.01–0.12 log | A | placeholder | tissue stoichiometry: a bite builds at most mineral / n_tissue |
-| `fauna.founders.seedporter.core.body_max` | 0.7111111111111111 | org-units | [0, inf) |  | D | placeholder | adult structure |
-| `fauna.founders.seedporter.core.growth_max_per_s` | 0.00013511111111111113 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
+| `fauna.founders.seedporter.core.body_max` | 0.45000000000000007 | org-units | [0, inf) |  | D | placeholder | adult structure |
+| `fauna.founders.seedporter.core.growth_max_per_s` | 0.0000855 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
 | `fauna.founders.seedporter.core.growth_reserve_floor` | 0.5 | fraction of reserve cap | [0, 1] | 0–1 | D | placeholder | a young body's (under birth_body) reserve buffer held back from growth; its rate rises from zero here to full at capacity; overlaps brood |
-| `fauna.founders.seedporter.core.body_min` | 0.07111111111111111 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
-| `fauna.founders.seedporter.core.birth_body` | 0.4266666666666667 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
-| `fauna.founders.seedporter.core.birth_cost` | 0.14222222222222222 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
+| `fauna.founders.seedporter.core.body_min` | 0.045 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
+| `fauna.founders.seedporter.core.birth_body` | 0.27 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
+| `fauna.founders.seedporter.core.birth_cost` | 0.09 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
 | `fauna.founders.seedporter.core.reserve_cap` | 0.5 | fraction of body | [0, inf) | 0.2–5 | A | placeholder | ceiling on new intake into the reserve |
 | `fauna.founders.seedporter.core.fuel_cap` | 0.2 | fraction of body | [0, inf) | yes | A | derived | nitrogen-free fat/sugar capacity; birds carry roughly 10–40% of lean mass as fat |
 | `fauna.founders.seedporter.core.n_pool_half_life_s` | 900.0 | s | [0, inf) | 60–10800 log | C | placeholder | N-POOL: absorbed N not built into tissue decays to the dung at this half-life; ~3 h amino-acid oxidation on the 7200 s physiological day (Swick & Benevenga 1977; Waterlow 2006) |
@@ -5853,7 +5854,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.seedporter.core.drown_depth_m` | 0.2 | m | [0, inf) |  | D | placeholder | standing water that kills the heuristic body and a clutch |
 | `fauna.founders.seedporter.core.energy_density` | 2.0 | energy per org-unit | [0, inf) |  | N | placeholder | energy an introduced animal arrives with |
 | `fauna.founders.seedporter.core.lifespan_median_s` | 115200.0 | s | [0, inf) | 3600–172800 log | B | derived | median lifespan (0: none) |
-| `fauna.founders.seedporter.core.reproduction.surplus_floor` | 0.07111111111111111 | org-units above the package | [0, inf) | yes | C | placeholder | reserve margin above the package that counts as surplus |
+| `fauna.founders.seedporter.core.reproduction.surplus_floor` | 0.045 | org-units above the package | [0, inf) | yes | C | placeholder | reserve margin above the package that counts as surplus |
 | `fauna.founders.seedporter.core.reproduction.surplus_hold_s` | 900.0 | s | [0, inf) | 60–3600 log | C | derived | the window a surplus is judged over |
 | `fauna.founders.seedporter.core.reproduction.surplus_share` | 0.8 | fraction of the hold | [0, 1] |  | - | decision | share of the hold spent in surplus before breeding |
 | `fauna.founders.seedporter.core.reproduction.gestation_s` | 14400.0 | s | [0, inf) | 60–36000 log | D | placeholder | a gestation's length |
@@ -5879,13 +5880,13 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.seedporter.core.reproduction.breeding_phase` | 0.0 | year phase | [0, 1] |  | - | placeholder | breeding season: the year phase its window opens at (0: a dry season's start) |
 | `fauna.founders.seedporter.core.reproduction.breeding_window` | 0.0 | share of the year | [0, inf) |  | - | placeholder | breeding season: the window's width (1 or more: the whole year) |
 | `fauna.founders.seedporter.core.reproduction.gestation_upkeep_factor` | 1.0 | x basal upkeep | [0, inf) |  | - | placeholder | pregnancy: a gestating body's basal upkeep is multiplied by this (1: no raise) |
-| `fauna.founders.seedporter.fruit_bite_half_stock` | 0.00001 | org-units at the mouth | [0, inf) |  | - | derived | fruit-only K override; absent uses core.bite_half_stock, other foods retain core K |
+| `fauna.founders.seedporter.fruit_bite_half_stock` | 0.000002 | org-units at the mouth | [0, inf) |  | - | derived | fruit-only K override; absent uses core.bite_half_stock, other foods retain core K |
 | `fauna.founders.seedporter.give_up_fraction` | 0.05 | fraction of the fill rate | [0, inf) |  | - | derived | lineage override of teachers.give_up_fraction; absent inherits, zero disables giving up |
 | `fauna.founders.seedporter.heal_cost` | (absent) | organic per wound per body | [0, inf) |  | - | derived | CARE-COSTS: lineage override of predation.heal_cost (absent inherits); +30 % of its own awake upkeep at full healing speed |
 | `fauna.founders.seedporter.give_up_vs_memory` | 0.0 | factor | [0, inf) |  | - | placeholder | LS-ROAM: a still-feeding body also gives the patch up when its trailing offer falls under this times its own remembered intake while foraging (1: the marginal value theorem's rule; 0 off) |
 | `fauna.founders.seedporter.foliage_handling` | 1.0 | fraction of the gut's full bite | [0, 1] | 0.1–1 | - | placeholder | LS-BROWSE: share of gut.bite_per_body_s its mouth picks of a stand's foliage (leaves are picked, not gulped): eating takes longer, the gut's k, tau, yield and so the daily offtake stay (1: the gut's own bite; the loftstrider presets set it) |
 | `fauna.founders.seedporter.strip_exponent` | 0.0 | exponent | [0, inf) | 0–4 | - | placeholder | LS-BROWSE: a foliage bite x share^this, share = edible foliage of the layers the mouth reaches over their edible foliage when the stand is full (its own alpha x wood): easy leaves first, so a stripped tree's bites shrink and the leave rule moves the body on (0 off; the loftstrider presets set it) |
-| `fauna.founders.seedporter.larva_bite_half_stock` | 0.01 | org-units of visible larvae | [0, inf) |  | - | decision | larva-only K override for a larva eater's bite; absent uses core.bite_half_stock |
+| `fauna.founders.seedporter.larva_bite_half_stock` | 0.0005 | org-units of visible larvae | [0, inf) |  | - | decision | larva-only K override for a larva eater's bite; absent uses core.bite_half_stock |
 | `fauna.founders.seedporter.larva_sight_m` | 2.0 | m | [0, inf) |  | - | decision | LARVA: a host's hatched larvae are seen within this (close visual search; 0 never looks for larvae) |
 | `fauna.founders.seedporter.larva.vaulttree_share` | (absent) | chance | [0, 1] |  | - | decision | LARVA: a clutch goes to a crowned vaulttree with this chance, else a latticevine; between 0 and 1 a clutch with no host of its kind in range goes to the other kind, at 0 or 1 it is held (his split 0.5; 1.0 for now, BW-OUTBREAK 2026-10-27, until vines pay for being eaten) |
 | `fauna.founders.seedporter.larva.period_s` | (absent) | s | (0, inf) |  | - | decision | LARVA: hatch to emergence size at full food (today's hatch-to-adult median, 4 h) |
@@ -6155,9 +6156,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.seedporter.drop.water_max_m` | 4.0 | m | [0, inf) |  | - | placeholder | SP-CRAVE: deepest jump into water an adult takes, to the surface (a smaller body: x its height / the adult's); only into water it swims or wades out of, the wound from the height over the surface; last, after every dry jump (0: never into water) |
 | `fauna.founders.seedporter.wade.swim_out` | true | switch | [0, 1] |  | - | placeholder | WADE-OUT: held in water past its depth (or in a pocket ringed by it), it swims the least-deep way out within its drown clock (false: it stays) |
 | `fauna.founders.seedporter.agility` | 0.5 | fraction | [0, 1] |  | - | placeholder | the dodge's species factor |
-| `fauna.founders.seedporter.mass_scale` | 60.0 | x placeholder mass | (0, inf) |  | - | decision, digest | the org-unit mass scale the body was built at |
-| `fauna.founders.seedporter.taste_reference_food` | 1.5 | organic units per site | (0, inf) |  | - | decision, digest | default food reference for taste saturation; independent of body mass and scent emission |
-| `fauna.founders.seedporter.taste_reference` | 0.02 | organic units per site | (0, inf) |  | - | decision, digest | food-reference override for taste saturation (absent: a film-only diet derives film_capacity_per_m2 x cell area on the world; else taste_reference_food) |
+| `fauna.founders.seedporter.mass_scale` | 37.96875 | x placeholder mass | (0, inf) |  | - | decision, digest | the org-unit mass scale the body was built at |
+| `fauna.founders.seedporter.taste_reference_food` | 0.05 | organic units per site | (0, inf) |  | - | decision, digest | default food reference for taste saturation; independent of body mass and scent emission |
+| `fauna.founders.seedporter.taste_reference` | 0.002 | organic units per site | (0, inf) |  | - | decision, digest | food-reference override for taste saturation (absent: a film-only diet derives film_capacity_per_m2 x cell area on the world; else taste_reference_food) |
 | `fauna.founders.seedporter.hunter.strike_power` | 4.0 | wound per hit | [0, inf) |  | - | placeholder | a hit adds power x (S_pred / S_prey) x (1 - armour) |
 | `fauna.founders.seedporter.hunter.prey_max_ratio` | 1.0 | x own body | [0, inf) |  | - | placeholder | the size window: prey at most this x its own |
 | `fauna.founders.seedporter.hunter.strike_reach_length_fraction` | 0.8 | x body length | [0, inf) |  | - | placeholder | the strike capsule's reach |
@@ -6370,14 +6371,14 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.seedporter.brain.temperature` | 1.0 | - | (0, inf) |  | - | placeholder | TWO-LAYER: fixed softmax temperature the brain's hold and margin read probabilities at |
 | `fauna.founders.seedporter.brain.intent_time_scale_s` | 10.0 | s | (0, inf) |  | - | placeholder | TWO-LAYER: the brain's time-in-intent input is 1 - exp(-t / this) |
 | `fauna.founders.chorister.core.maintenance_per_s` | 0.000011111111111111112 | org-units/s per unit body | [0, inf) | 0.0000005–0.004 log | B | placeholder | basal upkeep, paid from reserve then body: daily need f / 7200 s |
-| `fauna.founders.chorister.core.bite_half_stock` | 0.0035 | org-units at the mouth | [0, inf) | 0.0001–0.05 log | C | tuned | K: a bite is want * E / (E + K) |
+| `fauna.founders.chorister.core.bite_half_stock` | 0.0007 | org-units at the mouth | [0, inf) | 0.0001–0.05 log | C | tuned | K: a bite is want * E / (E + K) |
 | `fauna.founders.chorister.core.n_tissue` | 0.05 | mineral per org-unit | [0, inf) | 0.01–0.12 log | A | placeholder | tissue stoichiometry: a bite builds at most mineral / n_tissue |
-| `fauna.founders.chorister.core.body_max` | 411.59999999999997 | org-units | [0, inf) |  | D | placeholder | adult structure |
-| `fauna.founders.chorister.core.growth_max_per_s` | 0.029399999999999996 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
+| `fauna.founders.chorister.core.body_max` | 7.5 | org-units | [0, inf) |  | D | placeholder | adult structure |
+| `fauna.founders.chorister.core.growth_max_per_s` | 0.0005357142857142857 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
 | `fauna.founders.chorister.core.growth_reserve_floor` | 0.5 | fraction of reserve cap | [0, 1] | 0–1 | D | placeholder | a young body's (under birth_body) reserve buffer held back from growth; its rate rises from zero here to full at capacity; overlaps brood |
-| `fauna.founders.chorister.core.body_min` | 39.983999999999995 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
-| `fauna.founders.chorister.core.birth_body` | 246.95999999999995 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
-| `fauna.founders.chorister.core.birth_cost` | 79.96799999999999 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
+| `fauna.founders.chorister.core.body_min` | 0.7285714285714285 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
+| `fauna.founders.chorister.core.birth_body` | 4.5 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
+| `fauna.founders.chorister.core.birth_cost` | 1.457142857142857 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
 | `fauna.founders.chorister.core.reserve_cap` | 1.0 | fraction of body | [0, inf) | 0.2–5 | A | placeholder | ceiling on new intake into the reserve |
 | `fauna.founders.chorister.core.fuel_cap` | 0.2 | fraction of body | [0, inf) | yes | A | derived | nitrogen-free fat/sugar capacity; birds carry roughly 10–40% of lean mass as fat |
 | `fauna.founders.chorister.core.n_pool_half_life_s` | 900.0 | s | [0, inf) | 60–10800 log | C | placeholder | N-POOL: absorbed N not built into tissue decays to the dung at this half-life; ~3 h amino-acid oxidation on the 7200 s physiological day (Swick & Benevenga 1977; Waterlow 2006) |
@@ -6385,7 +6386,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.chorister.core.drown_depth_m` | 0.2 | m | [0, inf) |  | D | placeholder | standing water that kills the heuristic body and a clutch |
 | `fauna.founders.chorister.core.energy_density` | 2.0 | energy per org-unit | [0, inf) |  | N | placeholder | energy an introduced animal arrives with |
 | `fauna.founders.chorister.core.lifespan_median_s` | 86400.0 | s | [0, inf) | 3600–172800 log | B | derived | median lifespan (0: none) |
-| `fauna.founders.chorister.core.reproduction.surplus_floor` | 41.16 | org-units above the package | [0, inf) | yes | C | placeholder | reserve margin above the package that counts as surplus |
+| `fauna.founders.chorister.core.reproduction.surplus_floor` | 0.75 | org-units above the package | [0, inf) | yes | C | placeholder | reserve margin above the package that counts as surplus |
 | `fauna.founders.chorister.core.reproduction.surplus_hold_s` | 900.0 | s | [0, inf) | 60–3600 log | C | derived | the window a surplus is judged over |
 | `fauna.founders.chorister.core.reproduction.surplus_share` | 0.8 | fraction of the hold | [0, 1] |  | - | decision | share of the hold spent in surplus before breeding |
 | `fauna.founders.chorister.core.reproduction.gestation_s` | 6000.0 | s | [0, inf) | 60–36000 log | D | placeholder | a gestation's length |
@@ -6687,8 +6688,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.chorister.drop.water_max_m` | 0.0 | m | [0, inf) |  | - | placeholder | SP-CRAVE: deepest jump into water an adult takes, to the surface (a smaller body: x its height / the adult's); only into water it swims or wades out of, the wound from the height over the surface; last, after every dry jump (0: never into water) |
 | `fauna.founders.chorister.wade.swim_out` | true | switch | [0, 1] |  | - | placeholder | WADE-OUT: held in water past its depth (or in a pocket ringed by it), it swims the least-deep way out within its drown clock (false: it stays) |
 | `fauna.founders.chorister.agility` | 0.0 | fraction | [0, 1] |  | - | placeholder | the dodge's species factor |
-| `fauna.founders.chorister.mass_scale` | 4500.0 | x placeholder mass | (0, inf) |  | - | decision, digest | the org-unit mass scale the body was built at |
-| `fauna.founders.chorister.taste_reference_food` | 1.5 | organic units per site | (0, inf) |  | - | decision, digest | default food reference for taste saturation; independent of body mass and scent emission |
+| `fauna.founders.chorister.mass_scale` | 81.99708454810497 | x placeholder mass | (0, inf) |  | - | decision, digest | the org-unit mass scale the body was built at |
+| `fauna.founders.chorister.taste_reference_food` | 0.05 | organic units per site | (0, inf) |  | - | decision, digest | default food reference for taste saturation; independent of body mass and scent emission |
 | `fauna.founders.chorister.taste_reference` | (absent) | organic units per site | (0, inf) |  | - | decision, digest | food-reference override for taste saturation (absent: a film-only diet derives film_capacity_per_m2 x cell area on the world; else taste_reference_food) |
 | `fauna.founders.chorister.hunter.strike_power` | 0.7 | wound per hit | [0, inf) |  | - | placeholder | a hit adds power x (S_pred / S_prey) x (1 - armour) |
 | `fauna.founders.chorister.hunter.prey_max_ratio` | 1.5 | x own body | [0, inf) |  | - | placeholder | the size window: prey at most this x its own |
@@ -6902,14 +6903,14 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.chorister.brain.temperature` | 1.0 | - | (0, inf) |  | - | placeholder | TWO-LAYER: fixed softmax temperature the brain's hold and margin read probabilities at |
 | `fauna.founders.chorister.brain.intent_time_scale_s` | 10.0 | s | (0, inf) |  | - | placeholder | TWO-LAYER: the brain's time-in-intent input is 1 - exp(-t / this) |
 | `fauna.founders.colony.core.maintenance_per_s` | 0.000004166666666666667 | org-units/s per unit body | [0, inf) | 0.0000005–0.004 log | B | placeholder | basal upkeep, paid from reserve then body: daily need f / 7200 s |
-| `fauna.founders.colony.core.bite_half_stock` | 0.00125 | org-units at the mouth | [0, inf) | 0.0001–0.05 log | C | tuned | K: a bite is want * E / (E + K) |
+| `fauna.founders.colony.core.bite_half_stock` | 0.0002 | org-units at the mouth | [0, inf) | 0.0001–0.05 log | C | tuned | K: a bite is want * E / (E + K) |
 | `fauna.founders.colony.core.n_tissue` | 0.05 | mineral per org-unit | [0, inf) | 0.01–0.12 log | A | placeholder | tissue stoichiometry: a bite builds at most mineral / n_tissue |
-| `fauna.founders.colony.core.body_max` | 0.039 | org-units | [0, inf) |  | D | placeholder | adult structure |
+| `fauna.founders.colony.core.body_max` | 0.00195 | org-units | [0, inf) |  | D | placeholder | adult structure |
 | `fauna.founders.colony.core.growth_max_per_s` | 0.0000034 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
 | `fauna.founders.colony.core.growth_reserve_floor` | 0.5 | fraction of reserve cap | [0, 1] | 0–1 | D | placeholder | a young body's (under birth_body) reserve buffer held back from growth; its rate rises from zero here to full at capacity; overlaps brood |
-| `fauna.founders.colony.core.body_min` | 0.00065 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
-| `fauna.founders.colony.core.birth_body` | 0.0026 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
-| `fauna.founders.colony.core.birth_cost` | 0.0026 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
+| `fauna.founders.colony.core.body_min` | 0.0000325 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
+| `fauna.founders.colony.core.birth_body` | 0.00013 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
+| `fauna.founders.colony.core.birth_cost` | 0.00013 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
 | `fauna.founders.colony.core.reserve_cap` | 0.5 | fraction of body | [0, inf) | 0.2–5 | A | placeholder | ceiling on new intake into the reserve |
 | `fauna.founders.colony.core.fuel_cap` | 0.2 | fraction of body | [0, inf) | yes | A | derived | nitrogen-free fat/sugar capacity; birds carry roughly 10–40% of lean mass as fat |
 | `fauna.founders.colony.core.n_pool_half_life_s` | 900.0 | s | [0, inf) | 60–10800 log | C | placeholder | N-POOL: absorbed N not built into tissue decays to the dung at this half-life; ~3 h amino-acid oxidation on the 7200 s physiological day (Swick & Benevenga 1977; Waterlow 2006) |
@@ -6917,7 +6918,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colony.core.drown_depth_m` | 0.2 | m | [0, inf) |  | D | placeholder | standing water that kills the heuristic body and a clutch |
 | `fauna.founders.colony.core.energy_density` | 2.0 | energy per org-unit | [0, inf) |  | N | placeholder | energy an introduced animal arrives with |
 | `fauna.founders.colony.core.lifespan_median_s` | 172800.0 | s | [0, inf) | 3600–172800 log | B | derived | median lifespan (0: none) |
-| `fauna.founders.colony.core.reproduction.surplus_floor` | 0.0026 | org-units above the package | [0, inf) | yes | C | placeholder | reserve margin above the package that counts as surplus |
+| `fauna.founders.colony.core.reproduction.surplus_floor` | 0.00013 | org-units above the package | [0, inf) | yes | C | placeholder | reserve margin above the package that counts as surplus |
 | `fauna.founders.colony.core.reproduction.surplus_hold_s` | 900.0 | s | [0, inf) | 60–3600 log | C | derived | the window a surplus is judged over |
 | `fauna.founders.colony.core.reproduction.surplus_share` | 0.8 | fraction of the hold | [0, 1] |  | - | decision | share of the hold spent in surplus before breeding |
 | `fauna.founders.colony.core.reproduction.gestation_s` | 0.0 | s | [0, inf) | 60–36000 log | D | placeholder | a gestation's length |
@@ -6925,7 +6926,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colony.core.reproduction.gestation_loss_fraction` | 0.25 | fraction | [0, 1] | 0–1 | C | placeholder | organic respired when a gestation fails |
 | `fauna.founders.colony.core.reproduction.birth_interval_s` | 1800.0 | s | [0, inf) | 300–10000 log | B | derived | refractory after a birth or a laying |
 | `fauna.founders.colony.core.reproduction.clutch_size` | 1 | eggs | [0, inf) | yes | D | derived | eggs per clutch (an egg-layer's at least 1) |
-| `fauna.founders.colony.core.reproduction.egg_organic` | 0.00065 | org-units per egg | [0, inf) | yes | D | placeholder | one egg; at least the lineage's body_min |
+| `fauna.founders.colony.core.reproduction.egg_organic` | 0.0000325 | org-units per egg | [0, inf) | yes | D | placeholder | one egg; at least the lineage's body_min |
 | `fauna.founders.colony.core.reproduction.litter_min` | 0.0 | organic units | [0, inf) | 0–0.2 | - | placeholder | litter an egg-layer's face must hold (more than this) for it to lay |
 | `fauna.founders.colony.core.reproduction.incubation_s` | 300.0 | s | [0, inf) | 60–6000 log | B | placeholder | a clutch incubates this long |
 | `fauna.founders.colony.core.reproduction.clutch_max` | 0 | eggs | [0, inf) | 0–8 | - | placeholder | clutch from surplus: most eggs a clutch holds, sized at laying from the reserve above the floor (0: the fixed clutch_size) |
@@ -7220,7 +7221,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colony.wade.swim_out` | true | switch | [0, 1] |  | - | placeholder | WADE-OUT: held in water past its depth (or in a pocket ringed by it), it swims the least-deep way out within its drown clock (false: it stays) |
 | `fauna.founders.colony.agility` | 0.3 | fraction | [0, 1] |  | - | placeholder | the dodge's species factor |
 | `fauna.founders.colony.mass_scale` | 1.0 | x placeholder mass | (0, inf) |  | - | decision, digest | the org-unit mass scale the body was built at |
-| `fauna.founders.colony.taste_reference_food` | 1.5 | organic units per site | (0, inf) |  | - | decision, digest | default food reference for taste saturation; independent of body mass and scent emission |
+| `fauna.founders.colony.taste_reference_food` | 0.05 | organic units per site | (0, inf) |  | - | decision, digest | default food reference for taste saturation; independent of body mass and scent emission |
 | `fauna.founders.colony.taste_reference` | (absent) | organic units per site | (0, inf) |  | - | decision, digest | food-reference override for taste saturation (absent: a film-only diet derives film_capacity_per_m2 x cell area on the world; else taste_reference_food) |
 | `fauna.founders.colony.hunter.strike_power` | (absent) | wound per hit | [0, inf) |  | - | placeholder | a hit adds power x (S_pred / S_prey) x (1 - armour) |
 | `fauna.founders.colony.hunter.prey_max_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | the size window: prey at most this x its own |
@@ -7434,14 +7435,14 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colony.brain.temperature` | 1.0 | - | (0, inf) |  | - | placeholder | TWO-LAYER: fixed softmax temperature the brain's hold and margin read probabilities at |
 | `fauna.founders.colony.brain.intent_time_scale_s` | 10.0 | s | (0, inf) |  | - | placeholder | TWO-LAYER: the brain's time-in-intent input is 1 - exp(-t / this) |
 | `fauna.founders.colonist.core.maintenance_per_s` | 0.000009305555555555555 | org-units/s per unit body | [0, inf) | 0.0000005–0.004 log | B | placeholder | basal upkeep, paid from reserve then body: daily need f / 7200 s |
-| `fauna.founders.colonist.core.bite_half_stock` | 0.005 | org-units at the mouth | [0, inf) | 0.0001–0.05 log | C | tuned | K: a bite is want * E / (E + K) |
+| `fauna.founders.colonist.core.bite_half_stock` | 0.0004 | org-units at the mouth | [0, inf) | 0.0001–0.05 log | C | tuned | K: a bite is want * E / (E + K) |
 | `fauna.founders.colonist.core.n_tissue` | 0.05 | mineral per org-unit | [0, inf) | 0.01–0.12 log | A | placeholder | tissue stoichiometry: a bite builds at most mineral / n_tissue |
-| `fauna.founders.colonist.core.body_max` | 292.5 | org-units | [0, inf) |  | D | placeholder | adult structure |
-| `fauna.founders.colonist.core.growth_max_per_s` | 0.055575 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
+| `fauna.founders.colonist.core.body_max` | 3.575 | org-units | [0, inf) |  | D | placeholder | adult structure |
+| `fauna.founders.colonist.core.growth_max_per_s` | 0.0006792500000000001 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
 | `fauna.founders.colonist.core.growth_reserve_floor` | 0.5 | fraction of reserve cap | [0, 1] | 0–1 | D | placeholder | a young body's (under birth_body) reserve buffer held back from growth; its rate rises from zero here to full at capacity; overlaps brood |
-| `fauna.founders.colonist.core.body_min` | 29.25 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
-| `fauna.founders.colonist.core.birth_body` | 175.5 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
-| `fauna.founders.colonist.core.birth_cost` | 58.5 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
+| `fauna.founders.colonist.core.body_min` | 0.35750000000000004 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
+| `fauna.founders.colonist.core.birth_body` | 2.145 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
+| `fauna.founders.colonist.core.birth_cost` | 0.7150000000000001 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
 | `fauna.founders.colonist.core.reserve_cap` | 0.5 | fraction of body | [0, inf) | 0.2–5 | A | placeholder | ceiling on new intake into the reserve |
 | `fauna.founders.colonist.core.fuel_cap` | 0.2 | fraction of body | [0, inf) | yes | A | derived | nitrogen-free fat/sugar capacity; birds carry roughly 10–40% of lean mass as fat |
 | `fauna.founders.colonist.core.n_pool_half_life_s` | 900.0 | s | [0, inf) | 60–10800 log | C | placeholder | N-POOL: absorbed N not built into tissue decays to the dung at this half-life; ~3 h amino-acid oxidation on the 7200 s physiological day (Swick & Benevenga 1977; Waterlow 2006) |
@@ -7449,7 +7450,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colonist.core.drown_depth_m` | 0.2 | m | [0, inf) |  | D | placeholder | standing water that kills the heuristic body and a clutch |
 | `fauna.founders.colonist.core.energy_density` | 2.0 | energy per org-unit | [0, inf) |  | N | placeholder | energy an introduced animal arrives with |
 | `fauna.founders.colonist.core.lifespan_median_s` | 172800.0 | s | [0, inf) | 3600–172800 log | B | derived | median lifespan (0: none) |
-| `fauna.founders.colonist.core.reproduction.surplus_floor` | 29.25 | org-units above the package | [0, inf) | yes | C | placeholder | reserve margin above the package that counts as surplus |
+| `fauna.founders.colonist.core.reproduction.surplus_floor` | 0.35750000000000004 | org-units above the package | [0, inf) | yes | C | placeholder | reserve margin above the package that counts as surplus |
 | `fauna.founders.colonist.core.reproduction.surplus_hold_s` | 900.0 | s | [0, inf) | 60–3600 log | C | derived | the window a surplus is judged over |
 | `fauna.founders.colonist.core.reproduction.surplus_share` | 0.8 | fraction of the hold | [0, 1] |  | - | decision | share of the hold spent in surplus before breeding |
 | `fauna.founders.colonist.core.reproduction.gestation_s` | 180.0 | s | [0, inf) | 60–36000 log | D | placeholder | a gestation's length |
@@ -7475,7 +7476,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colonist.core.reproduction.breeding_phase` | 0.0 | year phase | [0, 1] |  | - | placeholder | breeding season: the year phase its window opens at (0: a dry season's start) |
 | `fauna.founders.colonist.core.reproduction.breeding_window` | 0.0 | share of the year | [0, inf) |  | - | placeholder | breeding season: the window's width (1 or more: the whole year) |
 | `fauna.founders.colonist.core.reproduction.gestation_upkeep_factor` | 1.0 | x basal upkeep | [0, inf) |  | - | placeholder | pregnancy: a gestating body's basal upkeep is multiplied by this (1: no raise) |
-| `fauna.founders.colonist.fruit_bite_half_stock` | 0.00001 | org-units at the mouth | [0, inf) |  | - | derived | fruit-only K override; absent uses core.bite_half_stock, other foods retain core K |
+| `fauna.founders.colonist.fruit_bite_half_stock` | 0.000002 | org-units at the mouth | [0, inf) |  | - | derived | fruit-only K override; absent uses core.bite_half_stock, other foods retain core K |
 | `fauna.founders.colonist.give_up_fraction` | 0.05 | fraction of the fill rate | [0, inf) |  | - | derived | lineage override of teachers.give_up_fraction; absent inherits, zero disables giving up |
 | `fauna.founders.colonist.heal_cost` | (absent) | organic per wound per body | [0, inf) |  | - | derived | CARE-COSTS: lineage override of predation.heal_cost (absent inherits); +30 % of its own awake upkeep at full healing speed |
 | `fauna.founders.colonist.give_up_vs_memory` | 0.0 | factor | [0, inf) |  | - | placeholder | LS-ROAM: a still-feeding body also gives the patch up when its trailing offer falls under this times its own remembered intake while foraging (1: the marginal value theorem's rule; 0 off) |
@@ -7751,9 +7752,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colonist.drop.water_max_m` | 3.0 | m | [0, inf) |  | - | placeholder | SP-CRAVE: deepest jump into water an adult takes, to the surface (a smaller body: x its height / the adult's); only into water it swims or wades out of, the wound from the height over the surface; last, after every dry jump (0: never into water) |
 | `fauna.founders.colonist.wade.swim_out` | true | switch | [0, 1] |  | - | placeholder | WADE-OUT: held in water past its depth (or in a pocket ringed by it), it swims the least-deep way out within its drown clock (false: it stays) |
 | `fauna.founders.colonist.agility` | 0.5 | fraction | [0, 1] |  | - | placeholder | the dodge's species factor |
-| `fauna.founders.colonist.mass_scale` | 9000.0 | x placeholder mass | (0, inf) |  | - | decision, digest | the org-unit mass scale the body was built at |
-| `fauna.founders.colonist.taste_reference_food` | 1.5 | organic units per site | (0, inf) |  | - | decision, digest | default food reference for taste saturation; independent of body mass and scent emission |
-| `fauna.founders.colonist.taste_reference` | 0.02 | organic units per site | (0, inf) |  | - | decision, digest | food-reference override for taste saturation (absent: a film-only diet derives film_capacity_per_m2 x cell area on the world; else taste_reference_food) |
+| `fauna.founders.colonist.mass_scale` | 110.0 | x placeholder mass | (0, inf) |  | - | decision, digest | the org-unit mass scale the body was built at |
+| `fauna.founders.colonist.taste_reference_food` | 0.05 | organic units per site | (0, inf) |  | - | decision, digest | default food reference for taste saturation; independent of body mass and scent emission |
+| `fauna.founders.colonist.taste_reference` | 0.002 | organic units per site | (0, inf) |  | - | decision, digest | food-reference override for taste saturation (absent: a film-only diet derives film_capacity_per_m2 x cell area on the world; else taste_reference_food) |
 | `fauna.founders.colonist.hunter.strike_power` | (absent) | wound per hit | [0, inf) |  | - | placeholder | a hit adds power x (S_pred / S_prey) x (1 - armour) |
 | `fauna.founders.colonist.hunter.prey_max_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | the size window: prey at most this x its own |
 | `fauna.founders.colonist.hunter.strike_reach_length_fraction` | (absent) | x body length | [0, inf) |  | - | placeholder | the strike capsule's reach |
@@ -7968,7 +7969,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.colony.attack_m2_per_h` | 0.12 | leaf m2 per worker-hour | [0, inf) |  | - | placeholder | COLONY: search rate per worker (the Holling a) |
 | `fauna.colony.handling_s` | 360.0 | s per larva | [0, inf) |  | - | placeholder | COLONY: handling time per larva (the Holling Th) |
 | `fauna.colony.colony_yield` | 0.13 | brood org per larva org | [0, inf) |  | - | placeholder | COLONY: brood made per organic unit of larva killed |
-| `fauna.colony.worker_organic` | 0.00013 | org-units | (0, inf) |  | - | placeholder | COLONY: one worker's organic matter; body = workers x this |
+| `fauna.colony.worker_organic` | 0.0000065 | org-units | (0, inf) |  | - | placeholder | COLONY: one worker's organic matter; body = workers x this |
 | `fauna.colony.worker_death_per_s` | 0.000139 | 1/s | [0, inf) |  | - | placeholder | COLONY: worker turnover, the colony's upkeep |
 | `fauna.colony.brood_s` | 3600.0 | s | [0, inf) |  | - | placeholder | COLONY: the brood lag, three stages of brood_s / 3 |
 | `fauna.colony.sap_workers_per_m2` | 0.4 | workers per leaf m2 | [0, inf) |  | - | placeholder | COLONY: the sap or fruit top-up |
@@ -7981,7 +7982,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.colony.swarm_per_h` | 0.1 | 1/h | [0, inf) |  | - | placeholder | COLONY: share of the excess over the split moved to the pool an hour |
 | `fauna.colony.deter_below` | 0.4 | fraction | [0, 1] |  | - | placeholder | COLONY: the heuristic defends a bitten crown under this foliage fraction |
 | `fauna.colony.deter` | 0.5 | fraction | [0, 1] |  | - | placeholder | COLONY: share of a foliage bite a defended crown withholds |
-| `fauna.colony.leaf_m2_per_foliage` | 5.46 | leaf m2 per foliage unit | [0, inf) |  | - | derived | COLONY: leaf area per unit of edible foliage (0.42 kg per unit x SLA 13 m2/kg: a full vaulttree's 4.2 kg is 55 m2) |
+| `fauna.colony.leaf_m2_per_foliage` | 13.0 | leaf m2 per kg dry foliage | [0, inf) |  | - | derived | COLONY: leaf area per kg dry edible foliage (1.0 kg per unit x SLA 13 m2/kg: a full vaulttree's 4.2 kg is 54.6 m2) |
 | `fauna.colony.bud_range_m` | 0.0 | m | [0, inf) |  | - | placeholder | COLONY: how far a bud may go (0: anywhere, nearest first) |
 | `fauna.colony.big_vine_leaf` | 0.5 | x full vaulttree crown foliage | [0, inf) |  | - | placeholder | COLONY: a non-dormant vine this leafy (leafiness x leaf_mass) is founded and budded on; against a full crown's edible foliage from the flora config (alpha x wood_max x (1 - graze_refuge)), so vine colonies exist before any crown |
 | `fauna.colony.defend_cost` | 0.01 | workers per deterred bite | [0, inf) |  | - | placeholder | COLONY C4: the workers a defending colony loses per foliage bite its crown deters (to the host's litter); defence costs only where it deters (plan §12.3) |
@@ -7995,22 +7996,22 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.settlement.yield_hold_s` | 60.0 | s | [0, inf) |  | N | placeholder | COLONY P1: a fleeing colonist keeps its job's reservations this long, then releases them |
 | `fauna.settlement.reach_m` | 0.5 | m | (0, inf) |  | N | placeholder | COLONY P1: how far from a target a colonist works it, sets a carry down or picks one up |
 | `fauna.settlement.pursue_steps` | 8 | route steps | (0, inf) |  | N | placeholder | COLONY P1: how far ahead along its route a travelling colonist steers |
-| `fauna.settlement.store_organic` | 500.0 | org-units | [0, inf) |  | N | placeholder | COLONY P1 FOOD-STAPLE: a store's capacity for fruit, wood, meat and meals |
+| `fauna.settlement.store_organic` | 210.0 | org-units | [0, inf) |  | N | placeholder | COLONY P1 FOOD-STAPLE: a store's capacity for fruit, wood, meat and meals |
 | `fauna.settlement.store_cells` | 320.0 | cells | [0, inf) |  | N | placeholder | COLONY P1 FOOD-STAPLE: a store's capacity for stone and spoil |
 | `fauna.settlement.store_m3` | 0.4 | m3 | [0, inf) |  | N | placeholder | COLONY P1 FOOD-STAPLE: a store's capacity for water |
 | `fauna.settlement.trip_margin` | 2.0 | x trip cost | [0, inf) |  | N | placeholder | COLONY P1 FOOD-STAPLE: a food or wood trip is worth the walk while yield x take >= this x its upkeep and motor cost |
 | `fauna.settlement.travel_progress_s` | 20.0 | s | (0, inf) |  | N | placeholder | COLONY TRAVEL-ARRIVE: a travel whose route distance to its goal has not fallen by travel_progress_steps in this long drops its job (no_progress) |
 | `fauna.settlement.travel_progress_steps` | 4 | route steps | (0, inf) |  | N | placeholder | COLONY TRAVEL-ARRIVE: how far a travel's route distance must fall within travel_progress_s |
 | `fauna.settlement.travel_shun_s` | 120.0 | s | [0, inf) |  | N | placeholder | COLONY TRAVEL-ARRIVE: a colonist whose travel was dropped for no progress leaves that work this long before taking it again |
-| `fauna.settlement.units.fruit` | 0.5 | org-units per item | (0, inf) |  | N | placeholder | COLONY P1 display: organic units in one fruit portion |
-| `fauna.settlement.units.wood` | 2.0 | org-units per item | (0, inf) |  | N | placeholder | COLONY P1 display: organic units in one log |
+| `fauna.settlement.units.fruit` | 0.02 | org-units per item | (0, inf) |  | N | placeholder | COLONY P1 display: organic units in one fruit portion |
+| `fauna.settlement.units.wood` | 0.84 | org-units per item | (0, inf) |  | N | placeholder | COLONY P1 display: organic units in one log |
 | `fauna.settlement.units.stone` | 8.0 | cells per item | (0, inf) |  | N | placeholder | COLONY P1 display: cells in one stone |
-| `fauna.settlement.units.meat` | 1.0 | org-units per item | (0, inf) |  | N | placeholder | COLONY P1 display: organic units in one meat portion |
-| `fauna.settlement.units.meal` | 1.0 | org-units per item | (0, inf) |  | N | placeholder | COLONY P1 display: organic units in one meal |
+| `fauna.settlement.units.meat` | 0.05 | org-units per item | (0, inf) |  | N | placeholder | COLONY P1 display: organic units in one meat portion |
+| `fauna.settlement.units.meal` | 0.05 | org-units per item | (0, inf) |  | N | placeholder | COLONY P1 display: organic units in one meal |
 | `fauna.settlement.units.spoil` | 8.0 | cells per item | (0, inf) |  | N | placeholder | COLONY P1 display: cells in one load of spoil |
 | `fauna.settlement.units.water` | 0.01 | m3 per item | (0, inf) |  | N | placeholder | COLONY P1 display: cubic metres in one water load |
-| `fauna.settlement.gather.fruit_s_per_org` | 20.0 | s per org-unit | [0, inf) |  | N | placeholder | COLONY P1 J-GATHER: work seconds per organic unit of fruit picked off a stand or a vine face |
-| `fauna.settlement.gather.wood_s_per_org` | 10.0 | s per org-unit | [0, inf) |  | N | placeholder | COLONY P1 J-GATHER: work seconds per organic unit of dead wood gathered |
+| `fauna.settlement.gather.fruit_s_per_org` | 500.0 | s per org-unit | [0, inf) |  | N | placeholder | COLONY P1 J-GATHER: work seconds per organic unit of fruit picked off a stand or a vine face |
+| `fauna.settlement.gather.wood_s_per_org` | 25.0 | s per org-unit | [0, inf) |  | N | placeholder | COLONY P1 J-GATHER: work seconds per organic unit of dead wood gathered |
 | `fauna.settlement.gather.carry_body_fraction` | 0.2 | x body | (0, inf) |  | N | placeholder | COLONY P1 FOOD-STAPLE: a carrier's load (gather, and a butcher's cut), organic units, as a share of its own body |
 | `fauna.settlement.gather.wood_yield` | 1.0 | fraction | [0, inf) |  | N | placeholder | COLONY P1 FOOD-STAPLE: what an organic unit of dead wood is worth on the trip's scale (food counts at its eater's yield) |
 | `fauna.settlement.sleep.go_below` | 0.6 | fraction | [0, 1] |  | N | placeholder | COLONY P1 J-GATHER: an idle colonist with a shelter heads there while its lineage's waking chance is below this |
@@ -8067,11 +8068,11 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.settlement.dig.dump_s` | 1.0 | s per cell | [0, inf) |  | N | placeholder | COLONY P1: work to set one dumped cell |
 | `fauna.settlement.dig.build_s` | 4.0 | s per cell | [0, inf) |  | N | placeholder | COLONY P1: work to build one blueprint cell from its supplied stock |
 | `fauna.settlement.dig.load_cells` | 2 | cells | (0, inf) |  | N | placeholder | COLONY P1: cells of stone or spoil a colonist carries at most |
-| `fauna.settlement.dig.load_wood` | 2.0 | org-units | (0, inf) |  | N | placeholder | COLONY P1: wood a colonist fetches at most for supply |
+| `fauna.settlement.dig.load_wood` | 0.84 | org-units | (0, inf) |  | N | placeholder | COLONY P1: wood a colonist fetches at most for supply |
 | `fauna.settlement.dig.crews` | 3 | designations | (0, inf) |  | N | placeholder | COLONY P1: how many colonists build one blueprint at once (its designations) |
 | `fauna.settlement.dig.refusals_max` | 3 | ops | (0, inf) |  | N | placeholder | COLONY P1: refusals of one cell's op in a row before a job gives the cell up |
-| `fauna.settlement.dig.walls.timber.per_m3` | 4.6082041355652406 | org-units per m3 | [0, inf) |  | N | placeholder | WALL-MATERIALS: timber wall's stock per m3 of wall (a grown vaulttree's wood per m3 of its woody parts) |
-| `fauna.settlement.dig.walls.timber.work_s_per_unit` | 666.6371344730347 | s per org-unit | [0, inf) |  | N | placeholder | WALL-MATERIALS: timber wall's build work per unit of its stock (earth 1 : timber 1.5 : stone 4 per cell) |
+| `fauna.settlement.dig.walls.timber.per_m3` | 1.9354457369374012 | org-units per m3 | [0, inf) |  | N | placeholder | WALL-MATERIALS: timber wall's stock per m3 of wall (a grown vaulttree's wood per m3 of its woody parts) |
+| `fauna.settlement.dig.walls.timber.work_s_per_unit` | 1587.2312725548445 | s per org-unit | [0, inf) |  | N | placeholder | WALL-MATERIALS: timber wall's build work per unit of its stock (earth 1 : timber 1.5 : stone 4 per cell) |
 | `fauna.settlement.dig.walls.timber.soak_life_s` | 36000.0 | s of full soak | [0, inf) |  | N | placeholder | WALL-MATERIALS: timber wall cell's life soaked full (pore water above field capacity); 0 never wears |
 | `fauna.settlement.dig.walls.timber.flow_life_s` | 36000.0 | s of free water against it | [0, inf) |  | N | placeholder | WALL-MATERIALS: timber wall cell's life with free water at a face; 0 never wears |
 | `fauna.settlement.dig.walls.timber.sleep_saving` | 0.3 | fraction of sleep upkeep | [0, 1] |  | N | placeholder | WALL-MATERIALS: share of a sleeper's upkeep a complete timber shelter saves (comfort; proposal) |
@@ -8096,8 +8097,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.settlement.dig.bench_x` | 2 | cells | (0, inf) |  | N | placeholder | COLONY P1: a workbench's footprint along x |
 | `fauna.settlement.dig.bench_z` | 1 | cells | (0, inf) |  | N | placeholder | COLONY P1: a workbench's footprint along z |
 | `fauna.settlement.wood_meat.fell_s` | 30.0 | s | [0, inf) |  | N | placeholder | COLONY P1: work at the stump before a stand is felled |
-| `fauna.settlement.wood_meat.wood_load` | 4.0 | org-units | (0, inf) |  | N | placeholder | COLONY P1: a felled stand's wood is laid at the stump in loose loads of at most this |
-| `fauna.settlement.wood_meat.meat_s_per_org` | 2.5 | s per org-unit | [0, inf) |  | N | placeholder | FOOD-STAPLE-3: work seconds at a carcass per organic unit of the cut it takes |
+| `fauna.settlement.wood_meat.wood_load` | 1.68 | org-units | (0, inf) |  | N | placeholder | COLONY P1: a felled stand's wood is laid at the stump in loose loads of at most this |
+| `fauna.settlement.wood_meat.meat_s_per_org` | 15.0 | s per org-unit | [0, inf) |  | N | placeholder | FOOD-STAPLE-3: work seconds at a carcass per organic unit of the cut it takes |
 | `fauna.settlement.wood_meat.scavenge_radius_m` | 0.0 | m | [0, inf) |  | N | placeholder | COLONY P1 FOOD-STAPLE: a carcass pool this near a store on its ground gets a butcher designation by itself (0: never, the default since 2026-10-24: meat comes from hunts) |
 | `fauna.settlement.wood_meat.scavenge_period_s` | 5.0 | s | (0, inf) |  | N | placeholder | COLONY P1 FOOD-STAPLE: how often the colony looks for carcass pools near its stores |
 | `fauna.settlement.wood_meat.strike_ask_m` | 1.5 | m | (0, inf) |  | N | placeholder | COLONY P1: a hunter this near its prey faces it, closes straight and asks the act for a strike |
@@ -8158,7 +8159,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.life.wall_friction` | 0.0 | fraction | [0, 1] | 0–1 | - | placeholder | share of a walk's along-wall component a wall takes away (0 slides freely, 1 stops) |
 | `fauna.life.shallows_search_m` | 8.0 | m | [0, inf) |  | - | placeholder | a heuristic walker in water deeper than it wades heads for the nearest wadeable face within this (a world query, not a sense) |
 | `fauna.life.ecological_day_s` | 7200.0 | s | (0, inf) |  | - | decision | the day per-day physiology is written in (daily need, a rider's take); fixed, not the picture clock |
-| `fauna.cue.emit_reference` | 0.05 | organic units | (0, inf) |  | C | placeholder | detritus stock at which a scent source emits at full strength |
+| `fauna.cue.emit_reference` | 0.005 | organic units | (0, inf) |  | C | placeholder | detritus stock at which a scent source emits at full strength |
 | `fauna.cue.half_life_s` | 2.0 | s | (0, inf) | 0.5–60 log | C | placeholder | cue half-life |
 | `fauna.cue.fungal_half_life_s` | 2.0 | s | (0, inf) | 2–1200 log | - | placeholder | the fungal field's half-life (the capgnawer's Chem(fungal)): a longer scent reaches farther groves |
 | `fauna.cue.diffuse_fraction` | 0.4 | fraction per update | [0, 1] | 0.05–0.9 | C | placeholder | convex nearest-neighbour diffusion mix |
@@ -8262,10 +8263,10 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.scent.diffuse_fraction` | 0.5 | fraction per update | [0, 1] | 0.05–1 | - | placeholder | the share of a node's difference to its neighbours mixed in per 0.5 s update |
 | `fauna.scent.threshold` | 0.000001 | scent units | [0, inf) |  | - | placeholder | levels below this are dropped after an update |
 | `fauna.scent.deposit_per_s` | 1.0 | scent units per organic unit per s | [0, inf) | 0.1–10 log | - | placeholder | what a standing body lays, by its organic matter |
-| `fauna.scent.carrion_per_s` | 1.0 | scent units per organic unit per s | [0, inf) | 0.1–10 log | - | placeholder | what carrion lays, by its stock |
+| `fauna.scent.carrion_per_s` | 30.0 | scent units per organic unit per s | [0, inf) | 0.1–10 log | - | placeholder | what carrion lays, by its stock |
 | `fauna.scent.step_m` | 0.5 | m | [0, inf) | 0–2 | - | placeholder | neighbouring surface faces connect within this height difference, with open air over the lower one |
 | `fauna.scent.nectar_per_s` | 2.25 | scent units per s | [0, inf) | 0.1–10 log | - | placeholder | what a flower holding nectar_full nectar units gives off at its bloom (the nectar plume in the air); any flower in proportion to its nectar |
-| `fauna.scent.nectar_full` | 0.02 | nectar units held by a full flower | [0, inf) |  | - | placeholder | the reference nectar stock for a flower giving off nectar_per_s; when not positive, every flower gives the full rate |
+| `fauna.scent.nectar_full` | 0.0002 | nectar units held by a full flower | [0, inf) |  | - | placeholder | the reference nectar stock for a flower giving off nectar_per_s; when not positive, every flower gives the full rate |
 | `fauna.light.flower_reflectance` | 1.0 | brightness per unit light | [0, inf) | 0.1–4 | - | placeholder | a full nectar flower's brightness (near-IR) per unit of the light falling on it |
 | `fauna.light.nectar_nir_share` | 0.5 | fraction of a full flower's reflectance | [0, 1] |  | - | placeholder | FLOWER-FRUIT: nectar reflects near-IR; reflectance x (1 - share + share x fill), a drained flower dimmer |
 | `fauna.light.glowcap_emission` | 0.3 | brightness | [0, inf) | 0–2 | - | placeholder | a glowcap's own light |
@@ -8297,10 +8298,10 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founding.arrival_body` | 1.0 | fraction of adult body | [0, 1] | 0.3–1 | - | decision | a seeded founder arrives at this fraction of its adult body |
 | `fauna.founding.arrival_reserve` | 1.0 | fraction of reserve cap | [0, 1] | 0–1 | - | decision | a seeded founder arrives with this fraction of its reserve cap |
 | `fauna.founding.arrival_stomach` | 1.0 | fraction of stomach capacity K | [0, 1] | 0–1 | - | decision | a seeded founder arrives with this fraction of its stomach capacity, of its first food |
-| `fauna.founding.starter_litter_organic` | 0.2 | organic units | [0, inf) | 0.05–1 | - | placeholder | leaf litter laid under each seeded littershredder |
+| `fauna.founding.starter_litter_organic` | 0.06 | kg dry | [0, inf) | 0.005–0.2 | - | placeholder | leaf litter laid under each seeded littershredder |
 | `fauna.founding.starter_litter_mineral_fraction` | 0.02 | fraction of organic | [0, 1] | 0.005–0.1 | - | placeholder | mineral share of the starter litter |
 | `fauna.founding.starter_litter_energy_density` | 2.0 | energy per organic unit | [0, inf) | 0.5–4 | - | placeholder | retained energy density of the starter litter |
-| `fauna.founding.accept_founder_hours` | 1.0 | founder-hours | [0, inf) | 0.1–6 | - | placeholder | founder-hours of adult upkeep a component's stock must cover per founder |
+| `fauna.founding.accept_founder_hours` | 0.05 | founder-hours | [0, inf) | 0.01–6 | - | placeholder | founder-hours of adult upkeep a component's stock must cover per founder |
 | `fauna.founding.clearance_margin_m` | 0.03 | m | [0, inf) |  | - | placeholder | slack added to the founder's disc radius when choosing where founders may be placed |
 | `fauna.founding.reference_land_m2` | 0.0 | m2 | [0, inf) |  | - | decision | dry support area the founding counts are written for; positive scales counts and plant founder caps by the world's own area (0: counts as written) |
 | `fauna.hatch_chance_per_dusk` | 0.6666666666666666 | probability per dusk | [0, 1] |  | - | placeholder | a dormant egg past its footfall gate hatches at one dusk |

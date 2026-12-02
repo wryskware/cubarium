@@ -102,12 +102,15 @@ fn r(path: &str, unit: &'static str, range: Range, what: &'static str) -> Row {
     Row::new(path.to_string(), unit, range, what)
 }
 
-/// [`SpeciesConfig`]'s rows, relative to `flora.<species>`.
-fn species_rows() -> Vec<Row> {
+/// [`SpeciesConfig`]'s rows, relative to `flora.<species>`. Ground-cover species hold
+/// per-face stocks that scale with face area (`Scale::Area`), so standing biomass and
+/// primary production per m² stay invariant across voxel sizes.
+fn species_rows(ground_cover: bool) -> Vec<Row> {
     let nonneg = Range::nonneg();
     let fraction = Range::fraction();
     // Read only as bounds by the old validator, which asked of them only finiteness.
     let finite = Range::any();
+    let area = if ground_cover { Scale::Area } else { Scale::None };
     vec![
         r("substrate_uptake_per_s", "organic/s per unit mycelium", nonneg, "saprotroph: dead wood and litter withdrawn")
             .evolve().log().grade("C"),
@@ -129,7 +132,7 @@ fn species_rows() -> Vec<Row> {
         r("substrate_reach_up_down", "reference voxels (0.25 m)", nonneg, "saprotroph: the mycelium box's vertical reach")
             .scale(Scale::Length).evolve().grade("C"),
         r("alpha", "foliage per unit wood", nonneg, "foliage cap P_cap = alpha * W").search(0.05, 3.0).log().grade("D"),
-        r("wood_max", "org-units", Range::positive(), "the most living wood one stand holds").evolve().log().grade("D"),
+        r("wood_max", "kg dry", Range::positive(), "the most living wood one stand holds (per reference face for ground cover)").scale(area).evolve().log().grade("D"),
         r("reserve_cap", "reserve per unit wood", nonneg, "Q_max = q_cap * W").search(0.1, 2.0).log().grade("B"),
         r("maintenance", "/s per unit wood", nonneg, "wood upkeep m_w").evolve().log().grade("B"),
         r("senescence", "/s of foliage", nonneg, "leaf fall m_p, to litter").evolve().log().grade("B"),
@@ -139,10 +142,10 @@ fn species_rows() -> Vec<Row> {
             .search(0.1, 0.5).log().grade("A"),
         r("dieback", "wood per unit unpaid upkeep", nonneg, "kappa: wood lost per unit maintenance not paid")
             .search(0.3, 3.0).log().grade("C"),
-        r("alive_min", "org-units", nonneg, "W_min: a stand with less wood dies").evolve().grade("C"),
-        r("donor_min", "org-units of wood", nonneg, "wood needed before sending propagules").grade("C"),
+        r("alive_min", "kg dry", nonneg, "W_min: a stand with less wood dies (per reference face for ground cover)").scale(area).evolve().grade("C"),
+        r("donor_min", "kg dry of wood", nonneg, "wood needed before sending propagules (per reference face for ground cover)").scale(area).grade("C"),
         r("donor_reserve_floor", "fraction of Q_max", nonneg, "reserve a donor keeps back").search(0.0, 0.9).grade("C"),
-        r("propagule_rate", "organic/s gross", nonneg, "reserve set aside for seed per second").evolve().log().grade("D"),
+        r("propagule_rate", "kg dry/s gross", nonneg, "reserve set aside for seed per second (per reference face for ground cover)").scale(area).evolve().log().grade("D"),
         r("propagule_cap_share", "fraction", Range::fraction(), "share of the propagule rate that follows foliage fullness P / (alpha W): spores from the caps (0 off)")
             .search(0.0, 1.0).prov("decision"),
         r("propagule_split.*", "fraction", nonneg, "how a landed package splits into wood, foliage and reserve (sums to 1)")
@@ -403,7 +406,8 @@ fn rows() -> Vec<Row> {
     let mut rows = Vec::new();
     for s in Species::ALL {
         let at = format!("flora.{}", s.name());
-        rows.extend(species_rows().into_iter().map(|row| row.under(&at)));
+        let gc = FloraConfig::default().species(s).ground_cover;
+        rows.extend(species_rows(gc).into_iter().map(|row| row.under(&at)));
     }
     rows.extend(vine_rows().into_iter().map(|row| row.under("flora.latticevine")));
     let nonneg = Range::nonneg();
@@ -501,6 +505,8 @@ fn rows() -> Vec<Row> {
             .search(0.0, 1.0),
         r("flora.groundcover_founder_cover", "fraction of a face", fraction, "ground-cover field: cover one founder fills on its face, its stocks at a founder stand's per-face fill")
             .search(0.25, 1.0),
+        r("flora.productivity_scale", "x", nonneg, "explicit primary-production multiplier (P_world): scales photosynthetic assimilation, foliage/wood regrowth caps, fruit/nectar output, vine growth/flowers/fruit, and film growth without changing LAI, shading, or transpiration")
+            .search(0.25, 10.0).log().prov("decision"),
     ]);
     rows
 }

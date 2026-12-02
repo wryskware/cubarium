@@ -241,6 +241,7 @@ pub fn snapshot_from_layers(
         ..SaveSnapshot::default()
     };
 
+    let prod = fcfg.productivity_scale.max(0.0);
     // Living stands.
     for st in fv.stands {
         let sc = fcfg.species(st.species);
@@ -253,10 +254,10 @@ pub fn snapshot_from_layers(
             snap.cap_npp_per_day += cap_npp;
             *snap.max_leaf_npp_per_day.entry(name).or_insert(0.0) += cap_npp;
         } else if !st.cured {
-            let gpp = sc.assimilation * st.foliage * sun_up_s;
+            let gpp = sc.assimilation * prod * st.foliage * sun_up_s;
             let resp = sc.maintenance * st.wood * eff_day_s;
             let net = ((gpp - resp).max(0.0) / (1.0 + sc.build))
-                .min(sc.foliage_rate * st.wood * sun_up_s);
+                .min(sc.foliage_rate * prod * st.wood * sun_up_s);
             let sen = sc.senescence * st.foliage * eff_day_s;
             *snap.max_leaf_npp_per_day.entry(name).or_insert(0.0) += net;
             snap.all_browse_npp_per_day += net;
@@ -270,7 +271,7 @@ pub fn snapshot_from_layers(
             if sc.profile_index(st.wood) >= 1 {
                 if sc.fruit_cap > 0.0 && sc.fruit_per_s > 0.0 {
                     let cycle = (sc.fruit_rest_s + sc.flower_s + sc.fruit_drop_s).max(1.0);
-                    let per_crop = sc.fruit_cap.min(sc.fruit_per_s * sc.fruit_drop_s * wcfg.day.daylight);
+                    let per_crop = (sc.fruit_cap * prod).min(sc.fruit_per_s * prod * sc.fruit_drop_s * wcfg.day.daylight);
                     snap.fruit_per_day += per_crop * (day_s / cycle);
                 }
                 if sc.nectar_per_s > 0.0 && sc.nectar_cap > 0.0 {
@@ -279,7 +280,7 @@ pub fn snapshot_from_layers(
                     } else {
                         1.0
                     };
-                    snap.nectar_per_day += sc.nectar_per_s * sun_up_s * flower_share;
+                    snap.nectar_per_day += sc.nectar_per_s * prod * sun_up_s * flower_share;
                 }
             }
         }
@@ -297,10 +298,10 @@ pub fn snapshot_from_layers(
             }
             *snap.standing_foliage.entry(name.clone()).or_insert(0.0) += s.foliage;
             if !s.cured {
-                let gpp = sc.assimilation * s.foliage * sun_up_s;
+                let gpp = sc.assimilation * prod * s.foliage * sun_up_s;
                 let resp = sc.maintenance * s.wood * eff_day_s;
                 let net = ((gpp - resp).max(0.0) / (1.0 + sc.build))
-                    .min(sc.foliage_rate * s.wood * sun_up_s);
+                    .min(sc.foliage_rate * prod * s.wood * sun_up_s);
                 let sen = sc.senescence * s.foliage * eff_day_s;
                 *snap.max_leaf_npp_per_day.entry(name).or_insert(0.0) += net;
                 snap.all_browse_npp_per_day += net;
@@ -313,8 +314,8 @@ pub fn snapshot_from_layers(
     // Latticevine nectar and fruit.
     let lv = &fcfg.latticevine;
     let vine_faces = fv.cover.face_count() as f64;
-    snap.nectar_per_day += vine_faces * lv.nectar_per_face_s * day_s;
-    snap.fruit_per_day += vine_faces * lv.fruit_per_face_s * day_s;
+    snap.nectar_per_day += vine_faces * lv.nectar_per_face_s * prod * day_s;
+    snap.fruit_per_day += vine_faces * lv.fruit_per_face_s * prod * day_s;
 
     // Ground pools & glassfilm.
     let mut film_sites = 0usize;
@@ -328,7 +329,7 @@ pub fn snapshot_from_layers(
     }
     let film_area = film_sites as f64 * face_area;
     snap.film_npp_per_day =
-        film_area * fcfg.film_capacity_per_m2 * fcfg.film_growth_per_s * sun_up_s * 0.25;
+        film_area * fcfg.film_capacity_per_m2 * fcfg.film_growth_per_s * prod * sun_up_s * 0.25;
 
     // Fauna counts.
     let av = fauna.view();
@@ -733,10 +734,11 @@ pub fn audit_resolved(
         if sp == Species::Springturf {
             springturf_tr_m_per_s = tr_m_per_s;
         }
-        let gpp_d = sc.assimilation * p_max * sun_up_s;
+        let prod = if sc.trophic == Trophic::Photo { flora.productivity_scale.max(0.0) } else { 1.0 };
+        let gpp_d = sc.assimilation * prod * p_max * sun_up_s;
         let resp_d = sc.maintenance * sc.wood_max * eff_day_s;
         let max_npp_d = (gpp_d - resp_d).max(0.0) / (1.0 + sc.build);
-        let fg_cap_d = sc.foliage_rate * sc.wood_max * sun_up_s;
+        let fg_cap_d = sc.foliage_rate * prod * sc.wood_max * sun_up_s;
         let sen_d = sc.senescence * p_max * eff_day_s;
         let leaf_life_days = (sc.senescence > 0.0).then(|| 1.0 / (sc.senescence * day_s));
 
@@ -747,11 +749,11 @@ pub fn audit_resolved(
             wood_max: sc.wood_max,
             alpha: sc.alpha,
             p_max,
-            ass_per_day: sc.assimilation * day_s,
+            ass_per_day: sc.assimilation * prod * day_s,
             mnt_per_day: sc.maintenance * day_s,
             leaf_life_days,
-            fg_rate_per_day: sc.foliage_rate * day_s,
-            wd_rate_per_day: Some(sc.wood_rate * day_s),
+            fg_rate_per_day: sc.foliage_rate * prod * day_s,
+            wd_rate_per_day: Some(sc.wood_rate * prod * day_s),
             night_drain_pct,
             night_drain_unscaled_pct,
             area_m2,
@@ -773,6 +775,7 @@ pub fn audit_resolved(
     } else {
         0.0
     };
+    let lv_prod = flora.productivity_scale.max(0.0);
     flora_rows.push(FloraRow {
         species: "latticevine".to_string(),
         kind: "vine".to_string(),
@@ -781,7 +784,7 @@ pub fn audit_resolved(
         alpha: lv_alpha,
         p_max: lv.leaf_mass,
         ass_per_day: if lv.leaf_mass > 0.0 {
-            lv.assimilation * day_s / lv.leaf_mass
+            lv.assimilation * lv_prod * day_s / lv.leaf_mass
         } else {
             0.0
         },
@@ -791,16 +794,16 @@ pub fn audit_resolved(
             0.0
         },
         leaf_life_days: None,
-        fg_rate_per_day: lv.regrow_rate * day_s,
+        fg_rate_per_day: lv.regrow_rate * lv_prod * day_s,
         wd_rate_per_day: None,
         night_drain_pct: None,
         night_drain_unscaled_pct: None,
         area_m2: lv_area,
         p_max_per_m2: lv.leaf_mass / lv_area,
-        gpp_per_m2_day: lv.assimilation * sun_up_s / lv_area,
-        max_npp_per_m2_day: (lv.assimilation * sun_up_s - lv.leaf_upkeep * eff_day_s).max(0.0)
+        gpp_per_m2_day: lv.assimilation * lv_prod * sun_up_s / lv_area,
+        max_npp_per_m2_day: (lv.assimilation * lv_prod * sun_up_s - lv.leaf_upkeep * eff_day_s).max(0.0)
             / lv_area,
-        fg_cap_per_m2_day: lv.regrow_rate * lv.leaf_mass * sun_up_s / lv_area,
+        fg_cap_per_m2_day: lv.regrow_rate * lv_prod * lv.leaf_mass * sun_up_s / lv_area,
         sen_litter_per_m2_day: 0.0,
         transpiration_mm_per_sim_h: lv_tr_m_per_s * 3600.0 * 1000.0,
         transpiration_mm_per_game_day: lv_tr_m_per_s * day_s * 1000.0,
@@ -1456,10 +1459,11 @@ fn compute_carrying(
         // Shrub fruit/nectar estimate.
         let bc_stands = (0.08 * land) / row("bloomcrown").map_or(1.0, |r| r.area_m2);
         let lb_stands = (0.07 * land) / row("lanternberry").map_or(1.0, |r| r.area_m2);
+        let prod = flora.productivity_scale.max(0.0);
         let crop_per_day = |sc: &cubarium_voxel_flora::SpeciesConfig| {
             if sc.fruit_cap > 0.0 && sc.fruit_per_s > 0.0 {
                 let cyc = (sc.fruit_rest_s + sc.flower_s + sc.fruit_drop_s).max(1.0);
-                sc.fruit_cap.min(sc.fruit_per_s * sc.fruit_drop_s * world.day.daylight) * (day_s / cyc)
+                (sc.fruit_cap * prod).min(sc.fruit_per_s * prod * sc.fruit_drop_s * world.day.daylight) * (day_s / cyc)
             } else {
                 0.0
             }
@@ -1471,7 +1475,7 @@ fn compute_carrying(
                 } else {
                     1.0
                 };
-                sc.nectar_per_s * sun_up_s * sh
+                sc.nectar_per_s * prod * sun_up_s * sh
             } else {
                 0.0
             }
@@ -1479,13 +1483,14 @@ fn compute_carrying(
         let vine_faces = (0.10 * footprint_m2) / (world.voxel_m * world.voxel_m);
         let fruit_d = bc_stands * crop_per_day(&flora.bloomcrown)
             + lb_stands * crop_per_day(&flora.lanternberry)
-            + vine_faces * flora.latticevine.fruit_per_face_s * day_s;
+            + vine_faces * flora.latticevine.fruit_per_face_s * prod * day_s;
         let nectar_d = bc_stands * nec_per_day(&flora.bloomcrown)
             + lb_stands * nec_per_day(&flora.lanternberry)
-            + vine_faces * flora.latticevine.nectar_per_face_s * day_s;
+            + vine_faces * flora.latticevine.nectar_per_face_s * prod * day_s;
         let film_d = (0.05 * footprint_m2)
             * flora.film_capacity_per_m2
             * flora.film_growth_per_s
+            * prod
             * sun_up_s
             * 0.25;
 

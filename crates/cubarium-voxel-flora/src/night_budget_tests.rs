@@ -24,6 +24,9 @@ fn config() -> FloraConfig {
     let mut c = FloraConfig::default();
     c.upkeep_q10 = 1.0;
     let sc = c.species_mut(BC);
+    sc.wood_max = 0.6;
+    sc.nectar_per_s = 1e-4;
+    sc.nectar_cap = 0.005;
     sc.fruit_per_s = 1e-4;
     sc.fruit_cap = 0.02;
     sc.fruit_drop_s = 1e9;

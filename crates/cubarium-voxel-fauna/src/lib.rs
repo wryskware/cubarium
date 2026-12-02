@@ -2789,7 +2789,7 @@ impl SpeciesConfig {
             // ~90 % of a bite and only one stripped to within crumbs of its refuge gives
             // half. Measured on the default preset, seed 2: 4 of 8 founders alive at
             // 60 min at K = 0.02, 6 at 0.005, with offtake under 10 % either way.
-            bite_half_stock: 0.005,
+            bite_half_stock: 0.0004,
             n_tissue: 0.05,
             body_max: 0.05,
             // From body_min to birth_body (0.025) in ≥ 2,632 s, so that with the 900 s hold
@@ -2983,35 +2983,36 @@ fn default_lineage_body_ceiling() -> u32 {
 /// desk terrarium has carried (the bellwing's ~250, 2026-10-05).
 pub const LINEAGE_BODY_CEILING: u32 = 2500;
 
-/// **The common org-unit mass scale** (Wrysk, 2026-09-29; audit
-/// `design/7_Research/ecology-parameter-audit-2026-09-28.md` §1.4): every lineage was
-/// built this many times heavier against the plants than the placeholder tables
-/// ([`SpeciesConfig::scale_mass`]: the seven absolute quantities, nothing per unit), so one
-/// plant no longer feeds a parked animal for ever. GUT-MASS then made each lineage heavier
-/// again by its own factor ([`gut_mass_factor`]); the shipped scale is
-/// [`shipped_mass_scale`]. Not a measured optimum.
-pub const COMMON_MASS_SCALE: f64 = 30.0;
+/// **The common org-unit mass scale** (ECO-C1: `1 org = 1 kg dry`, replacing the old
+/// arbitrary 30× pre-GUT-MASS factor): `shipped_mass_scale(founder)` maps each lineage's
+/// x1 placeholder `body_max` directly into physical adult dry body mass in kilograms, while
+/// `FounderPhysiology::size` (`body / mass_scale`) keeps cross-animal size windows and neural
+/// self-state normalization invariant.
+pub const COMMON_MASS_SCALE: f64 = 1.0;
 
-/// **GUT-MASS** (Wrysk 2026-10-09, training plan Q10; shipped 2026-10-10 as preset lines,
-/// moved to the code by MASS-DEFAULT 2026-10-15): each lineage is this many times heavier
-/// than [`COMMON_MASS_SCALE`] against the plants. The Veilhound x150, the loftstrider and
-/// the frondgrazer x300, every small lineage x2. Not a measured optimum.
+/// **Physical dry-mass scale per founder** (ECO-C1, `1 org = 1 kg dry`): maps each lineage's
+/// x1 placeholder `body_max` to its adult dry body mass in kg (~30% of wet hull mass):
+/// - Browser (frondgrazer): 5.5 kg dry (0.05 × 110)
+/// - Colonist: 3.575 kg dry (`COLONIST_MASS_RATIO` = 13/20 of frondgrazer, same 110×)
+/// - Loftstrider: 36.0 kg dry
+/// - Veilhound (`Chorister`): 7.5 kg dry
+/// - Seedporter: 0.45 kg dry
+/// - Lanternjaw: 0.42 kg dry (~1.4 kg wet spindly insectoid; preserves parasite host eligibility)
+/// - Capgnawer: 0.204 kg dry (exact volume ratio of littershredder at 9.6×)
+/// - Littershredder (`Blind`): 0.12 kg dry (0.0125 × 9.6)
+/// - Ripple-snail: 0.0466 kg dry (exact volume ratio of littershredder at 9.6×)
+/// - Bellwing: 0.003 kg dry (3 g dry)
+/// - Colony: 1.0 (placeholder already built in kg dry from `colony.worker_organic`)
 pub fn gut_mass_factor(founder: Founder) -> f64 {
     match founder {
-        Founder::Chorister => 150.0,
-        Founder::Browser | Founder::Loftstrider => 300.0,
-        Founder::Blind
-        | Founder::Lanternjaw
-        | Founder::Capgnawer
-        | Founder::RippleSnail
-        | Founder::Bellwing
-        | Founder::Seedporter => 2.0,
-        // COLONY C1: the colony's placeholder table is written at its live mass (a worker's
-        // organic, `fauna.colony.worker_organic`), so its shipped scale is 1.
-        Founder::Colony => 1.0 / COMMON_MASS_SCALE,
-        // COLONIST-BODY: the frondgrazer's, so a colonist (built from the grazer by mass,
-        // [`crate::COLONIST_MASS_RATIO`]) holds the grazer's org-units per kilogram.
-        Founder::Colonist => 300.0,
+        Founder::Browser | Founder::Colonist => 5.5 / 0.05,
+        Founder::Loftstrider => 36.0 / (0.05 * crate::body::LOFTSTRIDER_VOLUME_RATIO),
+        Founder::Chorister => 7.5 / (0.035 * crate::body::CHORISTER_VOLUME_RATIO),
+        Founder::Seedporter => 0.45 / (0.05 * crate::body::SEEDPORTER_VOLUME_RATIO),
+        Founder::Lanternjaw => 0.42 / 0.035,
+        Founder::Blind | Founder::Capgnawer | Founder::RippleSnail => 0.12 / 0.0125,
+        Founder::Bellwing => 0.003 / 0.001,
+        Founder::Colony => 1.0,
     }
 }
 

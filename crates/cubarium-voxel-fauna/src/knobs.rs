@@ -308,7 +308,7 @@ pub struct CueConfig {
 impl Default for CueConfig {
     fn default() -> CueConfig {
         CueConfig {
-            emit_reference: 0.05,
+            emit_reference: 0.005,
             half_life_s: 2.0,
             fungal_half_life_s: default_fungal_half_life_s(),
             diffuse_fraction: 0.4,
@@ -780,10 +780,15 @@ impl Default for FoundingConfig {
             // first sleep at f0 = 1 (was 0.5).
             arrival_reserve: 1.0,
             arrival_stomach: 1.0,
-            starter_litter_organic: 0.2,
+            // ECO-C1 (1 org = 1 kg dry): ~0.5× a 0.12 kg adult littershredder body
+            // (~3 hours of basal upkeep), keeping the pre-kg 0.5-body founding margin.
+            starter_litter_organic: 0.06,
             starter_litter_mineral_fraction: 0.02,
             starter_litter_energy_density: 2.0,
-            accept_founder_hours: 1.0,
+            // ECO-C1 (1 org = 1 kg dry): founding_upkeep_per_hour divides by mass_scale
+            // (pre-kg x1 units), while standing flora/turf stocks are ~20–100× smaller in
+            // kg dry; 0.05 preserves the pre-kg plant-count-per-founder founding gate.
+            accept_founder_hours: 0.05,
             clearance_margin_m: 0.03,
             reference_land_m2: 0.0,
         }
@@ -1114,10 +1119,13 @@ impl Default for ScentConfig {
             diffuse_fraction: 0.5,
             threshold: 1e-6,
             deposit_per_s: 1.0,
-            carrion_per_s: 1.0,
+            // ECO-C1 (1 org = 1 kg dry): a carcass carries much stronger odour than a living body
+            // of equal kg, so a 5-7 kg kill is smelled past a hunter's direct scan and around walls.
+            carrion_per_s: 30.0,
             step_m: 0.5,
             nectar_per_s: 2.25,
-            nectar_full: 0.02,
+            // ECO-C1 (1 org = 1 kg dry): a full bloomcrown/vine flower holds ~2e-4 kg dry nectar.
+            nectar_full: 0.0002,
         }
     }
 }

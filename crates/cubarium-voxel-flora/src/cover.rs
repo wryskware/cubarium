@@ -1520,20 +1520,20 @@ impl Default for VineConfig {
             dry_spell_s: 600.0,
             wet_spell_s: 300.0,
             leaf_fall_s: 60.0,
-            assimilation: 2.7e-4,
+            assimilation: 3.375e-5,
             underside_light: 0.15,
-            leaf_mass: 0.05,
-            runner_mass: 0.02,
-            leaf_upkeep: 1e-5,
-            wood_upkeep: 2e-6,
+            leaf_mass: 0.00625,
+            runner_mass: 0.0025,
+            leaf_upkeep: 1.25e-6,
+            wood_upkeep: 2.5e-7,
             regrow_rate: 0.002,
-            spread_cost: 0.05,
+            spread_cost: 0.00625,
             spread_check_s: 5.0,
-            sister_cost: 0.1,
+            sister_cost: 0.0125,
             sister_min_dist: 4,
             contest_threshold: 0.2,
             contest_check_s: 30.0,
-            spur_reserve_min: 0.005,
+            spur_reserve_min: 0.000625,
             spread_hold: 2.0,
             // A tenth of a colony's faces in flower or fruit at once (a third of them in
             // flower): with the phases below a face's mean cycle is an hour, so a face
@@ -1547,14 +1547,14 @@ impl Default for VineConfig {
             // 0.002 and a bunch sets with 0.005, the per-spur amounts the shower-timed
             // cycle had. Per world day (7,200 s) a reference face offers 0.004 nectar and
             // 0.01 fruit; a 0.125 m face a quarter of that.
-            nectar_per_face_s: 0.002 / 3600.0,
+            nectar_per_face_s: 0.00025 / 3600.0,
             // POLLINATION (Wrysk 2026-10-22): "one bloom spans about 30 faces" — his number.
             faces_per_bloom: 30.0,
             // POLLINATION-2: a plausible start, untuned: 16 voxels on the wide world's
             // 0.125 m grid, 8 on the 0.25 m reference; a fully covered flat wall cut to ~30
             // needs 5–6 voxels a side, the census's thin cover (~7 faces in 6 × 6) ~13.
             bloom_span_m: 2.0,
-            fruit_per_face_s: 0.005 / 3600.0,
+            fruit_per_face_s: 0.000625 / 3600.0,
             // FLOWER-FRUIT (Wrysk 2026-10-09), plausible starts, untuned: the lanternberry's
             // cost and floor; a vine flower is one flower, so one visit pollinates it.
             fruit_cost: 2.5,
@@ -1564,7 +1564,7 @@ impl Default for VineConfig {
             mineral_fraction: 0.01,
             founders: 6,
             founders_per_m2: 0.0625,
-            founder_reserve: 0.1,
+            founder_reserve: 0.0125,
             founder_spacing: 8,
             founder_spread_m: 3.0,
             seed_max_age_s: 28_800.0,
@@ -2540,12 +2540,13 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
         } else {
             1.0
         };
+        let prod = config.productivity_scale.max(0.0);
         // A stand's income function, over the vine's lit leaves: `light_leaf` is
         // Σ light · leafiness, and the limit is the share of its water demand met.
         let income = if v.dormant {
             0.0
         } else {
-            step::photosynthesis(vc.assimilation, a.light_leaf, climate.daylight, a.mu, water, dt)
+            step::photosynthesis(vc.assimilation * prod, a.light_leaf, climate.daylight, a.mu, water, dt)
         };
         ledger.fixed_in += income;
         ledger.light_in += e * income;
@@ -2608,7 +2609,8 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
     // at the rest's rate: this tick's chance, the same for every face of the bloom.
     let blooms_on = config.vine_bloom_shape().on();
     let start_p = if rest_mean > 0.0 { 1.0 - (-dt / rest_mean).exp() } else { 1.0 };
-    let (nectar_amount, fruit_amount) = (vc.nectar_per_flower(), vc.fruit_per_bunch());
+    let prod = config.productivity_scale.max(0.0);
+    let (nectar_amount, fruit_amount) = (vc.nectar_per_flower() * prod, vc.fruit_per_bunch() * prod);
     let wheel = cubarium_voxel::ticks_at_least_one(vc.contest_check_s);
     let fall = dt / vc.leaf_fall_s;
     let mut litter: Vec<(Site, f64)> = Vec::new();
@@ -2635,6 +2637,7 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
         fall,
         thr,
         listing,
+        prod,
     };
     // PLANT-THREADS. A face's step writes its own record and its vine's reserve and reads
     // nothing another face's step writes (`face_step`), so the vines are stepped apart: the
@@ -2909,6 +2912,7 @@ struct FacePass<'a> {
     fall: f64,
     thr: f64,
     listing: bool,
+    prod: f64,
 }
 
 /// What a face's step sends beyond its own record and its vine's reserve: the ledger's sums
@@ -3015,7 +3019,7 @@ fn face_step(
     litter_at: &mut Option<Site>,
     sink: &mut impl FaceSink,
 ) -> FaceMoves {
-    let FacePass { vc, view, dt, tick, span, bloom_tick, world_seed, rest_mean, flowering, blooms_on, start_p, nectar_amount, fruit_amount, wheel, fall, thr, listing } = *p;
+    let FacePass { vc, view, dt, tick, span, bloom_tick, world_seed, rest_mean, flowering, blooms_on, start_p, nectar_amount, fruit_amount, wheel, fall, thr, listing, prod } = *p;
     let face = f.face;
     let before = f.leafiness;
     let was = (f.spur, f.nectar.to_bits(), f.fruit.to_bits(), f.visits);
@@ -3037,9 +3041,9 @@ fn face_step(
             };
             sink.litter(*litter_at.get_or_insert_with(|| litter_site(view, face, root)), lost * vc.leaf_mass);
         }
-    } else if open && f.leafiness < 1.0 && vc.regrow_rate > 0.0 && *reserve > 0.0 {
+    } else if open && f.leafiness < 1.0 && vc.regrow_rate > 0.0 && prod > 0.0 && *reserve > 0.0 {
         // Leaf out of the reserve at par: a vine's leaf has no construction cost.
-        let want = (vc.regrow_rate * dt).min(1.0 - f.leafiness) * vc.leaf_mass;
+        let want = (vc.regrow_rate * prod * dt).min(1.0 - f.leafiness) * vc.leaf_mass;
         f.leafiness += build_from(reserve, want, 1.0) / vc.leaf_mass;
         if 1.0 - f.leafiness < 1e-12 {
             f.leafiness = 1.0;

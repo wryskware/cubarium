@@ -124,13 +124,14 @@ fn run(flora: &mut Flora, world: &mut World, ticks: u32) {
 fn a_seeded_stand_in_open_sky_earns_income_and_grows() {
     let mut world = plain(8, 8, 0.6);
     let mut flora = Flora::new(FloraConfig::default());
+    let wood = flora.config().species(Species::Bloomcrown).wood_max / 6.0;
     assert!(flora.apply(
         &world,
         Command::Seed {
             x: 3,
             z: 0,
             species: Species::Bloomcrown,
-            wood: 0.1
+            wood
         }
     ));
 
@@ -186,6 +187,7 @@ fn a_stand_at_wilting_point_earns_nothing_and_dies_of_unpaid_maintenance() {
     let mut world = plain(6, 8, 0.0);
     let mut config = FloraConfig::default();
     config.bloomcrown.maintenance = 0.4;
+    let wood = config.bloomcrown.wood_max / 6.0;
     let mut flora = Flora::new(config);
     assert!(flora.apply(
         &world,
@@ -193,7 +195,7 @@ fn a_stand_at_wilting_point_earns_nothing_and_dies_of_unpaid_maintenance() {
             x: 2,
             z: 0,
             species: Species::Bloomcrown,
-            wood: 0.1
+            wood
         }
     ));
 
@@ -247,10 +249,13 @@ fn a_taller_crown_lowers_the_light_and_the_income_under_it() {
     // Package L: crowns are metres; this 1 m-cell fixture keeps the crowns it was
     // written against, four times the 0.25 m-cell ladder (`FloraConfig::crowns_scaled`).
     let mut config = FloraConfig::default().crowns_scaled(4.0);
-    strong_shade(&mut config, 30.0);
+    let shade_k = 30.0 * (0.6 / config.umbrellafrond.wood_max);
+    strong_shade(&mut config, shade_k);
 
     let mut world = plain(16, 12, 0.6);
     let mut flora = Flora::new(config);
+    let u_full = flora.config().species(Species::Umbrellafrond).wood_max;
+    let b_young = flora.config().species(Species::Bloomcrown).wood_max / 6.0;
     // The shaded pair at x = 4/5, and a lone control at x = 12.
     assert!(flora.apply(
         &world,
@@ -258,7 +263,7 @@ fn a_taller_crown_lowers_the_light_and_the_income_under_it() {
             x: 4,
             z: 0,
             species: Species::Umbrellafrond,
-            wood: 0.6
+            wood: u_full
         }
     ));
     assert!(flora.apply(
@@ -267,7 +272,7 @@ fn a_taller_crown_lowers_the_light_and_the_income_under_it() {
             x: 5,
             z: 0,
             species: Species::Bloomcrown,
-            wood: 0.1
+            wood: b_young
         }
     ));
     assert!(flora.apply(
@@ -276,7 +281,7 @@ fn a_taller_crown_lowers_the_light_and_the_income_under_it() {
             x: 12,
             z: 0,
             species: Species::Bloomcrown,
-            wood: 0.1
+            wood: b_young
         }
     ));
     run(&mut flora, &mut world, 100);
@@ -335,8 +340,9 @@ fn a_stand_that_cannot_pay_under_a_closed_canopy_diebacks_and_dies() {
     let mut config = FloraConfig::default()
         .crowns_scaled(4.0)
         .drop_seeds_checked_each_tick();
-    strong_shade(&mut config, 30.0);
-    config.umbrellafrond.propagule_rate = 2.0;
+    let shade_k = 30.0 * (0.6 / config.umbrellafrond.wood_max);
+    strong_shade(&mut config, shade_k);
+    config.umbrellafrond.propagule_rate = 2.0 * (config.umbrellafrond.wood_max / 0.6);
     config.bloomcrown.maintenance = 0.0032;
     config.bloomcrown.reserve_cap = 0.001;
     config.bloomcrown.dieback = 3000.0;
@@ -353,6 +359,8 @@ fn a_stand_that_cannot_pay_under_a_closed_canopy_diebacks_and_dies() {
     )]);
 
     let mut world = plain(16, 12, 0.6);
+    let u_full = config.umbrellafrond.wood_max;
+    let b_young = config.bloomcrown.wood_max / 6.0;
     let mut flora = Flora::new(config);
     for x in [3i64, 4, 6, 7] {
         assert!(flora.apply(
@@ -361,7 +369,7 @@ fn a_stand_that_cannot_pay_under_a_closed_canopy_diebacks_and_dies() {
                 x,
                 z: 0,
                 species: Species::Umbrellafrond,
-                wood: 0.6
+                wood: u_full
             }
         ));
     }
@@ -371,7 +379,7 @@ fn a_stand_that_cannot_pay_under_a_closed_canopy_diebacks_and_dies() {
             x: 5,
             z: 0,
             species: Species::Bloomcrown,
-            wood: 0.1
+            wood: b_young
         }
     ));
     assert!(flora.apply(
@@ -380,7 +388,7 @@ fn a_stand_that_cannot_pay_under_a_closed_canopy_diebacks_and_dies() {
             x: 12,
             z: 0,
             species: Species::Bloomcrown,
-            wood: 0.1
+            wood: b_young
         }
     ));
     run(&mut flora, &mut world, 40);
@@ -407,7 +415,7 @@ fn a_stand_that_cannot_pay_under_a_closed_canopy_diebacks_and_dies() {
         .stand_at(site(12))
         .expect("the open stand lives");
     assert!(
-        open.wood >= 0.1,
+        open.wood >= b_young,
         "the open stand paid its way: wood {}",
         open.wood
     );
@@ -591,13 +599,14 @@ fn pore_stock(world: &World) -> f64 {
 fn a_pool_drowns_bloomcrown_and_a_film_does_not_while_umbrellafrond_stands_in_both() {
     let mut world = plain(8, 8, 0.5);
     let mut flora = Flora::new(FloraConfig::default());
+    let wood = flora.config().species(Species::Bloomcrown).wood_max / 6.0;
     assert!(flora.apply(
         &world,
         Command::Seed {
             x: 2,
             z: 0,
             species: Species::Bloomcrown,
-            wood: 0.1
+            wood
         }
     ));
     assert!(flora.apply(
@@ -676,13 +685,14 @@ fn a_pool_drowns_bloomcrown_and_a_film_does_not_while_umbrellafrond_stands_in_bo
 fn dead_wood_keeps_its_energy_until_it_decomposes() {
     let mut world = plain(8, 8, 0.5);
     let mut flora = Flora::new(FloraConfig::default());
+    let wood = flora.config().species(Species::Bloomcrown).wood_max / 6.0;
     assert!(flora.apply(
         &world,
         Command::Seed {
             x: 2,
             z: 0,
             species: Species::Bloomcrown,
-            wood: 0.1
+            wood
         }
     ));
     let e_v = flora.config().species(Species::Bloomcrown).energy_density;
@@ -701,7 +711,7 @@ fn dead_wood_keeps_its_energy_until_it_decomposes() {
         .expect("its remains")
         .clone();
     assert!(
-        (g.dead_wood - 0.1).abs() < 1e-12,
+        (g.dead_wood - wood).abs() < 1e-12,
         "the wood it had: {}",
         g.dead_wood
     );
@@ -781,13 +791,14 @@ fn dead_wood_keeps_its_energy_until_it_decomposes() {
 fn a_terrain_edit_that_buries_a_support_books_the_stand_out() {
     let mut world = plain(8, 8, 0.5);
     let mut flora = Flora::new(FloraConfig::default());
+    let wood = flora.config().species(Species::Bloomcrown).wood_max / 6.0;
     assert!(flora.apply(
         &world,
         Command::Seed {
             x: 2,
             z: 0,
             species: Species::Bloomcrown,
-            wood: 0.1
+            wood
         }
     ));
     run(&mut flora, &mut world, 5);
@@ -852,23 +863,25 @@ fn a_terrain_edit_that_buries_a_support_books_the_stand_out() {
 #[test]
 fn a_donor_saves_a_parcel_and_lands_one_whole_package_on_one_site() {
     let mut config = FloraConfig::default().minimum_seeds();
+    let scale = config.bloomcrown.wood_max / 0.6;
     config.bloomcrown.senescence = 0.0;
     config.bloomcrown.maintenance = 0.0;
     config.bloomcrown.assimilation = 0.0;
-    config.bloomcrown.propagule_rate = 0.18;
+    config.bloomcrown.propagule_rate = 0.18 * scale;
     // F1: bloomcrown's nectar draws on the reserve in daylight; this test books the
     // propagule's draw alone.
     config.bloomcrown.nectar_per_s = 0.0;
+    let donor_wood = (2.0 / 3.0) * config.bloomcrown.wood_max;
     let mut world = plain(8, 8, 0.6);
     let mut flora = Flora::new(config);
-    // Wood 0.4 is over bloomcrown's donor_min of 0.3, and `Seed` fills the reserve.
+    // Wood 2/3 of wood_max is over bloomcrown's donor_min, and `Seed` fills the reserve.
     assert!(flora.apply(
         &world,
         Command::Seed {
             x: 3,
             z: 0,
             species: Species::Bloomcrown,
-            wood: 0.4
+            wood: donor_wood
         }
     ));
     let sc = flora.config().species(Species::Bloomcrown).clone();
@@ -877,7 +890,7 @@ fn a_donor_saves_a_parcel_and_lands_one_whole_package_on_one_site() {
     let net = gross / build;
     let package = sc.alive_min / sc.propagule_split[0];
     assert!(
-        (net - 0.0075).abs() < 1e-15 && (package - 0.05).abs() < 1e-15,
+        (net - 0.15 * package).abs() < 1e-15 * package,
         "{net} {package}"
     );
     let mineral0 = flora.view().mineral();
@@ -1046,9 +1059,10 @@ fn a_cohort_on_a_site_that_fails_the_predicate_decays_to_litter_and_never_stands
         .minimum_seeds();
     config.bloomcrown.establish_water_min = 100.0;
     config.bloomcrown.seed_max_age_s = 1.0;
-    config.bloomcrown.propagule_rate = 0.18;
+    config.bloomcrown.propagule_rate = 0.18 * (config.bloomcrown.wood_max / 0.6);
     config.decomposition = 0.0;
     config.wood_decomposition = 0.0;
+    let donor_wood = (2.0 / 3.0) * config.bloomcrown.wood_max;
     let mut world = plain(8, 8, 0.6);
     let mut flora = Flora::new(config);
     assert!(flora.apply(
@@ -1057,7 +1071,7 @@ fn a_cohort_on_a_site_that_fails_the_predicate_decays_to_litter_and_never_stands
             x: 3,
             z: 0,
             species: Species::Bloomcrown,
-            wood: 0.4
+            wood: donor_wood
         }
     ));
 
@@ -1277,6 +1291,8 @@ fn a_bank_waits_under_a_living_stand_and_germinates_when_it_dies() {
     config.bloomcrown.hop = 1;
     config.umbrellafrond.assimilation = 0.0;
     config.umbrellafrond.maintenance = 0.4;
+    let b_full = config.bloomcrown.wood_max;
+    let u_alive = config.umbrellafrond.alive_min;
     let mut world = plain(5, 8, 0.6);
     let mut flora = Flora::new(config);
     assert!(flora.apply(
@@ -1285,7 +1301,7 @@ fn a_bank_waits_under_a_living_stand_and_germinates_when_it_dies() {
             x: 0,
             z: 0,
             species: Species::Bloomcrown,
-            wood: 0.6
+            wood: b_full
         }
     ));
     let victim = site(1);
@@ -1295,7 +1311,7 @@ fn a_bank_waits_under_a_living_stand_and_germinates_when_it_dies() {
             x: 1,
             z: 0,
             species: Species::Umbrellafrond,
-            wood: 0.02
+            wood: u_alive
         }
     ));
 
@@ -1526,6 +1542,7 @@ fn growth_stops_when_the_site_s_mineral_is_spent_though_light_and_water_are_ampl
         config.bloomcrown.nutrient_half = 0.0;
         config.bloomcrown.nutrient_draw_max = 1e9;
         let mut world = plain(6, 8, 0.6);
+        let wood = config.bloomcrown.wood_max / 6.0;
         let mut flora = Flora::new(config);
         assert!(flora.apply(
             &world,
@@ -1533,15 +1550,17 @@ fn growth_stops_when_the_site_s_mineral_is_spent_though_light_and_water_are_ampl
                 x: 2,
                 z: 0,
                 species: Species::Bloomcrown,
-                wood: 0.1
+                wood
             }
         ));
         run(&mut flora, &mut world, 50);
         (flora, world)
     };
 
-    let (mut starved, mut starved_world) = arm(1e-4);
-    let (mut ample, mut ample_world) = arm(1e-2);
+    let scale = FloraConfig::default().bloomcrown.wood_max / 0.6;
+    let small_pool = 1e-4 * scale;
+    let (mut starved, mut starved_world) = arm(small_pool);
+    let (mut ample, mut ample_world) = arm(1e-2 * scale);
     let seeded_mineral = starved.view().stand_at(site(2)).unwrap().mineral;
     let mid = *starved.view().stand_at(site(2)).expect("alive");
     run(&mut starved, &mut starved_world, 150);
@@ -1562,14 +1581,14 @@ fn growth_stops_when_the_site_s_mineral_is_spent_though_light_and_water_are_ampl
     // started with here. That trickle is all the growth there is.
     let g = starved.view().ground_at(site(2)).unwrap();
     assert!(
-        g.mineral < 0.02 * 1e-4,
+        g.mineral < 0.02 * small_pool,
         "the pool is not spent: {}",
         g.mineral
     );
     // Everything the plant drew came out of that one pool, and nowhere else.
     assert!(
-        stand.mineral - seeded_mineral <= 1e-4 + 1e-18,
-        "it drew {} from a 1e-4 pool",
+        stand.mineral - seeded_mineral <= small_pool + 1e-18,
+        "it drew {} from a {small_pool} pool",
         stand.mineral - seeded_mineral
     );
     // And growth has stopped, not merely slowed: over the next 150 ticks the wood does

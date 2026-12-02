@@ -6,6 +6,7 @@ mod bloomcrown_fruit_indep;
 mod built_ground;
 mod built_ground_contract;
 mod dirt_pile_ground;
+mod eco_c1_units;
 mod cap_spores;
 mod colony_take;
 mod crown_cache;

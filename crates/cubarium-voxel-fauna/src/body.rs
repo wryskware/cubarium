@@ -2315,7 +2315,7 @@ impl Counter {
 }
 
 fn default_taste_reference_food() -> f64 {
-    1.5
+    0.05
 }
 
 fn one() -> f64 {
@@ -2446,10 +2446,8 @@ impl FounderPhysiology {
             Founder::Blind => FounderPhysiology {
                 core: SpeciesConfig {
                     maintenance_per_s: DAILY_SHREDDER / DAY_S,
-                    // The browser's K scaled by body (0.0125 / 0.05): a fortieth of the
-                    // litter cue's reference stock `emit_reference`, so a litter film gives crumbs
-                    // and a real pile nearly a whole bite.
-                    bite_half_stock: 0.00125,
+                    // ECO-C1 (1 org = 1 kg dry): 0.2 g dry half-saturation for litter/caps/film.
+                    bite_half_stock: 0.0002,
                     // INSECT-N (Wrysk 2026-10-12: "larvae (prob lanternjaw too?) needa be
                     // more protein"): insect flesh carries about as much nitrogen as
                     // vertebrate flesh (8-12 % of dry mass against 10-12 %), so the
@@ -2736,7 +2734,7 @@ impl FounderPhysiology {
                 core: SpeciesConfig {
                     maintenance_per_s: DAILY_LANTERNJAW / DAY_S,
                     // The browser's K scaled by body (0.005 × 0.035 / 0.05).
-                    bite_half_stock: 0.0035,
+                    bite_half_stock: 0.0007,
                     // INSECT-N (Wrysk 2026-10-12: "prob lanternjaw too?"): insect flesh's
                     // nitrogen, the vertebrates' 0.05, as the shredder's; the Veilhound takes
                     // it with this table ("yes for all"). A corpse carries
@@ -3051,10 +3049,8 @@ impl FounderPhysiology {
                 core.scale_mass(BELLWING_MASS_RATIO);
                 core.lifespan_median_s = LIFE_BELLWING_DAYS * DAY_S;
                 core.maintenance_per_s = DAILY_BELLWING / DAY_S;
-                // Nectar's half-stock: a tenth of a bloomcrown's nectar cap (0.02), so a
-                // full flower gives about nine tenths of a sip and a nearly drained one
-                // crumbs. Not a mass (the food's stock does not scale with the eater).
-                core.bite_half_stock = 0.002;
+                // ECO-C1 (1 org = 1 kg dry): a tenth of a bloomcrown/vine flower's nectar (~2e-4 kg).
+                core.bite_half_stock = 2.0e-5;
                 // BELLWING (Wrysk 2026-10-06: "bellwing should have fast reproduction"): an
                 // r-strategist moth, an income breeder whose eggs are paid from nectar
                 // (Boggs 1997; Jervis, Boggs & Ferns 2005), on the egg-layer machinery:
@@ -3125,9 +3121,8 @@ impl FounderPhysiology {
                     founding_site: FoundingSite::NearNectar,
                     founding_count: 0,
                     flight: Some(Flight::BELLWING),
-                    // Taste reads nectar against a bloomcrown's full flower (its
-                    // `nectar_cap`, 0.02): a full flower tastes 1 before saturation.
-                    taste_reference: Some(0.02),
+                    // ECO-C1 (1 org = 1 kg dry): taste reads nectar against a full flower (~2e-4 kg dry).
+                    taste_reference: Some(2.0e-4),
                     // An endotherm-like sleeper, not the shredder's 0.3 (1a).
                     sleep_upkeep: SLEEP_UPKEEP,
                     motor_respiration_per_s: DAILY_BELLWING / DAY_S,
@@ -3195,7 +3190,7 @@ impl FounderPhysiology {
                     // A sixth of one grown larva (~0.07): a host holding a single grown
                     // larva is eaten near the gut's rate once found; the finding is the walk
                     // and the climb.
-                    larva_bite_half_stock: Some(0.01),
+                    larva_bite_half_stock: Some(5.0e-4),
                     catch_bellwings: true,
                     opportunist: true,
                     catch_foray_m: 5.0,
@@ -3234,16 +3229,12 @@ impl FounderPhysiology {
                     founding: Founding::Bodies,
                     founding_site: FoundingSite::AtFood,
                     founding_count: 0,
-                    // Taste reads fruit against a lanternberry's full crop (its
-                    // `fruit_cap`, 0.02): a full crop tastes 1 before saturation.
-                    taste_reference: Some(0.02),
+                    // ECO-C1 (1 org = 1 kg dry): taste reads fruit against a lanternberry crop (~0.002 kg dry).
+                    taste_reference: Some(0.002),
                     glider: Some(Glider::SEEDPORTER),
                     gut_seeds: Some(GutSeeds::SEEDPORTER),
-                    // FRUIT-FAST (Wrysk 2026-10-11: "monkeys can pick off berries and eat
-                    // tons"): picking runs near gut speed until a face is nearly stripped.
-                    // An average fruiting vine face holds ~8e-5 ou, so K is ~1/8 of it (was
-                    // 5e-4: bites at 0.14 of the gut rate). Carrion keeps the inherited K.
-                    fruit_bite_half_stock: Some(0.00001),
+                    // FRUIT-FAST (ECO-C1, 1 org = 1 kg dry): ~1/8 of an average fruiting vine face.
+                    fruit_bite_half_stock: Some(2.0e-6),
                     // A fruit patch worth ~2 upkeep rates is still food: the full gut
                     // rate is ~45 upkeep rates, so leave below 5%, not the grazer's 50%.
                     give_up_fraction: Some(0.05),

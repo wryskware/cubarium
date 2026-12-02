@@ -257,7 +257,10 @@ use crate::{Fauna, FaunaCore, FaunaConfig};
 //     field under the same schema, not a bump (the colony line's own positional 98 is gone).
 //     WALL-MATERIALS' `FounderState::sleep_cover` (a shelter's saving on its sleeper's upkeep)
 //     is a `#[serde(default)]` field under 98 too, not a bump.
-pub const SCHEMA: u32 = 98;
+// 99: ECO-C1 — 1 organic unit = 1 kg dry across every lineage, colony worker, and food
+//     interface stock. Schema-98 worlds carry incompatible pre-kg organic units and are
+//     refused cleanly: no dual-version loader code (Wrysk, 2026-12-02).
+pub const SCHEMA: u32 = 99;
 
 #[derive(Serialize)]
 struct EnvelopeOut<'a> {

@@ -66,6 +66,8 @@ fn scene(n: usize, drag_home_m: f64, ratio: f64, speed: f64) -> Scene {
     let world = wide();
     let mut cfg = config();
     let phys = &mut cfg.founders[C.index()];
+    let k = HOUND_BODY / phys.core.body_max;
+    phys.scale_mass(k);
     phys.core.growth_max_per_s = 0.0;
     phys.cadence.cycle_s = 0.0;
     let pk = phys.pack.as_mut().unwrap();

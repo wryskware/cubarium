@@ -383,7 +383,7 @@ pub struct ItemUnits {
 
 impl Default for ItemUnits {
     fn default() -> ItemUnits {
-        ItemUnits { fruit: 0.5, wood: 2.0, stone: 8.0, meat: 1.0, meal: 1.0, spoil: 8.0, water: 0.01 }
+        ItemUnits { fruit: 0.02, wood: 0.84, stone: 8.0, meat: 0.05, meal: 0.05, spoil: 8.0, water: 0.01 }
     }
 }
 
@@ -402,7 +402,9 @@ impl Default for SettlementConfig {
             yield_hold_s: 60.0,
             reach_m: 0.5,
             pursue_steps: 8,
-            store_organic: 500.0,
+            // ECO-C1 (1 org = 1 kg dry): 500 × 0.42 = 210 kg dry (~100 vaulttrees of wood,
+            // ~100 colonist-days of meat).
+            store_organic: 210.0,
             store_cells: 320.0,
             store_m3: 0.4,
             trip_margin: 2.0,
@@ -469,7 +471,7 @@ pub struct GatherKnobs {
 
 impl Default for GatherKnobs {
     fn default() -> GatherKnobs {
-        GatherKnobs { fruit_s_per_org: 20.0, wood_s_per_org: 10.0, carry_body_fraction: 0.2, wood_yield: 1.0 }
+        GatherKnobs { fruit_s_per_org: 500.0, wood_s_per_org: 25.0, carry_body_fraction: 0.2, wood_yield: 1.0 }
     }
 }
 

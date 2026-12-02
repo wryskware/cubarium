@@ -117,7 +117,7 @@ pub mod staged;
 pub use arena::{
     ARENA_BYSTANDERS, ARENA_FOUNDERS, ARENA_DEPTH, ARENA_HEIGHT, ARENA_VOXEL_M, ARENA_WIDTH, Arena, ArenaGrid,
     arena_start_hour,
-    BROWSER_FOLIAGE_PER_STAND, FOUNDER_START, GROUND_Y, PatchKind, Placement,
+    BROWSER_FOLIAGE_PER_STAND, FOUNDER_START, GROUND_Y, LITTER_PER_TILE, PatchKind, Placement,
     REACQUISITION_INITIAL_PATCH_FRACTION, REACQUISITION_LITTER_PER_PATCH, ReacquisitionArena,
     SuccessorBand, edible_stock, populate,
 };

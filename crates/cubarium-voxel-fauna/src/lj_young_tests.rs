@@ -275,6 +275,8 @@ fn growth_extends_the_carcass_scan_and_speeds_the_same_meal() {
     c.hatchling_carrion_throughput_fraction = 0.5;
     let meat = crate::Food::Carrion.index();
     let p = &mut c.founders[LJ.index()];
+    p.core.body_max = 2.1;
+    p.core.birth_cost = 0.3;
     p.core.body_min = 0.125;
     p.core.birth_body = 0.625;
     p.core.reproduction.egg_organic = 0.15;

@@ -1164,11 +1164,11 @@ mod tests {
         assert_eq!((loaded.read_through, loaded.film_at), (held.read_through, held.film_at), "the read clocks are the saved ones");
         assert!(loaded.nodes == held.nodes, "on the save's own tick no run is owed: the load reads none");
 
-        // A save without them: the map an old save leaves (no `maps` key reads as the default;
-        // main's own encoder before LOAD-EQUAL, `testdata/load-equal-old-animals.bin`, says so).
+        // Pre-C1 saves (schema 98, pre-kg organic units) are refused cleanly with no dual-version
+        // loader code (Wrysk, 2026-12-02). A current-schema save whose optional water cache is
+        // absent warms cleanly on its first step.
         let unz = |b: &[u8]| cubarium_voxel::savefile::decompress(b).expect("decompresses").into_owned();
-        let main_old = crate::Fauna::load(&unz(include_bytes!("../testdata/load-equal-old-animals.bin"))).unwrap();
-        assert!(main_old.maps.water.0.is_none() && main_old.maps.water.1.is_none(), "an old save holds no water facts");
+        assert!(crate::Fauna::load(&unz(include_bytes!("../testdata/load-equal-old-animals.bin"))).is_err(), "pre-kg schema 98 save must be refused cleanly");
         let mut old = crate::snapshot::decode(&crate::snapshot::encode(&f)).unwrap();
         old.maps.water = WaterFields::default();
         warm(&mut old, &w.view(), &flora.view());

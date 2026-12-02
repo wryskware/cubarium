@@ -367,17 +367,18 @@ pub(crate) fn step(
         };
 
         // ---- growth, from the step-start film and the step-start pool
+        let prod = c.productivity_scale.max(0.0);
         let grown = match depth {
             Some(d) if cap > 0.0 => {
                 let light = film_light_response(c, sky * daylight * (-c.film_extinction_per_m * d).exp());
-                (c.film_growth_per_s * light * f * (1.0 - f / cap) * dt)
+                (c.film_growth_per_s * prod * light * f * (1.0 - f / cap) * dt)
                     .max(0.0)
                     .min(cubarium_voxel::organism::tissue_funded(g.mineral, n_t))
             }
             // Land-wet ground (SNAIL-FIX): full sky light, its own rate and capacity.
             None if land && land_cap > 0.0 => {
                 let light = film_light_response(c, sky * daylight);
-                (c.film_land_growth_per_s * light * f * (1.0 - f / land_cap) * dt)
+                (c.film_land_growth_per_s * prod * light * f * (1.0 - f / land_cap) * dt)
                     .max(0.0)
                     .min(cubarium_voxel::organism::tissue_funded(g.mineral, n_t))
             }

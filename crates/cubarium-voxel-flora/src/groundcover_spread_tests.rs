@@ -802,7 +802,7 @@ fn fund_parcel_runner_seed_burr_and_decay_conserve_every_tick() {
     let mut c = field_config();
     {
         let t = c.species_mut(TURF);
-        t.propagule_rate = 0.5;
+        t.propagule_rate = 0.5 * (t.wood_max / 0.3);
         t.clonal_share = 0.5;
         t.runner_reach = 1;
         t.runners_overtop = true;
@@ -815,7 +815,7 @@ fn fund_parcel_runner_seed_burr_and_decay_conserve_every_tick() {
     }
     {
         let p = c.species_mut(PAD);
-        p.propagule_rate = 0.5;
+        p.propagule_rate = 0.5 * (p.wood_max / 0.2);
         p.clonal_share = 0.3;
         p.seed_attrition_per_s = 0.2;
         p.seed_max_age_s = 4.0;

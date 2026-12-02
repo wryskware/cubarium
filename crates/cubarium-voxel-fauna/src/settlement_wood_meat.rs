@@ -128,8 +128,8 @@ impl Default for WoodMeatConfig {
     fn default() -> WoodMeatConfig {
         WoodMeatConfig {
             fell_s: 30.0,
-            wood_load: 4.0,
-            meat_s_per_org: 2.5,
+            wood_load: 1.68,
+            meat_s_per_org: 15.0,
             strike_ask_m: 1.5,
             chase_forward: 1.0,
             hunt_give_up_s: 300.0,

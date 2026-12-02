@@ -65,6 +65,7 @@ mod summon_ready_indep;
 mod summon_ready_born_indep;
 mod summon_ready_odds_indep;
 mod decay_glowcap_founding;
+mod eco_c1_units;
 mod flood_tick_whole_indep;
 mod ecs_barrier;
 mod ecs_s8b_busy_world;

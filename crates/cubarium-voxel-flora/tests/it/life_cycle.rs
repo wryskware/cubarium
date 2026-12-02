@@ -201,6 +201,8 @@ fn mineral_is_conserved_across_a_whole_life_cycle() {
     config.umbrellafrond.propagule_rate = 2.0;
     config.bloomcrown.maintenance = 0.4;
     let mut world = strip(8, 1, wet());
+    let u_wood = 0.8 * config.umbrellafrond.wood_max;
+    let b_alive = config.bloomcrown.alive_min;
     let mut flora = Flora::new(config);
 
     // The donor: umbrellafrond, below `wood_max` so it really grows, with `hop` 1 so it
@@ -211,7 +213,7 @@ fn mineral_is_conserved_across_a_whole_life_cycle() {
             x: 2,
             z: 0,
             species: Species::Umbrellafrond,
-            wood: 0.5
+            wood: u_wood
         }
     ));
     // The victim: a bloomcrown at `alive_min`, far outside the donor's reach.
@@ -221,7 +223,7 @@ fn mineral_is_conserved_across_a_whole_life_cycle() {
             x: 6,
             z: 0,
             species: Species::Bloomcrown,
-            wood: 0.02
+            wood: b_alive
         }
     ));
 
@@ -267,7 +269,7 @@ fn mineral_is_conserved_across_a_whole_life_cycle() {
         );
     }
     let donor = v.stand_at(site(2)).expect("the donor");
-    assert!(donor.wood > 0.5, "the donor never grew: {}", donor.wood);
+    assert!(donor.wood > u_wood, "the donor never grew: {} <= {u_wood}", donor.wood);
     let pool = v.ground_at(site(2)).expect("ground").mineral;
     assert!(
         pool < pool0,
@@ -426,10 +428,11 @@ fn a_package_keeps_all_its_mineral_through_construction_respiration() {
     sc.maintenance = 0.0;
     sc.senescence = 0.0;
     sc.hop = 1;
-    sc.propagule_rate = 0.18;
+    sc.propagule_rate = 0.18 * (sc.wood_max / 0.6);
     // F1: bloomcrown's nectar draws on the reserve in daylight; this test books the
     // propagule's draw alone.
     sc.nectar_per_s = 0.0;
+    let donor_wood = (5.0 / 6.0) * sc.wood_max;
     let build = config.bloomcrown.build;
     let n_tissue = config.bloomcrown.n_tissue;
     let rate = config.bloomcrown.propagule_rate;
@@ -442,7 +445,7 @@ fn a_package_keeps_all_its_mineral_through_construction_respiration() {
             x: 1,
             z: 0,
             species: Species::Bloomcrown,
-            wood: 0.5
+            wood: donor_wood
         }
     ));
 
@@ -562,6 +565,8 @@ fn a_starving_stand_gets_mineral_rich_and_a_paying_one_tends_to_n_tissue() {
         config.umbrellafrond.n_tissue, n_tissue,
         "the two species share it this round"
     );
+    let b_wood = config.bloomcrown.wood_max / 6.0;
+    let u_wood = config.umbrellafrond.wood_max / 6.0;
     let mut world = strip(8, 1, wet());
     let mut flora = Flora::new(config);
     assert!(flora.apply(
@@ -570,7 +575,7 @@ fn a_starving_stand_gets_mineral_rich_and_a_paying_one_tends_to_n_tissue() {
             x: 1,
             z: 0,
             species: Species::Bloomcrown,
-            wood: 0.1
+            wood: b_wood
         }
     ));
     assert!(flora.apply(
@@ -579,7 +584,7 @@ fn a_starving_stand_gets_mineral_rich_and_a_paying_one_tends_to_n_tissue() {
             x: 5,
             z: 0,
             species: Species::Umbrellafrond,
-            wood: 0.1
+            wood: u_wood
         }
     ));
 
@@ -1149,11 +1154,15 @@ fn a_contested_gap_is_drawn_by_weight_and_the_losing_bank_stays() {
     let mut config = FloraConfig::default()
         .drop_seeds_checked_each_tick()
         .minimum_seeds();
-    config.bloomcrown.propagule_rate = 3.0;
+    // Equal fixture mass scales so both donors fund packages of equal size over 40 ticks.
+    for sc in [&mut config.bloomcrown, &mut config.umbrellafrond] {
+        sc.wood_max = 0.6;
+        sc.alive_min = 0.02;
+        sc.donor_min = 0.3;
+        sc.propagule_rate = 3.0;
+        sc.reserve_cap = 40.0;
+    }
     config.bloomcrown.hop = 1;
-    config.bloomcrown.reserve_cap = 40.0;
-    config.umbrellafrond.propagule_rate = 3.0;
-    config.umbrellafrond.reserve_cap = 40.0;
     let mut world = strip(5, 1, wet());
     let mut flora = Flora::new(config);
     let contested = site(2);
@@ -1784,7 +1793,7 @@ fn a_descendant_born_and_dead_inside_the_window_is_still_a_birth() {
     let mut config = FloraConfig::default()
         .drop_seeds_checked_each_tick()
         .minimum_seeds();
-    config.bloomcrown.propagule_rate = 3.0;
+    config.bloomcrown.propagule_rate = 3.0 * (config.bloomcrown.wood_max / 0.6);
     config.bloomcrown.hop = 1;
     config.bloomcrown.assimilation = 0.0;
     config.bloomcrown.maintenance = 0.4;
@@ -1804,7 +1813,7 @@ fn a_descendant_born_and_dead_inside_the_window_is_still_a_birth() {
             x: 0,
             z: 0,
             species: Species::Bloomcrown,
-            wood: 0.6
+            wood: sc.wood_max
         }
     ));
     let founder_id = flora.view().stand_at(site(0)).expect("planted").id;
@@ -2478,6 +2487,7 @@ fn income_is_multiplied_by_one_minus_the_stress_this_tick() {
     let mut calm_config = stressed_config.clone();
     calm_config.bloomcrown.stress_rate_per_s = 0.0;
 
+    let wood = stressed_config.bloomcrown.wood_max / 6.0;
     let mut a_world = box_world(18);
     let mut b_world = box_world(18);
     let mut a = Flora::new(stressed_config);
@@ -2489,7 +2499,7 @@ fn income_is_multiplied_by_one_minus_the_stress_this_tick() {
                 x: 2,
                 z: 1,
                 species: Species::Bloomcrown,
-                wood: 0.1
+                wood
             }
         ));
     }

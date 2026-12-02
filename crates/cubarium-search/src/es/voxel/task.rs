@@ -942,7 +942,7 @@ mod tests {
     /// initial one at half the successor. A stripped crown is Stage A's only.
     #[test]
     fn every_frozen_layout_lays_its_kinds_at_the_arenas_stock() {
-        use cubarium_voxel_sim::{BROWSER_FOLIAGE_PER_STAND, PatchKind};
+        use cubarium_voxel_sim::{BROWSER_FOLIAGE_PER_STAND, LITTER_PER_TILE, PatchKind};
 
         for founder in crate::es::voxel::TRAINED_LINEAGES {
             for seed in TRAINING_LAYOUT_SEEDS
@@ -966,7 +966,7 @@ mod tests {
                     let want = match (founder, kind) {
                         (_, PatchKind::Stripped) => 0.0,
                         (Founder::Browser, _) => BROWSER_FOLIAGE_PER_STAND,
-                        (Founder::Blind, _) => 0.2,
+                        (Founder::Blind, _) => LITTER_PER_TILE,
                         (_, _) => unreachable!("no arena for this lineage"),
                     };
                     assert!(
