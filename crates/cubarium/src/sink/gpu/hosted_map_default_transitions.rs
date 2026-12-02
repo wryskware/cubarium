@@ -156,14 +156,26 @@ fn paused_default_resize_and_double_switch_match_fresh_pictures() {
 
 #[test]
 fn loaded_world_and_editor_map_keep_the_viewers_choice() {
+    use cubarium_session::store::{META_FILE, load_save, save_whole};
     let _queues = preview_queues();
     let root = crate::manifest_dir().join("..");
-    let (_, editor) = cubarium_voxel::map::load_map(root.join("cubarium-session/tests/data/map-9187b737")).unwrap();
+    let editor_path = root.join("cubarium-session/tests/data/map-9187b737");
+    let (_, editor) = cubarium_voxel::map::load_map(&editor_path).unwrap();
     let old = std::fs::read(root.join("cubarium-voxel/src/testdata/world-schema29.voxel")).unwrap();
     let saved = World::load(&cubarium_voxel::savefile::decompress(&old).unwrap()).unwrap();
+    // Use the actual old terrain bytes and matching slot metadata. Empty,
+    // current-format entity layers keep the pictured geometry fully specified.
+    let slot = std::env::temp_dir().join(format!("sun-schema29-{}", std::process::id()));
+    std::fs::create_dir(&slot).unwrap();
+    let (flora, fauna) = bare();
+    let mut meta = save_whole(&slot, &saved, &flora, &fauna).unwrap();
+    meta.schema.world = 29;
+    std::fs::write(slot.join(format!("world-{}.voxel", saved.tick())), old).unwrap();
+    std::fs::write(slot.join(META_FILE), serde_json::to_vec(&meta).unwrap()).unwrap();
     let (first, moved, torus) = (wall(Topology::Ring, 4), wall(Topology::Ring, 8), wall(Topology::Torus, 6));
     let hosts = [paused(), paused()];
-    for (i, world) in [&first, &moved, &torus, &saved, &editor].into_iter().enumerate() {
+    for (case, world) in [("first", &first), ("moved wall", &moved), ("torus", &torus),
+        ("old save", &saved), ("editor map", &editor)] {
         let map = fresh(world, Map, SIZE);
         let traced = fresh(world, Traced, SIZE);
         for (h, before, after, expected, next) in [
@@ -171,15 +183,20 @@ fn loaded_world_and_editor_map_keep_the_viewers_choice() {
             (&hosts[1], Traced, Map, &traced, &map),
         ] {
             h.set_sun_shadows(before);
-            let mut state = install(h, world);
+            let mut state = match case {
+                "old save" => install(h, &load_save(&slot).unwrap().world),
+                "editor map" => install(h, &cubarium_voxel::map::load_map(&editor_path).unwrap().1),
+                _ => install(h, world),
+            };
             let shown = picture(h, &mut state, before, SIZE);
-            compare(&shown, expected, &format!("load {i} under {before:?}"));
+            compare(&shown, expected, &format!("load {case} under {before:?}"));
             h.set_sun_shadows(after);
             let switched = picture(h, &mut state, after, SIZE);
-            compare(&switched, next, &format!("switch after load {i}"));
+            compare(&switched, next, &format!("switch after load {case}"));
             *h.shared.sink.lock().unwrap() = Some(state);
         }
     }
+    std::fs::remove_dir_all(slot).unwrap();
 }
 
 #[cfg(feature = "rtx")]
