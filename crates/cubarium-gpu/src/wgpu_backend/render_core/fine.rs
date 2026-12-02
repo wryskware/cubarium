@@ -193,6 +193,7 @@ struct ModelGpu {
     /// Per level: its first face in the pass's face buffer, its face count, and its first skin
     /// record in the skin buffer (-1: not skinned).
     levels: Vec<(u32, u32, i32)>,
+    bounds: Vec<super::vine_bounds::ModelBounds>,
     palette: u32,
 }
 
@@ -447,7 +448,10 @@ fn upload(gpu: &Gpu, scene_models: &[Model]) -> Result<Uploaded> {
             faces.extend_from_slice(&l.faces);
             skin.extend_from_slice(&l.skin);
         }
-        models.push(ModelGpu { levels, palette: palette.len() as u32 });
+        let bounds = if super::super::mesh_core::geometry_vine_bounds() {
+            m.levels.iter().map(super::vine_bounds::ModelBounds::fine).collect()
+        } else { Vec::new() };
+        models.push(ModelGpu { levels, bounds, palette: palette.len() as u32 });
         palette.extend(m.palette.iter().map(|c| {
             let e = c.emit.unwrap_or([0.0; 3]);
             [c.base[0], c.base[1], c.base[2], if c.emit.is_some() { 1.0 } else { 0.0 }, e[0], e[1], e[2], 0.0]
@@ -779,7 +783,8 @@ impl FinePass {
     /// `life_tips`: RF-LIFE's per-slot tips (`LifeDraw::slots`, its first plane) when the plant
     /// pass draws the GPU expansion; a [`FinePlace::Plant`]'s plant is then its stand's slot,
     /// and its plant-pass cells are not left out (the expansion has no per-plant filter).
-    pub(super) fn prepare(&mut self, gpu: &Gpu, renderer: &VoxelRenderer, view: &CoreView, size: (u32, u32), life_tips: Option<&wgpu::Buffer>, raster: Option<&super::life::raster_sun::Frame>) -> Result<FineFrame> {
+    pub(super) fn prepare(&mut self, gpu: &Gpu, renderer: &VoxelRenderer, view: &CoreView, size: (u32, u32), life_tips: Option<&wgpu::Buffer>, raster: Option<&super::life::raster_sun::Frame>,
+        mut tiles: Option<&mut super::layer_b::FigureTiles>) -> Result<FineFrame> {
         let prepare_at = std::time::Instant::now();
         let mut cpu = FineCpu::default();
         let (frame, _, plant_pass) = renderer.life_inputs();
@@ -824,7 +829,7 @@ impl FinePass {
         self.appeared.retain(|k, _| keys.contains(k));
         let forgot = std::mem::take(&mut self.forgot);
         let mut b_spheres: Vec<([f32; 3], f32)> = Vec::new();
-        let project_vine_bounds = super::super::mesh_core::masked_vines();
+        let project_vine_bounds = super::super::mesh_core::masked_vines() && !super::super::mesh_core::geometry_vine_bounds();
         let mut a_sphere_ends = Vec::new();
         let mut a_spheres: Vec<([f32; 3], f32)> = Vec::new();
         // MODELS-SHADOW: the sun, and each casting layer's entry (one lap: the map's window
@@ -1107,7 +1112,7 @@ impl FinePass {
                     let place = crate::fine_live::Place { pos: [pos[0] + shift0, pos[1], pos[2] + shift_z], axes };
                     for &(m, level, layer_b, st) in &layers {
                         if st == FineStyle::Live {
-                            if lp.job(batch, first, &place, self.scene.models[m].levels[level as usize].size, layer_b, mask, local as u32) && !layer_b {
+                            if lp.job(batch, first, &place, self.scene.models[m].levels[level as usize].size, layer_b, mask, local as u32) {
                                 // The lattice bounds every face LIVE can emit, after posing
                                 // and rounding. Its origin already includes the base lap.
                                 let job = batch.jobs.last().unwrap();
@@ -1116,8 +1121,17 @@ impl FinePass {
                                 let r = half.iter().map(|v| v * v).sum::<f32>().sqrt();
                                 for &(i, _, _) in in_laps.iter().filter(|l| l.0 < 31) {
                                     let (dx, dz) = lap_shifts[i];
-                                    a_spheres.push(([c[0] + dx, c[1], c[2] + dz], r));
-                                    if project_vine_bounds { a_sphere_ends.push(a_spheres.len()); }
+                                    let centre = [c[0] + dx, c[1], c[2] + dz];
+                                    if let Some(mask) = tiles.as_deref_mut() {
+                                        let mut cover = super::layer_b::Cover::new(size);
+                                        cover.box_bounds(view, [0,1,2].map(|k| centre[k] - half[k]),
+                                            [0,1,2].map(|k| centre[k] + half[k]));
+                                        mask.add(cover.need());
+                                    }
+                                    if !layer_b {
+                                        a_spheres.push((centre, r));
+                                        if project_vine_bounds { a_sphere_ends.push(a_spheres.len()); }
+                                    }
                                 }
                             }
                         }
@@ -1174,6 +1188,18 @@ impl FinePass {
                     cast_any = true;
                 }
                 casters += u32::from(cast_any);
+            }
+            if let Some(mask) = tiles.as_deref_mut() {
+                if sway[2] > 0.5 {
+                    mask.add(super::layer_b::Need::Full);
+                } else {
+                    for &(m, level, _, _) in layers.iter().filter(|l| l.3 == FineStyle::Skin) {
+                        let shape = self.models[m].bounds[level as usize].project(view, axes, bones.get(bone_base as usize..), 0.0);
+                        for &(_, dx, dz) in &in_laps {
+                            mask.add(shape.screen(view, size, [pos[0] + dx, pos[1], pos[2] + dz]));
+                        }
+                    }
+                }
             }
             for (_, dx, dz) in in_laps {
                 for &(m, level, layer_b, _) in layers.iter().filter(|l| l.3 == FineStyle::Skin) {

@@ -28,7 +28,7 @@ Compare `one_sample_map_merged` (walk at every vine), `_no_vine_depth` (omit the
 `_figure_walk` (walk in the raster fragments), `_masked_inline` (projected figure bounds),
 `_masked_compact` (compact those queries into the one-sample extra pass),
 `_feedback` (reproject requested tiles and resolve misses in the figure raster), and
-`one_sample_map` (compact queries under this frame's animal bounds).
+`one_sample_map` (compact queries under the posed cells and fine faces drawn this frame).
 `_fixed_bias` and `_no_footprint` each change one feature of the merged arm.
 `taa_quality_map` measures the default at two-thirds scale.
 

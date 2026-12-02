@@ -1641,11 +1641,11 @@ impl Life {
 
     pub(super) fn plan_figures(&self, renderer: &VoxelRenderer, view: &CoreView, size: (u32, u32),
         tiles: Option<&mut super::layer_b::FigureTiles>) -> FigureLayers {
-        let (frame, _, _) = renderer.life_inputs();
+        let (frame, models, _) = renderer.life_inputs();
         let packed = figures::pack_core(frame, self.s);
         let laps = life_laps(view, self.world_size, self.wrap_z, 48.0);
         let fine = self.fine.as_ref().filter(|f| f.draws_any());
-        let needs = self.layer_needs(view, size, frame, &packed, fine, &laps, tiles);
+        let needs = self.layer_needs(view, size, frame, &packed, fine, &laps, tiles, models.model_cells());
         FigureLayers { packed, laps, needs }
     }
 
@@ -1660,6 +1660,7 @@ impl Life {
         fine: Option<&super::fine::FineFrame>,
         laps: &[(i32, i32)],
         mut tiles: Option<&mut super::layer_b::FigureTiles>,
+        models: &[figures::FigureVoxel],
     ) -> [super::layer_b::Need; 2] {
         let mut covers = [super::layer_b::Cover::new(size), super::layer_b::Cover::new(size)];
         for (cover, full) in covers.iter_mut().zip([self.full_layer_a, self.full_layer_b]) {
@@ -1667,7 +1668,9 @@ impl Life {
                 cover.full();
             }
         }
-        for (tile, _, count, fig, is_b) in packed.core_draws() {
+        let tight = tiles.is_some() && super::super::mesh_core::geometry_vine_bounds();
+        let mut model_bounds = std::collections::HashMap::new();
+        for (tile, first, count, fig, is_b) in packed.core_draws() {
             let index = packed.core_frame_index(fig);
             if count == 0 || fine.is_some_and(|f| f.hides(index)) {
                 continue;
@@ -1678,8 +1681,20 @@ impl Life {
                 if let Some(t) = tiles.as_deref_mut() { t.add(super::layer_b::Need::Full); }
                 continue;
             };
+            let projected = tight.then(|| {
+                let shape = model_bounds.entry((first, count)).or_insert_with(|| {
+                    let cells = models.get(first as usize..(first + count) as usize)?;
+                    Some(super::vine_bounds::ModelBounds::coarse(cells))
+                });
+                let settle = (t.pose[0].abs() + t.pose[1].abs()).max(t.pose[2].abs() + t.pose[3].abs());
+                shape.as_ref().map_or(super::vine_bounds::ProjectedBox::Full, |s|
+                    s.project(view, t.axes, packed.core_tile_bones(tile), settle))
+            });
             for (_, _, base) in self.tile_laps(view, laps, packed.reach.get(tile as usize).copied()) {
-                super::layer_b::tile_spheres(&t, &frame.bones, base, |c, r| cover.figure_sphere(view, c, r, tiles.as_deref_mut()));
+                if let (Some(shape), Some(mask)) = (&projected, tiles.as_deref_mut()) {
+                    mask.add(shape.screen(view, size, base));
+                }
+                super::layer_b::tile_spheres(&t, &frame.bones, base, |c, r| cover.figure_sphere(view, c, r, tiles.as_deref_mut().filter(|_| !tight)));
             }
         }
         if let Some(f) = fine {
@@ -1688,7 +1703,7 @@ impl Life {
                     cover.sphere(view, c, r + if b { FIGURE_CULL_MARGIN } else { 0.0 });
                 }
             }
-            if let Some(tiles) = tiles {
+            if let Some(tiles) = tiles.filter(|_| !tight) {
                 // During a fine LOD/style transition B may carry another rig or
                 // LIVE lattice. Its allocation can exceed its planned rectangle.
                 if f.has_b() {

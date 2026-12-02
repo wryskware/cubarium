@@ -102,10 +102,25 @@ impl Cover {
     /// stretch the union toward it: a wrap copy just past an edge, or one beside the eye,
     /// would otherwise widen the rect across the screen (or to all of it) to reach it.
     pub(super) fn sphere(&mut self, view: &CoreView, c: [f32; 3], r: f32) {
-        if self.full {
+        self.box_bounds(view, c.map(|v| v - r), c.map(|v| v + r));
+    }
+
+    pub(super) fn box_bounds(&mut self, view: &CoreView, lo: [f32; 3], hi: [f32; 3]) {
+        if self.full { return; }
+        if !lo.into_iter().chain(hi).all(f32::is_finite) {
+            self.full = true;
             return;
         }
-        if !(r.is_finite() && c.iter().all(|v| v.is_finite())) {
+        let corners: [[f32; 4]; 8] = std::array::from_fn(|i| {
+            let p = [0, 1, 2].map(|k| if i & (1 << k) == 0 { lo[k] } else { hi[k] });
+            transform(&view.view_proj, p, 1.0)
+        });
+        self.clip_box(corners);
+    }
+
+    pub(super) fn clip_box(&mut self, corners: [[f32; 4]; 8]) {
+        if self.full { return; }
+        if !corners.iter().flatten().all(|v| v.is_finite()) {
             self.full = true;
             return;
         }
@@ -113,10 +128,6 @@ impl Cover {
         // Clip-space half-spaces, valid behind the eye too: x and y within the screen plus
         // the pad (in NDC), and in front of the eye (no clip z in 0..=w has w <= 0).
         let (kx, ky) = (1.0 + 2.0 * PAD_PX / w, 1.0 + 2.0 * PAD_PX / h);
-        let corners: [[f32; 4]; 8] = std::array::from_fn(|i| {
-            let p = [0, 1, 2].map(|k| c[k] + if i & (1 << k) == 0 { -r } else { r });
-            transform(&view.view_proj, p, 1.0)
-        });
         let outside = |q: &[f32; 4]| {
             u32::from(q[0] < -kx * q[3])
                 | u32::from(q[0] > kx * q[3]) << 1

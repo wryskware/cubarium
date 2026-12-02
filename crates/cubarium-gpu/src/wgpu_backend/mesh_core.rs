@@ -1299,6 +1299,8 @@ fn shade_cost() -> &'static str {
     MODE.get_or_init(|| std::env::var("CUBARIUM_SHADE_COST").unwrap_or_default())
 }
 
+pub(super) fn geometry_vine_bounds() -> bool { shade_cost().is_empty() }
+
 pub(super) fn masked_vines() -> bool {
     matches!(shade_cost(), "" | "masked_compact" | "masked_inline")
 }

@@ -208,7 +208,7 @@ struct MsCount {
     pad0: u32,
     pad1: u32,
     pad2: u32,
-    n: array<atomic<u32>, 28>,
+    n: array<atomic<u32>, 30>,
 }
 @group(2) @binding(14) var<storage, read_write> msCount: MsCount;
 const MS_N_MAIN = 0u;           // shade: pixels whose main texel was shaded
@@ -241,6 +241,8 @@ const MS_N_WALK_READS = 24u;
 const MS_N_MAP_READS = 25u;
 const MS_N_SUN_STEPS = 26u;
 const MS_N_VINE_WALKS = 27u;
+const MS_N_VINE_LIST_LENGTH = 28u;
+const MS_N_VINE_DISPATCHES = 29u;
 
 fn msTally(i: u32, k: u32) {
     if (msCount.on != 0u && k != 0u) { atomicAdd(&msCount.n[i], k); }
@@ -1037,6 +1039,10 @@ fn extra(@builtin(global_invocation_id) gid: vec3<u32>) {
     let li = msListIndex(gid);
     if (li >= refineList.args.w) { return; }
     if (MS_COMPACT_VINES) {
+        if (RC_COUNT_SHADE_READS && li == 0u) {
+            msTally(MS_N_VINE_LIST_LENGTH, refineList.args.w);
+            msTally(MS_N_VINE_DISPATCHES, 1u);
+        }
         let pixel = refineList.px[2u * li];
         let width = rcSize().x;
         let p = vec2<i32>(vec2(pixel % width, pixel / width));

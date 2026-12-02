@@ -41,6 +41,7 @@ pub mod fine_live;
 pub mod fine_sun;
 pub mod life;
 mod layer_b;
+mod vine_bounds;
 pub mod particles;
 pub mod plant_cull;
 pub mod plant_why;
@@ -615,6 +616,9 @@ pub struct WorkCounts {
     /// walk steps, brick/voxel texture loads, packed map height reads and sun march steps.
     pub vine_pixels: u32,
     pub vine_walks: u32,
+    /// Indirect list length and nonempty blocker dispatches in the detailed study.
+    pub vine_compacted_pixels: u32,
+    pub vine_dispatches: u32,
     pub vine_steps: u32,
     pub vine_walk_reads: u32,
     pub terrain_map_reads: u32,
@@ -2401,6 +2405,8 @@ impl RenderCore {
             one_light_mixed: m[21],
             vine_pixels: m[22],
             vine_walks: m[27],
+            vine_compacted_pixels: m[28],
+            vine_dispatches: m[29],
             vine_steps: m[23],
             vine_walk_reads: m[24],
             terrain_map_reads: m[25],
@@ -3151,10 +3157,13 @@ impl RenderCore {
         } else if let Some(c) = &mut self.shadow_cache {
             c.pause();
         }
+        let mut tiles = (mesh_samples == Some(1) && super::mesh_core::masked_vines())
+            .then(|| layer_b::FigureTiles::new(size));
         let mut window = raster.as_ref().and_then(|r| r.window);
         if look.life && let Some(f) = &mut self.fine {
             let life_tips = self.life.life_draw.as_ref().filter(|_| self.life.feeds_life()).map(|ld| &ld.slots);
-            let frame = f.prepare(gpu, renderer, view, size, life_tips, raster.as_ref())?;
+            let frame = f.prepare(gpu, renderer, view, size, life_tips, raster.as_ref(),
+                tiles.as_mut().filter(|_| super::mesh_core::geometry_vine_bounds()))?;
             window = frame.sun_window().or(window);
             self.life.fine = Some(frame);
         }
@@ -3184,8 +3193,6 @@ impl RenderCore {
         if window.is_some() { self.fine_sun.record_copy(encoder); }
         stamp(encoder, 26);
         let t = self.targets.as_ref().unwrap();
-        let mut tiles = (mesh_samples == Some(1) && super::mesh_core::masked_vines())
-            .then(|| layer_b::FigureTiles::new(size));
         let figure_layers = look.life.then(|| self.life.plan_figures(renderer, view, size, tiles.as_mut()));
         let eff_cap = self.effective_shade_cap(size.1);
         if let (Some(samples), Some(mesh)) = (mesh_samples, self.mesh.as_mut()) {
