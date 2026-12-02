@@ -104,6 +104,9 @@ const TIP_HELPERS: &[(&str, &str, Option<&str>)] = &[
 /// tip arm when its assembled module names them.
 const TIP_GLOBALS: &[(&str, &str)] = &[
     ("RC_FINE_SHIFT", shader!("rcore")),
+    ("RC_MAP_READS", shader!("rcore")),
+    ("RC_WALK_READS", shader!("rcore")),
+    ("RC_SUN_STEPS", shader!("rcore")),
     // SHADOW-MAP (2026-12-01): rcRasterSun takes the plant's rest centre for sway.
     ("RC_PLANT_CENTRE", shader!("rcore")),
     // SHADOW-MAP (2026-12-01): rcRasterSun takes the drawn plant's centre and scale.
@@ -117,6 +120,8 @@ const TIP_GLOBALS: &[(&str, &str)] = &[
 const TIP_CONSTANTS: &[(&str, &str, &str)] = &[
     // VINE-CELLS (2026-12-01): rcVineMark distinguishes feed instances from stamped cells.
     ("FEED_LIFE", "override FEED_LIFE:", shader!("world")),
+    ("RC_COUNT_SHADE_READS", "const RC_COUNT_SHADE_READS ", shader!("rcore")),
+    ("RC_FIXED_FILTER_BIAS", "const RC_FIXED_FILTER_BIAS ", shader!("rcore")),
     // VINE-CELLS (2026-12-01): stylePigment uses the render core's pass selector.
     ("PLANT_PASS", "const PLANT_PASS ", shader!("rcore")),
 ];

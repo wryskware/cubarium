@@ -148,6 +148,12 @@ FIGURE_WHY = ("no_draw", "no_coarse", "no_fine", "tiny", "no_sun", "sun_dormant"
               "flat_frag", "half", "vertex_twice", "split_draws", "still_uploads", "near_only")
 ARM_ENV.update({f"fw_{probe}": {"CUBARIUM_FIGURE_WHY": probe} for probe in FIGURE_WHY})
 ARMS.update({arm: ({}, DEFAULT_FLAGS, 60) for arm in ARM_ENV})
+# Each intervention starts at the merged one-sample shader. The fixed bias keeps the
+# four taps and the current map contents. Only terrain shade uses these study switches.
+for probe in ("merged", "no_vine_depth", "fixed_bias", "no_footprint"):
+    arm = f"one_sample_map_{probe}"
+    ARMS[arm] = ARMS["one_sample_map"]
+    ARM_ENV[arm] = {"CUBARIUM_SHADE_COST": probe}
 ARMS["pw_3x"] = ({"plants": ("supersample = 3",)}, DEFAULT_FLAGS, 60)
 ARMS["figure_cube"] = ({}, (*DEFAULT_FLAGS, "--figure-sun", "per-cube"), 60)
 

@@ -1268,7 +1268,22 @@ pub(crate) fn shade_sources() -> Result<[String; 2]> {
 /// The shade source for a one-sample visibility image (a plain texture), the terrain's and the
 /// water's.
 pub(crate) fn one_sample(ms_source: &str) -> String {
-    ms_source
+    let probe = std::env::var("CUBARIUM_SHADE_COST").unwrap_or_default();
+    let switch = match probe.as_str() {
+        "" | "merged" => None,
+        "no_vine_depth" => Some("MS_SKIP_VINE_DEPTH"),
+        "fixed_bias" => Some("RC_FIXED_FILTER_BIAS"),
+        "no_footprint" => Some("MS_SKIP_FOOTPRINT"),
+        _ => panic!("unknown CUBARIUM_SHADE_COST {probe:?}"),
+    };
+    let mut source = ms_source.to_owned();
+    if let Some(name) = switch {
+        source = source.replace(&format!("const {name} = false;"), &format!("const {name} = true;"));
+    }
+    if std::env::var("CUBARIUM_SHADE_READS").as_deref() == Ok("1") {
+        source = source.replace("const RC_COUNT_SHADE_READS = false;", "const RC_COUNT_SHADE_READS = true;");
+    }
+    source
         .replace("texture_multisampled_2d<u32>", "texture_2d<u32>")
         .replace("i32(textureNumSamples(visTex))", "1")
         .replace("i32(textureNumSamples(waterVis))", "1")

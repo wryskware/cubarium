@@ -99,6 +99,8 @@ fn msShade(h: MsHit, v: vec4<u32>, f: RcFace, d: vec3<f32>) -> Shade {
 }
 
 const MS_MAX = 8;
+const MS_SKIP_VINE_DEPTH = false;
+const MS_SKIP_FOOTPRINT = false;
 
 // FAR-512: the extra pass split in three (`mesh_core::MeshCore::set_split_extra`): `extraPlan`
 // lists, per listed pixel, the texels its loop below would shade within the cap (the same
@@ -208,6 +210,12 @@ const MS_N_ONE_LIGHT = 19u;     // multi-texel pixels resolved without listing
 const MS_N_LISTED_TEXELS = 18u; // distinct non-sky texels in the pixels shade actually lists
 const MS_N_BLEND = 20u;         // blend pixels listed with a shared light beside them (`shadeOne`)
 const MS_N_MIXED = 21u;         // ONE-LIGHT-4: pixels the shadow-edge exchange changed (`shadeMix`)
+
+const MS_N_VINES = 22u;
+const MS_N_VINE_STEPS = 23u;
+const MS_N_WALK_READS = 24u;
+const MS_N_MAP_READS = 25u;
+const MS_N_SUN_STEPS = 26u;
 
 fn msTally(i: u32, k: u32) {
     if (msCount.on != 0u && k != 0u) { atomicAdd(&msCount.n[i], k); }
@@ -568,7 +576,8 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
     var sum = vec3(0.0);
     var stamped = false;
     RC_EMIT = vec3(0.0);
-    let footprint = msFootprint(&g);
+    var footprint = 0.0;
+    if (!MS_SKIP_FOOTPRINT) { footprint = msFootprint(&g); }
     let weight = smoothstep(0.0, 1.0, footprint);
     let relax = weight == 1.0;
     // ONE-LIGHT-4: a blend pixel whose samples met one texel is that texel's exact light,
@@ -582,7 +591,11 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
         let v = at(h.c.x, h.c.y, h.c.z);
         // A vine cell never hides a figure: what figures test against is the first blocker
         // beyond it, at relaxed (one-light) pixels too.
-        figureDepth = rcFigureDepth(vec2<f32>(p) + 0.5, h.kind, v);
+        if (!MS_SKIP_VINE_DEPTH) { figureDepth = rcFigureDepth(vec2<f32>(p) + 0.5, h.kind, v); }
+        if (msCount.on != 0u && h.kind == KIND_STAMPED && rcVineMark(v)) {
+            msTally(MS_N_VINES, 1u);
+            msTally(MS_N_VINE_STEPS, RC_STEPS);
+        }
         stamped = h.kind != KIND_TERRAIN;
         key = g.keys[g.best];
         if (!relax) {
@@ -621,6 +634,9 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
         msTally(MS_N_ONE_LIGHT, select(0u, 1u, g.known > 1 && weight == 1.0));
         msTally(MS_N_LISTED_TEXELS, select(0u, u32(g.known), listed || band));
         msTally(MS_N_SHADE_SUNS, RC_SUNS);
+        msTally(MS_N_WALK_READS, RC_WALK_READS);
+        msTally(MS_N_MAP_READS, RC_MAP_READS);
+        msTally(MS_N_SUN_STEPS, RC_SUN_STEPS);
     }
     if (listed && !band) { msListPixel(p, pixel, g.n, word, vec4(0.0)); }
 }

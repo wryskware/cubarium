@@ -194,8 +194,16 @@ fn rcHidden(c: vec3<i32>) -> bool {
 var<private> RC_FINE_SHIFT: vec3<f32>;
 
 // A texel's height in the fine sun map, voxels.
+// Detailed counts are specialised away except in a requested mesh shade study.
+const RC_COUNT_SHADE_READS = false;
+const RC_FIXED_FILTER_BIAS = false;
+var<private> RC_MAP_READS: u32;
+var<private> RC_WALK_READS: u32;
+var<private> RC_SUN_STEPS: u32;
+
 fn rxHeight(t: vec2<i32>, mw: i32) -> f32 {
     let i = u32(t.y * mw + t.x);
+    if (RC_COUNT_SHADE_READS) { RC_MAP_READS++; }
     let w = rcExtra[rcExtra[3] + i / 2u];
     let v = select(w & 0xFFFFu, w >> 16u, (i & 1u) == 1u);
     return f32(v) / 65535.0 * rxF(20);
@@ -220,6 +228,7 @@ fn rxFaceNormal(p: vec3<f32>, cell: vec3<i32>) -> vec3<f32> {
 // rises toward that texel (exact for the face's plane, so a face never shades itself and a
 // floor keeps its contact), or `fixed` where the face is not known.
 fn rxLift(n: vec3<f32>, dq: vec2<f32>, fixed: f32) -> f32 {
+    if (RC_FIXED_FILTER_BIAS) { return fixed; }
     let ns = n.x * rxF(12) + n.y + n.z * rxF(13);
     var lift = fixed;
     if (ns > 1e-3) { lift = rxF(19) + max(0.0, -(n.x * dq.x + n.z * dq.y) / ns); }
@@ -463,12 +472,14 @@ fn rcFirst(o: vec3<f32>, d: vec3<f32>, rcp: vec3<f32>, st: vec3<i32>, start: Cur
             if (any(b1 != known)) {
                 // A 16^3 brick holding water is walked in 4^3 bricks, so the water a ray
                 // passes is known to a 4^3 brick (RC_SEEN, for the water passes).
+                if (RC_COUNT_SHADE_READS) { RC_WALK_READS++; }
                 let k2 = textureLoad(brick2, rcB2(c), 0).r;
                 if ((k2 & (mask | select(0u, BIT_WATER, WATER_ON))) == 0u) {
                     cur = rcSkip(o, d, rcp, st, c, 16);
                     tMax = rcBounds(o, d, rcp, st, cur.c);
                     continue;
                 }
+                if (RC_COUNT_SHADE_READS) { RC_WALK_READS++; }
                 let k1 = textureLoad(brick1, b1, 0).r;
                 RC_SEEN |= k1;
                 if ((k1 & mask) == 0u) {
@@ -479,6 +490,7 @@ fn rcFirst(o: vec3<f32>, d: vec3<f32>, rcp: vec3<f32>, st: vec3<i32>, start: Cur
                 known = b1;
             }
         }
+        if (RC_COUNT_SHADE_READS) { RC_WALK_READS++; }
         let v = at(c.x, c.y, c.z);
         // MODELS-SHADOW: a hidden cell (a building model stands there) is walked past.
         let solid = solidV(v);
@@ -532,6 +544,7 @@ fn rcSun(p: vec3<f32>, cell: vec3<i32>) -> f32 {
     for (var i = 0; i < MAX_STEPS; i++) {
         let c = cur.c;
         if (c.y >= TOP || offZ(c.z) || cur.t > tCap) { break; }
+        if (RC_COUNT_SHADE_READS) { RC_SUN_STEPS++; }
         if (c.y < 0) { through = 0.0; break; }
         if (SKIP) {
             let b1 = rcB1(c);
