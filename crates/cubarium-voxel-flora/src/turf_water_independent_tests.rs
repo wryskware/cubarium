@@ -1,6 +1,6 @@
-use cubarium_voxel::{Command as WorldCommand, Config, DT, Material, Site, Topology, World};
+use cubarium_voxel::{Command as WorldCommand, Config, DT, Material, Topology, World};
 
-use super::{Command, Flora, FloraConfig, Species, SpeciesConfig};
+use super::{Command, Flora, FloraConfig, Site, Species, SpeciesConfig};
 
 const TREE: Species = Species::Bloomcrown;
 const OTHER: Species = Species::Lanternberry;
@@ -140,6 +140,24 @@ fn one_square_metre_closes_on_one_four_or_sixteen_columns() {
 }
 
 #[test]
+fn three_overlapping_closed_stands_pay_once_for_the_same_square_metre() {
+    let mut world = plot(4, 4, 0.25, Topology::Ring, 1.0, true);
+    let mut fc = config();
+    fc.bloomcrown.crown_radius_m = [2.0; 2];
+    let mut flora = Flora::new(fc);
+    for x in 0..3 {
+        // Every crown covers all sixteen columns. Each has twice the leaf area for closure.
+        plant(&mut flora, &world, x, 1, TREE, 2.0);
+    }
+    let before = world.pore_m3();
+    flora.step(&mut world);
+    for x in 0..3 {
+        near(stand_receipt(&flora, x, 1), PULSE / 3.0, "one third of the same ground");
+    }
+    near(before - world.pore_m3(), PULSE, "closed ground pays once");
+}
+
+#[test]
 fn small_canopies_pay_for_leaves_up_to_exact_closure() {
     for leaf_m2 in [0.0_f64, 1.0 / 128.0, 0.5, 1.0, 2.0] {
         let mut world = plot(1, 1, 1.0, Topology::Ring, 1.0, true);
@@ -188,16 +206,20 @@ fn closed_crown_shares_with_turf_across_ring_and_torus_seams() {
         fc.groundcover_field = true;
         // Radius 1.5 includes the four diagonals: these crowns each cover nine columns.
         fc.bloomcrown.crown_radius_m = [1.5; 2];
+        fc.springturf.transpiration_m_per_s = RATE / 2.0;
         let mut flora = Flora::new(fc);
         plant(&mut flora, &world, 0, tree_z, TREE, 9.0);
         seed(&mut flora, &world, 3, turf_z, TURF);
         let before = world.pore_m3();
         flora.step(&mut world);
         // The only shared column is diagonally across the seam. The closed tree's
-        // 1 m² and the turf stock's 0.5 m² split that m² 2:1.
-        near(stand_receipt(&flora, 0, tree_z), (8.0 + 2.0 / 3.0) * PULSE, "tree share");
-        near(stock_receipt(&flora, 3, turf_z), PULSE / 3.0, "turf share");
-        near(before - world.pore_m3(), 9.0 * PULSE, "joint loss under the crown");
+        // 1 m² and the turf stock's 0.5 m² split that m² 2:1. The turf's half-rate
+        // then applies to its third, independently of the cover split.
+        let tree = (8.0 + 2.0 / 3.0) * PULSE;
+        let turf = PULSE / 6.0;
+        near(stand_receipt(&flora, 0, tree_z), tree, "tree share");
+        near(stock_receipt(&flora, 3, turf_z), turf, "half-rate turf share");
+        near(before - world.pore_m3(), tree + turf, "joint loss under the crown");
     }
 }
 
@@ -344,8 +366,7 @@ fn crossing_a_slice_boundary_preserves_each_crowns_share() {
 
 #[test]
 fn a_vine_drinks_its_configured_volume_per_full_face() {
-    use cubarium_voxel::{Face, FaceDir};
-    use super::VineSeed;
+    use super::{Face, FaceDir, VineSeed};
 
     for (voxel_m, faces) in [(1.0, 1), (0.5, 3)] {
         for seep_drinker in [false, true] {
