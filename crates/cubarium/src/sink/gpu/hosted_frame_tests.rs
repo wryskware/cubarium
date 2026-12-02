@@ -40,6 +40,10 @@ mod rb3_gpu;
 #[path = "hosted_count_tests.rs"]
 mod count;
 
+/// TAA-TESTS: the image filter's config switch reaches the free camera.
+#[path = "hosted_taa_independent_tests.rs"]
+mod taa_independent;
+
 fn bare() -> (Flora, Fauna) {
     (Flora::new(FloraConfig::default()), Fauna::new(FaunaConfig::default()))
 }
