@@ -405,3 +405,16 @@ fn the_ground_wraps_in_z_on_a_torus_and_ends_at_a_rings_walls() {
     assert_eq!(torus.ground(2 - 6, 3 - 8), torus.ground(2, 3), "whole laps either way");
     assert_eq!(torus.wraps(), free_cam::Wraps { x: 6, z: 4 });
 }
+
+#[test]
+fn free_camera_wheel_ground_ends_at_the_strip_and_respects_the_slice() {
+    // On the next z lap the same column contains cells at y=1 and y=6.
+    let ring = map(8, 12, 4, &[(3, 1, 2), (3, 6, 2)]);
+    let size = (401, 301);
+    let mut cam = CoreCamera::perspective([3.5, 0.0, 6.5], 0.0, 90.0, 40.0, 10.0);
+    assert_eq!(ring.middle_ground(cam, size), None);
+    let torus = ring.wrapping_z(true);
+    assert_eq!(torus.middle_ground(cam, size), Some(3.0));
+    cam.set_slice(Some(1));
+    assert_eq!(torus.middle_ground(cam, size), Some(8.0));
+}

@@ -537,6 +537,18 @@ impl PickMap {
         cubarium_gpu::wgpu_backend::render_core::camera::first_solid(o, d, reach, self.height, |x, y, z| self.solid_at(x, y, z)).0
     }
 
+    /// Terrain depth along the perspective camera's centre line, including slice
+    /// cuts. A ray leaving a ring's strip cannot land on its implicit floor.
+    fn middle_ground(&self, cam: CoreCamera, size: (u32, u32)) -> Option<f32> {
+        let view = cam.view(size);
+        let (o, d) = (view.eye, view.forward);
+        let (hit, _) = cubarium_gpu::wgpu_backend::render_core::camera::first_solid(
+            o, d, view.rays.reach, view.visible_top(self.height) as u32, |x, y, z| self.solid_at(x, y, z));
+        let t = hit?;
+        let z = o[2] + t * d[2];
+        (self.wrap_z || (0.0..self.depth as f32).contains(&z) || o[1] + t * d[1] > 1e-3).then_some(t)
+    }
+
     fn is_solid(&self, x: u32, y: u32, z: u32) -> bool {
         let i = ((y * self.depth + z) * self.width + x) as usize;
         self.solid.get(i / 64).is_some_and(|w| w >> (i % 64) & 1 == 1)
@@ -2444,6 +2456,9 @@ impl Shared {
                 if fs.locked {
                     rig.lock(elevation);
                     rig.frame_locked(free_cam::LockedWorld::of(&params), fs.size);
+                } else {
+                    rig.target.frame_one_lap(fs.size, params.width, params.depth, params.wrap_z);
+                    rig.current = rig.target;
                 }
                 fs.rig = Some(rig);
             }
@@ -3353,6 +3368,27 @@ impl Hosted {
         if factor.is_finite() && factor > 0.0 {
             self.with_rig(|r, _| r.zoom_by(factor));
         }
+    }
+
+    /// The wheel aims at the terrain in the middle of the delivered picture.
+    /// Following keeps the animal as the focus, and orthographic zoom scales the view.
+    pub fn free_wheel_zoom(&self, factor: f32) {
+        if !factor.is_finite() || factor <= 0.0 { return; }
+        let shown = self.shared.free_shown.lock().ok().and_then(|s| *s);
+        let map = self.pick_map();
+        self.with_free(|fs| {
+            let Some(r) = fs.rig.as_mut() else { return };
+            if fs.follow.is_none() && r.lock.is_none() && fs.perspective
+                && let Some((cam, size)) = shown
+                && matches!(cam.projection, cubarium_gpu::wgpu_backend::render_core::Projection::Perspective { .. })
+                && let Some(m) = map
+                && let Some(distance) = m.middle_ground(cam, size)
+            {
+                r.zoom_to_ground(cam, distance.max(f32::EPSILON), factor, m.wraps());
+            } else {
+                r.zoom_by(factor);
+            }
+        });
     }
 
     /// CAM (Wrysk, 2026-12-01: "panning should feel 1:1 with the mouse movement at all zoom

@@ -183,6 +183,38 @@ impl CoreCamera {
         self.zoom = (self.zoom * factor).clamp(ZOOM_MIN, ZOOM_MAX);
     }
 
+    /// Put the perspective focus on the middle ray at its measured ground distance.
+    /// The distance can transiently be outside the wheel limits: clamping it here
+    /// would move the eye before the first frame of the zoom.
+    pub fn refocus(&mut self, distance: f32) {
+        self.focus = add(self.focus, scale(self.basis().0, distance - self.zoom));
+        self.zoom = distance;
+    }
+
+    /// Frame the opening view (yaw zero, looking along +z) with at most one lap
+    /// at every visible level. Horizontal sections of the frustum are widest and
+    /// longest at y=0; a ring also ends at its back wall.
+    pub fn frame_one_lap(&mut self, size: (u32, u32), width: u32, depth: u32, wrap_z: bool) {
+        let Projection::Perspective { fov_y_deg } = self.projection else { return };
+        let half_y = (0.5 * fov_y_deg.to_radians()).tan();
+        let half_x = half_y * size.0.max(1) as f32 / size.1.max(1) as f32;
+        let (s, c) = self.pitch_deg.to_radians().sin_cos();
+        let down = s - half_y * c;
+        let max_depth = width as f32 / (2.0 * half_x);
+        // At the top row, view depth to the floor is eye_y / down.
+        let floor_limit = (max_depth * down - self.focus[1]) / s;
+        let limit = if wrap_z {
+            // Difference of the top and bottom rows' forward ground slopes.
+            let eye_height = depth as f32 * down * (s + half_y * c) / (2.0 * half_y);
+            floor_limit.min((eye_height - self.focus[1]) / s)
+        } else {
+            // The farthest point can be no deeper than (z=depth, y=0).
+            let wall_limit = max_depth - (depth as f32 - self.focus[2]) * c - self.focus[1] * s;
+            floor_limit.max(wall_limit)
+        };
+        self.zoom = self.zoom.min(limit.max(ZOOM_MIN));
+    }
+
     /// Torus app zoom ceiling. Low views retain horizon reach; a smoothstep in pitch
     /// blends to a fixed ceiling safe for every pitch at or above `steep_pitch_deg`.
     /// The bound includes the frame corners on ground y=0, measured from the eye's

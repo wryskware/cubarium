@@ -417,6 +417,25 @@ impl FreeRig {
         self.target.zoom_by(factor);
     }
 
+    /// A wheel gesture takes over the displayed view, including an unfinished pan
+    /// or orbit. Start both ends of the zoom ease on the same ground point. If
+    /// several wheel events reach the same picture, accumulate them on the goal.
+    pub(super) fn zoom_to_ground(&mut self, mut shown: CoreCamera, depth: f32, factor: f32, wraps: Wraps) {
+        shown.focus = wraps.nearest(self.current.focus, shown.focus);
+        shown.refocus(depth);
+        let on_ground = |c: CoreCamera| {
+            let p = wraps.nearest(c.focus, shown.focus);
+            (0..3).all(|i| (p[i] - c.focus[i]).abs() < 1e-3)
+                && (c.yaw_deg - shown.yaw_deg).abs() < 1e-3
+                && (c.pitch_deg - shown.pitch_deg).abs() < 1e-3
+        };
+        if !on_ground(self.target) || !on_ground(self.current) {
+            self.current = shown;
+            self.target = CoreCamera { slice: self.target.slice, ..shown };
+        }
+        self.zoom_by(factor);
+    }
+
     /// A drag of `(dx, dy)` pixels on a `size` picture: the ground at the focus follows the
     /// cursor (a drag with no press point: [`Self::pan_grab`] holds the point pressed on).
     pub fn pan_pixels(&mut self, dx: f32, dy: f32, size: (u32, u32)) {
@@ -1932,6 +1951,32 @@ mod tests {
         }
         assert_eq!(r.current, r.target);
         assert_eq!(r.current.zoom, cap);
+    }
+
+    #[test]
+    fn wheel_uses_the_shown_ray_through_an_ease_and_compounds_before_the_next_frame() {
+        let wraps = Wraps::of(128, 64, true);
+        let shown = CoreCamera::perspective([120.0, 32.0, 55.0], 0.0, 30.0, 50.0, 100.0);
+        let mut rig = FreeRig::new(shown);
+        rig.orbit(25.0, 10.0);
+        rig.pan_views(0.1, 0.1);
+        rig.advance(0.02, wraps); // presenter is already ahead of the delivered frame
+        let depth = 100.0 + 32.0 / 0.5;
+        rig.zoom_to_ground(shown, depth, 0.5, wraps);
+        for (a, b) in rig.current.eye().into_iter().zip(shown.eye()) {
+            assert!((a - b).abs() < 1e-4);
+        }
+        rig.zoom_to_ground(shown, depth, 0.5, wraps);
+        assert_eq!(rig.target.zoom, depth / 4.0);
+        let ground = rig.target.focus;
+        for _ in 0..60 {
+            rig.advance(1.0 / 60.0, wraps);
+            let cam = rig.camera();
+            assert!(cam.focus[1].abs() < 1e-4);
+            let p = wraps.nearest(cam.focus, ground);
+            let q = cam.view((800, 600)).project(p, (800, 600)).unwrap();
+            assert!((q[0] - 400.0).hypot(q[1] - 300.0) < 0.01);
+        }
     }
 
     #[test]

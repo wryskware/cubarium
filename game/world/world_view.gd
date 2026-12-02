@@ -1639,7 +1639,11 @@ func _free_gui_input(event: InputEvent) -> void:
 		if event.alt_pressed:
 			renderer.free_step_slice(int(direction))
 		else:
-			renderer.free_zoom(pow(ZOOM_WHEEL_STEP, -direction * maxf(event.factor, 1.0)))
+			var factor := pow(ZOOM_WHEEL_STEP, -direction * maxf(event.factor, 1.0))
+			if renderer.has_method("free_wheel_zoom"):
+				renderer.free_wheel_zoom(factor)
+			else:
+				renderer.free_zoom(factor)
 		accept_event()
 	elif event is InputEventMouseButton and event.button_index in [MOUSE_BUTTON_RIGHT, MOUSE_BUTTON_MIDDLE]:
 		# Locked, the view keeps its side and tilt: no orbit.
