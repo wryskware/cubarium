@@ -32,7 +32,7 @@ struct PlantCount {
     pad0: u32,
     pad1: u32,
     pad2: u32,
-    n: array<atomic<u32>, 57>,
+    n: array<atomic<u32>, 72>,
 }
 @group(2) @binding(5) var<storage, read_write> plantCount: PlantCount;
 const PL_N_FRAGS = 0u;     // visibility: fragments run

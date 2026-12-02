@@ -702,6 +702,9 @@ pub struct LifeFeed {
     original: wgpu::Buffer,
     update: PlantUpdate,
     shadow_changes: ShadowJournal,
+    /// FAR-COVER-2: the same published claim pages for the far plant blocks
+    /// (`render_core/plant_far.rs`), a journal of their own (each consumer takes its pages).
+    far_changes: ShadowJournal,
     revision: u64,
     published_slots: u32,
     last_frame: Option<std::time::Instant>,
@@ -1028,6 +1031,7 @@ impl LifeFeed {
             original: storage(gpu, "plant original motion and model indices", 16, wgpu::BufferUsages::empty()),
             update: Default::default(),
             shadow_changes: Default::default(),
+            far_changes: Default::default(),
             revision: 0,
             published_slots: 0,
             last_frame: None,
@@ -2056,6 +2060,9 @@ mod draw;
 #[path = "life_cull.rs"]
 mod cull;
 pub use cull::{ALL_CELLS, CULL_LAPS, CULL_MARGIN, Culled, LifeCull, list_room};
+pub(crate) use cull::FarInput;
+#[cfg(test)]
+pub(crate) use cull::cull_source;
 pub use draw::{LifeDraw, LifeWind, ShownCell, probe_shown_cells};
 pub use planes::{CanopyOut, EmitOut, GlowParams, glow_terrain_counts};
 
@@ -2107,9 +2114,32 @@ impl LifeFeed {
     }
 
     fn publish_shadow_changes(&self) {
-        if let Some(track) = self.shadow_changes.get() {
-            track.lock().expect("published shadow changes").pages.extend(&self.update.claim_pages);
+        for journal in [&self.shadow_changes, &self.far_changes] {
+            if let Some(track) = journal.get() {
+                track.lock().expect("published shadow changes").pages.extend(&self.update.claim_pages);
+            }
         }
+    }
+
+    /// FAR-COVER-2: the far blocks' journal and the published revision.
+    pub(crate) fn far_inputs(&self) -> (&ShadowJournal, u64) {
+        (&self.far_changes, self.revision)
+    }
+
+    /// FAR-COVER-2: the bricks whose claims were resolved since `previous` (the revision the
+    /// far blocks last took), or `None` when the far blocks must start over (first use, or
+    /// a revision they never saw).
+    pub(crate) fn far_changes(&self, previous: Option<u64>) -> Option<BTreeSet<u32>> {
+        let mut track = self.far_changes.get_or_init(Default::default).lock().expect("published far changes");
+        let complete = previous.is_some() && previous == track.acknowledged;
+        let pages = std::mem::take(&mut track.pages);
+        track.acknowledged = Some(self.revision);
+        complete.then_some(pages)
+    }
+
+    /// FAR-COVER-2: the brick grid (bricks of 8³ voxels a side).
+    pub(crate) fn brick_grid(&self) -> (u32, u32, u32) {
+        self.brick_grid
     }
 
     pub(crate) fn shadow_changes(&self, previous: Option<u64>) -> Option<BTreeSet<u32>> {

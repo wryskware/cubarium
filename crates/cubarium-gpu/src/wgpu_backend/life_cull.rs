@@ -64,7 +64,25 @@ struct CullParams {
     flat: u32,
     draw_flags: u32,
     glyph_mask: u32,
-    _pad: [u32; 3],
+    far_px: f32,
+    far_band: f32,
+    far_height: f32,
+}
+
+/// FAR-COVER-2: the cull's source: `life_cull.wgsl` and the far level's handover rule.
+pub(crate) fn cull_source() -> String {
+    format!("{}\n{}", include_str!("../../shaders/life_cull.wgsl"), include_str!("render_core/plant_far_rule.wgsl"))
+}
+
+/// FAR-COVER-2: what the cull needs of the far level this frame
+/// ([`super::super::render_core::plant_far`]): its brick table (binding 14), the handover in
+/// render pixels of a voxel's edge, its band and the render height.
+#[derive(Clone, Debug)]
+pub(crate) struct FarInput {
+    pub bricks: wgpu::Buffer,
+    pub px: f32,
+    pub band: f32,
+    pub height: f32,
 }
 
 /// What one [`LifeCull::record`] gives the plant pass: the list (its head, one first place a
@@ -94,7 +112,7 @@ fn quad_indices() -> [u16; 36] {
 struct CullGroups {
     // Counts, sums, list and hidden are invalidated locally when they grow.
     // The front's three buffers can change independently on a revision publish.
-    front: [wgpu::Buffer; 8],
+    front: [wgpu::Buffer; 9],
     count: wgpu::BindGroup,
     write: wgpu::BindGroup,
     order: wgpu::BindGroup,
@@ -130,6 +148,9 @@ pub struct LifeCull {
     pub(crate) solid_glyphs: u32,
     force_overflow: bool,
     groups: Option<CullGroups>,
+    /// FAR-COVER-2: this frame's far level (`None`: off), and the table bound without one.
+    far: Option<FarInput>,
+    far_none: wgpu::Buffer,
 }
 
 impl LifeCull {
@@ -140,7 +161,7 @@ impl LifeCull {
                 source: wgpu::ShaderSource::Wgsl(src.to_owned().into()),
             })
         };
-        let cull = module("life cull", include_str!("../../shaders/life_cull.wgsl"));
+        let cull = module("life cull", &cull_source());
         let scan = module("life scan", include_str!("../../shaders/life_scan.wgsl"));
         let make = |module: &wgpu::ShaderModule, entry: &str| {
             crate::pipeline_cache::compute_pipeline(
@@ -182,7 +203,14 @@ impl LifeCull {
             solid_glyphs: 0,
             flat: std::env::var_os("CUBARIUM_PLANT_BENCH_FLAT_CULL").is_some(),
             force_overflow: std::env::var_os("CUBARIUM_PLANT_BENCH_OVERFLOW").is_some(),
+            far: None,
+            far_none: storage(gpu, "life cull without far blocks", 16, wgpu::BufferUsages::empty()),
         }
+    }
+
+    /// FAR-COVER-2: the far level the next [`Self::record`]s leave out cells for (`None`: off).
+    pub(crate) fn set_far(&mut self, far: Option<FarInput>) {
+        self.far = far;
     }
 
     /// The core's vertex shader also accepts three candidate faces per box, starting
@@ -298,7 +326,9 @@ impl LifeCull {
             list_cap: if self.force_overflow { 0 } else { self.list_cap.min(u64::from(u32::MAX)) as u32 },
             flat: u32::from(self.flat),
             glyph_mask: self.solid_glyphs,
-            _pad: [0; 3],
+            far_px: self.far.as_ref().filter(|_| !self.legacy_bindings).map_or(0.0, |f| f.px),
+            far_band: self.far.as_ref().map_or(0.0, |f| f.band),
+            far_height: self.far.as_ref().map_or(0.0, |f| f.height),
             draw_flags: u32::from(self.compact_faces) | (u32::from(self.order_chunks) << 1) | (u32::from(self.omit_coincident) << 2) | (u32::from(self.indexed) << 3),
         };
         if hidden.len() as u64 > self.hidden_cap {
@@ -319,7 +349,8 @@ impl LifeCull {
             staging.put(bytemuck::cast_slice(hidden), &self.hidden);
         }
         staging.record(gpu, encoder)?;
-        let front = [&out.cells, &draw.slots, &out.offsets, &out.keys, &out.prev_keys, &draw.params, &out.rows, &out.row_of];
+        let far_bricks = self.far.as_ref().map_or(&self.far_none, |f| &f.bricks);
+        let front = [&out.cells, &draw.slots, &out.offsets, &out.keys, &out.prev_keys, &draw.params, &out.rows, &out.row_of, far_bricks];
         if self.groups.as_ref().is_none_or(|g| g.front.each_ref() != front) {
             let mut entries = vec![
                 (0, &self.params),
@@ -329,7 +360,7 @@ impl LifeCull {
                 (4, &self.counts),
                 (7, &self.hidden),
             ];
-            if !self.legacy_bindings { entries.push((8, &self.masks)); }
+            if !self.legacy_bindings { entries.push((8, &self.masks)); entries.push((14, far_bricks)); }
             let mut inputs = entries.to_vec();
             if !self.legacy_bindings { inputs.extend([(9, &out.keys), (10, &out.prev_keys),
                 (11, &draw.params), (12, &out.rows), (13, &out.row_of)]); }

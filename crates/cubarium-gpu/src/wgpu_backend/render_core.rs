@@ -169,6 +169,9 @@ pub struct CoreLook {
     pub life: bool,
     /// Trial: reuse the two shared corners of every plant visibility quad.
     pub indexed_plant_quads: bool,
+    /// FAR-COVER-2 trial: beyond a handover size, plant cells drawn as one box a 2x2x2 block
+    /// of the world grid ([`life::plant_far`]); `None` (the default) draws every cell.
+    pub far_cover: Option<life::plant_far::FarSettings>,
     /// Today's haze by world z.
     pub haze: bool,
     pub aa: Antialias,
@@ -336,6 +339,7 @@ impl CoreLook {
             stamped: true,
             life: true,
             indexed_plant_quads: false,
+            far_cover: None,
             haze: true,
             aa: Antialias::Adaptive { threshold: DEFAULT_THRESHOLD },
             skip: true,
@@ -613,6 +617,17 @@ pub struct WorkCounts {
     pub plant_texels: u32,
     pub plant_suns: u32,
     pub plant_shown: u32,
+    /// FAR-COVER-2: the far blocks listed (all laps), whether their list ran out of room,
+    /// listed blocks by the render pixels one voxel spans at their centre (under 1, 1 to 2,
+    /// 2 to 4, 4 and over), the voxels they stand for; the far draw's fragments run, written
+    /// and written by filling (no voxel under them).
+    pub far_blocks: u32,
+    pub far_overflow: u32,
+    pub far_blocks_by_px: [u32; 4],
+    pub far_voxels: u32,
+    pub far_frags: u32,
+    pub far_written: u32,
+    pub far_filled: u32,
     /// Body-cube fragment invocations in the counted raster, and their direct sun lookups.
     /// A shaded rim can ask alongside the face. Fine models use a separate raster.
     pub figure_frags: u32,
@@ -2264,6 +2279,7 @@ impl RenderCore {
             None => [0; super::work_count::WorkCounter::SLOTS],
         };
         let p = self.life.work_counts(gpu)?;
+        let far = match &self.life.far { Some(f) if f.counting => f.counts(gpu)?, _ => [0; 8] };
         let laps = self.mesh.as_ref().map_or((0, 0), |m| m.last_laps);
         let mut life = self.life.last_draws;
         life.plant_cells += p[12];
@@ -2315,6 +2331,13 @@ impl RenderCore {
             plant_texels: p[5],
             plant_suns: p[6],
             plant_shown: p[7],
+            far_blocks: far[0],
+            far_overflow: far[1],
+            far_blocks_by_px: [far[2], far[3], far[4], far[5]],
+            far_voxels: far[6],
+            far_frags: p[57],
+            far_written: p[58],
+            far_filled: p[59],
             figure_frags: p[32],
             figure_suns: p[33],
             figure_cube_suns: p[34],
@@ -2526,9 +2549,21 @@ impl RenderCore {
     }
 
     /// A still camera continues rendering until its receiver tiles are complete.
+    /// FAR-COVER-2: the far level's bricks still to build (0 without one), and what it held
+    /// and did.
+    pub fn far_cover_waiting(&self) -> usize { self.life.far.as_ref().map_or(0, |f| f.waiting()) }
+    pub fn far_cover_stats(&self) -> Option<life::plant_far::FarStats> { self.life.far.as_ref().map(|f| f.stats) }
+
     pub fn shadow_work_pending(&self) -> bool { self.shadow_cache.as_ref().is_some_and(|c| c.pending) }
 
     pub fn sync_shadow_feed(&mut self, feed: &super::life_feed::LifeFeed, look: CoreLook) {
+        // FAR-COVER-2: the far level keeps up with the feed once a look has asked for it.
+        if look.far_cover.is_some() && self.life.far.as_ref().is_none_or(|f| f.grid() != feed.brick_grid()) {
+            self.life.far = Some(life::plant_far::FarCover::new(feed.brick_grid()));
+        }
+        if let Some(far) = &mut self.life.far {
+            far.sync(feed);
+        }
         if let SunPath::Cached { include_ground, filtered } = look.sun {
             self.shadow_cache.get_or_insert_with(Default::default).sync(feed,self.world_size,
                 if include_ground { 0 } else { look.shadow_ground_mask }, filtered);
@@ -3136,7 +3171,7 @@ impl RenderCore {
             } else { None };
             #[cfg(not(feature = "rtx"))]
             let hybrid = None;
-            self.life.record(gpu, encoder, renderer, world, view, size, core, hw, hybrid, look.figure_sun, look.indexed_plant_quads,
+            self.life.record(gpu, encoder, renderer, world, view, size, core, hw, hybrid, look.figure_sun, look.indexed_plant_quads, look.far_cover,
                 |e, i| stamp(e, [4, 5, 14, 20, 21, 22, 27][i as usize]));
         } else {
             stamp(encoder, 20);

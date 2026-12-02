@@ -11,6 +11,8 @@ pub(super) struct VisibilityCount {
     pub(super) stats: Option<super::plant_stats::VisStats>,
     pub(super) census: wgpu::ComputePipeline,
     pub(super) args_layout: wgpu::BindGroupLayout,
+    /// FAR-COVER-2: the far blocks' counting build (FEED_LIFE only).
+    pub(super) far_vis: Option<wgpu::RenderPipeline>,
     reduce: wgpu::ComputePipeline,
     reduce_layout: wgpu::BindGroupLayout,
 }
@@ -48,7 +50,8 @@ impl VisibilityCount {
         let args_layout = layout(gpu, "counted plant draw arguments", &[args_entry]);
         let census = compute_pipeline(gpu, "plant cell census",
             &[Some(w), Some(&pl.compute_layout), Some(c), Some(&args_layout)], &pl.module, "countPlantCells", &constants);
-        Self { vis, depth_layout, reduce, reduce_layout, stats: super::plant_stats::VisStats::new(gpu), args_layout, census }
+        let far_vis = pl.feed_life.then(|| super::plant_far_pipeline(gpu, pl, "rcPlantFarVisCount", Some(&depth_layout)));
+        Self { vis, depth_layout, reduce, reduce_layout, stats: super::plant_stats::VisStats::new(gpu), args_layout, census, far_vis }
     }
 
     pub(super) fn sum(&self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder,
