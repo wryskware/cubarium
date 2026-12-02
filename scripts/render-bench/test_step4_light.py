@@ -48,6 +48,60 @@ def write_arm(out, arm, frame_ms, passes, before=None, **count_over):
 
 
 class Arms(unittest.TestCase):
+    def test_every_arm_selects_exactly_one_sun(self):
+        for name, (_, flags, _) in bench.ARMS.items():
+            with self.subTest(arm=name):
+                self.assertEqual(flags.count('--shadow') + flags.count('--sun'), 1)
+
+    def test_lit_and_filtered_map_request_their_own_sun(self):
+        with tempfile.TemporaryDirectory() as temp:
+            out = Path(temp)
+            for arm, expected in [('lit', 'traced'), ('map_all_cached_filtered', 'map_all_cached_filtered')]:
+                with self.subTest(arm=arm), mock.patch.object(bench.subprocess, 'run') as run:
+                    run.return_value.returncode = 0
+                    bench.measure(out, arm, out / 'view.toml', out)
+                    argv = run.call_args.args[0]
+                    self.assertEqual(argv.count('--shadow'), 1)
+                    self.assertEqual(argv[argv.index('--shadow') + 1], expected)
+
+    def test_terrain_shade_probes_keep_the_orbit_config_and_only_switch_one_shader_feature(self):
+        for probe in ("merged", "no_vine_depth", "figure_walk", "masked_inline", "masked_compact", "feedback", "fixed_bias", "no_footprint"):
+            arm = f"one_sample_map_{probe}"
+            self.assertEqual(bench.ARMS[arm], bench.ARMS["one_sample_map"])
+            self.assertEqual(bench.ARM_ENV[arm], {"CUBARIUM_SHADE_COST": probe})
+            self.assertNotIn(arm, bench.DEFAULT_ARMS)
+
+    def test_timed_terrain_arms_do_not_inherit_the_counted_shader(self):
+        study = {"CUBARIUM_SHADE_COST": "fixed_bias", "CUBARIUM_SHADE_READS": "1"}
+        with tempfile.TemporaryDirectory() as temp, mock.patch.dict(bench.ENV, study), \
+                mock.patch.object(bench.subprocess, "run", return_value=mock.Mock(returncode=0)) as run:
+            out = Path(temp)
+            for name in ("one_sample_map", "one_sample_map_merged"):
+                bench.measure(out, name, out / "config.toml", out)
+            default, merged = [call.kwargs["env"] for call in run.call_args_list]
+            self.assertNotIn("CUBARIUM_SHADE_COST", default)
+            self.assertEqual(merged["CUBARIUM_SHADE_COST"], "merged")
+            for env in (default, merged):
+                self.assertNotIn("CUBARIUM_SHADE_READS", env)
+
+    def test_indexed_arm_changes_only_the_plant_draw_switch(self):
+        config, flags, settle = bench.ARMS["one_sample_map"]
+        self.assertEqual(bench.ARMS["one_sample_map_indexed"],
+                         (config, (*flags, "--indexed-plant-quads"), settle))
+        self.assertEqual(bench.ARMS["one_sample_map_non_indexed"],
+                         (config, (*flags, "--non-indexed-plant-quads"), settle))
+        self.assertNotIn("one_sample_map_indexed", bench.DEFAULT_ARMS)
+
+    def test_far_arms_add_only_the_far_switch_to_the_quality_arm(self):
+        config, flags, settle = bench.ARMS["taa_quality_map"]
+        for px in ("1.5", "2", "3"):
+            self.assertEqual(bench.ARMS[f"taa_quality_map_far{px}"], (config, (*flags, "--far-cover", px), settle))
+            self.assertEqual(bench.ARMS[f"taa_quality_map_indexed_far{px}"],
+                             (config, (*flags, "--indexed-plant-quads", "--far-cover", px), settle))
+            self.assertEqual(bench.ARMS[f"taa_quality_map_non_indexed_far{px}"],
+                             (config, (*flags, "--non-indexed-plant-quads", "--far-cover", px), settle))
+            self.assertNotIn(f"taa_quality_map_far{px}", bench.DEFAULT_ARMS)
+
     def test_temporal_arms_preserve_the_reference_and_select_the_expected_sun(self):
         import tomllib
         names = ('one_sample', 'taa')
@@ -134,6 +188,8 @@ class Arms(unittest.TestCase):
                 self.assertIn('--fine', command)
             self.assertEqual(second[second.index('--sun') + 1], 'terrain')
             self.assertNotIn('--sun', third)
+            for command in (first, third):
+                self.assertEqual(command[command.index('--shadow') + 1], 'traced')
             summary = json.loads((out / 'light.json').read_text())
             self.assertEqual(list(summary['arms']), ['no_fine', 'relaxed_no_plant_shade', 'relaxed'])
             self.assertNotIn('lit_minus_arm_ms', summary)
@@ -326,7 +382,9 @@ class FigureWhyArms(unittest.TestCase):
             args = [str(a) for a in cube.args[0]]
             self.assertEqual(args[args.index('--figure-sun') + 1], 'per-cube')
             self.assertIn('--fine', args)
-            self.assertNotIn('--figure-sun', [str(a) for a in lit.args[0]])
+            lit_args = [str(a) for a in lit.args[0]]
+            self.assertNotIn('--figure-sun', lit_args)
+            self.assertEqual(lit_args[lit_args.index('--shadow') + 1], 'traced')
 
     def test_every_figure_probe_is_one_the_binary_knows(self):
         source = (ROOT / 'crates/cubarium-gpu/src/wgpu_backend/render_core/figure_why.rs').read_text()

@@ -202,6 +202,7 @@ fn rf_switch_2_still() {
         NO_FEED.with(|c| c.set(!feed));
         let host = host_lit(name, light);
         host.set_core_only(true);
+        host.set_sun_shadows(cubarium_voxel::registry::SunShadows::Traced);
         if !feed {
             // Today's app traced the sun in full (its plants in the stop geometry).
             host.free_edit_look(|l| l.sun = cubarium_gpu::wgpu_backend::render_core::SunPath::Hardware);

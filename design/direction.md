@@ -211,6 +211,13 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   also present" — judged by at least one continuous meadow patch, not a share number.
 - **Springturf spreads** (2026-10-04): wind seeds, burrs carried by animals, runners. In drought
   "grass should go dormant in drought and not starve".
+- **Springturf stays green between rains** (2026-12-02, after a replayed day of World 5 showed the
+  whole meadow woken by an afternoon rain, its root water gone about 1.5 game hours after the rain
+  stopped, and all of it straw by midnight; asked whether turf should stay green through an ordinary
+  gap between rains and go straw only in a real dry spell): "yah turf should stay green between
+  rains, do the water budget". So the straw state is for real dry spells, not for the hours after a
+  rain; what counts as a real dry spell is not settled. The water budget comes before any number
+  changes.
 - **Glowcap**: caves and dark overhangs ("really love", 2026-10-01); coexists with plants ("normal
   mushrooms grow under trees and are symbiotes"); stands get eaten (2026-10-07: "theyre still
   growing too fast ... and not getting eaten"). Candle-like flicker; not near-IR.
@@ -659,6 +666,17 @@ ambient piece stays a mode.
   the world.
 - **No F keys** (2026-11-26): "can we not use the F keys? i dont have any keyboards that have them, and prefer
   better hotkeys." Nothing in the app is bound to F1–F12, dev functions included; hotkeys sit on the main block.
+- **Camera** (2026-12-01, after playing World 5): "panning should feel 1:1 with the mouse movement at all zoom
+  levels" (drag and movement keys; "at max camera zoom, panning is unusably slow"). "orbit / free camera should
+  always be the world default. make the toggle in settings and not a keybind, and call it something like "Fixed
+  Camera" and maybe a note its like "for ambient mode"." Settings checkbox words, same day ("your copy sounds
+  fine"): "Lock the view", "Show the zoom scope", "Use fine models".
+- **Weather and season readout, earned by the colony** (2026-12-01, a leaning, nothing built): "we should probably
+  show what season it is in the UI although maybe we dont actually until the colonists have built a weather
+  beacon.. we could have it start out by showing like obvious feelz data like "warm" "cold" "downpour" "drizzle"
+  and make it more detailed (temp in C, rain rate, etc) when they build beacons. not sure what the cutoff for
+  detail should be though. definitely cant show what season it is without them doing more research into it."
+  Open: where the cutoff for detail sits; what research reveals the season.
 - **Plan view picture** (2026-11-26): of the render core's three treatments (A minimal outline, B volumetric, C
   dark solid forms with contour lines): "i like C with but with a bit more of the shading from B" = C, with some
   of B's shading. Amount, same day: "i like 50%", a working value: "somewhere between 25 and 50 might be a better

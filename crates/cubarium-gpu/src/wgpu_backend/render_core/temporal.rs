@@ -10,7 +10,7 @@
 //! - **the camera**: bit-for-bit unchanged, a pixel's history is its own (no reprojection);
 //!   moved, the centred cameras reproject it by depth, the previous one carried by whole laps
 //!   across the world's wrap seam. A cut (an explicit one, a jump or turn past the knobs, a
-//!   resize, a load, a rebind, a changed setting) starts history cold.
+//!   resize, a load, a rebind, a changed setting or a different sun path) starts history cold.
 //! - **surface**: moving taps must agree on the terrain face and its plane, or the life
 //!   kind and its depth. A stationary footprint spanning planes integrates normally but
 //!   cannot lend its colour to a moving camera. Zoom magnification also limits each tap.
@@ -23,7 +23,7 @@
 //!   (`live_frames`), the water's clamped to its 3x3 neighbourhood.
 //! - **a change on a still camera** (a moving sun shadow, wetting, an edit at the same depth):
 //!   a sample outside the pixel's own jitter-cycle luma envelope by `change` restarts it.
-use super::{CS, CoreView, Gpu, Image, compute, entry, float2d, group, image, layout, sampled, storage, uniform};
+use super::{CS, CoreView, Gpu, Image, SunPath, compute, entry, float2d, group, image, layout, sampled, storage, uniform};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settings {
@@ -141,6 +141,7 @@ pub struct FrameFacts {
     pub size: (u32, u32),
     pub settings: Settings,
     pub epoch: u64,
+    pub sun: SunPath,
     /// The ring's width and the torus's depth (0 on a ring), voxels.
     pub laps: [f32; 2],
     /// The life clock (animals, plant sway, water) moved since the last frame.
@@ -148,14 +149,19 @@ pub struct FrameFacts {
     pub life_drawn: bool,
 }
 
+#[derive(Clone)]
+pub(super) struct Pipelines {
+    pipe: wgpu::ComputePipeline,
+    sampler: wgpu::Sampler,
+    layout: wgpu::BindGroupLayout,
+}
+
 pub(super) struct Resolve {
     /// The picture size its history is.
     pub(super) size: (u32, u32),
     pub(super) coverage: Image,
-    pipe: wgpu::ComputePipeline,
-    sampler: wgpu::Sampler,
+    pipes: Pipelines,
     pub(super) counts: super::super::work_count::WorkCounter,
-    layout: wgpu::BindGroupLayout,
     params: wgpu::Buffer,
     colour: [Image; 2],
     meta: [Image; 2],
@@ -167,23 +173,25 @@ pub(super) struct Resolve {
     /// Frames the camera has been unchanged, saturating.
     still: u32,
     previous: Option<(CoreView, Settings, u64)>,
+    /// The selected sun and whether it used hardware rays in the previous resolve.
+    previous_sun: Option<(SunPath, bool)>,
     rows: [[f32; 4]; PARAM_ROWS],
 }
 
 /// `temporal.wgsl`'s `Params`, in rows of four floats.
 const PARAM_ROWS: usize = 16;
 
-impl Resolve {
-    pub fn new(gpu: &Gpu, size: (u32, u32), scene: (u32,u32), display: &wgpu::BindGroupLayout) -> Self {
-        use wgpu::{TextureFormat as F, TextureViewDimension::D2, TextureUsages as U};
+impl Pipelines {
+    pub(super) fn build(gpu: &Gpu) -> Self {
+        use wgpu::{TextureFormat as F, TextureViewDimension::D2};
         let layout = layout(gpu, "temporal", &[
             entry(0, float2d(), CS), entry(1, sampled(wgpu::TextureSampleType::Uint, D2), CS),
             entry(2, sampled(wgpu::TextureSampleType::Float { filterable: true }, D2), CS),
             entry(3, sampled(wgpu::TextureSampleType::Uint, D2), CS),
             entry(4, storage(F::Rgba16Float, D2), CS), entry(5, storage(F::Rg32Uint, D2), CS),
             entry(6, uniform(false), CS), super::super::work_count::layout_entry(7, CS),
-            entry(9, float2d(), CS), entry(10, float2d(), CS),
             entry(8, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), CS),
+            entry(9, float2d(), CS), entry(10, float2d(), CS),
         ]);
         let sampler = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("temporal history"), mag_filter: wgpu::FilterMode::Linear,
@@ -193,6 +201,13 @@ impl Resolve {
             label: Some("temporal resolve"), source: wgpu::ShaderSource::Wgsl(include_str!("temporal.wgsl").into()),
         });
         let pipe = compute(gpu, "temporal resolve", &module, "resolve", &[Some(&layout)], &[]);
+        Self { pipe, sampler, layout }
+    }
+}
+
+impl Resolve {
+    pub fn new(gpu: &Gpu, size: (u32, u32), scene: (u32, u32), display: &wgpu::BindGroupLayout, pipes: &Pipelines) -> Self {
+        use wgpu::{TextureFormat as F, TextureUsages as U};
         let usage = U::TEXTURE_BINDING | U::STORAGE_BINDING;
         let colour = ["temporal colour even", "temporal colour odd"].map(|label| image(gpu, label, (size.0, size.1, 1),
             wgpu::TextureDimension::D2, F::Rgba16Float, usage));
@@ -206,8 +221,9 @@ impl Resolve {
         let counts = super::super::work_count::WorkCounter::new(gpu, "temporal work");
         let coverage = image(gpu, "temporal figure coverage", (scene.0, scene.1, 1),
             wgpu::TextureDimension::D2, F::R8Unorm, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING);
-        Self { size, coverage, pipe, sampler, layout, params, colour, meta, output, counts, read: 0, phase: 0, scene_changed: false, jitter: [0.; 2], still: 0, previous: None,
-            rows: [[0.; 4]; PARAM_ROWS] }
+        Self { size, coverage, pipes: pipes.clone(), params, colour, meta, output, counts, read: 0, phase: 0,
+            scene_changed: false, jitter: [0.; 2], still: 0, previous: None,
+            previous_sun: None, rows: [[0.; 4]; PARAM_ROWS] }
     }
 
     /// Keep the allocated history and continue the jitter cycle after a terrain edit.
@@ -218,7 +234,8 @@ impl Resolve {
     /// The frame's jittered view; its parameters are kept for [`Self::record`].
     pub fn begin(&mut self, view: CoreView, f: FrameFacts) -> CoreView {
         let s = f.settings;
-        let previous = self.previous.map(|(p, ps, pe)| (carry_laps(p, &view, f.laps), ps, pe)).filter(|(p, ps, pe)| {
+        let previous = self.previous.filter(|_| self.previous_sun.is_some_and(|(sun, _)| sun == f.sun))
+            .map(|(p, ps, pe)| (carry_laps(p, &view, f.laps), ps, pe)).filter(|(p, ps, pe)| {
             let distance: f32 = (0..3).map(|k| (p.eye[k] - view.eye[k]).powi(2)).sum();
             let cosine: f32 = (0..3).map(|k| p.forward[k] * view.forward[k]).sum();
             *ps == s && *pe == f.epoch && p.slice == view.slice && (p.rays.dir_x == [0.; 3]) == (view.rays.dir_x == [0.; 3])
@@ -276,22 +293,30 @@ impl Resolve {
     }
 
     /// Resolve `src` (the world's jittered colour) with `surface` into the other history.
-    pub fn record(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, src: &Image, surface: &Image, plant_occluder: Option<&wgpu::TextureView>, counting: bool) {
+    pub fn record(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, src: &Image, surface: &Image,
+        plant_occluder: Option<&wgpu::TextureView>, sun: (SunPath, bool), counting: bool) {
+        if self.previous_sun.replace(sun) != Some(sun) {
+            // A failed map allocation or newly ready hardware rays can change the sun after begin.
+            // Use the sample already drawn and start the history again from it.
+            self.rows[14][2] = 0.0;
+            self.still = 0;
+            self.phase = 0;
+        }
         self.counts.set(gpu, counting);
         self.counts.begin(gpu);
         let write = 1 - self.read;
         self.rows[15][3] = f32::from(plant_occluder.is_some());
         gpu.queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&self.rows));
         let tv = wgpu::BindingResource::TextureView;
-        let bind = group(gpu, "temporal frame", &self.layout, &[
+        let bind = group(gpu, "temporal frame", &self.pipes.layout, &[
             (0, tv(&src.view)), (1, tv(&surface.view)), (2, tv(&self.colour[self.read].view)),
             (3, tv(&self.meta[self.read].view)), (4, tv(&self.colour[write].view)), (5, tv(&self.meta[write].view)),
             (6, self.params.as_entire_binding()), (7, self.counts.binding()),
-            (8, wgpu::BindingResource::Sampler(&self.sampler)), (9, tv(&self.coverage.view)),
+            (8, wgpu::BindingResource::Sampler(&self.pipes.sampler)), (9, tv(&self.coverage.view)),
             (10, tv(plant_occluder.unwrap_or(&self.coverage.view))),
         ]);
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("temporal resolve"), timestamp_writes: None });
-        pass.set_pipeline(&self.pipe);
+        pass.set_pipeline(&self.pipes.pipe);
         pass.set_bind_group(0, &bind, &[]);
         pass.dispatch_workgroups(self.size.0.div_ceil(8), self.size.1.div_ceil(8), 1);
         drop(pass);

@@ -43,24 +43,31 @@ extends Control
 ## the fractional camera movement and zoom without changing the world projection.
 ##
 ## **Free camera** (RC-GODOT, roadmap §8 Q9; the keys and speeds are a study choice, the
-## UI is Wrysk's): V toggles the live camera's lock (`set_camera_locked`). The
-## Rust renderer draws the world through its render core from a camera it eases toward the
-## one asked: right or middle drag orbits (turn and tilt), the wheel zooms toward the
-## focus, Alt+wheel steps the max visible level, WASD/arrows, the left stick and the
-## screen's edge pan, Q/E turn, left drag pans with the ground under the cursor, Home
-## frames it from today's view again. A click picks what the core's surface output names
-## under the cursor: `animal_clicked(id)`, and `cell_clicked(cell)` for the voxel.
+## UI is Wrysk's): `set_free_camera(on)`. The Rust renderer draws the world through its
+## render core from a camera it eases toward the one asked: right or middle drag orbits
+## (turn and tilt), the wheel zooms toward the focus, Alt+wheel steps the max visible level,
+## WASD/arrows, the left stick and the screen's edge pan, Q/E turn, left drag pans, Home
+## frames it from today's view again. CAM (Wrysk 2026-12-01: "panning should feel 1:1 with
+## the mouse movement at all zoom levels"): a left drag holds the surface under its press
+## under the cursor (`free_pan_begin`, `free_pan_to`, `free_pan_end`), and the keys' pan moves
+## the ground seen at the picture's middle `PAN_SPEED` view widths a second, at every zoom. A
+## click picks what the core's surface output names under the cursor: `animal_clicked(id)`,
+## and `cell_clicked(cell)` for the voxel.
 ##
-## **The app's live world: the render core, locked orthographic by default** (APP-LOCKED-ORTHO,
-## Wrysk 2026-10-25: "the two render modes were the same for everything but the camera"). A
-## live world (`attach`) is drawn through the render core only (`WorldRenderer.set_core_only`;
-## the fixed view stays for the LED cube, the panel and the CLI), strip and torus alike, and
-## its first picture is the core's. The camera starts locked (`camera_locked`): orthographic,
-## from a cardinal side at the fixed view's elevation (a torus has four; a ring its two long
-## sides, APP-LOCKED-ORTHO-2), or straight down. Locked, Q/E snap to the next side (eased), T
-## looks straight down and back, pans and the wheel's zoom work
-## as in the free camera, and orbit drags do nothing; V frees the camera where it looks (the
-## free camera's controls above) and locks it again. The keys are placeholders (Wrysk's).
+## **The app's live world: the render core, the free camera by default** (APP-LOCKED-ORTHO,
+## Wrysk 2026-10-25: "the two render modes were the same for everything but the camera";
+## CAM, Wrysk 2026-12-01: "orbit / free camera should always be the world default. make the
+## toggle in settings and not a keybind"). A live world (`attach`) is drawn through the
+## render core only (`WorldRenderer.set_core_only`; the fixed view stays for the LED cube,
+## the panel and the CLI), strip and torus alike, and its first picture is the core's. The
+## camera starts free (orbit, tilt and the controls above), framed as Home frames it. The
+## Settings page's Fixed Camera ("for ambient mode"; the shell stores it under [view]
+## `fixed_camera`) locks it, at once and for every world after (`set_camera_locked`,
+## `camera_locked`): orthographic, from a cardinal side at the fixed view's elevation (a torus
+## has four; a ring its two long sides, APP-LOCKED-ORTHO-2), or straight down. Locked, Q/E
+## snap to the next side (eased), T looks straight down and back, pans and the wheel's zoom
+## work as in the free camera, and orbit drags do nothing. No key frees or locks it. The keys
+## are placeholders (Wrysk's).
 ##
 ## **A tool** (ORDERS-UI-SHELL): `tool` (the colony HUD, ui/colony/colony_hud.gd) sees pointer
 ## events and keys first, through `tool_input(event) -> bool` and `tool_key(event) -> bool`;
@@ -94,9 +101,8 @@ const STICK_DEADZONE := 0.2
 const CLICK_SLOP_PX := 5.0
 ## The smallest pick box round an animal, screen pixels.
 const PICK_MIN_PX := 10.0
-## The free camera's controls (study choices): the toggle, degrees a dragged pixel turns
-## and tilts, degrees a second Q/E turns, and the screen edge that pans, pixels.
-const FREE_KEY := KEY_V
+## The free camera's controls (study choices): degrees a dragged pixel turns and tilts,
+## degrees a second Q/E turns, and the screen edge that pans, pixels.
 ## APP-LOCKED-ORTHO's placeholder keys: the locked view's quarter turns and its top-down view.
 const SIDE_PREV_KEY := KEY_Q
 const SIDE_NEXT_KEY := KEY_E
@@ -200,8 +206,9 @@ var plan_solid_share := -1.0
 var free_camera := false
 var frame_free := false
 ## APP-LOCKED-ORTHO: the free camera is asked locked (orthographic, cardinal sides or top
-## down; the default) rather than free ([method set_camera_locked]).
-var camera_locked := true
+## down) rather than free ([method set_camera_locked]). CAM: free by default; the shell sets
+## it from the Settings page's Fixed Camera.
+var camera_locked := false
 var _orbiting := false
 ## ORBIT-PIVOT: the picture pixel an orbit drag was pressed at; the pick stays there while it
 ## drags, so the renderer can read the surface it turns about.
@@ -232,6 +239,7 @@ var fine_override: Variant = null
 var fine_detail_override := ""
 ## The rigged fine animals' style asked for (`set_fine_animal_draw`); "" for the config's.
 var fine_draw_override := ""
+var sun_shadows_override := ""
 var frame_generation := -1
 var frame_tick := -1
 var frames_shown := 0
@@ -777,6 +785,19 @@ func fine_detail() -> String:
 	return renderer.fine_detail() if renderer != null else "normal"
 
 
+func set_sun_shadows(choice: String) -> void:
+	if choice in ["map", "traced"]:
+		sun_shadows_override = choice
+		if renderer != null:
+			renderer.set_sun_shadows(choice)
+
+
+func sun_shadows() -> String:
+	if sun_shadows_override != "":
+		return sun_shadows_override
+	return renderer.sun_shadows() if renderer != null else "map"
+
+
 func set_fine_animal_draw(draw: String) -> void:
 	fine_draw_override = draw
 	if renderer != null:
@@ -935,7 +956,8 @@ func stop_follow() -> void:
 
 
 ## Draw through the render core (true) or the fixed view (false). A torus or a live view
-## using `set_core_only` refuses `false`; V toggles the camera lock instead.
+## using `set_core_only` refuses `false`; its camera is locked or freed instead
+## ([method set_camera_locked]).
 func set_free_camera(on: bool) -> void:
 	if not on and free_only():
 		on = true
@@ -953,7 +975,8 @@ func free_only() -> bool:
 
 
 ## APP-LOCKED-ORTHO: lock the camera (orthographic, the cardinal side nearest where it looks,
-## at the fixed view's elevation) or free it where it looks (V).
+## at the fixed view's elevation) or free it where it looks (the Settings page's Fixed Camera,
+## through the shell). Kept for every world after.
 func set_camera_locked(on: bool) -> void:
 	camera_locked = on
 	_end_orbit()
@@ -1177,6 +1200,8 @@ func _begin() -> void:
 			renderer.set_fine_enabled(bool(fine_override))
 		if fine_detail_override != "":
 			renderer.set_fine_detail(fine_detail_override)
+		if sun_shadows_override != "":
+			renderer.set_sun_shadows(sun_shadows_override)
 		if fine_draw_override != "":
 			renderer.set_fine_animal_draw(fine_draw_override)
 		if free_camera:
@@ -1632,12 +1657,17 @@ func _free_gui_input(event: InputEvent) -> void:
 			_dragging = true
 			_drag_moved = false
 			_press_at = event.position
+			# CAM: a drag holds the surface under the press under the cursor.
+			if renderer.has_method("free_pan_begin"):
+				renderer.free_pan_begin(_picture_delta(event.position))
 		else:
 			if _dragging and not _drag_moved:
 				_hover(event.position)
 				animal_clicked.emit(hovered)
 				var d: Dictionary = renderer.free_pick()
 				cell_clicked.emit(d.get("cell", Vector3i(-1, -1, -1)))
+			if _dragging and renderer.has_method("free_pan_end"):
+				renderer.free_pan_end()
 			_dragging = false
 		accept_event()
 	elif event is InputEventMouseMotion:
@@ -1650,12 +1680,18 @@ func _free_gui_input(event: InputEvent) -> void:
 			else:
 				renderer.free_orbit(dyaw, dpitch)
 		elif _dragging:
-			if not _drag_moved and event.position.distance_to(_press_at) > CLICK_SLOP_PX:
+			var first: bool = not _drag_moved and event.position.distance_to(_press_at) > CLICK_SLOP_PX
+			if first:
 				_drag_moved = true
 				stop_follow()
-				renderer.free_pan_pixels(_picture_delta(event.position - _press_at))
-			elif _drag_moved:
-				renderer.free_pan_pixels(_picture_delta(event.relative))
+			if not _drag_moved:
+				pass
+			elif renderer.has_method("free_pan_to"):
+				# CAM: the point pressed on goes under the cursor (the cursor's picture point, so
+				# the drag is the cursor's whole way from the press, the slop included).
+				renderer.free_pan_to(_picture_delta(event.position))
+			else:
+				renderer.free_pan_pixels(_picture_delta(event.position - _press_at if first else event.relative))
 
 
 ## ORBIT-PIVOT: an orbit drag ends (let go, or cut off): the renderer lets its pivot go.
@@ -1667,7 +1703,8 @@ func _end_orbit() -> void:
 		renderer.free_orbit_end()
 
 
-## Screen pixels as picture pixels (the free camera's picture covers the view).
+## Screen pixels as picture pixels (the free camera's picture covers the view); a screen
+## point as a picture point too (it is linear).
 func _picture_delta(d: Vector2) -> Vector2:
 	if size.x <= 0.0 or size.y <= 0.0 or raster_size.x <= 0:
 		return d
@@ -1812,14 +1849,6 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		return
 	if event.physical_keycode == KEY_HOME:
 		reset_framing()
-		get_viewport().set_input_as_handled()
-	elif event.physical_keycode == FREE_KEY:
-		# A live world has the render core only: V frees and locks its camera. Elsewhere it
-		# toggles the free camera.
-		if free_only() and renderer.has_method("free_set_locked"):
-			set_camera_locked(not camera_locked)
-		else:
-			set_free_camera(not free_camera)
 		get_viewport().set_input_as_handled()
 	elif event.physical_keycode in [SIDE_PREV_KEY, SIDE_NEXT_KEY] and locked_view():
 		renderer.free_turn_side(-1 if event.physical_keycode == SIDE_PREV_KEY else 1)

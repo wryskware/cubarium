@@ -64,7 +64,25 @@ struct CullParams {
     flat: u32,
     draw_flags: u32,
     glyph_mask: u32,
-    _pad: [u32; 3],
+    far_px: f32,
+    far_band: f32,
+    far_height: f32,
+}
+
+/// FAR-COVER-2: the cull's source: `life_cull.wgsl` and the far level's handover rule.
+pub(crate) fn cull_source() -> String {
+    format!("{}\n{}", include_str!("../../shaders/life_cull.wgsl"), include_str!("render_core/plant_far_rule.wgsl"))
+}
+
+/// FAR-COVER-2: what the cull needs of the far level this frame
+/// ([`super::super::render_core::plant_far`]): its brick table (binding 14), the handover in
+/// render pixels of a voxel's edge, its band and the render height.
+#[derive(Clone, Debug)]
+pub(crate) struct FarInput {
+    pub bricks: wgpu::Buffer,
+    pub px: f32,
+    pub band: f32,
+    pub height: f32,
 }
 
 /// What one [`LifeCull::record`] gives the plant pass: the list (its head, one first place a
@@ -75,24 +93,43 @@ pub struct Culled {
     pub list: wgpu::Buffer,
     pub args: wgpu::Buffer,
     pub laps: usize,
+    pub(crate) quads: Option<wgpu::Buffer>,
+}
+
+impl Culled {
+    /// The original commands stay at the front for the draw-list counters.
+    pub(crate) fn indexed_args_offset(&self, lap: usize) -> u64 {
+        (16 * CULL_LAPS + 20 * lap) as u64
+    }
+}
+
+// rcPlantVert chooses its face from vertex / 6 and UV from vertex % 6.
+// Preserve the triangle diagonal, winding and order at every equal-depth tie.
+fn quad_indices() -> [u16; 36] {
+    std::array::from_fn(|i| (i / 6 * 6 + [0, 1, 2, 0, 2, 5][i % 6]) as u16)
 }
 
 struct CullGroups {
     // Counts, sums, list and hidden are invalidated locally when they grow.
     // The front's three buffers can change independently on a revision publish.
-    front: [wgpu::Buffer; 8],
+    front: [wgpu::Buffer; 9],
     count: wgpu::BindGroup,
     write: wgpu::BindGroup,
     order: wgpu::BindGroup,
     scans: [wgpu::BindGroup; 3],
 }
 
-/// The cull's pipelines and buffers, grown to the cells and laps they serve.
-pub struct LifeCull {
+#[derive(Clone)]
+pub(crate) struct CullPipelines {
     count: wgpu::ComputePipeline,
     write: wgpu::ComputePipeline,
     order: wgpu::ComputePipeline,
     scan: [wgpu::ComputePipeline; 3],
+}
+
+/// The cull's buffers, grown to the cells and laps they serve.
+pub struct LifeCull {
+    pipes: CullPipelines,
     params: wgpu::Buffer,
     scan_params: wgpu::Buffer,
     counts: wgpu::Buffer,
@@ -108,16 +145,21 @@ pub struct LifeCull {
     masks: wgpu::Buffer,
     flat: bool,
     compact_faces: bool,
+    indexed: bool,
+    quads: Option<wgpu::Buffer>,
     order_chunks: bool,
     omit_coincident: bool,
     legacy_bindings: bool,
     pub(crate) solid_glyphs: u32,
     force_overflow: bool,
     groups: Option<CullGroups>,
+    /// FAR-COVER-2: this frame's far level (`None`: off), and the table bound without one.
+    far: Option<FarInput>,
+    far_none: wgpu::Buffer,
 }
 
-impl LifeCull {
-    pub fn new(gpu: &Gpu) -> LifeCull {
+impl CullPipelines {
+    pub(crate) fn build(gpu: &Gpu) -> Self {
         let module = |label, src: &str| {
             gpu.cached_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some(label),
@@ -126,7 +168,7 @@ impl LifeCull {
         };
         // PLANT-WHY: a probe's edits (none unless `CUBARIUM_PLANT_WHY` names one).
         let source = crate::wgpu_backend::render_core::plant_why::PlantWhy::get()
-            .edit_cull(include_str!("../../shaders/life_cull.wgsl"))
+            .edit_cull(&cull_source())
             .expect("the plant cull's probe edits");
         let cull = module("life cull", &source);
         let scan = module("life scan", include_str!("../../shaders/life_scan.wgsl"));
@@ -143,11 +185,23 @@ impl LifeCull {
                 },
             )
         };
-        LifeCull {
+        Self {
             count: make(&cull, "cull_count"),
             write: make(&cull, "cull_write"),
             order: make(&cull, "order_chunks"),
             scan: [make(&scan, "scan_blocks"), make(&scan, "scan_sums"), make(&scan, "scan_add")],
+        }
+    }
+}
+
+impl LifeCull {
+    pub fn new(gpu: &Gpu) -> Self {
+        Self::with_pipelines(gpu, &CullPipelines::build(gpu))
+    }
+
+    pub(crate) fn with_pipelines(gpu: &Gpu, pipes: &CullPipelines) -> Self {
+        Self {
+            pipes: pipes.clone(),
             params: uniform(gpu, "life cull params", std::mem::size_of::<CullParams>() as u64),
             scan_params: uniform(gpu, "life cull scan params", std::mem::size_of::<ScanParams>() as u64),
             counts: storage(gpu, "life cull counts", 16, wgpu::BufferUsages::empty()),
@@ -162,23 +216,43 @@ impl LifeCull {
             groups: None,
             masks: storage(gpu, "plant visibility lap masks", 16, wgpu::BufferUsages::empty()),
             compact_faces: false,
+            indexed: false,
+            quads: None,
             order_chunks: false,
             omit_coincident: false,
             legacy_bindings: false,
             solid_glyphs: 0,
             flat: std::env::var_os("CUBARIUM_PLANT_BENCH_FLAT_CULL").is_some(),
             force_overflow: std::env::var_os("CUBARIUM_PLANT_BENCH_OVERFLOW").is_some(),
+            far: None,
+            far_none: storage(gpu, "life cull without far blocks", 16, wgpu::BufferUsages::empty()),
         }
+    }
+
+    /// FAR-COVER-2: the far level the next [`Self::record`]s leave out cells for (`None`: off).
+    pub(crate) fn set_far(&mut self, far: Option<FarInput>) {
+        self.far = far;
     }
 
     /// The core's vertex shader also accepts three candidate faces per box, starting
     /// at vertex 36. Keep the six-face indirect ABI for standalone users of the cull.
-    pub(crate) fn for_visibility(gpu: &Gpu) -> Self {
-        let mut cull = Self::new(gpu);
+    pub(crate) fn for_visibility(gpu: &Gpu, pipes: &CullPipelines) -> Self {
+        let mut cull = Self::with_pipelines(gpu, pipes);
         cull.omit_coincident = std::env::var_os("CUBARIUM_PLANT_BENCH_KEEP_SHARED").is_none();
         cull.compact_faces = std::env::var_os("CUBARIUM_PLANT_BENCH_SIX_FACES").is_none();
         cull.order_chunks = !cull.flat && std::env::var_os("CUBARIUM_PLANT_BENCH_LIST_ORDER").is_none();
         cull
+    }
+
+    pub(crate) fn set_indexed(&mut self, gpu: &Gpu, on: bool) {
+        self.indexed = on && !self.legacy_bindings;
+        if self.indexed && self.quads.is_none() {
+            let index = super::super::upload::buffer(gpu, "plant quad corners", 72, wgpu::BufferUsages::INDEX);
+            gpu.queue.write_buffer(&index, 0, bytemuck::cast_slice(&quad_indices()));
+            self.quads = Some(index);
+            self.args = storage(gpu, "life cull draws with indexed commands", CULL_LAPS as u64 * 36, wgpu::BufferUsages::INDIRECT);
+            self.groups = None;
+        }
     }
 
     /// Load both kernels from the capture's reference revision. Its bindings end at 7.
@@ -191,8 +265,8 @@ impl LifeCull {
             label: Some(entry), layout: None, module: &shader, entry_point: Some(entry),
             compilation_options: Default::default(), cache: gpu.disk_pipeline_cache(),
         });
-        cull.count = pipeline("cull_count");
-        cull.write = pipeline("cull_write");
+        cull.pipes.count = pipeline("cull_count");
+        cull.pipes.write = pipeline("cull_write");
         cull.legacy_bindings = true;
         cull.flat = true;
         cull
@@ -273,8 +347,10 @@ impl LifeCull {
             list_cap: if self.force_overflow { 0 } else { self.list_cap.min(u64::from(u32::MAX)) as u32 },
             flat: u32::from(self.flat),
             glyph_mask: self.solid_glyphs,
-            _pad: [0; 3],
-            draw_flags: u32::from(self.compact_faces) | (u32::from(self.order_chunks) << 1) | (u32::from(self.omit_coincident) << 2),
+            far_px: self.far.as_ref().filter(|_| !self.legacy_bindings).map_or(0.0, |f| f.px),
+            far_band: self.far.as_ref().map_or(0.0, |f| f.band),
+            far_height: self.far.as_ref().map_or(0.0, |f| f.height),
+            draw_flags: u32::from(self.compact_faces) | (u32::from(self.order_chunks) << 1) | (u32::from(self.omit_coincident) << 2) | (u32::from(self.indexed) << 3),
         };
         if hidden.len() as u64 > self.hidden_cap {
             self.groups = None;
@@ -294,7 +370,8 @@ impl LifeCull {
             staging.put(bytemuck::cast_slice(hidden), &self.hidden);
         }
         staging.record(gpu, encoder)?;
-        let front = [&out.cells, &draw.slots, &out.offsets, &out.keys, &out.prev_keys, &draw.params, &out.rows, &out.row_of];
+        let far_bricks = self.far.as_ref().map_or(&self.far_none, |f| &f.bricks);
+        let front = [&out.cells, &draw.slots, &out.offsets, &out.keys, &out.prev_keys, &draw.params, &out.rows, &out.row_of, far_bricks];
         if self.groups.as_ref().is_none_or(|g| g.front.each_ref() != front) {
             let mut entries = vec![
                 (0, &self.params),
@@ -304,44 +381,66 @@ impl LifeCull {
                 (4, &self.counts),
                 (7, &self.hidden),
             ];
-            if !self.legacy_bindings { entries.push((8, &self.masks)); }
+            if !self.legacy_bindings { entries.push((8, &self.masks)); entries.push((14, far_bricks)); }
             let mut inputs = entries.to_vec();
             if !self.legacy_bindings { inputs.extend([(9, &out.keys), (10, &out.prev_keys),
                 (11, &draw.params), (12, &out.rows), (13, &out.row_of)]); }
-            let count = bind(gpu, &self.count, "life cull count", &inputs);
+            let count = bind(gpu, &self.pipes.count, "life cull count", &inputs);
             let mut all = entries.to_vec();
             all.extend([(5, &self.list), (6, &self.args)]);
-            let write = bind(gpu, &self.write, "life cull write", &all);
-            let order = bind(gpu, &self.order, "order plant chunks", &[(0, &self.params), (4, &self.counts)]);
-            let scans = self.scan.each_ref().map(|p| {
+            let write = bind(gpu, &self.pipes.write, "life cull write", &all);
+            let order = bind(gpu, &self.pipes.order, "order plant chunks", &[(0, &self.params), (4, &self.counts)]);
+            let scans = self.pipes.scan.each_ref().map(|p| {
                 bind(gpu, p, "life cull scan", &[(0, &self.scan_params), (1, &self.counts), (2, &self.sums)])
             });
             self.groups = Some(CullGroups { front: front.map(Clone::clone), count, write, order, scans });
         }
         let groups = self.groups.as_ref().unwrap();
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("life cull"), timestamp_writes: None });
-        pass.set_pipeline(&self.count);
+        pass.set_pipeline(&self.pipes.count);
         pass.set_bind_group(0, &groups.count, &[]);
         pass.dispatch_workgroups(blocks, 1, 1);
-        pass.set_pipeline(&self.scan[0]);
+        pass.set_pipeline(&self.pipes.scan[0]);
         pass.set_bind_group(0, &groups.scans[0], &[]);
         pass.dispatch_workgroups(scan.blocks.max(1), 1, 1);
-        pass.set_pipeline(&self.scan[1]);
+        pass.set_pipeline(&self.pipes.scan[1]);
         pass.set_bind_group(0, &groups.scans[1], &[]);
         pass.dispatch_workgroups(1, 1, 1);
-        pass.set_pipeline(&self.scan[2]);
+        pass.set_pipeline(&self.pipes.scan[2]);
         pass.set_bind_group(0, &groups.scans[2], &[]);
         pass.dispatch_workgroups(scan.blocks.max(1), 1, 1);
         if self.order_chunks {
-            pass.set_pipeline(&self.order);
+            pass.set_pipeline(&self.pipes.order);
             pass.set_bind_group(0, &groups.order, &[]);
             pass.dispatch_workgroups(blocks.div_ceil(16 * 32), laps.len() as u32, 1);
         }
-        pass.set_pipeline(&self.write);
+        pass.set_pipeline(&self.pipes.write);
         pass.set_bind_group(0, &groups.write, &[]);
         pass.dispatch_workgroups(blocks, 1, 1);
         drop(pass);
         if let Some(m) = meter { m.finish(gpu,encoder,laps.len()); }
-        Ok(Some(Culled { list: self.list.clone(), args: self.args.clone(), laps: laps.len() }))
+        Ok(Some(Culled {
+            list: self.list.clone(), args: self.args.clone(), laps: laps.len(),
+            quads: if self.indexed { self.quads.clone() } else { None },
+        }))
+    }
+}
+
+#[cfg(test)]
+mod indexed_tests {
+    use super::quad_indices;
+
+    #[test]
+    fn indexed_triangles_keep_face_order_winding_and_uv() {
+        let uv = [(0, 0), (1, 0), (1, 1), (0, 0), (1, 1), (0, 1)];
+        for (vertex, index) in quad_indices().into_iter().enumerate() {
+            let corner = usize::from(index);
+            assert_eq!(corner / 6, vertex / 6);
+            assert_eq!(uv[corner % 6], uv[vertex % 6]);
+        }
+        for face in quad_indices().chunks_exact(6) {
+            let unique: std::collections::BTreeSet<_> = face.iter().collect();
+            assert_eq!(unique.len(), 4);
+        }
     }
 }

@@ -430,10 +430,10 @@ impl MeshPipelines {
     }
 
     /// Warm the water pipelines the app draws with (the mesh at `samples`, and the ray primary
-    /// at 4), the two shades each on a thread of their own beside the build.
+    /// at 4), including screen water. The regular shade and extra compile beside the build.
     pub(crate) fn warm_water(&mut self, gpu: &Gpu, samples: u32) -> Result<()> {
         let ms = samples > 1;
-        let (shade, extra, build) = std::thread::scope(|s| {
+        let (shade, extra, build, tiles) = std::thread::scope(|s| {
             let p = &*self;
             let spawn = |name: &str, extra: bool| {
                 crate::pipeline_cache::spawn_compile(s, name, move || {
@@ -441,22 +441,30 @@ impl MeshPipelines {
                 })
             };
             let (shade, extra) = (spawn("cubarium-water-shade", false), spawn("cubarium-water-extra", true));
-            let build = gpu.validated("water build", || Ok(p.make_water_build(gpu)));
+            let build = if p.water.build.is_none() {
+                Some(gpu.validated("water build", || Ok(p.make_water_build(gpu))))
+            } else {
+                None
+            };
             let tiles = gpu.validated("water tiles", || Ok(p.make_water_tiles(gpu, ms)));
             let join = |t: std::io::Result<std::thread::ScopedJoinHandle<'_, Result<wgpu::ComputePipeline>>>, extra: bool| match t {
                 Ok(t) => t.join().map_err(|_| anyhow::anyhow!("the water shade compile panicked")).and_then(|r| r),
                 Err(_) => gpu.validated("water shade", || Ok(p.make_water_shade(gpu, ms, extra))),
             };
-            (join(shade, false), join(extra, true), build.and_then(|b| tiles.map(|t| (b, t))))
+            (join(shade, false), join(extra, true), build, tiles)
         });
-        let (build, tiles) = build?;
-        self.water.tiles[usize::from(ms)] = Some(tiles);
+        if let Some(build) = build {
+            self.water.build = Some(build?);
+        }
+        self.water.tiles[usize::from(ms)] = Some(tiles?);
         self.water.shades[usize::from(ms)] = Some(shade?);
         self.water.extras[usize::from(ms)] = Some(extra?);
-        self.water.build = Some(build);
+        self.water.screens[usize::from(ms)] = Some(gpu.validated("water screen", || Ok(self.make_water_screen(gpu, ms)))?);
         for (n, ray) in [(samples, false), (4, true)] {
-            let r = gpu.validated("water raster", || Ok(self.make_water_raster(gpu, n, ray)))?;
-            self.water.rasters.insert((n, ray), r);
+            if !self.water.rasters.contains_key(&(n, ray)) {
+                let r = gpu.validated("water raster", || Ok(self.make_water_raster(gpu, n, ray)))?;
+                self.water.rasters.insert((n, ray), r);
+            }
         }
         Ok(())
     }

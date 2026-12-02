@@ -18,6 +18,7 @@ pub(super) enum Stage {
     Plants,
     World,
     Core,
+    SunMap,
     Frame,
 }
 
@@ -31,6 +32,7 @@ const STAGES: &[(Stage, u32, &str)] = &[
     (Stage::Plants, 13, "plants"),
     (Stage::World, 1, "world"),
     (Stage::Core, 61, "view"),
+    (Stage::SunMap, 1, "sun shadows"),
     (Stage::Frame, 14, "first frame"),
 ];
 const COMPLETE: u64 = (1 << STAGES.len()) - 1;

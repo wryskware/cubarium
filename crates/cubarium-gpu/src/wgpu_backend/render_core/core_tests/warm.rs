@@ -18,7 +18,7 @@
 use super::*;
 use crate::figures::{FigureFrame, FigureInstance, FigureTile, FigureVoxel, PaletteEntry, CLASS_NONE};
 use crate::plants::{PlantMotion, PlantRec, SETTLED, pack_cell};
-use crate::wgpu_backend::render_core::CorePipelines;
+use crate::wgpu_backend::render_core::{CorePipelines, FineScene};
 
 /// A renderer of `p` on `gpu` with a headless target, one walk frame drawn over an empty
 /// floor (so `with_pipelines` finds its world inputs and any refusal is the misfit alone).
@@ -244,8 +244,8 @@ fn live(gpu: &Gpu) -> (isize, isize, isize) {
 
 /// **The first free frame through `with_pipelines` compiles nothing**: no compute or render
 /// pipeline and no shader module is created between the pipelines being handed over and the
-/// first frame read back (every pass on, plants as models). The same frame through `new`
-/// does create them, so the counters see the core's creations. Counting rather than timing:
+/// first frame read back (plants as models, with the fine layer attached). A cold core made
+/// through `new` does create them, so the counters see the core's creations. Counting rather than timing:
 /// a warm driver cache can make a compile as quick as a frame, and a count is exact. wgpu
 /// counts only with its `counters` feature (`--features counters`); without it this skips.
 #[test]
@@ -260,6 +260,7 @@ fn render_core_first_frame_through_warm_pipelines_creates_no_pipeline() {
     let view = over_all();
     let before = live(&rig.gpu);
     let mut warm = RenderCore::with_pipelines(&rig.gpu, &rig.r, &pipes).expect("core from warm pipelines");
+    warm.set_fine(&rig.gpu, &rig.r, Some(FineScene::default())).expect("attach a fine scene");
     let shot = rig.shot(&mut warm, &view, CoreLook::default());
     assert!(shot.surface.iter().any(|s| kind(*s) == 3), "the frame drew the animal (the life passes ran)");
     let after = live(&rig.gpu);
@@ -271,4 +272,37 @@ fn render_core_first_frame_through_warm_pipelines_creates_no_pipeline() {
     assert!(compiled.0 > after.0, "the counters see `new` compile the core: {after:?} -> {compiled:?}");
     drop((warm, cold));
     rig.no_errors();
+}
+
+#[test]
+fn map_default_published_core_draws_during_warmup_and_switches_without_compiling() {
+    use crate::wgpu_backend::render_core::SunPath;
+    let mut rig = plants_rig().expect("GPU for map warm-up");
+    everything(&mut rig);
+    let pipes = CorePipelines::build_base(&rig.gpu, rig.r.world_layout(), &rig.r.params()).unwrap();
+    let mut core = RenderCore::with_pipelines(&rig.gpu, &rig.r, &pipes).unwrap();
+    let view = over_all();
+    let app = CoreLook::app();
+    let traced = CoreLook { sun: SunPath::HardwarePlantMarch, ..app };
+    assert!(!core.map_warm_finished());
+    assert_eq!(core.ready_look(app).sun, traced.sun);
+    let before = rig.shot(&mut core, &view, app);
+    assert!(before.rgba == rig.shot(&mut core, &view, traced).rgba);
+    pipes.warm_map(&rig.gpu);
+    assert_eq!(core.ready_look(app).sun, app.sun);
+    let counts = live(&rig.gpu);
+    for look in [app, traced, app] {
+        rig.shot(&mut core, &view, look);
+        assert_eq!(live(&rig.gpu), counts, "the switch allocated a pipeline or shader module");
+    }
+    rig.no_errors();
+}
+
+#[test]
+fn map_default_requires_copy_destination_on_the_depth_format() {
+    use wgpu::TextureUsages as U;
+    let traced = U::RENDER_ATTACHMENT | U::COPY_SRC;
+    let side = super::super::fine_sun::MAP;
+    assert!(super::super::check_map_support(traced, side).is_err());
+    assert!(super::super::check_map_support(traced | U::COPY_DST, side).is_ok());
 }

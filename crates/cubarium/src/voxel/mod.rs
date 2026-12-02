@@ -777,6 +777,7 @@ pub struct LightConfig {
     pub shade_cap_plants_under_px: f32,
     /// Share each body cube’s top-centre sun answer across its fragments in the free camera.
     pub figure_sun_per_cube: bool,
+    pub sun_shadows: cubarium_voxel::registry::SunShadows,
     pub shadow_growth_steps: u32,
     pub shadow_index_pages_per_frame: u32,
     pub shadow_tile_texels: u32,
@@ -1064,6 +1065,7 @@ impl Default for LightConfig {
             one_light_anchor: cubarium_voxel::registry::ShadeCapConfig::default().one_light_anchor,
             shade_cap_plants_under_px: cubarium_voxel::registry::ShadeCapConfig::default().shade_cap_plants_under_px,
             figure_sun_per_cube: cubarium_voxel::registry::ShadeCapConfig::default().figure_sun_per_cube,
+            sun_shadows: cubarium_voxel::registry::SunShadows::default(),
             shadow_growth_steps: cubarium_voxel::registry::ShadeCapConfig::default().shadow_growth_steps,
             shadow_index_pages_per_frame: cubarium_voxel::registry::ShadeCapConfig::default().shadow_index_pages_per_frame,
             shadow_tile_texels: cubarium_voxel::registry::ShadeCapConfig::default().shadow_tile_texels,

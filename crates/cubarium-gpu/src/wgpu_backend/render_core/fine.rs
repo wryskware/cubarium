@@ -193,6 +193,7 @@ struct ModelGpu {
     /// Per level: its first face in the pass's face buffer, its face count, and its first skin
     /// record in the skin buffer (-1: not skinned).
     levels: Vec<(u32, u32, i32)>,
+    bounds: Vec<super::vine_bounds::ModelBounds>,
     palette: u32,
 }
 
@@ -226,6 +227,9 @@ pub(super) struct FineFrame {
     b_spheres: Vec<([f32; 3], f32)>,
     /// Posed bounds of layer A's SKIN faces and LIVE lattices.
     a_spheres: Vec<([f32; 3], f32)>,
+    /// End of each per-instance, per-lap group. A skinned centre can interpolate
+    /// between distant bones, so its mask spans the hull of the whole group.
+    a_sphere_ends: Vec<usize>,
     pub(super) plant_cells: Option<(wgpu::Buffer, u32)>,
     /// RF-SWITCH 4a: the plant indices a fine instance stands in for, ascending (under
     /// FEED_LIFE their slots: the plant pass's cull draws none of their cells).
@@ -248,6 +252,20 @@ struct SunFrame {
 }
 
 impl FineFrame {
+    pub(super) fn tile_spheres(&self) -> impl Iterator<Item = ([f32; 3], f32)> + '_ {
+        let mut start = 0;
+        self.a_sphere_ends.iter().map(move |&end| {
+            let group = &self.a_spheres[start..end];
+            start = end;
+            let (centre, mut radius) = group[0];
+            for &(c, r) in &group[1..] {
+                let delta = sub(c, centre);
+                radius = radius.max(r + delta.iter().map(|d| d * d).sum::<f32>().sqrt());
+            }
+            (centre, radius)
+        })
+    }
+
     /// Whether anything draws.
     pub(super) fn draws_any(&self) -> bool {
         !self.draws.is_empty() || self.live.as_ref().is_some_and(|l| l.any)
@@ -430,7 +448,10 @@ fn upload(gpu: &Gpu, scene_models: &[Model]) -> Result<Uploaded> {
             faces.extend_from_slice(&l.faces);
             skin.extend_from_slice(&l.skin);
         }
-        models.push(ModelGpu { levels, palette: palette.len() as u32 });
+        let bounds = if super::super::mesh_core::geometry_vine_bounds() {
+            m.levels.iter().map(super::vine_bounds::ModelBounds::fine).collect()
+        } else { Vec::new() };
+        models.push(ModelGpu { levels, bounds, palette: palette.len() as u32 });
         palette.extend(m.palette.iter().map(|c| {
             let e = c.emit.unwrap_or([0.0; 3]);
             [c.base[0], c.base[1], c.base[2], if c.emit.is_some() { 1.0 } else { 0.0 }, e[0], e[1], e[2], 0.0]
@@ -539,53 +560,71 @@ fn storage(gpu: &Gpu, label: &str, bytes: u64) -> wgpu::Buffer {
     })
 }
 
-impl FinePass {
-    /// Compile the pass for `renderer`'s world (its layout and effect switches) and upload
-    /// `scene`'s models.
-    pub(super) fn new(gpu: &Gpu, renderer: &VoxelRenderer, scene: FineScene) -> Result<FinePass> {
+/// Shared across every fine scene of a warmed core. Models and poses are bound at draw time.
+#[derive(Clone)]
+pub(super) struct FinePipelines {
+    world_layout: wgpu::BindGroupLayout,
+    spec_bits: [bool; shader::SPEC_IDS],
+    wrap_z: bool,
+    data_layout: wgpu::BindGroupLayout,
+    pipeline: wgpu::RenderPipeline,
+    sun_pipeline: wgpu::RenderPipeline,
+}
+
+impl FinePipelines {
+    pub(super) fn build(
+        gpu: &Gpu,
+        world_layout: &wgpu::BindGroupLayout,
+        spec_bits: [bool; shader::SPEC_IDS],
+        wrap_z: bool,
+    ) -> Result<Self> {
         use wgpu::TextureFormat as F;
         use wgpu::TextureSampleType as T;
-        let spec = Specialization(super::CorePipelines::spec_of(&renderer.params()));
-        let mut data_entries: Vec<_> = (0..6).map(life::storage_entry).collect();
-        data_entries.push(wgpu::BindGroupLayoutEntry {
-            binding: 6,
-            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-            ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
-            count: None,
-        });
-        let data_layout = life::layout(gpu, "core fine data", &data_entries);
-        let cam_layout = life::cam_layout(gpu);
-        let images_layout = life::layout(gpu, "core animal images", &[life::texture_entry(16, T::Float { filterable: false }, false)]);
-        let pipeline = gpu.validated("core fine pipeline", || {
+        gpu.validated("core fine pipelines", || {
+            let mut data_entries: Vec<_> = (0..6).map(life::storage_entry).collect();
+            data_entries.push(wgpu::BindGroupLayoutEntry {
+                binding: 6,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+                count: None,
+            });
+            let data_layout = life::layout(gpu, "core fine data", &data_entries);
+            let cam_layout = life::cam_layout(gpu);
+            let images_layout = life::layout(gpu, "core animal images", &[life::texture_entry(16, T::Float { filterable: false }, false)]);
             let source = fine_source()?;
-            let constants = life::module_constants(&source, spec, renderer.params().wrap_z)?;
+            let constants = life::module_constants(&source, Specialization(spec_bits), wrap_z)?;
             let constants: Vec<_> = constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();
             let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("core fine"),
                 source: wgpu::ShaderSource::Wgsl(source.as_str().into()),
             });
-            Ok(life::render_pipeline(
+            let pipeline = life::render_pipeline(
                 gpu,
                 "core fine layer",
-                &[Some(renderer.world_layout()), Some(&data_layout), Some(&cam_layout), Some(&images_layout)],
+                &[Some(world_layout), Some(&data_layout), Some(&cam_layout), Some(&images_layout)],
                 32,
                 (&module, "rcFineVert", &constants),
                 (&module, "rcFineFrag", &constants),
                 &[life::plain(F::Rgba16Float), life::plain(F::R32Uint), life::plain(F::Rgba16Float)],
                 true,
                 life::FIG_SAMPLES,
-            ))
-        })?;
-        let sun_pipeline = gpu.validated("core fine sun pipeline", || {
-            let source = fine_source()?;
-            let constants = life::module_constants(&source, spec, renderer.params().wrap_z)?;
-            let constants: Vec<_> = constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();
-            let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("core fine sun"),
-                source: wgpu::ShaderSource::Wgsl(source.as_str().into()),
-            });
-            Ok(sun_pipeline(gpu, &data_layout, &module, &constants))
-        })?;
+            );
+            let sun_pipeline = sun_pipeline(gpu, &data_layout, &module, &constants);
+            Ok(Self { world_layout: world_layout.clone(), spec_bits, wrap_z, data_layout, pipeline, sun_pipeline })
+        })
+    }
+
+    pub(super) fn fits(&self, renderer: &VoxelRenderer) -> bool {
+        let p = renderer.params();
+        self.world_layout == *renderer.world_layout()
+            && self.spec_bits == super::CorePipelines::spec_of(&p)
+            && self.wrap_z == p.wrap_z
+    }
+}
+
+impl FinePass {
+    /// Upload the scene using the core's warmed pipelines.
+    pub(super) fn new(gpu: &Gpu, pipes: &FinePipelines, scene: FineScene) -> Result<FinePass> {
         let sun_uniform = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("core fine sun frame"),
             size: 32,
@@ -606,12 +645,12 @@ impl FinePass {
         gpu.queue.write_buffer(&quads, 0, bytemuck::cast_slice(&quad_indices));
         gpu.check_alive()?;
         Ok(FinePass {
-            pipeline,
-            sun_pipeline,
+            pipeline: pipes.pipeline.clone(),
+            sun_pipeline: pipes.sun_pipeline.clone(),
             sun_uniform,
             shadow_plants: false,
             shadows: true,
-            data_layout,
+            data_layout: pipes.data_layout.clone(),
             faces: faces_buf,
             palette: palette_buf,
             entries,
@@ -762,7 +801,8 @@ impl FinePass {
     /// `life_tips`: RF-LIFE's per-slot tips (`LifeDraw::slots`, its first plane) when the plant
     /// pass draws the GPU expansion; a [`FinePlace::Plant`]'s plant is then its stand's slot,
     /// and its plant-pass cells are not left out (the expansion has no per-plant filter).
-    pub(super) fn prepare(&mut self, gpu: &Gpu, renderer: &VoxelRenderer, view: &CoreView, size: (u32, u32), life_tips: Option<&wgpu::Buffer>, raster: Option<&super::life::raster_sun::Frame>) -> Result<FineFrame> {
+    pub(super) fn prepare(&mut self, gpu: &Gpu, renderer: &VoxelRenderer, view: &CoreView, size: (u32, u32), life_tips: Option<&wgpu::Buffer>, raster: Option<&super::life::raster_sun::Frame>,
+        mut tiles: Option<&mut super::layer_b::FigureTiles>) -> Result<FineFrame> {
         let prepare_at = std::time::Instant::now();
         let mut cpu = FineCpu::default();
         let (frame, _, plant_pass) = renderer.life_inputs();
@@ -807,6 +847,8 @@ impl FinePass {
         self.appeared.retain(|k, _| keys.contains(k));
         let forgot = std::mem::take(&mut self.forgot);
         let mut b_spheres: Vec<([f32; 3], f32)> = Vec::new();
+        let project_vine_bounds = super::super::mesh_core::masked_vines() && !super::super::mesh_core::geometry_vine_bounds();
+        let mut a_sphere_ends = Vec::new();
         let mut a_spheres: Vec<([f32; 3], f32)> = Vec::new();
         // MODELS-SHADOW: the sun, and each casting layer's entry (one lap: the map's window
         // takes whole laps off), with its model's centre and radius for the window.
@@ -1088,7 +1130,7 @@ impl FinePass {
                     let place = crate::fine_live::Place { pos: [pos[0] + shift0, pos[1], pos[2] + shift_z], axes };
                     for &(m, level, layer_b, st) in &layers {
                         if st == FineStyle::Live {
-                            if lp.job(batch, first, &place, self.scene.models[m].levels[level as usize].size, layer_b, mask, local as u32) && !layer_b {
+                            if lp.job(batch, first, &place, self.scene.models[m].levels[level as usize].size, layer_b, mask, local as u32) {
                                 // The lattice bounds every face LIVE can emit, after posing
                                 // and rounding. Its origin already includes the base lap.
                                 let job = batch.jobs.last().unwrap();
@@ -1097,7 +1139,17 @@ impl FinePass {
                                 let r = half.iter().map(|v| v * v).sum::<f32>().sqrt();
                                 for &(i, _, _) in in_laps.iter().filter(|l| l.0 < 31) {
                                     let (dx, dz) = lap_shifts[i];
-                                    a_spheres.push(([c[0] + dx, c[1], c[2] + dz], r));
+                                    let centre = [c[0] + dx, c[1], c[2] + dz];
+                                    if let Some(mask) = tiles.as_deref_mut() {
+                                        let mut cover = super::layer_b::Cover::new(size);
+                                        cover.box_bounds(view, [0,1,2].map(|k| centre[k] - half[k]),
+                                            [0,1,2].map(|k| centre[k] + half[k]));
+                                        mask.add(cover.need());
+                                    }
+                                    if !layer_b {
+                                        a_spheres.push((centre, r));
+                                        if project_vine_bounds { a_sphere_ends.push(a_spheres.len()); }
+                                    }
                                 }
                             }
                         }
@@ -1120,6 +1172,7 @@ impl FinePass {
                         skin_spheres(ma.centre, ma.radius, axes, base, rows, edge,
                             |c, r| a_spheres.push((c, r)));
                     }
+                    if project_vine_bounds { a_sphere_ends.push(a_spheres.len()); }
                 }
             }
             if let Some(&(mb, _, _, _)) = layers.iter().find(|l| l.2) {
@@ -1153,6 +1206,18 @@ impl FinePass {
                     cast_any = true;
                 }
                 casters += u32::from(cast_any);
+            }
+            if let Some(mask) = tiles.as_deref_mut() {
+                if sway[2] > 0.5 {
+                    mask.add(super::layer_b::Need::Full);
+                } else {
+                    for &(m, level, _, _) in layers.iter().filter(|l| l.3 == FineStyle::Skin) {
+                        let shape = self.models[m].bounds[level as usize].project(view, axes, bones.get(bone_base as usize..), 0.0);
+                        for &(_, dx, dz) in &in_laps {
+                            mask.add(shape.screen(view, size, [pos[0] + dx, pos[1], pos[2] + dz]));
+                        }
+                    }
+                }
             }
             for (_, dx, dz) in in_laps {
                 for &(m, level, layer_b, _) in layers.iter().filter(|l| l.3 == FineStyle::Skin) {
@@ -1291,7 +1356,7 @@ impl FinePass {
         self.stats.cast_faces = sun.as_ref().map_or(0, |s| s.faces);
         casting_plants.sort_unstable();
         casting_plants.dedup();
-        Ok(FineFrame { casting_plants, pipeline: self.pipeline.clone(), group, draws, quads, figs, hidden, has_b, b_spheres, a_spheres, plant_cells, hidden_plants, live, sun })
+        Ok(FineFrame { casting_plants, pipeline: self.pipeline.clone(), group, draws, quads, figs, hidden, has_b, b_spheres, a_spheres, a_sphere_ends, plant_cells, hidden_plants, live, sun })
     }
 }
 

@@ -23,6 +23,14 @@ whether a counted frame just before the timed window traced its sun in hardware
     python3 step4-light-world5.py reduce OUT  # OUT/*.log -> OUT/light.json (no GPU)
 
 Run and reduce accept `--arms a,b,c` or `STEP4_LIGHT_ARMS`. The four arms above are the default.
+Arms use indexed plant quads by default. Names containing `_non_indexed` select the old draw.
+Compare `one_sample_map_merged` (walk at every vine), `_no_vine_depth` (omit the blocker),
+`_figure_walk` (walk in the raster fragments), `_masked_inline` (projected figure bounds),
+`_masked_compact` (compact those queries into the one-sample extra pass),
+`_feedback` (reproject requested tiles and resolve misses in the figure raster), and
+`one_sample_map` (compact queries under the posed cells and fine faces drawn this frame).
+`_fixed_bias` and `_no_footprint` each change one feature of the merged arm.
+`taa_quality_map` measures the default at two-thirds scale.
 
 PLANT-WHY: the `pw_*` arms are probes of what bounds the plant passes (`ARM_ENV`, read by the
 binary from `CUBARIUM_PLANT_WHY`; `render_core::plant_why` says what each changes). `run
@@ -74,32 +82,45 @@ WIDTH, HEIGHT = os.environ.get("STEP4_LIGHT_SIZE", "3840x2160").split("x")
 # (a 5 s settle at 720p still marched, 2026-11-29); the terrain sun's passes then compile on
 # its first frame. The settles cover both; `reduce` refuses a sun arm that did not trace.
 DEFAULT_ARMS = ("lit", "no_shadow", "no_ao", "terrain_sun")
-DEFAULT_FLAGS = ("--fine",)
-TERRAIN_FLAGS = (*DEFAULT_FLAGS, "--sun", "terrain")
+DEFAULT_FLAGS = ("--fine", "--shadow", "traced")
+MAP_FLAGS = ("--fine", "--shadow", "map_all_cached_filtered")
+TERRAIN_FLAGS = ("--fine", "--sun", "terrain")
 PLANTS_1X = {"plants": ("supersample = 1",)}
 PLANT_BOX_LIGHT = "shade_cap_plants_under_px = 1000"
 TERRAIN_CAP = "shade_cap_under_px = 1000"
 RELAXED = {**PLANTS_1X, "light": (PLANT_BOX_LIGHT, TERRAIN_CAP)}
 ARMS = {
-    **{name: ({}, (*DEFAULT_FLAGS, "--shadow", name), 90)
+    **{name: ({}, ("--fine", "--shadow", name), 90)
        for base in ("map_plants", "map_all") for shape in ("", "_coarse")
        for size in ("", "_1024") for name in (base + shape + size,)},
-    **{name: ({}, (*DEFAULT_FLAGS, "--shadow", name), 90)
+    **{name: ({}, ("--fine", "--shadow", name), 90)
        for name in ("map_all_cached", "map_all_cached_ground", "map_all_cached_filtered")},
     "lit": ({}, DEFAULT_FLAGS, 60),
     # TAA-2: one sample a pixel with the temporal resolve (one scene draw). Its knobs change
     # no work, so one arm (and its cached-sun twin) times every setting.
-    **{f"taa{suffix}": (PLANTS_1X, (*DEFAULT_FLAGS, "--taa", *sun), settle)
-       for suffix, sun, settle in (("", (), 60), ("_map", ("--shadow", "map_all_cached_filtered"), 90))},
+    "taa": (PLANTS_1X, (*DEFAULT_FLAGS, "--taa"), 60),
+    "taa_map": (PLANTS_1X, (*MAP_FLAGS, "--taa"), 90),
     **{f"taa_{name}_map": ({**PLANTS_1X, "light": (f"taa_render_ratio = {ratio}",)},
-        (*DEFAULT_FLAGS, "--taa", "--shadow", "map_all_cached_filtered"), 90)
+        (*MAP_FLAGS, "--taa"), 90)
        for name, ratio in (("quality", 1.5), ("performance", 2.0))},
+    # FAR-COVER-2: the far level of the plant cells on the quality arm, at handovers of 1.5, 2
+    # and 3 render pixels of a voxel's edge. Unqualified arms use the indexed default.
+    # Explicit indexed arms remain available for existing bench invocations.
+    **{f"taa_quality_map{quads}{far}": ({**PLANTS_1X, "light": ("taa_render_ratio = 1.5",)},
+        (*MAP_FLAGS, "--taa", *quad_flags, *far_flags), 90)
+       for quads, quad_flags in (("", ()), ("_indexed", ("--indexed-plant-quads",)),
+                                 ("_non_indexed", ("--non-indexed-plant-quads",)))
+       for far, far_flags in (("", ()), ("_far1.5", ("--far-cover", "1.5")), ("_far2", ("--far-cover", "2")),
+                              ("_far3", ("--far-cover", "3")))
+       if quads or far},
     "one_sample": (PLANTS_1X, (*DEFAULT_FLAGS, "--one-sample"), 60),
-    "one_sample_map": (PLANTS_1X, (*DEFAULT_FLAGS, "--one-sample", "--shadow", "map_all_cached_filtered"), 90),
+    "one_sample_map_indexed": (PLANTS_1X, (*MAP_FLAGS, "--one-sample", "--indexed-plant-quads"), 90),
+    "one_sample_map_non_indexed": (PLANTS_1X, (*MAP_FLAGS, "--one-sample", "--non-indexed-plant-quads"), 90),
+    "one_sample_map": (PLANTS_1X, (*MAP_FLAGS, "--one-sample"), 90),
     # IMAGE-AA: a single-frame filter over the displayed picture (`light.image_aa`), on one
     # sample with the cached sun, and after native TAA-2.
     **{f"{base}_{name}_map": ({**PLANTS_1X, "light": (f"image_aa = {mode}",)},
-        (*DEFAULT_FLAGS, flag, "--shadow", "map_all_cached_filtered"), 90)
+        (*MAP_FLAGS, flag), 90)
        for base, flag in (("one_sample", "--one-sample"), ("taa", "--taa"))
        for name, mode in (("fxaa", 1), ("smaa", 2), ("smaa_surface", 3))},
     "no_shadow": ({"light": ("shadows = false",)}, DEFAULT_FLAGS, 60),
@@ -108,7 +129,7 @@ ARMS = {
     "plants_1x": (PLANTS_1X, DEFAULT_FLAGS, 60),
     "plant_box_light": ({"light": (PLANT_BOX_LIGHT,)}, DEFAULT_FLAGS, 60),
     "terrain_cap": ({"light": (TERRAIN_CAP,)}, DEFAULT_FLAGS, 60),
-    "no_fine": ({}, (), 60),
+    "no_fine": ({}, ("--shadow", "traced"), 60),
     "relaxed": (RELAXED, DEFAULT_FLAGS, 60),
     "relaxed_no_plant_shade": (RELAXED, TERRAIN_FLAGS, 90),
     # ONE-LIGHT: `lit` is the new default (one light under a pixel); `exact_rule` restores the
@@ -135,6 +156,12 @@ FIGURE_WHY = ("no_draw", "no_coarse", "no_fine", "tiny", "no_sun", "sun_dormant"
               "flat_frag", "half", "vertex_twice", "split_draws", "still_uploads", "near_only")
 ARM_ENV.update({f"fw_{probe}": {"CUBARIUM_FIGURE_WHY": probe} for probe in FIGURE_WHY})
 ARMS.update({arm: ({}, DEFAULT_FLAGS, 60) for arm in ARM_ENV})
+# Each intervention starts at the merged one-sample shader. The fixed bias keeps the
+# four taps and the current map contents. The vine arms also select the matching animal pipelines.
+for probe in ("merged", "no_vine_depth", "figure_walk", "masked_inline", "masked_compact", "feedback", "fixed_bias", "no_footprint"):
+    arm = f"one_sample_map_{probe}"
+    ARMS[arm] = ARMS["one_sample_map"]
+    ARM_ENV[arm] = {"CUBARIUM_SHADE_COST": probe}
 ARMS["pw_3x"] = ({"plants": ("supersample = 3",)}, DEFAULT_FLAGS, 60)
 ARMS["figure_cube"] = ({}, (*DEFAULT_FLAGS, "--figure-sun", "per-cube"), 60)
 
@@ -217,8 +244,14 @@ def measure(out, arm, config, fixture, binary=None, save=SAVE, settle_factor=1.0
                "--settle", str(settle_for(arm, settle_factor)), "--run", "30", "--light-frame", "--out", memory]
     if snapshots:
         gpu_snapshot(out / f"{arm}.gpu-before.txt")
+    env = dict(ENV)
+    # Per-read instrumentation is only for the separate, untimed orbit study. Each arm
+    # selects its own terrain shader even if the parent shell ran that study first.
+    env.pop("CUBARIUM_SHADE_READS", None)
+    env.pop("CUBARIUM_SHADE_COST", None)
+    env.update(ARM_ENV.get(arm, {}))
     with log.open("w") as stream:
-        done = subprocess.run(command, cwd=fixture, env=dict(ENV, **ARM_ENV.get(arm, {})), stdout=stream,
+        done = subprocess.run(command, cwd=fixture, env=env, stdout=stream,
                               stderr=subprocess.STDOUT, check=not keep_going)
     if snapshots:
         gpu_snapshot(out / f"{arm}.gpu-after.txt")
@@ -399,7 +432,8 @@ def arguments(argv):
     parser.add_argument("--rounds", type=int, default=0, help="run: interleaved rounds of the arms into "
                         "OUT/roundN (each reversed from the last), then OUT/rounds.json; 0: one pass into OUT")
     parser.add_argument("--arms", type=arm_names, default=os.environ.get("STEP4_LIGHT_ARMS") or DEFAULT_ARMS,
-                        help=f"comma-separated arms for run and reduce (default: {','.join(DEFAULT_ARMS)})")
+                        help=f"comma-separated arms for run and reduce (default: {','.join(DEFAULT_ARMS)}); "
+                             "arms with _non_indexed disable the default indexed plant quads")
     return parser.parse_args(argv)
 
 

@@ -17,13 +17,19 @@ pub(crate) struct WorkCounter {
 impl WorkCounter {
     /// The counters after the four-word header (a shader's struct may declare fewer: the
     /// mesh's and the plants' 28, the water's 48).
-    pub const SLOTS: usize = 48;
-    const BYTES: u64 = 16 + 4 * Self::SLOTS as u64;
+    pub const SLOTS: usize = 72;
+    pub(super) const BYTES: u64 = 16 + 4 * Self::SLOTS as u64;
 
     pub fn new(gpu: &Gpu, label: &str) -> Self {
+        Self::with_tail(gpu, label, 0)
+    }
+
+    /// A raster feedback buffer can share the binding after the counters.
+    /// Resets and readbacks cover only the counter prefix.
+    pub fn with_tail(gpu: &Gpu, label: &str, tail: u64) -> Self {
         let buffer = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some(label),
-            size: Self::BYTES,
+            size: Self::BYTES + tail,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
@@ -35,6 +41,11 @@ impl WorkCounter {
         });
         gpu.queue.write_buffer(&buffer, 0, &[0u8; Self::BYTES as usize]);
         Self { buffer, read, on: false }
+    }
+
+    pub fn copy_and_clear_tail(&self, encoder: &mut wgpu::CommandEncoder, to: &wgpu::Buffer) {
+        encoder.copy_buffer_to_buffer(&self.buffer, Self::BYTES, to, 0, to.size());
+        encoder.clear_buffer(&self.buffer, Self::BYTES, Some(to.size()));
     }
 
     pub fn binding(&self) -> wgpu::BindingResource<'_> {

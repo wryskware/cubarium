@@ -249,8 +249,7 @@ pub fn source(multisampled: bool) -> Result<String> {
     Ok(if multisampled {
         ms
     } else {
-        ms.replace("texture_multisampled_2d<u32>", "texture_2d<u32>")
-            .replace("i32(textureNumSamples(visTex))", "1")
+        super::one_sample(&ms)
     })
 }
 

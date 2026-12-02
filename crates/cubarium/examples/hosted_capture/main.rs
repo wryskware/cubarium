@@ -98,9 +98,16 @@ struct Args {
     event_seconds: f64,
     #[arg(long)]
     no_warm: bool,
+    /// CAM: first the settled picture of the camera the world opens with (the app's own
+    /// framing, free; nothing aimed): `OUT/start/000000.png`.
+    #[arg(long)]
+    start: bool,
     /// Enable fine models for these stills.
     #[arg(long)]
     fine: bool,
+    /// Override the viewer's configured sun shadows (map or traced).
+    #[arg(long)]
+    sun_shadows: Option<cubarium_voxel::registry::SunShadows>,
     /// Compare the standard body-cube sun with the software reference or the per-cube trial.
     #[arg(long, value_enum)]
     figure_sun: Option<live::FigureSunArg>,
@@ -540,6 +547,7 @@ fn main() -> Result<()> {
     let t0 = Instant::now();
     let mut live = Live::open(&config, &root, size, world, flora, fauna, !args.no_warm)?;
     live.host.set_fine_enabled(args.fine);
+    if let Some(choice) = args.sun_shadows { live.host.set_sun_shadows(choice); }
     if let Some(mode) = args.figure_sun {
         mode.apply(&live);
     }
@@ -551,6 +559,13 @@ fn main() -> Result<()> {
     eprintln!("hosted_capture: {frames} settle frames; generation {}", live.generation);
     ensure!(live.generation > 0, "no free frame of the world in the settle time");
     let mut shown = BTreeMap::new();
+    if args.start {
+        let f = live.settled(Duration::from_millis(800), Duration::from_millis(500), Duration::from_secs(8))?;
+        let dir = out.join("start");
+        std::fs::create_dir_all(&dir)?;
+        png(&dir.join("000000.png"), &f)?;
+        shown.insert("start".to_string(), json!({"shown": format!("{:?}", live.host.free_shown_camera()), "tick": f.tick, "generation": f.generation}));
+    }
     for name in &args.cameras {
         let cam = chosen[name].camera(size);
         live.aim(&cam)?;

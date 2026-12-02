@@ -100,8 +100,15 @@ func run() -> void:
 	var settings: Control = page.settings
 	var scroll: ScrollContainer = settings.scroll
 	var bar := scroll.get_v_scroll_bar()
-	var last: Control = settings.get_node("%FineDraw")
-	var last_note: Control = last.get_parent().get_parent().get_node("Note/FineDrawNote")
+	var sun: Control = settings.get_node("%SunShadows")
+	# The page's last field (CAM: Fixed Camera, after Sun shadows).
+	var last: Control = settings.get_node("%FixedCamera")
+	var last_note: Control = last.get_parent().get_parent().get_node("Note/FixedCameraNote")
+	var choices: Array[String] = []
+	settings.sun_shadows_changed.connect(func(choice: String): choices.append(choice))
+	sun.choose(1)
+	sun.choose(0)
+	check(choices == ["traced", "map"], "Sun shadows reports both choices")
 	var overflow := bar.max_value - bar.page
 	print("window %s; fields %.0f px tall in a %.0f px view" % [root.size, bar.max_value, bar.page])
 	if overflow > 0.0:

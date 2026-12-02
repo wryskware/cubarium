@@ -45,7 +45,9 @@ fn sources() -> Vec<(String, String)> {
         ("glow build".to_owned(), include_str!("../../shaders/glow_build.wgsl").to_owned()),
         ("glow terrain".to_owned(), include_str!("../../shaders/glow_terrain.wgsl").to_owned()),
         ("plant depth write sum".to_owned(), include_str!("render_core/plant_vis_count.wgsl").to_owned()),
-        ("life cull".to_owned(), include_str!("../../shaders/life_cull.wgsl").to_owned()),
+        ("life cull".to_owned(), super::life_feed::cull_source()),
+        ("plant far".to_owned(), life::plant_far::source()),
+        ("temporal resolve".to_owned(), include_str!("render_core/temporal.wgsl").to_owned()),
         ("life scan".to_owned(), include_str!("../../shaders/life_scan.wgsl").to_owned()),
         ("plant occupancy".to_owned(), include_str!("../../shaders/plant_occupancy.wgsl").to_owned()),
         ("plant resolve".to_owned(), include_str!("../../shaders/plant_resolve.wgsl").to_owned()),
@@ -64,6 +66,13 @@ fn sources() -> Vec<(String, String)> {
         ("sky bake".to_owned(), super::sky_bake::SOURCE.to_owned()),
         ("present".to_owned(), include_str!("../../shaders/present.wgsl").to_owned()),
     ];
+    for (name, source) in [("FXAA", render_core::image_aa::FXAA_SOURCE),
+                           ("SMAA", render_core::image_aa::SMAA_SOURCE)] {
+        for counted in [false, true] {
+            let variant = if counted { "counted" } else { "display" };
+            out.push((format!("{name} ({variant})"), render_core::image_aa::source(source, counted)));
+        }
+    }
     for shader in ALL {
         out.push((shader.name().to_owned(), shader.runtime_source().to_owned()));
     }
@@ -114,9 +123,12 @@ const SITES: &[(&str, usize, &str)] = &[
     ("wgpu_backend/render_core/plan_marks.rs", 1, "core plan marks"),
     ("wgpu_backend/render_core/plant_occupancy.rs", 1, "plant occupancy"),
     ("wgpu_backend/render_core/plant_resolve.rs", 1, "plant resolve"),
-    ("wgpu_backend/render_core/fine.rs", 2, "fine (layer, sun)"),
+    ("wgpu_backend/render_core/fine.rs", 1, "fine (shared by layer and sun)"),
     ("wgpu_backend/render_core/fine_live.rs", 2, "fine live compute, fine live draw"),
     ("wgpu_backend/render_core/shadow_tiles.rs", 1, "retained plant casters"),
+    ("wgpu_backend/render_core/plant_far.rs", 1, "plant far"),
+    ("wgpu_backend/render_core/temporal.rs", 1, "temporal resolve"),
+    ("wgpu_backend/render_core/image_aa.rs", 3, "fullscreen, FXAA, SMAA"),
     ("wgpu_backend/render_core/raster_sun.rs", 2, "sun terrain, life plant, life figure"),
     ("wgpu_backend/render_core/life.rs", 6, "plant rtx (both), life plant (both), life figure, ALL (fullscreen, twice); capture reference from git"),
     ("wgpu_backend/mesh_core.rs", 3, "mesh terrain raster, core post, ALL (fullscreen)"),

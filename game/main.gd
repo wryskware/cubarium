@@ -27,7 +27,7 @@ extends Node
 ##
 ## Command line (after `--`): `--saves DIR` (the slots' root, default `user://saves`),
 ## `--no-autoload` (accepted for older launchers; startup always waits), `--new` (open the picker at start-up),
-## `--screensaver [SAVE]` (see below).
+## `--sun-shadows map|traced` (override the stored choice for this launch), `--screensaver [SAVE]` (see below).
 ##
 ## **Screensaver mode** (`--screensaver`): fullscreen, and straight into a running world with no
 ## title menu: the save Continue would open, or SAVE, a slot name under the saves root or a save
@@ -83,6 +83,7 @@ const CURSOR_REST_S := 3.0
 var saves_root := ""
 var autoload := true
 var start_new := false
+var launch_sun_shadows := ""
 var screensaver := false
 ## The screensaver's save: "" for the one Continue opens, a slot name, or a save folder's path.
 var screensaver_save := ""
@@ -206,10 +207,17 @@ func _ready() -> void:
 	if world_view.has_method("set_scope_enabled"):
 		world_view.set_scope_enabled(settings.get_value("view", "zoom_scope", true))
 	world_view.set_fine_enabled(current_fine_enabled())
+	if launch_sun_shadows != "":
+		world_view.set_sun_shadows(launch_sun_shadows)
+	elif settings.has_section_key("view", "sun_shadows"):
+		world_view.set_sun_shadows(settings.get_value("view", "sun_shadows"))
 	if settings.has_section_key("view", "fine_detail"):
 		world_view.set_fine_detail(settings.get_value("view", "fine_detail", "normal"))
 	if settings.has_section_key("view", "fine_animal_draw"):
 		world_view.set_fine_animal_draw(settings.get_value("view", "fine_animal_draw", "skin"))
+	# CAM: the free camera is a live world's camera unless the viewer chose Fixed Camera.
+	if world_view.has_method("set_camera_locked"):
+		world_view.set_camera_locked(current_fixed_camera())
 	# FX-SETTING: the Settings tab's particle level, once a viewer has picked one, over the
 	# config's [particles]; never picked, the config's stand.
 	if settings.has_section_key("view", "particles") and world_view.has_method("set_particle_level"):
@@ -237,6 +245,11 @@ func _read_args() -> void:
 			"--saves":
 				if i + 1 < args.size():
 					saves_root = args[i + 1]
+			"--sun-shadows":
+				if i + 1 < args.size() and args[i + 1] in ["map", "traced"]:
+					launch_sun_shadows = args[i + 1]
+				else:
+					push_error("--sun-shadows takes map or traced")
 			"--no-autoload":
 				autoload = false
 			"--new":
@@ -383,7 +396,9 @@ func _build_ui() -> void:
 	settings_page.particles_changed.connect(_on_particles_changed)
 	settings_page.fine_changed.connect(_on_fine_changed)
 	settings_page.fine_detail_changed.connect(_on_fine_detail_changed)
+	settings_page.sun_shadows_changed.connect(_on_sun_shadows_changed)
 	settings_page.fine_draw_changed.connect(_on_fine_draw_changed)
+	settings_page.fixed_camera_changed.connect(_on_fixed_camera_changed)
 
 	dialog = Dialog.instantiate()
 	dialog.shell = self
@@ -1088,6 +1103,29 @@ func _on_fine_detail_changed(detail: String) -> void:
 	settings.set_value("view", "fine_detail", detail)
 	settings.save(settings_path)
 	world_view.set_fine_detail(detail)
+
+
+func current_sun_shadows() -> String:
+	return world_view.sun_shadows() if world_view.has_method("sun_shadows") else "map"
+
+
+func _on_sun_shadows_changed(choice: String) -> void:
+	world_view.set_sun_shadows(choice)
+	settings.set_value("view", "sun_shadows", choice)
+	settings.save(settings_path)
+
+
+## CAM: Fixed Camera (the locked orthographic view, for ambient mode): the viewer's stored
+## choice, off when never made (the free camera is the live world's default).
+func current_fixed_camera() -> bool:
+	return bool(settings.get_value("view", "fixed_camera", false))
+
+
+func _on_fixed_camera_changed(on: bool) -> void:
+	settings.set_value("view", "fixed_camera", on)
+	settings.save(settings_path)
+	if world_view.has_method("set_camera_locked"):
+		world_view.set_camera_locked(on)
 
 
 ## Animal style ("skin" or "live": how rigged fine animals draw): a stored viewer preference,

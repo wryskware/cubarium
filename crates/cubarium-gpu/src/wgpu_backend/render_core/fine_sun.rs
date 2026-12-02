@@ -207,6 +207,11 @@ pub(crate) struct FineSun {
     header_written: bool,
 }
 
+fn depth_usage(allowed: wgpu::TextureUsages) -> wgpu::TextureUsages {
+    use wgpu::TextureUsages as U;
+    U::RENDER_ATTACHMENT | U::COPY_SRC | (allowed & U::COPY_DST)
+}
+
 impl FineSun {
     pub(crate) fn new(gpu: &Gpu, world: [u32; 3]) -> FineSun {
         let buffer = gpu.buffer(&wgpu::BufferDescriptor {
@@ -220,7 +225,7 @@ impl FineSun {
             wgpu::Extent3d { width: MAP, height: MAP, depth_or_array_layers: 1 },
             wgpu::TextureDimension::D2,
             MAP_FORMAT,
-            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
+            depth_usage(gpu.adapter.get_texture_format_features(MAP_FORMAT).allowed_usages),
         );
         let view = map.create_view(&Default::default());
         let mut sun = FineSun { buffer, map, view, world, hidden: Vec::new(), casting_plants: Vec::new(), hidden_owed: false, header: [0; HEADER_WORDS], header_written: false };
@@ -233,7 +238,7 @@ impl FineSun {
     pub(crate) fn resize_map(&mut self, gpu: &Gpu, side: u32) {
         if self.map.width() == side { return; }
         self.map = gpu.texture("core sun map", wgpu::Extent3d { width: side, height: side, depth_or_array_layers: 1 },
-            wgpu::TextureDimension::D2, MAP_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST);
+            wgpu::TextureDimension::D2, MAP_FORMAT, depth_usage(gpu.adapter.get_texture_format_features(MAP_FORMAT).allowed_usages));
         self.view = self.map.create_view(&Default::default());
     }
 

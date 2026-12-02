@@ -328,11 +328,24 @@ fn vine_pixel_pick(d: &Driver, (x, y): (usize, usize)) -> FreePick {
 
 #[test]
 fn vine_cells_coarse_figure_straddles_cover_and_picks() {
+    figure_straddles_vine(false);
+}
+
+#[test]
+fn one_sample_vine_depth_keeps_the_coarse_figure_and_pick() {
+    figure_straddles_vine(true);
+}
+
+fn figure_straddles_vine(one_sample: bool) {
     use cubarium_voxel_fauna::{Command as AnimalCommand, Founder, StartingStores};
 
     let _queues = crate::sink::gpu::light::preview_queues();
     let _device = crate::sink::gpu::GpuShutdownGuard;
     let mut d = mesh(true);
+    if one_sample {
+        use cubarium_gpu::wgpu_backend::render_core::{Antialias, Primary};
+        d.host.free_edit_look(|l| { l.primary = Primary::Mesh { samples: 1 }; l.aa = Antialias::None; });
+    }
     let mut live = plot(false);
     // The wall runs beside the animal. Only one +x face will be covered.
     for z in 2..=8 {
@@ -407,4 +420,67 @@ fn vine_cells_unoccupied_cover_draws_and_picks() {
     let pick = vine_pixel_pick(&d, LOWER_PIXEL);
     assert_eq!((pick.animal, pick.stand, pick.hit.map(|h| (h.kind, h.cell))),
         (None, None, Some((2, [10, 3, 5]))), "{pick:?}");
+}
+
+#[test]
+fn vine_stamp_picks_match_fresh_installs_across_fine_detail_and_reload() {
+    use crate::voxel::FineDetail;
+
+    let _queues = crate::sink::gpu::light::preview_queues();
+    let _device = crate::sink::gpu::GpuShutdownGuard;
+    let mut d = mesh(true);
+    d.host.set_fine_enabled(true);
+    d.host.set_fine_detail(FineDetail::Normal);
+    let mut live = plot(true);
+    // Leave a baked plant in view as the vine revisions and the fine level change.
+    ripe(&mut live, 15);
+    let id = seed(&mut live, ROOT, LOWER);
+    let picks = |d: &Driver| [LOWER_PIXEL, UPPER_PIXEL].map(|pixel| {
+        let p = vine_pixel_pick(d, pixel);
+        (p.hit, p.stand, p.animal)
+    });
+    let mut versions = Vec::new();
+    for (step, detail) in [FineDetail::Normal, FineDetail::Fine, FineDetail::Fine, FineDetail::Normal]
+        .into_iter().enumerate()
+    {
+        d.host.set_fine_detail(detail);
+        match step {
+            0 => { first(&mut d, &live, camera()); }
+            1 => {
+                assert!(live.flora.cover_face(&live.world, id, UPPER, 1.0));
+                assert!(live.flora.set_spur(LOWER, SpurPhase::Flower, 1.0));
+                version(&mut d, &live, false, seconds(&live));
+            }
+            2 => {
+                // Clip just the upper cell. The lower one changes accent on the same post.
+                live.world.apply(Command::SetMaterial { x: 10, y: 4, z: 5, material: Material::Rock });
+                assert!(live.flora.set_spur(LOWER, SpurPhase::Fruit, 1.0));
+                version(&mut d, &live, false, seconds(&live));
+            }
+            3 => {
+                let (_, world, flora, _) = saved(&live);
+                live.world = cubarium_voxel::World::load(&world).unwrap();
+                live.flora = cubarium_voxel_flora::snapshot::decode_in_world(&flora, &live.world).unwrap();
+                first(&mut d, &live, camera());
+            }
+            _ => unreachable!(),
+        }
+        let observed = picks(&d);
+        assert_eq!((observed[0].0.map(|h| (h.kind, h.cell)), observed[0].1, observed[0].2),
+            (Some((2, [10, 3, 5])), None, None), "lower vine at step {step}");
+        if step == 1 {
+            assert_eq!((observed[1].0.map(|h| (h.kind, h.cell)), observed[1].1, observed[1].2),
+                (Some((2, [10, 4, 5])), None, None), "new upper vine");
+        }
+        let (_, world, flora, _) = saved(&live);
+        versions.push((detail, world, flora, observed));
+    }
+
+    for (step, (detail, world, flora, expected)) in versions.into_iter().enumerate() {
+        live.world = cubarium_voxel::World::load(&world).unwrap();
+        live.flora = cubarium_voxel_flora::snapshot::decode_in_world(&flora, &live.world).unwrap();
+        d.host.set_fine_detail(detail);
+        first(&mut d, &live, camera());
+        assert_eq!(picks(&d), expected, "freshly installed picks at step {step}");
+    }
 }

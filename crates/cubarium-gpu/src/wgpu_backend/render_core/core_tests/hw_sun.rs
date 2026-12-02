@@ -71,7 +71,7 @@ fn without_ray_queries_or_pipelines_the_apps_look_draws_the_marchs_picture() {
         let mut core = rig.core();
         assert!(!core.hardware_sun_ready(), "nothing handed in");
         for (what, view) in super::mesh_glyphs::near_views() {
-            let app = mesh_shot(&rig, &mut core, &scene, &view, CoreLook::app());
+            let app = mesh_shot(&rig, &mut core, &scene, &view, CoreLook { sun: SunPath::HardwarePlantMarch, ..CoreLook::app() });
             assert!(!core.hardware_sun_drawn(), "ray queries {}: {what}: the app's frame says it traced its sun", rig.gpu.ray_queries());
             let march = mesh_shot(&rig, &mut core, &scene, &view, CoreLook { sun: SunPath::March, ..CoreLook::app() });
             assert!(app.rgba == march.rgba, "ray queries {}: {what}: the app's look differs from the march at {} pixels", rig.gpu.ray_queries(), (0..app.surface.len()).filter(|&p| step(&app.rgba, &march.rgba, p) > 0).count());

@@ -13,7 +13,8 @@
 //!
 //! `--shots` is `hosted_capture --scenes` output (its `shots` and `look.shots`), plus `animals`
 //! (made here: the 32 x 32 columns with the most animals). Every scene aims `--camera`, draws
-//! `--settle` seconds (the GPU world's load, its sky bake and the hardware sun's pipelines),
+//! `--settle` seconds (the GPU world's load, its sky bake and, on ray-query devices, the
+//! selected traced sun's hardware pipelines),
 //! then records `--seconds` of real time into `OUT/film-raw.mp4` at 60 frames a second: at
 //! each 60 Hz tick the newest frame the presenter has handed over is written (piped raw to
 //! `ffmpeg`, x264 yuv444p crf 12), so the film holds each picture exactly as long as a 60 Hz
@@ -335,6 +336,7 @@ fn main() -> Result<()> {
     eprintln!("device: {device}");
     let t0 = Instant::now();
     let mut live = Live::open(&root.join(&args.config), &root, size, world, flora, fauna, true)?;
+    live.host.set_sun_shadows(cubarium_voxel::registry::SunShadows::Traced);
     live.host.set_fine_enabled(args.fine);
     live.pause_at(None, Duration::from_secs(240))?;
     live.first_frame(Duration::from_secs(240))?;

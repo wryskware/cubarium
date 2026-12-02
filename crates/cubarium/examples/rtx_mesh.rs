@@ -57,6 +57,7 @@ const LOOK: CoreLook = CoreLook {
     shadow_ground_mask: 20,
     shadow_hold_tiles: true,
     figure_sun: cubarium_gpu::wgpu_backend::render_core::FigureSun::March,
+    ..CoreLook::defaults()
 };
 
 fn stage(sink: &mut VoxelGpuSink, sim: &Sim) -> Result<()> {

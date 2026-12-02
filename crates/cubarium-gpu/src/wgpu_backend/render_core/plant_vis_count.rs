@@ -1,13 +1,18 @@
-//! Counters for the plant list and the depth test. Resources exist only for counted frames.
+//! Counters for the plant list and the depth test. Uses the shared warm pipelines.
 //! One is blended into each sample on a successful depth write. Half floats count exactly
 //! up to 2048. Report every sample at the limit so a saturated count is identifiable.
 
 use super::{Gpu, PlantPipelines, compute_pipeline, group, layout, plain, render_pipeline, texture_entry};
 use crate::wgpu_backend::work_count::WorkCounter;
 
+#[derive(Clone)]
 pub(super) struct VisibilityCount {
     pub(super) vis: wgpu::RenderPipeline,
     pub(super) depth_layout: wgpu::BindGroupLayout,
+    pub(super) census: wgpu::ComputePipeline,
+    pub(super) args_layout: wgpu::BindGroupLayout,
+    /// FAR-COVER-2: the far blocks' counting build (FEED_LIFE only).
+    pub(super) far_vis: Option<wgpu::RenderPipeline>,
     reduce: wgpu::ComputePipeline,
     reduce_layout: wgpu::BindGroupLayout,
 }
@@ -40,7 +45,13 @@ impl VisibilityCount {
         let reduce_layout = layout(gpu, "plant depth write sum", &[texture_entry(0, float, false),
             crate::wgpu_backend::work_count::layout_entry(1, wgpu::ShaderStages::COMPUTE)]);
         let reduce = compute_pipeline(gpu, "plant depth write sum", &[Some(&reduce_layout)], &module, "totalWrites", &[]);
-        Self { vis, depth_layout, reduce, reduce_layout }
+        let mut args_entry = super::storage_entry(57);
+        args_entry.visibility = wgpu::ShaderStages::COMPUTE;
+        let args_layout = layout(gpu, "counted plant draw arguments", &[args_entry]);
+        let census = compute_pipeline(gpu, "plant cell census",
+            &[Some(w), Some(&pl.compute_layout), Some(c), Some(&args_layout)], &pl.module, "countPlantCells", &constants);
+        let far_vis = pl.feed_life.then(|| super::plant_far_pipeline(gpu, pl, "rcPlantFarVisCount", Some(&depth_layout)));
+        Self { vis, depth_layout, reduce, reduce_layout, args_layout, census, far_vis }
     }
 
     pub(super) fn sum(&self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder,

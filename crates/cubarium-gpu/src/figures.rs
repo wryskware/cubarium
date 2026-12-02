@@ -809,6 +809,12 @@ impl Packed {
         })
     }
 
+    /// The row slice starting at the bone base actually uploaded for this tile.
+    pub(crate) fn core_tile_bones(&self, tile: u32) -> Option<&[[[f32; 4]; 3]]> {
+        let first = usize::try_from(self.tiles[tile as usize].rig[0]).ok()?;
+        self.bones.get(first..)
+    }
+
     /// The frame's index ([`FigureFrame::figures`]) of [`pack_core`]'s figure `fig`.
     pub(crate) fn core_frame_index(&self, fig: u32) -> usize {
         self.figs.get(fig as usize).map_or(usize::MAX, |f| f.tiles[2] as usize)

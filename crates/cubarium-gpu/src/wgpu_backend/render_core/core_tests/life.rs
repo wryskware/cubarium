@@ -14,6 +14,7 @@ use crate::figures::{
 };
 use crate::plants::{PlantMotion, PlantRec, SETTLED, pack_cell};
 use crate::wgpu_backend::render_core::life::laps;
+use crate::wgpu_backend::render_core::Primary;
 
 // --- the ring's laps (CPU) ---------------------------------------------------------------------
 
@@ -431,6 +432,15 @@ fn life() -> CoreLook {
 
 #[test]
 fn vine_cells_leave_skin_and_live_figures_visible_in_front_of_the_wall() {
+    vine_figure_occlusion(life());
+}
+
+#[test]
+fn one_sample_vines_bound_skin_and_live_depth_to_the_figure() {
+    vine_figure_occlusion(CoreLook { primary: Primary::Mesh { samples: 1 }, ..life() });
+}
+
+fn vine_figure_occlusion(base: CoreLook) {
     use crate::fine::{FineStyle, LodLook};
     use crate::frig::{IDENTITY, bending_cylinder};
     use crate::voxel::{PART_CROWN_HEART, ROLE_VINE_MARK};
@@ -467,7 +477,12 @@ fn vine_cells_leave_skin_and_live_figures_visible_in_front_of_the_wall() {
     let view = CoreCamera::orthographic([11.5, 5.5, 6.5], 0.0, 0.0, 4.0).view(PIC);
     let centre = (PIC.0 * (PIC.1 / 2) + PIC.0 / 2) as usize;
     let pixels = [centre, centre + 16];
-    let look = CoreLook { water: false, haze: false, ..life() };
+    let look = CoreLook { water: false, haze: false, ..base };
+    let mesh = matches!(look.primary, Primary::Mesh { .. });
+    if mesh {
+        core.sync_meshes(&rig.gpu, &rig.r, &scene.cells).unwrap();
+        core.set_counting(&rig.gpu, true);
+    }
     let styles = [FineStyle::Skin, FineStyle::Live];
     let before = styles.map(|draw| {
         core.set_fine_style(draw);
@@ -477,9 +492,26 @@ fn vine_cells_leave_skin_and_live_figures_visible_in_front_of_the_wall() {
     scene.part(11, 5, 6, PART_CROWN_HEART);
     rig.load_style(&scene, style);
     core.rebuild_bricks(&rig.gpu).unwrap();
+    if mesh { core.sync_meshes(&rig.gpu, &rig.r, &scene.cells).unwrap(); }
     for (draw, before) in styles.into_iter().zip(before) {
         core.set_fine_style(draw);
         let covered = rig.shot(&mut core, &view, look);
+        if mesh {
+            let n = core.work_counts(&rig.gpu).unwrap();
+            assert!(n.vine_pixels > 0);
+            if super::super::super::mesh_core::vine_feedback() {
+                let repeat = rig.shot(&mut core, &view, look);
+                assert_eq!(repeat.surface, covered.surface);
+                assert_eq!(repeat.rgba, covered.rgba);
+                let warm = core.work_counts(&rig.gpu).unwrap();
+                assert!(warm.vine_walks > 0, "the raster requested this vine tile");
+            } else if super::super::super::mesh_core::figure_walk() {
+                assert_eq!(n.vine_walks, 0, "the figure-walk control traces in raster only");
+            } else {
+                assert!(n.vine_walks > 0, "a vine inside a figure bound needs its blocker");
+                assert_eq!(n.figure_vine_walks, 0, "animal fragments must never trace");
+            }
+        }
         let stats = core.fine_stats().unwrap();
         assert_eq!((stats.instances, stats.live), (1, u32::from(draw == FineStyle::Live)));
         for p in pixels {
@@ -497,6 +529,21 @@ fn vine_cells_leave_skin_and_live_figures_visible_in_front_of_the_wall() {
     let behind = rig.shot(&mut core, &view, look);
     assert_eq!((kind(behind.surface[centre]), behind.surface[centre][0]), (2, cell(11, 5, 6)));
     assert_eq!(kind(behind.surface[pixels[1]]), 3);
+    if mesh {
+        // The previous frame had a model here. Removing it must clear its tiles
+        // even though the visible vine and the terrain mesh have not changed.
+        rig.r.set_figures(FigureFrame::default());
+        let empty = rig.shot(&mut core, &view, look);
+        assert_eq!(kind(empty.surface[centre]), 2);
+        if super::super::super::mesh_core::vine_feedback() {
+            rig.shot(&mut core, &view, look);
+        }
+        let n = core.work_counts(&rig.gpu).unwrap();
+        assert!(n.vine_pixels > 0);
+        if super::super::super::mesh_core::vine_feedback() || super::super::super::mesh_core::masked_vines() {
+            assert_eq!(n.vine_walks, 0, "an empty animal layer needs no vine walks");
+        }
+    }
     rig.no_errors();
 }
 

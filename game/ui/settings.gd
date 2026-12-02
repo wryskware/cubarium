@@ -13,7 +13,11 @@ extends Control
 ## renderer eases a change in and out. Zoom scope is a NeonCheckbox, stored under [view]
 ## (`scope_changed`). Fine models a NeonCheckbox and Fine detail a two-stop
 ## NeonDotSlider (Normal / Fine: a fine voxel's pixels at 1080 rows), and Animal style a two-stop
-## NeonDotSlider (Skin / Live: how rigged fine animals draw), all stored under [view]. The
+## NeonDotSlider (Skin / Live: how rigged fine animals draw), all stored under [view]. Fixed
+## Camera is a NeonCheckbox, off by default (CAM, Wrysk 2026-12-01: "orbit / free camera
+## should always be the world default. make the toggle in settings and not a keybind"): on,
+## the live world is drawn from the locked orthographic view; stored under [view]
+## `fixed_camera` (`fixed_camera_changed`) and applied to a running world at once. The
 ## fields scroll under the fixed heading when they are taller than the panel (UI-LOAD, Wrysk
 ## 2026-10-25: "the settings panel is overflowing.. it needs to scroll.."): FormScroll is the
 ## kit's fading scroll (NeonFadeMask, as the field guide's lists) with its bar shown, the
@@ -28,9 +32,12 @@ signal scope_changed(enabled: bool)
 signal particles_changed(level: String)
 signal fine_changed(enabled: bool)
 signal fine_detail_changed(detail: String)
+signal sun_shadows_changed(choice: String)
 signal fine_draw_changed(draw: String)
+signal fixed_camera_changed(on: bool)
 
 ## The slider's stops, left to right.
+const SUN_SHADOWS := ["map", "traced"]
 const MOVEMENTS := ["smooth", "stepped"]
 ## The particle slider's stops, left to right (`WorldRenderer.set_particle_level`'s names).
 const PARTICLE_LEVELS := ["off", "low", "medium", "high"]
@@ -47,6 +54,7 @@ var scope_enabled := true
 var particle_level := "off"
 var fine_detail := "normal"
 var fine_draw := "skin"
+var fixed_camera := false
 
 @onready var _scope: NeonCheckbox = %ZoomScope
 @onready var _movement: NeonDotSlider = %Movement
@@ -54,7 +62,9 @@ var fine_draw := "skin"
 @onready var _fine: NeonCheckbox = %FineModels
 @onready var _particles: NeonDotSlider = %Particles
 @onready var _fine_detail: NeonDotSlider = %FineDetail
+@onready var _sun_shadows: NeonDotSlider = %SunShadows
 @onready var _fine_draw: NeonDotSlider = %FineDraw
+@onready var _fixed_camera: NeonCheckbox = %FixedCamera
 ## The fields' scroll (tests and pictures read and set it).
 @onready var scroll: ScrollContainer = %FormScroll
 
@@ -68,7 +78,11 @@ func _ready() -> void:
 	_particles.changed.connect(_on_particles)
 	_fine.toggled.connect(func(on: bool): fine_changed.emit(on))
 	_fine_detail.changed.connect(_on_fine_detail)
+	_sun_shadows.changed.connect(func(i: int): sun_shadows_changed.emit(SUN_SHADOWS[i]))
 	_fine_draw.changed.connect(_on_fine_draw)
+	_fixed_camera.toggled.connect(func(on: bool):
+		fixed_camera = on
+		fixed_camera_changed.emit(on))
 	if shell == null:
 		# By itself: the sample page stays as laid out.
 		movement = MOVEMENTS[_movement.index]
@@ -76,6 +90,7 @@ func _ready() -> void:
 		particle_level = PARTICLE_LEVELS[_particles.index]
 		fine_detail = FINE_DETAILS[_fine_detail.index]
 		fine_draw = FINE_DRAWS[_fine_draw.index]
+		fixed_camera = _fixed_camera.button_pressed
 		_sync()
 		return
 	visible = false
@@ -84,7 +99,13 @@ func _ready() -> void:
 	_fine.set_pressed_no_signal(shell.current_fine_enabled())
 	fine_detail = _fine_detail_of(shell)
 	fine_draw = _fine_draw_of(shell)
+	fixed_camera = _fixed_camera_of(shell)
 	_sync()
+
+
+## Fixed Camera: the viewer's stored choice (off when never made).
+static func _fixed_camera_of(p_shell: Node) -> bool:
+	return bool(p_shell.current_fixed_camera()) if p_shell.has_method("current_fixed_camera") else false
 
 
 func _on_fine_draw(i: int) -> void:
@@ -151,6 +172,7 @@ func open(p_movement: String, p_subpixel: bool) -> void:
 		_fine.set_pressed_no_signal(shell.current_fine_enabled())
 		fine_detail = _fine_detail_of(shell)
 		fine_draw = _fine_draw_of(shell)
+		fixed_camera = _fixed_camera_of(shell)
 	set_values(p_movement, p_subpixel)
 	visible = true
 	# It opens at the top, whatever was scrolled when it last closed.
@@ -201,17 +223,26 @@ func choose_particles(level: String) -> void:
 		_particles.choose(i)
 
 
+## Fixed Camera on or off, as a viewer would tick it.
+func choose_fixed_camera(on: bool) -> void:
+	_fixed_camera.button_pressed = on
+
+
 func subpixel_enabled() -> bool:
 	return not _subpixel.disabled
 
 
 func _sync() -> void:
+	if shell != null and shell.has_method("current_sun_shadows"):
+		_sun_shadows.index = maxi(0, SUN_SHADOWS.find(shell.current_sun_shadows()))
 	_scope.set_pressed_no_signal(scope_enabled)
 	_scope.queue_redraw()
 	_movement.index = MOVEMENTS.find(movement)
 	_particles.index = maxi(PARTICLE_LEVELS.find(particle_level), 0)
 	_fine_detail.index = maxi(FINE_DETAILS.find(fine_detail), 0)
 	_fine_draw.index = maxi(FINE_DRAWS.find(fine_draw), 0)
+	_fixed_camera.set_pressed_no_signal(fixed_camera)
+	_fixed_camera.queue_redraw()
 	_subpixel.set_pressed_no_signal(subpixel)
 	_subpixel.disabled = movement == "stepped"
 	_subpixel.queue_redraw()

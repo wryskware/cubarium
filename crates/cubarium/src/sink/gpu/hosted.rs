@@ -107,6 +107,9 @@ use warm_progress::{Progress, Stage, Ticket};
 #[path = "hosted_free_tests.rs"]
 mod free_tests;
 #[cfg(test)]
+#[path = "hosted_camera_independent.rs"]
+mod camera_independent;
+#[cfg(test)]
 #[path = "hosted_warm_tests.rs"]
 mod hosted_warm_tests;
 /// RENDER-TESTS-B: the free camera's frame handoff, edits, lift and core claims (GPU).
@@ -510,6 +513,28 @@ impl PickMap {
         };
         let x = x.rem_euclid(self.width as i32) as u32;
         (0..self.height).rev().find(|&y| self.is_solid(x, y, z as u32)).map(|y| (y + 1) as f32)
+    }
+
+    /// CAM: whether cell `(x, y, z)` is solid, `x` on any lap round the ring (and `z` on a
+    /// torus); off a ring's strip or above the world, not.
+    pub fn solid_at(&self, x: i32, y: i32, z: i32) -> bool {
+        if self.width == 0 || self.depth == 0 || !(0..self.height as i32).contains(&y) {
+            return false;
+        }
+        let z = if self.wrap_z {
+            z.rem_euclid(self.depth as i32)
+        } else if (0..self.depth as i32).contains(&z) {
+            z
+        } else {
+            return false;
+        };
+        self.is_solid(x.rem_euclid(self.width as i32) as u32, y as u32, z as u32)
+    }
+
+    /// CAM: how far along the ray from `o` in unit direction `d` it first meets the world's
+    /// terrain (its solid cells, or under level 0), within `reach` voxels.
+    pub fn march(&self, o: [f32; 3], d: [f32; 3], reach: f32) -> Option<f32> {
+        cubarium_gpu::wgpu_backend::render_core::camera::first_solid(o, d, reach, self.height, |x, y, z| self.solid_at(x, y, z)).0
     }
 
     fn is_solid(&self, x: u32, y: u32, z: u32) -> bool {
@@ -1020,7 +1045,11 @@ impl FreePick {
         if self.at.0.abs_diff(at.0) > slop || self.at.1.abs_diff(at.1) > slop {
             return None;
         }
-        Some(self.hit.and_then(|h| free_cam::surface_point(&self.cam, self.size, self.at, h.depth)))
+        Some(self.surface_point())
+    }
+
+    fn surface_point(&self) -> Option<[f32; 3]> {
+        self.hit.and_then(|h| free_cam::surface_point(&self.cam, self.size, self.at, h.depth))
     }
 }
 
@@ -1139,6 +1168,7 @@ struct Controls {
     fine: Option<bool>,
     /// The fine models' detail a viewer picked ([`Hosted::set_fine_detail`]).
     fine_detail: Option<crate::voxel::FineDetail>,
+    sun_shadows: cubarium_voxel::registry::SunShadows,
     /// How rigged fine animals draw, as a viewer picked ([`Hosted::set_fine_animal_draw`]).
     fine_draw: Option<crate::voxel::FineAnimalDraw>,
     /// MODELS-WORLD: the buildings' settings as the dev menu left them
@@ -1204,6 +1234,7 @@ struct FreeMeta {
     frame: HostedFrame,
     cam: CoreCamera,
     size: (u32, u32),
+    look: CoreLook,
 }
 
 /// The renderer for one world, and its read-back ring. The ring is declared first so it
@@ -1222,15 +1253,16 @@ struct SinkState {
     ready: bool,
     /// The content version last submitted.
     drawn_version: Option<u64>,
-    /// The free camera's last frame (camera, size, look, content version), the content
-    /// version last uploaded for it, and the cursor last handled (`Some(pointer)`: its pick
-    /// taken, or "no pick" published for a pointer cleared or off the picture; `None`: not
-    /// yet handled).
+    /// The key of a current free draw. Pending work can invalidate it while a completed
+    /// frame of this world still exists.
     free_drawn: Option<(CoreCamera, (u32, u32), CoreLook, u64, u64, (bool, crate::voxel::FineDetail, crate::voxel::FineAnimalDraw, u64), (Option<u64>, Option<FigureMotion>))>,
+    /// The look handed over with the latest completed free frame of this world.
+    last_free_look: Option<CoreLook>,
     plan_revision: u64,
     /// MODELS-WORLD: the standing buildings' revision last handed to the sink.
     standing_seen: u64,
     free_uploaded: Option<u64>,
+    /// The cursor last handled (`Some(pointer)`, with or without a hit).
     free_picked: Option<Option<(u32, u32, f32)>>,
     /// The free camera's frames in flight (APP-FRAME).
     free_flight: FreeFlight<FreeMeta>,
@@ -1485,6 +1517,7 @@ impl Shared {
             ready,
             drawn_version: None,
             free_drawn: None,
+            last_free_look: None,
             plan_revision: 0,
             standing_seen: 0,
             free_uploaded: None,
@@ -1878,8 +1911,9 @@ impl Shared {
     }
 
     /// Resolve the presentation config for the free camera.
-    fn free_look(&self) -> CoreLook {
+    fn free_look(&self, sun_shadows: cubarium_voxel::registry::SunShadows) -> CoreLook {
         let mut look = free_cam::app_look();
+        look.sun = free_cam::sun_path(sun_shadows);
         look.shadow_growth_steps = self.cfg.light.shadow_growth_steps;
         look.shadow_index_pages_per_frame = self.cfg.light.shadow_index_pages_per_frame;
         look.shadow_tile_texels = self.cfg.light.shadow_tile_texels;
@@ -1989,7 +2023,7 @@ impl Shared {
             && let Ok(mut c) = self.controls.lock()
             && c.free.is_none()
         {
-            c.free = Some(FreeState::fresh(self.options.screen, self.free_look()));
+            c.free = Some(FreeState::fresh(self.options.screen, self.free_look(c.sun_shadows)));
         }
         let free_asked = self.controls.lock().is_ok_and(|c| c.free.is_some());
         // The render core's pipelines (RCG-WARM): compiled off the frame path, from when a
@@ -2012,6 +2046,9 @@ impl Shared {
         if !free_asked || core_usable {
             self.warm_progress.complete(st.warm_ticket, Stage::Core);
         }
+        if !free_asked || st.sink.core.as_ref().is_some_and(|(core, _)| core.map_warm_finished()) {
+            self.warm_progress.complete(st.warm_ticket, Stage::SunMap);
+        }
         st.sink.set_free_live(free_asked && core_usable);
         if free_asked && core_usable {
             // A walk frame finishing now would only flash the old view; the walk's in flight
@@ -2033,7 +2070,8 @@ impl Shared {
             // back for the frame begun now.
             let ticket = st.warm_ticket;
             let camera = Some((st.generation, true));
-            self.post_frames(std::mem::take(&mut frames), ticket);
+            let warming_map = st.sink.core.as_ref().is_none_or(|(c, _)| !c.map_warm_finished());
+            self.post_frames(std::mem::take(&mut frames), ticket, warming_map);
             let mut tried = None;
             if due && st.ready {
                 st.free_held = true;
@@ -2041,7 +2079,7 @@ impl Shared {
             }
             let oldest = st.free_flight.oldest().map(|(tag, at)| (tag, at, gpu.clone()));
             drop(guard);
-            self.post_frames(frames, ticket);
+            self.post_frames(frames, ticket, warming_map);
             return Ok(Pass { tried, oldest, camera });
         }
         // There is no fixed picture to show while the core is warming (a torus, or a renderer
@@ -2058,6 +2096,7 @@ impl Shared {
         } else if st.free_flight.in_flight() > 0 {
             st.sink.free_drop(&mut st.free_flight)?;
         }
+        st.last_free_look = None;
         if st.free_drawn.take().is_some() {
             st.free_flight.forget_uploads();
             st.free_uploaded = None;
@@ -2210,16 +2249,20 @@ impl Shared {
             }
             s.frames += out.len() as u64;
         }
-        self.post_frames(out, ticket);
+        self.post_frames(out, ticket, free_asked);
         Ok(Pass { tried, oldest, camera })
     }
 
     /// Frames finished, oldest first, into the mailbox (the newest wins; a replaced one's
     /// buffer is kept for reuse, and its handoff slot, never shown, comes free).
-    fn post_frames(&self, frames: Vec<HostedFrame>, ticket: Ticket) {
+    fn post_frames(&self, frames: Vec<HostedFrame>, ticket: Ticket, warming_map: bool) {
         for f in frames {
             let old = self.mailbox.post(f);
-            self.warm_progress.finish(ticket);
+            if warming_map {
+                self.warm_progress.complete(ticket, Stage::Frame);
+            } else {
+                self.warm_progress.finish(ticket);
+            }
             if let Some(old) = old
                 && let Ok(mut s) = self.spare.lock()
                 && s.len() < 4
@@ -2327,6 +2370,7 @@ impl Shared {
             if let Ok(mut s) = self.free_shown.lock() {
                 *s = Some((meta.cam, meta.size));
             }
+            st.last_free_look = Some(meta.look);
             if meta.frame.lighting_ready && self.unlit.load(Ordering::Relaxed) {
                 self.unlit.store(false, Ordering::SeqCst);
             }
@@ -2382,7 +2426,7 @@ impl Shared {
         let ground = self.pick.lock().ok().and_then(|p| p.clone());
         let elevation = today_elevation(&st.overview);
         let params = st.sink.renderer.params();
-        let fs = {
+        let mut fs = {
             let Ok(mut c) = self.controls.lock() else { return Ok(pace::Try::Idle) };
             let Controls { free, plan, .. } = &mut *c;
             let Some(fs) = free.as_mut() else { return Ok(pace::Try::Idle) };
@@ -2420,6 +2464,14 @@ impl Shared {
             frame.look.plan = plan.advance(dt, &self.cfg.plan);
             frame
         };
+        if let Some((core, _)) = &st.sink.core {
+            fs.look = core.ready_look(fs.look);
+        } else if matches!(fs.look.sun, cubarium_gpu::wgpu_backend::render_core::SunPath::Cached { .. })
+            && let CoreWarm::Ready(p) = warm::core_for(&st.sink.renderer)
+            && !p.map_warm_finished()
+        {
+            fs.look.sun = free_cam::sun_path(cubarium_voxel::registry::SunShadows::Traced);
+        }
         let cam = fs.rig.unwrap().camera();
         // FREE-CAM-OOM: the size the fit draws the asked one at (smaller only after an
         // allocation failed); nothing when nothing fits (the last frame stays shown).
@@ -2468,7 +2520,19 @@ impl Shared {
         // still going up in slices, keep the frames coming (a still camera on a paused world
         // included) until they are in.
         let shadow_work = st.sink.core.as_ref().is_some_and(|(c,_)| c.shadow_work_pending());
-        let owed_work = shadow_work || st.sink.mesh_work_pending() || st.sink.renderer.slicing() || st.sink.feed_owed();
+        #[cfg(feature = "rtx")]
+        let traced_work = st.sink.core.as_ref().is_some_and(|(core, _)| {
+            let look = super::sun_allowed(fs.look);
+            if !st.sink.gpu.ray_queries() || look.hardware_sun_mode().is_none() || core.hardware_sun_drawn() {
+                return false;
+            }
+            core.hardware_sun_missing(&look).map_or(core.hardware_sun_ready(), |mode| {
+                warm::hardware_sun_for(&st.sink.gpu, core.mesh_pipelines(), mode).is_some()
+            })
+        });
+        #[cfg(not(feature = "rtx"))]
+        let traced_work = false;
+        let owed_work = traced_work || shadow_work || st.sink.mesh_work_pending() || st.sink.renderer.slicing() || st.sink.feed_owed();
         let count_ask = self.count_ask.load(Ordering::SeqCst);
         let mut tried = pace::Try::Idle;
         if st.free_drawn != Some(key) || fine_fading || owed_work || fs.look.temporal.is_some() || count_ask == CountAsk::Still as u8 {
@@ -2498,6 +2562,7 @@ impl Shared {
                 },
                 cam,
                 size,
+                look: fs.look,
             };
             st.free_flight.set_probe(probe);
             let bytes_before = st.sink.renderer.upload_totals().0;
@@ -2898,6 +2963,7 @@ impl Hosted {
         }
         cfg.render.buildings.models_dir = rooted(&cfg.render.buildings.models_dir);
         cfg.textures_dir = rooted(&cfg.textures_dir);
+        let sun_shadows = cfg.light.sun_shadows;
         let shared = Arc::new(Shared {
             warm_progress: Progress::default(),
             options,
@@ -2909,7 +2975,7 @@ impl Hosted {
             clock: Mutex::new(Clock::still(0)),
             poses: Default::default(),
             pose_worker: Mutex::new(None),
-            controls: Mutex::new(Controls { plan, view_x: 0, camera: None, highlight: None, motion: None, drawn: None, free: None, particles: None, fine: None, fine_detail: None, fine_draw: None, buildings: None }),
+            controls: Mutex::new(Controls { plan, view_x: 0, camera: None, highlight: None, motion: None, drawn: None, free: None, particles: None, fine: None, fine_detail: None, sun_shadows, fine_draw: None, buildings: None }),
             pick: Mutex::new(None),
             figures: Mutex::new(None),
             stats: Mutex::new(HostedStats::default()),
@@ -3124,7 +3190,7 @@ impl Hosted {
     pub fn set_free(&self, on: bool) {
         if let Ok(mut c) = self.shared.controls.lock() {
             match (on, &mut c.free) {
-                (true, None) => c.free = Some(FreeState::fresh(self.shared.options.screen, self.shared.free_look())),
+                (true, None) => c.free = Some(FreeState::fresh(self.shared.options.screen, self.shared.free_look(c.sun_shadows))),
                 // A torus world has no fixed view (WRAP-APP), nor any world of a renderer
                 // drawing through the core only (APP-LOCKED-ORTHO): the free camera stays.
                 (false, Some(_)) if self.free_only() => {}
@@ -3289,7 +3355,56 @@ impl Hosted {
         }
     }
 
-    /// A drag of `(dx, dy)` picture pixels: the ground follows the cursor. Stops following.
+    /// CAM (Wrysk, 2026-12-01: "panning should feel 1:1 with the mouse movement at all zoom
+    /// levels"): a pan drag is pressed at picture point `at` (pixels). The point it holds under
+    /// the cursor comes from a pick of that exact pixel in the view shown, or the terrain the
+    /// press ray in that view first meets ([`PickMap::march`]). Sky uses the shown focus's
+    /// level. A press does not stop following (it may be a click).
+    pub fn free_pan_begin(&self, at: (f32, f32)) {
+        if !(at.0.is_finite() && at.1.is_finite()) {
+            return;
+        }
+        let shown = self.shared.free_shown.lock().ok().and_then(|s| *s);
+        let pick = self.free_pick();
+        let map = self.shared.pick.lock().ok().and_then(|p| p.clone());
+        let wraps = map.as_ref().map(|m| m.wraps()).unwrap_or_default();
+        self.with_free(|fs| {
+            let Some(r) = fs.rig.as_mut() else { return };
+            let (cam, size) = shown.unwrap_or_else(|| (r.camera(), fs.drawn));
+            let q = [at.0, at.1];
+            let px = (at.0 >= 0.0 && at.1 >= 0.0).then(|| (at.0 as u32, at.1 as u32));
+            let surface = match pick.filter(|p| Some(p.at) == px && p.cam == cam && p.size == size) {
+                Some(p) => p.surface_point(),
+                None => map.as_ref().and_then(|m| {
+                    let (o, d, reach) = cam.ray(q, size);
+                    m.march(o, d, reach).map(|t| [o[0] + d[0] * t, o[1] + d[1] * t, o[2] + d[2] * t])
+                }),
+            };
+            r.pan_grab_from(cam, q, surface, size, wraps);
+        });
+    }
+
+    /// CAM: the pan drag's cursor is at picture point `at` (pixels): the point its press holds
+    /// goes under it. Stops following.
+    pub fn free_pan_to(&self, at: (f32, f32)) {
+        if at.0.is_finite() && at.1.is_finite() {
+            self.with_free(|fs| {
+                fs.follow = None;
+                let size = fs.drawn;
+                if let Some(r) = fs.rig.as_mut() {
+                    r.pan_to([at.0, at.1], size);
+                }
+            });
+        }
+    }
+
+    /// CAM: the pan drag is let go.
+    pub fn free_pan_end(&self) {
+        self.with_rig(|r, _| r.pan_let_go());
+    }
+
+    /// A drag of `(dx, dy)` picture pixels: the ground at the focus follows the cursor. Stops
+    /// following. (The app's drag holds the point pressed on: [`Self::free_pan_begin`].)
     pub fn free_pan_pixels(&self, dx: f32, dy: f32) {
         if dx.is_finite() && dy.is_finite() {
             self.with_free(|fs| {
@@ -3302,16 +3417,24 @@ impl Hosted {
         }
     }
 
-    /// Move `right` and `forward` picture heights over the ground. Stops following.
+    /// Move `right` and `forward` picture heights over the ground. Stops following. CAM: a
+    /// picture height at the terrain the middle of the picture shows (its ray marched through
+    /// the world's solid cells, [`PickMap::march`]), so that ground crosses the picture at the
+    /// same rate at every zoom; at the focus when the middle shows none.
     pub fn free_pan_views(&self, right: f32, forward: f32) {
-        if right.is_finite() && forward.is_finite() {
-            self.with_free(|fs| {
-                fs.follow = None;
-                if let Some(r) = fs.rig.as_mut() {
-                    r.pan_views(right, forward);
-                }
-            });
+        if !(right.is_finite() && forward.is_finite()) {
+            return;
         }
+        let mut ray = None;
+        self.with_rig(|r, size| ray = Some(r.middle_ray(size)));
+        let map = self.shared.pick.lock().ok().and_then(|p| p.clone());
+        let depth = ray.zip(map).and_then(|((o, d, reach), m)| m.march(o, d, reach));
+        self.with_free(|fs| {
+            fs.follow = None;
+            if let Some(r) = fs.rig.as_mut() {
+                r.pan_views_at(right, forward, depth);
+            }
+        });
     }
 
     /// Step the max visible level by `steps` (positive shows more; the first step down cuts
@@ -3377,6 +3500,20 @@ impl Hosted {
     /// Whether the view is asked locked ([`Self::free_set_locked`]), framed yet or not.
     pub fn free_locked(&self) -> bool {
         self.shared.controls.lock().is_ok_and(|c| c.free.is_some_and(|f| f.locked))
+    }
+
+    pub fn set_sun_shadows(&self, choice: cubarium_voxel::registry::SunShadows) {
+        if let Ok(mut c) = self.shared.controls.lock() {
+            c.sun_shadows = choice;
+            if let Some(free) = &mut c.free {
+                free.look.sun = free_cam::sun_path(choice);
+            }
+        }
+        self.shared.bell.ring();
+    }
+
+    pub fn sun_shadows(&self) -> cubarium_voxel::registry::SunShadows {
+        self.shared.controls.lock().unwrap_or_else(|e| e.into_inner()).sun_shadows
     }
 
     /// How the core draws (edge rules, antialiasing).
@@ -3713,7 +3850,7 @@ impl Hosted {
         let mut guard = self.shared.sink.lock().map_err(|_| anyhow::anyhow!("presenter lock poisoned"))?;
         let st = guard.as_mut().context("no installed world")?;
         self.shared.free_deliver(st, true, &mut Vec::new())?;
-        let look = st.free_drawn.as_ref().context("no free frame")?.2;
+        let look = st.last_free_look.context("no free frame")?;
         let sink = &mut st.sink;
         let core = &mut sink.core.as_mut().context("no free render core")?.0;
         let result = draw(&sink.gpu, &sink.renderer, core, look);
@@ -3751,7 +3888,7 @@ impl Hosted {
         let mut guard = self.shared.sink.lock().map_err(|_| anyhow::anyhow!("presenter lock poisoned"))?;
         let st = guard.as_mut().context("no installed world")?;
         self.shared.free_deliver(st, true, &mut Vec::new())?;
-        let look = st.free_drawn.as_ref().context("no free frame")?.2;
+        let look = st.last_free_look.context("no free frame")?;
         let sink = &mut st.sink;
         sink.prepare_fine(size, &cam.view(size))?;
         let core = &mut sink.core.as_mut().context("no render core")?.0;
@@ -3767,7 +3904,7 @@ impl Hosted {
         use cubarium_gpu::wgpu_backend::render_core::SunPath;
         let mut guard = self.shared.sink.lock().map_err(|_| anyhow::anyhow!("renderer lock poisoned"))?;
         let st = guard.as_mut().ok_or_else(|| anyhow::anyhow!("no installed renderer"))?;
-        let (_, _, mut look, ..) = st.free_drawn.ok_or_else(|| anyhow::anyhow!("no completed free view"))?;
+        let mut look = st.last_free_look.context("no completed free view")?;
         let sink = &mut st.sink;
         let feed = sink.feed_world.as_ref().ok_or_else(|| anyhow::anyhow!("no plant feed"))?.shadow_feed();
         let (core,_) = sink.core.as_mut().ok_or_else(|| anyhow::anyhow!("no render core"))?;

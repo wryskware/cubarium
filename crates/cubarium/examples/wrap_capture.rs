@@ -1,6 +1,6 @@
 //! WRAP-RENDER captures (2026-10-23): the free camera on a square world drawn as a torus (both
 //! ways wrapping, `WRAP_Z` set) against the same world drawn as a ring (x only), on the app's
-//! whole look (`free_cam::app_look()`), headless (never a window). Built only with
+//! whole look (`free_cam::traced_look()`), headless (never a window). Built only with
 //! `--features rtx`.
 //!
 //! `wrap_capture OUT CONFIG SAVE [W H]` (CONFIG a torus preset, e.g.
@@ -139,7 +139,7 @@ fn side(name: &'static str, cfg: &VoxelConfig, sim: &Sim, size: (u32, u32), log:
         let (gpu, renderer) = sink.renderer_parts();
         RenderCore::new(gpu, renderer)?
     };
-    let mut look = free_cam::app_look();
+    let mut look = free_cam::traced_look();
     // Every redraw belongs to the same still, regardless of render duration.
     core.set_presentation_seconds(Some(0.0));
     {

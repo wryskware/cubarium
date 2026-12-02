@@ -207,6 +207,7 @@ focus_neighbor_bottom = NodePath("../../../ParticlesField/Row/Particles")
 toggle_mode = true
 button_pressed = true
 script = ExtResource("6_check")
+text = "Show the zoom scope"
 
 [node name="Note" type="MarginContainer" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/ScopeField"]
 layout_mode = 2
@@ -296,6 +297,7 @@ focus_neighbor_bottom = NodePath("../../../FineDetailField/Row/FineDetail")
 toggle_mode = true
 button_pressed = false
 script = ExtResource("6_check")
+text = "Use fine models"
 
 [node name="Note" type="MarginContainer" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/FineField"]
 layout_mode = 2
@@ -382,6 +384,7 @@ custom_minimum_size = Vector2(420, 0)
 layout_mode = 2
 size_flags_vertical = 4
 focus_neighbor_top = NodePath("../../../FineDetailField/Row/FineDetail")
+focus_neighbor_bottom = NodePath("../../../SunShadowsField/Row/SunShadows")
 script = ExtResource("5_slider")
 stops = PackedStringArray("Skin", "Live")
 index = 0
@@ -400,4 +403,92 @@ layout_mode = 2
 size_flags_horizontal = 0
 theme_type_variation = &"SmallTextLabel"
 text = "How a fine model with a skeleton moves. Skin: its voxels bend with the bones. Live: its mesh is turned into upright voxels every frame, and more work for the GPU."
+autowrap_mode = 3
+
+[node name="SunShadowsField" type="VBoxContainer" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 8
+
+[node name="Row" type="HBoxContainer" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/SunShadowsField"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 24
+
+[node name="Label" type="Label" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/SunShadowsField/Row"]
+custom_minimum_size = Vector2(200, 0)
+layout_mode = 2
+theme_type_variation = &"FactLabel"
+text = "Sun shadows"
+vertical_alignment = 1
+uppercase = true
+
+[node name="SunShadows" type="Control" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/SunShadowsField/Row"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(420, 0)
+layout_mode = 2
+size_flags_vertical = 4
+focus_neighbor_top = NodePath("../../../FineDrawField/Row/FineDraw")
+focus_neighbor_bottom = NodePath("../../../FixedCameraField/Row/FixedCamera")
+script = ExtResource("5_slider")
+stops = PackedStringArray("Map", "Traced")
+index = 0
+
+[node name="Note" type="MarginContainer" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/SunShadowsField"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/margin_left = 224
+theme_override_constants/margin_top = 0
+theme_override_constants/margin_right = 0
+theme_override_constants/margin_bottom = 0
+
+[node name="SunShadowsNote" type="Label" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/SunShadowsField/Note"]
+custom_minimum_size = Vector2(520, 0)
+layout_mode = 2
+size_flags_horizontal = 0
+theme_type_variation = &"SmallTextLabel"
+text = "Map softens shadow edges. Traced shadows follow the shape of each caster."
+autowrap_mode = 3
+
+[node name="FixedCameraField" type="VBoxContainer" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 8
+
+[node name="Row" type="HBoxContainer" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/FixedCameraField"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 24
+
+[node name="Label" type="Label" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/FixedCameraField/Row"]
+custom_minimum_size = Vector2(200, 0)
+layout_mode = 2
+theme_type_variation = &"FactLabel"
+text = "Fixed Camera"
+vertical_alignment = 1
+uppercase = true
+
+[node name="FixedCamera" type="BaseButton" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/FixedCameraField/Row"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_vertical = 4
+focus_neighbor_top = NodePath("../../../SunShadowsField/Row/SunShadows")
+toggle_mode = true
+script = ExtResource("6_check")
+text = "Lock the view"
+
+[node name="Note" type="MarginContainer" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/FixedCameraField"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/margin_left = 224
+theme_override_constants/margin_top = 0
+theme_override_constants/margin_right = 0
+theme_override_constants/margin_bottom = 0
+
+[node name="FixedCameraNote" type="Label" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/FixedCameraField/Note"]
+custom_minimum_size = Vector2(520, 0)
+layout_mode = 2
+size_flags_horizontal = 0
+theme_type_variation = &"SmallTextLabel"
+text = "For ambient mode."
 autowrap_mode = 3

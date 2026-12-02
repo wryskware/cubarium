@@ -3,3 +3,4 @@
 fn lifeVoxel(i: u32, c: vec4<u32>, v: ptr<function, vec4<u32>>) -> bool { return false; }
 fn lifeCellOf(i: u32) -> u32 { return i; }
 fn lifeColours(i: u32, c: vec4<u32>, v: ptr<function, vec4<u32>>) {}
+fn censusSpecies(i: u32) -> u32 { return 2u; }

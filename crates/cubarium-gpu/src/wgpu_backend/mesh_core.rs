@@ -695,6 +695,7 @@ fn push_draw(args: &mut Vec<[u32; 5]>, first: usize, base: u32, quads: u32) {
 mod cull;
 
 pub struct MeshCore {
+    pub(super) figure_tiles: wgpu::Buffer,
     /// CPU bounds and draw buffers, reused until the next frame.
     cull: cull::Cull,
     last_cull_ms: f64,
@@ -743,8 +744,6 @@ pub struct MeshCore {
     /// SKY-CUT: the slicer's sky fan, kept current here when drawn on its own (the core
     /// keeps it current when this draws into the core's targets).
     sky_cut: SkyCut,
-    resolve: wgpu::RenderPipeline,
-    resolve_layout: wgpu::BindGroupLayout,
     targets: Option<Targets>,
     cap: Option<Cap>,
     /// RB-UNTANGLE-4: the next version's classes and meshes, staged ([`Pending`]).
@@ -1265,10 +1264,84 @@ pub(crate) fn shade_sources() -> Result<[String; 2]> {
     Ok(shade_sources_from(&super::render_core::source()?))
 }
 
+/// Count individual memory operations only in a study process, outside timed arms.
+pub(super) fn shade_read_study() -> bool {
+    std::env::var("CUBARIUM_SHADE_READS").as_deref() == Ok("1")
+}
+
+pub(super) fn enable_shade_read_counts(source: String) -> String {
+    if shade_read_study() {
+        source.replace("const RC_COUNT_SHADE_READS = false;", "const RC_COUNT_SHADE_READS = true;")
+    } else {
+        source
+    }
+}
+
+/// 512 by 256 screen tiles, one bit each (16 KiB, the portable uniform limit).
+pub(super) const VINE_TILE_BYTES: usize = 512 * 256 / 8;
+
+// A capture opts in before building pipelines. The app compiles out both oracle branches.
+static VINE_DEPTH_COMPARISON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[doc(hidden)]
+pub fn enable_vine_depth_comparison() {
+    VINE_DEPTH_COMPARISON.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub(super) fn compare_vine_depth() -> bool {
+    VINE_DEPTH_COMPARISON.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn shade_cost() -> &'static str {
+    static MODE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    MODE.get_or_init(|| std::env::var("CUBARIUM_SHADE_COST").unwrap_or_default())
+}
+
+pub(super) fn geometry_vine_bounds() -> bool { shade_cost().is_empty() }
+
+pub(super) fn masked_vines() -> bool {
+    matches!(shade_cost(), "" | "masked_compact" | "masked_inline")
+}
+
+pub(super) fn vine_feedback() -> bool {
+    shade_cost() == "feedback"
+}
+
+fn compact_vines() -> bool {
+    matches!(shade_cost(), "" | "masked_compact" | "feedback")
+}
+
+#[cfg(test)]
+pub(super) fn figure_walk() -> bool {
+    shade_cost() == "figure_walk"
+}
+
 /// The shade source for a one-sample visibility image (a plain texture), the terrain's and the
 /// water's.
 pub(crate) fn one_sample(ms_source: &str) -> String {
-    ms_source
+    let probe = shade_cost();
+    let switch = match probe {
+        "" | "masked_compact" => Some("MS_COMPACT_VINES"),
+        "masked_inline" => Some("MS_MASK_VINE_DEPTH"),
+        "feedback" => Some("MS_COMPACT_VINES"),
+        "figure_walk" => Some("MS_DEFER_VINE_DEPTH"),
+        "merged" => None,
+        "no_vine_depth" => Some("MS_SKIP_VINE_DEPTH"),
+        "fixed_bias" => Some("RC_FIXED_FILTER_BIAS"),
+        "no_footprint" => Some("MS_SKIP_FOOTPRINT"),
+        _ => panic!("unknown CUBARIUM_SHADE_COST {probe:?}"),
+    };
+    let mut source = ms_source.to_owned();
+    if compare_vine_depth() {
+        source = source.replace("const MS_COMPARE_VINE_DEPTH = false;", "const MS_COMPARE_VINE_DEPTH = true;");
+    }
+    if vine_feedback() {
+        source = source.replace("const RC_VINE_FEEDBACK = false;", "const RC_VINE_FEEDBACK = true;");
+    }
+    if let Some(name) = switch {
+        source = source.replace(&format!("const {name} = false;"), &format!("const {name} = true;"));
+    }
+    enable_shade_read_counts(source)
         .replace("texture_multisampled_2d<u32>", "texture_2d<u32>")
         .replace("i32(textureNumSamples(visTex))", "1")
         .replace("i32(textureNumSamples(waterVis))", "1")
@@ -1276,8 +1349,8 @@ pub(crate) fn one_sample(ms_source: &str) -> String {
 
 /// The mesh primary's shader pipelines and layouts (MESH-PRIMARY): built once a device and
 /// world layout, ahead of need with the render core's (`CorePipelines`), so the first mesh
-/// frame compiles nothing at the sample count the app draws ([`MeshPipelines::WARM_SAMPLES`]).
-/// Other sample counts, one sample, and the study's shadows-off shade compile on first use.
+/// frame compiles nothing at four samples (the app default) or one sample.
+/// The eight-sample raster and the standalone study's shadows-off shade compile on first use.
 /// Cheap to clone (wgpu handles).
 #[derive(Clone)]
 pub struct MeshPipelines {
@@ -1304,6 +1377,8 @@ pub struct MeshPipelines {
     extra_layouts: [wgpu::BindGroupLayout; 2],
     motion_layout: wgpu::BindGroupLayout,
     motion: wgpu::ComputePipeline,
+    resolve: wgpu::RenderPipeline,
+    resolve_layout: wgpu::BindGroupLayout,
     rasters: HashMap<(u32, bool, bool), wgpu::RenderPipeline>,
     glyph_rasters: HashMap<(u32, bool, bool), wgpu::RenderPipeline>,
     shades: HashMap<(bool, bool, usize), wgpu::ComputePipeline>,
@@ -1338,15 +1413,14 @@ impl MeshPipelines {
         self.wrap_z
     }
 
-    /// The sample count compiled ahead: the architecture's 4x MSAA (§1.1).
+    /// The app's default sample count: the architecture's 4x MSAA (§1.1).
     pub const WARM_SAMPLES: u32 = 4;
 
     /// Compile for worlds of `world_layout`, shading through `cam_layout` (the render core's
     /// camera group) with the core's effect switches `spec` ([`super::render_core::CorePipelines::spec_of`]),
     /// for a world that wraps in z too (`wrap_z`, a torus: `WRAP_Z` set) or not.
-    /// With `warm`, the passes [`Self::WARM_SAMPLES`] draws with are compiled now (the two
-    /// shade passes side by side, each on a thread of its own as the core's are); otherwise
-    /// they compile on first use.
+    /// With `warm`, compile the four- and one-sample passes now; otherwise they compile
+    /// on first use.
     pub fn build(gpu: &Gpu, world_layout: &wgpu::BindGroupLayout, cam_layout: &wgpu::BindGroupLayout, spec: [bool; super::shader::SPEC_IDS], wrap_z: bool, warm: bool) -> Result<Self> {
         use wgpu::ShaderStages as St;
         use wgpu::TextureFormat as F;
@@ -1397,10 +1471,12 @@ impl MeshPipelines {
                 entry(11, storage_rw(), cs),
                 entry(14, storage_rw(), cs),
                 entry(16, storage_rw(), cs),
+                entry(42, uniform(false), cs),
             ])
         });
         let extra_layouts = [false, true].map(|ms| {
             layout(gpu, "mesh extra", &[
+                entry(1, storage(F::Rg32Float), cs),
                 entry(4, wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Storage { read_only: true },
                     has_dynamic_offset: false,
@@ -1441,6 +1517,49 @@ impl MeshPipelines {
                 cache: gpu.disk_pipeline_cache(),
             }))
         })?;
+        let resolve_layout = layout(gpu, "mesh resolve", &[entry(
+            0,
+            texture(wgpu::TextureSampleType::Float { filterable: false }, false, wgpu::TextureViewDimension::D2),
+            St::FRAGMENT,
+        )]);
+        let post = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("mesh resolve"),
+            source: wgpu::ShaderSource::Wgsl(POST.into()),
+        });
+        let vertex = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("fullscreen"),
+            source: wgpu::ShaderSource::Wgsl(super::shader::Shader::Fullscreen.runtime_source().into()),
+        });
+        let resolve_pl = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("mesh resolve"),
+            bind_group_layouts: &[Some(&resolve_layout)],
+            immediate_size: 0,
+        });
+        let resolve = crate::pipeline_cache::render_pipeline(&gpu.device, &wgpu::RenderPipelineDescriptor {
+            label: Some("mesh resolve"),
+            layout: Some(&resolve_pl),
+            vertex: wgpu::VertexState {
+                module: &vertex,
+                entry_point: Some("main"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &post,
+                entry_point: Some("resolve"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: F::Rgba8UnormSrgb,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
         let water = water::WaterPipelines::new(gpu, &raster_cam_layout, &lap_layout, &ms_source)?;
         let mut pipes = Self {
             world_layout: world_layout.clone(),
@@ -1460,46 +1579,54 @@ impl MeshPipelines {
             extra_layouts,
             motion_layout,
             motion,
+            resolve,
+            resolve_layout,
             rasters: HashMap::new(),
             glyph_rasters: HashMap::new(),
             shades: HashMap::new(),
             water,
         };
         if warm {
-            let ms = Self::WARM_SAMPLES > 1;
-            // Each kind on a thread of its own (the extra passes beside the shade).
-            let made: Vec<Result<wgpu::ComputePipeline>> = std::thread::scope(|s| {
-                let p = &pipes;
-                let threads: Vec<_> = (1..SHADE_ENTRIES.len())
-                    .map(|kind| {
-                        crate::pipeline_cache::spawn_compile(s, "cubarium-mesh-extra", move || {
-                            gpu.validated("mesh extra", || Ok(p.make_shade(gpu, ms, true, kind)))
-                        })
-                    })
-                    .collect();
-                let mut out = vec![gpu.validated("mesh shade", || Ok(p.make_shade(gpu, ms, true, 0)))];
-                for (i, t) in threads.into_iter().enumerate() {
-                    out.push(match t {
-                        Ok(t) => t.join().map_err(|_| anyhow::anyhow!("the mesh extra compile panicked")).and_then(|r| r),
-                        Err(_) => gpu.validated("mesh extra", || Ok(p.make_shade(gpu, ms, true, i + 1))),
-                    });
-                }
-                out
-            });
-            for (kind, pipe) in made.into_iter().enumerate() {
-                pipes.shades.insert((ms, true, kind), pipe?);
+            for samples in [Self::WARM_SAMPLES, 1] {
+                pipes.warm_samples(gpu, samples)?;
             }
-            for ccw in [false, true] {
-                for sliced in [false, true] {
-                    let r = gpu.validated("mesh raster", || Ok(pipes.make_raster(gpu, Self::WARM_SAMPLES, ccw, sliced, false)))?;
-                    pipes.rasters.insert((Self::WARM_SAMPLES, ccw, sliced), r);
-                    let g = gpu.validated("mesh glyph raster", || Ok(pipes.make_raster(gpu, Self::WARM_SAMPLES, ccw, sliced, true)))?;
-                    pipes.glyph_rasters.insert((Self::WARM_SAMPLES, ccw, sliced), g);
-                }
-            }
-            pipes.warm_water(gpu, Self::WARM_SAMPLES)?;
         }
         Ok(pipes)
+    }
+
+    fn warm_samples(&mut self, gpu: &Gpu, samples: u32) -> Result<()> {
+        let ms = samples > 1;
+        // Each kind on a thread of its own (the extra passes beside the shade).
+        let made: Vec<Result<wgpu::ComputePipeline>> = std::thread::scope(|s| {
+            let p = &*self;
+            let threads: Vec<_> = (1..SHADE_ENTRIES.len())
+                .map(|kind| {
+                    crate::pipeline_cache::spawn_compile(s, "cubarium-mesh-extra", move || {
+                        gpu.validated("mesh extra", || Ok(p.make_shade(gpu, ms, true, kind)))
+                    })
+                })
+                .collect();
+            let mut out = vec![gpu.validated("mesh shade", || Ok(p.make_shade(gpu, ms, true, 0)))];
+            for (i, t) in threads.into_iter().enumerate() {
+                out.push(match t {
+                    Ok(t) => t.join().map_err(|_| anyhow::anyhow!("the mesh extra compile panicked")).and_then(|r| r),
+                    Err(_) => gpu.validated("mesh extra", || Ok(p.make_shade(gpu, ms, true, i + 1))),
+                });
+            }
+            out
+        });
+        for (kind, pipe) in made.into_iter().enumerate() {
+            self.shades.insert((ms, true, kind), pipe?);
+        }
+        for ccw in [false, true] {
+            for sliced in [false, true] {
+                let r = gpu.validated("mesh raster", || Ok(self.make_raster(gpu, samples, ccw, sliced, false)))?;
+                self.rasters.insert((samples, ccw, sliced), r);
+                let g = gpu.validated("mesh glyph raster", || Ok(self.make_raster(gpu, samples, ccw, sliced, true)))?;
+                self.glyph_rasters.insert((samples, ccw, sliced), g);
+            }
+        }
+        self.warm_water(gpu, samples)
     }
 
     /// The terrain's raster, or (`glyph`) the stamped cells'.
@@ -1842,8 +1969,6 @@ impl MeshCore {
     ) -> Result<Self> {
         let p = renderer.params();
         let world = [p.width, p.height, p.depth];
-        use wgpu::ShaderStages as St;
-        use wgpu::TextureFormat as F;
         let (raster_cam, raster_group, laps_group, glyph_group, quad_index) = pipes.draw_buffers(gpu);
         let cam_buffer = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("mesh shade camera"),
@@ -1856,49 +1981,6 @@ impl MeshCore {
         let extra = super::render_core::fine_sun::placeholder(gpu);
         let cam_group = Self::cam_group_of(gpu, &pipes.cam_layout, &cam_buffer, &bricks, &cells, &extra);
 
-        let resolve_layout = layout(gpu, "mesh resolve", &[entry(
-            0,
-            texture(wgpu::TextureSampleType::Float { filterable: false }, false, wgpu::TextureViewDimension::D2),
-            St::FRAGMENT,
-        )]);
-        let post = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("mesh resolve"),
-            source: wgpu::ShaderSource::Wgsl(POST.into()),
-        });
-        let vertex = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("fullscreen"),
-            source: wgpu::ShaderSource::Wgsl(super::shader::Shader::Fullscreen.runtime_source().into()),
-        });
-        let resolve_pl = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("mesh resolve"),
-            bind_group_layouts: &[Some(&resolve_layout)],
-            immediate_size: 0,
-        });
-        let resolve = crate::pipeline_cache::render_pipeline(&gpu.device, &wgpu::RenderPipelineDescriptor {
-            label: Some("mesh resolve"),
-            layout: Some(&resolve_pl),
-            vertex: wgpu::VertexState {
-                module: &vertex,
-                entry_point: Some("main"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &post,
-                entry_point: Some("resolve"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: F::Rgba8UnormSrgb,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
-        });
         let indirect_cap = 4096;
         let indirect = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("mesh draws"),
@@ -1908,7 +1990,16 @@ impl MeshCore {
         });
         let chunks = solid.chunk_dims();
         let n = (chunks[0] * chunks[1] * chunks[2]) as usize;
+        let figure_tiles = gpu.buffer(&wgpu::BufferDescriptor {
+            label: Some("figure screen tiles"),
+            size: VINE_TILE_BYTES as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        // Standalone mesh callers have no figure planner. Keep their full depth override.
+        gpu.queue.write_buffer(&figure_tiles, 0, &[255; VINE_TILE_BYTES]);
         let core = Self {
+            figure_tiles,
             cull: cull::Cull::default(),
             last_cull_ms: 0.0,
             world,
@@ -1944,8 +2035,6 @@ impl MeshCore {
             sky_cut_gen,
             extra,
             sky_cut: sky_cut.clone(),
-            resolve,
-            resolve_layout,
             targets: None,
             cap: None,
             pending: None,
@@ -2915,10 +3004,12 @@ impl MeshCore {
             (11, keys.as_entire_binding()),
             (14, self.counts.binding()),
             (16, mix.as_entire_binding()),
+            (42, self.figure_tiles.as_entire_binding()),
         ]);
         let px = u64::from(size.0) * u64::from(size.1);
         let jobs = extra_jobs(gpu, size, samples, self.floor_room_cap, self.traced_water, job_room::cap(px));
         let mut extra: Vec<(u32, wgpu::BindingResource<'_>)> = vec![
+            (1, tv(&depth_out)),
             (4, list.as_entire_binding()),
             (5, tv(&final_)),
             (6, tv(&colour)),
@@ -2929,7 +3020,7 @@ impl MeshCore {
         extra.extend(jobs.bindings());
         let extra_group = group(gpu, "mesh extra", &self.pipes.extra_layouts[usize::from(samples > 1)], &extra);
         let motion_group = group(gpu, "mesh motion", &self.pipes.motion_layout, &[(3, tv(&motion)), (9, tv(&depth_out))]);
-        let resolve_group = group(gpu, "mesh resolve", &self.resolve_layout, &[(0, tv(&final_))]);
+        let resolve_group = group(gpu, "mesh resolve", &self.pipes.resolve_layout, &[(0, tv(&final_))]);
         self.targets = Some(Targets {
             size,
             samples,
@@ -3209,7 +3300,12 @@ impl MeshCore {
         stamp(encoder, 2);
         // FAR-512: the extra pass's shades within the cap planned, then shaded a texel a
         // thread; `extra` takes them (or, split off, shades them all itself as before).
-        if self.split_extra {
+        if self.split_extra && samples == 1 && compact_vines() {
+            // This sample count has no extra texels. Its list feeds only the
+            // blocker queries, directly in the existing extra dispatch.
+            stamp(encoder, 6);
+            stamp(encoder, 7);
+        } else if self.split_extra {
             gpu.queue.write_buffer(&g.jobs.jobs, 0, bytemuck::cast_slice(&[0u32, 0, 1, 0]));
             for (label, pipe, args) in [("mesh extra plan", plan, g.list), ("mesh extra jobs", job, &g.jobs.args)] {
                 if label == "mesh extra jobs" {
@@ -3378,7 +3474,7 @@ impl MeshCore {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&self.resolve);
+            pass.set_pipeline(&self.pipes.resolve);
             pass.set_bind_group(0, &t.resolve_group, &[]);
             pass.draw(0..3, 0..1);
         }
@@ -3451,7 +3547,7 @@ impl MeshCore {
         self.last_laps = (self.cull.out.laps.len() as u32, self.cull.out.glyph_laps.len() as u32);
         self.motion_passes += u64::from(groups.motion_group.is_some());
         self.encode(gpu, encoder, &prep, samples, true, size, world, cam_group, groups, stamp);
-        if self.split_extra {
+        if self.split_extra && !(samples == 1 && compact_vines()) {
             self.job_counts.read(encoder, &a.jobs.jobs);
         }
         Ok(prep.draws)
@@ -3497,6 +3593,7 @@ impl MeshCore {
             (11, keys.as_entire_binding()),
             (14, self.counts.binding()),
             (16, mix.as_entire_binding()),
+            (42, self.figure_tiles.as_entire_binding()),
         ]);
         let px = u64::from(size.0) * u64::from(size.1);
         let jobs = extra_jobs(gpu, size, samples, self.floor_room_cap, self.traced_water, self.job_room.for_picture(px, self.job_floor));
@@ -3534,6 +3631,7 @@ impl MeshCore {
         jobs: &ExtraJobs,
     ) -> wgpu::BindGroup {
         let mut extra: Vec<(u32, wgpu::BindingResource<'_>)> = vec![
+            (1, wgpu::BindingResource::TextureView(out.depth)),
             (4, list.as_entire_binding()),
             (5, wgpu::BindingResource::TextureView(out.final_)),
             (6, wgpu::BindingResource::TextureView(out.centre)),

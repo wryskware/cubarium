@@ -40,6 +40,7 @@ struct Run {
 
 /// Filter `rgba` (encoded) with `mode` at `size`, with `surface` words when given.
 fn run(gpu: &Gpu, mode: ImageAa, size: (u32, u32), rgba: &[u8], surface: Option<&[[u32; 4]]>) -> Run {
+    let pipes = image_aa::Pipelines::build(gpu);
     let mut f = Filter::new(gpu, size);
     let extent = wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 };
     gpu.queue.write_texture(f.input_texture.as_image_copy(), rgba,
@@ -62,7 +63,7 @@ fn run(gpu: &Gpu, mode: ImageAa, size: (u32, u32), rgba: &[u8], surface: Option<
     let view = out.create_view(&Default::default());
     let encoded = out.create_view(&wgpu::TextureViewDescriptor { format: Some(image_aa::ENCODED), ..Default::default() });
     let mut encoder = gpu.encoder("image aa test");
-    f.record(gpu, &mut encoder, mode, &view, &encoded, surface_texture.as_ref().map(|v| (v, size)), true);
+    f.record(gpu, &mut encoder, &pipes, mode, &view, &encoded, surface_texture.as_ref().map(|v| (v, size)), true);
     gpu.queue.submit([encoder.finish()]);
     let out = read_raw(gpu, &out, 4);
     let c = f.counts.read(gpu).unwrap();

@@ -195,6 +195,7 @@ impl LifeFeed {
         let _p = plant_meter::part("freeze_clone");
         let mut back = self.clone();
         back.shadow_changes = Default::default();
+        back.far_changes = Default::default();
         drop(_p);
         let _p = plant_meter::part("freeze_buffers");
         rows.hand_rows_to(&mut back.ranges);
@@ -394,6 +395,7 @@ impl LifeFeed {
         };
         back.planes.publish(&mut self.planes);
         back.shadow_changes = self.shadow_changes.clone();
+        back.far_changes = self.far_changes.clone();
         back.publish_shadow_changes();
         back.revision = self.revision + 1;
         back.last_frame = self.last_frame;

@@ -110,7 +110,7 @@ struct LiveOut {
 fn rcLiveFrag(f: LiveV) -> LiveOut {
     rcSetup();
     let px = vec2<i32>(f.position.xy) + vec2<i32>(lv.lap.yw);
-    if (lifeDepth(f.vWorld) > lifeOccluder(textureLoad(liveOccluder, px, 0)) + life.k.y) { discard; }
+    if (lifeFigureHidden(textureLoad(liveOccluder, px, 0).rg, px, lifeDepth(f.vWorld))) { discard; }
     let s = vec3(f32(f.vInfo.x & 255u), f32((f.vInfo.x >> 8u) & 255u), f32((f.vInfo.x >> 16u) & 255u)) / 255.0;
     let base = vec3(liveLinear(s.x), liveLinear(s.y), liveLinear(s.z));
     let du = clamp(i32(floor(f.vFace.x * f32(LV_CREASE))), 0, LV_CREASE - 1);

@@ -324,7 +324,7 @@ struct FineOut {
 fn rcFineFrag(f: FineV) -> FineOut {
     rcSetup();
     let px = vec2<i32>(f.position.xy) + pc.origin.xy;
-    if (lifeDepth(f.vWorld) > lifeOccluder(textureLoad(fineOccluder, px, 0)) + life.k.y) { discard; }
+    if (lifeFigureHidden(textureLoad(fineOccluder, px, 0).rg, px, lifeDepth(f.vWorld))) { discard; }
     let pe = finePal[f.vInfo.x];
     if (f.vLevel > 0) {
         let colours = array(vec3(0.95, 0.12, 0.15), vec3(0.1, 0.8, 0.2), vec3(0.12, 0.35, 1.0),

@@ -1,5 +1,5 @@
 use super::*;
-use crate::wgpu_backend::render_core::{Primary, temporal::Settings};
+use crate::wgpu_backend::render_core::{CorePipelines, Primary, SunPath, temporal::Settings};
 
 pub(super) const SETTINGS: Settings = Settings {
     render_ratio: 1., period: 8, still_frames: 64., move_frames: 8., live_frames: 4., depth_tolerance: 0.02,
@@ -12,6 +12,38 @@ fn rms(a: &[u8], b: &[u8]) -> f64 {
         (s + (0..3).map(|c| (f64::from(p[c]) - f64::from(q[c])).powi(2)).sum::<f64>(), n + 3)
     });
     (sum / n as f64).sqrt()
+}
+
+#[test]
+fn temporal_history_restarts_as_the_default_map_finishes_warming() {
+    let mut rig = rig().expect("GPU for the temporal sun transition");
+    let scene = sparse();
+    rig.load(&scene);
+    let pipes = CorePipelines::build_base(&rig.gpu, rig.r.world_layout(), &rig.r.params()).unwrap();
+    let mut core = RenderCore::with_pipelines(&rig.gpu, &rig.r, &pipes).unwrap();
+    core.set_sky(SkyLook { on: false, ..SkyLook::default() });
+    core.set_presentation_seconds(Some(0.));
+    core.sync_meshes(&rig.gpu, &rig.r, &scene.cells).unwrap();
+    core.set_counting(&rig.gpu, true);
+    let look = CoreLook {
+        primary: Primary::Mesh { samples: 1 }, temporal: Some(SETTINGS), ..CoreLook::app()
+    };
+    let view = CoreCamera::perspective([18., 3., 10.], 21., 37., 47., 28.).view(PIC);
+    assert_eq!(core.ready_look(look).sun, SunPath::HardwarePlantMarch);
+    rig.shot(&mut core, &view, look);
+    rig.shot(&mut core, &view, look);
+    assert!(core.work_counts(&rig.gpu).unwrap().temporal_reads[1] > 0);
+
+    pipes.warm_map(&rig.gpu);
+    assert_eq!(core.ready_look(look).sun, SunPath::FILTERED_MAP);
+    let first_map = rig.shot(&mut core, &view, look);
+    assert!(core.shadow_cache.is_some());
+    assert_eq!(core.work_counts(&rig.gpu).unwrap().temporal_reads[1], 0);
+    rig.shot(&mut core, &view, look);
+    assert!(core.work_counts(&rig.gpu).unwrap().temporal_reads[1] > 0);
+    let reference = rig.shot(&mut core, &view, CoreLook { temporal: None, ..look });
+    assert!(first_map.rgba == reference.rgba && first_map.surface == reference.surface);
+    rig.no_errors();
 }
 
 #[test]
