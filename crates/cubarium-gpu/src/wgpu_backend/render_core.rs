@@ -623,6 +623,8 @@ pub struct WorkCounts {
     pub figure_vine_walks: u32,
     pub figure_vine_steps: u32,
     pub figure_vine_reads: u32,
+    /// Raster fragments requesting a vine tile in the detailed read study.
+    pub figure_vine_requests: u32,
     /// Plants: the visibility pass's fragments run and written; the shade pass's pixels with a
     /// layer sample, the samples, those behind the core's surface, the distinct texels shaded,
     /// their sun queries, and the pixels a plant covers.
@@ -2398,6 +2400,7 @@ impl RenderCore {
             figure_vine_walks: p[39],
             figure_vine_steps: p[40],
             figure_vine_reads: p[41],
+            figure_vine_requests: p[42],
             plant_frags: p[0],
             plant_census_cells: p[life::PLANT_CELL_CENSUS_SLOT..56].try_into().unwrap(),
             plant_census_fragments: p[60..72].try_into().unwrap(),

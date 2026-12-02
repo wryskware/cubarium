@@ -44,10 +44,11 @@ struct FigCount {
     vineTiles: array<atomic<u32>>,
 }
 @group(2) @binding(5) var<storage, read_write> figCount: FigCount;
-// Slots 39..41 count the actual fragment walks across coarse, fine and live models.
+// Slots 39..42 count the fragment walks and tile requests across all animal models.
 const FIG_N_VINE_WALKS = 39u;
 const FIG_N_VINE_STEPS = 40u;
 const FIG_N_VINE_READS = 41u;
+const FIG_N_VINE_REQUESTS = 42u;
 
 // Fold a visible plant into the figure limit. For a deferred vine, r keeps the
 // original zero-hit fallback, g carries the negative plant limit (initially -sky).
@@ -65,6 +66,9 @@ fn lifeFigureHidden(depth: vec2<f32>, px: vec2<i32>, z: f32) -> bool {
     if (RC_VINE_FEEDBACK && depth.y != 0.0 && cam.fwd.w != 0.0) {
         let bit = rcFigureTileBit(vec2<u32>(px));
         atomicOr(&figCount.vineTiles[bit.x], bit.y);
+        if (RC_COUNT_SHADE_READS && figCount.on != 0u) {
+            atomicAdd(&figCount.n[FIG_N_VINE_REQUESTS], 1u);
+        }
     }
     if (RC_FIGURE_WALK && depth.y < 0.0) {
         let plant = -depth.y;
