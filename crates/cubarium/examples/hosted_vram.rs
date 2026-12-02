@@ -793,6 +793,7 @@ fn main() -> Result<()> {
             let view = cam.view(size);
             core.set_fine_clock(0.);
             core.set_presentation_seconds(Some(0.));
+            core.reset_water_weather();
             core.reset_history();
             core.set_counting(gpu,false);
             core.render(gpu,renderer,&view,look,size)?;

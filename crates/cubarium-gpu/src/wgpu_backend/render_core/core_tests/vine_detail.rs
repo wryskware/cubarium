@@ -52,6 +52,8 @@ fn counted_fine_vine_picks_its_plain_owner_and_disabling_restores_every_pixel() 
         );
         let fine = rig.shot(&mut core, &view, look);
         assert_eq!(pick(fine.surface[p]), pick(plain.surface[p]));
+        assert_eq!(crate::wgpu_backend::life_feed::plant_pick_slot(fine.surface[p]), None);
+        assert!(core.visible_vine_pixels(&rig.gpu, &rig.r, &view, look, PIC).unwrap() > 0);
         assert_ne!(&fine.rgba[p * 4..p * 4 + 3], &plain.rgba[p * 4..p * 4 + 3]);
         assert!(core.work_counts(&rig.gpu).unwrap().fine_vine_pixels > 0);
         core.set_vine_draws(&rig.gpu, vec![]);

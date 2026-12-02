@@ -14,6 +14,35 @@ pub struct CopyDraw {
 }
 
 impl RenderCore {
+    /// Count dominant vine picks after plants, figures and water. The probe changes only
+    /// an unused vine texel coordinate and restores normal drawing even on readback failure.
+    pub fn visible_vine_pixels(
+        &mut self, gpu: &Gpu, renderer: &crate::VoxelRenderer,
+        view: &super::CoreView, look: super::CoreLook, size: (u32, u32),
+    ) -> anyhow::Result<usize> {
+        let before = self.read_surface(gpu)?;
+        self.mesh.as_mut().ok_or_else(|| anyhow::anyhow!("vine probe requires a mesh"))?.probe_vine_surface = true;
+        let result = (|| {
+            self.reset_history();
+            for _ in 0..look.temporal.map_or(1, |settings| 2 * settings.phases()) {
+                self.render(gpu, renderer, view, look, size)?;
+            }
+            let after = self.read_surface(gpu)?;
+            anyhow::ensure!(after.len() == before.len(), "vine probe size changed");
+            let mut visible = 0;
+            for (a, b) in before.iter().zip(after) {
+                if a[1] != b[1] {
+                    anyhow::ensure!(a[0] == b[0] && a[2] == b[2] && a[1] ^ b[1] == 1 << 10,
+                        "the frozen vine probe changed another surface");
+                    visible += 1;
+                }
+            }
+            Ok(visible)
+        })();
+        self.mesh.as_mut().unwrap().probe_vine_surface = false;
+        result
+    }
+
     /// Apply the mesh primary's full-haze cutoff before selecting visible vine copies.
     pub fn vine_view(&self, view: &super::CoreView, look: super::CoreLook) -> super::CoreView {
         super::CoreView {

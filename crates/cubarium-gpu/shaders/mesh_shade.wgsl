@@ -636,6 +636,7 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
     // ONE-LIGHT-4: a blend pixel whose samples met one texel is that texel's exact light,
     // shaded here as any other one-texel pixel is (never marked, never listed).
     let band = weight > 0.0 && !relax && g.known > 1;
+    var fineVine = false;
     if (g.best >= 0) {
         let h = msDecode(g.vis[g.best]);
         depth = msDepth(h.p);
@@ -666,7 +667,8 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
             }
             msTally(MS_N_VINES, 1u);
         }
-        if (h.vine >= 2u) { msTally(MS_N_FINE_VINE_PIXELS, 1u); }
+        fineVine = h.vine >= 2u;
+        if (fineVine) { msTally(MS_N_FINE_VINE_PIXELS, 1u); }
         stamped = h.kind != KIND_TERRAIN;
         key = g.keys[g.best];
         if (!relax) {
@@ -687,7 +689,9 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
     textureStore(refineOut, p, vec4(sum / n, f32(g.n - g.sky) / n));
     textureStore(outDepth, p, vec4(depth, figureDepth, 0.0, 0.0));
     let emitted = pack4x8unorm(vec4(rcSrgb(RC_EMIT), 0.0));
-    textureStore(outSurface, p, vec4(key, bitcast<u32>(depth), emitted));
+    // In a diagnostic replay, flip one texel bit on vine surfaces. Later passes overwrite it
+    // when they take the pick. Plant slot, cell, kind and depth stay valid.
+    textureStore(outSurface, p, vec4(key.x, key.y | select(0u, 1u << 10u, fineVine && (u32(msCap.cap.w) & 16u) != 0u), bitcast<u32>(depth), emitted));
     let pixel = gid.y * size.x + gid.x;
     let listed = g.known > 1 && cam.dirY.w < 0.5 && weight < 1.0;
     var word = 0u;

@@ -760,6 +760,7 @@ pub struct MeshCore {
     /// ONE-LIGHT-4: a relaxed pixel takes the light of the texel under its centre, not its
     /// face's central texel (`[light] one_light_anchor = "texel"`).
     pub(super) one_light_texel: bool,
+    pub(super) probe_vine_surface: bool,
     /// WATER-FAR-3 diagnostics: the floors buffer's room capped at these bytes (0: the
     /// device's), [`MeshCore::set_floor_room_cap`].
     floor_room_cap: u64,
@@ -2059,6 +2060,7 @@ impl MeshCore {
             shade_cap: ShadeCap::OFF,
             one_light_band: [0.0; 2],
             one_light_texel: false,
+            probe_vine_surface: false,
             floor_room_cap: 0,
             pool_room_cap: None,
             traced_water: false,
@@ -3281,6 +3283,7 @@ impl MeshCore {
         let mut cap = [0.0; 8];
         cap[..4].copy_from_slice(&self.shade_cap.immediates(self.recast_probes, self.regroup_samples));
         // ONE-LIGHT-4: `msCap.cap.w`'s bit 8, the texel anchor (`[light] one_light_anchor`).
+        if self.probe_vine_surface { cap[3] = f32::from(cap[3] as u8 | 16); }
         if self.one_light_texel { cap[3] = f32::from(cap[3] as u8 | 8); }
         cap[4..6].copy_from_slice(&self.one_light_band);
         cap[6] = f32::from(u8::from(self.traced_water));

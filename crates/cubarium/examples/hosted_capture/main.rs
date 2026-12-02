@@ -112,6 +112,9 @@ struct Args {
     /// Wait for the visible vine bricks and record their actual submitted work.
     #[arg(long, value_parser = ["on","off"])]
     vine_fine: Option<String>,
+    /// Capture the single-sample path with the configured temporal resolve.
+    #[arg(long)]
+    taa: bool,
     /// Advance the world during the orbit.
     #[arg(long)]
     orbit_live: bool,
@@ -559,6 +562,7 @@ fn main() -> Result<()> {
     live.host.set_fine_enabled(args.fine);
     if let Some(v) = &args.vine_fine { live.host.set_vine_fine(v == "on"); }
     if let Some(choice) = args.sun_shadows { live.host.set_sun_shadows(choice); }
+    if args.taa { live.host.free_enable_temporal(); }
     if let Some(mode) = args.figure_sun {
         mode.apply(&live);
     }
@@ -602,19 +606,45 @@ fn main() -> Result<()> {
             };
             // Lock the same installed presenter through count, draw and readback. A free
             // handoff can still contain the preceding frame when the last bake completes.
-            let (rgba, plain_pixels, fine_pixels, reference) = live.host.with_frozen_free_frame(|gpu,r,core,look| {
+            let (rgba, stats, reference) = live.host.with_frozen_free_frame(|gpu,r,core,look| {
+                use cubarium_gpu::wgpu_backend::render_core::SunPath;
                 core.set_counting(gpu,true);
-                let (rgba,_) = core.render(gpu,r,&cam.view(size),look,size)?;
+                core.set_fine_clock(0.);
+                core.set_presentation_seconds(Some(0.));
+                core.reset_water_weather();
+                let view = cam.view(size);
+                let render = |core: &mut cubarium_gpu::wgpu_backend::render_core::RenderCore| -> Result<Vec<u8>> {
+                    core.reset_history();
+                    let phases = look.temporal.map_or(1, |settings| 2 * settings.phases());
+                    let mut rgba = Vec::new();
+                    for _ in 0..phases { rgba = core.render(gpu,r,&view,look,size)?.0; }
+                    Ok(rgba)
+                };
+                let rgba = render(core)?;
                 let n = core.work_counts(gpu)?;
+                let visible = core.visible_vine_pixels(gpu,r,&view,look,size)?;
+                let cached = matches!(look.sun, SunPath::Cached { .. });
+                if let Some(sun) = args.sun_shadows {
+                    use cubarium_voxel::registry::SunShadows;
+                    ensure!(match sun {
+                        SunShadows::Map => cached && !core.shadow_work_pending(),
+                        SunShadows::Traced => !cached && core.hardware_sun_drawn(),
+                    }, "requested sun unavailable at {name}");
+                }
+                ensure!(!args.taa || look.temporal.is_some(), "unexpected temporal setting at {name}");
+                let stats = json!({"frames_to_ready":counts.first_ready_frame, "counts":counts,
+                    "plain_pixels":n.vine_pixels, "fine_pixels":n.fine_vine_pixels,
+                    "visible_fine_pick_pixels":visible, "sun":format!("{:?}",look.sun),
+                    "sun_direction":r.sun_direction(),"primary":format!("{:?}",look.primary),"temporal":look.temporal.is_some()});
                 let reference = if detail {
                     core.set_vine_draws(gpu,Vec::new());
-                    let (plain,_) = core.render(gpu,r,&cam.view(size),look,size)?;
+                    let plain = render(core)?;
                     Some((plain,core.work_counts(gpu)?.vine_pixels))
                 } else { None };
-                Ok((rgba,n.vine_pixels,n.fine_vine_pixels,reference))
+                Ok((rgba,stats,reference))
             })?;
             f.rgba = rgba;
-            vine = json!({"frames_to_ready":counts.first_ready_frame, "counts":counts, "plain_pixels":plain_pixels, "fine_pixels":fine_pixels});
+            vine = stats;
             if let Some((plain,pixels)) = reference {
                 let dir = out.join(name);
                 std::fs::create_dir_all(&dir)?;
