@@ -61,6 +61,8 @@ fn stand(cell: Cell, tip: f32) -> Plant {
     }
 }
 
+mod far_cover;
+
 type Visibility = (wgpu::RenderPipeline, Option<LifeCull>);
 
 struct Audit {

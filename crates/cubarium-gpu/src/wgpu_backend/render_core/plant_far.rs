@@ -402,7 +402,6 @@ impl FarCover {
 
     /// The brick table's word for `brick` (tests; waits on the GPU): its page plus one, 0 unbuilt.
     #[cfg(test)]
-    #[allow(dead_code)]
     pub(crate) fn brick_word(&self, gpu: &Gpu, brick: u32) -> Result<u32> {
         let g = self.gpu.as_ref().expect("far level on the GPU");
         let w = crate::wgpu_backend::life_feed::read_words(gpu, &g.bricks, (BRICK_HEAD + u64::from(brick) + 1) * 4)?;
@@ -412,7 +411,6 @@ impl FarCover {
     /// Brick `brick`'s built entries (tests; waits on the GPU): each occupied block's least
     /// voxel, its mask and its eight cell indices.
     #[cfg(test)]
-    #[allow(dead_code)]
     pub(crate) fn entries_of(&self, gpu: &Gpu, brick: u32) -> Result<Vec<([u32; 3], u32, [u32; 8])>> {
         let Some(&page) = self.pages.get(&brick) else { return Ok(Vec::new()) };
         let g = self.gpu.as_ref().expect("far level on the GPU");

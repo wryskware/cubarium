@@ -49,6 +49,8 @@ const FIGURE: &str = include_str!("../../../shaders/rcore_figure.wgsl");
 const PLANT: &str = include_str!("../../../shaders/rcore_plant.wgsl");
 /// RF-W5-COLOUR: the visibility sample's words (also in `life_feed::probe_shown_cells`).
 const PLANT_ID: &str = include_str!("../../../shaders/rcore_plant_id.wgsl");
+/// FAR-COVER-2: the far blocks' draw, after the feed's cells.
+const PLANT_FAR: &str = include_str!("../../../shaders/rcore_plant_far.wgsl");
 
 /// `rcore.wgsl` for a pass beside the core's: its camera in group 2, its outputs in group 3.
 pub(super) fn regrouped(plant_pass: bool) -> String {
@@ -91,7 +93,7 @@ pub fn plant_source_for(feed_life: bool) -> Result<String> {
     let cells = if feed_life {
         // FAR-COVER-2: the far blocks' draw (`rcore_plant_far.wgsl`) reads the feed's cells.
         format!("{}\n{}\n{}", include_str!("../../../shaders/life_rows.wgsl"), include_str!("../../../shaders/rcore_plant_feed.wgsl"),
-            include_str!("../../../shaders/rcore_plant_far.wgsl"))
+            PLANT_FAR)
     } else {
         include_str!("../../../shaders/rcore_plant_stamped.wgsl").to_owned()
     };
@@ -1669,7 +1671,8 @@ impl Life {
         -> Result<(wgpu::RenderPipeline, Option<LifeCull>)> {
         let pl = self.plant.as_ref().ok_or_else(|| anyhow!("capture needs the plant pass"))?;
         ensure!(pl.feed_life, "capture needs live GPU plants");
-        let source = plant_source_for(true)?.replacen(PLANT, plant, 1);
+        // Main's plant pass at the fork had no far draw (it calls helpers the excerpt lacks).
+        let source = plant_source_for(true)?.replacen(PLANT, plant, 1).replacen(PLANT_FAR, "", 1);
         gpu.validated("reference plant visibility", || {
             let module = gpu.cached_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("reference plants"), source: wgpu::ShaderSource::Wgsl(source.into()),
