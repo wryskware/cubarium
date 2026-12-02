@@ -461,6 +461,9 @@ fn figure_pick_a_body_pixel_far_from_the_anchor_picks_its_animal_and_terrain_hid
     host.show_still(move || Some(prepared), 0, false);
     until(&host, Duration::from_secs(60), "the first frame", || host.take_frame().map(|_| ()));
     host.set_free(true);
+    // The fixture looks over a wall from close by: the camera as it was when this was written
+    // (the lift), not the eye's clearance (CAM-COLLIDE), which would hold it up off the wall.
+    host.free_set_collide(free_cam::Collide::Lift { margin: 1.0 });
     host.free_edit_look(|l| l.sun = SunPath::March);
     let drawn = until(&host, Duration::from_secs(30), "the three figures drawn", || {
         let f = host.shared.figures.lock().ok()?.clone()?;
