@@ -824,6 +824,9 @@ pub struct HostedStats {
     /// down), and the fit's step now (0: full settings; see [`free_cam::FreeFit`]).
     pub free_faults: u64,
     pub free_fit_step: u32,
+    /// VRAM-FIT: what the player is told of the fit's step ([`free_cam::FitNotice`] as a
+    /// number: 0 full quality, 1 lower quality, 2 lower resolution, 3 nothing drawn).
+    pub free_fit_notice: u8,
     /// PERF-MEASURE: cumulative `CoreTimes.water_listed` and `water_tiles` over `pass_free_n`
     /// timed free frames, and the latest fixed-walk step diagnostic sample when
     /// `CUBARIUM_WALK_DIAG=1`.
@@ -1256,6 +1259,9 @@ struct SinkState {
     /// The key of a current free draw. Pending work can invalidate it while a completed
     /// frame of this world still exists.
     free_drawn: Option<(CoreCamera, (u32, u32), CoreLook, u64, u64, (bool, crate::voxel::FineDetail, crate::voxel::FineAnimalDraw, u64), (Option<u64>, Option<FigureMotion>))>,
+    /// VRAM-FIT: the fit's step the last free frame was drawn at: another step draws again
+    /// (a plant step changes the picture at the same size).
+    free_fit_drawn: Option<free_cam::FitStep>,
     /// The look handed over with the latest completed free frame of this world.
     last_free_look: Option<CoreLook>,
     plan_revision: u64,
@@ -1342,6 +1348,9 @@ struct Shared {
     figures: Mutex<Option<Arc<FigurePick>>>,
     stats: Mutex<HostedStats>,
     error: Mutex<Option<String>>,
+    /// VRAM-FIT: the free camera fit's log lines not yet taken by the app
+    /// ([`Hosted::take_fit_notes`]).
+    fit_notes: Mutex<Vec<String>>,
     generation: AtomicU64,
     baseline_s: std::sync::atomic::AtomicU32,
     quit: AtomicBool,
@@ -1517,6 +1526,7 @@ impl Shared {
             ready,
             drawn_version: None,
             free_drawn: None,
+            free_fit_drawn: None,
             last_free_look: None,
             plan_revision: 0,
             standing_seen: 0,
@@ -2093,6 +2103,8 @@ impl Shared {
             // sized by its picture is freed (FREE-CAM-OOM: today's view does not keep it).
             st.sink.free_release(&mut st.free_flight)?;
             st.free_held = false;
+            // VRAM-FIT: its fit starts afresh: no notice is left up for it.
+            self.publish_fit(st);
         } else if st.free_flight.in_flight() > 0 {
             st.sink.free_drop(&mut st.free_flight)?;
         }
@@ -2411,6 +2423,28 @@ impl Shared {
     /// read back asynchronously, handed over by [`Self::free_deliver`] a pass or so later;
     /// at once into `out` when the fallback is on); then pick under the cursor when it moved
     /// or the picture changed.
+    /// VRAM-FIT: the fit's step and notice into the stats, its log lines to stderr and the
+    /// app's queue ([`Hosted::take_fit_notes`]).
+    fn publish_fit(&self, st: &mut SinkState) {
+        let fit = &mut st.free_flight.fit;
+        if let Ok(mut s) = self.stats.lock() {
+            s.free_fit_step = fit.step() as u32;
+            s.free_fit_notice = fit.notice() as u8;
+        }
+        let notes = fit.take_notes();
+        if !notes.is_empty() {
+            for n in &notes {
+                eprintln!("{n}");
+            }
+            if let Ok(mut q) = self.fit_notes.lock() {
+                // Bounded: an app that never takes them keeps the newest.
+                q.extend(notes);
+                let over = q.len().saturating_sub(64);
+                q.drain(..over);
+            }
+        }
+    }
+
     fn present_free(&self, st: &mut SinkState, out: &mut Vec<HostedFrame>) -> Result<pace::Try> {
         let now = Instant::now();
         // The world's laps (x round, z round on a torus): the rig keeps its focus on the first.
@@ -2475,11 +2509,15 @@ impl Shared {
         let cam = fs.rig.unwrap().camera();
         // FREE-CAM-OOM: the size the fit draws the asked one at (smaller only after an
         // allocation failed); nothing when nothing fits (the last frame stays shown).
-        let plan = st.free_flight.fit.plan(fs.size, st.sink.free_plant_supersample());
-        if let Ok(mut s) = self.stats.lock() {
-            s.free_fit_step = st.free_flight.fit.step() as u32;
-        }
+        // VRAM-FIT: a try back up first asks the device for the room it adds.
+        st.free_flight.fit.set_schedule(self.cfg.render.fit);
+        let gpu = st.sink.gpu.clone();
+        let plan = st.free_flight.fit.plan(fs.size, st.sink.free_plant_supersample(), Instant::now(), |bytes| gpu.room_for(bytes));
+        self.publish_fit(st);
         let Some(plan) = plan else { return Ok(pace::Try::Idle) };
+        if st.free_fit_drawn != Some(plan) {
+            st.free_drawn = None;
+        }
         let size = plan.size;
         if size != fs.drawn
             && let Ok(mut c) = self.controls.lock()
@@ -2633,7 +2671,9 @@ impl Shared {
             {
                 s.free_faults += 1;
             }
+            self.publish_fit(st);
             if sub.submitted {
+                st.free_fit_drawn = Some(plan);
                 if let Some(picks) = st.sink.feed_picks() {
                     if st.free_plants.len() >= FREE_FIGURES { st.free_plants.pop_front(); }
                     st.free_plants.push_back((sub.tag, picks));
@@ -2980,6 +3020,7 @@ impl Hosted {
             figures: Mutex::new(None),
             stats: Mutex::new(HostedStats::default()),
             error: Mutex::new(None),
+            fit_notes: Mutex::new(Vec::new()),
             generation: AtomicU64::new(0),
             baseline_s: std::sync::atomic::AtomicU32::new(1),
             quit: AtomicBool::new(false),
@@ -3829,6 +3870,12 @@ impl Hosted {
         let mut stats = self.shared.stats.lock().expect("presenter stats");
         stats.shadow_map_max_ms = 0.;
         *stats
+    }
+
+    /// VRAM-FIT: the free camera fit's log lines since the last call (the first fault of an
+    /// episode, each step change, each recovery): the app prints them to its log.
+    pub fn take_fit_notes(&self) -> Vec<String> {
+        self.shared.fit_notes.lock().map(|mut n| std::mem::take(&mut *n)).unwrap_or_default()
     }
 
     /// What the presenter has spent so far.

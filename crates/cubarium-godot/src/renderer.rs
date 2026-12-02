@@ -951,6 +951,27 @@ impl WorldRenderer {
             .map_or(Vector2::new(-1.0, -1.0), |(x, y)| Vector2::new(x, y))
     }
 
+    /// VRAM-FIT: what the player is told of the free camera's fit to video memory: 0 full
+    /// quality, 1 drawn at lower quality (plants without supersampling), 2 at a lower
+    /// resolution, 3 nothing drawn (video memory full; it retries by itself).
+    #[func]
+    fn video_memory_state(&self) -> i64 {
+        self.hosted.as_ref().map_or(0, |h| i64::from(h.stats().free_fit_notice))
+    }
+
+    /// VRAM-FIT: the fit's log lines since the last call (an episode's first fault with what
+    /// failed, each step change, each recovery), for the app's log.
+    #[func]
+    fn take_video_memory_notes(&self) -> PackedStringArray {
+        let mut out = PackedStringArray::new();
+        if let Some(h) = &self.hosted {
+            for n in h.take_fit_notes() {
+                out.push(n.as_str());
+            }
+        }
+        out
+    }
+
     /// What the presenter has spent: `frames`, and cumulative milliseconds `record_ms` (CPU),
     /// `gpu_ms`, `copy_ms` (the read-back copy), `pack_ms` over `packs` (on the pack thread),
     /// `snapshot_ms` over `snapshots` (the loop's copy for the pack); `packs_refused`,
@@ -1048,6 +1069,7 @@ impl WorldRenderer {
             d.set("vram_peak_mib", s.vram_peak_bytes as f64 / (1u64 << 20) as f64);
             d.set("free_fit_step", s.free_fit_step as i64);
             d.set("free_faults", s.free_faults as i64);
+            d.set("free_fit_notice", i64::from(s.free_fit_notice));
             if let Some(rss) = cubarium::render_meter::rss_bytes() {
                 d.set("rss_mib", rss as f64 / (1u64 << 20) as f64);
             }

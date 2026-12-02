@@ -15,7 +15,7 @@ use cubarium_gpu::wgpu_backend::render_core::{CoreView, SunPath};
 use cubarium_voxel::{Command, Config, Material};
 use cubarium_voxel_fauna::FaunaConfig;
 use cubarium_voxel_flora::FloraConfig;
-use free_cam::{FitStep, FreeSubmit};
+use free_cam::{FitNotice, FitSchedule, FitStep, FreeSubmit};
 
 const SIZE: (u32, u32) = (96, 64);
 
@@ -115,7 +115,8 @@ fn put_away(sink: &mut VoxelGpuSink<Offscreen>) {
 /// planned size submitted and waited for. The plan, what the submit did, and the picture.
 fn pass(sink: &mut VoxelGpuSink<Offscreen>, flight: &mut FreeFlight<(u32, u32)>, asked: (u32, u32)) -> (Option<FitStep>, FreeSubmit, Option<Vec<u8>>) {
     let plants = sink.free_plant_supersample();
-    let Some(step) = flight.fit.plan(asked, plants) else { return (None, FreeSubmit::default(), None) };
+    let gpu = sink.gpu.clone();
+    let Some(step) = flight.fit.plan(asked, plants, Instant::now(), |bytes| gpu.room_for(bytes)) else { return (None, FreeSubmit::default(), None) };
     let sub = sink.free_submit(flight, &view(step.size), look(), step.size, false, step.size).unwrap();
     let mut got = None;
     sink.free_poll(flight, true, |size, rows, _, _| {
@@ -126,6 +127,14 @@ fn pass(sink: &mut VoxelGpuSink<Offscreen>, flight: &mut FreeFlight<(u32, u32)>,
     })
     .unwrap();
     (Some(step), sub, got)
+}
+
+/// A flight whose fit steps down at each fault and does not try back up within the test
+/// (the descent's own tests).
+fn descending() -> FreeFlight<(u32, u32)> {
+    let mut flight = FreeFlight::<(u32, u32)>::default();
+    flight.fit.set_schedule(FitSchedule { strikes: 1, retry_s: 1e6, retry_max_s: 1e6, ..FitSchedule::default() });
+    flight
 }
 
 /// A job-buffer allocation failure keeps the full-sized, supersampled picture drawing
@@ -141,7 +150,7 @@ fn a_failed_plant_job_allocation_keeps_drawing_with_the_halved_room() {
     let px = u64::from(SIZE.0) * u64::from(SIZE.1);
     let room = u64::from(samples * samples) / 2;
     let _hook = Hook::set(&sink, move |_, label, bytes| label == "core plant jobs" && bytes > 16 + 16 * px * room);
-    let mut flight = FreeFlight::<(u32, u32)>::default();
+    let mut flight = descending();
     let (_, sub, frame) = pass(&mut sink, &mut flight, SIZE);
     assert!(sub.faulted && !sub.submitted && frame.is_none());
     for _ in 0..3 {
@@ -169,7 +178,7 @@ fn a_failed_plant_allocation_falls_back_to_unsupersampled_plants_and_keeps_drawi
     put_away(&mut sink);
     let px = u64::from(SIZE.0) * u64::from(SIZE.1);
     let _hook = Hook::set(&sink, move |_, label, bytes| label == "core plant ids" && bytes > 8 * px);
-    let mut flight = FreeFlight::<(u32, u32)>::default();
+    let mut flight = descending();
     let (step, sub, frame) = pass(&mut sink, &mut flight, SIZE);
     assert_eq!(step, Some(FitStep { size: SIZE, plant_cap: None, plant_room: None }));
     assert!(sub.faulted && !sub.submitted && frame.is_none(), "the failed frame is not submitted");
@@ -201,7 +210,7 @@ fn a_picture_that_does_not_fit_is_drawn_smaller_as_the_reference_draws_it() {
     let small_ref = sink.free_frame(&view(small), look(), small, false).unwrap().rgba;
     let limit = 8 * u64::from(SIZE.0) * u64::from(SIZE.1);
     let _hook = Hook::set(&sink, move |_, label, bytes| label == "core colour" && bytes > limit);
-    let mut flight = FreeFlight::<(u32, u32)>::default();
+    let mut flight = descending();
     let big = (192, 128);
     let mut tried = vec![];
     let frame = loop {
@@ -222,19 +231,19 @@ fn a_picture_that_does_not_fit_is_drawn_smaller_as_the_reference_draws_it() {
     assert_eq!(sink.gpu.take_errors(), Vec::<String>::new(), "errors reached the device's handler");
 }
 
-/// **When nothing fits, nothing is drawn or allocated again until the camera is put away,
-/// and it draws again after.** Every core colour image fails: the fit tries each of its seven
-/// steps once, none submitted, then plans nothing for that size; further passes make no
-/// texture. Put away (`free_release`) and asked again with the failures gone, the same view
-/// draws as the reference.
+/// **When nothing fits, nothing is drawn or allocated again until a try is due, and putting
+/// the camera away starts it afresh.** Every core colour image fails: the fit tries each of
+/// its seven steps once, none submitted, then plans nothing for that size; further passes
+/// before the (long) wait make no texture. Put away (`free_release`) and asked again with the
+/// failures gone, the same view draws as the reference.
 #[test]
-fn when_nothing_fits_no_frame_is_drawn_and_the_camera_recovers_after_it_is_put_away() {
+fn when_nothing_fits_no_frame_is_drawn_until_a_try_and_put_away_starts_afresh() {
     let _queues = preview_queues();
     let Some(mut sink) = staged() else { return };
     let reference = sink.free_frame(&view(SIZE), look(), SIZE, true).unwrap().rgba;
     put_away(&mut sink);
     let hook = Hook::set(&sink, |_, label, _| label == "core colour");
-    let mut flight = FreeFlight::<(u32, u32)>::default();
+    let mut flight = descending();
     let mut faults = 0;
     while let (Some(_), sub, frame) = pass(&mut sink, &mut flight, SIZE) {
         assert!(sub.faulted && !sub.submitted && frame.is_none());
@@ -242,17 +251,113 @@ fn when_nothing_fits_no_frame_is_drawn_and_the_camera_recovers_after_it_is_put_a
         assert!(faults <= 7, "the fit never gave up");
     }
     assert_eq!(faults, 7, "full, halved room, plants unsupersampled and four smaller pictures");
+    assert_eq!(flight.fit.notice(), FitNotice::Nothing);
     let made = sink.gpu.creation_counts().textures;
     for _ in 0..3 {
         assert_eq!(pass(&mut sink, &mut flight, SIZE).0, None);
     }
-    assert_eq!(sink.gpu.creation_counts().textures, made, "nothing is allocated while nothing fits");
+    assert_eq!(sink.gpu.creation_counts().textures, made, "nothing is allocated while no try is due");
     assert_eq!(sink.gpu.take_errors(), Vec::<String>::new(), "errors reached the device's handler");
     drop(hook);
     sink.free_release(&mut flight).unwrap();
     let (step, sub, frame) = pass(&mut sink, &mut flight, SIZE);
     assert_eq!(step, Some(FitStep { size: SIZE, plant_cap: None, plant_room: None }));
     assert!(sub.submitted && frame.as_ref() == Some(&reference), "drawn again after it was put away");
+}
+
+/// **VRAM-FIT: a burst of faults inside one frame costs one step.** Every picture-sized
+/// image of the core fails in the same frame (colour, surface, plant ids, ...): one fault,
+/// one step down, however many allocations failed.
+#[test]
+fn a_burst_of_faults_in_one_frame_costs_one_step() {
+    let _queues = preview_queues();
+    let Some(mut sink) = staged() else { return };
+    put_away(&mut sink);
+    let failed = Arc::new(Mutex::new(0u32));
+    let count = failed.clone();
+    let _hook = Hook::set(&sink, move |_, label, _| {
+        let hit = label.starts_with("core ") || label == "mesh visibility";
+        *count.lock().unwrap() += u32::from(hit);
+        hit
+    });
+    let mut flight = descending();
+    let (_, sub, _) = pass(&mut sink, &mut flight, SIZE);
+    assert!(sub.faulted && !sub.submitted);
+    assert!(*failed.lock().unwrap() >= 2, "the frame raised several failures ({})", failed.lock().unwrap());
+    assert_eq!((flight.fit.faults(), flight.fit.step()), (1, 1), "one fault, one step");
+}
+
+/// **VRAM-FIT: the picture comes back by itself and climbs to full quality, with no resize.**
+/// Every core colour image fails until nothing is drawn; the failures stop and tries come
+/// at once (the schedule's wait set to 0): with the same size asked every pass, frames draw
+/// again, the smallest first, then larger, until the full-quality frame is the reference.
+#[test]
+fn the_picture_returns_by_itself_and_climbs_back_to_full_quality() {
+    let _queues = preview_queues();
+    let Some(mut sink) = staged() else { return };
+    let reference = sink.free_frame(&view(SIZE), look(), SIZE, true).unwrap().rgba;
+    put_away(&mut sink);
+    let hook = Hook::set(&sink, |_, label, _| label == "core colour");
+    let mut flight = descending();
+    while pass(&mut sink, &mut flight, SIZE).0.is_some() {}
+    assert_eq!(flight.fit.notice(), FitNotice::Nothing);
+    drop(hook);
+    flight.fit.set_schedule(FitSchedule { strikes: 1, retry_s: 0.0, retry_max_s: 0.0, ..FitSchedule::default() });
+    let mut drawn = vec![];
+    let mut last = None;
+    for _ in 0..20 {
+        let (step, sub, frame) = pass(&mut sink, &mut flight, SIZE);
+        let step = step.expect("a try is due every pass");
+        assert!(sub.submitted && !sub.faulted, "a try at {step:?} drew");
+        drawn.push(step.size.0 * step.size.1);
+        last = frame;
+        if flight.fit.step() == 0 {
+            break;
+        }
+    }
+    assert_eq!(flight.fit.step(), 0, "back to full quality: {drawn:?}");
+    assert!(drawn.windows(2).all(|w| w[0] <= w[1]), "smallest first, never smaller again: {drawn:?}");
+    assert!(drawn[0] < SIZE.0 * SIZE.1, "the first picture back is a smaller one: {drawn:?}");
+    assert!(last.as_ref() == Some(&reference), "the full-quality frame is the reference");
+    assert_eq!(flight.fit.notice(), FitNotice::Full);
+    assert_eq!(sink.gpu.take_errors(), Vec::<String>::new(), "errors reached the device's handler");
+}
+
+/// **VRAM-FIT: a failure that outlives the schedule keeps being tried and never costs a
+/// frame.** The colour image fails above 96 x 64 pixels and the device has no room for a
+/// try (the headroom probe fails too): drawn at half of 192 x 128, every pass tries back up
+/// (wait 0) and every pass still submits its frame, the reference at that size.
+#[test]
+fn failed_tries_never_cost_a_frame() {
+    let _queues = preview_queues();
+    let Some(mut sink) = staged() else { return };
+    if sink.gpu.allocated_bytes().is_none() {
+        eprintln!("skipped: no allocator report on this backend (the bytes a pixel are not measured)");
+        return;
+    }
+    let reference = sink.free_frame(&view(SIZE), look(), SIZE, true).unwrap().rgba;
+    put_away(&mut sink);
+    let limit = 8 * u64::from(SIZE.0) * u64::from(SIZE.1);
+    let _hook = Hook::set(&sink, move |_, label, bytes| (label == "core colour" && bytes > limit) || label == "fit headroom probe");
+    let mut flight = descending();
+    let big = (192, 128);
+    loop {
+        let (step, sub, _) = pass(&mut sink, &mut flight, big);
+        if sub.submitted {
+            assert_eq!(step.unwrap().size, SIZE);
+            break;
+        }
+    }
+    flight.fit.set_schedule(FitSchedule { strikes: 1, retry_s: 0.0, retry_max_s: 0.0, ..FitSchedule::default() });
+    let tries = flight.fit.tries();
+    for i in 0..6 {
+        let (step, sub, frame) = pass(&mut sink, &mut flight, big);
+        assert_eq!(step.map(|s| s.size), Some(SIZE), "pass {i} draws at the step earned");
+        assert!(sub.submitted && !sub.faulted, "pass {i} lost its frame to a try");
+        assert!(frame.as_ref() == Some(&reference), "pass {i}'s frame differs from the reference");
+    }
+    assert!(flight.fit.tries() >= tries + 6, "a try every pass ({} -> {})", tries, flight.fit.tries());
+    assert_eq!(sink.gpu.take_errors(), Vec::<String>::new(), "errors reached the device's handler");
 }
 
 /// **Resizes free the old picture's images before making the new ones, and leak nothing;
