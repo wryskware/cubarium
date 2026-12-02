@@ -55,7 +55,7 @@ fn plain() -> World {
 
 /// The short crop on one species' config.
 fn crop(sc: &mut SpeciesConfig) {
-    sc.transpiration_m3_per_s = 0.0;
+    sc.transpiration_m_per_s = 0.0;
     sc.propagule_rate = 0.0;
     sc.fruit_per_s = RATE;
     sc.fruit_cap = CAP;

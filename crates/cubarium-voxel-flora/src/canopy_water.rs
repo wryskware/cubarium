@@ -45,28 +45,28 @@ impl Flora {
             plants.push((columns.len(), area));
         }
 
+        let mut stocks = Vec::new();
         for cell in self.field.cells() {
             let col = column(cell.site.x, cell.site.z);
             for stock in &cell.stocks {
                 let leaf = green_leaf_area(self.config.species(stock.species), stock.foliage, stock.cured);
                 let area = leaf.min(stock.cover * f64::from(cell.faces) * face);
-                totals[col] += area;
-                columns.push(col);
-                plants.push((columns.len(), area));
+                // The stock is integrated over its cell, the column competition is per face.
+                totals[col] += area / f64::from(cell.faces.max(1));
+                stocks.push((col, area));
             }
         }
 
         // Each column pays for at most one face of ground. Below closure it pays
         // only for covered area; above closure it is split in proportion to cover.
+        let share = |col: usize, area: f64| area * (face / totals[col].max(face));
         let mut start = 0;
-        let mut areas: Vec<f64> = plants.into_iter().map(|(end, area)| {
-            let share = columns[start..end].iter()
-                .map(|&col| area * (face / totals[col].max(face)))
-                .sum();
+        let areas = plants.into_iter().map(|(end, area)| {
+            let covered = columns[start..end].iter().map(|&col| share(col, area)).sum();
             start = end;
-            share
+            covered
         }).collect();
-        let field = areas.split_off(self.stands.len());
+        let field = stocks.into_iter().map(|(col, area)| share(col, area)).collect();
         (areas, field)
     }
 }
@@ -152,6 +152,33 @@ mod tests {
                 assert!((s.water_m3 - expected / stands as f64).abs() < 1e-14);
             }
         }
+    }
+
+    #[test]
+    fn a_quarter_face_of_turf_shares_a_closed_column_with_a_tree() {
+        let mut w = wet_plot(1);
+        let mut cfg = FloraConfig {
+            groundcover_field: true, groundcover_founder_cover: 0.25,
+            ..FloraConfig::default()
+        };
+        for sc in [&mut cfg.springturf, &mut cfg.vaulttree] {
+            sc.transpiration_m_per_s = 0.01;
+            sc.specific_leaf_area_m2_per_kg = 10.0;
+            sc.foliage_kg_per_unit = 1.0;
+            sc.alpha = 1.0;
+            sc.rooting_radius = 0;
+            sc.wilt_water = 0.0;
+            sc.full_water = 0.5;
+        }
+        let mut f = Flora::new(cfg);
+        for species in [Species::Springturf, Species::Vaulttree] {
+            let wood = f.config.species(species).wood_max;
+            assert!(f.apply(&w, Command::Seed { x: 0, z: 0, species, wood }));
+        }
+        f.step(&mut w);
+        let total = 0.01 * DT;
+        assert!((f.field.cells[0].stocks[0].water_m3 - total / 5.0).abs() < 1e-14);
+        assert!((f.stands[0].water_m3 - total * 4.0 / 5.0).abs() < 1e-14);
     }
 
     #[test]

@@ -164,7 +164,7 @@ fn a_thirsty_stand_drains_its_root_box_across_both_seams_and_nothing_else() {
         let mut world = ground(w, d, topology, 7, start, |_, _| true);
         let mut config = FloraConfig::default();
         let sc = config.species_mut(Species::Stonecushion);
-        sc.transpiration_m3_per_s = 1.0e3;
+        sc.transpiration_m_per_s = 1.0e3;
         sc.rooting_radius = r;
         sc.rooting_depth = 2;
         let mut flora = Flora::new(config);
