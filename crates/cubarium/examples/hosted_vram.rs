@@ -189,7 +189,7 @@ fn counts_json(c: &cubarium_gpu::wgpu_backend::render_core::WorkCounts) -> serde
         "image_aa_lanes": c.image_aa_reads,
         "scene_draws": c.scene_draws,
         "main": c.main, "main_stamped": c.main_stamped, "listed": c.listed, "shade_suns": c.shade_suns,
-        "group_reads": c.group_reads, "vine_pixels": c.vine_pixels, "vine_walks": c.vine_walks,
+        "group_reads": c.group_reads, "vine_pixels": c.vine_pixels, "fine_vine_pixels": c.fine_vine_pixels, "vine_walks": c.vine_walks,
         "vine_steps": c.vine_steps,
         "shade_read_study": std::env::var("CUBARIUM_SHADE_READS").as_deref() == Ok("1"),
         "vine_walk_reads": c.vine_walk_reads, "terrain_map_reads": c.terrain_map_reads,

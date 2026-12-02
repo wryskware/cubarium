@@ -207,7 +207,7 @@ struct MsCount {
     pad0: u32,
     pad1: u32,
     pad2: u32,
-    n: array<atomic<u32>, 28>,
+    n: array<atomic<u32>, 29>,
 }
 @group(2) @binding(14) var<storage, read_write> msCount: MsCount;
 const MS_N_MAIN = 0u;           // shade: pixels whose main texel was shaded
@@ -628,6 +628,7 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
             }
             msTally(MS_N_VINES, 1u);
         }
+        if (h.vine >= 2u) { msTally(28u, 1u); }
         stamped = h.kind != KIND_TERRAIN;
         key = g.keys[g.best];
         if (!relax) {

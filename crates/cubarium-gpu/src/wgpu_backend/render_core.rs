@@ -618,6 +618,8 @@ pub struct WorkCounts {
     /// Mesh main pass: vine pixels and figure-depth walks. The detailed study also counts
     /// walk steps, brick/voxel texture loads, packed map height reads and sun march steps.
     pub vine_pixels: u32,
+    /// Pixels whose dominant visibility sample belongs to packed vine geometry.
+    pub fine_vine_pixels: u32,
     pub vine_walks: u32,
     pub vine_steps: u32,
     pub vine_walk_reads: u32,
@@ -2469,7 +2471,7 @@ impl RenderCore {
             one_light_pixels: m[19],
             one_light_blend: m[20],
             one_light_mixed: m[21],
-            vine_pixels: m[22],
+            vine_pixels: m[22], fine_vine_pixels: m[28],
             vine_walks: m[27],
             vine_steps: m[23],
             vine_walk_reads: m[24],
