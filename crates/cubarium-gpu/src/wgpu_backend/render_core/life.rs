@@ -1314,7 +1314,7 @@ impl Life {
             "these life pipelines were built for a renderer that {} plants as models",
             if pipes.plant_models() { "draws" } else { "does not draw" }
         );
-        let feedback_bytes = if super::super::mesh_core::vine_feedback() { 4096 } else { 4 };
+        let feedback_bytes = if super::super::mesh_core::vine_feedback() { super::super::mesh_core::VINE_TILE_BYTES as u64 } else { 4 };
         let counts = crate::wgpu_backend::work_count::WorkCounter::with_tail(gpu, "plant work counters", feedback_bytes);
         let life_buffer = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("core life camera"),

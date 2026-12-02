@@ -45,13 +45,13 @@ pub(super) enum Need {
 
 /// A bit per screen tile. The mesh shader reads one word only at a visible vine.
 pub(crate) struct FigureTiles {
-    pub words: [u32; 1024],
+    pub words: [u32; 4096],
     tile_size: [u32; 2],
 }
 
 impl FigureTiles {
     pub fn new((w, h): (u32, u32)) -> Self {
-        Self { words: [0; 1024], tile_size: [w.div_ceil(256), h.div_ceil(128)] }
+        Self { words: [0; 4096], tile_size: [w.div_ceil(512), h.div_ceil(256)] }
     }
 
     pub(super) fn add(&mut self, need: Need) {
@@ -66,7 +66,7 @@ impl FigureTiles {
                     let hi = (right - word * 32).min(31);
                     let bits = (u32::MAX << lo) & (u32::MAX >> (31 - hi));
                     for row in y0 / h..=(y1 - 1) / h {
-                        self.words[(8 * row + word) as usize] |= bits;
+                        self.words[(16 * row + word) as usize] |= bits;
                     }
                 }
             }

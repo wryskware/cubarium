@@ -1279,21 +1279,24 @@ pub(super) fn enable_shade_read_counts(source: String) -> String {
     }
 }
 
+/// 512 by 256 screen tiles, one bit each (16 KiB, the portable uniform limit).
+pub(super) const VINE_TILE_BYTES: usize = 512 * 256 / 8;
+
 fn shade_cost() -> &'static str {
     static MODE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     MODE.get_or_init(|| std::env::var("CUBARIUM_SHADE_COST").unwrap_or_default())
 }
 
 pub(super) fn masked_vines() -> bool {
-    matches!(shade_cost(), "" | "masked_inline")
+    matches!(shade_cost(), "masked_compact" | "masked_inline")
 }
 
 pub(super) fn vine_feedback() -> bool {
-    shade_cost() == "feedback"
+    matches!(shade_cost(), "" | "feedback")
 }
 
 fn compact_vines() -> bool {
-    shade_cost().is_empty() || vine_feedback()
+    shade_cost() == "masked_compact" || vine_feedback()
 }
 
 pub(super) fn figure_walk() -> bool {
@@ -1305,7 +1308,7 @@ pub(super) fn figure_walk() -> bool {
 pub(crate) fn one_sample(ms_source: &str) -> String {
     let probe = shade_cost();
     let switch = match probe {
-        "" => Some("MS_COMPACT_VINES"),
+        "" | "masked_compact" => Some("MS_COMPACT_VINES"),
         "masked_inline" => Some("MS_MASK_VINE_DEPTH"),
         "feedback" => Some("MS_COMPACT_VINES"),
         "figure_walk" => Some("MS_DEFER_VINE_DEPTH"),
@@ -1966,12 +1969,12 @@ impl MeshCore {
         let n = (chunks[0] * chunks[1] * chunks[2]) as usize;
         let figure_tiles = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("figure screen tiles"),
-            size: 4096,
+            size: VINE_TILE_BYTES as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         // Standalone mesh callers have no figure planner. Keep their full depth override.
-        gpu.queue.write_buffer(&figure_tiles, 0, &[255; 4096]);
+        gpu.queue.write_buffer(&figure_tiles, 0, &[255; VINE_TILE_BYTES]);
         let core = Self {
             figure_tiles,
             cull: cull::Cull::default(),

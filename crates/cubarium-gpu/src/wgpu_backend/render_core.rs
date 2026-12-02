@@ -3049,7 +3049,7 @@ impl RenderCore {
         put(r.dir, top as f32);
         put(r.dir_x, samples as f32);
         put(r.dir_y, f32::from(plan_only));
-        put(view.forward, 0.0);
+        put(view.forward, f32::from(mesh_samples == Some(1) && super::mesh_core::vine_feedback()));
         let prev = self.prev_view_proj.unwrap_or(view.view_proj);
         for col in prev {
             for x in col {
@@ -3205,7 +3205,7 @@ impl RenderCore {
             mesh.set_recast_probes(self.recast_probes);
             let glyphs = look.stamped.then_some(passed);
             if self.all_vine_tiles {
-                gpu.queue.write_buffer(&mesh.figure_tiles, 0, &[255; 4096]);
+                gpu.queue.write_buffer(&mesh.figure_tiles, 0, &[255; super::mesh_core::VINE_TILE_BYTES]);
             } else if let Some(mask) = &tiles {
                 gpu.queue.write_buffer(&mesh.figure_tiles, 0, bytemuck::cast_slice(&mask.words));
             }

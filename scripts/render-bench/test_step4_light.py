@@ -49,7 +49,7 @@ def write_arm(out, arm, frame_ms, passes, before=None, **count_over):
 
 class Arms(unittest.TestCase):
     def test_terrain_shade_probes_keep_the_orbit_config_and_only_switch_one_shader_feature(self):
-        for probe in ("merged", "no_vine_depth", "figure_walk", "masked_inline", "feedback", "fixed_bias", "no_footprint"):
+        for probe in ("merged", "no_vine_depth", "figure_walk", "masked_inline", "masked_compact", "feedback", "fixed_bias", "no_footprint"):
             arm = f"one_sample_map_{probe}"
             self.assertEqual(bench.ARMS[arm], bench.ARMS["one_sample_map"])
             self.assertEqual(bench.ARM_ENV[arm], {"CUBARIUM_SHADE_COST": probe})

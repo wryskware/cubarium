@@ -62,7 +62,7 @@ fn lifePlantLimit(depth: vec2<f32>, plant: f32) -> vec2<f32> {
 
 fn lifeFigureHidden(depth: vec2<f32>, px: vec2<i32>, z: f32) -> bool {
     var limit = select(depth.x, depth.y, depth.y > 0.0);
-    if (RC_VINE_FEEDBACK && depth.y != 0.0) {
+    if (RC_VINE_FEEDBACK && depth.y != 0.0 && cam.fwd.w != 0.0) {
         let bit = rcFigureTileBit(vec2<u32>(px));
         atomicOr(&figCount.vineTiles[bit.x], bit.y);
     }

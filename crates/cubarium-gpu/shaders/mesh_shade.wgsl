@@ -101,10 +101,25 @@ fn msShade(h: MsHit, v: vec4<u32>, f: RcFace, d: vec3<f32>) -> Shade {
 const MS_MAX = 8;
 const MS_MASK_VINE_DEPTH = false;
 const MS_COMPACT_VINES = false;
-@group(2) @binding(42) var<uniform> msFigureTiles: array<vec4<u32>, 256>;
+@group(2) @binding(42) var<uniform> msFigureTiles: array<vec4<u32>, 1024>;
 fn msFigureTile(p: vec2<u32>) -> bool {
     let bit = rcFigureTileBit(p);
     return (msFigureTiles[bit.x / 4u][bit.x % 4u] & bit.y) != 0u;
+}
+// Reproject only the request footprint. The result always comes from the
+// current pixel's current ray; motion, cuts and disocclusions can only miss.
+fn msVineRequested(p: vec2<u32>, world: vec3<f32>) -> bool {
+    var at = p;
+    if (RC_VINE_FEEDBACK) {
+        let clip = cam.prevVP * vec4(world, 1.0);
+        if (clip.w > 0.0) {
+            let uv = clip.xy / clip.w * vec2(0.5, -0.5) + 0.5;
+            if (all(uv >= vec2(0.0)) && all(uv < vec2(1.0))) {
+                at = min(vec2<u32>(uv * vec2<f32>(rcSize())), rcSize() - 1u);
+            }
+        }
+    }
+    return msFigureTile(at);
 }
 const MS_SKIP_VINE_DEPTH = false;
 const MS_DEFER_VINE_DEPTH = false;
@@ -604,7 +619,7 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
             if (MS_DEFER_VINE_DEPTH) {
                 figureDepth = -SKY_DEPTH;
             } else if (MS_COMPACT_VINES) {
-                if (msFigureTile(gid.xy)) {
+                if (msVineRequested(gid.xy, h.p)) {
                     // One sample has no extra texels. Its idle list has room for
                     // every pixel; save the ordinary depth bits with the request.
                     let i = msReservePixel();
