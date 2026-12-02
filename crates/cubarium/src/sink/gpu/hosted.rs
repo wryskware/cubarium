@@ -109,6 +109,10 @@ mod free_tests;
 #[cfg(test)]
 #[path = "hosted_camera_independent.rs"]
 mod camera_independent;
+/// CAM-ZOOM, the independent pass: the wheel toward the seen ground (no GPU).
+#[cfg(test)]
+#[path = "hosted_wheel_independent.rs"]
+mod free_cam_wheel_independent;
 #[cfg(test)]
 #[path = "hosted_warm_tests.rs"]
 mod hosted_warm_tests;
