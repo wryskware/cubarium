@@ -845,8 +845,9 @@ pub struct RenderCore {
     /// TAA-2: the centred camera block, copied over `cam_buffer` after the temporal resolve
     /// so the atmosphere, particles and bloom draw from the centred camera.
     cam_centred: wgpu::Buffer,
-    /// TAA-2: the frame clock and fine clock the last temporal frame drew at (the life clock).
-    life_clock: Option<(crate::voxel::FrameClock, f64)>,
+    /// TAA-2: the frame clock and fine clock the last temporal frame drew at (the life clock),
+    /// and its figures' version (RESOLVE-DEFAULT).
+    life_clock: Option<(crate::voxel::FrameClock, f64, u64)>,
     fine_clock: f64,
     /// RESOLVE-LEVELS: pick fine levels by the render target's pixels, as before the fix
     /// (`CUBARIUM_LEVELS_BY=render`; the bench's `app_default_render_levels` arm). Off: by the
@@ -3090,9 +3091,17 @@ impl RenderCore {
         let mut taa = self.temporal.take().filter(|t| t.size == size &&
             (t.coverage.texture.width(), t.coverage.texture.height()) == scene)
             .unwrap_or_else(|| temporal::Resolve::new(gpu, size, scene, &self.resolve_layout, &self.temporal_pipes));
-        // The life clock: animals, plant sway and water move only when it moves.
-        let clock = (renderer.frame_clock(), self.fine_clock);
-        let life_moves = self.life_clock.is_some_and(|c| c != clock);
+        // The life clock: animals, plant sway and water move only when it moves. The fine
+        // pass's clock is the presenter's and runs on a paused world too: it counts only while
+        // something the pass draws moves with it (a pose changed, a fade running). Counted
+        // always, a paused still view never converged: every animal pixel took its jittered
+        // sample alone each frame and its edges flickered (RESOLVE-DEFAULT).
+        // A change of the figures drawn (a body posed, highlighted, come or gone) moves the
+        // animals as the clock does: their pixels start afresh and learn their range again.
+        let clock = (renderer.frame_clock(), self.fine_clock, renderer.figures_version());
+        let fine_moves = self.fine.as_mut().is_some_and(|f| f.take_moved());
+        let life_moves = self.life_clock.is_some_and(|(frame, fine, figures)|
+            frame != clock.0 || figures != clock.2 || (fine != clock.1 && fine_moves));
         self.life_clock = Some(clock);
         let laps = [self.world_size.0 as f32, if self.wrap_z { self.world_size.2 as f32 } else { 0.0 }];
         let facts = temporal::FrameFacts { size, settings, epoch: look.camera_epoch, sun: look.sun, laps, life_moves, life_drawn: look.life };

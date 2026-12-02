@@ -415,6 +415,8 @@ pub(super) struct FinePass {
     scene: FineScene,
     /// The posed instances' skinning rows this frame ([`FinePlace::Posed`]).
     poses: Vec<[[f32; 4]; 3]>,
+    /// RESOLVE-DEFAULT: the rows changed since [`Self::take_moved`] last asked.
+    poses_moved: bool,
     book: LodBook,
     now: f64,
     debug_levels: bool,
@@ -679,6 +681,7 @@ impl FinePass {
             models,
             scene,
             poses: Vec::new(),
+            poses_moved: false,
             book: LodBook::default(),
             now: 0.0,
             debug_levels: false,
@@ -754,7 +757,16 @@ impl FinePass {
 
     /// The skinning rows the posed instances name this frame ([`FinePlace::Posed`]).
     pub(super) fn set_poses(&mut self, rows: Vec<[[f32; 4]; 3]>) {
+        self.poses_moved |= self.poses != rows;
         self.poses = rows;
+    }
+
+    /// RESOLVE-DEFAULT: whether anything this pass draws moves with its clock: a pose changed
+    /// since the last ask, or the last frame had an instance mid-fade (a level, a model swap,
+    /// a building appearing, a style). A pass with nothing of the kind draws the same
+    /// picture at any clock, so its clock running is no life moving.
+    pub(super) fn take_moved(&mut self) -> bool {
+        std::mem::take(&mut self.poses_moved) || self.stats.fading > 0 || self.stats.style_fading > 0
     }
 
     /// How the rig's instances draw ([`FineScene::live`]; without a rig, nothing changes):

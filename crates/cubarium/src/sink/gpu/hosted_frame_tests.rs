@@ -673,6 +673,11 @@ mod figure_controls_indep {
     };
 
     fn fixture(name: &str, core_only: bool, topology: Topology) -> (crate::sink::gpu::voxel::hosted::hosted_frame_tests::TestHost, u64) {
+        fixture_sampled(name, core_only, topology, "")
+    }
+
+    /// [`fixture`] with `light` lines added to its configuration (a sampling choice by name).
+    fn fixture_sampled(name: &str, core_only: bool, topology: Topology, light: &str) -> (crate::sink::gpu::voxel::hosted::hosted_frame_tests::TestHost, u64) {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
         let config = root.join("target").join(format!(
             "figure-controls-{}-{name}.toml",
@@ -680,7 +685,7 @@ mod figure_controls_indep {
         ));
         std::fs::write(
             &config,
-            r#"tilt_degrees = 30.0
+            format!(r#"tilt_degrees = 30.0
 px_per_voxel = 4
 lighting = "lit"
 textures = false
@@ -693,7 +698,7 @@ ao = 0.0
 ambient_floor = 1.0
 ambient_tint = 0.0
 sun = [0.0, 0.0, -1.0]
-
+{light}
 [figures]
 animals = "models"
 movement = "smooth"
@@ -701,7 +706,7 @@ subpixel = true
 supersample = 1
 plants = "stamped"
 rig = "off"
-"#,
+"#),
         )
         .unwrap();
         let opened = Hosted::new(HostedOptions {
@@ -894,9 +899,12 @@ rig = "off"
         assert_eq!(host.figure_motion(), (Some(changed), Some(changed)));
     }
 
+    /// The byte-for-byte arm is the four-sample path's, asked for by name: there a still view
+    /// draws one frame for a change and the same picture every time. Under Smooth a still
+    /// view keeps resolving; its own requirement is the next test.
     #[test]
     fn core_highlight_reaches_pixels_and_clears_on_a_still_view() {
-        let (host, id) = fixture("highlight", true, Topology::Ring);
+        let (host, id) = fixture_sampled("highlight", true, Topology::Ring, "antialiasing = \"four_samples\"");
         let plain = next_frame(&host);
         assert!(plain.free, "exercise the core path");
         assert_eq!((plain.highlight, plain.motion), (None, Some(FIRST)));
@@ -932,6 +940,121 @@ rig = "off"
         );
         assert_eq!(host.stats().snapshots, stats.snapshots);
         assert_eq!(host.stats().packs, stats.packs);
+    }
+
+    /// Code values a converged still picture may move by between frames under Smooth: the
+    /// resolve keeps following its jittered samples with a weight of 1/64, which rounds to
+    /// one code value now and then on an 8-bit picture. More is a visible change.
+    const HOLD: i32 = 2;
+
+    /// Whether the core draws the sun the look asks for (the map's pipelines warm): until it
+    /// does it falls back to the march, and the change when they land is a real one.
+    fn asked_sun_drawn(host: &Hosted) -> bool {
+        let guard = host.shared.sink.lock().unwrap();
+        guard.as_ref().and_then(|st| Some((st.sink.core.as_ref()?, st.last_free_look?)))
+            .is_some_and(|((core, _), look)| crate::sink::gpu::voxel::sun_allowed(core.ready_look(look)).sun == look.sun)
+    }
+
+    fn largest_change(a: &HostedFrame, b: &HostedFrame) -> i32 {
+        a.rgba.chunks_exact(4).zip(b.rgba.chunks_exact(4))
+            .map(|(p, q)| (0..3).map(|c| (i32::from(p[c]) - i32::from(q[c])).abs()).max().unwrap())
+            .max().unwrap_or(0)
+    }
+
+    /// Frames drawn with `drawn` until a whole jitter cycle (`cycle` frames) in a row, with the
+    /// still lighting, the asked sun and the sun map's tiles in, moves by at most [`HOLD`] (at most `frames` frames): the converged
+    /// picture, and how many frames it took.
+    fn converged(host: &Hosted, drawn: Drawn, cycle: usize, frames: usize, what: &str) -> (HostedFrame, usize) {
+        let mut prev: Option<HostedFrame> = None;
+        let mut calm = 0;
+        // Frames taken since the asked sun is drawn: the first FREE_RING may still be the
+        // fall-back's, drawn before and handed over late.
+        let mut sun_for = 0;
+        for n in 0..frames {
+            let f = next_frame(host);
+            sun_for = if asked_sun_drawn(host) { sun_for + 1 } else { 0 };
+            if (f.highlight, f.motion) != drawn {
+                host.recycle(f);
+                continue;
+            }
+            if let Some(p) = prev.take() {
+                // The still lighting lands after the fast first pictures: a real change.
+                let owed = host.shadow_map_pending() || sun_for <= super::FREE_RING;
+                calm = if f.lighting_ready && !owed && largest_change(&p, &f) <= HOLD { calm + 1 } else { 0 };
+                host.recycle(p);
+            }
+            if calm >= cycle {
+                return (f, n);
+            }
+            prev = Some(f);
+        }
+        panic!("{what}: the still picture never held for a jitter cycle in {frames} frames");
+    }
+
+    /// **RESOLVE-DEFAULT: under Smooth a still view converges and holds, a highlight of an
+    /// absent animal changes nothing, and clearing a highlight returns the same picture.** At
+    /// 67 % and 50 % on the paused fixture (the world never steps; fine models off): the
+    /// picture converges, then moves by at most [`HOLD`] code values a frame for a whole jitter
+    /// cycle. Selecting an animal this world does not have moves no pixel by more than a still
+    /// frame does, for a whole cycle. Selecting the real animal brightens some pixels;
+    /// clearing it, the picture converges and holds again and no pixel stays brighter than
+    /// before the highlight by more than [`HOLD`]. Rejects a still view that keeps flickering
+    /// (an animal treated as moving on a paused world because the presenter's fine clock runs:
+    /// its pixels took their jittered sample alone each frame and its edges changed by up to
+    /// 181 code values a frame), a highlight of nothing that restarts the history, a cleared
+    /// highlight that leaves edge pixels flickering for good (their learned range shifted by
+    /// the highlight fitted neither side of the edge: up to 180 code values a frame, 300
+    /// frames on) and one whose brightening stays.
+    #[test]
+    fn core_highlight_reaches_pixels_and_clears_on_a_still_smooth_view() {
+        for (name, ratio) in [("highlight-67", 1.5f32), ("highlight-50", 2.0)] {
+            let (host, id) = fixture_sampled(name, true, Topology::Ring,
+                &format!("antialiasing = \"smooth\"\ntaa_render_ratio = {ratio:.1}"));
+            let look = host.free_look().expect("the core path");
+            let settings = look.temporal.expect("Smooth draws through the resolve");
+            assert_eq!(settings.render_ratio, ratio, "{name}: the asked scale");
+            let cycle = settings.phases() as usize;
+            let first = next_frame(&host);
+            assert!(first.free, "exercise the core path");
+            let stats = host.stats();
+            let plain_drawn = (None, Some(FIRST));
+            let (plain, _) = converged(&host, plain_drawn, cycle, 40 * cycle, &format!("{name}, plain"));
+            let other = Some(id.checked_add(1).unwrap());
+            host.set_highlight(other);
+            let mut prev = plain;
+            let mut absent = 0;
+            while absent < cycle {
+                let f = next_frame(&host);
+                let moved = largest_change(&prev, &f);
+                if (f.highlight, f.motion) == (other, Some(FIRST)) {
+                    assert!(moved <= HOLD, "{name}: frame {absent} with an absent animal selected moved by {moved} code values");
+                    absent += 1;
+                } else {
+                    assert_eq!((f.highlight, f.motion), plain_drawn, "{name}: drawn with the controls before or after");
+                }
+                host.recycle(prev);
+                prev = f;
+            }
+            host.set_highlight(Some(id));
+            let highlighted = frame_drawn_with(&host, (other, Some(FIRST)), (Some(id), Some(FIRST)));
+            assert!(
+                highlighted.rgba.chunks_exact(4).zip(prev.rgba.chunks_exact(4)).any(|(lit, unlit)| (0..3).any(|c| lit[c] > unlit[c])),
+                "{name}: highlight_mix = 1 must brighten some animal pixels"
+            );
+            host.set_highlight(None);
+            // The highlighted animal's pixels start afresh when it is cleared and learn their
+            // range again: the picture holds again within a bound, and no pixel keeps the
+            // highlight's brightening. (Held equal to the earlier picture it is not: a
+            // resolved edge pixel keeps creeping by a few code values over hundreds of frames
+            // with nothing changed at all, 13 in 360 frames on this fixture.)
+            let (cleared, _) = converged(&host, plain_drawn, cycle, 40 * cycle, &format!("{name}, cleared"));
+            let trace = cleared.rgba.chunks_exact(4).zip(prev.rgba.chunks_exact(4))
+                .map(|(now, before)| (0..3).map(|c| i32::from(now[c]) - i32::from(before[c])).max().unwrap())
+                .max().unwrap_or(0);
+            assert!(trace <= HOLD, "{name}: a pixel is {trace} code values brighter than before the highlight once it is cleared");
+            assert_eq!(host.stats().snapshots, stats.snapshots, "{name}: no world change");
+            assert_eq!(host.stats().packs, stats.packs, "{name}: no restaging");
+        }
     }
 }
 
