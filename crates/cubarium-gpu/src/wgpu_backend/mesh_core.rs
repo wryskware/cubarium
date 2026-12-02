@@ -1300,15 +1300,15 @@ fn shade_cost() -> &'static str {
 }
 
 pub(super) fn masked_vines() -> bool {
-    matches!(shade_cost(), "masked_compact" | "masked_inline")
+    matches!(shade_cost(), "" | "masked_compact" | "masked_inline")
 }
 
 pub(super) fn vine_feedback() -> bool {
-    matches!(shade_cost(), "" | "feedback")
+    shade_cost() == "feedback"
 }
 
 fn compact_vines() -> bool {
-    shade_cost() == "masked_compact" || vine_feedback()
+    matches!(shade_cost(), "" | "masked_compact" | "feedback")
 }
 
 #[cfg(test)]

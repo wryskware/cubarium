@@ -26,8 +26,9 @@ Run and reduce accept `--arms a,b,c` or `STEP4_LIGHT_ARMS`. The four arms above 
 Arms use indexed plant quads by default. Names containing `_non_indexed` select the old draw.
 Compare `one_sample_map_merged` (walk at every vine), `_no_vine_depth` (omit the blocker),
 `_figure_walk` (walk in the raster fragments), `_masked_inline` (projected figure bounds),
-`_masked_compact` (compact those queries into the one-sample extra pass), and
-`one_sample_map` (reproject the previous frame's requested tiles and resolve misses in the figure raster).
+`_masked_compact` (compact those queries into the one-sample extra pass),
+`_feedback` (reproject requested tiles and resolve misses in the figure raster), and
+`one_sample_map` (compact queries under this frame's animal bounds).
 `_fixed_bias` and `_no_footprint` each change one feature of the merged arm.
 `taa_quality_map` measures the default at two-thirds scale.
 
