@@ -547,7 +547,7 @@ impl LiveBatch {
 
 /// This frame's LIVE draw, made by [`LivePass::finish`] and drawn by the fine pass.
 pub(super) struct LiveFrame {
-    pipeline: wgpu::RenderPipeline,
+    pub(super) pipeline: wgpu::RenderPipeline,
     group: wgpu::BindGroup,
     args: wgpu::Buffer,
     /// The laps in view's shifts (x, z), in the fine pass's lap order (a job's lap bits).

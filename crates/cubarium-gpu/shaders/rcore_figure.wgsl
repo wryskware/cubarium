@@ -160,7 +160,7 @@ fn rcFigVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index)
     if (!lifeFacing(n, o + 0.5 * (pu + pv))) { return figCull(); }
     let q = figPoint(t, row, base, c, y0, y1, face, ab);
     var out: FigV;
-    out.position = life.viewProj * vec4(q, 1.0);
+    out.position = lifeProject(q);
     out.vWorld = q;
     out.vFace = vec2(ab.x, 1.0 - ab.y);
     out.vInfo = vec4(t.orig.z + i32(cell.x >> 24u), glyph, i32((cell.y >> 20u) & 1u),

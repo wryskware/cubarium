@@ -405,6 +405,8 @@ impl FeedWorld {
     }
 
     /// What the plant pass drew in the last frame (a render core made since draws it).
+    pub(super) fn shadow_feed(&self) -> &LifeFeed { &self.life }
+
     pub(super) fn life_draw(&self) -> Option<LifeDraw> {
         self.draw.clone()
     }

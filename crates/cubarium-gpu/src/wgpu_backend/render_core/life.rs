@@ -14,6 +14,11 @@
 //! The ring: each pass draws every lap of the ring the view's rays cross ([`laps`]).
 #![forbid(unsafe_code)]
 
+#[path = "raster_sun.rs"]
+pub(crate) mod raster_sun;
+#[path = "shadow_tiles.rs"]
+pub(crate) mod shadow_tiles;
+
 use anyhow::{Result, anyhow, ensure};
 
 use super::super::Gpu;
@@ -416,7 +421,11 @@ pub fn plant_hw_source() -> Result<String> {
 /// [`plant_hw_source`] for a renderer with `FEED_LIFE` (`feed_life`, [`plant_source_for`]).
 #[cfg(feature = "rtx")]
 pub fn plant_hw_source_for(feed_life: bool) -> Result<String> {
-    let plants = plant_source_for(feed_life)?;
+    terrain_ray_source(&plant_source_for(feed_life)?)
+}
+
+#[cfg(feature = "rtx")]
+pub(crate) fn terrain_ray_source(plants: &str) -> Result<String> {
     ensure!(plants.matches("fn rcSun(").count() == 1, "the plant source: expected one `fn rcSun(`");
     let rtx = super::super::mesh_core::rtx::RTX;
     let sun = rtx.split("// --- the probe").next().unwrap_or(rtx);
@@ -1818,6 +1827,7 @@ impl Life {
         size: (u32, u32),
         core: CoreTargets<'_>,
         hw: Option<PlantHw<'_>>,
+        hybrid: Option<(&raster_sun::Receivers, &wgpu::Tlas)>,
         figure_sun: super::FigureSun,
         mut mark: impl FnMut(&mut wgpu::CommandEncoder, u32),
     ) {
@@ -1870,7 +1880,10 @@ impl Life {
         };
         mark(encoder, 3);
         let mut shade_marked = false;
-        let fine = self.fine.take().filter(|f| f.draws_any());
+        let mut fine = self.fine.take().filter(|f| f.draws_any());
+        if let (Some(fine),Some((pipes,_))) = (&mut fine,hybrid) {
+            fine.use_receiver_pipelines(&pipes.fine, &pipes.live);
+        }
         let packed = figures::pack_core(frame, self.s);
         let fine_b = fine.as_ref().is_some_and(|f| f.has_b());
         let has_b = packed.core_has_b() || fine_b;
@@ -2136,7 +2149,11 @@ impl Life {
                     drew.figure_upload_bytes += f.fig_bytes().len() as u64;
                 }
             }
-            let cubes = if figure_sun == super::FigureSun::PerCube {
+            let hardware_images = hybrid.map(|(pipes,tlas)| group(gpu, "animal terrain ray", &pipes.images, &[
+                (16, wgpu::BindingResource::TextureView(if occluded { &t.occluder.view } else { core.depth })),
+                (PLANT_TLAS, tlas.as_binding()),
+            ]));
+            let cubes = if hybrid.is_none() && figure_sun == super::FigureSun::PerCube {
                 let draws: Vec<_> = packed.core_draws().filter_map(|(tile, first, count, fig, b)| {
                     (count != 0 && [draw_a, draw_b][usize::from(b)]
                         && !fine.as_ref().is_some_and(|f| f.hides(packed.core_frame_index(fig)))
@@ -2178,7 +2195,9 @@ impl Life {
                     // The screen viewport shifted to the layer's origin; fragments add the
                     // same offset when reading the full-screen occluder.
                     pass.set_viewport(-(origin.0 as f32), -(origin.1 as f32), size.0 as f32, size.1 as f32, 0.0, 1.0);
-                    let (layer_pipeline, images) = if let Some(cubes) = &cubes {
+                    let (layer_pipeline, images) = if let Some(((pipes, _), images)) = hybrid.zip(hardware_images.as_ref()) {
+                        (&pipes.figures, images)
+                    } else if let Some(cubes) = &cubes {
                         (if counted { &self.fig_cubes.counted } else { &self.fig_cubes.layer }, &cubes.images)
                     } else {
                         (if counted { &self.fig_count_layer } else { &self.fig_layer },
@@ -2244,7 +2263,12 @@ impl Life {
                         written[super::figure_why::stat_query(b, true) as usize] = true;
                     }
                     if let Some(f) = fine.as_ref().filter(|_| why.draws_fine()) {
-                        let images = if occluded { &t.fig_images } else { &t.fig_images_core };
+                        // The hybrid sun's fine receivers take the terrain-ray images.
+                        let images = match hardware_images.as_ref() {
+                            Some(images) => images,
+                            None if occluded => &t.fig_images,
+                            None => &t.fig_images_core,
+                        };
                         f.draw(&mut pass, b, world, &self.cam_group, images, packed.figs.len() as u32, origin);
                     }
                     if stats.is_some() {

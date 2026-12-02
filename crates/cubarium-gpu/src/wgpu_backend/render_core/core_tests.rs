@@ -1838,3 +1838,5 @@ mod w5_independent;
 
 // VRAM-TESTS: the job room, the motion switch and the labels, checked independently.
 mod vram_independent;
+
+mod shadow_off_audit;

@@ -1389,6 +1389,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         out.cpu.prepare_fine_ms = prepare_at.elapsed().as_secs_f64() * 1e3;
         let record_at = Instant::now();
         let (core, _) = self.core.as_mut().unwrap();
+        if let Some(feed) = &self.feed_world { core.sync_shadow_feed(feed.shadow_feed(),look); }
         let now = self.presenter_now.unwrap_or(record_at);
         core.set_presentation_seconds(Some(now.saturating_duration_since(self.opened).as_secs_f64()));
         // RF-ROOM-FIT: this flight's plant supersample and shared job pool.

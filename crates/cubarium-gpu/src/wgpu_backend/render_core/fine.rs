@@ -265,6 +265,8 @@ impl FineFrame {
         self.sun.as_ref().map(|s| s.window)
     }
 
+    pub(super) fn sun_faces(&self) -> u64 { self.sun.as_ref().map_or(0, |s| s.faces) }
+
     /// MODELS-SHADOW: the casting entries into an open pass over the sun map.
     pub(super) fn draw_sun(&self, pass: &mut wgpu::RenderPass<'_>) {
         let Some(sun) = &self.sun else { return };
@@ -287,6 +289,11 @@ impl FineFrame {
                 pass.draw(0..d.faces * 6, d.first..d.first + d.count);
             }
         }
+    }
+
+    pub(super) fn use_receiver_pipelines(&mut self, fine: &wgpu::RenderPipeline, live: &wgpu::RenderPipeline) {
+        self.pipeline = fine.clone();
+        if let Some(f) = &mut self.live { f.pipeline = live.clone(); }
     }
 
     /// Whether frame figure `index` is drawn by a fine instance instead.
@@ -755,7 +762,7 @@ impl FinePass {
     /// `life_tips`: RF-LIFE's per-slot tips (`LifeDraw::slots`, its first plane) when the plant
     /// pass draws the GPU expansion; a [`FinePlace::Plant`]'s plant is then its stand's slot,
     /// and its plant-pass cells are not left out (the expansion has no per-plant filter).
-    pub(super) fn prepare(&mut self, gpu: &Gpu, renderer: &VoxelRenderer, view: &CoreView, size: (u32, u32), life_tips: Option<&wgpu::Buffer>) -> Result<FineFrame> {
+    pub(super) fn prepare(&mut self, gpu: &Gpu, renderer: &VoxelRenderer, view: &CoreView, size: (u32, u32), life_tips: Option<&wgpu::Buffer>, raster: Option<&super::life::raster_sun::Frame>) -> Result<FineFrame> {
         let prepare_at = std::time::Instant::now();
         let mut cpu = FineCpu::default();
         let (frame, _, plant_pass) = renderer.life_inputs();
@@ -803,7 +810,7 @@ impl FinePass {
         let mut a_spheres: Vec<([f32; 3], f32)> = Vec::new();
         // MODELS-SHADOW: the sun, and each casting layer's entry (one lap: the map's window
         // takes whole laps off), with its model's centre and radius for the window.
-        let toward = renderer.look().sun;
+        let toward = if raster.is_some() { renderer.world_sun() } else { renderer.look().sun };
         let sun_up = self.shadows && toward[1] >= super::fine_sun::LOW_SUN;
         let (sa, sb) = if sun_up { (toward[0] / toward[1], toward[2] / toward[1]) } else { (0.0, 0.0) };
         let mut casts: Vec<((usize, u8), EntryGpu, [f32; 3], f32)> = Vec::new();
@@ -931,24 +938,46 @@ impl FinePass {
             // MODELS-SHADOW: whether its shadow can fall in view on some lap (its sphere's box
             // swept down its sun rays to the ground).
             let casts_kind = sun_up && (self.shadow_plants || !matches!(inst.place, FinePlace::Plant { .. }));
-            let shadow_seen = casts_kind && laps.iter().any(|&(lx, lz)| {
+            let shadow_seen = casts_kind && (raster.is_some() || laps.iter().any(|&(lx, lz)| {
                 let c = [centre[0] + shift0 + lx as f32 * wf, centre[1], centre[2] + shift_z + lz as f32 * d as f32];
                 let drop = c[1] + r;
                 let e = [c[0] - sa * drop, c[1] - drop, c[2] - sb * drop];
                 let lo = [0, 1, 2].map(|k| c[k].min(e[k]) - r);
                 let hi = [0, 1, 2].map(|k| c[k].max(e[k]) + r);
                 super::super::mesh_core::in_view(&view.view_proj, lo, hi)
-            });
+            }));
             if in_laps.is_empty() {
                 // MODELS-SHADOW: out of sight, a still model whose shadow reaches the view casts
                 // at the level it would show (a rigged or swaying one casts once in sight).
-                if shadow_seen && bone_span.is_none() && posed.is_none() && sway[2] < 0.5 && alpha > 0.0 {
+                // The rasterised sun map culls casters by where their shadow can fall alone:
+                // there an animal out of sight casts in its pose too, and its body cubes
+                // (`hidden`) do not cast beside it.
+                let still = bone_span.is_none() && posed.is_none() && sway[2] < 0.5;
+                if shadow_seen && (still || raster.is_some()) && alpha > 0.0 {
                     let lm = &self.scene.models[inst.model];
                     let level = LodState::new(ideal, lm.levels.len().min(255) as u8).level();
                     if lm.levels.get(level as usize).is_some_and(|l| !l.faces.is_empty()) {
+                        let rows = match (bone_span, posed) {
+                            _ if still => None,
+                            (Some((first, n)), None) if lm.rigged => frame.bones.get(first as usize..(first + n) as usize),
+                            (_, Some((first, n))) => self.poses.get(first as usize..(first + n) as usize),
+                            _ => None,
+                        };
+                        let bone_base = match rows {
+                            Some(rows) if bones.len() + rows.len() <= MAX_FINE_BONES => {
+                                let at = bones.len() as i32;
+                                bones.extend_from_slice(rows);
+                                at
+                            }
+                            _ => -1,
+                        };
                         let c = world_of(lm);
-                        casts.push(((inst.model, level), entry_of(lm, level, pos, axes, sway, -1, 0, pal_of[inst.model], 0, [0.0, 0.0, 0.0, alpha.clamp(0.0, 1.0)]), c, lm.radius + 1.0));
+                        let r = lm.radius + if still { 1.0 } else { CULL_MARGIN };
+                        casts.push(((inst.model, level), entry_of(lm, level, pos, axes, sway, bone_base, 0, pal_of[inst.model], 0, [0.0, 0.0, 0.0, alpha.clamp(0.0, 1.0)]), c, r));
                         casters += 1;
+                        if raster.is_some() && frame_index >= 0 {
+                            hidden[frame_index as usize] = true;
+                        }
                     }
                 }
                 // Out of sight it takes the style and the model asked for at once.
@@ -1159,7 +1188,7 @@ impl FinePass {
         let mut entries: Vec<EntryGpu> = keyed.iter().map(|(_, e)| *e).collect();
         // MODELS-SHADOW: the sun map's window over the casters, each moved into it by whole
         // laps, after the camera's entries.
-        let window = super::fine_sun::SunWindow::over(&casts.iter().map(|c| (c.2, c.3)).collect::<Vec<_>>(), toward, w, d, p.wrap_z);
+        let window = if let Some(r) = raster { r.window } else { super::fine_sun::SunWindow::over(&casts.iter().map(|c| (c.2, c.3)).collect::<Vec<_>>(), toward, w, d, p.wrap_z) };
         let mut casting_plants = Vec::new();
         let sun = window.map(|win| {
             casts.truncate(MAX_ENTRIES.saturating_sub(entries.len()));
@@ -1173,6 +1202,7 @@ impl FinePass {
                 win.laps(*c, *r, w, d, p.wrap_z, &mut laps);
                 let (first_face, faces, skin) = self.models[*m].levels[*level as usize];
                 for &(sx, sz) in &laps {
+                    if raster.is_some_and(|map| !map.sphere_reaches(*c,*r,sx,sz)) { continue; }
                     if entries.len() >= MAX_ENTRIES {
                         break 'casts;
                     }
@@ -1190,7 +1220,7 @@ impl FinePass {
                     }
                 }
             }
-            let map = super::fine_sun::MAP as f32;
+            let map = raster.map_or(super::fine_sun::MAP, |r| r.side) as f32;
             let u: [f32; 8] = [win.a, win.b, 1.0 / h as f32, 0.0, win.x0, win.z0, win.kx * 2.0 / map, win.kz * 2.0 / map];
             gpu.queue.write_buffer(&self.sun_uniform, 0, bytemuck::cast_slice(&u));
             stats.upload_bytes += std::mem::size_of_val(&u) as u64;

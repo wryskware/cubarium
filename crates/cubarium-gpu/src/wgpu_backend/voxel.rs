@@ -171,6 +171,8 @@ pub struct VoxelRenderer {
     emit_scratch: Vec<[u32; 4]>,
     clock: FrameClock,
     weather: crate::weather::Weather,
+    /// Day clock supplied only by a frozen-world headless capture.
+    pub capture_day: Option<[f32; 3]>,
     weather_ease: crate::weather::WeatherEase,
     weather_at: f64,
     look: crate::weather::Look,
@@ -184,6 +186,7 @@ pub struct VoxelRenderer {
     projection_height: u32,
     highlight: Option<Highlight>,
     last_done: Option<usize>,
+    world_suns: [[f32; 3]; STAGING_RING],
     uploads: UploadRing,
     uniforms: wgpu::Buffer,
     uniform_stride: u64,
@@ -297,9 +300,14 @@ impl VoxelRenderer {
         if self.params.lit || new_tick || first {
             let dt = (clock.seconds - self.weather_at) as f32;
             self.weather_at = clock.seconds;
-            let eased =
+            let mut eased =
                 self.weather_ease
                     .advance(&self.weather, dt, self.params.width, clock.seconds);
+            if let Some([phase, daylight, elevation]) = self.capture_day {
+                eased.day_phase = phase;
+                eased.daylight = daylight;
+                eased.sun_elevation = elevation;
+            }
             let look = crate::weather::look(&eased, &self.params);
             redraw |= !look.same_picture(&self.look);
             self.look = look;
@@ -1335,6 +1343,7 @@ impl VoxelRenderer {
             emit_scratch: vec![],
             clock: FrameClock::default(),
             weather: crate::weather::Weather::CLEAR_NOON,
+            capture_day: None,
             weather_ease: Default::default(),
             weather_at: 0.0,
             look: crate::weather::noon(p),
@@ -1348,6 +1357,7 @@ impl VoxelRenderer {
             projection_height: p.raster_h,
             highlight: None,
             last_done: None,
+            world_suns: [[0.; 3]; STAGING_RING],
             figure_frame: Default::default(),
             figures_dropped: 0,
             feed: FeedPlanes::default(),
@@ -1502,6 +1512,18 @@ impl VoxelRenderer {
     pub fn world_inputs(&self) -> Option<(&wgpu::BindGroupLayout, &wgpu::BindGroup)> {
         let slot = self.last_done?;
         Some((&self.world_layout, &self.world_groups[slot][0]))
+    }
+    /// Direction in the uniform bound by world_inputs, including between frame retirements.
+    pub(crate) fn world_sun(&self) -> [f32; 3] {
+        self.last_done.map_or([0.;3], |slot| self.world_suns[slot])
+    }
+    /// Has a frozen-day capture reached the sun uniform that the render core will read?
+    pub fn capture_sun_is_bound(&self) -> bool {
+        let want = self.sun_direction();
+        let n = want.iter().map(|x| x*x).sum::<f32>().sqrt().max(0.000001);
+        let got = self.world_sun();
+        let m = got.iter().map(|x| x*x).sum::<f32>().sqrt().max(0.000001);
+        (0..3).all(|i| (want[i]/n - got[i]/m).abs() < 0.000005)
     }
     /// What the pack waiting for a frame carries (the whole volume, or these 8³ bricks):
     /// what the next frame uploads, and what the free camera's render core rebuilds its
@@ -2341,6 +2363,7 @@ impl VoxelRenderer {
         if let Some(t) = &timing {
             t.stamp(encoder, 1);
         }
+        self.world_suns[frame.slot] = [block.sun[0], block.sun[1], block.sun[2]];
         writer.bytes(
             encoder,
             &self.uniforms,

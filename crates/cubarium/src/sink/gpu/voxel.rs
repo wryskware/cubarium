@@ -947,6 +947,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         mesh_frame_inputs(core, &self.gpu, &self.renderer, &self.packer.delta.master, look)?;
         // MODELS-WORLD: the cells the drawn building models stand in for leave the meshes.
         core.set_hidden_cells(&self.gpu, &self.buildings.hidden)?;
+        if let Some(feed) = &self.feed_world { core.sync_shadow_feed(feed.shadow_feed(), look); }
         core.render(&self.gpu, &self.renderer, view, look, size)
     }
 

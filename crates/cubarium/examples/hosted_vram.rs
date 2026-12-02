@@ -15,6 +15,7 @@
 //! split into visibility and shade), then one counted frame (`Hosted::free_count_next`:
 //! texels, listed pixels, sun queries by pass, probes, plant fragments, samples and
 //! texels), taken after the timed frames so counting never weighs on their times.
+//! `--shadow V` (SHADOW-LOOK) draws variant V of `hosted_capture/shadow.rs` instead.
 //! `--sun terrain` draws with the timing-only terrain sun (`SunPath::HardwareTerrain`:
 //! plants, logs and interim animals cast no shade) to price the plant march.
 //!
@@ -26,6 +27,8 @@
 #![recursion_limit = "256"]
 #[path = "hosted_capture/live.rs"]
 mod live;
+#[path = "hosted_capture/shadow.rs"]
+mod shadow;
 #[path = "hosted_capture/one_light.rs"]
 mod one_light;
 
@@ -99,6 +102,19 @@ struct Args {
     /// timing only, a different picture).
     #[arg(long, default_value = "app")]
     sun: String,
+    /// Development sun path, e.g. map_all or map_plants_coarse_1024.
+    #[arg(long)]
+    shadow: Option<String>,
+    /// SHADOW-LOOK: after the settle, time these variants interleaved in one process (each
+    /// `V` or `V@WxH`, drawn at that size), `--cycles` rounds of `--window` seconds each, the
+    /// world running as `--run` runs it; one `SHADOW_CYCLE` line. Interleaving keeps a load
+    /// another process puts on the card the same across the variants.
+    #[arg(long, value_delimiter = ',')]
+    shadow_cycle: Vec<String>,
+    #[arg(long, default_value_t = 2)]
+    cycles: u32,
+    #[arg(long, default_value_t = 4.0)]
+    window: f64,
 }
 
 /// One counted frame as JSON (`WorkCounts`' fields by name).
@@ -261,9 +277,113 @@ fn light_frame(live: &mut Live, before: &cubarium::sink::gpu::voxel::hosted::Hos
         "frames": frames, "frame_gpu_ms": (after.free_gpu_ms - before.free_gpu_ms) / frames as f64,
         "terrain_shade_ms": mean("free_shade") + mean("free_extra"), "plant_pass_ms": mean("free_plants"),
         "figure_pass_ms": mean("free_figures"), "figure_cube_sun_ms": mean("free_figure_cube_sun"),
-        "passes": passes, "counts": counts_json(&counts),
+        "map_mean_ms": PLANT_PASS_NAMES.iter().enumerate().filter(|(_, n)| n.starts_with("sun_")).map(|(i, _)| (after.plant_passes[i] - before.plant_passes[i]) / frames as f64).sum::<f64>(),
+        "map_worst_ms": after.shadow_map_max_ms, "passes": passes, "counts": counts_json(&counts),
     });
     println!("LIGHT_FRAME {metric}");
+    Ok(())
+}
+
+/// One entry of `--shadow-cycle`: the variant and the picture's size.
+fn cycle_entry(e: &str, size: (u32, u32)) -> Result<(&str, (u32, u32))> {
+    match e.split_once('@') {
+        None => Ok((e, size)),
+        Some((v, wh)) => {
+            let (w, h) = wh.split_once('x').context("V@WxH")?;
+            Ok((v, (w.parse()?, h.parse()?)))
+        }
+    }
+}
+
+/// SHADOW-LOOK: the variants timed interleaved (one warm round untimed, then `cycles` timed
+/// rounds of `window` seconds each, a second's switch first), the world running in a
+/// downpour and the camera orbiting as `--run` does; then one counted frame each. Prints one
+/// `SHADOW_CYCLE {json}` line: per entry, the free frames' mean GPU ms by pass and its counts.
+fn shadow_cycle(live: &mut Live, args: &Args, size: (u32, u32)) -> Result<()> {
+    use cubarium::sink::gpu::voxel::hosted::{PASS_NAMES, PLANT_PASS_NAMES};
+    let entries: Vec<(&str, (u32, u32))> = args.shadow_cycle.iter().map(|e| cycle_entry(e, size)).collect::<Result<_>>()?;
+    for (v, _) in &entries {
+        shadow::edit(v).map(drop)?;
+    }
+    live.session.console("weather downpour");
+    live.session.console("speed 1");
+    live.session.console("p off");
+    let run = |live: &mut Live, seconds: f64| -> Result<()> {
+        let (start, mut last) = (Instant::now(), Instant::now());
+        while start.elapsed().as_secs_f64() < seconds {
+            live.drain();
+            if let Some(e) = live.host.error() {
+                anyhow::bail!("the renderer failed: {e}");
+            }
+            let dt = last.elapsed().as_secs_f32();
+            last = Instant::now();
+            live.host.free_orbit(12.0 * dt, 0.0);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        Ok(())
+    };
+    let switch = |live: &mut Live, v: &str, s: (u32, u32)| -> Result<()> {
+        live.host.free_edit_look(shadow::edit(v)?);
+        if live.size != s {
+            live.host.free_set_size(s);
+            live.size = s;
+        }
+        Ok(())
+    };
+    let n = PASS_NAMES.len();
+    let mut sums = vec![(0u64, 0.0f64, vec![0.0f64; n], vec![0.0f64; PLANT_PASS_NAMES.len()], 0.0f64); entries.len()];
+    for round in 0..=args.cycles {
+        for (i, &(v, s)) in entries.iter().enumerate() {
+            switch(live, v, s)?;
+            run(live, if round == 0 { 2.0 } else { 1.0 })?;
+            if round == 0 {
+                continue;
+            }
+            let until = Instant::now() + Duration::from_secs(90);
+            while counted_frame(live)?.hardware_sun != shadow::path(v)?.hardware() {
+                anyhow::ensure!(Instant::now() < until, "wrong sun path before {v}");
+                run(live, 0.5)?;
+            }
+            let before = live.host.begin_shadow_measurement();
+            run(live, args.window)?;
+            let after = live.host.stats();
+            let e = &mut sums[i];
+            e.4 = e.4.max(after.shadow_map_max_ms);
+            e.0 += after.pass_free_n - before.pass_free_n;
+            e.1 += after.free_gpu_ms - before.free_gpu_ms;
+            for k in 0..n {
+                e.2[k] += after.passes[k] - before.passes[k];
+            }
+            for k in 0..PLANT_PASS_NAMES.len() {
+                e.3[k] += after.plant_passes[k] - before.plant_passes[k];
+            }
+        }
+        eprintln!("hosted_vram: shadow round {round} done");
+    }
+    let mut out = Vec::new();
+    for (i, &(v, s)) in entries.iter().enumerate() {
+        switch(live, v, s)?;
+        run(live, 1.0)?;
+        let until = Instant::now() + Duration::from_secs(90);
+        let counts = loop {
+            let c = counted_frame(live)?;
+            if c.hardware_sun == shadow::path(v)?.hardware() { break c; }
+            anyhow::ensure!(Instant::now() < until, "wrong sun path after {v}");
+            run(live, 0.5)?;
+        };
+        let (frames, gpu, passes, plants, worst) = &sums[i];
+        anyhow::ensure!(*frames > 0 && counts.hardware_sun == shadow::path(v)?.hardware(), "no valid timing for {v}");
+        let f = *frames as f64;
+        let mut p: serde_json::Map<String, serde_json::Value> = PASS_NAMES.iter().enumerate()
+            .filter(|(_, n)| n.starts_with("free_")).map(|(k, n)| (n.to_string(), json!(passes[k] / f))).collect();
+        for (k, name) in PLANT_PASS_NAMES.iter().enumerate() {
+            p.insert(name.to_string(), json!(plants[k] / f));
+        }
+        out.push(json!({"entry": args.shadow_cycle[i], "variant": v, "size": [s.0, s.1], "frames": frames,
+            "map_worst_ms": worst, "map_mean_ms": PLANT_PASS_NAMES.iter().enumerate().filter(|(_, n)| n.starts_with("sun_")).map(|(i, _)| plants[i] / f).sum::<f64>(), "frame_gpu_ms": gpu / f, "passes": p, "counts": counts_json(&counts)}));
+    }
+    live.session.console("p on");
+    println!("SHADOW_CYCLE {}", json!({"cycles": args.cycles, "window_s": args.window, "entries": out}));
     Ok(())
 }
 
@@ -378,6 +498,11 @@ fn main() -> Result<()> {
         "terrain" => live.host.free_edit_look(|l| l.sun = cubarium_gpu::wgpu_backend::render_core::SunPath::HardwareTerrain),
         other => anyhow::bail!("--sun takes app or terrain, not {other}"),
     }
+    if let Some(v) = &args.shadow {
+        anyhow::ensure!(args.sun == "app", "--shadow sets the sun itself: leave --sun at app");
+        live.host.free_edit_look(shadow::edit(v)?);
+        eprintln!("hosted_vram: shadow variant {v}");
+    }
     let at = live.pause_at(None, Duration::from_secs(240))?;
     eprintln!("hosted_vram: paused at tick {at} after {:.1} s", t0.elapsed().as_secs_f64());
     set_phase("first frame");
@@ -419,12 +544,15 @@ fn main() -> Result<()> {
         eprintln!("hosted_vram: {n} frames at {}x{}", s.0, s.1);
         phases.push(show(&format!("held {}x{}", s.0, s.1), &read(&gpu.device).unwrap_or_default(), args.top));
     }
+    if !args.shadow_cycle.is_empty() {
+        shadow_cycle(&mut live, &args, size)?;
+    }
     if args.run > 0.0 {
         set_phase("running");
         // REVIEW-RENDER-FIX: whether the sun traced in hardware as the timed window opens (a
         // counted frame of its own, outside the window's means).
         let hardware_sun_before = if args.light_frame { counted_frame(&mut live)?.hardware_sun } else { false };
-        let before = live.host.stats();
+        let before = live.host.begin_shadow_measurement();
         if args.light_frame {
             eprintln!("LIGHT_BEGIN");
         }
@@ -434,6 +562,7 @@ fn main() -> Result<()> {
         live.session.console("weather downpour");
         live.session.console("speed 1");
         live.session.console("p off");
+        if std::env::var_os("CUBARIUM_SHADOW_COUNTS").is_some() { eprintln!("SHADOW_COUNT_BEGIN"); }
         let (start, mut last, mut sampled) = (Instant::now(), Instant::now(), Instant::now());
         let mut n = 0u64;
         while start.elapsed().as_secs_f64() < args.run {
@@ -453,6 +582,7 @@ fn main() -> Result<()> {
             }
             std::thread::sleep(Duration::from_millis(2));
         }
+        if std::env::var_os("CUBARIUM_SHADOW_COUNTS").is_some() { eprintln!("SHADOW_COUNT_END"); }
         if args.light_frame {
             light_frame(&mut live, &before, hardware_sun_before)?;
         }

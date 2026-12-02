@@ -701,6 +701,7 @@ pub struct LifeFeed {
     models: std::sync::Arc<ShapeLib>,
     original: wgpu::Buffer,
     update: PlantUpdate,
+    shadow_changes: ShadowJournal,
     revision: u64,
     published_slots: u32,
     last_frame: Option<std::time::Instant>,
@@ -1026,6 +1027,7 @@ impl LifeFeed {
             models: std::sync::Arc::new(lib.clone()),
             original: storage(gpu, "plant original motion and model indices", 16, wgpu::BufferUsages::empty()),
             update: Default::default(),
+            shadow_changes: Default::default(),
             revision: 0,
             published_slots: 0,
             last_frame: None,
@@ -1766,6 +1768,7 @@ impl LifeFeed {
         self.dispatch_update(gpu, encoder, work)?;
         if let Some(m) = meter { m.finish(gpu,encoder,self.update.geometry_slots as usize); }
         self.stale = false;
+        self.publish_shadow_changes();
         self.revision += 1;
         self.published_slots = self.slots;
         Ok(())
@@ -2087,3 +2090,101 @@ mod outline_tests;
 #[cfg(test)]
 #[path = "life_cycle_tests.rs"]
 mod cycle_tests;
+
+// Published old/new footprints since the shadow consumer last acknowledged a revision.
+// The Arc identifies the world even when its shape library or its GPU buffers grow.
+#[derive(Default, Debug)]
+pub(crate) struct ShadowChanges {
+    acknowledged: Option<u64>,
+    pages: BTreeSet<u32>,
+}
+
+pub(crate) type ShadowJournal = std::sync::Arc<std::sync::OnceLock<std::sync::Mutex<ShadowChanges>>>;
+
+impl LifeFeed {
+    pub(crate) fn shadow_inputs(&self) -> (&ShadowJournal, u64, &wgpu::Buffer) {
+        (&self.shadow_changes, self.revision, &self.instances)
+    }
+
+    fn publish_shadow_changes(&self) {
+        if let Some(track) = self.shadow_changes.get() {
+            track.lock().expect("published shadow changes").pages.extend(&self.update.claim_pages);
+        }
+    }
+
+    pub(crate) fn shadow_changes(&self, previous: Option<u64>) -> Option<BTreeSet<u32>> {
+        let mut track = self.shadow_changes.get_or_init(Default::default).lock().expect("published shadow changes");
+        let complete = previous.is_some() && previous == track.acknowledged;
+        let pages = std::mem::take(&mut track.pages);
+        track.acknowledged = Some(self.revision);
+        complete.then_some(pages)
+    }
+
+    /// Only active transition footprints can change cached coverage between publications.
+    pub(crate) fn shadow_fades(&self, excluded: u32) -> BTreeMap<u32, f32> {
+        let mut out = BTreeMap::new();
+        for (&slot, &t0) in &self.changing {
+            let rec = self.record(slot);
+            let species = (rec.bits >> SPECIES_SHIFT) & 255;
+            if species < 32 && excluded & (1<<species) != 0 { continue; }
+            let end = t0+self.timing.fade_s;
+            self.ranges.each_halo(slot,|id| {
+                out.entry(id).and_modify(|t: &mut f32| *t=t.max(end)).or_insert(end);
+            });
+        }
+        out
+    }
+
+    /// Count expanded cells and winning cell claims per species in the published feed.
+    /// Only a headless diagnostic reads the page directory back from the GPU.
+    pub fn shadow_species_counts(&self, gpu: &Gpu, volume: &[crate::voxel::VoxelTexel], sun: [f32; 3]) -> Result<Vec<[u64; 3]>> {
+        let offsets = read_words(gpu, &self.offsets, self.offsets.size())?;
+        let pages = read_words(gpu, &self.bins, u64::from(self.bricks()) * 8)?;
+        let entries = read_words(gpu, &self.bin_cells, u64::from(pages.iter().copied().max().unwrap_or(0)) * 16)?;
+        let cells = read_words(gpu, &self.cells, self.cells.size())?;
+        let (w,h,d) = self.dims;
+        let texel = |x: i32, y: i32, z: i32| {
+            if !(0..h as i32).contains(&y) || (!self.wrap_z && !(0..d as i32).contains(&z)) { return [0;4]; }
+            volume[((z.rem_euclid(d as i32) as u32*h+y as u32)*w+x.rem_euclid(w as i32) as u32) as usize].0
+        };
+        let dx = (sun[0]>0.) as i32 - (sun[0]<0.) as i32;
+        let dz = (sun[2]>0.) as i32 - (sun[2]<0.) as i32;
+        let mut counts = vec![[0;3]; 256];
+        let species = |slot| ((self.record(slot).bits >> SPECIES_SHIFT) & 255) as usize;
+        for slot in 0..self.published_slots {
+            counts[species(slot)][0] += u64::from(offsets[(2*self.slot_cap+1+slot) as usize]);
+        }
+        for page in pages.chunks_exact(2) {
+            for entry in entries[page[0] as usize*4..page[1] as usize*4].chunks_exact(4) {
+                if entry[1] & 64 == 0 { continue; }
+                let count = &mut counts[species(entry[0] >> 12)];
+                count[1] += 1;
+                let idx = entry[2] as usize*4;
+                let pos = cells[idx];
+                let (x,y,z) = ((pos & 4095) as i32, ((pos >> 12) & 1023) as i32,(pos >> 22) as i32);
+                let v = texel(x,y,z);
+                let part = entry[1] & 7;
+                let crown = matches!(part,2|3) && cells[idx+3] & (1<<30) == 0;
+                let lets = (crate::cord::cell_hash(x,y,z,32) & 65535) as f32 / 65536. < (v[2] >> 4) as f32 / 15.;
+                let buried = texel(x,y+1,z)[0]&3 != 0 && (dx == 0 || texel(x+dx,y,z)[0]&3 != 0)
+                    && (dz == 0 || texel(x,y,z+dz)[0]&3 != 0);
+                if v[0]&3 == 0 && !buried && (part == 1 || (crown && !lets)) { count[2] += 1; }
+            }
+        }
+        Ok(counts)
+    }
+
+    pub(crate) fn shadow_pages(&self) -> impl Iterator<Item = u32> + '_ {
+        self.ranges.pages.keys().copied()
+    }
+
+    pub(crate) fn shadow_page_capacity(&self, brick: u32, excluded: u32) -> u32 {
+        self.ranges.pages.get(&brick).map_or(0, |p| {
+            let eligible = excluded == 0 || p.stands.iter().any(|&slot| {
+                let species = (self.record(slot).bits >> SPECIES_SHIFT) & 255;
+                species >= 32 || excluded & (1 << species) == 0
+            });
+            if eligible { p.range.capacity } else { 0 }
+        })
+    }
+}

@@ -92,7 +92,9 @@ fn liveLit(base: vec3<f32>, p: vec3<f32>, n: vec3<f32>, ao: f32) -> vec3<f32> {
     let ndl = max(dot(n, u.sunK.xyz), 0.0);
     var sun = 0.0;
     if (ndl > 0.0 && u.sunK.y > 0.0) {
+        if (rcExtra[24] != 0u) { RC_FINE_SHIFT = -n * LIVE_LIFT; }
         sun = rcSun(p + n * LIVE_LIFT, c);
+        RC_FINE_SHIFT = vec3(0.0);
     }
     let a = rcSky(c) * ao * canopyAt(c.x, c.z, i32(floor(p.y - n.y * 0.01)));
     return litBy(base, a, sun, ndl, glowAt(p + n * 0.5));

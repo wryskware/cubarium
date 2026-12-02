@@ -1017,6 +1017,11 @@ pub fn laps(view: &CoreView, [w, h, d]: [f32; 3], margin: f32) -> std::ops::Rang
 /// `-margin .. h + margin` and, given `d`, `z` in `-margin .. d + margin`, from the vertices of
 /// that convex polytope; `None` when they do not meet.
 fn extents(view: &CoreView, h: f32, d: Option<f32>, margin: f32) -> Option<([f64; 2], [f64; 2])> {
+    projected_extents(view, h, d, margin, [0.; 2])
+}
+
+/// Extents of the clipped receiver volume along the two shadow-map axes.
+pub(crate) fn projected_extents(view: &CoreView, h: f32, d: Option<f32>, margin: f32, slope: [f32; 2]) -> Option<([f64; 2], [f64; 2])> {
     let m = &view.view_proj;
     let row = |r: usize| ([f64::from(m[0][r]), f64::from(m[1][r]), f64::from(m[2][r])], f64::from(m[3][r]));
     let (x, y, z, ww) = (row(0), row(1), row(2), row(3));
@@ -1061,6 +1066,8 @@ fn extents(view: &CoreView, h: f32, d: Option<f32>, margin: f32) -> Option<([f64
                 let py = det(col(0), rhs, col(2)) / dt;
                 let pz = det(col(0), col(1), rhs) / dt;
                 if planes.iter().all(|(a, b)| a[0] * px + a[1] * py + a[2] * pz + b >= -1e-3) {
+                    let px = px - py * f64::from(slope[0]);
+                    let pz = pz - py * f64::from(slope[1]);
                     lo = [lo[0].min(px), lo[1].min(pz)];
                     hi = [hi[0].max(px), hi[1].max(pz)];
                 }
@@ -2973,6 +2980,26 @@ impl MeshCore {
     pub(crate) fn cap_at(&mut self, gpu: &Gpu, top: u32) -> (u32, u32) {
         self.ensure_cap(gpu, top);
         self.cap.as_ref().map_or((0, 0), |c| (c.quads, c.glyphs))
+    }
+
+    /// All live terrain quads, including ones outside the eye frustum.
+    pub(crate) fn draw_sun(&self, pass: &mut wgpu::RenderPass<'_>, vp: &[[f32;4];4], lap: [f32;2], top: u32, reaches: impl Fn([f32;3],[f32;3]) -> bool) -> u64 {
+        let mut count = 0;
+        pass.set_vertex_buffer(0, self.positions.slice(..));
+        pass.set_index_buffer(self.quad_index.slice(..), wgpu::IndexFormat::Uint16);
+        let [nx,ny,_] = self.solid.chunk_dims();
+        for (i,slot) in self.slots.iter().enumerate().filter(|(_,s)| s.quads > 0) {
+            let i = i as u32;
+            let cell = [(i/ny)%nx, i%ny, i/(ny*nx)].map(|c| (c*CHUNK) as f32);
+            let lo = [cell[0] + lap[0],cell[1],cell[2] + lap[1]];
+            let hi = lo.map(|v| v + CHUNK as f32);
+            if cell[1] >= top as f32 || !in_view(vp,lo,hi) || !reaches(lo,hi) { continue; }
+            count += u64::from(slot.quads);
+            for at in (0..slot.quads).step_by(MAX_QUADS as usize) {
+                pass.draw_indexed(0..6 * (slot.quads - at).min(MAX_QUADS), (slot.base + 4 * at) as i32, 0..1);
+            }
+        }
+        count
     }
 
     /// The draws for `view`: each lap in view, and its chunk columns in view, merged where

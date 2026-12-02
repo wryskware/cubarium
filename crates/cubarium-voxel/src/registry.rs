@@ -1573,6 +1573,15 @@ pub struct ShadeCapConfig {
     pub shade_cap_plants_under_px: f32,
     /// Share a top-centre direct-sun sample across each posed animal body cube.
     pub figure_sun_per_cube: bool,
+    pub shadow_growth_steps: u32,
+    pub shadow_index_pages_per_frame: u32,
+    pub shadow_tile_texels: u32,
+    pub shadow_tiles_per_frame: u32,
+    pub shadow_drift_texels: f32,
+    pub shadow_ground_mask: u32,
+    /// A dirty cached plant tile keeps its last depths until it is repainted (false: cleared at once).
+    pub shadow_hold_tiles: bool,
+
 }
 
 /// ONE-LIGHT-4 (`[light] one_light_anchor`): where a terrain pixel under one light takes that
@@ -1596,6 +1605,14 @@ impl Default for ShadeCapConfig {
             one_light_anchor: OneLightAnchor::Face,
             shade_cap_plants_under_px: 0.0,
             figure_sun_per_cube: false,
+            shadow_growth_steps: 4,
+            shadow_index_pages_per_frame: 512,
+            shadow_tile_texels: 128,
+            shadow_tiles_per_frame: 8,
+            shadow_drift_texels: 4.0,
+            shadow_ground_mask: 20,
+            shadow_hold_tiles: true,
+
         }
     }
 }
@@ -1614,6 +1631,20 @@ pub fn shade_cap() -> &'static Registry {
             "terrain cap threshold (0 off): one light uses target pixels up to 1 px; other budgets scale this from 1080p"),
         Row::new("light.shade_cap_plants_under_px", "1080p px", Range::nonneg(),
             "free camera: plant face-texel span at 1080p under which a plant cell shades as one box (scaled by render height / 1080; 0 off)"),
+        Row::new("light.shadow_growth_steps", "steps", Range::nonneg(),
+            "samples of a cell grow interval for cached fractional coverage (minimum one)"),
+        Row::new("light.shadow_index_pages_per_frame", "pages", Range::nonneg(),
+            "maximum source pages indexed per frame for a new sun projection (minimum one)"),
+        Row::new("light.shadow_tile_texels", "texels", Range::nonneg(),
+            "cached depth tile width, rounded up to a power of two between 16 and half the map"),
+        Row::new("light.shadow_tiles_per_frame", "tiles", Range::nonneg(),
+            "per-frame repaint budget for cached plant depths. A returning held tile repaints before it is sampled"),
+        Row::new("light.shadow_drift_texels", "map texels", Range::nonneg(),
+            "maximum projected displacement at world height before starting the next plant map"),
+        Row::new("light.shadow_ground_mask", "species bits", Range::nonneg(),
+            "species omitted from cached sun casters (springturf and velvetpad by default)"),
+        Row::new("light.shadow_hold_tiles", "bool", Range::fraction(),
+            "true keeps a dirty cached plant tile's last depths until repaint. False clears the tile at once and leaves a hole until repaint"),
         Row::new("light.figure_sun_per_cube", "bool", Range::fraction(),
             "free camera: share one direct-sun sample across each animal body cube"),
     ], Vec::new(), Vec::new()))
@@ -1682,6 +1713,13 @@ mod shade_cap_tests {
             one_light_full_px: 0.75,
             one_light_anchor: OneLightAnchor::Texel,
             figure_sun_per_cube: true,
+            shadow_growth_steps: 7,
+            shadow_index_pages_per_frame: 72,
+            shadow_tile_texels: 64,
+            shadow_tiles_per_frame: 5,
+            shadow_drift_texels: 2.5,
+            shadow_ground_mask: 4,
+            shadow_hold_tiles: false,
         };
         let value = to_value(&cfg).unwrap();
         let copy: ShadeCapConfig = from_value(value).unwrap();
@@ -1691,7 +1729,15 @@ mod shade_cap_tests {
         let table = shade_cap();
         table.check(&copy).unwrap();
         let dump = table.dump(&copy).unwrap();
-        assert_eq!(dump.len(), 6);
+        assert_eq!(dump.len(), 13);
+        assert!(dump.iter().any(|d| d.path == "light.shadow_hold_tiles" && d.value == "false"));
+        let defaults: ShadeCapConfig = from_value(to_value(&toml::Table::new()).unwrap()).unwrap();
+        assert!(defaults.shadow_hold_tiles);
+        for (key,value) in [("shadow_growth_steps","7"),("shadow_index_pages_per_frame","72"),
+            ("shadow_tile_texels","64"),("shadow_tiles_per_frame","5"),("shadow_drift_texels","2.5"),
+            ("shadow_ground_mask","4")] {
+            assert!(dump.iter().any(|d| d.path == format!("light.{key}") && d.value == value));
+        }
         assert!(dump.iter().any(|d| d.path == "light.one_light_anchor" && d.value == "\"texel\""), "{dump:?}");
         assert!(dump.iter().any(|d| d.path == "light.one_light_full_px" && d.value == "0.75"));
         assert!(dump.iter().any(|d| d.path == "light.shade_cap_texels" && d.value == "3"));

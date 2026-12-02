@@ -1,0 +1,725 @@
+//! A retained plant-only depth map. Each sun projection has its own reverse
+//! index from receiver tiles to source bricks. Removing a brick dirties the
+//! same tiles as inserting it, including the copies across either seam.
+use super::raster_sun::{Frame, depth_pass};
+use super::*;
+use crate::wgpu_backend::life_feed::LifeFeed;
+use crate::wgpu_backend::render_core::{CoreLook, SunPath, fine_sun};
+use fine_sun::{MAP, MAP_FORMAT};
+use std::collections::{BTreeMap, BTreeSet};
+
+type Dims = (u32, u32, u32);
+type Member = (u32, i32, i32);
+
+pub(crate) fn source() -> Result<String> {
+    Ok(format!(
+        "{}\n{}",
+        shader::compose("world.wgsl")?,
+        include_str!("cached_plant.wgsl")
+    ))
+}
+
+struct Epoch {
+    side: u32,
+    row: u32,
+    frame: Frame,
+    map: wgpu::Texture,
+    view: wgpu::TextureView,
+    tiles: Vec<BTreeSet<Member>>,
+    dirty: Vec<bool>,
+    blank: Vec<bool>,
+    last_read: Vec<bool>,
+    cursor: usize,
+    /// Every page below this one is indexed (`None`: all of them).
+    next_page: Option<u32>,
+    /// Pages whose casters changed since they were indexed, applied under the page limit.
+    edits: BTreeSet<u32>,
+}
+
+fn tile_range(lo: f32, hi: f32, origin: f32, scale: f32, side: u32) -> std::ops::Range<i32> {
+    let tile = |x: f32| (x - origin) * scale / side as f32;
+    tile(lo).floor() as i32..tile(hi).ceil() as i32
+}
+
+impl Epoch {
+    fn new(gpu: &Gpu, frame: Frame, side: u32) -> Self {
+        let map = gpu.texture(
+            "retained plant depths",
+            wgpu::Extent3d {
+                width: MAP,
+                height: MAP,
+                depth_or_array_layers: 1,
+            },
+            wgpu::TextureDimension::D2,
+            MAP_FORMAT,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        );
+        let row = MAP / side;
+        let count = (row * row) as usize;
+        Self {
+            side,
+            row,
+            frame,
+            view: map.create_view(&Default::default()),
+            map,
+            tiles: vec![BTreeSet::new(); count],
+            dirty: vec![false; count],
+            blank: vec![true; count],
+            last_read: vec![false; count],
+            cursor: 0,
+            next_page: Some(0),
+            edits: BTreeSet::new(),
+        }
+    }
+
+    /// A page's casters changed. A page the indexing has not reached yet is left to it.
+    fn queue(&mut self, brick: u32) {
+        if self.next_page.is_none_or(|next| brick < next) {
+            self.edits.insert(brick);
+        }
+    }
+
+    /// Re-index up to `budget` changed pages; how many.
+    fn apply(&mut self, dims: Dims, pages: &BTreeMap<u32, u32>, budget: usize) -> usize {
+        let mut n = 0;
+        while n < budget {
+            let Some(brick) = self.edits.pop_first() else { break };
+            self.touch(brick, pages.contains_key(&brick), dims);
+            n += 1;
+        }
+        n
+    }
+
+    /// The sun's displacement from this projection, map texels at the world's height.
+    fn drift(&self, sun: &fine_sun::SunWindow, height: u32) -> f32 {
+        let old = self.frame.window.unwrap();
+        ((old.a - sun.a).abs() * old.kx).max((old.b - sun.b).abs() * old.kz) * height as f32
+    }
+
+    /// Visible tiles still owed a repaint.
+    fn owed(&self, visible: &[bool]) -> usize {
+        visible.iter().zip(&self.dirty).filter(|(v, d)| **v && **d).count()
+    }
+
+    fn index(&mut self, dims: Dims, pages: &BTreeMap<u32, u32>, budget: usize) -> usize {
+        let Some(start) = self.next_page else {
+            return 0;
+        };
+        if budget == 0 {
+            return 0;
+        }
+        let mut keys = pages.range(start..).map(|(&id, _)| id);
+        let mut n = 0;
+        for id in keys.by_ref().take(budget) {
+            self.touch(id, true, dims);
+            n += 1;
+        }
+        self.next_page = keys.next();
+        n
+    }
+
+    fn page_tiles(frame: &Frame, side: u32, row: u32, brick: u32, (w, h, d): Dims) -> impl Iterator<Item = (usize, Member)> + '_ {
+        let win = frame.window.unwrap();
+        let bw = w.div_ceil(8);
+        let bh = h.div_ceil(8);
+        let x = (brick % bw * 8) as f32;
+        let y = (brick / bw % bh * 8) as f32;
+        let z = (brick / bw / bh * 8) as f32;
+        let axis = move |v: f32, slope: f32, period: u32, lap: i32, origin, scale| {
+            let base = v + lap as f32 * period as f32 - slope * y;
+            let a = tile_range(
+                base - (8. * slope).max(0.),
+                base + 8. - (8. * slope).min(0.),
+                origin,
+                scale,
+                side,
+            );
+            a.start.max(0)..a.end.min(row as i32)
+        };
+        frame.laps.iter().flat_map(move |&(lx, lz)| {
+            let xs = axis(x, win.a, w, lx, win.x0, win.kx);
+            let zs = axis(z, win.b, d, lz, win.z0, win.kz);
+            zs.flat_map(move |tz| xs.clone().map(move |tx| ((tz * row as i32 + tx) as usize, (brick, lx, lz))))
+        })
+    }
+
+    fn touch(&mut self, brick: u32, present: bool, dims: Dims) {
+        for (i, key) in Self::page_tiles(&self.frame, self.side, self.row, brick, dims) {
+            if present {
+                self.tiles[i].insert(key);
+            } else {
+                self.tiles[i].remove(&key);
+            }
+            self.dirty[i] = true;
+        }
+    }
+
+    fn apply_returning(&mut self, dims: Dims, pages: &BTreeMap<u32, u32>, returning: &[bool]) -> usize {
+        let edits: Vec<_> = self.edits.iter().copied().filter(|&brick| {
+            Self::page_tiles(&self.frame, self.side, self.row, brick, dims).any(|(i, _)| returning[i])
+        }).collect();
+        for &brick in &edits {
+            self.edits.remove(&brick);
+            self.touch(brick, pages.contains_key(&brick), dims);
+        }
+        edits.len()
+    }
+
+    fn visible(&self, view: &CoreView, (_, h, d): Dims, torus: bool) -> Vec<bool> {
+        let win = self.frame.window.unwrap();
+        let mut result = vec![false; self.tiles.len()];
+        let Some((xs, zs)) = crate::wgpu_backend::mesh_core::projected_extents(
+            view,
+            h as f32,
+            (!torus).then_some(d as f32),
+            1.,
+            [win.a, win.b],
+        ) else {
+            return result;
+        };
+        let indices = |span: [f64; 2], origin, scale: f32, wraps| {
+            // The outer bilinear taps can cross the nominal receiver extent.
+            let half_texel = 0.5 / scale;
+            let r = tile_range(
+                span[0] as f32 - half_texel,
+                span[1] as f32 + half_texel,
+                origin,
+                scale,
+                self.side,
+            );
+            if wraps {
+                (r.start..r.end.min(r.start.saturating_add(self.row as i32)))
+                    .map(|i| i.rem_euclid(self.row as i32))
+                    .collect::<Vec<_>>()
+            } else {
+                (r.start.max(0)..r.end.min(self.row as i32)).collect()
+            }
+        };
+        let x = indices(xs, win.x0, win.kx, true);
+        for z in indices(zs, win.z0, win.kz, torus) {
+            for &tx in &x {
+                result[(z * self.row as i32 + tx) as usize] = true;
+            }
+        }
+        result
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Cache {
+    pub(crate) pending: bool,
+    feed: Option<crate::wgpu_backend::life_feed::ShadowJournal>,
+    filtered: bool,
+    fades: BTreeMap<u32, f32>,
+    fade_step: Option<i64>,
+    records: Option<wgpu::Buffer>,
+    revision: Option<u64>,
+    excluded: u32,
+    pages: BTreeMap<u32, u32>,
+    front: Option<Epoch>,
+    back: Option<Epoch>,
+    settings: Option<(i32, bool, u32)>,
+    pipes: Option<Pipes>,
+}
+
+impl Cache {
+    pub(in crate::wgpu_backend::render_core) fn pause(&mut self) {
+        // Night owes no frames. Keep the edits and depths, and mark their next use as a return.
+        self.pending = false;
+        if let Some(e) = &mut self.front {
+            e.last_read.fill(false);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn plant_depth(&self) -> (&wgpu::Texture, f32) {
+        let front = self.front.as_ref().unwrap();
+        (&front.map, front.frame.window.unwrap().a)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn building_indexed_pages(&self) -> usize {
+        let epoch = self.back.as_ref().expect("projection under construction");
+        epoch.tiles.iter().flatten().map(|member| member.0).collect::<BTreeSet<_>>().len()
+    }
+
+    pub(crate) fn sync(&mut self, feed: &LifeFeed, mask: u32, filtered: bool) {
+        let (id, rev, records) = feed.shadow_inputs();
+        self.records = Some(records.clone());
+        let reset = self
+            .feed
+            .as_ref()
+            .is_none_or(|old| !std::sync::Arc::ptr_eq(old, id))
+            || self.excluded != mask
+            || self.filtered != filtered;
+        if !reset && self.revision == Some(rev) {
+            return;
+        }
+        let claims = feed.shadow_changes(self.revision.filter(|_| !reset));
+        let full = claims.is_none();
+        self.fades = if filtered {
+            feed.shadow_fades(mask)
+        } else {
+            BTreeMap::new()
+        };
+        if full {
+            self.front = None;
+            self.back = None;
+            self.pages.clear();
+        }
+        let mut change = |brick| {
+            let n = feed.shadow_page_capacity(brick, mask);
+            let old = self.pages.remove(&brick);
+            if n != 0 {
+                self.pages.insert(brick, n);
+            }
+            if old.is_some() || n != 0 {
+                for e in self.front.iter_mut().chain(&mut self.back) {
+                    e.queue(brick);
+                }
+            }
+        };
+        if full {
+            feed.shadow_pages().for_each(change);
+        } else {
+            for brick in claims.unwrap_or_default() {
+                change(brick);
+            }
+        }
+        self.feed = Some(id.clone());
+        self.filtered = filtered;
+        self.excluded = mask;
+        self.revision = Some(rev);
+    }
+
+    pub(crate) fn invalidate(
+        &mut self,
+        terrain: crate::wgpu_backend::render_core::TerrainChange,
+        dims: Dims,
+        wrap_z: bool,
+    ) {
+        use crate::wgpu_backend::render_core::TerrainChange;
+        if let TerrainChange::Cells(boxes) = terrain {
+            let (w, h, d) = dims;
+            let bricks = |r: &std::ops::Range<u32>, n: u32, wrap: bool| {
+                let lo = i64::from(r.start) - 1;
+                let hi = (i64::from(r.end) + 1).min(lo + i64::from(n));
+                (lo..hi)
+                    .filter_map(|v| {
+                        (wrap || (0..i64::from(n)).contains(&v))
+                            .then(|| (v.rem_euclid(i64::from(n)) as u32) / 8)
+                    })
+                    .collect::<BTreeSet<_>>()
+            };
+            let mut changed = BTreeSet::new();
+            for b in boxes {
+                let xs = bricks(&b.x, w, true);
+                let ys = bricks(&b.y, h, false);
+                for z in bricks(&b.z, d, wrap_z) {
+                    for &y in &ys {
+                        for &x in &xs {
+                            let id = x + w.div_ceil(8) * (y + h.div_ceil(8) * z);
+                            if self.pages.contains_key(&id) {
+                                changed.insert(id);
+                            }
+                        }
+                    }
+                }
+            }
+            for e in self.front.iter_mut().chain(&mut self.back) {
+                for &id in &changed {
+                    e.queue(id);
+                }
+            }
+            return;
+        }
+        for e in self.front.iter_mut().chain(&mut self.back) {
+            for (i, tile) in e.tiles.iter().enumerate() {
+                if !tile.is_empty() {
+                    e.dirty[i] = true;
+                }
+            }
+        }
+    }
+
+    pub(in crate::wgpu_backend::render_core) fn update(
+        &mut self,
+        gpu: &Gpu,
+        enc: &mut wgpu::CommandEncoder,
+        renderer: &VoxelRenderer,
+        world: &wgpu::BindGroup,
+        life: &Life,
+        view: &CoreView,
+        requested: &Frame,
+        look: CoreLook,
+        top: i32,
+    ) -> Result<(Frame, wgpu::Texture, Counts)> {
+        let dims = life.world_size;
+        let filtered = matches!(look.sun, SunPath::Cached { filtered: true, .. });
+        let side = look
+            .shadow_tile_texels
+            .clamp(16, MAP / 2)
+            .next_power_of_two();
+        if self.settings != Some((top, filtered, side)) {
+            self.front = None;
+            self.back = None;
+            self.settings = Some((top, filtered, side));
+        }
+        // The feed places cell transitions inside a stand-wide fade window. Sample those
+        // pages at the existing cell grow duration, also repaint once when they finish.
+        if filtered
+            && !self.fades.is_empty()
+            && let Some(ld) = &life.life_draw
+        {
+            let step = (f64::from(ld.clock) * f64::from(look.shadow_growth_steps.max(1))
+                / f64::from(ld.grow_s.max(f32::EPSILON)))
+            .floor() as i64;
+            if self.fade_step != Some(step) {
+                self.fade_step = Some(step);
+                self.fades.retain(|id, end| {
+                    if self.pages.contains_key(id) {
+                        for e in self.front.iter_mut().chain(&mut self.back) {
+                            e.queue(*id);
+                        }
+                    }
+                    *end > ld.clock
+                });
+            }
+        }
+        let desired = requested.window.unwrap();
+        let front = self
+            .front
+            .get_or_insert_with(|| Epoch::new(gpu, requested.clone(), side));
+        // A projection under way is kept only while it is nearer the present sun than the
+        // one shown: a sun turned back abandons it, and whatever is swapped in is nearer.
+        let shown = front.drift(&desired, dims.1);
+        if self.back.as_ref().is_some_and(|b| b.drift(&desired, dims.1) >= shown) {
+            self.back = None;
+        }
+        if self.back.is_none() && shown > look.shadow_drift_texels.max(0.) {
+            self.back = Some(Epoch::new(gpu, requested.clone(), side));
+        }
+        if self.pipes.is_none() {
+            self.pipes = Some(Pipes::new(gpu, renderer)?);
+        }
+        let p = self.pipes.as_ref().unwrap();
+        let mut counts = Counts::default();
+        let cap =
+            (look.shadow_tiles_per_frame as usize).clamp(1, ((MAP / side).pow(2) - 1) as usize);
+        let front_visible = front.visible(view, dims, life.wrap_z);
+        let hold = look.shadow_hold_tiles;
+        let returning: Vec<_> = front_visible.iter().enumerate()
+            .map(|(i, &visible)| hold && visible && !front.last_read[i] && !front.blank[i])
+            .collect();
+        // Apply edits that affect held depths before those depths can be read again.
+        let mut pages_left = look.shadow_index_pages_per_frame.max(1) as usize;
+        if !front.edits.is_empty() && returning.contains(&true) {
+            counts.indexed = front.apply_returning(dims, &self.pages, &returning);
+            pages_left = pages_left.saturating_sub(counts.indexed);
+        }
+        // Spend the remaining page budget on the shown map first, then the new projection.
+        for e in self.front.iter_mut().chain(self.back.iter_mut()) {
+            let n = e.apply(dims, &self.pages, pages_left);
+            let n = n + e.index(dims, &self.pages, pages_left - n);
+            pages_left -= n;
+            counts.indexed += n;
+        }
+        // Indexed: its tiles can be painted. Ready: nothing about its casters is still owed.
+        let indexed = |e: &Epoch| e.next_page.is_none();
+        let ready = |e: &Epoch| indexed(e) && e.edits.is_empty();
+        let back_visible = self.back.as_ref().map(|e| e.visible(view, dims, life.wrap_z));
+        // The new projection keeps up to half the tiles while it has visible work.
+        let back_owed = match (&self.back, &back_visible) {
+            (Some(e), Some(v)) if indexed(e) => e.owed(v),
+            _ => 0,
+        };
+        let mut budget = cap;
+        if let Some(e) = self.front.as_mut().filter(|e| indexed(e)) {
+            let before = counts.tiles;
+            p.paint(gpu, enc, e, &self.pages, life, self.records.as_ref(), world,
+                &front_visible, &returning, cap - back_owed.min(cap / 2), hold, self.excluded, top, filtered, &mut counts)?;
+            budget = budget.saturating_sub(counts.tiles - before);
+        }
+        let mut swap = false;
+        if let (Some(e), Some(visible)) = (self.back.as_mut(), &back_visible)
+            && indexed(e)
+        {
+            p.paint(gpu, enc, e, &self.pages, life, self.records.as_ref(), world,
+                visible, &[], budget, false, self.excluded, top, filtered, &mut counts)?;
+            swap = ready(e) && e.owed(visible) == 0;
+        }
+        if swap {
+            self.front = self.back.take();
+        }
+        let front = self.front.as_mut().unwrap();
+        let mut frame = front.frame.clone();
+        let visible = if swap { back_visible.unwrap() } else { front_visible };
+        let rows: Vec<_> = visible
+            .chunks(front.row as usize)
+            .map(|row| row.iter().any(|&x| x))
+            .collect();
+        let columns = (0..front.row as usize)
+            .map(|x| visible[x..].iter().step_by(front.row as usize).any(|&v| v))
+            .collect();
+        frame.receiver_axes = Some((columns, rows));
+        frame.still_plants = true;
+        self.pending = !ready(front) || self.back.is_some() || front.owed(&visible) > 0;
+        front.last_read = visible;
+        counts.swapped = swap;
+        if filtered {
+            frame.mode = 4;
+            frame.window.as_mut().unwrap().strength = ((renderer.world_sun()[1]
+                - fine_sun::LOW_SUN)
+                / (fine_sun::LOW_SUN_FULL - fine_sun::LOW_SUN))
+                .clamp(0., 1.);
+        }
+        Ok((frame, front.map.clone(), counts))
+    }
+}
+
+#[derive(Default, Debug)]
+pub(crate) struct Counts {
+    pub swapped: bool,
+    pub indexed: usize,
+    pub tiles: usize,
+    pub blocks: usize,
+    pub clears: usize,
+}
+
+/// Claim entries a caster draw instance covers.
+const CELLS_PER_BLOCK: u32 = 32;
+/// Corners of a stopping cell's sun-facing faces: the top's four and three lower ones.
+const CORNERS_PER_CELL: u32 = 7;
+/// Triangles a stopping cell casts: its top and the two sides turned to the sun.
+pub(crate) const TRIANGLES_PER_CELL: u32 = 6;
+
+/// The faces of [`CELLS_PER_BLOCK`] cells over their shared corners (`cachedPlant`): top
+/// 0-1-2-3, the x side 1-4-5-2 and the z side 3-2-5-6.
+fn caster_indices() -> Vec<u16> {
+    const FACES: [u16; 18] = [0, 1, 2, 0, 2, 3, 1, 4, 5, 1, 5, 2, 3, 2, 5, 3, 5, 6];
+    (0..CELLS_PER_BLOCK as u16)
+        .flat_map(|c| FACES.map(|k| k + c * CORNERS_PER_CELL as u16))
+        .collect()
+}
+
+struct Pipes {
+    indices: wgpu::Buffer,
+    draw: wgpu::RenderPipeline,
+    clear: wgpu::RenderPipeline,
+    data: wgpu::BindGroupLayout,
+}
+impl Pipes {
+    fn new(gpu: &Gpu, r: &VoxelRenderer) -> Result<Self> {
+        let src = source()?;
+        let module = gpu.cached_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("retained plant casters"),
+            source: wgpu::ShaderSource::Wgsl(src.into()),
+        });
+        let data = layout(
+            gpu,
+            "plant claim pages",
+            &(0..4).map(storage_entry).collect::<Vec<_>>(),
+        );
+        let build = |clear| {
+            let groups = [Some(r.world_layout()), Some(&data)];
+            let layout = gpu
+                .device
+                .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("plant shadow tile"),
+                    bind_group_layouts: if clear { &[] } else { &groups },
+                    immediate_size: if clear { 0 } else { 48 },
+                });
+            let blocks = [Some(wgpu::VertexBufferLayout {
+                array_stride: 16,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &wgpu::vertex_attr_array![0 => Sint32x4],
+            })];
+            crate::pipeline_cache::render_pipeline(
+                &gpu.device,
+                &wgpu::RenderPipelineDescriptor {
+                    label: Some("plant shadow tile"),
+                    layout: Some(&layout),
+                    vertex: wgpu::VertexState {
+                        module: &module,
+                        entry_point: Some(if clear {
+                            "clearShadowTile"
+                        } else {
+                            "cachedPlant"
+                        }),
+                        buffers: if clear { &[] } else { &blocks },
+                        compilation_options: wgpu::PipelineCompilationOptions {
+                            constants: &[("WRAP_Z", f64::from(r.params().wrap_z))],
+                            ..Default::default()
+                        },
+                    },
+                    primitive: Default::default(),
+                    depth_stencil: Some(wgpu::DepthStencilState {
+                        format: MAP_FORMAT,
+                        depth_write_enabled: Some(true),
+                        depth_compare: Some(if clear {
+                            wgpu::CompareFunction::Always
+                        } else {
+                            wgpu::CompareFunction::Greater
+                        }),
+                        stencil: Default::default(),
+                        bias: Default::default(),
+                    }),
+                    fragment: None,
+                    multisample: Default::default(),
+                    multiview_mask: None,
+                    cache: gpu.disk_pipeline_cache(),
+                },
+            )
+        };
+        use wgpu::util::DeviceExt;
+        let indices = gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("plant caster faces"),
+            contents: bytemuck::cast_slice(&caster_indices()),
+            usage: wgpu::BufferUsages::INDEX,
+        });
+        Ok(Self {
+            indices,
+            draw: build(false),
+            clear: build(true),
+            data,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn paint(
+        &self,
+        gpu: &Gpu,
+        enc: &mut wgpu::CommandEncoder,
+        e: &mut Epoch,
+        pages: &BTreeMap<u32, u32>,
+        life: &Life,
+        records: Option<&wgpu::Buffer>,
+        world: &wgpu::BindGroup,
+        visible: &[bool],
+        returning: &[bool],
+        budget: usize,
+        hold: bool,
+        excluded: u32,
+        top: i32,
+        filtered: bool,
+        counts: &mut Counts,
+    ) -> Result<()> {
+        let mut clear = Vec::new();
+        let mut draws = Vec::new();
+        let mut blocks = Vec::<[i32; 4]>::new();
+        let mut next = e.cursor;
+        let urgent = returning.iter().enumerate().filter_map(|(i, &returning)| returning.then_some(i));
+        let regular = (0..e.tiles.len()).map(|offset| (e.cursor + offset) % e.tiles.len())
+            .filter(|&i| !returning.get(i).copied().unwrap_or(false));
+        for (i, urgent) in urgent.map(|i| (i, true)).chain(regular.map(|i| (i, false))) {
+            if !visible[i] || !e.dirty[i] {
+                continue;
+            }
+            // Past the budget a held tile keeps its last depths (a removed caster lingers
+            // until the repaint) rather than losing every caster's shadow at once.
+            let painted = urgent || draws.len() < budget;
+            if !e.blank[i] && (painted || !hold) {
+                clear.push(i);
+                e.blank[i] = true;
+            }
+            if !painted {
+                continue;
+            }
+            let start = blocks.len() as u32;
+            for &(brick, x, z) in &e.tiles[i] {
+                // A removed page whose edit is still queued has nothing left to draw.
+                let n = pages.get(&brick).copied().unwrap_or(0);
+                for first in (0..n).step_by(CELLS_PER_BLOCK as usize) {
+                    blocks.push([brick as i32, first as i32, x, z]);
+                }
+            }
+            e.dirty[i] = false;
+            e.blank[i] = blocks.len() == start as usize;
+            draws.push((i, start..blocks.len() as u32));
+            if !urgent {
+                next = (i + 1) % e.tiles.len();
+            }
+        }
+        e.cursor = next;
+        counts.blocks += blocks.len();
+        counts.tiles += draws.len();
+        counts.clears += clear.len();
+        if blocks.is_empty() && clear.is_empty() {
+            return Ok(());
+        }
+        let jobs = (!blocks.is_empty()).then(|| {
+            use wgpu::util::DeviceExt;
+            gpu.device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("dirty shadow pages"),
+                    contents: bytemuck::cast_slice(&blocks),
+                    usage: wgpu::BufferUsages::VERTEX,
+                })
+        });
+        let scissor = |pass: &mut wgpu::RenderPass<'_>, i: usize| {
+            pass.set_scissor_rect(
+                i as u32 % e.row * e.side,
+                i as u32 / e.row * e.side,
+                e.side,
+                e.side,
+            )
+        };
+        let mut pass = depth_pass(enc, &e.view, "update plant shadow tiles", false);
+        pass.set_pipeline(&self.clear);
+        for i in clear {
+            scissor(&mut pass, i);
+            pass.draw(0..3, 0..1);
+        }
+        if let (Some(jobs), Some(ld), Some(records)) =
+            (jobs.as_ref(), life.life_draw.as_ref(), records)
+        {
+            let buffers = [
+                &ld.out.bins.offsets,
+                &ld.out.bins.cells,
+                &ld.out.cells,
+                records,
+            ];
+            let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("plant shadow pages"),
+                layout: &self.data,
+                entries: &buffers
+                    .iter()
+                    .enumerate()
+                    .map(|(i, b)| wgpu::BindGroupEntry {
+                        binding: i as u32,
+                        resource: b.as_entire_binding(),
+                    })
+                    .collect::<Vec<_>>(),
+            });
+            let w = e.frame.window.unwrap();
+            let u = [
+                w.a,
+                w.b,
+                w.x0,
+                w.z0,
+                2. * w.kx / MAP as f32,
+                -2. * w.kz / MAP as f32,
+                1. / life.world_size.1 as f32,
+                ld.grow_s,
+                f32::from_bits(excluded),
+                f32::from_bits(top as u32),
+                f32::from_bits(u32::from(filtered)),
+                ld.clock,
+            ];
+            pass.set_pipeline(&self.draw);
+            pass.set_bind_group(0, world, &[0]);
+            pass.set_bind_group(1, &group, &[]);
+            pass.set_immediates(0, bytemuck::cast_slice(&u));
+            pass.set_vertex_buffer(0, jobs.slice(..));
+            pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint16);
+            let n = CELLS_PER_BLOCK * TRIANGLES_PER_CELL * 3;
+            for (i, range) in draws {
+                if !range.is_empty() {
+                    scissor(&mut pass, i);
+                    pass.draw_indexed(0..n, 0, range);
+                }
+            }
+        }
+        Ok(())
+    }
+}

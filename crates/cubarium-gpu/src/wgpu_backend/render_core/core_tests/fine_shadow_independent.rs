@@ -1004,3 +1004,165 @@ fn only_the_replaced_stand_loses_its_voxel_shadow_and_the_fine_scene_survives_a_
     }
     rig.no_errors();
 }
+
+#[test]
+fn raster_map_moves_and_clears_a_casters_shadow_on_the_first_frame() {
+    let Some(mut rig) = rig() else { return };
+    let scene = Scene::empty().floor();
+    rig.load(&scene);
+    let look = CoreLook {
+        sun: super::super::SunPath::Raster {
+            terrain_ray: false, coarse: false, small: true, draw_only: false,
+        },
+        ..CoreLook::app()
+    };
+    let view = two_views([20., G, 10.], 28.)[0].1;
+    let mut core = rig.core();
+    core.set_fine(&rig.gpu, &rig.r, Some(FineScene {
+        models: vec![block("column", 2, 8, 1, GREY)], ..Default::default()
+    })).unwrap();
+    let first = set_sun(&mut rig, [0.6, 0.8, 0.0]);
+    let point = shade_of(first, 20., 9., 5.);
+    let bare = shoot(&rig, &mut core, &scene, &view, look);
+    let px = floor_at(&view, &bare, point[0], point[1], "floor below the sunward column");
+    core.set_fine_instances(vec![building(1, 0, [19., G, 8.])], look_now(), Some(0));
+    let shadow = shoot(&rig, &mut core, &scene, &view, look);
+    assert!(lum(&shadow,px) < lum(&bare,px));
+    set_sun(&mut rig, [-0.6, 0.8, 0.0]);
+    let moved = shoot(&rig, &mut core, &scene, &view, look);
+    core.set_fine_instances(vec![], look_now(), Some(0));
+    let clear = shoot(&rig, &mut core, &scene, &view, look);
+    assert_eq!(lum(&moved,px),lum(&clear,px), "the old shadow survived the sun turn");
+    set_sun(&mut rig, first);
+    let removed = shoot(&rig, &mut core, &scene, &view, look);
+    assert_eq!(lum(&removed,px),lum(&bare,px), "the deleted column still casts");
+    rig.no_errors();
+}
+
+#[test]
+fn cached_map_tracks_a_seam_caster_and_replacement_feed() {
+    use crate::wgpu_backend::life_feed::{KeyLayout, LifeFeed, LifeWind, ShapeCell, ShapeLib};
+    for torus in [false,true] {
+        let motion = crate::plants::PlantMotion { feed_life: true, ..Default::default() };
+        let Some(mut rig) = rig_with_params(VoxelParams { wrap_z: torus, plants: Some(motion), ..params() }) else { return };
+        let dims = (W,H,D);
+        let raw = Scene::empty().floor();
+        rig.load(&raw);
+        let sun = if torus { [0.6,0.8,0.6] } else { [0.6,0.8,0.] };
+        let l = set_sun(&mut rig,sun);
+        let z = if torus { 1 } else { 9 };
+        let q = shade_of(l,1.5,z as f32+0.5,3.);
+        let focus = [q[0].rem_euclid(W as f32),G,q[1].rem_euclid(D as f32)];
+        let view = two_views(focus,8.)[0].1;
+        let mut lib = ShapeLib::new(KeyLayout { materials: 8,bands: 4,wilt_levels: 5,warm: 7,lip_material: 6 });
+        let woody: Vec<_> = (0..8).map(|y| ShapeCell { offset: [0,y,0],tag: 0, material: 1,rank: 0 }).collect();
+        let shape = lib.push(&woody,7,None).unwrap();
+        let mut feed = LifeFeed::new(&rig.gpu,dims,torus,&lib).unwrap();
+        let mut core = rig.core();
+        let look = CoreLook { sun: super::super::SunPath::Cached { include_ground: false, filtered: false },
+            shadow_tiles_per_frame: 255, ..CoreLook::app() };
+        let wind = LifeWind { breeze: Default::default(),seconds: 0.,rain: [0.;3] };
+        let publish = |rig: &Rig, core: &mut RenderCore, feed: &mut LifeFeed| {
+            let mut e = rig.gpu.encoder("publish shadow fixture");
+            feed.record_expand(&rig.gpu,&mut e,None).unwrap();
+            let draw = feed.record_draw(&rig.gpu,&mut e,0.,&wind,&[1.;20]).unwrap();
+            rig.gpu.queue.submit([e.finish()]);
+            core.set_life_draw(Some(draw));
+            core.sync_shadow_feed(feed,look);
+        };
+        publish(&rig,&mut core,&mut feed);
+        let bare = shoot(&rig,&mut core,&raw,&view,look);
+        let at = floor_at(&view,&bare,focus[0],focus[2],"receiver across the seam");
+        feed.upsert(&[super::life_feed::instance(0,shape,(1,2,z))]);
+        publish(&rig,&mut core,&mut feed);
+        let cast = shoot(&rig,&mut core,&raw,&view,look);
+        assert!(lum(&cast,at) < lum(&bare,at), "torus {torus}: new trunk must shadow the receiver");
+        feed.remove(&[0]);
+        publish(&rig,&mut core,&mut feed);
+        let gone = shoot(&rig,&mut core,&raw,&view,look);
+        assert_eq!(lum(&gone,at),lum(&bare,at),"the last trunk left its old page");
+        feed.upsert(&[super::life_feed::instance(0,shape,(1,2,z))]);
+        publish(&rig,&mut core,&mut feed);
+        assert_eq!(lum(&shoot(&rig,&mut core,&raw,&view,look),at),lum(&cast,at));
+        // A sub-threshold turn keeps the active projection. A larger turn must
+        // publish a different texture with exactly the cold projection's depths.
+        let tiny = [sun[0] + 0.000001, sun[1], sun[2]];
+        let original = core.shadow_cache.as_ref().unwrap().plant_depth().1;
+        set_sun(&mut rig,tiny);
+        shoot(&rig,&mut core,&raw,&view,look);
+        assert_eq!(original,core.shadow_cache.as_ref().unwrap().plant_depth().1);
+        set_sun(&mut rig,[-sun[0],sun[1],sun[2]]);
+        let rolling = CoreLook { shadow_tiles_per_frame: 8, ..look };
+        for _ in 0..=256 {
+            shoot(&rig,&mut core,&raw,&view,rolling);
+            if !core.shadow_work_pending() { break; }
+        }
+        let (map,slope) = core.shadow_cache.as_ref().unwrap().plant_depth();
+        assert!(slope < 0. && !core.shadow_work_pending());
+        let swapped = read_raw(&rig.gpu,map,2);
+        assert!(swapped.iter().any(|&v| v != 0));
+        core.shadow_cache = None;
+        publish(&rig,&mut core,&mut feed);
+        for _ in 0..2 { shoot(&rig,&mut core,&raw,&view,look); }
+        let cold = read_raw(&rig.gpu,core.shadow_cache.as_ref().unwrap().plant_depth().0,2);
+        assert!(swapped == cold, "swapped plant depths differ from cold redraw, torus {torus}");
+        set_sun(&mut rig,sun);
+        let mut empty = LifeFeed::new(&rig.gpu,dims,torus,&lib).unwrap();
+        publish(&rig,&mut core,&mut empty);
+        assert_eq!(lum(&shoot(&rig,&mut core,&raw,&view,look),at),lum(&bare,at),"reload retained a foreign caster");
+        rig.no_errors();
+    }
+}
+
+#[test]
+fn cached_growth_and_horizon_choices_on_a_frozen_receiver() {
+    use crate::wgpu_backend::life_feed::{KeyLayout,LifeFeed,LifeTiming,LifeWind,ShapeCell,ShapeLib};
+    let params = VoxelParams { plants: Some(crate::plants::PlantMotion { feed_life:true,..Default::default() }), ..params() };
+    let Some(mut rig) = rig_with_params(params) else { return };
+    let scene = Scene::empty().floor();
+    rig.load(&scene);
+    let mut core = rig.core();
+    let mut lib = ShapeLib::new(KeyLayout { materials:8,bands:4,wilt_levels:5,warm:7,lip_material:6 });
+    let empty = lib.push(&[],0,None).unwrap();
+    let cells:Vec<_> = (0..6).flat_map(|z| (0..6).map(move |x| ShapeCell { offset:[x,0,z],tag:0,material:1,rank:0 })).collect();
+    let canopy = lib.push(&cells,0,None).unwrap();
+    let mut feed = LifeFeed::new(&rig.gpu,(W,H,D),false,&lib).unwrap();
+    feed.set_timing(LifeTiming { fade_s:1.,grow_s:1.,jitter:0.,colour_fade_s:1. });
+    let mut rec = super::life_feed::instance(0,canopy,(19,7,6));
+    rec.prev_shape = empty;
+    feed.upsert(&[rec]);
+    let view = two_views([18.,G,9.],18.)[0].1;
+    let capture = |rig:&Rig,core:&mut RenderCore,feed:&mut LifeFeed,clock:f32,filtered:bool,name:&str| {
+        let mut enc = rig.gpu.encoder("grow shadow fixture");
+        feed.record_expand(&rig.gpu,&mut enc,None).unwrap();
+        let draw = feed.record_draw(&rig.gpu,&mut enc,clock,&LifeWind { breeze: Default::default(),seconds: clock as f64,rain:[0.;3] },&[1.;20]).unwrap();
+        rig.gpu.queue.submit([enc.finish()]);
+        let look = CoreLook { sun: super::super::SunPath::Cached { include_ground:false,filtered },shadow_tiles_per_frame:255,..CoreLook::app() };
+        core.set_life_draw(Some(draw));
+        core.sync_shadow_feed(feed,look);
+        let mut shot = shoot(rig,core,&scene,&view,look);
+        for _ in 0..3 {
+            if !core.shadow_work_pending() { break; }
+            shot = shoot(rig,core,&scene,&view,look);
+        }
+        if let Some(dir) = std::env::var_os("CUBARIUM_SHADOW_FIXTURE") {
+            crate::target::write_png(&std::path::PathBuf::from(dir).join(format!("{name}.png")),PIC.0,PIC.1,&shot.rgba).unwrap();
+        }
+        let map = core.shadow_cache.as_ref().unwrap().plant_depth().0;
+        read_raw(&rig.gpu,map,2).chunks_exact(2).filter(|v| v != &[0,0]).count()
+    };
+    set_sun(&mut rig,[0.7,0.8,0.]);
+    let zero = capture(&rig,&mut core,&mut feed,0.,true,"growth-zero");
+    let half = capture(&rig,&mut core,&mut feed,0.5,true,"growth-half");
+    let whole = capture(&rig,&mut core,&mut feed,1.,true,"growth-whole");
+    assert!(zero < half && half < whole,"coverage must grow between publications ({zero}, {half}, {whole})");
+    let binary = capture(&rig,&mut core,&mut feed,0.5,false,"growth-binary");
+    assert_eq!(binary,whole,"the binary arm casts the complete canopy");
+    set_sun(&mut rig,[1.,0.10,0.]);
+    capture(&rig,&mut core,&mut feed,1.,false,"horizon-hard");
+    capture(&rig,&mut core,&mut feed,1.,true,"horizon-fade");
+    rig.no_errors();
+}
+
+#[path = "shadow_map_audit.rs"]
+mod shadow_map_audit;

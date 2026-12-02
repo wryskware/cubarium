@@ -7535,6 +7535,13 @@ light.one_light_full_px	0.800000011920929
 light.shade_cap_plants_under_px	0.0
 light.shade_cap_texels	1
 light.shade_cap_under_px	1.0
+light.shadow_drift_texels	4.0
+light.shadow_ground_mask	20
+light.shadow_growth_steps	4
+light.shadow_hold_tiles	true
+light.shadow_index_pages_per_frame	512
+light.shadow_tile_texels	128
+light.shadow_tiles_per_frame	8
 light.torus_haze_curve	2.0
 light.torus_haze_enabled	true
 light.torus_haze_ramp_worlds	1.0

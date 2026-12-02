@@ -83,6 +83,14 @@ const TIP_HELPERS: &[(&str, &str, Option<&str>)] = &[
     ("lightWord", shader!("world"), None),
     ("rxF", shader!("rcore"), None),
     ("rxHeight", shader!("rcore"), None),
+    // SHADOW-MAP (2026-12-01): rcSun reads the cached sun map in its map modes.
+    ("rcRasterSun", shader!("rcore"), None),
+    // SHADOW-MAP (2026-12-01): rcRasterSun finds the receiver's face normal.
+    ("rxFaceNormal", shader!("rcore"), None),
+    // SHADOW-MAP (2026-12-01): rcRasterSun biases each tap for the receiver's face.
+    ("rxLift", shader!("rcore"), None),
+    // SHADOW-MAP (2026-12-01): rcRasterSun wraps taps at the map's texel dimensions.
+    ("wrapMod", shader!("world"), None),
     // VINE-CELLS (2026-12-01): rcFirst checks whether a cell carries a plain vine mark.
     ("rcVineMark", shader!("rcore"), None),
     // VINE-CELLS (2026-12-01): rcVineMark gets the role from the cell's style row.
@@ -96,6 +104,10 @@ const TIP_HELPERS: &[(&str, &str, Option<&str>)] = &[
 /// tip arm when its assembled module names them.
 const TIP_GLOBALS: &[(&str, &str)] = &[
     ("RC_FINE_SHIFT", shader!("rcore")),
+    // SHADOW-MAP (2026-12-01): rcRasterSun takes the plant's rest centre for sway.
+    ("RC_PLANT_CENTRE", shader!("rcore")),
+    // SHADOW-MAP (2026-12-01): rcRasterSun takes the drawn plant's centre and scale.
+    ("RC_PLANT_BOX", shader!("rcore")),
     // VINE-CELLS (2026-12-01): rcFirst can skip plain vine cells for figure depth.
     ("RC_IGNORE_VINES", shader!("rcore")),
     // VINE-CELLS (2026-12-01): stylePigment also names the plant pass's live style row.

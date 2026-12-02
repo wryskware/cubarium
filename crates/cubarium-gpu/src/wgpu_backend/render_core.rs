@@ -191,6 +191,16 @@ pub struct CoreLook {
     /// RTX-APP: how the mesh primary's sun ray finds what stops it (the march by default;
     /// the app's [`CoreLook::app`] traces it in hardware where it can).
     pub sun: SunPath,
+    pub shadow_growth_steps: u32,
+    pub shadow_index_pages_per_frame: u32,
+    pub shadow_tile_texels: u32,
+    pub shadow_tiles_per_frame: u32,
+    pub shadow_drift_texels: f32,
+    /// A frozen-world headless capture can replay the configured day separately.
+    pub capture_day: Option<[f32; 3]>,
+    pub shadow_ground_mask: u32,
+    /// A dirty cached plant tile keeps its last depths until it is repainted.
+    pub shadow_hold_tiles: bool,
     /// How the body-cube raster samples direct sun. Fine models have their own raster.
     pub figure_sun: FigureSun,
 }
@@ -229,12 +239,15 @@ pub enum SunPath {
     /// and interim animals cast no shade. Against [`Self::HardwarePlantMarch`] it prices the
     /// march over the sun-stopping bricks. Its passes compile on the first frame that asks.
     HardwareTerrain,
+    /// Development comparison. The app keeps HardwarePlantMarch.
+    Cached { include_ground: bool, filtered: bool },
+    Raster { terrain_ray: bool, coarse: bool, small: bool, draw_only: bool },
 }
 
 impl SunPath {
     /// Whether the sun is traced in hardware where the device can.
     pub fn hardware(self) -> bool {
-        matches!(self, Self::Hardware | Self::HardwarePlantMarch | Self::HardwareTerrain)
+        matches!(self, Self::Hardware | Self::HardwarePlantMarch | Self::HardwareTerrain | Self::Raster { terrain_ray: true, .. })
     }
 
     /// The mesh path's shade passes this sun draws with.
@@ -245,7 +258,8 @@ impl SunPath {
             Self::March => MeshSun::March,
             Self::Hardware => MeshSun::Hardware,
             Self::HardwarePlantMarch => MeshSun::HardwarePlantMarch,
-            Self::HardwareTerrain => MeshSun::HardwareTerrain,
+            Self::HardwareTerrain | Self::Raster { terrain_ray: true, .. } => MeshSun::HardwareTerrain,
+            Self::Raster { .. } | Self::Cached { .. } => MeshSun::March,
         }
     }
 }
@@ -327,6 +341,14 @@ impl Default for CoreLook {
             water_screen: None,
             water_weather: None,
             sun: SunPath::March,
+            shadow_growth_steps: 4,
+            shadow_index_pages_per_frame: 512,
+            shadow_tile_texels: 128,
+            shadow_tiles_per_frame: 8,
+            shadow_drift_texels: 4.,
+            capture_day: None,
+            shadow_ground_mask: 20,
+            shadow_hold_tiles: true,
             figure_sun: FigureSun::March,
         }
     }
@@ -399,6 +421,8 @@ pub struct MeshInstalled {
 /// GPU time of each pass, ms, and how many pixels the refine pass traced.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct CoreTimes {
+    /// Terrain, plants, figures (including fine models), depth copy. Within raster.
+    pub sun_map_ms: [f64; 4],
     /// The primary pass: the ray core's, or the mesh's raster, shade, extra and motion.
     pub primary: f64,
     /// On [`Primary::Mesh`]: the raster and the main-texel shade inside `primary` (the rest
@@ -470,6 +494,7 @@ impl CoreTimes {
     fn from_stamps(t: &[u64], period: f64, mesh: bool, refined: u32, water_listed: u32, parts: particles::ParticleStats) -> Self {
         let ms = |a: usize, b: usize| t[b].wrapping_sub(t[a]) as f64 * period;
         Self {
+            sun_map_ms: [ms(0, 23), ms(23, 24), ms(24, 25), ms(25, 26)],
             primary: ms(0, 1),
             raster: if mesh { ms(0, 11) } else { 0.0 },
             shade: if mesh { ms(11, 12) } else { 0.0 },
@@ -485,7 +510,7 @@ impl CoreTimes {
             extra_plan: if mesh { ms(12, 16) } else { 0.0 },
             extra_jobs: if mesh { ms(16, 17) } else { 0.0 },
             figures: ms(4, 5),
-            figure_cube_sun: ms(4, 23),
+            figure_cube_sun: ms(4, 27),
             water: ms(5, 7),
             water_raster: ms(5, 6),
             water_build: ms(5, 19),
@@ -603,7 +628,7 @@ pub struct WorkCounts {
 }
 
 /// The timestamps [`RenderCore::record`] writes.
-pub const STAMPS: u32 = 24;
+pub const STAMPS: u32 = 28;
 
 /// The core's outputs for the passes that attach next (`shaders/rcore.wgsl` documents each
 /// texel). All are the picture's size, one texel a pixel, from the centre ray, but
@@ -768,6 +793,10 @@ pub struct RenderCore {
     sky_cut: skycut::SkyCut,
     /// MODELS-SHADOW: the fine models' sun map and the hidden cells ([`fine_sun`]).
     fine_sun: fine_sun::FineSun,
+    shadow_cache: Option<life::shadow_tiles::Cache>,
+    raster_sun: Option<life::raster_sun::Pipelines>,
+    #[cfg(feature = "rtx")]
+    raster_receivers: Option<life::raster_sun::Receivers>,
     /// RTX-APP: the hardware sun ([`SunPath::Hardware`]).
     #[cfg(feature = "rtx")]
     hw: HardwareSun,
@@ -1582,6 +1611,10 @@ impl RenderCore {
             split_plants: true,
             sky_cut,
             fine_sun,
+            shadow_cache: None,
+            raster_sun: None,
+            #[cfg(feature = "rtx")]
+            raster_receivers: None,
             #[cfg(feature = "rtx")]
             hw: HardwareSun::default(),
             water_layer,
@@ -1685,12 +1718,13 @@ impl RenderCore {
         if regions.is_empty() {
             return Ok(Some(0.0));
         }
+        self.terrain_moved(terrain);
         let mut encoder = gpu.encoder("core bricks");
         let timing = self.brick_timing.begin(gpu, 2);
         if let Some(t) = &timing {
             t.stamp(&mut encoder, 0);
         }
-        self.encode_patch(gpu, &mut encoder, regions, terrain);
+        self.encode_patch(gpu, &mut encoder, regions);
         if let Some(t) = timing {
             t.stamp(&mut encoder, 1);
             self.brick_timing.finish(&mut encoder, t);
@@ -1707,17 +1741,8 @@ impl RenderCore {
     /// Record the rebuild of each region's level-1 bricks, then the level-2 bricks over them,
     /// into `encoder` (the region table is written on the queue, so it lands before the
     /// encoder's next submission).
-    fn encode_patch(&self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, regions: &[((u32, u32, u32), (u32, u32, u32))], terrain: TerrainChange<'_>) {
-        // SKY-CUT: the slicer's fan follows the terrain (here, so the waited patch and the
-        // frame's own record_tiles both mark it): all of it for a change of unknown extent,
-        // the cones over the changed boxes alone when the caller knows them (DIG-PATH).
-        if !regions.is_empty() {
-            match terrain {
-                TerrainChange::Unknown => self.sky_cut.invalidate(),
-                TerrainChange::None => {}
-                TerrainChange::Cells(boxes) => self.sky_cut.invalidate_cells(boxes),
-            }
-        }
+    fn encode_patch(&self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, regions: &[((u32, u32, u32), (u32, u32, u32))]) {
+        // What follows the terrain is told by the callers ([`Self::terrain_moved`]).
         let (w, h, d) = self.world_size;
         let mut bytes = vec![0u8; REGION_STRIDE as usize * 2 * regions.len()];
         let put = |bytes: &mut [u8], slot: usize, origin: (u32, u32, u32), count: (u32, u32, u32)| {
@@ -2483,6 +2508,18 @@ impl RenderCore {
         self.split_plants = on;
     }
 
+    /// A still camera continues rendering until its receiver tiles are complete.
+    pub fn shadow_work_pending(&self) -> bool { self.shadow_cache.as_ref().is_some_and(|c| c.pending) }
+
+    pub fn sync_shadow_feed(&mut self, feed: &super::life_feed::LifeFeed, look: CoreLook) {
+        if let SunPath::Cached { include_ground, filtered } = look.sun {
+            self.shadow_cache.get_or_insert_with(Default::default).sync(feed,
+                if include_ground { 0 } else { look.shadow_ground_mask }, filtered);
+        } else {
+            self.shadow_cache = None;
+        }
+    }
+
     /// **RF-LIFE**: what the plant pass draws from the next frame on, when the renderer's
     /// plants are built with `FEED_LIFE` ([`crate::plants::PlantMotion::feed_life`]): the
     /// GPU expansion's cells and colours ([`super::life_feed::LifeFeed::record_draw`], from
@@ -2873,31 +2910,53 @@ impl RenderCore {
         stamp(encoder, 0);
         // MODELS-SHADOW: the fine pass's frame first, so its models' sun map is drawn before
         // anything is shaded with the sun ([`fine_sun`]).
-        let mut window = None;
+        let mut raster = life::raster_sun::Frame::new(look.sun, self.world_size, self.wrap_z, renderer.world_sun());
+        let mut cached = None;
+        if matches!(look.sun, SunPath::Cached { .. }) && let Some(r) = &raster && r.window.is_some() {
+            let (active,map,counts) = self.shadow_cache.get_or_insert_with(Default::default)
+                .update(gpu,encoder,renderer,world,&self.life,view,r,look,top)?;
+            if std::env::var_os("CUBARIUM_SHADOW_COUNTS").is_some() {
+                eprintln!("shadow_tiles tiles={} candidates={} caster_triangles={} clears={} copies_bytes={} swap={} indexed_pages={}", counts.tiles,
+                    counts.blocks*32, counts.blocks as u64 * 32 * u64::from(life::shadow_tiles::TRIANGLES_PER_CELL), counts.clears,
+                    u64::from(r.side).pow(2)*4,u8::from(counts.swapped),counts.indexed);
+            }
+            raster = Some(active);
+            cached = Some(map);
+        } else if let Some(c) = &mut self.shadow_cache {
+            c.pause();
+        }
+        let mut window = raster.as_ref().and_then(|r| r.window);
         if look.life && let Some(f) = &mut self.fine {
             let life_tips = self.life.life_draw.as_ref().filter(|_| self.life.feeds_life()).map(|ld| &ld.slots);
-            let frame = f.prepare(gpu, renderer, view, size, life_tips)?;
-            window = frame.sun_window();
-            if window.is_some() {
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("core fine sun"),
-                    color_attachments: &[],
-                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                        view: &self.fine_sun.view,
-                        depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: wgpu::StoreOp::Store }),
-                        stencil_ops: None,
-                    }),
-                    ..Default::default()
-                });
-                frame.draw_sun(&mut pass);
-            }
-            if window.is_some() {
-                self.fine_sun.record_copy(encoder);
-            }
+            let frame = f.prepare(gpu, renderer, view, size, life_tips, raster.as_ref())?;
+            window = frame.sun_window().or(window);
             self.life.fine = Some(frame);
         }
         let casting = self.life.fine.as_ref().filter(|_| window.is_some()).map_or(&[][..], |f| f.casting_plants.as_slice());
-        self.fine_sun.write(gpu, window, casting);
+        let side = raster.as_ref().map_or(fine_sun::MAP, |r| r.side);
+        self.fine_sun.write(gpu, window, casting, raster.as_ref().map_or(0, |r| r.mode), side,
+            raster.as_ref().is_some_and(|r| r.still_plants));
+        self.fine_sun.resize_map(gpu, side);
+        if let Some(r) = &raster && r.window.is_some() {
+            if self.raster_sun.is_none() {
+                self.raster_sun = Some(life::raster_sun::Pipelines::new(gpu, renderer, &self.life)?);
+            }
+            if let Some(map) = &cached {
+                encoder.copy_texture_to_texture(map.as_image_copy(),self.fine_sun.map.as_image_copy(),map.size());
+            }
+            self.raster_sun.as_mut().unwrap().record(gpu, encoder, r, &self.fine_sun.view, cached.is_some(), &mut self.life,
+                self.mesh.as_ref(), renderer, world, top, &stamp)?;
+        } else {
+            stamp(encoder, 23);
+            stamp(encoder, 24);
+            if window.is_some() && let Some(frame) = &self.life.fine {
+                let mut pass = life::raster_sun::depth_pass(encoder, &self.fine_sun.view, "core fine sun", true);
+                frame.draw_sun(&mut pass);
+            }
+        }
+        stamp(encoder, 25);
+        if window.is_some() { self.fine_sun.record_copy(encoder); }
+        stamp(encoder, 26);
         let t = self.targets.as_ref().unwrap();
         let eff_cap = self.effective_shade_cap(size.1);
         if let (Some(samples), Some(mesh)) = (mesh_samples, self.mesh.as_mut()) {
@@ -3005,22 +3064,31 @@ impl RenderCore {
                 (Some(rtx), Some(p)) if mesh_samples.is_some() && self.hw.drawn && !self.hw.plants_off => {
                     // STEP4-MEASURE: the timing-only terrain sun's plant shade is the
                     // structures' own (compiled with its mesh passes, `MeshRtx::prepare`).
-                    let shade = if look.sun == SunPath::HardwareTerrain { rtx.terrain_plant_shade() } else { p.plant_shade() };
+                    let shade = if matches!(look.sun, SunPath::HardwareTerrain | SunPath::Raster { terrain_ray: true, .. }) { rtx.terrain_plant_shade() } else { p.plant_shade() };
                     shade.map(|shade| life::PlantHw { shade, tlas: rtx.tlas(), epoch: self.hw.epoch })
                 }
                 _ => None,
             };
             #[cfg(not(feature = "rtx"))]
             let hw = None;
-            self.life.record(gpu, encoder, renderer, world, view, size, core, hw, look.figure_sun,
-                |e, i| stamp(e, [4, 5, 14, 20, 21, 22, 23][i as usize]));
+            #[cfg(feature = "rtx")]
+            let hybrid = if self.hw.drawn && matches!(look.sun, SunPath::Raster { terrain_ray: true, .. }) {
+                if self.raster_receivers.is_none() {
+                    self.raster_receivers = Some(life::raster_sun::Receivers::new(gpu, renderer, &self.life)?);
+                }
+                self.raster_receivers.as_ref().zip(self.hw.rtx.as_ref().map(|r| r.tlas()))
+            } else { None };
+            #[cfg(not(feature = "rtx"))]
+            let hybrid = None;
+            self.life.record(gpu, encoder, renderer, world, view, size, core, hw, hybrid, look.figure_sun,
+                |e, i| stamp(e, [4, 5, 14, 20, 21, 22, 27][i as usize]));
         } else {
             stamp(encoder, 20);
             stamp(encoder, 14);
             stamp(encoder, 21);
             stamp(encoder, 22);
             stamp(encoder, 4);
-            stamp(encoder, 23);
+            stamp(encoder, 27);
             stamp(encoder, 5);
         }
         if look.water {
@@ -3378,12 +3446,14 @@ impl RenderCore {
                     if let Some(t) = tiles {
                         self.water_layer.mark_tiles(t);
                     }
+                    self.terrain_moved(terrain);
                 }
-                self.encode_patch(gpu, encoder, &regions, terrain)
+                self.encode_patch(gpu, encoder, &regions)
             }
             None => {
                 self.water_layer.mark_stale();
-                self.encode_patch(gpu, encoder, &all, terrain)
+                self.terrain_moved(terrain);
+                self.encode_patch(gpu, encoder, &all)
             }
         }
     }
@@ -3399,10 +3469,24 @@ impl RenderCore {
             Some([]) => {}
             Some(tiles) => self.water_layer.mark_tiles(tiles),
         }
+        self.terrain_moved(terrain);
+    }
+
+    /// **The one place a terrain change reaches what follows the terrain**: the slicer's sky
+    /// fan (SKY-CUT, DIG-PATH) and the cached sun map's plant casters, whose burial reads the
+    /// cells (a dig can uncover a plant). Every path that changes the cells calls it: a waited
+    /// patch ([`Self::patch`]), a recorded one ([`Self::record_tiles_typed`]) and the GPU
+    /// world's columns ([`Self::feed_columns`]).
+    fn terrain_moved(&mut self, terrain: TerrainChange<'_>) {
         match terrain {
             TerrainChange::Unknown => self.sky_cut.invalidate(),
             TerrainChange::None => {}
             TerrainChange::Cells(boxes) => self.sky_cut.invalidate_cells(boxes),
+        }
+        if !matches!(terrain, TerrainChange::None | TerrainChange::Cells([]))
+            && let Some(c) = &mut self.shadow_cache
+        {
+            c.invalidate(terrain, self.world_size, self.wrap_z);
         }
     }
 
@@ -3473,6 +3557,10 @@ impl RenderCore {
     /// - layouts and pipelines: the world layout is shared by its entries on the device
     ///   ([`CorePipelines::fits`]), so a renderer of the same world and switches matches them.
     pub fn rebind(&mut self, gpu: &Gpu, renderer: &VoxelRenderer) {
+        self.shadow_cache = None;
+        self.raster_sun = None;
+        #[cfg(feature = "rtx")]
+        { self.raster_receivers = None; }
         self.bricks.build1 = group(gpu, "core bricks 1", &self.bricks.build1_layout, &[
             (0, wgpu::BindingResource::TextureView(renderer.light_volume_view())),
             (1, wgpu::BindingResource::TextureView(&self.bricks.l1.view)),
