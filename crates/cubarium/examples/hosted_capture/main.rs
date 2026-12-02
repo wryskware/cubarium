@@ -414,6 +414,7 @@ fn record(live: &mut Live, dir: &Path, seconds: f64, fps: u32, mut during: impl 
     std::fs::create_dir_all(dir)?;
     let slots = (seconds * f64::from(fps)).round().max(1.0) as usize;
     let mut kept: Vec<Option<cubarium::sink::gpu::voxel::hosted::HostedFrame>> = (0..slots).map(|_| None).collect();
+    let mut last = live.latest.clone();
     let start = Instant::now();
     loop {
         let e = start.elapsed().as_secs_f64();
@@ -431,7 +432,6 @@ fn record(live: &mut Live, dir: &Path, seconds: f64, fps: u32, mut during: impl 
         std::thread::sleep(Duration::from_millis(1));
     }
     // A slot before the clip's first new frame shows the picture already up.
-    let mut last = live.latest.clone();
     let mut drawn = 0;
     for (i, slot) in kept.into_iter().enumerate() {
         if slot.is_some() {
@@ -578,24 +578,52 @@ fn main() -> Result<()> {
         shown.insert("start".to_string(), json!({"shown": format!("{:?}", live.host.free_shown_camera()), "tick": f.tick, "generation": f.generation}));
     }
     for name in &args.cameras {
-        let before = live.host.vine_counts().map_or(0,|p|p.0);
+        let detail = args.vine_fine.as_deref() == Some("on");
+        if detail { live.host.set_vine_fine(false); }
         let cam = chosen[name].camera(size);
         live.aim(&cam)?;
-        let f = live.settled(Duration::from_millis(800), Duration::from_millis(500), Duration::from_secs(8))?;
-        let (f, vine) = if args.vine_fine.as_deref() == Some("on") {
-            let deadline = Instant::now() + Duration::from_secs(140);
-            let mut last = f;
-            loop {
-                if let Some((frames, counts)) = live.host.vine_counts()
-                    && counts.waiting == 0 && counts.fading == 0 && frames > before
-                {
-                    break (last, json!({"frames_to_ready":frames-before,"counts":counts}));
-                }
-                ensure!(Instant::now() < deadline,"vine wall did not finish at {name}: {:?}",live.host.vine_counts());
-                if let Some(frame) = live.drain() { last = frame; }
-                std::thread::sleep(Duration::from_millis(8));
+        let mut f = live.settled(Duration::from_millis(800), Duration::from_millis(500), Duration::from_secs(8))?;
+        let mut vine = json!(null);
+        if args.vine_fine.is_some() {
+            if detail {
+                ensure!(live.host.vine_counts().is_some_and(|(n,_)| n == 0), "could not clear the prior vine camera");
+                live.host.set_vine_fine(true);
             }
-        } else {(f,json!(null))};
+            let deadline = Instant::now() + Duration::from_secs(140);
+            let counts = loop {
+                if let Some((n,c)) = live.host.vine_counts()
+                    && (!detail || n > 0) && c.waiting == 0 && c.fading == 0 {
+                    break c;
+                }
+                if let Some(e) = live.host.error() { bail!("{e}"); }
+                ensure!(Instant::now() < deadline, "vine wall did not finish at {name}: {:?}",live.host.vine_counts());
+                live.drain();
+                std::thread::sleep(Duration::from_millis(4));
+            };
+            // Lock the same installed presenter through count, draw and readback. A free
+            // handoff can still contain the preceding frame when the last bake completes.
+            let (rgba, plain_pixels, fine_pixels, reference) = live.host.with_frozen_free_frame(|gpu,r,core,look| {
+                core.set_counting(gpu,true);
+                let (rgba,_) = core.render(gpu,r,&cam.view(size),look,size)?;
+                let n = core.work_counts(gpu)?;
+                let reference = if detail {
+                    core.set_vine_draws(gpu,Vec::new());
+                    let (plain,_) = core.render(gpu,r,&cam.view(size),look,size)?;
+                    Some((plain,core.work_counts(gpu)?.vine_pixels))
+                } else { None };
+                Ok((rgba,n.vine_pixels,n.fine_vine_pixels,reference))
+            })?;
+            f.rgba = rgba;
+            vine = json!({"frames_to_ready":counts.first_ready_frame, "counts":counts, "plain_pixels":plain_pixels, "fine_pixels":fine_pixels});
+            if let Some((plain,pixels)) = reference {
+                let dir = out.join(name);
+                std::fs::create_dir_all(&dir)?;
+                cubarium_gpu::target::write_png(&dir.join("plain.png"), size.0,size.1,&plain)?;
+                vine["plain_reference_pixels"] = json!(pixels);
+            }
+            std::fs::create_dir_all(out)?;
+            std::fs::write(out.join(format!("{name}-counts.json")),serde_json::to_vec_pretty(&vine)?)?;
+        }
         let dir = out.join(name);
         std::fs::create_dir_all(&dir)?;
         png(&dir.join("000000.png"), &f)?;
@@ -608,6 +636,7 @@ fn main() -> Result<()> {
         live.settled(Duration::from_millis(800), Duration::from_millis(500), Duration::from_secs(8))?;
         let (yaw0, deg, secs) = (cam.yaw_deg, args.orbit_degrees, args.orbit);
         if args.orbit_live { live.session.console("speed 1"); live.session.console("p off"); }
+        let tick_start = live.clock().map(|c| c.tick);
         let drawn = record(&mut live, &out.join("orbit"), secs, args.fps, |l, e| {
             if let Some(c) = l.host.free_camera() {
                 let want = yaw0 + deg * (e / secs) as f32;
@@ -618,7 +647,7 @@ fn main() -> Result<()> {
             }
         })?;
         if args.orbit_live { live.session.console("p on"); }
-        clips.insert("orbit".to_string(), json!({"camera": args.orbit_camera, "seconds": secs, "degrees": deg, "frames_drawn": drawn}));
+        clips.insert("orbit".to_string(), json!({"camera": args.orbit_camera, "seconds": secs, "degrees": deg, "frames_drawn": drawn,"ticks":[tick_start,live.clock().map(|c|c.tick)]}));
     }
     for event in &args.events {
         let cam = chosen[&args.event_camera].camera(size);
