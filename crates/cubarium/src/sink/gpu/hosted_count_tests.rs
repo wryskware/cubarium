@@ -65,7 +65,7 @@ fn frame_at(host: &Hosted, cam: CoreCamera) -> Vec<u8> {
 
 /// A hosted renderer drawing `world` through the free camera on the app's mesh look (the
 /// march sun), the lift off so that a pose is drawn as asked.
-fn free_host(name: &str, world: World) -> Hosted {
+fn free_host(name: &str, world: World) -> TestHost {
     let host = host(name);
     let (flora, fauna) = bare();
     let prepared = Arc::new(Prepared { world, flora, fauna, label: String::new(), exec: cubarium_session::SimParams::default() });

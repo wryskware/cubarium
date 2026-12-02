@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 use super::*;
+use crate::voxel::figure::PlantDraw;
 use cubarium_gpu::wgpu_backend::render_core::{Primary, SunPath};
 use cubarium_voxel_flora::{Face, FaceDir, SpurPhase, VineSeed};
 
@@ -14,14 +15,29 @@ fn driver(fine: bool, emission: bool) -> Driver {
 }
 
 fn driver_vt(fine: bool, emission: bool, tex: bool, tiles: bool) -> Driver {
+    driver_with_plant_draw(fine, emission, tex, tiles, None)
+}
+
+fn driver_with_plant_draw(fine: bool, emission: bool, tex: bool, tiles: bool, plants: Option<PlantDraw>) -> Driver {
+    driver_configured(fine, emission, tex, tiles, plants, |_| {})
+}
+
+fn driver_configured(
+    fine: bool,
+    emission: bool,
+    tex: bool,
+    tiles: bool,
+    plants: Option<PlantDraw>,
+    configure: impl FnOnce(&mut crate::voxel::VoxelConfig),
+) -> Driver {
     let manifest = crate::manifest_dir();
-    let mut host = Hosted::new(HostedOptions {
+    let mut host = crate::sink::gpu::voxel::hosted::hosted_frame_tests::TestHost::from(Hosted::new(HostedOptions {
         config: manifest.join("voxel.example.toml"),
         root: manifest.join("../.."),
         screen: SIZE,
         fps: 60.0,
         highlight_mix: 0.4,
-    }).expect("headless hosted renderer");
+    }).expect("headless hosted renderer"));
     host.shared.shutdown();
     let shared = Arc::get_mut(&mut host.shared).expect("only the test owns the renderer");
     shared.lane = PackLane::default();
@@ -41,6 +57,11 @@ fn driver_vt(fine: bool, emission: bool, tex: bool, tiles: bool) -> Driver {
     cfg.light.lantern_flicker = 0.0;
     cfg.light.candle_min = 1.0;
     cfg.plants.jitter = 0.0;
+    if let Some(plants) = plants {
+        cfg.figures.plants = plants;
+        cfg.light.colour_fade_s = 0.0;
+    }
+    configure(cfg);
     host.set_fine_enabled(fine);
     host.set_free(true);
     host.free_set_size(SIZE);
@@ -83,10 +104,14 @@ fn first(d: &mut Driver, live: &Live, camera: CoreCamera) -> Vec<u8> {
 }
 
 fn first_with(d: &mut Driver, live: &Live, camera: CoreCamera, configure: impl FnOnce(&mut SinkState)) -> Vec<u8> {
+    first_with_feed(d, live, camera, true, configure)
+}
+
+fn first_with_feed(d: &mut Driver, live: &Live, camera: CoreCamera, fed: bool, configure: impl FnOnce(&mut SinkState)) -> Vec<u8> {
     let _ = d.host.take_frame();
     d.install(live);
     d.host.shared.pose_worker.lock().unwrap().take();
-    assert!(d.hook.fed, "fixture: the installed world uses the GPU feed");
+    assert_eq!(d.hook.fed, fed, "fixture: the installed world's feed mode");
     {
         let mut guard = d.host.shared.sink.lock().unwrap();
         let st = guard.as_mut().unwrap();
@@ -106,7 +131,10 @@ fn first_with(d: &mut Driver, live: &Live, camera: CoreCamera, configure: impl F
     d.host.with_free(|f| {
         f.rig = Some(FreeRig::new(camera));
         f.locked = false;
-        f.perspective = false;
+        f.perspective = matches!(
+            camera.projection,
+            cubarium_gpu::wgpu_backend::render_core::Projection::Perspective { .. }
+        );
         f.collide = Collide::Off;
     });
     picture(d, "first picture of a fresh install")
@@ -215,6 +243,159 @@ fn ripe(live: &mut Live, x: i64) {
 
 fn wall_camera() -> CoreCamera {
     CoreCamera::orthographic([15.5, 4.0, 5.5], 0.0, 22.0, 13.0)
+}
+
+fn plant_pixel(d: &Driver, cell: [u32; 3]) -> Option<usize> {
+    let guard = d.host.shared.sink.lock().unwrap();
+    let sink = &guard.as_ref().unwrap().sink;
+    sink.core.as_ref().unwrap().0.read_surface(&sink.gpu).unwrap().into_iter()
+        .position(|raw| SurfaceHit::decode(raw).is_some_and(|h| h.kind == 2 && h.cell == cell))
+}
+
+fn front_pixel(camera: CoreCamera, cell: [u32; 3]) -> usize {
+    let p = camera.view(SIZE).project([cell[0] as f32 + 0.5, cell[1] as f32 + 0.5, cell[2] as f32], SIZE).unwrap();
+    p[1] as usize * SIZE.0 as usize + p[0] as usize
+}
+
+/// Scope the existing test switch that sends a world down the CPU pack path.
+struct CpuVinePack;
+
+impl CpuVinePack {
+    fn enter() -> Self {
+        NO_FEED.with(|c| c.set(true));
+        Self
+    }
+}
+
+impl Drop for CpuVinePack {
+    fn drop(&mut self) {
+        NO_FEED.with(|c| c.set(false));
+    }
+}
+
+#[test]
+fn vine_cells_core_only_follow_cover_through_pack_and_reload() {
+    let _queues = crate::sink::gpu::light::preview_queues();
+    let _device = crate::sink::gpu::GpuShutdownGuard;
+    for (fed, tiles) in [(true, true), (true, false), (false, true)] {
+        let _cpu = (!fed).then(CpuVinePack::enter);
+        // Show CPU stamps directly. The fed cases use the app's plant pass and
+        // the volume composed from its instance and mark lists.
+        let mut d = driver_with_plant_draw(false, false, false, tiles, (!fed).then_some(PlantDraw::Stamped));
+        d.host.set_core_only(true);
+        let camera = wall_camera();
+        let mut live = plot(true);
+        let install = |d: &mut Driver, live: &Live| first_with_feed(d, live, camera, fed, |_| {});
+        let bare = install(&mut d, &live);
+        assert!(plant_pixel(&d, [10, 3, 5]).is_none());
+        let (id, _) = vine(&mut live, 10);
+        let seeded = version(&mut d, &live, false, seconds(&live));
+        assert!(changed(&bare, &seeded) > 0, "a plain vine appears with tiles={tiles}, fed={fed}");
+
+        let p = plant_pixel(&d, [10, 3, 5]).expect("the seed face draws the cell in front of the wall");
+        assert_ne!(&bare[p * 4..p * 4 + 4], &seeded[p * 4..p * 4 + 4]);
+        if fed {
+            d.host.free_set_pointer(Some((p as u32 % SIZE.0, p as u32 / SIZE.0)), 0.0);
+            for _ in 0..3 {
+                let _ = d.frame();
+            }
+            let pick = d.host.free_pick().expect("a pick on the vine");
+            assert_eq!(pick.hit.expect("a vine surface").cell, [10, 3, 5]);
+            assert_eq!(pick.stand, None);
+            d.host.free_set_pointer(None, 0.0);
+        }
+
+        let upper = Face::new(10, 4, 6, FaceDir::NegZ);
+        assert!(live.flora.cover_face(&live.world, id, upper, 1.0));
+        let grown = version(&mut d, &live, false, seconds(&live));
+        assert!(changed(&seeded, &grown) > 0, "a newly covered face appears");
+        let p = plant_pixel(&d, [10, 4, 5]).expect("growth draws the upper cell") * 4;
+        assert_ne!(&seeded[p..p + 4], &grown[p..p + 4], "growth draws the upper cell");
+        assert!(live.flora.crop(upper, live.flora.config().latticevine.leaf_mass).is_some());
+        let cropped = version(&mut d, &live, false, seconds(&live));
+        assert_ne!(&grown[p..p + 4], &cropped[p..p + 4], "leaf loss changes the vine cell");
+
+        let (_, world, flora, fauna) = saved(&live);
+        let (world, flora, fauna) = cubarium_voxel_sim::saved::decode(&world, &flora, &fauna, &[]).unwrap();
+        live = Live { world, flora, fauna };
+        let reloaded = install(&mut d, &live);
+        assert_ne!(&seeded[p..p + 4], &reloaded[p..p + 4], "mid-run save reload restores the cropped vine");
+        assert!(plant_pixel(&d, [10, 4, 5]).is_some());
+        d.host.set_core_only(false);
+        d.host.set_free(false);
+        assert!(d.host.free_on(), "a staged plain-vine volume stays core-only");
+
+        live.world.apply(Command::SetMaterial { x: 10, y: 2, z: 5, material: Material::Air });
+        live.world.advance_tick();
+        live.flora.step(&mut live.world);
+        assert!(live.flora.view().cover.vines().is_empty(), "loss of root support kills the vine on this tick");
+        assert!(live.flora.view().cover.face_draws().next().is_none());
+        let dead = version(&mut d, &live, true, seconds(&live));
+        assert!(changed(&cropped, &dead) > 0, "the next version drops the dead vine");
+        assert_ne!(&reloaded[p..p + 4], &dead[p..p + 4], "the next frame has no vine at the upper face");
+        assert!(plant_pixel(&d, [10, 4, 5]).is_none());
+        assert!(plant_pixel(&d, [10, 3, 5]).is_none());
+        eprintln!("vine cells fed={fed} tiles={tiles}: {} seed, {} growth, {} crop pixels changed",
+            changed(&bare, &seeded), changed(&seeded, &grown), changed(&grown, &cropped));
+    }
+}
+
+#[test]
+fn vine_cells_core_only_yield_the_cell_to_a_stand() {
+    let _queues = crate::sink::gpu::light::preview_queues();
+    let _device = crate::sink::gpu::GpuShutdownGuard;
+    let mut d = driver_vt(false, false, false, true);
+    d.host.set_core_only(true);
+    let mut live = plot(false);
+    let camera = wall_camera();
+    let bare = first(&mut d, &live, camera);
+    ripe(&mut live, 10);
+    let plant = first(&mut d, &live, camera);
+    assert!(changed(&bare, &plant) > 0);
+    let depth = live.world.config().depth;
+    let ([x, y, z], stand, _) = d.expanded().into_iter()
+        .find(|&([_, _, z], _, scale)| z + 1 < depth && scale > 0.0)
+        .expect("the feed draws cells of the live stand");
+    live.world.apply(Command::SetMaterial { x: x.into(), y, z: z + 1, material: Material::Rock });
+    let plant = first(&mut d, &live, camera);
+    live.flora.seed_vine(&live.world, VineSeed {
+        root: Site { x, y, z: z + 1 }, first: Face::new(x, y, z + 1, FaceDir::NegZ), reserve: 20.0, lineage: None,
+    }).expect("a vine on the face behind the stand");
+    let blocked = version(&mut d, &live, false, seconds(&live));
+    let p = front_pixel(camera, [x, y, z]) * 4;
+    assert_eq!(&plant[p..p + 4], &blocked[p..p + 4], "the vine behind the stand leaves its pixel alone");
+    assert!(plant_pixel(&d, [x, y, z]).is_none(), "the resolved volume hides the blocked vine glyph");
+    assert!(d.expanded().iter().any(|&(cell, id, scale)| cell == [x, y, z] && id == stand && scale > 0.0));
+}
+
+#[test]
+fn vine_cells_shared_sink_keeps_the_fixed_tiles_and_free_picture() {
+    let _queues = crate::sink::gpu::light::preview_queues();
+    let _device = crate::sink::gpu::GpuShutdownGuard;
+    let _cpu = CpuVinePack::enter();
+    let mut d = driver_vt(false, false, false, true);
+    let mut live = plot(true);
+    let camera = wall_camera();
+    let mut shared = |live: &Live| {
+        d.host.set_free(true);
+        let free = first_with_feed(&mut d, live, camera, false, |_| {});
+        assert!(plant_pixel(&d, [10, 3, 5]).is_none(), "the shared free camera skips tile marks");
+        d.host.set_free(false);
+        let fixed = (0..12).find_map(|_| d.frame().filter(|fr| !fr.free && fr.generation == d.hook.generation))
+            .expect("a shared sink also draws a fixed frame");
+        (free, fixed)
+    };
+    vine(&mut live, 10);
+    let (free, fixed) = shared(&live);
+    if let Some(dir) = std::env::var_os("CUBARIUM_VANISH_DUMP") {
+        let dir = std::path::Path::new(&dir);
+        std::fs::write(dir.join("shared-free.rgba"), &free).unwrap();
+        std::fs::write(dir.join("shared-fixed.rgba"), &fixed.rgba).unwrap();
+    }
+    live.flora.clear_vines_at(Site { x: 10, y: 2, z: 5 });
+    let (_, bare_fixed) = shared(&live);
+    assert_eq!((fixed.width, fixed.height), (bare_fixed.width, bare_fixed.height));
+    assert!(changed(&bare_fixed.rgba, &fixed.rgba) > 0, "the fixed view still draws the vine as tiles");
 }
 
 #[test]
@@ -491,3 +672,6 @@ fn vanish_device_first_frame_of_nonfine_scene_matches_main_install_inputs() {
     same(&current, &main_inputs, "first-frame terrain, non-fine plant, vine and light");
 }
 
+
+#[path = "vine_cells_independent.rs"]
+mod vine_cells_independent;

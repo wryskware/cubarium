@@ -147,7 +147,7 @@ impl FigureWhy {
     /// The edits to the body cubes' source (`rcore_figure.wgsl` composed).
     fn figure_edits(self) -> &'static [(&'static str, &'static str)] {
         match self {
-            Self::Tiny => &[(FIG_POSITION, "    out.position = life.viewProj * vec4(o + 0.5 * (pu + pv) + (q - o - 0.5 * (pu + pv)) * 0.1, 1.0);\n")],
+            Self::Tiny => &[(FIG_POSITION, "    out.position = lifeProject(o + 0.5 * (pu + pv) + (q - o - 0.5 * (pu + pv)) * 0.1);\n")],
             Self::NoSun => &[(FIG_SUN, "            sun = 0.0;\n")],
             Self::SunDormant => &[(
                 FIG_SUN,
@@ -274,8 +274,8 @@ impl FigureWhy {
     }
 }
 
-/// `rcFigVert`'s clip position.
-const FIG_POSITION: &str = "    out.position = life.viewProj * vec4(q, 1.0);\n";
+/// SHADOW-MAP (2026-12-01): `rcFigVert`'s clip position comes from lifeProject.
+const FIG_POSITION: &str = "    out.position = lifeProject(q);\n";
 /// `rcFigLit`'s march.
 const FIG_SUN: &str = "            if (SHADOWS) { figSuns += 1u; }\n            sun = rcSun(p + n * 0.01, c);\n";
 /// `rcFineVert`'s clip position (and what follows it, which only the camera's vertex stage has).

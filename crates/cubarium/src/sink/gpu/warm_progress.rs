@@ -104,7 +104,7 @@ mod tests {
     use super::super::{Hosted, HostedOptions};
     use super::*;
 
-    fn host() -> Hosted {
+    fn host() -> crate::sink::gpu::voxel::hosted::hosted_frame_tests::TestHost {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .unwrap()
@@ -118,6 +118,7 @@ mod tests {
             highlight_mix: 0.4,
         })
         .unwrap()
+        .into()
     }
 
     #[test]

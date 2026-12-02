@@ -141,13 +141,13 @@ fn indep_a_departure_shifts_no_other_body_and_a_returning_id_is_one_body_at_its_
 
 /// The implementer's hosted setup: no pack worker, so the installed world is the only world
 /// version; the presenter is driven by hand through `present`.
-pub(super) fn hosted() -> super::super::Hosted {
+pub(super) fn hosted() -> crate::sink::gpu::voxel::hosted::hosted_frame_tests::TestHost {
     use super::super::{Hosted, HostedOptions};
     let manifest = crate::manifest_dir();
-    let mut host = Hosted::new(HostedOptions {
+    let mut host = crate::sink::gpu::voxel::hosted::hosted_frame_tests::TestHost::from(Hosted::new(HostedOptions {
         config: manifest.join("voxel.example.toml"), root: manifest.join("../.."),
         screen: (96, 64), fps: 60.0, highlight_mix: 0.4,
-    }).unwrap();
+    }).unwrap());
     host.shared.shutdown();
     let shared = Arc::get_mut(&mut host.shared).unwrap();
     shared.quit.store(false, std::sync::atomic::Ordering::SeqCst);

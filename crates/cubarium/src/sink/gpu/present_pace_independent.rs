@@ -270,12 +270,12 @@ pub(super) fn at_wait(shared: &super::Shared, pass: &super::Pass, wait: Wait) {
     if let Some(p) = probe { (p.action)(pass.oldest.as_ref().map(|x| x.2.as_ref())); }
 }
 
-fn empty_host() -> super::Hosted {
+fn empty_host() -> crate::sink::gpu::voxel::hosted::hosted_frame_tests::TestHost {
     let root = crate::manifest_dir().join("../..");
     super::Hosted::new(super::HostedOptions {
         config: root.join("config/desktop/voxel.toml"), root, screen: (64,64),
         fps: 60., highlight_mix: 0.,
-    }).unwrap()
+    }).unwrap().into()
 }
 
 fn fixed_world() -> (super::VoxelGpuSink<super::Offscreen>, super::Projection) {
@@ -314,7 +314,7 @@ fn shutdown_at_the_bell_boundary_is_counted() {
     shutdown_at_checkpoint(host, release);
 }
 
-fn shutdown_at_checkpoint(host: super::Hosted, release: std::sync::mpsc::Sender<()>) {
+fn shutdown_at_checkpoint(host: crate::sink::gpu::voxel::hosted::hosted_frame_tests::TestHost, release: std::sync::mpsc::Sender<()>) {
     let seen = host.shared.bell.count();
     let stop = host.stopper();
     let (done, stopped) = std::sync::mpsc::channel();

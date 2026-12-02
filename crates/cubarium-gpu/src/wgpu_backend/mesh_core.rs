@@ -1389,7 +1389,7 @@ impl MeshPipelines {
         let out_layouts = [false, true].map(|ms| {
             layout(gpu, "mesh shade outputs", &[
                 entry(0, storage(F::Rgba16Float), cs),
-                entry(1, storage(F::R32Float), cs),
+                entry(1, storage(F::Rg32Float), cs),
                 entry(2, storage(F::Rgba32Uint), cs),
                 entry(5, storage(F::Rgba16Float), cs),
                 entry(8, texture(wgpu::TextureSampleType::Uint, ms, wgpu::TextureViewDimension::D2), cs),
@@ -2897,7 +2897,7 @@ impl MeshCore {
         let depth = image(gpu, "mesh depth buffer", size, samples, DEPTH, U::RENDER_ATTACHMENT);
         let colour = image(gpu, "mesh centre colour", size, 1, F::Rgba16Float, rw);
         let final_ = image(gpu, "mesh final colour", size, 1, F::Rgba16Float, rw);
-        let depth_out = image(gpu, "mesh view depth", size, 1, F::R32Float, rw);
+        let depth_out = image(gpu, "mesh view depth", size, 1, F::Rg32Float, rw);
         let surface = image(gpu, "mesh surface", size, 1, F::Rgba32Uint, rw);
         let motion = image(gpu, "mesh motion", size, 1, F::Rg32Float, rw);
         let srgb = image(gpu, "mesh srgb", size, 1, F::Rgba8UnormSrgb, U::RENDER_ATTACHMENT | U::COPY_SRC);

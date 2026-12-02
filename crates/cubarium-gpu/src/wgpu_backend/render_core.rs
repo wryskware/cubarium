@@ -646,7 +646,8 @@ pub struct CoreOutputs<'a> {
     /// depth there; one sample: the centre ray's), voxels; 1e30 for none. `None` from a
     /// producer that draws no water, or with the water off.
     pub water: Option<&'a wgpu::TextureView>,
-    /// r32float: view depth along the camera's axis, voxels (1e30: sky).
+    /// rg32float: view depth along the camera's axis in red, voxels (1e30: sky).
+    /// Green is a figure-only occlusion depth where a plain vine was hit, or zero.
     pub depth: &'a wgpu::TextureView,
     /// rgba32uint: the cell; its face, texel, kind, material and edge bands; the depth's bits;
     /// the light its emitter texel sends the bloom (sRGB, pack4x8unorm; through the water in
@@ -1330,7 +1331,7 @@ impl Shared {
         ]);
         let primary_layout = layout(gpu, "core primary outputs", &[
             entry(0, storage(F::Rgba16Float, V::D2), CS),
-            entry(1, storage(F::R32Float, V::D2), CS),
+            entry(1, storage(F::Rg32Float, V::D2), CS),
             entry(2, storage(F::Rgba32Uint, V::D2), CS),
             entry(3, storage(F::Rg32Float, V::D2), CS),
         ]);
@@ -2731,7 +2732,7 @@ impl RenderCore {
         let wet_surface = image(gpu, "core surface with water", s, d2, F::Rgba32Uint, rw);
         let final_wet = image(gpu, "core final colour with water", s, d2, F::Rgba16Float, rw);
         let life = image(gpu, "core life layer", s, d2, F::Rgba16Float, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING | U::COPY_SRC);
-        let depth = image(gpu, "core depth", s, d2, F::R32Float, rw);
+        let depth = image(gpu, "core depth", s, d2, F::Rg32Float, rw);
         let surface = image(gpu, "core surface", s, d2, F::Rgba32Uint, rw);
         // VRAM: the motion at the picture's size only while asked for.
         let motion = image(gpu, "core motion", if self.motion { s } else { (1, 1, 1) }, d2, F::Rg32Float, rw);

@@ -20,22 +20,22 @@ mod independent;
 mod warm_key_unfed;
 
 /// A hosted renderer on a small lit presentation config of its own.
-fn host(name: &str) -> Hosted {
+fn host(name: &str) -> crate::sink::gpu::voxel::hosted::hosted_frame_tests::TestHost {
     host_lit(name, "")
 }
 
 /// [`host`] drawing the dev-mode glyphs (no baked models).
-fn host_glyphs(name: &str) -> Hosted {
+fn host_glyphs(name: &str) -> crate::sink::gpu::voxel::hosted::hosted_frame_tests::TestHost {
     host_with(name, "organisms = \"glyphs\"\n", "")
 }
 
 /// [`host`] with `light` more lines of its `[light]` table (RF-SWITCH 4a: a low sun).
-fn host_lit(name: &str, light: &str) -> Hosted {
+fn host_lit(name: &str, light: &str) -> crate::sink::gpu::voxel::hosted::hosted_frame_tests::TestHost {
     host_with(name, "", light)
 }
 
 /// [`host`] with `top` more top-level lines and `light` more `[light]` lines.
-fn host_with(name: &str, top: &str, light: &str) -> Hosted {
+fn host_with(name: &str, top: &str, light: &str) -> crate::sink::gpu::voxel::hosted::hosted_frame_tests::TestHost {
     let dir = std::env::temp_dir().join(format!("cubarium-hosted-feed-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let config = dir.join("feed.toml");
@@ -43,7 +43,7 @@ fn host_with(name: &str, top: &str, light: &str) -> Hosted {
     let root = crate::manifest_dir().join("../..");
     let host = Hosted::new(HostedOptions { config, root, screen: (160, 96), fps: 120.0, highlight_mix: 0.4 });
     let _ = std::fs::remove_dir_all(&dir);
-    host.expect("a hosted renderer")
+    host.expect("a hosted renderer").into()
 }
 
 fn clock(r: &Rig, stepped: u64) -> HookClock {

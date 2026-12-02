@@ -1737,7 +1737,14 @@ impl Encoder {
             let key = stands.style(p).map(|style| {
                 let cell = stands.model_cell(p);
                 let faces = cell.map_or([None; 2], |(sp, tag)| self.faces.faces(sp, tag));
-                (style, role_of(cell.map(|(_, tag)| tag)), faces, emits.map(|e| emit_key(e, stands.emits_whole(p))))
+                // This is the marks-only grid. Its crowns are plain vines, which have no
+                // stand instance for the GPU plant pass to draw.
+                let role = if matches!(p, Part::Crown { .. }) {
+                    cubarium_gpu::voxel::ROLE_VINE_MARK
+                } else {
+                    role_of(cell.map(|(_, tag)| tag))
+                };
+                (style, role, faces, emits.map(|e| emit_key(e, stands.emits_whole(p))))
             });
             let r = class << 2 | (glyph.0 & 7) << 5;
             let flags = if self.lit { MARK_B_CANOPY } else { 0 };

@@ -429,6 +429,77 @@ fn life() -> CoreLook {
     CoreLook { life: true, ..plain() }
 }
 
+#[test]
+fn vine_cells_leave_skin_and_live_figures_visible_in_front_of_the_wall() {
+    use crate::fine::{FineStyle, LodLook};
+    use crate::frig::{IDENTITY, bending_cylinder};
+    use crate::voxel::{PART_CROWN_HEART, ROLE_VINE_MARK};
+    use crate::wgpu_backend::render_core::{FineInstance, FineLive, FinePlace, FineScene};
+
+    let Some(mut rig) = rig_with_params(VoxelParams {
+        plants: None,
+        effects: crate::sunvis::Effects { shadows: false, ao: false, ..params().effects },
+        ..params()
+    }) else { return };
+    let model_rig = std::sync::Arc::new(bending_cylinder(0.05, 0.25, 0.06, 1.0, 24, 0.02));
+    let model = crate::fine_skin::model("figure", &model_rig, 0.125, 8, 1).unwrap();
+    let live = FineLive { model: 0, rig: model_rig, unit_m: 0.125 };
+    let body = |z| FigureFrame {
+        figures: vec![figure(7, tile([10.0, 5.05, z], 0), None, 0.0)],
+        palette: palette(&[[0.7, 0.1, 0.03]]),
+        ..Default::default()
+    };
+    one_cell_model(&mut rig);
+    rig.r.set_figures(body(6.55));
+    let mut scene = Scene::empty();
+    scene.solid(11, 5, 7, 2);
+    let style = VoxelStyle::new([0.1, 0.2, 0.7], [0.1, 0.2, 0.7], [0.1, 0.2, 0.7]).with_role(ROLE_VINE_MARK);
+    rig.load_style(&scene, style);
+    let mut core = rig.core();
+    core.set_fine(&rig.gpu, &rig.r, Some(FineScene { models: vec![model], live: Some(live), ..Default::default() })).unwrap();
+    core.set_fine_poses(vec![IDENTITY; 2]);
+    core.set_fine_instances(vec![
+        FineInstance { key: 7, model: 0, place: FinePlace::Figure { id: 7, pose: Some((0, 2)) } },
+    ], LodLook { fade_s: 0.0, ..Default::default() }, Some(0));
+
+    // The rig is four voxels long along +x. At 16 pixels per voxel, the
+    // picture centre is inside the covered cell; one voxel right is clear.
+    let view = CoreCamera::orthographic([11.5, 5.5, 6.5], 0.0, 0.0, 4.0).view(PIC);
+    let centre = (PIC.0 * (PIC.1 / 2) + PIC.0 / 2) as usize;
+    let pixels = [centre, centre + 16];
+    let look = CoreLook { water: false, haze: false, ..life() };
+    let styles = [FineStyle::Skin, FineStyle::Live];
+    let before = styles.map(|draw| {
+        core.set_fine_style(draw);
+        rig.shot(&mut core, &view, look)
+    });
+
+    scene.part(11, 5, 6, PART_CROWN_HEART);
+    rig.load_style(&scene, style);
+    core.rebuild_bricks(&rig.gpu).unwrap();
+    for (draw, before) in styles.into_iter().zip(before) {
+        core.set_fine_style(draw);
+        let covered = rig.shot(&mut core, &view, look);
+        let stats = core.fine_stats().unwrap();
+        assert_eq!((stats.instances, stats.live), (1, u32::from(draw == FineStyle::Live)));
+        for p in pixels {
+            let hit = covered.surface[p];
+            assert_eq!((kind(hit), hit[0]), (3, 0), "{draw:?} figure at pixel {p}");
+            assert_eq!(hit, before.surface[p], "{draw:?} surface and depth at pixel {p}");
+            assert_eq!(covered.rgba[4 * p..4 * p + 4], before.rgba[4 * p..4 * p + 4],
+                "{draw:?} colour at pixel {p}");
+        }
+    }
+
+    // Move the figure behind the solid support. It still spans the same pixels,
+    // but the wall hides its centre and the exposed vine is picked there.
+    rig.r.set_figures(body(8.55));
+    let behind = rig.shot(&mut core, &view, look);
+    assert_eq!((kind(behind.surface[centre]), behind.surface[centre][0]), (2, cell(11, 5, 6)));
+    assert_eq!(kind(behind.surface[pixels[1]]), 3);
+    rig.no_errors();
+}
+
 /// The final colour (rgba16f, linear, before the sky passes), a pixel at a time.
 fn final_colour(gpu: &Gpu, core: &RenderCore) -> Vec<[f32; 4]> {
     let f16 = |b: u16| -> f32 {

@@ -29,7 +29,7 @@ fn config_reaches_the_free_camera_on_creation_and_reentry() {
     }
 }
 
-fn paused() -> Hosted {
+fn paused() -> TestHost {
     let h = manual_host("sun-transitions");
     h.set_free(true);
     h.free_set_sync(true);

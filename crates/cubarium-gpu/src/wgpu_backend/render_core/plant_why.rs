@@ -126,9 +126,10 @@ impl PlantWhy {
                 "    if (plantScale(c) <= 0.0) { return plantCull(); }\n",
                 "    if (plantScale(c) <= 0.0) { return plantCull(); }\n    if ((plantOf(c) & 1u) != 0u) { return plantCull(); }\n",
             )],
+            // SHADOW-MAP (2026-12-01): the plant vertex shader projects through lifeProject.
             Self::TinyPrims => &[(
-                "    out.position = life.viewProj * vec4(p, 1.0);\n",
-                "    out.position = life.viewProj * vec4(ctr + (p - ctr) * 0.1, 1.0);\n",
+                "    out.position = lifeProject(p);\n",
+                "    out.position = lifeProject(ctr + (p - ctr) * 0.1);\n",
             )],
             Self::DepthOnly => &[(VIS_BODY, "fn rcPlantVis(in: PlantV) -> @location(0) vec2<u32> {\n    return vec2(1u, 0u);\n}\n")],
             Self::FlatFragment => &[(

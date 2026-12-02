@@ -564,6 +564,7 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
     var rgb = vec3(0.0);
     var key = vec2(0u, 7u);
     var depth = SKY_DEPTH;
+    var figureDepth = 0.0;
     var sum = vec3(0.0);
     var stamped = false;
     RC_EMIT = vec3(0.0);
@@ -578,11 +579,14 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
         depth = msDepth(h.p);
         RC_DEPTH = depth;
         RC_SUN = -1.0;
+        let v = at(h.c.x, h.c.y, h.c.z);
+        // A vine cell never hides a figure: what figures test against is the first blocker
+        // beyond it, at relaxed (one-light) pixels too.
+        figureDepth = rcFigureDepth(vec2<f32>(p) + 0.5, h.kind, v);
         stamped = h.kind != KIND_TERRAIN;
         key = g.keys[g.best];
         if (!relax) {
             let f = rcFrame(h.c, h.n, h.p);
-            let v = at(h.c.x, h.c.y, h.c.z);
             let sh = msShade(h, v, f, d);
             rgb = sh.rgb;
             sum = rgb * f32(g.count[g.best]);
@@ -597,7 +601,7 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
     let n = f32(max(g.n, 1));
     textureStore(outColour, p, vec4(rgb, select(0.0, 1.0, g.best >= 0)));
     textureStore(refineOut, p, vec4(sum / n, f32(g.n - g.sky) / n));
-    textureStore(outDepth, p, vec4(depth, 0.0, 0.0, 0.0));
+    textureStore(outDepth, p, vec4(depth, figureDepth, 0.0, 0.0));
     let emitted = pack4x8unorm(vec4(rcSrgb(RC_EMIT), 0.0));
     textureStore(outSurface, p, vec4(key, bitcast<u32>(depth), emitted));
     let pixel = gid.y * size.x + gid.x;

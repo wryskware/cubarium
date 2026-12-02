@@ -232,7 +232,7 @@ fn rb3_gpu_busy_upload_keeps_both_seam_meshes_on_the_old_world() {
 // Stop the empty hosts presenter so each test explicitly drives its frame boundaries.
 // This keeps the production present_free/adopt_ready/whole_chore paths under test without
 // scheduling assertions. No world, device or pack thread exists at shutdown.
-fn manual_host(name: &str) -> Hosted {
+fn manual_host(name: &str) -> TestHost {
     let h = host(name);
     h.shared.shutdown();
     h.shared.quit.store(false, Ordering::SeqCst);
