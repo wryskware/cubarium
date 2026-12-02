@@ -110,6 +110,7 @@ impl Worker {
 #[derive(Default)]
 pub struct Presenter {
     worker: Option<Worker>,
+    world_id: Option<Arc<()>>,
     threads: usize,
     last: FxHashMap<CopyId, Key>,
     owners: FxHashMap<Key, Vec<OwnerRun>>,
@@ -149,6 +150,7 @@ struct Visible {
     lap: (i32, i32),
     origin: Cell,
     pixels: f32,
+    distance2: f32,
     a: u8,
     b: Option<(u8, f32)>,
 }
@@ -172,20 +174,18 @@ impl Presenter {
         limits: Option<(u32, u32)>,
         upload: impl FnMut(&Faces, usize) -> (bool, usize),
     ) -> Vec<CopyDraw> {
-        let previous = self.counts;
-        self.counts = Counts::default();
         let (Some(source), Some((qcap, bcap))) = (source, limits) else {
-            self.owners.clear();
-            self.survivors.clear();
-            self.last.clear();
-            self.ready.clear();
-            self.book.clear();
-            self.costs.clear();
-            self.frames = 0;
-            self.worker = None;
-            self.received.clear();
+            if self.world_id.is_some() {
+                *self = Self { threads: self.threads, ..Default::default() };
+            }
             return Vec::new();
         };
+        if self.world_id.as_ref().is_some_and(|id| !Arc::ptr_eq(id, &source.world_id)) {
+            *self = Self { threads: self.threads, ..Default::default() };
+        }
+        self.world_id = Some(source.world_id.clone());
+        let previous = self.counts;
+        self.counts = Counts::default();
         self.frames += 1;
         self.counts.workers = self.threads.max(1);
         if let Some(w) = &self.worker {
@@ -248,6 +248,7 @@ impl Presenter {
                         lap: (lx, lz),
                         origin,
                         pixels,
+                        distance2: (0..3).map(|i| (centre[i] - view.eye[i]).powi(2)).sum(),
                         a,
                         b,
                     });
@@ -255,7 +256,7 @@ impl Presenter {
             }
         }
         visible
-            .sort_unstable_by(|a, b| b.pixels.total_cmp(&a.pixels).then(a.origin.cmp(&b.origin)));
+            .sort_unstable_by(|a, b| b.pixels.total_cmp(&a.pixels).then_with(|| a.distance2.total_cmp(&b.distance2)).then(a.origin.cmp(&b.origin)));
         let draws = self.admit(source, visible, u64::from(qcap), u64::from(bcap), upload);
         self.counts.peak_upload_bytes = previous.peak_upload_bytes.max(self.counts.upload_bytes);
         self.counts.peak_upload_writes = previous.peak_upload_writes.max(self.counts.upload_writes);
@@ -409,6 +410,7 @@ mod tests {
             lap: (0, lap),
             origin: [0, 0, 32 * lap],
             pixels: 1.,
+            distance2: 1.,
             a: 0,
             b: fade,
         }
@@ -493,6 +495,47 @@ mod tests {
         assert_eq!(p.counts.resident_bytes, 40);
         assert!(p.admit(&source, vec![], 10, 80, |_,_| (true,0)).is_empty());
         assert!(p.ready.is_empty() && p.last.is_empty());
+    }
+
+    #[test]
+    fn camera_jump_replaces_waiting_requests_in_visible_priority_order() {
+        let source = Arc::new(empty_source(Config::default()));
+        let worker = Worker { work: Arc::default(), done: channel().1 };
+        let key = |x| ([x,0,0], 1, 0);
+        worker.prioritize(&source, &[key(0), key(1), key(2)], &mut Vec::new());
+        {
+            let mut q = worker.work.0.lock().unwrap();
+            let job = q.pending.pop_front().unwrap();
+            q.active.insert(job.0);
+        }
+        worker.prioritize(&source, &[key(9), key(0), key(8)], &mut Vec::new());
+        assert_eq!(worker.work.0.lock().unwrap().pending.iter().map(|j| j.0).collect::<Vec<_>>(),
+            [key(9), key(8)]);
+    }
+
+    #[test]
+    fn a_large_result_spans_upload_frames_without_exposing_an_incomplete_mesh() {
+        let source = Arc::new(empty_source(Config::default()));
+        let mut p = Presenter::default();
+        let key = ([0;3],1,0);
+        let bytes = UPLOAD_BYTES + 8;
+        p.ready.insert(key, Arc::new(vec![[0;2]; bytes/8]));
+        p.costs.insert(key, bytes/8);
+        let mut offset = 0;
+        let mut upload = |_: &Faces, budget| {
+            let sent = (bytes-offset).min(budget);
+            offset += sent;
+            (offset == bytes, sent)
+        };
+        let first = p.admit(&source, vec![copy(0,None)], bytes as u64, bytes as u64, &mut upload);
+        assert!(first.is_empty());
+        assert_eq!(p.counts.upload_bytes, UPLOAD_BYTES);
+        assert_eq!(p.counts.waiting, 1);
+        p.counts = Counts::default();
+        let second = p.admit(&source, vec![copy(0,None)], bytes as u64, bytes as u64, &mut upload);
+        assert_eq!(second.len(), 1);
+        assert_eq!(p.counts.upload_bytes, 8);
+        assert_eq!(p.counts.waiting, 0);
     }
 
     #[test]

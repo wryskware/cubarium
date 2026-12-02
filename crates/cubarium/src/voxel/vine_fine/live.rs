@@ -16,7 +16,7 @@ type Bucket = BTreeMap<Face, (usize, Input)>;
 #[derive(Clone)]
 pub struct Source {
     pub config: Config,
-    world_id: Arc<()>,
+    pub(super) world_id: Arc<()>,
     /// Only bricks within reach of cover. Revisions include neighbouring inputs and rock.
     pub bricks: BTreeMap<Cell, u64>,
     pub clusters: BTreeMap<Cell, BTreeSet<Cell>>,
