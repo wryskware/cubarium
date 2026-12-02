@@ -230,9 +230,10 @@ fn redness(rgba: &[u8], p: usize) -> f32 {
 /// the depth test's slack, so nothing but the life rule can keep the body out of history.
 /// Oracle: a second core drawing each frame's state with one centred sample and no history.
 /// Two pixels or more from the body's silhouette (and from the still blocks' edges), the
-/// resolve must show what that frame shows: outside, no more of the body's red than the floor
-/// has (a trail of even 1/8 of the body's weight is 0.125 of the contrast); inside, the body
-/// (and its pick, kind 3). Pixels three or more from the body in two frames running change
+/// resolve must show what that frame shows, in the body's hue (red against green as a share
+/// of brightness, so the floor texels' own brightness steps do not count): outside, at most
+/// 8 % of the body-to-floor hue contrast more than the centred frame (a trail of 1/8 of the
+/// body's weight is 12.5 %); inside, the body (and its pick, kind 3). Pixels three or more from the body in two frames running change
 /// by an RMS under 1 (the still-camera measure).
 #[test]
 fn a_walking_animal_leaves_no_trail_and_keeps_its_body_on_a_stopped_camera_while_the_world_runs() {
@@ -422,8 +423,8 @@ fn settled(rig: &Rig, core: &mut RenderCore, view: &CoreView, look: CoreLook) ->
 /// frame (as an animal's or a swaying crown's shadow can), so each floor pixel is in shadow
 /// for fewer frames than the jitter cycle. Oracle: the resolve settled on each frame's state
 /// from a fresh history. Where that is flat (lit floor, or the stripe's inside), the moving
-/// resolve must show it within 15 % of the lit/shadow contrast: the pixels the stripe left
-/// are lit again.
+/// resolve must show it within 15 % of the lit/shadow contrast: the pixels the stripe reached
+/// are in shadow (not late), the pixels it left are lit again (no ghost).
 #[test]
 fn a_narrow_shadow_moving_on_a_stopped_camera_leaves_no_ghost() {
     let Some(mut rig) = rig() else { return };
@@ -943,6 +944,8 @@ fn switching_the_resolve_its_scale_and_the_filters_live_leaves_nothing_stale() {
     // The filters: on at one size, resized, then off.
     let small = (64u32, 40u32);
     let small_view = CoreCamera::perspective([18., 3., 10.], 21., 37., 47., 28.).view(small);
+    // The plain picture from a core that never ran a filter.
+    let mut never = ready(&rig, &scene);
     for mode in [ImageAa::Fxaa, ImageAa::Smaa, ImageAa::SmaaSurface] {
         let look = CoreLook { image_aa: mode, ..one() };
         core.render(&rig.gpu, &rig.r, &view, look, PIC).unwrap();
@@ -951,7 +954,7 @@ fn switching_the_resolve_its_scale_and_the_filters_live_leaves_nothing_stale() {
         let want = fresh.render(&rig.gpu, &rig.r, &small_view, look, small).unwrap().0;
         assert!(resized == want, "{mode:?}: a resize while on filters differently from a fresh core");
         let plain = core.render(&rig.gpu, &rig.r, &small_view, one(), small).unwrap().0;
-        let want_plain = fresh.render(&rig.gpu, &rig.r, &small_view, one(), small).unwrap().0;
+        let want_plain = never.render(&rig.gpu, &rig.r, &small_view, one(), small).unwrap().0;
         assert!(plain == want_plain, "{mode:?}: off after a resize is not the plain picture");
     }
     rig.no_errors();
