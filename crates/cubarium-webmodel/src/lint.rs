@@ -58,6 +58,9 @@ pub struct SaveSnapshot {
     pub total_footprint_m2: f64,
     pub weather_rh: f64,
     pub weather_temp_c: f64,
+    pub transpiring_ground_m2: f64,
+    pub transpiration_air_scale: f64,
+    pub transpiration_full_moist_m3_per_game_day: f64,
     pub living_stands: BTreeMap<String, usize>,
     pub groundcover_faces: BTreeMap<String, f64>,
     pub groundcover_cured_faces: BTreeMap<String, f64>,
@@ -205,6 +208,25 @@ pub fn snapshot_from_layers(
     }
 
     let fv = flora.view();
+    let (stand_areas, field_areas) = flora.transpiring_ground_m2(wcfg);
+    let tr_air = fcfg.transpiration_scale_of(&wv);
+    let mut tr_ground_m2 = 0.0;
+    let mut tr_m3_per_s = 0.0;
+    for (st, &area) in fv.stands.iter().zip(stand_areas.iter()) {
+        let sc = fcfg.species(st.species);
+        tr_ground_m2 += area;
+        tr_m3_per_s += sc.transpiration_m_per_s * area * tr_air;
+    }
+    let mut fk = 0usize;
+    for cell in fv.field.cells() {
+        for stock in &cell.stocks {
+            let area = field_areas.get(fk).copied().unwrap_or(0.0);
+            let sc = fcfg.species(stock.species);
+            tr_ground_m2 += area;
+            tr_m3_per_s += sc.transpiration_m_per_s * area * tr_air;
+            fk += 1;
+        }
+    }
     let mut snap = SaveSnapshot {
         minute,
         dry_land_m2: dry_faces as f64 * face_area,
@@ -212,6 +234,9 @@ pub fn snapshot_from_layers(
         total_footprint_m2,
         weather_rh: f64::from(wv.weather.rh),
         weather_temp_c: f64::from(wv.weather.temperature_c),
+        transpiring_ground_m2: tr_ground_m2,
+        transpiration_air_scale: tr_air,
+        transpiration_full_moist_m3_per_game_day: tr_m3_per_s * day_s,
         vine_faces: fv.cover.face_count(),
         ..SaveSnapshot::default()
     };
@@ -383,6 +408,9 @@ pub struct HydrologySummary {
     pub evap_scaled_mm_per_game_day: f64,
     pub open_water_m2: Option<f64>,
     pub evap_scaled_m3_per_game_day: Option<f64>,
+    pub transpiring_ground_m2: Option<f64>,
+    pub transpiration_air_scale: Option<f64>,
+    pub transpiration_full_moist_m3_per_game_day: Option<f64>,
     pub soil_avail_mm_per_m: f64,
     pub springturf_root_depth_m: f64,
     pub springturf_root_avail_mm: f64,
@@ -690,7 +718,13 @@ pub fn audit_resolved(
         } else {
             None
         };
-        let tr_m_per_s = (sc.transpiration_m3_per_s * p_max) / area_m2;
+        let leaf_area_m2 = p_max * sc.foliage_kg_per_unit * sc.specific_leaf_area_m2_per_kg;
+        let cover_frac = if area_m2 > 0.0 {
+            (leaf_area_m2 / area_m2).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let tr_m_per_s = sc.transpiration_m_per_s * cover_frac;
         if sp == Species::Springturf {
             springturf_tr_m_per_s = tr_m_per_s;
         }
@@ -816,6 +850,10 @@ pub fn audit_resolved(
         evap_scaled_mm_per_game_day: evap_scaled * day_s * 1000.0,
         open_water_m2,
         evap_scaled_m3_per_game_day,
+        transpiring_ground_m2: save.map(|s| s.transpiring_ground_m2),
+        transpiration_air_scale: save.map(|s| s.transpiration_air_scale),
+        transpiration_full_moist_m3_per_game_day: save
+            .map(|s| s.transpiration_full_moist_m3_per_game_day),
         soil_avail_mm_per_m: avail_frac * 1000.0,
         springturf_root_depth_m: st_root_depth_m,
         springturf_root_avail_mm: st_root_avail_m * 1000.0,
@@ -1476,6 +1514,17 @@ pub fn format_text(r: &AuditReport) -> String {
             h.evap_scaled_mm_per_game_day
         );
     }
+    if let (Some(tr_m2), Some(air), Some(tr_m3_d)) = (
+        h.transpiring_ground_m2,
+        h.transpiration_air_scale,
+        h.transpiration_full_moist_m3_per_game_day,
+    ) {
+        let _ = writeln!(
+            out,
+            "  Canopy transpiration (save @ mu=1, air={:.2}): {:.1} m3/game-day over {:.1} m2 covered ground",
+            air, tr_m3_d, tr_m2
+        );
+    }
     let _ = writeln!(
         out,
         "  Soil avail water             : {:.1} mm/m | Springturf root {:.2} m = {:.1} mm (drains in {} sim-min @ air=1)",
@@ -1936,29 +1985,39 @@ mod tests {
         assert!((fa.fasting_awake_days / fb.fasting_awake_days - 2.0).abs() < 1e-9);
     }
 
-    /// Mechanism test: halving voxel_m keeps latticevine transpiration per m2 invariant
-    /// while unscaled groundcover transpiration per m2 quadruples (exposing the area bug).
+    /// Mechanism test: under TURF-FIX's per-ground transpiration_m_per_s law, halving
+    /// voxel_m keeps BOTH closed-canopy groundcover and latticevine transpiration per m2
+    /// invariant, while sparse foliage (leaf_area < ground area) scales linearly with cover.
     #[test]
-    fn voxel_halving_exposes_groundcover_area_scaling_vs_vine_invariance() {
+    fn voxel_halving_preserves_closed_canopy_and_vine_transpiration_per_m2() {
         let mut coarse = Params::defaults();
         coarse.world.voxel_m = 0.25;
         coarse.flora = FloraConfig::default();
         coarse.flora.springturf.wood_max = 0.2;
         coarse.flora.springturf.alpha = 5.0;
-        coarse.flora.springturf.transpiration_m3_per_s = 1e-6;
+        coarse.flora.springturf.foliage_kg_per_unit = 0.01;
+        coarse.flora.springturf.specific_leaf_area_m2_per_kg = 20.0; // leaf_area = 0.20 m2 > 0.0625 m2 face
+        coarse.flora.springturf.transpiration_m_per_s = 1e-5;
         coarse.flora.latticevine.transpiration_m3_per_s = 1e-7;
 
         let mut fine = coarse.clone();
         fine.world.voxel_m = 0.125;
 
+        let mut sparse = coarse.clone();
+        // leaf_area = 0.03125 m2 = half of 0.25^2 face -> half the closed-canopy rate.
+        sparse.flora.springturf.foliage_kg_per_unit = 0.03125 / 20.0;
+
         let rc = audit_params(&coarse, "0.25");
         let rf = audit_params(&fine, "0.125");
+        let rs = audit_params(&sparse, "sparse");
         let turf_c = rc.flora.iter().find(|r| r.species == Species::Springturf.name()).unwrap();
         let turf_f = rf.flora.iter().find(|r| r.species == Species::Springturf.name()).unwrap();
+        let turf_s = rs.flora.iter().find(|r| r.species == Species::Springturf.name()).unwrap();
         let vine_c = rc.flora.iter().find(|r| r.species == "latticevine").unwrap();
         let vine_f = rf.flora.iter().find(|r| r.species == "latticevine").unwrap();
 
-        assert!((turf_f.transpiration_mm_per_sim_h / turf_c.transpiration_mm_per_sim_h - 4.0).abs() < 1e-9);
+        assert!((turf_f.transpiration_mm_per_sim_h / turf_c.transpiration_mm_per_sim_h - 1.0).abs() < 1e-9);
+        assert!((turf_s.transpiration_mm_per_sim_h / turf_c.transpiration_mm_per_sim_h - 0.5).abs() < 1e-9);
         assert!((vine_f.transpiration_mm_per_sim_h / vine_c.transpiration_mm_per_sim_h - 1.0).abs() < 1e-9);
     }
 
