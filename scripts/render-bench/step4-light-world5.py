@@ -24,6 +24,10 @@ whether a counted frame just before the timed window traced its sun in hardware
 
 Run and reduce accept `--arms a,b,c` or `STEP4_LIGHT_ARMS`. The four arms above are the default.
 Arms use indexed plant quads by default. Names containing `_non_indexed` select the old draw.
+For terrain shade, compare `one_sample_map` (figure depth on demand) with
+`one_sample_map_merged` (figure depth in the terrain shader). The `_no_vine_depth`,
+`_fixed_bias` and `_no_footprint` suffixes each change just that feature of the merged arm.
+`taa_quality_map` measures the default at two-thirds scale.
 
 PLANT-WHY: the `pw_*` arms are probes of what bounds the plant passes (`ARM_ENV`, read by the
 binary from `CUBARIUM_PLANT_WHY`; `render_core::plant_why` says what each changes). `run
@@ -236,8 +240,14 @@ def measure(out, arm, config, fixture, binary=None, save=SAVE, settle_factor=1.0
                "--settle", str(settle_for(arm, settle_factor)), "--run", "30", "--light-frame", "--out", memory]
     if snapshots:
         gpu_snapshot(out / f"{arm}.gpu-before.txt")
+    env = dict(ENV)
+    # Per-read instrumentation is only for the separate, untimed orbit study. Each arm
+    # selects its own terrain shader even if the parent shell ran that study first.
+    env.pop("CUBARIUM_SHADE_READS", None)
+    env.pop("CUBARIUM_SHADE_COST", None)
+    env.update(ARM_ENV.get(arm, {}))
     with log.open("w") as stream:
-        done = subprocess.run(command, cwd=fixture, env=dict(ENV, **ARM_ENV.get(arm, {})), stdout=stream,
+        done = subprocess.run(command, cwd=fixture, env=env, stdout=stream,
                               stderr=subprocess.STDOUT, check=not keep_going)
     if snapshots:
         gpu_snapshot(out / f"{arm}.gpu-after.txt")

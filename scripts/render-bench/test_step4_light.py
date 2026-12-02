@@ -55,6 +55,19 @@ class Arms(unittest.TestCase):
             self.assertEqual(bench.ARM_ENV[arm], {"CUBARIUM_SHADE_COST": probe})
             self.assertNotIn(arm, bench.DEFAULT_ARMS)
 
+    def test_timed_terrain_arms_do_not_inherit_the_counted_shader(self):
+        study = {"CUBARIUM_SHADE_COST": "fixed_bias", "CUBARIUM_SHADE_READS": "1"}
+        with tempfile.TemporaryDirectory() as temp, mock.patch.dict(bench.ENV, study), \
+                mock.patch.object(bench.subprocess, "run", return_value=mock.Mock(returncode=0)) as run:
+            out = Path(temp)
+            for name in ("one_sample_map", "one_sample_map_merged"):
+                bench.measure(out, name, out / "config.toml", out)
+            default, merged = [call.kwargs["env"] for call in run.call_args_list]
+            self.assertNotIn("CUBARIUM_SHADE_COST", default)
+            self.assertEqual(merged["CUBARIUM_SHADE_COST"], "merged")
+            for env in (default, merged):
+                self.assertNotIn("CUBARIUM_SHADE_READS", env)
+
     def test_indexed_arm_changes_only_the_plant_draw_switch(self):
         config, flags, settle = bench.ARMS["one_sample_map"]
         self.assertEqual(bench.ARMS["one_sample_map_indexed"],
