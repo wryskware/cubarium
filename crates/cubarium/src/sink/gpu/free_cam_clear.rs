@@ -151,25 +151,48 @@ impl<'a> Clearance<'a> {
         d
     }
 
-    /// The eye moved from `from` toward `to`: across (x, then z) as far as it stays clear, then
-    /// up or down. A sideways move the terrain stops climbs by as much as it was stopped, no
-    /// higher than the height clear over where it was going (and does not go down meanwhile),
-    /// so a camera pushed into a wall goes up it and over, never through. `from` not clear (the terrain or the slicer changed under a still camera, or
-    /// the camera was placed there) rises straight to clear first.
+    /// Move across from `p` toward `to`, one axis and then the other in `order`: where it got
+    /// to, how far short of `to` it was stopped, and the height that clears what stopped it
+    /// (the eye one voxel on into the wall, lifted clear).
+    fn across(&self, mut p: [f32; 3], to: [f32; 3], order: [usize; 2]) -> ([f32; 3], f32, f32) {
+        let (mut stopped, mut over) = (0.0, p[1]);
+        for a in order {
+            let want = to[a] - p[a];
+            let short = want - self.slide(&mut p, a, want);
+            if short.abs() > 1e-5 {
+                stopped += short.abs();
+                let mut q = p;
+                q[a] += short.signum();
+                over = over.max(self.rise(q));
+            }
+        }
+        (p, stopped, over)
+    }
+
+    /// The eye moved from `from` toward `to`: across (x then z, or z then x where that is
+    /// stopped less: round a corner rather than into it) as far as it stays clear, then up or
+    /// down. A sideways move the terrain stops climbs by as much as it was stopped, no higher
+    /// than clears what stopped it or where it was going (and does not go down meanwhile), so a
+    /// camera pushed into a wall goes up it and over, never through, and a wall between the eye
+    /// and a clear place far beyond it (Home, or an animal followed from afar) is climbed too,
+    /// not waited behind. `from` not clear (the terrain or the slicer changed under a still
+    /// camera, or the camera was placed there) rises straight to clear first.
     pub fn sweep(&self, from: [f32; 3], to: [f32; 3]) -> [f32; 3] {
         let mut p = from;
         if !self.clear(p) {
             p[1] = self.rise(p);
         }
-        let mut stopped = 0.0;
-        for a in [0, 2] {
-            let want = to[a] - p[a];
-            stopped += (want - self.slide(&mut p, a, want)).abs();
+        let (mut at, mut stopped, mut over) = self.across(p, to, [0, 2]);
+        if stopped > 1e-5 {
+            let other = self.across(p, to, [2, 0]);
+            if other.1 < stopped {
+                (at, stopped, over) = other;
+            }
         }
+        let mut p = at;
         let mut dy = to[1] - p[1];
         if stopped > 1e-5 {
-            // Up by as much as it was stopped, no higher than where it was going is clear.
-            let pass = self.rise([to[0], p[1], to[2]]) - p[1];
+            let pass = self.rise([to[0], p[1], to[2]]).max(over) - p[1];
             dy = dy.max(stopped.min(pass)).max(0.0);
         }
         self.slide(&mut p, 1, dy);

@@ -274,6 +274,25 @@ fn a_far_move_across_a_mesa_goes_over_it_not_through() {
     assert_eq!(r.current, r.target, "and landed east of it as asked");
 }
 
+/// Ground at 8, and a ridge 60 tall and 4 thick over x in 40..44, every z.
+fn ridge(x: i32, _z: i32) -> Option<f32> {
+    Some(if (40..44).contains(&x) { 60.0 } else { 8.0 })
+}
+
+#[test]
+fn a_far_move_past_a_thin_ridge_climbs_it_and_arrives() {
+    // The asked camera jumps 600 voxels east, low, to open ground: the eased eye crosses the
+    // 4-voxel ridge inside one frame, so no frame ever asks the drawn eye into the ridge. It
+    // must still go over (not through, and not wait west of it for ever).
+    let start = cam([20.0, 8.0, 20.0], 90.0, 10.0, 30.0);
+    let mut r = FreeRig::new(start);
+    run(&mut r, ridge, 2);
+    r.target.focus[0] = 620.0;
+    let eyes = run(&mut r, ridge, 900);
+    assert!(eyes.iter().any(|e| e[1] >= 60.0 + C - 1e-3), "it went over the ridge's top");
+    assert_eq!(r.current, r.target, "and landed east of it as asked");
+}
+
 #[test]
 fn sliding_along_a_jagged_cliff_does_not_bob() {
     // A diagonal cliff (a staircase of columns 30 tall): the asked eye runs parallel to it,

@@ -784,7 +784,9 @@ impl FreeRig {
         let to = std::array::from_fn(|i| base[i] + want[i]);
         let at = rule.sweep(before.eye(), to);
         let o: [f32; 3] = std::array::from_fn(|i| at[i] - base[i]);
-        if o.iter().all(|v| v.abs() < 1e-4) { [0.0; 3] } else { o }
+        // Under a thousandth of a voxel is none (the box's own touch tolerance): far from the
+        // origin an `f32` eye cannot hold a smaller offset, and would keep a rounding's worth.
+        if o.iter().all(|v| v.abs() < 1e-3) { [0.0; 3] } else { o }
     }
 
     /// Draw in perspective (the FREE-CAM study's, at [`FOV_Y_DEG`]) or orthographic, the
