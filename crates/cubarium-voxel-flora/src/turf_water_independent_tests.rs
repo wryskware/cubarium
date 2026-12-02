@@ -280,6 +280,8 @@ fn cured_turf_leaves_drinkable_soil_untouched_then_wakes_in_wet_soil() {
             assert!(dormant(&flora), "soil stays below the wake line");
             assert_eq!(world.pore_m3(), soil_before, "no soil draw while cured");
             assert_eq!(world.atmosphere_m3(), air_before, "no release while cured");
+            let receipt = if field { stock_receipt(&flora, 0, 0) } else { stand_receipt(&flora, 0, 0) };
+            assert_eq!(receipt, 0.0, "cured turf receives no water");
         }
         let mut wet = plot(1, 1, 1.0, Topology::Ring, 1.0, true);
         flora.step(&mut wet);
@@ -321,6 +323,10 @@ fn scarce_root_water_is_split_in_the_ratio_of_demand() {
     near(before - world.pore_m3(), stock, "only the increment above wilting is drinkable");
     near(world.view().ledger.transpiration_out, stock, "scarce-water tally");
     near(world.atmosphere_m3() - air_before, stock, "scarce water reaches the air");
+    let wilt = world.config().materials.wilting_point(Material::Soil);
+    for x in 0..4 {
+        near(world.view().pore_at(x, 1, 0), wilt, "each soil voxel stops at the wilting floor");
+    }
 }
 
 #[test]
