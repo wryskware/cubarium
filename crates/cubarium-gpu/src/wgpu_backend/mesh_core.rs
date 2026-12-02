@@ -1282,6 +1282,18 @@ pub(super) fn enable_shade_read_counts(source: String) -> String {
 /// 512 by 256 screen tiles, one bit each (16 KiB, the portable uniform limit).
 pub(super) const VINE_TILE_BYTES: usize = 512 * 256 / 8;
 
+// A capture opts in before building pipelines. The app compiles out both oracle branches.
+static VINE_DEPTH_COMPARISON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[doc(hidden)]
+pub fn enable_vine_depth_comparison() {
+    VINE_DEPTH_COMPARISON.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub(super) fn compare_vine_depth() -> bool {
+    VINE_DEPTH_COMPARISON.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 fn shade_cost() -> &'static str {
     static MODE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     MODE.get_or_init(|| std::env::var("CUBARIUM_SHADE_COST").unwrap_or_default())
@@ -1320,6 +1332,9 @@ pub(crate) fn one_sample(ms_source: &str) -> String {
         _ => panic!("unknown CUBARIUM_SHADE_COST {probe:?}"),
     };
     let mut source = ms_source.to_owned();
+    if compare_vine_depth() {
+        source = source.replace("const MS_COMPARE_VINE_DEPTH = false;", "const MS_COMPARE_VINE_DEPTH = true;");
+    }
     if vine_feedback() {
         source = source.replace("const RC_VINE_FEEDBACK = false;", "const RC_VINE_FEEDBACK = true;");
     }

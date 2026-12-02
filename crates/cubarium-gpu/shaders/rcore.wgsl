@@ -59,7 +59,7 @@ struct CoreCam {
     dir: vec4<f32>,      // the direction at pixel (0, 0), unnormalised; w: the visible top
     dirX: vec4<f32>,     // w: samples per pixel axis in the primary pass (1: one ray)
     dirY: vec4<f32>,     // w: settled plan mode, terrain needs visibility only
-    fwd: vec4<f32>,      // xyz: view axis (unit); w: this frame records vine requests
+    fwd: vec4<f32>,      // xyz: view axis (unit); w: vine mode (1 records requests, 2/3 select the capture references)
     prevVP: mat4x4<f32>, // last frame's view-projection, in this frame's coordinates
     opts: vec4<u32>,     // edge rules (0 off, 1 fixed, 2 facing); stamped cells (bit 0), the
                          // plant pass draws the dry plant cells (bit 1); haze; skip off

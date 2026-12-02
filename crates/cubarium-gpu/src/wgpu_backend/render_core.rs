@@ -867,7 +867,7 @@ pub struct RenderCore {
     split_extra: bool,
     /// FIX-R4: the debug switch [`RenderCore::set_recast_probes`] (default off).
     recast_probes: bool,
-    all_vine_tiles: bool,
+    vine_depth_reference: Option<VineDepthReference>,
     /// FAR-512: the plant shade split (its texels lit a texel a thread; default on).
     split_plants: bool,
     /// SKY-CUT: the slicer's sky fan per cell, shared with the mesh primary.
@@ -1504,6 +1504,14 @@ pub fn core_spirv(spec_bits: [bool; super::shader::SPEC_IDS], wrap_z: bool) -> R
     Ok(names.into_iter().zip(words).collect())
 }
 
+/// Reference paths for the headless single-sample picture comparison.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug)]
+pub enum VineDepthReference {
+    Terrain,
+    Figure,
+}
+
 impl RenderCore {
     /// The camera group (`rcore.wgsl`'s group 1): the camera block, the bricks, the sky cut's
     /// cells.
@@ -1700,7 +1708,7 @@ impl RenderCore {
             floor_room_cap: 0,
             split_extra: true,
             recast_probes: false,
-            all_vine_tiles: false,
+            vine_depth_reference: None,
             split_plants: true,
             sky_cut,
             fine_sun,
@@ -2456,11 +2464,10 @@ impl RenderCore {
         self.recast_probes = on;
     }
 
-    /// Differential oracle for a frozen single-sample frame. Prefetch every
-    /// vine blocker, including pixels outside the predicted animal coverage.
+    /// Compare the same loaded scene with an original vine shader path.
     #[doc(hidden)]
-    pub fn set_all_vine_tiles(&mut self, on: bool) {
-        self.all_vine_tiles = on;
+    pub fn set_vine_depth_reference(&mut self, reference: Option<VineDepthReference>) {
+        self.vine_depth_reference = reference;
     }
 
     /// FAR-512: draw each animal tile only on the laps where it can be in view (on by
@@ -3052,7 +3059,12 @@ impl RenderCore {
         put(r.dir, top as f32);
         put(r.dir_x, samples as f32);
         put(r.dir_y, f32::from(plan_only));
-        put(view.forward, f32::from(mesh_samples == Some(1) && super::mesh_core::vine_feedback()));
+        let vine_mode = match self.vine_depth_reference {
+            Some(VineDepthReference::Terrain) => 2.0,
+            Some(VineDepthReference::Figure) => 3.0,
+            None => f32::from(mesh_samples == Some(1) && super::mesh_core::vine_feedback()),
+        };
+        put(view.forward, vine_mode);
         let prev = self.prev_view_proj.unwrap_or(view.view_proj);
         for col in prev {
             for x in col {
@@ -3207,9 +3219,7 @@ impl RenderCore {
             mesh.set_split_extra(self.split_extra);
             mesh.set_recast_probes(self.recast_probes);
             let glyphs = look.stamped.then_some(passed);
-            if self.all_vine_tiles {
-                gpu.queue.write_buffer(&mesh.figure_tiles, 0, &[255; super::mesh_core::VINE_TILE_BYTES]);
-            } else if let Some(mask) = &tiles {
+            if let Some(mask) = &tiles {
                 gpu.queue.write_buffer(&mesh.figure_tiles, 0, bytemuck::cast_slice(&mask.words));
             }
             mesh.record_into(gpu, encoder, world, &self.cam_group, view, samples, size, out, glyphs, &inner)?;

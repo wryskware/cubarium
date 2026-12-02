@@ -65,7 +65,7 @@ pub(super) fn regrouped(plant_pass: bool) -> String {
     } else { core };
     // Keep the original benchmark controls on the same raster pipeline. Only
     // the projected-bounds candidates can discard the fallback and its channel.
-    let core = if !super::super::mesh_core::masked_vines() {
+    let core = if !super::super::mesh_core::masked_vines() || super::super::mesh_core::compare_vine_depth() {
         core.replace("const RC_FIGURE_WALK = false;", "const RC_FIGURE_WALK = true;")
     } else { core };
     if plant_pass {
@@ -76,7 +76,7 @@ pub(super) fn regrouped(plant_pass: bool) -> String {
 }
 
 fn occluder_format() -> wgpu::TextureFormat {
-    if super::super::mesh_core::masked_vines() {
+    if super::super::mesh_core::masked_vines() && !super::super::mesh_core::compare_vine_depth() {
         wgpu::TextureFormat::R32Float
     } else {
         wgpu::TextureFormat::Rg32Float

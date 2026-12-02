@@ -99,6 +99,7 @@ fn msShade(h: MsHit, v: vec4<u32>, f: RcFace, d: vec3<f32>) -> Shade {
 }
 
 const MS_MAX = 8;
+const MS_COMPARE_VINE_DEPTH = false;
 const MS_MASK_VINE_DEPTH = false;
 const MS_COMPACT_VINES = false;
 @group(2) @binding(42) var<uniform> msFigureTiles: array<vec4<u32>, 1024>;
@@ -616,7 +617,9 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
         // A vine cell never hides a figure: what figures test against is the first blocker
         // beyond it, at relaxed (one-light) pixels too.
         if (h.kind == KIND_STAMPED && rcVineMark(v)) {
-            if (MS_DEFER_VINE_DEPTH) {
+            if (MS_COMPARE_VINE_DEPTH && cam.fwd.w == 2.0) {
+                figureDepth = rcBehindVine(vec2<f32>(p) + 0.5);
+            } else if (MS_DEFER_VINE_DEPTH || (MS_COMPARE_VINE_DEPTH && cam.fwd.w == 3.0)) {
                 figureDepth = -SKY_DEPTH;
             } else if (MS_COMPACT_VINES) {
                 if (msVineRequested(gid.xy, h.p)) {

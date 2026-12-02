@@ -108,8 +108,8 @@ struct Args {
     /// Count four fixed quarter turns of the benchmark orbit on one paused feed.
     #[arg(long)]
     plant_orbit_count: bool,
-    /// Check the same frame with every vine resolved after counting it. The
-    /// predictor sees the preceding pose of the 12 degrees/sec, 60 fps orbit.
+    /// Compare the counted frame with the original terrain and figure walks on the same feed.
+    /// Prime animal coverage at the preceding pose of the 12 degrees/sec, 60 fps orbit.
     #[arg(long, requires = "plant_orbit_count")]
     vine_depth_check: bool,
     /// Arms for the orbit count or far capture. In the count, `cells` uses non-indexed
@@ -539,6 +539,9 @@ fn orbit_arm(name: &str, base: cubarium_gpu::wgpu_backend::render_core::life::pl
 fn main() -> Result<()> {
     let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let args = Args::parse();
+    if args.vine_depth_check {
+        cubarium_gpu::wgpu_backend::mesh_core::enable_vine_depth_comparison();
+    }
     let root = std::env::current_dir()?;
     let (world, flora, fauna) = load(&args.save)?;
     let config = root.join(&args.config);
@@ -682,14 +685,17 @@ fn main() -> Result<()> {
                             "counts": counts_json(&core.work_counts(gpu)?), "far_stats": stats}));
                         if args.vine_depth_check {
                             let surface = core.read_surface(gpu)?;
-                            core.set_all_vine_tiles(true);
-                            let (reference, _) = core.render(gpu, renderer, &pose.view(size), mode, size)?;
-                            let picks = core.read_surface(gpu)?;
-                            core.set_all_vine_tiles(false);
-                            let diff = rgba.iter().zip(&reference).filter(|(a,b)| a != b).count();
-                            let pick_diff = surface.iter().zip(&picks).filter(|(a,b)| a != b).count();
-                            println!("VINE_FRAME yaw={angle} differing_rgba_bytes={diff} differing_picks={pick_diff}");
-                            anyhow::ensure!(diff == 0 && pick_diff == 0, "vine-depth mismatch at yaw {angle}");
+                            use cubarium_gpu::wgpu_backend::render_core::VineDepthReference;
+                            for path in [VineDepthReference::Terrain, VineDepthReference::Figure] {
+                                core.set_vine_depth_reference(Some(path));
+                                let (reference, _) = core.render(gpu, renderer, &pose.view(size), mode, size)?;
+                                let picks = core.read_surface(gpu)?;
+                                let diff = rgba.iter().zip(&reference).filter(|(a, b)| a != b).count();
+                                let pick_diff = surface.iter().zip(&picks).filter(|(a, b)| a != b).count();
+                                println!("VINE_FRAME yaw={angle} reference={path:?} differing_rgba_bytes={diff} differing_picks={pick_diff}");
+                                anyhow::ensure!(diff == 0 && pick_diff == 0, "vine-depth mismatch against {path:?} at yaw {angle}");
+                            }
+                            core.set_vine_depth_reference(None);
                         }
                     }
                 }
