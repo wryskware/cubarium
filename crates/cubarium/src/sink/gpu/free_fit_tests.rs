@@ -267,11 +267,14 @@ fn when_nothing_fits_no_frame_is_drawn_until_a_try_and_put_away_starts_afresh() 
 
 /// **VRAM-FIT: a burst of faults inside one frame costs one step.** Every picture-sized
 /// image of the core fails in the same frame (colour, surface, plant ids, ...): one fault,
-/// one step down, however many allocations failed.
+/// one step down, however many allocations failed. The core is made first (a frame drawn
+/// and put away): its once-made buffers are not the frame's, and failing them would break
+/// the device's queue outside any frame, not raise a burst inside one.
 #[test]
 fn a_burst_of_faults_in_one_frame_costs_one_step() {
     let _queues = preview_queues();
     let Some(mut sink) = staged() else { return };
+    sink.free_frame(&view(SIZE), look(), SIZE, true).unwrap();
     put_away(&mut sink);
     let failed = Arc::new(Mutex::new(0u32));
     let count = failed.clone();
