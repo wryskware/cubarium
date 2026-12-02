@@ -251,6 +251,18 @@ pub struct FreeRig {
     /// ORBIT-PIVOT: the point an orbit drag turns about ([`Self::grab`]), on the asked focus's
     /// lap.
     pivot: Option<Pivot>,
+    /// CAM: what a pan drag holds under the cursor ([`Self::pan_grab`]).
+    pan: Option<PanHold>,
+}
+
+/// CAM: a pan drag's hold. `at`: the world point pressed on, kept under the cursor (on the
+/// asked focus's lap); `None` when the press found no point (its ray never comes down to the
+/// focus's level), and the drag moves the picture by the cursor's moves at the focus instead.
+/// `last`: the cursor's picture point at the last move.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PanHold {
+    at: Option<[f32; 3]>,
+    last: [f32; 2],
 }
 
 /// ORBIT-PIVOT: the point an orbit drag turns the camera about, and whether the drag still
@@ -263,7 +275,7 @@ struct Pivot {
 
 impl FreeRig {
     pub fn new(camera: CoreCamera) -> Self {
-        Self { target: camera, current: camera, ease_s: EASE_S, lock: None, two_sided: false, side_zoom: None, pivot: None }
+        Self { target: camera, current: camera, ease_s: EASE_S, lock: None, two_sided: false, side_zoom: None, pivot: None, pan: None }
     }
 
     /// A ring's locked view turns between its two long sides only (`true`), a torus's
@@ -406,15 +418,73 @@ impl FreeRig {
     }
 
     /// A drag of `(dx, dy)` pixels on a `size` picture: the ground at the focus follows the
-    /// cursor.
+    /// cursor (a drag with no press point: [`Self::pan_grab`] holds the point pressed on).
     pub fn pan_pixels(&mut self, dx: f32, dy: f32, size: (u32, u32)) {
         self.target.pan_pixels(dx, dy, size);
     }
 
+    /// CAM (Wrysk, 2026-12-01: "panning should feel 1:1 with the mouse movement at all zoom
+    /// levels"): a pan drag is pressed at picture point `q` of a `size` picture, over world
+    /// point `surface` (what the cursor is over; `None`, sky: where the press's ray meets the
+    /// level of the asked focus). [`Self::pan_to`] keeps that point under the cursor, at every
+    /// zoom and tilt, perspective or orthographic, locked or free.
+    pub fn pan_grab(&mut self, q: [f32; 2], surface: Option<[f32; 3]>, size: (u32, u32), wraps: impl Into<Wraps>) {
+        let wraps = wraps.into();
+        let at = surface
+            .filter(|p| p.iter().all(|v| v.is_finite()))
+            .map(|p| wraps.nearest(self.target.focus, p))
+            .or_else(|| self.target.level_point(q, size, self.target.focus[1]));
+        self.pan = Some(PanHold { at, last: q });
+    }
+
+    /// CAM: the pan drag's cursor is at picture point `q` of a `size` picture: the asked focus
+    /// moves over its level so the point pressed on is under `q` (the drawn camera eases
+    /// there). Where no level move can put it there (the cursor past the horizon), the camera
+    /// stays until the cursor comes back. Not grabbed, this grabs at `q` (sky) first.
+    pub fn pan_to(&mut self, q: [f32; 2], size: (u32, u32)) {
+        if self.pan.is_none() {
+            self.pan_grab(q, None, size, Wraps::default());
+        }
+        let Some(hold) = &mut self.pan else { return };
+        let last = std::mem::replace(&mut hold.last, q);
+        match hold.at {
+            Some(p) => {
+                self.target.hold_under(p, q, size);
+            }
+            None => self.target.pan_pixels(q[0] - last[0], q[1] - last[1], size),
+        }
+    }
+
+    /// CAM: the ray through the middle of the asked camera's `size` picture (start, unit
+    /// direction, reach): where the keys' pan reads the surface it scales by.
+    pub fn middle_ray(&self, size: (u32, u32)) -> ([f32; 3], [f32; 3], f32) {
+        self.target.ray([size.0 as f32 * 0.5, size.1 as f32 * 0.5], size)
+    }
+
+    /// CAM: the pan drag is let go.
+    pub fn pan_let_go(&mut self) {
+        self.pan = None;
+    }
+
+    /// The point a pan drag holds under the cursor (`None`: no drag, or one moving by the
+    /// cursor's moves).
+    pub fn pan_point(&self) -> Option<[f32; 3]> {
+        self.pan.and_then(|h| h.at)
+    }
+
     /// Move the focus `right` and `forward` picture heights (at the focus) over the ground,
-    /// as the camera faces: the keys' and the screen edge's pan.
+    /// as the camera faces.
     pub fn pan_views(&mut self, right: f32, forward: f32) {
-        let h = self.target.picture_height();
+        self.pan_views_at(right, forward, None);
+    }
+
+    /// Move the focus `right` and `forward` picture heights over the ground, as the camera
+    /// faces: the keys' and the screen edge's pan. CAM: a picture height is taken `depth`
+    /// voxels in front of the eye (the surface seen at the picture's middle,
+    /// [`Self::middle_ray`]), so that ground crosses the picture at the same rate at every
+    /// zoom; `None` takes it at the focus.
+    pub fn pan_views_at(&mut self, right: f32, forward: f32, depth: Option<f32>) {
+        let h = depth.filter(|d| d.is_finite() && *d > 0.0).map_or(self.target.picture_height(), |d| self.target.picture_height_at(d));
         self.target.pan(right * h, forward * h);
     }
 
@@ -542,11 +612,17 @@ impl FreeRig {
         if let Some(p) = &mut self.pivot {
             p.at[0] -= shift;
         }
+        if let Some(p) = self.pan.as_mut().and_then(|h| h.at.as_mut()) {
+            p[0] -= shift;
+        }
         if wraps.z > 0 {
             let shift = self.current.wrap_depth(wraps.z);
             self.target.focus[2] -= shift;
             if let Some(p) = &mut self.pivot {
                 p.at[2] -= shift;
+            }
+            if let Some(p) = self.pan.as_mut().and_then(|h| h.at.as_mut()) {
+                p[2] -= shift;
             }
         }
         moved
@@ -2599,3 +2675,8 @@ mod locked_indep {
 #[cfg(test)]
 #[path = "free_cam_orbit_tests.rs"]
 mod orbit_tests;
+
+/// CAM: a pan drag holds the point pressed on under the cursor.
+#[cfg(test)]
+#[path = "free_cam_pan_tests.rs"]
+mod pan_tests;
