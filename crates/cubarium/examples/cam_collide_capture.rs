@@ -97,7 +97,10 @@ impl Tops {
                 for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
                     let lo = self.at(x - 14 * dx, z - 14 * dz);
                     let flat = (2..=14).all(|k| (self.at(x - k * dx, z - k * dz) - lo).abs() <= 2);
-                    if flat && hi - lo > drop && hi - lo <= 40 {
+                    // A body of rock, not a spire or an overhang: solid at the eye's height (9 over
+                    // the low ground) for 24 voxels in from the face.
+                    let body = (0..24).all(|k| self.solid([(x + k * dx) as f32 + 0.5, (lo + 9) as f32 + 0.5, (z + k * dz) as f32 + 0.5]));
+                    if flat && body && hi - lo > drop && hi - lo <= 40 {
                         drop = hi - lo;
                         best = ((x, z), (dx, dz), hi, lo);
                     }
