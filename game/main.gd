@@ -215,6 +215,9 @@ func _ready() -> void:
 		world_view.set_fine_detail(settings.get_value("view", "fine_detail", "normal"))
 	if settings.has_section_key("view", "fine_animal_draw"):
 		world_view.set_fine_animal_draw(settings.get_value("view", "fine_animal_draw", "skin"))
+	# CAM: the free camera is a live world's camera unless the viewer chose Fixed Camera.
+	if world_view.has_method("set_camera_locked"):
+		world_view.set_camera_locked(current_fixed_camera())
 	# FX-SETTING: the Settings tab's particle level, once a viewer has picked one, over the
 	# config's [particles]; never picked, the config's stand.
 	if settings.has_section_key("view", "particles") and world_view.has_method("set_particle_level"):
@@ -395,6 +398,7 @@ func _build_ui() -> void:
 	settings_page.fine_detail_changed.connect(_on_fine_detail_changed)
 	settings_page.sun_shadows_changed.connect(_on_sun_shadows_changed)
 	settings_page.fine_draw_changed.connect(_on_fine_draw_changed)
+	settings_page.fixed_camera_changed.connect(_on_fixed_camera_changed)
 
 	dialog = Dialog.instantiate()
 	dialog.shell = self
@@ -1109,6 +1113,19 @@ func _on_sun_shadows_changed(choice: String) -> void:
 	world_view.set_sun_shadows(choice)
 	settings.set_value("view", "sun_shadows", choice)
 	settings.save(settings_path)
+
+
+## CAM: Fixed Camera (the locked orthographic view, for ambient mode): the viewer's stored
+## choice, off when never made (the free camera is the live world's default).
+func current_fixed_camera() -> bool:
+	return bool(settings.get_value("view", "fixed_camera", false))
+
+
+func _on_fixed_camera_changed(on: bool) -> void:
+	settings.set_value("view", "fixed_camera", on)
+	settings.save(settings_path)
+	if world_view.has_method("set_camera_locked"):
+		world_view.set_camera_locked(on)
 
 
 ## Animal style ("skin" or "live": how rigged fine animals draw): a stored viewer preference,

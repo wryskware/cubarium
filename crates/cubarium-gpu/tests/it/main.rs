@@ -14,3 +14,5 @@ mod rb3_mesh_cpu;
 
 mod rtx3070_eval;
 mod rtx3070_indep;
+
+mod camera_drag_independent;

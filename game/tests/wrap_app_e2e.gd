@@ -214,9 +214,9 @@ func run() -> void:
 	# seams.
 	main.session.pause()
 	var r = view.renderer
-	# APP-LOCKED-ORTHO: the app opens locked; these picks steer the free camera, as before.
+	# CAM: the app opens in the free camera (Settings' Fixed Camera off); these picks steer it.
 	if view.has_method("set_camera_locked"):
-		check(bool(r.free_camera().get("locked", false)), "it opened in the locked view")
+		check(not bool(r.free_camera().get("locked", true)), "it opened in the free camera")
 		view.set_camera_locked(false)
 		await frames(5)
 	r.free_orbit(0.0, 90.0)

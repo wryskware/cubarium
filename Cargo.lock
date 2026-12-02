@@ -964,6 +964,7 @@ name = "cubarium-session"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "ciborium",
  "clap",
  "cubarium-observatory",
  "cubarium-search",

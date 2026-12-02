@@ -2,10 +2,12 @@ extends SceneTree
 ## APP-LOCKED-ORTHO: the world view's locked camera keys, against a stub renderer of a world
 ## drawn through the render core only (`free_only`), headless:
 ##   godot --headless --path game --script res://tests/locked_view_test.gd
-## Locked (the default): Q/E press snap one side each (not per held frame, not on a key
-## repeat), T toggles straight down, orbit drags and held Q/E never orbit, pans and the wheel
-## still reach the camera; V frees it (held Q/E and drags orbit again), V locks it again; the
-## fixed view is never asked for.
+## Free by default (CAM, Wrysk 2026-12-01: "orbit / free camera should always be the world
+## default. make the toggle in settings and not a keybind"); Settings' Fixed Camera locks it
+## (`set_camera_locked`, the shell's call). Locked: Q/E press snap one side each (not per held
+## frame, not on a key repeat), T toggles straight down, orbit drags and held Q/E never orbit,
+## pans and the wheel still reach the camera; Fixed Camera off frees it (held Q/E and drags
+## orbit again), on locks it again; V does neither; the fixed view is never asked for.
 
 const View := preload("res://world/world_view.gd")
 var failures := 0
@@ -127,7 +129,12 @@ func run() -> void:
 	view.baseline_size = Vector2i(800, 600)
 	view._mouse = Vector2(-1, -1)
 	view.set_free_camera(true)
-	check(r.free and r.locked_asked == [true], "the free camera is asked locked by default (%s)" % [r.locked_asked])
+	check(r.free and r.locked_asked == [false], "the free camera is asked free by default (%s)" % [r.locked_asked])
+	check(not view.locked_view(), "the view says it is free")
+	press_key(view, KEY_V)
+	check(r.locked_asked == [false] and not view.locked_view(), "V does not lock it (%s)" % [r.locked_asked])
+	view.set_camera_locked(true)
+	check(r.locked_asked == [false, true], "Fixed Camera asks it locked (%s)" % [r.locked_asked])
 	check(view.locked_view(), "the view says it is locked")
 
 	# --- Q/E snap one side per press ---
@@ -165,10 +172,12 @@ func run() -> void:
 	view._gui_input(wheel)
 	check(r.zoom < 1.0, "the wheel zooms in while locked (%.3f)" % r.zoom)
 
-	# --- V frees the camera where it looks, and locks it again ---
+	# --- V does nothing; Fixed Camera off frees the camera where it looks, on locks it again ---
 	press_key(view, KEY_V)
-	check(r.locked_asked == [true, false] and not view.locked_view() and view.free_camera,
-		"V frees the camera, the core still drawing (%s)" % [r.locked_asked])
+	check(r.locked_asked == [false, true] and view.locked_view(), "V does not free it (%s)" % [r.locked_asked])
+	view.set_camera_locked(false)
+	check(r.locked_asked == [false, true, false] and not view.locked_view() and view.free_camera,
+		"Fixed Camera off frees the camera, the core still drawing (%s)" % [r.locked_asked])
 	hold([KEY_E], true)
 	view._input_pan(0.1)
 	hold([KEY_E], false)
@@ -180,8 +189,8 @@ func run() -> void:
 	r.orbit = Vector2.ZERO
 	drag(view, MOUSE_BUTTON_RIGHT, [Vector2(30, 0)])
 	check(r.orbit.x != 0.0, "free, a right drag orbits (%s)" % [r.orbit])
-	press_key(view, KEY_V)
-	check(r.locked_asked == [true, false, true] and view.locked_view(), "V locks it again (%s)" % [r.locked_asked])
+	view.set_camera_locked(true)
+	check(r.locked_asked == [false, true, false, true] and view.locked_view(), "Fixed Camera locks it again (%s)" % [r.locked_asked])
 
 	# --- the fixed view is never asked for, nor today's camera sent ---
 	view.set_free_camera(false)

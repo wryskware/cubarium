@@ -1,6 +1,7 @@
 extends SceneTree
 ## APP-LOCKED-ORTHO end to end (the app shell, its real session and renderer; never a window
-## on the screen): a live world opens in the render core, locked orthographic, and steers.
+## on the screen): with Settings' Fixed Camera on (CAM: the free camera is the world default),
+## a live world opens in the render core, locked orthographic, and steers.
 ##
 ##   CUBARIUM_GODOT_GPU=1 scripts/hidden.sh scripts/run-game.sh --resolution 1920x1080 \
 ##       --script res://tests/locked_ortho_shots.gd -- --out DIR --saves DIR --cfg FILE \
@@ -10,7 +11,7 @@ extends SceneTree
 ## w512 torus from the picker and saves it as NAME), times its first render-core frame, then
 ## takes stills of the locked orientations (a torus's sides 0–3 by E; with `--ring`, a ring's
 ## two long sides 0 and 2, APP-LOCKED-ORTHO-2; top by T), one after a pan
-## (D held) and one after a wheel zoom, then V (free) and a pan. Each step checks the camera
+## (D held) and one after a wheel zoom, then Fixed Camera off (free) and a pan. Each step checks the camera
 ## asked moved as asked and the picture changed (the FREE-STUCK bug: a free camera that never
 ## moved). `--mp4` keeps every frame of one E snap in memory, written as DIR/snap/*.png for
 ## ffmpeg. `--timing S` instead sits locked for S seconds with a snap every few seconds (the
@@ -168,6 +169,8 @@ func run() -> void:
 	root.add_child(main)
 	await frames(3)
 	view = main.world_view
+	# CAM: the locked view is Settings' Fixed Camera, ticked as a viewer would.
+	main.settings_page.choose_fixed_camera(true)
 	if await open():
 		await until(func(): return view.lighting_ready and view.frames_shown > 30, 120.0)
 		main.session.pause()
@@ -249,11 +252,11 @@ func shots() -> void:
 	check(float(c.get("drawn_zoom", 0.0)) < float(before.get("drawn_zoom", 0.0)) * 0.9 and picture_hash() != h,
 		"the wheel zooms the drawn locked view in (%.1f -> %.1f)" % [float(before.get("drawn_zoom", 0.0)), float(c.get("drawn_zoom", 0.0))])
 	await still("locked-zoom")
-	# V: free, where it looks; then a pan.
-	await tap(KEY_V)
+	# Fixed Camera off: free, where it looks; then a pan.
+	main.settings_page.choose_fixed_camera(false)
 	await settle()
 	c = cam()
-	check(not bool(c.get("locked", true)) and bool(c.get("perspective", false)) and view.free_camera, "V frees the camera, in perspective (%s)" % c)
+	check(not bool(c.get("locked", true)) and bool(c.get("perspective", false)) and view.free_camera, "Fixed Camera off frees the camera, in perspective (%s)" % c)
 	before = c
 	h = picture_hash()
 	key(KEY_D, true)
@@ -270,10 +273,10 @@ func shots() -> void:
 	check(absf(float(cam().get("drawn_yaw", 0.0)) - float(c.get("drawn_yaw", 0.0))) > 1.0, "held E turns the drawn free camera")
 	state("FREE")
 	await still("free-pan")
-	await tap(KEY_V)
+	main.settings_page.choose_fixed_camera(true)
 	await settle()
 	c = cam()
-	check(bool(c.get("locked", false)) and int(c.get("yaw", -1)) % 90 == 0, "V locks it again on a side (%s)" % c)
+	check(bool(c.get("locked", false)) and int(c.get("yaw", -1)) % 90 == 0, "Fixed Camera locks it again on a side (%s)" % c)
 
 
 ## Every frame of one E snap (side 0 -> the next), kept in memory then written for the MP4.

@@ -1052,6 +1052,53 @@ mod tests {
         assert_eq!(back.config(), &config);
     }
 
+    #[test]
+    fn care_and_meat_saved_defaults_follow_the_registry() {
+        use crate::{Food, Founder};
+
+        let fauna = layer(Vec::new(), 0);
+        let carrion = Food::Carrion.index();
+        let larva = Food::Larva.index();
+        let yields = [
+            (Founder::Blind, carrion, 0.5),
+            (Founder::Colony, carrion, 0.5),
+            (Founder::Seedporter, carrion, 0.5),
+            (Founder::Seedporter, larva, 0.5),
+        ];
+        for (wound_rate, provision_rate, veilhound_yield) in [
+            (0.00045544584368506117, 0.01, 0.5),
+            (0.5 / 1800.0, 1.6e-4, 0.6),
+        ] {
+            let mut saved = FaunaConfig::default();
+            saved.predation.wound_heal_per_s = wound_rate;
+            saved.predation.heal_cost = 1.0;
+            saved.founders[Founder::Seedporter.index()].nursing.nurse_rate_per_s = 2e-4;
+            let veilhound = &mut saved.founders[Founder::Chorister.index()];
+            veilhound.pack.as_mut().unwrap().provision_rate_per_s = provision_rate;
+            veilhound.gut.mass_exponent = 0.75;
+            veilhound.yield_by_food[carrion] = veilhound_yield;
+            veilhound.yield_by_food[Food::Litter.index()] = 0.6;
+            for (founder, food, old) in yields {
+                saved.founders[founder.index()].yield_by_food[food] = old;
+            }
+
+            let bytes = with_doc(&fauna, cubarium_voxel::savedoc::to_doc(&saved));
+            let loaded = decode(&bytes).expect("old fauna document");
+            let cfg = loaded.config();
+            let veilhound = cfg.founder(Founder::Chorister);
+            assert_eq!(cfg.predation.wound_heal_per_s, 0.5 / 10_800.0);
+            assert_eq!(cfg.predation.heal_cost, 0.072);
+            assert_eq!(cfg.founder(Founder::Seedporter).nursing.nurse_rate_per_s, 2.2e-5);
+            assert_eq!(veilhound.pack.as_ref().unwrap().provision_rate_per_s, 8.8e-5);
+            assert_eq!(veilhound.gut.mass_exponent, 0.5);
+            assert_eq!(veilhound.yield_by_food[carrion], 0.81);
+            assert_eq!(veilhound.yield_by_food[Food::Litter.index()], 0.6);
+            for (founder, food, _) in yields {
+                assert_eq!(cfg.founder(founder).yield_by_food[food], 0.8, "{}", founder.name());
+            }
+        }
+    }
+
     /// **A save written before a knob existed takes the knob's default** — every knob of the
     /// default config one at a time (`savedoc::knobs_a_save_cannot_lack`), and through the whole
     /// envelope: a top-level knob, a teacher knob, and a knob of a lineage's `Some` table whose
