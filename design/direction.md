@@ -685,6 +685,19 @@ ambient piece stays a mode.
   always be the world default. make the toggle in settings and not a keybind, and call it something like "Fixed
   Camera" and maybe a note its like "for ambient mode"." Settings checkbox words, same day ("your copy sounds
   fine"): "Lock the view", "Show the zoom scope", "Use fine models".
+  2026-12-02, offered three follow-ups the camera work left unbuilt (1 the forward key as fast on
+  screen as the sideways ones; 2 the camera's focus kept on the ground so the wheel zooms toward what
+  is seen; 3 a closer opening view on a wrapping world, which today shows the world twice): "yah do 2
+  and 3 and ill get back to you on 1". 2 and 3 are to be built; 1 is undecided.
+  Later the same day, after playing the merged camera: "movement key panning does not need
+  adjustment" (so 1 is not built), and: "its possible to move the camera into mountains or mesas;
+  theres no ground collision. (or with water although im fine with that)"; "its somewhat
+  inconsistent. like you can mess around with orbiting and get the camera lower to the ground but
+  just plain zooming doesnt do that. its like hard to understand sometimes what your anchor is and
+  where "you" are."; "left/right orbiting is inverted and confusing." So: the camera should not pass
+  into solid ground (water is fine); zoom and orbit should agree about how near the ground the camera
+  can get, and what the camera is anchored to should be easy to read (how is open); the orbit drag's
+  left-right direction is flipped (done, be8e87b1b).
 - **Weather and season readout, earned by the colony** (2026-12-01, a leaning, nothing built): "we should probably
   show what season it is in the UI although maybe we dont actually until the colonists have built a weather
   beacon.. we could have it start out by showing like obvious feelz data like "warm" "cold" "downpour" "drizzle"
