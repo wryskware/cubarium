@@ -81,6 +81,14 @@ struct Args {
     no_hook: bool,
     #[arg(long)]
     no_fine: bool,
+    /// The Settings page's fine detail (`normal` or `fine`, `WorldRenderer.set_fine_detail`);
+    /// unset keeps the renderer's own.
+    #[arg(long)]
+    fine_detail: Option<String>,
+    /// The Settings page's particle level (`off`, `low`, `medium`, `high`,
+    /// `WorldRenderer.set_particle_level`); unset keeps the config's `[particles]`.
+    #[arg(long)]
+    particles: Option<String>,
     #[arg(long)]
     pin: Vec<String>,
     /// With `--no-hook`: a hook of this harness's own that only holds what the renderer's
@@ -332,6 +340,12 @@ fn main() -> Result<()> {
         if !args.no_fine {
             host.set_fine_enabled(true);
         }
+        if let Some(name) = &args.fine_detail {
+            host.set_fine_detail(cubarium::voxel::FineDetail::from_name(name).context("--fine-detail takes normal or fine")?);
+        }
+        if let Some(name) = &args.particles {
+            host.set_particle_level(cubarium::voxel::effects::ParticleLevel::parse(name).context("--particles takes off, low, medium or high")?);
+        }
         session.set_hook(Some(host.hook()));
         Some(host)
     };
@@ -405,7 +419,7 @@ fn main() -> Result<()> {
     stages.insert("outside_stages".into(), json!(tick_wall_ms - sum));
     let out = json!({
         "save": args.save, "size": [size.0, size.1], "weather": args.weather, "downpour_at": args.downpour_at, "flood_at": args.flood_at, "orbit": args.orbit, "hook": !args.no_hook, "hold": args.hold,
-        "fine": !args.no_fine, "available_parallelism": avail, "threads_asked": args.threads, "reserve": args.reserve,
+        "fine": !args.no_fine, "fine_detail": host.as_ref().map(|h| h.fine_detail().name()), "particles": host.as_ref().map(|h| h.particle_level().name()), "available_parallelism": avail, "threads_asked": args.threads, "reserve": args.reserve,
         "pin": args.pin, "pinned_threads": [pinned, pinned2],
         "wall_start": wall_start, "wall_end": wall_end, "seconds": wall, "tick_start": st0.tick, "tick_end": st1.tick,
         "ticks_s": ticks as f64 / wall, "tick_wall_ms": tick_wall_ms, "loop_ms_per_tick": stages,

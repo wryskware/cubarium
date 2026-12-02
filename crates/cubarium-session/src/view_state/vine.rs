@@ -353,6 +353,19 @@ pub fn cells(draws: &[FaceDraw], world: &WorldConfig, root: impl Fn(VineId) -> O
     out
 }
 
+/// The air voxel a covered face fronts in either vine representation.
+pub fn front_cell(f: Face, world: &WorldConfig) -> Option<(u32, u32, u32)> {
+    let (ox, oy, oz) = f.dir.offset();
+    let y = i64::from(f.y) + oy;
+    // The air cell in front: across the seam on a torus, none past a ring's walls.
+    let z = world.wrap().z(i64::from(f.z) + oz)?;
+    if y < 0 || y >= i64::from(world.height) {
+        return None;
+    }
+    let x = (i64::from(f.x) + ox).rem_euclid(i64::from(world.width)) as u32;
+    Some((x, y as u32, z))
+}
+
 /// Resolve one covered face using the same rule as the legacy air-cell presenter.
 /// The feed retains every face, including faces sharing an air cell.
 pub fn face_cell(
@@ -363,17 +376,10 @@ pub fn face_cell(
 ) -> Option<VineCell> {
     let kind = CellKind::of(d.face.dir);
     let f = d.face;
-    let (ox, oy, oz) = f.dir.offset();
-    let y = i64::from(f.y) + oy;
-    // The air cell in front: across the seam on a torus, none past a ring's walls.
-    let z = world.wrap().z(i64::from(f.z) + oz)?;
-    if y < 0 || y >= i64::from(world.height) {
-        return None;
-    }
-    let x = (i64::from(f.x) + ox).rem_euclid(i64::from(world.width)) as u32;
+    let (x, y, z) = front_cell(f, world)?;
     let cell = VineCell {
         x,
-        y: y as u32,
+        y,
         z,
         kind,
         rooted: d.rooted,

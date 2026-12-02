@@ -10,7 +10,7 @@
 //!   ([`ModelSig`]): the stand's raw stocks move every tick, its drawn cells rarely;
 //! - a stand without one ([`parts_of`]): every rebuild, since its colours follow its fill;
 //! - a ground mark: its presence and, for a seed or film mark, its species or level;
-//! - the vine: a key over what [`vine::cells`] reads of each covered face.
+//! - the vine: the face address, density and accent of each cover slot.
 //!
 //! A cell's part is the claim the full rebuild would leave there: the highest rank, and of
 //! equal ranks the one placed last — claimants in the full rebuild's order (stands by
@@ -54,7 +54,6 @@ const LITTER: u64 = 2;
 const FILM: u64 = 3;
 const CARRION: u64 = 4;
 const SEEDS: u64 = 5;
-const VINES: u64 = 6;
 
 /// A site's order within its pass: `Site`'s own order, `(x, y, z)`.
 fn site_key(site: Site) -> u64 {
@@ -65,7 +64,6 @@ fn site_key(site: Site) -> u64 {
 enum Kind {
     Stand,
     Mark,
-    Vines,
 }
 
 /// The band of a fraction within which a model keeps the same cells: `lo < f ≤ hi`, for
@@ -224,8 +222,7 @@ pub(crate) struct Inc {
     free: Vec<u32>,
     by_stand: FxHashMap<u64, u32>,
     marks: FxHashMap<(u64, Site), u32>,
-    vines: Option<u32>,
-    vine_key: Option<u64>,
+    vines: VineStamps,
     /// Per grid cell with any claim: `(claimant, claim index)`.
     cell_claims: FxHashMap<u32, Vec<(u32, u32)>>,
     pub(crate) style_ids: FxHashMap<StyleId, u16>,
@@ -282,6 +279,11 @@ pub(crate) struct Inc {
 }
 
 impl Inc {
+    /// Vine restamps, vine cells stamped, and distinct cells resolved in the last rebuild.
+    pub(super) fn stamp_counts(&self) -> (usize, usize, usize) {
+        (usize::from(self.vines.restamped), self.vines.restamped_cells, self.changed.len())
+    }
+
     /// The rebuild's sequence number (one more each rebuild; it starts again with the state).
     pub(crate) fn seq(&self) -> u64 {
         self.seen
@@ -447,6 +449,9 @@ fn reaches(lib: &ModelLibrary) -> Vec<Option<Reach>> {
 /// One change-only rebuild.
 pub(super) fn rebuild(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>, lib: Option<&ModelLibrary>, sites: Option<&[Site]>) {
     let mut inc = s.inc.take().expect("an incremental rebuild");
+    if inc.vines.topology.is_some_and(|t| t != view.config.topology) {
+        inc.reset = true;
+    }
     inc.dirty.clear();
     inc.changed.clear();
     // A rebuild from nothing restamps everything anyway.
@@ -476,11 +481,6 @@ pub(super) fn rebuild(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>
     }
     inc.seen += 1;
     inc.restyled = false;
-    if touch.is_some() {
-        // The vine's claims hold only the cells it placed, not those the terrain refused
-        // it: it restamps (and keeps its claims where nothing moved).
-        inc.vine_key = None;
-    }
     let turn = s.turn;
     if s.marks_only {
         forget_stands(&mut inc);
@@ -502,7 +502,7 @@ pub(super) fn rebuild(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>
     s.inc.as_mut().unwrap().ground_tick = flora.tick;
     lap!("marks");
     if s.vine_cells {
-        vines(s, view, flora);
+        vines(s, view, flora, touch.as_ref());
     }
     lap!("vines");
     resolve(s);
@@ -1191,37 +1191,143 @@ pub(crate) fn vine_key(draws: impl Iterator<Item = FaceDraw>, root: impl Fn(u64)
     sum ^ n.rotate_left(32)
 }
 
-fn vines(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>) {
-    let key = match &s.cover_override {
-        Some(d) => vine_key(d.iter().copied(), |id| flora.cover.vine(id).map(|v| v.root)),
-        None => vine_key(flora.cover.face_draws(), |id| flora.cover.vine(id).map(|v| v.root)),
-    };
-    if inc(s).vine_key == Some(key) {
-        return;
-    }
-    inc(s).restyled = false;
-    let claims = collect(s, |s| s.place_vines(view, flora));
-    let i = inc(s);
-    i.vine_key = Some(key);
-    let force = i.restyled;
-    let slot = match i.vines {
-        Some(slot) => slot,
-        None => {
-            let slot = claimant(i, Kind::Vines, VINES << 48);
-            i.vines = Some(slot);
-            slot
+/// The only face inputs a plain crown uses. Root arches, exits and neighbour masks are tiles.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PlainFace {
+    face: cubarium_voxel_flora::Face,
+    density: vine::Density,
+    accent: vine::Accent,
+}
+
+type VinePos = (u32, u32, u32);
+
+#[derive(Default)]
+struct VineVoxel {
+    /// Cover slots facing this voxel, including a losing face that may become visible.
+    slots: Vec<usize>,
+    /// The winning face's plain-cell inputs, even if terrain currently clips its stamp.
+    look: Option<(vine::Density, vine::Accent)>,
+    /// The vine claimant's single lowest-priority part here, absent inside solid terrain.
+    claim: Option<Part>,
+}
+
+#[derive(Default)]
+struct VineStamps {
+    faces: Vec<PlainFace>,
+    cells: FxHashMap<VinePos, VineVoxel>,
+    topology: Option<cubarium_voxel::Topology>,
+    restamped: bool,
+    restamped_cells: usize,
+}
+
+impl VineStamps {
+    /// The spread-step change list omits some owner transfers, and a posted version can
+    /// skip steps. Compare storage slots exactly, without hashing or stamping unchanged faces.
+    fn compare(&mut self, draws: impl Iterator<Item = PlainFace>, view: &VoxelView<'_>, moved: &mut Vec<VinePos>) {
+        let mut n = 0;
+        for (slot, draw) in draws.enumerate() {
+            n = slot + 1;
+            let old = self.faces.get(slot).copied();
+            if old == Some(draw) { continue; }
+            if let Some(old) = old {
+                if old.face != draw.face {
+                    self.remove_face(slot, old, view, moved);
+                }
+                self.faces[slot] = draw;
+            } else {
+                self.faces.push(draw);
+            }
+            if let Some(pos) = vine::front_cell(draw.face, view.config) {
+                if old.is_none_or(|old| old.face != draw.face) {
+                    self.cells.entry(pos).or_default().slots.push(slot);
+                }
+                moved.push(pos);
+            }
         }
-    };
-    set_claims(i, slot, claims, force);
+        while self.faces.len() > n {
+            let old = self.faces.pop().unwrap();
+            self.remove_face(self.faces.len(), old, view, moved);
+        }
+    }
+
+    fn remove_face(&mut self, slot: usize, old: PlainFace, view: &VoxelView<'_>, moved: &mut Vec<VinePos>) {
+        if let Some(pos) = vine::front_cell(old.face, view.config) {
+            self.cells.get_mut(&pos).unwrap().slots.retain(|&s| s != slot);
+            moved.push(pos);
+        }
+    }
+}
+
+fn vines(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>, touch: Option<&Touch>) {
+    use crate::sink::gpu::pack_timer::enabled;
+    let mut vines = std::mem::take(&mut inc(s).vines);
+    vines.topology = Some(view.config.topology);
+    let scan = enabled().then(std::time::Instant::now);
+    let mut moved = Vec::new();
+    if let Some(draws) = &s.cover_override {
+        vines.compare(draws.iter().map(|d| PlainFace {
+            face: d.face, density: vine::density(d.leafiness, d.dormant), accent: vine::accent(d.spur),
+        }), view, &mut moved);
+    } else {
+        let dormant: FxHashSet<_> = flora.cover.vines().iter().filter(|v| v.dormant).map(|v| v.id).collect();
+        vines.compare(flora.cover.iter().map(|d| PlainFace {
+            face: d.face, density: vine::density(d.leafiness, dormant.contains(&d.owner)), accent: vine::accent(d.spur),
+        }), view, &mut moved);
+    }
+    if let Some(start) = scan {
+        crate::sink::gpu::pack_timer::tally("vine face scan", start.elapsed().as_secs_f64() * 1e3);
+    }
+    if let Some(touch) = touch {
+        moved.extend(touch.cells.iter().filter(|pos| vines.cells.contains_key(pos)).copied());
+    }
+    // The whole stamp creates styles in (z,y,x) order. Keep it even for styles first
+    // encountered under solid terrain. For equal face kinds the first draw wins.
+    moved.sort_unstable_by_key(|&(x, y, z)| (z, y, x));
+    moved.dedup();
+    let mut styles = [None; 12];
+    let mut restamped = 0;
+    let mut changed = 0;
+    inc(s).restyled = false;
+    for pos @ (x, y, z) in moved {
+        let voxel = vines.cells.get_mut(&pos).unwrap();
+        let winner = voxel.slots.iter().copied()
+            .min_by_key(|&i| (vine::CellKind::of(vines.faces[i].face.dir), i));
+        let look = winner.map(|i| (vines.faces[i].density, vines.faces[i].accent));
+        let visible = look.is_some() && !view.material_at(i64::from(x), y, z).is_solid();
+        if look != voxel.look || visible != voxel.claim.is_some() {
+            let part = look.and_then(|(density, accent)| s.vine_part(density, accent, &mut styles))
+                .filter(|_| visible);
+            voxel.look = look;
+            if voxel.claim != part {
+                voxel.claim = part;
+                let cell = s.index(i64::from(x), y, z) as u32;
+                inc(s).changed.push(cell);
+                restamped += usize::from(part.is_some());
+                changed += 1;
+            }
+        }
+        if winner.is_none() {
+            vines.cells.remove(&pos);
+        }
+    }
+    // A kept style that changed colour also dirties the cells that retained its index.
+    if inc(s).restyled {
+        for (&(x, y, z), voxel) in &vines.cells {
+            if voxel.claim.is_some() {
+                let cell = s.index(i64::from(x), y, z) as u32;
+                inc(s).changed.push(cell);
+            }
+        }
+    }
+    vines.restamped = changed != 0 || inc(s).restyled;
+    vines.restamped_cells = restamped;
+    inc(s).vines = vines;
 }
 
 /// Resolve every cell some claim moved on: its part, owner and place in `stamped`.
 fn resolve(s: &mut Stands) {
     let mut inc = s.inc.take().expect("an incremental rebuild");
-    let rank = |kind: Kind, p: Part| -> u8 {
-        if kind == Kind::Vines {
-            return 1;
-        }
+    let rank = |p: Part| -> u8 {
         match p {
             Part::None => 0,
             Part::Litter(_) | Part::Carrion(_) | Part::Film(_) => 2,
@@ -1240,7 +1346,7 @@ fn resolve(s: &mut Stands) {
             for &(slot, k) in list {
                 let c = &inc.claimants[slot as usize];
                 let part = c.claims[k as usize].1;
-                let r = rank(c.kind, part);
+                let r = rank(part);
                 if r == 0 {
                     continue;
                 }
@@ -1252,7 +1358,10 @@ fn resolve(s: &mut Stands) {
             }
         }
         let i = cell as usize;
-        let (part, owner) = best.map_or((Part::None, 0), |(_, p, o)| (p, o));
+        let (part, owner) = best.map_or_else(|| {
+            let vine = inc.vines.cells.get(&s.xyz(cell)).and_then(|v| v.claim);
+            (vine.unwrap_or(Part::None), 0)
+        }, |(_, p, o)| (p, o));
         s.grid.set(i, part);
         if !s.owner.is_empty() {
             s.owner.set(i, owner);
@@ -1274,6 +1383,15 @@ fn resolve(s: &mut Stands) {
     }
     inc.dirty.extend_from_slice(&changed);
     inc.changed = changed;
+    if crate::sink::gpu::pack_timer::enabled() {
+        use crate::sink::gpu::pack_timer::tally;
+        let (restamps, stamped, resolved) = inc.stamp_counts();
+        if s.vine_cells {
+            tally("#vine restamps", restamps as f64);
+            tally("#vine cells", stamped as f64);
+        }
+        tally("#resolved cells", resolved as f64);
+    }
     s.inc = Some(inc);
 }
 
@@ -1282,6 +1400,11 @@ impl cubarium_voxel::memory::HeapBytes for Inc {
     fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, path: &str) {
         use cubarium_voxel::memory::child;
         r.vec(&child(path, "claimants"), &self.claimants);
+        r.vec(&child(path, "vine_faces"), &self.vines.faces);
+        crate::memory::map(r, &child(path, "vine_cells.payload_lower_bound"), &self.vines.cells);
+        for voxel in self.vines.cells.values() {
+            r.vec(&child(path, "vine_cells.slots"), &voxel.slots);
+        }
         r.vec(&child(path, "free"), &self.free);
         r.vec(&child(path, "k_of_slot"), &self.k_of_slot);
         r.vec(&child(path, "changed"), &self.changed);
@@ -1342,3 +1465,7 @@ mod film_tests;
 #[cfg(test)]
 #[path = "stand_marks_indep_tests.rs"]
 mod marks_indep;
+
+#[cfg(test)]
+#[path = "stand_vine_tests.rs"]
+mod vine_tests;
