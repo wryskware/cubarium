@@ -135,8 +135,10 @@ fn main() -> Result<()> {
     // Low over the flat ground 30 voxels before the face, looking at it, the eye 9 up.
     let start_focus = [(cx - 30 * dir.0) as f32 + 0.5, lo as f32, (cz - 30 * dir.1) as f32 + 0.5];
     let pan_start = CoreCamera::perspective(start_focus, yaw, 15.0, free_cam::FOV_Y_DEG, 9.0 / 15f32.to_radians().sin());
-    // Panned 40 on: the asked eye ends 6 voxels inside the cliff, under its top.
-    let pan_to = [start_focus[0] + 40.0 * dir.0 as f32, start_focus[1], start_focus[2] + 40.0 * dir.1 as f32];
+    // Panned on until the asked eye (9 / tan 15 degrees behind the focus) ends 6 voxels inside
+    // the cliff, under its top: the 30 to the face, the eye's distance back, and 6 more.
+    let pan_len = 30.0 + 9.0 / 15f32.to_radians().tan() + 6.0;
+    let pan_to = [start_focus[0] + pan_len * dir.0 as f32, start_focus[1], start_focus[2] + pan_len * dir.1 as f32];
 
     if want("time") {
         time(&args, &world, &tops, pan_start, pan_to)?;
@@ -158,7 +160,7 @@ fn main() -> Result<()> {
             live.host.free_set_collide(collide);
             live.host.free_place(pan_start);
             settle(&mut live)?;
-            // The focus moved at its level, as the movement keys move it, 40 voxels over 2 s.
+            // The focus moved at its level, as the movement keys move it, over 2 s.
             for i in 1..=120 {
                 let t = i as f32 / 120.0;
                 live.host.free_set_focus(std::array::from_fn(|k| start_focus[k] + (pan_to[k] - start_focus[k]) * t));
