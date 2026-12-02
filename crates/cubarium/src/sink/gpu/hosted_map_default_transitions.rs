@@ -11,6 +11,24 @@ fn sun(choice: SunShadows) -> SunPath {
     }
 }
 
+#[test]
+fn config_reaches_the_free_camera_on_creation_and_reentry() {
+    assert_eq!(free_cam::app_look().sun, sun(Map));
+    assert!(free_cam::app_look().shadow_hold_tiles);
+    for (fields, first, other) in [("", Map, Traced), ("sun_shadows = 'traced'", Traced, Map),
+        ("sun_shadows = 'map'", Map, Traced)] {
+        let h = host_configured("sun-config", fields);
+        h.set_free(true);
+        assert_eq!(h.free_look().unwrap().sun, sun(first), "config {fields:?}");
+        assert_eq!(h.sun_shadows(), first);
+        assert!(h.free_look().unwrap().shadow_hold_tiles);
+        h.set_free(false);
+        h.set_sun_shadows(other);
+        h.set_free(true);
+        assert_eq!(h.free_look().unwrap().sun, sun(other));
+    }
+}
+
 fn paused() -> Hosted {
     let h = manual_host("sun-transitions");
     h.set_free(true);
