@@ -1289,6 +1289,10 @@ pub struct FineRig {
     pub dir: std::path::PathBuf,
     /// Fine voxels a world voxel along an edge at the finest level (a power of two).
     pub per_world: u32,
+    /// SHREDDER-SIZE: the rig drawn this many times its own size about its origin (its mesh,
+    /// its bones' reach, its clips' moves and its walk's ground speed alike), so its fine body
+    /// is the size its coarse model draws at every level of detail.
+    pub scale: f64,
     /// Levels in the chain, finest first, each half the last (at most one a halving of
     /// `per_world`, down to the world voxel).
     pub levels: u32,
@@ -1310,6 +1314,12 @@ pub struct FineRig {
     /// Bounds on that rate while walking, in clip-seconds a second (1: the clip as authored).
     pub walk_rate_min: f64,
     pub walk_rate_max: f64,
+    /// SIZE-TRUE (Wrysk 2026-11-30: "lets keep the display representative of the actual
+    /// simulation"): each level of the chain draws the body's extent rounded to the nearest
+    /// whole voxels of that level, so the world-voxel level is the sim's size. False: the ball
+    /// rule alone, which rounds each extent up by up to a voxel each end (the look before,
+    /// kept for comparisons and a later readjustment).
+    pub true_size: bool,
 }
 
 impl Default for FineRig {
@@ -1317,6 +1327,7 @@ impl Default for FineRig {
         FineRig {
             dir: std::path::PathBuf::new(),
             per_world: 32,
+            scale: 1.0,
             levels: 6,
             offset: [0.0; 3],
             walk_clip: "walk".into(),
@@ -1326,6 +1337,7 @@ impl Default for FineRig {
             walk_rate: 1.0,
             walk_rate_min: 0.0,
             walk_rate_max: 1.0e3,
+            true_size: true,
         }
     }
 }
@@ -1336,24 +1348,30 @@ impl FineRig {
         FineRig { dir: "art/gen/runs/frondgrazer-rig-2026-10-24/rig".into(), ..FineRig::default() }
     }
 
-    /// The littershredder's entry (SHREDDER-RIG, seed A; reading A under the plain clip names
-    /// is a placeholder, not a pick). Its rig is centred on the body in x and z; today's adult
-    /// cells span x -2.5..1.5 world voxels round the anchor (z -1.5..1.5), so it sits half a
-    /// voxel back; and 2 mm up: its clips plant each claw 1.5 to 3.1 mm into the ground (the
-    /// cropping clip's first frame), so raised, the claws' lowest points stand at -1 to 0 mm,
-    /// within a fine voxel (1.95 mm). Its rest pose stands on its feeler tips with its feet up: at rest it holds
-    /// the cropping clip's first frame (every foot planted). Its walk clip carries the body
-    /// 0.044 m/s (a 0.5 s cycle) while the sim walks it at 0.27 to 0.37 m/s (SHREDDER-APP,
-    /// 600 s of 48 adults: median 0.32, about 7 times the clip's): matched, the stub legs
-    /// would cycle 14 times a second. They step at 0.28 of the speed ratio instead, held
-    /// within 0.75 and 2 times the clip's own rate: about 4 cycles a second at the sim's walk,
-    /// the feet sliding rather than blurring.
+    /// The littershredder's entry (SHREDDER-RIG: walk B and cropping A, Wrysk's pick).
+    ///
+    /// - **Size** (SIZE-TRUE, Wrysk 2026-11-30: "lets keep the display representative of the
+    ///   actual simulation"): drawn at its own size (scale 1), the sim adult's 0.375 m, 3 world
+    ///   voxels, at every level of its chain, as its coarse model is (cells x -1.5..1.5 round
+    ///   the anchor, `assets/voxel-models/125/littershredder.cvm`). The scale knob stays for a
+    ///   later readjustment.
+    /// - **Offset**: the rig is centred on the body in x (and z, within 1.3 mm), on the coarse
+    ///   model's middle, the anchor. Up 2 mm: its clips plant each claw 1.5 to 3.1 mm into the
+    ///   ground (the cropping clip's first frame), so raised, the claws' lowest points stand at
+    ///   -1 to 0 mm, within a fine voxel (1.95 mm). Its own rest pose stands on its feeler tips
+    ///   with its feet up: at rest it holds the cropping clip's first frame (every foot planted).
+    /// - **Walk rate**: the walk clip carries the body 0.044 m/s (a 0.5 s cycle) while the sim
+    ///   walks it at 0.27 to 0.37 m/s (SHREDDER-APP, 600 s of 48 adults: median 0.32, about 7
+    ///   times the clip's): matched, the stub legs would cycle 14 times a second. They step at
+    ///   0.28 of the speed ratio instead, held within 0.75 and 2 times the clip's own rate:
+    ///   about 4 cycles a second at the sim's walk, the feet sliding rather than blurring.
     pub fn littershredder() -> FineRig {
         FineRig {
             dir: "art/gen/runs/shredder-rig-2026-11-27/rig".into(),
             per_world: 64,
+            scale: 1.0,
             levels: 7,
-            offset: [-0.5, 0.016, 0.0],
+            offset: [0.0, 0.016, 0.0],
             walk_clip: "walk".into(),
             eat_clip: "cropping".into(),
             rest_clip: "cropping".into(),
@@ -1361,6 +1379,7 @@ impl FineRig {
             walk_rate: 0.28,
             walk_rate_min: 0.75,
             walk_rate_max: 2.0,
+            true_size: true,
         }
     }
 }
@@ -1410,11 +1429,13 @@ pub fn fine_render() -> &'static Registry {
         Row::new("render.fine.fine_px", "px at 1080 rows", Range::positive(), "fine detail: fine voxel screen size at each instance anchor, scaled with the frame's height from 1080"),
         Row::new("render.fine.rig_per_world", "voxels a world voxel", Range::at_least(1.0), "old form: the frondgrazer rig's finest voxels along a world voxel's edge (rigs.frondgrazer.per_world)"),
         Row::new("render.fine.rigs.*.per_world", "voxels a world voxel", Range::at_least(1.0), "a species' rig: its finest voxels along a world voxel's edge (a power of two)"),
+        Row::new("render.fine.rigs.*.scale", "x rig size", Range::positive(), "a species' rig: drawn this many times its own size (mesh, bones, clip moves and walk speed), to match its coarse model"),
         Row::new("render.fine.rigs.*.levels", "levels", Range::at_least(1.0), "a species' rig: levels in its chain, each half the last (at most log2(per_world) + 1)"),
         Row::new("render.fine.rigs.*.offset.*", "world voxels", Range::any(), "a species' rig: its origin from the figure's anchor along forward, up and side (the coarse model's middle)"),
         Row::new("render.fine.rigs.*.rest_at_s", "s", Range::nonneg(), "a species' rig: the time into rest_clip held at rest"),
         Row::new("render.fine.rigs.*.walk_rate", "x speed ratio", Range::positive(), "a species' rig: walk clip rate = this x drawn ground speed / the clip's own speed"),
         Row::new("render.fine.rigs.*.walk_rate_min", "x clip rate", Range::nonneg(), "a species' rig: the walk clip's rate while walking is at least this many times its own"),
+        Row::new("render.fine.rigs.*.true_size", "bool", Range::fraction(), "a species' rig: each level of its chain draws the body rounded to the nearest whole voxels (false: rounded up, the look before SIZE-TRUE)"),
         Row::new("render.fine.rigs.*.walk_rate_max", "x clip rate", Range::positive(), "a species' rig: the walk clip's rate while walking is at most this many times its own"),
         Row::new("render.fine.animal_draw", "mode (skin, live)", Range::any(), "how a rigged fine animal is drawn: bending voxels (skin) or the mesh re-voxelised each frame (live)"),
         Row::new("render.fine.clip_fade_s", "s", Range::positive(), "a rigged animal's clip change (rest, walk, graze) cross-fades over this, on the frame clock"),
@@ -1466,10 +1487,12 @@ mod fine_detail_tests {
     #[test]
     fn a_rig_per_species_reads_by_name_and_a_missing_entry_has_none() {
         let rigs = rigs_of(
-            "[rigs.littershredder]\ndir = \"r\"\nper_world = 8\nlevels = 3\noffset = [-1.5, 0.25, 0.5]\nwalk_clip = \"w\"\neat_clip = \"e\"\nrest_clip = \"e\"\nrest_at_s = 0.2\nwalk_rate = 0.4\nwalk_rate_min = 0.6\nwalk_rate_max = 1.7\n[rigs.capgnawer]\ndir = \"\"",
+            "[rigs.littershredder]\ndir = \"r\"\nper_world = 8\nscale = 1.5\nlevels = 3\noffset = [-1.5, 0.25, 0.5]\nwalk_clip = \"w\"\neat_clip = \"e\"\nrest_clip = \"e\"\nrest_at_s = 0.2\nwalk_rate = 0.4\nwalk_rate_min = 0.6\nwalk_rate_max = 1.7\n[rigs.capgnawer]\ndir = \"\"",
         );
         assert_eq!(rigs.keys().collect::<Vec<_>>(), ["littershredder"], "no frondgrazer entry; an empty folder is none");
         let r = &rigs["littershredder"];
+        assert_eq!(r.scale, 1.5);
+        assert_eq!(FineRig::frondgrazer().scale, 1.0, "the frondgrazer draws at its rig's size");
         assert_eq!(
             (r.per_world, r.levels, r.offset, r.walk_clip.as_str(), r.eat_clip.as_str(), r.rest_clip.as_str(), r.rest_at_s, r.walk_rate, r.walk_rate_min, r.walk_rate_max),
             (8, 3, [-1.5, 0.25, 0.5], "w", "e", "e", 0.2, 0.4, 0.6, 1.7)
@@ -1532,13 +1555,20 @@ pub fn torus_zoom() -> &'static Registry {
 
 /// Free-camera shading controls stored under `[light]` in the desktop config.
 ///
-/// Both thresholds are measured in 1080p reference pixels and scaled by `render_height / 1080.0`
-/// so a 4K pixel (half the angle of a 1080p pixel) uses 2× the raw pixel threshold.
+/// The one-light budget uses the actual target pixel. Other budgets and the plant cap
+/// scale from 1080p reference pixels.
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ShadeCapConfig {
-    /// Face-texel span in 1080p pixels under which the extra pass caps shaded texels per pixel (`0` off).
+    /// Terrain cap threshold. One light uses target pixels, other budgets use 1080p pixels.
     pub shade_cap_under_px: f32,
+    /// Terrain light budget. One shares a light across subpixel samples, three restores the legacy cap, zero disables capping.
+    pub shade_cap_texels: u32,
+    /// One light: the texel size in target pixels at and under which a terrain pixel takes one
+    /// light; from it up to one pixel the exact rule and the one light blend.
+    pub one_light_full_px: f32,
+    /// One light: which texel's light a pixel under one light takes ([`OneLightAnchor`]).
+    pub one_light_anchor: OneLightAnchor,
     /// Plant face-texel span in 1080p pixels under which a plant cell shades as one box (`0` off).
     pub shade_cap_plants_under_px: f32,
     /// Share a top-centre direct-sun sample across each posed animal body cube.
@@ -1564,13 +1594,30 @@ pub struct ShadeCapConfig {
     /// IMAGE-AA: a single-frame edge filter over the displayed picture: 0 off, 1 FXAA,
     /// 2 SMAA (luma edges), 3 SMAA (surface edges).
     pub image_aa: u32,
+    /// A dirty cached plant tile keeps its last depths until it is repainted (false: cleared at once).
+    pub shadow_hold_tiles: bool,
 
+}
+
+/// ONE-LIGHT-4 (`[light] one_light_anchor`): where a terrain pixel under one light takes that
+/// light. Which one ships is the owner's look call.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OneLightAnchor {
+    /// The central texel of the pixel's most-covered sun-facing face: one light a face.
+    #[default]
+    Face,
+    /// The texel under the pixel's centre on that face: one light a texel.
+    Texel,
 }
 
 impl Default for ShadeCapConfig {
     fn default() -> Self {
         Self {
             shade_cap_under_px: 1.0,
+            shade_cap_texels: 1,
+            one_light_full_px: 0.8,
+            one_light_anchor: OneLightAnchor::Face,
             shade_cap_plants_under_px: 0.0,
             figure_sun_per_cube: false,
             shadow_growth_steps: 4,
@@ -1591,6 +1638,7 @@ impl Default for ShadeCapConfig {
             taa_cut_distance: 16.0,
             taa_cut_angle: 20.0,
             image_aa: 0,
+            shadow_hold_tiles: true,
 
         }
     }
@@ -1600,8 +1648,14 @@ impl Default for ShadeCapConfig {
 pub fn shade_cap() -> &'static Registry {
     static TABLE: std::sync::OnceLock<Registry> = std::sync::OnceLock::new();
     TABLE.get_or_init(|| Registry::new("light", vec![
-        Row::new("light.shade_cap_under_px", "1080p px", Range::nonneg(),
-            "free camera: face-texel span at 1080p under which the extra pass caps shaded texels per pixel (scaled by render height / 1080; 0 off)"),
+        Row::new("light.shade_cap_texels", "texels", Range::nonneg(),
+            "terrain light budget: 1 shares one light below a target pixel, 3 restores the previous class-aware cap, 0 shades every texel"),
+        Row::new("light.one_light_full_px", "px", Range::fraction(),
+            "one light: the texel size in target pixels at and under which a terrain pixel takes one light; from it up to 1 px the two rules blend (needs shade_cap_texels = 1)"),
+        Row::new("light.one_light_anchor", "mode (face, texel)", Range::any(),
+            "one light: the texel whose light a pixel takes on its most-covered sun-facing face: its central texel (face) or the texel under the pixel's centre (texel)"),
+        Row::new("light.shade_cap_under_px", "px", Range::nonneg(),
+            "terrain cap threshold (0 off): one light uses target pixels up to 1 px; other budgets scale this from 1080p"),
         Row::new("light.shade_cap_plants_under_px", "1080p px", Range::nonneg(),
             "free camera: plant face-texel span at 1080p under which a plant cell shades as one box (scaled by render height / 1080; 0 off)"),
         Row::new("light.shadow_growth_steps", "steps", Range::nonneg(),
@@ -1611,7 +1665,7 @@ pub fn shade_cap() -> &'static Registry {
         Row::new("light.shadow_tile_texels", "texels", Range::nonneg(),
             "cached depth tile width, rounded up to a power of two between 16 and half the map"),
         Row::new("light.shadow_tiles_per_frame", "tiles", Range::nonneg(),
-            "maximum dirty plant depth tiles rasterised per frame in the development cached map"),
+            "per-frame repaint budget for cached plant depths. A returning held tile repaints before it is sampled"),
         Row::new("light.shadow_drift_texels", "map texels", Range::nonneg(),
             "maximum projected displacement at world height before starting the next plant map"),
         Row::new("light.shadow_ground_mask", "species bits", Range::nonneg(),
@@ -1640,6 +1694,8 @@ pub fn shade_cap() -> &'static Registry {
             "View rotation in one frame that discards history"),
         Row::new("light.image_aa", "mode", Range::closed(0., 3.),
             "Development single-frame antialiasing of the displayed picture: 0 off, 1 FXAA, 2 SMAA (luma edges), 3 SMAA (surface edges)"),
+        Row::new("light.shadow_hold_tiles", "bool", Range::fraction(),
+            "true keeps a dirty cached plant tile's last depths until repaint. False clears the tile at once and leaves a hole until repaint"),
         Row::new("light.figure_sun_per_cube", "bool", Range::fraction(),
             "free camera: share one direct-sun sample across each animal body cube"),
     ], Vec::new(), Vec::new()))
@@ -1704,6 +1760,9 @@ mod shade_cap_tests {
         let cfg = ShadeCapConfig {
             shade_cap_under_px: 1.0,
             shade_cap_plants_under_px: 0.5,
+            shade_cap_texels: 3,
+            one_light_full_px: 0.75,
+            one_light_anchor: OneLightAnchor::Texel,
             figure_sun_per_cube: true,
             shadow_growth_steps: 7,
             shadow_index_pages_per_frame: 72,
@@ -1711,6 +1770,7 @@ mod shade_cap_tests {
             shadow_tiles_per_frame: 5,
             shadow_drift_texels: 2.5,
             shadow_ground_mask: 4,
+            shadow_hold_tiles: false,
             ..Default::default()
         };
         let value = to_value(&cfg).unwrap();
@@ -1721,20 +1781,25 @@ mod shade_cap_tests {
         let table = shade_cap();
         table.check(&copy).unwrap();
         let dump = table.dump(&copy).unwrap();
-        // Nine shade and shadow rows, the development resolve's eleven (`light.taa_*`) and
-        // the image filter's switch (`light.image_aa`).
-        assert_eq!(dump.len(), 9 + 11 + 1);
+        assert_eq!(dump.len(), 13 + 11 + 1);
+        assert!(dump.iter().any(|d| d.path == "light.shadow_hold_tiles" && d.value == "false"));
+        let defaults: ShadeCapConfig = from_value(to_value(&toml::Table::new()).unwrap()).unwrap();
+        assert!(defaults.shadow_hold_tiles);
         for (key,value) in [("shadow_growth_steps","7"),("shadow_index_pages_per_frame","72"),
             ("shadow_tile_texels","64"),("shadow_tiles_per_frame","5"),("shadow_drift_texels","2.5"),
             ("shadow_ground_mask","4")] {
             assert!(dump.iter().any(|d| d.path == format!("light.{key}") && d.value == value));
         }
+        assert!(dump.iter().any(|d| d.path == "light.one_light_anchor" && d.value == "\"texel\""), "{dump:?}");
+        assert!(dump.iter().any(|d| d.path == "light.one_light_full_px" && d.value == "0.75"));
+        assert!(dump.iter().any(|d| d.path == "light.shade_cap_texels" && d.value == "3"));
         assert!(dump.iter().any(|d| d.path == "light.figure_sun_per_cube" && d.value == "true"));
         assert!(dump.iter().any(|d| d.path == "light.shade_cap_under_px" && d.value == "1.0"));
         assert!(dump.iter().any(|d| d.path == "light.shade_cap_plants_under_px" && d.value == "0.5"));
         for bad in [-0.1, f32::NAN, f32::INFINITY] {
             assert!(table.check(&ShadeCapConfig { shade_cap_under_px: bad, ..copy }).is_err());
             assert!(table.check(&ShadeCapConfig { shade_cap_plants_under_px: bad, ..copy }).is_err());
+            assert!(table.check(&ShadeCapConfig { one_light_full_px: bad, ..copy }).is_err());
         }
     }
 }

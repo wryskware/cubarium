@@ -1315,13 +1315,8 @@ struct Shared {
     quit: AtomicBool,
     /// [`HostedStats::unlit`].
     unlit: AtomicBool,
-    /// Whether the world staged wraps in z (a torus): free camera only (Wrysk 2026-10-23,
-    /// "square can be free only"), so the fixed view is never drawn for it ([`Hosted::free_only`]).
-    torus: AtomicBool,
-    /// RF-SWITCH 4a: whether the world staged is a live world the GPU world composes (the
-    /// render feed): drawn through the core only, as a torus is. Written by the presenter
-    /// each pass; read by [`Hosted::free_only`] on the app's thread.
-    fed: AtomicBool,
+    /// The installed world's pack is dedicated to the render core ([`Hosted::free_only`]).
+    world_core_only: AtomicBool,
     /// APP-LOCKED-ORTHO (Wrysk 2026-10-25: "the two render modes were the same for everything
     /// but the camera"): every world this renderer draws goes through the render core, as a
     /// torus does; the fixed view (the slab walk) is never drawn ([`Hosted::set_core_only`]).
@@ -1371,7 +1366,7 @@ struct Shared {
     /// STEP4-MEASURE: a tool asked for one counted free frame ([`Hosted::free_count_next`]),
     /// and the counts of the last one ([`Hosted::free_take_counts`]). Nothing is counted,
     /// read or kept while no one asks.
-    count_ask: AtomicBool,
+    count_ask: std::sync::atomic::AtomicU8,
     counts: Mutex<Option<cubarium_gpu::wgpu_backend::render_core::WorkCounts>>,
     /// PRESENT-PACE: what the presenter sleeps on between passes when no frame of its own is
     /// on the GPU: rung by the handoff when a slot comes free, and by a shutdown.
@@ -1392,6 +1387,13 @@ struct Pass {
 
 /// A device, a world layout and the effect switches to compile the render core for.
 type CoreJob = (Arc<cubarium_gpu::Gpu>, wgpu::BindGroupLayout, cubarium_gpu::voxel::VoxelParams);
+
+#[repr(u8)]
+enum CountAsk {
+    None,
+    Next,
+    Still,
+}
 
 impl Shared {
     fn fail(&self, e: anyhow::Error) {
@@ -1433,7 +1435,13 @@ impl Shared {
             if terrain { self.warm_progress.complete(ticket, Stage::Terrain); }
             if all || still.is_some() { self.warm_progress.complete(ticket, Stage::Plants); }
         });
-        let sink = VoxelGpuSink::offscreen_with(&cfg, proj, models, options)?;
+        let mut sink = VoxelGpuSink::offscreen_with(&cfg, proj, models, options)?;
+        // The app and explicitly core-only captures, torus worlds and the live GPU feed
+        // can use plain vine cells. Shared sinks deliberately keep tile packing when the
+        // atlas is enabled: the fixed view draws those tiles and the free camera skips them.
+        if world.wrap().wrap_z || self.core_only.load(Ordering::SeqCst) {
+            sink.pack_core_vines();
+        }
         // A missing/failed background warm-up compiled on this worker instead.
         self.warm_progress.complete(ticket, Stage::Terrain);
         self.warm_progress.complete(ticket, Stage::Plants);
@@ -1451,7 +1459,8 @@ impl Shared {
         // of a renderer drawing through the render core only (made lazily if it is asked).
         // RF-SWITCH 4a: nor a live world on the GPU world (the render feed): drawn through the
         // core only, its plants the colour table's.
-        let ring = if sink.renderer.params().wrap_z || self.core_only.load(Ordering::SeqCst) || sink.feeds() {
+        let world_core_only = sink.core_vines();
+        let ring = if world_core_only || sink.renderer.params().wrap_z || self.core_only.load(Ordering::SeqCst) || sink.feeds() {
             None
         } else {
             Some(ReadbackRing::new(&sink.gpu, sink.renderer.raster_size(), RING)?)
@@ -1519,6 +1528,7 @@ impl Shared {
                 *self.figures.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 self.poses.lock().unwrap_or_else(|e| e.into_inner()).reset(generation, initial);
                 self.plan_cells.lock().unwrap_or_else(|e| e.into_inner()).install(generation);
+                self.world_core_only.store(world_core_only, Ordering::SeqCst);
                 s.replace(state)
             }
         });
@@ -1877,6 +1887,7 @@ impl Shared {
         look.shadow_drift_texels = self.cfg.light.shadow_drift_texels;
         look.shadow_ground_mask = self.cfg.light.shadow_ground_mask;
         look.image_aa = cubarium_gpu::wgpu_backend::render_core::image_aa::ImageAa::from_mode(self.cfg.light.image_aa);
+        look.shadow_hold_tiles = self.cfg.light.shadow_hold_tiles;
 
         if self.cfg.light.figure_sun_per_cube {
             look.figure_sun = cubarium_gpu::wgpu_backend::render_core::FigureSun::PerCube;
@@ -1972,14 +1983,8 @@ impl Shared {
         }
         // A torus world is drawn through the free camera only: it opens in it, and the fixed
         // view is never asked for it (`set_free(false)` is refused while it is staged).
-        let torus = st.ready && st.sink.renderer.params().wrap_z;
-        self.torus.store(torus, Ordering::SeqCst);
-        // APP-LOCKED-ORTHO: so is every world of a renderer drawing through the core only.
-        // RF-SWITCH 4a: and every live world the GPU world composes (the render feed): the fixed
-        // view's plant list and style slots are the packer's, which the feed does not keep.
-        let fed = st.ready && st.sink.feeds();
-        self.fed.store(fed, Ordering::SeqCst);
-        let core_only = torus || fed || (st.ready && self.core_only.load(Ordering::SeqCst));
+        let core_only = st.ready && (st.sink.core_vines() || st.sink.renderer.params().wrap_z
+            || st.sink.feeds() || self.core_only.load(Ordering::SeqCst));
         if core_only
             && let Ok(mut c) = self.controls.lock()
             && c.free.is_none()
@@ -2464,8 +2469,9 @@ impl Shared {
         // included) until they are in.
         let shadow_work = st.sink.core.as_ref().is_some_and(|(c,_)| c.shadow_work_pending());
         let owed_work = shadow_work || st.sink.mesh_work_pending() || st.sink.renderer.slicing() || st.sink.feed_owed();
+        let count_ask = self.count_ask.load(Ordering::SeqCst);
         let mut tried = pace::Try::Idle;
-        if st.free_drawn != Some(key) || fine_fading || owed_work || fs.look.temporal.is_some() || self.count_ask.load(Ordering::SeqCst) {
+        if st.free_drawn != Some(key) || fine_fading || owed_work || fs.look.temporal.is_some() || count_ask == CountAsk::Still as u8 {
             let upload = st.free_uploaded != Some(version);
             let lit = !st.sink.light_pending() && !st.sink.light_fading();
             let day_ready = fs.look.capture_day.is_none() || st.sink.renderer.capture_sun_is_bound();
@@ -2499,7 +2505,7 @@ impl Shared {
             // STEP4-MEASURE: a tool's counted frame (nothing happens unless one asked).
             // COUNT-LOAD: asked before a new world's first frame, that frame (which makes the
             // core) counts; the request is answered only by a frame read back, never dropped.
-            let counting = self.count_ask.load(Ordering::SeqCst);
+            let counting = count_ask != CountAsk::None as u8;
             if counting {
                 st.sink.free_set_counting(true);
             }
@@ -2516,7 +2522,7 @@ impl Shared {
                 && let Some(counts) = st.sink.free_work_counts()?
             {
                 st.sink.free_set_counting(false);
-                self.count_ask.store(false, Ordering::SeqCst);
+                self.count_ask.store(CountAsk::None as u8, Ordering::SeqCst);
                 if let Ok(mut c) = self.counts.lock() {
                     *c = Some(counts);
                 }
@@ -2912,8 +2918,7 @@ impl Hosted {
             baseline_s: std::sync::atomic::AtomicU32::new(1),
             quit: AtomicBool::new(false),
             unlit: AtomicBool::new(false),
-            torus: AtomicBool::new(false),
-            fed: AtomicBool::new(false),
+            world_core_only: AtomicBool::new(false),
             core_only: AtomicBool::new(false),
             still_lighting: std::sync::atomic::AtomicU8::new(1),
             still_asked: AtomicU64::new(0),
@@ -2933,7 +2938,7 @@ impl Hosted {
             stand_ask: StandAsk::default(),
             pick_serial: AtomicU64::new(0),
             resend_planes: AtomicBool::new(false),
-            count_ask: AtomicBool::new(false),
+            count_ask: std::sync::atomic::AtomicU8::new(CountAsk::None as u8),
             counts: Mutex::new(None),
             bell: Arc::default(),
             #[cfg(test)]
@@ -3138,14 +3143,15 @@ impl Hosted {
     /// 2026-10-23 call). The app hides the fixed view's toggle while it is; `set_free(false)`
     /// does nothing then.
     pub fn free_only(&self) -> bool {
-        self.shared.torus.load(Ordering::SeqCst) || self.shared.fed.load(Ordering::SeqCst) || self.shared.core_only.load(Ordering::SeqCst)
+        self.shared.world_core_only.load(Ordering::SeqCst) || self.shared.core_only.load(Ordering::SeqCst)
     }
 
     /// **APP-LOCKED-ORTHO** (Wrysk 2026-10-25): draw every world through the render core, a
     /// strip as a torus is drawn. On: it opens in the free camera, `set_free(false)` does
     /// nothing, the fixed view's read-back ring is not made, and no frame of a world is handed
     /// over before the core's first of it. The app's view sets it before its world; the LED
-    /// cube, the Tachyon panel and the CLI never do, and keep the fixed view.
+    /// cube, the Tachyon panel and the CLI never do, and keep the fixed view. A world
+    /// packed for the core stays core-only until replaced.
     pub fn set_core_only(&self, on: bool) {
         self.shared.core_only.store(on, Ordering::SeqCst);
         if on {
@@ -3664,10 +3670,15 @@ impl Hosted {
     /// STEP4-MEASURE, **tools only**: count the work of the next free frame the presenter
     /// submits (`RenderCore::set_counting`); [`Self::free_take_counts`] hands the counts over.
     /// The presenter waits on the GPU to read them: never the app's call. The request waits for
-    /// the next frame the presenter draws: over a paused world with a still camera nothing is
-    /// drawn, so a tool moves the camera (as `hosted_vram` does) to be answered.
+    /// the next frame that would already be drawn. Move the camera to count a new view.
     pub fn free_count_next(&self) {
-        self.shared.count_ask.store(true, Ordering::SeqCst);
+        self.shared.count_ask.store(CountAsk::Next as u8, Ordering::SeqCst);
+    }
+
+    /// Tools only: count the current view, even when the world and camera are still.
+    pub fn free_count_still(&self) {
+        self.shared.count_ask.store(CountAsk::Still as u8, Ordering::SeqCst);
+        self.shared.bell.ring();
     }
 
     /// STEP4-MEASURE: the counts of the frame [`Self::free_count_next`] asked for, once read
@@ -3691,6 +3702,25 @@ impl Hosted {
         s.displaced = self.shared.mailbox.counts().1;
         s.unlit = self.shared.unlit.load(Ordering::SeqCst);
         s
+    }
+
+    /// Draw comparison frames against the same installed GPU world, figure poses and
+    /// presentation clock. The presenter resumes after the diagnostic releases the sink.
+    pub fn with_frozen_free_frame<R>(&self, draw: impl FnOnce(
+        &cubarium_gpu::Gpu, &cubarium_gpu::VoxelRenderer,
+        &mut cubarium_gpu::wgpu_backend::render_core::RenderCore, CoreLook,
+    ) -> Result<R>) -> Result<R> {
+        let mut guard = self.shared.sink.lock().map_err(|_| anyhow::anyhow!("presenter lock poisoned"))?;
+        let st = guard.as_mut().context("no installed world")?;
+        self.shared.free_deliver(st, true, &mut Vec::new())?;
+        let look = st.free_drawn.as_ref().context("no free frame")?.2;
+        let sink = &mut st.sink;
+        let core = &mut sink.core.as_mut().context("no free render core")?.0;
+        let result = draw(&sink.gpu, &sink.renderer, core, look);
+        core.use_configured_shade_cap();
+        core.set_counting(&sink.gpu, false);
+        st.free_drawn = None;
+        result
     }
 
     /// RF-SWITCH 4c, **diagnostics only** (the capture's texel diff, plan §7): the live
@@ -4001,6 +4031,9 @@ impl LoopHook for LiveHook {
                 // world is staged, so the pack never waits for a sky plane.
                 if live_worlds_fed() && let Err(e) = sink.open_feed(&self.shared.cfg, world.config()) {
                     eprintln!("cubarium: the GPU world could not start; the volume goes up from the CPU: {e:#}");
+                }
+                if sink.feeds() {
+                    sink.pack_core_vines();
                 }
                 // PRESENT-PACE: its plant revisions step off the presenter.
                 sink.split_feed_revisions();
@@ -4588,7 +4621,7 @@ mod tests {
     }
 
     /// A hosted renderer on a small lit presentation config of its own.
-    fn still_host(name: &str) -> Hosted {
+    fn still_host(name: &str) -> crate::sink::gpu::voxel::hosted::hosted_frame_tests::TestHost {
         let dir = std::env::temp_dir().join(format!("cubarium-hosted-{}-{name}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let config = dir.join("still.toml");
@@ -4601,7 +4634,7 @@ mod tests {
         let host = Hosted::new(HostedOptions { config, root, screen: (256, 128), fps: 120.0, highlight_mix: 0.4 });
         // The config is read once, at the start.
         let _ = std::fs::remove_dir_all(&dir);
-        host.expect("a hosted renderer")
+        host.expect("a hosted renderer").into()
     }
 
     /// A bare terrain of its own (`mark`: no other test's terrain, so no sky plane of it
@@ -4661,7 +4694,7 @@ mod tests {
             return;
         }
         let held = hold_plane_turns();
-        let hosts: Vec<Hosted> = (0..STATIC_STAGERS + 1).map(|k| still_host(&format!("turns{k}"))).collect();
+        let hosts: Vec<_> = (0..STATIC_STAGERS + 1).map(|k| still_host(&format!("turns{k}"))).collect();
         for (k, host) in hosts.iter().enumerate() {
             let p = candidate(24, 100 + k as u32);
             host.show_still(move || Some(p), k, true);
@@ -4847,6 +4880,8 @@ mod tests {
     #[test]
     #[ignore]
     fn preview_rounds_gpu_memory() {
+        // The device kept across the rounds it measures, and let go once at the end.
+        let _device = crate::sink::gpu::GpuShutdownGuard;
         let _queues = preview_queues();
         if !gpu_here() {
             return;

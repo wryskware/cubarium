@@ -31,7 +31,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use cubarium_voxel_fauna::{BirthMode, DT, Food, Founder, FounderPhysiology};
+use cubarium_voxel_fauna::{BirthMode, DT, FaunaConfig, Food, Founder, FounderPhysiology};
 use cubarium_webmodel::fauna::{config, laws, Body};
 use serde_json::{json, Map, Value};
 
@@ -130,16 +130,17 @@ fn heal_cost_of(ph: &FounderPhysiology, p: &cubarium_voxel_sim::params::Params) 
     ph.heal_cost.unwrap_or(p.fauna.predation.heal_cost)
 }
 
-fn full_stomach_tick(ph: &FounderPhysiology, body: f64, food: Food, mineral: f64) -> [f64; 5] {
-    let k = ph.gut.capacity(body);
+fn full_stomach_tick(cfg: &FaunaConfig, f: Founder, body: f64, food: Food, mineral: f64) -> [f64; 5] {
+    let k = cfg.founder(f).gut.capacity(body);
     let mut b = Body { body, ..Body::default() };
     b.stomach[food.index()] = k;
     b.stomach_mineral[food.index()] = Some(mineral * k);
-    let f = laws::digest(ph, &mut b, DT);
+    let f = laws::digest(cfg, f, &mut b, DT);
     [f.digested / DT, b.reserve / DT, b.fuel / DT, f.digestion_heat / DT, f.egested / DT]
 }
 
-fn size_rows(ph: &FounderPhysiology, p: &cubarium_voxel_sim::params::Params, body: f64, label: &str, minerals: &[(Food, f64)], t: &Typical) -> Value {
+fn size_rows(f: Founder, p: &cubarium_voxel_sim::params::Params, body: f64, label: &str, minerals: &[(Food, f64)], t: &Typical) -> Value {
+    let ph = p.fauna.founder(f);
     let sc = &ph.core;
     let day = p.fauna.life.ecological_day_s;
     let cap = sc.reserve_of(body);
@@ -156,8 +157,8 @@ fn size_rows(ph: &FounderPhysiology, p: &cubarium_voxel_sim::params::Params, bod
     let mut best_reserve_gain = f64::NEG_INFINITY;
     let mut best_food = Value::Null;
     for &(food, mineral) in minerals {
-        let ceiling = laws::gut_ceiling_per_s(ph, body, food);
-        let [raw, to_reserve, to_fuel, heat, dung] = full_stomach_tick(ph, body, food, mineral);
+        let ceiling = laws::gut_ceiling_per_s(&p.fauna, f, body, food);
+        let [raw, to_reserve, to_fuel, heat, dung] = full_stomach_tick(&p.fauna, f, body, food, mineral);
         // Fuel pays running costs first (`laws::respire`): what reaches the reserve, net, is the
         // funded tissue less whatever of the running costs the unfunded share cannot cover.
         let reserve_gain = to_reserve - (costs - to_fuel).max(0.0);
@@ -263,7 +264,8 @@ fn size_rows(ph: &FounderPhysiology, p: &cubarium_voxel_sim::params::Params, bod
 /// `gut_limited` keeps the stomach full of `food` and steps the sim's order (upkeep and
 /// motor, digestion, growth: `step/begin.rs`) at 1 s, so growth gets only what digestion
 /// supplies above the typical day's costs. Crossings are interpolated within the step.
-fn growth_hours(ph: &FounderPhysiology, food: Food, mineral: f64, t: &Typical, gut_limited: bool) -> Value {
+fn growth_hours(cfg: &FaunaConfig, f: Founder, food: Food, mineral: f64, t: &Typical, gut_limited: bool) -> Value {
+    let ph = cfg.founder(f);
     let sc = &ph.core;
     let r = sc.reproduction;
     let package = if r.mode == BirthMode::Gestation { sc.birth_cost } else { r.egg_organic };
@@ -285,7 +287,7 @@ fn growth_hours(ph: &FounderPhysiology, food: Food, mineral: f64, t: &Typical, g
             b.stomach_mineral[food.index()] = Some(mineral * k);
             let want = (laws::upkeep_per_s(ph, b.body, t.awake) + laws::motor_per_s(ph, b.body, t.awake, t.effort)) * dt;
             laws::respire(sc, &mut b, want);
-            laws::digest(ph, &mut b, dt);
+            laws::digest(cfg, f, &mut b, dt);
         } else {
             b.reserve = sc.reserve_of(b.body);
         }
@@ -339,7 +341,8 @@ fn mean_life_s(life: &cubarium_voxel_fauna::LifeConfig, median: f64) -> f64 {
 /// a partly funded food, a fuel near full, a carried N pool, a brood, an overdrawn respiration,
 /// a reserve too small to pay a heal), so the JavaScript check exercises every branch and cap.
 /// Not for the page: the check's coverage.
-fn probes(ph: &FounderPhysiology, p: &cubarium_voxel_sim::params::Params, minerals: &[(Food, f64)]) -> Value {
+fn probes(f: Founder, p: &cubarium_voxel_sim::params::Params, minerals: &[(Food, f64)]) -> Value {
+    let ph = p.fauna.founder(f);
     let sc = &ph.core;
     let adult = sc.body_max;
     let cap = sc.reserve_of(adult);
@@ -360,10 +363,10 @@ fn probes(ph: &FounderPhysiology, p: &cubarium_voxel_sim::params::Params, minera
                 n_pool: pool, ..Body::default() };
             b.stomach[food.index()] = k;
             b.stomach_mineral[food.index()] = Some(m * k);
-            let f = laws::digest(ph, &mut b, 120.0);
+            let flows = laws::digest(&p.fauna, f, &mut b, 120.0);
             digests.insert(format!("{}.{tag}", food.name()), json!({
                 "after": dump_body(&b),
-                "flows": [f.digested, f.assimilated, f.egested, f.digestion_heat],
+                "flows": [flows.digested, flows.assimilated, flows.egested, flows.digestion_heat],
             }));
         }
     }
@@ -374,14 +377,14 @@ fn probes(ph: &FounderPhysiology, p: &cubarium_voxel_sim::params::Params, minera
     mixed.stomach_mineral[Food::Carrion.index()] = Some(sc.n_tissue * 0.5 * k);
     mixed.stomach[Food::Litter.index()] = 0.5 * k;
     mixed.stomach_mineral[Food::Litter.index()] = Some(0.0);
-    let fm = laws::digest(ph, &mut mixed, 120.0);
+    let fm = laws::digest(&p.fauna, f, &mut mixed, 120.0);
     digests.insert("mixed".into(), json!({ "after": dump_body(&mixed), "flows": [fm.digested, fm.assimilated, fm.egested, fm.digestion_heat] }));
     // The pool alone: pairing with fuel where the reserve has room, then decay under the cap.
     let mut pool = Body { body: adult, reserve: 0.5 * cap, fuel: 0.1 * adult, n_pool: 0.5 * pool_cap, ..Body::default() };
-    laws::digest(ph, &mut pool, 600.0);
+    laws::digest(&p.fauna, f, &mut pool, 600.0);
     digests.insert("pool_pairs_fuel".into(), json!({ "after": dump_body(&pool) }));
     let mut decay = Body { body: adult, reserve: cap, n_pool: 0.5 * pool_cap, ..Body::default() };
-    laws::digest(ph, &mut decay, 600.0);
+    laws::digest(&p.fauna, f, &mut decay, 600.0);
     digests.insert("pool_decays".into(), json!({ "after": dump_body(&decay) }));
     let mut g = Body { body: 0.5 * (sc.body_min + sc.birth_body), reserve: 0.8 * sc.reserve_of(0.5 * (sc.body_min + sc.birth_body)), ..Body::default() };
     let built_young = laws::grow(sc, &mut g, 60.0);
@@ -579,15 +582,15 @@ fn main() {
             ("mid_juvenile", 0.5 * (sc.body_min + sc.birth_body)),
             ("adult", sc.body_max),
         ];
-        let rows: Vec<Value> = sizes.iter().map(|&(label, b)| size_rows(ph, &p, b, label, &minerals, &t)).collect();
+        let rows: Vec<Value> = sizes.iter().map(|&(label, b)| size_rows(f, &p, b, label, &minerals, &t)).collect();
         // The food growth is judged on: the best reserve gain at birth size.
         let grow_food = rows[0]["best_food"].as_str().and_then(|n| minerals.iter().find(|(x, _)| x.name() == n).copied());
         let growth = if ph.larva.is_some() {
             json!({ "note": "adults emerge from the larva field at emerge_body_fraction x body_max and do not grow; see `larva`" })
         } else {
             json!({
-                "reserve_full": growth_hours(ph, Food::Litter, 0.0, &t, false),
-                "gut_limited": grow_food.map_or(Value::Null, |(food, m)| growth_hours(ph, food, m, &t, true)),
+                "reserve_full": growth_hours(&p.fauna, f, Food::Litter, 0.0, &t, false),
+                "gut_limited": grow_food.map_or(Value::Null, |(food, m)| growth_hours(&p.fauna, f, food, m, &t, true)),
             })
         };
         let larva = ph.larva.map_or(Value::Null, |l| {
@@ -629,7 +632,7 @@ fn main() {
             "larva": larva,
             "breeding": breeding,
             "lifespan": lifespan,
-            "probes": probes(ph, &p, &minerals),
+            "probes": probes(f, &p, &minerals),
         }));
     }
     let doc = json!({

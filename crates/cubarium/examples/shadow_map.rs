@@ -65,6 +65,9 @@ struct Args {
     /// Game hours to cross in the frozen-day capture (one real-time hour segment is 300 s on World 5).
     #[arg(long, default_value_t = 1.)]
     sun_span_hours: f64,
+    /// Take the stills under the configured sun at this game hour over the frozen save.
+    #[arg(long)]
+    still_hour: Option<f64>,
     /// The day clock's wall time, unix seconds: a `local` day clock follows the real time, so
     /// pictures taken minutes apart have the sun in another place unless it is pinned.
     #[arg(long)]
@@ -259,6 +262,12 @@ fn main() -> Result<()> {
         std::fs::write(args.out.join("cameras.json"), serde_json::to_vec_pretty(&cams)?)?;
     }
     let mut stills = Vec::new();
+    let still_day = args.still_hour.map(|hour| {
+        let (rise, set) = clock.cycle_rise_set();
+        let sun = cubarium_voxel::weather::Sun::at(&clock, hour / 24., rise, set);
+        [sun.phase as f32, sun.daylight as f32, sun.elevation as f32]
+    });
+    live.host.free_edit_look(|look| look.capture_day = still_day);
     for v in &args.variants {
         let waited = ready(&mut live, v, args.ready)?;
         eprintln!("shadow_look: {v} ready after {waited:.1} s");
@@ -266,9 +275,12 @@ fn main() -> Result<()> {
             let want = cam.camera(&base);
             let away = CoreCamera { yaw_deg: want.yaw_deg + 0.25, ..want };
             live.host.free_place(away);
-            frame_at(&mut live, &away, tick,v,None)?;
+            frame_at(&mut live, &away, tick,v,still_day)?;
             live.host.free_place(want);
-            let (f, on) = frame_at(&mut live, &want, tick,v,None)?;
+            // A cached map owes the tiles a new view reaches before its picture is complete.
+            ready(&mut live, v, args.ready)?;
+            live.host.free_place(want);
+            let (f, on) = frame_at(&mut live, &want, tick,v,still_day)?;
             let path = args.out.join(format!("{v}-{name}.png"));
             cubarium_gpu::target::write_png(&path, f.width, f.height, &f.rgba)?;
             stills.push(json!({"variant": v, "camera": name, "png": path, "tick": f.tick, "camera_matched": on,

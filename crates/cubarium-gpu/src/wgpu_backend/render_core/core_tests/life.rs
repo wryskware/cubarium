@@ -382,8 +382,122 @@ fn figure_sun_counts_fragment_asks_and_one_answer_per_drawn_cube() {
     rig.no_errors();
 }
 
+/// FIGURE-WHY: a counted frame (the animal layers drawn under statistics queries with the
+/// timed pipelines, then again with the counting build) leaves the picture and the surface as
+/// the uncounted frame has them, and so does the frame after it; its counts hold together:
+/// each of the four one-voxel figures is one instance a draw, on every lap either drawn or
+/// culled (drawn and culled add up to four a lap; each figure drawn at least once), every drawn
+/// one in some distance band, none stood in for; the layer drawn and the uploads are counted; the body
+/// cubes' statistics are present where the device has them and the fine models' are zero.
+#[test]
+fn a_counted_animal_frame_keeps_the_picture_and_its_counts_hold() {
+    let Some(mut rig) = life_rig(false) else { return };
+    assert_eq!(super::super::figure_why::FigureWhy::get(), super::super::figure_why::FigureWhy::Off,
+        "run with CUBARIUM_FIGURE_WHY unset");
+    let view = figure_sun_scene(&mut rig);
+    let mut core = rig.core();
+    let look = CoreLook { water: false, ..life() };
+    let plain = rig.shot(&mut core, &view, look);
+    core.set_counting(&rig.gpu, true);
+    let counted = rig.shot(&mut core, &view, look);
+    let n = core.work_counts(&rig.gpu).unwrap();
+    core.set_counting(&rig.gpu, false);
+    let again = rig.shot(&mut core, &view, look);
+    assert!(plain.rgba == counted.rgba && plain.surface == counted.surface, "the counted frame changes the picture");
+    assert!(plain.rgba == again.rgba && plain.surface == again.surface, "the frame after a counted one changes the picture");
+    let l = n.life;
+    assert_eq!(u64::from(l.figure_draws), l.figure_instances, "{l:?}");
+    assert!(l.figure_instances >= 4, "{l:?}");
+    assert_eq!(l.figure_instances + l.figure_culled_instances, 4 * u64::from(l.figure_laps), "{l:?}");
+    assert_eq!(l.figure_instances_by_band.iter().sum::<u64>(), l.figure_instances, "{l:?}");
+    assert_eq!(l.figure_hidden_instances, 0, "{l:?}");
+    assert!(l.figure_layer_px[0] > 0 && l.figure_upload_bytes > 0, "{l:?}");
+    assert!(n.figure_frags > 0, "{n:?}");
+    let has_stats = rig.gpu.device.features().contains(wgpu::Features::PIPELINE_STATISTICS_QUERY);
+    assert_eq!(n.figure_stats.is_some(), has_stats, "{n:?}");
+    if let Some(s) = n.figure_stats {
+        let c = s.coarse;
+        assert!(c.vertices > 0 && c.fragments > 0, "{s:?}");
+        assert!(0 < c.primitives_out && c.primitives_out <= c.primitives_in, "{s:?}");
+        assert_eq!(s.fine, Default::default(), "no fine model drew: {s:?}");
+    }
+    eprintln!("counted animal frame: {n:?}");
+    rig.no_errors();
+}
+
 fn life() -> CoreLook {
     CoreLook { life: true, ..plain() }
+}
+
+#[test]
+fn vine_cells_leave_skin_and_live_figures_visible_in_front_of_the_wall() {
+    use crate::fine::{FineStyle, LodLook};
+    use crate::frig::{IDENTITY, bending_cylinder};
+    use crate::voxel::{PART_CROWN_HEART, ROLE_VINE_MARK};
+    use crate::wgpu_backend::render_core::{FineInstance, FineLive, FinePlace, FineScene};
+
+    let Some(mut rig) = rig_with_params(VoxelParams {
+        plants: None,
+        effects: crate::sunvis::Effects { shadows: false, ao: false, ..params().effects },
+        ..params()
+    }) else { return };
+    let model_rig = std::sync::Arc::new(bending_cylinder(0.05, 0.25, 0.06, 1.0, 24, 0.02));
+    let model = crate::fine_skin::model("figure", &model_rig, 0.125, 8, 1).unwrap();
+    let live = FineLive { model: 0, rig: model_rig, unit_m: 0.125 };
+    let body = |z| FigureFrame {
+        figures: vec![figure(7, tile([10.0, 5.05, z], 0), None, 0.0)],
+        palette: palette(&[[0.7, 0.1, 0.03]]),
+        ..Default::default()
+    };
+    one_cell_model(&mut rig);
+    rig.r.set_figures(body(6.55));
+    let mut scene = Scene::empty();
+    scene.solid(11, 5, 7, 2);
+    let style = VoxelStyle::new([0.1, 0.2, 0.7], [0.1, 0.2, 0.7], [0.1, 0.2, 0.7]).with_role(ROLE_VINE_MARK);
+    rig.load_style(&scene, style);
+    let mut core = rig.core();
+    core.set_fine(&rig.gpu, &rig.r, Some(FineScene { models: vec![model], live: Some(live), ..Default::default() })).unwrap();
+    core.set_fine_poses(vec![IDENTITY; 2]);
+    core.set_fine_instances(vec![
+        FineInstance { key: 7, model: 0, place: FinePlace::Figure { id: 7, pose: Some((0, 2)) } },
+    ], LodLook { fade_s: 0.0, ..Default::default() }, Some(0));
+
+    // The rig is four voxels long along +x. At 16 pixels per voxel, the
+    // picture centre is inside the covered cell; one voxel right is clear.
+    let view = CoreCamera::orthographic([11.5, 5.5, 6.5], 0.0, 0.0, 4.0).view(PIC);
+    let centre = (PIC.0 * (PIC.1 / 2) + PIC.0 / 2) as usize;
+    let pixels = [centre, centre + 16];
+    let look = CoreLook { water: false, haze: false, ..life() };
+    let styles = [FineStyle::Skin, FineStyle::Live];
+    let before = styles.map(|draw| {
+        core.set_fine_style(draw);
+        rig.shot(&mut core, &view, look)
+    });
+
+    scene.part(11, 5, 6, PART_CROWN_HEART);
+    rig.load_style(&scene, style);
+    core.rebuild_bricks(&rig.gpu).unwrap();
+    for (draw, before) in styles.into_iter().zip(before) {
+        core.set_fine_style(draw);
+        let covered = rig.shot(&mut core, &view, look);
+        let stats = core.fine_stats().unwrap();
+        assert_eq!((stats.instances, stats.live), (1, u32::from(draw == FineStyle::Live)));
+        for p in pixels {
+            let hit = covered.surface[p];
+            assert_eq!((kind(hit), hit[0]), (3, 0), "{draw:?} figure at pixel {p}");
+            assert_eq!(hit, before.surface[p], "{draw:?} surface and depth at pixel {p}");
+            assert_eq!(covered.rgba[4 * p..4 * p + 4], before.rgba[4 * p..4 * p + 4],
+                "{draw:?} colour at pixel {p}");
+        }
+    }
+
+    // Move the figure behind the solid support. It still spans the same pixels,
+    // but the wall hides its centre and the exposed vine is picked there.
+    rig.r.set_figures(body(8.55));
+    let behind = rig.shot(&mut core, &view, look);
+    assert_eq!((kind(behind.surface[centre]), behind.surface[centre][0]), (2, cell(11, 5, 6)));
+    assert_eq!(kind(behind.surface[pixels[1]]), 3);
+    rig.no_errors();
 }
 
 /// The final colour (rgba16f, linear, before the sky passes), a pixel at a time.
@@ -1055,6 +1169,50 @@ fn plant_counts_separate_candidates_from_depth_writes() {
     assert_eq!(counts.plant_depth_writes, counts.plant_samples);
     assert_eq!(counts.plant_written, 2 * counts.plant_samples);
     assert_eq!(counts.plant_write_limit_samples, 0);
+    rig.no_errors();
+}
+
+/// FIGURE-WHY: the plant and animal counters keep to their own slots of the one counter buffer.
+/// A dry trunk alone, an animal beside it alone, then both, each one counted frame: with both,
+/// every plant count is the trunk's alone and every animal count the animal's alone; alone,
+/// each leaves the other's counts at zero. (Before FIGURE-WHY the animals' fragments, sun asks
+/// and cube suns were added into slots 8..10, which the plants' neighbour, terrain and
+/// depth-write counts read: an animal in view raised all three.)
+#[test]
+fn plant_and_animal_counters_keep_to_their_own_slots() {
+    let Some(mut rig) = life_rig(true) else { return };
+    one_cell_model(&mut rig);
+    let trunk = pack_cell([DRY.0, DRY.1, DRY.2], 0, 0.0, false, SETTLED, 0);
+    let animal = FigureFrame {
+        figures: vec![figure(1, tile([17.5, 2.0, 12.5], 0), None, 0.0)],
+        palette: palette(&[[0.7, 0.1, 0.03]]),
+        ..Default::default()
+    };
+    let view = down();
+    load_plants(&mut rig, &trunks(), vec![trunk]);
+    let mut core = rig.core();
+    core.set_counting(&rig.gpu, true);
+    let mut counted = |animal: Option<&FigureFrame>, plant: bool| {
+        rig.r.set_figures(animal.cloned().unwrap_or_default());
+        load_plants(&mut rig, &trunks(), if plant { vec![trunk] } else { vec![] });
+        let _ = rig.shot(&mut core, &view, life());
+        core.work_counts(&rig.gpu).unwrap()
+    };
+    let plants_of = |c: &super::super::WorkCounts| [
+        c.plant_frags, c.plant_written, c.plant_neighbour_frags, c.plant_terrain_frags,
+        c.plant_depth_writes, c.plant_write_limit_samples, c.plant_hole_free_frags,
+        c.plant_pixels, c.plant_samples, c.plant_texels, c.plant_suns,
+    ];
+    let animals_of = |c: &super::super::WorkCounts| [c.figure_frags, c.figure_suns, c.figure_cube_suns];
+    let plant = counted(None, true);
+    let alone = counted(Some(&animal), false);
+    let both = counted(Some(&animal), true);
+    assert!(plant.plant_frags > 0 && plant.plant_depth_writes > 0, "the trunk is drawn: {:?}", plants_of(&plant));
+    assert!(alone.figure_frags > 0 && alone.figure_suns > 0, "the animal is drawn: {:?}", animals_of(&alone));
+    assert_eq!(animals_of(&plant), [0; 3], "the trunk alone adds to the animal counts");
+    assert_eq!(plants_of(&alone), [0; 11], "the animal alone adds to the plant counts");
+    assert_eq!(plants_of(&both), plants_of(&plant), "the animal beside the trunk changes the plant counts");
+    assert_eq!(animals_of(&both), animals_of(&alone), "the trunk beside the animal changes the animal counts");
     rig.no_errors();
 }
 

@@ -34,19 +34,22 @@ struct Pal {
 @group(3) @binding(19) var<storage, read> figCubeJobs: array<vec4<u32>>;
 override FIG_CACHED_SUN: bool = false;
 
-// The life counter's slots 0..31 belong to plants and their lap counts. Only the counted entry point
-// writes storage, so normal rendering retains its early depth tests.
+// The life counter's slots 0..35 belong to plants (`rcore_plant.wgsl`'s `PL_N_*`, its counting
+// build's and its depth-write sum's, the lap copies) and 36..47 to the animals. FIGURE-WHY
+// (2026-12-01): the animals' counters sat in slots 8..10 under the plants' own, so each read
+// the other's sum. Only the counted entry point writes storage, so normal rendering retains
+// its early depth tests.
 struct FigCount {
     on: u32,
     pad0: u32,
     pad1: u32,
     pad2: u32,
-    n: array<atomic<u32>, 35>,
+    n: array<atomic<u32>, 48>,
 }
 @group(2) @binding(5) var<storage, read_write> figCount: FigCount;
-const FIG_N_FRAGS = 32u;
-const FIG_N_SUNS = 33u;
-const FIG_N_CUBE_SUNS = 34u;
+const FIG_N_FRAGS = 36u;
+const FIG_N_SUNS = 37u;
+const FIG_N_CUBE_SUNS = 38u;
 var<private> figSuns: u32;
 
 struct FigV {
@@ -249,7 +252,7 @@ fn rcFigShade(f: FigV, cubeSun: f32) -> FigOut {
     rcSetup();
     // LAYER-B-RECT: a layer drawn with its texel (0, 0) at screen pixel `pc.atlas.xy`.
     let px = vec2<i32>(f.position.xy) + vec2<i32>(pc.atlas.xy);
-    if (lifeDepth(f.vWorld) > textureLoad(figOccluder, px, 0).r + life.k.y) { discard; }
+    if (lifeDepth(f.vWorld) > lifeOccluder(textureLoad(figOccluder, px, 0)) + life.k.y) { discard; }
     let face = f.vInfo.w & 7;
     let top = face == 3 || face == 2;
     let du = clamp(i32(floor(f.vFace.x * f32(S))), 0, S - 1);

@@ -514,12 +514,6 @@ ambient piece stays a mode.
 
 ## Renderer and app look
 
-- **Sun map trial** (2026-12-01): after the RTX 3070 comparison, Wrysk asked to
-  update changed stands with their flora slice, omit ground-cover casters as an option,
-  and skip casters outside the view’s shadow reach or hidden from the sun.
-  “it could be incrementally updated with the 1/40th that changes every tick”.
-  The trial stays behind the development switch while Wrysk judges the pictures.
-
 - **D-0005** (2026-10-07): Godot owns the app shell; the Rust (wgpu) renderer draws the world.
   Godot's lighting was "not even CLOSE to parity"; the pixel-scale raster is "a lot more load
   bearing to the look than i had realized. definitely keep it".

@@ -3,7 +3,7 @@
 //! Built with `--features rtx` (the app's hardware sun where the device has ray queries).
 //!
 //! ```text
-//! shredder_app_capture speeds|film|close|cost|smoke|taa-walk|taa-rain OUT --config TOML [--root DIR] [--size WxHxD] [--shredders N]
+//! shredder_app_capture speeds|film|close|cost|smoke|size|poses|taa-walk|taa-rain OUT --config TOML [--root DIR] [--size WxHxD] [--shredders N] [--species S --count N --name NAME --warm S --pool S --before-models DIR --fine-off --models DIR]
 //! ```
 //!
 //! The fixture: the config's world founded at a small size (seed 53, 11:00), the flattest dry
@@ -21,6 +21,18 @@
 //! - `cost OUT`: 3840 x 2160 one-pass GPU ms (median of 9 after 60) and device MiB for fine
 //!   off, frondgrazers' rig alone, and both rigs, at two framings of the herd (`cost.txt`).
 //! - `smoke OUT`: `film` and `cost` at 160 x 90, a few frames.
+//! - `size OUT --species littershredder|frondgrazer --count N --name NAME --before-models DIR
+//!   [--fine-off]` (SHREDDER-SIZE-PICS, SIZE-TRUE 2026-11-30): `N` bodies of the species alone
+//!   on the patch; after `--warm` (20) s, the `--pool` (90) s of the sim searched for the 14 s
+//!   with the most bodies walking and cropping; one dolly out from about 1.5 body lengths to
+//!   640 world voxels across over 12 s, from the body nearest the group's middle to the
+//!   group's middle, held 2 s, drawn as before SIZE-TRUE (left: the coarse models in DIR, the
+//!   rigs' chains rounded up) and now (right) (`NAME.mp4`), and `NAME-sheet.png`: four moments
+//!   of it, before above now (`--fine-off`: the coarse figures alone, near and far).
+//! - `poses OUT --name NAME [--models DIR]` (SIZE-OPTIONS 2026-11-30): one adult frondgrazer,
+//!   fine off (the coarse figure, the far level of detail), followed close: 4 s of it walking,
+//!   then hunkered, up, asleep and awake (`poses_film`); `NAME.mkv` for the caller to set side
+//!   by side (`art/gen/runs/size-true-2026-11-30/options-films.sh`).
 //!
 //! Films: x264 yuv444p crf 12, 60 fps, a header band over each side with its label.
 #![forbid(unsafe_code)]
@@ -60,6 +72,7 @@ struct Run {
     out: PathBuf,
     log: String,
     t0: Instant,
+    log_name: String,
 }
 
 impl Run {
@@ -68,7 +81,7 @@ impl Run {
         eprintln!("{line}");
         self.log.push_str(&line);
         self.log.push('\n');
-        let _ = std::fs::write(self.out.join("log.txt"), &self.log);
+        let _ = std::fs::write(self.out.join(&self.log_name), &self.log);
     }
 }
 
@@ -78,6 +91,9 @@ struct Fixture {
     ground: u32,
     shredders: Vec<u64>,
     grazers: Vec<u64>,
+    /// The bodies the films follow: the littershredders, or the frondgrazers where there are
+    /// none (SHREDDER-SIZE-PICS' frondgrazer film).
+    subjects: Vec<u64>,
 }
 
 struct Rng(u64);
@@ -122,6 +138,12 @@ fn patch(world: &World) -> Option<([f64; 2], u32)> {
 }
 
 fn fixture(cfg: &VoxelConfig, n: usize, run: &mut Run) -> Result<Fixture> {
+    fixture_of(cfg, n, 2, 4.0, 0.06, run)
+}
+
+/// The fixture with `n` littershredders and `grazers` frondgrazers within `grazer_reach` world
+/// voxels of the patch's middle, `organic` (kg) of litter on each littered face.
+fn fixture_of(cfg: &VoxelConfig, n: usize, grazers: usize, grazer_reach: f64, organic: f64, run: &mut Run) -> Result<Fixture> {
     let mut params = cfg.sim.clone();
     params.world.day.start_hour = 11.0;
     // The fixture's one change to the sim: littershredders awake by day.
@@ -148,7 +170,6 @@ fn fixture(cfg: &VoxelConfig, n: usize, run: &mut Run) -> Result<Fixture> {
             let x = (centre[0] as i64 + ox).rem_euclid(w);
             let z = (centre[1] as i64 + oz).rem_euclid(d) as u32;
             if let Some(y) = world.view().surface_y(x, z) {
-                let organic = 0.06;
                 if flora.deposit(Site { x: x as u32, y, z }, Deposit { kind: DepositKind::Litter, organic, mineral: 0.05 * organic, energy: 2.0 * organic }) {
                     litter += 1;
                 }
@@ -168,11 +189,12 @@ fn fixture(cfg: &VoxelConfig, n: usize, run: &mut Run) -> Result<Fixture> {
     };
     let hungry = StartingStores { body: 1.0, reserve: 0.3 };
     let shredders = (0..n).map(|_| put(&mut fauna, Founder::Blind, hungry, PATCH as f64 - 1.0)).collect::<Result<Vec<_>>>()?;
-    let grazers = (0..2).map(|_| put(&mut fauna, Founder::Browser, StartingStores::FULL, 4.0)).collect::<Result<Vec<_>>>()?;
+    let grazers = (0..grazers).map(|_| put(&mut fauna, Founder::Browser, StartingStores::FULL, grazer_reach)).collect::<Result<Vec<_>>>()?;
     run.note(format!("patch at ({:.1}, {:.1}), ground {ground}; litter on {litter} faces; {} littershredders, {} frondgrazers", centre[0], centre[1], shredders.len(), grazers.len()));
     let mut sim = Sim::ambient(world, flora, fauna, params.sim_config());
     sim.world_mut().set_water_every(1);
-    Ok(Fixture { sim, centre, ground, shredders, grazers })
+    let subjects = if shredders.is_empty() { grazers.clone() } else { shredders.clone() };
+    Ok(Fixture { sim, centre, ground, shredders, grazers, subjects })
 }
 
 /// The sim stepped `ticks`, the animals recorded after each.
@@ -314,7 +336,44 @@ fn frame_with_look<T: SinkTarget>(
 }
 
 fn camera(focus: [f32; 3], across: f32, size: (u32, u32)) -> CoreView {
-    CoreCamera::framing(focus, YAW, PITCH, free_cam::FOV_Y_DEG, across, size).view(size)
+    camera_yaw(focus, YAW, across, size)
+}
+
+fn camera_yaw(focus: [f32; 3], yaw: f32, across: f32, size: (u32, u32)) -> CoreView {
+    CoreCamera::framing(focus, yaw, PITCH, free_cam::FOV_Y_DEG, across, size).view(size)
+}
+
+/// The turn (degrees, 15 apart) nearest `YAW` whose line of sight from the eye to `focus`
+/// passes over the terrain at the most of `widths` (world voxels across): the sightline
+/// sampled in 64 steps (the two nearest the focus skipped), each step under its column's
+/// surface counted as hidden.
+fn clear_yaw(world: &World, focus: [f32; 3], widths: &[f32], size: (u32, u32)) -> (f32, usize) {
+    let turn = |yaw: f32| { let a = (yaw - YAW).rem_euclid(360.0); a.min(360.0 - a) };
+    (0..24)
+        .map(|i| (YAW + 15.0 * i as f32).rem_euclid(360.0))
+        .map(|y| (y, clear_yaw_at(world, focus, y, widths, size)))
+        .min_by(|a, b| a.1.cmp(&b.1).then(turn(a.0).total_cmp(&turn(b.0))))
+        .unwrap_or((YAW, 0))
+}
+
+/// Sightline samples under the terrain at turn `yaw` (see [`clear_yaw`]).
+fn clear_yaw_at(world: &World, focus: [f32; 3], yaw: f32, widths: &[f32], size: (u32, u32)) -> usize {
+    let v = world.view();
+    let c = world.config();
+    let (w, d) = (i64::from(c.width), i64::from(c.depth));
+    let mut n = 0;
+    for &across in widths {
+        let eye = CoreCamera::framing(focus, yaw, PITCH, free_cam::FOV_Y_DEG, across, size).eye();
+        for k in 3..64 {
+            let u = k as f32 / 64.0;
+            let p: [f32; 3] = std::array::from_fn(|j| focus[j] + (eye[j] - focus[j]) * u);
+            let (x, z) = ((p[0].floor() as i64).rem_euclid(w), (p[2].floor() as i64).rem_euclid(d) as u32);
+            if v.surface_y(x, z).is_some_and(|y| y as f32 + 1.0 > p[1]) {
+                n += 1;
+            }
+        }
+    }
+    n
 }
 
 fn rgb(rgba: &[u8]) -> Vec<u8> {
@@ -412,7 +471,7 @@ fn fresh<T: SinkTarget>(sink: &mut VoxelGpuSink<T>, f: &Fixture, ticks: &[Vec<An
 /// The herd's middle (its littershredders' mean place, round the ring), at its ground.
 fn focus_of(f: &Fixture, animals: &[Animal]) -> [f32; 3] {
     let v = f.sim.world().config().voxel_m;
-    let ids: std::collections::HashSet<u64> = f.shredders.iter().copied().collect();
+    let ids: std::collections::HashSet<u64> = f.subjects.iter().copied().collect();
     let (w, d) = (f64::from(f.sim.world().config().width), f64::from(f.sim.world().config().depth));
     let (mut sx, mut sz, mut n) = (0.0, 0.0, 0.0);
     for a in animals.iter().filter(|a| ids.contains(&a.id)) {
@@ -427,6 +486,23 @@ fn focus_of(f: &Fixture, animals: &[Animal]) -> [f32; 3] {
     [(sx / n) as f32, f.ground as f32 + 1.0, (sz / n) as f32]
 }
 
+/// The subjects' middle by the median of each axis (round the ring), at their ground: a body
+/// that wandered off does not pull it away from the group.
+fn median_of(f: &Fixture, animals: &[Animal]) -> [f32; 3] {
+    let v = f.sim.world().config().voxel_m;
+    let (w, d) = (f64::from(f.sim.world().config().width), f64::from(f.sim.world().config().depth));
+    let wrap = |p: f64, c: f64, span: f64| c + (p - c) - span * ((p - c) / span).round();
+    let (mut xs, mut zs) = (Vec::new(), Vec::new());
+    for a in animals.iter().filter(|a| f.subjects.contains(&a.id)) {
+        xs.push(wrap(a.pose.x / v, f.centre[0], w));
+        zs.push(wrap(a.pose.z / v, f.centre[1], d));
+    }
+    if xs.is_empty() {
+        return [f.centre[0] as f32, f.ground as f32 + 1.0, f.centre[1] as f32];
+    }
+    [median(xs) as f32, f.ground as f32 + 1.0, median(zs) as f32]
+}
+
 fn body_at(f: &Fixture, animals: &[Animal], id: u64) -> Option<[f32; 3]> {
     let v = f.sim.world().config().voxel_m;
     animals.iter().find(|a| a.id == id).map(|a| [(a.pose.x / v) as f32, (a.pose.y_m / v) as f32 + 0.3, (a.pose.z / v) as f32])
@@ -434,8 +510,8 @@ fn body_at(f: &Fixture, animals: &[Animal], id: u64) -> Option<[f32; 3]> {
 
 fn states(f: &Fixture, animals: &[Animal]) -> String {
     let mut by: BTreeMap<String, usize> = BTreeMap::new();
-    for a in animals.iter().filter(|a| f.shredders.contains(&a.id)) {
-        *by.entry(format!("{:?}", a.state)).or_default() += 1;
+    for a in animals.iter().filter(|a| f.subjects.contains(&a.id)) {
+        *by.entry(format!("{:?}{}", a.state, if a.eating { " eating" } else { "" })).or_default() += 1;
     }
     format!("{by:?}")
 }
@@ -513,6 +589,380 @@ fn films(cfg: &VoxelConfig, run: &mut Run, n: usize, close: bool, smoke: bool) -
     let out = run.out.join(if close { "shredder-close-levels.mp4" } else { "shredders-off-vs-on.mp4" });
     compose(&out, &sides, &parts)?;
     run.note(format!("wrote {}", out.display()));
+    Ok(())
+}
+
+// --- SHREDDER-SIZE-PICS: the fine body at its rig's size beside it at 4/3 -----------------
+
+/// The dolly's length and the far hold after it (film seconds), and the far end's width
+/// (world voxels across the frame).
+const SIZE_DOLLY_S: f64 = 12.0;
+const SIZE_HOLD_S: f64 = 2.0;
+/// (Past about 520 across the haze of a 320-wide world hides the patch's middle.)
+const SIZE_FAR: f32 = 640.0;
+
+/// The rig's feet (bones named `*claw` or `*foot`) against the ground, world voxels (the
+/// entry's offset included): each foot's lowest point in the pose held at rest, and the lowest
+/// foot (the planted one) in each frame of the walk; and the middle of all of them.
+fn feet(entry: &FineRig, name: &str, unit: f32) -> Result<(Vec<f32>, Vec<f32>, f32)> {
+    let l = cubarium::voxel::fine::load_rig(name, entry, f64::from(unit))?;
+    let nb = l.rig.bones.len();
+    let mesh = &l.rig.meshes[0];
+    let feet: Vec<u8> = l.rig.bones.iter().enumerate().filter(|(_, b)| b.name.ends_with("claw") || b.name.ends_with("foot")).map(|(i, _)| i as u8).collect();
+    ensure!(!feet.is_empty(), "{name}: no feet");
+    let lows = |rows: &[cubarium_gpu::frig::Rows]| -> Vec<f32> {
+        let mut low = vec![f32::MAX; feet.len()];
+        for v in 0..mesh.positions.len() {
+            let w = mesh.weights[v];
+            let main = (0..4).max_by_key(|&k| w[k]).unwrap_or(0);
+            let Some(c) = feet.iter().position(|&b| b == mesh.joints[v][main]) else { continue };
+            let p = mesh.positions[v].map(|x| x / unit);
+            let y: f32 = (0..4).map(|k| f32::from(w[k]) / 255.0 * { let r = &rows[usize::from(mesh.joints[v][k])][1]; r[0] * p[0] + r[1] * p[1] + r[2] * p[2] + r[3] }).sum::<f32>() + l.offset[1];
+            low[c] = low[c].min(y);
+        }
+        low
+    };
+    let rest_rows = match l.rig.clip(&entry.rest_clip) {
+        Some(c) => c.rows_at(entry.rest_at_s, nb, unit),
+        None => vec![cubarium_gpu::frig::IDENTITY; nb],
+    };
+    let at_rest = lows(&rest_rows);
+    let walk = l.rig.clip(&entry.walk_clip).context("no walk clip")?;
+    let planted: Vec<f32> = (0..walk.frames).map(|k| lows(&walk.rows_at(k as f64 / f64::from(walk.fps), nb, unit)).into_iter().fold(f32::MAX, f32::min)).collect();
+    let all = at_rest.iter().chain(&planted);
+    let (lo, hi) = all.fold((f32::MAX, f32::MIN), |(lo, hi), &y| (lo.min(y), hi.max(y)));
+    Ok((at_rest, planted, 0.5 * (lo + hi)))
+}
+
+fn mm_range(v: &[f32], unit: f32) -> String {
+    let (lo, hi) = v.iter().fold((f32::MAX, f32::MIN), |(lo, hi), &y| (lo.min(y), hi.max(y)));
+    format!("{:.2} .. {:.2} mm", lo * unit * 1000.0, hi * unit * 1000.0)
+}
+
+/// `size OUT --species littershredder|frondgrazer --count N --name NAME --before-models DIR
+/// [--fine-off]` (SIZE-TRUE): the same world, the same animals and the same dolly (close on the
+/// body nearest the group's middle, out to `SIZE_FAR` across through the step to the chain's
+/// world-voxel level, then held), drawn as before SIZE-TRUE (left: the coarse models in
+/// `--before-models`, the bake before it; each rig's chain by the ball rule alone,
+/// `true_size` false; the littershredder's entry as it shipped before SHREDDER-SIZE) beside now
+/// (right: this tree's models and the shipped entries); `NAME.mp4` and `NAME-sheet.png` (four
+/// moments, before above now). `--fine-off`: the coarse figures alone, the sheet near and far.
+#[allow(clippy::too_many_arguments)]
+fn size_film(cfg: &VoxelConfig, run: &mut Run, grazer: bool, n: usize, name: &str, warm_s: f64, pool_s: f64, litter: f64, before_models: &Path, fine_off: bool) -> Result<()> {
+    let species = if grazer { "frondgrazer" } else { "littershredder" };
+    let unit = cfg.sim.world.voxel_m as f32;
+    let shipped = cfg.render.fine.rig_entries();
+    let mut before = shipped.clone();
+    for e in before.values_mut() {
+        e.true_size = false;
+    }
+    {
+        // The littershredder's entry as it shipped before SHREDDER-SIZE (9af48acad): its rig
+        // half a voxel back, on the 4-voxel coarse model's middle.
+        let e = before.get_mut("littershredder").context("no littershredder entry")?;
+        e.scale = 1.0;
+        e.offset = [-0.5, 0.016, 0.0];
+        e.walk_rate = 0.28;
+    }
+    let (be, ne) = (before[species].clone(), shipped[species].clone());
+    for (arm, e) in [("before", &be), ("now", &ne)] {
+        let (rest, planted, mid) = feet(e, species, unit)?;
+        run.note(format!(
+            "{arm}: scale {:.4}, offset {:?}, walk_rate {:.4}, true_size {}; feet at rest {}, the walk's planted foot {}, middle {:.2} mm",
+            e.scale, e.offset, e.walk_rate, e.true_size, mm_range(&rest, unit), mm_range(&planted, unit), mid * unit * 1000.0
+        ));
+    }
+    let mut cfg_before = cfg.clone();
+    cfg_before.models_dir = before_models.to_path_buf();
+    // The labels name the far body: the world-voxel level's length (the coarse model's).
+    let (far_before, far_now) = if grazer { ("1.0", "0.75") } else { ("0.5", "0.375") };
+    let labels = if fine_off {
+        [format!("BEFORE: coarse figure {far_before} m (fine off)"), format!("NOW: coarse figure {far_now} m (fine off)")]
+    } else {
+        [format!("BEFORE: far body {far_before} m"), format!("NOW: {far_now} m at every distance")]
+    };
+    let mut f = if grazer { fixture_of(cfg, 0, n, PATCH as f64 - 1.0, litter, run)? } else { fixture_of(cfg, n, 0, 0.0, litter, run)? };
+    let t = Instant::now();
+    record(&mut f, (warm_s * HZ) as usize);
+    let pool = record(&mut f, (pool_s * HZ) as usize);
+    let film_s = SIZE_DOLLY_S + SIZE_HOLD_S;
+    let len = (film_s * HZ) as usize + 2;
+    ensure!(pool.len() >= len, "--pool shorter than the film");
+    // The window with the most bodies both walking and cropping (each counted once a body).
+    let ids: std::collections::HashSet<u64> = f.subjects.iter().copied().collect();
+    let mut best = (-1i64, 0usize, 0usize, 0usize);
+    for start in (0..=pool.len() - len).step_by(HZ as usize) {
+        let (mut walk, mut crop) = (std::collections::HashSet::new(), std::collections::HashSet::new());
+        for a in pool[start..start + len].iter().flatten().filter(|a| ids.contains(&a.id)) {
+            if a.state == State::Walking {
+                walk.insert(a.id);
+            }
+            if a.state == State::Cropping || a.eating {
+                crop.insert(a.id);
+            }
+        }
+        let score = (walk.len().min(crop.len()) * 1000 + walk.len() + crop.len()) as i64;
+        if score > best.0 {
+            best = (score, start, walk.len(), crop.len());
+        }
+    }
+    let ticks = pool[best.1..best.1 + len].to_vec();
+    drop(pool);
+    run.note(format!(
+        "recorded {warm_s} s + {pool_s} s in {:.1} s; window from {:.0} s into the pool: {} of {} bodies walk in it, {} crop or eat; states at its start {}, at its end {}",
+        t.elapsed().as_secs_f64(), best.1 as f64 / HZ, best.2, f.subjects.len(), best.3, states(&f, &ticks[0]), states(&f, ticks.last().unwrap())
+    ));
+    let size = (1920u32, 1080u32);
+    let frames = (film_s * f64::from(FPS)).round() as u32;
+    let m = median_of(&f, &ticks[0]);
+    let hero = f.subjects.iter().copied().min_by(|a, b| {
+        let d = |id| body_at(&f, &ticks[0], id).map_or(f32::MAX, |p| (p[0] - m[0]).hypot(p[2] - m[2]));
+        d(*a).total_cmp(&d(*b))
+    }).context("no body")?;
+    // Start with about 1.5 to 2 body lengths across (the coarse model: 3 or 6 world voxels now).
+    let near: f32 = if grazer { 12.0 } else { 6.0 };
+    let across = |t: f64| near * (SIZE_FAR / near).powf((t.min(SIZE_DOLLY_S) / SIZE_DOLLY_S) as f32);
+    // The step to the chain's last level (the world voxel) at the hero: ideal level
+    // log2(target_px / (px a world voxel / per_world)) past last - 0.5 + hysteresis 0.25.
+    let last = ne.levels.saturating_sub(1) as f32;
+    let across_h = 2f32.powf(last - 0.25) * size.0 as f32 / (cfg.render.fine.target_px(size.1) * ne.per_world as f32);
+    let t_h = SIZE_DOLLY_S * f64::from((across_h / near).ln() / (SIZE_FAR / near).ln());
+    let at = |id| body_at(&f, &ticks[0], id).map(|p| format!("({:.1}, {:.1}, {:.1})", p[0], p[1], p[2])).unwrap_or_default();
+    run.note(format!("group middle at the start {m:?}; bodies {}", f.subjects.iter().map(|&id| format!("{id} {}", at(id))).collect::<Vec<_>>().join(", ")));
+    run.note(format!("hero {hero}; dolly {near} to {SIZE_FAR} across over {SIZE_DOLLY_S} s; the step to level {last} at about {across_h:.0} across, {t_h:.2} s"));
+    run.note(format!(
+        "at the far hold a world voxel at the focus is {:.2} px wide (1920 px over {SIZE_FAR}): a body {far_before} m long spans about {:.1} px, {far_now} m about {:.1} px, before the view's foreshortening (the sheet's far tiles are at 2x)",
+        size.0 as f32 / SIZE_FAR,
+        far_before.parse::<f32>()? / unit * size.0 as f32 / SIZE_FAR,
+        far_now.parse::<f32>()? / unit * size.0 as f32 / SIZE_FAR
+    ));
+    // The turn whose sightline to the group clears the terrain through the dolly.
+    let widths: Vec<f32> = (0..=24).map(|i| across(SIZE_DOLLY_S * f64::from(i) / 24.0)).collect();
+    let (yaw, hidden) = clear_yaw(f.sim.world(), m, &widths, size);
+    run.note(format!("yaw {yaw} (sightline samples under the terrain: {hidden}; at {YAW}: {})", clear_yaw_at(f.sim.world(), m, YAW, &widths, size)));
+    let parts = run.out.join(format!("parts-{name}"));
+    std::fs::create_dir_all(&parts)?;
+    let mut sides = Vec::new();
+    for (arm, arm_cfg, rigs, label) in [("before", &cfg_before, before, &labels[0]), ("now", cfg, shipped, &labels[1])] {
+        // A sink an arm: each draws its own coarse models.
+        let mut arm_cfg = arm_cfg.clone();
+        arm_cfg.render.fine.enabled = !fine_off;
+        arm_cfg.render.fine.rigs = rigs;
+        let mut sink = new_sink(&arm_cfg, &f)?;
+        stage(&mut sink, &f, &ticks[0], 1000)?;
+        warm(&mut sink, &f, &ticks, run)?;
+        fresh(&mut sink, &f, &ticks, !fine_off)?;
+        let path = parts.join(format!("{arm}.mkv"));
+        let mut pipe = Pipe::new(&path, size)?;
+        let film0 = Instant::now();
+        let mut last_k = None;
+        let mut levels = Vec::new();
+        for i in 0..frames {
+            let t = f64::from(i) / f64::from(FPS);
+            let k = ((t * HZ).floor() as usize).min(ticks.len() - 2);
+            let a = body_at(&f, &ticks[k], hero).unwrap_or(m);
+            let b = body_at(&f, &ticks[k + 1], hero).unwrap_or(a);
+            let w = (t * HZ).fract() as f32;
+            let p: [f32; 3] = std::array::from_fn(|j| a[j] + (b[j] - a[j]) * w);
+            // From the hero to the group's middle over the first six seconds (a smooth step).
+            let (ga, gb) = (median_of(&f, &ticks[k]), median_of(&f, &ticks[k + 1]));
+            let g: [f32; 3] = std::array::from_fn(|j| ga[j] + (gb[j] - ga[j]) * w);
+            let u = (t / 6.0).clamp(0.0, 1.0) as f32;
+            let u = u * u * (3.0 - 2.0 * u);
+            let p: [f32; 3] = std::array::from_fn(|j| p[j] + (g[j] - p[j]) * u);
+            let fr = frame(&mut sink, &f, &ticks, &mut last_k, film0, t, &camera_yaw(p, yaw, across(t), size), size)?;
+            if i % 30 == 0 {
+                let st = sink.fine_stats().unwrap_or_default();
+                levels.push(format!("t {t:.1} ({:.0} across): {:?} fading {}", across(t), st.per_level, st.fading));
+            }
+            pipe.put(&fr.rgba)?;
+        }
+        pipe.finish()?;
+        run.note(format!("{arm}: {frames} frames in {:.1} s; levels {}", film0.elapsed().as_secs_f64(), levels.join("; ")));
+        sides.push((path, label.clone()));
+    }
+    let out = run.out.join(format!("{name}.mp4"));
+    compose(&out, &sides, &parts)?;
+    run.note(format!("wrote {}", out.display()));
+    // The close moment's middle 1280 x 720 as drawn; the others' middle 640 x 360 at twice
+    // its size (nearest pixel).
+    let moments: Vec<(f64, String, u32)> = if fine_off {
+        vec![(1.0, "near".to_string(), 1), (film_s - 0.5, "far (2x)".to_string(), 2)]
+    } else {
+        vec![
+            (1.0, "close".to_string(), 1),
+            (t_h - 0.3, "just before the step to the world-voxel level (2x)".to_string(), 2),
+            (t_h + 0.6, "just after it (2x)".to_string(), 2),
+            (film_s - 0.5, "far (2x)".to_string(), 2),
+        ]
+    };
+    sheet(&run.out.join(format!("{name}-sheet.png")), &sides, &moments, &parts)?;
+    run.note(format!("wrote {name}-sheet.png at {:?}", moments.iter().map(|m| format!("{:.2} s", m.0)).collect::<Vec<_>>()));
+    Ok(())
+}
+
+/// The still sheet: a row a side (its label in a header band), each `moments` frame's middle
+/// 1280 x 720 over its zoom, at 1280 x 720 (nearest pixel), under its own caption.
+fn sheet(out: &Path, sides: &[(PathBuf, String)], moments: &[(f64, String, u32)], dir: &Path) -> Result<()> {
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args(["-y", "-loglevel", "error"]);
+    let mut graph = String::new();
+    let mut k = 0;
+    for (r, (path, label)) in sides.iter().enumerate() {
+        for (c, (t, caption, zoom)) in moments.iter().enumerate() {
+            cmd.arg("-ss").arg(format!("{t:.3}")).arg("-i").arg(path);
+            let file = dir.join(format!("sheet-{r}-{c}.txt"));
+            std::fs::write(&file, format!("{caption}, {t:.1} s"))?;
+            graph.push_str(&format!(
+                "[{k}:v]trim=end_frame=1,crop={}:{},scale=1280:720:flags=neighbor,pad=iw:ih+48:0:48:color=0x0c0a1c,drawtext=fontfile={FONT}:textfile={}:fontcolor=white:fontsize=30:x=16:y=9[m{k}];",
+                1280 / zoom,
+                720 / zoom,
+                file.display()
+            ));
+            k += 1;
+        }
+        let file = dir.join(format!("sheet-{r}.txt"));
+        std::fs::write(&file, label)?;
+        graph.push_str(&(0..moments.len()).map(|c| format!("[m{}]", r * moments.len() + c)).collect::<String>());
+        graph.push_str(&format!(
+            "hstack=inputs={},pad=iw:ih+{BAND}:0:{BAND}:color=0x0c0a1c,drawtext=fontfile={FONT}:textfile={}:fontcolor=white:fontsize=44:x=24:y=14[r{r}];",
+            moments.len(),
+            file.display()
+        ));
+    }
+    graph.push_str(&(0..sides.len()).map(|r| format!("[r{r}]")).collect::<String>());
+    graph.push_str(&format!("vstack=inputs={}[v]", sides.len()));
+    let ok = cmd.args(["-filter_complex", &graph, "-map", "[v]", "-frames:v", "1"]).arg(out).status()?.success();
+    ensure!(ok, "ffmpeg sheet failed");
+    Ok(())
+}
+
+// --- SIZE-OPTIONS: one frondgrazer walking, hunkered and asleep at the far level -------------
+
+/// The poses film's script, film seconds each: walking as the sim moves it, then held where it
+/// stopped: hunkered, standing up again, asleep, awake.
+const POSES: [(&str, f64); 5] = [("walking", 4.0), ("hunkered", 5.0), ("standing", 1.5), ("asleep", 6.0), ("awake", 1.5)];
+/// The poses film's frame, world voxels across at the body.
+const POSES_ACROSS: f32 = 30.0;
+
+/// `poses OUT --name NAME [--models DIR] [--warm S] [--pool S]` (SIZE-OPTIONS): one frondgrazer
+/// on the patch, drawn adult, fine off (the coarse figure: the far level of detail, the model
+/// the cube display, picks and shadows read), the camera following it at `POSES_ACROSS` world
+/// voxels across. After `--warm` (20) s, the 4 s of the `--pool` (60) s in which it walks most,
+/// then [`POSES`]: hunkered (`hunkered` set), up, asleep (`State::Asleep`), awake. Only the drawn
+/// copies of the animal change (its body, state and hunker); the sim runs untouched, so the
+/// sleep and hunker weights ease as the app's do. `--models DIR`: another bake's coarse models
+/// (the BEFORE arm). Writes `NAME.mkv` (lossless, 1280 x 720, 60 fps) for the caller to set side
+/// by side.
+fn poses_film(cfg: &VoxelConfig, run: &mut Run, name: &str, models: Option<&Path>, warm_s: f64, pool_s: f64) -> Result<()> {
+    let mut cfg = cfg.clone();
+    if let Some(m) = models {
+        cfg.models_dir = m.to_path_buf();
+    }
+    cfg.render.fine.enabled = false;
+    let mut f = fixture_of(&cfg, 0, 1, 4.0, 0.06, run)?;
+    record(&mut f, (warm_s * HZ) as usize);
+    let pool = record(&mut f, (pool_s * HZ) as usize);
+    let hero = *f.grazers.first().context("no frondgrazer")?;
+    let walk = (POSES[0].1 * HZ) as usize;
+    ensure!(pool.len() > walk, "--pool shorter than the walk");
+    let walking: Vec<usize> = pool.iter().map(|t| usize::from(t.iter().any(|a| a.id == hero && a.state == State::Walking))).collect();
+    let start = (0..pool.len() - walk).max_by_key(|&s| (walking[s..s + walk].iter().sum::<usize>(), std::cmp::Reverse(s))).unwrap_or(0);
+    let body_max = f.sim.fauna().view().config.founder(Founder::Browser).core.body_max;
+    let grown = |a: &Animal| Animal { body: if a.id == hero { body_max } else { a.body }, ..*a };
+    let mut ticks: Vec<Vec<Animal>> = pool[start..start + walk].iter().map(|t| t.iter().map(grown).collect()).collect();
+    drop(pool);
+    let held = ticks.last().context("no ticks")?.clone();
+    for &(what, s) in &POSES[1..] {
+        let posed: Vec<Animal> = held
+            .iter()
+            .map(|a| if a.id != hero { *a } else {
+                Animal { hunkered: what == "hunkered", state: if what == "asleep" { State::Asleep } else { State::Resting }, eating: false, ..*a }
+            })
+            .collect();
+        ticks.extend(std::iter::repeat_n(posed, (s * HZ) as usize));
+    }
+    run.note(format!(
+        "hero {hero}: walking in {} of the {walk} ticks from {:.1} s into the pool; then {:?}",
+        walking.get(start..start + walk).map_or(0, |w| w.iter().sum::<usize>()), start as f64 / HZ, &POSES[1..]
+    ));
+    let size = (1280u32, 720u32);
+    let film_s: f64 = POSES.iter().map(|p| p.1).sum();
+    let frames = (film_s * f64::from(FPS)).round() as u32;
+    let p0 = body_at(&f, &ticks[0], hero).context("no hero")?;
+    let (yaw, hidden) = clear_yaw(f.sim.world(), p0, &[POSES_ACROSS], size);
+    run.note(format!("yaw {yaw} (sightline samples under the terrain {hidden}); {POSES_ACROSS} across; models {}", cfg.models_dir.display()));
+    let mut sink = new_sink(&cfg, &f)?;
+    stage(&mut sink, &f, &ticks[0], 1000)?;
+    warm(&mut sink, &f, &ticks, run)?;
+    fresh(&mut sink, &f, &ticks, false)?;
+    let path = run.out.join(format!("{name}.mkv"));
+    let mut pipe = Pipe::new(&path, size)?;
+    let film0 = Instant::now();
+    let mut last_k = None;
+    for i in 0..frames {
+        let t = f64::from(i) / f64::from(FPS);
+        let k = ((t * HZ).floor() as usize).min(ticks.len() - 2);
+        let a = body_at(&f, &ticks[k], hero).unwrap_or(p0);
+        let b = body_at(&f, &ticks[k + 1], hero).unwrap_or(a);
+        let w = (t * HZ).fract() as f32;
+        let p: [f32; 3] = std::array::from_fn(|j| a[j] + (b[j] - a[j]) * w);
+        let fr = frame(&mut sink, &f, &ticks, &mut last_k, film0, t, &camera_yaw(p, yaw, POSES_ACROSS, size), size)?;
+        pipe.put(&fr.rgba)?;
+    }
+    pipe.finish()?;
+    run.note(format!("wrote {} ({frames} frames in {:.1} s)", path.display(), film0.elapsed().as_secs_f64()));
+    Ok(())
+}
+
+/// Still frames of the coarse model, all at the same site, heading and camera distance.
+fn poses_stills(cfg: &VoxelConfig, run: &mut Run, models: Option<&Path>) -> Result<()> {
+    let mut cfg = cfg.clone();
+    if let Some(models) = models {
+        cfg.models_dir = models.to_path_buf();
+    }
+    cfg.render.fine.enabled = false;
+    let f = fixture_of(&cfg, 0, 1, 0.0, 0.0, run)?;
+    let fauna = f.sim.fauna().view();
+    let hero = *f.grazers.first().context("no frondgrazer")?;
+    let mut animal = *fauna.animal(hero).context("missing frondgrazer")?;
+    animal.pose.heading_rad = std::f64::consts::FRAC_PI_2;
+    animal.eating = false;
+    let phys = fauna.config.founder(Founder::Browser);
+    let adult = phys.core.body_max;
+    // Match the penultimate bake bin (three rows standing), where a young shield can lower.
+    let lib = cubarium::voxel::model::ModelLibrary::load(&cfg.models_dir, f.sim.world().config().voxel_m)?;
+    let model = lib.animal(Founder::Browser).context("no baked frondgrazer model")?;
+    let [.., young_bin, _] = model.bins.as_slice() else { anyhow::bail!("no young frondgrazer bin"); };
+    let young_length = young_bin.length_m;
+    let young = adult * (young_length / phys.adult_length_m).powi(3);
+    let size = (1024, 576);
+    let focus = body_at(&f, &[animal], animal.id).context("no frondgrazer position")?;
+    let (yaw, hidden) = clear_yaw(f.sim.world(), focus, &[POSES_ACROSS], size);
+    let view = camera_yaw(focus, yaw, POSES_ACROSS, size);
+    run.note(format!("yaw {yaw}, {hidden} terrain occlusions, {POSES_ACROSS} across; young {young_length:.3} m; models {}", cfg.models_dir.display()));
+    let mut sink = new_sink(&cfg, &f)?;
+    let mut tick = 1000;
+    let step = (4.0 * HZ) as u64;
+    for (age, body) in [("adult", adult), ("young", young)] {
+        animal.body = body;
+        for (pose, state, down) in [
+            ("standing", State::Resting, false),
+            ("hunkered", State::Resting, true),
+            ("asleep", State::Asleep, false),
+        ] {
+            animal.state = state;
+            animal.hunkered = down;
+            stage(&mut sink, &f, &[animal], tick)?;
+            tick += step;
+            stage(&mut sink, &f, &[animal], tick)?;
+            // The figure track presents one staged interval behind the frame clock.
+            tick += step;
+            sink.set_clock(tick, 0.0);
+            let frame = sink.free_frame(&view, free_cam::app_look(), size, true)?;
+            cubarium_gpu::target::write_png(&run.out.join(format!("{age}-{pose}.png")), size.0, size.1, &frame.rgba)?;
+        }
+    }
     Ok(())
 }
 
@@ -683,12 +1133,13 @@ fn main() -> Result<()> {
     // exits (without it the driver was still compiling at exit: SIGSEGV / double free).
     let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let argv: Vec<String> = std::env::args().skip(1).collect();
-    let usage = "shredder_app_capture speeds|film|close|cost|smoke|taa-walk|taa-rain OUT --config TOML [--root DIR] [--size WxHxD] [--shredders N]";
+    let usage = "shredder_app_capture speeds|film|close|cost|smoke|size|poses|taa-walk|taa-rain OUT --config TOML [--root DIR] [--size WxHxD] [--shredders N] [--species S --count N --name NAME --warm S --pool S --before-models DIR --fine-off --models DIR --stills]";
     let mode = argv.first().context(usage)?.clone();
     let out = PathBuf::from(argv.get(1).context(usage)?);
     let flag = |k: &str| argv.iter().position(|x| x == k).and_then(|i| argv.get(i + 1)).cloned();
     std::fs::create_dir_all(&out)?;
-    let mut run = Run { out: out.clone(), log: String::new(), t0: Instant::now() };
+    let log_name = flag("--name").map_or_else(|| "log.txt".to_string(), |n| format!("log-{n}.txt"));
+    let mut run = Run { out: out.clone(), log: String::new(), t0: Instant::now(), log_name };
     let config = PathBuf::from(flag("--config").context(usage)?);
     let text = std::fs::read_to_string(&config).with_context(|| config.display().to_string())?;
     let mut cfg: VoxelConfig = toml::Value::Table(text.parse::<toml::Table>()?).try_into()?;
@@ -727,6 +1178,27 @@ fn main() -> Result<()> {
         "film" => films(&cfg, &mut run, n, false, false)?,
         "close" => films(&cfg, &mut run, n, true, false)?,
         "cost" => cost(&cfg, &mut run, n, false)?,
+        "size" => {
+            let species = flag("--species").unwrap_or_else(|| "littershredder".into());
+            ensure!(species == "littershredder" || species == "frondgrazer", "--species littershredder|frondgrazer");
+            let name = flag("--name").context("--name NAME")?;
+            let warm_s = flag("--warm").map_or(Ok(20.0), |s| s.parse())?;
+            let pool_s = flag("--pool").map_or(Ok(90.0), |s| s.parse())?;
+            let before = rooted(Path::new(&flag("--before-models").context("--before-models DIR (the coarse models before SIZE-TRUE)")?));
+            let fine_off = argv.iter().any(|a| a == "--fine-off");
+            size_film(&cfg, &mut run, species == "frondgrazer", flag("--count").map_or(Ok(8), |s| s.parse())?, &name, warm_s, pool_s, flag("--litter").map_or(Ok(0.06), |s| s.parse())?, &before, fine_off)?
+        }
+        "poses" => {
+            let models = flag("--models").map(|m| rooted(Path::new(&m)));
+            if argv.iter().any(|a| a == "--stills") {
+                poses_stills(&cfg, &mut run, models.as_deref())?;
+            } else {
+                let name = flag("--name").context("--name NAME")?;
+                let warm_s = flag("--warm").map_or(Ok(20.0), |s| s.parse())?;
+                let pool_s = flag("--pool").map_or(Ok(60.0), |s| s.parse())?;
+                poses_film(&cfg, &mut run, &name, models.as_deref(), warm_s, pool_s)?;
+            }
+        }
         "smoke" => {
             films(&cfg, &mut run, n, false, true)?;
             cost(&cfg, &mut run, n, true)?;

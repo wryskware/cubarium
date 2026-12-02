@@ -186,7 +186,8 @@ pub(crate) fn take_from_reserve(a: &mut Animal, organic: f64) -> Taken {
 /// §3, re-tied by LANTERNJAW-LIFE). Each rider takes [`crate::rider_take_per_s`] — its own
 /// body × `parasite_take_body_per_day` per ecological day, so more the bigger it is — out of
 /// its host's reserve, then structure, at the host's tissue density ([`withdraw_tissue`]:
-/// the host's fuel is not part of it, LJ-RIDER), into its own reserve, mineral and energy, never
+/// the host's fuel is not part of it, LJ-RIDER). The rider retains the digestible share
+/// and voids the rest through its gut. The host gives no
 /// more than the host bears (`parasite_host_bear_per_day` × the host's body; one that wants
 /// more drops off this tick, [`drop_off_grown`]). A transfer inside this layer, so no
 /// boundary flow moves; the host's structural share is its `Self` channel's loss, as an
@@ -213,22 +214,24 @@ pub(super) fn drain_riders(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, t
         return;
     }
     riders.sort_unstable_by_key(|&(host, rider, _)| (host, rider));
-    // 2. each host gives to its riders, in rider id order, the take of each read off the
-    //    host as the riders before it left it (the roster loop's order on one host: riders
-    //    on different hosts never meet, and a host is never itself a rider);
+    // 2. each host shares one allowance based on its starting structure, in rider id order.
     let riders = &riders;
     let mut given: Vec<(u64, Drained)> = bodies
         .each_body(fauna, threads, |_, host, out: &mut Emit<'_, Drained>| {
             let id = host.id;
             let start = riders.partition_point(|&(h, _, _)| h < id);
+            let mut allowance = bear_per_s * host.body * DT;
             for &(_, rider, rider_body) in riders[start..].iter().take_while(|&&(h, _, _)| h == id) {
-                let rate = crate::rider_take_per_s(config, rider_body).min(bear_per_s * host.body);
-                let want = rate * DT;
+                if allowance <= 0.0 {
+                    break;
+                }
+                let want = (crate::rider_take_per_s(config, rider_body) * DT).min(allowance);
                 // LJ-RIDER: tissue only, the host's fuel untouched. The take used to go through
                 // `withdraw_parts`, fuel first: on a fed host nearly all of it was fuel, which
                 // the rider kept only up to its fuel cap and respired past it, so its reserve
                 // got next to nothing and young riders on well-fed hosts starved.
                 let (tissue, from_body) = withdraw_tissue(host, want);
+                allowance -= tissue.organic;
                 if host.founder.is_some() && from_body > 0.0 {
                     host.founder_state.feedback.structural_loss += from_body;
                 }
@@ -239,16 +242,21 @@ pub(super) fn drain_riders(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, t
         .map(|(_, d)| (d.rider, d))
         .collect();
     given.sort_unstable_by_key(|&(rider, _)| rider);
-    // 3. each rider takes it into its reserve, mineral and energy, as the host gave it.
+    // 3. each rider retains its digestible share at the host's tissue density.
     let given = &given;
     let kept = bodies.each_body(fauna, threads, |_, rider, out: &mut Emit<'_, Kept>| {
         let Ok(k) = given.binary_search_by_key(&rider.id, |&(r, _)| r) else {
             return;
         };
         let d = &given[k].1;
-        rider.reserve += d.tissue.organic;
-        rider.mineral += d.tissue.mineral;
-        rider.energy += d.tissue.energy;
+        let mut waste = d.tissue;
+        let kept = take_from_pool(&mut waste, d.tissue.organic * config.parasite_tissue_yield);
+        rider.reserve += kept.organic;
+        rider.mineral += kept.mineral;
+        rider.energy += kept.energy;
+        rider.gut.organic += waste.organic;
+        rider.gut.mineral += waste.mineral;
+        rider.gut.energy += waste.energy;
         out.push(Kept { taken_organic: d.tissue.organic, host_founder: d.host_founder });
     });
     // The serial apply, in rider id order: the roster loop's bookings in its order.
@@ -1210,7 +1218,11 @@ pub(super) fn digest(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, threads
             if !(p.organic > 0.0) {
                 continue;
             }
-            let tau = phys.gut.digestion_s[food.index()] / speed;
+            let rate = speed * config.digestion_food_factor(f, a.body, food);
+            if rate <= 0.0 {
+                continue;
+            }
+            let tau = phys.gut.digestion_s[food.index()] / rate;
             let d = if tau > 0.0 { (p.organic * DT / tau).min(p.organic) } else { p.organic };
             let funded = if sc.n_tissue > 0.0 {
                 phys.digestibility_for(food).clamp(0.0, 1.0) * p.mineral / (sc.n_tissue * p.organic)

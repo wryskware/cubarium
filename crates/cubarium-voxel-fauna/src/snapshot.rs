@@ -1137,6 +1137,36 @@ mod tests {
     }
 
     #[test]
+    fn old_lanternjaw_mother_finishes_her_paid_cycle_and_uses_new_defaults() {
+        let lj = crate::Founder::Lanternjaw;
+        let current = FaunaConfig::default();
+        let mut old = current;
+        let rule = &mut old.founders[lj.index()].core.reproduction;
+        rule.birth_interval_s = 7200.0;
+        rule.egg_organic = 0.156;
+        old.parasite_take_body_per_day = 4.0;
+        old.predation.egg_upkeep_per_s = 3.5e-6; // Former shipped desktop rate.
+        old.parasite_switch_radius_m = 2.75; // An authored range survives the update.
+        let mut mother = animal(0, 1.0);
+        mother.founder = Some(lj);
+        mother.reproduction.refractory_ticks = 37;
+        let fauna = layer_with(old, vec![mother], 1);
+        let doc = edited_doc(&old, |v| {
+            let ciborium::Value::Map(entries) = v else { panic!("named config") };
+            entries.retain(|(key, _)| !matches!(key.as_text(), Some(
+                "parasite_tissue_yield" | "hatchling_carcass_range_fraction" |
+                "hatchling_carrion_throughput_fraction"
+            )));
+        });
+        let back = decode(&with_doc(&fauna, doc)).expect("pre-change mother loads");
+        let mut expected = current;
+        expected.parasite_switch_radius_m = old.parasite_switch_radius_m;
+        assert_eq!(back.config(), &expected);
+        assert_eq!(back.view().animal(0).unwrap().reproduction.refractory_ticks, 37);
+        assert_eq!(back.view().animal(0).unwrap().reserve, mother.reserve);
+    }
+
+    #[test]
     fn a_save_with_an_unknown_knob_loads() {
         let fauna = layer(vec![animal(0, 0.02)], 1);
         let doc = edited_doc(fauna.config(), |v| {

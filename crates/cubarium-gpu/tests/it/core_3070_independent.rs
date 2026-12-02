@@ -83,10 +83,43 @@ const TIP_HELPERS: &[(&str, &str, Option<&str>)] = &[
     ("lightWord", shader!("world"), None),
     ("rxF", shader!("rcore"), None),
     ("rxHeight", shader!("rcore"), None),
+    // SHADOW-MAP (2026-12-01): rcSun reads the cached sun map in its map modes.
+    ("rcRasterSun", shader!("rcore"), None),
+    // SHADOW-MAP (2026-12-01): rcRasterSun finds the receiver's face normal.
+    ("rxFaceNormal", shader!("rcore"), None),
+    // SHADOW-MAP (2026-12-01): rcRasterSun biases each tap for the receiver's face.
+    ("rxLift", shader!("rcore"), None),
+    // SHADOW-MAP (2026-12-01): rcRasterSun wraps taps at the map's texel dimensions.
+    ("wrapMod", shader!("world"), None),
+    // VINE-CELLS (2026-12-01): rcFirst checks whether a cell carries a plain vine mark.
+    ("rcVineMark", shader!("rcore"), None),
+    // VINE-CELLS (2026-12-01): rcVineMark gets the role from the cell's style row.
+    ("stylePigment", shader!("voxel"), None),
+    // ONE-LIGHT (2026-12-01): rcSolidFace's material and its edge-rule colour, split out so the
+    // mesh path's shared light composes each texel with them.
+    ("rcFaceMaterial", shader!("rcore"), None),
+    ("rcFaceColour", shader!("rcore"), None),
 ];
 /// Private globals only the rewrite's helpers use, declared verbatim from their shader in the
 /// tip arm when its assembled module names them.
-const TIP_GLOBALS: &[(&str, &str)] = &[("RC_FINE_SHIFT", shader!("rcore"))];
+const TIP_GLOBALS: &[(&str, &str)] = &[
+    ("RC_FINE_SHIFT", shader!("rcore")),
+    // SHADOW-MAP (2026-12-01): rcRasterSun takes the plant's rest centre for sway.
+    ("RC_PLANT_CENTRE", shader!("rcore")),
+    // SHADOW-MAP (2026-12-01): rcRasterSun takes the drawn plant's centre and scale.
+    ("RC_PLANT_BOX", shader!("rcore")),
+    // VINE-CELLS (2026-12-01): rcFirst can skip plain vine cells for figure depth.
+    ("RC_IGNORE_VINES", shader!("rcore")),
+    // VINE-CELLS (2026-12-01): stylePigment also names the plant pass's live style row.
+    ("LIFE_ROW", shader!("voxel")),
+];
+/// Single-line declarations copied verbatim, including any attributes.
+const TIP_CONSTANTS: &[(&str, &str, &str)] = &[
+    // VINE-CELLS (2026-12-01): rcVineMark distinguishes feed instances from stamped cells.
+    ("FEED_LIFE", "override FEED_LIFE:", shader!("world")),
+    // VINE-CELLS (2026-12-01): stylePigment uses the render core's pass selector.
+    ("PLANT_PASS", "const PLANT_PASS ", shader!("rcore")),
+];
 /// WATER-RQ: structs the rewrite changed. types.wgsl holds main's; the tip arm swaps in the
 /// rewrite's verbatim. Every other types.wgsl struct must equal the rewrite's (checked).
 const TIP_TYPES: &[(&str, &str)] = &[("MwMirror", shader!("rcore_water_pass"))];
@@ -281,6 +314,18 @@ fn source(group: &Group, main: bool) -> String {
             s.push('\n');
         }
     }
+    // VINE-CELLS (2026-12-01): supply the tip's style switches with their shader defaults.
+    for (name, decl, text) in TIP_CONSTANTS {
+        if !main && s.contains(name) && !s.contains(decl) {
+            let line = text.lines().find(|line| line.contains(decl)).expect(name);
+            s.push_str(line);
+            s.push('\n');
+        }
+    }
+    // VINE-CELLS (2026-12-01): the existing fixture cells have no vine style.
+    if !main && s.contains("textureLoad(styleTex, vec2(col, i32(v.a)), 0)") {
+        s.push_str("fn testStyle(_p: vec2<i32>) -> vec4<f32> { return vec4(0.0); }\n");
+    }
     // Read substitution only. These statements are the sole difference from the
     // source functions; neither arm's predicates, arithmetic, or exits are edited.
     for (from, to) in [
@@ -292,6 +337,8 @@ fn source(group: &Group, main: bool) -> String {
         ("textureLoad(brick1, rcB1(c), 0)", "brick(1, rcB1(c))"),
         ("textureLoad(brick1, b1, 0)", "brick(1, b1)"),
         ("textureLoad(visTex, p, s)", "testVis(p, s)"),
+        // VINE-CELLS (2026-12-01): use the fixture's neutral style row for the missing texture.
+        ("textureLoad(styleTex, vec2(col, i32(v.a)), 0)", "testStyle(vec2(col, i32(v.a)))"),
     ] {
         s = s.replace(from, to);
     }

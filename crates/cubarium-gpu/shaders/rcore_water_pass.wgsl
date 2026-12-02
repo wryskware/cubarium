@@ -627,7 +627,9 @@ const MW_X_NO_FLOOR = 64u;
 // listed the pixel (`listed`: its samples met more than one texel).
 fn mwFloorEntry(p: vec2<i32>, isize: vec2<i32>, bit: u32) -> u32 {
     if ((cam.opts2.w & bit) == 0u) { return 0u; }
-    return msFloorAt[p.y * isize.x + p.x];
+    let px = p.y * isize.x + p.x;
+    if (((msKeys[px].y >> 11u) & 3u) == 3u) { return 0u; }
+    return msFloorAt[px];
 }
 
 fn mwFloorKey(v: vec4<u32>) -> vec2<u32> {

@@ -204,7 +204,10 @@ const MS_N_JOBS = 15u;          // extra: full shades the split's job pass made 
 
 const MS_N_GROUP_READS = 16u;   // samples loaded to group by key
 const MS_N_REP_READS = 17u;     // first samples loaded to recover listed texels
+const MS_N_ONE_LIGHT = 19u;     // multi-texel pixels resolved without listing
 const MS_N_LISTED_TEXELS = 18u; // distinct non-sky texels in the pixels shade actually lists
+const MS_N_BLEND = 20u;         // blend pixels listed with a shared light beside them (`shadeOne`)
+const MS_N_MIXED = 21u;         // ONE-LIGHT-4: pixels the shadow-edge exchange changed (`shadeMix`)
 
 fn msTally(i: u32, k: u32) {
     if (msCount.on != 0u && k != 0u) { atomicAdd(&msCount.n[i], k); }
@@ -327,7 +330,7 @@ fn msListedPixel(entry: u32, width: u32) -> vec2<i32> {
 
 fn msListedGroups(p: vec2<i32>, entry: u32, main: u32) -> MsGroups {
     var g: MsGroups;
-    if (MS_GROUP_ORACLE && (u32(msCap.w) & MS_CAP_REGROUP) != 0u) {
+    if (MS_GROUP_ORACLE && (u32(msCap.cap.w) & MS_CAP_REGROUP) != 0u) {
         g = msGroups(p);
     } else {
         g.n = i32(textureNumSamples(visTex));
@@ -377,8 +380,179 @@ fn msPixelRay(p: vec2<i32>) -> vec3<f32> {
     return normalize(cam.dir.xyz + px.x * cam.dirX.xyz + px.y * cam.dirY.xyz);
 }
 
+// Evaluate size at the centres of the covered world faces. Moving a sample across its
+// texels cannot change its LOD. Parallel rays have zero slope. A zero band disables sharing.
+fn msFootprint(g: ptr<function, MsGroups>) -> f32 {
+    var w = 0.0;
+    if (any(msCap.band.xy != vec2(0.0)) && ((*g).best >= 0 || (*g).known > 1) && cam.dirY.w < 0.5) {
+        w = 2.0;
+        for (var i = 0; i < (*g).known && w > 0.0; i++) {
+            let v = (*g).vis[i];
+            if ((v.w & 16u) != 0u) { w = 0.0; break; }
+            let t = msDecode(v);
+            // The closest covered face controls the blend at a depth discontinuity.
+            let centre = vec3<f32>(t.c) + 0.5 + 0.5 * vec3<f32>(t.n);
+            w = min(w, msCap.band.x * msDepth(centre) + msCap.band.y);
+            if (msCap.band.z != 0.0) {
+                let o = t.c + t.n;
+                if (rcShown(o) && terrainAt(o.x, o.y, o.z).g != 0u) { w = 0.0; }
+            }
+        }
+    }
+    return w;
+}
+
+// `rcLit`'s terms for face `n` of cell `c` at texel frame `f` under `canopy`: the ambient
+// product, the sun (cast only where the face is turned to it) and the emitters' light, in
+// `rcLit`'s order, so `litBy` of them is `rcLit`'s colour bit for bit (the shade pass never
+// hands a sun in: `RC_GIVEN` is the extra pass's).
+// ONE-LIGHT-3: `shade`'s mark on a pixel `shadeOne` lights: kind 3 in its reuse key (a
+// shared-light centre's, which is never a lender; `shadeOne` writes the key again). Such a
+// pixel is under 0.8 px (`weight` 1: one light, finished in `shadeOne`), or in the 0.8-1 px
+// blend: `shade` lights its main texel exactly, `shadeOne` makes its shared-light colour,
+// lists it for the extra pass and leaves that colour beside its entry (`msStashAt`), and
+// `extra` blends it with the pixel's texels lit exactly (one texel: the main's colour).
+const MS_MARK = 3u << 11u;
+
+// The list's entries, then two words an entry: the shared-light sum (`pack2x16float`: r, g;
+// b, the blend's weight; 0 for an entry with no shared light). One list holds every pixel.
+fn msStashAt(list: u32) -> u32 { return list / 3u; }
+
+struct MsTerms {
+    ambient: f32,
+    sun: f32,
+    local: vec3<f32>,
+}
+
+fn msTerms(c: vec3<i32>, n: vec3<i32>, f: RcFace, canopy: f32) -> MsTerms {
+    var t: MsTerms;
+    t.ambient = 1.0;
+    t.sun = 0.0;
+    t.local = vec3(0.0);
+    if (LIT) {
+        let o = c + n;
+        let nf = vec3<f32>(n);
+        let ndl = max(dot(nf, u.sunK.xyz), 0.0);
+        if (ndl > 0.0 && u.sunK.y > 0.0) {
+            t.sun = rcSun(f.pc, o);
+            RC_SUNS += 1u;
+        }
+        if (RC_SUN < 0.0) { RC_SUN = t.sun; }
+        t.local = glowAt(f.pc + nf * 0.5);
+        var ao = 1.0;
+        if (AO) { ao = rcCrease(o, f.U, f.V, f.du, f.dv); }
+        t.ambient = rcSky(o) * ao * canopy;
+    }
+    return t;
+}
+
+// The texel whose light a relaxed pixel takes. Its face: sun-facing first, then the most
+// samples, then world order (a 2:2 tie follows a world key even if a different MSAA sample
+// was rasterized first); coverage counts the face, however its texels split it. On that face
+// (ONE-LIGHT-4, `[light] one_light_anchor`, `msCap.cap.w` bit `MS_CAP_TEXEL_ANCHOR`): its
+// central texel ("face": one light a face), or the texel under the pixel's centre ("texel":
+// the centre ray met with the face's plane, held to the face; a world-fixed texel, so its
+// light is steady, though which texel a pixel picks may change with sub-pixel motion).
+struct MsAnchor {
+    c: vec3<i32>,
+    n: vec3<i32>,
+    du: i32,
+    dv: i32,
+}
+
+fn msAnchor(g: ptr<function, MsGroups>, p: vec2<i32>) -> MsAnchor {
+    var best = 0;
+    var most = 0;
+    var bestFacing = false;
+    for (var i = 0; i < (*g).known; i++) {
+        let k = (*g).keys[i];
+        let facing = dot(vec3<f32>(msNormalOf(i32(k.y & 7u))), u.sunK.xyz) > 0.0;
+        var coverage = 0;
+        for (var j = 0; j < (*g).known; j++) {
+            let other = (*g).keys[j];
+            if (other.x == k.x && ((k.y ^ other.y) & 7u) == 0u) {
+                coverage += (*g).count[j];
+            }
+        }
+        let b = (*g).keys[best];
+        let first = k.x < b.x || (k.x == b.x && (k.y & 7u) < (b.y & 7u));
+        if ((facing && !bestFacing) || (facing == bestFacing && (coverage > most || (coverage == most && first)))) {
+            best = i;
+            most = coverage;
+            bestFacing = facing;
+        }
+        if (bestFacing && 2 * most > (*g).n) { break; }
+    }
+    let h = msDecode((*g).vis[best]);
+    var a = MsAnchor(h.c, h.n, S / 2, S / 2);
+    if ((u32(msCap.cap.w) & MS_CAP_TEXEL_ANCHOR) != 0u) {
+        let q = vec2<f32>(p) + 0.5;
+        let o = cam.origin.xyz + q.x * cam.originX.xyz + q.y * cam.originY.xyz;
+        let d = cam.dir.xyz + q.x * cam.dirX.xyz + q.y * cam.dirY.xyz;
+        let axis = select(select(2, 1, h.n.y != 0), 0, h.n.x != 0);
+        // The sample lies on the face's plane; a ray along the plane keeps the sample's point.
+        var on = h.p;
+        if (abs(d[axis]) > 1e-6) { on = o + d * ((h.p[axis] - o[axis]) / d[axis]); }
+        // A centre exactly on a texel edge (a camera on the texel grid: whole-voxel focus,
+        // rational zoom) would be a rounding coin toss that a whole-pixel move can flip: a
+        // fixed world nudge of under 1/100 texel decides it the same way everywhere.
+        let f = rcFrame(h.c, h.n, on + vec3(0.0021, 0.0017, 0.0013));
+        a.du = f.du;
+        a.dv = f.dv;
+    }
+    return a;
+}
+
+// `rcFrame`'s face number (`msNormalOf`'s inverse).
+fn msFaceOf(n: vec3<i32>) -> i32 {
+    var k = select(4, 3, n.x < 0);
+    if (n.y != 0) { k = select(5, 1, n.y > 0); }
+    if (n.z != 0) { k = select(2, 0, n.z < 0); }
+    return k;
+}
+
+struct MsOne {
+    sum: vec3<f32>,
+    centre: Shade,
+    pigment: vec3<f32>,
+    gain: vec3<f32>,
+    cell: vec3<i32>,
+    sun: f32,
+}
+
+// `shadeOne`'s lights, one per distinct anchor of the group: each lane's anchor (cell; face
+// + 1 | du << 3 | dv << 8; 0 none), each lane's light, each light's anchor and terms.
+var<workgroup> msAnchors: array<vec4<i32>, 64>;
+var<workgroup> msLightOf: array<u32, 64>;
+var<workgroup> msLights: array<vec4<i32>, 64>;
+var<workgroup> msLightTerms: array<vec4<f32>, 64>;
+var<workgroup> msLightBlue: array<f32, 64>;
+var<workgroup> msLightCount: atomic<u32>;
+
+// ONE-LIGHT-4: the shadow-edge exchange's inputs, eight words a pixel (`shadeOne` writes
+// them, `shadeMix` reads every pixel's neighbours from them, so the exchange no longer stops
+// at an 8 x 8 group's edge): 0 the sun class (0: no exchange; 1 shade, 2 sun) | the anchor's
+// cell, each axis's low ten bits (x << 2, y << 12, z << 22); 1-2 the radiance sum (r, g; b,
+// the exchange's amount); 3-5 the pigment sum and the mean gain; 6-7 the main sample's colour.
+@group(2) @binding(16) var<storage, read_write> msMix: array<u32>;
+const MS_MIX_WORDS = 8u;
+
+// Whether two words 0 name anchors within two cells on every axis (ten bits an axis, so a
+// cell 1024 away on all three at once also counts: never on screen together).
+fn msMixNear(a: u32, b: u32) -> bool {
+    var near = true;
+    for (var k = 0u; k < 3u; k++) {
+        let d = ((a >> (2u + 10u * k)) - (b >> (2u + 10u * k))) & 1023u;
+        near = near && (d <= 2u || d >= 1022u);
+    }
+    return near;
+}
+
 // Every pixel: its samples' main texel shaded (the core's centre ray), the core's outputs
-// written, and the pixel listed when another terrain texel shares it.
+// written, and the pixel listed when another terrain texel shares it. A pixel under one
+// light (at or under 0.8 px, or in the blend) is only marked (`MS_MARK`) and placed here: `shadeOne` lights it, in
+// a pass of its own so that this one keeps its registers (ONE-LIGHT-3: with the shared
+// light compiled in, this pass ran 41 % slower on pixels that never took it).
 @compute @workgroup_size(8, 8)
 fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
     rcSetup();
@@ -390,22 +564,34 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
     var rgb = vec3(0.0);
     var key = vec2(0u, 7u);
     var depth = SKY_DEPTH;
+    var figureDepth = 0.0;
     var sum = vec3(0.0);
     var stamped = false;
     RC_EMIT = vec3(0.0);
+    let footprint = msFootprint(&g);
+    let weight = smoothstep(0.0, 1.0, footprint);
+    let relax = weight == 1.0;
+    // ONE-LIGHT-4: a blend pixel whose samples met one texel is that texel's exact light,
+    // shaded here as any other one-texel pixel is (never marked, never listed).
+    let band = weight > 0.0 && !relax && g.known > 1;
     if (g.best >= 0) {
         let h = msDecode(g.vis[g.best]);
-        let f = rcFrame(h.c, h.n, h.p);
-        let v = at(h.c.x, h.c.y, h.c.z);
         depth = msDepth(h.p);
         RC_DEPTH = depth;
         RC_SUN = -1.0;
-        let sh = msShade(h, v, f, d);
+        let v = at(h.c.x, h.c.y, h.c.z);
+        // A vine cell never hides a figure: what figures test against is the first blocker
+        // beyond it, at relaxed (one-light) pixels too.
+        figureDepth = rcFigureDepth(vec2<f32>(p) + 0.5, h.kind, v);
         stamped = h.kind != KIND_TERRAIN;
-        rgb = sh.rgb;
-        sum = rgb * f32(g.count[g.best]);
         key = g.keys[g.best];
-        if (h.kind == KIND_TERRAIN) { key.y |= (u32(matOf(v)) << 13u) | (sh.bands << 15u); }
+        if (!relax) {
+            let f = rcFrame(h.c, h.n, h.p);
+            let sh = msShade(h, v, f, d);
+            rgb = sh.rgb;
+            sum = rgb * f32(g.count[g.best]);
+            if (h.kind == KIND_TERRAIN) { key.y |= (u32(matOf(v)) << 13u) | (sh.bands << 15u); }
+        }
     }
     if (g.sky > 0) {
         let sky = rcSkyDir(d);
@@ -415,32 +601,250 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
     let n = f32(max(g.n, 1));
     textureStore(outColour, p, vec4(rgb, select(0.0, 1.0, g.best >= 0)));
     textureStore(refineOut, p, vec4(sum / n, f32(g.n - g.sky) / n));
-    textureStore(outDepth, p, vec4(depth, 0.0, 0.0, 0.0));
+    textureStore(outDepth, p, vec4(depth, figureDepth, 0.0, 0.0));
     let emitted = pack4x8unorm(vec4(rcSrgb(RC_EMIT), 0.0));
     textureStore(outSurface, p, vec4(key, bitcast<u32>(depth), emitted));
     let pixel = gid.y * size.x + gid.x;
-    let listed = g.known > 1 && cam.dirY.w < 0.5;
+    let listed = g.known > 1 && cam.dirY.w < 0.5 && weight < 1.0;
     var word = 0u;
-    if (listed) { word = msGroupWord(&g); }
-    msKeys[pixel] = vec2(key.x, key.y | (msSunBit(RC_SUN) << 20u) | (word << 21u));
+    if (listed && !band) { word = msGroupWord(&g); }
+    // A shared-light centre is not an exact lender. Only the private reuse key changes;
+    // the public surface above keeps the true kind, texel, material and bands for picking.
+    var lender = key.y;
+    if (weight == 1.0) { lender |= 3u << 11u; }
+    if (relax || band) { lender |= MS_MARK; }
+    msKeys[pixel] = vec2(key.x, lender | (msSunBit(RC_SUN) << 20u) | (word << 21u));
     if (msCount.on != 0u) {
         msTally(MS_N_MAIN, select(0u, 1u, g.best >= 0));
         msTally(MS_N_MAIN_STAMPED, select(0u, 1u, stamped));
-        msTally(MS_N_LISTED, select(0u, 1u, g.known > 1));
-        msTally(MS_N_LISTED_TEXELS, select(0u, u32(g.known), listed));
+        msTally(MS_N_LISTED, select(0u, 1u, listed || band));
+        msTally(MS_N_ONE_LIGHT, select(0u, 1u, g.known > 1 && weight == 1.0));
+        msTally(MS_N_LISTED_TEXELS, select(0u, u32(g.known), listed || band));
         msTally(MS_N_SHADE_SUNS, RC_SUNS);
     }
-    if (listed) {
-        let i = atomicAdd(&msList.head.count, 1u);
-        if (i % 64u == 0u) {
-            let grow = msDispatchGrow(i / 64u, i / 64u + 1u);
-            atomicAdd(&msList.head.groups, grow.x);
-            atomicAdd(&msList.head.y, grow.y);
-        }
-        var entry = u32(p.x) | (u32(p.y) << 16u);
-        if (g.n == 8) { entry = pixel | ((word >> 11u) << 28u); }
-        msList.px[i] = entry;
+    if (listed && !band) { msListPixel(p, pixel, g.n, word, vec4(0.0)); }
+}
+
+// List a pixel for the extra pass with its shared-light sum and blend weight (`msStash`).
+fn msListPixel(p: vec2<i32>, pixel: u32, n: i32, word: u32, stash: vec4<f32>) {
+    let i = atomicAdd(&msList.head.count, 1u);
+    if (i % 64u == 0u) {
+        let grow = msDispatchGrow(i / 64u, i / 64u + 1u);
+        atomicAdd(&msList.head.groups, grow.x);
+        atomicAdd(&msList.head.y, grow.y);
     }
+    var entry = u32(p.x) | (u32(p.y) << 16u);
+    if (n == 8) { entry = pixel | ((word >> 11u) << 28u); }
+    msList.px[i] = entry;
+    let at = msStashAt(arrayLength(&msList.px)) + 2u * i;
+    msList.px[at] = pack2x16float(stash.xy);
+    msList.px[at + 1u] = pack2x16float(stash.zw);
+}
+
+// ONE-LIGHT-3: the pixels `shade` marked (`MS_MARK`), each lit once (`msAnchor`'s texel)
+// over every texel its samples met, each texel keeping its own material, normal, edge bands
+// and coverage. Under 0.8 px that is the pixel's colour, written here with the pick's surface
+// and the reuse key (`shade` wrote the depth); nearby such pixels then share a
+// pigment-corrected exchange across shadow edges in `shadeMix`, from the inputs left in
+// `msMix`. In the 0.8-1 px blend it is left beside the pixel's list entry for `extra` to
+// blend with the pixel's texels lit exactly.
+@compute @workgroup_size(8, 8)
+fn shadeOne(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
+    rcSetup();
+    let size = rcSize();
+    let p = vec2<i32>(gid.xy);
+    let inside = gid.x < size.x && gid.y < size.y;
+    let pixel = gid.y * size.x + gid.x;
+    var mark = 0u;
+    if (inside) { mark = msKeys[pixel].y; }
+    let live = (mark & MS_MARK) == MS_MARK;
+    let d = msPixelRay(p);
+    var g: MsGroups;
+    var footprint = 0.0;
+    var hb: MsHit;
+    var anchor: MsAnchor;
+    if (live) {
+        g = msGroups(p);
+        footprint = msFootprint(&g);
+        hb = msDecode(g.vis[max(g.best, 0)]);
+        anchor = msAnchor(&g, p);
+    }
+    // The same decision as `shade`'s, on the same samples.
+    let weight = smoothstep(0.0, 1.0, footprint);
+    let relax = live && weight == 1.0;
+    let band = live && !relax;
+    RC_DEPTH = msDepth(hb.p);
+    RC_SUN = -1.0;
+    var one: MsOne;
+    // The light at the anchor texel, made once for every pixel of the group whose anchor it
+    // is (a face, or a texel near a pixel's size, spans several pixels): the group's distinct
+    // anchors are numbered, then lit a thread each, so a warp traces as many rays as there
+    // are distinct anchors rather than one a pixel. The light depends on the anchor alone.
+    var me = vec4(0);
+    if (live) { me = vec4(anchor.c, (msFaceOf(anchor.n) + 1) | (anchor.du << 3u) | (anchor.dv << 8u)); }
+    if (lane == 0u) { atomicStore(&msLightCount, 0u); }
+    msAnchors[lane] = me;
+    workgroupBarrier();
+    var leader = lane;
+    if (live) {
+        for (var j = 0u; j < lane; j++) {
+            if (all(msAnchors[j] == me)) { leader = j; break; }
+        }
+        if (leader == lane) {
+            let slot = atomicAdd(&msLightCount, 1u);
+            msLightOf[lane] = slot;
+            msLights[slot] = me;
+        }
+    }
+    workgroupBarrier();
+    if (lane < atomicLoad(&msLightCount)) {
+        let a = msLights[lane];
+        let c = a.xyz;
+        let n = msNormalOf((a.w & 7) - 1);
+        // Anchor the ray in the world. Subpixel motion within this texel cannot move a
+        // shadow query from one side of an occluder to the other.
+        let o = c + n;
+        let t = msTerms(c, n, rcFrameAt(c, n, (a.w >> 3u) & 31, a.w >> 8u), canopyAt(o.x, o.z, c.y));
+        msLightTerms[lane] = vec4(t.ambient, t.sun, t.local.xy);
+        msLightBlue[lane] = t.local.z;
+    }
+    workgroupBarrier();
+    var oneT: MsTerms;
+    if (live) {
+        let slot = msLightOf[leader];
+        let t = msLightTerms[slot];
+        oneT = MsTerms(t.x, t.y, vec3(t.zw, msLightBlue[slot]));
+    }
+    one.cell = anchor.c;
+    one.sun = oneT.sun;
+    // One incident light, separated into its direct and ambient components. The
+    // sample's normal chooses the Lambert tint and whether it faces the direct light.
+    let ambientL = ladderLight(oneT.ambient, 0.0, oneT.local);
+    let directL = ladderLight(oneT.ambient, oneT.sun, oneT.local);
+    let up = vec3(0, 1, 0);
+    for (var i = 0; i < select(0, g.known, live); i++) {
+        let t = msDecode(g.vis[i]);
+        let v = at(t.c.x, t.c.y, t.c.z);
+        let f = rcFrame(t.c, t.n, t.p);
+        let openUp = !rcSolid(t.c + up);
+        let body = rcFaceMaterial(t.c, t.n, v, f, openUp);
+        let front = t.c + t.n;
+        let edged = t.n.y == 0 && EDGE_MODE != 0u && openUp;
+        let riser = edged && rcInZ(front.z) && !rcSolid(front) && rcSolid(front - up);
+        let ndl = max(dot(vec3<f32>(t.n), u.sunK.xyz), 0.0);
+        var gain = vec3(0.0);
+        var mat = body;
+        var lit = body;
+        if (LIT) {
+            let tint = clamp(u.sunK.w * oneT.sun * ndl, 0.0, 1.0);
+            gain = select(ambientL, directL, ndl > 0.0) * (1.0 - tint);
+            mat = body * gain + u.sunLean.rgb * tint;
+            if (edged) { lit = mix(body * directL, u.sunLean.rgb, clamp(u.sunK.w * oneT.sun * u.sunK.y, 0.0, 1.0)); }
+        } else if (t.n.y > 0 || edged) {
+            lit = blockLit(body, roofShade(roofGap(t.c.x, t.c.y, t.c.z)));
+            if (t.n.y > 0) { mat = lit; }
+        }
+        let sh = rcFaceColour(t.c, t.n, f, d, body, mat, lit, riser, edged && !riser && f.dv == 0);
+        let count = f32(g.count[i]);
+        one.sum += sh.rgb * count;
+        one.pigment += body * count;
+        one.gain += gain * count;
+        if (i == g.best) { one.centre = sh; }
+    }
+    one.gain /= f32(max(g.n, 1));
+    // The exchange's inputs (`msMix`), for every pixel of the picture (class 0: none), so
+    // nothing of an earlier frame is read.
+    if (inside) {
+        let valid = LIT && relax && g.sky == 0;
+        var word = 0u;
+        if (valid) {
+            let c = bitcast<vec3<u32>>(one.cell) & vec3(1023u);
+            word = select(1u, 2u, one.sun >= 0.5) | (c.x << 2u) | (c.y << 12u) | (c.z << 22u);
+            let at = MS_MIX_WORDS * pixel;
+            msMix[at + 1u] = pack2x16float(one.sum.xy);
+            msMix[at + 2u] = pack2x16float(vec2(one.sum.z, smoothstep(1.0, 1.25, footprint)));
+            msMix[at + 3u] = pack2x16float(one.pigment.xy);
+            msMix[at + 4u] = pack2x16float(vec2(one.pigment.z, one.gain.x));
+            msMix[at + 5u] = pack2x16float(one.gain.yz);
+            msMix[at + 6u] = pack2x16float(one.centre.rgb.xy);
+            msMix[at + 7u] = pack2x16float(vec2(one.centre.rgb.z, 0.0));
+        }
+        msMix[MS_MIX_WORDS * pixel] = word;
+    }
+    msTally(MS_N_SHADE_SUNS, RC_SUNS);
+    if (band) {
+        // The extra pass lights its texels exactly and blends this beside them.
+        let m = msKeys[pixel];
+        let word = msGroupWord(&g);
+        let kind = select(0u, g.keys[max(g.best, 0)].y & MS_MARK, g.best >= 0);
+        msKeys[pixel] = vec2(m.x, (m.y & ~MS_MARK) | kind | (word << 21u));
+        msListPixel(p, pixel, g.n, word, vec4(one.sum, weight));
+        msTally(MS_N_BLEND, 1u);
+    }
+    if (!relax) { return; }
+    var key = vec2(0u, 7u);
+    if (g.best >= 0) {
+        let v = at(hb.c.x, hb.c.y, hb.c.z);
+        key = g.keys[g.best];
+        key.y |= (u32(matOf(v)) << 13u) | (one.centre.bands << 15u);
+        // A terrain texel sends the bloom no light (`RC_EMIT` 0, as `shade` wrote).
+        textureStore(outColour, p, vec4(one.centre.rgb, 1.0));
+        textureStore(outSurface, p, vec4(key, bitcast<u32>(msDepth(hb.p)), pack4x8unorm(vec4(rcSrgb(vec3(0.0)), 0.0))));
+    }
+    // `shade`'s reuse key again: a shared-light centre is never a lender, and never listed.
+    msKeys[pixel] = vec2(key.x, key.y | MS_MARK);
+    var sum = one.sum;
+    if (g.sky > 0) { sum += rcSkyDir(d) * f32(g.sky); }
+    let n = f32(max(g.n, 1));
+    textureStore(refineOut, p, vec4(sum / n, f32(g.n - g.sky) / n));
+}
+
+// ONE-LIGHT-4: the shadow-edge exchange, after `shadeOne` over the whole picture: a pixel
+// under one light (no sky) whose neighbour (any of the eight on the picture) is also under
+// one light, on the other side of a shadow edge (the other sun class) and anchored within
+// two cells, takes a share of the difference of their light: the radiance difference less
+// the pigment difference under the two pixels' mean gain (texture coverage on an evenly lit
+// plane stays exact), weighted by the smaller of their amounts over 9 (shared alike, so the
+// pair's total linear colour is kept). Only the pixels it changes are written again. A
+// diffuse footprint filter; every neighbour is read whatever 8 x 8 group it fell in.
+@compute @workgroup_size(8, 8)
+fn shadeMix(@builtin(global_invocation_id) gid: vec3<u32>) {
+    rcSetup();
+    let size = rcSize();
+    if (gid.x >= size.x || gid.y >= size.y) { return; }
+    let pixel = gid.y * size.x + gid.x;
+    let at = MS_MIX_WORDS * pixel;
+    let me = msMix[at];
+    let amount = unpack2x16float(msMix[at + 2u]).y;
+    if ((me & 3u) == 0u || amount <= 0.0) { return; }
+    let p = vec2<i32>(gid.xy);
+    let centre = vec3(unpack2x16float(msMix[at + 1u]), unpack2x16float(msMix[at + 2u]).x);
+    let pigment = vec3(unpack2x16float(msMix[at + 3u]), unpack2x16float(msMix[at + 4u]).x);
+    let gain = vec3(unpack2x16float(msMix[at + 4u]).y, unpack2x16float(msMix[at + 5u]));
+    var sum = centre;
+    var changed = false;
+    for (var j = -1; j <= 1; j++) {
+        for (var i = -1; i <= 1; i++) {
+            let q = p + vec2(i, j);
+            if ((i == 0 && j == 0) || any(q < vec2(0)) || any(q >= vec2<i32>(size))) { continue; }
+            let qt = MS_MIX_WORDS * (u32(q.y) * size.x + u32(q.x));
+            let other = msMix[qt];
+            if ((other & 3u) == 0u || (other & 3u) == (me & 3u) || !msMixNear(other, me)) { continue; }
+            let b = unpack2x16float(msMix[qt + 2u]);
+            let radiance = vec3(unpack2x16float(msMix[qt + 1u]), b.x);
+            let otherPigment = vec3(unpack2x16float(msMix[qt + 3u]), unpack2x16float(msMix[qt + 4u]).x);
+            let otherGain = vec3(unpack2x16float(msMix[qt + 4u]).y, unpack2x16float(msMix[qt + 5u]));
+            let w = min(amount, b.y) / 9.0;
+            sum += w * (radiance - centre - (otherPigment - pigment) * (otherGain + gain) * 0.5);
+            changed = true;
+        }
+    }
+    if (!changed) { return; }
+    msTally(MS_N_MIXED, 1u);
+    let n = f32(max(i32(textureNumSamples(visTex)), 1));
+    let main = vec3(unpack2x16float(msMix[at + 6u]), unpack2x16float(msMix[at + 7u]).x);
+    textureStore(outColour, p, vec4(max(main + (sum - centre) / n, vec3(0.0)), 1.0));
+    textureStore(refineOut, p, vec4(max(sum, vec3(0.0)) / n, 1.0));
 }
 
 // The neighbour (in `extra`'s order) whose main texel is `want`, or (-1, -1).
@@ -464,13 +868,17 @@ fn msNeighbour(p: vec2<i32>, size: vec2<i32>, want: vec2<u32>) -> vec2<i32> {
 // take the colour of the nearest texel shaded or reused on the same face plane; where none is,
 // they are shaded (`z` 0) or take the nearest coloured texel of any face (`z` 1); `w` bit 0
 // (LOD-EDGES): only a texel of their own class (`msClass`), else they are shaded.
-var<immediate> msCap: vec4<f32>;
-// `msCap.w`'s bits (`ShadeCap::immediates`): borrow by class (LOD-EDGES); FIX-R4's debug
+struct MsCapParams { cap: vec4<f32>, band: vec4<f32> }
+var<immediate> msCap: MsCapParams;
+// `msCap.cap.w`'s bits (`ShadeCap::immediates`): borrow by class (LOD-EDGES); FIX-R4's debug
 // switch, the full shade casting a probed texel's sun again (`MeshCore::set_recast_probes`).
 const MS_CAP_CLASSES = 1u;
 const MS_CAP_RECAST = 2u;
 override MS_GROUP_ORACLE = false; // enabled only in the software-shade test pipeline
 const MS_CAP_REGROUP = 4u; // test oracle: group by sample keys again in both consumers
+// ONE-LIGHT-4: a relaxed pixel takes the light of the texel under its centre, not its face's
+// central texel (`[light] one_light_anchor`, `msAnchor`).
+const MS_CAP_TEXEL_ANCHOR = 8u;
 
 // How many pixels a face texel spans at view depth `depth`: the texel's size over a pixel's
 // footprint there (the ray step a pixel down, plus the fan a pixel down times the depth).
@@ -557,7 +965,7 @@ fn msSun(h: MsHit, f: RcFace) -> f32 {
 // The listed pixels: their other texels, each taken from a neighbour whose main texel it is
 // (as the core's refine pass reuses its neighbours' centre rays) or else shaded, and the
 // final colour their coverage-weighted mean. Under the cap (RC-LOD), texels are shaded in
-// order of coverage until the pixel has shaded `msCap.x`, and the rest take the nearest
+// order of coverage until the pixel has shaded `msCap.cap.x`, and the rest take the nearest
 // coloured texel of their class (LOD-EDGES: material, edge bands, sun) on their face plane,
 // or are shaded where none is.
 @compute @workgroup_size(64)
@@ -570,7 +978,7 @@ fn extra(@builtin(global_invocation_id) gid: vec3<u32>) {
     let size = vec2<i32>(rcSize());
     let d = msPixelRay(p);
     let main = msKeys[p.y * size.x + p.x].y;
-    let g = msListedGroups(p, packed, main);
+    var g = msListedGroups(p, packed, main);
     var col: array<vec3<f32>, MS_MAX>;
     var have: array<bool, MS_MAX>;
     var cls: array<u32, MS_MAX>;
@@ -598,12 +1006,13 @@ fn extra(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
     // FAR-512: the colours `extraJob` shaded for this pixel's texels within the cap.
-    let jobs = msJobBase[li];
+    var jobs = 0u;
+    if (msCap.band.w != 0.0) { jobs = msJobBase[li]; }
     var nextJob = 0u;
-    let cap = i32(msCap.x);
+    let cap = i32(msCap.cap.x);
     var capped = false;
     if (cap > 0 && g.best >= 0) {
-        capped = msTexelPx(msDepth(msDecode(g.vis[g.best]).p)) < msCap.y;
+        capped = msTexelPx(msDepth(msDecode(g.vis[g.best]).p)) < msCap.cap.y;
     }
     var shaded = select(0, 1, g.best >= 0);
     for (var r = 0; r < g.known; r++) {
@@ -631,7 +1040,7 @@ fn extra(@builtin(global_invocation_id) gid: vec3<u32>) {
             // The nearest coloured texel of the same class on the same face plane (LOD-EDGES:
             // the sun's march only once a texel of its material and bands is there).
             let a = select(select(2, 1, h.n.y != 0), 0, h.n.x != 0);
-            let classes = (u32(msCap.w) & MS_CAP_CLASSES) != 0u;
+            let classes = (u32(msCap.cap.w) & MS_CAP_CLASSES) != 0u;
             var want = 0u;
             if (classes) {
                 var bands = 0u;
@@ -654,7 +1063,7 @@ fn extra(@builtin(global_invocation_id) gid: vec3<u32>) {
                 if (classes && cls[i] != want) { continue; }
                 let o = msDecode(g.vis[i]);
                 let other = any(o.n != h.n) || abs(o.p[a] - h.p[a]) > 1e-3;
-                if (other && msCap.z == 0.0) { continue; }
+                if (other && msCap.cap.z == 0.0) { continue; }
                 let e = o.p - h.p;
                 // Another face's texel only where none on this face is (`z` set): far behind.
                 let dd = dot(e, e) + select(0.0, 1e30, other);
@@ -673,7 +1082,7 @@ fn extra(@builtin(global_invocation_id) gid: vec3<u32>) {
             // point and cell `rcLit` asks for this texel's own face), unless the debug switch
             // casts it again (`MeshCore::set_recast_probes`).
             probeRay = sunKnown && msSunCast(h);
-            if (probeRay && (u32(msCap.w) & MS_CAP_RECAST) == 0u) { rcGiveSun(f.pc, h.c + h.n, probed); }
+            if (probeRay && (u32(msCap.cap.w) & MS_CAP_RECAST) == 0u) { rcGiveSun(f.pc, h.c + h.n, probed); }
         }
         nShaded += 1u;
         RC_DEPTH = msDepth(h.p);
@@ -692,6 +1101,10 @@ fn extra(@builtin(global_invocation_id) gid: vec3<u32>) {
     for (var i = 0; i < g.known; i++) {
         sum += col[i] * f32(g.count[i]);
     }
+    // ONE-LIGHT-3: a blend pixel's shared-light colour, made in `shadeOne`.
+    let at = msStashAt(arrayLength(&refineList.px)) + 2u * li;
+    let stash = vec4(unpack2x16float(refineList.px[at]), unpack2x16float(refineList.px[at + 1u]));
+    if (stash.w > 0.0) { sum = mix(sum, stash.xyz, stash.w); }
     if (g.sky > 0) {
         sum += rcSkyDir(d) * f32(g.sky);
     }
@@ -766,10 +1179,10 @@ fn extraPlan(@builtin(global_invocation_id) gid: vec3<u32>) {
     for (var i = 0; i < g.known; i++) {
         have[i] = i == g.best || msNeighbour(p, size, g.keys[i]).x >= 0;
     }
-    let cap = i32(msCap.x);
+    let cap = i32(msCap.cap.x);
     var capped = false;
     if (cap > 0 && g.best >= 0) {
-        capped = msTexelPx(msDepth(msDecode(g.vis[g.best]).p)) < msCap.y;
+        capped = msTexelPx(msDepth(msDecode(g.vis[g.best]).p)) < msCap.cap.y;
     }
     var shaded = select(0, 1, g.best >= 0);
     var firsts: array<u32, MS_MAX>;
