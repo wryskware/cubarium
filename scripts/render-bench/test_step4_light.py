@@ -48,6 +48,15 @@ def write_arm(out, arm, frame_ms, passes, before=None, **count_over):
 
 
 class Arms(unittest.TestCase):
+    def test_vine_pairs_freeze_the_parent_path_and_only_toggle_vines(self):
+        for name, parent in [("default", "map_all_cached_filtered"), ("one", "one_sample_map"),
+                             ("quality", "taa_quality_map_indexed")]:
+            tables, flags, settle = bench.ARMS[parent]
+            for arm, value in [("plain", "false"), ("fine", "true")]:
+                actual = bench.ARMS[f"vine_{name}_{arm}"]
+                expected = {**tables, "light": (*tables.get("light", ()), f"vine_fine = {value}")}
+                self.assertEqual(actual, (expected, (*flags, "--frozen-vines"), settle))
+
     def test_every_arm_selects_exactly_one_sun(self):
         for name, (_, flags, _) in bench.ARMS.items():
             with self.subTest(arm=name):

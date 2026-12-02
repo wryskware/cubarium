@@ -693,6 +693,7 @@ fn push_draw(args: &mut Vec<[u32; 5]>, first: usize, base: u32, quads: u32) {
 }
 
 mod cull;
+mod vines;
 
 pub struct MeshCore {
     pub(super) figure_tiles: wgpu::Buffer,
@@ -721,6 +722,8 @@ pub struct MeshCore {
     raster_group: wgpu::BindGroup,
     /// The stamped cells' raster's group 3: the raster camera and the laps.
     glyph_group: wgpu::BindGroup,
+    lap_buffer: wgpu::Buffer,
+    vines: vines::Vines,
     pipes: MeshPipelines,
     head_read: wgpu::Buffer,
     /// The render core's targets this draws into (MESH-PRIMARY), and the mesh's own beside
@@ -757,6 +760,7 @@ pub struct MeshCore {
     /// ONE-LIGHT-4: a relaxed pixel takes the light of the texel under its centre, not its
     /// face's central texel (`[light] one_light_anchor = "texel"`).
     pub(super) one_light_texel: bool,
+    pub(super) probe_vine_surface: bool,
     /// WATER-FAR-3 diagnostics: the floors buffer's room capped at these bytes (0: the
     /// device's), [`MeshCore::set_floor_room_cap`].
     floor_room_cap: u64,
@@ -974,7 +978,7 @@ fn read_volume(gpu: &Gpu, texture: &wgpu::Texture, origin: [u32; 3], extent: [u3
 }
 
 /// Whether the box `lo..hi` (world voxels) may be in view of `vp` (clip z 0..1).
-pub(crate) fn in_view(vp: &Mat4, lo: [f32; 3], hi: [f32; 3]) -> bool {
+pub fn in_view(vp: &Mat4, lo: [f32; 3], hi: [f32; 3]) -> bool {
     let mut all_out = 0b11_1111u32;
     for i in 0..8 {
         let p = [
@@ -1380,6 +1384,7 @@ pub struct MeshPipelines {
     resolve: wgpu::RenderPipeline,
     resolve_layout: wgpu::BindGroupLayout,
     rasters: HashMap<(u32, bool, bool), wgpu::RenderPipeline>,
+    vine_rasters: HashMap<(u32, bool, bool), wgpu::RenderPipeline>,
     glyph_rasters: HashMap<(u32, bool, bool), wgpu::RenderPipeline>,
     shades: HashMap<(bool, bool, usize), wgpu::ComputePipeline>,
     /// WATER-RASTER's water layer (its kernels share the shade modules).
@@ -1440,6 +1445,8 @@ impl MeshPipelines {
         let glyph_layout = layout(gpu, "mesh glyph raster", &[
             entry(0, uniform(false), St::VERTEX_FRAGMENT),
             entry(1, uniform(true), St::VERTEX_FRAGMENT),
+            entry(2, wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false, min_binding_size: None }, St::VERTEX_FRAGMENT),
         ]);
         let glyph_raster_layout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("mesh glyph raster"),
@@ -1583,6 +1590,7 @@ impl MeshPipelines {
             resolve_layout,
             rasters: HashMap::new(),
             glyph_rasters: HashMap::new(),
+            vine_rasters: HashMap::new(),
             shades: HashMap::new(),
             water,
         };
@@ -1620,30 +1628,34 @@ impl MeshPipelines {
         }
         for ccw in [false, true] {
             for sliced in [false, true] {
-                let r = gpu.validated("mesh raster", || Ok(self.make_raster(gpu, samples, ccw, sliced, false)))?;
+                let r = gpu.validated("mesh raster", || Ok(self.make_raster(gpu, samples, ccw, sliced, false, false)))?;
                 self.rasters.insert((samples, ccw, sliced), r);
-                let g = gpu.validated("mesh glyph raster", || Ok(self.make_raster(gpu, samples, ccw, sliced, true)))?;
+                let g = gpu.validated("mesh glyph raster", || Ok(self.make_raster(gpu, samples, ccw, sliced, true, false)))?;
                 self.glyph_rasters.insert((samples, ccw, sliced), g);
+                let v = gpu.validated("fine vine raster", || Ok(self.make_raster(gpu, samples, ccw, sliced, true, true)))?;
+                self.vine_rasters.insert((samples, ccw, sliced), v);
             }
         }
         self.warm_water(gpu, samples)
     }
 
     /// The terrain's raster, or (`glyph`) the stamped cells'.
-    fn make_raster(&self, gpu: &Gpu, samples: u32, ccw: bool, sliced: bool, glyph: bool) -> wgpu::RenderPipeline {
+    fn make_raster(&self, gpu: &Gpu, samples: u32, ccw: bool, sliced: bool, glyph: bool, vine: bool) -> wgpu::RenderPipeline {
         let mut constants: Vec<(&str, f64)> = vec![("SLICED", if sliced { 1.0 } else { 0.0 })];
         if glyph {
             constants.extend(self.constants.iter().map(|(k, v)| (k.as_str(), *v)));
         } else if self.wrap_z {
             constants.push((super::shader::WRAP_Z, 1.0));
         }
+        let vs = if vine { "vsVine" } else { "vs" };
+        let glyph_fs = if vine { "fsVine" } else { "fsGlyph" };
         let (module, layout, label, fs) = if glyph {
-            let (module, built) = self.glyph_module.for_pipeline(gpu, &["vs", "fsGlyph"], &constants);
+            let (module, built) = self.glyph_module.for_pipeline(gpu, &[vs, glyph_fs], &constants);
             let inlined = built.is_empty();
             if inlined {
                 constants.clear();
             }
-            (module, &self.glyph_raster_layout, "mesh glyph raster", "fsGlyph")
+            (module, &self.glyph_raster_layout, "mesh glyph raster", glyph_fs)
         } else {
             (self.raster_module.clone(), &self.raster_layout, "mesh raster", "fs")
         };
@@ -1653,12 +1665,15 @@ impl MeshPipelines {
             layout: Some(layout),
             vertex: wgpu::VertexState {
                 module,
-                entry_point: Some("vs"),
+                entry_point: Some(vs),
                 compilation_options: wgpu::PipelineCompilationOptions {
                     constants: &constants,
                     ..Default::default()
                 },
-                buffers: &[
+                buffers: if vine { &[Some(wgpu::VertexBufferLayout {
+                    array_stride: 8, step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &[wgpu::VertexAttribute { format: wgpu::VertexFormat::Uint32x2, offset: 0, shader_location: 0 }],
+                })] } else { &[
                     Some(wgpu::VertexBufferLayout {
                         array_stride: 12,
                         step_mode: wgpu::VertexStepMode::Vertex,
@@ -1677,7 +1692,7 @@ impl MeshPipelines {
                             shader_location: 1,
                         }],
                     }),
-                ],
+                ] },
             },
             fragment: Some(wgpu::FragmentState {
                 module,
@@ -1745,12 +1760,14 @@ impl MeshPipelines {
 
     fn raster(&mut self, gpu: &Gpu, samples: u32, ccw: bool, sliced: bool, glyphs: bool) {
         if !self.rasters.contains_key(&(samples, ccw, sliced)) {
-            let r = self.make_raster(gpu, samples, ccw, sliced, false);
+            let r = self.make_raster(gpu, samples, ccw, sliced, false, false);
             self.rasters.insert((samples, ccw, sliced), r);
         }
         if glyphs && !self.glyph_rasters.contains_key(&(samples, ccw, sliced)) {
-            let r = self.make_raster(gpu, samples, ccw, sliced, true);
+            let r = self.make_raster(gpu, samples, ccw, sliced, true, false);
             self.glyph_rasters.insert((samples, ccw, sliced), r);
+            let v = self.make_raster(gpu, samples, ccw, sliced, true, true);
+            self.vine_rasters.insert((samples, ccw, sliced), v);
         }
     }
 
@@ -1763,7 +1780,7 @@ impl MeshPipelines {
 
     /// The raster's camera block and group, the laps' group, the stamped cells' raster's group
     /// (both), and the shared quad index.
-    fn draw_buffers(&self, gpu: &Gpu) -> (wgpu::Buffer, wgpu::BindGroup, wgpu::BindGroup, wgpu::BindGroup, wgpu::Buffer) {
+    fn draw_buffers(&self, gpu: &Gpu) -> (wgpu::Buffer, wgpu::BindGroup, wgpu::BindGroup, wgpu::Buffer, wgpu::Buffer) {
         let raster_cam = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("mesh raster camera"),
             size: RASTER_CAM_BYTES,
@@ -1787,7 +1804,6 @@ impl MeshPipelines {
             })
         };
         let laps_group = group(gpu, "mesh lap", &self.lap_layout, &[(0, lap())]);
-        let glyph_group = group(gpu, "mesh glyph raster", &self.glyph_layout, &[(0, raster_cam.as_entire_binding()), (1, lap())]);
         let quads: Vec<u16> = (0..MAX_QUADS)
             .flat_map(|q| {
                 let b = (q * 4) as u16;
@@ -1801,7 +1817,7 @@ impl MeshPipelines {
             mapped_at_creation: false,
         });
         gpu.queue.write_buffer(&quad_index, 0, bytemuck::cast_slice(&quads));
-        (raster_cam, raster_group, laps_group, glyph_group, quad_index)
+        (raster_cam, raster_group, laps_group, laps, quad_index)
     }
 }
 
@@ -1969,7 +1985,9 @@ impl MeshCore {
     ) -> Result<Self> {
         let p = renderer.params();
         let world = [p.width, p.height, p.depth];
-        let (raster_cam, raster_group, laps_group, glyph_group, quad_index) = pipes.draw_buffers(gpu);
+        let (raster_cam, raster_group, laps_group, lap_buffer, quad_index) = pipes.draw_buffers(gpu);
+        let vines = vines::Vines::new(gpu);
+        let glyph_group = vines.group(gpu, &pipes, &raster_cam, &lap_buffer);
         let cam_buffer = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("mesh shade camera"),
             size: CAM_BYTES,
@@ -2017,7 +2035,7 @@ impl MeshCore {
             laps_group,
             raster_cam,
             raster_group,
-            glyph_group,
+            glyph_group, lap_buffer, vines,
             pipes,
             attached: None,
             sample_offer: None,
@@ -2042,6 +2060,7 @@ impl MeshCore {
             shade_cap: ShadeCap::OFF,
             one_light_band: [0.0; 2],
             one_light_texel: false,
+            probe_vine_surface: false,
             floor_room_cap: 0,
             pool_room_cap: None,
             traced_water: false,
@@ -3121,7 +3140,7 @@ impl MeshCore {
         for x in [w as f32, top as f32, h as f32, d as f32] {
             rc.extend_from_slice(&x.to_le_bytes());
         }
-        for x in [u32::from(glyphs == Some(true)), 0, 0, 0] {
+        for x in [u32::from(glyphs == Some(true)), self.vines.copy_count as u32, self.vines.rows.len() as u32, 0] {
             rc.extend_from_slice(&x.to_le_bytes());
         }
         gpu.queue.write_buffer(&self.raster_cam, 0, &rc);
@@ -3254,12 +3273,17 @@ impl MeshCore {
                 if let Some(c) = cap.filter(|c| c.glyphs > 0) {
                     draw_cap(&mut pass, c.quads, c.quads + c.glyphs, &|pass, lap| pass.set_bind_group(3, &self.glyph_group, &[lap_offset(lap)]));
                 }
+                if !self.vines.rows.is_empty() {
+                    pass.set_pipeline(&self.pipes.vine_rasters[&(samples, prep.ccw, prep.sliced)]);
+                    self.vines.draw(&mut pass, &self.glyph_group);
+                }
             }
         }
         stamp(encoder, 1);
         let mut cap = [0.0; 8];
         cap[..4].copy_from_slice(&self.shade_cap.immediates(self.recast_probes, self.regroup_samples));
         // ONE-LIGHT-4: `msCap.cap.w`'s bit 8, the texel anchor (`[light] one_light_anchor`).
+        if self.probe_vine_surface { cap[3] = f32::from(cap[3] as u8 | 16); }
         if self.one_light_texel { cap[3] = f32::from(cap[3] as u8 | 8); }
         cap[4..6].copy_from_slice(&self.one_light_band);
         cap[6] = f32::from(u8::from(self.traced_water));

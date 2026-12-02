@@ -75,6 +75,7 @@ pub mod stand;
 pub mod textures;
 pub mod tufts;
 pub mod vine;
+pub mod vine_fine;
 
 // The seeded habitat, the authored fixture and the founding loop live in
 // `cubarium-voxel-sim` since P5-B, so the search crate founds the worlds this host founds;
@@ -816,6 +817,14 @@ pub struct LightConfig {
     pub shade_cap_plants_under_px: f32,
     /// Share each body cube’s top-centre sun answer across its fragments in the free camera.
     pub figure_sun_per_cube: bool,
+    /// Draw sub-voxel latticevine in the free camera.
+    pub vine_fine: bool,
+    /// Maximum submitted vine quads per frame, including visible copies and fades.
+    pub vine_fine_quads: u32,
+    /// Maximum resident bytes of packed vine faces, shared across copies.
+    pub vine_fine_bytes: u32,
+    /// Maximum background vine bakers (1–8, up to half the available CPUs).
+    pub vine_fine_workers: u32,
     pub sun_shadows: cubarium_voxel::registry::SunShadows,
     pub shadow_growth_steps: u32,
     pub shadow_index_pages_per_frame: u32,
@@ -1104,6 +1113,10 @@ impl Default for LightConfig {
             one_light_anchor: cubarium_voxel::registry::ShadeCapConfig::default().one_light_anchor,
             shade_cap_plants_under_px: cubarium_voxel::registry::ShadeCapConfig::default().shade_cap_plants_under_px,
             figure_sun_per_cube: cubarium_voxel::registry::ShadeCapConfig::default().figure_sun_per_cube,
+            vine_fine: cubarium_voxel::registry::ShadeCapConfig::default().vine_fine,
+            vine_fine_quads: cubarium_voxel::registry::ShadeCapConfig::default().vine_fine_quads,
+            vine_fine_bytes: cubarium_voxel::registry::ShadeCapConfig::default().vine_fine_bytes,
+            vine_fine_workers: cubarium_voxel::registry::ShadeCapConfig::default().vine_fine_workers,
             sun_shadows: cubarium_voxel::registry::SunShadows::default(),
             shadow_growth_steps: cubarium_voxel::registry::ShadeCapConfig::default().shadow_growth_steps,
             shadow_index_pages_per_frame: cubarium_voxel::registry::ShadeCapConfig::default().shadow_index_pages_per_frame,

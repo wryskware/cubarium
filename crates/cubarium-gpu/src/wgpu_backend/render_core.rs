@@ -37,6 +37,7 @@ pub mod temporal;
 pub mod image_aa;
 pub mod core_modules;
 pub mod fine;
+pub mod vine;
 pub mod fine_live;
 pub mod fine_sun;
 pub mod life;
@@ -173,6 +174,8 @@ pub struct CoreLook {
     pub life: bool,
     /// Reuse the shared corners of each plant visibility quad. On by default.
     pub indexed_plant_quads: bool,
+    /// Submitted quads and resident packed bytes for free-camera vine detail.
+    pub vine_limits: Option<(u32, u32)>,
     /// FAR-COVER-2 trial: beyond a handover size, plant cells drawn as one box a 2x2x2 block
     /// of the world grid ([`life::plant_far`]); `None` (the default) draws every cell.
     pub far_cover: Option<life::plant_far::FarSettings>,
@@ -347,6 +350,7 @@ impl CoreLook {
             stamped: true,
             life: true,
             indexed_plant_quads: true,
+            vine_limits: None,
             far_cover: None,
             haze: true,
             aa: Antialias::Adaptive { threshold: DEFAULT_THRESHOLD },
@@ -615,6 +619,8 @@ pub struct WorkCounts {
     /// Mesh main pass: vine pixels and figure-depth walks. The detailed study also counts
     /// walk steps, brick/voxel texture loads, packed map height reads and sun march steps.
     pub vine_pixels: u32,
+    /// Pixels whose dominant visibility sample belongs to packed vine geometry.
+    pub fine_vine_pixels: u32,
     pub vine_walks: u32,
     /// Indirect list length and nonempty blocker dispatches in the detailed study.
     pub vine_compacted_pixels: u32,
@@ -2483,7 +2489,7 @@ impl RenderCore {
             one_light_pixels: m[19],
             one_light_blend: m[20],
             one_light_mixed: m[21],
-            vine_pixels: m[22],
+            vine_pixels: m[22], fine_vine_pixels: m[30],
             vine_walks: m[27],
             vine_compacted_pixels: m[28],
             vine_dispatches: m[29],

@@ -239,6 +239,7 @@ var fine_override: Variant = null
 var fine_detail_override := ""
 ## The rigged fine animals' style asked for (`set_fine_animal_draw`); "" for the config's.
 var fine_draw_override := ""
+var vine_fine_override: Variant = null
 var sun_shadows_override := ""
 var frame_generation := -1
 var frame_tick := -1
@@ -785,6 +786,18 @@ func fine_detail() -> String:
 	return renderer.fine_detail() if renderer != null else "normal"
 
 
+func set_vine_fine(enabled: bool) -> void:
+	vine_fine_override = enabled
+	if renderer != null:
+		renderer.set_vine_fine(enabled)
+
+
+func vine_fine() -> bool:
+	if vine_fine_override != null:
+		return bool(vine_fine_override)
+	return renderer.vine_fine() if renderer != null else true
+
+
 func set_sun_shadows(choice: String) -> void:
 	if choice in ["map", "traced"]:
 		sun_shadows_override = choice
@@ -1201,6 +1214,8 @@ func _begin() -> void:
 			renderer.set_fine_enabled(bool(fine_override))
 		if fine_detail_override != "":
 			renderer.set_fine_detail(fine_detail_override)
+		if vine_fine_override != null:
+			renderer.set_vine_fine(bool(vine_fine_override))
 		if sun_shadows_override != "":
 			renderer.set_sun_shadows(sun_shadows_override)
 		if fine_draw_override != "":

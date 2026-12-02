@@ -99,6 +99,9 @@ const TIP_HELPERS: &[(&str, &str, Option<&str>)] = &[
     // mesh path's shared light composes each texel with them.
     ("rcFaceMaterial", shader!("rcore"), None),
     ("rcFaceColour", shader!("rcore"), None),
+    // FINE-VINES (2026-12-02): msShade's fine vine branch decodes its sRGB swatch (pure; no
+    // existing case reaches it, the fixture's MsHit has vine 0).
+    ("rcLinear", shader!("rcore"), None),
 ];
 /// Private globals only the rewrite's helpers use, declared verbatim from their shader in the
 /// tip arm when its assembled module names them.
@@ -127,7 +130,15 @@ const TIP_CONSTANTS: &[(&str, &str, &str)] = &[
 ];
 /// WATER-RQ: structs the rewrite changed. types.wgsl holds main's; the tip arm swaps in the
 /// rewrite's verbatim. Every other types.wgsl struct must equal the rewrite's (checked).
-const TIP_TYPES: &[(&str, &str)] = &[("MwMirror", shader!("rcore_water_pass"))];
+/// FINE-VINES (2026-12-02): MsHit gained `pick` (the cell a fine vine texel picks; its own
+/// cell otherwise) and `vine` (the raster's v.w nibble: 0 terrain, 1 a stamped cell, 2..9 a
+/// fine vine quad with swatch vine-2). Only `vine >= 2` takes a new msShade branch. The shade
+/// fixture builds MsHit with `var` (zero-initialized), so the tip's `vine` is 0 and its
+/// `pick` unused on every existing case: they take main's terrain and glyph branches.
+const TIP_TYPES: &[(&str, &str)] = &[
+    ("MwMirror", shader!("rcore_water_pass")),
+    ("MsHit", shader!("mesh_shade")),
+];
 
 /// WATER-RQ: where the rewrite moved work from a target into its caller, each arm's caller
 /// statements, transcribed (main, tip). mwMirror no longer shades a texel met anew: it

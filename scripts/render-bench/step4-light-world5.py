@@ -141,6 +141,14 @@ ARMS = {
     "one_light_face": ({"light": ('one_light_anchor = "face"',)}, DEFAULT_FLAGS, 60),
     "one_light_texel": ({"light": ('one_light_anchor = "texel"',)}, DEFAULT_FLAGS, 60),
 }
+# Paired frozen frames on the app's cached sun. Keep every other config field and
+# command-line flag of each parent arm, including the quality arm's indexed quads.
+for path, parent in (("default", "map_all_cached_filtered"), ("one", "one_sample_map"),
+                     ("quality", "taa_quality_map_indexed")):
+    tables, flags, settle = ARMS[parent]
+    for label, value in (("plain", "false"), ("fine", "true")):
+        ARMS[f"vine_{path}_{label}"] = (
+            {**tables, "light": (*tables.get("light", ()), f"vine_fine = {value}")}, (*flags, "--frozen-vines"), settle)
 # PLANT-WHY: probes of what bounds the plant passes (`render_core::plant_why`), each the app's
 # look with ONE change, named to the binary by `CUBARIUM_PLANT_WHY`; none draws a right picture.
 # `plants_1x` is the plant layer at one sample a pixel (the layer is supersampled, 2x2 a pixel,

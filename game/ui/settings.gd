@@ -32,6 +32,7 @@ signal scope_changed(enabled: bool)
 signal particles_changed(level: String)
 signal fine_changed(enabled: bool)
 signal fine_detail_changed(detail: String)
+signal vine_fine_changed(enabled: bool)
 signal sun_shadows_changed(choice: String)
 signal fine_draw_changed(draw: String)
 signal fixed_camera_changed(on: bool)
@@ -62,6 +63,7 @@ var fixed_camera := false
 @onready var _fine: NeonCheckbox = %FineModels
 @onready var _particles: NeonDotSlider = %Particles
 @onready var _fine_detail: NeonDotSlider = %FineDetail
+@onready var _vine_fine: NeonDotSlider = %VineFine
 @onready var _sun_shadows: NeonDotSlider = %SunShadows
 @onready var _fine_draw: NeonDotSlider = %FineDraw
 @onready var _fixed_camera: NeonCheckbox = %FixedCamera
@@ -78,6 +80,7 @@ func _ready() -> void:
 	_particles.changed.connect(_on_particles)
 	_fine.toggled.connect(func(on: bool): fine_changed.emit(on))
 	_fine_detail.changed.connect(_on_fine_detail)
+	_vine_fine.changed.connect(func(i: int): vine_fine_changed.emit(i == 1))
 	_sun_shadows.changed.connect(func(i: int): sun_shadows_changed.emit(SUN_SHADOWS[i]))
 	_fine_draw.changed.connect(_on_fine_draw)
 	_fixed_camera.toggled.connect(func(on: bool):
@@ -233,6 +236,8 @@ func subpixel_enabled() -> bool:
 
 
 func _sync() -> void:
+	if shell != null and shell.has_method("current_vine_fine"):
+		_vine_fine.index = int(shell.current_vine_fine())
 	if shell != null and shell.has_method("current_sun_shadows"):
 		_sun_shadows.index = maxi(0, SUN_SHADOWS.find(shell.current_sun_shadows()))
 	_scope.set_pressed_no_signal(scope_enabled)
