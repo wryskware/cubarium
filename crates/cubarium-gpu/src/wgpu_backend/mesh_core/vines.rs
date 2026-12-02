@@ -1,11 +1,49 @@
 use super::*;
-use crate::wgpu_backend::render_core::vine::{CopyDraw, Faces};
+use crate::wgpu_backend::render_core::vine::{CopyDraw, Faces, Ranges};
 use std::sync::Arc;
+
+#[derive(Default)]
+struct Coverage {
+    ranges: Option<Ranges>,
+    cells: Option<Vec<[i32; 3]>>,
+}
+
+impl Coverage {
+    fn cells(&mut self, faces: &Faces, ranges: &Option<Ranges>) -> &[[i32; 3]] {
+        if self.ranges.as_ref().map(Arc::as_ptr) != ranges.as_ref().map(Arc::as_ptr) {
+            self.ranges = ranges.clone();
+            self.cells = None;
+        }
+        self.cells.get_or_insert_with(|| {
+            let mut cells = std::collections::HashSet::new();
+            let mut add = |quads: &[[u32; 2]]| {
+                for &[position, pick] in quads {
+                    let air = [0, 6, 12].map(|shift| ((position >> shift) & 63) as i32 / 8);
+                    let source = std::array::from_fn(|a| {
+                        let offset = ((pick >> (3 * a)) & 7) as i32;
+                        air[a] + ((offset ^ 4) - 4)
+                    });
+                    cells.insert(air);
+                    cells.insert(source);
+                }
+            };
+            if let Some(ranges) = ranges {
+                for range in ranges.iter() {
+                    add(&faces[range.start as usize..range.end as usize]);
+                }
+            } else {
+                add(faces);
+            }
+            cells.into_iter().collect()
+        })
+    }
+}
 
 pub(super) struct Vines {
     table: wgpu::Buffer,
     pub(super) rows: Vec<[i32; 4]>,
-    held: HashMap<usize, (Faces, wgpu::Buffer)>,
+    pub(super) copy_count: usize,
+    held: HashMap<usize, (Faces, wgpu::Buffer, Coverage)>,
     allocation_left: usize,
     staging: HashMap<usize, (Faces, wgpu::Buffer, usize)>,
     requested: std::collections::HashSet<usize>,
@@ -16,6 +54,7 @@ impl Vines {
         Self {
             table: Self::table(gpu, 1),
             rows: Vec::new(),
+            copy_count: 0,
             held: HashMap::new(),
             allocation_left: 0,
             staging: HashMap::new(),
@@ -25,7 +64,7 @@ impl Vines {
     }
     fn table(gpu: &Gpu, n: usize) -> wgpu::Buffer {
         gpu.buffer(&wgpu::BufferDescriptor {
-            label: Some("vine brick copies"),
+            label: Some("vine copies and cell coverage"),
             size: n as u64 * 16,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
@@ -58,7 +97,7 @@ impl Vines {
     }
     pub(super) fn draw(&self, pass: &mut wgpu::RenderPass<'_>, group: &wgpu::BindGroup) {
         for (first, lap, key, instances) in &self.draws {
-            let (_, buf) = &self.held[key];
+            let (_, buf, _) = &self.held[key];
             pass.set_bind_group(3, group, &[(u64::from(*lap) * LAP_STRIDE) as u32]);
             pass.set_vertex_buffer(0, buf.slice(..));
             pass.draw(*first..first + 6, instances.clone());
@@ -83,7 +122,7 @@ impl MeshCore {
     }
 
     pub(crate) fn begin_vine_uploads(&mut self, cap: usize) {
-        let used: usize = self.vines.held.values().map(|(f, _)| f.len() * 8)
+        let used: usize = self.vines.held.values().map(|(f, _, _)| f.len() * 8)
             .chain(self.vines.staging.values().map(|(f, _, _)| f.len() * 8)).sum();
         self.vines.allocation_left = cap.saturating_sub(used);
     }
@@ -119,23 +158,28 @@ impl MeshCore {
         let v = &mut self.vines;
         copies.sort_unstable_by_key(|c| c.origin);
         let mut held = HashMap::new();
+        let mut coverage = HashMap::new();
         let mut rows = Vec::with_capacity(copies.len());
+        v.copy_count = copies.len();
         v.draws.clear();
         for (i, c) in copies.into_iter().enumerate() {
-            let flags = i32::from(c.layers[0].is_some()) | (i32::from(c.layers[1].is_some()) << 1);
+            let weight = (c.weight_b * 256.).round() as i32;
+            // Rank n belongs to side B when 16*n + 8 is below the weight.
+            let rank_count = ((weight + 7) / 16).clamp(0, 16);
+            let side_b = (1 << rank_count) - 1;
             let [x, y, z] = c.origin;
-            rows.push([x, y, z, flags | ((c.weight_b * 256.).round() as i32) << 2]);
+            rows.push([x, y, z, weight << 2]);
             for (side, faces) in c.layers.into_iter().enumerate() {
                 let Some(faces) = faces.filter(|f| !f.is_empty()) else {
                     continue;
                 };
                 let key = Arc::as_ptr(&faces) as usize;
                 let count = faces.len() as u32;
-                held.entry(key).or_insert_with(|| {
+                let (faces, _, cells) = held.entry(key).or_insert_with(|| {
                     v.held.remove(&key).unwrap_or_else(|| {
                         if let Some((held, buf, uploaded)) = v.staging.remove(&key) {
                             debug_assert_eq!(uploaded, held.len() * 8);
-                            return (held, buf);
+                            return (held, buf, Coverage::default());
                         }
                         // Direct fixture callers can install an already prepared draw list.
                         let buf = gpu.buffer(&wgpu::BufferDescriptor {
@@ -146,9 +190,16 @@ impl MeshCore {
                         });
                         gpu.queue
                             .write_buffer(&buf, 0, bytemuck::cast_slice(faces.as_slice()));
-                        (faces, buf)
+                        (faces, buf, Coverage::default())
                     })
                 });
+                let ranks = [side_b ^ 0xffff, side_b][side];
+                if ranks != 0 {
+                    for offset in cells.cells(faces, &c.ranges) {
+                        let cell = std::array::from_fn(|a| c.origin[a] + offset[a]);
+                        *coverage.entry(cell).or_insert(0) |= ranks;
+                    }
+                }
                 let first = (12 * i + 6 * side) as u32;
                 let lap = lap_entry(self.pipes.wrap_z, c.lap.0, c.lap.1);
                 if let Some(ranges) = &c.ranges {
@@ -158,6 +209,9 @@ impl MeshCore {
                 }
             }
         }
+        let first_coverage = rows.len();
+        rows.extend(coverage.into_iter().map(|([x, y, z], ranks)| [x, y, z, ranks]));
+        rows[first_coverage..].sort_unstable();
         v.staging.retain(|key, _| v.requested.contains(key));
         v.requested.clear();
         v.held = held;

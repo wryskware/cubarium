@@ -3140,7 +3140,7 @@ impl MeshCore {
         for x in [w as f32, top as f32, h as f32, d as f32] {
             rc.extend_from_slice(&x.to_le_bytes());
         }
-        for x in [u32::from(glyphs == Some(true)), self.vines.rows.len() as u32, 0, 0] {
+        for x in [u32::from(glyphs == Some(true)), self.vines.copy_count as u32, self.vines.rows.len() as u32, 0] {
             rc.extend_from_slice(&x.to_le_bytes());
         }
         gpu.queue.write_buffer(&self.raster_cam, 0, &rc);

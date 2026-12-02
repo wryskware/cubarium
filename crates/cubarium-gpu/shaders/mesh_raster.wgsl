@@ -132,31 +132,32 @@ fn mrGlyphCell(c: vec3<i32>) -> bool {
     return !solidV(v) && drawnCell(partOf(v));
 }
 
-// Sorted by unwrapped brick origin, so a distant copy can still draw the plain mark.
+// Draw rows followed by a table sorted by unwrapped covered cell.
 @group(3) @binding(2) var<storage, read> vineCopies: array<vec4<i32>>;
 
-fn vineSide(px: vec2<f32>, flags: i32) -> u32 {
+fn vineRank(px: vec2<f32>) -> u32 {
     // The existing fine pass's complementary 4x4 Bayer shares, in 1/256 units.
     let p = vec2<u32>(px) & vec2u(3u);
     let order = array(0u,8u,2u,10u,12u,4u,14u,6u,3u,11u,1u,9u,15u,7u,13u,5u);
-    let threshold = order[p.y * 4u + p.x] * 16u + 8u;
+    return order[p.y * 4u + p.x];
+}
+fn vineSide(px: vec2<f32>, flags: i32) -> u32 {
+    let threshold = vineRank(px) * 16u + 8u;
     return select(0u, 1u, threshold < u32(flags >> 2));
 }
 fn vineReplaces(c: vec3<i32>, px: vec2<f32>) -> bool {
-    let shift = vec3<i32>(i32(lapU.lap.x * rc.info.x), 0, i32(lapU.lap.y * rc.info.w));
-    let key = (c - shift) / 8 * 8 + shift;
-    var lo = 0u;
-    var hi = rc.opts.y;
+    var lo = rc.opts.y;
+    var hi = rc.opts.z;
     while (lo < hi) {
         let m = (lo + hi) / 2u;
         let q = vineCopies[m].xyz;
-        let less = q.x < key.x || (q.x == key.x && (q.y < key.y || (q.y == key.y && q.z < key.z)));
+        let less = q.x < c.x || (q.x == c.x && (q.y < c.y || (q.y == c.y && q.z < c.z)));
         if (less) { lo = m + 1u; } else { hi = m; }
     }
     var replace = false;
-    if (lo < rc.opts.y) {
+    if (lo < rc.opts.z) {
         let row = vineCopies[lo];
-        replace = all(row.xyz == key) && (u32(row.w) & (1u << vineSide(px, row.w))) != 0u;
+        replace = all(row.xyz == c) && (u32(row.w) & (1u << vineRank(px))) != 0u;
     }
     return replace;
 }
@@ -188,7 +189,7 @@ fn fsGlyph(i: VOut) -> @location(0) vec4<u32> {
     // the glyph (`rcProbeAt`).
     let v = at(s.c.x, s.c.y, s.c.z);
     if (softMark(v) || rcPassed(v)) { discard; }
-    if (rc.opts.y > 0u && rcVineMark(v) && vineReplaces(s.c, i.pos.xy)) { discard; }
+    if (rc.opts.z > rc.opts.y && rcVineMark(v) && vineReplaces(s.c, i.pos.xy)) { discard; }
     let face = rcFrame(s.c, s.n, i.p);
     if (!rcGlyphOpaque(s.c, s.n, v, face)) { discard; }
     return mrVis(i, s, true);
