@@ -9,6 +9,7 @@
 pub mod exchange;
 pub mod fauna;
 pub mod flora;
+pub mod lint;
 pub mod solve;
 pub mod web;
 
