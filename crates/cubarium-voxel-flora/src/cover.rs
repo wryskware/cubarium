@@ -921,6 +921,33 @@ impl Cover {
         })
     }
 
+    /// Fine presenter input from the live cover. The optional pair is the derived
+    /// (parent, distance to root). A root has an indexed pair with no parent.
+    /// Unindexed covers and stripped render snapshots have no pair. Reading never
+    /// rebuilds paths, allocates, or changes the saved records.
+    pub fn runner_draws(&self) -> impl Iterator<Item = (FaceDraw, Option<(Option<Face>, u32)>)> + '_ {
+        self.face_draws().enumerate().map(|(slot, draw)| {
+            (draw, self.rt.extra.get(slot).map(|e| (e.parent, e.dist)))
+        })
+    }
+
+    /// A cold save has records and roots but no runner parents. For an offline
+    /// specimen, walk the simulation's own tree on a private copy, without
+    /// advancing a tick. The live feed can use the cheaper runner_draws iterator.
+    pub fn restored_runner_draws(&self, world: &WorldConfig, config: &FloraConfig) -> Vec<(FaceDraw, Option<Face>, u32)> {
+        let mut copy = self.clone();
+        copy.ensure_built(config.vine_bloom_shape());
+        for e in &mut copy.rt.extra {
+            e.parent = None;
+            e.dist = FAR;
+        }
+        let mut walk = Vec::new();
+        for vi in 0..copy.vines.len() {
+            copy.walk_vine(world, vi, &mut walk);
+        }
+        copy.face_draws().zip(&copy.rt.extra).map(|(draw, e)| (draw, e.parent, e.dist)).collect()
+    }
+
     /// One [`FaceDraw`] per covered face, sorted by face: the presenter's whole read.
     pub fn draw(&self) -> Vec<FaceDraw> {
         let mut out: Vec<FaceDraw> = self

@@ -1,0 +1,342 @@
+use super::*;
+use cubarium_voxel::Topology;
+use cubarium_voxel_flora::SpurPhase;
+use rayon::prelude::*;
+
+fn config() -> Config {
+    Config {
+        width: 32,
+        height: 16,
+        depth: 32,
+        ..Config::default()
+    }
+}
+fn face(x: u32, z: u32, dir: FaceDir) -> Input {
+    Input {
+        draw: FaceDraw {
+            face: Face::new(x, 6, z, dir),
+            owner: 9,
+            leafiness: 0.5,
+            rooted: true,
+            dormant: false,
+            spur: SpurPhase::Bare,
+        },
+        parent: None,
+        distance: 0,
+        lip_root: false,
+    }
+}
+fn line_wall() -> Vec<Input> {
+    (2..25)
+        .map(|x| {
+            let mut f = face(x, 5, FaceDir::PosZ);
+            if x > 2 {
+                f.parent = Some(face(x - 1, 5, FaceDir::PosZ).draw.face);
+                f.distance = x - 2;
+                f.draw.rooted = false;
+            }
+            f
+        })
+        .collect()
+}
+#[test]
+fn storage_order_and_parallel_slices_agree() {
+    let w = config();
+    let inputs = line_wall();
+    let solid = |p: Cell| p[2] <= 5;
+    let bake = |v: Vec<Input>| Wall::new(&w, v).cubes(&Look::default(), solid);
+    let whole = bake(inputs.clone());
+    assert_eq!(whole, bake(inputs.iter().rev().copied().collect()));
+    for n in [1, 4] {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(n)
+            .build()
+            .unwrap();
+        let parts: Vec<_> = pool.install(|| {
+            (0..4)
+                .into_par_iter()
+                .map(|part| {
+                    let lo = part * 8;
+                    let local = inputs
+                        .iter()
+                        .copied()
+                        .filter(|i| (lo - HALO..lo + 8 + HALO).contains(&(i.draw.face.x as i32)))
+                        .collect();
+                    bake(local)
+                        .into_iter()
+                        .filter(|(p, _)| (lo..lo + 8).contains(&p[0].div_euclid(8)))
+                        .collect::<Vec<_>>()
+                })
+                .collect()
+        });
+        assert_eq!(whole, parts.into_iter().flatten().collect());
+    }
+}
+#[test]
+fn changing_one_face_preserves_distant_cubes() {
+    let w = config();
+    let mut inputs = line_wall();
+    let outside = |v: &[Input]| {
+        Wall::new(&w, v.iter().copied())
+            .cubes(&Look::default(), |p| p[2] <= 5)
+            .into_iter()
+            .filter(|(p, _)| (p[0] / 8 - 12).abs() > HALO)
+            .collect::<Vec<_>>()
+    };
+    let before = outside(&inputs);
+    assert!(!before.is_empty());
+    inputs.retain(|i| i.draw.face.x != 12);
+    assert_eq!(before, outside(&inputs));
+}
+#[test]
+fn runners_join_across_the_ring_and_both_torus_laps() {
+    for (topology, axis, dir) in [
+        (Topology::Ring, 0, FaceDir::PosZ),
+        (Topology::Torus, 0, FaceDir::PosZ),
+        (Topology::Torus, 2, FaceDir::PosX),
+    ] {
+        let w = Config {
+            topology,
+            ..config()
+        };
+        let make = |t| {
+            if axis == 0 {
+                face(t, 5, dir)
+            } else {
+                face(5, t, dir)
+            }
+        };
+        let mut a = make(31);
+        let mut b = make(0);
+        b.parent = Some(a.draw.face);
+        b.distance = 1;
+        a.draw.dormant = true;
+        b.draw.dormant = true;
+        let bake = |a, b| Wall::new(&w, [a, b]).cubes(&Look::default(), |_| false);
+        let leafy = |mut a: Input, mut b: Input| {
+            a.draw.dormant = false;
+            b.draw.dormant = false;
+            bake(a, b)
+        };
+        let first_leafy = leafy(a, b);
+        let got = bake(a, b);
+        assert!(got.keys().any(|p| p[axis] == 255 && {
+            let mut across = *p;
+            across[axis] = 0;
+            got.contains_key(&across)
+        }));
+        let shift = |f: &mut Face| if axis == 0 { f.x += 32 } else { f.z += 32 };
+        shift(&mut a.draw.face);
+        shift(&mut b.draw.face);
+        shift(b.parent.as_mut().unwrap());
+        assert_eq!(got, bake(a, b));
+        a.draw.dormant = false;
+        b.draw.dormant = false;
+        let shifted = bake(a, b);
+        assert_eq!(first_leafy, shifted);
+        let wall = Wall::new(&w, [a, b]);
+        assert!(shifted.values().any(|c| c.1 == Tone::Leaf));
+        for item in wall.faces.values() {
+            assert!(item.draw.face.x < 32 && item.draw.face.z < 32);
+        }
+    }
+}
+#[test]
+fn bare_is_only_wood_and_leaf_out_is_monotone_to_half() {
+    let w = config();
+    let inputs = line_wall();
+    let mut previous = std::collections::BTreeSet::new();
+    for leaf in [0.0, 0.1, 0.25, 0.5, 0.75, 1.0] {
+        let wall = Wall::new(
+            &w,
+            inputs.iter().copied().map(|mut i| {
+                i.draw.leafiness = leaf;
+                i
+            }),
+        );
+        let c = wall.cubes(&Look::default(), |p| p[2] <= 5);
+        let leaves = c
+            .iter()
+            .filter(|(_, v)| matches!(v.1, Tone::Leaf | Tone::Rim | Tone::Tip))
+            .map(|(p, _)| *p)
+            .collect();
+        if leaf == 0.0 {
+            assert!(!c.is_empty());
+            assert!(
+                c.values()
+                    .all(|v| matches!(v.1, Tone::OldRunner | Tone::Runner | Tone::Node))
+            );
+        }
+        if leaf > 0.5 {
+            assert_eq!(previous, leaves);
+        }
+        assert!(previous.is_subset(&leaves));
+        previous = leaves;
+    }
+    assert!(!previous.is_empty());
+}
+#[test]
+fn rock_is_excluded_and_bare_wall_spill_is_shallow() {
+    let w = config();
+    let f = face(8, 5, FaceDir::PosZ);
+    let solid = |p: Cell| p[2] <= 5 || p == [9, 6, 6];
+    for (p, _) in Wall::new(&w, [f]).cubes(&Look::default(), solid) {
+        assert!(!solid(p.map(|v| v.div_euclid(8))));
+        let (i, j, k) = (p[0] - 64, p[1] - 48, p[2] - 48);
+        if !(0..8).contains(&i) || !(0..8).contains(&j) {
+            assert!(
+                (-2..10).contains(&i) && (-2..10).contains(&j) && k < 2,
+                "{p:?}"
+            );
+        }
+    }
+}
+#[test]
+fn shared_front_voxel_is_the_existing_plain_cell_including_its_accent() {
+    let w = config();
+    let a = face(6, 5, FaceDir::PosZ);
+    let mut b = face(5, 6, FaceDir::PosX);
+    b.draw.spur = SpurPhase::Fruit;
+    let plain = Wall::new(&w, [a, b]).plain(|_| None);
+    assert_eq!(plain, vine::cells(&[a.draw, b.draw], &w, |_| None));
+    assert_eq!(plain.len(), 1);
+    assert_eq!(plain[0].accent, Accent::Fruit);
+    assert_eq!([plain[0].x, plain[0].y, plain[0].z], [6, 6, 6]);
+}
+
+#[test]
+fn the_ball_mask_preserves_undrawn_child_weights() {
+    let [_, quarter, half] = levels([([0, 0, 0], Tone::Bell)]);
+    assert_eq!(quarter.grid.cover, vec![1.0 / 8.0]);
+    assert_eq!(quarter.drawn, vec![true]);
+    assert_eq!(half.grid.cover, vec![1.0 / 64.0]);
+    assert_eq!(half.grid.colour, vec![Tone::Bell as u16]);
+    assert_eq!(half.drawn, vec![false]);
+}
+
+#[test]
+fn spurs_go_bare_except_for_retained_fruit() {
+    let w = config();
+    for (spur, dormant, expected) in [
+        (SpurPhase::Bud, false, Some(Tone::Bell)),
+        (SpurPhase::Flower, false, Some(Tone::Tip)),
+        (SpurPhase::Fruit, true, Some(Tone::Bead)),
+        (SpurPhase::Flower, true, None),
+    ] {
+        let mut f = face(8, 5, FaceDir::PosZ);
+        f.draw.spur = spur;
+        f.draw.dormant = dormant;
+        f.draw.leafiness = 0.0;
+        let c = Wall::new(&w, [f]).cubes(&Look::default(), |p| p[2] <= 5);
+        if let Some(tone) = expected {
+            assert!(c.values().any(|v| v.1 == tone));
+        } else {
+            assert!(
+                c.values()
+                    .all(|v| matches!(v.1, Tone::Node | Tone::Runner | Tone::OldRunner))
+            );
+        }
+    }
+}
+
+#[test]
+fn runner_nodes_connect_round_convex_and_concave_edges_and_over_a_tread() {
+    let w = config();
+    let a = face(5, 5, FaceDir::PosZ);
+    for mut b in [face(5, 5, FaceDir::PosX), face(4, 6, FaceDir::PosX), {
+        let mut upper = face(5, 4, FaceDir::PosZ);
+        upper.draw.face.y += 1;
+        upper
+    }] {
+        let mut a = a;
+        a.draw.dormant = true;
+        b.draw.dormant = true;
+        b.distance = 1;
+        b.parent = Some(a.draw.face);
+        b.draw.rooted = false;
+        let rock = [location(a.draw.face), location(b.draw.face)];
+        let c = Wall::new(&w, [a, b]).cubes(&Look::default(), |p| rock.contains(&p));
+        let nodes: Vec<_> = c
+            .iter()
+            .filter(|(_, (_, t))| *t == Tone::Node)
+            .map(|(p, _)| *p)
+            .collect();
+        assert_eq!(nodes.len(), 2);
+        let mut seen = std::collections::BTreeSet::from([nodes[0]]);
+        let mut stack = vec![nodes[0]];
+        while let Some(p) = stack.pop() {
+            for axis in 0..3 {
+                for d in [-1, 1] {
+                    let mut q = p;
+                    q[axis] += d;
+                    if c.contains_key(&q) && seen.insert(q) {
+                        stack.push(q);
+                    }
+                }
+            }
+        }
+        assert!(
+            seen.contains(&nodes[1]),
+            "{:?} to {:?}",
+            a.draw.face,
+            b.draw.face
+        );
+        assert!(c.keys().all(|p| !rock.contains(&p.map(|x| x / 8))));
+    }
+}
+
+#[test]
+fn live_parent_and_private_cold_walk_agree_without_changing_saved_records() {
+    use cubarium_voxel::{CellEdit, Material, World};
+    use cubarium_voxel_flora::{Flora, FloraConfig, Site, VineSeed, snapshot};
+    let w = config();
+    let mut world = World::empty(w.clone());
+    world.apply_batch(&[
+        CellEdit {
+            x: 8,
+            y: 3,
+            z: 4,
+            material: Material::Soil,
+        },
+        CellEdit {
+            x: 8,
+            y: 4,
+            z: 5,
+            material: Material::Rock,
+        },
+        CellEdit {
+            x: 8,
+            y: 5,
+            z: 5,
+            material: Material::Rock,
+        },
+    ]);
+    let first = Face::new(8, 4, 5, FaceDir::NegZ);
+    let child = Face::new(8, 5, 5, FaceDir::NegZ);
+    let mut flora = Flora::new(FloraConfig::default());
+    let id = flora
+        .seed_vine(
+            &world,
+            VineSeed {
+                root: Site { x: 8, y: 3, z: 4 },
+                first,
+                reserve: 1.0,
+                lineage: None,
+            },
+        )
+        .unwrap();
+    assert!(flora.cover_face(&world, id, child, 0.5));
+    let live = flora
+        .view()
+        .cover
+        .runner_draws()
+        .find(|(d, _)| d.face == child)
+        .unwrap();
+    assert_eq!(live.1, Some((Some(first), 1)));
+    let saved = snapshot::encode(&flora);
+    let cold = snapshot::decode_in_world(&saved, &world).unwrap();
+    let before = snapshot::encode(&cold);
+    let restored = cold.view().cover.restored_runner_draws(&w, cold.config());
+    assert!(restored.contains(&(live.0, Some(first), 1)));
+    assert_eq!(before, snapshot::encode(&cold));
+}

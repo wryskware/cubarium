@@ -1,0 +1,302 @@
+//! Latticevine's wall-space specimen rule. World coordinates are canonical at each
+//! resolution, including edge crossings on either lap. Work on a bounded slice:
+//! supply faces within six world cells (Chebyshev, wrapped) of the requested
+//! output and discard the halo after baking. One edge supplies cover/parent data,
+//! geometry can reach two cells below its source, bevel reads one quarter cell,
+//! and a spur reads the surface under its footprint. Accents never read accents.
+//! Independent overlapping slices therefore agree. Never densify an entire world.
+use super::{
+    colours,
+    vine::{self, Accent, Density},
+};
+use cubarium_gpu::fine::Grid;
+use cubarium_voxel::Config;
+use cubarium_voxel_flora::{Face, FaceDir, FaceDraw};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+mod growth;
+#[cfg(test)]
+mod tests;
+
+pub type Cell = [i32; 3];
+type UV = [i32; 2];
+pub const HALO: i32 = 6;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+#[repr(u16)]
+pub enum Tone {
+    Rim,
+    Leaf,
+    Tip,
+    OldRunner,
+    Runner,
+    Node,
+    Bell,
+    Bead,
+}
+
+/// sRGB knobs in the same units as colours::vine. The node is the mock's D15 holdfast.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Look {
+    pub full_at: f64,
+    pub rim: u32,
+    pub leaf: u32,
+    pub tip: u32,
+    pub old_runner: u32,
+    pub runner: u32,
+    pub node: u32,
+    pub bell: u32,
+    pub bead: u32,
+}
+impl Default for Look {
+    fn default() -> Self {
+        let swatch = colours::vine;
+        let full = swatch(Density::Full, Accent::None);
+        let bare = swatch(Density::Bare, Accent::None);
+        Self {
+            full_at: 0.5,
+            rim: swatch(Density::Thin, Accent::None).body,
+            leaf: full.body,
+            tip: full.glint,
+            old_runner: bare.body,
+            runner: bare.glint,
+            node: 0x510b6d,
+            bell: swatch(Density::Full, Accent::Flower).body,
+            bead: swatch(Density::Full, Accent::Fruit).body,
+        }
+    }
+}
+impl Look {
+    pub fn palette(&self) -> [u32; 8] {
+        [
+            self.rim,
+            self.leaf,
+            self.tip,
+            self.old_runner,
+            self.runner,
+            self.node,
+            self.bell,
+            self.bead,
+        ]
+    }
+    fn growth(&self, d: FaceDraw) -> f64 {
+        if d.dormant {
+            0.0
+        } else {
+            (d.leafiness / self.full_at.max(1e-6)).clamp(0.0, 1.0)
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Input {
+    pub draw: FaceDraw,
+    pub parent: Option<Face>,
+    pub distance: u32,
+    /// First runner ends at the upper edge for a lip root, lower edge for a foot.
+    pub lip_root: bool,
+}
+
+fn axis(dir: FaceDir) -> (usize, usize, usize, i32) {
+    use FaceDir::*;
+    match dir {
+        PosX => (2, 1, 0, 1),
+        NegX => (2, 1, 0, -1),
+        PosZ => (0, 1, 2, 1),
+        NegZ => (0, 1, 2, -1),
+        Down => (0, 2, 1, -1),
+    }
+}
+fn location(f: Face) -> Cell {
+    [f.x as i32, f.y as i32, f.z as i32]
+}
+fn cell(f: Face, size: i32, [i, j]: UV, depth: i32) -> Cell {
+    let (u, v, n, sign) = axis(f.dir);
+    let mut p = location(f).map(|x| x * size);
+    p[u] += i;
+    p[v] += j;
+    p[n] += if sign > 0 { size + depth } else { -1 - depth };
+    p
+}
+fn canonical(mut p: Cell, scale: i32, w: &Config) -> Cell {
+    p[0] = p[0].rem_euclid(w.width as i32 * scale);
+    if w.topology.wraps_z() {
+        p[2] = p[2].rem_euclid(w.depth as i32 * scale);
+    }
+    p
+}
+fn hash(words: &[i32]) -> u32 {
+    let mut h = 0x9e3779b9;
+    for &word in words {
+        h = (h ^ word as u32).wrapping_mul(0x85ebca6b);
+        h = (h ^ (h >> 13)).wrapping_mul(0xc2b2ae35);
+        h ^= h >> 16;
+    }
+    h
+}
+fn unit(words: &[i32]) -> f64 {
+    f64::from(hash(words)) / 4294967296.0
+}
+
+/// (low corner of shared edge, axis along it). Tangents always point in
+/// increasing world coordinates, including on negative-facing walls.
+fn edge(f: Face, side: usize, w: &Config) -> (Cell, usize) {
+    let (u, v, n, sign) = axis(f.dir);
+    let mut p = location(f);
+    p[n] += i32::from(sign > 0);
+    p[v] += i32::from(side == 0);
+    p[u] += i32::from(side == 1);
+    (canonical(p, 1, w), if side % 2 == 0 { u } else { v })
+}
+fn endpoint(side: usize, t: i32) -> UV {
+    [[t, 7], [7, t], [t, 0], [0, t]][side]
+}
+
+/// Canonical address wins an overlap within the same drawing layer, so merging
+/// workers never turns iteration order into a colour or silhouette decision.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Ord, PartialOrd)]
+struct Paint {
+    priority: u8,
+    face: Face,
+    tone: Tone,
+}
+type Layer = BTreeMap<Cell, Paint>;
+fn ink(layer: &mut Layer, p: Cell, paint: Paint) {
+    layer
+        .entry(p)
+        .and_modify(|old| *old = (*old).max(paint))
+        .or_insert(paint);
+}
+
+pub struct Wall<'a> {
+    world: &'a Config,
+    faces: BTreeMap<Face, Input>,
+    edges: BTreeMap<(Cell, usize), Vec<Face>>,
+}
+impl<'a> Wall<'a> {
+    pub fn new(world: &'a Config, input: impl IntoIterator<Item = Input>) -> Self {
+        let mut wall = Self {
+            world,
+            faces: BTreeMap::new(),
+            edges: BTreeMap::new(),
+        };
+        for mut item in input {
+            let wrap = |mut f: Face| {
+                let p = canonical(location(f), 1, world);
+                f.x = p[0] as u32;
+                f.z = p[2] as u32;
+                f
+            };
+            item.draw.face = wrap(item.draw.face);
+            item.parent = item.parent.map(wrap);
+            wall.faces.insert(item.draw.face, item);
+        }
+        for &f in wall.faces.keys() {
+            for side in 0..4 {
+                wall.edges.entry(edge(f, side, world)).or_default().push(f);
+            }
+        }
+        wall
+    }
+    fn air(&self, p: Cell, scale: i32, solid: &impl Fn(Cell) -> bool) -> bool {
+        let q = canonical(p.map(|x| x.div_euclid(scale)), 1, self.world);
+        (0..self.world.height as i32).contains(&q[1])
+            && (0..self.world.depth as i32).contains(&q[2])
+            && !solid(q)
+    }
+    fn neighbours(&self, f: Face, side: usize) -> impl Iterator<Item = Face> + '_ {
+        self.edges
+            .get(&edge(f, side, self.world))
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(move |&g| g != f)
+    }
+    fn stair(&self, f: Face, side: usize) -> Option<Face> {
+        if f.dir == FaceDir::Down || side % 2 == 1 {
+            return None;
+        }
+        let (_, _, n, sign) = axis(f.dir);
+        let d = if side == 0 { 1 } else { -1 };
+        let mut p = location(f);
+        p[n] -= d * sign;
+        p[1] += d;
+        let [x, y, z] = canonical(p, 1, self.world);
+        let g = Face::new(x as u32, y.try_into().ok()?, z.try_into().ok()?, f.dir);
+        self.faces.contains_key(&g).then_some(g)
+    }
+
+    /// Finest cubes with the winning source face, suitable for grouping by output
+    /// cell/slice. Solid receives canonical world voxel addresses only.
+    pub fn cubes(&self, look: &Look, solid: impl Fn(Cell) -> bool) -> BTreeMap<Cell, (Face, Tone)> {
+        let mut stems = Layer::new();
+        let mut quarters = Layer::new();
+        let mut spurs = Vec::new();
+        for (&f, input) in &self.faces {
+            let tree = growth::tree(self, *input, &solid, &mut stems);
+            growth::clumps(self, *input, look, &tree, &solid, &mut quarters);
+            spurs.push((f, tree.spot));
+        }
+        for (&p, paint) in &quarters {
+            for bits in 0..8 {
+                let b: Cell = std::array::from_fn(|a| (bits >> a) & 1);
+                let supported = (0..3).any(|a| {
+                    let mut q = p;
+                    q[a] += 2 * b[a] - 1;
+                    quarters.contains_key(&canonical(q, 4, self.world)) || !self.air(q, 4, &solid)
+                });
+                if supported {
+                    let q = std::array::from_fn(|a| 2 * p[a] + b[a]);
+                    ink(&mut stems, q, *paint);
+                }
+            }
+        }
+        let mut accents = Layer::new();
+        for (f, spot) in spurs {
+            growth::accent(self, self.faces[&f], spot, &stems, &solid, &mut accents);
+        }
+        stems.extend(accents);
+        stems
+            .into_iter()
+            .map(|(p, c)| (p, (c.face, c.tone)))
+            .collect()
+    }
+
+    /// Last level uses the presenter's cell arbitration, density and accent.
+    pub fn plain(
+        &self,
+        root: impl Fn(u64) -> Option<cubarium_voxel_flora::Site>,
+    ) -> Vec<vine::VineCell> {
+        let draws: Vec<_> = self.faces.values().map(|i| i.draw).collect();
+        vine::cells(&draws, self.world, root)
+    }
+}
+
+/// Occupancy statistics survive the choice of silhouette at each level. The
+/// drawing mask is separate so a clipped corner still contributes its weight
+/// and colour at the next level.
+pub struct VineLevel {
+    pub grid: Grid,
+    pub drawn: Vec<bool>,
+}
+
+/// Downsample one contiguous output brick in world-aligned coordinates.
+/// At a seam, use one brick per canonical interval (or unwrap its cells
+/// together first). The fourth level is Wall::plain, on the same world cells.
+pub fn levels(cubes: impl IntoIterator<Item = (Cell, Tone)>) -> [VineLevel; 3] {
+    let finest = Grid::from_cells(cubes.into_iter().map(|(p, t)| (p, t as u16, 0)));
+    let quarter = finest.downsample();
+    let half = quarter.downsample();
+    let masks = [
+        finest.mask(1.0),
+        quarter.ball(&finest, 1),
+        half.ball(&finest, 2),
+    ];
+    let mut masks = masks.into_iter();
+    [finest, quarter, half].map(|grid| VineLevel {
+        grid,
+        drawn: masks.next().unwrap(),
+    })
+}
