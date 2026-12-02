@@ -92,6 +92,25 @@ fn reach(cfg: &Config, b: Cell, p: Cell) -> i32 {
     ))
 }
 
+/// Conservative extent of stalks, strands, domes, and stair connectors relative
+/// to their support. Extra cells include contributors to bevel and spur sampling.
+fn might_paint(c: &Config, b: Cell, f: Face, pad: i32) -> bool {
+    let p = rock(f);
+    let (_, _, normal, sign) = super::axis(f.dir);
+    let mut low = [-1, -3, -1];
+    let mut high = [1; 3];
+    low[normal] = if sign < 0 { -3 } else { 0 };
+    high[normal] = if sign > 0 { 2 } else { 0 };
+    let dims = [c.width as i32, c.height as i32, c.depth as i32];
+    (0..3).all(|a| {
+        let start = b[a] * SIDE;
+        let end = (start + SIDE).min(dims[a]) - 1;
+        let overlaps = |x| x + high[a] + pad >= start && x + low[a] - pad <= end;
+        overlaps(p[a]) || ((a == 0 || (a == 2 && c.topology.wraps_z())) &&
+            (overlaps(p[a] - dims[a]) || overlaps(p[a] + dims[a])))
+    })
+}
+
 impl Publisher {
     pub fn forget(&mut self) {
         self.source = None;
@@ -270,6 +289,37 @@ impl Publisher {
         }
     }
 }
+/// One coarse cube. Bits 0..7 are a quarter cube's eighths, with eight
+/// consecutive quarters in a half cube. Palette votes use the same two-stage
+/// weighted majority (and low-colour tie break) as Grid::downsample.
+#[derive(Default)]
+struct Samples {
+    tone: [u64; 8],
+    ball: bool,
+}
+impl Samples {
+    fn add(&mut self, p: Cell, level: usize, tone: usize) {
+        let octant = |shift| (p[0] >> shift & 1i32) | ((p[1] >> shift & 1i32) << 1) | ((p[2] >> shift & 1i32) << 2);
+        let bit: i32 = octant(0) + 8 * octant(1);
+        self.tone[tone] |= 1 << bit;
+        // For quarter cubes every eighth centre passes the inscribed sphere.
+        // In a half cube it passes iff at most one coordinate is in the outer pair.
+        self.ball |= level < 2 || p.iter().filter(|&&v| matches!(v & 3, 0 | 3)).count() <= 1;
+    }
+    fn colour(&self, level: usize) -> u32 {
+        let winner = |votes: &[u32;8]| (0..8).rev().max_by_key(|&i| votes[i]).unwrap();
+        if level < 2 {
+            return winner(&self.tone.map(u64::count_ones)) as u32;
+        }
+        let mut votes = [0;8];
+        for child in 0..8 {
+            let weights = self.tone.map(|bits| ((bits >> (child * 8)) as u8).count_ones());
+            votes[winner(&weights)] += weights.iter().sum::<u32>();
+        }
+        winner(&votes) as u32
+    }
+}
+
 /// Consecutive packed quads belonging to the same source face.
 pub(super) struct OwnerRun {
     pub end: u32,
@@ -323,7 +373,7 @@ impl Source {
                 }
             },
         );
-        if rows.is_empty() {
+        if !rows.iter().any(|(_, r)| might_paint(cfg, b, r.draw.face, 0)) {
             return (Vec::new(), Vec::new());
         }
         let mut winners = FxHashMap::default();
@@ -350,47 +400,32 @@ impl Source {
         let cubes = wall.paint(&Look::default(), |[x, y, z]| {
             let i = cfg.index(x as i64, y as u32, z as u32);
             self.solid[i / 64] & (1 << (i % 64)) != 0
-        }, |f| reach(cfg, b, rock(f)) <= 5,
+        }, |f| might_paint(cfg, b, f, 2),
            |q| reach(cfg, b, q.map(|v| v.div_euclid(4))) <= 2);
-        let mut owners = FxHashMap::default();
-        let mut cells = Vec::new();
+        let mut blocks = FxHashMap::default();
         for (p, paint) in cubes {
             let air = p.map(|v| v.div_euclid(8));
-            if brick(air) != b {
-                continue;
-            }
+            if brick(air) != b { continue; }
             let Some(pick) = front(paint.face) else { continue };
-            let local = std::array::from_fn(|a| p[a] - lo[a] * 8);
-            cells.push((local, paint.tone as u16, 0));
-            // The original ordered layer gave the first finest coordinate the pick.
+            let local: Cell = std::array::from_fn(|a| p[a] - lo[a] * 8);
+            let q = local.map(|v| v >> level);
+            // The ordered specimen layer gives the first finest coordinate the pick.
             let owner = (local, if winners.contains_key(&air) { air } else { pick }, paint.face);
-            owners.entry(local.map(|v| v >> level))
-                .and_modify(|old: &mut (Cell, Cell, Face)| *old = (*old).min(owner)).or_insert(owner);
+            let (samples, current) = blocks.entry(q).or_insert_with(|| (Samples::default(), owner));
+            samples.add(local, level, paint.tone as usize);
+            *current = (*current).min(owner);
         }
-        if cells.is_empty() {
-            return (Vec::new(), Vec::new());
-        }
-        use cubarium_gpu::fine::Grid;
-        let finest = Grid::from_cells(cells);
-        let (grid, drawn) = if level == 0 {
-            let drawn = finest.mask(1.);
-            (finest, drawn)
-        } else {
-            let mut grid = finest.downsample();
-            if level == 2 { grid = grid.downsample(); }
-            let drawn = grid.ball(&finest, level as u32);
-            (grid, drawn)
-        };
+        blocks.retain(|_, (samples, _)| samples.ball);
+        let mut order: Vec<_> = blocks.keys().copied().collect();
+        order.sort_unstable_by_key(|&[x,y,z]| x | (y << 6) | (z << 12));
         let mut faces = Vec::new();
         let mut runs: Vec<OwnerRun> = Vec::new();
-        for (i, &occupied) in drawn.iter().enumerate() {
-            if !occupied {
-                continue;
-            }
-            let q = grid.voxel(i);
+        for q in order {
+            let (samples, (_, pick, face)) = &blocks[&q];
+            let face = *face;
+            let colour = samples.colour(level);
             let p = q.map(|v| v << level);
             let air: Cell = std::array::from_fn(|a| lo[a] + p[a] / 8);
-            let (_, pick, face) = owners[&q];
             let first = faces.len();
             let delta = |a: usize, period: i32| {
                 let mut d = pick[a] - air[a];
@@ -416,14 +451,14 @@ impl Source {
             {
                 let mut other = q;
                 other[axis] += sign;
-                if grid.index(other).is_some_and(|s| drawn[s]) {
+                if blocks.contains_key(&other) {
                     continue;
                 }
                 let xyz = p[0] as u32 | (p[1] as u32) << 6 | (p[2] as u32) << 12;
                 faces.push([
                     xyz | (k as u32) << 18
                         | (level as u32) << 21
-                        | u32::from(grid.colour[i]) << 23,
+                        | colour << 23,
                     owner,
                 ]);
             }
@@ -455,6 +490,61 @@ pub(super) fn empty_source(config: Config) -> Source {
 mod tests {
     use super::*;
     use cubarium_voxel_flora::{FaceDir, FaceDraw, SpurPhase};
+
+    #[test]
+    fn bounded_brick_bakes_match_the_unclipped_specimen_at_all_levels() {
+        use super::super::{Tone, levels};
+        let mut s = empty_source(Config { width: 24, height: 16, depth: 24,
+            topology: cubarium_voxel::Topology::Torus, ..Default::default() });
+        let mut bits = vec![0u64; (24 * 16 * 24) / 64];
+        let mut inputs = Vec::new();
+        for x in [0, 1, 6, 7, 8, 9, 22, 23] {
+            for y in 6..10 {
+                let z = if x < 8 { 7 } else { 8 };
+                let dir = if y == 6 { FaceDir::Down } else { FaceDir::PosZ };
+                let face = Face::new(x, y, z, dir);
+                let input = Input {
+                    draw: FaceDraw { face, owner: 7, leafiness: if x == 7 { 0.2 } else { 0.5 },
+                        rooted: true, dormant: false, spur: if y % 2 == 0 { SpurPhase::Fruit } else { SpurPhase::Flower } },
+                    parent: None, distance: 0, lip_root: false,
+                };
+                Arc::make_mut(s.faces.entry(brick(rock(face))).or_default()).insert(face, (inputs.len(), input));
+                inputs.push(input);
+                let i = s.config.index(x.into(), y, z);
+                bits[i / 64] |= 1 << (i % 64);
+            }
+        }
+        s.solid = Arc::new(bits);
+        let cubes = Wall::new(&s.config, inputs).cubes(&Look::default(), |[x,y,z]| {
+            let i = s.config.index(i64::from(x), y as u32, z as u32);
+            s.solid[i / 64] & (1 << (i % 64)) != 0
+        });
+        let mut bricks: BTreeMap<Cell, Vec<(Cell, Tone)>> = BTreeMap::new();
+        for (p, (_, tone)) in cubes {
+            let b = brick(p.map(|v| v / 8));
+            bricks.entry(b).or_default().push((std::array::from_fn(|a| p[a] - b[a]*64), tone));
+        }
+        for (b, cells) in bricks {
+            for (level, g) in levels(cells).iter().enumerate() {
+                let mut expected = Vec::new();
+                for (i, &on) in g.drawn.iter().enumerate() {
+                    if !on { continue; }
+                    let q = g.grid.voxel(i);
+                    let p = q.map(|v| (v << level) as u32);
+                    for (k,(a,d)) in [(2,-1),(1,1),(2,1),(0,-1),(0,1),(1,-1)].into_iter().enumerate() {
+                        let mut n = q;
+                        n[a] += d;
+                        if !g.grid.index(n).is_some_and(|j| g.drawn[j]) {
+                            expected.push(p[0] | p[1]<<6 | p[2]<<12 | (k as u32)<<18 |
+                                (level as u32)<<21 | u32::from(g.grid.colour[i])<<23);
+                        }
+                    }
+                }
+                let actual: Vec<_> = s.bake(b, level).into_iter().map(|p| p[0]).collect();
+                assert_eq!(actual, expected, "brick {b:?}, level {level}");
+            }
+        }
+    }
 
     #[test]
     fn two_owners_facing_one_air_cell_draw_only_the_plain_winner() {
