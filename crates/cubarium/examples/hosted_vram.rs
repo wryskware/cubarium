@@ -608,6 +608,7 @@ fn main() -> Result<()> {
     let orbit_arms = args.orbit_arms.iter().map(|a| orbit_arm(a, far_base)).collect::<Result<Vec<_>>>()?;
     if args.taa { live.host.free_enable_temporal(); }
     match args.sun.as_str() {
+        "app" if args.one_light_cameras.is_some() => live.host.set_sun_shadows(cubarium_voxel::registry::SunShadows::Traced),
         "app" => {}
         "terrain" => live.host.free_edit_look(|l| l.sun = cubarium_gpu::wgpu_backend::render_core::SunPath::HardwareTerrain),
         other => anyhow::bail!("--sun takes app or terrain, not {other}"),

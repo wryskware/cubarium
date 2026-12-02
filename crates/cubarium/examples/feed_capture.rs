@@ -19,7 +19,7 @@ use cubarium::sink::GpuTargetKind;
 use cubarium::sink::gpu::voxel::{VoxelGpuSink, VoxelGpuSinkOptions};
 use cubarium::voxel::{VoxelConfig, project::Projection};
 use cubarium_gpu::voxel::VoxelTexel;
-use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, CoreLook, RenderCore};
+use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, CoreLook, RenderCore, SunPath};
 use cubarium_voxel_sim::{Sim, SimConfig};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -466,7 +466,8 @@ fn main() -> Result<()> {
             };
             let view = camera.view(size, turn).view(size);
             let (gpu, renderer) = sink.renderer_parts();
-            let (rgba, _) = core.render(gpu, renderer, &view, CoreLook::app(), size)?;
+            let look = CoreLook { sun: SunPath::HardwarePlantMarch, ..CoreLook::app() };
+            let (rgba, _) = core.render(gpu, renderer, &view, look, size)?;
             cubarium_gpu::target::write_png(
                 &dir.join(format!("{frame:06}.png")),
                 size.0,
@@ -479,7 +480,7 @@ fn main() -> Result<()> {
         out.join("capture.json"),
         serde_json::to_vec_pretty(&json!({
             "tick":tick, "dimensions":dims, "cameras":selected, "frames":args.frames, "fps":args.fps,
-            "look":"CoreLook::app()", "ray_queries":sink.renderer_parts().0.ray_queries(),
+            "look":"traced app look", "ray_queries":sink.renderer_parts().0.ray_queries(),
             "staging":"fixed-world capture example; not the hosted asynchronous hand-over",
         }))?,
     )?;

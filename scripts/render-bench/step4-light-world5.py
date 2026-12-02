@@ -79,44 +79,45 @@ WIDTH, HEIGHT = os.environ.get("STEP4_LIGHT_SIZE", "3840x2160").split("x")
 # (a 5 s settle at 720p still marched, 2026-11-29); the terrain sun's passes then compile on
 # its first frame. The settles cover both; `reduce` refuses a sun arm that did not trace.
 DEFAULT_ARMS = ("lit", "no_shadow", "no_ao", "terrain_sun")
-DEFAULT_FLAGS = ("--fine",)
-TERRAIN_FLAGS = (*DEFAULT_FLAGS, "--sun", "terrain")
+DEFAULT_FLAGS = ("--fine", "--shadow", "traced")
+MAP_FLAGS = ("--fine", "--shadow", "map_all_cached_filtered")
+TERRAIN_FLAGS = ("--fine", "--sun", "terrain")
 PLANTS_1X = {"plants": ("supersample = 1",)}
 PLANT_BOX_LIGHT = "shade_cap_plants_under_px = 1000"
 TERRAIN_CAP = "shade_cap_under_px = 1000"
 RELAXED = {**PLANTS_1X, "light": (PLANT_BOX_LIGHT, TERRAIN_CAP)}
 ARMS = {
-    **{name: ({}, (*DEFAULT_FLAGS, "--shadow", name), 90)
+    **{name: ({}, ("--fine", "--shadow", name), 90)
        for base in ("map_plants", "map_all") for shape in ("", "_coarse")
        for size in ("", "_1024") for name in (base + shape + size,)},
-    **{name: ({}, (*DEFAULT_FLAGS, "--shadow", name), 90)
+    **{name: ({}, ("--fine", "--shadow", name), 90)
        for name in ("map_all_cached", "map_all_cached_ground", "map_all_cached_filtered")},
     "lit": ({}, DEFAULT_FLAGS, 60),
     # TAA-2: one sample a pixel with the temporal resolve (one scene draw). Its knobs change
     # no work, so one arm (and its cached-sun twin) times every setting.
-    **{f"taa{suffix}": (PLANTS_1X, (*DEFAULT_FLAGS, "--taa", *sun), settle)
-       for suffix, sun, settle in (("", (), 60), ("_map", ("--shadow", "map_all_cached_filtered"), 90))},
+    "taa": (PLANTS_1X, (*DEFAULT_FLAGS, "--taa"), 60),
+    "taa_map": (PLANTS_1X, (*MAP_FLAGS, "--taa"), 90),
     **{f"taa_{name}_map": ({**PLANTS_1X, "light": (f"taa_render_ratio = {ratio}",)},
-        (*DEFAULT_FLAGS, "--taa", "--shadow", "map_all_cached_filtered"), 90)
+        (*MAP_FLAGS, "--taa"), 90)
        for name, ratio in (("quality", 1.5), ("performance", 2.0))},
     # FAR-COVER-2: the far level of the plant cells on the quality arm, at handovers of 1.5, 2
     # and 3 render pixels of a voxel's edge. Unqualified arms use the indexed default.
     # Explicit indexed arms remain available for existing bench invocations.
     **{f"taa_quality_map{quads}{far}": ({**PLANTS_1X, "light": ("taa_render_ratio = 1.5",)},
-        (*DEFAULT_FLAGS, "--taa", "--shadow", "map_all_cached_filtered", *quad_flags, *far_flags), 90)
+        (*MAP_FLAGS, "--taa", *quad_flags, *far_flags), 90)
        for quads, quad_flags in (("", ()), ("_indexed", ("--indexed-plant-quads",)),
                                  ("_non_indexed", ("--non-indexed-plant-quads",)))
        for far, far_flags in (("", ()), ("_far1.5", ("--far-cover", "1.5")), ("_far2", ("--far-cover", "2")),
                               ("_far3", ("--far-cover", "3")))
        if quads or far},
     "one_sample": (PLANTS_1X, (*DEFAULT_FLAGS, "--one-sample"), 60),
-    "one_sample_map_indexed": (PLANTS_1X, (*DEFAULT_FLAGS, "--one-sample", "--shadow", "map_all_cached_filtered", "--indexed-plant-quads"), 90),
-    "one_sample_map_non_indexed": (PLANTS_1X, (*DEFAULT_FLAGS, "--one-sample", "--shadow", "map_all_cached_filtered", "--non-indexed-plant-quads"), 90),
-    "one_sample_map": (PLANTS_1X, (*DEFAULT_FLAGS, "--one-sample", "--shadow", "map_all_cached_filtered"), 90),
+    "one_sample_map_indexed": (PLANTS_1X, (*MAP_FLAGS, "--one-sample", "--indexed-plant-quads"), 90),
+    "one_sample_map_non_indexed": (PLANTS_1X, (*MAP_FLAGS, "--one-sample", "--non-indexed-plant-quads"), 90),
+    "one_sample_map": (PLANTS_1X, (*MAP_FLAGS, "--one-sample"), 90),
     # IMAGE-AA: a single-frame filter over the displayed picture (`light.image_aa`), on one
     # sample with the cached sun, and after native TAA-2.
     **{f"{base}_{name}_map": ({**PLANTS_1X, "light": (f"image_aa = {mode}",)},
-        (*DEFAULT_FLAGS, flag, "--shadow", "map_all_cached_filtered"), 90)
+        (*MAP_FLAGS, flag), 90)
        for base, flag in (("one_sample", "--one-sample"), ("taa", "--taa"))
        for name, mode in (("fxaa", 1), ("smaa", 2), ("smaa_surface", 3))},
     "no_shadow": ({"light": ("shadows = false",)}, DEFAULT_FLAGS, 60),
@@ -125,7 +126,7 @@ ARMS = {
     "plants_1x": (PLANTS_1X, DEFAULT_FLAGS, 60),
     "plant_box_light": ({"light": (PLANT_BOX_LIGHT,)}, DEFAULT_FLAGS, 60),
     "terrain_cap": ({"light": (TERRAIN_CAP,)}, DEFAULT_FLAGS, 60),
-    "no_fine": ({}, (), 60),
+    "no_fine": ({}, ("--shadow", "traced"), 60),
     "relaxed": (RELAXED, DEFAULT_FLAGS, 60),
     "relaxed_no_plant_shade": (RELAXED, TERRAIN_FLAGS, 90),
     # ONE-LIGHT: `lit` is the new default (one light under a pixel); `exact_rule` restores the

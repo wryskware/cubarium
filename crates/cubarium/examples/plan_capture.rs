@@ -6,7 +6,7 @@ use anyhow::{Context, Result, ensure};
 use clap::{Parser, ValueEnum};
 use cubarium::sink::gpu::voxel::{VoxelGpuSink, VoxelGpuSinkOptions, hosted::free_cam};
 use cubarium::voxel::{VoxelConfig, project::Projection};
-use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, CoreLook, CoreTimes, plan::{PlanLook, PlanTreatment}};
+use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, CoreLook, CoreTimes, SunPath, plan::{PlanLook, PlanTreatment}};
 use cubarium_voxel::{CellEdit, World};
 use cubarium_voxel_fauna::Founder;
 use cubarium_voxel_sim::{Sim, SimConfig, colony, edit::At};
@@ -32,7 +32,7 @@ impl Mode {
         match self { Self::Normal => "normal", Self::A => "a", Self::B => "b", Self::C => "c" }
     }
     fn look(self, cfg: &VoxelConfig) -> Result<CoreLook> {
-        let mut look = free_cam::app_look();
+        let mut look = CoreLook { sun: SunPath::March, ..free_cam::app_look() };
         cfg.water.apply(&mut look)?;
         let treatment = match self {
             Self::Normal => return Ok(look),

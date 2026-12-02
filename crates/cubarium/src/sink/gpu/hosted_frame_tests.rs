@@ -365,18 +365,26 @@ fn test_host_the_shared_device_goes_with_the_last_test_host() {
 /// A hosted renderer on a small lit presentation config of its own, that lets the shared
 /// device go when dropped ([`TestHost`]).
 pub(super) fn host(name: &str) -> TestHost {
-    TestHost::from(bare_host(name))
+    host_configured(name, "")
+}
+
+fn host_configured(name: &str, light_fields: &str) -> TestHost {
+    TestHost::from(make_host(name, light_fields))
 }
 
 /// [`host`] without the device's release, for a test that looks at what a renderer's drop
 /// leaves before it lets the device go itself.
 pub(super) fn bare_host(name: &str) -> Hosted {
+    make_host(name, "")
+}
+
+fn make_host(name: &str, light_fields: &str) -> Hosted {
     let dir = std::env::temp_dir().join(format!("cubarium-frame-tests-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let config = dir.join("still.toml");
     std::fs::write(
         &config,
-        "tilt_degrees = 30.0\npx_per_voxel = 4\nlighting = \"lit\"\ntextures = false\nvine_tiles = false\n\n[light]\nsky_fade_s = 0.0\nvolumetric = false\n",
+        format!("tilt_degrees = 30.0\npx_per_voxel = 4\nlighting = \"lit\"\ntextures = false\nvine_tiles = false\n\n[light]\nsky_fade_s = 0.0\nvolumetric = false\n{light_fields}"),
     )
     .unwrap();
     let root = crate::manifest_dir().join("../..");

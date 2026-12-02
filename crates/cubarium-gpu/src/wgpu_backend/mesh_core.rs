@@ -743,8 +743,6 @@ pub struct MeshCore {
     /// SKY-CUT: the slicer's sky fan, kept current here when drawn on its own (the core
     /// keeps it current when this draws into the core's targets).
     sky_cut: SkyCut,
-    resolve: wgpu::RenderPipeline,
-    resolve_layout: wgpu::BindGroupLayout,
     targets: Option<Targets>,
     cap: Option<Cap>,
     /// RB-UNTANGLE-4: the next version's classes and meshes, staged ([`Pending`]).
@@ -1330,6 +1328,8 @@ pub struct MeshPipelines {
     extra_layouts: [wgpu::BindGroupLayout; 2],
     motion_layout: wgpu::BindGroupLayout,
     motion: wgpu::ComputePipeline,
+    resolve: wgpu::RenderPipeline,
+    resolve_layout: wgpu::BindGroupLayout,
     rasters: HashMap<(u32, bool, bool), wgpu::RenderPipeline>,
     glyph_rasters: HashMap<(u32, bool, bool), wgpu::RenderPipeline>,
     shades: HashMap<(bool, bool, usize), wgpu::ComputePipeline>,
@@ -1467,6 +1467,49 @@ impl MeshPipelines {
                 cache: gpu.disk_pipeline_cache(),
             }))
         })?;
+        let resolve_layout = layout(gpu, "mesh resolve", &[entry(
+            0,
+            texture(wgpu::TextureSampleType::Float { filterable: false }, false, wgpu::TextureViewDimension::D2),
+            St::FRAGMENT,
+        )]);
+        let post = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("mesh resolve"),
+            source: wgpu::ShaderSource::Wgsl(POST.into()),
+        });
+        let vertex = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("fullscreen"),
+            source: wgpu::ShaderSource::Wgsl(super::shader::Shader::Fullscreen.runtime_source().into()),
+        });
+        let resolve_pl = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("mesh resolve"),
+            bind_group_layouts: &[Some(&resolve_layout)],
+            immediate_size: 0,
+        });
+        let resolve = crate::pipeline_cache::render_pipeline(&gpu.device, &wgpu::RenderPipelineDescriptor {
+            label: Some("mesh resolve"),
+            layout: Some(&resolve_pl),
+            vertex: wgpu::VertexState {
+                module: &vertex,
+                entry_point: Some("main"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &post,
+                entry_point: Some("resolve"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: F::Rgba8UnormSrgb,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
         let water = water::WaterPipelines::new(gpu, &raster_cam_layout, &lap_layout, &ms_source)?;
         let mut pipes = Self {
             world_layout: world_layout.clone(),
@@ -1486,6 +1529,8 @@ impl MeshPipelines {
             extra_layouts,
             motion_layout,
             motion,
+            resolve,
+            resolve_layout,
             rasters: HashMap::new(),
             glyph_rasters: HashMap::new(),
             shades: HashMap::new(),
@@ -1868,8 +1913,6 @@ impl MeshCore {
     ) -> Result<Self> {
         let p = renderer.params();
         let world = [p.width, p.height, p.depth];
-        use wgpu::ShaderStages as St;
-        use wgpu::TextureFormat as F;
         let (raster_cam, raster_group, laps_group, glyph_group, quad_index) = pipes.draw_buffers(gpu);
         let cam_buffer = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("mesh shade camera"),
@@ -1882,49 +1925,6 @@ impl MeshCore {
         let extra = super::render_core::fine_sun::placeholder(gpu);
         let cam_group = Self::cam_group_of(gpu, &pipes.cam_layout, &cam_buffer, &bricks, &cells, &extra);
 
-        let resolve_layout = layout(gpu, "mesh resolve", &[entry(
-            0,
-            texture(wgpu::TextureSampleType::Float { filterable: false }, false, wgpu::TextureViewDimension::D2),
-            St::FRAGMENT,
-        )]);
-        let post = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("mesh resolve"),
-            source: wgpu::ShaderSource::Wgsl(POST.into()),
-        });
-        let vertex = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("fullscreen"),
-            source: wgpu::ShaderSource::Wgsl(super::shader::Shader::Fullscreen.runtime_source().into()),
-        });
-        let resolve_pl = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("mesh resolve"),
-            bind_group_layouts: &[Some(&resolve_layout)],
-            immediate_size: 0,
-        });
-        let resolve = crate::pipeline_cache::render_pipeline(&gpu.device, &wgpu::RenderPipelineDescriptor {
-            label: Some("mesh resolve"),
-            layout: Some(&resolve_pl),
-            vertex: wgpu::VertexState {
-                module: &vertex,
-                entry_point: Some("main"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &post,
-                entry_point: Some("resolve"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: F::Rgba8UnormSrgb,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
-        });
         let indirect_cap = 4096;
         let indirect = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("mesh draws"),
@@ -1970,8 +1970,6 @@ impl MeshCore {
             sky_cut_gen,
             extra,
             sky_cut: sky_cut.clone(),
-            resolve,
-            resolve_layout,
             targets: None,
             cap: None,
             pending: None,
@@ -2955,7 +2953,7 @@ impl MeshCore {
         extra.extend(jobs.bindings());
         let extra_group = group(gpu, "mesh extra", &self.pipes.extra_layouts[usize::from(samples > 1)], &extra);
         let motion_group = group(gpu, "mesh motion", &self.pipes.motion_layout, &[(3, tv(&motion)), (9, tv(&depth_out))]);
-        let resolve_group = group(gpu, "mesh resolve", &self.resolve_layout, &[(0, tv(&final_))]);
+        let resolve_group = group(gpu, "mesh resolve", &self.pipes.resolve_layout, &[(0, tv(&final_))]);
         self.targets = Some(Targets {
             size,
             samples,
@@ -3404,7 +3402,7 @@ impl MeshCore {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&self.resolve);
+            pass.set_pipeline(&self.pipes.resolve);
             pass.set_bind_group(0, &t.resolve_group, &[]);
             pass.draw(0..3, 0..1);
         }

@@ -430,7 +430,7 @@ impl MeshPipelines {
     }
 
     /// Warm the water pipelines the app draws with (the mesh at `samples`, and the ray primary
-    /// at 4), the two shades each on a thread of their own beside the build.
+    /// at 4), including screen water. The regular shade and extra compile beside the build.
     pub(crate) fn warm_water(&mut self, gpu: &Gpu, samples: u32) -> Result<()> {
         let ms = samples > 1;
         let (shade, extra, build) = std::thread::scope(|s| {
@@ -454,6 +454,7 @@ impl MeshPipelines {
         self.water.shades[usize::from(ms)] = Some(shade?);
         self.water.extras[usize::from(ms)] = Some(extra?);
         self.water.build = Some(build);
+        self.water.screens[usize::from(ms)] = Some(gpu.validated("water screen", || Ok(self.make_water_screen(gpu, ms)))?);
         for (n, ray) in [(samples, false), (4, true)] {
             let r = gpu.validated("water raster", || Ok(self.make_water_raster(gpu, n, ray)))?;
             self.water.rasters.insert((n, ray), r);

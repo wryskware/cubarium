@@ -632,7 +632,7 @@ fn build_core_only(gpu: &Gpu, layout: &wgpu::BindGroupLayout, params: &VoxelPara
     let mut unwound = Unwound(Some(key.clone()));
     let at = Instant::now();
     CORE_BUILDS.fetch_add(1, Ordering::SeqCst);
-    let made = CorePipelines::build(gpu, layout, params);
+    let made = CorePipelines::build_base(gpu, layout, params);
     let ms = at.elapsed().as_secs_f64() * 1e3;
     unwound.0 = None;
     let mut store = CORE.lock().unwrap_or_else(|e| e.into_inner());
@@ -650,6 +650,7 @@ fn build_core_only(gpu: &Gpu, layout: &wgpu::BindGroupLayout, params: &VoxelPara
         }
     };
     drop(store);
+    if let Some(p) = &made { p.warm_map(gpu); }
     save_now(gpu, "the render core's build");
     made
 }
@@ -664,7 +665,8 @@ use cubarium_gpu::wgpu_backend::mesh_core::{MeshPipelines, rtx::{RtxMode, RtxPip
 /// look traced nothing.
 #[cfg(feature = "rtx")]
 pub(crate) fn app_sun_mode() -> Option<RtxMode> {
-    super::hosted::free_cam::app_look().hardware_sun_mode()
+    use cubarium_gpu::wgpu_backend::render_core::{CoreLook, SunPath};
+    CoreLook { sun: SunPath::HardwarePlantMarch, ..CoreLook::app() }.hardware_sun_mode()
 }
 
 /// What one hardware sun build is for: the device, the mesh pipelines, the mode.

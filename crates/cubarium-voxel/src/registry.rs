@@ -1553,6 +1553,32 @@ pub fn torus_zoom() -> &'static Registry {
     ], Vec::new(), Vec::new()))
 }
 
+/// The viewer's direct-sun setting, independent of world state.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SunShadows {
+    #[default]
+    Map,
+    Traced,
+}
+
+impl SunShadows {
+    pub fn name(self) -> &'static str {
+        match self { Self::Map => "map", Self::Traced => "traced" }
+    }
+}
+
+impl std::str::FromStr for SunShadows {
+    type Err = String;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "map" => Ok(Self::Map),
+            "traced" => Ok(Self::Traced),
+            _ => Err(format!("sun shadows must be map or traced, got {value:?}")),
+        }
+    }
+}
+
 /// Free-camera shading controls stored under `[light]` in the desktop config.
 ///
 /// The one-light budget uses the actual target pixel. Other budgets and the plant cap
@@ -1573,6 +1599,7 @@ pub struct ShadeCapConfig {
     pub shade_cap_plants_under_px: f32,
     /// Share a top-centre direct-sun sample across each posed animal body cube.
     pub figure_sun_per_cube: bool,
+    pub sun_shadows: SunShadows,
     pub shadow_growth_steps: u32,
     pub shadow_index_pages_per_frame: u32,
     pub shadow_tile_texels: u32,
@@ -1620,6 +1647,7 @@ impl Default for ShadeCapConfig {
             one_light_anchor: OneLightAnchor::Face,
             shade_cap_plants_under_px: 0.0,
             figure_sun_per_cube: false,
+            sun_shadows: SunShadows::default(),
             shadow_growth_steps: 4,
             shadow_index_pages_per_frame: 512,
             shadow_tile_texels: 128,
@@ -1658,6 +1686,8 @@ pub fn shade_cap() -> &'static Registry {
             "terrain cap threshold (0 off): one light uses target pixels up to 1 px; other budgets scale this from 1080p"),
         Row::new("light.shade_cap_plants_under_px", "1080p px", Range::nonneg(),
             "free camera: plant face-texel span at 1080p under which a plant cell shades as one box (scaled by render height / 1080; 0 off)"),
+        Row::new("light.sun_shadows", "mode (map, traced)", Range::any(),
+            "direct sun: filtered cached shadow map or traced shadows (software march without ray queries)"),
         Row::new("light.shadow_growth_steps", "steps", Range::nonneg(),
             "samples of a cell grow interval for cached fractional coverage (minimum one)"),
         Row::new("light.shadow_index_pages_per_frame", "pages", Range::nonneg(),
@@ -1764,6 +1794,7 @@ mod shade_cap_tests {
             one_light_full_px: 0.75,
             one_light_anchor: OneLightAnchor::Texel,
             figure_sun_per_cube: true,
+            sun_shadows: SunShadows::Traced,
             shadow_growth_steps: 7,
             shadow_index_pages_per_frame: 72,
             shadow_tile_texels: 64,
@@ -1781,10 +1812,14 @@ mod shade_cap_tests {
         let table = shade_cap();
         table.check(&copy).unwrap();
         let dump = table.dump(&copy).unwrap();
-        assert_eq!(dump.len(), 13 + 11 + 1);
+        assert_eq!(dump.len(), 14 + 11 + 1);
         assert!(dump.iter().any(|d| d.path == "light.shadow_hold_tiles" && d.value == "false"));
+        assert!(dump.iter().any(|d| d.path == "light.sun_shadows" && d.value == "\"traced\""));
         let defaults: ShadeCapConfig = from_value(to_value(&toml::Table::new()).unwrap()).unwrap();
+        table.check(&defaults).unwrap();
         assert!(defaults.shadow_hold_tiles);
+        assert_eq!(defaults.sun_shadows, SunShadows::Map);
+        assert!(toml::from_str::<ShadeCapConfig>("sun_shadows = \"other\"").is_err());
         for (key,value) in [("shadow_growth_steps","7"),("shadow_index_pages_per_frame","72"),
             ("shadow_tile_texels","64"),("shadow_tiles_per_frame","5"),("shadow_drift_texels","2.5"),
             ("shadow_ground_mask","4")] {

@@ -316,7 +316,7 @@ fn stage<T: SinkTarget>(sink: &mut VoxelGpuSink<T>, f: &Fixture, animals: &[Anim
 fn frame<T: SinkTarget>(
     sink: &mut VoxelGpuSink<T>, f: &Fixture, ticks: &[Vec<Animal>], last: &mut Option<usize>, film0: Instant, t: f64, view: &CoreView, size: (u32, u32),
 ) -> Result<free_cam::FreeFrame> {
-    frame_with_look(sink, f, ticks, last, film0, t, view, size, free_cam::app_look())
+    frame_with_look(sink, f, ticks, last, film0, t, view, size, free_cam::traced_look())
 }
 
 fn frame_with_look<T: SinkTarget>(
@@ -959,7 +959,7 @@ fn poses_stills(cfg: &VoxelConfig, run: &mut Run, models: Option<&Path>) -> Resu
             // The figure track presents one staged interval behind the frame clock.
             tick += step;
             sink.set_clock(tick, 0.0);
-            let frame = sink.free_frame(&view, free_cam::app_look(), size, true)?;
+            let frame = sink.free_frame(&view, free_cam::traced_look(), size, true)?;
             cubarium_gpu::target::write_png(&run.out.join(format!("{age}-{pose}.png")), size.0, size.1, &frame.rgba)?;
         }
     }
@@ -1068,7 +1068,7 @@ fn temporal_walk(cfg: &VoxelConfig, run: &mut Run, n: usize, resolve: &str, rain
     stage(&mut sink,&f,&ticks[0],1000)?;
     warm(&mut sink,&f,&ticks,run)?;
     sink.set_fine_enabled(true);
-    let mut look = free_cam::app_look();
+    let mut look = free_cam::traced_look();
     match resolve {
         "on" => cfg.light.apply_temporal(&mut look),
         "one" => {

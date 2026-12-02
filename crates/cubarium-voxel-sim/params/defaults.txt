@@ -7543,6 +7543,7 @@ light.shadow_hold_tiles	true
 light.shadow_index_pages_per_frame	512
 light.shadow_tile_texels	128
 light.shadow_tiles_per_frame	8
+light.sun_shadows	"map"
 light.taa_change	0.03
 light.taa_cut_angle	20.0
 light.taa_cut_distance	16.0
