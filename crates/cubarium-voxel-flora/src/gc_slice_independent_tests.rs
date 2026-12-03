@@ -291,7 +291,7 @@ fn drought_death_evicts_the_roots_of_the_stock_that_died() {
 }
 
 #[test]
-fn switch_off_preserves_the_existing_field_step_schedule() {
+fn switch_off_steps_each_residual_cell_on_its_slice_for_its_own_time() {
     let mut world = soil(&[]);
     let mut flora = Flora::new(config(2, CLOCK));
     for site in [EARLY, LATE] {
@@ -300,13 +300,18 @@ fn switch_off_preserves_the_existing_field_step_schedule() {
     }
     let off = FloraConfig { groundcover_field: false, ..flora.config.clone() };
     flora.replace_config(off).expect("fixture: valid switch-off");
-    // The unchanged switch-off contract covers a live world with residual field
-    // cells. The old whole-field phases ran at t=3 for three ticks, then t=7 for
-    // seven ticks. A factor of ten ticks applies to both stocks by t=7.
+    // Parent's ruling (GC-SLICE-FIX): residual field cells of a switched-off world step
+    // on their own column's slice, each for the real time since it last stepped (the
+    // old whole-field phases charged both cells ten ticks by t=7). The second band
+    // steps at t=3 for three ticks and at t=10 for seven; the first at t=7 for seven.
+    let decayed = |ticks: f64| 0.5 * 2.0_f64.powf(-ticks / 8.0);
     advance(&mut flora, &mut world, 7);
-    let want = 0.5 * 2.0_f64.powf(-10.0 / 8.0);
-    for site in [EARLY, LATE] {
-        near(turf(&flora, site).defence, want, 32.0 * f64::EPSILON, &format!("switch off at {site:?}"));
+    for (site, ticks) in [(EARLY, 7.0), (LATE, 3.0)] {
+        near(turf(&flora, site).defence, decayed(ticks), 32.0 * f64::EPSILON, &format!("switch off at {site:?}, t=7"));
+    }
+    advance(&mut flora, &mut world, 10);
+    for (site, ticks) in [(EARLY, 7.0), (LATE, 10.0)] {
+        near(turf(&flora, site).defence, decayed(ticks), 32.0 * f64::EPSILON, &format!("switch off at {site:?}, t=10"));
     }
 }
 
