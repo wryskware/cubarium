@@ -216,6 +216,10 @@ pub struct CoreLook {
     pub camera_epoch: u64,
     /// A dirty cached plant tile keeps its last depths until it is repainted.
     pub shadow_hold_tiles: bool,
+    /// SUNMAP-STALE: a replacement sun projection swaps in once every visible tile has been
+    /// painted for it, its later caster edits carried on as the shown map's are. False waits
+    /// until it owes nothing, which plants growing in view can postpone for good.
+    pub shadow_swap_painted: bool,
     /// How the body-cube raster samples direct sun. Fine models have their own raster.
     pub figure_sun: FigureSun,
 }
@@ -369,6 +373,7 @@ impl CoreLook {
             image_aa: image_aa::ImageAa::Off,
             camera_epoch: 0,
             shadow_hold_tiles: true,
+            shadow_swap_painted: false,
             figure_sun: FigureSun::March,
         }
     }
@@ -440,6 +445,15 @@ pub struct MeshInstalled {
     pub staging: bool,
     /// The pool had no room for a group even grown: it was not written; whole meshes owed.
     pub no_room: bool,
+}
+
+/// Reprojection events for one recorded frame. Edits to the current projection are separate work.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ShadowRebuild {
+    pub started: bool,
+    /// A replacement projection was being built, including its first and swapping frames.
+    pub in_progress: bool,
+    pub swapped: bool,
 }
 
 /// GPU time of each pass, ms, and how many pixels the refine pass traced.
@@ -893,6 +907,7 @@ pub struct RenderCore {
     /// MODELS-SHADOW: the fine models' sun map and the hidden cells ([`fine_sun`]).
     fine_sun: fine_sun::FineSun,
     shadow_cache: Option<life::shadow_tiles::Cache>,
+    shadow_rebuild: ShadowRebuild,
     map_pipelines: SharedMapPipelines,
     map_failed: bool,
     raster_cull: Option<life::raster_sun::PlantCull>,
@@ -1806,6 +1821,7 @@ impl RenderCore {
             sky_cut,
             fine_sun,
             shadow_cache: None,
+            shadow_rebuild: ShadowRebuild::default(),
             map_pipelines: pipes.map_pipelines.clone(),
             map_failed: false,
             raster_cull: None,
@@ -2795,6 +2811,8 @@ impl RenderCore {
     /// A still camera continues rendering until its receiver tiles are complete.
     pub fn shadow_work_pending(&self) -> bool { self.shadow_cache.as_ref().is_some_and(|c| c.pending) }
 
+    pub fn shadow_rebuild(&self) -> ShadowRebuild { self.shadow_rebuild }
+
     pub fn sync_shadow_feed(&mut self, feed: &super::life_feed::LifeFeed, look: CoreLook) {
         // FAR-COVER-2: the far level keeps up with the feed once a look has asked for it.
         self.life.sync_far_cover(feed, look.far_cover.is_some());
@@ -3276,16 +3294,22 @@ impl RenderCore {
         // anything is shaded with the sun ([`fine_sun`]).
         let mut raster = life::raster_sun::Frame::new(look.sun, self.world_size, self.wrap_z, renderer.world_sun());
         let mut cached = None;
+        self.shadow_rebuild = ShadowRebuild::default();
         if matches!(look.sun, SunPath::Cached { .. }) && let Some(r) = &raster && r.window.is_some() {
             let pipes = self.map_pipelines.get().unwrap().as_ref().unwrap();
             let updated = self.shadow_cache.get_or_insert_with(Default::default)
                 .update(gpu,encoder,renderer,world,&self.life,view,&pipes.tiles,r,look,top);
             match updated {
                 Ok((active, map, counts)) => {
+                    self.shadow_rebuild = counts.rebuild;
                     if std::env::var_os("CUBARIUM_SHADOW_COUNTS").is_some() {
                         eprintln!("shadow_tiles tiles={} candidates={} caster_triangles={} clears={} copies_bytes={} swap={} indexed_pages={}", counts.tiles,
                             counts.blocks*32, counts.blocks as u64 * 32 * u64::from(life::shadow_tiles::TRIANGLES_PER_CELL), counts.clears,
-                            u64::from(r.side).pow(2)*4,u8::from(counts.swapped),counts.indexed);
+                            u64::from(r.side).pow(2)*4,u8::from(counts.rebuild.swapped),counts.indexed);
+                        eprintln!("shadow_rebuild in_progress={} started={} visible={} front_owed={} front_edits={} back_owed={} back_edits={} back_indexed={} drift={:.2} shown_a={:.5} shown_b={:.5} sun_a={:.5} sun_b={:.5} kx={:.4} kz={:.4}",
+                            u8::from(counts.rebuild.in_progress), u8::from(counts.rebuild.started), counts.visible, counts.front_owed, counts.front_edits,
+                            counts.back_owed, counts.back_edits, u8::from(counts.back_indexed), counts.drift,
+                            counts.shown_slopes[0], counts.shown_slopes[1], counts.sun_slopes[0], counts.sun_slopes[1], counts.texels_per_voxel[0], counts.texels_per_voxel[1]);
                     }
                     raster = Some(active);
                     cached = Some(map);

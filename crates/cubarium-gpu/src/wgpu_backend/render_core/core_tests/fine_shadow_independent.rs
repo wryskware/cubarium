@@ -1091,12 +1091,19 @@ fn cached_map_tracks_a_seam_caster_and_replacement_feed() {
         set_sun(&mut rig,tiny);
         shoot(&rig,&mut core,&raw,&view,look);
         assert_eq!(original,core.shadow_cache.as_ref().unwrap().plant_depth().1);
+        assert_eq!(core.shadow_rebuild(), Default::default());
         set_sun(&mut rig,[-sun[0],sun[1],sun[2]]);
         let rolling = CoreLook { shadow_tiles_per_frame: 8, ..look };
-        for _ in 0..=256 {
+        let mut swaps = 0;
+        for frame in 0..=256 {
             shoot(&rig,&mut core,&raw,&view,rolling);
+            let rebuild = core.shadow_rebuild();
+            assert_eq!(rebuild.started, frame == 0);
+            assert!(!(rebuild.started || rebuild.swapped) || rebuild.in_progress);
+            swaps += u32::from(rebuild.swapped);
             if !core.shadow_work_pending() { break; }
         }
+        assert_eq!(swaps, 1);
         let (map,slope) = core.shadow_cache.as_ref().unwrap().plant_depth();
         assert!(slope < 0. && !core.shadow_work_pending());
         let swapped = read_raw(&rig.gpu,map,2);
@@ -1166,3 +1173,6 @@ fn cached_growth_and_horizon_choices_on_a_frozen_receiver() {
 
 #[path = "shadow_map_audit.rs"]
 mod shadow_map_audit;
+
+#[path = "shadow_swap_painted.rs"]
+mod shadow_swap_painted;

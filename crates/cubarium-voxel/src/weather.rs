@@ -2024,6 +2024,23 @@ impl World {
         }
     }
 
+    /// Set the length of a cyclic day at the current tick, before a loaded world runs.
+    /// With no explicit phase, keep the sun where it was saved.
+    pub fn set_loaded_cycle(&mut self, seconds: f64, phase: Option<f64>) -> anyhow::Result<()> {
+        anyhow::ensure!(self.config.day.mode == DayMode::Cycle, "day length override requires a cyclic day clock");
+        let minutes = seconds / 60.0;
+        let length = minutes * 60.0;
+        let phase = phase.unwrap_or_else(|| self.day_phase());
+        anyhow::ensure!(length.is_finite() && length > DT, "day length must be finite and greater than one simulation tick ({DT} s)");
+        anyhow::ensure!((0.0..1.0).contains(&phase), "solar phase must be in [0, 1)");
+        let age = (self.tick as f64 * DT / length).rem_euclid(1.0);
+        self.config.day.length_min = minutes;
+        self.config.day.start_hour = ((phase - age).rem_euclid(1.0) * 24.0).rem_euclid(24.0);
+        let (rise, set) = self.config.day.cycle_rise_set();
+        self.weather.sun = Sun::at(&self.config.day, phase, rise, set);
+        Ok(())
+    }
+
     /// Use `unix_s` as the wall clock for a `local` day clock instead of the machine's
     /// (`None` to go back to it). Not saved.
     pub fn set_wall_clock(&mut self, unix_s: Option<f64>) {

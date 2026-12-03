@@ -186,7 +186,7 @@ pub struct VoxelRenderer {
     projection_height: u32,
     highlight: Option<Highlight>,
     last_done: Option<usize>,
-    world_suns: [[f32; 3]; STAGING_RING],
+    world_suns: [([f32; 3], Option<f32>); STAGING_RING],
     uploads: UploadRing,
     uniforms: wgpu::Buffer,
     uniform_stride: u64,
@@ -1367,7 +1367,7 @@ impl VoxelRenderer {
             projection_height: p.raster_h,
             highlight: None,
             last_done: None,
-            world_suns: [[0.; 3]; STAGING_RING],
+            world_suns: [([0.; 3], None); STAGING_RING],
             figure_frame: Default::default(),
             figures_version: 0,
             figures_dropped: 0,
@@ -1526,7 +1526,11 @@ impl VoxelRenderer {
     }
     /// Direction in the uniform bound by world_inputs, including between frame retirements.
     pub(crate) fn world_sun(&self) -> [f32; 3] {
-        self.last_done.map_or([0.;3], |slot| self.world_suns[slot])
+        self.last_done.map_or([0.;3], |slot| self.world_suns[slot].0)
+    }
+    /// Solar phase of the same world uniform the core uses to project shadows.
+    pub fn world_solar_phase(&self) -> Option<f32> {
+        self.last_done.and_then(|slot| self.world_suns[slot].1)
     }
     /// Has a frozen-day capture reached the sun uniform that the render core will read?
     pub fn capture_sun_is_bound(&self) -> bool {
@@ -2374,7 +2378,9 @@ impl VoxelRenderer {
         if let Some(t) = &timing {
             t.stamp(encoder, 1);
         }
-        self.world_suns[frame.slot] = [block.sun[0], block.sun[1], block.sun[2]];
+        let phase = self.capture_day.map(|day| day[0])
+            .or_else(|| self.weather_ease.current().map(|weather| weather.day_phase));
+        self.world_suns[frame.slot] = ([block.sun[0], block.sun[1], block.sun[2]], phase);
         writer.bytes(
             encoder,
             &self.uniforms,

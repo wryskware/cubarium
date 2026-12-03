@@ -223,10 +223,12 @@ struct Candidates {
     params: Option<SimParams>,
 }
 
+type LoadWorldEdit = Box<dyn FnOnce(&mut World) -> anyhow::Result<()> + Send>;
+
 enum ToSim {
     Install(Box<Prepared>, Option<PathBuf>),
     InstallEditor(Box<EditorInstall>),
-    Load(PathBuf, Option<PathBuf>, Option<Sender<Result<(), String>>>),
+    Load(PathBuf, Option<PathBuf>, Option<Sender<Result<(), String>>>, Option<LoadWorldEdit>),
     Line(String),
     Save(PathBuf, Option<Sender<Result<SaveMeta, String>>>),
     Snapshot(PathBuf, Option<Sender<Result<SaveMeta, String>>>),
@@ -1112,16 +1114,27 @@ impl Session {
         self.drop_tickets(Lost::Replaced);
         self.shared.load.queue();
         self.shared.loading.store(true, Ordering::SeqCst);
-        self.send(ToSim::Load(dir.to_path_buf(), Some(home.to_path_buf()), None));
+        self.send(ToSim::Load(dir.to_path_buf(), Some(home.to_path_buf()), None, None));
     }
 
     /// [`Session::load`], waiting up to `timeout` for the outcome.
     pub fn load_blocking(&self, dir: &Path, timeout: Duration) -> Result<(), String> {
+        self.load_blocking_inner(dir, timeout, None)
+    }
+
+    /// Load a save and edit its world before it is installed or advances a tick.
+    pub fn load_blocking_edited(
+        &self, dir: &Path, timeout: Duration, edit: impl FnOnce(&mut World) -> anyhow::Result<()> + Send + 'static,
+    ) -> Result<(), String> {
+        self.load_blocking_inner(dir, timeout, Some(Box::new(edit)))
+    }
+
+    fn load_blocking_inner(&self, dir: &Path, timeout: Duration, edit: Option<LoadWorldEdit>) -> Result<(), String> {
         let (tx, rx) = mpsc::channel();
         self.drop_tickets(Lost::Replaced);
         self.shared.load.queue();
         self.shared.loading.store(true, Ordering::SeqCst);
-        self.send(ToSim::Load(dir.to_path_buf(), Some(dir.to_path_buf()), Some(tx)));
+        self.send(ToSim::Load(dir.to_path_buf(), Some(dir.to_path_buf()), Some(tx), edit));
         rx.recv_timeout(timeout).map_err(|_| "the load did not finish in time".to_string())?
     }
 
@@ -1705,7 +1718,14 @@ pub fn prepare_loaded(exec: &SimParams, dir: &Path) -> Result<Prepared, String> 
 /// [`prepare_loaded`], telling `meter` how far it has got ([`store::load_save_metered`], then
 /// [`RebuildStep::LivingWorld`]).
 pub fn prepare_loaded_metered(exec: &SimParams, dir: &Path, meter: &LoadMeter) -> Result<Prepared, String> {
-    let loaded = store::load_save_metered(dir, meter).map_err(|e| e.to_string())?;
+    prepare_loaded_edited(exec, dir, meter, None)
+}
+
+fn prepare_loaded_edited(exec: &SimParams, dir: &Path, meter: &LoadMeter, edit: Option<LoadWorldEdit>) -> Result<Prepared, String> {
+    let mut loaded = store::load_save_metered(dir, meter).map_err(|e| e.to_string())?;
+    if let Some(edit) = edit {
+        edit(&mut loaded.world).map_err(|e| format!("{e:#}"))?;
+    }
     meter.rebuild(RebuildStep::LivingWorld);
     let p = exec.resolve_sets(&[]).map_err(|e| format!("{e:#}"))?;
     let recipes = founder_recipes(&[], &[]).map_err(|e| format!("{e:#}"))?;
@@ -2214,11 +2234,11 @@ impl Loop {
             ToSim::Shutdown => return false,
             ToSim::Install(p, home) => self.install_at(*p, 0, home),
             ToSim::InstallEditor(install) => self.install_editor(*install),
-            ToSim::Load(dir, home, reply) => {
+            ToSim::Load(dir, home, reply, edit) => {
                 // A grown-world cache is never a home: an autosave never writes into it.
                 let home = home.filter(|h| !store::loads_as_grown(h));
                 self.shared.load.begin(store::read_meta(&dir).ok().map(|m| m.size));
-                let made = prepare_loaded_metered(&self.options.exec, &dir, &self.shared.load);
+                let made = prepare_loaded_edited(&self.options.exec, &dir, &self.shared.load, edit);
                 self.shared.loading.store(false, Ordering::SeqCst);
                 let result = match made {
                     Ok(p) => {
