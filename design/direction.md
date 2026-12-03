@@ -826,6 +826,9 @@ ambient piece stays a mode.
     the right way to do it. and also its actually like a hybrid of both really." So: individuals stay for
     now; if this is ever built, the leaning is pods that form only when a population is large, stay
     fluid, lose members one at a time like individuals, and thin the drawn swarm when zoomed out.
+  - No coarser simulation off camera (2026-12-02, asked whether animals far from the camera and the colony
+    may be stepped coarsely on large worlds): "yah no, coarser sim off camera is not what this sim is
+    about". The 2026-10-18 call stands: the camera decides drawing only.
 - **Colonist party mode** (2026-10-26, "for much later"): "one of them can DJ and they have a party with a
   bunch of cool LED lights (we do the lighting to animate it too) and music and dancing, and like even the
   animals can get involved if theyre on friendly terms with the colonists. like loftstriders wander over and
