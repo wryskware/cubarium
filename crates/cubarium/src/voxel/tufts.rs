@@ -66,6 +66,20 @@ pub fn is_tuft(id: u64) -> bool {
     id & TUFT_ID != 0
 }
 
+/// Read the support face and species from a picked tuft's draw id.
+pub(crate) fn tuft_site_species(id: u64) -> Option<(Site, Species)> {
+    if !is_tuft(id) {
+        return None;
+    }
+    let site = Site {
+        x: ((id >> 38) & 0xFF_FFFF) as u32,
+        y: ((id >> 22) & 0xFFFF) as u32,
+        z: ((id >> 6) & 0xFFFF) as u32,
+    };
+    let species = *Species::ALL.get((id & 0x3F) as usize)?;
+    Some((site, species))
+}
+
 /// A face's fixed draw in `[0, 1)`: a hash of its site alone.
 pub fn face_draw(site: Site) -> f64 {
     let mut z = (u64::from(site.x) << 40) ^ (u64::from(site.y) << 20) ^ u64::from(site.z) ^ 0x7A1F_7E5D_0C0F_E2D1;

@@ -338,6 +338,17 @@ impl Session {
                     .map(RuntimeRef::Stand)
             });
         let id = runtime.as_ref().and_then(|r| e.life.editor_id(r));
+        if runtime.is_none() && let Some(species) = pick["groundcover"]["species"].as_str() {
+            let face = serde_json::from_value::<[u32; 3]>(pick["groundcover"]["cell"].clone()).ok();
+            return e.life.intent.all().into_iter().find(|x| {
+                x.code() == species && face.is_some_and(|f| match x {
+                    Entry::Plant(p) => p.face == f,
+                    Entry::Cover(c) => c.faces.contains(&f),
+                    _ => false,
+                })
+                    && matches!(e.life.ids.get(&x.id()), Some(RuntimeId::Cover(_)))
+            }).map_or_else(|| json!({}), |x| entry_value(&e, &x));
+        }
         let face = serde_json::from_value::<[u32; 3]>(pick["cell"].clone())
             .ok()
             .or_else(|| serde_json::from_value::<[u32; 3]>(pick["face"].clone()).ok());

@@ -211,11 +211,22 @@ pub struct PlantVitals {
     pub minute: f64,
     pub species: String,
     pub stands: usize,
+    pub cover_faces: f64,
     pub vigour: Vec<f64>,
-    pub cured_n: usize,
-    pub drought_n: usize,
-    pub aeration_n: usize,
-    pub stressed_n: usize,
+    pub cured_n: f64,
+    pub drought_n: f64,
+    pub aeration_n: f64,
+    pub stressed_n: f64,
+}
+
+impl PlantVitals {
+    fn record(&mut self, vigour: f64, cured: bool, drought: bool, aeration: bool, faces: f64) {
+        self.vigour.push(vigour);
+        self.cured_n += if cured { faces } else { 0.0 };
+        self.drought_n += if drought { faces } else { 0.0 };
+        self.aeration_n += if aeration { faces } else { 0.0 };
+        self.stressed_n += if cured || drought || aeration { faces } else { 0.0 };
+    }
 }
 
 /// One 1 Hz stuck-history sample.
@@ -923,36 +934,40 @@ impl Recorder {
             animals.push(r);
         }
         let view = flora.view();
-        let plants = Plant::ALL
+        let mut plants: Vec<PlantVitals> = Plant::ALL
             .into_iter()
-            .map(|s| {
-                let mut r = PlantVitals {
-                    segment: self.segment,
-                    minute,
-                    species: s.name().into(),
-                    stands: 0,
-                    vigour: Vec::new(),
-                    cured_n: 0,
-                    drought_n: 0,
-                    aeration_n: 0,
-                    stressed_n: 0,
-                };
-                for stand in view.stands.iter().filter(|a| a.species == s) {
-                    r.stands += 1;
-                    r.vigour.push(ratio(
-                        stand.reserve,
-                        view.config.species(s).reserve_cap * stand.wood,
-                    ));
-                    r.cured_n += usize::from(stand.cured);
-                    r.drought_n += usize::from(stand.dry_s > 0.0);
-                    r.aeration_n += usize::from(stand.aeration_stress > 0.0);
-                    r.stressed_n += usize::from(
-                        stand.cured || stand.dry_s > 0.0 || stand.aeration_stress > 0.0,
-                    );
-                }
-                r
+            .map(|s| PlantVitals {
+                segment: self.segment,
+                minute,
+                species: s.name().into(),
+                stands: 0,
+                cover_faces: 0.0,
+                vigour: Vec::new(),
+                cured_n: 0.0,
+                drought_n: 0.0,
+                aeration_n: 0.0,
+                stressed_n: 0.0,
             })
             .collect();
+        for stand in view.stands {
+            let r = &mut plants[stand.species.index()];
+            r.stands += 1;
+            r.record(
+                ratio(stand.reserve, view.config.species(stand.species).reserve_cap * stand.wood),
+                stand.cured, stand.dry_s > 0.0, stand.aeration_stress > 0.0, 1.0,
+            );
+        }
+        for cell in view.field.sorted() {
+            for stock in &cell.stocks {
+                let r = &mut plants[stock.species.index()];
+                let faces = stock.cover * f64::from(cell.faces);
+                r.cover_faces += faces;
+                r.record(
+                    ratio(stock.reserve, view.config.species(stock.species).reserve_cap * stock.wood),
+                    stock.cured, stock.dry_s > 0.0, stock.aeration_stress > 0.0, faces,
+                );
+            }
+        }
         self.reset_boundary(fauna, minute);
         (animals, plants)
     }
@@ -1105,7 +1120,7 @@ fn csv(out: &mut impl Write, cells: impl IntoIterator<Item = String>) -> io::Res
 }
 
 pub const VITALS_HEADER: &str = "minute,lineage,n,n_rider,n_pup,n_juvenile,n_adult,native_n,fullness_mean,fullness_p10,fullness_p50,fullness_p90,stomach_fill_mean,stomach_fill_p50,wound_mean,wounded_n,size_mean,energy_per_body_mean,emergency_n,eating_n,asleep_n,gestating_or_clutch_n,breeding_eligible_n,body_s,awake_body_s,moving_share,feeding_share,resting_share,fleeing_share,hunting_share,climbing_share,gliding_share,flying_share,energy_body_hours,survivor_stock_change_per_body_hour,path_m_per_body,displacement_m_per_body,stuck_n,stuck_observed_n,intake_organic,upkeep_organic,motor_organic,delivered_bl_per_s,cohort_energy_change,segment,fullness_p10_rider,fullness_p50_rider,n_fullness_rider,starving_n_rider,fullness_p10_pup,fullness_p50_pup,n_fullness_pup,starving_n_pup,fullness_p10_juvenile,fullness_p50_juvenile,n_fullness_juvenile,starving_n_juvenile,fullness_p10_adult,fullness_p50_adult,n_fullness_adult,starving_n_adult,groomed,groomed_riders,n_larva,larva_mass";
-pub const PLANTS_HEADER: &str = "minute,species,stands,vigour_mean,vigour_p10,vigour_p50,cured_n,drought_n,aeration_n,stressed_n,segment";
+pub const PLANTS_HEADER: &str = "minute,species,stands,vigour_mean,vigour_p10,vigour_p50,cured_n,drought_n,aeration_n,stressed_n,segment,cover_faces";
 /// Every [`VITALS_HEADER`] column in order, with its meaning and unit (for readers that show
 /// the rows: the Godot dev metrics panel's tooltips).
 pub const VITALS_COLUMNS: &[(&str, &str)] = &[
@@ -1180,14 +1195,15 @@ pub const PLANTS_COLUMNS: &[(&str, &str)] = &[
     ("minute", "Simulated minutes since the world's tick 0 at this row's minute boundary."),
     ("species", "The plant species' code name."),
     ("stands", "Living stands of the species at the minute."),
-    ("vigour_mean", "Mean vigour: reserve over (reserve_cap x living wood), over stands."),
+    ("vigour_mean", "Mean vigour: reserve over (reserve_cap x living wood), one sample per stand or field stock."),
     ("vigour_p10", "10th percentile of vigour (reserve / (reserve_cap x wood))."),
     ("vigour_p50", "Median vigour (reserve / (reserve_cap x wood))."),
-    ("cured_n", "Stands cured (drought dormancy: foliage dropped, waiting for water)."),
-    ("drought_n", "Stands with a drought clock running (dry below cure_water while green, or dormant once cured)."),
-    ("aeration_n", "Stands with waterlogged roots (aeration stress above 0: income cut by that share)."),
-    ("stressed_n", "Stands cured, in drought or waterlogged (any of the three)."),
+    ("cured_n", "Stands and field face-equivalents cured (drought dormancy)."),
+    ("drought_n", "Stands and field face-equivalents with a drought clock running."),
+    ("aeration_n", "Stands and field face-equivalents with waterlogged roots."),
+    ("stressed_n", "Stands and field face-equivalents cured, in drought or waterlogged."),
     ("segment", "0 for a fresh founding, +1 per load or resume."),
+    ("cover_faces", "Occupied field face-equivalents: sum of cover × faces."),
 ];
 
 impl AnimalVitals {
@@ -1294,6 +1310,7 @@ impl PlantVitals {
             self.aeration_n.to_string(),
             self.stressed_n.to_string(),
             self.segment.to_string(),
+            self.cover_faces.to_string(),
         ]
         .into()
     }
