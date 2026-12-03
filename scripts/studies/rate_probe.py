@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Submit a headless census of founding animals on fresh and grown food."""
+"""Submit a headless census of founding animals on fresh and grown food.
+
+The saved founders bring their original stomachs, reserves, eggs and larvae.
+Adult thinning leaves eggs and larvae behind, so three otherwise equal saves
+control those two founding stages separately. All measured windows run in full.
+"""
 import argparse
 import csv
 import fcntl
@@ -178,7 +183,7 @@ def display(v):
     return "-" if v is None else f"{v:.3g}"
 
 
-def diagnosis(r):
+def diagnosis(r, grown=None):
     a, b = r["stock_start"], r["stock_end"]
     evidence = (f"food kg {display(a)} to {display(b)}, feeding {display(r['feed'])}, "
                 f"moving {display(r['moving'])}, asleep {display(r['asleep'])}, stomach {display(r['stomach'])}")
@@ -188,6 +193,10 @@ def diagnosis(r):
         limit = "finding and catching prey"
     elif a == 0 and b == 0 and r["intake"] == 0:
         limit = "food stock"
+    elif (grown and grown["ratio"] is not None and grown["ratio"] >= 1 and b
+          and grown["stock_start"] is not None and grown["stock_start"] > a):
+        limit = "finding and biting on founding food"
+        evidence += f", grown food {display(grown['stock_start'])} kg gives intake/spend {display(grown['ratio'])}"
     elif (r["asleep"] or 0) > .5:
         limit = "sleep may restrict feeding"
     elif (r["stomach"] or 0) > .65:
@@ -202,8 +211,10 @@ def diagnosis(r):
 
 
 def write_table(out, rows):
+    grown = {r["lineage"]: r for r in rows if r["scene"] == "grown"}
     for r in rows:
-        r["limit"] = diagnosis(r) if r["flag"] == "LOW" else ""
+        paired = grown.get(r["lineage"]) if r["scene"] == "fresh" else None
+        r["limit"] = diagnosis(r, paired) if r["flag"] == "LOW" else ""
     path = out / "rates.tsv"
     with path.with_suffix(".part").open("w") as stream:
         writer = csv.DictWriter(stream, rows[0].keys(), delimiter="\t")
@@ -295,7 +306,7 @@ if __name__ == "__main__":
     else:
         parser = argparse.ArgumentParser(description=__doc__)
         parser.add_argument("commit")
-        parser.add_argument("--preset", default="config/desktop/terrarium.toml")
+        parser.add_argument("--preset", default="config/desktop/terrarium.toml", help="config path relative to the measured commit")
         parser.add_argument("--seed", type=int, default=3)
         parser.add_argument("--minutes", type=int, choices=range(1, 61), metavar="1..60", default=24)
         parser.add_argument("--parallel", type=int, choices=range(1, 13), default=12)
