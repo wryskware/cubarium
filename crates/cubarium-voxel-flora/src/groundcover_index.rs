@@ -15,9 +15,10 @@
 //! - for cells also **per column of `x` in `(z, y)` order** ([`ColKey`]): a column `(x, z)`'s
 //!   cells are one binary search away (a drink's column totals, the tufts' window);
 //! - **per slice of the plant clock's map** ([`crate::spread::SliceMap`]), the keys in it in
-//!   key order ([`Sliced`]): what a spread step steps. Filed the first time a step meets a
-//!   map, from the whole field once, and then kept up to date with every insertion and
-//!   removal, so finding a slice's cells never reads the rest of the field.
+//!   key order, split by column of `x` ([`Sliced`]): what a spread step steps. Filed the
+//!   first time a step meets a map, from the whole field once, and then kept up to date with
+//!   every insertion and removal (which moves only the rest of its slice's run of one `x`),
+//!   so finding a slice's cells never reads the rest of the field.
 //!
 //! Dense by `x` (the world's columns), searched within a column: no hash on the sim path.
 
@@ -178,11 +179,12 @@ impl<K: Key> ByX<K> {
     }
 }
 
-/// The keys per slice of one map, each list in key order.
+/// The keys per slice of one map, per column of `x`, each run in key order: a slice's keys
+/// in key order are its runs read by `x`.
 #[derive(Clone, Debug)]
 pub(crate) struct Sliced<K> {
     map: SliceMap,
-    lists: Vec<Vec<K>>,
+    lists: Vec<Vec<Vec<K>>>,
 }
 
 impl<K: Key> Sliced<K> {
@@ -191,7 +193,11 @@ impl<K: Key> Sliced<K> {
         let mut n = 0u64;
         for k in keys {
             let s = k.site();
-            lists[map.slice_of(s.x, s.z) as usize].push(k);
+            let runs: &mut Vec<Vec<K>> = &mut lists[map.slice_of(s.x, s.z) as usize];
+            if runs.len() <= s.x as usize {
+                runs.resize_with(s.x as usize + 1, Vec::new);
+            }
+            runs[s.x as usize].push(k);
             n += 1;
         }
         work(|w| w.field_filed += n);
@@ -200,7 +206,16 @@ impl<K: Key> Sliced<K> {
 
     fn list_of(&mut self, k: K) -> &mut Vec<K> {
         let s = k.site();
-        &mut self.lists[self.map.slice_of(s.x, s.z) as usize]
+        let runs = &mut self.lists[self.map.slice_of(s.x, s.z) as usize];
+        if runs.len() <= s.x as usize {
+            runs.resize_with(s.x as usize + 1, Vec::new);
+        }
+        &mut runs[s.x as usize]
+    }
+
+    /// Slice `k`'s keys in key order.
+    fn keys(&self, k: u32) -> impl Iterator<Item = K> + '_ {
+        self.lists[k as usize].iter().flatten().copied()
     }
 
     fn insert(&mut self, k: K) {
@@ -295,10 +310,9 @@ impl<K: Key> KeyIndex<K> {
         match act.map() {
             None => self.by_x.iter().map(|(_, slot)| slot).collect(),
             Some(map) => match &self.sliced {
-                Some(s) if s.map.same(map) => s.lists[act.index() as usize]
-                    .iter()
-                    .map(|&k| self.by_x.get(k).expect("a filed key is indexed"))
-                    .collect(),
+                Some(s) if s.map.same(map) => {
+                    s.keys(act.index()).map(|k| self.by_x.get(k).expect("a filed key is indexed")).collect()
+                }
                 _ => {
                     work(|w| w.field_scanned += self.by_x.len() as u64);
                     self.by_x.iter().filter(|(k, _)| act.has(k.site())).map(|(_, slot)| slot).collect()
@@ -330,8 +344,11 @@ impl<K> cubarium_voxel::memory::HeapBytes for KeyIndex<K> {
             s.map.heap_bytes(r, &child(&q, "map"));
             r.vec(&child(&q, "lists"), &s.lists);
             let q = child(&q, "lists.items");
-            for list in &s.lists {
-                r.vec(&q, list);
+            for runs in &s.lists {
+                r.vec(&q, runs);
+                for run in runs {
+                    r.vec(&q, run);
+                }
             }
         }
     }
