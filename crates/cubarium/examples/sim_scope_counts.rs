@@ -541,7 +541,13 @@ fn run(args: &[String]) -> Result<()> {
     create::open_closed_outlet(&mut sim);
     sim.world_mut().force_water_plane(get("force_plane", 0) != 0);
     sim.world_mut().force_water_written(get("force_written", 0) != 0);
-    sim.world_mut().set_water_backend(WaterBackend::Cpu);
+    // PROFILE-3X: `water=gpu` keeps the GPU water (the app's default backend; the run needs
+    // CUBARIUM_GPU naming the card), so the tick is the live one the sim bench times.
+    if arg(args, "water").as_deref() == Some("gpu") {
+        sim.world_mut().set_water_backend(WaterBackend::Gpu);
+    } else {
+        sim.world_mut().set_water_backend(WaterBackend::Cpu);
+    }
     let c = sim.world().config().clone();
     println!("world {}x{}x{} at tick {}; sim threads {}; overlap {}", c.width, c.height, c.depth, sim.world().tick(), sim.config().threads, sim.config().overlap);
     let t = Instant::now();
