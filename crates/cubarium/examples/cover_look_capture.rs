@@ -648,7 +648,9 @@ fn write_png(path: &Path, size: (u32, u32), rgba: &[u8]) -> Result<()> {
     if let Some(d) = path.parent() {
         std::fs::create_dir_all(d)?;
     }
-    cubarium_gpu::target::write_png(path, size.0, size.1, rgba)
+    let pending = path.with_extension(format!("{}.partial.png", std::process::id()));
+    cubarium_gpu::target::write_png(&pending, size.0, size.1, rgba)?;
+    Ok(std::fs::rename(pending, path)?)
 }
 
 /// Install `flora` paused, the app's fine models on, the first frame drawn.
@@ -695,6 +697,8 @@ fn film_camera(film: &str, poses: &[Pose], t: f32, length: f32) -> CoreCamera {
 struct Film {
     child: std::process::Child,
     input: std::process::ChildStdin,
+    pending: PathBuf,
+    destination: PathBuf,
 }
 
 impl Film {
@@ -703,14 +707,15 @@ impl Film {
         if let Some(d) = path.parent() {
             std::fs::create_dir_all(d)?;
         }
+        let pending = path.with_extension(format!("{}.partial.mp4", std::process::id()));
         let mut child = Command::new("ffmpeg")
             .args(["-nostdin", "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", &format!("{}x{}", size.0, size.1), "-r", "60", "-i", "-",
                 "-c:v", "libx264", "-preset", "ultrafast", "-qp", "0", "-pix_fmt", "yuv444p", "-threads", "4"])
-            .arg(path)
+            .arg(&pending)
             .stdin(Stdio::piped())
             .spawn()?;
         let input = child.stdin.take().context("film input")?;
-        Ok(Film { child, input })
+        Ok(Film { child, input, pending, destination: path.to_owned() })
     }
     fn push(&mut self, rgba: &[u8]) -> Result<()> {
         use std::io::Write;
@@ -720,7 +725,7 @@ impl Film {
         drop(self.input);
         let mut child = self.child;
         ensure!(child.wait()?.success(), "ffmpeg failed");
-        Ok(())
+        Ok(std::fs::rename(self.pending, self.destination)?)
     }
 }
 
