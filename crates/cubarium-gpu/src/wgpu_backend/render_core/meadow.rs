@@ -83,6 +83,63 @@ mod tests {
     use super::*;
 
     #[test]
+    fn gust_slides_rigid_tiers_continuously_within_the_tip_budget() {
+        use crate::wgpu_backend::{life_feed::read_words, upload::buffer};
+        use wgpu::BufferUsages as U;
+        let Ok(gpu) = Gpu::open() else { return };
+        let fine = include_str!("../../../shaders/rcore_fine.wgsl");
+        let field = include_str!("../../../shaders/rcore.wgsl");
+        let bend = &fine[fine.find("const MEADOW_TIP_TRAVEL").unwrap()..fine.find("@vertex\nfn rcFineVert").unwrap()];
+        let gust = &field[field.find("fn rcMeadowGust(").unwrap()..field.find("fn rcMeadowWind(").unwrap()];
+        let source = format!("{gust}\n{bend}\n{}", r"
+            @group(0) @binding(0) var<storage, read_write> out: array<vec4f>;
+            @compute @workgroup_size(1)
+            fn probe(@builtin(global_invocation_id) id: vec3u) {
+                let tier = f32(id.x);
+                let t = f32(id.y) / 128.0;
+                let wind = rcMeadowGust(vec2f(0), vec2f(1), t);
+                let h = tier / 8.0;
+                out[id.y*9u + id.x] = vec4f(fineMeadowBend(tier, h, 0.125, wind),
+                    fineMeadowBend(tier, h + 0.125, 0.125, wind),
+                    fineMeadowBend(tier, h, 0.25, wind), MEADOW_TIP_TRAVEL);
+            }");
+        let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("meadow wind test"), source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+        let pipe = gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: None, layout: None, module: &module, entry_point: Some("probe"),
+            compilation_options: Default::default(), cache: None,
+        });
+        let size = 9 * 1025 * 16;
+        let out = buffer(&gpu, "sampled wind", size, U::STORAGE | U::COPY_SRC);
+        let bind = super::super::group(&gpu, "wind test", &pipe.get_bind_group_layout(0), &[(0, out.as_entire_binding())]);
+        let mut enc = gpu.encoder("wind test");
+        {
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipe);
+            pass.set_bind_group(0, &bind, &[]);
+            pass.dispatch_workgroups(9, 1025, 1);
+        }
+        gpu.queue.submit([enc.finish()]);
+        let words = read_words(&gpu, &out, size).unwrap();
+        let frames: Vec<&[[f32; 4]]> = bytemuck::cast_slice(&words).chunks_exact(9).collect();
+        let knob = frames[0][8][3];
+        assert!(knob > 0.0 && (frames[0][8][0] - knob).abs() < 1e-5);
+        for tiers in &frames {
+            assert_eq!(tiers[0][0], 0.0);
+            for &[base, top, crown, _] in *tiers {
+                assert_eq!(base, top, "all corners of a near tier move together");
+                assert!(base.abs() <= knob && crown.abs() <= 0.25);
+            }
+            assert!(tiers.windows(2).all(|w| w[0][0].abs() <= w[1][0].abs()));
+        }
+        assert!(frames.iter().any(|frame| frame[8][0].abs() < knob * 0.1));
+        assert!(frames.windows(2).all(|f| (f[0][8][0] - f[1][8][0]).abs() < knob * 0.025));
+        assert!((frames[0][8][0] - frames.last().unwrap()[8][0]).abs() < 1e-5);
+        assert!(gpu.take_errors().is_empty());
+    }
+
+    #[test]
     fn the_mid_camera_sees_only_paint_and_relief_opens_smoothly_toward_close() {
         assert_eq!(relief(7.0), 0.0);
         assert_eq!(relief(22.0), 1.0);
