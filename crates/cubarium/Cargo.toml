@@ -114,6 +114,8 @@ workspace = true
 [dev-dependencies]
 # R3-PACKER-TESTS: the sparse grid's model test (random operation sequences, shrunk).
 proptest = { workspace = true }
+# LOOK-GRASS: `examples/cover_look_capture.rs` edits a save's stands through a named value.
+ciborium = "0.2"
 
 # Safe OS wrappers for locks, readiness, scheduling and signal-driven saves.
 [target.'cfg(unix)'.dependencies]

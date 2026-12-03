@@ -698,6 +698,11 @@ impl FinePass {
         &self.scene.models
     }
 
+    /// The instances and look drawn.
+    pub(super) fn instances(&self) -> (&[FineInstance], LodLook) {
+        (&self.scene.instances, self.scene.look)
+    }
+
     /// MODELS-WORLD: seconds a [`FinePlace::Building`] eases in over when first seen (0: at once).
     pub(super) fn set_appear(&mut self, seconds: f32) {
         self.appear_s = seconds;

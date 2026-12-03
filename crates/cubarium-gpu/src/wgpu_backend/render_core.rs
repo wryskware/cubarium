@@ -2616,6 +2616,12 @@ impl RenderCore {
         self.fine.as_ref().map(|f| f.models())
     }
 
+    /// The fine pass's instances and look as last set (`None`: no fine pass). LOOK-GRASS: a
+    /// specimen adds its own instances to the app's and puts them back.
+    pub fn fine_instances(&self) -> Option<(&[FineInstance], crate::fine::LodLook)> {
+        self.fine.as_ref().map(|f| f.instances())
+    }
+
     /// MODELS-SHADOW: whether fine plants cast into the fine sun map too (off by default: the
     /// plant's cells in the volume cast its shadow, as before).
     pub fn set_fine_shadow_plants(&mut self, on: bool) {

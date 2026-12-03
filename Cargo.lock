@@ -835,6 +835,7 @@ dependencies = [
  "anyhow",
  "bytemuck",
  "chrono",
+ "ciborium",
  "clap",
  "ctrlc",
  "cubarium-core",

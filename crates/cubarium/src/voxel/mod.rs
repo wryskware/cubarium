@@ -74,6 +74,8 @@ mod sparse_model_tests;
 pub mod stand;
 pub mod textures;
 pub mod tufts;
+/// LOOK-GRASS: ground-cover look candidates for the specimen (prototype, no app path).
+pub mod cover_looks;
 pub mod vine;
 pub mod vine_fine;
 
