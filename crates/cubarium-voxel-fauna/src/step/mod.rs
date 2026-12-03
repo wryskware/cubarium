@@ -700,6 +700,9 @@ mod testpass2_pack_tests;
 #[path = "../testpass2_life_tests.rs"]
 mod testpass2_life_tests;
 #[cfg(test)]
+#[path = "../post_dry_breeding_indep_tests.rs"]
+mod post_dry_breeding_indep_tests;
+#[cfg(test)]
 #[path = "../testpass2_light_tests.rs"]
 mod testpass2_light_tests;
 #[cfg(test)]
