@@ -404,7 +404,7 @@ pub fn freeze(world: &World, flora: &Flora, fauna: &Fauna, next_id: &mut u64) ->
     }
     // Ground cover: one patch per species and amount, faces in field order.
     let mut patches: BTreeMap<(usize, u64), Vec<[u32; 3]>> = BTreeMap::new();
-    for cell in flv.field.cells() {
+    for cell in flv.field.sorted() {
         for st in &cell.stocks {
             let wood_max = flv.config.species(st.species).wood_max;
             let area = st.cover * f64::from(cell.faces);
@@ -447,7 +447,7 @@ pub fn freeze(world: &World, flora: &Flora, fauna: &Fauna, next_id: &mut u64) ->
             });
         }
     }
-    for sd in flv.field.seeds() {
+    for sd in flv.field.seeds_sorted() {
         out.extras.push(Extra {
             id: take(),
             kind: "field_seed".into(),
