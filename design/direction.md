@@ -905,6 +905,12 @@ ambient piece stays a mode.
   blobs scattered around. grass animation has a lot of shimmering to it which doesnt seem right. also
   the LoD is not good rn -- zoomed in it looks kinda okay but as soon as you zoom out its just flat paint
   on the surface with no 3d texture at all".
+- **Round 4 moss looks accepted: AM-4 velvetpad and SC-4 stonecushion at 2x** (2026-12-03, on
+  art/gen/runs/cover-look-2026-12-03/am4-close.png and sc4-large-close.png, after Claude suggested thinning
+  velvetpad's full growth from 82 % cover to about 70 %): "these are all good. im not sure velvetpad needs
+  to be thinner. it still has that bloby feel to me, like moss when a forrest floor is entirely covered in
+  a moss". So velvetpad keeps its full cover. (The 2x size is the one Wrysk was shown; the 1.5x was not
+  judged.)
 - **Colonist party mode** (2026-10-26, "for much later"): "one of them can DJ and they have a party with a
   bunch of cool LED lights (we do the lighting to animate it too) and music and dancing, and like even the
   animals can get involved if theyre on friendly terms with the colonists. like loftstriders wander over and
