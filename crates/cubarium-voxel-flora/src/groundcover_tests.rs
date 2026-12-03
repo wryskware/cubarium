@@ -99,6 +99,7 @@ fn scaled(s: CoverStock, k: f64) -> CoverStock {
 fn field_of(cells: Vec<FieldCell>) -> GroundCover {
     let mut f = GroundCover::default();
     f.cells = cells;
+    f.reindex();
     f
 }
 
@@ -531,7 +532,7 @@ fn a_cured_cell_wakes_when_water_returns() {
     let wet = read(0.8, 1.0, 0.0);
     let s = |f: &GroundCover| *f.cells[0].stock(TURF).expect("alive");
     let step = |f: &mut GroundCover, g: &mut Vec<Ground>, l: &mut FloraLedger, r: FieldRead| {
-        groundcover::grow(&c, f, g, l, &[0.9], &[r], climate(dt));
+        groundcover::grow(&c, f, g, l, &[0.9], &[r], climate(dt), &crate::spread::Active::all());
         let b = core_books(&c, f, g, l);
         for (x, y) in [(b.0, books0.0), (b.1, books0.1), (b.2, books0.2)] {
             assert!(close(x, y, 1e-12), "core books {x} vs {y}");
@@ -585,7 +586,7 @@ fn a_cell_dormant_past_cure_max_dies_whole_and_books_its_cover_lost_to_drought()
     let mut cured_at = None;
     let mut gone_at = None;
     for k in 1..=12 {
-        groundcover::grow(&c, &mut field, &mut ground, &mut l, &[0.9], &[dry], climate(dt));
+        groundcover::grow(&c, &mut field, &mut ground, &mut l, &[0.9], &[dry], climate(dt), &crate::spread::Active::all());
         match field.cells.first().and_then(|c| c.stock(TURF)) {
             Some(s) if s.cured && cured_at.is_none() => cured_at = Some(k),
             Some(_) => {}
@@ -643,7 +644,7 @@ fn a_starving_patch_retreats_then_dies_whole_returning_its_stock_to_the_ground()
     while !field.is_empty() {
         steps += 1;
         assert!(steps <= 2000, "a patch with no income never died");
-        groundcover::grow(&c, &mut field, &mut ground, &mut l, &[0.0], &[read(0.8, 1.0, 0.0)], climate(dt));
+        groundcover::grow(&c, &mut field, &mut ground, &mut l, &[0.0], &[read(0.8, 1.0, 0.0)], climate(dt), &crate::spread::Active::all());
         assert_cover_accounts(&field, &l, &format!("step {steps}"));
         if let Some(s) = field.cells.first().and_then(|c| c.stock(PAD)) {
             assert!(
@@ -666,7 +667,7 @@ fn a_starving_patch_retreats_then_dies_whole_returning_its_stock_to_the_ground()
     // No immigration: further steps change nothing.
     let g = ground.clone();
     for _ in 0..5 {
-        groundcover::grow(&c, &mut field, &mut ground, &mut l, &[], &[], climate(dt));
+        groundcover::grow(&c, &mut field, &mut ground, &mut l, &[], &[], climate(dt), &crate::spread::Active::all());
     }
     assert!(field.is_empty());
     assert_eq!(ground, g);
@@ -700,9 +701,9 @@ fn drowning_takes_cover_at_a_rate_and_none_when_dry() {
     // Arm 0: ten 1-s calls. Arm 1: five 2-s calls.
     let mut covers = Vec::new();
     for k in 1..=10 {
-        groundcover::drown(&c, &mut fields[0], &mut grounds[0], &mut ls[0], &view, 1.0);
+        groundcover::drown(&c, &mut fields[0], &mut grounds[0], &mut ls[0], &view, 1.0, &crate::spread::Active::all());
         if k % 2 == 0 {
-            groundcover::drown(&c, &mut fields[1], &mut grounds[1], &mut ls[1], &view, 2.0);
+            groundcover::drown(&c, &mut fields[1], &mut grounds[1], &mut ls[1], &view, 2.0, &crate::spread::Active::all());
         }
         covers.push(fields[0].cover_at(face(2), TURF));
     }
@@ -734,7 +735,7 @@ fn drowning_takes_cover_at_a_rate_and_none_when_dry() {
     let mut off = field_of(vec![FieldCell { site: face(2), faces: 1, stocks: vec![s0] }]);
     let mut g = vec![Ground::new(face(2), 1.0)];
     let mut l = FloraLedger::default();
-    groundcover::drown(&FloraConfig { groundcover_drown_per_s: 0.0, ..c.clone() }, &mut off, &mut g, &mut l, &view, 10.0);
+    groundcover::drown(&FloraConfig { groundcover_drown_per_s: 0.0, ..c.clone() }, &mut off, &mut g, &mut l, &view, 10.0, &crate::spread::Active::all());
     assert_eq!(off.cells[0].stocks[0], s0);
 }
 
@@ -789,8 +790,8 @@ fn refine(c: &FloraConfig, s: CoverStock, base_grows: bool) {
             cl.night = 0.5;
             cl.to_dawn_s = Some(600.0 - 2.0 * f64::from(k - 18));
         }
-        groundcover::grow(&c, &mut one, &mut g_one, &mut l1, &[light], &[r], cl);
-        groundcover::grow(&c, &mut four, &mut g_four, &mut l4, &[light; 4], &[r; 4], cl);
+        groundcover::grow(&c, &mut one, &mut g_one, &mut l1, &[light], &[r], cl, &crate::spread::Active::all());
+        groundcover::grow(&c, &mut four, &mut g_four, &mut l4, &[light; 4], &[r; 4], cl, &crate::spread::Active::all());
         assert_eq!(one.cells.len(), 1, "fixture: the patch lives");
         let a = one.cells[0].stocks[0];
         let sum = |f: fn(&CoverStock) -> f64| four.cells.iter().map(|c| f(&c.stocks[0])).sum::<f64>();

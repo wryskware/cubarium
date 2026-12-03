@@ -5202,7 +5202,7 @@ pub(crate) fn each_field_cell_near_in<'f>(
         }
     }
     for &(x, z0, z1) in &merged {
-        for c in fv.field.column(x).iter().filter(|c| (z0..=z1).contains(&c.site.z)) {
+        for c in fv.field.column(x).filter(|c| (z0..=z1).contains(&c.site.z)) {
             let span_c = c.stocks.iter().map(|s| spans[s.species.index()]).max().unwrap_or(0);
             if !f(c, span_c) {
                 return;

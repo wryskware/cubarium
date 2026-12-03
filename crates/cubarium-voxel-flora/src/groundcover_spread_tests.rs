@@ -107,6 +107,7 @@ fn field_of(mut cells: Vec<FieldCell>) -> GroundCover {
     cells.sort_by_key(|c| c.site);
     let mut f = GroundCover::default();
     f.cells = cells;
+    f.reindex();
     f
 }
 
@@ -255,7 +256,7 @@ fn runner_targets(flora: &Flora, world: &World, ground: &[Ground], tick: u64) ->
     };
     let window = Window { last: tick, span: 1, period: 1 };
     let mut ledger = FloraLedger::default();
-    plan(&mut ctx, &flora.field, ground, &mut ledger, window)
+    plan(&mut ctx, &flora.field, ground, &mut ledger, window, &crate::spread::Active::all())
         .into_iter()
         .filter_map(|s| match s.to {
             Move::Runner(to) => Some((s.from, to)),
@@ -503,7 +504,7 @@ fn runners_displace_pad_only_where_turf_gates_pass_and_only_listed_covers() {
     let mut sky = Vec::new();
     let Flora { config, stands, field, ground, ledger, .. } = &mut flora;
     let mut ctx = Ctx { config, view: &view, stands, sky: &mut sky, daylight: 1.0, tick, gates: FxHashMap::default() };
-    let sends = plan(&mut ctx, field, ground, ledger, Window { last: tick, span: 1, period: 1 });
+    let sends = plan(&mut ctx, field, ground, ledger, Window { last: tick, span: 1, period: 1 }, &crate::spread::Active::all());
     dispatch(config, field, ground, ledger, &sends);
     let turf0 = cover_of(field, face(0), TURF);
     assert!(turf0 > 0.0, "the runner rooted on the wet pad face");
@@ -767,10 +768,12 @@ fn merged_seed_keeps_order_and_sums_duplicates() {
             e.0 += d.organic;
             e.1 += d.mineral;
         }
-        let mut seeds: Vec<SeedDensity> =
+        let seeds: Vec<SeedDensity> =
             oracle.iter().map(|(&(site, species), &(organic, mineral))| SeedDensity { site, species, organic, mineral }).collect();
         let mut field = GroundCover::default();
         field.seeds = seeds.clone();
+        field.reindex();
+        let mut merged = field.clone();
         let new: Vec<SeedDensity> = (0..rng.below(30)).map(|_| draw(&mut rng)).collect();
         for d in &new {
             let e = oracle.entry((d.site, d.species)).or_default();
@@ -778,8 +781,9 @@ fn merged_seed_keeps_order_and_sums_duplicates() {
             e.1 += d.mineral;
             add_seed(&mut field, d.site, d.species, d.organic, d.mineral);
         }
-        merge_seeds(&mut seeds, new);
-        for (what, got) in [("merge_seeds", &seeds), ("add_seed", &field.seeds)] {
+        merge_seeds(&mut merged, new);
+        let sorted = |f: &GroundCover| f.seeds_sorted().copied().collect::<Vec<SeedDensity>>();
+        for (what, got) in [("merge_seeds", &sorted(&merged)), ("add_seed", &sorted(&field))] {
             assert_eq!(got.len(), oracle.len(), "case {case}: {what} kept {} entries, {} keys", got.len(), oracle.len());
             for (d, (&(site, species), &(o, m))) in got.iter().zip(&oracle) {
                 assert_eq!((d.site, d.species), (site, species), "case {case}: {what} out of order");
@@ -999,7 +1003,7 @@ fn the_sward_shades_a_recruit_below_it_and_a_crown_above_it_shades_the_sward() {
         assert!(seed(&mut f, &world, face(0), TREE, c.species(TREE).wood_max));
         f
     };
-    let sward = crate::groundcover::receivers(&probe.config, &probe.field)[0];
+    let sward = crate::groundcover::receivers(&probe.config, &probe.field, &probe.field.members(&crate::spread::Active::all()))[0];
     let (_, sward_top) = bands(&probe.config, &sward);
     let seedling = probe.stands.iter().find(|s| s.species == WOODY).unwrap();
     let tree = probe.stands.iter().find(|s| s.species == TREE).unwrap();

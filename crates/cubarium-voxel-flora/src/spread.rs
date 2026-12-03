@@ -95,6 +95,12 @@ impl SliceMap {
         self.slices
     }
 
+    /// Whether `other` is this very map (the one table both were cloned from): what a list
+    /// filed by a map's slices checks before it trusts its filing.
+    pub(crate) fn same(&self, other: &SliceMap) -> bool {
+        Arc::ptr_eq(&self.cols, &other.cols)
+    }
+
     /// Whether this map is the one for `slices`, `tile` and `wrap`.
     pub(crate) fn fits(&self, slices: u32, tile: u32, wrap: cubarium_voxel::Wrap) -> bool {
         self.slices == slices.clamp(1, u32::from(u16::MAX))
@@ -675,6 +681,20 @@ pub struct SpreadWork {
     pub reach_build_entries: u64,
     /// Crowns moved or recomputed by splice refreshes.
     pub crowns_moved: u64,
+    /// GC-SLICE, the ground-cover field: cells a plant step grew, and the world ticks those
+    /// steps covered summed over the cells (each cell's `dt` in ticks).
+    pub field_cells_stepped: u64,
+    pub field_cell_ticks: u64,
+    /// Field stocks whose root-access weights were computed afresh, and the entries written.
+    pub field_access_rebuilt: u64,
+    pub field_access_entries: u64,
+    /// Bytes the field's index lists moved to make room or close a gap (a cell or seed
+    /// record itself never moves but by one swap).
+    pub field_index_bytes_moved: u64,
+    /// Field cells and seed entries whose slice filing was built from the whole field (a
+    /// new slice map), and whole-field reads a step made for want of a filing.
+    pub field_filed: u64,
+    pub field_scanned: u64,
 }
 
 thread_local! {
@@ -694,6 +714,13 @@ thread_local! {
         reach_builds: 0,
         reach_build_entries: 0,
         crowns_moved: 0,
+        field_cells_stepped: 0,
+        field_cell_ticks: 0,
+        field_access_rebuilt: 0,
+        field_access_entries: 0,
+        field_index_bytes_moved: 0,
+        field_filed: 0,
+        field_scanned: 0,
     }) };
 }
 
@@ -807,13 +834,9 @@ fn partition(n: usize, below: impl Fn(usize) -> bool) -> usize {
 }
 
 /// The slices a config spreads over: `plant_slices`, at least 1 and at most `step_every`.
-///
-/// The ground-cover field ([`FloraConfig::groundcover_field`]) is not spread yet: a layer
-/// running it steps whole.
+/// The ground-cover field ([`FloraConfig::groundcover_field`]) is spread with the rest
+/// (GC-SLICE): its cells step with their own column's slice.
 pub(crate) fn slices_of(config: &FloraConfig) -> u32 {
-    if config.groundcover_field {
-        return 1;
-    }
     config.plant_slices.clamp(1, config.step_every.max(1))
 }
 

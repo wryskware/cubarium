@@ -343,7 +343,7 @@ fn the_live_grid_with_the_field_on_reads_as_a_fresh_build() {
             .flat_map(|x| (0..6u32).map(move |z| (x, z)))
             .find(|&(x, z)| {
                 let fv = flora.view();
-                fv.field.column(x).iter().all(|c| c.site.z != z)
+                fv.field.column(x).all(|c| c.site.z != z)
                     && fv.stands.iter().all(|s| (s.site.x, s.site.z) != (x, z))
             })
             .expect("a bare column");

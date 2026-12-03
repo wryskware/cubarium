@@ -468,7 +468,7 @@ pub(crate) fn choose_patch<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usiz
         add(st.site, &cues, &mut squares);
     }
     let foliage = lineages.iter().any(|f| lay.config.founder(*f).diet.eats(Food::Foliage));
-    for cell in fv.field.cells().iter().filter(|_| foliage) {
+    for cell in fv.field.sorted().filter(|_| foliage) {
         // Out of the scan, `add` drops it: skip the cue's layer read.
         let (x, z) = ((f64::from(cell.site.x) + 0.5) * v, (f64::from(cell.site.z) + 0.5) * v);
         let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (x, z));

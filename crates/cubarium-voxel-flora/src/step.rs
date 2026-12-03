@@ -382,6 +382,8 @@ fn prep_with_areas(
     // PLANT-SPREAD C: a spread step tracks its edits of the stand list from here.
     // PLANT-SPREAD G: the slice's stands read off the column index kept from the last step.
     flora.spread_edits = cubarium_voxel::voxel_spot!("plant.spread_edits_begin", { (!act.is_all()).then(|| spread_edits_begin(flora, world, &act, threads)) });
+    // GC-SLICE: the field's cells and seed entries filed by this map's slices (once a map).
+    flora.field.prepare(&act);
     // The stocks decomposition is allowed to draw on: what each site held when the tick
     // started, taken before anything at all moves. Litter, dead wood and carrion deposited
     // by this tick's drownings, senescence and deaths are eligible from the next tick, per
@@ -438,7 +440,7 @@ fn prep_with_areas(
     {
         let Flora { config, field, ground, ledger, .. } = &mut *flora;
         cubarium_voxel::voxel_phase!(Drown, {
-            crate::groundcover::drown(config, field, ground, ledger, &world.view(), dt)
+            crate::groundcover::drown(config, field, ground, ledger, &world.view(), dt, &act)
         });
     }
 
@@ -483,15 +485,18 @@ fn prep_with_areas(
     }
     let mine = flora.spread_edits.as_ref().map_or(&[][..], |edits| &edits.mine);
     let (stand_areas, field_areas) = ground_areas(flora, world.config(), &act, mine);
+    // GC-SLICE: the step's field cells (the slice's own on a spread step), the ones the areas
+    // above were read for; the field's per-stock vectors are flat over their stocks.
+    let field_mine = flora.field.members(&act);
     let (field_reads, field_receivers) = cubarium_voxel::voxel_phase!(Drink, {
         let view = world.view();
         let DrinkScratch { field_wants, field_ids, .. } = &mut scratch;
         let Flora { config, field, .. } = &mut *flora;
-        let reads = cubarium_voxel::voxel_spot!("drink.field_wants", { crate::groundcover::drink_wants(config, field, &field_areas, &view, field_wants, field_ids, dt) });
-        (reads, crate::groundcover::receivers(config, field))
+        let reads = cubarium_voxel::voxel_spot!("drink.field_wants", { crate::groundcover::drink_wants(config, field, &field_mine, &field_areas, &view, field_wants, field_ids, dt) });
+        (reads, crate::groundcover::receivers(config, field, &field_mine))
     });
     cubarium_voxel::voxel_seq_next!(spots, "plant.prep_tail");
-    let field_covers = crate::groundcover_spread::receiver_covers(&flora.field);
+    let field_covers = crate::groundcover_spread::receiver_covers(&flora.field, &field_mine);
     PlantStep {
         span,
         act,
@@ -642,7 +647,7 @@ fn finish_step(flora: &mut Flora, world: &World, step: PlantStep, threads: usize
     if !flora.field.is_empty() {
         let Flora { config, field, ground, ledger, .. } = &mut *flora;
         cubarium_voxel::voxel_phase!(Grow, {
-            cubarium_voxel::voxel_spot!("grow.field", { crate::groundcover::grow(config, field, ground, ledger, &field_light, &field_reads, climate) })
+            cubarium_voxel::voxel_spot!("grow.field", { crate::groundcover::grow(config, field, ground, ledger, &field_light, &field_reads, climate, &act) })
         });
     }
     cubarium_voxel::voxel_phase!(Decompose, { decompose(flora, &pre, dt, &act, threads) });
@@ -687,7 +692,7 @@ fn finish_step(flora: &mut Flora, world: &World, step: PlantStep, threads: usize
     // Its lists kept for the next step's (PLANT-SPREAD D).
     flora.column_scratch = cols;
     // The ground-cover field's spread, seed rain and establishment (GROUNDCOVER-2).
-    cubarium_voxel::voxel_phase!(Propagate, { cubarium_voxel::voxel_spot!("propagate.field", { crate::groundcover_spread::step(flora, world, span, dt) }) });
+    cubarium_voxel::voxel_phase!(Propagate, { cubarium_voxel::voxel_spot!("propagate.field", { crate::groundcover_spread::step(flora, world, span, dt, &act) }) });
     // Growth, dieback, deaths, falls and germinations have all happened: the cached
     // crowns follow the stands they now describe. A spread step's (PLANT-SPREAD C) by the
     // runs it moved, its own slice's stands all read afresh.
@@ -713,7 +718,7 @@ fn finish_step(flora: &mut Flora, world: &World, step: PlantStep, threads: usize
         }
     });
     // The field's showing likewise, its changed cells onto the consumers' dirty list.
-    cubarium_voxel::voxel_phase!(Crowns, { crate::groundcover::sync_shown(&flora.config, &mut flora.field) });
+    cubarium_voxel::voxel_phase!(Crowns, { crate::groundcover::sync_shown(&flora.config, &mut flora.field, &act) });
     #[cfg(feature = "profile")]
     {
         use cubarium_voxel::profile::{Count, add};
@@ -1010,7 +1015,7 @@ fn prune_unsupported(flora: &mut Flora, world: &World, act: &Active, mine_ground
         ..
     } = flora;
     let view = world.view();
-    crate::groundcover::prune(config, field, ledger, &view);
+    crate::groundcover::prune(config, field, ledger, &view, act);
     // A face built over (a wall or a door cell where the ground was) holds nothing either.
     let supported = |site: Site| view.is_support(site.x as i64, site.y, site.z) && !built_site(&view, site);
 
@@ -2728,7 +2733,7 @@ fn drink_book(flora: &mut Flora, split: DrinkSplit, scratch: &mut DrinkScratch, 
         crate::cover::drink_credit(flora, vine as usize, share, k >= seep_from);
     }
     crate::cover::drink_done(flora);
-    crate::groundcover::credit(&mut flora.field, &scratch.field_got);
+    crate::groundcover::credit(&mut flora.field, &scratch.field_ids, &scratch.field_got);
     if planned {
         scratch.pending = true;
     } else {
@@ -2759,7 +2764,8 @@ fn drink(flora: &mut Flora, target: &mut Target<'_>, threads: usize, dt: f64) ->
         let view = target.world().view();
         let DrinkScratch { field_wants, field_ids, .. } = &mut scratch;
         let Flora { config, field, .. } = &mut *flora;
-        crate::groundcover::drink_wants(config, field, &field_areas, &view, field_wants, field_ids, dt);
+        let mine = field.members(&Active::all());
+        crate::groundcover::drink_wants(config, field, &mine, &field_areas, &view, field_wants, field_ids, dt);
     }
     let sky = std::mem::take(&mut flora.sky);
     drink_reads(flora, &stand_areas, &sky, target.world(), threads, &mut scratch, dt, &Active::all());
@@ -6075,8 +6081,15 @@ mod tests {
                 let (_, field) = flora.transpiring_ground_m2(world.config());
                 assert!(field[0] < 0.37 * world.config().cell_area(), "fixture must exceed closure");
 
-                // Field mode forces whole steps. Switching it off leaves existing stocks
-                // in the field, so the stand clock can slice while the field still drinks.
+                // The whole pass's field areas of the slice's own stocks (GC-SLICE: a spread
+                // step reads only its own cells, each against its column's whole competition).
+                fn slice_of_field(f: &Flora, act: &Active, field: &[f64]) -> Vec<f64> {
+                    let owners: Vec<Site> = f.field.sorted().flat_map(|c| c.stocks.iter().map(move |_| c.site)).collect();
+                    assert_eq!(owners.len(), field.len());
+                    field.iter().zip(&owners).filter(|(_, s)| act.has(**s)).map(|(a, _)| *a).collect()
+                }
+                // Switching the field off leaves existing stocks in the field; they step on
+                // the stand clock's slices with the stands.
                 flora.config.groundcover_field = false;
                 let wood = flora.config.springturf.wood_max;
                 assert!(flora.apply(&world, crate::Command::Seed { x: 1, z: 2, species: Species::Springturf, wood }));
@@ -6094,6 +6107,7 @@ mod tests {
                     let mut step = prep_with_areas(&mut reference, &reference_world, 2, span, act, |f, grid, act, mine| {
                         let (all, field) = f.transpiring_ground_m2(grid);
                         let expected: Vec<_> = mine.iter().map(|&i| all[i as usize]).collect();
+                        let field = slice_of_field(f, act, &field);
                         let (got, got_field) = f.step_ground_m2(grid, act, mine);
                         let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
                         assert_eq!(bits(&got), bits(&expected), "{topology:?}, tile={tile}, slice={}", act.index());
@@ -6121,7 +6135,7 @@ mod tests {
                         assert_eq!(area.to_bits(), all[i as usize].to_bits());
                     }
                     assert_eq!(got_field.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
-                        field.iter().map(|x| x.to_bits()).collect::<Vec<_>>());
+                        slice_of_field(&worldless, &act, &field).iter().map(|x| x.to_bits()).collect::<Vec<_>>());
                 }
             }
         }
