@@ -785,6 +785,23 @@ ambient piece stays a mode.
     latticevine": a leaning, "probably") belongs to the same lane. No look is chosen; pictures first.
   - An open question Wrysk raised: "i suppose no one has measured yet what the shorter days does to
     affect frame time because of rebuilding the sun shadow map more often?" Not measured as of this date.
+  - Animals' sight through plants and litter (2026-12-02, asked whether to keep it and refresh it every
+    1-2 s or drop it): foliage blocking sight stays, as a leaning: "on one hand, i like the concept of
+    foliage blocking, though ive yet to actually see or notice it in action. i think it will be important
+    for hunting colonists though, which might be where players actually notice if its poorly implemented
+    or not present at all." A 1-2 s refresh is accepted ("1-2s is perfectly acceptable rate to update"),
+    and the update should come from the systems that change things: "cant we fold plant updates to the
+    visibility map into the plant update? ... just seems redundant if theres like a second loop when we
+    already know when the plant updates the first time"; "i still think updates should be driven from
+    plant and litter systems, and not from an independent \"update the vis map\" system". Thinking aloud,
+    not a design ("im kindof just thinking about the problem generally"): a minimum grain for sight, with
+    no update for a change smaller than it, "could be 1 voxel, or it could be subvoxel percentage
+    visibility and whether something is seen is probabilistic over the voxels in line of sight". On
+    litter: "if its stacked even a voxel high we should really start showing it, otherwise theres no way
+    to know its blocking."
+  - Who designs the grass models (2026-12-02): "grass, have fable or astra make the 3d models. we have
+    more astra at the moment so astra xhigh might be best, though fable did an excellent job with the
+    latticevine. itll need my eyes anyway so lets see how astra fares."
 - **Colonist party mode** (2026-10-26, "for much later"): "one of them can DJ and they have a party with a
   bunch of cool LED lights (we do the lighting to animate it too) and music and dancing, and like even the
   animals can get involved if theyre on friendly terms with the colonists. like loftstriders wander over and
