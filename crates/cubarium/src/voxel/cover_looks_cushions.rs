@@ -90,7 +90,13 @@ pub fn preset(id: &str) -> Option<Cushions> {
 /// Preserve the gaps between raised crowns when the fine mesh is coarsened.
 /// Shallower material is already represented on the underlying terrain.
 pub fn coarse_occupancy(id: &str) -> Option<f32> {
-    preset(id).filter(|c| c.surface != Surface::Seeded).map(|_| 0.42)
+    match preset(id)?.surface {
+        // A refuge hummock is one eighth high. Keep its broad interior even
+        // when it occupies just one of a half-voxel's four layers.
+        Surface::Hummocks { .. } => Some(0.23),
+        Surface::FoldedRosette => Some(0.42),
+        Surface::Seeded => None,
+    }
 }
 
 fn blend(a: u32, b: u32, mix: f32) -> u32 {
@@ -138,7 +144,8 @@ impl Cushions {
     fn hummock_top(ridge: f32, original: f32) -> (i32, f32) {
         if ridge <= 0. { return (0, 0.); }
         let h = 1 + i32::from(original > 0.20 && ridge > 0.17)
-            + i32::from(original > 0.60 && ridge > 0.37) + i32::from(ridge > 0.61);
+            + i32::from(original > 0.60 && ridge > 0.37)
+            + i32::from(ridge > 0.58) + i32::from(ridge > 0.65);
         (h, (0.12 + 1.25 * ridge).min(1.))
     }
 
@@ -286,7 +293,7 @@ impl Cushions {
         let u = dx * c.cos + dz * c.sin;
         let v = dz * c.cos - dx * c.sin;
         let seam = (5. * (1. - nearest / second.max(1e-7))).clamp(0., 1.);
-        let lift = self.spacing * c.width * amount * (0.54 + 0.46 * seam);
+        let lift = (0.86 * self.spacing * c.width).min(2.15) * amount * (0.69 + 0.31 * seam);
         let (h, light) = Self::folded_rosette(u, v, lift);
         (h, light * (0.35 + 0.65 * seam))
     }
