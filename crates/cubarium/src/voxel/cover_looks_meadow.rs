@@ -95,6 +95,10 @@ impl Meadow {
         let tip = if f.cured { f.colours.straw } else { f.colours.heart };
         let height = stock * f.cover.sqrt() * (0.65 + 0.36 * habit + 0.15 * unit(mix(seed)));
         let mid = scale == 4;
+        // One coarse cap covers several fine leaves, including their darker
+        // roots and the spaces between tips. Give it their average colour.
+        let tip_share = if mid { 0.12 } else { 0.05 };
+        let cap = blend(paint, tip, tip_share * (0.7 + 0.3 * field));
         let columns = if mid { 2 } else { 1 };
         let turn = ((seed >> 13) & 3) as usize;
         let sides = [(1,0), (0,1), (-1,0), (0,-1)];
@@ -107,7 +111,7 @@ impl Meadow {
             let tiers = (height * scale as f32 * (1.0 - j as f32 * 0.43)).ceil() as i32;
             for y in 0..tiers {
                 let t = (y as f32 + 0.5) / tiers as f32;
-                let rgb = blend(step(paint, -0.18), blend(paint, tip, 0.24 + 0.12 * field), t);
+                let rgb = blend(step(paint, -0.14), cap, t);
                 out.push(Cell { at: [x,y,z], rgb });
             }
         }

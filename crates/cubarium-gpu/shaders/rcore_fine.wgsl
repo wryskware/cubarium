@@ -266,10 +266,11 @@ fn rcFineVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index
             let cap = smoothstep(0.0, 0.30, weight);
             var footprint = q.xz;
             if (e.pos.w == 0.5) {
-                // Below two pixels the sparse half-cell crown broadens inside its
-                // own support, reaching a whole-voxel footprint at one pixel.
+                // Foreshortening makes a half-cell cap narrower than a pixel
+                // before its world voxel reaches two pixels. Widen it gradually
+                // inside its own support while it is still resolvable.
                 let corner = (q.xz - (cell.xz - 0.25)) * 2.0;
-                footprint = mix(source + corner, footprint, smoothstep(1.0, 2.5, px));
+                footprint = mix(source + corner, footprint, smoothstep(1.5, 4.5, px));
             }
             let xz = mix(foot, footprint, cap);
             let reach = min(0.014 * min(h*h, 1.5), 0.35 / max(px, 1.0));
