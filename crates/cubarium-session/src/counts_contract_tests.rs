@@ -86,6 +86,32 @@ fn publication(tick: u64, animals: &[(&str, u32)], series: &mut CountSeries) {
     });
 }
 
+#[test]
+fn count_contract_preserves_fractional_field_faces() {
+    use cubarium_observatory::query;
+    use cubarium_voxel::{Command, Config, Material, World};
+    use cubarium_voxel_fauna::{Fauna, FaunaConfig};
+    use cubarium_voxel_flora::{Command as PlantCommand, Flora, FloraConfig, Species};
+
+    let mut world = World::empty(Config { width: 4, height: 4, depth: 4, ..Config::default() });
+    assert!(world.apply(Command::SetMaterial { x: 1, y: 1, z: 1, material: Material::Soil }));
+    let mut flora = Flora::new(FloraConfig {
+        groundcover_field: true,
+        groundcover_founder_cover: 0.375,
+        groundcover_cover_min: 0.0,
+        ..FloraConfig::default()
+    });
+    let species = Species::Springturf;
+    let wood = flora.config().species(species).wood_max;
+    assert!(flora.apply(&world, PlantCommand::Seed { x: 1, z: 1, species, wood }));
+    let fauna = Fauna::new(FaunaConfig::default());
+    let mut series = CountSeries::new();
+    series.publish(&query::clock(&world), &query::populations(&flora, &fauna));
+    let result = series.query(None);
+    let index = series.species().iter().position(|s| s == species.name()).unwrap();
+    assert_eq!(result["samples"][0]["counts"][index], json!(0.375));
+}
+
 fn history_of(query: &Value, species: &str) -> Vec<(u64, Option<u64>)> {
     let index = query["species"].as_array().unwrap().iter().position(|s| s == species).unwrap();
     query["samples"].as_array().unwrap().iter()

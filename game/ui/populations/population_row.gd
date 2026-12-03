@@ -18,7 +18,7 @@ extends NeonButton
 		count = v
 		_sync()
 ## The change over the span (hidden while `has_change` is off: no history yet).
-@export var change := 3:
+@export var change := 3.0:
 	set(v):
 		change = v
 		_sync()
@@ -50,7 +50,7 @@ func _sync() -> void:
 	$Content/Count.text = count
 	var ch: Label = $Content/Change
 	ch.visible = has_change
-	ch.text = ("+%d" % change) if change >= 0 else ("-%d" % absi(change))
+	ch.text = ("+" if change >= 0.0 else "-") + str(absf(change))
 	ch.add_theme_color_override("font_color", rise_color if change >= 0 else fall_color)
 
 

@@ -336,6 +336,12 @@ func live(id: String) -> Dictionary:
 	for p in _populations.get("plants", []):
 		if p.get("species", "") == id:
 			var n: int = int(p.get("stands", 0))
+			if p.has("cover_faces"):
+				var cover := float(p["cover_faces"])
+				var sub := "%s face-equivalents" % str(cover)
+				if n > 0:
+					sub = "%s · %s" % [_plural(n, "stand"), sub]
+				return {"count": n + cover, "sub": sub}
 			var stages: Array = p.get("stages", [])
 			if not stages.is_empty():
 				var parts := PackedStringArray()
@@ -417,7 +423,7 @@ func _at_or_before(t: float) -> int:
 ## a series.
 func change(id: String):
 	var start = _chart(id, ROW_BARS)["start"]
-	return int(live(id)["count"]) - int(start) if start != null else null
+	return live(id)["count"] - start if start != null else null
 
 
 ## The oldest count of species `id` the span holds; null without one.
@@ -464,7 +470,7 @@ func _show_rows() -> void:
 		r.count = str(live(id)["count"])
 		var d = change(id)
 		r.has_change = d != null
-		r.change = int(d) if d != null else 0
+		r.change = float(d) if d != null else 0.0
 		var bars: PackedFloat32Array = _chart(id, ROW_BARS)["bars"]
 		if not r.has_meta(&"bars") or r.get_meta(&"bars") != bars:
 			r.set_meta(&"bars", bars)

@@ -4,7 +4,7 @@
 //! serializes what they return.
 //!
 //! Everything here reads; nothing here steps, edits or caches world state. Each function
-//! is O(animals + stands + ground sites), plus O(wet cells) for the standing water — never
+//! is O(animals + stands + ground sites + field stocks and seeds), plus O(wet cells) for the standing water — never
 //! a walk over every voxel while the wet-cell index is available. Without it, standing
 //! water falls back to `World::pooled_m3`, which scans the free-water array.
 
@@ -397,10 +397,13 @@ pub struct AnimalPopulation {
 pub struct PlantPopulation {
     pub species: String,
     pub stands: u32,
+    /// Occupied face-equivalents (sum of cover × faces) for a species grown in the field.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cover_faces: Option<f64>,
     /// Counts in the species' anatomy-profile order (youngest first), selected by
     /// `SpeciesConfig::profile_index`. Empty when there is no staged anatomy.
     pub stages: Vec<u32>,
-    /// Organic matter in the stands' tissue (wood + foliage + reserve), and the foliage
+    /// Organic matter in living tissue (wood + foliage + reserve), and the foliage
     /// and wood on their own.
     pub organic: f64,
     pub foliage: f64,
@@ -487,6 +490,8 @@ pub fn populations(flora: &Flora, fauna: &Fauna) -> Populations {
         .map(|s| PlantPopulation {
             species: s.name().to_string(),
             stands: 0,
+            cover_faces: (fv.config.groundcover_field && fv.config.species(s).ground_cover)
+                .then_some(0.0),
             stages: if fv.config.species(s).profile.len() > 1 {
                 vec![0; fv.config.species(s).profile.len()]
             } else {
@@ -508,6 +513,15 @@ pub fn populations(flora: &Flora, fauna: &Fauna) -> Populations {
         p.foliage += s.foliage;
         p.wood += s.wood;
     }
+    for cell in fv.field.sorted() {
+        for stock in &cell.stocks {
+            let p = &mut plants[stock.species.index()];
+            *p.cover_faces.get_or_insert(0.0) += stock.cover * f64::from(cell.faces);
+            p.organic += stock.wood + stock.foliage + stock.reserve;
+            p.foliage += stock.foliage;
+            p.wood += stock.wood;
+        }
+    }
     let mut ground = GroundStocks { litter: 0.0, dead_wood: 0.0, carrion: 0.0, film: 0.0 };
     for g in fv.ground {
         ground.litter += g.litter;
@@ -517,6 +531,9 @@ pub fn populations(flora: &Flora, fauna: &Fauna) -> Populations {
         for c in &g.seeds {
             plants[c.species.index()].seed_bank += c.organic;
         }
+    }
+    for seed in fv.field.seeds_sorted() {
+        plants[seed.species.index()].seed_bank += seed.organic;
     }
     Populations {
         tick: av.tick,

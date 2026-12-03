@@ -315,6 +315,12 @@ func _live(id: String) -> Dictionary:
 	for p in _populations.get("plants", []):
 		if p.get("species", "") == id:
 			var n: int = int(p.get("stands", 0))
+			if p.has("cover_faces"):
+				var cover := float(p["cover_faces"])
+				var sub := "%s face-equivalents" % str(cover)
+				if n > 0:
+					sub = "%s · %s" % [_plural(n, "stand"), sub]
+				return {"count": n + cover, "sub": sub}
 			var stages: Array = p.get("stages", [])
 			if not stages.is_empty():
 				var parts := PackedStringArray()
@@ -363,6 +369,9 @@ func bar_values(id: String) -> PackedFloat32Array:
 			v = float(smp["adults"][ai]) + float(smp["juveniles"][ai])
 		else:
 			v = float(smp["stands"][pi])
+			var cover: Array = smp.get("cover_faces", [])
+			if pi < cover.size():
+				v += float(cover[pi])
 		# samples come oldest first: the newest in the bucket wins
 		out[b] = v
 	return out
