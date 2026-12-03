@@ -13,6 +13,7 @@ pub mod flora;
 pub mod lint;
 /// The food pyramid's arithmetic now lives beside the arrival rule that uses it.
 pub use cubarium_voxel_sim::pyramid;
+pub mod pyramid_tool;
 pub mod solve;
 pub mod web;
 

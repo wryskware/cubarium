@@ -1,27 +1,17 @@
-//! **ARRIVAL-TESTS (independent pass): the pyramid tool's readers** (`examples/pyramid.rs`).
-//! The census window reader, the pooled vitals, the founding counts against land and the
-//! rescaling of production to another ground are written inside the tool, so they are
-//! checked at its process boundary: the built example is run on small hand-made files and
-//! its printed figures are compared with hand-worked values. The pure arithmetic
-//! (`cubarium_voxel_sim::pyramid`) has its own hand tests beside it.
-//!
-//! The binary is the one `cargo test` / `cargo nextest` builds beside this test
-//! (`<target>/<profile>/examples/pyramid`). Files go under `CARGO_TARGET_TMPDIR`.
+//! **ARRIVAL-TESTS (independent pass): the pyramid tool's readers** (`examples/pyramid.rs`,
+//! readers in `cubarium_webmodel::pyramid_tool`). The census window reader, the pooled
+//! vitals, the founding counts against land and the rescaling of production to another
+//! ground are checked on small hand-made files against hand-worked values. Each figure is
+//! compared at the precision the tool prints it ([`printed`]), as when these tests read the
+//! tool's output. The pure arithmetic (`cubarium_voxel_sim::pyramid`) has its own hand tests
+//! beside it. Files go under `CARGO_TARGET_TMPDIR`.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use cubarium_voxel_fauna::Founder;
 use cubarium_voxel_flora::Species;
-use cubarium_webmodel::lint::display_founder;
-
-fn tool() -> PathBuf {
-    let exe = std::env::current_exe().expect("the test's own path");
-    let profile_dir = exe.parent().and_then(Path::parent).expect("<target>/<profile>/deps/<test>");
-    let bin = profile_dir.join("examples").join("pyramid");
-    assert!(bin.is_file(), "{} is not built: cargo build -p cubarium-webmodel --example pyramid", bin.display());
-    bin
-}
+use cubarium_voxel_sim::params::Params;
+use cubarium_webmodel::pyramid_tool::{founding_bodies, footprint_m2, ground, read_census, read_vitals, Production};
 
 fn scratch(name: &str) -> PathBuf {
     let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("pyramid-indep-{}-{name}", std::process::id()));
@@ -37,40 +27,35 @@ fn config(dir: &Path, width: u32) -> PathBuf {
     p
 }
 
-fn run(args: &[String]) -> String {
-    let out = Command::new(tool()).args(args).output().expect("the tool runs");
-    let text = String::from_utf8_lossy(&out.stdout).into_owned();
-    assert!(out.status.success(), "pyramid {args:?} failed: {}\n{text}", String::from_utf8_lossy(&out.stderr));
-    text
+fn load(cfg: &Path, sets: &[String]) -> Params {
+    cubarium_webmodel::fauna::config::load(cfg, sets).expect("the config loads")
 }
 
-/// The number that follows `key` in `text` (first occurrence), up to a space, comma or bracket.
-fn after(text: &str, key: &str) -> f64 {
-    let rest = &text[text.find(key).unwrap_or_else(|| panic!("no {key:?} in:\n{text}")) + key.len()..];
-    let n: String = rest.trim_start().chars().take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-').collect();
-    n.parse().unwrap_or_else(|_| panic!("no number after {key:?}: {rest:.40}"))
+/// The leaf shares of the two mouth bands the tool uses by default; the leaf built does not
+/// depend on them.
+const BAND: (f64, f64) = (33.10 / 51.44, 13.19 / 51.44);
+
+/// `x` as the tool prints it with `decimals` places, read back.
+fn printed(x: f64, decimals: usize) -> f64 {
+    format!("{x:.decimals$}").parse().unwrap()
 }
 
-/// The leaf built an hour rescaled to this ground: the second figure of "(this ground: FIXED
-/// and LEAF kg/h)".
-fn leaf_here(text: &str) -> f64 {
-    let at = text.find("this ground:").unwrap_or_else(|| panic!("no rescaled line:\n{text}"));
-    after(&text[at..], " and ")
+/// The census window over `from`..`to` on the world of `cfg`.
+fn window(c: &Path, cfg: &Path, from: Option<f64>, to: Option<f64>) -> Production {
+    read_census(c, from, to, &load(cfg, &[]), BAND).expect("the census reads")
 }
 
-/// Section 2's row for `f`: the columns after the name.
-fn row(text: &str, f: Founder) -> Vec<String> {
-    let name = display_founder(f);
-    let line = text
-        .lines()
-        .find(|l| l.trim_start().strip_prefix(name).is_some_and(|r| r.starts_with(' ')) && l.contains('('))
-        .unwrap_or_else(|| panic!("no row for {name}:\n{text}"));
-    line.trim_start()[name.len()..].split_whitespace().map(str::to_string).collect()
+/// The leaf built an hour, kg, as the census measured it.
+fn leaf_built(c: &Production) -> f64 {
+    printed(c.leaf_per_s * 3600.0, 0)
 }
 
-const FOUND: usize = 14;
-const SPEND_MEASURED: usize = 4;
-const AWAKE: usize = 2;
+/// The leaf built an hour rescaled to the ground the tool draws for (`land=` or the world's
+/// own).
+fn leaf_here(c: &Production, cfg: &Path, land: Option<f64>) -> f64 {
+    let g = ground(Some(c), land, footprint_m2(&load(cfg, &[])));
+    printed(c.leaf_per_s * 3600.0 * g.scale, 0)
+}
 
 /// **A census of ten rows, minutes 0 to 90.** Cumulative leaf built `m²/10` kg at minute `m`
 /// (0, 10, 40, 90, 160, …, 810); standing caps `m²/100` kg (0, 1, 4, 9, …, 81); support faces
@@ -116,16 +101,15 @@ fn the_census_window_reads_the_rows_from_and_to_and_ignores_the_json_column() {
     let dir = scratch("window");
     let cfg = config(&dir, 40); // footprint 50 m², the census floor: the same world
     let c = census(&dir, 50.0);
-    let base = vec![format!("config={}", cfg.display()), format!("census={}", c.display())];
-    let windowed = run(&[base.clone(), vec!["from=10".into(), "to=30".into()]].concat());
-    assert!(windowed.contains("minutes 10-30"), "{windowed}");
-    assert_eq!(after(&windowed, "leaf built"), 240.0, "{windowed}");
-    assert_eq!(leaf_here(&windowed), 240.0, "no rescale on the same world");
-    assert_eq!(after(&windowed, "census standing caps"), 4.7, "mean of the window's rows");
-    let last_hour = run(&base);
-    assert!(last_hour.contains("minutes 30-90"), "{last_hour}");
-    assert_eq!(after(&last_hour, "leaf built"), 720.0, "{last_hour}");
-    assert_eq!(after(&last_hour, "census standing caps"), 40.0);
+    let windowed = window(&c, &cfg, Some(10.0), Some(30.0));
+    assert_eq!(windowed.window_label(), "minutes 10-30", "{windowed:?}");
+    assert_eq!(leaf_built(&windowed), 240.0, "{windowed:?}");
+    assert_eq!(leaf_here(&windowed, &cfg, None), 240.0, "no rescale on the same world");
+    assert_eq!(printed(windowed.caps_standing_kg, 1), 4.7, "mean of the window's rows");
+    let last_hour = window(&c, &cfg, None, None);
+    assert_eq!(last_hour.window_label(), "minutes 30-90", "{last_hour:?}");
+    assert_eq!(leaf_built(&last_hour), 720.0, "{last_hour:?}");
+    assert_eq!(printed(last_hour.caps_standing_kg, 1), 40.0);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -137,23 +121,19 @@ fn the_census_window_reads_the_rows_from_and_to_and_ignores_the_json_column() {
 fn production_rescales_linearly_with_ground_area() {
     let dir = scratch("rescale");
     let c = census(&dir, 50.0);
-    let window = |cfg: &Path, extra: &[&str]| {
-        let mut a = vec![format!("config={}", cfg.display()), format!("census={}", c.display()), "from=10".into(), "to=30".into()];
-        a.extend(extra.iter().map(|s| s.to_string()));
-        run(&a)
-    };
     let same = config(&dir, 40);
-    for (land, want) in [("land=50", 480.0), ("land=75", 720.0), ("land=25", 240.0)] {
-        let out = window(&same, &[land]);
-        assert_eq!(after(&out, "leaf built"), 240.0, "the census's own figure");
-        assert_eq!(leaf_here(&out), want, "{land}: {out}");
+    for (land, want) in [(50.0, 480.0), (75.0, 720.0), (25.0, 240.0)] {
+        let w = window(&c, &same, Some(10.0), Some(30.0));
+        assert_eq!(leaf_built(&w), 240.0, "the census's own figure");
+        assert_eq!(leaf_here(&w, &same, Some(land)), want, "land={land}: {w:?}");
     }
     let wide_dir = dir.join("wide");
     std::fs::create_dir_all(&wide_dir).unwrap();
     let wide = config(&wide_dir, 80); // footprint 100 m²
-    let out = window(&wide, &[]);
-    assert_eq!(after(&out, "Ground:"), 50.0, "{out}");
-    assert_eq!(leaf_here(&out), 480.0, "{out}");
+    let w = window(&c, &wide, Some(10.0), Some(30.0));
+    let g = ground(Some(&w), None, footprint_m2(&load(&wide, &[])));
+    assert_eq!(printed(g.land_m2, 0), 50.0, "{g:?}");
+    assert_eq!(leaf_here(&w, &wide, None), 480.0, "{w:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -172,17 +152,13 @@ fn vitals_files_pool_by_body_time() {
     let b = dir.join("b.csv");
     std::fs::write(&a, format!("{head}2,{name},1000,1000,1,1,0\n10,{name},2,1,100,0.5,50\n")).unwrap();
     std::fs::write(&b, format!("{head}20,{name},6,3,200,1,200\n")).unwrap();
-    let out = run(&[
-        format!("config={}", cfg.display()),
-        format!("vitals={}", a.display()),
-        format!("vitals={}", b.display()),
-        "vitals_from=5".into(),
-    ]);
-    let year_s = cubarium_webmodel::fauna::config::load(&cfg, &[]).unwrap().world.ecology_clocks().bio_year_s;
-    let r = row(&out, Founder::Browser);
-    let spend: f64 = r[SPEND_MEASURED].parse().unwrap_or_else(|_| panic!("{r:?}"));
-    assert!((spend - 0.048 * year_s).abs() <= 6e-4, "measured spend {spend} against {} ({r:?})", 0.048 * year_s);
-    assert_eq!(r[AWAKE], "0.83m", "pooled awake share, measured: {r:?}");
+    let vitals = read_vitals(&[&a, &b], 5.0).expect("the vitals read");
+    let year_s = load(&cfg, &[]).world.ecology_clocks().bio_year_s;
+    // Present in the pooled table is what the tool marks as measured ("m").
+    let v = vitals.get(name).unwrap_or_else(|| panic!("no measured rate for {name}: {vitals:?}"));
+    let spend = printed(v.spend_per_body_s * year_s, 3);
+    assert!((spend - 0.048 * year_s).abs() <= 6e-4, "measured spend {spend} against {} ({v:?})", 0.048 * year_s);
+    assert_eq!(format!("{:.2}", v.awake), "0.83", "pooled awake share, measured: {v:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -195,21 +171,19 @@ fn vitals_files_pool_by_body_time() {
 fn founding_counts_scale_with_land_as_the_founding_does() {
     let dir = scratch("founding");
     let cfg = config(&dir, 40);
-    let set = |f: Founder, n: usize| format!("set=fauna.founders.{}.founding_count={n}", f.name());
+    let set = |f: Founder, n: usize| format!("fauna.founders.{}.founding_count={n}", f.name());
     let counts =
         [(Founder::Browser, 3usize), (Founder::Blind, 1), (Founder::Capgnawer, 0), (Founder::Loftstrider, 2), (Founder::Seedporter, 12)];
     let mut sets: Vec<String> = counts.iter().map(|&(f, n)| set(f, n)).collect();
-    sets.push("set=fauna.founding.reference_land_m2=100".into());
-    let params = cubarium_webmodel::fauna::config::load(&cfg, &sets.iter().map(|s| s[4..].to_string()).collect::<Vec<_>>()).unwrap();
+    sets.push("fauna.founding.reference_land_m2=100".into());
+    let params = load(&cfg, &sets);
     assert!(params.fauna.founder(Founder::Loftstrider).founding_per_world, "fixture: the loftstrider is founded per world");
     for (land, scale, want) in [(250.0, 2.5, [8usize, 3, 0, 2, 30]), (20.0, 0.2, [1, 1, 0, 2, 2])] {
-        let mut args = vec![format!("config={}", cfg.display()), format!("land={land}")];
-        args.extend(sets.iter().cloned());
-        let out = run(&args);
+        let g = ground(None, Some(land), footprint_m2(&params));
         let scaled = cubarium_voxel_sim::habitat::scaled_founder_counts(&params.fauna, params.fauna.founder_counts(), scale);
         for (k, &(f, _)) in counts.iter().enumerate() {
-            let found: f64 = row(&out, f)[FOUND].parse().unwrap();
-            assert_eq!(found, want[k] as f64, "{f:?} at land {land}: {:?}", row(&out, f));
+            let (found, note) = founding_bodies(&params, f, g.land_m2);
+            assert_eq!(printed(found, 0), want[k] as f64, "{f:?} at land {land}: {found} ({note})");
             assert_eq!(scaled[f.index()], want[k], "{f:?}: the founding's own scaling");
         }
     }

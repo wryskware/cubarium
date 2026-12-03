@@ -28,17 +28,18 @@
 //!   corpse into carrion; default 1).
 //! - `carcass_reserve`: share of the reserve cap a killed body carries (default 0.5).
 //!
-//! The arithmetic is [`cubarium_webmodel::pyramid`]; this file reads the inputs and prints.
+//! The arithmetic is [`cubarium_webmodel::pyramid`] and the readers are
+//! [`cubarium_webmodel::pyramid_tool`]; this file takes the arguments and prints.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use cubarium_voxel_fauna::{BirthMode, Food, Founder, Founding};
+use cubarium_voxel_fauna::{BirthMode, Food, Founder};
 use cubarium_voxel_flora::Species;
-use cubarium_voxel_sim::params::Params;
 use cubarium_webmodel::fauna::{config, laws};
 use cubarium_webmodel::lint::{display_founder, AuditReport};
 use cubarium_webmodel::pyramid as py;
+use cubarium_webmodel::pyramid_tool::{self as tool, Level};
 
 fn arg(args: &[String], k: &str) -> Option<String> {
     args.iter().find_map(|a| a.strip_prefix(k).map(str::to_string))
@@ -55,89 +56,6 @@ fn num_arg(args: &[String], k: &str, default: f64) -> f64 {
 fn die(msg: &str) -> ! {
     eprintln!("pyramid: {msg}");
     std::process::exit(1);
-}
-
-/// A CSV table by column name. The census's water-ledger column holds JSON with commas,
-/// so a row is only read up to that column; every column used here comes before it.
-struct Table {
-    cols: BTreeMap<String, usize>,
-    rows: Vec<Vec<String>>,
-}
-
-impl Table {
-    fn read(path: &Path) -> Table {
-        let text = std::fs::read_to_string(path).unwrap_or_else(|e| die(&format!("{}: {e}", path.display())));
-        let mut lines = text.lines();
-        let head: Vec<&str> = lines.next().unwrap_or_default().split(',').collect();
-        let cut = head.iter().position(|c| *c == "water_ledger_json").unwrap_or(head.len());
-        let cols = head[..cut].iter().enumerate().map(|(i, c)| ((*c).to_string(), i)).collect();
-        let rows = lines.map(|l| l.split(',').take(cut).map(str::to_string).collect()).collect();
-        Table { cols, rows }
-    }
-    fn get(&self, row: &[String], col: &str) -> f64 {
-        let i = *self.cols.get(col).unwrap_or_else(|| die(&format!("no column {col}")));
-        row.get(i).and_then(|s| s.parse().ok()).unwrap_or(0.0)
-    }
-    fn text<'a>(&self, row: &'a [String], col: &str) -> &'a str {
-        self.cols.get(col).and_then(|&i| row.get(i)).map_or("", String::as_str)
-    }
-}
-
-/// The foods the levels are drawn on.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
-enum Level {
-    LeafLow,
-    LeafTall,
-    Fruit,
-    Nectar,
-    Litter,
-    Caps,
-    Film,
-    Hunter,
-}
-
-impl Level {
-    const PLANT: [Level; 7] =
-        [Level::LeafLow, Level::LeafTall, Level::Fruit, Level::Nectar, Level::Litter, Level::Caps, Level::Film];
-    fn name(self) -> &'static str {
-        match self {
-            Level::LeafLow => "leaf, low band",
-            Level::LeafTall => "leaf, tall band",
-            Level::Fruit => "fruit",
-            Level::Nectar => "nectar",
-            Level::Litter => "litter (leaf fall)",
-            Level::Caps => "glowcap caps",
-            Level::Film => "glassfilm",
-            Level::Hunter => "prey",
-        }
-    }
-    fn food(self) -> Food {
-        match self {
-            Level::LeafLow | Level::LeafTall => Food::Foliage,
-            Level::Fruit => Food::Fruit,
-            Level::Nectar => Food::Nectar,
-            Level::Litter => Food::Litter,
-            Level::Caps => Food::CapTissue,
-            Level::Film => Food::Film,
-            Level::Hunter => Food::Carrion,
-        }
-    }
-}
-
-/// The level a lineage lives on: its main food (eco_lint's primary food, with leaf split by
-/// the mouth band).
-fn level_of(f: Founder) -> Option<Level> {
-    Some(match f {
-        Founder::Browser => Level::LeafLow,
-        Founder::Loftstrider => Level::LeafTall,
-        Founder::Bellwing => Level::Nectar,
-        Founder::Seedporter => Level::Fruit,
-        Founder::Capgnawer => Level::Caps,
-        Founder::Blind => Level::Litter,
-        Founder::RippleSnail => Level::Film,
-        Founder::Lanternjaw | Founder::Chorister => Level::Hunter,
-        Founder::Colony | Founder::Colonist => return None,
-    })
 }
 
 /// One lineage's yearly budget per adult body.
@@ -167,127 +85,6 @@ struct Lineage {
     prey: Vec<Founder>,
 }
 
-/// Measured running cost per adult-equivalent body-second (kg per second of one body at
-/// full size: spend over body-seconds weighted by size, body / body_max) and the awake
-/// share, by lineage, pooled over the vitals files from `from_min` on.
-fn read_vitals(paths: &[String], from_min: f64) -> BTreeMap<String, (f64, f64, f64)> {
-    // lineage -> [spend, body-seconds x size, awake body-seconds, body-seconds]
-    let mut acc: BTreeMap<String, [f64; 4]> = BTreeMap::new();
-    for p in paths {
-        let t = Table::read(Path::new(p));
-        for row in &t.rows {
-            if t.get(row, "minute") < from_min {
-                continue;
-            }
-            let e = acc.entry(t.text(row, "lineage").to_string()).or_default();
-            e[0] += t.get(row, "upkeep_organic") + t.get(row, "motor_organic");
-            e[1] += t.get(row, "body_s") * t.get(row, "size_mean");
-            e[2] += t.get(row, "awake_body_s");
-            e[3] += t.get(row, "body_s");
-        }
-    }
-    acc.into_iter()
-        .filter(|(_, e)| e[1] > 0.0 && e[3] > 0.0)
-        .map(|(k, e)| (k, (e[0] / e[1], e[2] / e[3], e[3])))
-        .collect()
-}
-
-/// Production by food from a census window, kg per second, with each figure's basis.
-struct Production {
-    per_s: BTreeMap<Level, f64>,
-    basis: BTreeMap<Level, String>,
-    fixed_per_s: f64,
-    leaf_per_s: f64,
-    land_m2: f64,
-    floor_m2: f64,
-    lake_m2: f64,
-    window: (f64, f64),
-    /// Leaf eaten by every animal, and by bellwing larvae alone, kg per second.
-    leaf_eaten_per_s: f64,
-    larva_leaf_per_s: f64,
-    /// Living bodies of each lineage at the window's end (`founders_<lineage>`), by index.
-    alive: [f64; Founder::COUNT],
-}
-
-fn read_census(path: &Path, from: Option<f64>, to: Option<f64>, p: &Params, band: (f64, f64)) -> Production {
-    let t = Table::read(path);
-    let last = t.rows.last().unwrap_or_else(|| die("empty census"));
-    let t1 = to.unwrap_or_else(|| t.get(last, "sim_min"));
-    let t0 = from.unwrap_or(t1 - 60.0);
-    let at = |m: f64| {
-        t.rows.iter().min_by(|a, b| (t.get(a, "sim_min") - m).abs().total_cmp(&(t.get(b, "sim_min") - m).abs())).unwrap()
-    };
-    let (a, b) = (at(t0), at(t1));
-    let (m0, m1) = (t.get(a, "sim_min"), t.get(b, "sim_min"));
-    let dt = (m1 - m0) * 60.0;
-    if !(dt > 0.0) {
-        die("census window is empty");
-    }
-    let d = |c: &str| (t.get(b, c) - t.get(a, c)) / dt;
-    let window: Vec<&Vec<String>> =
-        t.rows.iter().filter(|r| (m0..=m1).contains(&t.get(r, "sim_min"))).collect();
-    let mean = |c: &str| window.iter().map(|r| t.get(r, c)).sum::<f64>() / window.len() as f64;
-    let flora = p.flora_for_world();
-    let clocks = p.world.ecology_clocks();
-    let voxel = t.get(b, "voxel_m");
-    let mut per_s = BTreeMap::new();
-    let mut basis = BTreeMap::new();
-    let leaf = d("leaf_produced");
-    per_s.insert(Level::LeafLow, leaf * band.0);
-    per_s.insert(Level::LeafTall, leaf * band.1);
-    basis.insert(Level::LeafLow, format!("measured leaf built (census leaf_produced) x band_low {:.3}", band.0));
-    basis.insert(Level::LeafTall, format!("measured leaf built x band_tall {:.3}", band.1));
-    // Fruit: stands' fruit made, by species, plus the vines' fruit set (the census's set
-    // total, stands and vines together, less the stands' set).
-    let stands = [Species::Bloomcrown, Species::Lanternberry, Species::Vaulttree];
-    let made: f64 = stands.iter().map(|s| d(&format!("{}_fruit_made", s.name()))).sum();
-    let stand_set: f64 = stands.iter().map(|s| d(&format!("{}_fruit_set", s.name()))).sum();
-    let vine_set = (d("fruit_set_floor") + d("fruit_set_visited") - stand_set).max(0.0);
-    per_s.insert(Level::Fruit, made + vine_set);
-    basis.insert(Level::Fruit, format!(
-        "measured: stands' fruit made {:.1} + vines' fruit set {:.1} kg/h", made * 3600.0, vine_set * 3600.0));
-    // Nectar: no census ledger. Stands in flower (mean over the window) at the config's
-    // nectar_per_s while the sun is up, plus every covered vine face at its long-run rate.
-    let bloom = mean("bloomcrown_in_flower") * flora.species(Species::Bloomcrown).nectar_per_s;
-    let lantern = mean("lanternberry_in_flower") * flora.species(Species::Lanternberry).nectar_per_s;
-    let vine = mean("vine_faces") * flora.latticevine.nectar_per_face_s;
-    per_s.insert(Level::Nectar, (bloom + lantern) * clocks.daylight + vine);
-    basis.insert(Level::Nectar, format!(
-        "census flowering stands x config nectar_per_s x daylight {:.2} + vine faces x nectar_per_face_s (stands {:.2}, vines {:.2} kg/h)",
-        clocks.daylight, (bloom + lantern) * clocks.daylight * 3600.0, vine * 3600.0));
-    // Litter: the leaf mass balance, leaf built less leaf eaten less the change in standing
-    // foliage (dead wood, roots and whole dead stands are left out).
-    let fall = (leaf - d("leaf_eaten") - d("standing_foliage")).max(0.0);
-    per_s.insert(Level::Litter, fall);
-    basis.insert(Level::Litter, "measured leaf fall: leaf built - leaf eaten - change in standing foliage".into());
-    // Caps: the standing caps (mean) turned over at the glowcap's senescence (steady state).
-    let caps = mean("gc_foliage") * flora.glowcap.senescence;
-    per_s.insert(Level::Caps, caps);
-    basis.insert(Level::Caps, format!(
-        "census standing caps {:.1} kg x config glowcap senescence {:.3e}/s (turnover at steady state)",
-        mean("gc_foliage"), flora.glowcap.senescence));
-    // Film: the lake area at the film's best logistic yield, growth x capacity / 4 while lit.
-    let lake = mean("lake_m2");
-    let film_m2_s = flora.film_growth_per_s * flora.film_capacity_per_m2 / 4.0 * clocks.daylight;
-    per_s.insert(Level::Film, lake * film_m2_s);
-    basis.insert(Level::Film, format!(
-        "census lake {lake:.0} m2 x config film growth x capacity / 4 x daylight (best logistic yield; land film left out)"));
-    let support = t.get(b, "support_sites") * voxel * voxel;
-    Production {
-        per_s,
-        basis,
-        fixed_per_s: d("fixed_in"),
-        leaf_per_s: leaf,
-        land_m2: support,
-        floor_m2: t.get(b, "floor_area_m2"),
-        lake_m2: lake,
-        window: (m0, m1),
-        leaf_eaten_per_s: d("leaf_eaten"),
-        larva_leaf_per_s: d("larva_leaf_eaten"),
-        alive: Founder::ALL.map(|f| t.cols.get(&format!("founders_{}", f.name())).map_or(0.0, |_| t.get(b, &format!("founders_{}", f.name())))),
-    }
-}
-
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() || args.iter().any(|a| a == "-h" || a == "--help") {
@@ -301,7 +98,7 @@ fn main() {
     let year_s = clocks.bio_year_s;
     let year_h = year_s / 3600.0;
     let w = &p.world;
-    let footprint = f64::from(w.width) * f64::from(w.depth) * w.voxel_m * w.voxel_m;
+    let footprint = tool::footprint_m2(&p);
     let band = (num_arg(&args, "band_low=", 33.10 / 51.44), num_arg(&args, "band_tall=", 13.19 / 51.44));
     let edible = num_arg(&args, "edible=", 1.0);
     let carcass_reserve = num_arg(&args, "carcass_reserve=", 0.5);
@@ -319,23 +116,11 @@ fn main() {
     let prod = arg(&args, "census=").map(|c| {
         let from = arg(&args, "from=").map(|s| s.parse().unwrap_or_else(|_| die("from=")));
         let to = arg(&args, "to=").map(|s| s.parse().unwrap_or_else(|_| die("to=")));
-        (c.clone(), read_census(Path::new(&c), from, to, &p, band))
+        (c.clone(), tool::read_census(Path::new(&c), from, to, &p, band).unwrap_or_else(|e| die(&e)))
     });
-    let (land, land_basis, scale) = match (&prod, arg(&args, "land=")) {
-        (_, Some(l)) => {
-            let l: f64 = l.parse().unwrap_or_else(|_| die("land="));
-            let s = prod.as_ref().map_or(1.0, |(_, c)| l / c.land_m2);
-            (l, "given (land=)".to_string(), s)
-        }
-        (Some((_, c)), None) if (c.floor_m2 - footprint).abs() < 1.0 => {
-            (c.land_m2, "the census's support faces (same world size)".to_string(), 1.0)
-        }
-        (Some((_, c)), None) => {
-            let l = footprint * c.land_m2 / c.floor_m2;
-            (l, format!("footprint x the census world's support faces over its floor ({:.0} / {:.0} m2)", c.land_m2, c.floor_m2), l / c.land_m2)
-        }
-        (None, None) => (footprint, "footprint (no census)".to_string(), 1.0),
-    };
+    let land_given = arg(&args, "land=").map(|l| l.parse::<f64>().unwrap_or_else(|_| die("land=")));
+    let tool::Ground { land_m2: land, basis: land_basis, scale } =
+        tool::ground(prod.as_ref().map(|(_, c)| c), land_given, footprint);
     println!("Ground: {land:.0} m2 of dry support, basis: {land_basis}.");
 
     println!("\n## 1. Plants");
@@ -355,8 +140,8 @@ fn main() {
     let mut production: BTreeMap<Level, f64> = BTreeMap::new();
     if let Some((path, c)) = &prod {
         println!(
-            "Measured: {path}, minutes {:.0}-{:.0} (its land {:.0} m2, floor {:.0} m2, lake {:.0} m2), scaled x{scale:.3} to this ground.",
-            c.window.0, c.window.1, c.land_m2, c.floor_m2, c.lake_m2
+            "Measured: {path}, {} (its land {:.0} m2, floor {:.0} m2, lake {:.0} m2), scaled x{scale:.3} to this ground.",
+            c.window_label(), c.land_m2, c.floor_m2, c.lake_m2
         );
         println!(
             "  Fixed by plants {:.0} kg/h, leaf built {:.0} kg/h (this ground: {:.0} and {:.0} kg/h).",
@@ -378,31 +163,25 @@ fn main() {
 
     // ---- Level 1 and 2 per lineage.
     let vitals_paths = args_all(&args, "vitals=");
-    let vitals = read_vitals(&vitals_paths, num_arg(&args, "vitals_from=", 0.0));
-    let land_scale = if p.fauna.founding.reference_land_m2 > 0.0 { land / p.fauna.founding.reference_land_m2 } else { 1.0 };
+    let vitals = tool::read_vitals(&vitals_paths, num_arg(&args, "vitals_from=", 0.0)).unwrap_or_else(|e| die(&e));
     let audit = cubarium_webmodel::lint::audit_params(&p, "pyramid");
     let mut rows: Vec<Lineage> = Vec::new();
     for f in Founder::ALL {
-        let Some(level) = level_of(f) else { continue };
+        let Some(level) = tool::level_of(f) else { continue };
         let ph = p.fauna.founder(f);
         let sc = &ph.core;
         let r = sc.reproduction;
         let body = sc.body_max;
         let food = if level == Level::Hunter { Food::Carrion } else { level.food() };
         let (spend_measured, awake, awake_basis) = match vitals.get(f.name()) {
-            Some(&(per_body_s, awake, _)) => (Some(per_body_s * year_s), awake, "measured"),
+            Some(v) => (Some(v.spend_per_body_s * year_s), v.awake, "measured"),
             None => (None, clocks.daylight, "daylight"),
         };
         let spend_config = (laws::upkeep_per_s(ph, body, awake) + laws::motor_per_s(ph, body, awake, effort)) * year_s;
         let spend = spend_measured.unwrap_or(spend_config);
         // Young: eco_lint's reading of the reproduction settings; a pack has one breeder
         // and its litter rule (up to pack.litter_size_max).
-        let is_egg = r.mode == BirthMode::Eggs || f == Founder::Bellwing;
-        let (per_event, breeders) = match ph.pack {
-            Some(k) => (f64::from(k.litter_size_max), 1.0 / k.pack_size.max(1) as f64),
-            None if is_egg => (f64::from(r.clutch_max.max(r.clutch_size).max(1)), 1.0),
-            None => (f64::from(r.young_per_birth.max(1)), 1.0),
-        };
+        let tool::Brood { per_event, breeders, is_egg } = tool::brood(&p, f);
         let pregnancy = if r.mode == BirthMode::Gestation { r.gestation_s } else { 0.0 };
         let cycle = pregnancy + r.birth_interval_s + r.surplus_hold_s;
         let young = if r.breeds { py::young_per_adult_year(year_s, r.litters_per_year, per_event, cycle, breeders) } else { 0.0 };
@@ -413,16 +192,7 @@ fn main() {
         let spill = if level == Level::Hunter { 0.0 } else { ph.bite_spill_fraction };
         let removal = py::removal_need(swallowed, spill);
         let first_breed_h = first_breed_hours(&audit, f, food);
-        let count = ph.founding_count;
-        let scaled = if ph.founding_per_world { count as f64 } else if count == 0 { 0.0 } else { ((count as f64 * land_scale).round()).max(1.0) };
-        let (founding, founding_note) = match ph.founding {
-            Founding::Pack => {
-                let k = ph.pack.map_or(1, |k| k.pack_size);
-                (scaled * k as f64, format!("{scaled:.0} pack(s) of {k}{}", if ph.founding_per_world { ", per world" } else { "" }))
-            }
-            Founding::Clutches => (scaled * per_event, format!("{scaled:.0} clutches x {per_event:.0} eggs")),
-            _ => (scaled, if ph.founding_per_world { "per world".into() } else { format!("{count} x land {land_scale:.2}") }),
-        };
+        let (founding, founding_note) = tool::founding_bodies(&p, f, land);
         let mut prey: Vec<Founder> = ph.hunter.map_or(Vec::new(), |h| {
             Founder::ALL.into_iter().filter(|q| h.prey[q.index()] && *q != f).collect()
         });
