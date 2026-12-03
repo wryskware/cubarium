@@ -1301,6 +1301,7 @@ impl FreeState {
 
 /// What a free frame in flight hands over with its picture.
 struct FreeMeta {
+    tag: u64,
     frame: HostedFrame,
     cam: CoreCamera,
     size: (u32, u32),
@@ -2464,7 +2465,13 @@ impl Shared {
             if let Ok(mut s) = self.stats.lock() {
                 s.free_frames += 1;
                 // A finished camera frame: its GPU core and resolve ms, and its ms from submit.
-                meter_event("free_frame", times.as_ref().map_or(-1.0, |t| t.core() + t.resolve), latency);
+                if meter_on() {
+                    let wall_s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64();
+                    eprintln!("RENDER_METER {}", serde_json::json!({"event":"free_frame","wall_s":wall_s,
+                        "ms":times.as_ref().map_or(-1.0, |t| t.core() + t.resolve),"hold_ms":latency,
+                        "frame_gpu_ms":times.as_ref().map(|t| t.frame() + t.resolve),
+                        "generation":meta.frame.generation,"tag":meta.tag}));
+                }
                 s.frames += 1;
                 s.free_latency_ms += latency;
                 if let Some(t) = times {
@@ -2700,6 +2707,7 @@ impl Shared {
             let lit = !st.sink.light_pending() && !st.sink.light_fading();
             let day_ready = fs.look.capture_day.is_none() || st.sink.renderer.capture_sun_is_bound();
             let meta = FreeMeta {
+                tag: st.free_flight.next_tag(),
                 frame: HostedFrame {
                     width: size.0,
                     height: size.1,
@@ -2758,7 +2766,11 @@ impl Shared {
                 let after = st.sink.gpu.creation_counts();
                 let wall_s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64();
                 let c = &sub.cpu;
+                let rebuild = st.sink.core.as_ref().map(|(core, _)| core.shadow_rebuild()).unwrap_or_default();
                 eprintln!("RENDER_METER {}", serde_json::json!({"event":"free_submit","wall_s":wall_s,"ms":sub.wall_ms,
+                    "generation":st.generation,"tag":sub.submitted.then_some(sub.tag),
+                    "solar_phase":st.sink.renderer.world_solar_phase(),
+                    "shadow_rebuild":rebuild.in_progress,"shadow_rebuild_started":rebuild.started,"shadow_rebuild_swapped":rebuild.swapped,
                     "uploads_ms":c.uploads_ms,"prepare_fine_ms":c.prepare_fine_ms,"record_ms":c.record_ms,"submit_ms":c.submit_ms,
                     "buffers_created":after.buffers-before.buffers,"bind_groups_created":after.bind_groups-before.bind_groups,
                     "submitted":sub.submitted,"uploaded":sub.uploaded,"withheld":sub.withheld,"owed":sub.upload_owed,"waits":st.sink.gpu.waits()}));
@@ -4107,6 +4119,12 @@ impl Hosted {
         self.shared.sink.lock().ok().and_then(|g| g.as_ref().and_then(|s| s.sink.core.as_ref().map(|(c,_)| c.shadow_work_pending()))).unwrap_or(false)
     }
 
+    /// The solar hour in the world uniform available to the free camera.
+    pub fn rendered_solar_hour(&self) -> Option<f64> {
+        let sink = self.shared.sink.lock().ok()?;
+        sink.as_ref()?.sink.renderer.world_solar_phase().map(|phase| f64::from(phase) * 24.0)
+    }
+
     /// Counts from the last vine preparation, for headless captures.
     pub fn vine_counts(&self) -> Option<(u64, crate::voxel::vine_fine::draw::Counts)> {
         let guard = self.shared.sink.lock().ok()?;
@@ -4399,7 +4417,8 @@ impl LoopHook for LiveHook {
         self.clock(clock);
         match self.shared.open(world.config(), None, ticket) {
             Ok((mut sink, proj)) => {
-                sink.set_clock(world.tick(), 0.0);
+                let now = world.tick() as f64 / f64::from(cubarium_voxel::TICK_HZ);
+                sink.clock_s = now;
                 // RENDER-FEED (RF-SWITCH): the live world's volume is composed on the GPU from
                 // the encoder's lists; its sky baked resident (the pack bakes none). Before the
                 // world is staged, so the pack never waits for a sky plane.
@@ -4415,7 +4434,6 @@ impl LoopHook for LiveHook {
                 // renderer starts from them, the pack thread's encoder goes on from them. Made
                 // before the world is staged, so the first pack's style plane is the encoder's
                 // table (the GPU world composes marks with its slots).
-                let now = world.tick() as f64 / f64::from(cubarium_voxel::TICK_HZ);
                 let at = Instant::now();
                 let lists = match self.whole_lists(world, flora, fauna, &sink.packer, now) {
                     Ok((encoder, whole, mesh)) => {
@@ -4437,6 +4455,11 @@ impl LoopHook for LiveHook {
                 // weather and the column tops alone ([`VoxelGpuSink::stage_fed`]).
                 let at = Instant::now();
                 let staged = if self.fed { sink.stage_fed(&world.view()) } else { sink.stage_world(world, flora, fauna) };
+                // Initialize the weather ease from the staged world. A paused clock cannot
+                // ease away from the renderer's default clear noon.
+                if staged {
+                    sink.set_clock(world.tick(), 0.0);
+                }
                 timing(format_args!("install: whole lists {lists_ms:.0} ms, {} {:.0} ms", if self.fed { "fed stage" } else { "CPU pack" }, at.elapsed().as_secs_f64() * 1e3));
                 let pending = sink.light_pending();
                 let ready = staged;

@@ -24,7 +24,8 @@
 //! free frames), and every thread group's CPU time and run-queue wait per wall second (from
 //! `/proc/self/task/*/schedstat`; a group is a thread name with its digits dropped). With the
 //! frame log on (`CUBARIUM_FRAME_LOG`), the encoder's `RENDER_METER` lines on stderr fall
-//! between the window's `wall_start` and `wall_end`.
+//! between the window's `wall_start` and `wall_end`. Free-frame submissions carry the bound
+//! solar phase and shadow projection events. Their GPU timings join by generation and tag.
 //!
 //! `--pin PREFIX=CPUS` (repeatable; `rest=CPUS` for every thread no prefix names) sets the
 //! affinity of the threads whose name starts with `PREFIX` (`taskset -p`) after the warm-up
@@ -432,8 +433,8 @@ fn main() -> Result<()> {
     if args.wait_for_sun_map {
         let host = host.as_ref().context("sun map warm-up requires the renderer")?;
         let deadline = Instant::now() + Duration::from_secs(120);
-        while !drawn.cached_sun || host.stats().pass_free_n == 0 {
-            ensure!(Instant::now() < deadline, "no timed cached-sun frame during renderer warm-up");
+        while !drawn.cached_sun || host.stats().pass_free_n == 0 || host.shadow_map_pending() {
+            ensure!(Instant::now() < deadline, "the full-size cached sun map did not warm and settle");
             run(0.05, 0, &mut drawn)?;
         }
         eprintln!("APP_TICK_SUN_MAP_READY");
@@ -444,6 +445,7 @@ fn main() -> Result<()> {
     let pinned2 = pin(&rules)?;
     let (st0, stages0, th0, hs0, frames0, ph0) = (session.status(), session.loop_stages(), threads(), host.as_ref().map(|h| h.stats()), drawn.frames, clocks());
     let (cpus, jf0) = (allowed_cpus(), cpu_jiffies());
+    let solar_hour_start = host.as_ref().and_then(Hosted::rendered_solar_hour);
     let (wall_start, at) = (now_s(), Instant::now());
     eprintln!("APP_TICK_WINDOW start {wall_start}");
     if args.start_hour.is_some() {
@@ -455,6 +457,7 @@ fn main() -> Result<()> {
     }
     let wall = at.elapsed().as_secs_f64();
     let wall_end = now_s();
+    let solar_hour_end = host.as_ref().and_then(Hosted::rendered_solar_hour);
     let (st1, stages1, th1, hs1, ph1) = (session.status(), session.loop_stages(), threads(), host.as_ref().map(|h| h.stats()), clocks());
     eprintln!("APP_TICK_WINDOW end {wall_end}");
     let jf1 = cpu_jiffies();
@@ -478,8 +481,10 @@ fn main() -> Result<()> {
         "fine": !args.no_fine, "fine_detail": host.as_ref().map(|h| h.fine_detail().name()), "particles": host.as_ref().map(|h| h.particle_level().name()), "available_parallelism": avail, "threads_asked": args.threads, "reserve": args.reserve,
         "pin": args.pin, "pinned_threads": [pinned, pinned2],
         "speed": st1.speed, "day_seconds_override": args.day_seconds, "start_hour": args.start_hour,
+        "solar_hour_start": solar_hour_start, "solar_hour_end": solar_hour_end,
         "wall_start": wall_start, "wall_end": wall_end, "seconds": wall, "tick_start": st0.tick, "tick_end": st1.tick,
-        "ticks_s": ticks as f64 / wall, "tick_wall_ms": tick_wall_ms, "loop_ms_per_tick": stages,
+        "ticks_s": ticks as f64 / wall, "tick_hz_at_1x": cubarium_voxel::TICK_HZ,
+        "tick_wall_ms": tick_wall_ms, "loop_ms_per_tick": stages,
         "frames_taken_s": (drawn.frames - frames0) as f64 / wall,
         "hosted": match (&hs0, &hs1) { (Some(a), Some(b)) => stats_delta(a, b, wall), _ => json!(null) },
         "allowed_cpus": cpus.len(), "allowed_busy": busy, "own_cpu": own, "loadavg": std::fs::read_to_string("/proc/loadavg").unwrap_or_default().trim(),

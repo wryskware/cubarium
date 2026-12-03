@@ -4,7 +4,7 @@
 use super::raster_sun::{Frame, depth_pass};
 use super::*;
 use crate::wgpu_backend::life_feed::LifeFeed;
-use crate::wgpu_backend::render_core::{CoreLook, SunPath, fine_sun};
+use crate::wgpu_backend::render_core::{CoreLook, ShadowRebuild, SunPath, fine_sun};
 use fine_sun::{MAP, MAP_FORMAT};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -400,9 +400,11 @@ impl Cache {
         if self.back.as_ref().is_some_and(|b| b.drift(&desired, dims.1) >= shown) {
             self.back = None;
         }
-        if self.back.is_none() && shown > look.shadow_drift_texels.max(0.) {
+        let started = self.back.is_none() && shown > look.shadow_drift_texels.max(0.);
+        if started {
             self.back = Some(Epoch::new(gpu, requested.clone(), side)?);
         }
+        let in_progress = self.back.is_some();
         let mut counts = Counts::default();
         let cap =
             (look.shadow_tiles_per_frame as usize).clamp(1, ((MAP / side).pow(2) - 1) as usize);
@@ -465,7 +467,7 @@ impl Cache {
         frame.still_plants = true;
         self.pending = !ready(front) || self.back.is_some() || front.owed(&visible) > 0;
         front.last_read = visible;
-        counts.swapped = swap;
+        counts.rebuild = ShadowRebuild { started, in_progress, swapped: swap };
         if filtered {
             frame.mode = 4;
             frame.window.as_mut().unwrap().strength = ((renderer.world_sun()[1]
@@ -479,7 +481,7 @@ impl Cache {
 
 #[derive(Default, Debug)]
 pub(crate) struct Counts {
-    pub swapped: bool,
+    pub rebuild: ShadowRebuild,
     pub indexed: usize,
     pub tiles: usize,
     pub blocks: usize,

@@ -1088,6 +1088,10 @@ impl<M> Default for FreeFlight<M> {
 }
 
 impl<M> FreeFlight<M> {
+    pub(super) fn next_tag(&self) -> u64 {
+        self.next
+    }
+
     /// Frames submitted and not yet handed back.
     pub fn in_flight(&self) -> usize {
         self.flight.len()

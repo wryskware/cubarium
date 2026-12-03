@@ -29,6 +29,11 @@ fn a_loaded_cycle_keeps_the_saved_sun_and_advances_at_the_new_rate() {
     assert!((loaded.config().day.cycle_phase(180) - 1.0 / 3.0).abs() < 1e-12);
     assert!(loaded.set_loaded_cycle(f64::NAN, None).is_err());
     assert_eq!(loaded.config().day.day_s(), 8.0);
+    crate::water::rain(&mut loaded);
+    assert!((loaded.view().weather.day_phase - 1.0_f32 / 3.0).abs() < 1e-6);
+    loaded.advance_tick();
+    crate::water::rain(&mut loaded);
+    assert!((f64::from(loaded.view().weather.day_phase) - (1.0 / 3.0 + DT / 8.0)).abs() < 1e-6);
 }
 
 /// A calm climate: no drift, no fronts, no rain unless a test asks for one. Hazards are
