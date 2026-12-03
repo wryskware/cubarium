@@ -273,8 +273,11 @@ fn rcFineVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index
                 footprint = mix(source + corner, footprint, smoothstep(1.5, 4.5, px));
             }
             let xz = mix(foot, footprint, cap);
-            let reach = min(0.014 * min(h*h, 1.5), 0.35 / max(px, 1.0));
-            let bend = reach * near * rcMeadowWind(foot) * weight;
+            // The travelling colour band carries the gust where a blade's full
+            // excursion is subpixel. Fade in the geometric bend with magnification.
+            let travel = 0.014 * min(h*h, 1.5);
+            let reach = min(travel, 0.35 / max(px, 1.0));
+            let bend = smoothstep(0.5, 1.0, travel * px) * reach * near * rcMeadowWind(foot) * weight;
             q = vec3(xz.x + bend, meadowRoot.y + weight*h, xz.y);
             gain = select(1.0, 0.79 + 0.21*max(fc.n.y, 0.0), e.pos.w >= 0.25);
         } else {
