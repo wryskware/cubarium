@@ -144,7 +144,12 @@ fn reverse_seepage_takes_no_more_than_the_aquifer_holds() {
     let lost = aquifer0 - w.aquifer_m3;
     assert!(w.aquifer_m3 >= -1e-15, "the aquifer went to {} m³", w.aquifer_m3);
     assert!(gained <= store + 1e-12, "the lake gained {gained} m³ from a store of {store}");
-    assert!(gained > 0.5 * store, "fixture: the store pushed up (gained {gained})");
+    // The heads meet before the store is empty: the lake rises x / 8 while the table falls
+    // x / 0.08, so 1.5 + x / 8 = 3 - x / 0.08 at x = 1.5 / 12.625 = 0.118812 m³. A floor this
+    // free reaches that meeting within the period, and may not pass it (the heads never cross).
+    let meet = 1.5 / 12.625;
+    assert!(gained <= meet + 1e-9, "the lake gained {gained} m³, past the {meet} at which the heads meet");
+    assert!(gained > 0.9 * meet, "fixture: the store pushed up to the meeting (gained {gained} of {meet})");
     assert!((gained - lost).abs() <= 1e-12, "lake gained {gained}, aquifer lost {lost}");
     assert!(w.free.iter().all(|&f| (0.0..=1.0).contains(&f)), "a fill outside a cell");
 }
@@ -174,10 +179,13 @@ fn a_call_conserves_between_lake_and_aquifer_with_flow_both_ways() {
     w.config.lake_drain_m2_per_s = 0.5;
     let total0 = free_m3(&w) + w.aquifer_m3;
     let (lake0, _) = outlet_until_seepage(&mut w, 20);
-    // By hand: share 0.5 / 8 per column; down 4 x 0.0625 x 0.5 = 0.125, up 4 x 0.0625 x 0.8
-    // = 0.2, so the lake gains 0.075 m³ net.
+    // By hand, at the heads as the period begins: share 0.5 / 8 per column; down 4 x 0.0625
+    // x 0.5 = 0.125, up 4 x 0.0625 x 0.8 = 0.2, a net gain of 0.075 m³ a second. The heads
+    // relax toward each other through the period (the table falls as it gives), so the period
+    // moves somewhat less than that starting rate, never more, and most of it.
     let net = free_m3(&w) - lake0;
-    assert!((net - 0.075).abs() < 1e-9, "the lake's net gain {net} m³, by hand 0.075");
+    assert!(net <= 0.075 + 1e-9, "the lake's net gain {net} m³, over the starting rate's 0.075");
+    assert!(net > 0.8 * 0.075, "the lake's net gain {net} m³, far under the starting rate's 0.075");
     let total = free_m3(&w) + w.aquifer_m3;
     assert!((total - total0).abs() <= 1e-12 * total0, "lake + aquifer {total0} -> {total}");
 }
