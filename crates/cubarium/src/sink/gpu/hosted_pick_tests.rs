@@ -304,12 +304,17 @@ fn temporal_upscaled_crown_and_animal_pick_through_the_hosted_pointer() {
     crown_and_body_picks(Some(2.0));
 }
 
+#[test]
+fn temporal_quality_crown_and_animal_pick_through_the_hosted_pointer() {
+    crown_and_body_picks(Some(1.5));
+}
+
 fn crown_and_body_picks(ratio: Option<f32>) {
     let _queues = preview_queues();
     let Some(StandScene { host, stand, animal, root_y, crown }) = stand_scene("pick-stand") else { return };
     if let Some(ratio) = ratio {
-        host.free_enable_temporal();
-        host.free_edit_look(|look| look.temporal.as_mut().unwrap().render_ratio = ratio);
+        host.set_antialiasing(cubarium_voxel::registry::Antialiasing::Smooth);
+        host.set_render_ratio(ratio);
     }
     host.free_set_focus(centre(crown));
     let px = aim(&host, centre(crown), "the crown on screen");

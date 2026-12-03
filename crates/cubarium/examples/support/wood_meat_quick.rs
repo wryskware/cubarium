@@ -33,7 +33,7 @@ pub struct Quick {
     store: Option<u64>,
     hunt: Option<(u64, u64)>,
     fell: Option<(u64, u64)>,
-    carcass: Option<cubarium_voxel_flora::Site>,
+    carcass: Option<u64>,
 }
 
 impl Quick {
@@ -147,10 +147,11 @@ impl Quick {
                 .fold(f64::INFINITY, f64::min)
         });
         let butchers: Vec<_> = state.designations.list.iter().filter(|d| matches!(d.kind, colony::DesignationKind::Butcher { .. })).collect();
-        if let Some(colony::DesignationKind::Butcher { site }) = butchers.first().map(|d| d.kind.clone()) {
-            self.carcass = Some(site);
+        if let Some(colony::DesignationKind::Butcher { remains, .. }) = butchers.first().map(|d| d.kind.clone()) {
+            self.carcass = Some(remains);
         }
-        let pool = self.carcass.and_then(|s| sim.flora().view().ground_at(s)).map_or(0.0, |g| g.carrion);
+        // REMAINS: what the butchered body still holds.
+        let pool = self.carcass.and_then(|c| sim.fauna().view().remains.iter().find(|r| r.id == c)).map_or(0.0, |r| r.held.organic);
         let mut jobs: BTreeMap<&'static str, u32> = BTreeMap::new();
         for (id, _) in colony::colonists(sim.fauna()) {
             if let Some((_, job, _, _)) = colony::colonist(sim.fauna(), id) {

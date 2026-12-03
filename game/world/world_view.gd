@@ -262,6 +262,8 @@ var fine_override: Variant = null
 var fine_detail_override := ""
 ## The rigged fine animals' style asked for (`set_fine_animal_draw`); "" for the config's.
 var fine_draw_override := ""
+var antialiasing_override := ""
+var render_scale_override := 0
 var vine_fine_override: Variant = null
 var sun_shadows_override := ""
 var frame_generation := -1
@@ -820,6 +822,30 @@ func fine_detail() -> String:
 	return renderer.fine_detail() if renderer != null else "normal"
 
 
+func set_antialiasing(choice: String) -> void:
+	if choice in ["smooth", "four_samples"]:
+		antialiasing_override = choice
+		if renderer != null:
+			renderer.set_antialiasing(choice)
+
+
+func antialiasing() -> String:
+	if antialiasing_override != "":
+		return antialiasing_override
+	return renderer.antialiasing() if renderer != null else "smooth"
+
+
+func set_render_scale(choice: int) -> void:
+	if choice in [100, 67, 50]:
+		render_scale_override = choice
+		if renderer != null:
+			renderer.set_render_scale(choice)
+
+
+func render_scale() -> int:
+	if render_scale_override != 0:
+		return render_scale_override
+	return renderer.render_scale() if renderer != null else 67
 func set_vine_fine(enabled: bool) -> void:
 	vine_fine_override = enabled
 	if renderer != null:
@@ -1250,6 +1276,10 @@ func _begin() -> void:
 			renderer.set_fine_enabled(bool(fine_override))
 		if fine_detail_override != "":
 			renderer.set_fine_detail(fine_detail_override)
+		if antialiasing_override != "":
+			renderer.set_antialiasing(antialiasing_override)
+		if render_scale_override != 0:
+			renderer.set_render_scale(render_scale_override)
 		if vine_fine_override != null:
 			renderer.set_vine_fine(bool(vine_fine_override))
 		if sun_shadows_override != "":

@@ -1106,6 +1106,12 @@ pub struct FreePick {
 }
 
 impl FreePick {
+    /// The support face and species of a picked ground-cover tuft. The hit cell
+    /// itself can be elsewhere in the tuft's model.
+    pub fn groundcover(&self) -> Option<(cubarium_voxel_flora::Site, cubarium_voxel_flora::Species)> {
+        crate::voxel::tufts::tuft_site_species(self.stand?)
+    }
+
     /// ORBIT-PIVOT: what this pick names as the pivot of an orbit drag pressed at picture pixel
     /// `at`: `Some(Some(p))` the surface point under it, `Some(None)` sky, and `None` when the
     /// pick is of another pixel (more than [`free_cam::PIVOT_SLOP_PX`] away), so says nothing.
@@ -1239,6 +1245,8 @@ struct Controls {
     fine_detail: Option<crate::voxel::FineDetail>,
     vine_fine: bool,
     sun_shadows: cubarium_voxel::registry::SunShadows,
+    antialiasing: cubarium_voxel::registry::Antialiasing,
+    render_ratio: f32,
     /// How rigged fine animals draw, as a viewer picked ([`Hosted::set_fine_animal_draw`]).
     fine_draw: Option<crate::voxel::FineAnimalDraw>,
     /// MODELS-WORLD: the buildings' settings as the dev menu left them
@@ -1301,6 +1309,7 @@ impl FreeState {
 
 /// What a free frame in flight hands over with its picture.
 struct FreeMeta {
+    tag: u64,
     frame: HostedFrame,
     cam: CoreCamera,
     size: (u32, u32),
@@ -2034,9 +2043,10 @@ impl Shared {
     }
 
     /// Resolve the presentation config for the free camera.
-    fn free_look(&self, sun_shadows: cubarium_voxel::registry::SunShadows) -> CoreLook {
-        let mut look = free_cam::app_look();
-        look.sun = free_cam::sun_path(sun_shadows);
+    fn free_look(&self, controls: &Controls) -> CoreLook {
+        let mut look = CoreLook::four_samples();
+        self.cfg.light.apply_antialiasing(&mut look, controls.antialiasing, controls.render_ratio);
+        look.sun = free_cam::sun_path(controls.sun_shadows);
         look.shadow_growth_steps = self.cfg.light.shadow_growth_steps;
         look.shadow_index_pages_per_frame = self.cfg.light.shadow_index_pages_per_frame;
         look.shadow_tile_texels = self.cfg.light.shadow_tile_texels;
@@ -2045,6 +2055,7 @@ impl Shared {
         look.shadow_ground_mask = self.cfg.light.shadow_ground_mask;
         look.image_aa = cubarium_gpu::wgpu_backend::render_core::image_aa::ImageAa::from_mode(self.cfg.light.image_aa);
         look.shadow_hold_tiles = self.cfg.light.shadow_hold_tiles;
+        look.shadow_swap_painted = self.cfg.light.shadow_swap_painted;
 
         if self.cfg.light.figure_sun_per_cube {
             look.figure_sun = cubarium_gpu::wgpu_backend::render_core::FigureSun::PerCube;
@@ -2146,7 +2157,7 @@ impl Shared {
             && let Ok(mut c) = self.controls.lock()
             && c.free.is_none()
         {
-            c.free = Some(FreeState::fresh(self.options.screen, self.free_look(c.sun_shadows)));
+            c.free = Some(FreeState::fresh(self.options.screen, self.free_look(&c)));
         }
         let free_asked = self.controls.lock().is_ok_and(|c| c.free.is_some());
         // The render core's pipelines (RCG-WARM): compiled off the frame path, from when a
@@ -2464,7 +2475,13 @@ impl Shared {
             if let Ok(mut s) = self.stats.lock() {
                 s.free_frames += 1;
                 // A finished camera frame: its GPU core and resolve ms, and its ms from submit.
-                meter_event("free_frame", times.as_ref().map_or(-1.0, |t| t.core() + t.resolve), latency);
+                if meter_on() {
+                    let wall_s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64();
+                    eprintln!("RENDER_METER {}", serde_json::json!({"event":"free_frame","wall_s":wall_s,
+                        "ms":times.as_ref().map_or(-1.0, |t| t.core() + t.resolve),"hold_ms":latency,
+                        "frame_gpu_ms":times.as_ref().map(|t| t.frame() + t.resolve),
+                        "generation":meta.frame.generation,"tag":meta.tag}));
+                }
                 s.frames += 1;
                 s.free_latency_ms += latency;
                 if let Some(t) = times {
@@ -2633,8 +2650,18 @@ impl Shared {
         // allocation failed); nothing when nothing fits (the last frame stays shown).
         // VRAM-FIT: a try back up first asks the device for the room it adds.
         st.free_flight.fit.set_schedule(self.cfg.render.fit);
+        // RESOLVE-FIT: a change of the antialiasing choice or the render scale starts the fit
+        // afresh (the frames in flight let finish first when it had stepped down).
+        let (antialiasing, render_ratio) = {
+            let c = self.controls.lock().unwrap_or_else(|e| e.into_inner());
+            (c.antialiasing, c.render_ratio)
+        };
+        if st.sink.free_resample(&mut st.free_flight, free_cam::FitSampling::new(antialiasing, render_ratio))? {
+            st.free_drawn = None;
+        }
         let gpu = st.sink.gpu.clone();
-        let plan = st.free_flight.fit.plan(fs.size, st.sink.free_plant_supersample(), Instant::now(), |bytes| gpu.room_for(bytes));
+        let plant_samples = if fs.look.temporal.is_some() { 1 } else { st.sink.free_plant_supersample() };
+        let plan = st.free_flight.fit.plan(fs.size, plant_samples, Instant::now(), |bytes| gpu.room_for(bytes));
         self.publish_fit(st);
         let Some(plan) = plan else { return Ok(pace::Try::Idle) };
         if st.free_fit_drawn != Some(plan) {
@@ -2700,6 +2727,7 @@ impl Shared {
             let lit = !st.sink.light_pending() && !st.sink.light_fading();
             let day_ready = fs.look.capture_day.is_none() || st.sink.renderer.capture_sun_is_bound();
             let meta = FreeMeta {
+                tag: st.free_flight.next_tag(),
                 frame: HostedFrame {
                     width: size.0,
                     height: size.1,
@@ -2758,7 +2786,11 @@ impl Shared {
                 let after = st.sink.gpu.creation_counts();
                 let wall_s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64();
                 let c = &sub.cpu;
+                let rebuild = st.sink.core.as_ref().map(|(core, _)| core.shadow_rebuild()).unwrap_or_default();
                 eprintln!("RENDER_METER {}", serde_json::json!({"event":"free_submit","wall_s":wall_s,"ms":sub.wall_ms,
+                    "generation":st.generation,"tag":sub.submitted.then_some(sub.tag),
+                    "solar_phase":st.sink.renderer.world_solar_phase(),
+                    "shadow_rebuild":rebuild.in_progress,"shadow_rebuild_started":rebuild.started,"shadow_rebuild_swapped":rebuild.swapped,
                     "uploads_ms":c.uploads_ms,"prepare_fine_ms":c.prepare_fine_ms,"record_ms":c.record_ms,"submit_ms":c.submit_ms,
                     "buffers_created":after.buffers-before.buffers,"bind_groups_created":after.bind_groups-before.bind_groups,
                     "submitted":sub.submitted,"uploaded":sub.uploaded,"withheld":sub.withheld,"owed":sub.upload_owed,"waits":st.sink.gpu.waits()}));
@@ -2924,7 +2956,13 @@ impl Shared {
         }
         let figures = figures?;
         if let Some(i) = hit.and_then(|h| h.figure()) {
-            return figures.figures.get(i).map(|f| f.id);
+            // A dead body's figure names no animal (REMAINS-MODEL): the nearest living one
+            // in front of it may still be meant, as round a stamped body's cell.
+            match figures.figures.get(i) {
+                None => return None,
+                Some(f) if !crate::voxel::figure::is_remains(f.id) => return Some(f.id),
+                Some(_) => {}
+            }
         }
         let view = cam.view(size);
         let (eye, fwd) = (cam.eye(), view.forward);
@@ -3128,6 +3166,8 @@ impl Hosted {
         cfg.textures_dir = rooted(&cfg.textures_dir);
         let vine_fine = cfg.light.vine_fine;
         let sun_shadows = cfg.light.sun_shadows;
+        let antialiasing = cfg.light.antialiasing;
+        let render_ratio = cfg.light.taa_render_ratio;
         let shared = Arc::new(Shared {
             warm_progress: Progress::default(),
             options,
@@ -3139,7 +3179,7 @@ impl Hosted {
             clock: Mutex::new(Clock::still(0)),
             poses: Default::default(),
             pose_worker: Mutex::new(None),
-            controls: Mutex::new(Controls { plan, view_x: 0, camera: None, highlight: None, motion: None, drawn: None, free: None, particles: None, fine: None, fine_detail: None, vine_fine, sun_shadows, fine_draw: None, buildings: None }),
+            controls: Mutex::new(Controls { plan, view_x: 0, camera: None, highlight: None, motion: None, drawn: None, free: None, particles: None, fine: None, fine_detail: None, vine_fine, sun_shadows, antialiasing, render_ratio, fine_draw: None, buildings: None }),
             pick: Mutex::new(None),
             figures: Mutex::new(None),
             stats: Mutex::new(HostedStats::default()),
@@ -3359,7 +3399,7 @@ impl Hosted {
     pub fn set_free(&self, on: bool) {
         if let Ok(mut c) = self.shared.controls.lock() {
             match (on, &mut c.free) {
-                (true, None) => c.free = Some(FreeState::fresh(self.shared.options.screen, self.shared.free_look(c.sun_shadows))),
+                (true, None) => c.free = Some(FreeState::fresh(self.shared.options.screen, self.shared.free_look(&c))),
                 // A torus world has no fixed view (WRAP-APP), nor any world of a renderer
                 // drawing through the core only (APP-LOCKED-ORTHO): the free camera stays.
                 (false, Some(_)) if self.free_only() => {}
@@ -3733,6 +3773,38 @@ impl Hosted {
         self.shared.bell.ring();
     }
 
+    pub fn set_antialiasing(&self, mode: cubarium_voxel::registry::Antialiasing) {
+        self.change_sampling(Some(mode), None);
+    }
+
+    pub fn set_render_ratio(&self, ratio: f32) {
+        if (1.0..=2.0).contains(&ratio) {
+            self.change_sampling(None, Some(ratio));
+        }
+    }
+
+    // Keep preferences even while the free camera is away. Install both together so a
+    // presenter sees one coherent look, and cut history even after a quick switch back.
+    fn change_sampling(&self, mode: Option<cubarium_voxel::registry::Antialiasing>, ratio: Option<f32>) {
+        let mut c = self.shared.controls.lock().unwrap_or_else(|e| e.into_inner());
+        let mode = mode.unwrap_or(c.antialiasing);
+        let ratio = ratio.unwrap_or(c.render_ratio);
+        let changed = (mode, ratio) != (c.antialiasing, c.render_ratio);
+        c.antialiasing = mode;
+        c.render_ratio = ratio;
+        if let Some(free) = &mut c.free {
+            self.shared.cfg.light.apply_antialiasing(&mut free.look, mode, ratio);
+            if changed { free.look.camera_epoch = free.look.camera_epoch.wrapping_add(1); }
+        }
+        drop(c);
+        self.shared.bell.ring();
+    }
+
+    pub fn sampling(&self) -> (cubarium_voxel::registry::Antialiasing, f32) {
+        let c = self.shared.controls.lock().unwrap_or_else(|e| e.into_inner());
+        (c.antialiasing, c.render_ratio)
+    }
+
     pub fn sun_shadows(&self) -> cubarium_voxel::registry::SunShadows {
         self.shared.controls.lock().unwrap_or_else(|e| e.into_inner()).sun_shadows
     }
@@ -3766,7 +3838,7 @@ impl Hosted {
         self.with_free(|fs| f(&mut fs.look));
     }
 
-    /// Enable the development resolve with this desktop config's temporal controls.
+    /// Select temporal sampling using the desktop config's render ratio and history controls.
     pub fn free_enable_temporal(&self) {
         self.free_edit_look(|look| self.shared.cfg.light.apply_temporal(look));
     }
@@ -4107,6 +4179,12 @@ impl Hosted {
         self.shared.sink.lock().ok().and_then(|g| g.as_ref().and_then(|s| s.sink.core.as_ref().map(|(c,_)| c.shadow_work_pending()))).unwrap_or(false)
     }
 
+    /// The solar hour in the world uniform available to the free camera.
+    pub fn rendered_solar_hour(&self) -> Option<f64> {
+        let sink = self.shared.sink.lock().ok()?;
+        sink.as_ref()?.sink.renderer.world_solar_phase().map(|phase| f64::from(phase) * 24.0)
+    }
+
     /// Counts from the last vine preparation, for headless captures.
     pub fn vine_counts(&self) -> Option<(u64, crate::voxel::vine_fine::draw::Counts)> {
         let guard = self.shared.sink.lock().ok()?;
@@ -4399,7 +4477,8 @@ impl LoopHook for LiveHook {
         self.clock(clock);
         match self.shared.open(world.config(), None, ticket) {
             Ok((mut sink, proj)) => {
-                sink.set_clock(world.tick(), 0.0);
+                let now = world.tick() as f64 / f64::from(cubarium_voxel::TICK_HZ);
+                sink.clock_s = now;
                 // RENDER-FEED (RF-SWITCH): the live world's volume is composed on the GPU from
                 // the encoder's lists; its sky baked resident (the pack bakes none). Before the
                 // world is staged, so the pack never waits for a sky plane.
@@ -4415,7 +4494,6 @@ impl LoopHook for LiveHook {
                 // renderer starts from them, the pack thread's encoder goes on from them. Made
                 // before the world is staged, so the first pack's style plane is the encoder's
                 // table (the GPU world composes marks with its slots).
-                let now = world.tick() as f64 / f64::from(cubarium_voxel::TICK_HZ);
                 let at = Instant::now();
                 let lists = match self.whole_lists(world, flora, fauna, &sink.packer, now) {
                     Ok((encoder, whole, mesh)) => {
@@ -4437,6 +4515,11 @@ impl LoopHook for LiveHook {
                 // weather and the column tops alone ([`VoxelGpuSink::stage_fed`]).
                 let at = Instant::now();
                 let staged = if self.fed { sink.stage_fed(&world.view()) } else { sink.stage_world(world, flora, fauna) };
+                // Initialize the weather ease from the staged world. A paused clock cannot
+                // ease away from the renderer's default clear noon.
+                if staged {
+                    sink.set_clock(world.tick(), 0.0);
+                }
                 timing(format_args!("install: whole lists {lists_ms:.0} ms, {} {:.0} ms", if self.fed { "fed stage" } else { "CPU pack" }, at.elapsed().as_secs_f64() * 1e3));
                 let pending = sink.light_pending();
                 let ready = staged;

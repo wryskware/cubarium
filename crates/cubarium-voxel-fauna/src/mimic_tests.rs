@@ -782,36 +782,21 @@ fn a_seedporter_above_ground_carrion_requests_descent_instead_of_feeding_through
         a.pose.y_m > SURFACE_M + g.mouth_ceiling_m,
         "fixture: carrion below mouth reach"
     );
+    // REMAINS: a bellwing's body on each face under its mouth.
     for (x, z) in crate::body::mouth_columns(&world.view(), &a.pose, &g) {
         let site = cubarium_voxel_flora::Site {
             x: x.rem_euclid(i64::from(world.view().config.width)) as u32,
             y: a.site.y,
             z,
         };
-        assert!(flora.deposit(
-            site,
-            cubarium_voxel_flora::Deposit {
-                kind: cubarium_voxel_flora::DepositKind::Carrion,
-                organic: 0.1,
-                mineral: 0.01,
-                energy: 0.2,
-            }
-        ));
-        assert!(flora.lay_carcass(
-            site,
-            cubarium_voxel_flora::Carcass {
-                lineage: BW.index() as u8,
-                heading_rad: EAST,
-                organic: 0.1,
-            }
-        ));
+        fauna.lay_remains(site, BW, 0.1, EAST, world.config().voxel_m);
     }
     assert!(
-        crate::hunt::mouth_on_carcass(&flora.view(), &world.view(), &a, &g),
+        crate::hunt::mouth_on_carcass(&fauna.view().remains, &world.view(), &a, &g),
         "fixture: old horizontal check would report a meal at the mouth"
     );
     let i = fauna.animals().iter().position(|a| a.id == sp).unwrap();
-    let act = fauna.lane(|cx| crate::hunt::meal_step(cx, i, &world.view(), &flora.view()))
+    let act = fauna.lane(|cx| crate::hunt::meal_step(cx, i, &world.view()))
         .expect("it knows the carrion underneath and requests a descent");
     assert!(
         act.forward > 0.0,
@@ -1114,9 +1099,8 @@ fn a_seedporter_catch_on_the_frozen_view_does_not_bail_and_matches_the_lane() {
         let view = world.view();
         let fv = flora.view();
         let i = fauna.animals().iter().position(|a| a.id == sp).unwrap();
-        // The stage's warm-up: the route graph and this tick's carcass faces.
+        // The stage's warm-up: the route graph (REMAINS: the carcasses are the remains list).
         fauna.core_mut().warm_routes(&view, &[SP]);
-        let _ = fauna.core_mut().carcass_sites(&fv);
         let (frozen, writes) = {
             let fz = fauna.see();
             let mut o = crate::own::Own::frozen(fz, i);

@@ -350,8 +350,11 @@ pub(crate) fn seed_bank(
     span: u64,
     act: &Active,
     mut cols: Option<&mut crate::columns::StandColumns>,
+    threads: usize,
 ) {
     let last = flora.tick;
+    ensure_wheel(flora);
+    let mut ahead = cubarium_voxel::voxel_spot!("seedbank.ahead", { Ahead::read(flora, world, span, act, cols.as_deref(), threads) });
     let flush = if act.is_all() {
         let view = world.view();
         let raining = view.is_raining();
@@ -362,14 +365,210 @@ pub(crate) fn seed_bank(
         flora.shower_end.is_some_and(|t| t + span > last && t <= last)
     };
     for t in last.saturating_sub(span) + 1..=last {
-        seed_bank_at_with(flora, world, t, flush && t == last, act, cols.as_deref_mut());
+        seed_bank_at_with(flora, world, t, flush && t == last, act, cols.as_deref_mut(), ahead.as_mut());
+    }
+    #[cfg(feature = "profile")]
+    if let Some(a) = &ahead {
+        cubarium_voxel::profile::spot::count("seedbank.ahead.read", a.verdicts.len() as u64);
+        cubarium_voxel::profile::spot::count("seedbank.ahead.used", a.used);
+        cubarium_voxel::profile::spot::count("seedbank.ahead.stale", a.stale);
     }
 }
 
 /// [`seed_bank`]'s checks due on tick `tick`, and every bank's lottery on `flush`.
 #[cfg(test)]
 fn seed_bank_at(flora: &mut Flora, world: &World, tick: u64, flush: bool, act: &Active) {
-    seed_bank_at_with(flora, world, tick, flush, act, None);
+    seed_bank_at_with(flora, world, tick, flush, act, None, None);
+}
+
+/// **PAR-FINISH: the seed bank's establishment verdicts, read ahead on the workers.**
+///
+/// A plant step runs the checks of each of its `span` ticks in turn (40 a step, a dozen sites
+/// each), and nearly all their time is [`crate::step::establishes_with`]: a few
+/// microseconds a call, too few calls a tick to share out. So before the first tick, every
+/// verdict the step's due checks may ask for is read on the workers against the state the
+/// seed bank starts from, and the checks take a verdict from here **only while nothing it
+/// read has changed since**; otherwise they read it where they stand, as before.
+///
+/// What a verdict reads that the seed bank writes ([`crate::step::establishes_with`]):
+/// - a photosynthetic species with a light margin ([`crate::step::canopy_pays`]): the stands
+///   within [`crate::step::shade_reach`] columns of the site (any height), and the site's
+///   soluble mineral;
+/// - a saprotroph ([`crate::step::substrate_pools_in_box`]): the dead wood and litter of the
+///   ground within its `rooting_radius` columns;
+/// - nothing else the seed bank writes (the gates read the world; the sky cache only ever
+///   gains the same value for a site).
+///
+/// What the seed bank writes: births and overtoppings add and remove stands (`stand_dirty`);
+/// an overtopped cover's death, attrition's litter, an expired or germinated vine lot change
+/// a site's ground (`ground_dirty`); a death whose wood falls along a line ends the read-ahead
+/// for the rest of the step (`spent`). Each is noted where it happens, and a verdict with a
+/// noted change within its reach (with a column's margin) is read again. A verdict taken
+/// from here makes the sky cache entry the call would have made.
+pub(crate) struct Ahead {
+    /// `(site, species)` ascending, its verdict and the site's sky visibility.
+    verdicts: Vec<((Site, Species), Establish, f64)>,
+    stand_dirty: Vec<Site>,
+    ground_dirty: Vec<Site>,
+    spent: bool,
+    shade: i64,
+    wrap: cubarium_voxel::Wrap,
+    used: u64,
+    stale: u64,
+}
+
+/// The fewest due sites worth reading ahead for (a site is a verdict or three of a few
+/// microseconds each).
+const AHEAD_FLOOR: usize = 16;
+/// The fewest due sites a worker reads the verdicts of.
+const AHEAD_PIECE: usize = 2;
+
+impl Ahead {
+    /// The verdicts the due checks of the step's `span` ticks may ask for: each due site's
+    /// banked species, but for a place held by a stand that keeps every seed out, and the
+    /// photosynthetic ones at night (refused before they read anything). `None` with too few,
+    /// under a trace, or in the tests' serial reference.
+    fn read(
+        flora: &Flora,
+        world: &World,
+        span: u64,
+        act: &Active,
+        cols: Option<&crate::columns::StandColumns>,
+        threads: usize,
+    ) -> Option<Ahead> {
+        if flora.attempts.is_some() || crate::step::serial_reference() || threads <= 1 {
+            return None;
+        }
+        let Flora { config, stands, ground, sky, bank_wheel, .. } = flora;
+        let view = world.view();
+        let daylight = world.life_daylight();
+        let period = check_period(config);
+        let last = flora.tick;
+        let mut sites: Vec<Site> = Vec::new();
+        let mut seen_slots: Vec<usize> = Vec::new();
+        for t in last.saturating_sub(span) + 1..=last {
+            let slot = (t % period) as usize;
+            if seen_slots.contains(&slot) {
+                continue;
+            }
+            seen_slots.push(slot);
+            bank_wheel[slot].peek_due(act, &mut sites);
+        }
+        sites.sort_unstable();
+        sites.dedup();
+        if sites.is_empty() || sites.len() < crate::step::chunk_floor(AHEAD_FLOOR) {
+            return None;
+        }
+        // Each site's asks and their verdicts, a piece of the sites a task.
+        let sites = &sites[..];
+        let read = |range: std::ops::Range<usize>| -> Vec<((Site, Species), Establish, f64)> {
+            let mut out = Vec::new();
+            let mut one: Vec<(Site, f64)> = Vec::with_capacity(1);
+            for &site in &sites[range] {
+                let Ok(gi) = ground.binary_search_by_key(&site, |g| g.site) else {
+                    continue;
+                };
+                let g = &ground[gi];
+                if g.seeds.is_empty() {
+                    continue;
+                }
+                let mut counts = [0u64; Species::COUNT];
+                for c in &g.seeds {
+                    counts[c.species.index()] += seeds_in(c, package_of(config.species(c.species)));
+                }
+                let mut vis = None;
+                for species in Species::ALL {
+                    let sc = config.species(species);
+                    if counts[species.index()] == 0
+                        || crate::groundcover::in_field(config, species)
+                        || (sc.trophic == crate::Trophic::Photo && daylight <= 0.0)
+                    {
+                        continue;
+                    }
+                    let place = config.face_layer(species);
+                    if place == FaceLayer::Plant && crate::columns::find(cols, config, stands, site, FaceLayer::Under).is_some() {
+                        continue;
+                    }
+                    match crate::columns::find(cols, config, stands, site, place) {
+                        Some(si) if !config.species(stands[si].species).ground_cover => continue,
+                        Some(si) if !may_overtop(config, species, stands[si].species) => continue,
+                        _ => {}
+                    }
+                    let v = *vis.get_or_insert_with(|| {
+                        sky.binary_search_by_key(&site, |&(s, _)| s)
+                            .map_or_else(|_| view.sky_visibility(i64::from(site.x), site.y, site.z), |i| sky[i].1)
+                    });
+                    one.clear();
+                    one.push((site, v));
+                    let verdict = crate::step::establishes_with(&view, &mut one, ground, stands, config, site, species, daylight, cols);
+                    out.push(((site, species), verdict, v));
+                }
+            }
+            out
+        };
+        let mut verdicts: Vec<((Site, Species), Establish, f64)> =
+            crate::step::for_pieces(sites.len(), threads, AHEAD_PIECE, 8, read).concat();
+        verdicts.sort_by_key(|e| e.0);
+        Some(Ahead {
+            verdicts,
+            stand_dirty: Vec::new(),
+            ground_dirty: Vec::new(),
+            spent: false,
+            shade: crate::step::shade_reach(config, view.config.voxel_m),
+            wrap: view.config.wrap(),
+            used: 0,
+            stale: 0,
+        })
+    }
+
+    /// Whether `b` lies within `r` columns of `a` on both axes, a column's margin added.
+    fn near(&self, a: Site, b: Site, r: i64) -> bool {
+        let r = r + 1;
+        self.wrap.dx(i64::from(a.x), i64::from(b.x)).abs() <= r && self.wrap.dz(i64::from(a.z), i64::from(b.z)).abs() <= r
+    }
+
+    /// The verdict for `species` at `site` and the site's sky, when it was read ahead and
+    /// nothing it read has changed since.
+    fn verdict(&mut self, config: &FloraConfig, site: Site, species: Species) -> Option<(Establish, f64)> {
+        if self.spent {
+            return None;
+        }
+        let i = self.verdicts.binary_search_by_key(&(site, species), |e| e.0).ok()?;
+        let sc = config.species(species);
+        let mut fresh = true;
+        if sc.trophic == crate::Trophic::Photo && sc.establish_light_margin > 0.0 {
+            fresh &= !self.ground_dirty.contains(&site);
+            fresh &= !self.stand_dirty.iter().any(|&d| self.near(site, d, self.shade));
+        }
+        if sc.trophic == crate::Trophic::Saprotroph {
+            let r = i64::from(sc.rooting_radius);
+            fresh &= !self.ground_dirty.iter().any(|&d| self.near(site, d, r));
+        }
+        if !fresh {
+            self.stale += 1;
+            #[cfg(test)]
+            crate::step::finish_count(crate::step::FinishCount::AheadStale, 1);
+            return None;
+        }
+        self.used += 1;
+        #[cfg(test)]
+        crate::step::finish_count(crate::step::FinishCount::AheadUsed, 1);
+        let (_, v, vis) = self.verdicts[i];
+        Some((v, vis))
+    }
+
+    fn stands_moved(&mut self, site: Site) {
+        self.stand_dirty.push(site);
+    }
+
+    fn ground_moved(&mut self, site: Site) {
+        self.ground_dirty.push(site);
+    }
+}
+
+/// A site's (dead wood, litter, mineral), bit for bit: what [`Ahead`] notes a change of.
+fn ground_read(g: &Ground) -> [u64; 3] {
+    [g.dead_wood.to_bits(), g.litter.to_bits(), g.mineral.to_bits()]
 }
 
 /// [`seed_bank_at`] through the step's column index, when there is one.
@@ -380,6 +579,7 @@ fn seed_bank_at_with(
     flush: bool,
     act: &Active,
     mut cols: Option<&mut crate::columns::StandColumns>,
+    mut ahead: Option<&mut Ahead>,
 ) {
     ensure_wheel(flora);
     let view = world.view();
@@ -435,16 +635,17 @@ fn seed_bank_at_with(
             .collect();
         germinate(
             config, tick, world_seed, &view, stands, ground, ledger, sky, &every, daylight,
-            attempts.as_deref_mut(), death_log, field, spread_edits, cols.as_deref_mut(),
+            attempts.as_deref_mut(), death_log, field, spread_edits, cols.as_deref_mut(), ahead.as_deref_mut(),
         );
     } else {
         germinate(
             config, tick, world_seed, &view, stands, ground, ledger, sky, &due, daylight,
-            attempts.as_deref_mut(), death_log, field, spread_edits, cols.as_deref_mut(),
+            attempts.as_deref_mut(), death_log, field, spread_edits, cols.as_deref_mut(), ahead.as_deref_mut(),
         );
     }
     cubarium_voxel::voxel_seq_next!(spots, "seedbank.age");
     for &gi in &due {
+        let was = ground_read(&ground[gi]);
         age_bank(
             config,
             &view,
@@ -454,6 +655,11 @@ fn seed_bank_at_with(
             &mut ground[gi],
             ledger,
         );
+        if let Some(a) = ahead.as_deref_mut()
+            && ground_read(&ground[gi]) != was
+        {
+            a.ground_moved(ground[gi].site);
+        }
     }
     // Latticevine seed (roster mechanics fix 3), by the stand seeds' rule: at its check a
     // lot past its dormancy falls to litter, else it comes up where a vine can root.
@@ -477,6 +683,9 @@ fn seed_bank_at_with(
         }
     }
     for site in vine_due {
+        if let Some(a) = ahead.as_deref_mut() {
+            a.ground_moved(site);
+        }
         flora.germinate_vine_seed(world, site);
     }
     let Flora { ground, bank_wheel, .. } = flora;
@@ -522,6 +731,7 @@ fn germinate(
     field: &crate::GroundCover,
     edits: &mut Option<crate::spread::StandEdits>,
     cols: Option<&mut crate::columns::StandColumns>,
+    mut ahead: Option<&mut Ahead>,
 ) {
     use crate::columns::find as find_in;
     cubarium_voxel::voxel_seq!(gmsp, "germ.draw");
@@ -596,7 +806,24 @@ fn germinate(
                 rec.cover_forbidden += u32::from(mine);
                 continue;
             }
-            let verdict = crate::step::establishes_with(view, sky, ground, stands, config, site, species, daylight, ro);
+            let ahead_verdict = ahead.as_deref_mut().and_then(|a| a.verdict(config, site, species));
+            let verdict = match ahead_verdict {
+                Some((verdict, vis)) => {
+                    // The cache entry the call would have made.
+                    crate::step::sky_note(sky, site, vis);
+                    #[cfg(debug_assertions)]
+                    {
+                        let mut one = vec![(site, vis)];
+                        debug_assert_eq!(
+                            verdict,
+                            crate::step::establishes_with(view, &mut one, ground, stands, config, site, species, daylight, ro),
+                            "a verdict read ahead is the one read now"
+                        );
+                    }
+                    verdict
+                }
+                None => cubarium_voxel::voxel_spot!("germ.establish", { crate::step::establishes_with(view, sky, ground, stands, config, site, species, daylight, ro) }),
+            };
             if verdict == Establish::Canopy {
                 // Every other gate passed; the light through the taller foliage cannot pay
                 // the newborn's upkeep. The seeds stay banked for a gap.
@@ -726,6 +953,12 @@ fn germinate(
             let cover = stands.remove(si);
             crate::spread::removed(edits, stands, &[si]);
             touched.push(cover.site);
+            if let Some(a) = ahead.as_deref_mut() {
+                a.stands_moved(cover.site);
+                a.ground_moved(cover.site);
+                // Its wood may fall along a line of other sites' ground.
+                a.spent |= config.species(cover.species).falls;
+            }
             die(config, view, &cover, ground, ledger, DeathCause::Overtopped, death_log);
             ledger.overtopped[cover.species.index()] += 1;
             ledger.overtop_pairs[cover.species.index()][species.index()] += 1;
@@ -749,6 +982,11 @@ fn germinate(
             ledger.recruits[species.index()] += 1;
         }
         touched.push(b.site);
+        if let Some(a) = ahead.as_deref_mut() {
+            a.stands_moved(b.site);
+            // The seed spent is the site's bank, which no verdict reads; noted all the same.
+            a.ground_moved(b.site);
+        }
         born.push(b);
         ledger.establishments += 1;
         ledger.seeds_germinated[species.index()] += 1;
@@ -1141,12 +1379,19 @@ fn plan_propagation_with(
 ) -> Vec<Vec<(usize, PropagationPlan)>> {
     // The reference the same-result tests hold the spore plans to: every spore read in the sweep.
     let spores_in_sweep = crate::step::serial_reference();
-    let mut plans = crate::step::for_chunks(
+    // PAR-FINISH: pieces of at least 64 donors, up to 8 a worker. A donor's plan costs from
+    // nothing (no package) to a runner's search of its reach box, and the runners bunch,
+    // so one chunk a worker left most of them waiting on one (3.35 ms on one thread,
+    // 1.59 on twelve). Every donor's plan is its own; they come back in donor order.
+    cubarium_voxel::voxel_seq!(psp, "propagate.plan.donors");
+    let mut plans = crate::step::for_pieces(
         donors.len(),
         threads,
-        &mut Vec::new(),
-        Vec::new,
-        |range, scratch| {
+        64,
+        8,
+        |range| {
+            let mut scratch: Vec<(Site, f64)> = Vec::new();
+            let scratch = &mut scratch;
             let mut plans = Vec::new();
             for si in range.map(|m| donors[m] as usize) {
                 let donor = &stands[si];
@@ -1205,6 +1450,7 @@ fn plan_propagation_with(
             plans
         },
     );
+    cubarium_voxel::voxel_seq_next!(psp, "propagate.plan.spores");
     let spores: Vec<(usize, usize)> = plans
         .iter()
         .enumerate()
@@ -1213,26 +1459,176 @@ fn plan_propagation_with(
         })
         .collect();
     if !spores.is_empty() {
+        // PAR-FINISH: a spore's landing is its tries' faces' gates, each a sky ray and a
+        // substrate box, and one landing alone could hold the workers up (a dark spore's tries
+        // see every roofed face in their columns). So its draws are made first, a spore a
+        // task ([`spore_tries`]); every face's gates are then read on the workers, all the
+        // spores' faces in one list; and each landing is picked from its own faces' gates in
+        // their order ([`spore_pick`]), as [`spore_target`] reads them one by one.
         let groups = spores.len().min(4 * threads.max(1));
         let per = spores.len().div_ceil(groups);
-        let landed = crate::step::par_map(groups, threads, |g| {
+        cubarium_voxel::voxel_seq!(ssp, "spores.tries");
+        let tries: Vec<SporeTries> = crate::step::par_map(groups, threads, |g| {
+            spores[(g * per).min(spores.len())..((g + 1) * per).min(spores.len())]
+                .iter()
+                .map(|&(k, j)| {
+                    let donor = &stands[plans[k][j].0];
+                    spore_tries(view, config.species(donor.species), donor.site, view.config.seed, tick)
+                })
+                .collect::<Vec<SporeTries>>()
+        })
+        .into_iter()
+        .flatten()
+        .collect();
+        let faces: Vec<(usize, Site)> = tries
+            .iter()
+            .enumerate()
+            .flat_map(|(i, t)| t.cands.iter().map(move |&(site, _)| (i, site)))
+            .collect();
+        let species: Vec<Species> = spores.iter().map(|&(k, j)| stands[plans[k][j].0].species).collect();
+        let (faces_ro, species_ro) = (&faces[..], &species[..]);
+        cubarium_voxel::voxel_seq_next!(ssp, "spores.gates");
+        #[cfg(feature = "profile")]
+        cubarium_voxel::profile::spot::count("spores.faces", faces.len() as u64);
+        let gates: Vec<(bool, f64)> = crate::step::for_pieces(faces.len(), threads, SPORE_FACE_PIECE, 8, |range| {
             cubarium_voxel::voxel_spot!("propagate.spores.workers", {
-                spores[(g * per).min(spores.len())..((g + 1) * per).min(spores.len())]
+                faces_ro[range]
                     .iter()
-                    .map(|&(k, j)| {
-                        let donor = &stands[plans[k][j].0];
-                        landing(view, ground, config, config.species(donor.species), donor.site, donor.wood, view.config.seed, tick)
+                    .map(|&(i, site)| {
+                        let g = ground_gates(view, ground, site, config.species(species_ro[i]));
+                        (g.passes(), g.darkness)
                     })
-                    .collect::<Vec<Landing>>()
+                    .collect::<Vec<_>>()
             })
-        });
-        for (&(k, j), target) in spores.iter().zip(landed.into_iter().flatten()) {
+        })
+        .concat();
+        cubarium_voxel::voxel_seq_next!(ssp, "spores.pick");
+        #[cfg(test)]
+        crate::step::finish_count(crate::step::FinishCount::SporeFaces, faces.len() as u64);
+        let mut at = 0;
+        for ((&(k, j), t), &sp) in spores.iter().zip(tries).zip(&species) {
+            let n = t.cands.len();
+            let target = spore_pick(t, &gates[at..at + n], config.species(sp).dark_spore_bias);
+            at += n;
             plans[k][j].1 = PropagationPlan::Spore(target);
         }
         #[cfg(feature = "profile")]
         cubarium_voxel::profile::spot::count("propagate.spores.planned", spores.len() as u64);
     }
     plans
+}
+
+/// PAR-FINISH: the fewest spore faces a worker reads the gates of: one, as a face's gates
+/// (a sky ray, a substrate box) cost tens of microseconds, measured 1.1 ms for 33 faces.
+const SPORE_FACE_PIECE: usize = 1;
+
+/// PAR-FINISH: a spore landing's draws ([`spore_target`]'s, or [`dark_spore_target`]'s):
+/// the faces its tries reach in the order the landing reads them, `true` for a column's
+/// highest face, and its stream after the tries' draws.
+struct SporeTries {
+    cands: Vec<(Site, bool)>,
+    rng: Rng,
+    dark: bool,
+}
+
+/// [`spore_target`]'s draws for a donor of `sc` on `home`, its faces' gates unread: the same
+/// stream, the same tries and the same faces in the same order.
+fn spore_tries(view: &VoxelView<'_>, sc: &SpeciesConfig, home: Site, world_seed: u64, tick: u64) -> SporeTries {
+    let home_index = view.config.index(home.x as i64, home.y, home.z) as u64;
+    let dark = sc.dark_spore_bias > 0.0 && sc.dark_sky_max > 0.0;
+    let c = view.config;
+    let hop = sc.hop as i64;
+    let span = (2 * hop + 1) as usize;
+    let mut rng = Rng::keyed(DOMAIN_SPORES, world_seed, home_index, tick);
+    let mut cands = Vec::new();
+    for _ in 0..sc.spore_tries.max(1) {
+        let dx = rng.below(span) as i64 - hop;
+        let dz = rng.below(span) as i64 - hop;
+        let z = home.z as i64 + dz;
+        if (dx, dz) == (0, 0) {
+            continue;
+        }
+        let Some(z) = c.wrap().z(z) else { continue };
+        let (x, z) = (home.x as i64 + dx, z as u32);
+        let Some(top) = landing_support(view, x, z) else {
+            continue;
+        };
+        if top != home {
+            cands.push((top, true));
+        }
+        if !dark {
+            continue;
+        }
+        for y in view.supports_in_column(x, z) {
+            if y >= top.y || (i64::from(y) - i64::from(home.y)).abs() > hop {
+                continue;
+            }
+            let site = Site { x: top.x, y, z };
+            if site == home {
+                continue;
+            }
+            cands.push((site, false));
+        }
+    }
+    SporeTries { cands, rng, dark }
+}
+
+/// Test plumbing (PAR-FINISH): [`spore_tries`]' faces and the stream after them.
+#[cfg(test)]
+pub(crate) fn spore_tries_for_tests(view: &VoxelView<'_>, sc: &SpeciesConfig, home: Site, world_seed: u64, tick: u64) -> (Vec<(Site, bool)>, SporeTriesForTests) {
+    let t = spore_tries(view, sc, home, world_seed, tick);
+    (t.cands.clone(), SporeTriesForTests(t))
+}
+
+/// Test plumbing (PAR-FINISH): a spore's tries, held for [`spore_pick_for_tests`].
+#[cfg(test)]
+pub(crate) struct SporeTriesForTests(SporeTries);
+
+/// Test plumbing (PAR-FINISH): [`spore_pick`] with each face's gates read here, one by one.
+#[cfg(test)]
+pub(crate) fn spore_pick_for_tests(view: &VoxelView<'_>, ground: &[Ground], sc: &SpeciesConfig, tries: (Vec<(Site, bool)>, SporeTriesForTests)) -> Landing {
+    let gates: Vec<(bool, f64)> = tries.0.iter().map(|&(site, _)| {
+        let g = ground_gates(view, ground, site, sc);
+        (g.passes(), g.darkness)
+    }).collect();
+    spore_pick(tries.1.0, &gates, sc.dark_spore_bias)
+}
+
+/// The landing [`spore_target`] picks from `t`'s faces, `gates` each face's `(passes,
+/// darkness)` ([`ground_gates`]) in their order. Without the dark bias: the first face that
+/// passes, else litter on the last tried. With it: one face drawn by its darkness weight
+/// among those that pass, else litter on the last highest face tried.
+fn spore_pick(t: SporeTries, gates: &[(bool, f64)], bias: f64) -> Landing {
+    let SporeTries { cands, mut rng, dark } = t;
+    if !dark {
+        if let Some(k) = gates.iter().position(|g| g.0) {
+            return Landing::Bank(cands[k].0);
+        }
+        return cands.last().map_or(Landing::Retry, |c| Landing::Lost(c.0));
+    }
+    let last = cands.iter().rev().find(|c| c.1).map(|c| c.0);
+    let mut weighed: Vec<(Site, f64)> = Vec::new();
+    for (&(site, top), &(passes, darkness)) in cands.iter().zip(gates) {
+        if top {
+            if passes {
+                weighed.push((site, 1.0 + bias * darkness));
+            }
+        } else if darkness > 0.0 && passes {
+            weighed.push((site, bias * darkness));
+        }
+    }
+    let total: f64 = weighed.iter().map(|w| w.1).sum();
+    if !(total > 0.0) {
+        return last.map_or(Landing::Retry, Landing::Lost);
+    }
+    let mut pick = rng.unit() * total;
+    for &(site, w) in &weighed {
+        if pick < w {
+            return Landing::Bank(site);
+        }
+        pick -= w;
+    }
+    Landing::Bank(weighed[weighed.len() - 1].0)
 }
 
 /// Photosynthetic gates read water, light and mineral, unchanged during the donor

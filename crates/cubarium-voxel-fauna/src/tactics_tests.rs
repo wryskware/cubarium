@@ -595,7 +595,8 @@ fn moving_bodies_a_hound_does_not_sense_does_not_change_its_decision() {
     let own = animal(&b, h).pack.unwrap().pack;
     if let Some(p) = b.pack_mut(own) {
         p.target = Some(near_calf);
-        p.feast = Some(Site { x: 44, y: SURFACE_Y, z: D / 2 + 4 });
+        // REMAINS: a feast by id, no body lying anywhere (the pack's record of one alone).
+        p.feast = Some(u64::MAX >> 1);
     }
     let period = cubarium_voxel::ticks_at_least_one(f.config.manifest(CH).controller_period_s);
     let mut decided = Vec::new();
@@ -1580,7 +1581,7 @@ fn the_dry_teacher_keeps_a_brain_hounds_hunt_between_samples() {
 /// sees. Returns the world, flora, fauna, the hound and the loftstrider.
 fn kicker_scene(ls_at: (f64, f64), ls_heading: f64) -> (World, Flora, Fauna, u64, u64) {
     let w = arena(11);
-    let mut flora = Flora::new(FloraConfig::default());
+    let flora = Flora::new(FloraConfig::default());
     let mut f = Fauna::new(config());
     let hs = pack(&mut f, &w, 2);
     let h = hs[0];
@@ -1591,9 +1592,9 @@ fn kicker_scene(ls_at: (f64, f64), ls_heading: f64) -> (World, Flora, Fauna, u64
     let geometry = crate::body_of(&f.config, &a).expect("a body");
     let (x, z) = crate::body::mouth_columns(&w.view(), &a.pose, &geometry)[0];
     let site = Site { x: x.rem_euclid(i64::from(W)) as u32, y: a.site.y, z };
-    assert!(flora.deposit(site, cubarium_voxel_flora::Deposit { kind: cubarium_voxel_flora::DepositKind::Carrion, organic: 5.0, mineral: 0.25, energy: 10.0 }));
-    assert!(flora.lay_carcass(site, cubarium_voxel_flora::Carcass { lineage: Founder::Browser.index() as u8, heading_rad: 0.0, organic: 5.0 }));
-    f.side_mut(|s| { s.hounds.entry(h).or_default().carcass = Some(site); });
+    // REMAINS: a dead frondgrazer under its mouth.
+    let kill = f.lay_remains(site, Founder::Browser, 5.0, 0.0, VOXEL_M).expect("a body is laid");
+    f.side_mut(|s| { s.hounds.entry(h).or_default().carcass = Some(kill); });
     // A kick costs more than any meal: the carcass is never worth the kicker's kicks (follow-up
     // 2 weighs it, [`weigh_carcass`]; these cases are the keeping clear).
     f.config_mut().founders[CH.index()].pack.as_mut().expect("the pack table").tactics.wound_cost = 1e9;
@@ -1871,7 +1872,7 @@ fn a_kick_that_lands_on_a_hound_is_remembered_with_its_kicker() {
 /// its centre's x.
 fn guarded_carcass_scene(hunger: f64) -> (World, Flora, Fauna, u64, u64, Site, f64) {
     let w = arena(17);
-    let mut flora = Flora::new(FloraConfig::default());
+    let flora = Flora::new(FloraConfig::default());
     let mut f = Fauna::new(config());
     let hs = pack(&mut f, &w, 2);
     let h = hs[0];
@@ -1885,9 +1886,9 @@ fn guarded_carcass_scene(hunger: f64) -> (World, Flora, Fauna, u64, u64, Site, f
     let site = Site { x: ((ls_x - 0.5 * keep) / VOXEL_M) as u32, y: a.site.y, z: (MID_Z / VOXEL_M) as u32 };
     let (cx, _) = centre(site, VOXEL_M);
     assert!(ls_x - cx < keep && ls_x - 8.0 > keep, "the carcass inside the kept distance, the hound outside it");
-    assert!(flora.deposit(site, cubarium_voxel_flora::Deposit { kind: cubarium_voxel_flora::DepositKind::Carrion, organic: a.body, mineral: 0.25, energy: 10.0 }));
-    assert!(flora.lay_carcass(site, cubarium_voxel_flora::Carcass { lineage: Founder::Browser.index() as u8, heading_rad: 0.0, organic: a.body }));
-    f.side_mut(|s| { s.hounds.entry(h).or_default().carcass = Some(site); });
+    // REMAINS: a dead frondgrazer the size of the hound lying on `site`.
+    let kill = f.lay_remains(site, Founder::Browser, a.body, 0.0, VOXEL_M).expect("a body is laid");
+    f.side_mut(|s| { s.hounds.entry(h).or_default().carcass = Some(kill); });
     let cap = crate::body::effective_config(&f.config, &a).reserve_of(a.body);
     animal_mut(&mut f, h).reserve = (1.0 - hunger) * cap;
     sees(&mut f, h, &[(ls, class::PREY)]);
@@ -1923,8 +1924,8 @@ fn a_fed_hound_gives_up_a_guarded_carcass_and_holds_off_it_for_the_shun() {
     assert_eq!(held, "give_up");
     assert!(matches!(subject, Subject::Body { id, .. } if id == ls), "on the kicker: {subject:?}");
     let m = f.side().hounds[&h];
-    assert_eq!(m.carcass, Some(site), "it keeps the carcass in mind");
-    assert!(m.shuns(carcass_key(site), f.tick) && m.gave_up_tick == given_at, "shunned, resting off: {m:?}");
+    assert_eq!(m.carcass, Some(remains_on(&f, site)), "it keeps the carcass in mind");
+    assert!(m.shuns(carcass_key(remains_on(&f, site)), f.tick) && m.gave_up_tick == given_at, "shunned, resting off: {m:?}");
 
     // The kicker leaves: past its kept distance of the carcass. Past the rest, within the shun:
     // it does not go to the carcass.
@@ -1959,7 +1960,7 @@ fn a_fed_hound_gives_up_a_guarded_carcass_and_holds_off_it_for_the_shun() {
     assert_eq!(act.feed, 0.0, "sensed only: not feeding: {act:?}");
     assert_eq!(held_of(&f, h).0, "give_up");
     assert!(matches!(held_of(&f, h).1, Subject::Body { id, .. } if id == ls));
-    assert!(f.side().hounds[&h].shuns(carcass_key(site), f.tick), "sensed only: shunned");
+    assert!(f.side().hounds[&h].shuns(carcass_key(remains_on(&f, site)), f.tick), "sensed only: shunned");
 
     // The switch off: it walks to the guarded carcass.
     let (w, flora, mut f, h, _ls, _, _) = guarded_carcass_scene(0.0);
@@ -2193,20 +2194,27 @@ fn after_a_give_up_beside_a_kicker_the_hound_backs_away_from_it() {
 fn settle_scent(f: &mut Fauna, w: &World, flora: &Flora, updates: u32) {
     for _ in 0..updates {
         let mut field = std::mem::take(&mut f.scent);
-        field.update(&w.view(), &flora.view(), &f.animals(), &f.config);
+        field.update_with(&w.view(), &flora.view(), &f.animals(), f.view().remains, &f.config);
         f.scent = field;
     }
 }
 
-/// Lays `organic` of carrion on the plain at `x_m` on the middle row, with a carcass record
-/// (`record`) or without (a smear under the record's cut-off, which no mouth takes).
-fn lay_carrion(flora: &mut Flora, x_m: f64, organic: f64, record: bool) -> Site {
+/// Lays `organic` of carrion on the plain at `x_m` on the middle row: a dead body (`record`:
+/// REMAINS, a remains record lying on that face alone) or a smear on the ground (no body,
+/// which no mouth takes).
+fn lay_carrion(flora: &mut Flora, f: &mut Fauna, x_m: f64, organic: f64, record: bool) -> Site {
     let site = Site { x: (x_m / VOXEL_M) as u32, y: SURFACE_Y, z: (MID_Z / VOXEL_M) as u32 };
-    assert!(flora.deposit(site, cubarium_voxel_flora::Deposit { kind: cubarium_voxel_flora::DepositKind::Carrion, organic, mineral: 0.05 * organic, energy: organic }));
     if record {
-        assert!(flora.lay_carcass(site, cubarium_voxel_flora::Carcass { lineage: Founder::Browser.index() as u8, heading_rad: 0.0, organic }));
+        f.lay_remains(site, Founder::Browser, organic, 0.0, VOXEL_M).expect("a body is laid");
+    } else {
+        assert!(flora.deposit(site, cubarium_voxel_flora::Deposit { kind: cubarium_voxel_flora::DepositKind::Carrion, organic, mineral: 0.05 * organic, energy: organic }));
     }
     site
+}
+
+/// REMAINS: the remains id of the dead body lying on `site`.
+fn remains_on(f: &Fauna, site: Site) -> u64 {
+    f.view().remains.iter().find(|r| r.site == site).expect("a body lies there").id
 }
 
 /// A pack of two on the arena: hound `h` at x 8 facing east, hungry, its packmate far west
@@ -2224,7 +2232,7 @@ fn trail_scene(ahead_m: f64, record: bool, settle: u32, configure: impl FnOnce(&
     place(&mut f, h, 8.0, MID_Z, EAST);
     place(&mut f, hs[1], 28.0, MID_Z, WEST);
     let body = animal(&f, h).body;
-    let site = lay_carrion(&mut flora, 8.0 + ahead_m, body, record);
+    let site = lay_carrion(&mut flora, &mut f, 8.0 + ahead_m, body, record);
     settle_scent(&mut f, &w, &flora, settle);
     set_percept(&mut f, h, &[]);
     (w, flora, f, h, site)
@@ -2297,7 +2305,9 @@ fn a_hound_on_a_carrion_trail_reaches_the_carcass_and_eats() {
 #[test]
 fn a_hound_with_its_kill_in_reach_eats_there_not_up_a_farther_scent() {
     let (w, mut flora, mut f, h, _far) = trail_scene(beyond_scan(&FaunaConfig::default()), true, 600, |_| {});
-    let kill = lay_carrion(&mut flora, 9.0, 0.25 * animal(&f, h).body, true);
+    let body = 0.25 * animal(&f, h).body;
+    let at = lay_carrion(&mut flora, &mut f, 9.0, body, true);
+    let kill = remains_on(&f, at);
     f.side_mut(|s| { s.hounds.entry(h).or_default().carcass = Some(kill); });
     let act = decide(&mut f, &w, &flora, h);
     assert_eq!(f.ledger.carrion_trail_samples, 0, "{}", decision(&f, act, h));
@@ -2353,14 +2363,19 @@ fn closed_totals(f: &Fauna, flora: &Flora) -> [f64; 3] {
     let l = v.ledger;
     let flora = flora.view();
     [
-        flora.organic() + v.organic() + l.respired_out + l.removed_organic_out,
-        flora.mineral() + v.mineral() + l.removed_mineral_out,
-        flora.energy() + v.energy() + l.heat_out + l.removed_energy_out,
+        // REMAINS: a dead body's rot leaves the system from this layer.
+        flora.organic() + v.organic() + l.respired_out + l.decomposed_organic_out + l.removed_organic_out,
+        // A face's first deposit provisions its ground's mineral (`seeded_mineral_in`): a dead
+        // body's face gets its ground when it first sheds, not when it dies.
+        flora.mineral() + v.mineral() + l.removed_mineral_out - flora.ledger.seeded_mineral_in,
+        flora.energy() + v.energy() + l.heat_out + l.decomposed_energy_out + l.removed_energy_out,
     ]
 }
 
-fn carrion_at(flora: &Flora, s: Site) -> f64 {
-    flora.view().ground_at(s).map_or(0.0, |g| g.carrion)
+/// The carrion on face `s`: its ground pool and the organic matter of the dead bodies lying
+/// there (REMAINS).
+fn carrion_at(f: &Fauna, flora: &Flora, s: Site) -> f64 {
+    flora.view().ground_at(s).map_or(0.0, |g| g.carrion) + f.view().remains.iter().filter(|r| r.site == s).map(|r| r.held.organic).sum::<f64>()
 }
 
 fn ticks_s(s: f64) -> u32 {
@@ -2380,7 +2395,7 @@ fn scent_trail_meal_is_eaten_at_the_carcass_with_the_howl_and_matter_conserved()
     let a0 = animal(&f, h);
     assert!(dist((a0.pose.x, a0.pose.z), (cx, cz)) > f.config.hunt.carcass_scan_m, "fixture: beyond its scan");
     let t0 = closed_totals(&f, &flora);
-    let c0 = carrion_at(&flora, site);
+    let c0 = carrion_at(&f, &flora, site);
     let mut howled_at_carcass = false;
     let scan = f.config.hunt.carcass_scan_m;
     let max = ticks_s(90.0);
@@ -2394,9 +2409,11 @@ fn scent_trail_meal_is_eaten_at_the_carcass_with_the_howl_and_matter_conserved()
         howled_at_carcass
     });
     assert!(howled_at_carcass, "it howls the regroup howl at the carcass: {}", decision(&f, Actions::REST, h));
-    let taken = c0 - carrion_at(&flora, site);
+    let taken = c0 - carrion_at(&f, &flora, site);
     let eaten = f.ledger.eaten_carrion_by_founder[CH.index()];
-    assert!(taken > 0.0 && (taken - eaten).abs() <= 1e-9 * c0, "the site lost what the mouths took: {taken} vs {eaten}");
+    // REMAINS: the body rots as it lies, so the site lost what the mouths took and its rot.
+    let rotted = f.ledger.decomposed_organic_out;
+    assert!(taken > 0.0 && (taken - eaten - rotted).abs() <= 1e-9 * c0, "the site lost what the mouths took and the rot: {taken} vs {eaten} + {rotted}");
     let t1 = closed_totals(&f, &flora);
     for (k, what) in ["organic", "mineral", "energy"].iter().enumerate() {
         assert!((t1[k] - t0[k]).abs() <= 1e-9 * t0[k].abs().max(1.0), "{what}: {} -> {}", t0[k], t1[k]);
@@ -2420,7 +2437,8 @@ fn a_hound_walks_round_a_wall_the_way_the_carrion_scent_comes_round() {
     let h = hs[0];
     place(&mut f, h, 8.0, MID_Z, EAST);
     place(&mut f, hs[1], 28.0, MID_Z, WEST);
-    let site = lay_carrion(&mut flora, 16.0, animal(&f, h).body, true);
+    let body = animal(&f, h).body;
+    let site = lay_carrion(&mut flora, &mut f, 16.0, body, true);
     assert!(8.0 > f.config.hunt.carcass_scan_m, "fixture: the carcass is beyond the scan");
     settle_scent(&mut f, &w, &flora, 600);
     set_percept(&mut f, h, &[]);
@@ -2459,16 +2477,19 @@ fn of_two_carcasses_smelled_the_hound_eats_at_the_nearer() {
     // The packmate beside the hound, a little behind it, so it is nearer the east carcass too.
     place(&mut f, hs[1], 9.0, MID_Z + 3.0, 0.0);
     let body = animal(&f, h).body;
-    let near = lay_carrion(&mut flora, 8.0 + near_m, body, true);
-    let far = lay_carrion(&mut flora, (8.0 - far_m).rem_euclid(RING), body, true);
-    let far0 = carrion_at(&flora, far);
-    let near0 = carrion_at(&flora, near);
+    let near = lay_carrion(&mut flora, &mut f, 8.0 + near_m, body, true);
+    let far = lay_carrion(&mut flora, &mut f, (8.0 - far_m).rem_euclid(RING), body, true);
+    let far0 = carrion_at(&f, &flora, far);
+    let near0 = carrion_at(&f, &flora, near);
     settle_scent(&mut f, &w, &flora, 600);
     set_percept(&mut f, h, &[]);
     let ate = fixture::step_until(&mut f, &w, &mut flora, ticks_s(90.0), |fa| fa.ledger.eaten_carrion_by_founder[CH.index()] > 0.0);
     assert!(ate.is_some(), "it eats within 90 s: {}", decision(&f, Actions::REST, h));
-    assert!(carrion_at(&flora, near) < near0, "the nearer carcass was eaten");
-    assert_eq!(carrion_at(&flora, far), far0, "the farther carcass is untouched");
+    assert!(carrion_at(&f, &flora, near) < near0, "the nearer carcass was eaten");
+    // REMAINS: the body rots where it lies (`exp(-rot)` of it, to the discrete steps' 1e-4);
+    // any bite would take far more.
+    let r = f.view().remains.iter().find(|r| r.site == far).expect("the farther body");
+    assert!((r.held.organic / (far0 * (-r.rot).exp()) - 1.0).abs() < 1e-4, "the farther carcass is untouched but for its rot: {} of {far0}", r.held.organic);
 }
 
 /// **A smelled carcass comes before a new hunt**: with a lone calf it could hunt in its senses
@@ -2580,7 +2601,7 @@ fn a_trail_to_a_smear_is_given_up_once_and_not_walked_again() {
     let (w, mut flora, mut f, h, smear) = trail_scene(beyond_scan(&FaunaConfig::default()), false, 600, give_up_knobs);
     let mate = index_id(&f, h, 1);
     animal_mut(&mut f, mate).eating = false;
-    let c0 = carrion_at(&flora, smear);
+    let c0 = carrion_at(&f, &flora, smear);
     let give_up = f.config.hunt.carrion_trail_give_up_s;
     let (samples, give_ups) = trail_log(&mut f, &w, &mut flora, give_up + 45.0);
     let first = *samples.first().expect("it walks the smear's scent");
@@ -2591,7 +2612,7 @@ fn a_trail_to_a_smear_is_given_up_once_and_not_walked_again() {
     assert_eq!(give_ups.len(), 1, "given up once: {give_ups:?}");
     let after: Vec<u64> = samples.iter().copied().filter(|&t| t > given).collect();
     assert!(after.is_empty(), "no trail after the give-up (a loop): {} samples after tick {given}, first {:?}", after.len(), after.first());
-    assert_eq!(carrion_at(&flora, smear), c0, "the smear is never eaten");
+    assert_eq!(carrion_at(&f, &flora, smear), c0, "the smear is never eaten");
     assert_eq!(f.ledger.eaten_carrion_by_founder[CH.index()], 0.0);
 }
 
@@ -2606,12 +2627,17 @@ fn a_carcass_eaten_before_arrival_ends_the_trail_without_a_loop() {
     animal_mut(&mut f, mate).eating = false;
     let (early, _) = trail_log(&mut f, &w, &mut flora, 3.0);
     assert!(!early.is_empty(), "fixture: on the trail");
-    let organic = flora.view().ground_at(site).and_then(|g| g.carcass).expect("the record").organic;
-    let gone = flora.config().carcass_gone_fraction;
-    let c = carrion_at(&flora, site);
-    flora.take_carrion(site, c - 0.5 * gone * organic).expect("taken by another");
-    assert!(flora.view().ground_at(site).is_some_and(|g| g.carcass.is_none() && g.carrion > 0.0), "fixture: the record gone, a remnant left");
-    let rem = carrion_at(&flora, site);
+    // REMAINS: another takes most of the body, past its spent threshold; its record ends and the
+    // remnant lies on the ground.
+    let kill = remains_on(&f, site);
+    let organic = f.view().remains.iter().find(|r| r.id == kill).expect("the record").at_death.organic;
+    let gone = f.config.remains.spent_fraction;
+    let c = carrion_at(&f, &flora, site);
+    let taken = f.lane(|cx| crate::remains::find_mut(&mut cx.remains, kill).map(|r| crate::remains::take(r, c - 0.5 * gone * organic)));
+    assert!(taken.is_some_and(|t| t.organic > 0.0), "taken by another");
+    crate::remains::end_all(&mut f, &mut flora);
+    assert!(f.view().remains.is_empty() && flora.view().ground_at(site).is_some_and(|g| g.carrion > 0.0), "fixture: the record gone, a remnant left");
+    let rem = carrion_at(&f, &flora, site);
     let give_up = f.config.hunt.carrion_trail_give_up_s;
     let (samples, give_ups) = trail_log(&mut f, &w, &mut flora, give_up + 40.0);
     let end = f.tick;
@@ -2619,7 +2645,7 @@ fn a_carcass_eaten_before_arrival_ends_the_trail_without_a_loop() {
     let limit = start + u64::from(ticks_s(give_up + 3.0 * f.config.manifest(CH).controller_period_s));
     assert!(samples.iter().all(|&t| t <= limit), "the trail ends within the give-up: last sample {:?}, limit {limit}, end {end}", samples.last());
     assert!(give_ups.len() <= 1, "at most one give-up: {give_ups:?}");
-    assert_eq!(carrion_at(&flora, site), rem, "the remnant is not eaten");
+    assert_eq!(carrion_at(&f, &flora, site), rem, "the remnant is not eaten");
     assert_eq!(f.ledger.eaten_carrion_by_founder[CH.index()], 0.0);
 }
 

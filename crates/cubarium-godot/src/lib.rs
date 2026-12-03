@@ -766,6 +766,9 @@ fn view_dict(v: &View) -> VarDictionary {
         put(&mut carcasses, "heading", PackedFloat32Array::from(c.heading.as_slice()));
         put(&mut carcasses, "state", PackedByteArray::from(c.state.as_slice()));
         put(&mut carcasses, "remaining", PackedFloat32Array::from(c.remaining.as_slice()));
+        put(&mut carcasses, "decay", PackedFloat32Array::from(c.decay.as_slice()));
+        put(&mut carcasses, "dead_s", PackedFloat32Array::from(c.dead_s.as_slice()));
+        put(&mut carcasses, "size", PackedFloat32Array::from(c.size.as_slice()));
         put(&mut carcasses, "organic", PackedFloat32Array::from(c.organic.as_slice()));
         put(&mut d, "carcasses", carcasses);
         put(&mut d, "sky", to_variant(&serde_json::to_value(&f.sky).unwrap_or(Value::Null)));

@@ -14,7 +14,7 @@ use cubarium_voxel::config::Topology;
 use cubarium_voxel::{Command, Config, Material, World};
 use cubarium_voxel_fauna::{Fauna, FaunaConfig, Founder};
 use cubarium_voxel_flora::{
-    Carcass, Command as PlantCommand, CrownCache, Deposit, DepositKind, Flora, FloraConfig, Site,
+    Command as PlantCommand, CrownCache, Flora, FloraConfig, Site,
 };
 use std::collections::BTreeMap;
 
@@ -66,15 +66,18 @@ fn plant(f: &mut Flora, w: &World, x: i64, z: u32) -> u64 {
         .unwrap()
         .id
 }
+/// Animals stamped (REMAINS-MODEL): only then are dead bodies the carcass marks this checks.
 fn config(w: &World) -> VoxelConfig {
-    VoxelConfig {
+    let mut cfg = VoxelConfig {
         sim: cubarium_session::SimParams {
             world: w.config().clone(),
             ..Default::default()
         },
         lighting: Lighting::Lit,
         ..Default::default()
-    }
+    };
+    cfg.figures.animals = crate::voxel::figure::AnimalDraw::Stamped;
+    cfg
 }
 fn models(w: &World) -> Arc<ModelLibrary> {
     Arc::new(
@@ -177,7 +180,8 @@ fn rf_independent_live_image_at_one_and_ten_ticks() {
             let mut f = Flora::new(FloraConfig::default());
             plant(&mut f, &w, 0, 0);
             plant(&mut f, &w, 23, 7);
-            let a = Fauna::new(FaunaConfig::default());
+            let mut a = Fauna::new(FaunaConfig::default());
+            let mut body: Option<u64> = None;
             let cfg = config(&w);
             let lib = models(&w);
             let (mut enc, mut feed, mut image) = (
@@ -216,27 +220,14 @@ fn rf_independent_live_image_at_one_and_ten_ticks() {
                         assert!(f.apply(&w, PlantCommand::Clear { x: 0, z: 0 }));
                     }
                     6 => {
+                        // REMAINS: a dead body on the animal layer.
                         let site = Site { x: 0, y: 3, z: 7 };
-                        assert!(f.deposit(
-                            site,
-                            Deposit {
-                                kind: DepositKind::Carrion,
-                                organic: 3.0,
-                                mineral: 0.2,
-                                energy: 3.0
-                            }
-                        ));
-                        assert!(f.lay_carcass(
-                            site,
-                            Carcass {
-                                lineage: Founder::Browser.index() as u8,
-                                heading_rad: 0.7,
-                                organic: 3.0
-                            }
-                        ));
+                        body = a.lay_remains(site, Founder::Browser, 3.0, 0.7, w.config().voxel_m);
+                        assert!(body.is_some());
                     }
                     8 => {
-                        f.take_carrion(Site { x: 0, y: 3, z: 7 }, f64::MAX);
+                        let id = body.expect("the body");
+                        cubarium_voxel_fauna::ecs::colony_lane(a.ecs_mut(), |l| l.take_remains(id, f64::MAX));
                     }
                     _ => {}
                 }

@@ -46,8 +46,8 @@
 
 use cubarium_voxel::{DT, TICK_HZ, VoxelView, World};
 
-use crate::step::{add_litter_cap, provisioned_slot};
-use crate::{Flora, FloraConfig, Site, take_pool};
+use crate::step::add_litter_cap;
+use crate::{Flora, FloraConfig, Ground, Site, take_pool};
 
 /// Flora ticks per film step: one simulated second. A scheduling numeric, not ecology.
 pub(crate) const FILM_EVERY: u64 = TICK_HZ as u64;
@@ -294,6 +294,7 @@ pub(crate) fn step(
     daylight: f64,
     steps: u64,
     act: &crate::spread::Active,
+    threads: usize,
 ) {
     cubarium_voxel::voxel_seq!(flsp, "film.sites");
     let view = world.view();
@@ -464,53 +465,79 @@ pub(crate) fn step(
     }
     let rate = c.film_spread_per_s * dt;
     let wrap = view.config.wrap();
-    let mut moves: Vec<(Site, Site, f64)> = Vec::new();
-    for (&(from, f), &pre) in sources.iter().zip(&source_reads) {
-        let cols = wrap.neighbours4(from.z as usize * wrap.width as usize + from.x as usize);
-        for (j, col) in cols.into_iter().enumerate() {
-            // The target and its wetness: read ahead (PLANT-FINISH), or here.
-            let target = match (reads, pre) {
-                (Some(r), Some(at)) => r.targets[at][j],
-                _ => {
-                    if col == usize::MAX { continue; }
-                    let (x, z) = (col % wrap.width as usize, col / wrap.width as usize);
-                    crate::seeds::support_near(&view, x as i64, z as u32, from.y).map(|to| {
-                        let (w, k) = classify(&view, c, i64::from(to.x), to.y, to.z);
-                        (to, w, k)
-                    })
+    // PAR-FINISH: the moves are planned on the workers, a piece of the sources each: a
+    // source's moves read only the step-start film (`before`), the reads and, outside a
+    // spread step's slice, the ground, none of which the planning writes. Each move carries
+    // where its two sites stood in the ground then; the moves are applied below on this
+    // thread in the sources' order, as one pass made them.
+    let ground_ro: &[Ground] = ground;
+    let (sources, source_reads, before) = (&sources[..], &source_reads[..], &before[..]);
+    let plan = |range: std::ops::Range<usize>| -> Vec<Move> {
+        let mut moves: Vec<Move> = Vec::new();
+        for (&(from, f), &pre) in sources[range.clone()].iter().zip(&source_reads[range]) {
+            let cols = wrap.neighbours4(from.z as usize * wrap.width as usize + from.x as usize);
+            for (j, col) in cols.into_iter().enumerate() {
+                // The target and its wetness: read ahead (PLANT-FINISH), or here.
+                let target = match (reads, pre) {
+                    (Some(r), Some(at)) => r.targets[at][j],
+                    _ => {
+                        if col == usize::MAX { continue; }
+                        let (x, z) = (col % wrap.width as usize, col / wrap.width as usize);
+                        crate::seeds::support_near(&view, x as i64, z as u32, from.y).map(|to| {
+                            let (w, k) = classify(&view, c, i64::from(to.x), to.y, to.z);
+                            (to, w, k)
+                        })
+                    }
+                };
+                let Some((to, to_wet, to_k)) = target else {
+                    continue;
+                };
+                if to == from {
+                    continue;
                 }
-            };
-            let Some((to, to_wet, to_k)) = target else {
-                continue;
-            };
-            if to == from {
-                continue;
-            }
-            // Onto wet-eligible ground, or land-wet ground up to its own capacity.
-            let room = match (to_wet, to_k) {
-                (FilmWet::Under(_), _) => f64::INFINITY,
-                (FilmWet::Land, k) => k * area,
-                (FilmWet::Dry, _) => continue,
-            };
-            // Outside a spread step's slice, nothing has moved the film yet this step.
-            let there = match before.binary_search_by_key(&to, |e| e.0) {
-                Ok(i) => before[i].1,
-                Err(_) if !act.is_all() => {
-                    ground.binary_search_by_key(&to, |g| g.site).map_or(0.0, |i| ground[i].film)
-                }
-                Err(_) => 0.0,
-            };
-            if there < f && there < room {
-                let amount = (rate * f).min(0.5 * (f - there)).min(room - there);
-                if amount > 0.0 {
-                    moves.push((from, to, amount));
+                // Onto wet-eligible ground, or land-wet ground up to its own capacity.
+                let room = match (to_wet, to_k) {
+                    (FilmWet::Under(_), _) => f64::INFINITY,
+                    (FilmWet::Land, k) => k * area,
+                    (FilmWet::Dry, _) => continue,
+                };
+                // Outside a spread step's slice, nothing has moved the film yet this step.
+                let there = match before.binary_search_by_key(&to, |e| e.0) {
+                    Ok(i) => before[i].1,
+                    Err(_) if !act.is_all() => {
+                        ground_ro.binary_search_by_key(&to, |g| g.site).map_or(0.0, |i| ground_ro[i].film)
+                    }
+                    Err(_) => 0.0,
+                };
+                if there < f && there < room {
+                    let amount = (rate * f).min(0.5 * (f - there)).min(room - there);
+                    if amount > 0.0 {
+                        let to_at = ground_ro.binary_search_by_key(&to, |g| g.site);
+                        let from_at = ground_ro.binary_search_by_key(&from, |g| g.site);
+                        moves.push(Move { from, to, amount, to_at, from_at });
+                    }
                 }
             }
         }
+        moves
+    };
+    let moves: Vec<Move> = if crate::step::serial_reference() {
+        plan(0..sources.len())
+    } else {
+        crate::step::for_pieces(sources.len(), threads, SPREAD_PIECE, 1, plan).concat()
+    };
+    #[cfg(test)]
+    if !crate::step::serial_reference() {
+        crate::step::finish_count(crate::step::FinishCount::FilmMoves, moves.len() as u64);
     }
-    for &(from, to, amount) in &moves {
-        let t = provisioned_slot(c, ground, to, ledger);
-        let Ok(s) = ground.binary_search_by_key(&from, |g| g.site) else {
+    // The sites the moves below gave a ground entry, ascending: an index found before them
+    // moves up by those below its site.
+    let mut added: Vec<Site> = Vec::new();
+    for &Move { from, to, amount, to_at, from_at } in &moves {
+        let to_at = crate::step::searched_since(to_at, to, &added);
+        let t = crate::step::provisioned_slot_at(c, ground, to, to_at, ledger);
+        crate::step::note_added(&mut added, to_at, to);
+        let Ok(s) = crate::step::searched_since(from_at, from, &added) else {
             continue;
         };
         let src = &mut ground[s];
@@ -527,4 +554,19 @@ pub(crate) fn step(
         dst.film_mineral += moved.mineral;
         dst.film_energy += moved.energy;
     }
+}
+
+/// PAR-FINISH: the fewest film sources a worker plans the spread of (a source's four
+/// targets are four searches of the step-start film).
+const SPREAD_PIECE: usize = 256;
+
+/// One planned film move: `amount` from `from` to `to`, and where each site stood in the
+/// ground when the moves were planned (a [`slice::binary_search`]'s answer).
+#[derive(Clone, Copy)]
+struct Move {
+    from: Site,
+    to: Site,
+    amount: f64,
+    to_at: Result<usize, usize>,
+    from_at: Result<usize, usize>,
 }

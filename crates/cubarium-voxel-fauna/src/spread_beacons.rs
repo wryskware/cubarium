@@ -139,7 +139,7 @@ impl SpreadBeacons {
             #[cfg(feature = "profile")]
             cubarium_voxel::profile::add(cubarium_voxel::profile::Count::BeaconStandsChanged, 1);
         }
-        if let Source::Bloom { first, len } = b.sources[i] {
+        if let Source::Bloom { first, len, .. } = b.sources[i] {
             self.spare_members.entry(len).or_default().push(first);
         }
         if b.live[i] != u32::MAX {
@@ -293,7 +293,7 @@ impl SpreadBeacons {
             (1, usize::MAX),
         );
         for ((beacon, q), src) in list.into_iter().zip(scent).zip(sources) {
-            let Source::Bloom { first, len } = src else { unreachable!() };
+            let Source::Bloom { first, len, sky_cell } = src else { unreachable!() };
             let faces = &members[first as usize..(first + len) as usize];
             let key = BeaconOrder::Bloom(faces[0].0);
             self.bloom_keys.insert(fv.cover.bloom_of(faces[0].1), key);
@@ -305,7 +305,7 @@ impl SpreadBeacons {
                 b.members.extend_from_slice(faces);
                 first
             };
-            self.insert(b, key, (beacon, q, Source::Bloom { first, len }), dirty);
+            self.insert(b, key, (beacon, q, Source::Bloom { first, len, sky_cell }), dirty);
         }
     }
 
@@ -356,7 +356,9 @@ impl SpreadBeacons {
             }
         }
         self.patch_flowers(b, view, fv, full, listed.faces, &mut dirty);
-        b.grid.as_mut().unwrap().refresh_ordered(&b.built, &b.built_scent, &b.live, dirty);
+        let _cells = b.grid.as_mut().unwrap().refresh_ordered(&b.built, &b.built_scent, &b.live, dirty);
+        #[cfg(test)]
+        { b.patched_cells += _cells as u64; }
         true
     }
 }

@@ -108,18 +108,18 @@ fn a_butcher_whose_store_goes_out_of_reach_sets_its_cut_down_once_and_stops() {
         Ok(Placed::Body { id, .. }) => id,
         other => panic!("a grazer: {other:?}"),
     };
-    let site = sim.fauna().view().animals.iter().find(|a| a.id == grazer).unwrap().site;
     sim.edit(|e| cubarium_voxel_fauna::apply_hit(e.fauna, e.flora, grazer, 1.0, Founder::Colonist));
-    let pool = |sim: &Sim| sim.flora().view().ground_at(site).map_or(0.0, |g| g.carrion);
+    // REMAINS: the dead body's record holds its matter, by the dead animal's id.
+    let pool = |sim: &Sim| sim.fauna().view().remains.iter().find(|r| r.id == grazer).map_or(0.0, |r| r.held.organic);
     let pool0 = pool(&sim);
-    assert!(pool0 > 0.0, "the carcass pools carrion");
+    assert!(pool0 > 0.0, "the dead body holds its matter");
     let load = pool0 / 6.0;
     let colonist = sim.spawn_colonist(At::Face { x: 6, y: SUPPORT_Y, z: 6 }, 0.0).expect("a colonist");
     set_meat_load(&mut sim, colonist, load);
     // FOOD-STAPLE-3: work is paced per unit of the cut; one second for this one.
     sim.fauna_mut().config_mut().settlement.wood_meat.meat_s_per_org = 1.0 / load;
     place_store(sim.fauna_mut(), ground(18, 6), V, 1e6).expect("a store, reachable for now");
-    let d = jobs::butcher::designate(sim.fauna_mut(), site).expect("a butcher designation");
+    let d = jobs::butcher::designate(sim.fauna_mut(), grazer).expect("a butcher designation");
     let working = (0..600).any(|_| {
         sim.step();
         cubarium_voxel_colony::colonist(sim.fauna(), colonist).is_some_and(|(_, j, _, _)| j.kind == JobKind::Butcher && j.phase == Phase::Work)
@@ -145,7 +145,7 @@ fn a_butcher_whose_store_goes_out_of_reach_sets_its_cut_down_once_and_stops() {
     let block_ticks = (sim.fauna().config().settlement.blocked_after_s * f64::from(cubarium_voxel_fauna::TICK_HZ)) as u64;
     let (cut_at, down_at) = (cut_at.expect("a cut"), down_at.expect("set down"));
     assert!(down_at - cut_at < block_ticks, "the cut is set down at once ({} ticks), not after the block ({block_ticks})", down_at - cut_at);
-    let taken = cubarium_voxel_colony::ledger(sim.fauna()).from_flora.organic;
+    let taken = cubarium_voxel_colony::ledger(sim.fauna()).from_fauna.organic;
     let s = state(sim.fauna());
     eprintln!("butcher: pool {pool0}, load {load}, taken {taken}, cuts {cuts}, loose {}", s.items.0.len());
     assert_eq!(cuts, 1, "one cut, then it stops");

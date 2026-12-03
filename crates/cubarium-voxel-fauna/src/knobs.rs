@@ -279,7 +279,8 @@ impl Default for LifeConfig {
 
 /// The detritus cue field the blind lineage follows, and the references it and the mouth
 /// read through (`design/voxel-senses.md` §1, §3). The update cadence
-/// ([`crate::UPDATE_TICKS`]) is a numeric step of the field and stays a `const`.
+/// ([`crate::UPDATE_TICKS`]) is a numeric step of the field and stays a `const`; how often the
+/// smell fields read their sources ([`CueConfig::field_period_s`]) is a knob.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 // A knob a saved or authored config lacks takes its default (SAVE-EXTENSIBLE).
 #[serde(default)]
@@ -299,10 +300,14 @@ pub struct CueConfig {
     pub diffuse_fraction: f64,
     /// Cue values below this are dropped after an update (cue units).
     pub threshold: f64,
-    /// The bulk density a ground pool's physical height is computed with, organic units
-    /// per cubic metre: a pool of organic `m` on a face of area `A` stands `m / (A ·
-    /// density)` tall.
-    pub pool_bulk_density: f64,
+    /// **How often each smell field re-reads its sources** (SIM3X-SMELL, 2026-12-02),
+    /// seconds: the ground's detritus, film and carrion and the saprotroph stands, for the
+    /// detritus, fungal and film cue fields and the animals' scent field, each on its own tick.
+    /// The fields still update every 0.5 s ([`crate::UPDATE_TICKS`]) and emit the sources the
+    /// last read found, so a source that appears, moves or is eaten is smelled at most this
+    /// late; the bodies' own scent is read at every update. Rounded to whole 0.5 s updates, at
+    /// least one. 2 s; 0.5 s reads them at every update, as before.
+    pub field_period_s: f64,
 }
 
 impl Default for CueConfig {
@@ -313,7 +318,7 @@ impl Default for CueConfig {
             fungal_half_life_s: default_fungal_half_life_s(),
             diffuse_fraction: 0.4,
             threshold: 1e-5,
-            pool_bulk_density: 80.0,
+            field_period_s: 2.0,
         }
     }
 }

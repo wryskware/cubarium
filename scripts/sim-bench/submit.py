@@ -3,7 +3,8 @@
 
     scripts/sim-bench/submit.py --base REF --tip REF [--tip REF ...] [--no-submit]
         [--base-set KNOB=VALUE ...] [--set KNOB=VALUE ...]
-        [--water cpu|gpu] [--save DIR] [--threads N] [--warm 400] [--ticks 1200] [--window 200] [--rain dry,steady]
+        [--water cpu|gpu] [--save DIR] [--tip-save DIR] [--tip-set N:KNOB=VALUE ...]
+        [--threads N] [--warm 400] [--ticks 1200] [--window 200] [--rain dry,steady]
 
 Prepares, under <main checkout>/runs/sim-bench/<stamp>-<base8>-<tip8>/prep/: a `git archive` of
 each commit (labd's source exclusions), the bench scripts and legacy probe (put into a commit whose
@@ -41,6 +42,13 @@ def assignment(text):
     return text
 
 
+def tip_assignment(text):
+    index, sep, rest = text.partition(":")
+    if not sep or not index.strip().isdigit() or int(index) < 1:
+        raise argparse.ArgumentTypeError(f"{text!r}: expected N:KNOB=VALUE (N counts tips from 1)")
+    return int(index), assignment(rest)
+
+
 def main():
     main_tree = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir")).parent
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -50,8 +58,11 @@ def main():
                     help="override a loaded-world knob in both base arms (repeatable)")
     ap.add_argument("--set", action="append", default=[], type=assignment, metavar="KNOB=VALUE",
                     help="override a loaded-world knob in every tip arm (repeatable)")
+    ap.add_argument("--tip-set", action="append", default=[], type=tip_assignment, metavar="N:KNOB=VALUE",
+                    help="override a knob in tip N's arms only (after --set; repeatable)")
     ap.add_argument("--save", default=str(main_tree / "runs/sim-bench/fixtures/world5-162129"),
                     help="a saved world dir with SHA256SUMS (default: World 5 at tick 162129, schema 29)")
+    ap.add_argument("--tip-save", help="a second saved world dir (SHA256SUMS) the tip arms load instead of --save")
     ap.add_argument("--threads", type=int, help="sim threads (default 8 on eidolon, 12 on the GPU desktop)")
     ap.add_argument("--water", choices=("cpu", "gpu"), default="cpu",
                     help="gpu times all arms in the RTX 5090 lane's exclusive phase")
@@ -72,7 +83,10 @@ def main():
     base = git("rev-parse", "--verify", f"{a.base}^{{commit}}")
     tips = [git("rev-parse", "--verify", f"{t}^{{commit}}") for t in a.tip]
     commits = list(dict.fromkeys([base, *tips]))
-    for role, refs, sets in (("base", [base], a.base_set), ("tip", tips, a.set)):
+    if any(n > len(tips) for n, _ in a.tip_set):
+        ap.error(f"--tip-set names a tip past the {len(tips)} given")
+    tip_sets = [a.set + [kv for n, kv in a.tip_set if n == i] for i in range(1, len(tips) + 1)]
+    for role, refs, sets in (("base", [base], a.base_set), ("tip", tips, a.set + [kv for _, kv in a.tip_set])):
         if sets or gpu:
             for sha in dict.fromkeys(refs):
                 result = subprocess.run(["git", "show", f"{sha}:{PROBE_PATH}"], cwd=TREE,
@@ -84,6 +98,9 @@ def main():
     save = Path(a.save).resolve()
     if not (save / "SHA256SUMS").exists() or not (save / "meta.json").exists():
         sys.exit(f"{save}: needs meta.json and SHA256SUMS")
+    tip_save = Path(a.tip_save).resolve() if a.tip_save else None
+    if tip_save and (not (tip_save / "SHA256SUMS").exists() or not (tip_save / "meta.json").exists()):
+        sys.exit(f"{tip_save}: needs meta.json and SHA256SUMS")
     label = f"{base[:8]}-" + "-".join(t[:8] for t in tips)
     if gpu:
         label = "gpu-" + label
@@ -108,9 +125,10 @@ def main():
         arms.append(dict(name=f"{rain}_base1", commit=base, rain=rain, role="base", sets=a.base_set))
         for i, tip in enumerate(tips, 1):
             arms.append(dict(name=f"{rain}_tip" + (str(i) if len(tips) > 1 else ""), commit=tip,
-                             rain=rain, role="tip", sets=a.set))
+                             rain=rain, role="tip", sets=tip_sets[i - 1], save="save-tip" if tip_save else "save"))
         arms.append(dict(name=f"{rain}_base2", commit=base, rain=rain, role="base", sets=a.base_set))
     plan = dict(label=label, commits=commits, base=base, tips=tips, arms=arms, save_label=save.name,
+                tip_save_label=tip_save.name if tip_save else None,
                 bench_tree_head=git("rev-parse", "HEAD"), water=a.water,
                 probe=dict(threads=a.threads, warm_ticks=a.warm, ticks=a.ticks, window=a.window, max_wall_s=3600))
     if gpu:
@@ -138,6 +156,8 @@ def main():
         # Local command jobs can share paths across the CPU prebuild, shared GPU smoke and
         # exclusive timing phases. Their default output directories differ.
         (prep / "save").symlink_to(save, target_is_directory=True)
+        if tip_save:
+            (prep / "save-tip").symlink_to(tip_save, target_is_directory=True)
         phase = ["python3", str(prep / "bench" / "run.py"), str(prep), str(out / "run")]
         spec.update(gpu="5090", vram_gb=6, threads=max(14, a.threads), l3=True,
                     prebuild=[*phase, "build"], argv=[*phase, "smoke"], timing=[*phase, "arms"],
@@ -146,7 +166,7 @@ def main():
         # The CPU bench owns the remote host's threads and stages its input files there.
         spec.update(hosts=[a.host], threads=24, l3=False,
                     files={str(prep / "bench"): "{job}/inputs/bench", str(prep / "src"): "{job}/inputs/src",
-                           str(save): "{job}/inputs/save"},
+                           str(save): "{job}/inputs/save", **({str(tip_save): "{job}/inputs/save-tip"} if tip_save else {})},
                     argv=["python3", "{job}/inputs/bench/run.py", "{job}/inputs", "{out}"])
         spec["env"]["CARGO_BUILD_JOBS"] = "12"
     (out / "spec.json").write_text(json.dumps(spec, indent=1) + "\n")
@@ -158,7 +178,7 @@ def main():
         for arm in arms:
             binary = f"{work}/bin/{arm['commit'][:12]}/gpu_water_probe"
             print(shlex.join(arm_command(f"{inputs}/bench/run-study.py", binary,
-                                         f"{inputs}/save", arm, plan["probe"], a.water)))
+                                         f"{inputs}/{arm.get('save', 'save')}", arm, plan["probe"], a.water)))
         return
     lab = main_tree / "scripts/lab/lab"
     r = subprocess.run([str(lab), "submit", str(out / "spec.json")], cwd=main_tree, capture_output=True, text=True)

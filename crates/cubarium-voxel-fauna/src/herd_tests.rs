@@ -107,7 +107,6 @@ fn respond(f: &mut Fauna, w: &World, flora: &Flora, id: u64) -> Actions {
             cx,
             i,
             &w.view(),
-            &flora.view(),
             None,
             crate::perception::Want {
                 tremor: true,
@@ -698,7 +697,6 @@ fn a_hungry_pack_only_pries_the_grazer_it_is_actually_targeting() {
         chase_progress_tick: 0,
         chase_best_m: f64::INFINITY,
         chase_work: 0.0,
-        target_site: None,
         feast: None,
         feast_eaten: 0.0,
         abandoned: None,

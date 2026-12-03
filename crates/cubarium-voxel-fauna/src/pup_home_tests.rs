@@ -440,7 +440,6 @@ fn a_pup_in_water_it_drowns_in_wades_out_within_its_drown_clock() {
 #[test]
 fn pup_feast_keeps_to_home_wading_routes() {
     use crate::controller::Actions;
-    use cubarium_voxel_flora::{Carcass, Deposit, DepositKind};
 
     for tactics in [false, true] {
         for water in ["blocked", "detour", "dry"] {
@@ -468,9 +467,7 @@ fn pup_feast_keeps_to_home_wading_routes() {
                 set_water(&mut world, &[12, 13, 37, 38], rows, 0.5 * (wade + adult_wade));
             }
             let mut flora = Flora::new(FloraConfig::default());
-            assert!(flora.deposit(feast, Deposit { kind: DepositKind::Carrion, organic: 10.0, mineral: 0.5, energy: 10.0 }));
-            assert!(flora.lay_carcass(feast, Carcass { lineage: Founder::Browser.index() as u8, heading_rad: 0.0, organic: 10.0 }));
-            fauna.pack_mut(pack).unwrap().feast = Some(feast);
+            let kill = lay_feast(&world, &mut fauna, pack, feast);
             let mut reached = false;
             for tick in 0..240 {
                 // Keep this a hungry pup's routing test, independent of satiety tuning.
@@ -480,7 +477,7 @@ fn pup_feast_keeps_to_home_wading_routes() {
                 let a = body(&fauna, pup);
                 let geometry = fauna.config.founder(C).body_at(a.body);
                 let cols = crate::body::mouth_columns(&world.view(), &a.pose, &geometry);
-                let at_feast = crate::body::mouth_pool_site(&flora.view(), &cols, a.site.y, crate::Food::Carrion).is_some_and(|(s, _)| s == feast);
+                let at_feast = mouth_on(&fauna, &world, &cols, a.site.y, kill);
                 if at_feast && act.feed > 0.0 && act.forward == 0.0 {
                     reached = true;
                     break;
@@ -510,7 +507,6 @@ fn pup_feast_keeps_to_home_wading_routes() {
 /// (the pack's feast too, so both pup tactics see it), and the depth between the pup's wade
 /// and the adult's. `tactics` picks the tactic layer.
 fn feast_scene(tactics: bool, den: Site, pup_at: Site, feast: Site) -> (World, Flora, Fauna, u64, f64, f64) {
-    use cubarium_voxel_flora::{Carcass, Deposit, DepositKind};
     let world = plain();
     let mut cfg = config();
     cfg.hunt.carcass_scan_m = 12.0;
@@ -528,11 +524,22 @@ fn feast_scene(tactics: bool, den: Site, pup_at: Site, feast: Site) -> (World, F
     put(&mut fauna, pup, pup_at);
     let (wade, adult_wade, _) = depths(&fauna, pup);
     assert!(wade < adult_wade, "fixture: a newborn wades shallower than a grown body");
-    let mut flora = Flora::new(FloraConfig::default());
-    assert!(flora.deposit(feast, Deposit { kind: DepositKind::Carrion, organic: 10.0, mineral: 0.5, energy: 10.0 }));
-    assert!(flora.lay_carcass(feast, Carcass { lineage: Founder::Browser.index() as u8, heading_rad: 0.0, organic: 10.0 }));
-    fauna.pack_mut(pack).unwrap().feast = Some(feast);
+    lay_feast(&world, &mut fauna, pack, feast);
+    let flora = Flora::new(FloraConfig::default());
     (world, flora, fauna, pup, wade, 0.5 * (wade + adult_wade))
+}
+
+/// REMAINS: a dead frondgrazer holding 10 organic units lying on `feast`, made pack `pack`'s
+/// feast: its remains id.
+fn lay_feast(world: &World, fauna: &mut Fauna, pack: u64, feast: Site) -> u64 {
+    let kill = fauna.lay_remains(feast, Founder::Browser, 10.0, 0.0, world.config().voxel_m).expect("a body is laid");
+    fauna.pack_mut(pack).unwrap().feast = Some(kill);
+    kill
+}
+
+/// Whether a mouth on `cols` standing at layer `y` reaches dead body `kill`.
+fn mouth_on(fauna: &Fauna, world: &World, cols: &[(i64, u32)], y: u32, kill: u64) -> bool {
+    fauna.view().remains.iter().any(|r| r.id == kill && crate::body::mouth_reaches(r, i64::from(world.config().width), cols, y))
 }
 
 /// What a hungry pup did over up to `ticks` real steps: whether it fed at `feast`, the
@@ -548,8 +555,9 @@ fn walk_to_feast(world: &mut World, flora: &mut Flora, fauna: &mut Fauna, pup: u
     use crate::controller::Actions;
     fauna.pack_routes.clear();
     let mut walk = Walk { fed: false, stood: Vec::new(), max_forward: 0.0 };
+    let kill = fauna.view().remains.iter().find(|r| r.site == feast).expect("the feast's body").id;
     for tick in 0..ticks {
-        let left = flora.view().ground_at(feast).is_some_and(|g| g.carrion > 0.0 && g.carcass.is_some());
+        let left = fauna.view().remains.iter().any(|r| r.id == kill && r.edible());
         assert!(left, "{what}, tick {tick}: fixture: the feast is still there");
         fauna.body_mut(pup).eating = true;
         let i = fauna.animals().iter().position(|a| a.id == pup).expect("the pup lives");
@@ -558,7 +566,7 @@ fn walk_to_feast(world: &mut World, flora: &mut Flora, fauna: &mut Fauna, pup: u
         let a = body(fauna, pup);
         let geometry = fauna.config.founder(C).body_at(a.body);
         let cols = crate::body::mouth_columns(&world.view(), &a.pose, &geometry);
-        let at = crate::body::mouth_pool_site(&flora.view(), &cols, a.site.y, crate::Food::Carrion).is_some_and(|(s, _)| s == feast);
+        let at = mouth_on(fauna, world, &cols, a.site.y, kill);
         if at && act.feed > 0.0 && act.forward == 0.0 {
             walk.fed = true;
             break;

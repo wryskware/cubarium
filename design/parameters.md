@@ -61,7 +61,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.spring_depth_fraction` | 0.5 | fraction of the depth | [0, 1] | 0.2–0.8 | - | design | where the spring stands in depth (mid-depth) |
 | `world.standing_support_fill` | 0.5 | fraction of a cell | [0, 1] | 0.3–0.7 | - | placeholder (design/backlog.md section 1 row 84) | a cell holds the water above it up as standing water at this fill or more |
 | `world.outlet_weir_per_tick` | 0.05 | fraction of a brim-full cell per tick | [0, 1] | 0.01–0.2 log | C | tuned:T6 'a weir, not a straw' | the outlet weir's share of a brim-full sill cell passed per tick (head^1.5) |
-| `world.slow_water_every` | 20 | water steps | [1, inf) |  | N | numerics | the slow water clock: drainage and the water table run on one water step in this many, each covering that many steps' time (1: every step) |
+| `world.slow_water_every` | 20 | water steps | [1, inf) |  | N | numerics | the slow water clock: drainage, the water table and lake floor seepage each cover this many water steps per run (1: every step) |
 | `world.water_backend` | "gpu" | mode (cpu, gpu) | (-inf, inf) |  | N | numerics | what steps the free water: gpu (the default: the substep loop as compute shaders in fixed point with one readback a tick; soil drainage, the table and the outlet stay on the CPU; falls back to the CPU where no Vulkan adapter has the 12 storage buffers a stage it binds and where the device is refused: CUBARIUM_WATER_GPU=off, as labd sets off its GPU lanes; an agent's run that names no card in CUBARIUM_GPU; a test without CUBARIUM_WATER_GPU_TESTS=1) or cpu |
 | `world.day.length_min` | 120.0 | min of sim time | (0, inf) |  | C | decision | one day and night (cycle); the 'day' the climate counts in |
 | `world.day.daylight` | 0.67 | fraction of the cycle | [0.05, 0.95] | 0.4–0.7 | B | decision | the share of the cycle the sun is up |
@@ -796,7 +796,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.landform.planned.stack.soil_level_reach_m` | (absent) | m | (0, inf) |  | - | placeholder | neighbourhood deciding level ground |
 | `world.landform.planned.stack.tidy_passes` | (absent) | sweeps | [0, 32] |  | - | placeholder | bounded final cleanup |
 
-**`flora.*`** (1266 rows)
+**`flora.*`** (1270 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -2033,8 +2033,12 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.wind_scale_hops` | 2.5 | hops | (0, inf) | 0.5–8 | - | placeholder | wind kernel: Lomax scale a, in the species' hops |
 | `flora.seed_wind_m_per_s` | 2.0 | m/s | [0, inf) | 0.5–6 | B | literature: Katul et al. 2005; Nathan et al. 2002 (canopy-top wind ~2 m/s) | Wald from the crown: mean wind U at release height |
 | `flora.seed_eddy_ratio` | 0.1 | dimensionless (K / (U H)) | (0, inf) | 0.03–0.3 log | B | derived: K = sigma_w^2 T_L, Raupach 1988 / Katul et al. 2005 | Wald from the crown: eddy diffusivity per unit wind and height; shape = H / (2a) |
-| `flora.carcass_remains_fraction` | 0.3 | fraction of the body's organic matter | [0, 1] | 0.1–0.6 | - | placeholder | carrion below this draws as remains, not the body |
-| `flora.carcass_gone_fraction` | 0.02 | fraction of the body's organic matter | [0, 1] | 0.005–0.1 log | - | placeholder | carrion at or below this drops the carcass record |
+| `flora.litter_kg_per_unit` | 0.0021 | kg dry per org-unit | (0, inf) |  | C | derived: springturf foliage_kg_per_unit 0.0021 | SIGHT-PUSH: a litter unit's dry mass, for the pile height an eye sees (springturf's leaf: it sheds 98.6% of the litter) |
+| `flora.litter_bulk_density_kg_m3` | 29.6 | kg/m3 | (0, inf) |  | B | literature: fresh forest-floor leaf litter 29.6 kg/m3, iForest ifor3184-013 | SIGHT-PUSH: leaf litter's bulk density; a pile blocks sight only in whole voxels |
+| `flora.dead_wood_kg_per_unit` | 0.42 | kg dry per org-unit | (0, inf) |  | D | proposed | SIGHT-PUSH: a dead-wood unit's dry mass, for the pile height (PROPOSED: the vaulttree's leaf unit; nothing weighs a wood unit) |
+| `flora.dead_wood_bulk_density_kg_m3` | 400.0 | kg/m3 | (0, inf) |  | B | literature: coarse woody debris, middle decay classes 0.3-0.45 g/cm3, Harmon et al. 1986 | SIGHT-PUSH: decaying wood's density in a pile |
+| `flora.carrion_kg_per_unit` | 0.05778676683039584 | kg wet per org-unit | (0, inf) |  | C | derived: harvest budget 2026-10-19 §2 over the frondgrazer's stock scale | SIGHT-PUSH: a carrion unit's mass, for the pile height (a ~20 kg frondgrazer over its 346.1-unit body) |
+| `flora.carrion_bulk_density_kg_m3` | 1045.0 | kg/m3 | (0, inf) |  | B | literature: carcass density about 1045 kg/m3 (J-STAGE youton1987 30(3):199) | SIGHT-PUSH: a carcass's density in a pile |
 | `flora.seed_mark_recent_s` | 120.0 | s | [0, inf) | 10–600 | - | placeholder | how long a seed landing keeps its site's mark |
 | `flora.min_layer_area_m2` | 0.0625 | m2 | (0, inf) | 0.01–0.25 | - | placeholder | floor on a foliage layer's area in the shade exponent |
 | `flora.founder_wood_fractions.*` | 0.3, 0.42, 0.55, 0.7, 0.85 | fraction of wood_max | [0, 1] | 0.1–1 | - | placeholder | founding: a founder's starting wood, cycled in placement order |
@@ -2067,7 +2071,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.groundcover_root_side_weight` | 1.0 | weight vs own column | [0, inf) | 0–1 | - | placeholder | ground-cover field: root-access weight of each other column of the rooting_radius footprint against 1 for the face's own (moisture read and drink share) |
 | `flora.groundcover_founder_cover` | 1.0 | fraction of a face | [0, 1] | 0.25–1 | - | placeholder | ground-cover field: cover one founder fills on its face, its stocks at a founder stand's per-face fill |
 
-**`fauna.*`** (6248 rows)
+**`fauna.*`** (6251 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -8163,7 +8167,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.cue.fungal_half_life_s` | 2.0 | s | (0, inf) | 2–1200 log | - | placeholder | the fungal field's half-life (the capgnawer's Chem(fungal)): a longer scent reaches farther groves |
 | `fauna.cue.diffuse_fraction` | 0.4 | fraction per update | [0, 1] | 0.05–0.9 | C | placeholder | convex nearest-neighbour diffusion mix |
 | `fauna.cue.threshold` | 0.00001 | cue units | [0, inf) |  | N | placeholder | cue values below this are dropped after an update |
-| `fauna.cue.pool_bulk_density` | 80.0 | organic units/m^3 | (0, inf) |  | D | placeholder, digest | bulk density a ground pool's physical height is computed with |
+| `fauna.cue.field_period_s` | 2.0 | s | (0, inf) |  | - | placeholder | how often each smell field (detritus, fungal, film, animal scent) re-reads its sources (ground detritus, film, carrion, fungal stands); the fields still update every 0.5 s from the sources last read, so a source is smelled at most this late (rounded to whole 0.5 s updates; 0.5 reads them every update) |
 | `fauna.teachers.motor_refused` | 0.5 | fraction | [0, 1] | 0.1–0.9 | - | placeholder | Self.motor_delivery below this is a refused motor |
 | `fauna.teachers.escape_samples` | 3 | samples | [0, inf) | 1–12 | - | placeholder | controller samples an escape lasts |
 | `fauna.teachers.escape_creep` | 0.3 | effort | [0, 1] | 0–1 | - | placeholder | forward effort while turning away |
@@ -8266,6 +8270,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.scent.step_m` | 0.5 | m | [0, inf) | 0–2 | - | placeholder | neighbouring surface faces connect within this height difference, with open air over the lower one |
 | `fauna.scent.nectar_per_s` | 2.25 | scent units per s | [0, inf) | 0.1–10 log | - | placeholder | what a flower holding nectar_full nectar units gives off at its bloom (the nectar plume in the air); any flower in proportion to its nectar |
 | `fauna.scent.nectar_full` | 0.02 | nectar units held by a full flower | [0, inf) |  | - | placeholder | the reference nectar stock for a flower giving off nectar_per_s; when not positive, every flower gives the full rate |
+| `fauna.remains.spent_fraction` | 0.02 | fraction of the body's organic matter | [0, 1] |  | - | placeholder | a dead body's record ends at or below this; the rest goes to the ground's carrion under its footprint |
+| `fauna.remains.collapsed_fraction` | 0.3 | fraction of the body's organic matter | [0, 1] |  | - | placeholder | a dead body below this draws as remains, not the body (drawing only) |
+| `fauna.remains.decay_every_s` | 2.0 | s | (0, inf) |  | - | placeholder | seconds between the dead bodies' decomposition steps (each covers the time since the last) |
 | `fauna.light.flower_reflectance` | 1.0 | brightness per unit light | [0, inf) | 0.1–4 | - | placeholder | a full nectar flower's brightness (near-IR) per unit of the light falling on it |
 | `fauna.light.nectar_nir_share` | 0.5 | fraction of a full flower's reflectance | [0, 1] |  | - | placeholder | FLOWER-FRUIT: nectar reflects near-IR; reflectance x (1 - share + share x fill), a drained flower dimmer |
 | `fauna.light.glowcap_emission` | 0.3 | brightness | [0, inf) | 0–2 | - | placeholder | a glowcap's own light |
@@ -8471,9 +8478,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `light.taa_depth_tolerance` | 0.019999999552965164 | fraction | [0, 1] | Relative view-depth slack of the history depth test |
 | `light.taa_history_filter` | 1.0 | mode | [0, 1] | Moving camera: history between texels, 0 bilinear or 1 Catmull-Rom kept inside its four texels |
 | `light.taa_live_frames` | 4.0 | frames | [0, inf) | Longest history of plant and water pixels while the life clock runs |
-| `light.taa_move_frames` | 2.0 | frames | [0, inf) | Longest history while the camera moves |
+| `light.taa_move_frames` | 8.0 | frames | [0, inf) | Longest history while the camera moves |
 | `light.taa_period` | 8 | frames | [0, inf) | Length of the repeating Halton(2,3) jitter cycle (minimum one) |
-| `light.taa_render_ratio` | 1.0 | ratio | [1, 2] | Output pixels per scene pixel along each axis in the development temporal resolve (1 native) |
+| `light.taa_render_ratio` | 1.5 | ratio | [1, 2] | Output pixels per scene pixel along each axis in the temporal resolve (1 native) |
 | `light.taa_still_frames` | 64.0 | frames | [0, inf) | History length on an unchanged camera once a jitter cycle is in |
 | `light.taa_zoom_limit` | 1.5 | ratio | [0, inf) | History tap magnification (old footprint over new) past which it is dropped |
 | `light.vine_fine_bytes` | 8388608 | bytes | [0, inf) | Maximum resident bytes of packed vine faces, shared across copies. |
@@ -8481,8 +8488,10 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `light.vine_fine_workers` | 4 | threads | [0, inf) | Maximum background vine bakers (1–8, up to half the available CPUs). |
 | `light.one_light_anchor` | "face" | mode (face, texel) | (-inf, inf) | one light: the texel whose light a pixel takes on its most-covered sun-facing face: its central texel (face) or the texel under the pixel's centre (texel) |
 | `light.vine_fine` | true | bool | [0, 1] | Draw sub-voxel latticevine in the free camera. |
+| `light.antialiasing` | "smooth" | mode (smooth, four_samples) | (-inf, inf) | free camera: temporal resolve at the selected render scale or four samples at full size |
 | `light.sun_shadows` | "map" | mode (map, traced) | (-inf, inf) | direct sun: filtered cached shadow map or traced shadows (software march without ray queries) |
 | `light.shadow_hold_tiles` | true | bool | [0, 1] | true keeps a dirty cached plant tile's last depths until repaint. False clears the tile at once and leaves a hole until repaint |
+| `light.shadow_swap_painted` | false | bool | [0, 1] | true swaps a replacement sun projection in once every visible tile is painted for it. False waits until it owes nothing, which growing plants can postpone for good |
 | `light.figure_sun_per_cube` | false | bool | [0, 1] | free camera: share one direct-sun sample across each animal body cube |
 
 **`water.*`** (thin-water depth fade, both GPU cameras)

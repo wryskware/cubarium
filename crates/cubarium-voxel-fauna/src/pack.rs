@@ -1746,12 +1746,11 @@ enum Weigh {
     Switch { within_m: f64 },
 }
 
-/// A target chosen: its score, id, face and the senses that had it.
+/// A target chosen: its score, id and the senses that had it.
 #[derive(Clone, Copy)]
 struct Choice {
     score: f64,
     id: u64,
-    site: Site,
     modes: u8,
 }
 
@@ -1853,7 +1852,7 @@ fn choose(
                 field.get_or_insert_with(|| routes.distances(from, steps)).contains_key(&j)
             }
         }))
-        .map(|c| Choice { score: -c.0, id: c.1, site: c.2, modes: c.4 });
+        .map(|c| Choice { score: -c.0, id: c.1, modes: c.4 });
     (best, prev_score)
 }
 
@@ -1876,7 +1875,6 @@ fn commit(fauna: &mut crate::live::Cx<'_>, i: usize, own: u64, c: Choice, was_dr
         p.chase_progress_tick = now;
         p.chase_best_m = best_m;
         p.chase_work = work;
-        p.target_site = Some(c.site);
         p.abandoned = None;
         drawn = p.drawn.take().is_some() || was_drawn;
     }
@@ -2152,21 +2150,21 @@ fn tactic(
     let (dcx, dcz) = centre(rec.den, v);
     let d_den = distance(&a, dcx, dcz, ring);
 
-    let carrion_at = |s: Site| fv.ground_at(s).map_or(0.0, |g| g.carrion);
-    // A feast lasts while its carcass does: carrion there and the plant layer's carcass
-    // record standing (cleared at `carcass_gone_fraction` of the body). "While it has
-    // carrion" never ended — a bite diminishes with the stock (`bite_half_stock`), so
-    // eating leaves dust, and a hungry member nibbled it while the pack never hunted again
-    // (bellwing-finding item 2).
-    let feast_left = |s: Site| fv.ground_at(s).is_some_and(|g| g.carrion > 0.0 && g.carcass.is_some());
-    // At the carcass: its mouth is over the feast's carrion, read from the body (as the
-    // bite is), not from its heuristic's answer — that also stands with `feed` held while
-    // it stalks a body close ahead, a packmate included, and read as eating it held a
-    // member short of its feast for good (bellwing-finding item 2).
+    // REMAINS: a feast is a dead body, by remains id. It lasts while its record does: organic
+    // matter on it, the record standing (ended at `fauna.remains.spent_fraction` of the body).
+    // "While it has carrion" never ended — a bite diminishes with the stock
+    // (`bite_half_stock`), so eating leaves dust, and a hungry member nibbled it while the pack
+    // never hunted again (bellwing-finding item 2). `lies` is the face it lies on now.
+    let lies = |fauna: &crate::live::Cx<'_>, c: u64| crate::remains::find(&fauna.remains, c).filter(|r| r.edible()).map(|r| r.site);
+    let feast_left = |fauna: &crate::live::Cx<'_>, c: u64| lies(fauna, c).is_some();
+    // At the carcass: its mouth reaches the feast's body, read from the body (as the bite
+    // is), not from its heuristic's answer — that also stands with `feed` held while it
+    // stalks a body close ahead, a packmate included, and read as eating it held a member
+    // short of its feast for good (bellwing-finding item 2).
     let geometry = phys.body_at(a.body);
-    let at_feast = |fs: Site| {
+    let at_feast = |fauna: &crate::live::Cx<'_>, c: u64| {
         let cols = crate::body::mouth_columns(view, &a.pose, &geometry);
-        crate::body::mouth_pool_site(fv, &cols, a.site.y, crate::Food::Carrion).is_some_and(|(s, _)| s == fs)
+        crate::remains::find(&fauna.remains, c).is_some_and(|r| r.edible() && crate::body::mouth_reaches(r, i64::from(view.config.width), &cols, a.site.y))
     };
     let eat = Actions { forward: 0.0, turn: 0.0, feed: 1.0 };
     // Short of it, it walks on with no stop distance: a mouth takes a pool at its own
@@ -2175,14 +2173,14 @@ fn tactic(
     // A pup: at the pack's carcass when it lies by the den, else at the den.
     if m.pup {
         hint(fauna, a.id, "den");
-        if let Some(fs) = rec.feast {
+        if let Some((fc, fs)) = rec.feast.and_then(|c| lies(fauna, c).map(|s| (c, s))) {
             let (fx, fz) = centre(fs, v);
             let (_, _, from_den) = {
                 let (dx, dz) = crate::pose::wrapped_delta(dcx, dcz, fx, fz, ring);
                 (dx, dz, (dx * dx + dz * dz).sqrt())
             };
-            if from_den <= t.den_radius_m && feast_left(fs) && a.eating {
-                if at_feast(fs) {
+            if from_den <= t.den_radius_m && a.eating {
+                if at_feast(fauna, fc) {
                     hint(fauna, a.id, "feed");
                     return Some(eat);
                 }
@@ -2204,7 +2202,7 @@ fn tactic(
     }
 
     // SENSES-CORE: the record's tick-rate parts (scent) before the tactic reads it.
-    crate::perception::refresh(fauna, i, view, fv, occupancy, crate::perception::Want { scent: true, ..Default::default() });
+    crate::perception::refresh(fauna, i, view, occupancy, crate::perception::Want { scent: true, ..Default::default() });
     let manifest = fauna.config.manifest(founder);
     let guard = manifest.cruise_m_per_s * manifest.controller_period_s
         + (h.strike_reach_length_fraction + h.jaw_forward_length_fraction) * geometry.length_m;
@@ -2242,33 +2240,31 @@ fn tactic(
                 let (dx, dz) = crate::pose::wrapped_delta(dcx, dcz, x, z, ring);
                 (dx * dx + dz * dz).sqrt() <= t.den_radius_m
             };
-            if let Some(fs) = rec.feast.filter(|&fs| feast_left(fs) && in_den(fs)) {
-                if at_feast(fs) {
+            if let Some(fc) = rec.feast.filter(|&c| lies(fauna, c).is_some_and(in_den)) {
+                if at_feast(fauna, fc) {
                     hint(fauna, a.id, "feed");
                     return Some(clamp(fauna, eat));
                 }
             }
-            crate::perception::refresh(fauna, i, view, fv, None, crate::perception::Want { carcasses: true, ..Default::default() });
-            let mut sites: Vec<(f64, Site)> = rec
+            crate::perception::refresh(fauna, i, view, None, crate::perception::Want { carcasses: true, ..Default::default() });
+            let mut sites: Vec<(f64, u64)> = rec
                 .feast
-                .filter(|&fs| feast_left(fs))
                 .into_iter()
-                .chain(fauna.percept(a.id).map(|p| p.carcass_sites().collect::<Vec<_>>()).unwrap_or_default())
-                .filter(|&s| in_den(s))
-                .map(|s| {
+                .chain(fauna.percept(a.id).map(|p| p.carcass_ids().collect::<Vec<_>>()).unwrap_or_default())
+                .filter_map(|c| lies(fauna, c).filter(|&s| in_den(s)).map(|s| {
                     let (x, z) = centre(s, v);
-                    (distance(&a, x, z, ring), s)
-                })
+                    (distance(&a, x, z, ring), c)
+                }))
                 .collect();
             sites.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1)));
             sites.dedup_by_key(|p| p.1);
-            for &(_, s) in &sites {
+            for &(_, c) in &sites {
                 if fauna.config.hunt.meal_first {
-                    if let Some(go) = crate::hunt::meal_step_to(fauna, i, view, fv, s) {
+                    if let Some(go) = crate::hunt::meal_step_to(fauna, i, view, c) {
                         return Some(clamp(fauna, go));
                     }
-                } else if feast_left(s) {
-                    if at_feast(s) {
+                } else if let Some(s) = lies(fauna, c) {
+                    if at_feast(fauna, c) {
                         return Some(clamp(fauna, eat));
                     }
                     let (x, z) = centre(s, v);
@@ -2313,27 +2309,25 @@ fn tactic(
         let mut stood = false;
         match target {
             None => {
-                let mut killed = false;
-                if let Some(ts) = rec.target_site {
-                    if carrion_at(ts) > 0.0 {
-                        killed = true;
-                        fauna.ledger_mut().pack_chase_kills += 1;
-                        if let Some(old) = rec.feast.filter(|&f| f != ts) {
-                            let eaten = rec.feast_eaten;
-                            fauna.log_pack_event(crate::PackEvent::FeastEnd {
-                                tick: now,
-                                pack: own,
-                                site: old,
-                                eaten,
-                                why: crate::FeastEnd::Replaced,
-                            });
+                // REMAINS: its dead body, by its own id, holding organic matter: a kill.
+                let killed = feast_left(fauna, tid);
+                if killed {
+                    fauna.ledger_mut().pack_chase_kills += 1;
+                    if let Some(old) = rec.feast.filter(|&f| f != tid) {
+                        let eaten = rec.feast_eaten;
+                        fauna.log_pack_event(crate::PackEvent::FeastEnd {
+                            tick: now,
+                            pack: own,
+                            remains: old,
+                            eaten,
+                            why: crate::FeastEnd::Replaced,
+                        });
+                    }
+                    if let Some(p) = fauna.pack_mut(own) {
+                        if p.feast != Some(tid) {
+                            p.feast_eaten = 0.0;
                         }
-                        if let Some(p) = fauna.pack_mut(own) {
-                            if p.feast != Some(ts) {
-                                p.feast_eaten = 0.0;
-                            }
-                            p.feast = Some(ts);
-                        }
+                        p.feast = Some(tid);
                     }
                 }
                 fauna.log_pack_event(crate::PackEvent::ChaseEnd {
@@ -2434,12 +2428,7 @@ fn tactic(
                 }
                 keep = !(late || spent || out || lost || broke);
                 stood = !keep && (late || broke);
-                if keep {
-                    // The kill's bookkeeping: where the carcass will lie if a member kills it.
-                    if let Some(p) = fauna.pack_mut(own) {
-                        p.target_site = Some(o.site);
-                    }
-                } else {
+                if !keep {
                     let why = if broke {
                         fauna.ledger_mut().pack_break_offs += 1;
                         crate::ChaseEnd::BrokeOff
@@ -2461,7 +2450,6 @@ fn tactic(
             let alive = target.is_some();
             if let Some(p) = fauna.pack_mut(own) {
                 p.target = None;
-                p.target_site = None;
                 if alive {
                     p.abandoned = Some(tid);
                 }
@@ -2521,16 +2509,16 @@ fn tactic(
     // while the breeder starved, and took no target meanwhile).
     let joins = a.eating || a.emergency;
     let mut feast_usable = false;
-    if let Some(fs) = fauna.pack(own).and_then(|p| p.feast) {
-        if feast_left(fs) {
+    if let Some(fc) = fauna.pack(own).and_then(|p| p.feast) {
+        if let Some(fs) = lies(fauna, fc) {
             feast_usable = true;
             if joins {
                 hint(fauna, a.id, "feed");
-                if at_feast(fs) {
+                if at_feast(fauna, fc) {
                     return Some(clamp(fauna, eat));
                 }
                 if fauna.config.hunt.meal_first {
-                    match crate::hunt::meal_step_to(fauna, i, view, fv, fs) {
+                    match crate::hunt::meal_step_to(fauna, i, view, fc) {
                         Some(go) => return Some(clamp(fauna, go)),
                         None => feast_usable = false,
                     }
@@ -2544,7 +2532,7 @@ fn tactic(
             fauna.log_pack_event(crate::PackEvent::FeastEnd {
                 tick: now,
                 pack: own,
-                site: fs,
+                remains: fc,
                 eaten,
                 why: crate::FeastEnd::Emptied,
             });
@@ -2558,7 +2546,7 @@ fn tactic(
     // HUNTER-MEAL: between hunts (no target), a member that wants food goes to a usable
     // carcass it can walk to and eats there before the pack takes a new target.
     if joins && fauna.pack(own).and_then(|p| p.target).is_none() {
-        if let Some(go) = crate::hunt::meal_step(fauna, i, view, fv) {
+        if let Some(go) = crate::hunt::meal_step(fauna, i, view) {
             hint(fauna, a.id, "feed");
             return Some(clamp(fauna, go));
         }
@@ -2794,7 +2782,7 @@ fn tactic(
                     && fauna.animal_by_id(k.id).is_some_and(|o| crate::predation::is_prey_in_window(&fauna.config, &a, o, window))
             })
         });
-        if !prey_ahead && !crate::hunt::mouth_on_carcass(fv, view, &a, &geometry) {
+        if !prey_ahead && !crate::hunt::mouth_on_carcass(&fauna.remains, view, &a, &geometry) {
             // The breeder leads the search: a member keeps within the follow radius of
             // a breeder that wants food too, and the breeder (or a member whose breeder is
             // fed) patrols — so the pack moves together and a member that meets prey has a

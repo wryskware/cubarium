@@ -38,7 +38,7 @@ for mode in ("cull", "overflow"):
     with log.open("w") as stream:
         subprocess.run([str(root / "scripts/run-study.py"), "--slot", "0", "--", str(binary),
                         "--save", "/home/wrysk/wryskware/cubarium/runs/saves/world5-67153",
-                        "--width", "3840", "--height", "2160", "--fine", "--shadow", "traced",
+                        "--width", "3840", "--height", "2160", "--fine", "--four-samples", "--shadow", "traced",
                         "--settle", "20", "--run", "30",
                         "--out", str(memory)], cwd=fixture, env=env, stdout=stream, stderr=subprocess.STDOUT, check=True)
     measured = json.loads(memory.read_text())

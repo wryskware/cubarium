@@ -117,7 +117,7 @@ fn warm_key_independent_worlds_opening_during_a_torus_configs_warm_up_build_each
     assert_eq!(core_builds() - cores0, 2, "render core builds for two keys ({seen:?})");
     #[cfg(feature = "rtx")]
     if gpu.ray_queries() {
-        assert_eq!(rtx_builds() - suns0, 2, "hardware sun builds for two cores in one mode ({seen:?})");
+        assert_eq!(rtx_builds() - suns0, 4, "hardware sun builds for two cores in both modes ({seen:?})");
     }
     drop(sinks);
     quiesce();

@@ -41,8 +41,8 @@ fn fixture() -> (World, Flora) {
 
 /// A spread step's refresh that splices nothing (the step read none of these stands).
 fn refresh_unspliced(flora: &mut Flora, world: &World) {
-    let splices = StandEdits::new(&Active::all(), &flora.stands).take();
-    assert!(flora.crowns.refresh_spliced(&flora.config, &flora.stands, &splices, world.config().wrap(), false), "a spliced refresh");
+    let (splices, structural) = StandEdits::new(&Active::all(), &flora.stands).take();
+    assert!(flora.crowns.refresh_spliced(&flora.config, &flora.stands, &splices, &structural, world.config().wrap(), false), "a spliced refresh");
 }
 
 fn index_of(flora: &Flora, site: Site) -> usize {

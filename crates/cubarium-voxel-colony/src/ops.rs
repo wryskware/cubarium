@@ -43,8 +43,8 @@ pub enum Request {
     Take { site: Site, stand: u64 },
     /// Fell stand `stand` (J-WOOD-MEAT, FLORA-TAKE's `fell_stand`).
     Fell { stand: u64 },
-    /// Butcher the carrion pool at `site` (J-WOOD-MEAT).
-    Butcher { site: Site },
+    /// Butcher dead body `remains` (J-WOOD-MEAT; REMAINS: its record, by id).
+    Butcher { remains: u64 },
     /// Dig `cell` (J-DIG-BUILD): its face's parcel excavated, its material into stock.
     Dig { cell: Cell },
     /// Dump the carried spoil into `cell` (J-DIG-BUILD).

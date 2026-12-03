@@ -5,7 +5,7 @@ mod fixture;
 use fixture::*;
 use crate::{Activity, Attachment, Diet, Fauna, Food, Founder, HuntMode, Hunter, MobilityMode};
 use cubarium_voxel::World;
-use cubarium_voxel_flora::{Deposit, DepositKind, Flora, FloraConfig};
+use cubarium_voxel_flora::{Flora, FloraConfig};
 
 const SP: Founder = Founder::Seedporter;
 const BW: Founder = Founder::Bellwing;
@@ -61,15 +61,14 @@ fn scene(hunters: usize) -> (World, Flora, Fauna, Vec<u64>, u64) {
     (world, Flora::new(FloraConfig::default()), fauna, ids, prey)
 }
 
-fn warm(world: &World, flora: &Flora, fauna: &mut Fauna) {
+fn warm(world: &World, fauna: &mut Fauna) {
     fauna.core_mut().warm_routes(&world.view(), &[SP]);
-    fauna.core_mut().carcass_sites(&flora.view());
 }
 
 #[test]
 fn maps_catch_frozen_actions_match_hand_cases_and_the_serial_lane() {
     for case in ["in reach", "just outside", "carcass", "attached", "not eating", "climb mode", "wall climb"] {
-        let (world, mut flora, mut fauna, ids, prey) = scene(1);
+        let (world, flora, mut fauna, ids, prey) = scene(1);
         let id = ids[0];
         match case {
             "just outside" => {
@@ -87,12 +86,7 @@ fn maps_catch_frozen_actions_match_hand_cases_and_the_serial_lane() {
                 let g = fauna.config.founder(SP).body_at(a.body);
                 for (x, z) in crate::body::mouth_columns(&world.view(), &a.pose, &g) {
                     let site = crate::Site { x: x as u32, y: a.site.y, z };
-                    assert!(flora.deposit(site, Deposit {
-                        kind: DepositKind::Carrion, organic: 0.1, mineral: 0.01, energy: 0.2,
-                    }));
-                    assert!(flora.lay_carcass(site, cubarium_voxel_flora::Carcass {
-                        lineage: BW.index() as u8, heading_rad: EAST, organic: 0.1,
-                    }));
+                    fauna.lay_remains(site, BW, 0.1, EAST, world.config().voxel_m).expect("a body is laid");
                 }
             }
             "attached" => {
@@ -112,7 +106,7 @@ fn maps_catch_frozen_actions_match_hand_cases_and_the_serial_lane() {
             }
             _ => {}
         }
-        warm(&world, &flora, &mut fauna);
+        warm(&world, &mut fauna);
         let i = fauna.animals().iter().position(|a| a.id == id).unwrap();
         let before = fauna.save();
         let mut lane = fauna.clone();
@@ -143,7 +137,7 @@ fn maps_catch_frozen_actions_match_hand_cases_and_the_serial_lane() {
 #[test]
 fn maps_catch_two_hunters_claim_the_same_prey_in_body_order_without_leaks() {
     let (world, flora, mut fauna, ids, _) = scene(2);
-    warm(&world, &flora, &mut fauna);
+    warm(&world, &mut fauna);
     let before = fauna.save();
     let mut lane = fauna.clone();
     let mut writes = Vec::new();
@@ -185,7 +179,7 @@ fn maps_catch_a_sensed_foray_matches_the_lane_on_a_warm_route() {
             ..Default::default()
         };
     });
-    warm(&world, &flora, &mut fauna);
+    warm(&world, &mut fauna);
     let before = fauna.save();
     let mut lane = fauna.clone();
     let (action, writes) = {
@@ -206,8 +200,8 @@ fn maps_catch_a_sensed_foray_matches_the_lane_on_a_warm_route() {
 #[test]
 fn maps_catch_route_field_statistics_are_claimed_once_per_hunter() {
     use crate::own::Rules;
-    let (world, flora, mut fauna, ids, _) = scene(2);
-    warm(&world, &flora, &mut fauna);
+    let (world, _, mut fauna, ids, _) = scene(2);
+    warm(&world, &mut fauna);
     let graph = fauna.lane(|cx| Rules::routes(cx, &world.view(), SP));
     assert!(!graph.faces.is_empty(), "fixture needs walkable nodes");
     let goal = graph.faces.len() / 2;

@@ -5,6 +5,8 @@ extends NeonButton
 ## own scale. The look is the scene's; the page sets the values. A rise reads in `rise_color`
 ## (accent), a fall in `fall_color` (warm), as round 5's Populations D draws them.
 
+const FieldGuide := preload("res://ui/field_guide/field_guide.gd")
+
 @export var title := "Lanternjaw":
 	set(v):
 		title = v
@@ -18,7 +20,7 @@ extends NeonButton
 		count = v
 		_sync()
 ## The change over the span (hidden while `has_change` is off: no history yet).
-@export var change := 3:
+@export var change := 3.0:
 	set(v):
 		change = v
 		_sync()
@@ -50,7 +52,7 @@ func _sync() -> void:
 	$Content/Count.text = count
 	var ch: Label = $Content/Change
 	ch.visible = has_change
-	ch.text = ("+%d" % change) if change >= 0 else ("-%d" % absi(change))
+	ch.text = ("+" if change >= 0.0 else "-") + FieldGuide.format_count(absf(change))
 	ch.add_theme_color_override("font_color", rise_color if change >= 0 else fall_color)
 
 

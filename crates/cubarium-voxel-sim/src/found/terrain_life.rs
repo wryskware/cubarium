@@ -44,7 +44,7 @@ pub fn life_on_cells(world: &World, flora: &Flora, fauna: &Fauna, changed: &[Cel
         }
     }
     let mut cover: FxHashSet<Site> = FxHashSet::default();
-    for cell in flv.field.cells() {
+    for cell in flv.field.sorted() {
         if hit(cell.site, 1) && cover.insert(cell.site) {
             out.push(RuntimeRef::Cover(cell.site));
         }

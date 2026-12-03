@@ -48,6 +48,9 @@ mod pack;
 pub mod act_profile;
 pub mod perception;
 pub mod scent;
+/// REMAINS: a dead body stays a body ([`remains::Remains`]).
+pub mod remains;
+pub use remains::{Remains, RemainsConfig};
 mod grid_rows;
 pub mod light;
 /// PLANT-SPREAD E: the beacons' fixed-shape index on a spread plant step.
@@ -297,7 +300,7 @@ pub use knobs::{CueConfig, FoundingConfig, HuntConfig, LifeConfig, LightConfig, 
 pub use hunt::{FruitlessPatch, HuntMemory, HuntMode, accepts, attack_chance, attack_preference, encounter_share, profitability, FRUITLESS_SLOTS};
 pub use pose::Pose;
 pub use flight::{flyer_fits_on_face, flyer_sheltered};
-pub use senses::{SavedSenses, Senses, UPDATE_TICKS};
+pub use senses::{SavedSenses, Senses, UPDATE_TICKS, source_scan_ticks};
 pub use snapshot::{SCHEMA, read_trailer, trailer};
 
 /// **A founding mother id** (CONTRACTS, behaviour-AI §11.6): the high bit set over a family's
@@ -1621,14 +1624,13 @@ pub struct PackRecord {
     pub chase_best_m: f64,
     #[serde(default)]
     pub chase_work: f64,
-    /// The target's face when last seen: where its carcass lies if it was killed.
-    #[serde(default)]
-    pub target_site: Option<Site>,
-    /// **The pack's carcass**: the face of a kill it is eating, until the carcass there is
-    /// gone (no carrion, or the plant layer's carcass record cleared at its
-    /// `carcass_gone_fraction`). Pups eat at it too when it is within [`Pack::den_radius_m`] of the den.
-    #[serde(default)]
-    pub feast: Option<Site>,
+    /// **The pack's carcass**: the kill it is eating, by remains id ([`Remains::id`], the dead
+    /// body's own id; REMAINS), until the dead body is gone (eaten, or its record ended at
+    /// `fauna.remains.spent_fraction`). Pups eat at it too when it lies within
+    /// [`Pack::den_radius_m`] of the den. Saved under a new name: an older save's feast face is
+    /// a field removed, ignored.
+    #[serde(default, rename = "feast_id")]
+    pub feast: Option<u64>,
     /// Carrion the pack's members have eaten at its current feast, organic (the minimal
     /// gut's repair 3 measure): reset when the feast changes.
     #[serde(default)]
@@ -2944,6 +2946,10 @@ pub struct FaunaConfig {
     /// **The scent field** (SENSES-CORE, [`ScentConfig`]).
     #[serde(default)]
     pub scent: ScentConfig,
+    /// **The remains** (REMAINS, [`RemainsConfig`]): when a dead body ends and when it draws
+    /// as remains.
+    #[serde(default)]
+    pub remains: RemainsConfig,
     /// **Light** (S3, [`LightConfig`]): the beacons' brightness, the photoreceptor, the lure's
     /// point, inspections and the failed-visit mark.
     #[serde(default)]
@@ -3057,6 +3063,7 @@ impl Default for FaunaConfig {
             hunt: HuntConfig::default(),
             perception: PerceptionConfig::default(),
             scent: ScentConfig::default(),
+            remains: RemainsConfig::default(),
             light: LightConfig::default(),
             maps: maps::MapsConfig::default(),
             // ROUTE-WALK: the bare disc, as the motor walks; lines keep the founding's 3 cm.
@@ -3718,6 +3725,17 @@ pub struct FaunaLedger {
     pub respired_gestation_out: f64,
     /// The energy that left with it, at the density of the stock it left.
     pub heat_out: f64,
+    /// REMAINS: organic matter the dead bodies' decomposition respired out of the system
+    /// ([`remains::step`], the ground carrion's rule on a body), and the energy that left
+    /// with it as heat. Their mineral is shed to the ground and booked `deposited_mineral_out`
+    /// like any deposit; [`FaunaLedger::decomposed_mineral_shed`] is that share of it.
+    #[serde(default)]
+    pub decomposed_organic_out: f64,
+    #[serde(default)]
+    pub decomposed_energy_out: f64,
+    /// The part of `deposited_mineral_out` the remains' decomposition shed (a readout).
+    #[serde(default)]
+    pub decomposed_mineral_shed: f64,
     /// Organic matter, mineral and energy handed back to the plant layer by
     /// [`cubarium_voxel_flora::Flora::deposit`]: a corpse as carrion, and excreted mineral
     /// as litter. Equal to the plant layer's `deposited_*_in` to the bit, for the same
@@ -3832,11 +3850,16 @@ pub struct FaunaLedger {
     /// shredder's bites split three ways say whether carrion and cap tissue are food it
     /// actually finds or only food it is permitted. `eaten_by_food` is gross, like
     /// `eaten_by_plant` and unlike `assimilated_by_founder`, so it sums to
-    /// `eaten_organic_in` over every bite this layer took.
+    /// `eaten_organic_in` plus [`FaunaLedger::eaten_remains_organic`] over every bite this
+    /// layer took.
     #[serde(with = "crate::keys::by_food")]
     pub bites_by_food: [u64; Food::COUNT],
     #[serde(with = "crate::keys::by_food")]
     pub eaten_by_food: [f64; Food::COUNT],
+    /// REMAINS: organic matter bitten off dead bodies (a transfer inside this layer, in
+    /// `eaten_by_food`'s carrion and not in `eaten_organic_in`).
+    #[serde(default)]
+    pub eaten_remains_organic: f64,
     /// Living fungal mycelium withdrawn by lineage, included in CapTissue intake.
     #[serde(with = "crate::keys::by_founder")]
     pub eaten_mycelium_by_founder: [f64; Founder::COUNT],
@@ -4290,6 +4313,10 @@ pub struct FaunaLedger {
     /// to the bit (the staged audit's cross-layer equality).
     #[serde(default)]
     pub swallowed_colony: Taken,
+    /// **REMAINS: dead bodies butchered** for the colony's stock (`ColonyLane::take_remains`):
+    /// matter out of this layer, the colony's `from_fauna`.
+    #[serde(default)]
+    pub butchered_out: Taken,
     #[serde(default)]
     pub digested: Taken,
     #[serde(default)]
@@ -4563,21 +4590,26 @@ impl FaunaLedger {
     pub fn expected_organic(&self) -> f64 {
         self.introduced_organic_in + self.eaten_organic_in + self.swallowed_colony.organic
             - self.respired_out
+            - self.decomposed_organic_out
             - self.deposited_organic_out
             - self.removed_organic_out
+            - self.butchered_out.organic
     }
 
     pub fn expected_mineral(&self) -> f64 {
         self.introduced_mineral_in + self.eaten_mineral_in + self.swallowed_colony.mineral
             - self.deposited_mineral_out
             - self.removed_mineral_out
+            - self.butchered_out.mineral
     }
 
     pub fn expected_energy(&self) -> f64 {
         self.introduced_energy_in + self.eaten_energy_in + self.swallowed_colony.energy
             - self.heat_out
+            - self.decomposed_energy_out
             - self.deposited_energy_out
             - self.removed_energy_out
+            - self.butchered_out.energy
     }
 }
 
@@ -4594,6 +4626,8 @@ pub struct FaunaView<'a> {
     pub clutches: &'a [Clutch],
     /// The larva field (LARVA): young this layer owns on their hosts' leaves.
     pub larvae: &'a larva::LarvaField,
+    /// REMAINS: the dead bodies still lying in the world, in id order ([`Remains`]).
+    pub remains: &'a [Remains],
     pub ledger: &'a FaunaLedger,
     /// The most recent colony moments (COLONY-SHOW), oldest first, at most
     /// [`colony::COLONY_EVENT_CAP`]; presentation only, never saved (empty after a load).
@@ -4624,6 +4658,7 @@ impl<'a> FaunaView<'a> {
         self.animals.iter().map(Animal::stored_organic).sum::<f64>()
             + self.clutches.iter().map(|c| c.organic).sum::<f64>()
             + self.larvae.organic()
+            + self.remains.iter().map(|r| r.held.organic).sum::<f64>()
     }
 
     /// Mineral in every animal's full stored inventory, every clutch and the larva field.
@@ -4631,6 +4666,7 @@ impl<'a> FaunaView<'a> {
         self.animals.iter().map(Animal::stored_mineral).sum::<f64>()
             + self.clutches.iter().map(|c| c.mineral).sum::<f64>()
             + self.larvae.mineral()
+            + self.remains.iter().map(|r| r.held.mineral).sum::<f64>()
     }
 
     /// Energy in every animal's full stored inventory, every clutch and the larva field.
@@ -4638,6 +4674,7 @@ impl<'a> FaunaView<'a> {
         self.animals.iter().map(Animal::stored_energy).sum::<f64>()
             + self.clutches.iter().map(|c| c.energy).sum::<f64>()
             + self.larvae.energy()
+            + self.remains.iter().map(|r| r.held.energy).sum::<f64>()
     }
 
     /// Eggs of one lineage standing in the world, over every clutch.
@@ -5484,6 +5521,16 @@ pub struct FaunaCore {
     /// this layer owns until they emerge, die or are eaten.
     #[serde(default)]
     larvae: cubarium_voxel::shared::Shared<larva::LarvaField>,
+    /// **The dead bodies** (REMAINS, [`Remains`]): every corpse still lying in the world, in
+    /// id order, holding its own stock until it is eaten, butchered or rotted away.
+    #[serde(default)]
+    pub(crate) remains: Vec<Remains>,
+    /// The world's solid cells (its [`cubarium_voxel::VoxelView::solid_cache_key`]) the dead
+    /// bodies were last read on ([`remains::settle`]): they are read again when it changes.
+    /// A cache, not state: a record's site and faces are a function of the ground and its
+    /// pose, so a load (`None`) reads them again and gets what the running world holds.
+    #[serde(skip)]
+    pub(crate) remains_ground: Option<(u64, u64)>,
     /// ECS-S8b CORE-SPLIT: the books ([`live::Books`]) — read anywhere, written in a lane.
     ledger: live::Books<FaunaLedger>,
     /// Exact paid body creations since construction/load; runtime instrumentation only.
@@ -5640,10 +5687,6 @@ pub struct FaunaCore {
     /// saved: the first stage after a load or a copy reads the layer whole.
     #[serde(skip)]
     pub(crate) blooms: flight::BloomCache,
-    /// The faces holding a usable carcass (carrion under a carcass record) and the tick the
-    /// list was read from the plant layer (HUNTER-MEAL's meal step). Not saved.
-    #[serde(skip)]
-    carcass_sites: (Option<u64>, Vec<cubarium_voxel_flora::Site>),
     /// The terrain sky visibility of the faces dark-active bodies stand on
     /// ([`Activity::DarkActive`]), keyed by face, and the `terrain_version` it was read
     /// against: pure terrain geometry, so derived and not saved.
@@ -6479,16 +6522,17 @@ pub enum PackEvent {
     ChaseStart { tick: u64, pack: u64, participants: u32, taker: u64, target: u64, score: f64, prev: Option<u64>, prev_score: Option<f64> },
     /// A pack's target was dropped, and why; `by` is the member whose sampling dropped it.
     ChaseEnd { tick: u64, pack: u64, why: ChaseEnd, target: u64, by: u64 },
-    /// A pack's feast ended, with the carrion its members ate there, and why.
-    FeastEnd { tick: u64, pack: u64, site: Site, eaten: f64, why: FeastEnd },
+    /// A pack's feast, dead body `remains`, ended, with the carrion its members ate there, and
+    /// why.
+    FeastEnd { tick: u64, pack: u64, remains: u64, eaten: f64, why: FeastEnd },
 }
 
 /// Why a chase ended ([`PackEvent::ChaseEnd`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChaseEnd {
-    /// The target is gone and carrion lies where it was last seen.
+    /// The target is gone and its dead body lies in the world (REMAINS: its record, by its id).
     Killed,
-    /// The target is gone with no carrion there (it left the world otherwise).
+    /// The target is gone with no body to eat (it left the world otherwise).
     Gone,
     /// `chase_give_up_s` passed.
     Late,
@@ -6508,7 +6552,7 @@ pub enum ChaseEnd {
 /// Why a feast ended ([`PackEvent::FeastEnd`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FeastEnd {
-    /// Its carcass was gone: eaten or decayed to the plant layer's `carcass_gone_fraction`.
+    /// Its carcass was gone: eaten, or its record ended at `fauna.remains.spent_fraction`.
     Emptied,
     /// A new kill elsewhere became the pack's feast.
     Replaced,
@@ -6529,6 +6573,7 @@ impl FaunaCore {
             animals,
             clutches: &self.clutches,
             larvae: &self.larvae,
+            remains: &self.remains,
             ledger: &self.ledger,
             colony_events: &self.colony_events,
         }
@@ -7218,26 +7263,10 @@ impl FaunaCore {
         self.scent.level(view, ch, i64::from(site.x), site.y, site.z)
     }
 
-    /// The carcass faces as [`Fauna::carcass_sites`] last read them, if it read them this
-    /// tick; else none (the v3 observation's read side, which cannot refresh the list).
-    pub(crate) fn carcass_list(&self) -> &[cubarium_voxel_flora::Site] {
-        if self.carcass_sites.0 == Some(self.tick) { &self.carcass_sites.1 } else { &[] }
-    }
-
-    /// FAUNA-PAR: the carcass faces [`Fauna::carcass_sites`] would hand out now without a
-    /// rebuild.
-    pub(crate) fn carcass_sites_current(&self) -> Option<&[cubarium_voxel_flora::Site]> {
-        (self.carcass_sites.0 == Some(self.tick)).then_some(self.carcass_sites.1.as_slice())
-    }
-
-    pub(crate) fn carcass_sites(&mut self, fv: &cubarium_voxel_flora::FloraView<'_>) -> &[cubarium_voxel_flora::Site] {
-        if self.carcass_sites.0 != Some(self.tick) {
-            let list = &mut self.carcass_sites.1;
-            list.clear();
-            list.extend(fv.ground.iter().filter(|g| g.carcass.is_some() && g.carrion > 0.0).map(|g| g.site));
-            self.carcass_sites.0 = Some(self.tick);
-        }
-        &self.carcass_sites.1
+    /// REMAINS: the faces of the usable carcasses (each dead body holding organic matter, at
+    /// its own face, one entry a body, id order): the v3 observation's carcass list.
+    pub(crate) fn carcass_list(&self) -> Vec<cubarium_voxel_flora::Site> {
+        self.remains.iter().filter(|r| r.edible()).map(|r| r.site).collect()
     }
 
     /// Pack `pack`'s route field to face `goal` on lineage `founder`'s graph, out to
@@ -7401,6 +7430,8 @@ impl FaunaCore {
             colony_events: Default::default(),
             strike_intents: Vec::new(),
             clutches: Default::default(),
+            remains: Vec::new(),
+            remains_ground: None,
             larvae: Default::default(),
             ledger: live::Books::new(FaunaLedger::default()),
             born_by_founder: live::Books::new([0; Founder::COUNT]),
@@ -7440,7 +7471,6 @@ impl FaunaCore {
             beacons: light::Beacons::default(),
             light_bodies: light::BodyLights::default(),
             blooms: flight::BloomCache::default(),
-            carcass_sites: (None, Vec::new()),
             packs: Vec::new(),
             next_pack: 0,
             face_sky: (None, FxHashMap::default()),
@@ -8684,7 +8714,6 @@ impl Fauna {
             chase_progress_tick: 0,
             chase_best_m: f64::INFINITY,
             chase_work: 0.0,
-            target_site: None,
             feast: None,
             feast_eaten: 0.0,
             abandoned: None,
@@ -8945,8 +8974,6 @@ impl Fauna {
 
 /// ECS-S8b: the readers that read the bodies, on a reader's view.
 impl live::See<'_> {
-    /// The faces holding a usable carcass — carrion under the plant layer's carcass record —
-    /// read once a tick (HUNTER-MEAL).
     /// Whether the scent field runs: a body of a live lineage ([`SenseTable::live`]) that
     /// smells is alive.
     pub(crate) fn scent_wanted(&self) -> bool {
@@ -9014,10 +9041,21 @@ impl FaunaLedger {
         self.eaten_energy_in += taken.energy;
         self.bites += 1;
         // The same addend, at the same point, into the per-class split: so
-        // `sum(eaten_by_food) == eaten_organic_in` and `sum(bites_by_food) == bites`
-        // hold for every run, the way the respiration splits do.
+        // `sum(eaten_by_food) == eaten_organic_in + eaten_remains_organic` and
+        // `sum(bites_by_food) == bites` hold for every run, the way the respiration splits do.
         self.bites_by_food[food.index()] += 1;
         self.eaten_by_food[food.index()] += taken.organic;
+        taken
+    }
+
+    /// REMAINS: one bite off a dead body ([`crate::Remains`]): matter moved inside this
+    /// layer, so no `eaten_*_in`; the bite and its carrion in the per-class split and in
+    /// `eaten_remains_organic`.
+    pub(crate) fn book_eaten_remains(&mut self, taken: Taken) -> Taken {
+        self.bites += 1;
+        self.bites_by_food[Food::Carrion.index()] += 1;
+        self.eaten_by_food[Food::Carrion.index()] += taken.organic;
+        self.eaten_remains_organic += taken.organic;
         taken
     }
 
@@ -9269,15 +9307,16 @@ impl live::Apply<'_> {
 // All body/config fields are inline (the physiology table is Copy).
 cubarium_voxel::heap_struct!(Animal {});
 cubarium_voxel::heap_struct!(Clutch {});
+cubarium_voxel::heap_struct!(Remains { faces });
 cubarium_voxel::heap_struct!(colony::ColonyEvent {});
 cubarium_voxel::heap_struct!(FaunaConfig {});
 cubarium_voxel::heap_struct!(Founder {});
 crate::memory::owner!(FaunaCore {
-    vectors [anchored_aside, seed_voids, pack_events, calls, packs]
+    vectors [anchored_aside, seed_voids, pack_events, calls, packs, remains]
     maps [last_call]
     fields [config, larvae, colony_events, clutches, census_readout, larva_laying, controllers, grid_scratch, factories,
         tap, open_air, pack_routes, route_l0, route_water, place_queries, scent,
-        beacons, carcass_sites, face_sky, dry, ledges, nest, pack_paths, den_paths, pup_den_paths]
+        beacons, face_sky, dry, ledges, nest, pack_paths, den_paths, pup_den_paths]
 });
 crate::memory::owner!(CensusReadout { vectors [predation] maps [] fields [] });
 crate::memory::owner!(RouteCache { vectors [deep] maps [] fields [terrain, graph, shaped, prev] });

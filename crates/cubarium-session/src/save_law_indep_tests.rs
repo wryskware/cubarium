@@ -20,7 +20,7 @@
 
 use std::path::{Path, PathBuf};
 
-use cubarium_voxel::{Command as WorldCommand, Material};
+use cubarium_voxel::{Command as WorldCommand, Material, World};
 use cubarium_voxel_fauna::{Command as FaunaCommand, Founder, StartingStores};
 use cubarium_voxel_flora::{Command as PlantCommand, Species};
 use cubarium_voxel_sim::Sim;
@@ -375,6 +375,64 @@ fn resume(dir: &Path, threads: usize, water_every: u32) -> Sim {
     let mut sim = crate::create::ready_sim(p.world, p.flora, p.fauna, p.exec.sim_config());
     crate::create::set_water_every(&mut sim, p.exec.water_every);
     sim
+}
+
+#[test]
+fn save_law_sliced_groundcover_continues_after_a_mid_cycle_save() {
+    use cubarium_voxel_flora::{Flora, FloraConfig, Site};
+
+    let scratch = Scratch::new("field-save-law");
+    let mut world = World::empty(cubarium_voxel::Config {
+        width: 12, height: 8, depth: 4, voxel_m: 0.25,
+        ..Default::default()
+    });
+    for z in 0..4 {
+        for x in 0..12 {
+            world.apply(WorldCommand::SetMaterial { x, y: 0, z, material: Material::Bedrock });
+            world.apply(WorldCommand::SetMaterial { x, y: 1, z, material: Material::Soil });
+        }
+    }
+    const PERIOD: u32 = 9;
+    const SLICES: u32 = 3;
+    let mut flora = Flora::new(FloraConfig {
+        groundcover_field: true,
+        groundcover_founder_cover: 0.5,
+        groundcover_cover_min: 0.0,
+        step_every: PERIOD,
+        plant_slices: SLICES,
+        plant_slice_tile: 1,
+        ..FloraConfig::for_voxel_size(0.25)
+    });
+    for (x, species) in [(8, Species::Springturf), (2, Species::Velvetpad), (4, Species::Springturf)] {
+        let wood = flora.config().species(species).wood_max * 0.5;
+        assert!(flora.apply(&world, PlantCommand::Seed { x, z: 1, species, wood }));
+    }
+    let seed_site = Site { x: 4, y: 1, z: 2 };
+    assert!(flora.deposit_seeds(seed_site, Species::Springturf, 0.125, 0.0, 0.125));
+    let fauna = cubarium_voxel_fauna::Fauna::new(cubarium_voxel_fauna::FaunaConfig::default());
+    let mut straight = crate::create::ready_sim(world, flora, fauna, params(1, 1).sim_config());
+    for _ in 0..PERIOD + 2 {
+        straight.step();
+    }
+    let field = straight.flora().view().field;
+    assert!(!field.is_empty() && !field.seeds().is_empty(), "the checkpoint has live cover and seeds");
+    let before: Vec<_> = field.sorted().cloned().collect();
+    save(&straight, &scratch.0);
+    let mut loaded = resume(&scratch.0, 1, 1);
+    assert_eq!((loaded.flora().config().step_every, loaded.flora().config().plant_slices), (PERIOD, SLICES));
+    for step in 0..=3 * PERIOD {
+        let (want, got) = (bytes(&straight), bytes(&loaded));
+        for layer in 0..LAYER.len() {
+            assert!(
+                want[layer] == got[layer],
+                "step {step} after load, {} differs: {}",
+                LAYER[layer], name_diff(&want[layer], &got[layer]),
+            );
+        }
+        straight.step();
+        loaded.step();
+    }
+    assert_ne!(straight.flora().view().field.sorted().cloned().collect::<Vec<_>>(), before);
 }
 
 /// The first layer that differs from the straight run, named, or `None`.
@@ -748,4 +806,93 @@ fn cross_version_probe() {
         }
     }
     eprintln!("CROSS {tree} at {threads} threads written to {}", here.display());
+}
+
+/// **GC-READERS independent pass: the save law with the ground-cover field on, its plant step
+/// spread over slices that divide neither the map nor the plant clock, and the field spreading.**
+///
+/// Bands of `x` (no tiles) on a 13-wide world cut 5 slices unevenly; a 7-tick plant clock is
+/// not a multiple of 5 nor 40. The species' propagule rate is raised and the check period cut
+/// so runners and seeds move inside the window (fixture guard: new field records appear after
+/// the save). Saved mid-clock and mid-slice, resumed, and compared byte for byte every tick.
+#[test]
+fn save_law_field_on_uneven_slices_with_spread_saved_mid_clock() {
+    use cubarium_voxel_flora::{Flora, FloraConfig};
+
+    let scratch = Scratch::new("gc-field-uneven");
+    let (width, depth) = (13u32, 5u32);
+    let mut world = World::empty(cubarium_voxel::Config {
+        width, height: 8, depth, voxel_m: 0.25,
+        ..Default::default()
+    });
+    for z in 0..depth {
+        for x in 0..i64::from(width) {
+            world.apply(WorldCommand::SetMaterial { x, y: 0, z, material: Material::Bedrock });
+            for y in 1..=2 {
+                world.apply(WorldCommand::SetMaterial { x, y, z, material: Material::Soil });
+            }
+        }
+    }
+    const PERIOD: u32 = 7;
+    const SLICES: u32 = 5;
+    let mut config = FloraConfig {
+        groundcover_field: true,
+        groundcover_founder_cover: 0.5,
+        groundcover_cover_min: 0.0,
+        step_every: PERIOD,
+        plant_slices: SLICES,
+        plant_slice_tile: 0,
+        seed_check_s: 0.5,
+        ..FloraConfig::for_voxel_size(0.25)
+    };
+    for s in [Species::Springturf, Species::Velvetpad, Species::Stonecushion] {
+        let sc = config.species_mut(s);
+        sc.propagule_rate *= 200.0;
+        sc.clonal_share = 0.5;
+    }
+    assert_eq!(config.spread_slices(), SLICES, "the step is spread over the slices asked");
+    let mut flora = Flora::new(config);
+    for (x, z, species) in [(1, 1, Species::Springturf), (6, 2, Species::Velvetpad), (11, 3, Species::Springturf), (12, 0, Species::Stonecushion)] {
+        let wood = flora.config().species(species).wood_max * 0.8;
+        assert!(flora.apply(&world, PlantCommand::Seed { x, z, species, wood }), "founding at {x}");
+    }
+    let fauna = cubarium_voxel_fauna::Fauna::new(cubarium_voxel_fauna::FaunaConfig::default());
+    let mut straight = crate::create::ready_sim(world, flora, fauna, params(1, 1).sim_config());
+    let save_at = 3 * PERIOD + 4;
+    for _ in 0..save_at {
+        straight.step();
+    }
+    let keys = |sim: &Sim| {
+        let f = sim.flora().view().field;
+        let mut k: Vec<_> = f.sorted().flat_map(|c| c.stocks.iter().map(move |s| (c.site, s.species))).collect();
+        k.extend(f.seeds_sorted().map(|d| (d.site, d.species)));
+        k
+    };
+    let at_save = keys(&straight);
+    save(&straight, &scratch.0);
+    let mut loaded = resume(&scratch.0, 1, 1);
+    assert_eq!(
+        (loaded.flora().config().step_every, loaded.flora().config().spread_slices(), loaded.flora().config().plant_slice_tile),
+        (PERIOD, SLICES, 0),
+        "the clock and its slices load as saved",
+    );
+    let window = 30 * PERIOD;
+    for step in 0..=window {
+        let (want, got) = (bytes(&straight), bytes(&loaded));
+        for layer in 0..LAYER.len() {
+            assert!(
+                want[layer] == got[layer],
+                "tick {} after the load, {} differs: {}",
+                step, LAYER[layer], name_diff(&want[layer], &got[layer]),
+            );
+        }
+        straight.step();
+        loaded.step();
+    }
+    let after = keys(&straight);
+    assert!(
+        after.iter().any(|k| !at_save.contains(k)),
+        "fixture: the field spread (a new stock or seed entry) after the save; {} then {}",
+        at_save.len(), after.len(),
+    );
 }

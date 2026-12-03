@@ -2611,6 +2611,21 @@ impl World {
         crate::water::withdraw_pores(self, cells, gave);
     }
 
+    /// [`World::withdraw_pores`] with its entries split by soil column over `threads` of the
+    /// water pool (PAR-START): the same receipts, books and marks to the bit at any thread
+    /// count; on the calling thread for a small batch or one that could run the aquifer
+    /// short ([`crate::water`]'s `withdraw_pores_with`).
+    pub fn withdraw_pores_with(&mut self, cells: &[(usize, f64)], gave: &mut Vec<f64>, threads: usize) {
+        crate::water::withdraw_pores_with(self, cells, gave, threads);
+    }
+
+    /// [`World::withdraw_pores_with`] fanning out from `below` entries: for tests that make
+    /// a small batch take the split path.
+    #[doc(hidden)]
+    pub fn withdraw_pores_below(&mut self, cells: &[(usize, f64)], gave: &mut Vec<f64>, threads: usize, below: usize) {
+        crate::water::withdraw_pores_below(self, cells, gave, threads, below);
+    }
+
     /// Add at most `vol` m³ of pore water at cell `i`: to the soil bucket its row lies in,
     /// capped by that bucket's room. Nothing in the saturated zone (full by rule) or in a cell
     /// with no pore space. Returns what it took. For the founding inventory

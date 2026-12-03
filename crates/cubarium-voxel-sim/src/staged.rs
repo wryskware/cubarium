@@ -128,6 +128,9 @@ pub struct Residuals {
     /// The colony's `eaten_out` against the animals' `swallowed_colony`.
     #[serde(default)]
     pub eaten: [f64; 3],
+    /// REMAINS: the animals' `butchered_out` against the colony's `from_fauna`.
+    #[serde(default)]
+    pub butchered: [f64; 3],
 }
 
 impl Residuals {
@@ -159,6 +162,7 @@ impl Residuals {
             from_flora: rel3(to_colony, tri(books.from_flora)),
             to_flora: rel3(tri(books.to_flora), from_colony),
             eaten: rel3(tri(books.eaten_out), tri(fa.ledger.swallowed_colony)),
+            butchered: rel3(tri(fa.ledger.butchered_out), tri(books.from_fauna)),
             water: rel(w.stored_m3(), w.ledger.expected_stored()),
             flora: [
                 rel(fl.organic(), fl.ledger.expected_organic()),
@@ -174,13 +178,14 @@ impl Residuals {
     }
 
     /// Every relative residual, named, in a fixed order.
-    fn relative(&self) -> [(&'static str, f64); 20] {
+    fn relative(&self) -> [(&'static str, f64); 23] {
         let [fo, fm, fe] = self.flora;
         let [ao, am, ae] = self.fauna;
         let [co, cm, ce] = self.colony;
         let [xo, xm, xe] = self.from_flora;
         let [to, tm, te] = self.to_flora;
         let [eo, em, ee] = self.eaten;
+        let [bo, bm, be] = self.butchered;
         [
             ("water", self.water),
             ("flora organic", fo),
@@ -202,6 +207,9 @@ impl Residuals {
             ("colony eaten_out vs fauna swallowed_colony organic", eo),
             ("colony eaten_out vs fauna swallowed_colony mineral", em),
             ("colony eaten_out vs fauna swallowed_colony energy", ee),
+            ("fauna butchered_out vs colony from_fauna organic", bo),
+            ("fauna butchered_out vs colony from_fauna mineral", bm),
+            ("fauna butchered_out vs colony from_fauna energy", be),
         ]
     }
 

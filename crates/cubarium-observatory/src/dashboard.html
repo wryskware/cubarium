@@ -399,9 +399,11 @@ function renderPopulations() {
   const pk = $("plantCharts").children;
   P.forEach((p, k) => {
     const card = pk[k];
+    const total = p.stands + (p.cover_faces ?? 0);
+    const count = total.toLocaleString(undefined, { maximumFractionDigits: total < 10 ? 1 : 0 });
     card.querySelector(".mini-count").textContent = sig(p.organic);
-    card.classList.toggle("extinct", p.stands === 0);
-    card.querySelector(".mini-split").textContent = `${fmt(p.stands)} stands · seed bank ${sig(p.seed_bank)}`;
+    card.classList.toggle("extinct", total === 0);
+    card.querySelector(".mini-split").textContent = `${count} stands · seed bank ${sig(p.seed_bank)}`;
     lineChart(card.querySelector(".mc"), xs, [
       { name: "organic", color: SERIES[2], area: true, values: samples.map((s) => s.plant_organic[k]) },
     ], { height: 70, label: p.species + " biomass", when });

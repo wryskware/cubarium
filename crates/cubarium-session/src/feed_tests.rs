@@ -5,7 +5,7 @@ use crate::{
 };
 use cubarium_voxel::{Command as WorldCommand, Config, Material, World};
 use cubarium_voxel_fauna::{Command as AnimalCommand, Fauna, FaunaConfig, Founder, StartingStores, WallClimb};
-use cubarium_voxel_flora::{Carcass, Deposit, DepositKind, Face, FaceDir, Flora, FloraConfig, Site, Species, VineSeed};
+use cubarium_voxel_flora::{Deposit, DepositKind, Face, FaceDir, Flora, FloraConfig, Site, Species, VineSeed};
 use serde_json::json;
 
 pub(crate) fn world() -> World {
@@ -140,34 +140,45 @@ fn plant_wilt_layers_and_parcel_are_the_legacy_model_inputs() {
     assert_eq!(toml::Value::try_from(&f).unwrap(), before, "feed read wrote state");
 }
 
+/// REMAINS: one feed entry per dead body, by the dead animal's id, at its exact pose; as it
+/// rots its remaining fraction falls and its decay fraction rises by the law the two share for
+/// an uneaten body (decay = (1 − remaining) / (1 − spent)), its seconds since death count the
+/// layer's ticks, and once eaten below the collapse fraction it reads as remains.
 #[test]
 fn a_carcass_appears_and_decomposition_advances_its_decay() {
-    let mut w = world();
+    let w = world();
     let mut config = FloraConfig::for_voxel_size(0.25);
-    config.carrion_decomposition = 1.0;
-    config.step_every = 1;
+    config.carrion_decomposition = 0.05;
     let mut f = Flora::new(config);
-    let a = fauna();
+    let mut a = fauna();
     assert!(Frame::of(&w, &f, &a).carcasses.ids.is_empty());
-    deposit(&mut f, 3, DepositKind::Carrion, 1.0);
-    assert!(
-        f.lay_carcass(site(3), Carcass { lineage: Founder::Browser.index() as u8, heading_rad: 0.75, organic: 1.0 })
-    );
+    let id = a.lay_remains(site(3), Founder::Browser, 1.0, 0.75, 0.25).expect("a body is laid");
     let first = Frame::of(&w, &f, &a).carcasses;
-    assert_eq!(first.ids.len(), 1);
+    let r = a.view().remains.iter().find(|r| r.id == id).cloned().expect("its record");
+    assert_eq!(first.ids, [id as i64]);
     assert_eq!(first.species, [Founder::Browser.index() as i32]);
     assert_eq!(first.heading, [0.75]);
-    for _ in 0..4 {
-        w.step_with(1);
-        f.step(&mut w);
+    assert_eq!(first.pos, [r.pose.x as f32, r.pose.y_m as f32, r.pose.z as f32], "its exact pose");
+    assert_eq!((first.remaining[0], first.decay[0], first.dead_s[0], first.state[0]), (1.0, 0.0, 0.0, 0));
+    assert!(first.size[0] > 0.0);
+    let ticks = 5 * u64::from(cubarium_voxel_fauna::TICK_HZ);
+    for _ in 0..ticks {
+        a.step(&w, &mut f);
     }
     let next = Frame::of(&w, &f, &a).carcasses;
     assert_eq!(next.ids, first.ids);
-    assert!(next.remaining[0] < first.remaining[0]);
-    let carrion = f.view().ground_at(site(3)).unwrap().carrion;
-    let threshold = f.config().carcass_remains_fraction;
-    f.take_carrion(site(3), carrion - threshold * 0.5).unwrap();
-    assert_eq!(Frame::of(&w, &f, &a).carcasses.state, [1]);
+    assert!(next.remaining[0] < first.remaining[0] && next.decay[0] > 0.0, "it rots: {next:?}");
+    let spent = a.config().remains.spent_fraction;
+    let law = (1.0 - f64::from(next.remaining[0])) / (1.0 - spent);
+    assert!((f64::from(next.decay[0]) - law).abs() < 1e-5, "decay {} vs {law}", next.decay[0]);
+    let dead = ticks as f64 * cubarium_voxel::DT;
+    assert!((f64::from(next.dead_s[0]) - dead).abs() < 1e-3, "dead {} s, wanted {dead}", next.dead_s[0]);
+    assert_eq!(next.state, [0]);
+    let collapse = a.config().remains.collapsed_fraction;
+    let held = a.view().remains[0].held.organic;
+    let taken = cubarium_voxel_fauna::ecs::colony_lane(a.ecs_mut(), |l| l.take_remains(id, held - 0.5 * collapse * r.at_death.organic));
+    assert!(taken.organic > 0.0);
+    assert_eq!(Frame::of(&w, &f, &a).carcasses.state, [1], "eaten below the collapse fraction it is remains");
 }
 
 #[test]
