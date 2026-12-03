@@ -811,6 +811,18 @@ fn founder_tick(o: &mut Own<'_>, f: Founder) {
 /// (the respiration and its split, the heat, the lineage's spend) as a claim, booked as
 /// [`respire`] books it. What was paid, and the structure's share.
 pub(super) fn respire_own(o: &mut Own<'_>, want: f64, kind: Respiration) -> (f64, f64) {
+    respire_booked(o, want, kind, false)
+}
+
+/// [`respire_own`]'s motor respiration for a flyer aloft, its flight's share
+/// (`respired_flight_out`) booked last in the same claim (BELLWING-T1: one boxed claim where
+/// there were two, the books written in the order they were). Paying nothing books nothing:
+/// the share's `+= 0` it skips leaves a total that only ever grows from zero as it was.
+fn respire_flight_own(o: &mut Own<'_>, want: f64) -> (f64, f64) {
+    respire_booked(o, want, Respiration::Motor, true)
+}
+
+fn respire_booked(o: &mut Own<'_>, want: f64, kind: Respiration, flight: bool) -> (f64, f64) {
     let Some((out, from_body)) = respire_body(&o.base.get().config, &mut o.me, want) else {
         return (0.0, 0.0);
     };
@@ -825,6 +837,9 @@ pub(super) fn respire_own(o: &mut Own<'_>, want: f64, kind: Respiration) -> (f64
                 Respiration::Motor | Respiration::Hunt => fauna.ledger_mut().motor_by_founder[f.index()] += paid,
                 _ => {}
             }
+        }
+        if flight {
+            fauna.ledger_mut().respired_flight_out += paid;
         }
     });
     (out.organic, from_body)
@@ -1383,8 +1398,7 @@ fn flyer_motion_in(
             1.0
         };
         let cost = (factor - 1.0).max(0.0) * basal * DT * shower * speed;
-        let (paid, body) = respire_own(o, cost, Respiration::Motor);
-        claim!(o, move |fauna: &mut crate::live::Cx<'_>| fauna.ledger_mut().respired_flight_out += paid);
+        let (paid, body) = respire_flight_own(o, cost);
         motor_paid += paid;
         motor_body += body;
     }
@@ -1420,8 +1434,7 @@ fn flyer_motion_in(
     }
     if !falling && moved.rise_m > 0.0 {
         let work = flight.climb_work_per_m * o.me.body * moved.rise_m;
-        let (paid, body) = respire_own(o, work, Respiration::Motor);
-        claim!(o, move |fauna: &mut crate::live::Cx<'_>| fauna.ledger_mut().respired_flight_out += paid);
+        let (paid, body) = respire_flight_own(o, work);
         motor_paid += paid;
         motor_body += body;
     }
