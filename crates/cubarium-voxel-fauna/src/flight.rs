@@ -303,6 +303,15 @@ impl CrownOwner {
 /// ([`crate::body::disc_covers`]), so a flyer lands, perches and shelters on field cover as on
 /// a stand of it. `(whose layer, the layer)`.
 pub(crate) fn crown_layers_at(view: &VoxelView<'_>, fv: &FloraView<'_>, cx: i64, cz: u32) -> Vec<(CrownOwner, StandLayer)> {
+    let mut out = stand_crown_layers_at(view, fv, cx, cz);
+    field_crown_layers_at(view, fv, cx, cz, &mut out);
+    out
+}
+
+/// The stands' part of [`crown_layers_at`]: every foliage-bearing layer holding foliage of a
+/// stand whose disc covers column `(cx, cz)`, in its order. Alone for a reader only a stand
+/// can answer (a stand's fruit: a field cell's cover hangs none, GC-FAUNA).
+fn stand_crown_layers_at(view: &VoxelView<'_>, fv: &FloraView<'_>, cx: i64, cz: u32) -> Vec<(CrownOwner, StandLayer)> {
     let c = view.config;
     let wx = wrap(cx, c.width);
     let mut out = Vec::new();
@@ -338,6 +347,13 @@ pub(crate) fn crown_layers_at(view: &VoxelView<'_>, fv: &FloraView<'_>, cx: i64,
             }
         }
     }
+    out
+}
+
+/// The field's part of [`crown_layers_at`], appended to `out`.
+fn field_crown_layers_at(view: &VoxelView<'_>, fv: &FloraView<'_>, cx: i64, cz: u32, out: &mut Vec<(CrownOwner, StandLayer)>) {
+    let c = view.config;
+    let wx = wrap(cx, c.width);
     let (w, d) = (i64::from(c.width), i64::from(c.depth));
     crate::body::each_field_cell_near_column(fv, c.width, c.depth, wx, cz, |cell| {
         let (sx, sz) = (i64::from(cell.site.x), i64::from(cell.site.z));
@@ -354,7 +370,6 @@ pub(crate) fn crown_layers_at(view: &VoxelView<'_>, fv: &FloraView<'_>, cx: i64,
         }
         true
     });
-    out
 }
 
 /// Whether the cell holding the body's middle is inside a crown's foliage layer.
@@ -1576,7 +1591,8 @@ pub(crate) fn fruit_at_hit(
                 .is_some_and(|cf| cf.spur == SpurPhase::Fruit && cf.fruit > 0.0)
         });
     }
-    crown_layers_at(view, fv, x, z)
+    // Only a stand hangs fruit (a field owner has no `stand_in`): the field's layers are not read.
+    stand_crown_layers_at(view, fv, x, z)
         .iter()
         .any(|(owner, l)| l.cell == y && owner.stand_in().and_then(|(site, place)| fv.stand_in(site, place)).is_some_and(|s| s.fruit > 0.0))
 }

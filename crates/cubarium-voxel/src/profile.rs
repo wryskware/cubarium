@@ -408,10 +408,32 @@ pub enum Count {
     WaterMapSearched,
     /// SCHEDULE: the animals' cue fields updated (detritus, fungal, film, scent).
     CueFieldUpdates,
+    /// GC-FAUNA: ground-cover field sites on the change log an occupancy-grid patch read.
+    GridFieldListed,
+    /// GC-FAUNA: of those, the sites whose showing differed from what the grid had laid.
+    GridFieldMoved,
+    /// GC-FAUNA: field cells whose showing a grid re-lay read.
+    GridFieldRelaid,
+    /// GC-FAUNA: neighbourhood walks of the field (the cells whose discs may reach some columns).
+    FieldNearCalls,
+    /// GC-FAUNA: field cells those walks stepped over.
+    FieldNearWalked,
+    /// GC-FAUNA: of those, the cells handed to the caller (inside a column's reach).
+    FieldNearOffered,
+    /// GC-FAUNA: feeding-cone foliage hits not claimed by a stand (the field asked who claims).
+    ConeFieldClaims,
+    /// GC-FAUNA: field cells' showings those claims read.
+    ConeFieldShown,
+    /// GC-FAUNA: hunters' patrol scans (`choose_patch`).
+    HuntScans,
+    /// GC-FAUNA: field cells those scans stepped over.
+    HuntFieldWalked,
+    /// GC-FAUNA: of those, the cells inside a scan's reach.
+    HuntFieldInScan,
 }
 
 impl Count {
-    pub const ALL: [Count; 65] = [
+    pub const ALL: [Count; 76] = [
         Count::FallCells,
         Count::InfiltrateCells,
         Count::ExchangeWet,
@@ -477,6 +499,17 @@ impl Count {
         Count::WaterMapFaces,
         Count::WaterMapSearched,
         Count::CueFieldUpdates,
+        Count::GridFieldListed,
+        Count::GridFieldMoved,
+        Count::GridFieldRelaid,
+        Count::FieldNearCalls,
+        Count::FieldNearWalked,
+        Count::FieldNearOffered,
+        Count::ConeFieldClaims,
+        Count::ConeFieldShown,
+        Count::HuntScans,
+        Count::HuntFieldWalked,
+        Count::HuntFieldInScan,
     ];
     pub const COUNT: usize = Count::ALL.len();
 
@@ -551,6 +584,17 @@ impl Count {
             Count::WaterMapFaces => "water map: walking-graph faces re-read",
             Count::WaterMapSearched => "water map: nodes whose distance was searched again",
             Count::CueFieldUpdates => "cue fields updated",
+            Count::GridFieldListed => "occupancy grid: field sites listed",
+            Count::GridFieldMoved => "occupancy grid: listed field sites whose showing moved",
+            Count::GridFieldRelaid => "occupancy grid: field showings read for the re-lay",
+            Count::FieldNearCalls => "field near: neighbourhood walks",
+            Count::FieldNearWalked => "field near: cells stepped over",
+            Count::FieldNearOffered => "field near: cells in reach handed on",
+            Count::ConeFieldClaims => "feeding cone: foliage hits asked of the field",
+            Count::ConeFieldShown => "feeding cone: field showings read",
+            Count::HuntScans => "hunt: patrol scans",
+            Count::HuntFieldWalked => "hunt: field cells stepped over",
+            Count::HuntFieldInScan => "hunt: field cells inside the scan",
         }
     }
 }

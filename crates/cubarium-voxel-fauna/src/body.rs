@@ -5201,14 +5201,41 @@ pub(crate) fn each_field_cell_near_in<'f>(
             _ => merged.push((x, z0, z1)),
         }
     }
+    #[cfg(feature = "profile")]
+    let (mut walked, mut offered) = (0u64, 0u64);
+    #[cfg(feature = "profile")]
+    let book = |walked: u64, offered: u64| {
+        use cubarium_voxel::profile::{Count, add};
+        add(Count::FieldNearCalls, 1);
+        add(Count::FieldNearWalked, walked);
+        add(Count::FieldNearOffered, offered);
+    };
+    // Each range's cells from the column index (GC-FAUNA: not the whole column of `x` filtered
+    // by `z`), put back in site order `(y, z)`: the order that filter handed them out in.
+    let mut window: Vec<&'f cubarium_voxel_flora::FieldCell> = Vec::new();
     for &(x, z0, z1) in &merged {
-        for c in fv.field.column(x).filter(|c| (z0..=z1).contains(&c.site.z)) {
+        window.clear();
+        window.extend(fv.field.column_window(x, z0, z1));
+        window.sort_unstable_by_key(|c| c.site);
+        #[cfg(feature = "profile")]
+        {
+            walked += window.len() as u64;
+        }
+        for &c in &window {
             let span_c = c.stocks.iter().map(|s| spans[s.species.index()]).max().unwrap_or(0);
+            #[cfg(feature = "profile")]
+            {
+                offered += 1;
+            }
             if !f(c, span_c) {
+                #[cfg(feature = "profile")]
+                book(walked, offered);
                 return;
             }
         }
     }
+    #[cfg(feature = "profile")]
+    book(walked, offered);
 }
 
 /// A lineage's step in whole voxels: how many layers up, and how many down, one

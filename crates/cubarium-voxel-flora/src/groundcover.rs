@@ -464,6 +464,26 @@ impl GroundCover {
         run.iter().map(|&(_, slot)| &self.cells[slot as usize])
     }
 
+    /// The cells of column `x` with `z` in `z0..=z1` (any `y`), in column order `(z, y)`:
+    /// one binary search in the column index (GC-FAUNA), where [`GroundCover::column`]
+    /// filtered by `z` steps over every cell of the column `x`. The same cells; a reader that
+    /// needs them in site order sorts them.
+    pub fn column_window(&self, x: u32, z0: u32, z1: u32) -> impl Iterator<Item = &FieldCell> + '_ {
+        let run: &[(ColKey, u32)] = if z0 > z1 {
+            &[]
+        } else {
+            let lo = ColKey::of(Site { x, y: 0, z: z0 });
+            match z1.checked_add(1) {
+                Some(z) => self.index.cols.range(x, lo, ColKey::of(Site { x, y: 0, z })),
+                None => {
+                    let run = self.index.cols.run(x);
+                    &run[run.partition_point(|e| e.0 < lo)..]
+                }
+            }
+        };
+        run.iter().map(|&(_, slot)| &self.cells[slot as usize])
+    }
+
     /// The field species' seed density, in storage order (no fixed order, as
     /// [`GroundCover::cells`]); [`GroundCover::seeds_sorted`] in `(site, species)` order.
     pub fn seeds(&self) -> &[SeedDensity] {
@@ -2360,3 +2380,7 @@ impl GroundCover {
 #[cfg(test)]
 #[path = "gc_perf_tests.rs"]
 mod gc_perf_tests;
+
+#[cfg(test)]
+#[path = "gc_fauna_tests.rs"]
+mod gc_fauna_tests;
