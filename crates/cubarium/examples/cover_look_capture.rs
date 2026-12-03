@@ -89,6 +89,9 @@ struct Args {
     /// Uncover and drain the rock beneath the soil on the paused stonecushion plot.
     #[arg(long, requires = "moss_plot")]
     expose_rock: bool,
+    /// SC-4 spacing and plant scale, as a multiple of SC-3 (1.5 or 2 in the presets).
+    #[arg(long)]
+    rosette_scale: Option<f32>,
     /// Full-stock AM-4 contour breadth (0.57 restores AM-1 normal).
     #[arg(long)]
     hummock_breadth: Option<f32>,
@@ -822,6 +825,12 @@ fn main() -> Result<()> {
     for n in &args.looks {
         if let Some(mut arm) = cover_looks::moss::cushions::preset(n) {
             arm.field.periods = [c.width, if c.topology.wraps_z() { c.depth } else { 0 }];
+            if arm.surface == cover_looks::moss::cushions::Surface::FoldedRosette {
+                if let Some(scale) = args.rosette_scale {
+                    ensure!((1.0..=3.0).contains(&scale), "rosette scale must be 1..3");
+                    arm.spacing = scale * cover_looks::moss::cushions::STONE.spacing;
+                }
+            }
             if let (Some(v), cover_looks::moss::cushions::Surface::Hummocks { full_breadth }) =
                 (args.hummock_breadth, &mut arm.surface)
             {

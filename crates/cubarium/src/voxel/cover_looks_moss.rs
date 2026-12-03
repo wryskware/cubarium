@@ -28,6 +28,8 @@ use Species::{Stonecushion, Velvetpad};
 
 pub static LOOKS: &[&dyn CoverLook] = &[
     &cushions::MAT,
+    &cushions::FOLDED,
+    &cushions::LARGE,
     &cushions::VELVET,
     &cushions::BLUE,
     &cushions::STONE,

@@ -9,6 +9,7 @@ use cubarium_voxel_flora::Species;
 #[derive(Clone, Copy, PartialEq)]
 pub enum Surface {
     Seeded,
+    FoldedRosette,
     /// Largest AM-1 breadth at full stock. Smaller stocks trace AM-1's original shapes.
     Hummocks { full_breadth: f32 },
 }
@@ -70,8 +71,20 @@ pub const MAT: Cushions = Cushions {
     ..VELVET
 };
 
+pub const FOLDED: Cushions = Cushions {
+    id: "SC-4",
+    surface: Surface::FoldedRosette,
+    spacing: 1.5 * STONE.spacing,
+    ..STONE
+};
+pub const LARGE: Cushions = Cushions {
+    id: "SC-4-large",
+    spacing: 2. * STONE.spacing,
+    ..FOLDED
+};
+
 pub fn preset(id: &str) -> Option<Cushions> {
-    [VELVET, BLUE, STONE, PAIR, MAT].into_iter().find(|look| look.id == id)
+    [VELVET, BLUE, STONE, PAIR, MAT, FOLDED, LARGE].into_iter().find(|look| look.id == id)
 }
 
 fn blend(a: u32, b: u32, mix: f32) -> u32 {
@@ -144,14 +157,27 @@ impl Cushions {
                 let seed = hash(wrap(i, nx), wrap(j, nz), 0x5573);
                 let angle = unit(mix(seed ^ 7)) * std::f32::consts::TAU;
                 let (sin, cos) = angle.sin_cos();
-                centres.push(Centre {
+                let centre = Centre {
                     x: (i as f32 + 0.14 + 0.72 * unit(seed)) * sx - f.site.x as f32,
                     z: (j as f32 + 0.14 + 0.72 * unit(mix(seed))) * sz - f.site.z as f32,
                     cos,
                     sin,
                     bud: unit(mix(seed ^ 11)),
                     width: 0.76 + 0.45 * unit(mix(seed ^ 13)),
-                });
+                };
+                centres.push(centre);
+                // Offsets bud from a parent's flank. Smaller sockets and a
+                // different orientation keep them readable in the interstices.
+                if self.surface == Surface::FoldedRosette && centre.bud < 0.42 {
+                    centres.push(Centre {
+                        x: centre.x - 0.58 * centre.sin * sx,
+                        z: centre.z + 0.58 * centre.cos * sz,
+                        cos: -centre.sin,
+                        sin: centre.cos,
+                        width: centre.width * (0.35 + 0.16 * unit(mix(seed ^ 67))),
+                        bud: 0.52 + 0.46 * centre.bud,
+                    });
+                }
             }
         }
         centres
@@ -202,6 +228,48 @@ impl Cushions {
             if sample > highest { highest = sample; }
         }
         highest
+    }
+
+    /// Two swollen shoulders flank the crease on each curving leaf. A small
+    /// basal whorl joins the three leaves around the low, dark growing point.
+    fn folded_rosette(u: f32, v: f32, vertical: f32) -> (i32, f32) {
+        let radius2 = u * u + v * v;
+        if radius2 > 0.94 * 0.94 { return (0, 0.); }
+        let mut top = if radius2 < 0.30 * 0.30 {
+            (1 + (vertical * radius2 * 8.).round() as i32, 0.05 + 1.25 * radius2)
+        } else { (0, 0.) };
+        if radius2 < 0.11 * 0.11 { return top; }
+        for (ax, az, length) in [(1., 0., 0.90), (-0.5, 0.866, 0.78), (-0.5, -0.866, 0.69)] {
+            let along = (u * ax + v * az) / length;
+            if !(0.0..1.0).contains(&along) { continue; }
+            let belly = (4. * along * (1. - along)).sqrt();
+            let centreline = 0.18 * along * along;
+            let across = (v * ax - u * az - centreline) / (0.41 * belly);
+            if across.abs() >= 1. { continue; }
+            let round = (1. - across * across).sqrt();
+            let crease = (1. - across.abs() / 0.26).max(0.) * belly;
+            let lift = (0.50 + 3.7 * along) * belly * round - 0.83 * crease;
+            let height = 1 + (vertical * lift.max(0.)).round() as i32;
+            let light = (0.09 + 0.74 * along + 0.29 * belly * round - 0.38 * crease).clamp(0., 1.);
+            if (height, light) > top { top = (height, light); }
+        }
+        top
+    }
+
+    fn folded_colony(&self, centres: &[Centre], x: f32, z: f32, amount: f32) -> (i32, f32) {
+        let mut top = (0, 0.);
+        let expansion = 0.39 + 0.61 * amount.sqrt();
+        for c in centres {
+            if c.bud >= amount.sqrt() { continue; }
+            let scale = self.spacing * c.width;
+            let (dx, dz) = ((x - c.x) / scale, (z - c.z) / scale);
+            if dx * dx + dz * dz > (0.94 * expansion).powi(2) { continue; }
+            let u = dx * c.cos + dz * c.sin;
+            let v = dz * c.cos - dx * c.sin;
+            let sample = Self::folded_rosette(u, v, self.spacing * c.width * amount);
+            if sample > top { top = sample; }
+        }
+        top
     }
 
     /// Successively shorter blades turn sideways as they rise away from the throat.
@@ -285,6 +353,8 @@ impl CoverLook for Cushions {
     fn title(&self) -> &'static str {
         if matches!(self.surface, Surface::Hummocks { .. }) {
             "Cloud hummock mat"
+        } else if self.surface == Surface::FoldedRosette {
+            "Folded lilac rosettes"
         } else if self.leaves == 3 {
             "Spiral lilac rosettes"
         } else if self.species == Species::Stonecushion {
@@ -321,7 +391,10 @@ impl CoverLook for Cushions {
             let alpha = (255. * strength * amount.sqrt()).round() as u32;
             return Some((alpha << 24) | self.palette(f, p, tone));
         }
-        let (strength, ground_tone) = if self.species == Species::Stonecushion {
+        let (strength, ground_tone) = if self.surface == Surface::FoldedRosette {
+            let (h, tone) = self.folded_colony(&self.centres(f), uv[0], uv[1], amount);
+            if h == 0 { (0.08 + 0.63 * p, 0.07 + 0.55 * p) } else { (0.90, tone) }
+        } else if self.species == Species::Stonecushion {
             let (h, tone) = self.succulent(&self.centres(f), uv[0], uv[1], amount);
             // Retain the colour of the exposed rock between plants. The same
             // leaf footprint breaks up the tint when distant geometry fades.
@@ -341,7 +414,7 @@ impl CoverLook for Cushions {
             Surface::Hummocks { full_breadth } => {
                 Some((HummockBed::new(f, nb, self.field.periods), Self::hummock_growth(f, full_breadth)))
             }
-            Surface::Seeded => None,
+            Surface::Seeded | Surface::FoldedRosette => None,
         };
         let centres = if bed.is_none() { self.centres(f) } else { Vec::new() };
         for z in 0..NEAR {
@@ -357,6 +430,8 @@ impl CoverLook for Cushions {
                 let patch = self.field.field(wx, wz);
                 let (h, relief) = if let Some((bed, (breadth, original))) = &bed {
                     Self::hummock_top(bed.ridge(x, z, *breadth), *original)
+                } else if self.surface == Surface::FoldedRosette {
+                    self.folded_colony(&centres, u, v, amount)
                 } else if self.species == Species::Stonecushion {
                     self.succulent(&centres, u, v, amount)
                 } else {
