@@ -37,7 +37,10 @@ fn fitted(bytes: Option<u32>, fit: FitSchedule) -> Driver {
         }
         cfg.render.fit = fit;
     });
-    d.host.free_set_look(CoreLook { sun: SunPath::March, ..free_cam::app_look() });
+    // VINE-VRAM's pictures are compared byte for byte, settled when the presenter stops
+    // drawing: the four-sample path's, asked for by name (Smooth keeps resolving a still view).
+    d.host.set_antialiasing(cubarium_voxel::registry::Antialiasing::FourSamples);
+    d.host.free_set_look(CoreLook { sun: SunPath::March, ..CoreLook::four_samples() });
     d
 }
 
@@ -254,4 +257,80 @@ fn vine_refused_by_its_own_cap_charges_nothing_to_the_fit() {
     assert_eq!(asked.load(Ordering::SeqCst), 0, "a refused copy asked the device for a packed mesh");
     same(&capped, &plain, "the wall with every copy refused by the cap");
     assert!(gpu.take_errors().is_empty());
+}
+
+/// Present (Smooth draws on every pass, so no pass without a frame is waited for) until the
+/// vine presenter has nothing waiting or fading and `done` holds, three passes in a row.
+fn vine_idle(d: &Driver, done: impl Fn(&Counts) -> bool, what: &str) -> Counts {
+    let mut calm = 0;
+    for _ in 0..PASSES {
+        let _ = d.frame();
+        let c = counts(d);
+        calm = if c.waiting == 0 && c.fading == 0 && done(&c) { calm + 1 } else { 0 };
+        if calm >= 3 {
+            return c;
+        }
+    }
+    panic!("{what}: never idle in {PASSES} passes: {:?}", counts(d));
+}
+
+/// **RESOLVE-DEFAULT: the render scale changes no vine level.** The fine vine picks each
+/// visible copy's level from the pixels a voxel spans at it, and that size must be the OUTPUT
+/// picture's at every render scale, as the fine models' (RESOLVE-LEVELS): a smaller render
+/// target changes sharpness, never which mesh is drawn. The wall seen orthographically, 14
+/// voxels over 112 output rows: a voxel spans 8 output pixels, a 1/8-voxel vine cube 1.
+/// `render.fine.normal_px` is set so the ideal level at the output is 1.25 (hand worked:
+/// ideal = log2(target_px / (px * 1/8)), target_px = normal_px * 112 / 1080): every copy draws
+/// level 1. Picked by the render target instead, 67 % asks 1.25 + log2 1.5 = 1.83 and 50 %
+/// 2.25, level 2 both, so the expectation tells the two picks apart. Each arm starts the vine
+/// afresh (the switch off and on: no level kept by hysteresis from the arm before). Four
+/// samples, Smooth 100 %, 67 % and 50 % submit the same copies at the same levels, the same
+/// quads and bytes, with the same copies demoted by the caps (none here).
+#[test]
+fn the_render_scale_changes_no_vine_level() {
+    use cubarium_voxel::registry::Antialiasing;
+    let _queues = crate::sink::gpu::light::preview_queues();
+    let _device = crate::sink::gpu::GpuShutdownGuard;
+    let px = cubarium_gpu::wgpu_backend::render_core::fine::px_per_voxel(&camera().view(SIZE), SIZE, [10.5, 4.0, 6.0]);
+    assert!((px - 8.0).abs() < 1e-3, "fixture: a voxel spans {px} output pixels (8 asked)");
+    let normal_px = px * 0.125 * 1.25f32.exp2() * cubarium_voxel::registry::FINE_REFERENCE_ROWS / SIZE.1 as f32;
+    let mut d = driver_configured(false, false, true, true, Some(PlantDraw::Models), |cfg| {
+        cfg.light.ambient_floor = 1.0;
+        cfg.light.ambient_tint = 0.0;
+        cfg.light.ao = 0.0;
+        cfg.light.sun = [0.0, -1.0, 0.0];
+        cfg.light.vine_fine_workers = 1;
+        cfg.render.fit = patient();
+        cfg.render.fine.normal_px = normal_px;
+        cfg.render.fine.detail = crate::voxel::FineDetail::Normal;
+    });
+    d.host.free_set_look(CoreLook { sun: SunPath::March, ..free_cam::app_look() });
+    let live = wall();
+    d.host.set_vine_fine(false);
+    let _ = first(&mut d, &live, camera());
+    let arms = [
+        ("four samples", Antialiasing::FourSamples, 1.0),
+        ("smooth 100 %", Antialiasing::Smooth, 1.0),
+        ("smooth 67 %", Antialiasing::Smooth, 1.5),
+        ("smooth 50 %", Antialiasing::Smooth, 2.0),
+    ];
+    let mut seen = Vec::new();
+    for (name, mode, ratio) in arms {
+        d.host.set_antialiasing(mode);
+        d.host.set_render_ratio(ratio);
+        d.host.set_vine_fine(false);
+        vine_idle(&d, |c| c.copies_by_level == [0; 4], &format!("{name}: the switch off clears the vine"));
+        d.host.set_vine_fine(true);
+        let c = vine_idle(&d, |c| c.submitted_quads > 0, &format!("{name}: the fine wall settles"));
+        eprintln!("{name}: copies by level {:?}, quads {}, bytes {}, demoted {}",
+            c.copies_by_level, c.submitted_quads, c.resident_bytes, c.demoted);
+        let copies = c.copies_by_level[1];
+        assert!(copies > 0 && c.copies_by_level == [0, copies, 0, 0],
+            "{name}: every copy draws level 1: {:?}", c.copies_by_level);
+        seen.push((name, accounting(&c)));
+    }
+    for (name, a) in &seen[1..] {
+        assert_eq!(*a, seen[0].1, "{name} against four samples: (copies by level, quads, bytes, demoted)");
+    }
+    assert!(gpu(&d).take_errors().is_empty());
 }

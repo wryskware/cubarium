@@ -195,6 +195,8 @@ pub struct VoxelRenderer {
     emit_written: Vec<u64>,
     world_groups: Vec<[wgpu::BindGroup; 6]>,
     figure_frame: crate::figures::FigureFrame,
+    /// RESOLVE-DEFAULT: counts the changes of [`Self::figure_frame`] ([`Self::figures_version`]).
+    figures_version: u64,
     figures_dropped: u64,
     /// RENDER-FEED: the planes the GPU world writes ([`Self::take_feed_planes`]); frames never
     /// upload them from the staging store.
@@ -804,7 +806,15 @@ impl VoxelRenderer {
             self.figure_frame = frame;
             self.raster_current = false;
             self.version += 1;
+            self.figures_version += 1;
         }
+    }
+
+    /// RESOLVE-DEFAULT: a count that moves with every change of the figures drawn (a body
+    /// moved, posed, highlighted, come or gone), and only then: the temporal resolve's test
+    /// of whether the animals moved on a paused world.
+    pub fn figures_version(&self) -> u64 {
+        self.figures_version
     }
 
     /// Write model cells for the figures at `first` ([`crate::figures::FigurePass::put_models`]).
@@ -1359,6 +1369,7 @@ impl VoxelRenderer {
             last_done: None,
             world_suns: [[0.; 3]; STAGING_RING],
             figure_frame: Default::default(),
+            figures_version: 0,
             figures_dropped: 0,
             feed: FeedPlanes::default(),
             feed_emit: None,

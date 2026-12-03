@@ -32,7 +32,7 @@ impl Mode {
         match self { Self::Normal => "normal", Self::A => "a", Self::B => "b", Self::C => "c" }
     }
     fn look(self, cfg: &VoxelConfig) -> Result<CoreLook> {
-        let mut look = CoreLook { sun: SunPath::March, ..free_cam::app_look() };
+        let mut look = CoreLook { sun: SunPath::March, ..CoreLook::four_samples() };
         cfg.water.apply(&mut look)?;
         let treatment = match self {
             Self::Normal => return Ok(look),

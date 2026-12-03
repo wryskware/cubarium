@@ -26,7 +26,7 @@ fn mesh(tiles: bool) -> Driver {
         cfg.light.ao = 0.0;
         cfg.light.sun = [0.0, -1.0, 0.0];
     });
-    d.host.free_set_look(CoreLook { sun: SunPath::March, ..free_cam::app_look() });
+    d.host.free_set_look(CoreLook { sun: SunPath::March, ..CoreLook::four_samples() });
     d
 }
 
@@ -358,8 +358,15 @@ fn vine_mesh_core_ignores_tile_switch() {
     }
 }
 
+/// A shared sink's free camera skips the fixed view's vine tile: the free picture of a world
+/// with a vine equals the bare wall's. The fixture's look is set on the first free camera
+/// only, and the second (after the fixed view) takes the viewer's sampling choice: four
+/// samples, asked for by name, as the free camera drew before Smooth was the default. Smooth's
+/// arm then: at 67 % and 50 % the first free picture of each fresh install is the same for
+/// the two worlds (nothing of one install's history or jitter reaches the next).
 #[test]
 fn vine_mesh_shared_keeps_the_fixed_strip() {
+    use cubarium_voxel::registry::Antialiasing;
     let _queues = crate::sink::gpu::light::preview_queues();
     let _device = crate::sink::gpu::GpuShutdownGuard;
     let mut live = plot(true);
@@ -367,6 +374,7 @@ fn vine_mesh_shared_keeps_the_fixed_strip() {
     seed(&mut live, ROOT, LOWER);
     let _cpu = CpuVinePack::enter();
     let mut d = mesh(true);
+    d.host.set_antialiasing(Antialiasing::FourSamples);
     let mut shared = |live: &Live| {
         d.host.set_free(true);
         let free = first_with_feed(&mut d, live, camera(), false, |_| {});
@@ -396,6 +404,20 @@ fn vine_mesh_shared_keeps_the_fixed_strip() {
         let dir = std::path::Path::new(&dir);
         std::fs::write(dir.join("independent-shared-free.rgba"), &free).unwrap();
         std::fs::write(dir.join("independent-shared-fixed.rgba"), &fixed.rgba).unwrap();
+    }
+    for ratio in [1.5f32, 2.0] {
+        d.host.set_antialiasing(Antialiasing::Smooth);
+        d.host.set_render_ratio(ratio);
+        let mut smooth = |live: &Live| {
+            d.host.set_free(true);
+            assert_eq!(d.host.free_look().and_then(|l| l.temporal).map(|t| t.render_ratio), Some(ratio), "fixture: Smooth asked");
+            let free = first_with_feed(&mut d, live, camera(), false, |_| {});
+            d.host.set_free(false);
+            free
+        };
+        let base = smooth(&bare);
+        let free = smooth(&live);
+        same(&base, &free, &format!("Smooth at ratio {ratio}: the shared sink's first free picture is the bare wall"));
     }
 }
 

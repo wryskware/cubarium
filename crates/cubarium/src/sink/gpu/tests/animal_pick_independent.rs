@@ -264,7 +264,16 @@ fn animal_pick_independent_fed_cells_match_visible_bodies() {
     }
 }
 
+/// The floor pixel is chosen from the four-sample picture's silhouette, asked for by name:
+/// a full-size surface drawn at pixel centres. Smooth's surface is the render scale's jittered
+/// samples (the resolve's picks answer within half a scene sample of the pointer: TAA-UP 5),
+/// whose silhouette lies up to a pixel further out on one frame or another, so a pixel chosen
+/// 1–2 px off it can be 3 px off the body. The near miss itself is the same at every
+/// sampling: the animal is found by its cells projected with the centred camera. So under
+/// Smooth at 67 % and 50 % the same pointer pixel names the same live animal on every frame of
+/// a whole jitter cycle.
 fn off_body(fed: bool) {
+    use cubarium_voxel::registry::Antialiasing;
     let (live, ids) = scene(false);
     let Some(d) = setup(
         if fed {
@@ -277,6 +286,9 @@ fn off_body(fed: bool) {
     ) else {
         return;
     };
+    d.host.set_antialiasing(Antialiasing::FourSamples);
+    d.frames(8);
+    assert!(d.host.free_look().unwrap().temporal.is_none(), "fixture: four samples asked by name");
     let at = floor_beside(&d, ids[0]);
     let answer = click(&d, at, RADIUS);
     assert_eq!(
@@ -289,6 +301,22 @@ fn off_body(fed: bool) {
         Some(ids[0]),
         "a near miss must name the live animal"
     );
+    for ratio in [1.5f32, 2.0] {
+        d.host.set_antialiasing(Antialiasing::Smooth);
+        d.host.set_render_ratio(ratio);
+        d.frames(8);
+        let settings = d.host.free_look().unwrap().temporal.expect("Smooth draws through the resolve");
+        assert_eq!(settings.render_ratio, ratio);
+        for frame in 0..settings.phases() {
+            d.host.free_set_pointer(None, RADIUS);
+            d.frames(1);
+            assert_eq!(
+                click(&d, at, RADIUS).animal,
+                Some(ids[0]),
+                "Smooth at render ratio {ratio}, frame {frame}: the same near miss names the live animal"
+            );
+        }
+    }
 }
 
 #[test]
@@ -428,3 +456,4 @@ fn animal_pick_independent_plant_slots_keep_stand_identity() {
         assert_eq!(answer.animal, None);
     }
 }
+

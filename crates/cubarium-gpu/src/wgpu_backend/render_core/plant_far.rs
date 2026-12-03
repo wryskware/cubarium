@@ -11,7 +11,8 @@
 //!   the sun and a pick see real cells. Where no voxel is under the fragment it is discarded,
 //!   or with [`FarSettings::fill`] the block's first voxel is written (solid over its box).
 //! - **The handover** (`plant_far_rule.wgsl`): a block goes far on a lap where one voxel at its
-//!   centre spans fewer render pixels than [`FarSettings::px`], each block's limit moved by a
+//!   centre spans fewer pixels of the output picture than [`FarSettings::px`] (RESOLVE-LEVELS:
+//!   not of a smaller render target under the temporal resolve), each block's limit moved by a
 //!   hash within [`FarSettings::band`]; the cell cull leaves out exactly those blocks' cells.
 //! - **Upkeep.** The feed's published claim pages (the bricks whose claims were resolved) are
 //!   taken each revision ([`FarCover::sync`]); each such brick draws its cells at once (its
@@ -47,7 +48,7 @@ pub(crate) fn source() -> String {
 /// **The far level's knobs** (`CoreLook::far_cover`). Off by default.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FarSettings {
-    /// The handover: blocks whose centre voxel spans fewer render pixels than this (its edge,
+    /// The handover: blocks whose centre voxel spans fewer output pixels than this (its edge,
     /// vertically) are drawn as blocks.
     pub px: f32,
     /// The handover's spread, a fraction of `px`: each block's own limit is `px` times
@@ -284,7 +285,7 @@ impl FarCover {
 
     /// The far level for this frame, recorded into `encoder` before the cell cull: clear the
     /// changed bricks, build up to the budget, then list the blocks that go far on `laps` (the
-    /// cell cull's offsets) for `view_proj` at `height` render pixels. `None` (the cell cull
+    /// cell cull's offsets) for `view_proj` at `height` output pixels. `None` (the cell cull
     /// then leaves nothing out) with too many laps or none.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn record(

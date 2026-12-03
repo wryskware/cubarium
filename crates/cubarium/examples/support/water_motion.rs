@@ -100,7 +100,7 @@ pub fn weather_sweep(out: &Path, sink: &mut VoxelGpuSink, sim: &Sim, core: &mut 
     use cubarium_gpu::weather::{Rain, Weather};
     let lake = shore_focus(sink, sim, lake);
     let camera = CoreCamera::framing(lake, 25.0, 25.0, fov, 48.0, size);
-    let look = look(cubarium::sink::gpu::voxel::hosted::free_cam::traced_look(), None, "weather")?;
+    let look = look(cubarium::sink::gpu::voxel::hosted::free_cam::traced_four_samples(), None, "weather")?;
     let labels = [("CALM", 0, 5), ("BREEZY", 5, 11), ("WINDY", 11, 17),
         ("SHOWER", 17, 23), ("STORM", 23, 29), ("CALM - settling", 29, 40)];
     let mut filter = format!("crop=1920:1080,pad=1920:{}:0:{BAND}:color=0x121218", 1080 + BAND);
