@@ -6,6 +6,9 @@ use crate::groundcover::{self, CoverStock, GroundCover};
 use crate::spread::{Active, SliceMap, take_spread_work};
 use crate::{Command, DeathCause, Flora, FloraConfig, Site, Species, SpeciesConfig};
 
+#[path = "gc_perf_lifecycle_tests.rs"]
+mod gc_perf_lifecycle_tests;
+
 const TURF: Species = Species::Springturf;
 const PAD: Species = Species::Velvetpad;
 const WIDTH: u32 = 7;
