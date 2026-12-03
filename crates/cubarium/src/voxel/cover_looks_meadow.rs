@@ -1,5 +1,5 @@
 //! Painted springturf. The substrate and the sickles sample one field at the
-//! support face. Geometry adds relief only while a blade can resolve on screen.
+//! support face. AG-8 carries that field through two broader clump silhouettes.
 use super::{Cell, CoverLook, Env, FaceIn, Level, Neighbours, blend, face_hash, mix, step, unit};
 use cubarium_voxel_flora::Species;
 
@@ -88,23 +88,23 @@ impl Meadow {
         let seed = face_hash(f.site, 709);
         let rank = unit(mix(seed ^ 0x652c));
         let stock = Self::stock(f);
-        let density = f.cover * stock.sqrt();
+        let density = f.cover * stock;
         let (field, paint) = self.paint(f);
         let habit = self.octave([f.site.x as f32 + 0.5, f.site.z as f32 + 0.5], 5.5, 1);
         let root = [2 + (seed % 4) as i32, 2 + ((seed >> 8) % 4) as i32];
         let tip = if f.cured { f.colours.straw } else { f.colours.heart };
         let height = stock * f.cover.sqrt() * (0.65 + 0.36 * habit + 0.15 * unit(mix(seed)));
         let mid = scale == 4;
-        let columns = if mid { 3 } else { 1 };
+        let columns = if mid { 2 } else { 1 };
         let turn = ((seed >> 13) & 3) as usize;
         let sides = [(1,0), (0,1), (-1,0), (0,-1)];
         for j in 0..columns {
-            let threshold = if mid { rank * 0.64 + 0.13 * j as f32 } else { 0.08 + rank * 1.36 };
+            let threshold = if mid { rank * 0.85 + 0.12 * j as f32 } else { 0.08 + rank * 1.36 };
             if threshold >= density { continue; }
             let (dx, dz) = if j == 0 { (0,0) } else { sides[(turn+j-1) % 4] };
             let x = (root[0] * scale / 8 + dx).clamp(0, scale-1);
             let z = (root[1] * scale / 8 + dz).clamp(0, scale-1);
-            let tiers = (height * scale as f32 * (1.0 - j as f32 * 0.24)).ceil() as i32;
+            let tiers = (height * scale as f32 * (1.0 - j as f32 * 0.43)).ceil() as i32;
             for y in 0..tiers {
                 let t = (y as f32 + 0.5) / tiers as f32;
                 let rgb = blend(step(paint, -0.18), blend(paint, tip, 0.24 + 0.12 * field), t);
