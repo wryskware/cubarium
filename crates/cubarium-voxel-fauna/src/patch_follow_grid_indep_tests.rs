@@ -345,3 +345,52 @@ fn the_grid_equals_a_rebuild_over_a_long_run_with_wrap_columns_and_every_event()
         assert!(spliced > 10 && longest > 8, "fixture: patched reads after splices with no rebuild (seed {seed}: {spliced} in all, {longest} in a row)");
     }
 }
+
+/// Count the colony's edit paths on a play-size footprint, with a shallow world to
+/// keep this manual CPU probe small. Read on successive flora ticks without growth.
+#[test]
+#[ignore = "study: run by name"]
+fn colony_edit_work_counts() {
+    let mut world = World::empty(fixture::config(512, 16, 512, Topology::Torus));
+    let mut fc = FloraConfig::for_voxel_size(world.config().voxel_m);
+    fc.step_every = 20;
+    fc.plant_slices = 20;
+    let mut flora = Flora::new(fc);
+    let sites: Vec<_> = (0..512).flat_map(|x| (0..8).map(move |z| site(x, 1, z * 64))).collect();
+    flora.expose(&sites);
+    for x in (0..512).step_by(16) {
+        world.apply(WorldCommand::SetMaterial { x, y: 1, z: 0, material: Material::Soil });
+        let wood = flora.config().species(Species::Glowcap).wood_max * 0.5;
+        flora.apply(&world, FloraCommand::Seed { x, z: 0, species: Species::Glowcap, wood });
+    }
+    let fauna = crate::Fauna::new(crate::FaunaConfig::default());
+    let mut grid = LiveGrid::default();
+    let mut beacons = crate::light::Beacons::default();
+    let mut tick = 0;
+    let mut read = |world: &World, flora: &Flora, label: &str| {
+        tick += 1;
+        let fv = FloraView { tick, ..flora.view() };
+        let before = (beacons.full, grid.rebuilds, grid.touched, grid.relaid);
+        beacons.refresh(&world.view(), &fv, 1.0);
+        grid.refresh(&world.view(), &fv, &fauna.view(), 1, (false, false));
+        eprintln!("{label}: stands={} ground={} beacons={} full_beacons={} full_grid={} listed_stands={} listed_ground={} relaid_cols={}",
+            fv.stands.len(), fv.ground.len(), beacons.list().len(), beacons.full-before.0, grid.rebuilds-before.1,
+            grid.touched-before.2, grid.ground_by_list, grid.relaid-before.3);
+    };
+    read(&world, &flora, "initial");
+    world.apply(WorldCommand::SetMaterial { x: 0, y: 10, z: 0, material: Material::Rock });
+    read(&world, &flora, "roof only");
+    let id = flora.view().stands[0].id;
+    flora.fell_stand(id).unwrap();
+    read(&world, &flora, "fell");
+    let s = site(16, 1, 0);
+    flora.excavate(s);
+    world.apply(WorldCommand::SetMaterial { x: 16, y: 1, z: 0, material: Material::Air });
+    flora.expose(&[site(16, 0, 0)]);
+    read(&world, &flora, "dig");
+    flora.excavate(site(16, 0, 0));
+    world.apply(WorldCommand::SetMaterial { x: 16, y: 1, z: 0, material: Material::Rock });
+    flora.expose(&[s]);
+    read(&world, &flora, "build");
+    read(&world, &flora, "idle");
+}
