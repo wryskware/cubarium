@@ -11,7 +11,7 @@ pub struct GroundPaint { pub site: [u32; 3], pub rgba: u32 }
 
 /// Relief grows continuously from a terrain-only meadow to full-size blades.
 pub fn relief(px_per_voxel: f32) -> f32 {
-    let t = ((px_per_voxel - 8.0) / 8.0).clamp(0.0, 1.0);
+    let t = ((px_per_voxel - 10.0) / 8.0).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
 
