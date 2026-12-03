@@ -2384,3 +2384,7 @@ mod gc_perf_tests;
 #[cfg(test)]
 #[path = "gc_fauna_tests.rs"]
 mod gc_fauna_tests;
+
+#[cfg(test)]
+#[path = "gc_fauna_indep_tests.rs"]
+mod gc_fauna_indep_tests;
