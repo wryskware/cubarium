@@ -165,6 +165,11 @@ impl Reach {
     }
 
     /// Stable slots may be deduplicated across columns before resolving their ranks.
+    /// One past the highest slot any column lists (PAR-START: a dense bitset's size).
+    pub(super) fn slot_space(&self) -> usize {
+        self.positions.len()
+    }
+
     pub(super) fn column_slots(&self, col: usize) -> &[u32] {
         &self.columns[col]
     }

@@ -834,6 +834,27 @@ ambient piece stays a mode.
     later once we have like actual artwork for litter. 125mm cubes is not going to read as litter.." So:
     litter height comes from a real bulk density (a knob), it blocks sight only in whole voxels, pushed
     by the litter system when a face crosses a voxel step; drawing piles waits for litter artwork.
+  - Simulated carpets stay (2026-12-02, late; told the carpet ties the stands on tick time and asked
+    whether to keep it as a simulation or only as a drawing model): "lets keep sim carpets. we might find
+    other cases that work well, like maybe glowcaps arent stands either and become cover. reeds can
+    probably also be cover. idk how algae works, but its also basically cover. vines are kindof like cover
+    but i guess do their own thing?" So: the carpet is kept as the simulation container; other
+    cover-like organisms (glowcaps, reeds, algae) are candidates, not decided.
+  - One path for every dead body (2026-12-02, late; told ordinary deaths now land across the body's
+    footprint while kills still pile on one face with a carcass record): "kills should also be a
+    footprint. idk why theyd not be. any dead body should be using the same simulation path, not different
+    paths depending on cause of death.."
+  - A dead body stays a body (2026-12-03, on what to do about carcass records and drags once bodies
+    spread over a footprint): "maybe the body could still be an animal and its just in a 'decomposing'
+    state. that might work better since one that dies of old age still becomes carrion but now it can
+    keep a record of how long its been dead for and the decomposition state. so its not like going to be
+    butchered 9 times out of 10. then meat can just be taken from the body record rather than being
+    somethign that lives on a cell to be consumed out of the environment. that definitely helps
+    butchering and consuming carcasses". Go given the same night for: every death leaves a remains
+    record holding the body's stock; eating, butchering and dragging act on the record; decomposition
+    sheds to the ground under the footprint. Look, for now: "carcases can just be like desaturated
+    versions of the existing models or something like that which get more greyed and washed out as they
+    decay? maybe shrink too although itd be better to have actual models for decayed corpses".
 - **Colonist party mode** (2026-10-26, "for much later"): "one of them can DJ and they have a party with a
   bunch of cool LED lights (we do the lighting to animate it too) and music and dancing, and like even the
   animals can get involved if theyre on friendly terms with the colonists. like loftstriders wander over and

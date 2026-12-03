@@ -4250,6 +4250,133 @@ pub(crate) fn withdraw_pores(w: &mut World, cells: &[(usize, f64)], gave: &mut V
     release(w, total);
 }
 
+/// Entries under which [`withdraw_pores_with`] withdraws on the calling thread: below this
+/// the pool's hand-off costs more than the entries (a measured layout number, not a knob).
+pub(crate) const WITHDRAW_SERIAL_BELOW: usize = 2048;
+
+/// **[`withdraw_pores`] split by soil column over the water pool** (PAR-START), the same
+/// receipts, books and marks to the bit at any thread count.
+///
+/// A cell's pore water lives in its column's buckets ([`crate::soil`]), and a draw on a
+/// layer touches that bucket alone, so entries in different columns never meet: each task
+/// owns whole columns and takes its own entries in the batch's order, so every bucket sees
+/// the draws it sees serially. What a saturated row gives comes from the shared aquifer,
+/// bounded by what the earlier entries drew, and a draw the aquifer cannot fill lowers the
+/// saturated zone for every later entry. So the split runs only when no draw can run the
+/// aquifer short: no saturated zone, or a batch asking under half the aquifer in all; each
+/// saturated entry then gets its whole cap, as serially. Otherwise, and with one thread or
+/// a small batch, it is [`withdraw_pores`] itself. The aquifer's draw and the batch's total
+/// are summed in entry order on the calling thread, as serially.
+pub(crate) fn withdraw_pores_with(w: &mut World, cells: &[(usize, f64)], gave: &mut Vec<f64>, threads: usize) {
+    withdraw_pores_below(w, cells, gave, threads, WITHDRAW_SERIAL_BELOW);
+}
+
+/// [`withdraw_pores_with`] with its fan-out threshold named, for tests that make a small
+/// batch fan out.
+pub(crate) fn withdraw_pores_below(w: &mut World, cells: &[(usize, f64)], gave: &mut Vec<f64>, threads: usize, below: usize) {
+    #[cfg(feature = "parallel")]
+    if threads > 1 && cells.len() >= below.max(1) && withdraw_pores_pooled(w, cells, gave, threads) {
+        return;
+    }
+    let _ = (threads, below);
+    withdraw_pores(w, cells, gave);
+}
+
+/// The column-split body of [`withdraw_pores_with`]; `false`, touching nothing, when the
+/// batch could run the aquifer short.
+#[cfg(feature = "parallel")]
+fn withdraw_pores_pooled(w: &mut World, cells: &[(usize, f64)], gave: &mut Vec<f64>, threads: usize) -> bool {
+    use rayon::prelude::*;
+    let valid = |volume_m3: f64, i: usize, n: usize| volume_m3.is_finite() && volume_m3 >= 0.0 && i < n;
+    let n = w.config.cells();
+    if w.soil.sat_rows > 0 {
+        let mut asked = 0.0;
+        for &(i, volume_m3) in cells {
+            if valid(volume_m3, i, n) {
+                asked += volume_m3;
+            }
+        }
+        if !(asked < 0.5 * w.aquifer_m3) {
+            return false;
+        }
+    }
+    let plane = w.config.width as usize * w.config.depth as usize;
+    let mats = w.config.materials;
+    let voxel = w.config.voxel_volume();
+    gave.clear();
+    gave.resize(cells.len(), 0.0);
+    let out = SharedF64s(std::sync::atomic::AtomicU64::from_mut_slice(bytemuck::cast_slice_mut::<f64, u64>(gave)));
+    let soil = &mut w.soil;
+    let tasks = (2 * threads).min(soil.columns_built()).max(1);
+    let (geo, mut chunks) = soil.column_chunks(soil.columns_built().div_ceil(tasks));
+    let pool = cubarium_rules::water::host::pool(threads);
+    // Each task: its own columns' entries, in the batch's order; the saturated ones' indices.
+    let saturated: Vec<Vec<u32>> = pool.install(|| {
+        chunks
+            .par_iter_mut()
+            .map(|chunk| {
+                let mut sat = Vec::new();
+                let (first, last) = (chunk.first, chunk.first + chunk.columns());
+                for (e, &(i, volume_m3)) in cells.iter().enumerate() {
+                    if !valid(volume_m3, i, n) || !(volume_m3 > 0.0) {
+                        continue;
+                    }
+                    let col = i % plane;
+                    if col < first || col >= last {
+                        continue;
+                    }
+                    let (j, y) = (col - first, (i / plane) as u32);
+                    let Some(r) = chunk.runs(j).find(|&r| {
+                        let run = chunk.slots[r].run;
+                        y <= u32::from(run.hi)
+                    }) else {
+                        continue;
+                    };
+                    let run = chunk.slots[r].run;
+                    if y < u32::from(run.lo) {
+                        continue;
+                    }
+                    if y < geo.floor(&mats, run) {
+                        // Saturated: the whole cap from the aquifer, which the check above
+                        // keeps from running short.
+                        let unit = mats.pore_capacity(run.material) * voxel;
+                        out.set(e, volume_m3.min(unit));
+                        sat.push(e as u32);
+                        continue;
+                    }
+                    let k = geo.layer_at(&chunk.slots[r], u32::from(run.hi) - y);
+                    let got = geo.take_raw(&mut chunk.slots[r], k, volume_m3);
+                    if got > 0.0 {
+                        geo.mark(&mats, &mut chunk.slots[r]);
+                        chunk.mark_layer(&geo, j, r, k);
+                    }
+                    out.set(e, 0.0 + got);
+                }
+                sat
+            })
+            .collect()
+    });
+    drop(chunks);
+    let mut sat: Vec<u32> = saturated.into_iter().flatten().collect();
+    sat.sort_unstable();
+    let mut drawn = 0.0;
+    for &e in &sat {
+        drawn += gave[e as usize];
+    }
+    let mut total = 0.0;
+    for (&(i, volume_m3), &got) in cells.iter().zip(gave.iter()) {
+        if valid(volume_m3, i, n) {
+            total += got;
+        }
+    }
+    if drawn > 0.0 {
+        w.aquifer_m3 = (w.aquifer_m3 - drawn).max(0.0);
+    }
+    w.ledger.transpiration_out += total;
+    release(w, total);
+    true
+}
+
 /// Spread one pulse over the sky-exposed cells, sharing it evenly and handing what a
 /// full cell refuses back to the others.
 fn rain_pulse(w: &mut World, volume_m3: f64) -> f64 {

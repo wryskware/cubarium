@@ -1767,9 +1767,12 @@ fn side_by_side(threads: usize, a: impl FnOnce() + Send, b: impl FnOnce() + Send
 /// The planned drink withdrawn from the live world once this tick's water is done, each
 /// voxel bounded by what it holds now. Runs beside the animal step, which reads only the
 /// read copy; on the schedule's thread, like the water leg.
-fn sys_withdraw(_main: NonSendMarker, mut w: ResMut<VoxelWorld>, mut pending: ResMut<PendingDrink>) {
+/// PAR-START: the bounds and the withdrawal split over the pools, the same receipts at any
+/// thread count ([`cubarium_voxel_flora::DrinkPlan::withdraw_with`]).
+fn sys_withdraw(_main: NonSendMarker, mut w: ResMut<VoxelWorld>, mut pending: ResMut<PendingDrink>, config: Res<SimConfig>) {
     if let Some(plan) = pending.0.as_mut() {
-        cubarium_voxel::voxel_spot!("tl.10 withdraw", { cubarium_voxel::voxel_phase!(Settle, { plan.withdraw(&mut w.0) }) });
+        let threads = config.overlap_split().0;
+        cubarium_voxel::voxel_spot!("tl.10 withdraw", { cubarium_voxel::voxel_phase!(Settle, { plan.withdraw_with(&mut w.0, threads) }) });
     }
 }
 
