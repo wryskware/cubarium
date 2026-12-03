@@ -2356,3 +2356,7 @@ impl GroundCover {
         saved
     }
 }
+
+#[cfg(test)]
+#[path = "gc_perf_tests.rs"]
+mod gc_perf_tests;
