@@ -342,7 +342,8 @@ def worker(out, config, preset, census, founder, commit, seed, minutes, parallel
         fork.mkdir(parents=True)
         for part in ("world.bin", "flora.bin", "minute", "fauna.bin"):
             origin = source if part == "fauna.bin" else grown if start else base
-            (fork / part).symlink_to(origin / part)
+            # Lab may mirror the whole run from another host.
+            (fork / part).symlink_to(os.path.relpath(origin / part, fork))
         params = folder / "params.toml"
         elapsed = simulate(census, folder, slot + 1, threads,
                            [str(duration / 60), f"load={fork}", thin(folder, keep),
