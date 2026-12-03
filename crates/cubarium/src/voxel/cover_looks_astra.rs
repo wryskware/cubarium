@@ -129,7 +129,13 @@ impl CoverLook for Grass {
         let family_hash = face_hash(family, 41);
         let habit = unit(family_hash);
         let turn = if h & 3 == 0 { h >> 8 } else { family_hash };
-        let vigour = if f.stripped { 0.0 } else { f.fill.sqrt() * (0.4 + 0.6 * f.size.sqrt()) };
+        // Curing can shed foliage down to the grazing floor. Its remaining
+        // straw still has length; the dry coat follows that surviving stock.
+        let vigour = if f.stripped && !f.cured {
+            0.0
+        } else {
+            f.fill.sqrt() * (0.4 + 0.6 * f.size.sqrt())
+        };
         let occupied = match self {
             Self::Fan => 0.57 + 0.28 * habit,
             Self::Awn => 0.39 + 0.34 * habit,
@@ -216,4 +222,27 @@ mod tests {
             [[1, 0, 2], [2, 0, 2], [3, 0, 2], [3, 0, 3]]);
         assert!(cells.iter().all(|c| c.rgb == INK.base));
     }
+    #[test]
+    fn curing_to_the_grazing_floor_keeps_straw_on_occupied_roots() {
+        let mut f = FaceIn {
+            site: Site { x: 0, y: 0, z: 0 }, species: Species::Springturf,
+            cover: 1.0, fill: 0.25, size: 1.0, cured: true, stripped: true,
+            moisture: 0.0, defence: 0.0, parcel: 0.0,
+            colours: super::super::Colours { wood: 0x181870, crown: 0x42c5f8, heart: 0xbfebff, straw: 0xbfa061 },
+        };
+        for look in LOOKS {
+            let mut dry = Vec::new();
+            let mut cut = Vec::new();
+            for x in 0..32 {
+                f.site.x = x;
+                f.cured = true;
+                look.cells(&f, &Neighbours::alone(), Level::Near, &Env::default(), &mut dry);
+                f.cured = false;
+                look.cells(&f, &Neighbours::alone(), Level::Near, &Env::default(), &mut cut);
+            }
+            assert!(dry.iter().any(|c| c.at[1] > 0 && c.rgb == f.colours.straw));
+            assert!(cut.iter().all(|c| c.at[1] == 0 && c.rgb == f.colours.wood));
+        }
+    }
+
 }
