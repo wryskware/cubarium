@@ -501,8 +501,8 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
     bonded corvid pairs are. also means players get to see them defend against others of the species, and cool
     stuff like that."
 - **Territory and social groups for many species** (Wrysk, 2026-12-03, a leaning): "territoriality is probably
-  something we want to implement for a lot of the species, like veilhounds for sure. probably \"tribes\" of
-  seedporters. frondgrazers even might want to be assigned to a \"herd\" (though assign should be loose, like
+  something we want to implement for a lot of the species, like veilhounds for sure. probably "tribes" of
+  seedporters. frondgrazers even might want to be assigned to a "herd" (though assign should be loose, like
   never a field in a struct, like it should be based on social bonds and have different levels of fluidity per
   species. very tight for veilhound packs, fairly loose for frondgrazers, etc.)"
 - **Veilhound breeding follows the dry season** (2026-12-02, a leaning, asked while reviewing neon's clock
