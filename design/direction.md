@@ -754,6 +754,28 @@ ambient piece stays a mode.
   things from a global world tick like we did with plant and water updates. so movement is still fluid
   but some other systems have more relaxed timing." What may be cut is not chosen. Study (evidence, not
   a decision): `design/7_Research/sim-3x-structural-2026-12-02.md`, merged to main 2026-12-02.
+- **3x, first calls on the study** (2026-12-02, going through
+  `design/7_Research/sim-3x-structural-2026-12-02.md` one topic at a time; these are Wrysk's calls on that
+  study, not ledger entries):
+  - Four changes the study expects to show nothing: lake seepage once a second, animal upkeep (hunger,
+    healing, births, deaths) once a second, smell fields every 2 s, and a single dig no longer rebuilding
+    whole-world tables: "yes on the four items. you can dispatch them whenever."
+  - A slower plant clock, agreed in principle and mild at 1x: "i would do plants on the less aggressive
+    end, at least at 1x play speed, but yes i agree with this in principle. at 2 or 3x it can ramp up. of
+    course this makes the game non-deterministic in a way that the player can affect which isnt really
+    ideal but its probably a fair tradeoff. lets use the measurements to determin the actual clock rates
+    for 1-3x speed." So the plant clock may differ by play speed, the numbers come from measurement, and
+    the cost Wrysk names (the outcome then depends on the speed the player chose) is accepted as "probably
+    a fair tradeoff".
+  - Grass and moss as a carpet instead of stands: "💯. i thought we had already worked on this actually
+    to some extent. grass and moss should probably work more like latticevine. also we need finer LoD
+    models for them too. grass right now just looks weird becuase its a uniform green blanket over
+    everything, which makes it not really read as grass because theres very little texture to it. i think
+    a new grass and moss look goes hand in hand with the carpet conversion task lane." So the conversion
+    has the go, and a new grass and moss look (more texture, finer close-up models, working "more like
+    latticevine": a leaning, "probably") belongs to the same lane. No look is chosen; pictures first.
+  - An open question Wrysk raised: "i suppose no one has measured yet what the shorter days does to
+    affect frame time because of rebuilding the sun shadow map more often?" Not measured as of this date.
 - **Colonist party mode** (2026-10-26, "for much later"): "one of them can DJ and they have a party with a
   bunch of cool LED lights (we do the lighting to animate it too) and music and dancing, and like even the
   animals can get involved if theyre on friendly terms with the colonists. like loftstriders wander over and
