@@ -2,12 +2,15 @@
 
 import csv
 import io
+import json
+import os
 import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
-from rate_probe import KEY, summarize, write_table
+from rate_probe import KEY, summarize, worker, write_table
 
 
 def write_csv(path, rows):
@@ -58,6 +61,34 @@ class RateProbeTests(unittest.TestCase):
         with redirect_stdout(table):
             write_table(self.root, rows)
         self.assertIn("0-12 2, 12-24 1, 24-60 0.5!", table.getvalue())
+
+    def test_overrides_and_growth_age_reach_every_grazer_scene(self):
+        calls = []
+        settings = ["flora.springturf.founder_cap=10", "fauna.founders.frondgrazer.founding_count=4"]
+
+        def record(binary, folder, slot, threads, argv):
+            calls.append((binary, folder, argv))
+            folder.mkdir(parents=True, exist_ok=True)
+            if binary == "census" and "vitals=" in " ".join(argv):
+                (folder / "vitals").mkdir()
+                (folder / "vitals/meta.json").write_text('{"git_commit":"abc"}')
+                (folder / "params.toml").write_text(
+                    "[fauna]\nfounders = [" + ",".join("{ core = { reserve_cap = 1 } }" for _ in KEY) + "]")
+            return 0.0
+
+        with patch("rate_probe.simulate", side_effect=record), patch("rate_probe.census_rows", return_value=[]), \
+                patch("rate_probe.validate") as validate, patch("rate_probe.summarize", return_value=[]) as summary, \
+                patch("rate_probe.write_table"), patch.dict(os.environ), redirect_stdout(io.StringIO()):
+            worker(self.root, "preset.toml", "test", "census", "founder", "abc", 3, 24, 1, 1,
+                   120, json.dumps(settings), 1)
+        self.assertEqual(len(calls), 6)  # founding, plants, two fresh and two grown
+        for _, _, argv in calls:
+            self.assertEqual([arg for arg in argv if arg in ["set=" + s for s in settings]],
+                             ["set=" + s for s in settings])
+        self.assertEqual(next(argv[0] for _, folder, argv in calls if folder.name == "plants"), "2.0")
+        validate.assert_called_once_with([], (), 0, 120)
+        self.assertEqual(sorted((call.args[1], call.args[3], call.args[4]) for call in summary.call_args_list),
+                         [("fresh", 0, 60)] * 2 + [("grown", 120, 60)] * 2)
 
     def test_zero_intake_has_a_reason_instead_of_a_flag(self):
         rows = self.fixture(fed=False)
