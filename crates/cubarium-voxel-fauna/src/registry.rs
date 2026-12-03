@@ -270,8 +270,10 @@ fn founder_rows() -> Vec<Row> {
             .prov("decision"),
         r("founding_count", "bodies (clutches for an egg bank)", nonneg, "how many a fresh world founds (a new lineage's default 0)")
             .prov("decision"),
-        r("arrival_group", "bodies (clutches, packs)", nonneg, "arrival by capacity: the smallest viable group that arrives, in founding_count's units (0: the founding count the world would have placed)")
+        r("arrival_group", "bodies (clutches, packs)", nonneg, "arrival by capacity: the smallest viable group that arrives, in founding_count's units, never scaled by land (0: the founding count the world would have placed)")
             .prov("decision"),
+        r("arrival_effort", "fraction of cruise motor", nonneg, "arrival by capacity: the movement an awake body is costed at before any body exists (the pyramid tool's effort); the Veilhound's reproduces its measured spend")
+            .prov("measured"),
         r("founding_together", "switch", fraction, "AtFood bodies share one walkable region; a giraffe herd or family shares a range")
             .optional().prov("decision"),
         r("founding_min_region_faces", "walkable faces", nonneg, "minimum AtFood founding region size; a home range must be big enough to live in")
@@ -558,6 +560,7 @@ fn founder_rows() -> Vec<Row> {
         // The carnivore's table (`Hunter`): the lanternjaw's only, optional on the others.
         r("hunter.strike_power", "wound per hit", nonneg, "a hit adds power x (S_pred / S_prey) x (1 - armour)").optional(),
         r("hunter.prey_max_ratio", "x own body", nonneg, "the size window: prey at most this x its own").optional(),
+        r("hunter.prey_min_body_ratio", "x own adult size", fraction, "prey worth its while: a prey smaller (in structure, as the size window) than this x its own adult size is not prey, for the strike and for arrival readiness's prey yield (0: no minimum)").optional().prov("decision"),
         r("hunter.strike_reach_length_fraction", "x body length", nonneg, "the strike capsule's reach").optional(),
         r("hunter.vertical_reach_m", "m", nonneg, "rearing and jumping reach above the standing surface; 0 uses only the jaw band").optional(),
         r("hunter.jaw_band_height_fraction", "x body height", nonneg, "the jaw band's top").optional(),
@@ -1325,7 +1328,6 @@ fn knob_rows() -> Vec<Row> {
         f("arrival.sustain_days", "world days", nonneg, "arrival by capacity: how long a lineage must stay ready before its group arrives").prov("decision"),
         f("arrival.check_days", "world days", Range::positive(), "arrival by capacity: world days between readiness checks; production is metered over each interval").prov("decision"),
         f("arrival.rearrive", "switch", fraction, "arrival by capacity: a lineage that died out goes back on the pending roster").optional().prov("decision"),
-        f("arrival.assumed_effort", "fraction of cruise motor", nonneg, "arrival by capacity: the movement an awake body is costed at before any body exists (pyramid effort)"),
         f("arrival.carcass_reserve", "fraction of reserve cap", fraction, "arrival by capacity: the reserve a prey carcass carries beyond its body, for a hunter's prey yield (pyramid carcass_reserve)"),
     ]);
     rows

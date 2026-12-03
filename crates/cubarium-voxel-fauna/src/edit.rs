@@ -134,11 +134,16 @@ pub struct BodySpec {
     /// A grown body's age on arrival ([`ArrivalAge`]); a youngster or an egg ignores it.
     #[serde(default, skip_serializing_if = "ArrivalAge::is_mixed")]
     pub age: ArrivalAge,
+    /// **A juvenile's structure** as a fraction of its lineage's `body_max`, kept within
+    /// `[body_min, birth_body]` (a staged scene's young of a chosen size, ARRIVAL-2). `None`:
+    /// `body_min`, a newborn's. Any other stage ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub juvenile_body: Option<f64>,
 }
 
 impl Default for BodySpec {
     fn default() -> BodySpec {
-        BodySpec { stage: BodyStage::Adult, fullness: None, stomach: None, group: Group::Auto, heading_rad: 0.0, age: ArrivalAge::Mixed }
+        BodySpec { stage: BodyStage::Adult, fullness: None, stomach: None, group: Group::Auto, heading_rad: 0.0, age: ArrivalAge::Mixed, juvenile_body: None }
     }
 }
 
@@ -246,10 +251,13 @@ struct Stance {
 
 impl FaunaCore {
     /// The structure a body of `founder` arrives with at `stage`.
-    fn stage_body(&self, founder: Founder, stage: BodyStage) -> f64 {
+    fn stage_body(&self, founder: Founder, spec: &BodySpec) -> f64 {
         let core = self.config.founder(founder).core;
-        match stage {
-            BodyStage::Juvenile | BodyStage::Rider | BodyStage::Egg => core.body_min,
+        match spec.stage {
+            BodyStage::Juvenile => spec
+                .juvenile_body
+                .map_or(core.body_min, |f| (f * core.body_max).min(core.birth_body).max(core.body_min)),
+            BodyStage::Rider | BodyStage::Egg => core.body_min,
             BodyStage::Adult => {
                 (self.config.founding.arrival_body * core.body_max).max(core.birth_body).min(core.body_max).max(core.body_min)
             }
@@ -439,7 +447,7 @@ impl crate::live::Cx<'_> {
         if spec.stage == BodyStage::Rider && !(rule.mode == BirthMode::Eggs && rule.dormant) {
             return Err(format!("the {} lineage has no riding stage", founder.name()));
         }
-        let body = self.stage_body(founder, spec.stage);
+        let body = self.stage_body(founder, &spec);
         // A rider rides its host: the spot only says where to look for one.
         let stance = match (spec.stage, spot) {
             (BodyStage::Rider, Spot::Face(site)) => {
@@ -549,7 +557,7 @@ impl crate::live::Cx<'_> {
             Some(p) => Group::Join(p.pack),
             None => Group::Auto,
         };
-        let spec = BodySpec { stage: BodyStage::Juvenile, fullness, stomach: None, group, heading_rad: m.pose.heading_rad, age: ArrivalAge::Mixed };
+        let spec = BodySpec { stage: BodyStage::Juvenile, fullness, stomach: None, group, heading_rad: m.pose.heading_rad, age: ArrivalAge::Mixed, juvenile_body: None };
         let Placed::Body { id, .. } = self.place_body(world, flora, founder, spot, spec)? else {
             unreachable!("a juvenile is a body");
         };

@@ -913,6 +913,15 @@ fn takes(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, h: &crate::Hunter
     if h.prey_juveniles_only[pf.index()] && adult {
         return false;
     }
+    // ARRIVAL-2: a prey it judges too small to be worth its while is not a target
+    // ([`crate::Hunter::worth_hunting`], its estimated size against its lineage's adult's).
+    let own_adult = fauna.animals[i].founder.map_or(0.0, |f| {
+        let p = fauna.config.founder(f);
+        p.size(p.core.body_max)
+    });
+    if !h.worth_hunting(sizes_est(&fauna.config, t).0, own_adult) {
+        return false;
+    }
     // TEMPERAMENT: a bold hound takes on relatively bigger prey.
     let ratio = crate::temperament::Dials::of(&fauna.config, &fauna.animals[i]).hunter(h).prey_max_ratio;
     sizes_est(&fauna.config, t).1 <= ratio * window

@@ -117,6 +117,10 @@ fn a_founding_by_capacity_places_no_animal_and_leaves_each_lineage_pending() {
     let mut at = FaunaConfig::default();
     at.founders[Founder::Browser.index()].founding_count = 3;
     at.founders[Founder::Blind.index()].founding_count = 2;
+    // The group "0: the count the founding would have placed", by name (ARRIVAL-2 gave
+    // both lineages an explicit smallest group).
+    at.founders[Founder::Browser.index()].arrival_group = 0;
+    at.founders[Founder::Blind.index()].arrival_group = 0;
     at.founding.arrival.mode = ArrivalMode::AtFounding;
     let mut by = at;
     by.founding.arrival.mode = ArrivalMode::ByCapacity;
@@ -202,4 +206,40 @@ fn a_ready_lineage_arrives_fed_and_a_hunter_without_prey_stays_pending() {
     // The arrived bodies step with the rest.
     sim.step();
     assert!(sim.fauna().view().animals.iter().any(|a| a.founder == Some(Founder::Browser)));
+}
+
+/// ARRIVAL-2: a hunter's readiness counts only the prey its strike takes
+/// (`Hunter::prey_min_body_ratio`, the same test). The Veilhound's shipped 0.05 leaves the
+/// bellwing (a ninetieth of its size) out and keeps the frondgrazer, the lanternjaw, the
+/// loftstrider and the seedporter; with no minimum the bellwing is back. The lanternjaw,
+/// with no minimum, keeps its bellwings.
+#[test]
+fn a_hunters_readiness_counts_only_prey_worth_its_while() {
+    let cfg = FaunaConfig::default();
+    let vh = arrival::prey_of(&cfg, Founder::Chorister);
+    assert!(!vh.contains(&Founder::Bellwing), "{vh:?}");
+    for q in [Founder::Browser, Founder::Lanternjaw, Founder::Loftstrider, Founder::Seedporter] {
+        assert!(vh.contains(&q), "{q:?} in {vh:?}");
+    }
+    let mut off = cfg;
+    off.founders[Founder::Chorister.index()].hunter.as_mut().expect("a hunter").prey_min_body_ratio = 0.0;
+    assert!(arrival::prey_of(&off, Founder::Chorister).contains(&Founder::Bellwing));
+    assert!(arrival::prey_of(&cfg, Founder::Lanternjaw).contains(&Founder::Bellwing));
+}
+
+/// ARRIVAL-2: the movement a body is costed at is its lineage's `arrival_effort`: raising
+/// it by 1 adds a year of cruise motor over the awake share (`motor_respiration_per_s ×
+/// body_max × daylight × bio_year_s`), and nothing else in the budget moves.
+#[test]
+fn a_lineages_spend_moves_with_its_own_effort() {
+    let cfg = FaunaConfig::default();
+    let clocks = cubarium_voxel::Config::default().ecology_clocks();
+    let f = Founder::Chorister;
+    let mut phys = *cfg.founder(f);
+    let a = arrival::budget(f, &phys, &clocks, &cfg.founding.arrival);
+    phys.arrival_effort += 1.0;
+    let b = arrival::budget(f, &phys, &clocks, &cfg.founding.arrival);
+    let motor_year = phys.motor_respiration_per_s * phys.core.body_max * clocks.daylight * clocks.bio_year_s;
+    assert!(close(b.spend - a.spend, motor_year), "{} vs {motor_year}", b.spend - a.spend);
+    assert_eq!((a.young, a.young_cost, a.carcass), (b.young, b.young_cost, b.carcass));
 }

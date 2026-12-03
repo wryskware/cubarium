@@ -127,6 +127,11 @@ fn an_armoured_adult_it_cannot_open_or_one_it_shuns_is_not_taken_however_isolate
     // The isolated grazer is a grown adult under its shield that the members at hand cannot
     // pry open; the herd's grazer is a soft juvenile.
     let mut c = config(1.0);
+    // The herd's soft juvenile is a tenth of an adult, smaller than any calf is born; the
+    // pack's smallest prey worth its while off (ARRIVAL-2) so this is about armour alone.
+    if let Some(h) = c.founders[CH.index()].hunter.as_mut() {
+        h.prey_min_body_ratio = 0.0;
+    }
     c.founders[PREY.index()].hunker = Hunker { enabled: true, pry_per_member_s: 1.0, resist_per_s: 100.0, shield_growth_exp: 2.0, ring_resist_per_kin: 0.0, ..crate::vigil::hunker_of(PREY) };
     let (world, mut fauna, own, i, _lone, herded) = scene(c);
     let adult = fauna.config.founder(PREY).core.birth_body;

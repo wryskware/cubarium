@@ -42,6 +42,7 @@ fn config() -> FaunaConfig {
         prey,
         strike_power: 8.0,
         prey_max_ratio: 4.0,
+        prey_min_body_ratio: 0.0,
         strike_reach_length_fraction: 0.8,
         jaw_band_height_fraction: 2.0,
         vertical_reach_m: 0.0,

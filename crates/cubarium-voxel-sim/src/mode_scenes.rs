@@ -330,6 +330,18 @@ impl Builder<'_> {
         self.place_facing(founder, site, stage, fullness, group, None)
     }
 
+    /// A juvenile `founder` of structure `fraction` × its `body_max` at `site`
+    /// ([`cubarium_voxel_fauna::BodySpec::juvenile_body`]).
+    fn place_young_of(&mut self, founder: Founder, site: Site, fraction: f64, fullness: Option<f64>) -> Result<u64, String> {
+        self.key += 1;
+        let heading_rad = draw(self.seed, self.key, [0.0, std::f64::consts::TAU]);
+        let spec = BodySpec { stage: BodyStage::Juvenile, fullness, heading_rad, juvenile_body: Some(fraction), ..BodySpec::default() };
+        match self.fauna.place_body(&self.world, &self.flora, founder, Spot::Face(site), spec)? {
+            Placed::Body { id, .. } => Ok(id),
+            Placed::Eggs { .. } => Err(format!("{}: placed eggs, not a body", founder.name())),
+        }
+    }
+
     /// As [`Builder::place`], its heading toward `face` when given (else the seeded draw).
     fn place_facing(&mut self, founder: Founder, site: Site, stage: BodyStage, fullness: Option<f64>, group: Group, face: Option<Site>) -> Result<(u64, Option<u64>), String> {
         self.key += 1;
@@ -480,9 +492,17 @@ pub fn found(cfg: &Config, scene: ModeScene, seed: u64) -> Result<Episode, Strin
         ModeScene::Feed | ModeScene::GiveWay => {
             let s = b.near(x0, z0);
             // Giving way: a young lanternjaw, inside the Veilhound's size window (a grown one
-            // is past it, so nothing there hunts it and it never yields).
-            let stage = if scene == ModeScene::GiveWay { BodyStage::Juvenile } else { BodyStage::Adult };
-            let (lj, _) = b.place(founder, s, stage, Some(cfg.hunter_fullness), Group::Auto)?;
+            // is past it, so nothing there hunts it and it never yields). Since ARRIVAL-2 a
+            // newborn is under the smallest prey the hound takes (`prey_min_body_ratio`), so
+            // the young one is midway between that and the lanternjaw's grown size.
+            let lj = if scene == ModeScene::GiveWay {
+                let (hound, young) = (b.fauna.config().founder(Founder::Chorister), b.fauna.config().founder(founder));
+                let smallest = hound.hunter.map_or(0.0, |h| h.prey_min_body_ratio) * hound.size(hound.core.body_max) * young.mass_scale;
+                let fraction = 0.5 * (smallest + young.core.birth_body) / young.core.body_max;
+                b.place_young_of(founder, s, fraction, Some(cfg.hunter_fullness))?
+            } else {
+                b.place(founder, s, BodyStage::Adult, Some(cfg.hunter_fullness), Group::Auto)?.0
+            };
             // The carcass under its mouth: a dead body lying on its face.
             let mouth = b.fauna.view().animal(lj).map(|a| a.site).ok_or("the lanternjaw")?;
             b.carcass(mouth)?;

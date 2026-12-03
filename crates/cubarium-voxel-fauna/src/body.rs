@@ -649,10 +649,21 @@ pub struct FounderPhysiology {
     pub founding_per_world: bool,
     /// **The smallest viable group** arrival by capacity brings in
     /// ([`crate::ArrivalConfig`]), in `founding_count`'s units (bodies, clutches or packs).
-    /// 0, the default, is the founding count the world would have placed at founding
-    /// (scaled by land unless founded per world).
+    /// 0 is the founding count the world would have placed at founding (scaled by land
+    /// unless founded per world). A positive group is a count as written, never scaled by
+    /// land: the smallest group that can live, whatever the world's size. Defaults
+    /// ([`arrival_group_of`], ARRIVAL-2): the frondgrazer 6, every other lineage founded by
+    /// density a quarter of its live founding count and at least 2; 0 (the founding count)
+    /// for the lineages founded per world.
     #[serde(default)]
     pub arrival_group: usize,
+    /// **The movement a body is costed at before any body exists** (arrival by capacity's
+    /// spend, `cubarium_voxel_sim::arrival::budget`): the share of cruise motor effort an
+    /// awake body is assumed to spend moving, the pyramid tool's `effort`. Per lineage
+    /// because the lineages move very differently: 0.3 (eco_lint's) for all but the
+    /// Veilhound, whose measured spend it reproduces ([`arrival_effort_of`]).
+    #[serde(default = "default_arrival_effort")]
+    pub arrival_effort: f64,
     /// **A water-bound body** (roster R2b, the ripple-snail): it never drowns, pays no
     /// wade refusal, and refuses a step whose destination support face has no standing
     /// water within [`FounderPhysiology::water_margin_m`]. `false` for every other
@@ -2031,6 +2042,18 @@ pub struct Hunter {
     /// The **size window**: a prey body at most this × its own (§2.1). The window follows
     /// its own body, so a juvenile takes juvenile prey.
     pub prey_max_ratio: f64,
+    /// **Prey worth its while** (ARRIVAL-2, 2026-12-03): a prey body smaller than this ×
+    /// the hunter's own **adult** body is not prey for it ([`Hunter::worth_hunting`]),
+    /// wherever the choice is made: the strike's prey test ([`crate::is_prey_of`]), the
+    /// Veilhound's choice of a target, and the prey yield its arrival readiness counts.
+    /// Measured in physical size (structure, [`FounderPhysiology::size`]) as the size window
+    /// is, so rescaling a lineage's demand never changes what is prey. Dimensionless; 0: no
+    /// minimum (the lanternjaw and the seedporter). The Veilhound 0.05: under 0.05 of its
+    /// adult structure, which leaves the bellwing (a fiftieth of it) off its list and keeps
+    /// the seedporter, the lanternjaw, the frondgrazer and the loftstrider on it. Carrion on
+    /// the ground is not prey: a hunter still eats what it finds.
+    #[serde(default)]
+    pub prey_min_body_ratio: f64,
     /// The strike capsule's reach ahead of the jaw, × its current length.
     pub strike_reach_length_fraction: f64,
     /// The jaw band `[0, jaw_band_height_fraction × height]` over its standing surface.
@@ -2092,10 +2115,56 @@ fn strike_warning_neutral() -> f64 {
     1.0
 }
 
+/// [`FounderPhysiology::arrival_effort`] of every lineage but the Veilhound: eco_lint's and
+/// the pyramid tool's 0.3 of cruise motor while awake.
+pub const DEFAULT_ARRIVAL_EFFORT: f64 = 0.3;
+
+fn default_arrival_effort() -> f64 {
+    DEFAULT_ARRIVAL_EFFORT
+}
+
+/// **The smallest viable group** of each lineage ([`FounderPhysiology::arrival_group`],
+/// ARRIVAL-2, the parent's defaults, knobs): the frondgrazer a herd of 6; each other
+/// lineage founded by density a quarter of its live founding count (the live presets'
+/// `founding_count`; the wide, d96 and 512 presets' 36 bellwings), at least 2: the
+/// littershredder 8 → 2, the lanternjaw 3 clutches → 2, the capgnawer 6 → 2, the
+/// ripple-snail 8 → 2, the bellwing 36 → 9, the seedporter 4 → 2. The lineages founded
+/// per world (the Veilhound pack, the loftstrider pair) and those not on the roster: 0,
+/// the founding count.
+pub fn arrival_group_of(founder: Founder) -> usize {
+    match founder {
+        Founder::Browser => 6,
+        Founder::Bellwing => 9,
+        Founder::Blind | Founder::Lanternjaw | Founder::Capgnawer | Founder::RippleSnail | Founder::Seedporter => 2,
+        Founder::Loftstrider | Founder::Chorister | Founder::Colony | Founder::Colonist => 0,
+    }
+}
+
+/// [`FounderPhysiology::arrival_effort`] of each lineage. The Veilhound's reproduces its
+/// measured spend (design/7_Research/food-pyramid-2026-12-03.md: about 22.7 kg a year a
+/// body): on the wide preset its config upkeep is 11.25 kg a year and each unit of effort
+/// adds 7.73 kg of movement (the pyramid tool at effort 0 and 1), so (22.7 − 11.25) / 7.73
+/// = 1.48, about five times the 0.3 that costed it at 13.6.
+pub fn arrival_effort_of(founder: Founder) -> f64 {
+    match founder {
+        Founder::Chorister => 1.48,
+        _ => DEFAULT_ARRIVAL_EFFORT,
+    }
+}
+
 impl Hunter {
     /// Vertical strike extent over the hunter's support, metres.
     pub fn strike_height_m(&self, geometry: &Body) -> f64 {
         self.vertical_reach_m.max(self.jaw_band_height_fraction * geometry.height_m)
+    }
+
+    /// **Whether a prey of physical size `prey_size` is worth this hunter's while**
+    /// ([`Hunter::prey_min_body_ratio`]): at least the ratio × `own_adult_size`, the size of
+    /// the hunter lineage's `core.body_max`. Both sizes are structure
+    /// ([`FounderPhysiology::size`]). The one test both the strike's prey choice and arrival
+    /// readiness's prey yield use, so what admits a hunter is what it will hunt.
+    pub fn worth_hunting(&self, prey_size: f64, own_adult_size: f64) -> bool {
+        prey_size >= self.prey_min_body_ratio * own_adult_size
     }
 
     /// The lanternjaw's table (§2.12): power 0.7, window 1.5, reach 0.6 L over the jaw
@@ -2121,6 +2190,7 @@ impl Hunter {
         prey: [true, true, false, true, false, true, true, true, false, false, true],
         strike_power: 0.7,
         prey_max_ratio: 1.5,
+        prey_min_body_ratio: 0.0,
         strike_reach_length_fraction: 0.6,
         jaw_band_height_fraction: 0.6,
         vertical_reach_m: 0.0,
@@ -2395,6 +2465,8 @@ impl FounderPhysiology {
         p.wade = crate::step::jump::wade_of(founder);
         p.rhythm = crate::rhythm::rhythm_of(founder);
         p.cadence = crate::rhythm::cadence_of(founder);
+        p.arrival_group = arrival_group_of(founder);
+        p.arrival_effort = arrival_effort_of(founder);
         p
     }
 
@@ -2526,6 +2598,7 @@ impl FounderPhysiology {
                 founding_min_region_faces: 0,
                 founding_per_world: false,
                 arrival_group: 0,
+                arrival_effort: DEFAULT_ARRIVAL_EFFORT,
                 aquatic: false,
                 water_margin_m: 0.0,
                 amphibious: None,
@@ -2652,6 +2725,7 @@ impl FounderPhysiology {
                 founding_min_region_faces: 0,
                 founding_per_world: false,
                 arrival_group: 0,
+                arrival_effort: DEFAULT_ARRIVAL_EFFORT,
                 aquatic: false,
                 water_margin_m: 0.0,
                 amphibious: None,
@@ -2806,6 +2880,7 @@ impl FounderPhysiology {
                 founding_min_region_faces: 0,
                 founding_per_world: false,
                 arrival_group: 0,
+                arrival_effort: DEFAULT_ARRIVAL_EFFORT,
                 aquatic: false,
                 water_margin_m: 0.0,
                 amphibious: None,
@@ -2968,6 +3043,7 @@ impl FounderPhysiology {
                     founding_count: 0,
                     founding_per_world: true,
                     arrival_group: 0,
+                    arrival_effort: DEFAULT_ARRIVAL_EFFORT,
                     // LS-TOGETHER, Wrysk 2026-10-11: "those loftstriders can never meet
                     // each other to breed". Found one family on a shared home range.
                     founding_together: true,
@@ -3162,6 +3238,7 @@ impl FounderPhysiology {
                         prey: [true, false, true, false, false, false, true, false, false, false, false],
                         strike_power: 4.0,
                         prey_max_ratio: 1.0,
+                        prey_min_body_ratio: 0.0,
                         strike_reach_length_fraction: 0.8,
                         jaw_band_height_fraction: 2.0,
                         vertical_reach_m: 0.0,
@@ -3268,6 +3345,9 @@ impl FounderPhysiology {
                         // VH-TACTICS: an adult between a hound and a calf takes or blocks
                         // its lunge.
                         lunge_blocks: true,
+                        // ARRIVAL-2: nothing under 0.05 of its adult size: no bellwing;
+                        // seedporters and lanternjaws stay prey.
+                        prey_min_body_ratio: 0.05,
                         ..Hunter::LANTERNJAW
                     }),
                     diet: crate::Diet::only(crate::Food::Carrion),
@@ -3276,6 +3356,7 @@ impl FounderPhysiology {
                     founding_count: 0,
                     founding_per_world: true,
                     arrival_group: 0,
+                    arrival_effort: DEFAULT_ARRIVAL_EFFORT,
                     pack: Some(Pack::chorister_derived(clocks, maint)),
                     // Built on the lanternjaw, but no formidable adult (LANTERNJAW-LIFE)
                     // and no counter-strike (HUNT-ESCAPE).

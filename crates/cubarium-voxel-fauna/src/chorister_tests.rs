@@ -253,6 +253,8 @@ fn the_chorister_table_scales_the_lanternjaws_and_hunts_its_list() {
             prey_ashore_only: h.prey_ashore_only,
             // VH-TACTICS: its lunge meets the first body in its way.
             lunge_blocks: h.lunge_blocks,
+            // ARRIVAL-2: the smallest prey worth its while is its own.
+            prey_min_body_ratio: h.prey_min_body_ratio,
             ..Hunter::LANTERNJAW
         },
         h,

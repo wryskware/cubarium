@@ -178,6 +178,7 @@ core.reproduction.brood_share = 0.8
 
 [fauna.founders.bellwing]
 founding_count = 6
+arrival_group = 2   # ARRIVAL-2: a quarter of its 6 founders, at least 2 (the code default 9 is a quarter of the wide preset's 36)
 # LARVA (Wrysk 2026-10-12 "yah (c) for mix"; plan design/larva-nuts-plan-2026-10-12.md §3): a bellwing
 # egg is 1 % of the adult (0.01 × body_max 0.06), laid into the larva field on leaves.
 

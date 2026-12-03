@@ -31,7 +31,7 @@
 
 use cubarium_voxel::World;
 use cubarium_voxel_fauna::arrival::{ArrivalRecord, ArrivalState, Arrivals, ProductionMeter};
-use cubarium_voxel_fauna::{BirthMode, Fauna, Food, Founder, FounderPhysiology, Founding, TICK_HZ};
+use cubarium_voxel_fauna::{BirthMode, Fauna, FaunaConfig, Food, Founder, FounderPhysiology, Founding, TICK_HZ};
 use cubarium_voxel_flora::{Flora, FloraView, Species};
 
 use crate::pyramid;
@@ -50,7 +50,8 @@ pub fn now_s(world: &World) -> f64 {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Budget {
     /// Upkeep (awake for the day's daylight share, asleep at `sleep_upkeep` the rest) plus
-    /// movement at `assumed_effort` of cruise while awake, of an adult body, kg a year.
+    /// movement at the lineage's `arrival_effort` of cruise while awake, of an adult body,
+    /// kg a year.
     pub spend: f64,
     /// The most young a year one adult makes ([`pyramid::young_per_adult_year`]).
     pub young: f64,
@@ -76,7 +77,7 @@ pub fn budget(
     let awake = clocks.daylight;
     let year_s = clocks.bio_year_s;
     let upkeep = sc.maintenance_per_s * body * (awake + (1.0 - awake) * phys.sleep_upkeep);
-    let motor = phys.motor_respiration_per_s * body * awake * cfg.assumed_effort;
+    let motor = phys.motor_respiration_per_s * body * awake * phys.arrival_effort;
     // A larva lineage's young start as eggs on a host's leaves, as an egg-layer's do.
     let is_egg = r.mode == BirthMode::Eggs || phys.larva.is_some();
     let (per_event, breeders) = match phys.pack {
@@ -256,15 +257,23 @@ pub fn hunter_readiness(phys: &FounderPhysiology, b: &Budget, bodies: f64, share
     Readiness { supply: share * yield_kg, need: bodies * need }
 }
 
-/// The lineages `phys` hunts: its prey table (itself left out) and the bellwings when it
-/// catches them, the pyramid tool's list.
-pub fn prey_of(founder: Founder, phys: &FounderPhysiology) -> Vec<Founder> {
-    let mut prey: Vec<Founder> = phys
-        .hunter
-        .map_or(Vec::new(), |h| Founder::ALL.into_iter().filter(|q| h.prey[q.index()] && *q != founder).collect());
+/// The lineages `founder` hunts under `config`: its prey table (itself left out) and the
+/// bellwings when it catches them (the pyramid tool's list), less every lineage whose grown
+/// body is not worth its while ([`cubarium_voxel_fauna::Hunter::worth_hunting`] on the size
+/// of the prey's `body_max`, the carcass the yield counts, against the hunter's adult size):
+/// the test its strike applies to each body, so its readiness counts only the prey it will
+/// hunt.
+pub fn prey_of(config: &FaunaConfig, founder: Founder) -> Vec<Founder> {
+    let phys = config.founder(founder);
+    let Some(h) = phys.hunter else { return Vec::new() };
+    let mut prey: Vec<Founder> = Founder::ALL.into_iter().filter(|q| h.prey[q.index()] && *q != founder).collect();
     if phys.catch_bellwings && !prey.contains(&Founder::Bellwing) {
         prey.push(Founder::Bellwing);
     }
+    prey.retain(|q| {
+        let qp = config.founder(*q);
+        h.worth_hunting(qp.size(qp.core.body_max), phys.size(phys.core.body_max))
+    });
     prey
 }
 
@@ -385,7 +394,7 @@ pub fn check(world: &World, flora: &mut Flora, fauna: &mut Fauna) -> Checked {
             plant_eater_readiness(phys, b, bodies, cfg.plant_take_share, &foods)
         } else {
             let prey: Vec<(f64, Budget)> =
-                prey_of(f, phys).into_iter().map(|q| (alive[q.index()] as f64, budgets[q.index()])).collect();
+                prey_of(fauna.config(), f).into_iter().map(|q| (alive[q.index()] as f64, budgets[q.index()])).collect();
             hunter_readiness(phys, b, bodies, cfg.hunter_take_share, &prey)
         };
         let r = &mut roster.lineages[f.index()];

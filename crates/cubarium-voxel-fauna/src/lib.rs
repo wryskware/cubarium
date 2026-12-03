@@ -30,6 +30,8 @@ mod mass_rescale_tests;
 #[cfg(test)]
 mod size_not_mass_tests;
 #[cfg(test)]
+mod prey_size_tests;
+#[cfg(test)]
 mod taste_units_tests;
 
 mod body;

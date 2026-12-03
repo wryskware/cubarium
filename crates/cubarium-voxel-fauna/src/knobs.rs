@@ -813,10 +813,6 @@ pub struct ArrivalConfig {
     /// A lineage that has arrived and died out goes back on the pending roster (off: it
     /// stays gone).
     pub rearrive: bool,
-    /// The share of cruise motor effort an awake body is assumed to spend moving, for the
-    /// spend a body's need is costed at before any body exists (the pyramid tool's
-    /// `effort`, eco_lint's 0.3).
-    pub assumed_effort: f64,
     /// The share of its reserve cap a prey carcass carries beyond its body, for the prey
     /// yield a hunter's readiness reads (the pyramid tool's `carcass_reserve`).
     pub carcass_reserve: f64,
@@ -831,7 +827,6 @@ impl Default for ArrivalConfig {
             sustain_days: 1.0,
             check_days: 1.0,
             rearrive: false,
-            assumed_effort: 0.3,
             carcass_reserve: 0.5,
         }
     }

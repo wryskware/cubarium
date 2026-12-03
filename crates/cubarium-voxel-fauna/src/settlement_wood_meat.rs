@@ -61,6 +61,7 @@ impl ColonistStrike {
             prey: [false; crate::Founder::COUNT],
             strike_power: self.power,
             prey_max_ratio: f64::INFINITY,
+            prey_min_body_ratio: 0.0,
             strike_reach_length_fraction: self.reach_length_fraction,
             jaw_band_height_fraction: self.band_height_fraction,
             vertical_reach_m: 0.0,

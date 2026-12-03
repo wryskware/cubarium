@@ -74,7 +74,8 @@ fauna.founders.bellwing.amphibious.water_search_m	(absent)
 fauna.founders.bellwing.amphibious.water_wander_leg_m	(absent)
 fauna.founders.bellwing.amphibious.wet_ground_s	(absent)
 fauna.founders.bellwing.armour	0.0
-fauna.founders.bellwing.arrival_group	0
+fauna.founders.bellwing.arrival_effort	0.3
+fauna.founders.bellwing.arrival_group	9
 fauna.founders.bellwing.bite_spill_fraction	0.0
 fauna.founders.bellwing.bowel.age_drop	0.3
 fauna.founders.bellwing.bowel.capacity_x	3.0
@@ -277,6 +278,7 @@ fauna.founders.bellwing.hunter.jaw_forward_length_fraction	(absent)
 fauna.founders.bellwing.hunter.lunge_s	(absent)
 fauna.founders.bellwing.hunter.lure_power	(absent)
 fauna.founders.bellwing.hunter.prey_max_ratio	(absent)
+fauna.founders.bellwing.hunter.prey_min_body_ratio	(absent)
 fauna.founders.bellwing.hunter.prey_weight.*	(absent)
 fauna.founders.bellwing.hunter.recovery_s	(absent)
 fauna.founders.bellwing.hunter.strike_cost_s	(absent)
@@ -608,7 +610,8 @@ fauna.founders.capgnawer.amphibious.water_search_m	(absent)
 fauna.founders.capgnawer.amphibious.water_wander_leg_m	(absent)
 fauna.founders.capgnawer.amphibious.wet_ground_s	(absent)
 fauna.founders.capgnawer.armour	0.0
-fauna.founders.capgnawer.arrival_group	0
+fauna.founders.capgnawer.arrival_effort	0.3
+fauna.founders.capgnawer.arrival_group	2
 fauna.founders.capgnawer.bite_spill_fraction	0.0
 fauna.founders.capgnawer.bowel.age_drop	0.3
 fauna.founders.capgnawer.bowel.capacity_x	3.0
@@ -811,6 +814,7 @@ fauna.founders.capgnawer.hunter.jaw_forward_length_fraction	(absent)
 fauna.founders.capgnawer.hunter.lunge_s	(absent)
 fauna.founders.capgnawer.hunter.lure_power	(absent)
 fauna.founders.capgnawer.hunter.prey_max_ratio	(absent)
+fauna.founders.capgnawer.hunter.prey_min_body_ratio	(absent)
 fauna.founders.capgnawer.hunter.prey_weight.*	(absent)
 fauna.founders.capgnawer.hunter.recovery_s	(absent)
 fauna.founders.capgnawer.hunter.strike_cost_s	(absent)
@@ -1142,6 +1146,7 @@ fauna.founders.chorister.amphibious.water_search_m	(absent)
 fauna.founders.chorister.amphibious.water_wander_leg_m	(absent)
 fauna.founders.chorister.amphibious.wet_ground_s	(absent)
 fauna.founders.chorister.armour	0.0
+fauna.founders.chorister.arrival_effort	1.48
 fauna.founders.chorister.arrival_group	0
 fauna.founders.chorister.bite_spill_fraction	0.0
 fauna.founders.chorister.bowel.age_drop	0.3
@@ -1345,6 +1350,7 @@ fauna.founders.chorister.hunter.jaw_forward_length_fraction	0.5
 fauna.founders.chorister.hunter.lunge_s	0.25
 fauna.founders.chorister.hunter.lure_power	0.0
 fauna.founders.chorister.hunter.prey_max_ratio	1.5
+fauna.founders.chorister.hunter.prey_min_body_ratio	0.05
 fauna.founders.chorister.hunter.prey_weight.*	1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0
 fauna.founders.chorister.hunter.recovery_s	3.0
 fauna.founders.chorister.hunter.strike_cost_s	100.0
@@ -1676,6 +1682,7 @@ fauna.founders.colonist.amphibious.water_search_m	(absent)
 fauna.founders.colonist.amphibious.water_wander_leg_m	(absent)
 fauna.founders.colonist.amphibious.wet_ground_s	(absent)
 fauna.founders.colonist.armour	0.0
+fauna.founders.colonist.arrival_effort	0.3
 fauna.founders.colonist.arrival_group	0
 fauna.founders.colonist.bite_spill_fraction	0.0
 fauna.founders.colonist.bowel.age_drop	0.3
@@ -1879,6 +1886,7 @@ fauna.founders.colonist.hunter.jaw_forward_length_fraction	(absent)
 fauna.founders.colonist.hunter.lunge_s	(absent)
 fauna.founders.colonist.hunter.lure_power	(absent)
 fauna.founders.colonist.hunter.prey_max_ratio	(absent)
+fauna.founders.colonist.hunter.prey_min_body_ratio	(absent)
 fauna.founders.colonist.hunter.prey_weight.*	(absent)
 fauna.founders.colonist.hunter.recovery_s	(absent)
 fauna.founders.colonist.hunter.strike_cost_s	(absent)
@@ -2210,6 +2218,7 @@ fauna.founders.colony.amphibious.water_search_m	(absent)
 fauna.founders.colony.amphibious.water_wander_leg_m	(absent)
 fauna.founders.colony.amphibious.wet_ground_s	(absent)
 fauna.founders.colony.armour	0.0
+fauna.founders.colony.arrival_effort	0.3
 fauna.founders.colony.arrival_group	0
 fauna.founders.colony.bite_spill_fraction	0.0
 fauna.founders.colony.bowel.age_drop	0.3
@@ -2413,6 +2422,7 @@ fauna.founders.colony.hunter.jaw_forward_length_fraction	(absent)
 fauna.founders.colony.hunter.lunge_s	(absent)
 fauna.founders.colony.hunter.lure_power	(absent)
 fauna.founders.colony.hunter.prey_max_ratio	(absent)
+fauna.founders.colony.hunter.prey_min_body_ratio	(absent)
 fauna.founders.colony.hunter.prey_weight.*	(absent)
 fauna.founders.colony.hunter.recovery_s	(absent)
 fauna.founders.colony.hunter.strike_cost_s	(absent)
@@ -2744,7 +2754,8 @@ fauna.founders.frondgrazer.amphibious.water_search_m	(absent)
 fauna.founders.frondgrazer.amphibious.water_wander_leg_m	(absent)
 fauna.founders.frondgrazer.amphibious.wet_ground_s	(absent)
 fauna.founders.frondgrazer.armour	0.25
-fauna.founders.frondgrazer.arrival_group	0
+fauna.founders.frondgrazer.arrival_effort	0.3
+fauna.founders.frondgrazer.arrival_group	6
 fauna.founders.frondgrazer.bite_spill_fraction	0.0
 fauna.founders.frondgrazer.bowel.age_drop	0.3
 fauna.founders.frondgrazer.bowel.capacity_x	3.0
@@ -2947,6 +2958,7 @@ fauna.founders.frondgrazer.hunter.jaw_forward_length_fraction	(absent)
 fauna.founders.frondgrazer.hunter.lunge_s	(absent)
 fauna.founders.frondgrazer.hunter.lure_power	(absent)
 fauna.founders.frondgrazer.hunter.prey_max_ratio	(absent)
+fauna.founders.frondgrazer.hunter.prey_min_body_ratio	(absent)
 fauna.founders.frondgrazer.hunter.prey_weight.*	(absent)
 fauna.founders.frondgrazer.hunter.recovery_s	(absent)
 fauna.founders.frondgrazer.hunter.strike_cost_s	(absent)
@@ -3278,7 +3290,8 @@ fauna.founders.lanternjaw.amphibious.water_search_m	(absent)
 fauna.founders.lanternjaw.amphibious.water_wander_leg_m	(absent)
 fauna.founders.lanternjaw.amphibious.wet_ground_s	(absent)
 fauna.founders.lanternjaw.armour	0.0
-fauna.founders.lanternjaw.arrival_group	0
+fauna.founders.lanternjaw.arrival_effort	0.3
+fauna.founders.lanternjaw.arrival_group	2
 fauna.founders.lanternjaw.bite_spill_fraction	0.0
 fauna.founders.lanternjaw.bowel.age_drop	0.3
 fauna.founders.lanternjaw.bowel.capacity_x	3.0
@@ -3481,6 +3494,7 @@ fauna.founders.lanternjaw.hunter.jaw_forward_length_fraction	0.5
 fauna.founders.lanternjaw.hunter.lunge_s	0.25
 fauna.founders.lanternjaw.hunter.lure_power	1.0
 fauna.founders.lanternjaw.hunter.prey_max_ratio	1.5
+fauna.founders.lanternjaw.hunter.prey_min_body_ratio	0.0
 fauna.founders.lanternjaw.hunter.prey_weight.*	0.5, 0.25, 1.0, 1.0, 1.0, 0.5, 1.0, 0.25, 1.0, 1.0, 1.0
 fauna.founders.lanternjaw.hunter.recovery_s	3.0
 fauna.founders.lanternjaw.hunter.strike_cost_s	100.0
@@ -3812,7 +3826,8 @@ fauna.founders.littershredder.amphibious.water_search_m	(absent)
 fauna.founders.littershredder.amphibious.water_wander_leg_m	(absent)
 fauna.founders.littershredder.amphibious.wet_ground_s	(absent)
 fauna.founders.littershredder.armour	0.0
-fauna.founders.littershredder.arrival_group	0
+fauna.founders.littershredder.arrival_effort	0.3
+fauna.founders.littershredder.arrival_group	2
 fauna.founders.littershredder.bite_spill_fraction	0.0
 fauna.founders.littershredder.bowel.age_drop	0.3
 fauna.founders.littershredder.bowel.capacity_x	3.0
@@ -4015,6 +4030,7 @@ fauna.founders.littershredder.hunter.jaw_forward_length_fraction	(absent)
 fauna.founders.littershredder.hunter.lunge_s	(absent)
 fauna.founders.littershredder.hunter.lure_power	(absent)
 fauna.founders.littershredder.hunter.prey_max_ratio	(absent)
+fauna.founders.littershredder.hunter.prey_min_body_ratio	(absent)
 fauna.founders.littershredder.hunter.prey_weight.*	(absent)
 fauna.founders.littershredder.hunter.recovery_s	(absent)
 fauna.founders.littershredder.hunter.strike_cost_s	(absent)
@@ -4346,6 +4362,7 @@ fauna.founders.loftstrider.amphibious.water_search_m	(absent)
 fauna.founders.loftstrider.amphibious.water_wander_leg_m	(absent)
 fauna.founders.loftstrider.amphibious.wet_ground_s	(absent)
 fauna.founders.loftstrider.armour	0.0
+fauna.founders.loftstrider.arrival_effort	0.3
 fauna.founders.loftstrider.arrival_group	0
 fauna.founders.loftstrider.bite_spill_fraction	0.25
 fauna.founders.loftstrider.bowel.age_drop	0.3
@@ -4549,6 +4566,7 @@ fauna.founders.loftstrider.hunter.jaw_forward_length_fraction	(absent)
 fauna.founders.loftstrider.hunter.lunge_s	(absent)
 fauna.founders.loftstrider.hunter.lure_power	(absent)
 fauna.founders.loftstrider.hunter.prey_max_ratio	(absent)
+fauna.founders.loftstrider.hunter.prey_min_body_ratio	(absent)
 fauna.founders.loftstrider.hunter.prey_weight.*	(absent)
 fauna.founders.loftstrider.hunter.recovery_s	(absent)
 fauna.founders.loftstrider.hunter.strike_cost_s	(absent)
@@ -4880,7 +4898,8 @@ fauna.founders.ripple-snail.amphibious.water_search_m	4.0
 fauna.founders.ripple-snail.amphibious.water_wander_leg_m	2.0
 fauna.founders.ripple-snail.amphibious.wet_ground_s	21600.0
 fauna.founders.ripple-snail.armour	0.0
-fauna.founders.ripple-snail.arrival_group	0
+fauna.founders.ripple-snail.arrival_effort	0.3
+fauna.founders.ripple-snail.arrival_group	2
 fauna.founders.ripple-snail.bite_spill_fraction	0.0
 fauna.founders.ripple-snail.bowel.age_drop	0.3
 fauna.founders.ripple-snail.bowel.capacity_x	3.0
@@ -5083,6 +5102,7 @@ fauna.founders.ripple-snail.hunter.jaw_forward_length_fraction	(absent)
 fauna.founders.ripple-snail.hunter.lunge_s	(absent)
 fauna.founders.ripple-snail.hunter.lure_power	(absent)
 fauna.founders.ripple-snail.hunter.prey_max_ratio	(absent)
+fauna.founders.ripple-snail.hunter.prey_min_body_ratio	(absent)
 fauna.founders.ripple-snail.hunter.prey_weight.*	(absent)
 fauna.founders.ripple-snail.hunter.recovery_s	(absent)
 fauna.founders.ripple-snail.hunter.strike_cost_s	(absent)
@@ -5414,7 +5434,8 @@ fauna.founders.seedporter.amphibious.water_search_m	(absent)
 fauna.founders.seedporter.amphibious.water_wander_leg_m	(absent)
 fauna.founders.seedporter.amphibious.wet_ground_s	(absent)
 fauna.founders.seedporter.armour	0.25
-fauna.founders.seedporter.arrival_group	0
+fauna.founders.seedporter.arrival_effort	0.3
+fauna.founders.seedporter.arrival_group	2
 fauna.founders.seedporter.bite_spill_fraction	0.0
 fauna.founders.seedporter.bowel.age_drop	0.3
 fauna.founders.seedporter.bowel.capacity_x	3.0
@@ -5617,6 +5638,7 @@ fauna.founders.seedporter.hunter.jaw_forward_length_fraction	0.5
 fauna.founders.seedporter.hunter.lunge_s	0.15
 fauna.founders.seedporter.hunter.lure_power	0.0
 fauna.founders.seedporter.hunter.prey_max_ratio	1.0
+fauna.founders.seedporter.hunter.prey_min_body_ratio	0.0
 fauna.founders.seedporter.hunter.prey_weight.*	1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0
 fauna.founders.seedporter.hunter.recovery_s	1.0
 fauna.founders.seedporter.hunter.strike_cost_s	2.0
@@ -5916,7 +5938,6 @@ fauna.founders.seedporter.young.lost_s.*	0.0, 0.0
 fauna.founders.seedporter.young.pace_floor	0.5
 fauna.founders.seedporter.young.roam_m	8.0
 fauna.founding.accept_founder_hours	0.05
-fauna.founding.arrival.assumed_effort	0.3
 fauna.founding.arrival.carcass_reserve	0.5
 fauna.founding.arrival.check_days	1.0
 fauna.founding.arrival.hunter_take_share	0.25
