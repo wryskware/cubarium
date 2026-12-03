@@ -34,7 +34,7 @@ fn a_long_log_drops_its_oldest_epochs_and_serves_the_newest_readers_exactly() {
         t.face(e);
         listed.push(i);
         len += 1;
-        t.epoch(Splices::inserting(len, &[0]), false);
+        t.epoch(Splices::inserting(len, &[0]), Splices::inserting(len, &[0]), false);
     }
     let served: Vec<bool> = cursors.iter().map(|&c| t.since(c).is_some()).collect();
     let first = served.iter().position(|&s| s).expect("the newest reader is served");
@@ -78,7 +78,7 @@ fn a_full_log_keeps_the_newest_epochs_entries_exactly() {
         for i in 0..PER {
             t.ground(site(e * PER + i));
         }
-        t.epoch(Splices::identity(0), e % 2 == 1);
+        t.epoch(Splices::identity(0), Splices::identity(0), e % 2 == 1);
         e += 1;
     }
     assert!(e >= 2, "fixture: the log held at least one epoch before dropping");

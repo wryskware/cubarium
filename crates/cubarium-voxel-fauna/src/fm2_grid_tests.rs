@@ -7,7 +7,6 @@ use cubarium_voxel_flora::{Deposit, DepositKind, Flora};
 fn check(grid: &mut LiveGrid, old: &mut LiveGrid, w: &World, f: &Flora) {
     let mut config = FaunaConfig::default();
     config.maps.plant_clock = true;
-    config.cue.pool_bulk_density = 1.0;
     let fauna = Fauna::new(config.clone());
     let (view, fv) = (w.view(), f.view());
     grid.refresh(&view, &fv, &fauna.view(), 1, (false, false));
@@ -24,10 +23,7 @@ fn check(grid: &mut LiveGrid, old: &mut LiveGrid, w: &World, f: &Flora) {
         old.cells, whole.cells,
         "off bytes differ from fresh recomputation"
     );
-    assert_eq!(
-        grid.ground, whole.ground,
-        "ground records also stay current"
-    );
+    assert!(super::same_pools(grid, &whole), "the pool runs also stay current");
     for cell in 0..view.config.cells() {
         let expected = whole
             .view(&view, Flavour::Flat)
@@ -57,7 +53,12 @@ fn fm2_grid_two_reads_and_a_new_pool_match_whole_bytes() {
         let (mut grid, mut old) = (LiveGrid::default(), LiveGrid::default());
         let a = f.view().stands[0].site;
         let b = Site { x: 9, y: 2, z: 4 };
-        let put = |f: &mut Flora, site, mass| {
+        // SIGHT-PUSH: masses in the units that stood one metre over a square metre under the
+        // old test density of 1 (a mass `m` then stood `m / V²` tall): the same piles now.
+        let fc = f.config().clone();
+        let unit = fc.carrion_bulk_density_kg_m3 / fc.carrion_kg_per_unit;
+        let put = |f: &mut Flora, site, mass: f64| {
+            let mass = mass * unit;
             assert!(f.deposit(
                 site,
                 Deposit {
@@ -74,7 +75,7 @@ fn fm2_grid_two_reads_and_a_new_pool_match_whole_bytes() {
         put(&mut f, a, 0.02);
         check(&mut grid, &mut old, &w, &f);
         let tick = f.tick();
-        assert!(f.take_carrion(a, 0.004).is_some());
+        assert!(f.take_carrion(a, 0.004 * unit).is_some());
         check(&mut grid, &mut old, &w, &f);
         assert!(f.take_foliage(a, f64::MAX).is_some());
         check(&mut grid, &mut old, &w, &f);

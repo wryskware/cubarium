@@ -92,11 +92,13 @@ pub const V3_ENCODING_RULE: &str = "bearing=body_right_pos:sin,cos@now;proximity
 
 /// The occlusion rule a cone ray and a contact probe are marched under, as the canonical
 /// text records it (D3, D4): terrain stops a ray; free water only below its surface
-/// (`fill × cell height`); a ground pool only below its physical height
-/// `organic / (cell area × bulk density)`; the strip's `z` edge is solid for rays and
-/// probes; above the world is open sky. Changing any clause is a new contract.
+/// (`fill × cell height`); a ground pool only in the whole voxels its pile fills (each stock's
+/// mass over its own bulk density, over the face: the plant layer's
+/// [`cubarium_voxel_flora::FloraConfig::pile_cells`], SIGHT-PUSH); the strip's `z` edge is
+/// solid for rays and probes; above the world is open sky. Changing any clause is a new
+/// contract.
 pub const OCCLUSION_RULE: &str =
-    "terrain;water<surface=fill*cell;pool<organic/(cell_area*density);z_edge=solid;sky=open";
+    "terrain;water<surface=fill*cell;pool=whole_cells(sum(stock*kg_per_unit/bulk_density)/cell_area);z_edge=solid;sky=open";
 
 /// How a cone ray is traversed, as the canonical text records it (cone-speed item 3): a
 /// cell-exact voxel walk (Amanatides–Woo) that visits every cell the ray passes through,
@@ -446,10 +448,6 @@ pub struct Manifest {
     /// — a crown cell of a stand hanging fruit, or a latticevine face in fruit the ray
     /// entered; plain foliage is an occluder.
     pub cone_counts_fruit: bool,
-    /// The bulk density a ground pool's physical height is computed with,
-    /// `organic / (cell area × density)`, organic units per cubic metre (D3). An authored
-    /// placeholder (`design/backlog.md` §1); the cone reads the same constant.
-    pub pool_bulk_density: f64,
     /// [`OCCLUSION_RULE`]: the occlusion the eye and the contact receptors are marched
     /// under.
     pub occlusion_rule: &'static str,
@@ -1403,7 +1401,6 @@ impl Manifest {
             cone_range_m: 0.0,
             cone_banded_to_mouth: false,
             cone_counts_fruit: false,
-            pool_bulk_density: crate::CueConfig::default().pool_bulk_density,
             occlusion_rule: OCCLUSION_RULE,
             birth_readiness_rule: BIRTH_READINESS_RULE,
             mass_scale: a.mass,
@@ -1467,7 +1464,6 @@ impl Manifest {
             cone_range_m: 2.0,
             cone_banded_to_mouth: false,
             cone_counts_fruit: false,
-            pool_bulk_density: crate::CueConfig::default().pool_bulk_density,
             occlusion_rule: OCCLUSION_RULE,
             birth_readiness_rule: BIRTH_READINESS_RULE,
             mass_scale: a.mass,
@@ -1538,7 +1534,6 @@ impl Manifest {
             cone_range_m: 2.0,
             cone_banded_to_mouth: false,
             cone_counts_fruit: false,
-            pool_bulk_density: crate::CueConfig::default().pool_bulk_density,
             occlusion_rule: OCCLUSION_RULE,
             birth_readiness_rule: BIRTH_READINESS_RULE,
             mass_scale: a.mass,
@@ -2010,8 +2005,8 @@ impl Manifest {
         );
         let _ = write!(
             s,
-            "|occlusion:{}|pool_density:{}|birth_ready:{}",
-            self.occlusion_rule, self.pool_bulk_density, self.birth_readiness_rule
+            "|occlusion:{}|birth_ready:{}",
+            self.occlusion_rule, self.birth_readiness_rule
         );
         let _ = write!(
             s,

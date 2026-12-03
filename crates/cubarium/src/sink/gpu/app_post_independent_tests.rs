@@ -453,7 +453,7 @@ fn the_listed_ground_copy_matches_mains_copy_at_run_boundaries_and_any_thread_co
     for case in cases() {
         let view = FloraView { ground: &case.live, ..base };
         for ground_all in [false, true] {
-            let touched = cubarium_voxel_flora::TouchedSince { stands: std::borrow::Cow::Borrowed(&[]), ground: &case.listed, faces: &[], splices: None, ground_all };
+            let touched = cubarium_voxel_flora::TouchedSince { stands: std::borrow::Cow::Borrowed(&[]), ground: &case.listed, faces: &[], splices: None, ground_all, sight_stands: std::borrow::Cow::Borrowed(&[]), sight_ground: &[], sight_splices: None };
             let mut want = case.was.clone();
             main_copy(&mut want, view, Some(&touched));
             if case.promise || ground_all {

@@ -116,8 +116,7 @@ fn the_listed_patch_equals_a_whole_comparison_and_a_rebuild() {
                 let what = format!("seed {seed} {topology:?} tick {tick} stage {stage}");
                 assert_eq!(env(&listed), env(&fresh), "{what}: listed against a rebuild");
                 assert_eq!(env(&compared), env(&fresh), "{what}: whole against a rebuild");
-                assert_eq!(listed.ground, fresh.ground, "{what}: the ground keys");
-                assert_eq!(listed.pools.slot, fresh.pools.slot, "{what}: the pool slots");
+                assert!(super::same_pools(&listed, &fresh), "{what}: the pool runs");
             }
             world.step();
             flora.step_clocked(&mut world, 1);

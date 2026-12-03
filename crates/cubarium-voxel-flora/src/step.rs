@@ -509,6 +509,13 @@ fn prep_with_areas(
     // through the marked writes) is listed now, for the readers beside the plant reads; the
     // slice's own entries at the step's end.
     cubarium_voxel::voxel_seq_next!(spots, "prep.publish");
+    // SIGHT-PUSH: the field's cells this part drowned or took out (pruned, emptied) listed
+    // with their showing now, as the stands' and the ground's are below: the animals read
+    // the field beside the plant reads, before the step's finish syncs the rest.
+    {
+        let Flora { config, field, .. } = &mut *flora;
+        crate::groundcover::sync_pending(config, field);
+    }
     list_ground(flora, listing.end());
     // PLANT-SPREAD C: the stands pruned and drowned leave the crowns (and the animals'
     // caches, which read beside the plant reads) now, by splices; ground entries dropped
@@ -737,6 +744,8 @@ fn finish_step(flora: &mut Flora, world: &World, step: PlantStep, threads: usize
         if act.is_all() {
             flora.spread_edits = None;
             flora.refresh_crowns(Some(world));
+            // SIGHT-PUSH: the new log's piles, read off the ground the step left.
+            flora.sync_piles();
         } else {
             // PLANT-SPREAD F: the ground it moved, listed.
             let mut moved = std::mem::take(&mut flora.ground_moves);
@@ -754,6 +763,9 @@ fn finish_step(flora: &mut Flora, world: &World, step: PlantStep, threads: usize
                 cols.sync = crate::columns::ColumnSync::Carried { token, dirty: std::mem::take(&mut edits.dirty) };
             }
             flora.spread_edits = None;
+            // SIGHT-PUSH: every move of the step is listed now; piles the log no longer
+            // knows (a new log since, or a step that moved the ground anywhere) read afresh.
+            flora.sync_piles();
         }
     });
     });
@@ -809,14 +821,27 @@ fn spread_edits_begin(flora: &mut Flora, world: &World, act: &Active, threads: u
 }
 
 /// PLANT-SPREAD F: ground sites a spread step moved, onto the change list (each once).
+/// SIGHT-PUSH: each with its pile's whole voxels now, which the log publishes on its sight
+/// list when they moved; the entries found by one galloping walk of the sorted ground.
 fn list_ground(flora: &mut Flora, moved: Vec<Site>) {
     list_ground_with(flora, moved, 1);
 }
 
 /// [`list_ground`], sorted on `threads` workers.
 fn list_ground_with(flora: &mut Flora, moved: Vec<Site>, threads: usize) {
-    for site in sorted_unique(moved, threads) {
-        flora.crowns.touched.ground(site);
+    let moved = sorted_unique(moved, threads);
+    let (config, ground, touched) = (&flora.config, &flora.ground, &mut flora.crowns.touched);
+    let mut k = 0;
+    for site in moved {
+        let rest = &ground[k..];
+        let mut hi = 1;
+        while hi < rest.len() && rest[hi].site < site {
+            hi *= 2;
+        }
+        k += rest[..rest.len().min(hi + 1)].partition_point(|g| g.site < site);
+        let cells = ground.get(k).filter(|g| g.site == site).map_or(0, |g| config.pile_cells(g, config.voxel_m));
+        touched.ground(site);
+        touched.pile(site, cells);
     }
 }
 
@@ -887,7 +912,7 @@ fn publish_spliced(flora: &mut Flora, world: &World, reread: bool, ground_moved:
         edits.reread(runs(&mine));
         edits.mine = mine;
     }
-    let splices = edits.take();
+    let (splices, structural) = edits.take();
     #[cfg(feature = "profile")]
     cubarium_voxel::profile::spot::count("crowns.splices", splices.list().len() as u64);
     // Nothing removed and no ground dropped: nothing a reader holds moved.
@@ -895,7 +920,7 @@ fn publish_spliced(flora: &mut Flora, world: &World, reread: bool, ground_moved:
         return;
     }
     let wrap = world.config().wrap();
-    if !flora.crowns.refresh_spliced(&flora.config, &flora.stands, &splices, wrap, ground_all) {
+    if !flora.crowns.refresh_spliced(&flora.config, &flora.stands, &splices, &structural, wrap, ground_all) {
         // The cache described another list (a decode without a world): it refreshed whole.
         debug_assert!(splices.to_len as usize == flora.stands.len());
     }
@@ -7251,8 +7276,8 @@ mod tests {
             edits.inserted(&flora.stands, &at);
             // Every other round publishes, so two rounds' edits compose into one.
             if round % 2 == 1 {
-                let splices = edits.take();
-                assert!(flora.crowns.refresh_spliced(&flora.config, &flora.stands, &splices, wrap, false), "round {round}");
+                let (splices, structural) = edits.take();
+                assert!(flora.crowns.refresh_spliced(&flora.config, &flora.stands, &splices, &structural, wrap, false), "round {round}");
                 assert_eq!(flora.crowns_rebuild_diff(&world), None, "round {round}");
                 epochs += 1;
             }
