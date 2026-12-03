@@ -90,12 +90,12 @@ struct Args {
     /// Cameras of `--cameras` to draw (default all).
     #[arg(long, value_delimiter = ',')]
     camera: Vec<String>,
-    /// Wind amplitude (AG-7 defaults to 1; other candidates to 0). The older looks see the app's
+    /// Wind amplitude (painted meadows default to 1; other candidates to 0). The older looks see the app's
     /// breeze (`[plants.wind]`) at its column, at a moment the first camera's focus is in
     /// the middle of a gust.
     #[arg(long)]
     wind: Option<f32>,
-    /// AG-7 field wavelengths in world voxels, broad to fine.
+    /// Painted meadow field wavelengths in world voxels, broad to fine.
     #[arg(long, value_delimiter = ',', num_args = 1..=3)]
     meadow_scales: Vec<f32>,
     /// Relative octave weights; zero switches off that band.
@@ -876,7 +876,9 @@ fn main() -> Result<()> {
     let arms: Vec<Arm> = args.looks.iter().map(|n| {
         let (base, still) = match n.strip_suffix(":still") { Some(b) => (b, true), None => (n.as_str(), false) };
         let look = meadows.iter().find(|m| base == m.name()).map(|m| m as &dyn CoverLook).or_else(|| cover_looks::by_name(base)).with_context(|| format!("no candidate {base}"))?;
-        Ok(Arm { look, name: if still { format!("{base}-still") } else { base.to_string() }, wind: if still { 0.0 } else { args.wind.unwrap_or(if look.meadow().is_some_and(|m| !m.layered) { 1.0 } else { 0.0 }) } })
+        let default_wind = if look.meadow().is_some() { 1.0 } else { 0.0 };
+        let wind = if still { 0.0 } else { args.wind.unwrap_or(default_wind) };
+        Ok(Arm { look, name: if still { format!("{base}-still") } else { base.to_string() }, wind })
     }).collect::<Result<_>>()?;
     ensure!(args.today != !arms.is_empty(), "give --today or --looks");
     let species: Vec<Species> = if arms.is_empty() { vec![Species::Springturf] } else {
