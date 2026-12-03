@@ -248,6 +248,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_coarse_crown_keeps_its_surface_colour_above_dark_sides() {
+        let cells = (0..2).flat_map(|x| (0..2).flat_map(move |z| [
+            ([-2 + x, 0, 4 + z], 0, 0), ([-2 + x, 1, 4 + z], 1, 0),
+        ]));
+        let spec = ModelSpec {
+            name: "two-layer crown".into(), finest: 0.125, anchor: [0.; 3],
+            levels: 2, fill: Fill::Cover(0.5), rigged: false,
+        };
+        let mut model = Model::build(&spec, Grid::from_cells(cells), vec![
+            Colour { base: [0.1; 3], emit: None }, Colour { base: [0.8; 3], emit: None },
+        ]).unwrap();
+        let before = model.levels[1].faces.clone();
+        moss_crown_colours(&mut model);
+        assert_eq!(before.len(), 6);
+        for (old, new) in before.into_iter().zip(&model.levels[1].faces) {
+            assert_eq!(old[0], new[0]);
+            if old[0] >> 24 == 3 {
+                assert_eq!(new[1], (old[1] & !0xfff) | 1);
+            } else {
+                assert_eq!(old, *new);
+            }
+        }
+    }
+
+    #[test]
     fn hiding_marks_keeps_the_seed_bank() -> Result<()> {
         let world = World::empty(cubarium_voxel::Config {
             width: 8, height: 8, depth: 8, ..Default::default()
