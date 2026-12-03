@@ -107,16 +107,28 @@ pub struct VineFace {
     pub tile: i32,
 }
 
-/// The newest complete carcass list; ids are support-cell addresses within a generation.
+/// The newest complete carcass list: one entry per dead body (REMAINS), in id order.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Carcasses {
+    /// The dead animal's id, stable for the body's whole life as remains.
     pub ids: Vec<i64>,
+    /// The lineage ([`cubarium_voxel_fauna::Founder::index`]), or −1 for a body without one.
     pub species: Vec<i32>,
+    /// Metres, the body's exact pose as it lies: `x` along the ring, `y` its base, `z` into the
+    /// depth; three per body.
     pub pos: Vec<f32>,
     pub heading: Vec<f32>,
+    /// [`DECAY_STATES`]: 0 the body, 1 collapsed to remains.
     pub state: Vec<u8>,
-    /// Carrion / original organic stock, clamped to 0..1 (decreases with decay).
+    /// Organic matter left / what it died with, 0..1 (eating and decay both lower it).
     pub remaining: Vec<f32>,
+    /// How far decomposition has gone, 0 fresh to 1 where an uneaten body ends.
+    pub decay: Vec<f32>,
+    /// Seconds since it died.
+    pub dead_s: Vec<f32>,
+    /// Its body as a multiple of its lineage's birth body (as [`Animals::size`]).
+    pub size: Vec<f32>,
+    /// Organic matter it died with, kg.
     pub organic: Vec<f32>,
 }
 
@@ -295,28 +307,20 @@ impl Frame {
             p.foliage_offsets.push(p.foliage_stock.len() as i32);
         }
         let mut carcasses = Carcasses::default();
-        let c = world.config();
-        for g in fv.ground {
-            let Some(body) = g.carcass else { continue };
-            carcasses.ids.push(
-                (u64::from(g.site.y) * u64::from(c.depth) * u64::from(c.width)
-                    + u64::from(g.site.z) * u64::from(c.width)
-                    + u64::from(g.site.x)) as i64,
-            );
-            carcasses.species.push(i32::from(body.lineage));
-            carcasses.pos.extend([
-                g.site.x as f32 * c.voxel_m as f32,
-                (g.site.y + 1) as f32 * c.voxel_m as f32,
-                g.site.z as f32 * c.voxel_m as f32,
-            ]);
-            carcasses.heading.push(body.heading_rad as f32);
-            carcasses.state.push(u8::from(body.remains(g.carrion, fc)));
-            carcasses.remaining.push(if body.organic > 0.0 {
-                (g.carrion / body.organic).clamp(0.0, 1.0) as f32
-            } else {
-                0.0
-            });
-            carcasses.organic.push(body.organic as f32);
+        let rc = &config.remains;
+        let now = fauna.tick();
+        for r in view.remains {
+            carcasses.ids.push(r.id as i64);
+            carcasses.species.push(r.lineage.map_or(-1, |f| f.index() as i32));
+            carcasses.pos.extend([r.pose.x as f32, r.pose.y_m as f32, r.pose.z as f32]);
+            carcasses.heading.push(r.pose.heading_rad as f32);
+            carcasses.state.push(u8::from(r.collapsed(rc)));
+            carcasses.remaining.push(r.remaining_fraction() as f32);
+            carcasses.decay.push(r.decay_fraction(rc) as f32);
+            carcasses.dead_s.push(r.dead_s(now) as f32);
+            let breed = r.lineage.map_or(0.0, |f| config.founder(f).core.birth_body);
+            carcasses.size.push(if breed > 0.0 { (r.body / breed) as f32 } else { 1.0 });
+            carcasses.organic.push(r.at_death.organic as f32);
         }
         Frame { tick: world.tick(), animals: a, plants: p, carcasses, sky: sky_of(world) }
     }

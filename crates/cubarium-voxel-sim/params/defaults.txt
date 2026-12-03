@@ -6066,6 +6066,9 @@ fauna.predation.tremor_near_m	0.1
 fauna.predation.tremor_radius_m	1.5
 fauna.predation.wound_heal_per_s	0.000046296296296296294
 fauna.predation.wound_slow	0.5
+fauna.remains.collapsed_fraction	0.3
+fauna.remains.decay_every_s	2.0
+fauna.remains.spent_fraction	0.02
 fauna.route_clearance_m	0.0
 fauna.route_line_clearance_m	0.03
 fauna.scent.carrion_per_s	1.0
@@ -6394,8 +6397,6 @@ flora.bloomcrown.wood_max_ceiling	0.0
 flora.bloomcrown.wood_max_per_substrate	0.0
 flora.bloomcrown.wood_rate	0.001
 flora.burr_cap	6
-flora.carcass_gone_fraction	0.02
-flora.carcass_remains_fraction	0.3
 flora.carrion_decomposition	0.00028
 flora.column_index	"settle"
 flora.decomposition	0.001

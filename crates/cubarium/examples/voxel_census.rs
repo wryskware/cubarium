@@ -2900,8 +2900,10 @@ fn print_row(
             );
         }
     }
-    let carrion: f64 = f.ground.iter().map(|g| g.carrion).sum();
-    let carcasses = f.ground.iter().filter(|g| g.carcass.is_some()).count();
+    // REMAINS: dead bodies hold their own carrion now; the column keeps counting it with the
+    // ground's, as it did when a body lay in the ground pool.
+    let carrion: f64 = f.ground.iter().map(|g| g.carrion).sum::<f64>() + a.remains.iter().map(|r| r.held.organic).sum::<f64>();
+    let carcasses = a.remains.len();
     let dormant = a.clutches.iter().filter(|c| c.dormancy.is_some()).count();
     row.push(format!("{carrion:.6}"));
     row.push(carcasses.to_string());

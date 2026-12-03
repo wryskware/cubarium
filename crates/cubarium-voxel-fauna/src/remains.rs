@@ -68,8 +68,8 @@ pub struct Remains {
     pub held: Taken,
     /// What it held when it died, before any mouth took from it.
     pub at_death: Taken,
-    /// How far it has rotted: the decomposition rate integrated over its time dead (a first
-    /// order stock keeps `exp(-rot)` of itself, whatever mouths took meanwhile).
+    /// How far it has rotted: its decay steps so far kept `exp(-rot)` of its tissue, whatever
+    /// mouths took meanwhile (at small steps, the decomposition rate times its time dead).
     pub rot: f64,
 }
 
@@ -186,8 +186,11 @@ pub(crate) fn decay(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, dt: f64)
     let mut list = std::mem::take(&mut fauna.remains);
     for r in list.iter_mut() {
         let organic = r.held.organic;
-        r.rot += rate * dt;
-        let dec = (rate * dt * organic).min(organic).max(0.0);
+        // The step keeps `1 − rate·dt` of the tissue; `rot` adds what keeps `exp(−rot)` exactly
+        // that (capped where the step takes everything).
+        let step = (rate * dt).clamp(0.0, 1.0);
+        r.rot += (-(1.0 - step).ln()).min(50.0);
+        let dec = (step * organic).min(organic).max(0.0);
         if !(dec > 0.0) {
             continue;
         }

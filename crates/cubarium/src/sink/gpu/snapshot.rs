@@ -177,6 +177,8 @@ struct FaunaPart {
     animals: Vec<Animal>,
     clutches: Vec<Clutch>,
     larvae: cubarium_voxel_fauna::larva::LarvaField,
+    /// REMAINS: the dead bodies, copied whole every fill (a light list, in id order).
+    remains: Vec<cubarium_voxel_fauna::Remains>,
     colony_events: Vec<cubarium_voxel_fauna::colony::ColonyEvent>,
     ledger: FaunaLedger,
 }
@@ -214,6 +216,7 @@ impl Default for PackSnapshot {
                 animals: Vec::new(),
                 clutches: Vec::new(),
                 larvae: Default::default(),
+                remains: Vec::new(),
                 colony_events: Vec::new(),
                 ledger: FaunaLedger::default(),
             },
@@ -389,8 +392,7 @@ impl PackSnapshot {
             animals: self.scene_shares.as_ref().map_or(&a.animals[..], |s| s.fauna.animals.as_slice()),
             clutches: self.scene_shares.as_ref().map_or(&a.clutches[..], |s| s.fauna.clutches.as_slice()),
             larvae: self.scene_shares.as_ref().map_or(&a.larvae, |s| &*s.fauna.larvae),
-            // REMAINS: the snapshot carries no dead bodies yet; the carcass feed reads them.
-            remains: &[],
+            remains: &a.remains,
             ledger: &a.ledger,
             colony_events: self.scene_shares.as_ref().map_or(&a.colony_events[..], |s| s.fauna.events.as_slice()),
         }
@@ -722,6 +724,8 @@ impl SnapshotCopier {
         a.larvae.clone_from(fauna.larvae);
         a.colony_events.clear();
         a.colony_events.extend_from_slice(fauna.colony_events);
+        a.remains.clear();
+        a.remains.extend_from_slice(fauna.remains);
         lap("copy animals");
         if timed {
             // How the soil came forward: brick columns copied (0: none, it was current), or
@@ -887,6 +891,8 @@ impl SnapshotCopier {
                     }
                     a.tick = fauna.tick;
                     a.ledger = *fauna.ledger;
+                    a.remains.clear();
+                    a.remains.extend_from_slice(fauna.remains);
                     rest_ms = ms(t);
                 });
             });
@@ -1237,7 +1243,6 @@ fn copy_ground(d: &mut Ground, s: &Ground) {
         carrion,
         carrion_mineral,
         carrion_energy,
-        carcass,
         last_landing,
         sprouting,
         sprouting_fungus,
@@ -1260,7 +1265,6 @@ fn copy_ground(d: &mut Ground, s: &Ground) {
     d.carrion = *carrion;
     d.carrion_mineral = *carrion_mineral;
     d.carrion_energy = *carrion_energy;
-    d.carcass = *carcass;
     d.last_landing = *last_landing;
     d.sprouting = *sprouting;
     d.sprouting_fungus = *sprouting_fungus;

@@ -3480,7 +3480,7 @@ impl Packer {
                 }
             }
         }
-        self.animals.stamp_carcasses(view, &flora, fauna.config);
+        self.animals.stamp_carcasses(view, &fauna);
         lap!("animals");
         if let Some(t) = &mut self.plants {
             // The full pack gathers every plant cell every pack.
@@ -6010,7 +6010,7 @@ mod tests {
     /// shower falls and the water flows; the terrain is edited; a glowcap appears and dies;
     /// and the plants live their own lives (`Flora::step`) throughout.
     fn scripted(lit: bool, baked: bool) {
-        use cubarium_voxel_flora::{Carcass, Deposit, DepositKind, SpurPhase};
+        use cubarium_voxel_flora::SpurPhase;
         let c = config();
         let mut o = oracle_with(&c, lit, baked.then(|| models(&c)));
         let mut world = world(&c);
@@ -6027,16 +6027,14 @@ mod tests {
         settle(&mut o, &world, &plants, &beast);
         let tier = if lit { "lit" } else { "flat" };
         let v = c.voxel_volume();
+        // REMAINS: the dead body (organic it died with, left), laid on each new animal layer.
+        let mut dead: Option<(f64, f64)> = None;
         for t in 0..72u32 {
             match t {
                 4 => seed(&mut plants, &world, 14, 2, Species::Bloomcrown, 0.3),
                 8 => o.set_cover_draws(Some(vec![vine_face(8, 3, 1, SpurPhase::Bare)])),
                 12 => seed(&mut plants, &world, 22, 4, Species::Glowcap, 0.6),
-                14 => {
-                    let at = site(&world, 18, 4);
-                    plants.lay_carcass(at, Carcass { lineage: 0, heading_rad: 0.0, organic: 1.0 });
-                    plants.deposit(at, Deposit { kind: DepositKind::Carrion, organic: 0.8, mineral: 0.0, energy: 0.0 });
-                }
+                14 => dead = Some((1.0, 0.8)),
                 18 => o.set_cover_draws(Some(vec![
                     vine_face(8, 3, 1, SpurPhase::Bare),
                     vine_face(8, 4, 1, SpurPhase::Bare),
@@ -6060,11 +6058,8 @@ mod tests {
                 38 => o.set_cover_draws(Some(vec![vine_face(8, 4, 1, SpurPhase::Flower)])),
                 // The frond over the turf dies.
                 56 => assert!(plants.apply(&world, FloraCommand::Clear { x: 1, z: 1 })),
-                34 => {
-                    // Decayed: the same pool now under the remains fraction of the body.
-                    let at = site(&world, 18, 4);
-                    plants.lay_carcass(at, Carcass { lineage: 0, heading_rad: 0.0, organic: 40.0 });
-                }
+                // Decayed: what is left now under the remains fraction of the body.
+                34 => dead = Some((40.0, 0.8)),
                 44 => assert!(plants.apply(&world, FloraCommand::Clear { x: 14, z: 2 })),
                 50 => {
                     // The glowcap dies now, if its own life has not ended it already.
@@ -6082,6 +6077,11 @@ mod tests {
             plants.step(&mut world);
             // The grazer walks a voxel every other tick.
             beast = grazer(&world, 3 + i64::from(t / 2), 1);
+            if let Some((organic, left)) = dead {
+                let at = site(&world, 18, 4);
+                let id = beast.lay_remains(at, cubarium_voxel_fauna::Founder::ALL[0], organic, 0.0, world.config().voxel_m).expect("a body");
+                cubarium_voxel_fauna::ecs::colony_lane(beast.ecs_mut(), |l| l.take_remains(id, organic - left));
+            }
             let candle_s = f64::from(t) * 0.05;
             o.tick(&world.view(), plants.view(), beast.view(), candle_s, Frame::Now)
                 .unwrap_or_else(|e| panic!("{tier}, scripted tick {t}: {e}"));

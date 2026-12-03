@@ -51,7 +51,7 @@ fn check(grid: &mut LiveGrid, old: &mut LiveGrid, w: &World, f: &Flora) {
 }
 
 #[test]
-fn fm2_grid_two_reads_new_pool_and_carcass_move_match_whole_bytes() {
+fn fm2_grid_two_reads_and_a_new_pool_match_whole_bytes() {
     for topology in [Topology::Ring, Topology::Torus] {
         let (mut w, mut f) = crate::light::fm2_tests::fixture(topology);
         let (mut grid, mut old) = (LiveGrid::default(), LiveGrid::default());
@@ -89,19 +89,9 @@ fn fm2_grid_two_reads_new_pool_and_carcass_move_match_whole_bytes() {
         check(&mut grid, &mut old, &w, &f);
         assert!(f.take_carrion(a, f64::MAX).is_some());
         check(&mut grid, &mut old, &w, &f);
-        assert!(f.lay_carcass(
-            b,
-            cubarium_voxel_flora::Carcass {
-                lineage: 1,
-                heading_rad: 0.0,
-                organic: 0.04
-            }
-        ));
-        assert!(f.move_carcass(b, a));
-        check(&mut grid, &mut old, &w, &f);
         f.step(&mut w);
         check(&mut grid, &mut old, &w, &f);
-        assert!(f.take_carrion(a, 0.001).is_some());
+        assert!(f.take_carrion(b, 0.001).is_some());
         check(&mut grid, &mut old, &w, &f);
         w.apply(cubarium_voxel::Command::SetMaterial {
             x: a.x as i64,

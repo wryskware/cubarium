@@ -347,12 +347,14 @@ fn load_maps_a_plain_clone_save_copy_holds_the_capture_through_a_later_dig() {
 /// `ambient_cues`) loads as it did before the package**: its senses are the founding's settle
 /// against the loaded layers (`Senses::with_cue` + `settle`, the construction `create::ready_sim`
 /// and `Sim::ambient` made before this package), and it steps 30 ticks without a panic.
+/// REMAINS (flora schema 47) refuses the old plants file; its plants are the same scene's at
+/// tick 60 written by this build (`load-equal-plants-47.bin`), beside the old world and animals.
 #[test]
 fn load_maps_an_old_save_settles_its_fields_as_before_and_steps() {
     let unz = |b: &[u8]| cubarium_voxel::savefile::decompress(b).expect("decompresses").into_owned();
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../cubarium-voxel-fauna/src/testdata/");
     let read = |name: &str| unz(&std::fs::read(format!("{dir}{name}")).expect("the old save's file"));
-    let (w, f, a) = (read("load-equal-old-world.bin"), read("load-equal-old-plants.bin"), read("load-equal-old-animals.bin"));
+    let (w, f, a) = (read("load-equal-old-world.bin"), read("load-equal-plants-47.bin"), read("load-equal-old-animals.bin"));
     let (world, flora, fauna) = saved::decode(&w, &f, &a, &[]).expect("the old save reads");
     assert!(water_read_through(&fauna).is_none(), "fixture: an old save holds no water map");
     let mut before = cubarium_voxel_fauna::Senses::with_cue(fauna.config().cue);

@@ -692,7 +692,8 @@ fn old_field_differing(old: &[u8], now: &[u8], inner: &str) -> Option<String> {
 /// save names (SAVE-LAW added fields the old writer never wrote: the water's sleep history,
 /// its cadence, the edit journal, an injected clock), so the only difference is what the old
 /// save lacked: the first tick its animals part from the never-saved run is printed for the
-/// report.
+/// report. Since REMAINS (flora schema 47) the old plants file is refused, and the old world
+/// and animals load beside this run's plants.
 #[test]
 fn an_old_save_loads_with_the_new_state_empty_and_steps() {
     let unz = |b: &[u8]| cubarium_voxel::savefile::decompress(b).expect("decompresses").into_owned();
@@ -722,9 +723,16 @@ fn an_old_save_loads_with_the_new_state_empty_and_steps() {
         // REMAINS (2026-12-03): a body that died before tick 60 stays on the animal layer as its
         // remains instead of carrion on the plants', so this code's plants differ from the old
         // writer's by that carrion too.
-        assert!(differing.iter().all(|k| ["config", "flora"].contains(k)), "fixture: the old save's plants are this run's at tick 60, but for the config and the dead's carrion: {differing:?}");
+        // And (flora schema 47) by the schema number its envelope names.
+        assert!(differing.iter().all(|k| ["config", "flora", "schema"].contains(k)), "fixture: the old save's plants are this run's at tick 60, but for the config, the dead's carrion and the schema: {differing:?}");
     }
-    let (mut lw, mut lf, mut la) = load(&old, 1);
+    // REMAINS (flora schema 47): the old plants file is refused by this build, by its schema,
+    // with no conversion; the old world and animals load beside this run's plants at tick 60
+    // (equal to the old ones but for the config and the dead's carrion, as checked above).
+    let world = World::load(&old.0).expect("the old world loads");
+    let refused = cubarium_voxel_flora::snapshot::decode_in_world(&old.1, &world).err().expect("the old plants are refused");
+    assert!(format!("{refused:#}").contains("schema 46"), "refused by its schema: {refused:#}");
+    let (mut lw, mut lf, mut la) = load(&(old.0.clone(), now.1.clone(), old.2.clone()), 1);
     let s = la.side();
     assert!(la.last_call.is_empty(), "no cooldowns in an old save");
     assert!(!under_way(&lw, &la).iter().any(|k| k == "scent laid"), "no scent levels in an old save");

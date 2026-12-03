@@ -457,10 +457,6 @@ fn rows() -> Vec<Row> {
             .search(0.5, 6.0).grade("B").prov("literature: Katul et al. 2005; Nathan et al. 2002 (canopy-top wind ~2 m/s)"),
         r("flora.seed_eddy_ratio", "dimensionless (K / (U H))", positive, "Wald from the crown: eddy diffusivity per unit wind and height; shape = H / (2a)")
             .search(0.03, 0.3).log().grade("B").prov("derived: K = sigma_w^2 T_L, Raupach 1988 / Katul et al. 2005"),
-        r("flora.carcass_remains_fraction", "fraction of the body's organic matter", fraction, "carrion below this draws as remains, not the body")
-            .search(0.1, 0.6),
-        r("flora.carcass_gone_fraction", "fraction of the body's organic matter", fraction, "carrion at or below this drops the carcass record")
-            .search(0.005, 0.1).log(),
         r("flora.seed_mark_recent_s", "s", nonneg, "how long a seed landing keeps its site's mark").search(10.0, 600.0),
         r("flora.min_layer_area_m2", "m2", positive, "floor on a foliage layer's area in the shade exponent")
             .search(0.01, 0.25),
