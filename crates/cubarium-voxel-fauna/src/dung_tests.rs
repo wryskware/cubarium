@@ -282,11 +282,12 @@ fn death_puts_the_gut_into_the_carrion() {
 
     assert_eq!(fauna.ledger.deaths, 1, "it died");
     assert!(fauna.animals().is_empty());
-    let g = flora.view().ground_at(before.site).expect("the corpse").clone();
-    assert!((g.carrion - (before.organic() + dung.organic)).abs() <= 1e-18);
-    assert!((g.carrion_mineral - (before.mineral + dung.mineral)).abs() <= 1e-18);
-    assert!((g.carrion_energy - (before.energy + dung.energy)).abs() <= 1e-18);
-    assert_eq!(g.litter, 0.0, "the gut went with the corpse, not as dung");
+    // REMAINS: the corpse is its remains record, the gut in it.
+    let r = fauna.view().remains.iter().find(|r| r.id == before.id).expect("the corpse").clone();
+    assert!((r.at_death.organic - (before.organic() + dung.organic)).abs() <= 1e-18);
+    assert!((r.at_death.mineral - (before.mineral + dung.mineral)).abs() <= 1e-18);
+    assert!((r.at_death.energy - (before.energy + dung.energy)).abs() <= 1e-18);
+    assert!(flora.view().ground_at(before.site).is_none_or(|g| g.litter == 0.0), "the gut went with the corpse, not as dung");
     assert_fauna_closes(&fauna, "after the death");
     assert_flora_closes(&flora, "after the death");
 }

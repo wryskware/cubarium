@@ -23,7 +23,7 @@ use super::patrol_switch::{BAILED_IN_PATROL, FROZEN_KEPT, LIVE};
 use crate::step::predation_fixture::*;
 use crate::{Activity, Command, Fauna, FaunaConfig, Founder, HuntConfig, HuntMode, PackMember, StartingStores};
 use cubarium_voxel::{Command as WorldCommand, Material, World};
-use cubarium_voxel_flora::{Carcass, Deposit, DepositKind, Flora, FloraConfig, Site};
+use cubarium_voxel_flora::{Deposit, DepositKind, Flora, FloraConfig, Site};
 
 const LJ: Founder = Founder::Lanternjaw;
 const VH: Founder = Founder::Chorister;
@@ -59,9 +59,9 @@ fn litter_at(flora: &mut Flora, x_m: f64, z_m: f64) {
     }
 }
 
-fn carcass_at(flora: &mut Flora, s: Site) {
-    assert!(flora.deposit(s, Deposit { kind: DepositKind::Carrion, organic: 0.5, mineral: 0.025, energy: 1.0 }));
-    assert!(flora.lay_carcass(s, Carcass { lineage: Founder::Blind.index() as u8, heading_rad: 0.0, organic: 0.5 }));
+fn carcass_at(fauna: &mut Fauna, s: Site) {
+    // REMAINS: a dead body lying there, as a death leaves it.
+    fauna.lay_remains(s, Founder::Blind, 0.5, 0.0, VOXEL_M).expect("a body is laid");
 }
 
 fn heuristic(fauna: &mut Fauna, id: u64, founder: Founder) {
@@ -84,7 +84,7 @@ fn build(hour: f64, veilhounds: bool) -> (World, Flora, Fauna) {
     litter_at(&mut flora, 1.5, LANE_Z);
     litter_at(&mut flora, 9.5, LANE_Z);
     // One carcass between two hungry hunters facing it from either side.
-    carcass_at(&mut flora, site(6.0, LANE_Z));
+    carcass_at(&mut fauna, site(6.0, LANE_Z));
     let young = StartingStores { body: 0.6, reserve: 0.6 };
     hunter_at(&mut fauna, &world, 5.0, LANE_Z, EAST, HUNTING);
     hunter_at(&mut fauna, &world, 7.0, LANE_Z, WEST, HUNTING);
@@ -144,12 +144,18 @@ fn run(hour: f64, veilhounds: bool, threads: usize, live: bool) -> Run {
     for t in 0..TICKS {
         match t {
             // A carcass appears, a new face each tick for five ticks (one is a decision tick).
-            10..=14 => carcass_at(&mut flora, site(9.0 + 0.25 * (t - 10) as f64, 2.4)),
+            10..=14 => carcass_at(&mut fauna, site(9.0 + 0.25 * (t - 10) as f64, 2.4)),
             // The first carcass moved back and forth (gone from where the last list had it).
             20..=24 => {
                 let (a, b) = (site(6.0, LANE_Z), site(6.0, 2.6));
                 let (from, to) = if t % 2 == 0 { (a, b) } else { (b, a) };
-                assert!(flora.move_carcass(from, to), "fixture: the carcass moved at tick {t}");
+                // REMAINS: the body is dragged: its record lies on the other face.
+                fauna.lane(|cx| {
+                    let r = cx.remains.iter_mut().find(|r| r.site == from).unwrap_or_else(|| panic!("fixture: the carcass moved at tick {t}"));
+                    r.site = to;
+                    r.faces = vec![to];
+                    r.pose = crate::Pose { heading_rad: r.pose.heading_rad, ..crate::Pose::at_site(to, VOXEL_M) };
+                });
             }
             // Rocks on the far patch's columns, one a tick: the terrain changes under the
             // route graph and the face sky the tick the hunters decide.

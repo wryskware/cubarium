@@ -44,9 +44,10 @@
 //!
 //! Terrain stops a ray. **Free water stops it only below its surface**: a cell holding
 //! fill `f` is water from its floor up to `f × cell height`, and air above that — no new
-//! constant. **A ground pool stops it only below its physical height**, `organic / (cell
-//! area × `[`CueConfig::pool_bulk_density`]`)` over the face, which may be less than a cell or span
-//! several. **The strip's `z` edge is solid**: a ray leaving the `z` range is a hit, not
+//! constant. **A ground pool stops it only in the whole voxels its pile fills**
+//! ([`cubarium_voxel_flora::FloraConfig::pile_cells`]: each organic stock's mass over its own
+//! bulk density, over the face; SIGHT-PUSH, Wrysk 2026-12-02: real density, whole voxels), so
+//! a pile short of one voxel blocks nothing and a taller one blocks its full cells. **The strip's `z` edge is solid**: a ray leaving the `z` range is a hit, not
 //! a miss, because a body cannot go there. A ray leaving the top of the world is open sky.
 //! The same clauses are [`crate::manifest::OCCLUSION_RULE`], in the digest.
 //!
@@ -1662,21 +1663,20 @@ impl ConeOccupancy {
         band.lay_field(view, &field_shows(fv), window);
     }
 
-    /// Ground pools occlude up to their physical height over the face (D3): organic /
-    /// (cell area × bulk density), from the face's top — a film under a cell, or a heap
-    /// spanning several. A stand's claim on a cell comes first, and the first pool (in
-    /// site order) to reach a cell keeps it.
+    /// Ground pools occlude the whole voxels their pile fills over the face (D3, SIGHT-PUSH:
+    /// [`pool_top_m`]). A stand's claim on a cell comes first, and the first pool (in site
+    /// order) to reach a cell keeps it.
     fn lay_pools<'g>(
         &mut self,
         view: &VoxelView<'_>,
         ground: impl IntoIterator<Item = &'g Ground>,
         window: Option<&[bool]>,
-        density: f64,
+        flora: &cubarium_voxel_flora::FloraConfig,
     ) {
         let c = view.config;
         let tops = ground
             .into_iter()
-            .filter_map(|g| pool_top_m(g, c.voxel_m, density).map(|top| (g.site, top)));
+            .filter_map(|g| pool_top_m(g, c.voxel_m, flora).map(|top| (g.site, top)));
         let mut band = Band::whole(&mut self.cells, view);
         band.lay_pools(view, tops, window, &mut self.pools);
     }
@@ -2054,12 +2054,13 @@ fn layer_class(layer: &StandLayer, feeding_threshold: f64) -> Fine {
     }
 }
 
-/// A ground entry's pool top in metres, or `None` when it holds no organic matter.
-fn pool_top_m(g: &Ground, voxel_m: f64, density: f64) -> Option<f64> {
-    let organic = g.litter + g.carrion + g.dead_wood;
-    (organic > 0.0).then(|| {
-        crate::surface_m(g.site.y, voxel_m) + organic / (voxel_m * voxel_m * density)
-    })
+/// A ground entry's pool top in metres: the top of the whole voxels its pile fills over its
+/// face ([`cubarium_voxel_flora::FloraConfig::pile_cells`], SIGHT-PUSH), or `None` when it
+/// fills none. Written as the lay's own cell bound (`y · voxel_m`), so a lay walking
+/// `y · voxel_m < top` stops exactly there.
+pub(crate) fn pool_top_m(g: &Ground, voxel_m: f64, flora: &cubarium_voxel_flora::FloraConfig) -> Option<f64> {
+    let cells = flora.pile_cells(g, voxel_m);
+    (cells > 0).then(|| f64::from(g.site.y.saturating_add(1).saturating_add(cells)) * voxel_m)
 }
 
 fn column_seen(c: &cubarium_voxel::Config, window: Option<&[bool]>, cx: i64) -> bool {
@@ -2210,7 +2211,7 @@ pub(crate) fn build_occupancy_as(
     let mut occ = ConeOccupancy::empty(view.config.cells());
     occ.lay_stands(view, fv, window, |_, _, _| {});
     if pools_occlude {
-        occ.lay_pools(view, fv.ground.iter(), window, fauna.config.cue.pool_bulk_density);
+        occ.lay_pools(view, fv.ground.iter(), window, fv.config);
         occ.pools.sort_unstable_by_key(|&(cell, _)| cell);
     }
     occ.lay_bodies_as(view, fauna, window, volume);
@@ -2510,7 +2511,7 @@ impl HeldCone {
             }
             dirty.sort_unstable();
             dirty.dedup();
-            self.relay_pools(view, fv, &dirty, fauna.config.cue.pool_bulk_density);
+            self.relay_pools(view, fv, &dirty);
             self.ground = ground;
         }
         self.occ.clear_bodies();
@@ -2534,7 +2535,7 @@ impl HeldCone {
         occ.lay_stands(view, fv, None, |cell, si, li| {
             claims[cell] = claim_code(si, li);
         });
-        occ.lay_pools(view, fv.ground.iter(), None, fauna.config.cue.pool_bulk_density);
+        occ.lay_pools(view, fv.ground.iter(), None, fv.config);
         occ.pools.sort_unstable_by_key(|&(cell, _)| cell);
         occ.lay_bodies(view, fauna, None);
         *self = HeldCone {
@@ -2560,7 +2561,6 @@ impl HeldCone {
         view: &VoxelView<'_>,
         fv: &FloraView<'_>,
         dirty: &[(u32, u32)],
-        density: f64,
     ) {
         if dirty.is_empty() {
             return;
@@ -2581,7 +2581,7 @@ impl HeldCone {
                 .iter()
                 .take_while(|g| g.site.x == x)
                 .filter(|g| g.site.z == z);
-            self.occ.lay_pools(view, column, None, density);
+            self.occ.lay_pools(view, column, None, fv.config);
         }
         self.occ.pools.sort_unstable_by_key(|&(cell, _)| cell);
     }

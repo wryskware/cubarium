@@ -16,7 +16,7 @@ use cubarium_voxel::registry::{Range, Registry, Row};
 use cubarium_voxel::weather::{DayClock, DayMode};
 use cubarium_voxel::{Command as WorldCommand, Config as WorldConfig, Material, World};
 use cubarium_voxel_fauna::{BodySpec, BodyStage, Fauna, FaunaConfig, Founder, Group, Placed, Spot};
-use cubarium_voxel_flora::{Carcass, Command as FloraCommand, Deposit, DepositKind, Flora, FloraConfig, Site, Species};
+use cubarium_voxel_flora::{Command as FloraCommand, Flora, FloraConfig, Site, Species};
 use serde::{Deserialize, Serialize};
 
 /// One staged scene: the mode it stages and the lineage that shows it.
@@ -347,14 +347,11 @@ impl Builder<'_> {
         }
     }
 
-    /// A carcass at `site`: carrion on its face, with a carcass record.
+    /// A carcass at `site`: REMAINS, a dead littershredder's record lying on that face.
     fn carcass(&mut self, site: Site) -> Result<(), String> {
         let o = self.cfg.carcass_organic;
-        if !self.flora.deposit(site, Deposit { kind: DepositKind::Carrion, organic: o, mineral: 0.05 * o, energy: 2.0 * o })
-            || !self.flora.lay_carcass(site, Carcass { lineage: Founder::Blind.index() as u8, heading_rad: 0.0, organic: o })
-        {
-            return Err("carcass placement refused".into());
-        }
+        let v = self.world.config().voxel_m;
+        self.fauna.lay_remains(site, Founder::Blind, o, 0.0, v).ok_or("carcass placement refused")?;
         Ok(())
     }
 
@@ -486,7 +483,7 @@ pub fn found(cfg: &Config, scene: ModeScene, seed: u64) -> Result<Episode, Strin
             // is past it, so nothing there hunts it and it never yields).
             let stage = if scene == ModeScene::GiveWay { BodyStage::Juvenile } else { BodyStage::Adult };
             let (lj, _) = b.place(founder, s, stage, Some(cfg.hunter_fullness), Group::Auto)?;
-            // The carcass under its mouth: carrion on its face, with a carcass record.
+            // The carcass under its mouth: a dead body lying on its face.
             let mouth = b.fauna.view().animal(lj).map(|a| a.site).ok_or("the lanternjaw")?;
             b.carcass(mouth)?;
             site = Some(mouth);

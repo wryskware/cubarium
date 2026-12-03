@@ -97,10 +97,12 @@ fn a_body_past_its_lifespan_departs_aged_and_leaves_carrion() {
     );
     assert_eq!(l.deaths, 1);
     assert_eq!(l.deaths_accounted(), 1, "aged is a death cause");
-    let carrion: f64 = flora.view().ground.iter().map(|g| g.carrion).sum();
+    // REMAINS: the body stays a body, a remains record holding it.
+    let left: f64 = fauna.view().remains.iter().map(|r| r.held.organic).sum();
+    assert_eq!(fauna.view().remains.len(), 1, "one remains record");
     assert!(
-        carrion > 0.5 * organic,
-        "the body became carrion: {carrion} of {organic}"
+        left > 0.5 * organic,
+        "the body became its remains: {left} of {organic}"
     );
     residuals(&fauna, &flora);
 }

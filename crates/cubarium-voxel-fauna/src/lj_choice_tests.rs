@@ -319,10 +319,9 @@ fn recovery_ride_meal_and_egg_bank_continue_byte_for_byte() {
     }
 }
 
-fn carrion(flora: &mut Flora, site: Site) {
-    use cubarium_voxel_flora::{Carcass, Deposit, DepositKind};
-    assert!(flora.deposit(site, Deposit { kind: DepositKind::Carrion, organic: 1.0, mineral: 0.125, energy: 2.0 }));
-    assert!(flora.lay_carcass(site, Carcass { lineage: Founder::Blind.index() as u8, heading_rad: 0.0, organic: 1.0 }));
+/// REMAINS: a littershredder's body holding 1 organic unit, lying on `site`.
+fn carrion(fauna: &mut Fauna, site: Site, voxel_m: f64) {
+    fauna.lay_remains(site, Founder::Blind, 1.0, 0.0, voxel_m);
 }
 
 #[test]
@@ -344,9 +343,8 @@ fn perception_boundary_and_gut_flow_converge_at_breeding_size() {
     p.gut.mass_exponent = 1.0; // no allometric scaling of throughput per unit of body
     p.gut.digestion_s[meat] = 4.0 * DT;
     let mut f = Fauna::new(c);
-    let mut plants = Flora::new(FloraConfig::default());
     let site = Site { x: 32, ..EGG };
-    carrion(&mut plants, site);
+    carrion(&mut f, site, w.config().voxel_m);
     let id = introduce(&mut f, &w, LJ, StartingStores::FULL);
     for growth in [0.0_f64, 0.25, 0.5, 0.75, 1023.0/1024.0, 1.0, 1.25] {
         let filled = growth.min(1.0);
@@ -359,9 +357,10 @@ fn perception_boundary_and_gut_flow_converge_at_breeding_size() {
         }
         for (offset, visible) in [(0.0, true), (1.0/4096.0, false)] {
             place(&mut f, id, 32.5 * VOXEL_M - radius - offset, 6.5 * VOXEL_M, EAST);
-            f.lane(|cx| perception::refresh(cx, 0, &w.view(), &plants.view(), None,
+            f.lane(|cx| perception::refresh(cx, 0, &w.view(), None,
                 perception::Want { carcasses: true, ..Default::default() }));
-            assert_eq!(f.percept(id).unwrap().carcass_sites().any(|s| s == site), visible, "growth {growth}, offset {offset}");
+            let seen = f.percept(id).unwrap().carcass_ids().any(|c| f.view().remains.iter().any(|r| r.id == c && r.site == site));
+            assert_eq!(seen, visible, "growth {growth}, offset {offset}");
         }
         f.in_stage(|c,b| maintenance::digest(c,b,1));
         // A quarter of a full-speed meal per tick. Juvenile efficiency starts at half.
@@ -405,8 +404,8 @@ fn a_fresh_free_hatchling_lives_on_its_yolk_then_needs_a_meal() {
         if fed {
             let g = f.config().founder(LJ).body_at(a.body);
             let (x, z) = crate::body::mouth_columns(&w.view(), &a.pose, &g)[0];
-            carrion(&mut plants, Site { x: x as u32, z, ..EGG });
-            assert!(crate::hunt::mouth_on_carcass(&plants.view(), &w.view(), &a, &g));
+            carrion(&mut f, Site { x: x as u32, z, ..EGG }, w.config().voxel_m);
+            assert!(crate::hunt::mouth_on_carcass(&f.view().remains, &w.view(), &a, &g));
         }
         f.set_controller(id, crate::controller::heuristic(LJ, f.config().teachers));
         // 0.020 / (0.105 * 0.07) = 2.721 awake days. At 16 ticks/day, the

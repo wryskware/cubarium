@@ -525,7 +525,7 @@ impl VoxelPresenter {
             }
         }
         if let Some(fauna) = fauna {
-            self.animals.stamp_carcasses(view, &flora, fauna.config);
+            self.animals.stamp_carcasses(view, &fauna);
         }
         let plants = !self.stands.is_empty();
         let beasts = !self.animals.is_empty();

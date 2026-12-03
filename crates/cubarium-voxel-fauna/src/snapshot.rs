@@ -781,6 +781,34 @@ fn validate(fauna: &Fauna) -> Result<(), String> {
             ));
         }
     }
+    // REMAINS: a dead body's record holds matter the layer's totals count, under the same
+    // three conditions as a clutch's; the list is in id order, each id once, none a living
+    // body's or one not yet issued, and none dead in the future.
+    let mut last: Option<u64> = None;
+    for r in v.remains {
+        if last.is_some_and(|p| r.id <= p) {
+            return Err(format!("the remains are not sorted and unique: #{} comes after #{}", r.id, last.unwrap_or(0)));
+        }
+        last = Some(r.id);
+        if v.animal(r.id).is_some() || r.id >= v.ledger.births {
+            return Err(format!("remains #{} name a living body or an id never issued", r.id));
+        }
+        for (field, value) in [
+            ("organic", r.held.organic),
+            ("mineral", r.held.mineral),
+            ("energy", r.held.energy),
+            ("organic at death", r.at_death.organic),
+            ("rot", r.rot),
+            ("body", r.body),
+        ] {
+            if !value.is_finite() || value < 0.0 {
+                return Err(format!("remains #{} have {field} {value}, not a finite nonnegative number", r.id));
+            }
+        }
+        if r.died_tick > v.tick || !(r.pose.x.is_finite() && r.pose.z.is_finite() && r.pose.heading_rad.is_finite() && r.pose.y_m.is_finite()) {
+            return Err(format!("remains #{} died on tick {} (the layer is on {}) or lie at a pose not finite", r.id, r.died_tick, v.tick));
+        }
+    }
     Ok(())
 }
 

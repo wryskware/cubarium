@@ -64,11 +64,11 @@ fn a_colonist_spawn_into_rock_or_deep_water_is_refused_and_changes_nothing() {
     assert_eq!(colonist(sim.fauna(), id).map(|c| c.0.colony), Some(PLACEHOLDER_COLONY), "it joined the colony");
 }
 
-/// **A dead colonist is carrion and no colonist.** A spawned colonist is given the end of its
-/// life (its drawn lifespan reached on the next tick). That tick: its body leaves, the animal
-/// layer deposits as carrion what it held (its structure, reserve, fuel, gut and stomach) less
-/// at most that tick's own spend, the carrion lies on its face, and the colony lists no
-/// colonist. A save of the world after loads with no colonist, saves the same bytes, and its
+/// **A dead colonist is a dead body and no colonist.** A spawned colonist is given the end of
+/// its life (its drawn lifespan reached on the next tick). That tick: its body leaves the
+/// roster, the animal layer keeps as its remains record (REMAINS) what it held (its structure,
+/// reserve, fuel, gut and stomach) less at most that tick's own spend, the record lies on its
+/// face, and the colony lists no colonist. A save of the world after loads with no colonist, saves the same bytes, and its
 /// colony pass reads none.
 #[test]
 fn a_dead_colonist_leaves_its_body_as_carrion_and_no_colony_record_after_load() {
@@ -84,9 +84,7 @@ fn a_dead_colonist_leaves_its_body_as_carrion_and_no_colony_record_after_load() 
         let mut b = sim.fauna_mut().body_mut(id);
         b.lifespan_ticks = b.age_ticks + 1;
     }
-    let deposited = sim.fauna().view().ledger.deposited_organic_out;
     let deaths = sim.fauna().view().ledger.deaths;
-    let carrion_before = sim.flora().view().ground_at(site).map_or(0.0, |g| g.carrion);
     sim.step();
     assert!(sim.fauna().animals().iter().all(|b| b.id != id), "the colonist died");
     assert_eq!(sim.fauna().view().ledger.deaths, deaths + 1, "one death booked");
@@ -94,10 +92,11 @@ fn a_dead_colonist_leaves_its_body_as_carrion_and_no_colony_record_after_load() 
     // the config, doubled for margin. Anything a corpse fails to carry beyond that is lost.
     let phys = sim.fauna().config().founder(Founder::Colonist);
     let spend = 2.0 * (phys.core.maintenance_per_s + phys.motor_respiration_per_s) * a.body * cubarium_voxel::DT;
-    let corpse = sim.fauna().view().ledger.deposited_organic_out - deposited;
+    let r = sim.fauna().view().remains.iter().find(|r| r.id == id).cloned().expect("its remains");
+    let corpse = r.at_death.organic;
     assert!(corpse <= held + 1e-12 && corpse >= held - spend, "the corpse carried {corpse} of the {held} it held (spend bound {spend})");
-    let carrion = sim.flora().view().ground_at(site).map_or(0.0, |g| g.carrion) - carrion_before;
-    assert!(carrion > 0.99 * corpse, "the carrion lies on its face: {carrion} of {corpse}");
+    assert!(r.held.organic > 0.99 * corpse, "it holds its matter: {} of {corpse}", r.held.organic);
+    assert_eq!(r.site, site, "the body lies on its face");
     assert!(colonists(sim.fauna()).is_empty() && colonist(sim.fauna(), id).is_none(), "no colony record of the dead");
     sim.step();
     assert_eq!(sim.ecs().resource::<ColonyPass>().colonists, 0, "the colony pass reads no colonist");

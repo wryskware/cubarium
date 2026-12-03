@@ -140,7 +140,7 @@ impl Producer {
     fn build_input(&mut self, generation: u64, roster: Input) -> Sample {
         let fauna = FaunaView {
             tick: roster.tick, config: &roster.config, animals: &roster.animals,
-            clutches: &[], larvae: &cubarium_voxel_fauna::larva::NO_LARVAE,
+            clutches: &[], larvae: &cubarium_voxel_fauna::larva::NO_LARVAE, remains: &[],
             ledger: &Default::default(), colony_events: &[],
         };
         let mut sample = self.build(generation, roster.sequence, roster.tick, roster.at, fauna);

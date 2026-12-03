@@ -1,5 +1,5 @@
 //! **Hunt** (J-WOOD-MEAT; colony P1 §2.3.5, §7.6): approach on the route, `Out::Strike` (the
-//! strike intent), and at the kill hand on to a `Butcher` designation of the carcass's site.
+//! strike intent), and at the kill hand on to a `Butcher` designation of the dead body.
 //!
 //! A [`DesignationKind::Hunt`] names one animal. The job never hits it: each tick it is close it
 //! **asks** the animal layer's act for a strike (the CONTRACT's strike-intent queue), and the act
@@ -7,7 +7,8 @@
 //! windup, the cost at the thrust, the contact against where the prey is then, its guard,
 //! armour and dodge on a keyed draw, the recovery — in serial order with the wildlife's
 //! strikes (`cubarium_voxel_fauna`'s `step/act.rs`). A kill is the animal layer's like any
-//! other: its corpse pools as carrion on its site, its cause `killed_by` the colonist lineage.
+//! other: its body stays as its remains record (REMAINS), its cause `killed_by` the colonist
+//! lineage.
 //!
 //! The job's machine:
 //! 1. **`Travel`** (the chase). Far from the prey it follows its route toward the prey's
@@ -16,10 +17,11 @@
 //!    starts one only when the strike can meet the prey, and none while one runs or recovers).
 //!    It remembers where it last saw the prey (its job's target: the prey's support face).
 //!    It gives up after `wood_meat.hunt_give_up_s` (the designation opens again).
-//! 2. **The kill** (the prey gone from the layer): it looks for the carcass round where it last
-//!    saw the prey (`wood_meat.carcass_search_cells`; the nearest carcass record whose pool holds
-//!    carrion) and asks for the hand-off — a `Butcher` op on that site, which at Commit closes
-//!    the hunt and opens a butcher designation there (`jobs::butcher`) — and **`Await`s** it.
+//! 2. **The kill** (the prey gone from the layer): it looks for the prey's dead body round where
+//!    it last saw it (`wood_meat.carcass_search_cells`; its remains record, by the prey's id,
+//!    holding organic matter) and asks for the hand-off — a `Butcher` op on that body, which at
+//!    Commit closes the hunt and opens a butcher designation on it (`jobs::butcher`) — and
+//!    **`Await`s** it.
 //!    Then it is done; whoever is nearest, often the hunter, butchers.
 
 use cubarium_voxel_fauna::{Actions, Animal, SettlementConfig, TICK_HZ};
@@ -85,37 +87,20 @@ fn close_on(f: &Frozen<'_>, body: &Animal, prey: &Animal, stop_m: f64, forward: 
     }
 }
 
-/// The carcass round `last` (the prey's last-seen support face): the nearest ground entry with a
-/// carcass record and carrion, within `cells` columns and twice that in height; ties by site.
-fn carcass_near(f: &Frozen<'_>, last: Site, cells: u32) -> Option<Site> {
-    let view = f.flora.view();
-    let (w, h) = (f.world.config.width, f.world.config.height);
+/// The carcass round `last` (the prey's last-seen support face): REMAINS, the prey's own dead
+/// body (its record carries the dead animal's id) while it holds organic matter and lies within
+/// `cells` columns and twice that in height of where it was last seen. `None`: no body there
+/// (it was dragged off, eaten, or the prey left the layer some other way).
+fn carcass_near(f: &Frozen<'_>, prey: u64, last: Site, cells: u32) -> Option<u64> {
+    let r = f.view.remains_of(prey).filter(|r| r.held.organic > 0.0)?;
+    let w = i64::from(f.world.config.width.max(1));
     let wrap = f.world.config.wrap();
-    let r = i64::from(cells);
-    let mut best: Option<(i64, Site)> = None;
-    for dy in -2 * r..=2 * r {
-        let y = i64::from(last.y) + dy;
-        if y < 0 || y >= i64::from(h) {
-            continue;
-        }
-        for dz in -r..=r {
-            // z wraps on a torus; past a ring's wall there is nothing.
-            let Some(z) = wrap.z(i64::from(last.z) + dz) else { continue };
-            for dx in -r..=r {
-                let x = (i64::from(last.x) + dx).rem_euclid(i64::from(w.max(1)));
-                let site = Site { x: x as u32, y: y as u32, z };
-                let Some(g) = view.ground_at(site) else { continue };
-                if g.carcass.is_none() || !(g.carrion > 0.0) {
-                    continue;
-                }
-                let k = dx * dx + dz * dz + dy * dy;
-                if best.is_none_or(|(b, s)| (k, site) < (b, s)) {
-                    best = Some((k, site));
-                }
-            }
-        }
-    }
-    best.map(|(_, s)| s)
+    let c = i64::from(cells);
+    // The search window of old, columns wrapping as the world does (z past a ring's wall: none).
+    let near_x = (-c..=c).any(|dx| (i64::from(last.x) + dx).rem_euclid(w) == i64::from(r.site.x));
+    let near_z = (-c..=c).any(|dz| wrap.z(i64::from(last.z) + dz) == Some(r.site.z));
+    let near_y = (i64::from(r.site.y) - i64::from(last.y)).abs() <= 2 * c;
+    (near_x && near_z && near_y).then_some(r.id)
 }
 
 /// What it does this tick (module note).
@@ -144,12 +129,12 @@ pub(crate) fn plan(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>)
                     out.push(Out::TargetGone);
                     return;
                 };
-                let Some(site) = carcass_near(f, last, wm.carcass_search_cells) else {
+                let Some(remains) = carcass_near(f, animal, last, wm.carcass_search_cells) else {
                     out.push(Out::TargetGone);
                     return;
                 };
                 out.push(Out::Job(job.at(Phase::Await, f.tick)));
-                out.push(Out::Request(Request::Butcher { site }));
+                out.push(Out::Request(Request::Butcher { remains }));
                 return;
             };
             if f.tick.saturating_sub(job.since) > SettlementConfig::ticks(wm.hunt_give_up_s, TICK_HZ) {

@@ -343,16 +343,21 @@ fn load_maps_a_plain_clone_save_copy_holds_the_capture_through_a_later_dig() {
     assert_eq!(steps_as_twin(&kept, at, &copy, &ids), None, "the loaded plain clone parts from the twin");
 }
 
-/// **Pre-C1 saves (schema 46/98, pre-kg organic units) are refused cleanly with no dual-version
-/// loader code (Wrysk, 2026-12-02), while a current-schema save lacking optional runtime caches
-/// (`water_fields`, `ambient_cues`) still settles its fields on load and steps.**
+/// **Pre-C1 saves (schema 46/47 flora, 98 fauna, pre-kg organic units) are refused cleanly with
+/// no dual-version loader code (Wrysk, 2026-12-02).**
 #[test]
 fn load_maps_an_old_save_settles_its_fields_as_before_and_steps() {
     let unz = |b: &[u8]| cubarium_voxel::savefile::decompress(b).expect("decompresses").into_owned();
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../cubarium-voxel-fauna/src/testdata/");
     let read = |name: &str| unz(&std::fs::read(format!("{dir}{name}")).expect("the old save's file"));
-    let (w, f, a) = (read("load-equal-old-world.bin"), read("load-equal-old-plants.bin"), read("load-equal-old-animals.bin"));
-    assert!(saved::decode(&w, &f, &a, &[]).is_err(), "pre-kg schema 46/98 save must be refused cleanly");
+    let (w, f46, f47, a) = (
+        read("load-equal-old-world.bin"),
+        read("load-equal-old-plants.bin"),
+        read("load-equal-plants-47.bin"),
+        read("load-equal-old-animals.bin"),
+    );
+    assert!(saved::decode(&w, &f46, &a, &[]).is_err(), "pre-kg schema 46/98 save must be refused cleanly");
+    assert!(saved::decode(&w, &f47, &a, &[]).is_err(), "pre-kg schema 47/98 save must be refused cleanly");
 }
 
 

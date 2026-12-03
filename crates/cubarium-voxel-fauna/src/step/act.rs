@@ -161,7 +161,7 @@ pub(super) fn act(
         }
         #[cfg(feature = "profile")]
         drop(flush_timer);
-        let mut fresh = Fresh::new(flora, view, start, planning);
+        let mut fresh = Fresh::new(flora, view, start, planning, fauna.ledger.eaten_remains_organic);
         for (id, acted) in acted {
             let Ok(i) = fauna.animals.binary_search_by_key(&id, |a| a.id) else {
                 continue;
@@ -176,7 +176,7 @@ pub(super) fn act(
             }
         }
         // VH-DRAG: the carcasses hounds drag, moved in id order after every bite.
-        crate::pack::tactics::drag_carcasses(fauna, view, flora);
+        crate::pack::tactics::drag_carcasses(fauna, view);
         #[cfg(feature = "profile")]
         let _carry = ap::wall(Stage::Carry);
         carry_riders(fauna);
@@ -291,7 +291,7 @@ pub(super) fn act_serial(
             let founder = fauna.animals[i].founder.expect("a founder body");
             let phys = *fauna.config.founder(founder);
             let fed = match plan {
-                Some(Plan::Sip(p)) if fresh.holds(flora, &p.region) && fauna.animals[i] == p.me => {
+                Some(Plan::Sip(p)) if fresh.holds(flora, &p.region, fauna.ledger.eaten_remains_organic) && fauna.animals[i] == p.me => {
                     #[cfg(feature = "profile")]
                     let _planned = ap::nested(Stage::Planned);
                     #[cfg(test)]
@@ -328,7 +328,7 @@ pub(super) fn act_serial(
                 Found::Bite(s) => crate::colony::guard_of(fauna, &flora.view(), s.meal, founder) == s.guard,
                 _ => true,
             };
-            let fed = if fresh.holds(flora, &p.region) && fauna.animals[i] == p.me && guard_holds(fauna, flora) {
+            let fed = if fresh.holds(flora, &p.region, fauna.ledger.eaten_remains_organic) && fauna.animals[i] == p.me && guard_holds(fauna, flora) {
                 #[cfg(feature = "profile")]
                 let _planned = ap::nested(Stage::Planned);
                 #[cfg(test)]
@@ -460,6 +460,8 @@ pub(super) struct Region {
     stands: Option<Vec<u32>>,
     blooms: Vec<cubarium_voxel_flora::Face>,
     field: bool,
+    /// REMAINS: whether a dead body was in its mouth's reach (a diet with carrion in it).
+    remains: bool,
 }
 
 impl Region {
@@ -491,7 +493,7 @@ impl Region {
     /// A bite's: the mouth's columns ([`bite_search`] reads the ground and the fungi on them,
     /// and the stands and field cells whose discs reach them), and the field when a cover
     /// the diet eats could be there.
-    fn mouth(fv: &cubarium_voxel_flora::FloraView<'_>, view: &VoxelView<'_>, cols: &[(i64, u32)], diet: crate::Diet) -> Region {
+    fn mouth(fv: &cubarium_voxel_flora::FloraView<'_>, view: &VoxelView<'_>, cols: &[(i64, u32)], diet: crate::Diet, remains: &[crate::Remains], site_y: u32) -> Region {
         let mut r = Region::none();
         let width = i64::from(view.config.width);
         for &(x, z) in cols {
@@ -501,6 +503,7 @@ impl Region {
             && cubarium_voxel_flora::Species::ALL
                 .iter()
                 .any(|&sp| fv.config.species(sp).ground_cover && diet.accepts(fv.config.species(sp).trophic));
+        r.remains = diet.eats(Food::Carrion) && body::mouth_remains(remains, view, cols, site_y).is_some();
         r.sorted()
     }
 
@@ -559,7 +562,7 @@ fn plan_tail(o: &Own<'_>, view: &VoxelView<'_>, plants: &Flora, tail: &Tail, sip
                 Some(s) => Found::Bite(s),
                 None => Found::Nothing,
             };
-            let region = Region::mouth(&fv, view, &cols, phys.eating_diet());
+            let region = Region::mouth(&fv, view, &cols, phys.eating_diet(), &o.see().remains, site_y);
             // The meal's fragmenting is the costliest part of a shredder's take: its faces are
             // found here too, and marked at the take while the ground keeps its entries.
             let fragment = match &found {
@@ -601,14 +604,17 @@ pub(super) struct Fresh {
     any_stand: bool,
     blooms: rustc_hash::FxHashSet<cubarium_voxel_flora::Face>,
     field_bitten: bool,
+    /// REMAINS: the layer's remains bites when the act began ([`crate::FaunaLedger::eaten_remains_organic`]):
+    /// a dead body was bitten since when it has moved (no plant list names a body).
+    remains_mark: f64,
 }
 
 impl Fresh {
-    fn new(flora: &Flora, view: &VoxelView<'_>, start: cubarium_voxel_flora::TouchCursor, on: bool) -> Fresh {
+    fn new(flora: &Flora, view: &VoxelView<'_>, start: cubarium_voxel_flora::TouchCursor, on: bool, remains_mark: f64) -> Fresh {
         let width = view.config.width as usize;
         let n = flora.view().stands.len();
         let (cols, stands) = if on { (vec![0; (width * view.config.depth as usize).div_ceil(64)], vec![0; n.div_ceil(64)]) } else { (Vec::new(), Vec::new()) };
-        Fresh { on, seen: start, width, cols, stands, stand_count: n, any_stand: false, blooms: Default::default(), field_bitten: false }
+        Fresh { on, seen: start, width, cols, stands, stand_count: n, any_stand: false, blooms: Default::default(), field_bitten: false, remains_mark }
     }
 
     fn mark_col(&mut self, x: u32, z: u32) {
@@ -665,10 +671,11 @@ impl Fresh {
         self.seen = fv.touch_cursor();
     }
 
-    /// Whether nothing in `region` has moved since the act began.
-    fn holds(&mut self, flora: &Flora, region: &Region) -> bool {
+    /// Whether nothing in `region` has moved since the act began; `remains_now` is the layer's
+    /// remains bites now.
+    fn holds(&mut self, flora: &Flora, region: &Region, remains_now: f64) -> bool {
         self.catch_up(flora);
-        self.on && self.clean(region)
+        self.on && self.clean(region) && !(region.remains && remains_now != self.remains_mark)
     }
 
     fn clean(&self, region: &Region) -> bool {
@@ -809,7 +816,7 @@ pub(super) fn founder_tail(
             let target = match target {
                 Some(_)
                     if fauna.config.hunt.meal_first
-                        && crate::hunt::mouth_on_carcass(&flora.view(), view, &fauna.animals[i], &geometry) =>
+                        && crate::hunt::mouth_on_carcass(&fauna.remains, view, &fauna.animals[i], &geometry) =>
                 {
                     fauna.ledger_mut().hunt_strikes_withheld += 1;
                     None
@@ -2135,13 +2142,14 @@ pub(super) fn wound(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, prey: u6
 }
 
 /// A death by `cause` of the body at `j`, now: an open gestation is resolved first, then
-/// the whole body goes to carrion on its face and the death is booked; a kill also lays
-/// the carcass record.
+/// the whole body becomes its remains record ([`crate::Remains`]) and the death is booked,
+/// by the one path every death that leaves a body takes ([`lay_remains`]).
 pub(super) fn kill(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, j: usize, cause: Departure, view: Option<&VoxelView<'_>>) {
     kill_into(fauna, flora, j, cause, view, None);
 }
 
-/// The same kill path; an immediate eater takes fresh corpse matter before it pools.
+/// The same kill path; an immediate eater (the killer, a groomer) takes its first bite off
+/// the fresh body before the record is laid.
 pub(super) fn kill_into(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, j: usize, cause: Departure, view: Option<&VoxelView<'_>>, eater: Option<u64>) {
     let rule = body::effective_config(&fauna.config, &fauna.animals[j]).reproduction;
     fail_gestation(fauna, j, &rule);
@@ -2185,43 +2193,107 @@ pub(super) fn kill_into(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, j: u
             fauna.ledger_mut().vigil.kills_adult[f.index()] += 1;
         }
     }
-    let (laid, organic) = bury_corpse_into(fauna, flora, &a, cause, eater);
-    if laid && matches!(cause, Departure::Killed { .. } | Departure::Groomed) {
-        if let Some(f) = a.founder {
-            flora.lay_carcass(
-                a.site,
-                cubarium_voxel_flora::Carcass {
-                    lineage: f.index() as u8,
-                    heading_rad: a.pose.heading_rad,
-                    organic,
-                },
-            );
+    let ground = view.map(|v| crate::remains::lie(v, &fauna.config, a.founder, a.body, a.pose, a.site));
+    lay_remains(fauna, flora, &a, cause, eater, ground);
+}
+
+/// An ordinary death (starved, drowned, dried out, aged, fallen): the body becomes its
+/// remains record over its footprint ([`lay_remains`]), as a kill's does.
+pub(super) fn bury_corpse(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, a: &Animal, cause: Departure, view: &VoxelView<'_>) {
+    let ground = crate::remains::lie(view, &fauna.config, a.founder, a.body, a.pose, a.site);
+    lay_remains(fauna, flora, a, cause, None, Some(ground));
+}
+
+/// **CARCASS: the faces a body's corpse sheds to.** The body's own face first, then the
+/// support face of every other column its footprint disc overlaps (the collision disc,
+/// [`crate::Body::footprint_radius`], at its pose: the overlap test is the sweep's own,
+/// strict), in `x` then `z` order: each column's face nearest the body's layer within
+/// its lineage's step ([`VoxelView::nearest_support`], the step rule's question). A column
+/// with no such face (a ledge's edge, a wall, past a ring's wall) takes nothing; a body
+/// with no geometry, or whose disc reaches no other face, sheds to its own face alone.
+/// Each column once, however small the world.
+/// (Tests: the death paths read it through [`crate::remains::lie`], which keeps only the faces
+/// that hold the body.)
+#[cfg(test)]
+pub(crate) fn corpse_faces(view: &VoxelView<'_>, config: &crate::FaunaConfig, a: &Animal) -> Vec<Site> {
+    body_faces(view, config, a.founder, a.body, a.pose, a.site)
+}
+
+/// [`corpse_faces`] for a body of lineage `founder` and size `body` lying at `pose` on `site`
+/// (a remains record, wherever a drag left it).
+pub(crate) fn body_faces(view: &VoxelView<'_>, config: &crate::FaunaConfig, founder: Option<Founder>, body: f64, pose: crate::Pose, site: Site) -> Vec<Site> {
+    let mut faces = vec![site];
+    let Some(f) = founder else { return faces };
+    let phys = config.founder(f);
+    let r = phys.body_at(body).footprint_radius();
+    let c = view.config;
+    let v = c.voxel_m;
+    let (cx, cz) = (pose.x, pose.z);
+    if !(r > 0.0) || !(v > 0.0) || !cx.is_finite() || !cz.is_finite() {
+        return faces;
+    }
+    let step = phys.step_limits(v);
+    let wrap = c.wrap();
+    let (x0, x1) = (((cx - r) / v).floor() as i64, ((cx + r) / v).floor() as i64);
+    let (z0, z1) = (((cz - r) / v).floor() as i64, ((cz + r) / v).floor() as i64);
+    for x in x0..=x1 {
+        for z in z0..=z1 {
+            let Some((wx, wz)) = wrap.col(x, z) else { continue };
+            if faces.iter().any(|s| s.x == wx && s.z == wz) {
+                continue;
+            }
+            let qx = cx.clamp(x as f64 * v, (x as f64 + 1.0) * v);
+            let qz = cz.clamp(z as f64 * v, (z as f64 + 1.0) * v);
+            let (dx, dz) = (cx - qx, cz - qz);
+            if dx * dx + dz * dz >= r * r {
+                continue;
+            }
+            if let Some(y) = view.nearest_support(i64::from(wx), wz, site.y, step.down, step.up) {
+                faces.push(Site { x: wx, y, z: wz });
+            }
         }
     }
+    faces
 }
 
-/// The whole animal to carrion on its face, and the death booked. Whether the plant
-/// layer took the corpse.
-pub(super) fn bury_corpse(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, a: &Animal, cause: Departure) -> bool {
-    bury_corpse_into(fauna, flora, a, cause, None).0
-}
-
-pub(super) fn bury_corpse_into(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, a: &Animal, cause: Departure, eater: Option<u64>) -> (bool, f64) {
-    // The whole animal, whatever is left of it: a corpse with no organic matter left is
-    // still a corpse with mineral in it, and keeping an inert remainder on a dead animal
-    // is how a ledger stops closing.
-    // The stomach's raw food goes with it, as raw matter: no carcass yield of its own.
+/// **REMAINS: the one path a dead body takes** ([`crate::Remains`]), whatever killed it.
+/// The whole animal, whatever is left of it (a corpse with no organic matter left is still a
+/// corpse with mineral in it), stays on this layer as its record, lying at its pose on its
+/// face with the faces that hold it under its footprint (`ground`, [`crate::remains::lie`]: a
+/// body whose ground is gone comes down its column; `None` without the ground at hand: its own
+/// face, read again at the next settle); the stomach's raw food goes with it as raw matter.
+/// An immediate `eater` (a killer, a groomer) takes its first bite off the fresh body first,
+/// as far as its stomach has room. The death is booked. The record holds what the body held at
+/// death, before the bite, so a kill and an ordinary death of the same body lay the same record.
+fn lay_remains(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, a: &Animal, cause: Departure, eater: Option<u64>, ground: Option<(Site, Vec<Site>)>) {
+    let (site, faces) = ground.unwrap_or_else(|| {
+        fauna.remains_ground = None;
+        (a.site, vec![a.site])
+    });
     let fed = a.stomach.total();
-    let mut corpse = corpse_contents(a);
+    let at_death = corpse_contents(a);
+    let mut record = crate::Remains {
+        id: a.id,
+        lineage: a.founder,
+        body: a.body,
+        // It lies on its face: a body that died aloft or on a wall comes down to it.
+        pose: crate::Pose { y_m: fauna.world_geometry.map_or(a.pose.y_m, |(_, v)| crate::encounter::surface_m(site.y, v)), ..a.pose },
+        site,
+        faces,
+        died_tick: fauna.tick,
+        cause,
+        held: at_death,
+        at_death,
+        rot: 0.0,
+    };
     if let Some(i) = eater.and_then(|id| fauna.animals.binary_search_by_key(&id, |a| a.id).ok()) {
         let f = fauna.animals[i].founder.expect("a corpse eater");
         let room = (fauna.config.founder(f).gut.capacity(fauna.animals[i].body) - fauna.animals[i].stomach.organic()).max(0.0);
-        let taken = take_from_pool(&mut corpse, room);
+        let taken = crate::remains::take(&mut record, room);
         if taken.organic > 0.0 {
             // Internal body-to-stomach transfer, not an intake across the flora boundary.
-            fauna.ledger_mut().bites += 1;
-            fauna.ledger_mut().bites_by_food[Food::Carrion.index()] += 1;
-            fauna.animals[i].bite = crate::LastBite(Some(Site { y: a.site.y + 1, ..a.site }));
+            fauna.ledger_mut().book_eaten_remains(taken);
+            fauna.animals[i].bite = crate::LastBite(Some(Site { y: site.y + 1, ..site }));
             if let Some(prey) = a.founder {
                 fauna.ledger_mut().eaten_carrion_by_founder_prey[f.index()][prey.index()] += taken.organic;
             }
@@ -2229,19 +2301,13 @@ pub(super) fn bury_corpse_into(fauna: &mut crate::live::Cx<'_>, flora: &mut Flor
             fauna.ledger_mut().eaten_carrion_by_founder[f.index()] += taken.organic;
         }
     }
-    let laid = fauna.ledger_mut().book_deposit(
-        flora,
-        a.site,
-        DepositKind::Carrion,
-        corpse,
-    );
+    crate::remains::insert(&mut fauna.remains, record);
     let l = fauna.ledger_mut();
     l.stomach_out.organic += fed.organic;
     l.stomach_out.mineral += fed.mineral;
     l.stomach_out.energy += fed.energy;
     fauna.ledger_mut().deaths += 1;
     fauna.ledger_mut().book_departure(a, cause);
-    (laid, corpse.organic)
 }
 
 /// What a blocked climber did with the face in front of it.
@@ -2732,7 +2798,7 @@ pub(super) fn bite_search(
     // ([`body::mouth_meal_worth`]). Its class is the source's own: a pool names it, and a
     // stand's is its species' income rule.
     let diet = phys.eating_diet();
-    let (meal, stock, _) = body::mouth_meal_worth(fv, view, cols, site_y, geometry, diet, &phys.mouth_weigh())?;
+    let (meal, stock, _) = body::mouth_meal_worth(fv, &fauna.see().remains, view, cols, site_y, geometry, diet, &phys.mouth_weigh())?;
     let food = meal.food();
     // LS-BROWSE: how far the stand's reachable foliage is stripped from its own full, and how
     // slowly this mouth picks leaves (both 1 for a lineage without the knobs).
@@ -2800,11 +2866,12 @@ pub(super) fn bite_search(
         body::Meal::Stand { root, place, .. } => fv.stand_in(root, place).map(|s| s.species),
         body::Meal::Mycelium { root } => fv.fungus_at(root).map(|s| s.species),
         body::Meal::Field { species, .. } => Some(species),
-        body::Meal::Pool { .. } => None,
+        body::Meal::Pool { .. } | body::Meal::Remains { .. } => None,
     };
-    // The funnel's eaten stage (SENSES-CORE): a bite of a carcass, by the dead body's lineage.
+    // The funnel's eaten stage (SENSES-CORE): a bite of a carcass, by the dead body's lineage
+    // and its face. REMAINS: a dead body is a carcass; carrion on the ground is none.
     let carcass_of = match meal {
-        body::Meal::Pool { site, food: Food::Carrion } => fv.ground_at(site).and_then(|g| g.carcass).map(|c| (usize::from(c.lineage), site)),
+        body::Meal::Remains { id } => fauna.see().remains.iter().find(|r| r.id == id).and_then(|r| r.lineage.map(|f| (f.index(), r.site))),
         _ => None,
     };
     // The aim's cell (FEED-ROLLOUT round 2): where this bite comes from, read before the
@@ -2815,6 +2882,7 @@ pub(super) fn bite_search(
         body::Meal::Mycelium { root } => Some(Site { y: root.y + 1, ..root }),
         body::Meal::Field { cell, species } => fv.field.bitten_cell(fv.config, cell, species, &layers),
         body::Meal::Pool { site, .. } => Some(Site { y: site.y + 1, ..site }),
+        body::Meal::Remains { id } => fauna.see().remains.iter().find(|r| r.id == id).map(|r| Site { y: r.site.y + 1, ..r.site }),
     };
     // LARVA (decision 4, "b+c"): a bite off a vaulttree host takes its larvae by accident,
     // the eaten fraction of its edible foliage; read before the withdrawal.
@@ -2911,10 +2979,13 @@ pub(super) fn bite_take(
                 unreachable!("a stand's tissue is not a ground pool")
             }
         },
+        // REMAINS: a bite off a dead body, inside this layer.
+        body::Meal::Remains { id } => fauna.remains.iter_mut().find(|r| r.id == id).map(|r| crate::remains::take(r, bite)).filter(|t| t.organic > 0.0),
     };
     let Some(taken) = taken else {
         return false;
     };
+    let from_remains = matches!(meal, body::Meal::Remains { .. });
     if let Some((k, factor)) = guard {
         let biter = fauna.animals[i].id;
         crate::colony::note_bite(fauna, k, factor, biter);
@@ -2926,7 +2997,13 @@ pub(super) fn bite_take(
     }
     fauna.animals[i].bite = crate::LastBite(bitten);
     fauna.ledger_mut().eaten_mycelium_by_founder[founder.index()] += mycelium;
-    let mut taken = fauna.ledger_mut().book_eaten(taken, food);
+    // A bite off a dead body moves matter inside this layer: counted as a bite of its food,
+    // not an intake across the boundary (the kill's first bite's rule).
+    let mut taken = if from_remains {
+        fauna.ledger_mut().book_eaten_remains(taken)
+    } else {
+        fauna.ledger_mut().book_eaten(taken, food)
+    };
     // The larvae ride in the bite as foliage: a transfer inside this layer, not eaten in.
     if let Some((id, edible)) = host_before
         && edible > 0.0
@@ -2957,9 +3034,9 @@ pub(super) fn bite_take(
             let id = fauna.animals[i].id;
             crate::perception::eaten(fauna, id, founder, prey, site);
         }
-        // A pack member eating at its pack's feast (repair 3's measure).
-        if let (body::Meal::Pool { site, .. }, Some(m)) = (meal, fauna.animals[i].pack) {
-            if let Some(p) = fauna.pack_mut(m.pack).filter(|p| p.feast == Some(site)) {
+        // A pack member eating at its pack's feast, that dead body (repair 3's measure).
+        if let (body::Meal::Remains { id: c }, Some(m)) = (meal, fauna.animals[i].pack) {
+            if let Some(p) = fauna.pack_mut(m.pack).filter(|p| p.feast == Some(c)) {
                 p.feast_eaten += taken.organic;
             }
         }

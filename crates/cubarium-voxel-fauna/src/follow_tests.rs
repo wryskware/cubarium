@@ -408,8 +408,7 @@ fn carcass_scene(edit: fn(&mut Nursing), ticks: u32) -> (f64, bool, f64) {
     let m = mother(&mut f, &w, 7.5, LANE_Z);
     let y = young(&mut f, &w, 3.5, LANE_Z, EAST, Some(m), 0.1);
     let site = Site { x: (3.5 / VOXEL_M).floor() as u32, y: 2, z: (LANE_Z / VOXEL_M).floor() as u32 };
-    assert!(flora.deposit(site, cubarium_voxel_flora::Deposit { kind: cubarium_voxel_flora::DepositKind::Carrion, organic: 1.0, mineral: 0.05, energy: 2.0 }));
-    assert!(flora.lay_carcass(site, cubarium_voxel_flora::Carcass { lineage: Founder::Blind.index() as u8, heading_rad: 0.0, organic: 1.0 }));
+    f.lay_remains(site, Founder::Blind, 1.0, 0.0, w.config().voxel_m).expect("a body is laid");
     let before = received(&f);
     let mut contact = false;
     for _ in 0..ticks {

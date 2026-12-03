@@ -239,6 +239,8 @@ pub(super) fn deaths(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, view: &
             }
         }
         depart(fauna, view, flora, dying);
+        // REMAINS: the dead bodies rot and the spent ones end, after this tick's deaths.
+        crate::remains::step(fauna, flora, view);
     });
 }
 
@@ -339,7 +341,7 @@ pub(super) fn depart(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flor
             crate::colony::bury(fauna, flora, a, *cause);
             continue;
         }
-        bury_corpse(fauna, flora, a, *cause);
+        bury_corpse(fauna, flora, a, *cause, view);
     }
     // A host's riders are freed where it fell, whatever their size (parasite §5).
     for (a, _) in &dead {

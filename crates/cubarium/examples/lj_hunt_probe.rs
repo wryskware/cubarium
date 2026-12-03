@@ -204,9 +204,10 @@ fn main() {
             e.feed += f64::from(u8::from(held.feed > 0.0));
             e.moving += f64::from(u8::from(held.forward > 0.05));
             e.striking += f64::from(u8::from(a.strike.is_some()));
-            // The most carrion under a carcass record on its own face or the two ahead.
+            // The most carrion on a dead body (REMAINS) whose footprint covers its own face or
+            // the two ahead.
             let best = {
-                let fv = sim.flora().view();
+                let remains = fauna.view().remains;
                 let v = wv.config.voxel_m;
                 let mut best = 0.0f64;
                 for k in 0..3 {
@@ -217,10 +218,8 @@ fn main() {
                         continue;
                     }
                     let site = cubarium_voxel_flora::Site { x: x.rem_euclid(i64::from(wv.config.width)) as u32, y: a.site.y, z: z as u32 };
-                    if let Some(g) = fv.ground_at(site)
-                        && g.carcass.is_some()
-                    {
-                        best = best.max(g.carrion);
+                    for r in remains.iter().filter(|r| r.faces.contains(&site)) {
+                        best = best.max(r.held.organic);
                     }
                 }
                 best

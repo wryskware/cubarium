@@ -972,6 +972,7 @@ pub(crate) fn drown(
     let mut changed = false;
     let mut emptied = Vec::new();
     let mut dead = Vec::new();
+    let mut drowned = Vec::new();
     let mine = field.members(act);
     let GroundCover { cells, excused, .. } = &mut *field;
     for slot in mine {
@@ -996,12 +997,20 @@ pub(crate) fn drown(
             s.cover -= lost_cover;
             ledger.cover_lost[DeathCause::Drowned.index()][s.species.index()] += lost_cover * faces;
         }
+        if hit {
+            drowned.push(site);
+        }
         if hit && settle_viability(config, cell, ground, ledger, &[DeathCause::Drowned; Species::COUNT], &mut dead) {
             changed = true;
             if cell.stocks.is_empty() {
                 emptied.push(site);
             }
         }
+    }
+    // SIGHT-PUSH: the drowned cells' showing is read again at the prep's end
+    // ([`sync_pending`]), for the readers beside the plant reads, not at the step's finish.
+    for site in drowned {
+        field.show_pending(site);
     }
     field.forget(&dead);
     if changed {
@@ -1618,7 +1627,8 @@ pub(crate) fn sync_shown_with(config: &FloraConfig, field: &mut GroundCover, act
     sync_sites(config, field, sites, threads);
 }
 
-/// [`sync_shown`] of only the cells written since the last sync (an edit between steps).
+/// [`sync_shown`] of only the cells written since the last sync (an edit between steps; a
+/// plant step's prep, for the readers beside its reads).
 pub(crate) fn sync_pending(config: &FloraConfig, field: &mut GroundCover) {
     sync_sites(config, field, Vec::new(), 1);
 }
@@ -2197,6 +2207,9 @@ pub(crate) fn dieback(s: &mut CoverStock, g: &mut Ground, amount: f64, e_v: f64)
     let before = s.organic();
     s.wood -= d;
     let m = pull(&mut s.mineral, before, d);
+    // SIGHT-PUSH: a write to the face's dead wood is marked for a spread step's ground
+    // listing, as `add_litter_cap` marks the litter's.
+    crate::spread::ground_mark(g.site);
     g.dead_wood += d;
     g.dead_wood_mineral += m;
     g.dead_wood_energy += e_v * d;
@@ -2226,6 +2239,11 @@ pub(crate) fn kill_share(config: &FloraConfig, s: &mut CoverStock, g: &mut Groun
     s.reserve -= s.reserve * share;
     s.parcel -= s.parcel * share;
     s.mineral -= m;
+    // SIGHT-PUSH: the dead wood's own write marks the face: a stock with base and nothing
+    // else (a wood-only transfer) makes no litter write, whose mark the face would wait on.
+    if w > 0.0 {
+        crate::spread::ground_mark(g.site);
+    }
     g.dead_wood += w;
     g.dead_wood_mineral += wm;
     g.dead_wood_energy += e_v * w;

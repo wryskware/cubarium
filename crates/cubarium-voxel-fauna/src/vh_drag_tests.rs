@@ -5,10 +5,10 @@
 use super::{body, config, put, C, FLOOR, V};
 use crate::controller::Actions;
 use crate::pack::tactics::{drag_carcasses, judge_kill};
-use crate::{Fauna, Hound, StartingStores};
+use crate::{Fauna, Hound, Remains, StartingStores};
 use cubarium_voxel::weather::{DayClock, DayMode};
 use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, Material, World};
-use cubarium_voxel_flora::{Carcass, Deposit, DepositKind, Flora, FloraConfig, Site};
+use cubarium_voxel_flora::{Flora, FloraConfig, Site};
 use std::f64::consts::FRAC_PI_2;
 
 const WIDTH: u32 = 120;
@@ -92,15 +92,22 @@ fn scene(n: usize, drag_home_m: f64, ratio: f64, speed: f64) -> Scene {
         a.emergency = false;
     }
     fauna.tick = 1000;
-    Scene { world, flora: Flora::new(FloraConfig::default()), fauna, pack, hounds, den }
+    // REMAINS: no rot, so a drag's matter is the body's alone (a body rots as it lies on the
+    // animal layer's step; these scenes test the drag).
+    let flora = Flora::new(FloraConfig { carrion_decomposition: 0.0, ..FloraConfig::default() });
+    Scene { world, flora, fauna, pack, hounds, den }
 }
 
 impl Scene {
-    /// A carcass of `organic` carrion (mineral and energy in proportion) on `s`, its record
-    /// saying the body died with `died`.
-    fn carcass(&mut self, s: Site, organic: f64, died: f64) {
-        assert!(self.flora.deposit(s, Deposit { kind: DepositKind::Carrion, organic, mineral: 0.1 * organic, energy: 2.0 * organic }));
-        assert!(self.flora.lay_carcass(s, Carcass { lineage: crate::Founder::Browser.index() as u8, heading_rad: 0.3, organic: died }));
+    /// REMAINS: a dead frondgrazer on `s` that died holding `died` organic units and holds
+    /// `organic` now (the rest eaten): its remains id.
+    fn carcass(&mut self, s: Site, organic: f64, died: f64) -> u64 {
+        let c = self.fauna.lay_remains(s, crate::Founder::Browser, died, 0.3, V).expect("a body is laid");
+        self.fauna.lane(|cx| {
+            let r = crate::remains::find_mut(&mut cx.remains, c).expect("the record");
+            crate::remains::take(r, died - organic);
+        });
+        c
     }
 
     /// Hound `id` on `s`, facing the den (−x).
@@ -109,10 +116,10 @@ impl Scene {
         self.fauna.body_mut(id).pose.heading_rad = -FRAC_PI_2;
     }
 
-    fn hold(&mut self, id: u64, s: Site) {
+    fn hold(&mut self, id: u64, c: u64) {
         let tick = self.fauna.tick;
         self.fauna.side_mut(|t| {
-            t.hounds.insert(id, Hound { drag: Some(s), drag_since: tick, carcass: Some(s), ..Hound::default() });
+            t.hounds.insert(id, Hound { drag: Some(c), drag_since: tick, carcass: Some(c), ..Hound::default() });
         });
     }
 
@@ -120,14 +127,15 @@ impl Scene {
         self.fauna.side().hounds.get(&id).copied().unwrap_or_default()
     }
 
-    /// Every site holding a carcass record, with its pool.
-    fn carcasses(&self) -> Vec<(Site, f64, f64, f64, Carcass)> {
-        self.flora.view().ground.iter().filter_map(|g| g.carcass.map(|c| (g.site, g.carrion, g.carrion_mineral, g.carrion_energy, c))).collect()
+    /// Every dead body lying, with the face it lies on and what it holds.
+    fn carcasses(&self) -> Vec<(Site, f64, f64, f64, Remains)> {
+        self.fauna.view().remains.iter().map(|r| (r.site, r.held.organic, r.held.mineral, r.held.energy, r.clone())).collect()
     }
 
-    /// The carrion on every site: organic, mineral, energy.
+    /// The carrion in the scene, the dead bodies' and the ground's: organic, mineral, energy.
     fn carrion(&self) -> (f64, f64, f64) {
-        self.flora.view().ground.iter().fold((0.0, 0.0, 0.0), |t, g| (t.0 + g.carrion, t.1 + g.carrion_mineral, t.2 + g.carrion_energy))
+        let ground = self.flora.view().ground.iter().fold((0.0, 0.0, 0.0), |t, g| (t.0 + g.carrion, t.1 + g.carrion_mineral, t.2 + g.carrion_energy));
+        self.fauna.view().remains.iter().fold(ground, |t, r| (t.0 + r.held.organic, t.1 + r.held.mineral, t.2 + r.held.energy))
     }
 
     fn steer(&mut self, id: u64) -> Actions {
@@ -138,19 +146,18 @@ impl Scene {
         })
     }
 
-    fn judge(&mut self, killer: u64, s: Site) {
-        let (view, fv, pack, den) = (self.world.view(), self.flora.view(), self.pack, self.den);
+    fn judge(&mut self, killer: u64, c: u64) {
+        let (view, pack, den) = (self.world.view(), self.pack, self.den);
         let pk = self.fauna.config.founder(C).pack.unwrap();
         self.fauna.lane(|cx| {
             let i = cx.animals.index_of(killer).unwrap();
-            judge_kill(cx, i, &view, &fv, &pk, pack, crate::pack::centre(den, V), s, true);
+            judge_kill(cx, i, &view, &pk, pack, crate::pack::centre(den, V), c, true);
         });
     }
 
     fn carry(&mut self) {
         let view = self.world.view();
-        let flora = &mut self.flora;
-        self.fauna.lane(|cx| drag_carcasses(cx, &view, flora));
+        self.fauna.lane(|cx| drag_carcasses(cx, &view));
     }
 }
 
@@ -162,9 +169,9 @@ fn a_grazer_sized_kill_twenty_metres_out_is_dragged_home_with_its_matter() {
     let h = s.hounds[0];
     let kill = at(DEN_X + 40);
     assert!((apart(kill, s.den, &s.world) - 20.0).abs() < 1e-9, "fixture: the kill is 20 m out");
-    s.carcass(kill, 300.0, 300.0);
+    let c = s.carcass(kill, 300.0, 300.0);
     s.stand(h, kill);
-    s.hold(h, kill);
+    s.hold(h, c);
     let before = s.carrion();
     let mut home = false;
     for _ in 0..300 {
@@ -195,13 +202,13 @@ fn a_kill_too_big_for_the_hound_stays_where_it_fell() {
     let h = s.hounds[0];
     let kill = at(DEN_X + 40);
     let organic = 1.5 * HOUND_BODY * 2.5;
-    s.carcass(kill, organic, organic);
+    let c = s.carcass(kill, organic, organic);
     s.stand(h, kill);
-    s.judge(h, kill);
+    s.judge(h, c);
     assert!(s.mem(h).drag.is_none(), "no hound takes it in hand");
     assert_eq!((s.fauna.ledger.hound_kills_left, s.fauna.ledger.hound_kills_drag), (1, 0));
     assert!((s.fauna.ledger.hound_kills_left_organic - organic).abs() < 1e-9);
-    s.hold(h, kill);
+    s.hold(h, c);
     for _ in 0..40 {
         s.fauna.step_with(&s.world, &mut s.flora, 1);
     }
@@ -218,12 +225,12 @@ fn a_kill_already_inside_the_radius_does_not_move() {
     let h = s.hounds[0];
     let kill = at(DEN_X + 10);
     assert!(apart(kill, s.den, &s.world) < 10.0);
-    s.carcass(kill, 300.0, 300.0);
+    let c = s.carcass(kill, 300.0, 300.0);
     s.stand(h, kill);
-    s.judge(h, kill);
+    s.judge(h, c);
     assert!(s.mem(h).drag.is_none());
     assert_eq!((s.fauna.ledger.hound_kills_home, s.fauna.ledger.hound_kills_drag), (1, 0));
-    s.hold(h, kill);
+    s.hold(h, c);
     for _ in 0..40 {
         s.fauna.step_with(&s.world, &mut s.flora, 1);
     }
@@ -238,24 +245,24 @@ fn the_killer_drags_else_the_first_able_packmate_at_the_kill() {
     let mut s = scene(3, 10.0, 1.5, 0.5);
     let (a, b, c) = (s.hounds[0], s.hounds[1], s.hounds[2]);
     let kill = at(DEN_X + 40);
-    s.carcass(kill, 300.0, 300.0);
+    let k = s.carcass(kill, 300.0, 300.0);
     for &id in &[a, b, c] {
         s.stand(id, at(DEN_X + 41));
     }
-    s.judge(c, kill);
-    assert_eq!(s.mem(c).drag, Some(kill), "the killer");
+    s.judge(c, k);
+    assert_eq!(s.mem(c).drag, Some(k), "the killer");
     assert!(s.mem(a).drag.is_none() && s.mem(b).drag.is_none());
     let mut s = scene(3, 10.0, 1.5, 0.5);
     let (a, b, c) = (s.hounds[0], s.hounds[1], s.hounds[2]);
-    s.carcass(kill, 300.0, 300.0);
+    let k = s.carcass(kill, 300.0, 300.0);
     for &id in &[a, b, c] {
         s.stand(id, at(DEN_X + 41));
     }
     // The killer too small to move it; the lowest id too, so the next one there.
     s.fauna.body_mut(c).body = 100.0;
     s.fauna.body_mut(a).body = 100.0;
-    s.judge(c, kill);
-    assert_eq!(s.mem(b).drag, Some(kill), "the first able packmate there");
+    s.judge(c, k);
+    assert_eq!(s.mem(b).drag, Some(k), "the first able packmate there");
     assert!(s.mem(a).drag.is_none() && s.mem(c).drag.is_none());
 }
 
@@ -266,11 +273,11 @@ fn two_hounds_at_one_carcass_move_it_once_a_tick() {
     let mut s = scene(2, 10.0, 1.5, 0.5);
     let (a, b) = (s.hounds[0], s.hounds[1]);
     let kill = at(DEN_X + 40);
-    s.carcass(kill, 300.0, 300.0);
+    let k = s.carcass(kill, 300.0, 300.0);
     s.stand(a, at(DEN_X + 39));
     s.stand(b, at(DEN_X + 38));
     for &id in &[a, b] {
-        s.hold(id, kill);
+        s.hold(id, k);
         s.fauna.side_mut(|t| t.hounds.get_mut(&id).unwrap().dragging = true);
     }
     let before = s.carrion();
@@ -278,17 +285,17 @@ fn two_hounds_at_one_carcass_move_it_once_a_tick() {
     let lying = s.carcasses();
     assert_eq!(lying.len(), 1, "{lying:?}");
     assert_eq!(lying[0].0, at(DEN_X + 39), "carried once, by the lower id");
-    assert_eq!(s.mem(a).drag, Some(at(DEN_X + 39)));
+    assert_eq!(s.mem(a).drag, Some(k));
     assert!(s.mem(b).drag.is_none(), "the other let go");
     assert_eq!(s.carrion(), before);
     // Stepped together from the start, they never hold it both after a move.
     let mut s = scene(2, 10.0, 1.5, 0.5);
     let (a, b) = (s.hounds[0], s.hounds[1]);
-    s.carcass(kill, 300.0, 300.0);
+    let k = s.carcass(kill, 300.0, 300.0);
     s.stand(a, kill);
     s.stand(b, kill);
-    s.hold(a, kill);
-    s.hold(b, kill);
+    s.hold(a, k);
+    s.hold(b, k);
     let mut moved = false;
     for _ in 0..80 {
         let was = s.carcasses()[0].0;
@@ -314,9 +321,9 @@ fn the_dragging_hound_walks_at_the_drag_speed() {
     let mut s = scene(1, 10.0, 1.5, speed);
     let h = s.hounds[0];
     let kill = at(DEN_X + 40);
-    s.carcass(kill, 300.0, 300.0);
+    let c = s.carcass(kill, 300.0, 300.0);
     s.stand(h, kill);
-    s.hold(h, kill);
+    s.hold(h, c);
     let act = s.steer(h);
     assert!((act.forward - speed).abs() < 1e-9, "{act:?}");
     assert_eq!(act.feed, 0.0);
@@ -334,28 +341,67 @@ fn the_dragging_hound_walks_at_the_drag_speed() {
     assert!(walked > 0.5 * speed * cruise * t, "it walked home: {walked} m in {t} s");
 }
 
-/// The carcass record (lineage, heading, the organic it died with) and whether it is remains
-/// survive a move.
+/// REMAINS: **a drag moves everything** (a pose change). The record keeps who it was (id,
+/// lineage, size, time and cause of death), what it holds and held at death, its rot and so
+/// whether it draws collapsed; it comes to lie at the dragger's point on its face, heading
+/// kept, and the faces under its footprint are read again there. Its decomposition then sheds
+/// under the new footprint and nothing under the old one.
 #[test]
-fn the_record_and_its_remains_state_survive_the_move() {
+fn a_drag_moves_the_whole_record_and_where_it_rots() {
     for (carrion, died) in [(300.0, 300.0), (60.0, 400.0)] {
         let mut s = scene(1, 10.0, 1.5, 0.5);
         let h = s.hounds[0];
         let kill = at(DEN_X + 40);
-        s.carcass(kill, carrion, died);
-        let (_, _, _, _, record) = s.carcasses()[0];
-        let fc = FloraConfig::default();
-        let remains = record.remains(carrion, &fc);
+        let c = s.carcass(kill, carrion, died);
+        let (_, _, _, _, record) = s.carcasses()[0].clone();
+        let rc = s.fauna.config.remains;
         s.stand(h, at(DEN_X + 39));
-        s.hold(h, kill);
+        s.hold(h, c);
         s.fauna.side_mut(|t| t.hounds.get_mut(&h).unwrap().dragging = true);
         s.carry();
         let lying = s.carcasses();
         assert_eq!(lying.len(), 1);
-        let (site, c, _, _, moved) = lying[0];
-        assert_eq!(site, at(DEN_X + 39));
-        assert_eq!(moved, record, "the record moved whole");
-        assert_eq!(moved.remains(c, &fc), remains, "remains state kept ({carrion} of {died})");
+        let moved = lying[0].4.clone();
+        let hound = body(&s.fauna, h);
+        assert_eq!(moved.site, at(DEN_X + 39), "on the dragger's face");
+        assert_eq!((moved.pose.x, moved.pose.z), (hound.pose.x, hound.pose.z), "at the dragger's point");
+        assert_eq!(moved.pose.y_m, crate::surface_m(moved.site.y, V), "lying on that face");
+        assert_eq!(moved.pose.heading_rad, record.pose.heading_rad, "heading kept");
+        let want = crate::step::body_faces(&s.world.view(), &s.fauna.config, moved.lineage, moved.body, moved.pose, moved.site);
+        assert_eq!(moved.faces, want, "its footprint read where it lies now");
+        assert!(moved.faces.contains(&at(DEN_X + 39)) && !moved.faces.contains(&at(DEN_X + 41)), "the faces follow the body");
+        let same = Remains { pose: moved.pose, site: moved.site, faces: moved.faces.clone(), ..record.clone() };
+        assert_eq!(moved, same, "everything else moved whole ({carrion} of {died})");
+        assert_eq!(moved.collapsed(&rc), record.collapsed(&rc), "it draws as it did ({carrion} of {died})");
+    }
+    // Where it rots: dragged two faces west, its mineral sheds under the new footprint only.
+    let mut s = scene(1, 10.0, 1.5, 0.5);
+    s.flora = Flora::new(FloraConfig::default());
+    let h = s.hounds[0];
+    let kill = at(DEN_X + 40);
+    let c = s.carcass(kill, 300.0, 300.0);
+    let old = s.carcasses()[0].4.faces.clone();
+    s.stand(h, at(DEN_X + 37));
+    s.fauna.body_mut(h).pose.x = (f64::from(DEN_X + 37) + 0.5) * V;
+    let reach = s.fauna.config.founder(C).body_at(HOUND_BODY).length_m + V;
+    assert!(3.0 * V <= reach, "fixture: the body is in its jaws");
+    s.hold(h, c);
+    s.fauna.side_mut(|t| t.hounds.get_mut(&h).unwrap().dragging = true);
+    s.carry();
+    let new = s.carcasses()[0].4.faces.clone();
+    let gone: Vec<Site> = old.iter().copied().filter(|f| !new.contains(f)).collect();
+    assert!(!gone.is_empty(), "fixture: it left some of its old faces");
+    let mineral = |s: &Scene, f: Site| s.flora.view().ground_at(f).map_or(0.0, |g| g.mineral);
+    let before: Vec<f64> = new.iter().chain(&gone).map(|&f| mineral(&s, f)).collect();
+    let flora = &mut s.flora;
+    s.fauna.lane(|cx| crate::remains::decay(cx, flora, 2.0));
+    let after: Vec<f64> = new.iter().chain(&gone).map(|&f| mineral(&s, f)).collect();
+    for (k, f) in new.iter().enumerate() {
+        assert!(after[k] > before[k], "its mineral sheds under it now, {f:?}: {} -> {}", before[k], after[k]);
+    }
+    for (k, f) in gone.iter().enumerate() {
+        let k = new.len() + k;
+        assert_eq!(after[k], before[k], "nothing sheds where it lay, {f:?}");
     }
 }
 
@@ -366,10 +412,10 @@ fn a_drag_steps_the_same_on_one_thread_and_four() {
         let mut s = scene(2, 18.0, 1.5, 0.5);
         let (a, b) = (s.hounds[0], s.hounds[1]);
         let kill = at(DEN_X + 40);
-        s.carcass(kill, 300.0, 300.0);
+        let c = s.carcass(kill, 300.0, 300.0);
         s.stand(a, kill);
         s.stand(b, at(DEN_X + 41));
-        s.hold(a, kill);
+        s.hold(a, c);
         s
     };
     let (mut s1, mut s4) = (make(), make());

@@ -187,13 +187,14 @@ fn a_hungry_colonist_with_no_food_takes_a_hunt() {
 }
 
 /// **The trap fix, a butcher**: hungry with no food stored, it takes the open butcher order on a
-/// carcass's carrion.
+/// dead body (REMAINS: its record).
 #[test]
 fn a_hungry_colonist_with_no_food_takes_a_butcher_order() {
     let (mut sim, me) = no_food(0.0);
     let site = Site { x: 12, y: TOP, z: 6 };
-    assert!(sim.flora_mut().deposit_recycled(site, Deposit { kind: DepositKind::Carrion, organic: 50.0, mineral: 0.5, energy: 100.0 }));
-    let d = colony::offer(sim.fauna_mut(), DesignationKind::Butcher { site }, None, true).unwrap();
+    let v = sim.world().config().voxel_m;
+    let remains = sim.fauna_mut().lay_remains(site, Founder::Browser, 50.0, 0.0, v).expect("a body is laid");
+    let d = colony::offer(sim.fauna_mut(), DesignationKind::Butcher { remains, site }, None, true).unwrap();
     assert!(taken_within(&mut sim, me, d, 20), "the butcher order is taken: job {:?}", job(&sim, me));
     assert_eq!(job(&sim, me).kind, JobKind::Butcher);
 }

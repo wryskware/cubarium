@@ -12,7 +12,7 @@
 use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, Material, World};
 use cubarium_voxel_colony::{self as colony, place_store, state, BioFood, DesignationKind, Dest, Job, JobKind, LotKey, Phase, Status, Stock};
 use cubarium_voxel_fauna::{BodySpec, Fauna, FaunaConfig, Food, Founder, Placed};
-use cubarium_voxel_flora::{Flora, FloraConfig, Site, Taken};
+use cubarium_voxel_flora::{Flora, FloraConfig, Taken};
 use cubarium_voxel_sim::edit::At;
 use cubarium_voxel_sim::{Sim, SimConfig};
 
@@ -50,28 +50,29 @@ fn ground(x: u32, z: u32) -> [f64; 3] {
     [(f64::from(x) + 0.5) * V, f64::from(SUPPORT_Y + 1) * V, (f64::from(z) + 0.5) * V]
 }
 
-/// A grown frondgrazer killed at column `(x, 6)`: its carcass's site.
-fn carcass(sim: &mut Sim, x: u32) -> Site {
+/// A grown frondgrazer killed at column `(x, 6)`: its dead body's id (REMAINS: its record, by
+/// the dead animal's id).
+fn carcass(sim: &mut Sim, x: u32) -> u64 {
     let id = match sim.edit(|e| e.place_animal(Founder::Browser, At::Face { x, y: SUPPORT_Y, z: 6 }, BodySpec { fullness: Some(1.0), ..BodySpec::default() })) {
         Ok(Placed::Body { id, .. }) => id,
         other => panic!("a grazer: {other:?}"),
     };
-    let site = sim.fauna().view().animals.iter().find(|a| a.id == id).unwrap().site;
     sim.edit(|e| cubarium_voxel_fauna::apply_hit(e.fauna, e.flora, id, 1.0, Founder::Colonist));
-    assert!(pool(sim, site) > 0.0, "fixture: the carcass pools carrion");
-    site
+    assert!(pool(sim, id) > 0.0, "fixture: the dead body holds its matter");
+    id
 }
 
-fn pool(sim: &Sim, site: Site) -> f64 {
-    sim.flora().view().ground_at(site).map_or(0.0, |g| g.carrion)
+/// The organic matter dead body `id` still holds.
+fn pool(sim: &Sim, id: u64) -> f64 {
+    sim.fauna().view().remains.iter().find(|r| r.id == id).map_or(0.0, |r| r.held.organic)
 }
 
 fn lot(sim: &Sim, store: u64, food: BioFood) -> f64 {
     state(sim.fauna()).stores.get(store).and_then(|s| s.lot(LotKey::Bio(food))).map_or(0.0, |h| h.stock.qty())
 }
 
-fn butchers_at(sim: &Sim, site: Site) -> Vec<Status> {
-    state(sim.fauna()).designations.list.iter().filter(|d| d.kind == DesignationKind::Butcher { site }).map(|d| d.status).collect()
+fn butchers_at(sim: &Sim, id: u64) -> Vec<Status> {
+    state(sim.fauna()).designations.list.iter().filter(|d| matches!(d.kind, DesignationKind::Butcher { remains, .. } if remains == id)).map(|d| d.status).collect()
 }
 
 /// **A carcass pool near a store is butchered without the player; one beyond the radius is
@@ -220,4 +221,64 @@ fn a_butchers_cut_is_a_share_of_the_cutters_body() {
     let cut = cut.expect("the colonist cut meat");
     assert!((cut - load).abs() <= 1e-9 * load, "the cut is {fraction} of the body {body}: {cut} vs {load}");
     assert!((pool0 - pool(&sim, site) - cut).abs() <= 1e-9 * pool0, "the pool lost the cut");
+}
+
+/// **REMAINS: a dead body is butchered whatever it died of.** The same grown frondgrazer, once
+/// killed by a colonist's blow and once dead of old age (its lifespan run out), lies as its
+/// remains record; a colonist designated to butcher it cuts one carried load off the record:
+/// the body lost exactly the cut, the colony booked it `from_fauna` and the animals
+/// `butchered_out`, to the bit, and every ledger closes each tick. The kill and the old age leave
+/// the colony the same cut. Rejects a butcher that only finds kills (the old carcass tag), a cut
+/// off the ground instead of the body, and a transfer one side books and the other does not.
+#[test]
+fn a_dead_body_is_butchered_after_a_kill_and_after_old_age() {
+    let run = |aged: bool| -> f64 {
+        let fraction = 0.1;
+        let mut config = FaunaConfig::default();
+        config.settlement.wood_meat.scavenge_radius_m = 0.0;
+        config.settlement.gather.carry_body_fraction = fraction;
+        let mut sim = sim_with(config);
+        let id = match sim.edit(|e| e.place_animal(Founder::Browser, At::Face { x: 10, y: SUPPORT_Y, z: 6 }, BodySpec { fullness: Some(1.0), ..BodySpec::default() })) {
+            Ok(Placed::Body { id, .. }) => id,
+            other => panic!("a grazer: {other:?}"),
+        };
+        if aged {
+            sim.fauna_mut().body_mut(id).lifespan_ticks = 1;
+            sim.step();
+        } else {
+            sim.edit(|e| cubarium_voxel_fauna::apply_hit(e.fauna, e.flora, id, 1.0, Founder::Colonist));
+        }
+        let r = sim.fauna().view().remains.iter().find(|r| r.id == id).cloned().expect("its remains");
+        let want = if aged { cubarium_voxel_fauna::Departure::Aged } else { cubarium_voxel_fauna::Departure::Killed { by: Founder::Colonist } };
+        assert_eq!(r.cause, want, "fixture: the cause");
+        let pool0 = pool(&sim, id);
+        let colonist = sim.spawn_colonist(At::Face { x: 6, y: SUPPORT_Y, z: 8 }, 0.0).expect("a colonist");
+        let body = sim.fauna().view().animal(colonist).expect("the colonist").body;
+        let load = fraction * body;
+        assert!(load > 0.0 && load < pool0, "fixture: a cut ({load}) is less than the body ({pool0})");
+        sim.fauna_mut().config_mut().settlement.wood_meat.meat_s_per_org = 1.0 / load;
+        place_store(sim.fauna_mut(), ground(6, 6), V, 1e6).expect("a store");
+        colony::jobs::butcher::designate(sim.fauna_mut(), id).expect("a butcher designation");
+        let mut cut = None;
+        for t in 0..1200 {
+            sim.step();
+            let res = cubarium_voxel_sim::staged::Residuals::of(sim.world(), sim.flora(), sim.fauna());
+            assert!(res.out_of(1e-9).is_none(), "aged={aged}, tick {t}: {:?}", res.out_of(1e-9));
+            let held = colony::colonist(sim.fauna(), colonist).and_then(|(_, _, carry, _)| carry.load.as_ref().map(|h| h.stock.qty()));
+            if let Some(q) = held.filter(|q| *q > 0.0) {
+                cut = Some(q);
+                break;
+            }
+        }
+        let cut = cut.unwrap_or_else(|| panic!("aged={aged}: the colonist cut meat"));
+        assert!((cut - load).abs() <= 1e-9 * load, "aged={aged}: one load: {cut} vs {load}");
+        assert!((pool0 - pool(&sim, id) - cut).abs() <= 1e-9 * pool0, "aged={aged}: the body lost the cut");
+        let (from_fauna, butchered) = (colony::ledger(sim.fauna()).from_fauna, sim.fauna().view().ledger.butchered_out);
+        assert_eq!(from_fauna, butchered, "aged={aged}: both sides book the cut");
+        assert!((from_fauna.organic - cut).abs() <= 1e-12 * cut, "aged={aged}: the colony booked the cut");
+        assert_eq!(colony::ledger(sim.fauna()).from_flora.organic, 0.0, "aged={aged}: nothing off the plants");
+        cut
+    };
+    let (killed, aged) = (run(false), run(true));
+    assert_eq!(killed, aged, "a kill and an old age leave the colony the same cut");
 }

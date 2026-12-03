@@ -891,6 +891,10 @@ ambient piece stays a mode.
     sheds to the ground under the footprint. Look, for now: "carcases can just be like desaturated
     versions of the existing models or something like that which get more greyed and washed out as they
     decay? maybe shrink too although itd be better to have actual models for decayed corpses".
+- **Dead bodies are drawn as the animal's own model** (Wrysk, 2026-12-03, on being shown that a carcass
+  was a flat slab swapped for a white cube once mostly gone, and offered "draw the dead animal as its own
+  model lying on its side, apply this fade to it, and drop the white cube so the fade runs to the end"):
+  "yah do your suggestion".
 - **Colonist party mode** (2026-10-26, "for much later"): "one of them can DJ and they have a party with a
   bunch of cool LED lights (we do the lighting to animate it too) and music and dancing, and like even the
   animals can get involved if theyre on friendly terms with the colonists. like loftstriders wander over and

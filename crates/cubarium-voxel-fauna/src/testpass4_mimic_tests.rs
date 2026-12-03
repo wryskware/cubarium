@@ -15,7 +15,7 @@ use crate::light::{self, BeaconKind};
 use crate::{Actions, Activity, Command, Diet, Fauna, FaunaConfig, Food, Founder, HuntMode, Hunter, MobilityMode, Pose, StartingStores};
 use cubarium_voxel::World;
 use cubarium_voxel::weather::DayClock;
-use cubarium_voxel_flora::{Command as FloraCommand, Deposit, DepositKind, FaceLayer, Flora, FloraConfig, Site, Species};
+use cubarium_voxel_flora::{Command as FloraCommand, FaceLayer, Flora, FloraConfig, Site, Species};
 
 const SP: Founder = Founder::Seedporter;
 const BW: Founder = Founder::Bellwing;
@@ -208,8 +208,7 @@ fn with_catching_off_a_seedporter_does_not_eat_carrion_at_its_mouth() {
         let g = fauna.config.founder(SP).body_at(a.body);
         for (x, z) in crate::body::mouth_columns(&world.view(), &a.pose, &g) {
             let site = Site { x: x.rem_euclid(i64::from(world.view().config.width)) as u32, y: a.site.y, z };
-            assert!(flora.deposit(site, Deposit { kind: DepositKind::Carrion, organic: 0.1, mineral: 0.001, energy: 0.2 }));
-            assert!(flora.lay_carcass(site, cubarium_voxel_flora::Carcass { lineage: BW.index() as u8, heading_rad: EAST, organic: 0.1 }));
+            fauna.lay_remains(site, BW, 0.1, EAST, world.config().voxel_m).expect("a body is laid");
         }
         crate::testpass3_support::ledgers(&fauna, &flora);
         for _ in 0..40 {

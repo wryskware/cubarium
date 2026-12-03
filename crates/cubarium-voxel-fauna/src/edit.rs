@@ -1095,7 +1095,6 @@ fn new_pack(id: u64, lineage: Founder, den: Site, breeder: u64) -> PackRecord {
         chase_progress_tick: 0,
         chase_best_m: f64::INFINITY,
         chase_work: 0.0,
-        target_site: None,
         feast: None,
         feast_eaten: 0.0,
         abandoned: None,

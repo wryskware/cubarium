@@ -245,23 +245,23 @@ fn productivity_scale_scales_npp_vine_and_film_without_touching_lai_or_transpira
     );
 }
 
-/// Pre-kg flora snapshots (schema 46) are refused cleanly with zero dual-version loader code.
+/// Pre-kg flora snapshots (schema 47 and earlier) are refused cleanly with zero dual-version loader code.
 #[test]
 fn schema_46_save_is_refused_cleanly() {
     let flora = Flora::new(FloraConfig::default());
     let mut raw = cubarium_voxel::savefile::decompress(&snapshot::encode(&flora))
         .expect("decompress")
         .into_owned();
-    // Named-codec MessagePack envelope starts with `"schema": 47` (fixstr + fixint); patch 47 -> 46.
+    // Named-codec MessagePack envelope starts with `"schema": 48` (fixstr + fixint); patch 48 -> 47.
     let needle = [0xa6, b's', b'c', b'h', b'e', b'm', b'a', snapshot::SCHEMA as u8];
     let pos = raw
         .windows(needle.len())
         .position(|w| w == needle)
         .expect("named schema header present");
-    raw[pos + needle.len() - 1] = 46;
-    let err = format!("{:#}", snapshot::decode(&raw).expect_err("schema 46 must fail"));
+    raw[pos + needle.len() - 1] = 47;
+    let err = format!("{:#}", snapshot::decode(&raw).expect_err("schema 47 must fail"));
     assert!(
-        err.contains("46") && err.contains("47"),
-        "expected clean schema mismatch naming 46 and 47, got: {err}"
+        err.contains("47") && err.contains("48"),
+        "expected clean schema mismatch naming 47 and 48, got: {err}"
     );
 }

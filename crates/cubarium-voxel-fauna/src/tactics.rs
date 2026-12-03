@@ -497,8 +497,11 @@ pub struct Hound {
     /// The tick it last gave a hunt up (0: never), and the point it walks off from.
     pub gave_up_tick: u64,
     pub gave_up_at: [f64; 2],
-    /// A carcass it knows of: its kill, or one it fed at.
-    pub carcass: Option<Site>,
+    /// A carcass it knows of, its kill or one it fed at: the dead body's remains id
+    /// ([`crate::Remains::id`]; REMAINS). Saved under a new name: an older save's carcass face
+    /// is a field removed, ignored.
+    #[serde(default, rename = "carcass_id")]
+    pub carcass: Option<u64>,
     /// Where the last regroup howl it heard came from, and when (`tick` 0: none).
     pub howl: [f64; 2],
     pub howl_tick: u64,
@@ -513,20 +516,21 @@ pub struct Hound {
     pub held_since: u64,
     pub held_on: Option<u64>,
     /// **The carrion trail** (SCENT-CARRION, [`carrion_trail`]): the tick its current trail
-    /// began and the tick of its last sample on it (`[0, 0]`: none). Not saved (no layout
-    /// change): a load starts any trail afresh.
-    #[serde(skip)]
-    pub trail: [u64; 2],
-    /// **VH-DRAG** ([`drag_home`]): the kill it drags home, at the site it lies on now, and
-    /// the tick that kill was made. Saved by name (`#[serde(default)]`): a load continues
-    /// the drag.
+    /// began and the tick of its last sample on it (`[0, 0]`: none). Saved by name: its
+    /// give-up clock runs on through a load as in the running world (LOAD-EQUAL).
     #[serde(default)]
-    pub drag: Option<Site>,
+    pub trail: [u64; 2],
+    /// **VH-DRAG** ([`drag_home`]): the kill it drags home, by remains id (REMAINS), and the
+    /// tick that kill was made. Saved by name (`#[serde(default)]`): a load continues the
+    /// drag. Saved under a new name (REMAINS): an older save's drag face is ignored.
+    #[serde(default, rename = "drag_id")]
+    pub drag: Option<u64>,
     #[serde(default)]
     pub drag_since: u64,
     /// Its last decision was a drag step, so its walk carries the carcass ([`drag_carcasses`]).
-    /// Not saved: a load waits for its next decision.
-    #[serde(skip)]
+    /// Saved by name: a decision holds until the next one, so a load between two carries the
+    /// body on the next step as the running world does (LOAD-EQUAL).
+    #[serde(default)]
     pub dragging: bool,
     /// **VH-MEND, the starving clock** ([`Tactics::desperate_s`]): the tick its emergency
     /// latch started running (0: clock reset). A meal that builds reserve resets it before
@@ -1401,7 +1405,7 @@ fn keep_clear_but(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, view: &V
 }
 
 /// **A carcass under a kicker, weighed** (VH-FEED-KICK follow-up 2): what hound `i` makes of
-/// carcass `s` (carrion `carrion` there) with kickers it keeps clear of ([`kickers_kept`])
+/// carcass `s` (the dead body holding `carrion`) with kickers it keeps clear of ([`kickers_kept`])
 /// standing within `clear_lengths` of their lengths of it.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Weighed {
@@ -1458,13 +1462,36 @@ pub(crate) fn weigh_carcass(fauna: &(impl crate::live::AsSee + ?Sized), i: usize
     Some(Weighed { over: over.iter().map(|t| t.id).collect(), kicker, value, dare })
 }
 
-/// Hound `i` holds off carcass `s`: it weighs it ([`weigh_carcass`]) and does not dare. The
-/// kicker it waits on.
-fn holds_off(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, tac: &Tactics, fv: &FloraView<'_>, s: Site, v: f64, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> Option<Track> {
+/// Hound `i` holds off dead body `c`: it weighs it ([`weigh_carcass`], at the face it lies on,
+/// by what it still holds) and does not dare. The kicker it waits on.
+fn holds_off(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, tac: &Tactics, c: u64, v: f64, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> Option<Track> {
     let ring = ring.into();
     let fauna = &fauna.see();
-    let carrion = fv.ground_at(s).map_or(0.0, |g| g.carrion);
+    let (s, carrion) = lying(fauna, c)?;
     weigh_carcass(fauna, i, tac, s, carrion, v, ring).filter(|w| !w.dare).map(|w| w.kicker)
+}
+
+/// **REMAINS: dead body `c` as a hound reads it**: the face it lies on and the organic matter
+/// it still holds, while it holds any (`None`: eaten, rotted away, or never there).
+fn lying(fauna: &(impl crate::live::AsSee + ?Sized), c: u64) -> Option<(Site, f64)> {
+    let see = fauna.see();
+    crate::remains::find(&see.remains, c).filter(|r| r.edible()).map(|r| (r.site, r.held.organic))
+}
+
+/// The face dead body `c` lies on, while it holds organic matter ([`lying`]).
+fn lies_at(fauna: &(impl crate::live::AsSee + ?Sized), c: u64) -> Option<Site> {
+    lying(fauna, c).map(|(s, _)| s)
+}
+
+/// Whether body `b`'s mouth (standing as it is) reaches dead body `c` ([`crate::body::mouth_reaches`],
+/// read from the frozen body as the bite is).
+fn mouth_on(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>, b: &Animal, c: u64) -> bool {
+    let see = fauna.see();
+    let Some(f) = b.founder else { return false };
+    let Some(r) = crate::remains::find(&see.remains, c).filter(|r| r.edible()) else { return false };
+    let geometry = see.config.founder(f).body_at(b.body);
+    let cols = crate::body::mouth_columns(view, &b.pose, &geometry);
+    crate::body::mouth_reaches(r, i64::from(view.config.width), &cols, b.site.y)
 }
 
 /// Waiting off carcass `s`: standing, turned to watch it (and the kickers over it).
@@ -1476,25 +1503,25 @@ fn wait_off(a: &Animal, s: Site, v: f64, ring: impl Into<cubarium_voxel::WrapM> 
 }
 
 /// The tag of a carcass in a hound's shun list ([`Hound::shunned`], whose entries are body
-/// ids): a carcass is no body, so its site is packed under the top bit, which no body id
-/// reaches (VH-FEED-KICK follow-up 3; no saved field added, no schema bump).
+/// ids): a dead body's remains id is the id it had alive, so its entry is tagged with the top
+/// bit, which no body id reaches, and a shunned living body never shuns its own carcass
+/// (VH-FEED-KICK follow-up 3; REMAINS: keyed by remains id).
 const CARCASS_KEY: u64 = 1 << 63;
 
-/// Carcass `s` as an entry of a hound's shun list ([`CARCASS_KEY`]; 21 bits a coordinate).
-fn carcass_key(s: Site) -> u64 {
-    const M: u64 = (1 << 21) - 1;
-    CARCASS_KEY | ((u64::from(s.x) & M) << 42) | ((u64::from(s.y) & M) << 21) | (u64::from(s.z) & M)
+/// Dead body `c` as an entry of a hound's shun list ([`CARCASS_KEY`]).
+fn carcass_key(c: u64) -> u64 {
+    CARCASS_KEY | c
 }
 
-/// Hound `a` (memory `mem`) shuns carcass `s` now: it gave it up to a kicker within `shun_s`
+/// Hound `a` (memory `mem`) shuns dead body `c` now: it gave it up to a kicker within `shun_s`
 /// ([`give_up_carcass`]). Never in an emergency (its hunger past its reserve's floor): then it
 /// weighs the carcass again ([`weigh_carcass`]).
-fn shuns_carcass(a: &Animal, mem: &Hound, s: Site, now: u64) -> bool {
-    !a.emergency && mem.shuns(carcass_key(s), now)
+fn shuns_carcass(a: &Animal, mem: &Hound, c: u64, now: u64) -> bool {
+    !a.emergency && mem.shuns(carcass_key(c), now)
 }
 
 /// **A carcass given up to a kicker** (VH-FEED-KICK follow-up 3), as a hunt is given up
-/// ([`start_give_up`]): hound `i`, judging carcass `s` not worth the kicks of the kickers over
+/// ([`start_give_up`]): hound `i`, judging dead body `c` (lying on `s`) not worth the kicks of the kickers over
 /// it ([`weigh_carcass`]), shuns it for `shun_s` (it keeps it in mind and weighs it again after;
 /// not in an emergency, [`shuns_carcass`]) and rests off it for `rest_s` ([`rest_off`]: clear of
 /// the kicker first, then home or `retreat_m` off the carcass), labelled a give-up on kicker
@@ -1502,12 +1529,12 @@ fn shuns_carcass(a: &Animal, mem: &Hound, s: Site, now: u64) -> bool {
 /// back the moment it lost the kicker from its senses and its kick from memory: kicked dead on
 /// the return (s7, m203 save: h102 at 204.92, 31 s after its last kick).
 #[allow(clippy::too_many_arguments)]
-fn give_up_carcass(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac: &Tactics, pk: &Pack, h: &crate::Hunter, geometry: &crate::Body, den: Site, s: Site, k: &Track) -> Actions {
+fn give_up_carcass(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac: &Tactics, pk: &Pack, h: &crate::Hunter, geometry: &crate::Body, den: Site, (c, s): (u64, Site), k: &Track) -> Actions {
     let a = fauna.animals[i];
     let now = fauna.tick;
     let v = view.config.voxel_m;
     let mut mem = memory(fauna, a.id);
-    mem.shun(carcass_key(s), now + cubarium_voxel::ticks_at_least_one(tac.shun_s));
+    mem.shun(carcass_key(c), now + cubarium_voxel::ticks_at_least_one(tac.shun_s));
     mem.gave_up_tick = now;
     let (cx, cz) = centre(s, v);
     mem.gave_up_at = [cx, cz];
@@ -1617,7 +1644,6 @@ fn bookkeep_start(fauna: &mut crate::live::Cx<'_>, i: usize, own: u64, pick: &Pi
         if let Some(p) = fauna.pack_mut(own) {
             p.target = Some(pick.track.id);
             p.chase_since_tick = now;
-            p.target_site = Some(pick.track.face());
         }
         fauna.ledger_mut().pack_chases += 1;
         for (k, bit) in crate::perception::MODALITIES.iter().enumerate() {
@@ -1657,7 +1683,6 @@ fn bookkeep_end(fauna: &mut crate::live::Cx<'_>, i: usize, own: u64, tid: u64, w
     if let Some(p) = fauna.pack_mut(own) {
         if p.target == Some(tid) {
             p.target = None;
-            p.target_site = None;
         }
         if !matches!(why, crate::ChaseEnd::Killed | crate::ChaseEnd::Gone) {
             p.abandoned = Some(tid);
@@ -1666,20 +1691,20 @@ fn bookkeep_end(fauna: &mut crate::live::Cx<'_>, i: usize, own: u64, tid: u64, w
     fauna.log_pack_event(crate::PackEvent::ChaseEnd { tick: now, pack: own, why, target: tid, by: me });
 }
 
-/// **Bookkeeping, a kill** at `site`: the pack's feast record for the census and its pups'
-/// provisioning readout (read by no rule of this tactic).
-fn bookkeep_feast(fauna: &mut crate::live::Cx<'_>, own: u64, site: Site) {
+/// **Bookkeeping, a kill**, dead body `c`: the pack's feast record for the census and its
+/// pups' provisioning readout (read by no rule of this tactic).
+fn bookkeep_feast(fauna: &mut crate::live::Cx<'_>, own: u64, c: u64) {
     let now = fauna.tick;
-    let old = fauna.pack(own).and_then(|p| p.feast).filter(|&f| f != site);
+    let old = fauna.pack(own).and_then(|p| p.feast).filter(|&f| f != c);
     if let Some(old) = old {
         let eaten = fauna.pack(own).map_or(0.0, |p| p.feast_eaten);
-        fauna.log_pack_event(crate::PackEvent::FeastEnd { tick: now, pack: own, site: old, eaten, why: crate::FeastEnd::Replaced });
+        fauna.log_pack_event(crate::PackEvent::FeastEnd { tick: now, pack: own, remains: old, eaten, why: crate::FeastEnd::Replaced });
     }
     if let Some(p) = fauna.pack_mut(own) {
-        if p.feast != Some(site) {
+        if p.feast != Some(c) {
             p.feast_eaten = 0.0;
         }
-        p.feast = Some(site);
+        p.feast = Some(c);
     }
 }
 
@@ -1782,9 +1807,10 @@ fn label(fauna: &mut crate::live::Cx<'_>, id: u64, name: &'static str, subject: 
     teach(fauna, id, name, name, subject, 0);
 }
 
-/// A feeding adult the pup can see is its cue and escort. Read the frozen bodies,
-/// never the bookkeeping feast or another hound's private target memory.
-fn pup_feasts(fauna: &(impl crate::live::AsSee + ?Sized), a: &Animal, view: &VoxelView<'_>, fv: &FloraView<'_>) -> Vec<Site> {
+/// A feeding adult the pup can see is its cue and escort: the dead bodies such adults' mouths
+/// reach. Read the frozen bodies, never the bookkeeping feast or another hound's private
+/// target memory.
+fn pup_feasts(fauna: &(impl crate::live::AsSee + ?Sized), a: &Animal, view: &VoxelView<'_>) -> Vec<u64> {
     let see = fauna.see();
     let Some(member) = a.pack else { return Vec::new() };
     let lost = a.founder.map_or(0.0, |f| see.config.founder(f).intent.subject_lost_s);
@@ -1799,28 +1825,19 @@ fn pup_feasts(fauna: &(impl crate::live::AsSee + ?Sized), a: &Animal, view: &Vox
         }
         let geometry = see.config.founder(b.founder?).body_at(b.body);
         let cols = crate::body::mouth_columns(view, &b.pose, &geometry);
-        crate::body::mouth_pool_site(fv, &cols, b.site.y, crate::Food::Carrion).map(|(s, _)| s)
+        crate::body::mouth_remains(&see.remains, view, &cols, b.site.y).map(|(c, _)| c)
     }).collect())
 }
 
 // ------------------------------------------------------------------ VH-DRAG
 
-/// Whether the grown body `b`'s mouth is over the carrion on `s` (read from the frozen body,
-/// as [`pup_feasts`] reads a feeder).
-fn mouth_over(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>, fv: &FloraView<'_>, b: &Animal, s: Site) -> bool {
-    let see = fauna.see();
-    let Some(f) = b.founder else { return false };
-    let geometry = see.config.founder(f).body_at(b.body);
-    let cols = crate::body::mouth_columns(view, &b.pose, &geometry);
-    crate::body::mouth_pool_site(fv, &cols, b.site.y, crate::Food::Carrion).is_some_and(|(at, _)| at == s)
-}
-
-/// **VH-DRAG, who drags** the kill on `site` holding `carrion` (Wrysk 2026-10-26: kills come
-/// back within 10 m of the den, unless too big to move): the killer when its own body can move
-/// it (`carrion` at most `drag_max_body_ratio` times its body), else the first grown member of
-/// its pack in id order whose mouth is over it and whose body can. `None`: no one there can,
-/// and it stays where it fell. One hound drags; strength is not pooled.
-fn dragger(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>, fv: &FloraView<'_>, killer: &Animal, pk: &Pack, own: u64, site: Site, carrion: f64) -> Option<u64> {
+/// **VH-DRAG, who drags** the kill, dead body `c` holding `carrion` (Wrysk 2026-10-26: kills
+/// come back within 10 m of the den, unless too big to move): the killer when its own body can
+/// move it (`carrion` at most `drag_max_body_ratio` times its body), else the first grown
+/// member of its pack in id order whose mouth is on it ([`mouth_on`]) and whose body can.
+/// `None`: no one there can, and it stays where it fell. One hound drags; strength is not
+/// pooled.
+fn dragger(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>, killer: &Animal, pk: &Pack, own: u64, c: u64, carrion: f64) -> Option<u64> {
     let can = |b: &Animal| carrion <= pk.drag_max_body_ratio * b.body;
     if can(killer) {
         return Some(killer.id);
@@ -1828,23 +1845,24 @@ fn dragger(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>, fv:
     let see = fauna.see();
     see.animals
         .iter()
-        .filter(|b| b.id != killer.id && b.pack.is_some_and(|m| m.pack == own && !m.pup) && can(b) && mouth_over(fauna, view, fv, b, site))
+        .filter(|b| b.id != killer.id && b.pack.is_some_and(|m| m.pack == own && !m.pup) && can(b) && mouth_on(fauna, view, b, c))
         .map(|b| b.id)
         .min()
 }
 
 /// **VH-DRAG, a kill judged** when the pack first knows it (`first`: the killer's word of it
-/// made it the pack's feast): within `drag_home_m` of the den it stays; farther, its dragger
+/// made it the pack's feast): dead body `c`, weighed by what it holds (REMAINS: the whole
+/// body's record). Within `drag_home_m` of the den it stays; farther, its dragger
 /// ([`dragger`]) takes it in hand ([`Hound::drag`]), or none can and it is left. The ledger's
 /// readouts count each.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn judge_kill(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, pk: &Pack, own: u64, (dcx, dcz): (f64, f64), site: Site, first: bool) {
+pub(crate) fn judge_kill(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, pk: &Pack, own: u64, (dcx, dcz): (f64, f64), c: u64, first: bool) {
     if !first || !(pk.drag_home_m > 0.0) {
         return;
     }
+    let Some((site, carrion)) = lying(fauna, c) else { return };
     let v = view.config.voxel_m;
     let ring = view.config.wrap_m();
-    let carrion = fv.ground_at(site).map_or(0.0, |g| g.carrion);
     let (x, z) = centre(site, v);
     let (dx, dz) = ring.delta((dcx, dcz), (x, z));
     if (dx * dx + dz * dz).sqrt() <= pk.drag_home_m {
@@ -1852,16 +1870,16 @@ pub(crate) fn judge_kill(fauna: &mut crate::live::Cx<'_>, i: usize, view: &Voxel
         return;
     }
     let killer = fauna.animals[i];
-    match dragger(fauna, view, fv, &killer, pk, own, site, carrion) {
+    match dragger(fauna, view, &killer, pk, own, c, carrion) {
         Some(d) => {
             let now = fauna.tick;
             let l = fauna.ledger_mut();
             l.hound_kills_drag += 1;
             l.hound_kills_drag_organic += carrion;
             let mm = fauna.side.hounds.entry(d).or_default();
-            mm.drag = Some(site);
+            mm.drag = Some(c);
             mm.drag_since = now;
-            mm.carcass = Some(site);
+            mm.carcass = Some(c);
         }
         None => {
             let l = fauna.ledger_mut();
@@ -1871,35 +1889,37 @@ pub(crate) fn judge_kill(fauna: &mut crate::live::Cx<'_>, i: usize, view: &Voxel
     }
 }
 
-/// **VH-DRAG, the drag step** for hound `i` holding a kill ([`Hound::drag`]): with the carcass
-/// in its jaws (within its body length and a voxel of it) it walks home at
-/// `drag_speed_fraction` of its pace, and the act carries the carcass along
+/// **VH-DRAG, the drag step** for hound `i` holding a kill ([`Hound::drag`]): with the dead
+/// body in its jaws (within its body length and a voxel of where it lies) it walks home at
+/// `drag_speed_fraction` of its pace, and the act carries the body along
 /// ([`drag_carcasses`]); out of reach it walks back to it. It lets go (`None`, the drag
-/// cleared) once the carcass lies within `drag_home_m` of the den, is gone, has grown too big
+/// cleared) once the body lies within `drag_home_m` of the den, is gone, has grown too big
 /// for it, or is one it shuns. In an emergency it eats first (`None`, the drag kept): the
-/// others eat at the carcass where it comes to rest.
+/// others eat at the body where it comes to rest.
 #[allow(clippy::too_many_arguments)]
-fn drag_home(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, founder: crate::Founder, pk: &Pack, h: &crate::Hunter, geometry: &crate::Body, den: Site) -> Option<Actions> {
+fn drag_home(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, founder: crate::Founder, pk: &Pack, h: &crate::Hunter, geometry: &crate::Body, den: Site) -> Option<Actions> {
     let a = fauna.animals[i];
     let id = a.id;
     let mut mem = memory(fauna, id);
-    let s = mem.drag?;
+    let c = mem.drag?;
     let now = fauna.tick;
     let v = view.config.voxel_m;
     let ring = view.config.wrap_m();
     let (dcx, dcz) = centre(den, v);
-    let (sx, sz) = centre(s, v);
-    let (dx, dz) = ring.delta((dcx, dcz), (sx, sz));
-    let carrion = fv.ground_at(s).filter(|g| g.carcass.is_some()).map_or(0.0, |g| g.carrion);
-    if !(carrion > 0.0)
-        || (dx * dx + dz * dz).sqrt() <= pk.drag_home_m
-        || carrion > pk.drag_max_body_ratio * a.body
-        || shuns_carcass(&a, &mem, s, now)
-    {
+    let held_by = crate::remains::find(&fauna.remains, c).filter(|r| r.edible()).map(|r| (r.site, r.pose.x, r.pose.z, r.held.organic));
+    let let_go = match held_by {
+        None => true,
+        Some((_, sx, sz, carrion)) => {
+            let (dx, dz) = ring.delta((dcx, dcz), (sx, sz));
+            (dx * dx + dz * dz).sqrt() <= pk.drag_home_m || carrion > pk.drag_max_body_ratio * a.body || shuns_carcass(&a, &mem, c, now)
+        }
+    };
+    if let_go {
         mem.drag = None;
         fauna.side.hounds.insert(id, mem);
         return None;
     }
+    let Some((s, sx, sz, _)) = held_by else { return None };
     if a.emergency {
         return None;
     }
@@ -1918,16 +1938,19 @@ fn drag_home(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, fv
     Some(act)
 }
 
-/// **VH-DRAG, the carcass carried** (the act's serial lane, in id order, after every body's
+/// **VH-DRAG, the dead body carried** (the act's serial lane, in id order, after every body's
 /// bite and motion): each hound whose last decision was a drag step ([`Hound::dragging`])
-/// carries the carcass it drags from where it lies to its own support face, when the carcass
-/// is in its jaws (within its body length and a voxel) and its body can still move it.
-/// **The claim**: a carcass moves once a tick; the first in id order to carry it wins, and a
-/// later hound holding the same carcass lets go. The carrion pool and its record move whole
-/// ([`cubarium_voxel_flora::Flora::move_carcass`]: matter conserved, rot running on, the
-/// remains state kept). Home within `drag_home_m` of the den, the drag ends.
-pub(crate) fn drag_carcasses(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora: &mut cubarium_voxel_flora::Flora) {
-    let mut drags: Vec<(u64, Site)> = fauna.side.hounds.iter().filter_map(|(&id, m)| m.drag.filter(|_| m.dragging).map(|s| (id, s))).collect();
+/// carries the body it drags to where it stands, when the body is in its jaws (within its body
+/// length and a voxel of where it lies) and its body can still move it. REMAINS: a drag is a
+/// **pose change** ([`crate::remains::drag_to`]): the record comes to lie at the hound's point
+/// on its support face, heading kept, and the faces under its footprint are read again there;
+/// everything it holds, its rot and its time of death go with it. A hound standing on no
+/// support face does not carry it (the drag is refused, [`crate::remains::drag_to`]).
+/// **The claim**: a body moves once a tick; the first in id order to carry it wins, and a
+/// later hound holding the same body lets go. Home within `drag_home_m` of the den, the drag
+/// ends.
+pub(crate) fn drag_carcasses(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>) {
+    let mut drags: Vec<(u64, u64)> = fauna.side.hounds.iter().filter_map(|(&id, m)| m.drag.filter(|_| m.dragging).map(|c| (id, c))).collect();
     if drags.is_empty() {
         return;
     }
@@ -1935,10 +1958,10 @@ pub(crate) fn drag_carcasses(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'
     let v = view.config.voxel_m;
     let ring = view.config.wrap_m();
     let now = fauna.tick;
-    // The sites of every carcass moved this tick, where it lay and where it lies now.
-    let mut claimed: Vec<Site> = Vec::new();
-    for (id, from) in drags {
-        if claimed.contains(&from) {
+    // The bodies moved this tick.
+    let mut claimed: Vec<u64> = Vec::new();
+    for (id, c) in drags {
+        if claimed.contains(&c) {
             let mut mm = memory(fauna, id);
             mm.drag = None;
             mm.dragging = false;
@@ -1951,27 +1974,29 @@ pub(crate) fn drag_carcasses(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'
         let phys = *fauna.config.founder(founder);
         let Some(pk) = phys.pack else { continue };
         let Some(den) = fauna.pack(m.pack).map(|p| p.den) else { continue };
-        let to = a.site;
+        let Some((from, carrion)) = crate::remains::find(&fauna.remains, c).filter(|r| r.edible()).map(|r| ((r.pose.x, r.pose.z), r.held.organic)) else { continue };
+        let to = (a.pose.x, a.pose.z);
         if a.attached.is_some() || to == from {
             continue;
         }
-        let (fx, fz) = centre(from, v);
-        if distance(&a, fx, fz, ring) > phys.body_at(a.body).length_m + v {
+        if distance(&a, from.0, from.1, ring) > phys.body_at(a.body).length_m + v || carrion > pk.drag_max_body_ratio * a.body {
             continue;
         }
-        let carrion = flora.view().ground_at(from).map_or(0.0, |g| g.carrion);
-        if carrion > pk.drag_max_body_ratio * a.body || !flora.move_carcass(from, to) {
+        // A hound standing where nothing holds the body (swimming, mid-jump) does not carry it
+        // there: the body stays, and the drag goes on from its next step.
+        let mut list = std::mem::take(&mut fauna.remains);
+        let moved = crate::remains::find_mut(&mut list, c).is_some_and(|r| crate::remains::drag_to(r, view, &fauna.config, to, a.site));
+        fauna.remains = list;
+        if !moved {
             continue;
         }
-        claimed.push(from);
-        claimed.push(to);
-        let (tx, tz) = centre(to, v);
-        let (mx, mz) = ring.delta((fx, fz), (tx, tz));
-        let (hx, hz) = ring.delta(centre(den, v), (tx, tz));
+        claimed.push(c);
+        let (mx, mz) = ring.delta(from, to);
+        let (hx, hz) = ring.delta(centre(den, v), to);
         let home = (hx * hx + hz * hz).sqrt() <= pk.drag_home_m;
         let mut mm = memory(fauna, id);
-        mm.carcass = Some(to);
-        mm.drag = (!home).then_some(to);
+        mm.carcass = Some(c);
+        mm.drag = (!home).then_some(c);
         mm.dragging &= !home;
         let since = mm.drag_since;
         fauna.side.hounds.insert(id, mm);
@@ -1980,11 +2005,6 @@ pub(crate) fn drag_carcasses(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'
         if home {
             l.hound_drags_home += 1;
             l.hound_drag_ticks += now.saturating_sub(since);
-        }
-        if let Some(p) = fauna.pack_mut(m.pack) {
-            if p.feast == Some(from) {
-                p.feast = Some(to);
-            }
         }
     }
 }
@@ -2020,36 +2040,40 @@ pub(crate) fn tactic(
     let now = fauna.tick;
     let id = a.id;
     fauna.side.hound_teach.remove(&id);
-    let feast_left = |s: Site| fv.ground_at(s).is_some_and(|g| g.carrion > 0.0 && g.carcass.is_some());
-    let at_feast = |fs: Site| {
-        let cols = crate::body::mouth_columns(view, &a.pose, &geometry);
-        crate::body::mouth_pool_site(fv, &cols, a.site.y, crate::Food::Carrion).is_some_and(|(s, _)| s == fs)
-    };
+    // REMAINS: a carcass is a dead body, by remains id: there while it holds organic matter
+    // ([`lying`]), at the face it lies on now; at it when this hound's mouth reaches it.
+    let feast_left = |fauna: &crate::live::Cx<'_>, c: u64| lies_at(fauna, c).is_some();
+    let at_feast = |fauna: &crate::live::Cx<'_>, c: u64| mouth_on(fauna, view, &a, c);
     let eat = Actions { forward: 0.0, turn: 0.0, feed: 1.0 };
-    let in_den = |s: Site| {
-        let (x, z) = centre(s, v);
-        let (dx, dz) = ring.delta((dcx, dcz), (x, z));
-        (dx * dx + dz * dz).sqrt() <= pk.den_radius_m
+    let in_den = |fauna: &crate::live::Cx<'_>, c: u64| {
+        lies_at(fauna, c).is_some_and(|s| {
+            let (x, z) = centre(s, v);
+            let (dx, dz) = ring.delta((dcx, dcz), (x, z));
+            (dx * dx + dz * dz).sqrt() <= pk.den_radius_m
+        })
     };
+    // Where dead body `c` lies, as the point a hound measures to (its face's centre; far
+    // away once it is gone).
+    let at = |fauna: &crate::live::Cx<'_>, c: u64| lies_at(fauna, c).map_or((f64::INFINITY, f64::INFINITY), |s| centre(s, v));
 
     // A hungry pup keeps its den-radius path, or follows a visible feeding adult out.
     if m.pup {
         label(fauna, id, "den", Subject::None);
         if a.eating {
-            crate::perception::refresh(fauna, i, view, fv, None, crate::perception::Want { carcasses: true, ..Default::default() });
+            crate::perception::refresh(fauna, i, view, None, crate::perception::Want { carcasses: true, ..Default::default() });
             // Seeing an adult feed reveals that carcass even beyond the pup's own scan.
-            let escorted = pup_feasts(fauna, &a, view, fv);
-            let near = fauna.percept(id).and_then(|p| p.carcass_sites().chain(escorted.iter().copied()).filter(|&s| {
-                let (x, z) = centre(s, v);
+            let escorted = pup_feasts(fauna, &a, view);
+            let near = fauna.percept(id).and_then(|p| p.carcass_ids().chain(escorted.iter().copied()).filter(|&c| {
+                let (x, z) = at(fauna, c);
                 let (dx, dz) = ring.delta((dcx, dcz), (x, z));
-                feast_left(s) && (in_den(s) || ((dx * dx + dz * dz).sqrt() <= pk.pup_feast_m && escorted.contains(&s)))
+                feast_left(fauna, c) && (in_den(fauna, c) || ((dx * dx + dz * dz).sqrt() <= pk.pup_feast_m && escorted.contains(&c)))
             }).min_by(|p, q| {
-                let (px, pz) = centre(*p, v);
-                let (qx, qz) = centre(*q, v);
+                let (px, pz) = at(fauna, *p);
+                let (qx, qz) = at(fauna, *q);
                 distance(&a, px, pz, ring).total_cmp(&distance(&a, qx, qz, ring)).then(p.cmp(q))
             }));
-            if let Some(fs) = near {
-                if at_feast(fs) {
+            if let Some((fc, fs)) = near.and_then(|c| lies_at(fauna, c).map(|s| (c, s))) {
+                if at_feast(fauna, fc) {
                     label(fauna, id, "feed", Subject::None);
                     return Some(eat);
                 }
@@ -2070,7 +2094,7 @@ pub(crate) fn tactic(
     if let Some(mm) = fauna.side.hounds.get_mut(&id) {
         mm.dragging = false;
     }
-    crate::perception::refresh(fauna, i, view, fv, occupancy, crate::perception::Want { scent: true, carcasses: true, ..Default::default() });
+    crate::perception::refresh(fauna, i, view, occupancy, crate::perception::Want { scent: true, carcasses: true, ..Default::default() });
     let manifest = fauna.config.manifest(founder);
     let guard = manifest.cruise_m_per_s * manifest.controller_period_s + (h.strike_reach_length_fraction + h.jaw_forward_length_fraction) * geometry.length_m;
     let clamp = |fauna: &crate::live::Cx<'_>, act: Actions| keep_out(fauna, i, own, act, &pk, guard, v, ring);
@@ -2100,33 +2124,34 @@ pub(crate) fn tactic(
     // Follow-up 2: a hungry hound off a hunt that judges the carcass it would feed at worth the
     // kicks of the kickers over it ([`weigh_carcass`]) goes, and is not kept clear of them.
     // Follow-up 3: a carcass it gave up to a kicker is shunned for `shun_s` ([`shuns_carcass`]).
-    let (feed_site, weighed): (Option<Site>, Option<Weighed>) = {
+    let (feed_site, weighed): (Option<(u64, Site)>, Option<Weighed>) = {
         let mem = memory(fauna, id);
         let resting_off = mem.gave_up_tick > 0 && now.saturating_sub(mem.gave_up_tick) as f64 * DT < tac.rest_s;
         let feeds = a.eating && (a.emergency || !wants_rest(fauna, i, clock_on, daylight)) && !mem.committed && !resting_off;
         let scan = fauna.config.hunt.carcass_scan_m.max(0.0);
-        let site = feeds.then(|| mem.carcass.filter(|&s| feast_left(s) && !shuns_carcass(&a, &mem, s, now))).flatten().or_else(|| {
+        let c = feeds.then(|| mem.carcass.filter(|&c| feast_left(fauna, c) && !shuns_carcass(&a, &mem, c, now))).flatten().or_else(|| {
             feeds.then(|| fauna.percept(id).and_then(|p| {
-                p.carcass_sites()
-                    .filter(|&s| feast_left(s) && !shuns_carcass(&a, &mem, s, now))
-                    .map(|s| {
-                        let (x, z) = centre(s, v);
-                        (distance(&a, x, z, ring), s)
+                p.carcass_ids()
+                    .filter(|&c| feast_left(fauna, c) && !shuns_carcass(&a, &mem, c, now))
+                    .map(|c| {
+                        let (x, z) = at(fauna, c);
+                        (distance(&a, x, z, ring), c)
                     })
                     .filter(|&(d, _)| d <= scan)
                     .min_by(|p, q| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1)))
-                    .map(|(_, s)| s)
+                    .map(|(_, c)| c)
             }))
             .flatten()
         });
-        (site, site.and_then(|s| weigh_carcass(fauna, i, &tac, s, fv.ground_at(s).map_or(0.0, |g| g.carrion), v, ring)))
+        let lies = c.and_then(|c| lying(fauna, c).map(|l| (c, l)));
+        (lies.map(|(c, (s, _))| (c, s)), lies.and_then(|(_, (s, carrion))| weigh_carcass(fauna, i, &tac, s, carrion, v, ring)))
     };
     let dared: Vec<u64> = weighed.as_ref().filter(|w| w.dare).map(|w| w.over.clone()).unwrap_or_default();
     if let Some((act, k)) = keep_clear_but(fauna, i, view, &tac, hunting, ring, &dared) {
         // Follow-up 3: walked off the carcass it would feed at by a kicker over it that it
         // judges not worth the kicks: the carcass is given up (shunned, rest off).
-        if let (Some(s), Some(w)) = (feed_site, weighed.as_ref().filter(|w| !w.dare && !a.emergency)) {
-            let act = give_up_carcass(fauna, i, view, &tac, &pk, &h, &geometry, den, s, &w.kicker);
+        if let (Some(cs), Some(w)) = (feed_site, weighed.as_ref().filter(|w| !w.dare && !a.emergency)) {
+            let act = give_up_carcass(fauna, i, view, &tac, &pk, &h, &geometry, den, cs, &w.kicker);
             return Some(clamp(fauna, act));
         }
         label(fauna, id, "give_up", Subject::of_track(&k));
@@ -2134,7 +2159,7 @@ pub(crate) fn tactic(
     }
 
     // VH-DRAG: a kill in hand is dragged home before rest or a meal.
-    if let Some(act) = drag_home(fauna, i, view, fv, founder, &pk, &h, &geometry, den) {
+    if let Some(act) = drag_home(fauna, i, view, founder, &pk, &h, &geometry, den) {
         return Some(clamp(fauna, act));
     }
 
@@ -2164,41 +2189,42 @@ pub(crate) fn tactic(
         label(fauna, id, "den", Subject::None);
         if a.eating {
             let mem = memory(fauna, id);
-            let mut sites: Vec<(f64, Site)> = mem
+            let mut sites: Vec<(f64, u64)> = mem
                 .carcass
                 .into_iter()
-                .chain(fauna.percept(id).map(|p| p.carcass_sites().collect::<Vec<_>>()).unwrap_or_default())
-                .filter(|&s| in_den(s) && feast_left(s) && !shuns_carcass(&a, &mem, s, now))
-                .map(|s| {
-                    let (x, z) = centre(s, v);
-                    (distance(&a, x, z, ring), s)
+                .chain(fauna.percept(id).map(|p| p.carcass_ids().collect::<Vec<_>>()).unwrap_or_default())
+                .filter(|&c| in_den(fauna, c) && feast_left(fauna, c) && !shuns_carcass(&a, &mem, c, now))
+                .map(|c| {
+                    let (x, z) = at(fauna, c);
+                    (distance(&a, x, z, ring), c)
                 })
                 .collect();
             sites.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1)));
             // Follow-up 2: one under a kicker not worth its kicks is left out; with only
             // those, it gives the nearest up (follow-up 3), or in an emergency waits off it.
-            let held_off: Vec<(Site, Track)> = sites.iter().filter_map(|&(_, s)| holds_off(fauna, i, &tac, fv, s, v, ring).map(|k| (s, k))).collect();
+            let held_off: Vec<(u64, Track)> = sites.iter().filter_map(|&(_, c)| holds_off(fauna, i, &tac, c, v, ring).map(|k| (c, k))).collect();
             if !sites.is_empty() && held_off.len() == sites.len() {
-                let (s, k) = held_off[0];
+                let (c, k) = held_off[0];
+                let s = lies_at(fauna, c).expect("a carcass weighed lies somewhere");
                 if !a.emergency {
-                    let act = give_up_carcass(fauna, i, view, &tac, &pk, &h, &geometry, den, s, &k);
+                    let act = give_up_carcass(fauna, i, view, &tac, &pk, &h, &geometry, den, (c, s), &k);
                     return Some(clamp(fauna, act));
                 }
                 label(fauna, id, "give_up", Subject::of_track(&k));
                 return Some(clamp(fauna, wait_off(&a, s, v, ring)));
             }
-            sites.retain(|(_, s)| !held_off.iter().any(|(h, _)| h == s));
-            if let Some(&(_, s)) = sites.first() {
+            sites.retain(|(_, c)| !held_off.iter().any(|(h, _)| h == c));
+            if let Some(&(_, c)) = sites.first() {
                 label(fauna, id, "feed", Subject::None);
-                if at_feast(s) {
+                if at_feast(fauna, c) {
                     return Some(clamp(fauna, eat));
                 }
                 if fauna.config.hunt.meal_first {
-                    if let Some(go) = crate::hunt::meal_step_to(fauna, i, view, fv, s) {
+                    if let Some(go) = crate::hunt::meal_step_to(fauna, i, view, c) {
                         return Some(clamp(fauna, go));
                     }
                 } else {
-                    let (x, z) = centre(s, v);
+                    let (x, z) = at(fauna, c);
                     return Some(clamp(fauna, go_to(&a, x, z, ring, 0.0, 1.0)));
                 }
             }
@@ -2220,28 +2246,30 @@ pub(crate) fn tactic(
         let sensed = fauna.percept(id).and_then(|p| p.track(tid).copied());
         let last = fauna.percept(id).map(|p| p.focus).filter(|f| f.known && f.id == tid);
         let lastk = sensed.or(last);
-        // Gone from its senses with a carcass where it was last sensed: its kill.
+        // Gone from its senses with its own dead body (REMAINS: the record keeps the dead
+        // animal's id) known to it where it was last sensed: its kill. Another body lying
+        // there (a bystander, an older kill) is not its prey.
         let kill = if sensed.is_none() {
             lastk.and_then(|k| {
-                fauna.percept(id).and_then(|p| p.carcass_sites().filter(|&s| feast_left(s)).find(|&s| {
-                    let (x, z) = centre(s, v);
+                fauna.percept(id).and_then(|p| p.carcass_ids().filter(|&c| c == tid && feast_left(fauna, c)).find(|&c| {
+                    let (x, z) = at(fauna, c);
                     gap(k.x, k.z, x, z, ring).2 <= tac.kill_site_m
                 }))
             })
         } else {
             None
         };
-        if let Some(site) = kill {
+        if let Some(c) = kill {
             mem.drop_target();
-            mem.carcass = Some(site);
+            mem.carcass = Some(c);
             fauna.side.hounds.insert(id, mem);
             bookkeep_end(fauna, i, own, tid, crate::ChaseEnd::Killed);
             // VH-DRAG: the pack's first word of this kill judges whether it is dragged home.
-            let first = fauna.pack(own).and_then(|p| p.feast) != Some(site);
-            bookkeep_feast(fauna, own, site);
-            judge_kill(fauna, i, view, fv, &pk, own, (dcx, dcz), site, first);
+            let first = fauna.pack(own).and_then(|p| p.feast) != Some(c);
+            bookkeep_feast(fauna, own, c);
+            judge_kill(fauna, i, view, &pk, own, (dcx, dcz), c, first);
             // VH-DRAG: a kill judged movable is dragged from this tick on, not bitten first.
-            if let Some(act) = drag_home(fauna, i, view, fv, founder, &pk, &h, &geometry, den) {
+            if let Some(act) = drag_home(fauna, i, view, founder, &pk, &h, &geometry, den) {
                 return Some(clamp(fauna, act));
             }
         } else if lastk.is_none_or(|k| age_s(&k, now) > lost_s) {
@@ -2305,29 +2333,29 @@ pub(crate) fn tactic(
 
     // ---- a carcass it knows: feed (and howl the pack to it once).
     if !mem.committed {
-        let known = mem.carcass.filter(|&s| feast_left(s));
+        let known = mem.carcass.and_then(|c| lies_at(fauna, c).map(|s| (c, s)));
         if mem.carcass.is_some() && known.is_none() {
             mem.carcass = None;
             fauna.side.hounds.insert(id, mem);
         }
         // Follow-up 3: one it gave up to a kicker it keeps in mind, shunned for `shun_s`.
-        if let Some(s) = known.filter(|&s| !shuns_carcass(&a, &mem, s, now)) {
+        if let Some((c, s)) = known.filter(|&(c, _)| !shuns_carcass(&a, &mem, c, now)) {
             // Follow-up 2: a carcass under a kicker not worth its kicks: given up (follow-up
             // 3), or in an emergency waited out off it.
-            if let Some(k) = holds_off(fauna, i, &tac, fv, s, v, ring) {
+            if let Some(k) = holds_off(fauna, i, &tac, c, v, ring) {
                 if !a.emergency {
-                    let act = give_up_carcass(fauna, i, view, &tac, &pk, &h, &geometry, den, s, &k);
+                    let act = give_up_carcass(fauna, i, view, &tac, &pk, &h, &geometry, den, (c, s), &k);
                     return Some(clamp(fauna, act));
                 }
                 label(fauna, id, "give_up", Subject::of_track(&k));
                 return Some(clamp(fauna, wait_off(&a, s, v, ring)));
             }
-            if at_feast(s) {
+            if at_feast(fauna, c) {
                 let call = call_kind(fauna, i, REGROUP_HOWL);
                 teach(fauna, id, "feed", "feed", Subject::None, call);
                 return Some(clamp(fauna, eat));
             }
-            if let Some(go) = if fauna.config.hunt.meal_first { crate::hunt::meal_step_to(fauna, i, view, fv, s) } else {
+            if let Some(go) = if fauna.config.hunt.meal_first { crate::hunt::meal_step_to(fauna, i, view, c) } else {
                 let (x, z) = centre(s, v);
                 Some(go_to(&a, x, z, ring, 0.0, 1.0))
             } {
@@ -2340,30 +2368,31 @@ pub(crate) fn tactic(
             // out; with only those, it gives the nearest up (follow-up 3; in an emergency it
             // waits off it). Those it shuns (follow-up 3) are left out.
             let scan = fauna.config.hunt.carcass_scan_m.max(0.0);
-            let mut sensed: Vec<(f64, Site)> = fauna
+            let mut sensed: Vec<(f64, u64)> = fauna
                 .percept(id)
                 .map(|p| {
-                    p.carcass_sites()
-                        .filter(|&s| feast_left(s))
-                        .map(|s| {
-                            let (x, z) = centre(s, v);
-                            (distance(&a, x, z, ring), s)
+                    p.carcass_ids()
+                        .filter(|&c| feast_left(fauna, c))
+                        .map(|c| {
+                            let (x, z) = at(fauna, c);
+                            (distance(&a, x, z, ring), c)
                         })
                         .filter(|&(d, _)| d <= scan)
                         .collect()
                 })
                 .unwrap_or_default();
             sensed.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1)));
-            let shunned = sensed.iter().any(|&(_, s)| shuns_carcass(&a, &mem, s, now));
-            sensed.retain(|&(_, s)| !shuns_carcass(&a, &mem, s, now));
-            let held_off: Vec<(Site, Track)> = sensed.iter().filter_map(|&(_, s)| holds_off(fauna, i, &tac, fv, s, v, ring).map(|k| (s, k))).collect();
+            let shunned = sensed.iter().any(|&(_, c)| shuns_carcass(&a, &mem, c, now));
+            sensed.retain(|&(_, c)| !shuns_carcass(&a, &mem, c, now));
+            let held_off: Vec<(u64, Track)> = sensed.iter().filter_map(|&(_, c)| holds_off(fauna, i, &tac, c, v, ring).map(|k| (c, k))).collect();
             let step = if held_off.is_empty() && !shunned {
-                crate::hunt::meal_step(fauna, i, view, fv)
-            } else if let Some(&(_, s)) = sensed.iter().find(|(_, s)| !held_off.iter().any(|(h, _)| h == s)) {
-                crate::hunt::meal_step_to(fauna, i, view, fv, s)
-            } else if let Some(&(s, k)) = held_off.first() {
+                crate::hunt::meal_step(fauna, i, view)
+            } else if let Some(&(_, c)) = sensed.iter().find(|(_, c)| !held_off.iter().any(|(h, _)| h == c)) {
+                crate::hunt::meal_step_to(fauna, i, view, c)
+            } else if let Some(&(c, k)) = held_off.first() {
+                let s = lies_at(fauna, c).expect("a carcass weighed lies somewhere");
                 if !a.emergency {
-                    let act = give_up_carcass(fauna, i, view, &tac, &pk, &h, &geometry, den, s, &k);
+                    let act = give_up_carcass(fauna, i, view, &tac, &pk, &h, &geometry, den, (c, s), &k);
                     return Some(clamp(fauna, act));
                 }
                 label(fauna, id, "give_up", Subject::of_track(&k));
@@ -2388,9 +2417,9 @@ pub(crate) fn tactic(
             };
             if let Some(go) = step {
                 // The carcass it fed at becomes one it knows.
-                let site = crate::body::mouth_pool_site(fv, &crate::body::mouth_columns(view, &a.pose, &geometry), a.site.y, crate::Food::Carrion).map(|(s, _)| s);
-                if let Some(s) = site.filter(|&s| feast_left(s)) {
-                    fauna.side.hounds.entry(id).or_default().carcass = Some(s);
+                let fed_at = crate::body::mouth_remains(&fauna.remains, view, &crate::body::mouth_columns(view, &a.pose, &geometry), a.site.y).map(|(c, _)| c);
+                if let Some(c) = fed_at {
+                    fauna.side.hounds.entry(id).or_default().carcass = Some(c);
                 }
                 label(fauna, id, "feed", Subject::None);
                 return Some(clamp(fauna, go));
@@ -3193,7 +3222,7 @@ fn search(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, fv: &
     // not the hold's feed, sends it out. A hound only on its eating latch keeps the old gate
     // (feed held), so a trail it gave up is not patrolled back into (SCENT-CARRION).
     let starving = a.emergency;
-    if fauna.config.hunt.patrol && (held.feed > 0.0 || starving) && held.forward <= fauna.config.teachers.stalk && !crate::hunt::mouth_on_carcass(fv, view, &a, geometry) {
+    if fauna.config.hunt.patrol && (held.feed > 0.0 || starving) && held.forward <= fauna.config.teachers.stalk && !crate::hunt::mouth_on_carcass(&fauna.remains, view, &a, geometry) {
         if let Some((go, _)) = crate::hunt::steer(fauna, i, view, fv, occupancy) {
             return go;
         }
@@ -3362,11 +3391,14 @@ pub(crate) fn social_target(fauna: &(impl crate::live::AsSee + ?Sized), a: &Anim
     Some((t.x, t.z))
 }
 
+/// The face of the carcass a pack body knows (its memory's with tactics on, else the pack's
+/// feast), where the dead body lies now; `None` once it is gone.
 pub(crate) fn social_feast(fauna: &(impl crate::live::AsSee + ?Sized), a: &Animal) -> Option<Site> {
     let fauna = &fauna.see();
     let m = a.pack?;
     let on = a.founder.and_then(|f| fauna.config.founder(f).pack).is_some_and(|p| p.tactics.enabled);
-    if on { memory(fauna, a.id).carcass } else { fauna.pack(m.pack).and_then(|p| p.feast) }
+    let c = if on { memory(fauna, a.id).carcass } else { fauna.pack(m.pack).and_then(|p| p.feast) }?;
+    crate::remains::find(&fauna.remains, c).map(|r| r.site)
 }
 
 /// Tests of the old pack tactic (the comparison arm) pin it: tactics off.

@@ -790,14 +790,10 @@ fn waypoint<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, graph: &Arc<
     graph.next_toward(&field, from).map_or(goal_xy, |j| graph.centre(j))
 }
 
-/// Whether a mouth column of `a` (standing as it is) holds a **usable carcass**: carrion
-/// under the plant layer's carcass record, at its standing face's height (where a mouth
-/// takes a pool).
-pub(crate) fn mouth_on_carcass(fv: &FloraView<'_>, view: &VoxelView<'_>, a: &crate::Animal, geometry: &crate::Body) -> bool {
-    crate::body::mouth_columns(view, &a.pose, geometry).into_iter().any(|(x, z)| {
-        let site = Site { x: x.rem_euclid(i64::from(view.config.width)) as u32, y: a.site.y, z };
-        fv.ground_at(site).is_some_and(|g| g.carcass.is_some() && g.carrion > 0.0)
-    })
+/// Whether a mouth of `a` (standing as it is) reaches a **usable carcass**: a dead body of
+/// `remains` holding organic matter ([`crate::body::mouth_remains`], REMAINS).
+pub(crate) fn mouth_on_carcass(remains: &[crate::Remains], view: &VoxelView<'_>, a: &crate::Animal, geometry: &crate::Body) -> bool {
+    !remains.is_empty() && crate::body::mouth_remains(remains, view, &crate::body::mouth_columns(view, &a.pose, geometry), a.site.y).is_some()
 }
 
 /// **The meal step** (HUNTER-MEAL, [`HuntConfig::meal_first`]) for the hungry hunter at `i`
@@ -813,7 +809,7 @@ pub(crate) fn mouth_on_carcass(fv: &FloraView<'_>, view: &VoxelView<'_>, a: &cra
 /// pressed walk (the wide-world churn: seedporters eating a carcass beside the founding grove
 /// ran the check, the meal held them still, and the pressed-walk rule shunned every host in
 /// turn).
-pub(crate) fn eating_carrion_here(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>) -> bool {
+pub(crate) fn eating_carrion_here(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, view: &VoxelView<'_>) -> bool {
     let fauna = &fauna.see();
     let a = &fauna.animals[i];
     let Some(founder) = a.founder else { return false };
@@ -833,22 +829,22 @@ pub(crate) fn eating_carrion_here(fauna: &(impl crate::live::AsSee + ?Sized), i:
     let v = view.config.voxel_m;
     let geometry = phys.body_at(a.body);
     let above_meal = a.mobility.mode == crate::MobilityMode::Perched && a.pose.y_m > crate::surface_m(a.site.y, v) + geometry.mouth_ceiling_m;
-    !above_meal && mouth_on_carcass(fv, view, a, &geometry)
+    !above_meal && mouth_on_carcass(&fauna.remains, view, a, &geometry)
 }
 
-pub(crate) fn meal_step<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>) -> Option<Actions> {
-    meal_step_among(fauna, i, view, fv, None)
+pub(crate) fn meal_step<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &VoxelView<'_>) -> Option<Actions> {
+    meal_step_among(fauna, i, view, None)
 }
 
-/// [`meal_step`] to one carcass, `site` (the Veilhound pack's feast), at any distance: the
-/// same walk — on the route field when [`HuntConfig::reachable_only`], given up and
-/// remembered fruitless after [`HuntConfig::patrol_give_up_s`]. `None`: it is not on the
-/// hunter's route field, or remembered fruitless, or the meal step does not apply.
-pub(crate) fn meal_step_to<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, site: Site) -> Option<Actions> {
-    meal_step_among(fauna, i, view, fv, Some(site))
+/// [`meal_step`] to one carcass, the dead body `remains` (the Veilhound pack's feast), at any
+/// distance: the same walk — on the route field when [`HuntConfig::reachable_only`], given up
+/// and remembered fruitless after [`HuntConfig::patrol_give_up_s`]. `None`: it is gone, not on
+/// the hunter's route field, or remembered fruitless, or the meal step does not apply.
+pub(crate) fn meal_step_to<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &VoxelView<'_>, remains: u64) -> Option<Actions> {
+    meal_step_among(fauna, i, view, Some(remains))
 }
 
-fn meal_step_among<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, only: Option<Site>) -> Option<Actions> {
+fn meal_step_among<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &VoxelView<'_>, only: Option<u64>) -> Option<Actions> {
     let a = fauna.animal(i);
     let cfg = {
         let layer = fauna.layer();
@@ -879,7 +875,18 @@ fn meal_step_among<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view:
         fauna.me_mut(i).mobility.falling = true;
         Actions { forward: 0.0, turn: 0.0, feed: 0.0 }
     };
-    if !above_meal && mouth_on_carcass(fv, view, &a, &geometry) {
+    // A meal aimed at one body (`only`) eats that body: another lying where it lay (its
+    // replacement, a bystander) is no meal of it.
+    let at_mouth = !above_meal && {
+        let list = &fauna.layer().core().remains;
+        match only {
+            Some(id) => crate::remains::find(list, id).is_some_and(|r| {
+                r.edible() && crate::body::mouth_reaches(r, i64::from(view.config.width), &crate::body::mouth_columns(view, &a.pose, &geometry), a.site.y)
+            }),
+            None => mouth_on_carcass(list, view, &a, &geometry),
+        }
+    };
+    if at_mouth {
         if on_stem {
             return Some(get_down(fauna));
         }
@@ -891,14 +898,20 @@ fn meal_step_among<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view:
     }
     let scan = cfg.carcass_scan_m.max(0.0);
     let centre = |s: Site| ((f64::from(s.x) + 0.5) * v, (f64::from(s.z) + 0.5) * v);
-    // SENSES-CORE: the carcasses it knows of are its record's (the carcass scan).
-    let sites: Vec<Site> = match only {
-        Some(s) => vec![s],
+    // SENSES-CORE: the carcasses it knows of are its record's (the carcass scan); each walked
+    // to at the face its body lies on now (REMAINS).
+    let ids: Vec<u64> = match only {
+        Some(id) => vec![id],
         None => {
             let want = crate::perception::Want { carcasses: true, ..Default::default() };
-            crate::perception::refresh(fauna, i, view, fv, None, want);
-            fauna.percept_now(a.id).map(|p| p.carcass_sites().collect()).unwrap_or_default()
+            crate::perception::refresh(fauna, i, view, None, want);
+            fauna.percept_now(a.id).map(|p| p.carcass_ids().collect()).unwrap_or_default()
         }
+    };
+    let sites: Vec<Site> = {
+        let layer = fauna.layer();
+        let list = &layer.core().remains;
+        ids.iter().filter_map(|&id| crate::remains::find(list, id).filter(|r| r.edible()).map(|r| r.site)).collect()
     };
     let near: Vec<(Site, f64)> = sites
         .iter()
@@ -1098,7 +1111,7 @@ pub(crate) fn steer<L: crate::own::Rules + ?Sized>(
         return Some((still, 0.0));
     }
     // HUNTER-MEAL: a usable carcass at its mouth or one it can walk to comes first.
-    if let Some(go) = meal_step(fauna, i, view, fv) {
+    if let Some(go) = meal_step(fauna, i, view) {
         return Some((go, 0.0));
     }
 
@@ -1114,7 +1127,7 @@ pub(crate) fn steer<L: crate::own::Rules + ?Sized>(
     // SENSES-CORE: the prey in its record — by the patrol's own rule while its lineage's
     // table is not live ([`crate::perception::refresh`]); a live lineage's core tracks read
     // through the same reach, sight range and tremor radius.
-    crate::perception::refresh(fauna, i, view, fv, occupancy, crate::perception::Want { prey: true, ..Default::default() });
+    crate::perception::refresh(fauna, i, view, occupancy, crate::perception::Want { prey: true, ..Default::default() });
     let tracks: Vec<crate::Track> = fauna
         .percept_now(a.id)
         .map(|p| p.tracks().iter().filter(|t| t.class == crate::perception::class::PREY).copied().collect())
@@ -1403,7 +1416,7 @@ pub(crate) fn catch_step<L: crate::own::Rules + ?Sized>(
     if crate::step::glider_fruit_in_reach(view, fv, &a, &phys).is_some() {
         return None;
     }
-    if let Some(go) = meal_step(fauna, i, view, fv) {
+    if let Some(go) = meal_step(fauna, i, view) {
         return Some(go);
     }
     let h = phys.active_hunter()?;
@@ -1492,7 +1505,7 @@ pub(crate) fn catch_waits(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, 
         || a.strike.is_some()
         || a.mobility.climb.is_some()
         || a.mobility.mode != crate::MobilityMode::Ground
-        || eating_carrion_here(fauna, i, view, fv)
+        || eating_carrion_here(fauna, i, view)
         || crate::step::glider_fruit_in_reach(view, fv, a, phys).is_some()
     {
         return false;

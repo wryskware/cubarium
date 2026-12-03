@@ -455,7 +455,7 @@ impl ColonySave {
         }
         // The books.
         let l = &self.ledger;
-        let finite = [l.granted_in, l.landed_in, l.from_flora, l.to_flora, l.eaten_out, l.burned_out].iter().all(|t| t.organic.is_finite() && t.mineral.is_finite() && t.energy.is_finite())
+        let finite = [l.granted_in, l.landed_in, l.from_flora, l.from_fauna, l.to_flora, l.eaten_out, l.burned_out].iter().all(|t| t.organic.is_finite() && t.mineral.is_finite() && t.energy.is_finite())
             && [l.water_granted_in_m3, l.water_from_world_m3, l.water_to_world_m3].iter().all(|w| w.is_finite());
         if !finite {
             return Err("its ledger is not finite".into());

@@ -606,10 +606,10 @@ fn the_scent_after_a_load_is_the_scent_of_the_world_never_saved_after_a_terrain_
     }
 }
 
-/// **Pre-kg saves (schema 46 / 98) are refused cleanly** (Stage C1, Wrysk 2026-12-02:
-/// zero dual-version loader code). The pre-kg fixtures in `testdata/load-equal-old-*.bin`
+/// **Pre-kg saves (schema 46/47 flora, 98 fauna) are refused cleanly** (Stage C1, Wrysk
+/// 2026-12-02: zero dual-version loader code). The pre-kg fixtures in `testdata/load-equal-old-*.bin`
 /// decompress and load their world layer normally, while both `cubarium-voxel-flora`
-/// (schema 47) and `Fauna` (schema 99) return clean `Version` errors rather than
+/// (schema 48) and `Fauna` (schema 99) return clean `Version` errors rather than
 /// silently interpreting old-unit stocks as `kg dry`.
 #[test]
 fn an_old_save_loads_with_the_new_state_empty_and_steps() {
@@ -626,7 +626,7 @@ fn an_old_save_loads_with_the_new_state_empty_and_steps() {
             .expect_err("pre-kg flora save (schema 46) must be refused")
     );
     assert!(
-        flora_err.contains("46") && flora_err.contains("47"),
+        flora_err.contains("46") && flora_err.contains("48"),
         "unexpected flora load error: {flora_err}"
     );
     let fauna_err = format!(

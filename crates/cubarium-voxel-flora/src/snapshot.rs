@@ -99,11 +99,13 @@ use cubarium_voxel::World;
 //     per-cell records (`Flora::{ground, sky}`, `GroundCover::{cells, seeds}`) stay compact
 //     (positional bytes inside the named envelope: a change to their element types is a bump).
 //     The positional saves (45 and before) are refused by name: no conversion.
-// 47: ECO-C1 — 1 organic unit = 1 kg dry across every plant species, ground-cover per-m²
+// 47: REMAINS — `Ground::carcass` removed (a dead body is its remains record on the animal
+//     layer): the compact ground record changed. Schema 46 worlds are refused: no conversion.
+// 48: ECO-C1 — 1 organic unit = 1 kg dry across every plant species, ground-cover per-m²
 //     scaling (Scale::Area on ground-cover per-face stocks), and explicit `productivity_scale`.
-//     Schema-46 worlds carry incompatible pre-kg organic units and are refused cleanly: no
-//     dual-version loader code (Wrysk, 2026-12-02).
-pub const SCHEMA: u32 = 47;
+//     Schema-47 and earlier worlds carry incompatible pre-kg organic units and are refused
+//     cleanly: no dual-version loader code (Wrysk, 2026-12-02).
+pub const SCHEMA: u32 = 48;
 
 #[derive(Serialize)]
 struct EnvelopeOut<'a> {

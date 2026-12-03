@@ -552,6 +552,15 @@ mod gut_tests;
 #[path = "../fuel_tests.rs"]
 mod fuel_tests;
 #[cfg(test)]
+#[path = "../carcass_spread_tests.rs"]
+mod carcass_spread_tests;
+#[cfg(test)]
+#[path = "../carcass_spread_indep_tests.rs"]
+mod carcass_spread_indep_tests;
+#[cfg(test)]
+#[path = "../remains_tests.rs"]
+mod remains_tests;
+#[cfg(test)]
 #[path = "../lj_budget_tests.rs"]
 mod lj_budget_tests;
 #[cfg(test)]
@@ -742,3 +751,7 @@ mod ecs_stage_order_tests;
 #[cfg(test)]
 #[path = "../review_sim_fix_knobs_indep_tests.rs"]
 mod review_sim_fix_knobs_indep_tests;
+
+#[cfg(test)]
+#[path = "../remains_contract_tests.rs"]
+mod remains_contract_tests;

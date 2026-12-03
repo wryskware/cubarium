@@ -512,7 +512,7 @@ fn ground_tick(
         && super::glider_fruit_in_reach(view, &flora.view(), &fauna.animals[i], &phys).is_none()
         && phys.active_hunter().is_some_and(|h| {
             super::prey_in_capsule(fauna, i, view, &geometry, &h).is_some()
-                || crate::hunt::mouth_on_carcass(&flora.view(), view, &fauna.animals[i], &geometry)
+                || crate::hunt::mouth_on_carcass(&fauna.remains, view, &fauna.animals[i], &geometry)
         });
     fauna.animals[i].founder_state.held.feed = if catch { held.feed } else { 0.0};
     founder_act(fauna, i, view, flora, seed, tick, hits);
@@ -2137,7 +2137,7 @@ pub(super) fn fruit_reflex(fauna: &mut crate::own::Own<'_>, i: usize, view: &Vox
     // catch's meal, which holds it still by day and wins over this walk) has food, so
     // neither the fruit walk nor the tree check runs or touches its aim. SP-OSC: nor for one
     // its catch holds in the wait for a prey in reach (`hunt::catch_waits`).
-    if day && (crate::hunt::eating_carrion_here(fauna, i, view, fv) || crate::hunt::catch_waits(fauna, i, view, fv)) {
+    if day && (crate::hunt::eating_carrion_here(fauna, i, view) || crate::hunt::catch_waits(fauna, i, view, fv)) {
         return None;
     }
     let fruit = if phys.senses.live {

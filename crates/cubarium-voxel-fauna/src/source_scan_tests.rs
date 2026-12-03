@@ -219,7 +219,7 @@ fn the_scent_carrion_is_the_last_read_and_survives_a_save() {
         // Through the save and back before each update: the held carrion is in it.
         let bytes = encode(&held);
         held = decode(&bytes).expect("the scent field decodes");
-        held.update_in(&view, &flora.view(), &[], &config, Some(period));
+        held.update_in(&view, &flora.view(), &[], &[], &config, Some(period));
         oracle.update(&view, &at_read.view(), &[], &config);
         for x in 0..32u32 {
             for z in 0..16u32 {

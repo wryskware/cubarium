@@ -388,7 +388,7 @@ impl Flora {
         if let Some(wrap) = self.crowns.wrap() {
             let old_len = self.stands.len() + removed.len();
             let splices = crate::Splices::removing(old_len, &removed.collect::<Vec<_>>());
-            self.crowns.refresh_spliced(&self.config, &self.stands, &splices, wrap, false);
+            self.crowns.refresh_spliced(&self.config, &self.stands, &splices, &splices, wrap, false);
         } else {
             self.refresh_crowns(None);
         }
@@ -486,6 +486,7 @@ impl Flora {
             parcel.mineral = g.mineral;
             parcel.seeds = g.seeds;
             parcel.vine_seeds = g.vine_seeds;
+            self.sight_ground_moved(site);
         }
         // Reuse the cover/vine removal paths so derived geometry and access caches
         // are invalidated too; move their boundary booking into this parcel.
@@ -527,7 +528,8 @@ impl Flora {
         // moved the ground allocation, vouch for the listed arrivals just as
         // a spread step does when it moves the allocation.
         if self.ground.as_ptr() != before {
-            self.crowns.touched.epoch(crate::Splices::identity(self.stands.len()), false);
+            let n = self.stands.len();
+            self.crowns.touched.epoch(crate::Splices::identity(n), crate::Splices::identity(n), false);
         }
     }
 

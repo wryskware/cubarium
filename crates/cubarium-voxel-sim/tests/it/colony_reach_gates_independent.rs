@@ -116,16 +116,16 @@ fn stand(sim: &mut Sim, site: Site) -> u64 {
     }
 }
 
-/// A browser killed at `(x, z)`: its carrion pools at its site.
-fn carcass(sim: &mut Sim, x: u32, z: u32) -> Site {
+/// A browser killed at `(x, z)`: its dead body's id (REMAINS: its record, by the dead animal's
+/// id, holds its matter).
+fn carcass(sim: &mut Sim, x: u32, z: u32) -> u64 {
     let grazer = match sim.edit(|e| e.place_animal(Founder::Browser, At::Face { x, y: SUPPORT_Y, z }, BodySpec { fullness: Some(1.0), ..BodySpec::default() })) {
         Ok(Placed::Body { id, .. }) => id,
         other => panic!("a grazer: {other:?}"),
     };
-    let site = sim.fauna().view().animals.iter().find(|a| a.id == grazer).unwrap().site;
     sim.edit(|e| cubarium_voxel_fauna::apply_hit(e.fauna, e.flora, grazer, 1.0, Founder::Colonist));
-    assert!(sim.flora().view().ground_at(site).is_some_and(|g| g.carrion > 0.0), "the carcass pools carrion");
-    site
+    assert!(sim.fauna().view().remains.iter().any(|r| r.id == grazer && r.held.organic > 0.0), "the dead body holds its matter");
+    grazer
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -393,7 +393,7 @@ fn a_cut_set_down_for_want_of_a_store_keeps_its_material_exact_and_is_not_retake
     let config = FaunaConfig::default();
     let mut sim = sim_with(flat_world(), flora, config);
     let site = carcass(&mut sim, 9, 6);
-    let pool = |sim: &Sim| sim.flora().view().ground_at(site).map_or((0.0, 0.0, 0.0), |g| (g.carrion, g.carrion_mineral, g.carrion_energy));
+    let pool = |sim: &Sim| sim.fauna().view().remains.iter().find(|r| r.id == site).map_or((0.0, 0.0, 0.0), |r| (r.held.organic, r.held.mineral, r.held.energy));
     let pool0 = pool(&sim);
     // A load well under the pool: the pool can't be spent by one cut.
     let colonist = sim.spawn_colonist(At::Face { x: 6, y: SUPPORT_Y, z: 6 }, 0.0).expect("a colonist");
@@ -425,10 +425,10 @@ fn a_cut_set_down_for_want_of_a_store_keeps_its_material_exact_and_is_not_retake
     let s = state(sim.fauna());
     assert_eq!(s.items.0.len(), 1, "one loose cut");
     let cubarium_voxel_colony::Stock::Bio { amount, .. } = s.items.0[0].stock.stock else { panic!("a meat cut: {:?}", s.items.0[0].stock.stock) };
-    let taken = cubarium_voxel_colony::ledger(sim.fauna()).from_flora;
+    let taken = cubarium_voxel_colony::ledger(sim.fauna()).from_fauna;
     let pool1 = pool(&sim);
     let tol = |x: f64| 1e-12 * x.abs().max(1.0);
-    eprintln!("pool {pool0:?} -> {pool1:?}; cut {amount:?}; from_flora {taken:?}");
+    eprintln!("pool {pool0:?} -> {pool1:?}; cut {amount:?}; from_fauna {taken:?}");
     assert!(amount.organic > 0.0);
     for (name, lost, cut, booked) in [
         ("organic", pool0.0 - pool1.0, amount.organic, taken.organic),
@@ -436,7 +436,7 @@ fn a_cut_set_down_for_want_of_a_store_keeps_its_material_exact_and_is_not_retake
         ("energy", pool0.2 - pool1.2, amount.energy, taken.energy),
     ] {
         assert!((lost - cut).abs() <= tol(pool0.0.max(pool0.2)), "{name}: the pool lost {lost}, the cut holds {cut}");
-        assert!((booked - cut).abs() <= tol(pool0.0.max(pool0.2)), "{name}: from_flora booked {booked}, the cut holds {cut}");
+        assert!((booked - cut).abs() <= tol(pool0.0.max(pool0.2)), "{name}: from_fauna booked {booked}, the cut holds {cut}");
     }
     assert_eq!(status(&sim, d), Some(Status::Open), "the designation stays open");
 }
