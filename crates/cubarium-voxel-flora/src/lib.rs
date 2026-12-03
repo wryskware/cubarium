@@ -157,6 +157,8 @@ mod par_finish_order_indep_tests;
 #[cfg(test)]
 mod plant_threads_tests;
 #[cfg(test)]
+mod par_start_indep_tests;
+#[cfg(test)]
 mod oracle_check_tests;
 #[cfg(test)]
 mod review_sim_fix_indep_tests;

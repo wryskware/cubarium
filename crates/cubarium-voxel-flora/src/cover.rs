@@ -683,6 +683,43 @@ fn vine_at(vines: &[Vine], id: VineId) -> Option<usize> {
     vines.binary_search_by_key(&id, |v| v.id).ok()
 }
 
+/// The fewest faces, and vines, a pool worker takes in a spread step's prep (PAR-START):
+/// layout numbers, not knobs (below them the pool's hand-off costs more than the reads).
+const PREP_FACE_CHUNK: usize = 256;
+const PREP_VINE_CHUNK: usize = 2048;
+
+/// `f(slot, its extra)` for every slot of `slots` (ascending, distinct), in contiguous runs
+/// of them on the compute pool ([`step::for_chunks_floor`], at least [`PREP_FACE_CHUNK`] a
+/// worker): each run holds the stretch of `extra` its slots lie in and writes only its own
+/// faces' entries. The results in `slots` order, whatever the thread count.
+fn for_slots<T: Send + 'static>(
+    slots: &[u32],
+    extra: &mut [FaceExtra],
+    threads: usize,
+    f: impl Fn(usize, &mut FaceExtra) -> T + Sync,
+) -> Vec<T> {
+    let n = slots.len();
+    let chunks = step::chunk_count_floor(n, threads, PREP_FACE_CHUNK);
+    let per = n.div_ceil(chunks.max(1)).max(1);
+    let mut parts: Vec<(usize, &mut [FaceExtra])> = Vec::with_capacity(chunks);
+    let mut rest = extra;
+    let mut base = 0;
+    for k in 0..chunks {
+        let end = ((k + 1) * per).min(n);
+        let cut = if k + 1 == chunks || end >= n { rest.len() } else { slots[end] as usize - base };
+        let (head, tail) = std::mem::take(&mut rest).split_at_mut(cut);
+        parts.push((base, head));
+        base += cut;
+        rest = tail;
+    }
+    step::for_chunks_floor(n, threads, PREP_FACE_CHUNK, &mut parts, || unreachable!("a run per chunk"), |r, (base, part)| {
+        slots[r].iter().map(|&s| f(s as usize, &mut part[s as usize - *base])).collect::<Vec<T>>()
+    })
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
 impl Cover {
     /// Every living vine, sorted by id.
     pub fn vines(&self) -> &[Vine] {
@@ -1949,7 +1986,7 @@ pub(crate) fn prep(flora: &mut Flora, world: &World) {
 /// no longer eligible, the lights still to read, and the leaf and light totals; then the
 /// fresh walks of those of them a contest, a dropped runner or a sister left to walk again.
 /// Every other vine is as its own slice's last step left it.
-pub(crate) fn prep_slice(flora: &mut Flora, world: &World, map: &crate::spread::SliceMap, k: u32) {
+pub(crate) fn prep_slice(flora: &mut Flora, world: &World, map: &crate::spread::SliceMap, k: u32, threads: usize) {
     let Flora {
         config,
         cover,
@@ -1981,17 +2018,34 @@ pub(crate) fn prep_slice(flora: &mut Flora, world: &World, map: &crate::spread::
     }
 
     cubarium_voxel::voxel_seq_next!(sp, "cover.prep.roots");
-    // A vine whose root support is gone (or built over) dies whole.
-    let mut vi = 0;
-    while vi < cover.vines.len() {
-        let v = cover.vines[vi];
-        if !mine_vine(&v)
-            || view.is_support(v.root.x as i64, v.root.y, v.root.z)
-                && !view.material_at(v.root.x as i64, v.root.y, v.root.z).is_built()
-        {
-            vi += 1;
-            continue;
+    // A vine whose root support is gone (or built over) dies whole. PAR-START: which of
+    // the slice's vines those are is read on the compute pool (a vine's verdict is its
+    // root's alone), and they go in index order, as the one loop took them; the slice's
+    // stepping vines are the rest, renumbered past the ones gone.
+    let verdicts = step::for_chunks_floor(cover.vines.len(), threads, PREP_VINE_CHUNK, &mut Vec::new(), || (), |r, _| {
+        let mut out = (Vec::new(), Vec::new());
+        for vi in r {
+            let v = &cover.vines[vi];
+            if !mine_vine(v) {
+                continue;
+            }
+            out.0.push(vi as u32);
+            if !(view.is_support(v.root.x as i64, v.root.y, v.root.z)
+                && !view.material_at(v.root.x as i64, v.root.y, v.root.z).is_built())
+            {
+                out.1.push(vi as u32);
+            }
         }
+        out
+    });
+    let (mut stepping, mut dying): (Vec<u32>, Vec<u32>) = (Vec::new(), Vec::new());
+    for (m, d) in verdicts {
+        stepping.extend(m);
+        dying.extend(d);
+    }
+    for (gone, &at) in dying.iter().enumerate() {
+        let vi = at as usize - gone;
+        let v = cover.vines[vi];
         for s in cover.slots_owned(v.id).into_iter().rev() {
             let cf = cover.remove_slot(s);
             book_removed(ledger, e, cf.organic(vc));
@@ -2002,34 +2056,49 @@ pub(crate) fn prep_slice(flora: &mut Flora, world: &World, map: &crate::spread::
         cover.remove_vine(vi);
         ledger.vine_deaths += 1;
     }
+    // The stepping vines' indices once the dead are gone (each dead vine is one of them).
+    if !dying.is_empty() {
+        let mut gone = 0;
+        stepping.retain_mut(|vi| {
+            if dying.get(gone) == Some(vi) {
+                gone += 1;
+                return false;
+            }
+            *vi -= gone as u32;
+            true
+        });
+    }
 
     cubarium_voxel::voxel_seq_next!(sp, "cover.prep.eligible");
     // Faces that stopped being eligible go the same way (highest slot first, so no slot
-    // still to clear moves).
-    let mut gone: Vec<usize> = Vec::new();
-    for s in cover.slice_slots(k) {
-        let s = s as usize;
-        let f = cover.faces[s].face;
-        let x = &mut cover.rt.extra[s];
-        if x.voxel == UNRESOLVED {
-            x.voxel = if f.x < c.width && f.y < c.height && f.z < c.depth {
-                c.index(f.x as i64, f.y, f.z) as u32
-            } else {
-                UNRESOLVED - 1
-            };
-            x.front =
-                front_in(c, f).map_or(UNRESOLVED - 1, |(a, b, d)| c.index(a as i64, b, d) as u32);
-        }
-        let ok = x.voxel < UNRESOLVED - 1
-            && x.front < UNRESOLVED - 1
-            && view.material[x.voxel as usize].is_solid()
-            && !view.material[x.voxel as usize].is_built()
-            && view.material[x.front as usize] == Material::Air
-            && view.free[x.front as usize] < view.config.standing_support_fill;
-        if !ok {
-            gone.push(s);
-        }
-    }
+    // still to clear moves). PAR-START: each face resolved and read on the compute pool,
+    // the slice's slots in contiguous runs, each run writing only its own faces.
+    let slots = cover.slice_slots(k);
+    let gone: Vec<usize> = {
+        let Cover { faces, rt, .. } = &mut *cover;
+        for_slots(&slots, &mut rt.extra, threads, |s, x| {
+            let f = faces[s].face;
+            if x.voxel == UNRESOLVED {
+                x.voxel = if f.x < c.width && f.y < c.height && f.z < c.depth {
+                    c.index(f.x as i64, f.y, f.z) as u32
+                } else {
+                    UNRESOLVED - 1
+                };
+                x.front =
+                    front_in(c, f).map_or(UNRESOLVED - 1, |(a, b, d)| c.index(a as i64, b, d) as u32);
+            }
+            let ok = x.voxel < UNRESOLVED - 1
+                && x.front < UNRESOLVED - 1
+                && view.material[x.voxel as usize].is_solid()
+                && !view.material[x.voxel as usize].is_built()
+                && view.material[x.front as usize] == Material::Air
+                && view.free[x.front as usize] < view.config.standing_support_fill;
+            (!ok).then_some(s)
+        })
+        .into_iter()
+        .flatten()
+        .collect()
+    };
     for &s in gone.iter().rev() {
         let cf = cover.remove_slot(s);
         book_removed(ledger, e, cf.organic(vc));
@@ -2037,10 +2106,15 @@ pub(crate) fn prep_slice(flora: &mut Flora, world: &World, map: &crate::spread::
     }
     cubarium_voxel::voxel_seq_next!(sp, "cover.prep.stepping");
     let mine = cover.slice_slots(k);
-    let stepping: Vec<u32> = (0..cover.vines.len() as u32).filter(|&vi| mine_vine(&cover.vines[vi as usize])).collect();
 
     cubarium_voxel::voxel_seq_next!(sp, "cover.prep.light");
-    let need_light: Vec<u32> = mine.iter().copied().filter(|&s| cover.rt.extra[s as usize].light.is_nan()).collect();
+    let need_light: Vec<u32> = {
+        let extra = &cover.rt.extra;
+        step::for_chunks_floor(mine.len(), threads, PREP_FACE_CHUNK, &mut Vec::new(), || (), |r, _| {
+            mine[r].iter().copied().filter(|&s| extra[s as usize].light.is_nan()).collect::<Vec<u32>>()
+        })
+        .concat()
+    };
     if !need_light.is_empty() {
         let key = |f: Face| {
             front_in(c, f).and_then(|(x, y, z)| (y >= 1).then_some(Site { x, y: y - 1, z }))
@@ -2058,12 +2132,8 @@ pub(crate) fn prep_slice(flora: &mut Flora, world: &World, map: &crate::spread::
                 cubarium_voxel::profile::Count::SkyRays,
                 missing.len() as u64,
             );
-            sky.extend(
-                missing
-                    .iter()
-                    .map(|&k| (k, view.sky_visibility(k.x as i64, k.y, k.z))),
-            );
-            sky.sort_by_key(|e| e.0);
+            let fresh: Vec<(Site, f64)> = missing.iter().map(|&k| (k, view.sky_visibility(k.x as i64, k.y, k.z))).collect();
+            step::merge_sky(sky, &fresh);
         }
         for &s in &need_light {
             let f = cover.faces[s as usize].face;
@@ -2087,20 +2157,24 @@ pub(crate) fn prep_slice(flora: &mut Flora, world: &World, map: &crate::spread::
         a.light_leaf = 0.0;
     }
     let any_dirty = !walk_now.is_empty();
-    for &s in &mine {
-        let s = s as usize;
-        let cf = &cover.faces[s];
-        let x = &mut cover.rt.extra[s];
-        x.green0 = cf.leafiness > 0.0;
-        if any_dirty && walk_now.binary_search(&cf.owner).is_ok() {
-            x.dist = FAR;
-            x.parent = None;
-        }
-        if let Some(vi) = vine_at(&cover.vines, cf.owner) {
-            let a = &mut cover.rt.aux[vi];
-            a.leaf += cf.leafiness;
-            a.light_leaf += x.light * cf.leafiness;
-        }
+    // PAR-START: each face's regreening gate and walk reset written, and its vine found, on
+    // the compute pool; the vines' leaf and light sums added here in slot order.
+    let leaves = {
+        let Cover { faces, vines, rt, .. } = &mut *cover;
+        for_slots(&mine, &mut rt.extra, threads, |s, x| {
+            let cf = &faces[s];
+            x.green0 = cf.leafiness > 0.0;
+            if any_dirty && walk_now.binary_search(&cf.owner).is_ok() {
+                x.dist = FAR;
+                x.parent = None;
+            }
+            vine_at(vines, cf.owner).map(|vi| (vi as u32, cf.leafiness, x.light))
+        })
+    };
+    for (vi, leafiness, light) in leaves.into_iter().flatten() {
+        let a = &mut cover.rt.aux[vi as usize];
+        a.leaf += leafiness;
+        a.light_leaf += light * leafiness;
     }
     cubarium_voxel::voxel_seq_next!(sp, "cover.prep.walks");
     let mut walk = Vec::new();
@@ -2343,6 +2417,18 @@ fn seep_wants(
         }
     }
     cubarium_voxel::voxel_seq_next!(spots, "vine_wants.share");
+    // PAR-START: each vine's root demand shared over its box in runs of vines on the
+    // compute pool, the wants joined in vine order; each vine's own sums written here.
+    let shares = step::for_chunks_floor(vines.len(), threads, VINE_CHUNK, &mut Vec::new(), || (), |range, _| {
+        let mut out = Vec::new();
+        for &vi in &vines[range] {
+            let (lo, hi) = spans[vi];
+            step::share_over_box(acc[vi].root_demand, &cells[lo..hi], &stock[lo..hi], |v, share| {
+                out.push((v as u32, vi as u32, share));
+            });
+        }
+        out
+    });
     for &vi in &vines {
         let a = &acc[vi];
         let aux = &mut cover.rt.aux[vi];
@@ -2356,10 +2442,9 @@ fn seep_wants(
         aux.demand = a.root_demand + a.wall_demand;
         aux.drank = 0.0;
         cover.vines[vi].water = if a.faces > 0 { a.water / f64::from(a.faces) } else { a.avail };
-        let (lo, hi) = spans[vi];
-        step::share_over_box(a.root_demand, &cells[lo..hi], &stock[lo..hi], |v, share| {
-            wants.push((v as u32, vi as u32, share));
-        });
+    }
+    for part in shares {
+        wants.extend_from_slice(&part);
     }
     let seep_from = wants.len();
     wants.extend_from_slice(&face_wants);

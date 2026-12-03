@@ -54,22 +54,38 @@ impl Flora {
     /// of the step's field cells ([`crate::GroundCover`]'s members of `act`, GC-SLICE) in flat
     /// order: the slice's own, each read against its column's whole competition.
     pub(crate) fn step_ground_m2(&self, grid: &Config, act: &Active, mine: &[u32]) -> (Vec<f64>, Vec<f64>) {
+        self.step_ground_m2_with(grid, act, mine, 1)
+    }
+
+    /// [`Flora::step_ground_m2`] over `threads` (PAR-START): the slice's crowns and each
+    /// requested column's field cover read in contiguous runs on the compute pool and
+    /// joined in order; every column's total takes the same additions in the same order.
+    pub(crate) fn step_ground_m2_with(&self, grid: &Config, act: &Active, mine: &[u32], threads: usize) -> (Vec<f64>, Vec<f64>) {
         if act.is_all() {
             return self.transpiring_ground_m2(grid);
         }
         let wrap = grid.wrap();
         let face = grid.cell_area();
+        let parts = crate::step::for_chunks(mine.len(), threads, &mut Vec::new(), || (), |r, _| {
+            let mut columns = Vec::with_capacity(r.len());
+            let mut plants = Vec::with_capacity(r.len());
+            for &i in &mine[r] {
+                let stand = &self.stands[i as usize];
+                let area = slice_cover(self.config.species(stand.species), stand, grid.voxel_m, face, wrap, &mut columns);
+                plants.push((columns.len(), area));
+            }
+            (columns, plants)
+        });
         let mut columns = Vec::with_capacity(mine.len());
         let mut plants = Vec::with_capacity(mine.len());
+        for (part, ends) in parts {
+            let base = columns.len();
+            plants.extend(ends.into_iter().map(|(end, area)| (base + end, area)));
+            columns.extend(part);
+        }
         let mut totals = ColumnTotals::default();
-        for &i in mine {
-            let stand = &self.stands[i as usize];
-            let start = columns.len();
-            let area = slice_cover(self.config.species(stand.species), stand, grid.voxel_m, face, wrap, &mut columns);
-            for range in &columns[start..] {
-                totals.mark(range.clone());
-            }
-            plants.push((columns.len(), area));
+        for range in &columns {
+            totals.mark(range.clone());
         }
         let field_mine = self.field.members(act);
         for &slot in &field_mine {
@@ -78,7 +94,25 @@ impl Flora {
             totals.mark(col..col + 1);
         }
         let candidates = self.area_neighbours(grid, wrap, &totals);
-        let mut scratch = Vec::new();
+        // The other slices' neighbours' crowns, read in runs on the compute pool (PAR-START).
+        let others = crate::step::for_chunks(candidates.len(), threads, &mut Vec::new(), || (), |r, _| {
+            let (mut runs, mut ends) = (Vec::new(), Vec::new());
+            for &i in &candidates[r] {
+                if mine.binary_search(&i).is_err() {
+                    let stand = &self.stands[i as usize];
+                    let area = slice_cover(self.config.species(stand.species), stand, grid.voxel_m, face, wrap, &mut runs);
+                    ends.push((runs.len(), area));
+                }
+            }
+            (runs, ends)
+        });
+        let mut others = others.iter().flat_map(|(runs, ends)| {
+            ends.iter().scan(0, move |start, &(end, area)| {
+                let r = &runs[*start..end];
+                *start = end;
+                Some((r, area))
+            })
+        });
         let mut active = 0;
         // Ascending stand indices, then field cells and stocks in their original order:
         // every requested column receives the same additions as the whole-world pass.
@@ -92,24 +126,31 @@ impl Flora {
                 totals.add(&columns[start..end], area);
                 active += 1;
             } else {
-                let stand = &self.stands[i as usize];
-                scratch.clear();
-                let area = slice_cover(self.config.species(stand.species), stand, grid.voxel_m, face, wrap, &mut scratch);
-                totals.add(&scratch, area);
+                let (runs, area) = others.next().expect("a crown read per other neighbour");
+                totals.add(runs, area);
             }
         }
         // Every field cell on a requested column — the slice's own, and those of other slices
         // on the columns its stands' crowns reach — after the stands, each column bottom-up:
         // every requested column receives the same additions as the whole-world pass.
         let wanted: Vec<usize> = totals.wanted().collect();
-        for col in wanted {
-            let (x, z) = ((col % wrap.width as usize) as u32, (col / wrap.width as usize) as u32);
-            let total = totals.at_mut(col);
-            for cell in self.field.column_cells(x, z) {
-                for stock in &cell.stocks {
-                    *total += stock_cover(self, cell, stock, face) / f64::from(cell.faces.max(1));
-                }
-            }
+        let field_totals = crate::step::for_chunks(wanted.len(), threads, &mut Vec::new(), || (), |r, _| {
+            wanted[r]
+                .iter()
+                .map(|&col| {
+                    let (x, z) = ((col % wrap.width as usize) as u32, (col / wrap.width as usize) as u32);
+                    let mut total = totals.at(col);
+                    for cell in self.field.column_cells(x, z) {
+                        for stock in &cell.stocks {
+                            total += stock_cover(self, cell, stock, face) / f64::from(cell.faces.max(1));
+                        }
+                    }
+                    total
+                })
+                .collect::<Vec<f64>>()
+        });
+        for (&col, total) in wanted.iter().zip(field_totals.into_iter().flatten()) {
+            *totals.at_mut(col) = total;
         }
         let mut stocks = Vec::new();
         for &slot in &field_mine {
@@ -144,19 +185,22 @@ impl Flora {
                 sc.trophic == Trophic::Saprotroph && radius_bound(sc, grid.voxel_m) > 0
             });
         if indexed {
-            let mut seen = FxHashMap::<u32, u64>::default();
-            let mut slots = Vec::new();
+            // The requested columns' slots, each once, ascending: a dense bitset over the
+            // slots read out in order (PAR-START; it was a hash map of words and a sort).
+            let mut seen = vec![0u64; self.crowns.reach.slot_space().div_ceil(64)];
             for col in totals.wanted() {
                 for &slot in self.crowns.reach.column_slots(col) {
-                    let word = seen.entry(slot / 64).or_default();
-                    let bit = 1 << (slot % 64);
-                    if *word & bit == 0 {
-                        *word |= bit;
-                        slots.push(slot);
-                    }
+                    seen[slot as usize / 64] |= 1 << (slot % 64);
                 }
             }
-            slots.sort_unstable();
+            let mut slots = Vec::new();
+            for (word, &bits) in seen.iter().enumerate() {
+                let mut bits = bits;
+                while bits != 0 {
+                    slots.push((word * 64) as u32 + bits.trailing_zeros());
+                    bits &= bits - 1;
+                }
+            }
             let mut candidates: Vec<_> = self.crowns.reach.dense_ranks(&slots).collect();
             candidates.sort_unstable();
             return candidates;

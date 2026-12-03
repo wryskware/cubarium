@@ -168,11 +168,11 @@ fn an_off_slice_vine_waits_for_its_own_slice_after_support_loss() {
             let mut f = initial.clone();
             let climate = Climate::of(&edited, f.config.upkeep_q10);
             with_test_pieces(serial, 1, || {
-                crate::cover::prep_slice(&mut f, &edited, &map, theirs);
+                crate::cover::prep_slice(&mut f, &edited, &map, theirs, 1);
                 crate::cover::grow(&mut f, &edited, climate, 1, 1, threads);
                 assert!(f.cover.vine(id).is_some());
                 let between = crate::snapshot::encode(&f);
-                crate::cover::prep_slice(&mut f, &edited, &map, mine);
+                crate::cover::prep_slice(&mut f, &edited, &map, mine, 1);
                 crate::cover::grow(&mut f, &edited, climate, 1, 1, threads);
                 assert!(f.cover.vine(id).is_none(), "mode {mode}, loss must be handled on its slice");
                 assert!(f.cover.vine(other_id).is_some());

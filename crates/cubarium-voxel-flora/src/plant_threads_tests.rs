@@ -414,3 +414,88 @@ fn faces_of_vines_stepped_apart_book_their_burns_in_slot_order() {
         }
     }
 }
+
+// ------------------------------------------------- PAR-START: the drink's withdrawal
+
+/// **The planned drink withdrawn over the pools is the serial withdrawal**: the busy world's
+/// overlapped ticks, each plan withdrawn with [`crate::DrinkPlan::withdraw_with`] on 1, 2
+/// and 8 threads with every fan-out forced from one entry, against the serial reference;
+/// the saved layer and world equal after every tick. The plans hold thousands of cells over
+/// many columns, and some cells the live world bounds below their plan (the short list).
+#[test]
+fn the_withdrawal_split_over_the_pools_is_the_serial_withdrawal() {
+    fn run_withdrawn(threads: usize, serial: bool) -> (Vec<(Vec<u8>, Vec<u8>)>, usize, usize) {
+        let (mut world, mut flora) = busy(4, 0);
+        let (mut after, mut entries, mut short) = (Vec::new(), 0, 0);
+        with_test_pieces(serial, 1, || {
+            for _ in 0..3 * E {
+                if let Some(mut step) = flora.begin_planned_clocked(&world, threads) {
+                    flora.read_planned(&mut step, &world, threads);
+                    flora.plan_drink(&mut step, &world, threads);
+                    flora.finish_planned(step, &world, threads);
+                }
+                world.step();
+                // Another drinker beside the plan: every third column's soil loses most of
+                // its water, so the live world bounds the cells there below their plan.
+                for x in (0..40i64).step_by(3) {
+                    for z in 0..12 {
+                        for y in 1..=2 {
+                            world.apply(WorldCommand::WithdrawPore { x, y, z, volume_m3: 0.3 });
+                        }
+                    }
+                }
+                if let Some(mut plan) = flora.take_drink_plan() {
+                    plan.withdraw_with(&mut world, threads);
+                    let (n, s) = plan.withdrawn_counts();
+                    entries = entries.max(n);
+                    short += s;
+                    flora.finish_drink(plan);
+                }
+                after.push((crate::snapshot::encode(&flora), cubarium_voxel::snapshot::encode(&world)));
+            }
+        });
+        (after, entries, short)
+    }
+    let (want, entries, short) = run_withdrawn(1, true);
+    assert!(entries >= 64, "fixture: the largest plan held {entries} cells");
+    assert!(short > 0, "fixture: no cell was bounded below its plan");
+    for threads in THREADS {
+        let (got, ..) = run_withdrawn(threads, false);
+        for (t, (a, b)) in want.iter().zip(&got).enumerate() {
+            assert!(a.0 == b.0, "{threads} threads: the plants differ from the serial withdrawal's after tick {}", t + 1);
+            assert!(a.1 == b.1, "{threads} threads: the world differs from the serial withdrawal's after tick {}", t + 1);
+        }
+    }
+}
+
+/// **The busy world with its ground cover in the field** (PAR-START: the field's ground
+/// areas and its receivers' light split over the pool), overlapped and chained, at 1, 2
+/// and 8 threads with every fan-out forced from one item: the saved layer and world equal
+/// the serial loops' after every tick.
+#[test]
+fn the_threaded_field_step_is_the_serial_loops_step_on_a_busy_world() {
+    let field_busy = || {
+        let (world, mut flora) = busy(4, 0);
+        flora.config.groundcover_field = true;
+        // Turf and pads seeded now go to the field, among and beside the stands.
+        for x in (0..40i64).step_by(2) {
+            for z in 0..10 {
+                let species = if (x + i64::from(z)) % 3 == 0 { Species::Velvetpad } else { Species::Springturf };
+                let wood = flora.config.species(species).wood_max;
+                flora.apply(&world, Command::Seed { x, z, species, wood });
+            }
+        }
+        (world, flora)
+    };
+    for planned in [false, true] {
+        let (reference, want) = run(field_busy(), planned, 1, true, 3 * E);
+        assert!(reference.field.cells().len() >= 8, "fixture: {} field cells", reference.field.cells().len());
+        for threads in THREADS {
+            let (_, got) = run(field_busy(), planned, threads, false, 3 * E);
+            for (t, (a, b)) in want.iter().zip(&got).enumerate() {
+                assert!(a.0 == b.0, "planned {planned}, {threads} threads: the plants differ after tick {}", t + 1);
+                assert!(a.1 == b.1, "planned {planned}, {threads} threads: the world differs after tick {}", t + 1);
+            }
+        }
+    }
+}

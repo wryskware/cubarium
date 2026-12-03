@@ -256,8 +256,18 @@ impl Active {
     /// Terrain pruning originally swept the clamped sites after finding any
     /// unsupported member. In band mode the sorted range ends at the world
     /// edge; a deposit beyond it can still be in that sweep.
-    pub(crate) fn unsupported(&self, mine: &[u32], n: usize, site: impl Fn(usize) -> Site, supported: impl Fn(Site) -> bool) -> Vec<usize> {
-        let mut gone: Vec<_> = mine.iter().map(|&i| i as usize).filter(|&i| !supported(site(i))).collect();
+    #[cfg(test)]
+    pub(crate) fn unsupported(&self, mine: &[u32], n: usize, site: impl Fn(usize) -> Site + Sync, supported: impl Fn(Site) -> bool + Sync) -> Vec<usize> {
+        self.unsupported_with(mine, n, site, supported, 1)
+    }
+
+    /// [`Active::unsupported`] with `mine` read in contiguous runs over `threads` of the
+    /// compute pool and joined in order (PAR-START): the same list at any thread count.
+    pub(crate) fn unsupported_with(&self, mine: &[u32], n: usize, site: impl Fn(usize) -> Site + Sync, supported: impl Fn(Site) -> bool + Sync, threads: usize) -> Vec<usize> {
+        let mut gone: Vec<usize> = crate::step::for_chunks(mine.len(), threads, &mut Vec::new(), || (), |r, _| {
+            mine[r].iter().map(|&i| i as usize).filter(|&i| !supported(site(i))).collect::<Vec<usize>>()
+        })
+        .concat();
         if !gone.is_empty() && let Some(m) = self.map().filter(|m| m.tile == 0)
             && n > 0 && site(n - 1).x >= m.width && self.col(m.width - 1, 0)
         {

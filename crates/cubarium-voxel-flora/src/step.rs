@@ -393,7 +393,7 @@ impl std::fmt::Debug for PlantStep {
 /// reads read: the decomposition snapshot, terrain pruning, the sky cache's version,
 /// the cover's prep, drowning, and the vines' drink wants. Writes the layer.
 fn prep(flora: &mut Flora, world: &World, threads: usize, span: u64, act: Active) -> PlantStep {
-    prep_with_areas(flora, world, threads, span, act, Flora::step_ground_m2)
+    prep_with_areas(flora, world, threads, span, act, |f, grid, act, mine| f.step_ground_m2_with(grid, act, mine, threads))
 }
 
 fn prep_with_areas(
@@ -462,7 +462,7 @@ fn prep_with_areas(
     cubarium_voxel::voxel_phase!(Cover, {
         match act.map() {
             None => crate::cover::prep(flora, world),
-            Some(map) => crate::cover::prep_slice(flora, world, map, act.index()),
+            Some(map) => crate::cover::prep_slice(flora, world, map, act.index(), threads),
         }
     });
     list_faces(flora);
@@ -1192,7 +1192,7 @@ fn prune_unsupported(flora: &mut Flora, world: &World, act: &Active, mine_ground
     let supported = |site: Site| view.is_support(site.x as i64, site.y, site.z) && !built_site(&view, site);
 
     let mine = crate::spread::mine(act, spread_edits, stands);
-    let gone = act.unsupported(&mine, stands.len(), |i| stands[i].site, supported);
+    let gone = act.unsupported_with(&mine, stands.len(), |i| stands[i].site, supported, threads);
     for &i in &gone {
         let stand = &stands[i];
         let organic = stand.material();
@@ -1203,7 +1203,7 @@ fn prune_unsupported(flora: &mut Flora, world: &World, act: &Active, mine_ground
     remove_at(stands, &gone);
     crate::spread::removed(spread_edits, stands, &gone);
 
-    let gone = act.unsupported(mine_ground, ground.len(), |i| ground[i].site, supported);
+    let gone = act.unsupported_with(mine_ground, ground.len(), |i| ground[i].site, supported, threads);
     for &i in &gone {
         let g = &ground[i];
         flora.ground_slices.removed(g.site);
@@ -1378,6 +1378,22 @@ pub(crate) fn sky_sites(
         cache.push((site(i), v));
     }
     open
+}
+
+/// `fresh` (site-sorted, none of its sites in `cache`) merged into the site-sorted `cache`:
+/// the vector sorting their concatenation by site gives, the cache's tail moved once per
+/// fresh entry instead of the whole cache sorted again (PAR-START).
+pub(crate) fn merge_sky(cache: &mut Vec<(Site, f64)>, fresh: &[(Site, f64)]) {
+    let Some(&first) = fresh.first() else { return };
+    let at: Vec<usize> = fresh.iter().map(|e| cache.partition_point(|c| c.0 < e.0)).collect();
+    let mut end = cache.len();
+    cache.resize(end + fresh.len(), first);
+    for j in (0..fresh.len()).rev() {
+        let p = at[j];
+        cache.copy_within(p..end, p + j + 1);
+        cache[p + j] = fresh[j];
+        end = p;
+    }
 }
 
 // ----------------------------------------------------------------- 3. drowning
@@ -1896,22 +1912,30 @@ fn light_per_stand(
     let field_lit = if field.is_empty() {
         Vec::new()
     } else {
-        let mut faces: Vec<Site> = field.iter().map(|r| r.site).collect();
-        faces.dedup();
-        let face_sky = sky_sites(sky, &view, faces.len(), |i| faces[i], threads);
-        let mut k = 0;
-        let mut mine: Vec<Shade> = Vec::new();
-        let raw: Vec<f64> = field
+        // Each receiver's face: the run of equal sites it lies in.
+        let mut faces: Vec<Site> = Vec::new();
+        let face_of: Vec<u32> = field
             .iter()
             .map(|r| {
-                while faces[k] != r.site {
-                    k += 1;
+                if faces.last() != Some(&r.site) {
+                    faces.push(r.site);
                 }
-                mine.clear();
-                shade_layers_into(config, r, voxel_m, &mut mine);
-                shaded(r, &mine, face_sky[k], usize::MAX, false)
+                faces.len() as u32 - 1
             })
             .collect();
+        let face_sky = sky_sites(sky, &view, faces.len(), |i| faces[i], threads);
+        // PAR-START: the receivers in contiguous runs on the compute pool, joined in order.
+        let raw: Vec<f64> = for_chunks(field.len(), threads, &mut Vec::new(), Vec::new, |range, mine: &mut Vec<Shade>| {
+            range
+                .map(|i| {
+                    let r = &field[i];
+                    mine.clear();
+                    shade_layers_into(config, r, voxel_m, mine);
+                    shaded(r, mine, face_sky[face_of[i] as usize], usize::MAX, false)
+                })
+                .collect::<Vec<f64>>()
+        })
+        .concat();
         crate::groundcover::respond(config, field, raw)
     };
     // Glassfilm (`film.rs`): the open sky over each film site times what every foliage
@@ -2307,6 +2331,8 @@ pub(crate) struct DrinkScratch {
     /// The batched withdrawal's `(voxel, volume)` list, ascending, and what each gave.
     batch: Vec<(usize, f64)>,
     gave: Vec<f64>,
+    /// Under a plan, the batch positions bounded below their plan by the live world.
+    bounded: Vec<u32>,
 }
 
 /// Cells per **band** of the drink's per-cell scratch: the wants are filed by band as they
@@ -3035,11 +3061,27 @@ impl DrinkPlan {
     /// once for the batch, and keeps every receipt for
     /// [`crate::Flora::finish_drink`]. Touches no plant.
     pub fn withdraw(&mut self, world: &mut World) {
+        self.withdraw_with(world, 1);
+    }
+
+    /// Tests: the last withdrawal's batch length and how many of its cells came up short.
+    #[cfg(test)]
+    pub(crate) fn withdrawn_counts(&self) -> (usize, usize) {
+        (self.0.batch.len(), self.0.short.len())
+    }
+
+    /// [`DrinkPlan::withdraw`] over `threads` (PAR-START): the bounds read band by band on
+    /// the compute pool, the withdrawal split by soil column on the water pool
+    /// ([`World::withdraw_pores_with`]); the same batch, receipts and books to the bit.
+    pub fn withdraw_with(&mut self, world: &mut World, threads: usize) {
+        let threads = if serial_reference() { 1 } else { threads };
+        let below = chunk_floor(WITHDRAW_SERIAL_BELOW);
         let DrinkScratch {
             cell,
             receipts,
             short,
             batch,
+            bounded,
             gave,
             ..
         } = &mut self.0;
@@ -3047,25 +3089,76 @@ impl DrinkPlan {
         short.clear();
         // Every planned voxel's bound against the live world now, then one batched
         // withdrawal in ascending voxel order.
-        batch.clear();
         {
             let view = world.view();
-            for &(voxel, totals) in cell.0.iter().flatten() {
+            withdraw_batch(cell, &view, batch, bounded, threads);
+        }
+        world.withdraw_pores_below(batch, gave, threads, below);
+        receipts.extend_from_slice(gave);
+        // Short only where the water left less than the plan: a receipt a rounding
+        // below its request is the chained tick's receipt too.
+        for &k in bounded.iter() {
+            short.push((batch[k as usize].0 as u32, gave[k as usize]));
+        }
+    }
+}
+
+/// Planned drink cells under which [`DrinkPlan::withdraw_with`] withdraws on the calling
+/// thread, and the fewest a worker reads the bounds of (layout numbers, not knobs: below
+/// them the pool's hand-off costs more than the cells).
+pub(crate) const WITHDRAW_SERIAL_BELOW: usize = 2048;
+const WITHDRAW_CHUNK: usize = 1024;
+
+/// The withdrawal's batch: every planned voxel's `(voxel, volume)` in ascending voxel
+/// order, its volume the plan bounded by the cell's drinkable water now; and the batch
+/// positions whose bound fell below the plan (`volume < planned`), ascending. The bands'
+/// cells, end to end, are read in contiguous runs on the compute pool ([`for_chunks_floor`])
+/// and the runs joined in order: the same batch at any thread count.
+fn withdraw_batch(cell: &DrinkCells, view: &VoxelView<'_>, batch: &mut Vec<(usize, f64)>, bounded: &mut Vec<u32>, threads: usize) {
+    batch.clear();
+    bounded.clear();
+    // Where each band's cells start, end to end.
+    let mut starts = Vec::with_capacity(cell.0.len() + 1);
+    let mut n = 0;
+    for band in &cell.0 {
+        starts.push(n);
+        n += band.len();
+    }
+    starts.push(n);
+    let read = |range: std::ops::Range<usize>, batch: &mut Vec<(usize, f64)>, bounded: &mut Vec<u32>| {
+        let mut b = starts.partition_point(|&s| s <= range.start) - 1;
+        let mut at = range.start;
+        while at < range.end {
+            let band = &cell.0[b];
+            let (from, to) = (at - starts[b], (range.end - starts[b]).min(band.len()));
+            for &(voxel, totals) in &band[from..to] {
                 let planned = totals[1];
                 if planned > 0.0 {
-                    batch.push((voxel, planned.min(drinkable_m3(&view, voxel)).max(0.0)));
+                    let volume = planned.min(drinkable_m3(view, voxel)).max(0.0);
+                    if volume < planned {
+                        bounded.push(batch.len() as u32);
+                    }
+                    batch.push((voxel, volume));
                 }
             }
+            at = starts[b] + to;
+            b += 1;
         }
-        world.withdraw_pores(batch, gave);
-        for (&(voxel, volume), &got) in batch.iter().zip(gave.iter()) {
-            receipts.push(got);
-            // Short only where the water left less than the plan: a receipt a rounding
-            // below its request is the chained tick's receipt too.
-            if volume < cell[voxel][1] {
-                short.push((voxel as u32, got));
-            }
-        }
+    };
+    if chunk_count_floor(n, threads, WITHDRAW_CHUNK) <= 1 {
+        read(0..n, batch, bounded);
+        return;
+    }
+    let mut states: Vec<()> = Vec::new();
+    let parts = for_chunks_floor(n, threads, WITHDRAW_CHUNK, &mut states, || (), |range, _| {
+        let (mut b, mut s) = (Vec::new(), Vec::new());
+        read(range, &mut b, &mut s);
+        (b, s)
+    });
+    for (b, s) in parts {
+        let base = batch.len() as u32;
+        bounded.extend(s.into_iter().map(|k| base + k));
+        batch.extend_from_slice(&b);
     }
 }
 
@@ -6387,6 +6480,12 @@ mod tests {
                         let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
                         assert_eq!(bits(&got), bits(&expected), "{topology:?}, tile={tile}, slice={}", act.index());
                         assert_eq!(bits(&got_field), bits(&field), "{topology:?}, tile={tile}, slice={}", act.index());
+                        // PAR-START: split over the pool from one stand and one column a worker.
+                        for threads in [2, 8] {
+                            let (got, got_field) = with_test_pieces(false, 1, || f.step_ground_m2_with(grid, act, mine, threads));
+                            assert_eq!(bits(&got), bits(&expected), "{topology:?}, tile={tile}, {threads} threads");
+                            assert_eq!(bits(&got_field), bits(&field), "{topology:?}, tile={tile}, {threads} threads");
+                        }
                         (expected, field)
                     });
                     step.read(&reference, &reference_world, 2);
@@ -7864,6 +7963,7 @@ impl cubarium_voxel::memory::HeapBytes for DrinkScratch {
         r.vec(&child(p, "receipts"), &self.receipts);
         r.vec(&child(p, "batch"), &self.batch);
         r.vec(&child(p, "gave"), &self.gave);
+        r.vec(&child(p, "bounded"), &self.bounded);
         self.chunks.heap_bytes(r, &child(p, "chunks"));
     }
 }
@@ -8039,5 +8139,39 @@ mod torus_tests {
         let fresh = world.view().sky_visibility(0, 2, 0);
         assert!(fresh < before, "fixture roof must change the sky");
         assert_eq!(cached, fresh);
+    }
+}
+
+#[cfg(test)]
+mod par_start_sky_tests {
+    use super::merge_sky;
+    use crate::Site;
+
+    fn sites(n: u32, every: u32, from: u32) -> Vec<(Site, f64)> {
+        (0..n).map(|i| (Site { x: (from + i * every) % 37, y: (from + i * every) / 37, z: i % 3 }, f64::from(i) * 0.5)).collect()
+    }
+
+    /// **Merging new sites into the sky cache gives the stable sort of the two**: none,
+    /// one, several, before the first and past the last entry.
+    #[test]
+    fn merging_the_sky_is_sorting_the_concatenation() {
+        let mut all = sites(400, 5, 1);
+        all.sort_by_key(|e| e.0);
+        all.dedup_by_key(|e| e.0);
+        for pick in [0usize, 1, 2, 7, 50] {
+            let (mut cache, mut fresh) = (Vec::new(), Vec::new());
+            for (i, e) in all.iter().enumerate() {
+                if pick > 0 && (i % 13 == 0 || i == all.len() - 1) && fresh.len() < pick {
+                    fresh.push(*e);
+                } else {
+                    cache.push(*e);
+                }
+            }
+            let mut want = cache.clone();
+            want.extend(fresh.iter().copied());
+            want.sort_by_key(|e| e.0);
+            merge_sky(&mut cache, &fresh);
+            assert_eq!(cache, want, "{pick} fresh");
+        }
     }
 }
