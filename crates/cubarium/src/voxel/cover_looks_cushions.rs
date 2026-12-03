@@ -87,6 +87,12 @@ pub fn preset(id: &str) -> Option<Cushions> {
     [VELVET, BLUE, STONE, PAIR, MAT, FOLDED, LARGE].into_iter().find(|look| look.id == id)
 }
 
+/// Preserve the gaps between raised crowns when the fine mesh is coarsened.
+/// Shallower material is already represented on the underlying terrain.
+pub fn coarse_occupancy(id: &str) -> Option<f32> {
+    preset(id).filter(|c| c.surface != Surface::Seeded).map(|_| 0.42)
+}
+
 fn blend(a: u32, b: u32, mix: f32) -> u32 {
     let channel = |s| {
         let (x, y) = (((a >> s) & 255u32) as f32, ((b >> s) & 255u32) as f32);

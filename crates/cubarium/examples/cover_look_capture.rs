@@ -578,7 +578,7 @@ fn brick(look: &dyn CoverLook, faces: &[(FaceIn, Neighbours)], env: &Env<'_>, or
             finest: 1.0 / s as f32,
             anchor: [0.0; 3],
             levels: if s == 1 { 1 } else { 3 },
-            fill: Fill::Ball,
+            fill: cover_looks::moss::cushions::coarse_occupancy(look.name()).map_or(Fill::Ball, Fill::Cover),
             rigged: false,
         };
         let m = Model::build(&spec, grid, colours.clone()).map_err(anyhow::Error::msg)?;
