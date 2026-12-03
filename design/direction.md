@@ -933,6 +933,9 @@ ambient piece stays a mode.
   would make the voxels move around relative to each other, but idk if thats too expensive or basically like
   animating each blade individually.." Offered a smooth shift or one snapped to small-cube steps: "only do
   smooth." Also: "i dont wanna put a ton of resources in it".
+- **No seed marks on ground cover** (2026-12-03, on art/gen/runs/cover-look-2026-12-02/grass2-seed-marks.png,
+  to "hide them wherever ground cover grows, keep them on bare ground"): "sure. they need actual art but we
+  can wait on that. but i really dont like the little markers everyhwere all over the map currently".
 - **Colonist party mode** (2026-10-26, "for much later"): "one of them can DJ and they have a party with a
   bunch of cool LED lights (we do the lighting to animate it too) and music and dancing, and like even the
   animals can get involved if theyre on friendly terms with the colonists. like loftstriders wander over and
