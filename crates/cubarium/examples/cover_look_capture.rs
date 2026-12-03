@@ -74,6 +74,24 @@ struct Args {
     /// Hide ground seed-bank marks in the paused capture.
     #[arg(long)]
     hide_seed_marks: bool,
+    /// Build the visible candidate bricks and write their mesh counts without opening a device.
+    #[arg(long)]
+    counts_only: bool,
+    /// Six-second 60 Hz orbit of one moss candidate and normal stock.
+    #[arg(long)]
+    moss_orbit: Option<PathBuf>,
+    /// Draw a full-growth moss specimen on soil or rock around the focus.
+    #[arg(long)]
+    moss_plot: bool,
+    /// Blue cells per occupied eighth-square at full growth (AM-3).
+    #[arg(long)]
+    speckle_density: Option<f32>,
+    /// Six hexadecimal sRGB digits.
+    #[arg(long)]
+    speckle_blue: Option<String>,
+    /// Vertical offset in eighths from the top moss cell.
+    #[arg(long)]
+    speckle_height: Option<i32>,
     /// With `--today`: also today's picture with FAR-COVER's far level on (F-1).
     #[arg(long)]
     far_blocks: bool,
@@ -326,17 +344,36 @@ struct Faces {
 }
 
 impl Faces {
-    fn of(flora: FloraView<'_>, species: &[Species], row: Row, width: u32, depth: u32, wrap_z: bool) -> Faces {
+    fn of(flora: FloraView<'_>, species: &[Species], row: Row, width: u32, depth: u32, wrap_z: bool, field_stocks: bool) -> Faces {
         let mut faces: Vec<FaceIn> = flora.stands.iter()
             .filter(|s| species.contains(&s.species))
             .map(|s| face_of(flora.config, s))
             .collect();
+        if field_stocks {
+            for cell in flora.field.cells() {
+                for s in cell.stocks.iter().filter(|s| s.cover > 0. && species.contains(&s.species)) {
+                    let mut stand = cubarium_voxel_flora::groundcover::drawn_stand(flora.config, cell, s);
+                    match row {
+                        Row::Straw => cure(flora.config, &mut stand),
+                        Row::Grazed => graze(flora.config, &mut stand),
+                        _ => {}
+                    }
+                    let mut face = face_of(flora.config, &stand);
+                    face.cover = s.cover as f32;
+                    faces.push(face);
+                }
+            }
+        }
         if row == Row::Edge {
             for f in &mut faces {
-                f.cover = edge_cover(f.site.x);
+                f.cover *= edge_cover(f.site.x);
             }
             faces.retain(|f| f.cover > 0.0);
         }
+        Self::from_faces(faces, width, depth, wrap_z)
+    }
+
+    fn from_faces(faces: Vec<FaceIn>, width: u32, depth: u32, wrap_z: bool) -> Self {
         let mut columns: FxHashMap<(u32, u32), Vec<(u32, f32)>> = FxHashMap::default();
         for f in &faces {
             columns.entry((f.site.x, f.site.z)).or_default().push((f.site.y, f.cover));
@@ -364,6 +401,41 @@ impl Faces {
         }
         n
     }
+}
+
+/// Compare designs with identical stock on the same real ledge. The plot is a capture input only.
+fn moss_plot(world: &World, config: &FloraConfig, sp: Species, row: Row, pose: Pose) -> Result<Faces> {
+    use cubarium_voxel::Material;
+    let c = world.config();
+    let view = world.view();
+    let mut faces = Vec::new();
+    for dz in -8..=8 {
+        for dx in -12..=12 {
+            let x = (pose.focus[0].floor() as i32 + dx).rem_euclid(c.width as i32) as u32;
+            let mut z = pose.focus[2].floor() as i32 + dz;
+            if c.topology.wraps_z() { z = z.rem_euclid(c.depth as i32); }
+            if !(0..c.depth as i32).contains(&z) { continue; }
+            let z = z as u32;
+            let Some(y) = view.nearest_support(x.into(), z, pose.focus[1] as u32, 4, 3) else { continue };
+            let mat = view.material_at(x.into(),y,z);
+            let substrate = match sp {
+                Species::Stonecushion => matches!(mat, Material::Rock | Material::Bedrock),
+                Species::Velvetpad => mat == Material::Soil,
+                _ => false,
+            };
+            if !substrate || view.water_depth_m(x.into(),y,z) > 0.02 { continue; }
+            let r = (dx as f32/11.).powi(2) + (dz as f32/7.).powi(2);
+            let edge = if row == Row::Edge { (0.46 - dx as f32/5.5).clamp(0.,1.) } else { 1. };
+            let cover = ((1.-r)*4.).clamp(0.,1.) * edge;
+            if cover <= 0. { continue; }
+            faces.push(FaceIn { site: Site { x,y,z }, species: sp, cover,
+                size: 1., fill: if row == Row::Grazed { config.species(sp).graze_refuge as f32 } else { 1. },
+                stripped: row == Row::Grazed, cured: row == Row::Straw, moisture: 1.,
+                defence: 0., parcel: 0., colours: colours(config, sp) });
+        }
+    }
+    ensure!(!faces.is_empty(), "no exposed substrate for {sp:?} at the plot focus");
+    Ok(Faces::from_faces(faces, c.width, c.depth, c.topology.wraps_z()))
 }
 
 /// **Today's stand cells** of `species` by the face whose stand placed them (the control's
@@ -441,9 +513,10 @@ fn grid_of(cells: &[([i32; 3], u32)], palette: &mut Vec<u32>, index: &mut FxHash
 }
 
 /// Build one candidate's brick over `faces` (all in the 8x8 columns at `origin`).
-fn brick(look: &dyn CoverLook, faces: &[(FaceIn, Neighbours)], env: &Env<'_>, origin: (u32, u32), near: bool, world: &World, name: &str) -> Result<Option<Brick>> {
+fn brick(look: &dyn CoverLook, faces: &[(FaceIn, Neighbours)], env: &Env<'_>, origin: (u32, u32), near: bool, world: &World, name: &str, centre_anchor: bool) -> Result<Option<Brick>> {
     let view = world.view();
     let c = world.config();
+    let painted = look.ground_colour(&faces[0].0,[0.5;2]).is_some();
     let mut out = Vec::new();
     let mut levels: Vec<(i32, Vec<([i32; 3], u32)>)> = Vec::new();
     let wants = if near && look.has_near() { vec![Level::Near, Level::Mid] } else { vec![Level::Mid] };
@@ -508,10 +581,40 @@ fn brick(look: &dyn CoverLook, faces: &[(FaceIn, Neighbours)], env: &Env<'_>, or
             }
         });
     }
-    let model = model.expect("a level");
+    let mut model = model.expect("a level");
+    if painted {
+        // The contact face of a cube sitting directly on its support is buried.
+        // At coarser levels retain all faces to respect the quantised silhouette.
+        let fine = &mut model.levels[0];
+        let min = fine.origin.map(|v| (v * 8.).round() as i32);
+        fine.faces.retain(|face| {
+            let p = face[0];
+            if p >> 24 != 2 { return true; }
+            let y = min[1] + ((p >> 8) & 255) as i32;
+            if y % 8 != 0 || y < 8 { return true; }
+            let x = i64::from(origin.0) + i64::from(min[0] + (p & 255) as i32).div_euclid(8);
+            let z = origin.1 + ((min[2] + ((p >> 16) & 255) as i32) / 8) as u32;
+            !view.is_solid(x, (y/8 - 1) as u32, z)
+        });
+        // A real empty last level lets the fine pass fade to the persistent terrain paint.
+        model.levels.push(cubarium_gpu::fine::Level { size: 1., origin: [0.;3],
+            dims: [0;3], voxels: 0, faces: Vec::new(), skin: Vec::new() });
+    }
+    let mut pos = [origin.0 as f32, 0., origin.1 as f32];
+    if centre_anchor {
+        // The fine pass chooses its level at the instance origin. Put that
+        // origin on this shelf and keep the same world-space geometry.
+        for axis in 0..3 {
+            let offset = model.centre[axis];
+            pos[axis] += offset;
+            for level in &mut model.levels { level.origin[axis] -= offset; }
+        }
+        model.top -= model.centre[1];
+        model.centre = [0.;3];
+    }
     let quads = model.levels.iter().map(|l| l.faces.len()).collect();
     Ok(Some(Brick {
-        pos: [origin.0 as f32, 0.0, origin.1 as f32],
+        pos,
         model,
         faces: faces.len(),
         near_cells,
@@ -530,7 +633,7 @@ fn is_moss(species: Species) -> bool {
 /// Test an 8x8-column brick against the camera. Moss can be visible across the ring seam.
 /// Its fine groups split shelves vertically to fit the model's eight-bit coordinates.
 /// Larger mid-only groups leave enough figure slots for the world at the far camera.
-fn visible_groups(faces: &Faces, view: &CoreView, fov: f32, height: u32, target_px: f32) -> DrawGroups {
+fn visible_groups(faces: &Faces, views: &[CoreView], fov: f32, height: u32, target_px: f32, specimen: bool) -> DrawGroups {
     let mut bricks: BTreeMap<(u32, u32), Vec<&FaceIn>> = BTreeMap::new();
     for f in &faces.faces {
         bricks.entry((f.site.x / 8 * 8, f.site.z / 8 * 8)).or_default().push(f);
@@ -539,6 +642,8 @@ fn visible_groups(faces: &Faces, view: &CoreView, fov: f32, height: u32, target_
     for ((x, z), list) in bricks {
         let moss = is_moss(list[0].species);
         let y = list.iter().map(|f| f.site.y as f32).sum::<f32>() / list.len() as f32 + 1.0;
+        let low = list.iter().map(|f| f.site.y).min().unwrap() as f32;
+        let high = list.iter().map(|f| f.site.y).max().unwrap() as f32 + 2.;
         let laps = if moss { -1..=1 } else { 0..=0 };
         let z_laps = if faces.wrap_z { laps.clone() } else { 0..=0 };
         let mut visible = false;
@@ -547,8 +652,14 @@ fn visible_groups(faces: &Faces, view: &CoreView, fov: f32, height: u32, target_
             for lz in z_laps.clone() {
                 let centre = [x as f32 + 4.0 + (lx as f32) * faces.width as f32, y,
                               z as f32 + 4.0 + (lz as f32) * faces.depth as f32];
-                let (px, inside) = project(view, fov, height, centre, 0.25);
-                if inside {
+                for view in views {
+                    let (px, inside) = project(view, fov, height, centre, 0.25);
+                    let bounds_seen = specimen && cubarium_gpu::wgpu_backend::mesh_core::in_view(
+                        &view.view_proj,
+                        [centre[0]-4., low, centre[2]-4.],
+                        [centre[0]+4., high, centre[2]+4.],
+                    );
+                    if !inside && !bounds_seen { continue; }
                     visible = true;
                     near |= ideal_level(px, 0.125, target_px) < if moss { 2.75 } else { 3.5 };
                 }
@@ -564,6 +675,71 @@ fn visible_groups(faces: &Faces, view: &CoreView, fov: f32, height: u32, target_
         }
     }
     groups
+}
+
+type Counts = serde_json::Map<String, serde_json::Value>;
+
+/// The same meshed bricks and denominators feed the device and the CPU counts report.
+fn build_counted(look_: &dyn CoverLook, li: usize, seen: &DrawGroups, env: &Env<'_>, world: &World,
+    app_models: &[Model], app_instances: &[FineInstance], view: &CoreView, fov: f32, height: u32,
+    target_px: f32, moss_comparison: bool, specimen: bool) -> Result<(Vec<Model>, Vec<FineInstance>, Counts)> {
+    let built: Vec<Result<Option<Brick>>> = {
+        use rayon::prelude::*;
+        seen.par_iter().map(|(&(origin, _, near), faces)| brick(look_, faces, env, origin, near, world, look_.name(), specimen)).collect()
+    };
+    let mut models = app_models.to_vec();
+    let mut instances = app_instances.to_vec();
+    let mut counts = serde_json::Map::new();
+    let (mut faces, mut near_cells, mut mid_cells, mut drawn) = (0usize, 0usize, 0usize, 0usize);
+    let mut quads = [0usize; 4];
+    for (bi, b) in built.into_iter().enumerate() {
+        let Some(b) = b? else { continue };
+        faces += b.faces;
+        near_cells += b.near_cells;
+        mid_cells += b.mid_cells;
+        let finest = b.model.finest;
+        let first = if b.model.levels.len() == 1 { 3 } else { 0 };
+        for (i, q) in b.quads.iter().enumerate() {
+            quads[first + i] += q;
+        }
+        // The level the pass will pick here, by the same rule (estimate).
+        let y = b.model.centre[1];
+        let projected = |lap: i32| {
+            let x = b.pos[0] + 4.0 + lap as f32 * world.config().width as f32;
+            project(view, fov, height, [x, y, b.pos[2] + 4.0], 0.0)
+        };
+        let px = if specimen {
+            project(view, fov, height, b.pos, 0.).0
+        } else if moss_comparison {
+            (-1..=1).map(projected).filter(|(_, visible)| *visible)
+                .map(|(px, _)| px).fold(0.0, f32::max)
+        } else {
+            projected(0).0
+        };
+        let lvl = ideal_level(px, finest, target_px).round().clamp(0.0, (b.model.levels.len() - 1) as f32) as usize;
+        drawn += b.quads[lvl];
+        instances.push(FineInstance {
+            key: (1 << 61) | ((li as u64) << 40) | bi as u64,
+            model: models.len(),
+            place: FinePlace::Free { pos: b.pos, heading: std::f32::consts::FRAC_PI_2 },
+        });
+        models.push(b.model);
+    }
+    for (k, v) in [
+        ("faces", faces), ("bricks", seen.len()), ("near_cells", near_cells), ("mid_cells", mid_cells),
+        ("quads_eighth", quads[0]), ("quads_quarter", quads[1]), ("quads_half", quads[2]), ("quads_mid", quads[3]),
+        ("quads_drawn_estimate", drawn),
+    ] {
+        counts.insert(k.into(), v.into());
+    }
+    if moss_comparison {
+        for (key, near_only) in [("eligible_faces", false), ("near_eligible_faces", true)] {
+            let n: usize = seen.iter().filter(|(key, _)| !near_only || (key.2 && look_.has_near()))
+                .map(|(_, faces)| faces.len()).sum();
+            counts.insert(key.into(), n.into());
+        }
+    }
+    Ok((models, instances, counts))
 }
 
 /// Render `frames` frames of `view` (the fine clock stepping), the last one's pixels.
@@ -604,8 +780,31 @@ fn main() -> Result<()> {
     let cams: Vec<(String, Pose)> = poses.into_iter().filter(|(n, _)| args.camera.is_empty() || args.camera.contains(n)).collect();
     ensure!(!cams.is_empty(), "no camera");
     let rows: Vec<Row> = args.rows.iter().map(|r| Row::parse(r)).collect::<Result<_>>()?;
-    let looks: Vec<&'static dyn CoverLook> = args.looks.iter()
-        .map(|n| cover_looks::by_name(n).with_context(|| format!("no candidate {n}")))
+    let t0 = Instant::now();
+    let (world, mut flora, fauna) = load(&args.save)?;
+    let c = world.config();
+    let mut moss = Vec::new();
+    for n in &args.looks {
+        if let Some(mut arm) = cover_looks::moss::cushions::preset(n) {
+            arm.field.periods = [c.width, if c.topology.wraps_z() { c.depth } else { 0 }];
+            if let Some(v) = args.speckle_density {
+                ensure!((0.0..=1.0).contains(&v), "speckle density must be 0..1");
+                arm.speckle_density = v;
+            }
+            if let Some(v) = &args.speckle_blue {
+                let v = v.trim_start_matches('#');
+                ensure!(v.len() == 6, "expected six sRGB hex digits");
+                arm.speckle_blue = u32::from_str_radix(v, 16)?;
+            }
+            if let Some(h) = args.speckle_height {
+                ensure!((1..=8).contains(&h), "speckle height must be 1..8");
+                arm.speckle_height = h;
+            }
+            moss.push(arm);
+        }
+    }
+    let looks: Vec<&dyn CoverLook> = args.looks.iter()
+        .map(|n| moss.iter().find(|m| m.id == n).map(|m| m as &dyn CoverLook).or_else(|| cover_looks::by_name(n)).with_context(|| format!("no candidate {n}")))
         .collect::<Result<_>>()?;
     ensure!(args.today != !looks.is_empty(), "give --today or --looks");
     let species: Vec<Species> = if let Some(target) = &args.moss_species {
@@ -619,9 +818,13 @@ fn main() -> Result<()> {
         s
     };
     let moss_comparison = species.iter().copied().all(is_moss);
+    ensure!(!args.counts_only || (!args.today && args.moss_orbit.is_none()), "counts only needs candidate stills");
     cubarium_gpu::wgpu_backend::allow_ray_queries(cfg!(feature = "rtx"));
-    let t0 = Instant::now();
-    let (world, mut flora, fauna) = load(&args.save)?;
+    if args.moss_orbit.is_some() {
+        ensure!(moss_comparison && looks.len() == 1 && cams.len() == 1 && rows == [Row::Normal],
+            "a moss orbit needs one look, one camera and the normal row");
+    }
+    ensure!(!args.moss_plot || (!args.today && moss_comparison && species.len() == 1), "moss plot needs one moss species");
     if args.hide_seed_marks {
         flora = without_seed_marks(&world, &flora)?;
     }
@@ -682,11 +885,45 @@ fn main() -> Result<()> {
         // The reference stamps use whole stands. Rules receive fractional cover on the
         // original faces, so the taper is applied exactly once.
         let stock = if moss_comparison && matches!(row, Row::Edge) { flora.view() } else { f.view() };
-        let faces = Faces::of(stock, &species, row, c.width, c.depth, moss_comparison && c.topology.wraps_z());
+        let faces = if args.moss_plot {
+            moss_plot(&world, flora.config(), species[0], row, cams[0].1)?
+        } else {
+            Faces::of(stock, &species, row, c.width, c.depth, moss_comparison && c.topology.wraps_z(), !moss.is_empty())
+        };
         eprintln!("cover_look_capture: row {} has {} faces, {} stamped faces", row.name(), faces.faces.len(), today.len());
         inputs.push(RowIn { row, faces, today });
     }
+    let specimen = args.moss_plot || !moss.is_empty();
+    if args.counts_only {
+        let out = args.out.join("counts");
+        std::fs::create_dir_all(&out)?;
+        for (name, pose) in &cams {
+            let view = pose.camera().view(size);
+            for input in &inputs {
+                let groups = visible_groups(&input.faces, std::slice::from_ref(&view), pose.fov, size.1, target_px, specimen);
+                let env = Env { seconds: 0., wind: args.wind, today: Some(&input.today) };
+                for (li, look_) in looks.iter().enumerate() {
+                    let (_, _, counts) = build_counted(*look_, li, &groups, &env, &world, &[], &[],
+                        &view, pose.fov, size.1, target_px, moss_comparison, specimen)?;
+                    std::fs::write(out.join(format!("{name}-{}-{}.json",input.row.name(),look_.name())),
+                        serde_json::to_vec_pretty(&counts)?)?;
+                }
+            }
+        }
+        return Ok(());
+    }
     let mut bare = flora.clone();
+    if specimen && flora.view().field.cells().iter().any(|c| c.stocks.iter().any(|s| species.contains(&s.species))) {
+        use cubarium_voxel::statecodec::compact;
+        let field = flora.view().field;
+        let mut kept = field.cells().to_vec();
+        for c in &mut kept { c.stocks.retain(|s| !species.contains(&s.species)); }
+        let mut value = ciborium::Value::serialized(field)?;
+        let (_,cells) = value.as_map_mut().context("field map")?.iter_mut()
+            .find(|(k,_)| k.as_text()==Some("cells")).context("field cells")?;
+        *cells = ciborium::Value::Bytes(compact::encode(&kept));
+        bare = with_flora_field(&world,&bare,"field",value)?;
+    }
     let gone: Vec<_> = flora.view().stands.iter().filter(|s| species.contains(&s.species)).map(|s| (s.site, s.place)).collect();
     bare.remove_stands(&gone);
     let mut live = open(&args, &root, world.clone(), bare, fauna.clone(), size)?;
@@ -706,50 +943,29 @@ fn main() -> Result<()> {
             let (app_instances, lod) = core.fine_instances().map(|(i, l)| (i.to_vec(), l)).context("no fine pass")?;
             let lod = LodLook { target_px, ..lod };
             for input in &inputs {
-                let seen = visible_groups(&input.faces, &view, pose.fov, size.1, lod.target_px);
+                let orbit_view = |t: f32| CoreCamera::perspective(pose.focus, pose.yaw + 12.*t,
+                    pose.pitch, pose.fov, pose.zoom).view(size);
+                let views = if args.moss_orbit.is_some() {
+                    (0..=24).map(|i| orbit_view(i as f32/4.)).collect()
+                } else { vec![cam.view(size)] };
+                let seen = visible_groups(&input.faces, &views, pose.fov, size.1, lod.target_px, specimen);
                 for (li, look_) in looks.iter().enumerate() {
+                    if !moss.is_empty() {
+                        let paint = input.faces.faces.iter().filter_map(|f| {
+                            look_.ground_colour(f,[0.5;2])?;
+                            let rgba = std::array::from_fn(|i| {
+                                let uv = [i%4, i/4].map(|n| (n as f32 + 0.5)/4.);
+                                look_.ground_colour(f,uv).unwrap_or(0)
+                            });
+                            Some(([f.site.x,f.site.y,f.site.z],rgba))
+                        });
+                        core.set_ground_quarters(gpu, paint)?;
+                    }
                     let t = Instant::now();
                     let env = Env { seconds: 0.0, wind: args.wind, today: Some(&input.today) };
-                    let built: Vec<Result<Option<Brick>>> = {
-                        use rayon::prelude::*;
-                        seen.par_iter().map(|(&(origin, _, near), faces)| brick(*look_, faces, &env, origin, near, &world, look_.name())).collect()
-                    };
-                    let mut models = app_models.clone();
-                    let mut instances = app_instances.clone();
-                    let mut counts = serde_json::Map::new();
-                    let (mut faces, mut near_cells, mut mid_cells, mut drawn) = (0usize, 0usize, 0usize, 0usize);
-                    let mut quads = [0usize; 4];
-                    for (bi, b) in built.into_iter().enumerate() {
-                        let Some(b) = b? else { continue };
-                        faces += b.faces;
-                        near_cells += b.near_cells;
-                        mid_cells += b.mid_cells;
-                        let finest = b.model.finest;
-                        let first = if b.model.levels.len() == 1 { 3 } else { 0 };
-                        for (i, q) in b.quads.iter().enumerate() {
-                            quads[first + i] += q;
-                        }
-                        // The level the pass will pick here, by the same rule (estimate).
-                        let y = b.model.centre[1];
-                        let projected = |lap: i32| {
-                            let x = b.pos[0] + 4.0 + lap as f32 * c.width as f32;
-                            project(&view, pose.fov, size.1, [x, y, b.pos[2] + 4.0], 0.0)
-                        };
-                        let px = if moss_comparison {
-                            (-1..=1).map(projected).filter(|(_, visible)| *visible)
-                                .map(|(px, _)| px).fold(0.0, f32::max)
-                        } else {
-                            projected(0).0
-                        };
-                        let lvl = ideal_level(px, finest, lod.target_px).round().clamp(0.0, (b.model.levels.len() - 1) as f32) as usize;
-                        drawn += b.quads[lvl];
-                        instances.push(FineInstance {
-                            key: (1 << 61) | ((li as u64) << 40) | bi as u64,
-                            model: models.len(),
-                            place: FinePlace::Free { pos: b.pos, heading: std::f32::consts::FRAC_PI_2 },
-                        });
-                        models.push(b.model);
-                    }
+                    let (models, instances, mut counts) = build_counted(*look_, li, &seen, &env,
+                        &world, &app_models, &app_instances, &view, pose.fov, size.1, lod.target_px, moss_comparison, specimen)?;
+                    let (faces, drawn) = (counts["faces"].clone(), counts["quads_drawn_estimate"].clone());
                     let built_s = t.elapsed().as_secs_f64();
                     core.set_fine_models(gpu, models)?;
                     core.set_fine_instances(instances, lod, None);
@@ -761,19 +977,28 @@ fn main() -> Result<()> {
                     let dir = args.out.join("panels").join(name).join(input.row.name());
                     write_png(&dir.join(format!("{}.png", look_.name())), size, &rgba)?;
                     let stats = core.fine_stats();
-                    for (k, v) in [
-                        ("faces", faces), ("bricks", seen.len()), ("near_cells", near_cells), ("mid_cells", mid_cells),
-                        ("quads_eighth", quads[0]), ("quads_quarter", quads[1]), ("quads_half", quads[2]), ("quads_mid", quads[3]),
-                        ("quads_drawn_estimate", drawn),
-                    ] {
-                        counts.insert(k.into(), v.into());
-                    }
-                    if moss_comparison {
-                        for (key, near_only) in [("eligible_faces", false), ("near_eligible_faces", true)] {
-                            let n: usize = seen.iter().filter(|(key, _)| !near_only || (key.2 && look_.has_near()))
-                                .map(|(_, faces)| faces.len()).sum();
-                            counts.insert(key.into(), n.into());
-                        }
+                    if let Some(path) = &args.moss_orbit {
+                        use std::io::Write;
+                        use std::process::{Command, Stdio};
+                        let title = format!("{}   {}   /   normal growth", look_.name(), look_.title());
+                        let header = format!("pad=iw:ih+72:0:72:color=0x201d2c,drawtext=fontfile=/usr/share/fonts/TTF/DejaVuSans-Bold.ttf:text='{title}':fontsize=28:fontcolor=white:x=24:y=20");
+                        let mut encoder = Command::new("ffmpeg")
+                            .args(["-v","error","-y","-f","rawvideo","-pix_fmt","rgba","-s",
+                                &format!("{}x{}",size.0,size.1),"-r","60","-i","-",
+                                "-vf",&header,"-c:v","libx264","-preset","veryfast","-pix_fmt","yuv444p","-crf","12","-threads","4"])
+                            .arg(path).stdin(Stdio::piped()).spawn()?;
+                        let mut sink = encoder.stdin.take().context("ffmpeg input")?;
+                        let frames = (0..360).try_for_each(|i| -> Result<()> {
+                            let t = i as f32/60.;
+                            core.set_presentation_seconds(Some(f64::from(t)));
+                            core.set_fine_clock(2.4 + f64::from(t));
+                            sink.write_all(&core.render(gpu,r,&orbit_view(t),look,size)?.0)?;
+                            Ok(())
+                        });
+                        drop(sink);
+                        let status = encoder.wait()?;
+                        frames?;
+                        ensure!(status.success(), "orbit encoder failed");
                     }
                     counts.insert("today_stamped_cells".into(), input.today.values().map(Vec::len).sum::<usize>().into());
                     counts.insert("fine_stats".into(), format!("{stats:?}").into());

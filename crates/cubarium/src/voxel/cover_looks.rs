@@ -35,6 +35,9 @@ use rustc_hash::FxHashMap;
 #[path = "cover_looks_moss.rs"]
 pub mod moss;
 
+#[path = "cover_patch_field.rs"]
+pub mod patch_field;
+
 /// Eighths per voxel at [`Level::Near`].
 pub const NEAR: i32 = 8;
 
@@ -142,6 +145,10 @@ pub trait CoverLook: Sync {
     /// Whether it has a near drawing; without one, [`Level::Mid`] is drawn at every range.
     fn has_near(&self) -> bool {
         true
+    }
+    /// Optional sRGB paint at local x/z on the top face (unit square), with its mix in the high byte.
+    fn ground_colour(&self, _: &FaceIn, _: [f32; 2]) -> Option<u32> {
+        None
     }
     /// The face's cells at `level`, appended to `out`.
     fn cells(&self, face: &FaceIn, nb: &Neighbours, level: Level, env: &Env<'_>, out: &mut Vec<Cell>);

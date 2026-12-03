@@ -236,6 +236,7 @@ impl FineSun {
     }
 
     pub(super) fn set_meadow(&mut self, gpu: &Gpu, words: &[u32], wind: f32) -> anyhow::Result<bool> {
+        if words.is_empty() && self.header[26] == 0 { return Ok(false); }
         let base = super::meadow::WORDS_AT;
         let bytes = std::mem::size_of_val(words) as u64;
         let resize = base + bytes > self.buffer.size();
@@ -254,6 +255,8 @@ impl FineSun {
         if !words.is_empty() { gpu.queue.write_buffer(&self.buffer, base, bytemuck::cast_slice(words)); }
         self.header[26] = if words.is_empty() { 0 } else { (base / 4) as u32 };
         self.header[28] = wind.clamp(0.0, 2.0).to_bits();
+        self.header[29] = self.world[0];
+        self.header[30] = self.world[2];
         self.header_written = false;
         Ok(resize)
     }

@@ -20,10 +20,16 @@ struct Moss {
     species: Species,
 }
 
+#[path = "cover_looks_cushions.rs"]
+pub mod cushions;
+
 use Shape::*;
 use Species::{Stonecushion, Velvetpad};
 
 pub static LOOKS: &[&dyn CoverLook] = &[
+    &cushions::VELVET,
+    &cushions::BLUE,
+    &cushions::STONE,
     &Moss {
         id: "M-A",
         title: "Billow cushions",
