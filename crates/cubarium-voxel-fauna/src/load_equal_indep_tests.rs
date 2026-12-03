@@ -297,14 +297,16 @@ fn saved_and_loaded_at_two_and_eight_threads_steps_as_the_run_never_saved() {
 /// **A save right after a terrain edit** (the scent field's graph is then older than the
 /// terrain; the brief: the levels are dropped on a load by design, so the law is that the
 /// loaded run steps as the never-saved one, whatever that one does with its levels). A rock
-/// set on the soil at tick 60 with scent laid, saves at the edit and on each of the next 11
-/// ticks (across the field's next update), each loaded and stepped 30 ticks beside the twin.
+/// set on the soil at tick 72 with scent laid, saves at the edit and on each of the next 11
+/// ticks (across the field's next update: SIM3X-SMELL's 40-tick period puts it at tick 79, where
+/// the 10-tick period put one in any 12 ticks after tick 60), each loaded and stepped 30 ticks
+/// beside the twin.
 #[test]
 fn a_save_right_after_a_terrain_edit_steps_as_the_run_never_saved() {
     let (mut seen, mut fails, mut cases) = (BTreeMap::new(), Vec::new(), 0);
     for seed in [5u64, 23] {
         let (mut w, mut f, mut a) = populated(seed, Topology::Ring);
-        for _ in 0..60 {
+        for _ in 0..72 {
             tick(&mut w, &mut f, &mut a, 1);
         }
         assert!(under_way(&w, &a).iter().any(|k| k == "scent laid"), "fixture {seed}: scent laid before the edit");
