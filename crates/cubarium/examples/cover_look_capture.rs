@@ -114,6 +114,8 @@ impl Pose {
 const STILL_FRAMES: u32 = 24;
 /// The edge row's period across x, voxels.
 const EDGE_PERIOD: f32 = 64.0;
+/// Frames between rebuilds of a windy candidate in a film.
+const WIND_STEP: u32 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Row {
@@ -845,15 +847,27 @@ fn main() -> Result<()> {
                 core.forget_fine_levels();
                 core.set_fine_shadows(false);
                 let mut dropped = 0;
+                // In wind, the near groups are rebuilt every WIND_STEP frames (the wave moves
+                // at 60 / WIND_STEP steps a second); the mid-only blocks, far off, keep their
+                // first frame (their sheen does not move).
+                let (near_g, mid_g): (BTreeMap<Key, _>, BTreeMap<Key, _>) = groups.iter().map(|(k, v)| (*k, v.clone())).partition(|(k, _)| k.near);
+                let env0 = Env { seconds: tb as f32, wind: 0.0, today: Some(&input.today) };
+                let w0 = wind_at(arm.wind, 0.0);
+                let view0 = film_camera(film, &film_poses, 0.0, film_len).view(fsize);
+                let base = draw_look(arm.look, li, &mid_g, &env0, &w0, &world, (&app_models, &app_instances), &view0, fov, fsize.1, target_px)?;
+                let tw = Instant::now();
                 for i in 0..frames {
                     let t = i as f32 / 60.0;
                     let view = film_camera(film, &film_poses, t, film_len).view(fsize);
-                    if i == 0 || moving {
+                    if i == 0 || (moving && i % WIND_STEP == 0) {
                         let env = Env { seconds: tb as f32 + t, wind: 0.0, today: Some(&input.today) };
                         let w = wind_at(arm.wind, f64::from(t));
-                        let d = draw_look(arm.look, li, &groups, &env, &w, &world, (&app_models, &app_instances), &view, fov, fsize.1, target_px)?;
+                        let d = draw_look(arm.look, li + 64, &near_g, &env, &w, &world, (&base.models, &base.instances), &view, fov, fsize.1, target_px)?;
                         core.set_fine_models(gpu, d.models)?;
                         core.set_fine_instances(d.instances, lod, None);
+                    }
+                    if i == 30 {
+                        eprintln!("cover_look_capture: {} 30 frames in {:.1} s", arm.name, tw.elapsed().as_secs_f64());
                     }
                     core.set_presentation_seconds(Some(f64::from(t)));
                     core.set_fine_clock(f64::from(t));
