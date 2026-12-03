@@ -351,13 +351,16 @@ fn clock_and_scaling_inputs_derive_rates_and_explicit_overrides_win() {
     let burn_half = fg_half.core.maintenance_per_s * clocks_half.day_s * clocks_half.eff_day_frac(fg_half.sleep_upkeep);
     assert!((burn_half / burn_base - 0.5).abs() <= 1e-12);
 
-    // Doubling p_world doubles photosynthetic plant assimilation.
+    // Doubling p_world doubles photosynthetic plant assimilation. The doubled value is
+    // taken from the default at run time, so the test does not pin the tuned default.
+    let p_double = 2.0 * base.world.ecology.p_world;
+    let p_double_set = format!("world.ecology.p_world={p_double}");
     let double_p = Params::resolve(&Layers {
-        sets: vec!["world.ecology.p_world=12".into()],
+        sets: vec![p_double_set.clone()],
         ..Layers::default()
     })
-    .expect("p_world=12");
-    assert_eq!(double_p.world.ecology.p_world, 12.0);
+    .expect("p_world doubled");
+    assert_eq!(double_p.world.ecology.p_world, p_double);
     assert!((double_p.flora.springturf.assimilation / base.flora.springturf.assimilation - 2.0).abs() <= 1e-12);
     assert!((double_p.flora.bloomcrown.assimilation / base.flora.bloomcrown.assimilation - 2.0).abs() <= 1e-12);
 
@@ -368,7 +371,7 @@ fn clock_and_scaling_inputs_derive_rates_and_explicit_overrides_win() {
              [flora.bloomcrown]\nassimilation = 0.009\n",
         )),
         sets: vec![
-            "world.ecology.p_world=12".into(),
+            p_double_set,
             "fauna.founders.frondgrazer.core.maintenance_per_s=0.001".into(),
         ],
         ..Layers::default()
@@ -383,7 +386,7 @@ fn clock_and_scaling_inputs_derive_rates_and_explicit_overrides_win() {
     assert_eq!(day24.flora.bloomcrown.assimilation, 0.009, "explicit [flora] wins");
     assert!(
         (day24.flora.springturf.assimilation - base.flora.springturf.assimilation).abs() <= 1e-12,
-        "24-min day (0.5x) * p_world=12 (2x) = 1x for untouched plant assimilation"
+        "24-min day (0.5x) * doubled p_world (2x) = 1x for untouched plant assimilation"
     );
 
     // Non-positive scaling inputs are refused by the registry range.

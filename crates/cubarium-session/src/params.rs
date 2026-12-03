@@ -292,11 +292,14 @@ mod worker_budget_tests {
     #[test]
     fn sim_params_derives_from_preset_clocks_and_honours_explicit_overrides() {
         let base = super::SimParams::default().resolve_sets(&[]).expect("default resolves");
-        let table: toml::Table = toml::from_str(
+        // Double the default production factor, read at run time so the test does not pin
+        // the tuned default.
+        let p_double = 2.0 * base.world.ecology.p_world;
+        let table: toml::Table = toml::from_str(&format!(
             "[world.day]\nlength_min = 24\n\
-             [world.ecology]\np_world = 12.0\n\
+             [world.ecology]\np_world = {p_double:?}\n\
              [fauna.founders.frondgrazer.core]\nmaintenance_per_s = 0.001\n",
-        )
+        ))
         .expect("TOML");
         let sim = super::SimParams::from_table(table).expect("SimParams");
         let resolved = sim
@@ -312,7 +315,7 @@ mod worker_budget_tests {
         assert_eq!(resolved.flora.springturf.assimilation, 0.005, "explicit set= wins");
         assert!(
             (resolved.flora.bloomcrown.assimilation - base.flora.bloomcrown.assimilation).abs() <= 1e-12,
-            "24-min day (0.5x) * p_world=12 (2x) = 1x for untouched plant assimilation"
+            "24-min day (0.5x) * doubled p_world (2x) = 1x for untouched plant assimilation"
         );
     }
 }
