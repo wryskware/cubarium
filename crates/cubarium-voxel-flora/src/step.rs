@@ -1060,7 +1060,7 @@ fn prune_unsupported(flora: &mut Flora, world: &World, act: &Active, mine_ground
     let supported = |site: Site| view.is_support(site.x as i64, site.y, site.z) && !built_site(&view, site);
 
     let mine = crate::spread::mine(act, spread_edits, stands);
-    let gone = act.unsupported(&mine, stands.len(), |i| stands[i].site, supported);
+    let gone = act.unsupported_with(&mine, stands.len(), |i| stands[i].site, supported, threads);
     for &i in &gone {
         let stand = &stands[i];
         let organic = stand.material();
@@ -1071,7 +1071,7 @@ fn prune_unsupported(flora: &mut Flora, world: &World, act: &Active, mine_ground
     remove_at(stands, &gone);
     crate::spread::removed(spread_edits, stands, &gone);
 
-    let gone = act.unsupported(mine_ground, ground.len(), |i| ground[i].site, supported);
+    let gone = act.unsupported_with(mine_ground, ground.len(), |i| ground[i].site, supported, threads);
     for &i in &gone {
         let g = &ground[i];
         flora.ground_slices.removed(g.site);

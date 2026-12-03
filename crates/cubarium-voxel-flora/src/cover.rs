@@ -2417,6 +2417,18 @@ fn seep_wants(
         }
     }
     cubarium_voxel::voxel_seq_next!(spots, "vine_wants.share");
+    // PAR-START: each vine's root demand shared over its box in runs of vines on the
+    // compute pool, the wants joined in vine order; each vine's own sums written here.
+    let shares = step::for_chunks_floor(vines.len(), threads, VINE_CHUNK, &mut Vec::new(), || (), |range, _| {
+        let mut out = Vec::new();
+        for &vi in &vines[range] {
+            let (lo, hi) = spans[vi];
+            step::share_over_box(acc[vi].root_demand, &cells[lo..hi], &stock[lo..hi], |v, share| {
+                out.push((v as u32, vi as u32, share));
+            });
+        }
+        out
+    });
     for &vi in &vines {
         let a = &acc[vi];
         let aux = &mut cover.rt.aux[vi];
@@ -2430,10 +2442,9 @@ fn seep_wants(
         aux.demand = a.root_demand + a.wall_demand;
         aux.drank = 0.0;
         cover.vines[vi].water = if a.faces > 0 { a.water / f64::from(a.faces) } else { a.avail };
-        let (lo, hi) = spans[vi];
-        step::share_over_box(a.root_demand, &cells[lo..hi], &stock[lo..hi], |v, share| {
-            wants.push((v as u32, vi as u32, share));
-        });
+    }
+    for part in shares {
+        wants.extend_from_slice(&part);
     }
     let seep_from = wants.len();
     wants.extend_from_slice(&face_wants);

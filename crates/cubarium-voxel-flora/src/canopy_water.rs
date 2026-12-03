@@ -169,19 +169,22 @@ impl Flora {
                 sc.trophic == Trophic::Saprotroph && radius_bound(sc, grid.voxel_m) > 0
             });
         if indexed {
-            let mut seen = FxHashMap::<u32, u64>::default();
-            let mut slots = Vec::new();
+            // The requested columns' slots, each once, ascending: a dense bitset over the
+            // slots read out in order (PAR-START; it was a hash map of words and a sort).
+            let mut seen = vec![0u64; self.crowns.reach.slot_space().div_ceil(64)];
             for col in totals.wanted() {
                 for &slot in self.crowns.reach.column_slots(col) {
-                    let word = seen.entry(slot / 64).or_default();
-                    let bit = 1 << (slot % 64);
-                    if *word & bit == 0 {
-                        *word |= bit;
-                        slots.push(slot);
-                    }
+                    seen[slot as usize / 64] |= 1 << (slot % 64);
                 }
             }
-            slots.sort_unstable();
+            let mut slots = Vec::new();
+            for (word, &bits) in seen.iter().enumerate() {
+                let mut bits = bits;
+                while bits != 0 {
+                    slots.push((word * 64) as u32 + bits.trailing_zeros());
+                    bits &= bits - 1;
+                }
+            }
             let mut candidates: Vec<_> = self.crowns.reach.dense_ranks(&slots).collect();
             candidates.sort_unstable();
             return candidates;
