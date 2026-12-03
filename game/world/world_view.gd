@@ -845,7 +845,7 @@ func set_render_scale(choice: int) -> void:
 func render_scale() -> int:
 	if render_scale_override != 0:
 		return render_scale_override
-	return renderer.render_scale() if renderer != null else 67
+	return renderer.render_scale() if renderer != null else 100
 func set_vine_fine(enabled: bool) -> void:
 	vine_fine_override = enabled
 	if renderer != null:
