@@ -451,8 +451,12 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
 - **Veilhound breeding follows the dry season** (2026-12-02, a leaning, asked while reviewing neon's clock
   package `eco-c2-clocks`, which moved the breeding window onto a fixed 8-hour year unrelated to the Core's dry
   season): "probably after dry season. its roughly the same timeframe?" It is not the same timeframe in that
-  package: a dry-season cycle is 9 world days (108 real minutes), the year is 40 (8 hours). Whether a pack breeds
-  after every dry season or at most once a year is open.
+  package: a dry-season cycle is 9 world days (108 real minutes), the year is 40 (8 hours). Offered the two readings (after every dry season, or after a
+  dry season but at most once a year): "yeah the second reading is better." So: one litter a pack a year at
+  most, conceived after a dry season ends. Not built.
+- **Showing a year pass** (2026-12-02, a question Wrysk raised, nothing decided): "we should think how we want
+  to actually illustrate a year passing though. like are there overall seasonal changes? astrological things
+  that can be tracked? does ecology noticable change over the year in cycles?"
 - **Veilhounds hunt on hunger; young come to the kill** (2026-10-26): the "one big meal every 1-2 days" line
   "as only like, roughly what to expect of their metabolism ... they should just make big kills based on
   hunger (or predicted hunger)". On half-eaten carcasses: "do they actually get full? if so then maybe
