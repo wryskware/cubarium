@@ -336,3 +336,7 @@ impl<K> cubarium_voxel::memory::HeapBytes for KeyIndex<K> {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "groundcover_slice_tests.rs"]
+mod groundcover_slice_tests;
