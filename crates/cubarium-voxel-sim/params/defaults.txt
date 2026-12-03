@@ -7782,6 +7782,8 @@ world.day.start_hour	8.0
 world.day.temperature_peak_fraction	0.6666666666666666
 world.day.twilight_deg	6.0
 world.depth	24
+world.ecology.k_metab_over_day	1.5
+world.ecology.p_world	6.0
 world.evaporation_m_per_s	0.0
 world.film_hold_m	0.0005
 world.film_retention_rock_m	0.002

@@ -743,6 +743,27 @@ impl Default for EcologyClocks {
     }
 }
 
+/// **Ecological clock and primary-production scaling inputs** (`[world.ecology]`, ECO-C4a /
+/// CLOCK-KNOBS): the two cross-layer scaling knobs that sit beside `[world.day]` and
+/// `[world.climate]` to form [`EcologyClocks`].
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct EcologyScale {
+    /// Animal metabolic clock ratio over the world day (`K_metab / K_day`, default `1.5` = `180× / 120×`).
+    pub k_metab_over_day: f64,
+    /// World primary-production multiplier over Earth tropical/subtropical NPP (`P_world`, default `6.0`).
+    pub p_world: f64,
+}
+
+impl Default for EcologyScale {
+    fn default() -> Self {
+        Self {
+            k_metab_over_day: EcologyClocks::DEFAULT.k_metab_over_day,
+            p_world: EcologyClocks::DEFAULT.p_world,
+        }
+    }
+}
+
 impl Year {
     /// Whether the phase lies in the window of `width` (a share of the year) opening at
     /// `start`, wrapping past the year's end; a width of 1 or more is the whole year, 0 none.

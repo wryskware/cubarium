@@ -4,7 +4,7 @@
 
 Every number of the voxel world's `Config`, the plants' `FloraConfig` and the animals' `FaunaConfig`, one row per path, at the code defaults (`design/ecology-parameter-registry-2026-09-28.md`, package R1). Set them in a config TOML's `[world]` / `[flora]` / `[fauna]` tables or with `--set PATH=VALUE`; a run writes its resolved set as `params.toml` beside its output.
 
-**`world.*`** (792 rows)
+**`world.*`** (794 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -136,6 +136,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.climate.cloud_shower_r0` | 0.5 | x R0 | [0, inf) |  | - | visual | cloud stage: the cloud's own rain reads as a shower at this rate |
 | `world.climate.cloud_downpour_r0` | 1.5 | x R0 | [0, inf) |  | - | visual | cloud stage: the cloud's own rain reads as a downpour at this rate |
 | `world.climate.opening_min_s` | 60.0 | s | [0, inf] |  | N | preset | the host's opening rain falls at least this long |
+| `world.ecology.k_metab_over_day` | 1.5 | K_metab / K_day | (0, inf) | 0.5–4 | C | decision (ECO-C4a P4: 180x metabolic / 120x day = 1.5) | animal metabolic clock ratio over the world day (drives derived fauna upkeep, motor respiration, sleep upkeep, gut throughput, and healing cost) |
+| `world.ecology.p_world` | 6.0 | x Earth NPP | (0, inf) | 1–20 | C | decision (ECO-C4a P4: 6x Earth tropical NPP) | world primary-production multiplier over Earth tropical/subtropical NPP (drives derived plant assimilation, growth, fruit/nectar, glassfilm, and latticevine rates) |
 | `world.rock_founding.residual_fill` | 0.2 | fraction of pore capacity | [0, 1] | 0.2–0.5 | - | placeholder | the fill rock is founded at far from the table, the rain and the spring (default rock's wilting point) |
 | `world.rock_founding.fringe_m` | 0.5 | m | [0, inf) | 0.125–2 | - | placeholder | e-folding height of the founding's capillary fringe over the water table (0: none) |
 | `world.rock_founding.rain_depth_m` | 0.5 | m | [0, inf) | 0–2 | - | placeholder | depth below the sky surface (through porous ground) the founding wets rock to field capacity |

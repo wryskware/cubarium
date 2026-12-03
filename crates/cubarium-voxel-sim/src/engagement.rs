@@ -371,17 +371,12 @@ pub fn found(cfg: &Config, seed: u64, arm: &Arm) -> Result<Episode, String> {
     }
     let flora = Flora::new(FloraConfig::for_voxel_size(cfg.voxel_m));
     // The arm's settings first, so bodies are placed at the sizes they will have.
-    let params = crate::params::Params::resolve_over(
-        crate::params::Params {
-            world: world.config().clone(),
-            flora: flora.config().clone(),
-            fauna: FaunaConfig::default(),
-        },
-        &crate::params::Layers {
-            sets: arm.sets.clone(),
-            ..Default::default()
-        },
-    )?;
+    let mut params = crate::params::Params {
+        world: world.config().clone(),
+        flora: flora.config().clone(),
+        fauna: FaunaConfig::default(),
+    };
+    params.apply_sets(&arm.sets)?;
     if params.world != *world.config() || params.flora != *flora.config() {
         return Err("engagement arms may override fauna only".into());
     }

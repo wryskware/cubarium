@@ -364,6 +364,16 @@ pub(crate) fn rows() -> Vec<Row> {
         p("climate.cloud_downpour_r0", "x R0", nonneg, "cloud stage: the cloud's own rain reads as a downpour at this rate")
             .prov("visual"),
         p("climate.opening_min_s", "s", nonneg_inf, "the host's opening rain falls at least this long").grade("N").prov("preset"),
+        // Ecological clock/production scaling (ECO-C4a / CLOCK-KNOBS): the two cross-layer
+        // derivation inputs beside `world.day.*` and `world.climate.bio_year_days`.
+        p("ecology.k_metab_over_day", "K_metab / K_day", positive, "animal metabolic clock ratio over the world day (drives derived fauna upkeep, motor respiration, sleep upkeep, gut throughput, and healing cost)")
+            .search(0.5, 4.0)
+            .grade("C")
+            .prov("decision (ECO-C4a P4: 180x metabolic / 120x day = 1.5)"),
+        p("ecology.p_world", "x Earth NPP", positive, "world primary-production multiplier over Earth tropical/subtropical NPP (drives derived plant assimilation, growth, fruit/nectar, glassfilm, and latticevine rates)")
+            .search(1.0, 20.0)
+            .grade("C")
+            .prov("decision (ECO-C4a P4: 6x Earth tropical NPP)"),
     ];
     // ROCK-FOUNDING (2026-10-19): a fresh world's rock moisture (`hydrate::RockFounding`;
     // its `enabled` switch is a bool, which like the world's other switches has no row).

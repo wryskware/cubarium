@@ -443,12 +443,18 @@ fn main() {
             }
         }
     };
-    // The genome's `set=`s over a fresh arm: decoded over the `config=` file's tables.
+    // The genome's `set=`s over a fresh arm: decoded over the `config=` file's tables
+    // and any `set=world.*` clock/scaling overrides.
     let fresh_genome_sets = |world: cubarium_voxel::Config| -> Vec<String> {
         let Some((text, genes)) = &genome else { return Vec::new() };
+        let world_sets: Vec<String> = sets
+            .iter()
+            .filter(|s| s.trim_start().starts_with("world."))
+            .cloned()
+            .collect();
         let base = Params::resolve_over(
             Params { world, ..Params::defaults() },
-            &Layers { file: file_tables.clone(), ..Layers::default() },
+            &Layers { file: file_tables.clone(), sets: world_sets, ..Layers::default() },
         )
         .unwrap_or_else(|e| panic!("the parameter set: {e}"));
         genome_or_expand(&base, text, genes, expand.as_deref())
