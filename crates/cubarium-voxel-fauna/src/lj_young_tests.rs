@@ -25,7 +25,7 @@ use super::births;
 use super::predation_fixture::*;
 use crate::{Clutch, Command, Departure, Dormancy, Fauna, FaunaConfig, Founder, StartingStores};
 use cubarium_voxel::World;
-use cubarium_voxel_flora::{Carcass, Deposit, DepositKind, Flora, FloraConfig, Site};
+use cubarium_voxel_flora::{Flora, FloraConfig, Site};
 
 const LJ: Founder = Founder::Lanternjaw;
 const START: u64 = 100;
@@ -104,15 +104,16 @@ fn hatch(fauna: &mut Fauna, world: &World, flora: &mut Flora) -> u64 {
 
 /// A carcass on the face under `(x_m, z_m)`: `organic` of carrion and its record, as a kill
 /// lays them.
-fn carcass_at(flora: &mut Flora, x_m: f64, z_m: f64, organic: f64) -> Site {
+fn carcass_at(fauna: &mut Fauna, x_m: f64, z_m: f64, organic: f64) -> Site {
     let site = Site { x: (x_m / VOXEL_M).floor() as u32, y: SURFACE_Y, z: (z_m / VOXEL_M).floor() as u32 };
-    assert!(flora.deposit(site, Deposit { kind: DepositKind::Carrion, organic, mineral: 0.05 * organic, energy: 2.0 * organic }));
-    assert!(flora.lay_carcass(site, Carcass { lineage: Founder::Blind.index() as u8, heading_rad: 0.0, organic }));
+    // REMAINS: a dead body lying there, as a death leaves it.
+    fauna.lay_remains(site, Founder::Blind, organic, 0.0, VOXEL_M).expect("a body is laid");
     site
 }
 
-fn carrion_total(flora: &Flora) -> f64 {
-    flora.view().ground.iter().map(|g| g.carrion).sum()
+/// REMAINS: the carrion the dead bodies hold.
+fn carrion_total(fauna: &Fauna) -> f64 {
+    fauna.view().remains.iter().map(|r| r.held.organic).sum()
 }
 
 fn eaten(fauna: &Fauna) -> f64 {
@@ -134,7 +135,7 @@ fn free_young(food_m: Option<f64>, threads: usize) -> (World, Flora, Fauna, u64)
     if let Some(d) = food_m {
         assert!(d <= fauna.config().hunt.carcass_scan_m * fauna.config().hatchling_carcass_range_fraction, "the case's carcass is within the scan");
         let (x, z) = egg_m();
-        carcass_at(&mut flora, x + d, z, 0.5);
+        carcass_at(&mut fauna, x + d, z, 0.5);
     }
     // Its quest: no host anywhere, so it gives up after `parasite_switch_give_up_s`.
     let give_up = cubarium_voxel::ticks_at_least_one(fauna.config().parasite_switch_give_up_s) as u32;
@@ -166,7 +167,7 @@ fn a_hostless_young_lives_on_carrion_in_reach_and_starves_without_it() {
     // With a carcass one face ahead: the same young eats from it, and lives through its twin's
     // death to the end of the case.
     let (world, mut flora, mut fauna, id) = free_young(Some(VOXEL_M), 1);
-    let carrion0 = carrion_total(&flora);
+    let carrion0 = carrion_total(&fauna);
     for t in 1..=MAX_TICKS {
         fauna.step_with(&world, &mut flora, 1);
         assert!(alive(&fauna, id), "the young with carrion in reach died at tick {t} (its twin starved at {starved_at})");
@@ -174,9 +175,10 @@ fn a_hostless_young_lives_on_carrion_in_reach_and_starves_without_it() {
     let a = animal(&fauna, id);
     assert!(a.attached.is_none(), "it lived free, never on a host");
     assert!(eaten(&fauna) > 0.0, "it ate carrion");
-    let lost = carrion0 - carrion_total(&flora);
+    // REMAINS: the body rots as it lies, booked apart from what was eaten.
+    let lost = carrion0 - carrion_total(&fauna) - fauna.ledger.decomposed_organic_out;
     assert!((lost - eaten(&fauna)).abs() <= 1e-12 * carrion0.max(1.0), "the carcass lost {lost}, its mouth took {}", eaten(&fauna));
-    assert!(carrion_total(&flora) > 0.0, "the carcass outlasted the case: food was never what ran out");
+    assert!(carrion_total(&fauna) > 0.0, "the carcass outlasted the case: food was never what ran out");
     assert_eq!(fauna.ledger.departed_founder(LJ, Departure::Starved), 0);
     eprintln!("the fed twin ate {:.3e} of carrion over {MAX_TICKS} ticks", eaten(&fauna));
 }
@@ -197,7 +199,7 @@ fn a_young_hatched_on_a_host_rides_it_and_takes_no_ground_carrion() {
     let host = fauna.animals().last().unwrap().id;
     place(&mut fauna, host, x, z, EAST);
     drive(&mut fauna, host, 0.0, false);
-    carcass_at(&mut flora, x, z, 0.5);
+    carcass_at(&mut fauna, x, z, 0.5);
     let id = hatch(&mut fauna, &world, &mut flora);
     assert_eq!(animal(&fauna, id).attached.map(|h| h.host), Some(host), "a host in contact takes the hatchling");
     let reserve0 = animal(&fauna, id).reserve;
@@ -268,7 +270,6 @@ fn growth_extends_the_carcass_scan_and_speeds_the_same_meal() {
     use crate::perception::{self, Want};
     use cubarium_voxel_flora::Taken;
     let world = clock_off(48);
-    let mut flora = Flora::new(FloraConfig::default());
     let mut c = config();
     c.hunt.carcass_scan_m = 4.0;
     c.hatchling_carcass_range_fraction = 0.25;
@@ -282,8 +283,8 @@ fn growth_extends_the_carcass_scan_and_speeds_the_same_meal() {
     p.gut.digestion_s[meat] = 2.0;
     let mut fauna = Fauna::new(c);
     let (x, z) = egg_m();
-    let near = carcass_at(&mut flora, x + 0.75, z, 1.0);
-    let far = carcass_at(&mut flora, x + 2.0, z, 1.0);
+    let near = carcass_at(&mut fauna, x + 0.75, z, 1.0);
+    let far = carcass_at(&mut fauna, x + 2.0, z, 1.0);
     let id = introduce(&mut fauna, &world, LJ, StartingStores::FULL);
     place(&mut fauna, id, x, z, EAST);
     for (body, sees_far, throughput) in [(0.125, false, 0.5), (0.375, true, 0.75), (0.625, true, 1.0)] {
@@ -293,7 +294,7 @@ fn growth_extends_the_carcass_scan_and_speeds_the_same_meal() {
             a.reserve = 0.0;
             a.stomach.pools[meat] = Taken { organic: 0.01, mineral: 0.001, energy: 0.02 };
         }
-        fauna.lane(|cx| perception::refresh(cx, 0, &world.view(), &flora.view(), None,
+        fauna.lane(|cx| perception::refresh(cx, 0, &world.view(), None,
             Want { carcasses: true, ..Default::default() }));
         let seen: Vec<_> = fauna.percept(id).unwrap().carcass_sites().collect();
         assert!(seen.contains(&near));

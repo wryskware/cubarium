@@ -2204,7 +2204,7 @@ fn tactic(
     }
 
     // SENSES-CORE: the record's tick-rate parts (scent) before the tactic reads it.
-    crate::perception::refresh(fauna, i, view, fv, occupancy, crate::perception::Want { scent: true, ..Default::default() });
+    crate::perception::refresh(fauna, i, view, occupancy, crate::perception::Want { scent: true, ..Default::default() });
     let manifest = fauna.config.manifest(founder);
     let guard = manifest.cruise_m_per_s * manifest.controller_period_s
         + (h.strike_reach_length_fraction + h.jaw_forward_length_fraction) * geometry.length_m;
@@ -2248,7 +2248,7 @@ fn tactic(
                     return Some(clamp(fauna, eat));
                 }
             }
-            crate::perception::refresh(fauna, i, view, fv, None, crate::perception::Want { carcasses: true, ..Default::default() });
+            crate::perception::refresh(fauna, i, view, None, crate::perception::Want { carcasses: true, ..Default::default() });
             let mut sites: Vec<(f64, Site)> = rec
                 .feast
                 .filter(|&fs| feast_left(fs))
@@ -2264,7 +2264,7 @@ fn tactic(
             sites.dedup_by_key(|p| p.1);
             for &(_, s) in &sites {
                 if fauna.config.hunt.meal_first {
-                    if let Some(go) = crate::hunt::meal_step_to(fauna, i, view, fv, s) {
+                    if let Some(go) = crate::hunt::meal_step_to(fauna, i, view, s) {
                         return Some(clamp(fauna, go));
                     }
                 } else if feast_left(s) {
@@ -2530,7 +2530,7 @@ fn tactic(
                     return Some(clamp(fauna, eat));
                 }
                 if fauna.config.hunt.meal_first {
-                    match crate::hunt::meal_step_to(fauna, i, view, fv, fs) {
+                    match crate::hunt::meal_step_to(fauna, i, view, fs) {
                         Some(go) => return Some(clamp(fauna, go)),
                         None => feast_usable = false,
                     }
@@ -2558,7 +2558,7 @@ fn tactic(
     // HUNTER-MEAL: between hunts (no target), a member that wants food goes to a usable
     // carcass it can walk to and eats there before the pack takes a new target.
     if joins && fauna.pack(own).and_then(|p| p.target).is_none() {
-        if let Some(go) = crate::hunt::meal_step(fauna, i, view, fv) {
+        if let Some(go) = crate::hunt::meal_step(fauna, i, view) {
             hint(fauna, a.id, "feed");
             return Some(clamp(fauna, go));
         }
@@ -2794,7 +2794,7 @@ fn tactic(
                     && fauna.animal_by_id(k.id).is_some_and(|o| crate::predation::is_prey_in_window(&fauna.config, &a, o, window))
             })
         });
-        if !prey_ahead && !crate::hunt::mouth_on_carcass(fv, view, &a, &geometry) {
+        if !prey_ahead && !crate::hunt::mouth_on_carcass(&fauna.remains, view, &a, &geometry) {
             // The breeder leads the search: a member keeps within the follow radius of
             // a breeder that wants food too, and the breeder (or a member whose breeder is
             // fed) patrols — so the pack moves together and a member that meets prey has a

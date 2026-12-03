@@ -109,7 +109,7 @@ fn sense(f: &mut Fauna, w: &World) {
 
 fn respond(f: &mut Fauna, w: &World, flora: &Flora, id: u64) -> Actions {
     let i = f.animals().iter().position(|a| a.id == id).expect("alive");
-    f.lane(|cx| crate::perception::refresh(cx, i, &w.view(), &flora.view(), None, crate::perception::Want { tremor: true, ..Default::default() }));
+    f.lane(|cx| crate::perception::refresh(cx, i, &w.view(), None, crate::perception::Want { tremor: true, ..Default::default() }));
     crate::vigil::respond(f, i, &w.view(), &flora.view(), CROP).unwrap_or(CROP)
 }
 

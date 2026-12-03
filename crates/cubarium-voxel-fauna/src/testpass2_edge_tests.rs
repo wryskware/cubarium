@@ -267,7 +267,7 @@ fn end_response(z: f64, heading: f64, threat: (f64, f64)) -> Actions {
     let i = fauna.animals().iter().position(|a| a.id == sp).unwrap();
     fauna.tick += 1;
     perception::sense_pass_on(&mut fauna, &world.view(), false, 1.0, 1);
-    fauna.lane(|cx| perception::refresh(cx, i, &world.view(), &flora.view(), None, perception::Want::default()));
+    fauna.lane(|cx| perception::refresh(cx, i, &world.view(), None, perception::Want::default()));
     let _ = crate::vigil::respond(&mut fauna, i, &world.view(), &flora.view(), Actions::REST);
     assert!(fauna.percept(sp).is_some_and(|p| p.vigil.fleeing), "fixture: the seedporter flees the Veilhound");
     animal_mut(&mut fauna, sp).pose.heading_rad = heading;
@@ -322,7 +322,7 @@ fn open_flight(cornered: bool, pressed_ticks: Option<i64>) -> (Fauna, u64, Actio
     let i = fauna.animals().iter().position(|a| a.id == gr).unwrap();
     fauna.tick += 1;
     perception::sense_pass_on(&mut fauna, &world.view(), false, 1.0, 1);
-    fauna.lane(|cx| perception::refresh(cx, i, &world.view(), &flora.view(), None, perception::Want::default()));
+    fauna.lane(|cx| perception::refresh(cx, i, &world.view(), None, perception::Want::default()));
     let _ = crate::vigil::respond(&mut fauna, i, &world.view(), &flora.view(), Actions::REST);
     assert!(fauna.percept(gr).is_some_and(|p| p.vigil.fleeing), "fixture: the grazer flees");
     if cornered {

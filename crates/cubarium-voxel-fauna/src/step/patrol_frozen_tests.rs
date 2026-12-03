@@ -17,7 +17,7 @@
 use crate::step::predation_fixture::*;
 use crate::{Actions, Activity, Fauna, FaunaConfig, Founder, HuntConfig, HuntMemory, HuntMode, StartingStores};
 use cubarium_voxel::{Command as WorldCommand, Material, World};
-use cubarium_voxel_flora::{Carcass, Deposit, DepositKind, Flora, FloraConfig, Site};
+use cubarium_voxel_flora::{Deposit, DepositKind, Flora, FloraConfig, Site};
 
 const LJ: Founder = Founder::Lanternjaw;
 
@@ -54,10 +54,10 @@ fn litter_at(flora: &mut Flora, x_m: f64, z_m: f64) {
 }
 
 /// A kill's carcass on the face under `(x_m, z_m)`, as `kill` lays it.
-fn carcass_at(flora: &mut Flora, x_m: f64, z_m: f64) {
+fn carcass_at(fauna: &mut Fauna, x_m: f64, z_m: f64) {
     let site = Site { x: (x_m / VOXEL_M).floor() as u32, y: SURFACE_Y, z: (z_m / VOXEL_M).floor() as u32 };
-    assert!(flora.deposit(site, Deposit { kind: DepositKind::Carrion, organic: 0.5, mineral: 0.025, energy: 1.0 }));
-    assert!(flora.lay_carcass(site, Carcass { lineage: Founder::Blind.index() as u8, heading_rad: 0.0, organic: 0.5 }));
+    // REMAINS: a dead body lying there, as a death leaves it.
+    fauna.lay_remains(site, Founder::Blind, 0.5, 0.0, VOXEL_M).expect("a body is laid");
 }
 
 /// The branches of the patrol, each a scene: the hunter's id.
@@ -93,9 +93,9 @@ fn scene(case: Case, reachable_only: bool) -> (World, Flora, Fauna, u64) {
             let a = animal(&fauna, lj);
             let body = fauna.config.founder(LJ).body_at(a.body);
             let (x, z) = crate::body::mouth_columns(&world.view(), &a.pose, &body)[0];
-            carcass_at(&mut flora, (x as f64 + 0.5) * VOXEL_M, (f64::from(z) + 0.5) * VOXEL_M);
+            carcass_at(&mut fauna, (x as f64 + 0.5) * VOXEL_M, (f64::from(z) + 0.5) * VOXEL_M);
         }
-        Case::CarcassInReach => carcass_at(&mut flora, 7.0, LANE_Z),
+        Case::CarcassInReach => carcass_at(&mut fauna, 7.0, LANE_Z),
         Case::PreyInSight | Case::Tremor => {
             // A small juvenile grazer (inside a young hunter's window): ahead and left, in
             // sight; or behind and left, out of sight, walking.
@@ -118,10 +118,10 @@ fn scene(case: Case, reachable_only: bool) -> (World, Flora, Fauna, u64) {
 
 /// The stage's warm-up for a due lanternjaw (`step::controllers::warm`): its lineage's route
 /// graph and this tick's carcass faces.
-fn warm(fauna: &mut Fauna, world: &World, flora: &Flora) {
-    let (view, fv) = (world.view(), flora.view());
+fn warm(fauna: &mut Fauna, world: &World) {
+    let view = world.view();
     fauna.core_mut().warm_routes(&view, &[LJ]);
-    let _ = fauna.core_mut().carcass_sites(&fv);
+    let _ = fauna.core_mut().carcass_sites();
 }
 
 /// The patrol of body `lj` decided on the frozen view: its answer, whether it bailed, and its
@@ -138,7 +138,7 @@ fn frozen(fauna: &Fauna, world: &World, flora: &Flora, lj: u64) -> (Option<(Acti
 /// The law on one scene: the frozen patrol does not bail and equals the live one, answer and
 /// every write. The answer.
 fn frozen_equals_live(world: &World, flora: &Flora, mut fauna: Fauna, lj: u64, what: &str) -> (Option<(Actions, f64)>, Fauna) {
-    warm(&mut fauna, world, flora);
+    warm(&mut fauna, world);
     let mut live = fauna.clone();
     let (go, writes) = frozen(&fauna, world, flora, lj);
     let writes = writes.unwrap_or_else(|| panic!("{what}: a warm frozen patrol bailed"));
@@ -212,7 +212,7 @@ fn the_frozen_patrol_answers_and_writes_as_the_live_one_in_every_branch() {
 fn a_route_graph_stale_after_a_terrain_edit_bails_and_a_fresh_one_does_not() {
     let (mut world, flora, mut fauna, lj) = scene(Case::Choosing, true);
     assert!(world.view().solid_cache_key().is_some(), "fixture: the route graph is cached by terrain");
-    warm(&mut fauna, &world, &flora);
+    warm(&mut fauna, &world);
     assert!(frozen(&fauna, &world, &flora, lj).1.is_some(), "fixture: warm, it decides");
     // A rock on the far patch's column.
     let (x, z) = ((9.5 / VOXEL_M) as i64, (LANE_Z / VOXEL_M) as u32);
@@ -227,13 +227,13 @@ fn a_route_graph_stale_after_a_terrain_edit_bails_and_a_fresh_one_does_not() {
 #[test]
 fn carcass_faces_of_an_earlier_tick_bail_the_frozen_meal_step() {
     let (world, flora, mut fauna, lj) = scene(Case::CarcassInReach, true);
-    warm(&mut fauna, &world, &flora);
+    warm(&mut fauna, &world);
     assert!(frozen(&fauna, &world, &flora, lj).1.is_some(), "fixture: warm, it decides");
     fauna.tick += 1;
     // The route graph brought up for the new tick; the carcass faces not.
     fauna.core_mut().warm_routes(&world.view(), &[LJ]);
     assert!(frozen(&fauna, &world, &flora, lj).1.is_none(), "an earlier tick's carcass faces bail it");
-    warm(&mut fauna, &world, &flora);
+    warm(&mut fauna, &world);
     assert!(frozen(&fauna, &world, &flora, lj).1.is_some(), "listed for this tick, it decides");
 }
 
@@ -283,7 +283,7 @@ fn a_patrolling_world_steps_the_same_at_one_thread_and_at_four() {
         let mut fauna = Fauna::new(config(hunt(true)));
         litter_at(&mut flora, 1.5, LANE_Z);
         litter_at(&mut flora, 9.5, LANE_Z);
-        carcass_at(&mut flora, 3.0, 2.5);
+        carcass_at(&mut fauna, 3.0, 2.5);
         for (k, x) in [2.0, 5.0, 7.5, 10.0].into_iter().enumerate() {
             let lj = patroller(&mut fauna, &world, x, LANE_Z + 0.2 * k as f64, if k % 2 == 0 { EAST } else { WEST }, HUNTING);
             if k == 3 {

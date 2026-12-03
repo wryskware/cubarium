@@ -3851,11 +3851,16 @@ pub struct FaunaLedger {
     /// shredder's bites split three ways say whether carrion and cap tissue are food it
     /// actually finds or only food it is permitted. `eaten_by_food` is gross, like
     /// `eaten_by_plant` and unlike `assimilated_by_founder`, so it sums to
-    /// `eaten_organic_in` over every bite this layer took.
+    /// `eaten_organic_in` plus [`FaunaLedger::eaten_remains_organic`] over every bite this
+    /// layer took.
     #[serde(with = "crate::keys::by_food")]
     pub bites_by_food: [u64; Food::COUNT],
     #[serde(with = "crate::keys::by_food")]
     pub eaten_by_food: [f64; Food::COUNT],
+    /// REMAINS: organic matter bitten off dead bodies (a transfer inside this layer, in
+    /// `eaten_by_food`'s carrion and not in `eaten_organic_in`).
+    #[serde(default)]
+    pub eaten_remains_organic: f64,
     /// Living fungal mycelium withdrawn by lineage, included in CapTissue intake.
     #[serde(with = "crate::keys::by_founder")]
     pub eaten_mycelium_by_founder: [f64; Founder::COUNT],
@@ -5670,8 +5675,9 @@ pub struct FaunaCore {
     /// saved: the first stage after a load or a copy reads the layer whole.
     #[serde(skip)]
     pub(crate) blooms: flight::BloomCache,
-    /// The faces holding a usable carcass (carrion under a carcass record) and the tick the
-    /// list was read from the plant layer (HUNTER-MEAL's meal step). Not saved.
+    /// The faces of the usable carcasses (REMAINS: each dead body holding organic matter, at
+    /// its own face, one entry a body) and the tick the list was read (HUNTER-MEAL's meal
+    /// step). Not saved.
     #[serde(skip)]
     carcass_sites: (Option<u64>, Vec<cubarium_voxel_flora::Site>),
     /// The terrain sky visibility of the faces dark-active bodies stand on
@@ -7261,11 +7267,11 @@ impl FaunaCore {
         (self.carcass_sites.0 == Some(self.tick)).then_some(self.carcass_sites.1.as_slice())
     }
 
-    pub(crate) fn carcass_sites(&mut self, fv: &cubarium_voxel_flora::FloraView<'_>) -> &[cubarium_voxel_flora::Site] {
+    pub(crate) fn carcass_sites(&mut self) -> &[cubarium_voxel_flora::Site] {
         if self.carcass_sites.0 != Some(self.tick) {
             let list = &mut self.carcass_sites.1;
             list.clear();
-            list.extend(fv.ground.iter().filter(|g| g.carcass.is_some() && g.carrion > 0.0).map(|g| g.site));
+            list.extend(self.remains.iter().filter(|r| r.edible()).map(|r| r.site));
             self.carcass_sites.0 = Some(self.tick);
         }
         &self.carcass_sites.1
@@ -8977,8 +8983,6 @@ impl Fauna {
 
 /// ECS-S8b: the readers that read the bodies, on a reader's view.
 impl live::See<'_> {
-    /// The faces holding a usable carcass — carrion under the plant layer's carcass record —
-    /// read once a tick (HUNTER-MEAL).
     /// Whether the scent field runs: a body of a live lineage ([`SenseTable::live`]) that
     /// smells is alive.
     pub(crate) fn scent_wanted(&self) -> bool {
@@ -9046,10 +9050,21 @@ impl FaunaLedger {
         self.eaten_energy_in += taken.energy;
         self.bites += 1;
         // The same addend, at the same point, into the per-class split: so
-        // `sum(eaten_by_food) == eaten_organic_in` and `sum(bites_by_food) == bites`
-        // hold for every run, the way the respiration splits do.
+        // `sum(eaten_by_food) == eaten_organic_in + eaten_remains_organic` and
+        // `sum(bites_by_food) == bites` hold for every run, the way the respiration splits do.
         self.bites_by_food[food.index()] += 1;
         self.eaten_by_food[food.index()] += taken.organic;
+        taken
+    }
+
+    /// REMAINS: one bite off a dead body ([`crate::Remains`]): matter moved inside this
+    /// layer, so no `eaten_*_in`; the bite and its carrion in the per-class split and in
+    /// `eaten_remains_organic`.
+    pub(crate) fn book_eaten_remains(&mut self, taken: Taken) -> Taken {
+        self.bites += 1;
+        self.bites_by_food[Food::Carrion.index()] += 1;
+        self.eaten_by_food[Food::Carrion.index()] += taken.organic;
+        self.eaten_remains_organic += taken.organic;
         taken
     }
 

@@ -55,7 +55,6 @@
 //! - tremor: every moving body within `tremor_radius_m` ([`crate::FaunaView::tremor`]).
 
 use cubarium_voxel::VoxelView;
-use cubarium_voxel_flora::FloraView;
 use serde::{Deserialize, Serialize};
 
 use crate::scent::{ScentChannel, ScentReading};
@@ -830,7 +829,6 @@ pub(crate) fn refresh<L: crate::own::Rules + ?Sized>(
     fauna: &mut L,
     i: usize,
     view: &VoxelView<'_>,
-    fv: &FloraView<'_>,
     occupancy: Option<crate::senses::Occ<'_>>,
     want: Want,
 ) {
@@ -844,7 +842,7 @@ pub(crate) fn refresh<L: crate::own::Rules + ?Sized>(
         let scan = config.hunt.carcass_scan_m.max(0.0)
             * config.lanternjaw_juvenile_factor(founder, a.body, config.hatchling_carcass_range_fraction);
         let mut near: Vec<(f64, (u32, u32, u32))> = fauna
-            .carcass_sites_now(fv)
+            .carcass_sites_now()
             .iter()
             .filter_map(|s| {
                 let (x, z) = ((f64::from(s.x) + 0.5) * v, (f64::from(s.z) + 0.5) * v);

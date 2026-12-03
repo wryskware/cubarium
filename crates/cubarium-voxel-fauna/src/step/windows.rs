@@ -143,7 +143,7 @@ pub(crate) fn controllers(
             fauna.beacons.refresh_clocked(view, &fv, fauna.config.scent.nectar_full, fauna.config.maps.plant_clock);
         }
         if carcass {
-            let _ = fauna.carcass_sites(&fv);
+            let _ = fauna.carcass_sites();
         }
     }
     let uses_cone = |i: usize| {

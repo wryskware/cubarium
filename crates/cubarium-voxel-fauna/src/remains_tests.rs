@@ -242,3 +242,39 @@ fn the_same_records_and_ground_at_one_thread_and_at_four() {
     assert!(!one.1.is_empty(), "they shed to the ground");
     assert_eq!(one, run(4));
 }
+
+/// **A body eaten from two mouths in one tick conserves**: two hungry littershredders stand on
+/// one dead body's face and both bite it on the same tick (the act's serial pass, the second
+/// search seeing the first bite). The body lost exactly what the two stomachs booked as
+/// eaten off the dead, nothing crossed to the plant layer, and the books close.
+#[test]
+fn a_body_eaten_from_two_mouths_in_one_tick_conserves() {
+    let (world, mut flora, mut fauna) = scene();
+    let site = Site { x: 8, y: SURFACE_Y, z: 6 };
+    let body = fauna.lay_remains(site, Founder::Browser, 0.05, 0.0, VOXEL_M).expect("laid");
+    let mouths: Vec<u64> = (0..2).map(|_| add(&mut fauna, &world, Founder::Blind, 8, 6)).collect();
+    for &id in &mouths {
+        assert!(fauna.set_controller(id, Box::new(Scripted::new(vec![Actions { forward: 0.0, turn: 0.0, feed: 1.0 }]))));
+        let mut a = fauna.body_mut(id);
+        a.eating = true;
+        a.age_ticks = 0;
+    }
+    let held0 = record(&fauna, body).held;
+    let (bites0, eaten0) = (fauna.ledger.bites_by_food[crate::Food::Carrion.index()], fauna.ledger.eaten_remains_organic);
+    let mut both = false;
+    for _ in 0..40 {
+        let before = fauna.ledger.bites_by_food[crate::Food::Carrion.index()];
+        fauna.step_with(&world, &mut flora, 2);
+        both |= fauna.ledger.bites_by_food[crate::Food::Carrion.index()] - before >= 2;
+        for &id in &mouths {
+            fauna.body_mut(id).eating = true;
+        }
+    }
+    assert!(both, "both mouths bit the body on one tick");
+    let r = record(&fauna, body);
+    let eaten = fauna.ledger.eaten_remains_organic - eaten0;
+    assert!(fauna.ledger.bites_by_food[crate::Food::Carrion.index()] > bites0 + 1);
+    near(held0.organic - r.held.organic - fauna.ledger.decomposed_organic_out, eaten, "the body lost what the mouths took, and its rot");
+    assert_eq!(fauna.ledger.eaten_organic_in, 0.0, "nothing came across from the plants");
+    assert_closes(&fauna, "after the shared meal");
+}

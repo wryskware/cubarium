@@ -22,7 +22,7 @@
 use super::predation_fixture::*;
 use crate::{Activity, Command, Fauna, FaunaConfig, Founder, HuntConfig, StartingStores};
 use cubarium_voxel::{Command as WorldCommand, Material, World};
-use cubarium_voxel_flora::{Carcass, Deposit, DepositKind, Flora, FloraConfig, Site};
+use cubarium_voxel_flora::{Deposit, DepositKind, Flora, FloraConfig, Site};
 
 const LJ: Founder = Founder::Lanternjaw;
 
@@ -39,8 +39,9 @@ fn meal_config(hunt: HuntConfig, prey: Founder) -> FaunaConfig {
     c
 }
 
-fn carrion_total(flora: &Flora) -> f64 {
-    flora.view().ground.iter().map(|g| g.carrion).sum()
+/// REMAINS: the carrion the dead bodies hold.
+fn carrion_total(fauna: &Fauna) -> f64 {
+    fauna.view().remains.iter().map(|r| r.held.organic).sum()
 }
 
 /// One tick's line of the trace.
@@ -104,7 +105,7 @@ fn trace(hunter_founder: Founder, prey_founder: Founder, ticks: u32) {
     println!(
         "kills={} carrion on ground={:.5} eaten={:.5}",
         fauna.ledger.departed_founder(prey_founder, crate::Departure::Killed { by: hunter_founder }),
-        carrion_total(&flora),
+        carrion_total(&fauna),
         fauna.ledger.eaten_carrion_by_founder[hunter_founder.index()],
     );
 }
@@ -155,10 +156,10 @@ fn patroller(fauna: &mut Fauna, world: &World, x: f64, z: f64, heading: f64) -> 
 
 /// A kill's carcass on the face under `(x_m, z_m)`: `organic` of carrion and the carcass
 /// record, as `kill` lays them.
-fn carcass_at(flora: &mut Flora, x_m: f64, z_m: f64, y: u32, organic: f64) -> Site {
+fn carcass_at(fauna: &mut Fauna, x_m: f64, z_m: f64, y: u32, organic: f64) -> Site {
     let site = Site { x: (x_m / VOXEL_M).floor() as u32, y, z: (z_m / VOXEL_M).floor() as u32 };
-    assert!(flora.deposit(site, Deposit { kind: DepositKind::Carrion, organic, mineral: 0.05 * organic, energy: 2.0 * organic }));
-    assert!(flora.lay_carcass(site, Carcass { lineage: Founder::Blind.index() as u8, heading_rad: 0.0, organic }));
+    // REMAINS: a dead body lying there, as a death leaves it.
+    fauna.lay_remains(site, Founder::Blind, organic, 0.0, VOXEL_M).expect("a body is laid");
     site
 }
 
@@ -211,23 +212,23 @@ fn a_kill_is_eaten_until_sated_or_the_carcass_is_gone() {
         None => true,
     })
     .expect("the prey in its capsule is killed");
-    let carrion0 = carrion_total(&flora);
+    let carrion0 = carrion_total(&fauna);
     let (eaten0, swallowed0) = (eaten(&fauna, LJ), swallowed(&fauna, LJ));
     assert!(carrion0 > 0.0, "the kill laid a corpse");
-    let carcass_left = |flora: &Flora| flora.view().ground.iter().any(|g| g.carcass.is_some() && g.carrion > 0.0);
+    let carcass_left = |fauna: &Fauna| fauna.view().remains.iter().any(|r| r.edible());
     for _ in 0..300 {
         fauna.step_with(&world, &mut flora, 1);
-        if !animal(&fauna, lj).eating || !carcass_left(&flora) {
+        if !animal(&fauna, lj).eating || !carcass_left(&fauna) {
             break;
         }
     }
     let ate = eaten(&fauna, LJ) - eaten0;
     assert!(ate > 0.0, "it ate from its kill");
     assert!(
-        !animal(&fauna, lj).eating || !carcass_left(&flora),
+        !animal(&fauna, lj).eating || !carcass_left(&fauna),
         "it ate until its stomach was full or the carcass was gone"
     );
-    let lost = carrion0 - carrion_total(&flora);
+    let lost = carrion0 - carrion_total(&fauna);
     assert!((lost - ate).abs() <= 1e-12 * carrion0.max(1.0), "the carcass lost {lost}, its mouths took {ate}");
     let spill = fauna.config.founder(LJ).bite_spill_fraction.clamp(0.0, 1.0);
     let gained = swallowed(&fauna, LJ) - swallowed0;
@@ -256,14 +257,15 @@ fn a_hungry_hunter_walks_to_a_carcass_out_of_its_mouths_reach_and_eats_it() {
         let lj = patroller(&mut fauna, &world, 4.0, LANE_Z, EAST);
         // Behind it, half the scan away: well past its mouth, inside the scan.
         let d = 0.5 * hunt.carcass_scan_m;
-        let site = carcass_at(&mut flora, 4.0 - d, LANE_Z, SURFACE_Y, 0.5);
+        let site = carcass_at(&mut fauna, 4.0 - d, LANE_Z, SURFACE_Y, 0.5);
         let cols = crate::body::mouth_columns(&world.view(), &animal(&fauna, lj).pose, &fauna.config.founder(LJ).body_at(animal(&fauna, lj).body));
         assert!(!cols.iter().any(|&(x, z)| x as u32 == site.x && z == site.z), "the carcass starts out of its mouth's reach");
-        let carrion0 = carrion_total(&flora);
+        let (carrion0, rot0) = (carrion_total(&fauna), fauna.ledger.decomposed_organic_out);
         let ticks = walk_ticks(&fauna, LJ, d);
         step_until(&mut fauna, &world, &mut flora, ticks, |f| eaten(f, LJ) > 0.0);
         let ate = eaten(&fauna, LJ);
-        let lost = carrion0 - carrion_total(&flora);
+        // REMAINS: the body rots as it lies, booked apart from what was eaten.
+        let lost = carrion0 - carrion_total(&fauna) - (fauna.ledger.decomposed_organic_out - rot0);
         assert!((lost - ate).abs() <= 1e-12, "the carcass lost {lost}, its mouths took {ate}");
         assert_closes(&fauna, "after the walk to the carcass");
         ate_by_rule.push(ate);
@@ -291,8 +293,7 @@ fn a_hunter_at_a_carcass_does_not_strike_a_prey_in_reach() {
         let geometry = fauna.config.founder(LJ).body_at(animal(&fauna, lj).body);
         for (x, z) in crate::body::mouth_columns(&world.view(), &pose, &geometry) {
             let site = Site { x: x.rem_euclid(48) as u32, y: SURFACE_Y, z };
-            assert!(flora.deposit(site, Deposit { kind: DepositKind::Carrion, organic: 0.2, mineral: 0.01, energy: 0.4 }));
-            assert!(flora.lay_carcass(site, Carcass { lineage: Founder::Blind.index() as u8, heading_rad: 0.0, organic: 0.2 }));
+            fauna.lay_remains(site, Founder::Blind, 0.2, 0.0, VOXEL_M).expect("a body is laid");
         }
         if !hungry {
             animal_mut(&mut fauna, lj).eating = false;
@@ -436,12 +437,12 @@ fn veilhound_meal(meal_first: bool, max: Option<u32>) -> (f64, Option<u32>) {
     }
     let d = 0.5 * fauna.config.hunt.carcass_scan_m;
     let a = animal(&fauna, members[0]).pose;
-    carcass_at(&mut flora, a.x - d, a.z, SURFACE_Y, 0.5);
-    let carrion0 = carrion_total(&flora);
+    carcass_at(&mut fauna, a.x - d, a.z, SURFACE_Y, 0.5);
+    let carrion0 = carrion_total(&fauna);
     let ticks = max.unwrap_or_else(|| walk_ticks(&fauna, Founder::Chorister, d));
     let at = step_until(&mut fauna, &world, &mut flora, ticks, |f| eaten(f, Founder::Chorister) > 0.0);
     let ate = eaten(&fauna, Founder::Chorister);
-    assert!(((carrion0 - carrion_total(&flora)) - ate).abs() <= 1e-12);
+    assert!(((carrion0 - carrion_total(&fauna)) - ate).abs() <= 1e-12);
     assert_closes(&fauna, "after the Veilhound's meal");
     (ate, at)
 }
@@ -529,7 +530,7 @@ fn a_veilhound_pack_is_not_held_by_a_feast_it_cannot_reach() {
     for (k, &id) in members.iter().enumerate() {
         place(&mut fauna, id, 2.0 + 0.6 * (k / 2) as f64, 0.75 + 1.5 * (k % 2) as f64, EAST);
     }
-    let feast = carcass_at(&mut flora, 8.0, LANE_Z, top, 5.0);
+    let feast = carcass_at(&mut fauna, 8.0, LANE_Z, top, 5.0);
     let pack = fauna.packs()[0].id;
     fauna.pack_mut(pack).expect("the pack").feast = Some(feast);
     let (px, pz) = ahead_of(&fauna, members[0], 0.5 * fauna.config.manifest(Founder::Chorister).cone_range_m);
@@ -609,7 +610,7 @@ fn the_lanternjaws_patrol_states_map_to_its_menu() {
     let (mut fauna, mut flora, id) = fresh(HUNTING);
     animal_mut(&mut fauna, id).eating = true;
     let (mx, mz) = ahead_of(&fauna, id, 0.0);
-    carcass_at(&mut flora, mx, mz, SURFACE_Y, 0.5);
+    carcass_at(&mut fauna, mx, mz, SURFACE_Y, 0.5);
     let mut fed = false;
     for _ in 0..3 {
         let (_, label, _) = next_label(&mut fauna, &world, &mut flora, id);
@@ -628,7 +629,7 @@ fn the_lanternjaws_patrol_states_map_to_its_menu() {
         a.eating = false;
     }
     let (mx, mz) = ahead_of(&fauna, id, 0.0);
-    carcass_at(&mut flora, mx, mz, SURFACE_Y, 0.5);
+    carcass_at(&mut fauna, mx, mz, SURFACE_Y, 0.5);
     let before = animal(&fauna, id).stomach.organic();
     for _ in 0..3 {
         let (_, label, _) = next_label(&mut fauna, &world, &mut flora, id);

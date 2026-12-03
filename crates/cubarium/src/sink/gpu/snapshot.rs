@@ -389,6 +389,8 @@ impl PackSnapshot {
             animals: self.scene_shares.as_ref().map_or(&a.animals[..], |s| s.fauna.animals.as_slice()),
             clutches: self.scene_shares.as_ref().map_or(&a.clutches[..], |s| s.fauna.clutches.as_slice()),
             larvae: self.scene_shares.as_ref().map_or(&a.larvae, |s| &*s.fauna.larvae),
+            // REMAINS: the snapshot carries no dead bodies yet; the carcass feed reads them.
+            remains: &[],
             ledger: &a.ledger,
             colony_events: self.scene_shares.as_ref().map_or(&a.colony_events[..], |s| s.fauna.events.as_slice()),
         }

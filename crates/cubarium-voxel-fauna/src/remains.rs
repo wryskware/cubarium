@@ -216,3 +216,44 @@ fn shed(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, faces: &[Site], site
         fauna.ledger_mut().book_deposit(flora, face, DepositKind::Carrion, share);
     }
 }
+
+impl crate::Fauna {
+    /// **Lay a dead body** (a scene, a harness, a test): a body of `lineage` holding `organic`
+    /// (with its lineage's tissue mineral and energy) lying on `site` alone, heading
+    /// `heading_rad`, as a death would leave it (a kill by a Veilhound, as far as its record
+    /// says), its matter booked `introduced_*_in` as an
+    /// introduction's is. Its id is the next one the layer issues. `None`, and nothing laid,
+    /// for an organic amount that is not finite and positive.
+    pub fn lay_remains(&mut self, site: Site, lineage: Founder, organic: f64, heading_rad: f64, voxel_m: f64) -> Option<u64> {
+        if !(organic.is_finite() && organic > 0.0 && heading_rad.is_finite()) {
+            return None;
+        }
+        let core = self.config.founder(lineage).core;
+        let held = Taken { organic, mineral: core.n_tissue * organic, energy: core.energy_density * organic };
+        let id = self.ledger.births;
+        let tick = self.tick;
+        self.lane(|cx| {
+            let l = cx.ledger_mut();
+            l.births += 1;
+            l.introduced_organic_in += held.organic;
+            l.introduced_mineral_in += held.mineral;
+            l.introduced_energy_in += held.energy;
+            let pose = crate::Pose { heading_rad, ..crate::Pose::at_site(site, voxel_m) };
+            let r = Remains {
+                id,
+                lineage: Some(lineage),
+                body: organic,
+                pose,
+                site,
+                faces: vec![site],
+                died_tick: tick,
+                cause: Departure::Killed { by: Founder::Chorister },
+                held,
+                at_death: held,
+                rot: 0.0,
+            };
+            insert(&mut cx.remains, r);
+        });
+        Some(id)
+    }
+}

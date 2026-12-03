@@ -355,7 +355,7 @@ pub(super) fn warm(fauna: &mut FaunaCore, animals: &[Animal], view: &VoxelView<'
         let p = fauna.config.founder(f);
         seen[f.index()] && (p.catch_bellwings || p.active_hunter().is_some()) && fauna.config.hunt.meal_first && p.diet.foods().any(|d| d == crate::Food::Carrion)
     }) {
-        let _ = fauna.carcass_sites(fv);
+        let _ = fauna.carcass_sites();
     }
     cubarium_voxel::voxel_seq_next!(spots, "warm.open_air_ledges");
     for f in Founder::ALL {
@@ -414,7 +414,7 @@ pub(super) fn decide(fauna: &mut crate::own::Own<'_>, stage: &Stage<'_, '_>, got
             && fb.delivered_forward <= 1e-12 && fb.delivered_turn.abs() <= 1e-12
             // ECO-INT: the stillness of a carcass meal is not a stalled walk.
             && !(crate::perception::is_day(&fauna.config, sky.clock_on, sky.daylight)
-                && crate::hunt::eating_carrion_here(fauna, i, view, &fv));
+                && crate::hunt::eating_carrion_here(fauna, i, view));
         let vine_stalled = heuristic && fauna.config.founder(founder).glider.is_some()
             && matches!(a.mobility.mode, crate::MobilityMode::Climb | crate::MobilityMode::Perched)
             && a.mobility.perch.is_some_and(|p| matches!(p.anchor, crate::PerchAnchor::Vine(_)))
@@ -1166,7 +1166,7 @@ pub(super) fn flee_own(
     let phys = config.founder(founder);
     if phys.senses.live && phys.vigilance.mode != crate::VigilMode::None {
         let want = crate::perception::Want { tremor: phys.vigilance.mode == crate::VigilMode::Freeze, ..Default::default() };
-        crate::perception::refresh(fauna, i, view, fv, occupancy, want);
+        crate::perception::refresh(fauna, i, view, occupancy, want);
         return crate::vigil::respond_own(fauna, i, view, fv, held);
     }
     let away = |turn: f64| Actions {
@@ -1179,7 +1179,7 @@ pub(super) fn flee_own(
         return None;
     }
     let want = crate::perception::Want { threats: !blind, tremor: blind, ..Default::default() };
-    crate::perception::refresh(fauna, i, view, fv, occupancy, want);
+    crate::perception::refresh(fauna, i, view, occupancy, want);
     let p = *fauna.percept(a.id)?;
     let ring = view.config.wrap_m();
     if blind {

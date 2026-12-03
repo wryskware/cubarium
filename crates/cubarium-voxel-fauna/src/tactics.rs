@@ -2036,7 +2036,7 @@ pub(crate) fn tactic(
     if m.pup {
         label(fauna, id, "den", Subject::None);
         if a.eating {
-            crate::perception::refresh(fauna, i, view, fv, None, crate::perception::Want { carcasses: true, ..Default::default() });
+            crate::perception::refresh(fauna, i, view, None, crate::perception::Want { carcasses: true, ..Default::default() });
             // Seeing an adult feed reveals that carcass even beyond the pup's own scan.
             let escorted = pup_feasts(fauna, &a, view, fv);
             let near = fauna.percept(id).and_then(|p| p.carcass_sites().chain(escorted.iter().copied()).filter(|&s| {
@@ -2070,7 +2070,7 @@ pub(crate) fn tactic(
     if let Some(mm) = fauna.side.hounds.get_mut(&id) {
         mm.dragging = false;
     }
-    crate::perception::refresh(fauna, i, view, fv, occupancy, crate::perception::Want { scent: true, carcasses: true, ..Default::default() });
+    crate::perception::refresh(fauna, i, view, occupancy, crate::perception::Want { scent: true, carcasses: true, ..Default::default() });
     let manifest = fauna.config.manifest(founder);
     let guard = manifest.cruise_m_per_s * manifest.controller_period_s + (h.strike_reach_length_fraction + h.jaw_forward_length_fraction) * geometry.length_m;
     let clamp = |fauna: &crate::live::Cx<'_>, act: Actions| keep_out(fauna, i, own, act, &pk, guard, v, ring);
@@ -2194,7 +2194,7 @@ pub(crate) fn tactic(
                     return Some(clamp(fauna, eat));
                 }
                 if fauna.config.hunt.meal_first {
-                    if let Some(go) = crate::hunt::meal_step_to(fauna, i, view, fv, s) {
+                    if let Some(go) = crate::hunt::meal_step_to(fauna, i, view, s) {
                         return Some(clamp(fauna, go));
                     }
                 } else {
@@ -2327,7 +2327,7 @@ pub(crate) fn tactic(
                 teach(fauna, id, "feed", "feed", Subject::None, call);
                 return Some(clamp(fauna, eat));
             }
-            if let Some(go) = if fauna.config.hunt.meal_first { crate::hunt::meal_step_to(fauna, i, view, fv, s) } else {
+            if let Some(go) = if fauna.config.hunt.meal_first { crate::hunt::meal_step_to(fauna, i, view, s) } else {
                 let (x, z) = centre(s, v);
                 Some(go_to(&a, x, z, ring, 0.0, 1.0))
             } {
@@ -2358,9 +2358,9 @@ pub(crate) fn tactic(
             sensed.retain(|&(_, s)| !shuns_carcass(&a, &mem, s, now));
             let held_off: Vec<(Site, Track)> = sensed.iter().filter_map(|&(_, s)| holds_off(fauna, i, &tac, fv, s, v, ring).map(|k| (s, k))).collect();
             let step = if held_off.is_empty() && !shunned {
-                crate::hunt::meal_step(fauna, i, view, fv)
+                crate::hunt::meal_step(fauna, i, view)
             } else if let Some(&(_, s)) = sensed.iter().find(|(_, s)| !held_off.iter().any(|(h, _)| h == s)) {
-                crate::hunt::meal_step_to(fauna, i, view, fv, s)
+                crate::hunt::meal_step_to(fauna, i, view, s)
             } else if let Some(&(s, k)) = held_off.first() {
                 if !a.emergency {
                     let act = give_up_carcass(fauna, i, view, &tac, &pk, &h, &geometry, den, s, &k);
@@ -3193,7 +3193,7 @@ fn search(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, fv: &
     // not the hold's feed, sends it out. A hound only on its eating latch keeps the old gate
     // (feed held), so a trail it gave up is not patrolled back into (SCENT-CARRION).
     let starving = a.emergency;
-    if fauna.config.hunt.patrol && (held.feed > 0.0 || starving) && held.forward <= fauna.config.teachers.stalk && !crate::hunt::mouth_on_carcass(fv, view, &a, geometry) {
+    if fauna.config.hunt.patrol && (held.feed > 0.0 || starving) && held.forward <= fauna.config.teachers.stalk && !crate::hunt::mouth_on_carcass(&fauna.remains, view, &a, geometry) {
         if let Some((go, _)) = crate::hunt::steer(fauna, i, view, fv, occupancy) {
             return go;
         }

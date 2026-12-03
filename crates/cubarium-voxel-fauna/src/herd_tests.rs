@@ -107,7 +107,6 @@ fn respond(f: &mut Fauna, w: &World, flora: &Flora, id: u64) -> Actions {
             cx,
             i,
             &w.view(),
-            &flora.view(),
             None,
             crate::perception::Want {
                 tremor: true,
