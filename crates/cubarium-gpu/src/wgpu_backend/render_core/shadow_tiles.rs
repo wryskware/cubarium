@@ -29,13 +29,15 @@ struct Epoch {
     dirty: Vec<bool>,
     blank: Vec<bool>,
     last_read: Vec<bool>,
-    /// Tiles painted at least once for this projection.
-    painted: Vec<bool>,
+    /// When each tile was first painted for this projection (the cache's paint stamp), kept
+    /// while its depths stand; a tile cleared and not repainted is unpainted again.
+    painted: Vec<Option<u64>>,
     cursor: usize,
     /// Every page below this one is indexed (`None`: all of them).
     next_page: Option<u32>,
-    /// Pages whose casters changed since they were indexed, applied under the page limit.
-    edits: BTreeSet<u32>,
+    /// Pages whose casters changed since they were indexed, applied under the page limit,
+    /// each with the paint stamp current when it was first queued.
+    edits: BTreeMap<u32, u64>,
 }
 
 fn tile_range(lo: f32, hi: f32, origin: f32, scale: f32, side: u32) -> std::ops::Range<i32> {
@@ -71,17 +73,17 @@ impl Epoch {
             dirty: vec![false; count],
             blank: vec![true; count],
             last_read: vec![false; count],
-            painted: vec![false; count],
+            painted: vec![None; count],
             cursor: 0,
             next_page: Some(0),
-            edits: BTreeSet::new(),
+            edits: BTreeMap::new(),
         })
     }
 
     /// A page's casters changed. A page the indexing has not reached yet is left to it.
-    fn queue(&mut self, brick: u32) {
+    fn queue(&mut self, brick: u32, stamp: u64) {
         if self.next_page.is_none_or(|next| brick < next) {
-            self.edits.insert(brick);
+            self.edits.entry(brick).or_insert(stamp);
         }
     }
 
@@ -89,11 +91,33 @@ impl Epoch {
     fn apply(&mut self, dims: Dims, pages: &BTreeMap<u32, u32>, budget: usize) -> usize {
         let mut n = 0;
         while n < budget {
-            let Some(brick) = self.edits.pop_first() else { break };
+            let Some((brick, _)) = self.edits.pop_first() else { break };
             self.touch(brick, pages.contains_key(&brick), dims);
             n += 1;
         }
         n
+    }
+
+    /// Re-index up to `budget` of the given queued pages; how many.
+    fn apply_these(&mut self, dims: Dims, pages: &BTreeMap<u32, u32>, bricks: &[u32], budget: usize) -> usize {
+        let mut n = 0;
+        for &brick in bricks.iter().take(budget) {
+            if self.edits.remove(&brick).is_some() {
+                self.touch(brick, pages.contains_key(&brick), dims);
+                n += 1;
+            }
+        }
+        n
+    }
+
+    /// Queued pages that keep this projection from being shown: each reaches a visible tile
+    /// not yet painted for it, or was queued before that tile's first paint. An edit queued
+    /// after a tile's first paint does not block; it carries over as the shown map's do.
+    fn blocking(&self, dims: Dims, visible: &[bool]) -> Vec<u32> {
+        self.edits.iter().filter(|&(&brick, &queued)| {
+            Self::page_tiles(&self.frame, self.side, self.row, brick, dims)
+                .any(|(i, _)| visible[i] && self.painted[i].is_none_or(|first| queued < first))
+        }).map(|(&brick, _)| brick).collect()
     }
 
     /// The sun's displacement from this projection, map texels at the world's height.
@@ -109,7 +133,7 @@ impl Epoch {
 
     /// Visible tiles owed their first paint for this projection (a tile with no casters owes none).
     fn unpainted(&self, visible: &[bool]) -> usize {
-        (0..visible.len()).filter(|&i| visible[i] && self.dirty[i] && !self.painted[i]).count()
+        (0..visible.len()).filter(|&i| visible[i] && self.dirty[i] && self.painted[i].is_none()).count()
     }
 
     fn index(&mut self, dims: Dims, pages: &BTreeMap<u32, u32>, budget: usize) -> usize {
@@ -166,7 +190,7 @@ impl Epoch {
     }
 
     fn apply_returning(&mut self, dims: Dims, pages: &BTreeMap<u32, u32>, returning: &[bool]) -> usize {
-        let edits: Vec<_> = self.edits.iter().copied().filter(|&brick| {
+        let edits: Vec<_> = self.edits.keys().copied().filter(|&brick| {
             Self::page_tiles(&self.frame, self.side, self.row, brick, dims).any(|(i, _)| returning[i])
         }).collect();
         for &brick in &edits {
@@ -230,6 +254,9 @@ pub(crate) struct Cache {
     front: Option<Epoch>,
     back: Option<Epoch>,
     settings: Option<(i32, bool, u32)>,
+    /// Counts painting frames: a queued edit carries the stamp current when it was queued, a
+    /// painted tile the stamp of its first paint, so "queued before the paint" is `<`.
+    stamp: u64,
 }
 
 impl Cache {
@@ -277,6 +304,7 @@ impl Cache {
             self.back = None;
             self.pages.clear();
         }
+        let stamp = self.stamp;
         let mut change = |brick| {
             let n = feed.shadow_page_capacity(brick, mask);
             let old = self.pages.remove(&brick);
@@ -285,7 +313,7 @@ impl Cache {
             }
             if old.is_some() || n != 0 {
                 for e in self.front.iter_mut().chain(&mut self.back) {
-                    e.queue(brick);
+                    e.queue(brick, stamp);
                 }
             }
         };
@@ -338,7 +366,7 @@ impl Cache {
             }
             for e in self.front.iter_mut().chain(&mut self.back) {
                 for &id in &changed {
-                    e.queue(id);
+                    e.queue(id, self.stamp);
                 }
             }
             return;
@@ -390,7 +418,7 @@ impl Cache {
                 self.fades.retain(|id, end| {
                     if self.pages.contains_key(id) {
                         for e in self.front.iter_mut().chain(&mut self.back) {
-                            e.queue(*id);
+                            e.queue(*id, self.stamp);
                         }
                     }
                     *end > ld.clock
@@ -427,18 +455,25 @@ impl Cache {
             counts.indexed = front.apply_returning(dims, &self.pages, &returning);
             pages_left = pages_left.saturating_sub(counts.indexed);
         }
+        let back_visible = self.back.as_ref().map(|e| e.visible(view, dims, life.wrap_z));
         // Spend the remaining page budget on the shown map first, then the new projection.
         // SUNMAP-STALE: with `shadow_swap_painted`, a projection still indexing keeps half the
-        // budget and indexes before its edits, so the shown map's growth edits cannot starve it.
-        let reserve = if look.shadow_swap_painted && self.back.as_ref().is_some_and(|b| b.next_page.is_some()) {
-            pages_left / 2
-        } else {
-            0
+        // budget and indexes before its edits, so the shown map's growth edits cannot starve it;
+        // one with edits blocking its swap keeps half (at least one page) and applies them first.
+        let blocking = match (&self.back, &back_visible) {
+            (Some(e), Some(v)) if look.shadow_swap_painted => e.blocking(dims, v),
+            _ => Vec::new(),
+        };
+        let reserve = match &self.back {
+            Some(b) if look.shadow_swap_painted && b.next_page.is_some() => pages_left / 2,
+            Some(_) if !blocking.is_empty() => pages_left.div_ceil(2),
+            _ => 0,
         };
         for (k, e) in self.front.iter_mut().chain(self.back.iter_mut()).enumerate() {
             let share = if k == 0 { pages_left - reserve } else { pages_left };
-            let n = if k == 1 && reserve > 0 {
+            let n = if k == 1 && look.shadow_swap_painted {
                 let n = e.index(dims, &self.pages, share);
+                let n = n + e.apply_these(dims, &self.pages, &blocking, share - n);
                 n + e.apply(dims, &self.pages, share - n)
             } else {
                 let n = e.apply(dims, &self.pages, share);
@@ -450,30 +485,36 @@ impl Cache {
         // Indexed: its tiles can be painted. Ready: nothing about its casters is still owed.
         let indexed = |e: &Epoch| e.next_page.is_none();
         let ready = |e: &Epoch| indexed(e) && e.edits.is_empty();
-        let back_visible = self.back.as_ref().map(|e| e.visible(view, dims, life.wrap_z));
         // The new projection keeps up to half the tiles while it has visible work.
         let back_owed = match (&self.back, &back_visible) {
             (Some(e), Some(v)) if indexed(e) => e.owed(v),
             _ => 0,
         };
         let mut budget = cap;
+        // Edits queued from here until the next frame's paint are later than this paint.
+        self.stamp += 1;
+        let stamp = self.stamp;
         if let Some(e) = self.front.as_mut().filter(|e| indexed(e)) {
             let before = counts.tiles;
             p.paint(gpu, enc, e, &self.pages, life, self.records.as_ref(), world,
-                &front_visible, &returning, cap - back_owed.min(cap / 2), hold, self.excluded, top, filtered, &mut counts)?;
+                &front_visible, &returning, cap - back_owed.min(cap / 2), hold, stamp, self.excluded, top, filtered, &mut counts)?;
             budget = budget.saturating_sub(counts.tiles - before);
         }
         let mut swap = false;
         if let (Some(e), Some(visible)) = (self.back.as_mut(), &back_visible)
             && indexed(e)
         {
+            // SUNMAP-STALE: with `shadow_swap_painted` a painted tile past the budget holds its
+            // depths, as the shown map's do, instead of being cleared while it waits.
+            let hold_back = look.shadow_swap_painted && hold;
             p.paint(gpu, enc, e, &self.pages, life, self.records.as_ref(), world,
-                visible, &[], budget, false, self.excluded, top, filtered, &mut counts)?;
+                visible, &[], budget, hold_back, stamp, self.excluded, top, filtered, &mut counts)?;
             // SUNMAP-STALE: plants growing in view re-dirty tiles and queue page edits faster than
             // the shared budget repays them, so "owes nothing" may never come. Painted once, a
-            // tile is as current as the shown map's tiles are; what it still owes carries over.
+            // tile is as current as the shown map's tiles are; what it still owes carries over,
+            // except an edit queued before that first paint, which is applied before the swap.
             swap = if look.shadow_swap_painted {
-                e.unpainted(visible) == 0
+                e.unpainted(visible) == 0 && e.blocking(dims, visible).is_empty()
             } else {
                 ready(e) && e.owed(visible) == 0
             };
@@ -660,6 +701,7 @@ impl Pipes {
         returning: &[bool],
         budget: usize,
         hold: bool,
+        stamp: u64,
         excluded: u32,
         top: i32,
         filtered: bool,
@@ -682,6 +724,10 @@ impl Pipes {
             if !e.blank[i] && (painted || !hold) {
                 clear.push(i);
                 e.blank[i] = true;
+                if !painted {
+                    // Cleared and not repainted: its casters are missing until its paint.
+                    e.painted[i] = None;
+                }
             }
             if !painted {
                 continue;
@@ -695,7 +741,7 @@ impl Pipes {
                 }
             }
             e.dirty[i] = false;
-            e.painted[i] = true;
+            e.painted[i].get_or_insert(stamp);
             e.blank[i] = blocks.len() == start as usize;
             draws.push((i, start..blocks.len() as u32));
             if !urgent {
