@@ -238,7 +238,7 @@ fn disturb(rng: &mut Rng, flora: &mut Flora) {
 }
 
 /// The grid against a fresh one, field by field.
-fn same_as_fresh(what: &str, grid: &LiveGrid, fresh: &LiveGrid) {
+pub(super) fn same_as_fresh(what: &str, grid: &LiveGrid, fresh: &LiveGrid) {
     let differ = grid.cells.iter().zip(&fresh.cells).filter(|(a, b)| a != b).count();
     assert!(grid.cells.len() == fresh.cells.len() && differ == 0, "{what}: the cells ({differ} differ)");
     let records = |g: &LiveGrid| -> Vec<_> {

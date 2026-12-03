@@ -464,6 +464,26 @@ impl GroundCover {
         run.iter().map(|&(_, slot)| &self.cells[slot as usize])
     }
 
+    /// The cells of column `x` with `z` in `z0..=z1` (any `y`), in column order `(z, y)`:
+    /// one binary search in the column index (GC-FAUNA), where [`GroundCover::column`]
+    /// filtered by `z` steps over every cell of the column `x`. The same cells; a reader that
+    /// needs them in site order sorts them.
+    pub fn column_window(&self, x: u32, z0: u32, z1: u32) -> impl Iterator<Item = &FieldCell> + '_ {
+        let run: &[(ColKey, u32)] = if z0 > z1 {
+            &[]
+        } else {
+            let lo = ColKey::of(Site { x, y: 0, z: z0 });
+            match z1.checked_add(1) {
+                Some(z) => self.index.cols.range(x, lo, ColKey::of(Site { x, y: 0, z })),
+                None => {
+                    let run = self.index.cols.run(x);
+                    &run[run.partition_point(|e| e.0 < lo)..]
+                }
+            }
+        };
+        run.iter().map(|&(_, slot)| &self.cells[slot as usize])
+    }
+
     /// The field species' seed density, in storage order (no fixed order, as
     /// [`GroundCover::cells`]); [`GroundCover::seeds_sorted`] in `(site, species)` order.
     pub fn seeds(&self) -> &[SeedDensity] {
@@ -837,7 +857,8 @@ pub(crate) fn found(
     cell.stocks.insert(k, stock);
     field.born(site, species);
     field.generation += 1;
-    field.show.push(site);
+    let now = GroundCover::shown_of(config, &field.cells[at]);
+    field.show.list(site, now);
     field.show.pending.push(site);
     ledger.seeded_organic_in += organic;
     ledger.seeded_mineral_in += mineral;
@@ -927,7 +948,7 @@ pub(crate) fn clear(config: &FloraConfig, field: &mut GroundCover, ledger: &mut 
     };
     remove_stocks(config, ledger, &cell);
     field.generation += 1;
-    field.show.push(site);
+    field.show.list(site, None);
     true
 }
 
@@ -1393,6 +1414,18 @@ impl ShowLog {
             self.dirty.clear();
         }
         self.dirty.push(site);
+    }
+
+    /// `site` listed dirty with its showing `now` stored as the one its consumers will read:
+    /// a write between syncs that lists a cell must leave the memo matching what it listed, or
+    /// a later change back to the old showing compares equal to the stale memo and is never
+    /// listed ([`refresh_shown`]).
+    fn list(&mut self, site: Site, now: Option<Shown>) {
+        match now {
+            Some(n) => self.shown.insert(site, n),
+            None => self.shown.remove(&site),
+        };
+        self.push(site);
     }
 }
 
@@ -2360,3 +2393,11 @@ impl GroundCover {
 #[cfg(test)]
 #[path = "gc_perf_tests.rs"]
 mod gc_perf_tests;
+
+#[cfg(test)]
+#[path = "gc_fauna_tests.rs"]
+mod gc_fauna_tests;
+
+#[cfg(test)]
+#[path = "gc_fauna_indep_tests.rs"]
+mod gc_fauna_indep_tests;

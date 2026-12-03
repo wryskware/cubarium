@@ -1439,6 +1439,10 @@ pub(crate) struct FeedingCone<'a, O> {
     width: u32,
     depth: u32,
     threshold: f64,
+    /// GC-FAUNA: the field cells' showings this cone has read, by site: one observation's
+    /// rays strike neighbouring cells, whose neighbourhoods are mostly the same field cells,
+    /// and the plant layer does not move while it looks.
+    shown: std::cell::RefCell<rustc_hash::FxHashMap<Site, Option<cubarium_voxel_flora::Shown>>>,
 }
 
 impl<'a, O: CellOccupancy> FeedingCone<'a, O> {
@@ -1453,7 +1457,15 @@ impl<'a, O: CellOccupancy> FeedingCone<'a, O> {
         let reference = phys.taste_reference_on(emit_reference, view.config.voxel_m, flora.config);
         // E/reference / (E/reference + 1) > gate, solved once for this observer.
         let threshold = if gate >= 1.0 { f64::INFINITY } else { reference * gate / (1.0 - gate) };
-        Self { occupancy, flora, wrap: view.config.wrap(), width: view.config.width, depth: view.config.depth, threshold }
+        Self {
+            occupancy,
+            flora,
+            wrap: view.config.wrap(),
+            width: view.config.width,
+            depth: view.config.depth,
+            threshold,
+            shown: Default::default(),
+        }
     }
 }
 
@@ -1490,8 +1502,16 @@ impl<O: CellOccupancy> CellOccupancy for FeedingCone<'_, O> {
             // The neighbourhood of one column comes by ascending site: the first cell that
             // covers this one is the one the lay let claim it.
             let mut first: Option<Fine> = None;
+            #[cfg(feature = "profile")]
+            cubarium_voxel::profile::add(cubarium_voxel::profile::Count::ConeFieldClaims, 1);
+            let mut memo = self.shown.borrow_mut();
             crate::body::each_field_cell_near_column_in(self.flora, self.wrap, x as i64, z, |c| {
-                let Some(shown) = cubarium_voxel_flora::GroundCover::shown_of(self.flora.config, c) else {
+                let shown = *memo.entry(c.site).or_insert_with(|| {
+                    #[cfg(feature = "profile")]
+                    cubarium_voxel::profile::add(cubarium_voxel::profile::Count::ConeFieldShown, 1);
+                    cubarium_voxel_flora::GroundCover::shown_of(self.flora.config, c)
+                });
+                let Some(shown) = shown else {
                     return true;
                 };
                 if !(shown.rows.0 <= y && y <= shown.rows.1) || !field_shows_over_in(self.wrap, &shown, x as i64, z) {
