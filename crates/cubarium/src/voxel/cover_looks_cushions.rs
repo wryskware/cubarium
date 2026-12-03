@@ -243,6 +243,7 @@ impl Cushions {
             let along = (u * ax + v * az) / length;
             if !(0.0..1.0).contains(&along) { continue; }
             let belly = (4. * along * (1. - along)).sqrt();
+            if belly == 0. { continue; }
             let centreline = 0.18 * along * along;
             let across = (v * ax - u * az - centreline) / (0.41 * belly);
             if across.abs() >= 1. { continue; }
@@ -521,7 +522,7 @@ mod tests {
 
     #[test]
     fn losing_stock_never_adds_columns_height_or_blue_marks() {
-        for look in [VELVET, BLUE, STONE, PAIR] {
+        for look in [VELVET, BLUE, STONE, PAIR, MAT, FOLDED, LARGE] {
             for axis in 0..3 {
                 let mut previous = BTreeMap::new();
                 let mut last_blue = 0;
@@ -658,6 +659,83 @@ mod tests {
                     assert_eq!(h, other_h);
                     assert!((tone - other_tone).abs() < 1e-4);
                     assert_eq!(look.ground_colour(&a, [u, v]), look.ground_colour(&b, uv));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn am4_grazes_back_to_the_original_contours_cell_for_cell() {
+        let mut look = MAT;
+        look.field.periods = [512; 2];
+        let flat = Neighbours { cover: [[1.; 3]; 3], rise: [[0; 3]; 3] };
+        let mut edge = flat;
+        edge.rise[2][1] = -1;
+        let mut footprint = [0; 2];
+        for z in 305..313 {
+            for x in 396..408 {
+                let f = face(look, x, z);
+                for nb in [flat, edge, Neighbours::alone()] {
+                    for (fill, stripped) in [(0.30, true), (0.65, false)] {
+                        let original = FaceIn { stripped, ..f };
+                        let mut expected = Vec::new();
+                        super::super::draw_hummocks(&original, &nb, &mut expected);
+                        let mut actual = Vec::new();
+                        look.cells(&FaceIn { fill, stripped, ..f }, &nb, Level::Near, &Env::default(), &mut actual);
+                        assert!(actual.iter().filter(|c| c.rgb != look.speckle_blue).map(|c| c.at)
+                            .eq(expected.iter().map(|c| c.at)));
+                    }
+                }
+                for (i, fill) in [0.65, 1.].into_iter().enumerate() {
+                    let cells = draw(look, &FaceIn { fill, ..f }, Level::Near);
+                    footprint[i] += cells.iter().filter(|c| c.at[1] == 0).count();
+                }
+            }
+        }
+        let covered = footprint[1] as f32 / (12. * 8. * 64.);
+        assert!((0.80..=0.85).contains(&covered));
+        assert!(footprint[1] > footprint[0]);
+    }
+
+    #[test]
+    fn a_leaf_has_two_raised_shoulders_around_a_longitudinal_crease() {
+        for look in [FOLDED, LARGE] {
+            // Halfway down the longest leaf the centreline bends to 0.18 * 0.5².
+            let section = |offset| Cushions::folded_rosette(0.45, 0.045 + offset, look.spacing);
+            let (groove, dark) = section(0.);
+            for (shoulder, light) in [section(-0.14), section(0.14)] {
+                assert!(shoulder > groove && light > dark);
+            }
+            assert!(groove > Cushions::folded_rosette(0., 0., look.spacing).0);
+            assert_eq!(Cushions::folded_rosette(0.95, 0., look.spacing).0, 0);
+        }
+    }
+
+    #[test]
+    fn new_contours_marks_and_ground_meet_across_bricks_and_world_edges() {
+        for mut look in [MAT, FOLDED, LARGE] {
+            look.field.periods = [37, 19];
+            for (x, z, dx, dz) in [(7, 13, 1, 0), (3, 7, 0, 1), (36, 3, 1, 0), (5, 18, 0, 1)] {
+                let a = face(look, x, z);
+                let b = face(look, (x + dx) % 37, (z + dz) % 19);
+                let lap = face(look, x + 37, z + 19);
+                assert_eq!(draw(look, &a, Level::Near), draw(look, &lap, Level::Near));
+                for n in 0..8 {
+                    let t = (n as f32 + 0.5) / 8.;
+                    let [u, v] = if dx == 1 { [1., t] } else { [t, 1.] };
+                    let uv = [u - dx as f32, v - dz as f32];
+                    assert_eq!(look.ground_colour(&a, [u, v]), look.ground_colour(&b, uv));
+                    if look.surface == Surface::FoldedRosette {
+                        let (ha, ca) = look.folded_colony(&look.centres(&a), u, v, 1.);
+                        let (hb, cb) = look.folded_colony(&look.centres(&b), uv[0], uv[1], 1.);
+                        assert_eq!(ha, hb);
+                        assert!((ca - cb).abs() < 1e-4);
+                    } else {
+                        let sample = |x, z| hummock_field(x, z, look.field.periods);
+                        let (wx, wz) = ((x as f32 + u) * 8., (z as f32 + v) * 8.);
+                        assert!((sample(wx - 0.001, wz) - sample(wx + 0.001, wz)).abs() < 0.002);
+                        assert!((sample(wx, wz - 0.001) - sample(wx, wz + 0.001)).abs() < 0.002);
+                    }
                 }
             }
         }
