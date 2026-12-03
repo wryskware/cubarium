@@ -928,6 +928,11 @@ ambient piece stays a mode.
   art/gen/runs/cover-look-2026-12-03/): "wind with four samples doesnt look like anything at all. with one
   sample, theres patches that just vibrate and look broken, worse at 67%. but for orbiting, 100% scale fixed
   the original issue. idk whats wrong with wind though".
+- **Grass wind is real motion: the cubes slide over each other, smoothly** (2026-12-03): "a few pixels is
+  basically still like no movement. and idk who thought subpixel wind made any sense whatsoever.. like i
+  would make the voxels move around relative to each other, but idk if thats too expensive or basically like
+  animating each blade individually.." Offered a smooth shift or one snapped to small-cube steps: "only do
+  smooth." Also: "i dont wanna put a ton of resources in it".
 - **Colonist party mode** (2026-10-26, "for much later"): "one of them can DJ and they have a party with a
   bunch of cool LED lights (we do the lighting to animate it too) and music and dancing, and like even the
   animals can get involved if theyre on friendly terms with the colonists. like loftstriders wander over and
