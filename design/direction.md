@@ -859,6 +859,16 @@ ambient piece stays a mode.
   was a flat slab swapped for a white cube once mostly gone, and offered "draw the dead animal as its own
   model lying on its side, apply this fade to it, and drop the white cube so the fade runs to the end"):
   "yah do your suggestion".
+- **Grass look: the dense family, with colour variation, and no flat mat when grazed** (Wrysk,
+  2026-12-03, on the springturf candidates in art/gen/runs/cover-look-2026-12-02/pick/; a leaning, no
+  design picked yet): "dense i think ... one thing that i think is important that dense family does is the
+  color variation. the blanket of single color voxels with no texture was not a great look. these look
+  more like meadows. but i dont especially like at least in ag-4 how the grazed still has like a flat
+  green cover over the ground. thats getting back into the textureless teritory, and it makes the actual
+  3d stuff hard to read because theres very little contrast." Reference named: "a really good reference
+  actually is zelda breath of the wild, or tears of the kingdom! like they do that cell shaded effect
+  which has a lot of solids and painterly look, but at the same time theres room for animation and lots
+  of texture."
 - **Colonist party mode** (2026-10-26, "for much later"): "one of them can DJ and they have a party with a
   bunch of cool LED lights (we do the lighting to animate it too) and music and dancing, and like even the
   animals can get involved if theyre on friendly terms with the colonists. like loftstriders wander over and
