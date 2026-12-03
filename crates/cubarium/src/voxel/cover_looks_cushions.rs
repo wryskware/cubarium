@@ -432,10 +432,19 @@ impl CoverLook for Cushions {
             let alpha = (255. * strength * amount.sqrt()).round() as u32;
             return Some((alpha << 24) | self.palette(f, p, tone));
         }
-        let (strength, ground_tone) = if self.surface == Surface::FoldedRosette {
-            let (h, tone) = self.folded_colony(&self.centres(f), uv[0], uv[1], amount);
-            if h == 0 { (0.08 + 0.63 * p, 0.07 + 0.55 * p) } else { (0.90, tone) }
-        } else if self.species == Species::Stonecushion {
+        if self.surface == Surface::FoldedRosette {
+            let (h, leaf) = self.folded_colony(&self.centres(f), uv[0], uv[1], amount);
+            let (opacity, tone) = if h == 0 {
+                // Let the native rock through between the lilac mineral patches.
+                // The substrate responds more slowly to grazing than a leaf.
+                let drift = ((p - 0.20) * 1.7).clamp(0., 1.);
+                ((0.12 + 0.66 * drift) * amount.sqrt(), 0.06 + 0.64 * drift)
+            } else {
+                (0.93 * amount.powf(0.85), leaf)
+            };
+            return Some((((255. * opacity).round() as u32) << 24) | self.palette(f, p, tone));
+        }
+        let (strength, ground_tone) = if self.species == Species::Stonecushion {
             let (h, tone) = self.succulent(&self.centres(f), uv[0], uv[1], amount);
             // Retain the colour of the exposed rock between plants. The same
             // leaf footprint breaks up the tint when distant geometry fades.
