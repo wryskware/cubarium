@@ -331,7 +331,7 @@ impl PoolIndex {
 #[derive(Default)]
 pub(crate) struct LiveGrid {
     built: bool,
-    shape: (u64, u32, u32, u32, bool, u64, u64),
+    shape: (u64, u32, u32, u32, bool, u64, u64, u64),
     cells: Vec<u8>,
     stands: Rows<Laid>,
     discs: Vec<LayerDisc>,
@@ -567,6 +567,10 @@ impl LiveGrid {
             c.topology.wraps_z(),
             c.voxel_m.to_bits(),
             pile_key(flora),
+            // SIGHT-PUSH: the plant layer's config as the crowns were last built under it
+            // (`CrownCache::built`): the records compare stands by stocks, and a config that
+            // moved their geometry (a live knob change) leaves the stocks as they were.
+            fv.crowns.built(),
         );
         #[cfg(feature = "profile")]
         let mut tm = cubarium_voxel::profile::start(cubarium_voxel::profile::Phase::FaunaWindowRead);
@@ -651,6 +655,8 @@ impl LiveGrid {
         }
         self.pools = PoolIndex::build(view, fv.ground, fv.config);
         self.touch = Some((fv.touch_cursor(), fv.ground.as_ptr() as usize));
+        // Read whole, not from the list.
+        self.ground_by_list = false;
         self.flat.reset();
         self.volume.reset();
         self.mask.clear();
@@ -719,8 +725,10 @@ impl LiveGrid {
         // is read from the list when a spread step closed an epoch since: the step re-lays the
         // layer's list when an entry arrives (`ensure_slots`) and lists every site it moved or
         // added, as the stands' own runs are trusted across it. Between steps a list at another
-        // address (a view built by hand) is still compared whole.
-        let same_ground = self.touch.is_some_and(|t| t.1 == fv.ground.as_ptr() as usize);
+        // address (a view built by hand) is still compared whole. SIGHT-PUSH: unless it is
+        // the address the layer's own list had after the last write its log listed (a deposit
+        // on a new face moved the list): the log describes that list.
+        let same_ground = self.touch.is_some_and(|t| t.1 == fv.ground.as_ptr() as usize) || fv.ground_logged();
         let touched = if plant_clock {
             self.touch.and_then(|t| fv.touched_since(t.0)).filter(|t| same_ground || t.splices.is_some())
         } else {

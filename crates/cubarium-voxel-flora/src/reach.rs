@@ -254,9 +254,10 @@ impl Reach {
 
     /// Merge one splice's old and new occupants by their actual face place. A growth
     /// that stays in the same box writes one crown and zero footprint entries.
-    /// SIGHT-PUSH: each kept stand whose wood or layer stocks moved has its footprint
-    /// compared with the one published, and its offset in `new` is listed in `sight.moved`
-    /// when it differs; an arrival's record is unknown (the splice itself names it).
+    /// SIGHT-PUSH: each stand kept in its slot whose record is not current (its wood or
+    /// layer stocks moved, or another stand holds the slot: [`SightRec::current`]) has its
+    /// footprint compared with the one published, and its offset in `new` is listed in
+    /// `sight.moved` when it differs; a stand in a new slot is listed whole.
     pub fn replace(
         &mut self,
         config: &FloraConfig,
@@ -323,6 +324,10 @@ impl Reach {
                 });
                 self.crowns.put(slot, c);
                 self.sight.put(slot, SightRec::UNKNOWN);
+                // A face layer the cache did not hold: a born stand (which the structural
+                // splice names too) or a kept one that came here from another face layer
+                // (promoted into an empty place), which only this names.
+                sight.moved.push(taken - 1);
                 self.slabs[x].insert(offset, slot);
                 self.offsets(x, offset);
                 self.resize_slab(x, true);

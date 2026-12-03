@@ -12,7 +12,10 @@
 //! the new footprint with it and lists the stand on the change log's sight list
 //! ([`crate::Touched`]) only when it differs. A record is tied to the log it was published
 //! in: after the log begins afresh every reader reads the layer whole, and a record from an
-//! older log is unknown and published again at its stand's next change.
+//! older log is unknown and published again at its stand's next change. It is tied to its
+//! stand too ([`crate::Stand::id`]): the record sits in the crown cache's slot of a face and
+//! layer, and another plant in that slot (one promoted from beneath when the top one died,
+//! two that swapped places) is a stand whose footprint has moved, whatever its stocks.
 
 use crate::{CROWN_LAYERS, MAX_FOLIAGE_LAYERS, Stand, StandLayer};
 
@@ -21,6 +24,8 @@ use crate::{CROWN_LAYERS, MAX_FOLIAGE_LAYERS, Stand, StandLayer};
 pub(crate) struct SightRec {
     /// The change log ([`crate::Touched`]) it was published in; 0: never.
     log: u64,
+    /// The stand it was published for ([`crate::Stand::id`]).
+    id: u64,
     wood: u64,
     stock: [u64; MAX_FOLIAGE_LAYERS],
     /// Layers in `layers`; [`SightRec::WIDE`] for a footprint not held (more layers than
@@ -38,13 +43,14 @@ impl Default for SightRec {
 impl SightRec {
     /// No record: published at the stand's next change.
     pub(crate) const UNKNOWN: SightRec =
-        SightRec { log: 0, wood: 0, stock: [0; MAX_FOLIAGE_LAYERS], n: 0, layers: [0; CROWN_LAYERS] };
+        SightRec { log: 0, id: 0, wood: 0, stock: [0; MAX_FOLIAGE_LAYERS], n: 0, layers: [0; CROWN_LAYERS] };
     const WIDE: u8 = u8::MAX;
 
     /// The record of `stand`, whose profile layers are `layers`, in log `log`.
     pub(crate) fn of(stand: &Stand, layers: impl Iterator<Item = StandLayer>, log: u64) -> SightRec {
         let mut rec = SightRec {
             log,
+            id: stand.id,
             wood: stand.wood.to_bits(),
             stock: stand.layer_stock.map(f64::to_bits),
             n: 0,
@@ -62,16 +68,22 @@ impl SightRec {
         rec
     }
 
-    /// Whether `stand`'s wood and layer stocks are the ones this was published for, in log
-    /// `log`: its footprint cannot have moved.
+    /// Whether this was published for `stand` itself, with the wood and layer stocks it holds,
+    /// in log `log`: its footprint cannot have moved.
     pub(crate) fn current(&self, stand: &Stand, log: u64) -> bool {
-        self.log == log && self.log != 0 && self.wood == stand.wood.to_bits() && self.stock == stand.layer_stock.map(f64::to_bits)
+        self.log == log
+            && self.log != 0
+            && self.id == stand.id
+            && self.wood == stand.wood.to_bits()
+            && self.stock == stand.layer_stock.map(f64::to_bits)
     }
 
     /// Whether `next` shows an eye something else than this: always for an unknown record
-    /// (another log) or one not held.
+    /// (another log), one not held, or another stand's (a reader holds what it laid for the
+    /// stand it read, under that stand's species and place).
     pub(crate) fn moved(&self, next: &SightRec) -> bool {
-        self.log != next.log || self.log == 0 || self.n == SightRec::WIDE || next.n == SightRec::WIDE || self.n != next.n
+        self.log != next.log || self.log == 0 || self.id != next.id
+            || self.n == SightRec::WIDE || next.n == SightRec::WIDE || self.n != next.n
             || self.layers[..self.n as usize] != next.layers[..next.n as usize]
     }
 }

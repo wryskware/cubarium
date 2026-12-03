@@ -127,6 +127,9 @@ pub struct Touched {
     /// SIGHT-PUSH: every face whose pile fills a whole voxel, with its voxels, as last
     /// published in this log; `None` while not known (every listed face is then published).
     piles: Option<FxHashMap<Site, u32>>,
+    /// SIGHT-PUSH: the address of the layer's ground list after the last write this log
+    /// listed ([`Touched::ground_written`]); 0 for none.
+    ground_at: usize,
     /// How many entries of each log (stands, ground, faces), how many epochs, and how many
     /// entries of each sight list were dropped from the front.
     base: [u32; 6],
@@ -143,6 +146,7 @@ impl Default for Touched {
             sight_stands: Vec::new(),
             sight_ground: Vec::new(),
             piles: None,
+            ground_at: 0,
             base: [0; 6],
         }
     }
@@ -186,6 +190,7 @@ impl Touched {
         sight_stands: Vec::new(),
         sight_ground: Vec::new(),
         piles: None,
+        ground_at: 0,
         base: [0; 6],
     };
 
@@ -268,7 +273,21 @@ impl Touched {
         self.sight_stands.clear();
         self.sight_ground.clear();
         self.piles = None;
+        self.ground_at = 0;
         self.base = [0; 6];
+    }
+
+    /// SIGHT-PUSH: the layer's ground list is at `address` after a write this log listed.
+    /// A write that inserts an entry may move the list; a reader holding the list's old
+    /// address knows from this that the list now at `address` is the one the log describes
+    /// (and not a view built by hand over another), and reads it from the log.
+    pub(crate) fn ground_written(&mut self, address: usize) {
+        self.ground_at = address;
+    }
+
+    /// [`Touched::ground_written`]'s last address, 0 for none in this log.
+    pub(crate) fn ground_at(&self) -> usize {
+        self.ground_at
     }
 
     /// **Close an epoch** (PLANT-SPREAD C): the stand list was edited by `splices`, and when

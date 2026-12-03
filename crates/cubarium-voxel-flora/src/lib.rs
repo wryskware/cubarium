@@ -4123,11 +4123,6 @@ impl Default for FloraConfig {
     }
 }
 
-/// A rounding guard for [`FloraConfig::pile_cells`], in voxels: a pile whose height is a
-/// whole number of voxels in exact arithmetic is not floored one short by its float
-/// residue. A numeric step, not an ecological number.
-const PILE_CELL_SLACK: f64 = 1e-9;
-
 impl FloraConfig {
     /// **A face's pile height in metres** (SIGHT-PUSH, [`FloraConfig::litter_kg_per_unit`]):
     /// each organic stock's mass over its own bulk density, summed, over the face's area.
@@ -4142,9 +4137,13 @@ impl FloraConfig {
     /// 2026-12-02: litter blocks sight only in whole voxels): its height floored to voxels,
     /// so a pile short of one voxel blocks nothing. What the animals' sight lays, and what
     /// the plant layer pushes to it when it changes ([`Flora::sight_ground_moved`]).
+    ///
+    /// A strict floor, with no rounding slack: a pile a hair under a voxel (in the float
+    /// stocks it is held in) blocks nothing. The height is a pure function of the stocks, so
+    /// a pile resting at a voxel's edge never flickers; it changes only when its stocks do.
     pub fn pile_cells(&self, g: &Ground, voxel_m: f64) -> u32 {
         let h = self.pile_height_m(g, voxel_m) / voxel_m;
-        if h > 0.0 { (h + PILE_CELL_SLACK).floor().min(f64::from(u32::MAX)) as u32 } else { 0 }
+        if h > 0.0 { h.floor().min(f64::from(u32::MAX)) as u32 } else { 0 }
     }
 
     /// The authored default flora, with spatial geometry expressed for `voxel_m`.
@@ -5200,6 +5199,15 @@ pub struct FloraView<'a> {
 }
 
 impl<'a> FloraView<'a> {
+    /// **SIGHT-PUSH: whether this view's ground list is the layer's own as its change list
+    /// last saw it** (the address after the last ground write the log listed): a consumer
+    /// that last read the ground at another address (a deposit on a new face moved the list)
+    /// may still read it from the log. A view built by hand over another list is not.
+    pub fn ground_logged(&self) -> bool {
+        let at = self.crowns.touched.ground_at();
+        at != 0 && at == self.ground.as_ptr() as usize
+    }
+
     /// The end of the change list (FAUNA-MAPS M2, [`Flora::touched`]): a consumer that has read
     /// this view whole keeps it.
     pub fn touch_cursor(&self) -> TouchCursor {
@@ -5466,6 +5474,8 @@ pub struct CrownCache {
     indexed: Option<usize>,
     /// [`CrownCache::generation`]: 0 until the first refresh.
     generation: u64,
+    /// [`CrownCache::built`]: 0 until the first build.
+    built: u64,
     /// **The change list** (FAUNA-MAPS M2, [`Touched`]): what consumers' takes and deposits
     /// moved since this refresh. Observation, not state; a copy starts a new log.
     pub(crate) touched: Touched,
@@ -5500,6 +5510,16 @@ impl CrownCache {
         self.generation
     }
 
+    /// **Process-unique identity of the last build from nothing** (SIGHT-PUSH): a new
+    /// layer's first index, a decode, a cleared cache, a config replaced
+    /// ([`Flora::replace_config`]) or another world. Zero before any. Every change of the
+    /// config the layer runs under goes through such a build, so a reader holding geometry it
+    /// computed under that config (the animals' sight grid's discs, compared by stocks when
+    /// the change list does not reach back) keys what it holds on this.
+    pub fn built(&self) -> u64 {
+        self.built
+    }
+
     /// Counts splice refreshes from spread plant steps and colony edits. A new
     /// epoch can carry an empty stand splice when only ground or cover changed.
     pub fn spread_epoch(&self) -> u64 {
@@ -5525,6 +5545,7 @@ impl CrownCache {
         let wrap = dims.or(previous);
         if wrap != previous || self.indexed.is_none() {
             self.reach = reach::Reach::build(config, stands, wrap);
+            self.built = self.generation;
         } else {
             self.reach.refresh(config, stands, wrap, self.touched.id());
         }
@@ -6634,6 +6655,7 @@ impl Flora {
             .binary_search_by_key(&site, |g| g.site)
             .map_or(0, |i| self.config.pile_cells(&self.ground[i], self.config.voxel_m));
         self.crowns.touched.pile(site, cells);
+        self.crowns.touched.ground_written(self.ground.as_ptr() as usize);
     }
 
     /// SIGHT-PUSH: the piles' heights read afresh when the change log no longer knows them

@@ -509,6 +509,13 @@ fn prep_with_areas(
     // through the marked writes) is listed now, for the readers beside the plant reads; the
     // slice's own entries at the step's end.
     cubarium_voxel::voxel_seq_next!(spots, "prep.publish");
+    // SIGHT-PUSH: the field's cells this part drowned or took out (pruned, emptied) listed
+    // with their showing now, as the stands' and the ground's are below: the animals read
+    // the field beside the plant reads, before the step's finish syncs the rest.
+    {
+        let Flora { config, field, .. } = &mut *flora;
+        crate::groundcover::sync_pending(config, field);
+    }
     list_ground(flora, listing.end());
     // PLANT-SPREAD C: the stands pruned and drowned leave the crowns (and the animals'
     // caches, which read beside the plant reads) now, by splices; ground entries dropped
