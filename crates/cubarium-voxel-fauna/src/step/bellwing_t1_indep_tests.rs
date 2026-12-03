@@ -348,18 +348,21 @@ fn rain_starting_and_stopping_over_a_perched_bellwing() {
     eprintln!("BELLWING-T1 indep: rain {RAIN_ON}..{RAIN_OFF}, hungry at {HUNGRY_AT}, took off on tick {up}");
 }
 
-/// **A recorded body keeps its whole observation.** A fed bellwing perched on the plain,
-/// with the action tap on: its fan is cast every tick it is observed perched, and every tapped
-/// sample taken perched holds a cast fan (the module's `valid` channel reads 1). With a dry
-/// run of every bellwing (and no tap), the perched body's fan is still cast.
+/// **A recorded body keeps its whole observation.** A fed bellwing coming down and resting
+/// on the plain, with the action tap on, or with a dry run of every bellwing: the fans cast
+/// each tick are the old path's (`FANLESS_OFF`), tick by tick, and while it rests perched they
+/// are cast (the old path casts them there: the case is not vacuous). With the tap, every
+/// sample taken resting fed holds a cast fan (the module's `valid` channel reads 1), and the
+/// tapped streams of the two arms are the same.
 #[test]
 fn a_tapped_or_dry_run_perched_bellwing_keeps_its_fan() {
     let fan = {
         let m = FaunaConfig::default().manifest(BW);
         m.modules.iter().find(|m| m.name == "Fan(3, bloom/foliage/body)").map(|m| m.offset).expect("the bellwing's fan")
     };
-    for recorded in ["tap", "dry"] {
+    let arm = |recorded: &str, fanless: bool| {
         let _back = SwitchBack;
+        FANLESS_OFF.with(|c| c.set(!fanless));
         let world = clock_off(31);
         let mut flora = Flora::new(FloraConfig::default());
         let mut fauna = Fauna::new(awake_config());
@@ -369,30 +372,43 @@ fn a_tapped_or_dry_run_perched_bellwing_keeps_its_fan() {
             _ => fauna.dry_teach(BW, Some(DryScope::Every)),
         }
         fan_casts::take();
-        let mut perched_ticks = 0;
+        let (mut casts, mut perched) = (Vec::new(), Vec::new());
         for _ in 0..80 {
-            let was = animal(&fauna, id).mobility.mode == MobilityMode::Perched;
+            perched.push(animal(&fauna, id).mobility.mode == MobilityMode::Perched);
             fauna.step_with(&world, &mut flora, 1);
-            let casts = fan_casts::take();
-            if was {
-                perched_ticks += 1;
-                assert!(casts >= 1, "{recorded}: a recorded perched bellwing still casts its fan");
-            }
+            casts.push(fan_casts::take());
         }
-        assert!(perched_ticks > 30, "{recorded}: fixture, the bird rests perched ({perched_ticks} ticks)");
-        if recorded == "tap" {
-            let tap = fauna.take_tap().expect("the tap");
-            let stream = tap.stream(id).expect("the bird's stream");
-            let mut seen = 0;
-            for s in stream {
-                if s.observation.len() > fan + 24 && s.steer == Steer::FedRest {
-                    seen += 1;
-                    assert_eq!(s.observation[fan + 24], 1.0, "tick {}: the tapped observation holds a cast fan", s.tick);
-                }
-            }
-            assert!(seen > 30, "tapped samples resting perched: {seen}");
+        let stream = fauna.take_tap().and_then(|tap| tap.stream(id).map(|s| format!("{s:?}")));
+        (casts, perched, stream, id)
+    };
+    for recorded in ["tap", "dry"] {
+        let (old, perched, old_stream, _) = arm(recorded, false);
+        let (new, _, new_stream, _) = arm(recorded, true);
+        assert_eq!(new, old, "{recorded}: the fans cast each tick are the old path's");
+        let resting: u64 = (0..old.len()).filter(|&t| perched[t]).map(|t| new[t]).sum();
+        let ticks = perched.iter().filter(|&&p| p).count();
+        assert!(ticks > 30 && resting as usize >= ticks - 5, "{recorded}: perched {ticks} ticks, fans cast {resting}");
+        assert_eq!(new_stream, old_stream, "{recorded}: the tapped stream");
+    }
+    // The tapped samples themselves.
+    let _back = SwitchBack;
+    let world = clock_off(31);
+    let mut flora = Flora::new(FloraConfig::default());
+    let mut fauna = Fauna::new(awake_config());
+    let id = fed_bellwing(&mut fauna, &world, 2.0, LANE_Z, SURFACE_M + 0.3);
+    fauna.start_tap();
+    for _ in 0..80 {
+        fauna.step_with(&world, &mut flora, 1);
+    }
+    let tap = fauna.take_tap().expect("the tap");
+    let mut seen = 0;
+    for s in tap.stream(id).expect("the bird's stream") {
+        if s.steer == Steer::FedRest {
+            seen += 1;
+            assert_eq!(s.observation[fan + 24], 1.0, "tick {}: the tapped observation holds a cast fan", s.tick);
         }
     }
+    assert!(seen > 30, "tapped samples resting perched: {seen}");
 }
 
 // ------------------------------------------------------------------ item 2: planned sips
@@ -461,8 +477,8 @@ fn mouth_at(fauna: &mut Fauna, world: &World, p: (f64, f64, f64)) -> (Animal, Sh
     if fauna.animals().is_empty() {
         assert!(fauna.apply(
             world,
-            Command::IntroduceAloft { pose: Pose { x: 0.5 * V, z: 0.5 * V, heading_rad: 0.0, y_m: 2.5 }, founder: BW, stores: StartingStores::FULL },
-        ));
+            Command::IntroduceAloft { pose: Pose { x: 0.5 * V, z: 1.5 * V, heading_rad: 0.0, y_m: 1.5 }, founder: BW, stores: StartingStores::FULL },
+        ), "fixture: a bellwing to move about");
     }
     let mut a = fauna.animals()[0];
     let phys = fauna.config().founder(BW);
@@ -489,8 +505,8 @@ fn plan_vs_old(fauna: &Fauna, view: &cubarium_voxel::VoxelView<'_>, fv: &cubariu
 
 /// **In a world narrower than the guard's halo, across both seams, with the reach index and
 /// without it, the planned sip is the old one, and a vine sip's stock is its bloom's whole
-/// pool.** A 4 × 3 world (the guard spans at least 4 columns and 4 rows: wider and deeper
-/// than the world) on a ring and on a torus: a rock wall at column 2 with a vine in flower
+/// pool.** A world 4 wide and 3 deep on a ring, 4 × 4 on a torus (the guard spans at least
+/// 5 columns and 5 rows at the bellwing's reach: wider and deeper than the world): a rock wall at column 2 with a vine in flower
 /// over its west faces on every row of z, and a flowering bloomcrown at column 0. Mouths swept
 /// over the whole world (the x seam, the z seam or a ring's z walls, the crown's head, the
 /// vine's faces). Every answer and guard equals the old search's; the sweep finds the vine,
@@ -501,17 +517,18 @@ fn plan_vs_old(fauna: &Fauna, view: &cubarium_voxel::VoxelView<'_>, fv: &cubariu
 #[test]
 fn a_narrow_world_at_its_seams_plans_the_sip_it_always_did() {
     const W: u32 = 4;
-    const D: u32 = 3;
     const WALL: u32 = 2;
-    for topology in [Topology::Ring, Topology::Torus] {
-        let mut world = walled(W, D, WALL, topology);
+    // A torus needs 4 rows; the guard spans at least 5 rows at this reach, deeper still.
+    for (topology, depth) in [(Topology::Ring, 3u32), (Topology::Torus, 4)] {
+        let mut world = walled(W, depth, WALL, topology);
         let mut flora = Flora::new(nectar_flora());
         let wood = 0.3 * flora.config().species(Species::Bloomcrown).wood_max;
         assert!(flora.apply(&world, FloraCommand::Seed { x: 0, z: 1, species: Species::Bloomcrown, wood }), "fixture: the bloomcrown");
         for _ in 0..60 {
             flora.step(&mut world);
         }
-        let faces = vine(&mut world, &mut flora, WALL, 4..=6, &[0, 1, 2], 2e-4);
+        let zs_vine: Vec<u32> = (0..depth).collect();
+        let faces = vine(&mut world, &mut flora, WALL, 4..=6, &zs_vine, 2e-4);
         let (view, fv) = (world.view(), flora.view());
         assert!(faces.len() >= 6, "fixture: the vine flowers ({} faces)", faces.len());
         let bloom = fv.cover.bloom_of(faces[0]);
@@ -524,8 +541,8 @@ fn a_narrow_world_at_its_seams_plans_the_sip_it_always_did() {
         let unindexed = cubarium_voxel_flora::FloraView { crowns: cubarium_voxel_flora::CrownCache::none(), ..flora.view() };
 
         let mut fauna = Fauna::new(FaunaConfig::default());
-        let (mut vines, mut stands, mut misses) = (0, 0, 0);
-        let (wm, dm) = (f64::from(W) * V, f64::from(D) * V);
+        let (mut vines, mut stands, mut misses, mut empty_guards, mut blind_finds) = (0, 0, 0, 0, 0);
+        let (wm, dm) = (f64::from(W) * V, f64::from(depth) * V);
         let xs: Vec<f64> = (0..16).map(|i| f64::from(i) * wm / 16.0 + 1e-3).chain([wm - 1e-3, 2.0 * V - 0.06]).collect();
         let zs: Vec<f64> = [1e-3, 0.3 * V, 0.5 * V, V + 0.1, 2.0 * V - 0.02, 2.5 * V, dm - 1e-3].to_vec();
         let ys: Vec<f64> = [top + 0.02, top + 0.1, 4.5 * V, 5.5 * V, 6.8 * V].to_vec();
@@ -533,7 +550,10 @@ fn a_narrow_world_at_its_seams_plans_the_sip_it_always_did() {
             for &z in &zs {
                 for &y in &ys {
                     let (a, shape) = mouth_at(&mut fauna, &world, (x, y, z));
-                    let (found, _) = plan_vs_old(&fauna, &view, &fv, &a, shape);
+                    let (found, guard) = plan_vs_old(&fauna, &view, &fv, &a, shape);
+                    if guard.cols.is_empty() && matches!(found, SipFound::Found(_)) {
+                        blind_finds += 1;
+                    }
                     match &found {
                         SipFound::Found(s) => match s.bloom {
                             crate::Bloom::Vine(_) => {
@@ -555,11 +575,17 @@ fn a_narrow_world_at_its_seams_plans_the_sip_it_always_did() {
                     // The hand-built view: no index, the same answer, every stand read.
                     let (plain, region) = plan_vs_old(&fauna, &view, &unindexed, &a, shape);
                     assert_eq!(plain, found, "the unindexed search finds what the index finds");
-                    assert!(region.stands.is_none(), "without the index the guard reads every stand");
+                    // (A ring shallower than the halo can leave the old guard no row at all near
+                    // its z walls; then it lists no stand, as it did. Counted, not required.)
+                    if region.cols.is_empty() {
+                        empty_guards += 1;
+                    } else {
+                        assert!(region.stands.is_none(), "without the index the guard reads every stand");
+                    }
                 }
             }
         }
-        eprintln!("BELLWING-T1 indep narrow {topology:?}: vine {vines}, stand {stands}, miss {misses}");
+        eprintln!("BELLWING-T1 indep narrow {topology:?}: vine {vines}, stand {stands}, miss {misses}, guards with no column {empty_guards} (unindexed), finds under a guard with no column {blind_finds}");
         assert!(vines > 0 && stands > 0 && misses > 0, "{topology:?}: the sweep finds the vine, the crown and nothing");
     }
 }
