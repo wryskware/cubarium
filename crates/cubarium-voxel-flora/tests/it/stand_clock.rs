@@ -141,3 +141,24 @@ fn vine_rooted_between_visits_counts_only_lived_dry_time() {
     let vine = flora.view().cover.vine(id).unwrap();
     assert_eq!(vine.dry_s, 4.0 * DT);
 }
+
+#[test]
+fn play_speed_selects_the_period_and_keeps_the_tier_on_reload() {
+    let (mut world, initial) = setup();
+    let mut flora = Flora::new(FloraConfig { step_every: 2, step_every_2x: 3, step_every_3x: 5,
+        plant_slices: 1, ..initial.config().clone() });
+    let site = plant(&world, &mut flora, 0);
+    for (speed, start, end, period) in [(1.0, 1, 6, 2), (2.5, 7, 15, 3), (3.0, 16, 25, 5), (0.5, 26, 32, 2)] {
+        flora.apply_play_speed(speed);
+        for t in start..=end {
+            if t == 18 {
+                flora = cubarium_voxel_flora::snapshot::decode_in_world(&cubarium_voxel_flora::snapshot::encode(&flora), &world).unwrap();
+            }
+            let previous = flora.view().stand_at(site).unwrap().last_step_tick;
+            advance(&mut world, &mut flora, t);
+            let expected = if t % period == 0 { t } else { previous };
+            assert_eq!(flora.view().stand_at(site).unwrap().last_step_tick, expected);
+            charged(&flora, site, expected);
+        }
+    }
+}

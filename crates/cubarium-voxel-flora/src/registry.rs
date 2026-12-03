@@ -434,9 +434,11 @@ fn rows() -> Vec<Row> {
         r("flora.spoil_seeds", "ride / rot / vanish", Range::any(), "seed banks returned with colony spoil: sprout, become litter, or leave the world").optional(),
         r("flora.initial_mineral", "mineral per site", nonneg, "mineral a site is provisioned with").evolve().log().grade("D"),
         r("flora.seed_check_s", "s", nonneg, "how often a banked site is tested").grade("N").prov("numerics"),
-        r("flora.step_every", "ticks", Range::at_least(1.0), "the plant clock: one plant step per this many world ticks")
+        r("flora.step_every", "ticks", Range::at_least(1.0), "world ticks per plant step below 2x play speed (also the headless default)")
             .grade("N")
             .prov("numerics"),
+        r("flora.step_every_2x", "ticks", Range::at_least(1.0), "world ticks per plant step from 2x to below 3x play speed").grade("N").prov("numerics"),
+        r("flora.step_every_3x", "ticks", Range::at_least(1.0), "world ticks per plant step at 3x play speed and above").grade("N").prov("numerics"),
         r("flora.plant_slices", "slices", Range::at_least(1.0), "the plant step spread: slices of the world stepped one per clock tick (1 = whole)")
             // PLANT-EVERY-TICK (branch `schedule`, 2026-11-30) moves the default from 20; until
             // it merges 20 is the default and this changes nothing.

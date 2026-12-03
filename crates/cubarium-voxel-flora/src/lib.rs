@@ -3720,6 +3720,10 @@ pub struct FloraConfig {
     /// under 2 % of it; a paired 8-seed, 2 h check against 4 kept every population, with
     /// standing foliage about 2 % lower.
     pub step_every: u32,
+    /// Plant period from 2x play speed up to 3x.
+    pub step_every_2x: u32,
+    /// Plant period at 3x play speed and above.
+    pub step_every_3x: u32,
     /// **The plant step spread** (PLANT-SPREAD, [`spread`]): the world's columns are split
     /// into this many slices and each tick of the plant clock steps one of them, with the
     /// full step's `dt`, so the plant work is spread over the clock instead of landing on one
@@ -3976,6 +3980,8 @@ fn default_groundcover_founder_cover() -> f64 {
     1.0
 }
 
+const DEFAULT_STEP_EVERY: u32 = 40;
+
 impl Default for FloraConfig {
     fn default() -> FloraConfig {
         FloraConfig {
@@ -4006,9 +4012,9 @@ impl Default for FloraConfig {
             fell_dead_wood_fraction: 0.2,
             spoil_seeds: SpoilSeeds::Ride,
             seed_check_s: 30.0,
-            // Plants live on minute-to-hour clocks: a step every quarter second is
-            // invisible on the display and a fifth of the per-tick cost.
-            step_every: 40,
+            step_every: DEFAULT_STEP_EVERY,
+            step_every_2x: DEFAULT_STEP_EVERY,
+            step_every_3x: DEFAULT_STEP_EVERY,
             plant_slices: 40,
             plant_slice_tile: 16,
             sprout_after_arming: true,
@@ -6459,6 +6465,7 @@ pub struct Flora {
     /// Schedule in force and the first flora tick when it may change again.
     /// After a change, honour one traversal so repeated requests cannot skip a slice forever.
     schedule: spread::Schedule,
+    play_speed: spread::PlaySpeed,
     change_allowed_at: u64,
     /// World ticks since the last plant step ([`FloraConfig::step_every`]): the next step
     /// covers them all, so its `dt` is exact across a load or a changed `step_every`.
@@ -6576,7 +6583,8 @@ impl Flora {
 
     fn unchecked(config: FloraConfig) -> Flora {
         Flora {
-            schedule: spread::Schedule::of(&config),
+            schedule: spread::Schedule::of(&config, spread::PlaySpeed::One),
+            play_speed: spread::PlaySpeed::One,
             change_allowed_at: 0,
             config,
             tick: 0,
@@ -6720,12 +6728,24 @@ impl Flora {
         self.tick
     }
 
+    /// Select the plant period for a host speed change. Fractional multipliers
+    /// use the tier below them and speeds outside 1–3x use the nearest endpoint.
+    pub fn apply_play_speed(&mut self, speed: f64) {
+        self.play_speed = if speed >= 3.0 {
+            spread::PlaySpeed::Three
+        } else if speed >= 2.0 {
+            spread::PlaySpeed::Two
+        } else {
+            spread::PlaySpeed::One
+        };
+    }
+
     /// Install the latest request once the previous change has reached every slice.
     /// Between changes this only compares the small schedule. Rebuild the old map on
     /// demand after a load, while its saved counts still refer to that map.
     fn update_schedule(&mut self, world: &World) {
         let old = self.schedule;
-        let new = spread::Schedule::of(&self.config);
+        let new = spread::Schedule::of(&self.config, self.play_speed);
         if old == new || self.tick < self.change_allowed_at {
             return;
         }

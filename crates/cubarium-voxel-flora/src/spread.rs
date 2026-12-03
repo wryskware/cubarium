@@ -25,6 +25,13 @@ use std::sync::Arc;
 use crate::splice::Splices;
 use crate::{FloraConfig, Ground, Site, Stand};
 
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) enum PlaySpeed {
+    One,
+    Two,
+    Three,
+}
+
 /// The schedule actually being visited. A live change can request another one
 /// while this one finishes its first traversal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -35,8 +42,13 @@ pub(crate) struct Schedule {
 }
 
 impl Schedule {
-    pub(crate) fn of(config: &FloraConfig) -> Self {
-        Self { every: config.step_every.max(1), slices: slices_of(config), tile: config.plant_slice_tile }
+    pub(crate) fn of(config: &FloraConfig, speed: PlaySpeed) -> Self {
+        let every = match speed {
+            PlaySpeed::One => config.step_every,
+            PlaySpeed::Two => config.step_every_2x,
+            PlaySpeed::Three => config.step_every_3x,
+        }.max(1);
+        Self { every, slices: config.plant_slices.clamp(1, every), tile: config.plant_slice_tile }
     }
 }
 
