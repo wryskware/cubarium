@@ -635,7 +635,8 @@ fn an_old_save_loads_with_the_new_state_empty_and_steps() {
             .expect_err("pre-kg fauna save (schema 98) must be refused")
     );
     assert!(
-        fauna_err.contains("98") && fauna_err.contains("99"),
+        // Refused against the current schema (ECO-C1's 99, ARRIVAL's 100 since).
+        fauna_err.contains("98") && fauna_err.contains(&crate::SCHEMA.to_string()),
         "unexpected fauna load error: {fauna_err}"
     );
 }
