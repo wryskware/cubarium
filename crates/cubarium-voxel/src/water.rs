@@ -7581,3 +7581,7 @@ mod sky_band_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "lake_seepage_indep_tests.rs"]
+mod lake_seepage_indep_tests;
