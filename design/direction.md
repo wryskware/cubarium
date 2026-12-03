@@ -829,6 +829,11 @@ ambient piece stays a mode.
   - No coarser simulation off camera (2026-12-02, asked whether animals far from the camera and the colony
     may be stepped coarsely on large worlds): "yah no, coarser sim off camera is not what this sim is
     about". The 2026-10-18 call stands: the camera decides drawing only.
+  - Litter at real density (2026-12-02, late; asked whether litter height should come from a realistic
+    density or stay visibly tall): "lets do real density litter. its also something we can draw with LoD
+    later once we have like actual artwork for litter. 125mm cubes is not going to read as litter.." So:
+    litter height comes from a real bulk density (a knob), it blocks sight only in whole voxels, pushed
+    by the litter system when a face crosses a voxel step; drawing piles waits for litter artwork.
 - **Colonist party mode** (2026-10-26, "for much later"): "one of them can DJ and they have a party with a
   bunch of cool LED lights (we do the lighting to animate it too) and music and dancing, and like even the
   animals can get involved if theyre on friendly terms with the colonists. like loftstriders wander over and

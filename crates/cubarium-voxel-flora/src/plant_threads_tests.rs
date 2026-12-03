@@ -208,7 +208,7 @@ fn strip(width: u32, depth: u32, pore: impl Fn(u32) -> f64) -> World {
 ///   on both of its sides, rich ones beside poor ones: they spread into the same bare
 ///   faces, contest each other's weak ones, root sisters, starve and drop runners, and
 ///   their faces bud, flower, set fruit and shed it.
-fn busy(slices: u32, tile: u32) -> (World, Flora) {
+pub(crate) fn busy(slices: u32, tile: u32) -> (World, Flora) {
     let (w, d) = (40u32, 12u32);
     let mut world = strip(w, d, |z| if z >= 10 { 0.0 } else { 0.6 });
     // The wall along x at z = 6, from x = 30 round the wrap to x = 9, three voxels high.
@@ -313,7 +313,7 @@ fn busy_run(slices: u32, tile: u32, planned: bool, threads: usize, serial: bool,
 
 /// A world run `ticks` ticks on `threads`, or on the serial loops: the layer's and the
 /// world's saved bytes after each tick.
-fn run((mut world, mut flora): (World, Flora), planned: bool, threads: usize, serial: bool, ticks: u32) -> (Flora, Vec<(Vec<u8>, Vec<u8>)>) {
+pub(crate) fn run((mut world, mut flora): (World, Flora), planned: bool, threads: usize, serial: bool, ticks: u32) -> (Flora, Vec<(Vec<u8>, Vec<u8>)>) {
     let mut after = Vec::new();
     with_test_pieces(serial, 1, || {
         for _ in 0..ticks {

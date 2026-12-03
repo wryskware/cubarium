@@ -2644,8 +2644,19 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
     let listing = cover.rt.slicing.is_some();
 
     cubarium_voxel::voxel_seq!(sp, "cover.grow.vines");
+    // PAR-FINISH: each stepping vine's root searched in the ground on the workers first (the
+    // pass below writes the ground only by a root's entry, and a new entry it inserts moves
+    // the later searches' answers, which `added` follows).
+    let roots_at: Vec<Result<usize, usize>> = {
+        let (vines, ground_ro, stepping) = (&cover.vines, &ground[..], &stepping[..]);
+        step::for_pieces(stepping.len(), threads, ROOT_PIECE, 1, |range| {
+            stepping[range].iter().map(|&vi| ground_ro.binary_search_by_key(&vines[vi].root, |g| g.site)).collect::<Vec<_>>()
+        })
+        .concat()
+    };
+    let mut added: Vec<Site> = Vec::new();
     // ---- 1. dormancy and the economy, per vine
-    for &vi in &stepping {
+    for (&vi, &root_at) in stepping.iter().zip(&roots_at) {
         let a = cover.rt.aux[vi];
         let v = &mut cover.vines[vi];
         if v.water < vc.dry_water {
@@ -2697,7 +2708,9 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
         let tissue = v.reserve + a.leaf * vc.leaf_mass + f64::from(a.faces) * vc.runner_mass;
         let target = vc.mineral_fraction * tissue;
         if (v.mineral - target).abs() > 1e-18 {
-            let gi = step::provisioned_slot(config, ground, v.root, ledger);
+            let at = step::searched_since(root_at, v.root, &added);
+            let gi = step::provisioned_slot_at(config, ground, v.root, at, ledger);
+            step::note_added(&mut added, at, v.root);
             let g = &mut ground[gi];
             if v.mineral < target {
                 let draw = (target - v.mineral).min(g.mineral.max(0.0));
@@ -2992,14 +3005,18 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
     // ---- 6. a vine with no faces left is dead: its reserve falls at its root
     // (PLANT-SPREAD F: on a spread step, the slice's own; a vine of another slice a contest
     // left bare dies on its slice's step.)
-    let stepping_ids: Option<Vec<VineId>> = slice.map(|_| stepping.iter().map(|&vi| cover.vines[vi].id).collect());
-    let mut vi = 0;
-    while vi < cover.vines.len() {
-        let mine = stepping_ids.as_ref().is_none_or(|ids| ids.binary_search(&cover.vines[vi].id).is_ok());
-        if cover.rt.aux[vi].faces > 0 || !mine {
-            vi += 1;
-            continue;
-        }
+    // PAR-FINISH: the dead are the stepping vines with no faces, removed in ascending
+    // place as a walk over every vine met them (each removal moves the later ones down one);
+    // the walk itself read every vine of the world and searched each in the slice's list.
+    // A whole step's are every vine, the sisters its spread rooted included.
+    let mut dead: Vec<usize> = match slice {
+        Some(_) => stepping.iter().copied().filter(|&vi| cover.rt.aux[vi].faces == 0).collect(),
+        None => (0..cover.vines.len()).filter(|&vi| cover.rt.aux[vi].faces == 0).collect(),
+    };
+    dead.sort_unstable();
+    dead.dedup();
+    for (k, &was) in dead.iter().enumerate() {
+        let vi = was - k;
         let v = cover.remove_vine(vi);
         deposit_litter(config, ground, ledger, v.root, v.reserve);
         // Its mineral goes back to its root's soluble pool (inside the layer).
@@ -3018,6 +3035,9 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
         }
     }
 }
+
+/// PAR-FINISH: the fewest vine roots a worker searches the ground for.
+const ROOT_PIECE: usize = 512;
 
 /// What the faces' pass reads that no face's step changes (PLANT-THREADS).
 #[derive(Clone, Copy)]
