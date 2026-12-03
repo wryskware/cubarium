@@ -50,7 +50,7 @@ fn grow_through_a_turn(swap_painted: bool, frames: u32) -> Option<Run> {
         sun: crate::wgpu_backend::render_core::SunPath::Cached { include_ground: false, filtered: false },
         shadow_tiles_per_frame: 255,
         shadow_swap_painted: swap_painted,
-        ..CoreLook::app()
+        ..CoreLook::four_samples()
     };
     let rolling = CoreLook { shadow_tiles_per_frame: 8, ..settle };
     let wind = LifeWind { breeze: Default::default(), seconds: 0., rain: [0.; 3] };
