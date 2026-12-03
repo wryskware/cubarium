@@ -871,10 +871,12 @@ fn four_worker_mixed_plans_match_one_worker_and_serial() {
         w.life_daylight(),
         4,
     );
-    assert_eq!(
-        plans.len(),
-        4,
-        "fixture must exercise four actual worker chunks"
+    // PAR-FINISH: the donors are planned in pieces, up to eight a worker, so four workers
+    // get at least four pieces.
+    assert!(
+        plans.len() >= 4,
+        "fixture must exercise at least four actual worker chunks, got {}",
+        plans.len()
     );
     let mut old = initial.clone();
     let mut one = initial.clone();

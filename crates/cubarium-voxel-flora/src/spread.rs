@@ -256,8 +256,18 @@ impl Active {
     /// Terrain pruning originally swept the clamped sites after finding any
     /// unsupported member. In band mode the sorted range ends at the world
     /// edge; a deposit beyond it can still be in that sweep.
-    pub(crate) fn unsupported(&self, mine: &[u32], n: usize, site: impl Fn(usize) -> Site, supported: impl Fn(Site) -> bool) -> Vec<usize> {
-        let mut gone: Vec<_> = mine.iter().map(|&i| i as usize).filter(|&i| !supported(site(i))).collect();
+    #[cfg(test)]
+    pub(crate) fn unsupported(&self, mine: &[u32], n: usize, site: impl Fn(usize) -> Site + Sync, supported: impl Fn(Site) -> bool + Sync) -> Vec<usize> {
+        self.unsupported_with(mine, n, site, supported, 1)
+    }
+
+    /// [`Active::unsupported`] with `mine` read in contiguous runs over `threads` of the
+    /// compute pool and joined in order (PAR-START): the same list at any thread count.
+    pub(crate) fn unsupported_with(&self, mine: &[u32], n: usize, site: impl Fn(usize) -> Site + Sync, supported: impl Fn(Site) -> bool + Sync, threads: usize) -> Vec<usize> {
+        let mut gone: Vec<usize> = crate::step::for_chunks(mine.len(), threads, &mut Vec::new(), || (), |r, _| {
+            mine[r].iter().map(|&i| i as usize).filter(|&i| !supported(site(i))).collect::<Vec<usize>>()
+        })
+        .concat();
         if !gone.is_empty() && let Some(m) = self.map().filter(|m| m.tile == 0)
             && n > 0 && site(n - 1).x >= m.width && self.col(m.width - 1, 0)
         {
@@ -603,6 +613,19 @@ impl SeedBucket {
         } else {
             self.whole.push(site);
         }
+    }
+
+    /// PAR-FINISH: the sites [`SeedBucket::take_due`] would hand `act`, or more, appended
+    /// to `out` in no particular order; the bucket untouched.
+    pub(crate) fn peek_due(&self, act: &Active, out: &mut Vec<Site>) {
+        if let Some(s) = &self.slices
+            && act.map().is_some_and(|m| Arc::ptr_eq(&m.cols, &s.map.cols))
+        {
+            out.extend(s.sites.get(&act.index()).into_iter().flatten().copied());
+            out.extend(self.whole.iter().copied().filter(|&site| act.has(site)));
+            return;
+        }
+        out.extend(self.sites().copied().filter(|&site| act.has(site)));
     }
 
     pub(crate) fn take_due(&mut self, act: &Active) -> Vec<Site> {
