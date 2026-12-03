@@ -180,31 +180,33 @@ impl<K: Key> ByX<K> {
 }
 
 /// The keys per slice of one map, per column of `x`, each run in key order: a slice's keys
-/// in key order are its runs read by `x`.
+/// in key order are its runs read by `x`. Each key carries its record's slot (GC-PERF: a
+/// slice's members are then a copy of its runs, not a search of [`ByX`] per key), kept in
+/// step with [`ByX`]'s by every insertion, removal and reslot.
 #[derive(Clone, Debug)]
 pub(crate) struct Sliced<K> {
     map: SliceMap,
-    lists: Vec<Vec<Vec<K>>>,
+    lists: Vec<Vec<Vec<(K, u32)>>>,
 }
 
 impl<K: Key> Sliced<K> {
-    fn build(map: &SliceMap, keys: impl Iterator<Item = K>) -> Sliced<K> {
+    fn build(map: &SliceMap, entries: impl Iterator<Item = (K, u32)>) -> Sliced<K> {
         let mut lists = vec![Vec::new(); map.count() as usize];
         let mut n = 0u64;
-        for k in keys {
+        for (k, slot) in entries {
             let s = k.site();
-            let runs: &mut Vec<Vec<K>> = &mut lists[map.slice_of(s.x, s.z) as usize];
+            let runs: &mut Vec<Vec<(K, u32)>> = &mut lists[map.slice_of(s.x, s.z) as usize];
             if runs.len() <= s.x as usize {
                 runs.resize_with(s.x as usize + 1, Vec::new);
             }
-            runs[s.x as usize].push(k);
+            runs[s.x as usize].push((k, slot));
             n += 1;
         }
         work(|w| w.field_filed += n);
         Sliced { map: map.clone(), lists }
     }
 
-    fn list_of(&mut self, k: K) -> &mut Vec<K> {
+    fn list_of(&mut self, k: K) -> &mut Vec<(K, u32)> {
         let s = k.site();
         let runs = &mut self.lists[self.map.slice_of(s.x, s.z) as usize];
         if runs.len() <= s.x as usize {
@@ -213,24 +215,30 @@ impl<K: Key> Sliced<K> {
         &mut runs[s.x as usize]
     }
 
-    /// Slice `k`'s keys in key order.
-    fn keys(&self, k: u32) -> impl Iterator<Item = K> + '_ {
+    /// Slice `k`'s `(key, slot)` in key order.
+    fn entries(&self, k: u32) -> impl Iterator<Item = (K, u32)> + '_ {
         self.lists[k as usize].iter().flatten().copied()
     }
 
-    fn insert(&mut self, k: K) {
+    fn insert(&mut self, k: K, slot: u32) {
         let list = self.list_of(k);
-        let i = list.partition_point(|e| *e < k);
-        moved::<K>(list.len() - i);
-        list.insert(i, k);
+        let i = list.partition_point(|e| e.0 < k);
+        moved::<(K, u32)>(list.len() - i);
+        list.insert(i, (k, slot));
     }
 
     fn remove(&mut self, k: K) {
         let list = self.list_of(k);
-        if let Ok(i) = list.binary_search(&k) {
-            moved::<K>(list.len() - i - 1);
+        if let Ok(i) = list.binary_search_by(|e| e.0.cmp(&k)) {
+            moved::<(K, u32)>(list.len() - i - 1);
             list.remove(i);
         }
+    }
+
+    fn reslot(&mut self, k: K, slot: u32) {
+        let list = self.list_of(k);
+        let i = list.binary_search_by(|e| e.0.cmp(&k)).expect("a moved record is filed");
+        list[i].1 = slot;
     }
 }
 
@@ -278,7 +286,7 @@ impl<K: Key> KeyIndex<K> {
     pub(crate) fn insert(&mut self, k: K, slot: u32) {
         self.by_x.insert(k, slot);
         if let Some(s) = &mut self.sliced {
-            s.insert(k);
+            s.insert(k, slot);
         }
     }
 
@@ -292,6 +300,9 @@ impl<K: Key> KeyIndex<K> {
 
     pub(crate) fn reslot(&mut self, k: K, slot: u32) {
         self.by_x.reslot(k, slot);
+        if let Some(s) = &mut self.sliced {
+            s.reslot(k, slot);
+        }
     }
 
     /// File the keys by `act`'s slices, if it has a map this index has not filed by.
@@ -299,7 +310,7 @@ impl<K: Key> KeyIndex<K> {
         if let Some(map) = act.map()
             && !self.sliced.as_ref().is_some_and(|s| s.map.same(map))
         {
-            self.sliced = Some(Sliced::build(map, self.by_x.iter().map(|(k, _)| k)));
+            self.sliced = Some(Sliced::build(map, self.by_x.iter()));
         }
     }
 
@@ -311,7 +322,12 @@ impl<K: Key> KeyIndex<K> {
             None => self.by_x.iter().map(|(_, slot)| slot).collect(),
             Some(map) => match &self.sliced {
                 Some(s) if s.map.same(map) => {
-                    s.keys(act.index()).map(|k| self.by_x.get(k).expect("a filed key is indexed")).collect()
+                    let slots: Vec<u32> = s.entries(act.index()).map(|(_, slot)| slot).collect();
+                    debug_assert!(
+                        s.entries(act.index()).all(|(k, slot)| self.by_x.get(k) == Some(slot)),
+                        "a filed slot is the index's"
+                    );
+                    slots
                 }
                 _ => {
                     work(|w| w.field_scanned += self.by_x.len() as u64);
