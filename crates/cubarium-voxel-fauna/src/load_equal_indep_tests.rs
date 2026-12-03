@@ -719,7 +719,10 @@ fn an_old_save_loads_with_the_new_state_empty_and_steps() {
         let (was, is) = (read(&old.1), read(&now.1));
         let (was, is) = (fields(&was), fields(&is));
         let differing: Vec<&str> = was.iter().filter(|(k, v)| is.get(*k) != Some(*v)).map(|(k, _)| *k).collect();
-        assert_eq!(differing, ["config"], "fixture: the old save's plants are this run's at tick 60, but for the config");
+        // REMAINS (2026-12-03): a body that died before tick 60 stays on the animal layer as its
+        // remains instead of carrion on the plants', so this code's plants differ from the old
+        // writer's by that carrion too.
+        assert!(differing.iter().all(|k| ["config", "flora"].contains(k)), "fixture: the old save's plants are this run's at tick 60, but for the config and the dead's carrion: {differing:?}");
     }
     let (mut lw, mut lf, mut la) = load(&old, 1);
     let s = la.side();

@@ -239,6 +239,8 @@ pub(super) fn deaths(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, view: &
             }
         }
         depart(fauna, view, flora, dying);
+        // REMAINS: the dead bodies rot and the spent ones end, after this tick's deaths.
+        crate::remains::step(fauna, flora);
     });
 }
 

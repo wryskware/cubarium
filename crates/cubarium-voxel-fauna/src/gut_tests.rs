@@ -703,8 +703,8 @@ fn books_case(ticks: u64) {
     assert_books(&fauna, "after the run", ticks);
 }
 
-/// A body dying with a full stomach hands its contents to the carrion with the rest of
-/// it, and the books close.
+/// A body dying with a full stomach keeps its contents in its remains with the rest of it
+/// (REMAINS), and the books close.
 #[test]
 fn a_dead_bodys_stomach_goes_to_its_carrion() {
     let world = clock_off(13);
@@ -715,7 +715,6 @@ fn a_dead_bodys_stomach_goes_to_its_carrion() {
     fill_stomach(&mut fauna, id, 0.8);
     // Old age, now: the stomach is full as it dies.
     animal_mut(&mut fauna, id).lifespan_ticks = 1;
-    let deposited0 = fauna.ledger.deposited_organic_out;
     let held = animal(&fauna, id).stored_organic();
     let s = animal(&fauna, id).stomach.total();
     assert!(held > s.organic && s.organic > 0.0, "the stored total counts the stomach");
@@ -726,10 +725,8 @@ fn a_dead_bodys_stomach_goes_to_its_carrion() {
         fauna.ledger.stomach_out.organic + fauna.ledger.digested.organic >= s.organic * (1.0 - 1e-12),
         "its stomach left with it"
     );
-    assert!(
-        fauna.ledger.deposited_organic_out - deposited0 >= held * (1.0 - 1e-3),
-        "into the carrion, with the rest of it"
-    );
+    let body = fauna.view().remains.iter().find(|r| r.id == id).expect("its remains").at_death.organic;
+    assert!(body >= held * (1.0 - 1e-3), "into its remains, with the rest of it: {body} of {held}");
     assert_books(&fauna, "a death with a full stomach", 1);
 }
 

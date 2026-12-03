@@ -1,7 +1,8 @@
-//! CARCASS: an ordinary death (old age, starvation, drowning, drying out, a fall) lays the
-//! whole corpse over the supported faces under the body's footprint disc, in even shares;
-//! a kill keeps its corpse on its own face with its carcass record. A child of `step`, so a
-//! case can call the departure itself.
+//! CARCASS: a death's remains shed over the supported faces under the body's footprint disc,
+//! in even shares. REMAINS: every death lays a remains record holding the whole corpse,
+//! whose faces these are; each case ends the record at once ([`crate::remains::end_all`]),
+//! landing the whole corpse on them as its spent threshold would. A kill takes the same path
+//! (`remains_tests.rs`). A child of `step`, so a case can call the departure itself.
 //!
 //! The fixture plain is 0.25 m voxels with every support face at `y = 2`. A grown
 //! frondgrazer's disc is wider than a voxel's diagonal and narrower than three voxels
@@ -55,6 +56,10 @@ fn die_of_age(fauna: &mut Fauna, world: &World, flora: &mut Flora, id: u64) -> T
     let want = corpse_contents(&fauna.animals()[i]);
     fauna.lane(|cx| depart(cx, &world.view(), flora, vec![(i, Departure::Aged)]));
     assert!(fauna.view().animal(id).is_none(), "the body is gone");
+    let r = fauna.view().remains.iter().find(|r| r.id == id).expect("its remains record").clone();
+    assert_eq!(r.held, want, "the record holds the whole corpse");
+    assert!(flora.view().ground.iter().all(|g| g.carrion == 0.0), "nothing on the ground yet");
+    crate::remains::end_all(fauna, flora);
     want
 }
 
@@ -199,22 +204,9 @@ fn a_one_face_animal_lands_on_its_own_face_alone() {
     assert_conserved(&fauna, &flora, want);
 }
 
-#[test]
-fn a_kill_keeps_its_corpse_and_record_on_its_own_face() {
-    let (world, mut flora, mut fauna) = scene();
-    let id = add(&mut fauna, &world, Founder::Browser, 8, 6);
-    assert_three_by_three(&fauna, id);
-    let i = fauna.animals().iter().position(|a| a.id == id).expect("alive");
-    let want = corpse_contents(&fauna.animals()[i]);
-    fauna.lane(|cx| super::kill(cx, &mut flora, i, Departure::Killed { by: Founder::Lanternjaw }, Some(&world.view())));
-    let own = Site { x: 8, y: SURFACE_Y, z: 6 };
-    assert_eq!(carrion_faces(&flora), vec![own]);
-    assert_eq!(carrion_at(&flora, own), want.organic);
-    assert!(flora.view().ground_at(own).is_some_and(|g| g.carcass.is_some()), "the carcass record is laid");
-}
-
-/// Old-age deaths through the whole step: three grown grazers die on one tick; the ground
-/// they leave is the same to the bit at one thread and at four.
+/// Old-age deaths through the whole step: three grown grazers die on one tick; the records
+/// they leave, and the ground once those end, are the same to the bit at one thread and at
+/// four.
 #[test]
 fn the_same_ground_at_one_thread_and_at_four() {
     let run = |threads: usize| {
@@ -229,16 +221,19 @@ fn the_same_ground_at_one_thread_and_at_four() {
         }
         assert!(fauna.animals().is_empty(), "all three died of age");
         assert_eq!(fauna.ledger.departed_founder(Founder::Browser, Departure::Aged), 3);
+        let records: Vec<(u64, Vec<Site>, [u64; 3])> = fauna.view().remains.iter().map(|r| (r.id, r.faces.clone(), [r.held.organic.to_bits(), r.held.mineral.to_bits(), r.held.energy.to_bits()])).collect();
+        assert_eq!(records.len(), 3, "three records");
+        crate::remains::end_all(&mut fauna, &mut flora);
         let ground: Vec<(Site, [u64; 3])> = flora
             .view()
             .ground
             .iter()
             .map(|g| (g.site, [g.carrion.to_bits(), g.carrion_mineral.to_bits(), g.carrion_energy.to_bits()]))
             .collect();
-        ground
+        (records, ground)
     };
     let one = run(1);
-    assert!(one.iter().filter(|(_, b)| f64::from_bits(b[0]) > 0.0).count() > 3, "the corpses spread");
+    assert!(one.1.iter().filter(|(_, b)| f64::from_bits(b[0]) > 0.0).count() > 3, "the corpses spread");
     assert_eq!(one, run(4));
 }
 

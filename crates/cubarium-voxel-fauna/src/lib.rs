@@ -48,6 +48,9 @@ mod pack;
 pub mod act_profile;
 pub mod perception;
 pub mod scent;
+/// REMAINS: a dead body stays a body ([`remains::Remains`]).
+pub mod remains;
+pub use remains::{Remains, RemainsConfig};
 mod grid_rows;
 pub mod light;
 /// PLANT-SPREAD E: the beacons' fixed-shape index on a spread plant step.
@@ -2944,6 +2947,10 @@ pub struct FaunaConfig {
     /// **The scent field** (SENSES-CORE, [`ScentConfig`]).
     #[serde(default)]
     pub scent: ScentConfig,
+    /// **The remains** (REMAINS, [`RemainsConfig`]): when a dead body ends and when it draws
+    /// as remains.
+    #[serde(default)]
+    pub remains: RemainsConfig,
     /// **Light** (S3, [`LightConfig`]): the beacons' brightness, the photoreceptor, the lure's
     /// point, inspections and the failed-visit mark.
     #[serde(default)]
@@ -3057,6 +3064,7 @@ impl Default for FaunaConfig {
             hunt: HuntConfig::default(),
             perception: PerceptionConfig::default(),
             scent: ScentConfig::default(),
+            remains: RemainsConfig::default(),
             light: LightConfig::default(),
             maps: maps::MapsConfig::default(),
             // ROUTE-WALK: the bare disc, as the motor walks; lines keep the founding's 3 cm.
@@ -3718,6 +3726,17 @@ pub struct FaunaLedger {
     pub respired_gestation_out: f64,
     /// The energy that left with it, at the density of the stock it left.
     pub heat_out: f64,
+    /// REMAINS: organic matter the dead bodies' decomposition respired out of the system
+    /// ([`remains::step`], the ground carrion's rule on a body), and the energy that left
+    /// with it as heat. Their mineral is shed to the ground and booked `deposited_mineral_out`
+    /// like any deposit; [`FaunaLedger::decomposed_mineral_shed`] is that share of it.
+    #[serde(default)]
+    pub decomposed_organic_out: f64,
+    #[serde(default)]
+    pub decomposed_energy_out: f64,
+    /// The part of `deposited_mineral_out` the remains' decomposition shed (a readout).
+    #[serde(default)]
+    pub decomposed_mineral_shed: f64,
     /// Organic matter, mineral and energy handed back to the plant layer by
     /// [`cubarium_voxel_flora::Flora::deposit`]: a corpse as carrion, and excreted mineral
     /// as litter. Equal to the plant layer's `deposited_*_in` to the bit, for the same
@@ -4563,6 +4582,7 @@ impl FaunaLedger {
     pub fn expected_organic(&self) -> f64 {
         self.introduced_organic_in + self.eaten_organic_in + self.swallowed_colony.organic
             - self.respired_out
+            - self.decomposed_organic_out
             - self.deposited_organic_out
             - self.removed_organic_out
     }
@@ -4576,6 +4596,7 @@ impl FaunaLedger {
     pub fn expected_energy(&self) -> f64 {
         self.introduced_energy_in + self.eaten_energy_in + self.swallowed_colony.energy
             - self.heat_out
+            - self.decomposed_energy_out
             - self.deposited_energy_out
             - self.removed_energy_out
     }
@@ -4594,6 +4615,8 @@ pub struct FaunaView<'a> {
     pub clutches: &'a [Clutch],
     /// The larva field (LARVA): young this layer owns on their hosts' leaves.
     pub larvae: &'a larva::LarvaField,
+    /// REMAINS: the dead bodies still lying in the world, in id order ([`Remains`]).
+    pub remains: &'a [Remains],
     pub ledger: &'a FaunaLedger,
     /// The most recent colony moments (COLONY-SHOW), oldest first, at most
     /// [`colony::COLONY_EVENT_CAP`]; presentation only, never saved (empty after a load).
@@ -4624,6 +4647,7 @@ impl<'a> FaunaView<'a> {
         self.animals.iter().map(Animal::stored_organic).sum::<f64>()
             + self.clutches.iter().map(|c| c.organic).sum::<f64>()
             + self.larvae.organic()
+            + self.remains.iter().map(|r| r.held.organic).sum::<f64>()
     }
 
     /// Mineral in every animal's full stored inventory, every clutch and the larva field.
@@ -4631,6 +4655,7 @@ impl<'a> FaunaView<'a> {
         self.animals.iter().map(Animal::stored_mineral).sum::<f64>()
             + self.clutches.iter().map(|c| c.mineral).sum::<f64>()
             + self.larvae.mineral()
+            + self.remains.iter().map(|r| r.held.mineral).sum::<f64>()
     }
 
     /// Energy in every animal's full stored inventory, every clutch and the larva field.
@@ -4638,6 +4663,7 @@ impl<'a> FaunaView<'a> {
         self.animals.iter().map(Animal::stored_energy).sum::<f64>()
             + self.clutches.iter().map(|c| c.energy).sum::<f64>()
             + self.larvae.energy()
+            + self.remains.iter().map(|r| r.held.energy).sum::<f64>()
     }
 
     /// Eggs of one lineage standing in the world, over every clutch.
@@ -5484,6 +5510,10 @@ pub struct FaunaCore {
     /// this layer owns until they emerge, die or are eaten.
     #[serde(default)]
     larvae: cubarium_voxel::shared::Shared<larva::LarvaField>,
+    /// **The dead bodies** (REMAINS, [`Remains`]): every corpse still lying in the world, in
+    /// id order, holding its own stock until it is eaten, butchered or rotted away.
+    #[serde(default)]
+    pub(crate) remains: Vec<Remains>,
     /// ECS-S8b CORE-SPLIT: the books ([`live::Books`]) — read anywhere, written in a lane.
     ledger: live::Books<FaunaLedger>,
     /// Exact paid body creations since construction/load; runtime instrumentation only.
@@ -6529,6 +6559,7 @@ impl FaunaCore {
             animals,
             clutches: &self.clutches,
             larvae: &self.larvae,
+            remains: &self.remains,
             ledger: &self.ledger,
             colony_events: &self.colony_events,
         }
@@ -7401,6 +7432,7 @@ impl FaunaCore {
             colony_events: Default::default(),
             strike_intents: Vec::new(),
             clutches: Default::default(),
+            remains: Vec::new(),
             larvae: Default::default(),
             ledger: live::Books::new(FaunaLedger::default()),
             born_by_founder: live::Books::new([0; Founder::COUNT]),
@@ -9269,11 +9301,12 @@ impl live::Apply<'_> {
 // All body/config fields are inline (the physiology table is Copy).
 cubarium_voxel::heap_struct!(Animal {});
 cubarium_voxel::heap_struct!(Clutch {});
+cubarium_voxel::heap_struct!(Remains { faces });
 cubarium_voxel::heap_struct!(colony::ColonyEvent {});
 cubarium_voxel::heap_struct!(FaunaConfig {});
 cubarium_voxel::heap_struct!(Founder {});
 crate::memory::owner!(FaunaCore {
-    vectors [anchored_aside, seed_voids, pack_events, calls, packs]
+    vectors [anchored_aside, seed_voids, pack_events, calls, packs, remains]
     maps [last_call]
     fields [config, larvae, colony_events, clutches, census_readout, larva_laying, controllers, grid_scratch, factories,
         tap, open_air, pack_routes, route_l0, route_water, place_queries, scent,

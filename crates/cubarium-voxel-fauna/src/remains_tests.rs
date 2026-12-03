@@ -1,0 +1,244 @@
+//! REMAINS: a dead body stays a body (`design/direction.md`, "A dead body stays a body",
+//! 2026-12-03). Every death that leaves a corpse leaves one remains record holding the whole
+//! corpse, whatever the cause; it rots on the ground carrion's rule, shedding its mineral to
+//! the faces under its footprint, and ends at its spent threshold with the rest landing on
+//! those faces. A child of `step`, so a case can call the departure itself.
+//!
+//! The fixture plain is 0.25 m voxels with every support face at `y = 2`.
+
+use super::act::corpse_contents;
+use super::deaths::depart;
+use super::predation_fixture::{assert_closes, clock_off, place, SURFACE_Y, VOXEL_M};
+use crate::{Actions, Command, Departure, Fauna, FaunaConfig, Founder, Remains, Scripted, StartingStores};
+use cubarium_voxel::World;
+use cubarium_voxel_flora::{Flora, FloraConfig, Site, Taken};
+
+const ADULT: StartingStores = StartingStores { body: 1.0, reserve: 0.5 };
+
+fn config() -> FaunaConfig {
+    let mut c = FaunaConfig::default();
+    for p in &mut c.founders {
+        p.core.lifespan_median_s = 0.0;
+    }
+    c
+}
+
+fn scene() -> (World, Flora, Fauna) {
+    let mut fauna = Fauna::new(config());
+    fauna.set_births_enabled(false);
+    (clock_off(7), Flora::new(FloraConfig::default()), fauna)
+}
+
+/// One body of `founder` standing still at the centre of column `(x, z)`.
+fn add(fauna: &mut Fauna, world: &World, founder: Founder, x: u32, z: u32) -> u64 {
+    assert!(fauna.apply(world, Command::IntroduceFounder { x: i64::from(x), z, founder, stores: ADULT, heading_rad: 0.0 }));
+    let id = fauna.animals().iter().map(|a| a.id).max().expect("just introduced");
+    place(fauna, id, (f64::from(x) + 0.5) * VOXEL_M, (f64::from(z) + 0.5) * VOXEL_M, 0.7);
+    assert!(fauna.set_controller(id, Box::new(Scripted::new(vec![Actions { forward: 0.0, turn: 0.0, feed: 0.0 }]))));
+    id
+}
+
+fn index(fauna: &Fauna, id: u64) -> usize {
+    fauna.animals().iter().position(|a| a.id == id).expect("alive")
+}
+
+/// Body `id` dies of `cause` now, by the path that cause takes in the step: a kill or a
+/// grooming through `kill`, any other death through the departure. The corpse it carried.
+fn die(fauna: &mut Fauna, world: &World, flora: &mut Flora, id: u64, cause: Departure) -> Taken {
+    let i = index(fauna, id);
+    let want = corpse_contents(&fauna.animals()[i]);
+    match cause {
+        Departure::Killed { .. } | Departure::Groomed => fauna.lane(|cx| super::kill(cx, flora, i, cause, Some(&world.view()))),
+        _ => fauna.lane(|cx| depart(cx, &world.view(), flora, vec![(i, cause)])),
+    }
+    assert!(fauna.view().animal(id).is_none(), "the body is gone");
+    want
+}
+
+fn record(fauna: &Fauna, id: u64) -> Remains {
+    fauna.view().remains.iter().find(|r| r.id == id).expect("its remains record").clone()
+}
+
+fn flora_closes(flora: &Flora, when: &str) {
+    let v = flora.view();
+    for (held, expected, what) in [(v.organic(), v.ledger.expected_organic(), "organic"), (v.mineral(), v.ledger.expected_mineral(), "mineral"), (v.energy(), v.ledger.expected_energy(), "energy")] {
+        assert!((held - expected).abs() <= 1e-12 * held.abs().max(1e-6), "{when}: flora {what} holds {held}, its ledger expects {expected}");
+    }
+}
+
+/// What crossed the boundary is the same number on both sides, to the bit.
+fn boundary_agrees(fauna: &Fauna, flora: &Flora, when: &str) {
+    let (a, p) = (&fauna.ledger, &flora.view().ledger);
+    assert_eq!(a.deposited_organic_out.to_bits(), p.deposited_organic_in.to_bits(), "{when}: organic over the boundary");
+    assert_eq!(a.deposited_mineral_out.to_bits(), p.deposited_mineral_in.to_bits(), "{when}: mineral over the boundary");
+    assert_eq!(a.deposited_energy_out.to_bits(), p.deposited_energy_in.to_bits(), "{when}: energy over the boundary");
+}
+
+/// The layer's books close, measured against the matter it took in: once the last record
+/// has ended it holds nothing, and the ledger's cancellation dust is judged against what it
+/// handled rather than against zero.
+fn closes_handled(fauna: &Fauna, when: &str) {
+    let v = fauna.view();
+    let l = v.ledger;
+    for (held, expected, scale, what) in [
+        (v.organic(), l.expected_organic(), l.introduced_organic_in, "organic"),
+        (v.mineral(), l.expected_mineral(), l.introduced_mineral_in, "mineral"),
+        (v.energy(), l.expected_energy(), l.introduced_energy_in, "energy"),
+    ] {
+        assert!((held - expected).abs() <= 1e-12 * scale.abs().max(held.abs()).max(1e-6), "{when}: fauna {what} holds {held}, the ledger expects {expected}");
+    }
+}
+
+fn near(got: f64, want: f64, what: &str) {
+    assert!((got - want).abs() <= 1e-12 * want.abs().max(1e-12), "{what}: {got} against {want}");
+}
+
+/// **Every cause of death leaves one record holding the whole corpse, and it is conserved
+/// through its decomposition to its end.** For each cause a grown frondgrazer dies on fresh
+/// ground; nothing reaches the ground at death; then the record rots a minute at a time: both
+/// layers' books close at every step and agree on what crossed between them; every face the
+/// ground gained is one of the record's faces; at the end the record is gone, and the corpse
+/// is accounted for exactly: its organic matter respired by the rot or landed as carrion, its
+/// mineral all shed to the ground, its energy out as heat or landed.
+#[test]
+fn every_cause_of_death_leaves_one_record_conserved_through_decay_to_its_end() {
+    let causes = [
+        Departure::Aged,
+        Departure::Starved,
+        Departure::Drowned,
+        Departure::Desiccation,
+        Departure::Fell,
+        Departure::Killed { by: Founder::Lanternjaw },
+        Departure::Groomed,
+    ];
+    for cause in causes {
+        let (world, mut flora, mut fauna) = scene();
+        let id = add(&mut fauna, &world, Founder::Browser, 8, 6);
+        let corpse = die(&mut fauna, &world, &mut flora, id, cause);
+        assert!(corpse.organic > 0.0 && corpse.mineral > 0.0 && corpse.energy > 0.0);
+        assert_eq!(fauna.view().remains.len(), 1, "{cause:?}: one record");
+        let r = record(&fauna, id);
+        assert_eq!((r.held, r.at_death, r.cause, r.lineage), (corpse, corpse, cause, Some(Founder::Browser)), "{cause:?}: the whole corpse");
+        assert_eq!(r.faces.len(), 9, "{cause:?}: the footprint's nine faces");
+        assert!(flora.view().ground.is_empty(), "{cause:?}: nothing on the ground at death");
+        assert_closes(&fauna, "at death");
+        let spent = fauna.config.remains.spent_fraction;
+        let mut steps = 0;
+        while !fauna.view().remains.is_empty() {
+            fauna.lane(|cx| {
+                crate::remains::decay(cx, &mut flora, 60.0);
+                crate::remains::end_spent(cx, &mut flora, spent);
+            });
+            steps += 1;
+            assert!(steps < 10_000, "{cause:?}: the record ends");
+            closes_handled(&fauna, "rotting");
+            flora_closes(&flora, "rotting");
+            boundary_agrees(&fauna, &flora, "rotting");
+            for g in flora.view().ground {
+                assert!(r.faces.contains(&g.site), "{cause:?}: {:?} is under the footprint", g.site);
+            }
+        }
+        assert!(steps > 1, "{cause:?}: it rotted a while before it ended");
+        let (l, p) = (&fauna.ledger, &flora.view().ledger);
+        near(l.decomposed_organic_out + p.deposited_organic_in, corpse.organic, "organic: rotted plus landed");
+        near(p.deposited_mineral_in, corpse.mineral, "mineral: all of it to the ground");
+        near(l.decomposed_mineral_shed + (p.deposited_mineral_in - l.decomposed_mineral_shed), corpse.mineral, "mineral split");
+        near(l.decomposed_energy_out + p.deposited_energy_in, corpse.energy, "energy: rotted plus landed");
+        let landed = p.deposited_organic_in;
+        assert!(landed <= spent * corpse.organic * (1.0 + 1e-9), "{cause:?}: what landed is at most the spent share");
+        let carrion: f64 = flora.view().ground.iter().map(|g| g.carrion).sum();
+        near(carrion, landed, "the landed organic is carrion under the footprint");
+        assert_eq!(l.removed_organic_out, 0.0, "nothing refused");
+    }
+}
+
+/// **A kill and an old-age death of the same animal leave the same record**: two twin scenes,
+/// the body killed (no eater) in one and dying of age in the other, on the same tick. The two
+/// records differ in their cause alone.
+#[test]
+fn a_kill_and_an_old_age_death_of_the_same_animal_leave_the_same_record() {
+    let twin = |cause: Departure| {
+        let (world, mut flora, mut fauna) = scene();
+        let id = add(&mut fauna, &world, Founder::Browser, 8, 6);
+        die(&mut fauna, &world, &mut flora, id, cause);
+        (record(&fauna, id), flora.view().ground.len())
+    };
+    let (killed, kill_ground) = twin(Departure::Killed { by: Founder::Lanternjaw });
+    let (aged, aged_ground) = twin(Departure::Aged);
+    assert_eq!(killed.cause, Departure::Killed { by: Founder::Lanternjaw });
+    assert_eq!(Remains { cause: Departure::Aged, ..killed }, aged, "the same body, the same record");
+    assert_eq!((kill_ground, aged_ground), (0, 0), "neither put anything on the ground");
+}
+
+/// The record lies where the body did: its pose (heading included), its face and size.
+#[test]
+fn the_record_keeps_the_bodys_pose_size_and_time_of_death() {
+    let (world, mut flora, mut fauna) = scene();
+    let id = add(&mut fauna, &world, Founder::Browser, 8, 6);
+    let a = fauna.view().animal(id).copied().expect("alive");
+    let tick = fauna.view().tick;
+    die(&mut fauna, &world, &mut flora, id, Departure::Aged);
+    let r = record(&fauna, id);
+    assert_eq!((r.pose.x, r.pose.z, r.pose.heading_rad), (a.pose.x, a.pose.z, a.pose.heading_rad));
+    assert_eq!(r.pose.y_m, crate::surface_m(a.site.y, VOXEL_M), "it lies on its face");
+    assert_eq!((r.site, r.body, r.died_tick), (a.site, a.body, tick));
+    assert_eq!(r.faces[0], Site { x: 8, y: SURFACE_Y, z: 6 }, "own face first");
+    assert_eq!((r.remaining_fraction(), r.rot), (1.0, 0.0), "fresh");
+}
+
+/// **Saved and loaded mid-decay, a record rots on as it would have**: three bodies die of
+/// age through the whole step and rot for a while; the layer is saved and loaded; both
+/// copies step on and their records and decomposition books stay equal to the bit.
+#[test]
+fn a_save_and_load_mid_decay_rots_on_as_never_saved() {
+    let (world, mut flora, mut fauna) = scene();
+    let ids: Vec<u64> = [(4, 3), (5, 4), (20, 8)].iter().map(|&(x, z)| add(&mut fauna, &world, Founder::Browser, x, z)).collect();
+    for &id in &ids {
+        let mut a = fauna.body_mut(id);
+        a.lifespan_ticks = a.age_ticks + 1;
+    }
+    for _ in 0..130 {
+        fauna.step_with(&world, &mut flora, 1);
+    }
+    assert!(fauna.animals().is_empty(), "all three died");
+    assert_eq!(fauna.view().remains.len(), 3);
+    assert!(fauna.view().remains.iter().all(|r| r.rot > 0.0 && r.held.organic < r.at_death.organic), "mid-decay");
+    let mut loaded = Fauna::load(&fauna.save()).expect("loads");
+    assert_eq!(loaded.view().remains, fauna.view().remains, "the records as saved");
+    let mut flora2 = flora.clone();
+    for _ in 0..200 {
+        fauna.step_with(&world, &mut flora, 1);
+        loaded.step_with(&world, &mut flora2, 1);
+    }
+    assert_eq!(loaded.view().remains, fauna.view().remains, "the records after 200 more ticks");
+    let (a, b) = (&fauna.ledger, &loaded.ledger);
+    assert_eq!(
+        [a.decomposed_organic_out.to_bits(), a.decomposed_energy_out.to_bits(), a.deposited_mineral_out.to_bits()],
+        [b.decomposed_organic_out.to_bits(), b.decomposed_energy_out.to_bits(), b.deposited_mineral_out.to_bits()]
+    );
+    assert_closes(&loaded, "after the load");
+}
+
+/// **The same records at one thread and at four**: overlapping bodies die of age on one tick
+/// and rot through 300 ticks of the whole step; their records and the ground they shed to
+/// are the same to the bit.
+#[test]
+fn the_same_records_and_ground_at_one_thread_and_at_four() {
+    let run = |threads: usize| {
+        let (world, mut flora, mut fauna) = scene();
+        let ids: Vec<u64> = [(4, 3), (5, 4), (6, 4), (20, 8)].iter().map(|&(x, z)| add(&mut fauna, &world, Founder::Browser, x, z)).collect();
+        for &id in &ids {
+            let mut a = fauna.body_mut(id);
+            a.lifespan_ticks = a.age_ticks + 1;
+        }
+        for _ in 0..300 {
+            fauna.step_with(&world, &mut flora, threads);
+        }
+        let ground: Vec<(Site, u64)> = flora.view().ground.iter().map(|g| (g.site, g.mineral.to_bits())).collect();
+        (fauna.view().remains.to_vec(), ground)
+    };
+    let one = run(1);
+    assert_eq!(one.0.len(), 4);
+    assert!(!one.1.is_empty(), "they shed to the ground");
+    assert_eq!(one, run(4));
+}

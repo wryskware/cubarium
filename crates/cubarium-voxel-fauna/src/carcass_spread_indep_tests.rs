@@ -3,6 +3,11 @@
 //! conservation as **both layers' books** see it, not from the corpse's shares alone, and
 //! from poses and readers the implementer's file (`carcass_spread_tests.rs`) leaves out.
 //!
+//! REMAINS: a death now lays a remains record that sheds to these faces as it rots and lands
+//! its last on them when it is spent; every case here ends the record at once
+//! ([`crate::remains::end_all`]) so the faces receive the whole corpse, and a kill, on the
+//! one path, lands exactly as an ordinary death does.
+//!
 //! The fixture plain is 0.25 m voxels with every support face at `y = 2` (bedrock at
 //! `y = 0`). A grown frondgrazer's disc, centred on a column, overlaps that column and its
 //! eight neighbours (asserted where a case leans on it).
@@ -56,6 +61,7 @@ fn die_together(fauna: &mut Fauna, world: &World, flora: &mut Flora, ids: &[u64]
     let want: Vec<Taken> = ids.iter().map(|&id| corpse_contents(&fauna.animals()[index(fauna, id)])).collect();
     let dying: Vec<(usize, Departure)> = ids.iter().map(|&id| (index(fauna, id), Departure::Aged)).collect();
     fauna.lane(|cx| depart(cx, &world.view(), flora, dying));
+    crate::remains::end_all(fauna, flora);
     for &id in &ids {
         assert!(fauna.view().animal(id).is_none(), "body {id} is gone");
     }
@@ -70,6 +76,7 @@ fn kill(fauna: &mut Fauna, world: &World, flora: &mut Flora, id: u64) -> Taken {
     let i = index(fauna, id);
     let want = corpse_contents(&fauna.animals()[i]);
     fauna.lane(|cx| super::kill(cx, flora, i, Departure::Killed { by: Founder::Lanternjaw }, Some(&world.view())));
+    crate::remains::end_all(fauna, flora);
     want
 }
 
@@ -172,8 +179,9 @@ fn assert_three_by_three(fauna: &Fauna, id: u64) {
 /// default lazy provisioning a face's first deposit brings `initial_mineral` in from
 /// outside (`seeded_mineral_in`), so the world's mineral (both layers) after an ordinary
 /// death is what it was plus `initial_mineral` for every ground face the death created:
-/// nine on fresh flat ground, where a kill of the same body on the same face creates one.
-/// The books still close in each layer: the import is booked, not lost or invented.
+/// nine on fresh flat ground, and (REMAINS, one path for every dead body) the same nine for a
+/// kill of the same body on the same face. The books still close in each layer: the import is
+/// booked, not lost or invented.
 #[test]
 fn a_spread_death_imports_seed_mineral_once_per_new_ground_face_and_both_books_close() {
     let seed_mineral = 0.75; // explicit, not the default
@@ -199,9 +207,9 @@ fn a_spread_death_imports_seed_mineral_once_per_new_ground_face_and_both_books_c
     let (spread_faces, spread_seed, corpse_mineral) = run(true);
     let (kill_faces, kill_seed, _) = run(false);
     assert_eq!(spread_faces, 9, "a 3 × 3 footprint on fresh ground makes nine ground faces");
-    assert_eq!(kill_faces, 1, "a kill lands on one face");
+    assert_eq!(kill_faces, 9, "a kill lands on the same footprint");
     let extra = spread_seed - kill_seed;
-    near(extra, 8.0 * seed_mineral, "the spread's extra import");
+    near(extra, 0.0, "a kill imports what an ordinary death does");
     eprintln!(
         "CARCASS mineral: initial_mineral {seed_mineral} -> spread imports {spread_seed} over {spread_faces} faces, one face {kill_seed}; extra {extra} = {:.3} corpses' mineral (corpse mineral {corpse_mineral}); default initial_mineral {}",
         extra / corpse_mineral,
@@ -636,8 +644,8 @@ fn a_scavenger_eats_from_a_raised_face_and_a_far_corner_and_the_books_close() {
 }
 
 /// The detritus scent reads every face that took a share: after one field update a far
-/// corner of the footprint holds scent, where a kill's single face leaves that corner
-/// without any (the update spreads only to a source's immediate neighbours). Prints the
+/// corner of the footprint holds scent, for a kill as for an ordinary death (REMAINS: one
+/// path; before it a kill's single face left that corner without any). Prints the
 /// source nodes each corpse saturates under the emit rule (`min(detritus / emit_reference, 1)`).
 #[test]
 fn the_scent_field_reads_every_face_that_took_a_share() {
@@ -666,9 +674,9 @@ fn the_scent_field_reads_every_face_that_took_a_share() {
     let (spread_a, spread_b, spread_sources, spread_saturated, reference) = corner_after_one_update(true);
     let (kill_a, kill_b, kill_sources, kill_saturated, _) = corner_after_one_update(false);
     assert!(spread_a > 0.0 && spread_b > 0.0, "the spread corpse's corners smell: {spread_a}, {spread_b}");
-    assert_eq!((kill_a, kill_b), (0.0, 0.0), "precondition of the contrast: one face's scent has not reached a diagonal in one update");
+    assert!(kill_a > 0.0 && kill_b > 0.0, "a kill's corners smell the same way: {kill_a}, {kill_b}");
     assert_eq!(spread_sources, 9);
-    assert_eq!(kill_sources, 1);
+    assert_eq!(kill_sources, 9);
     eprintln!("CARCASS scent: emit_reference {reference}; one face: {kill_sources} source, {kill_saturated} saturated; spread: {spread_sources} sources, {spread_saturated} saturated");
 }
 

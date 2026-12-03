@@ -558,6 +558,9 @@ mod carcass_spread_tests;
 #[path = "../carcass_spread_indep_tests.rs"]
 mod carcass_spread_indep_tests;
 #[cfg(test)]
+#[path = "../remains_tests.rs"]
+mod remains_tests;
+#[cfg(test)]
 #[path = "../lj_budget_tests.rs"]
 mod lj_budget_tests;
 #[cfg(test)]
