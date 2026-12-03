@@ -248,7 +248,9 @@ fn landscape(seed_: u64, field: bool) -> (World, Flora, Fauna) {
     for i in 0..6u32 {
         let (x, z) = (rnd(u64::from(w)) as u32, rnd(u64::from(d)) as u32);
         let y = heights[(z * w + x) as usize];
-        let organic = [0.1, 0.6, 1.4][i as usize % 3] * V * V * V * crate::CueConfig::default().pool_bulk_density;
+        // SIGHT-PUSH: litter worth 0.1, 0.6 and 1.4 voxels of pile.
+        let fc = cubarium_voxel_flora::FloraConfig::default();
+        let organic = [0.1, 0.6, 1.4][i as usize % 3] * V * V * V * fc.litter_bulk_density_kg_m3 / fc.litter_kg_per_unit;
         flora.deposit(
             Site { x, y, z },
             cubarium_voxel_flora::Deposit {

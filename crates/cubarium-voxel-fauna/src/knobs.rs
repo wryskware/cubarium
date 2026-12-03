@@ -300,10 +300,6 @@ pub struct CueConfig {
     pub diffuse_fraction: f64,
     /// Cue values below this are dropped after an update (cue units).
     pub threshold: f64,
-    /// The bulk density a ground pool's physical height is computed with, organic units
-    /// per cubic metre: a pool of organic `m` on a face of area `A` stands `m / (A ·
-    /// density)` tall.
-    pub pool_bulk_density: f64,
     /// **How often each smell field re-reads its sources** (SIM3X-SMELL, 2026-12-02),
     /// seconds: the ground's detritus, film and carrion and the saprotroph stands, for the
     /// detritus, fungal and film cue fields and the animals' scent field, each on its own tick.
@@ -322,7 +318,6 @@ impl Default for CueConfig {
             fungal_half_life_s: default_fungal_half_life_s(),
             diffuse_fraction: 0.4,
             threshold: 1e-5,
-            pool_bulk_density: 80.0,
             field_period_s: 2.0,
         }
     }

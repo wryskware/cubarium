@@ -88,6 +88,7 @@ impl<T> Rows<T> {
         self.resize(slab, 0, 1);
     }
 
+    #[cfg(test)]
     pub fn slab_rows(&self, slab: usize) -> (usize, &[T]) {
         (self.base(slab), &self.slabs[slab])
     }
@@ -100,6 +101,7 @@ impl<T> Rows<T> {
             .chain(self.slabs[slab + 1..].iter().flat_map(|s| s.iter().enumerate()))
     }
 
+    #[cfg(test)]
     pub fn set_local(&mut self, x: u32, offset: usize, row: T, insert: bool) {
         let slab = self.slab(x);
         if insert {
