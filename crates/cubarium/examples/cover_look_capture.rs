@@ -565,9 +565,12 @@ fn brick(look: &dyn CoverLook, faces: &[(FaceIn, Neighbours)], env: &Env<'_>, wi
             anchor: [0.0; 3],
             levels: if s == 1 || painted { 1 } else { 3 },
             fill: Fill::Ball,
-            rigged: false,
+            // Keep the joint faces revealed by sliding adjacent fine tiers.
+            // Their bone bytes carry heights, and the draw itself is unrigged.
+            rigged: layered.is_some() && s == 8,
         };
-        let m = Model::build(&spec, grid, colours.clone()).map_err(|e| anyhow::anyhow!("{} at {key:?}: {e}", look.name()))?;
+        let mut m = Model::build(&spec, grid, colours.clone()).map_err(|e| anyhow::anyhow!("{} at {key:?}: {e}", look.name()))?;
+        m.rigged = false;
         model = Some(match model {
             None => m,
             Some(mut a) => {

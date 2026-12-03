@@ -264,8 +264,7 @@ impl FineSun {
 
     pub(super) fn meadow_clock(&mut self, seconds: f64) {
         if self.header[26] != 0 && self.header[28] != 0 {
-            let period = if self.header[31] != 0 { 16.0 } else { 8.0 };
-            let time = (seconds.rem_euclid(period) as f32).to_bits();
+            let time = (seconds.rem_euclid(8.0) as f32).to_bits();
             if self.header[27] != time { self.header[27] = time; self.header_written = false; }
         }
     }

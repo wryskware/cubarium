@@ -857,16 +857,22 @@ struct Shade {
     bands: u32,
 }
 
-// The crest travels one wavelength in eight seconds. Integer numbers of waves
-// fit each wrapped circumference, including the slower meander along z.
+// AG-8 fronts move along +x. Whole cycles around both wrapped axes and over
+// eight seconds keep the root field continuous across world and clock seams.
+fn rcMeadowGust(uv: vec2f, cycles: vec2f, seconds: f32) -> f32 {
+    let phase = uv.x * cycles.x + 0.22*sin(6.2831853*uv.y*cycles.y) - seconds/8.0;
+    let wave = cos(6.2831853*phase);
+    let crest = smoothstep(-0.15, 0.96, wave);
+    return 0.96*crest + 0.04*cos(12.5663706*phase);
+}
+
 fn rcMeadowWind(p: vec2<f32>) -> f32 {
     if (rcExtra[28] == 0u) { return 0.0; }
     // The fine vertex stage also samples this wave, before terrain's rcSetup.
     let extent = vec2<f32>(vec2u(rcExtra[29], rcExtra[30]));
     if (rcExtra[31] != 0u) {
-        let lanes = max(vec2(1.0), round(extent / vec2(52.0, 114.0)));
-        let phase = dot(p / extent, lanes) - rxF(27u) / 16.0;
-        return (0.5 + 0.5*cos(6.2831853*phase)) * rxF(28u);
+        let cycles = max(vec2(1.0), round(extent / vec2(28.0, 54.0)));
+        return rcMeadowGust(p / extent, cycles, rxF(27u)) * rxF(28u);
     }
     let cycles = max(vec2(1.0), round(extent / vec2(29.0, 71.0)));
     let uv = p / extent;

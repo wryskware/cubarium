@@ -236,6 +236,15 @@ fn fineCorner(instanceIndex: u32, vertexIndex: u32) -> FineCorner {
     return out;
 }
 
+// World voxels of near-tip travel at unit wind. A near tier slides as one
+// cube. Coarser silhouettes shear continuously from their planted base.
+const MEADOW_TIP_TRAVEL = 0.5;
+fn fineMeadowBend(tier: f32, h: f32, size: f32, wind: f32) -> f32 {
+    let t = min(tier*size, 1.0);
+    let travel = select(min(MEADOW_TIP_TRAVEL*h, size), MEADOW_TIP_TRAVEL*t*t, size < 0.25);
+    return select(min(travel*wind, size), travel*wind, size < 0.25);
+}
+
 @vertex
 fn rcFineVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index) vertexIndex: u32) -> FineV {
     let e = fineEntries[instanceIndex];
@@ -273,13 +282,10 @@ fn rcFineVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index
                 footprint = mix(source + corner, footprint, smoothstep(1.5, 4.5, px));
             }
             let xz = mix(foot, footprint, cap);
-            // The travelling colour band carries the gust where a blade's full
-            // excursion is subpixel. Fade in the geometric bend with magnification.
-            let travel = 0.014 * min(h*h, 1.5);
-            let reach = min(travel, 0.35 / max(px, 1.0));
-            let bend = smoothstep(0.5, 1.0, travel * px) * reach * near * rcMeadowWind(foot) * weight;
+            let wind = rcMeadowWind(foot);
+            let bend = weight * fineMeadowBend(f32(tag & 15u), h, e.pos.w, wind);
             q = vec3(xz.x + bend, meadowRoot.y + weight*h, xz.y);
-            gain = select(1.0, 0.79 + 0.21*max(fc.n.y, 0.0), e.pos.w >= 0.25);
+            gain = (1.0 + 0.10*wind) * select(1.0, 0.79 + 0.21*max(fc.n.y, 0.0), e.pos.w >= 0.25);
         } else {
             let wind = rcMeadowWind(q.xz);
             let centre = fc.mid - fc.n*(0.5*e.pos.w);
@@ -395,7 +401,6 @@ fn rcFineFrag(f: FineV) -> FineOut {
     var base = pe.base.rgb;
     if (f.vInfo.y < 0) { base *= f.vN.y; }
     else { ao = modelCrease(u32(f.vInfo.y), du, dv, vec2(FV_CREASE, FV_CREASE)); }
-    if (f.vInfo.y == -2) { base *= 1.0 + 0.10*rcMeadowWind(f.vWorld.xz); }
     RC_DEPTH = lifeDepth(f.vWorld);
     let hz = rcHaze(f.vWorld.z);
     var out: FineOut;
