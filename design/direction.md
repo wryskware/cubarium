@@ -873,6 +873,12 @@ ambient piece stays a mode.
   i am not super attached to the shape. and i think the color patches need more octaves or noise (thatll
   be a call for the agent doing the new zelda grass effect probably). i mean we also have reference art
   for springturf although thats not voxely at all so maybe it doesnt translate well.."
+- **Velvetpad moss look: AM-1 hummock mat, denser, with blue speckles** (Wrysk, 2026-12-03, on
+  art/gen/runs/cover-look-2026-12-02/pick/moss-velvetpad-*.png; AM-1 offered with the grass's shared
+  colour-field treatment): "agreed. although i think am-1 should be able to go denser than what's shown.
+  like its 'normal' already looks half grazed. id also add some blue speckles throughout the moss, the
+  way that real moss has like (was gonna say flowers but theyre not, theyre sporophytes or something i
+  think?)", with the red-capsule moss photo on Wikipedia's Moss page (File:RedMoss.jpg) as reference.
 - **Colonist party mode** (2026-10-26, "for much later"): "one of them can DJ and they have a party with a
   bunch of cool LED lights (we do the lighting to animate it too) and music and dancing, and like even the
   animals can get involved if theyre on friendly terms with the colonists. like loftstriders wander over and
