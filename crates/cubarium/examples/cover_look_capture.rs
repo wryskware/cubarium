@@ -326,7 +326,8 @@ fn today_cells(world: &World, flora: &Flora, lib: &cubarium::voxel::model::Model
     stands.track_owners();
     stands.rebuild_with(&world.view(), view, lib);
     let mut out: FxHashMap<Site, Vec<Cell>> = FxHashMap::default();
-    let w = c.width as i64;
+    let (w, d) = (c.width as i64, c.depth as i64);
+    let wrap_z = c.topology.wraps_z();
     for (x, y, z) in stands.cells() {
         let part = stands.at(i64::from(x), i64::from(y), z);
         let Some(style) = stands.style(part) else { continue };
@@ -339,8 +340,12 @@ fn today_cells(world: &World, flora: &Flora, lib: &cubarium::voxel::model::Model
         let Some(k) = stands.owner(i64::from(x), y, z) else { continue };
         let Some(s) = mine.get(k) else { continue };
         let dx = (i64::from(x) - i64::from(s.site.x) + w / 2).rem_euclid(w) - w / 2;
+        let mut dz = i64::from(z) - i64::from(s.site.z);
+        if wrap_z {
+            dz = (dz + d / 2).rem_euclid(d) - d / 2;
+        }
         out.entry(s.site).or_default().push(Cell {
-            at: [dx as i32, y as i32 - s.site.y as i32 - 1, z as i32 - s.site.z as i32],
+            at: [dx as i32, y as i32 - s.site.y as i32 - 1, dz as i32],
             rgb: srgb_hex(rgb),
         });
     }
@@ -405,7 +410,10 @@ fn brick(look: &dyn CoverLook, faces: &[(FaceIn, Neighbours)], env: &Env<'_>, or
                     f.site.z as i32 * s + cell.at[2],
                 ];
                 // Never through the ground: a cell whose world voxel is solid is dropped.
-                let (wx, wy, wz) = (p[0].div_euclid(s), p[1].div_euclid(s), p[2].div_euclid(s));
+                let (wx, wy, mut wz) = (p[0].div_euclid(s), p[1].div_euclid(s), p[2].div_euclid(s));
+                if c.topology.wraps_z() {
+                    wz = wz.rem_euclid(c.depth as i32);
+                }
                 if wy < 0 || wy >= c.height as i32 || wz < 0 || wz >= c.depth as i32 {
                     continue;
                 }
@@ -540,6 +548,9 @@ fn main() -> Result<()> {
         s
     };
     cubarium_gpu::wgpu_backend::allow_ray_queries(cfg!(feature = "rtx"));
+    // The driver's pipeline cache kept between runs (each run is its own process).
+    cubarium_gpu::pipeline_cache::set_dir(Some(std::env::var_os("COVER_LOOK_PIPELINE_CACHE")
+        .map_or_else(|| PathBuf::from("/build/scratch/LOOK-GRASS/pipeline-cache"), PathBuf::from)));
     let t0 = Instant::now();
     let (world, flora, fauna) = load(&args.save)?;
     eprintln!("cover_look_capture: loaded {} in {:.1} s", args.save.display(), t0.elapsed().as_secs_f64());
@@ -564,6 +575,7 @@ fn main() -> Result<()> {
                     }
                     let rgba = settle(gpu, r, core, &view, look, size, STILL_FRAMES)?;
                     write_png(&dir.join("today.png"), size, &rgba)?;
+                    let _ = cubarium_gpu::pipeline_cache::save(gpu);
                     if args.far_blocks {
                         let far = cubarium_gpu::wgpu_backend::render_core::life::plant_far::FarSettings { px: 2.0, band: 0.5, fill: false, budget: 256 };
                         let fl = CoreLook { far_cover: Some(far), ..look };
@@ -616,6 +628,7 @@ fn main() -> Result<()> {
                 core.render(gpu, r, &view, look, size)?;
                 if !core.shadow_work_pending() { break; }
             }
+            let _ = cubarium_gpu::pipeline_cache::save(gpu);
             let app_models: Vec<Model> = core.fine_models().context("no fine pass: are the fine models in this tree?")?.to_vec();
             let (app_instances, lod) = core.fine_instances().map(|(i, l)| (i.to_vec(), l)).context("no fine pass")?;
             let lod = LodLook { target_px, ..lod };

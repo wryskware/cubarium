@@ -180,7 +180,11 @@ impl CoverLook for Control {
 pub static CONTROL_GRASS: Control = Control { species: &[Species::Springturf] };
 
 /// The grass candidates (plan §3.3), the control first.
-pub static GRASS: &[&dyn CoverLook] = &[&CONTROL_GRASS];
+pub static GRASS: &[&dyn CoverLook] = &[&CONTROL_GRASS, &grass::GA, &grass::GB, &grass::GC, &grass::GD, &grass::GE];
+
+/// The grass candidates' rules.
+#[path = "cover_looks_grass.rs"]
+pub mod grass;
 
 /// Every candidate table: grass, then LOOK-MOSS's.
 pub fn all() -> impl Iterator<Item = &'static dyn CoverLook> {
@@ -210,6 +214,46 @@ pub fn mix(mut z: u64) -> u64 {
 /// A hash as a draw in `[0, 1)`.
 pub fn unit(h: u64) -> f32 {
     (h >> 40) as f32 / (1u64 << 24) as f32
+}
+
+/// A face's stream of draws: `face_hash(site, salt)`, then each [`Draws::next`] mixed on.
+pub struct Draws(u64);
+
+impl Draws {
+    pub fn new(site: Site, salt: u64) -> Draws {
+        Draws(face_hash(site, salt))
+    }
+    pub fn next(&mut self) -> u64 {
+        self.0 = mix(self.0);
+        self.0
+    }
+    pub fn unit(&mut self) -> f32 {
+        unit(self.next())
+    }
+    /// A draw in `0..n`.
+    pub fn below(&mut self, n: u64) -> u64 {
+        self.next() % n.max(1)
+    }
+}
+
+/// **A step of a colour** (plan §3.2: lighter and darker steps of the same colour, sRGB):
+/// `t < 0` darkens toward black by `-t`, `t > 0` lightens toward white by `t`.
+pub fn step(rgb: u32, t: f32) -> u32 {
+    let ch = |shift: u32| -> u32 {
+        let v = ((rgb >> shift) & 0xFF) as f32;
+        let v = if t < 0.0 { v * (1.0 + t) } else { v + (255.0 - v) * t };
+        v.round().clamp(0.0, 255.0) as u32
+    };
+    (ch(16) << 16) | (ch(8) << 8) | ch(0)
+}
+
+/// sRGB `a` toward `b` by `t`.
+pub fn blend(a: u32, b: u32, t: f32) -> u32 {
+    let ch = |shift: u32| -> u32 {
+        let (x, y) = (((a >> shift) & 0xFF) as f32, ((b >> shift) & 0xFF) as f32);
+        (x + (y - x) * t.clamp(0.0, 1.0)).round() as u32
+    };
+    (ch(16) << 16) | (ch(8) << 8) | ch(0)
 }
 
 #[cfg(test)]
