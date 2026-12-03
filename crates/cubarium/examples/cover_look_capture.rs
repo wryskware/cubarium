@@ -80,9 +80,15 @@ struct Args {
     /// Six-second 60 Hz orbit of one moss candidate and normal stock.
     #[arg(long)]
     moss_orbit: Option<PathBuf>,
+    /// End distance for inspecting a moss orbit through its levels of detail.
+    #[arg(long, requires = "moss_orbit")]
+    orbit_end_distance: Option<f32>,
     /// Draw a full-growth moss specimen on soil or rock around the focus.
     #[arg(long)]
     moss_plot: bool,
+    /// Uncover and drain the rock beneath the soil on the paused stonecushion plot.
+    #[arg(long, requires = "moss_plot")]
+    expose_rock: bool,
     /// Blue cells per occupied eighth-square at full growth (AM-3).
     #[arg(long)]
     speckle_density: Option<f32>,
@@ -692,6 +698,7 @@ fn build_counted(look_: &dyn CoverLook, li: usize, seen: &DrawGroups, env: &Env<
     let mut counts = serde_json::Map::new();
     let (mut faces, mut near_cells, mut mid_cells, mut drawn) = (0usize, 0usize, 0usize, 0usize);
     let mut quads = [0usize; 4];
+    let mut drawn_cells = 0;
     for (bi, b) in built.into_iter().enumerate() {
         let Some(b) = b? else { continue };
         faces += b.faces;
@@ -718,6 +725,7 @@ fn build_counted(look_: &dyn CoverLook, li: usize, seen: &DrawGroups, env: &Env<
         };
         let lvl = ideal_level(px, finest, target_px).round().clamp(0.0, (b.model.levels.len() - 1) as f32) as usize;
         drawn += b.quads[lvl];
+        drawn_cells += b.model.levels[lvl].voxels;
         instances.push(FineInstance {
             key: (1 << 61) | ((li as u64) << 40) | bi as u64,
             model: models.len(),
@@ -728,7 +736,7 @@ fn build_counted(look_: &dyn CoverLook, li: usize, seen: &DrawGroups, env: &Env<
     for (k, v) in [
         ("faces", faces), ("bricks", seen.len()), ("near_cells", near_cells), ("mid_cells", mid_cells),
         ("quads_eighth", quads[0]), ("quads_quarter", quads[1]), ("quads_half", quads[2]), ("quads_mid", quads[3]),
-        ("quads_drawn_estimate", drawn),
+        ("quads_drawn_estimate", drawn), ("cells_drawn_estimate", drawn_cells),
     ] {
         counts.insert(k.into(), v.into());
     }
@@ -781,7 +789,31 @@ fn main() -> Result<()> {
     ensure!(!cams.is_empty(), "no camera");
     let rows: Vec<Row> = args.rows.iter().map(|r| Row::parse(r)).collect::<Result<_>>()?;
     let t0 = Instant::now();
-    let (world, mut flora, fauna) = load(&args.save)?;
+    let (mut world, mut flora, fauna) = load(&args.save)?;
+    if args.expose_rock {
+        ensure!(args.moss_species.as_deref() == Some("stonecushion"), "expose-rock needs a stonecushion plot");
+        use cubarium_voxel::{CellEdit, Material, sculpt::{Falloff, footprint}};
+        let focus = cams[0].1.focus;
+        let wrap = world.config().wrap();
+        let centre = wrap.col(focus[0].floor() as i64, focus[2].floor() as i64).context("plot outside world")?;
+        let plot = footprint(wrap, &[centre], 15, Falloff::Flat);
+        let view = world.view();
+        let mut edits = Vec::new();
+        for (x, z, _) in plot.columns {
+            let Some(top) = view.surface_y(x.into(), z) else { continue };
+            for y in (0..=top).rev().take_while(|&y| view.material_at(x.into(), y, z) == Material::Soil) {
+                edits.push(CellEdit { x: x.into(), y, z, material: Material::Air });
+            }
+        }
+        world.apply_batch(&edits);
+        // Digging releases the former soil's pore water into the cut. Drain only
+        // those cells on the specimen copy so the exposed rock stays visible.
+        let volume_m3 = world.config().voxel_volume();
+        for edit in &edits {
+            world.apply(cubarium_voxel::Command::RemoveWater { x: edit.x, y: edit.y, z: edit.z, volume_m3 });
+        }
+        eprintln!("cover_look_capture: exposed rock under {} soil cells at {centre:?}", edits.len());
+    }
     let c = world.config();
     let mut moss = Vec::new();
     for n in &args.looks {
@@ -821,6 +853,7 @@ fn main() -> Result<()> {
     ensure!(!args.counts_only || (!args.today && args.moss_orbit.is_none()), "counts only needs candidate stills");
     cubarium_gpu::wgpu_backend::allow_ray_queries(cfg!(feature = "rtx"));
     if args.moss_orbit.is_some() {
+        ensure!(args.orbit_end_distance.is_none_or(|d| d.is_finite() && d > 0.), "orbit end distance must be positive");
         ensure!(moss_comparison && looks.len() == 1 && cams.len() == 1 && rows == [Row::Normal],
             "a moss orbit needs one look, one camera and the normal row");
     }
@@ -943,8 +976,12 @@ fn main() -> Result<()> {
             let (app_instances, lod) = core.fine_instances().map(|(i, l)| (i.to_vec(), l)).context("no fine pass")?;
             let lod = LodLook { target_px, ..lod };
             for input in &inputs {
-                let orbit_view = |t: f32| CoreCamera::perspective(pose.focus, pose.yaw + 12.*t,
-                    pose.pitch, pose.fov, pose.zoom).view(size);
+                let orbit_view = |t: f32| {
+                    let distance = args.orbit_end_distance.map_or(pose.zoom, |end| {
+                        pose.zoom * (end / pose.zoom).powf((t * 60. / 359.).clamp(0., 1.))
+                    });
+                    CoreCamera::perspective(pose.focus, pose.yaw + 12.*t, pose.pitch, pose.fov, distance).view(size)
+                };
                 let views = if args.moss_orbit.is_some() {
                     (0..=24).map(|i| orbit_view(i as f32/4.)).collect()
                 } else { vec![cam.view(size)] };

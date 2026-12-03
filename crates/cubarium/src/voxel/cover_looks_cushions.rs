@@ -1,4 +1,4 @@
-//! AM-3 shares cushions across support faces. SC-3 grows paired, cleft leaves
+//! AM-3 shares cushions across support faces. SC-3 grows fleshy leaves
 //! from small offset centres. All samples use world coordinates, including the
 //! crowns and marks that straddle a brick or a wrapped edge.
 use super::super::patch_field::PatchField;
@@ -18,6 +18,8 @@ pub struct Cushions {
     pub speckle_height: i32,
     /// Mean distance between cushion or leaf-pair centres, in world voxels.
     pub spacing: f32,
+    /// Number of fleshy leaves around a stonecushion heart.
+    pub leaves: u8,
 }
 
 pub const VELVET: Cushions = Cushions {
@@ -32,6 +34,7 @@ pub const VELVET: Cushions = Cushions {
     speckle_blue: 0x4594f0,
     speckle_height: 1,
     spacing: 1.5,
+    leaves: 0,
 };
 pub const BLUE: Cushions = Cushions {
     id: "AM-3-blue",
@@ -41,12 +44,19 @@ pub const BLUE: Cushions = Cushions {
 pub const STONE: Cushions = Cushions {
     id: "SC-3",
     species: Species::Stonecushion,
-    spacing: 1.04,
+    spacing: 1.22,
+    leaves: 3,
     ..VELVET
+};
+pub const PAIR: Cushions = Cushions {
+    id: "SC-3-pair",
+    leaves: 2,
+    spacing: 1.04,
+    ..STONE
 };
 
 pub fn preset(id: &str) -> Option<Cushions> {
-    [VELVET, BLUE, STONE].into_iter().find(|look| look.id == id)
+    [VELVET, BLUE, STONE, PAIR].into_iter().find(|look| look.id == id)
 }
 
 fn blend(a: u32, b: u32, mix: f32) -> u32 {
@@ -138,32 +148,59 @@ impl Cushions {
         )
     }
 
-    /// A fleshy unequal pair with upward-facing outer lobes and a low, dark
-    /// joining cleft. Density, breadth and rise all follow the same stock.
+    /// Keep the heart and ridges fixed as a plant retracts. Every surviving
+    /// column gets shorter with grazing, including where crowns overlap.
     fn succulent(&self, centres: &[Centre], x: f32, z: f32, amount: f32) -> (i32, f32) {
-        let (mut height, mut light) = (0, 0.);
+        let mut highest = (0, 0.);
+        let survival = amount.powf(0.7);
+        let reach = 0.77 * (0.18 + 0.82 * amount.sqrt());
         for c in centres {
-            if c.bud >= amount.powf(0.7) {
-                continue;
-            }
+            if c.bud >= survival { continue; }
             let (dx, dz) = (x - c.x, z - c.z);
-            let scale = self.spacing * c.width * (0.36 + 0.64 * amount.sqrt());
+            let scale = self.spacing * c.width;
             let u = (dx * c.cos + dz * c.sin) / scale;
             let v = (dz * c.cos - dx * c.sin) / scale;
-            let outer = if u < 0. { 0.27 } else { 0.33 };
-            let lobe = 1. - ((u.abs() - outer) / 0.26).powi(2) - ((v - 0.23 * u) / 0.30).powi(2);
-            let root = 1. - (u / 0.22).powi(2) - (v / 0.23).powi(2);
-            if lobe <= 0. && root <= 0. {
-                continue;
-            }
-            let rise = lobe.max(0.).sqrt() * (1.25 + 2.9 * u.abs());
-            let h = (0.48 + amount * rise).ceil() as i32;
-            let tone = (0.05 + lobe.max(0.) * 0.55 + u.abs() * 0.86).min(1.);
-            if h > height || (h == height && tone > light) {
-                height = h;
-                light = tone;
-            }
+            if u * u + v * v > reach * reach { continue; }
+            let sample = if self.leaves == 3 {
+                Self::rosette(u, v, amount)
+            } else {
+                Self::leaf_pair(u, v, amount)
+            };
+            if sample > highest { highest = sample; }
         }
+        highest
+    }
+
+    /// Successively shorter blades turn sideways as they rise away from the throat.
+    fn rosette(u: f32, v: f32, amount: f32) -> (i32, f32) {
+        // A dark socket wide enough to survive eighth-voxel sampling.
+        let radius2 = u * u + v * v;
+        if radius2 < 0.025 { return (1, 0.); }
+        let heart = radius2 < 0.048;
+        let mut highest = (i32::from(heart), 0.);
+        for (axis_x, axis_z, length) in [(1., 0., 0.74), (-0.5, 0.866, 0.65), (-0.5, -0.866, 0.57)] {
+            let along = (u * axis_x + v * axis_z) / length;
+            if !(0.0..1.0).contains(&along) { continue; }
+            let across = v * axis_x - u * axis_z - 0.16 * along * along;
+            let bulge = 1. - ((along - 0.47) / 0.53).powi(2) - (across / (0.18 + 0.16 * along)).powi(2);
+            if bulge <= 0. { continue; }
+            let tip = bulge.sqrt() * (0.25 + 3.25 * along);
+            let height = 1 + (tip * amount).round() as i32;
+            let light = (0.04 + 0.96 * along + 0.10 * bulge).min(1.);
+            if (height, light) > highest { highest = (height, light); }
+        }
+        highest
+    }
+
+    /// A fleshy unequal pair with upward-facing outer lobes and a low joining cleft.
+    fn leaf_pair(u: f32, v: f32, amount: f32) -> (i32, f32) {
+        let outer = if u < 0. { 0.27 } else { 0.33 };
+        let lobe = 1. - ((u.abs() - outer) / 0.26).powi(2) - ((v - 0.23 * u) / 0.30).powi(2);
+        let root = 1. - (u / 0.22).powi(2) - (v / 0.23).powi(2);
+        if lobe <= 0. && root <= 0. { return (0, 0.); }
+        let rise = lobe.max(0.).sqrt() * (1.25 + 2.9 * u.abs());
+        let height = (0.48 + amount * rise).ceil() as i32;
+        let light = (0.05 + lobe.max(0.) * 0.55 + u.abs() * 0.86).min(1.);
         (height, light)
     }
 
@@ -175,7 +212,7 @@ impl Cushions {
                 shade(f.colours.straw, 116),
             )
         } else if self.species == Species::Stonecushion {
-            (0x561470, 0x9a68d5, 0xdabbfd)
+            (0x300d45, 0x8042ae, 0xc393e6)
         } else {
             (
                 f.colours.wood,
@@ -183,7 +220,8 @@ impl Cushions {
                 blend(f.colours.crown, f.colours.heart, 0.62),
             )
         };
-        let t = ((0.56 * patch + 0.44 * relief).clamp(0., 1.) * 14.).round() / 14.;
+        let patch_weight = if self.species == Species::Stonecushion { 0.26 } else { 0.56 };
+        let t = ((patch_weight * patch + (1. - patch_weight) * relief).clamp(0., 1.) * 14.).round() / 14.;
         if t < 0.5 {
             blend(dark, mid, t * 2.)
         } else {
@@ -212,7 +250,9 @@ impl CoverLook for Cushions {
         self.id
     }
     fn title(&self) -> &'static str {
-        if self.species == Species::Stonecushion {
+        if self.leaves == 3 {
+            "Spiral lilac rosettes"
+        } else if self.species == Species::Stonecushion {
             "Cleft lilac leaves"
         } else {
             "Blue-speckled hummocks"
@@ -233,13 +273,16 @@ impl CoverLook for Cushions {
         let p = self
             .field
             .field(f.site.x as f32 + uv[0], f.site.z as f32 + uv[1]);
-        let strength = if self.species == Species::Stonecushion {
-            0.53
+        let (strength, ground_tone) = if self.species == Species::Stonecushion {
+            let (h, tone) = self.succulent(&self.centres(f), uv[0], uv[1], amount);
+            // Retain the colour of the exposed rock between plants. The same
+            // leaf footprint breaks up the tint when distant geometry fades.
+            if h == 0 { (0.13, 0.15) } else { (0.82, 0.45 + 0.34 * tone) }
         } else {
-            0.88
+            (0.88, 0.32)
         };
         let alpha = (255. * strength * amount.powf(1.6) * (0.67 + 0.33 * p)).round() as u32;
-        Some((alpha << 24) | self.palette(f, p, 0.32))
+        Some((alpha << 24) | self.palette(f, p, ground_tone))
     }
     fn cells(&self, f: &FaceIn, nb: &Neighbours, level: Level, _: &Env<'_>, out: &mut Vec<Cell>) {
         let amount = stock(f);
@@ -280,14 +323,17 @@ impl CoverLook for Cushions {
                 if h == 0 {
                     continue;
                 }
-                column(
-                    out,
-                    x,
-                    z,
-                    h,
-                    self.palette(f, patch, 0.17 + relief * 0.29),
-                    self.palette(f, patch, relief),
-                );
+                let side = self.palette(f, patch, 0.17 + relief * 0.29);
+                let crown = self.palette(f, patch, relief);
+                if self.species == Species::Stonecushion && relief > 0.94 && h >= 3 {
+                    // A raised, fleshy lip at the distal end. Its rootward
+                    // neighbour still reaches the rock.
+                    for y in 1..h {
+                        out.push(Cell { at: [x, y, z], rgb: if y + 1 == h { crown } else { side } });
+                    }
+                } else {
+                    column(out, x, z, h, side, crown);
+                }
                 if self.species == Species::Velvetpad && !f.cured && self.speckle(gx, gz, amount) {
                     out.push(Cell {
                         at: [x, h - 1 + self.speckle_height, z],
@@ -344,7 +390,7 @@ mod tests {
 
     #[test]
     fn losing_stock_never_adds_columns_height_or_blue_marks() {
-        for look in [VELVET, BLUE, STONE] {
+        for look in [VELVET, BLUE, STONE, PAIR] {
             for axis in 0..3 {
                 let mut previous = BTreeMap::new();
                 let mut last_blue = 0;
@@ -454,6 +500,39 @@ mod tests {
     }
 
     #[test]
+    fn each_rosette_leaf_rises_around_a_recessed_heart() {
+        let (heart, cleft) = Cushions::rosette(0., 0., 1.);
+        assert_eq!(heart, 1);
+        // Walk from the heart out along each blade, then into the gap beyond it.
+        for (x, z) in [(1., 0.), (-0.5, 0.866), (-0.5, -0.866)] {
+            let (h, light) = Cushions::rosette(0.38 * x, 0.38 * z, 1.);
+            assert!(h > heart && light > cleft);
+            assert_eq!(Cushions::rosette(-0.50 * x, -0.50 * z, 1.).0, 0);
+        }
+    }
+
+    #[test]
+    fn succulent_silhouettes_meet_at_bricks_and_both_world_seams() {
+        for mut look in [STONE, PAIR] {
+            look.field.periods = [37, 19];
+            for (x, z, dx, dz) in [(7, 15, 1, 0), (7, 15, 0, 1), (36, 4, 1, 0), (4, 18, 0, 1)] {
+                let a = face(look, x, z);
+                let b = face(look, (x + dx) % 37, (z + dz) % 19);
+                for k in 0..8 {
+                    let t = (k as f32 + 0.5) / 8.;
+                    let (u, v) = if dx == 1 { (1., t) } else { (t, 1.) };
+                    let uv = [u - dx as f32, v - dz as f32];
+                    let (h, tone) = look.succulent(&look.centres(&a), u, v, 1.);
+                    let (other_h, other_tone) = look.succulent(&look.centres(&b), uv[0], uv[1], 1.);
+                    assert_eq!(h, other_h);
+                    assert!((tone - other_tone).abs() < 1e-4);
+                    assert_eq!(look.ground_colour(&a, [u, v]), look.ground_colour(&b, uv));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_leaf_pair_has_two_fleshy_lobes_above_one_dark_cleft() {
         let c = Centre {
             x: 0.,
@@ -463,10 +542,10 @@ mod tests {
             bud: 0.,
             width: 1.,
         };
-        let (mid, heart) = STONE.succulent(&[c], 0., 0., 1.);
+        let (mid, heart) = PAIR.succulent(&[c], 0., 0., 1.);
         assert!(mid > 0);
         for tip in [-0.27, 0.33] {
-            let (h, tone) = STONE.succulent(&[c], tip * STONE.spacing, 0., 1.);
+            let (h, tone) = PAIR.succulent(&[c], tip * PAIR.spacing, 0., 1.);
             assert!(h > mid && tone > heart);
         }
     }

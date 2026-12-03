@@ -30,6 +30,7 @@ pub static LOOKS: &[&dyn CoverLook] = &[
     &cushions::VELVET,
     &cushions::BLUE,
     &cushions::STONE,
+    &cushions::PAIR,
     &Moss {
         id: "M-A",
         title: "Billow cushions",
