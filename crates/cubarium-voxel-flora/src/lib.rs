@@ -152,6 +152,8 @@ mod review_sim_fix_tests;
 mod par_finish_tests;
 #[cfg(all(test, feature = "parallel"))]
 mod par_finish_bank_indep_tests;
+#[cfg(all(test, feature = "parallel"))]
+mod par_finish_order_indep_tests;
 #[cfg(test)]
 mod plant_threads_tests;
 #[cfg(test)]
