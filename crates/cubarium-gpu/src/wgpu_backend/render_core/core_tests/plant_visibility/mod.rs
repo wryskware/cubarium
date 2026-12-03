@@ -1094,13 +1094,14 @@ fn a_swaying_crown_reveals_clean_sky_between_its_extrema_on_a_stopped_camera() {
     let view = parallel(FOCUS, false, 0.12);
     let look = CoreLook { temporal: Some(super::temporal::SETTINGS), primary: super::super::Primary::Mesh { samples: 1 },
         life: true, water: false, haze: false, ..plain() };
+    // A running world: plants sway on the frame clock.
     for i in 0..16 {
-        audit.core.set_fine_clock(f64::from(i));
+        audit.rig.run_clock(i);
         audit.rig.shot(&mut audit.core, &view, look);
     }
     let old = audit.rig.shot(&mut audit.core, &view, look);
     audit.rig.gpu.queue.write_buffer(&draw.slots, 0, bytemuck::bytes_of(&1.5f32));
-    audit.core.set_fine_clock(17.);
+    audit.rig.run_clock(17);
     let got = audit.rig.shot(&mut audit.core, &view, look);
     let sample = super::super::temporal::shift(view, PIC, audit.core.temporal.as_ref().unwrap().jitter);
     let now = audit.rig.shot(&mut audit.core, &sample, CoreLook { temporal: None, ..look });

@@ -283,14 +283,15 @@ fn a_receding_pool_reveals_its_dry_floor_on_a_stopped_camera() {
     core.sync_meshes(&rig.gpu, &rig.r, &wet.cells).unwrap();
     let view = CoreCamera::orthographic([20., 3., 12.], 0., 90., 20.).view(PIC);
     let look = CoreLook { temporal: Some(SETTINGS), water: true, life: false, primary: Primary::Mesh { samples: 1 }, ..plain() };
+    // A running world: the water moves on the frame clock, and the pool recedes on a tick.
     for i in 0..16 {
-        core.set_fine_clock(f64::from(i));
+        rig.run_clock(i);
         rig.shot(&mut core, &view, look);
     }
     let old = rig.shot(&mut core, &view, look);
     rig.load(&dry);
     core.update_tiles_with(&rig.gpu, &[TileBox { x: 12..28, z: 6..18 }], super::super::TerrainChange::None).unwrap();
-    core.set_fine_clock(17.);
+    rig.run_clock(17);
     let got = rig.shot(&mut core, &view, look);
     let sample = super::super::temporal::shift(view, PIC, core.temporal.as_ref().unwrap().jitter);
     let now = rig.shot(&mut core, &sample, CoreLook { temporal: None, ..look });
