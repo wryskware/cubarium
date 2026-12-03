@@ -802,6 +802,19 @@ ambient piece stays a mode.
   - Who designs the grass models (2026-12-02): "grass, have fable or astra make the 3d models. we have
     more astra at the moment so astra xhigh might be best, though fable did an excellent job with the
     latticevine. itll need my eyes anyway so lets see how astra fares."
+  - No loaders for stale worlds (2026-12-02, on a package that would have converted an existing save's
+    grass and moss on load; Wrysk marked it important): "idc about converting existing saves all that
+    much. i dont want to maintain legacy / dead code for older versions. **this is important** and will
+    remain a pillar thoughout dev until much later in the process when theres a real cutoff. we basically
+    need a new world for all the timing changes that neon is working out right now with the clock changes.
+    a one-off conversion is fine if its like a script and very cheap to make and disposable. i do not want
+    or ever need in-game loaders for stale world versions." So the carpet lane founds new worlds; the
+    load-time converter was stopped and is not merged.
+  - Calm animals deciding less often (2026-12-02, not agreed; a worry and two ideas): "i worry that a calm
+    animal basically has blunted reaction time. i suspect it would be more expensive than its worth, but
+    we could \"alertify\" animals before they actually sense any threat or thing to react to using basic
+    collision boxes / radii. its also possible that we split decision lanes into different sub-clocks. not
+    sure if thatd be useful or not but its an option."
 - **Colonist party mode** (2026-10-26, "for much later"): "one of them can DJ and they have a party with a
   bunch of cool LED lights (we do the lighting to animate it too) and music and dancing, and like even the
   animals can get involved if theyre on friendly terms with the colonists. like loftstriders wander over and
