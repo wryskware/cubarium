@@ -328,3 +328,6 @@ fn the_grid_equals_a_rebuild_with_the_ground_cover_field_on() {
     }
     assert!(seen.by_list > 0, "fixture: the ground read from the list ({} of them at a moved list)", seen.moved_by_list);
 }
+
+#[path = "sight_push_law_indep_tests.rs"]
+mod sight_push_law_indep;
