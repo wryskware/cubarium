@@ -462,6 +462,12 @@ impl FaunaModel {
         self.climate.year(&self.day, tick)
     }
 
+    /// The Core's dry-season clock state now ([`cubarium_voxel::weather::Climate::dry_season_clock`]).
+    pub fn dry_season_clock(&self) -> cubarium_voxel::weather::DrySeasonClock {
+        let tick = (self.t_s * f64::from(cubarium_voxel_fauna::TICK_HZ)).round().max(0.0) as u64;
+        self.climate.dry_season_clock(&self.day, tick)
+    }
+
     pub fn phys(&self, f: Founder) -> &FounderPhysiology {
         self.config.founder(f)
     }
@@ -1558,10 +1564,11 @@ impl FaunaModel {
         let hi = t.litter_size_max.max(1);
         let lo = if t.litter_by_condition { 1 } else { hi.min(2) };
         let year = self.year();
+        let dry = self.dry_season_clock();
         let floor = t.breed_reserve_fraction.clamp(0.0, 1.0);
         for k in 0..self.packs[f.index()].len() {
             // LIFE-HISTORY: the pack's breeding season.
-            if !rule.season_allows(year, self.packs[f.index()][k].season) {
+            if !rule.season_allows_in(year, dry, self.packs[f.index()][k].season) {
                 continue;
             }
             if self.pops[f.index()].iter().any(|c| c.breeder_of == Some(k)) {

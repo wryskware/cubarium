@@ -94,8 +94,9 @@ pub(super) fn reproduce(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, view
 /// newborns as pending spawns with their controllers.
 fn apply_births(fauna: &mut Cx<'_>, view: &VoxelView<'_>, flora: &mut Flora, dusk: bool, parents: usize, pre: &[Option<LaySite>]) {
     let mut newborns: Vec<Animal> = Vec::new();
-    // LIFE-HISTORY: the Cubarium year, for the lineages with a breeding season.
+    // LIFE-HISTORY: the biological year and Core dry-season clock, for seasonal breeders.
     let year = view.year();
+    let dry = view.dry_season_clock();
     debug_assert_eq!(fauna.animals.len(), parents, "the lane's bodies are the frozen roster's");
     // ECO-BW-2: the crown hosts laid on so far this tick, in body order ([`lay`]).
     let mut laid_on: Vec<crate::larva::LarvaHost> = Vec::new();
@@ -107,7 +108,7 @@ fn apply_births(fauna: &mut Cx<'_>, view: &VoxelView<'_>, flora: &mut Flora, dus
             crate::BirthMode::Gestation => {
                 #[cfg(feature = "profile")]
                 let (at, before) = (std::time::Instant::now(), newborns.len());
-                gestate(fauna, i, &sc, &rule, (view.config.seed, year), &mut newborns);
+                gestate_in(fauna, i, &sc, &rule, (view.config.seed, year, dry), &mut newborns);
                 #[cfg(feature = "profile")]
                 cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::BirthGestate, at, newborns.len() > before);
             }
@@ -195,12 +196,35 @@ pub(super) fn eligibility_tick(a: &mut Animal, sc: &SpeciesConfig, rule: &crate:
 
 /// One gestating body's tick: open an escrow when the hold has elapsed, pay this tick's
 /// instalment, and hand back the newborn at term. `None` on every other tick.
+#[cfg(test)]
 pub(super) fn gestate(
     fauna: &mut crate::live::Cx<'_>,
     i: usize,
     sc: &SpeciesConfig,
     rule: &crate::Reproduction,
     (seed, year): (u64, Option<cubarium_voxel::weather::Year>),
+    newborns: &mut Vec<Animal>,
+) {
+    gestate_in(
+        fauna,
+        i,
+        sc,
+        rule,
+        (seed, year, cubarium_voxel::weather::DrySeasonClock::Off),
+        newborns,
+    );
+}
+
+pub(super) fn gestate_in(
+    fauna: &mut crate::live::Cx<'_>,
+    i: usize,
+    sc: &SpeciesConfig,
+    rule: &crate::Reproduction,
+    (seed, year, dry): (
+        u64,
+        Option<cubarium_voxel::weather::Year>,
+        cubarium_voxel::weather::DrySeasonClock,
+    ),
     newborns: &mut Vec<Animal>,
 ) {
     let a = &fauna.animals[i];
@@ -220,7 +244,7 @@ pub(super) fn gestate(
         };
         // LIFE-HISTORY: a breeding season conceives only inside its window, and no more
         // than `litters_per_year` times a year (a pack's count is the pack's).
-        if !rule.season_allows(year, season_of(fauna, i)) {
+        if !rule.season_allows_in(year, dry, season_of(fauna, i)) {
             fauna.ledger_mut().season_waits += 1;
             return;
         }
@@ -969,7 +993,8 @@ pub(super) fn lay(
     // LIFE-HISTORY: a layer with a breeding season lays only inside its window. Gated before
     // the clutch wait (FINDINGS-FIX-2), so the wait is not spent while the window is shut.
     let year = view.year();
-    if !rule.season_allows(year, season_of(fauna, i)) {
+    let dry = view.dry_season_clock();
+    if !rule.season_allows_in(year, dry, season_of(fauna, i)) {
         fauna.ledger_mut().season_waits += 1;
         return;
     }

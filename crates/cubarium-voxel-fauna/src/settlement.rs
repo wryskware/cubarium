@@ -275,7 +275,9 @@ pub struct StationKnobs {
 
 impl Default for StationKnobs {
     fn default() -> StationKnobs {
-        StationKnobs { rack_keep_days: 1.0, posts_per_level: 1, rack_cells: 1, party_max: 3, muster_s: 120.0 }
+        // ECO-C4a: 3.0 world days (36 real min on a 12-min day; working default for the
+        // colony thread to tune).
+        StationKnobs { rack_keep_days: 3.0, posts_per_level: 1, rack_cells: 1, party_max: 3, muster_s: 120.0 }
     }
 }
 
@@ -300,7 +302,9 @@ pub struct LandingKnobs {
 
 impl Default for LandingKnobs {
     fn default() -> LandingKnobs {
-        LandingKnobs { party: 3, provisions_days: 1.5, ready: ReadyKnobs::default() }
+        // ECO-C4a: 5.0 world days (60 real min on a 12-min day, ~1 colonist fasting window;
+        // working default for the colony thread to tune).
+        LandingKnobs { party: 3, provisions_days: 5.0, ready: ReadyKnobs::default() }
     }
 }
 
@@ -357,7 +361,9 @@ pub struct ReadyKnobs {
 
 impl Default for ReadyKnobs {
     fn default() -> ReadyKnobs {
-        ReadyKnobs { reach_m: 30.0, days: 3.0, prey_take: 0.25, prey_share: 0.5, fruit_share: 0.05, born_share: 0.5, site_step_m: 4.0, pack_clear_m: 10.0, prey_min_body_share: 0.1 }
+        // ECO-C4a: 5.0 world days (60 real min on a 12-min day; working default for the
+        // colony thread to tune).
+        ReadyKnobs { reach_m: 30.0, days: 5.0, prey_take: 0.25, prey_share: 0.5, fruit_share: 0.05, born_share: 0.5, site_step_m: 4.0, pack_clear_m: 10.0, prey_min_body_share: 0.1 }
     }
 }
 

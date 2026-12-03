@@ -269,6 +269,70 @@ fn the_seasons_gate_at_its_edges() {
     assert_eq!(s, Season { year: 4, litters: 1 }, "a count in a new year starts it at one");
 }
 
+/// **Post-dry-season breeding capped per biological year** (ECO-C4a, Wrysk 2026-12-02:
+/// "one litter a pack a year at most, conceived after a dry season ends"):
+/// - closed before the first dry season (`BeforeFirst`) and during drought (`in_dry`),
+/// - opens for `breeding_after_dry_days` world days immediately after each dry season ends,
+/// - closes once `litters_per_year` is used in the biological year (even after a later dry
+///   season in the same biological year) and reopens after a dry season ends in the next year,
+/// - falls back to the biological-year calendar window when dry seasons are disabled (`Off`).
+#[test]
+fn post_dry_season_breeding_follows_dry_end_and_caps_per_bio_year() {
+    use cubarium_voxel::weather::{Climate, DayClock, DrySeasonClock};
+    let day = DayClock::default(); // 12-min world day (720 s)
+    let mut climate = Climate::default();
+    climate.dry_season = true;
+    climate.bio_year_days = 40.0;
+    climate.dry_season_phase_days = 7.0;
+    climate.dry_season_every_days = 9.5;
+    climate.dry_season_len_days = 2.5;
+    climate.dry_season_len_step_days = 0.5;
+    climate.dry_season_len_max_days = 6.0;
+    climate.dry_season_wet_step_days = 0.5;
+    climate.dry_season_wet_min_days = 3.0;
+
+    let r = Reproduction {
+        litters_per_year: 1,
+        breeding_phase: 0.2,
+        breeding_window: 0.15,
+        breeding_after_dry_days: 2.0,
+        ..Reproduction::LIVE_BIRTH_PLACEHOLDER
+    };
+    let tick_at_day = |d: f64| (d * day.day_s() / cubarium_voxel::DT).round() as u64;
+    let check = |cl: &Climate, d: f64, season: Season| {
+        let t = tick_at_day(d);
+        r.season_allows_in(cl.year(&day, t), cl.dry_season_clock(&day, t), season)
+    };
+
+    let empty = Season::default();
+    // Before first dry season (days 0..7): closed even inside fallback phase 0.2 (day 8 is in dry).
+    assert_eq!(climate.dry_season_clock(&day, tick_at_day(3.0)), DrySeasonClock::BeforeFirst);
+    assert!(!check(&climate, 3.0, empty), "closed before first dry season");
+    // During first dry season (days 7.0..9.5): closed.
+    assert!(!check(&climate, 7.5, empty), "closed during first dry season");
+    assert!(!check(&climate, 9.4, empty), "closed just before first dry season ends");
+    // Immediately after first dry season ends (days 9.5..11.5): open.
+    assert!(check(&climate, 9.6, empty), "open right after first dry season ends");
+    assert!(check(&climate, 11.4, empty), "still open near end of 2-day post-dry window");
+    // Past the 2-day post-dry window (day 11.6): closed.
+    assert!(!check(&climate, 11.6, empty), "closed past breeding_after_dry_days");
+    // Cycle 1: dry 16.0..19.0, post-dry 19.0..21.0 — open if unused in year 0, closed if used!
+    assert!(check(&climate, 19.5, empty), "second post-dry window opens if year 0 unused");
+    let used_y0 = Season { year: 0, litters: 1 };
+    assert!(!check(&climate, 19.5, used_y0), "annual cap blocks second litter in same bio-year");
+    // Biological year 1 starts at day 40.0; cycle 4 dry is 43.0..47.5, post-dry 47.5..49.5.
+    assert!(!check(&climate, 45.0, used_y0), "closed during dry season in bio-year 1");
+    assert!(check(&climate, 48.0, used_y0), "reopens after dry season ends in bio-year 1");
+
+    // With dry seasons disabled: falls back to biological-year phase 0.2..0.35 (days 8..14).
+    let mut no_dry = climate.clone();
+    no_dry.dry_season = false;
+    assert_eq!(no_dry.dry_season_clock(&day, tick_at_day(9.0)), DrySeasonClock::Off);
+    assert!(!check(&no_dry, 7.5, empty), "fallback closed before phase 0.2");
+    assert!(check(&no_dry, 9.0, empty), "fallback open inside phase 0.2..0.35");
+    assert!(!check(&no_dry, 9.0, used_y0), "fallback still enforces litters_per_year");
+}
+
 // ------------------------------------------------------------------ the litter
 
 /// The young of the first conception of a breeder held at reserve fraction `fraction`, with the

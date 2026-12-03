@@ -652,6 +652,18 @@ pub struct DrySeasonCycle {
     pub offset_days: f64,
 }
 
+/// **Dry-season clock state** for biological rules timed against the Core's dry cycle
+/// (e.g. breeding conceived after a dry season ends, [`Climate::dry_season_clock`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DrySeasonClock {
+    /// Dry seasons are disabled (`!dry_season`, zero period, or zero length).
+    Off,
+    /// Dry seasons are enabled, before the first dry season starts (`days < dry_season_phase_days`).
+    BeforeFirst,
+    /// Inside cycle `c`: drought while `c.in_dry`, post-dry wet spell for `c.offset_days - c.dry_days`.
+    Cycle(DrySeasonCycle),
+}
+
 impl Year {
     /// Whether the phase lies in the window of `width` (a share of the year) opening at
     /// `start`, wrapping past the year's end; a width of 1 or more is the whole year, 0 none.
@@ -1243,6 +1255,23 @@ impl Climate {
             wet_days,
             offset_days,
         })
+    }
+
+    /// Dry-season clock state at `tick` on `day`'s clock, distinguishing disabled dry seasons
+    /// (`Off`) from the initial wet window before the first dry season (`BeforeFirst`).
+    pub fn dry_season_clock(&self, day: &DayClock, tick: u64) -> DrySeasonClock {
+        let day_s = day.day_s();
+        if !self.dry_season
+            || !(self.dry_season_every_days > 0.0)
+            || !(self.dry_season_len_days > 0.0)
+            || !(day_s > 0.0)
+        {
+            return DrySeasonClock::Off;
+        }
+        match self.dry_season_cycle(day, tick) {
+            Some(c) => DrySeasonClock::Cycle(c),
+            None => DrySeasonClock::BeforeFirst,
+        }
     }
 
     /// Whether the Core's dry season holds at `tick` on `day`'s clock. World days count
@@ -2088,6 +2117,11 @@ impl World {
     /// The Core's active progressive dry-season cycle now ([`Climate::dry_season_cycle`]).
     pub fn dry_season_cycle(&self) -> Option<DrySeasonCycle> {
         self.config.climate.dry_season_cycle(&self.config.day, self.tick)
+    }
+
+    /// The Core's dry-season clock state now ([`Climate::dry_season_clock`]).
+    pub fn dry_season_clock(&self) -> DrySeasonClock {
+        self.config.climate.dry_season_clock(&self.config.day, self.tick)
     }
 
     /// Relative humidity: the atmosphere store over what the air holds at its

@@ -2170,23 +2170,34 @@ pub struct Reproduction {
     /// brood also does not sate: hunger counts only the reserve above it. 0 turns it off.
     #[serde(default)]
     pub brood_share: f64,
-    /// **Breeding seasons** (LIFE-HISTORY, Wrysk 2026-10-06): at most this many conceptions —
-    /// a gestation opened, or a clutch laid — per Cubarium year
-    /// ([`cubarium_voxel::weather::Climate::year`], the dry-season cycle), each inside the
-    /// window [`Reproduction::breeding_phase`] + [`Reproduction::breeding_window`]. A pack
-    /// lineage counts them per pack (the pack breeds, whoever its breeder is). **0: no season**
-    /// — the lineage breeds exactly as without these knobs; so does a seasonal lineage in a
-    /// world with no year (no season period).
+    /// **Breeding seasons** (LIFE-HISTORY, Wrysk 2026-10-06 & 2026-12-02): at most this many
+    /// conceptions — a gestation opened, or a clutch laid — per biological year
+    /// ([`cubarium_voxel::weather::Climate::year`]), each inside either the post-dry-season
+    /// window ([`Reproduction::breeding_after_dry_days`], when `> 0` and dry seasons are on)
+    /// or the biological-year window [`Reproduction::breeding_phase`] +
+    /// [`Reproduction::breeding_window`]. A pack lineage counts them per pack (the pack breeds,
+    /// whoever its breeder is). **0: no season** — the lineage breeds without season gating;
+    /// so does a seasonal lineage in a world with no biological year.
     #[serde(default)]
     pub litters_per_year: u32,
-    /// The year phase, `[0, 1)`, at which the breeding window opens (phase 0 is a dry
-    /// season's start).
+    /// The biological-year phase, `[0, 1)`, at which the calendar breeding window opens
+    /// (also the fallback window when `breeding_after_dry_days > 0` in a world with dry
+    /// seasons disabled).
     #[serde(default)]
     pub breeding_phase: f64,
-    /// The breeding window's width, a share of the year (wrapping past its end; 1 or more is
-    /// the whole year).
+    /// The calendar breeding window's width, a share of the biological year (wrapping past its
+    /// end; 1 or more is the whole year).
     #[serde(default)]
     pub breeding_window: f64,
+    /// **Post-dry-season breeding window** (ECO-C4a, Wrysk 2026-12-02: "one litter a pack a
+    /// year at most, conceived after a dry season ends"), in world days (`DayClock::day_s`).
+    /// When `> 0` and the world's Core dry season is active, conception opens for this many
+    /// world days immediately after each dry season ends (staying closed before the first dry
+    /// season and during drought), still capped at [`Reproduction::litters_per_year`] per
+    /// biological year. **0: off** (use the biological-year calendar window). When dry seasons
+    /// are disabled on the world, falls back to `breeding_phase` + `breeding_window`.
+    #[serde(default)]
+    pub breeding_after_dry_days: f64,
     /// **Pregnancy upkeep**: a gestating body's basal upkeep is multiplied by this while its
     /// escrow is open. 1 is no raise.
     #[serde(default = "default_gestation_upkeep_factor")]
@@ -2364,6 +2375,7 @@ impl Reproduction {
         litters_per_year: 0,
         breeding_phase: 0.0,
         breeding_window: 0.0,
+        breeding_after_dry_days: 0.0,
         gestation_upkeep_factor: 1.0,
         breeds: true,
     };
@@ -2411,6 +2423,7 @@ impl Reproduction {
         litters_per_year: 0,
         breeding_phase: 0.0,
         breeding_window: 0.0,
+        breeding_after_dry_days: 0.0,
         gestation_upkeep_factor: 1.0,
         breeds: true,
     };
@@ -2448,6 +2461,7 @@ impl Reproduction {
         litters_per_year: 0,
         breeding_phase: 0.0,
         breeding_window: 0.0,
+        breeding_after_dry_days: 0.0,
         gestation_upkeep_factor: 1.0,
         breeds: true,
     };
@@ -2571,14 +2585,40 @@ impl Reproduction {
     /// `year` with `season` counted so far — always, for a lineage with no season
     /// (`litters_per_year` 0) or in a world with no year; else only inside the window and
     /// while the year's conceptions are under `litters_per_year`.
-    pub fn season_allows(&self, year: Option<cubarium_voxel::weather::Year>, season: Season) -> bool {
+    /// Whether this lineage's breeding season allows a conception at `(year, dry)` given its
+    /// `season` counter.
+    pub fn season_allows_in(
+        &self,
+        year: Option<cubarium_voxel::weather::Year>,
+        dry: cubarium_voxel::weather::DrySeasonClock,
+        season: Season,
+    ) -> bool {
         if self.litters_per_year == 0 {
             return true;
         }
         let Some(y) = year else {
             return true;
         };
-        y.in_window(self.breeding_phase, self.breeding_window) && season.used_in(y.number) < self.litters_per_year
+        if season.used_in(y.number) >= self.litters_per_year {
+            return false;
+        }
+        if self.breeding_after_dry_days > 0.0 {
+            match dry {
+                cubarium_voxel::weather::DrySeasonClock::Off => {
+                    y.in_window(self.breeding_phase, self.breeding_window)
+                }
+                cubarium_voxel::weather::DrySeasonClock::BeforeFirst => false,
+                cubarium_voxel::weather::DrySeasonClock::Cycle(c) => {
+                    !c.in_dry && (c.offset_days - c.dry_days) < self.breeding_after_dry_days
+                }
+            }
+        } else {
+            y.in_window(self.breeding_phase, self.breeding_window)
+        }
+    }
+
+    pub fn season_allows(&self, year: Option<cubarium_voxel::weather::Year>, season: Season) -> bool {
+        self.season_allows_in(year, cubarium_voxel::weather::DrySeasonClock::Off, season)
     }
 }
 

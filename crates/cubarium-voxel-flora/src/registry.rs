@@ -297,8 +297,8 @@ fn species_rows(ground_cover: bool) -> Vec<Row> {
             .grade("N").prov("decision"),
         r("founder_per_m2", "founders per m2 of habitat", nonneg, "founding: stands per square metre of ground the species' own gates pass on")
             .search(0.0, 10.0),
-        r("founder_colony", "stands", Range::at_least(1.0), "founding: the size of one founder colony").search(1.0, 12.0),
-        r("founder_cap", "stands", nonneg, "founding: the cap a world puts on this species' founders").search(0.0, 400.0),
+        r("founder_colony", "stands", Range::at_least(1.0), "founding: the size of one founder colony").search(1.0, 64.0),
+        r("founder_cap", "stands", nonneg, "founding: the cap a world puts on this species' founders").search(0.0, 4000.0),
         r("dark_sky_max", "sky visibility (0 = no dark habitat)", fraction, "dark habitat: a site at or above this sky is not dark")
             .search(0.0, 0.8),
         r("dark_sky_full", "sky visibility", fraction, "dark habitat: a site at or below this sky is fully dark")

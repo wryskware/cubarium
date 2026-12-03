@@ -100,10 +100,10 @@ strip_exponent = 0.5
 founding_together = true
 founding_min_region_faces = 500
 founding_count = 2
-# 0.4 of the 10 sim-hour year: longer single-calf gestation.
-core.reproduction.litters_per_year = 1 # one conception per adult per year
-core.reproduction.breeding_phase = 0.8 # +0.4 gestation births at 0.2, after the dry season
-core.reproduction.breeding_window = 0.15 # births span 0.2–0.35 of the wetter growing season
+# ECO-C4a: one single-calf conception per adult per 8-h biological year (bio_year_days = 40).
+core.reproduction.litters_per_year = 1 # one conception per adult per biological year
+core.reproduction.breeding_phase = 0.8 # biological-year phase 0.8..0.95 (decoupled from Core dry cycle)
+core.reproduction.breeding_window = 0.15
 # Role call 1 (B): a calf reaching adult size leaves when the herd's adults plus itself exceed group_max.
 dispersal.enabled = true
 dispersal.group_max = 3 # 3 adults plus that year's calves: a herd of 3–6
@@ -184,13 +184,14 @@ dispersal.enabled = true # Wrysk chose B1
 dispersal.at = "independent" # judged when a pup reaches independence
 dispersal.group_max = 4 # a pack of 4 adults plus up to 4 pups at the den
 founding_count = 1
-# LIFE-HISTORY (Wrysk 2026-10-06): the Veilhound litters once a pack a year, conceived in a
-# window just after the dry season (the year is the season cycle, phase 0 its start), a
-# wolf's gestation (0.17 of the year) at 1.5x upkeep; only a breeder at 0.6 of its reserve
-# cap conceives, its litter 1-4 by condition; pups stay fed at the den for 0.6 of a year.
+# LIFE-HISTORY & ECO-C4a (Wrysk 2026-12-02): at most one litter per pack per 8-h biological
+# year, conceived within 2.0 world days (24 min) after a Core dry season ends (falling back
+# to biological-year phase 0.20..0.35 when dry seasons are off); 1.5x pregnancy upkeep; only
+# a breeder at 0.6 of its reserve cap conceives, litter 1-4 by condition.
 core.reproduction.litters_per_year = 1
 core.reproduction.breeding_phase = 0.2
 core.reproduction.breeding_window = 0.15
+core.reproduction.breeding_after_dry_days = 2.0
 core.reproduction.gestation_upkeep_factor = 1.5
 pack.breed_reserve_fraction = 0.6
 pack.litter_by_condition = true

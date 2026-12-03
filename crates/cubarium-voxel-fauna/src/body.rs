@@ -145,11 +145,12 @@ const DAILY_CAPGNAWER: f64 = 0.008 * K_METAB_OVER_DAY / EFF_FRAC_ECTO;
 const DAILY_RIPPLE_SNAIL: f64 = 0.012 * K_METAB_OVER_DAY / EFF_FRAC_ECTO;
 const DAILY_COLONIST: f64 = 0.028 * K_METAB_OVER_DAY / EFF_FRAC_ENDO;
 
-/// **Median lifespans** (ECO-C3, Stage B `P4` on the 8-hour biological year = 40 world days):
-/// bellwing 0.25 yr (2 h), small detritivores/grazers 1.5 yr (12 h), lanternjaw 2.0 yr (16 h),
-/// frondgrazer/seedporter/Veilhound 3.0 yr (24 h), colonist 5.0 yr (40 h), loftstrider 6.0 yr (48 h).
+/// **Median lifespans** (ECO-C3/C4a, Stage B `P4` on the 8-hour biological year = 40 world days):
+/// bellwing 0.5 yr (4 h, 4× its 1-h larval period), small detritivores/grazers 1.5 yr (12 h),
+/// lanternjaw 2.0 yr (16 h), frondgrazer/seedporter/Veilhound 3.0 yr (24 h), colonist 5.0 yr
+/// (40 h), loftstrider 6.0 yr (48 h).
 const LIFE_SMALL_DAYS: f64 = 1.5 * 40.0;
-const LIFE_BELLWING_DAYS: f64 = 0.25 * 40.0;
+const LIFE_BELLWING_DAYS: f64 = 0.50 * 40.0;
 const LIFE_GRAZER_DAYS: f64 = 3.0 * 40.0;
 const LIFE_SEEDPORTER_DAYS: f64 = 3.0 * 40.0;
 const LIFE_LANTERNJAW_DAYS: f64 = 2.0 * 40.0;
@@ -3218,15 +3219,17 @@ impl FounderPhysiology {
                 core.growth_max_per_s = (core.body_max - core.body_min) / (0.25 * core.lifespan_median_s);
                 core.maintenance_per_s = DAILY_CHORISTER / DAY_S;
                 core.reproduction.surplus_floor = 0.10 * core.reserve_cap * core.body_max;
-                // ECO-C2/C3: one litter per pack per 8-hour biological year, calendar window
-                // phase 0.20..0.35 (decoupled from the progressive Core dry cycle), wolf-like
-                // gestation (0.18 yr) at raised pregnancy upkeep.
+                // ECO-C4a (Wrysk 2026-12-02): one litter per pack per 8-hour biological year at
+                // most, conceived within 2.0 world days (24 min) after a Core dry season ends
+                // (falling back to biological-year phase 0.20..0.35 when dry seasons are off),
+                // wolf-like gestation (0.18 yr) at raised pregnancy upkeep.
                 core.reproduction.gestation_s = CHORISTER_GESTATION_S;
                 core.reproduction.birth_interval_s = 0.10 * YEAR_S;
                 core.reproduction.surplus_hold_s = 0.02 * YEAR_S;
                 core.reproduction.litters_per_year = 1;
                 core.reproduction.breeding_phase = 0.2;
                 core.reproduction.breeding_window = 0.15;
+                core.reproduction.breeding_after_dry_days = 2.0;
                 core.reproduction.gestation_upkeep_factor = CHORISTER_PREGNANCY_UPKEEP;
                 FounderPhysiology {
                     core,

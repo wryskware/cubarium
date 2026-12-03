@@ -2349,18 +2349,18 @@ impl SpeciesConfig {
     pub fn bloomcrown() -> SpeciesConfig {
         SpeciesConfig {
             fellable: true,
-            founder_per_m2: 0.25,
-            founder_colony: 3,
-            founder_cap: 64,
+            founder_per_m2: 0.6,
+            founder_colony: 4,
+            founder_cap: 200,
             light_half: 0.8,
             // ECO-C1 (1 org = 1 kg dry): bloomcrown: SLA 20, crown LAI 3 over π·0.3125² m² at α·W_max = 0.0456 kg dry.
-            // ECO-C3 (P4, 8-h bio-year, P_world = 3×): forb/shrub NPP 3.60 kg/m²/bio-yr at nominal soil (monod 2/3), basal resp 10% GPP.
+            // ECO-C4a (P4, 8-h bio-year, P_world = 6×): forb/shrub NPP 7.20 kg/m²/bio-yr.
             n_tissue: 0.030,
-            assimilation: 2.5104e-3,
+            assimilation: 5.0208e-3,
             maintenance: 3.1752e-4,
             senescence: leaf_senescence(90.0),
-            foliage_rate: 6.2761e-3,
-            wood_rate: 1.5690e-3,
+            foliage_rate: 1.2552e-2,
+            wood_rate: 3.1380e-3,
             specific_leaf_area_m2_per_kg: 20.0,
             foliage_kg_per_unit: 1.0,
             wood_max: 0.0228,
@@ -2446,7 +2446,7 @@ impl SpeciesConfig {
             // first 0.02, the lanternberry flower's 0.005 (50 s of the rate), so the
             // bloomcrown is a rival to the fruiting flowers, not a free buffet
             // (`design/7_Research/eco-waste-2026-10-22/report.md` §1 P2).
-            nectar_per_s: 1.0494e-5,
+            nectar_per_s: 2.0988e-5,
             nectar_cap: 3.1481e-3,
             nectar_mineral_fraction: 0.015,
             // BLOOMCROWN-FRUIT (Wrysk 2026-10-22, "yeah 1 is most like what i imagined": the
@@ -2475,7 +2475,7 @@ impl SpeciesConfig {
             pollination_visits: 3.0,
             pollination_floor: 0.2,
             fruit_cap: 0.2025,
-            fruit_per_s: 1.1193e-5,
+            fruit_per_s: 2.2386e-5,
             fruit_drop_s: 27_000.0,
             fruit_cost: 2.0,
             fruit_mineral_fraction: 0.025,
@@ -2495,18 +2495,18 @@ impl SpeciesConfig {
     pub fn umbrellafrond() -> SpeciesConfig {
         SpeciesConfig {
             fellable: true,
-            founder_per_m2: 0.15,
+            founder_per_m2: 0.30,
             founder_colony: 3,
-            founder_cap: 40,
+            founder_cap: 100,
             light_half: 0.15,
             // ECO-C1 (1 org = 1 kg dry): umbrellafrond: SLA 20, crown LAI 3 over π·0.75² m² at α·W_max = 0.264 kg dry.
-            // ECO-C3 (P4, 8-h bio-year, P_world = 3×): wet fern NPP 3.00 kg/m²/bio-yr at nominal soil (monod 2/3), basal resp 10% GPP.
+            // ECO-C4a (P4, 8-h bio-year, P_world = 6×): wet fern NPP 6.00 kg/m²/bio-yr.
             n_tissue: 0.028,
-            assimilation: 2.0814e-3,
+            assimilation: 4.1628e-3,
             maintenance: 2.6326e-4,
             senescence: leaf_senescence(90.0),
-            foliage_rate: 5.2035e-3,
-            wood_rate: 1.3009e-3,
+            foliage_rate: 1.0407e-2,
+            wood_rate: 2.6018e-3,
             specific_leaf_area_m2_per_kg: 20.0,
             foliage_kg_per_unit: 1.0,
             wood_max: 0.132,
@@ -2671,9 +2671,9 @@ impl SpeciesConfig {
     /// curing in drought; each number is stated where it is set.
     pub fn springturf() -> SpeciesConfig {
         SpeciesConfig {
-            founder_per_m2: 0.6,
-            founder_colony: 6,
-            founder_cap: 160,
+            founder_per_m2: 6.4,
+            founder_colony: 32,
+            founder_cap: 2200,
             light_half: 1.0,
             // ECO-C1 (1 org = 1 kg dry, per m² via Scale::Area): springturf: SLA 20; on a 0.25 m
             // reference face (0.0625 m²), α·W_max = 0.007938 kg dry (0.127 kg/m², grassland LAI 2.54).
@@ -2748,8 +2748,8 @@ impl SpeciesConfig {
             wood_max: 0.00252,
             alive_min: 5.04e-5,
             donor_min: 2.52e-4,
-            // ECO-C3 (P4, 8-h bio-year, P_world = 3×): grassland NPP 4.50 kg/m²/bio-yr at nominal soil (monod 2/3),
-            // basal resp 10% GPP; 4-min night drain 3.8% (unscaled 34.8%) at base reserve_cap 0.5.
+            // ECO-C4a (P4, 8-h bio-year, P_world = 6×): grassland NPP 9.00 kg/m²/bio-yr;
+            // basal resp 10% of 3× GPP; 4-min night drain 3.8% (unscaled 34.8%) at base reserve_cap 0.5.
             n_tissue: 0.030,
             maintenance: 7.3156e-4,
             // Production (2026-10-04, Wrysk: "grass should have more foliage than moss"):
@@ -2763,10 +2763,10 @@ impl SpeciesConfig {
             alpha: 3.15,
             // LEAF-LIFE, Wrysk 2026-10-10: grass leaves live 30 bio-year-days.
             senescence: leaf_senescence(30.0),
-            foliage_rate: 1.4460e-2,
-            wood_rate: 3.6150e-3,
+            foliage_rate: 2.8920e-2,
+            wood_rate: 7.2300e-3,
             propagule_rate: 1.68e-5,
-            assimilation: 3.6724e-3,
+            assimilation: 7.3448e-3,
             crown_height_m: [0.125, 0.1875],
             crown_radius_m: [0.125, 0.25],
             // Grazing refuge: a grass's basal buds and crowns (`graze_refuge`'s doc).
@@ -2824,9 +2824,9 @@ impl SpeciesConfig {
     ///   at any size — and `[0.125, 0.15625]` m in radius.
     pub fn stonecushion() -> SpeciesConfig {
         SpeciesConfig {
-            founder_per_m2: 0.2,
-            founder_colony: 3,
-            founder_cap: 64,
+            founder_per_m2: 1.0,
+            founder_colony: 8,
+            founder_cap: 350,
             light_half: 0.3,
             // ECO-C1 (1 org = 1 kg dry, per m² via Scale::Area): stonecushion: SLA 8; on a 0.25 m
             // reference face (0.0625 m²), α·W_max = 0.0208 kg dry (0.333 kg/m², tundra LAI 2.66).
@@ -2854,14 +2854,14 @@ impl SpeciesConfig {
             wood_max: 0.0104,
             alive_min: 0.00104,
             donor_min: 0.0052,
-            // ECO-C3 (P4, 8-h bio-year, P_world = 3×): rock cushion NPP 1.05 kg/m²/bio-yr at nominal soil (monod 2/3), basal resp 8% GPP.
+            // ECO-C4a (P4, 8-h bio-year, P_world = 6×): rock cushion NPP 2.10 kg/m²/bio-yr.
             n_tissue: 0.025,
-            assimilation: 3.1991e-4,
+            assimilation: 6.3982e-4,
             maintenance: 3.2370e-5,
             // LEAF-LIFE, Wrysk 2026-10-10: evergreen cushion leaves live a bio-year.
             senescence: leaf_senescence(365.0),
-            foliage_rate: 8.1754e-4,
-            wood_rate: 2.0438e-4,
+            foliage_rate: 1.6351e-3,
+            wood_rate: 4.0876e-4,
             propagule_rate: 5.2e-6,
             crown_height_m: [0.125, 0.1875],
             crown_radius_m: [0.125, 0.15625],
@@ -2922,9 +2922,9 @@ impl SpeciesConfig {
     /// comes up through it on open drained ground.
     pub fn velvetpad() -> SpeciesConfig {
         SpeciesConfig {
-            founder_per_m2: 0.4,
-            founder_colony: 6,
-            founder_cap: 120,
+            founder_per_m2: 2.0,
+            founder_colony: 16,
+            founder_cap: 700,
             light_half: 0.1,
             // ECO-C1 (1 org = 1 kg dry, per m² via Scale::Area): velvetpad: SLA 20; on a 0.25 m
             // reference face (0.0625 m²), α·W_max = 0.0084 kg dry (0.134 kg/m², tundra LAI 2.69).
@@ -2964,14 +2964,14 @@ impl SpeciesConfig {
             alive_min: 6.3e-4,
             donor_min: 0.0042,
             alpha: 1.0,
-            // ECO-C3 (P4, 8-h bio-year, P_world = 3×): moss pad NPP 1.50 kg/m²/bio-yr at nominal soil (monod 2/3), basal resp 8% GPP.
+            // ECO-C4a (P4, 8-h bio-year, P_world = 6×): moss pad NPP 3.00 kg/m²/bio-yr.
             n_tissue: 0.028,
-            assimilation: 1.1316e-3,
+            assimilation: 2.2632e-3,
             maintenance: 5.7252e-5,
             // LEAF-LIFE, Wrysk 2026-10-10: evergreen cushion leaves live a bio-year.
             senescence: leaf_senescence(365.0),
-            foliage_rate: 1.4460e-3,
-            wood_rate: 3.6150e-4,
+            foliage_rate: 2.8920e-3,
+            wood_rate: 7.2300e-4,
             propagule_rate: 2.1e-5,
             crown_height_m: [0.125, 0.125],
             crown_radius_m: [0.1875, 0.375],
@@ -3091,9 +3091,9 @@ impl SpeciesConfig {
     ///   because it does not eat light.
     pub fn glowcap() -> SpeciesConfig {
         SpeciesConfig {
-            founder_per_m2: 0.15,
-            founder_colony: 3,
-            founder_cap: 40,
+            founder_per_m2: 1.5,
+            founder_colony: 6,
+            founder_cap: 200,
             // The dark habitat (`design/handoffs/plants-glowcap-vine-2026-10-01.md` B):
             // dark below sky 0.45, fully dark at 0.1; the seep pays 0.008 per unit of
             // mycelium at darkness 1 — a log at full moisture's `0.4 · 0.02`, so the same
@@ -3113,7 +3113,7 @@ impl SpeciesConfig {
             // ECO-C1 (1 org = 1 kg dry): glowcap: SLA 20, cap mass directly in kg dry.
             specific_leaf_area_m2_per_kg: 20.0,
             foliage_kg_per_unit: 1.0,
-            substrate_uptake_per_s: 0.02,
+            substrate_uptake_per_s: 0.04,
             substrate_budgeted: true,
             substrate_required: true,
             mycelium_graze_fraction: 0.5,
@@ -3203,12 +3203,13 @@ impl SpeciesConfig {
             // regrowth alone, 164 with the old rates, 145 and still filling at minute 240
             // with both slowed, grazed by capgnawers from minute 180.
             // GLOWCAP-3 replaces both (above): a flush in a night, caps a game day old.
-            // ECO-C3 (P4, 8-h bio-year): caps flush in ~1 world day (720 s) and last 30 bio-days.
+            // ECO-C4a (P4, 8-h bio-year, P_world = 6×): caps flush and mycelium regrows fast
+            // enough to sustain Capgnawer grazing instead of going extinct at founding.
             maintenance: 6.6774e-5,
-            foliage_rate: 8.3467e-4,
+            foliage_rate: 1.6693e-3,
             senescence: leaf_senescence(30.0),
-            wood_rate: 0.002,
-            propagule_rate: 7.8e-6,
+            wood_rate: 0.004,
+            propagule_rate: 1.56e-5,
             // The fruiting body is the spore source (the capgnawer package, 2026-10-05):
             // spore saving follows the caps standing, so grazed caps recruit less.
             propagule_cap_share: 1.0,
@@ -3315,7 +3316,7 @@ impl SpeciesConfig {
             // - `fruit_sight_m` 2.0: a nut among a crown's leaves is found by close search
             //   (small primates find nuts and insects by close visual search in the canopy;
             //   Wrysk: "about 2m spotting larvae").
-            fruit_per_s: 1.0030e-4,
+            fruit_per_s: 2.0060e-4,
             fruit_cap: 0.9677,
             fruit_drop_s: 14_400.0,
             fruit_rest_s: 7_200.0,
@@ -3338,14 +3339,14 @@ impl SpeciesConfig {
             alive_min: 0.0084,
             donor_min: 1.05,
             reserve_cap: 1.5,
-            // ECO-C3 (P4, 8-h bio-year, P_world = 3×): broadleaf canopy NPP 4.80 kg/m²/bio-yr at nominal soil (monod 2/3), basal resp 8% GPP.
+            // ECO-C4a (P4, 8-h bio-year, P_world = 6×): broadleaf canopy NPP 9.60 kg/m²/bio-yr.
             n_tissue: 0.030,
-            assimilation: 1.2460e-3,
+            assimilation: 2.4920e-3,
             maintenance: 1.2607e-4,
             // LEAF-LIFE, Wrysk 2026-10-10: broadleaf tree leaves live a season.
             senescence: leaf_senescence(90.0),
-            foliage_rate: 3.1841e-3,
-            wood_rate: 7.9603e-4,
+            foliage_rate: 6.3682e-3,
+            wood_rate: 1.5921e-3,
             propagule_rate: 3.36e-4,
             // REACH-HEIGHTS: saplings grow through the browse zone; mature shelves
             // stand above even the loftstrider's mouth.
@@ -3427,9 +3428,9 @@ impl SpeciesConfig {
     pub fn lanternberry() -> SpeciesConfig {
         SpeciesConfig {
             fellable: true,
-            founder_per_m2: 0.25,
-            founder_colony: 3,
-            founder_cap: 40,
+            founder_per_m2: 0.50,
+            founder_colony: 4,
+            founder_cap: 140,
             light_half: 0.4,
             // ECO-C1 (1 org = 1 kg dry): lanternberry: deciduous shrub (SLA 13), 0.138 kg dry leaf (LAI 3 over π·0.4375² m²).
             specific_leaf_area_m2_per_kg: 13.0,
@@ -3461,7 +3462,7 @@ impl SpeciesConfig {
             // The mineral share 0.01 is nectar's: small, not zero. The shrub's own seed
             // parcel (`propagule_rate`, dropped beneath it) stays; fruit is a second,
             // carried crop.
-            fruit_per_s: 4.1135e-5,
+            fruit_per_s: 8.2270e-5,
             fruit_cap: 0.04961,
             fruit_drop_s: 1800.0,
             // Plants-flowering-vines 2026-10-03: after an uneaten crop falls, a rest of 15
@@ -3475,20 +3476,20 @@ impl SpeciesConfig {
             // visits; with none a tenth of it sets. A unit of fruit costs 2.5 of reserve
             // (Wrysk: "about 2–3"), so a full crop (0.02) is 0.05, a tenth of the reserve cap.
             flower_s: 900.0,
-            nectar_per_s: 5.6093e-6,
+            nectar_per_s: 1.1219e-5,
             nectar_cap: 1.6828e-3,
             nectar_mineral_fraction: 0.015,
             fruit_cost: 2.5,
             pollination_floor: 0.1,
             pollination_visits: 3.0,
             fruit_mineral_fraction: 0.025,
-            // ECO-C3 (P4, 8-h bio-year, P_world = 3×): fruiting shrub NPP 3.60 kg/m²/bio-yr at nominal soil (monod 2/3), basal resp 10% GPP.
+            // ECO-C4a (P4, 8-h bio-year, P_world = 6×): fruiting shrub NPP 7.20 kg/m²/bio-yr.
             n_tissue: 0.030,
-            assimilation: 1.6259e-3,
+            assimilation: 3.2518e-3,
             maintenance: 2.0564e-4,
             senescence: leaf_senescence(90.0),
-            foliage_rate: 4.0647e-3,
-            wood_rate: 1.0162e-3,
+            foliage_rate: 8.1294e-3,
+            wood_rate: 2.0324e-3,
             wood_max: 0.069,
             alive_min: 0.00138,
             donor_min: 0.0276,
@@ -3540,7 +3541,7 @@ impl SpeciesConfig {
         SpeciesConfig {
             founder_per_m2: 4.0,
             founder_colony: 6,
-            founder_cap: 64,
+            founder_cap: 160,
             light_half: 0.8,
             // ECO-C1 (1 org = 1 kg dry): siphonreed: reed (SLA 15), 0.0264 kg dry leaf (LAI 6.3 over 0.0625 m²).
             specific_leaf_area_m2_per_kg: 15.0,
@@ -3556,13 +3557,13 @@ impl SpeciesConfig {
             relax_rate_per_s: 0.05,
             drown_depth_m: 0.5,
             water_depth_min_m: 0.1,
-            // ECO-C3 (P4, 8-h bio-year, P_world = 3×): emergent reed NPP 6.00 kg/m²/bio-yr at nominal soil (monod 2/3), basal resp 15% GPP (aerenchyma).
+            // ECO-C4a (P4, 8-h bio-year, P_world = 6×): emergent reed NPP 12.00 kg/m²/bio-yr.
             n_tissue: 0.028,
-            assimilation: 1.5589e-3,
+            assimilation: 3.1178e-3,
             maintenance: 2.9575e-4,
             senescence: leaf_senescence(90.0),
-            foliage_rate: 3.6807e-3,
-            wood_rate: 9.2017e-4,
+            foliage_rate: 7.3614e-3,
+            wood_rate: 1.8403e-3,
             // Seeds: carried by **water** to a standing-water margin within a
             // wide `hop` 6, downhill first, and **rhizomes** for 0.7 of the packages — a
             // reed bed is mostly one clone. 10 h: a wetland seed waits for the water level
@@ -4055,14 +4056,16 @@ impl Default for FloraConfig {
             light_extinction_k: 0.6,
             transpiration_vpd_ref: 0.3,
             transpiration_vpd_floor: 0.05,
-            // ECO-C3 (P4, 8-h bio-year = 28_800 s): litter 30 bio-d (0.66 h),
-            // carrion 7 bio-d (0.15 h), dead wood 365 bio-d (8.00 h).
+            // ECO-C3/C4a (P4, 8-h bio-year = 28_800 s): litter 30 bio-d (0.66 h),
+            // dead wood 365 bio-d (8.00 h), carrion tau = 1.5 h (5_400 s, 7.5 world days)
+            // so a single Frondgrazer kill feeds a Veilhound pack across multiple meals
+            // instead of rotting away in 9 minutes.
             decomposition: 4.2245e-4,
             litter_fragment_boost: 0.25,
             litter_fragment_radius_m: 0.5,
             litter_fragment_duration_s: 600.0,
             wood_decomposition: 3.4722e-5,
-            carrion_decomposition: 1.8105e-3,
+            carrion_decomposition: 1.8519e-4,
             litter_energy_cap: 2.0,
             initial_mineral: 1.0,
             provision: Provision::Lazy,
@@ -4105,9 +4108,9 @@ impl Default for FloraConfig {
             // 1993), so a blend of about 2 /m, against Earth-like red at 0.8.
             film_extinction_per_m: 2.0,
             film_light_half: default_film_light_half(),
-            // ECO-C3 (P4, 8-h bio-year, P_world = 3×): periphyton capacity 0.08 * 3^0.35 = 0.1175 kg/m²,
-            // growth 3.1753e-3 /s, upkeep scaled in proportion (15:1 ratio preserves 2.2 m light floor).
-            film_growth_per_s: 3.1753e-3,
+            // ECO-C4a (P4, 8-h bio-year, P_world = 6×): periphyton growth 6.3506e-3 /s,
+            // upkeep scaled in proportion (15:1 ratio preserves 2.2 m light floor).
+            film_growth_per_s: 6.3506e-3,
             film_capacity_per_m2: 0.1175,
             film_graze_refuge: default_film_graze_refuge(),
             film_land_moisture_min: default_film_land_moisture_min(),
@@ -4116,7 +4119,7 @@ impl Default for FloraConfig {
             film_land_capacity_wet_per_m2: default_film_land_capacity_wet_per_m2(),
             film_shore_band_m: default_film_shore_band_m(),
             film_shore_moisture_min: default_film_shore_moisture_min(),
-            film_maintenance_per_s: 2.1169e-4,
+            film_maintenance_per_s: 4.2338e-4,
             film_spread_per_s: 0.0002,
             film_dry_death_per_s: 0.005,
             // Plausible, untuned (film-dry, 2026-10-02): on the desktop terrarium's
@@ -8093,7 +8096,7 @@ fn default_film_light_half() -> f64 {
 pub const FILM_LAND_MOISTURE_MIN: f64 = 0.9;
 /// The shipped [`FloraConfig::film_land_growth_per_s`]: a third of the underwater rate (a
 /// film on soil dries at its surface between wettings). Plausible, untuned.
-pub const FILM_LAND_GROWTH_PER_S: f64 = 1.0584e-3;
+pub const FILM_LAND_GROWTH_PER_S: f64 = 2.1168e-3;
 /// The shipped [`FloraConfig::film_land_capacity_per_m2`]: half the underwater capacity (kg dry / m²).
 /// Plausible, untuned.
 pub const FILM_LAND_CAPACITY_PER_M2: f64 = 0.05875;

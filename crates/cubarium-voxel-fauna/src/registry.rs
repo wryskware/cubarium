@@ -195,9 +195,10 @@ fn species_rows() -> Vec<Row> {
             .search(0.0, 2.0),
         r("reproduction.brood_share", "fraction of net income", Range::fraction(), "the brood (1 - kappa): share of a mature egg-layer's net income earmarked for its next full clutch; growth draws only above it, hunger ignores it (0 off)")
             .search(0.0, 1.0),
-        r("reproduction.litters_per_year", "conceptions per year", nonneg, "breeding season: at most this many conceptions (gestations opened or clutches laid) per Cubarium year, a pack's counted per pack (0: no season)"),
-        r("reproduction.breeding_phase", "year phase", Range::fraction(), "breeding season: the year phase its window opens at (0: a dry season's start)"),
-        r("reproduction.breeding_window", "share of the year", nonneg, "breeding season: the window's width (1 or more: the whole year)"),
+        r("reproduction.litters_per_year", "conceptions per year", nonneg, "breeding season: at most this many conceptions (gestations opened or clutches laid) per biological year, a pack's counted per pack (0: no season)"),
+        r("reproduction.breeding_phase", "year phase", Range::fraction(), "breeding season: biological-year phase the calendar window opens at (fallback when breeding_after_dry_days > 0 with dry seasons off)"),
+        r("reproduction.breeding_window", "share of the year", nonneg, "breeding season: the calendar window's width (1 or more: the whole year)"),
+        r("reproduction.breeding_after_dry_days", "world days", nonneg, "breeding season: world days after a Core dry season ends during which conception opens, still capped by litters_per_year per biological year (0: use biological-year calendar window)"),
         r("reproduction.gestation_upkeep_factor", "x basal upkeep", nonneg, "pregnancy: a gestating body's basal upkeep is multiplied by this (1: no raise)"),
     ]
 }

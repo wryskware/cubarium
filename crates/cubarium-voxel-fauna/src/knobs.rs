@@ -795,9 +795,10 @@ impl Default for FoundingConfig {
             starter_litter_organic: 0.06,
             starter_litter_mineral_fraction: 0.02,
             starter_litter_energy_density: 2.0,
-            // ECO-C1/C3 (1 org = 1 kg dry, 12-min world day = 10x faster real-hour upkeep):
-            // 0.005 real hours = 0.025 world days, preserving the pre-C3 plant-count founding gate.
-            accept_founder_hours: 0.005,
+            // ECO-C4a: restored to 0.05 real hours (~3 real min = 0.25 world days of adult upkeep
+            // per founder) now that fresh worlds seed realistic starting plant cover instead of
+            // ~1% pioneer clumps.
+            accept_founder_hours: 0.05,
             clearance_margin_m: 0.03,
             reference_land_m2: 0.0,
         }

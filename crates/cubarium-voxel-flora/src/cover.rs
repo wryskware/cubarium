@@ -1602,14 +1602,14 @@ impl Default for VineConfig {
             dry_spell_s: 600.0,
             wet_spell_s: 300.0,
             leaf_fall_s: 60.0,
-            // ECO-C3 (P4, 8-h bio-year, P_world = 3×): wall vine NPP 3.00 kg/m²/bio-yr, resp = 0.20 GPP.
-            assimilation: 1.2146e-5,
+            // ECO-C4a (P4, 8-h bio-year, P_world = 6×): wall vine NPP 6.00 kg/m²/bio-yr.
+            assimilation: 2.4292e-5,
             underside_light: 0.15,
             leaf_mass: 0.00625,
             runner_mass: 0.0025,
             leaf_upkeep: 2.3044e-6,
             wood_upkeep: 2.5e-7,
-            regrow_rate: 2.3321e-3,
+            regrow_rate: 4.6642e-3,
             spread_cost: 0.00625,
             spread_check_s: 5.0,
             sister_cost: 0.0125,
@@ -1626,15 +1626,15 @@ impl Default for VineConfig {
             flower_s: 120.0,
             fruit_s: 240.0,
             spent_s: 60.0,
-            // ECO-C3 (P4, 8-h bio-year): per reference 0.0625 m² face per second.
-            nectar_per_face_s: 1.6276e-7,
+            // ECO-C4a (P4, 8-h bio-year, P_world = 6×): per reference 0.0625 m² face per second.
+            nectar_per_face_s: 3.2552e-7,
             // POLLINATION (Wrysk 2026-10-22): "one bloom spans about 30 faces" — his number.
             faces_per_bloom: 30.0,
             // POLLINATION-2: a plausible start, untuned: 16 voxels on the wide world's
             // 0.125 m grid, 8 on the 0.25 m reference; a fully covered flat wall cut to ~30
             // needs 5–6 voxels a side, the census's thin cover (~7 faces in 6 × 6) ~13.
             bloom_span_m: 2.0,
-            fruit_per_face_s: 1.1719e-6,
+            fruit_per_face_s: 2.3438e-6,
             // FLOWER-FRUIT (Wrysk 2026-10-09), plausible starts, untuned: the lanternberry's
             // cost and floor; a vine flower is one flower, so one visit pollinates it.
             fruit_cost: 2.5,
