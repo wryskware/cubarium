@@ -20,6 +20,9 @@ use cubarium_voxel::weather::{DayClock, DayMode};
 use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, DT, Material, Materials, World};
 
 use super::*;
+
+#[path = "gc_slice_independent_tests.rs"]
+mod gc_slice_independent_tests;
 use crate::{Carrier, Command, DeathCause, Dispersal, Flora, FloraConfig, FloraLedger, Ground, SeedCohort, Site, Species};
 
 const TURF: Species = Species::Springturf;
