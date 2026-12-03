@@ -94,7 +94,25 @@ impl Flora {
             totals.mark(col..col + 1);
         }
         let candidates = self.area_neighbours(grid, wrap, &totals);
-        let mut scratch = Vec::new();
+        // The other slices' neighbours' crowns, read in runs on the compute pool (PAR-START).
+        let others = crate::step::for_chunks(candidates.len(), threads, &mut Vec::new(), || (), |r, _| {
+            let (mut runs, mut ends) = (Vec::new(), Vec::new());
+            for &i in &candidates[r] {
+                if mine.binary_search(&i).is_err() {
+                    let stand = &self.stands[i as usize];
+                    let area = slice_cover(self.config.species(stand.species), stand, grid.voxel_m, face, wrap, &mut runs);
+                    ends.push((runs.len(), area));
+                }
+            }
+            (runs, ends)
+        });
+        let mut others = others.iter().flat_map(|(runs, ends)| {
+            ends.iter().scan(0, move |start, &(end, area)| {
+                let r = &runs[*start..end];
+                *start = end;
+                Some((r, area))
+            })
+        });
         let mut active = 0;
         // Ascending stand indices, then field cells and stocks in their original order:
         // every requested column receives the same additions as the whole-world pass.
@@ -108,10 +126,8 @@ impl Flora {
                 totals.add(&columns[start..end], area);
                 active += 1;
             } else {
-                let stand = &self.stands[i as usize];
-                scratch.clear();
-                let area = slice_cover(self.config.species(stand.species), stand, grid.voxel_m, face, wrap, &mut scratch);
-                totals.add(&scratch, area);
+                let (runs, area) = others.next().expect("a crown read per other neighbour");
+                totals.add(runs, area);
             }
         }
         // Every field cell on a requested column — the slice's own, and those of other slices

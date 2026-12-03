@@ -1189,7 +1189,9 @@ pub(crate) fn sky_sites(
     let mut k = 0;
     for i in 0..n {
         let s = site(i);
-        k = gallop_sky(cache, k, s);
+        while k < cache.len() && cache[k].0 < s {
+            k += 1;
+        }
         if k < cache.len() && cache[k].0 == s {
             open[i] = cache[k].1;
         } else {
@@ -1234,22 +1236,6 @@ pub(crate) fn sky_sites(
         cache.push((site(i), v));
     }
     open
-}
-
-/// The first index at or after `k` of the site-sorted `cache` whose site is not below `s`,
-/// given every entry before `k` is: the index a step-by-step walk from `k` stops at, found
-/// by galloping (PAR-START: a few thousand sites over a cache of a hundred thousand walked
-/// the whole cache).
-fn gallop_sky(cache: &[(Site, f64)], mut k: usize, s: Site) -> usize {
-    let mut hi = k;
-    let mut step = 1;
-    while hi < cache.len() && cache[hi].0 < s {
-        k = hi + 1;
-        hi += step;
-        step *= 2;
-    }
-    let hi = hi.min(cache.len());
-    k + cache[k..hi].partition_point(|e| e.0 < s)
 }
 
 /// `fresh` (site-sorted, none of its sites in `cache`) merged into the site-sorted `cache`:
@@ -7960,33 +7946,11 @@ mod torus_tests {
 
 #[cfg(test)]
 mod par_start_sky_tests {
-    use super::{gallop_sky, merge_sky};
+    use super::merge_sky;
     use crate::Site;
 
     fn sites(n: u32, every: u32, from: u32) -> Vec<(Site, f64)> {
         (0..n).map(|i| (Site { x: (from + i * every) % 37, y: (from + i * every) / 37, z: i % 3 }, f64::from(i) * 0.5)).collect()
-    }
-
-    /// **The galloping lookup stops where the walk stops**, from every start, for sites
-    /// below, between, on and past the cache's.
-    #[test]
-    fn the_gallop_finds_the_walks_index() {
-        let mut cache = sites(300, 7, 2);
-        cache.sort_by_key(|e| e.0);
-        cache.dedup_by_key(|e| e.0);
-        let probes = sites(200, 3, 0);
-        for k0 in [0, 1, 5, 150, cache.len() - 1, cache.len()] {
-            for &(s, _) in &probes {
-                let mut walk = k0;
-                if cache[..k0].iter().any(|e| e.0 >= s) {
-                    continue;
-                }
-                while walk < cache.len() && cache[walk].0 < s {
-                    walk += 1;
-                }
-                assert_eq!(gallop_sky(&cache, k0, s), walk, "from {k0} to {s:?}");
-            }
-        }
     }
 
     /// **Merging new sites into the sky cache gives the stable sort of the two**: none,
