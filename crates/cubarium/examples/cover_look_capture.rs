@@ -39,7 +39,7 @@ use clap::Parser;
 use cubarium::present::srgb_linear;
 use cubarium::voxel::VoxelConfig;
 use cubarium::voxel::cover_looks::{self, Cell, Colours, CoverLook, Env, FaceIn, Level, NO_GROUND, Neighbours};
-use cubarium::voxel::stand::{self as standmod, Part, Stands};
+use cubarium::voxel::stand::{Part, Stands};
 use cubarium_gpu::fine::{Colour, Fill, Grid, LodLook, Model, ModelSpec, ideal_level};
 use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, CoreLook, CoreView, FineInstance, FinePlace, RenderCore};
 use cubarium_voxel::World;
@@ -77,9 +77,22 @@ struct Args {
     /// Cameras of `--cameras` to draw (default all).
     #[arg(long, value_delimiter = ',')]
     camera: Vec<String>,
-    /// Breeze strength the candidates see in stills (0: still air).
+    /// The breeze's scale for the candidates (0: still air); each face sees the app's
+    /// breeze (`[plants.wind]`) at its column, at a moment the first camera's focus is in
+    /// the middle of a gust.
     #[arg(long, default_value_t = 0.0)]
     wind: f32,
+    /// A film instead of stills: `orbit` (the first camera, 12 degrees a second) or `zoom`
+    /// (through the cameras in the order given). Frames to the scratch films folder.
+    #[arg(long)]
+    film: Option<String>,
+    #[arg(long, default_value_t = 960)]
+    film_width: u32,
+    #[arg(long, default_value_t = 540)]
+    film_height: u32,
+    /// The film's length (orbit 7 s, zoom 8 s by default).
+    #[arg(long)]
+    seconds: Option<f32>,
 }
 
 #[derive(serde::Deserialize, Clone, Copy)]
@@ -227,16 +240,25 @@ fn srgb_hex(c: [f32; 3]) -> u32 {
     (e(c[0]) << 16) | (e(c[1]) << 8) | e(c[2])
 }
 
-/// The species' drawing colours: today's stand colours and its straw.
+/// **The species' drawing colours as the app paints a ground-cover tuft today**
+/// (`colours::plant`, the dossier recipe the stamp's model styles come from): its crown the
+/// top band of its foliage, its heart that swatch's glint, its wood the springturf's deep
+/// violet part (other species: the foliage's shadow at the lowest band), its straw the cured
+/// colour of that crown (`colours::cured`). Not `stand.rs`'s `TURF_*` constants: the model
+/// path does not paint with them.
 fn colours(config: &FloraConfig, species: Species) -> Colours {
-    let (wood, crown, heart) = match species {
-        Species::Springturf => (standmod::TURF_WOOD_SRGB, standmod::TURF_CROWN_SRGB, standmod::TURF_HEART_SRGB),
-        Species::Velvetpad => (standmod::PAD_WOOD_SRGB, standmod::PAD_CROWN_SRGB, standmod::PAD_HEART_SRGB),
-        Species::Stonecushion => (standmod::CUSHION_WOOD_SRGB, standmod::CUSHION_CROWN_SRGB, standmod::CUSHION_HEART_SRGB),
-        _ => (0x333333, 0x888888, 0xCCCCCC),
-    };
+    use cubarium::voxel::colours::{BANDS, cured, plant};
+    use cubarium::voxel::model::{Tag, named_index};
+    let leaf = |material: u8, band: u8| plant(species, Tag::Foliage(0), material, band, false);
+    let top = if species == Species::Springturf { leaf(named_index("p2"), BANDS - 1) } else { leaf(u8::MAX, BANDS - 1) };
+    let wood = if species == Species::Springturf { leaf(named_index("violet"), BANDS - 1).body } else { leaf(u8::MAX, 0).shadow };
     let straw = config.species(species).cured_srgb;
-    Colours { wood, crown, heart, straw: if straw != 0 { straw } else { crown } }
+    Colours {
+        wood,
+        crown: top.body,
+        heart: top.glint,
+        straw: if straw != 0 { cured(species, top, straw).body } else { top.body },
+    }
 }
 
 /// A stand as the field will hold it on its own face (the conversion's mapping, plan §3.6):
@@ -274,10 +296,11 @@ struct Faces {
     columns: FxHashMap<(u32, u32), Vec<(u32, f32)>>,
     width: u32,
     depth: u32,
+    wrap_z: bool,
 }
 
 impl Faces {
-    fn of(flora: FloraView<'_>, species: &[Species], row: Row, width: u32, depth: u32) -> Faces {
+    fn of(flora: FloraView<'_>, species: &[Species], row: Row, width: u32, depth: u32, wrap_z: bool) -> Faces {
         let mut faces: Vec<FaceIn> = flora.stands.iter()
             .filter(|s| species.contains(&s.species))
             .map(|s| face_of(flora.config, s))
@@ -292,7 +315,7 @@ impl Faces {
         for f in &faces {
             columns.entry((f.site.x, f.site.z)).or_default().push((f.site.y, f.cover));
         }
-        Faces { faces, columns, width, depth }
+        Faces { faces, columns, width, depth, wrap_z }
     }
 
     fn neighbours(&self, f: &FaceIn) -> Neighbours {
@@ -300,7 +323,10 @@ impl Faces {
         for dz in -1i32..=1 {
             for dx in -1i32..=1 {
                 let x = (f.site.x as i32 + dx).rem_euclid(self.width as i32) as u32;
-                let z = f.site.z as i32 + dz;
+                let mut z = f.site.z as i32 + dz;
+                if self.wrap_z {
+                    z = z.rem_euclid(self.depth as i32);
+                }
                 if z < 0 || z >= self.depth as i32 {
                     continue;
                 }
@@ -378,8 +404,7 @@ struct Brick {
     quads: Vec<usize>,
 }
 
-/// The fine pass's model of `cells` (world fine coordinates at `scale` per voxel): `levels`
-/// levels by the pass's ball downsample.
+/// The palette index of each cell's colour, the palette grown as new colours come.
 fn grid_of(cells: &[([i32; 3], u32)], palette: &mut Vec<u32>, index: &mut FxHashMap<u32, u16>) -> Grid {
     Grid::from_cells(cells.iter().map(|&(p, rgb)| {
         let i = *index.entry(rgb).or_insert_with(|| {
@@ -390,19 +415,39 @@ fn grid_of(cells: &[([i32; 3], u32)], palette: &mut Vec<u32>, index: &mut FxHash
     }))
 }
 
-/// Build one candidate's brick over `faces` (all in the 8x8 columns at `origin`).
-fn brick(look: &dyn CoverLook, faces: &[(FaceIn, Neighbours)], env: &Env<'_>, origin: (u32, u32), near: bool, world: &World, name: &str) -> Result<Option<Brick>> {
+/// A group of faces drawn as one fine instance: a 16x16-column brick that may draw near
+/// (its faces within 24 rows; 16 rather than the vine's 8 so the instances fit the fine
+/// pass's figure slots beside the app's animals), or a 64x64-column block drawn mid only (within 128 rows).
+/// Mid-only blocks are larger so the instances fit the fine pass's figure slots.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+struct Key {
+    x: u32,
+    z: u32,
+    band: u32,
+    near: bool,
+}
+
+impl Key {
+    fn id(&self) -> u64 {
+        (u64::from(self.x) << 22) | (u64::from(self.z) << 6) | (u64::from(self.band) << 1) | u64::from(self.near)
+    }
+}
+
+/// Build one candidate's brick over `faces` (all in the brick's columns), `wind` the
+/// breeze each face sees.
+fn brick(look: &dyn CoverLook, faces: &[(FaceIn, Neighbours)], env: &Env<'_>, wind: &(dyn Fn(Site) -> f32 + Sync), key: Key, world: &World) -> Result<Option<Brick>> {
     let view = world.view();
     let c = world.config();
     let mut out = Vec::new();
     let mut levels: Vec<(i32, Vec<([i32; 3], u32)>)> = Vec::new();
-    let wants = if near && look.has_near() { vec![Level::Near, Level::Mid] } else { vec![Level::Mid] };
+    let wants = if key.near && look.has_near() { vec![Level::Near, Level::Mid] } else { vec![Level::Mid] };
     for level in wants {
         let s = level.scale();
         let mut cells = Vec::new();
         for (f, nb) in faces {
             out.clear();
-            look.cells(f, nb, level, env, &mut out);
+            let env = Env { wind: wind(f.site), ..*env };
+            look.cells(f, nb, level, &env, &mut out);
             for cell in &out {
                 let p = [
                     f.site.x as i32 * s + cell.at[0],
@@ -420,7 +465,7 @@ fn brick(look: &dyn CoverLook, faces: &[(FaceIn, Neighbours)], env: &Env<'_>, or
                 if view.is_solid(i64::from(wx), wy as u32, wz as u32) {
                     continue;
                 }
-                cells.push(([p[0] - origin.0 as i32 * s, p[1], p[2] - origin.1 as i32 * s], cell.rgb));
+                cells.push(([p[0] - key.x as i32 * s, p[1], p[2] - key.z as i32 * s], cell.rgb));
             }
         }
         if !cells.is_empty() {
@@ -439,14 +484,14 @@ fn brick(look: &dyn CoverLook, faces: &[(FaceIn, Neighbours)], env: &Env<'_>, or
     for (s, grid, n) in grids {
         if s == 1 { mid_cells = n } else { near_cells = n }
         let spec = ModelSpec {
-            name: name.into(),
+            name: look.name().into(),
             finest: 1.0 / s as f32,
             anchor: [0.0; 3],
             levels: if s == 1 { 1 } else { 3 },
             fill: Fill::Ball,
             rigged: false,
         };
-        let m = Model::build(&spec, grid, colours.clone()).map_err(anyhow::Error::msg)?;
+        let m = Model::build(&spec, grid, colours.clone()).map_err(|e| anyhow::anyhow!("{} at {key:?}: {e}", look.name()))?;
         model = Some(match model {
             None => m,
             Some(mut a) => {
@@ -460,43 +505,49 @@ fn brick(look: &dyn CoverLook, faces: &[(FaceIn, Neighbours)], env: &Env<'_>, or
     }
     let model = model.expect("a level");
     let quads = model.levels.iter().map(|l| l.faces.len()).collect();
-    Ok(Some(Brick {
-        pos: [origin.0 as f32, 0.0, origin.1 as f32],
-        model,
-        faces: faces.len(),
-        near_cells,
-        mid_cells,
-        quads,
-    }))
+    Ok(Some(Brick { pos: [key.x as f32, 0.0, key.z as f32], model, faces: faces.len(), near_cells, mid_cells, quads }))
 }
 
-/// The bricks of 8x8 columns holding faces, with the faces' neighbours.
-fn bricks_of(faces: &Faces) -> BTreeMap<(u32, u32), Vec<(FaceIn, Neighbours)>> {
-    let mut b: BTreeMap<(u32, u32), Vec<(FaceIn, Neighbours)>> = BTreeMap::new();
+/// The faces' groups a set of views sees: each 8x8 brick whose middle falls in some view
+/// (grown by a margin) is kept, near when some view's voxel there is large enough for a
+/// level finer than a world voxel (by a quarter level's margin); mid-only bricks are merged
+/// into 64x64 blocks.
+fn groups(faces: &Faces, views: &[CoreView], fov: f32, height: u32, target_px: f32) -> BTreeMap<Key, Vec<(FaceIn, Neighbours)>> {
+    let mut by8: BTreeMap<(u32, u32), Vec<&FaceIn>> = BTreeMap::new();
     for f in &faces.faces {
-        b.entry((f.site.x / 8 * 8, f.site.z / 8 * 8)).or_default().push((*f, faces.neighbours(f)));
+        by8.entry((f.site.x / 8 * 8, f.site.z / 8 * 8)).or_default().push(f);
     }
-    b
-}
-
-/// Every brick a camera sees (its centre in the picture, grown by a margin), and whether it
-/// may draw a near level there.
-fn seen(bricks: &BTreeMap<(u32, u32), Vec<(FaceIn, Neighbours)>>, views: &[CoreView], fov: f32, height: u32, target_px: f32) -> Vec<((u32, u32), bool)> {
-    bricks.iter().filter_map(|(&(x, z), faces)| {
-        let y = faces.iter().map(|(f, _)| f.site.y as f32).sum::<f32>() / faces.len() as f32 + 1.0;
-        let mut any = false;
-        let mut near = false;
+    let mut out: BTreeMap<Key, Vec<(FaceIn, Neighbours)>> = BTreeMap::new();
+    for (&(x, z), list) in &by8 {
+        let y = list.iter().map(|f| f.site.y as f32).sum::<f32>() / list.len() as f32 + 1.0;
+        let (mut any, mut near) = (false, false);
+        // Each lap of the ring a view may see it on (x always wraps; z when the world does).
+        let (w, d) = (faces.width as f32, faces.depth as f32);
+        let zl: &[f32] = if faces.wrap_z { &[-1.0, 0.0, 1.0] } else { &[0.0] };
         for v in views {
-            let (px, inside) = project(v, fov, height, [x as f32 + 4.0, y, z as f32 + 4.0], 0.25);
-            if inside {
-                any = true;
-                // The finest level whose voxel reaches the target: near when it is finer
-                // than a world voxel (by a margin of a level).
-                near |= ideal_level(px, 0.125, target_px) < 3.5;
+            for lx in [-1.0f32, 0.0, 1.0] {
+                for &lz in zl {
+                    let (px, inside) = project(v, fov, height, [x as f32 + 4.0 + lx * w, y, z as f32 + 4.0 + lz * d], 0.25);
+                    if inside {
+                        any = true;
+                        near |= ideal_level(px, 0.125, target_px) < 2.75;
+                    }
+                }
             }
         }
-        any.then_some(((x, z), near))
-    }).collect()
+        if !any {
+            continue;
+        }
+        for f in list {
+            let key = if near {
+                Key { x: f.site.x / 16 * 16, z: f.site.z / 16 * 16, band: f.site.y / 24, near }
+            } else {
+                Key { x: f.site.x / 64 * 64, z: f.site.z / 64 * 64, band: f.site.y / 128, near }
+            };
+            out.entry(key).or_default().push((**f, faces.neighbours(f)));
+        }
+    }
+    out
 }
 
 /// Render `frames` frames of `view` (the fine clock stepping), the last one's pixels.
@@ -528,21 +579,142 @@ fn open(args: &Args, root: &Path, world: World, flora: Flora, fauna: Fauna, size
     Ok(live)
 }
 
+/// A film's camera at `t` seconds of `length`: an orbit of the first pose at 12 degrees a
+/// second, or a zoom from the first pose through the second to the third (zoom eased in
+/// log, the focus moving in the second half).
+fn film_camera(film: &str, poses: &[Pose], t: f32, length: f32) -> CoreCamera {
+    match film {
+        "orbit" => {
+            let p = poses[0];
+            CoreCamera::perspective(p.focus, p.yaw + 12.0 * t, p.pitch, p.fov, p.zoom)
+        }
+        _ => {
+            let s = (t / length).clamp(0.0, 1.0);
+            let s = s * s * (3.0 - 2.0 * s);
+            let (a, b, u) = if s < 0.5 { (poses[0], poses[1], s * 2.0) } else { (poses[1], poses[2], s * 2.0 - 1.0) };
+            let zoom = a.zoom * (b.zoom / a.zoom).powf(u);
+            let focus = [0, 1, 2].map(|i| a.focus[i] + (b.focus[i] - a.focus[i]) * u);
+            CoreCamera::perspective(focus, a.yaw, a.pitch, a.fov, zoom)
+        }
+    }
+}
+
+/// A lossless film of one arm, piped to ffmpeg frame by frame.
+struct Film {
+    child: std::process::Child,
+    input: std::process::ChildStdin,
+}
+
+impl Film {
+    fn new(path: &Path, size: (u32, u32)) -> Result<Film> {
+        use std::process::{Command, Stdio};
+        if let Some(d) = path.parent() {
+            std::fs::create_dir_all(d)?;
+        }
+        let mut child = Command::new("ffmpeg")
+            .args(["-nostdin", "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", &format!("{}x{}", size.0, size.1), "-r", "60", "-i", "-",
+                "-c:v", "libx264", "-preset", "ultrafast", "-qp", "0", "-pix_fmt", "yuv444p", "-threads", "4"])
+            .arg(path)
+            .stdin(Stdio::piped())
+            .spawn()?;
+        let input = child.stdin.take().context("film input")?;
+        Ok(Film { child, input })
+    }
+    fn push(&mut self, rgba: &[u8]) -> Result<()> {
+        use std::io::Write;
+        Ok(self.input.write_all(rgba)?)
+    }
+    fn finish(self) -> Result<()> {
+        drop(self.input);
+        let mut child = self.child;
+        ensure!(child.wait()?.success(), "ffmpeg failed");
+        Ok(())
+    }
+}
+
+/// The breeze seconds at which the focus column `x` is in the middle of a packet's hold.
+fn breeze_t0(b: &cubarium_gpu::plants::Breeze, x: f32, width: u32) -> f64 {
+    f64::from(b.sweeps) * b.period_s * f64::from(x / width as f32) + b.rise_s + 0.5 * b.hold_s
+}
+
+/// The models and instances of one candidate over `groups`, appended to the app's.
+struct Drawn {
+    models: Vec<Model>,
+    instances: Vec<FineInstance>,
+    counts: serde_json::Map<String, serde_json::Value>,
+}
+
+fn draw_look(look: &dyn CoverLook, li: usize, groups: &BTreeMap<Key, Vec<(FaceIn, Neighbours)>>, env: &Env<'_>, wind: &(dyn Fn(Site) -> f32 + Sync),
+             world: &World, app: (&[Model], &[FineInstance]), view: &CoreView, fov: f32, height: u32, target_px: f32) -> Result<Drawn> {
+    use rayon::prelude::*;
+    let keys: Vec<&Key> = groups.keys().collect();
+    let built: Vec<Result<Option<Brick>>> = keys.par_iter().map(|k| brick(look, &groups[*k], env, wind, **k, world)).collect();
+    let mut models = app.0.to_vec();
+    let mut instances = app.1.to_vec();
+    let (mut faces, mut near_cells, mut mid_cells, mut drawn, mut bricks) = (0usize, 0usize, 0usize, 0usize, 0usize);
+    let mut quads = [0usize; 4];
+    for (k, b) in keys.iter().zip(built) {
+        let Some(b) = b? else { continue };
+        bricks += 1;
+        faces += b.faces;
+        near_cells += b.near_cells;
+        mid_cells += b.mid_cells;
+        let first = if b.model.levels.len() == 1 { 3 } else { 0 };
+        for (i, q) in b.quads.iter().enumerate() {
+            quads[first + i] += q;
+        }
+        // The level the pass picks here by its own rule, from the anchor's voxel (estimate).
+        let px = [-1.0f32, 0.0, 1.0].iter()
+            .map(|lx| project(view, fov, height, [b.pos[0] + 4.0 + lx * world.config().width as f32, b.model.centre[1], b.pos[2] + 4.0], 0.0))
+            .filter(|p| p.1).map(|p| p.0).fold(0.0f32, f32::max);
+        let lvl = ideal_level(px, b.model.finest, target_px).round().clamp(0.0, (b.model.levels.len() - 1) as f32) as usize;
+        drawn += b.quads[lvl];
+        instances.push(FineInstance {
+            key: (1 << 61) | ((li as u64) << 40) | k.id(),
+            model: models.len(),
+            place: FinePlace::Free { pos: b.pos, heading: std::f32::consts::FRAC_PI_2 },
+        });
+        models.push(b.model);
+    }
+    let mut counts = serde_json::Map::new();
+    for (k, v) in [
+        ("faces", faces), ("instances", bricks), ("near_cells", near_cells), ("mid_cells", mid_cells),
+        ("quads_eighth", quads[0]), ("quads_quarter", quads[1]), ("quads_half", quads[2]), ("quads_mid", quads[3]),
+        ("quads_drawn_estimate", drawn),
+    ] {
+        counts.insert(k.into(), v.into());
+    }
+    Ok(Drawn { models, instances, counts })
+}
+
+/// An arm: a candidate and the breeze it sees (`--looks G-D:still` draws G-D in still air).
+struct Arm {
+    look: &'static dyn CoverLook,
+    name: String,
+    wind: f32,
+}
+
 fn main() -> Result<()> {
     let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let args = Args::parse();
     let root = std::env::current_dir()?;
     let size = (args.width, args.height);
     let poses: BTreeMap<String, Pose> = serde_json::from_slice(&std::fs::read(&args.cameras)?)?;
-    let cams: Vec<(String, Pose)> = poses.into_iter().filter(|(n, _)| args.camera.is_empty() || args.camera.contains(n)).collect();
+    let cams: Vec<(String, Pose)> = if args.camera.is_empty() {
+        poses.into_iter().collect()
+    } else {
+        args.camera.iter().map(|n| Ok((n.clone(), *poses.get(n).with_context(|| format!("no camera {n}"))?))).collect::<Result<_>>()?
+    };
     ensure!(!cams.is_empty(), "no camera");
     let rows: Vec<Row> = args.rows.iter().map(|r| Row::parse(r)).collect::<Result<_>>()?;
-    let looks: Vec<&'static dyn CoverLook> = args.looks.iter()
-        .map(|n| cover_looks::by_name(n).with_context(|| format!("no candidate {n}")))
-        .collect::<Result<_>>()?;
-    ensure!(args.today != !looks.is_empty(), "give --today or --looks");
-    let species: Vec<Species> = if looks.is_empty() { vec![Species::Springturf] } else {
-        let mut s: Vec<Species> = looks.iter().flat_map(|l| l.species().iter().copied()).collect();
+    let arms: Vec<Arm> = args.looks.iter().map(|n| {
+        let (base, still) = match n.strip_suffix(":still") { Some(b) => (b, true), None => (n.as_str(), false) };
+        let look = cover_looks::by_name(base).with_context(|| format!("no candidate {base}"))?;
+        Ok(Arm { look, name: if still { format!("{base}-still") } else { base.to_string() }, wind: if still { 0.0 } else { args.wind } })
+    }).collect::<Result<_>>()?;
+    ensure!(args.today != !arms.is_empty(), "give --today or --looks");
+    let species: Vec<Species> = if arms.is_empty() { vec![Species::Springturf] } else {
+        let mut s: Vec<Species> = arms.iter().flat_map(|a| a.look.species().iter().copied()).collect();
         s.sort_by_key(|s| s.index());
         s.dedup();
         s
@@ -555,12 +727,47 @@ fn main() -> Result<()> {
     let (world, flora, fauna) = load(&args.save)?;
     eprintln!("cover_look_capture: loaded {} in {:.1} s", args.save.display(), t0.elapsed().as_secs_f64());
     let vc: VoxelConfig = toml::from_str(&std::fs::read_to_string(root.join(&args.config))?)?;
-    let target_px = vc.render.fine.target_px(size.1);
+    let breeze = vc.plants.wind.breeze();
+    let breeze = &breeze;
+    let film = args.film.clone();
+    let fsize = if film.is_some() { (args.film_width, args.film_height) } else { size };
+    let target_px = vc.render.fine.target_px(fsize.1);
+    let width = world.config().width;
+    let tb = breeze_t0(breeze, cams[0].1.focus[0], width);
+    let wind_at = |scale: f32, t: f64| move |site: Site| -> f32 {
+        if scale <= 0.0 { 0.0 } else { scale * breeze.strength(f64::from(site.x) / f64::from(width), tb + t, [0.0; 3]) as f32 }
+    };
+    let film_len = if film.as_deref() == Some("orbit") { args.seconds.unwrap_or(7.0) } else { args.seconds.unwrap_or(8.0) };
+    let frames = (film_len * 60.0).round() as u32;
+    let film_poses: Vec<Pose> = cams.iter().map(|c| c.1).collect();
+    let film_dir = |arm: &str| -> PathBuf {
+        PathBuf::from("/build/scratch/LOOK-GRASS/films").join(film.as_deref().unwrap_or("none")).join(format!("{arm}.mp4"))
+    };
 
     if args.today {
         for &row in &rows {
             let f = row_flora(&world, &flora, row, &species)?;
-            let mut live = open(&args, &root, world.clone(), f, fauna.clone(), size)?;
+            let mut live = open(&args, &root, world.clone(), f, fauna.clone(), fsize)?;
+            if let Some(film) = &film {
+                let cam = film_camera(film, &film_poses, 0.0, film_len);
+                live.host.free_place(cam);
+                live.run_for(0.5)?;
+                live.host.with_frozen_free_view(cam, fsize, |gpu, r, core, look| {
+                    let mut out = Film::new(&film_dir("today"), fsize)?;
+                    core.reset_history();
+                    for i in 0..frames {
+                        let t = i as f32 / 60.0;
+                        core.set_presentation_seconds(Some(f64::from(t)));
+                        core.set_fine_clock(f64::from(t));
+                        let view = film_camera(film, &film_poses, t, film_len).view(fsize);
+                        out.push(&core.render(gpu, r, &view, look, fsize)?.0)?;
+                    }
+                    out.finish()
+                })?;
+                eprintln!("cover_look_capture: film {film} today at {:.1} s", t0.elapsed().as_secs_f64());
+                live.close();
+                continue;
+            }
             for (name, pose) in &cams {
                 let cam = pose.camera();
                 live.host.free_place(cam);
@@ -607,16 +814,64 @@ fn main() -> Result<()> {
     let mut inputs = Vec::new();
     for &row in &rows {
         let f = row_flora(&world, &flora, row, &species)?;
-        let today = if looks.iter().any(|l| l.name() == "control") { today_cells(&world, &f, &lib, &species) } else { FxHashMap::default() };
-        let faces = Faces::of(f.view(), &species, row, c.width, c.depth);
-        eprintln!("cover_look_capture: row {} has {} faces, {} stamped faces", row.name(), faces.faces.len(), today.len());
+        let today = if arms.iter().any(|a| a.look.name() == "control") { today_cells(&world, &f, &lib, &species) } else { FxHashMap::default() };
+        let faces = Faces::of(f.view(), &species, row, c.width, c.depth, c.topology.wraps_z());
+        eprintln!("cover_look_capture: row {} has {} faces, {} stamped faces, {} with heads (parcel >= {})",
+            row.name(), faces.faces.len(), today.len(), faces.faces.iter().filter(|f| cover_looks::grass::ge_heads(f)).count(), cover_looks::grass::GE_NEAR_PACKAGE);
         inputs.push(RowIn { row, faces, today });
     }
     let mut bare = flora.clone();
     let gone: Vec<_> = flora.view().stands.iter().filter(|s| species.contains(&s.species)).map(|s| (s.site, s.place)).collect();
     bare.remove_stands(&gone);
-    let mut live = open(&args, &root, world.clone(), bare, fauna.clone(), size)?;
+    let mut live = open(&args, &root, world.clone(), bare, fauna.clone(), fsize)?;
     std::fs::create_dir_all(args.out.join("counts"))?;
+
+    if let Some(film) = &film {
+        let input = &inputs[0];
+        let cam = film_camera(film, &film_poses, 0.0, film_len);
+        live.host.free_place(cam);
+        live.run_for(0.5)?;
+        let views: Vec<CoreView> = (0..=frames).step_by(10).map(|i| film_camera(film, &film_poses, i as f32 / 60.0, film_len).view(fsize)).collect();
+        let fov = film_poses[0].fov;
+        let groups = groups(&input.faces, &views, fov, fsize.1, target_px);
+        live.host.with_frozen_free_view(cam, fsize, |gpu, r, core, look| {
+            let app_models: Vec<Model> = core.fine_models().context("no fine pass")?.to_vec();
+            let (app_instances, lod) = core.fine_instances().map(|(i, l)| (i.to_vec(), l)).context("no fine pass")?;
+            let lod = LodLook { target_px, ..lod };
+            for (li, arm) in arms.iter().enumerate() {
+                let moving = arm.wind > 0.0 && arm.look.name() == "G-D";
+                let mut out = Film::new(&film_dir(&arm.name), fsize)?;
+                core.reset_history();
+                core.forget_fine_levels();
+                core.set_fine_shadows(false);
+                let mut dropped = 0;
+                for i in 0..frames {
+                    let t = i as f32 / 60.0;
+                    let view = film_camera(film, &film_poses, t, film_len).view(fsize);
+                    if i == 0 || moving {
+                        let env = Env { seconds: tb as f32 + t, wind: 0.0, today: Some(&input.today) };
+                        let w = wind_at(arm.wind, f64::from(t));
+                        let d = draw_look(arm.look, li, &groups, &env, &w, &world, (&app_models, &app_instances), &view, fov, fsize.1, target_px)?;
+                        core.set_fine_models(gpu, d.models)?;
+                        core.set_fine_instances(d.instances, lod, None);
+                    }
+                    core.set_presentation_seconds(Some(f64::from(t)));
+                    core.set_fine_clock(f64::from(t));
+                    out.push(&core.render(gpu, r, &view, look, fsize)?.0)?;
+                    dropped = dropped.max(core.fine_stats().map_or(0, |s| s.dropped));
+                }
+                out.finish()?;
+                eprintln!("cover_look_capture: film {film} {} ({} groups, at most {dropped} instances dropped) at {:.1} s", arm.name, groups.len(), t0.elapsed().as_secs_f64());
+            }
+            core.set_fine_models(gpu, app_models)?;
+            core.set_fine_instances(app_instances, lod, None);
+            core.set_fine_shadows(true);
+            Ok(())
+        })?;
+        live.close();
+        return Ok(());
+    }
+
     for (name, pose) in &cams {
         let cam = pose.camera();
         live.host.free_place(cam);
@@ -633,68 +888,34 @@ fn main() -> Result<()> {
             let (app_instances, lod) = core.fine_instances().map(|(i, l)| (i.to_vec(), l)).context("no fine pass")?;
             let lod = LodLook { target_px, ..lod };
             for input in &inputs {
-                let bricks = bricks_of(&input.faces);
-                let seen = seen(&bricks, std::slice::from_ref(&view), pose.fov, size.1, lod.target_px);
-                for (li, look_) in looks.iter().enumerate() {
+                let groups = groups(&input.faces, std::slice::from_ref(&view), pose.fov, size.1, lod.target_px);
+                for (li, arm) in arms.iter().enumerate() {
                     let t = Instant::now();
-                    let env = Env { seconds: 0.0, wind: args.wind, today: Some(&input.today) };
-                    let built: Vec<Result<Option<Brick>>> = {
-                        use rayon::prelude::*;
-                        seen.par_iter().map(|&(key, near)| brick(*look_, &bricks[&key], &env, key, near, &world, look_.name())).collect()
-                    };
-                    let mut models = app_models.clone();
-                    let mut instances = app_instances.clone();
-                    let mut counts = serde_json::Map::new();
-                    let (mut faces, mut near_cells, mut mid_cells, mut drawn) = (0usize, 0usize, 0usize, 0usize);
-                    let mut quads = [0usize; 4];
-                    for (bi, b) in built.into_iter().enumerate() {
-                        let Some(b) = b? else { continue };
-                        faces += b.faces;
-                        near_cells += b.near_cells;
-                        mid_cells += b.mid_cells;
-                        let finest = b.model.finest;
-                        let first = if b.model.levels.len() == 1 { 3 } else { 0 };
-                        for (i, q) in b.quads.iter().enumerate() {
-                            quads[first + i] += q;
-                        }
-                        // The level the pass will pick here, by the same rule (estimate).
-                        let y = b.model.centre[1];
-                        let (px, _) = project(&view, pose.fov, size.1, [b.pos[0] + 4.0, y, b.pos[2] + 4.0], 0.0);
-                        let lvl = ideal_level(px, finest, lod.target_px).round().clamp(0.0, (b.model.levels.len() - 1) as f32) as usize;
-                        drawn += b.quads[lvl];
-                        instances.push(FineInstance {
-                            key: (1 << 61) | ((li as u64) << 40) | bi as u64,
-                            model: models.len(),
-                            place: FinePlace::Free { pos: b.pos, heading: std::f32::consts::FRAC_PI_2 },
-                        });
-                        models.push(b.model);
-                    }
+                    let env = Env { seconds: tb as f32, wind: 0.0, today: Some(&input.today) };
+                    let w = wind_at(arm.wind, 0.0);
+                    let d = draw_look(arm.look, li, &groups, &env, &w, &world, (&app_models, &app_instances), &view, pose.fov, size.1, lod.target_px)?;
+                    let mut counts = d.counts;
                     let built_s = t.elapsed().as_secs_f64();
-                    core.set_fine_models(gpu, models)?;
-                    core.set_fine_instances(instances, lod, None);
+                    core.set_fine_models(gpu, d.models)?;
+                    core.set_fine_instances(d.instances, lod, None);
                     core.forget_fine_levels();
                     // Ground cover casts no sun shadow (direction.md 700-710): the fine pass's
                     // casting is off while the candidates draw.
                     core.set_fine_shadows(false);
                     let rgba = settle(gpu, r, core, &view, look, size, STILL_FRAMES)?;
                     let dir = args.out.join("panels").join(name).join(input.row.name());
-                    write_png(&dir.join(format!("{}.png", look_.name())), size, &rgba)?;
+                    write_png(&dir.join(format!("{}.png", arm.name)), size, &rgba)?;
                     let stats = core.fine_stats();
-                    for (k, v) in [
-                        ("faces", faces), ("bricks", seen.len()), ("near_cells", near_cells), ("mid_cells", mid_cells),
-                        ("quads_eighth", quads[0]), ("quads_quarter", quads[1]), ("quads_half", quads[2]), ("quads_mid", quads[3]),
-                        ("quads_drawn_estimate", drawn),
-                    ] {
-                        counts.insert(k.into(), v.into());
-                    }
-                    counts.insert("today_stamped_cells".into(), input.today.values().map(Vec::len).sum::<usize>().into());
+                    let dropped = stats.map_or(0, |s| s.dropped);
+                    counts.insert("today_stamped_cells_world".into(), input.today.values().map(Vec::len).sum::<usize>().into());
+                    counts.insert("fine_instances_dropped".into(), dropped.into());
                     counts.insert("fine_stats".into(), format!("{stats:?}").into());
                     std::fs::write(
-                        args.out.join("counts").join(format!("{name}-{}-{}.json", input.row.name(), look_.name())),
-                        serde_json::to_vec_pretty(&serde_json::Value::Object(counts))?,
+                        args.out.join("counts").join(format!("{name}-{}-{}.json", input.row.name(), arm.name)),
+                        serde_json::to_vec_pretty(&serde_json::Value::Object(counts.clone()))?,
                     )?;
-                    eprintln!("cover_look_capture: {name} {} {}: {faces} faces, {drawn} quads drawn (est.), built in {built_s:.1} s, at {:.1} s",
-                        input.row.name(), look_.name(), t0.elapsed().as_secs_f64());
+                    eprintln!("cover_look_capture: {name} {} {}: {} faces, {} quads drawn (est.), {dropped} dropped, built in {built_s:.1} s, at {:.1} s",
+                        input.row.name(), arm.name, counts["faces"], counts["quads_drawn_estimate"], t0.elapsed().as_secs_f64());
                 }
             }
             core.set_fine_models(gpu, app_models)?;
