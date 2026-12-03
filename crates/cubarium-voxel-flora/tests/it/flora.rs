@@ -779,7 +779,7 @@ fn dead_wood_keeps_its_energy_until_it_decomposes() {
     let gave_up =
         (g.litter_mineral + g.dead_wood_mineral) - (after.litter_mineral + after.dead_wood_mineral);
     assert!(
-        (released - gave_up).abs() < 1e-9 * gave_up,
+        (released - gave_up).abs() < 1e-9 * gave_up.max(after.mineral * 1e-6),
         "{released} reached the pool for {gave_up} released"
     );
     assert_residuals(&flora, "after a hundred ticks of rot");

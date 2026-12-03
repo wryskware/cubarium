@@ -2164,8 +2164,9 @@ pub struct Reach {
     pub up: u32,
 }
 
-// LEAF-LIFE, Wrysk 2026-10-10: leaf-life days are 1/365 of the ten-hour year.
-const LEAF_LIFE_YEAR_S: f64 = 10.0 * 60.0 * 60.0;
+// ECO-C3 (P4: 12-min world day, 8-h bio-year = 40 world days, plant_night_factor = 0.11):
+// effective active seconds per biological year = 40 * 720 * (0.67 + 0.11 * 0.33) = 20_341.44 s.
+const LEAF_LIFE_YEAR_S: f64 = 40.0 * 720.0 * (0.67 + 0.11 * 0.33);
 
 fn leaf_senescence(leaf_life_days: f64) -> f64 {
     1.0 / (leaf_life_days * LEAF_LIFE_YEAR_S / 365.0)
@@ -2344,6 +2345,13 @@ impl SpeciesConfig {
             founder_cap: 64,
             light_half: 0.8,
             // ECO-C1 (1 org = 1 kg dry): bloomcrown: SLA 20, crown LAI 3 over π·0.3125² m² at α·W_max = 0.0456 kg dry.
+            // ECO-C3 (P4, 8-h bio-year, P_world = 3×): forb/shrub NPP 3.60 kg/m²/bio-yr at nominal soil (monod 2/3), basal resp 10% GPP.
+            n_tissue: 0.030,
+            assimilation: 2.5104e-3,
+            maintenance: 3.1752e-4,
+            senescence: leaf_senescence(90.0),
+            foliage_rate: 6.2761e-3,
+            wood_rate: 1.5690e-3,
             specific_leaf_area_m2_per_kg: 20.0,
             foliage_kg_per_unit: 1.0,
             wood_max: 0.0228,
@@ -2429,9 +2437,9 @@ impl SpeciesConfig {
             // first 0.02, the lanternberry flower's 0.005 (50 s of the rate), so the
             // bloomcrown is a rival to the fruiting flowers, not a free buffet
             // (`design/7_Research/eco-waste-2026-10-22/report.md` §1 P2).
-            nectar_per_s: 3.8e-6,
-            nectar_cap: 1.9e-4,
-            nectar_mineral_fraction: 0.01,
+            nectar_per_s: 1.0494e-5,
+            nectar_cap: 3.1481e-3,
+            nectar_mineral_fraction: 0.015,
             // BLOOMCROWN-FRUIT (Wrysk 2026-10-22, "yeah 1 is most like what i imagined": the
             // swelling heart, one big fruit per plant at pineapple scale; the values are the
             // pitch's §3, `design/7_Research/bloomcrown-fruit-2026-10-22/pitch.md`, on the
@@ -2457,11 +2465,11 @@ impl SpeciesConfig {
             flower_s: 5_400.0,
             pollination_visits: 3.0,
             pollination_floor: 0.2,
-            fruit_cap: 0.152,
-            fruit_per_s: 1.064e-5,
+            fruit_cap: 0.2025,
+            fruit_per_s: 1.1193e-5,
             fruit_drop_s: 27_000.0,
             fruit_cost: 2.0,
-            fruit_mineral_fraction: 0.01,
+            fruit_mineral_fraction: 0.025,
             fruit_handling: 1.0,
             fruit_sight_m: 0.0,
             fruit_fall_seed_share: 0.1,
@@ -2483,6 +2491,13 @@ impl SpeciesConfig {
             founder_cap: 40,
             light_half: 0.15,
             // ECO-C1 (1 org = 1 kg dry): umbrellafrond: SLA 20, crown LAI 3 over π·0.75² m² at α·W_max = 0.264 kg dry.
+            // ECO-C3 (P4, 8-h bio-year, P_world = 3×): wet fern NPP 3.00 kg/m²/bio-yr at nominal soil (monod 2/3), basal resp 10% GPP.
+            n_tissue: 0.028,
+            assimilation: 2.0814e-3,
+            maintenance: 2.6326e-4,
+            senescence: leaf_senescence(90.0),
+            foliage_rate: 5.2035e-3,
+            wood_rate: 1.3009e-3,
             specific_leaf_area_m2_per_kg: 20.0,
             foliage_kg_per_unit: 1.0,
             wood_max: 0.132,
@@ -2724,14 +2739,10 @@ impl SpeciesConfig {
             wood_max: 0.00252,
             alive_min: 5.04e-5,
             donor_min: 2.52e-4,
-            // Upkeep (2026-10-05, Wrysk: "why is grass upkeep so much higher?"): twice
-            // velvetpad's 0.0001, the base. The earlier 0.002 (ten times the base) belonged
-            // to the short-lived pioneer turf above, which was meant to die as soon as its
-            // light or water went; a perennial grass that cures and regrows from its roots
-            // can't burn its reserve in 250 s. On `patch` (8 seeds, 4 h from m120) the old
-            // upkeep shrank mature turf 500 → 392 and turf on drained ground 616 → 405;
-            // at twice velvetpad's, both held (553, 612). The presets carry the same 2×.
-            maintenance: 0.0002,
+            // ECO-C3 (P4, 8-h bio-year, P_world = 3×): grassland NPP 4.50 kg/m²/bio-yr at nominal soil (monod 2/3),
+            // basal resp 10% GPP; 4-min night drain 3.8% (unscaled 34.8%) at base reserve_cap 0.5.
+            n_tissue: 0.030,
+            maintenance: 7.3156e-4,
             // Production (2026-10-04, Wrysk: "grass should have more foliage than moss"):
             // a mature stand carries `(1 − graze_refuge) · alpha · wood_max` above its
             // floor, 0.6 · 3.15 · 0.3 = 0.57 against velvetpad's 0.7 · 1.0 · 0.2 = 0.14 on
@@ -2741,12 +2752,12 @@ impl SpeciesConfig {
             // edible + litter at 1.07× the original plants; 5.4 and 6.3 gave the same stand,
             // 6.3 the more food. Was 1.8 (presets 3.6), 1.5 (3.0), before that 6.2 (4.0).
             alpha: 3.15,
-            // LEAF-LIFE, Wrysk 2026-10-10: grass leaves live 30 year-days.
+            // LEAF-LIFE, Wrysk 2026-10-10: grass leaves live 30 bio-year-days.
             senescence: leaf_senescence(30.0),
-            foliage_rate: 0.06,
-            wood_rate: 0.01,
+            foliage_rate: 1.4460e-2,
+            wood_rate: 3.6150e-3,
             propagule_rate: 1.68e-5,
-            assimilation: 0.008,
+            assimilation: 3.6724e-3,
             crown_height_m: [0.125, 0.1875],
             crown_radius_m: [0.125, 0.25],
             // Grazing refuge: a grass's basal buds and crowns (`graze_refuge`'s doc).
@@ -2834,11 +2845,14 @@ impl SpeciesConfig {
             wood_max: 0.0104,
             alive_min: 0.00104,
             donor_min: 0.0052,
-            maintenance: 0.00005,
-            // LEAF-LIFE, Wrysk 2026-10-10: evergreen cushion leaves live a year.
+            // ECO-C3 (P4, 8-h bio-year, P_world = 3×): rock cushion NPP 1.05 kg/m²/bio-yr at nominal soil (monod 2/3), basal resp 8% GPP.
+            n_tissue: 0.025,
+            assimilation: 3.1991e-4,
+            maintenance: 3.2370e-5,
+            // LEAF-LIFE, Wrysk 2026-10-10: evergreen cushion leaves live a bio-year.
             senescence: leaf_senescence(365.0),
-            foliage_rate: 0.0005,
-            wood_rate: 0.0002,
+            foliage_rate: 8.1754e-4,
+            wood_rate: 2.0438e-4,
             propagule_rate: 5.2e-6,
             crown_height_m: [0.125, 0.1875],
             crown_radius_m: [0.125, 0.15625],
@@ -2941,10 +2955,14 @@ impl SpeciesConfig {
             alive_min: 6.3e-4,
             donor_min: 0.0042,
             alpha: 1.0,
-            // LEAF-LIFE, Wrysk 2026-10-10: evergreen cushion leaves live a year.
+            // ECO-C3 (P4, 8-h bio-year, P_world = 3×): moss pad NPP 1.50 kg/m²/bio-yr at nominal soil (monod 2/3), basal resp 8% GPP.
+            n_tissue: 0.028,
+            assimilation: 1.1316e-3,
+            maintenance: 5.7252e-5,
+            // LEAF-LIFE, Wrysk 2026-10-10: evergreen cushion leaves live a bio-year.
             senescence: leaf_senescence(365.0),
-            foliage_rate: 0.004,
-            wood_rate: 0.002,
+            foliage_rate: 1.4460e-3,
+            wood_rate: 3.6150e-4,
             propagule_rate: 2.1e-5,
             crown_height_m: [0.125, 0.125],
             crown_radius_m: [0.1875, 0.375],
@@ -3080,9 +3098,8 @@ impl SpeciesConfig {
             dark_establish_min: 0.5,
             dark_spore_bias: 4.0,
             dark_founder_share: 0.5,
-            // INSECT-N (Wrysk 2026-10-12: "yah makes sense"): mushroom flesh carries 4-6 %
-            // nitrogen of its dry mass against leaves' 2-3 %, so twice the leaves' 0.02.
-            n_tissue: 0.04,
+            // INSECT-N & ECO-C3: mushroom flesh carries 4.5 % nitrogen of its dry mass.
+            n_tissue: 0.045,
             trophic: Trophic::Saprotroph,
             // ECO-C1 (1 org = 1 kg dry): glowcap: SLA 20, cap mass directly in kg dry.
             specific_leaf_area_m2_per_kg: 20.0,
@@ -3177,8 +3194,10 @@ impl SpeciesConfig {
             // regrowth alone, 164 with the old rates, 145 and still filling at minute 240
             // with both slowed, grazed by capgnawers from minute 180.
             // GLOWCAP-3 replaces both (above): a flush in a night, caps a game day old.
-            foliage_rate: 0.00025,
-            senescence: 0.00014,
+            // ECO-C3 (P4, 8-h bio-year): caps flush in ~1 world day (720 s) and last 30 bio-days.
+            maintenance: 6.6774e-5,
+            foliage_rate: 8.3467e-4,
+            senescence: leaf_senescence(30.0),
             wood_rate: 0.002,
             propagule_rate: 7.8e-6,
             // The fruiting body is the spore source (the capgnawer package, 2026-10-05):
@@ -3287,14 +3306,15 @@ impl SpeciesConfig {
             // - `fruit_sight_m` 2.0: a nut among a crown's leaves is found by close search
             //   (small primates find nuts and insects by close visual search in the canopy;
             //   Wrysk: "about 2m spotting larvae").
-            fruit_per_s: 4.2e-6,
-            fruit_cap: 0.0084,
+            fruit_per_s: 1.0030e-4,
+            fruit_cap: 0.9677,
             fruit_drop_s: 14_400.0,
             fruit_rest_s: 7_200.0,
             flower_s: 0.0,
             fruit_cost: 2.0,
             pollination_floor: 1.0,
-            fruit_mineral_fraction: 0.025,
+            // NUTS & ECO-C3: protein-rich nuts (4.0% N) above fruit pulp (2.5% N) for frugivore nutrition.
+            fruit_mineral_fraction: 0.040,
             fruit_handling: 1.0,
             fruit_seeds_in_gut: false,
             fruit_sight_m: 2.0,
@@ -3309,11 +3329,14 @@ impl SpeciesConfig {
             alive_min: 0.0084,
             donor_min: 1.05,
             reserve_cap: 1.5,
-            maintenance: 0.0001,
+            // ECO-C3 (P4, 8-h bio-year, P_world = 3×): broadleaf canopy NPP 4.80 kg/m²/bio-yr at nominal soil (monod 2/3), basal resp 8% GPP.
+            n_tissue: 0.030,
+            assimilation: 1.2460e-3,
+            maintenance: 1.2607e-4,
             // LEAF-LIFE, Wrysk 2026-10-10: broadleaf tree leaves live a season.
             senescence: leaf_senescence(90.0),
-            foliage_rate: 0.001,
-            wood_rate: 0.0003,
+            foliage_rate: 3.1841e-3,
+            wood_rate: 7.9603e-4,
             propagule_rate: 3.36e-4,
             // REACH-HEIGHTS: saplings grow through the browse zone; mature shelves
             // stand above even the loftstrider's mouth.
@@ -3429,8 +3452,8 @@ impl SpeciesConfig {
             // The mineral share 0.01 is nectar's: small, not zero. The shrub's own seed
             // parcel (`propagule_rate`, dropped beneath it) stays; fruit is a second,
             // carried crop.
-            fruit_per_s: 6.9e-6,
-            fruit_cap: 0.00138,
+            fruit_per_s: 4.1135e-5,
+            fruit_cap: 0.04961,
             fruit_drop_s: 1800.0,
             // Plants-flowering-vines 2026-10-03: after an uneaten crop falls, a rest of 15
             // minutes on average (exponential), so a grove's bushes fruit out of step.
@@ -3443,13 +3466,20 @@ impl SpeciesConfig {
             // visits; with none a tenth of it sets. A unit of fruit costs 2.5 of reserve
             // (Wrysk: "about 2–3"), so a full crop (0.02) is 0.05, a tenth of the reserve cap.
             flower_s: 900.0,
-            nectar_per_s: 6.9e-6,
-            nectar_cap: 3.45e-4,
-            nectar_mineral_fraction: 0.01,
+            nectar_per_s: 5.6093e-6,
+            nectar_cap: 1.6828e-3,
+            nectar_mineral_fraction: 0.015,
             fruit_cost: 2.5,
             pollination_floor: 0.1,
             pollination_visits: 3.0,
-            fruit_mineral_fraction: 0.01,
+            fruit_mineral_fraction: 0.025,
+            // ECO-C3 (P4, 8-h bio-year, P_world = 3×): fruiting shrub NPP 3.60 kg/m²/bio-yr at nominal soil (monod 2/3), basal resp 10% GPP.
+            n_tissue: 0.030,
+            assimilation: 1.6259e-3,
+            maintenance: 2.0564e-4,
+            senescence: leaf_senescence(90.0),
+            foliage_rate: 4.0647e-3,
+            wood_rate: 1.0162e-3,
             wood_max: 0.069,
             alive_min: 0.00138,
             donor_min: 0.0276,
@@ -3517,7 +3547,13 @@ impl SpeciesConfig {
             relax_rate_per_s: 0.05,
             drown_depth_m: 0.5,
             water_depth_min_m: 0.1,
-            maintenance: 0.0004,
+            // ECO-C3 (P4, 8-h bio-year, P_world = 3×): emergent reed NPP 6.00 kg/m²/bio-yr at nominal soil (monod 2/3), basal resp 15% GPP (aerenchyma).
+            n_tissue: 0.028,
+            assimilation: 1.5589e-3,
+            maintenance: 2.9575e-4,
+            senescence: leaf_senescence(90.0),
+            foliage_rate: 3.6807e-3,
+            wood_rate: 9.2017e-4,
             // Seeds: carried by **water** to a standing-water margin within a
             // wide `hop` 6, downhill first, and **rhizomes** for 0.7 of the packages — a
             // reed bed is mostly one clone. 10 h: a wetland seed waits for the water level
@@ -4010,12 +4046,14 @@ impl Default for FloraConfig {
             light_extinction_k: 0.6,
             transpiration_vpd_ref: 0.3,
             transpiration_vpd_floor: 0.05,
-            decomposition: 0.001,
+            // ECO-C3 (P4, 8-h bio-year = 28_800 s): litter 30 bio-d (0.66 h),
+            // carrion 7 bio-d (0.15 h), dead wood 365 bio-d (8.00 h).
+            decomposition: 4.2245e-4,
             litter_fragment_boost: 0.25,
             litter_fragment_radius_m: 0.5,
             litter_fragment_duration_s: 600.0,
-            wood_decomposition: 0.0001,
-            carrion_decomposition: 0.00028,
+            wood_decomposition: 3.4722e-5,
+            carrion_decomposition: 1.8105e-3,
             litter_energy_cap: 2.0,
             initial_mineral: 1.0,
             provision: Provision::Lazy,
@@ -4058,12 +4096,10 @@ impl Default for FloraConfig {
             // 1993), so a blend of about 2 /m, against Earth-like red at 0.8.
             film_extinction_per_m: 2.0,
             film_light_half: default_film_light_half(),
-            // Plausible, untuned (brief R2a): a fresh film at 5 % of capacity fills to 90 % in
-            // about an hour of full light (net 1.4e-3 /s), a dried film is 95 % gone in
-            // about ten minutes (ln 20 / 0.005 s), dark upkeep halves it in about two
-            // hours, and spread is a fraction of growth.
-            film_growth_per_s: 0.0015,
-            film_capacity_per_m2: 0.08,
+            // ECO-C3 (P4, 8-h bio-year, P_world = 3×): periphyton capacity 0.08 * 3^0.35 = 0.1175 kg/m²,
+            // growth 3.1753e-3 /s, upkeep scaled in proportion (15:1 ratio preserves 2.2 m light floor).
+            film_growth_per_s: 3.1753e-3,
+            film_capacity_per_m2: 0.1175,
             film_graze_refuge: default_film_graze_refuge(),
             film_land_moisture_min: default_film_land_moisture_min(),
             film_land_growth_per_s: default_film_land_growth_per_s(),
@@ -4071,7 +4107,7 @@ impl Default for FloraConfig {
             film_land_capacity_wet_per_m2: default_film_land_capacity_wet_per_m2(),
             film_shore_band_m: default_film_shore_band_m(),
             film_shore_moisture_min: default_film_shore_moisture_min(),
-            film_maintenance_per_s: 0.0001,
+            film_maintenance_per_s: 2.1169e-4,
             film_spread_per_s: 0.0002,
             film_dry_death_per_s: 0.005,
             // Plausible, untuned (film-dry, 2026-10-02): on the desktop terrarium's
@@ -4086,10 +4122,9 @@ impl Default for FloraConfig {
             film_gone_fraction: 0.02,
             // Half the capacity: a live world founds an established pond, not a fresh
             // film (roster R2b repair). Read only when `seed_film_at_founding` is on.
-            film_seed_per_m2: 0.04,
-            // INSECT-N (Wrysk 2026-10-12): an algal film carries 4-8 % nitrogen of its dry
-            // mass against leaves' 2-3 %, so twice the leaves' 0.02.
-            film_n_tissue: 0.04,
+            film_seed_per_m2: 0.05875,
+            // INSECT-N & ECO-C3: an algal film carries 4.5 % nitrogen of its dry mass.
+            film_n_tissue: 0.045,
             film_energy_density: SpeciesConfig::springturf().energy_density,
             seed_film_at_founding: false,
             groundcover_field: false,
@@ -8052,10 +8087,10 @@ fn default_film_light_half() -> f64 {
 pub const FILM_LAND_MOISTURE_MIN: f64 = 0.9;
 /// The shipped [`FloraConfig::film_land_growth_per_s`]: a third of the underwater rate (a
 /// film on soil dries at its surface between wettings). Plausible, untuned.
-pub const FILM_LAND_GROWTH_PER_S: f64 = 0.0005;
+pub const FILM_LAND_GROWTH_PER_S: f64 = 1.0584e-3;
 /// The shipped [`FloraConfig::film_land_capacity_per_m2`]: half the underwater capacity (kg dry / m²).
 /// Plausible, untuned.
-pub const FILM_LAND_CAPACITY_PER_M2: f64 = 0.04;
+pub const FILM_LAND_CAPACITY_PER_M2: f64 = 0.05875;
 
 fn default_film_land_moisture_min() -> f64 {
     FILM_LAND_MOISTURE_MIN
@@ -8070,9 +8105,9 @@ fn default_film_land_capacity_per_m2() -> f64 {
 }
 
 /// The shipped [`FloraConfig::film_land_capacity_wet_per_m2`] (SNAIL-LAND): the underwater
-/// capacity (`film_capacity_per_m2`, 0.08 kg dry / m²): saturated soil is as good a film bed as a
+/// capacity (`film_capacity_per_m2`, 0.1175 kg dry / m²): saturated soil is as good a film bed as a
 /// pond's floor. Plausible, untuned.
-pub const FILM_LAND_CAPACITY_WET_PER_M2: f64 = 0.08;
+pub const FILM_LAND_CAPACITY_WET_PER_M2: f64 = 0.1175;
 /// The shipped [`FloraConfig::film_shore_band_m`] (SNAIL-LAND): half a metre of bank, the
 /// capillary fringe and splash zone over a pond's edge. Plausible, untuned.
 pub const FILM_SHORE_BAND_M: f64 = 0.5;

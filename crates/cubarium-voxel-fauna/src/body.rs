@@ -101,12 +101,13 @@ const WALL_CLIMB_COST_FACTOR: f64 = 2.0;
 /// [`FounderPhysiology::drown_after_s`], both lineages.
 const DROWN_AFTER_S: f64 = 60.0;
 /// [`FounderPhysiology::sleep_upkeep`] of the endotherm-like lineages (the frondgrazer,
-/// loftstrider, bellwing, seedporter and chorister): 0.5, provisional
-/// (`design/ecology-timescales-2026-10-02.md` 1a).
-const SLEEP_UPKEEP: f64 = 0.5;
+/// loftstrider, seedporter, Veilhound, and colonist): `0.5 * K_day / K_metab = 1/3`
+/// (ECO-C3, Stage B `P4`: 180x metabolic clock on the 12-min / 120x world day).
+const SLEEP_UPKEEP: f64 = 1.0 / 3.0;
 /// [`FounderPhysiology::sleep_upkeep`] of the ectotherm-like lineages (the shredder,
-/// ripple-snail, capgnawer and lanternjaw): 0.3, provisional (1a).
-const SLEEP_UPKEEP_ECTOTHERM: f64 = 0.3;
+/// ripple-snail, capgnawer, lanternjaw, and moth bellwing): `0.3 * K_day / K_metab = 0.20`
+/// (ECO-C3, Stage B `P4`).
+const SLEEP_UPKEEP_ECTOTHERM: f64 = 0.20;
 /// [`FounderPhysiology::wake_hunger`], every lineage: a sleeper wakes for hunger once its
 /// reserve is under a tenth of its cap (1a, Wrysk 2026-10-02; 0.5 before).
 const WAKE_HUNGER: f64 = 0.9;
@@ -120,64 +121,41 @@ const APPETITE_FLOOR: f64 = 0.15;
 const FULL_TOLERANCE: f64 = 0.98;
 /// [`Gut::refill_gap`], every lineage (repair 3 item 3).
 const REFILL_GAP: f64 = 0.1;
-/// The ecological day the daily needs and lifespans below are written in, seconds
-/// ([`crate::LifeConfig::ecological_day_s`]'s default): a unit for stating defaults.
-const DAY_S: f64 = 7200.0;
-/// The reference dry-season year (five ecological days), seconds: a unit for
-/// stating config defaults, rather than a separate runtime calendar.
-///
-/// **Seedporter calendar and twins** (SP-TWINS, Wrysk 2026-10-11):
-/// "sure calendar. have them do twins. veilhounds already have litters, so it makes sense."
-/// Common marmosets (Callithrix jacchus) carry for about 145 days, usually bear twins,
-/// and have about two litters a year. Gestation is rounded to 0.4 of the reference
-/// year; a 0.04-year postpartum refractory plus the surplus hold gives about two
-/// litters a year at most. These numbers are adjustable; ecology training will
-/// settle them. The serde reproduction knobs carry the timings and young count.
-const YEAR_S: f64 = 5.0 * DAY_S;
+/// The ecological day the daily needs below are written in, seconds
+/// ([`crate::LifeConfig::ecological_day_s`]'s default: 12 min = 720 s, `K_day = 120x`).
+const DAY_S: f64 = 720.0;
+/// The biological year (ECO-C2/C3, Wrysk 2026-12-02: 8 h = 40 twelve-minute world days,
+/// `K_year = 1,095x` nature): unit for lifespans, gestation, weaning, and breeding intervals.
+const YEAR_S: f64 = 40.0 * DAY_S;
+/// Stage B `P4` metabolic speed ratio over the 12-min world day (`K_metab / K_day = 180 / 120`).
+const K_METAB_OVER_DAY: f64 = 1.5;
+const EFF_FRAC_ENDO: f64 = 0.67 + 0.33 * SLEEP_UPKEEP;
+const EFF_FRAC_ECTO: f64 = 0.67 + 0.33 * SLEEP_UPKEEP_ECTOTHERM;
 
-/// **Daily need `f`**: the share of its adult body a lineage burns per world day awake
-/// and at rest (`design/metabolism-meals-2026-10-02.md` §1; `maintenance_per_s = f /
-/// 7,200 s`). Plausible art/game defaults, not calibrated biology (Astra M1).
-const DAILY_BELLWING: f64 = 0.15;
-const DAILY_SEEDPORTER: f64 = 0.08;
-const DAILY_FRONDGRAZER: f64 = 0.06;
-const DAILY_LOFTSTRIDER: f64 = 0.04;
-const DAILY_CHORISTER: f64 = 0.08;
-// The detritus web D2 (Wrysk 2026-10-05: "a little more active"): an active small
-// predator needs more than the P1 ambusher's 0.04, between the shredder band and the
-// grazer (the proposal's 0.06-0.08).
-const DAILY_LANTERNJAW: f64 = 0.07;
-const DAILY_SHREDDER: f64 = 0.03;
-const DAILY_CAPGNAWER: f64 = 0.03;
-const DAILY_RIPPLE_SNAIL: f64 = 0.02;
-/// COLONIST-BODY: the frondgrazer's 0.06, the colonist's size class (a 13 kg body against the
-/// grazer's 20 kg), raised by Kleiber's specific rule `(13 / 20)^(-1/4)` = 1.11: 0.067.
-const DAILY_COLONIST: f64 = 0.067;
+/// **Daily awake need `f`** (ECO-C3, Stage B `P4`, `180x` metabolic clock on `120x` day):
+/// `bmr_per_earth_day * (K_metab / K_day) / eff_frac`, so `maintenance_per_s = f / 720 s`.
+const DAILY_BELLWING: f64 = 0.045 * K_METAB_OVER_DAY / EFF_FRAC_ECTO;
+const DAILY_SEEDPORTER: f64 = 0.045 * K_METAB_OVER_DAY / EFF_FRAC_ENDO;
+const DAILY_FRONDGRAZER: f64 = 0.027 * K_METAB_OVER_DAY / EFF_FRAC_ENDO;
+const DAILY_LOFTSTRIDER: f64 = 0.017 * K_METAB_OVER_DAY / EFF_FRAC_ENDO;
+const DAILY_CHORISTER: f64 = 0.025 * K_METAB_OVER_DAY / EFF_FRAC_ENDO;
+const DAILY_LANTERNJAW: f64 = 0.006 * K_METAB_OVER_DAY / EFF_FRAC_ECTO;
+const DAILY_SHREDDER: f64 = 0.009 * K_METAB_OVER_DAY / EFF_FRAC_ECTO;
+const DAILY_CAPGNAWER: f64 = 0.008 * K_METAB_OVER_DAY / EFF_FRAC_ECTO;
+const DAILY_RIPPLE_SNAIL: f64 = 0.012 * K_METAB_OVER_DAY / EFF_FRAC_ECTO;
+const DAILY_COLONIST: f64 = 0.028 * K_METAB_OVER_DAY / EFF_FRAC_ENDO;
 
-/// **Median lifespans** (repair 2 item 5, with Wrysk's 2026-10-03 change), world days:
-/// maturation at most a quarter of the median life.
-///
-/// GROWTH-STUDY (2026-10-15): young growth is net income, and the gut caps income at about
-/// 7x upkeep, so even a young that eats flat out needs 5.5-11 h to grow up. At the old
-/// lives (small 6 days, grazer and seedporter 8, loftstrider 16) the juvenile period ran
-/// 40-200 % of the median life, and the small three aged out before their young matured.
-/// Lengthened (Wrysk 2026-10-15: "yeah lengthen i guess. 2 days irl is probably about the
-/// right lifespan to cap at"): the shredder, ripple-snail and capgnawer 12 days; the
-/// frondgrazer 12; the seedporter 16; the predators 12 as before; the loftstrider 24
-/// (48 h, his cap). The bellwing keeps 6: BW-CYCLE's budget (8-h PROTEIN A/B, m240-480) has
-/// its adults dying of predators (0.145/h) and hunger (0.056/h) at a 4-h median, old age
-/// taking 8 % of them, so the adult life is not a lever; its numbers are held in the larva
-/// field ([`crate::larva::Larva::BELLWING`]).
-const LIFE_SMALL_DAYS: f64 = 12.0;
-const LIFE_BELLWING_DAYS: f64 = 6.0;
-const LIFE_GRAZER_DAYS: f64 = 12.0;
-const LIFE_SEEDPORTER_DAYS: f64 = 16.0;
-const LIFE_PREDATOR_DAYS: f64 = 12.0;
-const LIFE_LOFTSTRIDER_DAYS: f64 = 24.0;
-/// COLONIST-BODY: a colonist lives to Wrysk's cap (2 real days, 48 h: "2 days irl is probably
-/// about the right lifespan to cap at"), as the loftstrider: it does not breed by the animal
-/// rule (its colony's people are the colony layer's), so its life is the colony's horizon.
-const LIFE_COLONIST_DAYS: f64 = 24.0;
+/// **Median lifespans** (ECO-C3, Stage B `P4` on the 8-hour biological year = 40 world days):
+/// bellwing 0.25 yr (2 h), small detritivores/grazers 1.5 yr (12 h), lanternjaw 2.0 yr (16 h),
+/// frondgrazer/seedporter/Veilhound 3.0 yr (24 h), colonist 5.0 yr (40 h), loftstrider 6.0 yr (48 h).
+const LIFE_SMALL_DAYS: f64 = 1.5 * 40.0;
+const LIFE_BELLWING_DAYS: f64 = 0.25 * 40.0;
+const LIFE_GRAZER_DAYS: f64 = 3.0 * 40.0;
+const LIFE_SEEDPORTER_DAYS: f64 = 3.0 * 40.0;
+const LIFE_LANTERNJAW_DAYS: f64 = 2.0 * 40.0;
+const LIFE_CHORISTER_DAYS: f64 = 3.0 * 40.0;
+const LIFE_LOFTSTRIDER_DAYS: f64 = 6.0 * 40.0;
+const LIFE_COLONIST_DAYS: f64 = 5.0 * 40.0;
 
 /// **The small invertebrates' young: their growth buffer** (YOUNG-GROWTH-2; Wrysk 2026-10-27,
 /// "48h snails seems too long. id prefer they grow faster if possible", lifespans kept).
@@ -212,10 +190,6 @@ const LITTER_YIELD: f64 = 0.5;
 /// overhead (~0.7 of it): about 0.6. The shipped presets carried 0.469 (searched).
 pub const LANTERNJAW_YIELD: f64 = 0.6;
 
-/// LJ-GROW: the lanternjaw's growth ceiling before mass scaling, org-units/s (×30 shipped:
-/// 3.0e-4, 1.08 ou/h at a full reserve). See its row in the lanternjaw's physiology.
-pub const LANTERNJAW_GROWTH_MAX_PER_S: f64 = 1.0e-5;
-
 /// LJ-GROW (d), Wrysk 2026-10-10 ("im not opposed to adjusting the breeding rate"): the
 /// lanternjaw's brood share, the fraction of a grown body's net income saved for its next
 /// clutch (the shared rule's 0.5 elsewhere).
@@ -246,30 +220,26 @@ pub const LANTERNJAW_BROOD_SHARE: f64 = 0.75;
 ///   the vaulttree's nut (CP ~16 %) about 0.7, and both are this class.
 /// - **Larva 0.8**: insect protein is about 0.76-0.98 digestible, chitin binding some
 ///   (Rumpold & Schlüter 2013, Mol Nutr Food Res 57:802).
-pub const PROTEIN_DIGESTIBILITY: [f64; crate::Food::COUNT] = [0.5, 0.7, 0.9, 0.65, 0.75, 0.8, 0.5, 0.8];
+pub const PROTEIN_DIGESTIBILITY: [f64; crate::Food::COUNT] = [0.75, 0.75, 0.90, 0.70, 0.75, 0.85, 0.80, 0.90];
 
 fn default_protein_digestibility() -> [f64; crate::Food::COUNT] {
     PROTEIN_DIGESTIBILITY
 }
 
-/// What a grazer builds out of a unit of foliage — and, by the decision, what a
-/// shredder builds out of a unit of glowcap cap tissue.
-const FOLIAGE_YIELD: f64 = 0.5;
-/// Nectar sugar absorption: real hummingbirds absorb about 0.97 of sucrose.
-/// Mineral limits building tissue; the unfunded absorbed share fuels running costs.
-/// The serde-visible `yield_by_food.nectar` can be tuned; search clamps yields to 0.99.
-const NECTAR_YIELD: f64 = 0.95;
+/// What a grazer builds out of a unit of foliage (ECO-C3, Stage B P4).
+const FOLIAGE_YIELD: f64 = 0.45;
+/// What a detritivore/fungivore/film-grazer builds out of cap tissue or film.
+const CAP_FILM_YIELD: f64 = 0.50;
+/// Nectar sugar absorption (ECO-C3, Stage B P4).
+const NECTAR_YIELD: f64 = 0.90;
 
-/// The yield of **fruit** (F3, the seedporter): soft, energy-rich flesh digests better
-/// than leaf, so a little over the foliage yield; kept under 2/3 so cubarium-search's ×1.5
-/// yield gene stays a fraction. A placeholder.
-const FRUIT_YIELD: f64 = 0.6;
-/// **Larvae's assimilation yield** for a larva eater (LARVA §4): insect flesh, the
-/// meat-eater carrion yield. 0.8 (web-solve-c, Wrysk 2026-11-03; was 0.5).
-const LARVA_YIELD: f64 = 0.8;
-/// Carrion yield of the meat eaters other than the Veilhound (littershredder, lanternjaw,
-/// seedporter). MEAT-VH: 0.8 (web-solve-c, Wrysk 2026-11-03).
-const MEAT_YIELD: f64 = 0.8;
+/// The yield of **fruit** (ECO-C3, Stage B P4: 0.65, kept under 2/3 so cubarium-search's
+/// ×1.5 yield gene stays a fraction).
+const FRUIT_YIELD: f64 = 0.65;
+/// **Larvae's assimilation yield** for a larva eater (ECO-C3, Stage B P4).
+const LARVA_YIELD: f64 = 0.75;
+/// Carrion yield of the meat eaters other than the Veilhound (ECO-C3, Stage B P4).
+const MEAT_YIELD: f64 = 0.75;
 
 /// **The colony's life cap** (COLONY C1, colony plan §12.4; the coordinator's call
 /// 2026-10-18, after Wrysk's 2026-10-15 "2 days irl is probably about the right lifespan to
@@ -1270,10 +1240,10 @@ impl Pack {
         drag_max_body_ratio: 1.5,
         drag_speed_fraction: 0.3,
         litter_size_max: 4,
-        litter_interval_s: 3.0 * 7200.0,
+        litter_interval_s: 0.10 * YEAR_S,
         independence_age_s: CHORISTER_INDEPENDENCE_S,
         provision_reserve_fraction: 0.6,
-        provision_rate_per_s: 8.8e-5,
+        provision_rate_per_s: 1.5 * DAILY_CHORISTER / DAY_S,
         provision_efficiency: 0.7,
         territory_radius_m: 10.0,
         flank_offset_m: 1.5,
@@ -1373,9 +1343,9 @@ impl Pack {
 ///   six months and lion cubs depend on the pride for well over a year. A pup the pack cannot
 ///   feed starves; wild wolves and lions lose a third to two thirds of their young in a lean
 ///   year, the provisioning's real cost.
-pub const CHORISTER_INDEPENDENCE_S: f64 = 3.0 * 7200.0;
-/// The Veilhound's gestation, seconds (0.167 of the 5-day year; see [`CHORISTER_INDEPENDENCE_S`]).
-pub const CHORISTER_GESTATION_S: f64 = 6000.0;
+pub const CHORISTER_INDEPENDENCE_S: f64 = 0.50 * YEAR_S;
+/// The Veilhound's gestation, seconds (0.18 of the 8-h biological year; ECO-C3 Stage B P4).
+pub const CHORISTER_GESTATION_S: f64 = 0.18 * YEAR_S;
 /// The Veilhound's pregnancy upkeep factor (see [`CHORISTER_INDEPENDENCE_S`]).
 pub const CHORISTER_PREGNANCY_UPKEEP: f64 = 1.5;
 /// **The Veilhound's regurgitation floor** (PUP): an adult under half its reserve cap eats its
@@ -2410,7 +2380,7 @@ impl FounderPhysiology {
         let mut p = FounderPhysiology::placeholder(founder);
         p.scale_mass(crate::COMMON_MASS_SCALE);
         p.scale_mass(crate::gut_mass_factor(founder));
-        gut_mass_gut(founder, &mut p.gut);
+        gut_mass_gut(founder, &mut p);
         p
     }
 
@@ -2448,33 +2418,31 @@ impl FounderPhysiology {
                     maintenance_per_s: DAILY_SHREDDER / DAY_S,
                     // ECO-C1 (1 org = 1 kg dry): 0.2 g dry half-saturation for litter/caps/film.
                     bite_half_stock: 0.0002,
-                    // INSECT-N (Wrysk 2026-10-12: "larvae (prob lanternjaw too?) needa be
-                    // more protein"): insect flesh carries about as much nitrogen as
-                    // vertebrate flesh (8-12 % of dry mass against 10-12 %), so the
-                    // vertebrates' 0.05. On litter (0.02, yield 0.5) a bite builds 0.4 of
-                    // its organic, not 0.5: growth a fifth slower. The capgnawer and ripple
-                    // snail take it with this table ("yes for all"); the bellwing keeps 0.02
-                    // until its larva builds its body from leaves.
-                    n_tissue: 0.05,
+                    // ECO-C3 (Stage B P4): 3.5% tissue N across body lineages.
+                    n_tissue: 0.035,
                     body_max: 0.0125,
-                    // From body_min to birth_body (0.009375) in ≥ 2,757 s, so that with the
-                    // 900 s hold a hatchling's first clutch is ≥ 3,657 s after it hatched.
-                    growth_max_per_s: 3.4e-6,
-                    growth_reserve_floor: crate::default_growth_reserve_floor(),
-                    body_min: 0.003125,
-                    birth_body: 0.0125,
-                    birth_cost: 0.00625,
-                    reserve_cap: 0.5,
-                    fuel_cap: crate::default_fuel_cap(),
+                    growth_max_per_s: (0.0125 - 0.07 * 0.0125) / (0.22 * LIFE_SMALL_DAYS * DAY_S),
+                    growth_reserve_floor: SMALL_YOUNG_GROWTH_RESERVE_FLOOR,
+                    body_min: 0.07 * 0.0125,
+                    birth_body: 0.40 * 0.0125,
+                    birth_cost: 1.8 * 0.07 * 0.0125,
+                    reserve_cap: 0.30,
+                    fuel_cap: 0.15,
                     n_pool_half_life_s: crate::default_n_pool_half_life_s(),
                     n_pool_cap: crate::default_n_pool_cap(),
-                    // Unused by the founder path: feeding is local and there is no
-                    // target search. Recorded at the frondgrazer's placeholders so a
-                    // founder body is a complete animal under the same validators.
                     drown_depth_m: 0.2,
                     energy_density: 2.0,
-                    // The littershredder lays a clutch on the litter it lives in.
-                    reproduction: Reproduction::EGGS_PLACEHOLDER,
+                    reproduction: Reproduction {
+                        egg_organic: 1.2 * 0.07 * 0.0125,
+                        surplus_floor: 0.25 * 1.2 * 0.07 * 0.0125,
+                        clutch_max: 3,
+                        brood_share: 0.8,
+                        birth_interval_s: 0.08 * YEAR_S,
+                        incubation_s: 0.01 * YEAR_S,
+                        surplus_hold_s: 0.015 * YEAR_S,
+                        clutch_hold_max_s: 0.25 * DAY_S,
+                        ..Reproduction::EGGS_PLACEHOLDER
+                    },
                     lifespan_median_s: LIFE_SMALL_DAYS * DAY_S,
                 },
                 fruit_bite_half_stock: None,
@@ -2482,14 +2450,12 @@ impl FounderPhysiology {
                 larva_bite_half_stock: None,
                 larva_sight_m: 0.0,
                 give_up_fraction: None,
-                // CARE-COSTS: healing at full speed is +30 % of its awake upkeep (4.17e-6 per body
-                // per second): 0.3 × 4.17e-6 / wound_heal_per_s 4.63e-5. The capgnawer and the
-                // colony share that upkeep and inherit it.
-                heal_cost: Some(0.027),
+                // CARE-COSTS (ECO-C3): +30% of awake upkeep at full healing speed.
+                heal_cost: Some(0.3 * (DAILY_SHREDDER / DAY_S) / (0.5 / (1.5 * DAY_S))),
                 give_up_vs_memory: 0.0,
                 foliage_handling: 1.0,
                 strip_exponent: 0.0,
-                // Full cruise at its basal rate (the motor's tie to upkeep).
+                // Full cruise at its basal rate (1.0x upkeep).
                 motor_respiration_per_s: DAILY_SHREDDER / DAY_S,
                 cruise_body_lengths_per_s: 1.0,
                 yaw_cap_rad_per_s: 2.0,
@@ -2521,17 +2487,13 @@ impl FounderPhysiology {
                 // MEAT-VH (web-solve-c, Wrysk 2026-11-03): carrion at MEAT_YIELD.
                 yield_by_food: [
                     LITTER_YIELD,
-                    FOLIAGE_YIELD,
+                    CAP_FILM_YIELD,
                     MEAT_YIELD,
                     FOLIAGE_YIELD,
-                    // R2b: film is not its food; the foliage yield so it is not a zero.
-                    FOLIAGE_YIELD,
-                    // F1: nor nectar.
-                    FOLIAGE_YIELD,
-                    // F3: nor fruit.
-                    FOLIAGE_YIELD,
-                    // LARVA: nor larvae.
-                    FOLIAGE_YIELD,
+                    CAP_FILM_YIELD,
+                    NECTAR_YIELD,
+                    FRUIT_YIELD,
+                    LARVA_YIELD,
                 ],
                 protein_digestibility: PROTEIN_DIGESTIBILITY,
                 organ_structure_fraction: 0.05,
@@ -2619,11 +2581,17 @@ impl FounderPhysiology {
                 core: SpeciesConfig {
                     maintenance_per_s: DAILY_FRONDGRAZER / DAY_S,
                     lifespan_median_s: LIFE_GRAZER_DAYS * DAY_S,
+                    reproduction: Reproduction {
+                        surplus_floor: 0.10 * 0.25 * 0.05,
+                        gestation_s: 0.30 * YEAR_S,
+                        birth_interval_s: 0.20 * YEAR_S,
+                        surplus_hold_s: 0.02 * YEAR_S,
+                        ..Reproduction::LIVE_BIRTH_PLACEHOLDER
+                    },
                     ..SpeciesConfig::frondgrazer()
                 },
-                // The frondgrazer gives live birth out of a gestation escrow, which is
-                // in `SpeciesConfig::frondgrazer`'s own table.
-                motor_respiration_per_s: DAILY_FRONDGRAZER / DAY_S,
+                // ECO-C3 (Stage B P4): endotherm cruise motor cost 0.8x awake upkeep.
+                motor_respiration_per_s: 0.8 * DAILY_FRONDGRAZER / DAY_S,
                 cruise_body_lengths_per_s: 1.0,
                 yaw_cap_rad_per_s: 2.0,
                 // Its own height both ways; a longer drop waits for the retrain (see the
@@ -2735,52 +2703,32 @@ impl FounderPhysiology {
                     maintenance_per_s: DAILY_LANTERNJAW / DAY_S,
                     // The browser's K scaled by body (0.005 × 0.035 / 0.05).
                     bite_half_stock: 0.0007,
-                    // INSECT-N (Wrysk 2026-10-12: "prob lanternjaw too?"): insect flesh's
-                    // nitrogen, the vertebrates' 0.05, as the shredder's; the Veilhound takes
-                    // it with this table ("yes for all"). A corpse carries
-                    // its dead body's tissue mineral, so only bellwing carrion (0.02 until
-                    // its larva ships) binds it.
-                    n_tissue: 0.05,
+                    n_tissue: 0.035,
                     body_max: 0.035,
-                    // LJ-GROW (Wrysk 2026-10-10: "bugs dont take like 4 months to grow"):
-                    // 1.0e-5, 3.0e-4 ou/s at the shipped mass (1.08 ou/h at a full
-                    // reserve). Growth is this × fullness, so the old 2.5e-6 (and the
-                    // presets' 1.0e-4 shipped) held riders at ~0.3 fullness, ~25-35 % under
-                    // their take, and kept a free juvenile's meal in the reserve. It still
-                    // builds only out of the reserve, which only food fills.
-                    growth_max_per_s: LANTERNJAW_GROWTH_MAX_PER_S,
-                    growth_reserve_floor: crate::default_growth_reserve_floor(),
-                    // LANTERNJAW-LIFE (many offspring, low survival): a hatchling is 0.05 of
-                    // the adult's body (0.37 of its length; was 0.0034, 0.46 of its length),
-                    // so its egg is cheap and a clutch large.
-                    body_min: 0.00175,
-                    // LANTERNJAW-LIFE (Wrysk 2026-10-10: "i do really liek 35%-100% adult size
-                    // range"): adult and laying at 0.35 of body_max (was 0.6, the browser's
-                    // ratio); an adult keeps growing toward body_max on what its brood leaves.
+                    growth_max_per_s: (0.035 - 0.0014) / (0.25 * LIFE_LANTERNJAW_DAYS * DAY_S),
+                    growth_reserve_floor: SMALL_YOUNG_GROWTH_RESERVE_FLOOR,
+                    body_min: 0.0014,
                     birth_body: 0.01225,
-                    // Unread by an egg-layer; one egg, so the validator's floor holds.
-                    birth_cost: 0.005,
-                    // The detritus web D2: small frequent meals, not one grazer (P1's 1.0):
-                    // 0.6 of the body holds about eight and a half days of its need, and
-                    // pays a clutch sized by body above the floor
-                    // ([`Reproduction::DORMANT_EGGS_PLACEHOLDER`]).
-                    reserve_cap: 0.6,
-                    fuel_cap: crate::default_fuel_cap(),
+                    birth_cost: 1.8 * 0.0014,
+                    reserve_cap: 0.35,
+                    fuel_cap: 0.15,
                     n_pool_half_life_s: crate::default_n_pool_half_life_s(),
                     n_pool_cap: crate::default_n_pool_cap(),
                     drown_depth_m: 0.2,
                     energy_density: 2.0,
-                    // LJ-GROW (d): a new adult earmarks three quarters of its net income for
-                    // its next clutch ([`LANTERNJAW_BROOD_SHARE`]), not half, so its first
-                    // clutch comes sooner and it grows on toward body_max on the rest.
                     reproduction: Reproduction {
+                        egg_organic: 1.2 * 0.0014,
+                        surplus_floor: 0.25 * 1.2 * 0.0014,
+                        clutch_max: 6,
+                        birth_interval_s: 0.35 * YEAR_S,
+                        surplus_hold_s: 0.015 * YEAR_S,
+                        clutch_hold_max_s: 0.25 * DAY_S,
                         brood_share: LANTERNJAW_BROOD_SHARE,
                         ..Reproduction::DORMANT_EGGS_PLACEHOLDER
                     },
-                    // Repair 2 item 5: the predators' twelve world days.
-                    lifespan_median_s: LIFE_PREDATOR_DAYS * DAY_S,
+                    lifespan_median_s: LIFE_LANTERNJAW_DAYS * DAY_S,
                 },
-                // Full cruise at its basal rate, both other lineages' rule.
+                // Full cruise at its basal rate (1.0x upkeep).
                 motor_respiration_per_s: DAILY_LANTERNJAW / DAY_S,
                 cruise_body_lengths_per_s: 0.6,
                 yaw_cap_rad_per_s: 2.0,
@@ -2925,13 +2873,13 @@ impl FounderPhysiology {
                     // are not its food and carry the cap yield so none is a silent zero.
                     yield_by_food: [
                         0.5 * LITTER_YIELD,
+                        CAP_FILM_YIELD,
+                        MEAT_YIELD,
                         FOLIAGE_YIELD,
-                        FOLIAGE_YIELD,
-                        FOLIAGE_YIELD,
-                        FOLIAGE_YIELD,
-                        FOLIAGE_YIELD,
-                        FOLIAGE_YIELD,
-                        FOLIAGE_YIELD,
+                        CAP_FILM_YIELD,
+                        NECTAR_YIELD,
+                        FRUIT_YIELD,
+                        LARVA_YIELD,
                     ],
                     diet: crate::Diet::of(&[crate::Food::CapTissue, crate::Food::Litter]),
                     // ROLES5 (role call 5A): caps are worth their yield, litter its own weak
@@ -2966,12 +2914,17 @@ impl FounderPhysiology {
                 let grazer = FounderPhysiology::placeholder(Founder::Browser);
                 let mut core = grazer.core;
                 core.scale_mass(LOFTSTRIDER_VOLUME_RATIO);
-                // A slow, single-calf browser: half a reference world day carrying,
-                // a quarter-day surplus hold, then three days before another conception.
-                core.reproduction.gestation_s = 3600.0;
-                core.reproduction.surplus_hold_s = 1800.0;
-                core.reproduction.birth_interval_s = 21600.0;
+                core.reserve_cap = 0.30;
+                core.fuel_cap = 0.10;
                 core.lifespan_median_s = LIFE_LOFTSTRIDER_DAYS * DAY_S;
+                core.growth_max_per_s = (core.body_max - core.body_min) / (0.25 * core.lifespan_median_s);
+                core.reproduction.surplus_floor = 0.10 * core.reserve_cap * core.body_max;
+                core.reproduction.gestation_s = 0.45 * YEAR_S;
+                core.reproduction.surplus_hold_s = 0.02 * YEAR_S;
+                core.reproduction.birth_interval_s = 0.25 * YEAR_S;
+                core.reproduction.litters_per_year = 1;
+                core.reproduction.breeding_phase = 0.80;
+                core.reproduction.breeding_window = 0.15;
                 core.maintenance_per_s = DAILY_LOFTSTRIDER / DAY_S;
                 FounderPhysiology {
                     core,
@@ -3014,17 +2967,16 @@ impl FounderPhysiology {
                     // each other to breed". Found one family on a shared home range.
                     founding_together: true,
                     founding_min_region_faces: 500,
-                    motor_respiration_per_s: DAILY_LOFTSTRIDER / DAY_S,
-                    // Foliage: k 0.05, τ 120 s (one or two long browses a day).
-                    gut: Gut::of(0.05, 120.0),
+                    motor_respiration_per_s: 0.8 * DAILY_LOFTSTRIDER / DAY_S,
+                    // Foliage: k 0.06 (Stage B P4).
+                    gut: Gut::of(0.06, 120.0),
                     // LS-ROAM (Wrysk 2026-10-14: "they need to graze and move on"): it leaves a
                     // stand once its offer falls to its own average intake while foraging,
                     // the marginal value theorem's rule; its stands offered twice the filling
                     // rate, so the gut-only threshold never moved it.
                     give_up_vs_memory: 1.0,
-                    // CARE-COSTS: +30 % of its awake upkeep (5.56e-6 per body per second) at full
-                    // healing speed, 0.3 × 5.56e-6 / 4.63e-5; the shared 0.072 would be +60 %.
-                    heal_cost: Some(0.036),
+                    // CARE-COSTS (ECO-C3): +30% of awake upkeep at full healing speed.
+                    heal_cost: Some(0.3 * (DAILY_LOFTSTRIDER / DAY_S) / (0.5 / (1.5 * DAY_S))),
                     ..grazer
                 }
             }
@@ -3051,35 +3003,19 @@ impl FounderPhysiology {
                 core.maintenance_per_s = DAILY_BELLWING / DAY_S;
                 // ECO-C1 (1 org = 1 kg dry): a tenth of a bloomcrown/vine flower's nectar (~2e-4 kg).
                 core.bite_half_stock = 2.0e-5;
-                // BELLWING (Wrysk 2026-10-06: "bellwing should have fast reproduction"): an
-                // r-strategist moth, an income breeder whose eggs are paid from nectar
-                // (Boggs 1997; Jervis, Boggs & Ferns 2005), on the egg-layer machinery:
-                // - small young: a hatchling of a tenth of the adult (`body_min`; a moth's
-                //   egg is ~0.1-2 % of the female, Garcia-Barros 2000 — no caterpillar here,
-                //   so the smallest flyer), its egg the hatchling plus a sliver of reserve;
-                // - early breeding at half the adult body (`birth_body`; moths lay within
-                //   the first days of an adult life of one to two weeks, Fitt 1989);
-                // - a clutch from surplus, up to six eggs, waiting at most 300 s to fill
-                //   it: fecundity grows with the female's stores (Honek 1993), so a flush
-                //   of flowers is laid out as large clutches; a gravid reserve of up to 0.8
-                //   of the body (the egg load, Jervis et al. 2005) holds the full clutch;
-                // - the surplus judged over 300 s (was 900 s).
                 core.body_min = 0.1 * core.body_max;
                 core.birth_body = 0.5 * core.body_max;
-                core.reserve_cap = 0.8;
-                // LARVA (Wrysk 2026-10-12, `design/larva-nuts-plan-2026-10-12.md` §3): the
-                // egg is 1 % of the adult (real moth eggs are 0.1-2 % of the female,
-                // Garcia-Barros 2000) and goes into the larva field on a host's leaves; the
-                // larva grows there and emerges an adult, so no juvenile body is ever made.
-                // Five eggs a clutch, still paid from nectar.
+                core.growth_max_per_s = (core.body_max - core.body_min) / (0.20 * core.lifespan_median_s);
+                core.reserve_cap = 0.30;
+                core.fuel_cap = 0.15;
                 core.reproduction.egg_organic = 0.01 * core.body_max;
+                core.reproduction.surplus_floor = 0.25 * core.reproduction.egg_organic;
                 core.reproduction.clutch_max = 5;
-                // INSECT-N (Wrysk 2026-10-12): insect flesh at 0.05 nitrogen, as the other
-                // invertebrates. The bellwing's waited for its larva, whose body is built
-                // from leaves rather than nectar (decision 6).
-                core.n_tissue = 0.05;
-                core.reproduction.clutch_hold_max_s = 300.0;
-                core.reproduction.surplus_hold_s = 300.0;
+                core.reproduction.brood_share = 0.0;
+                core.n_tissue = 0.035;
+                core.reproduction.birth_interval_s = 0.04 * YEAR_S;
+                core.reproduction.clutch_hold_max_s = 0.25 * DAY_S;
+                core.reproduction.surplus_hold_s = 0.015 * YEAR_S;
                 FounderPhysiology {
                     core,
                     // VINE-C (Wrysk 2026-10-09): it nests in the vines, never on a bloomcrown
@@ -3123,9 +3059,9 @@ impl FounderPhysiology {
                     flight: Some(Flight::BELLWING),
                     // ECO-C1 (1 org = 1 kg dry): taste reads nectar against a full flower (~2e-4 kg dry).
                     taste_reference: Some(2.0e-4),
-                    // An endotherm-like sleeper, not the shredder's 0.3 (1a).
-                    sleep_upkeep: SLEEP_UPKEEP,
-                    motor_respiration_per_s: DAILY_BELLWING / DAY_S,
+                    // Heterothermic moth (ECO-C3 Stage B P4): ectotherm perched sleep, 3.0x flight motor.
+                    sleep_upkeep: SLEEP_UPKEEP_ECTOTHERM,
+                    motor_respiration_per_s: 3.0 * DAILY_BELLWING / DAY_S,
                     // Nectar: k 0.03, τ 30 s (many small sips).
                     gut: Gut::of(0.03, 30.0),
                     // CARE-COSTS: the shared heal cost (+16 % of its 2.08e-5 upkeep), not the
@@ -3147,11 +3083,19 @@ impl FounderPhysiology {
                 let shredder = FounderPhysiology::placeholder(Founder::Blind);
                 let mut core = grazer.core;
                 core.scale_mass(SEEDPORTER_VOLUME_RATIO);
-                core.reproduction.gestation_s = 0.4 * YEAR_S;
-                core.reproduction.birth_interval_s = 0.04 * YEAR_S;
+                // ECO-C3: twin birth cost (2 × 1.8 × 0.055 = 19.8% body_max) fits comfortably inside reserve_cap 0.25.
+                core.body_min = 0.055 * core.body_max;
+                core.birth_cost = 1.8 * core.body_min;
+                core.reserve_cap = 0.25;
+                core.fuel_cap = 0.10;
+                core.lifespan_median_s = LIFE_SEEDPORTER_DAYS * DAY_S;
+                core.growth_max_per_s = (core.body_max - core.body_min) / (0.25 * core.lifespan_median_s);
+                core.reproduction.surplus_floor = 0.10 * core.reserve_cap * core.body_max;
+                core.reproduction.gestation_s = 0.35 * YEAR_S;
+                core.reproduction.birth_interval_s = 0.15 * YEAR_S;
+                core.reproduction.surplus_hold_s = 0.02 * YEAR_S;
                 core.reproduction.young_per_birth = 2;
                 core.maintenance_per_s = DAILY_SEEDPORTER / DAY_S;
-                core.lifespan_median_s = LIFE_SEEDPORTER_DAYS * DAY_S;
                 FounderPhysiology {
                     core,
                     adult_length_m: 0.5,
@@ -3238,8 +3182,8 @@ impl FounderPhysiology {
                     // A fruit patch worth ~2 upkeep rates is still food: the full gut
                     // rate is ~45 upkeep rates, so leave below 5%, not the grazer's 50%.
                     give_up_fraction: Some(0.05),
-                    motor_respiration_per_s: DAILY_SEEDPORTER / DAY_S,
-                    // Fruit: k 0.05, τ 60 s (a few meals a day).
+                    motor_respiration_per_s: 0.8 * DAILY_SEEDPORTER / DAY_S,
+                    // Fruit: k 0.05 (Stage B P4).
                     gut: Gut::of(0.05, 60.0),
                     ..grazer
                 }
@@ -3261,40 +3205,33 @@ impl FounderPhysiology {
             Founder::Chorister => {
                 let lj = FounderPhysiology::placeholder(Founder::Lanternjaw);
                 let mut core = lj.core;
-                // The P1 lanternjaw's newborn (0.46 of its length) and breeding size (0.6 of
-                // body_max), which the chorister was built on: LANTERNJAW-LIFE's smaller
-                // hatchling and earlier adulthood are the lanternjaw's alone.
-                core.body_min = 0.0034;
+                // ECO-C3: altricial pup (3.5% of adult mass) so a full 4-pup litter (4 × 1.8 × 3.5% = 25.2% body_max)
+                // fits cleanly inside the tightened reserve_cap 0.35 alongside surplus_floor.
+                core.body_min = 0.035 * 0.035;
                 core.birth_body = 0.021;
                 core.reproduction = Reproduction::LIVE_BIRTH_PLACEHOLDER;
-                // The grazers' surplus floor at the lanternjaw's body (the frondgrazer's
-                // 0.005 at its 0.05), then × r with the other stocks.
-                core.reproduction.surplus_floor *= lj.core.body_max / 0.05;
-                core.birth_cost = 2.0 * core.body_min;
-                // The P1 lanternjaw's reserve cap, which the chorister was built on: the
-                // detritus web's smaller lanternjaw cap is the lanternjaw's alone.
-                core.reserve_cap = 1.0;
-                // The lanternjaw's growth ceiling before LJ-GROW, which the chorister was
-                // built on: LJ-GROW's faster juvenile growth is the lanternjaw's alone.
-                core.growth_max_per_s = 2.5e-6;
+                core.birth_cost = 1.8 * core.body_min;
+                core.reserve_cap = 0.35;
+                core.fuel_cap = 0.10;
                 core.scale_mass(CHORISTER_VOLUME_RATIO);
+                core.lifespan_median_s = LIFE_CHORISTER_DAYS * DAY_S;
+                core.growth_max_per_s = (core.body_max - core.body_min) / (0.25 * core.lifespan_median_s);
                 core.maintenance_per_s = DAILY_CHORISTER / DAY_S;
-                // LIFE-HISTORY: one litter a pack a year, conceived just after the dry season,
-                // a wolf's gestation at a raised upkeep ([`CHORISTER_INDEPENDENCE_S`]).
+                core.reproduction.surplus_floor = 0.10 * core.reserve_cap * core.body_max;
+                // ECO-C2/C3: one litter per pack per 8-hour biological year, calendar window
+                // phase 0.20..0.35 (decoupled from the progressive Core dry cycle), wolf-like
+                // gestation (0.18 yr) at raised pregnancy upkeep.
                 core.reproduction.gestation_s = CHORISTER_GESTATION_S;
+                core.reproduction.birth_interval_s = 0.10 * YEAR_S;
+                core.reproduction.surplus_hold_s = 0.02 * YEAR_S;
                 core.reproduction.litters_per_year = 1;
                 core.reproduction.breeding_phase = 0.2;
                 core.reproduction.breeding_window = 0.15;
                 core.reproduction.gestation_upkeep_factor = CHORISTER_PREGNANCY_UPKEEP;
                 FounderPhysiology {
                     core,
-                    // GAIT: its own cruise, 1 BL/s (1.4 m/s; the standing pace rule), no
-                    // longer the lanternjaw's 0.6 (0.84 m/s; Wrysk 2026-10-06: "they
-                    // probably should move faster"). Full cruise still costs its basal rate
-                    // (the motor tie): a second at cruise costs what it did, a metre less;
-                    // its rush at 2.5 × cruise costs 2.5 × a second's walking.
                     cruise_body_lengths_per_s: 1.0,
-                    motor_respiration_per_s: core.maintenance_per_s,
+                    motor_respiration_per_s: 0.8 * core.maintenance_per_s,
                     // Its own height both ways, the lanternjaw's rule.
                     step_up_m: 0.6,
                     step_down_m: 0.6,
@@ -3334,19 +3271,10 @@ impl FounderPhysiology {
                     counter: None,
                     // An endotherm-like sleeper, not the lanternjaw's 0.3 (1a).
                     sleep_upkeep: SLEEP_UPKEEP,
-                    // Meat: k 0.20, τ 300 s (Wrysk: one big meal every one or two days).
-                    // MEAT-VH (web-solve-c, Wrysk 2026-11-03): mass exponent 0.5 (was the
-                    // default 0.75).
-                    gut: Gut { mass_exponent: 0.5, ..Gut::of(0.20, 300.0) },
-                    // VH-FEED: mammalian carnivores digest meat at about 0.85-0.9
-                    // (canine organic-matter digestibility ~0.86-0.92, J. Anim. Sci.
-                    // 2023, doi:10.1093/jas/skad268).
-                    // As in LJ-GROW, ~0.7 construction efficiency gives ~0.6.
-                    // Fresh kills and older carcasses both enter Food::Carrion.
+                    gut: Gut { mass_exponent: 0.65, ..Gut::of(0.20, 300.0) },
                     yield_by_food: {
                         let mut y = [LITTER_YIELD; crate::Food::COUNT];
-                        // MEAT-VH (web-solve-c, Wrysk 2026-11-03): 0.81, was 0.6.
-                        y[crate::Food::Carrion.index()] = 0.81;
+                        y[crate::Food::Carrion.index()] = 0.82;
                         y
                     },
                     ..lj
@@ -3416,8 +3344,11 @@ impl FounderPhysiology {
                 let sp = FounderPhysiology::placeholder(Founder::Seedporter);
                 let mut core = grazer.core;
                 core.scale_mass(COLONIST_MASS_RATIO);
+                core.reserve_cap = 0.25;
+                core.fuel_cap = 0.10;
                 core.maintenance_per_s = DAILY_COLONIST / DAY_S;
                 core.lifespan_median_s = LIFE_COLONIST_DAYS * DAY_S;
+                core.growth_max_per_s = (core.body_max - core.body_min) / (0.25 * core.lifespan_median_s);
                 core.reproduction.breeds = false;
                 FounderPhysiology {
                     core,
@@ -3445,8 +3376,8 @@ impl FounderPhysiology {
                     drown_after_s: DROWN_AFTER_S,
                     yield_by_food: {
                         let mut y = [FOLIAGE_YIELD; crate::Food::COUNT];
-                        y[crate::Food::Fruit.index()] = FRUIT_YIELD;
-                        y[crate::Food::Carrion.index()] = FRUIT_YIELD;
+                        y[crate::Food::Fruit.index()] = 0.70;
+                        y[crate::Food::Carrion.index()] = MEAT_YIELD;
                         y
                     },
                     diet: crate::Diet::of(&[crate::Food::Fruit, crate::Food::Carrion]),
@@ -3470,8 +3401,8 @@ impl FounderPhysiology {
                     founding_site: FoundingSite::AtFood,
                     founding_count: 0,
                     egg_site: EggSite::Litter,
-                    motor_respiration_per_s: DAILY_COLONIST / DAY_S,
-                    // Fruit: k 0.05 (the seedporter's), τ 60 s before GUT-MASS.
+                    motor_respiration_per_s: 0.8 * DAILY_COLONIST / DAY_S,
+                    // Fruit/meat: k 0.05 (Stage B P4).
                     gut: Gut::of(0.05, 60.0),
                     organ_structure_fraction: 0.10,
                     ..sp
@@ -3479,14 +3410,13 @@ impl FounderPhysiology {
             }
             Founder::RippleSnail => {
                 let shredder = FounderPhysiology::placeholder(Founder::Blind);
-                let grazer = FounderPhysiology::placeholder(Founder::Browser);
                 let mut core = shredder.core;
                 core.scale_mass(RIPPLE_SNAIL_VOLUME_RATIO);
                 core.maintenance_per_s = DAILY_RIPPLE_SNAIL / DAY_S;
                 core.growth_reserve_floor = SMALL_YOUNG_GROWTH_RESERVE_FLOOR;
                 // Film is fresh tissue: the browser's foliage yield. The other foods are
                 // not its diet and carry the same number so none is a silent zero.
-                let film_yield = grazer.yield_by_food[crate::Food::Foliage.index()];
+                let film_yield = CAP_FILM_YIELD;
                 FounderPhysiology {
                     core,
                     // Its own rule (night and after rain, `Amphibious`): not a leaning.
@@ -3498,29 +3428,19 @@ impl FounderPhysiology {
                     cruise_body_lengths_per_s: 0.3,
                     yield_by_food: [film_yield; crate::Food::COUNT],
                     diet: crate::Diet::only(crate::Food::Film),
-                    // Water-bound: it never drowns, wades anything, and keeps within a
-                    // quarter metre of standing water.
                     aquatic: true,
                     water_margin_m: 0.25,
-                    // Amphibious (Wrysk, 2026-10-06): it crawls out onto wet ground at
-                    // night and after rain, on a drying clock, and goes back to water.
                     amphibious: Some(Amphibious::RIPPLE_SNAIL),
-                    // Its clutch goes on land by the water (SNAIL-LAND).
                     egg_site: EggSite::Shore,
-                    // Taste reads film against the film's own capacity per site, derived on
-                    // the world's cell (`taste_reference_on`): so no fixed stock here.
                     taste_reference: None,
-                    // On a film site (the diet-driven food filter).
                     founding: Founding::Bodies,
                     founding_site: FoundingSite::AtFood,
                     founding_count: 0,
                     motor_respiration_per_s: DAILY_RIPPLE_SNAIL / DAY_S,
-                    // Film: k 0.012, τ 120 s. The young's gut runs faster per unit of body
-                    // (YOUNG-GROWTH-2).
-                    gut: Gut { mass_exponent: SMALL_YOUNG_GUT_MASS_EXPONENT, ..Gut::of(0.012, 120.0) },
-                    // CARE-COSTS: +30 % of its awake upkeep (2.78e-6 per body per second) at full
-                    // healing speed, 0.3 × 2.78e-6 / 4.63e-5.
-                    heal_cost: Some(0.018),
+                    // Film: k 0.020, exp 0.55 (Stage B P4).
+                    gut: Gut { mass_exponent: 0.55, ..Gut::of(0.020, 120.0) },
+                    // CARE-COSTS (ECO-C3): +30% of awake upkeep at full healing speed.
+                    heal_cost: Some(0.3 * (DAILY_RIPPLE_SNAIL / DAY_S) / (0.5 / (1.5 * DAY_S))),
                     ..shredder
                 }
             }
@@ -7883,34 +7803,43 @@ pub fn burr_coat_of(founder: Founder) -> f64 {
 /// `S`; budget: the training plan, GUT-MASS). The values are the presets' own. Set for the
 /// foods the presets set: the seven older classes, and the larva only for the seedporter
 /// (SP-PROTEIN); a lineage that eats no larva keeps the placeholder's larva time.
-fn gut_mass_gut(founder: Founder, gut: &mut Gut) {
-    let (bite, tau) = match founder {
-        Founder::Blind => (0.00012203633333333333, 327.77123752762157),
-        Founder::Browser => (0.000346706, 346.1145754616303),
-        Founder::Lanternjaw => (0.000226877884, 1322.2972407482432),
-        Founder::Capgnawer => (0.00011666666666666665, 342.8571428571429),
-        Founder::Loftstrider => (0.00015555583333333334, 642.8559949000091),
-        Founder::RippleSnail => (0.0000777778, 308.57134040818846),
-        Founder::Bellwing => (0.000583334, 102.85702530625679),
-        Founder::Seedporter => (0.00025926000000000004, 385.71318367661803),
-        Founder::Chorister => (0.0003111106666666667, 1285.7161224516035),
-        // COLONY C1: the colony has no gut (colony plan §3); its placeholder gut stays.
+/// **ECO-C3 gut sizing** (Stage B `P4`, `180x` metabolic / `1,095x` life-history clock):
+/// derives each food class's digestion time constant `tau = yield * stomach_k / (scope_e * upkeep)`
+/// and `bite_per_body_s = 2 * stomach_k / primary_tau` directly from each lineage's own
+/// `maintenance_per_s`, `yield_by_food`, and target absorption scope (`scope_e`).
+fn gut_mass_gut(founder: Founder, p: &mut FounderPhysiology) {
+    let (stomach_k, mass_exp, scope_e) = match founder {
+        Founder::Bellwing => (0.030, 0.65, 10.0),
+        Founder::RippleSnail => (0.020, 0.55, 7.0),
+        Founder::Blind | Founder::Capgnawer => (0.025, 0.55, 7.0),
+        Founder::Seedporter | Founder::Colonist => (0.050, 0.75, 7.0),
+        Founder::Browser | Founder::Loftstrider => (0.060, 0.75, 7.0),
+        // Lanternjaw includes first-instar carrion throughput factor (0.25 at hatch) so
+        // juveniles still reach breeding size in ~12-15% of their 16 h lifespan.
+        Founder::Lanternjaw => (0.150, 0.65, 21.18),
+        Founder::Chorister => (0.200, 0.65, 9.0),
+        // COLONY C1: the colony has no gut; its placeholder gut stays.
         Founder::Colony => return,
-        // COLONIST-BODY: the GUT-MASS rule on its own numbers: its fruit stomach `k` (0.05)
-        // empties at `τ = k · yield / (7 · upkeep)`, so a full stomach yields 7× its upkeep,
-        // and bites `2k / τ` (fruit and meat alike, both at the fruit's yield).
-        Founder::Colonist => {
-            let k = 0.05;
-            let tau = k * FRUIT_YIELD / (7.0 * DAILY_COLONIST / DAY_S);
-            (2.0 * k / tau, tau)
-        }
     };
-    gut.bite_per_body_s = bite;
+    let upk = p.core.maintenance_per_s.max(1e-12);
+    p.gut.stomach_k = stomach_k;
+    p.gut.mass_exponent = mass_exp;
+    let primary_food = match founder {
+        Founder::Blind => crate::Food::Litter,
+        Founder::Capgnawer => crate::Food::CapTissue,
+        Founder::RippleSnail => crate::Food::Film,
+        Founder::Bellwing => crate::Food::Nectar,
+        Founder::Seedporter => crate::Food::Fruit,
+        Founder::Browser | Founder::Loftstrider => crate::Food::Foliage,
+        Founder::Lanternjaw | Founder::Chorister | Founder::Colonist => crate::Food::Carrion,
+        Founder::Colony => return,
+    };
     for food in crate::Food::ALL {
-        if food != crate::Food::Larva || founder == Founder::Seedporter {
-            gut.digestion_s[food.index()] = tau;
-        }
+        let y = p.yield_for(food).max(0.10);
+        p.gut.digestion_s[food.index()] = (y * stomach_k) / (scope_e * upk);
     }
+    let primary_tau = p.gut.digestion_s[primary_food.index()];
+    p.gut.bite_per_body_s = (2.0 * stomach_k) / primary_tau;
 }
 
 /// FLOOD-TICK-TESTS: main's motor sub-step and walk, the slow reference for the package's.

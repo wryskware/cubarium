@@ -1363,6 +1363,7 @@ impl Manifest {
     /// 0.375 m body (package L), cruising at one body length per second.
     pub fn blind() -> Manifest {
         let a = anchors(Founder::Blind);
+        let r = SelfReferences::of(Founder::Blind);
         Manifest {
             schema_version: SCHEMA_VERSION,
             founder: Founder::Blind,
@@ -1383,10 +1384,10 @@ impl Manifest {
             wade_height_fraction: a.wade,
             drown_height_fraction: a.drown,
             drown_after_s: a.drown_after,
-            body_reference: 0.0125,
-            adult_energy_reference: 0.0375,
-            adult_reserve_reference: 0.00625,
-            structural_reference: 0.0125,
+            body_reference: r.body,
+            adult_energy_reference: r.energy,
+            adult_reserve_reference: r.reserve,
+            structural_reference: r.body,
             cruise_m_per_s: a.cruise,
             yaw_cap_rad_per_s: a.yaw,
             forward_reference_m: a.cruise * CONTROLLER_PERIOD_S,
@@ -1427,6 +1428,7 @@ impl Manifest {
     /// The ladder's 0.75 m body, cruising at one body length per second; 2 m range and 45 rays.
     pub fn browser() -> Manifest {
         let a = anchors(Founder::Browser);
+        let r = SelfReferences::of(Founder::Browser);
         Manifest {
             schema_version: SCHEMA_VERSION,
             founder: Founder::Browser,
@@ -1447,10 +1449,10 @@ impl Manifest {
             wade_height_fraction: a.wade,
             drown_height_fraction: a.drown,
             drown_after_s: a.drown_after,
-            body_reference: 0.05,
-            adult_energy_reference: 0.15,
-            adult_reserve_reference: 0.025,
-            structural_reference: 0.05,
+            body_reference: r.body,
+            adult_energy_reference: r.energy,
+            adult_reserve_reference: r.reserve,
+            structural_reference: r.body,
             cruise_m_per_s: a.cruise,
             yaw_cap_rad_per_s: a.yaw,
             forward_reference_m: a.cruise * CONTROLLER_PERIOD_S,
@@ -1491,6 +1493,7 @@ impl Manifest {
     /// 0.45 m body cruising at 0.6 BL/s, a carrion taste, the `lure` action and v3 blocks.
     pub fn lanternjaw() -> Manifest {
         let a = anchors(Founder::Lanternjaw);
+        let r = SelfReferences::of(Founder::Lanternjaw);
         Manifest {
             schema_version: SCHEMA_VERSION,
             founder: Founder::Lanternjaw,
@@ -1516,12 +1519,10 @@ impl Manifest {
             wade_height_fraction: a.wade,
             drown_height_fraction: a.drown,
             drown_after_s: a.drown_after,
-            body_reference: 0.035,
-            // `energy_density · (body_max + reserve_cap · body_max)`, the other two's rule,
-            // at the detritus web's reserve cap of 0.6.
-            adult_energy_reference: 0.112,
-            adult_reserve_reference: 0.021,
-            structural_reference: 0.035,
+            body_reference: r.body,
+            adult_energy_reference: r.energy,
+            adult_reserve_reference: r.reserve,
+            structural_reference: r.body,
             cruise_m_per_s: a.cruise,
             yaw_cap_rad_per_s: a.yaw,
             forward_reference_m: a.cruise * CONTROLLER_PERIOD_S,

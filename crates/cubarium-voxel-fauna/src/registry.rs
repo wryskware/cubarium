@@ -344,7 +344,7 @@ fn founder_rows() -> Vec<Row> {
         r("gut.stomach_k", "raw org-units per unit current body", nonneg, "k: stomach capacity K = k x body")
             .search(0.002, 1.0).log().prov("decision"),
         r("gut.bite_per_body_s", "raw org-units/s per unit current body", nonneg, "b: a bite's rate at full effort (default 2k / tau)")
-            .search(1e-5, 1e-2).log().prov("derived"),
+            .search(1e-5, 5e-2).log().prov("derived"),
         // GUT-MASS (2026-10-10): the realistic gut (a ceiling of 7x maintenance) slows every
         // lineage's digestion 3-6x, the Veilhound's carrion to about 1,300 s; the search
         // interval reaches 10,000 s so the gut genes' boxes fit around it.
@@ -808,9 +808,9 @@ fn rows() -> Vec<Row> {
         r("fauna.parasite_max_per_host", "count", Range::nonneg(), "riders one host carries (0: no hatchling rides; with hatch_quest off, dormant eggs never hatch)")
             .search(0.0, 4.0).grade("N"),
         r("fauna.parasite_take_body_per_day", "rider's own body per ecological day", Range::nonneg(), "LANTERNJAW-LIFE: a rider's take withdrawn from its host; grows with the rider")
-            .search(0.125, 8.0).log().grade("N").retired(&[4.0]),
+            .search(0.01, 8.0).log().grade("N").retired(&[4.0]),
         r("fauna.parasite_host_bear_per_day", "host body per ecological day", Range::nonneg(), "LANTERNJAW-LIFE: the most a host gives a rider; a rider wanting more has outgrown it and drops off, a host that cannot bear a hatchling is no host")
-            .search(0.1, 2.0).log().grade("N").retired(&[1.8]),
+            .search(0.01, 2.0).log().grade("N").retired(&[1.8]),
         r("fauna.parasite_detach_body_fraction", "fraction of lineage body_max", Range::closed(0.0, 1.0).open_lo(), "a rider drops off at this size")
             .search(0.05, 0.5).grade("N").retired(&[0.28]),
         // LJ-HOSTSWITCH (Wrysk 2026-10-10: an outgrown larva looks for a bigger host).

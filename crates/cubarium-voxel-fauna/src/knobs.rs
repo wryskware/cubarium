@@ -156,13 +156,13 @@ impl Default for PredationConfig {
             dodge_condition_floor: 0.5,
             egg_footfall_min: 2,
             egg_footfall_max: 10,
-            egg_viability_median_s: 12.0 * 3600.0,
+            egg_viability_median_s: 0.5 * 28_800.0,
             egg_viability_spread: 2.0,
-            wound_heal_per_s: 0.5 / 10_800.0,
-            heal_cost: 0.072,
+            wound_heal_per_s: 0.5 / (1.5 * 720.0),
+            heal_cost: 0.047,
             heal_reserve_floor: 0.25,
-            // A 0.125 egg can fund 0.105 structure past the longest desktop viability draw.
-            egg_upkeep_per_s: 1.55e-6,
+            // ECO-C3: scaled for the 8-h biological year (viability median 4 h, max 8 h).
+            egg_upkeep_per_s: 2.0e-6,
             alert_s: 60.0,
             wound_slow: 0.5,
             recovery_speed: 0.5,
@@ -272,7 +272,7 @@ impl Default for LifeConfig {
             arriving_age_min: 0.1,
             wall_friction: 0.0,
             shallows_search_m: 8.0,
-            ecological_day_s: 7200.0,
+            ecological_day_s: 720.0,
         }
     }
 }
@@ -785,10 +785,9 @@ impl Default for FoundingConfig {
             starter_litter_organic: 0.06,
             starter_litter_mineral_fraction: 0.02,
             starter_litter_energy_density: 2.0,
-            // ECO-C1 (1 org = 1 kg dry): founding_upkeep_per_hour divides by mass_scale
-            // (pre-kg x1 units), while standing flora/turf stocks are ~20–100× smaller in
-            // kg dry; 0.05 preserves the pre-kg plant-count-per-founder founding gate.
-            accept_founder_hours: 0.05,
+            // ECO-C1/C3 (1 org = 1 kg dry, 12-min world day = 10x faster real-hour upkeep):
+            // 0.005 real hours = 0.025 world days, preserving the pre-C3 plant-count founding gate.
+            accept_founder_hours: 0.005,
             clearance_margin_m: 0.03,
             reference_land_m2: 0.0,
         }

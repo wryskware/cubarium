@@ -18,6 +18,7 @@ fn setup(n: usize) -> (World, Fauna, Flora, Vec<u64>) {
     let phys = &mut cfg.founders[CH.index()];
     phys.core.body_min = 1.0;
     phys.core.birth_body = 2.0;
+    phys.core.birth_cost = 2.0;
     phys.core.body_max = 10.0;
     let pk = phys.pack.as_mut().unwrap();
     pk.drag_home_m = 4.0;

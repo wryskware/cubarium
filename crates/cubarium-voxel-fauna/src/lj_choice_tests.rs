@@ -221,6 +221,7 @@ fn old_mother_finishes_saved_recovery_then_pays_the_current_egg_price() {
         let mut plants = Flora::new(FloraConfig::default());
         let mut c = mother_config();
         c.predation.egg_upkeep_per_s = saved_rate;
+        c.founders[LJ.index()].core.reserve_cap = 0.6;
         let rule = &mut c.founders[LJ.index()].core.reproduction;
         rule.egg_organic = 0.156;
         rule.birth_interval_s = 7200.0;
@@ -283,10 +284,11 @@ fn recovery_ride_meal_and_egg_bank_continue_byte_for_byte() {
         let rider = introduce(&mut f, &w, LJ, StartingStores::FULL);
         let eater = introduce(&mut f, &w, LJ, StartingStores::FULL);
         let lj_min = f.config().founder(LJ).core.body_min;
+        let lj_rcap = f.config().founder(LJ).core.reserve_cap;
         for id in [rider, eater] {
             let mut a = f.body_mut(id);
             a.body = lj_min;
-            a.reserve = 0.01;
+            a.reserve = 0.5 * lj_rcap * lj_min;
         }
         f.body_mut(rider).attached = Some(Attachment { host });
         let meat = Food::Carrion.index();
@@ -429,9 +431,10 @@ fn a_fresh_free_hatchling_lives_on_its_yolk_then_needs_a_meal() {
 
 #[test]
 fn last_dusk_after_a_long_dormancy_still_makes_a_living_young() {
-    // Use the desktop viability spread from the brief and take the actual egg stock,
+    // Use 0.5x, 1x and 2x the current median viability and take the actual egg stock,
     // body minimum and respiration from the table. Fold prior ticks analytically.
-    for seconds in [26350.0, 52700.0, 105400.0] {
+    let med = hunting_config().predation.egg_viability_median_s;
+    for seconds in [0.5 * med, med, 2.0 * med] {
         let w = clock_off(618);
         let mut plants = Flora::new(FloraConfig::default());
         let mut c = hunting_config();

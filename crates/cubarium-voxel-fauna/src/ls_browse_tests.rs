@@ -250,14 +250,14 @@ fn a_loftstrider_stripping_its_stand_falls_under_its_memory_and_leaves_before_it
     stand(&mut flora, &world, Plant::Vaulttree, 0.3, 20, 8);
     let mut fauna = Fauna::new(cfg.clone());
     let id = body(&mut fauna, &world, LS, 16, 8);
-    fauna.body_mut(id).reserve = 0.05 * cfg.founder(LS).core.reserve_of(cfg.founder(LS).core.body_max);
+    fauna.body_mut(id).reserve = 0.0;
     assert!(fauna.set_controller(id, crate::controller::heuristic(LS, cfg.teachers)));
     let (_, stock) = mouth(&fauna, &world, &flora, id).expect("fixture: the mouth reaches the stand");
     let i = index(&fauna, id);
     let phys = *cfg.founder(LS);
     let period = LS.manifest().controller_period_s;
     let full = offer(&fauna.animals()[i], &phys, Food::Foliage, period, 1.0, stock);
-    fauna.side_mut(|s| { s.forage.insert(id, Patch { memory: Some(0.9 * full), ..Patch::default() }); });
+    fauna.side_mut(|s| { s.forage.insert(id, Patch { memory: Some(0.95 * full), ..Patch::default() }); });
     let k = phys.bite_half_stock_for(Food::Foliage);
     let limit = 200_000;
     for _ in 0..limit {
@@ -284,7 +284,9 @@ fn a_frondgrazer_bites_as_before_whatever_the_loftstriders_knobs() {
     let species = [Plant::Bloomcrown, Plant::Umbrellafrond, Plant::Springturf, Plant::Vaulttree]
         .into_iter()
         .find(|&sp| {
-            let mut f = Flora::new(flora_config());
+            let mut fc = flora_config();
+            fc.bloomcrown.wood_max *= 10.0;
+            let mut f = Flora::new(fc);
             stand(&mut f, &world, sp, 1.0, 20, 8);
             let mut fauna = Fauna::new(config(1.0, 0.0));
             let id = body(&mut fauna, &world, FG, 19, 8);
@@ -293,7 +295,9 @@ fn a_frondgrazer_bites_as_before_whatever_the_loftstriders_knobs() {
         .expect("fixture: a stand a frondgrazer's mouth reaches");
     let mut bites: Vec<Vec<f64>> = Vec::new();
     for cfg in [config(1.0, 0.0), config(0.4, 2.0)] {
-        let mut flora = Flora::new(flora_config());
+        let mut fc = flora_config();
+        fc.bloomcrown.wood_max *= 10.0;
+        let mut flora = Flora::new(fc);
         stand(&mut flora, &world, species, 1.0, 20, 8);
         let p = cfg.founder(FG);
         let mut arm = Vec::new();

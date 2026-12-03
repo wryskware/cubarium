@@ -534,11 +534,16 @@ fn calf_scene(leash_m: f64) -> (bool, f64, f64) {
             }
         }
     }
-    let mut flora = Flora::new(FloraConfig::default());
+    let mut fc = FloraConfig::default();
+    // Enough browse on the single bush that the 7.2 kg calf stays feeding for the 400-tick control.
+    fc.lanternberry.wood_max *= 10.0;
+    let mut flora = Flora::new(fc);
     let (calf_x, z) = (8.0, 4.0);
     tree(&mut flora, &w, (calf_x / VOXEL_M) as i64, (z / VOXEL_M) as u32);
     let mut c = config(|_| {});
     let p = &mut c.founders[LS.index()];
+    // Keep the calf's stomach hungry through the 400-tick control stay at its browse.
+    p.gut.stomach_k = 0.2;
     p.senses = SenseTable { live: true, sight_m: 16.0, sight_night_m: 16.0, sight_still_fraction: 1.0, sight_half_angle_deg: 180.0, kin_tracks: 1, ..SenseTable::default() };
     p.nursing = Nursing { nurse_radius_m: CONTACT, follow_m: 1.8, leash_m, ..nursing() };
     let mut f = Fauna::new(c);

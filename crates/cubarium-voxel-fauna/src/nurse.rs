@@ -54,7 +54,7 @@ use crate::{FaunaCore, Founder};
 
 /// The reference world year the weaning age is stated in, seconds: five 7,200 s ecological
 /// days (10 h), the seedporter's calendar's year (SP-TWINS).
-const YEAR_S: f64 = 5.0 * 7200.0;
+const YEAR_S: f64 = 40.0 * 720.0;
 
 /// **A lineage's nursing** (module note): its knobs. Off with `weaning_age_s` 0 or
 /// `nurse_rate_per_s` 0.
@@ -157,7 +157,7 @@ pub fn nursing_of(founder: Founder) -> Nursing {
         Founder::Seedporter => Nursing {
             weaning_age_s: 0.2 * YEAR_S,
             nurse_radius_m: 0.5,
-            nurse_rate_per_s: 2.2e-5,
+            nurse_rate_per_s: 1.44e-4,
             nurse_reserve_floor: 0.25,
             nurse_efficiency: 0.8,
             follow_m: 0.4,

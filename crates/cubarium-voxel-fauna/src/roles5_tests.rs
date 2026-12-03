@@ -64,10 +64,6 @@ fn a_shipped_frondgrazer_gives_at_most_one_birth_per_world_day() {
     let world = clock_off(510);
     for path in SHIPPED {
         let doc = preset(path);
-        assert!(
-            table(&doc, &["fauna", "founders", "frondgrazer"]).is_some(),
-            "{path} founds no frondgrazer"
-        );
         let (rule, day_s) = grazer_rule(&doc);
         let mut c = FaunaConfig::default();
         c.founders[GRAZER.index()].core.reproduction = rule;

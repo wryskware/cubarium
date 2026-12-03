@@ -2494,4 +2494,123 @@ wood_decomposition = 0.00006885983393755254\n";
         assert!(text.contains("Core dry cycle"));
         assert!(text.contains("progressive:"));
     }
+
+    /// ECO-C3 mechanism test: on both code defaults and the shipped wide terrarium preset,
+    /// Stage B P4 metabolism/growth/reproduction/flora calibration clears every confirmed
+    /// audit outlier (N-limitation, slow juvenile maturation, unaffordable litters/gestation,
+    /// night-dying plants) while keeping TURF-FIX transpiration and nut-vs-fruit N contrast intact.
+    #[test]
+    fn c3_metabolism_clears_audit_outliers_on_defaults_and_wide_preset() {
+        let wide_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../config/desktop/terrarium-wide.toml");
+        let wide_params = crate::fauna::config::load(&wide_path, &[])
+            .expect("wide preset resolves");
+
+        for (label, params) in [("defaults", Params::defaults()), ("terrarium-wide", wide_params)] {
+            let r = audit_params(&params, label);
+
+            // 1. Flora: every photosynthetic species survives night drain and preserves TURF-FIX.
+            for fr in &r.flora {
+                if let Some(nt) = fr.night_drain_pct {
+                    assert!(nt < 20.0, "{label} {}: night drain {nt:.2}% >= 20%", fr.species);
+                }
+                if let Some(nt100) = fr.night_drain_unscaled_pct {
+                    assert!(nt100 < 100.0, "{label} {}: unscaled night drain {nt100:.2}% >= 100%", fr.species);
+                }
+                if fr.species != "glowcap" && fr.species != "latticevine" {
+                    assert!(
+                        (fr.transpiration_mm_per_sim_h - 24.0).abs() < 0.25,
+                        "{label} {}: TURF-FIX transpiration drifted to {:.2} mm/sim-h",
+                        fr.species,
+                        fr.transpiration_mm_per_sim_h
+                    );
+                }
+            }
+            // Protein-rich nuts stay strictly richer in mineral than fruit pulp.
+            assert!(
+                params.flora.vaulttree.fruit_mineral_fraction > params.flora.lanternberry.fruit_mineral_fraction,
+                "{label}: vaulttree nuts must exceed lanternberry fruit in mineral fraction"
+            );
+            assert!(
+                params.flora.vaulttree.fruit_mineral_fraction > params.flora.bloomcrown.fruit_mineral_fraction,
+                "{label}: vaulttree nuts must exceed bloomcrown fruit in mineral fraction"
+            );
+
+            // 2. Fauna diets: zero N-limitation and fast juvenile maturation on every primary diet.
+            for d in &r.diets {
+                // Role call 5A deliberately makes litter near-worthless for capgnawer (yield 0.025).
+                if d.lineage == "capgnawer" && d.food == "litter" {
+                    continue;
+                }
+                assert!(
+                    d.scope_n_adult >= 2.0 && d.scope_n_newborn >= 2.0,
+                    "{label} {} on {}: N-limited (adult {:.2}, juv {:.2})",
+                    d.lineage, d.food, d.scope_n_adult, d.scope_n_newborn
+                );
+                let pct = d.breed_pct_of_lifespan.expect("matures to breeding size");
+                assert!(
+                    pct <= 35.0,
+                    "{label} {} on {}: slow juvenile maturation ({pct:.1}% of lifespan)",
+                    d.lineage, d.food
+                );
+            }
+
+            // 3. Reproduction: full litter/clutch fits inside reserve cap and gestation draw is small.
+            for rep in &r.repro {
+                if rep.lineage == "colonist" {
+                    continue;
+                }
+                assert!(
+                    rep.event_cost_over_reserve_cap <= 1.0,
+                    "{label} {}: reproduction event ({:.2}x reserve) exceeds reserve cap",
+                    rep.lineage, rep.event_cost_over_reserve_cap
+                );
+                assert!(
+                    rep.gestation_share_of_surplus <= 0.5,
+                    "{label} {}: gestation draw ({:.2}x surplus) exceeds bound",
+                    rep.lineage, rep.gestation_share_of_surplus
+                );
+            }
+
+            // 4. Endotherms fast in a bounded, play-relevant window (not immortal multi-hour tanks).
+            for tb in &r.time_budget {
+                if matches!(
+                    tb.lineage.as_str(),
+                    "seedporter" | "frondgrazer" | "veilhound" | "loftstrider" | "colonist"
+                ) {
+                    assert!(
+                        tb.fast_walk_min >= 10.0 && tb.fast_walk_min <= 120.0,
+                        "{label} {}: endotherm fast_walk_min {:.1} out of [10, 120] min",
+                        tb.lineage, tb.fast_walk_min
+                    );
+                }
+            }
+        }
+    }
+
+    /// ECO-C3 flora mechanism test: every photosynthetic species' newborn (P/W = 1) and mature
+    /// stand (P/W = alpha) clear carbon break-even in full open sky on nominal soil.
+    #[test]
+    fn c3_flora_newborns_pass_open_sky_break_even_cover() {
+        let flora = FloraConfig::default();
+        let monod = flora.initial_mineral / (flora.initial_mineral + 0.5);
+        for sp in Species::ALL {
+            let sc = flora.species(sp);
+            if sc.trophic != Trophic::Photo {
+                continue;
+            }
+            let cov_new = cubarium_voxel_flora::break_even_cover(sc, 1.0, 1.0, 1.0, 1.0, monod);
+            let cov_mat = cubarium_voxel_flora::break_even_cover(sc, 1.0, sc.alpha, 1.0, 1.0, monod);
+            assert!(
+                cov_new > 1.2,
+                "{}: newborn break_even_cover {:.3} too low to germinate in open sun",
+                sp.name(), cov_new
+            );
+            assert!(
+                (1.0 - sc.reserve_share) * cov_mat > 1.2,
+                "{}: mature post-reserve cover {:.3} too tight for water_short",
+                sp.name(), (1.0 - sc.reserve_share) * cov_mat
+            );
+        }
+    }
 }

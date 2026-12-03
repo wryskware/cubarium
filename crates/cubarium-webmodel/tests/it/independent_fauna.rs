@@ -899,8 +899,12 @@ fn config_flow_lifespan_scales_survival_in_time() {
         m.census(f).n
     };
     let mut short = base.clone();
+    short.founders[f.index()].core.reproduction.surplus_hold_s = 1e9;
+    short.founders[f.index()].core.reproduction.birth_interval_s = 1e9;
     short.founders[f.index()].core.lifespan_median_s = 400.0;
     let mut long = base.clone();
+    long.founders[f.index()].core.reproduction.surplus_hold_s = 1e9;
+    long.founders[f.index()].core.reproduction.birth_interval_s = 1e9;
     long.founders[f.index()].core.lifespan_median_s = 800.0;
     let (a, b) = (alive(&short, 400), alive(&long, 800));
     assert!(a < 10.0 && a > 0.0, "fixture: some aged out ({a})");

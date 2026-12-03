@@ -113,25 +113,25 @@ fauna.founders.bellwing.catch_gain_min	0.0
 fauna.founders.bellwing.climb_speed_fraction	0.5
 fauna.founders.bellwing.contact_height_fraction	0.5
 fauna.founders.bellwing.core.birth_body	0.0015
-fauna.founders.bellwing.core.birth_cost	0.0015
+fauna.founders.bellwing.core.birth_cost	0.0003780000000000001
 fauna.founders.bellwing.core.bite_half_stock	0.00002
 fauna.founders.bellwing.core.body_max	0.003
 fauna.founders.bellwing.core.body_min	0.00030000000000000003
 fauna.founders.bellwing.core.drown_depth_m	0.2
 fauna.founders.bellwing.core.energy_density	2.0
-fauna.founders.bellwing.core.fuel_cap	0.2
-fauna.founders.bellwing.core.growth_max_per_s	0.000000816
-fauna.founders.bellwing.core.growth_reserve_floor	0.5
-fauna.founders.bellwing.core.lifespan_median_s	43200.0
-fauna.founders.bellwing.core.maintenance_per_s	0.000020833333333333333
+fauna.founders.bellwing.core.fuel_cap	0.15
+fauna.founders.bellwing.core.growth_max_per_s	0.0000018749999999999998
+fauna.founders.bellwing.core.growth_reserve_floor	0.25
+fauna.founders.bellwing.core.lifespan_median_s	7200.0
+fauna.founders.bellwing.core.maintenance_per_s	0.00012737771739130434
 fauna.founders.bellwing.core.n_pool_cap	0.05
 fauna.founders.bellwing.core.n_pool_half_life_s	900.0
-fauna.founders.bellwing.core.n_tissue	0.05
-fauna.founders.bellwing.core.reproduction.birth_interval_s	1800.0
+fauna.founders.bellwing.core.n_tissue	0.035
+fauna.founders.bellwing.core.reproduction.birth_interval_s	1152.0
 fauna.founders.bellwing.core.reproduction.breeding_phase	0.0
 fauna.founders.bellwing.core.reproduction.breeding_window	0.0
 fauna.founders.bellwing.core.reproduction.brood_share	0.0
-fauna.founders.bellwing.core.reproduction.clutch_hold_max_s	300.0
+fauna.founders.bellwing.core.reproduction.clutch_hold_max_s	180.0
 fauna.founders.bellwing.core.reproduction.clutch_max	5
 fauna.founders.bellwing.core.reproduction.clutch_size	1
 fauna.founders.bellwing.core.reproduction.egg_fungus_radius_m	0.0
@@ -139,7 +139,7 @@ fauna.founders.bellwing.core.reproduction.egg_organic	0.000030000000000000004
 fauna.founders.bellwing.core.reproduction.gestation_loss_fraction	0.25
 fauna.founders.bellwing.core.reproduction.gestation_s	0.0
 fauna.founders.bellwing.core.reproduction.gestation_upkeep_factor	1.0
-fauna.founders.bellwing.core.reproduction.incubation_s	300.0
+fauna.founders.bellwing.core.reproduction.incubation_s	288.0
 fauna.founders.bellwing.core.reproduction.litter_min	0.0
 fauna.founders.bellwing.core.reproduction.litters_per_year	0
 fauna.founders.bellwing.core.reproduction.nest_crowd_max	0
@@ -149,11 +149,11 @@ fauna.founders.bellwing.core.reproduction.nest_seek	false
 fauna.founders.bellwing.core.reproduction.nest_seek_give_up_s	60.0
 fauna.founders.bellwing.core.reproduction.nest_seek_m	3.0
 fauna.founders.bellwing.core.reproduction.nest_shun_s	600.0
-fauna.founders.bellwing.core.reproduction.surplus_floor	0.00015000000000000001
-fauna.founders.bellwing.core.reproduction.surplus_hold_s	300.0
+fauna.founders.bellwing.core.reproduction.surplus_floor	0.000007500000000000001
+fauna.founders.bellwing.core.reproduction.surplus_hold_s	432.0
 fauna.founders.bellwing.core.reproduction.surplus_share	0.8
 fauna.founders.bellwing.core.reproduction.young_per_birth	1
-fauna.founders.bellwing.core.reserve_cap	0.8
+fauna.founders.bellwing.core.reserve_cap	0.3
 fauna.founders.bellwing.counter.cost	(absent)
 fauna.founders.bellwing.counter.damage	(absent)
 fauna.founders.bellwing.counter.reach	(absent)
@@ -235,10 +235,10 @@ fauna.founders.bellwing.glider.roost_search_m	(absent)
 fauna.founders.bellwing.grooming.groom_radius_m	0.0
 fauna.founders.bellwing.grooming.groom_s	0.0
 fauna.founders.bellwing.grooming.groom_seek_m	0.0
-fauna.founders.bellwing.gut.bite_per_body_s	0.000583334
-fauna.founders.bellwing.gut.digestion_s.*	102.85702530625679, 102.85702530625679, 102.85702530625679, 102.85702530625679, 102.85702530625679, 102.85702530625679, 102.85702530625679, 30.0
+fauna.founders.bellwing.gut.bite_per_body_s	0.0028306159420289855
+fauna.founders.bellwing.gut.digestion_s.*	10.5984, 10.5984, 10.5984, 10.5984, 10.5984, 21.1968, 10.5984, 10.5984
 fauna.founders.bellwing.gut.full_tolerance	0.98
-fauna.founders.bellwing.gut.mass_exponent	0.75
+fauna.founders.bellwing.gut.mass_exponent	0.65
 fauna.founders.bellwing.gut.refill_gap	0.1
 fauna.founders.bellwing.gut.s0	0.15
 fauna.founders.bellwing.gut.stomach_k	0.03
@@ -322,7 +322,7 @@ fauna.founders.bellwing.larva.visible_count	1.0
 fauna.founders.bellwing.larva_bite_half_stock	(absent)
 fauna.founders.bellwing.larva_sight_m	0.0
 fauna.founders.bellwing.mass_scale	3.0
-fauna.founders.bellwing.motor_respiration_per_s	0.000020833333333333333
+fauna.founders.bellwing.motor_respiration_per_s	0.00038213315217391306
 fauna.founders.bellwing.mouth_ceiling_fraction	1.33
 fauna.founders.bellwing.mouth_floor_fraction	0.0
 fauna.founders.bellwing.mouth_reach_length_fraction	0.25
@@ -480,7 +480,7 @@ fauna.founders.bellwing.pack.tactics.wound_cost	(absent)
 fauna.founders.bellwing.pack.tactics.young_gain	(absent)
 fauna.founders.bellwing.pack.tactics.young_length_fraction	(absent)
 fauna.founders.bellwing.pack.territory_radius_m	(absent)
-fauna.founders.bellwing.protein_digestibility.*	0.5, 0.7, 0.9, 0.65, 0.75, 0.8, 0.5, 0.8
+fauna.founders.bellwing.protein_digestibility.*	0.75, 0.75, 0.9, 0.7, 0.75, 0.85, 0.8, 0.9
 fauna.founders.bellwing.rest.bed_scent	0.0
 fauna.founders.bellwing.rest.bed_search_s	0.0
 fauna.founders.bellwing.rest.brain_bout_s	1.0
@@ -516,7 +516,7 @@ fauna.founders.bellwing.senses.still_gain	1.25
 fauna.founders.bellwing.senses.still_settle_s	0.5
 fauna.founders.bellwing.senses.tremor_m	0.5
 fauna.founders.bellwing.senses.tremor_min	0.003
-fauna.founders.bellwing.sleep_upkeep	0.5
+fauna.founders.bellwing.sleep_upkeep	0.2
 fauna.founders.bellwing.sprint.body_lengths_per_s	0.0
 fauna.founders.bellwing.sprint.endurance_s	0.0
 fauna.founders.bellwing.sprint.recovery_s	0.0
@@ -562,7 +562,7 @@ fauna.founders.bellwing.wake_hunger	0.9
 fauna.founders.bellwing.wall_climb_cost_factor	2.0
 fauna.founders.bellwing.water_margin_m	0.0
 fauna.founders.bellwing.yaw_cap_rad_per_s	2.0
-fauna.founders.bellwing.yield_by_food.*	0.5, 0.5, 0.5, 0.5, 0.5, 0.95, 0.5, 0.5
+fauna.founders.bellwing.yield_by_food.*	0.45, 0.45, 0.45, 0.45, 0.45, 0.9, 0.45, 0.45
 fauna.founders.bellwing.young.arrive_m	0.0
 fauna.founders.bellwing.young.excursion_m	0.0
 fauna.founders.bellwing.young.excursion_per_h.*	0.0, 0.0
@@ -644,34 +644,34 @@ fauna.founders.capgnawer.catch_foray_s	8.0
 fauna.founders.capgnawer.catch_gain_min	0.0
 fauna.founders.capgnawer.climb_speed_fraction	0.5
 fauna.founders.capgnawer.contact_height_fraction	0.5
-fauna.founders.capgnawer.core.birth_body	0.204288
-fauna.founders.capgnawer.core.birth_cost	0.102144
+fauna.founders.capgnawer.core.birth_body	0.0817152
+fauna.founders.capgnawer.core.birth_cost	0.025740288000000007
 fauna.founders.capgnawer.core.bite_half_stock	0.0002
 fauna.founders.capgnawer.core.body_max	0.204288
-fauna.founders.capgnawer.core.body_min	0.051072
+fauna.founders.capgnawer.core.body_min	0.014300160000000001
 fauna.founders.capgnawer.core.drown_depth_m	0.2
 fauna.founders.capgnawer.core.energy_density	2.0
-fauna.founders.capgnawer.core.fuel_cap	0.2
-fauna.founders.capgnawer.core.growth_max_per_s	0.000055566335999999995
+fauna.founders.capgnawer.core.fuel_cap	0.15
+fauna.founders.capgnawer.core.growth_max_per_s	0.000019990303030303026
 fauna.founders.capgnawer.core.growth_reserve_floor	0.25
-fauna.founders.capgnawer.core.lifespan_median_s	86400.0
-fauna.founders.capgnawer.core.maintenance_per_s	0.000004166666666666667
+fauna.founders.capgnawer.core.lifespan_median_s	43200.0
+fauna.founders.capgnawer.core.maintenance_per_s	0.000022644927536231884
 fauna.founders.capgnawer.core.n_pool_cap	0.05
 fauna.founders.capgnawer.core.n_pool_half_life_s	900.0
-fauna.founders.capgnawer.core.n_tissue	0.05
-fauna.founders.capgnawer.core.reproduction.birth_interval_s	1800.0
+fauna.founders.capgnawer.core.n_tissue	0.035
+fauna.founders.capgnawer.core.reproduction.birth_interval_s	2304.0
 fauna.founders.capgnawer.core.reproduction.breeding_phase	0.0
 fauna.founders.capgnawer.core.reproduction.breeding_window	0.0
-fauna.founders.capgnawer.core.reproduction.brood_share	0.0
-fauna.founders.capgnawer.core.reproduction.clutch_hold_max_s	0.0
-fauna.founders.capgnawer.core.reproduction.clutch_max	0
+fauna.founders.capgnawer.core.reproduction.brood_share	0.8
+fauna.founders.capgnawer.core.reproduction.clutch_hold_max_s	180.0
+fauna.founders.capgnawer.core.reproduction.clutch_max	3
 fauna.founders.capgnawer.core.reproduction.clutch_size	1
 fauna.founders.capgnawer.core.reproduction.egg_fungus_radius_m	0.5
-fauna.founders.capgnawer.core.reproduction.egg_organic	0.06537216
+fauna.founders.capgnawer.core.reproduction.egg_organic	0.017160192
 fauna.founders.capgnawer.core.reproduction.gestation_loss_fraction	0.25
 fauna.founders.capgnawer.core.reproduction.gestation_s	0.0
 fauna.founders.capgnawer.core.reproduction.gestation_upkeep_factor	1.0
-fauna.founders.capgnawer.core.reproduction.incubation_s	300.0
+fauna.founders.capgnawer.core.reproduction.incubation_s	288.0
 fauna.founders.capgnawer.core.reproduction.litter_min	0.0
 fauna.founders.capgnawer.core.reproduction.litters_per_year	0
 fauna.founders.capgnawer.core.reproduction.nest_crowd_max	0
@@ -681,11 +681,11 @@ fauna.founders.capgnawer.core.reproduction.nest_seek	false
 fauna.founders.capgnawer.core.reproduction.nest_seek_give_up_s	60.0
 fauna.founders.capgnawer.core.reproduction.nest_seek_m	3.0
 fauna.founders.capgnawer.core.reproduction.nest_shun_s	600.0
-fauna.founders.capgnawer.core.reproduction.surplus_floor	0.0102144
-fauna.founders.capgnawer.core.reproduction.surplus_hold_s	900.0
+fauna.founders.capgnawer.core.reproduction.surplus_floor	0.004290048
+fauna.founders.capgnawer.core.reproduction.surplus_hold_s	432.0
 fauna.founders.capgnawer.core.reproduction.surplus_share	0.8
 fauna.founders.capgnawer.core.reproduction.young_per_birth	1
-fauna.founders.capgnawer.core.reserve_cap	0.5
+fauna.founders.capgnawer.core.reserve_cap	0.3
 fauna.founders.capgnawer.counter.cost	(absent)
 fauna.founders.capgnawer.counter.damage	(absent)
 fauna.founders.capgnawer.counter.reach	(absent)
@@ -767,16 +767,16 @@ fauna.founders.capgnawer.glider.roost_search_m	(absent)
 fauna.founders.capgnawer.grooming.groom_radius_m	0.0
 fauna.founders.capgnawer.grooming.groom_s	0.0
 fauna.founders.capgnawer.grooming.groom_seek_m	0.0
-fauna.founders.capgnawer.gut.bite_per_body_s	0.00011666666666666665
-fauna.founders.capgnawer.gut.digestion_s.*	342.8571428571429, 342.8571428571429, 342.8571428571429, 342.8571428571429, 342.8571428571429, 342.8571428571429, 342.8571428571429, 120.0
+fauna.founders.capgnawer.gut.bite_per_body_s	0.0006340579710144927
+fauna.founders.capgnawer.gut.digestion_s.*	39.42857142857143, 78.85714285714286, 118.2857142857143, 70.97142857142859, 78.85714285714286, 141.94285714285718, 102.51428571428572, 118.2857142857143
 fauna.founders.capgnawer.gut.full_tolerance	0.98
-fauna.founders.capgnawer.gut.mass_exponent	0.5
+fauna.founders.capgnawer.gut.mass_exponent	0.55
 fauna.founders.capgnawer.gut.refill_gap	0.1
 fauna.founders.capgnawer.gut.s0	0.15
-fauna.founders.capgnawer.gut.stomach_k	0.02
+fauna.founders.capgnawer.gut.stomach_k	0.025
 fauna.founders.capgnawer.gut_seeds.gut_transit_s	(absent)
 fauna.founders.capgnawer.gut_seeds.seeds_per_fruit_organic	(absent)
-fauna.founders.capgnawer.heal_cost	0.027
+fauna.founders.capgnawer.heal_cost	0.016508152173913042
 fauna.founders.capgnawer.herding.comfort_m	0.0
 fauna.founders.capgnawer.herding.herd_max	0
 fauna.founders.capgnawer.herding.memory_s	0.0
@@ -854,7 +854,7 @@ fauna.founders.capgnawer.larva.visible_count	(absent)
 fauna.founders.capgnawer.larva_bite_half_stock	(absent)
 fauna.founders.capgnawer.larva_sight_m	0.0
 fauna.founders.capgnawer.mass_scale	9.6
-fauna.founders.capgnawer.motor_respiration_per_s	0.000004166666666666667
+fauna.founders.capgnawer.motor_respiration_per_s	0.000022644927536231884
 fauna.founders.capgnawer.mouth_ceiling_fraction	1.33
 fauna.founders.capgnawer.mouth_floor_fraction	0.0
 fauna.founders.capgnawer.mouth_reach_length_fraction	0.25
@@ -1012,7 +1012,7 @@ fauna.founders.capgnawer.pack.tactics.wound_cost	(absent)
 fauna.founders.capgnawer.pack.tactics.young_gain	(absent)
 fauna.founders.capgnawer.pack.tactics.young_length_fraction	(absent)
 fauna.founders.capgnawer.pack.territory_radius_m	(absent)
-fauna.founders.capgnawer.protein_digestibility.*	0.5, 0.7, 0.9, 0.65, 0.75, 0.8, 0.5, 0.8
+fauna.founders.capgnawer.protein_digestibility.*	0.75, 0.75, 0.9, 0.7, 0.75, 0.85, 0.8, 0.9
 fauna.founders.capgnawer.rest.bed_scent	0.0
 fauna.founders.capgnawer.rest.bed_search_s	0.0
 fauna.founders.capgnawer.rest.brain_bout_s	2.5
@@ -1048,7 +1048,7 @@ fauna.founders.capgnawer.senses.still_gain	1.25
 fauna.founders.capgnawer.senses.still_settle_s	0.5
 fauna.founders.capgnawer.senses.tremor_m	1.5
 fauna.founders.capgnawer.senses.tremor_min	0.003
-fauna.founders.capgnawer.sleep_upkeep	0.3
+fauna.founders.capgnawer.sleep_upkeep	0.2
 fauna.founders.capgnawer.sprint.body_lengths_per_s	0.0
 fauna.founders.capgnawer.sprint.endurance_s	0.0
 fauna.founders.capgnawer.sprint.recovery_s	0.0
@@ -1094,7 +1094,7 @@ fauna.founders.capgnawer.wake_hunger	0.9
 fauna.founders.capgnawer.wall_climb_cost_factor	2.0
 fauna.founders.capgnawer.water_margin_m	0.0
 fauna.founders.capgnawer.yaw_cap_rad_per_s	2.0
-fauna.founders.capgnawer.yield_by_food.*	0.25, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5
+fauna.founders.capgnawer.yield_by_food.*	0.25, 0.5, 0.75, 0.45, 0.5, 0.9, 0.65, 0.75
 fauna.founders.capgnawer.young.arrive_m	0.0
 fauna.founders.capgnawer.young.excursion_m	0.0
 fauna.founders.capgnawer.young.excursion_per_h.*	0.0, 0.0
@@ -1177,21 +1177,21 @@ fauna.founders.chorister.catch_gain_min	0.0
 fauna.founders.chorister.climb_speed_fraction	0.5
 fauna.founders.chorister.contact_height_fraction	0.5
 fauna.founders.chorister.core.birth_body	4.5
-fauna.founders.chorister.core.birth_cost	1.457142857142857
+fauna.founders.chorister.core.birth_cost	0.47250000000000003
 fauna.founders.chorister.core.bite_half_stock	0.0007
 fauna.founders.chorister.core.body_max	7.5
-fauna.founders.chorister.core.body_min	0.7285714285714285
+fauna.founders.chorister.core.body_min	0.2625
 fauna.founders.chorister.core.drown_depth_m	0.2
 fauna.founders.chorister.core.energy_density	2.0
-fauna.founders.chorister.core.fuel_cap	0.2
-fauna.founders.chorister.core.growth_max_per_s	0.0005357142857142857
-fauna.founders.chorister.core.growth_reserve_floor	0.5
+fauna.founders.chorister.core.fuel_cap	0.1
+fauna.founders.chorister.core.growth_max_per_s	0.0003350694444444444
+fauna.founders.chorister.core.growth_reserve_floor	0.25
 fauna.founders.chorister.core.lifespan_median_s	86400.0
-fauna.founders.chorister.core.maintenance_per_s	0.000011111111111111112
+fauna.founders.chorister.core.maintenance_per_s	0.00006677350427350428
 fauna.founders.chorister.core.n_pool_cap	0.05
 fauna.founders.chorister.core.n_pool_half_life_s	900.0
-fauna.founders.chorister.core.n_tissue	0.05
-fauna.founders.chorister.core.reproduction.birth_interval_s	1800.0
+fauna.founders.chorister.core.n_tissue	0.035
+fauna.founders.chorister.core.reproduction.birth_interval_s	2880.0
 fauna.founders.chorister.core.reproduction.breeding_phase	0.2
 fauna.founders.chorister.core.reproduction.breeding_window	0.15
 fauna.founders.chorister.core.reproduction.brood_share	0.0
@@ -1201,7 +1201,7 @@ fauna.founders.chorister.core.reproduction.clutch_size	0
 fauna.founders.chorister.core.reproduction.egg_fungus_radius_m	0.0
 fauna.founders.chorister.core.reproduction.egg_organic	0.0
 fauna.founders.chorister.core.reproduction.gestation_loss_fraction	0.25
-fauna.founders.chorister.core.reproduction.gestation_s	6000.0
+fauna.founders.chorister.core.reproduction.gestation_s	5184.0
 fauna.founders.chorister.core.reproduction.gestation_upkeep_factor	1.5
 fauna.founders.chorister.core.reproduction.incubation_s	0.0
 fauna.founders.chorister.core.reproduction.litter_min	0.0
@@ -1213,11 +1213,11 @@ fauna.founders.chorister.core.reproduction.nest_seek	false
 fauna.founders.chorister.core.reproduction.nest_seek_give_up_s	60.0
 fauna.founders.chorister.core.reproduction.nest_seek_m	3.0
 fauna.founders.chorister.core.reproduction.nest_shun_s	600.0
-fauna.founders.chorister.core.reproduction.surplus_floor	0.75
-fauna.founders.chorister.core.reproduction.surplus_hold_s	900.0
+fauna.founders.chorister.core.reproduction.surplus_floor	0.26249999999999996
+fauna.founders.chorister.core.reproduction.surplus_hold_s	576.0
 fauna.founders.chorister.core.reproduction.surplus_share	0.8
 fauna.founders.chorister.core.reproduction.young_per_birth	1
-fauna.founders.chorister.core.reserve_cap	1.0
+fauna.founders.chorister.core.reserve_cap	0.35
 fauna.founders.chorister.counter.cost	(absent)
 fauna.founders.chorister.counter.damage	(absent)
 fauna.founders.chorister.counter.reach	(absent)
@@ -1299,10 +1299,10 @@ fauna.founders.chorister.glider.roost_search_m	(absent)
 fauna.founders.chorister.grooming.groom_radius_m	0.0
 fauna.founders.chorister.grooming.groom_s	0.0
 fauna.founders.chorister.grooming.groom_seek_m	0.0
-fauna.founders.chorister.gut.bite_per_body_s	0.0003111106666666667
-fauna.founders.chorister.gut.digestion_s.*	1285.7161224516035, 1285.7161224516035, 1285.7161224516035, 1285.7161224516035, 1285.7161224516035, 1285.7161224516035, 1285.7161224516035, 300.0
+fauna.founders.chorister.gut.bite_per_body_s	0.0014657598499061913
+fauna.founders.chorister.gut.digestion_s.*	166.4, 166.4, 272.896, 166.4, 166.4, 166.4, 166.4, 166.4
 fauna.founders.chorister.gut.full_tolerance	0.98
-fauna.founders.chorister.gut.mass_exponent	0.5
+fauna.founders.chorister.gut.mass_exponent	0.65
 fauna.founders.chorister.gut.refill_gap	0.1
 fauna.founders.chorister.gut.s0	0.15
 fauna.founders.chorister.gut.stomach_k	0.2
@@ -1386,7 +1386,7 @@ fauna.founders.chorister.larva.visible_count	(absent)
 fauna.founders.chorister.larva_bite_half_stock	(absent)
 fauna.founders.chorister.larva_sight_m	0.0
 fauna.founders.chorister.mass_scale	81.99708454810497
-fauna.founders.chorister.motor_respiration_per_s	0.000011111111111111112
+fauna.founders.chorister.motor_respiration_per_s	0.000053418803418803426
 fauna.founders.chorister.mouth_ceiling_fraction	1.33
 fauna.founders.chorister.mouth_floor_fraction	0.0
 fauna.founders.chorister.mouth_reach_length_fraction	0.25
@@ -1420,14 +1420,14 @@ fauna.founders.chorister.pack.flank_offset_m	1.5
 fauna.founders.chorister.pack.follow_radius_m	3.0
 fauna.founders.chorister.pack.herd_shun_m	3.0
 fauna.founders.chorister.pack.home_reserve_share	0.5
-fauna.founders.chorister.pack.independence_age_s	21600.0
-fauna.founders.chorister.pack.litter_interval_s	21600.0
+fauna.founders.chorister.pack.independence_age_s	14400.0
+fauna.founders.chorister.pack.litter_interval_s	2880.0
 fauna.founders.chorister.pack.litter_size_max	4
 fauna.founders.chorister.pack.pack_radius_m	6.0
 fauna.founders.chorister.pack.pack_size	4
 fauna.founders.chorister.pack.pit_search_m	4.0
 fauna.founders.chorister.pack.provision_efficiency	0.7
-fauna.founders.chorister.pack.provision_rate_per_s	0.000088
+fauna.founders.chorister.pack.provision_rate_per_s	0.00010016025641025642
 fauna.founders.chorister.pack.provision_reserve_fraction	0.6
 fauna.founders.chorister.pack.pup_feast_m	10.0
 fauna.founders.chorister.pack.regurgitate_reserve_fraction	0.5
@@ -1544,7 +1544,7 @@ fauna.founders.chorister.pack.tactics.wound_cost	0.5
 fauna.founders.chorister.pack.tactics.young_gain	3.0
 fauna.founders.chorister.pack.tactics.young_length_fraction	0.8
 fauna.founders.chorister.pack.territory_radius_m	10.0
-fauna.founders.chorister.protein_digestibility.*	0.5, 0.7, 0.9, 0.65, 0.75, 0.8, 0.5, 0.8
+fauna.founders.chorister.protein_digestibility.*	0.75, 0.75, 0.9, 0.7, 0.75, 0.85, 0.8, 0.9
 fauna.founders.chorister.rest.bed_scent	0.0
 fauna.founders.chorister.rest.bed_search_s	0.0
 fauna.founders.chorister.rest.brain_bout_s	180.0
@@ -1580,7 +1580,7 @@ fauna.founders.chorister.senses.still_gain	1.25
 fauna.founders.chorister.senses.still_settle_s	0.5
 fauna.founders.chorister.senses.tremor_m	1.0
 fauna.founders.chorister.senses.tremor_min	0.003
-fauna.founders.chorister.sleep_upkeep	0.5
+fauna.founders.chorister.sleep_upkeep	0.3333333333333333
 fauna.founders.chorister.sprint.body_lengths_per_s	2.5
 fauna.founders.chorister.sprint.endurance_s	20.0
 fauna.founders.chorister.sprint.recovery_s	120.0
@@ -1626,7 +1626,7 @@ fauna.founders.chorister.wake_hunger	0.9
 fauna.founders.chorister.wall_climb_cost_factor	2.0
 fauna.founders.chorister.water_margin_m	0.0
 fauna.founders.chorister.yaw_cap_rad_per_s	2.0
-fauna.founders.chorister.yield_by_food.*	0.5, 0.5, 0.81, 0.5, 0.5, 0.5, 0.5, 0.5
+fauna.founders.chorister.yield_by_food.*	0.5, 0.5, 0.82, 0.5, 0.5, 0.5, 0.5, 0.5
 fauna.founders.chorister.young.arrive_m	0.0
 fauna.founders.chorister.young.excursion_m	0.0
 fauna.founders.chorister.young.excursion_per_h.*	0.0, 0.0
@@ -1709,21 +1709,21 @@ fauna.founders.colonist.catch_gain_min	0.0
 fauna.founders.colonist.climb_speed_fraction	0.5
 fauna.founders.colonist.contact_height_fraction	0.5
 fauna.founders.colonist.core.birth_body	2.145
-fauna.founders.colonist.core.birth_cost	0.7150000000000001
+fauna.founders.colonist.core.birth_cost	0.6435000000000001
 fauna.founders.colonist.core.bite_half_stock	0.0004
 fauna.founders.colonist.core.body_max	3.575
 fauna.founders.colonist.core.body_min	0.35750000000000004
 fauna.founders.colonist.core.drown_depth_m	0.2
 fauna.founders.colonist.core.energy_density	2.0
-fauna.founders.colonist.core.fuel_cap	0.2
-fauna.founders.colonist.core.growth_max_per_s	0.0006792500000000001
+fauna.founders.colonist.core.fuel_cap	0.1
+fauna.founders.colonist.core.growth_max_per_s	0.000089375
 fauna.founders.colonist.core.growth_reserve_floor	0.5
-fauna.founders.colonist.core.lifespan_median_s	172800.0
-fauna.founders.colonist.core.maintenance_per_s	0.000009305555555555555
+fauna.founders.colonist.core.lifespan_median_s	144000.0
+fauna.founders.colonist.core.maintenance_per_s	0.00007478632478632479
 fauna.founders.colonist.core.n_pool_cap	0.05
 fauna.founders.colonist.core.n_pool_half_life_s	900.0
-fauna.founders.colonist.core.n_tissue	0.05
-fauna.founders.colonist.core.reproduction.birth_interval_s	1800.0
+fauna.founders.colonist.core.n_tissue	0.035
+fauna.founders.colonist.core.reproduction.birth_interval_s	5760.0
 fauna.founders.colonist.core.reproduction.breeding_phase	0.0
 fauna.founders.colonist.core.reproduction.breeding_window	0.0
 fauna.founders.colonist.core.reproduction.brood_share	0.0
@@ -1733,7 +1733,7 @@ fauna.founders.colonist.core.reproduction.clutch_size	0
 fauna.founders.colonist.core.reproduction.egg_fungus_radius_m	0.0
 fauna.founders.colonist.core.reproduction.egg_organic	0.0
 fauna.founders.colonist.core.reproduction.gestation_loss_fraction	0.25
-fauna.founders.colonist.core.reproduction.gestation_s	180.0
+fauna.founders.colonist.core.reproduction.gestation_s	8640.0
 fauna.founders.colonist.core.reproduction.gestation_upkeep_factor	1.0
 fauna.founders.colonist.core.reproduction.incubation_s	0.0
 fauna.founders.colonist.core.reproduction.litter_min	0.0
@@ -1745,11 +1745,11 @@ fauna.founders.colonist.core.reproduction.nest_seek	false
 fauna.founders.colonist.core.reproduction.nest_seek_give_up_s	60.0
 fauna.founders.colonist.core.reproduction.nest_seek_m	3.0
 fauna.founders.colonist.core.reproduction.nest_shun_s	600.0
-fauna.founders.colonist.core.reproduction.surplus_floor	0.35750000000000004
-fauna.founders.colonist.core.reproduction.surplus_hold_s	900.0
+fauna.founders.colonist.core.reproduction.surplus_floor	0.08937500000000002
+fauna.founders.colonist.core.reproduction.surplus_hold_s	576.0
 fauna.founders.colonist.core.reproduction.surplus_share	0.8
 fauna.founders.colonist.core.reproduction.young_per_birth	1
-fauna.founders.colonist.core.reserve_cap	0.5
+fauna.founders.colonist.core.reserve_cap	0.25
 fauna.founders.colonist.counter.cost	(absent)
 fauna.founders.colonist.counter.damage	(absent)
 fauna.founders.colonist.counter.reach	(absent)
@@ -1831,8 +1831,8 @@ fauna.founders.colonist.glider.roost_search_m	(absent)
 fauna.founders.colonist.grooming.groom_radius_m	0.0
 fauna.founders.colonist.grooming.groom_s	0.0
 fauna.founders.colonist.grooming.groom_seek_m	0.0
-fauna.founders.colonist.gut.bite_per_body_s	0.0002171296296296297
-fauna.founders.colonist.gut.digestion_s.*	460.5543710021321, 460.5543710021321, 460.5543710021321, 460.5543710021321, 460.5543710021321, 460.5543710021321, 460.5543710021321, 60.0
+fauna.founders.colonist.gut.bite_per_body_s	0.001396011396011396
+fauna.founders.colonist.gut.digestion_s.*	42.9795918367347, 42.9795918367347, 71.6326530612245, 42.9795918367347, 42.9795918367347, 42.9795918367347, 66.85714285714285, 42.9795918367347
 fauna.founders.colonist.gut.full_tolerance	0.98
 fauna.founders.colonist.gut.mass_exponent	0.75
 fauna.founders.colonist.gut.refill_gap	0.1
@@ -1918,7 +1918,7 @@ fauna.founders.colonist.larva.visible_count	(absent)
 fauna.founders.colonist.larva_bite_half_stock	(absent)
 fauna.founders.colonist.larva_sight_m	0.0
 fauna.founders.colonist.mass_scale	110.0
-fauna.founders.colonist.motor_respiration_per_s	0.000009305555555555555
+fauna.founders.colonist.motor_respiration_per_s	0.00005982905982905984
 fauna.founders.colonist.mouth_ceiling_fraction	1.2
 fauna.founders.colonist.mouth_floor_fraction	0.0
 fauna.founders.colonist.mouth_reach_length_fraction	1.0
@@ -2076,7 +2076,7 @@ fauna.founders.colonist.pack.tactics.wound_cost	(absent)
 fauna.founders.colonist.pack.tactics.young_gain	(absent)
 fauna.founders.colonist.pack.tactics.young_length_fraction	(absent)
 fauna.founders.colonist.pack.territory_radius_m	(absent)
-fauna.founders.colonist.protein_digestibility.*	0.5, 0.7, 0.9, 0.65, 0.75, 0.8, 0.5, 0.8
+fauna.founders.colonist.protein_digestibility.*	0.75, 0.75, 0.9, 0.7, 0.75, 0.85, 0.8, 0.9
 fauna.founders.colonist.rest.bed_scent	0.0
 fauna.founders.colonist.rest.bed_search_s	0.0
 fauna.founders.colonist.rest.brain_bout_s	3.0
@@ -2112,7 +2112,7 @@ fauna.founders.colonist.senses.still_gain	1.25
 fauna.founders.colonist.senses.still_settle_s	0.5
 fauna.founders.colonist.senses.tremor_m	0.5
 fauna.founders.colonist.senses.tremor_min	0.003
-fauna.founders.colonist.sleep_upkeep	0.5
+fauna.founders.colonist.sleep_upkeep	0.3333333333333333
 fauna.founders.colonist.sprint.body_lengths_per_s	11.200000000000001
 fauna.founders.colonist.sprint.endurance_s	15.0
 fauna.founders.colonist.sprint.recovery_s	60.0
@@ -2158,7 +2158,7 @@ fauna.founders.colonist.wake_hunger	0.9
 fauna.founders.colonist.wall_climb_cost_factor	2.0
 fauna.founders.colonist.water_margin_m	0.0
 fauna.founders.colonist.yaw_cap_rad_per_s	2.0
-fauna.founders.colonist.yield_by_food.*	0.5, 0.5, 0.6, 0.5, 0.5, 0.5, 0.6, 0.5
+fauna.founders.colonist.yield_by_food.*	0.45, 0.45, 0.75, 0.45, 0.45, 0.45, 0.7, 0.45
 fauna.founders.colonist.young.arrive_m	0.0
 fauna.founders.colonist.young.excursion_m	0.0
 fauna.founders.colonist.young.excursion_per_h.*	0.0, 0.0
@@ -2247,27 +2247,27 @@ fauna.founders.colony.core.body_max	0.00195
 fauna.founders.colony.core.body_min	0.0000325
 fauna.founders.colony.core.drown_depth_m	0.2
 fauna.founders.colony.core.energy_density	2.0
-fauna.founders.colony.core.fuel_cap	0.2
-fauna.founders.colony.core.growth_max_per_s	0.0000034
-fauna.founders.colony.core.growth_reserve_floor	0.5
+fauna.founders.colony.core.fuel_cap	0.15
+fauna.founders.colony.core.growth_max_per_s	0.0000012231691919191918
+fauna.founders.colony.core.growth_reserve_floor	0.25
 fauna.founders.colony.core.lifespan_median_s	172800.0
-fauna.founders.colony.core.maintenance_per_s	0.000004166666666666667
+fauna.founders.colony.core.maintenance_per_s	0.000025475543478260868
 fauna.founders.colony.core.n_pool_cap	0.05
 fauna.founders.colony.core.n_pool_half_life_s	900.0
-fauna.founders.colony.core.n_tissue	0.05
-fauna.founders.colony.core.reproduction.birth_interval_s	1800.0
+fauna.founders.colony.core.n_tissue	0.035
+fauna.founders.colony.core.reproduction.birth_interval_s	2304.0
 fauna.founders.colony.core.reproduction.breeding_phase	0.0
 fauna.founders.colony.core.reproduction.breeding_window	0.0
-fauna.founders.colony.core.reproduction.brood_share	0.0
-fauna.founders.colony.core.reproduction.clutch_hold_max_s	0.0
-fauna.founders.colony.core.reproduction.clutch_max	0
+fauna.founders.colony.core.reproduction.brood_share	0.8
+fauna.founders.colony.core.reproduction.clutch_hold_max_s	180.0
+fauna.founders.colony.core.reproduction.clutch_max	3
 fauna.founders.colony.core.reproduction.clutch_size	1
 fauna.founders.colony.core.reproduction.egg_fungus_radius_m	0.0
 fauna.founders.colony.core.reproduction.egg_organic	0.0000325
 fauna.founders.colony.core.reproduction.gestation_loss_fraction	0.25
 fauna.founders.colony.core.reproduction.gestation_s	0.0
 fauna.founders.colony.core.reproduction.gestation_upkeep_factor	1.0
-fauna.founders.colony.core.reproduction.incubation_s	300.0
+fauna.founders.colony.core.reproduction.incubation_s	288.0
 fauna.founders.colony.core.reproduction.litter_min	0.0
 fauna.founders.colony.core.reproduction.litters_per_year	0
 fauna.founders.colony.core.reproduction.nest_crowd_max	0
@@ -2278,10 +2278,10 @@ fauna.founders.colony.core.reproduction.nest_seek_give_up_s	60.0
 fauna.founders.colony.core.reproduction.nest_seek_m	3.0
 fauna.founders.colony.core.reproduction.nest_shun_s	600.0
 fauna.founders.colony.core.reproduction.surplus_floor	0.00013
-fauna.founders.colony.core.reproduction.surplus_hold_s	900.0
+fauna.founders.colony.core.reproduction.surplus_hold_s	432.0
 fauna.founders.colony.core.reproduction.surplus_share	0.8
 fauna.founders.colony.core.reproduction.young_per_birth	1
-fauna.founders.colony.core.reserve_cap	0.5
+fauna.founders.colony.core.reserve_cap	0.3
 fauna.founders.colony.counter.cost	(absent)
 fauna.founders.colony.counter.damage	(absent)
 fauna.founders.colony.counter.reach	(absent)
@@ -2372,7 +2372,7 @@ fauna.founders.colony.gut.s0	0.15
 fauna.founders.colony.gut.stomach_k	0.02
 fauna.founders.colony.gut_seeds.gut_transit_s	(absent)
 fauna.founders.colony.gut_seeds.seeds_per_fruit_organic	(absent)
-fauna.founders.colony.heal_cost	0.027
+fauna.founders.colony.heal_cost	0.016508152173913042
 fauna.founders.colony.herding.comfort_m	0.0
 fauna.founders.colony.herding.herd_max	0
 fauna.founders.colony.herding.memory_s	0.0
@@ -2450,7 +2450,7 @@ fauna.founders.colony.larva.visible_count	(absent)
 fauna.founders.colony.larva_bite_half_stock	(absent)
 fauna.founders.colony.larva_sight_m	0.0
 fauna.founders.colony.mass_scale	1.0
-fauna.founders.colony.motor_respiration_per_s	0.000004166666666666667
+fauna.founders.colony.motor_respiration_per_s	0.000025475543478260868
 fauna.founders.colony.mouth_ceiling_fraction	1.33
 fauna.founders.colony.mouth_floor_fraction	0.0
 fauna.founders.colony.mouth_reach_length_fraction	0.25
@@ -2608,7 +2608,7 @@ fauna.founders.colony.pack.tactics.wound_cost	(absent)
 fauna.founders.colony.pack.tactics.young_gain	(absent)
 fauna.founders.colony.pack.tactics.young_length_fraction	(absent)
 fauna.founders.colony.pack.territory_radius_m	(absent)
-fauna.founders.colony.protein_digestibility.*	0.5, 0.7, 0.9, 0.65, 0.75, 0.8, 0.5, 0.8
+fauna.founders.colony.protein_digestibility.*	0.75, 0.75, 0.9, 0.7, 0.75, 0.85, 0.8, 0.9
 fauna.founders.colony.rest.bed_scent	0.0
 fauna.founders.colony.rest.bed_search_s	0.0
 fauna.founders.colony.rest.brain_bout_s	1.0
@@ -2644,7 +2644,7 @@ fauna.founders.colony.senses.still_gain	1.0
 fauna.founders.colony.senses.still_settle_s	0.0
 fauna.founders.colony.senses.tremor_m	0.0
 fauna.founders.colony.senses.tremor_min	0.0
-fauna.founders.colony.sleep_upkeep	0.3
+fauna.founders.colony.sleep_upkeep	0.2
 fauna.founders.colony.sprint.body_lengths_per_s	0.0
 fauna.founders.colony.sprint.endurance_s	0.0
 fauna.founders.colony.sprint.recovery_s	0.0
@@ -2690,7 +2690,7 @@ fauna.founders.colony.wake_hunger	0.9
 fauna.founders.colony.wall_climb_cost_factor	2.0
 fauna.founders.colony.water_margin_m	0.0
 fauna.founders.colony.yaw_cap_rad_per_s	2.0
-fauna.founders.colony.yield_by_food.*	0.5, 0.5, 0.8, 0.5, 0.5, 0.5, 0.5, 0.5
+fauna.founders.colony.yield_by_food.*	0.5, 0.5, 0.75, 0.45, 0.5, 0.9, 0.65, 0.75
 fauna.founders.colony.young.arrive_m	0.0
 fauna.founders.colony.young.excursion_m	0.0
 fauna.founders.colony.young.excursion_per_h.*	0.0, 0.0
@@ -2773,21 +2773,21 @@ fauna.founders.frondgrazer.catch_gain_min	0.0
 fauna.founders.frondgrazer.climb_speed_fraction	0.5
 fauna.founders.frondgrazer.contact_height_fraction	0.5
 fauna.founders.frondgrazer.core.birth_body	3.3
-fauna.founders.frondgrazer.core.birth_cost	1.1
+fauna.founders.frondgrazer.core.birth_cost	0.9900000000000001
 fauna.founders.frondgrazer.core.bite_half_stock	0.0004
 fauna.founders.frondgrazer.core.body_max	5.5
 fauna.founders.frondgrazer.core.body_min	0.55
 fauna.founders.frondgrazer.core.drown_depth_m	0.2
 fauna.founders.frondgrazer.core.energy_density	2.0
-fauna.founders.frondgrazer.core.fuel_cap	0.2
-fauna.founders.frondgrazer.core.growth_max_per_s	0.0010450000000000001
+fauna.founders.frondgrazer.core.fuel_cap	0.1
+fauna.founders.frondgrazer.core.growth_max_per_s	0.0002291666666666667
 fauna.founders.frondgrazer.core.growth_reserve_floor	0.5
 fauna.founders.frondgrazer.core.lifespan_median_s	86400.0
-fauna.founders.frondgrazer.core.maintenance_per_s	0.000008333333333333334
+fauna.founders.frondgrazer.core.maintenance_per_s	0.00007211538461538462
 fauna.founders.frondgrazer.core.n_pool_cap	0.05
 fauna.founders.frondgrazer.core.n_pool_half_life_s	900.0
-fauna.founders.frondgrazer.core.n_tissue	0.05
-fauna.founders.frondgrazer.core.reproduction.birth_interval_s	1800.0
+fauna.founders.frondgrazer.core.n_tissue	0.035
+fauna.founders.frondgrazer.core.reproduction.birth_interval_s	5760.0
 fauna.founders.frondgrazer.core.reproduction.breeding_phase	0.0
 fauna.founders.frondgrazer.core.reproduction.breeding_window	0.0
 fauna.founders.frondgrazer.core.reproduction.brood_share	0.0
@@ -2797,7 +2797,7 @@ fauna.founders.frondgrazer.core.reproduction.clutch_size	0
 fauna.founders.frondgrazer.core.reproduction.egg_fungus_radius_m	0.0
 fauna.founders.frondgrazer.core.reproduction.egg_organic	0.0
 fauna.founders.frondgrazer.core.reproduction.gestation_loss_fraction	0.25
-fauna.founders.frondgrazer.core.reproduction.gestation_s	180.0
+fauna.founders.frondgrazer.core.reproduction.gestation_s	8640.0
 fauna.founders.frondgrazer.core.reproduction.gestation_upkeep_factor	1.0
 fauna.founders.frondgrazer.core.reproduction.incubation_s	0.0
 fauna.founders.frondgrazer.core.reproduction.litter_min	0.0
@@ -2809,11 +2809,11 @@ fauna.founders.frondgrazer.core.reproduction.nest_seek	false
 fauna.founders.frondgrazer.core.reproduction.nest_seek_give_up_s	60.0
 fauna.founders.frondgrazer.core.reproduction.nest_seek_m	3.0
 fauna.founders.frondgrazer.core.reproduction.nest_shun_s	600.0
-fauna.founders.frondgrazer.core.reproduction.surplus_floor	0.55
-fauna.founders.frondgrazer.core.reproduction.surplus_hold_s	900.0
+fauna.founders.frondgrazer.core.reproduction.surplus_floor	0.13750000000000004
+fauna.founders.frondgrazer.core.reproduction.surplus_hold_s	576.0
 fauna.founders.frondgrazer.core.reproduction.surplus_share	0.8
 fauna.founders.frondgrazer.core.reproduction.young_per_birth	1
-fauna.founders.frondgrazer.core.reserve_cap	0.5
+fauna.founders.frondgrazer.core.reserve_cap	0.25
 fauna.founders.frondgrazer.counter.cost	(absent)
 fauna.founders.frondgrazer.counter.damage	(absent)
 fauna.founders.frondgrazer.counter.reach	(absent)
@@ -2895,8 +2895,8 @@ fauna.founders.frondgrazer.glider.roost_search_m	(absent)
 fauna.founders.frondgrazer.grooming.groom_radius_m	0.0
 fauna.founders.frondgrazer.grooming.groom_s	0.0
 fauna.founders.frondgrazer.grooming.groom_seek_m	0.0
-fauna.founders.frondgrazer.gut.bite_per_body_s	0.000346706
-fauna.founders.frondgrazer.gut.digestion_s.*	346.1145754616303, 346.1145754616303, 346.1145754616303, 346.1145754616303, 346.1145754616303, 346.1145754616303, 346.1145754616303, 120.0
+fauna.founders.frondgrazer.gut.bite_per_body_s	0.0022435897435897434
+fauna.founders.frondgrazer.gut.digestion_s.*	53.48571428571429, 53.48571428571429, 53.48571428571429, 53.48571428571429, 53.48571428571429, 53.48571428571429, 53.48571428571429, 53.48571428571429
 fauna.founders.frondgrazer.gut.full_tolerance	0.98
 fauna.founders.frondgrazer.gut.mass_exponent	0.75
 fauna.founders.frondgrazer.gut.refill_gap	0.1
@@ -2982,7 +2982,7 @@ fauna.founders.frondgrazer.larva.visible_count	(absent)
 fauna.founders.frondgrazer.larva_bite_half_stock	(absent)
 fauna.founders.frondgrazer.larva_sight_m	0.0
 fauna.founders.frondgrazer.mass_scale	110.0
-fauna.founders.frondgrazer.motor_respiration_per_s	0.000008333333333333334
+fauna.founders.frondgrazer.motor_respiration_per_s	0.000057692307692307704
 fauna.founders.frondgrazer.mouth_ceiling_fraction	1.33
 fauna.founders.frondgrazer.mouth_floor_fraction	0.0
 fauna.founders.frondgrazer.mouth_reach_length_fraction	0.25
@@ -3140,7 +3140,7 @@ fauna.founders.frondgrazer.pack.tactics.wound_cost	(absent)
 fauna.founders.frondgrazer.pack.tactics.young_gain	(absent)
 fauna.founders.frondgrazer.pack.tactics.young_length_fraction	(absent)
 fauna.founders.frondgrazer.pack.territory_radius_m	(absent)
-fauna.founders.frondgrazer.protein_digestibility.*	0.5, 0.7, 0.9, 0.65, 0.75, 0.8, 0.5, 0.8
+fauna.founders.frondgrazer.protein_digestibility.*	0.75, 0.75, 0.9, 0.7, 0.75, 0.85, 0.8, 0.9
 fauna.founders.frondgrazer.rest.bed_scent	0.0
 fauna.founders.frondgrazer.rest.bed_search_s	0.0
 fauna.founders.frondgrazer.rest.brain_bout_s	3.0
@@ -3176,7 +3176,7 @@ fauna.founders.frondgrazer.senses.still_gain	1.25
 fauna.founders.frondgrazer.senses.still_settle_s	0.5
 fauna.founders.frondgrazer.senses.tremor_m	1.0
 fauna.founders.frondgrazer.senses.tremor_min	0.003
-fauna.founders.frondgrazer.sleep_upkeep	0.5
+fauna.founders.frondgrazer.sleep_upkeep	0.3333333333333333
 fauna.founders.frondgrazer.sprint.body_lengths_per_s	0.0
 fauna.founders.frondgrazer.sprint.endurance_s	0.0
 fauna.founders.frondgrazer.sprint.recovery_s	0.0
@@ -3222,7 +3222,7 @@ fauna.founders.frondgrazer.wake_hunger	0.9
 fauna.founders.frondgrazer.wall_climb_cost_factor	2.0
 fauna.founders.frondgrazer.water_margin_m	0.0
 fauna.founders.frondgrazer.yaw_cap_rad_per_s	2.0
-fauna.founders.frondgrazer.yield_by_food.*	0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5
+fauna.founders.frondgrazer.yield_by_food.*	0.45, 0.45, 0.45, 0.45, 0.45, 0.45, 0.45, 0.45
 fauna.founders.frondgrazer.young.arrive_m	0.0
 fauna.founders.frondgrazer.young.excursion_m	0.0
 fauna.founders.frondgrazer.young.excursion_per_h.*	0.0, 0.0
@@ -3305,29 +3305,29 @@ fauna.founders.lanternjaw.catch_gain_min	0.0
 fauna.founders.lanternjaw.climb_speed_fraction	0.5
 fauna.founders.lanternjaw.contact_height_fraction	0.5
 fauna.founders.lanternjaw.core.birth_body	0.147
-fauna.founders.lanternjaw.core.birth_cost	0.05999999999999999
+fauna.founders.lanternjaw.core.birth_cost	0.030239999999999996
 fauna.founders.lanternjaw.core.bite_half_stock	0.0007
 fauna.founders.lanternjaw.core.body_max	0.42
-fauna.founders.lanternjaw.core.body_min	0.020999999999999998
+fauna.founders.lanternjaw.core.body_min	0.0168
 fauna.founders.lanternjaw.core.drown_depth_m	0.2
 fauna.founders.lanternjaw.core.energy_density	2.0
-fauna.founders.lanternjaw.core.fuel_cap	0.2
-fauna.founders.lanternjaw.core.growth_max_per_s	0.00011999999999999999
-fauna.founders.lanternjaw.core.growth_reserve_floor	0.5
-fauna.founders.lanternjaw.core.lifespan_median_s	86400.0
-fauna.founders.lanternjaw.core.maintenance_per_s	0.000009722222222222223
+fauna.founders.lanternjaw.core.fuel_cap	0.15
+fauna.founders.lanternjaw.core.growth_max_per_s	0.000028
+fauna.founders.lanternjaw.core.growth_reserve_floor	0.25
+fauna.founders.lanternjaw.core.lifespan_median_s	57600.0
+fauna.founders.lanternjaw.core.maintenance_per_s	0.000016983695652173917
 fauna.founders.lanternjaw.core.n_pool_cap	0.05
 fauna.founders.lanternjaw.core.n_pool_half_life_s	900.0
-fauna.founders.lanternjaw.core.n_tissue	0.05
-fauna.founders.lanternjaw.core.reproduction.birth_interval_s	43200.0
+fauna.founders.lanternjaw.core.n_tissue	0.035
+fauna.founders.lanternjaw.core.reproduction.birth_interval_s	10080.0
 fauna.founders.lanternjaw.core.reproduction.breeding_phase	0.0
 fauna.founders.lanternjaw.core.reproduction.breeding_window	0.0
 fauna.founders.lanternjaw.core.reproduction.brood_share	0.75
-fauna.founders.lanternjaw.core.reproduction.clutch_hold_max_s	1800.0
-fauna.founders.lanternjaw.core.reproduction.clutch_max	7
+fauna.founders.lanternjaw.core.reproduction.clutch_hold_max_s	180.0
+fauna.founders.lanternjaw.core.reproduction.clutch_max	6
 fauna.founders.lanternjaw.core.reproduction.clutch_size	3
 fauna.founders.lanternjaw.core.reproduction.egg_fungus_radius_m	0.0
-fauna.founders.lanternjaw.core.reproduction.egg_organic	0.024999999999999994
+fauna.founders.lanternjaw.core.reproduction.egg_organic	0.020159999999999994
 fauna.founders.lanternjaw.core.reproduction.gestation_loss_fraction	0.25
 fauna.founders.lanternjaw.core.reproduction.gestation_s	0.0
 fauna.founders.lanternjaw.core.reproduction.gestation_upkeep_factor	1.0
@@ -3341,11 +3341,11 @@ fauna.founders.lanternjaw.core.reproduction.nest_seek	false
 fauna.founders.lanternjaw.core.reproduction.nest_seek_give_up_s	60.0
 fauna.founders.lanternjaw.core.reproduction.nest_seek_m	3.0
 fauna.founders.lanternjaw.core.reproduction.nest_shun_s	600.0
-fauna.founders.lanternjaw.core.reproduction.surplus_floor	0.023999999999999997
-fauna.founders.lanternjaw.core.reproduction.surplus_hold_s	900.0
+fauna.founders.lanternjaw.core.reproduction.surplus_floor	0.0050399999999999985
+fauna.founders.lanternjaw.core.reproduction.surplus_hold_s	432.0
 fauna.founders.lanternjaw.core.reproduction.surplus_share	0.8
 fauna.founders.lanternjaw.core.reproduction.young_per_birth	1
-fauna.founders.lanternjaw.core.reserve_cap	0.6
+fauna.founders.lanternjaw.core.reserve_cap	0.35
 fauna.founders.lanternjaw.counter.cost	100.0
 fauna.founders.lanternjaw.counter.damage	0.7
 fauna.founders.lanternjaw.counter.reach	0.5
@@ -3427,10 +3427,10 @@ fauna.founders.lanternjaw.glider.roost_search_m	(absent)
 fauna.founders.lanternjaw.grooming.groom_radius_m	0.0
 fauna.founders.lanternjaw.grooming.groom_s	0.0
 fauna.founders.lanternjaw.grooming.groom_seek_m	0.0
-fauna.founders.lanternjaw.gut.bite_per_body_s	0.000226877884
-fauna.founders.lanternjaw.gut.digestion_s.*	1322.2972407482432, 1322.2972407482432, 1322.2972407482432, 1322.2972407482432, 1322.2972407482432, 1322.2972407482432, 1322.2972407482432, 300.0
+fauna.founders.lanternjaw.gut.bite_per_body_s	0.0009592391304347828
+fauna.founders.lanternjaw.gut.digestion_s.*	250.19830028328604, 250.19830028328604, 312.7478753541076, 250.19830028328604, 250.19830028328604, 250.19830028328604, 250.19830028328604, 250.19830028328604
 fauna.founders.lanternjaw.gut.full_tolerance	0.98
-fauna.founders.lanternjaw.gut.mass_exponent	0.75
+fauna.founders.lanternjaw.gut.mass_exponent	0.65
 fauna.founders.lanternjaw.gut.refill_gap	0.1
 fauna.founders.lanternjaw.gut.s0	0.15
 fauna.founders.lanternjaw.gut.stomach_k	0.15
@@ -3514,7 +3514,7 @@ fauna.founders.lanternjaw.larva.visible_count	(absent)
 fauna.founders.lanternjaw.larva_bite_half_stock	(absent)
 fauna.founders.lanternjaw.larva_sight_m	0.0
 fauna.founders.lanternjaw.mass_scale	11.999999999999998
-fauna.founders.lanternjaw.motor_respiration_per_s	0.000009722222222222223
+fauna.founders.lanternjaw.motor_respiration_per_s	0.000016983695652173917
 fauna.founders.lanternjaw.mouth_ceiling_fraction	1.33
 fauna.founders.lanternjaw.mouth_floor_fraction	0.0
 fauna.founders.lanternjaw.mouth_reach_length_fraction	0.25
@@ -3672,7 +3672,7 @@ fauna.founders.lanternjaw.pack.tactics.wound_cost	(absent)
 fauna.founders.lanternjaw.pack.tactics.young_gain	(absent)
 fauna.founders.lanternjaw.pack.tactics.young_length_fraction	(absent)
 fauna.founders.lanternjaw.pack.territory_radius_m	(absent)
-fauna.founders.lanternjaw.protein_digestibility.*	0.5, 0.7, 0.9, 0.65, 0.75, 0.8, 0.5, 0.8
+fauna.founders.lanternjaw.protein_digestibility.*	0.75, 0.75, 0.9, 0.7, 0.75, 0.85, 0.8, 0.9
 fauna.founders.lanternjaw.rest.bed_scent	0.0
 fauna.founders.lanternjaw.rest.bed_search_s	0.0
 fauna.founders.lanternjaw.rest.brain_bout_s	1.0
@@ -3708,7 +3708,7 @@ fauna.founders.lanternjaw.senses.still_gain	1.25
 fauna.founders.lanternjaw.senses.still_settle_s	0.5
 fauna.founders.lanternjaw.senses.tremor_m	3.0
 fauna.founders.lanternjaw.senses.tremor_min	0.003
-fauna.founders.lanternjaw.sleep_upkeep	0.3
+fauna.founders.lanternjaw.sleep_upkeep	0.2
 fauna.founders.lanternjaw.sprint.body_lengths_per_s	0.0
 fauna.founders.lanternjaw.sprint.endurance_s	0.0
 fauna.founders.lanternjaw.sprint.recovery_s	0.0
@@ -3754,7 +3754,7 @@ fauna.founders.lanternjaw.wake_hunger	0.9
 fauna.founders.lanternjaw.wall_climb_cost_factor	2.0
 fauna.founders.lanternjaw.water_margin_m	0.0
 fauna.founders.lanternjaw.yaw_cap_rad_per_s	2.0
-fauna.founders.lanternjaw.yield_by_food.*	0.6, 0.6, 0.8, 0.6, 0.6, 0.6, 0.6, 0.6
+fauna.founders.lanternjaw.yield_by_food.*	0.6, 0.6, 0.75, 0.6, 0.6, 0.6, 0.6, 0.6
 fauna.founders.lanternjaw.young.arrive_m	0.0
 fauna.founders.lanternjaw.young.excursion_m	0.0
 fauna.founders.lanternjaw.young.excursion_per_h.*	0.0, 0.0
@@ -3836,34 +3836,34 @@ fauna.founders.littershredder.catch_foray_s	8.0
 fauna.founders.littershredder.catch_gain_min	0.0
 fauna.founders.littershredder.climb_speed_fraction	0.5
 fauna.founders.littershredder.contact_height_fraction	0.5
-fauna.founders.littershredder.core.birth_body	0.12
-fauna.founders.littershredder.core.birth_cost	0.06
+fauna.founders.littershredder.core.birth_body	0.04800000000000001
+fauna.founders.littershredder.core.birth_cost	0.015120000000000003
 fauna.founders.littershredder.core.bite_half_stock	0.0002
 fauna.founders.littershredder.core.body_max	0.12
-fauna.founders.littershredder.core.body_min	0.03
+fauna.founders.littershredder.core.body_min	0.008400000000000001
 fauna.founders.littershredder.core.drown_depth_m	0.2
 fauna.founders.littershredder.core.energy_density	2.0
-fauna.founders.littershredder.core.fuel_cap	0.2
-fauna.founders.littershredder.core.growth_max_per_s	0.00003264
-fauna.founders.littershredder.core.growth_reserve_floor	0.5
-fauna.founders.littershredder.core.lifespan_median_s	86400.0
-fauna.founders.littershredder.core.maintenance_per_s	0.000004166666666666667
+fauna.founders.littershredder.core.fuel_cap	0.15
+fauna.founders.littershredder.core.growth_max_per_s	0.000011742424242424242
+fauna.founders.littershredder.core.growth_reserve_floor	0.25
+fauna.founders.littershredder.core.lifespan_median_s	43200.0
+fauna.founders.littershredder.core.maintenance_per_s	0.000025475543478260868
 fauna.founders.littershredder.core.n_pool_cap	0.05
 fauna.founders.littershredder.core.n_pool_half_life_s	900.0
-fauna.founders.littershredder.core.n_tissue	0.05
-fauna.founders.littershredder.core.reproduction.birth_interval_s	1800.0
+fauna.founders.littershredder.core.n_tissue	0.035
+fauna.founders.littershredder.core.reproduction.birth_interval_s	2304.0
 fauna.founders.littershredder.core.reproduction.breeding_phase	0.0
 fauna.founders.littershredder.core.reproduction.breeding_window	0.0
-fauna.founders.littershredder.core.reproduction.brood_share	0.0
-fauna.founders.littershredder.core.reproduction.clutch_hold_max_s	0.0
-fauna.founders.littershredder.core.reproduction.clutch_max	0
+fauna.founders.littershredder.core.reproduction.brood_share	0.8
+fauna.founders.littershredder.core.reproduction.clutch_hold_max_s	180.0
+fauna.founders.littershredder.core.reproduction.clutch_max	3
 fauna.founders.littershredder.core.reproduction.clutch_size	1
 fauna.founders.littershredder.core.reproduction.egg_fungus_radius_m	0.0
-fauna.founders.littershredder.core.reproduction.egg_organic	0.0384
+fauna.founders.littershredder.core.reproduction.egg_organic	0.01008
 fauna.founders.littershredder.core.reproduction.gestation_loss_fraction	0.25
 fauna.founders.littershredder.core.reproduction.gestation_s	0.0
 fauna.founders.littershredder.core.reproduction.gestation_upkeep_factor	1.0
-fauna.founders.littershredder.core.reproduction.incubation_s	300.0
+fauna.founders.littershredder.core.reproduction.incubation_s	288.0
 fauna.founders.littershredder.core.reproduction.litter_min	0.0
 fauna.founders.littershredder.core.reproduction.litters_per_year	0
 fauna.founders.littershredder.core.reproduction.nest_crowd_max	0
@@ -3873,11 +3873,11 @@ fauna.founders.littershredder.core.reproduction.nest_seek	false
 fauna.founders.littershredder.core.reproduction.nest_seek_give_up_s	60.0
 fauna.founders.littershredder.core.reproduction.nest_seek_m	3.0
 fauna.founders.littershredder.core.reproduction.nest_shun_s	600.0
-fauna.founders.littershredder.core.reproduction.surplus_floor	0.006
-fauna.founders.littershredder.core.reproduction.surplus_hold_s	900.0
+fauna.founders.littershredder.core.reproduction.surplus_floor	0.00252
+fauna.founders.littershredder.core.reproduction.surplus_hold_s	432.0
 fauna.founders.littershredder.core.reproduction.surplus_share	0.8
 fauna.founders.littershredder.core.reproduction.young_per_birth	1
-fauna.founders.littershredder.core.reserve_cap	0.5
+fauna.founders.littershredder.core.reserve_cap	0.3
 fauna.founders.littershredder.counter.cost	(absent)
 fauna.founders.littershredder.counter.damage	(absent)
 fauna.founders.littershredder.counter.reach	(absent)
@@ -3959,16 +3959,16 @@ fauna.founders.littershredder.glider.roost_search_m	(absent)
 fauna.founders.littershredder.grooming.groom_radius_m	0.0
 fauna.founders.littershredder.grooming.groom_s	0.0
 fauna.founders.littershredder.grooming.groom_seek_m	0.0
-fauna.founders.littershredder.gut.bite_per_body_s	0.00012203633333333333
-fauna.founders.littershredder.gut.digestion_s.*	327.77123752762157, 327.77123752762157, 327.77123752762157, 327.77123752762157, 327.77123752762157, 327.77123752762157, 327.77123752762157, 120.0
+fauna.founders.littershredder.gut.bite_per_body_s	0.0007133152173913043
+fauna.founders.littershredder.gut.digestion_s.*	70.0952380952381, 70.0952380952381, 105.14285714285715, 63.085714285714296, 70.0952380952381, 126.17142857142859, 91.12380952380953, 105.14285714285715
 fauna.founders.littershredder.gut.full_tolerance	0.98
-fauna.founders.littershredder.gut.mass_exponent	0.75
+fauna.founders.littershredder.gut.mass_exponent	0.55
 fauna.founders.littershredder.gut.refill_gap	0.1
 fauna.founders.littershredder.gut.s0	0.15
-fauna.founders.littershredder.gut.stomach_k	0.02
+fauna.founders.littershredder.gut.stomach_k	0.025
 fauna.founders.littershredder.gut_seeds.gut_transit_s	(absent)
 fauna.founders.littershredder.gut_seeds.seeds_per_fruit_organic	(absent)
-fauna.founders.littershredder.heal_cost	0.027
+fauna.founders.littershredder.heal_cost	0.016508152173913042
 fauna.founders.littershredder.herding.comfort_m	0.0
 fauna.founders.littershredder.herding.herd_max	0
 fauna.founders.littershredder.herding.memory_s	0.0
@@ -4046,7 +4046,7 @@ fauna.founders.littershredder.larva.visible_count	(absent)
 fauna.founders.littershredder.larva_bite_half_stock	(absent)
 fauna.founders.littershredder.larva_sight_m	0.0
 fauna.founders.littershredder.mass_scale	9.6
-fauna.founders.littershredder.motor_respiration_per_s	0.000004166666666666667
+fauna.founders.littershredder.motor_respiration_per_s	0.000025475543478260868
 fauna.founders.littershredder.mouth_ceiling_fraction	1.33
 fauna.founders.littershredder.mouth_floor_fraction	0.0
 fauna.founders.littershredder.mouth_reach_length_fraction	0.25
@@ -4204,7 +4204,7 @@ fauna.founders.littershredder.pack.tactics.wound_cost	(absent)
 fauna.founders.littershredder.pack.tactics.young_gain	(absent)
 fauna.founders.littershredder.pack.tactics.young_length_fraction	(absent)
 fauna.founders.littershredder.pack.territory_radius_m	(absent)
-fauna.founders.littershredder.protein_digestibility.*	0.5, 0.7, 0.9, 0.65, 0.75, 0.8, 0.5, 0.8
+fauna.founders.littershredder.protein_digestibility.*	0.75, 0.75, 0.9, 0.7, 0.75, 0.85, 0.8, 0.9
 fauna.founders.littershredder.rest.bed_scent	0.0
 fauna.founders.littershredder.rest.bed_search_s	0.0
 fauna.founders.littershredder.rest.brain_bout_s	2.5
@@ -4240,7 +4240,7 @@ fauna.founders.littershredder.senses.still_gain	1.25
 fauna.founders.littershredder.senses.still_settle_s	0.5
 fauna.founders.littershredder.senses.tremor_m	2.0
 fauna.founders.littershredder.senses.tremor_min	0.003
-fauna.founders.littershredder.sleep_upkeep	0.3
+fauna.founders.littershredder.sleep_upkeep	0.2
 fauna.founders.littershredder.sprint.body_lengths_per_s	0.0
 fauna.founders.littershredder.sprint.endurance_s	0.0
 fauna.founders.littershredder.sprint.recovery_s	0.0
@@ -4286,7 +4286,7 @@ fauna.founders.littershredder.wake_hunger	0.9
 fauna.founders.littershredder.wall_climb_cost_factor	2.0
 fauna.founders.littershredder.water_margin_m	0.0
 fauna.founders.littershredder.yaw_cap_rad_per_s	2.0
-fauna.founders.littershredder.yield_by_food.*	0.5, 0.5, 0.8, 0.5, 0.5, 0.5, 0.5, 0.5
+fauna.founders.littershredder.yield_by_food.*	0.5, 0.5, 0.75, 0.45, 0.5, 0.9, 0.65, 0.75
 fauna.founders.littershredder.young.arrive_m	0.0
 fauna.founders.littershredder.young.excursion_m	0.0
 fauna.founders.littershredder.young.excursion_per_h.*	0.0, 0.0
@@ -4369,23 +4369,23 @@ fauna.founders.loftstrider.catch_gain_min	0.0
 fauna.founders.loftstrider.climb_speed_fraction	0.5
 fauna.founders.loftstrider.contact_height_fraction	0.15
 fauna.founders.loftstrider.core.birth_body	21.599999999999998
-fauna.founders.loftstrider.core.birth_cost	7.2
+fauna.founders.loftstrider.core.birth_cost	6.480000000000001
 fauna.founders.loftstrider.core.bite_half_stock	0.0004
 fauna.founders.loftstrider.core.body_max	36.0
 fauna.founders.loftstrider.core.body_min	3.6
 fauna.founders.loftstrider.core.drown_depth_m	0.2
 fauna.founders.loftstrider.core.energy_density	2.0
-fauna.founders.loftstrider.core.fuel_cap	0.2
-fauna.founders.loftstrider.core.growth_max_per_s	0.006840000000000001
+fauna.founders.loftstrider.core.fuel_cap	0.1
+fauna.founders.loftstrider.core.growth_max_per_s	0.00075
 fauna.founders.loftstrider.core.growth_reserve_floor	0.5
 fauna.founders.loftstrider.core.lifespan_median_s	172800.0
-fauna.founders.loftstrider.core.maintenance_per_s	0.000005555555555555556
+fauna.founders.loftstrider.core.maintenance_per_s	0.000045405982905982906
 fauna.founders.loftstrider.core.n_pool_cap	0.05
 fauna.founders.loftstrider.core.n_pool_half_life_s	900.0
-fauna.founders.loftstrider.core.n_tissue	0.05
-fauna.founders.loftstrider.core.reproduction.birth_interval_s	21600.0
-fauna.founders.loftstrider.core.reproduction.breeding_phase	0.0
-fauna.founders.loftstrider.core.reproduction.breeding_window	0.0
+fauna.founders.loftstrider.core.n_tissue	0.035
+fauna.founders.loftstrider.core.reproduction.birth_interval_s	7200.0
+fauna.founders.loftstrider.core.reproduction.breeding_phase	0.8
+fauna.founders.loftstrider.core.reproduction.breeding_window	0.15
 fauna.founders.loftstrider.core.reproduction.brood_share	0.0
 fauna.founders.loftstrider.core.reproduction.clutch_hold_max_s	0.0
 fauna.founders.loftstrider.core.reproduction.clutch_max	0
@@ -4393,11 +4393,11 @@ fauna.founders.loftstrider.core.reproduction.clutch_size	0
 fauna.founders.loftstrider.core.reproduction.egg_fungus_radius_m	0.0
 fauna.founders.loftstrider.core.reproduction.egg_organic	0.0
 fauna.founders.loftstrider.core.reproduction.gestation_loss_fraction	0.25
-fauna.founders.loftstrider.core.reproduction.gestation_s	3600.0
+fauna.founders.loftstrider.core.reproduction.gestation_s	12960.0
 fauna.founders.loftstrider.core.reproduction.gestation_upkeep_factor	1.0
 fauna.founders.loftstrider.core.reproduction.incubation_s	0.0
 fauna.founders.loftstrider.core.reproduction.litter_min	0.0
-fauna.founders.loftstrider.core.reproduction.litters_per_year	0
+fauna.founders.loftstrider.core.reproduction.litters_per_year	1
 fauna.founders.loftstrider.core.reproduction.nest_crowd_max	0
 fauna.founders.loftstrider.core.reproduction.nest_radius_m	0.0
 fauna.founders.loftstrider.core.reproduction.nest_retry_s	60.0
@@ -4405,11 +4405,11 @@ fauna.founders.loftstrider.core.reproduction.nest_seek	false
 fauna.founders.loftstrider.core.reproduction.nest_seek_give_up_s	60.0
 fauna.founders.loftstrider.core.reproduction.nest_seek_m	3.0
 fauna.founders.loftstrider.core.reproduction.nest_shun_s	600.0
-fauna.founders.loftstrider.core.reproduction.surplus_floor	3.6
-fauna.founders.loftstrider.core.reproduction.surplus_hold_s	1800.0
+fauna.founders.loftstrider.core.reproduction.surplus_floor	1.0799999999999998
+fauna.founders.loftstrider.core.reproduction.surplus_hold_s	576.0
 fauna.founders.loftstrider.core.reproduction.surplus_share	0.8
 fauna.founders.loftstrider.core.reproduction.young_per_birth	1
-fauna.founders.loftstrider.core.reserve_cap	0.5
+fauna.founders.loftstrider.core.reserve_cap	0.3
 fauna.founders.loftstrider.counter.cost	(absent)
 fauna.founders.loftstrider.counter.damage	(absent)
 fauna.founders.loftstrider.counter.reach	(absent)
@@ -4491,16 +4491,16 @@ fauna.founders.loftstrider.glider.roost_search_m	(absent)
 fauna.founders.loftstrider.grooming.groom_radius_m	0.0
 fauna.founders.loftstrider.grooming.groom_s	0.0
 fauna.founders.loftstrider.grooming.groom_seek_m	0.0
-fauna.founders.loftstrider.gut.bite_per_body_s	0.00015555583333333334
-fauna.founders.loftstrider.gut.digestion_s.*	642.8559949000091, 642.8559949000091, 642.8559949000091, 642.8559949000091, 642.8559949000091, 642.8559949000091, 642.8559949000091, 120.0
+fauna.founders.loftstrider.gut.bite_per_body_s	0.001412630579297246
+fauna.founders.loftstrider.gut.digestion_s.*	84.94789915966386, 84.94789915966386, 84.94789915966386, 84.94789915966386, 84.94789915966386, 84.94789915966386, 84.94789915966386, 84.94789915966386
 fauna.founders.loftstrider.gut.full_tolerance	0.98
 fauna.founders.loftstrider.gut.mass_exponent	0.75
 fauna.founders.loftstrider.gut.refill_gap	0.1
 fauna.founders.loftstrider.gut.s0	0.15
-fauna.founders.loftstrider.gut.stomach_k	0.05
+fauna.founders.loftstrider.gut.stomach_k	0.06
 fauna.founders.loftstrider.gut_seeds.gut_transit_s	(absent)
 fauna.founders.loftstrider.gut_seeds.seeds_per_fruit_organic	(absent)
-fauna.founders.loftstrider.heal_cost	0.036
+fauna.founders.loftstrider.heal_cost	0.029423076923076923
 fauna.founders.loftstrider.herding.comfort_m	6.0
 fauna.founders.loftstrider.herding.herd_max	0
 fauna.founders.loftstrider.herding.memory_s	60.0
@@ -4578,7 +4578,7 @@ fauna.founders.loftstrider.larva.visible_count	(absent)
 fauna.founders.loftstrider.larva_bite_half_stock	(absent)
 fauna.founders.loftstrider.larva_sight_m	0.0
 fauna.founders.loftstrider.mass_scale	204.54545454545453
-fauna.founders.loftstrider.motor_respiration_per_s	0.000005555555555555556
+fauna.founders.loftstrider.motor_respiration_per_s	0.00003632478632478633
 fauna.founders.loftstrider.mouth_ceiling_fraction	1.03
 fauna.founders.loftstrider.mouth_floor_fraction	0.235
 fauna.founders.loftstrider.mouth_reach_length_fraction	0.25
@@ -4736,7 +4736,7 @@ fauna.founders.loftstrider.pack.tactics.wound_cost	(absent)
 fauna.founders.loftstrider.pack.tactics.young_gain	(absent)
 fauna.founders.loftstrider.pack.tactics.young_length_fraction	(absent)
 fauna.founders.loftstrider.pack.territory_radius_m	(absent)
-fauna.founders.loftstrider.protein_digestibility.*	0.5, 0.7, 0.9, 0.65, 0.75, 0.8, 0.5, 0.8
+fauna.founders.loftstrider.protein_digestibility.*	0.75, 0.75, 0.9, 0.7, 0.75, 0.85, 0.8, 0.9
 fauna.founders.loftstrider.rest.bed_scent	1.0
 fauna.founders.loftstrider.rest.bed_search_s	30.0
 fauna.founders.loftstrider.rest.brain_bout_s	180.0
@@ -4772,7 +4772,7 @@ fauna.founders.loftstrider.senses.still_gain	1.25
 fauna.founders.loftstrider.senses.still_settle_s	0.5
 fauna.founders.loftstrider.senses.tremor_m	2.0
 fauna.founders.loftstrider.senses.tremor_min	0.003
-fauna.founders.loftstrider.sleep_upkeep	0.5
+fauna.founders.loftstrider.sleep_upkeep	0.3333333333333333
 fauna.founders.loftstrider.sprint.body_lengths_per_s	0.0
 fauna.founders.loftstrider.sprint.endurance_s	0.0
 fauna.founders.loftstrider.sprint.recovery_s	0.0
@@ -4818,7 +4818,7 @@ fauna.founders.loftstrider.wake_hunger	0.9
 fauna.founders.loftstrider.wall_climb_cost_factor	2.0
 fauna.founders.loftstrider.water_margin_m	0.0
 fauna.founders.loftstrider.yaw_cap_rad_per_s	2.0
-fauna.founders.loftstrider.yield_by_food.*	0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5
+fauna.founders.loftstrider.yield_by_food.*	0.45, 0.45, 0.45, 0.45, 0.45, 0.45, 0.45, 0.45
 fauna.founders.loftstrider.young.arrive_m	1.5
 fauna.founders.loftstrider.young.excursion_m	40.0
 fauna.founders.loftstrider.young.excursion_per_h.*	1.0, 4.0
@@ -4900,34 +4900,34 @@ fauna.founders.ripple-snail.catch_foray_s	8.0
 fauna.founders.ripple-snail.catch_gain_min	0.0
 fauna.founders.ripple-snail.climb_speed_fraction	0.5
 fauna.founders.ripple-snail.contact_height_fraction	0.5
-fauna.founders.ripple-snail.core.birth_body	0.046577664
-fauna.founders.ripple-snail.core.birth_cost	0.023288832
+fauna.founders.ripple-snail.core.birth_body	0.0186310656
+fauna.founders.ripple-snail.core.birth_cost	0.005868785664000001
 fauna.founders.ripple-snail.core.bite_half_stock	0.0002
 fauna.founders.ripple-snail.core.body_max	0.046577664
-fauna.founders.ripple-snail.core.body_min	0.011644416
+fauna.founders.ripple-snail.core.body_min	0.00326043648
 fauna.founders.ripple-snail.core.drown_depth_m	0.2
 fauna.founders.ripple-snail.core.energy_density	2.0
-fauna.founders.ripple-snail.core.fuel_cap	0.2
-fauna.founders.ripple-snail.core.growth_max_per_s	0.000012669124607999998
+fauna.founders.ripple-snail.core.fuel_cap	0.15
+fauna.founders.ripple-snail.core.growth_max_per_s	0.00000455778909090909
 fauna.founders.ripple-snail.core.growth_reserve_floor	0.25
-fauna.founders.ripple-snail.core.lifespan_median_s	86400.0
-fauna.founders.ripple-snail.core.maintenance_per_s	0.000002777777777777778
+fauna.founders.ripple-snail.core.lifespan_median_s	43200.0
+fauna.founders.ripple-snail.core.maintenance_per_s	0.00003396739130434783
 fauna.founders.ripple-snail.core.n_pool_cap	0.05
 fauna.founders.ripple-snail.core.n_pool_half_life_s	900.0
-fauna.founders.ripple-snail.core.n_tissue	0.05
-fauna.founders.ripple-snail.core.reproduction.birth_interval_s	1800.0
+fauna.founders.ripple-snail.core.n_tissue	0.035
+fauna.founders.ripple-snail.core.reproduction.birth_interval_s	2304.0
 fauna.founders.ripple-snail.core.reproduction.breeding_phase	0.0
 fauna.founders.ripple-snail.core.reproduction.breeding_window	0.0
-fauna.founders.ripple-snail.core.reproduction.brood_share	0.0
-fauna.founders.ripple-snail.core.reproduction.clutch_hold_max_s	0.0
-fauna.founders.ripple-snail.core.reproduction.clutch_max	0
+fauna.founders.ripple-snail.core.reproduction.brood_share	0.8
+fauna.founders.ripple-snail.core.reproduction.clutch_hold_max_s	180.0
+fauna.founders.ripple-snail.core.reproduction.clutch_max	3
 fauna.founders.ripple-snail.core.reproduction.clutch_size	1
 fauna.founders.ripple-snail.core.reproduction.egg_fungus_radius_m	0.0
-fauna.founders.ripple-snail.core.reproduction.egg_organic	0.01490485248
+fauna.founders.ripple-snail.core.reproduction.egg_organic	0.003912523776
 fauna.founders.ripple-snail.core.reproduction.gestation_loss_fraction	0.25
 fauna.founders.ripple-snail.core.reproduction.gestation_s	0.0
 fauna.founders.ripple-snail.core.reproduction.gestation_upkeep_factor	1.0
-fauna.founders.ripple-snail.core.reproduction.incubation_s	300.0
+fauna.founders.ripple-snail.core.reproduction.incubation_s	288.0
 fauna.founders.ripple-snail.core.reproduction.litter_min	0.0
 fauna.founders.ripple-snail.core.reproduction.litters_per_year	0
 fauna.founders.ripple-snail.core.reproduction.nest_crowd_max	0
@@ -4937,11 +4937,11 @@ fauna.founders.ripple-snail.core.reproduction.nest_seek	false
 fauna.founders.ripple-snail.core.reproduction.nest_seek_give_up_s	60.0
 fauna.founders.ripple-snail.core.reproduction.nest_seek_m	3.0
 fauna.founders.ripple-snail.core.reproduction.nest_shun_s	600.0
-fauna.founders.ripple-snail.core.reproduction.surplus_floor	0.0023288832
-fauna.founders.ripple-snail.core.reproduction.surplus_hold_s	900.0
+fauna.founders.ripple-snail.core.reproduction.surplus_floor	0.000978130944
+fauna.founders.ripple-snail.core.reproduction.surplus_hold_s	432.0
 fauna.founders.ripple-snail.core.reproduction.surplus_share	0.8
 fauna.founders.ripple-snail.core.reproduction.young_per_birth	1
-fauna.founders.ripple-snail.core.reserve_cap	0.5
+fauna.founders.ripple-snail.core.reserve_cap	0.3
 fauna.founders.ripple-snail.counter.cost	(absent)
 fauna.founders.ripple-snail.counter.damage	(absent)
 fauna.founders.ripple-snail.counter.reach	(absent)
@@ -5023,16 +5023,16 @@ fauna.founders.ripple-snail.glider.roost_search_m	(absent)
 fauna.founders.ripple-snail.grooming.groom_radius_m	0.0
 fauna.founders.ripple-snail.grooming.groom_s	0.0
 fauna.founders.ripple-snail.grooming.groom_seek_m	0.0
-fauna.founders.ripple-snail.gut.bite_per_body_s	0.0000777778
-fauna.founders.ripple-snail.gut.digestion_s.*	308.57134040818846, 308.57134040818846, 308.57134040818846, 308.57134040818846, 308.57134040818846, 308.57134040818846, 308.57134040818846, 120.0
+fauna.founders.ripple-snail.gut.bite_per_body_s	0.0009510869565217393
+fauna.founders.ripple-snail.gut.digestion_s.*	42.05714285714285, 42.05714285714285, 42.05714285714285, 42.05714285714285, 42.05714285714285, 42.05714285714285, 42.05714285714285, 42.05714285714285
 fauna.founders.ripple-snail.gut.full_tolerance	0.98
-fauna.founders.ripple-snail.gut.mass_exponent	0.5
+fauna.founders.ripple-snail.gut.mass_exponent	0.55
 fauna.founders.ripple-snail.gut.refill_gap	0.1
 fauna.founders.ripple-snail.gut.s0	0.15
-fauna.founders.ripple-snail.gut.stomach_k	0.012
+fauna.founders.ripple-snail.gut.stomach_k	0.02
 fauna.founders.ripple-snail.gut_seeds.gut_transit_s	(absent)
 fauna.founders.ripple-snail.gut_seeds.seeds_per_fruit_organic	(absent)
-fauna.founders.ripple-snail.heal_cost	0.018
+fauna.founders.ripple-snail.heal_cost	0.022010869565217396
 fauna.founders.ripple-snail.herding.comfort_m	0.0
 fauna.founders.ripple-snail.herding.herd_max	0
 fauna.founders.ripple-snail.herding.memory_s	0.0
@@ -5110,7 +5110,7 @@ fauna.founders.ripple-snail.larva.visible_count	(absent)
 fauna.founders.ripple-snail.larva_bite_half_stock	(absent)
 fauna.founders.ripple-snail.larva_sight_m	0.0
 fauna.founders.ripple-snail.mass_scale	9.6
-fauna.founders.ripple-snail.motor_respiration_per_s	0.000002777777777777778
+fauna.founders.ripple-snail.motor_respiration_per_s	0.00003396739130434783
 fauna.founders.ripple-snail.mouth_ceiling_fraction	1.33
 fauna.founders.ripple-snail.mouth_floor_fraction	0.0
 fauna.founders.ripple-snail.mouth_reach_length_fraction	0.25
@@ -5268,7 +5268,7 @@ fauna.founders.ripple-snail.pack.tactics.wound_cost	(absent)
 fauna.founders.ripple-snail.pack.tactics.young_gain	(absent)
 fauna.founders.ripple-snail.pack.tactics.young_length_fraction	(absent)
 fauna.founders.ripple-snail.pack.territory_radius_m	(absent)
-fauna.founders.ripple-snail.protein_digestibility.*	0.5, 0.7, 0.9, 0.65, 0.75, 0.8, 0.5, 0.8
+fauna.founders.ripple-snail.protein_digestibility.*	0.75, 0.75, 0.9, 0.7, 0.75, 0.85, 0.8, 0.9
 fauna.founders.ripple-snail.rest.bed_scent	0.0
 fauna.founders.ripple-snail.rest.bed_search_s	0.0
 fauna.founders.ripple-snail.rest.brain_bout_s	1.0
@@ -5304,7 +5304,7 @@ fauna.founders.ripple-snail.senses.still_gain	1.25
 fauna.founders.ripple-snail.senses.still_settle_s	0.5
 fauna.founders.ripple-snail.senses.tremor_m	1.0
 fauna.founders.ripple-snail.senses.tremor_min	0.003
-fauna.founders.ripple-snail.sleep_upkeep	0.3
+fauna.founders.ripple-snail.sleep_upkeep	0.2
 fauna.founders.ripple-snail.sprint.body_lengths_per_s	0.0
 fauna.founders.ripple-snail.sprint.endurance_s	0.0
 fauna.founders.ripple-snail.sprint.recovery_s	0.0
@@ -5433,21 +5433,21 @@ fauna.founders.seedporter.catch_gain_min	0.0
 fauna.founders.seedporter.climb_speed_fraction	0.5
 fauna.founders.seedporter.contact_height_fraction	0.5
 fauna.founders.seedporter.core.birth_body	0.27
-fauna.founders.seedporter.core.birth_cost	0.09
+fauna.founders.seedporter.core.birth_cost	0.044550000000000006
 fauna.founders.seedporter.core.bite_half_stock	0.0004
 fauna.founders.seedporter.core.body_max	0.45000000000000007
-fauna.founders.seedporter.core.body_min	0.045
+fauna.founders.seedporter.core.body_min	0.02475
 fauna.founders.seedporter.core.drown_depth_m	0.2
 fauna.founders.seedporter.core.energy_density	2.0
-fauna.founders.seedporter.core.fuel_cap	0.2
-fauna.founders.seedporter.core.growth_max_per_s	0.0000855
+fauna.founders.seedporter.core.fuel_cap	0.1
+fauna.founders.seedporter.core.growth_max_per_s	0.0000196875
 fauna.founders.seedporter.core.growth_reserve_floor	0.5
-fauna.founders.seedporter.core.lifespan_median_s	115200.0
-fauna.founders.seedporter.core.maintenance_per_s	0.000011111111111111112
+fauna.founders.seedporter.core.lifespan_median_s	86400.0
+fauna.founders.seedporter.core.maintenance_per_s	0.00012019230769230769
 fauna.founders.seedporter.core.n_pool_cap	0.05
 fauna.founders.seedporter.core.n_pool_half_life_s	900.0
-fauna.founders.seedporter.core.n_tissue	0.05
-fauna.founders.seedporter.core.reproduction.birth_interval_s	1440.0
+fauna.founders.seedporter.core.n_tissue	0.035
+fauna.founders.seedporter.core.reproduction.birth_interval_s	4320.0
 fauna.founders.seedporter.core.reproduction.breeding_phase	0.0
 fauna.founders.seedporter.core.reproduction.breeding_window	0.0
 fauna.founders.seedporter.core.reproduction.brood_share	0.0
@@ -5457,7 +5457,7 @@ fauna.founders.seedporter.core.reproduction.clutch_size	0
 fauna.founders.seedporter.core.reproduction.egg_fungus_radius_m	0.0
 fauna.founders.seedporter.core.reproduction.egg_organic	0.0
 fauna.founders.seedporter.core.reproduction.gestation_loss_fraction	0.25
-fauna.founders.seedporter.core.reproduction.gestation_s	14400.0
+fauna.founders.seedporter.core.reproduction.gestation_s	10080.0
 fauna.founders.seedporter.core.reproduction.gestation_upkeep_factor	1.0
 fauna.founders.seedporter.core.reproduction.incubation_s	0.0
 fauna.founders.seedporter.core.reproduction.litter_min	0.0
@@ -5469,11 +5469,11 @@ fauna.founders.seedporter.core.reproduction.nest_seek	false
 fauna.founders.seedporter.core.reproduction.nest_seek_give_up_s	60.0
 fauna.founders.seedporter.core.reproduction.nest_seek_m	3.0
 fauna.founders.seedporter.core.reproduction.nest_shun_s	600.0
-fauna.founders.seedporter.core.reproduction.surplus_floor	0.045
-fauna.founders.seedporter.core.reproduction.surplus_hold_s	900.0
+fauna.founders.seedporter.core.reproduction.surplus_floor	0.011250000000000001
+fauna.founders.seedporter.core.reproduction.surplus_hold_s	576.0
 fauna.founders.seedporter.core.reproduction.surplus_share	0.8
 fauna.founders.seedporter.core.reproduction.young_per_birth	2
-fauna.founders.seedporter.core.reserve_cap	0.5
+fauna.founders.seedporter.core.reserve_cap	0.25
 fauna.founders.seedporter.counter.cost	(absent)
 fauna.founders.seedporter.counter.damage	(absent)
 fauna.founders.seedporter.counter.reach	(absent)
@@ -5555,8 +5555,8 @@ fauna.founders.seedporter.glider.roost_search_m	4.0
 fauna.founders.seedporter.grooming.groom_radius_m	0.5
 fauna.founders.seedporter.grooming.groom_s	5.0
 fauna.founders.seedporter.grooming.groom_seek_m	4.0
-fauna.founders.seedporter.gut.bite_per_body_s	0.00025926000000000004
-fauna.founders.seedporter.gut.digestion_s.*	385.71318367661803, 385.71318367661803, 385.71318367661803, 385.71318367661803, 385.71318367661803, 385.71318367661803, 385.71318367661803, 385.71318367661803
+fauna.founders.seedporter.gut.bite_per_body_s	0.002588757396449704
+fauna.founders.seedporter.gut.digestion_s.*	26.742857142857147, 26.742857142857147, 44.571428571428584, 26.742857142857147, 26.742857142857147, 26.742857142857147, 38.62857142857143, 44.571428571428584
 fauna.founders.seedporter.gut.full_tolerance	0.98
 fauna.founders.seedporter.gut.mass_exponent	0.75
 fauna.founders.seedporter.gut.refill_gap	0.1
@@ -5642,7 +5642,7 @@ fauna.founders.seedporter.larva.visible_count	(absent)
 fauna.founders.seedporter.larva_bite_half_stock	0.0005
 fauna.founders.seedporter.larva_sight_m	2.0
 fauna.founders.seedporter.mass_scale	37.96875
-fauna.founders.seedporter.motor_respiration_per_s	0.000011111111111111112
+fauna.founders.seedporter.motor_respiration_per_s	0.00009615384615384615
 fauna.founders.seedporter.mouth_ceiling_fraction	1.33
 fauna.founders.seedporter.mouth_floor_fraction	0.0
 fauna.founders.seedporter.mouth_reach_length_fraction	0.25
@@ -5652,9 +5652,9 @@ fauna.founders.seedporter.nursing.leash_m	3.0
 fauna.founders.seedporter.nursing.mother_memory_s	120.0
 fauna.founders.seedporter.nursing.nurse_efficiency	0.8
 fauna.founders.seedporter.nursing.nurse_radius_m	0.5
-fauna.founders.seedporter.nursing.nurse_rate_per_s	0.000022
+fauna.founders.seedporter.nursing.nurse_rate_per_s	0.000144
 fauna.founders.seedporter.nursing.nurse_reserve_floor	0.25
-fauna.founders.seedporter.nursing.weaning_age_s	7200.0
+fauna.founders.seedporter.nursing.weaning_age_s	5760.0
 fauna.founders.seedporter.organ_structure_fraction	0.1
 fauna.founders.seedporter.pack.break_off_below	(absent)
 fauna.founders.seedporter.pack.breed_reserve_fraction	(absent)
@@ -5800,7 +5800,7 @@ fauna.founders.seedporter.pack.tactics.wound_cost	(absent)
 fauna.founders.seedporter.pack.tactics.young_gain	(absent)
 fauna.founders.seedporter.pack.tactics.young_length_fraction	(absent)
 fauna.founders.seedporter.pack.territory_radius_m	(absent)
-fauna.founders.seedporter.protein_digestibility.*	0.5, 0.7, 0.9, 0.65, 0.75, 0.8, 0.5, 0.8
+fauna.founders.seedporter.protein_digestibility.*	0.75, 0.75, 0.9, 0.7, 0.75, 0.85, 0.8, 0.9
 fauna.founders.seedporter.rest.bed_scent	0.0
 fauna.founders.seedporter.rest.bed_search_s	0.0
 fauna.founders.seedporter.rest.brain_bout_s	2.0
@@ -5836,7 +5836,7 @@ fauna.founders.seedporter.senses.still_gain	1.25
 fauna.founders.seedporter.senses.still_settle_s	0.5
 fauna.founders.seedporter.senses.tremor_m	0.5
 fauna.founders.seedporter.senses.tremor_min	0.003
-fauna.founders.seedporter.sleep_upkeep	0.5
+fauna.founders.seedporter.sleep_upkeep	0.3333333333333333
 fauna.founders.seedporter.sprint.body_lengths_per_s	5.95
 fauna.founders.seedporter.sprint.endurance_s	10.0
 fauna.founders.seedporter.sprint.recovery_s	60.0
@@ -5882,7 +5882,7 @@ fauna.founders.seedporter.wake_hunger	0.9
 fauna.founders.seedporter.wall_climb_cost_factor	2.0
 fauna.founders.seedporter.water_margin_m	0.0
 fauna.founders.seedporter.yaw_cap_rad_per_s	2.0
-fauna.founders.seedporter.yield_by_food.*	0.5, 0.5, 0.8, 0.5, 0.5, 0.5, 0.6, 0.8
+fauna.founders.seedporter.yield_by_food.*	0.45, 0.45, 0.75, 0.45, 0.45, 0.45, 0.65, 0.75
 fauna.founders.seedporter.young.arrive_m	0.5
 fauna.founders.seedporter.young.excursion_m	12.0
 fauna.founders.seedporter.young.excursion_per_h.*	2.0, 6.0
@@ -5893,7 +5893,7 @@ fauna.founders.seedporter.young.independence_s	18000.0
 fauna.founders.seedporter.young.lost_s.*	0.0, 0.0
 fauna.founders.seedporter.young.pace_floor	0.5
 fauna.founders.seedporter.young.roam_m	8.0
-fauna.founding.accept_founder_hours	0.05
+fauna.founding.accept_founder_hours	0.005
 fauna.founding.arrival_body	1.0
 fauna.founding.arrival_reserve	1.0
 fauna.founding.arrival_stomach	1.0
@@ -5903,20 +5903,20 @@ fauna.founding.starter_litter_energy_density	2.0
 fauna.founding.starter_litter_mineral_fraction	0.02
 fauna.founding.starter_litter_organic	0.06
 fauna.frondgrazer.birth_body	3.3
-fauna.frondgrazer.birth_cost	1.1
+fauna.frondgrazer.birth_cost	0.9900000000000001
 fauna.frondgrazer.bite_half_stock	0.0004
 fauna.frondgrazer.body_max	5.5
 fauna.frondgrazer.body_min	0.55
 fauna.frondgrazer.drown_depth_m	0.2
 fauna.frondgrazer.energy_density	2.0
-fauna.frondgrazer.fuel_cap	0.2
-fauna.frondgrazer.growth_max_per_s	0.0010450000000000001
+fauna.frondgrazer.fuel_cap	0.1
+fauna.frondgrazer.growth_max_per_s	0.0002291666666666667
 fauna.frondgrazer.growth_reserve_floor	0.5
 fauna.frondgrazer.lifespan_median_s	14400.0
 fauna.frondgrazer.maintenance_per_s	0.001
 fauna.frondgrazer.n_pool_cap	0.05
 fauna.frondgrazer.n_pool_half_life_s	900.0
-fauna.frondgrazer.n_tissue	0.05
+fauna.frondgrazer.n_tissue	0.035
 fauna.frondgrazer.reproduction.birth_interval_s	1800.0
 fauna.frondgrazer.reproduction.breeding_phase	0.0
 fauna.frondgrazer.reproduction.breeding_window	0.0
@@ -5939,11 +5939,11 @@ fauna.frondgrazer.reproduction.nest_seek	false
 fauna.frondgrazer.reproduction.nest_seek_give_up_s	60.0
 fauna.frondgrazer.reproduction.nest_seek_m	3.0
 fauna.frondgrazer.reproduction.nest_shun_s	600.0
-fauna.frondgrazer.reproduction.surplus_floor	0.55
+fauna.frondgrazer.reproduction.surplus_floor	0.13750000000000004
 fauna.frondgrazer.reproduction.surplus_hold_s	900.0
 fauna.frondgrazer.reproduction.surplus_share	0.8
 fauna.frondgrazer.reproduction.young_per_birth	1
-fauna.frondgrazer.reserve_cap	0.5
+fauna.frondgrazer.reserve_cap	0.25
 fauna.hatch_chance_per_dusk	0.6666666666666666
 fauna.hatch_quest	true
 fauna.hatchling_carcass_range_fraction	0.15
@@ -5974,7 +5974,7 @@ fauna.hunt.switch_exponent	2.0
 fauna.hunt.tremor_turn	0.003
 fauna.life.arriving_age_min	0.1
 fauna.life.day_line	0.3
-fauna.life.ecological_day_s	7200.0
+fauna.life.ecological_day_s	720.0
 fauna.life.gut_void_s	30.0
 fauna.life.lifespan_draw_max	1.4
 fauna.life.lifespan_draw_min	0.5
@@ -6014,12 +6014,12 @@ fauna.maps.forage_safety_refresh_s	10.0
 fauna.maps.water_film_every_s	2.0
 fauna.parasite_attach_radius_m	0.3
 fauna.parasite_detach_body_fraction	0.09
-fauna.parasite_host_bear_per_day	0.35
+fauna.parasite_host_bear_per_day	0.06
 fauna.parasite_max_per_host	1
 fauna.parasite_switch	true
 fauna.parasite_switch_give_up_s	120.0
 fauna.parasite_switch_radius_m	1.0
-fauna.parasite_take_body_per_day	1.0
+fauna.parasite_take_body_per_day	0.15
 fauna.parasite_tissue_yield	0.6
 fauna.perception.bin_m	2.0
 fauna.perception.give_up_s	10.0
@@ -6044,8 +6044,8 @@ fauna.predation.dodge_condition_floor	0.5
 fauna.predation.dodge_rear_aspect	0.5
 fauna.predation.egg_footfall_max	10
 fauna.predation.egg_footfall_min	2
-fauna.predation.egg_upkeep_per_s	0.00000155
-fauna.predation.egg_viability_median_s	43200.0
+fauna.predation.egg_upkeep_per_s	0.000002
+fauna.predation.egg_viability_median_s	14400.0
 fauna.predation.egg_viability_spread	2.0
 fauna.predation.flee_sight_m	3.0
 fauna.predation.flee_tremor	0.015
@@ -6054,7 +6054,7 @@ fauna.predation.footfall_tremor_min	0.0005
 fauna.predation.hatch_suppress	false
 fauna.predation.hatch_suppress_m	4.0
 fauna.predation.hatch_suppress_max_adults	0
-fauna.predation.heal_cost	0.072
+fauna.predation.heal_cost	0.047
 fauna.predation.heal_reserve_floor	0.25
 fauna.predation.recovery_speed	0.5
 fauna.predation.still_after_s	2.0
@@ -6063,7 +6063,7 @@ fauna.predation.still_threat_near_m	0.5
 fauna.predation.threat_clear_m	5.0
 fauna.predation.tremor_near_m	0.1
 fauna.predation.tremor_radius_m	1.5
-fauna.predation.wound_heal_per_s	0.000046296296296296294
+fauna.predation.wound_heal_per_s	0.000462962962962963
 fauna.predation.wound_slow	0.5
 fauna.route_clearance_m	0.0
 fauna.route_line_clearance_m	0.03
@@ -6265,7 +6265,7 @@ fauna.teachers.wander_turn_samples_min	1
 fauna.teachers.way_on_m	4.0
 flora.bloomcrown.alive_min	0.00076
 flora.bloomcrown.alpha	2.0
-flora.bloomcrown.assimilation	0.004
+flora.bloomcrown.assimilation	0.0025104
 flora.bloomcrown.build	0.2
 flora.bloomcrown.burr_pickup	0.0
 flora.bloomcrown.burr_retention_mean_m	0.0
@@ -6306,19 +6306,19 @@ flora.bloomcrown.establish_water_min	0.1
 flora.bloomcrown.fellable	true
 flora.bloomcrown.flower_s	5400.0
 flora.bloomcrown.foliage_kg_per_unit	1.0
-flora.bloomcrown.foliage_rate	0.002
+flora.bloomcrown.foliage_rate	0.0062761
 flora.bloomcrown.foliage_state_below.*	0.66, 0.25
 flora.bloomcrown.foliage_state_hysteresis	0.05
 flora.bloomcrown.founder_cap	64
 flora.bloomcrown.founder_colony	3
 flora.bloomcrown.founder_per_m2	0.25
-flora.bloomcrown.fruit_cap	0.152
+flora.bloomcrown.fruit_cap	0.2025
 flora.bloomcrown.fruit_cost	2.0
 flora.bloomcrown.fruit_drop_s	27000.0
 flora.bloomcrown.fruit_fall_seed_share	0.1
 flora.bloomcrown.fruit_handling	1.0
-flora.bloomcrown.fruit_mineral_fraction	0.01
-flora.bloomcrown.fruit_per_s	0.00001064
+flora.bloomcrown.fruit_mineral_fraction	0.025
+flora.bloomcrown.fruit_per_s	0.000011193
 flora.bloomcrown.fruit_rest_s	7200.0
 flora.bloomcrown.fruit_seeds_in_gut	true
 flora.bloomcrown.fruit_sight_m	0.0
@@ -6326,13 +6326,13 @@ flora.bloomcrown.full_water	0.5
 flora.bloomcrown.graze_refuge	0.15
 flora.bloomcrown.hop	2
 flora.bloomcrown.light_half	0.8
-flora.bloomcrown.maintenance	0.0002
+flora.bloomcrown.maintenance	0.00031752
 flora.bloomcrown.mycelium_graze_fraction	0.0
-flora.bloomcrown.n_tissue	0.02
+flora.bloomcrown.n_tissue	0.03
 flora.bloomcrown.nectar_between_share	0.0
-flora.bloomcrown.nectar_cap	0.00019
-flora.bloomcrown.nectar_mineral_fraction	0.01
-flora.bloomcrown.nectar_per_s	0.0000038
+flora.bloomcrown.nectar_cap	0.0031481
+flora.bloomcrown.nectar_mineral_fraction	0.015
+flora.bloomcrown.nectar_per_s	0.000010494
 flora.bloomcrown.night_bloom_scale	0.3
 flora.bloomcrown.night_floor	0.2
 flora.bloomcrown.night_min_s	600.0
@@ -6369,7 +6369,7 @@ flora.bloomcrown.seed_mass	2
 flora.bloomcrown.seed_max_age_s	28800.0
 flora.bloomcrown.seed_release_share	0.0
 flora.bloomcrown.seedling_below	2.0
-flora.bloomcrown.senescence	0.00011265432098765431
+flora.bloomcrown.senescence	0.0001993740637612458
 flora.bloomcrown.specific_leaf_area_m2_per_kg	20.0
 flora.bloomcrown.spore_tries	8
 flora.bloomcrown.stress_rate_per_s	0.2
@@ -6391,31 +6391,31 @@ flora.bloomcrown.wilt_water	0.05
 flora.bloomcrown.wood_max	0.0228
 flora.bloomcrown.wood_max_ceiling	0.0
 flora.bloomcrown.wood_max_per_substrate	0.0
-flora.bloomcrown.wood_rate	0.001
+flora.bloomcrown.wood_rate	0.001569
 flora.burr_cap	6
 flora.carcass_gone_fraction	0.02
 flora.carcass_remains_fraction	0.3
-flora.carrion_decomposition	0.00028
+flora.carrion_decomposition	0.0018105
 flora.column_index	"settle"
-flora.decomposition	0.001
+flora.decomposition	0.00042245
 flora.fell_dead_wood_fraction	0.2
 flora.fell_wood_fraction	0.8
-flora.film_capacity_per_m2	0.08
+flora.film_capacity_per_m2	0.1175
 flora.film_dry_death_per_s	0.005
 flora.film_energy_density	2.0
 flora.film_extinction_per_m	2.0
 flora.film_gone_fraction	0.02
 flora.film_graze_refuge	0.1
-flora.film_growth_per_s	0.0015
-flora.film_land_capacity_per_m2	0.04
-flora.film_land_capacity_wet_per_m2	0.08
-flora.film_land_growth_per_s	0.0005
+flora.film_growth_per_s	0.0031753
+flora.film_land_capacity_per_m2	0.05875
+flora.film_land_capacity_wet_per_m2	0.1175
+flora.film_land_growth_per_s	0.0010584
 flora.film_land_moisture_min	0.9
 flora.film_light_half	0.15
-flora.film_maintenance_per_s	0.0001
+flora.film_maintenance_per_s	0.00021169
 flora.film_max_depth_m	3.5
-flora.film_n_tissue	0.04
-flora.film_seed_per_m2	0.04
+flora.film_n_tissue	0.045
+flora.film_seed_per_m2	0.05875
 flora.film_shore_band_m	0.5
 flora.film_shore_moisture_min	0.6
 flora.film_spread_per_s	0.0002
@@ -6467,7 +6467,7 @@ flora.glowcap.establish_water_min	0.2
 flora.glowcap.fellable	false
 flora.glowcap.flower_s	0.0
 flora.glowcap.foliage_kg_per_unit	1.0
-flora.glowcap.foliage_rate	0.00025
+flora.glowcap.foliage_rate	0.00083467
 flora.glowcap.foliage_state_below.*	(absent)
 flora.glowcap.foliage_state_hysteresis	0.05
 flora.glowcap.founder_cap	40
@@ -6487,9 +6487,9 @@ flora.glowcap.full_water	0.9
 flora.glowcap.graze_refuge	0.15
 flora.glowcap.hop	6
 flora.glowcap.light_half	0.5
-flora.glowcap.maintenance	0.0002
+flora.glowcap.maintenance	0.000066774
 flora.glowcap.mycelium_graze_fraction	0.5
-flora.glowcap.n_tissue	0.04
+flora.glowcap.n_tissue	0.045
 flora.glowcap.nectar_between_share	0.0
 flora.glowcap.nectar_cap	0.0
 flora.glowcap.nectar_mineral_fraction	0.0
@@ -6530,7 +6530,7 @@ flora.glowcap.seed_mass	1
 flora.glowcap.seed_max_age_s	7200.0
 flora.glowcap.seed_release_share	0.0
 flora.glowcap.seedling_below	2.0
-flora.glowcap.senescence	0.00014
+flora.glowcap.senescence	0.0005981221912837373
 flora.glowcap.specific_leaf_area_m2_per_kg	20.0
 flora.glowcap.spore_tries	8
 flora.glowcap.stress_rate_per_s	0.1
@@ -6560,7 +6560,7 @@ flora.groundcover_root_side_weight	1.0
 flora.initial_mineral	1.0
 flora.lanternberry.alive_min	0.00138
 flora.lanternberry.alpha	2.0
-flora.lanternberry.assimilation	0.004
+flora.lanternberry.assimilation	0.0016259
 flora.lanternberry.build	0.2
 flora.lanternberry.burr_pickup	0.0
 flora.lanternberry.burr_retention_mean_m	0.0
@@ -6601,19 +6601,19 @@ flora.lanternberry.establish_water_min	0.4
 flora.lanternberry.fellable	true
 flora.lanternberry.flower_s	900.0
 flora.lanternberry.foliage_kg_per_unit	1.0
-flora.lanternberry.foliage_rate	0.002
+flora.lanternberry.foliage_rate	0.0040647
 flora.lanternberry.foliage_state_below.*	(absent)
 flora.lanternberry.foliage_state_hysteresis	0.05
 flora.lanternberry.founder_cap	40
 flora.lanternberry.founder_colony	3
 flora.lanternberry.founder_per_m2	0.25
-flora.lanternberry.fruit_cap	0.00138
+flora.lanternberry.fruit_cap	0.04961
 flora.lanternberry.fruit_cost	2.5
 flora.lanternberry.fruit_drop_s	1800.0
 flora.lanternberry.fruit_fall_seed_share	0.0
 flora.lanternberry.fruit_handling	1.0
-flora.lanternberry.fruit_mineral_fraction	0.01
-flora.lanternberry.fruit_per_s	0.0000069
+flora.lanternberry.fruit_mineral_fraction	0.025
+flora.lanternberry.fruit_per_s	0.000041135
 flora.lanternberry.fruit_rest_s	900.0
 flora.lanternberry.fruit_seeds_in_gut	true
 flora.lanternberry.fruit_sight_m	0.0
@@ -6621,13 +6621,13 @@ flora.lanternberry.full_water	0.5
 flora.lanternberry.graze_refuge	0.15
 flora.lanternberry.hop	2
 flora.lanternberry.light_half	0.4
-flora.lanternberry.maintenance	0.0002
+flora.lanternberry.maintenance	0.00020564
 flora.lanternberry.mycelium_graze_fraction	0.0
-flora.lanternberry.n_tissue	0.02
+flora.lanternberry.n_tissue	0.03
 flora.lanternberry.nectar_between_share	0.0
-flora.lanternberry.nectar_cap	0.000345
-flora.lanternberry.nectar_mineral_fraction	0.01
-flora.lanternberry.nectar_per_s	0.0000069
+flora.lanternberry.nectar_cap	0.0016828
+flora.lanternberry.nectar_mineral_fraction	0.015
+flora.lanternberry.nectar_per_s	0.0000056093
 flora.lanternberry.night_bloom_scale	0.3
 flora.lanternberry.night_floor	0.2
 flora.lanternberry.night_min_s	600.0
@@ -6664,7 +6664,7 @@ flora.lanternberry.seed_mass	3
 flora.lanternberry.seed_max_age_s	28800.0
 flora.lanternberry.seed_release_share	0.0
 flora.lanternberry.seedling_below	2.0
-flora.lanternberry.senescence	0.00011265432098765431
+flora.lanternberry.senescence	0.0001993740637612458
 flora.lanternberry.specific_leaf_area_m2_per_kg	13.0
 flora.lanternberry.spore_tries	8
 flora.lanternberry.stress_rate_per_s	0.1
@@ -6686,8 +6686,8 @@ flora.lanternberry.wilt_water	0.1
 flora.lanternberry.wood_max	0.069
 flora.lanternberry.wood_max_ceiling	0.0
 flora.lanternberry.wood_max_per_substrate	0.0
-flora.lanternberry.wood_rate	0.001
-flora.latticevine.assimilation	0.00003375
+flora.lanternberry.wood_rate	0.0010162
+flora.latticevine.assimilation	0.000012146
 flora.latticevine.bloom_span_m	2.0
 flora.latticevine.bud_s	60.0
 flora.latticevine.contest_check_s	30.0
@@ -6703,17 +6703,17 @@ flora.latticevine.founder_spread_m	3.0
 flora.latticevine.founders	6
 flora.latticevine.founders_per_m2	0.0625
 flora.latticevine.fruit_cost	2.5
-flora.latticevine.fruit_per_face_s	0.00000017361111111111112
+flora.latticevine.fruit_per_face_s	0.0000011719
 flora.latticevine.fruit_s	240.0
 flora.latticevine.full_water	0.5
 flora.latticevine.leaf_fall_s	60.0
 flora.latticevine.leaf_mass	0.00625
-flora.latticevine.leaf_upkeep	0.00000125
-flora.latticevine.mineral_fraction	0.01
-flora.latticevine.nectar_per_face_s	0.00000006944444444444444
+flora.latticevine.leaf_upkeep	0.0000023044
+flora.latticevine.mineral_fraction	0.025
+flora.latticevine.nectar_per_face_s	0.00000016276
 flora.latticevine.pollination_floor	0.1
 flora.latticevine.pollination_visits	1.0
-flora.latticevine.regrow_rate	0.002
+flora.latticevine.regrow_rate	0.0023321
 flora.latticevine.rooting_depth	2
 flora.latticevine.rooting_radius	1
 flora.latticevine.runner_mass	0.0025
@@ -6748,7 +6748,7 @@ flora.seed_mark_recent_s	120.0
 flora.seed_wind_m_per_s	2.0
 flora.siphonreed.alive_min	0.00088
 flora.siphonreed.alpha	2.0
-flora.siphonreed.assimilation	0.004
+flora.siphonreed.assimilation	0.0015589
 flora.siphonreed.build	0.2
 flora.siphonreed.burr_pickup	0.0
 flora.siphonreed.burr_retention_mean_m	0.0
@@ -6789,7 +6789,7 @@ flora.siphonreed.establish_water_min	1.2
 flora.siphonreed.fellable	false
 flora.siphonreed.flower_s	0.0
 flora.siphonreed.foliage_kg_per_unit	1.0
-flora.siphonreed.foliage_rate	0.002
+flora.siphonreed.foliage_rate	0.0036807
 flora.siphonreed.foliage_state_below.*	(absent)
 flora.siphonreed.foliage_state_hysteresis	0.05
 flora.siphonreed.founder_cap	64
@@ -6809,9 +6809,9 @@ flora.siphonreed.full_water	1.5
 flora.siphonreed.graze_refuge	0.15
 flora.siphonreed.hop	6
 flora.siphonreed.light_half	0.8
-flora.siphonreed.maintenance	0.0004
+flora.siphonreed.maintenance	0.00029575
 flora.siphonreed.mycelium_graze_fraction	0.0
-flora.siphonreed.n_tissue	0.02
+flora.siphonreed.n_tissue	0.028
 flora.siphonreed.nectar_between_share	0.0
 flora.siphonreed.nectar_cap	0.0
 flora.siphonreed.nectar_mineral_fraction	0.0
@@ -6852,7 +6852,7 @@ flora.siphonreed.seed_mass	1
 flora.siphonreed.seed_max_age_s	36000.0
 flora.siphonreed.seed_release_share	0.0
 flora.siphonreed.seedling_below	2.0
-flora.siphonreed.senescence	0.00011265432098765431
+flora.siphonreed.senescence	0.0001993740637612458
 flora.siphonreed.specific_leaf_area_m2_per_kg	15.0
 flora.siphonreed.spore_tries	8
 flora.siphonreed.stress_rate_per_s	0.01
@@ -6874,11 +6874,11 @@ flora.siphonreed.wilt_water	1.0
 flora.siphonreed.wood_max	0.0132
 flora.siphonreed.wood_max_ceiling	0.0
 flora.siphonreed.wood_max_per_substrate	0.0
-flora.siphonreed.wood_rate	0.001
+flora.siphonreed.wood_rate	0.00092017
 flora.spoil_seeds	"ride"
 flora.springturf.alive_min	0.0000504
 flora.springturf.alpha	3.15
-flora.springturf.assimilation	0.008
+flora.springturf.assimilation	0.0036724
 flora.springturf.build	0.2
 flora.springturf.burr_pickup	0.1
 flora.springturf.burr_retention_mean_m	3.0
@@ -6919,7 +6919,7 @@ flora.springturf.establish_water_min	0.3
 flora.springturf.fellable	false
 flora.springturf.flower_s	0.0
 flora.springturf.foliage_kg_per_unit	1.0
-flora.springturf.foliage_rate	0.06
+flora.springturf.foliage_rate	0.01446
 flora.springturf.foliage_state_below.*	(absent)
 flora.springturf.foliage_state_hysteresis	0.05
 flora.springturf.founder_cap	160
@@ -6939,9 +6939,9 @@ flora.springturf.full_water	0.3
 flora.springturf.graze_refuge	0.4
 flora.springturf.hop	3
 flora.springturf.light_half	1.0
-flora.springturf.maintenance	0.0002
+flora.springturf.maintenance	0.00073156
 flora.springturf.mycelium_graze_fraction	0.0
-flora.springturf.n_tissue	0.02
+flora.springturf.n_tissue	0.03
 flora.springturf.nectar_between_share	0.0
 flora.springturf.nectar_cap	0.0
 flora.springturf.nectar_mineral_fraction	0.0
@@ -6982,7 +6982,7 @@ flora.springturf.seed_mass	1
 flora.springturf.seed_max_age_s	86400.0
 flora.springturf.seed_release_share	0.0
 flora.springturf.seedling_below	2.0
-flora.springturf.senescence	0.000337962962962963
+flora.springturf.senescence	0.0005981221912837373
 flora.springturf.specific_leaf_area_m2_per_kg	20.0
 flora.springturf.spore_tries	8
 flora.springturf.stress_rate_per_s	0.2
@@ -7004,11 +7004,11 @@ flora.springturf.wilt_water	0.0
 flora.springturf.wood_max	0.00252
 flora.springturf.wood_max_ceiling	0.0
 flora.springturf.wood_max_per_substrate	0.0
-flora.springturf.wood_rate	0.01
+flora.springturf.wood_rate	0.003615
 flora.step_every	40
 flora.stonecushion.alive_min	0.00104
 flora.stonecushion.alpha	2.0
-flora.stonecushion.assimilation	0.004
+flora.stonecushion.assimilation	0.00031991
 flora.stonecushion.build	0.2
 flora.stonecushion.burr_pickup	0.0
 flora.stonecushion.burr_retention_mean_m	0.0
@@ -7049,7 +7049,7 @@ flora.stonecushion.establish_water_min	0.05
 flora.stonecushion.fellable	false
 flora.stonecushion.flower_s	0.0
 flora.stonecushion.foliage_kg_per_unit	1.0
-flora.stonecushion.foliage_rate	0.0005
+flora.stonecushion.foliage_rate	0.00081754
 flora.stonecushion.foliage_state_below.*	(absent)
 flora.stonecushion.foliage_state_hysteresis	0.05
 flora.stonecushion.founder_cap	64
@@ -7069,9 +7069,9 @@ flora.stonecushion.full_water	0.2
 flora.stonecushion.graze_refuge	0.4
 flora.stonecushion.hop	1
 flora.stonecushion.light_half	0.3
-flora.stonecushion.maintenance	0.00005
+flora.stonecushion.maintenance	0.00003237
 flora.stonecushion.mycelium_graze_fraction	0.0
-flora.stonecushion.n_tissue	0.02
+flora.stonecushion.n_tissue	0.025
 flora.stonecushion.nectar_between_share	0.0
 flora.stonecushion.nectar_cap	0.0
 flora.stonecushion.nectar_mineral_fraction	0.0
@@ -7112,7 +7112,7 @@ flora.stonecushion.seed_mass	1
 flora.stonecushion.seed_max_age_s	43200.0
 flora.stonecushion.seed_release_share	0.0
 flora.stonecushion.seedling_below	2.0
-flora.stonecushion.senescence	0.00002777777777777778
+flora.stonecushion.senescence	0.00004916072805071813
 flora.stonecushion.specific_leaf_area_m2_per_kg	8.0
 flora.stonecushion.spore_tries	8
 flora.stonecushion.stress_rate_per_s	0.1
@@ -7134,12 +7134,12 @@ flora.stonecushion.wilt_water	0.0
 flora.stonecushion.wood_max	0.0104
 flora.stonecushion.wood_max_ceiling	0.0
 flora.stonecushion.wood_max_per_substrate	0.0
-flora.stonecushion.wood_rate	0.0002
+flora.stonecushion.wood_rate	0.00020438
 flora.transpiration_vpd_floor	0.05
 flora.transpiration_vpd_ref	0.3
 flora.umbrellafrond.alive_min	0.0044
 flora.umbrellafrond.alpha	2.0
-flora.umbrellafrond.assimilation	0.004
+flora.umbrellafrond.assimilation	0.0020814
 flora.umbrellafrond.build	0.2
 flora.umbrellafrond.burr_pickup	0.0
 flora.umbrellafrond.burr_retention_mean_m	0.0
@@ -7180,7 +7180,7 @@ flora.umbrellafrond.establish_water_min	1.2
 flora.umbrellafrond.fellable	true
 flora.umbrellafrond.flower_s	0.0
 flora.umbrellafrond.foliage_kg_per_unit	1.0
-flora.umbrellafrond.foliage_rate	0.002
+flora.umbrellafrond.foliage_rate	0.0052035
 flora.umbrellafrond.foliage_state_below.*	0.75, 0.5, 0.25
 flora.umbrellafrond.foliage_state_hysteresis	0.05
 flora.umbrellafrond.founder_cap	40
@@ -7200,9 +7200,9 @@ flora.umbrellafrond.full_water	1.5
 flora.umbrellafrond.graze_refuge	0.15
 flora.umbrellafrond.hop	6
 flora.umbrellafrond.light_half	0.15
-flora.umbrellafrond.maintenance	0.0002
+flora.umbrellafrond.maintenance	0.00026326
 flora.umbrellafrond.mycelium_graze_fraction	0.0
-flora.umbrellafrond.n_tissue	0.02
+flora.umbrellafrond.n_tissue	0.028
 flora.umbrellafrond.nectar_between_share	0.0
 flora.umbrellafrond.nectar_cap	0.0
 flora.umbrellafrond.nectar_mineral_fraction	0.0
@@ -7243,7 +7243,7 @@ flora.umbrellafrond.seed_mass	1
 flora.umbrellafrond.seed_max_age_s	14400.0
 flora.umbrellafrond.seed_release_share	0.0
 flora.umbrellafrond.seedling_below	2.0
-flora.umbrellafrond.senescence	0.00011265432098765431
+flora.umbrellafrond.senescence	0.0001993740637612458
 flora.umbrellafrond.specific_leaf_area_m2_per_kg	20.0
 flora.umbrellafrond.spore_tries	8
 flora.umbrellafrond.stress_rate_per_s	0.01
@@ -7265,11 +7265,11 @@ flora.umbrellafrond.wilt_water	1.0
 flora.umbrellafrond.wood_max	0.132
 flora.umbrellafrond.wood_max_ceiling	0.0
 flora.umbrellafrond.wood_max_per_substrate	0.0
-flora.umbrellafrond.wood_rate	0.001
+flora.umbrellafrond.wood_rate	0.0013009
 flora.upkeep_q10	2.0
 flora.vaulttree.alive_min	0.0084
 flora.vaulttree.alpha	2.0
-flora.vaulttree.assimilation	0.004
+flora.vaulttree.assimilation	0.001246
 flora.vaulttree.build	0.2
 flora.vaulttree.burr_pickup	0.0
 flora.vaulttree.burr_retention_mean_m	0.0
@@ -7310,19 +7310,19 @@ flora.vaulttree.establish_water_min	0.2
 flora.vaulttree.fellable	true
 flora.vaulttree.flower_s	0.0
 flora.vaulttree.foliage_kg_per_unit	1.0
-flora.vaulttree.foliage_rate	0.001
+flora.vaulttree.foliage_rate	0.0031841
 flora.vaulttree.foliage_state_below.*	0.8, 0.6, 0.4, 0.2
 flora.vaulttree.foliage_state_hysteresis	0.05
 flora.vaulttree.founder_cap	12
 flora.vaulttree.founder_colony	1
 flora.vaulttree.founder_per_m2	0.1
-flora.vaulttree.fruit_cap	0.0084
+flora.vaulttree.fruit_cap	0.9677
 flora.vaulttree.fruit_cost	2.0
 flora.vaulttree.fruit_drop_s	14400.0
 flora.vaulttree.fruit_fall_seed_share	0.0
 flora.vaulttree.fruit_handling	1.0
-flora.vaulttree.fruit_mineral_fraction	0.025
-flora.vaulttree.fruit_per_s	0.0000042
+flora.vaulttree.fruit_mineral_fraction	0.04
+flora.vaulttree.fruit_per_s	0.0001003
 flora.vaulttree.fruit_rest_s	7200.0
 flora.vaulttree.fruit_seeds_in_gut	false
 flora.vaulttree.fruit_sight_m	2.0
@@ -7330,9 +7330,9 @@ flora.vaulttree.full_water	0.5
 flora.vaulttree.graze_refuge	0.15
 flora.vaulttree.hop	4
 flora.vaulttree.light_half	0.6
-flora.vaulttree.maintenance	0.0001
+flora.vaulttree.maintenance	0.00012607
 flora.vaulttree.mycelium_graze_fraction	0.0
-flora.vaulttree.n_tissue	0.02
+flora.vaulttree.n_tissue	0.03
 flora.vaulttree.nectar_between_share	0.0
 flora.vaulttree.nectar_cap	0.0
 flora.vaulttree.nectar_mineral_fraction	0.0
@@ -7373,7 +7373,7 @@ flora.vaulttree.seed_mass	4
 flora.vaulttree.seed_max_age_s	21600.0
 flora.vaulttree.seed_release_share	0.775
 flora.vaulttree.seedling_below	2.0
-flora.vaulttree.senescence	0.00011265432098765431
+flora.vaulttree.senescence	0.0001993740637612458
 flora.vaulttree.specific_leaf_area_m2_per_kg	13.0
 flora.vaulttree.spore_tries	8
 flora.vaulttree.stress_rate_per_s	0.005
@@ -7395,10 +7395,10 @@ flora.vaulttree.wilt_water	0.1
 flora.vaulttree.wood_max	2.1
 flora.vaulttree.wood_max_ceiling	0.0
 flora.vaulttree.wood_max_per_substrate	0.0
-flora.vaulttree.wood_rate	0.0003
+flora.vaulttree.wood_rate	0.00079603
 flora.velvetpad.alive_min	0.00063
 flora.velvetpad.alpha	1.0
-flora.velvetpad.assimilation	0.004
+flora.velvetpad.assimilation	0.0011316
 flora.velvetpad.build	0.2
 flora.velvetpad.burr_pickup	0.0
 flora.velvetpad.burr_retention_mean_m	0.0
@@ -7439,7 +7439,7 @@ flora.velvetpad.establish_water_min	0.4
 flora.velvetpad.fellable	false
 flora.velvetpad.flower_s	0.0
 flora.velvetpad.foliage_kg_per_unit	1.0
-flora.velvetpad.foliage_rate	0.004
+flora.velvetpad.foliage_rate	0.001446
 flora.velvetpad.foliage_state_below.*	(absent)
 flora.velvetpad.foliage_state_hysteresis	0.05
 flora.velvetpad.founder_cap	120
@@ -7459,9 +7459,9 @@ flora.velvetpad.full_water	0.9
 flora.velvetpad.graze_refuge	0.3
 flora.velvetpad.hop	6
 flora.velvetpad.light_half	0.1
-flora.velvetpad.maintenance	0.0002
+flora.velvetpad.maintenance	0.000057252
 flora.velvetpad.mycelium_graze_fraction	0.0
-flora.velvetpad.n_tissue	0.02
+flora.velvetpad.n_tissue	0.028
 flora.velvetpad.nectar_between_share	0.0
 flora.velvetpad.nectar_cap	0.0
 flora.velvetpad.nectar_mineral_fraction	0.0
@@ -7502,7 +7502,7 @@ flora.velvetpad.seed_mass	1
 flora.velvetpad.seed_max_age_s	10800.0
 flora.velvetpad.seed_release_share	0.0
 flora.velvetpad.seedling_below	2.0
-flora.velvetpad.senescence	0.00002777777777777778
+flora.velvetpad.senescence	0.00004916072805071813
 flora.velvetpad.specific_leaf_area_m2_per_kg	20.0
 flora.velvetpad.spore_tries	2
 flora.velvetpad.stress_rate_per_s	0.1
@@ -7524,12 +7524,12 @@ flora.velvetpad.wilt_water	0.25
 flora.velvetpad.wood_max	0.0084
 flora.velvetpad.wood_max_ceiling	0.0
 flora.velvetpad.wood_max_per_substrate	0.0
-flora.velvetpad.wood_rate	0.002
+flora.velvetpad.wood_rate	0.0003615
 flora.voxel_m	0.25
 flora.wind_scale_hops	2.5
 flora.wind_shape	2.0
 flora.wind_tries	4
-flora.wood_decomposition	0.0001
+flora.wood_decomposition	0.000034722
 light.figure_sun_per_cube	false
 light.image_aa	0
 light.one_light_anchor	"face"

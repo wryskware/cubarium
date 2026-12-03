@@ -263,7 +263,7 @@ fn a_rich_stand_spends_within_the_formula_and_keeps_its_floor_to_dawn() {
 fn the_reflush_is_paid_before_nectar_and_fruit() {
     // A short night floor, so a reserve within the cap can fund a whole tick's reflush.
     let mut c = config();
-    c.species_mut(BC).night_min_s = 50.0;
+    c.species_mut(BC).night_min_s = 10.0;
     let sc = c.species(BC).clone();
     let to_dawn = 2.0 * sc.night_min_s;
     let (probe, _) = stand(&c, 1.0, Some(0.1));

@@ -304,7 +304,7 @@ fn the_ledgers_close_through_a_budget_cure_and_a_wake() {
     t.cure_max_s = 0.0;
     // Hand-built upkeep: dry water cannot pay, full water can, regardless of the
     // default leaf turnover. This tests the cure ledger rather than tuned solvency.
-    t.maintenance = 0.004;
+    t.maintenance = 0.0015;
     let mut world = slab(3, 0.2);
     let mut flora = Flora::new(c.clone());
     let wood = c.springturf.wood_max;

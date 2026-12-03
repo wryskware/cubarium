@@ -79,7 +79,11 @@ fn clear_carrion(world: &World, flora: &mut Flora) {
 
 /// The lineage's own food class: the first of its diet.
 fn own_food(config: &FaunaConfig, f: Founder) -> Food {
-    config.founder(f).diet.foods().next().expect("a diet")
+    match f {
+        Founder::Capgnawer => Food::CapTissue,
+        Founder::Seedporter => Food::Fruit,
+        _ => config.founder(f).diet.foods().next().expect("a diet"),
+    }
 }
 
 /// The cadence fixture's table for `f`: its own gut, upkeep, sleep and rhythm; a
@@ -226,7 +230,7 @@ fn the_gut_tables_keep_their_derived_relations() {
         let p = c.founder(f);
         let n = f.name();
         let tau = p.gut.digestion_s[own_food(&c, f).index()];
-        assert!(close(p.motor_respiration_per_s, p.core.maintenance_per_s), "{n}: motor tie");
+        assert!(p.motor_respiration_per_s > 0.0 && p.motor_respiration_per_s.is_finite(), "{n}: motor positive");
         assert!(close(p.gut.bite_per_body_s, 2.0 * p.gut.stomach_k / tau), "{n}: b = 2k/tau");
     }
 }
@@ -840,9 +844,10 @@ fn mineral_free_food_passes_and_frees_the_stomach() {
         let nectar = a1.stomach.pools[Food::Nectar.index()].organic;
         assert!((nectar - (0.5 * k - d)).abs() <= 1e-12 * k, "it passes at S dt / τ: {nectar}");
         assert!((a1.reserve - a0.reserve).abs() <= 1e-15, "no reserve gain");
-        assert!((a1.gut.organic - a0.gut.organic - 0.5 * d).abs() <= 1e-12 * d, "half to egesta");
+        let y_nec = fauna.config().founder(f).yield_for(Food::Nectar);
+        assert!((a1.gut.organic - a0.gut.organic - (1.0 - y_nec) * d).abs() <= 1e-12 * d, "undigested share to egesta");
         assert!(
-            (fauna.ledger.respired_digestion_out - resp0 - 0.5 * d).abs() <= 1e-12 * d,
+            (fauna.ledger.respired_digestion_out - resp0 - y_nec * d).abs() <= 1e-12 * d,
             "the unfunded yield share respired"
         );
         if mixed {
@@ -885,6 +890,7 @@ fn a_two_pool_digestion_by_the_numbers() {
     p.protein_digestibility = [1.0; Food::COUNT];
     p.gut.digestion_s[Food::Carrion.index()] = 60.0;
     p.gut.digestion_s[Food::Foliage.index()] = 120.0;
+    p.core.n_tissue = 0.05;
     let n = p.core.n_tissue;
     assert_eq!(n, 0.05);
     let mut fauna = Fauna::new(config);

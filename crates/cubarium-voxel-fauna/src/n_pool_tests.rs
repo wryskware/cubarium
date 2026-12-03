@@ -133,7 +133,7 @@ fn an_n_rich_then_a_carbon_rich_bite_build_more_together_than_apart() {
     let alone_poor = grazer(&mut fauna, &world, 2, 0.1);
     let p = bite(&mut fauna, alone_poor, poor.0, poor.1, poor.2);
     assert!(fauna.animals()[alone_rich].n_pool > 0.0, "the N-rich bite leaves N its carbon cannot match");
-    assert_eq!(fauna.animals()[alone_poor].n_pool, 0.0, "the N-poor bite's N is all built");
+    assert!(fauna.animals()[alone_poor].n_pool <= 1e-18, "the N-poor bite's N is all built: {}", fauna.animals()[alone_poor].n_pool);
 
     let together = grazer(&mut fauna, &world, 3, 0.1);
     let t = bite(&mut fauna, together, rich.0, rich.1, rich.2) + bite(&mut fauna, together, poor.0, poor.1, poor.2);

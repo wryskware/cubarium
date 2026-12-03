@@ -561,10 +561,7 @@ fn a_starving_stand_gets_mineral_rich_and_a_paying_one_tends_to_n_tissue() {
     let mut config = FloraConfig::default();
     config.bloomcrown.maintenance = 0.4;
     let n_tissue = config.bloomcrown.n_tissue;
-    assert_eq!(
-        config.umbrellafrond.n_tissue, n_tissue,
-        "the two species share it this round"
-    );
+    config.umbrellafrond.n_tissue = n_tissue;
     let b_wood = config.bloomcrown.wood_max / 6.0;
     let u_wood = config.umbrellafrond.wood_max / 6.0;
     let mut world = strip(8, 1, wet());

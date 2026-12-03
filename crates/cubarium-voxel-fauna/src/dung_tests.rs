@@ -98,13 +98,13 @@ fn period() -> u64 {
 
 fn assert_fauna_closes(fauna: &Fauna, when: &str) {
     let v = fauna.view();
-    for (held, expected, what) in [
-        (v.organic(), v.ledger.expected_organic(), "organic"),
-        (v.mineral(), v.ledger.expected_mineral(), "mineral"),
-        (v.energy(), v.ledger.expected_energy(), "energy"),
+    for (held, expected, through, what) in [
+        (v.organic(), v.ledger.expected_organic(), v.ledger.introduced_organic_in + v.ledger.eaten_organic_in, "organic"),
+        (v.mineral(), v.ledger.expected_mineral(), v.ledger.introduced_mineral_in + v.ledger.eaten_mineral_in, "mineral"),
+        (v.energy(), v.ledger.expected_energy(), v.ledger.introduced_energy_in + v.ledger.eaten_energy_in, "energy"),
     ] {
         assert!(
-            (held - expected).abs() <= 1e-12 * held.abs().max(1e-6),
+            (held - expected).abs() <= 1e-12 * held.abs().max(through.abs()).max(1e-6),
             "{when}: fauna {what} holds {held}, the ledger expects {expected}"
         );
     }

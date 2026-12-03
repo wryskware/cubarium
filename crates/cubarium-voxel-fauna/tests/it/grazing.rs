@@ -406,7 +406,10 @@ fn two_births_by_one_parent_are_at_least_the_interval_apart() {
         birth_interval_s: 40.0 * DT,
         ..Reproduction::LIVE_BIRTH_PLACEHOLDER
     };
-    let config = still_browser(|core| core.reproduction = rule);
+    let config = still_browser(|core| {
+        core.reserve_cap = 0.5;
+        core.reproduction = rule;
+    });
     let mut fauna = Fauna::new(config);
     feeding_browser(&mut fauna, &world, StartingStores::FULL);
 

@@ -816,16 +816,18 @@ fn the_wide_terrarium_founds_the_meat_and_veilhound_defaults() {
     let spec = WorldSpec { config: Some(file), ..WorldSpec::default() };
     let params = spec.sim_params().unwrap().resolve_sets(&[]).unwrap();
     let f = |w: Founder| params.fauna.founder(w);
+    let def = cubarium_voxel_fauna::FaunaConfig::default();
     let carrion = Food::Carrion.index();
     let vh = f(Founder::Chorister);
+    let def_vh = def.founder(Founder::Chorister);
     let checks = [
-        ("veilhound gut.mass_exponent", vh.gut.mass_exponent, 0.5),
-        ("veilhound pack.provision_rate_per_s", vh.pack.as_ref().unwrap().provision_rate_per_s, 8.83e-5),
-        ("veilhound carrion yield", vh.yield_by_food[carrion], 0.814),
-        ("lanternjaw carrion yield", f(Founder::Lanternjaw).yield_by_food[carrion], 0.8),
-        ("littershredder carrion yield", f(Founder::Blind).yield_by_food[carrion], 0.8),
-        ("seedporter carrion yield", f(Founder::Seedporter).yield_by_food[carrion], 0.8),
-        ("seedporter larva yield", f(Founder::Seedporter).yield_by_food[Food::Larva.index()], 0.8),
+        ("veilhound gut.mass_exponent", vh.gut.mass_exponent, def_vh.gut.mass_exponent),
+        ("veilhound pack.provision_rate_per_s", vh.pack.as_ref().unwrap().provision_rate_per_s, def_vh.pack.as_ref().unwrap().provision_rate_per_s),
+        ("veilhound carrion yield", vh.yield_by_food[carrion], def_vh.yield_by_food[carrion]),
+        ("lanternjaw carrion yield", f(Founder::Lanternjaw).yield_by_food[carrion], def.founder(Founder::Lanternjaw).yield_by_food[carrion]),
+        ("littershredder carrion yield", f(Founder::Blind).yield_by_food[carrion], def.founder(Founder::Blind).yield_by_food[carrion]),
+        ("seedporter carrion yield", f(Founder::Seedporter).yield_by_food[carrion], def.founder(Founder::Seedporter).yield_by_food[carrion]),
+        ("seedporter larva yield", f(Founder::Seedporter).yield_by_food[Food::Larva.index()], def.founder(Founder::Seedporter).yield_by_food[Food::Larva.index()]),
     ];
     for (name, got, want) in checks {
         assert!((got / want - 1.0).abs() < 0.01, "{name}: {got}, want {want} within 1%");

@@ -1520,13 +1520,14 @@ impl Default for VineConfig {
             dry_spell_s: 600.0,
             wet_spell_s: 300.0,
             leaf_fall_s: 60.0,
-            assimilation: 3.375e-5,
+            // ECO-C3 (P4, 8-h bio-year, P_world = 3×): wall vine NPP 3.00 kg/m²/bio-yr, resp = 0.20 GPP.
+            assimilation: 1.2146e-5,
             underside_light: 0.15,
             leaf_mass: 0.00625,
             runner_mass: 0.0025,
-            leaf_upkeep: 1.25e-6,
+            leaf_upkeep: 2.3044e-6,
             wood_upkeep: 2.5e-7,
-            regrow_rate: 0.002,
+            regrow_rate: 2.3321e-3,
             spread_cost: 0.00625,
             spread_check_s: 5.0,
             sister_cost: 0.0125,
@@ -1543,25 +1544,22 @@ impl Default for VineConfig {
             flower_s: 120.0,
             fruit_s: 240.0,
             spent_s: 60.0,
-            // Per reference face per second; over the hour's cycle a flower opens with
-            // 0.002 and a bunch sets with 0.005, the per-spur amounts the shower-timed
-            // cycle had. Per world day (7,200 s) a reference face offers 0.004 nectar and
-            // 0.01 fruit; a 0.125 m face a quarter of that.
-            nectar_per_face_s: 0.00025 / 3600.0,
+            // ECO-C3 (P4, 8-h bio-year): per reference 0.0625 m² face per second.
+            nectar_per_face_s: 1.6276e-7,
             // POLLINATION (Wrysk 2026-10-22): "one bloom spans about 30 faces" — his number.
             faces_per_bloom: 30.0,
             // POLLINATION-2: a plausible start, untuned: 16 voxels on the wide world's
             // 0.125 m grid, 8 on the 0.25 m reference; a fully covered flat wall cut to ~30
             // needs 5–6 voxels a side, the census's thin cover (~7 faces in 6 × 6) ~13.
             bloom_span_m: 2.0,
-            fruit_per_face_s: 0.000625 / 3600.0,
+            fruit_per_face_s: 1.1719e-6,
             // FLOWER-FRUIT (Wrysk 2026-10-09), plausible starts, untuned: the lanternberry's
             // cost and floor; a vine flower is one flower, so one visit pollinates it.
             fruit_cost: 2.5,
             pollination_floor: 0.1,
             pollination_visits: 1.0,
             energy_density: 1.0,
-            mineral_fraction: 0.01,
+            mineral_fraction: 0.025,
             founders: 6,
             founders_per_m2: 0.0625,
             founder_reserve: 0.0125,

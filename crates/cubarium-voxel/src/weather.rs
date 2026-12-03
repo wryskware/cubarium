@@ -193,8 +193,8 @@ pub struct DayClock {
     /// the biological one (~3,000×), where one night is months of a plant's upkeep
     /// (`design/7_Research/ecology-parameter-audit-2026-09-28.md` §2). The applied rate is
     /// `rate × (d + (1 − d) · plant_night_factor)` with `d` = `World::life_daylight`, so
-    /// twilight is continuous. Default 0.05 (Wrysk, 2026-09-29, from the round-4 arms:
-    /// no plant dies in the dark; stands 72–88 % of the pre-night reference); 1 is no rule.
+    /// twilight is continuous. Default 0.11 (`K_day / K_year` = 120 / 1,095 on the 12-min
+    /// day / 8-h bio-year; updated from 0.05 in ECO-C2); 1 is no rule.
     /// Saprotrophs do not read it.
     pub plant_night_factor: f64,
     /// The sun's elevation at noon, degrees above the horizon. By day the elevation is
@@ -722,7 +722,10 @@ pub struct Climate {
     /// knobs to `0` recovers a constant period of `dry_season_every_days`. Not scaled by
     /// weather speed and independent of [`Climate::bio_year_days`].
     pub dry_season: bool,
-    /// Cycle-0 period (wet + dry), world days (0: no dry season).
+    /// Base wet+dry reference period, world days (`wet_0 = max(dry_season_every_days -
+    /// dry_season_len_days, 0)`; with `dry_season_wet_step_days > 0`, wet spell `k` is
+    /// `max(wet_0 - (k + 1) * wet_step, wet_min)`, so cycle 0 runs `dry_0 + (wet_0 - wet_step)`).
+    /// `0` disables dry seasons.
     pub dry_season_every_days: f64,
     /// Cycle-0 dry-season length, world days (0: no dry season).
     pub dry_season_len_days: f64,

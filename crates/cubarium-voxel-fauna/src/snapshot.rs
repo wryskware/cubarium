@@ -1087,17 +1087,19 @@ mod tests {
 
             let bytes = with_doc(&fauna, cubarium_voxel::savedoc::to_doc(&saved));
             let loaded = decode(&bytes).expect("old fauna document");
+            let def = FaunaConfig::default();
+            let def_vh = def.founder(Founder::Chorister);
             let cfg = loaded.config();
             let veilhound = cfg.founder(Founder::Chorister);
-            assert_eq!(cfg.predation.wound_heal_per_s, 0.5 / 10_800.0);
-            assert_eq!(cfg.predation.heal_cost, 0.072);
-            assert_eq!(cfg.founder(Founder::Seedporter).nursing.nurse_rate_per_s, 2.2e-5);
-            assert_eq!(veilhound.pack.as_ref().unwrap().provision_rate_per_s, 8.8e-5);
-            assert_eq!(veilhound.gut.mass_exponent, 0.5);
-            assert_eq!(veilhound.yield_by_food[carrion], 0.81);
+            assert_eq!(cfg.predation.wound_heal_per_s, def.predation.wound_heal_per_s);
+            assert_eq!(cfg.predation.heal_cost, def.predation.heal_cost);
+            assert_eq!(cfg.founder(Founder::Seedporter).nursing.nurse_rate_per_s, def.founder(Founder::Seedporter).nursing.nurse_rate_per_s);
+            assert_eq!(veilhound.pack.as_ref().unwrap().provision_rate_per_s, def_vh.pack.as_ref().unwrap().provision_rate_per_s);
+            assert_eq!(veilhound.gut.mass_exponent, def_vh.gut.mass_exponent);
+            assert_eq!(veilhound.yield_by_food[carrion], def_vh.yield_by_food[carrion]);
             assert_eq!(veilhound.yield_by_food[Food::Litter.index()], 0.6);
             for (founder, food, _) in yields {
-                assert_eq!(cfg.founder(founder).yield_by_food[food], 0.8, "{}", founder.name());
+                assert_eq!(cfg.founder(founder).yield_by_food[food], def.founder(founder).yield_by_food[food], "{}", founder.name());
             }
         }
     }

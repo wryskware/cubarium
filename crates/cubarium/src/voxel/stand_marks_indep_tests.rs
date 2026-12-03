@@ -409,8 +409,9 @@ fn a_mark_is_stepped_once_a_version_across_the_hand_over() {
         let t = target(&r);
         let next = want + (t - want) * k;
         if film_level(next) != level && !listed_on_change {
-            // The level changes this version: list the site too, the target unmoved.
-            r.entry(a).litter = 0.01;
+            // The level changes this version: list the site too, the target unmoved
+            // (litter under the 0.005 draw threshold so the mark stays invisible).
+            r.entry(a).litter = 0.001;
             listed_on_change = true;
         } else if film_level(next) != level && listed_on_change && !moved_on_change {
             // The level changes this version and the target moves with it: the walk eases

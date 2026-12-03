@@ -2338,7 +2338,7 @@ impl Reproduction {
     /// founders is at most doubled by the hour.
     pub const LIVE_BIRTH_PLACEHOLDER: Reproduction = Reproduction {
         mode: BirthMode::Gestation,
-        surplus_floor: 0.005,
+        surplus_floor: 0.10 * 0.25 * 0.05,
         surplus_hold_s: 900.0,
         gestation_s: 180.0,
         young_per_birth: 1,
@@ -2790,23 +2790,23 @@ impl SpeciesConfig {
             // half. Measured on the default preset, seed 2: 4 of 8 founders alive at
             // 60 min at K = 0.02, 6 at 0.005, with offtake under 10 % either way.
             bite_half_stock: 0.0004,
-            n_tissue: 0.05,
+            n_tissue: 0.035,
             body_max: 0.05,
-            // From body_min to birth_body (0.025) in ≥ 2,632 s, so that with the 900 s hold
-            // and 180 s gestation a newborn's first birth is ≥ 3,712 s — the brief's "no
-            // sooner than ~1 h after being born".
-            growth_max_per_s: 9.5e-6,
+            growth_max_per_s: (0.05 - 0.005) / (0.25 * 3.0 * 28_800.0),
             growth_reserve_floor: default_growth_reserve_floor(),
             body_min: 0.005,
             birth_body: 0.03,
-            birth_cost: 0.01,
-            reserve_cap: 0.5,
-            fuel_cap: default_fuel_cap(),
+            birth_cost: 1.8 * 0.005,
+            reserve_cap: 0.25,
+            fuel_cap: 0.10,
             n_pool_half_life_s: default_n_pool_half_life_s(),
             n_pool_cap: default_n_pool_cap(),
             drown_depth_m: 0.2,
             energy_density: 2.0,
-            reproduction: Reproduction::LIVE_BIRTH_PLACEHOLDER,
+            reproduction: Reproduction {
+                surplus_floor: 0.10 * 0.25 * 0.05,
+                ..Reproduction::LIVE_BIRTH_PLACEHOLDER
+            },
             lifespan_median_s: LIFESPAN_MEDIAN_S,
         }
     }
@@ -3035,9 +3035,9 @@ impl Default for FaunaConfig {
             hatch_chance_per_dusk: 2.0 / 3.0,
             parasite_attach_radius_m: 0.30,
             parasite_max_per_host: 1,
-            parasite_take_body_per_day: 1.0,
+            parasite_take_body_per_day: 0.15,
             parasite_tissue_yield: 0.6,
-            parasite_host_bear_per_day: 0.35,
+            parasite_host_bear_per_day: 0.06,
             parasite_detach_body_fraction: 0.09,
             hatchling_carcass_range_fraction: 0.15,
             hatchling_carrion_throughput_fraction: 0.25,
@@ -7871,15 +7871,12 @@ mod starting_stores_tests {
                 .expect("hungry is valid");
             assert_eq!(body, 0.5 * sc.body_max);
             assert_eq!(reserve, 0.0, "hungry means no reserve at all");
-            // The headroom that buys: a whole body_max of organic matter to eat into (at
-            // the grazing lineages' reserve cap of 0.5; the lanternjaw's is 1.0).
+            // The headroom that buys: 0.5 * body_max + reserve_cap * body_max.
             let full = sc.body_max + sc.reserve_of(sc.body_max);
+            let want_headroom = (0.5 + sc.reserve_cap) * sc.body_max;
             assert!(
-                // The chorister (roster R3) keeps the lanternjaw's reserve cap; the bellwing
-                // (BELLWING) carries an egg load.
-                matches!(founder, Founder::Lanternjaw | Founder::Chorister | Founder::Bellwing) ||
-                ((full - body) - sc.body_max).abs() < 1e-15,
-                "{founder:?}: headroom {} is not one body_max",
+                ((full - body) - want_headroom).abs() <= 1e-12 * want_headroom.max(1e-12),
+                "{founder:?}: headroom {} is not {want_headroom}",
                 full - body
             );
 

@@ -109,8 +109,9 @@ fn sleeping_phases_follow_the_clock_and_the_activity_lines() {
 fn the_night_screen_refuses_a_short_sleeper_and_passes_a_long_one() {
     let w = world();
     let mut fauna = fauna_with(&[(Founder::Browser, 8)]);
-    // Hand-built: the pre-night frondgrazer (the code default is 0.9 since `night`), at
+    // Hand-built: the pre-night frondgrazer (c 0.5, the code default is 0.9 since `night`), at
     // the pre-gut upkeep (0.001 /s), with nothing in its stomach.
+    fauna.founders[Founder::Browser.index()].core.reserve_cap = 0.5;
     fauna.founders[Founder::Browser.index()].wake_hunger = 0.5;
     fauna.founders[Founder::Browser.index()].sleep_upkeep = 0.5;
     fauna.founders[Founder::Browser.index()].core.maintenance_per_s = 0.001;
