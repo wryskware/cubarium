@@ -879,6 +879,14 @@ ambient piece stays a mode.
   like its 'normal' already looks half grazed. id also add some blue speckles throughout the moss, the
   way that real moss has like (was gonna say flowers but theyre not, theyre sporophytes or something i
   think?)", with the red-capsule moss photo on Wikipedia's Moss page (File:RedMoss.jpg) as reference.
+  On the speckles: "they dont really need to be literally on stalks, maybe just like one voxel above the
+  base thats a blue speckle".
+- **Stonecushion is an alien succulent, redone denser** (Wrysk, 2026-12-03, on
+  art/gen/runs/cover-look-2026-12-02/pick/moss-stonecushion-*.png; offered: S-B's small organic tufts at
+  several times the density, stronger lilac, patchy colour): "stonecushion is actually more of a succulent
+  btw (or at least it was supposed to be, idk how it got instantiated). agree with your suggestion
+  though. but i think we can get looser with the art compared to the concept art and go more 'alien
+  succulent' vibes".
 - **Colonist party mode** (2026-10-26, "for much later"): "one of them can DJ and they have a party with a
   bunch of cool LED lights (we do the lighting to animate it too) and music and dancing, and like even the
   animals can get involved if theyre on friendly terms with the colonists. like loftstriders wander over and
