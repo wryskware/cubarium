@@ -77,7 +77,7 @@ pub enum FinePlace {
     /// Anchor (world voxels) and heading (radians from +z toward +x), upright.
     Free { pos: [f32; 3], heading: f32 },
     /// A brick of stationary grass roots. The unrigged bone byte is height above the root in eighths.
-    Meadow { pos: [f32; 3] },
+    Meadow { pos: [f32; 3], layered: bool },
     /// MODELS-WORLD: a building or beacon, placed as `Free`, that eases in over the pass's
     /// appear time ([`FinePass::set_appear`]) when its key is first seen.
     Building { pos: [f32; 3], heading: f32 },
@@ -960,7 +960,7 @@ impl FinePass {
                     let pos = [root[0] + 0.5, root[1], root[2] + 0.5];
                     (pos, [ax, [0.0, 1.0, 0.0], az], None, 1.0, 0.0, -1, sway)
                 }
-                FinePlace::Meadow { pos } => {
+                FinePlace::Meadow { pos, .. } => {
                     (pos, [[1.,0.,0.], [0.,1.,0.], [0.,0.,1.]], None, 1.0, 0.0, -1, [1.0, 0.0, -1.0, 0.0])
                 }
                 FinePlace::Free { pos, heading } | FinePlace::Building { pos, heading } => {
@@ -996,7 +996,9 @@ impl FinePass {
             // The level, from the voxel the instance's anchor sees; held while a switch fades.
             let anchor_px = px_per_voxel(view, lod_size, pos);
             let ideal = ideal_level(anchor_px, model.finest, look.target_px);
+            let layered = matches!(inst.place, FinePlace::Meadow { layered: true, .. });
             let (a, b) = match self.scene.level {
+                _ if layered => (0, None),
                 Some(l) => (l.min(levels.saturating_sub(1)), None),
                 None if style_fading || swap_fading => (self.book.get(inst.key).unwrap_or_else(|| LodState::new(ideal, levels)).level(), None),
                 None => {
@@ -1025,7 +1027,7 @@ impl FinePass {
                 let px = px_per_voxel(view, lod_size, [centre[0] + dx, centre[1], centre[2] + dz]);
                 super::meadow::relief(px)
             };
-            if matches!(inst.place, FinePlace::Meadow { .. }) {
+            if matches!(inst.place, FinePlace::Meadow { layered: false, .. }) {
                 in_laps.retain(|&(_, dx, dz)| meadow_scale(dx, dz) > 0.0);
             }
 
@@ -1277,8 +1279,30 @@ impl FinePass {
                 }
             }
             for (_, dx, dz) in in_laps {
+                if layered {
+                    let p = [centre[0]+dx, centre[1], centre[2]+dz];
+                    let depth = transform(&view.view_proj, p, 1.0)[3];
+                    // For either an orthographic or perspective view px * clip.w is constant.
+                    let probe = [0,1,2].map(|i| view.eye[i] + 8.0*view.forward[i]);
+                    let focal = px_per_voxel(view, lod_size, probe) * transform(&view.view_proj, probe, 1.0)[3];
+                    let span = r * (0..3).map(|i| view.view_proj[i][3].powi(2)).sum::<f32>().sqrt();
+                    let min_px = focal / (depth+span).max(1e-5);
+                    let max_px = focal / (depth-span).max(1e-5);
+                    for (index, lv) in model.levels.iter().enumerate() {
+                        if !super::meadow::visible(lv.size, min_px, max_px) { continue; }
+                        keyed.push(((inst.model, index as u8, false), EntryGpu {
+                            pos: v([pos[0]+dx, pos[1], pos[2]+dz], lv.size),
+                            ax: v(axes[0], 0.0), ay: v(axes[1], 0.0), az: v(axes[2], 0.0),
+                            origin: v(lv.origin, model.top), sway: [focal, 0.0, -2.0, 0.0],
+                            k: [-1, local, self.models[inst.model].palette as i32,
+                                if self.debug_levels { index as i32 + 1 } else { 0 }],
+                            cast: super::meadow::BANDS,
+                        }));
+                    }
+                    continue;
+                }
                 let mut sway = sway;
-                if matches!(inst.place, FinePlace::Meadow { .. }) { sway[0] = meadow_scale(dx, dz); }
+                if matches!(inst.place, FinePlace::Meadow { layered: false, .. }) { sway[0] = meadow_scale(dx, dz); }
                 for &(m, level, layer_b, _) in layers.iter().filter(|l| l.3 == FineStyle::Skin) {
                     let lm = &self.scene.models[m];
                     let lv = &lm.levels[level as usize];

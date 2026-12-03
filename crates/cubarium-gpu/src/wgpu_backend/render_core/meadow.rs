@@ -15,6 +15,29 @@ pub fn relief(px_per_voxel: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// Projected world-voxel widths: far to mid, then mid to near. Also uploaded
+/// verbatim to the vertex shader; overlapping bricks use the same camera depth.
+pub const BANDS: [f32; 4] = [3.0, 6.5, 12.0, 20.0];
+
+pub fn weights(px: f32) -> [f32; 3] {
+    let [a,b,c,d] = BANDS;
+    let smooth = |lo: f32, hi: f32| {
+        let t = ((px-lo) / (hi-lo)).clamp(0.0, 1.0);
+        t*t*(3.0-2.0*t)
+    };
+    let mid = smooth(a,b);
+    let near = smooth(c,d);
+    [near, mid-near, 1.0-mid]
+}
+
+/// A brick may straddle a whole crossover. A level is omitted only when
+/// every root in its bounding sphere has zero height at that level.
+pub fn visible(cell: f32, min_px: f32, max_px: f32) -> bool {
+    if cell < 0.25 { max_px > BANDS[2] }
+    else if cell < 0.5 { max_px > BANDS[0] && min_px < BANDS[3] }
+    else { min_px < BANDS[1] }
+}
+
 /// A prefix table over columns followed by (support height, paint) pairs.
 fn pack(faces: &[GroundPaint], (w, h, d): (u32, u32, u32)) -> Result<Vec<u32>> {
     let mut sorted: Vec<_> = faces.iter().filter(|f| f.rgba >> 24 != 0).collect();
@@ -37,9 +60,9 @@ fn pack(faces: &[GroundPaint], (w, h, d): (u32, u32, u32)) -> Result<Vec<u32>> {
 }
 
 impl RenderCore {
-    pub fn set_meadow(&mut self, gpu: &Gpu, faces: &[GroundPaint], wind: f32) -> Result<()> {
+    pub fn set_meadow(&mut self, gpu: &Gpu, faces: &[GroundPaint], wind: f32, layered: bool) -> Result<()> {
         let words = pack(faces, self.world_size)?;
-        if self.fine_sun.set_meadow(gpu, &words, wind)? {
+        if self.fine_sun.set_meadow(gpu, &words, wind, layered)? {
             let (cells, generation) = self.sky_cut.cells();
             let extra = &self.fine_sun.buffer;
             self.cam_group = Self::cam_group_of(gpu, &self.cam_layout, &self.cam_buffer,
@@ -68,6 +91,23 @@ mod tests {
             let next = relief(tenth as f32 / 10.0);
             assert!(next >= prev && next - prev < 0.1);
             prev = next;
+        }
+    }
+
+    #[test]
+    fn heights_partition_the_distance_range_and_meet_at_each_knot() {
+        for &knot in &BANDS {
+            let (left, at, right) = (weights(knot-0.001), weights(knot), weights(knot+0.001));
+            for i in 0..3 { assert!((left[i]-at[i]).abs() + (right[i]-at[i]).abs() < 0.001); }
+        }
+        for tick in 0..1000 {
+            let px = tick as f32 * BANDS[3] / 800.0;
+            let w = weights(px);
+            assert!((w.iter().sum::<f32>()-1.0).abs() < 1e-5);
+            for (i,size) in [0.125,0.25,0.5].into_iter().enumerate() {
+                assert!((0.0..=1.0).contains(&w[i]));
+                if w[i] > 0.0 { assert!(visible(size, px, px)); }
+            }
         }
     }
 

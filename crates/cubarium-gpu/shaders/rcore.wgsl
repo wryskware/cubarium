@@ -863,13 +863,18 @@ fn rcMeadowWind(p: vec2<f32>) -> f32 {
     if (rcExtra[28] == 0u) { return 0.0; }
     // The fine vertex stage also samples this wave, before terrain's rcSetup.
     let extent = vec2<f32>(vec2u(rcExtra[29], rcExtra[30]));
+    if (rcExtra[31] != 0u) {
+        let lanes = max(vec2(1.0), round(extent / vec2(52.0, 114.0)));
+        let phase = dot(p / extent, lanes) - rxF(27u) / 16.0;
+        return (0.5 + 0.5*cos(6.2831853*phase)) * rxF(28u);
+    }
     let cycles = max(vec2(1.0), round(extent / vec2(29.0, 71.0)));
     let uv = p / extent;
     let phase = dot(uv, cycles) + 0.24*sin(6.2831853*uv.y*3.0) - rxF(27u)*0.125;
     return smoothstep(-0.45, 0.85, cos(6.2831853*phase)) * rxF(28u);
 }
 
-fn rcMeadowGround(body: vec3<f32>, c: vec3<i32>) -> vec3<f32> {
+fn rcMeadowGround(body: vec3<f32>, c: vec3<i32>, surface: vec2<f32>) -> vec3<f32> {
     let base = rcExtra[26];
     let col = u32(wrapZ(c.z)*W + wrapX(c.x));
     let last = base + rcExtra[base + col + 1u];
@@ -880,8 +885,9 @@ fn rcMeadowGround(body: vec3<f32>, c: vec3<i32>) -> vec3<f32> {
     var result = body;
     if (rgba != 0u) {
         let rgb = vec3<f32>(vec3(rgba >> 16u, rgba >> 8u, rgba) & vec3u(255u)) / 255.0;
-        let wind = rcMeadowWind(vec2<f32>(c.xz) + 0.5);
-        result = mix(body, rcLinear(rgb) * (1.0 + 0.19*wind), f32(rgba >> 24u)/255.0);
+        let layered = rcExtra[31] != 0u;
+        let wind = rcMeadowWind(select(vec2<f32>(c.xz) + 0.5, surface, layered));
+        result = mix(body, rcLinear(rgb) * (1.0 + select(0.19, 0.10, layered)*wind), f32(rgba >> 24u)/255.0);
     }
     return result;
 }
@@ -900,7 +906,7 @@ fn rcFaceMaterial(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace, openUp: b
         tdv = f.dv * RISE / S;   // a top slot holds RISE rows
     }
     var body = blockBody(v, faceBase(v, m, slot, xw, c.y, zw, select(0, 1, !side), f.du, tdv));
-    if (n.y > 0 && rcExtra[26] != 0u) { body = rcMeadowGround(body, c); }
+    if (n.y > 0 && rcExtra[26] != 0u) { body = rcMeadowGround(body, c, f.pc.xz); }
     if (n.y > 0) { body *= rcThin(c + up).y; }   // a film over the top (RC-WATER)
     if (EDGE_MODE != 0u && m != 0 && u.roofK.z > 0.0) {
         body = body * (1.0 + faceGrain(xw, c.y, zw, f.du, f.dv + 100 * f.k) * (u.roofK.z / 0.04));

@@ -734,7 +734,7 @@ fn draw_look(look: &dyn CoverLook, li: usize, groups: &BTreeMap<Key, Vec<(FaceIn
         instances.push(FineInstance {
             key: (1 << 61) | ((li as u64) << 40) | k.id(),
             model: models.len(),
-            place: if look.meadow().is_some() { FinePlace::Meadow { pos: b.pos } } else { FinePlace::Free { pos: b.pos, heading: std::f32::consts::FRAC_PI_2 } },
+            place: if look.meadow().is_some() { FinePlace::Meadow { pos: b.pos, layered: look.meadow().unwrap().layered } } else { FinePlace::Free { pos: b.pos, heading: std::f32::consts::FRAC_PI_2 } },
         });
         models.push(b.model);
     }
@@ -767,7 +767,7 @@ fn paint_ground(gpu: &cubarium_gpu::Gpu, core: &mut RenderCore, arm: &Arm<'_>, f
     let paint = arm.look.meadow().map_or_else(Vec::new, |m| faces.faces.iter().map(|f| GroundPaint {
         site: [f.site.x, f.site.y, f.site.z], rgba: m.ground(f),
     }).collect());
-    core.set_meadow(gpu, &paint, arm.wind)
+    core.set_meadow(gpu, &paint, arm.wind, arm.look.meadow().is_some_and(|m| m.layered))
 }
 
 /// Arrange examples in a paused, disposable copy. Preserve animal size and species materials.

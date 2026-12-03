@@ -248,12 +248,29 @@ fn rcFineVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index
         let y = f32((fc.w.y >> 12u) & 63u) + FV_O[fc.face].y
             + fc.ab.x*FV_U[fc.face].y + fc.ab.y*FV_V[fc.face].y;
         let h = y * e.pos.w;
+        if (e.sway.z < -1.5) {
+            let root = vec3(q.x, q.y-h, q.z);
+            let px = e.sway.x / max(0.0001, (life.viewProj * vec4(root, 1.0)).w);
+            let mid = smoothstep(e.sunCast.x, e.sunCast.y, px);
+            let near = smoothstep(e.sunCast.z, e.sunCast.w, px);
+            let weight = select(select(1.0-mid, mid-near, e.pos.w < 0.5), near, e.pos.w < 0.25);
+            // Scale contiguous columns from the support. Only in their final
+            // fraction of height do their caps contract, about a common tuft centre.
+            let cell = fc.mid - fc.n*(0.5*e.pos.w);
+            let foot = floor(cell.xz) + 0.5;
+            let cap = smoothstep(0.0, 0.30, weight);
+            let xz = mix(foot, q.xz, cap);
+            let bend = 0.014 * min(h*h, 1.5) * near * rcMeadowWind(root.xz) * weight;
+            q = vec3(xz.x + bend, root.y + weight*h, xz.y);
+            gain = select(1.0, 0.79 + 0.21*max(fc.n.y, 0.0), e.pos.w >= 0.25);
+        } else {
         let wind = rcMeadowWind(q.xz);
         let centre = fc.mid - fc.n*(0.5*e.pos.w);
         q.x = mix(centre.x, q.x, e.sway.x) + e.sway.x*0.18*h*h*wind;
         q.z = mix(centre.z, q.z, e.sway.x);
         q.y -= (1.0-e.sway.x)*h;
         gain += 0.19*wind;
+        }
     }
     let w = fc.w;
     let ab = fc.ab;
@@ -265,7 +282,7 @@ fn rcFineVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index
     out.vN = fc.n;
     if (e.sway.z < -0.5) {
         out.vN = vec3(0.0, gain, 0.0);
-        out.vInfo.y = -1;
+        out.vInfo.y = select(-1, -2, e.sway.z < -1.5);
     }
     out.vLevel = e.k.w;
     return out;
@@ -360,6 +377,7 @@ fn rcFineFrag(f: FineV) -> FineOut {
     var base = pe.base.rgb;
     if (f.vInfo.y < 0) { base *= f.vN.y; }
     else { ao = modelCrease(u32(f.vInfo.y), du, dv, vec2(FV_CREASE, FV_CREASE)); }
+    if (f.vInfo.y == -2) { base *= 1.0 + 0.10*rcMeadowWind(f.vWorld.xz); }
     RC_DEPTH = lifeDepth(f.vWorld);
     let hz = rcHaze(f.vWorld.z);
     var out: FineOut;

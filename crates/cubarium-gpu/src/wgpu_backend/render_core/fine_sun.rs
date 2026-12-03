@@ -235,7 +235,7 @@ impl FineSun {
         sun
     }
 
-    pub(super) fn set_meadow(&mut self, gpu: &Gpu, words: &[u32], wind: f32) -> anyhow::Result<bool> {
+    pub(super) fn set_meadow(&mut self, gpu: &Gpu, words: &[u32], wind: f32, layered: bool) -> anyhow::Result<bool> {
         if words.is_empty() && self.header[26] == 0 { return Ok(false); }
         let base = super::meadow::WORDS_AT;
         let bytes = std::mem::size_of_val(words) as u64;
@@ -257,13 +257,15 @@ impl FineSun {
         self.header[28] = wind.clamp(0.0, 2.0).to_bits();
         self.header[29] = self.world[0];
         self.header[30] = self.world[2];
+        self.header[31] = u32::from(layered);
         self.header_written = false;
         Ok(resize)
     }
 
     pub(super) fn meadow_clock(&mut self, seconds: f64) {
         if self.header[26] != 0 && self.header[28] != 0 {
-            let time = (seconds.rem_euclid(8.0) as f32).to_bits();
+            let period = if self.header[31] != 0 { 16.0 } else { 8.0 };
+            let time = (seconds.rem_euclid(period) as f32).to_bits();
             if self.header[27] != time { self.header[27] = time; self.header_written = false; }
         }
     }
