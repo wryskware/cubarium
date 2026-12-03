@@ -94,7 +94,7 @@ pub fn coarse_occupancy(id: &str) -> Option<f32> {
         // A refuge hummock is one eighth high. Keep its broad interior even
         // when it occupies just one of a half-voxel's four layers.
         Surface::Hummocks { .. } => Some(0.23),
-        Surface::FoldedRosette => Some(0.42),
+        Surface::FoldedRosette => Some(0.60),
         Surface::Seeded => None,
     }
 }

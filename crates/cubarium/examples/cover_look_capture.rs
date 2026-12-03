@@ -524,6 +524,41 @@ fn grid_of(cells: &[([i32; 3], u32)], palette: &mut Vec<u32>, index: &mut FxHash
     }))
 }
 
+/// When a group of fine cubes becomes one coarse cube, its internal side
+/// material usually wins the volume vote. Colour the upward face from the
+/// actual upward faces in that volume; retain the darker sides and all geometry.
+fn moss_crown_colours(model: &mut Model) {
+    let Some((fine, coarser)) = model.levels.split_first_mut() else { return; };
+    let index = |word: u32, origin: [i32; 3]| {
+        std::array::from_fn(|i| origin[i] + ((word >> (i * 8)) & 255) as i32)
+    };
+    let origin = fine.origin.map(|v| (v / fine.size).round() as i32);
+    for (k, level) in coarser.iter_mut().enumerate() {
+        let scale = 1 << (k + 1);
+        let mut tops: FxHashMap<[i32; 3], Vec<u16>> = FxHashMap::default();
+        for &[word, material] in &fine.faces {
+            if word >> 24 == 3 {
+                let at: [i32; 3] = index(word, origin);
+                tops.entry(at.map(|a| a.div_euclid(scale))).or_default().push((material & 0xfff) as u16);
+            }
+        }
+        let lo = level.origin.map(|v| (v / level.size).round() as i32);
+        for [word, material] in &mut level.faces {
+            if *word >> 24 != 3 { continue; }
+            if let Some(samples) = tops.get_mut(&index(*word, lo)) {
+                // The upper median keeps a sunlit fold. A lone speckle normally
+                // has too little surface area to recolour the entire coarse cube.
+                let mid = samples.len() / 2;
+                let (_, palette_index, _) = samples.select_nth_unstable_by_key(mid, |&i| {
+                    let [r, g, b] = model.palette[usize::from(i)].base;
+                    ((0.2126 * r + 0.7152 * g + 0.0722 * b).to_bits(), i)
+                });
+                *material = (*material & !0xfff) | u32::from(*palette_index);
+            }
+        }
+    }
+}
+
 /// Build one candidate's brick over `faces` (all in the 8x8 columns at `origin`).
 fn brick(look: &dyn CoverLook, faces: &[(FaceIn, Neighbours)], env: &Env<'_>, origin: (u32, u32), near: bool, world: &World, name: &str, centre_anchor: bool) -> Result<Option<Brick>> {
     let view = world.view();
@@ -573,15 +608,17 @@ fn brick(look: &dyn CoverLook, faces: &[(FaceIn, Neighbours)], env: &Env<'_>, or
     let (mut near_cells, mut mid_cells) = (0, 0);
     for (s, grid, n) in grids {
         if s == 1 { mid_cells = n } else { near_cells = n }
+        let occupancy = cover_looks::moss::cushions::coarse_occupancy(look.name());
         let spec = ModelSpec {
             name: name.into(),
             finest: 1.0 / s as f32,
             anchor: [0.0; 3],
             levels: if s == 1 { 1 } else { 3 },
-            fill: cover_looks::moss::cushions::coarse_occupancy(look.name()).map_or(Fill::Ball, Fill::Cover),
+            fill: occupancy.map_or(Fill::Ball, Fill::Cover),
             rigged: false,
         };
-        let m = Model::build(&spec, grid, colours.clone()).map_err(anyhow::Error::msg)?;
+        let mut m = Model::build(&spec, grid, colours.clone()).map_err(anyhow::Error::msg)?;
+        if occupancy.is_some() { moss_crown_colours(&mut m); }
         model = Some(match model {
             None => m,
             Some(mut a) => {
