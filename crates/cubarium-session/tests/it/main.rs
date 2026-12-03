@@ -24,3 +24,4 @@ mod stand_zero;
 mod stand_zero_indep;
 mod summon_ages_indep;
 mod world_cli;
+mod remains_feed_contract;

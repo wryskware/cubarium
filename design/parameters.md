@@ -796,7 +796,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.landform.planned.stack.soil_level_reach_m` | (absent) | m | (0, inf) |  | - | placeholder | neighbourhood deciding level ground |
 | `world.landform.planned.stack.tidy_passes` | (absent) | sweeps | [0, 32] |  | - | placeholder | bounded final cleanup |
 
-**`flora.*`** (1272 rows)
+**`flora.*`** (1270 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -2033,8 +2033,6 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.wind_scale_hops` | 2.5 | hops | (0, inf) | 0.5–8 | - | placeholder | wind kernel: Lomax scale a, in the species' hops |
 | `flora.seed_wind_m_per_s` | 2.0 | m/s | [0, inf) | 0.5–6 | B | literature: Katul et al. 2005; Nathan et al. 2002 (canopy-top wind ~2 m/s) | Wald from the crown: mean wind U at release height |
 | `flora.seed_eddy_ratio` | 0.1 | dimensionless (K / (U H)) | (0, inf) | 0.03–0.3 log | B | derived: K = sigma_w^2 T_L, Raupach 1988 / Katul et al. 2005 | Wald from the crown: eddy diffusivity per unit wind and height; shape = H / (2a) |
-| `flora.carcass_remains_fraction` | 0.3 | fraction of the body's organic matter | [0, 1] | 0.1–0.6 | - | placeholder | carrion below this draws as remains, not the body |
-| `flora.carcass_gone_fraction` | 0.02 | fraction of the body's organic matter | [0, 1] | 0.005–0.1 log | - | placeholder | carrion at or below this drops the carcass record |
 | `flora.litter_kg_per_unit` | 0.0021 | kg dry per org-unit | (0, inf) |  | C | derived: springturf foliage_kg_per_unit 0.0021 | SIGHT-PUSH: a litter unit's dry mass, for the pile height an eye sees (springturf's leaf: it sheds 98.6% of the litter) |
 | `flora.litter_bulk_density_kg_m3` | 29.6 | kg/m3 | (0, inf) |  | B | literature: fresh forest-floor leaf litter 29.6 kg/m3, iForest ifor3184-013 | SIGHT-PUSH: leaf litter's bulk density; a pile blocks sight only in whole voxels |
 | `flora.dead_wood_kg_per_unit` | 0.42 | kg dry per org-unit | (0, inf) |  | D | proposed | SIGHT-PUSH: a dead-wood unit's dry mass, for the pile height (PROPOSED: the vaulttree's leaf unit; nothing weighs a wood unit) |
@@ -2073,7 +2071,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.groundcover_root_side_weight` | 1.0 | weight vs own column | [0, inf) | 0–1 | - | placeholder | ground-cover field: root-access weight of each other column of the rooting_radius footprint against 1 for the face's own (moisture read and drink share) |
 | `flora.groundcover_founder_cover` | 1.0 | fraction of a face | [0, 1] | 0.25–1 | - | placeholder | ground-cover field: cover one founder fills on its face, its stocks at a founder stand's per-face fill |
 
-**`fauna.*`** (6248 rows)
+**`fauna.*`** (6251 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -8272,6 +8270,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.scent.step_m` | 0.5 | m | [0, inf) | 0–2 | - | placeholder | neighbouring surface faces connect within this height difference, with open air over the lower one |
 | `fauna.scent.nectar_per_s` | 2.25 | scent units per s | [0, inf) | 0.1–10 log | - | placeholder | what a flower holding nectar_full nectar units gives off at its bloom (the nectar plume in the air); any flower in proportion to its nectar |
 | `fauna.scent.nectar_full` | 0.02 | nectar units held by a full flower | [0, inf) |  | - | placeholder | the reference nectar stock for a flower giving off nectar_per_s; when not positive, every flower gives the full rate |
+| `fauna.remains.spent_fraction` | 0.02 | fraction of the body's organic matter | [0, 1] |  | - | placeholder | a dead body's record ends at or below this; the rest goes to the ground's carrion under its footprint |
+| `fauna.remains.collapsed_fraction` | 0.3 | fraction of the body's organic matter | [0, 1] |  | - | placeholder | a dead body below this draws as remains, not the body (drawing only) |
+| `fauna.remains.decay_every_s` | 2.0 | s | (0, inf) |  | - | placeholder | seconds between the dead bodies' decomposition steps (each covers the time since the last) |
 | `fauna.light.flower_reflectance` | 1.0 | brightness per unit light | [0, inf) | 0.1–4 | - | placeholder | a full nectar flower's brightness (near-IR) per unit of the light falling on it |
 | `fauna.light.nectar_nir_share` | 0.5 | fraction of a full flower's reflectance | [0, 1] |  | - | placeholder | FLOWER-FRUIT: nectar reflects near-IR; reflectance x (1 - share + share x fill), a drained flower dimmer |
 | `fauna.light.glowcap_emission` | 0.3 | brightness | [0, inf) | 0–2 | - | placeholder | a glowcap's own light |
