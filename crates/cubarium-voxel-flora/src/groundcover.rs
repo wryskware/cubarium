@@ -71,6 +71,14 @@
 //!   reflush, the mineral settle, senescence to litter, dieback to dead wood, the induced
 //!   defence's decay — then the viability rule above.
 //!
+//! **In slices** (GC-SLICE, 2026-12-02): on a spread step ([`crate::spread`]) every phase
+//! above, and the spread, seed checks and showing below, takes only the cells of the
+//! slice's columns ([`crate::spread::SliceMap::slice_of`] of each cell's own column), with
+//! the whole clock's `dt`; a write into a cell of another slice (a runner, a seed, a bite)
+//! finds it as its own last step left it and is listed for the showing's next sync. The
+//! cells sit in stable slots found through [`crate::groundcover_index`]; one slice is the
+//! whole step, in site order, as before.
+//!
 //! The ledger lines are the stands': `fixed_in`, `light_in`, `respired_out`, `heat_out`,
 //! litter and dead wood on the cell's ground, `foliage_built`, `shed_organic`,
 //! `stand_respired`, the cure counters; organic, mineral and energy conserve exactly.
