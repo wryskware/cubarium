@@ -987,6 +987,8 @@ pub struct Encoder {
     sent_shapes: usize,
     lit: bool,
     emission: bool,
+    /// REMAINS-DRAW: the carcasses' fade with decay (`[render.remains]`).
+    remains_look: crate::voxel::remains_look::RemainsLook,
     tiles: bool,
     plants: PlantConfig,
     fade_s: f64,
@@ -1083,6 +1085,7 @@ impl Encoder {
             sent_shapes: 0,
             lit,
             emission,
+            remains_look: cfg.render.remains,
             tiles: false,
             plants: cfg.plants.clone(),
             // RF-LIFE's `LifeTiming::window` of the same config: a change has landed on the GPU
@@ -1479,6 +1482,7 @@ impl Encoder {
         if self.animal_dims != Some((w, h, d)) {
             self.animals = Animals::empty(w, h, d);
             self.animals.set_emission(self.emission);
+            self.animals.set_remains_look(self.remains_look);
             self.animal_dims = Some((w, h, d));
         }
         self.stands.set_film_now(Some(self.epoch + Duration::from_secs_f64(now.max(0.0))));

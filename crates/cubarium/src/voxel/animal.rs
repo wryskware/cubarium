@@ -37,6 +37,7 @@ use super::colours;
 use super::model::{self, ModelCell, ModelLibrary, Tag};
 use super::hunker;
 use super::idle;
+use super::remains_look::RemainsLook;
 use super::sparse::SparseGrid;
 use super::sleep;
 use super::stand::{Cell, Style, wilted};
@@ -437,6 +438,14 @@ fn animal_colour(founder: Founder) -> [f32; 3] {
     })
 }
 
+/// **A carcass's colour** in linear light at decay fraction `decay` (REMAINS-DRAW): its
+/// lineage's body colour at [`CARCASS_DARKEN`], faded by `look` ([`RemainsLook::colour`]).
+/// At decay 0 exactly the darkened body colour.
+pub fn carcass_colour(founder: Founder, look: &RemainsLook, decay: f64) -> [f32; 3] {
+    let dark = animal_colour(founder).map(|c| c * CARCASS_DARKEN);
+    look.colour(dark, decay)
+}
+
 /// The cells one animal occupies, with the part each holds.
 ///
 /// Public so a test can state the geometry without a grid or a world in the way. `x` is
@@ -786,6 +795,9 @@ pub struct Animals {
     owners: Vec<(u32, u64)>,
     /// The animal being stamped, or [`NO_OWNER`].
     owner: u64,
+    /// REMAINS-DRAW: how a dead body's colour and size follow its decay
+    /// ([`Animals::set_remains_look`]).
+    remains_look: RemainsLook,
 }
 
 /// No animal: what carcasses, specimens and marks are stamped under.
@@ -926,7 +938,14 @@ impl Animals {
             last_tick: None,
             owners: Vec::new(),
             owner: NO_OWNER,
+            remains_look: RemainsLook::default(),
         }
+    }
+
+    /// REMAINS-DRAW: how dead bodies are drawn as they decay (`[render.remains]`), from the
+    /// next stamp of the carcasses on.
+    pub fn set_remains_look(&mut self, look: RemainsLook) {
+        self.remains_look = look;
     }
 
     /// The seconds a hunker takes to go down or come up (`VoxelConfig::hunker_s`).
@@ -1842,7 +1861,8 @@ impl Animals {
     }
 
     /// **Carcasses** (predation §2.5, interim): every dead body (REMAINS) drawn as its dead
-    /// animal's box lying flat and darkened, or — below [`RemainsConfig::collapsed_fraction`]
+    /// animal's box lying flat and darkened, greying and washing out with its decay
+    /// (REMAINS-DRAW, [`Animals::set_remains_look`]; drawn in, too, with shrink on), or — below [`RemainsConfig::collapsed_fraction`]
     /// (30 % shipped) of the organic matter it died with — as one small pale glyph. Bodies
     /// stamp in site order (then id), where two overlap. Call after [`Animals::rebuild`] or
     /// [`Animals::rebuild_with`]; a living body already on a cell keeps it.
@@ -1882,10 +1902,14 @@ impl Animals {
                 self.place_if_empty(view, Cell { x: cx, y, z: site.z }, AnimalPart::Model(style));
                 continue;
             }
-            // The body it died with, from its record.
+            // The body it died with, from its record; REMAINS-DRAW: with shrink on, drawn in
+            // as it decays (its footprint only: it stays on the ground it lies on).
+            let decay = r.decay_fraction(&config.remains);
+            let look = self.remains_look;
+            let scale = look.scale(decay);
             let body = phys.body_at(r.body.clamp(phys.core.body_min, phys.core.body_max));
-            let length = ((body.length_m / v).ceil() as i64).max(1);
-            let width = ((body.width_m / v).ceil() as i64).max(1);
+            let length = ((scale * body.length_m / v).ceil() as i64).max(1);
+            let width = ((scale * body.width_m / v).ceil() as i64).max(1);
             let (fx, fz) = (r.pose.heading_rad.sin(), r.pose.heading_rad.cos());
             let (step_x, step_z) = if fx.abs() >= fz.abs() {
                 (if fx >= 0.0 { 1 } else { -1 }, 0)
@@ -1893,13 +1917,7 @@ impl Animals {
                 (0, if fz >= 0.0 { 1 } else { -1 })
             };
             let (side_x, side_z) = (-step_z, step_x);
-            let base = animal_colour(founder);
-            let dark = [
-                base[0] * CARCASS_DARKEN,
-                base[1] * CARCASS_DARKEN,
-                base[2] * CARCASS_DARKEN,
-            ];
-            let Some(style) = self.flat_style(dark, false) else {
+            let Some(style) = self.flat_style(carcass_colour(founder, &look, decay), false) else {
                 return;
             };
             for along in 0..length {
@@ -2050,6 +2068,11 @@ mod hunker_tests;
 #[cfg(test)]
 #[path = "animal_r3_tests.rs"]
 mod r3_tests;
+
+/// REMAINS-DRAW: a dead body's fade and shrink through the carcass stamp.
+#[cfg(test)]
+#[path = "remains_look_tests.rs"]
+mod remains_look_tests;
 
 #[cfg(test)]
 mod tests {

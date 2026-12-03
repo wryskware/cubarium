@@ -64,6 +64,7 @@ pub mod plant_motion;
 pub mod plan;
 pub mod present;
 pub mod project;
+pub mod remains_look;
 pub mod rig;
 pub mod save;
 pub mod sleep;
@@ -582,11 +583,20 @@ pub struct RenderConfig {
     /// VRAM-FIT: when the free camera, short of video memory, steps down and tries back up
     /// (`[render.fit]`).
     pub fit: FitSchedule,
+    /// REMAINS-DRAW: how a dead body's colour (and, switched on, its size) follows its decay
+    /// (`[render.remains]`, [`remains_look::RemainsLook`]).
+    pub remains: remains_look::RemainsLook,
 }
 
 impl Default for RenderConfig {
     fn default() -> RenderConfig {
-        RenderConfig { walk_skip: true, fine: FineConfig::default(), buildings: buildings::BuildingsConfig::default(), fit: FitSchedule::default() }
+        RenderConfig {
+            walk_skip: true,
+            fine: FineConfig::default(),
+            buildings: buildings::BuildingsConfig::default(),
+            fit: FitSchedule::default(),
+            remains: remains_look::RemainsLook::default(),
+        }
     }
 }
 

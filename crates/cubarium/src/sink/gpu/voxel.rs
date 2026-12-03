@@ -3230,6 +3230,7 @@ impl Packer {
         self.animals.set_idle_actions(cfg.figures.idle.clone());
         self.animals.set_meal_flash(cfg.meal_flash);
         self.animals.set_condition_fade_s(cfg.light.colour_fade_s);
+        self.animals.set_remains_look(cfg.render.remains);
         self.figures = cfg.figures.animals == AnimalDraw::Models;
         self.figure_models.set_rig_drawn(cfg.figures.rig != RigDraw::Off);
         self.stands.set_foliage_fade_s(cfg.foliage_fade_s);
