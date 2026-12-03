@@ -448,6 +448,16 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   the snails"); colonists might kill lanternjaws out of fear, "or maybe lanterjaw tails have really
   valueable "glow orb" material that lets colonists build artificial lights. i like that version."
   Lanternjaws "should be" scavengers, and could be the night insect hunter ("or one possibility").
+- **Balance from the food pyramid down, not animal by animal** (Wrysk, 2026-12-03, while the ecology was being
+  re-set for the 12-minute day; direction, how to work). After a round that fixed the large plant-eaters and then
+  found the Veilhounds short: "youre basically playing whackamole. i feel like honestly this shouldnt be so hard.
+  like irl all animals are going to have metabolisms in a similar range and need to consume similar amounts of
+  plants or meat. like idk... irl maybe 20 deer isnt enough to feed a pack of 4 wolves? ... it still feels to me
+  like we have some problems at a higher level and these iterations are far too myopic in scope to address the
+  root issues." On whether this world out-produces Earth: "i mean it probably is more productive. idk. its a
+  game; it has to be reasonably paced to play well, and the ecology should be fun to watch. but yes lets work on
+  this". So: work out what a world of a given size can carry at each level (plants, plant-eaters, hunters) and
+  set the roster from that; pace and watchability come before Earth realism (a leaning, no numbers decided).
 - **Veilhound breeding follows the dry season** (2026-12-02, a leaning, asked while reviewing neon's clock
   package `eco-c2-clocks`, which moved the breeding window onto a fixed 8-hour year unrelated to the Core's dry
   season): "probably after dry season. its roughly the same timeframe?" It is not the same timeframe in that
