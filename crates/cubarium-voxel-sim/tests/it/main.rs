@@ -1,6 +1,7 @@
 //! Integration tests share one executable; keep new suites as modules here.
 
 mod app_shares_indep;
+mod arrival_capacity_indep;
 mod arena_band;
 mod colonist_body;
 mod colonist_indep;
