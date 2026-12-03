@@ -560,7 +560,9 @@ fn brick(look: &dyn CoverLook, faces: &[(FaceIn, Neighbours)], env: &Env<'_>, wi
 /// (grown by a margin) is kept, near when some view's voxel there is large enough for a
 /// level finer than a world voxel (by a quarter level's margin); mid-only bricks are merged
 /// into 64x64 blocks.
-fn groups(faces: &Faces, views: &[CoreView], fov: f32, height: u32, fine_target_px: Option<f32>, near_brick: u32, meadow: bool) -> BTreeMap<Key, Vec<(FaceIn, Neighbours)>> {
+fn groups(faces: &Faces, views: &[CoreView], fov: f32, height: u32, fine_target_px: Option<f32>, near_brick: u32, looks: &[Arm]) -> BTreeMap<Key, Vec<(FaceIn, Neighbours)>> {
+    let meadow = looks.iter().any(|a| a.look.meadow().is_some());
+    let ordinary = looks.iter().any(|a| a.look.meadow().is_none());
     let mut by8: BTreeMap<(u32, u32), Vec<&FaceIn>> = BTreeMap::new();
     for f in &faces.faces {
         by8.entry((f.site.x / 8 * 8, f.site.z / 8 * 8)).or_default().push(f);
@@ -578,7 +580,7 @@ fn groups(faces: &Faces, views: &[CoreView], fov: f32, height: u32, fine_target_
                     let (px, inside) = project(v, fov, height, [x as f32 + 4.0 + lx * w, y, z as f32 + 4.0 + lz * d], 0.25);
                     if inside {
                         any = true;
-                        near |= fine_target_px.is_some_and(|target| ideal_level(px, 0.125, target) < 2.75
+                        near |= fine_target_px.is_some_and(|target| ordinary && ideal_level(px, 0.125, target) < 2.75
                             || meadow && cubarium_gpu::wgpu_backend::render_core::meadow::relief(px) > 0.0);
                     }
                 }
@@ -950,7 +952,6 @@ fn main() -> Result<()> {
             row.name(), faces.faces.len(), today.len(), faces.faces.iter().filter(|f| cover_looks::grass::ge_heads(f)).count(), cover_looks::grass::GE_NEAR_PACKAGE);
         inputs.push(RowIn { row, faces, today });
     }
-    let has_meadow = arms.iter().any(|arm| arm.look.meadow().is_some());
     let counts_dir = args.out.join("counts");
     std::fs::create_dir_all(&counts_dir)?;
     if args.counts_only {
@@ -958,7 +959,7 @@ fn main() -> Result<()> {
             let view = pose.camera().view(size);
             for input in &inputs {
                 let groups = groups(&input.faces, std::slice::from_ref(&view), pose.fov, size.1,
-                    (!args.mid_only).then_some(target_px), args.near_brick, has_meadow);
+                    (!args.mid_only).then_some(target_px), args.near_brick, &arms);
                 for (i, arm) in arms.iter().enumerate() {
                     let env = Env { seconds: tb as f32, wind: 0.0, today: Some(&input.today) };
                     let data = draw_look(arm.look, i, &groups, &env, &wind_at(arm.wind, 0.0),
@@ -995,7 +996,7 @@ fn main() -> Result<()> {
         live.run_for(0.5)?;
         let views: Vec<CoreView> = (0..=frames).step_by(10).map(|i| film_camera(film, &film_poses, i as f32 / 60.0, film_len).view(fsize)).collect();
         let fov = film_poses[0].fov;
-        let groups = groups(&input.faces, &views, fov, fsize.1, Some(target_px), args.near_brick, has_meadow);
+        let groups = groups(&input.faces, &views, fov, fsize.1, Some(target_px), args.near_brick, &arms);
         live.host.with_frozen_free_view(cam, fsize, |gpu, r, core, look| {
             let app_models: Vec<Model> = core.fine_models().context("no fine pass")?.to_vec();
             let (app_instances, lod) = core.fine_instances().map(|(i, l)| (i.to_vec(), l)).context("no fine pass")?;
@@ -1064,7 +1065,7 @@ fn main() -> Result<()> {
             let lod = LodLook { target_px, ..lod };
             for input in &inputs {
                 let fine_target = (!args.mid_only).then_some(lod.target_px);
-                let groups = groups(&input.faces, std::slice::from_ref(&view), pose.fov, size.1, fine_target, args.near_brick, has_meadow);
+                let groups = groups(&input.faces, std::slice::from_ref(&view), pose.fov, size.1, fine_target, args.near_brick, &arms);
                 for (li, arm) in arms.iter().enumerate() {
                     paint_ground(gpu, core, arm, &input.faces)?;
                     let t = Instant::now();
