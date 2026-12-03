@@ -853,5 +853,9 @@ mod indep_tests;
 mod indep3_tests;
 
 #[cfg(test)]
+#[path = "map_arrival_indep_tests.rs"]
+mod arrival_indep_tests;
+
+#[cfg(test)]
 #[path = "map_brush_owed_tests.rs"]
 mod brush_owed_tests;

@@ -2,6 +2,7 @@
 
 mod app_shares_indep;
 mod arrival_capacity_indep;
+mod arrival_prey_indep;
 mod arena_band;
 mod colonist_body;
 mod colonist_indep;
