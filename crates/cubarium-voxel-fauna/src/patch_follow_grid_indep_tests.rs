@@ -432,3 +432,7 @@ fn colony_batches_match_every_grid_cell_and_pool() {
     }
     assert!(grid.touched > 0 && grid.rebuilds > 0);
 }
+
+/// SIM3X-EDITS (independent pass): colony edits on seams, stacks and column ends.
+#[path = "colony_edit_grid_indep_tests.rs"]
+mod colony_edit_indep;

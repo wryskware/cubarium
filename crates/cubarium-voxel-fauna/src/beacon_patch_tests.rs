@@ -411,3 +411,7 @@ fn colony_batches_match_every_beacon_and_sky_sample() {
     }
     assert!(cached.sky_reads > 0, "a retained beacon's fan crossed an edit");
 }
+
+/// SIM3X-EDITS (independent pass): colony edits on a torus, on both plant clocks.
+#[path = "colony_edit_beacon_indep_tests.rs"]
+mod colony_edit_indep;
