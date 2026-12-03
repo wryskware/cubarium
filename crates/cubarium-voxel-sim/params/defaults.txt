@@ -7549,7 +7549,7 @@ light.shadow_ground_mask	20
 light.shadow_growth_steps	4
 light.shadow_hold_tiles	true
 light.shadow_index_pages_per_frame	512
-light.shadow_swap_painted	false
+light.shadow_swap_painted	true
 light.shadow_tile_texels	128
 light.shadow_tiles_per_frame	8
 light.sun_shadows	"map"
