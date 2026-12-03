@@ -24,9 +24,8 @@
 //!   face), so a flyer led by smell comes within sight of it. A visit that finds no nectar
 //!   is a failed near-IR visit — the mimic's cost to the flowers' signal.
 //!
-//! Flowers and glowcaps are indexed and rebuilt on the plant clock (when the plant layer
-//! steps or the terrain changes, [`Beacons::refresh`]), their nectar and caps read live at
-//! their sources every plant tick between; the lures are read live.
+//! Flowers and glowcaps are indexed on the plant clock. Colony edits update their
+//! sources and the sky samples reached by terrain changes. Lures are read live.
 //!
 //! # The photoreceptor ([`refresh_light`])
 //!
@@ -364,8 +363,8 @@ impl std::ops::Deref for Beacons {
 /// A missing journal or a bulk edit builds the sources and index afresh.
 #[derive(Clone, Debug, Default)]
 pub struct Beacons {
-    /// The plant layer's tick and the terrain version last refreshed at: within one
-    /// such stamp nothing is re-read (as before REFLEX-FIX).
+    /// Plant tick, terrain version, crown generation and splice epoch at the last read.
+    /// The crown stamps distinguish edits between two reads in the same tick.
     stamp: Option<(u64, u64, u64, u64)>,
     /// What the full build was made under; `None` for a hand-placed list.
     key: Option<BuildKey>,
