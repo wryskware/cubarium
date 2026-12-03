@@ -195,9 +195,9 @@ fn draw_skin(f: &FaceIn, out: &mut Vec<Cell>) {
 
 /// A rolling bed of joined hummocks. Level, covered neighbours
 /// share its silhouette. The strokes roll down to the soil along a break in the colony.
-fn hummock_field(x: f32, z: f32) -> f32 {
-    // Broad pillows with smaller crowns. A wandering crease splits the occasional
-    // crown, but dies out before it becomes a cord across the whole colony.
+fn hummock_field(x: f32, z: f32, periods: [u32; 2]) -> f32 {
+    // AM-1's broad pillows, smaller crowns and intermittent creases.
+    let noise = |x, z, salt, span| hummock_noise(x, z, salt, span, periods);
     let drift = 4. * noise(x, z, 72, 23.);
     let body = noise(x + drift, z, 74, 13.);
     let lobes = noise(x, z + drift, 93, 6.);
@@ -205,60 +205,73 @@ fn hummock_field(x: f32, z: f32) -> f32 {
     (2.0 * (0.64 * body + 0.36 * lobes) - 0.43 - 0.18 * (1. - 9. * crease).max(0.)).clamp(0., 1.)
 }
 
-fn noise(x: f32, z: f32, salt: u64, span: f32) -> f32 {
-    let (u, v) = (x / span, z / span);
-    let (i, j) = (u.floor() as u32, v.floor() as u32);
-    let fade = |a: f32| a * a * (3. - 2. * a);
-    let (a, b) = (fade(u.fract()), fade(v.fract()));
-    let corner = |dx, dz| {
-        unit(face_hash(
-            Site {
-                x: i + dx,
-                y: 0,
-                z: j + dz,
-            },
-            salt,
-        ))
+/// Keep AM-1's lattice points at their original positions. Only the last
+/// interval on a wrapped axis changes width to meet the first lattice point.
+fn hummock_noise(x: f32, z: f32, salt: u64, span: f32, periods: [u32; 2]) -> f32 {
+    let axis = |coord: f32, period: u32| {
+        let end = (period * 8) as f32;
+        let p = if period > 0 { coord.rem_euclid(end) } else { coord };
+        let n = (end / span).round().max(1.) as u32;
+        let (i, j, t) = if period > 0 && p >= (n - 1) as f32 * span {
+            let start = (n - 1) as f32 * span;
+            (n - 1, 0, (p - start) / (end - start))
+        } else {
+            let u = p / span;
+            (u.floor() as u32, u.floor() as u32 + 1, u.fract())
+        };
+        (i, j, t * t * (3. - 2. * t))
     };
+    let (x0, x1, a) = axis(x, periods[0]);
+    let (z0, z1, b) = axis(z, periods[1]);
+    let corner = |x, z| unit(face_hash(Site { x, y: 0, z }, salt));
     let lerp = |l: f32, r: f32, t: f32| l + (r - l) * t;
-    lerp(
-        lerp(corner(0, 0), corner(1, 0), a),
-        lerp(corner(0, 1), corner(1, 1), a),
-        b,
-    )
+    lerp(lerp(corner(x0, z0), corner(x1, z0), a), lerp(corner(x0, z1), corner(x1, z1), a), b)
+}
+
+struct HummockBed {
+    origin: [f32; 2],
+    periods: [u32; 2],
+    rim: [f32; 4],
+    lone_centre: Option<[f32; 2]>,
+}
+
+impl HummockBed {
+    fn new(f: &FaceIn, nb: &Neighbours, periods: [u32; 2]) -> Self {
+        let rim = [(1, 0), (1, 2), (0, 1), (2, 1)].map(|(z, x)| {
+            if nb.rise[z][x] == 0 { nb.cover[z][x] } else { 0. }
+        });
+        let wrap = |x: u32, period| if period > 0 { x % period } else { x };
+        let site = Site { x: wrap(f.site.x, periods[0]), z: wrap(f.site.z, periods[1]), ..f.site };
+        let seed = face_hash(site, 32);
+        Self {
+            origin: [(site.x * 8) as f32, (site.z * 8) as f32],
+            periods,
+            rim,
+            lone_centre: (rim == [0.; 4]).then_some([3. + (seed & 1) as f32, 3. + ((seed >> 2) & 1) as f32]),
+        }
+    }
+
+    fn ridge(&self, x: i32, z: i32, breadth: f32) -> f32 {
+        let lip = [x, 7 - x, z, 7 - z].into_iter().zip(self.rim)
+            .map(|(d, cover)| (1. - cover) * (2 - d).max(0) as f32 * 0.09)
+            .fold(0., f32::max);
+        let mut crest = hummock_field(self.origin[0] + x as f32 + 0.5, self.origin[1] + z as f32 + 0.5, self.periods);
+        if let Some([cx, cz]) = self.lone_centre {
+            let dx = (x as f32 - cx) * 0.29;
+            let dz = (z as f32 - cz) * 0.34;
+            crest = crest.max(1. - (dx * dx + dz * dz) * 0.5);
+        }
+        crest + breadth - 1. - lip
+    }
 }
 
 fn draw_hummocks(f: &FaceIn, nb: &Neighbours, out: &mut Vec<Cell>) {
     let full = vigour(f);
     let breadth = f.cover.sqrt() * (0.13 + 0.33 * full.sqrt() + 0.11 * f.size);
-    let rim = |dx: i32, dz: i32| {
-        let (z, x) = ((dz + 1) as usize, (dx + 1) as usize);
-        if nb.rise[z][x] == 0 {
-            nb.cover[z][x]
-        } else {
-            0.
-        }
-    };
-    let lone = [(0, 1), (1, 0), (0, -1), (-1, 0)]
-        .into_iter()
-        .all(|(dx, dz)| rim(dx, dz) == 0.);
-    let seed = face_hash(f.site, 32);
-    let centre = (3. + (seed & 1) as f32, 3. + ((seed >> 2) & 1) as f32);
+    let bed = HummockBed::new(f, nb, [0; 2]);
     for z in 0..8 {
         for x in 0..8 {
-            let lip = [(x, -1, 0), (7 - x, 1, 0), (z, 0, -1), (7 - z, 0, 1)]
-                .into_iter()
-                .map(|(d, dx, dz)| (1. - rim(dx, dz)) * (2 - d).max(0) as f32 * 0.09)
-                .fold(0., f32::max);
-            let gx = (f.site.x * 8) as f32 + x as f32 + 0.5;
-            let gz = (f.site.z * 8) as f32 + z as f32 + 0.5;
-            let mut crest = hummock_field(gx, gz);
-            if lone {
-                let dx = (x as f32 - centre.0) * 0.29;
-                let dz = (z as f32 - centre.1) * 0.34;
-                crest = crest.max(1. - (dx * dx + dz * dz) * 0.5);
-            }
-            let ridge = crest + breadth - 1. - lip;
+            let ridge = bed.ridge(x, z, breadth);
             if ridge <= 0. {
                 continue;
             }
@@ -391,7 +404,7 @@ impl CoverLook for Moss {
             68
         } else {
             let t = match self.shape {
-                Hummocks => hummock_field((f.site.x * 8 + 4) as f32, (f.site.z * 8 + 4) as f32),
+                Hummocks => hummock_field((f.site.x * 8 + 4) as f32, (f.site.z * 8 + 4) as f32, [0; 2]),
                 _ => unit(mix(seed)),
             }
             .clamp(0., 1.);
