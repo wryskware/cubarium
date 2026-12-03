@@ -235,3 +235,7 @@ fn the_scent_carrion_is_the_last_read_and_survives_a_save() {
     }
     assert!(laid, "non-vacuous: the carrion is smelled");
 }
+
+/// The independent test pass's cases (SIM3X-SMELL).
+#[path = "smell_scan_indep_tests.rs"]
+mod indep;
