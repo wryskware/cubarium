@@ -4,6 +4,7 @@ mod agent_guard;
 mod gpu_downpour;
 mod gpu_int64;
 mod gpu_int64_edges;
+mod gpu_lake_seepage_indep;
 mod gpu_lean_indep;
 mod gpu_leg;
 mod gpu_leg_indep;

@@ -18,11 +18,10 @@ use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
 use cubarium::sink::GpuTargetKind;
-use cubarium::sink::gpu::voxel::hosted::free_cam;
 use cubarium::sink::gpu::voxel::{VoxelGpuSink, VoxelGpuSinkOptions};
 use cubarium::voxel::project::Projection;
 use cubarium::voxel::{LayerConfig, Seeds, VoxelConfig, found as found_habitat, params_of};
-use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, RenderCore, SunPath};
+use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, CoreLook, RenderCore, SunPath};
 use cubarium_voxel_sim::{Sim, SimConfig};
 
 const FOV: f32 = 35.0;
@@ -61,7 +60,7 @@ fn draw(cfg: &VoxelConfig, sim: &Sim, views: &[View], size: (u32, u32), out: &st
         let (gpu, renderer) = sink.renderer_parts();
         RenderCore::new(gpu, renderer)?
     };
-    let mut look = free_cam::app_look();
+    let mut look = CoreLook::four_samples();
     look.sun = SunPath::March;
     let (gpu, renderer) = sink.renderer_parts();
     core.sync_meshes(gpu, renderer, sink.cells())?;

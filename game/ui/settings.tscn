@@ -429,7 +429,7 @@ custom_minimum_size = Vector2(420, 0)
 layout_mode = 2
 size_flags_vertical = 4
 focus_neighbor_top = NodePath("../../../FineDrawField/Row/FineDraw")
-focus_neighbor_bottom = NodePath("../../../FixedCameraField/Row/FixedCamera")
+focus_neighbor_bottom = NodePath("../../../AntialiasingField/Row/Antialiasing")
 script = ExtResource("5_slider")
 stops = PackedStringArray("Map", "Traced")
 index = 0
@@ -448,6 +448,141 @@ layout_mode = 2
 size_flags_horizontal = 0
 theme_type_variation = &"SmallTextLabel"
 text = "Map softens shadow edges. Traced shadows follow the shape of each caster."
+autowrap_mode = 3
+
+[node name="AntialiasingField" type="VBoxContainer" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 8
+
+[node name="Row" type="HBoxContainer" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/AntialiasingField"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 24
+
+[node name="Label" type="Label" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/AntialiasingField/Row"]
+custom_minimum_size = Vector2(200, 0)
+layout_mode = 2
+theme_type_variation = &"FactLabel"
+text = "Antialiasing"
+vertical_alignment = 1
+uppercase = true
+
+[node name="Antialiasing" type="Control" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/AntialiasingField/Row"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(420, 0)
+layout_mode = 2
+size_flags_vertical = 4
+focus_neighbor_top = NodePath("../../../SunShadowsField/Row/SunShadows")
+focus_neighbor_bottom = NodePath("../../../RenderScaleField/Row/RenderScale")
+script = ExtResource("5_slider")
+stops = PackedStringArray("Smooth", "4 samples")
+index = 0
+
+[node name="Note" type="MarginContainer" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/AntialiasingField"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/margin_left = 224
+theme_override_constants/margin_top = 0
+theme_override_constants/margin_right = 0
+theme_override_constants/margin_bottom = 0
+
+[node name="AntialiasingNote" type="Label" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/AntialiasingField/Note"]
+custom_minimum_size = Vector2(520, 0)
+layout_mode = 2
+size_flags_horizontal = 0
+theme_type_variation = &"SmallTextLabel"
+text = "4 samples draws at full size."
+autowrap_mode = 3
+
+[node name="RenderScaleField" type="VBoxContainer" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 8
+
+[node name="Row" type="HBoxContainer" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/RenderScaleField"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 24
+
+[node name="Label" type="Label" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/RenderScaleField/Row"]
+custom_minimum_size = Vector2(200, 0)
+layout_mode = 2
+theme_type_variation = &"FactLabel"
+text = "Render scale"
+vertical_alignment = 1
+uppercase = true
+
+[node name="RenderScale" type="Control" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/RenderScaleField/Row"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(420, 0)
+layout_mode = 2
+size_flags_vertical = 4
+focus_neighbor_top = NodePath("../../../AntialiasingField/Row/Antialiasing")
+focus_neighbor_bottom = NodePath("../../../VineFineField/Row/VineFine")
+script = ExtResource("5_slider")
+stops = PackedStringArray("100 %", "67 %", "50 %")
+index = 1
+
+[node name="Note" type="MarginContainer" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/RenderScaleField"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/margin_left = 224
+theme_override_constants/margin_top = 0
+theme_override_constants/margin_right = 0
+theme_override_constants/margin_bottom = 0
+
+[node name="RenderScaleNote" type="Label" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/RenderScaleField/Note"]
+custom_minimum_size = Vector2(520, 0)
+layout_mode = 2
+size_flags_horizontal = 0
+theme_type_variation = &"SmallTextLabel"
+text = "Lower is faster."
+autowrap_mode = 3
+
+[node name="VineFineField" type="VBoxContainer" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 8
+
+[node name="Row" type="HBoxContainer" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/VineFineField"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 24
+
+[node name="Label" type="Label" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/VineFineField/Row"]
+custom_minimum_size = Vector2(200, 0)
+layout_mode = 2
+theme_type_variation = &"FactLabel"
+text = "Latticevine"
+vertical_alignment = 1
+uppercase = true
+
+[node name="VineFine" type="Control" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/VineFineField/Row"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(420, 0)
+layout_mode = 2
+size_flags_vertical = 4
+focus_neighbor_top = NodePath("../../../RenderScaleField/Row/RenderScale")
+focus_neighbor_bottom = NodePath("../../../FixedCameraField/Row/FixedCamera")
+script = ExtResource("5_slider")
+stops = PackedStringArray("Plain", "Fine")
+index = 1
+
+[node name="Note" type="MarginContainer" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/VineFineField"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/margin_left = 224
+theme_override_constants/margin_top = 0
+theme_override_constants/margin_right = 0
+theme_override_constants/margin_bottom = 0
+
+[node name="VineFineNote" type="Label" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/VineFineField/Note"]
+custom_minimum_size = Vector2(520, 0)
+layout_mode = 2
+size_flags_horizontal = 0
+theme_type_variation = &"SmallTextLabel"
+text = "Fine shows runners and leaves on nearby rock faces."
 autowrap_mode = 3
 
 [node name="FixedCameraField" type="VBoxContainer" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form"]
@@ -472,7 +607,7 @@ uppercase = true
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_vertical = 4
-focus_neighbor_top = NodePath("../../../SunShadowsField/Row/SunShadows")
+focus_neighbor_top = NodePath("../../../VineFineField/Row/VineFine")
 toggle_mode = true
 script = ExtResource("6_check")
 text = "Lock the view"

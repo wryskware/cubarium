@@ -174,7 +174,7 @@ pub(crate) fn rows() -> Vec<Row> {
             .log()
             .grade("C")
             .prov("tuned:T6 'a weir, not a straw'"),
-        p("slow_water_every", "water steps", Range::at_least(1.0), "the slow water clock: drainage and the water table run on one water step in this many, each covering that many steps' time (1: every step)")
+        p("slow_water_every", "water steps", Range::at_least(1.0), "the slow water clock: drainage, the water table and lake floor seepage each cover this many water steps per run (1: every step)")
             .grade("N")
             .prov("numerics"),
         // GPU-WATER-D: a choice, not a number. GPU-WATER-DEFAULT: gpu by default, always written.

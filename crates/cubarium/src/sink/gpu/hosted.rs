@@ -113,6 +113,15 @@ mod camera_independent;
 #[cfg(test)]
 #[path = "hosted_wheel_independent.rs"]
 mod free_cam_wheel_independent;
+/// CAM-COLLIDE: the wheel and the pick map against the eye's clearance (no GPU).
+#[cfg(test)]
+#[path = "hosted_clear_tests.rs"]
+mod free_cam_clear_hosted;
+/// CAM-COLLIDE, the independent pass: the eye's clearance through the rig, a pick map and the
+/// wheel (no GPU).
+#[cfg(test)]
+#[path = "hosted_collide_independent.rs"]
+mod free_cam_collide_independent;
 #[cfg(test)]
 #[path = "hosted_warm_tests.rs"]
 mod hosted_warm_tests;
@@ -553,6 +562,20 @@ impl PickMap {
         (self.wrap_z || (0.0..self.depth as f32).contains(&z) || o[1] + t * d[1] > 1e-3).then_some(t)
     }
 
+    /// CAM-COLLIDE: whether any bit of `[a, b)` in the world's order is solid.
+    fn any_bit(&self, a: usize, b: usize) -> bool {
+        if a >= b {
+            return false;
+        }
+        let (w0, w1) = (a / 64, (b - 1) / 64);
+        (w0..=w1).any(|w| {
+            let lo = if w == w0 { a % 64 } else { 0 };
+            let hi = if w == w1 { (b - 1) % 64 + 1 } else { 64 };
+            let mask = if hi - lo == 64 { u64::MAX } else { ((1u64 << (hi - lo)) - 1) << lo };
+            self.solid.get(w).is_some_and(|v| v & mask != 0)
+        })
+    }
+
     fn is_solid(&self, x: u32, y: u32, z: u32) -> bool {
         let i = ((y * self.depth + z) * self.width + x) as usize;
         self.solid.get(i / 64).is_some_and(|w| w >> (i % 64) & 1 == 1)
@@ -710,6 +733,33 @@ fn top_solid(m: &PickMap) -> i32 {
             })
         })
         .map_or(0, |y| y as i32)
+}
+
+/// CAM-COLLIDE: the eye's clearance reads the world's solid cells a row of x at a time (64 to
+/// a word): x round the ring, z round a torus or off a ring's strip empty, above the world air.
+impl free_cam::clear::EyeTerrain for PickMap {
+    fn any_solid(&self, lo: [i32; 3], hi: [i32; 3]) -> bool {
+        let (w, h, d) = (self.width as i64, self.height as i64, self.depth as i64);
+        if w == 0 || d == 0 || hi[0] < lo[0] {
+            return false;
+        }
+        let (y0, y1) = (i64::from(lo[1]).max(0), i64::from(hi[1]).min(h - 1));
+        let n = i64::from(hi[0]) - i64::from(lo[0]) + 1;
+        let xs = i64::from(lo[0]).rem_euclid(w);
+        // The row's x cells as at most two runs on the first lap.
+        let runs: [(i64, i64); 2] = if n >= w { [(0, w), (0, 0)] } else if xs + n <= w { [(xs, xs + n), (0, 0)] } else { [(xs, w), (0, xs + n - w)] };
+        let zs = if self.wrap_z { i64::from(lo[2])..=i64::from(hi[2]).min(i64::from(lo[2]) + d - 1) } else { i64::from(lo[2]).max(0)..=i64::from(hi[2]).min(d - 1) };
+        for z in zs {
+            let z = if self.wrap_z { z.rem_euclid(d) } else if (0..d).contains(&z) { z } else { continue };
+            for y in y0..=y1 {
+                let row = ((y * d + z) * w) as usize;
+                if runs.iter().any(|&(a, b)| self.any_bit(row + a as usize, row + b as usize)) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
 }
 
 // --- the shared state ---------------------------------------------------------------------
@@ -1056,6 +1106,12 @@ pub struct FreePick {
 }
 
 impl FreePick {
+    /// The support face and species of a picked ground-cover tuft. The hit cell
+    /// itself can be elsewhere in the tuft's model.
+    pub fn groundcover(&self) -> Option<(cubarium_voxel_flora::Site, cubarium_voxel_flora::Species)> {
+        crate::voxel::tufts::tuft_site_species(self.stand?)
+    }
+
     /// ORBIT-PIVOT: what this pick names as the pivot of an orbit drag pressed at picture pixel
     /// `at`: `Some(Some(p))` the surface point under it, `Some(None)` sky, and `None` when the
     /// pick is of another pixel (more than [`free_cam::PIVOT_SLOP_PX`] away), so says nothing.
@@ -1187,7 +1243,10 @@ struct Controls {
     fine: Option<bool>,
     /// The fine models' detail a viewer picked ([`Hosted::set_fine_detail`]).
     fine_detail: Option<crate::voxel::FineDetail>,
+    vine_fine: bool,
     sun_shadows: cubarium_voxel::registry::SunShadows,
+    antialiasing: cubarium_voxel::registry::Antialiasing,
+    render_ratio: f32,
     /// How rigged fine animals draw, as a viewer picked ([`Hosted::set_fine_animal_draw`]).
     fine_draw: Option<crate::voxel::FineAnimalDraw>,
     /// MODELS-WORLD: the buildings' settings as the dev menu left them
@@ -1250,6 +1309,7 @@ impl FreeState {
 
 /// What a free frame in flight hands over with its picture.
 struct FreeMeta {
+    tag: u64,
     frame: HostedFrame,
     cam: CoreCamera,
     size: (u32, u32),
@@ -1401,6 +1461,12 @@ struct Shared {
     free_shown: Mutex<Option<(CoreCamera, (u32, u32))>>,
     /// Delivered camera and raster size only when its centre texel has a surface.
     wheel_shown: Mutex<Option<(CoreCamera, (u32, u32))>>,
+    /// CAM-COLLIDE: how far in front of that picture's eye its middle shows a plant or an
+    /// animal (the render core's middle texel), voxels; `None`: terrain or nothing there.
+    wheel_seen: Mutex<Option<f32>>,
+    /// CAM-COLLIDE (a development hook for before-and-after captures): the wheel counts what
+    /// `wheel_seen` names (`true`, the app's) or terrain alone, as before (`false`).
+    wheel_sees: AtomicBool,
     /// The live world's snapshots, from the loop to the pack thread (H3).
     lane: PackLane<Box<PackSnapshot>>,
     /// The pack thread has been started.
@@ -1977,9 +2043,10 @@ impl Shared {
     }
 
     /// Resolve the presentation config for the free camera.
-    fn free_look(&self, sun_shadows: cubarium_voxel::registry::SunShadows) -> CoreLook {
-        let mut look = free_cam::app_look();
-        look.sun = free_cam::sun_path(sun_shadows);
+    fn free_look(&self, controls: &Controls) -> CoreLook {
+        let mut look = CoreLook::four_samples();
+        self.cfg.light.apply_antialiasing(&mut look, controls.antialiasing, controls.render_ratio);
+        look.sun = free_cam::sun_path(controls.sun_shadows);
         look.shadow_growth_steps = self.cfg.light.shadow_growth_steps;
         look.shadow_index_pages_per_frame = self.cfg.light.shadow_index_pages_per_frame;
         look.shadow_tile_texels = self.cfg.light.shadow_tile_texels;
@@ -1988,6 +2055,7 @@ impl Shared {
         look.shadow_ground_mask = self.cfg.light.shadow_ground_mask;
         look.image_aa = cubarium_gpu::wgpu_backend::render_core::image_aa::ImageAa::from_mode(self.cfg.light.image_aa);
         look.shadow_hold_tiles = self.cfg.light.shadow_hold_tiles;
+        look.shadow_swap_painted = self.cfg.light.shadow_swap_painted;
 
         if self.cfg.light.figure_sun_per_cube {
             look.figure_sun = cubarium_gpu::wgpu_backend::render_core::FigureSun::PerCube;
@@ -2089,7 +2157,7 @@ impl Shared {
             && let Ok(mut c) = self.controls.lock()
             && c.free.is_none()
         {
-            c.free = Some(FreeState::fresh(self.options.screen, self.free_look(c.sun_shadows)));
+            c.free = Some(FreeState::fresh(self.options.screen, self.free_look(&c)));
         }
         let free_asked = self.controls.lock().is_ok_and(|c| c.free.is_some());
         // The render core's pipelines (RCG-WARM): compiled off the frame path, from when a
@@ -2407,7 +2475,13 @@ impl Shared {
             if let Ok(mut s) = self.stats.lock() {
                 s.free_frames += 1;
                 // A finished camera frame: its GPU core and resolve ms, and its ms from submit.
-                meter_event("free_frame", times.as_ref().map_or(-1.0, |t| t.core() + t.resolve), latency);
+                if meter_on() {
+                    let wall_s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64();
+                    eprintln!("RENDER_METER {}", serde_json::json!({"event":"free_frame","wall_s":wall_s,
+                        "ms":times.as_ref().map_or(-1.0, |t| t.core() + t.resolve),"hold_ms":latency,
+                        "frame_gpu_ms":times.as_ref().map(|t| t.frame() + t.resolve),
+                        "generation":meta.frame.generation,"tag":meta.tag}));
+                }
                 s.frames += 1;
                 s.free_latency_ms += latency;
                 if let Some(t) = times {
@@ -2444,8 +2518,9 @@ impl Shared {
             }
             out.push(HostedFrame { rgba: buf, handoff, ..meta.frame });
         }
-        if let (Ok(shown), Ok(mut wheel)) = (self.free_shown.lock(), self.wheel_shown.lock()) {
+        if let (Ok(shown), Ok(mut wheel), Ok(mut seen)) = (self.free_shown.lock(), self.wheel_shown.lock(), self.wheel_seen.lock()) {
             *wheel = if st.free_flight.middle_visible() { *shown } else { None };
+            *seen = st.free_flight.middle_hit().filter(|h| h.kind != 1).map(|h| h.depth).filter(|d| d.is_finite() && *d > 0.0);
         }
         if n > 0
             && let Ok(mut s) = self.stats.lock()
@@ -2521,7 +2596,7 @@ impl Shared {
         let params = st.sink.renderer.params();
         let mut fs = {
             let Ok(mut c) = self.controls.lock() else { return Ok(pace::Try::Idle) };
-            let Controls { free, plan, .. } = &mut *c;
+            let Controls { free, plan, vine_fine, .. } = &mut *c;
             let Some(fs) = free.as_mut() else { return Ok(pace::Try::Idle) };
             fs.elevation_deg = elevation;
             if fs.rig.is_none() {
@@ -2554,9 +2629,11 @@ impl Shared {
                 Some(None) => fs.follow = None,
                 None => {}
             }
-            rig.advance_over_torus(dt, wraps, collide, |x, z| ground.as_ref().and_then(|m| m.ground(x, z)),
+            let terrain = ground.as_deref().map(|m| m as &dyn free_cam::clear::EyeTerrain);
+            rig.advance_framed(dt, wraps, collide, |x, z| ground.as_ref().and_then(|m| m.ground(x, z)), terrain,
                 fs.size, &params);
             let mut frame = *fs;
+            frame.look.vine_limits = (*vine_fine && !fs.locked).then_some((self.cfg.light.vine_fine_quads, self.cfg.light.vine_fine_bytes));
             frame.look.plan = plan.advance(dt, &self.cfg.plan);
             frame
         };
@@ -2573,8 +2650,18 @@ impl Shared {
         // allocation failed); nothing when nothing fits (the last frame stays shown).
         // VRAM-FIT: a try back up first asks the device for the room it adds.
         st.free_flight.fit.set_schedule(self.cfg.render.fit);
+        // RESOLVE-FIT: a change of the antialiasing choice or the render scale starts the fit
+        // afresh (the frames in flight let finish first when it had stepped down).
+        let (antialiasing, render_ratio) = {
+            let c = self.controls.lock().unwrap_or_else(|e| e.into_inner());
+            (c.antialiasing, c.render_ratio)
+        };
+        if st.sink.free_resample(&mut st.free_flight, free_cam::FitSampling::new(antialiasing, render_ratio))? {
+            st.free_drawn = None;
+        }
         let gpu = st.sink.gpu.clone();
-        let plan = st.free_flight.fit.plan(fs.size, st.sink.free_plant_supersample(), Instant::now(), |bytes| gpu.room_for(bytes));
+        let plant_samples = if fs.look.temporal.is_some() { 1 } else { st.sink.free_plant_supersample() };
+        let plan = st.free_flight.fit.plan(fs.size, plant_samples, Instant::now(), |bytes| gpu.room_for(bytes));
         self.publish_fit(st);
         let Some(plan) = plan else { return Ok(pace::Try::Idle) };
         if st.free_fit_drawn != Some(plan) {
@@ -2632,7 +2719,7 @@ impl Shared {
         });
         #[cfg(not(feature = "rtx"))]
         let traced_work = false;
-        let owed_work = traced_work || shadow_work || st.sink.mesh_work_pending() || st.sink.renderer.slicing() || st.sink.feed_owed();
+        let owed_work = st.sink.vine_presenter.pending() || traced_work || shadow_work || st.sink.mesh_work_pending() || st.sink.renderer.slicing() || st.sink.feed_owed();
         let count_ask = self.count_ask.load(Ordering::SeqCst);
         let mut tried = pace::Try::Idle;
         if st.free_drawn != Some(key) || fine_fading || owed_work || fs.look.temporal.is_some() || count_ask == CountAsk::Still as u8 {
@@ -2640,6 +2727,7 @@ impl Shared {
             let lit = !st.sink.light_pending() && !st.sink.light_fading();
             let day_ready = fs.look.capture_day.is_none() || st.sink.renderer.capture_sun_is_bound();
             let meta = FreeMeta {
+                tag: st.free_flight.next_tag(),
                 frame: HostedFrame {
                     width: size.0,
                     height: size.1,
@@ -2698,7 +2786,11 @@ impl Shared {
                 let after = st.sink.gpu.creation_counts();
                 let wall_s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64();
                 let c = &sub.cpu;
+                let rebuild = st.sink.core.as_ref().map(|(core, _)| core.shadow_rebuild()).unwrap_or_default();
                 eprintln!("RENDER_METER {}", serde_json::json!({"event":"free_submit","wall_s":wall_s,"ms":sub.wall_ms,
+                    "generation":st.generation,"tag":sub.submitted.then_some(sub.tag),
+                    "solar_phase":st.sink.renderer.world_solar_phase(),
+                    "shadow_rebuild":rebuild.in_progress,"shadow_rebuild_started":rebuild.started,"shadow_rebuild_swapped":rebuild.swapped,
                     "uploads_ms":c.uploads_ms,"prepare_fine_ms":c.prepare_fine_ms,"record_ms":c.record_ms,"submit_ms":c.submit_ms,
                     "buffers_created":after.buffers-before.buffers,"bind_groups_created":after.bind_groups-before.bind_groups,
                     "submitted":sub.submitted,"uploaded":sub.uploaded,"withheld":sub.withheld,"owed":sub.upload_owed,"waits":st.sink.gpu.waits()}));
@@ -3066,7 +3158,10 @@ impl Hosted {
         }
         cfg.render.buildings.models_dir = rooted(&cfg.render.buildings.models_dir);
         cfg.textures_dir = rooted(&cfg.textures_dir);
+        let vine_fine = cfg.light.vine_fine;
         let sun_shadows = cfg.light.sun_shadows;
+        let antialiasing = cfg.light.antialiasing;
+        let render_ratio = cfg.light.taa_render_ratio;
         let shared = Arc::new(Shared {
             warm_progress: Progress::default(),
             options,
@@ -3078,7 +3173,7 @@ impl Hosted {
             clock: Mutex::new(Clock::still(0)),
             poses: Default::default(),
             pose_worker: Mutex::new(None),
-            controls: Mutex::new(Controls { plan, view_x: 0, camera: None, highlight: None, motion: None, drawn: None, free: None, particles: None, fine: None, fine_detail: None, sun_shadows, fine_draw: None, buildings: None }),
+            controls: Mutex::new(Controls { plan, view_x: 0, camera: None, highlight: None, motion: None, drawn: None, free: None, particles: None, fine: None, fine_detail: None, vine_fine, sun_shadows, antialiasing, render_ratio, fine_draw: None, buildings: None }),
             pick: Mutex::new(None),
             figures: Mutex::new(None),
             stats: Mutex::new(HostedStats::default()),
@@ -3099,6 +3194,8 @@ impl Hosted {
             plan_cells: Mutex::default(),
             free_shown: Mutex::new(None),
             wheel_shown: Mutex::new(None),
+            wheel_seen: Mutex::new(None),
+            wheel_sees: AtomicBool::new(true),
             lane: PackLane::default(),
             packing: AtomicBool::new(false),
             core_job: Mutex::new(None),
@@ -3296,7 +3393,7 @@ impl Hosted {
     pub fn set_free(&self, on: bool) {
         if let Ok(mut c) = self.shared.controls.lock() {
             match (on, &mut c.free) {
-                (true, None) => c.free = Some(FreeState::fresh(self.shared.options.screen, self.shared.free_look(c.sun_shadows))),
+                (true, None) => c.free = Some(FreeState::fresh(self.shared.options.screen, self.shared.free_look(&c))),
                 // A torus world has no fixed view (WRAP-APP), nor any world of a renderer
                 // drawing through the core only (APP-LOCKED-ORTHO): the free camera stays.
                 (false, Some(_)) if self.free_only() => {}
@@ -3461,11 +3558,15 @@ impl Hosted {
         }
     }
 
-    /// The wheel aims at the terrain in the middle of the delivered picture.
+    /// The wheel aims at what the middle of the delivered picture shows: the terrain there, or
+    /// a plant or an animal in front of it (CAM-COLLIDE). It comes no nearer than `ZOOM_MIN`
+    /// from that, nor than the eye's clearance lets it ([`free_cam::Collide::Clear`]).
     /// Following keeps the animal as the focus, and orthographic zoom scales the view.
     pub fn free_wheel_zoom(&self, factor: f32) {
+        use cubarium_gpu::wgpu_backend::render_core::camera::{ZOOM_MIN, visible_top};
         if !factor.is_finite() || factor <= 0.0 { return; }
         let shown = self.shared.wheel_shown.lock().ok().and_then(|s| *s);
+        let seen = self.shared.wheel_seen.lock().ok().and_then(|s| *s).filter(|_| self.shared.wheel_sees.load(Ordering::Relaxed));
         let map = self.pick_map();
         self.with_free(|fs| {
             let Some(r) = fs.rig.as_mut() else { return };
@@ -3473,13 +3574,31 @@ impl Hosted {
                 && let Some((cam, size)) = shown
                 && matches!(cam.projection, cubarium_gpu::wgpu_backend::render_core::Projection::Perspective { .. })
                 && let Some(m) = map
-                && let Some(distance) = m.middle_ground(cam, size)
+                && let Some(distance) = match (m.middle_ground(cam, size), seen) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                }
             {
-                r.zoom_to_ground(cam, distance.max(f32::EPSILON), factor, m.wraps());
+                let distance = distance.max(f32::EPSILON);
+                let nearest = match fs.collide {
+                    Collide::Clear { clearance } if clearance > 0.0 => {
+                        let rule = free_cam::clear::Clearance::new(Some(&*m as &dyn free_cam::clear::EyeTerrain), clearance, visible_top(cam.slice, m.height));
+                        let go = (distance - ZOOM_MIN).max(0.0);
+                        (distance - rule.reach(cam.eye(), cam.basis().0, go)).max(ZOOM_MIN)
+                    }
+                    _ => ZOOM_MIN,
+                };
+                r.zoom_to_ground_near(cam, distance, factor, m.wraps(), nearest);
             } else {
                 r.zoom_by(factor);
             }
         });
+    }
+
+    /// CAM-COLLIDE (a development hook for before-and-after captures): the wheel counts a plant
+    /// or an animal the middle shows (`true`, the default) or terrain alone (`false`, before).
+    pub fn free_set_wheel_sees(&self, on: bool) {
+        self.shared.wheel_sees.store(on, Ordering::Relaxed);
     }
 
     /// CAM (Wrysk, 2026-12-01: "panning should feel 1:1 with the mouse movement at all zoom
@@ -3629,6 +3748,15 @@ impl Hosted {
         self.shared.controls.lock().is_ok_and(|c| c.free.is_some_and(|f| f.locked))
     }
 
+    pub fn set_vine_fine(&self, enabled: bool) {
+        if let Ok(mut c) = self.shared.controls.lock() { c.vine_fine = enabled; }
+        self.shared.bell.ring();
+    }
+
+    pub fn vine_fine(&self) -> bool {
+        self.shared.controls.lock().unwrap_or_else(|e| e.into_inner()).vine_fine
+    }
+
     pub fn set_sun_shadows(&self, choice: cubarium_voxel::registry::SunShadows) {
         if let Ok(mut c) = self.shared.controls.lock() {
             c.sun_shadows = choice;
@@ -3637,6 +3765,38 @@ impl Hosted {
             }
         }
         self.shared.bell.ring();
+    }
+
+    pub fn set_antialiasing(&self, mode: cubarium_voxel::registry::Antialiasing) {
+        self.change_sampling(Some(mode), None);
+    }
+
+    pub fn set_render_ratio(&self, ratio: f32) {
+        if (1.0..=2.0).contains(&ratio) {
+            self.change_sampling(None, Some(ratio));
+        }
+    }
+
+    // Keep preferences even while the free camera is away. Install both together so a
+    // presenter sees one coherent look, and cut history even after a quick switch back.
+    fn change_sampling(&self, mode: Option<cubarium_voxel::registry::Antialiasing>, ratio: Option<f32>) {
+        let mut c = self.shared.controls.lock().unwrap_or_else(|e| e.into_inner());
+        let mode = mode.unwrap_or(c.antialiasing);
+        let ratio = ratio.unwrap_or(c.render_ratio);
+        let changed = (mode, ratio) != (c.antialiasing, c.render_ratio);
+        c.antialiasing = mode;
+        c.render_ratio = ratio;
+        if let Some(free) = &mut c.free {
+            self.shared.cfg.light.apply_antialiasing(&mut free.look, mode, ratio);
+            if changed { free.look.camera_epoch = free.look.camera_epoch.wrapping_add(1); }
+        }
+        drop(c);
+        self.shared.bell.ring();
+    }
+
+    pub fn sampling(&self) -> (cubarium_voxel::registry::Antialiasing, f32) {
+        let c = self.shared.controls.lock().unwrap_or_else(|e| e.into_inner());
+        (c.antialiasing, c.render_ratio)
     }
 
     pub fn sun_shadows(&self) -> cubarium_voxel::registry::SunShadows {
@@ -3672,7 +3832,7 @@ impl Hosted {
         self.with_free(|fs| f(&mut fs.look));
     }
 
-    /// Enable the development resolve with this desktop config's temporal controls.
+    /// Select temporal sampling using the desktop config's render ratio and history controls.
     pub fn free_enable_temporal(&self) {
         self.free_edit_look(|look| self.shared.cfg.light.apply_temporal(look));
     }
@@ -4013,6 +4173,19 @@ impl Hosted {
         self.shared.sink.lock().ok().and_then(|g| g.as_ref().and_then(|s| s.sink.core.as_ref().map(|(c,_)| c.shadow_work_pending()))).unwrap_or(false)
     }
 
+    /// The solar hour in the world uniform available to the free camera.
+    pub fn rendered_solar_hour(&self) -> Option<f64> {
+        let sink = self.shared.sink.lock().ok()?;
+        sink.as_ref()?.sink.renderer.world_solar_phase().map(|phase| f64::from(phase) * 24.0)
+    }
+
+    /// Counts from the last vine preparation, for headless captures.
+    pub fn vine_counts(&self) -> Option<(u64, crate::voxel::vine_fine::draw::Counts)> {
+        let guard = self.shared.sink.lock().ok()?;
+        let p = &guard.as_ref()?.sink.vine_presenter;
+        Some((p.frames, p.counts))
+    }
+
     /// Run a headless colour comparison on one installed world at a settled pose.
     pub fn with_frozen_free_view<R>(&self, cam: CoreCamera, size: (u32, u32), draw: impl FnOnce(
         &cubarium_gpu::Gpu, &cubarium_gpu::VoxelRenderer,
@@ -4024,6 +4197,9 @@ impl Hosted {
         let look = st.last_free_look.context("no free frame")?;
         let sink = &mut st.sink;
         sink.prepare_fine(size, &cam.view(size))?;
+        if let Some(fault) = sink.prepare_vines(&cam.view(size),size,look) {
+            anyhow::bail!("the fine vine's allocations failed: {fault}");
+        }
         let core = &mut sink.core.as_mut().context("no render core")?.0;
         core.reset_history();
         let result = draw(&sink.gpu, &sink.renderer, core, look);
@@ -4295,7 +4471,8 @@ impl LoopHook for LiveHook {
         self.clock(clock);
         match self.shared.open(world.config(), None, ticket) {
             Ok((mut sink, proj)) => {
-                sink.set_clock(world.tick(), 0.0);
+                let now = world.tick() as f64 / f64::from(cubarium_voxel::TICK_HZ);
+                sink.clock_s = now;
                 // RENDER-FEED (RF-SWITCH): the live world's volume is composed on the GPU from
                 // the encoder's lists; its sky baked resident (the pack bakes none). Before the
                 // world is staged, so the pack never waits for a sky plane.
@@ -4311,7 +4488,6 @@ impl LoopHook for LiveHook {
                 // renderer starts from them, the pack thread's encoder goes on from them. Made
                 // before the world is staged, so the first pack's style plane is the encoder's
                 // table (the GPU world composes marks with its slots).
-                let now = world.tick() as f64 / f64::from(cubarium_voxel::TICK_HZ);
                 let at = Instant::now();
                 let lists = match self.whole_lists(world, flora, fauna, &sink.packer, now) {
                     Ok((encoder, whole, mesh)) => {
@@ -4333,6 +4509,11 @@ impl LoopHook for LiveHook {
                 // weather and the column tops alone ([`VoxelGpuSink::stage_fed`]).
                 let at = Instant::now();
                 let staged = if self.fed { sink.stage_fed(&world.view()) } else { sink.stage_world(world, flora, fauna) };
+                // Initialize the weather ease from the staged world. A paused clock cannot
+                // ease away from the renderer's default clear noon.
+                if staged {
+                    sink.set_clock(world.tick(), 0.0);
+                }
                 timing(format_args!("install: whole lists {lists_ms:.0} ms, {} {:.0} ms", if self.fed { "fed stage" } else { "CPU pack" }, at.elapsed().as_secs_f64() * 1e3));
                 let pending = sink.light_pending();
                 let ready = staged;

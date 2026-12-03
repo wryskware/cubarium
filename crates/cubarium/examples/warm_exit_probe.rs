@@ -37,7 +37,7 @@ fn main() -> Result<()> {
     ensure!(sink.stage_world(&world, &flora, &fauna), "the first pack was refused");
     let size = (160, 90);
     let cam = CoreCamera::perspective([8.0, 3.0, 4.0], 20.0, 35.0, free_cam::FOV_Y_DEG, 20.0);
-    let look = free_cam::traced_look();
+    let look = free_cam::traced_four_samples();
     ensure!(look.sun.hardware(), "the probe must request the hardware sun");
     sink.free_frame(&cam.view(size), look, size, true)?;
     let fallback_threads = std::fs::read_dir("/proc/self/task")?

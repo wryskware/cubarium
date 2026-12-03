@@ -1553,6 +1553,32 @@ pub fn torus_zoom() -> &'static Registry {
     ], Vec::new(), Vec::new()))
 }
 
+/// The free camera's sampling path. The four-sample path draws at the fitted output size.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Antialiasing {
+    #[default]
+    Smooth,
+    FourSamples,
+}
+
+impl Antialiasing {
+    pub fn name(self) -> &'static str {
+        match self { Self::Smooth => "smooth", Self::FourSamples => "four_samples" }
+    }
+}
+
+impl std::str::FromStr for Antialiasing {
+    type Err = String;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "smooth" => Ok(Self::Smooth),
+            "four_samples" => Ok(Self::FourSamples),
+            _ => Err(format!("antialiasing must be smooth or four_samples, got {value:?}")),
+        }
+    }
+}
+
 /// The viewer's direct-sun setting, independent of world state.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -1599,7 +1625,16 @@ pub struct ShadeCapConfig {
     pub shade_cap_plants_under_px: f32,
     /// Share a top-centre direct-sun sample across each posed animal body cube.
     pub figure_sun_per_cube: bool,
+    /// Draw sub-voxel latticevine in the free camera.
+    pub vine_fine: bool,
+    /// Maximum submitted vine quads per frame, including visible copies and fades.
+    pub vine_fine_quads: u32,
+    /// Maximum resident bytes of packed vine faces, shared across copies.
+    pub vine_fine_bytes: u32,
+    /// Maximum background vine bakers (1–8, up to half the available CPUs).
+    pub vine_fine_workers: u32,
     pub sun_shadows: SunShadows,
+    pub antialiasing: Antialiasing,
     pub shadow_growth_steps: u32,
     pub shadow_index_pages_per_frame: u32,
     pub shadow_tile_texels: u32,
@@ -1623,6 +1658,9 @@ pub struct ShadeCapConfig {
     pub image_aa: u32,
     /// A dirty cached plant tile keeps its last depths until it is repainted (false: cleared at once).
     pub shadow_hold_tiles: bool,
+    /// SUNMAP-STALE: swap a replacement sun projection in once every visible tile has been painted
+    /// for it (false: once it owes nothing).
+    pub shadow_swap_painted: bool,
 
 }
 
@@ -1647,17 +1685,22 @@ impl Default for ShadeCapConfig {
             one_light_anchor: OneLightAnchor::Face,
             shade_cap_plants_under_px: 0.0,
             figure_sun_per_cube: false,
+            vine_fine: true,
+            vine_fine_quads: 500_000,
+            vine_fine_bytes: 8 * 1024 * 1024,
+            vine_fine_workers: 4,
             sun_shadows: SunShadows::default(),
+            antialiasing: Antialiasing::default(),
             shadow_growth_steps: 4,
             shadow_index_pages_per_frame: 512,
             shadow_tile_texels: 128,
             shadow_tiles_per_frame: 8,
             shadow_drift_texels: 4.0,
             shadow_ground_mask: 20,
-            taa_render_ratio: 1.0,
+            taa_render_ratio: 1.5,
             taa_period: 8,
             taa_still_frames: 64.0,
-            taa_move_frames: 2.0,
+            taa_move_frames: 8.0,
             taa_live_frames: 4.0,
             taa_depth_tolerance: 0.02,
             taa_change: 0.03,
@@ -1667,7 +1710,7 @@ impl Default for ShadeCapConfig {
             taa_cut_angle: 20.0,
             image_aa: 0,
             shadow_hold_tiles: true,
-
+            shadow_swap_painted: false,
         }
     }
 }
@@ -1686,6 +1729,16 @@ pub fn shade_cap() -> &'static Registry {
             "terrain cap threshold (0 off): one light uses target pixels up to 1 px; other budgets scale this from 1080p"),
         Row::new("light.shade_cap_plants_under_px", "1080p px", Range::nonneg(),
             "free camera: plant face-texel span at 1080p under which a plant cell shades as one box (scaled by render height / 1080; 0 off)"),
+        Row::new("light.vine_fine", "bool", Range::fraction(),
+            "Draw sub-voxel latticevine in the free camera."),
+        Row::new("light.vine_fine_quads", "quads", Range::nonneg(),
+            "Maximum submitted vine quads per frame, including visible copies and fades."),
+        Row::new("light.vine_fine_workers", "threads", Range::nonneg(),
+            "Maximum background vine bakers (1–8, up to half the available CPUs)."),
+        Row::new("light.vine_fine_bytes", "bytes", Range::nonneg(),
+            "Maximum resident bytes of packed vine faces, shared across copies."),
+        Row::new("light.antialiasing", "mode (smooth, four_samples)", Range::any(),
+            "free camera: temporal resolve at the selected render scale or four samples at full size"),
         Row::new("light.sun_shadows", "mode (map, traced)", Range::any(),
             "direct sun: filtered cached shadow map or traced shadows (software march without ray queries)"),
         Row::new("light.shadow_growth_steps", "steps", Range::nonneg(),
@@ -1701,13 +1754,13 @@ pub fn shade_cap() -> &'static Registry {
         Row::new("light.shadow_ground_mask", "species bits", Range::nonneg(),
             "species omitted from cached sun casters (springturf and velvetpad by default)"),
         Row::new("light.taa_render_ratio", "ratio", Range::closed(1., 2.),
-            "Output pixels per scene pixel along each axis in the development temporal resolve (1 native)"),
+            "Output pixels per scene pixel along each axis in the temporal resolve (1 native)").retired(&[1.0]),
         Row::new("light.taa_period", "frames", Range::nonneg(),
             "Length of the repeating Halton(2,3) jitter cycle (minimum one)"),
         Row::new("light.taa_still_frames", "frames", Range::nonneg(),
             "History length on an unchanged camera once a jitter cycle is in"),
         Row::new("light.taa_move_frames", "frames", Range::nonneg(),
-            "Longest history while the camera moves"),
+            "Longest history while the camera moves").retired(&[2.0]),
         Row::new("light.taa_live_frames", "frames", Range::nonneg(),
             "Longest history of plant and water pixels while the life clock runs"),
         Row::new("light.taa_depth_tolerance", "fraction", Range::fraction(),
@@ -1726,6 +1779,8 @@ pub fn shade_cap() -> &'static Registry {
             "Development single-frame antialiasing of the displayed picture: 0 off, 1 FXAA, 2 SMAA (luma edges), 3 SMAA (surface edges)"),
         Row::new("light.shadow_hold_tiles", "bool", Range::fraction(),
             "true keeps a dirty cached plant tile's last depths until repaint. False clears the tile at once and leaves a hole until repaint"),
+        Row::new("light.shadow_swap_painted", "bool", Range::fraction(),
+            "true swaps a replacement sun projection in once every visible tile is painted for it. False waits until it owes nothing, which growing plants can postpone for good"),
         Row::new("light.figure_sun_per_cube", "bool", Range::fraction(),
             "free camera: share one direct-sun sample across each animal body cube"),
     ], Vec::new(), Vec::new()))
@@ -1812,7 +1867,9 @@ mod shade_cap_tests {
         let table = shade_cap();
         table.check(&copy).unwrap();
         let dump = table.dump(&copy).unwrap();
-        assert_eq!(dump.len(), 14 + 11 + 1);
+        // The shade cap's knobs, the shadow map's, the sun choice, the antialiasing choice, and the
+        // fine latticevine's four.
+        assert_eq!(dump.len(), 14 + 12 + 1 + 1 + 4);
         assert!(dump.iter().any(|d| d.path == "light.shadow_hold_tiles" && d.value == "false"));
         assert!(dump.iter().any(|d| d.path == "light.sun_shadows" && d.value == "\"traced\""));
         let defaults: ShadeCapConfig = from_value(to_value(&toml::Table::new()).unwrap()).unwrap();

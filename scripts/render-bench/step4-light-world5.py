@@ -4,7 +4,7 @@ The lighting bench of step 3 (`step3-light-world5.py`) on one revision, with the
 step 4 needs (STEP4-SCOPE section 5, "What could not be measured"). Arms on the same camera
 (the `hosted_vram` run: speed 1, a downpour, the camera orbiting 12 degrees a second):
 
-- `lit`: the app's look and sun (`SunPath::HardwarePlantMarch`);
+- `lit`: the historical full-size four-sample frame with traced sun;
 - `no_shadow`: `[light] shadows = false` alone (the sun march compiled out);
 - `no_ao`: `[light] ao = 0.0` alone (the AO crease compiled out, `voxel.rs` `ao > 0`);
 - `terrain_sun`: the app's look with the timing-only terrain sun (`--sun terrain`:
@@ -30,7 +30,9 @@ Compare `one_sample_map_merged` (walk at every vine), `_no_vine_depth` (omit the
 `_feedback` (reproject requested tiles and resolve misses in the figure raster), and
 `one_sample_map` (compact queries under the posed cells and fine faces drawn this frame).
 `_fixed_bias` and `_no_footprint` each change one feature of the merged arm.
-`taa_quality_map` measures the default at two-thirds scale.
+`taa_quality_map` keeps the two-frame comparison. `app_default` takes no look switches;
+`app_default_render_levels` is it with the fine levels picked by the render target's pixels
+(`CUBARIUM_LEVELS_BY=render`, the pick before RESOLVE-LEVELS).
 
 PLANT-WHY: the `pw_*` arms are probes of what bounds the plant passes (`ARM_ENV`, read by the
 binary from `CUBARIUM_PLANT_WHY`; `render_core::plant_why` says what each changes). `run
@@ -38,6 +40,12 @@ binary from `CUBARIUM_PLANT_WHY`; `render_core::plant_why` says what each change
 reversed), reduces each and writes OUT/rounds.json (each arm's medians over the rounds);
 `python3 step4-light-world5.py rounds OUT --arms ...` reduces round directories filled one arm
 at a time and writes the same.
+
+BENCH-DIST: `STEP4_LIGHT_DISTANCE` (voxels) runs every arm with the free camera that far from
+its focus (`hosted_vram --orbit-distance`); unset, the view the host opens with. CAM-ZOOM moved
+World 5's opening distance from 947 voxels to 139, so `STEP4_LIGHT_DISTANCE=947` measures the
+view older numbers were taken at. light.json records it (`orbit_distance`) and each arm's
+reported distance (`distances`: used, opening, asked, and the ground clearance's eye lift).
 
 The card is the RTX 5090 unless `STEP4_LIGHT_GPU` names another lane (`CARDS`). Off the desktop
 (BASE-3070: the RTX 3070 in wardian, a labd ssh lane that cannot build) labd builds the binary
@@ -75,6 +83,18 @@ def card_env(environ):
 
 CARD, ENV = card_env(os.environ)
 BINARY = "hosted_vram"
+
+
+def orbit_distance(environ=None):
+    """BENCH-DIST: `STEP4_LIGHT_DISTANCE` as a float (voxels), or None when unset or empty
+    (the opening view). Read when used, so a caller's environment at that moment rules."""
+    raw = (os.environ if environ is None else environ).get("STEP4_LIGHT_DISTANCE", "").strip()
+    if not raw:
+        return None
+    value = float(raw)
+    if not value > 0 or value == float("inf"):
+        raise ValueError(f"STEP4_LIGHT_DISTANCE={raw!r}: a positive number of voxels")
+    return value
 # The picture's size, `WIDTHxHEIGHT`; 4K unless `STEP4_LIGHT_SIZE` names another (the owner plays at 1440p).
 WIDTH, HEIGHT = os.environ.get("STEP4_LIGHT_SIZE", "3840x2160").split("x")
 # Arm: (extra TOML lines by table for a private config copy, hosted_vram flags, settle s). The
@@ -141,6 +161,14 @@ ARMS = {
     "one_light_face": ({"light": ('one_light_anchor = "face"',)}, DEFAULT_FLAGS, 60),
     "one_light_texel": ({"light": ('one_light_anchor = "texel"',)}, DEFAULT_FLAGS, 60),
 }
+# Paired frozen frames on the app's cached sun. Keep every other config field and
+# command-line flag of each parent arm, including the quality arm's indexed quads.
+for path, parent in (("default", "map_all_cached_filtered"), ("one", "one_sample_map"),
+                     ("quality", "taa_quality_map_indexed")):
+    tables, flags, settle = ARMS[parent]
+    for label, value in (("plain", "false"), ("fine", "true")):
+        ARMS[f"vine_{path}_{label}"] = (
+            {**tables, "light": (*tables.get("light", ()), f"vine_fine = {value}")}, (*flags, "--frozen-vines"), settle)
 # PLANT-WHY: probes of what bounds the plant passes (`render_core::plant_why`), each the app's
 # look with ONE change, named to the binary by `CUBARIUM_PLANT_WHY`; none draws a right picture.
 # `plants_1x` is the plant layer at one sample a pixel (the layer is supersampled, 2x2 a pixel,
@@ -164,6 +192,25 @@ for probe in ("merged", "no_vine_depth", "figure_walk", "masked_inline", "masked
     ARM_ENV[arm] = {"CUBARIUM_SHADE_COST": probe}
 ARMS["pw_3x"] = ({"plants": ("supersample = 3",)}, DEFAULT_FLAGS, 60)
 ARMS["figure_cube"] = ({}, (*DEFAULT_FLAGS, "--figure-sun", "per-cube"), 60)
+
+# Freeze historical arms at the inputs they measured. Only app_default follows the viewer.
+for arm, (tables, flags, settle) in ARMS.copy().items():
+    if "--taa" in flags:
+        light = tables.get("light", ())
+        if not any(line.startswith("taa_render_ratio") for line in light):
+            light += ("taa_render_ratio = 1.0",)
+        tables = {**tables, "light": (*light, "taa_move_frames = 2.0")}
+    elif "--one-sample" not in flags:
+        flags = (*flags, "--four-samples")
+    if arm == "no_fine":
+        flags = (*flags, "--no-fine")
+    ARMS[arm] = (tables, flags, settle)
+ARMS["app_default"] = ({}, (), 90)
+# RESOLVE-LEVELS: the app's look with the fine levels picked by the render target's pixels, as
+# before they followed the output picture (fewer, coarser fine faces under Smooth below 100 %).
+FOLLOWS_VIEWER = ("app_default", "app_default_render_levels")
+ARMS["app_default_render_levels"] = ARMS["app_default"]
+ARM_ENV["app_default_render_levels"] = {"CUBARIUM_LEVELS_BY": "render"}
 
 
 def primary():
@@ -242,6 +289,9 @@ def measure(out, arm, config, fixture, binary=None, save=SAVE, settle_factor=1.0
     command = [ROOT / "scripts/run-study.py", "--slot", "0", "--", binary or out / BINARY, "--save", save,
                "--config", config, "--width", WIDTH, "--height", HEIGHT, *flags,
                "--settle", str(settle_for(arm, settle_factor)), "--run", "30", "--light-frame", "--out", memory]
+    distance = orbit_distance()
+    if distance is not None:
+        command += ["--orbit-distance", repr(distance)]
     if snapshots:
         gpu_snapshot(out / f"{arm}.gpu-before.txt")
     env = dict(ENV)
@@ -310,6 +360,10 @@ def reduce(out, card=None, allow_march=False, arms=DEFAULT_ARMS):
         # Both flags must be the JSON boolean true the example writes: a string ("false"),
         # a number or null proves nothing, and a truthiness test would read "false" as true.
         mapped_only = any(flag.startswith("map_all") for flag in ARMS[arm][1])
+        if arm in FOLLOWS_VIEWER:
+            if data.get("configured_sun") not in ("map", "traced"):
+                raise RuntimeError(f"{log}: missing the app's configured sun")
+            mapped_only = data["configured_sun"] == "map"
         if mapped_only and (
             data["counts"].get("hardware_sun") is not False or data.get("hardware_sun_before") is not False
         ):
@@ -338,7 +392,11 @@ def reduce(out, card=None, allow_march=False, arms=DEFAULT_ARMS):
         raise RuntimeError(f"no lit arm in {out}" + (f"; failed arms: {', '.join(failed)}" if failed else ""))
     if not results and not failed:
         raise RuntimeError(f"no selected arm logs in {out}")
-    summary = {"arms": results}
+    # BENCH-DIST: the asked distance and what each arm reports it drew at (None: an older binary).
+    summary = {"orbit_distance": orbit_distance(),
+               "distances": {arm: {k: data.get(k) for k in ("distance", "opening_distance", "asked_distance", "eye_lift")}
+                             for arm, data in results.items()},
+               "arms": results}
     if "lit" in results:
         lit = results["lit"]
         # Each arm's price: what the lit frame spends that the arm does not (ms, per pass).

@@ -287,7 +287,7 @@ func _refresh() -> void:
 	for n in notes:
 		var r = _rows.get(n.get("id", ""))
 		if r != null:
-			r.count = str(_live(n.get("id", ""))["count"])
+			r.count = format_count(_live(n.get("id", ""))["count"])
 	_show_live()
 
 
@@ -315,6 +315,12 @@ func _live(id: String) -> Dictionary:
 	for p in _populations.get("plants", []):
 		if p.get("species", "") == id:
 			var n: int = int(p.get("stands", 0))
+			if p.has("cover_faces"):
+				var cover := float(p["cover_faces"])
+				var sub := "%s face-equivalents" % format_count(cover)
+				if n > 0:
+					sub = "%s · %s" % [_plural(n, "stand"), sub]
+				return {"count": n + cover, "sub": sub}
 			var stages: Array = p.get("stages", [])
 			if not stages.is_empty():
 				var parts := PackedStringArray()
@@ -337,6 +343,14 @@ func _live(id: String) -> Dictionary:
 
 static func _plural(n: int, word: String) -> String:
 	return "%d %s" % [n, word if n == 1 else word + "s"]
+
+
+static func format_count(value: float) -> String:
+	if absf(value) < 10.0:
+		var tenths := roundi(value * 10.0)
+		if tenths % 10 != 0:
+			return "%.1f" % (tenths / 10.0)
+	return str(roundi(value))
 
 
 ## The 36 bars: the count at the end of each 10 min of the last 6 h of world time; -1
@@ -363,6 +377,9 @@ func bar_values(id: String) -> PackedFloat32Array:
 			v = float(smp["adults"][ai]) + float(smp["juveniles"][ai])
 		else:
 			v = float(smp["stands"][pi])
+			var cover: Array = smp.get("cover_faces", [])
+			if pi < cover.size():
+				v += float(cover[pi])
 		# samples come oldest first: the newest in the bucket wins
 		out[b] = v
 	return out
@@ -370,7 +387,7 @@ func bar_values(id: String) -> PackedFloat32Array:
 
 func _show_live() -> void:
 	var live := _live(selected)
-	_count.text = str(live["count"])
+	_count.text = format_count(live["count"])
 	_stages.text = live["sub"]
 	var vals := bar_values(selected)
 	var top := 0.0

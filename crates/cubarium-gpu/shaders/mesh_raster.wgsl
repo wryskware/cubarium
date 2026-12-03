@@ -132,6 +132,36 @@ fn mrGlyphCell(c: vec3<i32>) -> bool {
     return !solidV(v) && drawnCell(partOf(v));
 }
 
+// Draw rows followed by a table sorted by unwrapped covered cell.
+@group(3) @binding(2) var<storage, read> vineCopies: array<vec4<i32>>;
+
+fn vineRank(px: vec2<f32>) -> u32 {
+    // The existing fine pass's complementary 4x4 Bayer shares, in 1/256 units.
+    let p = vec2<u32>(px) & vec2u(3u);
+    let order = array(0u,8u,2u,10u,12u,4u,14u,6u,3u,11u,1u,9u,15u,7u,13u,5u);
+    return order[p.y * 4u + p.x];
+}
+fn vineSide(px: vec2<f32>, flags: i32) -> u32 {
+    let threshold = vineRank(px) * 16u + 8u;
+    return select(0u, 1u, threshold < u32(flags >> 2));
+}
+fn vineReplaces(c: vec3<i32>, px: vec2<f32>) -> bool {
+    var lo = rc.opts.y;
+    var hi = rc.opts.z;
+    while (lo < hi) {
+        let m = (lo + hi) / 2u;
+        let q = vineCopies[m].xyz;
+        let less = q.x < c.x || (q.x == c.x && (q.y < c.y || (q.y == c.y && q.z < c.z)));
+        if (less) { lo = m + 1u; } else { hi = m; }
+    }
+    var replace = false;
+    if (lo < rc.opts.z) {
+        let row = vineCopies[lo];
+        replace = all(row.xyz == c) && (u32(row.w) & (1u << vineRank(px))) != 0u;
+    }
+    return replace;
+}
+
 @fragment
 fn fsGlyph(i: VOut) -> @location(0) vec4<u32> {
     setWorld();
@@ -159,7 +189,58 @@ fn fsGlyph(i: VOut) -> @location(0) vec4<u32> {
     // the glyph (`rcProbeAt`).
     let v = at(s.c.x, s.c.y, s.c.z);
     if (softMark(v) || rcPassed(v)) { discard; }
+    if (rc.opts.z > rc.opts.y && rcVineMark(v) && vineReplaces(s.c, i.pos.xy)) { discard; }
     let face = rcFrame(s.c, s.n, i.p);
     if (!rcGlyphOpaque(s.c, s.n, v, face)) { discard; }
     return mrVis(i, s, true);
+}
+
+struct VineVertex {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) @interpolate(perspective, sample) p: vec3<f32>,
+    @location(1) @interpolate(flat) cell: vec3<i32>,
+    @location(2) @interpolate(flat) data: vec4<u32>,
+}
+@vertex
+fn vsVine(@location(0) packed: vec2<u32>, @builtin(vertex_index) vertex: u32) -> VineVertex {
+    let row = vineCopies[vertex / 12u];
+    let q = vec3<u32>(packed.x, packed.x >> 6u, packed.x >> 12u) & vec3u(63u);
+    let k = (packed.x >> 18u) & 7u;
+    let n = msNormal(k);
+    let a = select(select(2, 1, n.y != 0), 0, n.x != 0);
+    let cube = 1u << ((packed.x >> 21u) & 3u);
+    let uv = array<vec2<u32>, 6>(vec2u(0,0), vec2u(1,0), vec2u(1,1), vec2u(0,0), vec2u(1,1), vec2u(0,1))[vertex % 6u];
+    var corner = q;
+    corner[a] += select(0u, cube, n[a] > 0);
+    corner[(a+1)%3] += select(uv.y,uv.x,n[a] > 0) * cube;
+    corner[(a+2)%3] += select(uv.x,uv.y,n[a] > 0) * cube;
+    var out: VineVertex;
+    out.p = vec3<f32>(row.xyz) + vec3<f32>(corner) * 0.125;
+    out.pos = rc.vp * vec4(out.p,1.0);
+    out.pos.z = out.pos.w - out.pos.z;
+    out.cell = row.xyz + vec3<i32>(q / 8u);
+    let plane = (corner[a] - select(0u,1u,n[a]>0)) & 7u;
+    out.data = vec4(k | (plane << 3u), packed.y, (packed.x >> 23u) & 7u, u32(row.w) << 1u | ((vertex / 6u) & 1u));
+    return out;
+}
+@fragment
+fn fsVine(i: VineVertex) -> @location(0) vec4<u32> {
+    setWorld();
+    if ((SLICED && i.cell.y >= i32(rc.info.y)) || vineSide(i.pos.xy,i32(i.data.w >> 1u)) != (i.data.w & 1u)) { discard; }
+    let n = msNormal(i.data.x & 7u);
+    let a = select(select(2, 1, n.y != 0), 0, n.x != 0);
+    var sample: MrSample;
+    sample.c = i.cell; sample.n = n; sample.ua = (a+1)%3; sample.va = (a+2)%3;
+    let delta = vec3<i32>(vec3<u32>(i.data.y, i.data.y >> 3u, i.data.y >> 6u) & vec3u(7u));
+    let pick = i.cell + ((delta ^ vec3(4)) - vec3(4));
+    if (!rcVineMark(at(pick.x,pick.y,pick.z))) { discard; }
+    var v: VOut;
+    v.p = i.p; v.k = i.data.x & 7u;
+    var vis = mrVis(v,sample,false);
+    let uv = vec2<u32>(vis.z & 255u, vis.z >> 8u);
+    let plane = i.data.x >> 3u;
+    vis.z = select(32768u | i.data.y | (plane << 9u) | ((uv.x >> 6u) << 12u) | ((uv.y >> 7u) << 14u),
+                   plane | ((uv.x >> 2u) << 3u) | ((uv.y >> 2u) << 9u), i.data.y == 0u);
+    vis.w |= (2u + i.data.z) << 4u;
+    return vis;
 }

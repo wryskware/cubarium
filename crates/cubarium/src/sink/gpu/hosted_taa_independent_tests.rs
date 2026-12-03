@@ -15,7 +15,7 @@ fn host_with_light(name: &str, light: &str) -> TestHost {
     let config = dir.join("still.toml");
     std::fs::write(
         &config,
-        format!("tilt_degrees = 30.0\npx_per_voxel = 4\nlighting = \"lit\"\ntextures = false\nvine_tiles = false\n\n[light]\nsky_fade_s = 0.0\nvolumetric = false\n{light}\n"),
+        format!("tilt_degrees = 30.0\npx_per_voxel = 4\nlighting = \"lit\"\ntextures = false\nvine_tiles = false\n\n[light]\nsky_fade_s = 0.0\nvolumetric = false\nantialiasing = 'four_samples'\n{light}\n"),
     )
     .unwrap();
     let root = crate::manifest_dir().join("../..");
@@ -43,6 +43,7 @@ fn light_image_aa_in_the_config_reaches_the_free_cameras_look() {
         let host = host_with_light("image-aa", line);
         host.set_free(true);
         let look = host.free_look().expect("the free camera on");
+        assert!(look.temporal.is_none());
         assert_eq!(look.image_aa, want, "config `{line}`");
         host.free_enable_temporal();
         let look = host.free_look().expect("the free camera on");

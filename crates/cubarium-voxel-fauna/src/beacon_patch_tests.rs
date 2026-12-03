@@ -365,3 +365,53 @@ fn a_held_cover_follows_the_live_journal_only_on_the_live_view() {
 /// APP-SHARES-TESTS (independent pass): the listed read while a reader holds the cover.
 #[path = "cover_cursor_indep_tests.rs"]
 mod cover_cursor_indep;
+
+#[test]
+fn colony_batches_match_every_beacon_and_sky_sample() {
+    let (mut world, mut flora, _, _, _) = spread_scene(41, 14);
+    let mut rng = Rng(3);
+    let mut cached = Beacons::default();
+    let full = crate::FaunaConfig::default().scent.nectar_full;
+    cached.refresh(&world.view(), &flora.view(), full);
+    for round in 0..16 {
+        let previous = cached.full;
+        match round {
+            0 => {
+                // Fell at the exact tick of the preceding read.
+                let id = flora.view().stands.iter().find(|s| s.nectar > 0.0).unwrap().id;
+                flora.fell_stand(id).unwrap();
+            }
+            1 => {
+                // Remove a whole flowering vine and its swap-removed slots.
+                let root = flora.view().cover.vines()[0].root;
+                flora.excavate(root);
+            }
+            _ => {
+                let count = if round == 15 { 100 } else { 1 + rng.below(7) };
+                let mut edits = Vec::new();
+                for _ in 0..count {
+                    let x = rng.below(W.into()) as i64;
+                    let y = SURFACE_Y + 1 + rng.below((H - SURFACE_Y - 1).into()) as u32;
+                    let z = rng.below(D.into()) as u32;
+                    let material = if world.view().is_solid(x, y, z) { Material::Air } else { Material::Rock };
+                    edits.push(cubarium_voxel::CellEdit { x, y, z, material });
+                }
+                world.apply_batch(&edits);
+            }
+        }
+        cached.refresh(&world.view(), &flora.view(), full);
+        let mut fresh = Beacons::default();
+        fresh.refresh(&world.view(), &flora.view(), full);
+        assert_full_build(&cached, &fresh, &world, &mut rng, &format!("colony batch {round}"));
+        if round == 15 {
+            assert_eq!(cached.full, previous + 1, "bulk terrain fallback");
+        } else {
+            assert_eq!(cached.full, previous, "small edits patch");
+        }
+    }
+    assert!(cached.sky_reads > 0, "a retained beacon's fan crossed an edit");
+}
+
+/// SIM3X-EDITS (independent pass): colony edits on a torus, on both plant clocks.
+#[path = "colony_edit_beacon_indep_tests.rs"]
+mod colony_edit_indep;

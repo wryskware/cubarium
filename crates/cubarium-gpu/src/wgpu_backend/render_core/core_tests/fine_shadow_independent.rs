@@ -123,7 +123,7 @@ fn mean_lum(shot: &Shot, ps: &[usize]) -> f32 {
 /// The ray primary and the app's look (the mesh at 4x; its sun the hardware's where the core has
 /// it, the march here, as in every build without the hardware sun handed in).
 fn primaries() -> [(&'static str, CoreLook); 2] {
-    [("ray", CoreLook::default()), ("marched mesh", CoreLook { sun: super::super::SunPath::March, ..CoreLook::app() })]
+    [("ray", CoreLook::default()), ("marched mesh", CoreLook { sun: super::super::SunPath::March, ..CoreLook::four_samples() })]
 }
 
 fn shoot(rig: &Rig, core: &mut RenderCore, scene: &Scene, view: &CoreView, look: CoreLook) -> Shot {
@@ -655,7 +655,7 @@ mod traced {
             let mut core = traced_core(&rig);
             core.set_fine(&rig.gpu, &rig.r, Some(FineScene { models: vec![block("tall", 2, 8, 1, GREY)], ..Default::default() })).unwrap();
             for (sname, s) in suns {
-                let look = CoreLook { sun: s, ..CoreLook::app() };
+                let look = CoreLook { sun: s, ..CoreLook::four_samples() };
                 for (name, v) in &views {
                     let what = format!("{sname} {name}");
                     core.set_fine_instances(vec![], look_now(), Some(0));
@@ -678,7 +678,7 @@ mod traced {
         let mut core = traced_core(&rig);
         let mut i = 0;
         for (sname, s) in suns {
-            let look = CoreLook { sun: s, ..CoreLook::app() };
+            let look = CoreLook { sun: s, ..CoreLook::four_samples() };
             for (name, v) in &views {
                 let what = format!("{sname} {name}");
                 let bare = &bare_floor[i];
@@ -1014,7 +1014,7 @@ fn raster_map_moves_and_clears_a_casters_shadow_on_the_first_frame() {
         sun: super::super::SunPath::Raster {
             terrain_ray: false, coarse: false, small: true, draw_only: false,
         },
-        ..CoreLook::app()
+        ..CoreLook::four_samples()
     };
     let view = two_views([20., G, 10.], 28.)[0].1;
     let mut core = rig.core();
@@ -1060,7 +1060,7 @@ fn cached_map_tracks_a_seam_caster_and_replacement_feed() {
         let mut feed = LifeFeed::new(&rig.gpu,dims,torus,&lib).unwrap();
         let mut core = rig.core();
         let look = CoreLook { sun: super::super::SunPath::Cached { include_ground: false, filtered: false },
-            shadow_tiles_per_frame: 255, ..CoreLook::app() };
+            shadow_tiles_per_frame: 255, ..CoreLook::four_samples() };
         let wind = LifeWind { breeze: Default::default(),seconds: 0.,rain: [0.;3] };
         let publish = |rig: &Rig, core: &mut RenderCore, feed: &mut LifeFeed| {
             let mut e = rig.gpu.encoder("publish shadow fixture");
@@ -1091,12 +1091,19 @@ fn cached_map_tracks_a_seam_caster_and_replacement_feed() {
         set_sun(&mut rig,tiny);
         shoot(&rig,&mut core,&raw,&view,look);
         assert_eq!(original,core.shadow_cache.as_ref().unwrap().plant_depth().1);
+        assert_eq!(core.shadow_rebuild(), Default::default());
         set_sun(&mut rig,[-sun[0],sun[1],sun[2]]);
         let rolling = CoreLook { shadow_tiles_per_frame: 8, ..look };
-        for _ in 0..=256 {
+        let mut swaps = 0;
+        for frame in 0..=256 {
             shoot(&rig,&mut core,&raw,&view,rolling);
+            let rebuild = core.shadow_rebuild();
+            assert_eq!(rebuild.started, frame == 0);
+            assert!(!(rebuild.started || rebuild.swapped) || rebuild.in_progress);
+            swaps += u32::from(rebuild.swapped);
             if !core.shadow_work_pending() { break; }
         }
+        assert_eq!(swaps, 1);
         let (map,slope) = core.shadow_cache.as_ref().unwrap().plant_depth();
         assert!(slope < 0. && !core.shadow_work_pending());
         let swapped = read_raw(&rig.gpu,map,2);
@@ -1137,7 +1144,7 @@ fn cached_growth_and_horizon_choices_on_a_frozen_receiver() {
         feed.record_expand(&rig.gpu,&mut enc,None).unwrap();
         let draw = feed.record_draw(&rig.gpu,&mut enc,clock,&LifeWind { breeze: Default::default(),seconds: clock as f64,rain:[0.;3] },&[1.;20]).unwrap();
         rig.gpu.queue.submit([enc.finish()]);
-        let look = CoreLook { sun: super::super::SunPath::Cached { include_ground:false,filtered },shadow_tiles_per_frame:255,..CoreLook::app() };
+        let look = CoreLook { sun: super::super::SunPath::Cached { include_ground:false,filtered },shadow_tiles_per_frame:255,..CoreLook::four_samples() };
         core.set_life_draw(Some(draw));
         core.sync_shadow_feed(feed,look);
         let mut shot = shoot(rig,core,&scene,&view,look);
@@ -1166,3 +1173,6 @@ fn cached_growth_and_horizon_choices_on_a_frozen_receiver() {
 
 #[path = "shadow_map_audit.rs"]
 mod shadow_map_audit;
+
+#[path = "shadow_swap_painted.rs"]
+mod shadow_swap_painted;

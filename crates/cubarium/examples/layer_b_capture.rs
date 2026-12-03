@@ -16,12 +16,11 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use cubarium::sink::GpuTargetKind;
-use cubarium::sink::gpu::voxel::hosted::free_cam;
 use cubarium::sink::gpu::voxel::{VoxelGpuSink, VoxelGpuSinkOptions};
 use cubarium::voxel::VoxelConfig;
 use cubarium::voxel::project::Projection;
 use cubarium_gpu::figures::FigureFrame;
-use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, RenderCore, SunPath};
+use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, CoreLook, RenderCore, SunPath};
 use cubarium_voxel_sim::{Sim, SimConfig};
 
 #[path = "support/layer_a_study.rs"]
@@ -75,7 +74,7 @@ fn main() -> Result<()> {
         let (gpu, renderer) = sink.renderer_parts();
         RenderCore::new(gpu, renderer)?
     };
-    let mut look = free_cam::app_look();
+    let mut look = CoreLook::four_samples();
     look.sun = SunPath::March;
     {
         let (gpu, renderer) = sink.renderer_parts();

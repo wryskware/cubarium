@@ -174,7 +174,11 @@ fn a_due_field_update_reaches_the_controller_before_it_drives() {
     for offset in 0..10 {
         let world = flat_world();
         let mut flora = Flora::new(FloraConfig::default());
-        let mut fauna = Fauna::new(FaunaConfig::placeholder());
+        // Sources read at every update (0.5 s): the law here is the stage order, and a
+        // 2 s source read (SIM3X-SMELL's default) would hold the new litter back a period.
+        let mut config = FaunaConfig::placeholder();
+        config.cue.field_period_s = 0.5;
+        let mut fauna = Fauna::new(config);
         let mut senses = Senses::new();
         for _ in 0..offset {
             fauna.step_with_senses(&world, &mut flora, 1, &mut senses);

@@ -2343,7 +2343,7 @@ fn food_reach(
         stands: ordered_map(fv.stands, pool, |stand| fv.layers(stand).into_iter().map(|layer|
             (map.faces_reaching_layer(fv, view, stand, &layer, diet), layer.edible())
         ).collect()),
-        field: ordered_map(fv.field.cells(), pool, |cell| map.faces_reaching_field(fv, view, cell, diet)),
+        field: ordered_map(&fv.field.sorted().collect::<Vec<_>>(), pool, |cell| map.faces_reaching_field(fv, view, cell, diet)),
     }
 }
 
@@ -2544,7 +2544,7 @@ fn food_on_reach(
     }
     // The ground-cover field (GROUNDCOVER-3): each cell a mouth reaches is one stock of
     // its accepted covers' edible foliage, counted once per component, as a stand is.
-    for (cell, faces) in fv.field.cells().iter().zip(&reach.field) {
+    for (cell, faces) in fv.field.sorted().zip(&reach.field) {
         let accepted = |s: &&cubarium_voxel_flora::CoverStock| diet.accepts(fv.config.species(s.species).trophic);
         if !cell.stocks.iter().any(|s| accepted(&s) && s.foliage > 0.0) { continue; }
         let comps: std::collections::BTreeSet<usize> = faces.iter().map(|&i| map.components[i]).collect();
@@ -2624,7 +2624,7 @@ fn food_on_reach(
             f.production_per_h += sc.senescence * stand.foliage.max(0.0) * 3600.0;
         }
         // The field's cells likewise: a cell rooted in the component renews its food.
-        for cell in fv.field.cells() {
+        for cell in fv.field.sorted() {
             let Some(c) = map.component_of(cell.site) else {
                 continue;
             };

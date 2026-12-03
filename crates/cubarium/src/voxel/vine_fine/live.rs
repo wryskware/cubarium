@@ -1,0 +1,726 @@
+//! Read-only input to a brick bake. The pack thread compares the same storage slots as
+//! the plain stamp. A posted picture shares untouched buckets with the preceding picture.
+use super::{Cell, HALO, Input, Look, Wall};
+use cubarium_voxel::{Config, VoxelView};
+use cubarium_voxel_flora::{Face, FloraView};
+use rustc_hash::{FxHashMap, FxHashSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
+
+pub const SIDE: i32 = 8;
+pub const CLUSTER_BRICKS: i32 = 8;
+type Bucket = BTreeMap<Face, (usize, Input)>;
+
+#[derive(Clone)]
+pub struct Source {
+    pub config: Config,
+    pub(super) world_id: Arc<()>,
+    /// Only bricks within reach of cover. Revisions include neighbouring inputs and rock.
+    pub bricks: BTreeMap<Cell, u64>,
+    pub clusters: BTreeMap<Cell, BTreeSet<Cell>>,
+    /// Revision of the last addition, removal or ownership transfer in the halo.
+    pub(super) membership: FxHashMap<Cell, u64>,
+    faces: FxHashMap<Cell, Arc<Bucket>>,
+    solid: Arc<Vec<u64>>,
+}
+
+#[derive(Default)]
+pub struct Publisher {
+    slots: Vec<Input>,
+    revision: u64,
+    pub source: Option<Arc<Source>>,
+}
+
+fn brick(p: Cell) -> Cell {
+    p.map(|v| v.div_euclid(SIDE))
+}
+fn rock(f: Face) -> Cell {
+    [f.x as i32, f.y as i32, f.z as i32]
+}
+
+/// Enumerate intersecting bricks on canonical intervals, including partial last bricks.
+fn region(c: &Config, lo: Cell, hi: Cell, mut visit: impl FnMut(Cell)) {
+    let axis = |a: usize, n: u32, wraps: bool| {
+        let mut out = Vec::with_capacity(4);
+        let mut v = lo[a];
+        while v <= hi[a] {
+            let w = if wraps { v.rem_euclid(n as i32) } else { v };
+            if (0..n as i32).contains(&w) {
+                let b = w / SIDE;
+                if !out.contains(&b) {
+                    out.push(b);
+                }
+                v += (SIDE - w % SIDE).min(n as i32 - w);
+            } else if w < 0 {
+                v = 0;
+            } else {
+                break;
+            }
+        }
+        out
+    };
+    let xs = axis(0, c.width, true);
+    let ys = axis(1, c.height, false);
+    let zs = axis(2, c.depth, c.topology.wraps_z());
+    for &x in &xs {
+        for &y in &ys {
+            for &z in &zs {
+                visit([x, y, z]);
+            }
+        }
+    }
+}
+
+/// Distance from a rock voxel to an output brick, across the closest world seam.
+fn reach(cfg: &Config, b: Cell, p: Cell) -> i32 {
+    let axis = |a: usize, period: i32| {
+        let lo = b[a] * SIDE;
+        let hi = (lo + SIDE).min([cfg.width, cfg.height, cfg.depth][a] as i32) - 1;
+        let gap = |v: i32| (lo - v).max(v - hi).max(0);
+        if period > 0 {
+            gap(p[a]).min(gap(p[a] - period)).min(gap(p[a] + period))
+        } else {
+            gap(p[a])
+        }
+    };
+    axis(0, cfg.width as i32).max(axis(1, 0)).max(axis(
+        2,
+        if cfg.topology.wraps_z() {
+            cfg.depth as i32
+        } else {
+            0
+        },
+    ))
+}
+
+/// Conservative extent of stalks, strands, domes, and stair connectors relative
+/// to their support. Extra cells include contributors to bevel and spur sampling.
+fn might_paint(c: &Config, b: Cell, f: Face, pad: i32) -> bool {
+    let p = rock(f);
+    let (_, _, normal, sign) = super::axis(f.dir);
+    let mut low = [-1, -3, -1];
+    let mut high = [1; 3];
+    low[normal] = if sign < 0 { -3 } else { 0 };
+    high[normal] = if sign > 0 { 2 } else { 0 };
+    let dims = [c.width as i32, c.height as i32, c.depth as i32];
+    (0..3).all(|a| {
+        let start = b[a] * SIDE;
+        let end = (start + SIDE).min(dims[a]) - 1;
+        let overlaps = |x| x + high[a] + pad >= start && x + low[a] - pad <= end;
+        overlaps(p[a]) || ((a == 0 || (a == 2 && c.topology.wraps_z())) &&
+            (overlaps(p[a] - dims[a]) || overlaps(p[a] + dims[a])))
+    })
+}
+
+impl Publisher {
+    pub fn forget(&mut self) {
+        self.source = None;
+        self.slots.clear();
+    }
+
+    pub fn update(
+        &mut self,
+        view: &VoxelView<'_>,
+        flora: FloraView<'_>,
+        same_cover: bool,
+        whole: bool,
+        material: &[u32],
+    ) {
+        if self.source.is_none() && flora.cover.face_count() == 0 {
+            return;
+        }
+        if self.source.is_some() && same_cover && !whole && material.is_empty() {
+            return;
+        }
+        let cfg = view.config;
+        let first = self.source.is_none();
+        let source = self.source.get_or_insert_with(|| {
+            Arc::new(Source {
+                config: cfg.clone(),
+                world_id: Arc::new(()),
+                bricks: Default::default(),
+                clusters: Default::default(),
+                membership: Default::default(),
+                faces: Default::default(),
+                solid: Default::default(),
+            })
+        });
+        let mut changed = FxHashSet::default();
+        let mut membership = FxHashSet::default();
+        let halo = |changed: &mut FxHashSet<Cell>, p: Cell| {
+            region(cfg, p.map(|v| v - HALO), p.map(|v| v + HALO), |b| {
+                changed.insert(b);
+            });
+        };
+        if first || !same_cover {
+            let cover = flora.cover;
+            // A fresh decode has records and an index, but the simulation hasn't walked its
+            // trees. Restore on a private copy just for that publication.
+            let cold = cover.face_count() > 0
+                && cover
+                    .runner_draws()
+                    .all(|(_, p)| p.is_none_or(|(_, d)| d == u32::MAX));
+            let restored;
+            let rows: Box<dyn Iterator<Item = _>> = if cold {
+                restored = cover.restored_runner_draws(cfg, flora.config);
+                Box::new(restored.into_iter())
+            } else {
+                Box::new(cover.runner_draws().map(|(d, path)| {
+                    let (p, n) = path.unwrap_or((None, u32::MAX));
+                    (d, p, n)
+                }))
+            };
+            let mut len = 0;
+            let mut removed = FxHashMap::default();
+            let mut writes = Vec::new();
+            for (i, (draw, parent, distance)) in rows.enumerate() {
+                len = i + 1;
+                let mut draw = draw;
+                draw.leafiness = if draw.dormant {
+                    0.
+                } else {
+                    draw.leafiness.min(Look::default().full_at)
+                };
+                let input = Input {
+                    draw,
+                    parent,
+                    distance,
+                    lip_root: cover
+                        .vine(draw.owner)
+                        .is_some_and(|v| draw.face.y <= v.root.y),
+                };
+                let old = self.slots.get(i).copied();
+                if old == Some(input) {
+                    continue;
+                }
+                if let Some(old) = old {
+                    removed.insert(old.draw.face, old);
+                    self.slots[i] = input;
+                } else {
+                    self.slots.push(input);
+                }
+                writes.push((i, input));
+            }
+            while self.slots.len() > len {
+                let old = self.slots.pop().unwrap();
+                removed.insert(old.draw.face, old);
+            }
+            for (i, input) in writes {
+                let f = input.draw.face;
+                let p = rock(f);
+                let old = removed.remove(&f);
+                if !first && old.is_none_or(|r| r.draw.owner != input.draw.owner) {
+                    halo(&mut membership, p);
+                }
+                if old != Some(input) {
+                    halo(&mut changed, p);
+                }
+                // Swap removal can move an unchanged face to a new storage slot. Each
+                // direction has its own plain priority and a front has at most one face
+                // of a given direction. Updating its tie breaker needs no geometry bake.
+                let s = Arc::make_mut(source);
+                Arc::make_mut(s.faces.entry(brick(p)).or_default()).insert(f, (i, input));
+            }
+            for f in removed.into_keys() {
+                let p = rock(f);
+                let b = brick(p);
+                let s = Arc::make_mut(source);
+                let bucket = Arc::make_mut(s.faces.get_mut(&b).unwrap());
+                bucket.remove(&f);
+                if bucket.is_empty() {
+                    s.faces.remove(&b);
+                }
+                halo(&mut changed, p);
+                halo(&mut membership, p);
+            }
+        }
+        if first || whole {
+            let mut bits = vec![0u64; view.material.len().div_ceil(64)];
+            for (i, m) in view.material.iter().enumerate() {
+                bits[i / 64] |= u64::from(m.is_solid()) << (i % 64);
+            }
+            if !first {
+                for (word, (&old, &new)) in source.solid.iter().zip(&bits).enumerate() {
+                    let mut diff = old ^ new;
+                    while diff != 0 {
+                        let i = word * 64 + diff.trailing_zeros() as usize;
+                        let plane = i / cfg.width as usize;
+                        halo(
+                            &mut changed,
+                            [
+                                (i % cfg.width as usize) as i32,
+                                (plane / cfg.depth as usize) as i32,
+                                (plane % cfg.depth as usize) as i32,
+                            ],
+                        );
+                        diff &= diff - 1;
+                    }
+                }
+            }
+            Arc::make_mut(source).solid = Arc::new(bits);
+        } else {
+            for &t in material {
+                let p = [
+                    (t % cfg.width) as i32,
+                    ((t / cfg.width) % cfg.height) as i32,
+                    (t / cfg.width / cfg.height) as i32,
+                ];
+                let i = cfg.index(p[0] as i64, p[1] as u32, p[2] as u32);
+                let mask = 1u64 << (i % 64);
+                if (source.solid[i / 64] & mask != 0) != view.material[i].is_solid() {
+                    Arc::make_mut(&mut Arc::make_mut(source).solid)[i / 64] ^= mask;
+                    halo(&mut changed, p);
+                }
+            }
+        }
+        if !changed.is_empty() {
+            self.revision += 1;
+            let s = Arc::make_mut(source);
+            for b in changed {
+                let lo = b.map(|v| v * SIDE);
+                let mut near = false;
+                region(
+                    cfg,
+                    lo.map(|v| v - HALO),
+                    lo.map(|v| v + SIDE - 1 + HALO),
+                    |n| {
+                        if !near {
+                            near = s.faces.get(&n).is_some_and(|bucket| {
+                                bucket
+                                    .values()
+                                    .any(|(_, r)| reach(cfg, b, rock(r.draw.face)) <= 3)
+                            });
+                        }
+                    },
+                );
+                if !near {
+                    s.membership.remove(&b);
+                } else if membership.contains(&b) {
+                    s.membership.insert(b, self.revision);
+                }
+                s.set_brick(b, near.then_some(self.revision));
+            }
+        }
+    }
+}
+/// One coarse cube. Bits 0..7 are a quarter cube's eighths, with eight
+/// consecutive quarters in a half cube. Palette votes use the same two-stage
+/// weighted majority (and low-colour tie break) as Grid::downsample.
+#[derive(Default)]
+struct Samples {
+    tone: [u64; 8],
+    ball: bool,
+}
+impl Samples {
+    fn add(&mut self, p: Cell, level: usize, tone: usize) {
+        let octant = |shift| (p[0] >> shift & 1i32) | ((p[1] >> shift & 1i32) << 1) | ((p[2] >> shift & 1i32) << 2);
+        let bit: i32 = octant(0) + 8 * octant(1);
+        self.tone[tone] |= 1 << bit;
+        // For quarter cubes every eighth centre passes the inscribed sphere.
+        // In a half cube it passes iff at most one coordinate is in the outer pair.
+        self.ball |= level < 2 || p.iter().filter(|&&v| matches!(v & 3, 0 | 3)).count() <= 1;
+    }
+    fn colour(&self, level: usize) -> u32 {
+        let winner = |votes: &[u32;8]| (0..8).rev().max_by_key(|&i| votes[i]).unwrap();
+        if level < 2 {
+            return winner(&self.tone.map(u64::count_ones)) as u32;
+        }
+        let mut votes = [0;8];
+        for child in 0..8 {
+            let weights = self.tone.map(|bits| ((bits >> (child * 8)) as u8).count_ones());
+            votes[winner(&weights)] += weights.iter().sum::<u32>();
+        }
+        winner(&votes) as u32
+    }
+}
+
+struct Stamp {
+    world: Arc<()>,
+    revision: u64,
+    face: Face,
+    spot: super::UV,
+    // The face is common to every sample, so store it once.
+    layers: [Vec<(Cell, super::Tone, u8)>; 2],
+}
+
+/// Direct-mapped, bounded sharing of face growth across intersecting halos and
+/// LODs. The locks belong to the bakers. A miss never holds a lock during growth.
+pub(super) struct StampCache(Vec<std::sync::Mutex<Option<Arc<Stamp>>>>);
+impl Default for StampCache {
+    fn default() -> Self {
+        Self((0..4096).map(|_| Default::default()).collect())
+    }
+}
+impl StampCache {
+    fn apply(&self, world: &Arc<()>, revision: u64, face: Face, stems: &mut super::Layer,
+             quarters: &mut super::Layer, make: impl FnOnce(&mut super::Layer, &mut super::Layer) -> super::UV) -> super::UV {
+        use std::hash::BuildHasher;
+        let hash = rustc_hash::FxBuildHasher.hash_one(face);
+        let slot = &self.0[hash as usize % self.0.len()];
+        let hit = slot.lock().unwrap().as_ref().filter(|s|
+            s.revision == revision && s.face == face && Arc::ptr_eq(&s.world, world)).cloned();
+        let stamp = hit.unwrap_or_else(|| {
+            let mut a = super::Layer::default();
+            let mut b = super::Layer::default();
+            let spot = make(&mut a, &mut b);
+            let stamp = Arc::new(Stamp { world: world.clone(), revision, face, spot,
+                layers: [a,b].map(|layer| layer.into_iter().map(|(p,c)| (p,c.tone,c.priority)).collect()) });
+            *slot.lock().unwrap() = Some(stamp.clone());
+            stamp
+        });
+        for (dst, src) in [stems, quarters].into_iter().zip(&stamp.layers) {
+            for &(p, tone, priority) in src {
+                super::ink(dst, p, super::Paint { face, tone, priority });
+            }
+        }
+        stamp.spot
+    }
+}
+
+/// Consecutive packed quads belonging to the same source face.
+pub(super) struct OwnerRun {
+    pub end: u32,
+    pub face: Face,
+    pub owner: u64,
+}
+
+impl Source {
+    pub(super) fn survives(&self, run: &OwnerRun) -> bool {
+        let record = |face: Face| self.faces.get(&brick(rock(face))).and_then(|bucket| bucket.get(&face));
+        if !record(run.face).is_some_and(|(_, i)| i.draw.owner == run.owner) { return false; }
+        let Some((x, y, z)) = crate::voxel::vine::front_cell(run.face, &self.config) else { return false; };
+        cubarium_voxel_flora::FaceDir::ALL.into_iter().filter_map(|dir| {
+            let (dx, dy, dz) = dir.offset();
+            let [x,y,z] = super::canonical([x as i32-dx as i32, y as i32-dy as i32, z as i32-dz as i32], 1, &self.config);
+            let face = Face::new(x as u32, y.try_into().ok()?, z.try_into().ok()?, dir);
+            let (slot, i) = record(face)?;
+            Some((crate::voxel::vine::CellKind::of(dir), *slot, i.draw.owner))
+        }).min().is_some_and(|(_, _, owner)| owner == run.owner)
+    }
+
+    pub(super) fn set_brick(&mut self, b: Cell, revision: Option<u64>) {
+        let cluster = b.map(|v| v / CLUSTER_BRICKS);
+        if let Some(revision) = revision {
+            if self.bricks.insert(b, revision).is_none() {
+                self.clusters.entry(cluster).or_default().insert(b);
+            }
+        } else if self.bricks.remove(&b).is_some() {
+            let group = self.clusters.get_mut(&cluster).unwrap();
+            group.remove(&b);
+            if group.is_empty() {
+                self.clusters.remove(&cluster);
+            }
+        }
+    }
+
+    /// Packed exposed quads of one physical brick at one level. A quad keeps its pick
+    /// cell even when a strand or the billow spills outside the face's own front cell.
+    pub fn bake(&self, b: Cell, level: usize) -> Vec<[u32; 2]> {
+        self.bake_with_owners(b, level, None).0
+    }
+
+    pub(super) fn bake_with_owners(&self, b: Cell, level: usize, cache: Option<&StampCache>) -> (Vec<[u32; 2]>, Vec<OwnerRun>) {
+        let cfg = &self.config;
+        let lo = b.map(|v| v * SIDE);
+        let mut rows = Vec::new();
+        region(
+            cfg,
+            lo.map(|v| v - HALO),
+            lo.map(|v| v + SIDE - 1 + HALO),
+            |n| {
+                if let Some(bucket) = self.faces.get(&n) {
+                    rows.extend(
+                        bucket
+                            .values()
+                            .filter(|(_, r)| reach(cfg, b, rock(r.draw.face)) <= HALO)
+                            .copied(),
+                    );
+                }
+            },
+        );
+        if !rows.iter().any(|(_, r)| might_paint(cfg, b, r.draw.face, 0)) {
+            return (Vec::new(), Vec::new());
+        }
+        let mut winners = FxHashMap::default();
+        let front = |f| {
+            crate::voxel::vine::front_cell(f, cfg).map(|(x, y, z)| [x as i32, y as i32, z as i32])
+        };
+        for &(i, r) in &rows {
+            if let Some(p) = front(r.draw.face) {
+                let priority = (
+                    crate::voxel::vine::CellKind::of(r.draw.face.dir),
+                    i,
+                    r.draw.owner,
+                );
+                let best = winners.entry(p).or_insert(priority);
+                *best = (*best).min(priority);
+            }
+        }
+        let wall = Wall::new(
+            cfg,
+            rows.into_iter()
+                .map(|(_, r)| r)
+                .filter(|r| front(r.draw.face).is_some_and(|p| winners[&p].2 == r.draw.owner)),
+        );
+        let solid = |[x, y, z]: Cell| {
+            let i = cfg.index(x as i64, y as u32, z as u32);
+            self.solid[i / 64] & (1 << (i % 64)) != 0
+        };
+        let look = Look::default();
+        let cubes = wall.paint(&solid, |f| might_paint(cfg, b, f, 2),
+            |q| reach(cfg, b, q.map(|v| v.div_euclid(4))) <= 2,
+            |input, stems, quarters| {
+                let f = input.draw.face;
+                let p = rock(f);
+                let grow = |a: &mut super::Layer, b: &mut super::Layer| wall.grow(input, &look, &solid, a, b);
+                // At most three more cells are needed for a neighbour, its front
+                // arbitration, and stair links. Never share a truncated halo seed.
+                if let Some(cache) = cache && reach(cfg, b, p) <= HALO - 3
+                    && let Some(&revision) = self.bricks.get(&brick(p)) {
+                    cache.apply(&self.world_id, revision, f, stems, quarters, grow)
+                } else {
+                    grow(stems, quarters)
+                }
+            });
+        let mut blocks = FxHashMap::default();
+        for (p, paint) in cubes {
+            let air = p.map(|v| v.div_euclid(8));
+            if brick(air) != b { continue; }
+            let Some(pick) = front(paint.face) else { continue };
+            let local: Cell = std::array::from_fn(|a| p[a] - lo[a] * 8);
+            let q = local.map(|v| v >> level);
+            // The ordered specimen layer gives the first finest coordinate the pick.
+            let owner = (local, pick, paint.face);
+            let (samples, current) = blocks.entry(q).or_insert_with(|| (Samples::default(), owner));
+            samples.add(local, level, paint.tone as usize);
+            *current = (*current).min(owner);
+        }
+        blocks.retain(|_, (samples, _)| samples.ball);
+        let mut order: Vec<_> = blocks.keys().copied().collect();
+        order.sort_unstable_by_key(|&[x,y,z]| x | (y << 6) | (z << 12));
+        let mut faces = Vec::new();
+        let mut runs: Vec<OwnerRun> = Vec::new();
+        for q in order {
+            let (samples, (_, pick, face)) = &blocks[&q];
+            let face = *face;
+            let colour = samples.colour(level);
+            let p = q.map(|v| v << level);
+            let air: Cell = std::array::from_fn(|a| lo[a] + p[a] / 8);
+            let first = faces.len();
+            let delta = |a: usize, period: i32| {
+                let mut d = pick[a] - air[a];
+                if period > 0 {
+                    d = (d + period / 2).rem_euclid(period) - period / 2;
+                }
+                debug_assert!((-4..4).contains(&d));
+                (d as u32) & 7
+            };
+            let owner = delta(0, cfg.width as i32)
+                | delta(1, 0) << 3
+                | delta(
+                    2,
+                    if cfg.topology.wraps_z() {
+                        cfg.depth as i32
+                    } else {
+                        0
+                    },
+                ) << 6;
+            for (k, (axis, sign)) in [(2, -1), (1, 1), (2, 1), (0, -1), (0, 1), (1, -1)]
+                .into_iter()
+                .enumerate()
+            {
+                let mut other = q;
+                other[axis] += sign;
+                if blocks.contains_key(&other) {
+                    continue;
+                }
+                let xyz = p[0] as u32 | (p[1] as u32) << 6 | (p[2] as u32) << 12;
+                faces.push([
+                    xyz | (k as u32) << 18
+                        | (level as u32) << 21
+                        | colour << 23,
+                    owner,
+                ]);
+            }
+            if faces.len() != first {
+                let end = faces.len() as u32;
+                if let Some(last) = runs.last_mut().filter(|last| last.face == face) {
+                    last.end = end;
+                } else {
+                    runs.push(OwnerRun { end, face, owner: wall.faces[&face].draw.owner });
+                }
+            }
+        }
+        (faces, runs)
+    }
+}
+
+#[cfg(test)]
+pub(super) fn empty_source(config: Config) -> Source {
+    Source {
+        config,
+        world_id: Arc::new(()),
+        bricks: Default::default(),
+        clusters: Default::default(),
+        membership: Default::default(),
+        faces: Default::default(),
+        solid: Default::default(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cubarium_voxel_flora::{FaceDir, FaceDraw, SpurPhase};
+
+    #[test]
+    fn bounded_brick_bakes_match_the_unclipped_specimen_at_all_levels() {
+        use super::super::{Tone, levels};
+        let mut s = empty_source(Config { width: 24, height: 16, depth: 24,
+            topology: cubarium_voxel::Topology::Torus, ..Default::default() });
+        let mut bits = vec![0u64; (24 * 16 * 24) / 64];
+        let mut inputs = Vec::new();
+        for x in [0, 1, 6, 7, 8, 9, 22, 23] {
+            for y in 6..10 {
+                let z = if x < 8 { 7 } else { 8 };
+                let dir = if y == 6 { FaceDir::Down } else { FaceDir::PosZ };
+                let face = Face::new(x, y, z, dir);
+                let input = Input {
+                    draw: FaceDraw { face, owner: 7, leafiness: if x == 7 { 0.2 } else { 0.5 },
+                        rooted: true, dormant: false, spur: if y % 2 == 0 { SpurPhase::Fruit } else { SpurPhase::Flower } },
+                    parent: None, distance: 0, lip_root: false,
+                };
+                Arc::make_mut(s.faces.entry(brick(rock(face))).or_default()).insert(face, (inputs.len(), input));
+                s.set_brick(brick(rock(face)), Some(1));
+                inputs.push(input);
+                let i = s.config.index(x.into(), y, z);
+                bits[i / 64] |= 1 << (i % 64);
+            }
+        }
+        s.solid = Arc::new(bits);
+        let cubes = Wall::new(&s.config, inputs).cubes(&Look::default(), |[x,y,z]| {
+            let i = s.config.index(i64::from(x), y as u32, z as u32);
+            s.solid[i / 64] & (1 << (i % 64)) != 0
+        });
+        let mut bricks: BTreeMap<Cell, Vec<(Cell, Tone)>> = BTreeMap::new();
+        for (p, (_, tone)) in cubes {
+            let b = brick(p.map(|v| v / 8));
+            bricks.entry(b).or_default().push((std::array::from_fn(|a| p[a] - b[a]*64), tone));
+        }
+        let cache = StampCache::default();
+        for (b, cells) in bricks {
+            for (level, g) in levels(cells).iter().enumerate() {
+                let mut expected = Vec::new();
+                for (i, &on) in g.drawn.iter().enumerate() {
+                    if !on { continue; }
+                    let q = g.grid.voxel(i);
+                    let p = q.map(|v| (v << level) as u32);
+                    for (k,(a,d)) in [(2,-1),(1,1),(2,1),(0,-1),(0,1),(1,-1)].into_iter().enumerate() {
+                        let mut n = q;
+                        n[a] += d;
+                        if !g.grid.index(n).is_some_and(|j| g.drawn[j]) {
+                            expected.push(p[0] | p[1]<<6 | p[2]<<12 | (k as u32)<<18 |
+                                (level as u32)<<21 | u32::from(g.grid.colour[i])<<23);
+                        }
+                    }
+                }
+                let actual: Vec<_> = s.bake(b, level).into_iter().map(|p| p[0]).collect();
+                assert_eq!(actual, expected, "brick {b:?}, level {level}");
+                let (cached, _) = s.bake_with_owners(b, level, Some(&cache));
+                assert_eq!(cached, s.bake(b, level), "shared seeds changed geometry or picks");
+            }
+        }
+    }
+
+    #[test]
+    fn two_owners_facing_one_air_cell_draw_only_the_plain_winner() {
+        let make = |face, owner| Input {
+            draw: FaceDraw {
+                face,
+                owner,
+                leafiness: 0.5,
+                rooted: true,
+                dormant: false,
+                spur: SpurPhase::Bare,
+            },
+            parent: None,
+            distance: 0,
+            lip_root: false,
+        };
+        let flush = make(Face::new(8, 6, 5, FaceDir::NegZ), 19);
+        let side = make(Face::new(7, 6, 4, FaceDir::PosX), 7);
+        let mut s = empty_source(Config {
+            width: 32,
+            height: 16,
+            depth: 32,
+            ..Default::default()
+        });
+        let mut bits = vec![0u64; (32 * 16 * 32) / 64];
+        for r in [side, flush] {
+            let f = r.draw.face;
+            let i = s.config.index(f.x.into(), f.y, f.z);
+            bits[i / 64] |= 1 << (i % 64);
+        }
+        s.solid = Arc::new(bits);
+        let put = |s: &mut Source, order, r: Input| {
+            let f = r.draw.face;
+            Arc::make_mut(s.faces.entry(brick(rock(f))).or_default()).insert(f, (order, r));
+        };
+        put(&mut s, 1, flush);
+        let b = [1, 0, 0];
+        let expected = s.bake(b, 0);
+        assert!(!expected.is_empty());
+        put(&mut s, 0, side);
+        assert_eq!(s.bake(b, 0), expected);
+        let (_, runs) = s.bake_with_owners(b, 0, None);
+        assert!(runs.iter().all(|r| s.survives(r)));
+        // Remove one vine while another still owns the shared pick cell. A stale
+        // brick must clip the removed contributor even though the cell is marked.
+        Arc::make_mut(s.faces.get_mut(&brick(rock(flush.draw.face))).unwrap()).remove(&flush.draw.face);
+        assert!(runs.iter().all(|r| !s.survives(r)));
+        let mixed = [
+            OwnerRun { face: side.draw.face, owner: side.draw.owner, end: 3 },
+            OwnerRun { face: flush.draw.face, owner: flush.draw.owner, end: 7 },
+            OwnerRun { face: side.draw.face, owner: side.draw.owner, end: 11 },
+        ];
+        assert_eq!(super::super::draw::surviving_ranges(&s, &mixed).unwrap().as_ref(), &[0..3, 7..11]);
+    }
+
+    #[test]
+    fn spill_into_another_mark_keeps_the_painting_faces_pick() {
+        // An underside above a bare side runner. Both have their own plain
+        // mark. A strand hanging below the underside can enter the side mark.
+        let make = |face, owner, dormant| Input {
+            draw: FaceDraw { face, owner, dormant, rooted: true, leafiness: 1.,
+                spur: SpurPhase::Bare },
+            parent: None, distance: 0, lip_root: false,
+        };
+        let canopy = make(Face::new(7, 8, 7, FaceDir::Down), 7, false);
+        let runner = make(Face::new(8, 6, 7, FaceDir::NegX), 9, true);
+        let mut source = empty_source(Config { width: 16, height: 16, depth: 16,
+            ..Default::default() });
+        let mut bits = vec![0; 16 * 16 * 16 / 64];
+        for (slot, input) in [canopy, runner].into_iter().enumerate() {
+            let f = input.draw.face;
+            let i = source.config.index(f.x.into(), f.y, f.z);
+            bits[i / 64] |= 1 << (i % 64);
+            Arc::make_mut(source.faces.entry(brick(rock(f))).or_default()).insert(f, (slot, input));
+        }
+        source.solid = Arc::new(bits);
+        let cubes = Wall::new(&source.config, [canopy, runner]).cubes(&Look::default(),
+            |p| [rock(canopy.draw.face), rock(runner.draw.face)].contains(&p));
+        let mut crossed = 0;
+        for [packed, offset] in source.bake([0; 3], 0) {
+            let p = [0, 6, 12].map(|shift| ((packed >> shift) & 63u32) as i32);
+            let air = p.map(|n| n / 8);
+            if air != [7, 6, 7] || cubes[&p].0 != canopy.draw.face { continue; }
+            crossed += 1;
+            let signed = [0, 3, 6].map(|s| (((offset >> s) & 7u32) as i32 ^ 4) - 4);
+            let pick: Cell = std::array::from_fn(|i| air[i] + signed[i]);
+            assert_eq!(pick, [7, 7, 7], "underside cube {p:?} in the side runner's mark");
+        }
+        assert!(crossed > 0, "the underside must expose a strand inside the other mark");
+    }
+}

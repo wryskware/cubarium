@@ -20,9 +20,14 @@ use std::time::Instant;
 
 use anyhow::{Context, Result};
 use cubarium_gpu::wgpu_backend::TexelProbe;
-use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, CoreLook, CoreTimes, CoreView, Projection, RenderCore, StreamLook, TileBox};
+use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, CoreLook, CoreTimes, CoreView, Projection, RenderCore, TileBox};
 
 use super::super::{SinkTarget, VoxelGpuSink, warm};
+
+/// CAM-COLLIDE: the eye's clearance from the terrain ([`Collide::Clear`]).
+#[path = "free_cam_clear.rs"]
+pub mod clear;
+use clear::{Clearance, EyeTerrain};
 
 /// The free camera's vertical field of view, degrees: the FREE-CAM study's (study choice).
 pub const FOV_Y_DEG: f32 = 35.0;
@@ -30,18 +35,17 @@ pub const FOV_Y_DEG: f32 = 35.0;
 /// (study choice; today's view eases its pan over 0.12 s and its zoom over 0.10 s).
 pub const EASE_S: f32 = 0.10;
 
-/// The app's free-camera look: today's edge rules, and the falling water as RC-STREAM's
-/// soft translucent sheet (C; Wrysk, 2026-10-20: "i guess C is okay. i dont love it though.
-/// might wanna keep the RC-WATER still and put it under a toggle or revisit later"), with
-/// RC-WATER's flat rule (`StreamLook::Flat`, `CoreLook::default()`'s) one toggle away; on
-/// the app's primary and sun ([`CoreLook::app`]: MESH-GLYPHS' mesh at 4x).
+/// The default free-camera picture, including the viewer config's sampling defaults.
 pub fn app_look() -> CoreLook {
-    CoreLook { stream: StreamLook::Sheet, ..CoreLook::app() }
+    let light = crate::voxel::LightConfig::default();
+    let mut look = CoreLook::four_samples();
+    light.apply_antialiasing(&mut look, light.antialiasing, light.taa_render_ratio);
+    look
 }
 
-/// The former app look for hardware-sun comparisons and their software reference.
-pub fn traced_look() -> CoreLook {
-    CoreLook { sun: sun_path(cubarium_voxel::registry::SunShadows::Traced), ..app_look() }
+/// Four samples and the hardware sun for the historical capture fixtures.
+pub fn traced_four_samples() -> CoreLook {
+    CoreLook { sun: sun_path(cubarium_voxel::registry::SunShadows::Traced), ..CoreLook::four_samples() }
 }
 
 pub fn sun_path(choice: cubarium_voxel::registry::SunShadows) -> cubarium_gpu::wgpu_backend::render_core::SunPath {
@@ -65,11 +69,22 @@ pub enum Collide {
     /// camera tilts back down by itself once the terrain allows. Orthographic is left alone
     /// (its eye is 600 voxels back, and nothing in front of it is hidden by it).
     Lift { margin: f32 },
+    /// **CAM-COLLIDE** (Wrysk, 2026-12-02: "its possible to move the camera into mountains or
+    /// mesas; theres no ground collision"): in perspective, the drawn eye stays `clearance`
+    /// voxels clear of the terrain in every direction ([`clear`]: water and levels the slicer
+    /// hides do not count), however the camera got there. Where the asked camera would put it
+    /// nearer, the drawn camera rises straight up, keeping its turn, tilt and distance, just
+    /// far enough; pushed sideways into a wall it climbs the wall and goes over the top rather
+    /// than jumping, and it comes back down by itself, on the same ease, once the terrain
+    /// allows. The asked camera is kept (a pan still holds the ground under the cursor, an
+    /// orbit its pivot, while the rise stays the same). Orthographic is left alone.
+    Clear { clearance: f32 },
 }
 
-/// The free camera's default [`Collide`] (study choice): lift, one voxel (0.125 m) clear.
-/// Visible effect: low over a rise, the view tilts steeper instead of passing into it.
-pub const COLLIDE: Collide = Collide::Lift { margin: 1.0 };
+/// The free camera's default [`Collide`]: CAM-COLLIDE's clearance, [`clear::EYE_CLEARANCE`]
+/// (the wheel's closest zoom, 0.5 m) for every gesture alike. Before: APP-FRAME's lift (the
+/// view tilted steeper to keep the eye a voxel over the columns under it).
+pub const COLLIDE: Collide = Collide::Clear { clearance: clear::EYE_CLEARANCE };
 
 /// The tilt at or above `cam`'s that keeps its eye clear under `collide`, to about a
 /// hundredth of a degree (`ground(x, z)`: the top of column `(x, z)`'s terrain, voxels).
@@ -253,6 +268,16 @@ pub struct FreeRig {
     pivot: Option<Pivot>,
     /// CAM: what a pan drag holds under the cursor ([`Self::pan_grab`]).
     pan: Option<PanHold>,
+    /// CAM-COLLIDE ([`Collide::Clear`]): what the clearance added to the drawn camera's focus
+    /// (and eye), voxels: `current` is the camera eased toward `target` as ever, moved by this.
+    offset: [f32; 3],
+    /// CAM-COLLIDE: the height the eye was held up to on the last frame, while it was held:
+    /// kept while the asked eye stays within a voxel more than the clearance of what held it, so
+    /// a camera sliding along a jagged cliff does not bob over and back at every corner.
+    held: Option<f32>,
+    /// CAM-COLLIDE: the drawn camera this rig last left; a `current` changed since (placed by a
+    /// tool or the wheel) carries no offset.
+    drawn: Option<CoreCamera>,
 }
 
 /// CAM: a pan drag's hold. `at`: the world point pressed on, kept under the cursor (on the
@@ -275,7 +300,19 @@ struct Pivot {
 
 impl FreeRig {
     pub fn new(camera: CoreCamera) -> Self {
-        Self { target: camera, current: camera, ease_s: EASE_S, lock: None, two_sided: false, side_zoom: None, pivot: None, pan: None }
+        Self {
+            target: camera,
+            current: camera,
+            ease_s: EASE_S,
+            lock: None,
+            two_sided: false,
+            side_zoom: None,
+            pivot: None,
+            pan: None,
+            offset: [0.0; 3],
+            held: None,
+            drawn: None,
+        }
     }
 
     /// A ring's locked view turns between its two long sides only (`true`), a torus's
@@ -320,7 +357,10 @@ impl FreeRig {
         let wraps = wraps.into();
         self.pivot = pivot
             .filter(|p| self.lock.is_none() && p.iter().all(|v| v.is_finite()))
-            .map(|p| Pivot { at: wraps.nearest(self.target.focus, p), held: true });
+            .map(|p| wraps.nearest(self.target.focus, p))
+            // CAM-COLLIDE: the eased camera turns about the point that, moved by the clearance's
+            // offset, is the one pressed on, so the pressed point holds its pixel in the picture.
+            .map(|p| Pivot { at: std::array::from_fn(|i| p[i] - self.clearance_offset()[i]), held: true });
     }
 
     /// ORBIT-PIVOT: the drag is let go. The drawn camera keeps easing about the pivot until it
@@ -329,6 +369,12 @@ impl FreeRig {
         if let Some(p) = &mut self.pivot {
             p.held = false;
         }
+    }
+
+    /// CAM-COLLIDE: what the clearance adds to the camera eased toward the asked one, voxels
+    /// (zero once something else placed the drawn camera).
+    pub fn clearance_offset(&self) -> [f32; 3] {
+        if self.drawn == Some(self.current) { self.offset } else { [0.0; 3] }
     }
 
     /// The point the drag holds (`None`: none held, the drag turns about the focus).
@@ -420,7 +466,17 @@ impl FreeRig {
     /// A wheel gesture takes over the displayed view, including an unfinished pan
     /// or orbit. Start both ends of the zoom ease on the same ground point. If
     /// several wheel events reach the same picture, accumulate them on the goal.
-    pub(super) fn zoom_to_ground(&mut self, mut shown: CoreCamera, depth: f32, factor: f32, wraps: Wraps) {
+    #[cfg(test)]
+    pub(super) fn zoom_to_ground(&mut self, shown: CoreCamera, depth: f32, factor: f32, wraps: Wraps) {
+        use cubarium_gpu::wgpu_backend::render_core::camera::ZOOM_MIN;
+        self.zoom_to_ground_near(shown, depth, factor, wraps, ZOOM_MIN);
+    }
+
+    /// [`Self::zoom_to_ground`], zooming in no nearer than `nearest` voxels from the ground
+    /// point (CAM-COLLIDE: where the clearance stops the eye on the way in, or
+    /// [`ZOOM_MIN`](cubarium_gpu::wgpu_backend::render_core::camera::ZOOM_MIN) from what the
+    /// middle shows). Already nearer (the eye in foliage), zooming in leaves it where it is.
+    pub(super) fn zoom_to_ground_near(&mut self, mut shown: CoreCamera, depth: f32, factor: f32, wraps: Wraps, nearest: f32) {
         shown.focus = wraps.nearest(self.current.focus, shown.focus);
         shown.refocus(depth);
         let on_ground = |c: CoreCamera| {
@@ -429,11 +485,20 @@ impl FreeRig {
                 && (c.yaw_deg - shown.yaw_deg).abs() < 1e-3
                 && (c.pitch_deg - shown.pitch_deg).abs() < 1e-3
         };
-        if !on_ground(self.target) || !on_ground(self.current) {
+        // CAM-COLLIDE: a camera the clearance holds up is taken as shown: the picture stays.
+        if self.clearance_offset() != [0.0; 3] || !on_ground(self.target) || !on_ground(self.current) {
             self.current = shown;
             self.target = CoreCamera { slice: self.target.slice, ..shown };
+            self.offset = [0.0; 3];
+            self.held = None;
+            self.drawn = Some(shown);
         }
-        self.zoom_by(factor);
+        if factor < 1.0 {
+            let floor = nearest.min(self.target.zoom);
+            self.target.zoom = (self.target.zoom * factor).max(floor);
+        } else {
+            self.zoom_by(factor);
+        }
     }
 
     /// A drag of `(dx, dy)` pixels on a `size` picture: the ground at the focus follows the
@@ -473,7 +538,15 @@ impl FreeRig {
         let last = std::mem::replace(&mut hold.last, q);
         match hold.at {
             Some(p) => {
-                self.target.hold_under(p, q, size);
+                // CAM-COLLIDE: held under the cursor in the picture drawn, which the clearance
+                // may hold up off the asked camera.
+                let off = self.clearance_offset();
+                let mut drawn = self.target;
+                drawn.focus = std::array::from_fn(|i| drawn.focus[i] + off[i]);
+                if drawn.hold_under(p, q, size) {
+                    self.target.focus[0] = drawn.focus[0] - off[0];
+                    self.target.focus[2] = drawn.focus[2] - off[2];
+                }
             }
             None => self.target.pan_pixels(q[0] - last[0], q[1] - last[1], size),
         }
@@ -541,8 +614,17 @@ impl FreeRig {
     /// [`Self::advance`] over terrain whose column `(x, z)` tops out at `ground(x, z)`
     /// voxels: the drawn camera eases toward the asked one lifted clear under `collide`, and
     /// is itself kept clear on the way. The asked camera keeps its own tilt.
+    /// Under [`Collide::Clear`] every cell under a column's top is terrain ([`clear::Columns`]).
     pub fn advance_over(&mut self, dt: f32, wraps: impl Into<Wraps>, collide: Collide, ground: impl Fn(i32, i32) -> Option<f32>) -> bool {
-        self.advance_over_with_limit(dt, wraps.into(), collide, ground, None)
+        let terrain = clear::Columns(&ground);
+        self.advance_over_with_limit(dt, wraps.into(), collide, &ground, Some(&terrain), None)
+    }
+
+    /// [`Self::advance_over`] over `terrain`'s cells ([`Collide::Clear`]; `ground` is the
+    /// column tops for [`Collide::Lift`]).
+    pub fn advance_in(&mut self, dt: f32, wraps: impl Into<Wraps>, collide: Collide, ground: impl Fn(i32, i32) -> Option<f32>,
+        terrain: Option<&dyn EyeTerrain>) -> bool {
+        self.advance_over_with_limit(dt, wraps.into(), collide, &ground, terrain, None)
     }
 
     /// App framing with the configured torus zoom ceiling, and a locked view held to the
@@ -550,13 +632,26 @@ impl FreeRig {
     /// limited goal; a pitch input never clamps the drawn zoom at once.
     pub fn advance_over_torus(&mut self, dt: f32, wraps: Wraps, collide: Collide,
         ground: impl Fn(i32, i32) -> Option<f32>, size: (u32, u32), p: &cubarium_gpu::voxel::VoxelParams) -> bool {
-        self.advance_over_with_limit(dt, wraps, collide, ground, Some((size, p)))
+        let terrain = clear::Columns(&ground);
+        self.advance_over_with_limit(dt, wraps, collide, &ground, Some(&terrain), Some((size, p)))
+    }
+
+    /// [`Self::advance_over_torus`] over `terrain`'s cells: the app's frame.
+    pub fn advance_framed(&mut self, dt: f32, wraps: Wraps, collide: Collide, ground: impl Fn(i32, i32) -> Option<f32>,
+        terrain: Option<&dyn EyeTerrain>, size: (u32, u32), p: &cubarium_gpu::voxel::VoxelParams) -> bool {
+        self.advance_over_with_limit(dt, wraps, collide, &ground, terrain, Some((size, p)))
     }
 
     fn advance_over_with_limit(&mut self, dt: f32, wraps: Wraps, collide: Collide,
-        ground: impl Fn(i32, i32) -> Option<f32>, limit: Option<((u32, u32), &cubarium_gpu::voxel::VoxelParams)>) -> bool {
+        ground: &dyn Fn(i32, i32) -> Option<f32>, terrain: Option<&dyn EyeTerrain>,
+        limit: Option<((u32, u32), &cubarium_gpu::voxel::VoxelParams)>) -> bool {
         let before = self.current;
         let k = if self.ease_s <= 0.0 { 1.0 } else { 1.0 - (-dt.max(0.0) / self.ease_s).exp() };
+        // CAM-COLLIDE: ease the camera the clearance has not moved, exactly as before; the
+        // clearance is put back on after.
+        let offset = self.clearance_offset();
+        self.held = self.held.filter(|_| self.drawn == Some(self.current));
+        self.current.focus = std::array::from_fn(|i| self.current.focus[i] - offset[i]);
         let mut goal = self.target;
         goal.pitch_deg = lifted_pitch(&goal, collide, &ground);
         if let Some((size, p)) = limit {
@@ -628,6 +723,8 @@ impl FreeRig {
         }
         let c = &mut self.current;
         c.pitch_deg = lifted_pitch(c, collide, &ground);
+        self.offset = self.clear_offset(before, offset, k, collide, terrain);
+        self.current.focus = std::array::from_fn(|i| self.current.focus[i] + self.offset[i]);
         let moved = self.current != before;
         // The drawn focus stays on the first lap and the asked one moves with it, so the
         // ease never runs the long way round (in z too on a torus).
@@ -649,7 +746,46 @@ impl FreeRig {
                 p[2] -= shift;
             }
         }
+        self.drawn = Some(self.current);
         moved
+    }
+
+    /// CAM-COLLIDE: what the clearance adds to the eased camera `self.current` this frame, the
+    /// drawn camera having been `before` with `offset` added. The offset eases toward the
+    /// straight rise the eased eye needs ([`Clearance::rise`]; the height held last frame kept
+    /// while the eye stays within a voxel more than the clearance of what held it), and the
+    /// drawn eye goes there from where it was by [`Clearance::sweep`]: never into terrain,
+    /// climbing what it is pushed against. Not [`Collide::Clear`], or orthographic, or locked:
+    /// the offset eases away, no rule.
+    fn clear_offset(&mut self, before: CoreCamera, offset: [f32; 3], k: f32, collide: Collide, terrain: Option<&dyn EyeTerrain>) -> [f32; 3] {
+        let eased = self.current;
+        let perspective = matches!(eased.projection, Projection::Perspective { .. });
+        let half = match collide {
+            Collide::Clear { clearance } if perspective && self.lock.is_none() && clearance > 0.0 => clearance,
+            _ => {
+                self.held = None;
+                let o = offset.map(|v| v * (1.0 - k));
+                return if o.iter().all(|v| v.abs() < 1e-3) { [0.0; 3] } else { o };
+            }
+        };
+        let top = cubarium_gpu::wgpu_backend::render_core::camera::visible_top(eased.slice, u32::MAX >> 1);
+        let rule = Clearance::new(terrain, half, top);
+        let base = eased.eye();
+        // Where the eased eye must be lifted to; a voxel's more room across keeps last frame's.
+        let wide = Clearance { across: half + 1.0, ..rule };
+        let need = rule.rise(base);
+        let height = match self.held {
+            Some(h) => need.max(wide.rise(base).min(h)),
+            None => need,
+        };
+        self.held = (height > base[1] + 1e-4).then_some(height);
+        let want = [offset[0] * (1.0 - k), offset[1] + (height - base[1] - offset[1]) * k, offset[2] * (1.0 - k)];
+        let to = std::array::from_fn(|i| base[i] + want[i]);
+        let at = rule.sweep(before.eye(), to);
+        let o: [f32; 3] = std::array::from_fn(|i| at[i] - base[i]);
+        // Under a thousandth of a voxel is none (the box's own touch tolerance): far from the
+        // origin an `f32` eye cannot hold a smaller offset, and would keep a rounding's worth.
+        if o.iter().all(|v| v.abs() < 1e-3) { [0.0; 3] } else { o }
     }
 
     /// Draw in perspective (the FREE-CAM study's, at [`FOV_Y_DEG`]) or orthographic, the
@@ -916,7 +1052,7 @@ pub struct FreeFlight<M> {
     probes: Option<TexelProbe<(u64, ProbeKind)>>,
     /// The hosted perspective view also reads its centre, independently of the cursor.
     pub(super) probe_middle: bool,
-    middle_hits: VecDeque<(u64, bool)>,
+    middle_hits: VecDeque<(u64, Option<SurfaceHit>)>,
     picked: VecDeque<(u64, ProbeAt, Option<SurfaceHit>)>,
     delivered: Option<u64>,
     probe_serial: u64,
@@ -951,6 +1087,10 @@ impl<M> Default for FreeFlight<M> {
 }
 
 impl<M> FreeFlight<M> {
+    pub(super) fn next_tag(&self) -> u64 {
+        self.next
+    }
+
     /// Frames submitted and not yet handed back.
     pub fn in_flight(&self) -> usize {
         self.flight.len()
@@ -987,7 +1127,13 @@ impl<M> FreeFlight<M> {
     /// Whether the surface buffer actually contains geometry at the middle of the
     /// last delivered frame. A ray can meet a lap that the renderer culled.
     pub(super) fn middle_visible(&self) -> bool {
-        self.middle_hits.iter().any(|&(tag, hit)| hit && self.delivered == Some(tag))
+        self.middle_hit().is_some()
+    }
+
+    /// CAM-COLLIDE: what the middle of the last delivered frame shows (`None`: nothing, or
+    /// not read back).
+    pub(super) fn middle_hit(&self) -> Option<SurfaceHit> {
+        self.middle_hits.iter().find(|&&(tag, _)| self.delivered == Some(tag)).and_then(|&(_, hit)| hit)
     }
 
     /// FRAME-HANDOFF: hand the frames submitted from now on over through `handoff`.
@@ -1053,7 +1199,13 @@ pub enum FitNotice {
 /// the picture comes back, smallest first, and climbs to full quality as memory frees.
 /// A new size starts again at step 1, skipping the steps that failed at as many pixels or
 /// fewer within [`FitSchedule::forget_s`]. [`FreeFit::reset`] (the free camera put away)
-/// forgets what failed. Its log lines ([`FreeFit::take_notes`]): the first fault of an
+/// forgets what failed. RESOLVE-FIT: so does a change of sampling ([`FreeFit::set_sampling`]:
+/// the antialiasing choice or the render scale): what was learned under one says nothing of
+/// the memory another needs, so the fit starts afresh at full quality for the new one. Under
+/// single-sample plants the two plant steps change nothing ([`FreeFit::pointless`]): a step
+/// down passes over them in one move and a climb back skips them; they are never remembered
+/// as failing, and one drawn before the plants became single-sample is the full picture
+/// (step 1). Its log lines ([`FreeFit::take_notes`]): the first fault of an
 /// episode, each step change and each recovery.
 #[derive(Clone, Debug, Default)]
 pub struct FreeFit {
@@ -1083,6 +1235,29 @@ pub struct FreeFit {
     faults: u64,
     tries: u64,
     notes: Vec<String>,
+    /// RESOLVE-FIT: the sampling the steps were learned under ([`FreeFit::set_sampling`]).
+    sampling: Option<FitSampling>,
+    /// RESOLVE-FIT: the plants' supersample last handed to [`FreeFit::plan`] (0 never kept:
+    /// it means not known yet).
+    plants: Option<u32>,
+    /// RESOLVE-FIT: the step a frame last drew at, while the fit still stands there.
+    drew_at: Option<usize>,
+}
+
+/// RESOLVE-FIT: the viewer's sampling choice the fit learns under: the antialiasing and,
+/// under "Smooth", the render scale (four samples ignore the scale, so a scale changed
+/// meanwhile is no change of what is drawn).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FitSampling {
+    antialiasing: cubarium_voxel::registry::Antialiasing,
+    ratio: Option<f32>,
+}
+
+impl FitSampling {
+    pub fn new(antialiasing: cubarium_voxel::registry::Antialiasing, render_ratio: f32) -> Self {
+        let smooth = antialiasing == cubarium_voxel::registry::Antialiasing::Smooth;
+        Self { antialiasing, ratio: smooth.then_some(render_ratio) }
+    }
 }
 
 /// What a [`FreeFit`] step draws: size, plant supersample cap and job room (None: configured).
@@ -1112,10 +1287,9 @@ impl FreeFit {
         (step == 1 || step == 2) && plants_full <= 1
     }
 
-    fn known_failing(&self, asked: (u32, u32), step: usize, plants_full: u32, now: Instant) -> bool {
-        if Self::pointless(step, plants_full) {
-            return true;
-        }
+    /// Whether `step` failed at as many pixels or fewer within [`FitSchedule::forget_s`] (a
+    /// pointless step is passed over by the caller, never counted as failing).
+    fn known_failing(&self, asked: (u32, u32), step: usize, now: Instant) -> bool {
         let px = Self::pixels(Self::step_size(asked, step));
         let forget = std::time::Duration::from_secs_f64(self.sched.forget_s.max(0.0));
         self.failed_at[step].is_some_and(|(at_px, at)| px >= at_px && now.saturating_duration_since(at) < forget)
@@ -1164,13 +1338,33 @@ impl FreeFit {
     /// back up is due, `room` is asked whether the device has the bytes it adds free (not
     /// asked while the bytes a pixel are unknown).
     pub fn plan(&mut self, asked: (u32, u32), plants_full: u32, now: Instant, room: impl FnOnce(u64) -> bool) -> Option<FitStep> {
+        // RESOLVE-FIT: 0 is "not known yet" (no core, or one dropped after a fault): the last
+        // supersample known stands.
+        let plants_full = if plants_full == 0 {
+            self.plants.unwrap_or(0)
+        } else {
+            self.plants = Some(plants_full);
+            plants_full
+        };
         if self.asked != Some(asked) {
             self.asked = Some(asked);
             self.step = 0;
             self.strikes = 0;
             self.attempt = None;
+            self.drew_at = None;
         }
-        while self.step < FIT_NOTHING && self.known_failing(asked, self.step, plants_full, now) {
+        // RESOLVE-FIT: a plant step that drew, its plants since single-sample: it draws the
+        // full picture (the plant steps change nothing now), which has so drawn; no step down.
+        if self.attempt.is_none() && Self::pointless(self.step, plants_full) && self.drew_at == Some(self.step) {
+            self.failed_at[..=self.step].fill(None);
+            self.step = 0;
+            self.drew_at = Some(0);
+            self.since = None;
+            self.backoffs = 0;
+        }
+        // A step down passes over the pointless plant steps in the same move as the steps
+        // known to fail.
+        while self.step < FIT_NOTHING && (Self::pointless(self.step, plants_full) || self.known_failing(asked, self.step, now)) {
             self.step += 1;
             self.strikes = 0;
         }
@@ -1229,6 +1423,7 @@ impl FreeFit {
         self.strikes = 0;
         self.remember(self.step, px, now);
         self.step = (self.step + 1).min(FIT_NOTHING);
+        self.drew_at = None;
         self.wait_afresh(now);
     }
 
@@ -1246,6 +1441,7 @@ impl FreeFit {
                 self.backoffs = 0;
             }
         }
+        self.drew_at = Some(self.step);
         self.announce(now);
     }
 
@@ -1311,6 +1507,43 @@ impl FreeFit {
         {
             self.bpp = Some((bytes - base) as f64 / Self::pixels(drawn).max(1) as f64);
         }
+    }
+
+    /// RESOLVE-FIT: the sampling the next frames draw with (the viewer's antialiasing choice
+    /// and render scale, [`FitSampling::new`]). The first one is only noted; a change
+    /// starts the fit afresh ([`Self::start_afresh`]). True when the fit had stepped down,
+    /// tried back up or was in an episode: the owner then lets the frames in flight finish
+    /// and frees the old targets before the new ones are made, as after a fault.
+    pub fn set_sampling(&mut self, sampling: FitSampling) -> bool {
+        match self.sampling.replace(sampling) {
+            Some(was) if was != sampling => {
+                self.plants = None;
+                self.start_afresh("the antialiasing or render scale changed")
+            }
+            _ => false,
+        }
+    }
+
+    /// Start afresh at full quality for a new sampling: what failed, the bytes a pixel, the
+    /// retry schedule's wait, the strikes and the episode are forgotten (a fault from here is
+    /// a new episode's first). True when there was anything to forget; one log line then.
+    fn start_afresh(&mut self, why: &str) -> bool {
+        let stepped = self.step != 0 || self.attempt.is_some() || self.episode.is_some() || self.strikes != 0;
+        if stepped {
+            self.notes.push(format!("cubarium video memory: {why}; the fit starts again at full quality"));
+        }
+        self.step = 0;
+        self.told = 0;
+        self.strikes = 0;
+        self.attempt = None;
+        self.failed_at = Default::default();
+        self.since = None;
+        self.backoffs = 0;
+        self.bpp = None;
+        self.base = None;
+        self.episode = None;
+        self.drew_at = None;
+        stepped
     }
 
     /// Forget what failed (the free camera put away: memory may have been freed since).
@@ -1535,9 +1768,13 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
     /// VRAM-FIT-3: a step that may have made the core's world-sized objects (the core
     /// itself, its meshes or their pool) faulted: the whole core is dropped, so none of it is
     /// kept or drawn with, and the next try makes it again as a world's first frame does.
-    fn free_core_fault<M>(&mut self, flight: &mut FreeFlight<M>, size: (u32, u32), fault: cubarium_gpu::wgpu_backend::memory::GpuFault, at: Instant) -> FreeSubmit {
+    pub(super) fn free_core_fault<M>(&mut self, flight: &mut FreeFlight<M>, size: (u32, u32), fault: cubarium_gpu::wgpu_backend::memory::GpuFault, at: Instant) -> FreeSubmit {
         let out = self.free_fault(flight, size, fault, at);
         self.core = None;
+        // VINE-VRAM: the fine vine's meshes went with the core: forgotten by its presenter at
+        // once (nothing of them is charged or awaited; the frames go on until they are asked
+        // for again, so the core is made again with no input).
+        self.forget_vines();
         out
     }
 
@@ -1826,6 +2063,12 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             }
             return Ok(self.free_fault(flight, size, fault, at));
         }
+        // VINE-VRAM: the fine latticevine's meshes, uploads and copy table in a fault scope of
+        // their own; a fault forgets every vine mesh (plain marks meanwhile, made again from the
+        // next frame) and charges the fit like the fine models'.
+        if let Some(fault) = self.prepare_vines(view, size, look) {
+            return Ok(self.free_fault(flight, size, fault, at));
+        }
         out.cpu.prepare_fine_ms = prepare_at.elapsed().as_secs_f64() * 1e3;
         let record_at = Instant::now();
         let (core, _) = self.core.as_mut().unwrap();
@@ -2028,6 +2271,22 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         self.core.as_ref().map_or(0, |(c, _)| c.plant_supersample().1)
     }
 
+    /// RESOLVE-FIT: the free frames from now on draw with `sampling` ([`FreeFit::set_sampling`]).
+    /// A change while the fit had stepped down starts it afresh at full quality, and first,
+    /// in the order a fault frees them ([`Self::free_fault`]), the core's picture-sized images
+    /// are released and the frames in flight let finish and dropped: the new sampling's
+    /// targets are not made while the old ones are still the GPU's. True when that happened.
+    pub fn free_resample<M>(&mut self, flight: &mut FreeFlight<M>, sampling: FitSampling) -> Result<bool> {
+        if !flight.fit.set_sampling(sampling) {
+            return Ok(false);
+        }
+        if let Some((core, _)) = self.core.as_mut() {
+            core.release_targets();
+        }
+        self.free_drop(flight)?;
+        Ok(true)
+    }
+
     /// FREE-CAM-OOM: the free camera put away: its frames in flight dropped (as
     /// [`Self::free_drop`]), and everything the core sized by the picture freed, so today's
     /// view does not keep it; what its fit learned is forgotten. The next free frame makes
@@ -2121,7 +2380,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                     ProbeKind::Cursor(_, _) => {}
                     ProbeKind::Middle => {
                         if flight.middle_hits.len() == FREE_RING + 1 { flight.middle_hits.pop_front(); }
-                        flight.middle_hits.push_back((tag, hit.is_some()));
+                        flight.middle_hits.push_back((tag, hit));
                     }
                 }
             })?;
@@ -3216,3 +3475,8 @@ mod orbit_tests;
 #[cfg(test)]
 #[path = "free_cam_pan_tests.rs"]
 mod pan_tests;
+
+/// CAM-COLLIDE: the eye's clearance and the rig held to it.
+#[cfg(test)]
+#[path = "free_cam_clear_tests.rs"]
+mod clear_tests;

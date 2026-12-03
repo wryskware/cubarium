@@ -29,7 +29,7 @@ fn the_filtered_default_and_march_differ_at_the_walls_shadow_edge() {
     let edge = |height: f32| (20. - 0.5 * height, 16. - 0.5 * height);
     let (cx, cz) = edge(3.);
     f.view = two_views([cx, G, cz], 4.)[0].1;
-    let map = CoreLook::app();
+    let map = CoreLook::four_samples();
     f.publish(map, 1.);
     f.settle(map, 4);
     let filtered = f.rig.shot(&mut f.core, &f.view, map);
@@ -50,7 +50,7 @@ fn the_filtered_default_and_march_differ_at_the_walls_shadow_edge() {
 fn late_failure(label: &'static str) {
     let mut f = wall_field();
     f.view = two_views([19., G, 12.], 10.)[0].1;
-    let map = CoreLook::app();
+    let map = CoreLook::four_samples();
     set_sun(&mut f.rig, [-0.5, 1., 0.]);
     f.publish(map, 1.);
     f.settle(map, 4);
@@ -107,7 +107,7 @@ fn dirty_page_failure_keeps_wall_shadow() {
 fn switching_away_with_tiles_pending_then_returning_after_a_removal() {
     let mut f = Field::new(false, &[[0; 3]]);
     let map = CoreLook { shadow_index_pages_per_frame: 1, shadow_tiles_per_frame: 1,
-        shadow_tile_texels: 512, ..CoreLook::app() };
+        shadow_tile_texels: 512, ..CoreLook::four_samples() };
     let traced = CoreLook { sun: SunPath::HardwarePlantMarch, ..map };
     set_sun(&mut f.rig, [0., 1., 0.]);
     f.feed.upsert(&[instance(0, f.shape, (10, 6, 10)), instance(1, f.shape, (24, 8, 12))]);

@@ -94,6 +94,65 @@ fn populations_count_each_body_in_the_stage_its_config_puts_it() {
 }
 
 #[test]
+fn groundcover_population_and_vitals_match_stands_at_equal_coverage() {
+    let world = plain(DayClock::default());
+    let fauna = Fauna::new(FaunaConfig::default());
+    let mut config = FloraConfig {
+        groundcover_field: false,
+        groundcover_founder_cover: 0.5,
+        groundcover_cover_min: 0.0,
+        ..FloraConfig::default()
+    };
+    let species = [Species::Springturf, Species::Velvetpad, Species::Stonecushion];
+    for sp in species {
+        let sc = config.species_mut(sp);
+        sc.ground_cover = true;
+        sc.alive_min = 0.125;
+        sc.wood_max = 1.0;
+    }
+    let mut stands = Flora::new(config.clone());
+    config.groundcover_field = true;
+    let mut field = Flora::new(config);
+    for (i, species) in species.into_iter().enumerate() {
+        let x = 3 * i as u32;
+        assert!(stands.apply(&world, FloraCommand::Seed {
+            x: i64::from(x), z: 1, species, wood: 0.5,
+        }));
+        for x in [x + 1, x] {
+            assert!(field.apply(&world, FloraCommand::Seed {
+                x: i64::from(x), z: 1, species, wood: 0.5,
+            }));
+        }
+        let at = Site { x: x + 2, y: 2, z: 1 };
+        let seed = (i + 1) as f64 / 8.0;
+        assert!(stands.deposit_seeds(at, species, seed, 0.0, seed));
+        assert!(field.deposit_seeds(at, species, seed, 0.0, seed));
+    }
+
+    let off = query::populations(&stands, &fauna);
+    let on = query::populations(&field, &fauna);
+    let mut recorder = crate::vitals::Recorder::new(
+        crate::vitals::Options::default(), query::summary(&world, "").wrap_m(), 0, &fauna, 0.0,
+    );
+    let (_, stand_vitals) = recorder.minute(&stands, &fauna, 0.0);
+    let (_, field_vitals) = recorder.minute(&field, &fauna, 0.0);
+    for (i, sp) in species.into_iter().enumerate() {
+        let k = sp.index();
+        let (a, b) = (&off.plants[k], &on.plants[k]);
+        assert_eq!((a.stands, a.cover_faces), (1, None));
+        assert_eq!((b.stands, b.cover_faces), (0, Some(f64::from(a.stands))));
+        assert_eq!((b.organic, b.wood, b.foliage), (a.organic, a.wood, a.foliage));
+        assert_eq!(a.seed_bank, (i + 1) as f64 / 8.0);
+        assert_eq!(b.seed_bank, a.seed_bank);
+
+        let (a, b) = (&stand_vitals[k], &field_vitals[k]);
+        assert_eq!((b.stands, b.cover_faces), (0, a.stands as f64));
+        assert_eq!(b.vigour, vec![a.vigour[0]; 2]);
+        assert_eq!(a.stressed_n, b.stressed_n);
+    }
+}
+
+#[test]
 fn plant_counts_follow_configured_profile_boundaries() {
     let world = plain(DayClock::default());
     let mut config = FloraConfig::default();

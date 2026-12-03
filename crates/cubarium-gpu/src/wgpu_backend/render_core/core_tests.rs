@@ -21,6 +21,7 @@ use crate::wgpu_backend::Gpu;
 
 mod plant_dispatch;
 mod temporal;
+mod vine_detail;
 mod image_aa;
 mod taa_independent;
 mod plant_face_coverage;
@@ -338,6 +339,16 @@ impl Rig {
         let mut core = RenderCore::new(&self.gpu, &self.r).expect("render core");
         core.set_sky(SkyLook { on: false, haze: HazeRule::WorldZ, ..SkyLook::default() });
         core
+    }
+    /// A running world's frame clock at frame `i`: what moves plant sway and water in the
+    /// app (`VoxelRenderer::set_clock`), and so the temporal resolve's life clock. The look
+    /// stays as it was: the clock would otherwise ease the weather's own look in, and a new
+    /// sun starts history cold.
+    fn run_clock(&mut self, i: u32) {
+        let look = self.r.look();
+        let t = i as f32;
+        self.r.set_clock(crate::voxel::FrameClock { time: t, step: t, seconds: f64::from(t) / 20.0 });
+        self.r.force_look_for_test(look);
     }
     fn shot(&self, core: &mut RenderCore, view: &CoreView, look: CoreLook) -> Shot {
         let (rgba, _) = core.render(&self.gpu, &self.r, view, look, PIC).expect("core frame");

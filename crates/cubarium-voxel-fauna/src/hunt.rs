@@ -365,6 +365,41 @@ pub(crate) fn field_cue(fv: &FloraView<'_>, cell: &cubarium_voxel_flora::FieldCe
     if on { 1.0 } else { 0.0 }
 }
 
+/// **The field cells a patrol scan of `scan` metres round `(px, pz)` may reach, in site
+/// order** (GC-FAUNA): the columns of `x` and rows of `z` within the scan and a cell more,
+/// read from the field's column index, each column of `x` in site order and the columns by
+/// ascending `x` — the whole field's site order with only cells beyond the scan left out
+/// (the scan's own distance test drops those anyway), where the walk read the whole field.
+/// The whole field, in site order, for a scan the index cannot bound.
+pub(crate) fn field_in_reach<'f>(fv: &FloraView<'f>, view: &VoxelView<'_>, (px, pz): (f64, f64), scan: f64) -> Vec<&'f cubarium_voxel_flora::FieldCell> {
+    let c = view.config;
+    let v = c.voxel_m;
+    let wrap = c.wrap();
+    let whole = || fv.field.sorted().collect();
+    let reach = (scan / v).ceil() + 1.0;
+    let (cx, cz) = ((px / v).floor(), (pz / v).floor());
+    // Past these the window is the whole ring anyway, or the numbers are not a place.
+    let bound = f64::from(c.width.max(c.depth)) * 4.0;
+    if !(reach.abs() <= bound && cx.abs() <= bound && cz.abs() <= bound) {
+        return whole();
+    }
+    let (reach, cx, cz) = (reach as i64, cx as i64, cz as i64);
+    let Some(zs) = wrap.z_interval(cz - reach, cz + reach) else {
+        return whole();
+    };
+    let mut xs: Vec<u32> = wrap.x_interval(cx - reach, cx + reach).iter().collect();
+    xs.sort_unstable();
+    let mut out = Vec::new();
+    for x in xs {
+        let from = out.len();
+        for run in zs.runs().into_iter().filter(|r| !r.is_empty()) {
+            out.extend(fv.field.column_window(x, run.start, run.end - 1));
+        }
+        out[from..].sort_unstable_by_key(|cell| cell.site);
+    }
+    out
+}
+
 /// **Choose the next patch** for the hunter at `i`: the centre of the best open square
 /// of its prey's food within the scan, or (exploring, or with none) a drawn one. Books the
 /// choice.
@@ -440,6 +475,7 @@ pub(crate) fn choose_patch<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usiz
     };
     let cell_m2 = v * v;
     let mut cues = vec![0.0; n];
+    cubarium_voxel::voxel_seq!(spots, "hunt.ground");
     for g in fv.ground.iter() {
         if g.litter <= 0.0 && g.carrion <= 0.0 && g.film <= 0.0 {
             continue;
@@ -460,6 +496,7 @@ pub(crate) fn choose_patch<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usiz
         add(g.site, &cues, &mut squares);
     }
     cues[n - 1] = 0.0;
+    cubarium_voxel::voxel_seq_next!(spots, "hunt.stands");
     for st in fv.stands.iter() {
         for (k, f) in lineages.iter().enumerate() {
             let diet = lay.config.founder(*f).diet;
@@ -468,18 +505,38 @@ pub(crate) fn choose_patch<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usiz
         add(st.site, &cues, &mut squares);
     }
     let foliage = lineages.iter().any(|f| lay.config.founder(*f).diet.eats(Food::Foliage));
-    for cell in fv.field.cells().iter().filter(|_| foliage) {
+    cubarium_voxel::voxel_seq_next!(spots, "hunt.field");
+    #[cfg(feature = "profile")]
+    let (mut walked, mut in_scan) = (0u64, 0u64);
+    let in_reach = if foliage { field_in_reach(fv, view, (a.pose.x, a.pose.z), scan) } else { Vec::new() };
+    for cell in in_reach {
+        #[cfg(feature = "profile")]
+        {
+            walked += 1;
+        }
         // Out of the scan, `add` drops it: skip the cue's layer read.
         let (x, z) = ((f64::from(cell.site.x) + 0.5) * v, (f64::from(cell.site.z) + 0.5) * v);
         let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (x, z));
         if dx * dx + dz * dz > scan * scan {
             continue;
         }
+        #[cfg(feature = "profile")]
+        {
+            in_scan += 1;
+        }
         for (k, f) in lineages.iter().enumerate() {
             let diet = lay.config.founder(*f).diet;
             cues[k] = diet.foods().map(|food| field_cue(fv, cell, food)).sum();
         }
         add(cell.site, &cues, &mut squares);
+    }
+    cubarium_voxel::voxel_seq_next!(spots, "hunt.pick");
+    #[cfg(feature = "profile")]
+    {
+        use cubarium_voxel::profile::{Count, add};
+        add(Count::HuntScans, 1);
+        add(Count::HuntFieldWalked, walked);
+        add(Count::HuntFieldInScan, in_scan);
     }
     // Each lineage's cue against its own best square, weighted by its preference.
     let mut best = vec![0.0f64; lineages.len()];

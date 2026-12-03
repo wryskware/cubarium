@@ -95,6 +95,12 @@ impl SliceMap {
         self.slices
     }
 
+    /// Whether `other` is this very map (the one table both were cloned from): what a list
+    /// filed by a map's slices checks before it trusts its filing.
+    pub(crate) fn same(&self, other: &SliceMap) -> bool {
+        Arc::ptr_eq(&self.cols, &other.cols)
+    }
+
     /// Whether this map is the one for `slices`, `tile` and `wrap`.
     pub(crate) fn fits(&self, slices: u32, tile: u32, wrap: cubarium_voxel::Wrap) -> bool {
         self.slices == slices.clamp(1, u32::from(u16::MAX))
@@ -250,8 +256,18 @@ impl Active {
     /// Terrain pruning originally swept the clamped sites after finding any
     /// unsupported member. In band mode the sorted range ends at the world
     /// edge; a deposit beyond it can still be in that sweep.
-    pub(crate) fn unsupported(&self, mine: &[u32], n: usize, site: impl Fn(usize) -> Site, supported: impl Fn(Site) -> bool) -> Vec<usize> {
-        let mut gone: Vec<_> = mine.iter().map(|&i| i as usize).filter(|&i| !supported(site(i))).collect();
+    #[cfg(test)]
+    pub(crate) fn unsupported(&self, mine: &[u32], n: usize, site: impl Fn(usize) -> Site + Sync, supported: impl Fn(Site) -> bool + Sync) -> Vec<usize> {
+        self.unsupported_with(mine, n, site, supported, 1)
+    }
+
+    /// [`Active::unsupported`] with `mine` read in contiguous runs over `threads` of the
+    /// compute pool and joined in order (PAR-START): the same list at any thread count.
+    pub(crate) fn unsupported_with(&self, mine: &[u32], n: usize, site: impl Fn(usize) -> Site + Sync, supported: impl Fn(Site) -> bool + Sync, threads: usize) -> Vec<usize> {
+        let mut gone: Vec<usize> = crate::step::for_chunks(mine.len(), threads, &mut Vec::new(), || (), |r, _| {
+            mine[r].iter().map(|&i| i as usize).filter(|&i| !supported(site(i))).collect::<Vec<usize>>()
+        })
+        .concat();
         if !gone.is_empty() && let Some(m) = self.map().filter(|m| m.tile == 0)
             && n > 0 && site(n - 1).x >= m.width && self.col(m.width - 1, 0)
         {
@@ -599,6 +615,19 @@ impl SeedBucket {
         }
     }
 
+    /// PAR-FINISH: the sites [`SeedBucket::take_due`] would hand `act`, or more, appended
+    /// to `out` in no particular order; the bucket untouched.
+    pub(crate) fn peek_due(&self, act: &Active, out: &mut Vec<Site>) {
+        if let Some(s) = &self.slices
+            && act.map().is_some_and(|m| Arc::ptr_eq(&m.cols, &s.map.cols))
+        {
+            out.extend(s.sites.get(&act.index()).into_iter().flatten().copied());
+            out.extend(self.whole.iter().copied().filter(|&site| act.has(site)));
+            return;
+        }
+        out.extend(self.sites().copied().filter(|&site| act.has(site)));
+    }
+
     pub(crate) fn take_due(&mut self, act: &Active) -> Vec<Site> {
         if let Some(s) = &mut self.slices
             && act.map().is_some_and(|m| Arc::ptr_eq(&m.cols, &s.map.cols))
@@ -675,6 +704,20 @@ pub struct SpreadWork {
     pub reach_build_entries: u64,
     /// Crowns moved or recomputed by splice refreshes.
     pub crowns_moved: u64,
+    /// GC-SLICE, the ground-cover field: cells a plant step grew, and the world ticks those
+    /// steps covered summed over the cells (each cell's `dt` in ticks).
+    pub field_cells_stepped: u64,
+    pub field_cell_ticks: u64,
+    /// Field stocks whose root-access weights were computed afresh, and the entries written.
+    pub field_access_rebuilt: u64,
+    pub field_access_entries: u64,
+    /// Bytes the field's index lists moved to make room or close a gap (a cell or seed
+    /// record itself never moves but by one swap).
+    pub field_index_bytes_moved: u64,
+    /// Field cells and seed entries whose slice filing was built from the whole field (a
+    /// new slice map), and whole-field reads a step made for want of a filing.
+    pub field_filed: u64,
+    pub field_scanned: u64,
 }
 
 thread_local! {
@@ -694,6 +737,13 @@ thread_local! {
         reach_builds: 0,
         reach_build_entries: 0,
         crowns_moved: 0,
+        field_cells_stepped: 0,
+        field_cell_ticks: 0,
+        field_access_rebuilt: 0,
+        field_access_entries: 0,
+        field_index_bytes_moved: 0,
+        field_filed: 0,
+        field_scanned: 0,
     }) };
 }
 
@@ -807,13 +857,9 @@ fn partition(n: usize, below: impl Fn(usize) -> bool) -> usize {
 }
 
 /// The slices a config spreads over: `plant_slices`, at least 1 and at most `step_every`.
-///
-/// The ground-cover field ([`FloraConfig::groundcover_field`]) is not spread yet: a layer
-/// running it steps whole.
+/// The ground-cover field ([`FloraConfig::groundcover_field`]) is spread with the rest
+/// (GC-SLICE): its cells step with their own column's slice.
 pub(crate) fn slices_of(config: &FloraConfig) -> u32 {
-    if config.groundcover_field {
-        return 1;
-    }
     config.plant_slices.clamp(1, config.step_every.max(1))
 }
 
@@ -844,6 +890,16 @@ pub(crate) fn carry_since(old: &SliceMap, old_since: &[u32], new: &SliceMap) -> 
         }
     }
     out.into_iter().map(|n| n.unwrap_or(stalest)).collect()
+}
+
+/// **[`carry_since`]'s change owed to the field** (GC-SLICE-FIX): a new slice that gathers
+/// columns from old slices of different counts counts from the largest, and each field column
+/// of a fresher one is excused the difference
+/// ([`crate::groundcover::GroundCover::owe_reslice`]), so the field charges every column
+/// exactly its own time. The stands are still charged the largest (one `dt` a step).
+pub(crate) fn owe_carry(field: &mut crate::groundcover::GroundCover, old: &SliceMap, old_since: &[u32], new: &SliceMap) {
+    let since = carry_since(old, old_since, new);
+    field.owe_reslice(old, old_since, 0, |x, z| since[new.slice_of(x, z) as usize]);
 }
 
 /// The slice due on world tick `world_tick`, if any: slice `k` steps on the ticks with

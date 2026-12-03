@@ -1,6 +1,9 @@
 //! Follow a saved cycle clock in five civil-minute bins with live water cadence.
 //! Usage: night_grass SAVE OUT THREADS [baseline]. Set CUBARIUM_TRACE_CURES for
 //! exact transition reads on stderr. Each end,TICK closes an interval in that stream.
+//! Counts and histograms sum stands and occupied field face-equivalents. Distributions
+//! take one sample per stand or species stock; water uses the same establishment probe
+//! at each support face.
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
@@ -13,15 +16,15 @@ use serde_json::{json, Value};
 
 #[derive(Default)]
 struct Population {
-    green: usize,
-    cured: usize,
+    green: f64,
+    cured: f64,
     tissue: [f64; 3],
     water: Vec<f64>,
     dry_green: Vec<f64>,
     age_cured: Vec<f64>,
-    wilt_green: [usize; 5],
-    film_target: [usize; 9],
-    water_bands: [usize; 3],
+    wilt_green: [f64; 5],
+    film_target: [f64; 9],
+    water_bands: [f64; 3],
 }
 
 // Nearest lower order statistic, including endpoints. Null for an empty population.
@@ -42,37 +45,47 @@ fn sample(sim: &Sim, previous: &mut Option<Counts>, out: &mut impl Write, phase:
     let view = world.view();
     let fv = sim.flora().view();
     let mut pops: [Population; Species::COUNT] = std::array::from_fn(|_| Population::default());
-    for s in fv.stands {
-        let sc = fv.config.species(s.species);
-        let p = &mut pops[s.species.index()];
-        if s.cured {
-            p.cured += 1;
-            p.age_cured.push(s.dry_s);
+    let stands = fv.stands.iter().map(|s| {
+        (s.site, s.species, s.cured, s.dry_s, s.moisture, [s.foliage, s.wood, s.reserve], 1.0)
+    });
+    let field = fv.field.sorted().flat_map(|cell| cell.stocks.iter().map(move |s| {
+        let faces = s.cover * f64::from(cell.faces);
+        (cell.site, s.species, s.cured, s.dry_s, s.moisture, [s.foliage, s.wood, s.reserve], faces)
+    }));
+    for (site, species, cured, dry_s, moisture, tissue, faces) in stands.chain(field) {
+        let sc = fv.config.species(species);
+        let p = &mut pops[species.index()];
+        if cured {
+            p.cured += faces;
+            p.age_cured.push(dry_s);
         } else {
-            p.green += 1;
-            p.dry_green.push(s.dry_s);
-            p.wilt_green[usize::from(view_state::wilt_level(s.moisture))] += 1;
+            p.green += faces;
+            p.dry_green.push(dry_s);
+            p.wilt_green[usize::from(view_state::wilt_level(moisture))] += faces;
         }
-        for (total, stock) in p.tissue.iter_mut().zip([s.foliage, s.wood, s.reserve]) { *total += stock; }
+        for (total, stock) in p.tissue.iter_mut().zip(tissue) { *total += stock; }
         // The root mean is the instantaneous, post-step value. The transition
         // stream separately records the exact pre-withdrawal read used for a cure.
         let sky = if sc.dark_damp > 0.0 {
-            view.sky_visibility(i64::from(s.site.x), s.site.y, s.site.z)
+            view.sky_visibility(i64::from(site.x), site.y, site.z)
         } else { 1.0 };
-        let water = establishment_gates_with_sky(&view, s.site, sc, sky, 0.0, 0.0).mean_water.unwrap_or(0.0);
+        let water = establishment_gates_with_sky(&view, site, sc, sky, 0.0, 0.0).mean_water.unwrap_or(0.0);
         p.water.push(water);
         let band = if water < sc.cure_water { 0 } else if water < sc.cure_resume_water { 1 } else { 2 };
-        p.water_bands[band] += 1;
-        let film = fv.ground_at(s.site).map_or(0.0, |g| g.film);
+        p.water_bands[band] += faces;
+        let film = fv.ground_at(site).map_or(0.0, |g| g.film);
         let level = if film > 0.0 { (8.0 * view_state::film_strength(film, fv.config)).round() as usize } else { 0 };
-        p.film_target[level] += 1;
+        p.film_target[level] += faces;
     }
     let mut now = Counts::default();
     let mut species = Vec::<Value>::new();
     for sp in Species::ALL {
         let i = sp.index();
         let p = &mut pops[i];
-        let died: u64 = fv.ledger.deaths_by_cause.iter().map(|row| row[i]).sum();
+        // One field stock disappearing is one extinction event. Partial area loss
+        // does not count as a death, just as losing foliage does not kill a stand.
+        let died = fv.ledger.deaths_by_cause.iter().map(|row| row[i]).sum::<u64>()
+            + fv.ledger.cover_extinct[i];
         let events = [fv.ledger.cures[i], fv.ledger.cure_wakes[i], died];
         now.events[i] = events;
         let delta = previous.as_ref().map(|last| [0,1,2].map(|k| events[k] - last.events[i][k]));
@@ -110,7 +123,6 @@ fn main() -> Result<()> {
     cubarium_voxel::set_thread_override(threads);
     cubarium_voxel_sim::prepare_compute_pool(threads);
     let p = prepare_loaded(&SimParams { threads, ..Default::default() }, &save).map_err(anyhow::Error::msg)?;
-    ensure!(!p.flora.config().groundcover_field, "this probe counts individual stands");
     let day = p.world.config().day;
     ensure!(day.mode == DayMode::Cycle, "expected cycle clock");
     let mut sim = create::ready_sim(p.world, p.flora, p.fauna, p.exec.sim_config());

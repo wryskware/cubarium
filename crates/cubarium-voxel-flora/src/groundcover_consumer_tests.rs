@@ -93,6 +93,7 @@ fn stock(c: &FloraConfig, species: Species, cover: f64, faces: u32, fill: f64, l
 fn field_of(cells: Vec<FieldCell>) -> GroundCover {
     let mut f = GroundCover::default();
     f.cells = cells;
+    f.reindex();
     f
 }
 
@@ -377,14 +378,14 @@ fn the_defence_rises_per_bite_and_relaxes_by_its_half_life() {
     let mut ledger = crate::FloraLedger::default();
     let read = FieldRead { moisture: 1.0, available: 1.0, saturated: 0.0 };
     let climate = |dt: f64| Climate { daylight: 1.0, upkeep: 1.0, night: 1.0, to_dawn_s: None, draw_key: 0, dt };
-    groundcover::grow(&c, &mut f, &mut ground, &mut ledger, &[1.0, 1.0], &[read, read], climate(50.0));
+    groundcover::grow(&c, &mut f, &mut ground, &mut ledger, &[1.0, 1.0], &[read, read], climate(50.0), &crate::spread::Active::all());
     assert!(
         close(f.cells[0].stocks[0].defence, d2 * 0.5f64.sqrt(), 1e-9),
         "50 s of a 100 s half-life: {} want {}",
         f.cells[0].stocks[0].defence,
         d2 * 0.5f64.sqrt()
     );
-    groundcover::grow(&c, &mut f, &mut ground, &mut ledger, &[1.0, 1.0], &[read, read], climate(50.0));
+    groundcover::grow(&c, &mut f, &mut ground, &mut ledger, &[1.0, 1.0], &[read, read], climate(50.0), &crate::spread::Active::all());
     assert!(close(f.cells[0].stocks[0].defence, 0.5 * d2, 1e-9), "100 s: {}", f.cells[0].stocks[0].defence);
 }
 

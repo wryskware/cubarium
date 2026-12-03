@@ -304,12 +304,17 @@ fn temporal_upscaled_crown_and_animal_pick_through_the_hosted_pointer() {
     crown_and_body_picks(Some(2.0));
 }
 
+#[test]
+fn temporal_quality_crown_and_animal_pick_through_the_hosted_pointer() {
+    crown_and_body_picks(Some(1.5));
+}
+
 fn crown_and_body_picks(ratio: Option<f32>) {
     let _queues = preview_queues();
     let Some(StandScene { host, stand, animal, root_y, crown }) = stand_scene("pick-stand") else { return };
     if let Some(ratio) = ratio {
-        host.free_enable_temporal();
-        host.free_edit_look(|look| look.temporal.as_mut().unwrap().render_ratio = ratio);
+        host.set_antialiasing(cubarium_voxel::registry::Antialiasing::Smooth);
+        host.set_render_ratio(ratio);
     }
     host.free_set_focus(centre(crown));
     let px = aim(&host, centre(crown), "the crown on screen");
@@ -461,6 +466,9 @@ fn figure_pick_a_body_pixel_far_from_the_anchor_picks_its_animal_and_terrain_hid
     host.show_still(move || Some(prepared), 0, false);
     until(&host, Duration::from_secs(60), "the first frame", || host.take_frame().map(|_| ()));
     host.set_free(true);
+    // The fixture looks over a wall from close by: the camera as it was when this was written
+    // (the lift), not the eye's clearance (CAM-COLLIDE), which would hold it up off the wall.
+    host.free_set_collide(free_cam::Collide::Lift { margin: 1.0 });
     host.free_edit_look(|l| l.sun = SunPath::March);
     let drawn = until(&host, Duration::from_secs(30), "the three figures drawn", || {
         let f = host.shared.figures.lock().ok()?.clone()?;

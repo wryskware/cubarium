@@ -37,6 +37,7 @@ pub mod temporal;
 pub mod image_aa;
 pub mod core_modules;
 pub mod fine;
+pub mod vine;
 pub mod fine_live;
 pub mod fine_sun;
 pub mod life;
@@ -62,7 +63,7 @@ use super::shader::Specialization;
 use super::voxel::VoxelRenderer;
 use crate::voxel::VoxelParams;
 pub use camera::{CoreCamera, CoreView, Mat4, Projection, RayMap};
-pub use fine::{FineCpu, FineInstance, FineLive, FinePlace, FineScene, FineStats};
+pub use fine::{FineCpu, FineInstance, FineLive, FinePick, FinePlace, FineScene, FineStats};
 pub use fine_live::{LiveArm, LiveCounts, LivePipelines, LiveStats, LiveTimes};
 pub use sky::{HazeRule, SkyLook, SkyMap, full_haze_coverage};
 
@@ -115,7 +116,7 @@ pub enum Primary {
     /// each distinct face texel shaded once and the pixel their coverage-weighted mean. The
     /// terrain and (MESH-GLYPHS) the volume's stamped cells, each sample of a stamped cell's
     /// face kept where its glyph is opaque, as the ray's walk stops. The water's surfaces are
-    /// rastered at the same samples (WATER-RASTER). The app's pick ([`CoreLook::app`]).
+    /// rastered at the same samples (WATER-RASTER).
     Mesh { samples: u32 },
 }
 
@@ -173,6 +174,8 @@ pub struct CoreLook {
     pub life: bool,
     /// Reuse the shared corners of each plant visibility quad. On by default.
     pub indexed_plant_quads: bool,
+    /// Submitted quads and resident packed bytes for free-camera vine detail.
+    pub vine_limits: Option<(u32, u32)>,
     /// FAR-COVER-2 trial: beyond a handover size, plant cells drawn as one box a 2x2x2 block
     /// of the world grid ([`life::plant_far`]); `None` (the default) draws every cell.
     pub far_cover: Option<life::plant_far::FarSettings>,
@@ -213,6 +216,10 @@ pub struct CoreLook {
     pub camera_epoch: u64,
     /// A dirty cached plant tile keeps its last depths until it is repainted.
     pub shadow_hold_tiles: bool,
+    /// SUNMAP-STALE: a replacement sun projection swaps in once every visible tile has been
+    /// painted for it, its later caster edits carried on as the shown map's are. False waits
+    /// until it owes nothing, which plants growing in view can postpone for good.
+    pub shadow_swap_painted: bool,
     /// How the body-cube raster samples direct sun. Fine models have their own raster.
     pub figure_sun: FigureSun,
 }
@@ -311,11 +318,8 @@ impl StreamLook {
 }
 
 impl CoreLook {
-    /// What the app's free camera draws with (MESH-GLYPHS, `design/render-architecture-2026-10-20.md`
-    /// §1.1): the default look on the mesh primary at 4x ([`MESH_4X`]). The ray primary stays
-    /// one switch away (`primary: Primary::Ray`) and is the reference for tests and captures,
-    /// which keep [`CoreLook::default`].
-    pub fn app() -> Self {
+    /// Full-size four-sample free camera with the filtered cached sun.
+    pub fn four_samples() -> Self {
         Self {
             primary: MESH_4X,
             sun: SunPath::FILTERED_MAP,
@@ -347,6 +351,7 @@ impl CoreLook {
             stamped: true,
             life: true,
             indexed_plant_quads: true,
+            vine_limits: None,
             far_cover: None,
             haze: true,
             aa: Antialias::Adaptive { threshold: DEFAULT_THRESHOLD },
@@ -368,6 +373,7 @@ impl CoreLook {
             image_aa: image_aa::ImageAa::Off,
             camera_epoch: 0,
             shadow_hold_tiles: true,
+            shadow_swap_painted: false,
             figure_sun: FigureSun::March,
         }
     }
@@ -439,6 +445,15 @@ pub struct MeshInstalled {
     pub staging: bool,
     /// The pool had no room for a group even grown: it was not written; whole meshes owed.
     pub no_room: bool,
+}
+
+/// Reprojection events for one recorded frame. Edits to the current projection are separate work.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ShadowRebuild {
+    pub started: bool,
+    /// A replacement projection was being built, including its first and swapping frames.
+    pub in_progress: bool,
+    pub swapped: bool,
 }
 
 /// GPU time of each pass, ms, and how many pixels the refine pass traced.
@@ -615,6 +630,8 @@ pub struct WorkCounts {
     /// Mesh main pass: vine pixels and figure-depth walks. The detailed study also counts
     /// walk steps, brick/voxel texture loads, packed map height reads and sun march steps.
     pub vine_pixels: u32,
+    /// Pixels whose dominant visibility sample belongs to packed vine geometry.
+    pub fine_vine_pixels: u32,
     pub vine_walks: u32,
     /// Indirect list length and nonempty blocker dispatches in the detailed study.
     pub vine_compacted_pixels: u32,
@@ -834,6 +851,7 @@ pub struct RenderCore {
     brick_timing: super::timing::Timing,
     prev_view_proj: Option<Mat4>,
     temporal_pipes: temporal::Pipelines,
+    fit_plant_cap: Option<u32>,
     temporal: Option<temporal::Resolve>,
     /// IMAGE-AA: the filter's targets at the output size, while one is on.
     image_aa_pipes: image_aa::Pipelines,
@@ -841,9 +859,14 @@ pub struct RenderCore {
     /// TAA-2: the centred camera block, copied over `cam_buffer` after the temporal resolve
     /// so the atmosphere, particles and bloom draw from the centred camera.
     cam_centred: wgpu::Buffer,
-    /// TAA-2: the frame clock and fine clock the last temporal frame drew at (the life clock).
-    life_clock: Option<(crate::voxel::FrameClock, f64)>,
+    /// TAA-2: the frame clock and fine clock the last temporal frame drew at (the life clock),
+    /// and its figures' version (RESOLVE-DEFAULT).
+    life_clock: Option<(crate::voxel::FrameClock, f64, u64)>,
     fine_clock: f64,
+    /// RESOLVE-LEVELS: pick fine levels by the render target's pixels, as before the fix
+    /// (`CUBARIUM_LEVELS_BY=render`; the bench's `app_default_render_levels` arm). Off: by the
+    /// output picture's.
+    levels_by_render_px: bool,
     scene_draws: u32,
     /// VRAM: the motion drawn ([`Self::set_motion`]); off, nothing reads it.
     motion: bool,
@@ -884,6 +907,7 @@ pub struct RenderCore {
     /// MODELS-SHADOW: the fine models' sun map and the hidden cells ([`fine_sun`]).
     fine_sun: fine_sun::FineSun,
     shadow_cache: Option<life::shadow_tiles::Cache>,
+    shadow_rebuild: ShadowRebuild,
     map_pipelines: SharedMapPipelines,
     map_failed: bool,
     raster_cull: Option<life::raster_sun::PlantCull>,
@@ -1754,6 +1778,7 @@ impl RenderCore {
             brick_timing: super::timing::Timing::default(),
             prev_view_proj: None,
             temporal_pipes,
+            fit_plant_cap: None,
             temporal: None,
             image_aa_pipes,
             image_aa: None,
@@ -1765,6 +1790,7 @@ impl RenderCore {
             }),
             life_clock: None,
             fine_clock: 0.0,
+            levels_by_render_px: std::env::var("CUBARIUM_LEVELS_BY").is_ok_and(|v| v == "render"),
             scene_draws: 0,
             motion: false,
             sky,
@@ -1795,6 +1821,7 @@ impl RenderCore {
             sky_cut,
             fine_sun,
             shadow_cache: None,
+            shadow_rebuild: ShadowRebuild::default(),
             map_pipelines: pipes.map_pipelines.clone(),
             map_failed: false,
             raster_cull: None,
@@ -2483,7 +2510,7 @@ impl RenderCore {
             one_light_pixels: m[19],
             one_light_blend: m[20],
             one_light_mixed: m[21],
-            vine_pixels: m[22],
+            vine_pixels: m[22], fine_vine_pixels: m[30],
             vine_walks: m[27],
             vine_compacted_pixels: m[28],
             vine_dispatches: m[29],
@@ -2709,6 +2736,11 @@ impl RenderCore {
         self.fine.as_ref().map(|f| f.buffer_bytes())
     }
 
+    /// RESOLVE-LEVELS: the frame clock the last [`Self::set_fine_clock`] gave (diagnostics).
+    pub fn fine_clock(&self) -> f64 {
+        self.fine_clock
+    }
+
     /// FINE-VOXEL trial: the frame clock (seconds) the next frame's level picks and fades run on.
     pub fn set_fine_clock(&mut self, seconds: f64) {
         self.fine_clock = seconds;
@@ -2741,6 +2773,18 @@ impl RenderCore {
         self.fine.as_ref().map(|f| f.stats)
     }
 
+    /// RESOLVE-LEVELS: pick fine levels by the render target's pixels (the old pick; a
+    /// bench's or test's comparison) or, the default, by the output picture's.
+    pub fn set_levels_by_render_px(&mut self, on: bool) {
+        self.levels_by_render_px = on;
+    }
+
+    /// RESOLVE-LEVELS: each in-view fine instance's pick on the last frame (model, level, the
+    /// pixels a world voxel spans at its anchor in the picture levels are picked for).
+    pub fn fine_picks(&self) -> &[FinePick] {
+        self.fine.as_ref().map_or(&[], |f| f.picks.as_slice())
+    }
+
     /// FAR-512: split the plant shade (its texels lit a texel a thread first: the same
     /// picture; on by default) or shade them in its one pass, as before.
     pub fn set_split_plants(&mut self, on: bool) {
@@ -2766,6 +2810,8 @@ impl RenderCore {
 
     /// A still camera continues rendering until its receiver tiles are complete.
     pub fn shadow_work_pending(&self) -> bool { self.shadow_cache.as_ref().is_some_and(|c| c.pending) }
+
+    pub fn shadow_rebuild(&self) -> ShadowRebuild { self.shadow_rebuild }
 
     pub fn sync_shadow_feed(&mut self, feed: &super::life_feed::LifeFeed, look: CoreLook) {
         // FAR-COVER-2: the far level keeps up with the feed once a look has asked for it.
@@ -2890,7 +2936,7 @@ impl RenderCore {
     /// (`None`: as configured; `Some(1)` is the plants without supersampling, their edges
     /// stepped at the picture's pixels). A change drops the plant targets.
     pub fn cap_plant_supersample(&mut self, cap: Option<u32>) {
-        self.life.cap_plant_aa(cap);
+        self.fit_plant_cap = cap;
     }
 
     /// The plants' supersample drawn, and as configured.
@@ -3051,6 +3097,7 @@ impl RenderCore {
         timing: Option<&super::timing::Frame>,
     ) -> Result<()> {
         let look = self.ready_look(look);
+        self.life.cap_plant_aa(if look.temporal.is_some() { Some(1) } else { self.fit_plant_cap });
         self.scene_draws = 0;
         // TAA-2: the plan view keeps today's single centred draw (its passes read the surface).
         let Some(settings) = look.temporal.filter(|_| look.plan.amount <= 0.0) else {
@@ -3062,9 +3109,17 @@ impl RenderCore {
         let mut taa = self.temporal.take().filter(|t| t.size == size &&
             (t.coverage.texture.width(), t.coverage.texture.height()) == scene)
             .unwrap_or_else(|| temporal::Resolve::new(gpu, size, scene, &self.resolve_layout, &self.temporal_pipes));
-        // The life clock: animals, plant sway and water move only when it moves.
-        let clock = (renderer.frame_clock(), self.fine_clock);
-        let life_moves = self.life_clock.is_some_and(|c| c != clock);
+        // The life clock: animals, plant sway and water move only when it moves. The fine
+        // pass's clock is the presenter's and runs on a paused world too: it counts only while
+        // something the pass draws moves with it (a pose changed, a fade running). Counted
+        // always, a paused still view never converged: every animal pixel took its jittered
+        // sample alone each frame and its edges flickered (RESOLVE-DEFAULT).
+        // A change of the figures drawn (a body posed, highlighted, come or gone) moves the
+        // animals as the clock does: their pixels start afresh and learn their range again.
+        let clock = (renderer.frame_clock(), self.fine_clock, renderer.figures_version());
+        let fine_moves = self.fine.as_mut().is_some_and(|f| f.take_moved());
+        let life_moves = self.life_clock.is_some_and(|(frame, fine, figures)|
+            frame != clock.0 || figures != clock.2 || (fine != clock.1 && fine_moves));
         self.life_clock = Some(clock);
         let laps = [self.world_size.0 as f32, if self.wrap_z { self.world_size.2 as f32 } else { 0.0 }];
         let facts = temporal::FrameFacts { size, settings, epoch: look.camera_epoch, sun: look.sun, laps, life_moves, life_drawn: look.life };
@@ -3239,16 +3294,22 @@ impl RenderCore {
         // anything is shaded with the sun ([`fine_sun`]).
         let mut raster = life::raster_sun::Frame::new(look.sun, self.world_size, self.wrap_z, renderer.world_sun());
         let mut cached = None;
+        self.shadow_rebuild = ShadowRebuild::default();
         if matches!(look.sun, SunPath::Cached { .. }) && let Some(r) = &raster && r.window.is_some() {
             let pipes = self.map_pipelines.get().unwrap().as_ref().unwrap();
             let updated = self.shadow_cache.get_or_insert_with(Default::default)
                 .update(gpu,encoder,renderer,world,&self.life,view,&pipes.tiles,r,look,top);
             match updated {
                 Ok((active, map, counts)) => {
+                    self.shadow_rebuild = counts.rebuild;
                     if std::env::var_os("CUBARIUM_SHADOW_COUNTS").is_some() {
                         eprintln!("shadow_tiles tiles={} candidates={} caster_triangles={} clears={} copies_bytes={} swap={} indexed_pages={}", counts.tiles,
                             counts.blocks*32, counts.blocks as u64 * 32 * u64::from(life::shadow_tiles::TRIANGLES_PER_CELL), counts.clears,
-                            u64::from(r.side).pow(2)*4,u8::from(counts.swapped),counts.indexed);
+                            u64::from(r.side).pow(2)*4,u8::from(counts.rebuild.swapped),counts.indexed);
+                        eprintln!("shadow_rebuild in_progress={} started={} visible={} front_owed={} front_edits={} back_owed={} back_edits={} back_indexed={} drift={:.2} shown_a={:.5} shown_b={:.5} sun_a={:.5} sun_b={:.5} kx={:.4} kz={:.4}",
+                            u8::from(counts.rebuild.in_progress), u8::from(counts.rebuild.started), counts.visible, counts.front_owed, counts.front_edits,
+                            counts.back_owed, counts.back_edits, u8::from(counts.back_indexed), counts.drift,
+                            counts.shown_slopes[0], counts.shown_slopes[1], counts.sun_slopes[0], counts.sun_slopes[1], counts.texels_per_voxel[0], counts.texels_per_voxel[1]);
                     }
                     raster = Some(active);
                     cached = Some(map);
@@ -3269,7 +3330,10 @@ impl RenderCore {
         let mut window = raster.as_ref().and_then(|r| r.window);
         if look.life && let Some(f) = &mut self.fine {
             let life_tips = self.life.life_draw.as_ref().filter(|_| self.life.feeds_life()).map(|ld| &ld.slots);
-            let frame = f.prepare(gpu, renderer, view, size, life_tips, raster.as_ref(),
+            // RESOLVE-LEVELS: levels are picked for the output picture (`levels_by_render_px`
+            // keeps the old pick on the render target, for the bench alone).
+            let lod_size = if self.levels_by_render_px { size } else { output_size };
+            let frame = f.prepare(gpu, renderer, view, size, lod_size, life_tips, raster.as_ref(),
                 tiles.as_mut().filter(|_| super::mesh_core::geometry_vine_bounds()))?;
             window = frame.sun_window().or(window);
             self.life.fine = Some(frame);
@@ -3402,6 +3466,7 @@ impl RenderCore {
                 generation: t.generation,
             };
             self.life.set_plant_lod(eff_cap.plants_under_px);
+            self.life.set_lod_size(if self.levels_by_render_px { size } else { output_size });
             self.life.set_split_shade(self.split_plants);
             // FAR-512: the plants' sun in hardware where the terrain's was this frame.
             #[cfg(feature = "rtx")]

@@ -101,7 +101,7 @@ func run() -> void:
 	var scroll: ScrollContainer = settings.scroll
 	var bar := scroll.get_v_scroll_bar()
 	var sun: Control = settings.get_node("%SunShadows")
-	# The page's last field (CAM: Fixed Camera, after Sun shadows).
+	# The page ends with Fixed Camera.
 	var last: Control = settings.get_node("%FixedCamera")
 	var last_note: Control = last.get_parent().get_parent().get_node("Note/FixedCameraNote")
 	var choices: Array[String] = []
@@ -109,6 +109,12 @@ func run() -> void:
 	sun.choose(1)
 	sun.choose(0)
 	check(choices == ["traced", "map"], "Sun shadows reports both choices")
+	var vine: Control = settings.get_node("%VineFine")
+	var detail: Array[bool] = []
+	settings.vine_fine_changed.connect(func(enabled: bool): detail.append(enabled))
+	vine.choose(0)
+	vine.choose(1)
+	check(detail == [false, true], "Vine detail reports both choices")
 	var overflow := bar.max_value - bar.page
 	print("window %s; fields %.0f px tall in a %.0f px view" % [root.size, bar.max_value, bar.page])
 	if overflow > 0.0:
@@ -179,7 +185,7 @@ func scroll_checks(settings: Control, scroll: ScrollContainer, last: Control, la
 	settings.focus_first()
 	await frames(3)
 	var seen_all := true
-	for i in 10:
+	for i in 12:
 		await key(KEY_DOWN)
 		await frames(2)
 		var f := root.gui_get_focus_owner()

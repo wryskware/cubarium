@@ -464,6 +464,7 @@ fn wide_beacons(
             site: st.site,
             species: st.species,
             wood_bits: st.wood.to_bits(),
+            sky_row: row.min(c.height.saturating_sub(1)),
         });
         out.push(Beacon {
             kind,
@@ -560,6 +561,7 @@ fn wide_beacons(
         sources.push(Source::Bloom {
             first: members.len() as u32,
             len: faces.len() as u32,
+            sky_cell: c.index(i64::from(x), y, z) as u32,
         });
         members.extend(faces.iter().map(|&(slot, face, _)| (slot, face)));
         out.push(Beacon {

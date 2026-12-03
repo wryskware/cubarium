@@ -547,6 +547,62 @@ fn vine_figure_occlusion(base: CoreLook) {
     rig.no_errors();
 }
 
+/// A figure passes across a fine vine quad with open air behind both. The
+/// uncovered reference proves that supporting rock cannot satisfy the depth test.
+#[test]
+fn animal_crosses_fine_vine_depth_in_both_directions() {
+    use crate::voxel::{PART_CROWN_HEART, ROLE_VINE_MARK};
+    use crate::wgpu_backend::render_core::vine::CopyDraw;
+    let Some(mut rig) = life_rig(false) else { return };
+    one_cell_model(&mut rig);
+    let mut scene = Scene::empty();
+    scene.part(11, 5, 6, PART_CROWN_HEART);
+    let blue = [0.1, 0.2, 0.7];
+    rig.load_style(&scene, VoxelStyle::new(blue, blue, blue).with_role(ROLE_VINE_MARK));
+    let mut core = rig.core();
+    core.sync_meshes(&rig.gpu, &rig.r, &scene.cells).unwrap();
+    let view = CoreCamera::orthographic([11.5,5.5,6.5], 0., 0., 4.).view(PIC);
+    let fine = || CopyDraw {
+        origin: [8,0,0], lap: (0,0), ranges: None, weight_b: 0.,
+        layers: [Some(std::sync::Arc::new(vec![[26 | 42 << 6 | 52 << 12 | 2 << 21 | 2 << 23, 0]])), None],
+    };
+    for samples in [1,4] {
+        let look = CoreLook { primary: Primary::Mesh { samples }, water: false, haze: false,
+            stamped: true, ..life() };
+        rig.r.set_figures(FigureFrame::default());
+        core.set_vine_draws(&rig.gpu, vec![fine()]).unwrap();
+        core.set_counting(&rig.gpu, true);
+        let wall = rig.shot(&mut core, &view, look);
+        assert!(core.work_counts(&rig.gpu).unwrap().fine_vine_pixels > 0);
+        let covered: Vec<_> = (0..wall.surface.len()).filter(|&p|
+            kind(wall.surface[p]) == 2 && wall.surface[p][0] == cell(11,5,6)).collect();
+        assert!(covered.len() > 4);
+        for (z, expected) in [(5., 3), (8., 2), (5., 3)] {
+            rig.r.set_figures(FigureFrame {
+                figures: vec![figure(7, tile([11.5, 5.0, z], 0), None, 0.)],
+                palette: palette(&[[0.7,0.1,0.03]]), ..Default::default()
+            });
+            let draw = rig.shot(&mut core, &view, look);
+            assert!(covered.iter().all(|&p| kind(draw.surface[p]) == expected),
+                "figure at z={z}, samples={samples}");
+        }
+        // Leave the old mesh installed while removing the plain mark. The same
+        // rear figure now shows through its old pixels on this very draw.
+        rig.r.set_figures(FigureFrame {
+            figures: vec![figure(7, tile([11.5, 5.0, 8.], 0), None, 0.)],
+            palette: palette(&[[0.7,0.1,0.03]]), ..Default::default()
+        });
+        rig.load_style(&Scene::empty(), VoxelStyle::new(blue,blue,blue).with_role(ROLE_VINE_MARK));
+        core.sync_meshes(&rig.gpu, &rig.r, &Scene::empty().cells).unwrap();
+        let gone = rig.shot(&mut core, &view, look);
+        assert_eq!(core.work_counts(&rig.gpu).unwrap().fine_vine_pixels, 0);
+        assert!(covered.iter().all(|&p| kind(gone.surface[p]) == 3));
+        rig.load_style(&scene, VoxelStyle::new(blue,blue,blue).with_role(ROLE_VINE_MARK));
+        core.sync_meshes(&rig.gpu, &rig.r, &scene.cells).unwrap();
+    }
+    rig.no_errors();
+}
+
 /// The final colour (rgba16f, linear, before the sky passes), a pixel at a time.
 fn final_colour(gpu: &Gpu, core: &RenderCore) -> Vec<[f32; 4]> {
     let f16 = |b: u16| -> f32 {
@@ -1338,5 +1394,136 @@ fn a_model_put_after_a_zoom_draws_in_the_rebound_core() {
     assert!(want.len() >= 9, "fixture: a fresh core draws {} animal pixels", want.len());
     assert!(!got.is_empty(), "the rebound core draws no animal: it reads the replaced renderer's models");
     assert_eq!(got, want, "the rebound core's animal differs from a fresh core's");
+    rig.no_errors();
+}
+
+/// **RESOLVE-LEVELS: the render scale never changes which level a fine model draws.** One fine
+/// figure (a skinned rod, four levels: 1/8 to 1 world voxel) seen orthographically, its
+/// `target_px` set from the pixels a world voxel spans at its anchor in the 96x64 output so
+/// the ideal level there is 1.25 (hand worked: ideal = log2(target / (px finest)); the nearest
+/// level 1). Drawn at four samples and Smooth at 100 %, 67 % and 50 % of that output, it draws
+/// level 1 every time, and the centre pixel's surface names the figure (kind 3, frame index 0)
+/// at each. The fixture is shown sensitive first: picked by the render target's pixels (the
+/// pick before RESOLVE-LEVELS), 67 % asks 1.25 + log2 1.5 = 1.83 and 50 % 2.25: level 2 both.
+#[test]
+fn the_render_scale_changes_no_fine_level_and_the_figure_still_picks() {
+    use super::temporal::SETTINGS;
+    use crate::fine::LodLook;
+    use crate::frig::{IDENTITY, bending_cylinder};
+    use crate::wgpu_backend::render_core::fine::px_per_voxel;
+    use crate::wgpu_backend::render_core::temporal::Settings;
+    use crate::wgpu_backend::render_core::{FineInstance, FinePlace, FineScene};
+
+    let Some(mut rig) = rig_with_params(VoxelParams {
+        plants: None,
+        effects: crate::sunvis::Effects { shadows: false, ao: false, ..params().effects },
+        ..params()
+    }) else { return };
+    let rod = bending_cylinder(0.05, 0.25, 0.06, 1.0, 24, 0.02);
+    let model = crate::fine_skin::model("rod", &rod, 0.125, 8, 4).unwrap();
+    assert!(model.levels.len() >= 3, "fixture: the rod has {} levels", model.levels.len());
+    let finest = model.finest;
+    let at = [10.0, 5.05, 6.55];
+    one_cell_model(&mut rig);
+    rig.r.set_figures(FigureFrame {
+        figures: vec![figure(7, tile(at, 0), None, 0.0)],
+        palette: palette(&[[0.7, 0.1, 0.03]]),
+        ..Default::default()
+    });
+    let scene = Scene::empty().floor();
+    rig.load(&scene);
+    let mut core = rig.core();
+    core.sync_meshes(&rig.gpu, &rig.r, &scene.cells).unwrap();
+    core.set_fine(&rig.gpu, &rig.r, Some(FineScene { models: vec![model], ..Default::default() })).unwrap();
+    core.set_fine_poses(vec![IDENTITY; 2]);
+    let view = CoreCamera::orthographic([11.5, 5.5, 6.5], 0.0, 0.0, 4.0).view(PIC);
+    let px = px_per_voxel(&view, PIC, at);
+    assert!(px > 1.0, "fixture: a world voxel spans {px} output pixels");
+    let target_px = px * finest * 1.25f32.exp2();
+    core.set_fine_instances(vec![
+        FineInstance { key: 7, model: 0, place: FinePlace::Figure { id: 7, pose: Some((0, 2)) } },
+    ], LodLook { target_px, hysteresis: 0.25, fade_s: 0.0 }, None);
+
+    let base = CoreLook { water: false, haze: false, life: true, ..plain() };
+    let smooth = |render_ratio: f32| CoreLook {
+        primary: Primary::Mesh { samples: 1 },
+        temporal: Some(Settings { render_ratio, ..SETTINGS }),
+        ..base
+    };
+    let arms = [
+        ("four samples", CoreLook { primary: Primary::Mesh { samples: 4 }, ..base }),
+        ("smooth 100 %", smooth(1.0)),
+        ("smooth 67 %", smooth(1.5)),
+        ("smooth 50 %", smooth(2.0)),
+    ];
+    let centre = (PIC.0 * (PIC.1 / 2) + PIC.0 / 2) as usize;
+    let draw = |core: &mut RenderCore, look: CoreLook, by_render: bool| {
+        core.set_levels_by_render_px(by_render);
+        core.forget_fine_levels();
+        let shot = rig.shot(core, &view, look);
+        let picks = core.fine_picks().to_vec();
+        assert_eq!(picks.len(), 1, "one fine instance in view: {picks:?}");
+        (picks[0], shot.surface[centre])
+    };
+    // The old pick moves the level at the smaller targets: the arms can differ.
+    for (name, look) in &arms[2..] {
+        let (pick, _) = draw(&mut core, *look, true);
+        assert_eq!(pick.level, 2, "{name}, levels by render pixels: {pick:?}");
+    }
+    for (name, look) in arms {
+        let (pick, hit) = draw(&mut core, look, false);
+        assert!((pick.ideal - 1.25).abs() < 0.02, "{name}: ideal level {} (1.25 asked)", pick.ideal);
+        assert_eq!((pick.model, pick.level), (0, 1), "{name}: {pick:?}");
+        assert_eq!((kind(hit), hit[0]), (3, 0), "{name}: the centre pixel names the figure");
+    }
+    rig.no_errors();
+}
+
+#[test]
+fn brick_edge_spur_uses_its_source_pick_and_its_own_depth() {
+    use crate::voxel::{PART_CROWN_HEART, ROLE_VINE_MARK};
+    use crate::wgpu_backend::render_core::vine::CopyDraw;
+    let Some(mut rig) = life_rig(false) else { return };
+    one_cell_model(&mut rig);
+    let mut scene = Scene::empty();
+    scene.part(7, 5, 6, PART_CROWN_HEART);
+    let blue = [0.1, 0.2, 0.7];
+    let style = VoxelStyle::new(blue, blue, blue).with_role(ROLE_VINE_MARK);
+    rig.load_style(&scene, style);
+    let mut core = rig.core();
+    core.sync_meshes(&rig.gpu, &rig.r, &scene.cells).unwrap();
+    // The spur's quarter-cell front is at z=6.5, just across the x=8 brick edge.
+    // Its signed three-bit x offset points one cell left to the plain source.
+    let front = 42 << 6 | 52 << 12 | 1 << 21;
+    core.set_vine_draws(&rig.gpu, vec![CopyDraw {
+        origin: [8, 0, 0], lap: (0, 0), ranges: None, weight_b: 0.,
+        layers: [Some(std::sync::Arc::new(vec![[front, 7]])), None],
+    }]).unwrap();
+    let view = CoreCamera::orthographic([8.125, 5.375, 6.5], 0., 0., 2.).view(PIC);
+    let centre = (PIC.0 * (PIC.1 / 2) + PIC.0 / 2) as usize;
+    for samples in [1, 4] {
+        let look = CoreLook { primary: Primary::Mesh { samples }, water: false, haze: false,
+            stamped: true, ..life() };
+        // The animal's front is z - 0.5. Both positions put it inside the
+        // spill voxel, on opposite sides of the spur's actual depth plane.
+        for (z, expected) in [(6.875, 3), (7.125, 2)] {
+            rig.r.set_figures(FigureFrame {
+                figures: vec![figure(7, tile([8.125, 5., z], 0), None, 0.)],
+                palette: palette(&[[0.7, 0.1, 0.03]]), ..Default::default()
+            });
+            let hit = rig.shot(&mut core, &view, look).surface[centre];
+            assert_eq!(kind(hit), expected, "z={z}, samples={samples}");
+            if expected == 2 {
+                assert_eq!(hit[0], cell(7, 5, 6), "spur must pick its source");
+            }
+        }
+        let empty = Scene::empty();
+        rig.load_style(&empty, style);
+        core.sync_meshes(&rig.gpu, &rig.r, &empty.cells).unwrap();
+        assert_eq!(kind(rig.shot(&mut core, &view, look).surface[centre]), 3,
+            "removing the source exposes the rear animal on this draw");
+        rig.load_style(&scene, style);
+        core.sync_meshes(&rig.gpu, &rig.r, &scene.cells).unwrap();
+    }
     rig.no_errors();
 }

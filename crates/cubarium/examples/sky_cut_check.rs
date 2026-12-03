@@ -57,6 +57,7 @@ const TERRAIN: CoreLook = CoreLook {
     capture_day: None,
     shadow_ground_mask: 20,
     shadow_hold_tiles: true,
+    shadow_swap_painted: false,
     figure_sun: cubarium_gpu::wgpu_backend::render_core::FigureSun::March,
     ..CoreLook::defaults()
 };

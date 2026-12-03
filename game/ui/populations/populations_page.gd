@@ -336,6 +336,12 @@ func live(id: String) -> Dictionary:
 	for p in _populations.get("plants", []):
 		if p.get("species", "") == id:
 			var n: int = int(p.get("stands", 0))
+			if p.has("cover_faces"):
+				var cover := float(p["cover_faces"])
+				var sub := "%s face-equivalents" % FieldGuide.format_count(cover)
+				if n > 0:
+					sub = "%s · %s" % [_plural(n, "stand"), sub]
+				return {"count": n + cover, "sub": sub}
 			var stages: Array = p.get("stages", [])
 			if not stages.is_empty():
 				var parts := PackedStringArray()
@@ -417,7 +423,7 @@ func _at_or_before(t: float) -> int:
 ## a series.
 func change(id: String):
 	var start = _chart(id, ROW_BARS)["start"]
-	return int(live(id)["count"]) - int(start) if start != null else null
+	return live(id)["count"] - start if start != null else null
 
 
 ## The oldest count of species `id` the span holds; null without one.
@@ -461,10 +467,10 @@ func _show_rows() -> void:
 		var r = _rows.get(id)
 		if r == null:
 			continue
-		r.count = str(live(id)["count"])
+		r.count = FieldGuide.format_count(live(id)["count"])
 		var d = change(id)
 		r.has_change = d != null
-		r.change = int(d) if d != null else 0
+		r.change = float(d) if d != null else 0.0
 		var bars: PackedFloat32Array = _chart(id, ROW_BARS)["bars"]
 		if not r.has_meta(&"bars") or r.get_meta(&"bars") != bars:
 			r.set_meta(&"bars", bars)
@@ -495,7 +501,7 @@ func _show_detail() -> void:
 	_detail.get_node("Head/Who/Kicker").text = "%s · %s" % [n.get("kind", ""), kicker] if kicker != "" else str(n.get("kind", ""))
 	_detail.get_node("Head/Who/Name").title = n["name"]
 	var l := live(selected)
-	_detail.get_node("Head/Live/Count").text = str(l["count"])
+	_detail.get_node("Head/Live/Count").text = FieldGuide.format_count(l["count"])
 	_detail.get_node("Head/Live/Stages").text = l["sub"]
 	var vals: PackedFloat32Array = _chart(selected, DETAIL_BARS)["bars"]
 	var top := 0.0

@@ -77,6 +77,7 @@ use crate::seeds::{
     Landing, check_period, check_phase, landing, lottery, lottery_weight, may_overtop, newborn_stocks, overtops,
     package_of, runner_may_take, support_near,
 };
+use crate::spread::Active;
 use crate::step::{
     DOMAIN_FIELD_CLONAL, DOMAIN_FIELD_ESTABLISH, DOMAIN_FIELD_RUNNER, Establish, Rng, add_litter_cap, establishes,
     provisioned_slot,
@@ -88,9 +89,12 @@ use crate::{DeathCause, Flora, FloraConfig, FloraLedger, Ground, Site, Species, 
 const MAX_PACKAGES_PER_CHECK: usize = 64;
 
 /// **The field's slice-2 step**, after the stands' seed bank and propagation: fund every
-/// stock's parcel over `dt`, then dispatch the due cells' packages and check the due faces'
-/// seed density. `span` is the plant step's ticks, ending at `flora.tick`.
-pub(crate) fn step(flora: &mut Flora, world: &World, span: u64, dt: f64) {
+/// stock of the step's cells (`act`) over `dt`, then dispatch the due cells' packages and
+/// check the due faces' seed density among the step's seed entries. `span` is the plant
+/// step's ticks, ending at `flora.tick`. A package lands where its kernel sends it, in this
+/// slice or another: a cell of another slice takes it as its own last step left it, and the
+/// write goes on the showing's change list (the stands' rule at a slice's edge).
+pub(crate) fn step(flora: &mut Flora, world: &World, span: u64, dt: f64, act: &Active) {
     if !flora.config.groundcover_field || (flora.field.cells.is_empty() && flora.field.seeds.is_empty()) {
         return;
     }
@@ -101,10 +105,12 @@ pub(crate) fn step(flora: &mut Flora, world: &World, span: u64, dt: f64) {
     let period = check_period(config);
     let window = Window { last: tick, span: span.max(1), period };
     let mut ctx = Ctx { config, view: &view, stands, sky, daylight, tick, gates: FxHashMap::default() };
-    fund(config, field, ledger, dt);
-    let sends = plan(&mut ctx, field, ground, ledger, window);
-    dispatch(config, field, ground, ledger, &sends);
-    establish(&mut ctx, field, ground, ledger, window);
+    cubarium_voxel::voxel_spot!("gcs.fund", { fund(config, field, ledger, dt, act) });
+    let sends = cubarium_voxel::voxel_spot!("gcs.plan", { plan(&mut ctx, field, ground, ledger, window, act) });
+    crate::groundcover::tally("n.gcs.sends", sends.len() as u64);
+    cubarium_voxel::voxel_spot!("gcs.dispatch", { dispatch(config, field, ground, ledger, &sends) });
+    cubarium_voxel::voxel_spot!("gcs.establish", { establish(&mut ctx, field, ground, ledger, window, act) });
+    crate::groundcover::tally("n.gcs.gate_misses", ctx.gates.len() as u64);
 }
 
 /// The ticks a plant step covers and the check period: which faces are due.
@@ -130,6 +136,12 @@ impl Window {
     /// Seconds a due face's seed density has aged since its last check.
     fn elapsed_s(&self) -> f64 {
         self.period.max(self.span) as f64 * DT
+    }
+
+    /// The window less its first `ticks` (`Excused`): a column or stock that had them
+    /// already, with its old slice or before it was born, is not checked in them again.
+    fn less(self, ticks: u32) -> Window {
+        Window { span: self.span.saturating_sub(u64::from(ticks)).max(1), ..self }
     }
 }
 
@@ -163,8 +175,11 @@ impl Ctx<'_, '_> {
 // ------------------------------------------------------------------ funding
 
 /// The stands' saving rule on every stock's totals (module docs).
-fn fund(config: &FloraConfig, field: &mut GroundCover, ledger: &mut FloraLedger, dt: f64) {
-    for cell in field.cells.iter_mut() {
+fn fund(config: &FloraConfig, field: &mut GroundCover, ledger: &mut FloraLedger, dt: f64, act: &Active) {
+    let mine = field.members(act);
+    let GroundCover { cells, excused, .. } = field;
+    for slot in mine {
+        let cell = &mut cells[slot as usize];
         let faces = f64::from(cell.faces);
         for s in cell.stocks.iter_mut() {
             let sc = config.species(s.species);
@@ -174,6 +189,7 @@ fn fund(config: &FloraConfig, field: &mut GroundCover, ledger: &mut FloraLedger,
             }
             let k = s.species.index();
             let build = 1.0 + sc.build;
+            let dt = excused.dt(cell.site, s.species, dt);
             let ask = (sc.propagule_rate * dt * a * fullness(config, s)).max(0.0);
             ledger.propagule_requested[k] += ask / build;
             let floor = sc.donor_reserve_floor * sc.reserve_cap * s.wood;
@@ -242,18 +258,26 @@ fn plan(
     ground: &[Ground],
     ledger: &mut FloraLedger,
     window: Window,
+    act: &Active,
 ) -> Vec<Send> {
     let config = ctx.config;
     let world_seed = ctx.view.config.seed;
     let mut sends = Vec::new();
     let mut faces: Vec<Site> = Vec::new();
-    for cell in &field.cells {
+    let (mut due_cells, mut packages) = (0u64, 0u64);
+    for slot in field.members(act) {
+        let cell = &field.cells[slot as usize];
         if !window.due(cell.site) {
             continue;
         }
         let home = cell.site;
+        due_cells += 1;
         let home_index = ctx.site_index(home);
         for s in &cell.stocks {
+            // A stock's check falls in its own time only (`Excused`).
+            if !window.less(field.excused.of(home, s.species)).due(home) {
+                continue;
+            }
             let sc = config.species(s.species);
             let package = package_of(sc);
             if s.cured || !(package > 0.0) || s.parcel < package {
@@ -261,6 +285,7 @@ fn plan(
             }
             let k = s.species.index();
             let n = ((s.parcel / package).floor() as usize).min(MAX_PACKAGES_PER_CHECK);
+            packages += n as u64;
             let a = (s.cover * f64::from(cell.faces)).max(f64::MIN_POSITIVE);
             // The candidate faces of this stock's runners: its own and its reach's.
             faces.clear();
@@ -319,6 +344,8 @@ fn plan(
             }
         }
     }
+    crate::groundcover::tally("n.gcs.plan_due_cells", due_cells);
+    crate::groundcover::tally("n.gcs.plan_packages", packages);
     sends
 }
 
@@ -331,7 +358,7 @@ fn dispatch(config: &FloraConfig, field: &mut GroundCover, ground: &mut Vec<Grou
         let sc = config.species(send.species);
         let k = send.species.index();
         let package = package_of(sc);
-        let Some(ci) = field.cells.binary_search_by_key(&send.from, |c| c.site).ok() else {
+        let Some(ci) = field.slot(send.from) else {
             continue;
         };
         let Some(si) = field.cells[ci].stocks.iter().position(|s| s.species == send.species) else {
@@ -375,43 +402,27 @@ fn dispatch(config: &FloraConfig, field: &mut GroundCover, ground: &mut Vec<Grou
             }
         }
     }
-    merge_seeds(&mut field.seeds, landed);
+    merge_seeds(field, landed);
 }
 
-/// Merge `new` seed into `seeds` (sorted by `(site, species)`), summing equal keys: one
-/// sort of the new and one linear merge, however many landed.
-fn merge_seeds(seeds: &mut Vec<SeedDensity>, mut new: Vec<SeedDensity>) {
+/// Merge `new` seed into the field's density, summing equal keys: the new sorted by
+/// `(site, species)` (stably, so equal keys keep their landing order) and each added to its
+/// entry in that order, so every entry sums what landed on it in the order the sorted merge
+/// always summed it.
+fn merge_seeds(field: &mut GroundCover, mut new: Vec<SeedDensity>) {
     if new.is_empty() {
         return;
     }
     new.sort_by(|a, b| (a.site, a.species).cmp(&(b.site, b.species)));
-    let old = std::mem::take(seeds);
-    let mut out: Vec<SeedDensity> = Vec::with_capacity(old.len() + new.len());
-    let mut a = old.into_iter().peekable();
-    let mut b = new.into_iter().peekable();
-    loop {
-        let next = match (a.peek(), b.peek()) {
-            (Some(x), Some(y)) => {
-                if (x.site, x.species) <= (y.site, y.species) {
-                    a.next()
-                } else {
-                    b.next()
-                }
+    for d in new {
+        match field.seed_slot(d.site, d.species) {
+            Some(i) => {
+                field.seeds[i].organic += d.organic;
+                field.seeds[i].mineral += d.mineral;
             }
-            (Some(_), None) => a.next(),
-            (None, Some(_)) => b.next(),
-            (None, None) => break,
-        };
-        let Some(d) = next else { break };
-        match out.last_mut() {
-            Some(last) if last.site == d.site && last.species == d.species => {
-                last.organic += d.organic;
-                last.mineral += d.mineral;
-            }
-            _ => out.push(d),
+            None => field.push_seed(d),
         }
     }
-    *seeds = out;
 }
 
 /// The cover `organic` of `species` would gain on `site` now, or `None` when it would not
@@ -459,13 +470,9 @@ fn place(
         return 0.0;
     };
     let gi = provisioned_slot(config, ground, site, ledger);
-    let ci = match field.cells.binary_search_by_key(&site, |c| c.site) {
-        Ok(i) => i,
-        Err(i) => {
-            field.cells.insert(i, FieldCell { site, faces: 1, stocks: Vec::new() });
-            i
-        }
-    };
+    let ci = field.entry(site);
+    // The write may cross a slice's edge: the next sync reads the cell again.
+    field.show_pending(site);
     let cell = &mut field.cells[ci];
     let faces = f64::from(cell.faces);
     // Displacement: the room beyond the free share, pro rata from the takeable covers.
@@ -522,7 +529,13 @@ fn place(
             true
         }
     };
-    let died = displaced && settle_viability(config, cell, ground, ledger, &[cause; Species::COUNT]);
+    let mut dead = Vec::new();
+    let died = displaced && settle_viability(config, cell, ground, ledger, &[cause; Species::COUNT], &mut dead);
+    field.forget(&dead);
+    if created {
+        // Charged from now on only, whichever slice it falls in.
+        field.born(site, species);
+    }
     if created || died {
         field.bump();
     }
@@ -535,12 +548,12 @@ pub(crate) fn add_seed(field: &mut GroundCover, site: Site, species: Species, or
     if !(organic > 0.0) && !(mineral > 0.0) {
         return;
     }
-    match field.seeds.binary_search_by(|d| (d.site, d.species).cmp(&(site, species))) {
-        Ok(i) => {
+    match field.seed_slot(site, species) {
+        Some(i) => {
             field.seeds[i].organic += organic;
             field.seeds[i].mineral += mineral;
         }
-        Err(i) => field.seeds.insert(i, SeedDensity { site, species, organic, mineral }),
+        None => field.push_seed(SeedDensity { site, species, organic, mineral }),
     }
 }
 
@@ -559,33 +572,57 @@ pub fn seed_decay_per_s(sc: &crate::SpeciesConfig) -> f64 {
     }
 }
 
-/// The due faces' seed density: decay, dust, then one establishment per face at most
-/// (module docs).
-fn establish(ctx: &mut Ctx<'_, '_>, field: &mut GroundCover, ground: &mut Vec<Ground>, ledger: &mut FloraLedger, window: Window) {
+/// The due faces' seed density among the step's seed entries (`act`): decay, dust, then one
+/// establishment per face at most (module docs).
+fn establish(
+    ctx: &mut Ctx<'_, '_>,
+    field: &mut GroundCover,
+    ground: &mut Vec<Ground>,
+    ledger: &mut FloraLedger,
+    window: Window,
+    act: &Active,
+) {
     if field.seeds.is_empty() {
         return;
     }
     let config = ctx.config;
     let world_seed = ctx.view.config.seed;
-    let elapsed = window.elapsed_s();
-    let mut seeds = std::mem::take(&mut field.seeds);
+    // The step's entries by key, in `(site, species)` order; a site's are consecutive, each
+    // with its slot. No write below moves an entry (an establishment's refused package, the
+    // one write that adds an entry, pushes it into a slot of its own), so each slot holds its
+    // key until the emptied go at the end (GC-PERF: no search per entry).
+    let mine = field.seed_members(act);
+    let keys: Vec<(Site, Species)> = mine.iter().map(|&i| &field.seeds[i as usize]).map(|d| (d.site, d.species)).collect();
+    let slot = |field: &GroundCover, at: usize| {
+        let j = mine[at] as usize;
+        debug_assert_eq!(field.seed_slot(keys[at].0, keys[at].1), Some(j), "a member seed entry keeps its slot");
+        j
+    };
     let mut i = 0;
-    while i < seeds.len() {
-        let site = seeds[i].site;
+    let (mut due_sites, mut due_entries) = (0u64, 0u64);
+    while i < keys.len() {
+        let site = keys[i].0;
         let mut end = i + 1;
-        while end < seeds.len() && seeds[end].site == site {
+        while end < keys.len() && keys[end].0 == site {
             end += 1;
         }
+        // The face's own time only: a column that stepped with another slice since was
+        // checked there (`Excused`).
+        let window = window.less(field.excused.col(site.x, site.z));
         if !window.due(site) || !ctx.view.is_support(i64::from(site.x), site.y, site.z) {
             i = end;
             continue;
         }
         // Decay, and dust under half a seed, to the face's litter.
+        due_sites += 1;
+        due_entries += (end - i) as u64;
         let gi = provisioned_slot(config, ground, site, ledger);
-        for d in &mut seeds[i..end] {
+        for at in i..end {
+            let j = slot(field, at);
+            let d = &mut field.seeds[j];
             let sc = config.species(d.species);
             let package = package_of(sc);
-            let f = (1.0 - (-seed_decay_per_s(sc) * elapsed).exp()).clamp(0.0, 1.0);
+            let f = (1.0 - (-seed_decay_per_s(sc) * window.elapsed_s()).exp()).clamp(0.0, 1.0);
             let (mut o, mut m) = (d.organic * f, d.mineral * f);
             if !(package > 0.0) || (d.organic - o) / package < 0.5 {
                 (o, m) = (d.organic, d.mineral);
@@ -599,7 +636,8 @@ fn establish(ctx: &mut Ctx<'_, '_>, field: &mut GroundCover, ground: &mut Vec<Gr
         }
         // The lottery among the species with a whole seed, room and every gate passing.
         let mut candidates: Vec<(Species, u64)> = Vec::new();
-        for d in &seeds[i..end] {
+        for at in i..end {
+            let d = field.seeds[slot(field, at)];
             let sc = config.species(d.species);
             let package = package_of(sc);
             if !(package > 0.0) || !(d.organic > 0.0) {
@@ -626,15 +664,16 @@ fn establish(ctx: &mut Ctx<'_, '_>, field: &mut GroundCover, ground: &mut Vec<Gr
         let sprout = if config.sprout_after_arming { rng.unit() < 0.5 } else { true };
         if sprout && let Some(species) = lottery(world_seed, site_index, ctx.tick, &candidates) {
             let sc = config.species(species);
-            let j = i + seeds[i..end].iter().position(|d| d.species == species).unwrap_or(0);
-            let n = (seeds[j].organic / package_of(sc)).round().max(1.0);
-            let (o, m) = (seeds[j].organic / n, seeds[j].mineral / n);
+            let at = (i..end).find(|&at| keys[at].1 == species).unwrap_or(i);
+            let j = slot(field, at);
+            let n = (field.seeds[j].organic / package_of(sc)).round().max(1.0);
+            let (o, m) = (field.seeds[j].organic / n, field.seeds[j].mineral / n);
             // Through a cover it may come up through, only on its per-check draw.
             let through = overtops(world_seed, site_index, ctx.tick, sc.overtop_per_check);
             let takes = |c: Species| through && may_overtop(config, species, c);
             if fits(config, field, site, species, o, &takes).is_some() {
-                seeds[j].organic -= o;
-                seeds[j].mineral -= m;
+                field.seeds[j].organic -= o;
+                field.seeds[j].mineral -= m;
                 let gained = place(config, field, ground, ledger, site, species, o, m, &takes, DeathCause::Overtopped);
                 ledger.cover_seeded[species.index()] += gained;
                 ledger.seeds_germinated[species.index()] += 1;
@@ -642,11 +681,20 @@ fn establish(ctx: &mut Ctx<'_, '_>, field: &mut GroundCover, ground: &mut Vec<Gr
         }
         i = end;
     }
-    seeds.retain(|d| d.organic > 0.0 || d.mineral > 0.0);
-    // `place` adds seed only on its unreachable refusal; merge any such back in order.
-    let strays = std::mem::take(&mut field.seeds);
-    merge_seeds(&mut seeds, strays);
-    field.seeds = seeds;
+    crate::groundcover::tally("n.gcs.est_due_sites", due_sites);
+    crate::groundcover::tally("n.gcs.est_due_entries", due_entries);
+    // The emptied, found by their slots (still each key's: nothing has moved), then taken out
+    // in key order. Taking one out moves another entry but never empties it.
+    let emptied: Vec<(Site, Species)> = (0..keys.len())
+        .filter(|&at| {
+            let d = &field.seeds[slot(field, at)];
+            !(d.organic > 0.0 || d.mineral > 0.0)
+        })
+        .map(|at| keys[at])
+        .collect();
+    for k in emptied {
+        field.take_seed(k.0, k.1);
+    }
 }
 
 /// The field's burr donor on `site` (plan 3.3.6): the stock of a species with a positive
@@ -672,7 +720,7 @@ pub(crate) fn burr_package(
     site: Site,
     stock: usize,
 ) -> Option<(Species, f64, f64)> {
-    let ci = field.cells.binary_search_by_key(&site, |c| c.site).ok()?;
+    let ci = field.slot(site)?;
     let s = field.cells[ci].stocks.get_mut(stock)?;
     let sc = config.species(s.species);
     let package = package_of(sc);
@@ -701,10 +749,10 @@ pub(crate) fn burr_package(
     Some((s.species, package, mineral))
 }
 
-/// Each field stock's cover in field order: the weights of the field's shade on the stands
-/// of its faces (`step::light_per_stand`), parallel to `groundcover::receivers`.
-pub(crate) fn receiver_covers(field: &GroundCover) -> Vec<f64> {
-    field.cells.iter().flat_map(|c| c.stocks.iter().map(|s| s.cover)).collect()
+/// Each stock's cover of the cells `mine`, in order: the weights of the field's shade on the
+/// stands of its faces (`step::light_per_stand`), parallel to `groundcover::receivers`.
+pub(crate) fn receiver_covers(field: &GroundCover, mine: &[u32]) -> Vec<f64> {
+    mine.iter().flat_map(|&i| field.cells[i as usize].stocks.iter().map(|s| s.cover)).collect()
 }
 
 #[cfg(test)]
