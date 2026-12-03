@@ -1055,6 +1055,7 @@ fn built(config: &FloraConfig, id: u64, site: Site, species: Species, organic: f
     let (wood, foliage, reserve) = newborn_stocks(sc, organic);
     let mut born = Stand {
         last_step_tick: 0,
+        last_send_tick: None,
         id,
         site,
         species,
@@ -1754,7 +1755,8 @@ fn pick_runner(
 /// they fall.
 #[cfg(test)]
 pub(crate) fn propagate(flora: &mut Flora, world: &World, dt: f64, threads: usize, act: &Active) {
-    propagate_with(flora, world, BodyTime::Fixed(dt), threads, act, None);
+    let tick = flora.tick;
+    propagate_with(flora, world, BodyTime::Fixed(dt), tick, threads, act, None);
 }
 
 /// [`propagate`] through the step's column index, when there is one.
@@ -1762,6 +1764,7 @@ pub(crate) fn propagate_with(
     flora: &mut Flora,
     world: &World,
     time: BodyTime,
+    cycle_start: u64,
     threads: usize,
     act: &Active,
     cols: Option<&crate::columns::StandColumns>,
@@ -1841,7 +1844,7 @@ pub(crate) fn propagate_with(
         // ---- one whole package or nothing. A stand below `donor_min` still delivers
         // material it has already paid for.
         let package = package_of(sc);
-        if package <= 0.0 || stands[si].parcel < package {
+        if package <= 0.0 || stands[si].parcel < package || donor.last_send_tick.is_some_and(|t| t.get() >= cycle_start) {
             continue;
         }
         let home = donor.site;
@@ -1883,6 +1886,7 @@ pub(crate) fn propagate_with(
             ledger.runner_canopy_refused[slot] += refused;
             if let Some(site) = target {
                 let before = stands[si].material();
+                stands[si].last_send_tick = std::num::NonZeroU64::new(tick);
                 stands[si].parcel -= package;
                 let mineral = pull_mineral(&mut stands[si], before, package);
                 ledger.propagule_landed[slot] += package;
@@ -1925,6 +1929,7 @@ pub(crate) fn propagate_with(
             Landing::Retry => continue,
         };
         let before = stands[si].material();
+        stands[si].last_send_tick = std::num::NonZeroU64::new(tick);
         stands[si].parcel -= package;
         // The package takes the same fraction of the donor's mineral as it is of the
         // donor's whole material, parcel included.

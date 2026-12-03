@@ -390,6 +390,9 @@ pub struct Site {
 pub struct Stand {
     /// Flora tick of birth or the end of the last visit.
     pub last_step_tick: u64,
+    /// The last tick a package left this donor. A reslice can revisit it in the same clock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_send_tick: Option<std::num::NonZeroU64>,
     /// This stand's identity, from [`FloraLedger::births`]: every stand this layer has
     /// ever created has its own, founders included, and it never changes or repeats. A
     /// founder can die and its own species germinate on its site in the same tick, so a
@@ -6453,6 +6456,10 @@ pub struct Flora {
     /// the start of every tick, never saved.
     #[serde(skip)]
     pub(crate) death_log: Vec<DeathRecord>,
+    /// Schedule in force and the first flora tick when it may change again.
+    /// After a change, honour one traversal so repeated requests cannot skip a slice forever.
+    schedule: spread::Schedule,
+    change_allowed_at: u64,
     /// World ticks since the last plant step ([`FloraConfig::step_every`]): the next step
     /// covers them all, so its `dt` is exact across a load or a changed `step_every`.
     #[serde(default)]
@@ -6569,6 +6576,8 @@ impl Flora {
 
     fn unchecked(config: FloraConfig) -> Flora {
         Flora {
+            schedule: spread::Schedule::of(&config),
+            change_allowed_at: 0,
             config,
             tick: 0,
             stands: Vec::new(),
@@ -6695,8 +6704,7 @@ impl Flora {
 
     pub fn replace_config(&mut self, config: FloraConfig) -> Result<(), String> {
         config.validate()?;
-        let old = std::mem::replace(&mut self.config, config);
-        self.carry_slice_clock(&old);
+        self.config = config;
         for s in &mut self.stands {
             s.resync_layers(self.config.species(s.species));
         }
@@ -6712,28 +6720,34 @@ impl Flora {
         self.tick
     }
 
-    /// **The per-slice clock under a new slice map** ([`spread::carry_since`]): when the
-    /// config just replaced (`old`) spread the step over other slices or tiles than the new
-    /// one, each new slice's count of ticks since it last stepped is carried from the old
-    /// slices its columns belonged to. A 20-to-40 load accounts for each elapsed tick once.
-    /// A stand can be visited again later in the clock that contains the load.
-    /// Left to the clock (which reseeds every slice from the stalest) when
-    /// either side steps whole, the layer has not stepped spread since it was made or loaded,
-    /// or the world's size is not known yet (no crowns indexed against a world).
-    fn carry_slice_clock(&mut self, old: &FloraConfig) {
-        let (from, to) = (spread::slices_of(old), spread::slices_of(&self.config));
-        if from <= 1 || to <= 1 || self.slice_since.len() != from as usize {
+    /// Install the latest request once the previous change has reached every slice.
+    /// Between changes this only compares the small schedule. Rebuild the old map on
+    /// demand after a load, while its saved counts still refer to that map.
+    fn update_schedule(&mut self, world: &World) {
+        let old = self.schedule;
+        let new = spread::Schedule::of(&self.config);
+        if old == new || self.tick < self.change_allowed_at {
             return;
         }
-        if from == to && old.plant_slice_tile == self.config.plant_slice_tile {
+        self.schedule = new;
+        self.change_allowed_at = self.tick + u64::from(new.every);
+        if old.slices <= 1 || self.slice_since.len() != old.slices as usize
+            || (old.slices == new.slices && old.tile == new.tile)
+        {
             return;
         }
-        let Some(wrap) = self.crowns.wrap() else { return };
-        let before = spread::SliceMap::new(from, old.plant_slice_tile, wrap);
-        let after = spread::SliceMap::new(to, self.config.plant_slice_tile, wrap);
-        spread::owe_carry(&mut self.field, &before, &self.slice_since, &after);
-        self.slice_since = spread::carry_since(&before, &self.slice_since, &after);
-        self.spread_map = None;
+        let wrap = world.config().wrap();
+        let before = self.spread_map.take().unwrap_or_else(|| spread::SliceMap::new(old.slices, old.tile, wrap));
+        if new.slices == 1 {
+            // advance() settles the field against the old map on entry to a whole step.
+            self.spread_map = Some(before);
+        } else {
+            let after = spread::SliceMap::new(new.slices, new.tile, wrap);
+            let since = spread::carry_since(&before, &self.slice_since, &after);
+            self.field.owe_reslice(&before, &self.slice_since, 0, |x, z| since[after.slice_of(x, z) as usize]);
+            self.slice_since = since;
+            self.spread_map = Some(after);
+        }
     }
 
     /// This tick's delivery receipts: who sent a package, where it landed and how much of
@@ -7061,6 +7075,7 @@ impl Flora {
         let sc = self.config.species(species);
         let mut stand = Stand {
             last_step_tick: self.tick,
+            last_send_tick: None,
             id: self.ledger.births,
             site,
             species,

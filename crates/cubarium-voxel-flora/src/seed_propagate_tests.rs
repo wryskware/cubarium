@@ -25,6 +25,7 @@ fn propagate_serial(flora: &mut Flora, world: &World, dt: f64) {
 
     for si in 0..stands.len() {
         let donor = stands[si];
+        stands[si].last_step_tick = tick;
         let sc = config.species(donor.species);
         let e_v = sc.energy_density;
         let slot = donor.species.index();
@@ -89,6 +90,7 @@ fn propagate_serial(flora: &mut Flora, world: &World, dt: f64) {
             ledger.runner_canopy_refused[slot] += refused;
             if let Some(site) = target {
                 let before = stands[si].material();
+                stands[si].last_send_tick = std::num::NonZeroU64::new(tick);
                 stands[si].parcel -= package;
                 let mineral = pull_mineral(&mut stands[si], before, package);
                 ledger.propagule_landed[slot] += package;
@@ -117,6 +119,7 @@ fn propagate_serial(flora: &mut Flora, world: &World, dt: f64) {
             Landing::Retry => continue,
         };
         let before = stands[si].material();
+        stands[si].last_send_tick = std::num::NonZeroU64::new(tick);
         stands[si].parcel -= package;
         // The package takes the same fraction of the donor's mineral as it is of the
         // donor's whole material, parcel included.
@@ -211,6 +214,7 @@ fn propagate_serial(flora: &mut Flora, world: &World, dt: f64) {
             continue;
         }
         let mut b = newborn(config, ledger, d.site, d.species, d.organic, d.mineral);
+        b.last_step_tick = tick;
         // The parent feeds its daughter until it pays its own upkeep
         // ([`SpeciesConfig::runner_support_s`], `step::support_runners`).
         let dsc = config.species(d.species);

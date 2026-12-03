@@ -25,6 +25,21 @@ use std::sync::Arc;
 use crate::splice::Splices;
 use crate::{FloraConfig, Ground, Site, Stand};
 
+/// The schedule actually being visited. A live change can request another one
+/// while this one finishes its first traversal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Schedule {
+    pub every: u32,
+    pub slices: u32,
+    pub tile: u32,
+}
+
+impl Schedule {
+    pub(crate) fn of(config: &FloraConfig) -> Self {
+        Self { every: config.step_every.max(1), slices: slices_of(config), tile: config.plant_slice_tile }
+    }
+}
+
 /// The world's columns split into slices ([`SliceMap::slice_of`]).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SliceMap {
@@ -894,16 +909,6 @@ pub(crate) fn carry_since(old: &SliceMap, old_since: &[u32], new: &SliceMap) -> 
         }
     }
     out.into_iter().map(|n| n.unwrap_or(stalest)).collect()
-}
-
-/// **[`carry_since`]'s change owed to the field** (GC-SLICE-FIX): a new slice that gathers
-/// columns from old slices of different counts counts from the largest, and each field column
-/// of a fresher one is excused the difference
-/// ([`crate::groundcover::GroundCover::owe_reslice`]), so the field charges every column
-/// exactly its own time. The stands are still charged the largest (one `dt` a step).
-pub(crate) fn owe_carry(field: &mut crate::groundcover::GroundCover, old: &SliceMap, old_since: &[u32], new: &SliceMap) {
-    let since = carry_since(old, old_since, new);
-    field.owe_reslice(old, old_since, 0, |x, z| since[new.slice_of(x, z) as usize]);
 }
 
 /// The slice due on world tick `world_tick`, if any: slice `k` steps on the ticks with

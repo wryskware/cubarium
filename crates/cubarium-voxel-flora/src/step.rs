@@ -210,7 +210,8 @@ fn advance(flora: &mut Flora, clocked: bool, world: &World) -> Option<(u64, Acti
     flora.deliveries.clear();
     flora.death_log.clear();
     flora.since_step = flora.since_step.saturating_add(1);
-    let slices = crate::spread::slices_of(&flora.config);
+    flora.update_schedule(world);
+    let crate::spread::Schedule { every, slices, tile } = flora.schedule;
     if !clocked || slices <= 1 {
         // The whole step. A layer that was spread steps whole from its stalest slice; the
         // field's columns of the fresher slices are excused the difference (GC-SLICE-FIX).
@@ -221,7 +222,7 @@ fn advance(flora: &mut Flora, clocked: bool, world: &World) -> Option<(u64, Acti
             owe_reslice(flora, 1, |_, _| count);
             flora.slice_since.clear();
         }
-        let due = !clocked || plant_tick(world_tick, flora.config.step_every);
+        let due = !clocked || plant_tick(world_tick, every);
         let span = if due { std::mem::take(&mut flora.since_step) } else { flora.since_step };
         flora.field.set_clock(None, &[if due { 0 } else { span }]);
         if !due {
@@ -255,11 +256,11 @@ fn advance(flora: &mut Flora, clocked: bool, world: &World) -> Option<(u64, Acti
         flora.shower_end = Some(flora.tick);
     }
     flora.was_raining = raining;
-    let (tile, wrap) = (flora.config.plant_slice_tile, world.config().wrap());
+    let wrap = world.config().wrap();
     if !flora.spread_map.as_ref().is_some_and(|m| m.fits(slices, tile, wrap)) {
         flora.spread_map = Some(crate::spread::SliceMap::new(slices, tile, wrap));
     }
-    let due = crate::spread::due(world_tick, flora.config.step_every, slices);
+    let due = crate::spread::due(world_tick, every, slices);
     let span = due.map(|k| {
         flora.since_step = 0;
         // PLANT-SPREAD C: a slice's step names what it moves (the change list's epochs, at
@@ -279,7 +280,7 @@ fn advance(flora: &mut Flora, clocked: bool, world: &World) -> Option<(u64, Acti
 /// ticks behind). Each field column and newborn stock is excused the difference
 /// ([`crate::groundcover::GroundCover::owe_reslice`]). No map known for the old counts (a
 /// load that never stepped spread): nothing is excused, and the field's fresher columns are
-/// charged from the stalest as the stands are.
+/// charged from the stalest.
 fn owe_reslice(flora: &mut Flora, lag: u32, count: impl Fn(u32, u32) -> u32) {
     let Flora { field, spread_map, slice_since, .. } = flora;
     if let Some(old) = spread_map.as_ref().filter(|m| m.count() as usize == slice_since.len()) {
@@ -697,11 +698,11 @@ fn finish_step(flora: &mut Flora, world: &World, step: PlantStep, threads: usize
     });
     // A bloom's start is keyed by the clock (PLANT-SPREAD F): on a spread step, the plant tick
     // of the clock's first slice, the same for every slice of one clock.
-    let bloom_tick = match act.map() {
+    let cycle_start = match act.map() {
         None => flora.tick,
-        Some(map) => flora.tick.saturating_sub(u64::from(act.index()) * u64::from(flora.config.step_every.max(1)) / u64::from(map.count())),
+        Some(map) => flora.tick.saturating_sub(u64::from(act.index()) * u64::from(flora.schedule.every) / u64::from(map.count())),
     };
-    cubarium_voxel::voxel_phase!(Cover, { cubarium_voxel::voxel_spot!("cover.grow", { crate::cover::grow(flora, world, climate, span, bloom_tick, threads) }) });
+    cubarium_voxel::voxel_phase!(Cover, { cubarium_voxel::voxel_spot!("cover.grow", { crate::cover::grow(flora, world, climate, span, cycle_start, threads) }) });
     cubarium_voxel::voxel_spot!("plant.list_faces", { list_faces(flora) });
     if !flora.field.is_empty() {
         let Flora { config, field, ground, ledger, .. } = &mut *flora;
@@ -746,7 +747,7 @@ fn finish_step(flora: &mut Flora, world: &World, step: PlantStep, threads: usize
         cols
     });
     cubarium_voxel::voxel_phase!(Propagate, {
-        cubarium_voxel::voxel_spot!("propagate.stands", { crate::seeds::propagate_with(flora, world, BodyTime::Until(flora.tick), threads, &act, cols.as_ref()) })
+        cubarium_voxel::voxel_spot!("propagate.stands", { crate::seeds::propagate_with(flora, world, BodyTime::Until(flora.tick), cycle_start, threads, &act, cols.as_ref()) })
     });
     // Its lists kept for the next step's (PLANT-SPREAD D).
     flora.column_scratch = cols;

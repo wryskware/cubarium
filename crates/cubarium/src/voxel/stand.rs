@@ -2361,6 +2361,7 @@ mod tests {
             style_of(flora.view(), &{
                 let mut stand = Stand {
                     last_step_tick: 0,
+                    last_send_tick: None,
                     id: 0,
                     site: Site { x: 0, y: 0, z: 0 },
                     species: sp,
@@ -2518,6 +2519,7 @@ mod tests {
             for wood in [sc.alive_min, sc.wood_max] {
                 let mut stand = Stand {
                     last_step_tick: 0,
+                    last_send_tick: None,
                     id: 0,
                     site: Site { x: 10, y: 3, z: 2 },
                     species,
@@ -2595,6 +2597,7 @@ mod tests {
             let sc = flora.config().species(species);
             let mut stand = Stand {
                 last_step_tick: 0,
+                last_send_tick: None,
                 id: 0,
                 site: Site { x: 10, y: 3, z: 2 },
                 species,
@@ -2789,6 +2792,7 @@ mod tests {
         for wood in [sc.alive_min, sc.wood_max] {
             let mut stand = Stand {
                 last_step_tick: 0,
+                last_send_tick: None,
                 id: 0,
                 site: Site { x: 10, y: 3, z: 2 },
                 species: Species::Glowcap,

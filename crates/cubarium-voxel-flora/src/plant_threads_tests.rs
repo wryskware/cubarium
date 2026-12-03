@@ -108,7 +108,7 @@ fn spore_run(start: &Flora, w: &World, ticks: u64, threads: usize, serial: bool)
             for s in &mut f.stands {
                 s.parcel = package;
             }
-            propagate_with(&mut f, w, crate::step::BodyTime::Fixed(1.0), threads, &Active::all(), None);
+            propagate_with(&mut f, w, crate::step::BodyTime::Fixed(1.0), u64::MAX, threads, &Active::all(), None);
             after.push(saved(&f));
         }
     });
@@ -159,7 +159,7 @@ fn a_seed_lost_earlier_in_the_sweep_changes_a_later_spore_landing() {
             .map(|s| (s.id, landing(&w.view(), &f.ground, &f.config, f.config.species(CAP), s.site, s.wood, w.config().seed, f.tick)))
             .collect();
         let sent = f.deliveries.len();
-        with_test_pieces(true, 1, || propagate_with(&mut f, &w, crate::step::BodyTime::Fixed(1.0), 1, &Active::all(), None));
+        with_test_pieces(true, 1, || propagate_with(&mut f, &w, crate::step::BodyTime::Fixed(1.0), u64::MAX, 1, &Active::all(), None));
         // A donor whose spore was banked by the sweep though the ground before it refused it.
         for d in &f.deliveries[sent..] {
             let planned = before.iter().find(|(id, _)| *id == d.donor).map(|p| p.1);

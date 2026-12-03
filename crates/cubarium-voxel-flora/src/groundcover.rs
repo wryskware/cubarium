@@ -1218,6 +1218,7 @@ fn stand_in(config: &FloraConfig, site: Site, faces: u32, s: &CoverStock) -> Sta
     let a = (s.cover * f64::from(faces)).max(f64::MIN_POSITIVE);
     let mut st = Stand {
         last_step_tick: 0,
+        last_send_tick: None,
         id: u64::MAX,
         site,
         species: s.species,
