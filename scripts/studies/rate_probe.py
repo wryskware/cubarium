@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
-"""Submit a headless census of founding animals on fresh and grown food.
+"""Submit a headless census of hungry founding animals on fresh and grown food.
 
-The saved founders bring their original stomachs, reserves, eggs and larvae.
 Adult thinning leaves eggs and larvae behind, so three otherwise equal saves
 control those two founding stages separately. All measured windows run in full.
 """
@@ -10,6 +9,7 @@ import csv
 import fcntl
 import filecmp
 import json
+import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import platform
@@ -37,6 +37,9 @@ VARIANTS = {
     "larvae": ["fauna.founders.lanternjaw.founding_count=0"],
 }
 PAIRS = [(PACK, "frondgrazer"), ("seedporter", "littershredder"), ("lanternjaw", "frondgrazer")]
+GRAZERS = ("frondgrazer", "loftstrider")
+WINDOWS = ((0, 12), (12, 24), (24, 60))
+ARRIVAL_RESERVE = 0.05  # Below the founding wake threshold's reserve fraction.
 
 
 def built(meta, commit, name):
@@ -75,26 +78,36 @@ def submit(args):
     bins = pinned_tools(commit)
     out = Path(tempfile.mkdtemp(prefix=f"{commit[:9]}-", dir=SCRATCH))
     config = pinned_config(ROOT, commit, args.preset, out / "source")
-    helper = out / "rate_probe.py"
-    shutil.copyfile(HERE, helper)
-    shutil.copyfile(HERE.with_name("vitals_summary.py"), out / "vitals_summary.py")
-    run = dict(kind="command", name=f"rate-probe-{commit[:9]}", cwd=str(ROOT), out=str(out / "lab"),
-               threads=args.parallel * args.threads, mem_gb=1 + args.parallel, est_h=0.08,
-               env={"TMPDIR": str(out), "CUBARIUM_WATER_GPU": "off", "PYTHONDONTWRITEBYTECODE": "1"},
-               argv=[sys.executable, "-B", str(helper), "worker", str(ROOT), str(out), str(config), str(bins["voxel_census"]),
-                     str(bins["light_probe"]), commit, str(args.seed), str(args.minutes), str(args.parallel), str(args.threads)])
+    inputs = out / "inputs"
+    inputs.mkdir()
+    for src in (HERE, HERE.with_name("vitals_summary.py"), ROOT / "scripts/run-study.py"):
+        shutil.copy2(src, inputs / src.name)
+    for name, source in bins.items():
+        # Keep remote staging small while leaving the cached debug binaries intact.
+        subprocess.run(["objcopy", "--strip-debug", source, inputs / name], check=True)
+    files = {str(p): "{job}/inputs/" + p.name for p in inputs.iterdir()}
+    files[str(config)] = "{job}/inputs/source/" + args.preset
+    run = dict(kind="command", name=f"rate-probe-{commit[:9]}", cwd="{out}", out=str(out / "lab"),
+               files=files, threads=args.parallel * args.threads, mem_gb=1 + args.parallel, est_h=0.12,
+               env={"CUBARIUM_WATER_GPU": "off", "PYTHONDONTWRITEBYTECODE": "1"},
+               argv=["python3", "-B", str(inputs / HERE.name), "worker", "{out}", str(config), args.preset,
+                     str(inputs / "voxel_census"), str(inputs / "light_probe"), commit,
+                     str(args.seed), str(args.minutes), str(args.parallel), str(args.threads)])
     spec = out / "spec.json"
     spec.write_text(json.dumps(run, indent=2))
     subprocess.run([LAB, "submit", spec], check=True)
-    print(f"TSV {out}/rates.tsv\nPrinted table {out}/lab/run/stdout.log")
+    print(f"TSV {out}/lab/run/rates.tsv\nPrinted table {out}/lab/run/stdout.log")
 
 
 def simulate(binary, folder, slot, threads, args):
     folder.mkdir(parents=True, exist_ok=True)
-    cmd = [sys.executable, ROOT / "scripts/run-study.py", "--slot", str(slot), "--",
+    launcher = HERE.with_name("run-study.py") if HERE.parent.name == "inputs" else ROOT / "scripts/run-study.py"
+    cmd = [sys.executable, launcher, "--slot", str(slot), "--",
            binary, *args, f"threads={threads}"]
+    started = time.monotonic()
     with (folder / "census.csv").open("w") as data, (folder / "stderr.log").open("w") as err:
         subprocess.run(cmd, cwd=folder, stdout=data, stderr=err, check=True)
+    return time.monotonic() - started
 
 
 def thin(folder, keep):
@@ -129,6 +142,55 @@ def stock(row, lineage):
     return sum(float(row[c]) for c in columns) if columns else None
 
 
+def interval_rates(rows):
+    # Row zero is a boundary snapshot. Each later row accounts for the minute ending there.
+    interval = rows[1:]
+    minutes = len(interval)
+    intake, upkeep, motor = (sum(float(r[k]) for r in interval) / minutes
+                             for k in ("intake_organic", "upkeep_organic", "motor_organic"))
+    body_s = sum(float(r["body_s"]) for r in interval)
+    awake_s = sum(float(r["awake_body_s"]) for r in interval)
+    spend = upkeep + motor
+    reason = ""
+    if not intake:
+        if not body_s:
+            reason = "no active bodies"
+        elif not awake_s:
+            reason = "asleep"
+        elif not any(int(r["eating_n"]) or int(r["emergency_n"]) for r in rows):
+            reason = "never observed hungry"
+        else:
+            reason = "no food taken while hungry"
+    ratio = intake / spend if intake and spend else None
+    flag = "NO READING" if reason else "NO SPEND" if ratio is None else "LOW" if ratio < 1 else ""
+    return dict(intake=intake, upkeep=upkeep, move_cost=motor, net=intake - spend, ratio=ratio,
+                body_minutes=body_s / 60, feed=weighted(interval, "feeding_share", "awake_body_s"),
+                moving=weighted(interval, "moving_share", "awake_body_s"),
+                asleep=1 - awake_s / body_s if body_s else None,
+                stomach=weighted(interval, "stomach_fill_mean"),
+                hunting=weighted(interval, "hunting_share", "awake_body_s"),
+                flag=flag, no_reading_reason=reason)
+
+
+def hunt_reading(census, hunter, prey, minutes):
+    first, last = census[0], census[-1]
+    key = KEY[hunter]
+    kills_col = f"kills_{key}_{KEY[prey]}"
+    count = int(last[kills_col]) - int(first[kills_col])
+    first_kill = next((int(r["sim_min"]) - int(first["sim_min"]) for r in census[1:]
+                       if int(r[kills_col]) > int(first[kills_col])), None)
+    eaten = float(last["carrion_eaten_" + key]) - float(first["carrion_eaten_" + key])
+    left = float(last["carrion"])
+    left_at_kill = (float(last["hound_kills_left_organic"]) - float(first["hound_kills_left_organic"])
+                    if hunter == PACK else None)
+    return dict(kills=count, kills_h=count * 60 / minutes, first_kill_min=first_kill,
+                strikes=int(last["strikes_" + key]) - int(first["strikes_" + key]),
+                hits=int(last["hits_" + key]) - int(first["hits_" + key]),
+                carrion_eaten_kg=eaten, carrion_left_kg=left, left_at_kill_kg=left_at_kill,
+                eaten_per_kill_kg=eaten / count if count else None,
+                left_per_kill_kg=left / count if count else None)
+
+
 def summarize(folder, scene, keep, start, minutes, caps):
     census = census_rows(folder)
     validate(census, keep, start, minutes)
@@ -139,42 +201,32 @@ def summarize(folder, scene, keep, start, minutes, caps):
         rows = [r for r in vitals if r["lineage"] == key]
         if [float(r["minute"]) for r in rows] != list(range(start, start + minutes + 1)):
             raise ValueError(f"incomplete vitals for {name}")
-        interval = rows[1:]
-        body_s = sum(float(r["body_s"]) for r in interval)
-        awake_s = sum(float(r["awake_body_s"]) for r in interval)
-        body_minutes = body_s / 60
-        intake, upkeep, motor = (sum(float(r[k]) for r in interval) / minutes
-                                 for k in ("intake_organic", "upkeep_organic", "motor_organic"))
-        net = intake - upkeep - motor
-        ratio = intake / (upkeep + motor) if upkeep + motor else None
         first, last = rows[0], rows[-1]
+        rates = interval_rates(rows)
+        reserve_start = number(first, "fullness_p50")
+        stomach_start = number(first, "stomach_fill_mean")
+        if int(first["n"]) and (reserve_start is None or reserve_start > 0.1 or stomach_start != 0):
+            raise ValueError(f"{name} did not start hungry: reserve {reserve_start}, stomach {stomach_start}")
         end_reserve = number(last, "fullness_p50")
         # Median fractional fullness times the endpoint's mean body capacity.
         typical = (end_reserve * float(census[-1]["body_" + key]) * caps[name]
                    if end_reserve is not None else None)
-        empty = typical * (body_minutes / minutes) / -net if net < 0 and typical is not None else None
+        net = rates["net"]
+        empty = (typical * (rates["body_minutes"] / minutes) / -net
+                 if net < 0 and typical is not None and rates["ratio"] is not None else None)
         data = dict(scene=scene, lineage=name, start_n=int(first["n"]), end_n=int(last["n"]),
-                    intake=intake, upkeep=upkeep, move_cost=motor, net=net, ratio=ratio,
-                    feed=weighted(interval, "feeding_share", "awake_body_s"),
-                    moving=weighted(interval, "moving_share", "awake_body_s"),
-                    asleep=(body_s - awake_s) / body_s if body_s else None, stomach=weighted(interval, "stomach_fill_mean"),
-                    reserve_start=number(first, "fullness_p50"), reserve_end=end_reserve, empty_min_est=empty,
+                    **rates, reserve_start=reserve_start, stomach_start=stomach_start,
+                    reserve_end=end_reserve, empty_min_est=empty,
                     stock_start=stock(census[0], name), stock_end=stock(census[-1], name),
-                    eggs_start=int(census[0]["eggs_" + key]), body_minutes=body_minutes,
+                    eggs_start=int(census[0]["eggs_" + key]),
                     standing_foliage_start=float(census[0]["standing_foliage"]),
-                    standing_foliage_end=float(census[-1]["standing_foliage"]),
-                    left_at_kill_kg=None,
-                    kills_h=None, carrion_eaten_kg=None, carrion_left_kg=None)
+                    standing_foliage_end=float(census[-1]["standing_foliage"]))
+        for begin, end in WINDOWS + ((0, 24),):
+            window = interval_rates(rows[begin:end + 1]) if name in GRAZERS and len(keep) == 1 and end <= minutes else {}
+            for metric in ("ratio", "flag", "no_reading_reason"):
+                data[f"{metric}_{begin}_{end}"] = window.get(metric)
         if len(keep) == 2 and name == keep[0]:
-            kills = "kills_" + key + "_" + KEY[keep[1]]
-            eaten = "carrion_eaten_" + key
-            data.update(kills_h=(int(census[-1][kills]) - int(census[0][kills])) * 60 / minutes,
-                        carrion_eaten_kg=float(census[-1][eaten]) - float(census[0][eaten]),
-                        carrion_left_kg=float(census[-1]["carrion"]))
-            if name == PACK:
-                away = "hound_kills_left_organic"
-                data["left_at_kill_kg"] = float(census[-1][away]) - float(census[0][away])
-        data["flag"] = "LOW" if ratio is not None and ratio < 1 else ("NO SPEND" if ratio is None else "")
+            data.update(hunt_reading(census, name, keep[1], minutes))
         result.append(data)
     return result
 
@@ -187,14 +239,10 @@ def diagnosis(r, grown=None):
     a, b = r["stock_start"], r["stock_end"]
     evidence = (f"food kg {display(a)} to {display(b)}, feeding {display(r['feed'])}, "
                 f"moving {display(r['moving'])}, asleep {display(r['asleep'])}, stomach {display(r['stomach'])}")
-    if r["intake"] == 0 and (r["reserve_end"] or 0) >= .99 and (r["stomach"] or 0) > .5:
-        limit = "gut still supplied by founding stores"
-    elif r["kills_h"] is not None and r["kills_h"] == 0 and r["lineage"] in (PACK, "lanternjaw") and not b:
+    if r.get("kills") == 0 and r["lineage"] in (PACK, "lanternjaw") and not b:
         limit = "finding and catching prey"
-    elif a == 0 and b == 0 and r["intake"] == 0:
-        limit = "food stock"
     elif (grown and grown["ratio"] is not None and grown["ratio"] >= 1 and b
-          and grown["stock_start"] is not None and grown["stock_start"] > a):
+          and a is not None and grown["stock_start"] is not None and grown["stock_start"] > a):
         limit = "finding and biting on founding food"
         evidence += f", grown food {display(grown['stock_start'])} kg gives intake/spend {display(grown['ratio'])}"
     elif (r["asleep"] or 0) > .5:
@@ -217,7 +265,8 @@ def write_table(out, rows):
         r["limit"] = diagnosis(r, paired) if r["flag"] == "LOW" else ""
     path = out / "rates.tsv"
     with path.with_suffix(".part").open("w") as stream:
-        writer = csv.DictWriter(stream, rows[0].keys(), delimiter="\t")
+        fields = dict.fromkeys(key for row in rows for key in row)
+        writer = csv.DictWriter(stream, fields, delimiter="\t")
         writer.writeheader()
         writer.writerows(rows)
     path.with_suffix(".part").replace(path)
@@ -227,20 +276,34 @@ def write_table(out, rows):
     for r in rows:
         cells = [display(r[k]) for k in ("intake","upkeep","move_cost","net","ratio","feed","moving","asleep",
                                          "stomach","reserve_start","reserve_end","empty_min_est")]
-        print(f"{r['lineage']:16} {r['scene']:24} " + " ".join(f"{c:>5}" for c in cells) + " " + r["flag"])
+        status = "no reading (" + r["no_reading_reason"] + ")" if r["no_reading_reason"] else r["flag"]
+        print(f"{r['lineage']:16} {r['scene']:24} " + " ".join(f"{c:>5}" for c in cells) + " " + status)
+    print("Intake/spend by minutes since arrival (! = under 1)")
+    for r in rows:
+        if r["lineage"] in GRAZERS and r["scene"] in ("fresh", "grown"):
+            readings = []
+            for begin, end in WINDOWS:
+                suffix = f"{begin}_{end}"
+                reason = r["no_reading_reason_" + suffix]
+                value = f"no reading ({reason})" if reason else display(r["ratio_" + suffix])
+                flag = "!" if r["flag_" + suffix] == "LOW" else ""
+                readings.append(f"{begin}-{end} {value}{flag}")
+            print(f"{r['lineage']} {r['scene']}: " + ", ".join(readings))
     for r in rows:
         if r["limit"]:
             print(f"{r['lineage']} {r['scene']}: {r['limit']}")
-        if r["kills_h"] is not None:
+        if "kills" in r:
             left = "" if r["left_at_kill_kg"] is None else f", {display(r['left_at_kill_kg'])} kg left at the kill site"
-            print(f"{r['lineage']} {r['scene']}: {display(r['kills_h'])} prey kills/h, "
-                  f"{display(r['carrion_eaten_kg'])} kg carrion eaten, {display(r['carrion_left_kg'])} kg still on ground{left}")
+            first = f"first kill by minute {r['first_kill_min']}" if r["kills"] else f"no kill in {r['minutes']} min"
+            print(f"{r['lineage']} {r['scene']}: {first}, {display(r['kills_h'])} kills/h, "
+                  f"{r['hits']}/{r['strikes']} hits/strikes, hunting share {display(r['hunting'])}, "
+                  f"{display(r['carrion_eaten_kg'])} kg eaten, {display(r['carrion_left_kg'])} kg on ground at end{left}; "
+                  f"scene kg/kill eaten {display(r['eaten_per_kill_kg'])}, on ground {display(r['left_per_kill_kg'])}")
 
 
-def worker(repo, out, config, census, founder, commit, seed, minutes, parallel, threads):
-    global ROOT
-    ROOT = Path(repo)
+def worker(out, config, preset, census, founder, commit, seed, minutes, parallel, threads):
     out = Path(out)
+    os.environ["TMPDIR"] = str(out)
     seed, minutes, parallel, threads = map(int, (seed, minutes, parallel, threads))
     start_time = time.monotonic()
 
@@ -249,6 +312,7 @@ def worker(repo, out, config, census, founder, commit, seed, minutes, parallel, 
         target = out / kind
         simulate(founder, target, slot, threads,
                  [f"config={config}", f"seed={seed}", "minutes=0", f"save={target}/start",
+                  f"set=fauna.founding.arrival_reserve={ARRIVAL_RESERVE}", "set=fauna.founding.arrival_stomach=0",
                   *["set=" + s for s in sets]])
 
     with ThreadPoolExecutor(parallel) as pool:
@@ -262,8 +326,9 @@ def worker(repo, out, config, census, founder, commit, seed, minutes, parallel, 
 
     def grow():
         folder = grown.parent
-        simulate(census, folder, 0, threads, ["1", f"load={base}", thin(folder, ()), f"save={grown}"])
+        elapsed = simulate(census, folder, 0, threads, ["1", f"load={base}", thin(folder, ()), f"save={grown}"])
         validate(census_rows(folder), (), 0, 60)
+        return elapsed
 
     def scene(item):
         slot, (age, keep) = item
@@ -272,31 +337,39 @@ def worker(repo, out, config, census, founder, commit, seed, minutes, parallel, 
         variant = "larvae" if "bellwing" in keep else "eggs" if "lanternjaw" in keep else "bodies"
         source = out / variant / "start"
         start = 60 if age == "grown" else 0
+        duration = 60 if keep == PAIRS[0] or (len(keep) == 1 and keep[0] in GRAZERS) else minutes
         fork = folder / "start"
         fork.mkdir(parents=True)
         for part in ("world.bin", "flora.bin", "minute", "fauna.bin"):
             origin = source if part == "fauna.bin" else grown if start else base
             (fork / part).symlink_to(origin / part)
         params = folder / "params.toml"
-        simulate(census, folder, slot + 1, threads,
-                 [str(minutes / 60), f"load={fork}", thin(folder, keep), f"vitals={folder}/vitals", f"params={params}"])
+        elapsed = simulate(census, folder, slot + 1, threads,
+                           [str(duration / 60), f"load={fork}", thin(folder, keep),
+                            f"vitals={folder}/vitals", f"params={params}"])
         meta = json.loads((folder / "vitals/meta.json").read_text())
         if not commit.startswith(meta["git_commit"]):
             raise ValueError(f"census version {meta['git_commit']} differs from {commit}")
         founders = tomllib.loads(params.read_text())["fauna"]["founders"]
         caps = {n: f["core"]["reserve_cap"] for n, f in zip(NAMES, founders, strict=True)}
-        return summarize(folder, label, keep, start, minutes, caps)
+        readings = summarize(folder, label, keep, start, duration, caps)
+        for row in readings:
+            row.update(commit=commit, preset=preset, seed=seed, minutes=duration)
+        return readings, elapsed
 
+    order = GRAZERS + tuple(n for n in NAMES if n not in GRAZERS)
     with ThreadPoolExecutor(parallel) as pool:
         growth = pool.submit(grow)
-        fresh = [("fresh", (n,)) for n in NAMES] + [("pair", p) for p in PAIRS]
+        fresh = [("pair", PAIRS[0])] + [("fresh", (n,)) for n in order] + [("pair", p) for p in PAIRS[1:]]
         futures = [pool.submit(scene, item) for item in enumerate(fresh)]
-        growth.result()
-        futures += [pool.submit(scene, (i, ("grown", (n,)))) for i, n in enumerate(NAMES)]
-        rows = [row for future in futures for row in future.result()]
-    for row in rows:
-        row.update(commit=commit, preset=str(Path(config).relative_to(out / "source")), seed=seed, minutes=minutes)
+        growth_seconds = growth.result()
+        futures += [pool.submit(scene, (i, ("grown", (n,)))) for i, n in enumerate(order)]
+        results = [future.result() for future in futures]
+    rows = [row for readings, _ in results for row in readings]
+    rows.sort(key=lambda r: (r["scene"] not in ("fresh", "grown"), r["scene"], NAMES.index(r["lineage"])))
     write_table(out, rows)
+    print(f"One shared plant growth took {growth_seconds:.1f} s. "
+          f"Slowest grown scene took {max(elapsed for _, elapsed in results[len(fresh):]):.1f} s.")
     print(f"One commit took {time.monotonic() - start_time:.1f} wall seconds.", flush=True)
 
 
@@ -309,6 +382,6 @@ if __name__ == "__main__":
         parser.add_argument("--preset", default="config/desktop/terrarium.toml", help="config path relative to the measured commit")
         parser.add_argument("--seed", type=int, default=3)
         parser.add_argument("--minutes", type=int, choices=range(1, 61), metavar="1..60", default=24)
-        parser.add_argument("--parallel", type=int, choices=range(1, 13), default=12)
+        parser.add_argument("--parallel", type=int, choices=range(1, 17), default=16)
         parser.add_argument("--threads", type=int, choices=range(1, 4), default=1)
         submit(parser.parse_args())
