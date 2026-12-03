@@ -467,6 +467,12 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   but a colony is cool for art too. i mean i remember i had some vague ideas about managing the asteroid remotely
   and setting up a camp as the ships AI and drones, but none of that is fleshed out and feels like something to
   work on later when im in more of the game design mode vs engine design phase."
+- **Bellwings are few, like hummingbirds, not a swarm of flies** (Wrysk, 2026-12-03, on a balance run that
+  reached 936 and 1,930 bellwings in three hours): "we cant be having like 2000 bellwing. just doesnt make sense.
+  they arent like flies, theyre like hummingbirds. and we certainly do not need to be simulating an extra 2000
+  individuals making flight decisions at 20hz. the map in game is going to look cluttered and itll create terrible
+  lag." Direction; no count decided. The cost of many flying bodies goes to the sim-speed thread (dynamic
+  podding/swarm work), the population itself to the ecology balance.
 - **Veilhound breeding follows the dry season** (2026-12-02, a leaning, asked while reviewing neon's clock
   package `eco-c2-clocks`, which moved the breeding window onto a fixed 8-hour year unrelated to the Core's dry
   season): "probably after dry season. its roughly the same timeframe?" It is not the same timeframe in that
