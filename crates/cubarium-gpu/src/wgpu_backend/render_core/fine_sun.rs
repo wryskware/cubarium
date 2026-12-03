@@ -262,6 +262,10 @@ impl FineSun {
         Ok(resize)
     }
 
+    pub(super) fn layered_wind(&self) -> bool {
+        self.header[26] != 0 && self.header[28] != 0 && self.header[31] != 0
+    }
+
     pub(super) fn meadow_clock(&mut self, seconds: f64) {
         if self.header[26] != 0 && self.header[28] != 0 {
             let time = (seconds.rem_euclid(8.0) as f32).to_bits();

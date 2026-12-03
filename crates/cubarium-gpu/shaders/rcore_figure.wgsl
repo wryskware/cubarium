@@ -327,7 +327,8 @@ const FIG_SAMPLES = 4;
 // `pc.k.x`: whether any figure drew tile B this frame; `pc.k.yz` (LAYER-B-RECT): the screen
 // pixel layer B's texel (0, 0) stands for. `pc.k.w` enables A at `pc.atlas.xy`.
 // Outside either layer no pixel had a fragment; do not read outside its rect.
-fn figComposite(fragCoord: vec4f) -> vec4f {
+struct FigCoverage { @location(0) colour: vec4f, @location(1) touched: f32 }
+fn figComposite(fragCoord: vec4f) -> FigCoverage {
     let px = vec2<i32>(fragCoord.xy);
     let pa = px - vec2<i32>(pc.atlas.xy);
     let useA = pc.k.w != 0 && all(pa >= vec2(0)) && all(pa < vec2<i32>(textureDimensions(layerAFig)));
@@ -337,6 +338,9 @@ fn figComposite(fragCoord: vec4f) -> vec4f {
     var emit = vec3(0.0);
     var nearest = 2.0;
     var nearFig = 0u;
+    // R8Unorm coverage: clear = terrain, half = meadow, one = other figure.
+    // A mixed footprint containing an animal still takes the animal rule.
+    var coverage = 0.5;
     for (var s = 0; s < FIG_SAMPLES; s++) {
         var ia = 0u;
         if (useA) { ia = textureLoad(layerAFig, pa, s).r; }
@@ -376,6 +380,7 @@ fn figComposite(fragCoord: vec4f) -> vec4f {
         }
         let g = figs[id - 1u];
         let fade = clamp(g.anchor.w, 0.0, 1.0);
+        if (a*fade > 0.0 && g.tiles.w == 0) { coverage = 1.0; }
         col *= fade;
         em *= fade;
         a *= fade;
@@ -394,17 +399,16 @@ fn figComposite(fragCoord: vec4f) -> vec4f {
         textureStore(figSurface, px, vec4(frame, 3u << 11u, bitcast<u32>(lifeLinear(nearest)),
             pack4x8unorm(vec4(rcSrgb(emit / f32(FIG_SAMPLES)), 0.0))));
     }
-    return out;
+    return FigCoverage(out, coverage);
 }
 
 @fragment
 fn rcFigComposite(@builtin(position) pos: vec4f) -> @location(0) vec4f {
-    return figComposite(pos);
+    return figComposite(pos).colour;
 }
 
-struct FigCoverage { @location(0) colour: vec4f, @location(1) touched: f32 }
 @fragment
 fn rcFigCoverage(@builtin(position) pos: vec4f) -> FigCoverage {
     // figComposite discards zero coverage. Even one surviving MSAA sample colours history.
-    return FigCoverage(figComposite(pos), 1.0);
+    return figComposite(pos);
 }

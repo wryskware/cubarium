@@ -1145,7 +1145,7 @@ impl FinePass {
                 (-1i32) as u32,
                 (-1i32) as u32,
                 frame_index as u32,
-                0,
+                u32::from(layered), // tiles.w: AG-8 shares the figure layers
                 highlight.to_bits(),
                 0,
                 0,

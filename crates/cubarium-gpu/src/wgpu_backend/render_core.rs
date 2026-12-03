@@ -3128,9 +3128,11 @@ impl RenderCore {
         let fine_moves = self.fine.as_mut().is_some_and(|f| f.take_moved());
         let life_moves = self.life_clock.is_some_and(|(frame, fine, figures)|
             frame != clock.0 || figures != clock.2 || (fine != clock.1 && fine_moves));
+        let meadow_moves = self.fine_sun.layered_wind()
+            && self.life_clock.is_some_and(|(_, fine, _)| fine != clock.1);
         self.life_clock = Some(clock);
         let laps = [self.world_size.0 as f32, if self.wrap_z { self.world_size.2 as f32 } else { 0.0 }];
-        let facts = temporal::FrameFacts { size, settings, epoch: look.camera_epoch, sun: look.sun, laps, life_moves, life_drawn: look.life };
+        let facts = temporal::FrameFacts { size, settings, epoch: look.camera_epoch, sun: look.sun, laps, life_moves, meadow_moves, life_drawn: look.life };
         let jittered = taa.begin(*view, facts);
         let drawn = self.record_world(gpu, encoder, renderer, &jittered, look, scene, timing, Some((&mut taa, view)));
         self.temporal = drawn.is_ok().then_some(taa);

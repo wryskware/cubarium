@@ -125,14 +125,16 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
     let sky = z >= SKY_SEEN;
     let kind = (s.y >> 11u) & 3u;
     let water = (s.w >> 24u) != 0u;
-    let lifeMoves = u.flags.y != 0.0;
-    var touched = false;
+    var figure = 0.0;
     if (u.jitter.z != 0.0) {
-        touched = textureLoad(coverage, low, 0).r != 0.0;
+        figure = textureLoad(coverage, low, 0).r;
         tally(2u, 1u);
     }
+    var touched = figure > 0.75;
+    let meadow = figure > 0.0 && !touched;
+    let lifeMoves = select(u.flags.y != 0.0, u.dir.w != 0.0, meadow);
     let animal = lifeMoves && touched;
-    var plant = kind == 2u;
+    var plant = kind == 2u || meadow;
     if (u.jitter.w != 0.0 && !plant && !touched) {
         // Plant shading lowers the occluder for any covered sample, including
         // fractional coverage that leaves the original pick beneath the canopy.

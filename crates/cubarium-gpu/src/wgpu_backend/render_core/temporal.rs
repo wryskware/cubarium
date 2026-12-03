@@ -146,6 +146,8 @@ pub struct FrameFacts {
     pub laps: [f32; 2],
     /// The life clock (animals, plant sway, water) moved since the last frame.
     pub life_moves: bool,
+    /// The layered meadow wind advanced on the separate fine presentation clock.
+    pub meadow_moves: bool,
     pub life_drawn: bool,
 }
 
@@ -259,7 +261,7 @@ impl Resolve {
         // the pixel's centre into the previous camera.
         self.rows = [
             p.view_proj[0], p.view_proj[1], p.view_proj[2], p.view_proj[3],
-            row(r.origin, s.change), row(r.origin_x, s.zoom_limit), row(r.origin_y, s.history_filter), row(r.dir, 0.),
+            row(r.origin, s.change), row(r.origin_x, s.zoom_limit), row(r.origin_y, s.history_filter), row(r.dir, f32::from(f.meadow_moves)),
             row(r.dir_x, 0.), row(r.dir_y, 0.),
             row(view.forward, px_prev / px_now.max(1e-12)), row(p.eye, f32::from(persp)), row(p.forward, self.still.min(1 << 20) as f32),
             [rcp(s.still_frames), rcp(s.move_frames), rcp(s.live_frames), s.depth_tolerance],
