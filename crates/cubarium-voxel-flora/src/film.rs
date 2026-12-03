@@ -526,6 +526,10 @@ pub(crate) fn step(
     } else {
         crate::step::for_pieces(sources.len(), threads, SPREAD_PIECE, 1, plan).concat()
     };
+    #[cfg(test)]
+    if !crate::step::serial_reference() {
+        crate::step::finish_count(crate::step::FinishCount::FilmMoves, moves.len() as u64);
+    }
     // The sites the moves below gave a ground entry, ascending: an index found before them
     // moves up by those below its site.
     let mut added: Vec<Site> = Vec::new();

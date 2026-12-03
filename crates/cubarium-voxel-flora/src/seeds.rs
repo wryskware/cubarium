@@ -546,9 +546,13 @@ impl Ahead {
         }
         if !fresh {
             self.stale += 1;
+            #[cfg(test)]
+            crate::step::finish_count(crate::step::FinishCount::AheadStale, 1);
             return None;
         }
         self.used += 1;
+        #[cfg(test)]
+        crate::step::finish_count(crate::step::FinishCount::AheadUsed, 1);
         let (_, v, vis) = self.verdicts[i];
         Some((v, vis))
     }
@@ -1499,6 +1503,8 @@ fn plan_propagation_with(
         })
         .concat();
         cubarium_voxel::voxel_seq_next!(ssp, "spores.pick");
+        #[cfg(test)]
+        crate::step::finish_count(crate::step::FinishCount::SporeFaces, faces.len() as u64);
         let mut at = 0;
         for ((&(k, j), t), &sp) in spores.iter().zip(tries).zip(&species) {
             let n = t.cands.len();
@@ -1565,6 +1571,27 @@ fn spore_tries(view: &VoxelView<'_>, sc: &SpeciesConfig, home: Site, world_seed:
         }
     }
     SporeTries { cands, rng, dark }
+}
+
+/// Test plumbing (PAR-FINISH): [`spore_tries`]' faces and the stream after them.
+#[cfg(test)]
+pub(crate) fn spore_tries_for_tests(view: &VoxelView<'_>, sc: &SpeciesConfig, home: Site, world_seed: u64, tick: u64) -> (Vec<(Site, bool)>, SporeTriesForTests) {
+    let t = spore_tries(view, sc, home, world_seed, tick);
+    (t.cands.clone(), SporeTriesForTests(t))
+}
+
+/// Test plumbing (PAR-FINISH): a spore's tries, held for [`spore_pick_for_tests`].
+#[cfg(test)]
+pub(crate) struct SporeTriesForTests(SporeTries);
+
+/// Test plumbing (PAR-FINISH): [`spore_pick`] with each face's gates read here, one by one.
+#[cfg(test)]
+pub(crate) fn spore_pick_for_tests(view: &VoxelView<'_>, ground: &[Ground], sc: &SpeciesConfig, tries: (Vec<(Site, bool)>, SporeTriesForTests)) -> Landing {
+    let gates: Vec<(bool, f64)> = tries.0.iter().map(|&(site, _)| {
+        let g = ground_gates(view, ground, site, sc);
+        (g.passes(), g.darkness)
+    }).collect();
+    spore_pick(tries.1.0, &gates, sc.dark_spore_bias)
 }
 
 /// The landing [`spore_target`] picks from `t`'s faces, `gates` each face's `(passes,

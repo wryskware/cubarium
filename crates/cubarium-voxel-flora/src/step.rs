@@ -832,6 +832,8 @@ pub(crate) fn sorted_unique(mut sites: Vec<Site>, threads: usize) -> Vec<Site> {
         sites.dedup();
         return sites;
     }
+    #[cfg(test)]
+    finish_count(FinishCount::SortedInPieces, 1);
     let all = &sites[..];
     let mut runs: Vec<Vec<Site>> = for_pieces(all.len(), threads, SORT_PIECE, 1, |range| {
         let mut run = all[range].to_vec();
@@ -1092,6 +1094,51 @@ pub(crate) fn for_chunks_floor<S: Send, T: Send + 'static>(
         .enumerate()
         .map(|(k, state)| f(range(k), state))
         .collect()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// PAR-FINISH, tests only: what the finish's threaded paths did on the calling thread
+    /// ([`FinishCount`]).
+    static FINISH_COUNTS: std::cell::Cell<[u64; FinishCount::N]> = const { std::cell::Cell::new([0; FinishCount::N]) };
+}
+
+/// PAR-FINISH, tests only: what a fixture made the finish's threaded paths do.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum FinishCount {
+    /// Seed-bank verdicts taken from the read-ahead.
+    AheadUsed,
+    /// Seed-bank verdicts read ahead but read again (something they read had moved).
+    AheadStale,
+    /// Spore faces whose gates were read on the workers.
+    SporeFaces,
+    /// Film moves planned on the workers.
+    FilmMoves,
+    /// Growth chunks that held more than one run of the slice's stands.
+    GrowChunksOverGaps,
+    /// Ground-site lists sorted in pieces.
+    SortedInPieces,
+}
+
+#[cfg(test)]
+impl FinishCount {
+    pub(crate) const N: usize = 6;
+}
+
+#[cfg(test)]
+pub(crate) fn finish_count(k: FinishCount, n: u64) {
+    FINISH_COUNTS.with(|c| {
+        let mut v = c.get();
+        v[k as usize] += n;
+        c.set(v);
+    });
+}
+
+/// The calling thread's [`FinishCount`]s so far (tests only).
+#[cfg(test)]
+pub(crate) fn finish_counts() -> [u64; FinishCount::N] {
+    FINISH_COUNTS.with(|c| c.get())
 }
 
 /// PAR-FINISH: how many pieces [`for_pieces`] cuts `n` items into: at least `floor` items a
@@ -4239,6 +4286,10 @@ fn grow(
             let g_from = if act.is_all() { ground_base } else { g_from };
             let (_, g_rest) = std::mem::take(&mut gr).split_at_mut(g_from - ground_base);
             let (g_here, g_rest) = g_rest.split_at_mut(ground_end - g_from);
+            #[cfg(test)]
+            if (first + 1..last).any(|m| mine[m] != mine[m - 1] + 1) {
+                finish_count(FinishCount::GrowChunksOverGaps, u64::from(chunks > 1));
+            }
             work.push((first, a, s_here, g_here, g_from, b_here, d_here));
             st = s_rest;
             bk = b_rest;
