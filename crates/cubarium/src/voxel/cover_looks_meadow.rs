@@ -45,7 +45,10 @@ impl Meadow {
                 weight += amp;
             }
         }
-        if weight > 0.0 { (0.5 + 1.7 * (sum / weight - 0.5)).clamp(0.0, 1.0) } else { 0.5 }
+        if weight == 0.0 { return 0.5; }
+        // A smooth contrast curve retains the finer patches at either end of a broad drift.
+        let t = sum / weight;
+        t * t * (3.0 - 2.0 * t)
     }
 
     fn paint(&self, f: &FaceIn) -> (f32, u32) {
