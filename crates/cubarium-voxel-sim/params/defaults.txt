@@ -6280,7 +6280,7 @@ fauna.teachers.wander_turn_samples_min	1
 fauna.teachers.way_on_m	4.0
 flora.bloomcrown.alive_min	0.00076
 flora.bloomcrown.alpha	2.0
-flora.bloomcrown.assimilation	0.005020885008790394
+flora.bloomcrown.assimilation	0.015062655026371182
 flora.bloomcrown.build	0.2
 flora.bloomcrown.burr_pickup	0.0
 flora.bloomcrown.burr_retention_mean_m	0.0
@@ -6321,7 +6321,7 @@ flora.bloomcrown.establish_water_min	0.1
 flora.bloomcrown.fellable	true
 flora.bloomcrown.flower_s	5400.0
 flora.bloomcrown.foliage_kg_per_unit	1.0
-flora.bloomcrown.foliage_rate	0.012552212521975985
+flora.bloomcrown.foliage_rate	0.03765663756592795
 flora.bloomcrown.foliage_state_below.*	0.66, 0.25
 flora.bloomcrown.foliage_state_hysteresis	0.05
 flora.bloomcrown.founder_cap	200
@@ -6333,7 +6333,7 @@ flora.bloomcrown.fruit_drop_s	27000.0
 flora.bloomcrown.fruit_fall_seed_share	0.1
 flora.bloomcrown.fruit_handling	1.0
 flora.bloomcrown.fruit_mineral_fraction	0.025
-flora.bloomcrown.fruit_per_s	0.000022386452625860104
+flora.bloomcrown.fruit_per_s	0.00006715935787758031
 flora.bloomcrown.fruit_rest_s	7200.0
 flora.bloomcrown.fruit_seeds_in_gut	true
 flora.bloomcrown.fruit_sight_m	0.0
@@ -6347,7 +6347,7 @@ flora.bloomcrown.n_tissue	0.03
 flora.bloomcrown.nectar_between_share	0.0
 flora.bloomcrown.nectar_cap	0.0031480949005115774
 flora.bloomcrown.nectar_mineral_fraction	0.015
-flora.bloomcrown.nectar_per_s	0.00002098729933674385
+flora.bloomcrown.nectar_per_s	0.00006296189801023155
 flora.bloomcrown.night_bloom_scale	0.3
 flora.bloomcrown.night_floor	0.2
 flora.bloomcrown.night_min_s	600.0
@@ -6406,7 +6406,7 @@ flora.bloomcrown.wilt_water	0.05
 flora.bloomcrown.wood_max	0.0228
 flora.bloomcrown.wood_max_ceiling	0.0
 flora.bloomcrown.wood_max_per_substrate	0.0
-flora.bloomcrown.wood_rate	0.0031380531304939963
+flora.bloomcrown.wood_rate	0.009414159391481988
 flora.burr_cap	6
 flora.carrion_bulk_density_kg_m3	1045.0
 flora.carrion_decomposition	0.00018518518518518518
@@ -6423,13 +6423,13 @@ flora.film_energy_density	2.0
 flora.film_extinction_per_m	2.0
 flora.film_gone_fraction	0.02
 flora.film_graze_refuge	0.1
-flora.film_growth_per_s	0.006350570994854948
+flora.film_growth_per_s	0.019051712984564845
 flora.film_land_capacity_per_m2	0.05875602818400295
 flora.film_land_capacity_wet_per_m2	0.1175120563680059
-flora.film_land_growth_per_s	0.0021168569982849827
+flora.film_land_growth_per_s	0.006350570994854948
 flora.film_land_moisture_min	0.9
 flora.film_light_half	0.15
-flora.film_maintenance_per_s	0.00042337139965699654
+flora.film_maintenance_per_s	0.0012701141989709896
 flora.film_max_depth_m	3.5
 flora.film_n_tissue	0.045
 flora.film_seed_per_m2	0.05875602818400295
@@ -6484,7 +6484,7 @@ flora.glowcap.establish_water_min	0.2
 flora.glowcap.fellable	false
 flora.glowcap.flower_s	0.0
 flora.glowcap.foliage_kg_per_unit	1.0
-flora.glowcap.foliage_rate	0.0016693376068376072
+flora.glowcap.foliage_rate	0.005008012820512822
 flora.glowcap.foliage_state_below.*	(absent)
 flora.glowcap.foliage_state_hysteresis	0.05
 flora.glowcap.founder_cap	200
@@ -6527,7 +6527,7 @@ flora.glowcap.profile.*.layers.*.radius	1.0
 flora.glowcap.profile.*.layers.*.share	1.0
 flora.glowcap.profile.*.wood_fraction_max	inf
 flora.glowcap.propagule_cap_share	1.0
-flora.glowcap.propagule_rate	0.0000156
+flora.glowcap.propagule_rate	0.0000468
 flora.glowcap.propagule_split.*	0.4, 0.4, 0.2
 flora.glowcap.reflush_below	1.0
 flora.glowcap.relax_rate_per_s	0.05
@@ -6554,7 +6554,7 @@ flora.glowcap.stress_rate_per_s	0.1
 flora.glowcap.substrate_budgeted	true
 flora.glowcap.substrate_reach_up_down	1
 flora.glowcap.substrate_required	true
-flora.glowcap.substrate_uptake_per_s	0.04
+flora.glowcap.substrate_uptake_per_s	0.12
 flora.glowcap.substrate_yield	0.4
 flora.glowcap.sun_cap_loss_per_s	0.0006
 flora.glowcap.sun_cap_wet_shelter	1.0
@@ -6569,7 +6569,7 @@ flora.glowcap.wilt_water	0.2
 flora.glowcap.wood_max	0.00156
 flora.glowcap.wood_max_ceiling	0.0156
 flora.glowcap.wood_max_per_substrate	0.005
-flora.glowcap.wood_rate	0.004
+flora.glowcap.wood_rate	0.012
 flora.groundcover_cover_min	0.05
 flora.groundcover_drown_per_s	0.016666666666666666
 flora.groundcover_founder_cover	1.0
@@ -6577,7 +6577,7 @@ flora.groundcover_root_side_weight	1.0
 flora.initial_mineral	1.0
 flora.lanternberry.alive_min	0.00138
 flora.lanternberry.alpha	2.0
-flora.lanternberry.assimilation	0.003251787090910508
+flora.lanternberry.assimilation	0.009755361272731522
 flora.lanternberry.build	0.2
 flora.lanternberry.burr_pickup	0.0
 flora.lanternberry.burr_retention_mean_m	0.0
@@ -6618,7 +6618,7 @@ flora.lanternberry.establish_water_min	0.4
 flora.lanternberry.fellable	true
 flora.lanternberry.flower_s	900.0
 flora.lanternberry.foliage_kg_per_unit	1.0
-flora.lanternberry.foliage_rate	0.00812946772727627
+flora.lanternberry.foliage_rate	0.02438840318182881
 flora.lanternberry.foliage_state_below.*	(absent)
 flora.lanternberry.foliage_state_hysteresis	0.05
 flora.lanternberry.founder_cap	140
@@ -6630,7 +6630,7 @@ flora.lanternberry.fruit_drop_s	1800.0
 flora.lanternberry.fruit_fall_seed_share	0.0
 flora.lanternberry.fruit_handling	1.0
 flora.lanternberry.fruit_mineral_fraction	0.025
-flora.lanternberry.fruit_per_s	0.00008227021340003588
+flora.lanternberry.fruit_per_s	0.0002468106402001076
 flora.lanternberry.fruit_rest_s	900.0
 flora.lanternberry.fruit_seeds_in_gut	true
 flora.lanternberry.fruit_sight_m	0.0
@@ -6644,7 +6644,7 @@ flora.lanternberry.n_tissue	0.03
 flora.lanternberry.nectar_between_share	0.0
 flora.lanternberry.nectar_cap	0.0016827998195461883
 flora.lanternberry.nectar_mineral_fraction	0.015
-flora.lanternberry.nectar_per_s	0.000011218665463641255
+flora.lanternberry.nectar_per_s	0.000033655996390923764
 flora.lanternberry.night_bloom_scale	0.3
 flora.lanternberry.night_floor	0.2
 flora.lanternberry.night_min_s	600.0
@@ -6703,8 +6703,8 @@ flora.lanternberry.wilt_water	0.1
 flora.lanternberry.wood_max	0.069
 flora.lanternberry.wood_max_ceiling	0.0
 flora.lanternberry.wood_max_per_substrate	0.0
-flora.lanternberry.wood_rate	0.0020323669318190675
-flora.latticevine.assimilation	0.000024292599502487563
+flora.lanternberry.wood_rate	0.006097100795457202
+flora.latticevine.assimilation	0.00007287779850746268
 flora.latticevine.bloom_span_m	2.0
 flora.latticevine.bud_s	60.0
 flora.latticevine.contest_check_s	30.0
@@ -6720,17 +6720,17 @@ flora.latticevine.founder_spread_m	3.0
 flora.latticevine.founders	6
 flora.latticevine.founders_per_m2	0.0625
 flora.latticevine.fruit_cost	2.5
-flora.latticevine.fruit_per_face_s	0.0000023437500000000002
+flora.latticevine.fruit_per_face_s	0.00000703125
 flora.latticevine.fruit_s	240.0
 flora.latticevine.full_water	0.5
 flora.latticevine.leaf_fall_s	60.0
 flora.latticevine.leaf_mass	0.00625
 flora.latticevine.leaf_upkeep	0.0000023044091273774126
 flora.latticevine.mineral_fraction	0.025
-flora.latticevine.nectar_per_face_s	0.0000003255208333333334
+flora.latticevine.nectar_per_face_s	0.0000009765625
 flora.latticevine.pollination_floor	0.1
 flora.latticevine.pollination_visits	1.0
-flora.latticevine.regrow_rate	0.0046641791044776115
+flora.latticevine.regrow_rate	0.013992537313432835
 flora.latticevine.rooting_depth	2
 flora.latticevine.rooting_radius	1
 flora.latticevine.runner_mass	0.0025
@@ -6767,7 +6767,7 @@ flora.seed_mark_recent_s	120.0
 flora.seed_wind_m_per_s	2.0
 flora.siphonreed.alive_min	0.00088
 flora.siphonreed.alpha	2.0
-flora.siphonreed.assimilation	0.0031177667810679223
+flora.siphonreed.assimilation	0.009353300343203766
 flora.siphonreed.build	0.2
 flora.siphonreed.burr_pickup	0.0
 flora.siphonreed.burr_retention_mean_m	0.0
@@ -6808,7 +6808,7 @@ flora.siphonreed.establish_water_min	1.2
 flora.siphonreed.fellable	false
 flora.siphonreed.flower_s	0.0
 flora.siphonreed.foliage_kg_per_unit	1.0
-flora.siphonreed.foliage_rate	0.007361393788632595
+flora.siphonreed.foliage_rate	0.022084181365897782
 flora.siphonreed.foliage_state_below.*	(absent)
 flora.siphonreed.foliage_state_hysteresis	0.05
 flora.siphonreed.founder_cap	160
@@ -6893,11 +6893,11 @@ flora.siphonreed.wilt_water	1.0
 flora.siphonreed.wood_max	0.0132
 flora.siphonreed.wood_max_ceiling	0.0
 flora.siphonreed.wood_max_per_substrate	0.0
-flora.siphonreed.wood_rate	0.0018403484471581487
+flora.siphonreed.wood_rate	0.0055210453414744455
 flora.spoil_seeds	"ride"
 flora.springturf.alive_min	0.0000504
 flora.springturf.alpha	3.15
-flora.springturf.assimilation	0.007344701285710523
+flora.springturf.assimilation	0.022034103857131573
 flora.springturf.build	0.2
 flora.springturf.burr_pickup	0.1
 flora.springturf.burr_retention_mean_m	3.0
@@ -6938,7 +6938,7 @@ flora.springturf.establish_water_min	0.3
 flora.springturf.fellable	false
 flora.springturf.flower_s	0.0
 flora.springturf.foliage_kg_per_unit	1.0
-flora.springturf.foliage_rate	0.028919761312485193
+flora.springturf.foliage_rate	0.08675928393745558
 flora.springturf.foliage_state_below.*	(absent)
 flora.springturf.foliage_state_hysteresis	0.05
 flora.springturf.founder_cap	2200
@@ -7023,11 +7023,11 @@ flora.springturf.wilt_water	0.0
 flora.springturf.wood_max	0.00252
 flora.springturf.wood_max_ceiling	0.0
 flora.springturf.wood_max_per_substrate	0.0
-flora.springturf.wood_rate	0.007229940328121298
+flora.springturf.wood_rate	0.021689820984363894
 flora.step_every	40
 flora.stonecushion.alive_min	0.00104
 flora.stonecushion.alpha	2.0
-flora.stonecushion.assimilation	0.000639813448435082
+flora.stonecushion.assimilation	0.0019194403453052465
 flora.stonecushion.build	0.2
 flora.stonecushion.burr_pickup	0.0
 flora.stonecushion.burr_retention_mean_m	0.0
@@ -7068,7 +7068,7 @@ flora.stonecushion.establish_water_min	0.05
 flora.stonecushion.fellable	false
 flora.stonecushion.flower_s	0.0
 flora.stonecushion.foliage_kg_per_unit	1.0
-flora.stonecushion.foliage_rate	0.001635078812667432
+flora.stonecushion.foliage_rate	0.004905236438002297
 flora.stonecushion.foliage_state_below.*	(absent)
 flora.stonecushion.foliage_state_hysteresis	0.05
 flora.stonecushion.founder_cap	350
@@ -7153,12 +7153,12 @@ flora.stonecushion.wilt_water	0.0
 flora.stonecushion.wood_max	0.0104
 flora.stonecushion.wood_max_ceiling	0.0
 flora.stonecushion.wood_max_per_substrate	0.0
-flora.stonecushion.wood_rate	0.000408769703166858
+flora.stonecushion.wood_rate	0.0012263091095005743
 flora.transpiration_vpd_floor	0.05
 flora.transpiration_vpd_ref	0.3
 flora.umbrellafrond.alive_min	0.0044
 flora.umbrellafrond.alpha	2.0
-flora.umbrellafrond.assimilation	0.004162770116378944
+flora.umbrellafrond.assimilation	0.012488310349136831
 flora.umbrellafrond.build	0.2
 flora.umbrellafrond.burr_pickup	0.0
 flora.umbrellafrond.burr_retention_mean_m	0.0
@@ -7199,7 +7199,7 @@ flora.umbrellafrond.establish_water_min	1.2
 flora.umbrellafrond.fellable	true
 flora.umbrellafrond.flower_s	0.0
 flora.umbrellafrond.foliage_kg_per_unit	1.0
-flora.umbrellafrond.foliage_rate	0.01040692529094736
+flora.umbrellafrond.foliage_rate	0.031220775872842083
 flora.umbrellafrond.foliage_state_below.*	0.75, 0.5, 0.25
 flora.umbrellafrond.foliage_state_hysteresis	0.05
 flora.umbrellafrond.founder_cap	100
@@ -7284,11 +7284,11 @@ flora.umbrellafrond.wilt_water	1.0
 flora.umbrellafrond.wood_max	0.132
 flora.umbrellafrond.wood_max_ceiling	0.0
 flora.umbrellafrond.wood_max_per_substrate	0.0
-flora.umbrellafrond.wood_rate	0.00260173132273684
+flora.umbrellafrond.wood_rate	0.007805193968210521
 flora.upkeep_q10	2.0
 flora.vaulttree.alive_min	0.0084
 flora.vaulttree.alpha	2.0
-flora.vaulttree.assimilation	0.002491911758809462
+flora.vaulttree.assimilation	0.007475735276428385
 flora.vaulttree.build	0.2
 flora.vaulttree.burr_pickup	0.0
 flora.vaulttree.burr_retention_mean_m	0.0
@@ -7329,7 +7329,7 @@ flora.vaulttree.establish_water_min	0.2
 flora.vaulttree.fellable	true
 flora.vaulttree.flower_s	0.0
 flora.vaulttree.foliage_kg_per_unit	1.0
-flora.vaulttree.foliage_rate	0.006368218939179738
+flora.vaulttree.foliage_rate	0.01910465681753921
 flora.vaulttree.foliage_state_below.*	0.8, 0.6, 0.4, 0.2
 flora.vaulttree.foliage_state_hysteresis	0.05
 flora.vaulttree.founder_cap	12
@@ -7341,7 +7341,7 @@ flora.vaulttree.fruit_drop_s	14400.0
 flora.vaulttree.fruit_fall_seed_share	0.0
 flora.vaulttree.fruit_handling	1.0
 flora.vaulttree.fruit_mineral_fraction	0.04
-flora.vaulttree.fruit_per_s	0.00020059889658416167
+flora.vaulttree.fruit_per_s	0.000601796689752485
 flora.vaulttree.fruit_rest_s	7200.0
 flora.vaulttree.fruit_seeds_in_gut	false
 flora.vaulttree.fruit_sight_m	2.0
@@ -7414,10 +7414,10 @@ flora.vaulttree.wilt_water	0.1
 flora.vaulttree.wood_max	2.1
 flora.vaulttree.wood_max_ceiling	0.0
 flora.vaulttree.wood_max_per_substrate	0.0
-flora.vaulttree.wood_rate	0.0015920547347949344
+flora.vaulttree.wood_rate	0.004776164204384803
 flora.velvetpad.alive_min	0.00063
 flora.velvetpad.alpha	1.0
-flora.velvetpad.assimilation	0.0022632856679336236
+flora.velvetpad.assimilation	0.006789857003800871
 flora.velvetpad.build	0.2
 flora.velvetpad.burr_pickup	0.0
 flora.velvetpad.burr_retention_mean_m	0.0
@@ -7458,7 +7458,7 @@ flora.velvetpad.establish_water_min	0.4
 flora.velvetpad.fellable	false
 flora.velvetpad.flower_s	0.0
 flora.velvetpad.foliage_kg_per_unit	1.0
-flora.velvetpad.foliage_rate	0.0028919761312485195
+flora.velvetpad.foliage_rate	0.008675928393745558
 flora.velvetpad.foliage_state_below.*	(absent)
 flora.velvetpad.foliage_state_hysteresis	0.05
 flora.velvetpad.founder_cap	700
@@ -7543,7 +7543,7 @@ flora.velvetpad.wilt_water	0.25
 flora.velvetpad.wood_max	0.0084
 flora.velvetpad.wood_max_ceiling	0.0
 flora.velvetpad.wood_max_per_substrate	0.0
-flora.velvetpad.wood_rate	0.0007229940328121299
+flora.velvetpad.wood_rate	0.0021689820984363895
 flora.voxel_m	0.25
 flora.wind_scale_hops	2.5
 flora.wind_shape	2.0
@@ -7783,7 +7783,7 @@ world.day.temperature_peak_fraction	0.6666666666666666
 world.day.twilight_deg	6.0
 world.depth	24
 world.ecology.k_metab_over_day	1.5
-world.ecology.p_world	6.0
+world.ecology.p_world	18.0
 world.evaporation_m_per_s	0.0
 world.film_hold_m	0.0005
 world.film_retention_rock_m	0.002

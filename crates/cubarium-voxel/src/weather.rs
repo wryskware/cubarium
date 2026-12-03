@@ -680,20 +680,20 @@ pub struct EcologyClocks {
     pub bio_year_s: f64,
     /// Animal metabolic clock ratio over the world day (`K_metab / K_day`, default `1.5` = `180× / 120×`).
     pub k_metab_over_day: f64,
-    /// World primary-production multiplier over Earth tropical/subtropical NPP (`P_world`, default `6.0`).
+    /// World primary-production multiplier over Earth tropical/subtropical NPP (`P_world`, default `18.0`).
     pub p_world: f64,
 }
 
 impl EcologyClocks {
     /// Shipped Stage C4a `P4` defaults: 12-min world day, 8-h biological year (`40` world days),
-    /// `180×` metabolic clock (`k_metab_over_day = 1.5`), `plant_night_factor = 0.11`, `p_world = 6.0`.
+    /// `180×` metabolic clock (`k_metab_over_day = 1.5`), `plant_night_factor = 0.11`, `p_world = 18.0`.
     pub const DEFAULT: Self = Self {
         day_s: 12.0 * 60.0,
         daylight: 0.67,
         plant_night_factor: 0.11,
         bio_year_s: 40.0 * 12.0 * 60.0,
         k_metab_over_day: 1.5,
-        p_world: 6.0,
+        p_world: 18.0,
     };
 
     /// Build clocks from a world's [`DayClock`] and [`Climate`], keeping the caller's metabolic
@@ -751,7 +751,7 @@ impl Default for EcologyClocks {
 pub struct EcologyScale {
     /// Animal metabolic clock ratio over the world day (`K_metab / K_day`, default `1.5` = `180× / 120×`).
     pub k_metab_over_day: f64,
-    /// World primary-production multiplier over Earth tropical/subtropical NPP (`P_world`, default `6.0`).
+    /// World primary-production multiplier over Earth tropical/subtropical NPP (`P_world`, default `18.0`).
     pub p_world: f64,
 }
 
