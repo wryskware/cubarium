@@ -846,6 +846,7 @@ pub struct LightConfig {
     /// IMAGE-AA: the single-frame filter over the displayed picture (`ImageAa::from_mode`).
     pub image_aa: u32,
     pub shadow_hold_tiles: bool,
+    pub shadow_swap_painted: bool,
 
     /// `0` (or `1`): the light is smooth, sky x AO x canopy, the glow and the sun applied as
     /// continuous values (the default; Wrysk, 2026-09-24). `2` or more: the ambient is
@@ -1137,6 +1138,7 @@ impl Default for LightConfig {
             taa_cut_angle: cubarium_voxel::registry::ShadeCapConfig::default().taa_cut_angle,
             image_aa: cubarium_voxel::registry::ShadeCapConfig::default().image_aa,
             shadow_hold_tiles: cubarium_voxel::registry::ShadeCapConfig::default().shadow_hold_tiles,
+            shadow_swap_painted: cubarium_voxel::registry::ShadeCapConfig::default().shadow_swap_painted,
 
             levels: 0,
             ambient_gain: 1.4,

@@ -2046,6 +2046,7 @@ impl Shared {
         look.shadow_ground_mask = self.cfg.light.shadow_ground_mask;
         look.image_aa = cubarium_gpu::wgpu_backend::render_core::image_aa::ImageAa::from_mode(self.cfg.light.image_aa);
         look.shadow_hold_tiles = self.cfg.light.shadow_hold_tiles;
+        look.shadow_swap_painted = self.cfg.light.shadow_swap_painted;
 
         if self.cfg.light.figure_sun_per_cube {
             look.figure_sun = cubarium_gpu::wgpu_backend::render_core::FigureSun::PerCube;

@@ -29,6 +29,8 @@ struct Epoch {
     dirty: Vec<bool>,
     blank: Vec<bool>,
     last_read: Vec<bool>,
+    /// Tiles painted at least once for this projection.
+    painted: Vec<bool>,
     cursor: usize,
     /// Every page below this one is indexed (`None`: all of them).
     next_page: Option<u32>,
@@ -69,6 +71,7 @@ impl Epoch {
             dirty: vec![false; count],
             blank: vec![true; count],
             last_read: vec![false; count],
+            painted: vec![false; count],
             cursor: 0,
             next_page: Some(0),
             edits: BTreeSet::new(),
@@ -102,6 +105,11 @@ impl Epoch {
     /// Visible tiles still owed a repaint.
     fn owed(&self, visible: &[bool]) -> usize {
         visible.iter().zip(&self.dirty).filter(|(v, d)| **v && **d).count()
+    }
+
+    /// Visible tiles owed their first paint for this projection (a tile with no casters owes none).
+    fn unpainted(&self, visible: &[bool]) -> usize {
+        (0..visible.len()).filter(|&i| visible[i] && self.dirty[i] && !self.painted[i]).count()
     }
 
     fn index(&mut self, dims: Dims, pages: &BTreeMap<u32, u32>, budget: usize) -> usize {
@@ -420,9 +428,22 @@ impl Cache {
             pages_left = pages_left.saturating_sub(counts.indexed);
         }
         // Spend the remaining page budget on the shown map first, then the new projection.
-        for e in self.front.iter_mut().chain(self.back.iter_mut()) {
-            let n = e.apply(dims, &self.pages, pages_left);
-            let n = n + e.index(dims, &self.pages, pages_left - n);
+        // SUNMAP-STALE: with `shadow_swap_painted`, a projection still indexing keeps half the
+        // budget and indexes before its edits, so the shown map's growth edits cannot starve it.
+        let reserve = if look.shadow_swap_painted && self.back.as_ref().is_some_and(|b| b.next_page.is_some()) {
+            pages_left / 2
+        } else {
+            0
+        };
+        for (k, e) in self.front.iter_mut().chain(self.back.iter_mut()).enumerate() {
+            let share = if k == 0 { pages_left - reserve } else { pages_left };
+            let n = if k == 1 && reserve > 0 {
+                let n = e.index(dims, &self.pages, share);
+                n + e.apply(dims, &self.pages, share - n)
+            } else {
+                let n = e.apply(dims, &self.pages, share);
+                n + e.index(dims, &self.pages, share - n)
+            };
             pages_left -= n;
             counts.indexed += n;
         }
@@ -448,10 +469,23 @@ impl Cache {
         {
             p.paint(gpu, enc, e, &self.pages, life, self.records.as_ref(), world,
                 visible, &[], budget, false, self.excluded, top, filtered, &mut counts)?;
-            swap = ready(e) && e.owed(visible) == 0;
+            // SUNMAP-STALE: plants growing in view re-dirty tiles and queue page edits faster than
+            // the shared budget repays them, so "owes nothing" may never come. Painted once, a
+            // tile is as current as the shown map's tiles are; what it still owes carries over.
+            swap = if look.shadow_swap_painted {
+                e.unpainted(visible) == 0
+            } else {
+                ready(e) && e.owed(visible) == 0
+            };
         }
         if swap {
             self.front = self.back.take();
+        }
+        // Telemetry only: what each projection still owes after this frame's work.
+        if let (Some(e), Some(v)) = (&self.back, &back_visible) {
+            counts.back_owed = e.owed(v);
+            counts.back_edits = e.edits.len();
+            counts.back_indexed = indexed(e);
         }
         let front = self.front.as_mut().unwrap();
         let mut frame = front.frame.clone();
@@ -465,6 +499,14 @@ impl Cache {
             .collect();
         frame.receiver_axes = Some((columns, rows));
         frame.still_plants = true;
+        counts.front_owed = front.owed(&visible);
+        counts.front_edits = front.edits.len();
+        counts.visible = visible.iter().filter(|&&v| v).count();
+        counts.drift = front.drift(&desired, dims.1);
+        let shown_window = front.frame.window.unwrap();
+        counts.shown_slopes = [shown_window.a, shown_window.b];
+        counts.sun_slopes = [desired.a, desired.b];
+        counts.texels_per_voxel = [shown_window.kx, shown_window.kz];
         self.pending = !ready(front) || self.back.is_some() || front.owed(&visible) > 0;
         front.last_read = visible;
         counts.rebuild = ShadowRebuild { started, in_progress, swapped: swap };
@@ -486,6 +528,22 @@ pub(crate) struct Counts {
     pub tiles: usize,
     pub blocks: usize,
     pub clears: usize,
+    /// Visible tiles of the shown map still owed a repaint, and its queued page edits.
+    pub front_owed: usize,
+    pub front_edits: usize,
+    /// The same for the replacement under construction, and whether its indexing is done.
+    pub back_owed: usize,
+    pub back_edits: usize,
+    pub back_indexed: bool,
+    /// Visible tiles of the shown map.
+    pub visible: usize,
+    /// The shown projection's drift from the present sun, map texels at the world's height.
+    pub drift: f32,
+    /// Shadow slopes (x and z offset per unit of height) of the shown projection and the present sun.
+    pub shown_slopes: [f32; 2],
+    pub sun_slopes: [f32; 2],
+    /// Map texels per world voxel along x and z.
+    pub texels_per_voxel: [f32; 2],
 }
 
 /// Claim entries a caster draw instance covers.
@@ -637,6 +695,7 @@ impl Pipes {
                 }
             }
             e.dirty[i] = false;
+            e.painted[i] = true;
             e.blank[i] = blocks.len() == start as usize;
             draws.push((i, start..blocks.len() as u32));
             if !urgent {

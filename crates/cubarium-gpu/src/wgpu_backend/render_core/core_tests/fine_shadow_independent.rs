@@ -1173,3 +1173,6 @@ fn cached_growth_and_horizon_choices_on_a_frozen_receiver() {
 
 #[path = "shadow_map_audit.rs"]
 mod shadow_map_audit;
+
+#[path = "shadow_swap_painted.rs"]
+mod shadow_swap_painted;

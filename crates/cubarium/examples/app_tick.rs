@@ -121,6 +121,63 @@ struct Args {
     start_tick: Option<u64>,
     #[arg(long, default_value_t = 600)]
     ticks: u64,
+    /// SUNMAP-STALE: the viewer's sun shadows (`map` or `traced`), set before the world loads.
+    #[arg(long)]
+    sun_shadows: Option<cubarium_voxel::registry::SunShadows>,
+    /// SUNMAP-STALE: seconds into the window at which the camera stops and the stills are
+    /// taken into `--stills`: `stale.png` (as drawn, the world still running), the world paused,
+    /// `caught_up.png` (`--catch-up` seconds later, the map's own scheduling), `traced.png` (the
+    /// traced sun) and `fresh.png` (the cached map again, built from nothing for the present
+    /// sun). The window ends there.
+    #[arg(long, requires = "stills")]
+    still_at: Option<f64>,
+    #[arg(long)]
+    stills: Option<PathBuf>,
+    #[arg(long, default_value_t = 3.0)]
+    catch_up: f64,
+    /// SUNMAP-STALE: seconds into the window at which the camera stops and the world pauses.
+    #[arg(long)]
+    pause_at: Option<f64>,
+    /// SUNMAP-STALE: raw frames (half `--width` x `--height`, RGBA, `%06d.rgba`) at 60 a second of
+    /// wall time, the latest frame repeated or skipped, from `--film-from` seconds into the
+    /// window to its end, with `index.txt` (frame, window seconds, solar hour, paused).
+    #[arg(long)]
+    film: Option<PathBuf>,
+    #[arg(long, default_value_t = 0.0)]
+    film_from: f64,
+}
+
+/// SUNMAP-STALE: the free camera's latest full-size picture, and the film being written.
+struct Film {
+    dir: PathBuf,
+    start: Instant,
+    from: f64,
+    n: u64,
+    index: String,
+}
+
+/// A 2 x 2 box average of an RGBA picture (the film's frames, half the window's size).
+fn half_size(rgba: &[u8], w: usize, h: usize) -> Vec<u8> {
+    let (hw, hh) = (w / 2, h / 2);
+    let mut out = vec![0u8; hw * hh * 4];
+    for y in 0..hh {
+        for x in 0..hw {
+            for c in 0..4 {
+                let at = |dx: usize, dy: usize| u32::from(rgba[((2 * y + dy) * w + 2 * x + dx) * 4 + c]);
+                out[(y * hw + x) * 4 + c] = ((at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1) + 2) / 4) as u8;
+            }
+        }
+    }
+    out
+}
+
+fn write_png(path: &Path, f: &cubarium::sink::gpu::voxel::hosted::HostedFrame) -> Result<()> {
+    let file = std::fs::File::create(path).with_context(|| format!("create {}", path.display()))?;
+    let mut enc = png::Encoder::new(std::io::BufWriter::new(file), f.width, f.height);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.write_header()?.write_image_data(&f.rgba)?;
+    Ok(())
 }
 
 fn now_s() -> f64 {
@@ -257,6 +314,9 @@ impl cubarium_session::LoopHook for Holder {
 struct Drawn {
     frames: u64,
     cached_sun: bool,
+    last: Option<cubarium::sink::gpu::voxel::hosted::HostedFrame>,
+    film: Option<Film>,
+    paused: bool,
 }
 
 fn is_cached_sun_frame(frame: &cubarium::sink::gpu::voxel::hosted::HostedFrame, size: (u32, u32)) -> bool {
@@ -367,6 +427,9 @@ fn main() -> Result<()> {
         if !args.no_fine {
             host.set_fine_enabled(true);
         }
+        if let Some(choice) = args.sun_shadows {
+            host.set_sun_shadows(choice);
+        }
         if let Some(name) = &args.fine_detail {
             host.set_fine_detail(cubarium::voxel::FineDetail::from_name(name).context("--fine-detail takes normal or fine")?);
         }
@@ -396,7 +459,8 @@ fn main() -> Result<()> {
     if args.start_hour.is_none() {
         session.console("p off");
     }
-    let mut drawn = Drawn { frames: 0, cached_sun: false };
+    let mut drawn = Drawn { frames: 0, cached_sun: false, last: None, film: None, paused: false };
+    let orbiting = std::cell::Cell::new(true);
     let check = |host: &Option<Hosted>| -> Result<()> {
         if let Some(e) = host.as_ref().and_then(|h| h.error()) {
             bail!("the renderer failed: {e}");
@@ -412,10 +476,25 @@ fn main() -> Result<()> {
                 while let Some(frame) = h.take_frame() {
                     drawn.frames += u64::from(frame.free);
                     drawn.cached_sun |= is_cached_sun_frame(&frame, size);
+                    if frame.free && (frame.width, frame.height) == size && !frame.rgba.is_empty() {
+                        drawn.last = Some(frame);
+                    }
+                }
+                if let (Some(f), Some(frame)) = (&mut drawn.film, &drawn.last) {
+                    let hour = h.rendered_solar_hour().unwrap_or(-1.0);
+                    let mut half = Vec::new();
+                    while f.start.elapsed().as_secs_f64() >= f.n as f64 / 60.0 {
+                        if half.is_empty() {
+                            half = half_size(&frame.rgba, frame.width as usize, frame.height as usize);
+                        }
+                        std::fs::write(f.dir.join(format!("{:06}.rgba", f.n)), &half)?;
+                        f.index += &format!("{} {:.3} {hour:.4} {}\n", f.n, f.from + f.n as f64 / 60.0, u8::from(drawn.paused));
+                        f.n += 1;
+                    }
                 }
                 let dt = last.elapsed().as_secs_f32();
                 last = Instant::now();
-                if args.orbit != 0.0 {
+                if args.orbit != 0.0 && orbiting.get() {
                     h.free_orbit(args.orbit * dt, 0.0);
                 }
             }
@@ -451,9 +530,64 @@ fn main() -> Result<()> {
     if args.start_hour.is_some() {
         session.command(Command::Resume);
     }
+    // SUNMAP-STALE: run on to `t` seconds into the window.
+    let until = |t: f64, drawn: &mut Drawn| run((t - at.elapsed().as_secs_f64()).max(0.0), 0, drawn);
+    let mut stills = serde_json::Map::new();
     match args.start_tick {
         Some(t) => run(0.0, t.max(st0.tick) + args.ticks, &mut drawn)?,
-        None => run(args.seconds, 0, &mut drawn)?,
+        None => {
+            if let Some(dir) = &args.film {
+                std::fs::create_dir_all(dir)?;
+                until(args.film_from, &mut drawn)?;
+                drawn.film = Some(Film { dir: dir.clone(), start: Instant::now(), from: args.film_from, n: 0, index: String::new() });
+            }
+            if let Some(p) = args.pause_at {
+                until(p, &mut drawn)?;
+                orbiting.set(false);
+                session.command(Command::Pause);
+                drawn.paused = true;
+                eprintln!("APP_TICK_PAUSE {}", json!({"window_s": at.elapsed().as_secs_f64(), "solar_hour": host.as_ref().and_then(Hosted::rendered_solar_hour)}));
+            }
+            match (args.still_at, &args.stills, &host) {
+                (Some(t), Some(dir), Some(h)) => {
+                    std::fs::create_dir_all(dir)?;
+                    until(t - 0.4, &mut drawn)?;
+                    orbiting.set(false);
+                    run(0.4, 0, &mut drawn)?;
+                    let mut save = |name: &str, drawn: &mut Drawn| -> Result<()> {
+                        let f = drawn.last.take().context("no full-size frame to save")?;
+                        write_png(&dir.join(format!("{name}.png")), &f)?;
+                        let row = json!({"window_s": at.elapsed().as_secs_f64(), "solar_hour": h.rendered_solar_hour(), "tick": f.tick, "pending": h.shadow_map_pending()});
+                        eprintln!("APP_TICK_STILL {name} {row}");
+                        stills.insert(name.into(), row);
+                        Ok(())
+                    };
+                    save("stale", &mut drawn)?;
+                    session.command(Command::Pause);
+                    drawn.paused = true;
+                    run(args.catch_up, 0, &mut drawn)?;
+                    save("caught_up", &mut drawn)?;
+                    let map = h.sun_shadows();
+                    h.set_sun_shadows(cubarium_voxel::registry::SunShadows::Traced);
+                    run(1.5, 0, &mut drawn)?;
+                    save("traced", &mut drawn)?;
+                    h.set_sun_shadows(map);
+                    let from = Instant::now();
+                    run(0.3, 0, &mut drawn)?;
+                    while h.shadow_map_pending() {
+                        ensure!(from.elapsed().as_secs_f64() < 20.0, "the fresh map did not settle");
+                        run(0.05, 0, &mut drawn)?;
+                    }
+                    run(0.5, 0, &mut drawn)?;
+                    save("fresh", &mut drawn)?;
+                }
+                (Some(_), _, _) => bail!("--still-at needs --stills and the renderer"),
+                _ => run((args.seconds - at.elapsed().as_secs_f64()).max(0.0), 0, &mut drawn)?,
+            }
+        }
+    }
+    if let Some(f) = &drawn.film {
+        std::fs::write(f.dir.join("index.txt"), &f.index)?;
     }
     let wall = at.elapsed().as_secs_f64();
     let wall_end = now_s();
@@ -481,7 +615,7 @@ fn main() -> Result<()> {
         "fine": !args.no_fine, "fine_detail": host.as_ref().map(|h| h.fine_detail().name()), "particles": host.as_ref().map(|h| h.particle_level().name()), "available_parallelism": avail, "threads_asked": args.threads, "reserve": args.reserve,
         "pin": args.pin, "pinned_threads": [pinned, pinned2],
         "speed": st1.speed, "day_seconds_override": args.day_seconds, "start_hour": args.start_hour,
-        "solar_hour_start": solar_hour_start, "solar_hour_end": solar_hour_end,
+        "solar_hour_start": solar_hour_start, "solar_hour_end": solar_hour_end, "stills": stills,
         "wall_start": wall_start, "wall_end": wall_end, "seconds": wall, "tick_start": st0.tick, "tick_end": st1.tick,
         "ticks_s": ticks as f64 / wall, "tick_hz_at_1x": cubarium_voxel::TICK_HZ,
         "tick_wall_ms": tick_wall_ms, "loop_ms_per_tick": stages,

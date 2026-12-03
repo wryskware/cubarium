@@ -1631,6 +1631,9 @@ pub struct ShadeCapConfig {
     pub image_aa: u32,
     /// A dirty cached plant tile keeps its last depths until it is repainted (false: cleared at once).
     pub shadow_hold_tiles: bool,
+    /// SUNMAP-STALE: swap a replacement sun projection in once every visible tile has been painted
+    /// for it (false: once it owes nothing).
+    pub shadow_swap_painted: bool,
 
 }
 
@@ -1679,7 +1682,7 @@ impl Default for ShadeCapConfig {
             taa_cut_angle: 20.0,
             image_aa: 0,
             shadow_hold_tiles: true,
-
+            shadow_swap_painted: false,
         }
     }
 }
@@ -1746,6 +1749,8 @@ pub fn shade_cap() -> &'static Registry {
             "Development single-frame antialiasing of the displayed picture: 0 off, 1 FXAA, 2 SMAA (luma edges), 3 SMAA (surface edges)"),
         Row::new("light.shadow_hold_tiles", "bool", Range::fraction(),
             "true keeps a dirty cached plant tile's last depths until repaint. False clears the tile at once and leaves a hole until repaint"),
+        Row::new("light.shadow_swap_painted", "bool", Range::fraction(),
+            "true swaps a replacement sun projection in once every visible tile is painted for it. False waits until it owes nothing, which growing plants can postpone for good"),
         Row::new("light.figure_sun_per_cube", "bool", Range::fraction(),
             "free camera: share one direct-sun sample across each animal body cube"),
     ], Vec::new(), Vec::new()))
@@ -1833,7 +1838,7 @@ mod shade_cap_tests {
         table.check(&copy).unwrap();
         let dump = table.dump(&copy).unwrap();
         // The shade cap's knobs, the shadow map's, the sun choice, and the fine latticevine's four.
-        assert_eq!(dump.len(), 14 + 11 + 1 + 4);
+        assert_eq!(dump.len(), 14 + 12 + 1 + 4);
         assert!(dump.iter().any(|d| d.path == "light.shadow_hold_tiles" && d.value == "false"));
         assert!(dump.iter().any(|d| d.path == "light.sun_shadows" && d.value == "\"traced\""));
         let defaults: ShadeCapConfig = from_value(to_value(&toml::Table::new()).unwrap()).unwrap();

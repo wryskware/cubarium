@@ -216,6 +216,10 @@ pub struct CoreLook {
     pub camera_epoch: u64,
     /// A dirty cached plant tile keeps its last depths until it is repainted.
     pub shadow_hold_tiles: bool,
+    /// SUNMAP-STALE: a replacement sun projection swaps in once every visible tile has been
+    /// painted for it, its later caster edits carried on as the shown map's are. False waits
+    /// until it owes nothing, which plants growing in view can postpone for good.
+    pub shadow_swap_painted: bool,
     /// How the body-cube raster samples direct sun. Fine models have their own raster.
     pub figure_sun: FigureSun,
 }
@@ -372,6 +376,7 @@ impl CoreLook {
             image_aa: image_aa::ImageAa::Off,
             camera_epoch: 0,
             shadow_hold_tiles: true,
+            shadow_swap_painted: false,
             figure_sun: FigureSun::March,
         }
     }
@@ -3270,6 +3275,10 @@ impl RenderCore {
                         eprintln!("shadow_tiles tiles={} candidates={} caster_triangles={} clears={} copies_bytes={} swap={} indexed_pages={}", counts.tiles,
                             counts.blocks*32, counts.blocks as u64 * 32 * u64::from(life::shadow_tiles::TRIANGLES_PER_CELL), counts.clears,
                             u64::from(r.side).pow(2)*4,u8::from(counts.rebuild.swapped),counts.indexed);
+                        eprintln!("shadow_rebuild in_progress={} started={} visible={} front_owed={} front_edits={} back_owed={} back_edits={} back_indexed={} drift={:.2} shown_a={:.5} shown_b={:.5} sun_a={:.5} sun_b={:.5} kx={:.4} kz={:.4}",
+                            u8::from(counts.rebuild.in_progress), u8::from(counts.rebuild.started), counts.visible, counts.front_owed, counts.front_edits,
+                            counts.back_owed, counts.back_edits, u8::from(counts.back_indexed), counts.drift,
+                            counts.shown_slopes[0], counts.shown_slopes[1], counts.sun_slopes[0], counts.sun_slopes[1], counts.texels_per_voxel[0], counts.texels_per_voxel[1]);
                     }
                     raster = Some(active);
                     cached = Some(map);
