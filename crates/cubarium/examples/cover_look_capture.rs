@@ -93,6 +93,10 @@ struct Args {
     /// The film's length (orbit 7 s, zoom 8 s by default).
     #[arg(long)]
     seconds: Option<f32>,
+    /// Columns along an edge of a near brick (fewer instances when larger: the fine pass's
+    /// figure slots are shared with the app's animals).
+    #[arg(long, default_value_t = 16)]
+    near_brick: u32,
 }
 
 #[derive(serde::Deserialize, Clone, Copy)]
@@ -514,7 +518,7 @@ fn brick(look: &dyn CoverLook, faces: &[(FaceIn, Neighbours)], env: &Env<'_>, wi
 /// (grown by a margin) is kept, near when some view's voxel there is large enough for a
 /// level finer than a world voxel (by a quarter level's margin); mid-only bricks are merged
 /// into 64x64 blocks.
-fn groups(faces: &Faces, views: &[CoreView], fov: f32, height: u32, target_px: f32) -> BTreeMap<Key, Vec<(FaceIn, Neighbours)>> {
+fn groups(faces: &Faces, views: &[CoreView], fov: f32, height: u32, target_px: f32, near_brick: u32) -> BTreeMap<Key, Vec<(FaceIn, Neighbours)>> {
     let mut by8: BTreeMap<(u32, u32), Vec<&FaceIn>> = BTreeMap::new();
     for f in &faces.faces {
         by8.entry((f.site.x / 8 * 8, f.site.z / 8 * 8)).or_default().push(f);
@@ -542,7 +546,7 @@ fn groups(faces: &Faces, views: &[CoreView], fov: f32, height: u32, target_px: f
         }
         for f in list {
             let key = if near {
-                Key { x: f.site.x / 16 * 16, z: f.site.z / 16 * 16, band: f.site.y / 24, near }
+                Key { x: f.site.x / near_brick * near_brick, z: f.site.z / near_brick * near_brick, band: f.site.y / 24, near }
             } else {
                 Key { x: f.site.x / 64 * 64, z: f.site.z / 64 * 64, band: f.site.y / 128, near }
             };
@@ -835,7 +839,7 @@ fn main() -> Result<()> {
         live.run_for(0.5)?;
         let views: Vec<CoreView> = (0..=frames).step_by(10).map(|i| film_camera(film, &film_poses, i as f32 / 60.0, film_len).view(fsize)).collect();
         let fov = film_poses[0].fov;
-        let groups = groups(&input.faces, &views, fov, fsize.1, target_px);
+        let groups = groups(&input.faces, &views, fov, fsize.1, target_px, args.near_brick);
         live.host.with_frozen_free_view(cam, fsize, |gpu, r, core, look| {
             let app_models: Vec<Model> = core.fine_models().context("no fine pass")?.to_vec();
             let (app_instances, lod) = core.fine_instances().map(|(i, l)| (i.to_vec(), l)).context("no fine pass")?;
@@ -902,7 +906,7 @@ fn main() -> Result<()> {
             let (app_instances, lod) = core.fine_instances().map(|(i, l)| (i.to_vec(), l)).context("no fine pass")?;
             let lod = LodLook { target_px, ..lod };
             for input in &inputs {
-                let groups = groups(&input.faces, std::slice::from_ref(&view), pose.fov, size.1, lod.target_px);
+                let groups = groups(&input.faces, std::slice::from_ref(&view), pose.fov, size.1, lod.target_px, args.near_brick);
                 for (li, arm) in arms.iter().enumerate() {
                     let t = Instant::now();
                     let env = Env { seconds: tb as f32, wind: 0.0, today: Some(&input.today) };
