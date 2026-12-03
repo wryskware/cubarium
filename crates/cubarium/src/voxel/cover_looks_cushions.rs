@@ -701,7 +701,7 @@ mod tests {
     fn a_leaf_has_two_raised_shoulders_around_a_longitudinal_crease() {
         for look in [FOLDED, LARGE] {
             // Halfway down the longest leaf the centreline bends to 0.18 * 0.5².
-            let section = |offset| Cushions::folded_rosette(0.45, 0.045 + offset, look.spacing);
+            let section = |offset: f32| Cushions::folded_rosette(0.45, 0.045 + offset, look.spacing);
             let (groove, dark) = section(0.);
             for (shoulder, light) in [section(-0.14), section(0.14)] {
                 assert!(shoulder > groove && light > dark);
