@@ -2067,7 +2067,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.groundcover_root_side_weight` | 1.0 | weight vs own column | [0, inf) | 0–1 | - | placeholder | ground-cover field: root-access weight of each other column of the rooting_radius footprint against 1 for the face's own (moisture read and drink share) |
 | `flora.groundcover_founder_cover` | 1.0 | fraction of a face | [0, 1] | 0.25–1 | - | placeholder | ground-cover field: cover one founder fills on its face, its stocks at a founder stand's per-face fill |
 
-**`fauna.*`** (6248 rows)
+**`fauna.*`** (6249 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -8164,6 +8164,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.cue.diffuse_fraction` | 0.4 | fraction per update | [0, 1] | 0.05–0.9 | C | placeholder | convex nearest-neighbour diffusion mix |
 | `fauna.cue.threshold` | 0.00001 | cue units | [0, inf) |  | N | placeholder | cue values below this are dropped after an update |
 | `fauna.cue.pool_bulk_density` | 80.0 | organic units/m^3 | (0, inf) |  | D | placeholder, digest | bulk density a ground pool's physical height is computed with |
+| `fauna.cue.field_period_s` | 2.0 | s | (0, inf) |  | - | placeholder | how often each smell field (detritus, fungal, film, animal scent) re-reads its sources (ground detritus, film, carrion, fungal stands); the fields still update every 0.5 s from the sources last read, so a source is smelled at most this late (rounded to whole 0.5 s updates; 0.5 reads them every update) |
 | `fauna.teachers.motor_refused` | 0.5 | fraction | [0, 1] | 0.1–0.9 | - | placeholder | Self.motor_delivery below this is a refused motor |
 | `fauna.teachers.escape_samples` | 3 | samples | [0, inf) | 1–12 | - | placeholder | controller samples an escape lasts |
 | `fauna.teachers.escape_creep` | 0.3 | effort | [0, 1] | 0–1 | - | placeholder | forward effort while turning away |

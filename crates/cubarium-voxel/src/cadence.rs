@@ -23,6 +23,7 @@
 //! | 4, 14 | the fungal cue field | [`FAUNA_FIELDS`]`[1]` = 5, fauna tick | 10 |
 //! | 6, 16 | the film cue field | [`FAUNA_FIELDS`]`[2]` = 7, fauna tick | 10 |
 //! | 8, 18 | the scent field | [`FAUNA_FIELDS`]`[3]` = 9, fauna tick | 10 |
+//! | 1, 14, 26, 38 of 40 | the four fields' source scans (SIM3X-SMELL), each on one of its own field's ticks | [`fauna_field_scans`] = 2, 15, 27, 39, fauna tick | 40 |
 //! | 3 | the slow water phases | [`SLOW_WATER`] = 3, world tick | 20 water steps |
 //! | 5 | the walking graphs' water read | [`ROUTE_WATER`] = 6, fauna tick | 20 |
 //! | 7 | the observer's publication | [`PUBLISH`] = 8, the tick after the step | 20 |
@@ -41,7 +42,11 @@
 //! periods `a` and `b` meet exactly when their steps agree mod `gcd(a, b)`; every period above
 //! is a multiple of 10 or 20, so distinct steps mod 20 (and the cue fields off the others' steps
 //! mod 10) keep them apart. The four cue fields shared one tick until FIELD-PHASES
-//! (2026-11-30); each now has its own, so no tick updates more than one. A knob that sets another period can bring two together again;
+//! (2026-11-30); each now has its own, so no tick updates more than one. SIM3X-SMELL (2026-12-02):
+//! each field still updates every 10 ticks, but reads its sources once every
+//! `fauna.cue.field_period_s` (2 s, 40 ticks) and holds them between; a field's scan falls on one
+//! of its own update ticks, the four a quarter period apart ([`fauna_field_scans`]), so a scan
+//! never shares a tick with another scan or another piece. A knob that sets another period can bring two together again;
 //! nothing breaks, they only share a tick.
 //!
 //! Two of the animals' maps are not phased, and the table names them so that no one looks
@@ -61,6 +66,16 @@ pub const FAUNA_FIELD: u64 = 2;
 /// The four cue fields' phases (FIELD-PHASES), in the fauna's tick: detritus, fungal, film,
 /// scent. One field a tick; each still every `UPDATE_TICKS` (10).
 pub const FAUNA_FIELDS: [u64; 4] = [FAUNA_FIELD, 5, 7, 9];
+
+/// **The four cue fields' source-scan phases for a scan period of `every` fauna ticks**
+/// (SIM3X-SMELL): detritus, fungal, film, scent. `every` is a whole number of the fields' 10-tick
+/// update period, and each scan is on one of its own field's update ticks ([`FAUNA_FIELDS`] mod
+/// 10), the `k`-th field `k` quarters of the period on, in whole tens: fauna ticks 2, 15, 27 and
+/// 39 of 40. A period of 10 or 20 puts every scan on the field's update ticks, as before.
+pub fn fauna_field_scans(every: u64) -> [u64; 4] {
+    let quarter = 10 * (every / 40);
+    [0u64, 1, 2, 3].map(|k| FAUNA_FIELDS[k as usize] + k * quarter)
+}
 /// The slow water phases, drainage and the water table ([`crate::World::slow_water_due`]), in
 /// water steps.
 pub const SLOW_WATER: u64 = 3;
@@ -176,5 +191,45 @@ mod tests {
             let due: Vec<usize> = (0..pieces.len()).filter(|&i| on_phase(t, pieces[i].0, pieces[i].1)).collect();
             assert!(due.len() <= 1, "step {t}: {due:?} meet");
         }
+    }
+
+    /// SIM3X-SMELL: at the default scan period (40 fauna ticks, 2 s) each field's scan is on
+    /// one of its own update ticks, once a period; no two scans share a tick; and a scan never
+    /// lands where another piece of the table runs (its own field's update aside). At any
+    /// period that is a whole number of updates the first two still hold.
+    #[test]
+    fn the_source_scans_spread_over_their_fields_ticks() {
+        let fauna = |phase: u64| (phase + 19) % 20;
+        // Every other piece of the module table: (period, step), as `the_default_phases_never_meet`.
+        let others: [(u64, u64); 7] = [
+            (20, SLOW_WATER),
+            (20, fauna(ROUTE_WATER)),
+            (20, fauna(PUBLISH)),
+            (20, COLONY_FLUSH),
+            (100, SCAVENGE),
+            (200, WEAR),
+            (200, fauna(LARVA)),
+        ];
+        for every in [10u64, 20, 30, 40, 80, 120] {
+            let scans = fauna_field_scans(every);
+            for t in 1..12_000u64 {
+                let due: Vec<usize> = (0..4).filter(|&k| on_phase(t, every, scans[k])).collect();
+                assert!(due.len() <= 1, "period {every}, fauna tick {t}: scans {due:?} meet");
+                for &k in &due {
+                    assert!(on_phase(t, 10, FAUNA_FIELDS[k]), "period {every}: field {k}'s scan at {t} is off its updates");
+                    // The step that carries fauna tick `t` starts at world tick `t - 1`.
+                    let step = t - 1;
+                    if every == 40 {
+                        assert!(!others.iter().any(|&(p, s)| on_phase(step, p, s)), "fauna tick {t}: a scan meets another piece");
+                    }
+                }
+            }
+            for k in 0..4 {
+                assert_eq!((0..every * 5).filter(|&t| on_phase(t, every, scans[k])).count(), 5, "period {every}: once a period");
+            }
+        }
+        // Spread: one scan in each ten ticks of the default period.
+        assert_eq!(fauna_field_scans(40).map(|p| p / 10), [0, 1, 2, 3]);
+        assert_eq!(fauna_field_scans(10), FAUNA_FIELDS, "at 0.5 s every update scans");
     }
 }

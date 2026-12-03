@@ -14,6 +14,14 @@ use super::*;
 /// field; the animals' samples of the fields come after the stage. The phase is a function
 /// of the fauna's tick, which the save holds.
 ///
+/// SIM3X-SMELL (2026-12-02): each field reads its sources (the ground's detritus, film and
+/// carrion, the saprotroph stands) only once every `fauna.cue.field_period_s`
+/// ([`crate::senses::source_scan_ticks`], 40 ticks), on one of its own update ticks
+/// ([`cubarium_voxel::cadence::fauna_field_scans`]), and its updates in between emit the
+/// sources it holds; a field whose held sources are from an earlier period (it did not run on
+/// its scan tick, or has never scanned) reads them at its next update. The standing bodies'
+/// scent is read from the roster at every update, as before.
+///
 /// ECS-S6: a **frozen-view stage**. It reads the bodies only from the roster (the scent each
 /// standing body lays, in body order) and writes only resources: the senses' three cue fields
 /// and the scent field. It writes no body, so it needs the roster current (the driver's
@@ -37,6 +45,9 @@ pub(super) fn field(
     if !(detritus || fungal || film || scent_due) {
         return;
     }
+    let every = crate::senses::source_scan_ticks(&fauna.config.cue);
+    let [p0, p1, p2, p3] =
+        cubarium_voxel::cadence::fauna_field_scans(every).map(|phase| cubarium_voxel::cadence::period_of(start.tick, every, phase));
     let fv = flora.view();
     // SENSES-CORE: the scent field, while a live lineage smells it.
     let wanted = scent_due && bodies.frozen(fauna).scent_wanted();
@@ -44,11 +55,11 @@ pub(super) fn field(
     {
         let mut jobs: Vec<crate::par::Job<'_, ()>> = Vec::with_capacity(4);
         if let Some(s) = senses {
-            jobs.extend(s.update_jobs(view, &fv, threads, [detritus, fungal, film]));
+            jobs.extend(s.update_jobs(view, &fv, threads, [detritus, fungal, film], [p0, p1, p2]));
         }
         if let Some(field) = scent.as_mut() {
             let (animals, config, fv) = (bodies.roster(), &fauna.config, &fv);
-            jobs.push(Box::new(move || field.update(view, fv, animals, config)));
+            jobs.push(Box::new(move || field.update_in(view, fv, animals, config, Some(p3))));
         }
         #[cfg(feature = "profile")]
         cubarium_voxel::profile::add(cubarium_voxel::profile::Count::CueFieldUpdates, jobs.len() as u64);
