@@ -36,6 +36,8 @@ use rustc_hash::FxHashMap;
 pub mod moss;
 #[path = "cover_looks_astra.rs"]
 pub mod astra;
+#[path = "cover_looks_sward.rs"]
+mod sward;
 
 /// Eighths per voxel at [`Level::Near`].
 pub const NEAR: i32 = 8;
@@ -190,7 +192,7 @@ pub mod grass;
 
 /// Every candidate table: grass, then LOOK-MOSS's.
 pub fn all() -> impl Iterator<Item = &'static dyn CoverLook> {
-    GRASS.iter().chain(moss::LOOKS.iter()).chain(astra::LOOKS).copied()
+    GRASS.iter().chain(moss::LOOKS.iter()).chain(astra::LOOKS).chain(sward::LOOKS).copied()
 }
 
 /// The candidate named `name` ([`CoverLook::name`]).
