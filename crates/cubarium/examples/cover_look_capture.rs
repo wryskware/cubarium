@@ -44,6 +44,7 @@ use cubarium_gpu::wgpu_backend::render_core::meadow;
 use cubarium_gpu::fine::{Colour, Fill, Grid, LodLook, Model, ModelSpec, ideal_level};
 use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, CoreLook, CoreView, FineInstance, FinePlace, RenderCore};
 use cubarium_voxel::World;
+use cubarium_voxel::registry::Antialiasing;
 use cubarium_voxel_fauna::Fauna;
 use cubarium_voxel_flora::{Flora, FloraConfig, FloraView, Site, Species, Stand};
 use live::Live;
@@ -64,6 +65,12 @@ struct Args {
     width: u32,
     #[arg(long, default_value_t = 1440)]
     height: u32,
+    /// Override the hosted camera's sampling (smooth or four_samples).
+    #[arg(long)]
+    antialiasing: Option<Antialiasing>,
+    /// Scene reduction for smooth sampling, from 1 (native) to 2 (half size).
+    #[arg(long, value_parser = render_ratio)]
+    render_ratio: Option<f32>,
     /// Today's app picture per row.
     #[arg(long)]
     today: bool,
@@ -657,11 +664,40 @@ fn write_png(path: &Path, size: (u32, u32), rgba: &[u8]) -> Result<()> {
 fn open(args: &Args, root: &Path, world: World, flora: Flora, fauna: Fauna, size: (u32, u32)) -> Result<Live> {
     let t0 = Instant::now();
     let mut live = Live::open(&root.join(&args.config), root, size, world, flora, fauna, true)?;
+    if let Some(mode) = args.antialiasing {
+        live.host.set_antialiasing(mode);
+    }
+    if let Some(ratio) = args.render_ratio {
+        live.host.set_render_ratio(ratio);
+    }
     live.host.set_fine_enabled(true);
     let at = live.pause_at(None, Duration::from_secs(200))?;
     live.first_frame(Duration::from_secs(200))?;
     eprintln!("cover_look_capture: installed and paused at tick {at} after {:.1} s", t0.elapsed().as_secs_f64());
     Ok(live)
+}
+
+fn render_ratio(value: &str) -> Result<f32, String> {
+    value.parse::<f32>().ok().filter(|r| (1.0..=2.0).contains(r))
+        .ok_or_else(|| "render ratio must be between 1 and 2".to_owned())
+}
+
+/// Report the frozen look and the actual scene texture from the first film frame.
+fn log_film_sampling(core: &RenderCore, look: CoreLook, output: (u32, u32)) -> Result<()> {
+    let outputs = core.outputs().context("no rendered film frame")?;
+    let scene = outputs.depth.texture().size();
+    let ratio = look.temporal.map_or(1.0, |settings| settings.render_ratio);
+    eprintln!("cover_look_capture: primary={:?} temporal={} render_ratio={ratio} scene={}x{} output={}x{}",
+        look.primary, look.temporal.is_some(), scene.width, scene.height, output.0, output.1);
+    Ok(())
+}
+
+#[test]
+fn capture_ratio_rejects_invalid_scene_scales() {
+    assert_eq!(render_ratio("1.25"), Ok(1.25));
+    for invalid in ["0.99", "2.01", "NaN", "inf", "half"] {
+        assert!(render_ratio(invalid).is_err());
+    }
 }
 
 /// A film's camera at `t` seconds of `length`: an orbit of the first pose at 12 degrees a
@@ -939,6 +975,7 @@ fn main() -> Result<()> {
                         core.set_fine_clock(f64::from(t));
                         let view = film_camera(film, &film_poses, t, film_len).view(fsize);
                         out.push(&core.render(gpu, r, &view, look, fsize)?.0)?;
+                        if i == 0 { log_film_sampling(core, look, fsize)?; }
                     }
                     out.finish()
                 })?;
@@ -1084,6 +1121,7 @@ fn main() -> Result<()> {
                     core.set_presentation_seconds(Some(f64::from(t)));
                     core.set_fine_clock(f64::from(t));
                     out.push(&core.render(gpu, r, &view, look, fsize)?.0)?;
+                    if i == 0 { log_film_sampling(core, look, fsize)?; }
                     dropped = dropped.max(core.fine_stats().map_or(0, |s| s.dropped));
                 }
                 out.finish()?;
