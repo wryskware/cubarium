@@ -15,7 +15,8 @@
 //!   candidate's cells drawn as fine models per 8x8-column brick (`<look>.png`): its near
 //!   cells (eighths) with the fine pass's own quarter and half levels, then its mid cells
 //!   (world voxels), the level chosen per brick by its projected size (the vine's levels).
-//!   The control draws today's stand cells the same way.
+//!   The control draws today's stand cells the same way. Use `--moss-species velvetpad`
+//!   or `--moss-species stonecushion` for matched moss references and candidates.
 //!
 //! Rows (plan §3.6): `normal` (the save), `straw` (every stand of the species cured as the
 //! sim cures one: `cure_shed` of its foliage shed from the top layer down), `grazed` (every
@@ -66,6 +67,9 @@ struct Args {
     /// Today's app picture per row.
     #[arg(long)]
     today: bool,
+    /// Species to keep in a matched comparison (also determines which stands today's row edits).
+    #[arg(long, value_parser = ["velvetpad", "stonecushion"])]
+    moss_species: Option<String>,
     /// With `--today`: also today's picture with FAR-COVER's far level on (F-1).
     #[arg(long)]
     far_blocks: bool,
@@ -274,10 +278,11 @@ struct Faces {
     columns: FxHashMap<(u32, u32), Vec<(u32, f32)>>,
     width: u32,
     depth: u32,
+    wrap_z: bool,
 }
 
 impl Faces {
-    fn of(flora: FloraView<'_>, species: &[Species], row: Row, width: u32, depth: u32) -> Faces {
+    fn of(flora: FloraView<'_>, species: &[Species], row: Row, width: u32, depth: u32, wrap_z: bool) -> Faces {
         let mut faces: Vec<FaceIn> = flora.stands.iter()
             .filter(|s| species.contains(&s.species))
             .map(|s| face_of(flora.config, s))
@@ -292,7 +297,7 @@ impl Faces {
         for f in &faces {
             columns.entry((f.site.x, f.site.z)).or_default().push((f.site.y, f.cover));
         }
-        Faces { faces, columns, width, depth }
+        Faces { faces, columns, width, depth, wrap_z }
     }
 
     fn neighbours(&self, f: &FaceIn) -> Neighbours {
@@ -300,7 +305,8 @@ impl Faces {
         for dz in -1i32..=1 {
             for dx in -1i32..=1 {
                 let x = (f.site.x as i32 + dx).rem_euclid(self.width as i32) as u32;
-                let z = f.site.z as i32 + dz;
+                let mut z = f.site.z as i32 + dz;
+                if self.wrap_z { z = z.rem_euclid(self.depth as i32); }
                 if z < 0 || z >= self.depth as i32 {
                     continue;
                 }
@@ -339,8 +345,13 @@ fn today_cells(world: &World, flora: &Flora, lib: &cubarium::voxel::model::Model
         let Some(k) = stands.owner(i64::from(x), y, z) else { continue };
         let Some(s) = mine.get(k) else { continue };
         let dx = (i64::from(x) - i64::from(s.site.x) + w / 2).rem_euclid(w) - w / 2;
+        let mut dz = i64::from(z) - i64::from(s.site.z);
+        if c.topology.wraps_z() && is_moss(s.species) {
+            let depth = i64::from(c.depth);
+            dz = (dz + depth / 2).rem_euclid(depth) - depth / 2;
+        }
         out.entry(s.site).or_default().push(Cell {
-            at: [dx as i32, y as i32 - s.site.y as i32 - 1, z as i32 - s.site.z as i32],
+            at: [dx as i32, y as i32 - s.site.y as i32 - 1, dz as i32],
             rgb: srgb_hex(rgb),
         });
     }
@@ -405,7 +416,10 @@ fn brick(look: &dyn CoverLook, faces: &[(FaceIn, Neighbours)], env: &Env<'_>, or
                     f.site.z as i32 * s + cell.at[2],
                 ];
                 // Never through the ground: a cell whose world voxel is solid is dropped.
-                let (wx, wy, wz) = (p[0].div_euclid(s), p[1].div_euclid(s), p[2].div_euclid(s));
+                let (wx, wy, mut wz) = (p[0].div_euclid(s), p[1].div_euclid(s), p[2].div_euclid(s));
+                if c.topology.wraps_z() && is_moss(f.species) {
+                    wz = wz.rem_euclid(c.depth as i32);
+                }
                 if wy < 0 || wy >= c.height as i32 || wz < 0 || wz >= c.depth as i32 {
                     continue;
                 }
@@ -462,33 +476,50 @@ fn brick(look: &dyn CoverLook, faces: &[(FaceIn, Neighbours)], env: &Env<'_>, or
     }))
 }
 
-/// The bricks of 8x8 columns holding faces, with the faces' neighbours.
-fn bricks_of(faces: &Faces) -> BTreeMap<(u32, u32), Vec<(FaceIn, Neighbours)>> {
-    let mut b: BTreeMap<(u32, u32), Vec<(FaceIn, Neighbours)>> = BTreeMap::new();
-    for f in &faces.faces {
-        b.entry((f.site.x / 8 * 8, f.site.z / 8 * 8)).or_default().push((*f, faces.neighbours(f)));
-    }
-    b
+type FaceGroup = Vec<(FaceIn, Neighbours)>;
+type DrawGroups = BTreeMap<((u32, u32), u32, bool), FaceGroup>;
+
+fn is_moss(species: Species) -> bool {
+    matches!(species, Species::Velvetpad | Species::Stonecushion)
 }
 
-/// Every brick a camera sees (its centre in the picture, grown by a margin), and whether it
-/// may draw a near level there.
-fn seen(bricks: &BTreeMap<(u32, u32), Vec<(FaceIn, Neighbours)>>, views: &[CoreView], fov: f32, height: u32, target_px: f32) -> Vec<((u32, u32), bool)> {
-    bricks.iter().filter_map(|(&(x, z), faces)| {
-        let y = faces.iter().map(|(f, _)| f.site.y as f32).sum::<f32>() / faces.len() as f32 + 1.0;
-        let mut any = false;
+/// Test an 8x8-column brick against the camera. Moss can be visible across the ring seam.
+/// Its fine groups split shelves vertically to fit the model's eight-bit coordinates.
+/// Larger mid-only groups leave enough figure slots for the world at the far camera.
+fn visible_groups(faces: &Faces, view: &CoreView, fov: f32, height: u32, target_px: f32) -> DrawGroups {
+    let mut bricks: BTreeMap<(u32, u32), Vec<&FaceIn>> = BTreeMap::new();
+    for f in &faces.faces {
+        bricks.entry((f.site.x / 8 * 8, f.site.z / 8 * 8)).or_default().push(f);
+    }
+    let mut groups = DrawGroups::new();
+    for ((x, z), list) in bricks {
+        let moss = is_moss(list[0].species);
+        let y = list.iter().map(|f| f.site.y as f32).sum::<f32>() / list.len() as f32 + 1.0;
+        let laps = if moss { -1..=1 } else { 0..=0 };
+        let z_laps = if faces.wrap_z { laps.clone() } else { 0..=0 };
+        let mut visible = false;
         let mut near = false;
-        for v in views {
-            let (px, inside) = project(v, fov, height, [x as f32 + 4.0, y, z as f32 + 4.0], 0.25);
-            if inside {
-                any = true;
-                // The finest level whose voxel reaches the target: near when it is finer
-                // than a world voxel (by a margin of a level).
-                near |= ideal_level(px, 0.125, target_px) < 3.5;
+        for lx in laps {
+            for lz in z_laps.clone() {
+                let centre = [x as f32 + 4.0 + (lx as f32) * faces.width as f32, y,
+                              z as f32 + 4.0 + (lz as f32) * faces.depth as f32];
+                let (px, inside) = project(view, fov, height, centre, 0.25);
+                if inside {
+                    visible = true;
+                    near |= ideal_level(px, 0.125, target_px) < if moss { 2.75 } else { 3.5 };
+                }
             }
         }
-        any.then_some(((x, z), near))
-    }).collect()
+        if visible {
+            for f in list {
+                let (side, shelf) = if !moss { (8, 0) }
+                    else if near { (16, f.site.y / 24) } else { (64, f.site.y / 128) };
+                let origin = (x / side * side, z / side * side);
+                groups.entry((origin, shelf, near)).or_default().push((*f, faces.neighbours(f)));
+            }
+        }
+    }
+    groups
 }
 
 /// Render `frames` frames of `view` (the fine clock stepping), the last one's pixels.
@@ -533,12 +564,17 @@ fn main() -> Result<()> {
         .map(|n| cover_looks::by_name(n).with_context(|| format!("no candidate {n}")))
         .collect::<Result<_>>()?;
     ensure!(args.today != !looks.is_empty(), "give --today or --looks");
-    let species: Vec<Species> = if looks.is_empty() { vec![Species::Springturf] } else {
+    let species: Vec<Species> = if let Some(target) = &args.moss_species {
+        let sp = if target == "velvetpad" { Species::Velvetpad } else { Species::Stonecushion };
+        ensure!(looks.iter().all(|l| l.name() == "control" || l.species().contains(&sp)), "look belongs to another species");
+        vec![sp]
+    } else if looks.is_empty() { vec![Species::Springturf] } else {
         let mut s: Vec<Species> = looks.iter().flat_map(|l| l.species().iter().copied()).collect();
         s.sort_by_key(|s| s.index());
         s.dedup();
         s
     };
+    let moss_comparison = species.iter().copied().all(is_moss);
     cubarium_gpu::wgpu_backend::allow_ray_queries(cfg!(feature = "rtx"));
     let t0 = Instant::now();
     let (world, flora, fauna) = load(&args.save)?;
@@ -595,8 +631,11 @@ fn main() -> Result<()> {
     let mut inputs = Vec::new();
     for &row in &rows {
         let f = row_flora(&world, &flora, row, &species)?;
-        let today = if looks.iter().any(|l| l.name() == "control") { today_cells(&world, &f, &lib, &species) } else { FxHashMap::default() };
-        let faces = Faces::of(f.view(), &species, row, c.width, c.depth);
+        let today = if looks.iter().any(|l| matches!(l.name(), "control" | "S-A")) { today_cells(&world, &f, &lib, &species) } else { FxHashMap::default() };
+        // The reference stamps use whole stands. Rules receive fractional cover on the
+        // original faces, so the taper is applied exactly once.
+        let stock = if moss_comparison && matches!(row, Row::Edge) { flora.view() } else { f.view() };
+        let faces = Faces::of(stock, &species, row, c.width, c.depth, moss_comparison && c.topology.wraps_z());
         eprintln!("cover_look_capture: row {} has {} faces, {} stamped faces", row.name(), faces.faces.len(), today.len());
         inputs.push(RowIn { row, faces, today });
     }
@@ -620,14 +659,13 @@ fn main() -> Result<()> {
             let (app_instances, lod) = core.fine_instances().map(|(i, l)| (i.to_vec(), l)).context("no fine pass")?;
             let lod = LodLook { target_px, ..lod };
             for input in &inputs {
-                let bricks = bricks_of(&input.faces);
-                let seen = seen(&bricks, std::slice::from_ref(&view), pose.fov, size.1, lod.target_px);
+                let seen = visible_groups(&input.faces, &view, pose.fov, size.1, lod.target_px);
                 for (li, look_) in looks.iter().enumerate() {
                     let t = Instant::now();
                     let env = Env { seconds: 0.0, wind: args.wind, today: Some(&input.today) };
                     let built: Vec<Result<Option<Brick>>> = {
                         use rayon::prelude::*;
-                        seen.par_iter().map(|&(key, near)| brick(*look_, &bricks[&key], &env, key, near, &world, look_.name())).collect()
+                        seen.par_iter().map(|(&(origin, _, near), faces)| brick(*look_, faces, &env, origin, near, &world, look_.name())).collect()
                     };
                     let mut models = app_models.clone();
                     let mut instances = app_instances.clone();
@@ -646,7 +684,16 @@ fn main() -> Result<()> {
                         }
                         // The level the pass will pick here, by the same rule (estimate).
                         let y = b.model.centre[1];
-                        let (px, _) = project(&view, pose.fov, size.1, [b.pos[0] + 4.0, y, b.pos[2] + 4.0], 0.0);
+                        let projected = |lap: i32| {
+                            let x = b.pos[0] + 4.0 + lap as f32 * c.width as f32;
+                            project(&view, pose.fov, size.1, [x, y, b.pos[2] + 4.0], 0.0)
+                        };
+                        let px = if moss_comparison {
+                            (-1..=1).map(projected).filter(|(_, visible)| *visible)
+                                .map(|(px, _)| px).fold(0.0, f32::max)
+                        } else {
+                            projected(0).0
+                        };
                         let lvl = ideal_level(px, finest, lod.target_px).round().clamp(0.0, (b.model.levels.len() - 1) as f32) as usize;
                         drawn += b.quads[lvl];
                         instances.push(FineInstance {
@@ -673,6 +720,13 @@ fn main() -> Result<()> {
                         ("quads_drawn_estimate", drawn),
                     ] {
                         counts.insert(k.into(), v.into());
+                    }
+                    if moss_comparison {
+                        for (key, near_only) in [("eligible_faces", false), ("near_eligible_faces", true)] {
+                            let n: usize = seen.iter().filter(|(key, _)| !near_only || (key.2 && look_.has_near()))
+                                .map(|(_, faces)| faces.len()).sum();
+                            counts.insert(key.into(), n.into());
+                        }
                     }
                     counts.insert("today_stamped_cells".into(), input.today.values().map(Vec::len).sum::<usize>().into());
                     counts.insert("fine_stats".into(), format!("{stats:?}").into());
