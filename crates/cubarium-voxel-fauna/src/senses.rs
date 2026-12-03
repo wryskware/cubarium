@@ -1747,8 +1747,7 @@ fn bands_of(from: i64, to: i64, height: u32, bands: usize, mut f: impl FnMut(usi
 /// crown — in field order. Laid after every stand ([`Band::lay_field`]).
 pub(crate) fn field_shows(fv: &FloraView<'_>) -> Vec<cubarium_voxel_flora::Shown> {
     fv.field
-        .cells()
-        .iter()
+        .sorted()
         .filter_map(|c| cubarium_voxel_flora::GroundCover::shown_of(fv.config, c))
         .collect()
 }

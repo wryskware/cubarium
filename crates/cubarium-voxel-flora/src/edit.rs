@@ -339,21 +339,21 @@ impl Flora {
                         out.0 += s.organic; out.1 += s.mineral; out.2 += energy * s.organic; false
                     });
                 }
-                self.field.seeds.retain(|s| {
-                    if s.site != site || s.species != species { return true; }
-                    out.0 += s.organic; out.1 += s.mineral; out.2 += energy * s.organic; false
-                });
+                if let Some(s) = self.field.take_seed(site, species) {
+                    out.0 += s.organic; out.1 += s.mineral; out.2 += energy * s.organic;
+                }
             } else {
                 let ids: Vec<_> = self.stands.iter().filter(|s| s.site == site && s.species == species).map(|s| s.id).collect();
                 for id in ids { let _ = self.remove_stand(world, id); }
-                if let Ok(i) = self.field.cells.binary_search_by_key(&site, |c| c.site) {
-                    let faces = f64::from(self.field.cells[i].faces);
-                    self.field.cells[i].stocks.retain(|s| {
+                if let Some(cell) = self.field.cell_mut(site) {
+                    let faces = f64::from(cell.faces);
+                    cell.stocks.retain(|s| {
                         if s.species != species { return true; }
                         out.0 += s.organic(); out.1 += s.mineral; out.2 += energy * s.organic();
                         self.ledger.cover_removed[species.index()] += faces * s.cover.max(0.0); false
                     });
-                    if self.field.cells[i].stocks.is_empty() { self.field.cells.remove(i); }
+                    if cell.stocks.is_empty() { self.field.take(site); } else { self.field.show_pending(site); }
+                    self.field.forget(&[(site, species)]);
                 }
             }
         }
@@ -361,7 +361,7 @@ impl Flora {
         self.ledger.removed_mineral_out += out.1;
         self.ledger.removed_energy_out += out.2;
         self.field.bump();
-        crate::groundcover::sync_shown(&self.config, &mut self.field);
+        crate::groundcover::sync_pending(&self.config, &mut self.field);
     }
 
     /// The stands on `site`, for a picker.
@@ -501,13 +501,11 @@ impl Flora {
         for species in Species::ALL {
             self.ledger.cover_removed[species.index()] += removed.cover_removed[species.index()];
         }
-        self.field.seeds.retain(|seed| {
-            if seed.site != site {
-                return true;
+        for species in Species::ALL {
+            if let Some(seed) = self.field.take_seed(site, species) {
+                parcel.field_seeds.push(seed);
             }
-            parcel.field_seeds.push(*seed);
-            false
-        });
+        }
         self.book_colony_out(parcel.total(&self.config));
         self.bank_wheel.clear();
         self.publish_excavation(removed_stands);

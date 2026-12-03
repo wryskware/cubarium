@@ -90,6 +90,7 @@ mod built_landing_tests;
 mod film;
 /// The ground-cover field (GROUNDCOVER-1): see [`groundcover`].
 pub mod groundcover;
+mod groundcover_index;
 mod canopy_water;
 #[cfg(test)] mod turf_water_independent_tests;
 /// The ground-cover field's spread, seeds and succession (GROUNDCOVER-2): see
@@ -6649,6 +6650,7 @@ impl Flora {
         let Some(wrap) = self.crowns.wrap() else { return };
         let before = spread::SliceMap::new(from, old.plant_slice_tile, wrap);
         let after = spread::SliceMap::new(to, self.config.plant_slice_tile, wrap);
+        spread::owe_carry(&mut self.field, &before, &self.slice_since, &after);
         self.slice_since = spread::carry_since(&before, &self.slice_since, &after);
         self.spread_map = None;
     }

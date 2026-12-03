@@ -71,6 +71,14 @@
 //!   reflush, the mineral settle, senescence to litter, dieback to dead wood, the induced
 //!   defence's decay — then the viability rule above.
 //!
+//! **In slices** (GC-SLICE, 2026-12-02): on a spread step ([`crate::spread`]) every phase
+//! above, and the spread, seed checks and showing below, takes only the cells of the
+//! slice's columns ([`crate::spread::SliceMap::slice_of`] of each cell's own column), with
+//! the whole clock's `dt`; a write into a cell of another slice (a runner, a seed, a bite)
+//! finds it as its own last step left it and is listed for the showing's next sync. The
+//! cells sit in stable slots found through `groundcover_index`; one slice is the
+//! whole step, in site order, as before.
+//!
 //! The ledger lines are the stands': `fixed_in`, `light_in`, `respired_out`, `heat_out`,
 //! litter and dead wood on the cell's ground, `foliage_built`, `shed_organic`,
 //! `stand_respired`, the cure counters; organic, mineral and energy conserve exactly.
@@ -101,7 +109,11 @@
 
 use cubarium_voxel::organism::{Budget, settle_mineral, tissue_funded};
 use cubarium_voxel::{Material, VoxelView};
-use serde::{Deserialize, Serialize};
+use rustc_hash::{FxBuildHasher, FxHashMap};
+use serde::{Deserialize, Serialize, Serializer};
+
+use crate::groundcover_index::{ByX, ColKey, KeyIndex};
+use crate::spread::{Active, work};
 
 use crate::step::{
     Climate, CureRead, CureStep, add_litter_cap, cure_step, decay_share, photosynthesis,
@@ -185,19 +197,30 @@ impl FieldCell {
     }
 }
 
-/// The field: every cell, sorted by key. Its root-access weights are derived and cached,
-/// not saved.
+/// The field: every cell and every seed entry, each in a **stable slot**, found through
+/// their index (`groundcover_index`, GC-SLICE). Its root-access weights, its index
+/// and its showing are derived, not saved.
+///
+/// **Order.** In memory the records sit in slot order (a removal swaps the last record into
+/// its gap); [`GroundCover::cells`] and [`GroundCover::seeds`] hand that order out, and it is
+/// no fixed order. Everything that steps or sums the field reads it in **site order** through
+/// the index ([`GroundCover::sorted`], a slice's members): the order the whole field had when
+/// it was a sorted list, so a one-slice step is the step it was. A save writes the records in
+/// site order, as it always has, so the saved form and its meaning are unchanged and a load
+/// lays them in that order.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(from = "SavedField")]
 pub struct GroundCover {
-    /// Saved compact (SAVE-FORMAT: a record per cell, positional inside the named envelope):
-    /// a change to [`FieldCell`] is a layout change, a plant-schema bump.
-    #[serde(with = "cubarium_voxel::statecodec::compact")]
+    /// Saved compact (SAVE-FORMAT: a record per cell, positional inside the named envelope),
+    /// in site order: a change to [`FieldCell`] is a layout change, a plant-schema bump.
+    #[serde(serialize_with = "save_cells")]
     pub(crate) cells: Vec<FieldCell>,
-    /// The field species' seed density, sorted by `(site, species)` (GROUNDCOVER-2). A
-    /// face may hold seed with no cell on it. Saved compact, like `cells`.
-    #[serde(default, with = "cubarium_voxel::statecodec::compact")]
+    /// The field species' seed density (GROUNDCOVER-2), one entry per `(site, species)`, in
+    /// slots like the cells and saved compact in `(site, species)` order. A face may hold
+    /// seed with no cell on it.
+    #[serde(serialize_with = "save_seeds")]
     pub(crate) seeds: Vec<SeedDensity>,
-    /// Bumped by every change to which stocks exist: the access cache's key.
+    /// Bumped by every change to which stocks exist.
     #[serde(skip)]
     generation: u64,
     #[serde(skip)]
@@ -206,6 +229,162 @@ pub struct GroundCover {
     /// (GROUNDCOVER-3): derived, not saved.
     #[serde(skip)]
     show: ShowLog,
+    /// Where each cell and seed entry sits (GC-SLICE): derived from the records, not saved.
+    #[serde(skip)]
+    index: FieldIndex,
+    /// The ticks of their next step that stocks and columns are excused ([`Excused`]).
+    /// Saved: it is time owed, not derivable. Empty (and then not written) in a world whose
+    /// field steps in step with its slices.
+    #[serde(skip_serializing_if = "Excused::is_empty")]
+    pub(crate) excused: Excused,
+    /// The plant clock as it stood at the last tick ([`GroundCover::set_clock`]): what a
+    /// birth between a slice's steps reads its column's count from. Derived, not saved.
+    #[serde(skip)]
+    clock: FieldClock,
+}
+
+/// The field as a save holds it: what a load reads before laying the records in slots.
+#[derive(Deserialize)]
+struct SavedField {
+    #[serde(with = "cubarium_voxel::statecodec::compact")]
+    cells: Vec<FieldCell>,
+    #[serde(default, with = "cubarium_voxel::statecodec::compact")]
+    seeds: Vec<SeedDensity>,
+    /// Omitted when empty, as it is written.
+    #[serde(default)]
+    excused: Excused,
+}
+
+impl From<SavedField> for GroundCover {
+    fn from(saved: SavedField) -> GroundCover {
+        let mut field =
+            GroundCover { cells: saved.cells, seeds: saved.seeds, excused: saved.excused, ..GroundCover::default() };
+        field.reindex();
+        field
+    }
+}
+
+/// **Ticks of its next step a stock is not charged** (GC-SLICE-FIX). A plant step charges
+/// its slice's whole count of ticks since that slice last stepped; a stock is charged only
+/// the time it has had since its own column last stepped, which is less in two cases:
+///
+/// - a stock **born** since then (a runner's package or a seed's cover from another slice's
+///   step, a founder between steps) lived only from its birth: it is excused the count its
+///   column's slice had at that moment ([`GroundCover::born`]);
+/// - a **column whose slice changed** (a live change of the slice count, the tiles or
+///   `step_every`, or a move between spread and whole steps) last stepped with its old
+///   slice, while its new slice counts from the stalest column it gathered: the column is
+///   excused the difference ([`GroundCover::owe_reslice`]).
+///
+/// An excuse is constant while it waits (the count and the time had both grow a tick a tick)
+/// and goes when its column steps ([`GroundCover::settle_excused`]). With none, every stock
+/// is charged the step's `dt` exactly as before.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(into = "SavedExcused", from = "SavedExcused")]
+pub(crate) struct Excused {
+    cols: FxHashMap<(u32, u32), u32>,
+    stocks: FxHashMap<(Site, Species), u32>,
+}
+
+/// [`Excused`] as a save holds it: by column `(x, z)` and by stock, each in key order.
+#[derive(Serialize, Deserialize)]
+struct SavedExcused {
+    cols: Vec<((u32, u32), u32)>,
+    stocks: Vec<((Site, Species), u32)>,
+}
+
+impl From<Excused> for SavedExcused {
+    fn from(e: Excused) -> SavedExcused {
+        let mut cols: Vec<_> = e.cols.into_iter().collect();
+        let mut stocks: Vec<_> = e.stocks.into_iter().collect();
+        cols.sort_unstable();
+        stocks.sort_unstable();
+        SavedExcused { cols, stocks }
+    }
+}
+
+impl From<SavedExcused> for Excused {
+    fn from(s: SavedExcused) -> Excused {
+        Excused { cols: s.cols.into_iter().collect(), stocks: s.stocks.into_iter().collect() }
+    }
+}
+
+impl Excused {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.cols.is_empty() && self.stocks.is_empty()
+    }
+
+    /// The ticks column `(x, z)` is excused.
+    #[inline]
+    pub(crate) fn col(&self, x: u32, z: u32) -> u32 {
+        if self.cols.is_empty() { 0 } else { self.cols.get(&(x, z)).copied().unwrap_or(0) }
+    }
+
+    /// The ticks the stock `(site, species)` is excused: its column's or its birth's.
+    #[inline]
+    pub(crate) fn of(&self, site: Site, species: Species) -> u32 {
+        if self.is_empty() {
+            return 0;
+        }
+        let born = self.stocks.get(&(site, species)).copied().unwrap_or(0);
+        self.col(site.x, site.z).max(born)
+    }
+
+    /// The seconds the stock `(site, species)` is charged on a step of `dt` seconds.
+    #[inline]
+    pub(crate) fn dt(&self, site: Site, species: Species, dt: f64) -> f64 {
+        less(dt, self.of(site, species))
+    }
+}
+
+/// `dt` seconds less `ticks`, on the tick grid: `dt` itself for none. Never under one tick:
+/// a consistent clock never excuses a whole step (a column steps a tick at least after its
+/// count was read), and a rate over no time would divide by it.
+#[inline]
+pub(crate) fn less(dt: f64, ticks: u32) -> f64 {
+    if ticks == 0 {
+        return dt;
+    }
+    let span = (dt / cubarium_voxel::DT).round() as u64;
+    span.saturating_sub(u64::from(ticks)).max(1) as f64 * cubarium_voxel::DT
+}
+
+/// The plant clock's counts as the field last saw them: the slice map (none on whole steps)
+/// and each slice's ticks since it stepped, the stepping slice's already 0.
+#[derive(Clone, Debug, Default)]
+struct FieldClock {
+    map: Option<crate::spread::SliceMap>,
+    since: Vec<u32>,
+}
+
+/// The cells in site order, compact.
+fn save_cells<S: Serializer>(cells: &[FieldCell], s: S) -> Result<S::Ok, S::Error> {
+    let mut order: Vec<&FieldCell> = cells.iter().collect();
+    order.sort_unstable_by_key(|c| c.site);
+    cubarium_voxel::statecodec::compact::serialize(&order, s)
+}
+
+/// The seed entries in `(site, species)` order, compact.
+fn save_seeds<S: Serializer>(seeds: &[SeedDensity], s: S) -> Result<S::Ok, S::Error> {
+    let mut order: Vec<&SeedDensity> = seeds.iter().collect();
+    order.sort_unstable_by_key(|d| (d.site, d.species));
+    cubarium_voxel::statecodec::compact::serialize(&order, s)
+}
+
+/// The field's index (`groundcover_index`): its cells by site and by column, its seed
+/// entries by `(site, species)`, each also filed by the plant clock's slices once a step meets
+/// a map.
+#[derive(Clone, Debug, Default)]
+struct FieldIndex {
+    cells: KeyIndex<Site>,
+    cols: ByX<ColKey>,
+    seeds: KeyIndex<(Site, Species)>,
+}
+
+impl FieldIndex {
+    const fn new() -> FieldIndex {
+        FieldIndex { cells: KeyIndex::new(), cols: ByX::new(), seeds: KeyIndex::new() }
+    }
 }
 
 /// Totals of one species over the field, for a census.
@@ -230,19 +409,269 @@ impl GroundCover {
             cells: Vec::new(),
             seeds: Vec::new(),
             generation: 0,
-            access: AccessCache { key: None, start: Vec::new(), entries: Vec::new() },
-            show: ShowLog { id: 0, shown: Vec::new(), dirty: Vec::new(), base: 0 },
+            access: AccessCache { at: None, stocks: FxHashMap::with_hasher(FxBuildHasher) },
+            show: ShowLog {
+                id: 0,
+                shown: FxHashMap::with_hasher(FxBuildHasher),
+                dirty: Vec::new(),
+                base: 0,
+                pending: Vec::new(),
+            },
+            index: FieldIndex::new(),
+            excused: Excused { cols: FxHashMap::with_hasher(FxBuildHasher), stocks: FxHashMap::with_hasher(FxBuildHasher) },
+            clock: FieldClock { map: None, since: Vec::new() },
         };
         &NONE
     }
 
+    /// Every cell, in storage order: **no fixed order** (a removal swaps the last cell into
+    /// its slot). A reader whose result depends on the order reads [`GroundCover::sorted`].
     pub fn cells(&self) -> &[FieldCell] {
         &self.cells
     }
 
-    /// The field species' seed density, sorted by `(site, species)`.
+    /// How many cells the field holds.
+    pub fn len(&self) -> usize {
+        self.cells.len()
+    }
+
+    /// Every cell in site order.
+    pub fn sorted(&self) -> impl Iterator<Item = &FieldCell> + Clone + '_ {
+        self.index.cells.by_x.iter().map(|(_, slot)| &self.cells[slot as usize])
+    }
+
+    /// The cells at or after `from`, in site order.
+    pub fn sorted_from(&self, from: Site) -> impl Iterator<Item = &FieldCell> + '_ {
+        self.index.cells.by_x.iter_from(from).map(|(_, slot)| &self.cells[slot as usize])
+    }
+
+    /// The cells of column `(x, z)`, bottom-up.
+    pub fn column_cells(&self, x: u32, z: u32) -> impl Iterator<Item = &FieldCell> + '_ {
+        let lo = ColKey::of(Site { x, y: 0, z });
+        let hi = ColKey::of(Site { x, y: u32::MAX, z });
+        let run = self.index.cols.range(x, lo, hi);
+        // `hi` itself (a cell at `y = u32::MAX`) is no support face.
+        run.iter().map(|&(_, slot)| &self.cells[slot as usize])
+    }
+
+    /// The field species' seed density, in storage order (no fixed order, as
+    /// [`GroundCover::cells`]); [`GroundCover::seeds_sorted`] in `(site, species)` order.
     pub fn seeds(&self) -> &[SeedDensity] {
         &self.seeds
+    }
+
+    /// The seed density in `(site, species)` order.
+    pub fn seeds_sorted(&self) -> impl Iterator<Item = &SeedDensity> + '_ {
+        self.index.seeds.by_x.iter().map(|(_, slot)| &self.seeds[slot as usize])
+    }
+
+    /// Lay the index afresh from the records (after building or replacing them by hand).
+    pub(crate) fn reindex(&mut self) {
+        let cells = KeyIndex::build(self.cells.iter().enumerate().map(|(i, c)| (c.site, i as u32)));
+        let cols = ByX::build(self.cells.iter().enumerate().map(|(i, c)| (ColKey::of(c.site), i as u32)));
+        let seeds = KeyIndex::build(self.seeds.iter().enumerate().map(|(i, d)| ((d.site, d.species), i as u32)));
+        debug_assert!(
+            cells.by_x.iter().zip(cells.by_x.iter().skip(1)).all(|(a, b)| a.0 != b.0),
+            "two cells on one face"
+        );
+        self.index = FieldIndex { cells, cols, seeds };
+        self.access = AccessCache::default();
+    }
+
+    /// The slot of the cell on `site`.
+    #[inline]
+    pub(crate) fn slot(&self, site: Site) -> Option<usize> {
+        self.index.cells.get(site).map(|i| i as usize)
+    }
+
+    /// The cell on `site`, to change its stocks (never its site).
+    pub(crate) fn cell_mut(&mut self, site: Site) -> Option<&mut FieldCell> {
+        let i = self.slot(site)?;
+        Some(&mut self.cells[i])
+    }
+
+    /// **The cell on `site`, made if missing** (one face, no stocks; the caller fills it): its
+    /// slot. A new cell is pushed into a slot of its own: nothing else moves.
+    pub(crate) fn entry(&mut self, site: Site) -> usize {
+        if let Some(i) = self.slot(site) {
+            return i;
+        }
+        let slot = self.cells.len() as u32;
+        self.cells.push(FieldCell { site, faces: 1, stocks: Vec::new() });
+        self.index.cells.insert(site, slot);
+        self.index.cols.insert(ColKey::of(site), slot);
+        self.show.pending.push(site);
+        slot as usize
+    }
+
+    /// **The cell on `site` taken out** (the last cell swapped into its slot), its stocks not
+    /// booked: the caller books them.
+    pub(crate) fn take(&mut self, site: Site) -> Option<FieldCell> {
+        let slot = self.index.cells.remove(site)? as usize;
+        self.index.cols.remove(ColKey::of(site));
+        let cell = self.cells.swap_remove(slot);
+        if let Some(moved) = self.cells.get(slot).map(|c| c.site) {
+            self.index.cells.reslot(moved, slot as u32);
+            self.index.cols.reslot(ColKey::of(moved), slot as u32);
+        }
+        for s in &cell.stocks {
+            self.access.stocks.remove(&(site, s.species));
+            self.excused.stocks.remove(&(site, s.species));
+        }
+        self.show.pending.push(site);
+        Some(cell)
+    }
+
+    /// The stocks `dead` (gone from their cells) forgotten by what is kept per stock: their
+    /// root access and their excused time, which a stock founded there later must not inherit.
+    pub(crate) fn forget(&mut self, dead: &[(Site, Species)]) {
+        for key in dead {
+            self.access.stocks.remove(key);
+            self.excused.stocks.remove(key);
+        }
+    }
+
+    /// **The plant clock, seen by the field** each tick: `map` (none on a whole step) and
+    /// each slice's ticks since it last stepped (`since[0]` for the whole step), the slice
+    /// stepping this tick at 0. What [`GroundCover::born`] reads.
+    pub(crate) fn set_clock(&mut self, map: Option<&crate::spread::SliceMap>, since: &[u32]) {
+        let clock = &mut self.clock;
+        let same = match (&clock.map, map) {
+            (Some(a), Some(b)) => a.same(b),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
+            clock.map = map.cloned();
+        }
+        clock.since.clear();
+        clock.since.extend_from_slice(since);
+    }
+
+    /// The ticks since the slice of `site`'s column last stepped, as the clock last showed.
+    fn count_at(&self, site: Site) -> u32 {
+        let k = self.clock.map.as_ref().map_or(0, |m| m.slice_of(site.x, site.z));
+        self.clock.since.get(k as usize).copied().unwrap_or(0)
+    }
+
+    /// **A stock was just made** on `site` for `species`: excused the ticks its column's
+    /// slice has counted since it last stepped (none in its own slice's step, which has just
+    /// taken its count), so its first step charges only the time it has lived.
+    pub(crate) fn born(&mut self, site: Site, species: Species) {
+        let ticks = self.count_at(site);
+        if ticks > 0 {
+            self.excused.stocks.insert((site, species), ticks);
+        } else {
+            self.excused.stocks.remove(&(site, species));
+        }
+    }
+
+    /// **The slice clock moved from `old`'s slices** (counts `old_since`, `lag` ticks behind
+    /// the new counts) to counts `count(x, z)` per column: every column holding a cell or seed
+    /// entry, and every stock born and not yet stepped, is excused what its new count holds
+    /// beyond the time it had (its old count less its old excuse), so each is charged exactly
+    /// its own time at its next step.
+    pub(crate) fn owe_reslice(
+        &mut self,
+        old: &crate::spread::SliceMap,
+        old_since: &[u32],
+        lag: u32,
+        count: impl Fn(u32, u32) -> u32,
+    ) {
+        let had = |x: u32, z: u32| old_since.get(old.slice_of(x, z) as usize).map(|&c| c.saturating_add(lag));
+        let mut cols: Vec<(u32, u32)> = self
+            .cells
+            .iter()
+            .map(|c| (c.site.x, c.site.z))
+            .chain(self.seeds.iter().map(|d| (d.site.x, d.site.z)))
+            .collect();
+        cols.sort_unstable();
+        cols.dedup();
+        let excused = &mut self.excused;
+        for (x, z) in cols {
+            let Some(c) = had(x, z) else { continue };
+            let time = c.saturating_sub(excused.col(x, z));
+            match count(x, z).saturating_sub(time) {
+                0 => excused.cols.remove(&(x, z)),
+                n => excused.cols.insert((x, z), n),
+            };
+        }
+        excused.stocks.retain(|&(site, _), n| {
+            let Some(c) = had(site.x, site.z) else { return true };
+            *n = count(site.x, site.z).saturating_sub(c.saturating_sub(*n));
+            *n > 0
+        });
+    }
+
+    /// The columns a step of `act` covered have stepped: their excuses are spent.
+    pub(crate) fn settle_excused(&mut self, act: &Active) {
+        if self.excused.is_empty() {
+            return;
+        }
+        if act.is_all() {
+            self.excused = Excused::default();
+            return;
+        }
+        self.excused.cols.retain(|&(x, z), _| !act.col(x, z));
+        self.excused.stocks.retain(|&(site, _), _| !act.has(site));
+    }
+
+    /// The cell on `site` was written from outside its slice's step (or between steps): the
+    /// next sync reads its showing again, whichever slice it runs.
+    pub(crate) fn show_pending(&mut self, site: Site) {
+        self.show.pending.push(site);
+    }
+
+    /// The cells among `sites` left with no stock, taken out.
+    fn drop_empty(&mut self, sites: &[Site]) {
+        for &site in sites {
+            if self.cell_at(site).is_some_and(|c| c.stocks.is_empty()) {
+                self.take(site);
+            }
+        }
+    }
+
+    /// The slot of the seed entry `(site, species)`.
+    #[inline]
+    pub(crate) fn seed_slot(&self, site: Site, species: Species) -> Option<usize> {
+        self.index.seeds.get((site, species)).map(|i| i as usize)
+    }
+
+    /// A new seed entry (none on its key yet), in a slot of its own.
+    pub(crate) fn push_seed(&mut self, d: SeedDensity) {
+        debug_assert!(self.seed_slot(d.site, d.species).is_none(), "a seed entry twice");
+        let slot = self.seeds.len() as u32;
+        self.seeds.push(d);
+        self.index.seeds.insert((d.site, d.species), slot);
+    }
+
+    /// The seed entry `(site, species)` taken out (the last swapped into its slot).
+    pub(crate) fn take_seed(&mut self, site: Site, species: Species) -> Option<SeedDensity> {
+        let slot = self.index.seeds.remove((site, species))? as usize;
+        let d = self.seeds.swap_remove(slot);
+        if let Some(moved) = self.seeds.get(slot).map(|m| (m.site, m.species)) {
+            self.index.seeds.reslot(moved, slot as u32);
+        }
+        Some(d)
+    }
+
+    /// **File the field by `act`'s slices** (GC-SLICE): once per map, from the whole field;
+    /// after that every insertion and removal keeps the filing. A plant step calls it first.
+    pub(crate) fn prepare(&mut self, act: &Active) {
+        self.index.cells.prepare(act);
+        self.index.seeds.prepare(act);
+    }
+
+    /// **The cells a step of `act` covers**: slots, in site order — every cell on the whole
+    /// step, the slice's own (its column's slice, [`crate::spread::SliceMap::slice_of`]) on a
+    /// spread step. Valid until a cell is taken out.
+    pub(crate) fn members(&self, act: &Active) -> Vec<u32> {
+        self.index.cells.members(act)
+    }
+
+    /// The seed entries a step of `act` covers: slots, in `(site, species)` order.
+    pub(crate) fn seed_members(&self, act: &Active) -> Vec<u32> {
+        self.index.seeds.members(act)
     }
 
     /// Mark a change to which stocks exist (the access cache's key).
@@ -256,7 +685,7 @@ impl GroundCover {
 
     /// The cell on `site`, if any.
     pub fn cell_at(&self, site: Site) -> Option<&FieldCell> {
-        self.cells.binary_search_by_key(&site, |c| c.site).ok().map(|i| &self.cells[i])
+        self.slot(site).map(|i| &self.cells[i])
     }
 
     /// One species' cover on `site`, `0..=1`.
@@ -284,15 +713,11 @@ impl GroundCover {
             for raw_x in x0..x0 + xn {
                 let x = wrap.x(raw_x);
                 n += 1;
-                let lo = Site { x, y: site.y.saturating_sub(r as u32), z: 0 };
-                let start = self.cells.partition_point(|c| c.site < lo);
+                let (lo, hi) = (site.y.saturating_sub(r as u32), site.y + r as u32);
                 let mut best: Option<(u32, f64)> = None;
-                for c in &self.cells[start..] {
-                    if c.site.x != x || c.site.y > site.y + r as u32 {
+                for c in self.column_cells(x, z).skip_while(|c| c.site.y < lo) {
+                    if c.site.y > hi {
                         break;
-                    }
-                    if c.site.z != z {
-                        continue;
                     }
                     let d = c.site.y.abs_diff(site.y);
                     let v = c.stock(species).map_or(0.0, |s| s.cover);
@@ -309,7 +734,7 @@ impl GroundCover {
     /// Totals of `species` over the field.
     pub fn totals(&self, species: Species) -> CoverTotals {
         let mut t = CoverTotals::default();
-        for c in &self.cells {
+        for c in self.sorted() {
             if let Some(s) = c.stock(species) {
                 let a = s.cover * f64::from(c.faces);
                 t.faces += a;
@@ -328,7 +753,7 @@ impl GroundCover {
     /// Organic matter, mineral and energy the field holds, its seed density included.
     pub fn stocks(&self, config: &FloraConfig) -> (f64, f64, f64) {
         let (mut o, mut m, mut e) = (0.0, 0.0, 0.0);
-        for c in &self.cells {
+        for c in self.sorted() {
             for s in &c.stocks {
                 let org = s.organic();
                 o += org;
@@ -336,17 +761,12 @@ impl GroundCover {
                 e += config.species(s.species).energy_density * org;
             }
         }
-        for d in &self.seeds {
+        for d in self.seeds_sorted() {
             o += d.organic;
             m += d.mineral;
             e += config.species(d.species).energy_density * d.organic;
         }
         (o, m, e)
-    }
-
-    /// Every stock in field order, flat: what the step's per-stock vectors index.
-    fn flat_len(&self) -> usize {
-        self.cells.iter().map(|c| c.stocks.len()).sum()
     }
 }
 
@@ -370,20 +790,13 @@ pub(crate) fn found(
     if !(wood.is_finite() && wood >= sc.alive_min) || !(cover > 0.0) || cover < config.groundcover_cover_min {
         return false;
     }
-    let at = match field.cells.binary_search_by_key(&site, |c| c.site) {
-        Ok(i) => i,
-        Err(i) => {
-            field.cells.insert(i, FieldCell { site, faces: 1, stocks: Vec::new() });
-            i
-        }
-    };
-    let cell = &mut field.cells[at];
-    if cell.stock(species).is_some() || cell.free() + 1e-12 < cover {
-        if cell.stocks.is_empty() {
-            field.cells.remove(at);
-        }
+    if let Some(cell) = field.cell_at(site)
+        && (cell.stock(species).is_some() || cell.free() + 1e-12 < cover)
+    {
         return false;
     }
+    let at = field.entry(site);
+    let cell = &mut field.cells[at];
     let area = cover * f64::from(cell.faces);
     let w = wood * area;
     let p = sc.alpha * w;
@@ -408,8 +821,10 @@ pub(crate) fn found(
     };
     let k = cell.stocks.partition_point(|s| s.species < species);
     cell.stocks.insert(k, stock);
+    field.born(site, species);
     field.generation += 1;
     field.show.push(site);
+    field.show.pending.push(site);
     ledger.seeded_organic_in += organic;
     ledger.seeded_mineral_in += mineral;
     ledger.seeded_energy_in += sc.energy_density * organic;
@@ -419,31 +834,33 @@ pub(crate) fn found(
 
 // ------------------------------------------------------------------ prep
 
-/// Cells whose face is no longer a support or is built over: every stock booked out as removed, its cover
-/// under [`FloraLedger::cover_removed`]; seed density on such a face goes out with it.
-pub(crate) fn prune(config: &FloraConfig, field: &mut GroundCover, ledger: &mut FloraLedger, view: &VoxelView<'_>) {
+/// The step's cells (`act`) whose face is no longer a support or is built over: every stock
+/// booked out as removed, its cover under [`FloraLedger::cover_removed`]; the step's seed
+/// density on such a face goes out with it. A cell of another slice waits for its own step.
+pub(crate) fn prune(config: &FloraConfig, field: &mut GroundCover, ledger: &mut FloraLedger, view: &VoxelView<'_>, act: &Active) {
     let supported = |s: &Site| view.is_support(i64::from(s.x), s.y, s.z) && !crate::step::built_site(view, *s);
-    if !field.seeds.iter().all(|d| supported(&d.site)) {
-        field.seeds.retain(|d| {
-            if supported(&d.site) {
-                return true;
-            }
-            ledger.removed_organic_out += d.organic;
-            ledger.removed_mineral_out += d.mineral;
-            ledger.removed_energy_out += config.species(d.species).energy_density * d.organic;
-            false
-        });
+    let gone: Vec<(Site, Species)> = field
+        .seed_members(act)
+        .iter()
+        .map(|&i| &field.seeds[i as usize])
+        .filter(|d| !supported(&d.site))
+        .map(|d| (d.site, d.species))
+        .collect();
+    for (site, species) in gone {
+        let d = field.take_seed(site, species).expect("a member seed entry");
+        ledger.removed_organic_out += d.organic;
+        ledger.removed_mineral_out += d.mineral;
+        ledger.removed_energy_out += config.species(d.species).energy_density * d.organic;
     }
-    if field.cells.iter().all(|c| supported(&c.site)) {
+    let gone: Vec<Site> =
+        field.members(act).iter().map(|&i| field.cells[i as usize].site).filter(|s| !supported(s)).collect();
+    if gone.is_empty() {
         return;
     }
-    field.cells.retain(|c| {
-        if supported(&c.site) {
-            return true;
-        }
-        remove_stocks(config, ledger, c);
-        false
-    });
+    for site in gone {
+        let cell = field.take(site).expect("a member cell");
+        remove_stocks(config, ledger, &cell);
+    }
     field.generation += 1;
 }
 
@@ -462,19 +879,18 @@ fn remove_stocks(config: &FloraConfig, ledger: &mut FloraLedger, cell: &FieldCel
 
 /// A `Clear` on `site`: its cell's stocks booked out as removed. Whether there was one.
 pub(crate) fn clear(config: &FloraConfig, field: &mut GroundCover, ledger: &mut FloraLedger, site: Site) -> bool {
-    let Ok(i) = field.cells.binary_search_by_key(&site, |c| c.site) else {
+    let Some(cell) = field.take(site) else {
         return false;
     };
-    let cell = field.cells.remove(i);
     remove_stocks(config, ledger, &cell);
     field.generation += 1;
     field.show.push(site);
     true
 }
 
-/// **Drowning as a rate**: standing water over a cell deeper than a species'
-/// `drown_depth_m` kills `decay_share(groundcover_drown_per_s, dt)` of its cover and the
-/// same share of each stock (base to dead wood, the rest to litter), cause
+/// **Drowning as a rate**: standing water over a cell of the step (`act`) deeper than a
+/// species' `drown_depth_m` kills `decay_share(groundcover_drown_per_s, dt)` of its cover and
+/// the same share of each stock (base to dead wood, the rest to litter), cause
 /// [`DeathCause::Drowned`]; the viability rule then finishes a remnant.
 pub(crate) fn drown(
     config: &FloraConfig,
@@ -483,13 +899,19 @@ pub(crate) fn drown(
     ledger: &mut FloraLedger,
     view: &VoxelView<'_>,
     dt: f64,
+    act: &Active,
 ) {
-    let share = decay_share(config.groundcover_drown_per_s, dt);
-    if !(share > 0.0) {
+    let rate = config.groundcover_drown_per_s;
+    if !(decay_share(rate, dt) > 0.0) {
         return;
     }
     let mut changed = false;
-    for cell in field.cells.iter_mut() {
+    let mut emptied = Vec::new();
+    let mut dead = Vec::new();
+    let mine = field.members(act);
+    let GroundCover { cells, excused, .. } = &mut *field;
+    for slot in mine {
+        let cell = &mut cells[slot as usize];
         let site = cell.site;
         let depth = view.water_depth_m(i64::from(site.x), site.y, site.z);
         if !(depth > 0.0) {
@@ -503,18 +925,23 @@ pub(crate) fn drown(
                 continue;
             }
             hit = true;
+            let share = decay_share(rate, excused.dt(site, s.species, dt));
             let gi = ground_slot(ground, site);
             let lost_cover = s.cover * share;
             kill_share(config, s, &mut ground[gi], ledger, share);
             s.cover -= lost_cover;
             ledger.cover_lost[DeathCause::Drowned.index()][s.species.index()] += lost_cover * faces;
         }
-        if hit {
-            changed |= settle_viability(config, cell, ground, ledger, &[DeathCause::Drowned; Species::COUNT]);
+        if hit && settle_viability(config, cell, ground, ledger, &[DeathCause::Drowned; Species::COUNT], &mut dead) {
+            changed = true;
+            if cell.stocks.is_empty() {
+                emptied.push(site);
+            }
         }
     }
+    field.forget(&dead);
     if changed {
-        field.cells.retain(|c| !c.stocks.is_empty());
+        field.drop_empty(&emptied);
         field.generation += 1;
     }
 }
@@ -527,12 +954,15 @@ pub(crate) struct FieldRead {
     pub(crate) saturated: f64,
 }
 
-/// The per-stock root reads and the drink wants: `(voxel, flat stock index, wanted)` into
-/// `wants`, and each stock's `(site, species)` into `ids` (who a planned drink's indices
-/// name). Refreshes the access cache first.
+/// The per-stock root reads and the drink wants of the cells `mine` (slots, the step's
+/// members): `(voxel, flat stock index, wanted)` into `wants`, and each stock's
+/// `(site, species)` into `ids` (who a planned drink's indices name), flat over `mine`'s
+/// stocks in order. Brings the access cache up to date for them first.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn drink_wants(
     config: &FloraConfig,
     field: &mut GroundCover,
+    mine: &[u32],
     areas: &[f64],
     view: &VoxelView<'_>,
     wants: &mut Vec<(u32, u32, f64)>,
@@ -541,8 +971,8 @@ pub(crate) fn drink_wants(
 ) -> Vec<FieldRead> {
     wants.clear();
     ids.clear();
-    sync_access(config, field, view);
-    let mut reads = Vec::with_capacity(field.flat_len());
+    sync_access(config, field, view, mine);
+    let mut reads = Vec::with_capacity(stock_count(field, mine));
     let mats = &view.config.materials;
     let m = Material::Soil;
     let (wp, cap) = (mats.wilting_point(m), mats.pore_capacity(m));
@@ -550,11 +980,22 @@ pub(crate) fn drink_wants(
     // The air's cut on every demand (VPD-TRANSPIRE); the stock's `μ` stays the soil's.
     let air = config.transpiration_scale_of(view);
     let acc = &field.access;
+    let mut fresh = Vec::new();
+    let side = config.groundcover_root_side_weight.max(0.0);
     let mut k = 0usize;
-    for cell in &field.cells {
+    for &slot in mine {
+        let cell = &field.cells[slot as usize];
         for s in &cell.stocks {
             let sc = config.species(s.species);
-            let entries = &acc.entries[acc.start[k] as usize..acc.start[k + 1] as usize];
+            let entries = match acc.stocks.get(&(cell.site, s.species)) {
+                Some(a) => &a.entries[..],
+                // No world identity to key a cache by (a terrain-only view): read afresh.
+                None => {
+                    fresh.clear();
+                    root_access_into(view, cell.site, sc.rooting_depth, sc.rooting_radius, side, &mut fresh);
+                    &fresh[..]
+                }
+            };
             let (mut water, mut band, mut sat, mut stock) = (0.0, 0.0, 0.0, 0.0);
             for &(v, w) in entries {
                 let pore = view.pore(v as usize);
@@ -577,6 +1018,7 @@ pub(crate) fn drink_wants(
             {
                 read.moisture = 0.0;
             }
+            let dt = field.excused.dt(cell.site, s.species, dt);
             let demand = (sc.transpiration_m_per_s * areas[k] * read.moisture * air * dt).max(0.0);
             if demand > 0.0 && stock > 0.0 {
                 for &(v, w) in entries {
@@ -595,32 +1037,36 @@ pub(crate) fn drink_wants(
     reads
 }
 
-/// Credit each stock what the split gave it, `got[k]` for flat stock `k`.
-pub(crate) fn credit(field: &mut GroundCover, got: &[f64]) {
-    let mut k = 0usize;
-    for cell in field.cells.iter_mut() {
-        for s in cell.stocks.iter_mut() {
+/// Credit each stock that asked what the split gave it: `got[k]` for flat stock `k`, named
+/// by `ids[k]` (the step's stocks, [`drink_wants`]). A stock of another slice keeps its own.
+pub(crate) fn credit(field: &mut GroundCover, ids: &[(Site, Species)], got: &[f64]) {
+    for (k, &(site, species)) in ids.iter().enumerate() {
+        if let Some(s) = field.cell_mut(site).and_then(|c| c.stocks.iter_mut().find(|s| s.species == species)) {
             s.water_m3 = got.get(k).copied().unwrap_or(0.0);
-            k += 1;
         }
     }
 }
 
 /// A planned drink's shortfall, off the stock that asked.
 pub(crate) fn debit(field: &mut GroundCover, site: Site, species: Species, d: f64) {
-    if let Ok(i) = field.cells.binary_search_by_key(&site, |c| c.site)
-        && let Some(s) = field.cells[i].stocks.iter_mut().find(|s| s.species == species)
-    {
+    if let Some(s) = field.cell_mut(site).and_then(|c| c.stocks.iter_mut().find(|s| s.species == species)) {
         s.water_m3 = (s.water_m3 - d).max(0.0);
     }
 }
 
-/// The light phase's receivers: per stock in field order, a stand-shaped stand-in on the
-/// cell's face carrying the per-occupied-face base and foliage (what the species' layer
-/// bands are read at), its foliage binned into the layers bottom-up as a stand's is.
-pub(crate) fn receivers(config: &FloraConfig, field: &GroundCover) -> Vec<Stand> {
-    let mut out = Vec::with_capacity(field.flat_len());
-    for cell in &field.cells {
+/// The stocks the cells `mine` hold.
+pub(crate) fn stock_count(field: &GroundCover, mine: &[u32]) -> usize {
+    mine.iter().map(|&i| field.cells[i as usize].stocks.len()).sum()
+}
+
+/// The light phase's receivers: per stock of the cells `mine`, in order, a stand-shaped
+/// stand-in on the cell's face carrying the per-occupied-face base and foliage (what the
+/// species' layer bands are read at), its foliage binned into the layers bottom-up as a
+/// stand's is.
+pub(crate) fn receivers(config: &FloraConfig, field: &GroundCover, mine: &[u32]) -> Vec<Stand> {
+    let mut out = Vec::with_capacity(stock_count(field, mine));
+    for &slot in mine {
+        let cell = &field.cells[slot as usize];
         for s in &cell.stocks {
             out.push(stand_in(config, cell.site, cell.faces, s));
         }
@@ -809,25 +1255,30 @@ const SHOW_LOG_CAP: usize = 1 << 16;
 
 static NEXT_SHOW_LOG: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
-/// The showing of every cell as of the last sync, sorted by site, and the **dirty list**:
-/// every cell whose showing changed since — a plant step's sync, a bite, a founding or a
-/// clear — as an append-only log a consumer reads from its cursor. Every copy (a clone, a
-/// load) is a new log, so a consumer holding another's cursor re-lays everything.
+/// The showing of every cell as of the last sync that read it, by site, and the **dirty
+/// list**: every cell whose showing changed since — a plant step's sync, a bite, a founding
+/// or a clear — as an append-only log a consumer reads from its cursor. Every copy (a clone,
+/// a load) is a new log, so a consumer holding another's cursor re-lays everything.
 struct ShowLog {
     id: u64,
-    shown: Vec<Shown>,
+    shown: FxHashMap<Site, Shown>,
     dirty: Vec<Site>,
     /// The log position of `dirty[0]`.
     base: u64,
+    /// GC-SLICE: the cells made, taken out or written from outside their slice's step since
+    /// the last sync, which the next sync reads beside its own slice's (the change list of a
+    /// write across a slice's edge).
+    pending: Vec<Site>,
 }
 
 impl ShowLog {
     fn fresh() -> ShowLog {
         ShowLog {
             id: NEXT_SHOW_LOG.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-            shown: Vec::new(),
+            shown: FxHashMap::default(),
             dirty: Vec::new(),
             base: 0,
+            pending: Vec::new(),
         }
     }
 
@@ -848,7 +1299,7 @@ impl Default for ShowLog {
 
 impl Clone for ShowLog {
     fn clone(&self) -> ShowLog {
-        ShowLog { shown: self.shown.clone(), ..ShowLog::fresh() }
+        ShowLog { shown: self.shown.clone(), pending: self.pending.clone(), ..ShowLog::fresh() }
     }
 }
 
@@ -859,12 +1310,10 @@ impl std::fmt::Debug for ShowLog {
 }
 
 impl GroundCover {
-    /// The cells on column `x` (any `y`, any `z`), in site order: the field is sorted by
-    /// `(x, y, z)`, so a column `(x, z)` is this run filtered by `z`.
-    pub fn column(&self, x: u32) -> &[FieldCell] {
-        let a = self.cells.partition_point(|c| c.site.x < x);
-        let b = a + self.cells[a..].partition_point(|c| c.site.x == x);
-        &self.cells[a..b]
+    /// The cells on column `x` (any `y`, any `z`), in site order `(y, z)`: a column
+    /// `(x, z)` is this run filtered by `z` ([`GroundCover::column_cells`] reads it directly).
+    pub fn column(&self, x: u32) -> impl Iterator<Item = &FieldCell> + Clone + '_ {
+        self.index.cells.by_x.run(x).iter().map(|&(_, slot)| &self.cells[slot as usize])
     }
 
     /// The cell's **edible stock**, `Σ_s` of every cover's foliage above its grazing floors
@@ -1014,37 +1463,49 @@ impl GroundCover {
     }
 }
 
-/// **Bring the showing up to date** after a plant step: every cell's [`Shown`] read again
-/// and compared with the last sync's; each cell that changed, came or went joins the dirty
-/// list. One pass over the cells per plant step; the consumers re-lay only what it lists.
-pub(crate) fn sync_shown(config: &FloraConfig, field: &mut GroundCover) {
-    if field.cells.is_empty() && field.show.shown.is_empty() {
-        return;
+/// **Bring the showing up to date** after a plant step of `act`: the [`Shown`] of each of
+/// the step's cells, and of each cell made, taken out or written from outside its slice
+/// since the last sync (`pending`), read again and compared with the last one stored; each
+/// that changed, came or went joins the dirty list, in site order. The step's own cells and
+/// those few, never the rest of the field; the consumers re-lay only what it lists.
+pub(crate) fn sync_shown(config: &FloraConfig, field: &mut GroundCover, act: &Active) {
+    let sites: Vec<Site> = field.members(act).iter().map(|&i| field.cells[i as usize].site).collect();
+    sync_sites(config, field, sites);
+}
+
+/// [`sync_shown`] of only the cells written since the last sync (an edit between steps).
+pub(crate) fn sync_pending(config: &FloraConfig, field: &mut GroundCover) {
+    sync_sites(config, field, Vec::new());
+}
+
+/// The showing of `sites` (in site order) and of the pending cells brought up to date. A
+/// pending cell is listed whether or not its [`Shown`] moved: a write from outside its slice
+/// (a runner's package, a seed's cover) changes what a cursor reader draws of it (its
+/// stocks' wood and foliage) with the occupancy unchanged, and no step of its own lists it
+/// until its slice comes round.
+fn sync_sites(config: &FloraConfig, field: &mut GroundCover, mut sites: Vec<Site>) {
+    let mut pending = std::mem::take(&mut field.show.pending);
+    if !pending.is_empty() {
+        pending.sort_unstable();
+        pending.dedup();
+        sites.extend_from_slice(&pending);
+        sites.sort_unstable();
+        sites.dedup();
     }
-    let next: Vec<Shown> = field.cells.iter().filter_map(|c| GroundCover::shown_of(config, c)).collect();
-    let old = std::mem::take(&mut field.show.shown);
-    let (mut i, mut j) = (0, 0);
-    while i < old.len() || j < next.len() {
-        match (old.get(i), next.get(j)) {
-            (Some(a), Some(b)) if a.site == b.site => {
-                if a != b {
-                    field.show.push(b.site);
-                }
-                i += 1;
-                j += 1;
+    for site in sites {
+        let now = field.cell_at(site).and_then(|c| GroundCover::shown_of(config, c));
+        if field.show.shown.get(&site).copied() == now {
+            if pending.binary_search(&site).is_ok() {
+                field.show.push(site);
             }
-            (Some(a), b) if b.is_none_or(|b| a.site < b.site) => {
-                field.show.push(a.site);
-                i += 1;
-            }
-            (_, Some(b)) => {
-                field.show.push(b.site);
-                j += 1;
-            }
-            (_, None) => unreachable!("the walk ends when both lists do"),
+            continue;
         }
+        match now {
+            Some(n) => field.show.shown.insert(site, n),
+            None => field.show.shown.remove(&site),
+        };
+        field.show.push(site);
     }
-    field.show.shown = next;
 }
 
 /// **A grazer's bite of the field** (`Meal::Field`, D4): up to `want` of `species`' foliage
@@ -1066,7 +1527,7 @@ pub(crate) fn bite(
     if !(want > 0.0) || !want.is_finite() {
         return None;
     }
-    let ci = field.cells.binary_search_by_key(&site, |c| c.site).ok()?;
+    let ci = field.slot(site)?;
     let (faces, sc) = (field.cells[ci].faces, config.species(species));
     let s = field.cells[ci].stocks.iter_mut().find(|s| s.species == species)?;
     let want = want * (1.0 - s.defence.clamp(0.0, 1.0));
@@ -1094,41 +1555,50 @@ pub(crate) fn bite(
 fn refresh_shown(config: &FloraConfig, field: &mut GroundCover, ci: usize) {
     let site = field.cells[ci].site;
     let now = GroundCover::shown_of(config, &field.cells[ci]);
-    match field.show.shown.binary_search_by_key(&site, |s| s.site) {
-        Ok(k) if now == Some(field.show.shown[k]) => {}
-        Ok(k) => {
+    match field.show.shown.get(&site).copied() {
+        Some(old) if now == Some(old) => {}
+        Some(_) => {
             match now {
-                Some(n) => field.show.shown[k] = n,
-                None => {
-                    field.show.shown.remove(k);
-                }
-            }
+                Some(n) => field.show.shown.insert(site, n),
+                None => field.show.shown.remove(&site),
+            };
             field.show.push(site);
         }
-        Err(_) => field.show.push(site),
+        None => field.show.push(site),
     }
 }
 
 // ------------------------------------------------------------------ root access
 
-/// **The explicit root-access weights** (Astra §9), per stock in field order:
-/// `entries[start[k]..start[k + 1]]` are `(voxel, weight)`. Keyed by the world's terrain
-/// identity and revision, its dimensions, the field's generation and the knobs that shape
-/// it; rebuilt whole when any moves.
+/// **The explicit root-access weights** (Astra §9), per stock: `(voxel, weight)` keyed by
+/// the stock's `(site, species)` (GC-SLICE: per stock and local, no longer one list rebuilt
+/// whole whenever any stock anywhere came or went). A stock's entries depend only on its
+/// face, its species' root window and the terrain, so an entry is kept until the terrain
+/// inside its window changes ([`invalidate`], from the world's change record) or its cell
+/// goes; a stock without one is read when its step needs it. Keyed by the world's identity,
+/// its dimensions and the side weight: dropped whole when any of those moves or the change
+/// record no longer reaches back.
 #[derive(Default)]
 struct AccessCache {
-    key: Option<AccessKey>,
-    start: Vec<u32>,
-    entries: Vec<(u32, f64)>,
+    at: Option<AccessAt>,
+    stocks: FxHashMap<(Site, Species), StockAccess>,
 }
 
-#[derive(Clone, PartialEq)]
-struct AccessKey {
-    terrain: (u64, u64),
+/// What the cached entries hold for: the world, its dimensions and terrain version, and the
+/// side weight.
+#[derive(Clone, Copy, PartialEq)]
+struct AccessAt {
+    world: u64,
+    version: u64,
     dims: (u32, u32, u32),
-    generation: u64,
     side: u64,
-    roots: Vec<(u32, u32)>,
+}
+
+/// One stock's entries and the root window they were read for.
+struct StockAccess {
+    depth: u32,
+    radius: u32,
+    entries: Vec<(u32, f64)>,
 }
 
 impl Clone for AccessCache {
@@ -1139,43 +1609,106 @@ impl Clone for AccessCache {
 
 impl std::fmt::Debug for AccessCache {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("AccessCache")
+        write!(f, "AccessCache({} stocks)", self.stocks.len())
     }
 }
 
-fn sync_access(config: &FloraConfig, field: &mut GroundCover, view: &VoxelView<'_>) {
+/// Bring the access cache up to date for the stocks of the cells `mine`: the entries a
+/// terrain change since the last check reached dropped, then every stock of `mine` without
+/// entries for its species' root window read. With no world identity (a terrain-only view)
+/// nothing is kept and [`drink_wants`] reads each stock afresh.
+fn sync_access(config: &FloraConfig, field: &mut GroundCover, view: &VoxelView<'_>, mine: &[u32]) {
     let c = view.config;
-    let key = view.terrain_cache_key().map(|terrain| AccessKey {
-        terrain,
-        dims: (c.width, c.height, c.depth),
-        generation: field.generation,
-        side: config.groundcover_root_side_weight.to_bits(),
-        roots: Species::ALL
-            .iter()
-            .map(|&s| (config.species(s).rooting_depth, config.species(s).rooting_radius))
-            .collect(),
-    });
-    if key.is_some() && field.access.key == key {
+    let dims = (c.width, c.height, c.depth);
+    let side_bits = config.groundcover_root_side_weight.to_bits();
+    let GroundCover { cells, access, .. } = field;
+    let Some((world, version)) = view.terrain_cache_key() else {
+        access.at = None;
+        access.stocks.clear();
         return;
-    }
+    };
+    let now = AccessAt { world, version, dims, side: side_bits };
     #[cfg(feature = "profile")]
-    let _reader_timer = field.access.key.as_ref().zip(key.as_ref()).is_some_and(|(a, b)| a.terrain != b.terrain).then(|| {
+    let _reader_timer = access.at.is_some_and(|a| a.version != version).then(|| {
         let mut t = cubarium_voxel::profile::reader_timer(cubarium_voxel::profile::Reader::TurfAccess);
         t.whole();
         t
     });
+    match access.at {
+        Some(at) if at == now => {}
+        Some(at) if AccessAt { version, ..at } == now => match view.terrain_changes_since(at.version) {
+            Some(edits) => invalidate(config, access, view, edits),
+            None => access.stocks.clear(),
+        },
+        _ => access.stocks.clear(),
+    }
+    access.at = Some(now);
     let side = config.groundcover_root_side_weight.max(0.0);
-    let mut start = Vec::with_capacity(field.flat_len() + 1);
-    let mut entries = Vec::new();
-    start.push(0u32);
-    for cell in &field.cells {
+    let (mut rebuilt, mut written) = (0u64, 0u64);
+    for &slot in mine {
+        let cell = &cells[slot as usize];
         for s in &cell.stocks {
             let sc = config.species(s.species);
-            root_access_into(view, cell.site, sc.rooting_depth, sc.rooting_radius, side, &mut entries);
-            start.push(entries.len() as u32);
+            let (depth, radius) = (sc.rooting_depth, sc.rooting_radius);
+            let held = access.stocks.get(&(cell.site, s.species)).is_some_and(|a| a.depth == depth && a.radius == radius);
+            if held {
+                continue;
+            }
+            let mut entries = Vec::new();
+            root_access_into(view, cell.site, depth, radius, side, &mut entries);
+            rebuilt += 1;
+            written += entries.len() as u64;
+            access.stocks.insert((cell.site, s.species), StockAccess { depth, radius, entries });
         }
     }
-    field.access = AccessCache { key, start, entries };
+    if rebuilt > 0 {
+        work(|w| {
+            w.field_access_rebuilt += rebuilt;
+            w.field_access_entries += written;
+        });
+    }
+}
+
+/// Drop the cached entries whose root window holds a cell the terrain `edits` turned to or
+/// from soil: per species, every stock of it on a face within its own root radius of the
+/// edited column (wrapped as the root windows wrap) and from the edited row up to its own
+/// root depth above it — exactly the stocks whose window holds the cell.
+fn invalidate(
+    config: &FloraConfig,
+    access: &mut AccessCache,
+    view: &VoxelView<'_>,
+    edits: impl Iterator<Item = cubarium_voxel::edit_log::Edit>,
+) {
+    if access.stocks.is_empty() {
+        return;
+    }
+    // Each species' own window: a narrow stock beside a wide one keeps its entries.
+    let windows: Vec<(Species, u32, u32)> = Species::ALL
+        .iter()
+        .copied()
+        .filter(|&s| config.species(s).ground_cover && config.species(s).rooting_depth > 0)
+        .map(|s| (s, config.species(s).rooting_radius, config.species(s).rooting_depth))
+        .collect();
+    if windows.is_empty() {
+        return;
+    }
+    let c = view.config;
+    let wrap = c.wrap();
+    for e in edits {
+        if e.was == e.now || (e.was != Material::Soil && e.now != Material::Soil) {
+            continue;
+        }
+        let (x, y, z) = c.coords(e.cell as usize);
+        for &(sp, radius, depth) in &windows {
+            for zz in wrap.z_span(z, radius).iter() {
+                for xx in wrap.x_span(x, radius).iter() {
+                    for yy in y..y.saturating_add(depth) {
+                        access.stocks.remove(&(Site { x: xx, y: yy, z: zz }, sp));
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// **One face's root access** into `out`: for every column within `radius` of `site`
@@ -1218,8 +1751,10 @@ pub fn root_access_into(view: &VoxelView<'_>, site: Site, depth: u32, radius: u3
 
 // ------------------------------------------------------------------ growth
 
-/// **The field's growth** for one plant step, after the stands': every stock's budget, then
-/// the viability rule. `light[k]` and `reads[k]` are flat stock `k`'s from this step's reads.
+/// **The field's growth** for one plant step of `act`, after the stands': every stock of the
+/// step's cells, its budget, then the viability rule. `light[k]` and `reads[k]` are flat
+/// stock `k`'s from this step's reads (the same cells, [`drink_wants`]).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn grow(
     config: &FloraConfig,
     field: &mut GroundCover,
@@ -1228,10 +1763,27 @@ pub(crate) fn grow(
     light: &[f64],
     reads: &[FieldRead],
     climate: Climate,
+    act: &Active,
 ) {
     let mut k = 0usize;
     let mut changed = false;
-    for cell in field.cells.iter_mut() {
+    let mut emptied = Vec::new();
+    let mut dead = Vec::new();
+    let mine = field.members(act);
+    let ticks = (climate.dt / cubarium_voxel::DT).round() as u64;
+    let GroundCover { cells, excused, .. } = &mut *field;
+    // Each cell's own time: the step's, less its column's excuse.
+    let cell_ticks: u64 = if excused.is_empty() {
+        mine.len() as u64 * ticks
+    } else {
+        mine.iter().map(|&i| cells[i as usize].site).map(|s| ticks.saturating_sub(u64::from(excused.col(s.x, s.z)))).sum()
+    };
+    work(|w| {
+        w.field_cells_stepped += mine.len() as u64;
+        w.field_cell_ticks += cell_ticks;
+    });
+    for slot in mine {
+        let cell = &mut cells[slot as usize];
         let gi = ground_slot(ground, cell.site);
         let faces = f64::from(cell.faces);
         let mut causes = [DeathCause::Starved; Species::COUNT];
@@ -1239,6 +1791,9 @@ pub(crate) fn grow(
             let l = light.get(k).copied().unwrap_or(0.0);
             let r = reads.get(k).copied().unwrap_or_default();
             k += 1;
+            // A stock born since its column last stepped, or a column that stepped with
+            // another slice, is charged only its own time (`Excused`).
+            let climate = Climate { dt: excused.dt(cell.site, s.species, climate.dt), ..climate };
             causes[j] = grow_stock(config, s, faces, &mut ground[gi], l, r, climate, ledger);
         }
         // Cover retreats to what its base holds alive, then a remnant dies whole.
@@ -1251,10 +1806,16 @@ pub(crate) fn grow(
                 s.cover = holds;
             }
         }
-        changed |= settle_viability(config, cell, ground, ledger, &causes);
+        if settle_viability(config, cell, ground, ledger, &causes, &mut dead) {
+            changed = true;
+            if cell.stocks.is_empty() {
+                emptied.push(cell.site);
+            }
+        }
     }
+    field.forget(&dead);
     if changed {
-        field.cells.retain(|c| !c.stocks.is_empty());
+        field.drop_empty(&emptied);
         field.generation += 1;
     }
 }
@@ -1485,13 +2046,16 @@ pub(crate) fn kill_share(config: &FloraConfig, s: &mut CoverStock, g: &mut Groun
 
 /// **The viability rule**: every stock of `cell` under `groundcover_cover_min` (or with no
 /// base left) dies whole to the cell's ground, under `causes[j]` for the cell's `j`-th
-/// stock. Returns whether any stock went.
+/// stock. Returns whether any stock went; each that went is added to `dead`, for the caller
+/// to [`GroundCover::forget`] (its root access and owed time belong to it, not to a stock
+/// founded on the face later).
 pub(crate) fn settle_viability(
     config: &FloraConfig,
     cell: &mut FieldCell,
     ground: &mut Vec<Ground>,
     ledger: &mut FloraLedger,
     causes: &[DeathCause; Species::COUNT],
+    dead: &mut Vec<(Site, Species)>,
 ) -> bool {
     let floor = config.groundcover_cover_min;
     let viable = |s: &CoverStock| s.cover >= floor && s.cover > 0.0 && s.wood > 0.0;
@@ -1512,6 +2076,7 @@ pub(crate) fn settle_viability(
         ledger.cover_lost[cause.index()][s.species.index()] += s.cover.max(0.0) * faces;
         ledger.cover_extinct[s.species.index()] += 1;
         kill_share(config, &mut s, &mut ground[gi], ledger, 1.0);
+        dead.push((site, s.species));
     }
     cell.stocks = keep;
     cell.stocks.len() != before
@@ -1568,6 +2133,10 @@ impl cubarium_voxel::memory::HeapBytes for GroundCover {
         self.cells.heap_bytes(r, &child(p, "cells"));
         self.access.heap_bytes(r, &child(p, "access"));
         self.show.heap_bytes(r, &child(p, "show"));
+        let q = child(p, "index");
+        self.index.cells.heap_bytes(r, &child(&q, "cells"));
+        self.index.cols.heap_bytes(r, &child(&q, "cols"));
+        self.index.seeds.heap_bytes(r, &child(&q, "seeds"));
     }
 }
 
@@ -1583,8 +2152,10 @@ impl cubarium_voxel::memory::HeapBytes for FieldCell {
 impl cubarium_voxel::memory::HeapBytes for ShowLog {
     fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
         use cubarium_voxel::memory::child;
-        r.vec(&child(p, "shown"), &self.shown);
+        let n = std::mem::size_of::<(Site, Shown)>();
+        r.record(&child(p, "shown"), self.shown.capacity() * n, self.shown.len() * n);
         r.vec(&child(p, "dirty"), &self.dirty);
+        r.vec(&child(p, "pending"), &self.pending);
     }
 }
 
@@ -1592,17 +2163,12 @@ impl cubarium_voxel::memory::HeapBytes for ShowLog {
 impl cubarium_voxel::memory::HeapBytes for AccessCache {
     fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
         use cubarium_voxel::memory::child;
-        r.vec(&child(p, "start"), &self.start);
-        r.vec(&child(p, "entries"), &self.entries);
-        self.key.heap_bytes(r, &child(p, "key"));
-    }
-}
-
-/// Retained allocation capacities; observation only.
-impl cubarium_voxel::memory::HeapBytes for AccessKey {
-    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
-        use cubarium_voxel::memory::child;
-        r.vec(&child(p, "roots"), &self.roots);
+        let n = std::mem::size_of::<((Site, Species), StockAccess)>();
+        r.record(&child(p, "stocks"), self.stocks.capacity() * n, self.stocks.len() * n);
+        let q = child(p, "stocks.entries");
+        for a in self.stocks.values() {
+            r.vec(&q, &a.entries);
+        }
     }
 }
 
