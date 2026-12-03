@@ -605,6 +605,19 @@ impl SeedBucket {
         }
     }
 
+    /// PAR-FINISH: the sites [`SeedBucket::take_due`] would hand `act`, or more, appended
+    /// to `out` in no particular order; the bucket untouched.
+    pub(crate) fn peek_due(&self, act: &Active, out: &mut Vec<Site>) {
+        if let Some(s) = &self.slices
+            && act.map().is_some_and(|m| Arc::ptr_eq(&m.cols, &s.map.cols))
+        {
+            out.extend(s.sites.get(&act.index()).into_iter().flatten().copied());
+            out.extend(self.whole.iter().copied().filter(|&site| act.has(site)));
+            return;
+        }
+        out.extend(self.sites().copied().filter(|&site| act.has(site)));
+    }
+
     pub(crate) fn take_due(&mut self, act: &Active) -> Vec<Site> {
         if let Some(s) = &mut self.slices
             && act.map().is_some_and(|m| Arc::ptr_eq(&m.cols, &s.map.cols))
