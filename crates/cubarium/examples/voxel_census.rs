@@ -2692,6 +2692,15 @@ fn print_header() {
     // a host (free scavengers from their quest's end), and of them the starved, the otherwise
     // dead (killed, drowned...) and the living.
     header.push_str(",lj_hostless_hatched,lj_hostless_starved,lj_hostless_died_other,lj_hostless_alive");
+    // ARRIVAL (2026-12-03), per lineage: on the roster or not (`off`: founded at founding,
+    // or not founded at all), `pending` or `arrived`; the world minute after founding it
+    // arrived at (`nan` while pending); and what its last readiness check compared, kg a
+    // year: the share of its foods' production (or its prey's yield) its group may take,
+    // and what its group must take (`nan` before the first check).
+    for f in Founder::ALL {
+        let n = f.name();
+        header.push_str(&format!(",arrival_{n},arrival_min_{n},arrival_supply_{n},arrival_need_{n}"));
+    }
     println!("{header}");
 }
 
@@ -3425,6 +3434,22 @@ fn print_row(
         row.push(sim.fauna().hatch_seekers().to_string());
     }
     row.extend(lj.hostless().iter().map(|n| n.to_string()));
+    {
+        use cubarium_voxel_fauna::arrival::ArrivalState;
+        let roster = sim.fauna().arrivals();
+        for f in Founder::ALL {
+            let r = roster.of(f);
+            row.push(match r.state {
+                ArrivalState::Off => "off",
+                ArrivalState::Pending => "pending",
+                ArrivalState::Arrived => "arrived",
+            }.to_string());
+            row.push(roster.arrival_minute(f).map_or("nan".to_string(), |m| format!("{m:.2}")));
+            let checked = r.checked_s.is_some();
+            row.push(if checked { format!("{:.3}", r.supply_kg_yr) } else { "nan".to_string() });
+            row.push(if checked { format!("{:.3}", r.need_kg_yr) } else { "nan".to_string() });
+        }
+    }
     println!("{}", row.join(","));
 }
 

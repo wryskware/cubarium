@@ -377,6 +377,8 @@ def worker(out, config, preset, census, founder, commit, seed, minutes, parallel
         simulate(founder, target, slot, threads,
                  [f"config={config}", f"seed={seed}", "minutes=0", f"save={target}/start",
                   f"set=fauna.founding.arrival_reserve={ARRIVAL_RESERVE}", "set=fauna.founding.arrival_stomach=0",
+                  # The probe measures rates on the founding roster at minute 0, not arrival by capacity.
+                  "set=fauna.founding.arrival.mode=at_founding",
                   *user_sets, *["set=" + s for s in sets]])
 
     with ThreadPoolExecutor(parallel) as pool:
