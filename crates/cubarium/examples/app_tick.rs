@@ -15,7 +15,7 @@
 //!     CUBARIUM_FRAME_LOG=1 CUBARIUM_PACK_LAPS=1 target/release/examples/app_tick \
 //!     --save DIR [--width 2560 --height 1440] [--warm 15] [--seconds 30] [--weather clear] \
 //!     [--orbit 12] [--threads N] [--reserve 4] [--no-hook] [--no-fine] [--pin PREFIX=CPUS ...]
-//!     [--speed 1] [--day-seconds N [--start-hour H]]
+//!     [--speed 1] [--day-seconds N [--start-hour H [--wait-for-sun-map]]]
 //! ```
 //!
 //! Prints one `APP_TICK {json}` line for the measured window: ticks a second, the loop's time
@@ -37,6 +37,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, bail, ensure};
 use clap::Parser;
 use cubarium::sink::gpu::voxel::hosted::{Hosted, HostedOptions, HostedStats};
+use cubarium_gpu::wgpu_backend::render_core::SunPath;
 use cubarium_observatory::Command;
 use cubarium_session::{LoopStage, Session, SessionOptions};
 use serde_json::json;
@@ -70,6 +71,9 @@ struct Args {
     /// Set a common starting solar hour (0–24, exclusive of 24) and hold it during warm-up.
     #[arg(long, requires = "day_seconds", conflicts_with_all = ["start_tick", "downpour_at", "flood_at"])]
     start_hour: Option<f64>,
+    /// Finish pipeline compilation and draw a timed cached-sun frame before starting `--warm`.
+    #[arg(long, requires = "start_hour", conflicts_with = "no_hook")]
+    wait_for_sun_map: bool,
     /// `clear` or `downpour` (the console's `weather`), given before the warm-up.
     #[arg(long, default_value = "clear")]
     weather: String,
@@ -251,12 +255,12 @@ impl cubarium_session::LoopHook for Holder {
 
 struct Drawn {
     frames: u64,
+    cached_sun: bool,
 }
 
-fn drain(host: &Hosted, d: &mut Drawn) {
-    while let Some(f) = host.take_frame() {
-        d.frames += u64::from(f.free);
-    }
+fn is_cached_sun_frame(frame: &cubarium::sink::gpu::voxel::hosted::HostedFrame, size: (u32, u32)) -> bool {
+    frame.free && (frame.width, frame.height) == size
+        && matches!(frame.capture_view, Some((_, SunPath::Cached { .. })))
 }
 
 /// The sim's phase clocks and named spots (`cubarium_voxel::profile`, process-global), as
@@ -347,8 +351,15 @@ fn main() -> Result<()> {
         None
     } else {
         cubarium_gpu::wgpu_backend::allow_ray_queries(cfg!(feature = "rtx"));
-        let host = Hosted::with_placement(HostedOptions { config: root.join(&args.config), root: root.clone(), screen: size, fps: 60.0, highlight_mix: 0.4 }, placement)?;
-        host.warm_pipelines();
+        let config = root.join(&args.config);
+        if args.wait_for_sun_map {
+            let cfg = cubarium::voxel::load_config(&config)?;
+            cubarium::sink::gpu::voxel::warm::compile_now(&cfg, size)?;
+        }
+        let host = Hosted::with_placement(HostedOptions { config, root: root.clone(), screen: size, fps: 60.0, highlight_mix: 0.4 }, placement)?;
+        if !args.wait_for_sun_map {
+            host.warm_pipelines();
+        }
         host.set_core_only(true);
         host.free_set_size(size);
         host.free_set_locked(false);
@@ -384,7 +395,7 @@ fn main() -> Result<()> {
     if args.start_hour.is_none() {
         session.console("p off");
     }
-    let mut drawn = Drawn { frames: 0 };
+    let mut drawn = Drawn { frames: 0, cached_sun: false };
     let check = |host: &Option<Hosted>| -> Result<()> {
         if let Some(e) = host.as_ref().and_then(|h| h.error()) {
             bail!("the renderer failed: {e}");
@@ -397,7 +408,10 @@ fn main() -> Result<()> {
         while start.elapsed().as_secs_f64() < secs || session.status().tick < tick {
             check(&host)?;
             if let Some(h) = &host {
-                drain(h, drawn);
+                while let Some(frame) = h.take_frame() {
+                    drawn.frames += u64::from(frame.free);
+                    drawn.cached_sun |= is_cached_sun_frame(&frame, size);
+                }
                 let dt = last.elapsed().as_secs_f32();
                 last = Instant::now();
                 if args.orbit != 0.0 {
@@ -414,6 +428,15 @@ fn main() -> Result<()> {
             eprintln!("app_tick: {command} at session tick {}", session.status().tick);
             session.console(command);
         }
+    }
+    if args.wait_for_sun_map {
+        let host = host.as_ref().context("sun map warm-up requires the renderer")?;
+        let deadline = Instant::now() + Duration::from_secs(120);
+        while !drawn.cached_sun || host.stats().pass_free_n == 0 {
+            ensure!(Instant::now() < deadline, "no timed cached-sun frame during renderer warm-up");
+            run(0.05, 0, &mut drawn)?;
+        }
+        eprintln!("APP_TICK_SUN_MAP_READY");
     }
     run(args.warm, args.start_tick.unwrap_or(0).saturating_sub(30), &mut drawn)?;
     let pinned = pin(&rules)?;
@@ -473,4 +496,28 @@ fn main() -> Result<()> {
     session.close();
     drop(host);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cubarium::sink::gpu::voxel::hosted::HostedFrame;
+    use cubarium_gpu::wgpu_backend::render_core::CoreCamera;
+
+    #[test]
+    fn only_a_full_size_cached_sun_camera_frame_qualifies() {
+        let size = (64, 48);
+        let cam = CoreCamera::framing([0.0; 3], 0.0, 30.0, 60.0, 100.0, size);
+        let mut frame = HostedFrame {
+            free: true,
+            width: size.0,
+            height: size.1,
+            capture_view: Some((cam, SunPath::HardwarePlantMarch)),
+            ..Default::default()
+        };
+        assert!(!is_cached_sun_frame(&frame, size));
+        frame.capture_view = Some((cam, SunPath::FILTERED_MAP));
+        assert!(!is_cached_sun_frame(&frame, (32, 48)));
+        assert!(is_cached_sun_frame(&frame, size));
+    }
 }
