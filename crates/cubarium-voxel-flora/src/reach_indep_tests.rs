@@ -143,10 +143,10 @@ impl Bench {
 
     /// The step's path: the composed edits applied as splices.
     fn publish(&mut self, what: &str) {
-        let splices = self.edits.take();
+        let (splices, structural) = self.edits.take();
         let wrap = self.wrap;
         assert!(
-            self.flora.crowns.refresh_spliced(&self.flora.config, &self.flora.stands, &splices, wrap, false),
+            self.flora.crowns.refresh_spliced(&self.flora.config, &self.flora.stands, &splices, &structural, wrap, false),
             "{what}: the splices did not fit the cache (it refreshed whole instead)"
         );
     }

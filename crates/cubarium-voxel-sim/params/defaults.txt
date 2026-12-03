@@ -40,7 +40,6 @@ fauna.cue.emit_reference	0.05
 fauna.cue.field_period_s	2.0
 fauna.cue.fungal_half_life_s	2.0
 fauna.cue.half_life_s	2.0
-fauna.cue.pool_bulk_density	80.0
 fauna.cue.threshold	0.00001
 fauna.founders.bellwing.active_window.after_set_h	1.0
 fauna.founders.bellwing.active_window.before_rise_h	1.0
@@ -6396,8 +6395,12 @@ flora.bloomcrown.wood_rate	0.001
 flora.burr_cap	6
 flora.carcass_gone_fraction	0.02
 flora.carcass_remains_fraction	0.3
+flora.carrion_bulk_density_kg_m3	1045.0
 flora.carrion_decomposition	0.00028
+flora.carrion_kg_per_unit	0.05778676683039584
 flora.column_index	"settle"
+flora.dead_wood_bulk_density_kg_m3	400.0
+flora.dead_wood_kg_per_unit	0.42
 flora.decomposition	0.001
 flora.fell_dead_wood_fraction	0.2
 flora.fell_wood_fraction	0.8
@@ -6735,10 +6738,12 @@ flora.latticevine.wet_water	0.4
 flora.latticevine.wilt_water	0.1
 flora.latticevine.wood_upkeep	0.000002
 flora.light_extinction_k	0.6
+flora.litter_bulk_density_kg_m3	29.6
 flora.litter_energy_cap	2.0
 flora.litter_fragment_boost	0.25
 flora.litter_fragment_duration_s	600.0
 flora.litter_fragment_radius_m	0.5
+flora.litter_kg_per_unit	0.0021
 flora.min_layer_area_m2	0.0625
 flora.plant_slice_tile	16
 flora.plant_slices	40
@@ -7543,6 +7548,7 @@ light.shadow_ground_mask	20
 light.shadow_growth_steps	4
 light.shadow_hold_tiles	true
 light.shadow_index_pages_per_frame	512
+light.shadow_swap_painted	false
 light.shadow_tile_texels	128
 light.shadow_tiles_per_frame	8
 light.sun_shadows	"map"

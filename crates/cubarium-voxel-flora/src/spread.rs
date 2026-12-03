@@ -326,6 +326,8 @@ impl Active {
 #[derive(Clone, Debug)]
 pub(crate) struct StandEdits {
     pub(crate) splices: Splices,
+    /// SIGHT-PUSH: the same edit without the re-read runs: the removals and insertions only.
+    pub(crate) structural: Splices,
     /// The slice's stands now, ascending.
     pub(crate) mine: Vec<u32>,
     act: Active,
@@ -344,7 +346,7 @@ impl StandEdits {
 
     /// The edits of a step of `act` over `stands`, whose own stands are `mine` (ascending).
     pub(crate) fn with_mine(act: &Active, stands: &[Stand], mine: Vec<u32>) -> StandEdits {
-        StandEdits { splices: Splices::identity(stands.len()), mine, act: act.clone(), dirty: Vec::new() }
+        StandEdits { splices: Splices::identity(stands.len()), structural: Splices::identity(stands.len()), mine, act: act.clone(), dirty: Vec::new() }
     }
 
     /// The stands at `gone` (ascending, distinct) were removed; `stands` is the list after.
@@ -362,6 +364,7 @@ impl StandEdits {
         }
         let n = self.splices.to_len as usize;
         self.splices = self.splices.then(&Splices::removing(n, gone));
+        self.structural = self.structural.then(&Splices::removing(n, gone));
         let mut k = 0;
         let mut out = Vec::with_capacity(self.mine.len());
         for &m in &self.mine {
@@ -383,6 +386,7 @@ impl StandEdits {
             return;
         }
         self.splices = self.splices.then(&Splices::inserting(stands.len(), at));
+        self.structural = self.structural.then(&Splices::inserting(stands.len(), at));
         self.dirty.extend(at.iter().map(|&p| (stands[p].site.x, stands[p].site.x)));
         // An old position `m` moves up by the insertions landing at or before it.
         let mut k = 0;
@@ -415,10 +419,10 @@ impl StandEdits {
         self.splices = self.splices.then(&Splices::rereading(n, runs));
     }
 
-    /// The edit so far, and a fresh one from the list now.
-    pub(crate) fn take(&mut self) -> Splices {
+    /// The edit so far and its structural part (SIGHT-PUSH), and a fresh one from the list now.
+    pub(crate) fn take(&mut self) -> (Splices, Splices) {
         let n = self.splices.to_len as usize;
-        std::mem::replace(&mut self.splices, Splices::identity(n))
+        (std::mem::replace(&mut self.splices, Splices::identity(n)), std::mem::replace(&mut self.structural, Splices::identity(n)))
     }
 }
 

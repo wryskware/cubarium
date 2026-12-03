@@ -120,41 +120,43 @@ fn a_ray_over_shallow_water_passes_above_the_surface_and_is_stopped_below_it() {
     );
 }
 
-/// D3: a litter pool occludes below its physical height, organic / (cell area × bulk
-/// density), and not the whole cell over its face.
+/// D3, SIGHT-PUSH (Wrysk 2026-12-02: real density litter, sight blocked in whole voxels): a
+/// litter pile blocks the whole voxels it fills over its face and nothing above them, and a
+/// pile short of one voxel blocks nothing. Litter `m` on a face of side `V` stands
+/// `m · kg_per_unit / (bulk_density · V²)` tall.
 #[test]
-fn a_ground_pool_stops_a_ray_only_below_its_physical_height() {
+fn a_ground_pile_stops_a_ray_only_in_the_whole_voxels_it_fills() {
     let world = flat(16, 4);
-    let density = Founder::Browser.manifest().pool_bulk_density;
-    assert!(density > 0.0 && density.is_finite());
-    // A pool exactly half a cell tall.
-    let organic = 0.5 * V * V * V * density;
-    let mut flora = Flora::new(FloraConfig::default());
-    assert!(flora.deposit(
-        Site {
-            x: 4,
-            y: GROUND_Y,
-            z: 1
-        },
-        Deposit {
-            kind: DepositKind::Litter,
-            organic,
-            mineral: 0.02 * organic,
-            energy: 2.0 * organic,
-        },
-    ));
+    let config = FloraConfig::default();
+    assert_eq!(config.voxel_m, V, "fixture: the plant layer's voxel is the world's");
+    // The litter that stands one voxel tall on one face.
+    let voxel = V * V * V * config.litter_bulk_density_kg_m3 / config.litter_kg_per_unit;
+    let site = |x| Site { x, y: GROUND_Y, z: 1 };
+    let mut flora = Flora::new(config);
+    for (x, voxels) in [(4, 1.5), (8, 0.9)] {
+        let organic = voxels * voxel;
+        assert!(flora.deposit(
+            site(x),
+            Deposit { kind: DepositKind::Litter, organic, mineral: 0.02 * organic, energy: 2.0 * organic },
+        ));
+    }
     let fauna = empty_fauna();
     let (v, fv, av) = (world.view(), flora.view(), fauna.view());
     let map = SightMap::new(&v, &fv, &av, true);
     let east = (1.0, 0.0, 0.0);
-    let (x, z) = (2.5 * V, 1.5 * V);
-    let low = map.first_hit(&v, u64::MAX, (x, surface() + 0.25 * V, z), east, 1.0);
-    assert!(
-        matches!(low, Some((_, ConeHit::GroundPool, _))),
-        "a ray through the pool is stopped: {low:?}"
-    );
-    let high = map.first_hit(&v, u64::MAX, (x, surface() + 0.75 * V, z), east, 1.0);
-    assert!(high.is_none(), "a ray over the pool passes: {high:?}");
+    let z = 1.5 * V;
+    // Toward the pile of 1.5 voxels from x = 2.5: through its one whole voxel, a hit at the
+    // face of cell x = 4; through its half voxel above, a pass (nothing else on the row up
+    // to x = 8, whose pile of 0.9 voxel blocks nothing).
+    let low = map.first_hit(&v, u64::MAX, (2.5 * V, surface() + 0.5 * V, z), east, 3.0);
+    match low {
+        Some((d, ConeHit::GroundPool, _)) => assert!((d - 1.5 * V).abs() < 1e-9, "stopped at the pile's face: {d}"),
+        other => panic!("a ray through the pile's whole voxel is stopped: {other:?}"),
+    }
+    let above = map.first_hit(&v, u64::MAX, (2.5 * V, surface() + 1.25 * V, z), east, 3.0);
+    assert!(above.is_none(), "a ray through the pile's part voxel passes: {above:?}");
+    let short = map.first_hit(&v, u64::MAX, (6.5 * V, surface() + 0.25 * V, z), east, 2.0);
+    assert!(short.is_none(), "a pile of 0.9 voxel blocks nothing: {short:?}");
 }
 
 // --------------------------------------------------------------- the world edge (D4)
@@ -555,9 +557,6 @@ fn the_canonical_text_changes_when_any_anchor_changes() {
         let mut m = base;
         m.cruise_m_per_s *= 1.1;
         changed.push(("cruise", m));
-        let mut m = base;
-        m.pool_bulk_density *= 2.0;
-        changed.push(("pool density", m));
         let mut m = base;
         m.occlusion_rule = "something else";
         changed.push(("occlusion", m));

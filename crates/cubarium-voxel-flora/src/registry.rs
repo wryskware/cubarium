@@ -461,6 +461,18 @@ fn rows() -> Vec<Row> {
             .search(0.1, 0.6),
         r("flora.carcass_gone_fraction", "fraction of the body's organic matter", fraction, "carrion at or below this drops the carcass record")
             .search(0.005, 0.1).log(),
+        r("flora.litter_kg_per_unit", "kg dry per org-unit", positive, "SIGHT-PUSH: a litter unit's dry mass, for the pile height an eye sees (springturf's leaf: it sheds 98.6% of the litter)")
+            .grade("C").prov("derived: springturf foliage_kg_per_unit 0.0021"),
+        r("flora.litter_bulk_density_kg_m3", "kg/m3", positive, "SIGHT-PUSH: leaf litter's bulk density; a pile blocks sight only in whole voxels")
+            .grade("B").prov("literature: fresh forest-floor leaf litter 29.6 kg/m3, iForest ifor3184-013"),
+        r("flora.dead_wood_kg_per_unit", "kg dry per org-unit", positive, "SIGHT-PUSH: a dead-wood unit's dry mass, for the pile height (PROPOSED: the vaulttree's leaf unit; nothing weighs a wood unit)")
+            .grade("D").prov("proposed"),
+        r("flora.dead_wood_bulk_density_kg_m3", "kg/m3", positive, "SIGHT-PUSH: decaying wood's density in a pile")
+            .grade("B").prov("literature: coarse woody debris, middle decay classes 0.3-0.45 g/cm3, Harmon et al. 1986"),
+        r("flora.carrion_kg_per_unit", "kg wet per org-unit", positive, "SIGHT-PUSH: a carrion unit's mass, for the pile height (a ~20 kg frondgrazer over its 346.1-unit body)")
+            .grade("C").prov("derived: harvest budget 2026-10-19 §2 over the frondgrazer's stock scale"),
+        r("flora.carrion_bulk_density_kg_m3", "kg/m3", positive, "SIGHT-PUSH: a carcass's density in a pile")
+            .grade("B").prov("literature: carcass density about 1045 kg/m3 (J-STAGE youton1987 30(3):199)"),
         r("flora.seed_mark_recent_s", "s", nonneg, "how long a seed landing keeps its site's mark").search(10.0, 600.0),
         r("flora.min_layer_area_m2", "m2", positive, "floor on a foliage layer's area in the shade exponent")
             .search(0.01, 0.25),

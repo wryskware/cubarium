@@ -111,6 +111,7 @@ mod seeds;
 /// Per-column stand lookups and touched-face settling (`flora.column_index`).
 mod columns;
 mod reach;
+mod sight;
 #[cfg(test)]
 mod reach_indep_tests;
 pub use seeds::{AttemptTrace, Attempts};
@@ -3808,6 +3809,35 @@ pub struct FloraConfig {
     /// A carcass record is dropped once its carrion pool has fallen to this fraction of
     /// what the body died with: the remains have gone into the soil. Fraction.
     pub carcass_gone_fraction: f64,
+    /// **The ground's piles at real density** (SIGHT-PUSH, Wrysk 2026-12-02: "lets do real
+    /// density litter ... 125mm cubes is not going to read as litter"). A face's pile stands
+    /// `Σ stock · kg_per_unit / bulk_density` over the face's area tall
+    /// ([`FloraConfig::pile_height_m`]), and blocks an eye only in whole voxels
+    /// ([`FloraConfig::pile_cells`]). Six knobs, two per stock kind:
+    ///
+    /// - **Litter, kg dry per org-unit: 0.0021**, springturf's leaf
+    ///   ([`SpeciesConfig::foliage_kg_per_unit`]): springturf sheds 98.6 % of the litter in
+    ///   the play world (`/build/scratch/SIM-3X/litter/report.md` §2). Litter of the heavier
+    ///   leaves (umbrellafrond 0.22, vaulttree 0.42 kg per unit) lies thinner than it should.
+    /// - **Litter bulk density: 29.6 kg/m³**, fresh leaf litter as measured on the forest
+    ///   floor (iForest ifor3184-013, the report's §3 source). One unit on a 0.125 m face is
+    ///   then 4.5 mm; a voxel is 27.5 units.
+    /// - **Dead wood, kg dry per org-unit: 0.42**, PROPOSED: the vaulttree's leaf unit, the
+    ///   logs' source; nothing in the model weighs a wood unit.
+    /// - **Dead wood bulk density: 400 kg/m³**, decaying coarse woody debris of the middle
+    ///   decay classes, 0.3–0.45 g/cm³ (Harmon et al. 1986, *Adv. Ecol. Res.* 15: 133–302).
+    ///   A voxel is 1.9 units.
+    /// - **Carrion, kg wet per org-unit: 0.0578**, a frondgrazer's ~20 kg body
+    ///   (`design/7_Research/harvest-budget-2026-10-19.md` §2) over its 346.1-unit body
+    ///   (the fauna's frondgrazer stock scale).
+    /// - **Carrion bulk density: 1045 kg/m³**, a carcass (the report's §3 source). A voxel
+    ///   is 35 units; a whole frondgrazer on one face is 1.2 m.
+    pub litter_kg_per_unit: f64,
+    pub litter_bulk_density_kg_m3: f64,
+    pub dead_wood_kg_per_unit: f64,
+    pub dead_wood_bulk_density_kg_m3: f64,
+    pub carrion_kg_per_unit: f64,
+    pub carrion_bulk_density_kg_m3: f64,
     /// How long a seed landing keeps its site's D5 mark, simulated seconds: long enough
     /// to see a donor's fall of seed arrive, short enough that a bank waiting hours for
     /// its gap is not drawn for hours.
@@ -4025,6 +4055,12 @@ impl Default for FloraConfig {
             burr_cap: 6,
             carcass_remains_fraction: 0.3,
             carcass_gone_fraction: 0.02,
+            litter_kg_per_unit: 0.0021,
+            litter_bulk_density_kg_m3: 29.6,
+            dead_wood_kg_per_unit: 0.42,
+            dead_wood_bulk_density_kg_m3: 400.0,
+            carrion_kg_per_unit: 20.0 / 346.1,
+            carrion_bulk_density_kg_m3: 1045.0,
             seed_mark_recent_s: 120.0,
             min_layer_area_m2: 0.25 * 0.25,
             founder_wood_fractions: [0.30, 0.42, 0.55, 0.70, 0.85],
@@ -4087,7 +4123,30 @@ impl Default for FloraConfig {
     }
 }
 
+/// A rounding guard for [`FloraConfig::pile_cells`], in voxels: a pile whose height is a
+/// whole number of voxels in exact arithmetic is not floored one short by its float
+/// residue. A numeric step, not an ecological number.
+const PILE_CELL_SLACK: f64 = 1e-9;
+
 impl FloraConfig {
+    /// **A face's pile height in metres** (SIGHT-PUSH, [`FloraConfig::litter_kg_per_unit`]):
+    /// each organic stock's mass over its own bulk density, summed, over the face's area.
+    pub fn pile_height_m(&self, g: &Ground, voxel_m: f64) -> f64 {
+        let volume = g.litter.max(0.0) * self.litter_kg_per_unit / self.litter_bulk_density_kg_m3
+            + g.dead_wood.max(0.0) * self.dead_wood_kg_per_unit / self.dead_wood_bulk_density_kg_m3
+            + g.carrion.max(0.0) * self.carrion_kg_per_unit / self.carrion_bulk_density_kg_m3;
+        volume / (voxel_m * voxel_m)
+    }
+
+    /// **The whole voxels a face's pile fills** over its support (SIGHT-PUSH, Wrysk
+    /// 2026-12-02: litter blocks sight only in whole voxels): its height floored to voxels,
+    /// so a pile short of one voxel blocks nothing. What the animals' sight lays, and what
+    /// the plant layer pushes to it when it changes ([`Flora::sight_ground_moved`]).
+    pub fn pile_cells(&self, g: &Ground, voxel_m: f64) -> u32 {
+        let h = self.pile_height_m(g, voxel_m) / voxel_m;
+        if h > 0.0 { (h + PILE_CELL_SLACK).floor().min(f64::from(u32::MAX)) as u32 } else { 0 }
+    }
+
     /// The authored default flora, with spatial geometry expressed for `voxel_m`.
     ///
     /// The presets were authored on 0.25 m voxels. Finer grids multiply every spatial
@@ -5467,7 +5526,7 @@ impl CrownCache {
         if wrap != previous || self.indexed.is_none() {
             self.reach = reach::Reach::build(config, stands, wrap);
         } else {
-            self.reach.refresh(config, stands, wrap);
+            self.reach.refresh(config, stands, wrap, self.touched.id());
         }
         if let Some(w) = wrap {
             (self.width, self.depth, self.wrap_z) = (w.width, w.depth, w.wrap_z);
@@ -5477,6 +5536,16 @@ impl CrownCache {
 
     fn wrap(&self) -> Option<cubarium_voxel::Wrap> {
         self.indexed.map(|_| cubarium_voxel::Wrap { width: self.width, depth: self.depth, wrap_z: self.wrap_z })
+    }
+
+    /// SIGHT-PUSH: stand `i` of `stands` (the list this cache describes) moved its stocks
+    /// between plant steps: listed on the sight list when its footprint moved
+    /// ([`crate::sight`]), or always when the cache holds no record of it.
+    pub(crate) fn sight_stand_moved(&mut self, config: &FloraConfig, stands: &[Stand], i: usize) {
+        let known = self.indexed == Some(stands.len()) && self.stands_at == stands.as_ptr() as usize;
+        if !known || self.reach.sight_moved(config, i, &stands[i], self.touched.id()) {
+            self.touched.sight_stand(i);
+        }
     }
 
     /// Resolve stable slots to ascending dense stand indices on the frozen view.
@@ -5491,7 +5560,9 @@ impl CrownCache {
 
     /// Apply the edits backwards so each old start is still a rank in the directory.
     /// The dense splice published to the other consumers is the original one.
-    fn refresh_spliced(&mut self, config: &FloraConfig, stands: &[Stand], splices: &Splices, wrap: cubarium_voxel::Wrap, ground_all: bool) -> bool {
+    /// SIGHT-PUSH: `structural` is the same edit without its re-read runs; the kept stands
+    /// whose footprint moved are listed on the sight list after the epoch closes.
+    fn refresh_spliced(&mut self, config: &FloraConfig, stands: &[Stand], splices: &Splices, structural: &Splices, wrap: cubarium_voxel::Wrap, ground_all: bool) -> bool {
         if self.generation == 0 || self.indexed != Some(splices.from_len as usize)
             || stands.len() != splices.to_len as usize || self.wrap() != Some(wrap)
         {
@@ -5499,12 +5570,19 @@ impl CrownCache {
             return false;
         }
         self.stands_at = stands.as_ptr() as usize;
+        let mut sight = reach::SightOut { log: self.touched.id(), moved: Vec::new() };
+        let mut moved: Vec<u32> = Vec::new();
         for s in splices.list().iter().rev() {
-            self.reach.replace(config, s.old, s.old_len, &stands[s.new_range()], Some(wrap));
+            self.reach.replace(config, s.old, s.old_len, &stands[s.new_range()], Some(wrap), &mut sight);
+            moved.extend(sight.moved.drain(..).map(|k| s.new + k));
         }
         self.indexed = Some(stands.len());
         crate::spread::work(|w| w.reach_patches += 1);
-        self.touched.epoch(splices.clone(), ground_all);
+        self.touched.epoch(splices.clone(), structural.clone(), ground_all);
+        moved.sort_unstable();
+        for i in moved {
+            self.touched.sight_stand(i as usize);
+        }
         self.spread_epoch += 1;
         #[cfg(feature = "profile")]
         if cubarium_voxel::profile::oracle::on() {
@@ -6547,6 +6625,25 @@ impl Flora {
         self.crowns.refresh(&self.config, &self.stands, dims);
     }
 
+    /// **SIGHT-PUSH: the ground face `site` was listed as moved** (after the move): its
+    /// pile's whole voxels ([`FloraConfig::pile_cells`], 0 with no entry) published on the
+    /// change log's sight list when they are not the ones last published.
+    pub(crate) fn sight_ground_moved(&mut self, site: Site) {
+        let cells = self
+            .ground
+            .binary_search_by_key(&site, |g| g.site)
+            .map_or(0, |i| self.config.pile_cells(&self.ground[i], self.config.voxel_m));
+        self.crowns.touched.pile(site, cells);
+    }
+
+    /// SIGHT-PUSH: the piles' heights read afresh when the change log no longer knows them
+    /// (a new log, a step that moved the ground anywhere): at the end of a plant step, when
+    /// every move it made is listed.
+    pub(crate) fn sync_piles(&mut self) {
+        let config = &self.config;
+        self.crowns.touched.sync_piles(&self.ground, |g| config.pile_cells(g, config.voxel_m));
+    }
+
     /// **The crown cache against a rebuild from nothing** (PLANT-SPREAD C, a check for tests
     /// and the oracle): `None` when the crowns and the reach index for `world` are what a full
     /// refresh gives, else the first difference.
@@ -7364,7 +7461,16 @@ impl Flora {
     }
 
     /// Take exposed living mycelium from the fungal place, with mineral pro rata.
+    /// SIGHT-PUSH: a take that moved the wood publishes the stand's footprint if it moved.
     pub fn take_mycelium(&mut self, site: Site, want: f64) -> Option<Taken> {
+        let taken = self.take_mycelium_stock(site, want)?;
+        if let Ok(i) = find_stand(&self.config, &self.stands, site, FaceLayer::Fungus) {
+            self.crowns.sight_stand_moved(&self.config, &self.stands, i);
+        }
+        Some(taken)
+    }
+
+    fn take_mycelium_stock(&mut self, site: Site, want: f64) -> Option<Taken> {
         if !(want > 0.0) || !want.is_finite() { return None; }
         let i = find_stand(&self.config, &self.stands, site, FaceLayer::Fungus).ok()?;
         self.crowns.touched.stand(i);
@@ -7382,8 +7488,24 @@ impl Flora {
 
     /// The one foliage withdrawal: lowest layer first, each layer giving at most its
     /// [`StandLayer::edible`] stock, so no bite takes a layer below its grazing floor.
-    /// Everything that takes foliage comes through here.
+    /// Everything that takes foliage comes through here. SIGHT-PUSH: a bite that took
+    /// anything publishes the stand's footprint if it moved (a layer stripped to its floor).
     fn withdraw_foliage(
+        &mut self,
+        site: Site,
+        place: FaceLayer,
+        want: f64,
+        layers: Option<&std::ops::RangeInclusive<i64>>,
+        defended: bool,
+    ) -> Option<TakenFoliage> {
+        let taken = self.withdraw_foliage_stock(site, place, want, layers, defended)?;
+        if let Ok(i) = find_stand(&self.config, &self.stands, site, place) {
+            self.crowns.sight_stand_moved(&self.config, &self.stands, i);
+        }
+        Some(taken)
+    }
+
+    fn withdraw_foliage_stock(
         &mut self,
         site: Site,
         place: FaceLayer,
@@ -7476,6 +7598,7 @@ impl Flora {
             &mut g.dead_wood_energy,
             want,
         )?;
+        self.sight_ground_moved(site);
         Some(self.book_consumed(taken))
     }
 
@@ -7492,6 +7615,7 @@ impl Flora {
             want,
         )?;
         self.ledger.litter_taken += taken.organic;
+        self.sight_ground_moved(site);
         Some(self.book_consumed(taken))
     }
 
@@ -7516,6 +7640,7 @@ impl Flora {
             want,
         )?;
         g.clear_spent_carcass(self.config.carcass_gone_fraction);
+        self.sight_ground_moved(site);
         Some(self.book_consumed(taken))
     }
 
@@ -7837,6 +7962,8 @@ impl Flora {
         };
         let t = &mut self.ground[ti];
         (t.carrion, t.carrion_mineral, t.carrion_energy, t.carcass) = carried;
+        self.sight_ground_moved(from);
+        self.sight_ground_moved(to);
         true
     }
 
@@ -7956,6 +8083,7 @@ impl Flora {
                 &mut self.ledger,
             ),
         }
+        self.sight_ground_moved(site);
         true
     }
 

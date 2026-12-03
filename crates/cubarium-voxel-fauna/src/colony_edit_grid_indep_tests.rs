@@ -77,7 +77,7 @@ fn read(grid: &mut LiveGrid, fauna: &crate::Fauna, world: &World, fv: &FloraView
 
 /// Whether two fresh grids show different plants (the edit between them mattered).
 fn differs(a: &LiveGrid, b: &LiveGrid) -> bool {
-    a.cells != b.cells || a.stands.len() != b.stands.len() || index_of(&a.pools) != index_of(&b.pools)
+    a.cells != b.cells || a.stands.len() != b.stands.len() || !super::same_pools(a, b)
 }
 
 fn tick(world: &mut World, flora: &mut Flora) {

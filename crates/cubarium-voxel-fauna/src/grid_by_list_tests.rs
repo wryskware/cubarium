@@ -128,10 +128,7 @@ fn a_moved_ground_list_after_a_spread_step_is_read_from_the_list_and_equals_a_re
             fresh.refresh(&view, &fv, &fauna.view(), 1, (false, false));
             let what = format!("seed {seed} {topology:?} tick {tick}");
             assert_eq!(env(&listed), env(&fresh), "{what}: the grid against a rebuild");
-            assert_eq!(listed.ground, fresh.ground, "{what}: the ground keys");
-            let (a, b) = (&listed.pools, &fresh.pools);
-            assert_eq!((&a.col_start, &a.slot, &a.owner), (&b.col_start, &b.slot, &b.owner), "{what}: the pool index");
-            assert!(a.runs.iter().map(|r| (r.0, r.1, r.2.to_bits())).eq(b.runs.iter().map(|r| (r.0, r.1, r.2.to_bits()))), "{what}: the pool runs");
+            assert!(super::same_pools(&listed, &fresh), "{what}: the pool runs");
             if moved && listed.patches > patches && listed.ground_by_list {
                 moved_by_list += 1;
             }
@@ -141,26 +138,3 @@ fn a_moved_ground_list_after_a_spread_step_is_read_from_the_list_and_equals_a_re
     assert!(moved_by_list > 0, "fixture: a ground list re-laid at another address by a step, then read from the list");
 }
 
-/// The ground read from a listed set of sites refuses a layer whose list is not the keys with
-/// the listed arrivals merged in: an entry arrived unlisted before a listed one.
-#[test]
-fn an_unlisted_arrival_before_a_listed_site_is_refused() {
-    let c = cubarium_voxel::fixture::config(6, 10, 4, Topology::Torus);
-    let world = cubarium_voxel::World::empty(c.clone());
-    let view = world.view();
-    let (a, b, cc) = (Site { x: 1, y: 1, z: 1 }, Site { x: 2, y: 1, z: 0 }, Site { x: 3, y: 1, z: 2 });
-    let ground = vec![Ground::new(a, 0.0), Ground::new(cc, 0.0)];
-    let mut grid = LiveGrid::default();
-    grid.ground = ground.iter().map(|g| (g.site, ground_organic(g))).collect();
-    grid.pools = PoolIndex::build(&view, &ground, 40.0);
-    let flora = cubarium_voxel_flora::Flora::new(cubarium_voxel_flora::FloraConfig::default());
-    let more = vec![Ground::new(a, 0.0), Ground::new(b, 0.0), Ground::new(cc, 0.0)];
-    let fv = FloraView { ground: &more, ..flora.view() };
-    assert!(grid.ground_touched(&view, &fv, 40.0, &[cc]).is_none(), "b arrived unlisted before the listed c");
-    // Listed, the same arrival is merged where it sorts and the index is a build's.
-    assert!(grid.ground_touched(&view, &fv, 40.0, &[cc, b]).is_some(), "a listed arrival");
-    let keys: Vec<(Site, u64)> = more.iter().map(|g| (g.site, ground_organic(g))).collect();
-    assert_eq!(grid.ground, keys);
-    let built = PoolIndex::build(&view, &more, 40.0);
-    assert_eq!((&grid.pools.slot, &grid.pools.owner, &grid.pools.col_start), (&built.slot, &built.owner, &built.col_start));
-}
