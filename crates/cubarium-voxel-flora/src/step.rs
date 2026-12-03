@@ -297,6 +297,24 @@ pub(crate) fn span_dt(span: u64) -> f64 {
     span as f64 * DT
 }
 
+/// The end of a body visit. Isolated phase tests can supply their own duration.
+#[derive(Clone, Copy)]
+pub(crate) enum BodyTime {
+    Until(u64),
+    #[cfg(test)]
+    Fixed(f64),
+}
+
+impl BodyTime {
+    pub(crate) fn dt(self, last: u64) -> f64 {
+        match self {
+            Self::Until(tick) => span_dt(tick - last),
+            #[cfg(test)]
+            Self::Fixed(dt) => dt,
+        }
+    }
+}
+
 /// Whether a periodic event falls inside the step's window of world ticks
 /// `(tick − span, tick]`: some tick `t` there with `(key + t) mod period == 0`
 /// (wrapping, as the per-tick checks always read it). The per-tick test is `span = 1`.
@@ -503,7 +521,7 @@ fn prep_with_areas(
             vine_seep_from,
             ..
         } = &mut scratch;
-        *vine_seep_from = cubarium_voxel::voxel_spot!("drink.vine_wants", { crate::cover::drink_wants(flora, &view, vine_box, vine_drinkable, vine_wants, dt, threads) });
+        *vine_seep_from = cubarium_voxel::voxel_spot!("drink.vine_wants", { crate::cover::drink_wants(flora, &view, vine_box, vine_drinkable, vine_wants, BodyTime::Until(flora.tick), threads) });
     });
     // PLANT-SPREAD F: what this part moved of the ground (the drowned stands' remains, all
     // through the marked writes) is listed now, for the readers beside the plant reads; the
@@ -585,7 +603,7 @@ impl PlantStep {
         self.film_open = film_open;
         self.field_light = field_light;
         cubarium_voxel::voxel_phase!(Drink, {
-            cubarium_voxel::voxel_spot!("drink.reads", { drink_reads(flora, &self.stand_areas, &self.sky, world, threads, &mut self.scratch, self.climate.dt, &self.act) })
+            cubarium_voxel::voxel_spot!("drink.reads", { drink_reads(flora, &self.stand_areas, &self.sky, world, threads, &mut self.scratch, BodyTime::Until(flora.tick), &self.act) })
         });
     }
 
@@ -602,7 +620,7 @@ impl PlantStep {
         }
         let split = cubarium_voxel::voxel_spot!("plan.drink_split", { drink_split(flora, threads, &mut self.scratch, true) });
         self.feed_plan = Some(cubarium_voxel::voxel_spot!("plan.feed", {
-            feed_plan(flora, world, &split.out, threads, self.climate.dt, &self.act)
+            feed_plan(flora, world, &split.out, threads, BodyTime::Until(flora.tick), &self.act)
         }));
         self.drink_split = Some(split);
         if self.film_steps > 0 {
@@ -661,7 +679,7 @@ fn finish_step(flora: &mut Flora, world: &World, step: PlantStep, threads: usize
     // (`design/handoffs/voxel-lifespan-defence-2026-09-25.md`, B). Nothing in the step
     // before this reads it; the animals' reads beside the plant reads see it as the last
     // step left it.
-    cubarium_voxel::voxel_spot!("plant.decay_defences", { decay_defences(flora, dt, &act) });
+    cubarium_voxel::voxel_spot!("plant.decay_defences", { decay_defences(flora, &act) });
     let substrate = cubarium_voxel::voxel_phase!(Feed, {
         match early_feed {
             Some(plan) => {
@@ -669,7 +687,7 @@ fn finish_step(flora: &mut Flora, world: &World, step: PlantStep, threads: usize
                 early_applied_add(1);
                 feed_apply(flora, plan)
             }
-            None => feed(flora, world, &moisture, threads, dt, &act),
+            None => feed(flora, world, &moisture, threads, BodyTime::Until(flora.tick), &act),
         }
     });
     // Runner daughters' support, out of their parents' reserves, before either grows.
@@ -728,7 +746,7 @@ fn finish_step(flora: &mut Flora, world: &World, step: PlantStep, threads: usize
         cols
     });
     cubarium_voxel::voxel_phase!(Propagate, {
-        cubarium_voxel::voxel_spot!("propagate.stands", { crate::seeds::propagate_with(flora, world, dt, threads, &act, cols.as_ref()) })
+        cubarium_voxel::voxel_spot!("propagate.stands", { crate::seeds::propagate_with(flora, world, BodyTime::Until(flora.tick), threads, &act, cols.as_ref()) })
     });
     // Its lists kept for the next step's (PLANT-SPREAD D).
     flora.column_scratch = cols;
@@ -2659,7 +2677,7 @@ fn drink_read(
     view: &VoxelView<'_>,
     mine: &[u32],
     chunk: &mut DrinkChunk,
-    dt: f64,
+    time: BodyTime,
 ) {
     let DrinkChunk {
         out,
@@ -2683,6 +2701,7 @@ fn drink_read(
     for (k, i) in mine.iter().map(|&i| i as usize).enumerate() {
         let stand = &flora.stands[i];
         let sc = flora.config.species(stand.species);
+        let dt = time.dt(stand.last_step_tick);
         let mut d = Drink::default();
         let root = &roots.boxes[k];
         let (water, band, saturated) = read_root_coords(view, root, sc.saturated_pore, drinkable);
@@ -2764,7 +2783,7 @@ fn drink_reads(
     world: &World,
     threads: usize,
     scratch: &mut DrinkScratch,
-    dt: f64,
+    time: BodyTime,
     act: &Active,
 ) {
     debug_assert!(!scratch.pending, "a planned drink was never settled");
@@ -2792,7 +2811,7 @@ fn drink_reads(
     let n = mine.len();
     let view = world.view();
     for_chunks(n, threads, chunks, DrinkChunk::default, |range, chunk| {
-        drink_read(flora, &stand_areas[range.clone()], sky, &view, &mine[range], chunk, dt)
+        drink_read(flora, &stand_areas[range.clone()], sky, &view, &mine[range], chunk, time)
     });
     *used = chunk_count(n, threads);
     // Seed vine/field keys, then prepare each band's unique keys with a bounded
@@ -3023,7 +3042,7 @@ fn drink(flora: &mut Flora, target: &mut Target<'_>, threads: usize, dt: f64) ->
             vine_seep_from,
             ..
         } = &mut scratch;
-        *vine_seep_from = crate::cover::drink_wants(flora, &view, vine_box, vine_drinkable, vine_wants, dt, threads);
+        *vine_seep_from = crate::cover::drink_wants(flora, &view, vine_box, vine_drinkable, vine_wants, BodyTime::Fixed(dt), threads);
     }
     let (stand_areas, field_areas) = flora.transpiring_ground_m2(target.world().config());
     {
@@ -3034,7 +3053,7 @@ fn drink(flora: &mut Flora, target: &mut Target<'_>, threads: usize, dt: f64) ->
         crate::groundcover::drink_wants(config, field, &mine, &field_areas, &view, field_wants, field_ids, field_slots, dt, threads);
     }
     let sky = std::mem::take(&mut flora.sky);
-    drink_reads(flora, &stand_areas, &sky, target.world(), threads, &mut scratch, dt, &Active::all());
+    drink_reads(flora, &stand_areas, &sky, target.world(), threads, &mut scratch, BodyTime::Fixed(dt), &Active::all());
     flora.sky = sky;
     let out = drink_settle(flora, target, threads, &mut scratch);
     flora.drink.0 = scratch;
@@ -3653,8 +3672,8 @@ pub(crate) fn substrate_in_box(
 /// to a stand, both inside this layer, so the only ledger term it touches is the
 /// per-species diagnostic [`FloraLedger::substrate_uptake`]; the organic matter the fungus
 /// does **not** keep is respired in [`grow`], where every other respiration is.
-fn feed(flora: &mut Flora, world: &World, drink: &[Drink], threads: usize, dt: f64, act: &Active) -> Vec<Substrate> {
-    let plan = feed_plan(flora, world, drink, threads, dt, act);
+fn feed(flora: &mut Flora, world: &World, drink: &[Drink], threads: usize, time: BodyTime, act: &Active) -> Vec<Substrate> {
+    let plan = feed_plan(flora, world, drink, threads, time, act);
     feed_apply(flora, plan)
 }
 
@@ -3674,7 +3693,7 @@ pub(crate) struct FeedPlan {
     lens: (usize, usize),
 }
 
-fn feed_plan(flora: &Flora, world: &World, drink: &[Drink], threads: usize, dt: f64, act: &Active) -> FeedPlan {
+fn feed_plan(flora: &Flora, world: &World, drink: &[Drink], threads: usize, time: BodyTime, act: &Active) -> FeedPlan {
     cubarium_voxel::voxel_seq!(fsp, "feed.index");
     let mut out = vec![Substrate::default(); flora.stands.len()];
     // A spread step (PLANT-SPREAD) feeds its own slice's fungi.
@@ -3739,6 +3758,7 @@ fn feed_plan(flora: &Flora, world: &World, drink: &[Drink], threads: usize, dt: 
                     if sc.trophic != Trophic::Saprotroph {
                         continue;
                     }
+                    let dt = time.dt(stand.last_step_tick);
                     let mu = drink[si].moisture;
                     let raw = (sc.substrate_uptake_per_s * stand.wood * mu * dt).max(0.0);
                     if !(raw > 0.0) {
@@ -4202,7 +4222,6 @@ fn support_runners(flora: &mut Flora, light: &[f64], moisture: &[Drink], climate
         daylight,
         upkeep,
         night,
-        dt,
         ..
     } = climate;
     // A spread step (PLANT-SPREAD) reads its own slice's daughters; a parent over the edge
@@ -4213,6 +4232,7 @@ fn support_runners(flora: &mut Flora, light: &[f64], moisture: &[Drink], climate
             continue;
         };
         let d = stands[i];
+        let dt = span_dt(flora.tick - d.last_step_tick);
         let sc = config.species(d.species);
         let slot = d.species.index();
         // The parent by identity on its face: it may hold either plant place there.
@@ -4430,12 +4450,13 @@ fn grow(
             for k in 0..books.len() {
                 let m = first + k;
                 let si = mine[m] as usize;
+                let dt = span_dt(*tick - stands[si - stand_base].last_step_tick);
                 dying[k] = grow_stand_cause(
                     config,
                     &mut stands[si - stand_base],
                     &mut ground[slots[m] - base],
                     light[si],
-                    climate,
+                    Climate { dt, ..climate },
                     drink[si],
                     substrate[si],
                     &mut books[k],
@@ -7007,7 +7028,7 @@ mod tests {
             };
             2
         ];
-        let out = feed(&mut flora, &world, &moisture, 1, DT, &Active::all());
+        let out = feed(&mut flora, &world, &moisture, 1, BodyTime::Fixed(DT), &Active::all());
 
         assert_eq!(out.len(), 2);
         // A quarter and three quarters, in every currency.
@@ -7409,7 +7430,7 @@ mod tests {
             let (mut flora, mut world) = crowded_on(width, depth, fill, 7, base);
             let mut reference = world.clone();
             let mut scratch = DrinkScratch::default();
-            drink_reads(&flora, &flora.transpiring_ground_m2(world.config()).0, &[], &world, 4, &mut scratch, DT, &Active::all());
+            drink_reads(&flora, &flora.transpiring_ground_m2(world.config()).0, &[], &world, 4, &mut scratch, BodyTime::Fixed(DT), &Active::all());
             let mut memory = cubarium_voxel::memory::Report::default();
             cubarium_voxel::memory::HeapBytes::heap_bytes(&scratch, &mut memory, "drink");
             let bytes: usize = memory.rows.iter().filter(|(p, _)| p.starts_with("drink.cell"))
@@ -7624,8 +7645,8 @@ mod tests {
                 })
                 .collect();
             let (mut one, mut split) = (flora.clone(), flora.clone());
-            let a = feed(&mut one, &world, &moisture, 1, DT, &Active::all());
-            let b = feed(&mut split, &world, &moisture, 4, DT, &Active::all());
+            let a = feed(&mut one, &world, &moisture, 1, BodyTime::Fixed(DT), &Active::all());
+            let b = feed(&mut split, &world, &moisture, 4, BodyTime::Fixed(DT), &Active::all());
             assert!(a.iter().any(|s| s.taken.organic > 0.0), "fungi fed");
             for (x, y) in a.iter().zip(&b) {
                 assert_eq!(
@@ -7661,6 +7682,7 @@ mod tests {
     fn the_split_growth_is_the_serial_growth() {
         for (seed, threads) in [(51u64, 2usize), (52, 4)] {
             let (mut flora, world) = crowded_with_dead_pools(seed);
+            flora.tick += 1;
             // Some sites with no ground yet, so the growth has slots to make.
             let bare: Vec<Site> = flora.stands.iter().map(|s| s.site).step_by(5).collect();
             flora.ground.retain(|g| !bare.contains(&g.site));
@@ -7682,7 +7704,7 @@ mod tests {
                     available: 1.0,
                 })
                 .collect();
-            let substrate = feed(&mut flora, &world, &drink, 1, DT, &Active::all());
+            let substrate = feed(&mut flora, &world, &drink, 1, BodyTime::Fixed(DT), &Active::all());
             let (mut one, mut split) = (flora.clone(), flora.clone());
             let climate = Climate {
                 daylight: 1.0,
@@ -7891,7 +7913,7 @@ mod tests {
 }
 
 /// One tick of every stand's defence relaxing toward zero at its species' half-life.
-fn decay_defences(flora: &mut Flora, dt: f64, act: &Active) {
+fn decay_defences(flora: &mut Flora, act: &Active) {
     let mine = crate::spread::mine(act, &flora.spread_edits, &flora.stands);
     for i in mine {
         let stand = &mut flora.stands[i as usize];
@@ -7900,6 +7922,7 @@ fn decay_defences(flora: &mut Flora, dt: f64, act: &Active) {
         }
         let half = flora.config.species(stand.species).defence_half_life_s;
         if half > 0.0 {
+            let dt = span_dt(flora.tick - stand.last_step_tick);
             stand.defence *= 0.5f64.powf(dt / half);
             if stand.defence < 1e-12 {
                 stand.defence = 0.0;

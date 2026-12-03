@@ -388,6 +388,8 @@ pub struct Site {
 /// One stand: a plant of one species rooted on one support face.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Stand {
+    /// Flora tick of birth or the end of the last visit.
+    pub last_step_tick: u64,
     /// This stand's identity, from [`FloraLedger::births`]: every stand this layer has
     /// ever created has its own, founders included, and it never changes or repeats. A
     /// founder can die and its own species germinate on its site in the same tick, so a
@@ -7058,6 +7060,7 @@ impl Flora {
     fn founder_stand(&self, site: Site, species: Species, wood: f64, place: FaceLayer) -> Stand {
         let sc = self.config.species(species);
         let mut stand = Stand {
+            last_step_tick: self.tick,
             id: self.ledger.births,
             site,
             species,

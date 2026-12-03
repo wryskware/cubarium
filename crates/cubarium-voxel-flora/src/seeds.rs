@@ -33,6 +33,7 @@
 //! that passes the gates, with probability [`SpeciesConfig::clonal_share`]) or **one
 //! seed**, landed by the species' [`Dispersal`] mode ([`landing`]).
 
+use crate::step::BodyTime;
 use crate::spread::Active;
 use cubarium_voxel::{DT, VoxelView, World};
 use rustc_hash::FxHashSet;
@@ -634,12 +635,12 @@ fn seed_bank_at_with(
             .filter(|&gi| !ground[gi].seeds.is_empty())
             .collect();
         germinate(
-            config, tick, world_seed, &view, stands, ground, ledger, sky, &every, daylight,
+            config, tick, flora.tick, world_seed, &view, stands, ground, ledger, sky, &every, daylight,
             attempts.as_deref_mut(), death_log, field, spread_edits, cols.as_deref_mut(), ahead.as_deref_mut(),
         );
     } else {
         germinate(
-            config, tick, world_seed, &view, stands, ground, ledger, sky, &due, daylight,
+            config, tick, flora.tick, world_seed, &view, stands, ground, ledger, sky, &due, daylight,
             attempts.as_deref_mut(), death_log, field, spread_edits, cols.as_deref_mut(), ahead.as_deref_mut(),
         );
     }
@@ -718,6 +719,7 @@ fn seed_bank_at_with(
 fn germinate(
     config: &FloraConfig,
     tick: u64,
+    birth_tick: u64,
     world_seed: u64,
     view: &VoxelView<'_>,
     stands: &mut Vec<Stand>,
@@ -975,6 +977,7 @@ fn germinate(
             }
         }
         let mut b = newborn(config, ledger, site, species, organic, mineral);
+        b.last_step_tick = birth_tick;
         if recruit {
             b.place = FaceLayer::Under;
             ledger.recruits[species.index()] += 1;
@@ -1051,6 +1054,7 @@ fn built(config: &FloraConfig, id: u64, site: Site, species: Species, organic: f
     let sc = config.species(species);
     let (wood, foliage, reserve) = newborn_stocks(sc, organic);
     let mut born = Stand {
+        last_step_tick: 0,
         id,
         site,
         species,
@@ -1359,7 +1363,7 @@ fn plan_propagation(
     daylight: f64,
     threads: usize,
 ) -> Vec<Vec<(usize, PropagationPlan)>> {
-    plan_propagation_with(config, view, ground, stands, donors, sky, tick, dt, daylight, threads, None)
+    plan_propagation_with(config, view, ground, stands, donors, sky, tick, BodyTime::Fixed(dt), daylight, threads, None)
 }
 
 /// [`plan_propagation`] through the step's column index, when there is one.
@@ -1372,7 +1376,7 @@ fn plan_propagation_with(
     donors: &[u32],
     sky: &[(Site, f64)],
     tick: u64,
-    dt: f64,
+    time: BodyTime,
     daylight: f64,
     threads: usize,
     cols: Option<&crate::columns::StandColumns>,
@@ -1395,7 +1399,8 @@ fn plan_propagation_with(
             let mut plans = Vec::new();
             for si in range.map(|m| donors[m] as usize) {
                 let donor = &stands[si];
-                if donor.cured {
+                let dt = time.dt(donor.last_step_tick);
+                if dt == 0.0 || donor.cured {
                     continue;
                 }
                 let sc = config.species(donor.species);
@@ -1749,14 +1754,14 @@ fn pick_runner(
 /// they fall.
 #[cfg(test)]
 pub(crate) fn propagate(flora: &mut Flora, world: &World, dt: f64, threads: usize, act: &Active) {
-    propagate_with(flora, world, dt, threads, act, None);
+    propagate_with(flora, world, BodyTime::Fixed(dt), threads, act, None);
 }
 
 /// [`propagate`] through the step's column index, when there is one.
 pub(crate) fn propagate_with(
     flora: &mut Flora,
     world: &World,
-    dt: f64,
+    time: BodyTime,
     threads: usize,
     act: &Active,
     cols: Option<&crate::columns::StandColumns>,
@@ -1785,7 +1790,7 @@ pub(crate) fn propagate_with(
     let donors = crate::spread::mine(act, spread_edits, stands);
     cubarium_voxel::voxel_seq!(spots, "propagate.plan");
     let plans = plan_propagation_with(
-        config, &view, ground, stands, &donors, sky, tick, dt, daylight, threads, cols,
+        config, &view, ground, stands, &donors, sky, tick, time, daylight, threads, cols,
     );
     let mut plans = plans.iter().flatten().peekable();
     cubarium_voxel::voxel_seq_next!(spots, "propagate.sweep");
@@ -1798,6 +1803,11 @@ pub(crate) fn propagate_with(
     for si in donors.iter().map(|&si| si as usize) {
         let plan = plans.next_if(|(i, _)| *i == si).map(|(_, plan)| plan);
         let donor = stands[si];
+        let dt = time.dt(donor.last_step_tick);
+        stands[si].last_step_tick = tick;
+        if dt == 0.0 {
+            continue;
+        }
         let sc = config.species(donor.species);
         let e_v = sc.energy_density;
         let slot = donor.species.index();
@@ -2014,6 +2024,7 @@ pub(crate) fn propagate_with(
             continue;
         }
         let mut b = newborn(config, ledger, d.site, d.species, d.organic, d.mineral);
+        b.last_step_tick = tick;
         // The parent feeds its daughter until it pays its own upkeep
         // ([`SpeciesConfig::runner_support_s`], `step::support_runners`).
         let dsc = config.species(d.species);

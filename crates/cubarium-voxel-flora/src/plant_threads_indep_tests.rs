@@ -261,7 +261,7 @@ fn spore_sweep(case: &SporeCase, mode: Mode, threads: usize) -> (Flora, (Vec<u8>
         spore_donor(&mut f, x, z);
     }
     f.tick = 1;
-    under(mode, || propagate_with(&mut f, &w, 1.0, threads, &Active::all(), None));
+    under(mode, || propagate_with(&mut f, &w, crate::step::BodyTime::Fixed(1.0), threads, &Active::all(), None));
     let out = (crate::snapshot::encode(&f), format!("{:?} {:?}", f.deliveries, f.ledger));
     (f, out)
 }

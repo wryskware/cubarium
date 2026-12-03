@@ -101,7 +101,8 @@ use cubarium_voxel::World;
 //     The positional saves (45 and before) are refused by name: no conversion.
 // 47: REMAINS — `Ground::carcass` removed (a dead body is its remains record on the animal
 //     layer): the compact ground record changed. Schema 46 worlds are refused: no conversion.
-pub const SCHEMA: u32 = 47;
+// 48: stand and vine steps require their own timestamps. No conversion.
+pub const SCHEMA: u32 = 48;
 
 #[derive(Serialize)]
 struct EnvelopeOut<'a> {
