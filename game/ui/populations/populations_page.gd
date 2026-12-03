@@ -338,7 +338,7 @@ func live(id: String) -> Dictionary:
 			var n: int = int(p.get("stands", 0))
 			if p.has("cover_faces"):
 				var cover := float(p["cover_faces"])
-				var sub := "%s face-equivalents" % str(cover)
+				var sub := "%s face-equivalents" % FieldGuide.format_count(cover)
 				if n > 0:
 					sub = "%s · %s" % [_plural(n, "stand"), sub]
 				return {"count": n + cover, "sub": sub}
@@ -467,7 +467,7 @@ func _show_rows() -> void:
 		var r = _rows.get(id)
 		if r == null:
 			continue
-		r.count = str(live(id)["count"])
+		r.count = FieldGuide.format_count(live(id)["count"])
 		var d = change(id)
 		r.has_change = d != null
 		r.change = float(d) if d != null else 0.0
@@ -501,7 +501,7 @@ func _show_detail() -> void:
 	_detail.get_node("Head/Who/Kicker").text = "%s · %s" % [n.get("kind", ""), kicker] if kicker != "" else str(n.get("kind", ""))
 	_detail.get_node("Head/Who/Name").title = n["name"]
 	var l := live(selected)
-	_detail.get_node("Head/Live/Count").text = str(l["count"])
+	_detail.get_node("Head/Live/Count").text = FieldGuide.format_count(l["count"])
 	_detail.get_node("Head/Live/Stages").text = l["sub"]
 	var vals: PackedFloat32Array = _chart(selected, DETAIL_BARS)["bars"]
 	var top := 0.0

@@ -381,9 +381,7 @@ fn resume(dir: &Path, threads: usize, water_every: u32) -> Sim {
 fn save_law_sliced_groundcover_continues_after_a_mid_cycle_save() {
     use cubarium_voxel_flora::{Flora, FloraConfig, Site};
 
-    let scratch = Scratch(PathBuf::from("/build/scratch/GC-READERS")
-        .join(format!("field-save-law-{}", std::process::id())));
-    std::fs::create_dir_all(&scratch.0).unwrap();
+    let scratch = Scratch::new("field-save-law");
     let mut world = World::empty(cubarium_voxel::Config {
         width: 12, height: 8, depth: 4, voxel_m: 0.25,
         ..Default::default()
