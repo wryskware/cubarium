@@ -101,7 +101,8 @@ use cubarium_voxel::World;
 //     The positional saves (45 and before) are refused by name: no conversion.
 // 47: REMAINS — `Ground::carcass` removed (a dead body is its remains record on the animal
 //     layer): the compact ground record changed. Schema 46 worlds are refused: no conversion.
-pub const SCHEMA: u32 = 47;
+// 48: stand and vine steps require their own timestamps. No conversion.
+pub const SCHEMA: u32 = 48;
 
 #[derive(Serialize)]
 struct EnvelopeOut<'a> {
@@ -235,8 +236,7 @@ fn decode_with(
     // The crowns are derived and not saved.
     flora.refresh_crowns(world);
     // A moved knob goes in the way a live change does (`Flora::replace_config`): the stands
-    // re-binned, the crowns refreshed and the per-slice clock carried to a new slice map
-    // (with the world's size known from the crowns just indexed).
+    // re-binned and the crowns refreshed. The clock applies the request when it advances.
     if let Some(current) = moved_to {
         flora.replace_config(current).map_err(|e| {
             anyhow::anyhow!("the saved flora config at its new defaults is not one a plant can live under: {e}")

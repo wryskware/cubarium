@@ -256,7 +256,7 @@ impl Flora {
     #[doc(hidden)]
     pub fn time_transpiring_ground_slices(&self, grid: &Config) -> Vec<std::time::Duration> {
         let wrap = grid.wrap();
-        let map = SliceMap::new(self.config.spread_slices(), self.config.plant_slice_tile, wrap);
+        let map = SliceMap::new(self.schedule.slices, self.schedule.tile, wrap);
         let index = crate::columns::StandColumns::build(&self.stands, grid.width, grid.depth);
         (0..map.count()).map(|k| {
             let act = Active::slice(map.clone(), k);

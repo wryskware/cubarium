@@ -7012,6 +7012,8 @@ flora.springturf.wood_max_ceiling	0.0
 flora.springturf.wood_max_per_substrate	0.0
 flora.springturf.wood_rate	0.01
 flora.step_every	40
+flora.step_every_2x	40
+flora.step_every_3x	40
 flora.stonecushion.alive_min	0.01
 flora.stonecushion.alpha	2.0
 flora.stonecushion.assimilation	0.004

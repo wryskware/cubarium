@@ -114,6 +114,8 @@ pub fn start_stand(config: &FloraConfig, species: Species, start: Start) -> Stan
         Start::Newborn => crate::seeds::newborn_stocks(sc, crate::seeds::package_of(sc)),
     };
     let mut s = Stand {
+        last_step_tick: 0,
+        last_send_tick: None,
         id: 0,
         site: Site { x: 0, y: 1, z: 0 },
         species,
