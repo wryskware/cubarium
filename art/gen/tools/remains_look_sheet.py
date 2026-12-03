@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""REMAINS-DRAW sheets: lay `remains_look_capture`'s panels out with big labels.
+"""REMAINS-DRAW / REMAINS-MODEL sheets: lay `remains_look_capture`'s panels out with big labels.
 
     remains_look_sheet.py OUT DEST
 
 Reads OUT/panels.txt (file, sheet, row label, column label) and OUT/panels/*.png, writes
-DEST/sheet-<a|b|c>-*.png: a header band naming the sheet, column labels over the columns,
+DEST/model-sheet-<a|b|c>-*.png (a dead body drawn as its lineage's model, lying): a header band naming the sheet, column labels over the columns,
 row labels at the left.
 """
 import sys
@@ -16,9 +16,9 @@ from PIL import Image, ImageDraw, ImageFont
 FONT = "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf"
 BG = (12, 10, 28)
 TITLES = {
-    "a": ("sheet-a-fade-only.png", "A  fade only (defaults: saturation left 0.2, grey #8C8882, pull 0.55, linear)"),
-    "b": ("sheet-b-fade-and-shrink.png", "B  fade + shrink to 0.7 at decay 1 (shrink is off by default)"),
-    "c": ("sheet-c-dusk-and-meadow.png", "C  fade only: at dusk, and in a turf meadow with live animals"),
+    "a": ("model-sheet-a-fade-only.png", "A  dead body as its own model, lying; fade only (saturation left 0.2, grey #8C8882, pull 0.55, linear)"),
+    "b": ("model-sheet-b-fade-and-shrink.png", "B  the same, fade + shrink to 0.7 at decay 1 (shrink is off by default)"),
+    "c": ("model-sheet-c-dusk-and-meadow.png", "C  fade only: at dusk, and in a turf meadow with live animals"),
 }
 
 

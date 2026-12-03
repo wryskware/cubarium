@@ -61,12 +61,16 @@ fn grazer(w: &World, x: i64, z: u32) -> Fauna {
     f
 }
 
+/// Animals stamped (REMAINS-MODEL): only then are dead bodies marks, which the scripts' carcass
+/// steps exercise (drawn as figures they are no mark at all).
 fn voxel_cfg(c: &Config) -> VoxelConfig {
-    VoxelConfig {
+    let mut cfg = VoxelConfig {
         sim: cubarium_session::SimParams { world: c.clone(), ..Default::default() },
         lighting: Lighting::Lit,
         ..VoxelConfig::default()
-    }
+    };
+    cfg.figures.animals = crate::voxel::figure::AnimalDraw::Stamped;
+    cfg
 }
 
 fn models(c: &Config) -> Arc<ModelLibrary> {

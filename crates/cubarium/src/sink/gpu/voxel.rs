@@ -3481,7 +3481,11 @@ impl Packer {
                 }
             }
         }
-        self.animals.stamp_carcasses(view, &fauna);
+        // REMAINS-MODEL: dead bodies are figures where animals are (below, or the pose
+        // worker's), and stamped only where animals are stamped.
+        if !self.figures {
+            self.animals.stamp_remains(view, &fauna, self.models.as_deref());
+        }
         lap!("animals");
         if let Some(t) = &mut self.plants {
             // The full pack gathers every plant cell every pack.
@@ -3494,6 +3498,8 @@ impl Packer {
         if self.figures && !self.published_poses {
             fine_animals(fauna, self.models.as_deref(), &mut self.fine_animals);
             figure::specs(&self.animals, view, fauna, self.models.as_deref(), &self.figure_cells, &mut self.figure_models, &mut self.figure_specs);
+            let look = self.animals.remains_look();
+            figure::remains_specs(&fauna, self.models.as_deref(), view.config.voxel_m, &look, self.animals.emission_on(), &mut self.figure_models, &mut self.figure_specs);
             self.figure_emitters.clear();
             if self.light.as_ref().is_some_and(|l| l.emission.on) {
                 let c = view.config;

@@ -1,23 +1,23 @@
 //! REMAINS-DRAW captures (2026-12-03): dead bodies fading with decay (`[render.remains]`,
 //! `crates/cubarium/src/voxel/remains_look.rs`), drawn headless (never a window) by the free
-//! camera, for the owner to judge the fade and the shrink.
+//! camera, for the owner to judge the fade and the shrink. REMAINS-MODEL: a dead body is its
+//! lineage's own model lying on its side (`crates/cubarium/src/voxel/remains_model.rs`).
 //!
 //! `remains_look_capture OUT CONFIG sheets|film|all [W H]` (a panel is W x H, 480 x 320 by
 //! default; the film's sides 640 x 400).
 //!
 //! - `sheets`: `OUT/panels/<sheet>-<row>-<col>.png` and `OUT/panels.txt` (one line a panel:
 //!   file, sheet, row label, column label). Sheet `a` (fade only, the defaults) and `b`
-//!   (fade and shrink to 0.7): rows the frondgrazer, the Veilhound, the lanternjaw and the
-//!   bellwing, each a grown body lying on flat soil by day; columns decay 0, 0.25, 0.5, 0.75
-//!   and 1 (what the body still holds untouched, so drawn as a body at every decay), then
-//!   `glyph`: the same body eaten or rotted below the collapse fraction, drawn as remains.
-//!   Sheet `c`: a frondgrazer body at the five decays at dusk; by day in a clearing of a turf
-//!   meadow with a live frondgrazer and a live Veilhound by; and the same in unbroken turf.
-//!   `art/gen/tools/remains_look_sheet.py OUT` lays the panels out into the sheets.
-//! - `film`: `OUT/remains-fade.mp4`, real time at 60 fps (x264 yuv444p crf 12): a frondgrazer
+//!   (fade and shrink to 0.7): rows the frondgrazer, the Veilhound, the lanternjaw, the
+//!   bellwing, the loftstrider and the littershredder, by day; columns the living animal
+//!   standing where the body lies (for comparison), then its grown dead body at decay 0,
+//!   0.25, 0.5, 0.75 and 1 (what the body holds untouched: being eaten changes nothing in the
+//!   drawing). Sheet `c`: a frondgrazer body at the five decays at dusk; by day in a clearing
+//!   of a turf meadow with a live frondgrazer and a live Veilhound by; and the same in
+//!   unbroken turf. `art/gen/tools/remains_look_sheet.py OUT DEST` lays the panels out.
+//! - `film`: `OUT/model-fade.mp4`, real time at 60 fps (x264 yuv444p crf 12): a frondgrazer
 //!   body from decay 0 to 1 over 8 s (held 1 s at each end), fade only on the left, fade and
-//!   shrink in the middle, and on the right an uneaten body rotting as the game draws it (its
-//!   tissue going with its decay, so the collapsed glyph takes over part way).
+//!   shrink on the right.
 //!
 //! Every frame renders the staged world three times (the free camera's history settles) and
 //! keeps the last. `OUT/DONE` at the end.
@@ -37,7 +37,7 @@ use cubarium::voxel::remains_look::RemainsLook;
 use cubarium::voxel::{Lighting, VoxelConfig};
 use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, CoreLook, CoreView};
 use cubarium_voxel::{CellEdit, Config, Material, World};
-use cubarium_voxel_fauna::{Command as FaunaCommand, Fauna, FaunaView, Founder, Remains, StartingStores};
+use cubarium_voxel_fauna::{Animal, Command as FaunaCommand, Fauna, FaunaView, Founder, MobilityMode, Remains, StartingStores};
 use cubarium_voxel_flora::{Flora, PlantStage, Site, Species};
 
 
@@ -49,8 +49,14 @@ const DAY: &str = "fixed:0.42,0.15";
 const DUSK: &str = "fixed:0.77,0.15";
 const DECAYS: [f64; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
 /// The sheets' rows: a lineage and its name on the sheet.
-const ROWS: [(Founder, &str); 4] =
-    [(Founder::Browser, "frondgrazer"), (Founder::Chorister, "Veilhound"), (Founder::Lanternjaw, "lanternjaw"), (Founder::Bellwing, "bellwing")];
+const ROWS: [(Founder, &str); 6] = [
+    (Founder::Browser, "frondgrazer"),
+    (Founder::Chorister, "Veilhound"),
+    (Founder::Lanternjaw, "lanternjaw"),
+    (Founder::Bellwing, "bellwing"),
+    (Founder::Loftstrider, "loftstrider"),
+    (Founder::Blind, "littershredder"),
+];
 /// Columns apart a body's place is from the next one's.
 const SPACING: u32 = 64;
 const FPS: u32 = 60;
@@ -148,22 +154,25 @@ fn at_decay(r: &Remains, decay: f64, spent: f64) -> Remains {
     Remains { rot: -(1.0 - decay * (1.0 - spent)).ln(), ..r.clone() }
 }
 
-/// `r` as an uneaten body is at decay `decay`: its tissue gone with its rot (so drawn as
-/// remains once below the collapse fraction).
-fn rotted(r: &Remains, decay: f64, spent: f64) -> Remains {
-    let mut s = at_decay(r, decay, spent);
-    let kept = (-s.rot).exp();
-    s.held.organic = r.at_death.organic * kept;
-    s.held.mineral = r.at_death.mineral * kept;
-    s.held.energy = r.at_death.energy * kept;
-    s
-}
-
-/// The same body eaten below the collapse fraction (to a quarter), at decay 0.75.
-fn collapsed(r: &Remains, spent: f64) -> Remains {
-    let mut s = at_decay(r, 0.75, spent);
-    s.held.organic = 0.25 * r.at_death.organic;
-    s
+/// A living animal of each body's lineage standing where the body lies, at its size and
+/// heading, on the ground, healthy (introduced into `fauna`, then set so).
+fn alive(world: &World, fauna: &mut Fauna, bodies: &[Remains], voxel_m: f64) -> Result<Vec<Animal>> {
+    let mut out = Vec::new();
+    for r in bodies {
+        let founder = r.lineage.context("a lineage")?;
+        let ok = fauna.apply(world, FaunaCommand::IntroduceFounder { x: i64::from(r.site.x), z: r.site.z, founder, stores: StartingStores::FULL, heading_rad: r.pose.heading_rad });
+        ensure!(ok, "a live {founder:?} was refused");
+        let mut a = *fauna.view().animals.last().context("introduced")?;
+        a.body = r.body;
+        a.reserve = a.reserve.max(1.0);
+        a.wound = 0.0;
+        a.mobility.mode = MobilityMode::Ground;
+        a.mobility.climb = None;
+        a.pose = cubarium_voxel_fauna::Pose { y_m: f64::from(r.site.y + 1) * voxel_m, ..r.pose };
+        a.site = r.site;
+        out.push(a);
+    }
+    Ok(out)
 }
 
 fn new_sink(cfg: &VoxelConfig, world: &World, look: RemainsLook, weather: &str) -> Result<VoxelGpuSink> {
@@ -181,7 +190,10 @@ fn new_sink(cfg: &VoxelConfig, world: &World, look: RemainsLook, weather: &str) 
 }
 
 fn stage(sink: &mut VoxelGpuSink, world: &World, flora: &Flora, fauna: &Fauna, remains: &[Remains]) -> Result<()> {
-    let av = FaunaView { remains, ..fauna.view() };
+    stage_with(sink, world, flora, FaunaView { remains, ..fauna.view() })
+}
+
+fn stage_with(sink: &mut VoxelGpuSink, world: &World, flora: &Flora, av: FaunaView<'_>) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         if sink.stage_view(&world.view(), flora.view(), av) && !sink.light_pending() {
@@ -226,14 +238,14 @@ fn sheets(cfg: &VoxelConfig, out: &Path, size: (u32, u32)) -> Result<()> {
     let vm = world.config().voxel_m;
     let spent = fauna.config().remains.spent_fraction;
     let bodies: Vec<Remains> = ROWS.iter().enumerate().map(|(i, &(f, _))| lay(&mut fauna, f, place(i as u32), vm)).collect::<Result<_>>()?;
+    let living = alive(&world, &mut fauna, &bodies, vm)?;
     let shrink = RemainsLook { shrink: true, ..RemainsLook::default() };
     for (sheet, look) in [("a", RemainsLook::default()), ("b", shrink)] {
         let mut sink = new_sink(cfg, &world, look, DAY)?;
-        let mut columns: Vec<(String, Vec<Remains>)> =
-            DECAYS.iter().map(|&d| (format!("decay {d:.2}"), bodies.iter().map(|r| at_decay(r, d, spent)).collect())).collect();
-        columns.push(("glyph (collapsed)".into(), bodies.iter().map(|r| collapsed(r, spent)).collect()));
-        for (col, (label, remains)) in columns.iter().enumerate() {
-            stage(&mut sink, &world, &flora, &fauna, remains)?;
+        let mut columns: Vec<(String, Vec<Remains>, &[Animal])> = vec![("alive".into(), Vec::new(), &living[..])];
+        columns.extend(DECAYS.iter().map(|&d| (format!("decay {d:.2}"), bodies.iter().map(|r| at_decay(r, d, spent)).collect(), &[][..])));
+        for (col, (label, remains, animals)) in columns.iter().enumerate() {
+            stage_with(&mut sink, &world, &flora, FaunaView { remains, animals, ..fauna.view() })?;
             for (row, &(lineage, name)) in ROWS.iter().enumerate() {
                 let view = camera(place(row as u32), across_for(&fauna, lineage, vm), size);
                 let rgba = shot(&mut sink, &view, size, row == 0)?;
@@ -251,7 +263,7 @@ fn sheets(cfg: &VoxelConfig, out: &Path, size: (u32, u32)) -> Result<()> {
         let across = across_for(&fauna, lineage, vm);
         for (col, &d) in DECAYS.iter().enumerate() {
             let remains: Vec<Remains> = bodies.iter().map(|r| at_decay(r, d, spent)).collect();
-            stage(&mut sink, &world, &flora, &fauna, &remains)?;
+            stage_with(&mut sink, &world, &flora, FaunaView { remains: &remains, animals: &[], ..fauna.view() })?;
             let rgba = shot(&mut sink, &camera(place(0), across, size), size, true)?;
             let file = format!("c-0-{col}.png");
             cubarium_gpu::target::write_png(&out.join("panels").join(&file), size.0, size.1, &rgba)?;
@@ -286,23 +298,16 @@ fn sheets(cfg: &VoxelConfig, out: &Path, size: (u32, u32)) -> Result<()> {
 fn film(cfg: &VoxelConfig, out: &Path) -> Result<()> {
     let size = (640u32, 400u32);
     let lineage = Founder::Browser;
-    // Place 0: the body as the sheets draw it (held untouched); place 1: an uneaten body
-    // rotting as the game draws it.
-    let (world, flora, mut fauna) = scene(cfg, 2, false, 0)?;
+    let (world, flora, mut fauna) = scene(cfg, 1, false, 0)?;
     let vm = world.config().voxel_m;
     let spent = fauna.config().remains.spent_fraction;
     let whole = lay(&mut fauna, lineage, place(0), vm)?;
-    let uneaten = lay(&mut fauna, lineage, place(1), vm)?;
     let across = across_for(&fauna, lineage, vm);
     let mut fade = new_sink(cfg, &world, RemainsLook::default(), DAY)?;
     let mut shrink = new_sink(cfg, &world, RemainsLook { shrink: true, ..RemainsLook::default() }, DAY)?;
     let dir = out.join("film");
     std::fs::create_dir_all(&dir)?;
-    let sides = [
-        (dir.join("fade.mkv"), "fade only (defaults)"),
-        (dir.join("shrink.mkv"), "fade + shrink to 0.7"),
-        (dir.join("game.mkv"), "uneaten, as the game draws it"),
-    ];
+    let sides = [(dir.join("fade.mkv"), "fade only (defaults)"), (dir.join("shrink.mkv"), "fade + shrink to 0.7")];
     let mut pipes: Vec<_> = sides.iter().map(|(p, _)| pipe(p, size)).collect::<Result<_>>()?;
     let (hold, run) = (1.0, 8.0);
     let frames = ((2.0 * hold + run) * f64::from(FPS)) as usize;
@@ -314,7 +319,7 @@ fn film(cfg: &VoxelConfig, out: &Path) -> Result<()> {
         let step = (d * cubarium::voxel::remains_look::FADE_LEVELS).round() as i64;
         let upload = last != Some(step);
         if upload {
-            let remains = vec![at_decay(&whole, d, spent), rotted(&uneaten, d, spent)];
+            let remains = vec![at_decay(&whole, d, spent)];
             stage(&mut fade, &world, &flora, &fauna, &remains)?;
             stage(&mut shrink, &world, &flora, &fauna, &remains)?;
             last = Some(step);
@@ -322,7 +327,6 @@ fn film(cfg: &VoxelConfig, out: &Path) -> Result<()> {
         let frames = [
             shot(&mut fade, &camera(place(0), across, size), size, upload)?,
             shot(&mut shrink, &camera(place(0), across, size), size, upload)?,
-            shot(&mut fade, &camera(place(1), across, size), size, upload)?,
         ];
         for (p, rgba) in pipes.iter_mut().zip(&frames) {
             let rgb: Vec<u8> = rgba.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
@@ -350,7 +354,7 @@ fn film(cfg: &VoxelConfig, out: &Path) -> Result<()> {
     graph.push_str(&format!("hstack=inputs={}[v]", sides.len()));
     let ok = cmd
         .args(["-filter_complex", &graph, "-map", "[v]", "-c:v", "libx264", "-crf", "12", "-pix_fmt", "yuv444p", "-r", &FPS.to_string()])
-        .arg(out.join("remains-fade.mp4"))
+        .arg(out.join("model-fade.mp4"))
         .status()?
         .success();
     ensure!(ok, "ffmpeg compose failed");

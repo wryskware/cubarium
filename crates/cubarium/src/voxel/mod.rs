@@ -65,6 +65,7 @@ pub mod plan;
 pub mod present;
 pub mod project;
 pub mod remains_look;
+pub mod remains_model;
 pub mod rig;
 pub mod save;
 pub mod sleep;

@@ -4,7 +4,7 @@
 use super::{PackLane, meter_on};
 use crate::voxel::{Lighting, VoxelConfig, animal::Animals, figure::{self, FigureModels, RigDraw, Spec}, model::ModelLibrary};
 use cubarium_voxel::{Config, Ledger, Material, TICK_HZ, VoxelView};
-use cubarium_voxel_fauna::{Animal, FaunaConfig, FaunaView};
+use cubarium_voxel_fauna::{Animal, FaunaConfig, FaunaView, Remains};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::hash::Hash;
 use std::sync::{Arc, Mutex};
@@ -67,6 +67,8 @@ struct Input {
     at: Instant,
     tick: u64,
     animals: Vec<Animal>,
+    /// REMAINS-MODEL: the dead bodies, drawn as figures too ([`figure::remains_specs`]).
+    remains: Vec<Remains>,
     config: FaunaConfig,
     still: bool,
     changes: Changes<u64>,
@@ -78,7 +80,10 @@ impl Input {
         let ids = fauna.animals.iter().map(|a| a.id).collect();
         let changes = Changes::between(previous, &ids, tick, still);
         *previous = ids;
-        Self { sequence, tick, at, animals: fauna.animals.to_vec(), config: fauna.config.clone(), still, changes }
+        Self {
+            sequence, tick, at, animals: fauna.animals.to_vec(), remains: fauna.remains.to_vec(),
+            config: fauna.config.clone(), still, changes,
+        }
     }
 }
 
@@ -122,6 +127,7 @@ impl Producer {
         history.set_idle_actions(cfg.figures.idle.clone());
         history.set_meal_flash(cfg.meal_flash);
         history.set_condition_fade_s(cfg.light.colour_fade_s);
+        history.set_remains_look(cfg.render.remains);
         let mut models = FigureModels::default();
         models.set_rig_drawn(cfg.figures.rig != RigDraw::Off);
         Self {
@@ -140,7 +146,7 @@ impl Producer {
     fn build_input(&mut self, generation: u64, roster: Input) -> Sample {
         let fauna = FaunaView {
             tick: roster.tick, config: &roster.config, animals: &roster.animals,
-            clutches: &[], larvae: &cubarium_voxel_fauna::larva::NO_LARVAE, remains: &[],
+            clutches: &[], larvae: &cubarium_voxel_fauna::larva::NO_LARVAE, remains: &roster.remains,
             ledger: &Default::default(), colony_events: &[],
         };
         let mut sample = self.build(generation, roster.sequence, roster.tick, roster.at, fauna);
@@ -156,6 +162,9 @@ impl Producer {
         self.history.rebuild_without_living(&view, fauna);
         let mut specs = Vec::new();
         figure::specs(&self.history, &view, fauna, self.lib.as_deref(), &Default::default(), &mut self.models, &mut specs);
+        let look = self.history.remains_look();
+        let emission = self.history.emission_on();
+        figure::remains_specs(&fauna, self.lib.as_deref(), view.config.voxel_m, &look, emission, &mut self.models, &mut specs);
         let revision = self.models.voxels().len();
         if revision != self.published_models.voxels().len() {
             self.published_models = Arc::new(self.models.clone());

@@ -989,6 +989,9 @@ pub struct Encoder {
     emission: bool,
     /// REMAINS-DRAW: the carcasses' fade with decay (`[render.remains]`).
     remains_look: crate::voxel::remains_look::RemainsLook,
+    /// REMAINS-MODEL: dead bodies are stamped into the marks only where animals are stamped
+    /// (`[figures] animals = "stamped"`); else they are figures (`figure::remains_specs`).
+    stamp_remains: bool,
     tiles: bool,
     plants: PlantConfig,
     fade_s: f64,
@@ -1086,6 +1089,7 @@ impl Encoder {
             lit,
             emission,
             remains_look: cfg.render.remains,
+            stamp_remains: cfg.figures.animals == crate::voxel::figure::AnimalDraw::Stamped,
             tiles: false,
             plants: cfg.plants.clone(),
             // RF-LIFE's `LifeTiming::window` of the same config: a change has landed on the GPU
@@ -1492,8 +1496,10 @@ impl Encoder {
         self.stands.rebuild_marks(view, flora, sites);
         self.animals.rebuild(view, None);
         // REMAINS: the dead bodies, off the animal layer's list (in site order where two
-        // overlap). Re-drape the current bodies even for terrain or physiology changes.
-        self.animals.stamp_carcasses(view, &fauna);
+        // overlap), where animals are stamped (REMAINS-MODEL: else they are figures).
+        if self.stamp_remains {
+            self.animals.stamp_remains(view, &fauna, Some(&self.lib));
+        }
         lap(0);
         let index = |x: u32, y: u32, z: u32| VoxelStaging::index(w, h, x, y, z) as u32;
         // The cells to compose again: everything on a fresh shadow, else what moved.
