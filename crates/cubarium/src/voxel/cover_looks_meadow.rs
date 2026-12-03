@@ -66,6 +66,7 @@ impl Meadow {
 
     /// sRGB in the low bytes and the terrain mix in the high byte. Zero leaves the support alone.
     pub fn ground(&self, f: &FaceIn) -> u32 {
+        if f.cover <= 0.0 || f.size <= 0.0 { return 0; }
         let (field, rgb) = self.paint(f);
         let stock = Self::stock(f);
         let amount = f.cover.clamp(0.0, 1.0) * stock * (0.55 + 0.43 * field);
@@ -95,17 +96,26 @@ impl CoverLook for Meadow {
             blend(paint, if f.cured { f.colours.straw } else { f.colours.crown }, 0.35),
             blend(paint, tip, 0.26 + 0.16 * field),
         ];
+        let habit = self.octave([f.site.x as f32 + 0.5, f.site.z as f32 + 0.5], 5.5, 1);
+        // Neighbouring roots in one crown retreat together. Some grazed faces open
+        // completely while a few retain a clutch of short leaves.
+        let clump_rank = unit(mix(seed ^ 0x652c));
         for i in 0..4 {
             let blade = mix(seed ^ i as u64);
-            if (i as f32 + unit(blade)) / 4.0 >= density { continue; }
+            let blade_rank = (i as f32 + unit(blade)) / 4.0;
+            if 0.68 * clump_rank + 0.32 * blade_rank >= density { continue; }
             let (dx, dz) = dirs[(turn + i) % 4];
-            let height = (stock * (4.5 + 4.0 * field + 2.0 * unit(mix(blade)))).ceil() as i32;
+            let height = (stock * f.cover.sqrt() * (4.5 + 4.0 * habit + 2.0 * unit(mix(blade)))).ceil() as i32;
             for y in 0..height {
                 let reach = 1 + y / 3;
                 let x = root[0] + dx * reach;
                 let z = root[1] + dz * reach;
                 let rgb = colours[(4 * y / height) as usize];
                 out.push(Cell { at: [x,y,z], rgb });
+                // Join the inside of each outward step to the previous tier by a face.
+                if y > 0 && y % 3 == 0 {
+                    out.push(Cell { at: [x-dx,y,z-dz], rgb });
+                }
                 if y >= 2 && y + 1 < height {
                     out.push(Cell { at: [x-dz,y,z+dx], rgb });
                 }
@@ -136,6 +146,35 @@ mod tests {
                 assert_eq!(s, m.field(x, z));
             }
         }
+    }
+
+    #[test]
+    fn four_full_sickles_are_face_connected_to_their_roots_in_every_colour_setting() {
+        use std::collections::HashSet;
+        let f = FaceIn { site: Site { x: 13, y: 9, z: 2 }, species: Species::Springturf,
+            cover: 1.0, fill: 1.0, size: 1.0, cured: false, stripped: false,
+            moisture: 1.0, defence: 0.0, parcel: 0.0, colours: Colours { wood: 1, crown: 2, heart: 3, straw: 4 } };
+        let positions = |m: Meadow| {
+            let mut cells = Vec::new();
+            m.cells(&f, &Neighbours::alone(), Level::Near, &Env::default(), &mut cells);
+            cells.into_iter().map(|c| c.at).collect::<HashSet<_>>()
+        };
+        let mut remaining = positions(PAINTED);
+        assert_eq!(remaining, positions(Meadow { weights: [0.0; 3], ..PAINTED }));
+        let mut todo: Vec<_> = remaining.iter().copied().filter(|p| p[1] == 0).collect();
+        assert_eq!(todo.len(), 4);
+        while let Some(p) = todo.pop() {
+            if remaining.remove(&p) {
+                for axis in 0..3 {
+                    for delta in [-1, 1] {
+                        let mut next = p;
+                        next[axis] += delta;
+                        if remaining.contains(&next) { todo.push(next); }
+                    }
+                }
+            }
+        }
+        assert!(remaining.is_empty());
     }
 
     #[test]

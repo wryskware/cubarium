@@ -11,7 +11,7 @@ pub struct GroundPaint { pub site: [u32; 3], pub rgba: u32 }
 
 /// Relief grows continuously from a terrain-only meadow to full-size blades.
 pub fn relief(px_per_voxel: f32) -> f32 {
-    let t = ((px_per_voxel - 4.0) / 11.0).clamp(0.0, 1.0);
+    let t = ((px_per_voxel - 8.0) / 8.0).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
 
@@ -58,6 +58,18 @@ pub(super) const WORDS_AT: u64 = fine_sun::HEIGHTS_AT + fine_sun::MAP as u64 * f
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_mid_camera_sees_only_paint_and_relief_opens_smoothly_toward_close() {
+        assert_eq!(relief(7.0), 0.0);
+        assert_eq!(relief(22.0), 1.0);
+        let mut prev = 0.0;
+        for tenth in 71..220 {
+            let next = relief(tenth as f32 / 10.0);
+            assert!(next >= prev && next - prev < 0.1);
+            prev = next;
+        }
+    }
 
     #[test]
     fn paint_at_two_heights_shares_a_column_and_skips_bare_supports() {

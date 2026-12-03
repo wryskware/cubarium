@@ -89,13 +89,28 @@ struct Args {
     /// Cameras of `--cameras` to draw (default all).
     #[arg(long, value_delimiter = ',')]
     camera: Vec<String>,
-    /// The breeze's scale for the candidates (0: still air); each face sees the app's
+    /// Wind amplitude (AG-7 defaults to 1; other candidates to 0). The older looks see the app's
     /// breeze (`[plants.wind]`) at its column, at a moment the first camera's focus is in
     /// the middle of a gust.
-    #[arg(long, default_value_t = 0.0)]
-    wind: f32,
+    #[arg(long)]
+    wind: Option<f32>,
+    /// AG-7 field wavelengths in world voxels, broad to fine.
+    #[arg(long, value_delimiter = ',', num_args = 1..=3)]
+    meadow_scales: Vec<f32>,
+    /// Relative octave weights; zero switches off that band.
+    #[arg(long, value_delimiter = ',', num_args = 1..=3)]
+    meadow_weights: Vec<f32>,
+    /// Place the two reference animals and a mature glowcap around the first camera focus.
+    #[arg(long)]
+    contrast: bool,
+    /// Write the candidate mesh counts for the still cameras without opening a device.
+    #[arg(long)]
+    counts_only: bool,
+    /// Collect seven settled GPU frame timestamps (5090 only).
+    #[arg(long)]
+    measure_4k: bool,
     /// A film instead of stills: `orbit` (the first camera, 12 degrees a second) or `zoom`
-    /// (through the cameras in the order given), or `orbit-zoom` (orbit then pull back). Frames to the scratch films folder.
+    /// (through the cameras in the order given), or `orbit-zoom` (orbit then pull back), or `wind` (fixed camera). Frames to the scratch films folder.
     #[arg(long)]
     film: Option<String>,
     #[arg(long, default_value_t = 960)]
@@ -328,9 +343,18 @@ impl Faces {
             .filter(|s| species.contains(&s.species))
             .map(|s| face_of(flora.config, s))
             .collect();
+        for cell in flora.field.cells() {
+            for stock in cell.stocks.iter().filter(|s| species.contains(&s.species) && s.cover > 0.0) {
+                let mut stand = cubarium_voxel_flora::groundcover::drawn_stand(flora.config, cell, stock);
+                match row { Row::Straw => cure(flora.config, &mut stand), Row::Grazed => graze(flora.config, &mut stand), _ => {} }
+                let mut face = face_of(flora.config, &stand);
+                face.cover = stock.cover as f32;
+                faces.push(face);
+            }
+        }
         if row == Row::Edge {
             for f in &mut faces {
-                f.cover = edge_cover(f.site.x);
+                f.cover *= edge_cover(f.site.x);
             }
             faces.retain(|f| f.cover > 0.0);
         }
@@ -428,13 +452,13 @@ struct Brick {
 }
 
 /// The palette index of each cell's colour, the palette grown as new colours come.
-fn grid_of(cells: &[([i32; 3], u32)], palette: &mut Vec<u32>, index: &mut FxHashMap<u32, u16>) -> Grid {
-    Grid::from_cells(cells.iter().map(|&(p, rgb)| {
+fn grid_of(cells: &[([i32; 3], u32, u8)], palette: &mut Vec<u32>, index: &mut FxHashMap<u32, u16>) -> Grid {
+    Grid::from_cells(cells.iter().map(|&(p, rgb, height)| {
         let i = *index.entry(rgb).or_insert_with(|| {
             palette.push(rgb);
             (palette.len() - 1) as u16
         });
-        (p, i, 0)
+        (p, i, height)
     }))
 }
 
@@ -462,7 +486,8 @@ fn brick(look: &dyn CoverLook, faces: &[(FaceIn, Neighbours)], env: &Env<'_>, wi
     let view = world.view();
     let c = world.config();
     let mut out = Vec::new();
-    let mut levels: Vec<(i32, Vec<([i32; 3], u32)>)> = Vec::new();
+    let painted = look.meadow().is_some();
+    let mut levels: Vec<(i32, Vec<([i32; 3], u32, u8)>)> = Vec::new();
     let wants = if key.near && look.has_near() { vec![Level::Near, Level::Mid] } else { vec![Level::Mid] };
     for level in wants {
         let s = level.scale();
@@ -488,7 +513,7 @@ fn brick(look: &dyn CoverLook, faces: &[(FaceIn, Neighbours)], env: &Env<'_>, wi
                 if view.is_solid(i64::from(wx), wy as u32, wz as u32) {
                     continue;
                 }
-                cells.push(([p[0] - key.x as i32 * s, p[1], p[2] - key.z as i32 * s], cell.rgb));
+                cells.push(([p[0] - key.x as i32 * s, p[1], p[2] - key.z as i32 * s], cell.rgb, if painted { cell.at[1] as u8 } else { 0 }));
             }
         }
         if !cells.is_empty() {
@@ -510,7 +535,7 @@ fn brick(look: &dyn CoverLook, faces: &[(FaceIn, Neighbours)], env: &Env<'_>, wi
             name: look.name().into(),
             finest: 1.0 / s as f32,
             anchor: [0.0; 3],
-            levels: if s == 1 { 1 } else { 3 },
+            levels: if s == 1 || painted { 1 } else { 3 },
             fill: Fill::Ball,
             rigged: false,
         };
@@ -535,7 +560,7 @@ fn brick(look: &dyn CoverLook, faces: &[(FaceIn, Neighbours)], env: &Env<'_>, wi
 /// (grown by a margin) is kept, near when some view's voxel there is large enough for a
 /// level finer than a world voxel (by a quarter level's margin); mid-only bricks are merged
 /// into 64x64 blocks.
-fn groups(faces: &Faces, views: &[CoreView], fov: f32, height: u32, fine_target_px: Option<f32>, near_brick: u32) -> BTreeMap<Key, Vec<(FaceIn, Neighbours)>> {
+fn groups(faces: &Faces, views: &[CoreView], fov: f32, height: u32, fine_target_px: Option<f32>, near_brick: u32, meadow: bool) -> BTreeMap<Key, Vec<(FaceIn, Neighbours)>> {
     let mut by8: BTreeMap<(u32, u32), Vec<&FaceIn>> = BTreeMap::new();
     for f in &faces.faces {
         by8.entry((f.site.x / 8 * 8, f.site.z / 8 * 8)).or_default().push(f);
@@ -553,7 +578,8 @@ fn groups(faces: &Faces, views: &[CoreView], fov: f32, height: u32, fine_target_
                     let (px, inside) = project(v, fov, height, [x as f32 + 4.0 + lx * w, y, z as f32 + 4.0 + lz * d], 0.25);
                     if inside {
                         any = true;
-                        near |= fine_target_px.is_some_and(|target| ideal_level(px, 0.125, target) < 2.75);
+                        near |= fine_target_px.is_some_and(|target| ideal_level(px, 0.125, target) < 2.75
+                            || meadow && cubarium_gpu::wgpu_backend::render_core::meadow::relief(px) > 0.0);
                     }
                 }
             }
@@ -615,6 +641,7 @@ fn film_camera(film: &str, poses: &[Pose], t: f32, length: f32) -> CoreCamera {
             let zoom = p.zoom * (poses.last().unwrap().zoom / p.zoom).powf(u * u * (3.0 - 2.0 * u));
             CoreCamera::perspective(p.focus, yaw, p.pitch, p.fov, zoom)
         }
+        "wind" => poses[0].camera(),
         "orbit" => {
             let p = poses[0];
             CoreCamera::perspective(p.focus, p.yaw + 12.0 * t, p.pitch, p.fov, p.zoom)
@@ -690,7 +717,7 @@ fn draw_look(look: &dyn CoverLook, li: usize, groups: &BTreeMap<Key, Vec<(FaceIn
         faces += b.faces;
         near_cells += b.near_cells;
         mid_cells += b.mid_cells;
-        let first = if b.model.levels.len() == 1 { 3 } else { 0 };
+        let first = if b.near_cells == 0 { 3 } else { 0 };
         for (i, q) in b.quads.iter().enumerate() {
             quads[first + i] += q;
         }
@@ -699,11 +726,13 @@ fn draw_look(look: &dyn CoverLook, li: usize, groups: &BTreeMap<Key, Vec<(FaceIn
             .map(|lx| project(view, fov, height, [b.pos[0] + 4.0 + lx * world.config().width as f32, b.model.centre[1], b.pos[2] + 4.0], 0.0))
             .filter(|p| p.1).map(|p| p.0).fold(0.0f32, f32::max);
         let lvl = ideal_level(px, b.model.finest, target_px).round().clamp(0.0, (b.model.levels.len() - 1) as f32) as usize;
-        drawn += b.quads[lvl];
+        if look.meadow().is_none() || cubarium_gpu::wgpu_backend::render_core::meadow::relief(px) > 0.0 {
+            drawn += b.quads[lvl];
+        }
         instances.push(FineInstance {
             key: (1 << 61) | ((li as u64) << 40) | k.id(),
             model: models.len(),
-            place: FinePlace::Free { pos: b.pos, heading: std::f32::consts::FRAC_PI_2 },
+            place: if look.meadow().is_some() { FinePlace::Meadow { pos: b.pos } } else { FinePlace::Free { pos: b.pos, heading: std::f32::consts::FRAC_PI_2 } },
         });
         models.push(b.model);
     }
@@ -717,19 +746,59 @@ fn draw_look(look: &dyn CoverLook, li: usize, groups: &BTreeMap<Key, Vec<(FaceIn
     ] {
         counts.insert(k.into(), v.into());
     }
+    if let Some(m) = look.meadow() {
+        let paints = groups.values().flatten().filter(|(f, _)| m.ground(f) != 0).count();
+        counts.insert("ground_paint_records".into(), paints.into());
+    }
     Ok(Drawn { models, instances, counts })
 }
 
 /// An arm: a candidate and the breeze it sees (`--looks G-D:still` draws G-D in still air).
-struct Arm {
-    look: &'static dyn CoverLook,
+struct Arm<'a> {
+    look: &'a dyn CoverLook,
     name: String,
     wind: f32,
+}
+
+fn paint_ground(gpu: &cubarium_gpu::Gpu, core: &mut RenderCore, arm: &Arm<'_>, faces: &Faces) -> Result<()> {
+    use cubarium_gpu::wgpu_backend::render_core::meadow::GroundPaint;
+    let paint = arm.look.meadow().map_or_else(Vec::new, |m| faces.faces.iter().map(|f| GroundPaint {
+        site: [f.site.x, f.site.y, f.site.z], rgba: m.ground(f),
+    }).collect());
+    core.set_meadow(gpu, &paint, arm.wind)
+}
+
+/// Arrange examples in a paused, disposable copy. Preserve animal size and species materials.
+fn contrast_subjects(world: &World, flora: &mut Flora, fauna: &mut Fauna, pose: Pose) -> Result<()> {
+    use cubarium_voxel_fauna::{Founder, BodySpec, Spot};
+    let surface = |dx: i32, dz: i32| -> Result<Site> {
+        let x = (pose.focus[0] as i32 + dx).rem_euclid(world.config().width as i32) as u32;
+        let z = (pose.focus[2] as i32 + dz).clamp(0, world.config().depth as i32 - 1) as u32;
+        Ok(Site { x, z, y: world.view().surface_y(i64::from(x), z).context("no ground at subject")? })
+    };
+    for (founder, dx, dz, heading) in [(Founder::Browser,-8,3,1.3), (Founder::Blind,8,-1,-1.2)] {
+        let at = surface(dx, dz)?;
+        fauna.place_body(world, flora, founder, Spot::Face(at), BodySpec { heading_rad: heading, ..Default::default() })
+            .map_err(anyhow::Error::msg)?;
+    }
+    let at = surface(0, -1)?;
+    if !flora.stands_at(at).iter().any(|s| s.species == Species::Glowcap) {
+        let species = Species::Glowcap;
+        let wood = flora.config().species(species).wood_max * 0.8;
+        ensure!(flora.apply(world, cubarium_voxel_flora::Command::SeedOnFace { site: at, species, wood }),
+            "could not stage a glowcap at {at:?}");
+    }
+    Ok(())
 }
 
 fn main() -> Result<()> {
     let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let args = Args::parse();
+    ensure!(!args.counts_only || (!args.today && args.film.is_none() && !args.measure_4k),
+        "counts require candidate stills without timing");
+    ensure!(!args.measure_4k || (!args.today && args.film.is_none() && (args.width, args.height) == (3840, 2160)),
+        "4K timestamps require 3840x2160 candidate stills");
+    ensure!(args.near_brick > 0, "near bricks need at least one column");
     let root = std::env::current_dir()?;
     let size = (args.width, args.height);
     let poses: BTreeMap<String, Pose> = serde_json::from_slice(&std::fs::read(&args.cameras)?)?;
@@ -740,10 +809,24 @@ fn main() -> Result<()> {
     };
     ensure!(!cams.is_empty(), "no camera");
     let rows: Vec<Row> = args.rows.iter().map(|r| Row::parse(r)).collect::<Result<_>>()?;
+    let t0 = Instant::now();
+    let (world, mut flora, mut fauna) = load(&args.save)?;
+    if args.contrast { contrast_subjects(&world, &mut flora, &mut fauna, cams[0].1)?; }
+    let mut meadow = cover_looks::meadow::PAINTED;
+    let c = world.config();
+    meadow.periods = [c.width, if c.topology.wraps_z() { c.depth } else { 0 }];
+    if !args.meadow_scales.is_empty() {
+        meadow.scales = args.meadow_scales.as_slice().try_into().context("supply three meadow scales")?;
+    }
+    if !args.meadow_weights.is_empty() {
+        meadow.weights = args.meadow_weights.as_slice().try_into().context("supply three meadow weights")?;
+    }
+    ensure!(meadow.scales.iter().all(|s| s.is_finite() && *s >= 1.0)
+        && meadow.weights.iter().all(|s| s.is_finite() && *s >= 0.0), "invalid meadow octaves");
     let arms: Vec<Arm> = args.looks.iter().map(|n| {
         let (base, still) = match n.strip_suffix(":still") { Some(b) => (b, true), None => (n.as_str(), false) };
-        let look = cover_looks::by_name(base).with_context(|| format!("no candidate {base}"))?;
-        Ok(Arm { look, name: if still { format!("{base}-still") } else { base.to_string() }, wind: if still { 0.0 } else { args.wind } })
+        let look = if base == meadow.name() { Some(&meadow as &dyn CoverLook) } else { cover_looks::by_name(base) }.with_context(|| format!("no candidate {base}"))?;
+        Ok(Arm { look, name: if still { format!("{base}-still") } else { base.to_string() }, wind: if still { 0.0 } else { args.wind.unwrap_or(if look.meadow().is_some() { 1.0 } else { 0.0 }) } })
     }).collect::<Result<_>>()?;
     ensure!(args.today != !arms.is_empty(), "give --today or --looks");
     let species: Vec<Species> = if arms.is_empty() { vec![Species::Springturf] } else {
@@ -756,8 +839,6 @@ fn main() -> Result<()> {
     // The driver's pipeline cache kept between runs (each run is its own process).
     cubarium_gpu::pipeline_cache::set_dir(Some(std::env::var_os("COVER_LOOK_PIPELINE_CACHE")
         .map_or_else(|| PathBuf::from("/build/scratch/LOOK-GRASS/pipeline-cache"), PathBuf::from)));
-    let t0 = Instant::now();
-    let (world, flora, fauna) = load(&args.save)?;
     let flora = if args.hide_seed_marks {
         let mut ground = flora.view().ground.to_vec();
         for g in &mut ground {
@@ -858,18 +939,54 @@ fn main() -> Result<()> {
     }
     let mut inputs = Vec::new();
     for &row in &rows {
-        let f = row_flora(&world, &flora, row, &species)?;
+        // AG-7 thins individual blades against fractional cover; the old specimens additionally
+        // select whole faces at a boundary. Give each its original row when rendering comparisons.
+        let f = if row == Row::Edge && arms.iter().all(|a| a.look.meadow().is_some()) {
+            flora.clone()
+        } else { row_flora(&world, &flora, row, &species)? };
         let today = if arms.iter().any(|a| a.look.name() == "control") { today_cells(&world, &f, &lib, &species) } else { FxHashMap::default() };
         let faces = Faces::of(f.view(), &species, row, c.width, c.depth, c.topology.wraps_z());
         eprintln!("cover_look_capture: row {} has {} faces, {} stamped faces, {} with heads (parcel >= {})",
             row.name(), faces.faces.len(), today.len(), faces.faces.iter().filter(|f| cover_looks::grass::ge_heads(f)).count(), cover_looks::grass::GE_NEAR_PACKAGE);
         inputs.push(RowIn { row, faces, today });
     }
+    let has_meadow = arms.iter().any(|arm| arm.look.meadow().is_some());
+    let counts_dir = args.out.join("counts");
+    std::fs::create_dir_all(&counts_dir)?;
+    if args.counts_only {
+        for (name, pose) in &cams {
+            let view = pose.camera().view(size);
+            for input in &inputs {
+                let groups = groups(&input.faces, std::slice::from_ref(&view), pose.fov, size.1,
+                    (!args.mid_only).then_some(target_px), args.near_brick, has_meadow);
+                for (i, arm) in arms.iter().enumerate() {
+                    let env = Env { seconds: tb as f32, wind: 0.0, today: Some(&input.today) };
+                    let data = draw_look(arm.look, i, &groups, &env, &wind_at(arm.wind, 0.0),
+                        &world, (&[], &[]), &view, pose.fov, size.1, target_px)?;
+                    std::fs::write(counts_dir.join(format!("{name}-{}-{}.json", input.row.name(), arm.name)),
+                        serde_json::to_vec_pretty(&data.counts)?)?;
+                }
+            }
+        }
+        return Ok(());
+    }
     let mut bare = flora.clone();
+    // Keep the normal field drawing for other species while removing the candidate's tuft.
+    if !flora.view().field.is_empty() {
+        let field = flora.view().field;
+        let mut other_tufts: Vec<_> = field.cells().iter().filter_map(|cell|
+            cubarium::voxel::tufts::tuft_of(flora.config(), field, cell, None, 0, c.width, c.depth))
+            .filter(|t| !species.contains(&t.species)).collect();
+        other_tufts.sort_by_key(|t| t.site);
+        let mut merged = Vec::new();
+        cubarium::voxel::tufts::merge_into(flora.view().stands, &other_tufts, &mut merged);
+        bare = with_stands(&world, &bare, &merged)?;
+        let empty = ciborium::Value::serialized(cubarium_voxel_flora::GroundCover::none())?;
+        bare = with_flora_field(&world, &bare, "field", empty)?;
+    }
     let gone: Vec<_> = flora.view().stands.iter().filter(|s| species.contains(&s.species)).map(|s| (s.site, s.place)).collect();
     bare.remove_stands(&gone);
     let mut live = open(&args, &root, world.clone(), bare, fauna.clone(), fsize)?;
-    std::fs::create_dir_all(args.out.join("counts"))?;
 
     if let Some(film) = &film {
         let input = &inputs[0];
@@ -878,17 +995,18 @@ fn main() -> Result<()> {
         live.run_for(0.5)?;
         let views: Vec<CoreView> = (0..=frames).step_by(10).map(|i| film_camera(film, &film_poses, i as f32 / 60.0, film_len).view(fsize)).collect();
         let fov = film_poses[0].fov;
-        let groups = groups(&input.faces, &views, fov, fsize.1, Some(target_px), args.near_brick);
+        let groups = groups(&input.faces, &views, fov, fsize.1, Some(target_px), args.near_brick, has_meadow);
         live.host.with_frozen_free_view(cam, fsize, |gpu, r, core, look| {
             let app_models: Vec<Model> = core.fine_models().context("no fine pass")?.to_vec();
             let (app_instances, lod) = core.fine_instances().map(|(i, l)| (i.to_vec(), l)).context("no fine pass")?;
             let lod = LodLook { target_px, ..lod };
             for (li, arm) in arms.iter().enumerate() {
+                paint_ground(gpu, core, arm, &input.faces)?;
                 let moving = arm.wind > 0.0 && arm.look.name() == "G-D";
                 let mut out = Film::new(&film_dir(&arm.name), fsize)?;
                 core.reset_history();
                 core.forget_fine_levels();
-                core.set_fine_shadows(false);
+                core.set_fine_shadows(arm.look.meadow().is_some());
                 let mut dropped = 0;
                 // In wind, the near groups are rebuilt every WIND_STEP frames (the wave moves
                 // at 60 / WIND_STEP steps a second); the mid-only blocks, far off, keep their
@@ -946,8 +1064,9 @@ fn main() -> Result<()> {
             let lod = LodLook { target_px, ..lod };
             for input in &inputs {
                 let fine_target = (!args.mid_only).then_some(lod.target_px);
-                let groups = groups(&input.faces, std::slice::from_ref(&view), pose.fov, size.1, fine_target, args.near_brick);
+                let groups = groups(&input.faces, std::slice::from_ref(&view), pose.fov, size.1, fine_target, args.near_brick, has_meadow);
                 for (li, arm) in arms.iter().enumerate() {
+                    paint_ground(gpu, core, arm, &input.faces)?;
                     let t = Instant::now();
                     let env = Env { seconds: tb as f32, wind: 0.0, today: Some(&input.today) };
                     let w = wind_at(arm.wind, 0.0);
@@ -959,9 +1078,20 @@ fn main() -> Result<()> {
                     core.forget_fine_levels();
                     // Ground cover casts no sun shadow (direction.md 700-710): the fine pass's
                     // casting is off while the candidates draw.
-                    core.set_fine_shadows(false);
+                    core.set_fine_shadows(arm.look.meadow().is_some());
                     let rgba = settle(gpu, r, core, &view, look, size, STILL_FRAMES)?;
                     let dir = args.out.join("panels").join(name).join(input.row.name());
+                    if args.measure_4k {
+                        ensure!(gpu.adapter.get_info().name.contains("5090") && size == (3840,2160),
+                            "4K timestamps require the RTX 5090 and 3840x2160");
+                        let mut times = Vec::new();
+                        for i in 0..7 {
+                            core.set_fine_clock(2.3 + f64::from(i) / 60.0);
+                            times.push(core.render(gpu, r, &view, look, size)?.1.context("no GPU timestamps")?.frame());
+                        }
+                        times.sort_by(f64::total_cmp);
+                        counts.insert("frame_ms_5090_median".into(), times[3].into());
+                    }
                     write_png(&dir.join(format!("{}.png", arm.name)), size, &rgba)?;
                     let stats = core.fine_stats();
                     let dropped = stats.map_or(0, |s| s.dropped);
