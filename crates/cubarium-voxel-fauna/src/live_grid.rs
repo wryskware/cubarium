@@ -1720,6 +1720,9 @@ mod sim_small_grid_indep_tests;
 #[path = "gc_fauna_tests.rs"]
 mod gc_fauna_tests;
 #[cfg(test)]
+#[path = "gc_fauna_indep_tests.rs"]
+mod gc_fauna_indep_tests;
+#[cfg(test)]
 #[path = "live_grid_clock_tests.rs"]
 mod clock_tests;
 #[cfg(test)]
