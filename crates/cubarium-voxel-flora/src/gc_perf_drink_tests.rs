@@ -77,6 +77,7 @@ fn planned_field_drink_credits_keys_after_dig_death_and_replacement() {
     for species in [TURF, PAD] {
         let sc = c.species_mut(species);
         sc.alive_min = 0.25;
+        sc.wood_max = 1.25;
         sc.alpha = 0.5;
         sc.reserve_cap = 0.5;
         sc.n_tissue = 0.125;
@@ -98,7 +99,7 @@ fn planned_field_drink_credits_keys_after_dig_death_and_replacement() {
         flora.read_planned(&mut step, &world, 8);
         assert_eq!(step.scratch.field_ids, [dug, dead, displaced, moved].map(|s| (s, TURF)));
         assert_eq!(step.scratch.field_slots, [0, 1, 2, 3]);
-        // The clay/soil limit does not compete here: one stock and one want per voxel.
+        // The stocks do not compete here: one stock and one want per voxel.
         // The plain share of each stock is all of the accepted water at its root.
         assert_eq!(step.scratch.field_wants.len(), 4);
         let planned: Vec<_> = step.scratch.field_wants.iter().enumerate().map(|(k, &(v, stock, _))| {

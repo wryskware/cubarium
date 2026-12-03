@@ -1,5 +1,7 @@
 //! Independent checks of the ground-cover step across storage and clock changes.
 
+use std::collections::BTreeMap;
+
 use super::*;
 use crate::groundcover_spread::{Ctx, Window, establish};
 use crate::step::{Climate, with_test_pieces};
@@ -152,6 +154,12 @@ fn growing_reverse_filed_cells_matches_full_ground_searches() {
     }
 }
 
+fn showing(f: &Flora) -> BTreeMap<Site, groundcover::Shown> {
+    f.field.cells().iter().filter_map(|c| {
+        GroundCover::shown_of(&f.config, c).map(|shown| (c.site, shown))
+    }).collect()
+}
+
 #[test]
 fn sliced_torus_saves_match_each_tick_through_edits_and_clock_changes() {
     const THREADS: [usize; 3] = [1, 2, 8];
@@ -184,14 +192,14 @@ fn sliced_torus_saves_match_each_tick_through_edits_and_clock_changes() {
             let mut dirty: Option<Vec<Site>> = None;
             for (arm, ((f, w), threads)) in arms.iter_mut().zip(THREADS).enumerate() {
                 let cursor = f.field.cursor();
+                let mut shown = showing(f);
                 match tick {
-                    8 => {
+                    9 => {
                         let bite = f.take_field_foliage(donor, TURF, 0.125, &(3..=3)).expect("fixture: graze");
                         assert_eq!((bite.organic, bite.mineral, bite.energy), (0.125, 0.015625, 0.25));
                         set_material(w, dug, Material::Air);
-                        assert!(f.apply(w, Command::Clear { x: cleared.x, z: cleared.z }));
-                        // Across z and the corner of both seams. These writes start outside the
-                        // receiving slice's scheduled step.
+                        assert!(f.apply(w, Command::Clear { x: i64::from(cleared.x), z: cleared.z }));
+                        // Across the corner of both seams and across z alone, between steps.
                         land(f, donor, &[Move::Runner(runner), Move::Seed(sprout)]);
                     }
                     10 => {
@@ -219,12 +227,24 @@ fn sliced_torus_saves_match_each_tick_through_edits_and_clock_changes() {
                 let expected = v.ledger.expected_total();
                 near(v.total_water_m3(), expected, 4096.0 * f64::EPSILON * expected.abs(), "water");
                 if let Some(changes) = f.field.changes_since(cursor) {
-                    if let Some(expected) = &dirty {
-                        assert_eq!(changes, expected.as_slice(), "showing changes at tick {tick}");
-                    } else {
-                        dirty = Some(changes.to_vec());
+                    for &site in changes {
+                        if let Some(now) = f.field.cell_at(site).and_then(|c| GroundCover::shown_of(&f.config, c)) {
+                            shown.insert(site, now);
+                        } else {
+                            shown.remove(&site);
+                        }
                     }
-                    if tick == 8 {
+                    assert_eq!(shown, showing(f), "replaying showing changes at tick {tick}");
+                    // Loading discards the derived showing cache. Its first visit to a
+                    // slice may list unchanged faces again.
+                    if arm != 1 || tick < 11 {
+                        if let Some(expected) = &dirty {
+                            assert_eq!(changes, expected.as_slice(), "showing order at tick {tick}");
+                        } else {
+                            dirty = Some(changes.to_vec());
+                        }
+                    }
+                    if tick == 9 {
                         assert!(changes.contains(&runner), "the seam runner shows on its birth tick");
                     }
                 } else {
