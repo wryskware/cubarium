@@ -458,6 +458,15 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   game; it has to be reasonably paced to play well, and the ecology should be fun to watch. but yes lets work on
   this". So: work out what a world of a given size can carry at each level (plants, plant-eaters, hunters) and
   set the roster from that; pace and watchability come before Earth realism (a leaning, no numbers decided).
+- **Arrival by capacity is how the roster is set** (Wrysk, 2026-12-03, accepted as the way to work: "arrival by
+  capacity sounds fine"). A lineage arrives when the level below it can carry its smallest viable group, worked
+  out from the food pyramid (`design/7_Research/food-pyramid-2026-12-03.md` on the ecology branch); a world too
+  small to carry a lineage does not get it. How an arrival looks is not decided.
+- **Ambient mode is to be rethought, later** (Wrysk, 2026-12-03, a note, nothing decided): "i think we're going
+  to want to rethink ambient mode anyway cuz it doesnt really have any game loop at the moment. its fine for art
+  but a colony is cool for art too. i mean i remember i had some vague ideas about managing the asteroid remotely
+  and setting up a camp as the ships AI and drones, but none of that is fleshed out and feels like something to
+  work on later when im in more of the game design mode vs engine design phase."
 - **Veilhound breeding follows the dry season** (2026-12-02, a leaning, asked while reviewing neon's clock
   package `eco-c2-clocks`, which moved the breeding window onto a fixed 8-hour year unrelated to the Core's dry
   season): "probably after dry season. its roughly the same timeframe?" It is not the same timeframe in that
