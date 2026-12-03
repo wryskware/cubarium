@@ -37,6 +37,7 @@ fauna.colony.worker_organic	0.00013
 fauna.colony.world_found_workers	100.0
 fauna.cue.diffuse_fraction	0.4
 fauna.cue.emit_reference	0.05
+fauna.cue.field_period_s	2.0
 fauna.cue.fungal_half_life_s	2.0
 fauna.cue.half_life_s	2.0
 fauna.cue.pool_bulk_density	80.0
