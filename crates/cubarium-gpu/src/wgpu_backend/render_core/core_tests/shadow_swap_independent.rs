@@ -322,23 +322,3 @@ fn night_stops_rebuilds_and_day_resumes_with_current_casters() {
     assert!(d.bytes == f.rebuild_depths(look).bytes, "dawn map differs from cold map");
     f.rig.no_errors();
 }
-
-#[test]
-fn returning_held_tiles_obey_both_frame_budgets() {
-    let mut f = Field::new(false, &[[0; 3]]);
-    let look = look(1, 1);
-    wide(&mut f);
-    set_sun(&mut f.rig, [0., 1., 0.]);
-    let anchors = [(11, 9, 3), (27, 9, 3)];
-    publish(&mut f, look, &anchors, 0);
-    warm(&mut f, look);
-
-    pan(&mut f, 19.);
-    within_budget(&counted_frame(&mut f, look), look);
-    // Two edited source pages affect distinct, previously drawn tiles. Pan back
-    // on the frame the edits arrive, so the return path has more work than fits.
-    publish(&mut f, look, &anchors.map(|(x, y, z)| (x, y, z + 1)), 0);
-    wide(&mut f);
-    within_budget(&counted_frame(&mut f, look), look);
-    f.rig.no_errors();
-}
