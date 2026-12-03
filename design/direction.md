@@ -507,9 +507,9 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   species. very tight for veilhound packs, fairly loose for frondgrazers, etc.)"
 - **Loftstriders: not territorial, but all of them bond** (Wrysk, 2026-12-03, a comment on the bonded-groups
   work before reading the proposals): "loftstriders arent territorial in the sense that every one of them should
-  bond. like they should be very eusocial." My reading, to confirm: every loftstrider bonds with every other it
-  lives beside, a very social animal with no strangers and no defended ground; "eusocial" is taken loosely, not
-  as castes or a single breeder.
+  bond. like they should be very eusocial." Corrected the same day: "i guess i meant prosocial or something if
+  theres another word for it". So: a highly social (gregarious) animal in which every loftstrider bonds with
+  the others it lives beside, with no defended ground; not castes or a single breeder.
 - **Veilhound breeding follows the dry season** (2026-12-02, a leaning, asked while reviewing neon's clock
   package `eco-c2-clocks`, which moved the breeding window onto a fixed 8-hour year unrelated to the Core's dry
   season): "probably after dry season. its roughly the same timeframe?" It is not the same timeframe in that
