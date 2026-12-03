@@ -1,0 +1,168 @@
+//! Painted springturf. The substrate and the sickles sample one field at the
+//! support face. Geometry adds relief only while a blade can resolve on screen.
+use super::{Cell, CoverLook, Env, FaceIn, Level, Neighbours, blend, face_hash, mix, step, unit};
+use cubarium_voxel_flora::Species;
+
+#[derive(Clone, Copy, Debug)]
+pub struct Meadow {
+    /// Wavelengths in world voxels, and their relative amplitudes. Zero weight omits an octave.
+    pub scales: [f32; 3],
+    pub weights: [f32; 3],
+    /// Wrap circumference in each horizontal axis. Zero denotes an open axis.
+    pub periods: [u32; 2],
+}
+
+pub static PAINTED: Meadow = Meadow {
+    scales: [32.0, 9.0, 2.5], weights: [0.52, 0.34, 0.14], periods: [0; 2],
+};
+
+impl Meadow {
+    fn octave(&self, p: [f32; 2], scale: f32, octave: usize) -> f32 {
+        let axis = |k: usize| {
+            let period = self.periods[k] as f32;
+            let count = (period / scale).round().max(1.0);
+            let u = if period > 0.0 { p[k].rem_euclid(period) * count / period } else { p[k] / scale };
+            let u = u + [[0.17, 0.63], [0.52, 0.21], [0.76, 0.38]][octave][k];
+            let n = u.floor() as i32;
+            let key = |i: i32| if period > 0.0 { i.rem_euclid(count as i32) } else { i };
+            let t = u - u.floor();
+            (key(n), key(n + 1), t * t * (3.0 - 2.0 * t))
+        };
+        let (x0, x1, u) = axis(0);
+        let (z0, z1, v) = axis(1);
+        let value = |x: i32, z: i32| unit(mix((((x as u32 as u64) << 32) | z as u32 as u64)
+            ^ [0x37fe, 0x51cd, 0x9d42][octave]));
+        let row = |z| value(x0, z) * (1.0 - u) + value(x1, z) * u;
+        row(z0) * (1.0 - v) + row(z1) * v
+    }
+
+    pub fn field(&self, x: f32, z: f32) -> f32 {
+        let mut sum = 0.0;
+        let mut weight = 0.0;
+        for (i, (&scale, &amp)) in self.scales.iter().zip(&self.weights).enumerate() {
+            if amp > 0.0 {
+                sum += amp * self.octave([x, z], scale, i);
+                weight += amp;
+            }
+        }
+        if weight > 0.0 { (0.5 + 1.7 * (sum / weight - 0.5)).clamp(0.0, 1.0) } else { 0.5 }
+    }
+
+    fn paint(&self, f: &FaceIn) -> (f32, u32) {
+        let field = self.field(f.site.x as f32 + 0.5, f.site.z as f32 + 0.5);
+        let rgb = if f.cured {
+            step(f.colours.straw, -0.54 + 0.60 * field)
+        } else {
+            blend(f.colours.wood, f.colours.crown, 0.17 + 0.77 * field)
+        };
+        (field, rgb)
+    }
+
+    // A grazed crown retreats into its rhizome. Shed, dormant leaves retain a standing straw rank.
+    fn stock(f: &FaceIn) -> f32 {
+        let leaf = if f.cured { 0.54 + 0.46 * f.fill } else { f.fill };
+        f.size.clamp(0.0, 1.0).powf(0.25) * (0.12 + 0.88 * leaf.clamp(0.0, 1.0))
+    }
+
+    /// sRGB in the low bytes and the terrain mix in the high byte. Zero leaves the support alone.
+    pub fn ground(&self, f: &FaceIn) -> u32 {
+        let (field, rgb) = self.paint(f);
+        let stock = Self::stock(f);
+        let amount = f.cover.clamp(0.0, 1.0) * stock * (0.55 + 0.43 * field);
+        let alpha = (amount * 255.0).round() as u32;
+        if alpha == 0 { 0 } else { rgb | (alpha << 24) }
+    }
+}
+
+impl CoverLook for Meadow {
+    fn name(&self) -> &'static str { "AG-7" }
+    fn title(&self) -> &'static str { "Painted sickles" }
+    fn species(&self) -> &'static [Species] { &[Species::Springturf] }
+    fn meadow(&self) -> Option<&Meadow> { Some(self) }
+
+    fn cells(&self, f: &FaceIn, _: &Neighbours, level: Level, _: &Env<'_>, out: &mut Vec<Cell>) {
+        if level == Level::Mid || f.cover <= 0.0 || f.size <= 0.0 { return; }
+        let (field, paint) = self.paint(f);
+        let stock = Self::stock(f);
+        let density = f.cover * stock.sqrt();
+        let seed = face_hash(f.site, 709);
+        let root = [2 + (seed % 4) as i32, 2 + ((seed >> 8) % 4) as i32];
+        let dirs = [(1,0), (0,1), (-1,0), (0,-1)];
+        let turn = (seed >> 13) as usize & 3;
+        let tip = if f.cured { step(f.colours.straw, 0.18) } else { f.colours.heart };
+        let colours = [
+            step(paint, -0.30), paint,
+            blend(paint, if f.cured { f.colours.straw } else { f.colours.crown }, 0.35),
+            blend(paint, tip, 0.26 + 0.16 * field),
+        ];
+        for i in 0..4 {
+            let blade = mix(seed ^ i as u64);
+            if (i as f32 + unit(blade)) / 4.0 >= density { continue; }
+            let (dx, dz) = dirs[(turn + i) % 4];
+            let height = (stock * (4.5 + 4.0 * field + 2.0 * unit(mix(blade)))).ceil() as i32;
+            for y in 0..height {
+                let reach = 1 + y / 3;
+                let x = root[0] + dx * reach;
+                let z = root[1] + dz * reach;
+                let rgb = colours[(4 * y / height) as usize];
+                out.push(Cell { at: [x,y,z], rgb });
+                if y >= 2 && y + 1 < height {
+                    out.push(Cell { at: [x-dz,y,z+dx], rgb });
+                }
+                if y + 1 == height && height >= 5 {
+                    out.push(Cell { at: [x+dx,y,z+dz], rgb: colours[3] });
+                    out.push(Cell { at: [x+dx,y-1,z+dz], rgb: colours[2] });
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::voxel::cover_looks::Colours;
+    use cubarium_voxel_flora::Site;
+
+    #[test]
+    fn drifts_join_at_bricks_and_wrapped_world_edges() {
+        // Deliberately incommensurate periods, including a world smaller than a broad drift.
+        let m = Meadow { periods: [73, 23], ..PAINTED };
+        for x in [0.0, 8.0, 16.0, 73.0] {
+            for z in [0.0, 8.0, 23.0] {
+                let s = m.field(x, z);
+                assert_eq!(s, m.field(x + 73.0, z - 23.0));
+                assert!((s - m.field(x - 0.001, z + 0.001)).abs() < 0.005);
+                assert_eq!(s, m.field(x, z));
+            }
+        }
+    }
+
+    #[test]
+    fn stock_adds_blades_and_height_and_bare_faces_draw_nothing() {
+        let mut f = FaceIn { site: Site { x: 4, y: 7, z: 12 }, species: Species::Springturf,
+            cover: 1.0, fill: 1.0, size: 1.0, moisture: 1.0, cured: false, stripped: false,
+            defence: 0.0, parcel: 0.0, colours: Colours { wood: 1, crown: 2, heart: 3, straw: 4 } };
+        let cells = |f: &FaceIn, level| {
+            let mut out = Vec::new();
+            PAINTED.cells(f, &Neighbours::alone(), level, &Env::default(), &mut out);
+            out
+        };
+        for axis in 0..3 {
+            (f.cover, f.fill, f.size) = (1.0, 1.0, 1.0);
+            let mut prev = (0, 0, 0);
+            for k in 0..=100 {
+                let v = k as f32 / 100.0;
+                match axis { 0 => f.cover = v, 1 => f.fill = v, _ => f.size = v }
+                let c = cells(&f, Level::Near);
+                let next = (c.iter().filter(|c| c.at[1] == 0).count(),
+                    c.iter().map(|c| c.at[1]+1).max().unwrap_or(0), PAINTED.ground(&f) >> 24);
+                assert!(next.0 >= prev.0 && next.1 >= prev.1 && next.2 >= prev.2);
+                if k == 0 && axis != 1 { assert!(c.is_empty() && PAINTED.ground(&f) == 0); }
+                prev = next;
+            }
+            assert!(prev.0 > 1 && prev.1 > 2);
+            assert!(cells(&f, Level::Mid).is_empty());
+        }
+    }
+}

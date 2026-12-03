@@ -38,6 +38,8 @@ pub mod moss;
 pub mod astra;
 #[path = "cover_looks_sward.rs"]
 mod sward;
+#[path = "cover_looks_meadow.rs"]
+pub mod meadow;
 
 /// Eighths per voxel at [`Level::Near`].
 pub const NEAR: i32 = 8;
@@ -147,6 +149,8 @@ pub trait CoverLook: Sync {
     fn has_near(&self) -> bool {
         true
     }
+    /// A specimen whose coarse level is painted directly on the terrain.
+    fn meadow(&self) -> Option<&meadow::Meadow> { None }
     /// The face's cells at `level`, appended to `out`.
     fn cells(&self, face: &FaceIn, nb: &Neighbours, level: Level, env: &Env<'_>, out: &mut Vec<Cell>);
 }
@@ -192,7 +196,7 @@ pub mod grass;
 
 /// Every candidate table: grass, then LOOK-MOSS's.
 pub fn all() -> impl Iterator<Item = &'static dyn CoverLook> {
-    GRASS.iter().chain(moss::LOOKS.iter()).chain(astra::LOOKS).chain(sward::LOOKS).copied()
+    GRASS.iter().chain(moss::LOOKS.iter()).chain(astra::LOOKS).chain(sward::LOOKS).copied().chain(std::iter::once(&meadow::PAINTED as &dyn CoverLook))
 }
 
 /// The candidate named `name` ([`CoverLook::name`]).
