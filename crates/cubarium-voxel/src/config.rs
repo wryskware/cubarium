@@ -241,15 +241,12 @@ pub struct Config {
     /// a trickle, not a siphon. A share of the cell, so it means the same on any voxel
     /// size. [`Config::outlet_m3_per_s`] stays the ceiling.
     pub outlet_weir_per_tick: f64,
-    /// **The slow water clock** (WATER-CPU, 2026-11-02): drainage and the water table
-    /// run on one water step in this many, each covering that many steps' time at the
-    /// same per-second rates, as the plant step runs
-    /// on its own clock. Every transfer is between stores and booked as before, so the
-    /// clock conserves exactly. Pore space can fill between drain runs, so incoming water
-    /// can pond before the next drain frees room. 20 at 20 ticks a second is once a second; 1 runs them every
-    /// water step, as before. Numerics, not ecology: soil drains over minutes and the table
-    /// over hours. The outlet and lake floor drain run every water step so inflow between
-    /// slow ticks can still pass through the sill.
+    /// **The slow water clock** (WATER-CPU, 2026-11-02): drainage, the water table and
+    /// lake floor seepage run on one water step in this many, each covering that many
+    /// steps' time at the same per-second rates. Lake floor seepage has its own phase.
+    /// Pore space can fill between drain runs, so incoming water can pond before the
+    /// next drain frees room. 20 at 20 ticks a second is once a second; 1 runs them every
+    /// water step. The sill weir passes inflow on every water step.
     pub slow_water_every: u32,
     /// **Which processor steps the free water**: [`WaterBackend`], `[world] water_backend =
     /// "cpu" | "gpu"`. The GPU by default; always written.
