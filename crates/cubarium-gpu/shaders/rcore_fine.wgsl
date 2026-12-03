@@ -264,8 +264,16 @@ fn rcFineVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index
             // Scale contiguous columns from the support. Only in their final
             // fraction of height do their caps contract, about a common tuft centre.
             let cap = smoothstep(0.0, 0.30, weight);
-            let xz = mix(foot, q.xz, cap);
-            let bend = 0.014 * min(h*h, 1.5) * near * rcMeadowWind(foot) * weight;
+            var footprint = q.xz;
+            if (e.pos.w == 0.5) {
+                // Below two pixels the sparse half-cell crown broadens inside its
+                // own support, reaching a whole-voxel footprint at one pixel.
+                let corner = (q.xz - (cell.xz - 0.25)) * 2.0;
+                footprint = mix(source + corner, footprint, smoothstep(1.0, 2.5, px));
+            }
+            let xz = mix(foot, footprint, cap);
+            let reach = min(0.014 * min(h*h, 1.5), 0.35 / max(px, 1.0));
+            let bend = reach * near * rcMeadowWind(foot) * weight;
             q = vec3(xz.x + bend, meadowRoot.y + weight*h, xz.y);
             gain = select(1.0, 0.79 + 0.21*max(fc.n.y, 0.0), e.pos.w >= 0.25);
         } else {
