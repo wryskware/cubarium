@@ -243,3 +243,89 @@ fn a_lineages_spend_moves_with_its_own_effort() {
     assert!(close(b.spend - a.spend, motor_year), "{} vs {motor_year}", b.spend - a.spend);
     assert_eq!((a.young, a.young_cost, a.carcass), (b.young, b.young_cost, b.carcass));
 }
+
+/// **How many arrive** (ARRIVAL-3), by hand: a group of 4 whose need is 2 kg a year (0.5 a
+/// unit). Supply 3.3 carries floor(6.6) = 6; supply 2 (just the group) carries 4; supply
+/// 121 carries 242, cut to the founding count 24. Fill off: exactly 4 whatever the supply. A
+/// ceiling below the group (a roster opened without one) leaves the group. A pack of 1 with
+/// a founding count of 1 stays 1. Two clutches carried 1.7 times over are floor(3.4) = 3.
+#[test]
+fn the_group_that_arrives_is_what_the_supply_carries_between_the_floor_and_the_founding_count() {
+    let read = |supply: f64, need: f64| Readiness { supply, need };
+    assert_eq!(arrival::arriving_units(read(3.3, 2.0), 4, 24, true), 6);
+    assert_eq!(arrival::arriving_units(read(2.0, 2.0), 4, 24, true), 4);
+    assert_eq!(arrival::arriving_units(read(121.0, 2.0), 4, 24, true), 24);
+    for supply in [2.0, 3.3, 121.0] {
+        assert_eq!(arrival::arriving_units(read(supply, 2.0), 4, 24, false), 4, "fill off is the group");
+    }
+    assert_eq!(arrival::arriving_units(read(121.0, 2.0), 4, 0, true), 4);
+    assert_eq!(arrival::arriving_units(read(121.0, 2.0), 4, 2, true), 4);
+    assert_eq!(arrival::arriving_units(read(500.0, 2.0), 1, 1, true), 1);
+    assert_eq!(arrival::arriving_units(read(1.7 * 10.0, 10.0), 2, 5, true), 3);
+    assert_eq!(arrival::arriving_units(read(5.0, 0.0), 4, 24, true), 24, "a need of nothing carries the ceiling");
+}
+
+/// **Through a check on a founded world**: the litter-eater (code `Blind`) with a floor of
+/// 4 and a founding count of 10 (the small world's land scale is 1), its costs set by hand
+/// so its need is `2.5 · G · M · b · Y` a year. A day whose litter carries 1.6 groups of 4
+/// brings floor(6.4) = 6 bodies; with `fill` off the same day brings 4; a day carrying
+/// 100 groups brings the founding count, 10. The census's count is the bodies placed.
+#[test]
+fn a_check_brings_in_what_its_supply_carries_and_fill_off_brings_the_floor() {
+    use cubarium_voxel_fauna::TICK_HZ;
+    const M: f64 = 1e-6;
+    let shredder = Founder::Blind;
+    let config = |fill: bool| {
+        let mut cfg = FaunaConfig::default();
+        for f in Founder::ALL {
+            cfg.founders[f.index()].founding_count = 0;
+        }
+        let p = &mut cfg.founders[shredder.index()];
+        p.founding_count = 10;
+        p.arrival_group = 4;
+        p.core.maintenance_per_s = M;
+        p.motor_respiration_per_s = 0.0;
+        p.sleep_upkeep = 1.0;
+        p.core.reproduction.breeds = false;
+        p.yield_by_food = [0.0; Food::COUNT];
+        p.yield_by_food[Food::Litter.index()] = 0.5;
+        p.bite_spill_fraction = 0.2;
+        let a = &mut cfg.founding.arrival;
+        a.mode = ArrivalMode::ByCapacity;
+        a.plant_take_share = 0.2;
+        a.sustain_days = 0.0;
+        a.check_days = 1.0;
+        a.fill = fill;
+        cfg
+    };
+    let run = |fill: bool, groups: f64| -> (usize, usize) {
+        let cfg = config(fill);
+        let mut world = crate::scene::authored(cubarium_voxel::Config { width: 64, height: 24, depth: 6, ..cubarium_voxel::Config::default() });
+        let mut flora = cubarium_voxel_flora::Flora::new(Default::default());
+        let mut fauna = cubarium_voxel_fauna::Fauna::new(cfg);
+        crate::habitat::seed(&mut world, &mut flora, &mut fauna);
+        let r = *fauna.arrivals().of(shredder);
+        assert_eq!((r.state, r.group, r.ceiling), (ArrivalState::Pending, 4, 10), "fixture: {r:?}");
+        let day = world.config().ecology_clocks().day_s;
+        for _ in 0..(day * f64::from(TICK_HZ)).round() as u64 {
+            world.advance_tick();
+        }
+        // The day's litter that carries `groups` groups of 4: share · δ · Y / D = groups · 2.5 · 4 · M · b · Y.
+        let b = cfg.founder(shredder).core.body_max;
+        let litter = groups * 2.5 * 4.0 * M * b * day / 0.2;
+        let now = arrival::now_s(&world);
+        let mut m = arrival::meter_now(&flora, now - day);
+        m.litter -= litter;
+        fauna.arrivals_mut().meter = m;
+        let out = arrival::check(&world, &mut flora, &mut fauna);
+        let r = *fauna.arrivals().of(shredder);
+        assert_eq!(r.state, ArrivalState::Arrived, "{r:?}");
+        let bodies = fauna.view().animals.iter().filter(|a| a.founder == Some(shredder)).count();
+        assert_eq!(bodies, r.arrived_bodies);
+        assert!(out.arrived.contains(&(shredder, bodies)), "{:?}", out.arrived);
+        (r.arrived_units, bodies)
+    };
+    assert_eq!(run(true, 1.6), (6, 6));
+    assert_eq!(run(false, 1.6), (4, 4));
+    assert_eq!(run(true, 100.0), (10, 10));
+}

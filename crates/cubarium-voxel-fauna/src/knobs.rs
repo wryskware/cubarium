@@ -813,6 +813,11 @@ pub struct ArrivalConfig {
     /// A lineage that has arrived and died out goes back on the pending roster (off: it
     /// stays gone).
     pub rearrive: bool,
+    /// **How many arrive** (ARRIVAL-3): on, the group that arrives is what the arriving
+    /// check's supply carries at the take share, `floor(supply / need of one unit)`, no
+    /// fewer than `arrival_group` and no more than the founding count the world would have
+    /// placed (scaled by land unless founded per world). Off: exactly `arrival_group`.
+    pub fill: bool,
     /// The share of its reserve cap a prey carcass carries beyond its body, for the prey
     /// yield a hunter's readiness reads (the pyramid tool's `carcass_reserve`).
     pub carcass_reserve: f64,
@@ -827,6 +832,7 @@ impl Default for ArrivalConfig {
             sustain_days: 1.0,
             check_days: 1.0,
             rearrive: false,
+            fill: true,
             carcass_reserve: 0.5,
         }
     }

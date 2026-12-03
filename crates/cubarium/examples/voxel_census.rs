@@ -2696,10 +2696,11 @@ fn print_header() {
     // or not founded at all), `pending` or `arrived`; the world minute after founding it
     // arrived at (`nan` while pending); and what its last readiness check compared, kg a
     // year: the share of its foods' production (or its prey's yield) its group may take,
-    // and what its group must take (`nan` before the first check).
+    // and what its group must take (`nan` before the first check). ARRIVAL-3: the bodies
+    // that arrived (eggs, for an egg bank; 0 while pending).
     for f in Founder::ALL {
         let n = f.name();
-        header.push_str(&format!(",arrival_{n},arrival_min_{n},arrival_supply_{n},arrival_need_{n}"));
+        header.push_str(&format!(",arrival_{n},arrival_min_{n},arrival_bodies_{n},arrival_supply_{n},arrival_need_{n}"));
     }
     println!("{header}");
 }
@@ -3445,6 +3446,7 @@ fn print_row(
                 ArrivalState::Arrived => "arrived",
             }.to_string());
             row.push(roster.arrival_minute(f).map_or("nan".to_string(), |m| format!("{m:.2}")));
+            row.push(r.arrived_bodies.to_string());
             let checked = r.checked_s.is_some();
             row.push(if checked { format!("{:.3}", r.supply_kg_yr) } else { "nan".to_string() });
             row.push(if checked { format!("{:.3}", r.need_kg_yr) } else { "nan".to_string() });

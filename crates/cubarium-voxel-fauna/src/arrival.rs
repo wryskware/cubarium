@@ -31,8 +31,13 @@ pub enum ArrivalState {
 #[serde(default)]
 pub struct ArrivalRecord {
     pub state: ArrivalState,
-    /// The group that arrives, in `founding_count`'s units (bodies, clutches or packs).
+    /// The smallest viable group, in `founding_count`'s units (bodies, clutches or packs):
+    /// what readiness costs, and the fewest that arrive.
     pub group: usize,
+    /// The most that arrive (ARRIVAL-3): the founding count the world would have placed,
+    /// scaled by land unless founded per world, in the same units. Below `group` (0 in a
+    /// roster opened without it) the group is the most as well.
+    pub ceiling: usize,
     /// The group in bodies (packs times pack size, clutches times eggs a clutch): what the
     /// need is costed for.
     pub group_bodies: f64,
@@ -42,6 +47,9 @@ pub struct ArrivalRecord {
     pub arrived_s: Option<f64>,
     /// Bodies placed when it arrived (eggs, for a lineage founded as clutches).
     pub arrived_bodies: usize,
+    /// The group that arrived, in `founding_count`'s units: what the arriving check's
+    /// supply carried, between `group` and `ceiling` (ARRIVAL-3).
+    pub arrived_units: usize,
     /// The last check: when, and what it compared — the share of yearly production (a
     /// plant-eater's foods, a hunter's prey yield) the group may take, and what the group
     /// must take, both kg a year. `need` is infinite for a lineage with no food at all.

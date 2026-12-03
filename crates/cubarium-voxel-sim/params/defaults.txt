@@ -611,7 +611,7 @@ fauna.founders.capgnawer.amphibious.water_wander_leg_m	(absent)
 fauna.founders.capgnawer.amphibious.wet_ground_s	(absent)
 fauna.founders.capgnawer.armour	0.0
 fauna.founders.capgnawer.arrival_effort	0.3
-fauna.founders.capgnawer.arrival_group	2
+fauna.founders.capgnawer.arrival_group	4
 fauna.founders.capgnawer.bite_spill_fraction	0.0
 fauna.founders.capgnawer.bowel.age_drop	0.3
 fauna.founders.capgnawer.bowel.capacity_x	3.0
@@ -3827,7 +3827,7 @@ fauna.founders.littershredder.amphibious.water_wander_leg_m	(absent)
 fauna.founders.littershredder.amphibious.wet_ground_s	(absent)
 fauna.founders.littershredder.armour	0.0
 fauna.founders.littershredder.arrival_effort	0.3
-fauna.founders.littershredder.arrival_group	2
+fauna.founders.littershredder.arrival_group	4
 fauna.founders.littershredder.bite_spill_fraction	0.0
 fauna.founders.littershredder.bowel.age_drop	0.3
 fauna.founders.littershredder.bowel.capacity_x	3.0
@@ -4899,7 +4899,7 @@ fauna.founders.ripple-snail.amphibious.water_wander_leg_m	2.0
 fauna.founders.ripple-snail.amphibious.wet_ground_s	21600.0
 fauna.founders.ripple-snail.armour	0.0
 fauna.founders.ripple-snail.arrival_effort	0.3
-fauna.founders.ripple-snail.arrival_group	2
+fauna.founders.ripple-snail.arrival_group	4
 fauna.founders.ripple-snail.bite_spill_fraction	0.0
 fauna.founders.ripple-snail.bowel.age_drop	0.3
 fauna.founders.ripple-snail.bowel.capacity_x	3.0
@@ -5435,7 +5435,7 @@ fauna.founders.seedporter.amphibious.water_wander_leg_m	(absent)
 fauna.founders.seedporter.amphibious.wet_ground_s	(absent)
 fauna.founders.seedporter.armour	0.25
 fauna.founders.seedporter.arrival_effort	0.3
-fauna.founders.seedporter.arrival_group	2
+fauna.founders.seedporter.arrival_group	4
 fauna.founders.seedporter.bite_spill_fraction	0.0
 fauna.founders.seedporter.bowel.age_drop	0.3
 fauna.founders.seedporter.bowel.capacity_x	3.0
@@ -5940,6 +5940,7 @@ fauna.founders.seedporter.young.roam_m	8.0
 fauna.founding.accept_founder_hours	0.05
 fauna.founding.arrival.carcass_reserve	0.5
 fauna.founding.arrival.check_days	1.0
+fauna.founding.arrival.fill	true
 fauna.founding.arrival.hunter_take_share	0.25
 fauna.founding.arrival.plant_take_share	0.2
 fauna.founding.arrival.rearrive	false

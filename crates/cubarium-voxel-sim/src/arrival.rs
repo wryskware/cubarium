@@ -19,7 +19,10 @@
 //!   - [`hunter_readiness`]: `hunter_take_share × yearly yield` of its living prey
 //!     (each prey body's young a year grown to a carcass) against its group's yearly need.
 //! - **Arrival**: a lineage ready at every check for `sustain_days` arrives by the
-//!   founding's own placement and stores ([`crate::habitat::arrive`]), fed. After that it
+//!   founding's own placement and stores ([`crate::habitat::arrive`]), fed. How many
+//!   ([`arriving_units`], ARRIVAL-3): what that check's supply carries at the take share,
+//!   no fewer than the smallest viable group and no more than the founding count scaled by
+//!   land (`fill`; off, exactly the smallest group). After that it
 //!   grows only by breeding: no top-ups. A lineage that is never ready stays pending, and
 //!   the census says so. Re-arrival after dying out is `rearrive`, off by default.
 //!
@@ -257,6 +260,28 @@ pub fn hunter_readiness(phys: &FounderPhysiology, b: &Budget, bodies: f64, share
     Readiness { supply: share * yield_kg, need: bodies * need }
 }
 
+/// **How many arrive** (ARRIVAL-3, decided by the parent): in `founding_count`'s units
+/// (bodies, packs or clutches), `clamp(floor(supply / need of one unit), group, ceiling)`,
+/// where `read` is the arriving check's ([`Readiness::supply`] is already the take share of
+/// the production or prey yield, and [`Readiness::need`] is the group's, so one unit needs
+/// `need / group`). `group` is the smallest viable group readiness tested; `ceiling` the
+/// founding count the world would have placed (below `group`, the group is the most too).
+/// `fill` off: exactly `group`. A need of zero carries the ceiling.
+pub fn arriving_units(read: Readiness, group: usize, ceiling: usize, fill: bool) -> usize {
+    let most = ceiling.max(group);
+    if !fill || group == 0 || most == group {
+        return group;
+    }
+    let carried = if read.need > 0.0 {
+        let per_unit = read.need / group as f64;
+        let n = (read.supply / per_unit).floor();
+        if n.is_finite() && n >= 0.0 { n.min(most as f64) as usize } else { most }
+    } else {
+        most
+    };
+    carried.clamp(group, most)
+}
+
 /// The lineages `founder` hunts under `config`: its prey table (itself left out) and the
 /// bellwings when it catches them (the pyramid tool's list), less every lineage whose grown
 /// body is not worth its while ([`cubarium_voxel_fauna::Hunter::worth_hunting`] on the size
@@ -279,9 +304,17 @@ pub fn prey_of(config: &FaunaConfig, founder: Founder) -> Vec<Founder> {
 
 /// **Open the roster** at founding: `groups` is each lineage's group in `founding_count`'s
 /// units with its state ([`ArrivalState::Pending`], or [`ArrivalState::Arrived`] for life
-/// authored onto the map before the founding). The meter starts now; the first check is
-/// due `check_days` world days on. Nothing on the roster: no check is ever due.
-pub fn open(world: &World, flora: &Flora, fauna: &mut Fauna, groups: [(ArrivalState, usize); Founder::COUNT]) {
+/// authored onto the map before the founding); `ceilings` the most that may arrive, the
+/// founding count the world would have placed, in the same units ([`arriving_units`]). The
+/// meter starts now; the first check is due `check_days` world days on. Nothing on the
+/// roster: no check is ever due.
+pub fn open(
+    world: &World,
+    flora: &Flora,
+    fauna: &mut Fauna,
+    groups: [(ArrivalState, usize); Founder::COUNT],
+    ceilings: [usize; Founder::COUNT],
+) {
     let now = now_s(world);
     let cfg = fauna.config().founding.arrival;
     let clocks = world.config().ecology_clocks();
@@ -296,6 +329,7 @@ pub fn open(world: &World, flora: &Flora, fauna: &mut Fauna, groups: [(ArrivalSt
         ArrivalRecord {
             state,
             group,
+            ceiling: ceilings[i],
             group_bodies: group_bodies(phys, &b, group),
             arrived_s: (state == ArrivalState::Arrived).then_some(now),
             ..ArrivalRecord::default()
@@ -359,7 +393,7 @@ pub fn check(world: &World, flora: &mut Flora, fauna: &mut Fauna) -> Checked {
     }
     let budgets: [Budget; Founder::COUNT] =
         std::array::from_fn(|i| budget(Founder::ALL[i], fauna.config().founder(Founder::ALL[i]), &clocks, &cfg));
-    let mut arriving: Vec<Founder> = Vec::new();
+    let mut arriving: Vec<(Founder, usize)> = Vec::new();
     for f in Founder::ALL {
         if roster.lineages[f.index()].state != ArrivalState::Pending {
             continue;
@@ -406,7 +440,7 @@ pub fn check(world: &World, flora: &mut Flora, fauna: &mut Fauna) -> Checked {
             r.ready_checks += 1;
             let since = *r.ready_since_s.get_or_insert(now);
             if now - since >= cfg.sustain_days * clocks.day_s - 1e-6 {
-                arriving.push(f);
+                arriving.push((f, arriving_units(read, r.group, r.ceiling, cfg.fill)));
             }
         } else {
             r.ready_since_s = None;
@@ -415,9 +449,8 @@ pub fn check(world: &World, flora: &mut Flora, fauna: &mut Fauna) -> Checked {
     roster.meter = meter;
     roster.next_check_s = Some(now + cfg.check_days * clocks.day_s);
     *fauna.arrivals_mut() = roster;
-    for f in arriving {
-        let group = fauna.arrivals().of(f).group;
-        let placed = crate::habitat::arrive(world, flora, fauna, f, group);
+    for (f, units) in arriving {
+        let placed = crate::habitat::arrive(world, flora, fauna, f, units);
         // A group with nowhere to stand has not arrived: it stays pending, ready, and is
         // tried again at the next check.
         if placed == 0 {
@@ -427,6 +460,7 @@ pub fn check(world: &World, flora: &mut Flora, fauna: &mut Fauna) -> Checked {
         r.state = ArrivalState::Arrived;
         r.arrived_s = Some(now);
         r.arrived_bodies = placed;
+        r.arrived_units = units;
         out.arrived.push((f, placed));
     }
     out

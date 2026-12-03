@@ -1081,7 +1081,7 @@ pub(crate) fn seed_pre_rolled_reserved(
     let wettest = &pre.wettest;
     let Some(highest_y) = sites.iter().map(|s| s.y).max() else {
         if by_capacity {
-            crate::arrival::open(world, flora, fauna, roster);
+            crate::arrival::open(world, flora, fauna, roster, wanted);
             seeded.pending = roster.map(|(state, group)| if state == cubarium_voxel_fauna::arrival::ArrivalState::Pending { group } else { 0 });
         }
         watcher.accepting();
@@ -1485,7 +1485,7 @@ pub(crate) fn seed_pre_rolled_reserved(
     stage.next("arrival_and_ledger");
     arrive_fed(fauna);
     if by_capacity {
-        crate::arrival::open(world, flora, fauna, roster);
+        crate::arrival::open(world, flora, fauna, roster, wanted);
         seeded.pending = roster.map(|(state, group)| if state == cubarium_voxel_fauna::arrival::ArrivalState::Pending { group } else { 0 });
     }
 

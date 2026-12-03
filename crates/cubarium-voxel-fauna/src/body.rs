@@ -652,9 +652,11 @@ pub struct FounderPhysiology {
     /// 0 is the founding count the world would have placed at founding (scaled by land
     /// unless founded per world). A positive group is a count as written, never scaled by
     /// land: the smallest group that can live, whatever the world's size. Defaults
-    /// ([`arrival_group_of`], ARRIVAL-2): the frondgrazer 6, every other lineage founded by
-    /// density a quarter of its live founding count and at least 2; 0 (the founding count)
-    /// for the lineages founded per world.
+    /// ([`arrival_group_of`]): the frondgrazer 6, the bellwing 9, the lanternjaw 2
+    /// clutches, the other small lineages founded by density 4; 0 (the founding count) for
+    /// the lineages founded per world. The fewest that arrive: with
+    /// `fauna.founding.arrival.fill` on, up to the founding count arrive when the supply
+    /// carries them.
     #[serde(default)]
     pub arrival_group: usize,
     /// **The movement a body is costed at before any body exists** (arrival by capacity's
@@ -2124,18 +2126,19 @@ fn default_arrival_effort() -> f64 {
 }
 
 /// **The smallest viable group** of each lineage ([`FounderPhysiology::arrival_group`],
-/// ARRIVAL-2, the parent's defaults, knobs): the frondgrazer a herd of 6; each other
-/// lineage founded by density a quarter of its live founding count (the live presets'
-/// `founding_count`; the wide, d96 and 512 presets' 36 bellwings), at least 2: the
-/// littershredder 8 → 2, the lanternjaw 3 clutches → 2, the capgnawer 6 → 2, the
-/// ripple-snail 8 → 2, the bellwing 36 → 9, the seedporter 4 → 2. The lineages founded
-/// per world (the Veilhound pack, the loftstrider pair) and those not on the roster: 0,
-/// the founding count.
+/// the parent's defaults, knobs): the frondgrazer a herd of 6; the bellwing 9 (a quarter of
+/// the wide, d96 and 512 presets' 36); the lanternjaw 2 clutches (ARRIVAL-2). The
+/// littershredder, ripple-snail, capgnawer and seedporter 4 (ARRIVAL-3, were 2: a group of
+/// 2 ended at one death and left the world empty for hours). The lineages founded per
+/// world (the Veilhound pack, the loftstrider pair) and those not on the roster: 0, the
+/// founding count. With `fauna.founding.arrival.fill` on, more than this arrive when the
+/// supply carries them, up to the founding count.
 pub fn arrival_group_of(founder: Founder) -> usize {
     match founder {
         Founder::Browser => 6,
         Founder::Bellwing => 9,
-        Founder::Blind | Founder::Lanternjaw | Founder::Capgnawer | Founder::RippleSnail | Founder::Seedporter => 2,
+        Founder::Blind | Founder::Capgnawer | Founder::RippleSnail | Founder::Seedporter => 4,
+        Founder::Lanternjaw => 2,
         Founder::Loftstrider | Founder::Chorister | Founder::Colony | Founder::Colonist => 0,
     }
 }

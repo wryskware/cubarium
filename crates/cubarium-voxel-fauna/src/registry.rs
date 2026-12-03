@@ -270,7 +270,7 @@ fn founder_rows() -> Vec<Row> {
             .prov("decision"),
         r("founding_count", "bodies (clutches for an egg bank)", nonneg, "how many a fresh world founds (a new lineage's default 0)")
             .prov("decision"),
-        r("arrival_group", "bodies (clutches, packs)", nonneg, "arrival by capacity: the smallest viable group that arrives, in founding_count's units, never scaled by land (0: the founding count the world would have placed)")
+        r("arrival_group", "bodies (clutches, packs)", nonneg, "arrival by capacity: the smallest viable group, what readiness tests and the fewest that arrive (arrival.fill brings up to the founding count when the supply carries them), in founding_count's units, never scaled by land (0: the founding count the world would have placed)")
             .prov("decision"),
         r("arrival_effort", "fraction of cruise motor", nonneg, "arrival by capacity: the movement an awake body is costed at before any body exists (the pyramid tool's effort); the Veilhound's reproduces its measured spend")
             .prov("measured"),
@@ -1328,6 +1328,7 @@ fn knob_rows() -> Vec<Row> {
         f("arrival.sustain_days", "world days", nonneg, "arrival by capacity: how long a lineage must stay ready before its group arrives").prov("decision"),
         f("arrival.check_days", "world days", Range::positive(), "arrival by capacity: world days between readiness checks; production is metered over each interval").prov("decision"),
         f("arrival.rearrive", "switch", fraction, "arrival by capacity: a lineage that died out goes back on the pending roster").optional().prov("decision"),
+        f("arrival.fill", "switch", fraction, "arrival by capacity: the group that arrives is what the supply carries at the take share, between arrival_group and the founding count scaled by land (off: exactly arrival_group)").optional().prov("decision"),
         f("arrival.carcass_reserve", "fraction of reserve cap", fraction, "arrival by capacity: the reserve a prey carcass carries beyond its body, for a hunter's prey yield (pyramid carcass_reserve)"),
     ]);
     rows
