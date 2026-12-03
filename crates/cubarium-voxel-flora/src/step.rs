@@ -454,7 +454,7 @@ fn prep_with_areas(
         })
         .collect();
     cubarium_voxel::voxel_seq_next!(spots, "plant.prep_phases");
-    let pruned_ground = cubarium_voxel::voxel_phase!(Prune, { prune_unsupported(flora, world, &act, &mine_ground) });
+    let pruned_ground = cubarium_voxel::voxel_phase!(Prune, { prune_unsupported(flora, world, &act, &mine_ground, threads) });
     cubarium_voxel::voxel_phase!(SkyCache, { refresh_sky_cache(flora, world) });
     // The latticevines: whole, or on a spread step those rooted in the slice (PLANT-SPREAD F).
     cubarium_voxel::voxel_phase!(Cover, {
@@ -518,9 +518,9 @@ fn prep_with_areas(
     let field_mine = flora.field.members(&act);
     let (field_reads, field_receivers) = cubarium_voxel::voxel_phase!(Drink, {
         let view = world.view();
-        let DrinkScratch { field_wants, field_ids, .. } = &mut scratch;
+        let DrinkScratch { field_wants, field_ids, field_slots, .. } = &mut scratch;
         let Flora { config, field, .. } = &mut *flora;
-        let reads = cubarium_voxel::voxel_spot!("drink.field_wants", { crate::groundcover::drink_wants(config, field, &field_mine, &field_areas, &view, field_wants, field_ids, dt) });
+        let reads = cubarium_voxel::voxel_spot!("drink.field_wants", { crate::groundcover::drink_wants(config, field, &field_mine, &field_areas, &view, field_wants, field_ids, field_slots, dt, threads) });
         (reads, crate::groundcover::receivers(config, field, &field_mine))
     });
     cubarium_voxel::voxel_seq_next!(spots, "plant.prep_tail");
@@ -748,7 +748,7 @@ fn finish_step(flora: &mut Flora, world: &World, step: PlantStep, threads: usize
         }
     });
     // The field's showing likewise, its changed cells onto the consumers' dirty list.
-    cubarium_voxel::voxel_phase!(Crowns, { crate::groundcover::sync_shown(&flora.config, &mut flora.field, &act) });
+    cubarium_voxel::voxel_phase!(Crowns, { crate::groundcover::sync_shown_with(&flora.config, &mut flora.field, &act, threads) });
     #[cfg(feature = "profile")]
     {
         use cubarium_voxel::profile::{Count, add};
@@ -1034,7 +1034,7 @@ pub(crate) fn for_chunks_floor<S: Send, T: Send + 'static>(
 
 /// Drop every site whose support face a terrain edit took away, booking its stocks out.
 /// Whether any ground entry was dropped. `mine_ground`: the step's ground entries, ascending.
-fn prune_unsupported(flora: &mut Flora, world: &World, act: &Active, mine_ground: &[u32]) -> bool {
+fn prune_unsupported(flora: &mut Flora, world: &World, act: &Active, mine_ground: &[u32], threads: usize) -> bool {
     let Flora {
         config,
         stands,
@@ -1045,7 +1045,7 @@ fn prune_unsupported(flora: &mut Flora, world: &World, act: &Active, mine_ground
         ..
     } = flora;
     let view = world.view();
-    crate::groundcover::prune(config, field, ledger, &view, act);
+    crate::groundcover::prune(config, field, ledger, &view, act, threads);
     // A face built over (a wall or a door cell where the ground was) holds nothing either.
     let supported = |site: Site| view.is_support(site.x as i64, site.y, site.z) && !built_site(&view, site);
 
@@ -2121,6 +2121,9 @@ pub(crate) struct DrinkScratch {
     /// each index names (`(site, species)`), read in the step's prep; what each got.
     field_wants: Vec<(u32, u32, f64)>,
     field_ids: Vec<(Site, crate::Species)>,
+    /// GC-PERF: each stock's cell slot when its wants were read: where [`crate::groundcover::credit`]
+    /// looks first (it checks the slot still holds the stock's site).
+    field_slots: Vec<u32>,
     field_got: Vec<f64>,
     /// A planned drink is waiting for [`settle_drink`].
     pub(crate) pending: bool,
@@ -2718,10 +2721,23 @@ fn drink_split(flora: &Flora, threads: usize, scratch: &mut DrinkScratch, planne
     };
     field_got.clear();
     field_got.resize(field_ids.len(), 0.0);
-    for &(v, k, want) in field_wants.iter() {
-        let [total, got] = cell[v as usize];
-        field_got[k as usize] += split_proportional(got, want, total);
-    }
+    cubarium_voxel::voxel_spot!("gc.split", {
+        // GC-PERF: each want's share read by chunks of the wants, as the vines' are; the
+        // stocks summed in the wants' order, every stock's sum the one loop's.
+        let (cell, wants) = (&*cell, &*field_wants);
+        let shares: Vec<Vec<f64>> = for_chunks_floor(wants.len(), threads, WANT_CHUNK, &mut Vec::new(), || (), |range, _| {
+            wants[range]
+                .iter()
+                .map(|&(v, _, want)| {
+                    let [total, got] = cell[v as usize];
+                    split_proportional(got, want, total)
+                })
+                .collect::<Vec<f64>>()
+        });
+        for (&(_, k, _), share) in wants.iter().zip(shares.into_iter().flatten()) {
+            field_got[k as usize] += share;
+        }
+    });
     cubarium_voxel::voxel_seq_next!(sp, "settle.out");
     // Every stand's entry; a spread step's other slices' stay at the default, unread.
     let mut out = Vec::with_capacity(n);
@@ -2763,7 +2779,7 @@ fn drink_book(flora: &mut Flora, split: DrinkSplit, scratch: &mut DrinkScratch, 
         crate::cover::drink_credit(flora, vine as usize, share, k >= seep_from);
     }
     crate::cover::drink_done(flora);
-    crate::groundcover::credit(&mut flora.field, &scratch.field_ids, &scratch.field_got);
+    cubarium_voxel::voxel_spot!("gc.credit", { crate::groundcover::credit(&mut flora.field, &scratch.field_ids, &scratch.field_slots, &scratch.field_got) });
     if planned {
         scratch.pending = true;
     } else {
@@ -2792,10 +2808,10 @@ fn drink(flora: &mut Flora, target: &mut Target<'_>, threads: usize, dt: f64) ->
     let (stand_areas, field_areas) = flora.transpiring_ground_m2(target.world().config());
     {
         let view = target.world().view();
-        let DrinkScratch { field_wants, field_ids, .. } = &mut scratch;
+        let DrinkScratch { field_wants, field_ids, field_slots, .. } = &mut scratch;
         let Flora { config, field, .. } = &mut *flora;
         let mine = field.members(&Active::all());
-        crate::groundcover::drink_wants(config, field, &mine, &field_areas, &view, field_wants, field_ids, dt);
+        crate::groundcover::drink_wants(config, field, &mine, &field_areas, &view, field_wants, field_ids, field_slots, dt, threads);
     }
     let sky = std::mem::take(&mut flora.sky);
     drink_reads(flora, &stand_areas, &sky, target.world(), threads, &mut scratch, dt, &Active::all());
@@ -7612,6 +7628,7 @@ impl cubarium_voxel::memory::HeapBytes for DrinkScratch {
         r.vec(&child(p, "vine_drinkable"), &self.vine_drinkable);
         r.vec(&child(p, "field_wants"), &self.field_wants);
         r.vec(&child(p, "field_ids"), &self.field_ids);
+        r.vec(&child(p, "field_slots"), &self.field_slots);
         r.vec(&child(p, "field_got"), &self.field_got);
         r.vec(&child(p, "vine_ids"), &self.vine_ids);
         r.vec(&child(p, "short"), &self.short);

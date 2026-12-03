@@ -120,6 +120,16 @@ use crate::step::{
 };
 use crate::{DeathCause, FloraConfig, FloraLedger, Ground, Site, Species, Stand, Trophic};
 
+/// GC-PERF: `n` work items at the profile's named spot `name` (its calls count them, its
+/// time stays zero). Measurement only: nothing without the `profile` feature.
+#[inline]
+pub(crate) fn tally(name: &'static str, n: u64) {
+    #[cfg(feature = "profile")]
+    cubarium_voxel::profile::spot::count(name, n);
+    #[cfg(not(feature = "profile"))]
+    let _ = (name, n);
+}
+
 /// One ground-cover species in one [`FieldCell`]: its share of the cell's area and its
 /// stocks as **cell totals** (module docs).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -666,12 +676,16 @@ impl GroundCover {
     /// step, the slice's own (its column's slice, [`crate::spread::SliceMap::slice_of`]) on a
     /// spread step. Valid until a cell is taken out.
     pub(crate) fn members(&self, act: &Active) -> Vec<u32> {
-        self.index.cells.members(act)
+        let m = cubarium_voxel::voxel_spot!("gc.members.cells", { self.index.cells.members(act) });
+        tally("n.members.cells", m.len() as u64);
+        m
     }
 
     /// The seed entries a step of `act` covers: slots, in `(site, species)` order.
     pub(crate) fn seed_members(&self, act: &Active) -> Vec<u32> {
-        self.index.seeds.members(act)
+        let m = cubarium_voxel::voxel_spot!("gc.members.seeds", { self.index.seeds.members(act) });
+        tally("n.members.seeds", m.len() as u64);
+        m
     }
 
     /// Mark a change to which stocks exist (the access cache's key).
@@ -834,26 +848,55 @@ pub(crate) fn found(
 
 // ------------------------------------------------------------------ prep
 
+/// The fewest faces [`prune`] or [`sync_shown`] hands one worker: a bound on scheduling.
+const PRUNE_CHUNK: usize = 512;
+
 /// The step's cells (`act`) whose face is no longer a support or is built over: every stock
 /// booked out as removed, its cover under [`FloraLedger::cover_removed`]; the step's seed
 /// density on such a face goes out with it. A cell of another slice waits for its own step.
-pub(crate) fn prune(config: &FloraConfig, field: &mut GroundCover, ledger: &mut FloraLedger, view: &VoxelView<'_>, act: &Active) {
+pub(crate) fn prune(
+    config: &FloraConfig,
+    field: &mut GroundCover,
+    ledger: &mut FloraLedger,
+    view: &VoxelView<'_>,
+    act: &Active,
+    threads: usize,
+) {
     let supported = |s: &Site| view.is_support(i64::from(s.x), s.y, s.z) && !crate::step::built_site(view, *s);
-    let gone: Vec<(Site, Species)> = field
-        .seed_members(act)
-        .iter()
-        .map(|&i| &field.seeds[i as usize])
-        .filter(|d| !supported(&d.site))
-        .map(|d| (d.site, d.species))
-        .collect();
+    let seed_mine = cubarium_voxel::voxel_spot!("gc.prune.seed_members", { field.seed_members(act) });
+    tally("n.prune.seed_entries", seed_mine.len() as u64);
+    // GC-PERF: the faces read by chunks on up to `threads` workers, joined in order.
+    let gone: Vec<(Site, Species)> = cubarium_voxel::voxel_spot!("gc.prune.seed_check", {
+        let seeds = &field.seeds;
+        crate::step::for_chunks_floor(seed_mine.len(), threads, PRUNE_CHUNK, &mut Vec::new(), || (), |range, _| {
+            seed_mine[range]
+                .iter()
+                .map(|&i| &seeds[i as usize])
+                .filter(|d| !supported(&d.site))
+                .map(|d| (d.site, d.species))
+                .collect::<Vec<_>>()
+        })
+        .into_iter()
+        .flatten()
+        .collect()
+    });
     for (site, species) in gone {
         let d = field.take_seed(site, species).expect("a member seed entry");
         ledger.removed_organic_out += d.organic;
         ledger.removed_mineral_out += d.mineral;
         ledger.removed_energy_out += config.species(d.species).energy_density * d.organic;
     }
-    let gone: Vec<Site> =
-        field.members(act).iter().map(|&i| field.cells[i as usize].site).filter(|s| !supported(s)).collect();
+    let cell_mine = cubarium_voxel::voxel_spot!("gc.prune.cell_members", { field.members(act) });
+    tally("n.prune.cells", cell_mine.len() as u64);
+    let gone: Vec<Site> = cubarium_voxel::voxel_spot!("gc.prune.cell_check", {
+        let cells = &field.cells;
+        crate::step::for_chunks_floor(cell_mine.len(), threads, PRUNE_CHUNK, &mut Vec::new(), || (), |range, _| {
+            cell_mine[range].iter().map(|&i| cells[i as usize].site).filter(|s| !supported(s)).collect::<Vec<_>>()
+        })
+        .into_iter()
+        .flatten()
+        .collect()
+    });
     if gone.is_empty() {
         return;
     }
@@ -954,10 +997,27 @@ pub(crate) struct FieldRead {
     pub(crate) saturated: f64,
 }
 
+/// The fewest cells [`drink_wants`] hands one worker: a cell's stock reads a few dozen
+/// root cells, about what a stand's root box costs. A bound on scheduling, not a model number.
+const FIELD_DRINK_CHUNK: usize = 128;
+
+/// One worker's share of [`drink_wants`]: its cells' reads, wants and ids, in order.
+#[derive(Default)]
+struct DrinkPart {
+    reads: Vec<FieldRead>,
+    wants: Vec<(u32, u32, f64)>,
+    ids: Vec<(Site, Species)>,
+    entries: u64,
+}
+
 /// The per-stock root reads and the drink wants of the cells `mine` (slots, the step's
 /// members): `(voxel, flat stock index, wanted)` into `wants`, and each stock's
 /// `(site, species)` into `ids` (who a planned drink's indices name), flat over `mine`'s
 /// stocks in order. Brings the access cache up to date for them first.
+///
+/// GC-PERF: the cells are read on up to `threads` workers in contiguous chunks, joined in
+/// chunk order, and each stock's root cells are read once (each cell's drinkable stock kept
+/// for its share): every number is the one pass's, in the same order.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn drink_wants(
     config: &FloraConfig,
@@ -967,81 +1027,124 @@ pub(crate) fn drink_wants(
     view: &VoxelView<'_>,
     wants: &mut Vec<(u32, u32, f64)>,
     ids: &mut Vec<(Site, Species)>,
+    slots: &mut Vec<u32>,
     dt: f64,
+    threads: usize,
 ) -> Vec<FieldRead> {
     wants.clear();
     ids.clear();
-    sync_access(config, field, view, mine);
-    let mut reads = Vec::with_capacity(stock_count(field, mine));
+    slots.clear();
+    cubarium_voxel::voxel_spot!("gc.drink.sync_access", { sync_access(config, field, view, mine) });
+    #[cfg(feature = "profile")]
+    let _loop_timer = cubarium_voxel::profile::spot::start("gc.drink.loop");
+    let field = &*field;
+    // Each cell's first flat stock index.
+    let mut first = Vec::with_capacity(mine.len());
+    let mut total = 0usize;
+    for &slot in mine {
+        first.push(total);
+        total += field.cells[slot as usize].stocks.len();
+    }
     let mats = &view.config.materials;
     let m = Material::Soil;
     let (wp, cap) = (mats.wilting_point(m), mats.pore_capacity(m));
     let volume = view.config.voxel_volume();
     // The air's cut on every demand (VPD-TRANSPIRE); the stock's `μ` stays the soil's.
     let air = config.transpiration_scale_of(view);
-    let acc = &field.access;
-    let mut fresh = Vec::new();
     let side = config.groundcover_root_side_weight.max(0.0);
-    let mut k = 0usize;
-    for &slot in mine {
-        let cell = &field.cells[slot as usize];
-        for s in &cell.stocks {
-            let sc = config.species(s.species);
-            let entries = match acc.stocks.get(&(cell.site, s.species)) {
-                Some(a) => &a.entries[..],
-                // No world identity to key a cache by (a terrain-only view): read afresh.
-                None => {
-                    fresh.clear();
-                    root_access_into(view, cell.site, sc.rooting_depth, sc.rooting_radius, side, &mut fresh);
-                    &fresh[..]
-                }
-            };
-            let (mut water, mut band, mut sat, mut stock) = (0.0, 0.0, 0.0, 0.0);
-            for &(v, w) in entries {
-                let pore = view.pore(v as usize);
-                water += w * crate::step::available_water(mats, m, pore);
-                band += w;
-                if pore >= sc.saturated_pore {
-                    sat += w;
-                }
-                stock += w * (pore - wp).max(0.0) * cap * volume;
-            }
-            let mean = (band > 0.0).then(|| water / band);
-            let available = sc.damp_available(mean, 0.0);
-            let mut read = FieldRead {
-                available: available.unwrap_or(0.0),
-                moisture: available.map_or(0.0, |a| sc.moisture_at(a)),
-                saturated: if band > 0.0 { sat / band } else { 0.0 },
-            };
-            if sc.water_depth_min_m > 0.0
-                && crate::step::standing_water_beside(view, cell.site) < sc.water_depth_min_m
-            {
-                read.moisture = 0.0;
-            }
-            let dt = field.excused.dt(cell.site, s.species, dt);
-            let demand = (sc.transpiration_m_per_s * areas[k] * read.moisture * air * dt).max(0.0);
-            if demand > 0.0 && stock > 0.0 {
+    let acc = &field.access;
+    let parts = crate::step::for_chunks_floor(mine.len(), threads, FIELD_DRINK_CHUNK, &mut Vec::new(), || (), |range, _| {
+        let mut part = DrinkPart::default();
+        let mut fresh = Vec::new();
+        // Each root cell's drinkable stock, `w · (pore − wp)⁺ · cap · volume`, of one stock.
+        let mut drinkable: Vec<f64> = Vec::new();
+        for c in range {
+            let cell = &field.cells[mine[c] as usize];
+            for (j, s) in cell.stocks.iter().enumerate() {
+                let k = first[c] + j;
+                let sc = config.species(s.species);
+                let entries = match acc.stocks.get(&(cell.site, s.species)) {
+                    Some(a) => &a.entries[..],
+                    // No world identity to key a cache by (a terrain-only view): read afresh.
+                    None => {
+                        fresh.clear();
+                        root_access_into(view, cell.site, sc.rooting_depth, sc.rooting_radius, side, &mut fresh);
+                        &fresh[..]
+                    }
+                };
+                drinkable.clear();
+                let (mut water, mut band, mut sat, mut stock) = (0.0, 0.0, 0.0, 0.0);
                 for &(v, w) in entries {
-                    let d = w * (view.pore(v as usize) - wp).max(0.0) * cap * volume;
-                    let share = demand * d / stock;
-                    if share > 0.0 {
-                        wants.push((v, k as u32, share));
+                    let pore = view.pore(v as usize);
+                    water += w * crate::step::available_water(mats, m, pore);
+                    band += w;
+                    if pore >= sc.saturated_pore {
+                        sat += w;
+                    }
+                    let d = w * (pore - wp).max(0.0) * cap * volume;
+                    stock += d;
+                    drinkable.push(d);
+                }
+                let mean = (band > 0.0).then(|| water / band);
+                let available = sc.damp_available(mean, 0.0);
+                let mut read = FieldRead {
+                    available: available.unwrap_or(0.0),
+                    moisture: available.map_or(0.0, |a| sc.moisture_at(a)),
+                    saturated: if band > 0.0 { sat / band } else { 0.0 },
+                };
+                if sc.water_depth_min_m > 0.0
+                    && crate::step::standing_water_beside(view, cell.site) < sc.water_depth_min_m
+                {
+                    read.moisture = 0.0;
+                }
+                let dt = field.excused.dt(cell.site, s.species, dt);
+                let demand = (sc.transpiration_m_per_s * areas[k] * read.moisture * air * dt).max(0.0);
+                if demand > 0.0 && stock > 0.0 {
+                    for (&(v, _), &d) in entries.iter().zip(&drinkable) {
+                        let share = demand * d / stock;
+                        if share > 0.0 {
+                            part.wants.push((v, k as u32, share));
+                        }
                     }
                 }
+                part.ids.push((cell.site, s.species));
+                part.reads.push(read);
+                part.entries += entries.len() as u64;
             }
-            ids.push((cell.site, s.species));
-            reads.push(read);
-            k += 1;
         }
+        part
+    });
+    let mut reads = Vec::with_capacity(total);
+    let mut n_entries = 0u64;
+    for part in parts {
+        reads.extend(part.reads);
+        wants.extend(part.wants);
+        ids.extend(part.ids);
+        n_entries += part.entries;
     }
+    for &slot in mine {
+        let n = field.cells[slot as usize].stocks.len();
+        slots.extend(std::iter::repeat_n(slot, n));
+    }
+    tally("n.drink.stocks", total as u64);
+    tally("n.drink.entries", n_entries);
+    tally("n.drink.wants", wants.len() as u64);
     reads
 }
 
 /// Credit each stock that asked what the split gave it: `got[k]` for flat stock `k`, named
 /// by `ids[k]` (the step's stocks, [`drink_wants`]). A stock of another slice keeps its own.
-pub(crate) fn credit(field: &mut GroundCover, ids: &[(Site, Species)], got: &[f64]) {
+/// `slots[k]` is where its cell sat when it asked (GC-PERF): read first, and used only when
+/// it still holds the stock's site (one cell per site, so then it is the stock's cell);
+/// otherwise the cell is looked up.
+pub(crate) fn credit(field: &mut GroundCover, ids: &[(Site, Species)], slots: &[u32], got: &[f64]) {
     for (k, &(site, species)) in ids.iter().enumerate() {
-        if let Some(s) = field.cell_mut(site).and_then(|c| c.stocks.iter_mut().find(|s| s.species == species)) {
+        let hinted = slots.get(k).map(|&i| i as usize).filter(|&i| field.cells.get(i).is_some_and(|c| c.site == site));
+        let cell = match hinted {
+            Some(i) => Some(&mut field.cells[i]),
+            None => field.cell_mut(site),
+        };
+        if let Some(s) = cell.and_then(|c| c.stocks.iter_mut().find(|s| s.species == species)) {
             s.water_m3 = got.get(k).copied().unwrap_or(0.0);
         }
     }
@@ -1468,32 +1571,64 @@ impl GroundCover {
 /// since the last sync (`pending`), read again and compared with the last one stored; each
 /// that changed, came or went joins the dirty list, in site order. The step's own cells and
 /// those few, never the rest of the field; the consumers re-lay only what it lists.
+#[cfg(test)]
 pub(crate) fn sync_shown(config: &FloraConfig, field: &mut GroundCover, act: &Active) {
-    let sites: Vec<Site> = field.members(act).iter().map(|&i| field.cells[i as usize].site).collect();
-    sync_sites(config, field, sites);
+    sync_shown_with(config, field, act, 1);
+}
+
+/// [`sync_shown`], each cell's [`Shown`] read on up to `threads` workers (GC-PERF): the
+/// same comparisons in the same order.
+pub(crate) fn sync_shown_with(config: &FloraConfig, field: &mut GroundCover, act: &Active, threads: usize) {
+    let sites: Vec<(Site, Option<u32>)> = field.members(act).iter().map(|&i| (field.cells[i as usize].site, Some(i))).collect();
+    sync_sites(config, field, sites, threads);
 }
 
 /// [`sync_shown`] of only the cells written since the last sync (an edit between steps).
 pub(crate) fn sync_pending(config: &FloraConfig, field: &mut GroundCover) {
-    sync_sites(config, field, Vec::new());
+    sync_sites(config, field, Vec::new(), 1);
 }
 
 /// The showing of `sites` (in site order) and of the pending cells brought up to date. A
 /// pending cell is listed whether or not its [`Shown`] moved: a write from outside its slice
 /// (a runner's package, a seed's cover) changes what a cursor reader draws of it (its
 /// stocks' wood and foliage) with the occupancy unchanged, and no step of its own lists it
-/// until its slice comes round.
-fn sync_sites(config: &FloraConfig, field: &mut GroundCover, mut sites: Vec<Site>) {
+/// until its slice comes round. A site may come with its cell's slot (a member's, GC-PERF:
+/// no search for it); one without is looked up.
+fn sync_sites(config: &FloraConfig, field: &mut GroundCover, mut sites: Vec<(Site, Option<u32>)>, threads: usize) {
+    #[cfg(feature = "profile")]
+    let _timer = cubarium_voxel::profile::spot::start("gc.sync_sites");
     let mut pending = std::mem::take(&mut field.show.pending);
     if !pending.is_empty() {
         pending.sort_unstable();
         pending.dedup();
-        sites.extend_from_slice(&pending);
-        sites.sort_unstable();
-        sites.dedup();
+        sites.extend(pending.iter().map(|&p| (p, None)));
+        // Site order; of a site listed twice, the one with its slot first, then kept.
+        sites.sort_unstable_by_key(|&(site, slot)| (site, slot.is_none()));
+        sites.dedup_by_key(|e| e.0);
     }
-    for site in sites {
-        let now = field.cell_at(site).and_then(|c| GroundCover::shown_of(config, c));
+    // Every site's showing now, read by chunks (nothing below writes a cell).
+    let nows: Vec<Option<Shown>> = {
+        let (field, sites) = (&*field, &sites);
+        crate::step::for_chunks_floor(sites.len(), threads, PRUNE_CHUNK, &mut Vec::new(), || (), |range, _| {
+            sites[range]
+                .iter()
+                .map(|&(site, slot)| {
+                    let cell = match slot {
+                        Some(i) => {
+                            debug_assert_eq!(field.slot(site), Some(i as usize), "a member's slot is its cell's");
+                            Some(&field.cells[i as usize])
+                        }
+                        None => field.cell_at(site),
+                    };
+                    cell.and_then(|c| GroundCover::shown_of(config, c))
+                })
+                .collect::<Vec<_>>()
+        })
+        .into_iter()
+        .flatten()
+        .collect()
+    };
+    for (&(site, _), now) in sites.iter().zip(nows) {
         if field.show.shown.get(&site).copied() == now {
             if pending.binary_search(&site).is_ok() {
                 field.show.push(site);
@@ -1661,6 +1796,8 @@ fn sync_access(config: &FloraConfig, field: &mut GroundCover, view: &VoxelView<'
             access.stocks.insert((cell.site, s.species), StockAccess { depth, radius, entries });
         }
     }
+    tally("n.access.rebuilt", rebuilt);
+    tally("n.access.entries_written", written);
     if rebuilt > 0 {
         work(|w| {
             w.field_access_rebuilt += rebuilt;
