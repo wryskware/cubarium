@@ -613,6 +613,10 @@ pub struct Support {
 }
 
 impl Stand {
+    fn sent_since(&self, start_tick: u64) -> bool {
+        self.last_send_tick.is_some_and(|t| t.get() >= start_tick)
+    }
+
     /// **The crop as a renderer reads it** (BLOOMCROWN-FRUIT): its [`CropStage`] and the fruit
     /// hanging and set as shares of `sc.fruit_cap` (`sc` this stand's species' config).
     pub fn crop_look(&self, sc: &SpeciesConfig) -> CropLook {

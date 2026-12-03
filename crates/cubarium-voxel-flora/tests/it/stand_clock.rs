@@ -93,10 +93,7 @@ fn every_visit_accounts_for_lived_ticks_through_churn_and_reload() {
     assert_eq!(previous, [96; 4]);
 }
 
-#[test]
-fn funded_donor_revisited_in_the_same_clock_holds_the_second_package() {
-    let (mut world, initial) = setup();
-    let mut c = initial.config().clone();
+fn funded_config(mut c: FloraConfig) -> FloraConfig {
     c.bloomcrown.donor_min = 0.1;
     c.bloomcrown.donor_reserve_floor = 0.0;
     c.bloomcrown.seed_mass = 1;
@@ -108,6 +105,17 @@ fn funded_donor_revisited_in_the_same_clock_holds_the_second_package() {
     c.bloomcrown.clonal_share = 0.0;
     c.bloomcrown.dispersal = cubarium_voxel_flora::Dispersal::Drop;
     c.bloomcrown.hop = 1;
+    c.bloomcrown.establish_water_min = 0.0;
+    c.bloomcrown.establish_saturated_max = 1.0;
+    c.bloomcrown.establish_light_min = 0.0;
+    c.bloomcrown.establish_light_margin = 0.0;
+    c
+}
+
+#[test]
+fn funded_donor_revisited_in_the_same_clock_holds_the_second_package() {
+    let (mut world, initial) = setup();
+    let c = funded_config(initial.config().clone());
     for x in 0..8 {
         world.apply(Terrain::SetMaterial { x, y: 2, z: 1, material: Material::Soil });
     }
@@ -160,5 +168,42 @@ fn play_speed_selects_the_period_and_keeps_the_tier_on_reload() {
             assert_eq!(flora.view().stand_at(site).unwrap().last_step_tick, expected);
             charged(&flora, site, expected);
         }
+    }
+}
+
+#[test]
+fn cross_band_runner_and_germinating_seed_start_at_their_own_births() {
+    use cubarium_voxel::weather::{DayClock, DayMode};
+    for runner in [true, false] {
+        let mut world = World::empty(Config { width: 2, depth: 1, height: 5,
+            day: DayClock { mode: DayMode::Off, ..DayClock::default() }, ..Config::default() });
+        // Only two supports, one on either side of the band boundary.
+        for x in [0, 1] {
+            world.apply(Terrain::SetMaterial { x, y: 2, z: 0, material: Material::Soil });
+        }
+        let mut c = funded_config(FloraConfig { step_every: 8, plant_slices: 2, plant_slice_tile: 0,
+            ..FloraConfig::default() }.drop_seeds_checked_each_tick());
+        c.bloomcrown.clonal_share = if runner { 1.0 } else { 0.0 };
+        c.bloomcrown.runner_reach = 1;
+        c.bloomcrown.seed_attrition_per_s = 0.0;
+        c.bloomcrown.defence_per_bite = 0.5;
+        c.bloomcrown.defence_half_life_s = 8.0 * DT;
+        c.bloomcrown.graze_refuge = 0.0;
+        let mut flora = Flora::new(c);
+        plant(&world, &mut flora, 0);
+        advance(&mut world, &mut flora, 8);
+        let receipt = flora.deliveries().first().expect("the only landing is across the boundary");
+        let child = Site { x: 1, y: 2, z: 0 };
+        assert_eq!(receipt.recipient, child);
+        assert_eq!(receipt.via, if runner { cubarium_voxel_flora::Via::Runner } else { cubarium_voxel_flora::Via::Seed });
+        let birth = if runner { 8 } else { 12 };
+        advance(&mut world, &mut flora, birth);
+        let seedling = flora.view().stand_at(child).unwrap();
+        assert_eq!(seedling.last_step_tick, birth);
+        assert_eq!(seedling.parcel, 0.0);
+        flora.take_foliage(child, 1e-5).unwrap();
+        let due = if runner { 12 } else { 20 };
+        advance(&mut world, &mut flora, due);
+        charged(&flora, child, due - birth);
     }
 }

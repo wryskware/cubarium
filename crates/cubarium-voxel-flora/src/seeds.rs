@@ -1364,7 +1364,7 @@ fn plan_propagation(
     daylight: f64,
     threads: usize,
 ) -> Vec<Vec<(usize, PropagationPlan)>> {
-    plan_propagation_with(config, view, ground, stands, donors, sky, tick, BodyTime::Fixed(dt), daylight, threads, None)
+    plan_propagation_with(config, view, ground, stands, donors, sky, tick, BodyTime::Fixed(dt), tick, daylight, threads, None)
 }
 
 /// [`plan_propagation`] through the step's column index, when there is one.
@@ -1378,6 +1378,7 @@ fn plan_propagation_with(
     sky: &[(Site, f64)],
     tick: u64,
     time: BodyTime,
+    cycle_start: u64,
     daylight: f64,
     threads: usize,
     cols: Option<&crate::columns::StandColumns>,
@@ -1401,7 +1402,7 @@ fn plan_propagation_with(
             for si in range.map(|m| donors[m] as usize) {
                 let donor = &stands[si];
                 let dt = time.dt(donor.last_step_tick);
-                if dt == 0.0 || donor.cured {
+                if dt == 0.0 || donor.cured || donor.sent_since(cycle_start) {
                     continue;
                 }
                 let sc = config.species(donor.species);
@@ -1793,7 +1794,7 @@ pub(crate) fn propagate_with(
     let donors = crate::spread::mine(act, spread_edits, stands);
     cubarium_voxel::voxel_seq!(spots, "propagate.plan");
     let plans = plan_propagation_with(
-        config, &view, ground, stands, &donors, sky, tick, time, daylight, threads, cols,
+        config, &view, ground, stands, &donors, sky, tick, time, cycle_start, daylight, threads, cols,
     );
     let mut plans = plans.iter().flatten().peekable();
     cubarium_voxel::voxel_seq_next!(spots, "propagate.sweep");
@@ -1844,7 +1845,7 @@ pub(crate) fn propagate_with(
         // ---- one whole package or nothing. A stand below `donor_min` still delivers
         // material it has already paid for.
         let package = package_of(sc);
-        if package <= 0.0 || stands[si].parcel < package || donor.last_send_tick.is_some_and(|t| t.get() >= cycle_start) {
+        if package <= 0.0 || stands[si].parcel < package || donor.sent_since(cycle_start) {
             continue;
         }
         let home = donor.site;

@@ -528,6 +528,8 @@ struct Slicing {
 struct VineAux {
     /// This root's elapsed ticks, shared by its face and spread passes.
     span: u64,
+    /// Bloom start probability over this root's elapsed time.
+    start_p: f64,
     /// Covered faces owned.
     faces: u32,
     /// Σ leafiness and Σ light · leafiness at the start of the tick.
@@ -2646,6 +2648,9 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
     let e = vc.energy_density;
     let thr = vc.contest_threshold;
 
+    let rest_mean = vc.spur_rest_s();
+    let bloom_chance = |seconds: f64| if rest_mean > 0.0 { 1.0 - (-seconds / rest_mean).exp() } else { 1.0 };
+    let slice_chance = bloom_chance(dt);
     let stepping = cover.stepping_vines();
     let slice = cover.rt.stepping.as_ref().map(|(k, _)| *k);
     let listing = cover.rt.slicing.is_some();
@@ -2670,6 +2675,7 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
         v.last_step_tick = tick;
         cover.rt.aux[vi].span = elapsed;
         let dt = step::span_dt(elapsed);
+        cover.rt.aux[vi].start_p = if elapsed == span { slice_chance } else { bloom_chance(dt) };
         if v.water < vc.dry_water {
             v.dry_s += dt;
         } else {
@@ -2756,15 +2762,12 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
     // The spur clock (plants-flowering-vines 2026-10-03): every face on its own, a random
     // rest between cycles whose mean sets the share in flower or fruit, and the amounts
     // that make the long-run production per face the knob's.
-    let rest_mean = vc.spur_rest_s();
     let flowering = vc.spur_cycle_s().is_finite();
     // POLLINATION: the faces of one bloom start together. The bloom's start is memoryless
     // at the rest's rate: this tick's chance, the same for every face of the bloom.
     let blooms_on = config.vine_bloom_shape().on();
-    let start_p = if rest_mean > 0.0 { 1.0 - (-dt / rest_mean).exp() } else { 1.0 };
     let (nectar_amount, fruit_amount) = (vc.nectar_per_flower(), vc.fruit_per_bunch());
     let wheel = cubarium_voxel::ticks_at_least_one(vc.contest_check_s);
-    let fall = dt / vc.leaf_fall_s;
     let mut litter: Vec<(Site, f64)> = Vec::new();
     let world_seed = c.seed;
     let slots: Vec<usize> = match slice {
@@ -2774,19 +2777,15 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
     let pass = FacePass {
         vc,
         view: &view,
-        dt,
         tick,
-        span,
         bloom_tick,
         world_seed,
         rest_mean,
         flowering,
         blooms_on,
-        start_p,
         nectar_amount,
         fruit_amount,
         wheel,
-        fall,
         thr,
         listing,
     };
@@ -3054,19 +3053,15 @@ const ROOT_PIECE: usize = 512;
 struct FacePass<'a> {
     vc: &'a VineConfig,
     view: &'a VoxelView<'a>,
-    dt: f64,
     tick: u64,
-    span: u64,
     bloom_tick: u64,
     world_seed: u64,
     rest_mean: f64,
     flowering: bool,
     blooms_on: bool,
-    start_p: f64,
     nectar_amount: f64,
     fruit_amount: f64,
     wheel: u64,
-    fall: f64,
     thr: f64,
     listing: bool,
 }
@@ -3175,15 +3170,9 @@ fn face_step(
     litter_at: &mut Option<Site>,
     sink: &mut impl FaceSink,
 ) -> FaceMoves {
-    let FacePass { vc, view, dt, tick, span, bloom_tick, world_seed, rest_mean, flowering, blooms_on, start_p, nectar_amount, fruit_amount, wheel, fall, thr, listing } = *p;
-    // Most roots share the slice duration and its precomputed face rates.
-    let (dt, start_p, fall) = if a.span == span {
-        (dt, start_p, fall)
-    } else {
-        let dt = step::span_dt(a.span);
-        (dt, if rest_mean > 0.0 { 1.0 - (-dt / rest_mean).exp() } else { 1.0 }, dt / vc.leaf_fall_s)
-    };
+    let FacePass { vc, view, tick, bloom_tick, world_seed, rest_mean, flowering, blooms_on, nectar_amount, fruit_amount, wheel, thr, listing } = *p;
     let span = a.span;
+    let dt = step::span_dt(span);
     let face = f.face;
     let before = f.leafiness;
     let was = (f.spur, f.nectar.to_bits(), f.fruit.to_bits(), f.visits);
@@ -3196,7 +3185,7 @@ fn face_step(
     }
     if dormant {
         if f.leafiness > 0.0 {
-            let dl = fall.min(f.leafiness);
+            let dl = (dt / vc.leaf_fall_s).min(f.leafiness);
             let lost = if f.leafiness - dl <= 1e-12 {
                 std::mem::replace(&mut f.leafiness, 0.0)
             } else {
@@ -3236,7 +3225,7 @@ fn face_step(
                 // ticks apart and start nearly together.
                 let (ka, kb, kc) = bloom.key();
                 let mut rng = Rng::keyed(DOMAIN_BLOOM, ka ^ world_seed.rotate_left(17), kb ^ (kc << 61), bloom_tick);
-                if rng.unit() < start_p {
+                if rng.unit() < a.start_p {
                     let per_face = *reserve / f64::from(a.faces.max(1));
                     if per_face >= vc.spur_reserve_min {
                         f.spur = SpurPhase::Bud;

@@ -236,8 +236,7 @@ fn decode_with(
     // The crowns are derived and not saved.
     flora.refresh_crowns(world);
     // A moved knob goes in the way a live change does (`Flora::replace_config`): the stands
-    // re-binned, the crowns refreshed and the per-slice clock carried to a new slice map
-    // (with the world's size known from the crowns just indexed).
+    // re-binned and the crowns refreshed. The clock applies the request when it advances.
     if let Some(current) = moved_to {
         flora.replace_config(current).map_err(|e| {
             anyhow::anyhow!("the saved flora config at its new defaults is not one a plant can live under: {e}")
