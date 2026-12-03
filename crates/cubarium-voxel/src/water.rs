@@ -3688,33 +3688,82 @@ fn lake_drain(w: &mut World, dt: f64) {
     if n == 0 || k <= 0.0 {
         return;
     }
+    let lake_area = n as f64 * w.config.cell_area();
+    let aquifer_storage = w.config.aquifer_volume_for_head(1.0);
+    // Moving this many m³ per metre of head closes the gap of a level lake.
+    let equilibrium = (lake_area.recip() + aquifer_storage.recip()).recip();
+    let step_dt = w.water_dt();
+    let steps = (dt / step_dt).round() as u32;
+    let conductance = k * step_dt;
+    // Group water steps only while the omitted head updates are small. For m steps
+    // of size r = dt/tau, 1 - (1-r)^m >= m*r*(1 - (m-1)*r/2). This bound keeps
+    // the excess transfer of a group under 2%, including when m is large.
+    let group = (1.0 + 0.035 * equilibrium / conductance).min(f64::from(steps)) as u32;
+    // If even one water step is stiffer than the relaxation time, settle up
+    // to equilibrium. A longer Euler step would reverse the head difference.
+    let share = |steps| (conductance * f64::from(steps)).min(equilibrium) / n as f64;
+    if group == steps {
+        lake_drain_step(w, share(steps), None);
+        return;
+    }
+
+    // Only the substeps see intermediate fills. The sleep journal and GPU upload see
+    // each changed cell once, through the ordinary free-water write path.
+    let mut fills = rustc_hash::FxHashMap::default();
+    let mut left = steps;
+    while left > 0 {
+        let count = left.min(group);
+        lake_drain_step(w, share(count), Some(&mut fills));
+        left -= count;
+    }
+    for (i, fill) in fills {
+        w.free.set(i, fill);
+        w.wet.set(i, fill > 0.0);
+    }
+}
+
+fn lake_drain_step(w: &mut World, share: f64, mut fills: Option<&mut rustc_hash::FxHashMap<usize, f64>>) {
     #[cfg(test)]
-    outlet_tests::LAKE_COLUMNS_VISITED.with(|count| count.set(count.get() + n));
+    outlet_tests::LAKE_COLUMNS_VISITED.with(|count| count.set(count.get() + w.lake_drain.len()));
     let (h, d, vm) = (w.config.height, w.config.depth, w.config.voxel_m);
-    let share = k / n as f64;
+    let unit = w.config.voxel_volume();
+    let stride = w.config.width as usize * d as usize;
     let table_m = w.config.aquifer_head_m(w.aquifer_m3);
     // Settle the sum of the cell receipts once, so small transfers combine before
     // being rounded against the full aquifer store.
     let mut aquifer_delta = 0.0;
-    for c in 0..n {
+    for c in 0..w.lake_drain.len() {
         let (x, y, z) = w.lake_drain[c];
         if y >= h || z >= d {
             continue;
         }
-        let at = |w: &World, yy: u32| w.config.index(x as i64, yy, z);
+        let bottom = w.config.index(x as i64, y, z);
+        if w.material[bottom].is_solid() {
+            continue;
+        }
+        let at = |yy| bottom + (yy - y) as usize * stride;
+        let read = |yy| {
+            let i = at(yy);
+            fills.as_ref().and_then(|fills| fills.get(&i)).copied().unwrap_or(w.free[i])
+        };
         // The surface over this cell: the top of the water standing in its column.
         let mut top = y;
-        while top + 1 < h && w.free[at(w, top)] >= 0.99 && !w.material[at(w, top + 1)].is_solid() {
+        let mut depth = 0.0;
+        let mut fill = read(top);
+        while top + 1 < h && fill >= 0.99 && !w.material[at(top + 1)].is_solid() {
+            depth += fill;
             top += 1;
+            fill = read(top);
         }
-        let surface_m = (top as f64 + w.free[at(w, top)].clamp(0.0, 1.0)) * vm;
-        let flow = share * (surface_m - table_m) * dt;
+        // Count the actual fills, so passing the near-full threshold into an empty
+        // cell above cannot jump the head past equilibrium.
+        let surface_m = (f64::from(y) + depth + fill.clamp(0.0, 1.0)) * vm;
+        let flow = share * (surface_m - table_m);
         if flow > 0.0 {
             // Down: taken off the top of the column.
             let mut moved = 0.0;
             for yy in (y..=top).rev() {
-                let i = at(w, yy);
-                moved += take_free(w, i, flow - moved);
+                moved += lake_drain_cell(w, fills.as_deref_mut(), at(yy), unit, moved - flow);
                 if flow - moved <= 1e-15 {
                     break;
                 }
@@ -3722,12 +3771,44 @@ fn lake_drain(w: &mut World, dt: f64) {
             aquifer_delta += moved;
         } else if flow < 0.0 {
             // Up: the aquifer pushes into the lake through its floor.
-            let want = (-flow).min(w.aquifer_m3 + aquifer_delta);
-            let got = emerge(w, (x, y, z), want);
-            aquifer_delta -= got;
+            let want = (-flow).min((w.aquifer_m3 + aquifer_delta).max(0.0));
+            let mut moved = 0.0;
+            for yy in y..h {
+                let i = at(yy);
+                if w.material[i].is_solid() {
+                    break;
+                }
+                moved += lake_drain_cell(w, fills.as_deref_mut(), i, unit, want - moved);
+                if want - moved <= 1e-15 {
+                    break;
+                }
+            }
+            aquifer_delta -= moved;
         }
     }
     w.aquifer_m3 += aquifer_delta;
+}
+
+fn lake_drain_cell(
+    w: &mut World,
+    fills: Option<&mut rustc_hash::FxHashMap<usize, f64>>,
+    i: usize,
+    unit: f64,
+    change: f64,
+) -> f64 {
+    let Some(fills) = fills else {
+        return if change > 0.0 { add_free(w, i, change) } else { take_free(w, i, -change) };
+    };
+    let before = fills.get(&i).copied().unwrap_or(w.free[i]);
+    let (after, moved) = if change > 0.0 {
+        cubarium_rules::water::fill(before, change, unit)
+    } else {
+        cubarium_rules::water::empty(before, -change, unit)
+    };
+    if moved > 0.0 {
+        fills.insert(i, after);
+    }
+    moved
 }
 
 /// Whether `CUBARIUM_OUTLET_TRACE` asked the outlet to say what it takes and what stands
@@ -3944,6 +4025,34 @@ mod outlet_tests {
         assert!(w.aquifer_m3 > aquifer);
         assert!(max_residual < 1e-12 * total);
         println!("240 CPU ticks: maximum residual {max_residual:.3e} m³");
+    }
+
+    #[test]
+    fn lake_seepage_substeps_stop_at_equilibrium_and_mark_each_cell_once() {
+        let period = 20;
+        for table in [1.0, 1.25] {
+            let mut w = seepage_lake(period);
+            w.config.lake_drain_m2_per_s = 1e3;
+            w.tick = crate::cadence::LAKE_SEEPAGE;
+            w.aquifer_m3 = w.config.aquifer_volume_for_head(table);
+            let total = w.view().stored_m3();
+            // The two stores share a surface of 1.125 m and a table at `table`.
+            // The common head is their storage-weighted average (4 and 1.4 m³/m).
+            let common = (4.0 * 1.125 + 1.4 * table) / 5.4;
+            let n = w.lake_drain.len();
+            w.free.log_restart();
+            LAKE_COLUMNS_VISITED.with(|count| count.set(0));
+            outlet(&mut w);
+            assert!((w.aquifer_head_m() - common).abs() < 1e-12);
+            for &(x, y, z) in &w.lake_drain {
+                let fill = w.free[w.config.index(i64::from(x), y, z)];
+                assert!(((f64::from(y) + fill) * w.config.voxel_m - common).abs() < 1e-12);
+            }
+            assert!((w.view().stored_m3() - total).abs() < 1e-12);
+            assert_eq!(w.free.log_take().unwrap().len(), n);
+            let visited = LAKE_COLUMNS_VISITED.with(|count| count.get());
+            assert!(visited > n && visited <= n * period as usize);
+        }
     }
 
     #[test]
