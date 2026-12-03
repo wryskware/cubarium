@@ -2193,15 +2193,15 @@ pub(super) fn kill_into(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, j: u
             fauna.ledger_mut().vigil.kills_adult[f.index()] += 1;
         }
     }
-    let faces = view.map_or_else(|| vec![a.site], |v| corpse_faces(v, &fauna.config, &a));
-    lay_remains(fauna, flora, &a, cause, eater, faces);
+    let ground = view.map(|v| crate::remains::lie(v, &fauna.config, a.founder, a.body, a.pose, a.site));
+    lay_remains(fauna, flora, &a, cause, eater, ground);
 }
 
 /// An ordinary death (starved, drowned, dried out, aged, fallen): the body becomes its
 /// remains record over its footprint ([`lay_remains`]), as a kill's does.
 pub(super) fn bury_corpse(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, a: &Animal, cause: Departure, view: &VoxelView<'_>) {
-    let faces = corpse_faces(view, &fauna.config, a);
-    lay_remains(fauna, flora, a, cause, None, faces);
+    let ground = crate::remains::lie(view, &fauna.config, a.founder, a.body, a.pose, a.site);
+    lay_remains(fauna, flora, a, cause, None, Some(ground));
 }
 
 /// **CARCASS: the faces a body's corpse sheds to.** The body's own face first, then the
@@ -2212,6 +2212,9 @@ pub(super) fn bury_corpse(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, a:
 /// with no such face (a ledge's edge, a wall, past a ring's wall) takes nothing; a body
 /// with no geometry, or whose disc reaches no other face, sheds to its own face alone.
 /// Each column once, however small the world.
+/// (Tests: the death paths read it through [`crate::remains::lie`], which keeps only the faces
+/// that hold the body.)
+#[cfg(test)]
 pub(crate) fn corpse_faces(view: &VoxelView<'_>, config: &crate::FaunaConfig, a: &Animal) -> Vec<Site> {
     body_faces(view, config, a.founder, a.body, a.pose, a.site)
 }
@@ -2256,11 +2259,17 @@ pub(crate) fn body_faces(view: &VoxelView<'_>, config: &crate::FaunaConfig, foun
 /// **REMAINS: the one path a dead body takes** ([`crate::Remains`]), whatever killed it.
 /// The whole animal, whatever is left of it (a corpse with no organic matter left is still a
 /// corpse with mineral in it), stays on this layer as its record, lying at its pose on its
-/// face with `faces` under its footprint; the stomach's raw food goes with it as raw matter.
+/// face with the faces that hold it under its footprint (`ground`, [`crate::remains::lie`]: a
+/// body whose ground is gone comes down its column; `None` without the ground at hand: its own
+/// face, read again at the next settle); the stomach's raw food goes with it as raw matter.
 /// An immediate `eater` (a killer, a groomer) takes its first bite off the fresh body first,
 /// as far as its stomach has room. The death is booked. The record holds what the body held at
 /// death, before the bite, so a kill and an ordinary death of the same body lay the same record.
-fn lay_remains(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, a: &Animal, cause: Departure, eater: Option<u64>, faces: Vec<Site>) {
+fn lay_remains(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, a: &Animal, cause: Departure, eater: Option<u64>, ground: Option<(Site, Vec<Site>)>) {
+    let (site, faces) = ground.unwrap_or_else(|| {
+        fauna.remains_ground = None;
+        (a.site, vec![a.site])
+    });
     let fed = a.stomach.total();
     let at_death = corpse_contents(a);
     let mut record = crate::Remains {
@@ -2268,8 +2277,8 @@ fn lay_remains(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, a: &Animal, c
         lineage: a.founder,
         body: a.body,
         // It lies on its face: a body that died aloft or on a wall comes down to it.
-        pose: crate::Pose { y_m: fauna.world_geometry.map_or(a.pose.y_m, |(_, v)| crate::encounter::surface_m(a.site.y, v)), ..a.pose },
-        site: a.site,
+        pose: crate::Pose { y_m: fauna.world_geometry.map_or(a.pose.y_m, |(_, v)| crate::encounter::surface_m(site.y, v)), ..a.pose },
+        site,
         faces,
         died_tick: fauna.tick,
         cause,
@@ -2284,7 +2293,7 @@ fn lay_remains(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, a: &Animal, c
         if taken.organic > 0.0 {
             // Internal body-to-stomach transfer, not an intake across the flora boundary.
             fauna.ledger_mut().book_eaten_remains(taken);
-            fauna.animals[i].bite = crate::LastBite(Some(Site { y: a.site.y + 1, ..a.site }));
+            fauna.animals[i].bite = crate::LastBite(Some(Site { y: site.y + 1, ..site }));
             if let Some(prey) = a.founder {
                 fauna.ledger_mut().eaten_carrion_by_founder_prey[f.index()][prey.index()] += taken.organic;
             }

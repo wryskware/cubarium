@@ -331,7 +331,8 @@ fn first_decision_recognising_a_kill_drags_before_eating() {
     let id = ids[0];
     let at = mouth_site(&f, &w, id);
     let c = lay(&mut f, at, 6.0, 60.0);
-    let killed = 9001;
+    // REMAINS: a kill's record keeps the dead animal's id, and a hound knows its kill by it.
+    let killed = c;
     let focus = Track {
         known: true,
         id: killed,
@@ -379,13 +380,13 @@ fn named_save_keeps_drag_and_old_save_without_fields_loads_idle() {
     let m = loaded.hound(ids[0]).unwrap();
     assert_eq!(m.drag, Some(32));
     assert_eq!(m.drag_since, 7);
-    assert!(!m.dragging);
+    assert!(m.dragging, "REMAINS-FIX: the carry decision is saved, so a load carries on");
 
     fn strip(v: &mut ciborium::Value) -> usize {
         match v {
             ciborium::Value::Map(fields) => {
                 let n = fields.len();
-                fields.retain(|(k, _)| !matches!(k, ciborium::Value::Text(s) if s == "drag_id" || s == "drag_since"));
+                fields.retain(|(k, _)| !matches!(k, ciborium::Value::Text(s) if s == "drag_id" || s == "drag_since" || s == "dragging"));
                 n - fields.len() + fields.iter_mut().map(|(_, v)| strip(v)).sum::<usize>()
             }
             ciborium::Value::Array(items) => items.iter_mut().map(strip).sum(),
@@ -395,7 +396,7 @@ fn named_save_keeps_drag_and_old_save_without_fields_loads_idle() {
     let mut old: ciborium::Value = cubarium_voxel::statecodec::decode(&f.save_core_only()).unwrap();
     assert_eq!(
         strip(&mut old),
-        2,
+        3,
         "fixture: only the new saved Hound fields were removed"
     );
     let old_bytes = cubarium_voxel::statecodec::encode(&old);
@@ -405,6 +406,18 @@ fn named_save_keeps_drag_and_old_save_without_fields_loads_idle() {
     assert_eq!(m.drag_since, 0);
     assert!(!m.dragging);
     assert_eq!(m.carcass, Some(32), "unrelated old memory survives");
+}
+
+/// REMAINS-FIX: a hound's whole memory comes back from a save, its carry decision and its
+/// carrion trail's clock included, so a load between two decisions steps as the running world.
+#[test]
+fn a_saved_hound_keeps_its_carry_decision_and_its_trail() {
+    let (_w, mut f, _flora, ids) = setup(1);
+    hold(&mut f, ids[0], 32, true);
+    f.side_mut(|s| s.hounds.get_mut(&ids[0]).unwrap().trail = [5, 9]);
+    let loaded = Fauna::load(&f.save()).unwrap();
+    assert_eq!(loaded.hound(ids[0]), f.hound(ids[0]));
+    assert_eq!(loaded.hound(ids[0]).unwrap().trail, [5, 9]);
 }
 
 #[test]

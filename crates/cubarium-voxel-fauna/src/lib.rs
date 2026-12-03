@@ -5525,6 +5525,12 @@ pub struct FaunaCore {
     /// id order, holding its own stock until it is eaten, butchered or rotted away.
     #[serde(default)]
     pub(crate) remains: Vec<Remains>,
+    /// The world's solid cells (its [`cubarium_voxel::VoxelView::solid_cache_key`]) the dead
+    /// bodies were last read on ([`remains::settle`]): they are read again when it changes.
+    /// A cache, not state: a record's site and faces are a function of the ground and its
+    /// pose, so a load (`None`) reads them again and gets what the running world holds.
+    #[serde(skip)]
+    pub(crate) remains_ground: Option<(u64, u64)>,
     /// ECS-S8b CORE-SPLIT: the books ([`live::Books`]) — read anywhere, written in a lane.
     ledger: live::Books<FaunaLedger>,
     /// Exact paid body creations since construction/load; runtime instrumentation only.
@@ -7425,6 +7431,7 @@ impl FaunaCore {
             strike_intents: Vec::new(),
             clutches: Default::default(),
             remains: Vec::new(),
+            remains_ground: None,
             larvae: Default::default(),
             ledger: live::Books::new(FaunaLedger::default()),
             born_by_founder: live::Books::new([0; Founder::COUNT]),

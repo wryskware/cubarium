@@ -57,8 +57,9 @@ pub struct Remains {
     pub pose: Pose,
     /// The support face it lies on.
     pub site: Site,
-    /// The faces under its footprint that its decomposition sheds to, own face first
-    /// ([`crate::step::corpse_faces`], read where it came to lie).
+    /// The faces under its footprint that hold it, own face first: those its decomposition
+    /// sheds to and a mouth reaches it from ([`lie`]: read where it came to lie, and again
+    /// whenever the ground's solid cells change, [`settle`]). Empty while nothing holds it.
     pub faces: Vec<Site>,
     /// The layer's tick it died on.
     pub died_tick: u64,
@@ -143,15 +144,75 @@ pub(crate) fn find_mut(list: &mut [Remains], id: u64) -> Option<&mut Remains> {
     list.binary_search_by_key(&id, |r| r.id).ok().map(move |i| &mut list[i])
 }
 
+/// **Where a dead body lies on the ground as it is now**: its support face and the faces under
+/// its footprint that hold it, own face first. A body of `lineage` and size `body` at `pose`
+/// on `site` lies on `site` while that is a support face; with the ground under it gone (dug
+/// out, not built over) it falls down its own column to the highest support face there, as a
+/// live body does ([`crate::step::begin`]'s terrain rule), and lies there. Its footprint is
+/// read from where it lies ([`crate::step::body_faces`]) and only support faces count, so its
+/// own face drops out when it is buried and no other column holds it. **Empty when no face
+/// holds it at all** (buried with nothing under its footprint, or nothing below it in its
+/// column): it then keeps everything it holds on its record, rots and sheds nothing and does
+/// not end ([`decay`], [`end_spent`]) until the ground holds it again.
+///
+/// A fixed point: a body read where this put it reads the same, so the faces are a function
+/// of the ground and the pose, however often they are read ([`settle`]).
+pub(crate) fn lie(view: &cubarium_voxel::VoxelView<'_>, config: &crate::FaunaConfig, lineage: Option<Founder>, body: f64, pose: Pose, site: Site) -> (Site, Vec<Site>) {
+    let x = i64::from(site.x);
+    let mut site = site;
+    let inside = site.y < view.config.height && site.z < view.config.depth;
+    if inside && !view.is_support(x, site.y, site.z) && !view.is_solid(x, site.y, site.z) {
+        if let Some(y) = (0..site.y).rev().find(|&y| view.is_support(x, y, site.z)) {
+            site.y = y;
+        }
+    }
+    let mut faces = crate::step::body_faces(view, config, lineage, body, pose, site);
+    faces.retain(|f| view.is_support(i64::from(f.x), f.y, f.z));
+    (site, faces)
+}
+
+/// **The dead bodies on the ground as it is now** (the tick's start, and the remains' tick
+/// before they shed): every record read again where it lies ([`lie`]) when the world's solid
+/// cells have changed since the last read (or the world has no version to tell): a body whose
+/// ground was dug out comes down its column, and the faces it sheds to, a mouth reaches it
+/// from and its scent and drawing stand on are those that hold it now. Serial, in id order.
+pub(crate) fn settle(fauna: &mut crate::live::Cx<'_>, view: &cubarium_voxel::VoxelView<'_>) {
+    let key = view.solid_cache_key();
+    if fauna.remains.is_empty() || (key.is_some() && key == fauna.remains_ground) {
+        fauna.remains_ground = key;
+        return;
+    }
+    let config = fauna.config.clone();
+    let v = view.config.voxel_m;
+    for r in fauna.remains.iter_mut() {
+        let (site, faces) = lie(view, &config, r.lineage, r.body, r.pose, r.site);
+        if site != r.site {
+            r.site = site;
+            r.pose.y_m = crate::surface_m(site.y, v);
+        }
+        r.faces = faces;
+    }
+    fauna.remains_ground = key;
+}
+
 /// **A dead body dragged** (VH-DRAG): a pose change. Record `r` comes to lie at `(x, z)` on
 /// face `site` (on that face, its heading kept), and the faces under its footprint are read
-/// again where it lies now ([`crate::step::body_faces`]), so its decomposition sheds there.
-/// Everything it holds moves with it: matter, rot and the time of death.
-pub(crate) fn drag_to(r: &mut Remains, view: &cubarium_voxel::VoxelView<'_>, config: &crate::FaunaConfig, (x, z): (f64, f64), site: Site) {
+/// again where it lies now ([`lie`]), so its decomposition sheds there. Everything it holds
+/// moves with it: matter, rot and the time of death. **Refused** (`false`, the record
+/// unmoved) when `site` is not a support face: a body is never carried to where nothing
+/// holds it (the old ground carcass's move refused a bad destination too).
+pub(crate) fn drag_to(r: &mut Remains, view: &cubarium_voxel::VoxelView<'_>, config: &crate::FaunaConfig, (x, z): (f64, f64), site: Site) -> bool {
+    if !(x.is_finite() && z.is_finite()) || !view.is_support(i64::from(site.x), site.y, site.z) {
+        return false;
+    }
     let v = view.config.voxel_m;
-    r.pose = Pose { x, z, y_m: crate::surface_m(site.y, v), heading_rad: r.pose.heading_rad };
+    let pose = Pose { x, z, y_m: crate::surface_m(site.y, v), heading_rad: r.pose.heading_rad };
+    let (lies, faces) = lie(view, config, r.lineage, r.body, pose, site);
+    debug_assert_eq!(lies, site, "a supported face holds the body where it is");
+    r.pose = pose;
     r.site = site;
-    r.faces = crate::step::body_faces(view, config, r.lineage, r.body, r.pose, site);
+    r.faces = faces;
+    true
 }
 
 /// `want` organic matter off record `r`, with its mineral and energy pro rata, never more
@@ -161,16 +222,21 @@ pub(crate) fn take(r: &mut Remains, want: f64) -> Taken {
     crate::step::take_from_pool(&mut r.held, want)
 }
 
-/// **The remains' tick** (the deaths phase's last step): on the decomposition cadence every
-/// record rots ([`decay`]); then every record at or below its spent threshold ends
-/// ([`end_spent`]). Serial, in id order.
-pub(crate) fn step(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora) {
+/// **The remains' tick** (the deaths phase's last step): the records read on the ground as it
+/// is now ([`settle`]); on the decomposition cadence every record rots for the time it has
+/// been dead since the last step, at most the cadence ([`decay`]: a body that died this tick
+/// has been dead for no time and loses nothing); then every record at or below its spent
+/// threshold ends ([`end_spent`]). Serial, in id order.
+pub(crate) fn step(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, view: &cubarium_voxel::VoxelView<'_>) {
     if fauna.remains.is_empty() {
         return;
     }
+    settle(fauna, view);
     let every = cubarium_voxel::ticks_at_least_one(fauna.config.remains.decay_every_s).max(1);
     if fauna.tick % every == 0 {
-        decay(fauna, flora, every as f64 * cubarium_voxel::DT);
+        let dt = every as f64 * cubarium_voxel::DT;
+        let now = fauna.tick;
+        decay_each(fauna, flora, |r| dt.min(r.dead_s(now)));
     }
     let spent = fauna.config.remains.spent_fraction;
     end_spent(fauna, flora, spent);
@@ -180,11 +246,22 @@ pub(crate) fn step(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora) {
 /// ([`cubarium_voxel_flora::FloraConfig::carrion_decomposition`], the same knob): `rate · dt`
 /// of the organic matter it holds respired out of the system, its mineral shed at the same
 /// fraction in even shares to its faces, its energy out as heat at the same fraction, so
-/// neither density moves.
+/// neither density moves. A record no face holds ([`lie`]) keeps everything. (Tests: the tick
+/// charges each record only its own time dead, [`step`].)
+#[cfg(test)]
 pub(crate) fn decay(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, dt: f64) {
+    decay_each(fauna, flora, |_| dt);
+}
+
+/// `dt_of(record)` seconds of decomposition on each record ([`decay`]'s rule).
+fn decay_each(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, dt_of: impl Fn(&Remains) -> f64) {
     let rate = flora.config().carrion_decomposition.max(0.0);
     let mut list = std::mem::take(&mut fauna.remains);
     for r in list.iter_mut() {
+        let dt = dt_of(r);
+        if !(dt > 0.0) || r.faces.is_empty() {
+            continue;
+        }
         let organic = r.held.organic;
         // The step keeps `1 − rate·dt` of the tissue; `rot` adds what keeps `exp(−rot)` exactly
         // that (capped where the step takes everything).
@@ -203,21 +280,22 @@ pub(crate) fn decay(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, dt: f64)
         l.decomposed_organic_out += dec;
         l.decomposed_energy_out += energy;
         l.decomposed_mineral_shed += mineral;
-        shed(fauna, flora, &r.faces, r.site, Taken { organic: 0.0, mineral, energy: 0.0 });
+        shed(fauna, flora, &r.faces, Taken { organic: 0.0, mineral, energy: 0.0 });
     }
     fauna.remains = list;
 }
 
 /// End every record holding no more organic matter than `spent` of what its body died with:
 /// what it still holds goes to the ground's carrion under its footprint in even shares, own
-/// face first, and the record is gone.
+/// face first, and the record is gone. A record no face holds ([`lie`]) stays, everything
+/// it holds on it, until the ground holds it again.
 pub(crate) fn end_spent(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, spent: f64) {
     let mut list = std::mem::take(&mut fauna.remains);
     list.retain(|r| {
-        if r.held.organic > spent * r.at_death.organic {
+        if r.held.organic > spent * r.at_death.organic || r.faces.is_empty() {
             return true;
         }
-        shed(fauna, flora, &r.faces, r.site, r.held);
+        shed(fauna, flora, &r.faces, r.held);
         false
     });
     fauna.remains = list;
@@ -232,10 +310,10 @@ pub(crate) fn end_all(fauna: &mut crate::Fauna, flora: &mut Flora) {
 
 /// `what` to the ground under a body's footprint in even shares, own face first: carrion
 /// (mineral and energy alone go to the face's mineral pool and out as heat, the plant layer's
-/// rule for a deposit with no organic matter).
-fn shed(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, faces: &[Site], site: Site, what: Taken) {
-    let own = [site];
-    let faces = if faces.is_empty() { &own[..] } else { faces };
+/// rule for a deposit with no organic matter). `faces` is never empty (a record no face holds
+/// neither rots nor ends).
+fn shed(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, faces: &[Site], what: Taken) {
+    debug_assert!(!faces.is_empty(), "a body sheds only to faces that hold it");
     for (&face, share) in faces.iter().zip(even_shares(what, faces.len())) {
         fauna.ledger_mut().book_deposit(flora, face, DepositKind::Carrion, share);
     }
@@ -277,6 +355,8 @@ impl crate::Fauna {
                 rot: 0.0,
             };
             insert(&mut cx.remains, r);
+            // Laid without the ground at hand: the next settle reads it where it lies.
+            cx.remains_ground = None;
         });
         Some(id)
     }

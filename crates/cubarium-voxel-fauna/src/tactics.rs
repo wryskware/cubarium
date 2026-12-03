@@ -516,9 +516,9 @@ pub struct Hound {
     pub held_since: u64,
     pub held_on: Option<u64>,
     /// **The carrion trail** (SCENT-CARRION, [`carrion_trail`]): the tick its current trail
-    /// began and the tick of its last sample on it (`[0, 0]`: none). Not saved (no layout
-    /// change): a load starts any trail afresh.
-    #[serde(skip)]
+    /// began and the tick of its last sample on it (`[0, 0]`: none). Saved by name: its
+    /// give-up clock runs on through a load as in the running world (LOAD-EQUAL).
+    #[serde(default)]
     pub trail: [u64; 2],
     /// **VH-DRAG** ([`drag_home`]): the kill it drags home, by remains id (REMAINS), and the
     /// tick that kill was made. Saved by name (`#[serde(default)]`): a load continues the
@@ -528,8 +528,9 @@ pub struct Hound {
     #[serde(default)]
     pub drag_since: u64,
     /// Its last decision was a drag step, so its walk carries the carcass ([`drag_carcasses`]).
-    /// Not saved: a load waits for its next decision.
-    #[serde(skip)]
+    /// Saved by name: a decision holds until the next one, so a load between two carries the
+    /// body on the next step as the running world does (LOAD-EQUAL).
+    #[serde(default)]
     pub dragging: bool,
     /// **VH-MEND, the starving clock** ([`Tactics::desperate_s`]): the tick its emergency
     /// latch started running (0: clock reset). A meal that builds reserve resets it before
@@ -1943,7 +1944,8 @@ fn drag_home(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, fo
 /// length and a voxel of where it lies) and its body can still move it. REMAINS: a drag is a
 /// **pose change** ([`crate::remains::drag_to`]): the record comes to lie at the hound's point
 /// on its support face, heading kept, and the faces under its footprint are read again there;
-/// everything it holds, its rot and its time of death go with it.
+/// everything it holds, its rot and its time of death go with it. A hound standing on no
+/// support face does not carry it (the drag is refused, [`crate::remains::drag_to`]).
 /// **The claim**: a body moves once a tick; the first in id order to carry it wins, and a
 /// later hound holding the same body lets go. Home within `drag_home_m` of the den, the drag
 /// ends.
@@ -1980,11 +1982,14 @@ pub(crate) fn drag_carcasses(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'
         if distance(&a, from.0, from.1, ring) > phys.body_at(a.body).length_m + v || carrion > pk.drag_max_body_ratio * a.body {
             continue;
         }
+        // A hound standing where nothing holds the body (swimming, mid-jump) does not carry it
+        // there: the body stays, and the drag goes on from its next step.
         let mut list = std::mem::take(&mut fauna.remains);
-        if let Some(r) = crate::remains::find_mut(&mut list, c) {
-            crate::remains::drag_to(r, view, &fauna.config, to, a.site);
-        }
+        let moved = crate::remains::find_mut(&mut list, c).is_some_and(|r| crate::remains::drag_to(r, view, &fauna.config, to, a.site));
         fauna.remains = list;
+        if !moved {
+            continue;
+        }
         claimed.push(c);
         let (mx, mz) = ring.delta(from, to);
         let (hx, hz) = ring.delta(centre(den, v), to);
@@ -2241,10 +2246,12 @@ pub(crate) fn tactic(
         let sensed = fauna.percept(id).and_then(|p| p.track(tid).copied());
         let last = fauna.percept(id).map(|p| p.focus).filter(|f| f.known && f.id == tid);
         let lastk = sensed.or(last);
-        // Gone from its senses with a carcass where it was last sensed: its kill.
+        // Gone from its senses with its own dead body (REMAINS: the record keeps the dead
+        // animal's id) known to it where it was last sensed: its kill. Another body lying
+        // there (a bystander, an older kill) is not its prey.
         let kill = if sensed.is_none() {
             lastk.and_then(|k| {
-                fauna.percept(id).and_then(|p| p.carcass_ids().filter(|&c| feast_left(fauna, c)).find(|&c| {
+                fauna.percept(id).and_then(|p| p.carcass_ids().filter(|&c| c == tid && feast_left(fauna, c)).find(|&c| {
                     let (x, z) = at(fauna, c);
                     gap(k.x, k.z, x, z, ring).2 <= tac.kill_site_m
                 }))

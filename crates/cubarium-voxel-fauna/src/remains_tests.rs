@@ -278,3 +278,96 @@ fn a_body_eaten_from_two_mouths_in_one_tick_conserves() {
     assert_eq!(fauna.ledger.eaten_organic_in, 0.0, "nothing came across from the plants");
     assert_closes(&fauna, "after the shared meal");
 }
+
+/// `material` over the columns `x0..=x1` × `z0..=z1`, rows `y0..=y1`.
+fn fill(world: &mut World, (x0, x1): (u32, u32), (z0, z1): (u32, u32), (y0, y1): (u32, u32), material: cubarium_voxel::Material) {
+    for x in x0..=x1 {
+        for z in z0..=z1 {
+            for y in y0..=y1 {
+                world.apply(cubarium_voxel::Command::SetMaterial { x: i64::from(x), y, z, material });
+            }
+        }
+    }
+}
+
+/// **A body whose ground is dug out comes down its column and lies on what holds it now**
+/// (REMAINS-FIX, defect 2's sibling). The top layer is dug out under a dead frondgrazer's whole
+/// 3 × 3 footprint: once the ground is read again, the record lies one row down, its pose at
+/// that face's surface, every face it holds is a support face with its own first, and its end
+/// lands on those faces alone, conserved.
+#[test]
+fn a_body_whose_ground_is_dug_out_comes_down_and_lands_where_it_lies() {
+    let (mut world, mut flora, mut fauna) = scene();
+    let id = add(&mut fauna, &world, Founder::Browser, 8, 6);
+    die(&mut fauna, &world, &mut flora, id, Departure::Aged);
+    assert!(record(&fauna, id).faces.len() > 1, "fixture: a footprint of several faces");
+    fill(&mut world, (7, 9), (5, 7), (SURFACE_Y, SURFACE_Y), cubarium_voxel::Material::Air);
+    fauna.lane(|cx| crate::remains::settle(cx, &world.view()));
+    let r = record(&fauna, id);
+    let down = Site { x: 8, y: SURFACE_Y - 1, z: 6 };
+    assert_eq!(r.site, down, "it came down its own column");
+    assert_eq!(r.pose.y_m, crate::surface_m(down.y, VOXEL_M), "its pose with it");
+    assert_eq!(r.faces.first(), Some(&down));
+    assert!(r.faces.iter().all(|f| world.view().is_support(i64::from(f.x), f.y, f.z)), "only faces that hold it: {:?}", r.faces);
+    let faces = r.faces.clone();
+    crate::remains::end_all(&mut fauna, &mut flora);
+    assert!(fauna.view().remains.is_empty());
+    for g in flora.view().ground {
+        assert!(faces.contains(&g.site), "landed on {:?}, not under the body", g.site);
+    }
+    boundary_agrees(&fauna, &flora, "after the landing");
+    assert_closes(&fauna, "after the landing");
+    flora_closes(&flora, "after the landing");
+}
+
+/// **A body nothing holds keeps all it holds** (REMAINS-FIX): built over (rock to the world's
+/// top over its whole footprint) it has no face to shed to, so a decay step and the end leave
+/// its record and its stock untouched, nothing reaches the ground, and the books close; once
+/// the rock is gone it lies on its face again and ends there.
+#[test]
+fn a_body_nothing_holds_keeps_its_stock_until_the_ground_holds_it_again() {
+    let (mut world, mut flora, mut fauna) = scene();
+    let id = add(&mut fauna, &world, Founder::Browser, 8, 6);
+    die(&mut fauna, &world, &mut flora, id, Departure::Aged);
+    let before = record(&fauna, id);
+    let top = world.config().height - 1;
+    fill(&mut world, (7, 9), (5, 7), (SURFACE_Y + 1, top), cubarium_voxel::Material::Rock);
+    fauna.lane(|cx| {
+        crate::remains::settle(cx, &world.view());
+        crate::remains::decay(cx, &mut flora, 60.0);
+    });
+    crate::remains::end_all(&mut fauna, &mut flora);
+    let r = record(&fauna, id);
+    assert!(r.faces.is_empty(), "nothing holds it: {:?}", r.faces);
+    assert_eq!((r.held, r.rot, r.site), (before.held, before.rot, before.site));
+    assert!(flora.view().ground.is_empty(), "nothing reached the ground");
+    assert_closes(&fauna, "while it is held");
+    fill(&mut world, (7, 9), (5, 7), (SURFACE_Y + 1, top), cubarium_voxel::Material::Air);
+    fauna.lane(|cx| crate::remains::settle(cx, &world.view()));
+    assert_eq!(record(&fauna, id).faces, before.faces, "the same ground holds it as before");
+    crate::remains::end_all(&mut fauna, &mut flora);
+    assert!(fauna.view().remains.is_empty());
+    boundary_agrees(&fauna, &flora, "after the end");
+    flora_closes(&flora, "after the end");
+}
+
+/// **A drag to where nothing holds the body is refused** (REMAINS-FIX, defect 3): the record
+/// is unmoved and the call says so; a drag to a support face moves it.
+#[test]
+fn a_drag_to_an_unsupported_place_is_refused() {
+    let (mut world, mut flora, mut fauna) = scene();
+    let id = add(&mut fauna, &world, Founder::Browser, 8, 6);
+    die(&mut fauna, &world, &mut flora, id, Departure::Aged);
+    let before = record(&fauna, id);
+    let hole = Site { x: 20, y: SURFACE_Y, z: 6 };
+    fill(&mut world, (20, 20), (6, 6), (SURFACE_Y, SURFACE_Y), cubarium_voxel::Material::Air);
+    let open = Site { x: 30, y: SURFACE_Y, z: 6 };
+    let config = fauna.config.clone();
+    let to = |s: Site| ((f64::from(s.x) + 0.5) * VOXEL_M, (f64::from(s.z) + 0.5) * VOXEL_M);
+    let refused = fauna.lane(|cx| crate::remains::drag_to(crate::remains::find_mut(&mut cx.remains, id).unwrap(), &world.view(), &config, to(hole), hole));
+    assert!(!refused, "no support at the hole");
+    assert_eq!(record(&fauna, id), before, "the body stayed");
+    let moved = fauna.lane(|cx| crate::remains::drag_to(crate::remains::find_mut(&mut cx.remains, id).unwrap(), &world.view(), &config, to(open), open));
+    assert!(moved);
+    assert_eq!(record(&fauna, id).site, open);
+}

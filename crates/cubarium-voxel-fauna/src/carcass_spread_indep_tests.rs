@@ -366,11 +366,14 @@ fn a_climber_on_a_cliff_and_a_flyer_aloft_land_whole_on_their_own_face() {
 }
 
 /// The body's own face no longer a support face (the column dug out under it before it
-/// died) while its neighbours are: the neighbours each take a share, and the own face's
-/// share is not lost: the plant layer's next step books it out as removed, and both
-/// layers' books close.
+/// died) while its neighbours are: the body lies on what holds it now (REMAINS: it comes down
+/// its own column as a live body would, or rests on its supported neighbours), so every share
+/// lands on a support face and none in the air over the hole; the whole body is received, and
+/// both layers' books close through the plant layer's next step with nothing to book out.
+/// (Until REMAINS-FIX the own face took a share into the air and the plant step booked it out
+/// as removed.)
 #[test]
-fn an_unsupported_own_face_keeps_the_books_closed_through_the_next_plant_step() {
+fn an_unsupported_own_face_sheds_only_to_faces_that_hold_the_body() {
     let mut world = clock_off(7);
     let mut flora = Flora::new(FloraConfig::default());
     let mut fauna = new_fauna();
@@ -383,13 +386,15 @@ fn an_unsupported_own_face_keeps_the_books_closed_through_the_next_plant_step() 
     assert!(!world.view().is_support(8, Y, 6), "precondition: the own face is gone");
     let want = die(&mut fauna, &world, &mut flora, id);
     let faces = carrion_faces(&flora);
-    assert_eq!(faces.len(), 9, "the eight supported neighbours and the own face: {faces:?}");
-    let on_own = carrion_at(&flora, own);
-    eprintln!("CARCASS unsupported own face: {on_own} of {} organic on it", want.organic);
+    assert!(!faces.is_empty(), "the body landed somewhere");
+    for f in &faces {
+        assert!(world.view().is_support(i64::from(f.x), f.y, f.z), "a share on {f:?}, which holds nothing: {faces:?}");
+    }
+    assert_eq!(carrion_at(&flora, own), 0.0, "nothing shed into the air over the hole");
+    assert_received(&fauna, &flora, want);
     let removed0 = flora.view().ledger.removed_organic_out;
     flora.step(&mut world);
-    assert_eq!(carrion_at(&flora, own), 0.0, "the unsupported face's stock is booked out");
-    assert!(flora.view().ledger.removed_organic_out - removed0 >= on_own * (1.0 - 1e-9), "booked out as removed");
+    assert_eq!(flora.view().ledger.removed_organic_out, removed0, "no share to book out");
     assert_flora_closes(&flora, "after the plant step");
     assert_closes(&fauna, "after the death");
 }

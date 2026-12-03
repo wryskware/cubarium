@@ -875,7 +875,18 @@ fn meal_step_among<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view:
         fauna.me_mut(i).mobility.falling = true;
         Actions { forward: 0.0, turn: 0.0, feed: 0.0 }
     };
-    if !above_meal && mouth_on_carcass(&fauna.layer().core().remains, view, &a, &geometry) {
+    // A meal aimed at one body (`only`) eats that body: another lying where it lay (its
+    // replacement, a bystander) is no meal of it.
+    let at_mouth = !above_meal && {
+        let list = &fauna.layer().core().remains;
+        match only {
+            Some(id) => crate::remains::find(list, id).is_some_and(|r| {
+                r.edible() && crate::body::mouth_reaches(r, i64::from(view.config.width), &crate::body::mouth_columns(view, &a.pose, &geometry), a.site.y)
+            }),
+            None => mouth_on_carcass(list, view, &a, &geometry),
+        }
+    };
+    if at_mouth {
         if on_stem {
             return Some(get_down(fauna));
         }

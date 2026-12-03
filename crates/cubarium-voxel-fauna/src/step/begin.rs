@@ -58,7 +58,11 @@ pub(crate) fn begin(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, world: &
     bodies.lane(fauna, |cx| {
         // COLONY C1: the anchored bodies leave the shared phases until the colony phase.
         set_anchored_aside(cx);
-        cubarium_voxel::voxel_phase!(FaunaTerrain, { terrain(cx, &view) });
+        cubarium_voxel::voxel_phase!(FaunaTerrain, {
+            terrain(cx, &view);
+            // REMAINS: the dead bodies on the ground as it is now, before any mouth reads them.
+            crate::remains::settle(cx, &view);
+        });
         cubarium_voxel::voxel_phase!(FaunaMaintenance, { crate::pack::renew_dens(cx, &view, glowcap) });
     });
     cubarium_voxel::voxel_phase!(FaunaMaintenance, {

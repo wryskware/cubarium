@@ -307,17 +307,16 @@ pub struct ScentField {
     /// the loaded terrain.
     loaded: Option<Box<SavedScent>>,
     /// **The held carrion** (SIM3X-SMELL): the carrion faces and stocks the last scan of the
-    /// ground read, in ground order, then the dead bodies' (REMAINS: one source a body, at the
-    /// face it lies on, in id order), and the scan period it was read in
+    /// ground read, in ground order, and the scan period it was read in
     /// ([`crate::senses::source_scan_ticks`]); every update lays these, and only an update in a
     /// new scan period reads the ground again. `None` before any scan. The bodies' scent is
-    /// read from the roster at every update, as before.
+    /// read at every update, as before: the standing bodies' from the roster and the dead
+    /// bodies' from their records (REMAINS: one source a body, at the face it lies on now).
     carrion: Option<HeldCarrion>,
 }
 
 /// The carrion a scan read: per carrion face of the ground its `(x, y, z)` and its stock, in
-/// ground order, then per dead body the face it lies on and the organic matter it holds, in id
-/// order (so the layings sum in the scan's order), and the scan period.
+/// ground order (so the layings sum in the scan's order), and the scan period.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct HeldCarrion {
     period: u64,
@@ -523,8 +522,9 @@ impl ScentField {
     /// the ground's carrion is read when the held carrion was read in another period (or
     /// `period` is `None`), and otherwise the held carrion lays. The standing bodies lay from
     /// `animals` at every update. REMAINS: the dead bodies `remains` are carrion sources read
-    /// with the ground: one source a body, at the face it lies on, its strength the organic
-    /// matter it still holds, by the ground carrion's rule (`carrion_per_s` of the stock).
+    /// at every update too, after the ground: one source a body, at the face it lies on now,
+    /// its strength the organic matter it still holds, by the ground carrion's rule
+    /// (`carrion_per_s` of the stock).
     pub(crate) fn update_in(&mut self, view: &VoxelView<'_>, fv: &FloraView<'_>, animals: &[Animal], remains: &[crate::Remains], config: &FaunaConfig, period: Option<u64>) {
         self.ensure_graph(view, config);
         let graph = Arc::clone(&self.graph);
@@ -543,20 +543,23 @@ impl ScentField {
                         Some(h) if period.is_some() && Some(h.period) == period => h,
                         _ => {
                             #[cfg(feature = "profile")]
-                            cubarium_voxel::profile::spot::count("cue.scent.sources_scanned", (fv.ground.len() + remains.len()) as u64);
+                            cubarium_voxel::profile::spot::count("cue.scent.sources_scanned", fv.ground.len() as u64);
                             let faces = fv
                                 .ground
                                 .iter()
                                 .filter(|g| g.carrion > 0.0)
                                 .map(|g| (g.site.x, g.site.y, g.site.z, g.carrion))
-                                .chain(remains.iter().filter(|r| r.held.organic > 0.0).map(|r| (r.site.x, r.site.y, r.site.z, r.held.organic)))
                                 .collect();
                             HeldCarrion { period: period.unwrap_or(0), faces }
                         }
                     };
                     #[cfg(feature = "profile")]
                     cubarium_voxel::profile::spot::count("cue.scent.carrion_held", held.faces.len() as u64);
-                    for &(x, y, z, carrion) in &held.faces {
+                    // The held ground, then the dead bodies as they are now (a body is read at
+                    // every update, as the standing bodies are: a dragged one smells where it
+                    // lies, an emptied one no more), in id order.
+                    let bodies = remains.iter().filter(|r| r.held.organic > 0.0).map(|r| (r.site.x, r.site.y, r.site.z, r.held.organic));
+                    for (x, y, z, carrion) in held.faces.iter().copied().chain(bodies) {
                         if let Some(n) = graph.node(i64::from(x), y, z) {
                             self.emit[n as usize] += s.carrion_per_s * carrion * dt;
                             any = true;
