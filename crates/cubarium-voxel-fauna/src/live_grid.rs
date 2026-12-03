@@ -407,11 +407,21 @@ pub(crate) struct LiveGrid {
     /// The ground-cover field's change log as laid (GROUNDCOVER-3): the cells it lists since
     /// dirty their columns, which are re-laid like a moved stand's.
     field: cubarium_voxel_flora::FieldCursor,
+    /// GC-FAUNA: each field cell's showing as the grid last laid it over its whole disc (a
+    /// cell with no showing is absent): a listed cell whose showing is still this one changes
+    /// nothing the grid holds.
+    field_laid: FxHashMap<Site, cubarium_voxel_flora::Shown>,
     /// Statistics for a diagnostic: full rebuilds and patched stages so far.
     pub(crate) rebuilds: u64,
     pub(crate) patches: u64,
     /// Columns re-laid by patches so far.
     pub(crate) relaid: u64,
+    /// GC-FAUNA: field sites the patches read off the change log so far, those whose showing
+    /// had moved from the one laid, and of those the ones whose disc alone moved (the same
+    /// rows and class).
+    pub(crate) field_listed: u64,
+    pub(crate) field_moved: u64,
+    pub(crate) field_disc_only: u64,
     /// Patches whose stands were compared in place.
     pub(crate) in_place: u64,
     /// FAUNA-MAPS M2 (PLANT-CLOCK): where the plant layer's change list stood when the grid
@@ -715,6 +725,7 @@ impl LiveGrid {
         cells.resize(c.cells(), 0);
         let shows = field_shows(fv);
         self.field = fv.field.cursor();
+        self.field_laid = shows.iter().map(|sh| (sh.site, *sh)).collect();
         {
             let (sorted, pools, shows) = (&sorted, &self.pools, &shows);
             let jobs: Vec<crate::par::Job<'_, ()>> = Band::interleaved(&mut cells, view, bands)
@@ -823,25 +834,67 @@ impl LiveGrid {
             }
         }
         // The field cells whose showing changed since the last lay: every column their disc
-        // could cover, before or after (GROUNDCOVER-PARITY: a cell shows over its disc, no
-        // wider than the field's widest reach). A log that no longer reaches back rebuilds.
+        // covered before or covers now (GROUNDCOVER-PARITY: a cell shows over its disc). The
+        // log lists every cell whose showing may have changed, and more (a write that moved
+        // what the tufts draw and not the showing); GC-FAUNA: a listed cell whose showing is
+        // the one the grid laid over its whole disc changes no byte of it and dirties nothing.
+        // A log that no longer reaches back rebuilds.
         let Some(changed) = fv.field.changes_since(self.field) else {
             for &col in &dirty {
                 self.mask[col] = false;
             }
             return false;
         };
-        let reach = cubarium_voxel_flora::field_reach_span(fv.config);
+        let (mut listed_n, mut moved_n) = (0u64, 0u64);
         for site in changed {
+            listed_n += 1;
+            let now = fv.field.cell_at(*site).and_then(|cell| cubarium_voxel_flora::GroundCover::shown_of(fv.config, cell));
+            let was = match now {
+                Some(n) => self.field_laid.insert(*site, n),
+                None => self.field_laid.remove(site),
+            };
+            if was == now {
+                continue;
+            }
+            moved_n += 1;
             if site.x < c.width && site.z < c.depth {
-                let (x, z, span) = (i64::from(site.x), i64::from(site.z), reach);
-                let (x0, xn) = if 2 * span + 1 >= width { (0, width) } else { (x - span, 2 * span + 1) };
-                for zz in rows(z, span) {
-                    for xx in x0..x0 + xn {
-                        mark(&mut self.mask, zz as usize * width as usize + xx.rem_euclid(width) as usize, &mut dirty);
+                // The columns whose bytes its change can move: where only its disc moved (the
+                // same rows, the same class), the columns one disc covers and the other does
+                // not — on those both cover, it lays the same class on the same rows in the same
+                // place in the lay order — else every column of either disc.
+                let laid = |sh: Option<cubarium_voxel_flora::Shown>| {
+                    sh.map(|sh| field_disc(&sh)).filter(|d| d.rows.0.max(1) <= d.rows.1.min(i64::from(c.height) - 1))
+                };
+                let (a, b) = (laid(was), laid(now));
+                let (mut ca, mut cb) = (Vec::new(), Vec::new());
+                if let Some(d) = &a {
+                    disc_columns(c, d, &mut ca);
+                }
+                if let Some(d) = &b {
+                    disc_columns(c, d, &mut cb);
+                }
+                let only_disc = matches!((&a, &b), (Some(a), Some(b))
+                    if (a.rows.0.max(1), a.rows.1.min(i64::from(c.height) - 1)) == (b.rows.0.max(1), b.rows.1.min(i64::from(c.height) - 1))
+                        && a.code == b.code);
+                self.field_disc_only += u64::from(only_disc);
+                for &col in &ca {
+                    if !(only_disc && cb.binary_search(&col).is_ok()) {
+                        mark(&mut self.mask, col, &mut dirty);
+                    }
+                }
+                for &col in &cb {
+                    if !(only_disc && ca.binary_search(&col).is_ok()) {
+                        mark(&mut self.mask, col, &mut dirty);
                     }
                 }
             }
+        }
+        self.field_listed += listed_n;
+        self.field_moved += moved_n;
+        #[cfg(feature = "profile")]
+        {
+            cubarium_voxel::profile::add(cubarium_voxel::profile::Count::GridFieldListed, listed_n);
+            cubarium_voxel::profile::add(cubarium_voxel::profile::Count::GridFieldMoved, moved_n);
         }
         let env_dirty = dirty.len();
         let clear_mask = |mask: &mut Vec<bool>, dirty: &[usize]| {
@@ -965,13 +1018,32 @@ impl LiveGrid {
                 .iter()
                 .map(|&col| ((col % width as usize) as i64, (col / width as usize) as u32))
                 .collect();
+            // GC-FAUNA: a cell none of whose box of the field's widest reach holds a dirty column
+            // lays nothing here (its disc lies inside that box): its showing is not read.
+            let reach = cubarium_voxel_flora::field_reach_span(fv.config);
+            let wrap = c.wrap();
+            let mask = &self.mask;
+            let reaches_dirty = |cell: &cubarium_voxel_flora::FieldCell| {
+                let (x, z) = (i64::from(cell.site.x), i64::from(cell.site.z));
+                let xs = wrap.x_interval(x - reach, x + reach);
+                wrap.z_interval(z - reach, z + reach).is_some_and(|zs| {
+                    zs.iter().any(|zz| xs.iter().any(|xx| mask[zz as usize * width as usize + xx as usize]))
+                })
+            };
             let mut near: Vec<&cubarium_voxel_flora::FieldCell> = Vec::new();
-            crate::body::each_field_cell_near_dims(fv, c.width, c.depth, &cols, |cell, _| {
-                near.push(cell);
+            // The world's own wrap: on a torus a cell across the `z` seam lays over these
+            // columns too (the disc wraps; a walk that did not missed it once the dirty
+            // columns stopped being whole boxes round every listed cell).
+            crate::body::each_field_cell_near_in(fv, wrap, &cols, |cell, _| {
+                if reaches_dirty(cell) {
+                    near.push(cell);
+                }
                 true
             });
             near.sort_unstable_by_key(|cell| cell.site);
             near.dedup_by_key(|cell| cell.site);
+            #[cfg(feature = "profile")]
+            cubarium_voxel::profile::add(cubarium_voxel::profile::Count::GridFieldRelaid, near.len() as u64);
             for cell in near {
                 if let Some(sh) = cubarium_voxel_flora::GroundCover::shown_of(fv.config, cell) {
                     lay_disc_in(c, &field_disc(&sh), &self.mask, &mut self.cells);
@@ -1382,6 +1454,24 @@ impl LiveGrid {
 
 /// Lay one disc's cells that fall in a masked column, keeping the first claim, as
 /// [`super::for_each_disc_cell`] walks them.
+/// The columns [`lay_disc_in`] visits for `d` (rows aside), sorted, each once.
+fn disc_columns(c: &cubarium_voxel::Config, d: &LayerDisc, out: &mut Vec<usize>) {
+    let (width, wrap) = (i64::from(c.width), c.wrap());
+    for dz in -d.span..=d.span {
+        let Some(z) = wrap.z(d.z + dz) else {
+            continue;
+        };
+        for dx in -d.span..=d.span {
+            if (dx * dx + dz * dz) as f64 > d.r2 {
+                continue;
+            }
+            out.push((i64::from(z) * width + (d.x + dx).rem_euclid(width)) as usize);
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+}
+
 fn lay_disc_in(c: &cubarium_voxel::Config, d: &LayerDisc, mask: &[bool], cells: &mut [u8]) {
     let (width, depth) = (i64::from(c.width), i64::from(c.depth));
     let wrap = c.wrap();
@@ -1558,7 +1648,7 @@ impl cubarium_voxel::memory::HeapBytes for PoolIndex {
         }
     }
 }
-crate::memory::owner!(LiveGrid { vectors [cells, discs, mask, near_words] maps [] fields [stands, pools, flat, volume, free_discs] });
+crate::memory::owner!(LiveGrid { vectors [cells, discs, mask, near_words] maps [field_laid] fields [stands, pools, flat, volume, free_discs] });
 cubarium_voxel::heap_struct!(DiscRun {});
 
 
@@ -1626,6 +1716,12 @@ mod wrap_tests {
 #[cfg(test)]
 #[path = "sim_small_grid_indep_tests.rs"]
 mod sim_small_grid_indep_tests;
+#[cfg(test)]
+#[path = "gc_fauna_tests.rs"]
+mod gc_fauna_tests;
+#[cfg(test)]
+#[path = "gc_fauna_indep_tests.rs"]
+mod gc_fauna_indep_tests;
 #[cfg(test)]
 #[path = "live_grid_clock_tests.rs"]
 mod clock_tests;
