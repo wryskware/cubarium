@@ -135,6 +135,12 @@ impl Window {
     fn elapsed_s(&self) -> f64 {
         self.period.max(self.span) as f64 * DT
     }
+
+    /// The window less its first `ticks` (`Excused`): a column or stock that had them
+    /// already, with its old slice or before it was born, is not checked in them again.
+    fn less(self, ticks: u32) -> Window {
+        Window { span: self.span.saturating_sub(u64::from(ticks)).max(1), ..self }
+    }
 }
 
 /// What the gates read, and their answers memoised for this step.
@@ -168,8 +174,10 @@ impl Ctx<'_, '_> {
 
 /// The stands' saving rule on every stock's totals (module docs).
 fn fund(config: &FloraConfig, field: &mut GroundCover, ledger: &mut FloraLedger, dt: f64, act: &Active) {
-    for slot in field.members(act) {
-        let cell = &mut field.cells[slot as usize];
+    let mine = field.members(act);
+    let GroundCover { cells, excused, .. } = field;
+    for slot in mine {
+        let cell = &mut cells[slot as usize];
         let faces = f64::from(cell.faces);
         for s in cell.stocks.iter_mut() {
             let sc = config.species(s.species);
@@ -179,6 +187,7 @@ fn fund(config: &FloraConfig, field: &mut GroundCover, ledger: &mut FloraLedger,
             }
             let k = s.species.index();
             let build = 1.0 + sc.build;
+            let dt = excused.dt(cell.site, s.species, dt);
             let ask = (sc.propagule_rate * dt * a * fullness(config, s)).max(0.0);
             ledger.propagule_requested[k] += ask / build;
             let floor = sc.donor_reserve_floor * sc.reserve_cap * s.wood;
@@ -261,6 +270,10 @@ fn plan(
         let home = cell.site;
         let home_index = ctx.site_index(home);
         for s in &cell.stocks {
+            // A stock's check falls in its own time only (`Excused`).
+            if !window.less(field.excused.of(home, s.species)).due(home) {
+                continue;
+            }
             let sc = config.species(s.species);
             let package = package_of(sc);
             if s.cured || !(package > 0.0) || s.parcel < package {
@@ -509,7 +522,13 @@ fn place(
             true
         }
     };
-    let died = displaced && settle_viability(config, cell, ground, ledger, &[cause; Species::COUNT]);
+    let mut dead = Vec::new();
+    let died = displaced && settle_viability(config, cell, ground, ledger, &[cause; Species::COUNT], &mut dead);
+    field.forget(&dead);
+    if created {
+        // Charged from now on only, whichever slice it falls in.
+        field.born(site, species);
+    }
     if created || died {
         field.bump();
     }
@@ -561,7 +580,6 @@ fn establish(
     }
     let config = ctx.config;
     let world_seed = ctx.view.config.seed;
-    let elapsed = window.elapsed_s();
     // The step's entries by key, in `(site, species)` order; a site's are consecutive. Every
     // write below reaches an entry through its key (an establishment's refused package, the
     // one write that adds an entry, never moves another), and the emptied go at the end.
@@ -575,6 +593,9 @@ fn establish(
         while end < keys.len() && keys[end].0 == site {
             end += 1;
         }
+        // The face's own time only: a column that stepped with another slice since was
+        // checked there (`Excused`).
+        let window = window.less(field.excused.col(site.x, site.z));
         if !window.due(site) || !ctx.view.is_support(i64::from(site.x), site.y, site.z) {
             i = end;
             continue;
@@ -586,7 +607,7 @@ fn establish(
             let d = &mut field.seeds[j];
             let sc = config.species(d.species);
             let package = package_of(sc);
-            let f = (1.0 - (-seed_decay_per_s(sc) * elapsed).exp()).clamp(0.0, 1.0);
+            let f = (1.0 - (-seed_decay_per_s(sc) * window.elapsed_s()).exp()).clamp(0.0, 1.0);
             let (mut o, mut m) = (d.organic * f, d.mineral * f);
             if !(package > 0.0) || (d.organic - o) / package < 0.5 {
                 (o, m) = (d.organic, d.mineral);

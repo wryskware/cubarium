@@ -353,6 +353,7 @@ impl Flora {
                         self.ledger.cover_removed[species.index()] += faces * s.cover.max(0.0); false
                     });
                     if cell.stocks.is_empty() { self.field.take(site); } else { self.field.show_pending(site); }
+                    self.field.forget(&[(site, species)]);
                 }
             }
         }

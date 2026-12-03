@@ -869,6 +869,16 @@ pub(crate) fn carry_since(old: &SliceMap, old_since: &[u32], new: &SliceMap) -> 
     out.into_iter().map(|n| n.unwrap_or(stalest)).collect()
 }
 
+/// **[`carry_since`]'s change owed to the field** (GC-SLICE-FIX): a new slice that gathers
+/// columns from old slices of different counts counts from the largest, and each field column
+/// of a fresher one is excused the difference
+/// ([`crate::groundcover::GroundCover::owe_reslice`]), so the field charges every column
+/// exactly its own time. The stands are still charged the largest (one `dt` a step).
+pub(crate) fn owe_carry(field: &mut crate::groundcover::GroundCover, old: &SliceMap, old_since: &[u32], new: &SliceMap) {
+    let since = carry_since(old, old_since, new);
+    field.owe_reslice(old, old_since, 0, |x, z| since[new.slice_of(x, z) as usize]);
+}
+
 /// The slice due on world tick `world_tick`, if any: slice `k` steps on the ticks with
 /// `tick mod step_every = ⌊k · step_every / slices⌋`, so with one slice the whole step
 /// keeps today's tick (a multiple of `step_every`).

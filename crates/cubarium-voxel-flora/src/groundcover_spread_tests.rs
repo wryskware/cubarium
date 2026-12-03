@@ -23,6 +23,8 @@ use super::*;
 
 #[path = "gc_slice_independent_tests.rs"]
 mod gc_slice_independent_tests;
+#[path = "gc_slice_fix_tests.rs"]
+mod gc_slice_fix_tests;
 use crate::{Carrier, Command, DeathCause, Dispersal, Flora, FloraConfig, FloraLedger, Ground, SeedCohort, Site, Species};
 
 const TURF: Species = Species::Springturf;

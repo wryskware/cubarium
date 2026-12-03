@@ -212,19 +212,25 @@ fn advance(flora: &mut Flora, clocked: bool, world: &World) -> Option<(u64, Acti
     flora.since_step = flora.since_step.saturating_add(1);
     let slices = crate::spread::slices_of(&flora.config);
     if !clocked || slices <= 1 {
-        // The whole step. A layer that was spread steps whole from its stalest slice.
+        // The whole step. A layer that was spread steps whole from its stalest slice; the
+        // field's columns of the fresher slices are excused the difference (GC-SLICE-FIX).
         if !flora.slice_since.is_empty() {
             let stalest = flora.slice_since.iter().copied().max().unwrap_or(0);
             flora.since_step = flora.since_step.max(stalest.saturating_add(1));
+            let count = flora.since_step;
+            owe_reslice(flora, 1, |_, _| count);
             flora.slice_since.clear();
         }
-        if clocked && !plant_tick(world_tick, flora.config.step_every) {
+        let due = !clocked || plant_tick(world_tick, flora.config.step_every);
+        let span = if due { std::mem::take(&mut flora.since_step) } else { flora.since_step };
+        flora.field.set_clock(None, &[if due { 0 } else { span }]);
+        if !due {
             return None;
         }
         // A plant step moves what the change list cannot name (FAUNA-MAPS M2): it begins afresh
         // here, and again at the step's crown refresh, so nothing read in between trusts it.
         flora.crowns.touched.restart();
-        return Some((u64::from(std::mem::take(&mut flora.since_step)), Active::all()));
+        return Some((u64::from(span), Active::all()));
     }
     // PLANT-SPREAD: one slice per tick of the clock, each on its own count. A layer that
     // stepped whole (an older save) last stepped every slice `since_step` ticks ago.
@@ -232,7 +238,11 @@ fn advance(flora: &mut Flora, clocked: bool, world: &World) -> Option<(u64, Acti
         let seed = if flora.slice_since.is_empty() {
             flora.since_step.saturating_sub(1)
         } else {
-            flora.slice_since.iter().copied().max().unwrap_or(0)
+            // Slices the replaced config's carry did not map (GC-SLICE-FIX: the field's
+            // columns keep their own time).
+            let stalest = flora.slice_since.iter().copied().max().unwrap_or(0);
+            owe_reslice(flora, 0, |_, _| stalest);
+            stalest
         };
         flora.slice_since = vec![seed; slices as usize];
     }
@@ -245,18 +255,36 @@ fn advance(flora: &mut Flora, clocked: bool, world: &World) -> Option<(u64, Acti
         flora.shower_end = Some(flora.tick);
     }
     flora.was_raining = raining;
-    let k = crate::spread::due(world_tick, flora.config.step_every, slices)?;
-    flora.since_step = 0;
-    // PLANT-SPREAD C: a slice's step names what it moves (the change list's epochs, at the
-    // prep's end and the step's, and the vine faces it moved, PLANT-SPREAD F): it never
-    // begins the list afresh.
-    let span = u64::from(std::mem::take(&mut flora.slice_since[k as usize]));
     let (tile, wrap) = (flora.config.plant_slice_tile, world.config().wrap());
     if !flora.spread_map.as_ref().is_some_and(|m| m.fits(slices, tile, wrap)) {
         flora.spread_map = Some(crate::spread::SliceMap::new(slices, tile, wrap));
     }
+    let due = crate::spread::due(world_tick, flora.config.step_every, slices);
+    let span = due.map(|k| {
+        flora.since_step = 0;
+        // PLANT-SPREAD C: a slice's step names what it moves (the change list's epochs, at
+        // the prep's end and the step's, and the vine faces it moved, PLANT-SPREAD F): it
+        // never begins the list afresh.
+        u64::from(std::mem::take(&mut flora.slice_since[k as usize]))
+    });
+    flora.field.set_clock(flora.spread_map.as_ref(), &flora.slice_since);
+    let (k, span) = (due?, span?);
     let map = flora.spread_map.clone().expect("the map was just made");
     Some((span, Active::slice(map, k)))
+}
+
+/// **The field's columns across a change of the slice clock** (GC-SLICE-FIX): the clock is
+/// about to count every column from `count(x, z)`, while each last stepped on the slices of
+/// the map it last stepped with ([`Flora::spread_map`], its counts `slice_since`, `lag`
+/// ticks behind). Each field column and newborn stock is excused the difference
+/// ([`crate::groundcover::GroundCover::owe_reslice`]). No map known for the old counts (a
+/// load that never stepped spread): nothing is excused, and the field's fresher columns are
+/// charged from the stalest as the stands are.
+fn owe_reslice(flora: &mut Flora, lag: u32, count: impl Fn(u32, u32) -> u32) {
+    let Flora { field, spread_map, slice_since, .. } = flora;
+    if let Some(old) = spread_map.as_ref().filter(|m| m.count() as usize == slice_since.len()) {
+        field.owe_reslice(old, slice_since, lag, count);
+    }
 }
 
 /// Whether world tick `world_tick` is a plant step's on a clock of `step_every`.
@@ -693,6 +721,8 @@ fn finish_step(flora: &mut Flora, world: &World, step: PlantStep, threads: usize
     flora.column_scratch = cols;
     // The ground-cover field's spread, seed rain and establishment (GROUNDCOVER-2).
     cubarium_voxel::voxel_phase!(Propagate, { cubarium_voxel::voxel_spot!("propagate.field", { crate::groundcover_spread::step(flora, world, span, dt, &act) }) });
+    // GC-SLICE-FIX: the step's columns have had their time; their excuses are spent.
+    flora.field.settle_excused(&act);
     // Growth, dieback, deaths, falls and germinations have all happened: the cached
     // crowns follow the stands they now describe. A spread step's (PLANT-SPREAD C) by the
     // runs it moved, its own slice's stands all read afresh.

@@ -6654,6 +6654,7 @@ impl Flora {
         let Some(wrap) = self.crowns.wrap() else { return };
         let before = spread::SliceMap::new(from, old.plant_slice_tile, wrap);
         let after = spread::SliceMap::new(to, self.config.plant_slice_tile, wrap);
+        spread::owe_carry(&mut self.field, &before, &self.slice_since, &after);
         self.slice_since = spread::carry_since(&before, &self.slice_since, &after);
         self.spread_map = None;
     }
