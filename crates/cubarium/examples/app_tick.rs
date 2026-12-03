@@ -1,10 +1,10 @@
-//! `app_tick` (APP-TICK): **the app's session, feed and presenter, headless, at speed 1**, to
+//! `app_tick` (APP-TICK): **the app's session, feed and presenter, headless**, to
 //! find where a tick's time goes when the world runs inside the app. It builds what the Godot
 //! extension builds (`crates/cubarium-godot/src/lib.rs`'s session options:
 //! `worker_reserve = WORKER_RESERVE`, no view feed; `renderer.rs`'s [`Hosted`] at 60 fps on
 //! `config/desktop/terrarium.toml`, the core-only free camera, the fine models on as
 //! `game/main.gd`'s `FINE_DEFAULT`), loads a save through [`Session::load_blocking`] as the app
-//! does, and runs it at speed 1 while the camera orbits (or holds still).
+//! does, and runs it while the camera orbits (or holds still).
 //!
 //! What it does not do: Godot (its main and render threads, the GDScript meter) and the frame
 //! handoff (the app shares frames in GPU memory; this reads them back, so the presenter copies
@@ -15,6 +15,7 @@
 //!     CUBARIUM_FRAME_LOG=1 CUBARIUM_PACK_LAPS=1 target/release/examples/app_tick \
 //!     --save DIR [--width 2560 --height 1440] [--warm 15] [--seconds 30] [--weather clear] \
 //!     [--orbit 12] [--threads N] [--reserve 4] [--no-hook] [--no-fine] [--pin PREFIX=CPUS ...]
+//!     [--speed 1] [--day-seconds N [--start-hour H]]
 //! ```
 //!
 //! Prints one `APP_TICK {json}` line for the measured window: ticks a second, the loop's time
@@ -36,6 +37,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, bail, ensure};
 use clap::Parser;
 use cubarium::sink::gpu::voxel::hosted::{Hosted, HostedOptions, HostedStats};
+use cubarium_observatory::Command;
 use cubarium_session::{LoopStage, Session, SessionOptions};
 use serde_json::json;
 
@@ -54,11 +56,20 @@ struct Args {
     width: u32,
     #[arg(long, default_value_t = 1440)]
     height: u32,
-    /// Seconds at speed 1 before the window (the encoder and the sky settle).
+    /// Wall seconds before the window (the encoder and the sky settle).
     #[arg(long, default_value_t = 15.0)]
     warm: f64,
     #[arg(long, default_value_t = 30.0)]
     seconds: f64,
+    /// App play speed, with the same clamping as the app's speed control.
+    #[arg(long, default_value_t = 1.0)]
+    speed: f64,
+    /// Override a saved cycle's day length, in real seconds at 1x, keeping its solar phase.
+    #[arg(long)]
+    day_seconds: Option<f64>,
+    /// Set a common starting solar hour (0–24, exclusive of 24) and hold it during warm-up.
+    #[arg(long, requires = "day_seconds", conflicts_with_all = ["start_tick", "downpour_at", "flood_at"])]
+    start_hour: Option<f64>,
     /// `clear` or `downpour` (the console's `weather`), given before the warm-up.
     #[arg(long, default_value = "clear")]
     weather: String,
@@ -304,6 +315,10 @@ fn main() -> Result<()> {
         .map(|p| p.split_once('=').map(|(a, b)| (a.to_string(), b.to_string())).context("--pin takes PREFIX=CPUS"))
         .collect::<Result<_>>()?;
     ensure!(matches!(args.weather.as_str(), "clear" | "downpour"), "--weather takes clear or downpour");
+    ensure!(args.speed.is_finite() && args.speed > 0.0, "--speed must be finite and positive");
+    if let Some(hour) = args.start_hour {
+        ensure!((0.0..24.0).contains(&hour), "--start-hour must be in [0, 24)");
+    }
     if let (Some(rain), Some(flood)) = (args.downpour_at, args.flood_at) {
         ensure!(rain < flood, "--downpour-at must precede --flood-at");
     }
@@ -321,7 +336,7 @@ fn main() -> Result<()> {
         cubarium_voxel::set_thread_override(args.threads);
     }
     let placement = cubarium_session::HostedCpus::current(args.reserve);
-    let session = Session::with_placement(SessionOptions { worker_reserve: args.reserve, feed: false,
+    let session = Session::with_placement(SessionOptions { worker_reserve: args.reserve, feed: false, paused: args.start_hour.is_some(),
         ..SessionOptions::default() }, placement.clone());
     let t0 = Instant::now();
     let host = if args.no_hook {
@@ -349,11 +364,26 @@ fn main() -> Result<()> {
         session.set_hook(Some(host.hook()));
         Some(host)
     };
-    session.load_blocking(&save, Duration::from_secs(120)).map_err(anyhow::Error::msg)?;
+    let load_timeout = Duration::from_secs(120);
+    match args.day_seconds {
+        Some(seconds) => {
+            let phase = args.start_hour.map(|h| h / 24.0);
+            session.load_blocking_edited(&save, load_timeout, move |world| {
+                world.set_loaded_cycle(seconds, phase)?;
+                eprintln!("APP_TICK_CLOCK {}", json!({
+                    "tick": world.tick(), "day_seconds": world.config().day.day_s(), "phase": world.day_phase(),
+                }));
+                Ok(())
+            })
+        }
+        None => session.load_blocking(&save, load_timeout),
+    }.map_err(anyhow::Error::msg)?;
     eprintln!("app_tick: loaded after {:.1} s", t0.elapsed().as_secs_f64());
     session.console(&format!("weather {}", args.weather));
-    session.console("speed 1");
-    session.console("p off");
+    session.command(Command::SetSpeed(args.speed));
+    if args.start_hour.is_none() {
+        session.console("p off");
+    }
     let mut drawn = Drawn { frames: 0 };
     let check = |host: &Option<Hosted>| -> Result<()> {
         if let Some(e) = host.as_ref().and_then(|h| h.error()) {
@@ -393,6 +423,9 @@ fn main() -> Result<()> {
     let (cpus, jf0) = (allowed_cpus(), cpu_jiffies());
     let (wall_start, at) = (now_s(), Instant::now());
     eprintln!("APP_TICK_WINDOW start {wall_start}");
+    if args.start_hour.is_some() {
+        session.command(Command::Resume);
+    }
     match args.start_tick {
         Some(t) => run(0.0, t.max(st0.tick) + args.ticks, &mut drawn)?,
         None => run(args.seconds, 0, &mut drawn)?,
@@ -421,6 +454,7 @@ fn main() -> Result<()> {
         "save": args.save, "size": [size.0, size.1], "weather": args.weather, "downpour_at": args.downpour_at, "flood_at": args.flood_at, "orbit": args.orbit, "hook": !args.no_hook, "hold": args.hold,
         "fine": !args.no_fine, "fine_detail": host.as_ref().map(|h| h.fine_detail().name()), "particles": host.as_ref().map(|h| h.particle_level().name()), "available_parallelism": avail, "threads_asked": args.threads, "reserve": args.reserve,
         "pin": args.pin, "pinned_threads": [pinned, pinned2],
+        "speed": st1.speed, "day_seconds_override": args.day_seconds, "start_hour": args.start_hour,
         "wall_start": wall_start, "wall_end": wall_end, "seconds": wall, "tick_start": st0.tick, "tick_end": st1.tick,
         "ticks_s": ticks as f64 / wall, "tick_wall_ms": tick_wall_ms, "loop_ms_per_tick": stages,
         "frames_taken_s": (drawn.frames - frames0) as f64 / wall,
