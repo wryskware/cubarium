@@ -1468,6 +1468,13 @@ pub fn specs(
 /// no fine model or pick of a living animal follows it.
 pub const REMAINS_KEY: u64 = 1 << 62;
 
+/// Whether figure id `id` is a dead body's ([`REMAINS_KEY`]), not a living animal's. A pick
+/// names animals only: a dead body is never picked, as its stamped cells never were (they
+/// carry no owner), and a pick passes through it.
+pub fn is_remains(id: u64) -> bool {
+    id & REMAINS_KEY != 0
+}
+
 /// **Every dead body of `fauna` as a figure** (REMAINS-MODEL, [`super::remains_model`]),
 /// appended to `out`: its lineage's own model lying on its side, its colours faded by `look`
 /// with its decay. A body's model is interned exactly as a living body's of its lineage and
@@ -2183,7 +2190,7 @@ impl FigurePick {
         // The ray: (x, y0 − r·t, t) for t (= z) from 0 on.
         let dir = [0.0, -r, 1.0];
         let mut best: Option<(f32, u64)> = None;
-        for f in &self.figures {
+        for f in self.animals() {
             let w = self.width as f32;
             let dx = {
                 let d = x - f.pos[0];
@@ -2225,7 +2232,7 @@ impl FigurePick {
     pub fn nearest(&self, px: i32, py: i32, radius: f32) -> Option<u64> {
         let rw = (self.width * self.s) as f32;
         let mut best: Option<(f32, u64)> = None;
-        for f in &self.figures {
+        for f in self.animals() {
             for (x, y) in self.cell_points(f) {
                 let d = (px as f32 + 0.5 - x).rem_euclid(rw);
                 let dx = d.min(rw - d);
@@ -2281,7 +2288,7 @@ impl FigurePick {
         let w = self.width.max(1) as f32;
         let focus_x = focus[0];
         let mut best: Option<(f32, f32, u64)> = None;
-        for f in &self.figures {
+        for f in self.animals() {
             let dx = f.pos[0] - focus_x;
             let z = if depth > 0 {
                 let (d, dz) = (depth as f32, f.pos[2] - focus[2]);
@@ -2308,6 +2315,12 @@ impl FigurePick {
         best.map(|(_, _, id)| id)
     }
 
+    /// The living animals' figures, the ones a pick may name (no dead body, [`is_remains`]).
+    /// `figures` keeps them all: a figure pass texel's index is into the whole frame.
+    fn animals(&self) -> impl Iterator<Item = &PickFigure> {
+        self.figures.iter().filter(|f| !is_remains(f.id))
+    }
+
     /// Each cell's centre of figure `f` in the world, voxels, its anchor at `pos`.
     fn cell_centres<'a>(&'a self, f: &'a PickFigure, pos: [f32; 3]) -> impl Iterator<Item = [f32; 3]> + 'a {
         let cells = self.voxels.get(f.first as usize..(f.first + f.count) as usize).unwrap_or(&[]);
@@ -2329,7 +2342,7 @@ impl FigurePick {
     /// Where figure `id` is drawn, world raster pixels (`x` in `0..raster_w`): the middle of
     /// its cells.
     pub fn animal_at(&self, id: u64) -> Option<(f32, f32)> {
-        let f = self.figures.iter().find(|f| f.id == id)?;
+        let f = self.animals().find(|f| f.id == id)?;
         let rw = (self.width * self.s) as f32;
         let ref_x = cubarium_gpu::figures::project(self.s, self.rise, self.base, f.pos)[0];
         let (mut sx, mut sy, mut n) = (0.0f32, 0.0f32, 0.0f32);
@@ -2690,6 +2703,29 @@ mod tests {
         let legs = screen_pick(&[[3, 0, 0], [-3, 0, 0]], &[(6, [10.0, 2.0, 5.0], std::f64::consts::FRAC_PI_2)], 64);
         assert_eq!(legs.near_on_screen(10.0, (150.0, 75.0), along_z, reach, all, |_, _| true), Some(6), "at the anchor");
         assert_eq!(legs.near_on_screen(10.0, (165.0, 75.0), along_z, reach, all, |_, _| true), None, "between the anchor and a leg");
+    }
+
+    /// REMAINS-MODEL: **a dead body's figure is never picked** and does not hide a living one
+    /// behind it: the ray, the nearest cell and the screen pick all pass through it to the
+    /// animal behind, or to nothing; `animal_at` does not find it.
+    #[test]
+    fn a_pick_passes_through_a_dead_body_to_the_animal_behind() {
+        let body = REMAINS_KEY | 4;
+        // The body at z 3..4, y 2..3; a living animal (4) behind it at z 6..7, y 1..2, where
+        // the same pixel's ray (down half a voxel a voxel deep) meets it.
+        let pick = screen_pick(&[[0, 0, 0]], &[(body, [4.5, 2.0, 3.5], 0.0), (4, [4.5, 1.0, 6.5], 0.0)], 16);
+        assert_eq!(pick.figures.len(), 2, "fixture: both drawn");
+        // The column of x 4..5; the ray first meets the body's front face.
+        let (z, id) = pick.hit(17, 23).expect("the animal behind");
+        assert_eq!(id, 4, "the ray names the animal behind the body");
+        assert!(z > 5.0, "met at the animal's face, past the body: {z}");
+        assert_eq!(pick.nearest(17, 23, 50.0), Some(4));
+        assert_eq!(pick.near_on_screen(4.5, (95.0, 75.0), along_z, |_| 12.0, |_| true, |_, _| true), Some(4));
+        assert!(pick.animal_at(body).is_none() && pick.animal_at(4).is_some());
+        // The body alone: nothing.
+        let alone = screen_pick(&[[0, 0, 0]], &[(body, [4.5, 2.0, 3.5], 0.0)], 16);
+        assert_eq!((alone.hit(17, 23), alone.nearest(17, 23, 50.0)), (None, None));
+        assert_eq!(alone.near_on_screen(4.5, (95.0, 75.0), along_z, |_| 12.0, |_| true, |_, _| true), None);
     }
 
     /// Of two figures within reach, the one whose cell lands nearer the cursor; at the same
