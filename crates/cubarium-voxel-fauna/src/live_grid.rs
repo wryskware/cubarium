@@ -891,7 +891,7 @@ impl LiveGrid {
         // moved re-laid.
         cubarium_voxel::voxel_seq_next!(spots, "grid.ground");
         let in_place = match touched.as_ref().filter(|_| by_list && ground_listed) {
-            Some(t) => match self.ground_touched(view, fv, density, t.ground) {
+            Some(t) => match self.ground_list_changes(view, fv, density, t.ground, t.splices.is_some()) {
                 Some(moved) => {
                     for col in moved {
                         mark(&mut self.mask, col, &mut dirty);
@@ -1040,7 +1040,7 @@ impl LiveGrid {
     /// the boxes are the whole comparison's. `None`, nothing touched, as there.
     fn diff_touched(&mut self, fv: &FloraView<'_>, listed: &[u32]) -> Option<Vec<(i64, i64, i64)>> {
         let n = fv.stands.len();
-        if n != self.stands.len() || n == 0 {
+        if n != self.stands.len() {
             return None;
         }
         let mut order: Vec<u32> = listed.to_vec();
@@ -1178,13 +1178,19 @@ impl LiveGrid {
     /// comparison, a pool whose cells moved, came or went is patched and its column re-laid
     /// (the columns returned). `None`, nothing touched, when an entry went or the layer holds
     /// an entry the list does not name; the caller then re-indexes the runs.
+    #[cfg(test)]
     fn ground_touched(&mut self, view: &VoxelView<'_>, fv: &FloraView<'_>, density: f64, listed: &[Site]) -> Option<Vec<usize>> {
+        self.ground_list_changes(view, fv, density, listed, false)
+    }
+
+    fn ground_list_changes(&mut self, view: &VoxelView<'_>, fv: &FloraView<'_>, density: f64, listed: &[Site], allow_removal: bool) -> Option<Vec<usize>> {
         let c = view.config;
         let keys = &self.pools.keys;
         let mut sites = listed.to_vec();
         sites.sort();
         sites.dedup();
         let mut arrivals = 0;
+        let mut departures = Vec::new();
         let mut moves = Vec::new();
         for sites in sites.chunk_by(|a, b| keys.slab(a.x) == keys.slab(b.x)) {
             let (base, rows) = keys.slab_rows(keys.slab(sites[0].x));
@@ -1197,14 +1203,17 @@ impl LiveGrid {
                 let mut hi = 1;
                 while hi < rest.len() && rest[hi].0 < site { hi *= 2; }
                 offset += rest[..rest.len().min(hi + 1)].partition_point(|k| k.0 < site);
-                let j = base + offset + arrivals;
+                let j = (base + offset + arrivals).checked_sub(departures.len())?;
                 if j > fv.ground.len() || (j > 0 && fv.ground[j - 1].site >= site)
                     || fv.ground.get(j).is_some_and(|g| g.site < site) {
                     return None;
                 }
                 let was = rows.get(offset).filter(|k| k.0 == site).map(|k| k.1);
                 let Some(g) = fv.ground.get(j).filter(|g| g.site == site) else {
-                    if was.is_some() { return None; }
+                    if was.is_some() {
+                        if !allow_removal { return None; }
+                        departures.push(site);
+                    }
                     continue;
                 };
                 let organic = ground_organic(g);
@@ -1214,8 +1223,19 @@ impl LiveGrid {
                 arrivals += usize::from(was.is_none());
             }
         }
-        if keys.len() + arrivals != fv.ground.len() { return None; }
-        Some(self.apply_ground_moves(moves))
+        if keys.len() + arrivals != fv.ground.len() + departures.len() { return None; }
+        // Validate the full list first. The insertion offsets above still count
+        // departing rows, so apply the insertions before removing those rows.
+        let mut moved = self.apply_ground_moves(moves);
+        for site in departures {
+            let keys = &mut self.pools.keys;
+            let rank = keys.rank(site.x, |k| k.0 < site);
+            keys.replace(rank, 1, &[], |k| k.0.x);
+            if self.pools.set_run(site, None) {
+                moved.push(site.z as usize * self.pools.width + site.x as usize);
+            }
+        }
+        Some(moved)
     }
 
     fn apply_ground_moves(&mut self, moves: Vec<(usize, Site, u64, bool, Option<PoolRun>)>) -> Vec<usize> {

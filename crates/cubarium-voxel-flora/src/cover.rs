@@ -1070,10 +1070,16 @@ impl Cover {
 
     /// Remove the record in `slot`, swapping the last one in; returns it.
     fn remove_slot(&mut self, slot: usize) -> CoveredFace {
+        self.remove_slot_tracked(slot, false)
+    }
+
+    // An excavation publishes the bloom tree's changed slots directly, even
+    // between spread steps when there is no slicing index.
+    fn remove_slot_tracked(&mut self, slot: usize, publish: bool) -> CoveredFace {
         self.rt.reshapes += 1;
         if self.rt.slicing.is_none() {
             self.rt.wall_columns.take();
-            self.rt.unlisted_reshape = self.rt.reshapes;
+            if !publish { self.rt.unlisted_reshape = self.rt.reshapes; }
         }
         let faces = &self.faces;
         self.rt.blooms.swap_remove(slot as u32, faces[slot].face, |s| faces[s as usize].face);
@@ -4365,6 +4371,10 @@ impl Flora {
     pub fn clear_vines_at(&mut self, site: Site) -> usize {
         // Not a take: the change list begins afresh (FAUNA-MAPS M2).
         self.crowns.touched.restart();
+        self.clear_rooted_vines(site)
+    }
+
+    pub(crate) fn clear_rooted_vines(&mut self, site: Site) -> usize {
         self.cover.ensure_built(self.config.vine_bloom_shape());
         let vc = self.config.latticevine.clone();
         let e = vc.energy_density;
@@ -4377,7 +4387,10 @@ impl Flora {
                 continue;
             }
             for s in self.cover.slots_of(v.id).into_iter().rev() {
-                let cf = self.cover.remove_slot(s);
+                let cf = self.cover.remove_slot_tracked(s, true);
+                for &slot in self.cover.rt.blooms.changed_slots() {
+                    self.crowns.touched.face(slot as usize);
+                }
                 book_removed(&mut self.ledger, e, cf.organic(&vc));
             }
             book_removed(&mut self.ledger, e, v.reserve);

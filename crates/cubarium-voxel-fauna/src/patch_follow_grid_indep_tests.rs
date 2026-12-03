@@ -370,12 +370,12 @@ fn colony_edit_work_counts() {
     let mut read = |world: &World, flora: &Flora, label: &str| {
         tick += 1;
         let fv = FloraView { tick, ..flora.view() };
-        let before = (beacons.full, grid.rebuilds, grid.touched, grid.relaid);
+        let before = (beacons.full, grid.rebuilds, grid.touched, grid.relaid, beacons.sky_reads, beacons.sky_candidates, beacons.patched_cells);
         beacons.refresh(&world.view(), &fv, 1.0);
         grid.refresh(&world.view(), &fv, &fauna.view(), 1, (false, false));
-        eprintln!("{label}: stands={} ground={} beacons={} full_beacons={} full_grid={} listed_stands={} listed_ground={} relaid_cols={}",
+        eprintln!("{label}: stands={} ground={} beacons={} full_beacons={} full_grid={} listed_stands={} listed_ground={} relaid_cols={} sky_reads={} sky_candidates={} patched_beacon_cells={}",
             fv.stands.len(), fv.ground.len(), beacons.list().len(), beacons.full-before.0, grid.rebuilds-before.1,
-            grid.touched-before.2, grid.ground_by_list, grid.relaid-before.3);
+            grid.touched-before.2, grid.ground_by_list, grid.relaid-before.3, beacons.sky_reads-before.4, beacons.sky_candidates-before.5, beacons.patched_cells-before.6);
     };
     read(&world, &flora, "initial");
     world.apply(WorldCommand::SetMaterial { x: 0, y: 10, z: 0, material: Material::Rock });
@@ -393,4 +393,42 @@ fn colony_edit_work_counts() {
     flora.expose(&[s]);
     read(&world, &flora, "build");
     read(&world, &flora, "idle");
+}
+
+#[test]
+fn colony_batches_match_every_grid_cell_and_pool() {
+    let (mut world, mut flora) = scene(23, 4, 20);
+    let fauna = crate::Fauna::new(crate::FaunaConfig::default());
+    let mut grid = LiveGrid::default();
+    let mut rng = Rng(33);
+    grid.refresh(&world.view(), &flora.view(), &fauna.view(), 1, (false, false));
+    for round in 0..24 {
+        let count = if round == 12 { 40 } else { 1 + rng.below(6) };
+        for _ in 0..count {
+            let x = rng.below(W.into()) as u32;
+            let z = rng.below(D.into()) as u32;
+            if rng.below(4) == 0 && !flora.view().stands.is_empty() {
+                let at = rng.below(flora.view().stands.len() as u64) as usize;
+                let id = flora.view().stands[at].id;
+                flora.fell_stand(id).unwrap();
+            } else {
+                let solid = world.view().is_solid(i64::from(x), SY, z);
+                let (old, new, material) = if solid {
+                    (SY, SY - 1, Material::Air)
+                } else {
+                    (SY - 1, SY, Material::Rock)
+                };
+                let parcel = flora.excavate(site(x, old, z));
+                world.apply(WorldCommand::SetMaterial { x: x.into(), y: SY, z, material });
+                flora.expose(&[site(x, new, z)]);
+                flora.return_from_colony(site(x, new, z), parcel).unwrap();
+            }
+        }
+        grid.refresh(&world.view(), &flora.view(), &fauna.view(), 1, (false, false));
+        let mut fresh = LiveGrid::default();
+        fresh.refresh(&world.view(), &flora.view(), &fauna.view(), 1, (false, false));
+        same_as_fresh(&format!("colony batch {round}"), &grid, &fresh);
+        assert_eq!(flora.crowns_rebuild_diff(&world), None);
+    }
+    assert!(grid.touched > 0 && grid.rebuilds > 0);
 }

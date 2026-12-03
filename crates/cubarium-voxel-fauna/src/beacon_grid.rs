@@ -229,13 +229,15 @@ impl BeaconGrid {
         dirty.push(self.cell_of(b));
     }
 
-    pub(crate) fn refresh_ordered(&mut self, list: &[Beacon], scent: &[f64], live: &[u32], mut dirty: Vec<usize>) {
+    pub(crate) fn refresh_ordered(&mut self, list: &[Beacon], scent: &[f64], live: &[u32], mut dirty: Vec<usize>) -> usize {
         dirty.sort_unstable();
         dirty.dedup();
+        let count = dirty.len();
         for &c in &dirty {
             self.cells[c].sort_unstable_by_key(|&i| self.order[i as usize]);
         }
         self.refresh(list, scent, Some(live), dirty);
+        count
     }
 
     /// Whether this is, node for node, the index a build from `list` and `scent` makes.
@@ -283,11 +285,16 @@ impl BeaconGrid {
     /// Every beacon whose node box lies within `radius` of `p` (a superset of those within
     /// it), as `BeaconNode::within` gives them: any order.
     pub(crate) fn within(&self, p: (f64, f64, f64), ring: cubarium_voxel::WrapM, radius: f64, out: &mut Vec<usize>) {
+        self.within_height(p, ring, |_| radius, out);
+    }
+
+    /// A radius measured from the lowest emitter in each node (terrain sky fans).
+    pub(crate) fn within_height(&self, p: (f64, f64, f64), ring: cubarium_voxel::WrapM, radius: impl Fn(f64) -> f64, out: &mut Vec<usize>) {
         let Some(root) = self.root() else { return };
         let mut stack = vec![root];
         while let Some((l, n)) = stack.pop() {
             let a = &self.levels[l][n];
-            if a.count == 0 || a.distance(p, ring) > radius {
+            if a.count == 0 || a.distance(p, ring) > radius(a.lo[1]) {
                 continue;
             }
             if l == 0 {
