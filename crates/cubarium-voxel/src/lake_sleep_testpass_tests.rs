@@ -556,6 +556,47 @@ fn a_slow_floor_drain_empties_a_sleeping_lake_on_time() {
     }
 }
 
+/// **The same race with the floor drain on every water step** (SIM3X-LAKE test pass). With
+/// seepage batched once a slow period, both arms above can finish only on a seepage tick, so
+/// their finish ticks differ by 0 or a whole period and a sleeping lake that lags by less
+/// than the last call's slack passes the one-tick allowance unseen. At `slow_water_every` 1
+/// (the every-step rule) the drain draws every tick, as the test was written for, and the
+/// one-tick allowance means what it says again.
+#[test]
+fn a_slow_floor_drain_empties_a_sleeping_lake_on_time_drawing_every_step() {
+    const INTAKE: f64 = 3e-4;
+    let run = |still_head, enabled| {
+        let mut w = slow_lake(still_head, enabled, INTAKE, 4);
+        w.config.slow_water_every = 1;
+        for x in 1..=2 {
+            fill_slow_lake(&mut w, x, 2, LAKE_DEPTH);
+        }
+        if enabled {
+            settle_asleep(&mut w, &strip(1, 2), 64);
+        }
+        w.lake_drain = vec![(1, 2, 0), (2, 2, 0)];
+        let area = 2.0 * w.config.cell_area();
+        let depth = LAKE_DEPTH * VOXEL_M;
+        let max_table = w.config.aquifer_head_m(w.aquifer_m3 + area * depth);
+        let min_flow = INTAKE * (2.0 * VOXEL_M - max_table);
+        let allowed_ticks = (WAKE * still_head / LAKE_DEPTH * area * depth / (min_flow * crate::DT)).ceil() as usize;
+        for tick in 1usize..=300 {
+            w.step_with(1);
+            residual_ok(&w, "slow floor drain, every step");
+            if free_total(&w) == 0.0 {
+                return (tick, allowed_ticks);
+            }
+        }
+        panic!("still head {still_head}: after 300 ticks the lake holds {} cells", free_total(&w));
+    };
+    for still_head in STILL_HEAD_ARMS {
+        let (awake_ticks, _) = run(still_head, false);
+        let (asleep_ticks, allowed_ticks) = run(still_head, true);
+        println!("every step, still head {still_head}: drained in {asleep_ticks} ticks asleep and {awake_ticks} awake, allowance {allowed_ticks} ticks");
+        assert!(asleep_ticks.abs_diff(awake_ticks) <= allowed_ticks);
+    }
+}
+
 #[test]
 fn a_slow_inflow_and_matching_draw_hold_the_lake_level() {
     const RATE: f64 = 1.0 / 32768.0; // cells per tick, about 0.0038 mm per column per tick
