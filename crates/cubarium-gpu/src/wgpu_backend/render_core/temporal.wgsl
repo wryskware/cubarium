@@ -119,7 +119,6 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
         let falloff = select(5.0, 10.0, u.flags.x != 0.0);
         confidence = max(1.0 / 255.0, exp(-falloff * dot(delta, delta)));
     }
-    let cur = textureLoad(scene, low, 0);
     let s = textureLoad(ids, low, 0);
     let z = depthOf(s);
     let sky = z >= SKY_SEEN;
@@ -133,6 +132,16 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
     var touched = figure > 0.75;
     let meadow = figure > 0.0 && !touched;
     let lifeMoves = select(u.flags.y != 0.0, u.dir.w != 0.0, meadow);
+    // Fine figures already resolve four spatial samples per scene texel. A
+    // short history cannot average away the jitter of high-contrast blade edges.
+    // Reconstruct this live meadow sample at the output centre before blending.
+    var cur: vec4f;
+    if (meadow && lifeMoves) {
+        let uv = (vec2f(p) + 0.5) / vec2f(size) - u.jitter.xy / vec2f(lowSize);
+        cur = textureSampleLevel(scene, linear, uv, 0.0);
+    } else {
+        cur = textureLoad(scene, low, 0);
+    }
     let animal = lifeMoves && touched;
     var plant = kind == 2u || meadow;
     if (u.jitter.w != 0.0 && !plant && !touched) {

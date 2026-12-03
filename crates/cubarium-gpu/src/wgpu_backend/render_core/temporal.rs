@@ -187,7 +187,7 @@ impl Pipelines {
     pub(super) fn build(gpu: &Gpu) -> Self {
         use wgpu::{TextureFormat as F, TextureViewDimension::D2};
         let layout = layout(gpu, "temporal", &[
-            entry(0, float2d(), CS), entry(1, sampled(wgpu::TextureSampleType::Uint, D2), CS),
+            entry(0, sampled(wgpu::TextureSampleType::Float { filterable: true }, D2), CS), entry(1, sampled(wgpu::TextureSampleType::Uint, D2), CS),
             entry(2, sampled(wgpu::TextureSampleType::Float { filterable: true }, D2), CS),
             entry(3, sampled(wgpu::TextureSampleType::Uint, D2), CS),
             entry(4, storage(F::Rgba16Float, D2), CS), entry(5, storage(F::Rg32Uint, D2), CS),
