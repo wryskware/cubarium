@@ -24,8 +24,10 @@ from vitals_summary import number, read_csv, weighted
 
 HERE = Path(__file__).resolve()
 ROOT = HERE.parents[2]
-SCRATCH = Path("/build/scratch/RATE-PROBES")
-SLOT = "/home/wrysk/.claude/jobs/56b379dc/tmp/cargo-slot.sh"
+# Where runs and built tools land, and the wrapper that takes a lab build slot for the one cargo
+# build a commit needs when its binaries are not cached. Both can be set from the environment.
+SCRATCH = Path(os.environ.get("RATE_PROBE_SCRATCH", "/build/scratch/RATE-PROBES"))
+SLOT = os.environ.get("RATE_PROBE_CARGO_SLOT", "/home/wrysk/.claude/jobs/56b379dc/tmp/cargo-slot.sh")
 LAB = ROOT / "scripts/lab/lab"
 NAMES = ("littershredder", "frondgrazer", "lanternjaw", "capgnawer", "loftstrider",
          "ripple-snail", "bellwing", "seedporter", "Veilhound", "colony", "colonist")
