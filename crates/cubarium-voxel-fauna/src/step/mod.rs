@@ -751,3 +751,7 @@ mod ecs_stage_order_tests;
 #[cfg(test)]
 #[path = "../review_sim_fix_knobs_indep_tests.rs"]
 mod review_sim_fix_knobs_indep_tests;
+
+#[cfg(test)]
+#[path = "../remains_contract_tests.rs"]
+mod remains_contract_tests;
