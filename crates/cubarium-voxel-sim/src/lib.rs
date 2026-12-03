@@ -1401,7 +1401,7 @@ fn sys_fauna_finish(
 }
 
 fn sys_fauna_settle(world: &mut World) {
-    cubarium_voxel_fauna::ecs::settle(world);
+    cubarium_voxel::voxel_spot!("tl.12 fauna_settle", { cubarium_voxel_fauna::ecs::settle(world) });
 }
 
 fn sys_advance(mut w: ResMut<VoxelWorld>) {
@@ -1433,7 +1433,7 @@ fn in_place_bio(
     let mut stage = BioStage::default();
     stage.begin(world, flora, fauna, threads);
     stage.read(world, flora, fauna, pending, senses.as_deref_mut().map(|s| &mut s.0), threads);
-    colony_boundary(colony, fauna, world, &flora.0);
+    cubarium_voxel::voxel_spot!("tl.6 colony", { colony_boundary(colony, fauna, world, &flora.0) });
     stage.finish(world, flora, fauna, threads);
 }
 
@@ -1489,8 +1489,8 @@ fn sys_water_in_place(
         #[cfg(feature = "profile")]
         { water_timer = Some(timer()); }
     };
-    let ran = backend.step_with(w, water_threads, Some(&mut read));
-    finish_water_leg(w, water_threads, ran);
+    let ran = cubarium_voxel::voxel_spot!("tl.0 water_in_place (bio inside)", { backend.step_with(w, water_threads, Some(&mut read)) });
+    cubarium_voxel::voxel_spot!("tl.9 water_finish", { finish_water_leg(w, water_threads, ran) });
 }
 
 pub(crate) fn run_water_leg(w: &mut cubarium_voxel::World, threads: usize, backend: &mut WaterBackendState) {
@@ -1718,8 +1718,8 @@ fn sys_bio_finish(
 
 impl BioStage {
     fn begin(&mut self, world: &cubarium_voxel::World, flora: &mut FloraLayer, fauna: &mut FaunaParam, threads: usize) {
-        self.plant = flora.0.begin_planned_clocked(world, threads);
-        self.animal = Some(fauna.begin_tick(world, &mut flora.0, threads));
+        self.plant = cubarium_voxel::voxel_spot!("tl.1 plant_begin", { flora.0.begin_planned_clocked(world, threads) });
+        self.animal = Some(cubarium_voxel::voxel_spot!("tl.2 animal_begin", { fauna.begin_tick(world, &mut flora.0, threads) }));
     }
 
     fn read(&mut self, world: &cubarium_voxel::World, flora: &mut FloraLayer, fauna: &mut FaunaParam,
@@ -1727,23 +1727,25 @@ impl BioStage {
         let animal = self.animal.as_ref().expect("the bio leg's start ran this tick");
         if let Some(step) = self.plant.as_mut() {
             let fl = &flora.0;
+            cubarium_voxel::voxel_spot!("tl.3 reads_side_by_side", {
             side_by_side(threads,
-                || fl.read_planned(step, world, threads),
-                || fauna.read_tick(animal, world, fl, senses, threads),
+                || cubarium_voxel::voxel_spot!("tl.3a plant_reads (beside)", { fl.read_planned(step, world, threads) }),
+                || cubarium_voxel::voxel_spot!("tl.3b animal_reads (beside)", { fauna.read_tick(animal, world, fl, senses, threads) }),
             );
-            flora.0.plan_drink(step, world, threads);
+            });
+            cubarium_voxel::voxel_spot!("tl.4 plan_drink", { flora.0.plan_drink(step, world, threads) });
         } else {
-            fauna.read_tick(animal, world, &flora.0, senses, threads);
+            cubarium_voxel::voxel_spot!("tl.3 animal_reads (alone)", { fauna.read_tick(animal, world, &flora.0, senses, threads) });
         }
-        pending.0 = flora.0.take_drink_plan();
+        pending.0 = cubarium_voxel::voxel_spot!("tl.5 take_plan", { flora.0.take_drink_plan() });
     }
 
     fn finish(&mut self, world: &cubarium_voxel::World, flora: &mut FloraLayer, fauna: &mut FaunaParam, threads: usize) {
         if let Some(step) = self.plant.take() {
-            flora.0.finish_planned(step, world, threads);
+            cubarium_voxel::voxel_spot!("tl.7 plant_finish", { flora.0.finish_planned(step, world, threads) });
         }
         let animal = self.animal.take().expect("the bio leg's start ran this tick");
-        fauna.finish_tick(animal, world, &mut flora.0);
+        cubarium_voxel::voxel_spot!("tl.8 animal_finish", { fauna.finish_tick(animal, world, &mut flora.0) });
     }
 }
 
@@ -1767,7 +1769,7 @@ fn side_by_side(threads: usize, a: impl FnOnce() + Send, b: impl FnOnce() + Send
 /// read copy; on the schedule's thread, like the water leg.
 fn sys_withdraw(_main: NonSendMarker, mut w: ResMut<VoxelWorld>, mut pending: ResMut<PendingDrink>) {
     if let Some(plan) = pending.0.as_mut() {
-        cubarium_voxel::voxel_phase!(Settle, { plan.withdraw(&mut w.0) });
+        cubarium_voxel::voxel_spot!("tl.10 withdraw", { cubarium_voxel::voxel_phase!(Settle, { plan.withdraw(&mut w.0) }) });
     }
 }
 
@@ -1775,7 +1777,7 @@ fn sys_withdraw(_main: NonSendMarker, mut w: ResMut<VoxelWorld>, mut pending: Re
 /// asked.
 fn sys_settle(mut flora: ResMut<FloraLayer>, mut pending: ResMut<PendingDrink>) {
     if let Some(plan) = pending.0.take() {
-        flora.0.finish_drink(plan);
+        cubarium_voxel::voxel_spot!("tl.11 finish_drink", { flora.0.finish_drink(plan) });
     }
 }
 

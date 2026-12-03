@@ -454,7 +454,9 @@ fn prep_with_areas(
         })
         .collect();
     cubarium_voxel::voxel_seq_next!(spots, "plant.prep_phases");
+    cubarium_voxel::voxel_seq_next!(spots, "prep.prune");
     let pruned_ground = cubarium_voxel::voxel_phase!(Prune, { prune_unsupported(flora, world, &act, &mine_ground, threads) });
+    cubarium_voxel::voxel_seq_next!(spots, "prep.sky_cover");
     cubarium_voxel::voxel_phase!(SkyCache, { refresh_sky_cache(flora, world) });
     // The latticevines: whole, or on a spread step those rooted in the slice (PLANT-SPREAD F).
     cubarium_voxel::voxel_phase!(Cover, {
@@ -464,6 +466,7 @@ fn prep_with_areas(
         }
     });
     list_faces(flora);
+    cubarium_voxel::voxel_seq_next!(spots, "prep.drown");
     cubarium_voxel::voxel_phase!(Drown, { drown(flora, world, threads, &act) });
     {
         let Flora { config, field, ground, ledger, .. } = &mut *flora;
@@ -472,6 +475,7 @@ fn prep_with_areas(
         });
     }
 
+    cubarium_voxel::voxel_seq_next!(spots, "prep.film_vines");
     let climate = Climate {
         dt,
         ..Climate::of(world, flora.config.upkeep_q10)
@@ -504,6 +508,7 @@ fn prep_with_areas(
     // PLANT-SPREAD F: what this part moved of the ground (the drowned stands' remains, all
     // through the marked writes) is listed now, for the readers beside the plant reads; the
     // slice's own entries at the step's end.
+    cubarium_voxel::voxel_seq_next!(spots, "prep.publish");
     list_ground(flora, listing.end());
     // PLANT-SPREAD C: the stands pruned and drowned leave the crowns (and the animals'
     // caches, which read beside the plant reads) now, by splices; ground entries dropped
@@ -512,6 +517,7 @@ fn prep_with_areas(
         publish_spliced(flora, world, false, pruned_ground, pruned_ground);
     }
     let mine = flora.spread_edits.as_ref().map_or(&[][..], |edits| &edits.mine);
+    cubarium_voxel::voxel_seq_next!(spots, "prep.areas_field");
     let (stand_areas, field_areas) = ground_areas(flora, world.config(), &act, mine);
     // GC-SLICE: the step's field cells (the slice's own on a spread step), the ones the areas
     // above were read for; the field's per-stock vectors are flat over their stocks.
@@ -726,6 +732,7 @@ fn finish_step(flora: &mut Flora, world: &World, step: PlantStep, threads: usize
     // Growth, dieback, deaths, falls and germinations have all happened: the cached
     // crowns follow the stands they now describe. A spread step's (PLANT-SPREAD C) by the
     // runs it moved, its own slice's stands all read afresh.
+    cubarium_voxel::voxel_spot!("crowns.publish", {
     cubarium_voxel::voxel_phase!(Crowns, {
         if act.is_all() {
             flora.spread_edits = None;
@@ -747,8 +754,11 @@ fn finish_step(flora: &mut Flora, world: &World, step: PlantStep, threads: usize
             flora.spread_edits = None;
         }
     });
+    });
     // The field's showing likewise, its changed cells onto the consumers' dirty list.
+    cubarium_voxel::voxel_spot!("crowns.field_shown", {
     cubarium_voxel::voxel_phase!(Crowns, { crate::groundcover::sync_shown_with(&flora.config, &mut flora.field, &act, threads) });
+    });
     #[cfg(feature = "profile")]
     {
         use cubarium_voxel::profile::{Count, add};
@@ -1479,6 +1489,14 @@ fn light_per_stand(
     let voxel_m = view.config.voxel_m;
     // The receivers, and which stands may shade them.
     let mine = crate::spread::mine(act, edits, stands);
+    // PROFILE-3X: the light's parts and its counts.
+    cubarium_voxel::voxel_seq!(spots, "light.shaders");
+    #[cfg(feature = "profile")]
+    {
+        cubarium_voxel::profile::spot::count("n.light.receivers", mine.len() as u64);
+        cubarium_voxel::profile::spot::count("n.light.field_receivers", field.len() as u64);
+        cubarium_voxel::profile::spot::count("n.light.film_sites", film.len() as u64);
+    }
     // PLANT-SPREAD C: the stands whose crown box (the crowns' reach index) covers a
     // receiver's column: a shade layer's footprint lies within its stand's widest disc
     // (`Crown::max_disc_span`), so every stand that can shade a receiver is among them.
@@ -1525,6 +1543,9 @@ fn light_per_stand(
     let local_of = |j: usize| -> Option<usize> {
         if shaders.is_none() { Some(j) } else { cand.binary_search(&(j as u32)).ok() }
     };
+    #[cfg(feature = "profile")]
+    cubarium_voxel::profile::spot::count("n.light.shader_candidates", cand.len() as u64);
+    cubarium_voxel::voxel_seq_next!(spots, "light.layers");
     // Every candidate's foliage layers, flat: candidate `l`'s are `layers[span[l].0..span[l].1]`.
     // Built per chunk and joined in order: each stand's layers are its own arithmetic, so the
     // split changes nothing.
@@ -1573,6 +1594,7 @@ fn light_per_stand(
     // in the world. The buckets hold stand indices in ascending order, which is the order
     // the full sweep visited them in: the same factors multiply in the same order, and
     // the result is the full sweep's to the bit (`the_bucketed_light_is_the_full_sweep`).
+    cubarium_voxel::voxel_seq_next!(spots, "light.index");
     let index = ShadeIndex::build(
         stands,
         &cand,
@@ -1581,6 +1603,7 @@ fn light_per_stand(
         threads,
     );
 
+    cubarium_voxel::voxel_seq_next!(spots, "light.sky");
     // The sky first, in one pass: it is the one read that fills a cache.
     // The open sky by place in `mine` on a spread step (by stand on the whole one).
     let open: Vec<f64> = if act.is_all() {
@@ -1595,6 +1618,7 @@ fn light_per_stand(
     // field cell — a woody recruit — is shaded by the sward in every layer the sward's band
     // reaches, by the same band law as any taller layer, and not once its crown is above
     // it; the field never shades another cell or itself.
+    cubarium_voxel::voxel_seq_next!(spots, "light.field_shade");
     let mut field_shade: Vec<(Site, Shade)> = Vec::new();
     if field_cover.len() == field.len() {
         let mut one: Vec<Shade> = Vec::new();
@@ -1698,6 +1722,7 @@ fn light_per_stand(
             light_response(config.species(stand.species), l)
         }
     };
+    cubarium_voxel::voxel_seq_next!(spots, "light.receivers");
     let lit = if act.is_all() {
         for_chunks(
             stands.len(),
@@ -1725,6 +1750,7 @@ fn light_per_stand(
     // The ground-cover field's receivers ([`crate::groundcover`]): each read at its own
     // layer bands like a stand, shaded by every stand's taller layers (the individual
     // crowns), never by another cell or itself. The sky is read once per distinct face.
+    cubarium_voxel::voxel_seq_next!(spots, "light.field_receivers");
     let field_lit = if field.is_empty() {
         Vec::new()
     } else {
@@ -1749,6 +1775,7 @@ fn light_per_stand(
     // Glassfilm (`film.rs`): the open sky over each film site times what every foliage
     // layer above the face and over it lets through, the same sweep a stand's layer gets.
     // The film lies on the face: a layer shades it when its top is above `site.y`.
+    cubarium_voxel::voxel_seq_next!(spots, "light.film");
     if film.is_empty() {
         return (lit, Vec::new(), field_lit);
     }
