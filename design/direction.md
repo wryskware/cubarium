@@ -488,6 +488,23 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   proposed by Wrysk "other than that i do think they should be prey for bellwing (whos new mass is probably going
   to change as well)". Process: competing high-level proposals (Fable and Astra), reviewed with Wrysk, then the
   dossiers are updated on the settled decisions.
+- **Bellwing and pest proposals: first reactions** (Wrysk, 2026-12-03, on the two proposals at
+  `/build/scratch/SPECIES/proposal-astra.md` (rimling) and `proposal-fable.md` (latchmote); leanings, the final
+  decision is still to come: "for the final decision here ill get back to you. im leaning more towards astra's
+  rimling though").
+  - Pesticide: "spray probably makes the insects poisonous (they dont all die or dont immediately or are just
+    weakened) and then bellwing die off when they accumulate too much of it."
+  - Count: "i think we can do more than 16. i mean we probably want a few more bird species in the long run but
+    for now its like, consider how many birds a map could reasonably expect to support. in any case, exact
+    numbers have have to be tuned using our same top-down approach and balanced wrt/ everything else."
+  - Bellwings territorial: "if there are only like 16 on a wide map, should be pretty territorial the way like
+    bonded corvid pairs are. also means players get to see them defend against others of the species, and cool
+    stuff like that."
+- **Territory and social groups for many species** (Wrysk, 2026-12-03, a leaning): "territoriality is probably
+  something we want to implement for a lot of the species, like veilhounds for sure. probably \"tribes\" of
+  seedporters. frondgrazers even might want to be assigned to a \"herd\" (though assign should be loose, like
+  never a field in a struct, like it should be based on social bonds and have different levels of fluidity per
+  species. very tight for veilhound packs, fairly loose for frondgrazers, etc.)"
 - **Veilhound breeding follows the dry season** (2026-12-02, a leaning, asked while reviewing neon's clock
   package `eco-c2-clocks`, which moved the breeding window onto a fixed 8-hour year unrelated to the Core's dry
   season): "probably after dry season. its roughly the same timeframe?" It is not the same timeframe in that
