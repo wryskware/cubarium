@@ -17,6 +17,7 @@
 //!   (world voxels), the level chosen per brick by its projected size (the vine's levels).
 //!   The control draws today's stand cells the same way. Use `--moss-species velvetpad`
 //!   or `--moss-species stonecushion` for matched moss references and candidates.
+//! - `--hide-seed-marks`: hide ground seed-bank marks in either type of capture.
 //!
 //! Rows (plan §3.6): `normal` (the save), `straw` (every stand of the species cured as the
 //! sim cures one: `cure_shed` of its foliage shed from the top layer down), `grazed` (every
@@ -70,6 +71,9 @@ struct Args {
     /// Species to keep in a matched comparison (also determines which stands today's row edits).
     #[arg(long, value_parser = ["velvetpad", "stonecushion"])]
     moss_species: Option<String>,
+    /// Hide ground seed-bank marks in the paused capture.
+    #[arg(long)]
+    hide_seed_marks: bool,
     /// With `--today`: also today's picture with FAR-COVER's far level on (F-1).
     #[arg(long)]
     far_blocks: bool,
@@ -182,19 +186,58 @@ fn graze(config: &FloraConfig, s: &mut Stand) {
     s.foliage = s.layer_stock[..n].iter().sum();
 }
 
-/// The flora with `stands` in place of its own, through the save's named codec.
-fn with_stands(world: &World, flora: &Flora, stands: &[Stand]) -> Result<Flora> {
+/// Replace one field on the capture copy through the save's named codec.
+fn with_flora_field(world: &World, flora: &Flora, field: &str, value: ciborium::Value) -> Result<Flora> {
     use ciborium::Value;
     let bytes = cubarium_voxel_flora::snapshot::encode(flora);
     let mut v: Value = cubarium_voxel::statecodec::decode(&bytes)?;
-    let new = Value::serialized(&stands.to_vec()).map_err(|e| anyhow::anyhow!("stands as a value: {e}"))?;
     let map = v.as_map_mut().context("envelope")?;
     let f = map.iter_mut().find(|(k, _)| k.as_text() == Some("flora")).context("no flora")?;
     let fm = f.1.as_map_mut().context("flora map")?;
-    let s = fm.iter_mut().find(|(k, _)| k.as_text() == Some("stands")).context("no stands")?;
-    s.1 = new;
+    let entry = fm.iter_mut().find(|(k, _)| k.as_text() == Some(field))
+        .with_context(|| format!("no flora field {field}"))?;
+    entry.1 = value;
     let bytes = cubarium_voxel::statecodec::encode(&v);
     cubarium_voxel_flora::snapshot::decode_in_world(&bytes, world)
+}
+
+/// Clear the seed mark triggers on the capture copy, keeping the seed stock and other marks.
+fn without_seed_marks(world: &World, flora: &Flora) -> Result<Flora> {
+    let mut ground = flora.view().ground.to_vec();
+    for site in &mut ground {
+        site.last_landing = None;
+        site.sprouting = None;
+        site.sprouting_fungus = None;
+    }
+    let value = ciborium::Value::Bytes(cubarium_voxel::statecodec::compact::encode(&ground));
+    with_flora_field(world, flora, "ground", value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hiding_marks_keeps_the_seed_bank() -> Result<()> {
+        let world = World::empty(cubarium_voxel::Config {
+            width: 8, height: 8, depth: 8, ..Default::default()
+        });
+        let mut flora = Flora::new(FloraConfig::default());
+        let site = Site { x: 2, y: 1, z: 2 };
+        let species = Species::Velvetpad;
+        assert!(flora.deposit_seeds(site, species, 1.0, 0.0, 0.0));
+        let view = flora.view();
+        let ground = view.ground_at(site).unwrap();
+        assert_eq!(ground.seed_mark(view.tick, view.config), Some(species));
+
+        let hidden = without_seed_marks(&world, &flora)?;
+        let hidden = hidden.view();
+        let hidden_ground = hidden.ground_at(site).unwrap();
+        assert_eq!(hidden_ground.seed_mark(hidden.tick, hidden.config), None);
+        assert_eq!(hidden_ground.seed_organic(species), ground.seed_organic(species));
+        assert_eq!(ground.seed_mark(view.tick, view.config), Some(species));
+        Ok(())
+    }
 }
 
 /// The row's flora: the save's, its `species` stands edited as the row says.
@@ -216,7 +259,8 @@ fn row_flora(world: &World, flora: &Flora, row: Row, species: &[Species]) -> Res
             for s in stands.iter_mut().filter(|s| species.contains(&s.species)) {
                 if row == Row::Straw { cure(&config, s) } else { graze(&config, s) }
             }
-            with_stands(world, flora, &stands)
+            let value = ciborium::Value::serialized(&stands).context("stands as a value")?;
+            with_flora_field(world, flora, "stands", value)
         }
     }
 }
@@ -577,7 +621,10 @@ fn main() -> Result<()> {
     let moss_comparison = species.iter().copied().all(is_moss);
     cubarium_gpu::wgpu_backend::allow_ray_queries(cfg!(feature = "rtx"));
     let t0 = Instant::now();
-    let (world, flora, fauna) = load(&args.save)?;
+    let (world, mut flora, fauna) = load(&args.save)?;
+    if args.hide_seed_marks {
+        flora = without_seed_marks(&world, &flora)?;
+    }
     eprintln!("cover_look_capture: loaded {} in {:.1} s", args.save.display(), t0.elapsed().as_secs_f64());
     let vc: VoxelConfig = toml::from_str(&std::fs::read_to_string(root.join(&args.config))?)?;
     let target_px = vc.render.fine.target_px(size.1);
