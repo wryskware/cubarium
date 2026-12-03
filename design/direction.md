@@ -448,6 +448,11 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   the snails"); colonists might kill lanternjaws out of fear, "or maybe lanterjaw tails have really
   valueable "glow orb" material that lets colonists build artificial lights. i like that version."
   Lanternjaws "should be" scavengers, and could be the night insect hunter ("or one possibility").
+- **Veilhound breeding follows the dry season** (2026-12-02, a leaning, asked while reviewing neon's clock
+  package `eco-c2-clocks`, which moved the breeding window onto a fixed 8-hour year unrelated to the Core's dry
+  season): "probably after dry season. its roughly the same timeframe?" It is not the same timeframe in that
+  package: a dry-season cycle is 9 world days (108 real minutes), the year is 40 (8 hours). Whether a pack breeds
+  after every dry season or at most once a year is open.
 - **Veilhounds hunt on hunger; young come to the kill** (2026-10-26): the "one big meal every 1-2 days" line
   "as only like, roughly what to expect of their metabolism ... they should just make big kills based on
   hunger (or predicted hunger)". On half-eaten carcasses: "do they actually get full? if so then maybe
