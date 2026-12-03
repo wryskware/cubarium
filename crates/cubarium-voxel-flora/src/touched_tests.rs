@@ -64,3 +64,6 @@ fn a_pile_is_published_when_it_crosses_a_voxel_and_always_while_unknown() {
     f.refresh_crowns(None);
     assert!(!f.touched().piles_known(), "a new log forgets the piles");
 }
+
+#[path = "sight_publication_indep_tests.rs"]
+mod sight_publication_indep;
