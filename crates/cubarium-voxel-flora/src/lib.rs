@@ -90,6 +90,7 @@ mod built_landing_tests;
 mod film;
 /// The ground-cover field (GROUNDCOVER-1): see [`groundcover`].
 pub mod groundcover;
+mod groundcover_index;
 mod canopy_water;
 #[cfg(test)] mod turf_water_independent_tests;
 /// The ground-cover field's spread, seeds and succession (GROUNDCOVER-2): see
@@ -5432,20 +5433,16 @@ fn crown_columns(c: &Crown, wrap: cubarium_voxel::Wrap, f: &mut dyn FnMut(usize)
 static CROWN_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 impl CrownCache {
-    /// **Which refresh this is** (REFLEX-FIX): a number unique in the process, drawn
-    /// afresh at every refresh — the end of every plant step and of every command, and a
-    /// snapshot's decode — and 0 for a cache never refreshed ([`CrownCache::none`], a
-    /// default). Between two refreshes the layer has run no plant step and no command:
-    /// its stocks moved only by consumers' withdrawals. A reader may key a derived cache
-    /// on it; 0 promises nothing.
+    /// Process-unique identity of the last whole refresh, including a snapshot
+    /// decode. Zero means the cache has never been refreshed. Spread steps and
+    /// colony edits can change stands within a generation. Readers follow their
+    /// splices through [`FloraView::touched_since`].
     pub fn generation(&self) -> u64 {
         self.generation
     }
 
-    /// **How many spread plant steps** (PLANT-SPREAD C) have brought this cache up by splices
-    /// since it was made: within one generation, a reader that sees this unchanged knows no
-    /// stand was re-read, grown, born or removed by a plant step, whatever its change list
-    /// cursor says.
+    /// Counts splice refreshes from spread plant steps and colony edits. A new
+    /// epoch can carry an empty stand splice when only ground or cover changed.
     pub fn spread_epoch(&self) -> u64 {
         self.spread_epoch
     }
@@ -6653,6 +6650,7 @@ impl Flora {
         let Some(wrap) = self.crowns.wrap() else { return };
         let before = spread::SliceMap::new(from, old.plant_slice_tile, wrap);
         let after = spread::SliceMap::new(to, self.config.plant_slice_tile, wrap);
+        spread::owe_carry(&mut self.field, &before, &self.slice_since, &after);
         self.slice_since = spread::carry_since(&before, &self.slice_since, &after);
         self.spread_map = None;
     }

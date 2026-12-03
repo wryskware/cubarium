@@ -13,7 +13,8 @@
 //!   scent never crosses solid rock, and the floor under a roof is not the roof.
 //! - **The update**, every [`crate::senses::UPDATE_TICKS`] ticks (0.5 s): each standing body
 //!   lays [`crate::ScentConfig::deposit_per_s`] × its organic matter × 0.5 s on its node;
-//!   each face's carrion [`crate::ScentConfig::carrion_per_s`] × its stock; every node decays
+//!   each face's carrion [`crate::ScentConfig::carrion_per_s`] × its stock (the ground's
+//!   carrion read once every [`crate::CueConfig::field_period_s`], 2 s, and held between, SIM3X-SMELL); every node decays
 //!   with [`crate::ScentConfig::half_life_s`]; then a conservative mix with its neighbours,
 //!   [`crate::ScentConfig::diffuse_fraction`] of the difference shared over
 //!   `max(degree, 4)`; levels under [`crate::ScentConfig::threshold`] are dropped.
@@ -305,6 +306,20 @@ pub struct ScentField {
     /// A loaded field's levels, until [`ScentField::adopt_loaded`] puts them on the graph of
     /// the loaded terrain.
     loaded: Option<Box<SavedScent>>,
+    /// **The held carrion** (SIM3X-SMELL): the carrion faces and stocks the last scan of the
+    /// ground read, in ground order, and the scan period it was read in
+    /// ([`crate::senses::source_scan_ticks`]); every update lays these, and only an update in a
+    /// new scan period reads the ground again. `None` before any scan. The bodies' scent is
+    /// read from the roster at every update, as before.
+    carrion: Option<HeldCarrion>,
+}
+
+/// The carrion a scan of the ground read: per carrion face its `(x, y, z)` and its stock, in
+/// ground order (so the layings sum in the scan's order), and the scan period.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub(crate) struct HeldCarrion {
+    period: u64,
+    faces: Vec<(u32, u32, u32, f64)>,
 }
 
 /// **The scent field in a save** (LOAD-EQUAL): the graph's terrain version and knobs, its
@@ -326,6 +341,9 @@ pub(crate) struct SavedScent {
     /// Source faces of nodes with scent, for a terrain edit between updates.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     faces: Option<SavedFaces>,
+    /// The held carrion ([`ScentField`]'s `carrion`); absent before the field's first scan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    carrion: Option<HeldCarrion>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -346,7 +364,7 @@ impl SavedFaces {
 impl Serialize for ScentField {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         if let Some(p) = &self.loaded {
-            return p.serialize(s);
+            return SavedScent { carrion: self.carrion.clone(), ..(**p).clone() }.serialize(s);
         }
         self.saved().serialize(s)
     }
@@ -354,8 +372,9 @@ impl Serialize for ScentField {
 
 impl<'de> Deserialize<'de> for ScentField {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let p = SavedScent::deserialize(d)?;
-        Ok(ScentField { loaded: (p.block > 0).then(|| Box::new(p)), ..ScentField::default() })
+        let mut p = SavedScent::deserialize(d)?;
+        let carrion = p.carrion.take();
+        Ok(ScentField { loaded: (p.block > 0).then(|| Box::new(p)), carrion, ..ScentField::default() })
     }
 }
 
@@ -425,7 +444,7 @@ impl ScentField {
     fn saved(&self) -> SavedScent {
         let g = &self.graph;
         if g.col_start.is_empty() {
-            return SavedScent::default();
+            return SavedScent { carrion: self.carrion.clone(), ..SavedScent::default() };
         }
         let mut scented = vec![false; g.nodes()];
         let levels = ScentChannel::ALL
@@ -451,7 +470,7 @@ impl ScentField {
             }
             SavedFaces { width: g.width, entries }
         });
-        SavedScent { version: g.version, block: g.block, step: g.step, nodes: g.nodes() as u32, levels, faces }
+        SavedScent { version: g.version, block: g.block, step: g.step, nodes: g.nodes() as u32, levels, faces, carrion: self.carrion.clone() }
     }
 
     /// Whether a loaded field's levels wait for [`ScentField::adopt_loaded`].
@@ -485,24 +504,50 @@ impl ScentField {
     }
 
     /// One update (0.5 s of laying, decay and spread): the module note's order.
+    /// It reads the ground's carrion afresh, as every update did before SIM3X-SMELL.
+    #[cfg(test)]
     pub(crate) fn update(&mut self, view: &VoxelView<'_>, fv: &FloraView<'_>, animals: &[Animal], config: &FaunaConfig) {
+        self.update_in(view, fv, animals, config, None);
+    }
+
+    /// One update in source-scan period `period` (SIM3X-SMELL, [`crate::senses::source_scan_ticks`]):
+    /// the ground's carrion is read when the held carrion was read in another period (or
+    /// `period` is `None`), and otherwise the held carrion lays. The standing bodies lay from
+    /// `animals` at every update.
+    pub(crate) fn update_in(&mut self, view: &VoxelView<'_>, fv: &FloraView<'_>, animals: &[Animal], config: &FaunaConfig, period: Option<u64>) {
         self.ensure_graph(view, config);
         let graph = Arc::clone(&self.graph);
         let s = config.scent;
         let dt = crate::senses::UPDATE_S;
         let decay = if s.half_life_s > 0.0 { (-(std::f64::consts::LN_2 * dt / s.half_life_s)).exp() } else { 0.0 };
         let f = if s.diffuse_fraction.is_finite() { s.diffuse_fraction.clamp(0.0, 1.0) } else { 0.0 };
+        #[cfg(feature = "profile")]
+        cubarium_voxel::profile::spot::count("cue.scent.bodies_read", animals.len() as u64);
         for ch in ScentChannel::ALL {
             self.emit.iter_mut().for_each(|e| *e = 0.0);
             let mut any = false;
             if ch == ScentChannel::Carrion {
                 if s.carrion_per_s > 0.0 {
-                    for g in fv.ground.iter().filter(|g| g.carrion > 0.0) {
-                        if let Some(n) = graph.node(i64::from(g.site.x), g.site.y, g.site.z) {
-                            self.emit[n as usize] += s.carrion_per_s * g.carrion * dt;
+                    let held = match self.carrion.take() {
+                        Some(h) if period.is_some() && Some(h.period) == period => h,
+                        _ => {
+                            #[cfg(feature = "profile")]
+                            cubarium_voxel::profile::spot::count("cue.scent.sources_scanned", fv.ground.len() as u64);
+                            let faces = fv.ground.iter().filter(|g| g.carrion > 0.0).map(|g| (g.site.x, g.site.y, g.site.z, g.carrion)).collect();
+                            HeldCarrion { period: period.unwrap_or(0), faces }
+                        }
+                    };
+                    #[cfg(feature = "profile")]
+                    cubarium_voxel::profile::spot::count("cue.scent.carrion_held", held.faces.len() as u64);
+                    for &(x, y, z, carrion) in &held.faces {
+                        if let Some(n) = graph.node(i64::from(x), y, z) {
+                            self.emit[n as usize] += s.carrion_per_s * carrion * dt;
                             any = true;
                         }
                     }
+                    // A read without a period is held under none, so the next update in a
+                    // period reads again.
+                    self.carrion = period.is_some().then_some(held);
                 }
             } else if ch == ScentChannel::Nectar {
                 // NECTAR-SCENT: nectar is not laid on the ground; a flower's scent is a plume
@@ -528,6 +573,8 @@ impl ScentField {
             if !any && vals.iter().all(|&u| u == 0.0) {
                 continue;
             }
+            #[cfg(feature = "profile")]
+            cubarium_voxel::profile::spot::count("cue.scent.nodes_visited", graph.nodes() as u64);
             for (u, e) in vals.iter_mut().zip(&self.emit) {
                 *u = (*u + e) * decay;
             }

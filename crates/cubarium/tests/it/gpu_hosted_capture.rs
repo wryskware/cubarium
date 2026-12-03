@@ -149,6 +149,7 @@ fn one_light_live_session_reloads_the_saved_floor_after_replacement() {
     let first = Duration::from_secs(240);
     let saved = dir.join("saved");
     let mut initial = None;
+    let mut smooth_initial: [Option<Vec<[u32; 4]>>; 2] = [None, None];
     for (index, height) in [2, 6, 2].into_iter().enumerate() {
         if index > 0 {
             live.latest = None;
@@ -165,10 +166,14 @@ fn one_light_live_session_reloads_the_saved_floor_after_replacement() {
         assert_eq!(frame.generation, (index+1) as u64);
         live.pause_at(None, limit).unwrap();
         if index == 0 { live.session.save_blocking(&saved, limit).expect("session saved the low floor"); }
+        // The frozen frame hands over the look the last frame drew (Smooth, the default): the
+        // one- to eight-sample rows ask for single centred frames by name, with no resolve.
         live.host.with_frozen_free_frame(|gpu, renderer, core, mut look| {
             look.water = false;
             look.life = false;
             look.haze = false;
+            let smooth = look.temporal.expect("the app's default draws through the resolve");
+            look.temporal = None;
             let s = renderer.params().s as f32;
             let view = CoreCamera::orthographic([24.03125, 4.0, 12.046875], 0.0, 90.0, size.1 as f32 / (s * 0.5)).view(size);
             for samples in [1, 4, 8] {
@@ -199,6 +204,42 @@ fn one_light_live_session_reloads_the_saved_floor_after_replacement() {
                         1 => assert!(initial.as_ref() != Some(&surface)),
                         _ => assert!(initial.as_ref() == Some(&surface), "load did not restore the original picks"),
                     }
+                }
+            }
+            // RESOLVE-DEFAULT: Smooth at 67 % and 50 %. A resolve started afresh draws its
+            // first frame centred: its picks are the same on a second start and with the
+            // shade cap off, every one names the slab's top, the generation reloaded names
+            // what the first did, and a frame drawn after the targets are dropped (the
+            // history with them) equals the first: nothing of an earlier frame, session or
+            // world reaches it.
+            for ratio in [1.5f32, 2.0] {
+                let look = cubarium_gpu::wgpu_backend::render_core::CoreLook {
+                    primary: Primary::Mesh { samples: 1 },
+                    temporal: Some(cubarium_gpu::wgpu_backend::render_core::temporal::Settings { render_ratio: ratio, ..smooth }),
+                    ..look
+                };
+                core.reset_history();
+                core.use_configured_shade_cap();
+                let (rgba, _) = core.render(gpu, renderer, &view, look, size)?;
+                let surface = core.read_surface(gpu)?;
+                assert_eq!(surface.len(), (size.0 * size.1) as usize, "ratio {ratio}: one pick an output pixel");
+                for hit in &surface {
+                    assert_eq!((hit[1] & 7, (hit[0] >> 12) & 511), (1, height), "ratio {ratio}: expected slab top");
+                }
+                core.reset_history();
+                core.set_shade_cap(ShadeCap::OFF);
+                core.render(gpu, renderer, &view, look, size)?;
+                assert!(surface == core.read_surface(gpu)?, "session generation {index}, Smooth at ratio {ratio}: picks changed");
+                core.release_targets();
+                core.use_configured_shade_cap();
+                let (cold, _) = core.render(gpu, renderer, &view, look, size)?;
+                assert!(rgba == cold, "generation {index}, Smooth at ratio {ratio}: stale colour after session install");
+                assert!(surface == core.read_surface(gpu)?);
+                let slot = if ratio == 1.5 { &mut smooth_initial[0] } else { &mut smooth_initial[1] };
+                match index {
+                    0 => *slot = Some(surface),
+                    1 => assert!(slot.as_ref() != Some(&surface)),
+                    _ => assert!(slot.as_ref() == Some(&surface), "Smooth at ratio {ratio}: load did not restore the original picks"),
                 }
             }
             Ok(())

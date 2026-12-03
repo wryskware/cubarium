@@ -1,5 +1,5 @@
 //! Headless saved-world capture, using render_core_capture/rtx_app_capture's staging
-//! and the app's CoreLook::app(). No window, surface, or alternate renderer is created.
+//! and the app's CoreLook::four_samples(). No window, surface, or alternate renderer is created.
 //! Build a copy of this example against each comparison revision.
 //!
 //! --texel-diff writes gpu.texels (actual rgba8uint volume readback) and a
@@ -466,7 +466,7 @@ fn main() -> Result<()> {
             };
             let view = camera.view(size, turn).view(size);
             let (gpu, renderer) = sink.renderer_parts();
-            let look = CoreLook { sun: SunPath::HardwarePlantMarch, ..CoreLook::app() };
+            let look = CoreLook { sun: SunPath::HardwarePlantMarch, ..CoreLook::four_samples() };
             let (rgba, _) = core.render(gpu, renderer, &view, look, size)?;
             cubarium_gpu::target::write_png(
                 &dir.join(format!("{frame:06}.png")),

@@ -1397,6 +1397,88 @@ fn a_model_put_after_a_zoom_draws_in_the_rebound_core() {
     rig.no_errors();
 }
 
+/// **RESOLVE-LEVELS: the render scale never changes which level a fine model draws.** One fine
+/// figure (a skinned rod, four levels: 1/8 to 1 world voxel) seen orthographically, its
+/// `target_px` set from the pixels a world voxel spans at its anchor in the 96x64 output so
+/// the ideal level there is 1.25 (hand worked: ideal = log2(target / (px finest)); the nearest
+/// level 1). Drawn at four samples and Smooth at 100 %, 67 % and 50 % of that output, it draws
+/// level 1 every time, and the centre pixel's surface names the figure (kind 3, frame index 0)
+/// at each. The fixture is shown sensitive first: picked by the render target's pixels (the
+/// pick before RESOLVE-LEVELS), 67 % asks 1.25 + log2 1.5 = 1.83 and 50 % 2.25: level 2 both.
+#[test]
+fn the_render_scale_changes_no_fine_level_and_the_figure_still_picks() {
+    use super::temporal::SETTINGS;
+    use crate::fine::LodLook;
+    use crate::frig::{IDENTITY, bending_cylinder};
+    use crate::wgpu_backend::render_core::fine::px_per_voxel;
+    use crate::wgpu_backend::render_core::temporal::Settings;
+    use crate::wgpu_backend::render_core::{FineInstance, FinePlace, FineScene};
+
+    let Some(mut rig) = rig_with_params(VoxelParams {
+        plants: None,
+        effects: crate::sunvis::Effects { shadows: false, ao: false, ..params().effects },
+        ..params()
+    }) else { return };
+    let rod = bending_cylinder(0.05, 0.25, 0.06, 1.0, 24, 0.02);
+    let model = crate::fine_skin::model("rod", &rod, 0.125, 8, 4).unwrap();
+    assert!(model.levels.len() >= 3, "fixture: the rod has {} levels", model.levels.len());
+    let finest = model.finest;
+    let at = [10.0, 5.05, 6.55];
+    one_cell_model(&mut rig);
+    rig.r.set_figures(FigureFrame {
+        figures: vec![figure(7, tile(at, 0), None, 0.0)],
+        palette: palette(&[[0.7, 0.1, 0.03]]),
+        ..Default::default()
+    });
+    let scene = Scene::empty().floor();
+    rig.load(&scene);
+    let mut core = rig.core();
+    core.sync_meshes(&rig.gpu, &rig.r, &scene.cells).unwrap();
+    core.set_fine(&rig.gpu, &rig.r, Some(FineScene { models: vec![model], ..Default::default() })).unwrap();
+    core.set_fine_poses(vec![IDENTITY; 2]);
+    let view = CoreCamera::orthographic([11.5, 5.5, 6.5], 0.0, 0.0, 4.0).view(PIC);
+    let px = px_per_voxel(&view, PIC, at);
+    assert!(px > 1.0, "fixture: a world voxel spans {px} output pixels");
+    let target_px = px * finest * 1.25f32.exp2();
+    core.set_fine_instances(vec![
+        FineInstance { key: 7, model: 0, place: FinePlace::Figure { id: 7, pose: Some((0, 2)) } },
+    ], LodLook { target_px, hysteresis: 0.25, fade_s: 0.0 }, None);
+
+    let base = CoreLook { water: false, haze: false, life: true, ..plain() };
+    let smooth = |render_ratio: f32| CoreLook {
+        primary: Primary::Mesh { samples: 1 },
+        temporal: Some(Settings { render_ratio, ..SETTINGS }),
+        ..base
+    };
+    let arms = [
+        ("four samples", CoreLook { primary: Primary::Mesh { samples: 4 }, ..base }),
+        ("smooth 100 %", smooth(1.0)),
+        ("smooth 67 %", smooth(1.5)),
+        ("smooth 50 %", smooth(2.0)),
+    ];
+    let centre = (PIC.0 * (PIC.1 / 2) + PIC.0 / 2) as usize;
+    let draw = |core: &mut RenderCore, look: CoreLook, by_render: bool| {
+        core.set_levels_by_render_px(by_render);
+        core.forget_fine_levels();
+        let shot = rig.shot(core, &view, look);
+        let picks = core.fine_picks().to_vec();
+        assert_eq!(picks.len(), 1, "one fine instance in view: {picks:?}");
+        (picks[0], shot.surface[centre])
+    };
+    // The old pick moves the level at the smaller targets: the arms can differ.
+    for (name, look) in &arms[2..] {
+        let (pick, _) = draw(&mut core, *look, true);
+        assert_eq!(pick.level, 2, "{name}, levels by render pixels: {pick:?}");
+    }
+    for (name, look) in arms {
+        let (pick, hit) = draw(&mut core, look, false);
+        assert!((pick.ideal - 1.25).abs() < 0.02, "{name}: ideal level {} (1.25 asked)", pick.ideal);
+        assert_eq!((pick.model, pick.level), (0, 1), "{name}: {pick:?}");
+        assert_eq!((kind(hit), hit[0]), (3, 0), "{name}: the centre pixel names the figure");
+    }
+    rig.no_errors();
+}
+
 #[test]
 fn brick_edge_spur_uses_its_source_pick_and_its_own_depth() {
     use crate::voxel::{PART_CROWN_HEART, ROLE_VINE_MARK};

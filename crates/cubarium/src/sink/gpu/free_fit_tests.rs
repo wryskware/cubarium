@@ -79,7 +79,7 @@ fn staged() -> Option<VoxelGpuSink<Offscreen>> {
 }
 
 fn look() -> CoreLook {
-    CoreLook { sun: SunPath::March, ..free_cam::app_look() }
+    CoreLook { sun: SunPath::March, ..CoreLook::four_samples() }
 }
 
 fn view(size: (u32, u32)) -> CoreView {
@@ -703,4 +703,227 @@ fn a_fine_pass_made_while_memory_is_short_ends_in_the_full_picture() {
     assert!(back.is_some(), "the full picture never came back once memory freed; {summary}");
     assert!(sink.fine_stats().is_some(), "the fine pass was made again");
     assert!(back.as_ref() == Some(&reference), "the full picture back differs from the reference; {summary}");
+}
+
+// RESOLVE-FIT: a change of sampling (the antialiasing choice or the render scale) starts the
+// fit afresh; under single-sample plants the two plant steps are passed over both ways.
+
+/// "Smooth" at `ratio`, as the app's Settings make it.
+fn smooth(ratio: f32) -> CoreLook {
+    let mut l = look();
+    VoxelConfig::default().light.apply_antialiasing(&mut l, cubarium_voxel::registry::Antialiasing::Smooth, ratio);
+    l
+}
+
+/// One pass as the hosted presenter makes it with `look`: the sampling handed to the flight
+/// first (`free_resample`), the plants' supersample as the presenter hands it (1 under the
+/// resolve), the plan, a frame submitted and waited for. The plan's step index rides along.
+fn pass_as(sink: &mut VoxelGpuSink<Offscreen>, flight: &mut FreeFlight<(u32, u32)>, asked: (u32, u32), look: CoreLook) -> (Option<FitStep>, usize, FreeSubmit, Option<Vec<u8>>) {
+    let choice = look.temporal.map_or(free_cam::FitSampling::new(cubarium_voxel::registry::Antialiasing::FourSamples, 1.0),
+        |t| free_cam::FitSampling::new(cubarium_voxel::registry::Antialiasing::Smooth, t.render_ratio));
+    sink.free_resample(flight, choice).unwrap();
+    let plants = if look.temporal.is_some() { 1 } else { sink.free_plant_supersample() };
+    let gpu = sink.gpu.clone();
+    let plan = flight.fit.plan(asked, plants, Instant::now(), |bytes| gpu.room_for(bytes));
+    let drawing = flight.fit.drawing();
+    let Some(step) = plan else { return (None, drawing, FreeSubmit::default(), None) };
+    let sub = sink.free_submit(flight, &view(step.size), look, step.size, false, step.size).unwrap();
+    let mut got = None;
+    sink.free_poll(flight, true, |size, rows, _, _| {
+        let mut b = Vec::new();
+        rows.copy_into(&mut b);
+        assert_eq!(b.len(), (size.0 * size.1 * 4) as usize, "a frame handed over whole at its drawn size");
+        got = Some(b);
+    })
+    .unwrap();
+    (Some(step), drawing, sub, got)
+}
+
+/// The fixture: a core made with plants supersampled (2), then put away, and a fail hook on
+/// every core colour image while `failing` is set.
+fn failing_colour(sink: &mut VoxelGpuSink<Offscreen>) -> (Hook, Arc<AtomicBool>) {
+    sink.free_frame(&view(SIZE), look(), SIZE, true).unwrap();
+    assert_eq!(sink.free_plant_supersample(), 2, "the fixture supersamples its plants");
+    put_away(sink);
+    let failing = Arc::new(AtomicBool::new(true));
+    let on = failing.clone();
+    (Hook::set(sink, move |_, label, _| label == "core colour" && on.load(Ordering::SeqCst)), failing)
+}
+
+/// **RESOLVE-FIT: a change of antialiasing or render scale while stepped down starts afresh:
+/// the next frame draws at full quality with no notice, when memory allows.** Every colour
+/// image fails until the fit has stepped down (four samples: faults at the full settings, the
+/// halved room, the plants unsupersampled, to the 3/4 picture; Smooth: one fault; strikes 1). With the
+/// failures gone and no try due (waits of 10^6 s), "Smooth" at 2/3 is chosen: that pass
+/// plans step 0 at the asked size, draws, and the notice is "full". The same for a change of
+/// the render scale alone (Smooth 2/3 stepped down, then Smooth 1/2). Rejects a fit that
+/// keeps a step learned under another sampling until a retry much later.
+#[test]
+fn a_sampling_change_while_stepped_down_starts_afresh_at_full_quality() {
+    let _queues = preview_queues();
+    let Some(mut sink) = staged() else { return };
+    let (_hook, failing) = failing_colour(&mut sink);
+    for (before, after, what) in [(look(), smooth(1.5), "four samples, then Smooth"), (smooth(1.5), smooth(2.0), "Smooth 2/3, then Smooth 1/2")] {
+        failing.store(true, Ordering::SeqCst);
+        let mut flight = descending();
+        // Four samples: three faults to the 3/4 picture. Smooth: one fault, after which the
+        // plan passes over the plant steps to the 3/4 picture.
+        let deep = if before.temporal.is_some() { 1 } else { 3 };
+        for i in 0..deep {
+            let (_, _, sub, _) = pass_as(&mut sink, &mut flight, SIZE, before);
+            assert!(sub.faulted && !sub.submitted, "{what}: pass {i} faults while every colour image fails");
+        }
+        assert_eq!(flight.fit.step(), deep, "{what}: fixture: stepped down");
+        failing.store(false, Ordering::SeqCst);
+        flight.fit.take_notes();
+        let (step, drawing, sub, frame) = pass_as(&mut sink, &mut flight, SIZE, after);
+        assert_eq!(drawing, 0, "{what}: the first frame after the change is at full quality");
+        assert_eq!(step.map(|s| s.size), Some(SIZE), "{what}: the asked picture");
+        assert_eq!(step.and_then(|s| s.plant_cap), None, "{what}: the plants as configured");
+        assert!(sub.submitted && !sub.faulted && frame.is_some(), "{what}: drawn");
+        assert_eq!((flight.fit.step(), flight.fit.notice()), (0, FitNotice::Full), "{what}: no notice");
+        let notes = flight.fit.take_notes();
+        assert!(notes.iter().any(|n| n.contains("starts again at full quality")), "{what}: the fresh start is logged: {notes:?}");
+        put_away(&mut sink);
+    }
+    assert_eq!(sink.gpu.take_errors(), Vec::<String>::new(), "errors reached the device's handler");
+}
+
+/// **RESOLVE-FIT: the same change while memory is still short steps down again by the
+/// ordinary rule: a new episode, one first-fault line, never a renderer error.** Stepped
+/// down to the 3/4 picture under four samples with every colour image failing; "Smooth" is
+/// chosen with the failures still on: the first frame tries the full picture (a fresh start)
+/// and faults, logged as a new episode's first fault; the fit then steps down past the
+/// pointless plant steps (single-sample plants) to the 3/4 picture and on down, one step a
+/// fault (strikes 1), each frame planned smaller than the last. One first-fault line in all.
+#[test]
+fn a_sampling_change_while_memory_is_still_short_steps_down_again_as_a_new_episode() {
+    let _queues = preview_queues();
+    let Some(mut sink) = staged() else { return };
+    let (_hook, _failing) = failing_colour(&mut sink);
+    let mut flight = descending();
+    while flight.fit.step() < 3 {
+        let (_, _, sub, _) = pass_as(&mut sink, &mut flight, SIZE, look());
+        assert!(sub.faulted, "fixture: four samples faults while every colour image fails");
+    }
+    flight.fit.take_notes();
+    let mut steps = vec![];
+    let mut notes = vec![];
+    for _ in 0..4 {
+        let (step, drawing, sub, _) = pass_as(&mut sink, &mut flight, SIZE, smooth(1.5));
+        assert!(step.is_some() && sub.faulted && !sub.submitted, "every colour image still fails");
+        steps.push(drawing);
+        notes.extend(flight.fit.take_notes());
+    }
+    assert_eq!(steps, vec![0, 3, 4, 5], "a fresh start, then the ordinary descent without the plant steps: {notes:?}");
+    let first = notes.iter().filter(|n| n.contains("free-camera frame at") && n.contains("failed")).count();
+    assert_eq!(first, 1, "one first-fault line for the new episode: {notes:?}");
+    assert!(notes.iter().position(|n| n.contains("starts again at full quality"))
+        < notes.iter().position(|n| n.contains("free-camera frame at")), "the fresh start is logged before the new episode: {notes:?}");
+    assert_eq!(sink.gpu.take_errors(), Vec::<String>::new(), "errors reached the device's handler");
+}
+
+/// **RESOLVE-FIT: under "Smooth" one fault from full quality lands on the first step that
+/// changes the picture, and the climb back returns to full quality without a pointless
+/// step.** Smooth at 2/3 (single-sample plants: the halved job room and the unsupersampled
+/// plants change nothing); the first colour image fails, the rest succeed; strikes 1. The
+/// frames drawn are at steps 0 (faults), 3 (the 3/4 picture, drawn), then, a try due every
+/// pass, 0 again: never 1 or 2. No notice of a plant step is ever shown.
+#[test]
+fn under_smooth_a_fault_and_the_climb_back_pass_over_the_plant_steps() {
+    let _queues = preview_queues();
+    let Some(mut sink) = staged() else { return };
+    let (_hook, failing) = failing_colour(&mut sink);
+    let mut flight = descending();
+    let mut drawn = vec![];
+    let mut notices = vec![];
+    let (_, d, sub, _) = pass_as(&mut sink, &mut flight, SIZE, smooth(1.5));
+    assert!(sub.faulted, "fixture: the first colour image fails");
+    drawn.push(d);
+    failing.store(false, Ordering::SeqCst);
+    let (step, d, sub, _) = pass_as(&mut sink, &mut flight, SIZE, smooth(1.5));
+    assert!(sub.submitted, "the 3/4 picture draws");
+    assert_eq!(step.map(|s| s.size), Some((72, 48)), "one fault, one move to the 3/4 picture");
+    drawn.push(d);
+    notices.push(flight.fit.notice());
+    flight.fit.set_schedule(FitSchedule { strikes: 1, retry_s: 0.0, retry_max_s: 0.0, ..FitSchedule::default() });
+    for _ in 0..3 {
+        let (_, d, sub, _) = pass_as(&mut sink, &mut flight, SIZE, smooth(1.5));
+        assert!(sub.submitted && !sub.faulted);
+        drawn.push(d);
+        notices.push(flight.fit.notice());
+        if flight.fit.step() == 0 {
+            break;
+        }
+    }
+    assert_eq!(drawn, vec![0, 3, 0], "the steps drawn");
+    assert_eq!(notices, vec![FitNotice::LowerResolution, FitNotice::Full], "the notices after each frame");
+    assert_eq!(sink.gpu.take_errors(), Vec::<String>::new(), "errors reached the device's handler");
+}
+
+/// **RESOLVE-TESTS-2: a change of sampling while stepped down frees the old picture before the
+/// new one is made, in the order a fault frees it.** The parent's R1 (2026-12-02): the change
+/// starts the fit afresh, and the old choice's targets are released and the frames in flight
+/// finished before the new choice's are made. Four samples stepped down by two faults to the
+/// plants unsupersampled (step 2: still the full 96 x 64 picture, so the readback ring keeps
+/// its size and does not itself wait for the frames in flight); a frame at that step is
+/// submitted and left in flight. Before the change: one frame in flight and the core colour
+/// image alive (the fixture). `free_resample` to Smooth 67 %: it reports a fresh start, and
+/// when it returns no frame is in flight and no core colour image is left on the device's
+/// allocator (released, and its last user finished, so the memory is really free). The next
+/// frame, Smooth at the full picture, makes its core colour image with none other alive (the
+/// fail hook's record at the moment of creation) and draws. Skips where the backend keeps no
+/// allocator report.
+#[test]
+fn a_sampling_change_while_stepped_down_frees_the_old_picture_before_making_the_new() {
+    let _queues = preview_queues();
+    let Some(mut sink) = staged() else { return };
+    if sink.gpu.memory_report().is_none() {
+        eprintln!("skipped: no allocator report on this backend");
+        return;
+    }
+    sink.free_frame(&view(SIZE), look(), SIZE, true).unwrap();
+    assert_eq!(sink.free_plant_supersample(), 2, "the fixture supersamples its plants");
+    put_away(&mut sink);
+    let failing = Arc::new(AtomicBool::new(true));
+    let alive_at_make = Arc::new(Mutex::new(Vec::<u32>::new()));
+    let (on, seen) = (failing.clone(), alive_at_make.clone());
+    let _hook = Hook::set(&sink, move |gpu, label, _| {
+        if label != "core colour" {
+            return false;
+        }
+        seen.lock().unwrap().push(gpu.memory_report().map_or(u32::MAX, |r| r.count_of("core colour")));
+        on.load(Ordering::SeqCst)
+    });
+    let mut flight = descending();
+    for i in 0..2 {
+        let (_, _, sub, _) = pass_as(&mut sink, &mut flight, SIZE, look());
+        assert!(sub.faulted, "fixture: four samples pass {i} faults");
+    }
+    assert_eq!(flight.fit.step(), 2, "fixture: the plants unsupersampled");
+    failing.store(false, Ordering::SeqCst);
+    // A frame at step 2, left in flight.
+    let four = free_cam::FitSampling::new(cubarium_voxel::registry::Antialiasing::FourSamples, 1.0);
+    assert!(!sink.free_resample(&mut flight, four).unwrap(), "fixture: no change yet");
+    let gpu = sink.gpu.clone();
+    let step = flight.fit.plan(SIZE, sink.free_plant_supersample(), Instant::now(), |b| gpu.room_for(b)).expect("step 2 draws");
+    assert_eq!(step.size, SIZE, "fixture: step 2 is the full picture");
+    let sub = sink.free_submit(&mut flight, &view(SIZE), look(), SIZE, false, SIZE).unwrap();
+    assert!(sub.submitted, "fixture: the frame at step 2 went to the GPU");
+    assert_eq!(flight.in_flight(), 1, "fixture: one frame in flight");
+    assert_eq!(sink.gpu.memory_report().unwrap().count_of("core colour"), 1, "fixture: the old picture alive");
+    alive_at_make.lock().unwrap().clear();
+
+    let smooth_choice = free_cam::FitSampling::new(cubarium_voxel::registry::Antialiasing::Smooth, 1.5);
+    assert!(sink.free_resample(&mut flight, smooth_choice).unwrap(), "a change while stepped down starts afresh");
+    assert_eq!(flight.in_flight(), 0, "the frames in flight finished before anything new is made");
+    let r = sink.gpu.memory_report().unwrap();
+    assert_eq!(r.count_of("core colour"), 0, "the old picture's colour image freed before anything new is made");
+    assert!(alive_at_make.lock().unwrap().is_empty(), "nothing made by the change itself");
+    let (step, drawing, sub, frame) = pass_as(&mut sink, &mut flight, SIZE, smooth(1.5));
+    assert_eq!((drawing, step.map(|s| s.size)), (0, Some(SIZE)), "afresh: the full picture");
+    assert!(sub.submitted && frame.is_some(), "the new choice draws");
+    let made = alive_at_make.lock().unwrap().clone();
+    assert_eq!(made, vec![0], "the new core colour image made with no other alive");
+    assert_eq!(sink.gpu.take_errors(), Vec::<String>::new(), "errors reached the device's handler");
 }

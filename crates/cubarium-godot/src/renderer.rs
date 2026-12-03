@@ -848,6 +848,30 @@ impl WorldRenderer {
     }
 
     #[func]
+    fn set_antialiasing(&self, choice: GString) {
+        if let Some(host) = &self.hosted && let Ok(mode) = choice.to_string().parse() {
+            host.set_antialiasing(mode);
+        }
+    }
+
+    #[func]
+    fn antialiasing(&self) -> GString {
+        GString::from(self.hosted.as_ref().map_or("smooth", |h| h.sampling().0.name()))
+    }
+
+    #[func]
+    fn set_render_scale(&self, percent: i64) {
+        let ratio = match percent { 100 => 1., 67 => 1.5, 50 => 2., _ => return };
+        if let Some(host) = &self.hosted { host.set_render_ratio(ratio); }
+    }
+
+    #[func]
+    fn render_scale(&self) -> i64 {
+        let ratio = self.hosted.as_ref().map_or(1.5, |h| h.sampling().1);
+        (100.0 / ratio).round() as i64
+    }
+
+    #[func]
     fn set_vine_fine(&self, enabled: bool) {
         if let Some(h) = &self.hosted { h.set_vine_fine(enabled); }
     }

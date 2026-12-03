@@ -1108,6 +1108,7 @@ fn knob_rows() -> Vec<Row> {
         c("threshold", "cue units", nonneg, "cue values below this are dropped after an update").grade("N"),
         c("pool_bulk_density", "organic units/m^3", pos, "bulk density a ground pool's physical height is computed with")
             .digest().grade("D"),
+        c("field_period_s", "s", pos, "how often each smell field (detritus, fungal, film, animal scent) re-reads its sources (ground detritus, film, carrion, fungal stands); the fields still update every 0.5 s from the sources last read, so a source is smelled at most this late (rounded to whole 0.5 s updates; 0.5 reads them every update)"),
     ]);
 
     // `fauna.teachers.*`: the heuristic controllers' reflexes.

@@ -336,11 +336,37 @@ fn click(d: &Driver, pixel: usize) -> FreePick {
     pick
 }
 
+/// Pixels within `margin` (Chebyshev) of pixel `i` that are all on the picture.
+fn around(i: usize, margin: i64) -> Option<Vec<usize>> {
+    let (x, y) = ((i % SIZE.0 as usize) as i64, (i / SIZE.0 as usize) as i64);
+    let mut out = Vec::new();
+    for dy in -margin..=margin {
+        for dx in -margin..=margin {
+            let (qx, qy) = (x + dx, y + dy);
+            if qx < 0 || qy < 0 || qx >= i64::from(SIZE.0) || qy >= i64::from(SIZE.1) {
+                return None;
+            }
+            out.push((qy * i64::from(SIZE.0) + qx) as usize);
+        }
+    }
+    Some(out)
+}
+
+/// The byte-exact picks are the four-sample picture's, asked for by name: a full-size surface
+/// drawn at pixel centres, the same on every frame, so the silhouette's first pixel in scan
+/// order (an edge pixel) is the animal on the frame clicked too. Smooth's picks answer from
+/// the render scale's jittered samples, within half a scene sample of the pointer (TAA-UP 5:
+/// 0.75 px at 67 %, 1 px at 50 %), and an edge pixel may name the ground on one frame and the
+/// body on the next. Its arm: a body pixel and a ground pixel whose neighbours within one
+/// pixel name the same animal or cell at four samples name them on every frame of a jitter
+/// cycle at 67 % and 50 %.
 #[test]
 fn fallback_period_picks_name_terrain_and_live_animals() {
+    use cubarium_voxel::registry::Antialiasing;
     let Some(mut d) = driver("fallback-period-picks") else {
         return;
     };
+    d.host.set_antialiasing(Antialiasing::FourSamples);
     let mut live = Live::new(Topology::Ring);
     assert!(live.fauna.apply(
         &live.world,
@@ -392,6 +418,35 @@ fn fallback_period_picks_name_terrain_and_live_animals() {
         Some(id),
         "visible body names its live animal"
     );
+
+    let names_animal = |i: usize| hits[i].as_ref().and_then(SurfaceHit::figure).is_some_and(|f| figures.figures[f].id == id);
+    let inner_body = (0..hits.len())
+        .find(|&i| around(i, 1).is_some_and(|n| n.iter().all(|&q| names_animal(q))))
+        .expect("fixture: a body pixel whose neighbours show the animal too");
+    let inner_ground = (0..hits.len())
+        .find(|&i| {
+            hits[i].as_ref().is_some_and(|s| s.kind == 1 && s.cell[0] < 12 && s.cell[1] == 2)
+                && around(i, 1).is_some_and(|n| n.iter().all(|&q| hits[q].as_ref().map(|s| (s.kind, s.cell)) == hits[i].as_ref().map(|s| (s.kind, s.cell))))
+        })
+        .expect("fixture: a soil pixel inside its cell's top");
+    let ground_cell = hits[inner_ground].as_ref().unwrap().cell;
+    for ratio in [1.5f32, 2.0] {
+        d.host.set_antialiasing(Antialiasing::Smooth);
+        d.host.set_render_ratio(ratio);
+        draw(&d, &live);
+        let settings = d.host.free_look().unwrap().temporal.expect("Smooth draws through the resolve");
+        assert_eq!(settings.render_ratio, ratio);
+        for frame in 0..settings.phases() {
+            d.host.free_set_pointer(None, 0.0);
+            d.frames(1);
+            let ground = click(&d, inner_ground);
+            assert_eq!(ground.hit.map(|h| h.cell), Some(ground_cell), "ratio {ratio}, frame {frame}: the soil names its cell");
+            assert_eq!((ground.animal, ground.stand), (None, None), "ratio {ratio}, frame {frame}: terrain names no animal or stand");
+            d.host.free_set_pointer(None, 0.0);
+            d.frames(1);
+            assert_eq!(click(&d, inner_body).animal, Some(id), "ratio {ratio}, frame {frame}: the body names its live animal");
+        }
+    }
 }
 
 #[test]

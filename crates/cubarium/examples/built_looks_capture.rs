@@ -108,7 +108,7 @@ fn main() -> Result<()> {
     std::fs::create_dir_all(out.join("panels"))?;
     let c = Config { width: 72, height: 28, depth: 32, ..Config::default() };
     let (flora, fauna) = (Flora::new(FloraConfig::default()), Fauna::new(FaunaConfig::default()));
-    let look = CoreLook { sun: SunPath::March, ..free_cam::app_look() };
+    let look = CoreLook { sun: SunPath::March, ..CoreLook::four_samples() };
     let cam = CoreCamera::framing([34.0, 9.0, 16.0], 25.0, 28.0, free_cam::FOV_Y_DEG, 64.0, size);
     let view = cam.view(size);
     let mut list = String::new();

@@ -172,26 +172,24 @@ impl Tufts {
             self.sweep = None;
             return;
         }
-        let cells = field.cells();
         let mut sites: Vec<Site> = match self.log.and_then(|c| field.changes_since(c)) {
             Some(list) => list.to_vec(),
             None => {
                 // Everything, and every tuft whose cell has gone.
-                let mut all: Vec<Site> = cells.iter().map(|c| c.site).collect();
+                let mut all: Vec<Site> = field.cells().iter().map(|c| c.site).collect();
                 all.extend(self.drawn.iter().map(|t| t.site));
                 all
             }
         };
-        // The sweep: one plant step's share of the cells from where it stopped, and every
-        // drawn tuft in the same stretch of sites (one whose cell went off the log).
-        let n = cells.len();
-        let share = n.div_ceil(flora.config.step_every.max(1) as usize).max(1);
-        let start = self.sweep.map_or(0, |s| cells.partition_point(|c| c.site < s));
-        let start = if start >= n { 0 } else { start };
-        let end = (start + share).min(n);
-        let lo = if start == 0 { None } else { Some(cells[start].site) };
-        let hi = cells.get(end).map(|c| c.site);
-        sites.extend(cells[start..end].iter().map(|c| c.site));
+        // The sweep: one plant step's share of the cells in site order from where it stopped
+        // (from the first once it passed the last), and every drawn tuft in the same stretch
+        // of sites (one whose cell went off the log).
+        let share = field.len().div_ceil(flora.config.step_every.max(1) as usize).max(1);
+        let begin = self.sweep.and_then(|s| field.sorted_from(s).next()).map(|c| c.site);
+        let lo = begin.filter(|&b| field.sorted().next().map(|c| c.site) != Some(b));
+        let mut stretch = field.sorted_from(begin.unwrap_or(Site { x: 0, y: 0, z: 0 }));
+        sites.extend(stretch.by_ref().take(share).map(|c| c.site));
+        let hi = stretch.next().map(|c| c.site);
         let a = lo.map_or(0, |lo| self.drawn.partition_point(|t| t.site < lo));
         let b = hi.map_or(self.drawn.len(), |hi| self.drawn.partition_point(|t| t.site < hi));
         sites.extend(self.drawn[a..b.max(a)].iter().map(|t| t.site));

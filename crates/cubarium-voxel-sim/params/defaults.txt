@@ -37,6 +37,7 @@ fauna.colony.worker_organic	0.00013
 fauna.colony.world_found_workers	100.0
 fauna.cue.diffuse_fraction	0.4
 fauna.cue.emit_reference	0.05
+fauna.cue.field_period_s	2.0
 fauna.cue.fungal_half_life_s	2.0
 fauna.cue.half_life_s	2.0
 fauna.cue.pool_bulk_density	80.0
@@ -7529,6 +7530,7 @@ flora.wind_scale_hops	2.5
 flora.wind_shape	2.0
 flora.wind_tries	4
 flora.wood_decomposition	0.0001
+light.antialiasing	"smooth"
 light.figure_sun_per_cube	false
 light.image_aa	0
 light.one_light_anchor	"face"
@@ -7550,9 +7552,9 @@ light.taa_cut_distance	16.0
 light.taa_depth_tolerance	0.019999999552965164
 light.taa_history_filter	1.0
 light.taa_live_frames	4.0
-light.taa_move_frames	2.0
+light.taa_move_frames	8.0
 light.taa_period	8
-light.taa_render_ratio	1.0
+light.taa_render_ratio	1.5
 light.taa_still_frames	64.0
 light.taa_zoom_limit	1.5
 light.torus_haze_curve	2.0

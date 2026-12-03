@@ -6,7 +6,7 @@ use crate::wgpu_backend::life_feed::{BIT_ALIVE, KeyLayout, LifeFeed, LifeTiming,
 use crate::wgpu_backend::render_core::{SunPath, TerrainChange};
 
 fn cached(filtered: bool) -> CoreLook {
-    CoreLook { sun: SunPath::Cached { include_ground: false, filtered }, ..CoreLook::app() }
+    CoreLook { sun: SunPath::Cached { include_ground: false, filtered }, ..CoreLook::four_samples() }
 }
 
 struct Field {
@@ -766,7 +766,7 @@ fn map_default_allocation_failure_draws_the_traced_picture_once() {
     let mut core = rig.core();
     core.sync_meshes(&rig.gpu, &rig.r, &scene.cells).unwrap();
     let view = CoreCamera::framing([16., 3., 12.], 210., 60., 35., 22., PIC).view(PIC);
-    let map = CoreLook::app();
+    let map = CoreLook::four_samples();
     let traced = CoreLook { sun: SunPath::HardwarePlantMarch, ..map };
     let reference = rig.shot(&mut core, &view, traced);
     assert!(reference.rgba.chunks_exact(4).any(|p| p != &reference.rgba[..4]));

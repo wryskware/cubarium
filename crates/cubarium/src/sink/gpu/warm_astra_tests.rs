@@ -68,7 +68,7 @@ mod hardware {
             assert!(Instant::now() < deadline, "the world was never staged");
             sink.wait_sky(Duration::from_millis(20));
         }
-        let look = CoreLook { sun: SunPath::March, ..free_cam::app_look() };
+        let look = CoreLook { sun: SunPath::March, ..CoreLook::four_samples() };
         let cam = CoreCamera::perspective([8.0, 3.0, 4.0], 20.0, 35.0, free_cam::FOV_Y_DEG, 20.0);
         sink.free_frame(&cam.view((32, 24)), look, (32, 24), true).expect("a free frame");
         let mesh = sink.core.as_ref().expect("the free frame's core").0.mesh_pipelines().clone();

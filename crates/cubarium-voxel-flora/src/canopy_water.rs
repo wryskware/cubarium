@@ -8,7 +8,8 @@ use rustc_hash::FxHashMap;
 use std::ops::Range;
 
 impl Flora {
-    /// Effective square metres in stand order, then in flat field-stock order.
+    /// Effective square metres in stand order, then in flat field-stock order (the field's
+    /// cells in site order, [`crate::GroundCover::sorted`]).
     /// Include neighbours in other scheduling slices when sharing a column.
     pub fn transpiring_ground_m2(&self, grid: &Config) -> (Vec<f64>, Vec<f64>) {
         let wrap = grid.wrap();
@@ -26,7 +27,7 @@ impl Flora {
         }
 
         let mut stocks = Vec::new();
-        for cell in self.field.cells() {
+        for cell in self.field.sorted() {
             let col = column(wrap, cell.site.x, cell.site.z);
             for stock in &cell.stocks {
                 let area = stock_cover(self, cell, stock, face);
@@ -49,8 +50,9 @@ impl Flora {
         (areas, field)
     }
 
-    /// Stand areas in the order of the step's stand list, followed by every field stock's
-    /// area in flat order. The field's drink reads every stock on every slice.
+    /// Stand areas in the order of the step's stand list, followed by the area of every stock
+    /// of the step's field cells ([`crate::GroundCover`]'s members of `act`, GC-SLICE) in flat
+    /// order: the slice's own, each read against its column's whole competition.
     pub(crate) fn step_ground_m2(&self, grid: &Config, act: &Active, mine: &[u32]) -> (Vec<f64>, Vec<f64>) {
         if act.is_all() {
             return self.transpiring_ground_m2(grid);
@@ -69,7 +71,9 @@ impl Flora {
             }
             plants.push((columns.len(), area));
         }
-        for cell in self.field.cells() {
+        let field_mine = self.field.members(act);
+        for &slot in &field_mine {
+            let cell = &self.field.cells()[slot as usize];
             let col = column(wrap, cell.site.x, cell.site.z);
             totals.mark(col..col + 1);
         }
@@ -94,14 +98,25 @@ impl Flora {
                 totals.add(&scratch, area);
             }
         }
-        let mut stocks = Vec::new();
-        for cell in self.field.cells() {
-            let col = column(wrap, cell.site.x, cell.site.z);
+        // Every field cell on a requested column — the slice's own, and those of other slices
+        // on the columns its stands' crowns reach — after the stands, each column bottom-up:
+        // every requested column receives the same additions as the whole-world pass.
+        let wanted: Vec<usize> = totals.wanted().collect();
+        for col in wanted {
+            let (x, z) = ((col % wrap.width as usize) as u32, (col / wrap.width as usize) as u32);
             let total = totals.at_mut(col);
+            for cell in self.field.column_cells(x, z) {
+                for stock in &cell.stocks {
+                    *total += stock_cover(self, cell, stock, face) / f64::from(cell.faces.max(1));
+                }
+            }
+        }
+        let mut stocks = Vec::new();
+        for &slot in &field_mine {
+            let cell = &self.field.cells()[slot as usize];
+            let col = column(wrap, cell.site.x, cell.site.z);
             for stock in &cell.stocks {
-                let area = stock_cover(self, cell, stock, face);
-                *total += area / f64::from(cell.faces.max(1));
-                stocks.push((col, area));
+                stocks.push((col, stock_cover(self, cell, stock, face)));
             }
         }
 
