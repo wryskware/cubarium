@@ -66,6 +66,18 @@ struct Args {
     /// Today's app picture per row.
     #[arg(long)]
     today: bool,
+    /// Suppress seed-bank marks in the disposable flora snapshot used by the specimen.
+    #[arg(long)]
+    hide_seed_marks: bool,
+    /// Hold all candidate bricks at their authored world-voxel level for a still.
+    #[arg(long)]
+    mid_only: bool,
+    /// Reference image height for LOD when a narrower FOV renders a native-pixel crop.
+    #[arg(long)]
+    lod_rows: Option<u32>,
+    /// Scratch root for the film panels.
+    #[arg(long, default_value = "/build/scratch/LOOK-GRASS/films")]
+    film_dir: PathBuf,
     /// With `--today`: also today's picture with FAR-COVER's far level on (F-1).
     #[arg(long)]
     far_blocks: bool,
@@ -83,7 +95,7 @@ struct Args {
     #[arg(long, default_value_t = 0.0)]
     wind: f32,
     /// A film instead of stills: `orbit` (the first camera, 12 degrees a second) or `zoom`
-    /// (through the cameras in the order given). Frames to the scratch films folder.
+    /// (through the cameras in the order given), or `orbit-zoom` (orbit then pull back). Frames to the scratch films folder.
     #[arg(long)]
     film: Option<String>,
     #[arg(long, default_value_t = 960)]
@@ -199,15 +211,20 @@ fn graze(config: &FloraConfig, s: &mut Stand) {
 
 /// The flora with `stands` in place of its own, through the save's named codec.
 fn with_stands(world: &World, flora: &Flora, stands: &[Stand]) -> Result<Flora> {
+    let value = ciborium::Value::serialized(&stands.to_vec()).map_err(|e| anyhow::anyhow!("stands as a value: {e}"))?;
+    with_flora_field(world, flora, "stands", value)
+}
+
+/// Change one field in a scratch copy, preserving the save format and all other stock.
+fn with_flora_field(world: &World, flora: &Flora, field: &str, value: ciborium::Value) -> Result<Flora> {
     use ciborium::Value;
     let bytes = cubarium_voxel_flora::snapshot::encode(flora);
     let mut v: Value = cubarium_voxel::statecodec::decode(&bytes)?;
-    let new = Value::serialized(&stands.to_vec()).map_err(|e| anyhow::anyhow!("stands as a value: {e}"))?;
     let map = v.as_map_mut().context("envelope")?;
     let f = map.iter_mut().find(|(k, _)| k.as_text() == Some("flora")).context("no flora")?;
     let fm = f.1.as_map_mut().context("flora map")?;
-    let s = fm.iter_mut().find(|(k, _)| k.as_text() == Some("stands")).context("no stands")?;
-    s.1 = new;
+    let s = fm.iter_mut().find(|(k, _)| k.as_text() == Some(field)).with_context(|| format!("no {field}"))?;
+    s.1 = value;
     let bytes = cubarium_voxel::statecodec::encode(&v);
     cubarium_voxel_flora::snapshot::decode_in_world(&bytes, world)
 }
@@ -518,7 +535,7 @@ fn brick(look: &dyn CoverLook, faces: &[(FaceIn, Neighbours)], env: &Env<'_>, wi
 /// (grown by a margin) is kept, near when some view's voxel there is large enough for a
 /// level finer than a world voxel (by a quarter level's margin); mid-only bricks are merged
 /// into 64x64 blocks.
-fn groups(faces: &Faces, views: &[CoreView], fov: f32, height: u32, target_px: f32, near_brick: u32) -> BTreeMap<Key, Vec<(FaceIn, Neighbours)>> {
+fn groups(faces: &Faces, views: &[CoreView], fov: f32, height: u32, fine_target_px: Option<f32>, near_brick: u32) -> BTreeMap<Key, Vec<(FaceIn, Neighbours)>> {
     let mut by8: BTreeMap<(u32, u32), Vec<&FaceIn>> = BTreeMap::new();
     for f in &faces.faces {
         by8.entry((f.site.x / 8 * 8, f.site.z / 8 * 8)).or_default().push(f);
@@ -536,7 +553,7 @@ fn groups(faces: &Faces, views: &[CoreView], fov: f32, height: u32, target_px: f
                     let (px, inside) = project(v, fov, height, [x as f32 + 4.0 + lx * w, y, z as f32 + 4.0 + lz * d], 0.25);
                     if inside {
                         any = true;
-                        near |= ideal_level(px, 0.125, target_px) < 2.75;
+                        near |= fine_target_px.is_some_and(|target| ideal_level(px, 0.125, target) < 2.75);
                     }
                 }
             }
@@ -590,6 +607,14 @@ fn open(args: &Args, root: &Path, world: World, flora: Flora, fauna: Fauna, size
 /// log, the focus moving in the second half).
 fn film_camera(film: &str, poses: &[Pose], t: f32, length: f32) -> CoreCamera {
     match film {
+        "orbit-zoom" => {
+            let p = poses[0];
+            let orbit = 0.56 * length;
+            let yaw = p.yaw + 36.0 * (t.min(orbit) / orbit * std::f32::consts::FRAC_PI_2).sin();
+            let u = ((t - orbit) / (length - orbit)).clamp(0.0, 1.0);
+            let zoom = p.zoom * (poses.last().unwrap().zoom / p.zoom).powf(u * u * (3.0 - 2.0 * u));
+            CoreCamera::perspective(p.focus, yaw, p.pitch, p.fov, zoom)
+        }
         "orbit" => {
             let p = poses[0];
             CoreCamera::perspective(p.focus, p.yaw + 12.0 * t, p.pitch, p.fov, p.zoom)
@@ -684,7 +709,9 @@ fn draw_look(look: &dyn CoverLook, li: usize, groups: &BTreeMap<Key, Vec<(FaceIn
     }
     let mut counts = serde_json::Map::new();
     for (k, v) in [
-        ("faces", faces), ("instances", bricks), ("near_cells", near_cells), ("mid_cells", mid_cells),
+        ("faces", faces), ("candidate_faces", groups.values().map(Vec::len).sum()),
+        ("near_faces", groups.iter().filter(|(k, _)| k.near && look.has_near()).map(|(_, v)| v.len()).sum()),
+        ("instances", bricks), ("near_cells", near_cells), ("mid_cells", mid_cells),
         ("quads_eighth", quads[0]), ("quads_quarter", quads[1]), ("quads_half", quads[2]), ("quads_mid", quads[3]),
         ("quads_drawn_estimate", drawn),
     ] {
@@ -731,23 +758,35 @@ fn main() -> Result<()> {
         .map_or_else(|| PathBuf::from("/build/scratch/LOOK-GRASS/pipeline-cache"), PathBuf::from)));
     let t0 = Instant::now();
     let (world, flora, fauna) = load(&args.save)?;
+    let flora = if args.hide_seed_marks {
+        let mut ground = flora.view().ground.to_vec();
+        for g in &mut ground {
+            g.last_landing = None;
+            g.sprouting = None;
+            g.sprouting_fungus = None;
+        }
+        with_flora_field(&world, &flora, "ground", ciborium::Value::Bytes(cubarium_voxel::statecodec::compact::encode(&ground)))?
+    } else { flora };
     eprintln!("cover_look_capture: loaded {} in {:.1} s", args.save.display(), t0.elapsed().as_secs_f64());
     let vc: VoxelConfig = toml::from_str(&std::fs::read_to_string(root.join(&args.config))?)?;
     let breeze = vc.plants.wind.breeze();
     let breeze = &breeze;
     let film = args.film.clone();
     let fsize = if film.is_some() { (args.film_width, args.film_height) } else { size };
-    let target_px = vc.render.fine.target_px(fsize.1);
+    let target_px = vc.render.fine.target_px(args.lod_rows.unwrap_or(fsize.1));
     let width = world.config().width;
     let tb = breeze_t0(breeze, cams[0].1.focus[0], width);
     let wind_at = |scale: f32, t: f64| move |site: Site| -> f32 {
         if scale <= 0.0 { 0.0 } else { scale * breeze.strength(f64::from(site.x) / f64::from(width), tb + t, [0.0; 3]) as f32 }
     };
     let film_len = if film.as_deref() == Some("orbit") { args.seconds.unwrap_or(7.0) } else { args.seconds.unwrap_or(8.0) };
+    if film.as_deref() == Some("orbit-zoom") {
+        ensure!(cams.len() >= 2 && film_len > 0.0, "orbit-zoom needs a close and a far camera and a positive duration");
+    }
     let frames = (film_len * 60.0).round() as u32;
     let film_poses: Vec<Pose> = cams.iter().map(|c| c.1).collect();
     let film_dir = |arm: &str| -> PathBuf {
-        PathBuf::from("/build/scratch/LOOK-GRASS/films").join(film.as_deref().unwrap_or("none")).join(format!("{arm}.mp4"))
+        args.film_dir.join(film.as_deref().unwrap_or("none")).join(format!("{arm}.mp4"))
     };
 
     if args.today {
@@ -839,7 +878,7 @@ fn main() -> Result<()> {
         live.run_for(0.5)?;
         let views: Vec<CoreView> = (0..=frames).step_by(10).map(|i| film_camera(film, &film_poses, i as f32 / 60.0, film_len).view(fsize)).collect();
         let fov = film_poses[0].fov;
-        let groups = groups(&input.faces, &views, fov, fsize.1, target_px, args.near_brick);
+        let groups = groups(&input.faces, &views, fov, fsize.1, Some(target_px), args.near_brick);
         live.host.with_frozen_free_view(cam, fsize, |gpu, r, core, look| {
             let app_models: Vec<Model> = core.fine_models().context("no fine pass")?.to_vec();
             let (app_instances, lod) = core.fine_instances().map(|(i, l)| (i.to_vec(), l)).context("no fine pass")?;
@@ -906,7 +945,8 @@ fn main() -> Result<()> {
             let (app_instances, lod) = core.fine_instances().map(|(i, l)| (i.to_vec(), l)).context("no fine pass")?;
             let lod = LodLook { target_px, ..lod };
             for input in &inputs {
-                let groups = groups(&input.faces, std::slice::from_ref(&view), pose.fov, size.1, lod.target_px, args.near_brick);
+                let fine_target = (!args.mid_only).then_some(lod.target_px);
+                let groups = groups(&input.faces, std::slice::from_ref(&view), pose.fov, size.1, fine_target, args.near_brick);
                 for (li, arm) in arms.iter().enumerate() {
                     let t = Instant::now();
                     let env = Env { seconds: tb as f32, wind: 0.0, today: Some(&input.today) };
