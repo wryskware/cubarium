@@ -251,26 +251,38 @@ impl Cushions {
             let crease = (1. - across.abs() / 0.26).max(0.) * belly;
             let lift = (0.50 + 3.7 * along) * belly * round - 0.83 * crease;
             let height = 1 + (vertical * lift.max(0.)).round() as i32;
-            let light = (0.09 + 0.74 * along + 0.29 * belly * round - 0.38 * crease).clamp(0., 1.);
+            let light = (0.075 + 0.95 * along + 0.29 * belly * round - 0.46 * crease).clamp(0., 1.);
             if (height, light) > top { top = (height, light); }
         }
         top
     }
 
     fn folded_colony(&self, centres: &[Centre], x: f32, z: f32, amount: f32) -> (i32, f32) {
-        let mut top = (0, 0.);
-        let expansion = 0.39 + 0.61 * amount.sqrt();
+        // A growing leaf yields to the adjoining rosette. Fixed territories
+        // leave its socket visible and keep grazing from moving another plant.
+        let mut owner = None;
+        let (mut nearest, mut second) = (f32::MAX, f32::MAX);
         for c in centres {
-            if c.bud >= amount.sqrt() { continue; }
             let scale = self.spacing * c.width;
             let (dx, dz) = ((x - c.x) / scale, (z - c.z) / scale);
-            if dx * dx + dz * dz > (0.94 * expansion).powi(2) { continue; }
-            let u = dx * c.cos + dz * c.sin;
-            let v = dz * c.cos - dx * c.sin;
-            let sample = Self::folded_rosette(u, v, self.spacing * c.width * amount);
-            if sample > top { top = sample; }
+            let d = dx * dx + dz * dz;
+            if d < nearest {
+                second = nearest;
+                nearest = d;
+                owner = Some((c, dx, dz));
+            } else {
+                second = second.min(d);
+            }
         }
-        top
+        let Some((c, dx, dz)) = owner else { return (0, 0.); };
+        let reach = 0.94 * (0.12 + 0.88 * amount.sqrt());
+        if c.bud >= amount.powf(0.85) || nearest > reach * reach { return (0, 0.); }
+        let u = dx * c.cos + dz * c.sin;
+        let v = dz * c.cos - dx * c.sin;
+        let seam = (5. * (1. - nearest / second.max(1e-7))).clamp(0., 1.);
+        let lift = self.spacing * c.width * amount * (0.54 + 0.46 * seam);
+        let (h, light) = Self::folded_rosette(u, v, lift);
+        (h, light * (0.35 + 0.65 * seam))
     }
 
     /// Successively shorter blades turn sideways as they rise away from the throat.
