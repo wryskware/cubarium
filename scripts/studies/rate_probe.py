@@ -312,6 +312,9 @@ def worker(out, config, preset, census, founder, commit, seed, minutes, parallel
     grow_minutes = int(grow_minutes)
     grazer_run = bool(int(grazers_only))
     user_sets = ["set=" + setting for setting in json.loads(overrides)]
+    # A loaded world keeps its saved world config and refuses world.* beside load=. Every scene
+    # starts from saves founded with the world settings, so its derived rates already carry them.
+    load_sets = [s for s in user_sets if not s.startswith("set=world.")]
     start_time = time.monotonic()
 
     def founding(item):
@@ -334,7 +337,7 @@ def worker(out, config, preset, census, founder, commit, seed, minutes, parallel
 
     def grow():
         folder = grown.parent
-        elapsed = simulate(census, folder, 0, threads, [str(grow_minutes / 60), f"load={base}", thin(folder, ()), f"save={grown}", *user_sets])
+        elapsed = simulate(census, folder, 0, threads, [str(grow_minutes / 60), f"load={base}", thin(folder, ()), f"save={grown}", *load_sets])
         validate(census_rows(folder), (), 0, grow_minutes)
         return elapsed
 
@@ -355,7 +358,7 @@ def worker(out, config, preset, census, founder, commit, seed, minutes, parallel
         params = folder / "params.toml"
         elapsed = simulate(census, folder, slot + 1, threads,
                            [str(duration / 60), f"load={fork}", thin(folder, keep),
-                            f"vitals={folder}/vitals", f"params={params}", *user_sets])
+                            f"vitals={folder}/vitals", f"params={params}", *load_sets])
         meta = json.loads((folder / "vitals/meta.json").read_text())
         if not commit.startswith(meta["git_commit"]):
             raise ValueError(f"census version {meta['git_commit']} differs from {commit}")
