@@ -887,6 +887,14 @@ ambient piece stays a mode.
   btw (or at least it was supposed to be, idk how it got instantiated). agree with your suggestion
   though. but i think we can get looser with the art compared to the concept art and go more 'alien
   succulent' vibes".
+- **Round 3 of the cover looks, Wrysk's reactions** (2026-12-03, on art/gen/runs/cover-look-2026-12-03/:
+  AM-3 velvetpad, SC-3 stonecushion, AG-7 grass with its wind and orbit films): "the new velvetpad
+  density now looks too uniform. it lost that nice uneven blobyness from the first iteration that i said
+  i liked. i just wanted that but denser. grazed it should look the same shape as it was. stonecusion
+  seem kinda small maybe idk. theyre okay i guess. need like some more texture rather than just round
+  blobs scattered around. grass animation has a lot of shimmering to it which doesnt seem right. also
+  the LoD is not good rn -- zoomed in it looks kinda okay but as soon as you zoom out its just flat paint
+  on the surface with no 3d texture at all".
 - **Colonist party mode** (2026-10-26, "for much later"): "one of them can DJ and they have a party with a
   bunch of cool LED lights (we do the lighting to animate it too) and music and dancing, and like even the
   animals can get involved if theyre on friendly terms with the colonists. like loftstriders wander over and
