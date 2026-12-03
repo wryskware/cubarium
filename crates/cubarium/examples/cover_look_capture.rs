@@ -527,7 +527,14 @@ fn brick(look: &dyn CoverLook, faces: &[(FaceIn, Neighbours)], env: &Env<'_>, wi
                 if view.is_solid(i64::from(wx), wy as u32, wz as u32) {
                     continue;
                 }
-                cells.push(([p[0] - key.x as i32 * s, p[1], p[2] - key.z as i32 * s], cell.rgb, if painted { cell.at[1] as u8 } else { 0 }));
+                let mut tag = if painted { cell.at[1] as u8 } else { 0 };
+                if layered.is_some() {
+                    // Four bits for height, two for sickle tips crossing the support edge.
+                    debug_assert!(tag < 16);
+                    tag |= u8::from(!(0..s).contains(&cell.at[0])) << 4;
+                    tag |= u8::from(!(0..s).contains(&cell.at[2])) << 5;
+                }
+                cells.push(([p[0] - key.x as i32 * s, p[1], p[2] - key.z as i32 * s], cell.rgb, tag));
             }
         }
         if !cells.is_empty() {

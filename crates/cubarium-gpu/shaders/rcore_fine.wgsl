@@ -102,6 +102,7 @@ struct FineV {
     @location(2) @interpolate(flat) vInfo: vec4<i32>,
     @location(3) @interpolate(flat) vN: vec3<f32>,
     @location(4) @interpolate(flat) vLevel: i32,
+    @location(5) @interpolate(flat) vMeadowRoot: vec3<f32>,
 }
 
 fn fineCull() -> FineV {
@@ -242,26 +243,30 @@ fn rcFineVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index
     if (!lifeFacing(fc.n, fc.mid)) { return fineCull(); }
     var q = fc.q;
     var gain = 1.0;
+    var meadowRoot = vec3(0.0);
     if (e.sway.z < -0.5) {
         // Height above the root travels in the unrigged voxel's bone byte.
         // Each corner measures its height from the same support as its column.
-        let y = f32((fc.w.y >> 12u) & 63u) + FV_O[fc.face].y
+        let tag = (fc.w.y >> 12u) & 63u;
+        let y = f32(select(tag, tag & 15u, e.sway.z < -1.5)) + FV_O[fc.face].y
             + fc.ab.x*FV_U[fc.face].y + fc.ab.y*FV_V[fc.face].y;
         let h = y * e.pos.w;
         if (e.sway.z < -1.5) {
-            let root = vec3(q.x, q.y-h, q.z);
-            let px = e.sway.x / max(0.0001, (life.viewProj * vec4(root, 1.0)).w);
+            let cell = fc.mid - fc.n*(0.5*e.pos.w);
+            let spill = vec2<f32>(vec2u(tag >> 4u, tag >> 5u) & vec2u(1u));
+            let source = floor(cell.xz) + spill*select(vec2(-1.0), vec2(1.0), fract(cell.xz) > vec2(0.5));
+            let foot = source + 0.5;
+            meadowRoot = vec3(foot.x, q.y-h, foot.y);
+            let px = e.sway.x / max(0.0001, (life.viewProj * vec4(meadowRoot, 1.0)).w);
             let mid = smoothstep(e.sunCast.x, e.sunCast.y, px);
             let near = smoothstep(e.sunCast.z, e.sunCast.w, px);
             let weight = select(select(1.0-mid, mid-near, e.pos.w < 0.5), near, e.pos.w < 0.25);
             // Scale contiguous columns from the support. Only in their final
             // fraction of height do their caps contract, about a common tuft centre.
-            let cell = fc.mid - fc.n*(0.5*e.pos.w);
-            let foot = floor(cell.xz) + 0.5;
             let cap = smoothstep(0.0, 0.30, weight);
             let xz = mix(foot, q.xz, cap);
-            let bend = 0.014 * min(h*h, 1.5) * near * rcMeadowWind(root.xz) * weight;
-            q = vec3(xz.x + bend, root.y + weight*h, xz.y);
+            let bend = 0.014 * min(h*h, 1.5) * near * rcMeadowWind(foot) * weight;
+            q = vec3(xz.x + bend, meadowRoot.y + weight*h, xz.y);
             gain = select(1.0, 0.79 + 0.21*max(fc.n.y, 0.0), e.pos.w >= 0.25);
         } else {
             let wind = rcMeadowWind(q.xz);
@@ -285,6 +290,7 @@ fn rcFineVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index
         out.vInfo.y = select(-1, -2, e.sway.z < -1.5);
     }
     out.vLevel = e.k.w;
+    out.vMeadowRoot = meadowRoot;
     return out;
 }
 
@@ -389,6 +395,9 @@ fn rcFineFrag(f: FineV) -> FineOut {
         out.emit = vec4(rcEmitted(drawn, hz), 1.0);
         return out;
     }
-    out.colour = vec4(hazed(fineLit(base, f.vWorld, n, ao), hz), 1.0);
+    // Moving tips keep the light of their support instead of crossing a discrete
+    // sky, canopy or shadow lookup boundary on the way through a wind crest.
+    let lightingPoint = select(f.vWorld, f.vMeadowRoot + vec3(0.0, 0.45, 0.0), f.vInfo.y == -2);
+    out.colour = vec4(hazed(fineLit(base, lightingPoint, n, ao), hz), 1.0);
     return out;
 }
