@@ -128,15 +128,18 @@ fn draw_billows(f: &FaceIn, out: &mut Vec<Cell>) {
     } else {
         2 + (2.0 * f.size).round() as usize
     };
+    let mut first_lobe = true;
     for lobe in 0..room {
         let pick = mix(h ^ lobe as u64);
         if unit(pick) >= f.cover * (0.22 + 0.78 * fullness) {
             continue;
         }
+        let tallest = first_lobe;
+        first_lobe = false;
         let (ox, oz) = rotation((lobe % 2 * 4) as i32, (lobe / 2 * 4) as i32, h);
         let bx = (ox / 4) * 4 + ((pick >> 8) & 1) as i32;
         let bz = (oz / 4) * 4 + ((pick >> 9) & 1) as i32;
-        let height = 1 + (fullness * (if lobe == 0 { 1. + f.size } else { 1. })).round() as i32;
+        let height = 1 + (fullness * (if tallest { 1. + f.size } else { 1. })).round() as i32;
         for (dx, dz, foot) in [
             (0, 0, false),
             (1, 0, false),
@@ -145,7 +148,7 @@ fn draw_billows(f: &FaceIn, out: &mut Vec<Cell>) {
             (2, 0, true),
         ] {
             let y = if foot { (height - 1).max(1) } else { height };
-            let colour = if lobe == 0 && !foot && dx == 0 && dz == 0 && height > 1 {
+            let colour = if tallest && !foot && dx == 0 && dz == 0 && height > 1 {
                 tip(f)
             } else {
                 leaf(f)
@@ -281,7 +284,7 @@ fn draw_pillows(f: &FaceIn, nb: &Neighbours, out: &mut Vec<Cell>) {
     let seed = face_hash(origin, 37);
     let (px, pz) = ((f.site.x % group) as i32 * 8, (f.site.z % group) as i32 * 8);
     let full = vigour(f);
-    let radius = f.cover.sqrt() * (0.7 + 1.45 * full.sqrt() + 0.6 * f.size);
+    let radius = f.cover.sqrt() * (0.68 + 1.04 * full.sqrt() + 0.35 * f.size);
     let extent = group as i32 * 8;
     let jitter = |bits: u32| {
         if shared {
@@ -557,6 +560,12 @@ mod tests {
     fn rock_dome_preserves_the_stamped_second_layer_and_lilac_cushions_follow_the_moss() {
         let f = FaceIn {
             species: Stonecushion,
+            colours: Colours {
+                crown: 0xb9a8d6,
+                wood: 0x57506e,
+                heart: 0xefe6ff,
+                straw: 0xb9a8d6,
+            },
             ..face()
         };
         let stamp = vec![
@@ -581,7 +590,15 @@ mod tests {
         assert_eq!(out, stamp);
         assert_eq!(
             cells("S-B", &f, &Neighbours::alone(), Level::Near),
-            cells("AM-1", &face(), &Neighbours::alone(), Level::Near)
+            cells(
+                "AM-1",
+                &FaceIn {
+                    species: Velvetpad,
+                    ..f
+                },
+                &Neighbours::alone(),
+                Level::Near
+            )
         );
     }
 }
