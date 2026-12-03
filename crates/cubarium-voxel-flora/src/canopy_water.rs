@@ -54,22 +54,38 @@ impl Flora {
     /// of the step's field cells ([`crate::GroundCover`]'s members of `act`, GC-SLICE) in flat
     /// order: the slice's own, each read against its column's whole competition.
     pub(crate) fn step_ground_m2(&self, grid: &Config, act: &Active, mine: &[u32]) -> (Vec<f64>, Vec<f64>) {
+        self.step_ground_m2_with(grid, act, mine, 1)
+    }
+
+    /// [`Flora::step_ground_m2`] over `threads` (PAR-START): the slice's crowns and each
+    /// requested column's field cover read in contiguous runs on the compute pool and
+    /// joined in order; every column's total takes the same additions in the same order.
+    pub(crate) fn step_ground_m2_with(&self, grid: &Config, act: &Active, mine: &[u32], threads: usize) -> (Vec<f64>, Vec<f64>) {
         if act.is_all() {
             return self.transpiring_ground_m2(grid);
         }
         let wrap = grid.wrap();
         let face = grid.cell_area();
+        let parts = crate::step::for_chunks(mine.len(), threads, &mut Vec::new(), || (), |r, _| {
+            let mut columns = Vec::with_capacity(r.len());
+            let mut plants = Vec::with_capacity(r.len());
+            for &i in &mine[r] {
+                let stand = &self.stands[i as usize];
+                let area = slice_cover(self.config.species(stand.species), stand, grid.voxel_m, face, wrap, &mut columns);
+                plants.push((columns.len(), area));
+            }
+            (columns, plants)
+        });
         let mut columns = Vec::with_capacity(mine.len());
         let mut plants = Vec::with_capacity(mine.len());
+        for (part, ends) in parts {
+            let base = columns.len();
+            plants.extend(ends.into_iter().map(|(end, area)| (base + end, area)));
+            columns.extend(part);
+        }
         let mut totals = ColumnTotals::default();
-        for &i in mine {
-            let stand = &self.stands[i as usize];
-            let start = columns.len();
-            let area = slice_cover(self.config.species(stand.species), stand, grid.voxel_m, face, wrap, &mut columns);
-            for range in &columns[start..] {
-                totals.mark(range.clone());
-            }
-            plants.push((columns.len(), area));
+        for range in &columns {
+            totals.mark(range.clone());
         }
         let field_mine = self.field.members(act);
         for &slot in &field_mine {
@@ -102,14 +118,23 @@ impl Flora {
         // on the columns its stands' crowns reach — after the stands, each column bottom-up:
         // every requested column receives the same additions as the whole-world pass.
         let wanted: Vec<usize> = totals.wanted().collect();
-        for col in wanted {
-            let (x, z) = ((col % wrap.width as usize) as u32, (col / wrap.width as usize) as u32);
-            let total = totals.at_mut(col);
-            for cell in self.field.column_cells(x, z) {
-                for stock in &cell.stocks {
-                    *total += stock_cover(self, cell, stock, face) / f64::from(cell.faces.max(1));
-                }
-            }
+        let field_totals = crate::step::for_chunks(wanted.len(), threads, &mut Vec::new(), || (), |r, _| {
+            wanted[r]
+                .iter()
+                .map(|&col| {
+                    let (x, z) = ((col % wrap.width as usize) as u32, (col / wrap.width as usize) as u32);
+                    let mut total = totals.at(col);
+                    for cell in self.field.column_cells(x, z) {
+                        for stock in &cell.stocks {
+                            total += stock_cover(self, cell, stock, face) / f64::from(cell.faces.max(1));
+                        }
+                    }
+                    total
+                })
+                .collect::<Vec<f64>>()
+        });
+        for (&col, total) in wanted.iter().zip(field_totals.into_iter().flatten()) {
+            *totals.at_mut(col) = total;
         }
         let mut stocks = Vec::new();
         for &slot in &field_mine {

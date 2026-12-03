@@ -467,3 +467,35 @@ fn the_withdrawal_split_over_the_pools_is_the_serial_withdrawal() {
         }
     }
 }
+
+/// **The busy world with its ground cover in the field** (PAR-START: the field's ground
+/// areas and its receivers' light split over the pool), overlapped and chained, at 1, 2
+/// and 8 threads with every fan-out forced from one item: the saved layer and world equal
+/// the serial loops' after every tick.
+#[test]
+fn the_threaded_field_step_is_the_serial_loops_step_on_a_busy_world() {
+    let field_busy = || {
+        let (world, mut flora) = busy(4, 0);
+        flora.config.groundcover_field = true;
+        // Turf and pads seeded now go to the field, among and beside the stands.
+        for x in (0..40i64).step_by(2) {
+            for z in 0..10 {
+                let species = if (x + i64::from(z)) % 3 == 0 { Species::Velvetpad } else { Species::Springturf };
+                let wood = flora.config.species(species).wood_max;
+                flora.apply(&world, Command::Seed { x, z, species, wood });
+            }
+        }
+        (world, flora)
+    };
+    for planned in [false, true] {
+        let (reference, want) = run(field_busy(), planned, 1, true, 3 * E);
+        assert!(reference.field.cells().len() >= 8, "fixture: {} field cells", reference.field.cells().len());
+        for threads in THREADS {
+            let (_, got) = run(field_busy(), planned, threads, false, 3 * E);
+            for (t, (a, b)) in want.iter().zip(&got).enumerate() {
+                assert!(a.0 == b.0, "planned {planned}, {threads} threads: the plants differ after tick {}", t + 1);
+                assert!(a.1 == b.1, "planned {planned}, {threads} threads: the world differs after tick {}", t + 1);
+            }
+        }
+    }
+}

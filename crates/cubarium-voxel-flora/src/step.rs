@@ -393,7 +393,7 @@ impl std::fmt::Debug for PlantStep {
 /// reads read: the decomposition snapshot, terrain pruning, the sky cache's version,
 /// the cover's prep, drowning, and the vines' drink wants. Writes the layer.
 fn prep(flora: &mut Flora, world: &World, threads: usize, span: u64, act: Active) -> PlantStep {
-    prep_with_areas(flora, world, threads, span, act, Flora::step_ground_m2)
+    prep_with_areas(flora, world, threads, span, act, |f, grid, act, mine| f.step_ground_m2_with(grid, act, mine, threads))
 }
 
 fn prep_with_areas(
@@ -462,7 +462,7 @@ fn prep_with_areas(
     cubarium_voxel::voxel_phase!(Cover, {
         match act.map() {
             None => crate::cover::prep(flora, world),
-            Some(map) => crate::cover::prep_slice(flora, world, map, act.index()),
+            Some(map) => crate::cover::prep_slice(flora, world, map, act.index(), threads),
         }
     });
     list_faces(flora);
@@ -1189,9 +1189,7 @@ pub(crate) fn sky_sites(
     let mut k = 0;
     for i in 0..n {
         let s = site(i);
-        while k < cache.len() && cache[k].0 < s {
-            k += 1;
-        }
+        k = gallop_sky(cache, k, s);
         if k < cache.len() && cache[k].0 == s {
             open[i] = cache[k].1;
         } else {
@@ -1236,6 +1234,38 @@ pub(crate) fn sky_sites(
         cache.push((site(i), v));
     }
     open
+}
+
+/// The first index at or after `k` of the site-sorted `cache` whose site is not below `s`,
+/// given every entry before `k` is: the index a step-by-step walk from `k` stops at, found
+/// by galloping (PAR-START: a few thousand sites over a cache of a hundred thousand walked
+/// the whole cache).
+fn gallop_sky(cache: &[(Site, f64)], mut k: usize, s: Site) -> usize {
+    let mut hi = k;
+    let mut step = 1;
+    while hi < cache.len() && cache[hi].0 < s {
+        k = hi + 1;
+        hi += step;
+        step *= 2;
+    }
+    let hi = hi.min(cache.len());
+    k + cache[k..hi].partition_point(|e| e.0 < s)
+}
+
+/// `fresh` (site-sorted, none of its sites in `cache`) merged into the site-sorted `cache`:
+/// the vector sorting their concatenation by site gives, the cache's tail moved once per
+/// fresh entry instead of the whole cache sorted again (PAR-START).
+pub(crate) fn merge_sky(cache: &mut Vec<(Site, f64)>, fresh: &[(Site, f64)]) {
+    let Some(&first) = fresh.first() else { return };
+    let at: Vec<usize> = fresh.iter().map(|e| cache.partition_point(|c| c.0 < e.0)).collect();
+    let mut end = cache.len();
+    cache.resize(end + fresh.len(), first);
+    for j in (0..fresh.len()).rev() {
+        let p = at[j];
+        cache.copy_within(p..end, p + j + 1);
+        cache[p + j] = fresh[j];
+        end = p;
+    }
 }
 
 // ----------------------------------------------------------------- 3. drowning
@@ -1754,22 +1784,30 @@ fn light_per_stand(
     let field_lit = if field.is_empty() {
         Vec::new()
     } else {
-        let mut faces: Vec<Site> = field.iter().map(|r| r.site).collect();
-        faces.dedup();
-        let face_sky = sky_sites(sky, &view, faces.len(), |i| faces[i], threads);
-        let mut k = 0;
-        let mut mine: Vec<Shade> = Vec::new();
-        let raw: Vec<f64> = field
+        // Each receiver's face: the run of equal sites it lies in.
+        let mut faces: Vec<Site> = Vec::new();
+        let face_of: Vec<u32> = field
             .iter()
             .map(|r| {
-                while faces[k] != r.site {
-                    k += 1;
+                if faces.last() != Some(&r.site) {
+                    faces.push(r.site);
                 }
-                mine.clear();
-                shade_layers_into(config, r, voxel_m, &mut mine);
-                shaded(r, &mine, face_sky[k], usize::MAX, false)
+                faces.len() as u32 - 1
             })
             .collect();
+        let face_sky = sky_sites(sky, &view, faces.len(), |i| faces[i], threads);
+        // PAR-START: the receivers in contiguous runs on the compute pool, joined in order.
+        let raw: Vec<f64> = for_chunks(field.len(), threads, &mut Vec::new(), Vec::new, |range, mine: &mut Vec<Shade>| {
+            range
+                .map(|i| {
+                    let r = &field[i];
+                    mine.clear();
+                    shade_layers_into(config, r, voxel_m, mine);
+                    shaded(r, mine, face_sky[face_of[i] as usize], usize::MAX, false)
+                })
+                .collect::<Vec<f64>>()
+        })
+        .concat();
         crate::groundcover::respond(config, field, raw)
     };
     // Glassfilm (`film.rs`): the open sky over each film site times what every foliage
@@ -6258,6 +6296,12 @@ mod tests {
                         let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
                         assert_eq!(bits(&got), bits(&expected), "{topology:?}, tile={tile}, slice={}", act.index());
                         assert_eq!(bits(&got_field), bits(&field), "{topology:?}, tile={tile}, slice={}", act.index());
+                        // PAR-START: split over the pool from one stand and one column a worker.
+                        for threads in [2, 8] {
+                            let (got, got_field) = with_test_pieces(false, 1, || f.step_ground_m2_with(grid, act, mine, threads));
+                            assert_eq!(bits(&got), bits(&expected), "{topology:?}, tile={tile}, {threads} threads");
+                            assert_eq!(bits(&got_field), bits(&field), "{topology:?}, tile={tile}, {threads} threads");
+                        }
                         (expected, field)
                     });
                     step.read(&reference, &reference_world, 2);
@@ -7911,5 +7955,61 @@ mod torus_tests {
         let fresh = world.view().sky_visibility(0, 2, 0);
         assert!(fresh < before, "fixture roof must change the sky");
         assert_eq!(cached, fresh);
+    }
+}
+
+#[cfg(test)]
+mod par_start_sky_tests {
+    use super::{gallop_sky, merge_sky};
+    use crate::Site;
+
+    fn sites(n: u32, every: u32, from: u32) -> Vec<(Site, f64)> {
+        (0..n).map(|i| (Site { x: (from + i * every) % 37, y: (from + i * every) / 37, z: i % 3 }, f64::from(i) * 0.5)).collect()
+    }
+
+    /// **The galloping lookup stops where the walk stops**, from every start, for sites
+    /// below, between, on and past the cache's.
+    #[test]
+    fn the_gallop_finds_the_walks_index() {
+        let mut cache = sites(300, 7, 2);
+        cache.sort_by_key(|e| e.0);
+        cache.dedup_by_key(|e| e.0);
+        let probes = sites(200, 3, 0);
+        for k0 in [0, 1, 5, 150, cache.len() - 1, cache.len()] {
+            for &(s, _) in &probes {
+                let mut walk = k0;
+                if cache[..k0].iter().any(|e| e.0 >= s) {
+                    continue;
+                }
+                while walk < cache.len() && cache[walk].0 < s {
+                    walk += 1;
+                }
+                assert_eq!(gallop_sky(&cache, k0, s), walk, "from {k0} to {s:?}");
+            }
+        }
+    }
+
+    /// **Merging new sites into the sky cache gives the stable sort of the two**: none,
+    /// one, several, before the first and past the last entry.
+    #[test]
+    fn merging_the_sky_is_sorting_the_concatenation() {
+        let mut all = sites(400, 5, 1);
+        all.sort_by_key(|e| e.0);
+        all.dedup_by_key(|e| e.0);
+        for pick in [0usize, 1, 2, 7, 50] {
+            let (mut cache, mut fresh) = (Vec::new(), Vec::new());
+            for (i, e) in all.iter().enumerate() {
+                if pick > 0 && (i % 13 == 0 || i == all.len() - 1) && fresh.len() < pick {
+                    fresh.push(*e);
+                } else {
+                    cache.push(*e);
+                }
+            }
+            let mut want = cache.clone();
+            want.extend(fresh.iter().copied());
+            want.sort_by_key(|e| e.0);
+            merge_sky(&mut cache, &fresh);
+            assert_eq!(cache, want, "{pick} fresh");
+        }
     }
 }
