@@ -130,14 +130,22 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
         tally(2u, 1u);
     }
     var touched = figure > 0.75;
-    let meadow = figure > 0.0 && !touched;
+    var meadow = figure > 0.0 && !touched;
+    let uv = (vec2f(p) + 0.5) / vec2f(size) - u.jitter.xy / vec2f(lowSize);
+    if (u.dir.w != 0.0 && u.jitter.z != 0.0 && figure == 0.0 && kind == 1u && !water) {
+        // At a terrace lip a jitter step can uncover the rock behind a blade.
+        // If the reconstructed pixel still includes meadow, keep its plant
+        // history through that step. An isolated terrain footprint stays still.
+        let taps = textureGather(0, coverage, linear, uv);
+        meadow = any((taps > vec4f(0.0)) & (taps < vec4f(0.75)));
+        tally(2u, 1u);
+    }
     let lifeMoves = select(u.flags.y != 0.0, u.dir.w != 0.0, meadow);
     // Fine figures already resolve four spatial samples per scene texel. A
     // short history cannot average away the jitter of high-contrast blade edges.
     // Reconstruct this live meadow sample at the output centre before blending.
     var cur: vec4f;
     if (meadow && lifeMoves) {
-        let uv = (vec2f(p) + 0.5) / vec2f(size) - u.jitter.xy / vec2f(lowSize);
         cur = textureSampleLevel(scene, linear, uv, 0.0);
     } else {
         cur = textureLoad(scene, low, 0);

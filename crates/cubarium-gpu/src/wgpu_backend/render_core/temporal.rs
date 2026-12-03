@@ -193,7 +193,7 @@ impl Pipelines {
             entry(4, storage(F::Rgba16Float, D2), CS), entry(5, storage(F::Rg32Uint, D2), CS),
             entry(6, uniform(false), CS), super::super::work_count::layout_entry(7, CS),
             entry(8, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), CS),
-            entry(9, float2d(), CS), entry(10, float2d(), CS),
+            entry(9, sampled(wgpu::TextureSampleType::Float { filterable: true }, D2), CS), entry(10, float2d(), CS),
         ]);
         let sampler = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("temporal history"), mag_filter: wgpu::FilterMode::Linear,
