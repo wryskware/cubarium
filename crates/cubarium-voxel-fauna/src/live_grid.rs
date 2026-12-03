@@ -376,8 +376,10 @@ pub(crate) struct LiveGrid {
 }
 
 /// One stand's comparison with its record: `None` when the list changed shape there (another
-/// stand in its place, or another disc count), `Some(None)` when its wood and stocks are the
-/// record's to the bit, else its new record and discs.
+/// stand in its place), `Some(None)` when its wood and stocks are the record's to the bit,
+/// else its new record and discs (SIGHT-PUSH: another disc count too, a stand that grew into
+/// another profile stage, whose discs [`LiveGrid::commit_changed`] moves to a run of their
+/// length).
 type Restand = Option<Option<(usize, Laid, Vec<LayerDisc>)>>;
 
 fn restand(fv: &FloraView<'_>, si: usize, was: &Laid, buf: &mut Vec<cubarium_voxel_flora::StandLayer>) -> Restand {
@@ -390,9 +392,6 @@ fn restand(fv: &FloraView<'_>, si: usize, was: &Laid, buf: &mut Vec<cubarium_vox
     }
     let mut discs = Vec::new();
     let laid = read_stand(fv, si, buf, &mut discs);
-    if discs.len() != was.discs.len() {
-        return None;
-    }
     Some(Some((si, laid, discs)))
 }
 
@@ -1127,6 +1126,33 @@ impl LiveGrid {
         let mut boxes = Vec::new();
         for (si, mut laid, discs) in changed {
             let was = &self.stands[si];
+            if was.discs.len() != discs.len() {
+                // SIGHT-PUSH: another disc count: its old run freed for reuse, the new discs
+                // in a free run of their length or appended; every column of both boxes moves.
+                let was = *was;
+                boxes.push(box_of(&was));
+                boxes.push(box_of(&laid));
+                if was.discs.len() > 0 {
+                    let n = was.discs.len();
+                    if self.free_discs.len() <= n {
+                        self.free_discs.resize_with(n + 1, Vec::new);
+                    }
+                    self.free_discs[n].push(was.discs);
+                }
+                laid.discs = match self.free_discs.get_mut(discs.len()).filter(|_| !discs.is_empty()).and_then(Vec::pop) {
+                    Some(run) => {
+                        self.discs[run.start as usize..run.end as usize].copy_from_slice(&discs);
+                        run
+                    }
+                    None => {
+                        let start = self.discs.len() as u32;
+                        self.discs.extend_from_slice(&discs);
+                        DiscRun { start, end: self.discs.len() as u32 }
+                    }
+                };
+                self.stands[si] = laid;
+                continue;
+            }
             let slot = was.discs.start as usize..was.discs.end as usize;
             if !same_discs(&self.discs[slot.clone()], &discs) {
                 boxes.push(box_of(was));

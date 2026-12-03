@@ -144,6 +144,10 @@ struct Seen {
     ground_all: u32,
     /// Refreshes after a log that began afresh (an edit, a load, a copy).
     restarted: u32,
+    /// SIGHT-PUSH: refreshes whose sight list named a ground face (a pile crossing a voxel)
+    /// and that read the ground from it, and those whose sight list named a stand.
+    piles_pushed: u32,
+    stands_pushed: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -201,6 +205,15 @@ fn law(r: Run, seen: &mut Seen) {
             }
             // A copy of the plants (a world clone).
             33 => flora = flora.clone(),
+            // SIGHT-PUSH: a flood over a strip of faces (stands drown, their remains fall).
+            39 => {
+                let cap = world.config().voxel_volume();
+                for x in 0..i64::from(W) {
+                    for z in 0..3 {
+                        world.apply(WorldCommand::AddWater { x, y: SURFACE_Y + 1, z, volume_m3: 2.0 * cap });
+                    }
+                }
+            }
             _ => {}
         }
         world.step();
@@ -230,6 +243,10 @@ fn law(r: Run, seen: &mut Seen) {
                 Some(t) if t.ground_all => seen.ground_all += 1,
                 _ => {}
             }
+            if let Some(t) = &since {
+                seen.piles_pushed += u32::from(!t.sight_ground.is_empty() && grid.ground_by_list);
+                seen.stands_pushed += u32::from(!t.sight_stands.is_empty());
+            }
             seen.by_list += u32::from(grid.ground_by_list);
             if moved && grid.ground_by_list {
                 seen.moved_by_list += 1;
@@ -249,6 +266,8 @@ fn the_grid_equals_a_rebuild_tick_after_tick_for_1_2_and_20_slices() {
     assert!(seen.moved_by_list > 0, "fixture: a list re-laid by a step read from the list");
     assert!(seen.ground_all > 0, "fixture: a pruning step (ground may have moved anywhere)");
     assert!(seen.restarted > 0, "fixture: an edit, load or copy began the log afresh");
+    assert!(seen.piles_pushed > 0, "fixture: a pile crossing a voxel pushed and read from the push");
+    assert!(seen.stands_pushed > 0, "fixture: a stand's footprint pushed");
 }
 
 /// The law at 8 threads (plant step and grid), on a ring.

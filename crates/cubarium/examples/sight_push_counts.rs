@@ -165,6 +165,11 @@ fn main() -> Result<()> {
                         book.add("listed: stands in spliced runs", sp.list().iter().map(|s| u64::from(s.new_len)).sum());
                     }
                     book.add("listed: ground_all epochs", u64::from(t.ground_all));
+                    book.add("pushed: stands whose footprint moved (sight list)", t.sight_stands.len() as u64);
+                    book.add("pushed: ground faces whose pile crossed a voxel (sight list)", t.sight_ground.len() as u64);
+                    if let Some(sp) = &t.sight_splices {
+                        book.add("pushed: stands in structural splice runs", sp.list().iter().map(|s| u64::from(s.new_len)).sum());
+                    }
                 }
                 None => book.add("listed: log began afresh (whole read)", 1),
             }

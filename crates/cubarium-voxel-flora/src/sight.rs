@@ -141,4 +141,47 @@ mod tests {
         bare.layer_stock[fi] = first.floor;
         assert!(full.moved(&SightRec::of(&bare, layers(&bare).into_iter(), 1)));
     }
+
+    fn ground(litter: f64, dead_wood: f64, carrion: f64) -> crate::Ground {
+        let mut g = crate::Ground::new(Site { x: 0, y: 4, z: 0 }, 0.0);
+        (g.litter, g.dead_wood, g.carrion) = (litter, dead_wood, carrion);
+        g
+    }
+
+    /// The pile height against the litter report's hand-worked figures
+    /// (`/build/scratch/SIM-3X/litter/report.md` §3) on a 0.125 m face: 1.25 units of
+    /// springturf litter are 1.25 × 2.1 g = 2.625 g, over 29.6 kg/m³ that is 88.7 cm³, 5.7 mm
+    /// over 0.015625 m², no whole voxel; a 100 kg carcass at 1045 kg/m³ is 0.0957 m³, 6.12 m on
+    /// one face, 48 whole voxels; one unit of dead wood, 0.42 kg over 400 kg/m³, is 6.7 cm.
+    #[test]
+    fn the_pile_height_matches_the_hand_worked_figures() {
+        let c = FloraConfig::default();
+        let v = 0.125;
+        let h = c.pile_height_m(&ground(1.25, 0.0, 0.0), v);
+        assert!((h - 0.002625 / 29.6 / 0.015625).abs() < 1e-12 && (h - 0.0057).abs() < 1e-4, "litter: {h}");
+        assert_eq!(c.pile_cells(&ground(1.25, 0.0, 0.0), v), 0);
+        let units = 100.0 / c.carrion_kg_per_unit;
+        let h = c.pile_height_m(&ground(0.0, 0.0, units), v);
+        assert!((h - 100.0 / 1045.0 / 0.015625).abs() < 1e-9 && (h - 6.12).abs() < 0.01, "carcass: {h}");
+        assert_eq!(c.pile_cells(&ground(0.0, 0.0, units), v), 48, "6.12 m is 48 whole voxels of 0.125 m");
+        let h = c.pile_height_m(&ground(0.0, 1.0, 0.0), v);
+        assert!((h - 0.42 / 400.0 / 0.015625).abs() < 1e-12, "dead wood: {h}");
+    }
+
+    /// A pile just under one voxel blocks nothing; one just at a voxel blocks one; the kinds add
+    /// by volume (half a voxel of litter and half of dead wood make one).
+    #[test]
+    fn a_face_just_under_a_voxel_fills_none_and_just_at_one_fills_one() {
+        let c = FloraConfig::default();
+        let v = 0.125;
+        let litter = v * v * v * c.litter_bulk_density_kg_m3 / c.litter_kg_per_unit;
+        let wood = v * v * v * c.dead_wood_bulk_density_kg_m3 / c.dead_wood_kg_per_unit;
+        assert_eq!(c.pile_cells(&ground(litter * (1.0 - 1e-6), 0.0, 0.0), v), 0, "just under");
+        assert_eq!(c.pile_cells(&ground(litter, 0.0, 0.0), v), 1, "just at");
+        assert_eq!(c.pile_cells(&ground(litter * 1.999_999, 0.0, 0.0), v), 1);
+        assert_eq!(c.pile_cells(&ground(2.0 * litter, 0.0, 0.0), v), 2);
+        assert_eq!(c.pile_cells(&ground(0.5 * litter, 0.5 * wood, 0.0), v), 1, "the kinds add by volume");
+        assert_eq!(c.pile_cells(&ground(0.0, 0.0, 0.0), v), 0);
+        assert_eq!(c.pile_cells(&ground(-1.0, 0.0, 0.0), v), 0, "a negative residue is no pile");
+    }
 }
