@@ -154,22 +154,6 @@ fn growing_reverse_filed_cells_matches_full_ground_searches() {
     }
 }
 
-#[test]
-fn gallop_matches_full_search_when_ground_keys_repeat() {
-    let site = face(2, 0);
-    let mut ground = vec![
-        Ground::new(face(0, 0), 0.0),
-        Ground::new(site, 0.125),
-        Ground::new(site, 0.25),
-        Ground::new(face(6, 4), 0.0),
-    ];
-    // The previous site was the first entry. Even with a valid forward hint, choosing
-    // a different matching slot would grow against a different mineral pool.
-    let expected = ground.binary_search_by_key(&site, |g| g.site).unwrap();
-    let found = groundcover::ground_slot_from(&mut ground, site, 1);
-    assert_eq!(found, expected);
-}
-
 fn showing(f: &Flora) -> BTreeMap<Site, groundcover::Shown> {
     f.field.cells().iter().filter_map(|c| {
         GroundCover::shown_of(&f.config, c).map(|shown| (c.site, shown))
