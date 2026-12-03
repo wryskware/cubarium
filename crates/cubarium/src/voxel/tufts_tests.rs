@@ -646,3 +646,118 @@ fn with_the_field_off_the_snapshot_carries_the_stands_alone_and_draws_them_as_be
     assert_eq!(fl.stands.iter().filter(|s| !is_tuft(s.id)).map(key).collect::<Vec<_>>(), flora.view().stands.iter().map(key).collect::<Vec<_>>());
     assert_eq!(fl.stands.iter().filter(|s| is_tuft(s.id)).count(), 5, "field on: the stand and the tufts");
 }
+
+// ---------------------------------------------------------------------------------------
+// GC-READERS independent pass: a pick on a tuft names its support face and its species
+// (plan GC-READERS). The pick path is the packer's (`hosted.rs`: the owner the change-only
+// stand grid recorded in the hit cell, decoded by `FreePick::groundcover`); the app's packer
+// tracks owners on every tier (`sink/gpu/voxel.rs` Packer::new), as this rig does.
+// ---------------------------------------------------------------------------------------
+
+/// A one-leaf model for springturf and velvetpad whose leaf sits `dx` cells along x from the
+/// cell over the face: a tuft drawn partly over its neighbour's face.
+fn leaning_lib(dx: i32) -> ModelLibrary {
+    let leaf = Tag::Foliage(cubarium_voxel_flora::MAX_FOLIAGE_LAYERS as u8);
+    let mut lib = ModelLibrary::default();
+    for species in [T, P] {
+        let step = PlantStep {
+            height_m: 1.0,
+            radius_m: 1.0,
+            variants: vec![vec![ModelCell { offset: [dx, 0, 0], material: 0, tag: leaf }]],
+            ..Default::default()
+        };
+        lib.insert_plant(species, PlantModel { steps: vec![step], ..Default::default() });
+    }
+    lib
+}
+
+/// What a pick of the stamped cell `cell` names as ground cover, as the hosted pick builds it.
+fn picked_cover(r: &SnapRig, cell: [u32; 3]) -> Option<(Site, Species)> {
+    use crate::sink::gpu::voxel::hosted::{FreePick, free_cam::SurfaceHit};
+    FreePick {
+        at: (0, 0),
+        hit: Some(SurfaceHit { cell, face: 1, kind: 2, material: 0, depth: 1.0, plant_slot: None }),
+        animal: None,
+        stand: r.stands.owner_id(i64::from(cell[0]), cell[1], cell[2]),
+        cam: cubarium_gpu::wgpu_backend::render_core::CoreCamera::perspective([0.0; 3], 0.0, 0.0, 45.0, 1.0),
+        size: (1, 1),
+        tag: 0,
+    }
+    .groundcover()
+}
+
+/// Covers for one face holding springturf and velvetpad, chosen from the face's own draw
+/// `u` so that the stacked rule (springturf's stretch `[0, cT)`, then velvetpad's) puts `u`
+/// in `want`'s stretch.
+fn two_species_at(site: Site, want: Species) -> FieldCell {
+    let u = face_draw(site);
+    let turf = if want == T { 0.5 * (1.0 + u) } else { 0.5 * u };
+    cell(site, vec![stock(T, turf), stock(P, 1.0 - turf)])
+}
+
+#[test]
+fn a_picked_tuft_names_its_support_face_and_species_off_its_face_across_the_seam_and_among_two() {
+    let mut r = SnapRig::new(FloraConfig::default());
+    r.lib = leaning_lib(1);
+    r.stands.track_owners();
+    let width = 16;
+    let a = Site { x: 14, y: 3, z: 2 };
+    let seam = Site { x: width - 1, y: 3, z: 2 };
+    let pad = Site { x: 5, y: 3, z: 2 };
+    let turf = Site { x: 8, y: 3, z: 2 };
+    let doomed = Site { x: 10, y: 3, z: 2 };
+    let cells = |with_doomed: bool| {
+        let mut c = vec![
+            cell(a, vec![stock(T, 1.0)]),
+            cell(seam, vec![stock(T, 1.0)]),
+            two_species_at(pad, P),
+            two_species_at(turf, T),
+        ];
+        if with_doomed {
+            c.push(cell(doomed, vec![stock(T, 1.0)]));
+        }
+        field(c)
+    };
+    assert_eq!(r.pack(&cells(true)), 5, "one tuft per face");
+    let over = |s: Site| [(s.x + 1) % width, s.y + 1, s.z];
+
+    // The leaf over face 15 belongs to the tuft of face 14: the pick names 14, not 15.
+    assert_eq!(picked_cover(&r, over(a)), Some((a, T)), "a leaf over the neighbour's face names its own face");
+    // Face 15's leaf wraps to x = 0.
+    assert_eq!(over(seam)[0], 0);
+    assert_eq!(picked_cover(&r, over(seam)), Some((seam, T)), "across the wrap seam");
+    // The cell over face 14 holds no leaf (14's leaned away, 13 holds no cover).
+    assert_eq!(picked_cover(&r, [a.x, a.y + 1, a.z]), None, "no neighbour named for an empty cell");
+    // Two species on one face: the species the face draws.
+    assert_eq!(picked_cover(&r, over(pad)), Some((pad, P)));
+    assert_eq!(picked_cover(&r, over(turf)), Some((turf, T)));
+    assert_eq!(picked_cover(&r, over(doomed)), Some((doomed, T)));
+
+    // The doomed cell dies; after the next pack its leaf's cell names nothing.
+    r.pack(&cells(false));
+    assert_eq!(picked_cover(&r, over(doomed)), None, "a gone tuft's cell names nothing");
+    assert_eq!(picked_cover(&r, over(a)), Some((a, T)), "its neighbours still name themselves");
+}
+
+/// The id round-trips at the edges of its fields for every species; a plain stand id, and a
+/// tuft id with no species in its low bits, name no ground cover.
+#[test]
+fn a_tuft_id_decodes_to_its_face_and_species_at_its_field_edges() {
+    let sites = [
+        Site { x: 0, y: 0, z: 0 },
+        Site { x: 0xFF_FFFF, y: 0xFFFF, z: 0xFFFF },
+        Site { x: 0xFF_FFFF, y: 0, z: 0 },
+        Site { x: 0, y: 0xFFFF, z: 0 },
+        Site { x: 0, y: 0, z: 0xFFFF },
+        Site { x: 191, y: 77, z: 63 },
+    ];
+    for site in sites {
+        for species in Species::ALL {
+            assert_eq!(tuft_site_species(tuft_id(site, species)), Some((site, species)), "{site:?} {species:?}");
+        }
+    }
+    for stand in [0u64, 1, 123_456, (1 << 62) | 7] {
+        assert_eq!(tuft_site_species(stand), None, "stand id {stand}");
+    }
+    assert_eq!(tuft_site_species(TUFT_ID | 0x3F), None, "no species 63");
+}
