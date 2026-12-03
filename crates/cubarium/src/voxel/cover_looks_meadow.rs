@@ -155,7 +155,9 @@ impl CoverLook for Meadow {
             if 0.68 * clump_rank + 0.32 * blade_rank >= density { continue; }
             let (dx, dz) = dirs[(turn + i) % 4];
             // Uneven cut lengths break the four matching petals on grazed crowns.
-            let cut = if self.layered { (1.0 - stock) * (1.0 - unit(mix(blade ^ 0x513))) * 3.4 } else { 0.0 };
+            let cut = if self.layered && !f.cured {
+                (1.0 - f.fill.clamp(0.0, 1.0)) * (1.0 - unit(mix(blade ^ 0x513))) * 3.4
+            } else { 0.0 };
             let height = (stock * f.cover.sqrt() * (4.5 + 4.0 * habit + 2.0 * unit(mix(blade))) - cut).ceil().max(1.0) as i32;
             for y in 0..height {
                 let reach = 1 + y / 3;
@@ -188,7 +190,13 @@ mod tests {
     #[test]
     fn drifts_join_at_bricks_and_wrapped_world_edges() {
         // Deliberately incommensurate periods, including a world smaller than a broad drift.
-        let m = Meadow { periods: [73, 23], ..PAINTED };
+        for setting in [PAINTED, LAYERED] {
+            let m = Meadow { periods: [73, 23], ..setting };
+            check_wrapped_field(&m);
+        }
+    }
+
+    fn check_wrapped_field(m: &Meadow) {
         for x in [0.0, 8.0, 16.0, 73.0] {
             for z in [0.0, 8.0, 23.0] {
                 let s = m.field(x, z);
@@ -211,6 +219,7 @@ mod tests {
             cells.into_iter().map(|c| c.at).collect::<HashSet<_>>()
         };
         let mut remaining = positions(PAINTED);
+        assert_eq!(remaining, positions(LAYERED));
         assert_eq!(remaining, positions(Meadow { weights: [0.0; 3], ..PAINTED }));
         let mut todo: Vec<_> = remaining.iter().copied().filter(|p| p[1] == 0).collect();
         assert_eq!(todo.len(), 4);

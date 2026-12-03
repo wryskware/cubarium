@@ -764,7 +764,11 @@ fn draw_look(look: &dyn CoverLook, li: usize, groups: &BTreeMap<Key, Vec<(FaceIn
             .filter(|p| p.1).map(|p| p.0).fold(0.0f32, f32::max);
         let lvl = ideal_level(px, b.model.finest, target_px).round().clamp(0.0, (b.model.levels.len() - 1) as f32) as usize;
         if layered && px > 0.0 {
-            drawn += b.model.levels.iter().filter(|l| meadow::visible(l.size, px, px)).map(|l| l.faces.len()).sum::<usize>();
+            let weights = meadow::weights(px);
+            drawn += b.model.levels.iter().filter(|l| {
+                let band = if l.size < 0.25 { 0 } else if l.size < 0.5 { 1 } else { 2 };
+                weights[band] > 0.0
+            }).map(|l| l.faces.len()).sum::<usize>();
         } else if look.meadow().is_none() || !layered && meadow::relief(px) > 0.0 {
             drawn += b.quads[lvl];
         }
