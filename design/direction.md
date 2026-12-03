@@ -924,6 +924,10 @@ ambient piece stays a mode.
   default smooth sampling at 67 % render scale): "theres still shimmer but didnt we turn on upscaling? maybe
   thats the problem. i dont actualyl want that turned on by default." Default render scale is 100 %; the
   lower scales stay as settings.
+- **Grass at 100 % scale: orbit fixed, wind still wrong** (2026-12-03, on the ag8-*-scale-* films in
+  art/gen/runs/cover-look-2026-12-03/): "wind with four samples doesnt look like anything at all. with one
+  sample, theres patches that just vibrate and look broken, worse at 67%. but for orbiting, 100% scale fixed
+  the original issue. idk whats wrong with wind though".
 - **Colonist party mode** (2026-10-26, "for much later"): "one of them can DJ and they have a party with a
   bunch of cool LED lights (we do the lighting to animate it too) and music and dancing, and like even the
   animals can get involved if theyre on friendly terms with the colonists. like loftstriders wander over and
