@@ -27,6 +27,7 @@ use Shape::*;
 use Species::{Stonecushion, Velvetpad};
 
 pub static LOOKS: &[&dyn CoverLook] = &[
+    &cushions::MAT,
     &cushions::VELVET,
     &cushions::BLUE,
     &cushions::STONE,

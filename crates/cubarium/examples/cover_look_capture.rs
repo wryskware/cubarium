@@ -89,7 +89,10 @@ struct Args {
     /// Uncover and drain the rock beneath the soil on the paused stonecushion plot.
     #[arg(long, requires = "moss_plot")]
     expose_rock: bool,
-    /// Blue cells per occupied eighth-square at full growth (AM-3).
+    /// Full-stock AM-4 contour breadth (0.57 restores AM-1 normal).
+    #[arg(long)]
+    hummock_breadth: Option<f32>,
+    /// Blue cells per occupied eighth-square at full growth.
     #[arg(long)]
     speckle_density: Option<f32>,
     /// Six hexadecimal sRGB digits.
@@ -819,6 +822,12 @@ fn main() -> Result<()> {
     for n in &args.looks {
         if let Some(mut arm) = cover_looks::moss::cushions::preset(n) {
             arm.field.periods = [c.width, if c.topology.wraps_z() { c.depth } else { 0 }];
+            if let (Some(v), cover_looks::moss::cushions::Surface::Hummocks { full_breadth }) =
+                (args.hummock_breadth, &mut arm.surface)
+            {
+                ensure!((0.57..=1.).contains(&v), "hummock breadth must be 0.57..1");
+                *full_breadth = v;
+            }
             if let Some(v) = args.speckle_density {
                 ensure!((0.0..=1.0).contains(&v), "speckle density must be 0..1");
                 arm.speckle_density = v;

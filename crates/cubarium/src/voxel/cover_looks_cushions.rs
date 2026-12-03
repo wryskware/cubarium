@@ -3,13 +3,21 @@
 //! crowns and marks that straddle a brick or a wrapped edge.
 use super::super::patch_field::PatchField;
 use super::super::{Cell, CoverLook, Env, FaceIn, Level, NEAR, Neighbours, mix, unit};
-use super::{column, shade};
+use super::{HummockBed, column, hummock_field, shade};
 use cubarium_voxel_flora::Species;
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Surface {
+    Seeded,
+    /// Largest AM-1 breadth at full stock. Smaller stocks trace AM-1's original shapes.
+    Hummocks { full_breadth: f32 },
+}
 
 #[derive(Clone, Copy)]
 pub struct Cushions {
     pub id: &'static str,
     pub species: Species,
+    pub surface: Surface,
     pub field: PatchField,
     /// Probability per occupied eighth-square at full stock.
     pub speckle_density: f32,
@@ -25,6 +33,7 @@ pub struct Cushions {
 pub const VELVET: Cushions = Cushions {
     id: "AM-3",
     species: Species::Velvetpad,
+    surface: Surface::Seeded,
     field: PatchField {
         scales: [12., 2.8, 0.6],
         weights: [0.47, 0.34, 0.19],
@@ -55,8 +64,14 @@ pub const PAIR: Cushions = Cushions {
     ..STONE
 };
 
+pub const MAT: Cushions = Cushions {
+    id: "AM-4",
+    surface: Surface::Hummocks { full_breadth: 0.79 },
+    ..VELVET
+};
+
 pub fn preset(id: &str) -> Option<Cushions> {
-    [VELVET, BLUE, STONE, PAIR].into_iter().find(|look| look.id == id)
+    [VELVET, BLUE, STONE, PAIR, MAT].into_iter().find(|look| look.id == id)
 }
 
 fn blend(a: u32, b: u32, mix: f32) -> u32 {
@@ -90,6 +105,24 @@ struct Centre {
 }
 
 impl Cushions {
+    // Reconstruct AM-1's stripped silhouette at refuge and its unstripped
+    // silhouette halfway to full stock. Above that point flood the same contour.
+    fn hummock_growth(f: &FaceIn, full_breadth: f32) -> (f32, f32) {
+        let fill = f.fill.clamp(0., 1.);
+        let original = ((fill - 0.30) / 0.35).clamp(0., 1.);
+        let extra = ((fill - 0.65) / 0.35).clamp(0., 1.);
+        let breadth = (0.13 + 0.33 * original.sqrt() + 0.11 * f.size + (full_breadth - 0.57) * extra)
+            * f.cover.sqrt() * (fill / 0.30).min(1.);
+        (breadth, original)
+    }
+
+    fn hummock_top(ridge: f32, original: f32) -> (i32, f32) {
+        if ridge <= 0. { return (0, 0.); }
+        let h = 1 + i32::from(original > 0.20 && ridge > 0.17)
+            + i32::from(original > 0.60 && ridge > 0.37) + i32::from(ridge > 0.61);
+        (h, (0.12 + 1.25 * ridge).min(1.))
+    }
+
     fn centres(&self, f: &FaceIn) -> Vec<Centre> {
         let axis = |period: u32, site: u32| {
             let n = (period as f32 / self.spacing).round().max(1.) as i32;
@@ -250,7 +283,9 @@ impl CoverLook for Cushions {
         self.id
     }
     fn title(&self) -> &'static str {
-        if self.leaves == 3 {
+        if matches!(self.surface, Surface::Hummocks { .. }) {
+            "Cloud hummock mat"
+        } else if self.leaves == 3 {
             "Spiral lilac rosettes"
         } else if self.species == Species::Stonecushion {
             "Cleft lilac leaves"
@@ -273,6 +308,19 @@ impl CoverLook for Cushions {
         let p = self
             .field
             .field(f.site.x as f32 + uv[0], f.site.z as f32 + uv[1]);
+        if let Surface::Hummocks { full_breadth } = self.surface {
+            let (breadth, original) = Self::hummock_growth(f, full_breadth);
+            let crest = hummock_field(
+                (f.site.x as f32 + uv[0]) * 8., (f.site.z as f32 + uv[1]) * 8., self.field.periods,
+            );
+            let (height, crown) = Self::hummock_top(crest + breadth - 1., original);
+            // Keep soil in the channels. Its flecks use the same drift as the
+            // cushion above it, with a wider range of tint in the open ground.
+            let (strength, tone) = if height > 0 { (0.78 + 0.18 * p, crown) }
+                else { (0.08 + 0.64 * p, (1.65 * p - 0.43).clamp(0., 1.)) };
+            let alpha = (255. * strength * amount.sqrt()).round() as u32;
+            return Some((alpha << 24) | self.palette(f, p, tone));
+        }
         let (strength, ground_tone) = if self.species == Species::Stonecushion {
             let (h, tone) = self.succulent(&self.centres(f), uv[0], uv[1], amount);
             // Retain the colour of the exposed rock between plants. The same
@@ -289,7 +337,13 @@ impl CoverLook for Cushions {
         if level == Level::Mid || f.species != self.species || amount <= 0. {
             return;
         }
-        let centres = self.centres(f);
+        let bed = match self.surface {
+            Surface::Hummocks { full_breadth } => {
+                Some((HummockBed::new(f, nb, self.field.periods), Self::hummock_growth(f, full_breadth)))
+            }
+            Surface::Seeded => None,
+        };
+        let centres = if bed.is_none() { self.centres(f) } else { Vec::new() };
         for z in 0..NEAR {
             for x in 0..NEAR {
                 let (u, v) = (
@@ -301,7 +355,9 @@ impl CoverLook for Cushions {
                 let wx = f.site.x as f32 + u;
                 let wz = f.site.z as f32 + v;
                 let patch = self.field.field(wx, wz);
-                let (h, relief) = if self.species == Species::Stonecushion {
+                let (h, relief) = if let Some((bed, (breadth, original))) = &bed {
+                    Self::hummock_top(bed.ridge(x, z, *breadth), *original)
+                } else if self.species == Species::Stonecushion {
                     self.succulent(&centres, u, v, amount)
                 } else {
                     let rim = [(u, 1, 0), (1. - u, 1, 2), (v, 0, 1), (1. - v, 2, 1)]
