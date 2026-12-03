@@ -49,7 +49,10 @@ const ALLOWED: &[(&str, usize)] = &[
     ("crates/cubarium-voxel-fauna/src/route_l0.rs", 3),
     ("crates/cubarium-voxel-fauna/src/scent.rs", 1),
     ("crates/cubarium-voxel-fauna/src/senses.rs", 4),
-    ("crates/cubarium-voxel-fauna/src/step/act.rs", 1),
+    // BELLWING-T1: `sip_plan` caps its row walk at one lap (`z1.min(z0 + depth - 1)`) and then
+    // steps every row through `Wrap::z`, in the old guard walk's order (the sums are order-exact).
+    // A lap cap, not a wall.
+    ("crates/cubarium-voxel-fauna/src/step/act.rs", 2),
     ("crates/cubarium-voxel-fauna/src/step/controllers.rs", 1),
     ("crates/cubarium-voxel-fauna/src/vigil.rs", 1),
     ("crates/cubarium-voxel-flora/src/bloom.rs", 1),

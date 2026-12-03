@@ -64,6 +64,7 @@ pub(super) fn observe_and_decide<'s>(
     threads: usize,
     due: &[usize],
     full_observation: &[bool],
+    fanless: &[bool],
     wants_tail: &[bool],
     clock: crate::observe_v3::Clock,
     v2_cone: &[bool; Founder::COUNT],
@@ -129,6 +130,9 @@ pub(super) fn observe_and_decide<'s>(
                     senses,
                     occupancy,
                     full_observation[i] || wants_tail[i],
+                    // BELLWING-T1: read perched on the frozen copy too, as the
+                    // observation's `Air` reads it (the windows read the roster).
+                    !(fanless[i] && fauna.animals[i].mobility.mode == crate::MobilityMode::Perched),
                     blooms,
                     wants_tail[i].then_some(clock),
                 ),
