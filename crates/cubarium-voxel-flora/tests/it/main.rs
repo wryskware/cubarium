@@ -36,6 +36,7 @@ mod nut_crop;
 mod organism_budget;
 mod plant_clock;
 mod stand_clock;
+mod stand_clock_independent;
 mod plant_finish_indep;
 mod plant_spread;
 mod plant_spread_indep;
