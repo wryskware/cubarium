@@ -869,6 +869,10 @@ ambient piece stays a mode.
   actually is zelda breath of the wild, or tears of the kingdom! like they do that cell shaded effect
   which has a lot of solids and painterly look, but at the same time theres room for animation and lots
   of texture."
+  Then, on blade shape (AG-4 sickle blades with AG-5's clumping offered): "yeah that combo works best. but
+  i am not super attached to the shape. and i think the color patches need more octaves or noise (thatll
+  be a call for the agent doing the new zelda grass effect probably). i mean we also have reference art
+  for springturf although thats not voxely at all so maybe it doesnt translate well.."
 - **Colonist party mode** (2026-10-26, "for much later"): "one of them can DJ and they have a party with a
   bunch of cool LED lights (we do the lighting to animate it too) and music and dancing, and like even the
   animals can get involved if theyre on friendly terms with the colonists. like loftstriders wander over and
