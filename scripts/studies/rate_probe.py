@@ -94,7 +94,8 @@ def submit(args):
                env={"CUBARIUM_WATER_GPU": "off", "PYTHONDONTWRITEBYTECODE": "1"},
                argv=["python3", "-B", str(inputs / HERE.name), "worker", "{out}", str(config), args.preset,
                      str(inputs / "voxel_census"), str(inputs / "light_probe"), commit,
-                     str(args.seed), str(args.minutes), str(args.parallel), str(args.threads)])
+                     str(args.seed), str(args.minutes), str(args.parallel), str(args.threads),
+                     str(args.grow_minutes), json.dumps(args.set), str(int(args.grazers_only))])
     spec = out / "spec.json"
     spec.write_text(json.dumps(run, indent=2))
     subprocess.run([LAB, "submit", spec], check=True)
@@ -303,10 +304,14 @@ def write_table(out, rows):
                   f"scene kg/kill eaten {display(r['eaten_per_kill_kg'])}, on ground {display(r['left_per_kill_kg'])}")
 
 
-def worker(out, config, preset, census, founder, commit, seed, minutes, parallel, threads):
+def worker(out, config, preset, census, founder, commit, seed, minutes, parallel, threads,
+           grow_minutes=60, overrides="[]", grazers_only=0):
     out = Path(out)
     os.environ["TMPDIR"] = str(out)
     seed, minutes, parallel, threads = map(int, (seed, minutes, parallel, threads))
+    grow_minutes = int(grow_minutes)
+    grazer_run = bool(int(grazers_only))
+    user_sets = ["set=" + setting for setting in json.loads(overrides)]
     start_time = time.monotonic()
 
     def founding(item):
@@ -315,12 +320,13 @@ def worker(out, config, preset, census, founder, commit, seed, minutes, parallel
         simulate(founder, target, slot, threads,
                  [f"config={config}", f"seed={seed}", "minutes=0", f"save={target}/start",
                   f"set=fauna.founding.arrival_reserve={ARRIVAL_RESERVE}", "set=fauna.founding.arrival_stomach=0",
-                  *["set=" + s for s in sets]])
+                  *user_sets, *["set=" + s for s in sets]])
 
     with ThreadPoolExecutor(parallel) as pool:
-        list(pool.map(founding, enumerate(VARIANTS.items())))
+        variants = {"bodies": VARIANTS["bodies"]} if grazer_run else VARIANTS
+        list(pool.map(founding, enumerate(variants.items())))
     base = out / "bodies/start"
-    for variant in ("larvae", "eggs"):
+    for variant in variants.keys() - {"bodies"}:
         for part in ("world.bin", "flora.bin"):
             if not filecmp.cmp(base / part, out / variant / "start" / part, shallow=False):
                 raise ValueError(f"{variant} founders drew a different {part}")
@@ -328,8 +334,8 @@ def worker(out, config, preset, census, founder, commit, seed, minutes, parallel
 
     def grow():
         folder = grown.parent
-        elapsed = simulate(census, folder, 0, threads, ["1", f"load={base}", thin(folder, ()), f"save={grown}"])
-        validate(census_rows(folder), (), 0, 60)
+        elapsed = simulate(census, folder, 0, threads, [str(grow_minutes / 60), f"load={base}", thin(folder, ()), f"save={grown}", *user_sets])
+        validate(census_rows(folder), (), 0, grow_minutes)
         return elapsed
 
     def scene(item):
@@ -338,7 +344,7 @@ def worker(out, config, preset, census, founder, commit, seed, minutes, parallel
         folder = out / age / "-".join(keep)
         variant = "larvae" if "bellwing" in keep else "eggs" if "lanternjaw" in keep else "bodies"
         source = out / variant / "start"
-        start = 60 if age == "grown" else 0
+        start = grow_minutes if age == "grown" else 0
         duration = 60 if keep == PAIRS[0] or (len(keep) == 1 and keep[0] in GRAZERS) else minutes
         fork = folder / "start"
         fork.mkdir(parents=True)
@@ -349,7 +355,7 @@ def worker(out, config, preset, census, founder, commit, seed, minutes, parallel
         params = folder / "params.toml"
         elapsed = simulate(census, folder, slot + 1, threads,
                            [str(duration / 60), f"load={fork}", thin(folder, keep),
-                            f"vitals={folder}/vitals", f"params={params}"])
+                            f"vitals={folder}/vitals", f"params={params}", *user_sets])
         meta = json.loads((folder / "vitals/meta.json").read_text())
         if not commit.startswith(meta["git_commit"]):
             raise ValueError(f"census version {meta['git_commit']} differs from {commit}")
@@ -360,10 +366,12 @@ def worker(out, config, preset, census, founder, commit, seed, minutes, parallel
             row.update(commit=commit, preset=preset, seed=seed, minutes=duration)
         return readings, elapsed
 
-    order = GRAZERS + tuple(n for n in NAMES if n not in GRAZERS)
+    order = GRAZERS if grazer_run else GRAZERS + tuple(n for n in NAMES if n not in GRAZERS)
     with ThreadPoolExecutor(parallel) as pool:
         growth = pool.submit(grow)
-        fresh = [("pair", PAIRS[0])] + [("fresh", (n,)) for n in order] + [("pair", p) for p in PAIRS[1:]]
+        fresh = [("fresh", (n,)) for n in order]
+        if not grazer_run:
+            fresh = [("pair", PAIRS[0])] + fresh + [("pair", p) for p in PAIRS[1:]]
         futures = [pool.submit(scene, item) for item in enumerate(fresh)]
         growth_seconds = growth.result()
         futures += [pool.submit(scene, (i, ("grown", (n,)))) for i, n in enumerate(order)]
@@ -387,4 +395,8 @@ if __name__ == "__main__":
         parser.add_argument("--minutes", type=int, choices=range(1, 61), metavar="1..60", default=24)
         parser.add_argument("--parallel", type=int, choices=range(1, 17), default=16)
         parser.add_argument("--threads", type=int, choices=range(1, 4), default=1)
+        parser.add_argument("--grow-minutes", type=int, choices=range(1, 241), metavar="1..240", default=60)
+        parser.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
+                            help="override a flora or fauna parameter in every scene (repeatable)")
+        parser.add_argument("--grazers-only", action="store_true", help="measure only the two solitary grazer lineages")
         submit(parser.parse_args())
