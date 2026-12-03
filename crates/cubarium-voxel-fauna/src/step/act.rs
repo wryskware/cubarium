@@ -30,6 +30,9 @@ use crate::own::{Own, Claim, claim};
 #[cfg(test)]
 #[path = "act_tails_tests.rs"]
 mod tails_tests;
+#[cfg(test)]
+#[path = "sip_scan_tests.rs"]
+mod sip_scan_tests;
 
 /// What one body's act leaves for the serial pass, after its parallel motion.
 pub(super) struct Acted {
@@ -454,7 +457,7 @@ pub(super) struct SipPlan {
 /// read by site (a mouth's columns, or every column of a sip's reach, any height), the stands
 /// the reach index offered it (`None`: the index was missing and it read them all), the
 /// vine blooms whose faces it summed, and whether it read the ground-cover field.
-#[derive(Default)]
+#[derive(Debug, Default, PartialEq)]
 pub(super) struct Region {
     cols: Vec<(u32, u32)>,
     stands: Option<Vec<u32>>,
@@ -473,6 +476,8 @@ impl Region {
     /// Add the column `(x, z)` and the stands the reach index lists at it.
     fn column(&mut self, fv: &cubarium_voxel_flora::FloraView<'_>, view: &VoxelView<'_>, x: u32, z: u32) {
         let c = view.config;
+        #[cfg(test)]
+        crate::flight::sip_work::column();
         self.cols.push((x, z));
         match (&mut self.stands, fv.stands_near(i64::from(x), z, c.width, c.depth)) {
             (Some(near), Some(at)) => near.extend(at),
@@ -537,6 +542,105 @@ impl Region {
         }
         r.sorted()
     }
+
+    /// **[`Region::reach`]'s columns and stands, and the sip search's candidates, from one
+    /// walk** (BELLWING-T1): the guard's rectangle (the reach and one more column on each
+    /// side, two below) is walked once; the stands of its columns that also lie in the search's
+    /// rectangle ([`crate::flight::candidate_span`]) are the candidates
+    /// ([`crate::flight::bloom_candidates`]: ascending, each once; `None` when the reach index
+    /// is missing at one of them). Should the guard's walk miss a search column (a world
+    /// narrower than the halo), the candidates are gathered as before. `reach` is finite and
+    /// not negative. The blooms are the caller's (from the search's patch); unsorted.
+    fn reach_and_candidates(fv: &cubarium_voxel_flora::FloraView<'_>, view: &VoxelView<'_>, p: (f64, f64, f64), reach: f64) -> (Region, Option<Vec<u32>>) {
+        let mut r = Region::none();
+        let c = view.config;
+        let v = c.voxel_m;
+        let (x0, x1) = (((p.0 - reach) / v).floor() as i64 - 2, ((p.0 + reach) / v).floor() as i64 + 1);
+        let (z0, z1) = (((p.2 - reach) / v).floor() as i64 - 2, ((p.2 + reach) / v).floor() as i64 + 1);
+        let width = i64::from(c.width);
+        let depth = i64::from(c.depth);
+        // The search's columns, as wrapped sets: `ix0..=ix1` round the ring (at most the
+        // width of them), `iz0..=iz1` round a torus or inside a ring's walls.
+        let ((ix0, ix1), (iz0, iz1)) = crate::flight::candidate_span(c, p, reach);
+        let wraps_z = c.topology.wraps_z();
+        let in_x = |x: i64| ix1 >= ix0 && (x - ix0).rem_euclid(width) <= ix1 - ix0;
+        let in_z = |z: i64| iz1 >= iz0 && if wraps_z { (z - iz0).rem_euclid(depth) <= iz1 - iz0 } else { (iz0..=iz1).contains(&z) };
+        let inner_total = ((ix1 - ix0 + 1).max(0) * (iz1 - iz0 + 1).max(0)) as usize;
+        let mut inner_seen = 0usize;
+        let mut near: Option<Vec<u32>> = Some(Vec::new());
+        for z in z0..=z1.min(z0 + depth - 1) {
+            let Some(z) = c.wrap().z(z) else { continue };
+            for x in x0..=x1.min(x0 + width - 1) {
+                let x = x.rem_euclid(width) as u32;
+                #[cfg(test)]
+                crate::flight::sip_work::column();
+                r.cols.push((x, z));
+                let inner = in_x(i64::from(x)) && in_z(i64::from(z));
+                inner_seen += usize::from(inner);
+                match fv.stands_near(i64::from(x), z, c.width, c.depth) {
+                    Some(at) => {
+                        for i in at {
+                            if let Some(s) = &mut r.stands {
+                                s.push(i);
+                            }
+                            if inner && let Some(n) = &mut near {
+                                n.push(i);
+                            }
+                        }
+                    }
+                    None => {
+                        r.stands = None;
+                        if inner {
+                            near = None;
+                        }
+                    }
+                }
+            }
+        }
+        let near = if inner_seen == inner_total {
+            near.map(|mut n| {
+                n.sort_unstable();
+                n.dedup();
+                n
+            })
+        } else {
+            crate::flight::bloom_candidates(view, fv, p, reach)
+        };
+        (r, near)
+    }
+}
+
+/// **A flyer's sip search and its plan's guard from one reading of the plants**
+/// (BELLWING-T1): [`sip_search`]'s answer and [`Region::reach`]'s region, the reach index's
+/// columns walked once ([`Region::reach_and_candidates`]) and the vine patch read once
+/// ([`crate::flight::SipScan`]) for the winner, the withdrawal's flowers and the guard's
+/// blooms. A miss keeps its guard (a crown's layers can change inside the act).
+fn sip_plan(
+    fv: &cubarium_voxel_flora::FloraView<'_>,
+    view: &VoxelView<'_>,
+    a: &Animal,
+    manifest: &crate::Manifest,
+    phys: &crate::FounderPhysiology,
+    shape: crate::flight::Shape,
+    effort: f64,
+) -> (SipFound, Region) {
+    if !a.eating {
+        return (SipFound::NotEating, Region::none());
+    }
+    let reach = shape.r + phys.body_at(a.body).mouth_reach_m;
+    let p = crate::flight::mouth_point(a, shape);
+    if !(reach >= 0.0 && reach.is_finite()) {
+        return (sip_search(fv, view, a, manifest, phys, shape, effort), Region::reach(fv, view, p, reach));
+    }
+    let (mut region, candidates) = Region::reach_and_candidates(fv, view, p, reach);
+    let scan = crate::flight::sip_scan(view, fv, p, reach, candidates.as_deref());
+    if fv.cover.face_count() > 0 {
+        region.blooms = scan.patch.iter().map(|f| fv.cover.bloom_of(f.face)).collect();
+        region.blooms.sort_unstable();
+        region.blooms.dedup();
+    }
+    let found = sip_found(fv, a, manifest, phys, effort, p, scan.found, scan.flowers);
+    (found, region.sorted())
 }
 
 /// **The feeding tail's search for one body, in the parallel pass** ([`Plan`]): a walker that
@@ -577,11 +681,19 @@ fn plan_tail(o: &Own<'_>, view: &VoxelView<'_>, plants: &Flora, tail: &Tail, sip
         Tail::Sip { manifest, shape, feed, .. } if sips => {
             #[cfg(feature = "profile")]
             let _plan = ap::nested(Stage::SipPlan);
-            let found = sip_search(&fv, view, &me, manifest, phys, *shape, *feed);
-            let region = match found {
-                SipFound::NotEating => Region::none(),
-                _ => Region::reach(&fv, view, crate::flight::mouth_point(&me, *shape), shape.r + phys.body_at(me.body).mouth_reach_m),
-            };
+            let (found, region) = sip_plan(&fv, view, &me, manifest, phys, *shape, *feed);
+            // BELLWING-T1's oracle: the one-walk plan is the search and the guard it replaced.
+            #[cfg(test)]
+            {
+                let unfused = sip_search_unfused(&fv, view, &me, manifest, phys, *shape, *feed);
+                assert_eq!(found, unfused, "BELLWING-T1: the planned sip is the unfused search");
+                let guard = match unfused {
+                    SipFound::NotEating => Region::none(),
+                    _ => Region::reach(&fv, view, crate::flight::mouth_point(&me, *shape), shape.r + phys.body_at(me.body).mouth_reach_m),
+                };
+                assert_eq!(region, guard, "BELLWING-T1: the planned guard is Region::reach");
+                sip_scan_tests::planned();
+            }
             Some(Plan::Sip(Box::new(SipPlan { me, found, region })))
         }
         _ => None,
@@ -1413,7 +1525,24 @@ pub(super) fn sip_search(
     }
     let reach = shape.r + phys.body_at(a.body).mouth_reach_m;
     let p = crate::flight::mouth_point(a, shape);
-    let Some((bloom, stock, place)) = crate::flight::sip_in_reach(view, fv, p, reach) else {
+    let scan = crate::flight::sip_scan(view, fv, p, reach, crate::flight::bloom_candidates(view, fv, p, reach).as_deref());
+    sip_found(fv, a, manifest, phys, effort, p, scan.found, scan.flowers)
+}
+
+/// [`sip_search`]'s answer from its reading: the bloom found at the mouth's point `p` and the
+/// flowers of the blooms its patch touches ([`crate::flight::SipScan`]).
+#[allow(clippy::too_many_arguments)]
+fn sip_found(
+    fv: &cubarium_voxel_flora::FloraView<'_>,
+    a: &Animal,
+    manifest: &crate::Manifest,
+    phys: &crate::FounderPhysiology,
+    effort: f64,
+    p: (f64, f64, f64),
+    found: Option<(crate::Bloom, f64, cubarium_voxel_flora::FaceLayer)>,
+    flowers: Vec<(cubarium_voxel_flora::Face, f64)>,
+) -> SipFound {
+    let Some((bloom, stock, place)) = found else {
         return SipFound::Miss;
     };
     let bite = gut_bite(a, phys, Food::Nectar, manifest.controller_period_s, effort, stock);
@@ -1423,6 +1552,41 @@ pub(super) fn sip_search(
     // VINE-C (Wrysk 2026-10-09, option C): a sip at a vine draws on every open flower in the
     // mouth's reach, each in proportion to what it holds (the stock read above is their sum).
     // POLLINATION (Wrysk 2026-10-22): and on the whole pool of each bloom those flowers are in.
+    // BELLWING-T1: the flowers the search summed for that stock, not the patch read again.
+    let sipped: Vec<cubarium_voxel_flora::Face> = match bloom {
+        crate::Bloom::Stand(_) => Vec::new(),
+        crate::Bloom::Vine(_) => flowers.into_iter().map(|f| f.0).collect(),
+    };
+    // POLLINATION: the per-bloom sip ledger's kind, read before the sip (a stand drained to
+    // nothing still is the species it was).
+    let kind = crate::sip_kind(fv, bloom, place);
+    SipFound::Found(SipSearch { bloom, stock, place, p, bite, sipped, kind })
+}
+
+/// [`sip_search`] before BELLWING-T1 (tests only, the oracle): the patch read for the stock
+/// and again for the withdrawal.
+#[cfg(test)]
+pub(super) fn sip_search_unfused(
+    fv: &cubarium_voxel_flora::FloraView<'_>,
+    view: &VoxelView<'_>,
+    a: &Animal,
+    manifest: &crate::Manifest,
+    phys: &crate::FounderPhysiology,
+    shape: crate::flight::Shape,
+    effort: f64,
+) -> SipFound {
+    if !a.eating {
+        return SipFound::NotEating;
+    }
+    let reach = shape.r + phys.body_at(a.body).mouth_reach_m;
+    let p = crate::flight::mouth_point(a, shape);
+    let Some((bloom, stock, place)) = crate::flight::sip_in_reach_unfused(view, fv, p, reach) else {
+        return SipFound::Miss;
+    };
+    let bite = gut_bite(a, phys, Food::Nectar, manifest.controller_period_s, effort, stock);
+    if !(bite > 0.0) {
+        return SipFound::Found(SipSearch { bloom, stock, place, p, bite, sipped: Vec::new(), kind: 0 });
+    }
     let sipped: Vec<cubarium_voxel_flora::Face> = match bloom {
         crate::Bloom::Stand(_) => Vec::new(),
         crate::Bloom::Vine(_) => {
@@ -1430,8 +1594,6 @@ pub(super) fn sip_search(
             crate::flight::bloom_flowers(fv, patch.into_iter().map(|r| r.face)).into_iter().map(|f| f.0).collect()
         }
     };
-    // POLLINATION: the per-bloom sip ledger's kind, read before the sip (a stand drained to
-    // nothing still is the species it was).
     let kind = crate::sip_kind(fv, bloom, place);
     SipFound::Found(SipSearch { bloom, stock, place, p, bite, sipped, kind })
 }
