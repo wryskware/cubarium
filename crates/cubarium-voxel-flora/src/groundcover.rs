@@ -76,7 +76,7 @@
 //! slice's columns ([`crate::spread::SliceMap::slice_of`] of each cell's own column), with
 //! the whole clock's `dt`; a write into a cell of another slice (a runner, a seed, a bite)
 //! finds it as its own last step left it and is listed for the showing's next sync. The
-//! cells sit in stable slots found through [`crate::groundcover_index`]; one slice is the
+//! cells sit in stable slots found through `groundcover_index`; one slice is the
 //! whole step, in site order, as before.
 //!
 //! The ledger lines are the stands': `fixed_in`, `light_in`, `respired_out`, `heat_out`,
@@ -198,7 +198,7 @@ impl FieldCell {
 }
 
 /// The field: every cell and every seed entry, each in a **stable slot**, found through
-/// their index ([`crate::groundcover_index`], GC-SLICE). Its root-access weights, its index
+/// their index (`groundcover_index`, GC-SLICE). Its root-access weights, its index
 /// and its showing are derived, not saved.
 ///
 /// **Order.** In memory the records sit in slot order (a removal swaps the last record into
@@ -265,7 +265,7 @@ fn save_seeds<S: Serializer>(seeds: &[SeedDensity], s: S) -> Result<S::Ok, S::Er
     cubarium_voxel::statecodec::compact::serialize(&order, s)
 }
 
-/// The field's index ([`crate::groundcover_index`]): its cells by site and by column, its seed
+/// The field's index (`groundcover_index`): its cells by site and by column, its seed
 /// entries by `(site, species)`, each also filed by the plant clock's slices once a step meets
 /// a map.
 #[derive(Clone, Debug, Default)]
