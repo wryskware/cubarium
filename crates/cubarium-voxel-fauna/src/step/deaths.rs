@@ -339,7 +339,7 @@ pub(super) fn depart(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flor
             crate::colony::bury(fauna, flora, a, *cause);
             continue;
         }
-        bury_corpse(fauna, flora, a, *cause);
+        bury_corpse(fauna, flora, a, *cause, view);
     }
     // A host's riders are freed where it fell, whatever their size (parasite §5).
     for (a, _) in &dead {

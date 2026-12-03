@@ -552,6 +552,9 @@ mod gut_tests;
 #[path = "../fuel_tests.rs"]
 mod fuel_tests;
 #[cfg(test)]
+#[path = "../carcass_spread_tests.rs"]
+mod carcass_spread_tests;
+#[cfg(test)]
 #[path = "../lj_budget_tests.rs"]
 mod lj_budget_tests;
 #[cfg(test)]

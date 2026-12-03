@@ -2200,13 +2200,84 @@ pub(super) fn kill_into(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, j: u
     }
 }
 
-/// The whole animal to carrion on its face, and the death booked. Whether the plant
-/// layer took the corpse.
-pub(super) fn bury_corpse(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, a: &Animal, cause: Departure) -> bool {
-    bury_corpse_into(fauna, flora, a, cause, None).0
+/// The whole animal to carrion over its footprint ([`corpse_faces`]), and the death
+/// booked: an ordinary death (starved, drowned, dried out, aged, fallen), which lays no
+/// carcass record. Whether the plant layer took any of the corpse.
+pub(super) fn bury_corpse(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, a: &Animal, cause: Departure, view: &VoxelView<'_>) -> bool {
+    let faces = corpse_faces(view, &fauna.config, a);
+    bury_corpse_on(fauna, flora, a, cause, None, &faces).0
 }
 
+/// **CARCASS: the faces a body's corpse lands on.** The body's own face first, then the
+/// support face of every other column its footprint disc overlaps (the collision disc,
+/// [`crate::Body::footprint_radius`], at its pose: the overlap test is the sweep's own,
+/// strict), in `x` then `z` order: each column's face nearest the body's layer within
+/// its lineage's step ([`VoxelView::nearest_support`], the step rule's question). A column
+/// with no such face (a ledge's edge, a wall, past a ring's wall) takes nothing; a body
+/// with no geometry, or whose disc reaches no other face, lands on its own face alone, as
+/// before. Each column once, however small the world.
+pub(crate) fn corpse_faces(view: &VoxelView<'_>, config: &crate::FaunaConfig, a: &Animal) -> Vec<Site> {
+    let mut faces = vec![a.site];
+    let Some(f) = a.founder else { return faces };
+    let phys = config.founder(f);
+    let r = phys.body_at(a.body).footprint_radius();
+    let c = view.config;
+    let v = c.voxel_m;
+    let (cx, cz) = (a.pose.x, a.pose.z);
+    if !(r > 0.0) || !(v > 0.0) || !cx.is_finite() || !cz.is_finite() {
+        return faces;
+    }
+    let step = phys.step_limits(v);
+    let wrap = c.wrap();
+    let (x0, x1) = (((cx - r) / v).floor() as i64, ((cx + r) / v).floor() as i64);
+    let (z0, z1) = (((cz - r) / v).floor() as i64, ((cz + r) / v).floor() as i64);
+    for x in x0..=x1 {
+        for z in z0..=z1 {
+            let Some((wx, wz)) = wrap.col(x, z) else { continue };
+            if faces.iter().any(|s| s.x == wx && s.z == wz) {
+                continue;
+            }
+            let qx = cx.clamp(x as f64 * v, (x as f64 + 1.0) * v);
+            let qz = cz.clamp(z as f64 * v, (z as f64 + 1.0) * v);
+            let (dx, dz) = (cx - qx, cz - qz);
+            if dx * dx + dz * dz >= r * r {
+                continue;
+            }
+            if let Some(y) = view.nearest_support(i64::from(wx), wz, a.site.y, step.down, step.up) {
+                faces.push(Site { x: wx, y, z: wz });
+            }
+        }
+    }
+    faces
+}
+
+/// `whole` in `n` even shares, the last being `whole` less the sum of the others as they
+/// add in order. That subtraction is exact (the others hold at least half of `whole`,
+/// Sterbenz), so the shares, added in order, give back `whole` to the bit.
+fn even_shares(whole: Taken, n: usize) -> impl Iterator<Item = Taken> {
+    let n = n.max(1);
+    let k = n as f64;
+    let share = Taken { organic: whole.organic / k, mineral: whole.mineral / k, energy: whole.energy / k };
+    let mut sum = Taken::default();
+    (0..n).map(move |i| {
+        if i + 1 == n {
+            Taken { organic: whole.organic - sum.organic, mineral: whole.mineral - sum.mineral, energy: whole.energy - sum.energy }
+        } else {
+            sum.organic += share.organic;
+            sum.mineral += share.mineral;
+            sum.energy += share.energy;
+            share
+        }
+    })
+}
+
+/// A kill's corpse: the whole of it on the body's own face, where its carcass record is
+/// laid ([`kill_into`]).
 pub(super) fn bury_corpse_into(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, a: &Animal, cause: Departure, eater: Option<u64>) -> (bool, f64) {
+    bury_corpse_on(fauna, flora, a, cause, eater, &[a.site])
+}
+
+fn bury_corpse_on(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, a: &Animal, cause: Departure, eater: Option<u64>, faces: &[Site]) -> (bool, f64) {
     // The whole animal, whatever is left of it: a corpse with no organic matter left is
     // still a corpse with mineral in it, and keeping an inert remainder on a dead animal
     // is how a ledger stops closing.
@@ -2229,12 +2300,10 @@ pub(super) fn bury_corpse_into(fauna: &mut crate::live::Cx<'_>, flora: &mut Flor
             fauna.ledger_mut().eaten_carrion_by_founder[f.index()] += taken.organic;
         }
     }
-    let laid = fauna.ledger_mut().book_deposit(
-        flora,
-        a.site,
-        DepositKind::Carrion,
-        corpse,
-    );
+    let mut laid = false;
+    for (&face, share) in faces.iter().zip(even_shares(corpse, faces.len())) {
+        laid |= fauna.ledger_mut().book_deposit(flora, face, DepositKind::Carrion, share);
+    }
     let l = fauna.ledger_mut();
     l.stomach_out.organic += fed.organic;
     l.stomach_out.mineral += fed.mineral;
