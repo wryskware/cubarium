@@ -81,6 +81,8 @@ def main():
         f"fixture {manifest['save_label']} (tick {rows[0]['start'].get('tick')}, schema 29 save), identical "
         f"bytes for every arm (sha256 checked before and after); warm {p['warm_ticks']} ticks, then "
         f"{p['ticks']} measured ticks in windows of {p['window']}",
+        *([f"tip arms load a second save: {manifest['tip_save_label']} (sha256 checked before and after)"]
+          if manifest.get("tip_save_label") else []),
         "dry = rain held off; steady = a downpour forced on from the first warm tick (a transient: the "
         "water keeps rising through the window)",
         "probe overlaid from the bench (the commit's own probe lacked tick_ms; the sim is the commit's): "
