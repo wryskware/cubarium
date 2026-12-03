@@ -162,14 +162,16 @@ impl CoverLook for Grass {
             if unit(face_hash(f.site, 131)) >= 0.17 + 0.83 * vigour { return; }
             let rgb = match self {
                 Self::Fan if vigour > 0.3 => ink.leaf,
-                Self::Awn if ripe => ink.accent,
                 Self::Awn if length >= 5 => shade(ink.leaf, 86),
                 Self::Runner if length >= 2 => shade(ink.leaf, 76),
                 _ => ink.base,
             };
             p.out.push(Cell { at: [0, 0, 0], rgb });
             if matches!(self, Self::Awn) && length > 8 {
-                p.out.push(Cell { at: [0, 1, 0], rgb: if ripe { ink.accent } else { ink.leaf } });
+                // A grain covers a fraction of the crown in projection. Only an
+                // occasional tall, ripe head carries that glint into a whole cell.
+                let tip = if ripe && (h >> 36) & 7 == 0 { ink.accent } else { ink.leaf };
+                p.out.push(Cell { at: [0, 1, 0], rgb: tip });
             }
             return;
         }
@@ -243,6 +245,23 @@ mod tests {
             assert!(dry.iter().any(|c| c.at[1] > 0 && c.rgb == f.colours.straw));
             assert!(cut.iter().all(|c| c.at[1] == 0 && c.rgb == f.colours.wood));
         }
+    }
+
+    #[test]
+    fn a_ripe_grain_never_turns_the_whole_coarse_stalk_into_a_seed() {
+        let mut face = FaceIn {
+            site: Site { x: 0, y: 1, z: 0 }, species: Species::Springturf,
+            cover: 1.0, fill: 1.0, size: 1.0, cured: false, stripped: false,
+            moisture: 1.0, defence: 0.0, parcel: 1.0,
+            colours: super::super::Colours { wood: 1, crown: 0x4070a0, heart: 0xaaf8ff, straw: 4 },
+        };
+        let mut cells = Vec::new();
+        for x in 0..128 {
+            face.site.x = x;
+            Grass::Awn.cells(&face, &Neighbours::alone(), Level::Mid, &Env::default(), &mut cells);
+        }
+        assert!(cells.iter().any(|c| c.at == [0, 0, 0]));
+        assert!(cells.iter().all(|c| c.rgb != face.colours.heart || c.at == [0, 1, 0]));
     }
 
 }
