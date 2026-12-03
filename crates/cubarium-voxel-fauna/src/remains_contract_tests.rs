@@ -89,8 +89,10 @@ fn books(fauna: &Fauna, flora: &Flora) {
 #[test]
 fn stepped_rot_lands_at_the_inclusive_spent_threshold() {
     // Each dt retains q = 1 - rate * dt of each stock. Here q = 1/2, so the
-    // second step's 1/4 exactly equals the spent fraction. This site is alone.
+    // second step's 1/4 exactly equals the spent fraction. This site is alone:
+    // scale Browser body_max so the dyadic 8.0-unit test carcass fits on CENTRE.
     let (world, mut flora, mut fauna) = plain(0.5, 1.0);
+    std::sync::Arc::make_mut(&mut fauna.config).founders[Founder::Browser.index()].core.body_max = 512.0;
     let id = fauna
         .lay_remains(CENTRE, Founder::Browser, 8.0, 0.25, VOXEL_M)
         .unwrap();

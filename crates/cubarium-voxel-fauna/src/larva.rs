@@ -195,6 +195,20 @@ impl Larva {
     /// today's 0.55/h near 0.56 larvae/m², so larvae settle near 540 and adults near 90 on
     /// the wide world (28/d72 against the band's nominal 90). The 4-h period (his) and the 12-h adult life stay: adults die of
     /// predators and hunger at 4 h median, the lifespan takes 8 % of them.
+    /// Derive the bellwing larval table from `clocks`: 1/8 biological year larval period,
+    /// 1/8 period starvation window, and constant per-period survival/crowding/emergence rates.
+    pub fn bellwing_derived(clocks: cubarium_voxel::weather::EcologyClocks) -> Larva {
+        let period_s = clocks.bio_year_s / 8.0;
+        Larva {
+            period_s,
+            death_per_s: 0.72 / period_s,
+            crowd_death_per_s: 1.6 / period_s,
+            founding_emerge_per_h: 30.0 * (3600.0 / period_s),
+            starve_s: period_s / 8.0,
+            ..Larva::BELLWING
+        }
+    }
+
     pub const BELLWING: Larva = Larva {
         vaulttree_share: 1.0,
         // ECO-C4a (P4, 8-h bio-year, 4-h bellwing adult life): 1-h larval period so adults

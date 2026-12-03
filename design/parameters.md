@@ -801,7 +801,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.landform.planned.stack.soil_level_reach_m` | (absent) | m | (0, inf) |  | - | placeholder | neighbourhood deciding level ground |
 | `world.landform.planned.stack.tidy_passes` | (absent) | sweeps | [0, 32] |  | - | placeholder | bounded final cleanup |
 
-**`flora.*`** (1267 rows)
+**`flora.*`** (1271 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -824,10 +824,10 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.bloomcrown.alpha` | 2.0 | foliage per unit wood | [0, inf) | 0.05–3 log | D | placeholder | foliage cap P_cap = alpha * W |
 | `flora.bloomcrown.wood_max` | 0.0228 | kg dry | (0, inf) | yes | D | placeholder | the most living wood one stand holds (per reference face for ground cover) |
 | `flora.bloomcrown.reserve_cap` | 0.5 | reserve per unit wood | [0, inf) | 0.1–2 log | B | placeholder | Q_max = q_cap * W |
-| `flora.bloomcrown.maintenance` | 0.00031752 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
+| `flora.bloomcrown.maintenance` | 0.00031752257830851516 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
 | `flora.bloomcrown.senescence` | 0.0001993740637612458 | /s of foliage | [0, inf) | yes | B | placeholder | leaf fall m_p, to litter |
-| `flora.bloomcrown.foliage_rate` | 0.012552 | organic/s per unit wood | [0, inf) | yes | D | placeholder | foliage regrowth cap r_p |
-| `flora.bloomcrown.wood_rate` | 0.003138 | /s per unit wood | [0, inf) | yes | C | placeholder | wood growth cap r_w |
+| `flora.bloomcrown.foliage_rate` | 0.012552212521975985 | organic/s per unit wood | [0, inf) | yes | D | placeholder | foliage regrowth cap r_p |
+| `flora.bloomcrown.wood_rate` | 0.0031380531304939963 | /s per unit wood | [0, inf) | yes | C | placeholder | wood growth cap r_w |
 | `flora.bloomcrown.build` | 0.2 | fraction | [0, inf) | 0.1–0.5 log | A | placeholder | construction respiration c_g: a unit built costs 1 + c_g |
 | `flora.bloomcrown.dieback` | 1.0 | wood per unit unpaid upkeep | [0, inf) | 0.3–3 log | C | placeholder | kappa: wood lost per unit maintenance not paid |
 | `flora.bloomcrown.alive_min` | 0.00076 | kg dry | [0, inf) | yes | C | placeholder | W_min: a stand with less wood dies (per reference face for ground cover) |
@@ -844,7 +844,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.bloomcrown.reserve_share` | 0.2 | fraction | [0, inf) | 0–0.6 | C | placeholder | share of a tick's surplus to the reserve first |
 | `flora.bloomcrown.reflush_below` | 0.25 | fraction of P_cap | [0, inf) | 0–1 | C | placeholder | reserve funds foliage only below this |
 | `flora.bloomcrown.seedling_below` | 2.0 | multiple of alive_min | [0, inf) | 1–5 | C | placeholder | a seedling's reflush answers to its seed's leaf, not alpha, below this wood |
-| `flora.bloomcrown.assimilation` | 0.0050208 | organic/s per unit foliage | [0, inf) | yes | B | placeholder | g: gross fixation at full light and moisture |
+| `flora.bloomcrown.assimilation` | 0.005020885008790394 | organic/s per unit foliage | [0, inf) | yes | B | placeholder | g: gross fixation at full light and moisture |
 | `flora.bloomcrown.nutrient_half` | 0.5 | mineral units | [0, inf) | 0.1–2 log | C | placeholder | K_N: mineral half-saturation |
 | `flora.bloomcrown.nutrient_draw_max` | 0.01 | /s per unit site mineral | [0, inf) | 0.003–0.1 log | D | placeholder | f_max: rate cap on income from the site's mineral |
 | `flora.bloomcrown.light_half` | 0.8 | fraction of open sky | [0, inf) | 0.05–1.5 | B | placeholder | light response half-saturation |
@@ -875,11 +875,11 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.bloomcrown.graze_refuge` | 0.15 | fraction of each layer's capacity | [0, 1) | 0–0.6 | B | placeholder | foliage no bite can take |
 | `flora.bloomcrown.defence_per_bite` | 0.003 | fraction toward 1 per bite | [0, 1] | yes | D | measured | induced defence rise |
 | `flora.bloomcrown.defence_half_life_s` | 1200.0 | s (<= 0: no decay) | (-inf, inf) | yes | D | placeholder | induced defence half-life once grazing stops |
-| `flora.bloomcrown.nectar_per_s` | 0.000020988 | org-units/s per stand | [0, inf) |  | N | decision | reserve an adult stand moves into nectar per second, in daylight |
-| `flora.bloomcrown.nectar_cap` | 0.0031481 | org-units per stand | [0, inf) |  | N | decision | the most nectar an adult stand holds |
+| `flora.bloomcrown.nectar_per_s` | 0.00002098729933674385 | org-units/s per stand | [0, inf) |  | N | decision | reserve an adult stand moves into nectar per second, in daylight |
+| `flora.bloomcrown.nectar_cap` | 0.0031480949005115774 | org-units per stand | [0, inf) |  | N | decision | the most nectar an adult stand holds |
 | `flora.bloomcrown.nectar_mineral_fraction` | 0.015 | fraction of organic | [0, 1] |  | N | decision | mineral a unit of nectar carries (pollen lumped in) |
-| `flora.bloomcrown.fruit_per_s` | 0.000022386 | org-units/s per stand | [0, inf) |  | N | decision | reserve an adult stand moves into hanging fruit per second, in daylight |
-| `flora.bloomcrown.fruit_cap` | 0.2025 | org-units per stand | [0, inf) |  | N | decision | the most fruit an adult stand holds |
+| `flora.bloomcrown.fruit_per_s` | 0.000022386452625860104 | org-units/s per stand | [0, inf) |  | N | decision | reserve an adult stand moves into hanging fruit per second, in daylight |
+| `flora.bloomcrown.fruit_cap` | 0.20248546400090464 | org-units per stand | [0, inf) |  | N | decision | the most fruit an adult stand holds |
 | `flora.bloomcrown.fruit_drop_s` | 27000.0 | s | [0, inf) |  | N | decision | ripe fruit left uneaten this long falls to the litter at the stand's site |
 | `flora.bloomcrown.fruit_rest_s` | 7200.0 | s | [0, inf) | 0–14400 | - | placeholder | mean rest (exponential, per stand) after a crop falls uneaten or is eaten out before the stand flowers again; 0 none |
 | `flora.bloomcrown.flower_s` | 5400.0 | s | [0, inf) | 0–7200 | - | decision | FLOWER-FRUIT: a crop's flowers stand open this long (nectar, near-IR, visits counted) before the fruit sets; 0 no flowering stage, every crop sets in full |
@@ -953,10 +953,10 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.umbrellafrond.alpha` | 2.0 | foliage per unit wood | [0, inf) | 0.05–3 log | D | placeholder | foliage cap P_cap = alpha * W |
 | `flora.umbrellafrond.wood_max` | 0.132 | kg dry | (0, inf) | yes | D | placeholder | the most living wood one stand holds (per reference face for ground cover) |
 | `flora.umbrellafrond.reserve_cap` | 0.5 | reserve per unit wood | [0, inf) | 0.1–2 log | B | placeholder | Q_max = q_cap * W |
-| `flora.umbrellafrond.maintenance` | 0.00026326 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
+| `flora.umbrellafrond.maintenance` | 0.00026325508310669617 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
 | `flora.umbrellafrond.senescence` | 0.0001993740637612458 | /s of foliage | [0, inf) | yes | B | placeholder | leaf fall m_p, to litter |
-| `flora.umbrellafrond.foliage_rate` | 0.010407 | organic/s per unit wood | [0, inf) | yes | D | placeholder | foliage regrowth cap r_p |
-| `flora.umbrellafrond.wood_rate` | 0.0026018 | /s per unit wood | [0, inf) | yes | C | placeholder | wood growth cap r_w |
+| `flora.umbrellafrond.foliage_rate` | 0.01040692529094736 | organic/s per unit wood | [0, inf) | yes | D | placeholder | foliage regrowth cap r_p |
+| `flora.umbrellafrond.wood_rate` | 0.00260173132273684 | /s per unit wood | [0, inf) | yes | C | placeholder | wood growth cap r_w |
 | `flora.umbrellafrond.build` | 0.2 | fraction | [0, inf) | 0.1–0.5 log | A | placeholder | construction respiration c_g: a unit built costs 1 + c_g |
 | `flora.umbrellafrond.dieback` | 1.0 | wood per unit unpaid upkeep | [0, inf) | 0.3–3 log | C | placeholder | kappa: wood lost per unit maintenance not paid |
 | `flora.umbrellafrond.alive_min` | 0.0044 | kg dry | [0, inf) | yes | C | placeholder | W_min: a stand with less wood dies (per reference face for ground cover) |
@@ -973,7 +973,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.umbrellafrond.reserve_share` | 0.2 | fraction | [0, inf) | 0–0.6 | C | placeholder | share of a tick's surplus to the reserve first |
 | `flora.umbrellafrond.reflush_below` | 0.25 | fraction of P_cap | [0, inf) | 0–1 | C | placeholder | reserve funds foliage only below this |
 | `flora.umbrellafrond.seedling_below` | 2.0 | multiple of alive_min | [0, inf) | 1–5 | C | placeholder | a seedling's reflush answers to its seed's leaf, not alpha, below this wood |
-| `flora.umbrellafrond.assimilation` | 0.0041628 | organic/s per unit foliage | [0, inf) | yes | B | placeholder | g: gross fixation at full light and moisture |
+| `flora.umbrellafrond.assimilation` | 0.004162770116378944 | organic/s per unit foliage | [0, inf) | yes | B | placeholder | g: gross fixation at full light and moisture |
 | `flora.umbrellafrond.nutrient_half` | 0.5 | mineral units | [0, inf) | 0.1–2 log | C | placeholder | K_N: mineral half-saturation |
 | `flora.umbrellafrond.nutrient_draw_max` | 0.01 | /s per unit site mineral | [0, inf) | 0.003–0.1 log | D | placeholder | f_max: rate cap on income from the site's mineral |
 | `flora.umbrellafrond.light_half` | 0.15 | fraction of open sky | [0, inf) | 0.05–1.5 | B | placeholder | light response half-saturation |
@@ -1082,10 +1082,10 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.springturf.alpha` | 3.15 | foliage per unit wood | [0, inf) | 0.05–3 log | D | placeholder | foliage cap P_cap = alpha * W |
 | `flora.springturf.wood_max` | 0.00252 | kg dry | (0, inf) | yes | D | placeholder | the most living wood one stand holds (per reference face for ground cover) |
 | `flora.springturf.reserve_cap` | 0.5 | reserve per unit wood | [0, inf) | 0.1–2 log | B | placeholder | Q_max = q_cap * W |
-| `flora.springturf.maintenance` | 0.00073156 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
+| `flora.springturf.maintenance` | 0.0007315584531356865 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
 | `flora.springturf.senescence` | 0.0005981221912837373 | /s of foliage | [0, inf) | yes | B | placeholder | leaf fall m_p, to litter |
-| `flora.springturf.foliage_rate` | 0.02892 | organic/s per unit wood | [0, inf) | yes | D | placeholder | foliage regrowth cap r_p |
-| `flora.springturf.wood_rate` | 0.00723 | /s per unit wood | [0, inf) | yes | C | placeholder | wood growth cap r_w |
+| `flora.springturf.foliage_rate` | 0.028919761312485193 | organic/s per unit wood | [0, inf) | yes | D | placeholder | foliage regrowth cap r_p |
+| `flora.springturf.wood_rate` | 0.007229940328121298 | /s per unit wood | [0, inf) | yes | C | placeholder | wood growth cap r_w |
 | `flora.springturf.build` | 0.2 | fraction | [0, inf) | 0.1–0.5 log | A | placeholder | construction respiration c_g: a unit built costs 1 + c_g |
 | `flora.springturf.dieback` | 1.0 | wood per unit unpaid upkeep | [0, inf) | 0.3–3 log | C | placeholder | kappa: wood lost per unit maintenance not paid |
 | `flora.springturf.alive_min` | 0.0000504 | kg dry | [0, inf) | yes | C | placeholder | W_min: a stand with less wood dies (per reference face for ground cover) |
@@ -1102,7 +1102,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.springturf.reserve_share` | 0.2 | fraction | [0, inf) | 0–0.6 | C | placeholder | share of a tick's surplus to the reserve first |
 | `flora.springturf.reflush_below` | 0.25 | fraction of P_cap | [0, inf) | 0–1 | C | placeholder | reserve funds foliage only below this |
 | `flora.springturf.seedling_below` | 2.0 | multiple of alive_min | [0, inf) | 1–5 | C | placeholder | a seedling's reflush answers to its seed's leaf, not alpha, below this wood |
-| `flora.springturf.assimilation` | 0.0073448 | organic/s per unit foliage | [0, inf) | yes | B | placeholder | g: gross fixation at full light and moisture |
+| `flora.springturf.assimilation` | 0.007344701285710523 | organic/s per unit foliage | [0, inf) | yes | B | placeholder | g: gross fixation at full light and moisture |
 | `flora.springturf.nutrient_half` | 0.5 | mineral units | [0, inf) | 0.1–2 log | C | placeholder | K_N: mineral half-saturation |
 | `flora.springturf.nutrient_draw_max` | 0.01 | /s per unit site mineral | [0, inf) | 0.003–0.1 log | D | placeholder | f_max: rate cap on income from the site's mineral |
 | `flora.springturf.light_half` | 1.0 | fraction of open sky | [0, inf) | 0.05–1.5 | B | placeholder | light response half-saturation |
@@ -1211,10 +1211,10 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.stonecushion.alpha` | 2.0 | foliage per unit wood | [0, inf) | 0.05–3 log | D | placeholder | foliage cap P_cap = alpha * W |
 | `flora.stonecushion.wood_max` | 0.0104 | kg dry | (0, inf) | yes | D | placeholder | the most living wood one stand holds (per reference face for ground cover) |
 | `flora.stonecushion.reserve_cap` | 0.5 | reserve per unit wood | [0, inf) | 0.1–2 log | B | placeholder | Q_max = q_cap * W |
-| `flora.stonecushion.maintenance` | 0.00003237 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
-| `flora.stonecushion.senescence` | 0.00004916072805071813 | /s of foliage | [0, inf) | yes | B | placeholder | leaf fall m_p, to litter |
-| `flora.stonecushion.foliage_rate` | 0.0016351 | organic/s per unit wood | [0, inf) | yes | D | placeholder | foliage regrowth cap r_p |
-| `flora.stonecushion.wood_rate` | 0.00040876 | /s per unit wood | [0, inf) | yes | C | placeholder | wood growth cap r_w |
+| `flora.stonecushion.maintenance` | 0.000032369626538411804 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
+| `flora.stonecushion.senescence` | 0.00004916072805071814 | /s of foliage | [0, inf) | yes | B | placeholder | leaf fall m_p, to litter |
+| `flora.stonecushion.foliage_rate` | 0.001635078812667432 | organic/s per unit wood | [0, inf) | yes | D | placeholder | foliage regrowth cap r_p |
+| `flora.stonecushion.wood_rate` | 0.000408769703166858 | /s per unit wood | [0, inf) | yes | C | placeholder | wood growth cap r_w |
 | `flora.stonecushion.build` | 0.2 | fraction | [0, inf) | 0.1–0.5 log | A | placeholder | construction respiration c_g: a unit built costs 1 + c_g |
 | `flora.stonecushion.dieback` | 1.0 | wood per unit unpaid upkeep | [0, inf) | 0.3–3 log | C | placeholder | kappa: wood lost per unit maintenance not paid |
 | `flora.stonecushion.alive_min` | 0.00104 | kg dry | [0, inf) | yes | C | placeholder | W_min: a stand with less wood dies (per reference face for ground cover) |
@@ -1231,7 +1231,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.stonecushion.reserve_share` | 0.2 | fraction | [0, inf) | 0–0.6 | C | placeholder | share of a tick's surplus to the reserve first |
 | `flora.stonecushion.reflush_below` | 0.25 | fraction of P_cap | [0, inf) | 0–1 | C | placeholder | reserve funds foliage only below this |
 | `flora.stonecushion.seedling_below` | 2.0 | multiple of alive_min | [0, inf) | 1–5 | C | placeholder | a seedling's reflush answers to its seed's leaf, not alpha, below this wood |
-| `flora.stonecushion.assimilation` | 0.00063982 | organic/s per unit foliage | [0, inf) | yes | B | placeholder | g: gross fixation at full light and moisture |
+| `flora.stonecushion.assimilation` | 0.000639813448435082 | organic/s per unit foliage | [0, inf) | yes | B | placeholder | g: gross fixation at full light and moisture |
 | `flora.stonecushion.nutrient_half` | 0.5 | mineral units | [0, inf) | 0.1–2 log | C | placeholder | K_N: mineral half-saturation |
 | `flora.stonecushion.nutrient_draw_max` | 0.01 | /s per unit site mineral | [0, inf) | 0.003–0.1 log | D | placeholder | f_max: rate cap on income from the site's mineral |
 | `flora.stonecushion.light_half` | 0.3 | fraction of open sky | [0, inf) | 0.05–1.5 | B | placeholder | light response half-saturation |
@@ -1340,10 +1340,10 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.velvetpad.alpha` | 1.0 | foliage per unit wood | [0, inf) | 0.05–3 log | D | placeholder | foliage cap P_cap = alpha * W |
 | `flora.velvetpad.wood_max` | 0.0084 | kg dry | (0, inf) | yes | D | placeholder | the most living wood one stand holds (per reference face for ground cover) |
 | `flora.velvetpad.reserve_cap` | 0.5 | reserve per unit wood | [0, inf) | 0.1–2 log | B | placeholder | Q_max = q_cap * W |
-| `flora.velvetpad.maintenance` | 0.000057252 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
-| `flora.velvetpad.senescence` | 0.00004916072805071813 | /s of foliage | [0, inf) | yes | B | placeholder | leaf fall m_p, to litter |
-| `flora.velvetpad.foliage_rate` | 0.002892 | organic/s per unit wood | [0, inf) | yes | D | placeholder | foliage regrowth cap r_p |
-| `flora.velvetpad.wood_rate` | 0.000723 | /s per unit wood | [0, inf) | yes | C | placeholder | wood growth cap r_w |
+| `flora.velvetpad.maintenance` | 0.00005725240068018416 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
+| `flora.velvetpad.senescence` | 0.00004916072805071814 | /s of foliage | [0, inf) | yes | B | placeholder | leaf fall m_p, to litter |
+| `flora.velvetpad.foliage_rate` | 0.0028919761312485195 | organic/s per unit wood | [0, inf) | yes | D | placeholder | foliage regrowth cap r_p |
+| `flora.velvetpad.wood_rate` | 0.0007229940328121299 | /s per unit wood | [0, inf) | yes | C | placeholder | wood growth cap r_w |
 | `flora.velvetpad.build` | 0.2 | fraction | [0, inf) | 0.1–0.5 log | A | placeholder | construction respiration c_g: a unit built costs 1 + c_g |
 | `flora.velvetpad.dieback` | 1.0 | wood per unit unpaid upkeep | [0, inf) | 0.3–3 log | C | placeholder | kappa: wood lost per unit maintenance not paid |
 | `flora.velvetpad.alive_min` | 0.00063 | kg dry | [0, inf) | yes | C | placeholder | W_min: a stand with less wood dies (per reference face for ground cover) |
@@ -1360,7 +1360,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.velvetpad.reserve_share` | 0.2 | fraction | [0, inf) | 0–0.6 | C | placeholder | share of a tick's surplus to the reserve first |
 | `flora.velvetpad.reflush_below` | 0.25 | fraction of P_cap | [0, inf) | 0–1 | C | placeholder | reserve funds foliage only below this |
 | `flora.velvetpad.seedling_below` | 2.0 | multiple of alive_min | [0, inf) | 1–5 | C | placeholder | a seedling's reflush answers to its seed's leaf, not alpha, below this wood |
-| `flora.velvetpad.assimilation` | 0.0022632 | organic/s per unit foliage | [0, inf) | yes | B | placeholder | g: gross fixation at full light and moisture |
+| `flora.velvetpad.assimilation` | 0.0022632856679336236 | organic/s per unit foliage | [0, inf) | yes | B | placeholder | g: gross fixation at full light and moisture |
 | `flora.velvetpad.nutrient_half` | 0.5 | mineral units | [0, inf) | 0.1–2 log | C | placeholder | K_N: mineral half-saturation |
 | `flora.velvetpad.nutrient_draw_max` | 0.01 | /s per unit site mineral | [0, inf) | 0.003–0.1 log | D | placeholder | f_max: rate cap on income from the site's mineral |
 | `flora.velvetpad.light_half` | 0.1 | fraction of open sky | [0, inf) | 0.05–1.5 | B | placeholder | light response half-saturation |
@@ -1469,9 +1469,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.glowcap.alpha` | 0.6 | foliage per unit wood | [0, inf) | 0.05–3 log | D | placeholder | foliage cap P_cap = alpha * W |
 | `flora.glowcap.wood_max` | 0.00156 | kg dry | (0, inf) | yes | D | placeholder | the most living wood one stand holds (per reference face for ground cover) |
 | `flora.glowcap.reserve_cap` | 0.5 | reserve per unit wood | [0, inf) | 0.1–2 log | B | placeholder | Q_max = q_cap * W |
-| `flora.glowcap.maintenance` | 0.000066774 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
+| `flora.glowcap.maintenance` | 0.0000667735042735043 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
 | `flora.glowcap.senescence` | 0.0005981221912837373 | /s of foliage | [0, inf) | yes | B | placeholder | leaf fall m_p, to litter |
-| `flora.glowcap.foliage_rate` | 0.0016693 | organic/s per unit wood | [0, inf) | yes | D | placeholder | foliage regrowth cap r_p |
+| `flora.glowcap.foliage_rate` | 0.0016693376068376072 | organic/s per unit wood | [0, inf) | yes | D | placeholder | foliage regrowth cap r_p |
 | `flora.glowcap.wood_rate` | 0.004 | /s per unit wood | [0, inf) | yes | C | placeholder | wood growth cap r_w |
 | `flora.glowcap.build` | 0.2 | fraction | [0, inf) | 0.1–0.5 log | A | placeholder | construction respiration c_g: a unit built costs 1 + c_g |
 | `flora.glowcap.dieback` | 1.0 | wood per unit unpaid upkeep | [0, inf) | 0.3–3 log | C | placeholder | kappa: wood lost per unit maintenance not paid |
@@ -1598,10 +1598,10 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.vaulttree.alpha` | 2.0 | foliage per unit wood | [0, inf) | 0.05–3 log | D | placeholder | foliage cap P_cap = alpha * W |
 | `flora.vaulttree.wood_max` | 2.1 | kg dry | (0, inf) | yes | D | placeholder | the most living wood one stand holds (per reference face for ground cover) |
 | `flora.vaulttree.reserve_cap` | 1.5 | reserve per unit wood | [0, inf) | 0.1–2 log | B | placeholder | Q_max = q_cap * W |
-| `flora.vaulttree.maintenance` | 0.00012607 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
+| `flora.vaulttree.maintenance` | 0.00012607151849751018 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
 | `flora.vaulttree.senescence` | 0.0001993740637612458 | /s of foliage | [0, inf) | yes | B | placeholder | leaf fall m_p, to litter |
-| `flora.vaulttree.foliage_rate` | 0.0063682 | organic/s per unit wood | [0, inf) | yes | D | placeholder | foliage regrowth cap r_p |
-| `flora.vaulttree.wood_rate` | 0.0015921 | /s per unit wood | [0, inf) | yes | C | placeholder | wood growth cap r_w |
+| `flora.vaulttree.foliage_rate` | 0.006368218939179738 | organic/s per unit wood | [0, inf) | yes | D | placeholder | foliage regrowth cap r_p |
+| `flora.vaulttree.wood_rate` | 0.0015920547347949344 | /s per unit wood | [0, inf) | yes | C | placeholder | wood growth cap r_w |
 | `flora.vaulttree.build` | 0.2 | fraction | [0, inf) | 0.1–0.5 log | A | placeholder | construction respiration c_g: a unit built costs 1 + c_g |
 | `flora.vaulttree.dieback` | 1.0 | wood per unit unpaid upkeep | [0, inf) | 0.3–3 log | C | placeholder | kappa: wood lost per unit maintenance not paid |
 | `flora.vaulttree.alive_min` | 0.0084 | kg dry | [0, inf) | yes | C | placeholder | W_min: a stand with less wood dies (per reference face for ground cover) |
@@ -1618,7 +1618,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.vaulttree.reserve_share` | 0.2 | fraction | [0, inf) | 0–0.6 | C | placeholder | share of a tick's surplus to the reserve first |
 | `flora.vaulttree.reflush_below` | 0.25 | fraction of P_cap | [0, inf) | 0–1 | C | placeholder | reserve funds foliage only below this |
 | `flora.vaulttree.seedling_below` | 2.0 | multiple of alive_min | [0, inf) | 1–5 | C | placeholder | a seedling's reflush answers to its seed's leaf, not alpha, below this wood |
-| `flora.vaulttree.assimilation` | 0.002492 | organic/s per unit foliage | [0, inf) | yes | B | placeholder | g: gross fixation at full light and moisture |
+| `flora.vaulttree.assimilation` | 0.002491911758809462 | organic/s per unit foliage | [0, inf) | yes | B | placeholder | g: gross fixation at full light and moisture |
 | `flora.vaulttree.nutrient_half` | 0.5 | mineral units | [0, inf) | 0.1–2 log | C | placeholder | K_N: mineral half-saturation |
 | `flora.vaulttree.nutrient_draw_max` | 0.01 | /s per unit site mineral | [0, inf) | 0.003–0.1 log | D | placeholder | f_max: rate cap on income from the site's mineral |
 | `flora.vaulttree.light_half` | 0.6 | fraction of open sky | [0, inf) | 0.05–1.5 | B | placeholder | light response half-saturation |
@@ -1652,8 +1652,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.vaulttree.nectar_per_s` | 0.0 | org-units/s per stand | [0, inf) |  | N | decision | reserve an adult stand moves into nectar per second, in daylight |
 | `flora.vaulttree.nectar_cap` | 0.0 | org-units per stand | [0, inf) |  | N | decision | the most nectar an adult stand holds |
 | `flora.vaulttree.nectar_mineral_fraction` | 0.0 | fraction of organic | [0, 1] |  | N | decision | mineral a unit of nectar carries (pollen lumped in) |
-| `flora.vaulttree.fruit_per_s` | 0.0002006 | org-units/s per stand | [0, inf) |  | N | decision | reserve an adult stand moves into hanging fruit per second, in daylight |
-| `flora.vaulttree.fruit_cap` | 0.9677 | org-units per stand | [0, inf) |  | N | decision | the most fruit an adult stand holds |
+| `flora.vaulttree.fruit_per_s` | 0.00020059889658416167 | org-units/s per stand | [0, inf) |  | N | decision | reserve an adult stand moves into hanging fruit per second, in daylight |
+| `flora.vaulttree.fruit_cap` | 0.9676890771219959 | org-units per stand | [0, inf) |  | N | decision | the most fruit an adult stand holds |
 | `flora.vaulttree.fruit_drop_s` | 14400.0 | s | [0, inf) |  | N | decision | ripe fruit left uneaten this long falls to the litter at the stand's site |
 | `flora.vaulttree.fruit_rest_s` | 7200.0 | s | [0, inf) | 0–14400 | - | placeholder | mean rest (exponential, per stand) after a crop falls uneaten or is eaten out before the stand flowers again; 0 none |
 | `flora.vaulttree.flower_s` | 0.0 | s | [0, inf) | 0–7200 | - | decision | FLOWER-FRUIT: a crop's flowers stand open this long (nectar, near-IR, visits counted) before the fruit sets; 0 no flowering stage, every crop sets in full |
@@ -1727,10 +1727,10 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.lanternberry.alpha` | 2.0 | foliage per unit wood | [0, inf) | 0.05–3 log | D | placeholder | foliage cap P_cap = alpha * W |
 | `flora.lanternberry.wood_max` | 0.069 | kg dry | (0, inf) | yes | D | placeholder | the most living wood one stand holds (per reference face for ground cover) |
 | `flora.lanternberry.reserve_cap` | 0.5 | reserve per unit wood | [0, inf) | 0.1–2 log | B | placeholder | Q_max = q_cap * W |
-| `flora.lanternberry.maintenance` | 0.00020564 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
+| `flora.lanternberry.maintenance` | 0.0002056441881079844 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
 | `flora.lanternberry.senescence` | 0.0001993740637612458 | /s of foliage | [0, inf) | yes | B | placeholder | leaf fall m_p, to litter |
-| `flora.lanternberry.foliage_rate` | 0.0081294 | organic/s per unit wood | [0, inf) | yes | D | placeholder | foliage regrowth cap r_p |
-| `flora.lanternberry.wood_rate` | 0.0020324 | /s per unit wood | [0, inf) | yes | C | placeholder | wood growth cap r_w |
+| `flora.lanternberry.foliage_rate` | 0.00812946772727627 | organic/s per unit wood | [0, inf) | yes | D | placeholder | foliage regrowth cap r_p |
+| `flora.lanternberry.wood_rate` | 0.0020323669318190675 | /s per unit wood | [0, inf) | yes | C | placeholder | wood growth cap r_w |
 | `flora.lanternberry.build` | 0.2 | fraction | [0, inf) | 0.1–0.5 log | A | placeholder | construction respiration c_g: a unit built costs 1 + c_g |
 | `flora.lanternberry.dieback` | 1.0 | wood per unit unpaid upkeep | [0, inf) | 0.3–3 log | C | placeholder | kappa: wood lost per unit maintenance not paid |
 | `flora.lanternberry.alive_min` | 0.00138 | kg dry | [0, inf) | yes | C | placeholder | W_min: a stand with less wood dies (per reference face for ground cover) |
@@ -1747,7 +1747,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.lanternberry.reserve_share` | 0.2 | fraction | [0, inf) | 0–0.6 | C | placeholder | share of a tick's surplus to the reserve first |
 | `flora.lanternberry.reflush_below` | 0.25 | fraction of P_cap | [0, inf) | 0–1 | C | placeholder | reserve funds foliage only below this |
 | `flora.lanternberry.seedling_below` | 2.0 | multiple of alive_min | [0, inf) | 1–5 | C | placeholder | a seedling's reflush answers to its seed's leaf, not alpha, below this wood |
-| `flora.lanternberry.assimilation` | 0.0032518 | organic/s per unit foliage | [0, inf) | yes | B | placeholder | g: gross fixation at full light and moisture |
+| `flora.lanternberry.assimilation` | 0.003251787090910508 | organic/s per unit foliage | [0, inf) | yes | B | placeholder | g: gross fixation at full light and moisture |
 | `flora.lanternberry.nutrient_half` | 0.5 | mineral units | [0, inf) | 0.1–2 log | C | placeholder | K_N: mineral half-saturation |
 | `flora.lanternberry.nutrient_draw_max` | 0.01 | /s per unit site mineral | [0, inf) | 0.003–0.1 log | D | placeholder | f_max: rate cap on income from the site's mineral |
 | `flora.lanternberry.light_half` | 0.4 | fraction of open sky | [0, inf) | 0.05–1.5 | B | placeholder | light response half-saturation |
@@ -1778,11 +1778,11 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.lanternberry.graze_refuge` | 0.15 | fraction of each layer's capacity | [0, 1) | 0–0.6 | B | placeholder | foliage no bite can take |
 | `flora.lanternberry.defence_per_bite` | 0.003 | fraction toward 1 per bite | [0, 1] | yes | D | measured | induced defence rise |
 | `flora.lanternberry.defence_half_life_s` | 1200.0 | s (<= 0: no decay) | (-inf, inf) | yes | D | placeholder | induced defence half-life once grazing stops |
-| `flora.lanternberry.nectar_per_s` | 0.000011219 | org-units/s per stand | [0, inf) |  | N | decision | reserve an adult stand moves into nectar per second, in daylight |
-| `flora.lanternberry.nectar_cap` | 0.0016828 | org-units per stand | [0, inf) |  | N | decision | the most nectar an adult stand holds |
+| `flora.lanternberry.nectar_per_s` | 0.000011218665463641255 | org-units/s per stand | [0, inf) |  | N | decision | reserve an adult stand moves into nectar per second, in daylight |
+| `flora.lanternberry.nectar_cap` | 0.0016827998195461883 | org-units per stand | [0, inf) |  | N | decision | the most nectar an adult stand holds |
 | `flora.lanternberry.nectar_mineral_fraction` | 0.015 | fraction of organic | [0, 1] |  | N | decision | mineral a unit of nectar carries (pollen lumped in) |
-| `flora.lanternberry.fruit_per_s` | 0.00008227 | org-units/s per stand | [0, inf) |  | N | decision | reserve an adult stand moves into hanging fruit per second, in daylight |
-| `flora.lanternberry.fruit_cap` | 0.04961 | org-units per stand | [0, inf) |  | N | decision | the most fruit an adult stand holds |
+| `flora.lanternberry.fruit_per_s` | 0.00008227021340003588 | org-units/s per stand | [0, inf) |  | N | decision | reserve an adult stand moves into hanging fruit per second, in daylight |
+| `flora.lanternberry.fruit_cap` | 0.049608938680221634 | org-units per stand | [0, inf) |  | N | decision | the most fruit an adult stand holds |
 | `flora.lanternberry.fruit_drop_s` | 1800.0 | s | [0, inf) |  | N | decision | ripe fruit left uneaten this long falls to the litter at the stand's site |
 | `flora.lanternberry.fruit_rest_s` | 900.0 | s | [0, inf) | 0–14400 | - | placeholder | mean rest (exponential, per stand) after a crop falls uneaten or is eaten out before the stand flowers again; 0 none |
 | `flora.lanternberry.flower_s` | 900.0 | s | [0, inf) | 0–7200 | - | decision | FLOWER-FRUIT: a crop's flowers stand open this long (nectar, near-IR, visits counted) before the fruit sets; 0 no flowering stage, every crop sets in full |
@@ -1856,10 +1856,10 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.siphonreed.alpha` | 2.0 | foliage per unit wood | [0, inf) | 0.05–3 log | D | placeholder | foliage cap P_cap = alpha * W |
 | `flora.siphonreed.wood_max` | 0.0132 | kg dry | (0, inf) | yes | D | placeholder | the most living wood one stand holds (per reference face for ground cover) |
 | `flora.siphonreed.reserve_cap` | 0.5 | reserve per unit wood | [0, inf) | 0.1–2 log | B | placeholder | Q_max = q_cap * W |
-| `flora.siphonreed.maintenance` | 0.00029575 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
+| `flora.siphonreed.maintenance` | 0.0002957530430858711 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
 | `flora.siphonreed.senescence` | 0.0001993740637612458 | /s of foliage | [0, inf) | yes | B | placeholder | leaf fall m_p, to litter |
-| `flora.siphonreed.foliage_rate` | 0.0073614 | organic/s per unit wood | [0, inf) | yes | D | placeholder | foliage regrowth cap r_p |
-| `flora.siphonreed.wood_rate` | 0.0018403 | /s per unit wood | [0, inf) | yes | C | placeholder | wood growth cap r_w |
+| `flora.siphonreed.foliage_rate` | 0.007361393788632595 | organic/s per unit wood | [0, inf) | yes | D | placeholder | foliage regrowth cap r_p |
+| `flora.siphonreed.wood_rate` | 0.0018403484471581487 | /s per unit wood | [0, inf) | yes | C | placeholder | wood growth cap r_w |
 | `flora.siphonreed.build` | 0.2 | fraction | [0, inf) | 0.1–0.5 log | A | placeholder | construction respiration c_g: a unit built costs 1 + c_g |
 | `flora.siphonreed.dieback` | 1.0 | wood per unit unpaid upkeep | [0, inf) | 0.3–3 log | C | placeholder | kappa: wood lost per unit maintenance not paid |
 | `flora.siphonreed.alive_min` | 0.00088 | kg dry | [0, inf) | yes | C | placeholder | W_min: a stand with less wood dies (per reference face for ground cover) |
@@ -1876,7 +1876,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.siphonreed.reserve_share` | 0.2 | fraction | [0, inf) | 0–0.6 | C | placeholder | share of a tick's surplus to the reserve first |
 | `flora.siphonreed.reflush_below` | 0.25 | fraction of P_cap | [0, inf) | 0–1 | C | placeholder | reserve funds foliage only below this |
 | `flora.siphonreed.seedling_below` | 2.0 | multiple of alive_min | [0, inf) | 1–5 | C | placeholder | a seedling's reflush answers to its seed's leaf, not alpha, below this wood |
-| `flora.siphonreed.assimilation` | 0.0031178 | organic/s per unit foliage | [0, inf) | yes | B | placeholder | g: gross fixation at full light and moisture |
+| `flora.siphonreed.assimilation` | 0.0031177667810679223 | organic/s per unit foliage | [0, inf) | yes | B | placeholder | g: gross fixation at full light and moisture |
 | `flora.siphonreed.nutrient_half` | 0.5 | mineral units | [0, inf) | 0.1–2 log | C | placeholder | K_N: mineral half-saturation |
 | `flora.siphonreed.nutrient_draw_max` | 0.01 | /s per unit site mineral | [0, inf) | 0.003–0.1 log | D | placeholder | f_max: rate cap on income from the site's mineral |
 | `flora.siphonreed.light_half` | 0.8 | fraction of open sky | [0, inf) | 0.05–1.5 | B | placeholder | light response half-saturation |
@@ -1976,13 +1976,13 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.latticevine.dry_spell_s` | 600.0 | s | [0, inf) | yes | C | placeholder | dry this long: dormant |
 | `flora.latticevine.wet_spell_s` | 300.0 | s | [0, inf) | yes | C | placeholder | wet this long: regreens |
 | `flora.latticevine.leaf_fall_s` | 60.0 | s | (0, inf) |  | C | placeholder | a dormant face drops its leaf over this |
-| `flora.latticevine.assimilation` | 0.000024292 | organic/s per reference face | [0, inf) | yes | C | placeholder | income per full face in full light |
+| `flora.latticevine.assimilation` | 0.000024292599502487563 | organic/s per reference face | [0, inf) | yes | C | placeholder | income per full face in full light |
 | `flora.latticevine.underside_light` | 0.15 | fraction | [0, inf) | yes | B | placeholder | light factor on a downward face |
 | `flora.latticevine.leaf_mass` | 0.00625 | org-units per reference face | (0, inf) | yes | C | placeholder | leaf tissue per full face |
 | `flora.latticevine.runner_mass` | 0.0025 | org-units per reference face | [0, inf) | yes | C | placeholder | runner tissue per face |
-| `flora.latticevine.leaf_upkeep` | 0.0000023044 | organic/s per reference face | [0, inf) | yes | B | placeholder | leaf maintenance |
+| `flora.latticevine.leaf_upkeep` | 0.0000023044091273774126 | organic/s per reference face | [0, inf) | yes | B | placeholder | leaf maintenance |
 | `flora.latticevine.wood_upkeep` | 0.00000025 | organic/s per reference face | [0, inf) | yes | B | placeholder | runner maintenance |
-| `flora.latticevine.regrow_rate` | 0.0046642 | leafiness/s | [0, inf) | yes | B | placeholder | a face's releafing rate |
+| `flora.latticevine.regrow_rate` | 0.0046641791044776115 | leafiness/s | [0, inf) | yes | B | placeholder | a face's releafing rate |
 | `flora.latticevine.spread_cost` | 0.00625 | org-units per reference face | [0, inf) | yes | C | placeholder | a new face's cost (at least its runner) |
 | `flora.latticevine.spread_check_s` | 5.0 | s | (0, inf) |  | C | placeholder | how often a vine tries to spread |
 | `flora.latticevine.sister_cost` | 0.0125 | org-units per reference face | [0, inf) | yes | C | placeholder | a sister vine's cost |
@@ -1996,10 +1996,10 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.latticevine.flower_s` | 120.0 | s | [0, inf) | yes | C | placeholder | flower phase |
 | `flora.latticevine.fruit_s` | 240.0 | s | [0, inf) | yes | C | placeholder | fruit phase |
 | `flora.latticevine.spent_s` | 60.0 | s | [0, inf) | yes | C | placeholder | spent phase |
-| `flora.latticevine.nectar_per_face_s` | 0.00000032552 | org-units/s per reference face | [0, inf) | yes | C | placeholder | long-run nectar a covered face offers: production per unit of vine area (a flower holds this times the mean cycle) |
+| `flora.latticevine.nectar_per_face_s` | 0.0000003255208333333334 | org-units/s per reference face | [0, inf) | yes | C | placeholder | long-run nectar a covered face offers: production per unit of vine area (a flower holds this times the mean cycle) |
 | `flora.latticevine.faces_per_bloom` | 30.0 | covered faces | [0, inf) |  | - | decision | POLLINATION (Wrysk: 'one bloom spans about 30 faces'): the covered faces of one direction are cut into blooms of about this many, whatever the coverage (POLLINATION-3: a touching patch under twice this is one bloom, a bigger one is cut into pieces of about this many): they start together, pool their nectar, read as one flower and one visit pollinates them all; 0: every face flowers alone |
 | `flora.latticevine.bloom_span_m` | 2.0 | m (a bloom's widest side) | [0, inf) | 1–4 | - | placeholder | POLLINATION-2: blooms are cut from cubes this wide (the largest power of two voxels within it), so thin cover makes smaller blooms, never wider ones; at or below one voxel every face flowers alone |
-| `flora.latticevine.fruit_per_face_s` | 0.0000023438 | org-units/s per reference face | [0, inf) | yes | C | placeholder | long-run bead fruit a covered face sets: production per unit of vine area (a bunch holds this times the mean cycle) when every flower is pollinated |
+| `flora.latticevine.fruit_per_face_s` | 0.0000023437500000000002 | org-units/s per reference face | [0, inf) | yes | C | placeholder | long-run bead fruit a covered face sets: production per unit of vine area (a bunch holds this times the mean cycle) when every flower is pollinated |
 | `flora.latticevine.fruit_cost` | 2.5 | reserve per unit of fruit | [1, inf) | 1–4 | - | decision | FLOWER-FRUIT: reserve a unit of bead fruit costs; the overhead beyond the fruit is respired |
 | `flora.latticevine.pollination_floor` | 0.1 | fraction of a full bunch | [0, 1] | 0–0.5 | - | decision | FLOWER-FRUIT: the share of a full bunch a flower no pollinator visited sets |
 | `flora.latticevine.pollination_visits` | 1.0 | visits | [0, inf) | 0–4 | - | decision | FLOWER-FRUIT: pollinator visits to a flower that set a full bunch; 0 any visit |
@@ -2016,12 +2016,12 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.light_extinction_k` | 0.6 | dimensionless | [0, inf) | 0.3–0.9 | A | literature: Monsi & Saeki 1953; Jones 1992; Campbell & Norman 1998 (broadleaf 0.5-0.7) | k_ext: Beer-Lambert light extinction, exp(-k_ext (1-porosity) LAI) per foliage layer |
 | `flora.transpiration_vpd_ref` | 0.3 | share of the air's capacity at the mean temperature | [0, inf) | 0.1–0.6 | C | literature: E = g D (Jones 1992); stomatal plateau, Monteith 1995; Oren et al. 1999 (g_s ref at 1 kPa, ~0.3 at 26 C) | VPD-TRANSPIRE: transpiration rises linearly with the vapour-pressure deficit (1 - RH) C(T)/C(T_mean) to full at this deficit (0: always full) |
 | `flora.transpiration_vpd_floor` | 0.05 | fraction of full transpiration | [0, 1] | 0–0.2 | C | literature: g_min a few % of g_max, Duursma et al. 2019 | VPD-TRANSPIRE: transpiration left in saturated air (cuticle and leaf warming) |
-| `flora.decomposition` | 0.00042245 | /s | [0, inf) | yes | B | placeholder | k_d: litter decomposition |
+| `flora.decomposition` | 0.0004224537037037037 | /s | [0, inf) | yes | B | placeholder | k_d: litter decomposition |
 | `flora.litter_fragment_boost` | 0.25 | fraction | [0, inf) |  | - | placeholder | extra local microbial decay after shredder feeding |
 | `flora.litter_fragment_radius_m` | 0.5 | m | [0, inf) |  | - | placeholder | radius of shredder fragmentation |
 | `flora.litter_fragment_duration_s` | 600.0 | s | [0, inf) |  | - | placeholder | time for fragmentation to fade linearly |
-| `flora.wood_decomposition` | 0.000034722 | /s | [0, inf) | yes | C | placeholder | k_w: dead-wood decomposition |
-| `flora.carrion_decomposition` | 0.00018519 | /s | [0, inf) | yes | A | placeholder | k_c: carrion decomposition |
+| `flora.wood_decomposition` | 0.00003472222222222222 | /s | [0, inf) | yes | C | placeholder | k_w: dead-wood decomposition |
+| `flora.carrion_decomposition` | 0.00018518518518518518 | /s | [0, inf) | yes | A | placeholder | k_c: carrion decomposition |
 | `flora.litter_energy_cap` | 2.0 | energy per org-unit | [0, inf) |  | C | placeholder | retained energy cap per unit of litter |
 | `flora.fell_wood_fraction` | 0.8 | fraction of woody tissue | [0, 1] |  | - | placeholder | felling: wood carried to the colony |
 | `flora.fell_dead_wood_fraction` | 0.2 | fraction of woody tissue | [0, 1] |  | - | placeholder | felling: stump left as dead wood; together with fell_wood_fraction at most one |
@@ -2038,8 +2038,12 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.wind_scale_hops` | 2.5 | hops | (0, inf) | 0.5–8 | - | placeholder | wind kernel: Lomax scale a, in the species' hops |
 | `flora.seed_wind_m_per_s` | 2.0 | m/s | [0, inf) | 0.5–6 | B | literature: Katul et al. 2005; Nathan et al. 2002 (canopy-top wind ~2 m/s) | Wald from the crown: mean wind U at release height |
 | `flora.seed_eddy_ratio` | 0.1 | dimensionless (K / (U H)) | (0, inf) | 0.03–0.3 log | B | derived: K = sigma_w^2 T_L, Raupach 1988 / Katul et al. 2005 | Wald from the crown: eddy diffusivity per unit wind and height; shape = H / (2a) |
-| `flora.carcass_remains_fraction` | 0.3 | fraction of the body's organic matter | [0, 1] | 0.1–0.6 | - | placeholder | carrion below this draws as remains, not the body |
-| `flora.carcass_gone_fraction` | 0.02 | fraction of the body's organic matter | [0, 1] | 0.005–0.1 log | - | placeholder | carrion at or below this drops the carcass record |
+| `flora.litter_kg_per_unit` | 0.0021 | kg dry per org-unit | (0, inf) |  | C | derived: springturf foliage_kg_per_unit 0.0021 | SIGHT-PUSH: a litter unit's dry mass, for the pile height an eye sees (springturf's leaf: it sheds 98.6% of the litter) |
+| `flora.litter_bulk_density_kg_m3` | 29.6 | kg/m3 | (0, inf) |  | B | literature: fresh forest-floor leaf litter 29.6 kg/m3, iForest ifor3184-013 | SIGHT-PUSH: leaf litter's bulk density; a pile blocks sight only in whole voxels |
+| `flora.dead_wood_kg_per_unit` | 0.42 | kg dry per org-unit | (0, inf) |  | D | proposed | SIGHT-PUSH: a dead-wood unit's dry mass, for the pile height (PROPOSED: the vaulttree's leaf unit; nothing weighs a wood unit) |
+| `flora.dead_wood_bulk_density_kg_m3` | 400.0 | kg/m3 | (0, inf) |  | B | literature: coarse woody debris, middle decay classes 0.3-0.45 g/cm3, Harmon et al. 1986 | SIGHT-PUSH: decaying wood's density in a pile |
+| `flora.carrion_kg_per_unit` | 0.05778676683039584 | kg wet per org-unit | (0, inf) |  | C | derived: harvest budget 2026-10-19 §2 over the frondgrazer's stock scale | SIGHT-PUSH: a carrion unit's mass, for the pile height (a ~20 kg frondgrazer over its 346.1-unit body) |
+| `flora.carrion_bulk_density_kg_m3` | 1045.0 | kg/m3 | (0, inf) |  | B | literature: carcass density about 1045 kg/m3 (J-STAGE youton1987 30(3):199) | SIGHT-PUSH: a carcass's density in a pile |
 | `flora.seed_mark_recent_s` | 120.0 | s | [0, inf) | 10–600 | - | placeholder | how long a seed landing keeps its site's mark |
 | `flora.min_layer_area_m2` | 0.0625 | m2 | (0, inf) | 0.01–0.25 | - | placeholder | floor on a foliage layer's area in the shade exponent |
 | `flora.founder_wood_fractions.*` | 0.3, 0.42, 0.55, 0.7, 0.85 | fraction of wood_max | [0, 1] | 0.1–1 | - | placeholder | founding: a founder's starting wood, cycled in placement order |
@@ -2050,21 +2054,21 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.film_max_depth_m` | 3.5 | m | [0, inf) |  | - | placeholder | glassfilm: deepest standing water a site is wet-eligible under |
 | `flora.film_extinction_per_m` | 2.0 | /m | [0, inf) |  | - | placeholder | glassfilm: light extinction per metre of water |
 | `flora.film_light_half` | 0.15 | fraction of full light | [0, 0.5] | 0.05–0.5 | - | placeholder | glassfilm: light share at which film grows at half its full-light rate (0.5 = linear) |
-| `flora.film_growth_per_s` | 0.0063506 | /s | [0, inf) |  | - | placeholder | glassfilm: logistic growth rate at full light |
-| `flora.film_capacity_per_m2` | 0.1175 | org-units per m2 | [0, inf) |  | - | placeholder | glassfilm: carrying capacity per square metre |
+| `flora.film_growth_per_s` | 0.006350570994854948 | /s | [0, inf) |  | - | placeholder | glassfilm: logistic growth rate at full light |
+| `flora.film_capacity_per_m2` | 0.1175120563680059 | org-units per m2 | [0, inf) |  | - | placeholder | glassfilm: carrying capacity per square metre |
 | `flora.film_graze_refuge` | 0.1 | fraction of capacity | [0, 1] | 0–0.5 | - | placeholder | glassfilm: share of a site's capacity a grazer cannot reach (the refuge it regrows from) |
 | `flora.film_land_moisture_min` | 0.9 | pore fill 0..1 | [0, inf) |  | - | placeholder | glassfilm on wet ground: least face pore fill a dry-surfaced face grows film at (above 1: no land film) |
-| `flora.film_land_growth_per_s` | 0.0021168 | /s | [0, inf) |  | - | placeholder | glassfilm on wet ground: logistic growth rate at full light |
-| `flora.film_land_capacity_per_m2` | 0.05875 | org-units per m2 | [0, inf) |  | - | placeholder | glassfilm on wet ground: carrying capacity per square metre at its moisture floor |
-| `flora.film_land_capacity_wet_per_m2` | 0.1175 | org-units per m2 | [0, inf) |  | - | placeholder | glassfilm on wet ground: carrying capacity per square metre on saturated ground (pore fill 1); linear in pore fill from the face's floor |
+| `flora.film_land_growth_per_s` | 0.0021168569982849827 | /s | [0, inf) |  | - | placeholder | glassfilm on wet ground: logistic growth rate at full light |
+| `flora.film_land_capacity_per_m2` | 0.05875602818400295 | org-units per m2 | [0, inf) |  | - | placeholder | glassfilm on wet ground: carrying capacity per square metre at its moisture floor |
+| `flora.film_land_capacity_wet_per_m2` | 0.1175120563680059 | org-units per m2 | [0, inf) |  | - | placeholder | glassfilm on wet ground: carrying capacity per square metre on saturated ground (pore fill 1); linear in pore fill from the face's floor |
 | `flora.film_shore_band_m` | 0.5 | m | [0, inf) |  | - | placeholder | glassfilm on the shore: a dry-surfaced face within this horizontal distance of standing water at or below it is land-wet from film_shore_moisture_min (0: no shore band) |
 | `flora.film_shore_moisture_min` | 0.6 | pore fill 0..1 | [0, inf) |  | - | placeholder | glassfilm on the shore: least face pore fill a face in the shore band grows film at |
-| `flora.film_maintenance_per_s` | 0.00042338 | /s | [0, inf) |  | - | placeholder | glassfilm: upkeep, respired |
+| `flora.film_maintenance_per_s` | 0.00042337139965699654 | /s | [0, inf) |  | - | placeholder | glassfilm: upkeep, respired |
 | `flora.film_spread_per_s` | 0.0002 | /s | [0, inf) |  | - | placeholder | glassfilm: fragments a neighbour sends per unit of its film |
 | `flora.film_dry_death_per_s` | 0.005 | /s | [0, inf) |  | - | placeholder | glassfilm: loss on a dry or too-deep site, to litter |
 | `flora.film_wet_min_depth_m` | 0.01 | m | [0, inf) |  | - | placeholder | glassfilm: shallowest standing water a site is wet-eligible under (a residue is dry) |
 | `flora.film_gone_fraction` | 0.02 | fraction of capacity | [0, 1] |  | - | placeholder | glassfilm: dry film below this share of capacity dies whole to litter |
-| `flora.film_seed_per_m2` | 0.05875 | org-units per m2 | [0, inf) |  | - | placeholder | glassfilm: founding film per square metre |
+| `flora.film_seed_per_m2` | 0.05875602818400295 | org-units per m2 | [0, inf) |  | - | placeholder | glassfilm: founding film per square metre |
 | `flora.film_n_tissue` | 0.045 | mineral per org-unit | [0, inf) |  | - | placeholder | glassfilm: mineral per unit of film tissue, from the site's pool |
 | `flora.film_energy_density` | 2.0 | energy per org-unit | [0, inf) |  | - | placeholder | glassfilm: energy per unit of film tissue |
 | `flora.groundcover_cover_min` | 0.05 | fraction of a cell | [0, 1] | 0.01–0.2 log | - | placeholder | ground-cover field: a cover stock under this share of its cell dies whole to the cell's dead wood and litter (no immortal remnants) |
@@ -2073,7 +2077,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.groundcover_founder_cover` | 1.0 | fraction of a face | [0, 1] | 0.25–1 | - | placeholder | ground-cover field: cover one founder fills on its face, its stocks at a founder stand's per-face fill |
 | `flora.productivity_scale` | 1.0 | x | [0, inf) | 0.25–10 log | - | decision | explicit primary-production multiplier (P_world): scales photosynthetic assimilation, foliage/wood regrowth caps, fruit/nectar output, vine growth/flowers/fruit, and film growth without changing LAI, shading, or transpiration |
 
-**`fauna.*`** (6261 rows)
+**`fauna.*`** (6263 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -2263,7 +2267,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.littershredder.cadence.pause_max_s` | 2.5 | s | [0, inf) |  | - | placeholder | stop and go: a pause's longest |
 | `fauna.founders.littershredder.cadence.speed_min` | 0.7 | x asked forward | [0, inf) |  | - | placeholder | stop and go: a bout's slowest pace (uniform draw) |
 | `fauna.founders.littershredder.cadence.speed_max` | 1.0 | x asked forward | [0, inf) |  | - | placeholder | stop and go: a bout's fastest pace |
-| `fauna.founders.littershredder.sleep_upkeep` | 0.2 | x basal upkeep | [0, 1] | 0.1–1 | - | decision | upkeep while asleep (and a flyer perched out the rain) |
+| `fauna.founders.littershredder.sleep_upkeep` | 0.19999999999999998 | x basal upkeep | [0, 1] | 0.1–1 | - | decision | upkeep while asleep (and a flyer perched out the rain) |
 | `fauna.founders.littershredder.wake_hunger` | 0.9 | hunger 0..1 | [0, 1] | 0.1–1 | - | placeholder | the emergency latch goes on (awake in any phase) at this reserve hunger |
 | `fauna.founders.littershredder.emergency_clear_hunger` | 0.6 | hunger 0..1 | [0, 1] | 0–0.9 | - | decision | the emergency latch goes off below this reserve hunger |
 | `fauna.founders.littershredder.gut.stomach_k` | 0.025 | raw org-units per unit current body | [0, inf) | 0.002–1 log | - | decision | k: stomach capacity K = k x body |
@@ -2726,7 +2730,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.frondgrazer.dispersal.group_max` | 0 | bodies | [0, inf) |  | - | placeholder | closed-world dispersal: a transitioning young leaves when its pack or herd's established members plus itself exceed this; dependent young never count, and at adult only grown members (body at or past birth_body) count (VH-STAY) |
 | `fauna.founders.frondgrazer.dispersal.enabled` | false | switch | [0, 1] |  | - | placeholder | closed-world dispersal switch (false by default; true enables it) |
 | `fauna.founders.frondgrazer.dispersal.at` | "adult" | transition | [0, inf) |  | - | placeholder | closed-world dispersal transition: adult (breeding size) or independent (pack pup age) |
-| `fauna.founders.frondgrazer.motor_respiration_per_s` | 0.000057692307692307704 | org-units/s per unit body at full cruise | [0, inf) | 0.00002–0.01 log | B | placeholder | paid motion |
+| `fauna.founders.frondgrazer.motor_respiration_per_s` | 0.0000576923076923077 | org-units/s per unit body at full cruise | [0, inf) | 0.00002–0.01 log | B | placeholder | paid motion |
 | `fauna.founders.frondgrazer.step_up_m` | 0.375 | m | [0, inf) | 0.1–1.5 | B | measured, digest | tallest riser stepped (rounded down to voxels) |
 | `fauna.founders.frondgrazer.step_down_m` | 0.375 | m | [0, inf) | yes | C | measured, digest | deepest drop stepped |
 | `fauna.founders.frondgrazer.wall_climb_cost_factor` | 2.0 | x walking cost | [0, inf) |  | - | derived | motor cost of a second on a wall |
@@ -3329,7 +3333,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.lanternjaw.cadence.pause_max_s` | 0.0 | s | [0, inf) |  | - | placeholder | stop and go: a pause's longest |
 | `fauna.founders.lanternjaw.cadence.speed_min` | 1.0 | x asked forward | [0, inf) |  | - | placeholder | stop and go: a bout's slowest pace (uniform draw) |
 | `fauna.founders.lanternjaw.cadence.speed_max` | 1.0 | x asked forward | [0, inf) |  | - | placeholder | stop and go: a bout's fastest pace |
-| `fauna.founders.lanternjaw.sleep_upkeep` | 0.2 | x basal upkeep | [0, 1] | 0.1–1 | - | decision | upkeep while asleep (and a flyer perched out the rain) |
+| `fauna.founders.lanternjaw.sleep_upkeep` | 0.19999999999999998 | x basal upkeep | [0, 1] | 0.1–1 | - | decision | upkeep while asleep (and a flyer perched out the rain) |
 | `fauna.founders.lanternjaw.wake_hunger` | 0.9 | hunger 0..1 | [0, 1] | 0.1–1 | - | placeholder | the emergency latch goes on (awake in any phase) at this reserve hunger |
 | `fauna.founders.lanternjaw.emergency_clear_hunger` | 0.6 | hunger 0..1 | [0, 1] | 0–0.9 | - | decision | the emergency latch goes off below this reserve hunger |
 | `fauna.founders.lanternjaw.gut.stomach_k` | 0.15 | raw org-units per unit current body | [0, inf) | 0.002–1 log | - | decision | k: stomach capacity K = k x body |
@@ -3862,7 +3866,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.capgnawer.cadence.pause_max_s` | 2.5 | s | [0, inf) |  | - | placeholder | stop and go: a pause's longest |
 | `fauna.founders.capgnawer.cadence.speed_min` | 0.7 | x asked forward | [0, inf) |  | - | placeholder | stop and go: a bout's slowest pace (uniform draw) |
 | `fauna.founders.capgnawer.cadence.speed_max` | 1.0 | x asked forward | [0, inf) |  | - | placeholder | stop and go: a bout's fastest pace |
-| `fauna.founders.capgnawer.sleep_upkeep` | 0.2 | x basal upkeep | [0, 1] | 0.1–1 | - | decision | upkeep while asleep (and a flyer perched out the rain) |
+| `fauna.founders.capgnawer.sleep_upkeep` | 0.19999999999999998 | x basal upkeep | [0, 1] | 0.1–1 | - | decision | upkeep while asleep (and a flyer perched out the rain) |
 | `fauna.founders.capgnawer.wake_hunger` | 0.9 | hunger 0..1 | [0, 1] | 0.1–1 | - | placeholder | the emergency latch goes on (awake in any phase) at this reserve hunger |
 | `fauna.founders.capgnawer.emergency_clear_hunger` | 0.6 | hunger 0..1 | [0, 1] | 0–0.9 | - | decision | the emergency latch goes off below this reserve hunger |
 | `fauna.founders.capgnawer.gut.stomach_k` | 0.025 | raw org-units per unit current body | [0, inf) | 0.002–1 log | - | decision | k: stomach capacity K = k x body |
@@ -4325,7 +4329,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.loftstrider.dispersal.group_max` | 0 | bodies | [0, inf) |  | - | placeholder | closed-world dispersal: a transitioning young leaves when its pack or herd's established members plus itself exceed this; dependent young never count, and at adult only grown members (body at or past birth_body) count (VH-STAY) |
 | `fauna.founders.loftstrider.dispersal.enabled` | false | switch | [0, 1] |  | - | placeholder | closed-world dispersal switch (false by default; true enables it) |
 | `fauna.founders.loftstrider.dispersal.at` | "adult" | transition | [0, inf) |  | - | placeholder | closed-world dispersal transition: adult (breeding size) or independent (pack pup age) |
-| `fauna.founders.loftstrider.motor_respiration_per_s` | 0.00003632478632478633 | org-units/s per unit body at full cruise | [0, inf) | 0.00002–0.01 log | B | placeholder | paid motion |
+| `fauna.founders.loftstrider.motor_respiration_per_s` | 0.000036324786324786323 | org-units/s per unit body at full cruise | [0, inf) | 0.00002–0.01 log | B | placeholder | paid motion |
 | `fauna.founders.loftstrider.step_up_m` | 1.15 | m | [0, inf) | 0.1–1.5 | B | measured, digest | tallest riser stepped (rounded down to voxels) |
 | `fauna.founders.loftstrider.step_down_m` | 1.15 | m | [0, inf) | yes | C | measured, digest | deepest drop stepped |
 | `fauna.founders.loftstrider.wall_climb_cost_factor` | 2.0 | x walking cost | [0, inf) |  | - | derived | motor cost of a second on a wall |
@@ -4928,7 +4932,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.ripple-snail.cadence.pause_max_s` | 0.0 | s | [0, inf) |  | - | placeholder | stop and go: a pause's longest |
 | `fauna.founders.ripple-snail.cadence.speed_min` | 1.0 | x asked forward | [0, inf) |  | - | placeholder | stop and go: a bout's slowest pace (uniform draw) |
 | `fauna.founders.ripple-snail.cadence.speed_max` | 1.0 | x asked forward | [0, inf) |  | - | placeholder | stop and go: a bout's fastest pace |
-| `fauna.founders.ripple-snail.sleep_upkeep` | 0.2 | x basal upkeep | [0, 1] | 0.1–1 | - | decision | upkeep while asleep (and a flyer perched out the rain) |
+| `fauna.founders.ripple-snail.sleep_upkeep` | 0.19999999999999998 | x basal upkeep | [0, 1] | 0.1–1 | - | decision | upkeep while asleep (and a flyer perched out the rain) |
 | `fauna.founders.ripple-snail.wake_hunger` | 0.9 | hunger 0..1 | [0, 1] | 0.1–1 | - | placeholder | the emergency latch goes on (awake in any phase) at this reserve hunger |
 | `fauna.founders.ripple-snail.emergency_clear_hunger` | 0.6 | hunger 0..1 | [0, 1] | 0–0.9 | - | decision | the emergency latch goes off below this reserve hunger |
 | `fauna.founders.ripple-snail.gut.stomach_k` | 0.02 | raw org-units per unit current body | [0, inf) | 0.002–1 log | - | decision | k: stomach capacity K = k x body |
@@ -5371,7 +5375,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.bellwing.larva_sight_m` | 0.0 | m | [0, inf) |  | - | decision | LARVA: a host's hatched larvae are seen within this (close visual search; 0 never looks for larvae) |
 | `fauna.founders.bellwing.larva.vaulttree_share` | 1.0 | chance | [0, 1] |  | - | decision | LARVA: a clutch goes to a crowned vaulttree with this chance, else a latticevine; between 0 and 1 a clutch with no host of its kind in range goes to the other kind, at 0 or 1 it is held (his split 0.5; 1.0 for now, BW-OUTBREAK 2026-10-27, until vines pay for being eaten) |
 | `fauna.founders.bellwing.larva.period_s` | 3600.0 | s | (0, inf) |  | - | decision | LARVA: hatch to emergence size at full food (today's hatch-to-adult median, 4 h) |
-| `fauna.founders.bellwing.larva.death_per_s` | 0.0002 | 1/s | [0, inf) |  | - | placeholder | LARVA: background larval death rate (disease, the parasitoids no body plays); 0.3/h with the tree-guard colonies on (COLONY C2, the default: they carry the rest); 0.55/h, set so emergence matched the adults of its day, for a colony-off run; 0.1/h in BW-CYCLE's steady setting, crowding carrying the rest |
+| `fauna.founders.bellwing.larva.death_per_s` | 0.00019999999999999998 | 1/s | [0, inf) |  | - | placeholder | LARVA: background larval death rate (disease, the parasitoids no body plays); 0.3/h with the tree-guard colonies on (COLONY C2, the default: they carry the rest); 0.55/h, set so emergence matched the adults of its day, for a colony-off run; 0.1/h in BW-CYCLE's steady setting, crowding carrying the rest |
 | `fauna.founders.bellwing.larva.crowd_death_per_s` | 0.00044444444444444447 | 1/s | [0, inf) |  | - | placeholder | BW-CYCLE: the death rate disease and parasitoids add when the lineage's larvae stand at crowd_per_m2 over the floor, linear in density (enemies' toll rises with larval density: Varley & Gradwell 1968); the term that holds larval and adult numbers |
 | `fauna.founders.bellwing.larva.crowd_per_m2` | 0.0 | larvae/m2 of floor | [0, inf) |  | - | placeholder | BW-CYCLE: the larval density (eggs included, per m2 of world width x depth) at which crowding adds crowd_death_per_s; 0 off (the default: Wrysk 2026-10-16, a switch to hold bellwings steady in unrelated runs; steady setting 0.5 with death_per_s 0.1/h) |
 | `fauna.founders.bellwing.larva.emerge_body_fraction` | 1.0 | x body_max | (0, inf) |  | - | decision | LARVA: an adult emerges at this body (adult insects do not grow) |
@@ -5391,7 +5395,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.bellwing.dispersal.group_max` | 0 | bodies | [0, inf) |  | - | placeholder | closed-world dispersal: a transitioning young leaves when its pack or herd's established members plus itself exceed this; dependent young never count, and at adult only grown members (body at or past birth_body) count (VH-STAY) |
 | `fauna.founders.bellwing.dispersal.enabled` | false | switch | [0, 1] |  | - | placeholder | closed-world dispersal switch (false by default; true enables it) |
 | `fauna.founders.bellwing.dispersal.at` | "adult" | transition | [0, inf) |  | - | placeholder | closed-world dispersal transition: adult (breeding size) or independent (pack pup age) |
-| `fauna.founders.bellwing.motor_respiration_per_s` | 0.00038213315217391306 | org-units/s per unit body at full cruise | [0, inf) | 0.00002–0.01 log | B | placeholder | paid motion |
+| `fauna.founders.bellwing.motor_respiration_per_s` | 0.000382133152173913 | org-units/s per unit body at full cruise | [0, inf) | 0.00002–0.01 log | B | placeholder | paid motion |
 | `fauna.founders.bellwing.step_up_m` | 0.0 | m | [0, inf) | 0.1–1.5 | B | measured, digest | tallest riser stepped (rounded down to voxels) |
 | `fauna.founders.bellwing.step_down_m` | 0.0 | m | [0, inf) | yes | C | measured, digest | deepest drop stepped |
 | `fauna.founders.bellwing.wall_climb_cost_factor` | 2.0 | x walking cost | [0, inf) |  | - | derived | motor cost of a second on a wall |
@@ -5461,7 +5465,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.bellwing.cadence.pause_max_s` | 0.0 | s | [0, inf) |  | - | placeholder | stop and go: a pause's longest |
 | `fauna.founders.bellwing.cadence.speed_min` | 1.0 | x asked forward | [0, inf) |  | - | placeholder | stop and go: a bout's slowest pace (uniform draw) |
 | `fauna.founders.bellwing.cadence.speed_max` | 1.0 | x asked forward | [0, inf) |  | - | placeholder | stop and go: a bout's fastest pace |
-| `fauna.founders.bellwing.sleep_upkeep` | 0.2 | x basal upkeep | [0, 1] | 0.1–1 | - | decision | upkeep while asleep (and a flyer perched out the rain) |
+| `fauna.founders.bellwing.sleep_upkeep` | 0.19999999999999998 | x basal upkeep | [0, 1] | 0.1–1 | - | decision | upkeep while asleep (and a flyer perched out the rain) |
 | `fauna.founders.bellwing.wake_hunger` | 0.9 | hunger 0..1 | [0, 1] | 0.1–1 | - | placeholder | the emergency latch goes on (awake in any phase) at this reserve hunger |
 | `fauna.founders.bellwing.emergency_clear_hunger` | 0.6 | hunger 0..1 | [0, 1] | 0–0.9 | - | decision | the emergency latch goes off below this reserve hunger |
 | `fauna.founders.bellwing.gut.stomach_k` | 0.03 | raw org-units per unit current body | [0, inf) | 0.002–1 log | - | decision | k: stomach capacity K = k x body |
@@ -6057,7 +6061,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.seedporter.bowel.capacity_x` | 3.0 | x threshold | [0, inf) |  | - | placeholder | LATRINE: past this x its threshold the bowel voids where the body stands (an accident), whatever the colony says |
 | `fauna.founders.seedporter.nursing.weaning_age_s` | 5760.0 | s | [0, inf) |  | - | placeholder | SP-NURSE: a young is nursed and follows its mother while younger than this (0: off); a marmoset weans at 2-3 months, 0.2 of the 10 h year |
 | `fauna.founders.seedporter.nursing.nurse_radius_m` | 0.5 | m | [0, inf) |  | - | placeholder | SP-NURSE: a young within this of its mother (3D) is nursed; contact, about one adult length |
-| `fauna.founders.seedporter.nursing.nurse_rate_per_s` | 0.000144 | 1/s | [0, inf) |  | - | derived | SP-NURSE: the most a mother passes, organic per unit of her body per second, split by her young's room (0: off); CARE-COSTS: about 1-2x her best reserve gain on her own diet (seedporter 2.2e-5 = 0.079 body/h, 1.7x fruit's 0.047, 2x upkeep; loftstrider 2e-5 = 0.072 body/h, 1.0x foliage's, 3.6x upkeep): lactation is paid from 2-4x intake, not by draining her |
+| `fauna.founders.seedporter.nursing.nurse_rate_per_s` | 0.00014423076923076922 | 1/s | [0, inf) |  | - | derived | SP-NURSE: the most a mother passes, organic per unit of her body per second, split by her young's room (0: off); CARE-COSTS: about 1-2x her best reserve gain on her own diet (seedporter 2.2e-5 = 0.079 body/h, 1.7x fruit's 0.047, 2x upkeep; loftstrider 2e-5 = 0.072 body/h, 1.0x foliage's, 3.6x upkeep): lactation is paid from 2-4x intake, not by draining her |
 | `fauna.founders.seedporter.nursing.nurse_reserve_floor` | 0.25 | fraction | [0, 1] |  | - | placeholder | SP-NURSE: she never nurses below this fraction of her reserve cap; a mother in poor condition cuts milk |
 | `fauna.founders.seedporter.nursing.nurse_efficiency` | 0.8 | fraction | [0, 1] |  | - | placeholder | SP-NURSE: the share of what she passes the young receives, the rest respired; milk synthesis is ~80 % efficient |
 | `fauna.founders.seedporter.nursing.follow_m` | 0.4 | m | [0, inf) |  | - | placeholder | SP-NURSE: a dependent young sensing its mother beyond this drifts back toward her instead of the troop (0: troop only); inside the contact radius |
@@ -7060,7 +7064,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colony.cadence.pause_max_s` | 0.0 | s | [0, inf) |  | - | placeholder | stop and go: a pause's longest |
 | `fauna.founders.colony.cadence.speed_min` | 1.0 | x asked forward | [0, inf) |  | - | placeholder | stop and go: a bout's slowest pace (uniform draw) |
 | `fauna.founders.colony.cadence.speed_max` | 1.0 | x asked forward | [0, inf) |  | - | placeholder | stop and go: a bout's fastest pace |
-| `fauna.founders.colony.sleep_upkeep` | 0.2 | x basal upkeep | [0, 1] | 0.1–1 | - | decision | upkeep while asleep (and a flyer perched out the rain) |
+| `fauna.founders.colony.sleep_upkeep` | 0.19999999999999998 | x basal upkeep | [0, 1] | 0.1–1 | - | decision | upkeep while asleep (and a flyer perched out the rain) |
 | `fauna.founders.colony.wake_hunger` | 0.9 | hunger 0..1 | [0, 1] | 0.1–1 | - | placeholder | the emergency latch goes on (awake in any phase) at this reserve hunger |
 | `fauna.founders.colony.emergency_clear_hunger` | 0.6 | hunger 0..1 | [0, 1] | 0–0.9 | - | decision | the emergency latch goes off below this reserve hunger |
 | `fauna.founders.colony.gut.stomach_k` | 0.02 | raw org-units per unit current body | [0, inf) | 0.002–1 log | - | decision | k: stomach capacity K = k x body |
@@ -7523,7 +7527,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colonist.dispersal.group_max` | 0 | bodies | [0, inf) |  | - | placeholder | closed-world dispersal: a transitioning young leaves when its pack or herd's established members plus itself exceed this; dependent young never count, and at adult only grown members (body at or past birth_body) count (VH-STAY) |
 | `fauna.founders.colonist.dispersal.enabled` | false | switch | [0, 1] |  | - | placeholder | closed-world dispersal switch (false by default; true enables it) |
 | `fauna.founders.colonist.dispersal.at` | "adult" | transition | [0, inf) |  | - | placeholder | closed-world dispersal transition: adult (breeding size) or independent (pack pup age) |
-| `fauna.founders.colonist.motor_respiration_per_s` | 0.00005982905982905984 | org-units/s per unit body at full cruise | [0, inf) | 0.00002–0.01 log | B | placeholder | paid motion |
+| `fauna.founders.colonist.motor_respiration_per_s` | 0.00005982905982905983 | org-units/s per unit body at full cruise | [0, inf) | 0.00002–0.01 log | B | placeholder | paid motion |
 | `fauna.founders.colonist.step_up_m` | 0.25 | m | [0, inf) | 0.1–1.5 | B | measured, digest | tallest riser stepped (rounded down to voxels) |
 | `fauna.founders.colonist.step_down_m` | 0.5 | m | [0, inf) | yes | C | measured, digest | deepest drop stepped |
 | `fauna.founders.colonist.wall_climb_cost_factor` | 2.0 | x walking cost | [0, inf) |  | - | derived | motor cost of a second on a wall |
@@ -8181,7 +8185,6 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.cue.fungal_half_life_s` | 2.0 | s | (0, inf) | 2–1200 log | - | placeholder | the fungal field's half-life (the capgnawer's Chem(fungal)): a longer scent reaches farther groves |
 | `fauna.cue.diffuse_fraction` | 0.4 | fraction per update | [0, 1] | 0.05–0.9 | C | placeholder | convex nearest-neighbour diffusion mix |
 | `fauna.cue.threshold` | 0.00001 | cue units | [0, inf) |  | N | placeholder | cue values below this are dropped after an update |
-| `fauna.cue.pool_bulk_density` | 80.0 | organic units/m^3 | (0, inf) |  | D | placeholder, digest | bulk density a ground pool's physical height is computed with |
 | `fauna.cue.field_period_s` | 2.0 | s | (0, inf) |  | - | placeholder | how often each smell field (detritus, fungal, film, animal scent) re-reads its sources (ground detritus, film, carrion, fungal stands); the fields still update every 0.5 s from the sources last read, so a source is smelled at most this late (rounded to whole 0.5 s updates; 0.5 reads them every update) |
 | `fauna.teachers.motor_refused` | 0.5 | fraction | [0, 1] | 0.1–0.9 | - | placeholder | Self.motor_delivery below this is a refused motor |
 | `fauna.teachers.escape_samples` | 3 | samples | [0, inf) | 1–12 | - | placeholder | controller samples an escape lasts |
@@ -8285,6 +8288,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.scent.step_m` | 0.5 | m | [0, inf) | 0–2 | - | placeholder | neighbouring surface faces connect within this height difference, with open air over the lower one |
 | `fauna.scent.nectar_per_s` | 2.25 | scent units per s | [0, inf) | 0.1–10 log | - | placeholder | what a flower holding nectar_full nectar units gives off at its bloom (the nectar plume in the air); any flower in proportion to its nectar |
 | `fauna.scent.nectar_full` | 0.0002 | nectar units held by a full flower | [0, inf) |  | - | placeholder | the reference nectar stock for a flower giving off nectar_per_s; when not positive, every flower gives the full rate |
+| `fauna.remains.spent_fraction` | 0.02 | fraction of the body's organic matter | [0, 1] |  | - | placeholder | a dead body's record ends at or below this; the rest goes to the ground's carrion under its footprint |
+| `fauna.remains.collapsed_fraction` | 0.3 | fraction of the body's organic matter | [0, 1] |  | - | placeholder | a dead body below this draws as remains, not the body (drawing only) |
+| `fauna.remains.decay_every_s` | 2.0 | s | (0, inf) |  | - | placeholder | seconds between the dead bodies' decomposition steps (each covers the time since the last) |
 | `fauna.light.flower_reflectance` | 1.0 | brightness per unit light | [0, inf) | 0.1–4 | - | placeholder | a full nectar flower's brightness (near-IR) per unit of the light falling on it |
 | `fauna.light.nectar_nir_share` | 0.5 | fraction of a full flower's reflectance | [0, 1] |  | - | placeholder | FLOWER-FRUIT: nectar reflects near-IR; reflectance x (1 - share + share x fill), a drained flower dimmer |
 | `fauna.light.glowcap_emission` | 0.3 | brightness | [0, inf) | 0–2 | - | placeholder | a glowcap's own light |

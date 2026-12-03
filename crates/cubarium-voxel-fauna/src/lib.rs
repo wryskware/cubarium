@@ -33,6 +33,9 @@ mod size_not_mass_tests;
 mod taste_units_tests;
 
 mod body;
+/// ECO-C4a: derivation of animal per-second metabolic, life-history, larval, nursing, pack,
+/// and tree-guard colony rates from `EcologyClocks`.
+pub mod derive;
 mod controller;
 mod memory;
 mod encounter;
@@ -3071,13 +3074,27 @@ pub fn shipped_mass_scale(founder: Founder) -> f64 {
 
 impl Default for FaunaConfig {
     fn default() -> FaunaConfig {
+        FaunaConfig::derived(cubarium_voxel::weather::EcologyClocks::DEFAULT)
+    }
+}
+
+impl FaunaConfig {
+    /// Derive the full animal-layer configuration from `clocks` (ECO-C4a): metabolic upkeep,
+    /// sleep upkeep, motor respiration, gut digestion/bite rates, lifespans, growth caps,
+    /// reproduction/larva/nursing/pack/colony/predation clocks, and colonist day clocks.
+    pub fn derived(clocks: cubarium_voxel::weather::EcologyClocks) -> FaunaConfig {
         // The placeholder species is the frondgrazer's body: it follows the frondgrazer's mass.
         let mut frondgrazer = SpeciesConfig::frondgrazer();
         frondgrazer.scale_mass(COMMON_MASS_SCALE);
         frondgrazer.scale_mass(gut_mass_factor(Founder::Browser));
+        let mut settlement = SettlementConfig::default();
+        settlement.latrine.urgent_after_s = clocks.day_s / 12.0;
+        settlement.latrine.hold_s = clocks.day_s / 24.0;
+        let mut life = LifeConfig::default();
+        life.ecological_day_s = clocks.day_s;
         FaunaConfig {
             frondgrazer,
-            founders: Founder::ALL.map(FounderPhysiology::frozen),
+            founders: Founder::ALL.map(|f| FounderPhysiology::frozen_for(f, clocks)),
             hatch_chance_per_dusk: 2.0 / 3.0,
             parasite_attach_radius_m: 0.30,
             parasite_max_per_host: 1,
@@ -3093,10 +3110,10 @@ impl Default for FaunaConfig {
             parasite_switch_give_up_s: 120.0,
             // LJ-QUEST (Wrysk 2026-10-27): a hostless hatchling looks for a host, then lives free.
             hatch_quest: true,
-            predation: PredationConfig::default(),
-            colony: colony::ColonyTable::default(),
-            settlement: SettlementConfig::default(),
-            life: LifeConfig::default(),
+            predation: derive::predation_derived(clocks),
+            colony: derive::colony_derived(clocks),
+            settlement,
+            life,
             cue: CueConfig::default(),
             teachers: TeacherConfig::default(),
             founding: FoundingConfig::default(),
@@ -3112,9 +3129,7 @@ impl Default for FaunaConfig {
             route_line_clearance_m: 0.03,
         }
     }
-}
 
-impl FaunaConfig {
     /// Interpolate first-instar performance by structure up to breeding size.
     fn lanternjaw_juvenile_factor(&self, founder: Founder, body: f64, at_hatch: f64) -> f64 {
         if founder != Founder::Lanternjaw {

@@ -1566,32 +1566,13 @@ pub struct VineConfig {
     pub seep_drinker: bool,
 }
 
-impl Default for VineConfig {
-    /// The reference defaults, on the 0.25 m voxel (a face of 0.0625 m²). Placeholders
-    /// (`design/backlog.md` §1), chosen for the dossier's pace — "slow to cover, like
-    /// stonecushion" — with the pace set by what a face earns, not by a timer:
-    ///
-    /// - **Earning back a face.** A new face costs `spread_cost` 0.05 (its runner 0.02, the
-    ///   rest construction) plus its leaf, 0.05 at full leaf: 0.1 in all. A lit side face
-    ///   (sky about 0.7) nets about `0.7 · 2.7e-4 − 1e-5 − 2e-6 ≈ 1.8e-4` a second at full
-    ///   leaf, so it pays for a new face in about ten minutes, and a colony that
-    ///   reinvests everything (a new face also regrows from 0.2 leaf at `regrow_rate`
-    ///   0.002/s, about seven minutes to full) doubles in roughly ten to fifteen minutes:
-    ///   about three times the first pace (9e-5, a doubling in half an hour), raised
-    ///   2026-10-01 because a live world's vines could not be seen
-    ///   (`design/handoffs/plants-glowcap-vine-2026-10-01.md` A3). Wrysk 2026-10-02 kept
-    ///   3× once the vine also holds back its flowering share (`spread_hold`). One
-    ///   founder covers a
-    ///   lit, watered wall of a few hundred faces in a few hours (`tests/latticevine.rs`
-    ///   t16–t17).
-    /// - **Water per leaf area like the ground plants.** Per square metre of leaf,
-    ///   springturf transpires about `1e-6 · 0.12 / 0.196 ≈ 6e-7` m³/s at full size and
-    ///   stonecushion about `1e-6 · 0.2 / 0.077 ≈ 2.6e-6`; the vine's 6e-8 m³/s per full
-    ///   face is `9.6e-7` per square metre, between the two. A colony of a hundred faces
-    ///   drinks 6e-6 m³/s, about half a litre an hour per ten faces, from one root box:
-    ///   a big cover on a dry foot runs its root out of water and goes dormant.
-    fn default() -> VineConfig {
-        VineConfig {
+impl VineConfig {
+    /// **Derive a [`VineConfig`] from master [`cubarium_voxel::weather::EcologyClocks`]**
+    /// (ECO-C4a derivation layer): recomputes face assimilation, leaf upkeep, regrowth,
+    /// nectar, and fruit rates from `clocks`, keeping wall-water transpiration and physical
+    /// face masses untouched.
+    pub fn derived(clocks: cubarium_voxel::weather::EcologyClocks) -> VineConfig {
+        let mut vc = VineConfig {
             rooting_depth: 2,
             rooting_radius: 1,
             transpiration_m3_per_s: 6e-8,
@@ -1602,14 +1583,13 @@ impl Default for VineConfig {
             dry_spell_s: 600.0,
             wet_spell_s: 300.0,
             leaf_fall_s: 60.0,
-            // ECO-C4a (P4, 8-h bio-year, P_world = 6×): wall vine NPP 6.00 kg/m²/bio-yr.
-            assimilation: 2.4292e-5,
+            assimilation: 0.0,
             underside_light: 0.15,
             leaf_mass: 0.00625,
             runner_mass: 0.0025,
-            leaf_upkeep: 2.3044e-6,
+            leaf_upkeep: 0.0,
             wood_upkeep: 2.5e-7,
-            regrow_rate: 4.6642e-3,
+            regrow_rate: 0.0,
             spread_cost: 0.00625,
             spread_check_s: 5.0,
             sister_cost: 0.0125,
@@ -1626,15 +1606,14 @@ impl Default for VineConfig {
             flower_s: 120.0,
             fruit_s: 240.0,
             spent_s: 60.0,
-            // ECO-C4a (P4, 8-h bio-year, P_world = 6×): per reference 0.0625 m² face per second.
-            nectar_per_face_s: 3.2552e-7,
+            nectar_per_face_s: 0.0,
             // POLLINATION (Wrysk 2026-10-22): "one bloom spans about 30 faces" — his number.
             faces_per_bloom: 30.0,
             // POLLINATION-2: a plausible start, untuned: 16 voxels on the wide world's
             // 0.125 m grid, 8 on the 0.25 m reference; a fully covered flat wall cut to ~30
             // needs 5–6 voxels a side, the census's thin cover (~7 faces in 6 × 6) ~13.
             bloom_span_m: 2.0,
-            fruit_per_face_s: 2.3438e-6,
+            fruit_per_face_s: 0.0,
             // FLOWER-FRUIT (Wrysk 2026-10-09), plausible starts, untuned: the lanternberry's
             // cost and floor; a vine flower is one flower, so one visit pollinates it.
             fruit_cost: 2.5,
@@ -1649,7 +1628,18 @@ impl Default for VineConfig {
             founder_spread_m: 3.0,
             seed_max_age_s: 28_800.0,
             seep_drinker: true,
-        }
+        };
+        crate::derive::apply_vine_rates(&mut vc, clocks);
+        vc
+    }
+}
+
+impl Default for VineConfig {
+    /// The reference defaults on the 0.25 m voxel (0.0625 m² face), with assimilation,
+    /// upkeep, regrowth, nectar, and fruit rates derived via [`VineConfig::derived`] from
+    /// [`cubarium_voxel::weather::EcologyClocks::DEFAULT`].
+    fn default() -> VineConfig {
+        VineConfig::derived(cubarium_voxel::weather::EcologyClocks::DEFAULT)
     }
 }
 

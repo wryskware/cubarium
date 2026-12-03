@@ -664,6 +664,85 @@ pub enum DrySeasonClock {
     Cycle(DrySeasonCycle),
 }
 
+/// **Master ecological clocks & primary-production inputs** (ECO-C4a derivation layer):
+/// plant and animal per-second rates are derived from these few inputs so changing a clock
+/// or `p_world` recomputes every derived rate coherently without hand-editing hundreds of
+/// constants.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EcologyClocks {
+    /// World day length, seconds (`DayClock::day_s()`, default `720.0` = 12 min, `K_day = 120×`).
+    pub day_s: f64,
+    /// Daylight fraction of the world day (`DayClock::daylight`, default `0.67`).
+    pub daylight: f64,
+    /// Plant night upkeep/senescence multiplier (`DayClock::plant_night_factor`, default `0.11`).
+    pub plant_night_factor: f64,
+    /// Biological year length, seconds (`Climate::bio_year_days * day_s`, default `28,800.0` = 8 h).
+    pub bio_year_s: f64,
+    /// Animal metabolic clock ratio over the world day (`K_metab / K_day`, default `1.5` = `180× / 120×`).
+    pub k_metab_over_day: f64,
+    /// World primary-production multiplier over Earth tropical/subtropical NPP (`P_world`, default `6.0`).
+    pub p_world: f64,
+}
+
+impl EcologyClocks {
+    /// Shipped Stage C4a `P4` defaults: 12-min world day, 8-h biological year (`40` world days),
+    /// `180×` metabolic clock (`k_metab_over_day = 1.5`), `plant_night_factor = 0.11`, `p_world = 6.0`.
+    pub const DEFAULT: Self = Self {
+        day_s: 12.0 * 60.0,
+        daylight: 0.67,
+        plant_night_factor: 0.11,
+        bio_year_s: 40.0 * 12.0 * 60.0,
+        k_metab_over_day: 1.5,
+        p_world: 6.0,
+    };
+
+    /// Build clocks from a world's [`DayClock`] and [`Climate`], keeping the caller's metabolic
+    /// ratio and `p_world` (falling back to [`Self::DEFAULT`] for disabled/zero clocks).
+    pub fn from_world(
+        day: &DayClock,
+        climate: &Climate,
+        k_metab_over_day: f64,
+        p_world: f64,
+    ) -> Self {
+        let day_s = if day.day_s() > 0.0 { day.day_s() } else { Self::DEFAULT.day_s };
+        let bio_year_s = if climate.bio_year_days > 0.0 {
+            climate.bio_year_days * day_s
+        } else {
+            Self::DEFAULT.bio_year_s
+        };
+        Self {
+            day_s,
+            daylight: day.daylight.clamp(0.01, 1.0),
+            plant_night_factor: day.plant_night_factor.clamp(0.0, 1.0),
+            bio_year_s,
+            k_metab_over_day,
+            p_world,
+        }
+    }
+
+    /// Sunlit seconds per biological year (`bio_year_s * daylight`).
+    pub const fn photo_year_s(self) -> f64 {
+        self.bio_year_s * self.daylight
+    }
+
+    /// Effective plant upkeep/senescence seconds per biological year
+    /// (`bio_year_s * (daylight + plant_night_factor * (1 - daylight))`).
+    pub const fn active_year_s(self) -> f64 {
+        self.bio_year_s * (self.daylight + self.plant_night_factor * (1.0 - self.daylight))
+    }
+
+    /// Effective animal awake-equivalent fraction of a world day at `sleep_upkeep`.
+    pub const fn eff_day_frac(self, sleep_upkeep: f64) -> f64 {
+        self.daylight + (1.0 - self.daylight) * sleep_upkeep
+    }
+}
+
+impl Default for EcologyClocks {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 impl Year {
     /// Whether the phase lies in the window of `width` (a share of the year) opening at
     /// `start`, wrapping past the year's end; a width of 1 or more is the whole year, 0 none.
