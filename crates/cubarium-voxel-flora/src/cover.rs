@@ -2925,6 +2925,7 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
                 FaceEvent::Respired(organic) => sink.respired(organic),
                 FaceEvent::Litter(site, organic) => sink.litter(site, organic),
                 FaceEvent::FruitSet(overhead, visited, b) => sink.fruit_set(overhead, visited, b),
+                FaceEvent::Nectar(organic) => sink.nectar(organic),
             }
         }
         for (at, &s) in slots.iter().enumerate() {
@@ -3063,6 +3064,8 @@ trait FaceSink {
     fn litter(&mut self, site: Site, organic: f64);
     /// A flower set `b` of fruit, `overhead` respired for it.
     fn fruit_set(&mut self, overhead: f64, visited: bool, b: f64);
+    /// A flower opened with `organic` of nectar (`FloraLedger::nectar_made`).
+    fn nectar(&mut self, organic: f64);
 }
 
 struct FacesDirect<'a> {
@@ -3086,6 +3089,9 @@ impl FaceSink for FacesDirect<'_> {
         self.ledger.crops_set[usize::from(visited)] += 1;
         self.ledger.fruit_set[usize::from(visited)] += b;
     }
+    fn nectar(&mut self, organic: f64) {
+        self.ledger.nectar_made += organic;
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -3093,6 +3099,7 @@ enum FaceEvent {
     Respired(f64),
     Litter(Site, f64),
     FruitSet(f64, bool, f64),
+    Nectar(f64),
 }
 
 struct FacesKept<'a> {
@@ -3109,6 +3116,9 @@ impl FaceSink for FacesKept<'_> {
     }
     fn fruit_set(&mut self, overhead: f64, visited: bool, b: f64) {
         self.events.push((self.slot, FaceEvent::FruitSet(overhead, visited, b)));
+    }
+    fn nectar(&mut self, organic: f64) {
+        self.events.push((self.slot, FaceEvent::Nectar(organic)));
     }
 }
 
@@ -3256,6 +3266,7 @@ fn face_step(
                     let n = nectar_amount.min(*reserve).max(0.0);
                     *reserve -= n;
                     f.nectar = n;
+                    sink.nectar(n);
                     f.visits = 0;
                     f.spur = SpurPhase::Flower;
                     f.spur_timer_s += vc.flower_s;

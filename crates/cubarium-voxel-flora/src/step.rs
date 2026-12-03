@@ -4482,6 +4482,7 @@ fn grow(
         ledger.fruit_overhead += b.overhead;
         ledger.fruit_fell[s.species.index()] += b.fell;
         ledger.fruit_made[s.species.index()] += b.made;
+        ledger.nectar_made += b.nectar;
     }
     // BLOOMCROWN-FRUIT: a fallen crop's seed lands in its own site's bank (the site the
     // stand grew on, which its growth alone wrote), in stand order; a bank that was empty
@@ -4573,6 +4574,8 @@ pub(crate) struct Booked {
     /// ([`SpeciesConfig::fruit_fall_seed_share`], `FloraLedger::fruit_sown`).
     made: f64,
     sown: [f64; 2],
+    /// ARRIVAL: nectar made this tick (`FloraLedger::nectar_made`).
+    nectar: f64,
 }
 
 impl Booked {
@@ -5003,6 +5006,7 @@ pub(crate) fn grow_stand_cause(
         if make > 0.0 {
             stand.reserve -= make;
             stand.nectar += make;
+            book.nectar += make;
             if let Some(left) = night_left.as_mut() {
                 *left = (*left - make).max(0.0);
                 book.night[1] += make;

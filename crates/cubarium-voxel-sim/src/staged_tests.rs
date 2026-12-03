@@ -18,6 +18,8 @@ fn seeded(width: u32, counts: Option<[usize; Founder::COUNT]>, reference_land_m2
     let mut flora = Flora::new(Default::default());
     let mut fauna_cfg = FaunaConfig::placeholder();
     fauna_cfg.founding.reference_land_m2 = reference_land_m2;
+    // These fixtures watch founded bodies from minute 0: the founding places them (ARRIVAL).
+    fauna_cfg.founding.arrival.mode = cubarium_voxel_fauna::ArrivalMode::AtFounding;
     let mut fauna = Fauna::new(fauna_cfg);
     let s = match counts {
         Some(c) => habitat::seed_with_founder_counts(&mut world, &mut flora, &mut fauna, c),

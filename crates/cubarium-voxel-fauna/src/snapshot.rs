@@ -260,7 +260,13 @@ use crate::{Fauna, FaunaCore, FaunaConfig};
 // 99: ECO-C1 — 1 organic unit = 1 kg dry across every lineage, colony worker, and food
 //     interface stock. Schema-98 worlds carry incompatible pre-kg organic units and are
 //     refused cleanly: no dual-version loader code (Wrysk, 2026-12-02).
-pub const SCHEMA: u32 = 99;
+// 100: ARRIVAL — arrival by capacity (Wrysk 2026-12-03): the layer carries the pending roster
+//     ([`crate::arrival::Arrivals`]: each lineage pending or arrived, its arrival time, the last
+//     check's supply and need, the production meter), and a fresh world founds no animal
+//     lineage until it arrives. A schema-99 world has every lineage placed at founding and no
+//     roster, so it is refused: no conversion, no dual-version code (no conversion: fauna
+//     schema 100 refuses 99 saves).
+pub const SCHEMA: u32 = 100;
 
 #[derive(Serialize)]
 struct EnvelopeOut<'a> {

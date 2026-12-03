@@ -4808,6 +4808,12 @@ pub struct FloraLedger {
     #[serde(with = "crate::keys::by_species")]
     pub foliage_taken: [f64; Species::COUNT],
     pub litter_taken: f64,
+    /// **Nectar made** (ARRIVAL), organic matter, cumulative: what the stands moved from
+    /// their reserves into their flowers and what the vines' flowers opened with. A
+    /// diagnostic inside the stand's material, in no `expected_*` total: the arrival rule
+    /// meters a nectar-feeder's food from it.
+    #[serde(default)]
+    pub nectar_made: f64,
     /// **Glassfilm budget** (R2a), organic matter, cumulative diagnostics: what
     /// [`Flora::seed_film`] introduced (also in `seeded_organic_in`), what the film grew
     /// (also in `fixed_in`), what it respired (also in `respired_out`), what dying sent to

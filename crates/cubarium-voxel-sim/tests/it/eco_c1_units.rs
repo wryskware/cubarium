@@ -118,7 +118,9 @@ fn fauna_schema_98_save_is_refused_cleanly() {
     let mut raw = cubarium_voxel::savefile::decompress(&fauna.save())
         .expect("decompress")
         .into_owned();
-    let needle = [0xa6, b's', b'c', b'h', b'e', b'm', b'a', 99u8];
+    // The current schema's header (ECO-C1 was 99; later bumps keep refusing 98).
+    let current = u8::try_from(cubarium_voxel_fauna::SCHEMA).expect("a one-byte schema");
+    let needle = [0xa6, b's', b'c', b'h', b'e', b'm', b'a', current];
     let pos = raw
         .windows(needle.len())
         .position(|w| w == needle)
@@ -126,8 +128,8 @@ fn fauna_schema_98_save_is_refused_cleanly() {
     raw[pos + needle.len() - 1] = 98;
     let err = format!("{:#}", Fauna::load(&raw).expect_err("schema 98 must fail"));
     assert!(
-        err.contains("98") && err.contains("99"),
-        "expected clean schema mismatch naming 98 and 99, got: {err}"
+        err.contains("98") && err.contains(&current.to_string()),
+        "expected clean schema mismatch naming 98 and {current}, got: {err}"
     );
 }
 

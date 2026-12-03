@@ -767,6 +767,81 @@ pub struct FoundingConfig {
     /// letting its placement fail (scenario maps, 2026-10-04).
     #[serde(default)]
     pub reference_land_m2: f64,
+    /// **Arrival by capacity** ([`ArrivalConfig`], Wrysk 2026-12-03, `design/direction.md`):
+    /// whether the animal lineages are placed at founding or arrive when the level below
+    /// can carry their smallest viable group.
+    #[serde(default)]
+    pub arrival: ArrivalConfig,
+}
+
+/// **How the animal lineages enter a fresh world** ([`ArrivalConfig::mode`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArrivalMode {
+    /// **Arrival by capacity** (the default): no animal lineage is placed at founding.
+    /// Each waits on a pending roster with its smallest viable group, and arrives when the
+    /// level below can carry that group (`cubarium_voxel_sim::arrival`).
+    #[default]
+    ByCapacity,
+    /// **Everything at founding**, as before arrival by capacity: every lineage's founders
+    /// are placed when the world is founded. The rate probe, tests and study tools that
+    /// need animals at minute 0 select this by name (`fauna.founding.arrival.mode =
+    /// "at_founding"`).
+    AtFounding,
+}
+
+/// **Arrival by capacity** (Wrysk, 2026-12-03: "arrival by capacity sounds fine"; the
+/// arithmetic is `design/7_Research/food-pyramid-2026-12-03.md`). Once every
+/// `check_days` world days the live world is read: a plant-eater is ready when
+/// `plant_take_share` of the yearly production of the foods it reaches (metered over the
+/// last check interval) covers what its group must take, a hunter when `hunter_take_share`
+/// of its prey's yearly yield covers its group's need. A lineage ready for `sustain_days`
+/// arrives, fed, by the founding's own placement; after that it grows only by breeding.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ArrivalConfig {
+    /// At founding, or by capacity (the default).
+    pub mode: ArrivalMode,
+    /// The share of its foods' yearly production a plant-eating lineage's group may take.
+    pub plant_take_share: f64,
+    /// The share of its prey's yearly yield a hunting lineage's group may take.
+    pub hunter_take_share: f64,
+    /// World days a lineage must stay ready, check after check, before its group arrives.
+    pub sustain_days: f64,
+    /// World days between readiness checks; production is metered over each interval.
+    pub check_days: f64,
+    /// A lineage that has arrived and died out goes back on the pending roster (off: it
+    /// stays gone).
+    pub rearrive: bool,
+    /// The share of cruise motor effort an awake body is assumed to spend moving, for the
+    /// spend a body's need is costed at before any body exists (the pyramid tool's
+    /// `effort`, eco_lint's 0.3).
+    pub assumed_effort: f64,
+    /// The share of its reserve cap a prey carcass carries beyond its body, for the prey
+    /// yield a hunter's readiness reads (the pyramid tool's `carcass_reserve`).
+    pub carcass_reserve: f64,
+}
+
+impl Default for ArrivalConfig {
+    fn default() -> ArrivalConfig {
+        ArrivalConfig {
+            mode: ArrivalMode::ByCapacity,
+            plant_take_share: 0.20,
+            hunter_take_share: 0.25,
+            sustain_days: 1.0,
+            check_days: 1.0,
+            rearrive: false,
+            assumed_effort: 0.3,
+            carcass_reserve: 0.5,
+        }
+    }
+}
+
+impl ArrivalConfig {
+    /// Whether the animal lineages arrive by capacity rather than at founding.
+    pub fn by_capacity(&self) -> bool {
+        self.mode == ArrivalMode::ByCapacity
+    }
 }
 
 fn default_arrival_stomach() -> f64 {
@@ -796,6 +871,7 @@ impl Default for FoundingConfig {
             accept_founder_hours: 0.05,
             clearance_margin_m: 0.03,
             reference_land_m2: 0.0,
+            arrival: ArrivalConfig::default(),
         }
     }
 }

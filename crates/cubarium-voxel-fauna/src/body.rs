@@ -647,6 +647,12 @@ pub struct FounderPhysiology {
     /// proportionally to wide except for vh/ls"). Not a number, so it has no registry row.
     #[serde(default)]
     pub founding_per_world: bool,
+    /// **The smallest viable group** arrival by capacity brings in
+    /// ([`crate::ArrivalConfig`]), in `founding_count`'s units (bodies, clutches or packs).
+    /// 0, the default, is the founding count the world would have placed at founding
+    /// (scaled by land unless founded per world).
+    #[serde(default)]
+    pub arrival_group: usize,
     /// **A water-bound body** (roster R2b, the ripple-snail): it never drowns, pays no
     /// wade refusal, and refuses a step whose destination support face has no standing
     /// water within [`FounderPhysiology::water_margin_m`]. `false` for every other
@@ -2519,6 +2525,7 @@ impl FounderPhysiology {
                 founding_together: false,
                 founding_min_region_faces: 0,
                 founding_per_world: false,
+                arrival_group: 0,
                 aquatic: false,
                 water_margin_m: 0.0,
                 amphibious: None,
@@ -2644,6 +2651,7 @@ impl FounderPhysiology {
                 founding_together: false,
                 founding_min_region_faces: 0,
                 founding_per_world: false,
+                arrival_group: 0,
                 aquatic: false,
                 water_margin_m: 0.0,
                 amphibious: None,
@@ -2797,6 +2805,7 @@ impl FounderPhysiology {
                 founding_together: false,
                 founding_min_region_faces: 0,
                 founding_per_world: false,
+                arrival_group: 0,
                 aquatic: false,
                 water_margin_m: 0.0,
                 amphibious: None,
@@ -2958,6 +2967,7 @@ impl FounderPhysiology {
                     founding_site: FoundingSite::AtFood,
                     founding_count: 0,
                     founding_per_world: true,
+                    arrival_group: 0,
                     // LS-TOGETHER, Wrysk 2026-10-11: "those loftstriders can never meet
                     // each other to breed". Found one family on a shared home range.
                     founding_together: true,
@@ -3265,6 +3275,7 @@ impl FounderPhysiology {
                     founding_site: FoundingSite::AtFood,
                     founding_count: 0,
                     founding_per_world: true,
+                    arrival_group: 0,
                     pack: Some(Pack::chorister_derived(clocks, maint)),
                     // Built on the lanternjaw, but no formidable adult (LANTERNJAW-LIFE)
                     // and no counter-strike (HUNT-ESCAPE).

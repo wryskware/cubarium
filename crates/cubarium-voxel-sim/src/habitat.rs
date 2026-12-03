@@ -376,6 +376,10 @@ pub struct Seeded {
     pub land_scale: f64,
     /// The founder counts the seeder asked for after scaling, by [`Founder::index`].
     pub wanted: [usize; Founder::COUNT],
+    /// **Arrival by capacity**: the groups left pending on the roster
+    /// ([`crate::arrival`]), in `founding_count`'s units, by [`Founder::index`]; all zero
+    /// in the at-founding mode.
+    pub pending: [usize; Founder::COUNT],
 }
 
 /// Standing water deeper than this share of a voxel makes a support face water, not
@@ -1025,12 +1029,36 @@ pub(crate) fn seed_pre_rolled_reserved(
     let scale = land_scale(&fauna.config().founding, land);
     let founder_counts = scaled_founder_counts(fauna.config(), founder_counts, scale);
     let wanted = founder_counts;
-    let founder_counts = std::array::from_fn(|i| founder_counts[i].saturating_sub(
-        match fauna.config().founder(Founder::ALL[i]).founding {
-            cubarium_voxel_fauna::Founding::Pack => reserved.packs[i],
-            cubarium_voxel_fauna::Founding::Clutches => fauna.view().clutches.iter().filter(|c| c.lineage == Founder::ALL[i]).count(),
-            _ => reserved.bodies[i],
-        }));
+    let present: [usize; Founder::COUNT] = std::array::from_fn(|i| match fauna.config().founder(Founder::ALL[i]).founding {
+        cubarium_voxel_fauna::Founding::Pack => reserved.packs[i],
+        cubarium_voxel_fauna::Founding::Clutches => fauna.view().clutches.iter().filter(|c| c.lineage == Founder::ALL[i]).count(),
+        _ => reserved.bodies[i],
+    });
+    let mut founder_counts: [usize; Founder::COUNT] = std::array::from_fn(|i| founder_counts[i].saturating_sub(present[i]));
+    // **Arrival by capacity** (the default, [`crate::arrival`]): no animal lineage the
+    // founding would place is placed now. Each goes on the pending roster with its group,
+    // and the acceptance asks for none of it. Life authored onto the map counts as arrived.
+    let mut accept_wanted = wanted;
+    let mut roster = [(cubarium_voxel_fauna::arrival::ArrivalState::Off, 0usize); Founder::COUNT];
+    let by_capacity = fauna.config().founding.arrival.by_capacity();
+    if by_capacity {
+        for f in Founder::ALL {
+            let i = f.index();
+            let phys = fauna.config().founder(f);
+            if wanted[i] == 0 || !crate::arrival::on_roster(phys) {
+                continue;
+            }
+            let group = if phys.arrival_group > 0 { phys.arrival_group } else { wanted[i] };
+            roster[i] = if present[i] > 0 {
+                (cubarium_voxel_fauna::arrival::ArrivalState::Arrived, group)
+            } else {
+                (cubarium_voxel_fauna::arrival::ArrivalState::Pending, group)
+            };
+            founder_counts[i] = 0;
+            accept_wanted[i] = present[i];
+        }
+    }
+    let founder_counts = founder_counts;
     let scaled_cap = |cap: u32| scaled_count(cap as usize, scale);
     let mut seeded = Seeded {
         settle: pre.settle,
@@ -1052,6 +1080,10 @@ pub(crate) fn seed_pre_rolled_reserved(
     let sites = &pre.sites;
     let wettest = &pre.wettest;
     let Some(highest_y) = sites.iter().map(|s| s.y).max() else {
+        if by_capacity {
+            crate::arrival::open(world, flora, fauna, roster);
+            seeded.pending = roster.map(|(state, group)| if state == cubarium_voxel_fauna::arrival::ArrivalState::Pending { group } else { 0 });
+        }
         watcher.accepting();
         stage.next("acceptance");
         seeded.acceptance = accept(world, flora, fauna, founder_counts);
@@ -1452,6 +1484,10 @@ pub(crate) fn seed_pre_rolled_reserved(
     // with an eating bout, the Veilhound pack with a hunt in minute 1.
     stage.next("arrival_and_ledger");
     arrive_fed(fauna);
+    if by_capacity {
+        crate::arrival::open(world, flora, fauna, roster);
+        seeded.pending = roster.map(|(state, group)| if state == cubarium_voxel_fauna::arrival::ArrivalState::Pending { group } else { 0 });
+    }
 
     seeded.imported_organic = flora.view().ledger.seeded_organic_in
         + flora.view().ledger.deposited_organic_in
@@ -1462,7 +1498,7 @@ pub(crate) fn seed_pre_rolled_reserved(
     for i in 0..Founder::COUNT { seeded.founders[i] += reserved.bodies[i]; }
     for i in 0..Species::COUNT { seeded.stands_by_species[i] += reserved.stands[i]; }
     seeded.stands += reserved.stands.iter().sum::<usize>();
-    seeded.acceptance = accept_cached(world, flora, fauna, wanted, &mut routes);
+    seeded.acceptance = accept_cached(world, flora, fauna, accept_wanted, &mut routes);
     watcher.judged();
     seeded
 }
@@ -2979,6 +3015,60 @@ pub fn introduce_packs(
     found_packs(world, flora, fauna, founder, n, stores, None)
 }
 
+/// **A lineage's group arrives** (arrival by capacity, [`crate::arrival`]): `units` of it
+/// (bodies, packs or clutches) placed as the founding places them — bodies by the
+/// lineage's founding site rule on the support faces with the water standing now, packs on
+/// covered dens, an egg bank among its prey — arriving as founders do
+/// ([`founder_arrival`]) and fed ([`FoundingConfig::arrival_stomach`]). A family founded
+/// together is recorded as one, and a larva lineage's founding cohorts go on its hosts.
+/// Faces holding a stand or a body are kept clear as the founding keeps its plant founders'.
+/// The bodies placed (eggs, for an egg bank); 0 when the world had nowhere for them.
+///
+/// [`FoundingConfig::arrival_stomach`]: cubarium_voxel_fauna::FoundingConfig::arrival_stomach
+pub fn arrive(world: &World, flora: &mut Flora, fauna: &mut Fauna, founder: Founder, units: usize) -> usize {
+    use cubarium_voxel_fauna::Founding;
+    if units == 0 {
+        return 0;
+    }
+    let phys = *fauna.config().founder(founder);
+    let births_before = fauna.view().ledger.births;
+    let placed = match phys.founding {
+        Founding::Pack => {
+            let stores = founder_arrival(&fauna.config().founding);
+            let _ = found_packs(world, flora, fauna, founder, units, stores, None);
+            fauna.view().animals.iter().filter(|a| a.founder == Some(founder) && a.id >= births_before).count()
+        }
+        Founding::Clutches => bury_founding_clutches(world, flora, fauna, founder, units).unwrap_or(0),
+        Founding::PerHost => 0,
+        Founding::Bodies => {
+            let sites = support_sites(world);
+            let wettest: Vec<f64> = {
+                let view = world.view();
+                sites.iter().map(|s| view.water_depth_m(i64::from(s.x), s.y, s.z)).collect()
+            };
+            let mut taken: Vec<Site> = flora.view().stands.iter().map(|s| s.site).collect();
+            taken.extend(fauna.view().animals.iter().map(|a| a.site));
+            taken.sort_unstable();
+            taken.dedup();
+            let stores = vec![founder_arrival(&fauna.config().founding); units];
+            let placed = place_bodies(world, flora, fauna, founder, &stores, &sites, &wettest, &mut taken, usize::MAX);
+            if phys.founding_together && !placed.ids.is_empty() {
+                fauna.record_founding_family(&placed.ids, placed.ids[0]);
+            }
+            if phys.larva.is_some() && placed.placed > 0 {
+                let _ = fauna.found_larvae(world, flora, founder);
+            }
+            placed.placed
+        }
+    };
+    let share = fauna.config().founding.arrival_stomach;
+    let ids: Vec<u64> = fauna.view().animals.iter().filter(|a| a.founder == Some(founder) && a.id >= births_before).map(|a| a.id).collect();
+    for id in ids {
+        fauna.set_arrival_stomach(id, share);
+    }
+    placed
+}
+
 /// [`introduce_packs`] with every pack `size` adults instead of the table's `pack_size`
 /// (a constructed start's pack sized to its prey, `design/handoffs/assembly-step1-2026-10-03.md`).
 pub fn introduce_packs_sized(
@@ -4196,7 +4286,7 @@ mod tests {
             }
         }
         let mut flora = Flora::new(Default::default());
-        let mut fauna = Fauna::new(cubarium_voxel_fauna::FaunaConfig::placeholder());
+        let mut fauna = Fauna::new(at_founding(cubarium_voxel_fauna::FaunaConfig::placeholder()));
         let sc = flora.config().species(Species::Springturf).clone();
         assert!(flora.apply(
             &mut world,
@@ -4219,7 +4309,7 @@ mod tests {
         let mut cfg = *fauna.config();
         cfg.founding.reference_land_m2 = 0.0;
         cfg.founding.accept_founder_hours = if upkeep > 0.0 { stock / (2.0 * 4.0 * upkeep) } else { 1.0 };
-        fauna = Fauna::new(cfg);
+        fauna = Fauna::new(at_founding(cfg));
         let out = seed_with_founder_counts(
             &mut world,
             &mut flora,
@@ -4950,10 +5040,17 @@ mod tests {
         );
     }
 
+    /// ARRIVAL: these tests watch the founders the founding places, so they found in the
+    /// at-founding mode by name (arrival by capacity places none at founding).
+    fn at_founding(mut c: cubarium_voxel_fauna::FaunaConfig) -> cubarium_voxel_fauna::FaunaConfig {
+        c.founding.arrival.mode = cubarium_voxel_fauna::ArrivalMode::AtFounding;
+        c
+    }
+
     fn seeded(world: World) -> (World, Flora, Fauna, Seeded) {
         let mut world = world;
         let mut flora = Flora::new(Default::default());
-        let mut fauna = Fauna::new(cubarium_voxel_fauna::FaunaConfig::placeholder());
+        let mut fauna = Fauna::new(at_founding(cubarium_voxel_fauna::FaunaConfig::placeholder()));
         let summary = seed(&mut world, &mut flora, &mut fauna);
         (world, flora, fauna, summary)
     }
@@ -5024,7 +5121,7 @@ mod tests {
         }
         let mut world = crate::scene::authored(config());
         let mut flora = Flora::new(Default::default());
-        let mut fauna = Fauna::new(fauna_cfg);
+        let mut fauna = Fauna::new(at_founding(fauna_cfg));
         let got = seed(&mut world, &mut flora, &mut fauna);
         assert_eq!(got.founders[Founder::Blind.index()], 0, "count 0 founds nothing: {got:?}");
         assert_eq!(got.litter_tiles, 0, "and lays no starter litter");
@@ -5068,7 +5165,7 @@ mod tests {
         flora_config.glowcap.sun_cap_loss_per_s = 0.0;
         flora_config.glowcap.sun_mycelium_loss_per_s = 0.0;
         let mut flora = Flora::new(flora_config);
-        let mut fauna = Fauna::new(params.fauna.clone());
+        let mut fauna = Fauna::new(at_founding(params.fauna.clone()));
         let pre = pre_roll(&mut world, true);
         // The authored scene's own glowcaps all sit in a 13-face pocket the capgnawer's
         // founding faces (crag fix 2: the largest walkable component) exclude. Stock two
@@ -5188,7 +5285,7 @@ mod tests {
         assert_eq!(params.fauna.founder_counts()[snail.index()], 8, "the preset's count");
         let mut world = crate::scene::authored(config());
         let mut flora = Flora::new(params.flora.clone());
-        let mut fauna = Fauna::new(params.fauna.clone());
+        let mut fauna = Fauna::new(at_founding(params.fauna.clone()));
         let got = seed(&mut world, &mut flora, &mut fauna);
         assert_eq!(flora.view().film_sites().count(), 0, "no film without the knob");
         assert_eq!(got.founders[snail.index()], 0, "no film, no snail: {got:?}");
@@ -5202,7 +5299,7 @@ mod tests {
         assert!(params.flora.seed_film_at_founding, "the preset sets the knob");
         let mut world = crate::scene::authored(config());
         let mut flora = Flora::new(params.flora.clone());
-        let mut fauna = Fauna::new(params.fauna.clone());
+        let mut fauna = Fauna::new(at_founding(params.fauna.clone()));
         let got = seed(&mut world, &mut flora, &mut fauna);
         let fv = flora.view();
         assert!(fv.film_sites().count() > 0, "the founding seeded film");
@@ -5253,7 +5350,7 @@ mod tests {
         assert_eq!(params.fauna.founder_counts()[bw.index()], 6, "the preset's count is honoured");
         let mut world = crate::scene::authored(config());
         let mut flora = Flora::new(Default::default());
-        let mut fauna = Fauna::new(params.fauna.clone());
+        let mut fauna = Fauna::new(at_founding(params.fauna.clone()));
         let got = seed(&mut world, &mut flora, &mut fauna);
         let placed = got.founders[bw.index()];
         assert!((1..=6).contains(&placed), "up to the preset's six: {got:?}");
@@ -5333,7 +5430,7 @@ mod tests {
         );
         let mut world = crate::scene::authored(config());
         let mut flora = Flora::new(Default::default());
-        let mut fauna = Fauna::new(params.fauna.clone());
+        let mut fauna = Fauna::new(at_founding(params.fauna.clone()));
         let got = seed(&mut world, &mut flora, &mut fauna);
         let placed = got.founders[sp.index()];
         assert!((1..=4).contains(&placed), "up to the preset's four: {got:?}");
@@ -5472,7 +5569,7 @@ mod tests {
         assert_eq!(params.fauna.founder_counts()[c.index()], 1, "the preset's one pack");
         let mut world = crate::scene::authored(config());
         let mut flora = Flora::new(Default::default());
-        let mut fauna = Fauna::new(params.fauna.clone());
+        let mut fauna = Fauna::new(at_founding(params.fauna.clone()));
         let got = seed(&mut world, &mut flora, &mut fauna);
         let size = fauna.config().founder(c).pack.expect("a pack lineage").pack_size;
         assert_eq!(got.founders[c.index()], size, "bodies founded: {got:?}");
@@ -5587,7 +5684,7 @@ mod tests {
             let mut flora = Flora::new(Default::default());
             let mut fc = cubarium_voxel_fauna::FaunaConfig::placeholder();
             fc.founding.arrival_reserve = 0.05;
-            let mut fauna = Fauna::new(fc);
+            let mut fauna = Fauna::new(at_founding(fc));
             let summary = seed(&mut world, &mut flora, &mut fauna);
             (world, flora, fauna, summary)
         };
@@ -6058,6 +6155,7 @@ mod tests {
         let mut layers = crate::found::LayerConfig::new(&crate::params::Params::defaults(), cfg.voxel_m);
         // Counts at full scale on a small ring: the table's counts, not shrunk to zero.
         layers.fauna.founding.reference_land_m2 = 0.0;
+        layers.fauna.founding.arrival.mode = cubarium_voxel_fauna::ArrivalMode::AtFounding;
         let mut counts = [0; Founder::COUNT];
         for (founder, n) in [
             (Founder::Blind, 2),

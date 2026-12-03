@@ -270,6 +270,8 @@ fn founder_rows() -> Vec<Row> {
             .prov("decision"),
         r("founding_count", "bodies (clutches for an egg bank)", nonneg, "how many a fresh world founds (a new lineage's default 0)")
             .prov("decision"),
+        r("arrival_group", "bodies (clutches, packs)", nonneg, "arrival by capacity: the smallest viable group that arrives, in founding_count's units (0: the founding count the world would have placed)")
+            .prov("decision"),
         r("founding_together", "switch", fraction, "AtFood bodies share one walkable region; a giraffe herd or family shares a range")
             .optional().prov("decision"),
         r("founding_min_region_faces", "walkable faces", nonneg, "minimum AtFood founding region size; a home range must be big enough to live in")
@@ -1317,6 +1319,14 @@ fn knob_rows() -> Vec<Row> {
         f("accept_founder_hours", "founder-hours", nonneg, "founder-hours of adult upkeep a component's stock must cover per founder").search(0.01, 6.0),
         f("clearance_margin_m", "m", nonneg, "slack added to the founder's disc radius when choosing where founders may be placed"),
         f("reference_land_m2", "m2", nonneg, "dry support area the founding counts are written for; positive scales counts and plant founder caps by the world's own area (0: counts as written)").prov("decision"),
+        // Arrival by capacity (Wrysk 2026-12-03; `mode` is a switch by name: no row).
+        f("arrival.plant_take_share", "fraction of yearly production", fraction, "arrival by capacity: the share of its reachable foods' yearly production a plant-eater's group may take").prov("decision"),
+        f("arrival.hunter_take_share", "fraction of yearly prey yield", fraction, "arrival by capacity: the share of its prey's yearly yield a hunter's group may take").prov("decision"),
+        f("arrival.sustain_days", "world days", nonneg, "arrival by capacity: how long a lineage must stay ready before its group arrives").prov("decision"),
+        f("arrival.check_days", "world days", Range::positive(), "arrival by capacity: world days between readiness checks; production is metered over each interval").prov("decision"),
+        f("arrival.rearrive", "switch", fraction, "arrival by capacity: a lineage that died out goes back on the pending roster").optional().prov("decision"),
+        f("arrival.assumed_effort", "fraction of cruise motor", nonneg, "arrival by capacity: the movement an awake body is costed at before any body exists (pyramid effort)"),
+        f("arrival.carcass_reserve", "fraction of reserve cap", fraction, "arrival by capacity: the reserve a prey carcass carries beyond its body, for a hunter's prey yield (pyramid carcass_reserve)"),
     ]);
     rows
 }

@@ -41,6 +41,7 @@ mod memory;
 mod encounter;
 #[cfg(test)] mod colonist_step_indep_tests;
 mod knobs;
+pub mod arrival;
 mod hunt;
 mod manifest;
 pub(crate) mod observe_v3;
@@ -299,7 +300,7 @@ pub use manifest::{
     BLIND_INPUTS, BLIND_OUTPUTS, BROWSER_INPUTS, BROWSER_OUTPUTS, SCENT_REFERENCE, TREMOR_REFERENCE,
     HEIGHT_REFERENCE_M,
 };
-pub use knobs::{CueConfig, FoundingConfig, HuntConfig, LifeConfig, LightConfig, PerceptionConfig, PredationConfig, ScentConfig, TeacherConfig};
+pub use knobs::{ArrivalConfig, ArrivalMode, CueConfig, FoundingConfig, HuntConfig, LifeConfig, LightConfig, PerceptionConfig, PredationConfig, ScentConfig, TeacherConfig};
 pub use hunt::{FruitlessPatch, HuntMemory, HuntMode, accepts, attack_chance, attack_preference, encounter_share, profitability, FRUITLESS_SLOTS};
 pub use pose::Pose;
 pub use flight::{flyer_fits_on_face, flyer_sheltered};
@@ -5835,6 +5836,10 @@ pub struct FaunaCore {
     /// The next pack's id: ids are never reused.
     #[serde(default)]
     next_pack: u64,
+    /// **The pending roster** (arrival by capacity, [`arrival::Arrivals`]): which lineages
+    /// wait for the level below to carry them, which have arrived and when.
+    #[serde(default)]
+    arrivals: arrival::Arrivals,
 }
 
 /// **LJ-HOSTSWITCH's readout** ([`Fauna::host_switches`]), since construction or load: what
@@ -7529,6 +7534,7 @@ impl FaunaCore {
             blooms: flight::BloomCache::default(),
             packs: Vec::new(),
             next_pack: 0,
+            arrivals: arrival::Arrivals::default(),
             face_sky: (None, FxHashMap::default()),
             dry: Default::default(),
             calls: Vec::new(),
@@ -7799,6 +7805,17 @@ impl FaunaCore {
     /// The packs standing in the world (roster R3), by id.
     pub fn packs(&self) -> &[PackRecord] {
         &self.packs
+    }
+
+    /// **The pending roster** (arrival by capacity): read by the census and the arrival rule.
+    pub fn arrivals(&self) -> &arrival::Arrivals {
+        &self.arrivals
+    }
+
+    /// The pending roster, to write: the founding opens it and the arrival rule
+    /// (`cubarium_voxel_sim::arrival`) advances it, between ticks.
+    pub fn arrivals_mut(&mut self) -> &mut arrival::Arrivals {
+        &mut self.arrivals
     }
 
     /// One pack, by id.

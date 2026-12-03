@@ -1,4 +1,4 @@
-//! **The food pyramid's arithmetic** (`examples/pyramid.rs`): what a world's yearly food
+//! **The food pyramid's arithmetic** (`cubarium-webmodel` `examples/pyramid.rs`, and the arrival rule, [`crate::arrival`]): what a world's yearly food
 //! supports at each level. Plain functions of explicit numbers, so every printed figure can
 //! name what it came from and a test can check it by hand.
 //!
