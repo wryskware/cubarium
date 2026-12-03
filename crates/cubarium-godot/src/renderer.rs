@@ -695,13 +695,22 @@ impl WorldRenderer {
     /// under it, −1 for none: PICK-STAND), `sky`, and over a surface `cell` (Vector3i, voxels),
     /// `face` (0 −z front, 1 +y top, 2 +z back, 3 −x, 4 +x, 5 −y bottom), `kind` (1 terrain,
     /// 2 a stamped plant or animal cell), `material`, `depth` (voxels); {} before a pick.
+    /// A tuft also carries `groundcover` with its support `cell` and `species`.
     #[func]
     fn free_pick(&self) -> VarDictionary {
         let mut d = VarDictionary::new();
         let Some(p) = self.hosted.as_ref().and_then(|h| h.free_pick()) else { return d };
         d.set("at", Vector2i::new(p.at.0 as i32, p.at.1 as i32));
         d.set("animal", p.animal.map_or(-1, |id| id as i64));
-        d.set("stand", p.stand.map_or(-1, |id| id as i64));
+        if let Some((site, species)) = p.groundcover() {
+            let mut cover = VarDictionary::new();
+            cover.set("cell", Vector3i::new(site.x as i32, site.y as i32, site.z as i32));
+            cover.set("species", &GString::from(species.name()));
+            d.set("groundcover", &cover);
+            d.set("stand", -1i64);
+        } else {
+            d.set("stand", p.stand.map_or(-1, |id| id as i64));
+        }
         d.set("sky", p.hit.is_none());
         if let Some(h) = p.hit {
             d.set("cell", Vector3i::new(h.cell[0] as i32, h.cell[1] as i32, h.cell[2] as i32));

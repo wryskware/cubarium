@@ -1106,6 +1106,12 @@ pub struct FreePick {
 }
 
 impl FreePick {
+    /// The support face and species of a picked ground-cover tuft. The hit cell
+    /// itself can be elsewhere in the tuft's model.
+    pub fn groundcover(&self) -> Option<(cubarium_voxel_flora::Site, cubarium_voxel_flora::Species)> {
+        crate::voxel::tufts::tuft_site_species(self.stand?)
+    }
+
     /// ORBIT-PIVOT: what this pick names as the pivot of an orbit drag pressed at picture pixel
     /// `at`: `Some(Some(p))` the surface point under it, `Some(None)` sky, and `None` when the
     /// pick is of another pixel (more than [`free_cam::PIVOT_SLOP_PX`] away), so says nothing.

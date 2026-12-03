@@ -515,6 +515,36 @@ impl SnapRig {
     }
 }
 
+#[test]
+fn picking_stamped_tufts_names_the_support_and_species() {
+    use crate::sink::gpu::voxel::hosted::{FreePick, free_cam::SurfaceHit};
+
+    let mut r = SnapRig::new(FloraConfig::default());
+    r.stands.track_owners();
+    let f = row_field(|_, _| {});
+    assert_eq!(r.pack(&f), 5);
+    let named = f.sorted().next().expect("a full field cell").site;
+    let id = r.stands.owner_id(i64::from(named.x), named.y + 1, named.z);
+    assert!(id.is_some(), "the stamped leaf has an owner");
+    let mut pick = FreePick {
+        at: (0, 0),
+        hit: Some(SurfaceHit {
+            cell: [named.x, named.y + 1, named.z],
+            face: 1, kind: 2, material: 0, depth: 1.0, plant_slot: None,
+        }),
+        animal: None,
+        stand: id,
+        cam: cubarium_gpu::wgpu_backend::render_core::CoreCamera::perspective(
+            [0.0; 3], 0.0, 0.0, 45.0, 1.0,
+        ),
+        size: (1, 1),
+        tag: 0,
+    };
+    assert_eq!(pick.groundcover(), Some((Site { x: 2, y: 3, z: 2 }, T)));
+    pick.stand = Some(42);
+    assert_eq!(pick.groundcover(), None);
+}
+
 /// **Change-only through the snapshot path**: an unchanged field dirties no cell, and one
 /// face going bare dirties only its own column. Catches tufts re-stamped every fill, ids
 /// that churn between fills (every tuft restamped), and a change leaking to its neighbours.
