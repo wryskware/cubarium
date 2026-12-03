@@ -2165,6 +2165,8 @@ pub(crate) struct DrinkScratch {
     /// The batched withdrawal's `(voxel, volume)` list, ascending, and what each gave.
     batch: Vec<(usize, f64)>,
     gave: Vec<f64>,
+    /// Under a plan, the batch positions bounded below their plan by the live world.
+    bounded: Vec<u32>,
 }
 
 /// Cells per **band** of the drink's per-cell scratch: the wants are filed by band as they
@@ -2893,11 +2895,27 @@ impl DrinkPlan {
     /// once for the batch, and keeps every receipt for
     /// [`crate::Flora::finish_drink`]. Touches no plant.
     pub fn withdraw(&mut self, world: &mut World) {
+        self.withdraw_with(world, 1);
+    }
+
+    /// Tests: the last withdrawal's batch length and how many of its cells came up short.
+    #[cfg(test)]
+    pub(crate) fn withdrawn_counts(&self) -> (usize, usize) {
+        (self.0.batch.len(), self.0.short.len())
+    }
+
+    /// [`DrinkPlan::withdraw`] over `threads` (PAR-START): the bounds read band by band on
+    /// the compute pool, the withdrawal split by soil column on the water pool
+    /// ([`World::withdraw_pores_with`]); the same batch, receipts and books to the bit.
+    pub fn withdraw_with(&mut self, world: &mut World, threads: usize) {
+        let threads = if serial_reference() { 1 } else { threads };
+        let below = chunk_floor(WITHDRAW_SERIAL_BELOW);
         let DrinkScratch {
             cell,
             receipts,
             short,
             batch,
+            bounded,
             gave,
             ..
         } = &mut self.0;
@@ -2905,25 +2923,76 @@ impl DrinkPlan {
         short.clear();
         // Every planned voxel's bound against the live world now, then one batched
         // withdrawal in ascending voxel order.
-        batch.clear();
         {
             let view = world.view();
-            for &(voxel, totals) in cell.0.iter().flatten() {
+            withdraw_batch(cell, &view, batch, bounded, threads);
+        }
+        world.withdraw_pores_below(batch, gave, threads, below);
+        receipts.extend_from_slice(gave);
+        // Short only where the water left less than the plan: a receipt a rounding
+        // below its request is the chained tick's receipt too.
+        for &k in bounded.iter() {
+            short.push((batch[k as usize].0 as u32, gave[k as usize]));
+        }
+    }
+}
+
+/// Planned drink cells under which [`DrinkPlan::withdraw_with`] withdraws on the calling
+/// thread, and the fewest a worker reads the bounds of (layout numbers, not knobs: below
+/// them the pool's hand-off costs more than the cells).
+pub(crate) const WITHDRAW_SERIAL_BELOW: usize = 2048;
+const WITHDRAW_CHUNK: usize = 1024;
+
+/// The withdrawal's batch: every planned voxel's `(voxel, volume)` in ascending voxel
+/// order, its volume the plan bounded by the cell's drinkable water now; and the batch
+/// positions whose bound fell below the plan (`volume < planned`), ascending. The bands'
+/// cells, end to end, are read in contiguous runs on the compute pool ([`for_chunks_floor`])
+/// and the runs joined in order: the same batch at any thread count.
+fn withdraw_batch(cell: &DrinkCells, view: &VoxelView<'_>, batch: &mut Vec<(usize, f64)>, bounded: &mut Vec<u32>, threads: usize) {
+    batch.clear();
+    bounded.clear();
+    // Where each band's cells start, end to end.
+    let mut starts = Vec::with_capacity(cell.0.len() + 1);
+    let mut n = 0;
+    for band in &cell.0 {
+        starts.push(n);
+        n += band.len();
+    }
+    starts.push(n);
+    let read = |range: std::ops::Range<usize>, batch: &mut Vec<(usize, f64)>, bounded: &mut Vec<u32>| {
+        let mut b = starts.partition_point(|&s| s <= range.start) - 1;
+        let mut at = range.start;
+        while at < range.end {
+            let band = &cell.0[b];
+            let (from, to) = (at - starts[b], (range.end - starts[b]).min(band.len()));
+            for &(voxel, totals) in &band[from..to] {
                 let planned = totals[1];
                 if planned > 0.0 {
-                    batch.push((voxel, planned.min(drinkable_m3(&view, voxel)).max(0.0)));
+                    let volume = planned.min(drinkable_m3(view, voxel)).max(0.0);
+                    if volume < planned {
+                        bounded.push(batch.len() as u32);
+                    }
+                    batch.push((voxel, volume));
                 }
             }
+            at = starts[b] + to;
+            b += 1;
         }
-        world.withdraw_pores(batch, gave);
-        for (&(voxel, volume), &got) in batch.iter().zip(gave.iter()) {
-            receipts.push(got);
-            // Short only where the water left less than the plan: a receipt a rounding
-            // below its request is the chained tick's receipt too.
-            if volume < cell[voxel][1] {
-                short.push((voxel as u32, got));
-            }
-        }
+    };
+    if chunk_count_floor(n, threads, WITHDRAW_CHUNK) <= 1 {
+        read(0..n, batch, bounded);
+        return;
+    }
+    let mut states: Vec<()> = Vec::new();
+    let parts = for_chunks_floor(n, threads, WITHDRAW_CHUNK, &mut states, || (), |range, _| {
+        let (mut b, mut s) = (Vec::new(), Vec::new());
+        read(range, &mut b, &mut s);
+        (b, s)
+    });
+    for (b, s) in parts {
+        let base = batch.len() as u32;
+        bounded.extend(s.into_iter().map(|k| base + k));
+        batch.extend_from_slice(&b);
     }
 }
 
@@ -7666,6 +7735,7 @@ impl cubarium_voxel::memory::HeapBytes for DrinkScratch {
         r.vec(&child(p, "receipts"), &self.receipts);
         r.vec(&child(p, "batch"), &self.batch);
         r.vec(&child(p, "gave"), &self.gave);
+        r.vec(&child(p, "bounded"), &self.bounded);
         self.chunks.heap_bytes(r, &child(p, "chunks"));
     }
 }
