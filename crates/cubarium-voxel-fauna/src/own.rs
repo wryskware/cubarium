@@ -644,8 +644,6 @@ pub(crate) trait Rules: Layer {
     /// Body `id`'s percept record, to write (made when it has none): on a decision only its
     /// own body's.
     fn percept_mut(&mut self, id: u64) -> &mut crate::Percept;
-    /// The carcass faces of this tick ([`Fauna::carcass_sites`]).
-    fn carcass_sites_now(&mut self) -> Vec<cubarium_voxel_flora::Site>;
     /// Hunter `id`'s route field to node `goal` ([`Cx::hunt_path`]): its own side entry
     /// (`side.hunt_paths`); on a decision only its own body's.
     fn hunt_path(
@@ -682,9 +680,6 @@ impl Rules for Cx<'_> {
     }
     fn percept_mut(&mut self, id: u64) -> &mut crate::Percept {
         self.side.percepts.entry(id).or_default()
-    }
-    fn carcass_sites_now(&mut self) -> Vec<cubarium_voxel_flora::Site> {
-        self.carcass_sites().to_vec()
     }
     fn hunt_path(
         &mut self,
@@ -758,18 +753,6 @@ impl Rules for Own<'_> {
     fn percept_mut(&mut self, id: u64) -> &mut crate::Percept {
         assert_eq!(id, self.id, "a decision writes only its own record");
         side!(self, percepts).entry()
-    }
-    fn carcass_sites_now(&mut self) -> Vec<cubarium_voxel_flora::Site> {
-        if let Base::Live(f) = &mut self.base {
-            return f.carcass_sites().to_vec();
-        }
-        match self.base.get().carcass_sites_current() {
-            Some(s) => s.to_vec(),
-            None => {
-                self.bail();
-                Vec::new()
-            }
-        }
     }
     /// FAUNA-MAPS stage 1: the hunter's field in its own side entry, on either base (a live
     /// base applies it with the body's other entries), the cache's counters a claim.

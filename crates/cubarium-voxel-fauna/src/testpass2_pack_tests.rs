@@ -10,7 +10,7 @@
 use super::predation_fixture::*;
 use crate::{Activity, ChaseEnd, Command, Escrow, Fauna, FaunaConfig, Founder, HuntConfig, PackEvent, StartingStores, VigilMode};
 use cubarium_voxel::World;
-use cubarium_voxel_flora::{Carcass, Deposit, DepositKind, Flora, FloraConfig, Site};
+use cubarium_voxel_flora::{Flora, FloraConfig, Site};
 use std::f64::consts::PI;
 
 const CH: Founder = Founder::Chorister;
@@ -555,11 +555,11 @@ fn den_scene(world: &World, den: Site, whelp: bool) -> (Fauna, u64) {
     (fauna, b)
 }
 
-/// A kill's carcass on the face under `(x_m, z_m)`, as `kill` lays it.
-fn carcass_at(flora: &mut Flora, x_m: f64, z_m: f64, organic: f64) -> Site {
+/// A kill's carcass on the face under `(x_m, z_m)`: REMAINS, a dead littershredder's record
+/// lying there.
+fn carcass_at(fauna: &mut Fauna, x_m: f64, z_m: f64, organic: f64) -> Site {
     let site = Site { x: (x_m / VOXEL_M).floor() as u32, y: SURFACE_Y, z: (z_m / VOXEL_M).floor() as u32 };
-    assert!(flora.deposit(site, Deposit { kind: DepositKind::Carrion, organic, mineral: 0.05 * organic, energy: 2.0 * organic }));
-    assert!(flora.lay_carcass(site, Carcass { lineage: Founder::Blind.index() as u8, heading_rad: 0.0, organic }));
+    fauna.lay_remains(site, Founder::Blind, organic, 0.0, VOXEL_M).expect("a body is laid");
     site
 }
 
@@ -587,7 +587,7 @@ fn a_hungry_breeder_carrying_a_litter_eats_a_carcass_lying_at_its_den() {
             animal_mut(&mut fauna, b).reproduction.escrow = Some(Escrow { young: 2, ..Escrow::default() });
         }
         let r = fauna.config.founder(CH).pack.unwrap().den_radius_m;
-        carcass_at(&mut flora, cx + 0.75 * r, cz, 0.5);
+        carcass_at(&mut fauna, cx + 0.75 * r, cz, 0.5);
         let cruise = fauna.config.manifest(CH).cruise_m_per_s;
         let bound = cubarium_voxel::ticks_at_least_one(3.0 * r / cruise + 10.0 * fauna.config.manifest(CH).controller_period_s) as u32;
         step_until(&mut fauna, &world, &mut flora, bound, |f| f.ledger.eaten_carrion_by_founder[CH.index()] > 0.0).is_some()

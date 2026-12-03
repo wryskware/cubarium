@@ -28,8 +28,10 @@ pub enum DesignationKind {
     Gather { sites: Vec<Site> },
     /// Hunt animal `animal`; at the kill it hands on to a [`DesignationKind::Butcher`].
     Hunt { animal: u64 },
-    /// Butcher the carrion pool at `site` (a claim on taking from it, never the carcass).
-    Butcher { site: Site },
+    /// Butcher dead body `remains` (REMAINS: its record, by the dead animal's id; a claim on
+    /// taking from it, never ownership), which lay on `site` when it was designated (the
+    /// designation's place and marks; the job works where the body lies now).
+    Butcher { remains: u64, site: Site },
     /// Dig these cells.
     Dig { cells: Vec<Cell> },
     /// Dump spoil into these cells.
@@ -59,7 +61,7 @@ impl DesignationKind {
     /// the caller supplies).
     pub fn anchor(&self) -> Option<(u32, u32)> {
         match self {
-            DesignationKind::Fell { site, .. } | DesignationKind::Butcher { site } => Some((site.x, site.z)),
+            DesignationKind::Fell { site, .. } | DesignationKind::Butcher { site, .. } => Some((site.x, site.z)),
             DesignationKind::Gather { sites } => sites.first().map(|s| (s.x, s.z)),
             DesignationKind::Dig { cells } | DesignationKind::Dump { cells } => cells.first().map(|c| (c[0], c[2])),
             DesignationKind::Hunt { .. } | DesignationKind::Build { .. } | DesignationKind::Haul { .. } => None,
@@ -380,7 +382,7 @@ impl Designation {
     pub fn place(&self, voxel_m: f64, animal_at: impl Fn(u64) -> Option<[f64; 3]>, origin_of: impl Fn(u64) -> Option<Cell>) -> Option<[f64; 3]> {
         let centre = |c: Cell| [(f64::from(c[0]) + 0.5) * voxel_m, (f64::from(c[1]) + 0.5) * voxel_m, (f64::from(c[2]) + 0.5) * voxel_m];
         match &self.kind {
-            DesignationKind::Fell { site, .. } | DesignationKind::Butcher { site } => Some(centre([site.x, site.y, site.z])),
+            DesignationKind::Fell { site, .. } | DesignationKind::Butcher { site, .. } => Some(centre([site.x, site.y, site.z])),
             DesignationKind::Gather { sites } => sites.first().map(|s| centre([s.x, s.y, s.z])),
             DesignationKind::Dig { cells } | DesignationKind::Dump { cells } => cells.first().map(|&c| centre(c)),
             DesignationKind::Hunt { animal } => animal_at(*animal),

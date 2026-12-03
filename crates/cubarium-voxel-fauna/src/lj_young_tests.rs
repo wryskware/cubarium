@@ -296,7 +296,7 @@ fn growth_extends_the_carcass_scan_and_speeds_the_same_meal() {
         }
         fauna.lane(|cx| perception::refresh(cx, 0, &world.view(), None,
             Want { carcasses: true, ..Default::default() }));
-        let seen: Vec<_> = fauna.percept(id).unwrap().carcass_sites().collect();
+        let seen: Vec<_> = fauna.percept(id).unwrap().carcass_ids().filter_map(|c| fauna.view().remains.iter().find(|r| r.id == c).map(|r| r.site)).collect();
         assert!(seen.contains(&near));
         assert_eq!(seen.contains(&far), sees_far);
         fauna.in_stage(|c, b| super::maintenance::digest(c, b, 1));

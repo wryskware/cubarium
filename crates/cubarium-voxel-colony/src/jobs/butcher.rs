@@ -1,35 +1,39 @@
-//! **Butcher** (J-WOOD-MEAT; colony P1 §2.3.5, §7.6): a `Butcher` op on a site's carrion pool →
-//! meat loads, carried to a store.
+//! **Butcher** (J-WOOD-MEAT; colony P1 §2.3.5, §7.6): a `Butcher` op on a dead body → meat
+//! loads, carried to a store.
 //!
-//! A [`DesignationKind::Butcher`] is a claim on **taking from the site's carrion pool**, never
-//! ownership of the carcass: a kill pools its carrion at the body's site (the animal layer's
-//! kill), and scavengers eat from it meanwhile. Wildlife eats first, in the act; the colony takes
-//! what is left at Commit (§2.3.4). So the pool's carrion is always the meat the colony took plus
-//! what lies there plus what the scavengers (and decay) took: nothing is booked twice.
+//! REMAINS (`design/direction.md`, "A dead body stays a body"): a death leaves the body as its
+//! remains record on the animal layer, holding its matter. A [`DesignationKind::Butcher`] names
+//! that record by id and is a claim on **taking from it**, never ownership of the carcass:
+//! scavengers eat from it meanwhile, a Veilhound may drag it, it rots. Wildlife eats first, in
+//! the act; the colony takes what is left at Commit (§2.3.4), out of the animal layer's books
+//! (`butchered_out`) into the colony's (`from_fauna`). So what the body died with is always the
+//! meat the colony took plus what it holds plus what the scavengers (and decay) took: nothing is
+//! booked twice. The job works where the body lies now.
 //!
 //! The job's machine:
 //! 1. **`Travel`** to the site along the route (hands holding something else are emptied first:
 //!    a `SetDown` where it stands);
 //! 2. **`Work`** there `wood_meat.meat_s_per_org` per unit of the cut, then a `Butcher` op;
-//! 3. **`Await`** its receipt: a cut in hand goes on to `Deliver`; nothing cut (the pool spent,
-//!    the site gone) ends the job;
+//! 3. **`Await`** its receipt: a cut in hand goes on to `Deliver`; nothing cut (the body
+//!    spent, or gone) ends the job;
 //! 4. **`Deliver`** to the nearest store with room for the load (none: it sets the load down
 //!    where it stands, a loose item the haul job takes on), a `StoreIn`, and **`Await`** it.
 //!
 //! The job ends after each load; the designation, open again, is taken by whoever is nearest
-//! (often the same colonist) until the pool is spent, when the Commit marks it done.
+//! (often the same colonist) until the body is spent, when the Commit marks it done.
 //!
 //! **Scavenging** (FOOD-STAPLE, [`scavenge`]; off by default since 2026-10-24, when Wrysk ruled
-//! that colonists eat what they hunt, not carrion): a carcass pool — any death's, not only a
-//! colonist's kill — near a store gets a butcher designation without the player. The colony sees it: a pool within `wood_meat.scavenge_radius_m` of a store on the
-//! pool's walking component (what the store's people would see), when one cut of it pays the
-//! trip from that store and back (`crate::trip`, the grown colonist's body) and no butcher
-//! designation is open or claimed there. The pack still eats first, in the act.
+//! that colonists eat what they hunt, not carrion): a dead body — any death's, not only a
+//! colonist's kill — near a store gets a butcher designation without the player. The colony
+//! sees it: a body lying within `wood_meat.scavenge_radius_m` of a store on its face's walking
+//! component (what the store's people would see), when one cut of it pays the trip from that
+//! store and back (`crate::trip`, the grown colonist's body) and no butcher designation is open
+//! or claimed on it. The pack still eats first, in the act.
 //!
 //! **The hunt's hand-off** goes through the same op (`jobs::hunt`): a `Butcher` op from a
 //! colonist that holds a claimed hunt designation cuts nothing; it closes the hunt and opens a
-//! butcher designation on the carcass's site (when its pool holds carrion and none is open
-//! there).
+//! butcher designation on the dead body (when it holds organic matter and none is open on
+//! it).
 
 use cubarium_voxel_fauna::{Actions, Animal, ComponentId, Founder, SettlementConfig, TICK_HZ};
 use cubarium_voxel_flora::Site;
@@ -55,7 +59,7 @@ const STORING: u32 = 2;
 /// ... on emptying its hands before it travels.
 const CLEARING: u32 = 3;
 
-/// A carrion pool this small (organic units) is spent.
+/// A dead body holding this little (organic units) is spent.
 pub(crate) const SPENT: f64 = 1e-9;
 
 /// Where a site is worked from: the top of its support face.
@@ -63,15 +67,26 @@ pub(crate) fn site_at(site: Site, v: f64) -> [f64; 3] {
     [(f64::from(site.x) + 0.5) * v, (f64::from(site.y) + 1.0) * v, (f64::from(site.z) + 0.5) * v]
 }
 
-/// The butcher designation's site, for job `me`.
-fn site_of(f: &Frozen<'_>, me: &Seat) -> Option<Site> {
+/// REMAINS: the face dead body `remains` lies on now, while it holds organic matter.
+pub(crate) fn lies_at(f: &crate::boundary::Ctx<'_>, remains: u64) -> Option<Site> {
+    f.view.remains_of(remains).filter(|r| r.held.organic > SPENT).map(|r| r.site)
+}
+
+/// The butcher designation's dead body for job `me`, and the face it lies on now (`None` once
+/// it is spent or gone).
+fn body_of(f: &Frozen<'_>, me: &Seat) -> Option<(u64, Option<Site>)> {
     match f.state.designations.get(me.job.designation?)?.kind {
-        DesignationKind::Butcher { site } => Some(site),
+        DesignationKind::Butcher { remains, .. } => Some((remains, lies_at(f, remains))),
         _ => None,
     }
 }
 
-/// Where it travels this tick: the site (`Travel`) or its store (`Deliver`).
+/// The face job `me`'s dead body lies on now.
+fn site_of(f: &Frozen<'_>, me: &Seat) -> Option<Site> {
+    body_of(f, me).and_then(|(_, site)| site)
+}
+
+/// Where it travels this tick: the body (`Travel`) or its store (`Deliver`).
 pub(crate) fn goal(f: &Frozen<'_>, me: &Seat) -> Option<Goal> {
     match me.job.phase {
         Phase::Travel => site_of(f, me).map(|site| Goal { key: GoalKey::Site(site), at: site_at(site, f.voxel_m), reach_m: f.knobs.reach_m }),
@@ -171,9 +186,7 @@ pub(crate) fn plan(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>)
     let reach = knobs.reach_m;
     let blocked_too_long = || f.tick.saturating_sub(job.since) > SettlementConfig::ticks(knobs.blocked_after_s, TICK_HZ);
     let meat = |h: &Held| h.stock.key() == LotKey::Bio(BioFood::Meat);
-    if matches!(job.phase, Phase::Travel | Phase::Work)
-        && site_of(f, me).is_some_and(|site| !f.flora.view().ground_at(site).is_some_and(|g| g.carrion > SPENT))
-    {
+    if matches!(job.phase, Phase::Travel | Phase::Work) && body_of(f, me).is_some_and(|(_, site)| site.is_none()) {
         out.push(Out::Hold(Actions::REST));
         out.push(Out::TargetGone);
         return;
@@ -212,19 +225,19 @@ pub(crate) fn plan(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>)
             }
         }
         Phase::Work => {
-            let Some(site) = site_of(f, me) else {
+            let Some((remains, Some(_))) = body_of(f, me) else {
                 out.push(Out::Done);
                 return;
             };
             out.push(Out::Hold(Actions::REST));
             let mut next = job;
             next.progress += 1.0 / f64::from(TICK_HZ);
-            if next.progress + 1e-9 >= cut_work_s(f, me, body, site) {
+            if next.progress + 1e-9 >= cut_work_s(f, me, body, remains) {
                 next = next.at(Phase::Await, f.tick);
                 next.count = CUTTING;
                 next.progress = 0.0;
                 out.push(Out::Job(next));
-                out.push(Out::Request(Request::Butcher { site }));
+                out.push(Out::Request(Request::Butcher { remains }));
             } else {
                 out.push(Out::Job(next));
             }
@@ -296,16 +309,17 @@ pub(crate) fn plan(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>)
 /// **The `butcher` op at Commit**: checked and applied whole, or refused.
 ///
 /// - **The hunt's hand-off** (its colonist holds a claimed hunt designation): the hunt is done,
-///   and the carcass's site gets an open butcher designation when its pool holds carrion and
-///   none is open there. Nothing is cut.
-/// - **A cut**: the colonist within reach of the site, its hands empty or holding meat; up to
-///   one carried load (`SettlementConfig::carry_load` of its body) less what it holds, off the pool through the plants' `take_carrion`
-///   (pro rata, possibly less: wildlife ate first), re-booked to the colony
-///   (`book_to_colony`; the colony's `from_flora`), into its hands. A spent pool marks the
-///   site's butcher designations done.
+///   and the dead body gets an open butcher designation when it holds organic matter and none
+///   is open on it. Nothing is cut.
+/// - **A cut**: the colonist within reach of where the body lies, its hands empty or holding
+///   meat; up to one carried load (`SettlementConfig::carry_load` of its body) less what it
+///   holds, off the body's record (pro rata, possibly less: wildlife ate first), out of the
+///   animal layer (`butchered_out`) to the colony (`from_fauna`), into its hands. A spent body
+///   marks its butcher designations done.
 pub(crate) fn commit_butcher(cx: &mut CommitCx<'_>, op: &mut Op) -> Outcome {
-    let Request::Butcher { site } = op.request else { return Outcome::Rejected(Reject::WrongStock) };
+    let Request::Butcher { remains } = op.request else { return Outcome::Rejected(Reject::WrongStock) };
     let by = op.colonist;
+    let lying = cx.bodies.remains_at(remains);
     // The hand-off.
     if let Some(by) = by
         && let Some(d) = cx
@@ -318,13 +332,19 @@ pub(crate) fn commit_butcher(cx: &mut CommitCx<'_>, op: &mut Op) -> Outcome {
         d.status = Status::Done;
         // ORDERS-SIM-A: the butcher hand-off carries the hunt's dots.
         let priority = d.priority;
-        let pool = carrion(cx, site);
-        let open = cx.state.designations.list.iter().any(|d| d.status != Status::Done && d.kind == DesignationKind::Butcher { site });
-        if pool > SPENT && !open {
-            push(cx.state, DesignationKind::Butcher { site }, cx.tick, priority);
+        let open = cx.state.designations.list.iter().any(|d| d.status != Status::Done && matches!(d.kind, DesignationKind::Butcher { remains: r, .. } if r == remains));
+        if let Some((site, held)) = lying
+            && held > SPENT
+            && !open
+        {
+            push(cx.state, DesignationKind::Butcher { remains, site }, cx.tick, priority);
         }
         return Outcome::Committed(Amounts::default());
     }
+    let Some((site, held)) = lying.filter(|&(_, held)| held > SPENT) else {
+        done_at(cx.state, remains, true);
+        return Outcome::Rejected(Reject::TargetGone);
+    };
     let v = cx.world.config().voxel_m;
     let at = site_at(site, v);
     if !cx.in_reach(by, at) {
@@ -342,18 +362,14 @@ pub(crate) fn commit_butcher(cx: &mut CommitCx<'_>, op: &mut Op) -> Outcome {
     if !(want > SPENT) {
         return Outcome::Rejected(Reject::NoRoom);
     }
-    let Some(taken) = cx.flora.take_carrion(site, want).filter(|t| t.organic > 0.0) else {
-        for d in &mut cx.state.designations.list {
-            if d.kind == (DesignationKind::Butcher { site }) {
-                d.target_gone();
-            }
-        }
+    let taken = cx.bodies.take_remains(remains, want);
+    if !(taken.organic > 0.0) {
+        done_at(cx.state, remains, true);
         return Outcome::Rejected(Reject::TargetGone);
-    };
-    cx.flora.book_to_colony(taken);
-    cx.state.ledger.from_flora(taken);
-    if carrion(cx, site) <= SPENT {
-        done_at(cx.state, site);
+    }
+    cx.state.ledger.from_fauna(taken);
+    if !(held - taken.organic > SPENT) {
+        done_at(cx.state, remains, false);
     }
     let id = cx.new_id();
     let owner = cx.give_back(by, Held { id, stock: Stock::bio(BioFood::Meat, taken) }, at);
@@ -362,24 +378,24 @@ pub(crate) fn commit_butcher(cx: &mut CommitCx<'_>, op: &mut Op) -> Outcome {
 
 /// **FOOD-STAPLE-3: the work before a cut**, seconds: `wood_meat.meat_s_per_org` per organic
 /// unit of the cut `commit_butcher` will take — one carried load less the meat in hand, or what
-/// the pool on `site` still holds.
-pub(crate) fn cut_work_s(f: &Frozen<'_>, me: &Seat, body: &Animal, site: Site) -> f64 {
+/// dead body `remains` still holds.
+pub(crate) fn cut_work_s(f: &Frozen<'_>, me: &Seat, body: &Animal, remains: u64) -> f64 {
     let held = me.carry.load.as_ref().filter(|h| h.stock.key() == LotKey::Bio(BioFood::Meat)).map_or(0.0, |h| h.stock.qty());
-    let pool = f.flora.view().ground_at(site).map_or(0.0, |g| g.carrion);
-    let cut = (f.knobs.carry_load(body.body) - held).min(pool).max(0.0);
+    let left = f.view.remains_of(remains).map_or(0.0, |r| r.held.organic);
+    let cut = (f.knobs.carry_load(body.body) - held).min(left).max(0.0);
     f.knobs.wood_meat.meat_s_per_org.max(0.0) * cut
 }
 
-/// The carrion pool on `site`, organic units.
-fn carrion(cx: &CommitCx<'_>, site: Site) -> f64 {
-    cx.flora.view().ground_at(site).map_or(0.0, |g| g.carrion)
-}
-
-/// Every butcher designation on `site` done.
-fn done_at(state: &mut ColonyState, site: Site) {
+/// Every butcher designation on dead body `remains` done (`gone`: its target gone, the
+/// designation's own record of why).
+fn done_at(state: &mut ColonyState, remains: u64, gone: bool) {
     for d in state.designations.list.iter_mut() {
-        if d.kind == (DesignationKind::Butcher { site }) {
-            d.status = Status::Done;
+        if matches!(d.kind, DesignationKind::Butcher { remains: r, .. } if r == remains) {
+            if gone {
+                d.target_gone();
+            } else {
+                d.status = Status::Done;
+            }
         }
     }
 }
@@ -401,11 +417,12 @@ pub(crate) fn scavenge_due(knobs: &SettlementConfig, state: &ColonyState, tick: 
 }
 
 /// **The scavenge pass** (module note; serial, before the assignment pass, on its period): open
-/// butcher designations on spent pools are closed (`TargetGone`: the pool decayed or was eaten),
-/// then each carcass pool near a store on its ground with no butcher designation open or
-/// claimed, whose one cut pays (`min(pool, carry_load)` of the grown colonist's body, for the walk there and back from its
-/// nearest such store and the cut's paced work), gets one. Reads the plants as the boundary finds
-/// them (wildlife has not eaten this tick yet; the cut at Commit takes what is left).
+/// butcher designations on spent bodies are closed (`TargetGone`: it rotted or was eaten), then
+/// each dead body near a store on its ground with no butcher designation open or claimed on it,
+/// whose one cut pays (`min(what it holds, carry_load)` of the grown colonist's body, for the
+/// walk there and back from its nearest such store and the cut's paced work), gets one. Reads
+/// the bodies as the boundary finds them (wildlife has not eaten this tick yet; the cut at
+/// Commit takes what is left).
 ///
 /// `founder` is the colony's people's lineage (the colonists', the boundary's first seat's): its
 /// walking graph says which ground a store stands on, its grown body judges the cut.
@@ -416,12 +433,10 @@ pub(crate) fn scavenge(f: &crate::boundary::Ctx<'_>, state: &mut ColonyState, ro
     let Some(founder) = founder else { return 0 };
     let Some(epoch) = routes.epoch(founder) else { return 0 };
     let graph = &epoch.graph;
-    let view = f.flora.view();
-    let pool = |site: Site| view.ground_at(site).map_or(0.0, |g| g.carrion);
     for d in state.designations.list.iter_mut() {
-        if let DesignationKind::Butcher { site } = d.kind
+        if let DesignationKind::Butcher { remains, .. } = d.kind
             && d.status == Status::Open
-            && pool(site) <= SPENT
+            && lies_at(f, remains).is_none()
         {
             d.target_gone();
         }
@@ -444,41 +459,44 @@ pub(crate) fn scavenge(f: &crate::boundary::Ctx<'_>, state: &mut ColonyState, ro
     if stores.is_empty() {
         return 0;
     }
-    let busy: Vec<Site> = state
+    let busy: Vec<u64> = state
         .designations
         .list
         .iter()
         .filter(|d| d.status != Status::Done)
         .filter_map(|d| match d.kind {
-            DesignationKind::Butcher { site } => Some(site),
+            DesignationKind::Butcher { remains, .. } => Some(remains),
             _ => None,
         })
         .collect();
     let carrier = crate::trip::Carrier::adult(f.config, f.knobs, founder);
-    let mut new: Vec<Site> = Vec::new();
-    for g in view.ground.iter().filter(|g| g.carrion > SPENT) {
-        let at = site_at(g.site, f.voxel_m);
-        if !stores.iter().any(|(p, _)| dist(*p, at) <= wm.scavenge_radius_m) || busy.contains(&g.site) {
+    let mut new: Vec<(u64, Site)> = Vec::new();
+    for r in f.view.remains().iter().filter(|r| r.held.organic > SPENT) {
+        let at = site_at(r.site, f.voxel_m);
+        if !stores.iter().any(|(p, _)| dist(*p, at) <= wm.scavenge_radius_m) || busy.contains(&r.id) {
             continue;
         }
-        let goal = Goal { key: GoalKey::Site(g.site), at, reach_m: reach };
+        let goal = Goal { key: GoalKey::Site(r.site), at, reach_m: reach };
         let Some(comp) = crate::route::approach(graph, &goal, f.wrap).and_then(|s| graph.component_of(s)) else { continue };
         let Some(d) = stores.iter().filter(|(_, c)| *c == comp).map(|(p, _)| dist(*p, at)).filter(|d| *d <= wm.scavenge_radius_m).min_by(f64::total_cmp) else {
             continue;
         };
-        let cut = g.carrion.min(f.knobs.carry_load(carrier.body));
+        let cut = r.held.organic.min(f.knobs.carry_load(carrier.body));
         if carrier.pays(BioFood::Meat, cut, 2.0 * d, wm.meat_s_per_org.max(0.0) * cut, f.knobs.trip_margin) {
-            new.push(g.site);
+            new.push((r.id, r.site));
         }
     }
-    for &site in &new {
-        push(state, DesignationKind::Butcher { site }, f.tick, f.knobs.orders.normal_dots());
+    for &(remains, site) in &new {
+        push(state, DesignationKind::Butcher { remains, site }, f.tick, f.knobs.orders.normal_dots());
     }
     new.len() as u32
 }
 
-/// **Dev op: designate the carrion pool on `site` for butchering** (tests, the quick; the
-/// session's designations are SESSION-COLONY's): its id. Between ticks only.
-pub fn designate(fauna: &mut cubarium_voxel_fauna::Fauna, site: Site) -> Result<u64, String> {
-    crate::offer(fauna, DesignationKind::Butcher { site }, None, true)
+/// **Dev op: designate dead body `remains` for butchering** (tests, the quick; the session's
+/// designations are SESSION-COLONY's): its id. Between ticks only.
+pub fn designate(fauna: &mut cubarium_voxel_fauna::Fauna, remains: u64) -> Result<u64, String> {
+    let Some(site) = fauna.view().remains.iter().find(|r| r.id == remains).map(|r| r.site) else {
+        return Err(format!("no dead body {remains}"));
+    };
+    crate::offer(fauna, DesignationKind::Butcher { remains, site }, None, true)
 }

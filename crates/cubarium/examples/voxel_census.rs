@@ -4749,7 +4749,8 @@ impl PupFeeds {
         let mut here = std::collections::BTreeMap::new();
         for a in fauna.view().animals {
             let Some(m) = a.pack.filter(|m| m.pup) else { continue };
-            let kill = fauna.packs().iter().find(|p| p.id == m.pack).and_then(|p| p.feast);
+            // REMAINS: the pack's feast is a dead body; the pup is at it on the face it lies on.
+            let kill = fauna.packs().iter().find(|p| p.id == m.pack).and_then(|p| p.feast).and_then(|c| fauna.view().remains.iter().find(|r| r.id == c).map(|r| r.site));
             let at = kill == Some(a.site);
             let visit = at && self.at.get(&a.id) != Some(&a.site);
             if at { here.insert(a.id, a.site); }

@@ -118,7 +118,7 @@ pub(crate) fn controllers(
     let full_observation: Vec<bool> = animals.iter().map(|a| !fauna.controllers.taste_only(a.id)).collect();
     // Contract v3: which due bodies' v3 blocks are encoded — a controller that reads them
     // (a brain), or every body while the executed-action tap records. Encoding reads only;
-    // the two caches its read side borrows (the beacons, the carcass faces) are keyed by
+    // the cache its read side borrows (the beacons) is keyed by
     // the plants' tick and the world's, so filling them here first changes nothing.
     let wants_tail: Vec<bool> = {
         let tap = fauna.tap.is_some();
@@ -138,12 +138,8 @@ pub(crate) fn controllers(
             let m = fauna.config.manifest(f);
             fauna.config.founder(f).senses.light_m > 0.0 || m.modules.iter().any(|m| m.name == "Scent(nectar)")
         });
-        let carcass = tailed().any(|f| fauna.config.manifest(f).modules.iter().any(|m| m.name == "Carcass"));
         if light {
             fauna.beacons.refresh_clocked(view, &fv, fauna.config.scent.nectar_full, fauna.config.maps.plant_clock);
-        }
-        if carcass {
-            let _ = fauna.carcass_sites();
         }
     }
     let uses_cone = |i: usize| {

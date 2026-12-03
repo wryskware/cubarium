@@ -176,7 +176,7 @@ pub(super) fn act(
             }
         }
         // VH-DRAG: the carcasses hounds drag, moved in id order after every bite.
-        crate::pack::tactics::drag_carcasses(fauna, view, flora);
+        crate::pack::tactics::drag_carcasses(fauna, view);
         #[cfg(feature = "profile")]
         let _carry = ap::wall(Stage::Carry);
         carry_riders(fauna);
@@ -3025,9 +3025,9 @@ pub(super) fn bite_take(
             let id = fauna.animals[i].id;
             crate::perception::eaten(fauna, id, founder, prey, site);
         }
-        // A pack member eating at its pack's feast (repair 3's measure).
-        if let (Some((_, site)), Some(m)) = (carcass_of, fauna.animals[i].pack) {
-            if let Some(p) = fauna.pack_mut(m.pack).filter(|p| p.feast == Some(site)) {
+        // A pack member eating at its pack's feast, that dead body (repair 3's measure).
+        if let (body::Meal::Remains { id: c }, Some(m)) = (meal, fauna.animals[i].pack) {
+            if let Some(p) = fauna.pack_mut(m.pack).filter(|p| p.feast == Some(c)) {
                 p.feast_eaten += taken.organic;
             }
         }

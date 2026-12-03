@@ -1099,9 +1099,8 @@ fn a_seedporter_catch_on_the_frozen_view_does_not_bail_and_matches_the_lane() {
         let view = world.view();
         let fv = flora.view();
         let i = fauna.animals().iter().position(|a| a.id == sp).unwrap();
-        // The stage's warm-up: the route graph and this tick's carcass faces.
+        // The stage's warm-up: the route graph (REMAINS: the carcasses are the remains list).
         fauna.core_mut().warm_routes(&view, &[SP]);
-        let _ = fauna.core_mut().carcass_sites();
         let (frozen, writes) = {
             let fz = fauna.see();
             let mut o = crate::own::Own::frozen(fz, i);

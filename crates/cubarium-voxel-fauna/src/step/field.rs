@@ -58,8 +58,8 @@ pub(super) fn field(
             jobs.extend(s.update_jobs(view, &fv, threads, [detritus, fungal, film], [p0, p1, p2]));
         }
         if let Some(field) = scent.as_mut() {
-            let (animals, config, fv) = (bodies.roster(), &fauna.config, &fv);
-            jobs.push(Box::new(move || field.update_in(view, fv, animals, config, Some(p3))));
+            let (animals, remains, config, fv) = (bodies.roster(), &fauna.remains, &fauna.config, &fv);
+            jobs.push(Box::new(move || field.update_in(view, fv, animals, remains, config, Some(p3))));
         }
         #[cfg(feature = "profile")]
         cubarium_voxel::profile::add(cubarium_voxel::profile::Count::CueFieldUpdates, jobs.len() as u64);

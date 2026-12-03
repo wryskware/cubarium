@@ -836,15 +836,15 @@ pub(crate) fn meal_step<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, 
     meal_step_among(fauna, i, view, None)
 }
 
-/// [`meal_step`] to one carcass, `site` (the Veilhound pack's feast), at any distance: the
-/// same walk — on the route field when [`HuntConfig::reachable_only`], given up and
-/// remembered fruitless after [`HuntConfig::patrol_give_up_s`]. `None`: it is not on the
-/// hunter's route field, or remembered fruitless, or the meal step does not apply.
-pub(crate) fn meal_step_to<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &VoxelView<'_>, site: Site) -> Option<Actions> {
-    meal_step_among(fauna, i, view, Some(site))
+/// [`meal_step`] to one carcass, the dead body `remains` (the Veilhound pack's feast), at any
+/// distance: the same walk — on the route field when [`HuntConfig::reachable_only`], given up
+/// and remembered fruitless after [`HuntConfig::patrol_give_up_s`]. `None`: it is gone, not on
+/// the hunter's route field, or remembered fruitless, or the meal step does not apply.
+pub(crate) fn meal_step_to<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &VoxelView<'_>, remains: u64) -> Option<Actions> {
+    meal_step_among(fauna, i, view, Some(remains))
 }
 
-fn meal_step_among<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &VoxelView<'_>, only: Option<Site>) -> Option<Actions> {
+fn meal_step_among<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &VoxelView<'_>, only: Option<u64>) -> Option<Actions> {
     let a = fauna.animal(i);
     let cfg = {
         let layer = fauna.layer();
@@ -887,14 +887,20 @@ fn meal_step_among<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view:
     }
     let scan = cfg.carcass_scan_m.max(0.0);
     let centre = |s: Site| ((f64::from(s.x) + 0.5) * v, (f64::from(s.z) + 0.5) * v);
-    // SENSES-CORE: the carcasses it knows of are its record's (the carcass scan).
-    let sites: Vec<Site> = match only {
-        Some(s) => vec![s],
+    // SENSES-CORE: the carcasses it knows of are its record's (the carcass scan); each walked
+    // to at the face its body lies on now (REMAINS).
+    let ids: Vec<u64> = match only {
+        Some(id) => vec![id],
         None => {
             let want = crate::perception::Want { carcasses: true, ..Default::default() };
             crate::perception::refresh(fauna, i, view, None, want);
-            fauna.percept_now(a.id).map(|p| p.carcass_sites().collect()).unwrap_or_default()
+            fauna.percept_now(a.id).map(|p| p.carcass_ids().collect()).unwrap_or_default()
         }
+    };
+    let sites: Vec<Site> = {
+        let layer = fauna.layer();
+        let list = &layer.core().remains;
+        ids.iter().filter_map(|&id| crate::remains::find(list, id).filter(|r| r.edible()).map(|r| r.site)).collect()
     };
     let near: Vec<(Site, f64)> = sites
         .iter()

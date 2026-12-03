@@ -531,8 +531,9 @@ fn full_bowel_accident_death_and_removal_keep_the_mass() {
             s.fauna_mut().body_mut(id).lifespan_ticks = before.age_ticks + 1;
             step(&mut s);
             assert!(s.fauna().animals().iter().all(|a| a.id != id));
+            // REMAINS: the whole body, its bowel too, stays as its remains record.
             equal_amount(
-                deposited(&s),
+                s.fauna().view().remains.iter().find(|r| r.id == id).expect("its remains").at_death,
                 Taken {
                     organic: before.stored_organic(),
                     mineral: before.stored_mineral(),

@@ -231,7 +231,7 @@ fn pass(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, seats: &m
         let gone = match designation.kind {
             DesignationKind::Hunt { animal } => f.view.bodies().binary_search_by_key(&animal, |a| a.id).is_err(),
             DesignationKind::Fell { stand, site } => !crate::jobs::fell::target(f.flora, stand, site),
-            DesignationKind::Butcher { site } => !f.flora.view().ground_at(site).is_some_and(|g| g.carrion > crate::jobs::butcher::SPENT),
+            DesignationKind::Butcher { remains, .. } => !f.view.remains_of(remains).is_some_and(|r| r.held.organic > crate::jobs::butcher::SPENT),
             _ => false,
         };
         if gone {
@@ -794,7 +794,12 @@ pub(crate) fn designation_goal(f: &Ctx<'_>, state: &ColonyState, kind: &Designat
         reach_m: reach,
     };
     match kind {
-        DesignationKind::Fell { site, .. } | DesignationKind::Butcher { site } => Some(Goal {
+        DesignationKind::Butcher { remains, site } => {
+            // REMAINS: where the body lies now (a Veilhound may have dragged it).
+            let site = crate::jobs::butcher::lies_at(f, *remains).unwrap_or(*site);
+            Some(Goal { key: GoalKey::Site(site), at: crate::jobs::butcher::site_at(site, v), reach_m: reach })
+        }
+        DesignationKind::Fell { site, .. } => Some(Goal {
             key: GoalKey::Site(*site),
             at: [(f64::from(site.x) + 0.5) * v, (f64::from(site.y) + 1.0) * v, (f64::from(site.z) + 0.5) * v],
             reach_m: reach,

@@ -133,6 +133,27 @@ pub(crate) fn insert(list: &mut Vec<Remains>, r: Remains) {
     }
 }
 
+/// The record of dead body `id` in the id-ordered `list`.
+pub(crate) fn find(list: &[Remains], id: u64) -> Option<&Remains> {
+    list.binary_search_by_key(&id, |r| r.id).ok().map(|i| &list[i])
+}
+
+/// The record of dead body `id` in the id-ordered `list`, to write.
+pub(crate) fn find_mut(list: &mut [Remains], id: u64) -> Option<&mut Remains> {
+    list.binary_search_by_key(&id, |r| r.id).ok().map(move |i| &mut list[i])
+}
+
+/// **A dead body dragged** (VH-DRAG): a pose change. Record `r` comes to lie at `(x, z)` on
+/// face `site` (on that face, its heading kept), and the faces under its footprint are read
+/// again where it lies now ([`crate::step::body_faces`]), so its decomposition sheds there.
+/// Everything it holds moves with it: matter, rot and the time of death.
+pub(crate) fn drag_to(r: &mut Remains, view: &cubarium_voxel::VoxelView<'_>, config: &crate::FaunaConfig, (x, z): (f64, f64), site: Site) {
+    let v = view.config.voxel_m;
+    r.pose = Pose { x, z, y_m: crate::surface_m(site.y, v), heading_rad: r.pose.heading_rad };
+    r.site = site;
+    r.faces = crate::step::body_faces(view, config, r.lineage, r.body, r.pose, site);
+}
+
 /// `want` organic matter off record `r`, with its mineral and energy pro rata, never more
 /// than it holds; the whole stock with the last of it, so no dust is left on the record
 /// ([`crate::step::take_from_pool`], a stomach's and a pool's rule). The taken triplet.

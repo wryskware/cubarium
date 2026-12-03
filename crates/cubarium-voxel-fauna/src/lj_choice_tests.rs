@@ -345,7 +345,8 @@ fn perception_boundary_and_gut_flow_converge_at_breeding_size() {
             place(&mut f, id, 32.5 * VOXEL_M - radius - offset, 6.5 * VOXEL_M, EAST);
             f.lane(|cx| perception::refresh(cx, 0, &w.view(), None,
                 perception::Want { carcasses: true, ..Default::default() }));
-            assert_eq!(f.percept(id).unwrap().carcass_sites().any(|s| s == site), visible, "growth {growth}, offset {offset}");
+            let seen = f.percept(id).unwrap().carcass_ids().any(|c| f.view().remains.iter().any(|r| r.id == c && r.site == site));
+            assert_eq!(seen, visible, "growth {growth}, offset {offset}");
         }
         f.in_stage(|c,b| maintenance::digest(c,b,1));
         // A quarter of a full-speed meal per tick. Juvenile efficiency starts at half.

@@ -2,7 +2,7 @@
 //! Inputs and expected outcomes come from the brief, using pre-existing arena helpers.
 
 use super::*;
-use cubarium_voxel_flora::{Carcass, Deposit, DepositKind, Taken};
+use cubarium_voxel_flora::{Deposit, DepositKind, Taken};
 
 fn site(x: u32) -> Site {
     Site {
@@ -33,44 +33,28 @@ fn setup(n: usize) -> (World, Fauna, Flora, Vec<u64>) {
     let flora = Flora::new(FloraConfig {
         initial_mineral: 0.0,
         carrion_decomposition: 0.2,
-        carcass_remains_fraction: 0.4,
-        carcass_gone_fraction: 0.001,
         ..FloraConfig::default()
     });
     (w, f, flora, ids)
 }
 
-fn lay(flora: &mut Flora, at: Site, remaining: f64, original: f64) -> Carcass {
-    assert!(flora.deposit(
-        at,
-        Deposit {
-            kind: DepositKind::Carrion,
-            organic: remaining,
-            mineral: 0.75,
-            energy: 37.0,
-        }
-    ));
-    let record = Carcass {
-        lineage: LS.index() as u8,
-        heading_rad: 1.234,
-        organic: original,
-    };
-    assert!(flora.lay_carcass(at, record));
-    record
+/// REMAINS: a dead loftstrider lying on `at` alone, heading 1.234, that died holding `original`
+/// organic units and holds `remaining` now: its remains id.
+fn lay(f: &mut Fauna, at: Site, remaining: f64, original: f64) -> u64 {
+    let c = f.lay_remains(at, LS, original, 1.234, VOXEL_M).expect("a body is laid");
+    f.lane(|cx| {
+        let r = crate::remains::find_mut(&mut cx.remains, c).expect("the record");
+        crate::remains::take(r, original - remaining);
+    });
+    c
 }
 
-fn pool(flora: &Flora, at: Site) -> Taken {
-    flora
-        .view()
-        .ground_at(at)
-        .map_or(Taken::default(), |g| Taken {
-            organic: g.carrion,
-            mineral: g.carrion_mineral,
-            energy: g.carrion_energy,
-        })
+/// The record of dead body `c`.
+fn record(f: &Fauna, c: u64) -> crate::Remains {
+    f.view().remains.iter().find(|r| r.id == c).cloned().expect("the record")
 }
 
-fn judge(f: &mut Fauna, w: &World, flora: &Flora, killer: u64, at: Site) {
+fn judge(f: &mut Fauna, w: &World, killer: u64, c: u64) {
     let a = animal(f, killer);
     let own = a.pack.unwrap().pack;
     let den = f.pack(own).unwrap().den;
@@ -80,7 +64,7 @@ fn judge(f: &mut Fauna, w: &World, flora: &Flora, killer: u64, at: Site) {
         (f64::from(den.x) + 0.5) * VOXEL_M,
         (f64::from(den.z) + 0.5) * VOXEL_M,
     );
-    f.lane(|cx| judge_kill(cx, i, &w.view(), &flora.view(), &pk, own, den_m, at, true));
+    f.lane(|cx| judge_kill(cx, i, &w.view(), &pk, own, den_m, c, true));
 }
 
 fn holders(f: &Fauna, ids: &[u64]) -> Vec<u64> {
@@ -90,13 +74,13 @@ fn holders(f: &Fauna, ids: &[u64]) -> Vec<u64> {
         .collect()
 }
 
-fn hold(f: &mut Fauna, id: u64, at: Site, dragging: bool) {
+fn hold(f: &mut Fauna, id: u64, c: u64, dragging: bool) {
     f.side_mut(|s| {
         s.hounds.insert(
             id,
             Hound {
-                drag: Some(at),
-                carcass: Some(at),
+                drag: Some(c),
+                carcass: Some(c),
                 drag_since: 7,
                 dragging,
                 ..Hound::default()
@@ -105,8 +89,8 @@ fn hold(f: &mut Fauna, id: u64, at: Site, dragging: bool) {
     });
 }
 
-fn carry(f: &mut Fauna, w: &World, flora: &mut Flora) {
-    f.lane(|cx| drag_carcasses(cx, &w.view(), flora));
+fn carry(f: &mut Fauna, w: &World) {
+    f.lane(|cx| drag_carcasses(cx, &w.view()));
 }
 
 fn mouth_site(f: &Fauna, w: &World, id: u64) -> Site {
@@ -123,11 +107,11 @@ fn mouth_site(f: &Fauna, w: &World, id: u64) -> Site {
 #[test]
 fn size_limit_uses_remaining_matter_and_one_hounds_body() {
     for (remaining, expected) in [(15.0, true), (15.001, false), (8.0, true)] {
-        let (w, mut f, mut flora, ids) = setup(3);
+        let (w, mut f, _flora, ids) = setup(3);
         // The original body is immovable, but only the remaining stock counts.
         let at = mouth_site(&f, &w, ids[0]);
-        lay(&mut flora, at, remaining, 200.0);
-        judge(&mut f, &w, &flora, ids[0], at);
+        let c = lay(&mut f, at, remaining, 200.0);
+        judge(&mut f, &w, ids[0], c);
         assert_eq!(
             holders(&f, &ids),
             if expected { vec![ids[0]] } else { vec![] },
@@ -138,11 +122,11 @@ fn size_limit_uses_remaining_matter_and_one_hounds_body() {
 
 #[test]
 fn killer_precedes_the_lowest_eligible_packmate_at_the_carcass() {
-    let (w, mut f, mut flora, ids) = setup(4);
+    let (w, mut f, _flora, ids) = setup(4);
     let at = mouth_site(&f, &w, ids[1]);
-    lay(&mut flora, at, 12.0, 100.0);
+    let c = lay(&mut f, at, 12.0, 100.0);
     // A capable killer wins even though it has a higher id.
-    judge(&mut f, &w, &flora, ids[3], at);
+    judge(&mut f, &w, ids[3], c);
     assert_eq!(holders(&f, &ids), vec![ids[3]]);
     f.side_mut(|s| {
         for &id in &ids {
@@ -152,20 +136,20 @@ fn killer_precedes_the_lowest_eligible_packmate_at_the_carcass() {
     animal_mut(&mut f, ids[3]).body = 2.0;
     // The lowest id has strength but is away; the next two are both at the body.
     place(&mut f, ids[0], 2.0, 2.0, EAST);
-    judge(&mut f, &w, &flora, ids[3], at);
+    judge(&mut f, &w, ids[3], c);
     assert_eq!(holders(&f, &ids), vec![ids[1]]);
 }
 
 #[test]
 fn pups_and_unaffiliated_young_cannot_supply_the_fallback_dragger() {
-    let (w, mut f, mut flora, ids) = setup(3);
+    let (w, mut f, _flora, ids) = setup(3);
     let at = mouth_site(&f, &w, ids[1]);
-    lay(&mut flora, at, 12.0, 12.0);
+    let c = lay(&mut f, at, 12.0, 12.0);
     animal_mut(&mut f, ids[0]).body = 2.0;
     animal_mut(&mut f, ids[1]).pack.as_mut().unwrap().pup = true;
     animal_mut(&mut f, ids[2]).pack = None;
     animal_mut(&mut f, ids[2]).age_ticks = 1;
-    judge(&mut f, &w, &flora, ids[0], at);
+    judge(&mut f, &w, ids[0], c);
     assert!(holders(&f, &ids).is_empty());
 }
 
@@ -178,7 +162,7 @@ fn home_radius_is_den_centred_inclusive_and_wraps() {
         (127, 1.25, false),
         (126, 1.25, true),
     ] {
-        let (w, mut f, mut flora, ids) = setup(1);
+        let (w, mut f, _flora, ids) = setup(1);
         std::sync::Arc::make_mut(&mut f.config).founders[CH.index()]
             .pack
             .as_mut()
@@ -186,131 +170,106 @@ fn home_radius_is_den_centred_inclusive_and_wraps() {
             .drag_home_m = radius;
         // Put the killer at its kill, so distance from the hound is always zero.
         place(&mut f, ids[0], (f64::from(x) + 0.5) * VOXEL_M, 8.125, WEST);
-        lay(&mut flora, site(x), 5.0, 5.0);
-        judge(&mut f, &w, &flora, ids[0], site(x));
+        let c = lay(&mut f, site(x), 5.0, 5.0);
+        judge(&mut f, &w, ids[0], c);
         assert_eq!(
             !holders(&f, &ids).is_empty(),
             expected,
             "x={x}, radius={radius}"
         );
         if !expected {
-            let before = cubarium_voxel_flora::snapshot::encode(&flora);
-            carry(&mut f, &w, &mut flora);
-            assert_eq!(cubarium_voxel_flora::snapshot::encode(&flora), before);
+            let before = record(&f, c);
+            carry(&mut f, &w);
+            assert_eq!(record(&f, c), before);
         }
     }
 }
 
+/// REMAINS (replaces the plant layer's pool move): a drag moves the record whole, what it
+/// holds and held at death, its lineage, heading and rot, with no transfer booked on either
+/// layer, and it keeps rotting where it lies now.
 #[test]
-fn whole_pool_record_and_remains_move_without_consumption_and_keep_rotting() {
+fn whole_record_moves_without_consumption_and_keeps_rotting() {
     for remaining in [3.0, 9.0] {
-        for to in [site(10), site(50)] {
-            let (mut w, _f, mut flora, _ids) = setup(1);
+        for to in [site(31), site(33)] {
+            let (w, mut f, mut flora, ids) = setup(1);
             let from = site(32);
-            let record = lay(&mut flora, from, remaining, 12.0);
-            let before = pool(&flora, from);
-            let ledger = serde_json::to_value(flora.view().ledger).unwrap();
-            let remains = record.remains(remaining, flora.config());
-            assert!(flora.move_carcass(from, to));
-            assert_eq!(pool(&flora, from), Taken::default());
-            assert_eq!(pool(&flora, to), before);
-            assert!(flora.view().ground_at(from).unwrap().carcass.is_none());
-            assert_eq!(flora.view().ground_at(to).unwrap().carcass, Some(record));
-            assert_eq!(
-                record.remains(pool(&flora, to).organic, flora.config()),
-                remains
-            );
-            assert_eq!(
-                serde_json::to_value(flora.view().ledger).unwrap(),
-                ledger,
-                "moving creates no transfer or consumption"
-            );
-            flora.step_with(&mut w, 1);
-            assert!(
-                pool(&flora, to).organic < before.organic,
-                "rot must still run at the destination"
-            );
-            assert_eq!(flora.view().ground_at(to).unwrap().carcass, Some(record));
+            let c = lay(&mut f, from, remaining, 12.0);
+            let before = record(&f, c);
+            let rc = f.config.remains;
+            place(&mut f, ids[0], (f64::from(to.x) + 0.5) * VOXEL_M, 8.125, WEST);
+            hold(&mut f, ids[0], c, true);
+            let flora_ledger = serde_json::to_value(flora.view().ledger).unwrap();
+            let books = (f.ledger.eaten_remains_organic, f.ledger.decomposed_organic_out, f.ledger.deposited_organic_out);
+            carry(&mut f, &w);
+            let moved = record(&f, c);
+            assert_eq!(moved.site, to, "it lies on the dragger's face");
+            assert_eq!((moved.held, moved.at_death, moved.lineage, moved.rot, moved.pose.heading_rad), (before.held, before.at_death, before.lineage, before.rot, before.pose.heading_rad));
+            assert_eq!(moved.collapsed(&rc), before.collapsed(&rc), "it draws as it did");
+            assert_eq!(serde_json::to_value(flora.view().ledger).unwrap(), flora_ledger, "moving books nothing on the plants");
+            assert_eq!(books, (f.ledger.eaten_remains_organic, f.ledger.decomposed_organic_out, f.ledger.deposited_organic_out), "nor on the animals");
+            f.lane(|cx| crate::remains::decay(cx, &mut flora, 2.0));
+            assert!(record(&f, c).held.organic < before.held.organic, "rot still runs where it lies now");
+            assert!(flora.view().ground_at(to).is_some_and(|g| g.mineral > 0.0), "and sheds there");
         }
     }
 }
 
+/// REMAINS (replaces the pool move's refusals): dead bodies never merge. A body dragged onto a
+/// face holding carrion and another body leaves that carrion and that body as they were; a
+/// drag of a body that is gone changes nothing.
 #[test]
-fn occupied_destinations_and_missing_sources_are_atomic_refusals() {
-    for record_only in [false, true] {
-        let (_w, _f, mut flora, _ids) = setup(1);
-        let from = site(32);
-        let to = site(31);
-        lay(&mut flora, from, 6.0, 60.0);
-        if record_only {
-            assert!(flora.deposit(
-                to,
-                Deposit {
-                    kind: DepositKind::Litter,
-                    organic: 1.0,
-                    mineral: 0.0,
-                    energy: 0.0
-                }
-            ));
-            assert!(flora.lay_carcass(
-                to,
-                Carcass {
-                    lineage: LS.index() as u8,
-                    heading_rad: 0.25,
-                    organic: 4.0
-                }
-            ));
-        } else {
-            // Carrion alone, without a Carcass record, must also block a move.
-            assert!(flora.deposit(
-                to,
-                Deposit {
-                    kind: DepositKind::Carrion,
-                    organic: 2.0,
-                    mineral: 0.5,
-                    energy: 9.0
-                }
-            ));
-        }
-        let before = cubarium_voxel_flora::snapshot::encode(&flora);
-        assert!(!flora.move_carcass(from, to));
-        assert!(!flora.move_carcass(from, from));
-        assert!(
-            !flora.move_carcass(to, site(90)),
-            "a source needs both organic stock and a record"
-        );
-        assert!(!flora.move_carcass(site(90), site(91)));
-        assert_eq!(cubarium_voxel_flora::snapshot::encode(&flora), before);
-    }
+fn a_drag_onto_occupied_ground_merges_nothing_and_a_gone_body_moves_nothing() {
+    let (w, mut f, mut flora, ids) = setup(1);
+    let (from, to) = (site(32), site(31));
+    let c = lay(&mut f, from, 6.0, 60.0);
+    let other = lay(&mut f, to, 4.0, 4.0);
+    assert!(flora.deposit(to, Deposit { kind: DepositKind::Carrion, organic: 2.0, mineral: 0.5, energy: 9.0 }));
+    let ground = flora.view().ground_at(to).map(|g| (g.carrion, g.carrion_mineral, g.carrion_energy));
+    let other_before = record(&f, other);
+    place(&mut f, ids[0], (f64::from(to.x) + 0.5) * VOXEL_M, 8.125, WEST);
+    hold(&mut f, ids[0], c, true);
+    carry(&mut f, &w);
+    assert_eq!(record(&f, c).site, to, "fixture: it was dragged there");
+    assert_eq!(record(&f, other), other_before, "the other body is untouched");
+    assert_eq!(flora.view().ground_at(to).map(|g| (g.carrion, g.carrion_mineral, g.carrion_energy)), ground, "the ground's carrion is untouched");
+    assert_eq!(f.view().remains.len(), 2, "two bodies still");
+    // A body that is gone: nothing moves, the holder keeps nothing to carry.
+    let (w, mut f, _flora, ids) = setup(1);
+    let c = lay(&mut f, from, 6.0, 60.0);
+    f.lane(|cx| cx.remains.retain(|r| r.id != c));
+    place(&mut f, ids[0], (f64::from(to.x) + 0.5) * VOXEL_M, 8.125, WEST);
+    hold(&mut f, ids[0], c, true);
+    let before = f.save();
+    carry(&mut f, &w);
+    assert!(f.view().remains.is_empty());
+    assert!(f.save() == before, "a drag of a gone body changes nothing");
 }
 
 #[test]
 fn competing_holders_move_once_in_id_order_and_the_loser_releases() {
-    let (w, mut f, mut flora, ids) = setup(2);
+    let (w, mut f, flora, ids) = setup(2);
     let from = site(32);
-    let record = lay(&mut flora, from, 6.0, 60.0);
-    let parcel = pool(&flora, from);
+    let c = lay(&mut f, from, 6.0, 60.0);
+    let parcel: Taken = record(&f, c).held;
     let flora_ledger = serde_json::to_value(flora.view().ledger).unwrap();
     let fauna_eaten = f.ledger.eaten_carrion_by_founder;
     // Insert the larger id first, so insertion order cannot decide the winner.
     for (id, to) in [(ids[1], site(33)), (ids[0], site(31))] {
         place(&mut f, id, (f64::from(to.x) + 0.5) * VOXEL_M, 8.125, WEST);
-        hold(&mut f, id, from, true);
+        hold(&mut f, id, c, true);
     }
     let own = animal(&f, ids[0]).pack.unwrap().pack;
-    f.pack_mut(own).unwrap().feast = Some(from);
-    carry(&mut f, &w, &mut flora);
-    assert_eq!(pool(&flora, site(31)), parcel);
-    assert_eq!(
-        flora.view().ground_at(site(31)).unwrap().carcass,
-        Some(record)
-    );
-    assert_eq!(pool(&flora, from), Taken::default());
-    assert_eq!(pool(&flora, site(33)), Taken::default());
-    assert_eq!(f.hound(ids[0]).unwrap().drag, Some(site(31)));
+    f.pack_mut(own).unwrap().feast = Some(c);
+    carry(&mut f, &w);
+    let moved = record(&f, c);
+    assert_eq!(moved.site, site(31), "carried by the lower id");
+    assert_eq!(moved.held, parcel);
+    assert_eq!(f.view().remains.len(), 1);
+    assert_eq!(f.hound(ids[0]).unwrap().drag, Some(c));
     assert_eq!(f.hound(ids[1]).unwrap().drag, None);
     assert!(!f.hound(ids[1]).unwrap().dragging);
-    assert_eq!(f.pack(own).unwrap().feast, Some(site(31)));
+    assert_eq!(f.pack(own).unwrap().feast, Some(c));
     assert_eq!(f.ledger.hound_drag_m, VOXEL_M);
     assert_eq!(f.ledger.eaten_carrion_by_founder, fauna_eaten);
     assert_eq!(
@@ -321,11 +280,11 @@ fn competing_holders_move_once_in_id_order_and_the_loser_releases() {
 
 #[test]
 fn healthy_dragging_scales_pace_and_defers_food_until_home() {
-    let (w, mut f, mut flora, ids) = setup(1);
+    let (w, mut f, flora, ids) = setup(1);
     let id = ids[0];
     let at = mouth_site(&f, &w, id);
-    lay(&mut flora, at, 6.0, 60.0);
-    hold(&mut f, id, at, false);
+    let c = lay(&mut f, at, 6.0, 60.0);
+    hold(&mut f, id, c, false);
     let slow = decide(&mut f, &w, &flora, id);
     assert!(slow.forward > 0.0);
     assert_eq!(slow.feed, 0.0, "a healthy holder must drag before eating");
@@ -344,7 +303,7 @@ fn healthy_dragging_scales_pace_and_defers_food_until_home() {
         "emergency permits eating before delivery"
     );
     assert!(!f.hound(id).unwrap().dragging);
-    assert_eq!(f.hound(id).unwrap().drag, Some(at));
+    assert_eq!(f.hound(id).unwrap().drag, Some(c));
     animal_mut(&mut f, id).emergency = false;
     let own = animal(&f, id).pack.unwrap().pack;
     // Bring the den to the carcass, independently of the hound's own location.
@@ -356,11 +315,11 @@ fn healthy_dragging_scales_pace_and_defers_food_until_home() {
 
 #[test]
 fn vanished_carcass_cancels_dragging() {
-    let (w, mut f, mut flora, ids) = setup(1);
+    let (w, mut f, flora, ids) = setup(1);
     let at = site(32);
-    lay(&mut flora, at, 6.0, 60.0);
-    hold(&mut f, ids[0], at, true);
-    flora.take_carrion(at, 100.0).unwrap();
+    let c = lay(&mut f, at, 6.0, 60.0);
+    hold(&mut f, ids[0], c, true);
+    f.lane(|cx| crate::remains::find_mut(&mut cx.remains, c).map(|r| crate::remains::take(r, 100.0))).unwrap();
     decide(&mut f, &w, &flora, ids[0]);
     assert_eq!(f.hound(ids[0]).unwrap().drag, None);
     assert!(!f.hound(ids[0]).unwrap().dragging);
@@ -368,10 +327,10 @@ fn vanished_carcass_cancels_dragging() {
 
 #[test]
 fn first_decision_recognising_a_kill_drags_before_eating() {
-    let (w, mut f, mut flora, ids) = setup(1);
+    let (w, mut f, flora, ids) = setup(1);
     let id = ids[0];
     let at = mouth_site(&f, &w, id);
-    lay(&mut flora, at, 6.0, 60.0);
+    let c = lay(&mut f, at, 6.0, 60.0);
     let killed = 9001;
     let focus = Track {
         known: true,
@@ -389,7 +348,7 @@ fn first_decision_recognising_a_kill_drags_before_eating() {
             n_carcasses: 1,
             ..Percept::default()
         };
-        p.carcasses[0] = (at.x, at.y, at.z);
+        p.carcasses[0] = c;
         s.percepts.insert(id, p);
         s.hounds.insert(
             id,
@@ -403,7 +362,7 @@ fn first_decision_recognising_a_kill_drags_before_eating() {
     let act = decide(&mut f, &w, &flora, id);
     assert_eq!(
         f.hound(id).unwrap().drag,
-        Some(at),
+        Some(c),
         "fixture: the kill was recognised and judged movable"
     );
     assert_eq!(
@@ -415,10 +374,10 @@ fn first_decision_recognising_a_kill_drags_before_eating() {
 #[test]
 fn named_save_keeps_drag_and_old_save_without_fields_loads_idle() {
     let (_w, mut f, _flora, ids) = setup(1);
-    hold(&mut f, ids[0], site(32), true);
+    hold(&mut f, ids[0], 32, true);
     let loaded = Fauna::load(&f.save()).unwrap();
     let m = loaded.hound(ids[0]).unwrap();
-    assert_eq!(m.drag, Some(site(32)));
+    assert_eq!(m.drag, Some(32));
     assert_eq!(m.drag_since, 7);
     assert!(!m.dragging);
 
@@ -426,7 +385,7 @@ fn named_save_keeps_drag_and_old_save_without_fields_loads_idle() {
         match v {
             ciborium::Value::Map(fields) => {
                 let n = fields.len();
-                fields.retain(|(k, _)| !matches!(k, ciborium::Value::Text(s) if s == "drag" || s == "drag_since"));
+                fields.retain(|(k, _)| !matches!(k, ciborium::Value::Text(s) if s == "drag_id" || s == "drag_since"));
                 n - fields.len() + fields.iter_mut().map(|(_, v)| strip(v)).sum::<usize>()
             }
             ciborium::Value::Array(items) => items.iter_mut().map(strip).sum(),
@@ -445,7 +404,7 @@ fn named_save_keeps_drag_and_old_save_without_fields_loads_idle() {
     assert_eq!(m.drag, None);
     assert_eq!(m.drag_since, 0);
     assert!(!m.dragging);
-    assert_eq!(m.carcass, Some(site(32)), "unrelated old memory survives");
+    assert_eq!(m.carcass, Some(32), "unrelated old memory survives");
 }
 
 #[test]
@@ -457,10 +416,10 @@ fn ecs_delivery_has_identical_state_at_one_and_four_threads() {
         .unwrap()
         .drag_home_m = 4.75;
     let from = site(24); // 5 m from the den, one voxel beyond the delivery radius.
-    lay(&mut flora_one, from, 6.0, 60.0);
+    let c = lay(&mut one, from, 6.0, 60.0);
     place(&mut one, ids[0], 6.125, 8.125, WEST);
     place(&mut one, ids[1], 11.125, 8.125, WEST);
-    hold(&mut one, ids[0], from, false);
+    hold(&mut one, ids[0], c, false);
     let mut four = Fauna::load(&one.save()).unwrap();
     let mut flora_four =
         cubarium_voxel_flora::snapshot::decode(&cubarium_voxel_flora::snapshot::encode(&flora_one))

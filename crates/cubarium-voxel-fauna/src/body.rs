@@ -4905,12 +4905,18 @@ pub(crate) fn mouth_remains(remains: &[crate::Remains], view: &VoxelView<'_>, co
         if !r.edible() || best.is_some_and(|(_, b)| r.held.organic <= b) {
             continue;
         }
-        let reached = r.faces.iter().any(|f| f.y == standing_y && cols.iter().any(|&(x, z)| x.rem_euclid(width) == i64::from(f.x) && z == f.z));
-        if reached {
+        if mouth_reaches(r, width, cols, standing_y) {
             best = Some((r.id, r.held.organic));
         }
     }
     best
+}
+
+/// Whether a mouth on columns `cols` at standing face height `standing_y` reaches dead body
+/// `r` ([`mouth_remains`]'s test, whatever it holds): a footprint face at that height on a
+/// mouth column. `width` is the world's width (columns wrap in `x`).
+pub(crate) fn mouth_reaches(r: &crate::Remains, width: i64, cols: &[(i64, u32)], standing_y: u32) -> bool {
+    r.faces.iter().any(|f| f.y == standing_y && cols.iter().any(|&(x, z)| x.rem_euclid(width) == i64::from(f.x) && z == f.z))
 }
 
 /// Where one bite would come from: a ground pool at a site, the tissue of a stand rooted at

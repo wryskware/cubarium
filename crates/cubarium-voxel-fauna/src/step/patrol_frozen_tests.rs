@@ -117,11 +117,10 @@ fn scene(case: Case, reachable_only: bool) -> (World, Flora, Fauna, u64) {
 }
 
 /// The stage's warm-up for a due lanternjaw (`step::controllers::warm`): its lineage's route
-/// graph and this tick's carcass faces.
+/// graph (REMAINS: the carcasses are the remains list itself).
 fn warm(fauna: &mut Fauna, world: &World) {
     let view = world.view();
     fauna.core_mut().warm_routes(&view, &[LJ]);
-    let _ = fauna.core_mut().carcass_sites();
 }
 
 /// The patrol of body `lj` decided on the frozen view: its answer, whether it bailed, and its
@@ -222,19 +221,18 @@ fn a_route_graph_stale_after_a_terrain_edit_bails_and_a_fresh_one_does_not() {
     frozen_equals_live(&world, &flora, fauna, lj, "warmed on the new terrain");
 }
 
-/// The carcass faces are listed for one tick: on the next tick, not yet listed, the frozen
-/// meal step bails rather than read the old list.
+/// REMAINS: the meal step reads the dead bodies' own list, which no tick lists apart (the old
+/// per-tick carcass-face cache, whose earlier tick bailed the frozen step, is gone): on the next
+/// tick, the route graph brought up, the frozen meal step decides as the live one does.
 #[test]
-fn carcass_faces_of_an_earlier_tick_bail_the_frozen_meal_step() {
+fn the_frozen_meal_step_reads_the_dead_bodies_on_any_tick() {
     let (world, flora, mut fauna, lj) = scene(Case::CarcassInReach, true);
     warm(&mut fauna, &world);
     assert!(frozen(&fauna, &world, &flora, lj).1.is_some(), "fixture: warm, it decides");
     fauna.tick += 1;
-    // The route graph brought up for the new tick; the carcass faces not.
     fauna.core_mut().warm_routes(&world.view(), &[LJ]);
-    assert!(frozen(&fauna, &world, &flora, lj).1.is_none(), "an earlier tick's carcass faces bail it");
-    warm(&mut fauna, &world);
-    assert!(frozen(&fauna, &world, &flora, lj).1.is_some(), "listed for this tick, it decides");
+    assert!(frozen(&fauna, &world, &flora, lj).1.is_some(), "a later tick: it still decides");
+    frozen_equals_live(&world, &flora, fauna, lj, "the next tick");
 }
 
 /// The lure's terrain sky (`face_sky_own`): on a frozen base the cached value under this terrain

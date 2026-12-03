@@ -438,11 +438,13 @@ fn veilhound_meal(meal_first: bool, max: Option<u32>) -> (f64, Option<u32>) {
     let d = 0.5 * fauna.config.hunt.carcass_scan_m;
     let a = animal(&fauna, members[0]).pose;
     carcass_at(&mut fauna, a.x - d, a.z, SURFACE_Y, 0.5);
-    let carrion0 = carrion_total(&fauna);
+    let (carrion0, rot0) = (carrion_total(&fauna), fauna.ledger.decomposed_organic_out);
     let ticks = max.unwrap_or_else(|| walk_ticks(&fauna, Founder::Chorister, d));
     let at = step_until(&mut fauna, &world, &mut flora, ticks, |f| eaten(f, Founder::Chorister) > 0.0);
     let ate = eaten(&fauna, Founder::Chorister);
-    assert!(((carrion0 - carrion_total(&fauna)) - ate).abs() <= 1e-12);
+    // REMAINS: the body rots as it lies; what it lost is what was eaten and its rot.
+    let rot = fauna.ledger.decomposed_organic_out - rot0;
+    assert!(((carrion0 - carrion_total(&fauna)) - rot - ate).abs() <= 1e-12);
     assert_closes(&fauna, "after the Veilhound's meal");
     (ate, at)
 }
@@ -531,15 +533,16 @@ fn a_veilhound_pack_is_not_held_by_a_feast_it_cannot_reach() {
         place(&mut fauna, id, 2.0 + 0.6 * (k / 2) as f64, 0.75 + 1.5 * (k % 2) as f64, EAST);
     }
     let feast = carcass_at(&mut fauna, 8.0, LANE_Z, top, 5.0);
+    let kill = fauna.view().remains.iter().find(|r| r.site == feast).expect("the feast's body").id;
     let pack = fauna.packs()[0].id;
-    fauna.pack_mut(pack).expect("the pack").feast = Some(feast);
+    fauna.pack_mut(pack).expect("the pack").feast = Some(kill);
     let (px, pz) = ahead_of(&fauna, members[0], 0.5 * fauna.config.manifest(Founder::Chorister).cone_range_m);
     let prey = introduce(&mut fauna, &world, Founder::Browser, StartingStores::FULL);
     place(&mut fauna, prey, px, pz, EAST);
     drive(&mut fauna, prey, 0.0, false);
     let chased = step_until(&mut fauna, &world, &mut flora, 100, |f| f.ledger.pack_chases > 0);
     assert!(chased.is_some(), "the pack takes the grazer in sight instead of walking at a feast it cannot reach");
-    assert!(flora.view().ground_at(feast).is_some_and(|g| g.carcass.is_some()), "the feast still stands: it did not end the hold");
+    assert!(fauna.view().remains.iter().any(|r| r.id == kill && r.edible()), "the feast still stands: it did not end the hold");
     assert_closes(&fauna, "after the unreachable feast");
 }
 

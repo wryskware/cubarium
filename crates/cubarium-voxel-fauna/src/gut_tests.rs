@@ -1031,15 +1031,9 @@ fn pack_scene_on(world: World, at: &[(f64, f64, bool)], prey: (f64, f64)) -> (Wo
 
 /// A kill's remains on `site`: `organic` of carrion and the carcass record a body's
 /// death lays with it.
-fn lay_kill(flora: &mut Flora, site: Site, organic: f64) {
-    assert!(flora.deposit(
-        site,
-        Deposit { kind: DepositKind::Carrion, organic, mineral: 0.1 * organic, energy: 2.0 * organic }
-    ));
-    assert!(flora.lay_carcass(
-        site,
-        cubarium_voxel_flora::Carcass { lineage: Founder::Browser.index() as u8, heading_rad: 0.0, organic }
-    ));
+fn lay_kill(world: &World, fauna: &mut Fauna, site: Site, organic: f64) -> u64 {
+    // REMAINS: a dead frondgrazer lying on `site`, as a kill leaves it.
+    fauna.lay_remains(site, Founder::Browser, organic, 0.0, world.config().voxel_m).expect("a body is laid")
 }
 
 /// **One participant set** (repair 3 item 5): the nearest adult to the prey is fed; the
@@ -1081,8 +1075,8 @@ fn a_hungry_pack_at_its_feast_starts_no_new_chase() {
         pack_scene(&[(2.0, 1.5, true), (2.0, 2.3, true)], (3.6, 1.5));
     let pack = fauna.packs()[0].id;
     let feast = Site { x: 8, y: SURFACE_Y, z: 6 };
-    lay_kill(&mut flora, feast, 2.0);
-    fauna.pack_mut(pack).expect("the pack").feast = Some(feast);
+    let kill = lay_kill(&world, &mut fauna, feast, 2.0);
+    fauna.pack_mut(pack).expect("the pack").feast = Some(kill);
     for _ in 0..60 {
         fauna.step_with(&world, &mut flora, 1);
     }
@@ -1102,8 +1096,8 @@ fn a_hungry_pack_walks_to_its_feast_and_eats_it() {
     let pack = fauna.packs()[0].id;
     // Centre (3.375, 1.625): 2.2 m and 1.5 m ahead of the two.
     let feast = Site { x: 13, y: SURFACE_Y, z: 6 };
-    lay_kill(&mut flora, feast, 2.0);
-    fauna.pack_mut(pack).expect("the pack").feast = Some(feast);
+    let kill = lay_kill(&world, &mut fauna, feast, 2.0);
+    fauna.pack_mut(pack).expect("the pack").feast = Some(kill);
     let before: Vec<f64> = adults.iter().map(|&id| animal(&fauna, id).stomach.total().organic).collect();
     for _ in 0..400 {
         fauna.step_with(&world, &mut flora, 1);
@@ -1131,8 +1125,8 @@ fn a_hungry_pack_steps_up_onto_a_feast_one_voxel_higher() {
     });
     let pack = fauna.packs()[0].id;
     let feast = Site { x: 13, y: SURFACE_Y + 1, z: 6 };
-    lay_kill(&mut flora, feast, 2.0);
-    fauna.pack_mut(pack).expect("the pack").feast = Some(feast);
+    let kill = lay_kill(&world, &mut fauna, feast, 2.0);
+    fauna.pack_mut(pack).expect("the pack").feast = Some(kill);
     let id = adults[0];
     for _ in 0..400 {
         fauna.step_with(&world, &mut flora, 1);
@@ -1145,7 +1139,7 @@ fn a_hungry_pack_steps_up_onto_a_feast_one_voxel_higher() {
 /// the stock (`bite_half_stock`), so eating never takes carrion to zero, and a feast held
 /// "while it has carrion" lasted for good — a hungry member nibbling dust at it and the
 /// pack never hunting again (one chase per world, r3 and the branch). A feast whose
-/// carcass record is gone (`carcass_gone_fraction` of the body left) ends as `Emptied`,
+/// dead body's record is gone (`fauna.remains.spent_fraction` of the body left) ends as `Emptied`,
 /// and a hungry pack with prey in sight takes a target.
 #[test]
 fn a_spent_carcass_ends_the_feast_and_the_pack_hunts_again() {
@@ -1153,12 +1147,12 @@ fn a_spent_carcass_ends_the_feast_and_the_pack_hunts_again() {
         pack_scene(&[(2.0, 1.5, true), (2.0, 2.3, true)], (3.6, 1.5));
     let pack = fauna.packs()[0].id;
     let feast = Site { x: 8, y: SURFACE_Y, z: 6 };
-    // Dust: carrion left, the carcass record already cleared by the plant layer.
-    assert!(flora.deposit(
-        feast,
-        Deposit { kind: DepositKind::Carrion, organic: 1e-4, mineral: 1e-5, energy: 2e-4 }
-    ));
-    fauna.pack_mut(pack).expect("the pack").feast = Some(feast);
+    // Dust: carrion left on the ground, the dead body's record already ended (REMAINS: its
+    // spent threshold puts what is left under its footprint).
+    let kill = lay_kill(&world, &mut fauna, feast, 1e-4);
+    crate::remains::end_all(&mut fauna, &mut flora);
+    assert!(flora.view().ground_at(feast).is_some_and(|g| g.carrion > 0.0), "fixture: the dust lies there");
+    fauna.pack_mut(pack).expect("the pack").feast = Some(kill);
     let set = step_until(&mut fauna, &world, &mut flora, 60, |f| f.ledger.pack_chases > 0);
     let events = fauna.take_pack_events();
     assert!(

@@ -63,7 +63,6 @@ fn scene(hunters: usize) -> (World, Flora, Fauna, Vec<u64>, u64) {
 
 fn warm(world: &World, fauna: &mut Fauna) {
     fauna.core_mut().warm_routes(&world.view(), &[SP]);
-    fauna.core_mut().carcass_sites();
 }
 
 #[test]
