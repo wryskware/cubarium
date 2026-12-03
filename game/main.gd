@@ -1189,7 +1189,7 @@ func _on_antialiasing_changed(choice: String) -> void:
 
 
 func current_render_scale() -> int:
-	return world_view.render_scale() if world_view.has_method("render_scale") else 67
+	return world_view.render_scale() if world_view.has_method("render_scale") else 100
 
 
 func _on_render_scale_changed(choice: int) -> void:

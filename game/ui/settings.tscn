@@ -522,7 +522,7 @@ focus_neighbor_top = NodePath("../../../AntialiasingField/Row/Antialiasing")
 focus_neighbor_bottom = NodePath("../../../VineFineField/Row/VineFine")
 script = ExtResource("5_slider")
 stops = PackedStringArray("100 %", "67 %", "50 %")
-index = 1
+index = 0
 
 [node name="Note" type="MarginContainer" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/RenderScaleField"]
 layout_mode = 2

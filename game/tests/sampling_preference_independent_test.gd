@@ -2,7 +2,7 @@ extends SceneTree
 ## RESOLVE-TESTS: the shell's preference file for Antialiasing and Render scale, edge cases the
 ## first pass did not write. After -- pass DIR (a scratch folder). One shell per case, each
 ## reading its own file; no world, no renderer (the shell's own fallbacks answer).
-## Requirements: a file that never chose takes the default (Smooth, 67 %); a value the shell
+## Requirements: a file that never chose takes the default (Smooth, 100 %); a value the shell
 ## does not know (a typo, or a stop from a future version) counts as never chosen; each key
 ## stands alone (one missing leaves the other's choice in force); the scale row is disabled
 ## exactly while 4 samples is chosen, and the kept scale is still the one shown.
@@ -64,16 +64,17 @@ func run() -> void:
 	var dir: String = args[0]
 	DirAccess.make_dir_recursive_absolute(dir)
 	# Values the shell does not know: a typo'd mode and a scale stop no version offers.
-	expect(dir, "unknown", {"antialiasing": "taa_ultra", "render_scale": 75}, "smooth", 67)
+	expect(dir, "unknown", {"antialiasing": "taa_ultra", "render_scale": 75}, "smooth", 100)
 	# A future version's stops: a new mode name and a 33 % scale.
-	expect(dir, "future", {"antialiasing": "fsr", "render_scale": 33}, "smooth", 67)
+	expect(dir, "future", {"antialiasing": "fsr", "render_scale": 33}, "smooth", 100)
 	# One key alone: the other takes its default, the stored one stays.
 	expect(dir, "scale-only", {"render_scale": 50}, "smooth", 50)
+	expect(dir, "two-thirds-only", {"render_scale": 67}, "smooth", 67)
 	expect(dir, "full-only", {"render_scale": 100}, "smooth", 100)
-	expect(dir, "four-only", {"antialiasing": "four_samples"}, "four_samples", 67)
+	expect(dir, "four-only", {"antialiasing": "four_samples"}, "four_samples", 100)
 	# An unknown mode beside a known scale: the scale still applies.
 	expect(dir, "unknown-mode-known-scale", {"antialiasing": "taa_ultra", "render_scale": 50}, "smooth", 50)
 	# A known mode beside an unknown scale: four samples, the default scale kept underneath.
-	expect(dir, "four-unknown-scale", {"antialiasing": "four_samples", "render_scale": 75}, "four_samples", 67)
+	expect(dir, "four-unknown-scale", {"antialiasing": "four_samples", "render_scale": 75}, "four_samples", 100)
 	print("SAMPLING PREFERENCE INDEPENDENT ", "PASS" if failures == 0 else "FAIL (%d)" % failures)
 	quit(0 if failures == 0 else 1)
