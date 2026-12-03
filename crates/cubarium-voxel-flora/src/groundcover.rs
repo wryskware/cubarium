@@ -857,7 +857,8 @@ pub(crate) fn found(
     cell.stocks.insert(k, stock);
     field.born(site, species);
     field.generation += 1;
-    field.show.push(site);
+    let now = GroundCover::shown_of(config, &field.cells[at]);
+    field.show.list(site, now);
     field.show.pending.push(site);
     ledger.seeded_organic_in += organic;
     ledger.seeded_mineral_in += mineral;
@@ -947,7 +948,7 @@ pub(crate) fn clear(config: &FloraConfig, field: &mut GroundCover, ledger: &mut 
     };
     remove_stocks(config, ledger, &cell);
     field.generation += 1;
-    field.show.push(site);
+    field.show.list(site, None);
     true
 }
 
@@ -1413,6 +1414,18 @@ impl ShowLog {
             self.dirty.clear();
         }
         self.dirty.push(site);
+    }
+
+    /// `site` listed dirty with its showing `now` stored as the one its consumers will read:
+    /// a write between syncs that lists a cell must leave the memo matching what it listed, or
+    /// a later change back to the old showing compares equal to the stale memo and is never
+    /// listed ([`refresh_shown`]).
+    fn list(&mut self, site: Site, now: Option<Shown>) {
+        match now {
+            Some(n) => self.shown.insert(site, n),
+            None => self.shown.remove(&site),
+        };
+        self.push(site);
     }
 }
 
