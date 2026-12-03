@@ -116,6 +116,8 @@ pub(super) fn observe_and_decide<'s>(
                 predation_occupancy
             };
             // BRAIN-NEXT: a dry teacher reads the observation its body's brain read.
+            #[cfg(feature = "profile")]
+            let observe_timer = crate::act_profile::start(crate::act_profile::Stage::ObserveBody, Some(founder));
             let (obs, writes) = match fauna.dry.given(fauna.animals[i].id) {
                 Some(o) => (o.to_vec(), crate::senses::SenseWrites::default()),
                 None => body::observation_read(
@@ -131,6 +133,8 @@ pub(super) fn observe_and_decide<'s>(
                     wants_tail[i].then_some(clock),
                 ),
             };
+            #[cfg(feature = "profile")]
+            drop(observe_timer);
             // Reject rather than train through: an observation with a non-finite channel
             // holds rest instead of reaching the controller at all.
             // A taste-only controller encoded in full for the tap sees what it sees untapped:
@@ -257,6 +261,8 @@ pub(super) fn observe_and_decide<'s>(
             let i = due[k];
             let (writes, touched) = {
                 let mut o = crate::own::Own::over(*fz, i, me, sides);
+                #[cfg(feature = "profile")]
+                let _decide_timer = crate::act_profile::start(crate::act_profile::Stage::DecideBody, fz.animals[i].founder);
                 decide(&mut o, stage, &sensed[k]);
                 let touched = o.touched;
                 (o.into_writes(), touched)
