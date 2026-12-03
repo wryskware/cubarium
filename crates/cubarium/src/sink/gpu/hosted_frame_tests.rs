@@ -678,6 +678,11 @@ mod figure_controls_indep {
 
     /// [`fixture`] with `light` lines added to its configuration (a sampling choice by name).
     fn fixture_sampled(name: &str, core_only: bool, topology: Topology, light: &str) -> (crate::sink::gpu::voxel::hosted::hosted_frame_tests::TestHost, u64) {
+        fixture_paced(name, core_only, topology, light, 120.0)
+    }
+
+    /// [`fixture_sampled`] presenting at most `fps` pictures a second.
+    fn fixture_paced(name: &str, core_only: bool, topology: Topology, light: &str, fps: f64) -> (crate::sink::gpu::voxel::hosted::hosted_frame_tests::TestHost, u64) {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
         let config = root.join("target").join(format!(
             "figure-controls-{}-{name}.toml",
@@ -713,7 +718,7 @@ rig = "off"
             config: config.clone(),
             root,
             screen: (256, 128),
-            fps: 120.0,
+            fps,
             highlight_mix: 1.0,
         });
         std::fs::remove_file(config).unwrap();
@@ -991,14 +996,58 @@ rig = "off"
         panic!("{what}: the still picture never held for a jitter cycle in {frames} frames");
     }
 
+    /// Frames over which a still picture's slow approach to its rest shrinks under Smooth.
+    /// Once a jitter cycle is in, each new sample weighs `confidence / still_frames`, and a
+    /// sample's confidence has an expected mass of π/5 · (scene / output)² (`temporal.wgsl`):
+    /// the history relaxes toward its rest with a time constant of about still_frames · ratio²
+    /// · 5/π frames (229 at 67 %, 407 at 50 %, with 64 still frames); a span is ln 5 of them
+    /// (fivefold by that estimate; about threefold measured on this fixture, 17, 6, 3, 2 code
+    /// values a span at 67 % and 25, 7, 4, 2 at 50 %).
+    fn settle_span(still_frames: f32, ratio: f32) -> usize {
+        (5f32.ln() * still_frames * ratio * ratio * 5.0 / std::f32::consts::PI).ceil() as usize
+    }
+
+    /// A converged picture drawn with `drawn` ([`converged`]), then pictures `span` frames
+    /// apart until two in a row differ by at most [`HOLD`]: what is left of its approach to
+    /// rest is then at most HOLD / (q - 1) for a span that shrinks it q-fold (q ≈ 3: about
+    /// one code value), so the picture lies within its frame-to-frame wobble and a code value
+    /// of the rest. Six spans are allowed; these pictures take four.
+    fn settled(host: &Hosted, drawn: Drawn, cycle: usize, span: usize, what: &str) -> HostedFrame {
+        let (mut mark, _) = converged(host, drawn, cycle, 40 * cycle, what);
+        for _ in 0..6 {
+            let mut taken = 0;
+            let mut last: Option<HostedFrame> = None;
+            while taken < span {
+                let f = next_frame(host);
+                if (f.highlight, f.motion) != drawn {
+                    host.recycle(f);
+                    continue;
+                }
+                taken += 1;
+                if let Some(old) = last.replace(f) {
+                    host.recycle(old);
+                }
+            }
+            let f = last.expect("a span takes frames");
+            let moved = largest_change(&mark, &f);
+            host.recycle(std::mem::replace(&mut mark, f));
+            if moved <= HOLD {
+                return mark;
+            }
+        }
+        panic!("{what}: the still picture still moved by more than {HOLD} code values over a {span}-frame span after six spans");
+    }
+
     /// **RESOLVE-DEFAULT: under Smooth a still view converges and holds, a highlight of an
     /// absent animal changes nothing, and clearing a highlight returns the same picture.** At
     /// 67 % and 50 % on the paused fixture (the world never steps; fine models off): the
     /// picture converges, then moves by at most [`HOLD`] code values a frame for a whole jitter
     /// cycle. Selecting an animal this world does not have moves no pixel by more than a still
     /// frame does, for a whole cycle. Selecting the real animal brightens some pixels;
-    /// clearing it, the picture converges and holds again and no pixel stays brighter than
-    /// before the highlight by more than [`HOLD`]. Rejects a still view that keeps flickering
+    /// clearing it, the picture converges and holds again, and once it has settled no pixel is
+    /// brighter than the settled picture before the highlight by more than 2 [`HOLD`] (each
+    /// settled picture lies within a frame's wobble and a code value of the one rest a still
+    /// view has: [`settled`]). Rejects a still view that keeps flickering
     /// (an animal treated as moving on a paused world because the presenter's fine clock runs:
     /// its pixels took their jittered sample alone each frame and its edges changed by up to
     /// 181 code values a frame), a highlight of nothing that restarts the history, a cleared
@@ -1008,17 +1057,19 @@ rig = "off"
     #[test]
     fn core_highlight_reaches_pixels_and_clears_on_a_still_smooth_view() {
         for (name, ratio) in [("highlight-67", 1.5f32), ("highlight-50", 2.0)] {
-            let (host, id) = fixture_sampled(name, true, Topology::Ring,
-                &format!("antialiasing = \"smooth\"\ntaa_render_ratio = {ratio:.1}"));
+            // Paced at the presenter's most: settling takes a few hundred frames.
+            let (host, id) = fixture_paced(name, true, Topology::Ring,
+                &format!("antialiasing = \"smooth\"\ntaa_render_ratio = {ratio:.1}"), 1000.0);
             let look = host.free_look().expect("the core path");
             let settings = look.temporal.expect("Smooth draws through the resolve");
             assert_eq!(settings.render_ratio, ratio, "{name}: the asked scale");
             let cycle = settings.phases() as usize;
+            let span = settle_span(settings.still_frames, ratio);
             let first = next_frame(&host);
             assert!(first.free, "exercise the core path");
             let stats = host.stats();
             let plain_drawn = (None, Some(FIRST));
-            let (plain, _) = converged(&host, plain_drawn, cycle, 40 * cycle, &format!("{name}, plain"));
+            let plain = settled(&host, plain_drawn, cycle, span, &format!("{name}, plain"));
             let other = Some(id.checked_add(1).unwrap());
             host.set_highlight(other);
             let mut prev = plain;
@@ -1043,15 +1094,18 @@ rig = "off"
             );
             host.set_highlight(None);
             // The highlighted animal's pixels start afresh when it is cleared and learn their
-            // range again: the picture holds again within a bound, and no pixel keeps the
-            // highlight's brightening. (Held equal to the earlier picture it is not: a
-            // resolved edge pixel keeps creeping by a few code values over hundreds of frames
-            // with nothing changed at all, 13 in 360 frames on this fixture.)
-            let (cleared, _) = converged(&host, plain_drawn, cycle, 40 * cycle, &format!("{name}, cleared"));
+            // range again: the picture holds again, and once settled no pixel keeps the
+            // highlight's brightening. Compared only once both pictures have settled: a still
+            // picture approaches its rest over hundreds of frames, from below or above by where
+            // its history started (an edge pixel here: 59 before the highlight 166 frames in,
+            // 78 just converged after clearing, both 71 some 800 frames in, in a run that
+            // highlights and in one that never does), so pictures converged at different
+            // stages differ by up to ~20 code values with nothing kept.
+            let cleared = settled(&host, plain_drawn, cycle, span, &format!("{name}, cleared"));
             let trace = cleared.rgba.chunks_exact(4).zip(prev.rgba.chunks_exact(4))
                 .map(|(now, before)| (0..3).map(|c| i32::from(now[c]) - i32::from(before[c])).max().unwrap())
                 .max().unwrap_or(0);
-            assert!(trace <= HOLD, "{name}: a pixel is {trace} code values brighter than before the highlight once it is cleared");
+            assert!(trace <= 2 * HOLD, "{name}: a pixel is {trace} code values brighter than before the highlight once it is cleared and settled");
             assert_eq!(host.stats().snapshots, stats.snapshots, "{name}: no world change");
             assert_eq!(host.stats().packs, stats.packs, "{name}: no restaging");
         }
