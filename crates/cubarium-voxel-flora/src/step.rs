@@ -6060,6 +6060,10 @@ mod night_budget_tests;
 mod runner_support_tests;
 
 #[cfg(test)]
+#[path = "gc_perf_drink_tests.rs"]
+mod gc_perf_drink_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::Species;
