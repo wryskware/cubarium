@@ -8,12 +8,18 @@ pub struct Meadow {
     /// Wavelengths in world voxels, and their relative amplitudes. Zero weight omits an octave.
     pub scales: [f32; 3],
     pub weights: [f32; 3],
+    /// AG-8 carries the full crown into two coarser, authored silhouettes.
+    pub layered: bool,
     /// Wrap circumference in each horizontal axis. Zero denotes an open axis.
     pub periods: [u32; 2],
 }
 
 pub static PAINTED: Meadow = Meadow {
-    scales: [32.0, 9.0, 2.5], weights: [0.52, 0.34, 0.14], periods: [0; 2],
+    scales: [32.0, 9.0, 2.5], weights: [0.52, 0.34, 0.14], periods: [0; 2], layered: false,
+};
+
+pub static LAYERED: Meadow = Meadow {
+    layered: true, weights: [0.45, 0.32, 0.23], ..PAINTED
 };
 
 impl Meadow {
@@ -58,6 +64,13 @@ impl Meadow {
         } else {
             blend(f.colours.wood, f.colours.crown, 0.17 + 0.77 * field)
         };
+        let rgb = if self.layered && !f.cured {
+            // The fine patches pull toward the species' greener heart or bluer wood.
+            let fine = self.octave([f.site.x as f32 + 0.5, f.site.z as f32 + 0.5], self.scales[2], 2) - 0.5;
+            let amplitude = self.weights[2] / self.weights.iter().sum::<f32>().max(1e-6);
+            blend(rgb, if fine > 0.0 { f.colours.heart } else { f.colours.wood },
+                (fine.abs() * amplitude * 2.2).min(0.4))
+        } else { rgb };
         (field, rgb)
     }
 
@@ -65,6 +78,39 @@ impl Meadow {
     fn stock(f: &FaceIn) -> f32 {
         let leaf = if f.cured { 0.54 + 0.46 * f.fill } else { f.fill };
         f.size.clamp(0.0, 1.0).powf(0.25) * (0.12 + 0.88 * leaf.clamp(0.0, 1.0))
+    }
+
+    /// A split quarter-voxel crown at mid distance, a single half-voxel tuft
+    /// in the denser patches at far. Both grow from the same root as the sickles.
+    pub fn clump(&self, f: &FaceIn, scale: i32, out: &mut Vec<Cell>) {
+        debug_assert!(matches!(scale, 2 | 4));
+        if f.cover <= 0.0 || f.size <= 0.0 { return; }
+        let seed = face_hash(f.site, 709);
+        let rank = unit(mix(seed ^ 0x652c));
+        let stock = Self::stock(f);
+        let density = f.cover * stock.sqrt();
+        let (field, paint) = self.paint(f);
+        let habit = self.octave([f.site.x as f32 + 0.5, f.site.z as f32 + 0.5], 5.5, 1);
+        let root = [2 + (seed % 4) as i32, 2 + ((seed >> 8) % 4) as i32];
+        let tip = if f.cured { f.colours.straw } else { f.colours.heart };
+        let height = stock * f.cover.sqrt() * (0.65 + 0.36 * habit + 0.15 * unit(mix(seed)));
+        let mid = scale == 4;
+        let columns = if mid { 3 } else { 1 };
+        let turn = ((seed >> 13) & 3) as usize;
+        let sides = [(1,0), (0,1), (-1,0), (0,-1)];
+        for j in 0..columns {
+            let threshold = if mid { rank * 0.64 + 0.13 * j as f32 } else { 0.08 + rank * 1.36 };
+            if threshold >= density { continue; }
+            let (dx, dz) = if j == 0 { (0,0) } else { sides[(turn+j-1) % 4] };
+            let x = (root[0] * scale / 8 + dx).clamp(0, scale-1);
+            let z = (root[1] * scale / 8 + dz).clamp(0, scale-1);
+            let tiers = (height * scale as f32 * (1.0 - j as f32 * 0.24)).ceil() as i32;
+            for y in 0..tiers {
+                let t = (y as f32 + 0.5) / tiers as f32;
+                let rgb = blend(step(paint, -0.18), blend(paint, tip, 0.24 + 0.12 * field), t);
+                out.push(Cell { at: [x,y,z], rgb });
+            }
+        }
     }
 
     /// sRGB in the low bytes and the terrain mix in the high byte. Zero leaves the support alone.
@@ -79,7 +125,7 @@ impl Meadow {
 }
 
 impl CoverLook for Meadow {
-    fn name(&self) -> &'static str { "AG-7" }
+    fn name(&self) -> &'static str { if self.layered { "AG-8" } else { "AG-7" } }
     fn title(&self) -> &'static str { "Painted sickles" }
     fn species(&self) -> &'static [Species] { &[Species::Springturf] }
     fn meadow(&self) -> Option<&Meadow> { Some(self) }
@@ -108,7 +154,9 @@ impl CoverLook for Meadow {
             let blade_rank = (i as f32 + unit(blade)) / 4.0;
             if 0.68 * clump_rank + 0.32 * blade_rank >= density { continue; }
             let (dx, dz) = dirs[(turn + i) % 4];
-            let height = (stock * f.cover.sqrt() * (4.5 + 4.0 * habit + 2.0 * unit(mix(blade)))).ceil() as i32;
+            // Uneven cut lengths break the four matching petals on grazed crowns.
+            let cut = if self.layered { (1.0 - stock) * (1.0 - unit(mix(blade ^ 0x513))) * 3.4 } else { 0.0 };
+            let height = (stock * f.cover.sqrt() * (4.5 + 4.0 * habit + 2.0 * unit(mix(blade))) - cut).ceil().max(1.0) as i32;
             for y in 0..height {
                 let reach = 1 + y / 3;
                 let x = root[0] + dx * reach;
@@ -178,6 +226,36 @@ mod tests {
             }
         }
         assert!(remaining.is_empty());
+    }
+
+    #[test]
+    fn stock_never_shortens_a_clump_or_hides_a_stem_at_any_scale() {
+        let mut f = FaceIn { site: Site { x: 4, y: 7, z: 12 }, species: Species::Springturf,
+            cover: 1.0, fill: 1.0, size: 1.0, moisture: 1.0, cured: false, stripped: false,
+            defence: 0.0, parcel: 0.0, colours: Colours { wood: 1, crown: 2, heart: 3, straw: 4 } };
+        for scale in [2,4,8] {
+            let mut occupied = false;
+            for x in 0..16 {
+                f.site.x = x;
+                for axis in 0..3 {
+                    (f.cover, f.size, f.fill) = (1.0, 1.0, 1.0);
+                    let mut previous = (0,0);
+                    for k in 0..=20 {
+                        let v = k as f32 / 20.0;
+                        match axis { 0 => f.cover = v, 1 => f.size = v, _ => f.fill = v }
+                        let mut c = Vec::new();
+                        if scale == 8 { LAYERED.cells(&f, &Neighbours::alone(), Level::Near, &Env::default(), &mut c); }
+                        else { LAYERED.clump(&f, scale, &mut c); }
+                        let next = (c.iter().map(|c| c.at[1]+1).max().unwrap_or(0), c.iter().filter(|c| c.at[1]==0).count());
+                        assert!(next.0 >= previous.0 && next.1 >= previous.1);
+                        if k == 0 && axis != 2 { assert!(c.is_empty()); }
+                        previous = next;
+                    }
+                    occupied |= previous.0 > 0;
+                }
+            }
+            assert!(occupied);
+        }
     }
 
     #[test]

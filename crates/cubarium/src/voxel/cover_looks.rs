@@ -196,7 +196,7 @@ pub mod grass;
 
 /// Every candidate table: grass, then LOOK-MOSS's.
 pub fn all() -> impl Iterator<Item = &'static dyn CoverLook> {
-    GRASS.iter().chain(moss::LOOKS.iter()).chain(astra::LOOKS).chain(sward::LOOKS).copied().chain(std::iter::once(&meadow::PAINTED as &dyn CoverLook))
+    GRASS.iter().chain(moss::LOOKS.iter()).chain(astra::LOOKS).chain(sward::LOOKS).copied().chain([&meadow::PAINTED as &dyn CoverLook, &meadow::LAYERED])
 }
 
 /// The candidate named `name` ([`CoverLook::name`]).
