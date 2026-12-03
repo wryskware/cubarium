@@ -1034,7 +1034,7 @@ pub(crate) fn drink_wants(
     wants.clear();
     ids.clear();
     slots.clear();
-    cubarium_voxel::voxel_spot!("gc.drink.sync_access", { sync_access(config, field, view, mine) });
+    cubarium_voxel::voxel_spot!("gc.drink.sync_access", { sync_access(config, field, view, mine, threads) });
     #[cfg(feature = "profile")]
     let _loop_timer = cubarium_voxel::profile::spot::start("gc.drink.loop");
     let field = &*field;
@@ -1055,6 +1055,8 @@ pub(crate) fn drink_wants(
     let acc = &field.access;
     let parts = crate::step::for_chunks_floor(mine.len(), threads, FIELD_DRINK_CHUNK, &mut Vec::new(), || (), |range, _| {
         let mut part = DrinkPart::default();
+        part.reads.reserve(range.len());
+        part.ids.reserve(range.len());
         let mut fresh = Vec::new();
         // Each root cell's drinkable stock, `w · (pore − wp)⁺ · cap · volume`, of one stock.
         let mut drinkable: Vec<f64> = Vec::new();
@@ -1752,7 +1754,7 @@ impl std::fmt::Debug for AccessCache {
 /// terrain change since the last check reached dropped, then every stock of `mine` without
 /// entries for its species' root window read. With no world identity (a terrain-only view)
 /// nothing is kept and [`drink_wants`] reads each stock afresh.
-fn sync_access(config: &FloraConfig, field: &mut GroundCover, view: &VoxelView<'_>, mine: &[u32]) {
+fn sync_access(config: &FloraConfig, field: &mut GroundCover, view: &VoxelView<'_>, mine: &[u32], threads: usize) {
     let c = view.config;
     let dims = (c.width, c.height, c.depth);
     let side_bits = config.groundcover_root_side_weight.to_bits();
@@ -1780,21 +1782,33 @@ fn sync_access(config: &FloraConfig, field: &mut GroundCover, view: &VoxelView<'
     access.at = Some(now);
     let side = config.groundcover_root_side_weight.max(0.0);
     let (mut rebuilt, mut written) = (0u64, 0u64);
-    for &slot in mine {
-        let cell = &cells[slot as usize];
-        for s in &cell.stocks {
-            let sc = config.species(s.species);
-            let (depth, radius) = (sc.rooting_depth, sc.rooting_radius);
-            let held = access.stocks.get(&(cell.site, s.species)).is_some_and(|a| a.depth == depth && a.radius == radius);
-            if held {
-                continue;
+    // GC-PERF: the stocks without entries for their window found, and their entries read, by
+    // chunks on the workers (reads only); then filed. A stock's entries are its own whatever
+    // order they are filed in.
+    let fresh: Vec<Vec<((Site, Species), StockAccess)>> = {
+        let (cells, held) = (&*cells, &access.stocks);
+        crate::step::for_chunks_floor(mine.len(), threads, PRUNE_CHUNK, &mut Vec::new(), || (), |range, _| {
+            let mut out = Vec::new();
+            for &slot in &mine[range] {
+                let cell = &cells[slot as usize];
+                for s in &cell.stocks {
+                    let sc = config.species(s.species);
+                    let (depth, radius) = (sc.rooting_depth, sc.rooting_radius);
+                    if held.get(&(cell.site, s.species)).is_some_and(|a| a.depth == depth && a.radius == radius) {
+                        continue;
+                    }
+                    let mut entries = Vec::new();
+                    root_access_into(view, cell.site, depth, radius, side, &mut entries);
+                    out.push(((cell.site, s.species), StockAccess { depth, radius, entries }));
+                }
             }
-            let mut entries = Vec::new();
-            root_access_into(view, cell.site, depth, radius, side, &mut entries);
-            rebuilt += 1;
-            written += entries.len() as u64;
-            access.stocks.insert((cell.site, s.species), StockAccess { depth, radius, entries });
-        }
+            out
+        })
+    };
+    for (key, a) in fresh.into_iter().flatten() {
+        rebuilt += 1;
+        written += a.entries.len() as u64;
+        access.stocks.insert(key, a);
     }
     tally("n.access.rebuilt", rebuilt);
     tally("n.access.entries_written", written);
@@ -1919,9 +1933,12 @@ pub(crate) fn grow(
         w.field_cells_stepped += mine.len() as u64;
         w.field_cell_ticks += cell_ticks;
     });
+    // The cells come in site order: each one's ground is found from the last one's.
+    let mut from = 0;
     for slot in mine {
         let cell = &mut cells[slot as usize];
-        let gi = ground_slot(ground, cell.site);
+        let gi = ground_slot_from(ground, cell.site, from);
+        from = gi + 1;
         let faces = f64::from(cell.faces);
         let mut causes = [DeathCause::Starved; Species::COUNT];
         for (j, s) in cell.stocks.iter_mut().enumerate() {
@@ -2229,6 +2246,28 @@ pub(crate) fn ground_slot(ground: &mut Vec<Ground>, site: Site) -> usize {
             i
         }
     }
+}
+
+/// [`ground_slot`] for a caller walking sites in ascending order (GC-PERF): every entry
+/// before `from` has a site below `site` (the last walked slot plus one: an entry made since
+/// only moved the later ones up), so the slot is found by galloping from `from` — a few
+/// reads near the last, not a search of the whole list. The same slot, made the same way.
+pub(crate) fn ground_slot_from(ground: &mut Vec<Ground>, site: Site, from: usize) -> usize {
+    let n = ground.len();
+    let from = from.min(n);
+    debug_assert!(from == 0 || ground[from - 1].site < site, "the walk ascends");
+    let mut bound = 1;
+    while from + bound <= n && ground[from + bound - 1].site < site {
+        bound *= 2;
+    }
+    let lo = from + bound / 2;
+    let hi = (from + bound).min(n);
+    let i = lo + ground[lo..hi].partition_point(|g| g.site < site);
+    debug_assert_eq!(ground.binary_search_by_key(&site, |g| g.site).unwrap_or_else(|e| e), i, "the slot a search finds");
+    if ground.get(i).is_none_or(|g| g.site != site) {
+        ground.insert(i, Ground::new(site, 0.0));
+    }
+    i
 }
 
 /// The light the field's receivers get, through [`crate::step::light_response`].
