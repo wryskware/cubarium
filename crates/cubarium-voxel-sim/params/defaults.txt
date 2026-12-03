@@ -7064,6 +7064,8 @@ flora.springturf.wood_max_ceiling	0.0
 flora.springturf.wood_max_per_substrate	0.0
 flora.springturf.wood_rate	0.021689820984363894
 flora.step_every	40
+flora.step_every_2x	40
+flora.step_every_3x	40
 flora.stonecushion.alive_min	0.00104
 flora.stonecushion.alpha	2.0
 flora.stonecushion.assimilation	0.0019194403453052465
@@ -7613,7 +7615,7 @@ light.taa_history_filter	1.0
 light.taa_live_frames	4.0
 light.taa_move_frames	8.0
 light.taa_period	8
-light.taa_render_ratio	1.5
+light.taa_render_ratio	1.0
 light.taa_still_frames	64.0
 light.taa_zoom_limit	1.5
 light.torus_haze_curve	2.0

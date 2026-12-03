@@ -332,8 +332,11 @@ fn freeze_live(flora: &Flora, fauna: &Fauna) -> (Vec<cubarium_voxel_fauna::Anima
 /// The pair: `change` follows each live snapshot's description and may reuse its glow packet;
 /// `dense` walks everything and builds the glow every packet. Lit, emissive, eased glow with
 /// nectar levels and a fade short enough to finish inside the run (every value set here).
+/// Animals stamped (REMAINS-MODEL): only then are the dead bodies marks the two must agree on
+/// (drawn as figures they are no mark at all, and the carcass steps would test nothing).
 fn lit_pair(world: &World, tiles: bool) -> (Encoder, Encoder, VoxelConfig, Arc<ModelLibrary>) {
     let mut cfg = encoder_config(world);
+    cfg.figures.animals = crate::voxel::figure::AnimalDraw::Stamped;
     cfg.light.emission = true;
     cfg.light.emit_fade_s = 0.4;
     cfg.light.flower_nectar_glow = true;

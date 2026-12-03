@@ -2433,6 +2433,7 @@ impl Loop {
         self.shared.load.set_size([dims.0, dims.1, dims.2]);
         self.shared.load.rebuild(RebuildStep::Simulation);
         let mut sim = create::ready_sim(p.world, p.flora, p.fauna, p.exec.sim_config_with_reserve(self.options.worker_reserve));
+        sim.flora_mut().apply_play_speed(self.speed);
         create::set_water_every(&mut sim, p.exec.water_every);
         if !editor && segment == 0 { create::open_closed_outlet(&mut sim); }
         self.generation += 1;

@@ -64,6 +64,8 @@ pub mod plant_motion;
 pub mod plan;
 pub mod present;
 pub mod project;
+pub mod remains_look;
+pub mod remains_model;
 pub mod rig;
 pub mod save;
 pub mod sleep;
@@ -582,11 +584,20 @@ pub struct RenderConfig {
     /// VRAM-FIT: when the free camera, short of video memory, steps down and tries back up
     /// (`[render.fit]`).
     pub fit: FitSchedule,
+    /// REMAINS-DRAW: how a dead body's colour (and, switched on, its size) follows its decay
+    /// (`[render.remains]`, [`remains_look::RemainsLook`]).
+    pub remains: remains_look::RemainsLook,
 }
 
 impl Default for RenderConfig {
     fn default() -> RenderConfig {
-        RenderConfig { walk_skip: true, fine: FineConfig::default(), buildings: buildings::BuildingsConfig::default(), fit: FitSchedule::default() }
+        RenderConfig {
+            walk_skip: true,
+            fine: FineConfig::default(),
+            buildings: buildings::BuildingsConfig::default(),
+            fit: FitSchedule::default(),
+            remains: remains_look::RemainsLook::default(),
+        }
     }
 }
 
@@ -1747,6 +1758,7 @@ pub fn run_voxel(args: &Voxel, stop: &AtomicBool) -> Result<()> {
 
     // The display's water fidelity is its config's (`water_every`, live by default); a
     // coarse one is said, since it changes how fast water spreads on screen.
+    sim.flora_mut().apply_play_speed(speed);
     cubarium_session::create::set_water_every(&mut sim, cfg.sim.water_every);
 
     // The world that was built is the world the config drew, unless a snapshot was

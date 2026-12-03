@@ -24,7 +24,7 @@ fn resolve_default_and_explicit_config_reach_the_free_camera() {
     assert!(look.far_cover.is_none());
     assert_eq!(look.image_aa, cubarium_gpu::wgpu_backend::render_core::image_aa::ImageAa::Off);
     let settings = look.temporal.unwrap();
-    assert_eq!((settings.render_ratio, settings.move_frames), (1.5, 8.));
+    assert_eq!((settings.render_ratio, settings.move_frames), (1.0, 8.));
     let other = host_configured("explicit-sampling", "antialiasing = 'four_samples'\ntaa_render_ratio = 2.0");
     other.set_free(true);
     let four = other.free_look().unwrap();

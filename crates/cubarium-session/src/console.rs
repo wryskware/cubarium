@@ -105,6 +105,7 @@ impl Console {
         let mut parts = line.split_whitespace();
         let verb = parts.next().unwrap_or_default();
         let rest: Vec<&str> = parts.collect();
+        let previous_speed = self.speed;
         let out = &mut self.said;
 
         match verb {
@@ -510,6 +511,9 @@ impl Console {
                 say!(out, "set {material:?}, now {}", cell_state(world, x, y, z));
             }
             other => say!(out, "`{other}`? — {COMMANDS}"),
+        }
+        if self.speed != previous_speed {
+            flora.apply_play_speed(self.speed);
         }
     }
 }

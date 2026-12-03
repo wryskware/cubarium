@@ -803,7 +803,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.landform.planned.stack.soil_level_reach_m` | (absent) | m | (0, inf) |  | - | placeholder | neighbourhood deciding level ground |
 | `world.landform.planned.stack.tidy_passes` | (absent) | sweeps | [0, 32] |  | - | placeholder | bounded final cleanup |
 
-**`flora.*`** (1271 rows)
+**`flora.*`** (1273 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -2030,7 +2030,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.spoil_seeds` | "ride" | ride / rot / vanish | (-inf, inf) |  | - | placeholder | seed banks returned with colony spoil: sprout, become litter, or leave the world |
 | `flora.initial_mineral` | 1.0 | mineral per site | [0, inf) | yes | D | placeholder | mineral a site is provisioned with |
 | `flora.seed_check_s` | 30.0 | s | [0, inf) |  | N | numerics | how often a banked site is tested |
-| `flora.step_every` | 40 | ticks | [1, inf) |  | N | numerics | the plant clock: one plant step per this many world ticks |
+| `flora.step_every` | 40 | ticks | [1, inf) |  | N | numerics | world ticks per plant step below 2x play speed (also the headless default) |
+| `flora.step_every_2x` | 40 | ticks | [1, inf) |  | N | numerics | world ticks per plant step from 2x to below 3x play speed |
+| `flora.step_every_3x` | 40 | ticks | [1, inf) |  | N | numerics | world ticks per plant step at 3x play speed and above |
 | `flora.plant_slices` | 40 | slices | [1, inf) |  | N | numerics | the plant step spread: slices of the world stepped one per clock tick (1 = whole) |
 | `flora.plant_slice_tile` | 16 | columns | [0, inf) |  | N | numerics | the slices' shape: 0 = bands of x, n = n x n tiles dealt in a shuffle |
 | `flora.upkeep_q10` | 2.0 | x per 10 C | (0, inf) | 1–4 | - | placeholder | Q10 of plant upkeep around the climate's mean |
@@ -8539,7 +8541,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `light.taa_live_frames` | 4.0 | frames | [0, inf) | Longest history of plant and water pixels while the life clock runs |
 | `light.taa_move_frames` | 8.0 | frames | [0, inf) | Longest history while the camera moves |
 | `light.taa_period` | 8 | frames | [0, inf) | Length of the repeating Halton(2,3) jitter cycle (minimum one) |
-| `light.taa_render_ratio` | 1.5 | ratio | [1, 2] | Output pixels per scene pixel along each axis in the temporal resolve (1 native) |
+| `light.taa_render_ratio` | 1.0 | ratio | [1, 2] | Output pixels per scene pixel along each axis in the temporal resolve (1 native) |
 | `light.taa_still_frames` | 64.0 | frames | [0, inf) | History length on an unchanged camera once a jitter cycle is in |
 | `light.taa_zoom_limit` | 1.5 | ratio | [0, inf) | History tap magnification (old footprint over new) past which it is dropped |
 | `light.vine_fine_bytes` | 8388608 | bytes | [0, inf) | Maximum resident bytes of packed vine faces, shared across copies. |

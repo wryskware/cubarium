@@ -393,6 +393,8 @@ pub struct Vine {
     pub wet_s: f64,
     /// Flora tick at which it rooted.
     pub born_tick: u64,
+    /// End of the last visit to this root, initially its birth tick.
+    pub last_step_tick: u64,
     /// **Mineral in the vine's tissue** (the minimal gut's repair 3 item 2): drawn from
     /// the soluble pool of its root's site up to [`VineConfig::mineral_fraction`] of its
     /// tissue, and carried out pro rata by its leaf, nectar and fruit when they are eaten.
@@ -524,6 +526,10 @@ struct Slicing {
 /// Per-vine working state, aligned with `Cover::vines`.
 #[derive(Clone, Copy, Debug, Default)]
 struct VineAux {
+    /// This root's elapsed ticks, shared by its face and spread passes.
+    span: u64,
+    /// Bloom start probability over this root's elapsed time.
+    start_p: f64,
     /// Covered faces owned.
     faces: u32,
     /// Σ leafiness and Σ light · leafiness at the start of the tick.
@@ -2186,7 +2192,7 @@ pub(crate) fn drink_wants(
     box_: &mut Vec<usize>,
     drinkable: &mut Vec<f64>,
     wants: &mut Vec<(u32, u32, f64)>,
-    dt: f64,
+    time: step::BodyTime,
     threads: usize,
 ) -> usize {
     wants.clear();
@@ -2196,7 +2202,7 @@ pub(crate) fn drink_wants(
     // this cut demand met, so humid air is no drought.
     let air = config.transpiration_scale_of(view);
     if vc.seep_drinker {
-        return seep_wants(cover, vc, view, box_, drinkable, wants, air, dt, threads);
+        return seep_wants(cover, vc, view, box_, drinkable, wants, air, time, threads);
     }
     // PLANT-SPREAD F: on a spread step, the slice's vines ([`prep_slice`]).
     for vi in cover.stepping_vines() {
@@ -2213,6 +2219,7 @@ pub(crate) fn drink_wants(
         );
         let avail = if band > 0.0 { water / band } else { 0.0 };
         let mu = step::ramp(avail, vc.wilt_water, vc.full_water);
+        let dt = time.dt(cover.vines[vi].last_step_tick);
         let a = &mut cover.rt.aux[vi];
         let demand = (vc.transpiration_m3_per_s * a.leaf * mu * air * dt).max(0.0);
         a.mu = mu;
@@ -2263,12 +2270,12 @@ fn seep_wants(
     drinkable: &mut Vec<f64>,
     wants: &mut Vec<(u32, u32, f64)>,
     air: f64,
-    dt: f64,
+    time: step::BodyTime,
     threads: usize,
 ) -> usize {
     #[cfg(test)]
     if step::serial_reference() {
-        return seep_wants_serial(cover, vc, view, box_, drinkable, wants, air, dt);
+        return seep_wants_serial(cover, vc, view, box_, drinkable, wants, air, time);
     }
     let _ = (box_, drinkable);
     #[derive(Clone, Copy, Default)]
@@ -2367,6 +2374,7 @@ fn seep_wants(
                         let leaf = cf.leafiness;
                         let light = if x.light.is_finite() { x.light } else { 0.0 };
                         let mut read = FaceRead { vi: vi as u32, water: a.avail.max(avail_wall.min(1.0)), light_eff: light * leaf * eff, leaf_eff: leaf * eff, ..gone };
+                        let dt = time.dt(all[vi].last_step_tick);
                         let demand = (vc.transpiration_m3_per_s * leaf * eff * air * dt).max(0.0);
                         if demand <= 0.0 {
                             return read;
@@ -2451,7 +2459,7 @@ fn seep_wants_serial(
     drinkable: &mut Vec<f64>,
     wants: &mut Vec<(u32, u32, f64)>,
     air: f64,
-    dt: f64,
+    time: step::BodyTime,
 ) -> usize {
     #[derive(Clone, Copy, Default)]
     struct Acc {
@@ -2516,6 +2524,7 @@ fn seep_wants_serial(
         let light = if x.light.is_finite() { x.light } else { 0.0 };
         a.light_eff += light * leaf * eff;
         a.leaf_eff += leaf * eff;
+        let dt = time.dt(cover.vines[vi].last_step_tick);
         let demand = (vc.transpiration_m3_per_s * leaf * eff * air * dt).max(0.0);
         if demand <= 0.0 {
             continue;
@@ -2627,6 +2636,9 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
     let e = vc.energy_density;
     let thr = vc.contest_threshold;
 
+    let rest_mean = vc.spur_rest_s();
+    let bloom_chance = |seconds: f64| if rest_mean > 0.0 { 1.0 - (-seconds / rest_mean).exp() } else { 1.0 };
+    let slice_chance = bloom_chance(dt);
     let stepping = cover.stepping_vines();
     let slice = cover.rt.stepping.as_ref().map(|(k, _)| *k);
     let listing = cover.rt.slicing.is_some();
@@ -2647,6 +2659,11 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
     for (&vi, &root_at) in stepping.iter().zip(&roots_at) {
         let a = cover.rt.aux[vi];
         let v = &mut cover.vines[vi];
+        let elapsed = tick - v.last_step_tick;
+        v.last_step_tick = tick;
+        cover.rt.aux[vi].span = elapsed;
+        let dt = step::span_dt(elapsed);
+        cover.rt.aux[vi].start_p = if elapsed == span { slice_chance } else { bloom_chance(dt) };
         if v.water < vc.dry_water {
             v.dry_s += dt;
         } else {
@@ -2734,16 +2751,13 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
     // The spur clock (plants-flowering-vines 2026-10-03): every face on its own, a random
     // rest between cycles whose mean sets the share in flower or fruit, and the amounts
     // that make the long-run production per face the knob's.
-    let rest_mean = vc.spur_rest_s();
     let flowering = vc.spur_cycle_s().is_finite();
     // POLLINATION: the faces of one bloom start together. The bloom's start is memoryless
     // at the rest's rate: this tick's chance, the same for every face of the bloom.
     let blooms_on = config.vine_bloom_shape().on();
-    let start_p = if rest_mean > 0.0 { 1.0 - (-dt / rest_mean).exp() } else { 1.0 };
     let prod = config.productivity_scale.max(0.0);
     let (nectar_amount, fruit_amount) = (vc.nectar_per_flower() * prod, vc.fruit_per_bunch() * prod);
     let wheel = cubarium_voxel::ticks_at_least_one(vc.contest_check_s);
-    let fall = dt / vc.leaf_fall_s;
     let mut litter: Vec<(Site, f64)> = Vec::new();
     let world_seed = c.seed;
     let slots: Vec<usize> = match slice {
@@ -2753,19 +2767,15 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
     let pass = FacePass {
         vc,
         view: &view,
-        dt,
         tick,
-        span,
         bloom_tick,
         world_seed,
         rest_mean,
         flowering,
         blooms_on,
-        start_p,
         nectar_amount,
         fruit_amount,
         wheel,
-        fall,
         thr,
         listing,
         prod,
@@ -2974,11 +2984,10 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
     let spread_period = cubarium_voxel::ticks_at_least_one(vc.spread_check_s);
     let due: Vec<VineId> = stepping
         .iter()
-        .map(|&vi| &cover.vines[vi])
-        .filter(|v| {
-            !v.dormant && step::due_in_window(step::mix(v.id), tick, span, spread_period)
+        .filter_map(|&vi| {
+            let v = &cover.vines[vi];
+            (!v.dormant && step::due_in_window(step::mix(v.id), tick, cover.rt.aux[vi].span, spread_period)).then_some(v.id)
         })
-        .map(|v| v.id)
         .collect();
     // PLANT-THREADS: each due vine's walk and what it would take, read on the threads off the
     // cover as it stands; then taken in vine order on this thread (`spread_planned`).
@@ -3036,19 +3045,15 @@ const ROOT_PIECE: usize = 512;
 struct FacePass<'a> {
     vc: &'a VineConfig,
     view: &'a VoxelView<'a>,
-    dt: f64,
     tick: u64,
-    span: u64,
     bloom_tick: u64,
     world_seed: u64,
     rest_mean: f64,
     flowering: bool,
     blooms_on: bool,
-    start_p: f64,
     nectar_amount: f64,
     fruit_amount: f64,
     wheel: u64,
-    fall: f64,
     thr: f64,
     listing: bool,
     prod: f64,
@@ -3167,7 +3172,9 @@ fn face_step(
     litter_at: &mut Option<Site>,
     sink: &mut impl FaceSink,
 ) -> FaceMoves {
-    let FacePass { vc, view, dt, tick, span, bloom_tick, world_seed, rest_mean, flowering, blooms_on, start_p, nectar_amount, fruit_amount, wheel, fall, thr, listing, prod } = *p;
+    let FacePass { vc, view, tick, bloom_tick, world_seed, rest_mean, flowering, blooms_on, nectar_amount, fruit_amount, wheel, thr, listing, prod } = *p;
+    let span = a.span;
+    let dt = step::span_dt(span);
     let face = f.face;
     let before = f.leafiness;
     let was = (f.spur, f.nectar.to_bits(), f.fruit.to_bits(), f.visits);
@@ -3180,7 +3187,7 @@ fn face_step(
     }
     if dormant {
         if f.leafiness > 0.0 {
-            let dl = fall.min(f.leafiness);
+            let dl = (dt / vc.leaf_fall_s).min(f.leafiness);
             let lost = if f.leafiness - dl <= 1e-12 {
                 std::mem::replace(&mut f.leafiness, 0.0)
             } else {
@@ -3220,7 +3227,7 @@ fn face_step(
                 // ticks apart and start nearly together.
                 let (ka, kb, kc) = bloom.key();
                 let mut rng = Rng::keyed(DOMAIN_BLOOM, ka ^ world_seed.rotate_left(17), kb ^ (kc << 61), bloom_tick);
-                if rng.unit() < start_p {
+                if rng.unit() < a.start_p {
                     let per_face = *reserve / f64::from(a.faces.max(1));
                     if per_face >= vc.spur_reserve_min {
                         f.spur = SpurPhase::Bud;
@@ -3765,6 +3772,7 @@ fn root_sister(
         dry_s: 0.0,
         wet_s: 0.0,
         born_tick: tick,
+        last_step_tick: tick,
         mineral: 0.0,
     });
     let sister_vi = cover.vines.len() - 1;
@@ -3885,6 +3893,7 @@ impl Flora {
             dry_s: 0.0,
             wet_s: 0.0,
             born_tick: self.tick,
+            last_step_tick: self.tick,
             mineral: 0.0,
         });
         cover.add_face(
@@ -3958,6 +3967,7 @@ impl Flora {
             dry_s: 0.0,
             wet_s: 0.0,
             born_tick: self.tick,
+            last_step_tick: self.tick,
             mineral: 0.0,
         });
         let cf = CoveredFace {

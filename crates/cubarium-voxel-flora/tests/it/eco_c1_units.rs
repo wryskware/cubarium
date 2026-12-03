@@ -252,7 +252,7 @@ fn schema_46_save_is_refused_cleanly() {
     let mut raw = cubarium_voxel::savefile::decompress(&snapshot::encode(&flora))
         .expect("decompress")
         .into_owned();
-    // Named-codec MessagePack envelope starts with `"schema": 48` (fixstr + fixint); patch 48 -> 47.
+    // Named-codec MessagePack envelope starts with `"schema": SCHEMA` (fixstr + fixint); patch it to 47.
     let needle = [0xa6, b's', b'c', b'h', b'e', b'm', b'a', snapshot::SCHEMA as u8];
     let pos = raw
         .windows(needle.len())
@@ -260,8 +260,9 @@ fn schema_46_save_is_refused_cleanly() {
         .expect("named schema header present");
     raw[pos + needle.len() - 1] = 47;
     let err = format!("{:#}", snapshot::decode(&raw).expect_err("schema 47 must fail"));
+    let current = snapshot::SCHEMA.to_string();
     assert!(
-        err.contains("47") && err.contains("48"),
-        "expected clean schema mismatch naming 47 and 48, got: {err}"
+        err.contains("47") && err.contains(&current),
+        "expected clean schema mismatch naming 47 and {current}, got: {err}"
     );
 }

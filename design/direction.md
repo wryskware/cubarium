@@ -484,6 +484,68 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   the snails"); colonists might kill lanternjaws out of fear, "or maybe lanterjaw tails have really
   valueable "glow orb" material that lets colonists build artificial lights. i like that version."
   Lanternjaws "should be" scavengers, and could be the night insect hunter ("or one possibility").
+- **Balance from the food pyramid down, not animal by animal** (Wrysk, 2026-12-03, while the ecology was being
+  re-set for the 12-minute day; direction, how to work). After a round that fixed the large plant-eaters and then
+  found the Veilhounds short: "youre basically playing whackamole. i feel like honestly this shouldnt be so hard.
+  like irl all animals are going to have metabolisms in a similar range and need to consume similar amounts of
+  plants or meat. like idk... irl maybe 20 deer isnt enough to feed a pack of 4 wolves? ... it still feels to me
+  like we have some problems at a higher level and these iterations are far too myopic in scope to address the
+  root issues." On whether this world out-produces Earth: "i mean it probably is more productive. idk. its a
+  game; it has to be reasonably paced to play well, and the ecology should be fun to watch. but yes lets work on
+  this". So: work out what a world of a given size can carry at each level (plants, plant-eaters, hunters) and
+  set the roster from that; pace and watchability come before Earth realism (a leaning, no numbers decided).
+- **Arrival by capacity is how the roster is set** (Wrysk, 2026-12-03, accepted as the way to work: "arrival by
+  capacity sounds fine"). A lineage arrives when the level below it can carry its smallest viable group, worked
+  out from the food pyramid (`design/7_Research/food-pyramid-2026-12-03.md` on the ecology branch); a world too
+  small to carry a lineage does not get it. How an arrival looks is not decided.
+- **Ambient mode is to be rethought, later** (Wrysk, 2026-12-03, a note, nothing decided): "i think we're going
+  to want to rethink ambient mode anyway cuz it doesnt really have any game loop at the moment. its fine for art
+  but a colony is cool for art too. i mean i remember i had some vague ideas about managing the asteroid remotely
+  and setting up a camp as the ships AI and drones, but none of that is fleshed out and feels like something to
+  work on later when im in more of the game design mode vs engine design phase."
+- **Bellwings are few, like hummingbirds, not a swarm of flies** (Wrysk, 2026-12-03, on a balance run that
+  reached 936 and 1,930 bellwings in three hours): "we cant be having like 2000 bellwing. just doesnt make sense.
+  they arent like flies, theyre like hummingbirds. and we certainly do not need to be simulating an extra 2000
+  individuals making flight decisions at 20hz. the map in game is going to look cluttered and itll create terrible
+  lag." Direction; no count decided. The cost of many flying bodies goes to the sim-speed thread (dynamic
+  podding/swarm work), the population itself to the ecology balance.
+- **Rework the bellwing as bird-like, and add a separate swarming pest species it eats** (Wrysk, 2026-12-03, a
+  leaning with a design round commissioned; nothing settled): "maybe we should rethink belwings as more bird like?
+  and we create a separate species to act as pests/insect consumers. like a space locust or something. bellwing
+  could actually eat them. we'll have to think of the right trigger, maybe its picking too much fruit or clearing
+  too many plants, but if the colony causes bellwing populations to sink - maybe they are extra vulnerable to
+  pesticide? ooh that makes sense actually - then the locust population will swarm and wipe out colonists' crops."
+  The bellwing becomes "a more reasonably numbered species" and "doesnt necessarily need dynamic pod/swarming,
+  although i we should have this system in place regardless. the locusts will definitely use it because they do
+  not need to be fine grained individuals though they arent exactly colonies either the way those treeguard ants
+  are." On the new species: "they shouldnt be called locusts btw, thats just the closest earth model ... and they
+  need to still feel alien. and i do want artwork for them unlike the ants, although they might not be visible as
+  any voxels except at the closest range. otherwise theyd just be like stylized dots." No size or numbers are
+  proposed by Wrysk "other than that i do think they should be prey for bellwing (whos new mass is probably going
+  to change as well)". Process: competing high-level proposals (Fable and Astra), reviewed with Wrysk, then the
+  dossiers are updated on the settled decisions.
+- **Bellwing and pest proposals: first reactions** (Wrysk, 2026-12-03, on the two proposals at
+  `/build/scratch/SPECIES/proposal-astra.md` (rimling) and `proposal-fable.md` (latchmote); leanings, the final
+  decision is still to come: "for the final decision here ill get back to you. im leaning more towards astra's
+  rimling though").
+  - Pesticide: "spray probably makes the insects poisonous (they dont all die or dont immediately or are just
+    weakened) and then bellwing die off when they accumulate too much of it."
+  - Count: "i think we can do more than 16. i mean we probably want a few more bird species in the long run but
+    for now its like, consider how many birds a map could reasonably expect to support. in any case, exact
+    numbers have have to be tuned using our same top-down approach and balanced wrt/ everything else."
+  - Bellwings territorial: "if there are only like 16 on a wide map, should be pretty territorial the way like
+    bonded corvid pairs are. also means players get to see them defend against others of the species, and cool
+    stuff like that."
+- **Territory and social groups for many species** (Wrysk, 2026-12-03, a leaning): "territoriality is probably
+  something we want to implement for a lot of the species, like veilhounds for sure. probably "tribes" of
+  seedporters. frondgrazers even might want to be assigned to a "herd" (though assign should be loose, like
+  never a field in a struct, like it should be based on social bonds and have different levels of fluidity per
+  species. very tight for veilhound packs, fairly loose for frondgrazers, etc.)"
+- **Loftstriders: not territorial, but all of them bond** (Wrysk, 2026-12-03, a comment on the bonded-groups
+  work before reading the proposals): "loftstriders arent territorial in the sense that every one of them should
+  bond. like they should be very eusocial." Corrected the same day: "i guess i meant prosocial or something if
+  theres another word for it". So: a highly social (gregarious) animal in which every loftstrider bonds with
+  the others it lives beside, with no defended ground; not castes or a single breeder.
 - **Veilhound breeding follows the dry season** (2026-12-02, a leaning, asked while reviewing neon's clock
   package `eco-c2-clocks`, which moved the breeding window onto a fixed 8-hour year unrelated to the Core's dry
   season): "probably after dry season. its roughly the same timeframe?" It is not the same timeframe in that
@@ -895,6 +957,68 @@ ambient piece stays a mode.
   was a flat slab swapped for a white cube once mostly gone, and offered "draw the dead animal as its own
   model lying on its side, apply this fade to it, and drop the white cube so the fade runs to the end"):
   "yah do your suggestion".
+- **Grass look: the dense family, with colour variation, and no flat mat when grazed** (Wrysk,
+  2026-12-03, on the springturf candidates in art/gen/runs/cover-look-2026-12-02/pick/; a leaning, no
+  design picked yet): "dense i think ... one thing that i think is important that dense family does is the
+  color variation. the blanket of single color voxels with no texture was not a great look. these look
+  more like meadows. but i dont especially like at least in ag-4 how the grazed still has like a flat
+  green cover over the ground. thats getting back into the textureless teritory, and it makes the actual
+  3d stuff hard to read because theres very little contrast." Reference named: "a really good reference
+  actually is zelda breath of the wild, or tears of the kingdom! like they do that cell shaded effect
+  which has a lot of solids and painterly look, but at the same time theres room for animation and lots
+  of texture."
+  Then, on blade shape (AG-4 sickle blades with AG-5's clumping offered): "yeah that combo works best. but
+  i am not super attached to the shape. and i think the color patches need more octaves or noise (thatll
+  be a call for the agent doing the new zelda grass effect probably). i mean we also have reference art
+  for springturf although thats not voxely at all so maybe it doesnt translate well.."
+- **Velvetpad moss look: AM-1 hummock mat, denser, with blue speckles** (Wrysk, 2026-12-03, on
+  art/gen/runs/cover-look-2026-12-02/pick/moss-velvetpad-*.png; AM-1 offered with the grass's shared
+  colour-field treatment): "agreed. although i think am-1 should be able to go denser than what's shown.
+  like its 'normal' already looks half grazed. id also add some blue speckles throughout the moss, the
+  way that real moss has like (was gonna say flowers but theyre not, theyre sporophytes or something i
+  think?)", with the red-capsule moss photo on Wikipedia's Moss page (File:RedMoss.jpg) as reference.
+  On the speckles: "they dont really need to be literally on stalks, maybe just like one voxel above the
+  base thats a blue speckle".
+- **Stonecushion is an alien succulent, redone denser** (Wrysk, 2026-12-03, on
+  art/gen/runs/cover-look-2026-12-02/pick/moss-stonecushion-*.png; offered: S-B's small organic tufts at
+  several times the density, stronger lilac, patchy colour): "stonecushion is actually more of a succulent
+  btw (or at least it was supposed to be, idk how it got instantiated). agree with your suggestion
+  though. but i think we can get looser with the art compared to the concept art and go more 'alien
+  succulent' vibes".
+- **Round 3 of the cover looks, Wrysk's reactions** (2026-12-03, on art/gen/runs/cover-look-2026-12-03/:
+  AM-3 velvetpad, SC-3 stonecushion, AG-7 grass with its wind and orbit films): "the new velvetpad
+  density now looks too uniform. it lost that nice uneven blobyness from the first iteration that i said
+  i liked. i just wanted that but denser. grazed it should look the same shape as it was. stonecusion
+  seem kinda small maybe idk. theyre okay i guess. need like some more texture rather than just round
+  blobs scattered around. grass animation has a lot of shimmering to it which doesnt seem right. also
+  the LoD is not good rn -- zoomed in it looks kinda okay but as soon as you zoom out its just flat paint
+  on the surface with no 3d texture at all".
+- **Round 4 moss looks accepted: AM-4 velvetpad and SC-4 stonecushion at 2x** (2026-12-03, on
+  art/gen/runs/cover-look-2026-12-03/am4-close.png and sc4-large-close.png, after Claude suggested thinning
+  velvetpad's full growth from 82 % cover to about 70 %): "these are all good. im not sure velvetpad needs
+  to be thinner. it still has that bloby feel to me, like moss when a forrest floor is entirely covered in
+  a moss". So velvetpad keeps its full cover. (The 2x size is the one Wrysk was shown; the 1.5x was not
+  judged.)
+- **Upscaling is not on by default** (2026-12-03, on the grass orbit film, which was rendered through the
+  default smooth sampling at 67 % render scale): "theres still shimmer but didnt we turn on upscaling? maybe
+  thats the problem. i dont actualyl want that turned on by default." Default render scale is 100 %; the
+  lower scales stay as settings.
+- **Grass at 100 % scale: orbit fixed, wind still wrong** (2026-12-03, on the ag8-*-scale-* films in
+  art/gen/runs/cover-look-2026-12-03/): "wind with four samples doesnt look like anything at all. with one
+  sample, theres patches that just vibrate and look broken, worse at 67%. but for orbiting, 100% scale fixed
+  the original issue. idk whats wrong with wind though".
+- **Grass wind is real motion: the cubes slide over each other, smoothly** (2026-12-03): "a few pixels is
+  basically still like no movement. and idk who thought subpixel wind made any sense whatsoever.. like i
+  would make the voxels move around relative to each other, but idk if thats too expensive or basically like
+  animating each blade individually.." Offered a smooth shift or one snapped to small-cube steps: "only do
+  smooth." Also: "i dont wanna put a ton of resources in it".
+- **No seed marks on ground cover** (2026-12-03, on art/gen/runs/cover-look-2026-12-02/grass2-seed-marks.png,
+  to "hide them wherever ground cover grows, keep them on bare ground"): "sure. they need actual art but we
+  can wait on that. but i really dont like the little markers everyhwere all over the map currently".
+- **Bellwing pods are not needed for now** (2026-12-03, to "ship the waste removal, measure it, decide pods
+  only if booms are still a problem after the rebalance"): "yah your suggestion sounds fine. we probably dont
+  even need podding now given the bellwing and locust rework i just proposed to the other thread." The two
+  pod proposals stay as reference in /build/scratch/SIM-3X/pods-astra/ and pods-neon/.
 - **Colonist party mode** (2026-10-26, "for much later"): "one of them can DJ and they have a party with a
   bunch of cool LED lights (we do the lighting to animate it too) and music and dancing, and like even the
   animals can get involved if theyre on friendly terms with the colonists. like loftstriders wander over and

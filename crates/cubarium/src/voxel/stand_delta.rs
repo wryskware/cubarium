@@ -992,7 +992,7 @@ fn marks_at_sites(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>, to
             (ground_at, marks_at, drawn_at) = (0, 0, 0);
         }
         let g = seek_ground(flora.ground, &mut ground_at, site);
-        let now = g.map(|g| cubarium_session::view_state::ground_marks(g, flora.tick, flora.config));
+        let now = g.map(|g| cubarium_session::view_state::ground_marks(g, &flora));
         let was = patch_site_from(&mut inc(s).ground, &mut marks_at, site, now).unwrap_or_default();
         let now = now.unwrap_or_default();
         let force = touch.is_some_and(|t| t.over(s.width, site));
@@ -1058,7 +1058,7 @@ fn marks(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>, touch: Opti
     inc(s).seed_expiries.clear();
     crate::sink::gpu::pack_timer::count!("#mark sites", flora.ground.len());
     for g in flora.ground {
-        let value = cubarium_session::view_state::ground_marks(g, flora.tick, flora.config);
+        let value = cubarium_session::view_state::ground_marks(g, &flora);
         if let Some(at) = seed_expiry(g, value, flora) { inc(s).seed_expiries.insert((at, g.site)); }
         new.push((g.site, value));
     }
@@ -1469,3 +1469,8 @@ mod marks_indep;
 #[cfg(test)]
 #[path = "stand_vine_tests.rs"]
 mod vine_tests;
+
+/// SEED-MARKS: no seed mark on a face ground cover holds, in every lane.
+#[cfg(test)]
+#[path = "seed_marks_cover_tests.rs"]
+mod seed_marks_cover_tests;

@@ -1150,9 +1150,10 @@ impl Stands {
         }
         // Then the seed banks, also in site order: one sprout mark per site whose seed
         // landed recently or is about to sprout (package SM), in that species' colours. A
-        // bank that is only waiting draws nothing.
+        // bank that is only waiting draws nothing, nor does a face ground cover holds
+        // ([`FloraView::seed_mark_shown`]).
         for g in flora.ground {
-            let Some(species) = g.seed_mark(flora.tick, flora.config) else {
+            let Some(species) = flora.seed_mark_shown(g) else {
                 continue;
             };
             let Some(style) = self.new_style(StyleId::Seed(species.index() as u8), seed_style(species)) else {
@@ -2360,6 +2361,8 @@ mod tests {
             let sc = flora.config().species(sp);
             style_of(flora.view(), &{
                 let mut stand = Stand {
+                    last_step_tick: 0,
+                    last_send_tick: None,
                     id: 0,
                     site: Site { x: 0, y: 0, z: 0 },
                     species: sp,
@@ -2516,6 +2519,8 @@ mod tests {
             let sc = flora.config().species(species);
             for wood in [sc.alive_min, sc.wood_max] {
                 let mut stand = Stand {
+                    last_step_tick: 0,
+                    last_send_tick: None,
                     id: 0,
                     site: Site { x: 10, y: 3, z: 2 },
                     species,
@@ -2592,6 +2597,8 @@ mod tests {
         let cells = |species: Species| -> usize {
             let sc = flora.config().species(species);
             let mut stand = Stand {
+                last_step_tick: 0,
+                last_send_tick: None,
                 id: 0,
                 site: Site { x: 10, y: 3, z: 2 },
                 species,
@@ -2785,6 +2792,8 @@ mod tests {
         // The geometry, at both ends of its size range.
         for wood in [sc.alive_min, sc.wood_max] {
             let mut stand = Stand {
+                last_step_tick: 0,
+                last_send_tick: None,
                 id: 0,
                 site: Site { x: 10, y: 3, z: 2 },
                 species: Species::Glowcap,

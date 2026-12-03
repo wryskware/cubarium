@@ -105,7 +105,10 @@ use cubarium_voxel::World;
 //     scaling (Scale::Area on ground-cover per-face stocks), and explicit `productivity_scale`.
 //     Schema-47 and earlier worlds carry incompatible pre-kg organic units and are refused
 //     cleanly: no dual-version loader code (Wrysk, 2026-12-02).
-pub const SCHEMA: u32 = 48;
+// 49: PLANT-CLOCK (merged from main, where it was 48) — stand and vine steps require their
+//     own timestamps (`Stand::last_step_tick`, `Vine::last_step_tick`). Schema 48 and earlier
+//     worlds are refused: no conversion.
+pub const SCHEMA: u32 = 49;
 
 #[derive(Serialize)]
 struct EnvelopeOut<'a> {
@@ -239,8 +242,7 @@ fn decode_with(
     // The crowns are derived and not saved.
     flora.refresh_crowns(world);
     // A moved knob goes in the way a live change does (`Flora::replace_config`): the stands
-    // re-binned, the crowns refreshed and the per-slice clock carried to a new slice map
-    // (with the world's size known from the crowns just indexed).
+    // re-binned and the crowns refreshed. The clock applies the request when it advances.
     if let Some(current) = moved_to {
         flora.replace_config(current).map_err(|e| {
             anyhow::anyhow!("the saved flora config at its new defaults is not one a plant can live under: {e}")

@@ -2956,7 +2956,13 @@ impl Shared {
         }
         let figures = figures?;
         if let Some(i) = hit.and_then(|h| h.figure()) {
-            return figures.figures.get(i).map(|f| f.id);
+            // A dead body's figure names no animal (REMAINS-MODEL): the nearest living one
+            // in front of it may still be meant, as round a stamped body's cell.
+            match figures.figures.get(i) {
+                None => return None,
+                Some(f) if !crate::voxel::figure::is_remains(f.id) => return Some(f.id),
+                Some(_) => {}
+            }
         }
         let view = cam.view(size);
         let (eye, fwd) = (cam.eye(), view.forward);

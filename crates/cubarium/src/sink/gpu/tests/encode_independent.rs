@@ -66,15 +66,18 @@ fn plant(f: &mut Flora, w: &World, x: i64, z: u32) -> u64 {
         .unwrap()
         .id
 }
+/// Animals stamped (REMAINS-MODEL): only then are dead bodies the carcass marks this checks.
 fn config(w: &World) -> VoxelConfig {
-    VoxelConfig {
+    let mut cfg = VoxelConfig {
         sim: cubarium_session::SimParams {
             world: w.config().clone(),
             ..Default::default()
         },
         lighting: Lighting::Lit,
         ..Default::default()
-    }
+    };
+    cfg.figures.animals = crate::voxel::figure::AnimalDraw::Stamped;
+    cfg
 }
 fn models(w: &World) -> Arc<ModelLibrary> {
     Arc::new(
