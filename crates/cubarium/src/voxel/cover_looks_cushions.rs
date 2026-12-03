@@ -150,6 +150,7 @@ impl Cushions {
     }
 
     fn centres(&self, f: &FaceIn) -> Vec<Centre> {
+        let folded = self.surface == Surface::FoldedRosette;
         let axis = |period: u32, site: u32| {
             let n = (period as f32 / self.spacing).round().max(1.) as i32;
             let step = if period == 0 {
@@ -157,12 +158,17 @@ impl Cushions {
             } else {
                 period as f32 / n as f32
             };
+            let site = if period > 0 { site % period } else { site };
             let start = (site as f32 / step).floor() as i32;
             let end = ((site as f32 + 1.) / step).floor() as i32;
-            (step, if period == 0 { 0 } else { n }, start - 1..=end + 1)
+            let pad = if folded {
+                let mature = 1.06 * 1.21 * self.spacing / step;
+                mature.max(0.58 + 0.51 * mature).ceil() as i32
+            } else { 1 };
+            (site as f32, step, if period == 0 { 0 } else { n }, start - pad..=end + pad)
         };
-        let (sx, nx, xs) = axis(self.field.periods[0], f.site.x);
-        let (sz, nz, zs) = axis(self.field.periods[1], f.site.z);
+        let (x0, sx, nx, xs) = axis(self.field.periods[0], f.site.x);
+        let (z0, sz, nz, zs) = axis(self.field.periods[1], f.site.z);
         let wrap = |k: i32, n: i32| if n == 0 { k } else { k.rem_euclid(n) };
         let mut centres = Vec::new();
         for j in zs {
@@ -171,8 +177,8 @@ impl Cushions {
                 let angle = unit(mix(seed ^ 7)) * std::f32::consts::TAU;
                 let (sin, cos) = angle.sin_cos();
                 let centre = Centre {
-                    x: (i as f32 + 0.14 + 0.72 * unit(seed)) * sx - f.site.x as f32,
-                    z: (j as f32 + 0.14 + 0.72 * unit(mix(seed))) * sz - f.site.z as f32,
+                    x: (i as f32 + 0.14 + 0.72 * unit(seed)) * sx - x0,
+                    z: (j as f32 + 0.14 + 0.72 * unit(mix(seed))) * sz - z0,
                     cos,
                     sin,
                     bud: unit(mix(seed ^ 11)),
@@ -192,6 +198,15 @@ impl Cushions {
                     });
                 }
             }
+        }
+        if folded {
+            // Beyond this radius the plant can neither grow into the face nor
+            // darken a neighbour's contact seam (0.94 / sqrt(0.8) < 1.06).
+            centres.retain(|c| {
+                let dx = c.x - c.x.clamp(0., 1.);
+                let dz = c.z - c.z.clamp(0., 1.);
+                dx * dx + dz * dz <= (1.06 * self.spacing * c.width).powi(2)
+            });
         }
         centres
     }
