@@ -4,7 +4,8 @@
     run.py INPUTS OUT [build|smoke|arms]
 
 INPUTS (staged by submit.py): bench/{plan.json, run.py, reduce.py, run-study.py, gpu_water_probe.rs},
-src/src-<sha12>.tar.gz per commit, save/ (the World 5 fixture with SHA256SUMS).
+src/src-<sha12>.tar.gz per commit, save/ (the World 5 fixture with SHA256SUMS), and save-tip/ when
+the tip arms load a second save (`--tip-save`; an arm's `save` names its dir, default save/).
 
 1. Checks the fixture against its SHA256SUMS (again at the end: no arm may write it).
 2. Per commit: unpacks the `git archive`, puts the bench's gpu_water_probe.rs in when the commit's
@@ -104,11 +105,13 @@ def main():
         die("the job service did not select the RTX 5090")
 
     save = inputs / "save"
+    tip_save = inputs / "save-tip" if any(arm.get("save") == "save-tip" for arm in plan["arms"]) else None
     try:
         sums = check_save(save)
+        tip_sums = check_save(tip_save) if tip_save else None
         if phase in ("smoke", "arms"):
             manifest = json.loads((out / "manifest.json").read_text())
-            if sums != manifest["fixture_sha256"]:
+            if sums != manifest["fixture_sha256"] or tip_sums != manifest.get("tip_fixture_sha256"):
                 die("fixture changed since the prebuild")
     except (OSError, RuntimeError, ValueError) as e:
         die(f"fixture check: {e}")
@@ -127,7 +130,7 @@ def main():
     (out / "host.json").write_text(json.dumps(host, indent=1) + "\n")
 
     if phase in ("all", "build"):
-        build_probes(inputs, out, bench, work, plan, host, sums, die)
+        build_probes(inputs, out, bench, work, plan, host, sums, tip_sums, die)
         if phase == "build":
             return
 
@@ -141,7 +144,7 @@ def main():
     for arm in arms:
         short = arm["commit"][:12]
         binary = work / "bin" / short / "gpu_water_probe"
-        argv = arm_command(run_study, binary, save, arm, p, plan.get("water", "cpu"))
+        argv = arm_command(run_study, binary, inputs / arm.get("save", "save"), arm, p, plan.get("water", "cpu"))
         argv[0] = sys.executable
         (out / "arms" / f"{arm['name']}.cmd").write_text(shlex.join(argv) + "\n")
         before, t = loadavg(), time.monotonic()
@@ -166,7 +169,7 @@ def main():
         return
 
     try:
-        if check_save(save) != sums:
+        if check_save(save) != sums or (tip_save and check_save(tip_save) != tip_sums):
             die("fixture checksums changed during the arms")
     except (OSError, RuntimeError, ValueError) as e:
         die(f"fixture changed during the run: {e}")
@@ -179,7 +182,7 @@ def main():
     (out / "SIM_BENCH_DONE").write_text(time.strftime("%Y-%m-%dT%H:%M:%S%z") + "\n")
 
 
-def build_probes(inputs, out, bench, work, plan, host, sums, die):
+def build_probes(inputs, out, bench, work, plan, host, sums, tip_sums, die):
     # Build every commit.
     target = Path(os.environ.get("SIM_BENCH_TARGET", work / "target"))
     env = dict(os.environ, CARGO_TARGET_DIR=str(target))
@@ -217,7 +220,7 @@ def build_probes(inputs, out, bench, work, plan, host, sums, die):
         shutil.copy2(target / "release" / "examples" / "gpu_water_probe", dest / "gpu_water_probe")
         print(f"sim-bench: built {short} in {time.monotonic() - t:.0f} s (probe overlaid: {not own})", flush=True)
 
-    manifest = dict(plan, overlay=overlay, fixture_sha256=sums, host=host["host"])
+    manifest = dict(plan, overlay=overlay, fixture_sha256=sums, tip_fixture_sha256=tip_sums, host=host["host"])
     (out / "manifest.json").write_text(json.dumps(manifest, indent=1) + "\n")
 
 

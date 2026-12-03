@@ -65,6 +65,7 @@ fn main() -> Result<()> {
         highlight_mix: 0.4,
     })?;
     hosted.set_sun_shadows(cubarium_voxel::registry::SunShadows::Traced);
+    hosted.set_antialiasing(cubarium_voxel::registry::Antialiasing::FourSamples);
     if warm {
         hosted.warm_pipelines();
     }

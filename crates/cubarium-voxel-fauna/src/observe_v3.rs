@@ -220,7 +220,7 @@ pub(crate) fn encode(
                 out[8] = count(&p, class::KIN);
             }
             "Prey" => out.copy_from_slice(&slot(&p.best[usize::from(class::PREY)], &frame, range, fresh)),
-            "Carcass" => out.copy_from_slice(&nearest_carcass(fauna.carcass_list(), &frame, v, manifest.carcass_range_m)),
+            "Carcass" => out.copy_from_slice(&nearest_carcass(&fauna.carcass_list(), &frame, v, manifest.carcass_range_m)),
             "Tremor" => out.copy_from_slice(&tremor(p.tremor)),
             "Scent(hunter)" => out.copy_from_slice(&scent(&p.scent[ScentChannel::Hunter.index()], &frame)),
             "Scent(grazer)" => out.copy_from_slice(&scent(&p.scent[ScentChannel::Grazer.index()], &frame)),

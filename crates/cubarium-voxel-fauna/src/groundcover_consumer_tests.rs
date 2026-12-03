@@ -248,7 +248,9 @@ fn landscape(seed_: u64, field: bool) -> (World, Flora, Fauna) {
     for i in 0..6u32 {
         let (x, z) = (rnd(u64::from(w)) as u32, rnd(u64::from(d)) as u32);
         let y = heights[(z * w + x) as usize];
-        let organic = [0.1, 0.6, 1.4][i as usize % 3] * V * V * V * crate::CueConfig::default().pool_bulk_density;
+        // SIGHT-PUSH: litter worth 0.1, 0.6 and 1.4 voxels of pile.
+        let fc = cubarium_voxel_flora::FloraConfig::default();
+        let organic = [0.1, 0.6, 1.4][i as usize % 3] * V * V * V * fc.litter_bulk_density_kg_m3 / fc.litter_kg_per_unit;
         flora.deposit(
             Site { x, y, z },
             cubarium_voxel_flora::Deposit {
@@ -343,7 +345,7 @@ fn the_live_grid_with_the_field_on_reads_as_a_fresh_build() {
             .flat_map(|x| (0..6u32).map(move |z| (x, z)))
             .find(|&(x, z)| {
                 let fv = flora.view();
-                fv.field.column(x).iter().all(|c| c.site.z != z)
+                fv.field.column(x).all(|c| c.site.z != z)
                     && fv.stands.iter().all(|s| (s.site.x, s.site.z) != (x, z))
             })
             .expect("a bare column");

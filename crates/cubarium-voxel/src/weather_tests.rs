@@ -6,6 +6,36 @@ use crate::{Command, Config, World};
 
 const MIN: u64 = TICKS_PER_MIN;
 
+#[test]
+fn a_loaded_cycle_keeps_the_saved_sun_and_advances_at_the_new_rate() {
+    let mut world = World::empty(Config {
+        width: 8, height: 8, depth: 8,
+        day: DayClock { mode: DayMode::Cycle, length_min: 4.0, start_hour: 6.0, ..DayClock::default() },
+        ..Config::default()
+    });
+    world.tick = 180;
+    world.set_wall_clock(None);
+    let mut loaded = World::load(&world.save()).unwrap();
+    let saved_sun = loaded.weather.sun;
+    loaded.set_loaded_cycle(8.0, None).unwrap();
+    assert_eq!(loaded.tick(), 180);
+    assert_eq!(loaded.config().day.day_s(), 8.0);
+    assert_eq!(loaded.weather.sun, saved_sun);
+    let next = loaded.config().day.sun(181, None);
+    assert!((next.phase - saved_sun.phase - DT / 8.0).abs() < 1e-12);
+
+    loaded.set_loaded_cycle(8.0, Some(1.0 / 3.0)).unwrap();
+    assert_eq!(loaded.day_phase(), 1.0 / 3.0);
+    assert!((loaded.config().day.cycle_phase(180) - 1.0 / 3.0).abs() < 1e-12);
+    assert!(loaded.set_loaded_cycle(f64::NAN, None).is_err());
+    assert_eq!(loaded.config().day.day_s(), 8.0);
+    crate::water::rain(&mut loaded);
+    assert!((loaded.view().weather.day_phase - 1.0_f32 / 3.0).abs() < 1e-6);
+    loaded.advance_tick();
+    crate::water::rain(&mut loaded);
+    assert!((f64::from(loaded.view().weather.day_phase) - (1.0 / 3.0 + DT / 8.0)).abs() < 1e-6);
+}
+
 /// A calm climate: no drift, no fronts, no rain unless a test asks for one. Hazards are
 /// zero, so nothing starts on its own.
 fn calm() -> Climate {

@@ -114,7 +114,7 @@ fn warm_key_a_fed_world_after_the_warm_up_builds_nothing() {
     let suns = rtx_builds();
     #[cfg(feature = "rtx")]
     if gpu.ray_queries() {
-        assert_eq!(suns - suns0, 2, "the warm-up's hardware sun sets: one a core, the app's mode alone");
+        assert_eq!(suns - suns0, 4, "both sample counts for each of two cores");
     }
     for opened in [world(24, 8, 12, Topology::Ring), world(16, 8, 16, Topology::Torus)] {
         let cfg = config(opened.clone());

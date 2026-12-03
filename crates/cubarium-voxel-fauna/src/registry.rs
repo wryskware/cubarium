@@ -1106,8 +1106,7 @@ fn knob_rows() -> Vec<Row> {
             .search(2.0, 1200.0).log(),
         c("diffuse_fraction", "fraction per update", fraction, "convex nearest-neighbour diffusion mix").search(0.05, 0.9).grade("C"),
         c("threshold", "cue units", nonneg, "cue values below this are dropped after an update").grade("N"),
-        c("pool_bulk_density", "organic units/m^3", pos, "bulk density a ground pool's physical height is computed with")
-            .digest().grade("D"),
+        c("field_period_s", "s", pos, "how often each smell field (detritus, fungal, film, animal scent) re-reads its sources (ground detritus, film, carrion, fungal stands); the fields still update every 0.5 s from the sources last read, so a source is smelled at most this late (rounded to whole 0.5 s updates; 0.5 reads them every update)"),
     ]);
 
     // `fauna.teachers.*`: the heuristic controllers' reflexes.
@@ -1249,6 +1248,13 @@ fn knob_rows() -> Vec<Row> {
         sk("step_m", "m", nonneg, "neighbouring surface faces connect within this height difference, with open air over the lower one").search(0.0, 2.0),
         sk("nectar_per_s", "scent units per s", nonneg, "what a flower holding nectar_full nectar units gives off at its bloom (the nectar plume in the air); any flower in proportion to its nectar").search(0.1, 10.0).log(),
         sk("nectar_full", "nectar units held by a full flower", nonneg, "the reference nectar stock for a flower giving off nectar_per_s; when not positive, every flower gives the full rate"),
+    ]);
+
+    // `fauna.remains.*`: the dead bodies (REMAINS).
+    rows.extend([
+        r("fauna.remains.spent_fraction", "fraction of the body's organic matter", fraction, "a dead body's record ends at or below this; the rest goes to the ground's carrion under its footprint"),
+        r("fauna.remains.collapsed_fraction", "fraction of the body's organic matter", fraction, "a dead body below this draws as remains, not the body (drawing only)"),
+        r("fauna.remains.decay_every_s", "s", pos, "seconds between the dead bodies' decomposition steps (each covers the time since the last)"),
     ]);
 
     // `fauna.light.*`: light and flight (S3).

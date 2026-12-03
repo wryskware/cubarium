@@ -64,6 +64,8 @@ pub mod plant_motion;
 pub mod plan;
 pub mod present;
 pub mod project;
+pub mod remains_look;
+pub mod remains_model;
 pub mod rig;
 pub mod save;
 pub mod sleep;
@@ -584,11 +586,20 @@ pub struct RenderConfig {
     /// VRAM-FIT: when the free camera, short of video memory, steps down and tries back up
     /// (`[render.fit]`).
     pub fit: FitSchedule,
+    /// REMAINS-DRAW: how a dead body's colour (and, switched on, its size) follows its decay
+    /// (`[render.remains]`, [`remains_look::RemainsLook`]).
+    pub remains: remains_look::RemainsLook,
 }
 
 impl Default for RenderConfig {
     fn default() -> RenderConfig {
-        RenderConfig { walk_skip: true, fine: FineConfig::default(), buildings: buildings::BuildingsConfig::default(), fit: FitSchedule::default() }
+        RenderConfig {
+            walk_skip: true,
+            fine: FineConfig::default(),
+            buildings: buildings::BuildingsConfig::default(),
+            fit: FitSchedule::default(),
+            remains: remains_look::RemainsLook::default(),
+        }
     }
 }
 
@@ -828,6 +839,7 @@ pub struct LightConfig {
     /// Maximum background vine bakers (1–8, up to half the available CPUs).
     pub vine_fine_workers: u32,
     pub sun_shadows: cubarium_voxel::registry::SunShadows,
+    pub antialiasing: cubarium_voxel::registry::Antialiasing,
     pub shadow_growth_steps: u32,
     pub shadow_index_pages_per_frame: u32,
     pub shadow_tile_texels: u32,
@@ -848,6 +860,7 @@ pub struct LightConfig {
     /// IMAGE-AA: the single-frame filter over the displayed picture (`ImageAa::from_mode`).
     pub image_aa: u32,
     pub shadow_hold_tiles: bool,
+    pub shadow_swap_painted: bool,
 
     /// `0` (or `1`): the light is smooth, sky x AO x canopy, the glow and the sun applied as
     /// continuous values (the default; Wrysk, 2026-09-24). `2` or more: the ambient is
@@ -1078,13 +1091,33 @@ pub enum DaySky {
 }
 
 impl LightConfig {
-    /// Opt-in single-sample temporal resolve for development tools.
+    /// Apply the viewer's choice without disturbing water, shadows or other look overrides.
+    pub fn apply_antialiasing(&self, look: &mut cubarium_gpu::wgpu_backend::render_core::CoreLook,
+        mode: cubarium_voxel::registry::Antialiasing, ratio: f32) {
+        match mode {
+            cubarium_voxel::registry::Antialiasing::Smooth => {
+                self.apply_temporal_at(look, ratio);
+            }
+            cubarium_voxel::registry::Antialiasing::FourSamples => {
+                let four = cubarium_gpu::wgpu_backend::render_core::CoreLook::four_samples();
+                look.primary = four.primary;
+                look.aa = four.aa;
+                look.temporal = None;
+            }
+        }
+    }
+
+    /// Single-sample temporal resolve using this config's history controls.
     pub fn apply_temporal(&self, look: &mut cubarium_gpu::wgpu_backend::render_core::CoreLook) {
+        self.apply_temporal_at(look, self.taa_render_ratio);
+    }
+
+    fn apply_temporal_at(&self, look: &mut cubarium_gpu::wgpu_backend::render_core::CoreLook, ratio: f32) {
         use cubarium_gpu::wgpu_backend::render_core::{temporal::Settings, Antialias, Primary};
         look.primary = Primary::Mesh { samples: 1 };
         look.aa = Antialias::None;
         look.temporal = Some(Settings {
-            render_ratio: self.taa_render_ratio,
+            render_ratio: ratio,
             period: self.taa_period,
             still_frames: self.taa_still_frames,
             move_frames: self.taa_move_frames,
@@ -1120,6 +1153,7 @@ impl Default for LightConfig {
             vine_fine_bytes: cubarium_voxel::registry::ShadeCapConfig::default().vine_fine_bytes,
             vine_fine_workers: cubarium_voxel::registry::ShadeCapConfig::default().vine_fine_workers,
             sun_shadows: cubarium_voxel::registry::SunShadows::default(),
+            antialiasing: cubarium_voxel::registry::Antialiasing::default(),
             shadow_growth_steps: cubarium_voxel::registry::ShadeCapConfig::default().shadow_growth_steps,
             shadow_index_pages_per_frame: cubarium_voxel::registry::ShadeCapConfig::default().shadow_index_pages_per_frame,
             shadow_tile_texels: cubarium_voxel::registry::ShadeCapConfig::default().shadow_tile_texels,
@@ -1139,6 +1173,7 @@ impl Default for LightConfig {
             taa_cut_angle: cubarium_voxel::registry::ShadeCapConfig::default().taa_cut_angle,
             image_aa: cubarium_voxel::registry::ShadeCapConfig::default().image_aa,
             shadow_hold_tiles: cubarium_voxel::registry::ShadeCapConfig::default().shadow_hold_tiles,
+            shadow_swap_painted: cubarium_voxel::registry::ShadeCapConfig::default().shadow_swap_painted,
 
             levels: 0,
             ambient_gain: 1.4,

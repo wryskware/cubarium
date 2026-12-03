@@ -398,7 +398,7 @@ fn no_per_key_array_is_saved_as_a_list() {
     positional_per_key_lists(&fauna, "fauna", &lens, &mut found);
     // Not per-key: a percept record's carcasses are a fixed-capacity list of voxel positions
     // (`perception::MAX_CARCASSES`, `[(u32, u32, u32); 8]`), as long as the food key by chance.
-    found.retain(|p| !p.contains(".percepts.carcasses "));
+    found.retain(|p| !p.contains(".percepts.carcass_ids "));
     let (flora, _) = tree(&flora_snapshot::encode(sim.flora()));
     positional_per_key_lists(&flora, "flora", &lens, &mut found);
     assert!(found.is_empty(), "per-key arrays saved as lists:\n{}", found.join("\n"));

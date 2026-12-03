@@ -75,33 +75,26 @@ fn main() -> Result<(), String> {
         let show = minute - minute0 as f64 >= from;
         let ls: Vec<_> = view.animals.iter().filter(|a| a.founder == Some(Founder::Loftstrider)).collect();
         let vh: Vec<_> = view.animals.iter().filter(|a| a.founder == Some(Founder::Chorister)).collect();
-        let fv = sim.flora().view();
-        let (width, depth) = {
-            let c = sim.world().config();
-            (c.width, c.depth)
-        };
+        let width = sim.world().config().width;
         // VH-FEED-KICK: the nearest carcass to a hound (2 voxels around it, its level ±1):
         // whose body, how far, carrion left.
+        // REMAINS: the nearest dead body with matter left within the old search box.
         let carcass_near = |h: &cubarium_voxel_fauna::Animal| {
             let mut best: Option<(f64, String)> = None;
-            for dy in -1i64..=1 {
-                for dz in -2i64..=2 {
-                    for dx in -2i64..=2 {
-                        let y = i64::from(h.site.y) + dy;
-                        let z = i64::from(h.site.z) + dz;
-                        if y < 0 || z < 0 || z >= i64::from(depth) {
-                            continue;
-                        }
-                        let x = (i64::from(h.site.x) + dx).rem_euclid(i64::from(width));
-                        let s = cubarium_voxel_flora::Site { x: x as u32, y: y as u32, z: z as u32 };
-                        let Some(g) = fv.ground_at(s) else { continue };
-                        let Some(c) = g.carcass.filter(|_| g.carrion > 0.0) else { continue };
-                        let d = gap(h.pose.x, h.pose.z, (x as f64 + 0.5) * vm, (z as f64 + 0.5) * vm);
-                        if best.as_ref().is_none_or(|b| d < b.0) {
-                            let who = Founder::ALL.get(usize::from(c.lineage)).map_or("?".to_string(), |f| format!("{f:?}"));
-                            best = Some((d, format!("{who}@{d:.1}m carrion {:.0}/{:.0} at ({x},{y},{z})", g.carrion, c.organic)));
-                        }
-                    }
+            for r in fauna.view().remains.iter().filter(|r| r.edible()) {
+                let dy = i64::from(r.site.y) - i64::from(h.site.y);
+                let dz = i64::from(r.site.z) - i64::from(h.site.z);
+                let w = i64::from(width);
+                let dx = (i64::from(r.site.x) - i64::from(h.site.x)).rem_euclid(w);
+                let dx = dx.min(w - dx);
+                if dy.abs() > 1 || dz.abs() > 2 || dx > 2 {
+                    continue;
+                }
+                let d = gap(h.pose.x, h.pose.z, r.pose.x, r.pose.z);
+                if best.as_ref().is_none_or(|b| d < b.0) {
+                    let who = r.lineage.map_or("?".to_string(), |f| format!("{f:?}"));
+                    let (x, y, z) = (r.site.x, r.site.y, r.site.z);
+                    best = Some((d, format!("{who}@{d:.1}m carrion {:.0}/{:.0} at ({x},{y},{z})", r.held.organic, r.at_death.organic)));
                 }
             }
             best.map_or("none".to_string(), |b| b.1)

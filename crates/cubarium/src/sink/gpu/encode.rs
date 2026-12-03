@@ -987,6 +987,11 @@ pub struct Encoder {
     sent_shapes: usize,
     lit: bool,
     emission: bool,
+    /// REMAINS-DRAW: the carcasses' fade with decay (`[render.remains]`).
+    remains_look: crate::voxel::remains_look::RemainsLook,
+    /// REMAINS-MODEL: dead bodies are stamped into the marks only where animals are stamped
+    /// (`[figures] animals = "stamped"`); else they are figures (`figure::remains_specs`).
+    stamp_remains: bool,
     tiles: bool,
     plants: PlantConfig,
     fade_s: f64,
@@ -1006,7 +1011,6 @@ pub struct Encoder {
     marks: FxHashMap<u32, (u32, Option<u8>)>,
     /// Last version's carcass cells and tile vine cells (texture order).
     carcass_cells: Vec<u32>,
-    carcass_sites: std::collections::BTreeSet<Site>,
     /// Whether the receiver holds the shadow's marks (false: the next list is whole).
     marks_valid: bool,
     vine_cells: FxHashMap<u32, vine::VineCell>,
@@ -1084,6 +1088,8 @@ impl Encoder {
             sent_shapes: 0,
             lit,
             emission,
+            remains_look: cfg.render.remains,
+            stamp_remains: cfg.figures.animals == crate::voxel::figure::AnimalDraw::Stamped,
             tiles: false,
             plants: cfg.plants.clone(),
             // RF-LIFE's `LifeTiming::window` of the same config: a change has landed on the GPU
@@ -1100,7 +1106,6 @@ impl Encoder {
             style_overflow: 0,
             marks: FxHashMap::default(),
             carcass_cells: Vec::new(),
-            carcass_sites: Default::default(),
             marks_valid: false,
             vine_cells: FxHashMap::default(),
             vine_key: None,
@@ -1481,6 +1486,7 @@ impl Encoder {
         if self.animal_dims != Some((w, h, d)) {
             self.animals = Animals::empty(w, h, d);
             self.animals.set_emission(self.emission);
+            self.animals.set_remains_look(self.remains_look);
             self.animal_dims = Some((w, h, d));
         }
         self.stands.set_film_now(Some(self.epoch + Duration::from_secs_f64(now.max(0.0))));
@@ -1489,22 +1495,11 @@ impl Encoder {
         self.vine_fades.retire(now, |_| {});
         self.stands.rebuild_marks(view, flora, sites);
         self.animals.rebuild(view, None);
-        if let Some(sites) = sites.filter(|_| self.marks_valid && !material.whole) {
-            for &site in sites {
-                if flora.ground_at(site).is_some_and(|g| g.carcass.is_some()) {
-                    self.carcass_sites.insert(site);
-                } else {
-                    self.carcass_sites.remove(&site);
-                }
-            }
-        } else {
-            self.carcass_sites.clear();
-            self.carcass_sites.extend(flora.ground.iter().filter(|g| g.carcass.is_some()).map(|g| g.site));
+        // REMAINS: the dead bodies, off the animal layer's list (in site order where two
+        // overlap), where animals are stamped (REMAINS-MODEL: else they are figures).
+        if self.stamp_remains {
+            self.animals.stamp_remains(view, &fauna, Some(&self.lib));
         }
-        // Site order matters where two bodies overlap. Re-drape the current bodies even
-        // for terrain or physiology changes with no ground journal entry.
-        self.animals.stamp_carcass_sites(view, flora.config, fauna.config,
-            self.carcass_sites.iter().filter_map(|&site| flora.ground_at(site)));
         lap(0);
         let index = |x: u32, y: u32, z: u32| VoxelStaging::index(w, h, x, y, z) as u32;
         // The cells to compose again: everything on a fresh shadow, else what moved.

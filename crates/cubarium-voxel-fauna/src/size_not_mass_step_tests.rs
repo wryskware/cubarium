@@ -110,9 +110,11 @@ fn kill_meal_energy(k: f64) -> f64 {
     let prey = get(&fauna, pid);
     fauna.lane(|cx| apply_hit(cx, &mut flora, pid, 1.0, Founder::Lanternjaw, None));
     assert!(fauna.view().animal(pid).is_none());
-    let t = flora
-        .take_carrion(prey.site, 2.0 * prey.stored_organic())
-        .expect("killed prey leaves food");
+    // REMAINS: the killed prey is its remains record; take all of it.
+    let t = fauna.lane(|cx| {
+        let r = cx.remains.iter_mut().find(|r| r.id == pid).expect("killed prey leaves food");
+        crate::remains::take(r, 2.0 * prey.stored_organic())
+    });
     close(t.energy, prey.stored_energy());
     let i = fauna.animals().binary_search_by_key(&hid, |a| a.id).unwrap();
     let before = fauna.animals()[i].energy;

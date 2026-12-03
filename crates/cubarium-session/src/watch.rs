@@ -148,7 +148,7 @@ pub(crate) fn plant_sites(flora: &Flora, voxel_m: f64) -> Vec<PlantSite> {
             pools: pools(s.material(), s.wood, s.foliage, s.fruit, s.nectar),
         });
     }
-    for cell in v.field.cells() {
+    for cell in v.field.sorted() {
         for s in &cell.stocks {
             out.push(PlantSite {
                 at: at(cell.site.x, cell.site.y, cell.site.z),

@@ -342,7 +342,6 @@ fn a_digest_row_named_as_a_gene_is_refused() {
         "fauna.founders.frondgrazer.adult_length_m",
         "fauna.founders.*.cruise_body_lengths_per_s",
         "fauna.founders.littershredder.mouth_ceiling_fraction",
-        "fauna.cue.pool_bulk_density",
     ] {
         let text = format!("[[gene]]\nname = \"g\"\npath = \"{path}\"\nrange = [0.5, 2.0]\n");
         let err = load_genome(&text).expect_err(path);

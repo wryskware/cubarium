@@ -27,7 +27,6 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use cubarium::present::srgb_linear;
 use cubarium::sink::GpuTargetKind;
-use cubarium::sink::gpu::voxel::hosted::free_cam;
 use cubarium::sink::gpu::voxel::{VoxelGpuSink, VoxelGpuSinkOptions};
 use cubarium::voxel::model::{self, ModelLibrary};
 use cubarium::voxel::project::Projection;
@@ -149,7 +148,7 @@ fn stage(world: &World, flora: &Flora, fauna: &Fauna, models: Vec<Model>, device
     core.set_fine(gpu, renderer, Some(FineScene { models, ..FineScene::default() }))?;
     *device = format!("device: {} (ray queries {}); sun: marched\n", gpu.name, gpu.ray_queries());
     eprint!("{device}");
-    Ok(Stage { sink, core, look: CoreLook { sun: SunPath::March, ..free_cam::app_look() } })
+    Ok(Stage { sink, core, look: CoreLook { sun: SunPath::March, ..CoreLook::four_samples() } })
 }
 
 fn shot(st: &mut Stage, instances: Vec<FineInstance>, focus: [f32; 3], yaw: f32, pitch: f32, across: f32, size: (u32, u32), out: &Path) -> Result<()> {

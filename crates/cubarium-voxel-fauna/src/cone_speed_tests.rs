@@ -33,9 +33,11 @@ use crate::{Command, Fauna, FaunaConfig, Founder, StartingStores};
 
 const V: f64 = 0.25;
 
-/// The shipped bulk density of a ground pool ([`crate::CueConfig::pool_bulk_density`]).
+/// Litter units per cubic metre of pile under the shipped plant knobs (SIGHT-PUSH:
+/// [`FloraConfig::litter_bulk_density_kg_m3`] over [`FloraConfig::litter_kg_per_unit`]).
 fn pool_density() -> f64 {
-    crate::CueConfig::default().pool_bulk_density
+    let fc = FloraConfig::default();
+    fc.litter_bulk_density_kg_m3 / fc.litter_kg_per_unit
 }
 
 // ------------------------------------------------------------------ the reference map
@@ -109,12 +111,12 @@ impl MapOccupancy {
         let mut pools: HashMap<usize, f64> = HashMap::new();
         if pools_occlude {
             for g in fv.ground.iter() {
-                let organic = g.litter + g.carrion + g.dead_wood;
-                if !(organic > 0.0) || !seen(i64::from(g.site.x)) {
+                // SIGHT-PUSH: the whole voxels the pile fills, and nothing over them.
+                let cells = fv.config.pile_cells(g, v);
+                if cells == 0 || !seen(i64::from(g.site.x)) {
                     continue;
                 }
-                let floor = crate::surface_m(g.site.y, v);
-                let top = floor + organic / (v * v * pool_density());
+                let top = f64::from(g.site.y + 1 + cells) * v;
                 let mut y = g.site.y + 1;
                 while y < c.height && f64::from(y) * v < top {
                     let cell = c.index(i64::from(g.site.x), y, g.site.z);
@@ -670,7 +672,8 @@ fn water_and_a_pool_are_entered_at_the_plane_of_their_surface() {
     assert_eq!(cell, v.config.index(10, 4, 10));
     assert!((dist - t_s).abs() < 1e-9, "plane {t_s}, got {dist}");
 
-    // A litter pool a third of a cell tall on the same kind of face, dry.
+    // A litter pile four thirds of a cell tall on the same kind of face, dry: it blocks its
+    // one whole cell (SIGHT-PUSH), up to that cell's top.
     let mut dry = air(20);
     for z in 0..20 {
         for x in 0..20 {
@@ -678,7 +681,7 @@ fn water_and_a_pool_are_entered_at_the_plane_of_their_surface() {
         }
     }
     let mut flora = Flora::new(FloraConfig::default());
-    let organic = V * V * V * pool_density() / 3.0;
+    let organic = V * V * V * pool_density() * 4.0 / 3.0;
     assert!(flora.deposit(
         Site { x: 10, y: 3, z: 10 },
         Deposit {
@@ -690,7 +693,7 @@ fn water_and_a_pool_are_entered_at_the_plane_of_their_surface() {
     ));
     let (v, fv, av) = (dry.view(), flora.view(), fauna.view());
     let occ = build_occupancy(&v, &fv, &av, true, None);
-    let top = 4.0 * V + V / 3.0;
+    let top = 5.0 * V;
     let t_p = (o_y - top) / s.sin();
     let o = (10.5 * V - t_p * d.0, o_y, 10.5 * V);
     let (dist, fine, cell) = ray_first_hit_cell_in(&v, &occ, u64::MAX, o, d, 2.0).expect("pool");

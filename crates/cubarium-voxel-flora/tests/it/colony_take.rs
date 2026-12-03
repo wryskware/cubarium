@@ -26,7 +26,7 @@
 use cubarium_voxel::weather::DayClock;
 use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, Material, World};
 use cubarium_voxel_flora::{
-    snapshot, Carcass, Command, Deposit, DepositKind, DugParcel, Flora, FloraConfig, FloraLedger,
+    snapshot, Command, Deposit, DepositKind, DugParcel, Flora, FloraConfig, FloraLedger,
     Ground, Site, SpoilSeeds, Species, Taken,
 };
 
@@ -216,7 +216,6 @@ fn populated(spoil_seeds: SpoilSeeds) -> (World, Flora) {
     ] {
         assert!(flora.deposit(site, Deposit { kind, organic: o, mineral: n, energy: e }));
     }
-    assert!(flora.lay_carcass(DIG, Carcass { lineage: 1, heading_rad: 0.5, organic: 0.75 }));
     let e_b = flora.config().bloomcrown.energy_density;
     assert!(flora.deposit_seeds(DIG, Species::Bloomcrown, 0.25, 0.0078125, e_b * 0.25));
     let e_v = flora.config().latticevine.energy_density;

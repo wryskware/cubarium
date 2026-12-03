@@ -138,8 +138,9 @@ fn a_hunted_grazer_is_struck_down_butchered_and_stored() {
     assert!(s.designations.list.iter().any(|d| matches!(d.kind, DesignationKind::Butcher { .. })), "the carcass was handed on to a butcher designation");
     let meat = stored(&sim, store, BioFood::Meat);
     assert!(meat > 0.0, "meat reached the store");
-    let from = cubarium_voxel_colony::ledger(sim.fauna()).from_flora.organic;
-    assert!((meat - from).abs() < 1e-9, "all the meat came off the plants' carrion pool: stored {meat}, taken {from}");
+    // REMAINS: the meat comes off the dead body's record, out of the animal layer.
+    let from = cubarium_voxel_colony::ledger(sim.fauna()).from_fauna.organic;
+    assert!((meat - from).abs() < 1e-9, "all the meat came off the dead body: stored {meat}, taken {from}");
 }
 
 #[test]

@@ -1,5 +1,5 @@
 //! FAR-512 captures (2026-10-20): the free camera's far views on the app's whole look
-//! (`free_cam::traced_look()`: Mesh{4}, the hardware sun where the device has ray queries, stamped
+//! (`free_cam::traced_four_samples()`: Mesh{4}, the hardware sun where the device has ray queries, stamped
 //! cells, life, water and the sky passes), headless (never a window). Built only with
 //! `--features rtx`.
 //!
@@ -537,7 +537,7 @@ fn main() -> Result<()> {
         let (gpu, renderer) = sink.renderer_parts();
         RenderCore::new(gpu, renderer)?
     };
-    let mut app = free_cam::traced_look();
+    let mut app = free_cam::traced_four_samples();
     {
         let (gpu, renderer) = sink.renderer_parts();
         core.sync_meshes(gpu, renderer, sink.cells())?;

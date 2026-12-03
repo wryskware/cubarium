@@ -116,6 +116,8 @@ pub(super) fn observe_and_decide<'s>(
                 predation_occupancy
             };
             // BRAIN-NEXT: a dry teacher reads the observation its body's brain read.
+            #[cfg(feature = "profile")]
+            let observe_timer = crate::act_profile::start(crate::act_profile::Stage::ObserveBody, Some(founder));
             let (obs, writes) = match fauna.dry.given(fauna.animals[i].id) {
                 Some(o) => (o.to_vec(), crate::senses::SenseWrites::default()),
                 None => body::observation_read(
@@ -131,6 +133,8 @@ pub(super) fn observe_and_decide<'s>(
                     wants_tail[i].then_some(clock),
                 ),
             };
+            #[cfg(feature = "profile")]
+            drop(observe_timer);
             // Reject rather than train through: an observation with a non-finite channel
             // holds rest instead of reaching the controller at all.
             // A taste-only controller encoded in full for the tap sees what it sees untapped:
@@ -257,6 +261,8 @@ pub(super) fn observe_and_decide<'s>(
             let i = due[k];
             let (writes, touched) = {
                 let mut o = crate::own::Own::over(*fz, i, me, sides);
+                #[cfg(feature = "profile")]
+                let _decide_timer = crate::act_profile::start(crate::act_profile::Stage::DecideBody, fz.animals[i].founder);
                 decide(&mut o, stage, &sensed[k]);
                 let touched = o.touched;
                 (o.into_writes(), touched)
@@ -342,15 +348,7 @@ pub(super) fn warm(fauna: &mut FaunaCore, animals: &[Animal], view: &VoxelView<'
         fauna.light_bodies = crate::light::BodyLights::new(&fauna.config, animals, view, fauna.tick);
     }
     cubarium_voxel::voxel_seq_next!(spots, "warm.carcass");
-    // FAUNA-MAPS stage 1: the carcass faces a catching body's meal step reads (`hunt::catch_step`),
-    // the list its first live reader would have made this tick. PATROL-FROZEN: and a patrolling
-    // hunter's (`hunt::steer`, the lanternjaw's): any hunter that eats carrion.
-    if Founder::ALL.iter().any(|&f| {
-        let p = fauna.config.founder(f);
-        seen[f.index()] && (p.catch_bellwings || p.active_hunter().is_some()) && fauna.config.hunt.meal_first && p.diet.foods().any(|d| d == crate::Food::Carrion)
-    }) {
-        let _ = fauna.carcass_sites(fv);
-    }
+    // REMAINS: the carcasses a meal step reads are the remains list itself; nothing to warm.
     cubarium_voxel::voxel_seq_next!(spots, "warm.open_air_ledges");
     for f in Founder::ALL {
         if !seen[f.index()] {
@@ -408,7 +406,7 @@ pub(super) fn decide(fauna: &mut crate::own::Own<'_>, stage: &Stage<'_, '_>, got
             && fb.delivered_forward <= 1e-12 && fb.delivered_turn.abs() <= 1e-12
             // ECO-INT: the stillness of a carcass meal is not a stalled walk.
             && !(crate::perception::is_day(&fauna.config, sky.clock_on, sky.daylight)
-                && crate::hunt::eating_carrion_here(fauna, i, view, &fv));
+                && crate::hunt::eating_carrion_here(fauna, i, view));
         let vine_stalled = heuristic && fauna.config.founder(founder).glider.is_some()
             && matches!(a.mobility.mode, crate::MobilityMode::Climb | crate::MobilityMode::Perched)
             && a.mobility.perch.is_some_and(|p| matches!(p.anchor, crate::PerchAnchor::Vine(_)))
@@ -1160,7 +1158,7 @@ pub(super) fn flee_own(
     let phys = config.founder(founder);
     if phys.senses.live && phys.vigilance.mode != crate::VigilMode::None {
         let want = crate::perception::Want { tremor: phys.vigilance.mode == crate::VigilMode::Freeze, ..Default::default() };
-        crate::perception::refresh(fauna, i, view, fv, occupancy, want);
+        crate::perception::refresh(fauna, i, view, occupancy, want);
         return crate::vigil::respond_own(fauna, i, view, fv, held);
     }
     let away = |turn: f64| Actions {
@@ -1173,7 +1171,7 @@ pub(super) fn flee_own(
         return None;
     }
     let want = crate::perception::Want { threats: !blind, tremor: blind, ..Default::default() };
-    crate::perception::refresh(fauna, i, view, fv, occupancy, want);
+    crate::perception::refresh(fauna, i, view, occupancy, want);
     let p = *fauna.percept(a.id)?;
     let ring = view.config.wrap_m();
     if blind {

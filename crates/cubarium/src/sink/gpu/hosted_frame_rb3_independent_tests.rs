@@ -342,6 +342,7 @@ fn rb3_gpu_paused_whole_request_wakes_and_installs_without_a_snapshot() {
             SIZE,
             false,
             FreeMeta {
+                tag: 0,
                 frame: HostedFrame::default(),
                 cam: camera(),
                 size: SIZE,

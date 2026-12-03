@@ -120,6 +120,9 @@ fn the_listed_ground_copy_lands_on_the_live_layer_as_the_old_copy_did() {
             faces: &[],
             splices: None,
             ground_all: false,
+            sight_stands: std::borrow::Cow::Borrowed(&[]),
+            sight_ground: &[],
+            sight_splices: None,
         };
         let view = FloraView { ground: &live, ..base };
         let mut got = sorted;

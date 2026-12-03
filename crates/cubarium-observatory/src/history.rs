@@ -51,6 +51,9 @@ pub struct Sample {
     pub eggs: Vec<u64>,
     /// Per plant species, in their fixed order: stands and tissue organic matter.
     pub stands: Vec<u32>,
+    /// Per-species ground-cover face-equivalents, in the same order as stands.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cover_faces: Vec<f64>,
     pub plant_organic: Vec<f64>,
     pub temperature_c: f64,
     pub rh: f64,
@@ -73,6 +76,11 @@ impl Sample {
             juveniles: pops.animals.iter().map(|a| a.juveniles + a.pups + a.riders).collect(),
             eggs: pops.animals.iter().map(|a| a.eggs).collect(),
             stands: pops.plants.iter().map(|p| p.stands).collect(),
+            cover_faces: if pops.plants.iter().any(|p| p.cover_faces.is_some()) {
+                pops.plants.iter().map(|p| p.cover_faces.unwrap_or(0.0)).collect()
+            } else {
+                Vec::new()
+            },
             plant_organic: pops.plants.iter().map(|p| p.organic).collect(),
             temperature_c: env.temperature_c,
             rh: env.rh,

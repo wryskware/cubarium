@@ -12,7 +12,7 @@ use super::predation_fixture::{animal, animal_mut};
 use crate::{Actions, Activity, Command, Fauna, FaunaConfig, Founder, HuntMode, MobilityMode, StartingStores, WallClimb};
 use cubarium_voxel::weather::DayClock;
 use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, Material, World};
-use cubarium_voxel_flora::{Carcass, Deposit, DepositKind, Flora, FloraConfig, Site};
+use cubarium_voxel_flora::{Flora, FloraConfig, Site};
 use std::f64::consts::{FRAC_PI_2, PI};
 
 const V: f64 = 0.25;
@@ -169,19 +169,19 @@ fn at_a_carcass(mode: MobilityMode) -> (Fauna, u64, Option<Actions>) {
     fauna.step_with(&world, &mut flora, 1);
     let a = animal(&fauna, id);
     let g = fauna.config.founder(SP).body_at(a.body);
+    // REMAINS: a bellwing's body on each face under its mouth.
     for (x, z) in crate::body::mouth_columns(&world.view(), &a.pose, &g) {
         let site = Site { x: x.rem_euclid(i64::from(world.view().config.width)) as u32, y: a.site.y, z };
-        assert!(flora.deposit(site, Deposit { kind: DepositKind::Carrion, organic: 0.1, mineral: 0.01, energy: 0.2 }));
-        assert!(flora.lay_carcass(site, Carcass { lineage: Founder::Bellwing.index() as u8, heading_rad: EAST, organic: 0.1 }));
+        fauna.lay_remains(site, Founder::Bellwing, 0.1, EAST, world.config().voxel_m);
     }
-    assert!(crate::hunt::mouth_on_carcass(&flora.view(), &world.view(), &a, &g), "fixture: its mouth is over the carcass");
+    assert!(crate::hunt::mouth_on_carcass(&fauna.view().remains, &world.view(), &a, &g), "fixture: its mouth is over the carcass");
     let mut a = animal_mut(&mut fauna, id);
     a.eating = true;
     a.mobility.mode = mode;
     a.mobility.falling = false;
     drop(a);
     let i = fauna.animals().iter().position(|a| a.id == id).unwrap();
-    let act = fauna.lane(|cx| crate::hunt::meal_step(cx, i, &world.view(), &flora.view()));
+    let act = fauna.lane(|cx| crate::hunt::meal_step(cx, i, &world.view()));
     (fauna, id, act)
 }
 

@@ -570,7 +570,7 @@ fn geometry(fauna: &Fauna) -> Result<Geometry, String> {
 fn canonical_request(request: &mut Request, width: u32) {
     match request {
         Request::Cell { cell, .. } | Request::Dig { cell } | Request::Dump { cell } | Request::Build { cell, .. } | Request::Supply { cell, .. } => cell[0] %= width.max(1),
-        Request::Take { site, .. } | Request::Butcher { site } | Request::Return { site } => site.x %= width.max(1),
+        Request::Take { site, .. } | Request::Return { site } => site.x %= width.max(1),
         _ => {}
     }
 }

@@ -1463,6 +1463,111 @@ pub fn specs(
     }
 }
 
+/// The figure keys of dead bodies: a body's record id (its dead animal's) with this bit set,
+/// so a dead body's figure is never its living animal's, which fades out as it fades in, and
+/// no fine model or pick of a living animal follows it.
+pub const REMAINS_KEY: u64 = 1 << 62;
+
+/// Whether figure id `id` is a dead body's ([`REMAINS_KEY`]), not a living animal's. A pick
+/// names animals only: a dead body is never picked, as its stamped cells never were (they
+/// carry no owner), and a pick passes through it.
+pub fn is_remains(id: u64) -> bool {
+    id & REMAINS_KEY != 0
+}
+
+/// **Every dead body of `fauna` as a figure** (REMAINS-MODEL, [`super::remains_model`]),
+/// appended to `out`: its lineage's own model lying on its side, its colours faded by `look`
+/// with its decay. A body's model is interned exactly as a living body's of its lineage and
+/// size on the ground (the same cells, rig and key), so a dead body adds one figure and its
+/// palette, and no model cells while a living one of its size is drawn too. At its rest pose:
+/// no clips, no settle, no breath. A lineage without a baked model (the colonist) lies as the
+/// glyph body a living one is drawn as. A body with no lineage is not drawn; nor without a
+/// library (`lib` `None`, the dev-mode glyphs).
+pub fn remains_specs(
+    fauna: &FaunaView<'_>,
+    lib: Option<&ModelLibrary>,
+    voxel_m: f64,
+    look: &super::remains_look::RemainsLook,
+    emission: bool,
+    models: &mut FigureModels,
+    out: &mut Vec<Spec>,
+) {
+    use super::remains_model;
+    let Some(lib) = lib.filter(|l| voxel_m > 0.0 && l.serves(voxel_m)) else { return };
+    for r in fauna.remains {
+        let Some(founder) = r.lineage.filter(|&f| f != Founder::Colony) else { continue };
+        if !(r.pose.x.is_finite() && r.pose.z.is_finite() && r.pose.heading_rad.is_finite()) {
+            continue;
+        }
+        let decay = remains_model::decay(r, fauna.config);
+        let scale = look.scale(decay);
+        let (model, offsets, palette) = match remains_model::body_cells(lib, fauna.config, r) {
+            Some((_, cells)) => {
+                // Interned as the living ground model is in `specs` (no hunker): its rig too,
+                // so the two share one model whichever is drawn first.
+                let rigged = lib.rig_in_mode(founder, MobilityMode::Ground).and_then(|(rig, model)| {
+                    let bin = model.bins.iter().position(|b| std::ptr::eq(b.cells.as_ptr(), cells.as_ptr()))?;
+                    (bin < rig.bins.len()).then(|| (rig.clone(), bin))
+                });
+                let key = hash_of(&(cells.as_ptr() as usize, cells.len(), None::<(usize, usize)>));
+                let Some(model) = models.intern_rigged(key, rigged.clone(), || {
+                    baked(cells, None, rigged.as_ref().map(|(r, b)| (&**r, *b)))
+                }) else {
+                    continue;
+                };
+                let palette = models
+                    .info(model)
+                    .paints
+                    .iter()
+                    .map(|p| match *p {
+                        Paint::Coat { material, band, accent } => {
+                            let (style, emit) = animal::model_colours(founder, material, band, accent, 0.0, 0.0);
+                            let emit = emit.filter(|_| emission).map(srgb_linear);
+                            let (base, emit) = remains_model::colours(look, decay, style.wood, emit);
+                            PaletteEntry { base, emit }
+                        }
+                        Paint::Style | Paint::Flat => PaletteEntry::default(),
+                    })
+                    .collect();
+                (model, cells.iter().map(|c| c.offset).collect::<Vec<_>>(), palette)
+            }
+            None => {
+                // A lineage without a baked model: its glyph body, as `glyph_spec` draws a
+                // living one, in its glyph colours.
+                let cells: Vec<Cell> = remains_model::glyph_box(fauna.config, founder, r.body, r.pose.heading_rad, voxel_m)
+                    .into_iter()
+                    .map(|(offset, part)| Cell {
+                        offset,
+                        paint: Paint::Style,
+                        class: CLASS_NONE,
+                        head: matches!(part, AnimalPart::Head { .. }),
+                        glyph: appearance::animal_glyph(part).0,
+                        bone: 0,
+                    })
+                    .collect();
+                let offsets: Vec<[i32; 3]> = cells.iter().map(|c| c.offset).collect();
+                let key = hash_of(&cells.iter().map(|c| (c.offset, c.glyph)).collect::<Vec<_>>());
+                let Some(model) = models.intern(key, || (cells, 0)) else { continue };
+                let style = animal::founder_glyph_style(founder, 0.0, false);
+                let palette = [style.wood, style.crown, style.heart]
+                    .map(|c| PaletteEntry { base: look.colour(c, decay), emit: None })
+                    .to_vec();
+                (model, offsets, palette)
+            }
+        };
+        out.push(Spec {
+            key: (REMAINS_KEY | r.id, 0),
+            model,
+            pos: remains_model::anchor(&offsets, r, voxel_m, scale),
+            orient: Orient::Axes(remains_model::axes(r.pose.heading_rad, scale)),
+            palette,
+            pose: None,
+            clips: Vec::new(),
+            aim: None,
+        });
+    }
+}
+
 /// The emitting cells of a tick's figures and their colours (linear): the glow volume's
 /// share of the animals.
 pub fn emitters(models: &FigureModels, specs: &[Spec], width: u32, height: u32, depth: u32) -> Vec<((u32, u32, u32), [f32; 3])> {
@@ -1588,9 +1693,24 @@ pub fn between_in(a: &Spec, b: &Spec, u: f64, width: f64, depth: f64) -> ([f64; 
             let dh = ring_delta(ha, hb, std::f64::consts::TAU);
             Orient::Ground(ha + dh * u).axes()
         }
-        (oa, ob) => axes_of(slerp(quat_of(oa.axes()), quat_of(ob.axes()), u)),
+        (oa, ob) if oa == ob => oa.axes(),
+        (oa, ob) => {
+            // REMAINS-MODEL: a frame drawn at a scale (a shrinking dead body) keeps it: the
+            // turn between unit frames, then the scale between the two.
+            let (a, b) = (oa.axes(), ob.axes());
+            let (sa, sb) = (frame_scale(a), frame_scale(b));
+            let unit = |m: [[f64; 3]; 3], s: f64| if s > 0.0 && s != 1.0 { m.map(|c| c.map(|v| v / s)) } else { m };
+            let turned = axes_of(slerp(quat_of(unit(a, sa)), quat_of(unit(b, sb)), u));
+            let s = sa + (sb - sa) * u;
+            if s > 0.0 && s != 1.0 { turned.map(|c| c.map(|v| v * s)) } else { turned }
+        }
     };
     (pos, axes)
+}
+
+/// The scale of a frame whose axes are a rotation times one scale: its first axis's length.
+fn frame_scale(m: [[f64; 3]; 3]) -> f64 {
+    m[0].iter().map(|v| v * v).sum::<f64>().sqrt()
 }
 
 /// The cross-fade weight `t` seconds into a blend of `span` seconds: a smoothstep, so it
@@ -2070,7 +2190,7 @@ impl FigurePick {
         // The ray: (x, y0 − r·t, t) for t (= z) from 0 on.
         let dir = [0.0, -r, 1.0];
         let mut best: Option<(f32, u64)> = None;
-        for f in &self.figures {
+        for f in self.animals() {
             let w = self.width as f32;
             let dx = {
                 let d = x - f.pos[0];
@@ -2112,7 +2232,7 @@ impl FigurePick {
     pub fn nearest(&self, px: i32, py: i32, radius: f32) -> Option<u64> {
         let rw = (self.width * self.s) as f32;
         let mut best: Option<(f32, u64)> = None;
-        for f in &self.figures {
+        for f in self.animals() {
             for (x, y) in self.cell_points(f) {
                 let d = (px as f32 + 0.5 - x).rem_euclid(rw);
                 let dx = d.min(rw - d);
@@ -2168,7 +2288,7 @@ impl FigurePick {
         let w = self.width.max(1) as f32;
         let focus_x = focus[0];
         let mut best: Option<(f32, f32, u64)> = None;
-        for f in &self.figures {
+        for f in self.animals() {
             let dx = f.pos[0] - focus_x;
             let z = if depth > 0 {
                 let (d, dz) = (depth as f32, f.pos[2] - focus[2]);
@@ -2195,6 +2315,12 @@ impl FigurePick {
         best.map(|(_, _, id)| id)
     }
 
+    /// The living animals' figures, the ones a pick may name (no dead body, [`is_remains`]).
+    /// `figures` keeps them all: a figure pass texel's index is into the whole frame.
+    fn animals(&self) -> impl Iterator<Item = &PickFigure> {
+        self.figures.iter().filter(|f| !is_remains(f.id))
+    }
+
     /// Each cell's centre of figure `f` in the world, voxels, its anchor at `pos`.
     fn cell_centres<'a>(&'a self, f: &'a PickFigure, pos: [f32; 3]) -> impl Iterator<Item = [f32; 3]> + 'a {
         let cells = self.voxels.get(f.first as usize..(f.first + f.count) as usize).unwrap_or(&[]);
@@ -2216,7 +2342,7 @@ impl FigurePick {
     /// Where figure `id` is drawn, world raster pixels (`x` in `0..raster_w`): the middle of
     /// its cells.
     pub fn animal_at(&self, id: u64) -> Option<(f32, f32)> {
-        let f = self.figures.iter().find(|f| f.id == id)?;
+        let f = self.animals().find(|f| f.id == id)?;
         let rw = (self.width * self.s) as f32;
         let ref_x = cubarium_gpu::figures::project(self.s, self.rise, self.base, f.pos)[0];
         let (mut sx, mut sy, mut n) = (0.0f32, 0.0f32, 0.0f32);
@@ -2579,6 +2705,29 @@ mod tests {
         assert_eq!(legs.near_on_screen(10.0, (165.0, 75.0), along_z, reach, all, |_, _| true), None, "between the anchor and a leg");
     }
 
+    /// REMAINS-MODEL: **a dead body's figure is never picked** and does not hide a living one
+    /// behind it: the ray, the nearest cell and the screen pick all pass through it to the
+    /// animal behind, or to nothing; `animal_at` does not find it.
+    #[test]
+    fn a_pick_passes_through_a_dead_body_to_the_animal_behind() {
+        let body = REMAINS_KEY | 4;
+        // The body at z 3..4, y 2..3; a living animal (4) behind it at z 6..7, y 1..2, where
+        // the same pixel's ray (down half a voxel a voxel deep) meets it.
+        let pick = screen_pick(&[[0, 0, 0]], &[(body, [4.5, 2.0, 3.5], 0.0), (4, [4.5, 1.0, 6.5], 0.0)], 16);
+        assert_eq!(pick.figures.len(), 2, "fixture: both drawn");
+        // The column of x 4..5; the ray first meets the body's front face.
+        let (z, id) = pick.hit(17, 23).expect("the animal behind");
+        assert_eq!(id, 4, "the ray names the animal behind the body");
+        assert!(z > 5.0, "met at the animal's face, past the body: {z}");
+        assert_eq!(pick.nearest(17, 23, 50.0), Some(4));
+        assert_eq!(pick.near_on_screen(4.5, (95.0, 75.0), along_z, |_| 12.0, |_| true, |_, _| true), Some(4));
+        assert!(pick.animal_at(body).is_none() && pick.animal_at(4).is_some());
+        // The body alone: nothing.
+        let alone = screen_pick(&[[0, 0, 0]], &[(body, [4.5, 2.0, 3.5], 0.0)], 16);
+        assert_eq!((alone.hit(17, 23), alone.nearest(17, 23, 50.0)), (None, None));
+        assert_eq!(alone.near_on_screen(4.5, (95.0, 75.0), along_z, |_| 12.0, |_| true, |_, _| true), None);
+    }
+
     /// Of two figures within reach, the one whose cell lands nearer the cursor; at the same
     /// picture point, the one nearer the camera.
     #[test]
@@ -2606,6 +2755,11 @@ mod tests {
 #[cfg(test)]
 #[path = "rider_tests.rs"]
 mod rider_tests;
+/// REMAINS-MODEL: a dead body drawn as its lineage's model lying on its side, faded.
+#[cfg(test)]
+#[path = "remains_model_tests.rs"]
+mod remains_model_tests;
+
 #[cfg(test)]
 #[path = "colony_render_tests.rs"]
 mod colony_render_tests;

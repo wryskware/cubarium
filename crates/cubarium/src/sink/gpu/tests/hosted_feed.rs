@@ -71,8 +71,9 @@ fn adopted(host: &Hosted, generation: u64, tick: u64, what: &str) {
 /// RF-SWITCH checkpoint 2: **the presenter's GPU world holds what it adopted.** Once (bounded)
 /// every version staged has been flipped and composed, the GPU lanes are the presenter's
 /// image of world `generation` and the composed volume holds its terrain, water and marks
-/// (`feed_world`'s oracles).
-fn assert_gpu(host: &Hosted, generation: u64, materials: &cubarium_voxel::material::Materials, what: &str) {
+/// (`feed_world`'s oracles). Returns the marks drawn in air (REMAINS-MODEL: a dead body is a
+/// figure, no mark, [`assert_figures`]; the script's marks are now its fallen logs).
+fn assert_gpu(host: &Hosted, generation: u64, materials: &cubarium_voxel::material::Materials, what: &str) -> usize {
     let deadline = Instant::now() + Duration::from_secs(90);
     loop {
         if let Some(e) = host.error() {
@@ -88,11 +89,72 @@ fn assert_gpu(host: &Hosted, generation: u64, materials: &cubarium_voxel::materi
                 let image = &st.sink.split().expect("split").feed_image;
                 super::super::feed_world::tests::assert_lanes(&st.sink, image, what);
                 let marked = super::super::feed_world::tests::assert_volume(&st.sink, image, materials, what);
-                assert!(marked > 0, "{what}: fixture: marks drawn");
-                return;
+                return marked;
             }
         }
         assert!(Instant::now() < deadline, "{what}: the GPU world did not settle");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// REMAINS-MODEL: **the presenter draws world `generation`'s animals and dead bodies as
+/// figures, and nothing else.** Once (bounded) the presenter's figure track draws a figure for
+/// every dead body of `rig` with a lineage (its key [`REMAINS_KEY`] with the body's id), every
+/// figure it draws at `rig`'s tick is a living animal of `rig` or the figure of a dead body
+/// `rig` holds, and each body's figure lies on its side (its own side axis straight down, its
+/// forward and back level) over the place its record holds, on the face it lies on. The
+/// figures' models: the pose worker's on a fed world, the packer's on a packed one. Returns
+/// the bodies drawn.
+fn assert_figures(host: &Hosted, generation: u64, rig: &Rig, what: &str) -> usize {
+    use crate::voxel::figure::REMAINS_KEY;
+    use cubarium_voxel_fauna::Founder;
+    let fauna = rig.fauna.view();
+    let living: std::collections::BTreeSet<u64> = fauna.animals.iter().map(|a| a.id).collect();
+    let bodies: std::collections::BTreeMap<u64, &cubarium_voxel_fauna::Remains> = fauna
+        .remains
+        .iter()
+        .filter(|r| r.lineage.is_some_and(|f| f != Founder::Colony))
+        .map(|r| (REMAINS_KEY | r.id, r))
+        .collect();
+    let (voxel_m, width) = (rig.world.config().voxel_m, rig.world.config().width as f32);
+    let deadline = Instant::now() + Duration::from_secs(90);
+    loop {
+        if let Some(e) = host.error() {
+            panic!("{what}: the renderer failed: {e}");
+        }
+        while host.take_frame().is_some() {}
+        {
+            let g = host.shared.sink.lock().unwrap();
+            let st = g.as_ref().expect("a world installed");
+            assert_eq!(st.generation, generation, "{what}: the world installed");
+            let mut track = st.sink.figure_track.clone().expect("animals drawn as figures");
+            let models = st.sink.feed_figures.as_ref().map_or(&st.sink.packer.figure_models, |(m, _)| m.as_ref());
+            let (_, drawn) = track.frame(rig.world.tick() as f64, None, models);
+            let ids: std::collections::BTreeSet<u64> = drawn.iter().map(|f| f.id).collect();
+            if bodies.keys().all(|k| ids.contains(k)) || Instant::now() >= deadline {
+                for f in &drawn {
+                    assert!(
+                        living.contains(&f.id) || bodies.contains_key(&f.id),
+                        "{what}: every figure drawn is a living animal or a dead body of this version ({ids:?} against living {living:?}, bodies {:?})",
+                        bodies.keys().collect::<Vec<_>>()
+                    );
+                }
+                for (key, r) in &bodies {
+                    let f = drawn.iter().find(|f| f.id == *key).unwrap_or_else(|| panic!("{what}: dead body {} drawn as its figure ({ids:?})", r.id));
+                    let a = f.axes;
+                    let level = [a[0][1], a[1][1], a[2][0], a[2][2]].iter().all(|v| v.abs() < 1e-4);
+                    assert!(level && a[2][1] < 0.0, "{what}: dead body {} lies on its side: axes {a:?}", r.id);
+                    // Its anchor within its own cells' reach of its record's place, round the ring.
+                    let reach = f.radius + f.centre.iter().map(|c| c * c).sum::<f32>().sqrt() + 1.0;
+                    let d = f.pos[0] - (r.pose.x / voxel_m) as f32;
+                    let (dx, dz) = (d - width * (d / width).round(), f.pos[2] - (r.pose.z / voxel_m) as f32);
+                    assert!((dx * dx + dz * dz).sqrt() <= reach, "{what}: dead body {} drawn at {:?}, its place ({}, {}) voxels", r.id, f.pos, r.pose.x / voxel_m, r.pose.z / voxel_m);
+                    let ground = r.site.y as f32 + 1.0;
+                    assert!(f.pos[1] >= ground - 1e-3 && f.pos[1] <= ground + reach, "{what}: dead body {} drawn at y {}, on the face of {ground}", r.id, f.pos[1]);
+                }
+                return bodies.len();
+            }
+        }
         std::thread::sleep(Duration::from_millis(2));
     }
 }
@@ -120,9 +182,11 @@ fn image(host: &Hosted) -> (super::super::encode::FeedImage, u64, Arc<crate::vox
 /// equals the live world. Then a version of it is posted and, before it can be adopted, a
 /// second world is installed (a generation reset): the old world's packets in flight are
 /// dropped, the new renderer starts from the new world's whole lists, and after its own
-/// adoptions its image is that world. Rejects a hook that posts no records (lanes stale),
-/// an encoder whose packets are not carried or not adopted, a packet that waited for the
-/// light and lost its lists, and an old world's lists landing on the new one.
+/// adoptions its image is that world. Each world's dead body arrives as its figure, and after
+/// the resync the figures are the new world's alone ([`assert_figures`]). Rejects a hook that
+/// posts no records (lanes stale), an encoder whose packets are not carried or not adopted, a
+/// packet that waited for the light and lost its lists, an old world's lists or figures
+/// landing on the new one, and a dead body left out of the figures.
 #[test]
 fn the_adopted_lists_build_the_live_world_and_a_new_world_resyncs() {
     let _queues = super::super::super::light::preview_queues();
@@ -147,7 +211,9 @@ fn the_adopted_lists_build_the_live_world_and_a_new_world_resyncs() {
     assert!(staged > 8, "packets carried lists ({staged} staged)");
     assert!(img.instances.values().any(|r| r.alive() && !r.leaving()) && img.instances.values().any(|r| r.leaving()), "fixture: stands drawn as instances, cleared ones leaving");
     assert_live(&img, &host.shared.cfg, &lib, &first.world, &first.flora, &first.fauna, now, "after the first world's adoptions");
-    assert_gpu(&host, g1, &first.world.config().materials, "the first world on the GPU");
+    let marked = assert_gpu(&host, g1, &first.world.config().materials, "the first world on the GPU");
+    assert!(marked > 0, "fixture: marks drawn (the first world's fallen logs)");
+    assert!(assert_figures(&host, g1, &first, "the first world's figures") > 0, "fixture: a dead body in the first world");
 
     // A version posted, and a new world installed before it is adopted.
     script(&mut first, 16);
@@ -168,6 +234,7 @@ fn the_adopted_lists_build_the_live_world_and_a_new_world_resyncs() {
     let (img, _, lib, now) = image(&host);
     assert_live(&img, &host.shared.cfg, &lib, &second.world, &second.flora, &second.fauna, now, "after the new world's adoptions");
     assert_gpu(&host, g2, &second.world.config().materials, "the new world on the GPU");
+    assert!(assert_figures(&host, g2, &second, "the new world's figures") > 0, "fixture: a dead body in the new world");
 }
 
 /// RF-SWITCH checkpoint 2's look: **a still of the hosted app's free camera on a small world,
@@ -337,7 +404,9 @@ fn a_hosted_pick_through_a_plant_pixel_names_its_stand() {
 /// version adopted: the pack side is fed and holds no texels, the presenter keeps no texels
 /// and no plant tracker, every version went up as lists (no texel upload, the encoder counted
 /// with its records), and the figure track, fed by the lists alone, draws the world's living
-/// animals at the last version (none of another).
+/// animals and its dead body (REMAINS-MODEL) at the last version, none of another
+/// ([`assert_figures`]). The same world packed (the feed off) draws its dead body as a figure
+/// too, from the packer's figures.
 #[test]
 fn a_fed_world_packs_nothing_and_its_figures_keep_their_track() {
     let _queues = super::super::super::light::preview_queues();
@@ -373,12 +442,29 @@ fn a_fed_world_packs_nothing_and_its_figures_keep_their_track() {
     assert_eq!(st.sink.split().expect("split").feed_image.material.len(), (rig.world.config().width * rig.world.config().height * rig.world.config().depth) as usize, "fixture: the lists built the world");
     let living: std::collections::BTreeSet<u64> = rig.fauna.view().animals.iter().map(|a| a.id).collect();
     assert!(!living.is_empty(), "fixture: living animals");
+    assert!(st.sink.feed_figures.is_some(), "the figure models came with the lists");
     let mut track = st.sink.figure_track.clone().expect("animals drawn as figures");
-    let (models, _) = st.sink.feed_figures.as_ref().expect("the figure models came with the lists");
+    let (models, _) = st.sink.feed_figures.as_ref().unwrap();
     let (_, drawn) = track.frame(rig.world.tick() as f64, None, models);
-    let ids: std::collections::BTreeSet<u64> = drawn.iter().map(|f| f.id).collect();
-    assert!(!ids.is_empty(), "the track draws figures from the lists");
-    assert!(ids.is_subset(&living), "every figure drawn is a living animal of this version ({ids:?} against {living:?})");
+    assert!(drawn.iter().any(|f| living.contains(&f.id)), "the track draws living animals from the lists");
+    drop(g2);
+    assert_eq!(assert_figures(&host, g, &rig, "fed"), 1, "fixture: the script's dead body");
+    // The same world packed: the packer's figures draw the body.
+    NO_FEED.with(|c| c.set(true));
+    let packed = host_lit("packed", "");
+    let mut hook = packed.hook();
+    let mut rig = Rig::new(&config(Topology::Ring));
+    hook.installed(&rig.world, &rig.flora, &rig.fauna, clock(&rig, 0));
+    NO_FEED.with(|c| c.set(false));
+    let g = generation(&packed);
+    for t in 0..8 {
+        let before = rig.world.tick();
+        script(&mut rig, t);
+        hook.period(&rig.world, &rig.flora, &rig.fauna, true, clock(&rig, rig.world.tick() - before));
+        adopted(&packed, g, rig.world.tick(), &format!("packed, version {t}"));
+    }
+    assert!(!packed.shared.pack_side.lock().unwrap().as_ref().expect("a pack side").fed(), "fixture: the world is packed");
+    assert_eq!(assert_figures(&packed, g, &rig, "packed"), 1, "fixture: the script's dead body");
 }
 
 /// RF-SWITCH 4b: **a dev glyph draws on the GPU.** With no baked models every stand is a dev

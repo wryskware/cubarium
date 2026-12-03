@@ -1605,6 +1605,18 @@ mod tests {
 
 // ------------------------------------------------------------------ scratch profiler
 
+/// Field occupancy per species and the cell and seed-entry counts.
+fn prof_cover(flora: &Flora) -> ([f64; Species::COUNT], usize, usize) {
+    let field = flora.view().field;
+    let mut faces = [0.0; Species::COUNT];
+    for cell in field.sorted() {
+        for stock in &cell.stocks {
+            faces[stock.species.index()] += stock.cover * f64::from(cell.faces);
+        }
+    }
+    (faces, field.len(), field.seeds().len())
+}
+
 /// `prof [load=DIR | seed=N] [minutes=5] [warm=1] [overlap=0|1] [threads=T] [water_every=K] [step_every=N] [config=FILE]`
 fn prof(args: &[String]) {
     use cubarium_voxel::profile::{self, Phase};
@@ -1651,6 +1663,7 @@ fn prof(args: &[String]) {
     }
     let a0 = sim.fauna().view().animals.len();
     let s0 = sim.flora().view().stands.len();
+    let (cover0, cells0, seeds0) = prof_cover(sim.flora());
     profile::reset();
     cubarium_voxel_fauna::nest_profile::reset();
     let t0 = std::time::Instant::now();
@@ -1675,6 +1688,16 @@ fn prof(args: &[String]) {
         sim.fauna().view().animals.len(),
         sim.flora().view().stands.len()
     );
+    if sim.flora().config().groundcover_field {
+        let (cover, cells, seeds) = prof_cover(sim.flora());
+        println!("groundcover,field_cells={cells0}->{cells},field_seed_entries={seeds0}->{seeds}");
+        for species in Species::ALL {
+            if sim.flora().config().species(species).ground_cover {
+                let i = species.index();
+                println!("groundcover,{},cover_faces={}->{}", species.name(), cover0[i], cover[i]);
+            }
+        }
+    }
     for p in Phase::ALL {
         let ns = profile::nanos(p);
         if ns == 0 {

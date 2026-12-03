@@ -36,7 +36,7 @@ fn cached_free_camera_and_strip_survive_resize_and_switch_back() {
     host.shared.install(sink, proj, true, ticket).unwrap();
     let mut state = host.shared.sink.lock().unwrap().take().unwrap();
     let cam = CoreCamera::orthographic([5., 2., 8.], 0., 89., 12.);
-    let off = free_cam::traced_look();
+    let off = free_cam::traced_four_samples();
     let on = CoreLook { sun: SunPath::Cached { include_ground: false, filtered: true }, shadow_tiles_per_frame: 1, ..off };
     let draw = |st: &mut SinkState, size, look| {
         host.free_set_size(size);

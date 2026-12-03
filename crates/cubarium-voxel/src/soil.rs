@@ -468,6 +468,12 @@ impl Soil {
         Geo { bounds: self.bounds, sat_rows: self.sat_rows, voxel: self.voxel }
     }
 
+    /// Soil columns the store holds runs for (none before it is built).
+    #[inline]
+    pub(crate) fn columns_built(&self) -> usize {
+        self.col_len.len()
+    }
+
     /// The slots cut into chunks of `grain` whole columns, in column order, for a pool.
     pub(crate) fn column_chunks(&mut self, grain: usize) -> (Geo, Vec<ColChunk<'_>>) {
         let geo = self.geo();

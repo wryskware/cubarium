@@ -27,8 +27,20 @@
 //! afresh and shifts the rest; the stands listed before an epoch come back at their places
 //! after it. A spread step's ground moves are not listed one by one: the epoch says the
 //! ground may have moved anywhere ([`TouchedSince::ground_all`]).
+//!
+//! **The sight lists** (SIGHT-PUSH): beside what moved, the log lists what moved **what an
+//! eye sees**, for the animals' sight grid: the stands whose footprint moved
+//! ([`crate::sight`]; published by the crown publish and by a bite) and the ground faces whose
+//! pile crossed a whole voxel ([`crate::FloraConfig::pile_cells`]; published wherever the
+//! ground's listing is). Their stand indices follow the epochs' **structural** splices only
+//! (births and deaths, not the re-read runs), so a reader that trusts them reads none of a
+//! spread step's re-read stands. The piles' last published heights are kept here while the
+//! log lasts ([`Touched::pile`]); while they are not known (a new log, a step that moved the
+//! ground anywhere) every listed face is published, until [`Touched::sync_piles`].
 
 use std::borrow::Cow;
+
+use rustc_hash::FxHashMap;
 
 use crate::splice::Splices;
 use crate::Site;
@@ -52,6 +64,8 @@ pub struct TouchCursor {
     ground: u32,
     faces: u32,
     epochs: u32,
+    sight_stands: u32,
+    sight_ground: u32,
 }
 
 /// What moved since a cursor ([`Touched::since`]): stand indices (in the list as it is now),
@@ -59,6 +73,7 @@ pub struct TouchCursor {
 #[derive(Clone, Debug)]
 pub struct TouchedSince<'a> {
     pub stands: Cow<'a, [u32]>,
+    /// Changed sites, including a departure when an excavation closed a splice epoch.
     pub ground: &'a [Site],
     pub faces: &'a [u32],
     /// PLANT-SPREAD C: the stand list's edit since the cursor (the epochs' splices
@@ -67,6 +82,16 @@ pub struct TouchedSince<'a> {
     /// PLANT-SPREAD C: a spread step since the cursor may have moved the ground anywhere;
     /// `ground` then names only the consumers' own takes and deposits.
     pub ground_all: bool,
+    /// SIGHT-PUSH: the stands whose footprint moved (indices in the list now), possibly
+    /// repeated.
+    pub sight_stands: Cow<'a, [u32]>,
+    /// SIGHT-PUSH: the ground faces whose pile's whole voxels moved, or that came or went with
+    /// a pile, possibly repeated (while `ground_all`, not every face a step moved is named).
+    pub sight_ground: &'a [Site],
+    /// SIGHT-PUSH: the stand list's structural edit since the cursor (births and deaths,
+    /// the epochs' structural splices composed), `None` when it kept every entry in place.
+    /// `sight_stands` is in the list after it.
+    pub sight_splices: Option<Cow<'a, Splices>>,
 }
 
 impl TouchedSince<'_> {
@@ -79,9 +104,12 @@ impl TouchedSince<'_> {
 /// One closed epoch: the stand list's edit, made when the logs stood at `at`.
 #[derive(Clone, Debug)]
 struct Epoch {
-    /// The logs' lengths (from their beginning) when it closed: stands, ground, faces.
-    at: [u32; 3],
+    /// The logs' lengths (from their beginning) when it closed: stands, ground, faces,
+    /// sight stands, sight ground.
+    at: [u32; 5],
     splices: Splices,
+    /// SIGHT-PUSH: the same edit without its re-read runs.
+    structural: Splices,
     ground_all: bool,
 }
 
@@ -93,9 +121,18 @@ pub struct Touched {
     ground: Vec<Site>,
     faces: Vec<u32>,
     epochs: Vec<Epoch>,
-    /// How many entries of each log (stands, ground, faces) and how many epochs were
-    /// dropped from the front.
-    base: [u32; 4],
+    /// SIGHT-PUSH: the sight lists (module note).
+    sight_stands: Vec<u32>,
+    sight_ground: Vec<Site>,
+    /// SIGHT-PUSH: every face whose pile fills a whole voxel, with its voxels, as last
+    /// published in this log; `None` while not known (every listed face is then published).
+    piles: Option<FxHashMap<Site, u32>>,
+    /// SIGHT-PUSH: the address of the layer's ground list after the last write this log
+    /// listed ([`Touched::ground_written`]); 0 for none.
+    ground_at: usize,
+    /// How many entries of each log (stands, ground, faces), how many epochs, and how many
+    /// entries of each sight list were dropped from the front.
+    base: [u32; 6],
 }
 
 impl Default for Touched {
@@ -106,7 +143,11 @@ impl Default for Touched {
             ground: Vec::new(),
             faces: Vec::new(),
             epochs: Vec::new(),
-            base: [0; 4],
+            sight_stands: Vec::new(),
+            sight_ground: Vec::new(),
+            piles: None,
+            ground_at: 0,
+            base: [0; 6],
         }
     }
 }
@@ -127,13 +168,31 @@ impl Touched {
             ground: self.base[1] + self.ground.len() as u32,
             faces: self.base[2] + self.faces.len() as u32,
             epochs: self.base[3] + self.epochs.len() as u32,
+            sight_stands: self.base[4] + self.sight_stands.len() as u32,
+            sight_ground: self.base[5] + self.sight_ground.len() as u32,
         }
+    }
+
+    /// The log's identity: a record published in it ([`crate::sight::SightRec`]) is known
+    /// while the log lasts. 0 for no log.
+    pub(crate) fn id(&self) -> u64 {
+        self.id
     }
 
     /// No log: [`crate::CrownCache::none`]'s, which promises nothing ([`Touched::since`] is
     /// always `None`).
-    pub(crate) const NONE: Touched =
-        Touched { id: 0, stands: Vec::new(), ground: Vec::new(), faces: Vec::new(), epochs: Vec::new(), base: [0; 4] };
+    pub(crate) const NONE: Touched = Touched {
+        id: 0,
+        stands: Vec::new(),
+        ground: Vec::new(),
+        faces: Vec::new(),
+        epochs: Vec::new(),
+        sight_stands: Vec::new(),
+        sight_ground: Vec::new(),
+        piles: None,
+        ground_at: 0,
+        base: [0; 6],
+    };
 
     /// **What moved since `cursor`**, or `None` when the log began afresh since (anything it
     /// does not list may have moved), or this is no log: the consumer then reads the whole layer.
@@ -144,7 +203,9 @@ impl Touched {
             && within(cursor.stands, self.base[0], self.stands.len())
             && within(cursor.ground, self.base[1], self.ground.len())
             && within(cursor.faces, self.base[2], self.faces.len())
-            && within(cursor.epochs, self.base[3], self.epochs.len());
+            && within(cursor.epochs, self.base[3], self.epochs.len())
+            && within(cursor.sight_stands, self.base[4], self.sight_stands.len())
+            && within(cursor.sight_ground, self.base[5], self.sight_ground.len());
         if !ok {
             return None;
         }
@@ -169,12 +230,36 @@ impl Touched {
                 (Cow::Owned(out), Some(splices))
             }
         };
+        // SIGHT-PUSH: the sight stands through the structural edits closed after each.
+        let sight_from = (cursor.sight_stands - self.base[4]) as usize;
+        let sight_listed = &self.sight_stands[sight_from..];
+        let (sight_stands, sight_splices) = match epochs {
+            [] => (Cow::Borrowed(sight_listed), None),
+            _ => {
+                let structural =
+                    epochs[1..].iter().fold(Cow::Borrowed(&epochs[0].structural), |acc, e| Cow::Owned(acc.then(&e.structural)));
+                let mut out = Vec::with_capacity(sight_listed.len());
+                for (k, &si) in sight_listed.iter().enumerate() {
+                    let at = self.base[4] + (sight_from + k) as u32;
+                    let mut i = Some(si);
+                    for e in epochs.iter().filter(|e| e.at[3] > at) {
+                        i = i.and_then(|i| e.structural.map(i));
+                    }
+                    out.extend(i);
+                }
+                let structural = if structural.is_identity() { None } else { Some(structural) };
+                (Cow::Owned(out), structural)
+            }
+        };
         Some(TouchedSince {
             stands,
             ground: &self.ground[from[1]..],
             faces: &self.faces[from[2]..],
             splices,
             ground_all: epochs.iter().any(|e| e.ground_all),
+            sight_stands,
+            sight_ground: &self.sight_ground[(cursor.sight_ground - self.base[5]) as usize..],
+            sight_splices,
         })
     }
 
@@ -185,19 +270,43 @@ impl Touched {
         self.ground.clear();
         self.faces.clear();
         self.epochs.clear();
-        self.base = [0; 4];
+        self.sight_stands.clear();
+        self.sight_ground.clear();
+        self.piles = None;
+        self.ground_at = 0;
+        self.base = [0; 6];
+    }
+
+    /// SIGHT-PUSH: the layer's ground list is at `address` after a write this log listed.
+    /// A write that inserts an entry may move the list; a reader holding the list's old
+    /// address knows from this that the list now at `address` is the one the log describes
+    /// (and not a view built by hand over another), and reads it from the log.
+    pub(crate) fn ground_written(&mut self, address: usize) {
+        self.ground_at = address;
+    }
+
+    /// [`Touched::ground_written`]'s last address, 0 for none in this log.
+    pub(crate) fn ground_at(&self) -> usize {
+        self.ground_at
     }
 
     /// **Close an epoch** (PLANT-SPREAD C): the stand list was edited by `splices`, and when
     /// `ground_all`, the ground may have moved anywhere. The log goes on; the oldest epoch
     /// past [`EPOCH_CAP`] is dropped with the entries before it.
-    pub(crate) fn epoch(&mut self, splices: Splices, ground_all: bool) {
+    /// SIGHT-PUSH: `structural` is the same edit without its re-read runs (`splices` itself
+    /// when it re-read none); when `ground_all`, the piles' heights are no longer known.
+    pub(crate) fn epoch(&mut self, splices: Splices, structural: Splices, ground_all: bool) {
         let at = [
             self.base[0] + self.stands.len() as u32,
             self.base[1] + self.ground.len() as u32,
             self.base[2] + self.faces.len() as u32,
+            self.base[4] + self.sight_stands.len() as u32,
+            self.base[5] + self.sight_ground.len() as u32,
         ];
-        self.epochs.push(Epoch { at, splices, ground_all });
+        if ground_all {
+            self.piles = None;
+        }
+        self.epochs.push(Epoch { at, splices, structural, ground_all });
         if self.epochs.len() > EPOCH_CAP {
             self.drop_oldest_epoch();
         }
@@ -207,12 +316,16 @@ impl Touched {
     /// valid after this was taken after the dropped epoch closed.
     fn drop_oldest_epoch(&mut self) {
         let gone = self.epochs.remove(0);
-        for (k, log) in [0usize, 1, 2].into_iter().zip([gone.at[0], gone.at[1], gone.at[2]]) {
+        // The logs by their place in `base`: stands, ground, faces, (epochs), sight stands,
+        // sight ground.
+        for (k, log) in [0usize, 1, 2, 4, 5].into_iter().zip(gone.at) {
             let drop = (log - self.base[k]) as usize;
             match k {
                 0 => drop_front(&mut self.stands, drop),
                 1 => drop_front(&mut self.ground, drop),
-                _ => drop_front(&mut self.faces, drop),
+                2 => drop_front(&mut self.faces, drop),
+                4 => drop_front(&mut self.sight_stands, drop),
+                _ => drop_front(&mut self.sight_ground, drop),
             }
             self.base[k] = log;
         }
@@ -223,7 +336,13 @@ impl Touched {
     /// (PLANT-SPREAD F: a spread step lists its slice's ground every tick; a consumer a
     /// whole cap behind reads the layer whole, as it would after a new beginning).
     fn full(&mut self) -> bool {
-        let at_cap = |t: &Touched| t.stands.len() >= TOUCHED_CAP || t.ground.len() >= TOUCHED_CAP || t.faces.len() >= TOUCHED_CAP;
+        let at_cap = |t: &Touched| {
+            t.stands.len() >= TOUCHED_CAP
+                || t.ground.len() >= TOUCHED_CAP
+                || t.faces.len() >= TOUCHED_CAP
+                || t.sight_stands.len() >= TOUCHED_CAP
+                || t.sight_ground.len() >= TOUCHED_CAP
+        };
         while at_cap(self) && !self.epochs.is_empty() {
             self.drop_oldest_epoch();
         }
@@ -246,6 +365,66 @@ impl Touched {
             return;
         }
         self.ground.push(site);
+    }
+
+    /// SIGHT-PUSH: stand `index` of the layer's list moved its footprint.
+    pub(crate) fn sight_stand(&mut self, index: usize) {
+        if self.full() {
+            self.restart();
+            return;
+        }
+        self.sight_stands.push(index as u32);
+    }
+
+    /// SIGHT-PUSH: the ground face `site`, listed as moved, now has a pile of `cells` whole
+    /// voxels (0 for none, or no entry): published when that is not the height last
+    /// published, or always while the heights are not known.
+    pub(crate) fn pile(&mut self, site: Site, cells: u32) {
+        let moved = match &mut self.piles {
+            None => true,
+            Some(piles) => {
+                let was = piles.get(&site).copied().unwrap_or(0);
+                if was != cells {
+                    if cells == 0 {
+                        piles.remove(&site);
+                    } else {
+                        piles.insert(site, cells);
+                    }
+                }
+                was != cells
+            }
+        };
+        if !moved {
+            return;
+        }
+        if self.full() {
+            self.restart();
+            return;
+        }
+        self.sight_ground.push(site);
+    }
+
+    /// SIGHT-PUSH: the piles' heights known again, read off `ground`: a call at a moment when
+    /// every move made so far is listed (the end of a plant step), so that each face's height
+    /// read here is the one its last listing published, or will be. Nothing when known.
+    pub(crate) fn sync_piles(&mut self, ground: &[crate::Ground], cells: impl Fn(&crate::Ground) -> u32) {
+        if self.piles.is_some() || self.id == 0 {
+            return;
+        }
+        let mut piles = FxHashMap::default();
+        for g in ground {
+            let n = cells(g);
+            if n > 0 {
+                piles.insert(g.site, n);
+            }
+        }
+        self.piles = Some(piles);
+    }
+
+    /// Whether the piles' heights are known.
+    #[cfg(test)]
+    pub(crate) fn piles_known(&self) -> bool {
+        self.piles.is_some()
     }
 
     /// The covered vine face in `slot` moved.
@@ -280,7 +459,7 @@ mod tests {
             for i in 0..per {
                 t.ground(site(e * per + i));
             }
-            t.epoch(Splices::identity(0), false);
+            t.epoch(Splices::identity(0), Splices::identity(0), false);
         }
         // The fourth epoch's entries found the log at its cap: the oldest made room.
         assert!(t.since(old).is_none(), "a reader behind the dropped epoch reads whole");

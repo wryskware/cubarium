@@ -5,7 +5,7 @@ use crate::controller::Actions;
 use crate::perception::{class, Percept, Track, HEARING, SIGHT};
 use crate::{Fauna, Food, Founder, Taken};
 use cubarium_voxel::World;
-use cubarium_voxel_flora::{Carcass, Deposit, DepositKind, Flora, FloraConfig, Site};
+use cubarium_voxel_flora::{Flora, FloraConfig, Site};
 
 struct Scene {
     world: World,
@@ -16,6 +16,8 @@ struct Scene {
     pup: u64,
     den: Site,
     kill: Site,
+    /// REMAINS: the dead body lying on `kill`.
+    kill_id: u64,
 }
 
 impl Scene {
@@ -48,24 +50,8 @@ impl Scene {
         fauna.body_mut(pup).eating = true;
         // The bookkeeping kill and the adult's private target are deliberately absent.
         fauna.pack_mut(pack).unwrap().feast = None;
-        let mut flora = Flora::new(FloraConfig::default());
-        assert!(flora.deposit(
-            kill,
-            Deposit {
-                kind: DepositKind::Carrion,
-                organic: 10.0,
-                mineral: 1.0,
-                energy: 20.0
-            }
-        ));
-        assert!(flora.lay_carcass(
-            kill,
-            Carcass {
-                lineage: Founder::Browser.index() as u8,
-                heading_rad: 0.0,
-                organic: 10.0
-            }
-        ));
+        let flora = Flora::new(FloraConfig::default());
+        let kill_id = fauna.lay_remains(kill, Founder::Browser, 10.0, 0.0, world.config().voxel_m).expect("a body is laid");
         let mut s = Self {
             world,
             flora,
@@ -75,6 +61,7 @@ impl Scene {
             pup,
             den,
             kill,
+            kill_id,
         };
         s.track(Some(adult), SIGHT, true, 0);
         s
@@ -154,7 +141,7 @@ fn visible_feeding_packmate_reveals_a_kill_beyond_the_pups_scan() {
 fn a_recorded_pack_kill_without_an_escort_does_not_draw_a_pup() {
     let mut s = Scene::new(4, 10);
     s.fauna.config_mut().hunt.carcass_scan_m = 8.0;
-    s.fauna.pack_mut(s.pack).unwrap().feast = Some(s.kill);
+    s.fauna.pack_mut(s.pack).unwrap().feast = Some(s.kill_id);
     s.track(None, 0, false, 0);
     s.stays_at_den("a known carcass and pack feast record cannot replace an escort");
 }
@@ -250,7 +237,8 @@ fn an_escorted_kill_across_the_ring_seam_is_near_the_den() {
 fn exhausting_the_carrion_revokes_the_feast_even_with_a_feeding_escort() {
     let mut s = Scene::new(4, 10);
     s.sets_out("the intact carcass is reachable first");
-    s.flora.take_carrion(s.kill, f64::MAX);
+    let id = s.kill_id;
+    s.fauna.lane(|cx| crate::remains::find_mut(&mut cx.remains, id).map(|r| crate::remains::take(r, f64::MAX)));
     s.stays_at_den("an exhausted kill cannot draw the pup");
 }
 

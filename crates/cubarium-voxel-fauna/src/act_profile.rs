@@ -57,6 +57,8 @@ stages! {
     DriveHeuristic => "drive_heuristic", DriveBrain => "drive_brain",
     EatPlan => "eat_plan", SipPlan => "sip_plan", Planned => "tail_planned", Stale => "tail_stale",
     Fragment => "litter_fragment", Ingest => "ingest",
+    // PROFILE-3X: a due body's observation and its write side, per lineage.
+    ObserveBody => "observe_body", DecideBody => "decide_body",
 }
 
 pub const LANES: &[&str] = &[

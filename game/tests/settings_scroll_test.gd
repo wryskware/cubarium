@@ -185,7 +185,7 @@ func scroll_checks(settings: Control, scroll: ScrollContainer, last: Control, la
 	settings.focus_first()
 	await frames(3)
 	var seen_all := true
-	for i in 10:
+	for i in 12:
 		await key(KEY_DOWN)
 		await frames(2)
 		var f := root.gui_get_focus_owner()

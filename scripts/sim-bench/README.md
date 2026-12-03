@@ -18,7 +18,16 @@ python3 scripts/sim-bench/submit.py --base "$TIP_REF" --tip "$TIP_REF" --base-se
 ```
 
 Repeat `--set KNOB=VALUE` for edits shared by all tip arms and `--base-set KNOB=VALUE`
-for edits shared by both base passes per condition. `--no-submit` writes the spec and
+for edits shared by both base passes per condition. `--tip-set N:KNOB=VALUE` adds an edit to
+tip N's arms only (tips count from 1, after the shared `--set`), so one commit given as two tips
+times two configurations. `--tip-save DIR` makes every tip arm load a second save (with its own
+`SHA256SUMS`, checked like the fixture) while the base arms keep `--save`: two saves timed in one
+job, e.g. a stand world against the same world with its ground cover in the field:
+
+```sh
+python3 scripts/sim-bench/submit.py --water gpu --rain dry --base main --tip main --tip main \
+    --tip-save DIR --tip-set 2:flora.step_every=120 --tip-set 2:flora.plant_slices=120
+``` `--no-submit` writes the spec and
 prints the planned probe command for each arm. Each distinct commit builds once.
 
 Both probes take repeated `set=KNOB=VALUE` arguments in order. Use registry names from

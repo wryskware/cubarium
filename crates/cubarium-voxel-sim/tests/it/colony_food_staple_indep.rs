@@ -290,20 +290,21 @@ fn a_gather_designation_pays_by_what_one_load_takes_over_its_sites() {
 // Carcasses.
 // ------------------------------------------------------------------------------------------
 
-/// A grown frondgrazer killed by `by` at column `(x, 6)`: its carcass's site.
-fn carcass(s: &mut Sim, x: u32, by: Founder) -> Site {
+/// A grown frondgrazer killed by `by` at column `(x, 6)`: its dead body's id (REMAINS: its
+/// record, by the dead animal's id).
+fn carcass(s: &mut Sim, x: u32, by: Founder) -> u64 {
     let id = match s.edit(|e| e.place_animal(Founder::Browser, At::Face { x, y: TOP, z: 6 }, BodySpec { fullness: Some(1.0), ..BodySpec::default() })) {
         Ok(Placed::Body { id, .. }) => id,
         other => panic!("a grazer: {other:?}"),
     };
-    let site = s.fauna().view().animal(id).unwrap().site;
     s.edit(|e| cubarium_voxel_fauna::apply_hit(e.fauna, e.flora, id, 1.0, by));
-    assert!(pool(s, site) > 0.0, "fixture: the carcass pools carrion");
-    site
+    assert!(pool(s, id) > 0.0, "fixture: the dead body holds its matter");
+    id
 }
 
-fn pool(s: &Sim, site: Site) -> f64 {
-    s.flora().view().ground_at(site).map_or(0.0, |g| g.carrion)
+/// The organic matter dead body `id` still holds.
+fn pool(s: &Sim, id: u64) -> f64 {
+    s.fauna().view().remains.iter().find(|r| r.id == id).map_or(0.0, |r| r.held.organic)
 }
 
 fn no_decay() -> FloraConfig {
@@ -312,8 +313,8 @@ fn no_decay() -> FloraConfig {
     f
 }
 
-fn butchers(s: &Sim, site: Site) -> Vec<Status> {
-    state(s.fauna()).designations.list.iter().filter(|d| d.kind == DesignationKind::Butcher { site }).map(|d| d.status).collect()
+fn butchers(s: &Sim, id: u64) -> Vec<Status> {
+    state(s.fauna()).designations.list.iter().filter(|d| matches!(d.kind, DesignationKind::Butcher { remains, .. } if remains == id)).map(|d| d.status).collect()
 }
 
 fn no_store_count(s: &Sim, d: u64) -> u32 {
@@ -329,7 +330,7 @@ fn no_store_count(s: &Sim, d: u64) -> u32 {
 #[test]
 fn a_butchers_cut_and_its_store_gate_scale_with_the_cutters_body() {
     let fraction = 0.1;
-    let run = |scale: f64, room_of_full: f64| -> (Sim, u64, u64, Site, f64) {
+    let run = |scale: f64, room_of_full: f64| -> (Sim, u64, u64, u64, f64) {
         let mut config = base();
         config.settlement.gather.carry_body_fraction = fraction;
         config.settlement.units = units_scaled(1e3);

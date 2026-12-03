@@ -238,7 +238,9 @@ fn cue_load(founder: Founder, module: &str, at: usize) {
         assert!(bytes(&loaded) == b, "{module} checkpoint before the first step");
         kept.fauna_mut().start_tap();
         loaded.fauna_mut().start_tap();
-        for t in at + 1..=at + 21 {
+        // 61 ticks: the new source is read at the field's next source scan, at most 40 ticks away
+        // (fauna.cue.field_period_s), and then has to diffuse to the reader.
+        for t in at + 1..=at + 61 {
             kept.step();
             loaded.step();
             let want = bytes(&kept);

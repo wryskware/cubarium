@@ -19,7 +19,7 @@
 
 use super::*;
 use crate::sink::gpu::voxel::encode::{Encoded, MarkGlow};
-use cubarium_voxel_flora::{Carcass, CoveredFace, SpurPhase};
+use cubarium_voxel_flora::{CoveredFace, SpurPhase};
 
 /// A small fixed-seed generator (splitmix64): every failure replays from its seed.
 struct Rng(u64);
@@ -332,8 +332,11 @@ fn freeze_live(flora: &Flora, fauna: &Fauna) -> (Vec<cubarium_voxel_fauna::Anima
 /// The pair: `change` follows each live snapshot's description and may reuse its glow packet;
 /// `dense` walks everything and builds the glow every packet. Lit, emissive, eased glow with
 /// nectar levels and a fade short enough to finish inside the run (every value set here).
+/// Animals stamped (REMAINS-MODEL): only then are the dead bodies marks the two must agree on
+/// (drawn as figures they are no mark at all, and the carcass steps would test nothing).
 fn lit_pair(world: &World, tiles: bool) -> (Encoder, Encoder, VoxelConfig, Arc<ModelLibrary>) {
     let mut cfg = encoder_config(world);
+    cfg.figures.animals = crate::voxel::figure::AnimalDraw::Stamped;
     cfg.light.emission = true;
     cfg.light.emit_fade_s = 0.4;
     cfg.light.flower_nectar_glow = true;
@@ -409,7 +412,7 @@ fn run_render_sequence(seed: u64, tiles: bool, steps: u32, mut each: impl FnMut(
         flora.set_config_rebinned(c);
     }
     world.set_wall_clock(Some(123456.0));
-    let fauna = Fauna::new(FaunaConfig::default());
+    let mut fauna = Fauna::new(FaunaConfig::default());
     let (mut change, mut dense, _cfg, _lib) = lit_pair(&world, tiles);
     let (mut feed_c, mut feed_d) = (producer(), producer());
     let (mut copier_c, mut copier_d) = (SnapshotCopier::new(0), SnapshotCopier::new(0));
@@ -424,9 +427,10 @@ fn run_render_sequence(seed: u64, tiles: bool, steps: u32, mut each: impl FnMut(
     for &f in &faces {
         assert!(flora.set_spur(f, SpurPhase::Flower, full));
     }
-    let carcass = |flora: &mut Flora, site: Site, heading: f64| {
-        flora.deposit(site, Deposit { kind: DepositKind::Carrion, organic: 0.4, mineral: 0.01, energy: 0.4 });
-        flora.lay_carcass(site, Carcass { lineage: 0, heading_rad: heading, organic: 0.4 })
+    // REMAINS: a dead body of the first lineage, on the animal layer.
+    let voxel_m = world.config().voxel_m;
+    let carcass = |fauna: &mut Fauna, site: Site, heading: f64| {
+        fauna.lay_remains(site, cubarium_voxel_fauna::Founder::ALL[0], 0.4, heading, voxel_m).is_some()
     };
     let mut seen = Seen::default();
     let mut now = 0.0f64;
@@ -464,14 +468,14 @@ fn run_render_sequence(seed: u64, tiles: bool, steps: u32, mut each: impl FnMut(
                 // A carcass, and another beside it: their bodies overlap.
                 let site = Site { x: 2 + rng.below(30) as u32, y: 3, z: 1 + rng.below(8) as u32 };
                 let side = Site { x: site.x + 1, ..site };
-                let laid = carcass(&mut flora, site, rng.unit() * 6.0) && carcass(&mut flora, side, rng.unit() * 6.0);
+                let laid = carcass(&mut fauna, site, rng.unit() * 6.0) && carcass(&mut fauna, side, rng.unit() * 6.0);
                 seen.carcass_pairs += u32::from(laid);
             }
             54..=57 => {
-                // One site changed twice in one post: litter on, then the carcass record laid.
+                // One site changed twice in one post: litter on, then a dead body laid on it.
                 let site = Site { x: rng.below(40) as u32, y: 3, z: rng.below(10) as u32 };
                 flora.deposit(site, Deposit { kind: DepositKind::Litter, organic: 0.05, mineral: 0.0, energy: 0.05 });
-                carcass(&mut flora, site, 0.5);
+                carcass(&mut fauna, site, 0.5);
             }
             58..=62 => {
                 let site = Site { x: rng.below(40) as u32, y: 3, z: rng.below(10) as u32 };

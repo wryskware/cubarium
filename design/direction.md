@@ -785,6 +785,108 @@ ambient piece stays a mode.
     latticevine": a leaning, "probably") belongs to the same lane. No look is chosen; pictures first.
   - An open question Wrysk raised: "i suppose no one has measured yet what the shorter days does to
     affect frame time because of rebuilding the sun shadow map more often?" Not measured as of this date.
+  - Animals' sight through plants and litter (2026-12-02, asked whether to keep it and refresh it every
+    1-2 s or drop it): foliage blocking sight stays, as a leaning: "on one hand, i like the concept of
+    foliage blocking, though ive yet to actually see or notice it in action. i think it will be important
+    for hunting colonists though, which might be where players actually notice if its poorly implemented
+    or not present at all." A 1-2 s refresh is accepted ("1-2s is perfectly acceptable rate to update"),
+    and the update should come from the systems that change things: "cant we fold plant updates to the
+    visibility map into the plant update? ... just seems redundant if theres like a second loop when we
+    already know when the plant updates the first time"; "i still think updates should be driven from
+    plant and litter systems, and not from an independent \"update the vis map\" system". Thinking aloud,
+    not a design ("im kindof just thinking about the problem generally"): a minimum grain for sight, with
+    no update for a change smaller than it, "could be 1 voxel, or it could be subvoxel percentage
+    visibility and whether something is seen is probabilistic over the voxels in line of sight". On
+    litter: "if its stacked even a voxel high we should really start showing it, otherwise theres no way
+    to know its blocking."
+  - Who designs the grass models (2026-12-02): "grass, have fable or astra make the 3d models. we have
+    more astra at the moment so astra xhigh might be best, though fable did an excellent job with the
+    latticevine. itll need my eyes anyway so lets see how astra fares."
+  - No loaders for stale worlds (2026-12-02, on a package that would have converted an existing save's
+    grass and moss on load; Wrysk marked it important): "idc about converting existing saves all that
+    much. i dont want to maintain legacy / dead code for older versions. **this is important** and will
+    remain a pillar thoughout dev until much later in the process when theres a real cutoff. we basically
+    need a new world for all the timing changes that neon is working out right now with the clock changes.
+    a one-off conversion is fine if its like a script and very cheap to make and disposable. i do not want
+    or ever need in-game loaders for stale world versions." So the carpet lane founds new worlds; the
+    load-time converter was stopped and is not merged.
+  - Calm animals deciding less often (2026-12-02, not agreed; a worry and two ideas): "i worry that a calm
+    animal basically has blunted reaction time. i suspect it would be more expensive than its worth, but
+    we could \"alertify\" animals before they actually sense any threat or thing to react to using basic
+    collision boxes / radii. its also possible that we split decision lanes into different sub-clocks. not
+    sure if thatd be useful or not but its an option."
+  - The world tick stays at 20 a second (2026-12-02, asked whether to stay at 20 Hz with 10 Hz kept only
+    as a fallback if the relaxed clocks fall short): "stay 20hz".
+  - Small critters as pods or a density field (2026-12-02, an idea, explicitly not decided): "maybe we can
+    consider dynamically podding when populations get too large. at that point no one will notice. and
+    those pods can be fluid. like a bellwing thats caught and eaten dissapears like an individual. no one
+    is going to be counting that there are actually 700 bellwing on the map. dynamic podding can also do
+    like LoD where zoomed out it doesnt draw nearly as many of a swarm. anyway these are just ideas and i
+    dont think we need to decide now. its kindof a bigger lift than either proposed option imo, but seems
+    the right way to do it. and also its actually like a hybrid of both really." So: individuals stay for
+    now; if this is ever built, the leaning is pods that form only when a population is large, stay
+    fluid, lose members one at a time like individuals, and thin the drawn swarm when zoomed out.
+  - No coarser simulation off camera (2026-12-02, asked whether animals far from the camera and the colony
+    may be stepped coarsely on large worlds): "yah no, coarser sim off camera is not what this sim is
+    about". The 2026-10-18 call stands: the camera decides drawing only.
+  - Litter at real density (2026-12-02, late; asked whether litter height should come from a realistic
+    density or stay visibly tall): "lets do real density litter. its also something we can draw with LoD
+    later once we have like actual artwork for litter. 125mm cubes is not going to read as litter.." So:
+    litter height comes from a real bulk density (a knob), it blocks sight only in whole voxels, pushed
+    by the litter system when a face crosses a voxel step; drawing piles waits for litter artwork.
+  - Simulated carpets stay (2026-12-02, late; told the carpet ties the stands on tick time and asked
+    whether to keep it as a simulation or only as a drawing model): "lets keep sim carpets. we might find
+    other cases that work well, like maybe glowcaps arent stands either and become cover. reeds can
+    probably also be cover. idk how algae works, but its also basically cover. vines are kindof like cover
+    but i guess do their own thing?" So: the carpet is kept as the simulation container; other
+    cover-like organisms (glowcaps, reeds, algae) are candidates, not decided.
+  - One path for every dead body (2026-12-02, late; told ordinary deaths now land across the body's
+    footprint while kills still pile on one face with a carcass record): "kills should also be a
+    footprint. idk why theyd not be. any dead body should be using the same simulation path, not different
+    paths depending on cause of death.."
+  - A dead body stays a body (2026-12-03, on what to do about carcass records and drags once bodies
+    spread over a footprint): "maybe the body could still be an animal and its just in a 'decomposing'
+    state. that might work better since one that dies of old age still becomes carrion but now it can
+    keep a record of how long its been dead for and the decomposition state. so its not like going to be
+    butchered 9 times out of 10. then meat can just be taken from the body record rather than being
+    somethign that lives on a cell to be consumed out of the environment. that definitely helps
+    butchering and consuming carcasses". Go given the same night for: every death leaves a remains
+    record holding the body's stock; eating, butchering and dragging act on the record; decomposition
+    sheds to the ground under the footprint. Look, for now: "carcases can just be like desaturated
+    versions of the existing models or something like that which get more greyed and washed out as they
+    decay? maybe shrink too although itd be better to have actual models for decayed corpses".
+- **Dead bodies are drawn as the animal's own model** (Wrysk, 2026-12-03, on being shown that a carcass
+  was a flat slab swapped for a white cube once mostly gone, and offered "draw the dead animal as its own
+  model lying on its side, apply this fade to it, and drop the white cube so the fade runs to the end"):
+  "yah do your suggestion".
+- **Grass look: the dense family, with colour variation, and no flat mat when grazed** (Wrysk,
+  2026-12-03, on the springturf candidates in art/gen/runs/cover-look-2026-12-02/pick/; a leaning, no
+  design picked yet): "dense i think ... one thing that i think is important that dense family does is the
+  color variation. the blanket of single color voxels with no texture was not a great look. these look
+  more like meadows. but i dont especially like at least in ag-4 how the grazed still has like a flat
+  green cover over the ground. thats getting back into the textureless teritory, and it makes the actual
+  3d stuff hard to read because theres very little contrast." Reference named: "a really good reference
+  actually is zelda breath of the wild, or tears of the kingdom! like they do that cell shaded effect
+  which has a lot of solids and painterly look, but at the same time theres room for animation and lots
+  of texture."
+  Then, on blade shape (AG-4 sickle blades with AG-5's clumping offered): "yeah that combo works best. but
+  i am not super attached to the shape. and i think the color patches need more octaves or noise (thatll
+  be a call for the agent doing the new zelda grass effect probably). i mean we also have reference art
+  for springturf although thats not voxely at all so maybe it doesnt translate well.."
+- **Velvetpad moss look: AM-1 hummock mat, denser, with blue speckles** (Wrysk, 2026-12-03, on
+  art/gen/runs/cover-look-2026-12-02/pick/moss-velvetpad-*.png; AM-1 offered with the grass's shared
+  colour-field treatment): "agreed. although i think am-1 should be able to go denser than what's shown.
+  like its 'normal' already looks half grazed. id also add some blue speckles throughout the moss, the
+  way that real moss has like (was gonna say flowers but theyre not, theyre sporophytes or something i
+  think?)", with the red-capsule moss photo on Wikipedia's Moss page (File:RedMoss.jpg) as reference.
+  On the speckles: "they dont really need to be literally on stalks, maybe just like one voxel above the
+  base thats a blue speckle".
+- **Stonecushion is an alien succulent, redone denser** (Wrysk, 2026-12-03, on
+  art/gen/runs/cover-look-2026-12-02/pick/moss-stonecushion-*.png; offered: S-B's small organic tufts at
+  several times the density, stronger lilac, patchy colour): "stonecushion is actually more of a succulent
+  btw (or at least it was supposed to be, idk how it got instantiated). agree with your suggestion
+  though. but i think we can get looser with the art compared to the concept art and go more 'alien
+  succulent' vibes".
 - **Colonist party mode** (2026-10-26, "for much later"): "one of them can DJ and they have a party with a
   bunch of cool LED lights (we do the lighting to animate it too) and music and dancing, and like even the
   animals can get involved if theyre on friendly terms with the colonists. like loftstriders wander over and

@@ -565,7 +565,7 @@ fn a_starving_colony_shrinks_and_dies_below_its_floor() {
     // fixture: a colony a few halvings above its floor.
     let id = keeper_on(&mut fauna, &world, &flora, LarvaHost::Stand(tree.1), 4.0 * t.min_workers, 0.0);
     let s0 = stores(&animal(&fauna, id));
-    let ground = |fl: &Flora| fl.view().ground_at(tree.0).map(|g| (g.litter, g.litter_mineral, g.carrion, g.carcass.is_some())).unwrap_or_default();
+    let ground = |fl: &Flora| fl.view().ground_at(tree.0).map(|g| (g.litter, g.litter_mineral, g.carrion)).unwrap_or_default();
     let g0 = ground(&flora);
     let s = stride(&fauna) as usize;
     // The body a colony stride ago: it is lower now, at every tick past the first stride.
@@ -594,7 +594,7 @@ fn a_starving_colony_shrinks_and_dies_below_its_floor() {
     assert_eq!(fauna.view().ledger.departed_founder(COL, Departure::Starved), 1, "departed Starved");
     let g1 = ground(&flora);
     assert_eq!(g1.2, g0.2, "no carrion");
-    assert!(!g1.3, "no carcass laid");
+    assert!(fauna.view().remains.iter().all(|r| r.id != id), "no dead body laid (REMAINS)");
     close(g1.0 - g0.0, s0[0], "all its organic matter in its host's litter");
     close(g1.1 - g0.1, s0[1], "all its mineral in its host's litter");
 }

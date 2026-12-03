@@ -251,7 +251,7 @@ mod offer_scaling {
         let phys = fauna.config().founder(a.founder?);
         let view = world.view();
         let cols = crate::body::mouth_columns(&view, &a.pose, &shape);
-        crate::body::mouth_meal_worth(&flora.view(), &view, &cols, a.site.y, &shape, phys.eating_diet(), &phys.mouth_weigh())
+        crate::body::mouth_meal_worth(&flora.view(), &[], &view, &cols, a.site.y, &shape, phys.eating_diet(), &phys.mouth_weigh())
             .map(|(m, s, _)| (m, s))
     }
 

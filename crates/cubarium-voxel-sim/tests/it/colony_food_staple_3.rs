@@ -62,15 +62,15 @@ fn first_cut(share: f64, per_org: f64) -> (u64, f64, f64) {
         Ok(Placed::Body { id, .. }) => id,
         other => panic!("{other:?}"),
     };
-    let site = sim.fauna().view().animals.iter().find(|a| a.id == grazer).unwrap().site;
     sim.edit(|e| cubarium_voxel_fauna::apply_hit(e.fauna, e.flora, grazer, 1.0, Founder::Colonist));
-    let pool0 = sim.flora().view().ground_at(site).map_or(0.0, |g| g.carrion);
-    assert!(pool0 > 0.0, "a carcass pool");
+    // REMAINS: the dead body's record holds its matter.
+    let pool0 = sim.fauna().view().remains.iter().find(|r| r.id == grazer).map_or(0.0, |r| r.held.organic);
+    assert!(pool0 > 0.0, "a dead body");
     let colonist = sim.spawn_colonist(At::Face { x: 4, y: SUPPORT_Y, z: 6 }, std::f64::consts::FRAC_PI_2).expect("a colonist");
     let load = pool0 * share;
     set_carry_load(&mut sim, colonist, load);
     place_store(sim.fauna_mut(), [2.5 * V, f64::from(SUPPORT_Y + 1) * V, 6.5 * V], V, 1e6).expect("a store");
-    jobs::butcher::designate(sim.fauna_mut(), site).expect("a butcher designation");
+    jobs::butcher::designate(sim.fauna_mut(), grazer).expect("a butcher designation");
     let mut work = 0;
     for t in 0..20_000 {
         sim.step();

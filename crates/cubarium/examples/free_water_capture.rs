@@ -252,7 +252,7 @@ fn main() -> Result<()> {
         return Ok(());
     }
     let p = sink.params();
-    let look = cubarium::sink::gpu::voxel::hosted::free_cam::traced_look();
+    let look = cubarium::sink::gpu::voxel::hosted::free_cam::traced_four_samples();
     // WATER-V2: the waters to draw (today's alone, under the old names, unless asked).
     let arms = water_motion::arms("FWC_WATERS")?;
     let named = std::env::var_os("FWC_WATERS").is_some();
