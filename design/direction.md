@@ -815,6 +815,8 @@ ambient piece stays a mode.
     we could \"alertify\" animals before they actually sense any threat or thing to react to using basic
     collision boxes / radii. its also possible that we split decision lanes into different sub-clocks. not
     sure if thatd be useful or not but its an option."
+  - The world tick stays at 20 a second (2026-12-02, asked whether to stay at 20 Hz with 10 Hz kept only
+    as a fallback if the relaxed clocks fall short): "stay 20hz".
 - **Colonist party mode** (2026-10-26, "for much later"): "one of them can DJ and they have a party with a
   bunch of cool LED lights (we do the lighting to animate it too) and music and dancing, and like even the
   animals can get involved if theyre on friendly terms with the colonists. like loftstriders wander over and
