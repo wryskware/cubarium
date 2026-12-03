@@ -5853,6 +5853,27 @@ impl<'a> FloraView<'a> {
             .map(|i| &self.ground[i])
     }
 
+    /// **Whether living ground cover grows on `site`'s face** (Wrysk 2026-12-02, "No seed
+    /// marks on ground cover"): a [`SpeciesConfig::ground_cover`] stand on the face with
+    /// foliage (a carpet stand, or a tuft the snapshot merged in from the field), or a field
+    /// cell on the face holding a stock with cover and foliage. A cover grazed to bare stems
+    /// or gone counts as bare ground. Two binary searches at most.
+    pub fn ground_covered(&self, site: Site) -> bool {
+        self.stands_on(site)
+            .iter()
+            .any(|s| s.foliage > 0.0 && self.config.species(s.species).ground_cover)
+            || self
+                .field
+                .cell_at(site)
+                .is_some_and(|c| c.stocks.iter().any(|s| s.cover > 0.0 && s.foliage > 0.0))
+    }
+
+    /// The seed mark `g` draws ([`Ground::seed_mark`]), except on a face ground cover holds
+    /// ([`FloraView::ground_covered`]): marks show on bare ground only.
+    pub fn seed_mark_shown(&self, g: &Ground) -> Option<Species> {
+        g.seed_mark(self.tick, self.config).filter(|_| !self.ground_covered(g.site))
+    }
+
     /// The glassfilm stock on `site`, organic matter; 0 where there is none (R2a).
     pub fn film_at(&self, site: Site) -> f64 {
         self.ground_at(site).map_or(0.0, |g| g.film)

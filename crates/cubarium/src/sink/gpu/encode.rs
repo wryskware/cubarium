@@ -92,6 +92,22 @@ pub const ORDER_SHIFT: u32 = 16;
 /// life_feed.rs `pack_order`: a stand's order bits, `Stands::place`'s stand order (by site,
 /// then `Stand::place`), so the GPU's claim gives a tie between two stands' cells of one rank
 /// to the later stand, as the stamp does.
+/// **The ground sites whose marks a change list can move**: those a take or deposit moved,
+/// and the faces of the stands it lists, since a seed mark hides on a face ground cover
+/// holds ([`FloraView::seed_mark_shown`]). A stand that left the list leaves no face to
+/// read, so a list with removals reads every site (`None`), as a plant step does.
+fn mark_sites<'c>(c: &'c StandChanges, flora: FloraView<'_>) -> Option<std::borrow::Cow<'c, [Site]>> {
+    if !c.removed.is_empty() {
+        return None;
+    }
+    if c.stands.is_empty() {
+        return Some(std::borrow::Cow::Borrowed(&c.ground));
+    }
+    let mut sites = c.ground.clone();
+    sites.extend(c.stands.iter().filter_map(|&i| flora.stands.get(i as usize)).map(|s| s.site));
+    Some(std::borrow::Cow::Owned(sites))
+}
+
 pub fn pack_order(stand: &Stand) -> u32 {
     ((stand.site.y & 4095) | (stand.place.index() as u32 & 3) << 12) << ORDER_SHIFT
 }
@@ -1419,7 +1435,8 @@ impl Encoder {
             self.vine_detail.update(view, flora, same, out.material.whole, &out.material.cells);
             self.vine_detail_cover = cover.map(Arc::downgrade).unwrap_or_default();
         }
-        self.encode_marks(view, flora, fauna, &out.material, now, since.filter(|c| self.sparse && !c.ground_all).map(|c| c.ground.as_slice()), &mut out.marks);
+        let mark_sites = since.filter(|c| self.sparse && !c.ground_all).and_then(|c| mark_sites(c, flora));
+        self.encode_marks(view, flora, fauna, &out.material, now, mark_sites.as_deref(), &mut out.marks);
         next(0);
         out.mark_laps = self.mark_laps;
         if self.palette_sent != Some(self.palette.version()) {

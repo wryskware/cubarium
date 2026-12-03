@@ -1150,9 +1150,10 @@ impl Stands {
         }
         // Then the seed banks, also in site order: one sprout mark per site whose seed
         // landed recently or is about to sprout (package SM), in that species' colours. A
-        // bank that is only waiting draws nothing.
+        // bank that is only waiting draws nothing, nor does a face ground cover holds
+        // ([`FloraView::seed_mark_shown`]).
         for g in flora.ground {
-            let Some(species) = g.seed_mark(flora.tick, flora.config) else {
+            let Some(species) = flora.seed_mark_shown(g) else {
                 continue;
             };
             let Some(style) = self.new_style(StyleId::Seed(species.index() as u8), seed_style(species)) else {

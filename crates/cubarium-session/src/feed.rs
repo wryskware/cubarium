@@ -452,7 +452,7 @@ impl Tracker {
         let fv = flora.view();
         let mut marks = vec![Vec::new(); self.marks.len()];
         for g in fv.ground {
-            let bits = view_state::ground_marks(g, fv.tick, fv.config);
+            let bits = view_state::ground_marks(g, &fv);
             let mut add = |kind: u8, species: i32, stock: f32, strength: f32| {
                 let c = self.chunk_of_site(g.site);
                 marks[c].push(GroundMark {
