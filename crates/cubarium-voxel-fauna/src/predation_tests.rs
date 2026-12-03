@@ -534,23 +534,20 @@ fn a_kill_departs_killed_leaves_the_whole_body_and_two_wounds_add() {
         1
     );
     assert_eq!(l.deaths_accounted(), l.deaths);
-    // The whole body, on its own face, once: what it held a tick before, less at most
-    // that tick's upkeep.
-    // The minimal gut: its stomach's raw food goes with it.
+    // The whole body, once, as its remains record (REMAINS): what it held a tick before,
+    // less at most that tick's upkeep. The minimal gut: its stomach's raw food goes with it.
     let whole = last.organic() + last.gut.organic + last.stomach.organic();
-    let laid = carrion_at(&flora, last.site) - before;
+    assert_eq!(carrion_at(&flora, last.site), before, "nothing on the ground: the body stays a body");
+    let carcass = fauna.view().remains.iter().find(|r| r.id == grazer).expect("its remains record").clone();
+    let laid = carcass.at_death.organic;
     assert!(
         (laid - whole).abs() <= 1e-3 * whole,
-        "carrion rose by {laid} on the prey's face; the body held {whole}"
+        "the remains hold {laid}; the body held {whole}"
     );
-    let carcass = flora
-        .view()
-        .ground_at(last.site)
-        .and_then(|g| g.carcass)
-        .expect("a carcass record on the pool");
-    assert_eq!(carcass.lineage, Founder::Browser.index() as u8);
-    assert!((carcass.heading_rad - last.pose.heading_rad).abs() < 1e-9);
-    assert!((carcass.organic - laid).abs() <= 1e-9 * whole);
+    assert_eq!(carcass.lineage, Some(Founder::Browser));
+    assert_eq!(carcass.site, last.site);
+    assert!((carcass.pose.heading_rad - last.pose.heading_rad).abs() < 1e-9);
+    assert!(carcass.held.organic <= laid, "the killer's first bite came off the body, nothing more");
     assert_closes(&fauna, "after the kill");
 }
 

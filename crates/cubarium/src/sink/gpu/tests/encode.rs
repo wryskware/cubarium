@@ -12,7 +12,7 @@ use super::*;
 use cubarium_voxel::config::Topology;
 use cubarium_voxel::{Command, Config, Material, World};
 use cubarium_voxel_fauna::{Command as FaunaCommand, Fauna, FaunaConfig, Founder, StartingStores};
-use cubarium_voxel_flora::{Carcass, Command as FloraCommand, Deposit, DepositKind, Flora, FloraConfig, Site};
+use cubarium_voxel_flora::{Command as FloraCommand, Flora, FloraConfig, Site};
 
 pub(crate) fn config(topology: Topology) -> Config {
     Config { width: 32, height: 14, depth: 6, topology, ..Config::default() }
@@ -295,15 +295,13 @@ fn the_image_fed_every_packet_is_the_live_world() {
         assert!(!r.last.upserts.is_empty() && r.last.upserts.iter().all(|u| u.bits & BIT_SETTLED != 0), "the first version draws every stand as it stands");
         let v = c.voxel_volume();
         let (mut seen_marks, mut seen_over) = (0, false);
+        let mut dead: Option<(Site, f64, f64)> = None;
         for t in 0..48u32 {
             let ticks = if t % 6 == 5 { 10 } else { 1 };
             match t {
                 3 => seed(&mut r.flora, &r.world, 28, 3, Species::Stonecushion, 0.7),
-                6 => {
-                    let at = site(&r.world, 17, 4);
-                    assert!(r.flora.deposit(at, Deposit { kind: DepositKind::Carrion, organic: 0.8, mineral: 0.0, energy: 0.0 }));
-                    assert!(r.flora.lay_carcass(at, Carcass { lineage: 0, heading_rad: 0.0, organic: 1.0 }));
-                }
+                // REMAINS: the body is laid on the animal layer, laid again on each new one.
+                6 => dead = Some((site(&r.world, 17, 4), 1.0, 0.8)),
                 9 => {
                     // Digs on the seams and next to a tree; a build.
                     set(&mut r.world, 0, 2, 0, Material::Air);
@@ -314,10 +312,7 @@ fn the_image_fed_every_packet_is_the_live_world() {
                     }
                 }
                 14 => assert!(r.flora.apply(&r.world, FloraCommand::Clear { x: 14, z: 2 })),
-                18 => {
-                    let at = site(&r.world, 17, 4);
-                    assert!(r.flora.lay_carcass(at, Carcass { lineage: 0, heading_rad: 0.0, organic: 40.0 }));
-                }
+                18 => dead = Some((site(&r.world, 17, 4), 40.0, 0.8)),
                 22 => seed(&mut r.flora, &r.world, 14, 2, Species::Bloomcrown, 1.0),
                 30 => assert!(r.flora.apply(&r.world, FloraCommand::Clear { x: 5, z: 1 })),
                 _ => {}
@@ -328,6 +323,9 @@ fn the_image_fed_every_packet_is_the_live_world() {
                 }
             }
             r.fauna = grazer(&r.world, 6 + i64::from(t / 4), 1);
+            if let Some((at, organic, left)) = dead {
+                lay_dead(&mut r.fauna, &r.world, at, organic, left);
+            }
             r.step(ticks, 0.25 * f64::from(ticks));
             r.post(&format!("{topology:?} version {t} ({ticks} ticks)"));
             seen_marks = seen_marks.max(r.image.marks.len());
@@ -387,8 +385,7 @@ fn an_unchanged_world_sends_nothing() {
     seed(&mut r.flora, &r.world, 5, 1, Species::Umbrellafrond, 1.0);
     seed(&mut r.flora, &r.world, 24, 3, Species::Lanternberry, 0.8);
     let at = site(&r.world, 17, 4);
-    assert!(r.flora.deposit(at, Deposit { kind: DepositKind::Carrion, organic: 0.8, mineral: 0.0, energy: 0.0 }));
-    assert!(r.flora.lay_carcass(at, Carcass { lineage: 0, heading_rad: 0.0, organic: 1.0 }));
+    lay_dead(&mut r.fauna, &r.world, at, 1.0, 0.8);
     for i in 0..4 {
         r.step(1, 0.2);
         r.post(&format!("moving {i}"));
@@ -533,8 +530,7 @@ pub(crate) fn script(r: &mut Rig, t: u32) {
         3 => seed(&mut r.flora, &r.world, 28, 3, Species::Stonecushion, 0.7),
         5 => {
             let at = site(&r.world, 17, 4);
-            assert!(r.flora.deposit(at, Deposit { kind: DepositKind::Carrion, organic: 0.8, mineral: 0.0, energy: 0.0 }));
-            assert!(r.flora.lay_carcass(at, Carcass { lineage: 0, heading_rad: 0.0, organic: 40.0 }));
+            lay_dead(&mut r.fauna, &r.world, at, 40.0, 0.8);
         }
         7 => {
             set(&mut r.world, 0, 2, 0, Material::Air);
@@ -555,6 +551,16 @@ pub(crate) fn script(r: &mut Rig, t: u32) {
     }
     let ticks = if t % 5 == 4 { 10 } else { 1 };
     r.step(ticks, 0.25 * f64::from(ticks));
+}
+
+/// REMAINS: a dead body of the first lineage lying on `at`, holding `left` of the `organic` it
+/// died with (eaten down off its record).
+pub(crate) fn lay_dead(fauna: &mut Fauna, world: &World, at: Site, organic: f64, left: f64) {
+    let id = fauna.lay_remains(at, Founder::ALL[0], organic, 0.0, world.config().voxel_m).expect("a body");
+    if left < organic {
+        let taken = cubarium_voxel_fauna::ecs::colony_lane(fauna.ecs_mut(), |l| l.take_remains(id, organic - left));
+        assert!(taken.organic > 0.0, "fixture: eaten down");
+    }
 }
 
 /// A deterministic choice in `0..n`.

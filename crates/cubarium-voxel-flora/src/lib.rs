@@ -712,28 +712,6 @@ impl Stand {
     }
 }
 
-/// A dead animal's record on a ground pool (`design/predation-and-flight-2026-09-28.md`
-/// §2.5): which lineage it was, which way it lay, and the organic matter it died with. A
-/// drawing aid and nothing else — the carrion pool holds the matter.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Carcass {
-    /// The dead body's lineage code: the fauna's `Founder::index`.
-    pub lineage: u8,
-    /// Its heading when it died, radians.
-    pub heading_rad: f64,
-    /// The organic matter the body went into the pool with.
-    pub organic: f64,
-}
-
-impl Carcass {
-    /// Whether the pool holding `carrion` is **remains** rather than the body: below
-    /// [`FloraConfig::carcass_remains_fraction`] (30 % shipped) of what the body died with
-    /// (dossier D2's "collapsed body, then bone").
-    pub fn remains(&self, carrion: f64, config: &FloraConfig) -> bool {
-        carrion < config.carcass_remains_fraction * self.organic
-    }
-}
-
 /// Non-living stocks that sit on a site: the mineral pool and the stand's own detritus.
 /// One entry per site that has ever held a stand or received litter.
 ///
@@ -791,13 +769,6 @@ pub struct Ground {
     /// energy comes from a consumer's own books rather than from a species'
     /// `energy_density`, and a cap here would be a second knob with nothing measuring it.
     pub carrion_energy: f64,
-    /// The **carcass record** (`design/predation-and-flight-2026-09-28.md` §2.5): the dead
-    /// animal whose body lies in `carrion` here, so the presenter can draw it — its model
-    /// lying flat, then remains below 30 % ([`Carcass::remains`]). It carries **no
-    /// mass**: the carrion pool does. Laid by a kill ([`Flora::lay_carcass`]) and cleared
-    /// once the pool has fallen below [`FloraConfig::carcass_gone_fraction`] of what the body
-    /// died with.
-    pub carcass: Option<Carcass>,
     /// The species and tick of the latest seed **landing** here: what the D5
     /// seed mark reads as "recent" ([`Ground::seed_mark`]). A cohort's `bin_start_tick`
     /// cannot say this — a bin is hours wide — so the landing path writes it.
@@ -843,16 +814,6 @@ pub struct VineSeedLot {
 }
 
 impl Ground {
-    /// Drop the carcass record once its pool has gone below `gone_fraction`
-    /// ([`FloraConfig::carcass_gone_fraction`]) of what the body died with.
-    pub(crate) fn clear_spent_carcass(&mut self, gone_fraction: f64) {
-        if let Some(c) = self.carcass {
-            if self.carrion <= gone_fraction * c.organic {
-                self.carcass = None;
-            }
-        }
-    }
-
     /// An empty site holding `mineral` and nothing else.
     pub fn new(site: Site, mineral: f64) -> Ground {
         Ground {
@@ -869,7 +830,6 @@ impl Ground {
             carrion: 0.0,
             carrion_mineral: 0.0,
             carrion_energy: 0.0,
-            carcass: None,
             last_landing: None,
             sprouting: None,
             sprouting_fungus: None,
@@ -3811,12 +3771,6 @@ pub struct FloraConfig {
     /// **Burrs: the most seeds one animal carries** at once ([`SpeciesConfig::burr_pickup`]);
     /// a full coat picks up no more until one falls off. Count.
     pub burr_cap: u32,
-    /// A carcass is drawn as **remains** rather than the body once the carrion pool is
-    /// below this fraction of the organic matter the body died with. Fraction.
-    pub carcass_remains_fraction: f64,
-    /// A carcass record is dropped once its carrion pool has fallen to this fraction of
-    /// what the body died with: the remains have gone into the soil. Fraction.
-    pub carcass_gone_fraction: f64,
     /// **The ground's piles at real density** (SIGHT-PUSH, Wrysk 2026-12-02: "lets do real
     /// density litter ... 125mm cubes is not going to read as litter"). A face's pile stands
     /// `Σ stock · kg_per_unit / bulk_density` over the face's area tall
@@ -4061,8 +4015,6 @@ impl Default for FloraConfig {
             seed_eddy_ratio: 0.1,
             // A handful: a coat holds many burrs, but one burr here is a whole package.
             burr_cap: 6,
-            carcass_remains_fraction: 0.3,
-            carcass_gone_fraction: 0.02,
             litter_kg_per_unit: 0.0021,
             litter_bulk_density_kg_m3: 29.6,
             dead_wood_kg_per_unit: 0.42,
@@ -7669,7 +7621,6 @@ impl Flora {
             &mut g.carrion_energy,
             want,
         )?;
-        g.clear_spent_carcass(self.config.carcass_gone_fraction);
         self.sight_ground_moved(site);
         Some(self.book_consumed(taken))
     }
@@ -7930,71 +7881,6 @@ impl Flora {
         let taken = take_pool(&mut g.film, &mut g.film_mineral, &mut g.film_energy, want)?;
         self.ledger.film_consumed += taken.organic;
         Some(self.book_consumed(taken))
-    }
-
-    /// Lay a **carcass record** on `site`'s ground pool (§2.5 of the predation note): the
-    /// dead body the carrion there came from, for the presenter. Massless — nothing is
-    /// booked — and it replaces any record already there. `false` when the site has no
-    /// ground entry (the body's deposit makes one) or the record is not finite.
-    pub fn lay_carcass(&mut self, site: Site, carcass: Carcass) -> bool {
-        if !(carcass.heading_rad.is_finite() && carcass.organic.is_finite()) {
-            return false;
-        }
-        match self.ground.binary_search_by_key(&site, |g| g.site) {
-            Ok(i) => {
-                self.crowns.touched.ground(site);
-                self.ground[i].carcass = Some(carcass);
-                true
-            }
-            Err(_) => false,
-        }
-    }
-
-    /// **A carcass dragged** (VH-DRAG): the carrion pool on `from` (organic, mineral and
-    /// energy) and its [`Carcass`] record go whole to `to`. Nothing is booked, because no
-    /// matter crosses the layer's boundary: the pool stays carrion and rots on at `to`, and
-    /// the record keeps what the body died with, so whether it is remains is unchanged.
-    ///
-    /// Refused, moving nothing, when `to` is `from`, when `from` holds no record or no
-    /// carrion, or when `to` already holds carrion or a record (two carcasses never merge).
-    /// A `to` with no [`Ground`] is provisioned as a deposit's is (`initial_mineral`, booked
-    /// `seeded_mineral_in`).
-    pub fn move_carcass(&mut self, from: Site, to: Site) -> bool {
-        if from == to {
-            return false;
-        }
-        let Ok(fi) = self.ground.binary_search_by_key(&from, |g| g.site) else {
-            return false;
-        };
-        let g = &self.ground[fi];
-        if g.carcass.is_none() || !(g.carrion > 0.0) {
-            return false;
-        }
-        if let Ok(ti) = self.ground.binary_search_by_key(&to, |g| g.site) {
-            let t = &self.ground[ti];
-            if t.carcass.is_some() || t.carrion > 0.0 || t.carrion_mineral > 0.0 || t.carrion_energy > 0.0 {
-                return false;
-            }
-        }
-        self.crowns.touched.ground(from);
-        self.crowns.touched.ground(to);
-        let g = &mut self.ground[fi];
-        let carried = (g.carrion, g.carrion_mineral, g.carrion_energy, g.carcass.take());
-        (g.carrion, g.carrion_mineral, g.carrion_energy) = (0.0, 0.0, 0.0);
-        let ti = match self.ground.binary_search_by_key(&to, |g| g.site) {
-            Ok(i) => i,
-            Err(i) => {
-                let m = self.config.initial_mineral;
-                self.ledger.seeded_mineral_in += m;
-                self.ground.insert(i, Ground::new(to, m));
-                i
-            }
-        };
-        let t = &mut self.ground[ti];
-        (t.carrion, t.carrion_mineral, t.carrion_energy, t.carcass) = carried;
-        self.sight_ground_moved(from);
-        self.sight_ground_moved(to);
-        true
     }
 
     /// A consumer puts material **back** on `site`: a corpse into the carrion pool,

@@ -55,7 +55,6 @@
 //! - tremor: every moving body within `tremor_radius_m` ([`crate::FaunaView::tremor`]).
 
 use cubarium_voxel::VoxelView;
-use cubarium_voxel_flora::FloraView;
 use serde::{Deserialize, Serialize};
 
 use crate::scent::{ScentChannel, ScentReading};
@@ -274,8 +273,12 @@ pub struct Percept {
     #[serde(with = "crate::keys::by_scent")]
     pub scent: [ScentReading; ScentChannel::COUNT],
     pub tremor: [f64; 2],
+    /// REMAINS: the usable dead bodies it knows, by remains id ([`crate::Remains::id`]). Saved
+    /// under new names: an older save's carcass faces are a field removed, ignored.
+    #[serde(default, rename = "n_carcass_ids")]
     pub n_carcasses: u8,
-    pub carcasses: [(u32, u32, u32); MAX_CARCASSES],
+    #[serde(default, rename = "carcass_ids")]
+    pub carcasses: [u64; MAX_CARCASSES],
     pub light: LightReading,
     /// **The failed-visit memory** (S3): places marked "no reward here", each until it
     /// decays ([`crate::LightConfig::mark_s`]).
@@ -309,11 +312,9 @@ impl Percept {
         self.tracks().iter().find(|t| t.id == id)
     }
 
-    /// The usable carcasses it knows.
-    pub fn carcass_sites(&self) -> impl Iterator<Item = cubarium_voxel_flora::Site> + '_ {
-        self.carcasses[..usize::from(self.n_carcasses).min(MAX_CARCASSES)]
-            .iter()
-            .map(|&(x, y, z)| cubarium_voxel_flora::Site { x, y, z })
+    /// The usable carcasses it knows: their remains ids ([`crate::Remains::id`]), in id order.
+    pub fn carcass_ids(&self) -> impl Iterator<Item = u64> + '_ {
+        self.carcasses[..usize::from(self.n_carcasses).min(MAX_CARCASSES)].iter().copied()
     }
 
     /// Whether the funnel event `(stage, key)` begins a new episode at `now` — not seen
@@ -830,7 +831,6 @@ pub(crate) fn refresh<L: crate::own::Rules + ?Sized>(
     fauna: &mut L,
     i: usize,
     view: &VoxelView<'_>,
-    fv: &FloraView<'_>,
     occupancy: Option<crate::senses::Occ<'_>>,
     want: Want,
 ) {
@@ -843,25 +843,29 @@ pub(crate) fn refresh<L: crate::own::Rules + ?Sized>(
         let config = &fauna.layer().core().config;
         let scan = config.hunt.carcass_scan_m.max(0.0)
             * config.lanternjaw_juvenile_factor(founder, a.body, config.hatchling_carcass_range_fraction);
-        let mut near: Vec<(f64, (u32, u32, u32))> = fauna
-            .carcass_sites_now(fv)
+        let mut near: Vec<(f64, u64)> = fauna
+            .layer()
+            .core()
+            .remains
             .iter()
-            .filter_map(|s| {
+            .filter(|r| r.edible())
+            .filter_map(|r| {
+                let s = r.site;
                 let (x, z) = ((f64::from(s.x) + 0.5) * v, (f64::from(s.z) + 0.5) * v);
                 let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (x, z));
                 let d = (dx * dx + dz * dz).sqrt();
-                (d <= scan).then_some((d, (s.x, s.y, s.z)))
+                (d <= scan).then_some((d, r.id))
             })
             .collect();
         near.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1)));
         near.truncate(MAX_CARCASSES);
-        // The carcass list's order is the world's (the meal step chooses by route or by
-        // distance with its own tie-break).
-        near.sort_by(|p, q| p.1.cmp(&q.1));
+        // The carcass list's order is the bodies' id order (the meal step chooses by route or
+        // by distance with its own tie-break).
+        near.sort_by_key(|p| p.1);
         let p = fauna.percept_mut(a.id);
         p.n_carcasses = near.len() as u8;
-        for (k, (_, s)) in near.into_iter().enumerate() {
-            p.carcasses[k] = s;
+        for (k, (_, id)) in near.into_iter().enumerate() {
+            p.carcasses[k] = id;
         }
     }
     if table.live {

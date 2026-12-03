@@ -4,7 +4,7 @@ use crate::senses::{ENV_FOLIAGE, ENV_STRIPPED, ENV_TRUNK};
 use crate::{Fauna, FaunaConfig};
 use cubarium_voxel::{Command as Terrain, Material, Topology, WaterBackend, World, fixture};
 use cubarium_voxel_flora::{
-    Carcass, Command, Deposit, DepositKind, FaceLayer, Flora, FloraConfig, FloraView, Profile, Site, Species,
+    Command, Deposit, DepositKind, FaceLayer, Flora, FloraConfig, FloraView, Profile, Site, Species,
     SpeciesConfig, snapshot,
 };
 
@@ -120,7 +120,7 @@ fn mixed_piles_cross_a_whole_cell_twice_in_one_tick() {
 }
 
 #[test]
-fn overlapping_runs_survive_carcass_moves_and_excavation() {
+fn overlapping_runs_survive_a_pile_moving_faces_and_excavation() {
     let (mut world, config) = scene(2, 41);
     let low = site(W - 1, 0);
     let high = Site { y: Y + 2, ..low };
@@ -129,12 +129,14 @@ fn overlapping_runs_survive_carcass_moves_and_excavation() {
     let mut flora = Flora::new(config);
     put(&mut flora, low, DepositKind::Litter, 5.0);
     put(&mut flora, high, DepositKind::Carrion, 2.0);
-    assert!(flora.lay_carcass(high, Carcass { lineage: 1, heading_rad: 0.0, organic: 2.0 }));
     flora.step_clocked(&mut world, 1);
     let mut grid = LiveGrid::default();
     read(&mut grid, &world, &flora, "two overlapping runs");
     assert_eq!(pile(&grid, low).len(), 2);
-    assert!(flora.move_carcass(high, destination));
+    // The ground's carcass tag is gone (a dead body is a remains record now): the same pile
+    // leaves one face and arrives on another through a take and a deposit.
+    assert!(flora.take_carrion(high, f64::MAX).is_some());
+    put(&mut flora, destination, DepositKind::Carrion, 2.0);
     read(&mut grid, &world, &flora, "move to a new face across the seam");
     assert!(grid.ground_by_list);
     assert_eq!(pile(&grid, low).len(), 1);

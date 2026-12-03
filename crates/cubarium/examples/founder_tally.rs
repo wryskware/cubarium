@@ -882,7 +882,8 @@ fn print_packs(sim: &Sim, events: &[cubarium_voxel_fauna::PackEvent]) {
         }
         if let Some(open) = sim.fauna().packs().iter().find(|r| r.id == p) {
             if let Some(fs) = open.feast {
-                let left = sim.flora().view().ground_at(fs).map_or(0.0, |g| g.carrion);
+                // REMAINS: what the feast's dead body still holds.
+                let left = sim.fauna().view().remains.iter().find(|r| r.id == fs).map_or(0.0, |r| r.held.organic);
                 feasts.push(format!("{:.3}:Open({left:.3})", open.feast_eaten));
             }
         }
@@ -1211,7 +1212,6 @@ impl BwLife {
 /// `packtrace=S`: each pack's target and feast, and each member's state.
 fn print_pack_trace(sim: &Sim, tick: u64) {
     let f = sim.fauna();
-    let fv = sim.flora().view();
     let v = sim.world().config().voxel_m;
     let ring = f64::from(sim.world().config().width) * v;
     let dist = |a: &cubarium_voxel_fauna::Animal, s: cubarium_voxel_flora::Site| {
@@ -1222,20 +1222,15 @@ fn print_pack_trace(sim: &Sim, tick: u64) {
     };
     let t = tick / u64::from(cubarium_voxel::TICK_HZ);
     for p in f.packs() {
-        let feast = p.feast.map(|s| {
-            let g = fv.ground_at(s);
-            format!(
-                "({},{},{}) carrion={:.5} carcass={}",
-                s.x,
-                s.y,
-                s.z,
-                g.map_or(0.0, |g| g.carrion),
-                g.is_some_and(|g| g.carcass.is_some())
-            )
+        // REMAINS: the feast is a dead body, where it lies and what it holds.
+        let lying = |c: u64| f.view().remains.iter().find(|r| r.id == c).cloned();
+        let feast = p.feast.map(|c| match lying(c) {
+            Some(r) => format!("body{c} ({},{},{}) carrion={:.5}", r.site.x, r.site.y, r.site.z, r.held.organic),
+            None => format!("body{c} gone"),
         });
         let target = p.target.and_then(|id| f.view().animal(id).copied());
         println!(
-            "packtrace t={t} pack{} target={:?} {} since={}s target_site={:?} feast={} eaten={:.4} abandoned={:?}",
+            "packtrace t={t} pack{} target={:?} {} since={}s feast={} eaten={:.4} abandoned={:?}",
             p.id,
             p.target,
             target.map_or(String::new(), |o| format!(
@@ -1248,7 +1243,6 @@ fn print_pack_trace(sim: &Sim, tick: u64) {
                 o.state
             )),
             tick.saturating_sub(p.chase_since_tick) / u64::from(cubarium_voxel::TICK_HZ),
-            p.target_site.map(|s| (s.x, s.y, s.z)),
             feast.unwrap_or_else(|| "-".into()),
             p.feast_eaten,
             p.abandoned,
@@ -1286,7 +1280,7 @@ fn print_pack_trace(sim: &Sim, tick: u64) {
                 a.founder_state.held.forward,
                 a.founder_state.held.turn,
                 a.founder_state.held.feed,
-                p.feast.map_or("-".into(), |s| format!("{:.2}", dist(a, s))),
+                p.feast.and_then(lying).map_or("-".into(), |r| format!("{:.2}", dist(a, r.site))),
                 target.map_or("-".into(), |o| format!("{:.2}", dist(a, o.site))),
             );
         }

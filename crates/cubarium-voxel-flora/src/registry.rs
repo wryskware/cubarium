@@ -457,10 +457,6 @@ fn rows() -> Vec<Row> {
             .search(0.5, 6.0).grade("B").prov("literature: Katul et al. 2005; Nathan et al. 2002 (canopy-top wind ~2 m/s)"),
         r("flora.seed_eddy_ratio", "dimensionless (K / (U H))", positive, "Wald from the crown: eddy diffusivity per unit wind and height; shape = H / (2a)")
             .search(0.03, 0.3).log().grade("B").prov("derived: K = sigma_w^2 T_L, Raupach 1988 / Katul et al. 2005"),
-        r("flora.carcass_remains_fraction", "fraction of the body's organic matter", fraction, "carrion below this draws as remains, not the body")
-            .search(0.1, 0.6),
-        r("flora.carcass_gone_fraction", "fraction of the body's organic matter", fraction, "carrion at or below this drops the carcass record")
-            .search(0.005, 0.1).log(),
         r("flora.litter_kg_per_unit", "kg dry per org-unit", positive, "SIGHT-PUSH: a litter unit's dry mass, for the pile height an eye sees (springturf's leaf: it sheds 98.6% of the litter)")
             .grade("C").prov("derived: springturf foliage_kg_per_unit 0.0021"),
         r("flora.litter_bulk_density_kg_m3", "kg/m3", positive, "SIGHT-PUSH: leaf litter's bulk density; a pile blocks sight only in whole voxels")

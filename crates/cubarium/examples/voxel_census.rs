@@ -2900,8 +2900,10 @@ fn print_row(
             );
         }
     }
-    let carrion: f64 = f.ground.iter().map(|g| g.carrion).sum();
-    let carcasses = f.ground.iter().filter(|g| g.carcass.is_some()).count();
+    // REMAINS: dead bodies hold their own carrion now; the column keeps counting it with the
+    // ground's, as it did when a body lay in the ground pool.
+    let carrion: f64 = f.ground.iter().map(|g| g.carrion).sum::<f64>() + a.remains.iter().map(|r| r.held.organic).sum::<f64>();
+    let carcasses = a.remains.len();
     let dormant = a.clutches.iter().filter(|c| c.dormancy.is_some()).count();
     row.push(format!("{carrion:.6}"));
     row.push(carcasses.to_string());
@@ -4749,7 +4751,8 @@ impl PupFeeds {
         let mut here = std::collections::BTreeMap::new();
         for a in fauna.view().animals {
             let Some(m) = a.pack.filter(|m| m.pup) else { continue };
-            let kill = fauna.packs().iter().find(|p| p.id == m.pack).and_then(|p| p.feast);
+            // REMAINS: the pack's feast is a dead body; the pup is at it on the face it lies on.
+            let kill = fauna.packs().iter().find(|p| p.id == m.pack).and_then(|p| p.feast).and_then(|c| fauna.view().remains.iter().find(|r| r.id == c).map(|r| r.site));
             let at = kill == Some(a.site);
             let visit = at && self.at.get(&a.id) != Some(&a.site);
             if at { here.insert(a.id, a.site); }

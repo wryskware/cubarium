@@ -878,17 +878,18 @@ fn every_listed_preset_is_one_a_spec_can_name() {
 
 #[test]
 fn a_hand_built_surface_and_carcass_survive_a_full_take_after_load() {
-    use cubarium_voxel_flora::{Carcass, DepositKind};
+    use cubarium_voxel_flora::DepositKind;
     let scratch = Scratch::new("surfaces-load");
     let mut world = crate::feed_tests::world();
     let mut flora = crate::feed_tests::flora();
     crate::feed_tests::deposit(&mut flora, 20, DepositKind::DeadWood, 1.0);
-    crate::feed_tests::deposit(&mut flora, 3, DepositKind::Carrion, 1.0);
-    assert!(flora.lay_carcass(cubarium_voxel_flora::Site { x: 3, y: 1, z: 1 },
-        Carcass { lineage: cubarium_voxel_fauna::Founder::Browser.index() as u8, heading_rad: 0.0, organic: 1.0 }));
+    // REMAINS: a dead body is its record on the animal layer.
+    let mut fauna = cubarium_voxel_fauna::Fauna::new(Default::default());
+    fauna.lay_remains(cubarium_voxel_flora::Site { x: 3, y: 1, z: 1 }, cubarium_voxel_fauna::Founder::Browser, 1.0, 0.0, 0.25)
+        .expect("a body is laid");
     crate::feed_tests::vine(&mut world, &mut flora);
     let session = Session::new(options());
-    session.install(crate::Prepared { world, flora, fauna: cubarium_voxel_fauna::Fauna::new(Default::default()),
+    session.install(crate::Prepared { world, flora, fauna,
         exec: options().exec, label: "fixture".into() });
     wait(&session, "installed", |s| s.running);
     pause(&session);

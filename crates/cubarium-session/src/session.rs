@@ -3258,7 +3258,7 @@ fn colony_plan_view(sim: &Sim, read: PlanViewRead) -> Result<Value, String> {
                 match &d.kind {
                     K::Dig { cells } | K::Dump { cells } => cells.clone(),
                     K::Gather { sites } => sites.iter().map(site).collect(),
-                    K::Fell { site: s, .. } | K::Butcher { site: s } => vec![site(s)],
+                    K::Fell { site: s, .. } | K::Butcher { site: s, .. } => vec![site(s)],
                     K::Hunt { animal } => sim.fauna().view().animals.iter().filter(|a| a.id == *animal).map(|a| site(&a.site)).collect(),
                     K::Build { blueprint } => unbuilt(*blueprint),
                     K::Haul { .. } => Vec::new(),

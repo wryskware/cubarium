@@ -237,7 +237,7 @@ fn a_seedporter_whose_goal_lies_past_the_strips_end_does_not_press_into_it() {
         fauna.tick += 1;
         perception::sense_pass_on(&mut fauna, &world.view(), false, 1.0, 1);
         let want = perception::Want::default();
-        fauna.lane(|cx| perception::refresh(cx, i, &world.view(), &flora.view(), None, want));
+        fauna.lane(|cx| perception::refresh(cx, i, &world.view(), None, want));
         let _ = crate::vigil::respond(&mut fauna, i, &world.view(), &flora.view(), Actions::REST);
         assert!(fauna.percept(sp).is_some_and(|p| p.vigil.fleeing), "fixture: the seedporter flees the Veilhound it sees");
         // Turned out through its end: it does not walk on.
@@ -416,7 +416,7 @@ fn a_cornered_grazer_in_a_pocket_holds_still_rather_than_pressing() {
     let i = fauna.animals().iter().position(|a| a.id == gr).unwrap();
     fauna.tick += 1;
     perception::sense_pass_on(&mut fauna, &world.view(), false, 1.0, 1);
-    fauna.lane(|cx| perception::refresh(cx, i, &world.view(), &flora.view(), None, perception::Want::default()));
+    fauna.lane(|cx| perception::refresh(cx, i, &world.view(), None, perception::Want::default()));
     let _ = crate::vigil::respond(&mut fauna, i, &world.view(), &flora.view(), Actions::REST);
     assert!(fauna.percept(gr).is_some_and(|p| p.vigil.fleeing), "fixture: the grazer flees the walking Veilhound");
     // Cornered: its flight older than `still_after_s`, and it still that long, facing the
@@ -672,7 +672,7 @@ fn a_seedporter_on_a_ledge_it_cannot_walk_or_glide_off_does_not_press() {
     let i = fauna.animals().iter().position(|a| a.id == sp).unwrap();
     fauna.tick += 1;
     perception::sense_pass_on(&mut fauna, &world.view(), false, 1.0, 1);
-    fauna.lane(|cx| perception::refresh(cx, i, &world.view(), &flora.view(), None, perception::Want::default()));
+    fauna.lane(|cx| perception::refresh(cx, i, &world.view(), None, perception::Want::default()));
     let _ = crate::vigil::respond(&mut fauna, i, &world.view(), &flora.view(), Actions::REST);
     assert!(fauna.percept(sp).is_some_and(|p| p.vigil.fleeing), "fixture: the seedporter flees the Veilhound");
     for heading in [WEST, SOUTH, EAST, NORTH, WEST + 0.3] {

@@ -11,7 +11,7 @@
 //! The lineage list is read from the config (every diet with carrion), not written out.
 
 use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, Material, World};
-use cubarium_voxel_flora::{Deposit, DepositKind, Flora, FloraConfig, Site};
+use cubarium_voxel_flora::{Flora, FloraConfig, Site};
 
 use cubarium_voxel_fauna::{
     Actions, Activity, BodySpec, Fauna, FaunaConfig, Food, Founder, Placed, Scripted, Spot,
@@ -40,27 +40,22 @@ fn flat_world() -> World {
     world
 }
 
-/// A frondgrazer carcass (its pool and its record) on every ground face, nothing rotting it
-/// away: wherever a mouth lands, a carcass is under it, and the pools change only by what is
-/// eaten.
-fn carpeted() -> Flora {
+/// A frondgrazer's dead body on every ground face, nothing rotting them away (REMAINS: the
+/// carrion is the bodies'): wherever a mouth lands, a carcass is under it, and the bodies
+/// change only by what is eaten.
+fn carpeted(fauna: &mut Fauna) -> Flora {
     let mut fc = FloraConfig::default();
     fc.carrion_decomposition = 0.0;
-    let mut flora = Flora::new(fc);
     for z in 0..D {
         for x in 0..W {
-            let deposit = Deposit { kind: DepositKind::Carrion, organic: 1.0, mineral: 0.05, energy: 2.0 };
-            assert!(flora.deposit(Site { x, y: TOP, z }, deposit));
-            let carcass = cubarium_voxel_flora::Carcass { lineage: Founder::Browser.index() as u8, heading_rad: 0.0, organic: 1.0 };
-            assert!(flora.lay_carcass(Site { x, y: TOP, z }, carcass));
+            assert!(fauna.lay_remains(Site { x, y: TOP, z }, Founder::Browser, 1.0, 0.0, 0.25).is_some());
         }
     }
-    flora
+    Flora::new(fc)
 }
 
-fn ground_carrion(flora: &Flora) -> f64 {
-    let fv = flora.view();
-    (0..D).flat_map(|z| (0..W).map(move |x| Site { x, y: TOP, z })).filter_map(|s| fv.ground_at(s)).map(|g| g.carrion).sum()
+fn ground_carrion(fauna: &Fauna) -> f64 {
+    fauna.view().remains.iter().map(|r| r.held.organic).sum()
 }
 
 /// One hungry, awake `founder` mid-world whose controller always feeds, 40 ticks: (carrion bites
@@ -69,9 +64,9 @@ fn feeding_on_carrion(mut config: FaunaConfig, founder: Founder) -> (u64, f64) {
     // Awake whatever the hour: a resting body does not feed, and rhythm is not under test.
     config.founders[founder.index()].active = Activity::Always;
     let world = flat_world();
-    let mut flora = carpeted();
     let mut fauna = Fauna::new(config);
     fauna.set_births_enabled(false);
+    let mut flora = carpeted(&mut fauna);
     // A grown body with its stomach empty (room for a bite) and its reserve low.
     let spec = BodySpec { fullness: Some(0.3), stomach: Some(0.0), ..BodySpec::default() };
     let id = match fauna.place_body(&world, &flora, founder, Spot::Face(Site { x: W / 2, y: TOP, z: D / 2 }), spec) {
@@ -80,13 +75,13 @@ fn feeding_on_carrion(mut config: FaunaConfig, founder: Founder) -> (u64, f64) {
     };
     assert!(fauna.set_controller(id, Box::new(Scripted::new(vec![Actions { forward: 0.0, turn: 0.0, feed: 1.0 }]))));
     fauna.body_mut(id).eating = true;
-    let before = ground_carrion(&flora);
+    let before = ground_carrion(&fauna);
     for _ in 0..40 {
         fauna.step(&world, &mut flora);
         fauna.body_mut(id).eating = true;
     }
     assert!(fauna.view().animal(id).is_some(), "fixture: the {founder:?} lives through the window");
-    (fauna.view().ledger.bites_by_food[Food::Carrion.index()], before - ground_carrion(&flora))
+    (fauna.view().ledger.bites_by_food[Food::Carrion.index()], before - ground_carrion(&fauna))
 }
 
 /// The shipped config as a document from before the switch: `scavenge_carrion` removed from

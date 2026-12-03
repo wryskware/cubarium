@@ -172,23 +172,8 @@ fn fm2_takes_deposits_and_visits_replay_as_a_whole_read() {
 }
 
 #[test]
-fn fm2_carcass_move_exposure_and_seed_only_colony_return_replay() {
+fn fm2_exposure_and_seed_only_colony_return_replay() {
     let (_, mut f) = fixture();
-    changed(&mut f, "carcass lay", |f| {
-        assert!(f.lay_carcass(
-            A,
-            Carcass {
-                lineage: 1,
-                heading_rad: 0.3,
-                organic: 0.6
-            }
-        ));
-    });
-    // A destination with no corpse or carrion: both ends of the move matter.
-    f.ground[1].carrion = 0.0;
-    changed(&mut f, "carcass move", |f| {
-        assert!(f.move_carcass(A, B));
-    });
     let exposed = Site { x: 1, ..A }; // insertion before every existing ground slot
     changed(&mut f, "expose", |f| f.expose(&[exposed]));
     f.config.spoil_seeds = SpoilSeeds::Ride;

@@ -272,11 +272,13 @@ fn the_colony_strike_knobs_change_nothing_without_a_hunt() {
     }
 }
 
-/// **A carcass's carrion is accounted for.** A grazer killed on its face pools its carrion
-/// there; a hungry Veilhound (a carrion eater; colonists taken off its prey list here, so it
-/// only scavenges) eats from the pool while a colonist butchers it, wildlife first. With carrion decay off, every tick: the pool as it was =
-/// the meat the colony took + the carrion left + what the animals' mouths took. Each cut is at
-/// most one carried load (`carry_load`). Both must have eaten, or it proves nothing.
+/// **A carcass's carrion is accounted for.** A grazer killed on its face stays as its dead body
+/// (REMAINS: its record holds its matter); a hungry Veilhound (a carrion eater; colonists taken
+/// off its prey list here, so it only scavenges) eats from it while a colonist butchers it,
+/// wildlife first. With carrion decay off, every tick: the body as it died = the meat the colony
+/// took (`from_fauna`) + the carrion left (on the body, and on the ground once its record ends)
+/// + what the animals' mouths took. Each cut is at most one carried load (`carry_load`). Both
+/// must have eaten, or it proves nothing.
 #[test]
 fn a_carcass_is_meat_taken_plus_carrion_left_plus_what_scavengers_ate() {
     let mut flora = FloraConfig::default();
@@ -285,13 +287,14 @@ fn a_carcass_is_meat_taken_plus_carrion_left_plus_what_scavengers_ate() {
     config.founders[Founder::Chorister.index()].hunter.as_mut().expect("a hunter").prey[Founder::Colonist.index()] = false;
     let mut sim = sim_with(flat_world(32, 12), flora, config, 1);
     let grazer = place(&mut sim, Founder::Browser, 12, 6, 1.0);
-    let site = body(&sim, grazer).unwrap().site;
     sim.edit(|e| cubarium_voxel_fauna::apply_hit(e.fauna, e.flora, grazer, 1.0, Founder::Colonist));
     assert!(body(&sim, grazer).is_none(), "the grazer is dead");
-    let pool = |sim: &Sim| sim.flora().view().ground.iter().map(|g| g.carrion).sum::<f64>();
+    let pool = |sim: &Sim| {
+        sim.flora().view().ground.iter().map(|g| g.carrion).sum::<f64>() + sim.fauna().view().remains.iter().map(|r| r.held.organic).sum::<f64>()
+    };
     let pool0 = pool(&sim);
-    let at_site = sim.flora().view().ground_at(site).map_or(0.0, |g| g.carrion);
-    assert!(pool0 > 0.0 && (at_site - pool0).abs() < 1e-12, "the carcass pools on its face: {at_site} of {pool0}");
+    let on_body = sim.fauna().view().remains.iter().find(|r| r.id == grazer).map_or(0.0, |r| r.held.organic);
+    assert!(pool0 > 0.0 && (on_body - pool0).abs() < 1e-12, "the carcass is its dead body: {on_body} of {pool0}");
     let load = pool0 / 6.0;
     let eaten = |sim: &Sim| sim.fauna().view().ledger.eaten_carrion_by_founder.iter().sum::<f64>();
     let eaten0 = eaten(&sim);
@@ -302,11 +305,11 @@ fn a_carcass_is_meat_taken_plus_carrion_left_plus_what_scavengers_ate() {
     // FOOD-STAPLE-3: work is paced per unit of the cut; three seconds for each one here.
     sim.fauna_mut().config_mut().settlement.wood_meat.meat_s_per_org = 3.0 / load;
     let store = place_store(sim.fauna_mut(), [2.5 * V, f64::from(SUPPORT_Y + 1) * V, 6.5 * V], V, 1e6).expect("a store");
-    let d = jobs::butcher::designate(sim.fauna_mut(), site).expect("a butcher designation");
+    let d = jobs::butcher::designate(sim.fauna_mut(), grazer).expect("a butcher designation");
     for t in 0..1200 {
         sim.step();
         closes(&sim, t);
-        let taken = cubarium_voxel_colony::ledger(sim.fauna()).from_flora.organic;
+        let taken = cubarium_voxel_colony::ledger(sim.fauna()).from_fauna.organic;
         let scavenged = eaten(&sim) - eaten0;
         let left = pool(&sim);
         assert!((pool0 - (taken + left + scavenged)).abs() < 1e-9, "tick {t}: pool {pool0} vs taken {taken} + left {left} + eaten {scavenged}");
@@ -318,7 +321,7 @@ fn a_carcass_is_meat_taken_plus_carrion_left_plus_what_scavengers_ate() {
             break;
         }
     }
-    let taken = cubarium_voxel_colony::ledger(sim.fauna()).from_flora.organic;
+    let taken = cubarium_voxel_colony::ledger(sim.fauna()).from_fauna.organic;
     let scavenged = eaten(&sim) - eaten0;
     let stored = state(sim.fauna()).stores.get(store).and_then(|s| s.lot(LotKey::Bio(BioFood::Meat))).map_or(0.0, |h| h.stock.qty());
     eprintln!("carrion: pool {pool0}, colony took {taken} (stored {stored}), scavengers {scavenged}, left {}", pool(&sim));
@@ -502,17 +505,11 @@ fn a_claimed_hunt_hands_off_a_nearby_veilhound_kill() {
         state(sim.fauna()).designations.get(d).unwrap().status,
         Status::Claimed(colonist)
     );
-    let site = body(&sim, grazer).unwrap().site;
     sim.edit(|e| {
         cubarium_voxel_fauna::apply_hit(e.fauna, e.flora, grazer, 1.0, Founder::Chorister)
     });
     assert!(body(&sim, grazer).is_none());
-    assert!(
-        sim.flora()
-            .view()
-            .ground_at(site)
-            .is_some_and(|g| g.carcass.is_some() && g.carrion > 0.0)
-    );
+    assert!(sim.fauna().view().remains.iter().any(|r| r.id == grazer && r.held.organic > 0.0), "its dead body lies there");
     for _ in 0..3 {
         sim.step();
     }
@@ -524,7 +521,7 @@ fn a_claimed_hunt_hands_off_a_nearby_veilhound_kill() {
         s.designations
             .list
             .iter()
-            .any(|d| d.kind == DesignationKind::Butcher { site } && d.status != Status::Done)
+            .any(|d| matches!(d.kind, DesignationKind::Butcher { remains, .. } if remains == grazer) && d.status != Status::Done)
     );
     closes(&sim, 4);
 }
@@ -538,23 +535,20 @@ fn a_butcher_with_a_missing_or_spent_pool_closes_as_target_gone() {
             FaunaConfig::default(),
             1,
         );
-        let site = if spent {
+        // REMAINS: a butcher names a dead body; missing, one that never lay there.
+        let site = Site { x: 13, y: SUPPORT_Y, z: 6 };
+        let remains = if spent {
             let grazer = place(&mut sim, Founder::Browser, 13, 6, 1.0);
-            let site = body(&sim, grazer).unwrap().site;
             sim.edit(|e| {
                 cubarium_voxel_fauna::apply_hit(e.fauna, e.flora, grazer, 1.0, Founder::Chorister)
             });
-            site
+            grazer
         } else {
-            Site {
-                x: 13,
-                y: SUPPORT_Y,
-                z: 6,
-            }
+            u64::MAX >> 1
         };
         // COLONY-REACH-GATES: a butcher is taken only with a store on its ground.
         place_store(sim.fauna_mut(), [2.5 * V, f64::from(SUPPORT_Y + 1) * V, 6.5 * V], V, 1e6).expect("a store");
-        let d = jobs::butcher::designate(sim.fauna_mut(), site).unwrap();
+        let d = cubarium_voxel_colony::offer(sim.fauna_mut(), DesignationKind::Butcher { remains, site }, None, true).unwrap();
         if spent {
             let colonist = sim
                 .spawn_colonist(
@@ -571,9 +565,10 @@ fn a_butcher_with_a_missing_or_spent_pool_closes_as_target_gone() {
                 state(sim.fauna()).designations.get(d).unwrap().status,
                 Status::Claimed(colonist)
             );
+            // Spent by another hand: the whole body taken off its record.
             sim.edit(|e| {
-                let taken = e.flora.take_carrion(site, f64::MAX).expect("the pool");
-                e.flora.book_to_colony(taken);
+                let taken = cubarium_voxel_fauna::ecs::colony_lane(e.fauna.ecs_mut(), |l| l.take_remains(remains, f64::MAX));
+                assert!(taken.organic > 0.0, "the body");
             });
         }
         sim.step();

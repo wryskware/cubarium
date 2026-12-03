@@ -1,10 +1,7 @@
-//! Carrion decays at its own rate and the ground pool carries a carcass record
-//! (`design/predation-and-flight-2026-09-28.md` §2.5): `carrion_decomposition` in every
-//! preset, [`crate::Carcass`] on [`crate::Ground`], `Flora::lay_carcass`, and the record in
-//! the snapshot.
+//! Carrion decays at its own rate: `carrion_decomposition` in every preset. (A dead body's
+//! record lives on the animal layer now, REMAINS; the ground pool holds only carrion.)
 
-use crate::snapshot::{SCHEMA, decode, encode};
-use crate::{Carcass, Deposit, DepositKind, Flora, FloraConfig, Site};
+use crate::{Deposit, DepositKind, Flora, FloraConfig, Site};
 use cubarium_voxel::DT;
 
 const SITE: Site = Site { x: 3, y: 2, z: 1 };
@@ -74,35 +71,3 @@ fn carrion_decays_at_the_new_rate_and_its_mineral_goes_to_the_soil() {
     assert_closes(&flora, "decayed");
 }
 
-/// The carcass record: laid on the pool, read back, massless, drawn as remains below
-/// 30 % of what the body died with, and kept by a snapshot.
-#[test]
-fn the_ground_pool_carries_a_massless_carcass_record() {
-    assert!(SCHEMA >= 9, "the ground record changed: schema {SCHEMA}");
-    let mut flora = Flora::new(FloraConfig::default());
-    corpse(&mut flora, 0.05);
-    let (o, m, e) = {
-        let v = flora.view();
-        (v.organic(), v.mineral(), v.energy())
-    };
-    let ledger = flora.view().ledger.clone();
-    let record = Carcass {
-        lineage: 1,
-        heading_rad: 0.75,
-        organic: 0.05,
-    };
-    assert!(flora.lay_carcass(SITE, record));
-    assert_eq!(flora.view().ground_at(SITE).unwrap().carcass, Some(record));
-    {
-        let v = flora.view();
-        assert_eq!((v.organic(), v.mineral(), v.energy()), (o, m, e), "the record has mass");
-    }
-    assert_eq!(*flora.view().ledger, ledger, "laying a record books nothing");
-    assert_closes(&flora, "carcass laid");
-
-    assert!(!record.remains(0.31 * 0.05, flora.config()), "above 30 % it is still the body");
-    assert!(record.remains(0.29 * 0.05, flora.config()), "below 30 % it is remains");
-
-    let back = decode(&encode(&flora)).expect("round trip");
-    assert_eq!(back.view().ground_at(SITE).unwrap().carcass, Some(record));
-}

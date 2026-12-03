@@ -4894,8 +4894,33 @@ pub(crate) fn mouth_pool_site(
     best
 }
 
-/// Where one bite would come from: a ground pool at a site, or the tissue of a stand
-/// rooted at one.
+/// **REMAINS: the richest dead body a mouth reaches** ([`crate::Remains`]): one whose
+/// footprint has a face at the standing face's height on a mouth column (where a mouth takes
+/// a pool), holding organic matter. Its id and the organic matter it holds, the most first,
+/// ties to the smaller id; `None` when the mouth reaches none.
+pub(crate) fn mouth_remains(remains: &[crate::Remains], view: &VoxelView<'_>, cols: &[(i64, u32)], standing_y: u32) -> Option<(u64, f64)> {
+    let width = i64::from(view.config.width);
+    let mut best: Option<(u64, f64)> = None;
+    for r in remains {
+        if !r.edible() || best.is_some_and(|(_, b)| r.held.organic <= b) {
+            continue;
+        }
+        if mouth_reaches(r, width, cols, standing_y) {
+            best = Some((r.id, r.held.organic));
+        }
+    }
+    best
+}
+
+/// Whether a mouth on columns `cols` at standing face height `standing_y` reaches dead body
+/// `r` ([`mouth_remains`]'s test, whatever it holds): a footprint face at that height on a
+/// mouth column. `width` is the world's width (columns wrap in `x`).
+pub(crate) fn mouth_reaches(r: &crate::Remains, width: i64, cols: &[(i64, u32)], standing_y: u32) -> bool {
+    r.faces.iter().any(|f| f.y == standing_y && cols.iter().any(|&(x, z)| x.rem_euclid(width) == i64::from(f.x) && z == f.z))
+}
+
+/// Where one bite would come from: a ground pool at a site, the tissue of a stand rooted at
+/// one, or a dead body.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Meal {
     /// A withdrawal from `site`'s [`crate::Food::Litter`] or [`crate::Food::Carrion`]
@@ -4916,6 +4941,8 @@ pub(crate) enum Meal {
     /// ([`cubarium_voxel_flora::Flora::take_field_foliage`]). Always foliage: the covers
     /// are photosynthetic.
     Field { cell: Site, species: cubarium_voxel_flora::Species },
+    /// REMAINS: carrion off the dead body `id` ([`crate::Remains`], [`mouth_remains`]).
+    Remains { id: u64 },
 }
 
 impl Meal {
@@ -4925,6 +4952,7 @@ impl Meal {
             Meal::Pool { food, .. } | Meal::Stand { food, .. } => food,
             Meal::Mycelium { .. } => crate::Food::CapTissue,
             Meal::Field { .. } => crate::Food::Foliage,
+            Meal::Remains { .. } => crate::Food::Carrion,
         }
     }
 }
@@ -4953,7 +4981,7 @@ pub(crate) fn mouth_meal(
     body: &Body,
     diet: crate::Diet,
 ) -> Option<(Meal, f64, f64)> {
-    mouth_meal_worth(fv, view, cols, standing_y, body, diet, &Weigh::Stock)
+    mouth_meal_worth(fv, &[], view, cols, standing_y, body, diet, &Weigh::Stock)
 }
 
 /// **How a mouth weighs the foods it holds** ([`FounderPhysiology::mouth_weigh`]).
@@ -4985,9 +5013,13 @@ impl Weigh {
 
 /// `mouth_meal` with each food's offer weighed by `weigh` ([`Weigh::offer`]): the
 /// comparison and the reported offer are the weighed ones; the stock a bite diminishes on
-/// is unweighed. [`Weigh::Stock`] is `mouth_meal`, the richest-stock rule.
+/// is unweighed. [`Weigh::Stock`] is `mouth_meal`, the richest-stock rule. Carrion is the
+/// ground's pool and the dead bodies of `remains` the mouth reaches ([`mouth_remains`]): the
+/// richer of the two, the pool on a tie.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn mouth_meal_worth(
     fv: &FloraView<'_>,
+    remains: &[crate::Remains],
     view: &VoxelView<'_>,
     cols: &[(i64, u32)],
     standing_y: u32,
@@ -5040,7 +5072,12 @@ pub(crate) fn mouth_meal_worth(
             mouth_field_offer(fv, view, cols, standing_y, body, crate::Diet::only(food))
                 .map(|(cell, species, stock, offer)| (Meal::Field { cell, species }, stock, offer))
         };
-        for (meal, stock, offer) in [found, field].into_iter().flatten() {
+        let body_meal = if food == crate::Food::Carrion {
+            mouth_remains(remains, view, cols, standing_y).map(|(id, stock)| (Meal::Remains { id }, stock, stock))
+        } else {
+            None
+        };
+        for (meal, stock, offer) in [found, field, body_meal].into_iter().flatten() {
             let offer = weigh.offer(food, stock, offer);
             if stock > 0.0 && best.is_none_or(|(_, _, b)| offer > b) {
                 best = Some((meal, stock, offer));
@@ -5719,6 +5756,7 @@ pub(crate) fn taste_reading(
 ) -> TasteReading {
     taste_reading_at(
         fv,
+        &[],
         view,
         pose,
         standing_y,
@@ -5741,6 +5779,7 @@ pub(crate) fn taste_reading(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn taste_reading_at(
     fv: &FloraView<'_>,
+    remains: &[crate::Remains],
     view: &VoxelView<'_>,
     pose: &crate::Pose,
     standing_y: u32,
@@ -5764,7 +5803,7 @@ pub(crate) fn taste_reading_at(
     // the blind layout reads every food as its one soft class `litter`, and bare ground
     // as a valid zero; the lanternjaw's reads `carrion`, ground likewise; the browser's
     // reads `foliage`, and a mouth in air is no contact and no taste.
-    let offer = mouth_meal_worth(fv, view, &cols, standing_y, body, diet, weigh).map(|(_, _, offer)| offer);
+    let offer = mouth_meal_worth(fv, remains, view, &cols, standing_y, body, diet, weigh).map(|(_, _, offer)| offer);
     // The class is the manifest's taste cue; a mouth on bare ground is a valid zero for
     // every layout but the foliage-tasting ones (the browser's and the loftstrider's).
     // The capgnawer keeps the blind layout's `litter` class: its caps and litter are both
@@ -5934,6 +5973,7 @@ fn observation_v2(
     obs[wm.offset + 1] = valid;
     let taste = taste_reading_at(
         fv,
+        &fauna.remains,
         view,
         &a.pose,
         standing_y,

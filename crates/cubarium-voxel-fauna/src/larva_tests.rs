@@ -1134,12 +1134,12 @@ fn seedporter_among_hosts(carcass: bool, ticks: u32) -> (World, Flora, Fauna, u6
     if carcass {
         let a = animal(&fauna, id);
         let g = fauna.config().founder(SP).body_at(a.body);
+        // REMAINS: a bellwing's body on each face under its mouth.
         for (x, z) in crate::body::mouth_columns(&world.view(), &a.pose, &g) {
             let site = Site { x: x.rem_euclid(i64::from(world.view().config.width)) as u32, y: a.site.y, z };
-            assert!(flora.deposit(site, cubarium_voxel_flora::Deposit { kind: cubarium_voxel_flora::DepositKind::Carrion, organic: 1.0, mineral: 0.05, energy: 2.0 }));
-            assert!(flora.lay_carcass(site, cubarium_voxel_flora::Carcass { lineage: Founder::Bellwing.index() as u8, heading_rad: EAST, organic: 1.0 }));
+            fauna.lay_remains(site, Founder::Bellwing, 1.0, EAST, world.config().voxel_m);
         }
-        assert!(crate::hunt::mouth_on_carcass(&flora.view(), &world.view(), &a, &g), "fixture: its mouth is over the carcass");
+        assert!(crate::hunt::mouth_on_carcass(&fauna.view().remains, &world.view(), &a, &g), "fixture: its mouth is over the carcass");
     }
     let i = fauna.animals().iter().position(|a| a.id == id).expect("alive");
     fauna.body_mut(fauna.animals()[i].id).eating = true;

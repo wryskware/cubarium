@@ -718,7 +718,7 @@ impl FaunaParam<'_, '_> {
     /// [`FaunaParam::read_tick`] and [`FaunaParam::finish_tick`]. A job plans from it.
     pub fn ext_view(&mut self) -> ExtView<'_> {
         self.bodies.to_frozen(&mut self.core);
-        ExtView { rows: self.bodies.roster(), pending_from: self.bodies.pending_from(), side: self.bodies.roster.side() }
+        ExtView { rows: self.bodies.roster(), pending_from: self.bodies.pending_from(), side: self.bodies.roster.side(), remains: &self.core.remains }
     }
 
     /// **Colony P1 (CONTRACT, Astra 13): lineage `founder`'s walking route graph, prepared for an
@@ -753,6 +753,7 @@ pub struct ExtView<'a> {
     rows: &'a [Animal],
     pending_from: u64,
     side: &'a crate::side::SideTable,
+    remains: &'a [crate::Remains],
 }
 
 /// **An extension's prepared route graph** ([`FaunaParam::ext_routes`]): one lineage's walking
@@ -769,6 +770,17 @@ impl<'a> ExtView<'a> {
     /// a job reads of the others.
     pub fn bodies(&self) -> &'a [Animal] {
         self.rows
+    }
+
+    /// REMAINS: the dead bodies lying in the world, in id order ([`crate::Remains`]): what a
+    /// butcher reads.
+    pub fn remains(&self) -> &'a [crate::Remains] {
+        self.remains
+    }
+
+    /// REMAINS: dead body `id`, while its record stands.
+    pub fn remains_of(&self, id: u64) -> Option<&'a crate::Remains> {
+        crate::remains::find(self.remains, id)
     }
 
     /// Body `id`, **when it may take a job**: in the layer (listed) and with an entity. A body
@@ -905,6 +917,25 @@ impl ColonyLane<'_, '_> {
     pub fn feed(&mut self, id: u64, food: crate::Food, amount: crate::Taken) -> crate::Taken {
         let Some(i) = self.cx.animals.index_of(id) else { return crate::Taken::default() };
         crate::step::swallow_bounded(self.cx, i, food, amount)
+    }
+
+    /// REMAINS: dead body `id`, while its record stands.
+    pub fn remains(&self, id: u64) -> Option<&crate::Remains> {
+        crate::remains::find(&self.cx.remains, id)
+    }
+
+    /// **REMAINS: a butcher's cut** off dead body `id`: `want` organic matter off its record, its
+    /// mineral and energy pro rata, never more than it holds ([`crate::remains::take`]), out of
+    /// this layer to the colony's stock (booked [`crate::FaunaLedger::butchered_out`], the
+    /// colony's `from_fauna`). Returns what it took (zero for a body that is gone).
+    pub fn take_remains(&mut self, id: u64, want: f64) -> crate::Taken {
+        let Some(r) = crate::remains::find_mut(&mut self.cx.remains, id) else { return crate::Taken::default() };
+        let taken = crate::remains::take(r, want);
+        let out = &mut self.cx.ledger_mut().butchered_out;
+        out.organic += taken.organic;
+        out.mineral += taken.mineral;
+        out.energy += taken.energy;
+        taken
     }
 
     /// **LATRINE: body `id` goes** ([`crate::bowel`]): its whole bowel into the soil at `site` (a

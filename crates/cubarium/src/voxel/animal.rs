@@ -1841,58 +1841,52 @@ impl Animals {
         self.place(view, cell, AnimalPart::Model(style));
     }
 
-    /// **Carcasses** (predation §2.5, interim): every carcass record on the ground drawn
-    /// as its dead animal's box lying flat and darkened, or — below 30 % of the body it
-    /// died with — as one small pale glyph. Call after [`Animals::rebuild`] or
+    /// **Carcasses** (predation §2.5, interim): every dead body (REMAINS) drawn as its dead
+    /// animal's box lying flat and darkened, or — below [`RemainsConfig::collapsed_fraction`]
+    /// (30 % shipped) of the organic matter it died with — as one small pale glyph. Bodies
+    /// stamp in site order (then id), where two overlap. Call after [`Animals::rebuild`] or
     /// [`Animals::rebuild_with`]; a living body already on a cell keeps it.
-    pub fn stamp_carcasses(
-        &mut self,
-        view: &VoxelView<'_>,
-        flora: &cubarium_voxel_flora::FloraView<'_>,
-        config: &FaunaConfig,
-    ) {
-        self.stamp_carcass_sites(view, flora.config, config, flora.ground.iter());
+    ///
+    /// [`RemainsConfig::collapsed_fraction`]: cubarium_voxel_fauna::RemainsConfig::collapsed_fraction
+    pub fn stamp_carcasses(&mut self, view: &VoxelView<'_>, fauna: &FaunaView<'_>) {
+        let mut bodies: Vec<&cubarium_voxel_fauna::Remains> = fauna.remains.iter().collect();
+        bodies.sort_by_key(|r| (r.site, r.id));
+        self.stamp_remains(view, fauna.config, bodies.into_iter());
     }
 
-    pub(crate) fn stamp_carcass_sites<'a>(
+    fn stamp_remains<'a>(
         &mut self,
         view: &VoxelView<'_>,
-        flora: &cubarium_voxel_flora::FloraConfig,
         config: &FaunaConfig,
-        sites: impl Iterator<Item = &'a cubarium_voxel_flora::Ground>,
+        bodies: impl Iterator<Item = &'a cubarium_voxel_fauna::Remains>,
     ) {
         let v = view.config.voxel_m;
         if !(v > 0.0) {
             return;
         }
-        for g in sites {
-            let Some(carcass) = g.carcass else { continue };
-            let Some(&founder) = Founder::ALL.get(usize::from(carcass.lineage)) else {
-                continue;
-            };
+        for r in bodies {
+            let Some(founder) = r.lineage else { continue };
             // COLONY C1: a colony leaves no carcass (colony plan §2, §8); should one ever be
             // recorded, it is undrawn.
             if founder == Founder::Colony {
                 continue;
             }
             let phys = config.founder(founder);
-            let y = g.site.y + 1;
-            let (cx, cz) = (i64::from(g.site.x), i64::from(g.site.z));
-            if carcass.remains(g.carrion, flora) {
+            let site = r.site;
+            let y = site.y + 1;
+            let (cx, cz) = (i64::from(site.x), i64::from(site.z));
+            if r.collapsed(&config.remains) {
                 let Some(style) = self.flat_style(srgb_linear(REMAINS_SRGB), false) else {
                     return;
                 };
-                self.place_if_empty(view, Cell { x: cx, y, z: g.site.z }, AnimalPart::Model(style));
+                self.place_if_empty(view, Cell { x: cx, y, z: site.z }, AnimalPart::Model(style));
                 continue;
             }
-            // The body it died with, sized from its organic matter at the lineage's reserve
-            // cap: structure + reserve ≈ body · (1 + reserve_cap).
-            let body_organic = (carcass.organic / (1.0 + phys.core.reserve_cap))
-                .clamp(phys.core.body_min, phys.core.body_max);
-            let body = phys.body_at(body_organic);
+            // The body it died with, from its record.
+            let body = phys.body_at(r.body.clamp(phys.core.body_min, phys.core.body_max));
             let length = ((body.length_m / v).ceil() as i64).max(1);
             let width = ((body.width_m / v).ceil() as i64).max(1);
-            let (fx, fz) = (carcass.heading_rad.sin(), carcass.heading_rad.cos());
+            let (fx, fz) = (r.pose.heading_rad.sin(), r.pose.heading_rad.cos());
             let (step_x, step_z) = if fx.abs() >= fz.abs() {
                 (if fx >= 0.0 { 1 } else { -1 }, 0)
             } else {
@@ -1923,7 +1917,7 @@ impl Animals {
                     // the body follows a slope instead of a flat slab standing out over
                     // it (or sunk into it); a cell over a drop deeper than that is left out.
                     let x = cx + a * step_x + c * side_x;
-                    let (lo, hi) = (g.site.y.saturating_sub(CARCASS_DRAPE), g.site.y + CARCASS_DRAPE);
+                    let (lo, hi) = (site.y.saturating_sub(CARCASS_DRAPE), site.y + CARCASS_DRAPE);
                     let Some(ground) = (lo..=hi).rev().find(|&yy| view.is_support(x, yy, z as u32)) else {
                         continue;
                     };
@@ -2630,7 +2624,7 @@ mod tests {
     /// (Wrysk's "teal water artifact", 2026-10-08: a loftstrider's body as a floating slab).
     #[test]
     fn a_carcass_follows_the_ground_under_each_cell() {
-        use cubarium_voxel_flora::{Carcass, Deposit, DepositKind, Flora, FloraConfig, Site};
+        use cubarium_voxel_flora::Site;
         let c = VoxelConfig { width: 32, height: 12, depth: 16, voxel_m: 0.125, ..VoxelConfig::default() };
         let mut w = World::empty(c.clone());
         // Ground tops at y 5 left of x 16, y 3 from x 16 on: a two-cell step down.
@@ -2642,17 +2636,16 @@ mod tests {
                 }
             }
         }
-        let cfg = FaunaConfig::placeholder();
-        let mut flora = Flora::new(FloraConfig::default());
+        let mut fauna = cubarium_voxel_fauna::Fauna::new(FaunaConfig::placeholder());
         let site = Site { x: 15, y: 5, z: 8 };
-        assert!(flora.deposit(site, Deposit { kind: DepositKind::Carrion, organic: 50.0, mineral: 0.0, energy: 0.0 }));
-        // Lying along +x across the step, as long as a grown body of its lineage.
-        let carcass = Carcass { lineage: Founder::Browser.index() as u8, heading_rad: std::f64::consts::FRAC_PI_2, organic: 50.0 };
-        assert!(flora.lay_carcass(site, carcass));
+        // Lying along +x across the step, a grown body of its lineage (REMAINS: its record).
+        let id = fauna.lay_remains(site, Founder::Browser, 50.0, std::f64::consts::FRAC_PI_2, c.voxel_m).expect("a body");
+        let max = fauna.config().founder(Founder::Browser).core.body_max;
+        assert!(fauna.view().remains.iter().any(|r| r.id == id && r.body >= 0.99 * max), "fixture: a grown body");
         let view = w.view();
         let mut grid = Animals::empty(0, 0, 0);
         grid.rebuild(&view, None);
-        grid.stamp_carcasses(&view, &flora.view(), &cfg);
+        grid.stamp_carcasses(&view, &fauna.view());
         let mut cells = Vec::new();
         for x in 0..i64::from(c.width) {
             for y in 0..i64::from(c.height) {

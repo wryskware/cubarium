@@ -63,6 +63,16 @@ pub trait CommitBodies {
     fn void_bowel(&mut self, _id: u64, _flora: &mut Flora, _site: Option<Site>) -> Taken {
         Taken::default()
     }
+    /// REMAINS: dead body `id`'s face and the organic matter it still holds, while its record
+    /// stands (`None` outside the lane, and for a body that is gone).
+    fn remains_at(&self, _id: u64) -> Option<(Site, f64)> {
+        None
+    }
+    /// REMAINS: a butcher's cut, `want` organic matter off dead body `id`, out of the animal
+    /// layer (its `butchered_out`); what it took (zero outside the lane).
+    fn take_remains(&mut self, _id: u64, _want: f64) -> Taken {
+        Taken::default()
+    }
 }
 
 impl CommitBodies for ColonyLane<'_, '_> {
@@ -80,6 +90,14 @@ impl CommitBodies for ColonyLane<'_, '_> {
 
     fn void_bowel(&mut self, id: u64, flora: &mut Flora, site: Option<Site>) -> Taken {
         ColonyLane::void_bowel(self, id, flora, site)
+    }
+
+    fn remains_at(&self, id: u64) -> Option<(Site, f64)> {
+        self.remains(id).map(|r| (r.site, r.held.organic))
+    }
+
+    fn take_remains(&mut self, id: u64, want: f64) -> Taken {
+        ColonyLane::take_remains(self, id, want)
     }
 }
 

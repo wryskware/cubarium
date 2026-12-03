@@ -5683,7 +5683,6 @@ fn decompose_entry(config: &FloraConfig, g: &mut Ground, pre: &Pre, dt: f64) -> 
         book.gone(gone);
     }
     book.by_pool[2] = before - g.carrion;
-    g.clear_spent_carcass(config.carcass_gone_fraction);
     book
 }
 

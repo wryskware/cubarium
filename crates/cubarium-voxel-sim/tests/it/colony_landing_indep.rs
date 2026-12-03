@@ -18,7 +18,7 @@ use cubarium_voxel::weather::{DayClock, DayMode};
 use cubarium_voxel_colony::{self as colony, blueprints, BioFood, BuildingKind, DesignationKind, JobKind, LotKey, Refuse, SiteCell};
 use cubarium_voxel_fauna::settlement::{BuildCost, BuildStock};
 use cubarium_voxel_fauna::{Activity, ActiveWindow, BodySpec, Fauna, FaunaConfig, Food, Founder, Placed, Temperament};
-use cubarium_voxel_flora::{Deposit, DepositKind, Flora, FloraConfig, Site};
+use cubarium_voxel_flora::{Flora, FloraConfig, Site};
 use cubarium_voxel_sim::edit::At;
 use cubarium_voxel_sim::staged::Residuals;
 use cubarium_voxel_sim::{ScheduleMode, Sim, SimConfig};
@@ -257,8 +257,9 @@ fn a_hungry_colonist_with_no_food_takes_the_butcher_order_over_a_nearer_dig() {
     let (mut sim, me) = hungry_scene(work_config(0.0));
     let dig = colony::offer(sim.fauna_mut(), DesignationKind::Dig { cells: vec![[8, TOP, 6]] }, None, true).unwrap();
     let site = Site { x: 14, y: TOP, z: 6 };
-    assert!(sim.flora_mut().deposit_recycled(site, Deposit { kind: DepositKind::Carrion, organic: 50.0, mineral: 0.5, energy: 100.0 }));
-    let butcher = colony::offer(sim.fauna_mut(), DesignationKind::Butcher { site }, None, true).unwrap();
+    let v = sim.world().config().voxel_m;
+    let remains = sim.fauna_mut().lay_remains(site, Founder::Browser, 50.0, 0.0, v).expect("a body is laid");
+    let butcher = colony::offer(sim.fauna_mut(), DesignationKind::Butcher { remains, site }, None, true).unwrap();
     let mut took = false;
     for t in 0..30 {
         sim.step();

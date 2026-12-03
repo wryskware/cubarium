@@ -25,7 +25,7 @@ fn lines(f: &Fauna, h: u64) -> (f64, f64, f64) {
 /// Its emergency latch on, its eating latch off; the case fills its stomach and reserve.
 fn latched_scene(young: bool) -> (World, Flora, Fauna, u64, u64) {
     let w = arena(21);
-    let mut flora = Flora::new(FloraConfig::default());
+    let flora = Flora::new(FloraConfig::default());
     let mut f = Fauna::new(config());
     if let Some(p) = f.config_mut().founders[CH.index()].pack.as_mut() {
         p.tactics.commit_value = f64::MIN;
@@ -48,10 +48,10 @@ fn latched_scene(young: bool) -> (World, Flora, Fauna, u64, u64) {
     let geometry = crate::body_of(&f.config, &a).expect("a body");
     let (x, z) = crate::body::mouth_columns(&w.view(), &a.pose, &geometry)[0];
     let site = Site { x: x.rem_euclid(i64::from(W)) as u32, y: a.site.y, z };
-    assert!(flora.deposit(site, cubarium_voxel_flora::Deposit { kind: cubarium_voxel_flora::DepositKind::Carrion, organic: a.body, mineral: 0.25, energy: 10.0 }));
-    assert!(flora.lay_carcass(site, cubarium_voxel_flora::Carcass { lineage: Founder::Browser.index() as u8, heading_rad: 0.0, organic: a.body }));
+    // REMAINS: a dead frondgrazer the size of the hound lying under its mouth.
+    let kill = f.lay_remains(site, Founder::Browser, a.body, 0.0, w.config().voxel_m).expect("a body is laid");
     f.side_mut(|s| {
-        s.hounds.entry(h).or_default().carcass = Some(site);
+        s.hounds.entry(h).or_default().carcass = Some(kill);
     });
     {
         let mut m = animal_mut(&mut f, h);

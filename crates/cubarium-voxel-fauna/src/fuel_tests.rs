@@ -144,10 +144,11 @@ fn fuel_conserves_all_three_currencies_through_feeding_flight_and_carcass() {
     ));
     assert!(fauna.animals().is_empty());
     let v = flora.view();
-    let g = v.ground_at(a.site).expect("the fuel-bearing carcass");
-    close(g.carrion, organic);
-    close(g.carrion_mineral, mineral);
-    close(g.carrion_energy, energy);
+    // REMAINS: the fuel-bearing body is its remains record, whole.
+    let r = fauna.view().remains.first().expect("the fuel-bearing carcass").clone();
+    close(r.held.organic, organic);
+    close(r.held.mineral, mineral);
+    close(r.held.energy, energy);
     // Once no animals remain, cancellation dust in the cumulative ledger must be
     // measured against the matter handled, rather than against zero final holdings.
     let empty = fauna.view();

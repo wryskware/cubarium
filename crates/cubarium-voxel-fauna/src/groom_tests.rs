@@ -165,18 +165,19 @@ fn grooming_overflow_uses_the_existing_carcass_pool() {
     let n = duration(&fauna);
     advance(&world, &mut flora, &mut fauna, n);
     close(animal(&fauna, a).stomach.organic(), room.min(prey.organic));
-    let fv = flora.view();
-    let corpse = fv.ground_at(animal(&fauna, h).site).unwrap();
+    // REMAINS: what the groomer could not swallow stays on the rider's remains.
+    let _ = h;
+    let corpse = fauna.view().remains.iter().find(|x| x.id == r).expect("the rider's remains").held;
     close(
-        animal(&fauna, a).stomach.total().organic + corpse.carrion,
+        animal(&fauna, a).stomach.total().organic + corpse.organic,
         prey.organic,
     );
     close(
-        animal(&fauna, a).stomach.total().mineral + corpse.carrion_mineral,
+        animal(&fauna, a).stomach.total().mineral + corpse.mineral,
         prey.mineral,
     );
     close(
-        animal(&fauna, a).stomach.total().energy + corpse.carrion_energy,
+        animal(&fauna, a).stomach.total().energy + corpse.energy,
         prey.energy,
     );
     assert_closes(&fauna, "groomed overflow");

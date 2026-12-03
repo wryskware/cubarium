@@ -179,7 +179,7 @@ pub fn of(ecs: &EcsWorld, world: &cubarium_voxel::VoxelView<'_>) -> ColonyMarks 
         .map(|d| {
             use crate::designate::DesignationKind as K;
             let cells = match &d.kind {
-                K::Fell { site, .. } | K::Butcher { site } => vec![site_cell(site)],
+                K::Fell { site, .. } | K::Butcher { site, .. } => vec![site_cell(site)],
                 K::Gather { sites } => sites.iter().map(site_cell).collect(),
                 K::Dig { cells } | K::Dump { cells } => cells.clone(),
                 K::Build { blueprint } => state.buildings.get(*blueprint).map(|b| b.cells.iter().filter(|c| !c.built).map(|c| c.cell).collect()).unwrap_or_default(),

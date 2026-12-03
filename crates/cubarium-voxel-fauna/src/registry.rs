@@ -1250,6 +1250,13 @@ fn knob_rows() -> Vec<Row> {
         sk("nectar_full", "nectar units held by a full flower", nonneg, "the reference nectar stock for a flower giving off nectar_per_s; when not positive, every flower gives the full rate"),
     ]);
 
+    // `fauna.remains.*`: the dead bodies (REMAINS).
+    rows.extend([
+        r("fauna.remains.spent_fraction", "fraction of the body's organic matter", fraction, "a dead body's record ends at or below this; the rest goes to the ground's carrion under its footprint"),
+        r("fauna.remains.collapsed_fraction", "fraction of the body's organic matter", fraction, "a dead body below this draws as remains, not the body (drawing only)"),
+        r("fauna.remains.decay_every_s", "s", pos, "seconds between the dead bodies' decomposition steps (each covers the time since the last)"),
+    ]);
+
     // `fauna.light.*`: light and flight (S3).
     let lk = |path: &str, unit: &'static str, range: Range, what: &'static str| {
         r(&format!("fauna.light.{path}"), unit, range, what)

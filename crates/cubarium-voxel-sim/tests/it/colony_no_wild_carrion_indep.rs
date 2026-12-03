@@ -16,7 +16,7 @@
 use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, Material, World};
 use cubarium_voxel_colony::{self as colony, place_store, state, BioFood, Dest, Job, LotKey, Phase, Stock};
 use cubarium_voxel_fauna::{Activity, BodySpec, Fauna, FaunaConfig, Food, Founder, Placed, Spot};
-use cubarium_voxel_flora::{Carcass, Deposit, DepositKind, Flora, FloraConfig, Site, Species, Taken};
+use cubarium_voxel_flora::{Flora, FloraConfig, Site, Species, Taken};
 use cubarium_voxel_sim::edit::At;
 use cubarium_voxel_sim::{Sim, SimConfig};
 
@@ -78,18 +78,19 @@ fn near_sites() -> impl Iterator<Item = Site> {
     (AT.1 - R..=AT.1 + R).flat_map(|z| (AT.0 - R..=AT.0 + R).map(move |x| Site { x, y: TOP, z }))
 }
 
-/// A frondgrazer carcass (its pool and its record) on every face within `R` of the colonist.
+/// A frondgrazer carcass (REMAINS: a dead body's record) on every face within `R` of the
+/// colonist.
 fn lay_carcasses(sim: &mut Sim) {
     for s in near_sites() {
-        let flora = sim.flora_mut();
-        assert!(flora.deposit(s, Deposit { kind: DepositKind::Carrion, organic: 1.0, mineral: 0.05, energy: 2.0 }));
-        assert!(flora.lay_carcass(s, Carcass { lineage: Founder::Browser.index() as u8, heading_rad: 0.0, organic: 1.0 }));
+        assert!(sim.fauna_mut().lay_remains(s, Founder::Browser, 1.0, 0.0, V).is_some());
     }
 }
 
+/// The carrion around the colonist: on the ground near it and on every dead body.
 fn ground_carrion(sim: &Sim) -> f64 {
     let fv = sim.flora().view();
-    near_sites().filter_map(|s| fv.ground_at(s)).map(|g| g.carrion).sum()
+    let ground: f64 = near_sites().filter_map(|s| fv.ground_at(s)).map(|g| g.carrion).sum();
+    ground + sim.fauna().view().remains.iter().map(|r| r.held.organic).sum::<f64>()
 }
 
 fn colonist_bites(sim: &Sim, food: Food) -> u64 {

@@ -243,7 +243,7 @@ fn main() -> Result<(), String> {
                     a.state,
                     near_pack.len(),
                     opt(rec.target),
-                    rec.feast.map_or("-".to_string(), |s| format!("{}:{}:{}", s.x, s.y, s.z)),
+                    rec.feast.map_or("-".to_string(), |c| format!("body{c}")),
                     opt(rec.breeder),
                     opt(rec.drawn),
                     opt(rec.abandoned),
