@@ -76,7 +76,7 @@ pub enum FinePlace {
     Plant { root: [f32; 3], quarter: u8, plant: Option<u32>, exponent: f32, top: f32 },
     /// Anchor (world voxels) and heading (radians from +z toward +x), upright.
     Free { pos: [f32; 3], heading: f32 },
-    /// A brick of stationary grass roots. The unrigged bone byte is height above the root in eighths.
+    /// A brick of stationary grass roots. The unrigged bone byte is height above the root in that level's cells.
     Meadow { pos: [f32; 3], layered: bool },
     /// MODELS-WORLD: a building or beacon, placed as `Free`, that eases in over the pass's
     /// appear time ([`FinePass::set_appear`]) when its key is first seen.
@@ -912,6 +912,7 @@ impl FinePass {
                 cast,
             }
         };
+        let mut meadow_projection = None;
         for inst in &self.scene.instances {
             if self.scene.models.get(inst.model).is_none() {
                 continue;
@@ -1124,7 +1125,9 @@ impl FinePass {
             let drawn_live = layers.iter().any(|l| l.3 == FineStyle::Live);
             if frame_index >= 0 { hidden[frame_index as usize] = true; }
             stats.instances += 1;
-            stats.per_level[(layers.last().map_or(a, |l| l.1) as usize).min(7)] += 1;
+            if !layered {
+                stats.per_level[(layers.last().map_or(a, |l| l.1) as usize).min(7)] += 1;
+            }
             let ndc = transform(&view.view_proj, pos, 1.0);
             self.picks.push(FinePick {
                 key: inst.key, model: model_a, level: layers.last().map_or(a, |l| l.1), ideal, px: anchor_px,
@@ -1283,21 +1286,26 @@ impl FinePass {
                     let p = [centre[0]+dx, centre[1], centre[2]+dz];
                     let depth = transform(&view.view_proj, p, 1.0)[3];
                     // For either an orthographic or perspective view px * clip.w is constant.
-                    let probe = [0,1,2].map(|i| view.eye[i] + 8.0*view.forward[i]);
-                    let focal = px_per_voxel(view, lod_size, probe) * transform(&view.view_proj, probe, 1.0)[3];
-                    let span = r * (0..3).map(|i| view.view_proj[i][3].powi(2)).sum::<f32>().sqrt();
-                    let min_px = focal / (depth+span).max(1e-5);
-                    let max_px = focal / (depth-span).max(1e-5);
+                    let (focal, depth_scale) = *meadow_projection.get_or_insert_with(|| {
+                        let probe = [0, 1, 2].map(|i| view.eye[i] + 8.0 * view.forward[i]);
+                        let focal = px_per_voxel(view, lod_size, probe) * transform(&view.view_proj, probe, 1.0)[3];
+                        let scale = (0..3).map(|i| view.view_proj[i][3].powi(2)).sum::<f32>().sqrt();
+                        (focal, scale)
+                    });
+                    let span = r * depth_scale;
+                    let min_px = focal / (depth + span).max(1e-5);
+                    let max_px = focal / (depth - span).max(1e-5);
+                    let at = [pos[0] + dx, pos[1], pos[2] + dz];
+                    let model = &self.scene.models[inst.model];
                     for (index, lv) in model.levels.iter().enumerate() {
                         if !super::meadow::visible(lv.size, min_px, max_px) { continue; }
-                        keyed.push(((inst.model, index as u8, false), EntryGpu {
-                            pos: v([pos[0]+dx, pos[1], pos[2]+dz], lv.size),
-                            ax: v(axes[0], 0.0), ay: v(axes[1], 0.0), az: v(axes[2], 0.0),
-                            origin: v(lv.origin, model.top), sway: [focal, 0.0, -2.0, 0.0],
-                            k: [-1, local, self.models[inst.model].palette as i32,
-                                if self.debug_levels { index as i32 + 1 } else { 0 }],
-                            cast: super::meadow::BANDS,
-                        }));
+                        let level = index as u8;
+                        let band = if lv.size < 0.25 { 0 } else if lv.size < 0.5 { 1 } else { 2 };
+                        stats.per_level[band] += 1;
+                        let debug = if self.debug_levels { band as i32 + 1 } else { 0 };
+                        let entry = entry_of(model, level, at, axes, [focal, 0.0, -2.0, 0.0],
+                            -1, local, pal_of[inst.model], debug, super::meadow::BANDS);
+                        keyed.push(((inst.model, level, false), entry));
                     }
                     continue;
                 }

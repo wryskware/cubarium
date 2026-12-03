@@ -479,7 +479,7 @@ struct Key {
 
 impl Key {
     fn id(&self) -> u64 {
-        (u64::from(self.x) << 34) | (u64::from(self.z) << 18) | (u64::from(self.band) << 2) | (u64::from(self.quarter) << 1) | u64::from(self.near)
+        (u64::from(self.x) << 23) | (u64::from(self.z) << 7) | (u64::from(self.band) << 2) | (u64::from(self.quarter) << 1) | u64::from(self.near)
     }
 }
 

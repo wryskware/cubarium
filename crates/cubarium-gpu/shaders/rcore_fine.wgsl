@@ -244,7 +244,7 @@ fn rcFineVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index
     var gain = 1.0;
     if (e.sway.z < -0.5) {
         // Height above the root travels in the unrigged voxel's bone byte.
-        // Scale horizontal footprint as the blade sinks so it disappears continuously.
+        // Each corner measures its height from the same support as its column.
         let y = f32((fc.w.y >> 12u) & 63u) + FV_O[fc.face].y
             + fc.ab.x*FV_U[fc.face].y + fc.ab.y*FV_V[fc.face].y;
         let h = y * e.pos.w;
@@ -264,12 +264,12 @@ fn rcFineVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index
             q = vec3(xz.x + bend, root.y + weight*h, xz.y);
             gain = select(1.0, 0.79 + 0.21*max(fc.n.y, 0.0), e.pos.w >= 0.25);
         } else {
-        let wind = rcMeadowWind(q.xz);
-        let centre = fc.mid - fc.n*(0.5*e.pos.w);
-        q.x = mix(centre.x, q.x, e.sway.x) + e.sway.x*0.18*h*h*wind;
-        q.z = mix(centre.z, q.z, e.sway.x);
-        q.y -= (1.0-e.sway.x)*h;
-        gain += 0.19*wind;
+            let wind = rcMeadowWind(q.xz);
+            let centre = fc.mid - fc.n*(0.5*e.pos.w);
+            q.x = mix(centre.x, q.x, e.sway.x) + e.sway.x*0.18*h*h*wind;
+            q.z = mix(centre.z, q.z, e.sway.x);
+            q.y -= (1.0-e.sway.x)*h;
+            gain += 0.19*wind;
         }
     }
     let w = fc.w;
