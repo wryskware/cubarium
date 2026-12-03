@@ -37,6 +37,7 @@ use super::colours;
 use super::model::{self, ModelCell, ModelLibrary, Tag};
 use super::hunker;
 use super::idle;
+use super::remains_look::RemainsLook;
 use super::sparse::SparseGrid;
 use super::sleep;
 use super::stand::{Cell, Style, wilted};
@@ -148,13 +149,6 @@ pub const LANTERNJAW_BODY_SRGB: u32 = 0x0014_2A2E;
 pub const LANTERNJAW_BACK_SRGB: u32 = 0x0030_5A58;
 pub const LANTERNJAW_JAW_SRGB: u32 = 0x00FF_5A3C;
 pub const LANTERNJAW_LURE_SRGB: u32 = 0x00FF_E27A;
-/// A carcass is its body's colour at this brightness, lying flat.
-pub const CARCASS_DARKEN: f32 = 0.35;
-/// How many cells a carcass's footprint follows the ground up or down from its site's
-/// support: each cell lies on its own column's ground within this band.
-pub const CARCASS_DRAPE: u32 = 3;
-/// Remains (below 30 % of the body, §2.5): one small pale glyph.
-pub const REMAINS_SRGB: u32 = 0x00D8_D0C0;
 /// A wounded body takes the starving tint at half strength (the brief's item 11).
 pub const WOUNDED_TINT: f32 = 0.5 * STARVING_TINT;
 
@@ -322,10 +316,15 @@ pub fn animal_style(animal: &Animal, flash: f32, cond: f32) -> Style {
 }
 
 fn animal_style_unwounded(animal: &Animal, flash: f32, is_starving: bool) -> Style {
-    let Some(founder) = animal.founder else {
-        return interim_style(animal.species);
-    };
+    match animal.founder {
+        Some(founder) => founder_glyph_style(founder, flash, is_starving),
+        None => interim_style(animal.species),
+    }
+}
 
+/// A founder's glyph body colours (the dev-mode bodies, and a lineage without a baked model),
+/// its accent leaning toward the meal flash by `flash`: well, or starving.
+pub(crate) fn founder_glyph_style(founder: Founder, flash: f32, is_starving: bool) -> Style {
     // The accent, leaning toward the flash colour by `flash`.
     let lean = |accent: u32| {
         let (a, f) = (srgb_linear(accent), srgb_linear(ANIMAL_CROPPING_FLASH_SRGB));
@@ -424,17 +423,6 @@ pub(crate) fn model_colours(
         (wood, crown, heart) = (mix3(wood, c, t), mix3(crown, c, t), mix3(heart, c, t));
     }
     (Style { wood, crown, heart }, colours::animal_emission(founder, material, accent))
-}
-
-/// A lineage's body colour in linear light, for a carcass: the three glyph lineages'
-/// own, and any other lineage's coat body (its first slot's low end).
-fn animal_colour(founder: Founder) -> [f32; 3] {
-    srgb_linear(match founder.name() {
-        "littershredder" => LITTERSHREDDER_BODY_SRGB,
-        "frondgrazer" => FRONDGRAZER_BODY_SRGB,
-        "lanternjaw" => LANTERNJAW_BODY_SRGB,
-        _ => colours::founder_coat(founder).first().map_or(LANTERNJAW_BODY_SRGB, |c| c.1),
-    })
 }
 
 /// The cells one animal occupies, with the part each holds.
@@ -786,6 +774,9 @@ pub struct Animals {
     owners: Vec<(u32, u64)>,
     /// The animal being stamped, or [`NO_OWNER`].
     owner: u64,
+    /// REMAINS-DRAW: how a dead body's colour and size follow its decay
+    /// ([`Animals::set_remains_look`]).
+    remains_look: RemainsLook,
 }
 
 /// No animal: what carcasses, specimens and marks are stamped under.
@@ -926,7 +917,19 @@ impl Animals {
             last_tick: None,
             owners: Vec::new(),
             owner: NO_OWNER,
+            remains_look: RemainsLook::default(),
         }
+    }
+
+    /// REMAINS-DRAW: how dead bodies are drawn as they decay (`[render.remains]`), from the
+    /// next stamp ([`Animals::stamp_remains`]) or figures ([`super::figure::remains_specs`]) on.
+    pub fn set_remains_look(&mut self, look: RemainsLook) {
+        self.remains_look = look;
+    }
+
+    /// How dead bodies are drawn as they decay ([`Animals::set_remains_look`]).
+    pub fn remains_look(&self) -> RemainsLook {
+        self.remains_look
     }
 
     /// The seconds a hunker takes to go down or come up (`VoxelConfig::hunker_s`).
@@ -1841,89 +1844,87 @@ impl Animals {
         self.place(view, cell, AnimalPart::Model(style));
     }
 
-    /// **Carcasses** (predation §2.5, interim): every dead body (REMAINS) drawn as its dead
-    /// animal's box lying flat and darkened, or — below [`RemainsConfig::collapsed_fraction`]
-    /// (30 % shipped) of the organic matter it died with — as one small pale glyph. Bodies
-    /// stamp in site order (then id), where two overlap. Call after [`Animals::rebuild`] or
-    /// [`Animals::rebuild_with`]; a living body already on a cell keeps it.
-    ///
-    /// [`RemainsConfig::collapsed_fraction`]: cubarium_voxel_fauna::RemainsConfig::collapsed_fraction
-    pub fn stamp_carcasses(&mut self, view: &VoxelView<'_>, fauna: &FaunaView<'_>) {
+    /// **Dead bodies, stamped** (REMAINS-MODEL, [`super::remains_model`]): where animals are
+    /// stamped rather than drawn as figures (`[figures] animals = "stamped"`, the CPU
+    /// presenter), every dead body as its lineage's own model lying on its side
+    /// ([`super::remains_model::lying_cells`], turned to its heading's quarter), its colours
+    /// faded with its decay ([`Animals::set_remains_look`]; drawn in, too, with shrink on).
+    /// Bodies stamp in site order (then id), where two overlap. Call after
+    /// [`Animals::rebuild`] or [`Animals::rebuild_with`]; a living body already on a cell keeps
+    /// it. Nothing without a library serving the world's voxel size (`lib` `None`: the
+    /// dev-mode glyphs).
+    pub fn stamp_remains(&mut self, view: &VoxelView<'_>, fauna: &FaunaView<'_>, lib: Option<&ModelLibrary>) {
+        let v = view.config.voxel_m;
+        let Some(lib) = lib.filter(|l| v > 0.0 && l.serves(v)) else { return };
         let mut bodies: Vec<&cubarium_voxel_fauna::Remains> = fauna.remains.iter().collect();
         bodies.sort_by_key(|r| (r.site, r.id));
-        self.stamp_remains(view, fauna.config, bodies.into_iter());
-    }
-
-    fn stamp_remains<'a>(
-        &mut self,
-        view: &VoxelView<'_>,
-        config: &FaunaConfig,
-        bodies: impl Iterator<Item = &'a cubarium_voxel_fauna::Remains>,
-    ) {
-        let v = view.config.voxel_m;
-        if !(v > 0.0) {
-            return;
-        }
+        let look = self.remains_look;
         for r in bodies {
-            let Some(founder) = r.lineage else { continue };
-            // COLONY C1: a colony leaves no carcass (colony plan §2, §8); should one ever be
-            // recorded, it is undrawn.
-            if founder == Founder::Colony {
+            if !(r.pose.x.is_finite() && r.pose.z.is_finite() && r.pose.heading_rad.is_finite()) {
                 continue;
             }
-            let phys = config.founder(founder);
-            let site = r.site;
-            let y = site.y + 1;
-            let (cx, cz) = (i64::from(site.x), i64::from(site.z));
-            if r.collapsed(&config.remains) {
-                let Some(style) = self.flat_style(srgb_linear(REMAINS_SRGB), false) else {
-                    return;
-                };
-                self.place_if_empty(view, Cell { x: cx, y, z: site.z }, AnimalPart::Model(style));
-                continue;
-            }
-            // The body it died with, from its record.
-            let body = phys.body_at(r.body.clamp(phys.core.body_min, phys.core.body_max));
-            let length = ((body.length_m / v).ceil() as i64).max(1);
-            let width = ((body.width_m / v).ceil() as i64).max(1);
-            let (fx, fz) = (r.pose.heading_rad.sin(), r.pose.heading_rad.cos());
-            let (step_x, step_z) = if fx.abs() >= fz.abs() {
-                (if fx >= 0.0 { 1 } else { -1 }, 0)
-            } else {
-                (0, if fz >= 0.0 { 1 } else { -1 })
-            };
-            let (side_x, side_z) = (-step_z, step_x);
-            let base = animal_colour(founder);
-            let dark = [
-                base[0] * CARCASS_DARKEN,
-                base[1] * CARCASS_DARKEN,
-                base[2] * CARCASS_DARKEN,
-            ];
-            let Some(style) = self.flat_style(dark, false) else {
-                return;
-            };
-            for along in 0..length {
-                for across in 0..width {
-                    let a = along - length / 2;
-                    let c = across - width / 2;
-                    let mut z = cz + a * step_z + c * side_z;
-                    // WRAP-RENDER: on a torus the body's rows wrap round the depth.
-                    if let Some(d) = super::stand::torus_depth(view) {
-                        z = z.rem_euclid(i64::from(d));
-                    } else if z < 0 {
-                        continue;
-                    }
-                    // Each cell lies on its own column's ground near the body's site, so
-                    // the body follows a slope instead of a flat slab standing out over
-                    // it (or sunk into it); a cell over a drop deeper than that is left out.
-                    let x = cx + a * step_x + c * side_x;
-                    let (lo, hi) = (site.y.saturating_sub(CARCASS_DRAPE), site.y + CARCASS_DRAPE);
-                    let Some(ground) = (lo..=hi).rev().find(|&yy| view.is_support(x, yy, z as u32)) else {
-                        continue;
+            let Some(founder) = r.lineage.filter(|&f| f != Founder::Colony) else { continue };
+            let decay = super::remains_model::decay(r, fauna.config);
+            // A lineage without a baked model: its glyph body, one faded glyph style.
+            let glyph: Vec<ModelCell>;
+            let cells = match super::remains_model::body_cells(lib, fauna.config, r) {
+                Some((_, cells)) => cells,
+                None => {
+                    glyph = super::remains_model::glyph_box(fauna.config, founder, r.body, r.pose.heading_rad, v)
+                        .into_iter()
+                        .map(|(offset, _)| ModelCell { offset, material: 0, tag: Tag::Trunk })
+                        .collect();
+                    let living = founder_glyph_style(founder, 0.0, false);
+                    let Some(s) = self.flat_style(look.colour(living.wood, decay), false) else { return };
+                    self.styles[usize::from(s)] = Style {
+                        wood: look.colour(living.wood, decay),
+                        crown: look.colour(living.crown, decay),
+                        heart: look.colour(living.heart, decay),
                     };
-                    let cell = Cell { x, y: ground + 1, z: z as u32 };
-                    self.place_if_empty(view, cell, AnimalPart::Model(style));
+                    let anchor = Cell { x: (r.pose.x / v).floor() as i64, y: r.site.y + 1, z: (r.pose.z / v).floor().max(0.0) as u32 };
+                    for (m, _) in super::remains_model::lying_cells(&glyph, look.scale(decay)) {
+                        model::each_animal_cell(std::slice::from_ref(&m), anchor, r.pose.heading_rad, view, |cell, _| {
+                            self.place_if_empty(view, cell, AnimalPart::Model(s));
+                        });
+                    }
+                    continue;
                 }
+            };
+            let anchor = Cell {
+                x: (r.pose.x / v).floor() as i64,
+                y: r.site.y + 1,
+                z: (r.pose.z / v).floor().max(0.0) as u32,
+            };
+            // One style per paint of the body (its material, band and accent), faded.
+            let mut style_of: FxHashMap<(u8, u8, bool), u16> = FxHashMap::default();
+            for (m, band) in super::remains_model::lying_cells(cells, look.scale(decay)) {
+                let accent = m.tag == Tag::Accent;
+                let style = match style_of.get(&(m.material, band, accent)) {
+                    Some(&style) => style,
+                    None => {
+                        let Some(style) = u16::try_from(self.styles.len()).ok().filter(|&s| s != u16::MAX) else {
+                            return;
+                        };
+                        let (living, emit) = model_colours(founder, m.material, band, accent, 0.0, 0.0);
+                        let emit = emit.filter(|_| self.emission).map(srgb_linear);
+                        let (wood, emit) = super::remains_model::colours(&look, decay, living.wood, emit);
+                        self.styles.push(Style {
+                            wood,
+                            crown: look.colour(living.crown, decay),
+                            heart: look.colour(living.heart, decay),
+                        });
+                        if let Some(e) = emit {
+                            let s = usize::from(style);
+                            self.emits.resize(s + 1, None);
+                            self.emits[s] = Some(e);
+                        }
+                        style_of.insert((m.material, band, accent), style);
+                        style
+                    }
+                };
+                model::each_animal_cell(std::slice::from_ref(&m), anchor, r.pose.heading_rad, view, |cell, _| {
+                    self.place_if_empty(view, cell, AnimalPart::Model(style));
+                });
             }
         }
     }
@@ -2616,48 +2617,6 @@ mod tests {
                 tick += 1;
             }
             assert!(last.abs() < 1e-4, "{strength}: still leaning {last} after the fade");
-        }
-    }
-
-    /// A carcass lies on the ground under each of its cells: across a step down its cells
-    /// beyond the edge drop to the lower ground instead of standing out flat over it
-    /// (Wrysk's "teal water artifact", 2026-10-08: a loftstrider's body as a floating slab).
-    #[test]
-    fn a_carcass_follows_the_ground_under_each_cell() {
-        use cubarium_voxel_flora::Site;
-        let c = VoxelConfig { width: 32, height: 12, depth: 16, voxel_m: 0.125, ..VoxelConfig::default() };
-        let mut w = World::empty(c.clone());
-        // Ground tops at y 5 left of x 16, y 3 from x 16 on: a two-cell step down.
-        for z in 0..c.depth {
-            for x in 0..i64::from(c.width) {
-                let top = if x < 16 { 5 } else { 3 };
-                for y in 0..=top {
-                    w.apply(WorldCommand::SetMaterial { x, y, z, material: Material::Soil });
-                }
-            }
-        }
-        let mut fauna = cubarium_voxel_fauna::Fauna::new(FaunaConfig::placeholder());
-        let site = Site { x: 15, y: 5, z: 8 };
-        // Lying along +x across the step, a grown body of its lineage (REMAINS: its record).
-        let id = fauna.lay_remains(site, Founder::Browser, 50.0, std::f64::consts::FRAC_PI_2, c.voxel_m).expect("a body");
-        let max = fauna.config().founder(Founder::Browser).core.body_max;
-        assert!(fauna.view().remains.iter().any(|r| r.id == id && r.body >= 0.99 * max), "fixture: a grown body");
-        let view = w.view();
-        let mut grid = Animals::empty(0, 0, 0);
-        grid.rebuild(&view, None);
-        grid.stamp_carcasses(&view, &fauna.view());
-        let mut cells = Vec::new();
-        for x in 0..i64::from(c.width) {
-            for y in 0..i64::from(c.height) {
-                if grid.at(x, y, 8) != AnimalPart::None {
-                    cells.push((x, y));
-                }
-            }
-        }
-        assert!(cells.iter().any(|&(x, _)| x < 16) && cells.iter().any(|&(x, _)| x >= 16), "{cells:?}");
-        for &(x, y) in &cells {
-            assert!(view.is_solid(x, y as u32 - 1, 8), "cell ({x}, {y}) lies on the ground: {cells:?}");
-            assert!(!view.is_solid(x, y as u32, 8), "cell ({x}, {y}) is not in the ground: {cells:?}");
         }
     }
 
