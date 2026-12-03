@@ -140,7 +140,7 @@ impl Shot<'_> {
             haze: false,
             water: false,
             sun: SunPath::March,
-            ..CoreLook::app()
+            ..CoreLook::four_samples()
         };
         let (gpu, renderer) = self.sink.renderer_parts();
         let (rgba, _) = self

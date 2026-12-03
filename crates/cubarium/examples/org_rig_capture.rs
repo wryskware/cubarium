@@ -36,7 +36,6 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
 use cubarium::sink::GpuTargetKind;
-use cubarium::sink::gpu::voxel::hosted::free_cam;
 use cubarium::sink::gpu::voxel::{VoxelGpuSink, VoxelGpuSinkOptions};
 use cubarium::voxel::project::Projection;
 use cubarium::voxel::{Lighting, VoxelConfig};
@@ -108,7 +107,7 @@ fn stage(world: &World, models: Vec<Model>, device: &mut String) -> Result<(Voxe
     core.set_fine(gpu, renderer, Some(FineScene { models, ..FineScene::default() }))?;
     *device = format!("device: {} (ray queries {}); sun: marched\n", gpu.name, gpu.ray_queries());
     eprint!("{device}");
-    Ok((sink, core, CoreLook { sun: SunPath::March, ..free_cam::app_look() }))
+    Ok((sink, core, CoreLook { sun: SunPath::March, ..CoreLook::four_samples() }))
 }
 
 fn num(v: &Value, key: &str, default: f32) -> f32 {

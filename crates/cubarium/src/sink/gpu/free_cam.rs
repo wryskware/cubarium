@@ -20,7 +20,7 @@ use std::time::Instant;
 
 use anyhow::{Context, Result};
 use cubarium_gpu::wgpu_backend::TexelProbe;
-use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, CoreLook, CoreTimes, CoreView, Projection, RenderCore, StreamLook, TileBox};
+use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, CoreLook, CoreTimes, CoreView, Projection, RenderCore, TileBox};
 
 use super::super::{SinkTarget, VoxelGpuSink, warm};
 
@@ -35,18 +35,17 @@ pub const FOV_Y_DEG: f32 = 35.0;
 /// (study choice; today's view eases its pan over 0.12 s and its zoom over 0.10 s).
 pub const EASE_S: f32 = 0.10;
 
-/// The app's free-camera look: today's edge rules, and the falling water as RC-STREAM's
-/// soft translucent sheet (C; Wrysk, 2026-10-20: "i guess C is okay. i dont love it though.
-/// might wanna keep the RC-WATER still and put it under a toggle or revisit later"), with
-/// RC-WATER's flat rule (`StreamLook::Flat`, `CoreLook::default()`'s) one toggle away; on
-/// the app's primary and sun ([`CoreLook::app`]: MESH-GLYPHS' mesh at 4x).
+/// The default free-camera picture, including the viewer config's sampling defaults.
 pub fn app_look() -> CoreLook {
-    CoreLook { stream: StreamLook::Sheet, ..CoreLook::app() }
+    let light = crate::voxel::LightConfig::default();
+    let mut look = CoreLook::four_samples();
+    light.apply_antialiasing(&mut look, light.antialiasing, light.taa_render_ratio);
+    look
 }
 
-/// The former app look for hardware-sun comparisons and their software reference.
-pub fn traced_look() -> CoreLook {
-    CoreLook { sun: sun_path(cubarium_voxel::registry::SunShadows::Traced), ..app_look() }
+/// Four samples and the hardware sun for the historical capture fixtures.
+pub fn traced_four_samples() -> CoreLook {
+    CoreLook { sun: sun_path(cubarium_voxel::registry::SunShadows::Traced), ..CoreLook::four_samples() }
 }
 
 pub fn sun_path(choice: cubarium_voxel::registry::SunShadows) -> cubarium_gpu::wgpu_backend::render_core::SunPath {
@@ -1196,7 +1195,13 @@ pub enum FitNotice {
 /// the picture comes back, smallest first, and climbs to full quality as memory frees.
 /// A new size starts again at step 1, skipping the steps that failed at as many pixels or
 /// fewer within [`FitSchedule::forget_s`]. [`FreeFit::reset`] (the free camera put away)
-/// forgets what failed. Its log lines ([`FreeFit::take_notes`]): the first fault of an
+/// forgets what failed. RESOLVE-FIT: so does a change of sampling ([`FreeFit::set_sampling`]:
+/// the antialiasing choice or the render scale): what was learned under one says nothing of
+/// the memory another needs, so the fit starts afresh at full quality for the new one. Under
+/// single-sample plants the two plant steps change nothing ([`FreeFit::pointless`]): a step
+/// down passes over them in one move and a climb back skips them; they are never remembered
+/// as failing, and one drawn before the plants became single-sample is the full picture
+/// (step 1). Its log lines ([`FreeFit::take_notes`]): the first fault of an
 /// episode, each step change and each recovery.
 #[derive(Clone, Debug, Default)]
 pub struct FreeFit {
@@ -1226,6 +1231,29 @@ pub struct FreeFit {
     faults: u64,
     tries: u64,
     notes: Vec<String>,
+    /// RESOLVE-FIT: the sampling the steps were learned under ([`FreeFit::set_sampling`]).
+    sampling: Option<FitSampling>,
+    /// RESOLVE-FIT: the plants' supersample last handed to [`FreeFit::plan`] (0 never kept:
+    /// it means not known yet).
+    plants: Option<u32>,
+    /// RESOLVE-FIT: the step a frame last drew at, while the fit still stands there.
+    drew_at: Option<usize>,
+}
+
+/// RESOLVE-FIT: the viewer's sampling choice the fit learns under: the antialiasing and,
+/// under "Smooth", the render scale (four samples ignore the scale, so a scale changed
+/// meanwhile is no change of what is drawn).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FitSampling {
+    antialiasing: cubarium_voxel::registry::Antialiasing,
+    ratio: Option<f32>,
+}
+
+impl FitSampling {
+    pub fn new(antialiasing: cubarium_voxel::registry::Antialiasing, render_ratio: f32) -> Self {
+        let smooth = antialiasing == cubarium_voxel::registry::Antialiasing::Smooth;
+        Self { antialiasing, ratio: smooth.then_some(render_ratio) }
+    }
 }
 
 /// What a [`FreeFit`] step draws: size, plant supersample cap and job room (None: configured).
@@ -1255,10 +1283,9 @@ impl FreeFit {
         (step == 1 || step == 2) && plants_full <= 1
     }
 
-    fn known_failing(&self, asked: (u32, u32), step: usize, plants_full: u32, now: Instant) -> bool {
-        if Self::pointless(step, plants_full) {
-            return true;
-        }
+    /// Whether `step` failed at as many pixels or fewer within [`FitSchedule::forget_s`] (a
+    /// pointless step is passed over by the caller, never counted as failing).
+    fn known_failing(&self, asked: (u32, u32), step: usize, now: Instant) -> bool {
         let px = Self::pixels(Self::step_size(asked, step));
         let forget = std::time::Duration::from_secs_f64(self.sched.forget_s.max(0.0));
         self.failed_at[step].is_some_and(|(at_px, at)| px >= at_px && now.saturating_duration_since(at) < forget)
@@ -1307,13 +1334,33 @@ impl FreeFit {
     /// back up is due, `room` is asked whether the device has the bytes it adds free (not
     /// asked while the bytes a pixel are unknown).
     pub fn plan(&mut self, asked: (u32, u32), plants_full: u32, now: Instant, room: impl FnOnce(u64) -> bool) -> Option<FitStep> {
+        // RESOLVE-FIT: 0 is "not known yet" (no core, or one dropped after a fault): the last
+        // supersample known stands.
+        let plants_full = if plants_full == 0 {
+            self.plants.unwrap_or(0)
+        } else {
+            self.plants = Some(plants_full);
+            plants_full
+        };
         if self.asked != Some(asked) {
             self.asked = Some(asked);
             self.step = 0;
             self.strikes = 0;
             self.attempt = None;
+            self.drew_at = None;
         }
-        while self.step < FIT_NOTHING && self.known_failing(asked, self.step, plants_full, now) {
+        // RESOLVE-FIT: a plant step that drew, its plants since single-sample: it draws the
+        // full picture (the plant steps change nothing now), which has so drawn; no step down.
+        if self.attempt.is_none() && Self::pointless(self.step, plants_full) && self.drew_at == Some(self.step) {
+            self.failed_at[..=self.step].fill(None);
+            self.step = 0;
+            self.drew_at = Some(0);
+            self.since = None;
+            self.backoffs = 0;
+        }
+        // A step down passes over the pointless plant steps in the same move as the steps
+        // known to fail.
+        while self.step < FIT_NOTHING && (Self::pointless(self.step, plants_full) || self.known_failing(asked, self.step, now)) {
             self.step += 1;
             self.strikes = 0;
         }
@@ -1372,6 +1419,7 @@ impl FreeFit {
         self.strikes = 0;
         self.remember(self.step, px, now);
         self.step = (self.step + 1).min(FIT_NOTHING);
+        self.drew_at = None;
         self.wait_afresh(now);
     }
 
@@ -1389,6 +1437,7 @@ impl FreeFit {
                 self.backoffs = 0;
             }
         }
+        self.drew_at = Some(self.step);
         self.announce(now);
     }
 
@@ -1454,6 +1503,43 @@ impl FreeFit {
         {
             self.bpp = Some((bytes - base) as f64 / Self::pixels(drawn).max(1) as f64);
         }
+    }
+
+    /// RESOLVE-FIT: the sampling the next frames draw with (the viewer's antialiasing choice
+    /// and render scale, [`FitSampling::new`]). The first one is only noted; a change
+    /// starts the fit afresh ([`Self::start_afresh`]). True when the fit had stepped down,
+    /// tried back up or was in an episode: the owner then lets the frames in flight finish
+    /// and frees the old targets before the new ones are made, as after a fault.
+    pub fn set_sampling(&mut self, sampling: FitSampling) -> bool {
+        match self.sampling.replace(sampling) {
+            Some(was) if was != sampling => {
+                self.plants = None;
+                self.start_afresh("the antialiasing or render scale changed")
+            }
+            _ => false,
+        }
+    }
+
+    /// Start afresh at full quality for a new sampling: what failed, the bytes a pixel, the
+    /// retry schedule's wait, the strikes and the episode are forgotten (a fault from here is
+    /// a new episode's first). True when there was anything to forget; one log line then.
+    fn start_afresh(&mut self, why: &str) -> bool {
+        let stepped = self.step != 0 || self.attempt.is_some() || self.episode.is_some() || self.strikes != 0;
+        if stepped {
+            self.notes.push(format!("cubarium video memory: {why}; the fit starts again at full quality"));
+        }
+        self.step = 0;
+        self.told = 0;
+        self.strikes = 0;
+        self.attempt = None;
+        self.failed_at = Default::default();
+        self.since = None;
+        self.backoffs = 0;
+        self.bpp = None;
+        self.base = None;
+        self.episode = None;
+        self.drew_at = None;
+        stepped
     }
 
     /// Forget what failed (the free camera put away: memory may have been freed since).
@@ -2179,6 +2265,22 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
     /// The render core's plants' supersample as configured (0: no core yet).
     pub fn free_plant_supersample(&self) -> u32 {
         self.core.as_ref().map_or(0, |(c, _)| c.plant_supersample().1)
+    }
+
+    /// RESOLVE-FIT: the free frames from now on draw with `sampling` ([`FreeFit::set_sampling`]).
+    /// A change while the fit had stepped down starts it afresh at full quality, and first,
+    /// in the order a fault frees them ([`Self::free_fault`]), the core's picture-sized images
+    /// are released and the frames in flight let finish and dropped: the new sampling's
+    /// targets are not made while the old ones are still the GPU's. True when that happened.
+    pub fn free_resample<M>(&mut self, flight: &mut FreeFlight<M>, sampling: FitSampling) -> Result<bool> {
+        if !flight.fit.set_sampling(sampling) {
+            return Ok(false);
+        }
+        if let Some((core, _)) = self.core.as_mut() {
+            core.release_targets();
+        }
+        self.free_drop(flight)?;
+        Ok(true)
     }
 
     /// FREE-CAM-OOM: the free camera put away: its frames in flight dropped (as

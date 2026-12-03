@@ -282,7 +282,7 @@ fn map_default_published_core_draws_during_warmup_and_switches_without_compiling
     let pipes = CorePipelines::build_base(&rig.gpu, rig.r.world_layout(), &rig.r.params()).unwrap();
     let mut core = RenderCore::with_pipelines(&rig.gpu, &rig.r, &pipes).unwrap();
     let view = over_all();
-    let app = CoreLook::app();
+    let app = CoreLook::four_samples();
     let traced = CoreLook { sun: SunPath::HardwarePlantMarch, ..app };
     assert!(!core.map_warm_finished());
     assert_eq!(core.ready_look(app).sun, traced.sun);

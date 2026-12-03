@@ -8472,9 +8472,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `light.taa_depth_tolerance` | 0.019999999552965164 | fraction | [0, 1] | Relative view-depth slack of the history depth test |
 | `light.taa_history_filter` | 1.0 | mode | [0, 1] | Moving camera: history between texels, 0 bilinear or 1 Catmull-Rom kept inside its four texels |
 | `light.taa_live_frames` | 4.0 | frames | [0, inf) | Longest history of plant and water pixels while the life clock runs |
-| `light.taa_move_frames` | 2.0 | frames | [0, inf) | Longest history while the camera moves |
+| `light.taa_move_frames` | 8.0 | frames | [0, inf) | Longest history while the camera moves |
 | `light.taa_period` | 8 | frames | [0, inf) | Length of the repeating Halton(2,3) jitter cycle (minimum one) |
-| `light.taa_render_ratio` | 1.0 | ratio | [1, 2] | Output pixels per scene pixel along each axis in the development temporal resolve (1 native) |
+| `light.taa_render_ratio` | 1.5 | ratio | [1, 2] | Output pixels per scene pixel along each axis in the temporal resolve (1 native) |
 | `light.taa_still_frames` | 64.0 | frames | [0, inf) | History length on an unchanged camera once a jitter cycle is in |
 | `light.taa_zoom_limit` | 1.5 | ratio | [0, inf) | History tap magnification (old footprint over new) past which it is dropped |
 | `light.vine_fine_bytes` | 8388608 | bytes | [0, inf) | Maximum resident bytes of packed vine faces, shared across copies. |
@@ -8482,6 +8482,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `light.vine_fine_workers` | 4 | threads | [0, inf) | Maximum background vine bakers (1–8, up to half the available CPUs). |
 | `light.one_light_anchor` | "face" | mode (face, texel) | (-inf, inf) | one light: the texel whose light a pixel takes on its most-covered sun-facing face: its central texel (face) or the texel under the pixel's centre (texel) |
 | `light.vine_fine` | true | bool | [0, 1] | Draw sub-voxel latticevine in the free camera. |
+| `light.antialiasing` | "smooth" | mode (smooth, four_samples) | (-inf, inf) | free camera: temporal resolve at the selected render scale or four samples at full size |
 | `light.sun_shadows` | "map" | mode (map, traced) | (-inf, inf) | direct sun: filtered cached shadow map or traced shadows (software march without ray queries) |
 | `light.shadow_hold_tiles` | true | bool | [0, 1] | true keeps a dirty cached plant tile's last depths until repaint. False clears the tile at once and leaves a hole until repaint |
 | `light.figure_sun_per_cube` | false | bool | [0, 1] | free camera: share one direct-sun sample across each animal body cube |

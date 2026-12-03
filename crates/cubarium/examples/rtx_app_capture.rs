@@ -1,4 +1,4 @@
-//! RTX-APP captures (2026-10-20): the app's free-camera look (`CoreLook::app()`: the mesh
+//! RTX-APP captures (2026-10-20): the app's free-camera look (`CoreLook::four_samples()`: the mesh
 //! primary at 4x) with its sun traced by the RTX cores (`SunPath::Hardware`) against the
 //! march (`SunPath::March`), on a device opened the way the app opens its own
 //! (`wgpu_backend::allow_ray_queries`), headless (never a window). Built only with
@@ -17,7 +17,7 @@
 //! - Digs: the structures synced after each, then a frame against one from structures built
 //!   afresh (they must agree).
 //! - The fallback, first, on the world as loaded: a second device opened with ray queries
-//!   refused (as on an adapter without them): `CoreLook::app()` there draws the march's
+//!   refused (as on an adapter without them): `CoreLook::four_samples()` there draws the march's
 //!   picture; and today's walk on both devices (the walk must not change).
 //!
 //! Writes `OUT/panels/<view>-{hw,march,diff}.png`, `OUT/labels.tsv`, `OUT/rtx-app.txt`,
@@ -224,7 +224,7 @@ fn main() -> Result<()> {
         run.note(format!("render core pipelines compiled in {:.1} s", t.elapsed().as_secs_f64()));
         core
     };
-    let app = CoreLook { sun: SunPath::HardwarePlantMarch, ..CoreLook::app() };
+    let app = CoreLook { sun: SunPath::HardwarePlantMarch, ..CoreLook::four_samples() };
     ensure!(app.sun.hardware(), "the app's look traces the sun in hardware");
     // V before the hardware sun's pipelines: the march draws.
     let first = CoreCamera::framing([p.width as f32 * 0.5, 40.0, p.depth as f32 * 0.5], 30.0, 35.0, FOV, 120.0, size).view(size);

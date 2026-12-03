@@ -23,15 +23,56 @@ impl Drop for Hook {
 /// schedule's waits the fit climbs back, frames arrive again, and the last is at the asked
 /// 120 x 80 with the fit at full quality. The app's log lines: the first fault naming the
 /// allocation, step changes down and up, and "full quality again"; printed for the record.
+/// RESOLVE-TESTS-2: the whole seven-step ladder is the "4 samples" path, chosen by name
+/// (the default is Smooth since RESOLVE-DEFAULT); the Smooth arm is the next test.
 #[test]
 fn allocations_failing_for_a_while_end_with_the_full_picture_and_its_log() {
+    // Two strikes at each of the seven drawing steps (full, the plants' halved room, the
+    // plants unsupersampled, 3/4, 1/2, 1/3, 1/4): 14 faults to reach nothing.
+    let Some(run) = ladder_to_nothing_and_back("vram-fit", "antialiasing = 'four_samples'\n", 2) else { return };
+    assert!(run.faults >= 2 * 7, "two strikes at each of the seven steps: {} faults", run.faults);
+}
+
+/// **RESOLVE-TESTS-2: the same under "Smooth": the plant steps are passed over.** Requirement 3
+/// (parent's decision, 2026-12-02): under Smooth the plants are single-sample, so the two
+/// plant steps change nothing; they are never a failure, never shown as a notice of their
+/// own, and passed over in one move both ways. So nothing is reached after the strikes of the
+/// steps that change something: full, 3/4, 1/2, 1/3, 1/4 (five), times the strikes knob, set
+/// here to 3 so the count tells the two ladders apart (5 x 3 = 15; with the plant steps
+/// charged it would be 7 x 3 = 21). The count is read in the same stats snapshot that first
+/// shows "nothing"; a try back up from nothing (0.2 s, doubling to 0.8 s) adds one fault each,
+/// so the bound below 21 leaves room for a few if the poll is late, never for the plant steps.
+/// No log line and no notice of a plant step, down or back up.
+#[test]
+fn under_smooth_allocations_failing_for_a_while_pass_over_the_plant_steps_and_end_whole() {
+    let strikes = 3;
+    let Some(run) = ladder_to_nothing_and_back("vram-fit-smooth", "antialiasing = 'smooth'\ntaa_render_ratio = 1.5\n", strikes) else { return };
+    let changing = 5;
+    assert!(run.faults >= changing * strikes && run.faults < 7 * strikes,
+        "strikes {strikes} at each of the {changing} steps that change the picture under Smooth: {} faults", run.faults);
+    let plant = |n: &&String| n.contains("job room") || n.contains("without supersampling");
+    let shown: Vec<&String> = run.notes.iter().filter(plant).collect();
+    assert!(shown.is_empty(), "a plant step logged under Smooth: {shown:?}");
+    assert!(!run.notices.contains(&(free_cam::FitNotice::LowerQuality as u8)), "the plant step's notice shown under Smooth: {:?}", run.notices);
+}
+
+/// What [`ladder_to_nothing_and_back`] saw: the faults when "nothing" was first published,
+/// the log lines of the episode, and every notice published on the way.
+struct Ladder {
+    faults: u64,
+    notes: Vec<String>,
+    notices: Vec<u8>,
+}
+
+/// The episode of the two tests above: `light` chooses the sampling, `strikes` the fit's
+/// strikes (the waits short so the test runs in seconds). `None`: no device.
+fn ladder_to_nothing_and_back(name: &str, light: &str, strikes: u64) -> Option<Ladder> {
     let _queues = preview_queues();
     let Ok(gpu) = warm::shared_gpu() else {
         eprintln!("skipped: no GPU device");
-        return;
+        return None;
     };
-    // Two strikes as configured by default; short waits so the test runs in seconds.
-    let host = host_configured("vram-fit", "\n[render.fit]\nstrikes = 2\nretry_s = 0.2\nretry_max_s = 0.8\nforget_s = 120.0\n");
+    let host = host_configured(name, &format!("{light}\n[render.fit]\nstrikes = {strikes}\nretry_s = 0.2\nretry_max_s = 0.8\nforget_s = 120.0\n"));
     let c = Config { width: 32, height: 12, depth: 24, ..Config::default() };
     let (flora, fauna) = bare();
     let prepared = Arc::new(Prepared { world: terrain(&c), flora, fauna, label: String::new(), exec: cubarium_session::SimParams::default() });
@@ -48,13 +89,14 @@ fn allocations_failing_for_a_while_end_with_the_full_picture_and_its_log() {
     let _hook = Hook(gpu.clone());
     let asked = (120, 80);
     host.free_set_size(asked);
-    until(&host, Duration::from_secs(30), "the fit stepping down to nothing", || {
+    let mut notices = vec![];
+    let faults = until(&host, Duration::from_secs(30), "the fit stepping down to nothing", || {
         while host.take_frame().is_some() {}
         notes.extend(host.take_fit_notes());
-        (host.stats().free_fit_notice == free_cam::FitNotice::Nothing as u8).then_some(())
+        let s = host.stats();
+        notices.push(s.free_fit_notice);
+        (s.free_fit_notice == free_cam::FitNotice::Nothing as u8).then_some(s.free_faults)
     });
-    let faults = host.stats().free_faults;
-    assert!(faults >= 2 * 7, "two strikes at each of the seven steps: {faults} faults");
 
     failing.store(false, Ordering::SeqCst);
     let stopped = Instant::now();
@@ -64,6 +106,7 @@ fn allocations_failing_for_a_while_end_with_the_full_picture_and_its_log() {
         let f = host.take_frame().filter(|f| f.free)?;
         sizes.push((f.width, f.height));
         let s = host.stats();
+        notices.push(s.free_fit_notice);
         (s.free_fit_step == 0 && s.free_fit_notice == free_cam::FitNotice::Full as u8 && (f.width, f.height) == asked).then_some(f)
     });
     let back_s = stopped.elapsed().as_secs_f64();
@@ -80,6 +123,7 @@ fn allocations_failing_for_a_while_end_with_the_full_picture_and_its_log() {
     assert!(notes.iter().all(|n| !n.contains('\n')), "each entry is one line: {notes:?}");
     assert!(notes.len() < 40,"a few lines an episode, never one a frame: {} lines", notes.len());
     host.set_free(false);
+    Some(Ladder { faults, notes, notices })
 }
 
 // --- VRAM-FIT-TESTS: the independent pass ---------------------------------------------------

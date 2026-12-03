@@ -507,11 +507,7 @@ fn warm_cores(gpu: &Gpu, layout: &wgpu::BindGroupLayout, cores: &[VoxelParams]) 
         if STOPPING.load(Ordering::SeqCst) {
             break;
         }
-        if let Some(mode) = app_sun_mode()
-            && claim_hardware_sun(gpu, p.mesh(), mode)
-        {
-            build_hardware_sun(gpu, p.mesh(), mode);
-        }
+        warm_sampling_modes(gpu, p.mesh());
     }
     #[cfg(not(feature = "rtx"))]
     let _ = built;
@@ -605,12 +601,7 @@ pub(crate) fn build_core(gpu: &Gpu, layout: &wgpu::BindGroupLayout, params: &Vox
     // RTX-APP: the hardware sun's after them, on this thread (the free camera marches its sun
     // meanwhile), for the app's mode (WARM-KEY).
     #[cfg(feature = "rtx")]
-    if let Some(p) = made
-        && let Some(mode) = app_sun_mode()
-        && claim_hardware_sun(gpu, p.mesh(), mode)
-    {
-        build_hardware_sun(gpu, p.mesh(), mode);
-    }
+    if let Some(p) = made { warm_sampling_modes(gpu, p.mesh()); }
     #[cfg(not(feature = "rtx"))]
     let _ = made;
 }
@@ -660,13 +651,25 @@ fn build_core_only(gpu: &Gpu, layout: &wgpu::BindGroupLayout, params: &VoxelPara
 #[cfg(feature = "rtx")]
 use cubarium_gpu::wgpu_backend::mesh_core::{MeshPipelines, rtx::{RtxMode, RtxPipelines}};
 
-/// **The hardware sun mode the app's free camera traces in** (WARM-KEY): its look's
-/// ([`super::hosted::free_cam::app_look`]), what the warm-up compiles ahead. `None` if that
-/// look traced nothing.
+/// The four-sample traced variant, also used by the historical warm-up fixtures.
 #[cfg(feature = "rtx")]
 pub(crate) fn app_sun_mode() -> Option<RtxMode> {
     use cubarium_gpu::wgpu_backend::render_core::{CoreLook, SunPath};
-    CoreLook { sun: SunPath::HardwarePlantMarch, ..CoreLook::app() }.hardware_sun_mode()
+    CoreLook { sun: SunPath::HardwarePlantMarch, ..CoreLook::four_samples() }.hardware_sun_mode()
+}
+
+/// The cached map and the temporal pass are already in CorePipelines. Compile
+/// both traced variants off the frame thread for live changes of sampling mode.
+#[cfg(feature = "rtx")]
+fn warm_sampling_modes(gpu: &Gpu, mesh: &MeshPipelines) {
+    if let Some(base) = app_sun_mode() {
+        for multisampled in [false, true] {
+            let mode = RtxMode { multisampled, ..base };
+            if !STOPPING.load(Ordering::SeqCst) && claim_hardware_sun(gpu, mesh, mode) {
+                build_hardware_sun(gpu, mesh, mode);
+            }
+        }
+    }
 }
 
 /// What one hardware sun build is for: the device, the mesh pipelines, the mode.
