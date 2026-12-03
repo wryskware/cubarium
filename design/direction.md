@@ -920,6 +920,10 @@ ambient piece stays a mode.
   to be thinner. it still has that bloby feel to me, like moss when a forrest floor is entirely covered in
   a moss". So velvetpad keeps its full cover. (The 2x size is the one Wrysk was shown; the 1.5x was not
   judged.)
+- **Upscaling is not on by default** (2026-12-03, on the grass orbit film, which was rendered through the
+  default smooth sampling at 67 % render scale): "theres still shimmer but didnt we turn on upscaling? maybe
+  thats the problem. i dont actualyl want that turned on by default." Default render scale is 100 %; the
+  lower scales stay as settings.
 - **Colonist party mode** (2026-10-26, "for much later"): "one of them can DJ and they have a party with a
   bunch of cool LED lights (we do the lighting to animate it too) and music and dancing, and like even the
   animals can get involved if theyre on friendly terms with the colonists. like loftstriders wander over and
