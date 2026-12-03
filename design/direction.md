@@ -473,6 +473,21 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   individuals making flight decisions at 20hz. the map in game is going to look cluttered and itll create terrible
   lag." Direction; no count decided. The cost of many flying bodies goes to the sim-speed thread (dynamic
   podding/swarm work), the population itself to the ecology balance.
+- **Rework the bellwing as bird-like, and add a separate swarming pest species it eats** (Wrysk, 2026-12-03, a
+  leaning with a design round commissioned; nothing settled): "maybe we should rethink belwings as more bird like?
+  and we create a separate species to act as pests/insect consumers. like a space locust or something. bellwing
+  could actually eat them. we'll have to think of the right trigger, maybe its picking too much fruit or clearing
+  too many plants, but if the colony causes bellwing populations to sink - maybe they are extra vulnerable to
+  pesticide? ooh that makes sense actually - then the locust population will swarm and wipe out colonists' crops."
+  The bellwing becomes "a more reasonably numbered species" and "doesnt necessarily need dynamic pod/swarming,
+  although i we should have this system in place regardless. the locusts will definitely use it because they do
+  not need to be fine grained individuals though they arent exactly colonies either the way those treeguard ants
+  are." On the new species: "they shouldnt be called locusts btw, thats just the closest earth model ... and they
+  need to still feel alien. and i do want artwork for them unlike the ants, although they might not be visible as
+  any voxels except at the closest range. otherwise theyd just be like stylized dots." No size or numbers are
+  proposed by Wrysk "other than that i do think they should be prey for bellwing (whos new mass is probably going
+  to change as well)". Process: competing high-level proposals (Fable and Astra), reviewed with Wrysk, then the
+  dossiers are updated on the settled decisions.
 - **Veilhound breeding follows the dry season** (2026-12-02, a leaning, asked while reviewing neon's clock
   package `eco-c2-clocks`, which moved the breeding window onto a fixed 8-hour year unrelated to the Core's dry
   season): "probably after dry season. its roughly the same timeframe?" It is not the same timeframe in that
