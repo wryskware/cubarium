@@ -817,6 +817,15 @@ ambient piece stays a mode.
     sure if thatd be useful or not but its an option."
   - The world tick stays at 20 a second (2026-12-02, asked whether to stay at 20 Hz with 10 Hz kept only
     as a fallback if the relaxed clocks fall short): "stay 20hz".
+  - Small critters as pods or a density field (2026-12-02, an idea, explicitly not decided): "maybe we can
+    consider dynamically podding when populations get too large. at that point no one will notice. and
+    those pods can be fluid. like a bellwing thats caught and eaten dissapears like an individual. no one
+    is going to be counting that there are actually 700 bellwing on the map. dynamic podding can also do
+    like LoD where zoomed out it doesnt draw nearly as many of a swarm. anyway these are just ideas and i
+    dont think we need to decide now. its kindof a bigger lift than either proposed option imo, but seems
+    the right way to do it. and also its actually like a hybrid of both really." So: individuals stay for
+    now; if this is ever built, the leaning is pods that form only when a population is large, stay
+    fluid, lose members one at a time like individuals, and thin the drawn swarm when zoomed out.
 - **Colonist party mode** (2026-10-26, "for much later"): "one of them can DJ and they have a party with a
   bunch of cool LED lights (we do the lighting to animate it too) and music and dancing, and like even the
   animals can get involved if theyre on friendly terms with the colonists. like loftstriders wander over and
