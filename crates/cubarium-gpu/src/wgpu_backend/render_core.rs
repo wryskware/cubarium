@@ -40,6 +40,7 @@ pub mod fine;
 pub mod vine;
 pub mod fine_live;
 pub mod fine_sun;
+pub mod meadow;
 pub mod life;
 mod layer_b;
 mod vine_bounds;
@@ -2750,6 +2751,7 @@ impl RenderCore {
     /// FINE-VOXEL trial: the frame clock (seconds) the next frame's level picks and fades run on.
     pub fn set_fine_clock(&mut self, seconds: f64) {
         self.fine_clock = seconds;
+        self.fine_sun.meadow_clock(seconds);
         if let Some(f) = &mut self.fine {
             f.set_clock(seconds);
         }

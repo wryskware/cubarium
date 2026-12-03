@@ -240,7 +240,21 @@ fn rcFineVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index
     let e = fineEntries[instanceIndex];
     let fc = fineCorner(instanceIndex, vertexIndex);
     if (!lifeFacing(fc.n, fc.mid)) { return fineCull(); }
-    let q = fc.q;
+    var q = fc.q;
+    var gain = 1.0;
+    if (e.sway.z < -0.5) {
+        // Height above the root travels in the unrigged voxel's bone byte.
+        // Scale horizontal footprint as the blade sinks so it disappears continuously.
+        let y = f32((fc.w.y >> 12u) & 63u) + FV_O[fc.face].y
+            + fc.ab.x*FV_U[fc.face].y + fc.ab.y*FV_V[fc.face].y;
+        let h = y * e.pos.w;
+        let wind = rcMeadowWind(q.xz);
+        let centre = fc.mid - fc.n*(0.5*e.pos.w);
+        q.x = mix(centre.x, q.x, e.sway.x) + e.sway.x*0.18*h*h*wind;
+        q.z = mix(centre.z, q.z, e.sway.x);
+        q.y -= (1.0-e.sway.x)*h;
+        gain += 0.19*wind;
+    }
     let w = fc.w;
     let ab = fc.ab;
     var out: FineV;
@@ -249,6 +263,10 @@ fn rcFineVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index
     out.vFace = vec2(ab.x, 1.0 - ab.y);
     out.vInfo = vec4(e.k.z + i32(w.y & 4095u), i32((w.y >> 18u) & 255u), fc.face, pc.k.y + e.k.y + 1);
     out.vN = fc.n;
+    if (e.sway.z < -0.5) {
+        out.vN = vec3(0.0, gain, 0.0);
+        out.vInfo.y = -1;
+    }
     out.vLevel = e.k.w;
     return out;
 }
@@ -338,7 +356,10 @@ fn rcFineFrag(f: FineV) -> FineOut {
     let n = normalize(f.vN);
     let du = clamp(i32(floor(f.vFace.x * f32(FV_CREASE))), 0, FV_CREASE - 1);
     let dv = clamp(i32(floor(f.vFace.y * f32(FV_CREASE))), 0, FV_CREASE - 1);
-    let ao = modelCrease(u32(f.vInfo.y), du, dv, vec2(FV_CREASE, FV_CREASE));
+    var ao = 1.0;
+    var base = pe.base.rgb;
+    if (f.vInfo.y < 0) { base *= f.vN.y; }
+    else { ao = modelCrease(u32(f.vInfo.y), du, dv, vec2(FV_CREASE, FV_CREASE)); }
     RC_DEPTH = lifeDepth(f.vWorld);
     let hz = rcHaze(f.vWorld.z);
     var out: FineOut;
@@ -350,6 +371,6 @@ fn rcFineFrag(f: FineV) -> FineOut {
         out.emit = vec4(rcEmitted(drawn, hz), 1.0);
         return out;
     }
-    out.colour = vec4(hazed(fineLit(pe.base.rgb, f.vWorld, n, ao), hz), 1.0);
+    out.colour = vec4(hazed(fineLit(base, f.vWorld, n, ao), hz), 1.0);
     return out;
 }
