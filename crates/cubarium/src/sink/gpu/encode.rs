@@ -2804,3 +2804,34 @@ pub(super) mod tests;
 #[cfg(test)]
 #[path = "tests/encode_changes.rs"]
 mod changes_tests;
+
+/// SEED-MARKS: the change-only mark pass revisits the faces of listed stands.
+#[cfg(test)]
+mod mark_sites_tests {
+    use super::*;
+    use cubarium_voxel_flora::{Flora, FloraConfig, groundcover::drawn_stand, CoverStock, FieldCell};
+
+    fn stand_on(cfg: &FloraConfig, site: Site) -> Stand {
+        let stock = CoverStock {
+            species: Species::Springturf, cover: 1.0, wood: 0.5, foliage: 0.5, reserve: 0.0, mineral: 0.0,
+            aeration_stress: 0.0, cured: false, dry_s: 0.0, defence: 0.0, light: 0.0, moisture: 1.0,
+            water_m3: 0.0, parcel: 0.0,
+        };
+        drawn_stand(cfg, &FieldCell { site, faces: 1, stocks: vec![stock] }, &stock)
+    }
+
+    #[test]
+    fn listed_stands_add_their_faces_and_a_removal_reads_every_site() {
+        let cfg = FloraConfig::default();
+        let flora = Flora::new(cfg.clone());
+        let (a, b, g) = (Site { x: 1, y: 2, z: 0 }, Site { x: 4, y: 2, z: 0 }, Site { x: 9, y: 2, z: 0 });
+        let stands = [stand_on(&cfg, a), stand_on(&cfg, b)];
+        let fv = FloraView { stands: &stands, config: &cfg, ..flora.view() };
+        let only_ground = StandChanges { old_len: 2, new_len: 2, ground: vec![g], ..StandChanges::default() };
+        assert_eq!(mark_sites(&only_ground, fv).as_deref(), Some(&[g][..]));
+        let one_stand = StandChanges { stands: vec![1], ..only_ground.clone() };
+        assert_eq!(mark_sites(&one_stand, fv).as_deref(), Some(&[g, b][..]), "the listed stand's face, not the other's");
+        let removal = StandChanges { removed: vec![99], ..one_stand };
+        assert_eq!(mark_sites(&removal, fv), None, "a stand gone leaves no face to read: every site");
+    }
+}

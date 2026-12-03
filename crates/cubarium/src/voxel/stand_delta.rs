@@ -1469,3 +1469,8 @@ mod marks_indep;
 #[cfg(test)]
 #[path = "stand_vine_tests.rs"]
 mod vine_tests;
+
+/// SEED-MARKS: no seed mark on a face ground cover holds, in every lane.
+#[cfg(test)]
+#[path = "seed_marks_cover_tests.rs"]
+mod seed_marks_cover_tests;
