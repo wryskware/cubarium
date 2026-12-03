@@ -448,6 +448,15 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   the snails"); colonists might kill lanternjaws out of fear, "or maybe lanterjaw tails have really
   valueable "glow orb" material that lets colonists build artificial lights. i like that version."
   Lanternjaws "should be" scavengers, and could be the night insect hunter ("or one possibility").
+- **Veilhound breeding follows the dry season** (2026-12-02, a leaning, asked while reviewing neon's clock
+  package `eco-c2-clocks`, which moved the breeding window onto a fixed 8-hour year unrelated to the Core's dry
+  season): "probably after dry season. its roughly the same timeframe?" It is not the same timeframe in that
+  package: a dry-season cycle is 9 world days (108 real minutes), the year is 40 (8 hours). Offered the two readings (after every dry season, or after a
+  dry season but at most once a year): "yeah the second reading is better." So: one litter a pack a year at
+  most, conceived after a dry season ends. Not built.
+- **Showing a year pass** (2026-12-02, a question Wrysk raised, nothing decided): "we should think how we want
+  to actually illustrate a year passing though. like are there overall seasonal changes? astrological things
+  that can be tracked? does ecology noticable change over the year in cycles?"
 - **Veilhounds hunt on hunger; young come to the kill** (2026-10-26): the "one big meal every 1-2 days" line
   "as only like, roughly what to expect of their metabolism ... they should just make big kills based on
   hunger (or predicted hunger)". On half-eaten carcasses: "do they actually get full? if so then maybe
@@ -761,6 +770,72 @@ ambient piece stays a mode.
   things from a global world tick like we did with plant and water updates. so movement is still fluid
   but some other systems have more relaxed timing." What may be cut is not chosen. Study (evidence, not
   a decision): `design/7_Research/sim-3x-structural-2026-12-02.md`, merged to main 2026-12-02.
+- **3x, first calls on the study** (2026-12-02, going through
+  `design/7_Research/sim-3x-structural-2026-12-02.md` one topic at a time; these are Wrysk's calls on that
+  study, not ledger entries):
+  - Four changes the study expects to show nothing: lake seepage once a second, animal upkeep (hunger,
+    healing, births, deaths) once a second, smell fields every 2 s, and a single dig no longer rebuilding
+    whole-world tables: "yes on the four items. you can dispatch them whenever."
+  - A slower plant clock, agreed in principle and mild at 1x: "i would do plants on the less aggressive
+    end, at least at 1x play speed, but yes i agree with this in principle. at 2 or 3x it can ramp up. of
+    course this makes the game non-deterministic in a way that the player can affect which isnt really
+    ideal but its probably a fair tradeoff. lets use the measurements to determin the actual clock rates
+    for 1-3x speed." So the plant clock may differ by play speed, the numbers come from measurement, and
+    the cost Wrysk names (the outcome then depends on the speed the player chose) is accepted as "probably
+    a fair tradeoff".
+  - Grass and moss as a carpet instead of stands: "💯. i thought we had already worked on this actually
+    to some extent. grass and moss should probably work more like latticevine. also we need finer LoD
+    models for them too. grass right now just looks weird becuase its a uniform green blanket over
+    everything, which makes it not really read as grass because theres very little texture to it. i think
+    a new grass and moss look goes hand in hand with the carpet conversion task lane." So the conversion
+    has the go, and a new grass and moss look (more texture, finer close-up models, working "more like
+    latticevine": a leaning, "probably") belongs to the same lane. No look is chosen; pictures first.
+  - An open question Wrysk raised: "i suppose no one has measured yet what the shorter days does to
+    affect frame time because of rebuilding the sun shadow map more often?" Not measured as of this date.
+  - Animals' sight through plants and litter (2026-12-02, asked whether to keep it and refresh it every
+    1-2 s or drop it): foliage blocking sight stays, as a leaning: "on one hand, i like the concept of
+    foliage blocking, though ive yet to actually see or notice it in action. i think it will be important
+    for hunting colonists though, which might be where players actually notice if its poorly implemented
+    or not present at all." A 1-2 s refresh is accepted ("1-2s is perfectly acceptable rate to update"),
+    and the update should come from the systems that change things: "cant we fold plant updates to the
+    visibility map into the plant update? ... just seems redundant if theres like a second loop when we
+    already know when the plant updates the first time"; "i still think updates should be driven from
+    plant and litter systems, and not from an independent \"update the vis map\" system". Thinking aloud,
+    not a design ("im kindof just thinking about the problem generally"): a minimum grain for sight, with
+    no update for a change smaller than it, "could be 1 voxel, or it could be subvoxel percentage
+    visibility and whether something is seen is probabilistic over the voxels in line of sight". On
+    litter: "if its stacked even a voxel high we should really start showing it, otherwise theres no way
+    to know its blocking."
+  - Who designs the grass models (2026-12-02): "grass, have fable or astra make the 3d models. we have
+    more astra at the moment so astra xhigh might be best, though fable did an excellent job with the
+    latticevine. itll need my eyes anyway so lets see how astra fares."
+  - No loaders for stale worlds (2026-12-02, on a package that would have converted an existing save's
+    grass and moss on load; Wrysk marked it important): "idc about converting existing saves all that
+    much. i dont want to maintain legacy / dead code for older versions. **this is important** and will
+    remain a pillar thoughout dev until much later in the process when theres a real cutoff. we basically
+    need a new world for all the timing changes that neon is working out right now with the clock changes.
+    a one-off conversion is fine if its like a script and very cheap to make and disposable. i do not want
+    or ever need in-game loaders for stale world versions." So the carpet lane founds new worlds; the
+    load-time converter was stopped and is not merged.
+  - Calm animals deciding less often (2026-12-02, not agreed; a worry and two ideas): "i worry that a calm
+    animal basically has blunted reaction time. i suspect it would be more expensive than its worth, but
+    we could \"alertify\" animals before they actually sense any threat or thing to react to using basic
+    collision boxes / radii. its also possible that we split decision lanes into different sub-clocks. not
+    sure if thatd be useful or not but its an option."
+  - The world tick stays at 20 a second (2026-12-02, asked whether to stay at 20 Hz with 10 Hz kept only
+    as a fallback if the relaxed clocks fall short): "stay 20hz".
+  - Small critters as pods or a density field (2026-12-02, an idea, explicitly not decided): "maybe we can
+    consider dynamically podding when populations get too large. at that point no one will notice. and
+    those pods can be fluid. like a bellwing thats caught and eaten dissapears like an individual. no one
+    is going to be counting that there are actually 700 bellwing on the map. dynamic podding can also do
+    like LoD where zoomed out it doesnt draw nearly as many of a swarm. anyway these are just ideas and i
+    dont think we need to decide now. its kindof a bigger lift than either proposed option imo, but seems
+    the right way to do it. and also its actually like a hybrid of both really." So: individuals stay for
+    now; if this is ever built, the leaning is pods that form only when a population is large, stay
+    fluid, lose members one at a time like individuals, and thin the drawn swarm when zoomed out.
+  - No coarser simulation off camera (2026-12-02, asked whether animals far from the camera and the colony
+    may be stepped coarsely on large worlds): "yah no, coarser sim off camera is not what this sim is
+    about". The 2026-10-18 call stands: the camera decides drawing only.
 - **Colonist party mode** (2026-10-26, "for much later"): "one of them can DJ and they have a party with a
   bunch of cool LED lights (we do the lighting to animate it too) and music and dancing, and like even the
   animals can get involved if theyre on friendly terms with the colonists. like loftstriders wander over and

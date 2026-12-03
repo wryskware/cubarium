@@ -59,6 +59,7 @@ pub struct TouchCursor {
 #[derive(Clone, Debug)]
 pub struct TouchedSince<'a> {
     pub stands: Cow<'a, [u32]>,
+    /// Changed sites, including a departure when an excavation closed a splice epoch.
     pub ground: &'a [Site],
     pub faces: &'a [u32],
     /// PLANT-SPREAD C: the stand list's edit since the cursor (the epochs' splices

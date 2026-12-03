@@ -260,10 +260,10 @@ fn a_pool_on_a_step_rises_as_one_level_surface() {
 
 /// **A pool never takes a member below its retention and held film.** The same step, the
 /// shallow end (columns 4..=5, floor row 3) only 0.018 deep: 0.003 over its retention (0.01)
-/// and held film (0.005). A floor drain under the deep end (column 1) takes water every tick;
-/// shared over the five members it would draw the shallow end down a fifth of it a tick, and
-/// after a few ticks under its floor. The shallow members must keep 0.015 at every substep
-/// (asleep, the share must stop at it and wake them instead; awake, the face from their floor
+/// and held film (0.005). A floor drain under the deep end (column 1) takes water on its phase;
+/// shared over the five members it would draw the shallow end below its floor. The shallow
+/// members must keep 0.015 at every substep (asleep, the share must stop at it and wake them
+/// instead; awake, the face from their floor
 /// carries nothing at the held film), while the deep end keeps draining. Defects caught: a
 /// share clamped at zero water or at the retention alone, a share with no floor at all
 /// (negative fills, a column emptied by its lake's drain).
@@ -285,7 +285,7 @@ fn a_draining_pool_never_takes_a_member_under_its_retention_and_film() {
     let deep0: f64 = (1..=3).map(|x| column(&w, x, 0)).sum();
     let floor = RET + HOLD;
     for t in 0..40 {
-        step(&mut w, 1);
+        w.step_with(1);
         for x in 4..=5 {
             let d = column(&w, x, 0);
             assert!(d >= floor - 1e-12, "tick {t}: shallow column {x} holds {d}, under its retention and film {floor}");
@@ -540,7 +540,7 @@ fn a_slow_floor_drain_empties_a_sleeping_lake_on_time() {
         // against a table holding all the drained water).
         let allowed_ticks = (WAKE * still_head / LAKE_DEPTH * area * depth / (min_flow * crate::DT)).ceil() as usize;
         for tick in 1usize..=300 {
-            step(&mut w, 1);
+            w.step_with(1);
             residual_ok(&w, "slow floor drain");
             if free_total(&w) == 0.0 {
                 return (tick, allowed_ticks);
@@ -552,6 +552,47 @@ fn a_slow_floor_drain_empties_a_sleeping_lake_on_time() {
         let (awake_ticks, _) = run(still_head, false);
         let (asleep_ticks, allowed_ticks) = run(still_head, true);
         println!("still head {still_head}: drained in {asleep_ticks} ticks asleep and {awake_ticks} awake, allowance {allowed_ticks} ticks");
+        assert!(asleep_ticks.abs_diff(awake_ticks) <= allowed_ticks);
+    }
+}
+
+/// **The same race with the floor drain on every water step** (SIM3X-LAKE test pass). With
+/// seepage batched once a slow period, both arms above can finish only on a seepage tick, so
+/// their finish ticks differ by 0 or a whole period and a sleeping lake that lags by less
+/// than the last call's slack passes the one-tick allowance unseen. At `slow_water_every` 1
+/// (the every-step rule) the drain draws every tick, as the test was written for, and the
+/// one-tick allowance means what it says again.
+#[test]
+fn a_slow_floor_drain_empties_a_sleeping_lake_on_time_drawing_every_step() {
+    const INTAKE: f64 = 3e-4;
+    let run = |still_head, enabled| {
+        let mut w = slow_lake(still_head, enabled, INTAKE, 4);
+        w.config.slow_water_every = 1;
+        for x in 1..=2 {
+            fill_slow_lake(&mut w, x, 2, LAKE_DEPTH);
+        }
+        if enabled {
+            settle_asleep(&mut w, &strip(1, 2), 64);
+        }
+        w.lake_drain = vec![(1, 2, 0), (2, 2, 0)];
+        let area = 2.0 * w.config.cell_area();
+        let depth = LAKE_DEPTH * VOXEL_M;
+        let max_table = w.config.aquifer_head_m(w.aquifer_m3 + area * depth);
+        let min_flow = INTAKE * (2.0 * VOXEL_M - max_table);
+        let allowed_ticks = (WAKE * still_head / LAKE_DEPTH * area * depth / (min_flow * crate::DT)).ceil() as usize;
+        for tick in 1usize..=300 {
+            w.step_with(1);
+            residual_ok(&w, "slow floor drain, every step");
+            if free_total(&w) == 0.0 {
+                return (tick, allowed_ticks);
+            }
+        }
+        panic!("still head {still_head}: after 300 ticks the lake holds {} cells", free_total(&w));
+    };
+    for still_head in STILL_HEAD_ARMS {
+        let (awake_ticks, _) = run(still_head, false);
+        let (asleep_ticks, allowed_ticks) = run(still_head, true);
+        println!("every step, still head {still_head}: drained in {asleep_ticks} ticks asleep and {awake_ticks} awake, allowance {allowed_ticks} ticks");
         assert!(asleep_ticks.abs_diff(awake_ticks) <= allowed_ticks);
     }
 }

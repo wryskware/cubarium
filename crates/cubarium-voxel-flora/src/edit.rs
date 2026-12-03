@@ -382,6 +382,18 @@ impl FaceLayer {
 }
 
 impl Flora {
+    // Colony work removes a known run. Keep the reach index and its readers on
+    // the same change log, including the identity splice for a ground-only edit.
+    fn publish_excavation(&mut self, removed: std::ops::Range<usize>) {
+        if let Some(wrap) = self.crowns.wrap() {
+            let old_len = self.stands.len() + removed.len();
+            let splices = crate::Splices::removing(old_len, &removed.collect::<Vec<_>>());
+            self.crowns.refresh_spliced(&self.config, &self.stands, &splices, wrap, false);
+        } else {
+            self.refresh_crowns(None);
+        }
+    }
+
     /// Fell one stand between ticks. The complete split sums to its original stocks;
     /// only the carried wood is booked to the colony. Missing ids change nothing.
     pub fn fell_stand(&mut self, id: u64) -> Option<crate::Felled> {
@@ -425,7 +437,7 @@ impl Flora {
             self.return_pool(stand.site, kind, stock);
         }
         self.book_colony_out(wood);
-        self.refresh_crowns(None);
+        self.publish_excavation(i..i + 1);
         Some(crate::Felled {
             wood,
             litter,
@@ -439,7 +451,8 @@ impl Flora {
     pub fn excavate(&mut self, site: Site) -> crate::DugParcel {
         use crate::{DugParcel, Taken};
         let mut parcel = DugParcel::default();
-        for s in self.stands.drain(crate::on_site(&self.stands, site)) {
+        let removed_stands = crate::on_site(&self.stands, site);
+        for s in self.stands.drain(removed_stands.clone()) {
             parcel.litter.add(Taken {
                 organic: s.material(),
                 mineral: s.mineral,
@@ -449,6 +462,7 @@ impl Flora {
         if let Ok(i) = self.ground.binary_search_by_key(&site, |g| g.site) {
             let g = self.ground.remove(i);
             self.ground_slices.removed(g.site);
+            self.crowns.touched.ground(g.site);
             parcel.litter.add(Taken {
                 organic: g.litter,
                 mineral: g.litter_mineral,
@@ -477,7 +491,7 @@ impl Flora {
         // are invalidated too; move their boundary booking into this parcel.
         let ledger = std::mem::take(&mut self.ledger);
         crate::groundcover::clear(&self.config, &mut self.field, &mut self.ledger, site);
-        self.clear_vines_at(site);
+        self.clear_rooted_vines(site);
         let removed = std::mem::replace(&mut self.ledger, ledger);
         parcel.litter.add(Taken {
             organic: removed.removed_organic_out,
@@ -496,7 +510,7 @@ impl Flora {
         });
         self.book_colony_out(parcel.total(&self.config));
         self.bank_wheel.clear();
-        self.refresh_crowns(None);
+        self.publish_excavation(removed_stands);
         parcel
     }
 
@@ -504,11 +518,18 @@ impl Flora {
     /// lazy provisioning from creating mineral. Existing entries keep their stocks.
     /// The caller supplies canonical support sites from the committed world edit.
     pub fn expose(&mut self, sites: &[Site]) {
+        let before = self.ground.as_ptr();
         for &site in sites {
             if let Err(i) = self.ground.binary_search_by_key(&site, |g| g.site) {
                 self.crowns.touched.ground(site);
                 self.ground.insert(i, Ground::new(site, 0.0));
             }
+        }
+        // A fill over open air may expose a face without excavating one. If it
+        // moved the ground allocation, vouch for the listed arrivals just as
+        // a spread step does when it moves the allocation.
+        if self.ground.as_ptr() != before {
+            self.crowns.touched.epoch(crate::Splices::identity(self.stands.len()), false);
         }
     }
 
