@@ -396,8 +396,8 @@ fn main() {
     let tick_hz = cubarium_voxel::TICK_HZ as u64;
     let window_s = (window_min * 60.0).round() as usize;
     let senses: SenseLog = Arc::new(Mutex::new(HashMap::new()));
-    // Controller samples per window (the senses update every UPDATE_TICKS).
-    let keep = (window_s as u64 * tick_hz / cubarium_voxel_fauna::UPDATE_TICKS.max(1) as u64) as usize + 4;
+    // Controller samples per window (one a cue step, CUE_STEP_TICKS: the old field update).
+    let keep = (window_s as u64 * tick_hz / cubarium_voxel_fauna::CUE_STEP_TICKS.max(1)) as usize + 4;
     println!(
         "# seed {} world {} accepted {} founders {:?} brains {:?} ecology {} | stuck: < {disp_bl} BL in {window_min} min at effort >= {effort_min}; trap < {small_m2} m2",
         seed,

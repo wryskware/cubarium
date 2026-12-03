@@ -237,7 +237,7 @@ fn the_four_fields_at_one_thread_equal_four() {
     let (mut one, mut fl1, mut s1) = make();
     let (mut four, mut fl4, mut s4) = make();
     let fresh = (format!("{:?}", crate::scent::ScentField::default()), format!("{:?}", Senses::new()));
-    for tick in 0..(4 * crate::UPDATE_TICKS) {
+    for tick in 0..(4 * crate::field_period_ticks(&config.cue)) {
         one.step_with_senses(&world, &mut fl1, 1, &mut s1);
         four.step_with_senses(&world, &mut fl4, 4, &mut s4);
         assert_eq!(format!("{s1:?}"), format!("{s4:?}"), "tick {tick}: the cue fields");
@@ -250,8 +250,8 @@ fn the_four_fields_at_one_thread_equal_four() {
 
 /// **FIELD-PHASES: each field updates once a period, on its own tick, never two on one
 /// tick, across a save and load.** The schedule first, for every tick of six periods: each of
-/// the four fields is due on exactly one tick of every [`crate::UPDATE_TICKS`], and no tick
-/// has two due. Then through the static arena's driver (the fixture of
+/// the four fields is due on exactly one tick of every [`crate::field_period_ticks`], and no
+/// tick has two due. Then through the static arena's driver (the fixture of
 /// `the_four_fields_at_one_thread_equal_four`: corpses feed the detritus field, a smelling
 /// lineage keeps the scent field on): the detritus and scent fields change on one residue of
 /// the period each, different ones, once a period; a layer saved and loaded in the middle of
@@ -259,13 +259,14 @@ fn the_four_fields_at_one_thread_equal_four() {
 /// the load as the unbroken layer does.
 #[test]
 fn field_phases_each_field_on_its_own_tick_once_a_period() {
-    use cubarium_voxel::cadence::{FAUNA_FIELDS, on_phase};
-    let period = crate::UPDATE_TICKS;
+    use cubarium_voxel::cadence::{fauna_field_phases, on_phase};
+    let period = crate::field_period_ticks(&FaunaConfig::placeholder().cue);
+    let phases = fauna_field_phases(period);
     for tick in 0..6 * period {
-        let due = FAUNA_FIELDS.iter().filter(|&&p| on_phase(tick, period, p)).count();
+        let due = phases.iter().filter(|&&p| on_phase(tick, period, p)).count();
         assert!(due <= 1, "tick {tick}: {due} fields due");
     }
-    for &p in &FAUNA_FIELDS {
+    for &p in &phases {
         assert_eq!((0..6 * period).filter(|&t| on_phase(t, period, p)).count(), 6, "phase {p}: once a period");
     }
 
@@ -285,11 +286,11 @@ fn field_phases_each_field_on_its_own_tick_once_a_period() {
     let mut flora = Flora::new(FloraConfig::default());
     let mut senses = Senses::new();
     // Per tick (the fauna's tick after the step): whether the detritus and the scent field
-    // changed.
+    // changed (the scent's levels: SIM3X-SMELL's layings between updates are not the field).
     let step = |fauna: &mut Fauna, flora: &mut Flora, senses: &mut Senses| -> (u64, bool, bool) {
-        let (cue, scent) = (senses.fields_text()[0].clone(), format!("{:?}", fauna.core().scent));
+        let (cue, scent) = (senses.fields_text()[0].clone(), fauna.core().scent.levels_text());
         fauna.step_with_senses(&world, flora, 1, senses);
-        (fauna.core().tick, senses.fields_text()[0] != cue, format!("{:?}", fauna.core().scent) != scent)
+        (fauna.core().tick, senses.fields_text()[0] != cue, fauna.core().scent.levels_text() != scent)
     };
     let mut run = Vec::new();
     for _ in 0..13 {

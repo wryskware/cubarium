@@ -1104,10 +1104,11 @@ fn knob_rows() -> Vec<Row> {
         c("half_life_s", "s", pos, "cue half-life").search(0.5, 60.0).log().grade("C"),
         c("fungal_half_life_s", "s", pos, "the fungal field's half-life (the capgnawer's Chem(fungal)): a longer scent reaches farther groves")
             .search(2.0, 1200.0).log(),
-        c("diffuse_fraction", "fraction per update", fraction, "convex nearest-neighbour diffusion mix").search(0.05, 0.9).grade("C"),
+        c("diffuse_fraction", "fraction per 0.5 s step", fraction, "convex nearest-neighbour diffusion mix").search(0.05, 0.9).grade("C"),
         c("threshold", "cue units", nonneg, "cue values below this are dropped after an update").grade("N"),
         c("pool_bulk_density", "organic units/m^3", pos, "bulk density a ground pool's physical height is computed with")
             .digest().grade("D"),
+        c("field_period_s", "s", pos, "how often each smell field (detritus, fungal, film, animal scent) updates; an update runs the elapsed time in whole 0.5 s steps, so reach and fade do not change, only how stale a reading may be (rounded to whole steps)"),
     ]);
 
     // `fauna.teachers.*`: the heuristic controllers' reflexes.
@@ -1242,7 +1243,7 @@ fn knob_rows() -> Vec<Row> {
     rows.extend([
         sk("cell_m", "m", pos, "the scent field's cell (rounded to whole voxels): the connected surface faces in a cell are one node").search(0.25, 2.0),
         sk("half_life_s", "s", pos, "scent's half-life").search(5.0, 1200.0).log(),
-        sk("diffuse_fraction", "fraction per update", fraction, "the share of a node's difference to its neighbours mixed in per 0.5 s update").search(0.05, 1.0),
+        sk("diffuse_fraction", "fraction per 0.5 s step", fraction, "the share of a node's difference to its neighbours mixed in per 0.5 s step").search(0.05, 1.0),
         sk("threshold", "scent units", nonneg, "levels below this are dropped after an update"),
         sk("deposit_per_s", "scent units per organic unit per s", nonneg, "what a standing body lays, by its organic matter").search(0.1, 10.0).log(),
         sk("carrion_per_s", "scent units per organic unit per s", nonneg, "what carrion lays, by its stock").search(0.1, 10.0).log(),

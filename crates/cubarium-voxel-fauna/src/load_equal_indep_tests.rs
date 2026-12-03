@@ -555,7 +555,7 @@ fn a_cooldown_ending_on_the_load_tick_ends_there_in_both_runs() {
 #[test]
 fn scent_is_ready_at_world_decode_and_at_the_first_read_after_a_bare_decode() {
     let (mut world, mut flora, mut fauna) = populated(5, Topology::Ring);
-    for _ in 0..crate::UPDATE_TICKS {
+    for _ in 0..crate::field_period_ticks(&fauna.config().cue) {
         tick(&mut world, &mut flora, &mut fauna, 1);
     }
     let view = world.view();

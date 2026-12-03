@@ -19,10 +19,11 @@
 //! | every | the plant slices (`cubarium-voxel-flora`, slice k on slot k of the plant clock) | world tick | 1 (each slice 40) |
 //! | every | the animals' water map: one run of a twentieth of the ripple-snails' walking-graph faces, run `t mod 20` on fauna tick `t` (`cubarium-voxel-fauna`'s `maps::water`, MAPS-SPREAD) | fauna tick | 1 (each run 20) |
 //! | 0 | the weather's minute | world tick | 1200 |
-//! | 1, 11 | the animals' detritus cue field | [`FAUNA_FIELDS`]`[0]` = [`FAUNA_FIELD`] = 2, fauna tick | 10 |
-//! | 4, 14 | the fungal cue field | [`FAUNA_FIELDS`]`[1]` = 5, fauna tick | 10 |
-//! | 6, 16 | the film cue field | [`FAUNA_FIELDS`]`[2]` = 7, fauna tick | 10 |
-//! | 8, 18 | the scent field | [`FAUNA_FIELDS`]`[3]` = 9, fauna tick | 10 |
+//! | 1 (step 1 of 40) | the animals' detritus cue field | [`fauna_field_phases`]`[0]` = [`FAUNA_FIELD`] = 2, fauna tick | 40 |
+//! | 14 (step 14 of 40) | the fungal cue field | [`fauna_field_phases`]`[1]` = 15, fauna tick | 40 |
+//! | 6 (step 26 of 40) | the film cue field | [`fauna_field_phases`]`[2]` = 27, fauna tick | 40 |
+//! | 18 (step 38 of 40) | the scent field | [`fauna_field_phases`]`[3]` = 39, fauna tick | 40 |
+//! | 8, 18 | the scent field's bodies' laying (SIM3X-SMELL) | [`FAUNA_FIELDS`]`[3]` = 9, fauna tick | 10 |
 //! | 3 | the slow water phases | [`SLOW_WATER`] = 3, world tick | 20 water steps |
 //! | 5 | the walking graphs' water read | [`ROUTE_WATER`] = 6, fauna tick | 20 |
 //! | 7 | the observer's publication | [`PUBLISH`] = 8, the tick after the step | 20 |
@@ -40,7 +41,11 @@
 //! periods `a` and `b` meet exactly when their steps agree mod `gcd(a, b)`; every period above
 //! is a multiple of 10 or 20, so distinct steps mod 20 (and the cue fields off the others' steps
 //! mod 10) keep them apart. The four cue fields shared one tick until FIELD-PHASES
-//! (2026-11-30); each now has its own, so no tick updates more than one. A knob that sets another period can bring two together again;
+//! (2026-11-30); each now has its own, so no tick updates more than one. SIM3X-SMELL
+//! (2026-12-02): they update every 40 ticks (`fauna.cue.field_period_s`, 2 s), each on one of
+//! the four steps of the period that carry its residue mod 10 ([`fauna_field_phases`]: fauna
+//! ticks 2, 15, 27 and 39 mod 40), so one field falls in each ten ticks and the residues mod 10,
+//! which keep them off the other pieces, are the table's. A knob that sets another period can bring two together again;
 //! nothing breaks, they only share a tick.
 //!
 //! Two of the animals' maps are not phased, and the table names them so that no one looks
@@ -54,12 +59,22 @@
 //! design notes count from tick 0), and the weather's and the vitals' small reads. Every other
 //! piece moved off it.
 
-/// The animals' detritus cue field (`cubarium-voxel-fauna`'s `step::field`, every
-/// `UPDATE_TICKS`): the first of [`FAUNA_FIELDS`], where all four were until FIELD-PHASES.
+/// The animals' detritus cue field (`cubarium-voxel-fauna`'s `step::field`, once every
+/// `fauna.cue.field_period_s`): the first of [`FAUNA_FIELDS`], where all four were until FIELD-PHASES.
 pub const FAUNA_FIELD: u64 = 2;
-/// The four cue fields' phases (FIELD-PHASES), in the fauna's tick: detritus, fungal, film,
-/// scent. One field a tick; each still every `UPDATE_TICKS` (10).
+/// The four cue fields' residues mod 10 (FIELD-PHASES), in the fauna's tick: detritus, fungal,
+/// film, scent. Their phases in a period are [`fauna_field_phases`].
 pub const FAUNA_FIELDS: [u64; 4] = [FAUNA_FIELD, 5, 7, 9];
+
+/// **The four cue fields' phases for a period of `every` fauna ticks** (SIM3X-SMELL): detritus,
+/// fungal, film, scent, each on its residue of [`FAUNA_FIELDS`] mod 10, the `k`-th field moved
+/// `k` quarters of the period on in whole tens (fauna ticks 2, 15, 27, 39 of 40), so they fall
+/// one in each ten ticks of the period. A period under 40 keeps [`FAUNA_FIELDS`] as they are
+/// (the old 10-tick period's 2, 5, 7, 9).
+pub fn fauna_field_phases(every: u64) -> [u64; 4] {
+    let quarter = 10 * (every / 40);
+    [0u64, 1, 2, 3].map(|k| FAUNA_FIELDS[k as usize] + k * quarter)
+}
 /// The slow water phases, drainage and the water table ([`crate::World::slow_water_due`]), in
 /// water steps.
 pub const SLOW_WATER: u64 = 3;
@@ -171,6 +186,26 @@ mod tests {
         for t in 0..12_000u64 {
             let due: Vec<usize> = (0..pieces.len()).filter(|&i| on_phase(t, pieces[i].0, pieces[i].1)).collect();
             assert!(due.len() <= 1, "step {t}: {due:?} meet");
+        }
+    }
+
+    /// SIM3X-SMELL: at a period of 40 (2 s) the four cue fields fall one in each ten ticks, on
+    /// their residues mod 10; at the old 10 they are the old phases; at any period that is a
+    /// multiple of 10 no two fields share a tick and each falls once a period.
+    #[test]
+    fn the_cue_field_phases_spread_over_the_period() {
+        assert_eq!(fauna_field_phases(10), FAUNA_FIELDS, "the old period keeps the old phases");
+        let p = fauna_field_phases(40);
+        assert_eq!(p.map(|x| x % 10), FAUNA_FIELDS, "each field keeps its residue mod 10");
+        assert_eq!(p.map(|x| x / 10), [0, 1, 2, 3], "one field in each ten ticks");
+        for every in [10u64, 20, 30, 40, 80, 120, 400] {
+            let phases = fauna_field_phases(every);
+            for t in 0..3 * every {
+                assert!(phases.iter().filter(|&&ph| on_phase(t, every, ph)).count() <= 1, "period {every}, tick {t}");
+            }
+            for ph in phases {
+                assert_eq!((0..3 * every).filter(|&t| on_phase(t, every, ph)).count(), 3, "period {every}: once a period");
+            }
         }
     }
 }

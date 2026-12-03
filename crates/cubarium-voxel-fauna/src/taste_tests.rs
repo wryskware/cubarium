@@ -71,7 +71,7 @@ fn fungal_read(world: &World, flora: &Flora, cap_x: f64) -> f64 {
     let id = introduce(&mut fauna, world, GNAWER, StartingStores { body: core.body_min / core.body_max, reserve: 0.3 });
     place(&mut fauna, id, cap_x - 1.0, 6.5 * VOXEL_M, EAST);
     let mut senses = crate::Senses::with_cue(fauna.config().cue);
-    for _ in 0..(8.0 * 300.0 / crate::senses::UPDATE_S).ceil() as usize {
+    for _ in 0..(8.0 * 300.0 / crate::senses::CUE_STEP_S).ceil() as usize {
         senses.update(&world.view(), &flora.view());
     }
     let i = fauna.animals().iter().position(|a| a.id == id).expect("alive");

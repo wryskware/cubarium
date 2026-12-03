@@ -214,12 +214,16 @@ fn tick_tails_the_periodic_pieces_no_longer_stack() {
     // read the fauna's tick and the publication the tick after the step, both one higher, so
     // their step is their constant less one (`cadence.rs`'s table).
     let one_lower = |phase: u64| (phase + 19) % 20;
+    let fields = cubarium_voxel_fauna::field_period_ticks(&fauna.cue);
+    let field_phases = cadence::fauna_field_phases(fields);
     let pieces: Vec<(&str, u64, u64, u64)> = vec![
-        // FIELD-PHASES: the four cue fields, all on one tick before, one each after.
-        ("detritus field", cubarium_voxel_fauna::UPDATE_TICKS, 0, one_lower(cadence::FAUNA_FIELDS[0])),
-        ("fungal field", cubarium_voxel_fauna::UPDATE_TICKS, 0, one_lower(cadence::FAUNA_FIELDS[1])),
-        ("film field", cubarium_voxel_fauna::UPDATE_TICKS, 0, one_lower(cadence::FAUNA_FIELDS[2])),
-        ("scent field", cubarium_voxel_fauna::UPDATE_TICKS, 0, one_lower(cadence::FAUNA_FIELDS[3])),
+        // FIELD-PHASES: the four cue fields, all on one tick before, one each after; every
+        // `fauna.cue.field_period_s` since SIM3X-SMELL (40 ticks), so their step is the phase
+        // less one in that period.
+        ("detritus field", fields, 0, (field_phases[0] + fields - 1) % fields),
+        ("fungal field", fields, 0, (field_phases[1] + fields - 1) % fields),
+        ("film field", fields, 0, (field_phases[2] + fields - 1) % fields),
+        ("scent field", fields, 0, (field_phases[3] + fields - 1) % fields),
         ("slow water", u64::from(world.slow_water_every.max(1)), 0, cadence::SLOW_WATER),
         ("route water", ticks(fauna.teachers.route_water_every_s), 1, one_lower(cadence::ROUTE_WATER)),
         ("publication", ticks(cubarium_observatory::Cadence::default().sim_s), 0, one_lower(cadence::PUBLISH)),

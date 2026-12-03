@@ -123,18 +123,19 @@ fn bytes(sim: &Sim) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     (sim.world().save(), cubarium_voxel_flora::snapshot::encode(sim.flora()), sim.fauna().save())
 }
 
-/// **An asynchronous session save, taken while the detritus, fungal and film fields are 1, 8
-/// and 6 ticks from their last updates and the water map holds water the world no longer has,
+/// **An asynchronous session save, taken while the detritus, fungal and film fields are three
+/// different ages from their last updates and the water map holds water the world no longer has,
 /// with the live world dug right after the copy and before the write, resumes through the
 /// store and `install` as the world never saved**, its three layers equal to the twin's at every
 /// one of the 25 ticks after.
 #[test]
 fn load_maps_session_save_with_three_cue_ages_and_a_dig_after_the_copy_resumes_as_never_saved() {
-    // The fields' ages at the save (fauna tick = world tick here): one field a tick, each every
-    // `UPDATE_TICKS`, on `cadence::FAUNA_FIELDS` (detritus, fungal, film).
-    let ages: Vec<u64> = cubarium_voxel::cadence::FAUNA_FIELDS[..3]
+    // The fields' ages at the save (fauna tick = world tick here): one field a tick, each once a
+    // period (`fauna.cue.field_period_s`), on `cadence::fauna_field_phases` (detritus, fungal, film).
+    let every = cubarium_voxel_fauna::field_period_ticks(&cubarium_voxel_fauna::CueConfig::default());
+    let ages: Vec<u64> = cubarium_voxel::cadence::fauna_field_phases(every)[..3]
         .iter()
-        .map(|&p| (SAVE_AT + cubarium_voxel_fauna::UPDATE_TICKS - p % cubarium_voxel_fauna::UPDATE_TICKS) % cubarium_voxel_fauna::UPDATE_TICKS)
+        .map(|&p| (SAVE_AT + every - p % every) % every)
         .collect();
     assert!(ages[0] != ages[1] && ages[1] != ages[2] && ages[0] != ages[2], "fixture: three cue ages at the save ({ages:?})");
 
