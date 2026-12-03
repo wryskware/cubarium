@@ -40,6 +40,7 @@ use cubarium::present::srgb_linear;
 use cubarium::voxel::VoxelConfig;
 use cubarium::voxel::cover_looks::{self, Cell, Colours, CoverLook, Env, FaceIn, Level, NO_GROUND, Neighbours};
 use cubarium::voxel::stand::{Part, Stands};
+use cubarium_gpu::wgpu_backend::render_core::meadow;
 use cubarium_gpu::fine::{Colour, Fill, Grid, LodLook, Model, ModelSpec, ideal_level};
 use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, CoreLook, CoreView, FineInstance, FinePlace, RenderCore};
 use cubarium_voxel::World;
@@ -447,6 +448,7 @@ struct Brick {
     faces: usize,
     near_cells: usize,
     mid_cells: usize,
+    far_cells: usize,
     /// Quads per level, finest first.
     quads: Vec<usize>,
 }
@@ -472,11 +474,12 @@ struct Key {
     z: u32,
     band: u32,
     near: bool,
+    quarter: bool,
 }
 
 impl Key {
     fn id(&self) -> u64 {
-        (u64::from(self.x) << 22) | (u64::from(self.z) << 6) | (u64::from(self.band) << 1) | u64::from(self.near)
+        (u64::from(self.x) << 34) | (u64::from(self.z) << 18) | (u64::from(self.band) << 2) | (u64::from(self.quarter) << 1) | u64::from(self.near)
     }
 }
 
@@ -488,14 +491,25 @@ fn brick(look: &dyn CoverLook, faces: &[(FaceIn, Neighbours)], env: &Env<'_>, wi
     let mut out = Vec::new();
     let painted = look.meadow().is_some();
     let mut levels: Vec<(i32, Vec<([i32; 3], u32, u8)>)> = Vec::new();
-    let wants = if key.near && look.has_near() { vec![Level::Near, Level::Mid] } else { vec![Level::Mid] };
-    for level in wants {
-        let s = level.scale();
+    let layered = look.meadow().filter(|m| m.layered);
+    let mut scales = Vec::new();
+    if key.near && look.has_near() { scales.push(8); }
+    if layered.is_some() {
+        if key.quarter { scales.push(4); }
+        scales.push(2);
+    } else {
+        scales.push(1);
+    }
+    for s in scales {
         let mut cells = Vec::new();
         for (f, nb) in faces {
             out.clear();
             let env = Env { wind: wind(f.site), ..*env };
-            look.cells(f, nb, level, &env, &mut out);
+            if let Some(m) = layered.filter(|_| s < 8) {
+                m.clump(f, s, &mut out);
+            } else {
+                look.cells(f, nb, if s == 8 { Level::Near } else { Level::Mid }, &env, &mut out);
+            }
             for cell in &out {
                 let p = [
                     f.site.x as i32 * s + cell.at[0],
@@ -528,9 +542,9 @@ fn brick(look: &dyn CoverLook, faces: &[(FaceIn, Neighbours)], env: &Env<'_>, wi
     let grids: Vec<(i32, Grid, usize)> = levels.iter().map(|(s, cells)| (*s, grid_of(cells, &mut palette, &mut index), cells.len())).collect();
     let colours: Vec<Colour> = palette.iter().map(|&rgb| Colour { base: srgb_linear(rgb), emit: None }).collect();
     let mut model: Option<Model> = None;
-    let (mut near_cells, mut mid_cells) = (0, 0);
+    let (mut near_cells, mut mid_cells, mut far_cells) = (0, 0, 0);
     for (s, grid, n) in grids {
-        if s == 1 { mid_cells = n } else { near_cells = n }
+        match s { 8 => near_cells = n, 2 => far_cells = n, _ => mid_cells = n }
         let spec = ModelSpec {
             name: look.name().into(),
             finest: 1.0 / s as f32,
@@ -553,7 +567,7 @@ fn brick(look: &dyn CoverLook, faces: &[(FaceIn, Neighbours)], env: &Env<'_>, wi
     }
     let model = model.expect("a level");
     let quads = model.levels.iter().map(|l| l.faces.len()).collect();
-    Ok(Some(Brick { pos: [key.x as f32, 0.0, key.z as f32], model, faces: faces.len(), near_cells, mid_cells, quads }))
+    Ok(Some(Brick { pos: [key.x as f32, 0.0, key.z as f32], model, faces: faces.len(), near_cells, mid_cells, far_cells, quads }))
 }
 
 /// The faces' groups a set of views sees: each 8x8 brick whose middle falls in some view
@@ -561,7 +575,8 @@ fn brick(look: &dyn CoverLook, faces: &[(FaceIn, Neighbours)], env: &Env<'_>, wi
 /// level finer than a world voxel (by a quarter level's margin); mid-only bricks are merged
 /// into 64x64 blocks.
 fn groups(faces: &Faces, views: &[CoreView], fov: f32, height: u32, fine_target_px: Option<f32>, near_brick: u32, looks: &[Arm]) -> BTreeMap<Key, Vec<(FaceIn, Neighbours)>> {
-    let meadow = looks.iter().any(|a| a.look.meadow().is_some());
+    let layered = looks.iter().any(|a| a.look.meadow().is_some_and(|m| m.layered));
+    let legacy_paint = looks.iter().any(|a| a.look.meadow().is_some_and(|m| !m.layered));
     let ordinary = looks.iter().any(|a| a.look.meadow().is_none());
     let mut by8: BTreeMap<(u32, u32), Vec<&FaceIn>> = BTreeMap::new();
     for f in &faces.faces {
@@ -570,18 +585,27 @@ fn groups(faces: &Faces, views: &[CoreView], fov: f32, height: u32, fine_target_
     let mut out: BTreeMap<Key, Vec<(FaceIn, Neighbours)>> = BTreeMap::new();
     for (&(x, z), list) in &by8 {
         let y = list.iter().map(|f| f.site.y as f32).sum::<f32>() / list.len() as f32 + 1.0;
-        let (mut any, mut near) = (false, false);
+        let (mut any, mut near, mut quarter) = (false, false, false);
+        let rise = list.iter().map(|f| (f.site.y as f32 + 1.0 - y).abs()).fold(0.0, f32::max);
+        let radius = (32.0 + rise*rise).sqrt() + 2.0;
         // Each lap of the ring a view may see it on (x always wraps; z when the world does).
         let (w, d) = (faces.width as f32, faces.depth as f32);
         let zl: &[f32] = if faces.wrap_z { &[-1.0, 0.0, 1.0] } else { &[0.0] };
         for v in views {
             for lx in [-1.0f32, 0.0, 1.0] {
                 for &lz in zl {
-                    let (px, inside) = project(v, fov, height, [x as f32 + 4.0 + lx * w, y, z as f32 + 4.0 + lz * d], 0.25);
+                    let centre = [x as f32 + 4.0 + lx * w, y, z as f32 + 4.0 + lz * d];
+                    let (px, inside) = project(v, fov, height, centre, 0.25);
                     if inside {
                         any = true;
                         near |= fine_target_px.is_some_and(|target| ordinary && ideal_level(px, 0.125, target) < 2.75
-                            || meadow && cubarium_gpu::wgpu_backend::render_core::meadow::relief(px) > 0.0);
+                            || legacy_paint && meadow::relief(px) > 0.0);
+                        if layered {
+                            let focal = height as f32 / (2.0*(0.5*fov.to_radians()).tan());
+                            let closest = focal / (focal/px - radius).max(0.5);
+                            near |= fine_target_px.is_some() && closest > meadow::BANDS[2];
+                            quarter |= closest > meadow::BANDS[0];
+                        }
                     }
                 }
             }
@@ -591,9 +615,10 @@ fn groups(faces: &Faces, views: &[CoreView], fov: f32, height: u32, fine_target_
         }
         for f in list {
             let key = if near {
-                Key { x: f.site.x / near_brick * near_brick, z: f.site.z / near_brick * near_brick, band: f.site.y / 24, near }
+                Key { x: f.site.x / near_brick * near_brick, z: f.site.z / near_brick * near_brick, band: f.site.y / 24, near, quarter }
             } else {
-                Key { x: f.site.x / 64 * 64, z: f.site.z / 64 * 64, band: f.site.y / 128, near }
+                let (side, band) = if layered { (16, 32) } else { (64, 128) };
+                Key { x: f.site.x / side * side, z: f.site.z / side * side, band: f.site.y / band, near, quarter }
             };
             out.entry(key).or_default().push((**f, faces.neighbours(f)));
         }
@@ -713,28 +738,33 @@ fn draw_look(look: &dyn CoverLook, li: usize, groups: &BTreeMap<Key, Vec<(FaceIn
     let mut instances = app.1.to_vec();
     let (mut faces, mut near_cells, mut mid_cells, mut drawn, mut bricks) = (0usize, 0usize, 0usize, 0usize, 0usize);
     let mut quads = [0usize; 4];
+    let mut far_cells = 0;
+    let layered = look.meadow().is_some_and(|m| m.layered);
     for (k, b) in keys.iter().zip(built) {
         let Some(b) = b? else { continue };
         bricks += 1;
         faces += b.faces;
         near_cells += b.near_cells;
         mid_cells += b.mid_cells;
-        let first = if b.near_cells == 0 { 3 } else { 0 };
-        for (i, q) in b.quads.iter().enumerate() {
-            quads[first + i] += q;
+        far_cells += b.far_cells;
+        for (level, q) in b.model.levels.iter().zip(&b.quads) {
+            let slot = match (1.0 / level.size).round() as i32 { 8 => 0, 4 => 1, 2 => 2, _ => 3 };
+            quads[slot] += q;
         }
         // The level the pass picks here by its own rule, from the anchor's voxel (estimate).
         let px = [-1.0f32, 0.0, 1.0].iter()
             .map(|lx| project(view, fov, height, [b.pos[0] + 4.0 + lx * world.config().width as f32, b.model.centre[1], b.pos[2] + 4.0], 0.0))
             .filter(|p| p.1).map(|p| p.0).fold(0.0f32, f32::max);
         let lvl = ideal_level(px, b.model.finest, target_px).round().clamp(0.0, (b.model.levels.len() - 1) as f32) as usize;
-        if look.meadow().is_none() || cubarium_gpu::wgpu_backend::render_core::meadow::relief(px) > 0.0 {
+        if layered && px > 0.0 {
+            drawn += b.model.levels.iter().filter(|l| meadow::visible(l.size, px, px)).map(|l| l.faces.len()).sum::<usize>();
+        } else if look.meadow().is_none() || !layered && meadow::relief(px) > 0.0 {
             drawn += b.quads[lvl];
         }
         instances.push(FineInstance {
             key: (1 << 61) | ((li as u64) << 40) | k.id(),
             model: models.len(),
-            place: if look.meadow().is_some() { FinePlace::Meadow { pos: b.pos, layered: look.meadow().unwrap().layered } } else { FinePlace::Free { pos: b.pos, heading: std::f32::consts::FRAC_PI_2 } },
+            place: if look.meadow().is_some() { FinePlace::Meadow { pos: b.pos, layered } } else { FinePlace::Free { pos: b.pos, heading: std::f32::consts::FRAC_PI_2 } },
         });
         models.push(b.model);
     }
@@ -742,7 +772,7 @@ fn draw_look(look: &dyn CoverLook, li: usize, groups: &BTreeMap<Key, Vec<(FaceIn
     for (k, v) in [
         ("faces", faces), ("candidate_faces", groups.values().map(Vec::len).sum()),
         ("near_faces", groups.iter().filter(|(k, _)| k.near && look.has_near()).map(|(_, v)| v.len()).sum()),
-        ("instances", bricks), ("near_cells", near_cells), ("mid_cells", mid_cells),
+        ("instances", bricks), ("near_cells", near_cells), ("mid_cells", mid_cells), ("far_cells", far_cells),
         ("quads_eighth", quads[0]), ("quads_quarter", quads[1]), ("quads_half", quads[2]), ("quads_mid", quads[3]),
         ("quads_drawn_estimate", drawn),
     ] {
@@ -814,21 +844,23 @@ fn main() -> Result<()> {
     let t0 = Instant::now();
     let (world, mut flora, mut fauna) = load(&args.save)?;
     if args.contrast { contrast_subjects(&world, &mut flora, &mut fauna, cams[0].1)?; }
-    let mut meadow = cover_looks::meadow::PAINTED;
     let c = world.config();
-    meadow.periods = [c.width, if c.topology.wraps_z() { c.depth } else { 0 }];
-    if !args.meadow_scales.is_empty() {
-        meadow.scales = args.meadow_scales.as_slice().try_into().context("supply three meadow scales")?;
+    let mut meadows = [cover_looks::meadow::PAINTED, cover_looks::meadow::LAYERED];
+    for meadow in &mut meadows {
+        meadow.periods = [c.width, if c.topology.wraps_z() { c.depth } else { 0 }];
+        if !args.meadow_scales.is_empty() {
+            meadow.scales = args.meadow_scales.as_slice().try_into().context("supply three meadow scales")?;
+        }
+        if !args.meadow_weights.is_empty() {
+            meadow.weights = args.meadow_weights.as_slice().try_into().context("supply three meadow weights")?;
+        }
+        ensure!(meadow.scales.iter().all(|s| s.is_finite() && *s >= 1.0)
+            && meadow.weights.iter().all(|s| s.is_finite() && *s >= 0.0), "invalid meadow octaves");
     }
-    if !args.meadow_weights.is_empty() {
-        meadow.weights = args.meadow_weights.as_slice().try_into().context("supply three meadow weights")?;
-    }
-    ensure!(meadow.scales.iter().all(|s| s.is_finite() && *s >= 1.0)
-        && meadow.weights.iter().all(|s| s.is_finite() && *s >= 0.0), "invalid meadow octaves");
     let arms: Vec<Arm> = args.looks.iter().map(|n| {
         let (base, still) = match n.strip_suffix(":still") { Some(b) => (b, true), None => (n.as_str(), false) };
-        let look = if base == meadow.name() { Some(&meadow as &dyn CoverLook) } else { cover_looks::by_name(base) }.with_context(|| format!("no candidate {base}"))?;
-        Ok(Arm { look, name: if still { format!("{base}-still") } else { base.to_string() }, wind: if still { 0.0 } else { args.wind.unwrap_or(if look.meadow().is_some() { 1.0 } else { 0.0 }) } })
+        let look = meadows.iter().find(|m| base == m.name()).map(|m| m as &dyn CoverLook).or_else(|| cover_looks::by_name(base)).with_context(|| format!("no candidate {base}"))?;
+        Ok(Arm { look, name: if still { format!("{base}-still") } else { base.to_string() }, wind: if still { 0.0 } else { args.wind.unwrap_or(if look.meadow().is_some_and(|m| !m.layered) { 1.0 } else { 0.0 }) } })
     }).collect::<Result<_>>()?;
     ensure!(args.today != !arms.is_empty(), "give --today or --looks");
     let species: Vec<Species> = if arms.is_empty() { vec![Species::Springturf] } else {
