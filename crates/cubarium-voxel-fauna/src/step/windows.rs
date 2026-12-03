@@ -46,6 +46,22 @@ pub(crate) fn first_feedback(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>)
     });
 }
 
+#[cfg(test)]
+thread_local! {
+    /// BELLWING-T1's comparison arm: every perched flyer casts its fan, as before.
+    pub(crate) static FANLESS_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+fn fanless_off() -> bool {
+    FANLESS_OFF.with(std::cell::Cell::get)
+}
+
+#[cfg(not(test))]
+fn fanless_off() -> bool {
+    false
+}
+
 /// Step 4: the **controller stage** — sample every free, awake founder whose controller period is
 /// due, consume its prior-interval feedback into the observation, and hold the resolved
 /// actions until the next sampling.
@@ -131,6 +147,28 @@ pub(crate) fn controllers(
         }
         w
     };
+    // BELLWING-T1: a perched flyer whose controller never reads its fan while perched
+    // (the hover-sip teacher) is observed in full but casts no fan: resting fed, rained in or
+    // waiting on a take-off, it replans every tick, and every branch it can take perched
+    // answers before the fan. Not for a body whose observation is recorded (the tap, a tail
+    // reader, a dry teacher's copy), which keeps the whole of it. The shared occupancy and
+    // bloom heads below are prepared as before (a fanless body still counts as observed in
+    // full), so what the other bodies read is unchanged.
+    let fanless: Vec<bool> = animals
+        .iter()
+        .enumerate()
+        .map(|(i, a)| {
+            full_observation[i]
+                && !wants_tail[i]
+                && a.mobility.mode == crate::MobilityMode::Perched
+                && a.founder.is_some_and(|f| {
+                    fauna.config.founder(f).flight.is_some()
+                        && !fauna.dry.wants(f, fauna.controllers.layer(a.id))
+                })
+                && fauna.controllers.fanless_when_perched(a.id)
+                && !fanless_off()
+        })
+        .collect();
     let clock = crate::observe_v3::Clock { clock_on: sky.clock_on, daylight: sky.daylight, day_phase: fauna.day_phase };
     {
         let tailed = || due.iter().filter(|&&i| wants_tail[i]).filter_map(|&i| animals[i].founder);
@@ -205,6 +243,7 @@ pub(crate) fn controllers(
         threads,
         &due,
         &full_observation,
+        &fanless,
         &wants_tail,
         clock,
         &v2_cone,

@@ -147,6 +147,15 @@ pub trait Controller: Send + Sync {
         false
     }
 
+    /// Whether this controller's answer to a flyer observation whose `Air` channel reads
+    /// perched never depends on the `Fan` channels (BELLWING-T1). Returning true promises
+    /// that, for any observation reading perched, the answer and the memory left behind are
+    /// the same whatever the fan holds, so a perched body's fan need not be cast. Policies and
+    /// diagnostic controllers receive the fan by default.
+    fn fanless_when_perched(&self) -> bool {
+        false
+    }
+
     /// The declared reflex layer. Brains and diagnostic scripts receive only body
     /// constraints; the live teachers opt into the complete heuristic layer.
     fn layer(&self) -> Layer {
@@ -483,6 +492,12 @@ impl FounderControllers {
     pub(crate) fn taste_only(&self, id: u64) -> bool {
         self.entries.binary_search_by_key(&id, |e| e.0)
             .is_ok_and(|at| self.entries[at].1.taste_only())
+    }
+
+    /// [`Controller::fanless_when_perched`] of a body's controller; false without one.
+    pub(crate) fn fanless_when_perched(&self, id: u64) -> bool {
+        self.entries.binary_search_by_key(&id, |e| e.0)
+            .is_ok_and(|at| self.entries[at].1.fanless_when_perched())
     }
 
     /// ECS-S3: the controllers of `ids` (id order, distinct) taken out, `(id, controller)` in id
@@ -1680,6 +1695,16 @@ impl Controller for HoverSip {
         // Between replans, drive either holds its answer or stops for a fresh taste.
         // Neither branch consumes Self, Air or Fan. The mouth still samples each tick.
         self.since + 1 < HOVER_SIP_REPLAN && self.last != Actions::REST
+    }
+
+    /// BELLWING-T1: perched, every branch of [`HoverSip::drive`] answers before the fan is
+    /// read — the hold, the sip, the downpour's stop (`perched` short-circuits its foliage
+    /// turn) and the perched take-off; the wander and the escape, which read the fan and the
+    /// rest of the observation, run only aloft. A perched body resting fed (its answer
+    /// replaced by the fed-rest rule), rained in, or waiting out a take-off replans every
+    /// sample (`last` is rest) and so read the 45-ray fan every tick for nothing.
+    fn fanless_when_perched(&self) -> bool {
+        true
     }
 
     fn drive(&mut self, o: &[f64]) -> Response {

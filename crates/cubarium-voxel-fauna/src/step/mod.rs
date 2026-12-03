@@ -608,6 +608,9 @@ mod rhythm_tests;
 #[path = "../light_tests.rs"]
 mod light_tests;
 #[cfg(test)]
+#[path = "../fanless_perch_tests.rs"]
+mod fanless_perch_tests;
+#[cfg(test)]
 #[path = "../nectar_scent_tests.rs"]
 mod nectar_scent_tests;
 #[cfg(test)]
