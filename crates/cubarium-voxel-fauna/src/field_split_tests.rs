@@ -118,7 +118,7 @@ fn exact(threads: usize) {
                     // The live stage calls the split from one of several field jobs.
                     // Exercise that nested scope on the same compute pool too.
                     let jobs: Vec<crate::par::Job<'_, f64>> = vec![
-                        Box::new(|| split.update_with_threads(&view, &fv, threads, 1)),
+                        Box::new(|| split.update_with_threads(&view, &fv, threads)),
                         Box::new(|| 0.0),
                     ];
                     let b = crate::par::run(threads, jobs)[0];
@@ -146,7 +146,7 @@ fn exact(threads: usize) {
                 };
                 assert_eq!(
                     serial.serial_update(&view, &fv).to_bits(),
-                    split.update_with_threads(&view, &fv, threads, 1).to_bits()
+                    split.update_with_threads(&view, &fv, threads).to_bits()
                 );
                 assert_eq!(bytes(&serial), bytes(&split));
             }
@@ -196,7 +196,7 @@ impl DetritusField {
                     };
                     let n = n as usize;
                     // Ground is one entry per site, so a face is a source once.
-                    self.emit[n] = (detritus_of(g) / self.cue.emit_reference).min(1.0) * CUE_STEP_S;
+                    self.emit[n] = (detritus_of(g) / self.cue.emit_reference).min(1.0) * UPDATE_S;
                     self.seen[n] = epoch;
                     self.work.push(n as u32);
                 }
@@ -219,7 +219,7 @@ impl DetritusField {
                     };
                     let n = n as usize;
                     // Ground is one entry per site, so a face is a source once.
-                    self.emit[n] = film_strength(fv.edible_film(g), capacity) * CUE_STEP_S;
+                    self.emit[n] = film_strength(fv.edible_film(g), capacity) * UPDATE_S;
                     self.seen[n] = epoch;
                     self.work.push(n as u32);
                 }
@@ -239,12 +239,12 @@ impl DetritusField {
                         continue;
                     };
                     let n = n as usize;
-                    let add = edible / self.cue.emit_reference * CUE_STEP_S;
+                    let add = edible / self.cue.emit_reference * UPDATE_S;
                     if self.seen[n] == epoch {
                         // Two stands on one face emit as their summed stock would.
-                        self.emit[n] = (self.emit[n] + add).min(CUE_STEP_S);
+                        self.emit[n] = (self.emit[n] + add).min(UPDATE_S);
                     } else {
-                        self.emit[n] = add.min(CUE_STEP_S);
+                        self.emit[n] = add.min(UPDATE_S);
                         self.seen[n] = epoch;
                         self.work.push(n as u32);
                     }
@@ -357,7 +357,7 @@ fn field_split_serial_job_timing() {
             field.serial_update(&view, &fv);
             eprintln!("{name}: {:?}", at.elapsed());
             let at = std::time::Instant::now();
-            split.update_with_threads(&view, &fv, 7, 1);
+            split.update_with_threads(&view, &fv, 7);
             eprintln!("{name} split t7: {:?}", at.elapsed());
             assert_eq!(bytes(field), bytes(&split));
         }

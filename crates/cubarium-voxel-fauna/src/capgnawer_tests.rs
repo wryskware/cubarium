@@ -198,7 +198,7 @@ fn a_young_capgnawer_smells_and_reaches_a_glowcap_metres_away() {
         let near = young(&mut fauna, &world, cap_x - 1.0);
         let mut senses = crate::Senses::with_cue(fauna.config().cue);
         // Long enough for the long field to stand (several of its half-lives).
-        for _ in 0..(8.0 * half_life / crate::senses::CUE_STEP_S).ceil() as usize {
+        for _ in 0..(8.0 * half_life / crate::senses::UPDATE_S).ceil() as usize {
             senses.update(&world.view(), &flora.view());
         }
         let q_far = chem(&fauna, far, &world, &flora, &mut senses);

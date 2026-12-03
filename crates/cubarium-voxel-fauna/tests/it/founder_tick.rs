@@ -161,8 +161,7 @@ fn a_full_founder_pays_and_moves_on_the_held_actions() {
 /// controller: a field update due on a sampling tick must be in that sample.
 ///
 /// The field has its own phase of the 10-tick period (TICK-TAILS), so the test does not name
-/// its tick. SIM3X-SMELL made the period a knob (`fauna.cue.field_period_s`, 2 s); the test
-/// sets it to the 0.5 s it counts in: the stage order it checks does not depend on it. A founder is introduced beside fresh litter after 0..10 earlier steps and sampled
+/// its tick. A founder is introduced beside fresh litter after 0..10 earlier steps and sampled
 /// five and ten steps later. Across the ten offsets the first field update after the litter
 /// falls 1, 2, ... 10 steps in, once each. Field before controller: the first sample sees the
 /// litter when the update was at most five steps in (five offsets) and the second always.
@@ -173,6 +172,8 @@ fn a_due_field_update_reaches_the_controller_before_it_drives() {
     for offset in 0..10 {
         let world = flat_world();
         let mut flora = Flora::new(FloraConfig::default());
+        // Sources read at every update (0.5 s): the law here is the stage order, and a
+        // 2 s source read (SIM3X-SMELL's default) would hold the new litter back a period.
         let mut config = FaunaConfig::placeholder();
         config.cue.field_period_s = 0.5;
         let mut fauna = Fauna::new(config);

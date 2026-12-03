@@ -15,24 +15,15 @@
 //!
 //! # The update, in one place
 //!
-//! The field's arithmetic is written for one **step** of [`CUE_STEP_S`] (0.5 s, [`CUE_STEP_TICKS`]
-//! ticks at 20 Hz). Each step runs, in this fixed order — the same order in settling and live
-//! updates:
+//! Every [`UPDATE_TICKS`] ticks (0.5 s at 20 Hz), in this fixed order — the same order in
+//! settling and live updates:
 //!
 //! 1. **Emission**: each node whose site holds detritus gains `min(detritus / emit_reference, 1) ·
-//!    CUE_STEP_S` cue units.
+//!    UPDATE_S` cue units.
 //! 2. **Decay**: every worked node decays with half-life [`CueConfig::half_life_s`].
 //! 3. **Diffusion**: a convex nearest-neighbour mix of [`CueConfig::diffuse_fraction`]; a missing or
 //!    blocked neighbour reflects the local value.
 //! 4. **Discard**: values below [`CueConfig::threshold`] are dropped.
-//!
-//! SIM3X-SMELL (2026-12-02): the live world updates each field once every
-//! [`CueConfig::field_period_s`] (2 s by default, [`field_period_ticks`]), and one update runs
-//! the elapsed time's whole steps in a row, the sources read once at the update and held over
-//! them. So a smell reaches as far and fades as fast as it did when every update was one step:
-//! with sources that hold still, an update of `n` steps equals `n` of the old updates, bit for
-//! bit. What it saves is the source scan (every ground site, or every stand), done once an
-//! update instead of once a step; the steps' diffusion is the same work as before.
 //!
 //! Only the active set (nodes holding a value or a source) plus their immediate neighbours
 //! is processed — never a per-animal emitter scan. Terrain connectivity is cached and
@@ -81,39 +72,30 @@ use crate::Pose;
 use crate::CueConfig;
 use crate::manifest::Manifest;
 
-/// **The smell fields' step**, ticks (SIM3X-SMELL): the step their arithmetic is written for —
-/// one emission of a rate times the step, one decay, one diffusion pass of
-/// [`CueConfig::diffuse_fraction`] (or [`crate::ScentConfig::diffuse_fraction`]) — so those
-/// fractions mean what they always did. An update runs whole steps
-/// ([`field_period_ticks`]); until SIM3X-SMELL every update was one step.
-pub const CUE_STEP_TICKS: u64 = 10;
-/// The step's seconds by the clock: [`CUE_STEP_TICKS`] ticks of [`crate::DT`] (0.5 s at 20 Hz).
-pub const CUE_STEP_S: f64 = CUE_STEP_TICKS as f64 * crate::DT;
-/// The most steps one update runs (20 minutes of smell): a period knob past it is clamped.
-const MAX_STEPS: u64 = 2400;
-
-/// **The ticks between two updates of each smell field** (detritus, fungal, film, scent):
-/// [`CueConfig::field_period_s`] in whole steps of [`CUE_STEP_S`], at least one.
-pub fn field_period_ticks(cue: &CueConfig) -> u64 {
-    field_steps(cue) * CUE_STEP_TICKS
-}
-
-/// The steps one update of a smell field runs: the period in whole steps, at least one.
-pub(crate) fn field_steps(cue: &CueConfig) -> u64 {
-    let steps = cue.field_period_s / CUE_STEP_S;
-    if steps.is_finite() && steps >= 1.5 { (steps.round() as u64).min(MAX_STEPS) } else { 1 }
-}
-
-/// Settling budget: at most this many field steps.
+/// Field updates run every this many ticks (0.5 s at 20 Hz).
+pub const UPDATE_TICKS: u64 = 10;
+/// Seconds of emission and decay each update covers.
+pub const UPDATE_S: f64 = 0.5;
+/// Settling budget: at most this many field updates.
 pub const SETTLE_MAX_UPDATES: usize = 120;
 /// Settling convergence: stop when the max per-node change stays below this for
 /// [`SETTLE_STABLE`] consecutive updates.
 const SETTLE_EPS: f64 = 1e-4;
 const SETTLE_STABLE: u32 = 8;
 
-/// One step's decay: the exact exponential of [`CUE_STEP_S`] at the half-life.
+/// **How often a smell field re-reads its sources**, in fauna ticks (SIM3X-SMELL,
+/// 2026-12-02): [`CueConfig::field_period_s`] in whole [`UPDATE_S`] steps, at least one, times
+/// [`UPDATE_TICKS`], so a scan always falls on one of the field's own update ticks. Each field
+/// still updates every [`UPDATE_TICKS`]; between scans it emits the sources its last scan held.
+/// 40 ticks (2 s) by default; 10 (0.5 s) scans on every update, as before.
+pub fn source_scan_ticks(cue: &CueConfig) -> u64 {
+    let steps = cue.field_period_s / UPDATE_S;
+    let steps = if steps.is_finite() { steps.round().max(1.0) as u64 } else { 1 };
+    steps * UPDATE_TICKS
+}
+
 fn decay_factor(cue: &CueConfig) -> f64 {
-    (-(std::f64::consts::LN_2 * CUE_STEP_S / cue.half_life_s)).exp()
+    (-(std::f64::consts::LN_2 * UPDATE_S / cue.half_life_s)).exp()
 }
 
 /// The support-layer adjacency graph for one terrain geometry.
@@ -328,6 +310,20 @@ struct SavedCue {
     terrain: Option<u64>,
     #[serde(with = "saved_levels")]
     levels: Vec<(usize, f64)>,
+    /// The sources the field's last scan read and its updates emit until the next
+    /// (SIM3X-SMELL): `None` before any scan, which the next update then makes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    held: Option<SavedHeld>,
+}
+
+/// A cue field's held sources in a save: the scan period they were read in
+/// ([`cubarium_voxel::cadence::period_of`]) and each source face's cell with the emission it
+/// adds per update, ascending by cell.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+struct SavedHeld {
+    period: u64,
+    #[serde(with = "saved_levels")]
+    sources: Vec<(usize, f64)>,
 }
 
 /// Store gaps between sorted active cell indices. Group equal-significance
@@ -441,9 +437,13 @@ pub(crate) struct DetritusField {
     prime: Vec<f64>,
     epoch: u32,
     work: Vec<u32>,
-    /// SIM3X-SMELL: the sources the update's scan found, in scan order, with each one's
-    /// emission a step: the update's every step emits them.
-    sources: Vec<(u32, f64)>,
+    /// **The held sources** (SIM3X-SMELL): each source node and the emission it adds per
+    /// update, in scan order, as the last scan read them. Every update emits these; only an
+    /// update in a new scan period ([`source_scan_ticks`]) reads the world for them again.
+    held: Vec<(u32, f64)>,
+    /// The scan period `held` was read in; `None` when nothing is held or an update without
+    /// a period ([`DetritusField::update`], settling) read it, so the next update rescans.
+    held_period: Option<u64>,
     /// The field's own numbers ([`CueConfig`]): half-life, diffusion, discard threshold
     /// and the emission reference.
     cue: CueConfig,
@@ -467,6 +467,10 @@ pub(crate) enum CueSource {
     Film,
 }
 
+#[cfg(test)]
+#[path = "source_scan_tests.rs"]
+mod source_scan_tests;
+
 /// The detritus stock at one support face — its litter plus its carrion — and
 /// therefore the emitter strength.
 ///
@@ -476,6 +480,24 @@ pub(crate) enum CueSource {
 /// all, so a cue over a log would send the animal to something it cannot eat.
 fn detritus_of(g: &Ground) -> f64 {
     g.litter + g.carrion
+}
+
+#[cfg(feature = "profile")]
+impl CueSource {
+    /// The profile counter `cue.<field>.<what>` (SIM3X-SMELL's counts per tick).
+    fn counter(self, what: &str) -> &'static str {
+        match (self, what) {
+            (CueSource::Detritus, "sources_scanned") => "cue.detritus.sources_scanned",
+            (CueSource::Fungal, "sources_scanned") => "cue.fungal.sources_scanned",
+            (CueSource::Film, "sources_scanned") => "cue.film.sources_scanned",
+            (CueSource::Detritus, "held") => "cue.detritus.held",
+            (CueSource::Fungal, "held") => "cue.fungal.held",
+            (CueSource::Film, "held") => "cue.film.held",
+            (CueSource::Detritus, _) => "cue.detritus.nodes_visited",
+            (CueSource::Fungal, _) => "cue.fungal.nodes_visited",
+            (CueSource::Film, _) => "cue.film.nodes_visited",
+        }
+    }
 }
 
 impl DetritusField {
@@ -488,7 +510,12 @@ impl DetritusField {
             (self.graph.cell[i], self.value[i])
         }).collect();
         levels.sort_unstable_by_key(|&(cell, _)| cell);
-        SavedCue { terrain: (self.graph.width != 0).then_some(self.graph.version), levels }
+        let held = self.held_period.map(|period| {
+            let mut sources: Vec<_> = self.held.iter().map(|&(n, e)| (self.graph.cell[n as usize], e)).collect();
+            sources.sort_unstable_by_key(|&(cell, _)| cell);
+            SavedHeld { period, sources }
+        });
+        SavedCue { terrain: (self.graph.width != 0).then_some(self.graph.version), levels, held }
     }
 
     fn ensure_graph(&mut self, view: &VoxelView<'_>) {
@@ -519,17 +546,29 @@ impl DetritusField {
                 active.push(m);
             }
         }
-        if let Some(saved) = self.loaded.take() {
-            for (cell, level) in saved.levels {
-                if cell < view.config.cells() {
-                    let (x, y, z) = view.config.coords(cell);
-                    if let Some(n) = graph.node(i64::from(x), y, z) {
-                        value[n as usize] = level;
-                        active.push(n);
-                    }
-                }
+        // The held sources move with their faces the same way (a face that is gone no
+        // longer emits; the next scan reads the edited ground).
+        let mut held = Vec::with_capacity(self.held.len());
+        for &(n, e) in &self.held {
+            let (x, y, z) = view.config.coords(self.graph.cell[n as usize]);
+            if let Some(m) = graph.node(i64::from(x), y, z) {
+                held.push((m, e));
             }
         }
+        if let Some(saved) = self.loaded.take() {
+            let node_of = |cell: usize| {
+                (cell < view.config.cells()).then(|| view.config.coords(cell)).and_then(|(x, y, z)| graph.node(i64::from(x), y, z))
+            };
+            for (cell, level) in saved.levels {
+                if let Some(n) = node_of(cell) {
+                    value[n as usize] = level;
+                    active.push(n);
+                }
+            }
+            self.held_period = saved.held.as_ref().map(|h| h.period);
+            held = saved.held.map_or_else(Vec::new, |h| h.sources.into_iter().filter_map(|(cell, e)| Some((node_of(cell)?, e))).collect());
+        }
+        self.held = held;
         self.value = value;
         self.active = active;
         self.seen = vec![0; graph.len()];
@@ -626,42 +665,61 @@ impl DetritusField {
         if wsum <= 0.0 { None } else { Some(sum / wsum) }
     }
 
-    /// One field update of one step. Returns the largest per-node absolute change (the
-    /// settling criterion).
+    /// One field update. Returns the largest per-node absolute change (the settling
+    /// criterion).
+    /// It reads its sources afresh, as every update did before SIM3X-SMELL.
     pub(crate) fn update(&mut self, view: &VoxelView<'_>, fv: &FloraView<'_>) -> f64 {
-        self.update_with_threads(view, fv, 1, 1)
+        self.update_with_threads(view, fv, 1)
     }
 
-    /// A fresh epoch marks a step's working set; on wrapping, clear the marks.
-    fn next_epoch(&mut self) -> u32 {
+    fn update_with_threads(&mut self, view: &VoxelView<'_>, fv: &FloraView<'_>, threads: usize) -> f64 {
+        self.update_in(view, fv, threads, None)
+    }
+
+    /// One field update in scan period `period` ([`cubarium_voxel::cadence::period_of`] of
+    /// the tick, SIM3X-SMELL): the sources are read from the world when the held ones were
+    /// read in another period (or `period` is `None`), and otherwise the held ones emit. The
+    /// emission, decay, diffusion and discard are the same either way.
+    fn update_in(
+        &mut self,
+        view: &VoxelView<'_>,
+        fv: &FloraView<'_>,
+        threads: usize,
+        period: Option<u64>,
+    ) -> f64 {
+        self.ensure_graph(view);
+        let graph = std::sync::Arc::clone(&self.graph);
+        // A fresh epoch marks this update's working set; on wrapping, clear the marks.
         self.epoch = self.epoch.wrapping_add(1);
         if self.epoch == 0 {
             self.seen.fill(0);
             self.epoch = 1;
         }
-        self.epoch
-    }
-
-    /// One update of `steps` steps (SIM3X-SMELL): the sources scanned once, then each step
-    /// emits them, decays and diffuses as one old update did. Returns the largest per-node
-    /// absolute change of any step.
-    fn update_with_threads(
-        &mut self,
-        view: &VoxelView<'_>,
-        fv: &FloraView<'_>,
-        threads: usize,
-        steps: u64,
-    ) -> f64 {
-        self.ensure_graph(view);
-        let graph = std::sync::Arc::clone(&self.graph);
-        let epoch = self.next_epoch();
+        let epoch = self.epoch;
 
         // Sources: for the detritus field every site holding detritus — litter or
         // carrion on the ground — that is a node; a fungal cap standing on a face is food
         // and not a source there ([`detritus_of`]). For the fungal field every stocked
         // saprotroph stand's root face. Each is a root, with its emission noted.
+        // SIM3X-SMELL: read once a scan period and held; between scans the held sources are
+        // the roots, with the emissions the scan noted, in the scan's order.
         self.work.clear();
-        match self.source {
+        let rescan = period.is_none() || self.held_period != period;
+        #[cfg(feature = "profile")]
+        if rescan {
+            let scanned = match self.source {
+                CueSource::Detritus | CueSource::Film => fv.ground.len(),
+                CueSource::Fungal => fv.stands.len(),
+            };
+            cubarium_voxel::profile::spot::count(self.source.counter("sources_scanned"), scanned as u64);
+        }
+        if !rescan {
+            for &(n, e) in &self.held {
+                self.emit[n as usize] = e;
+                self.seen[n as usize] = epoch;
+                self.work.push(n);
+            }
+        } else { match self.source {
             CueSource::Detritus => {
                 for g in fv
                     .ground
@@ -673,7 +731,7 @@ impl DetritusField {
                     };
                     let n = n as usize;
                     // Ground is one entry per site, so a face is a source once.
-                    self.emit[n] = (detritus_of(g) / self.cue.emit_reference).min(1.0) * CUE_STEP_S;
+                    self.emit[n] = (detritus_of(g) / self.cue.emit_reference).min(1.0) * UPDATE_S;
                     self.seen[n] = epoch;
                     self.work.push(n as u32);
                 }
@@ -696,7 +754,7 @@ impl DetritusField {
                     };
                     let n = n as usize;
                     // Ground is one entry per site, so a face is a source once.
-                    self.emit[n] = film_strength(fv.edible_film(g), capacity) * CUE_STEP_S;
+                    self.emit[n] = film_strength(fv.edible_film(g), capacity) * UPDATE_S;
                     self.seen[n] = epoch;
                     self.work.push(n as u32);
                 }
@@ -716,62 +774,28 @@ impl DetritusField {
                         continue;
                     };
                     let n = n as usize;
-                    let add = edible / self.cue.emit_reference * CUE_STEP_S;
+                    let add = edible / self.cue.emit_reference * UPDATE_S;
                     if self.seen[n] == epoch {
                         // Two stands on one face emit as their summed stock would.
-                        self.emit[n] = (self.emit[n] + add).min(CUE_STEP_S);
+                        self.emit[n] = (self.emit[n] + add).min(UPDATE_S);
                     } else {
-                        self.emit[n] = add.min(CUE_STEP_S);
+                        self.emit[n] = add.min(UPDATE_S);
                         self.seen[n] = epoch;
                         self.work.push(n as u32);
                     }
                 }
             }
         }
+            self.held.clear();
+            self.held.extend(self.work.iter().map(|&n| (n, self.emit[n as usize])));
+            self.held_period = period;
+        }
+        // The sources it holds (what a save of the field carries for them).
         #[cfg(feature = "profile")]
-        cubarium_voxel::profile::spot::count(
-            match self.source {
-                CueSource::Detritus => "cue.detritus.sources_scanned",
-                CueSource::Fungal => "cue.fungal.sources_scanned",
-                CueSource::Film => "cue.film.sources_scanned",
-            },
-            match self.source {
-                CueSource::Detritus | CueSource::Film => fv.ground.len(),
-                CueSource::Fungal => fv.stands.len(),
-            } as u64,
-        );
-        // The update's sources, held over its steps: the inputs are read once an update.
-        self.sources.clear();
-        for &n in &self.work {
-            self.sources.push((n, self.emit[n as usize]));
-        }
-        let mut max_change = 0.0f64;
-        for step in 0..steps.max(1) {
-            if step > 0 {
-                // Each later step starts as an old update did: its sources first, in scan
-                // order, with the same emission.
-                let epoch = self.next_epoch();
-                self.work.clear();
-                for i in 0..self.sources.len() {
-                    let (n, e) = self.sources[i];
-                    self.seen[n as usize] = epoch;
-                    self.emit[n as usize] = e;
-                    self.work.push(n);
-                }
-            }
-            max_change = max_change.max(self.step(&graph, threads));
-        }
-        max_change
-    }
-
-    /// One step on the working set the sources began (`work`, marked with the current
-    /// epoch): the active nodes and the neighbours join it, then emission, decay, diffusion
-    /// and discard.
-    fn step(&mut self, graph: &std::sync::Arc<Connectivity>, threads: usize) -> f64 {
-        let epoch = self.epoch;
+        cubarium_voxel::profile::spot::count(self.source.counter("held"), self.held.len() as u64);
         // Working set: active (nodes holding a value) + sources + exactly their
         // immediate same-height neighbours — not transitively. Every node that is not a
-        // source emits nothing this step.
+        // source emits nothing this update.
         for &n in &self.active {
             if self.seen[n as usize] != epoch {
                 self.seen[n as usize] = epoch;
@@ -803,11 +827,18 @@ impl DetritusField {
         // scanning the whole graph for those would cost more than the split saves.
         let mut max_change = 0.0f64;
         self.active.clear();
-        if cfg!(feature = "parallel")
+        let split = cfg!(feature = "parallel")
             && threads > 1
             && self.work.len() >= graph.len() / 4
-            && self.work.len() >= 256
-        {
+            && self.work.len() >= 256;
+        // The update's own work for the profile: the nodes the diffusion visits (the whole
+        // graph on the split path, which walks it).
+        #[cfg(feature = "profile")]
+        cubarium_voxel::profile::spot::count(
+            self.source.counter("nodes_visited"),
+            if split { graph.len() } else { self.work.len() } as u64,
+        );
+        if split {
             let prime = &self.prime;
             let seen = &self.seen;
             let cue = self.cue;
@@ -844,19 +875,15 @@ impl DetritusField {
             for change in crate::par::run(threads, jobs) {
                 max_change = max_change.max(change);
             }
-            #[cfg(feature = "profile")]
-            count_cue_nodes(self.source, graph.len(), self.work.len());
             // Work order determines the next update's active-list order. Preserve it
             // even though workers visited nodes in dense index order.
             self.active
                 .extend(self.work.iter().copied().filter(|&n| keep[n as usize]));
         } else {
-            #[cfg(feature = "profile")]
-            count_cue_nodes(self.source, self.work.len(), self.work.len());
             for &n in &self.work {
                 let n = n as usize;
                 let updated = Self::diffused(
-                    graph,
+                    &graph,
                     &self.prime,
                     &self.seen,
                     epoch,
@@ -909,23 +936,6 @@ impl DetritusField {
         let updated = (1.0 - fraction) * p + fraction * mean;
         updated
     }
-}
-
-/// SIM3X-SMELL: one cue step's diffusion work for the profile, by field: the nodes it
-/// visited (the working set, or the whole graph on the split path, which walks it). With the
-/// sources the update's scan walked (`cue.<field>.sources_scanned`), the work of the fields
-/// counted by the probe (`gpu_water_probe per_tick=1`).
-/// `working` is the step's working set (`cue.<field>.working_set`), which the split path
-/// visits within the whole graph.
-#[cfg(feature = "profile")]
-fn count_cue_nodes(source: CueSource, nodes: usize, working: usize) {
-    let (name, set) = match source {
-        CueSource::Detritus => ("cue.detritus.nodes_visited", "cue.detritus.working_set"),
-        CueSource::Fungal => ("cue.fungal.nodes_visited", "cue.fungal.working_set"),
-        CueSource::Film => ("cue.film.nodes_visited", "cue.film.working_set"),
-    };
-    cubarium_voxel::profile::spot::count(name, nodes as u64);
-    cubarium_voxel::profile::spot::count(set, working as u64);
 }
 
 /// One body's chem trend state: the smoothed encoded response.
@@ -1104,7 +1114,7 @@ impl Senses {
         }
     }
 
-    /// One field update of one step (`view` + current flora as read, `dt = CUE_STEP_S`).
+    /// One field update (`view` + current flora as read, `dt = UPDATE_S`).
     #[cfg(test)]
     pub(crate) fn update(&mut self, view: &VoxelView<'_>, fv: &FloraView<'_>) {
         self.field.update(view, fv);
@@ -1120,21 +1130,23 @@ impl Senses {
     ///
     /// FIELD-PHASES: only the fields `due` names (detritus, fungal, film), each on its own
     /// phase of the update period; for the same reason, which tick a field updates on changes
-    /// nothing in the others. SIM3X-SMELL: each update runs `steps` steps ([`field_steps`]).
+    /// nothing in the others. SIM3X-SMELL: `scan_periods` are each field's source-scan period
+    /// at this tick ([`DetritusField::update_in`]).
     pub(crate) fn update_jobs<'a>(
         &'a mut self,
         view: &'a VoxelView<'a>,
         fv: &'a FloraView<'a>,
         threads: usize,
         due: [bool; 3],
-        steps: u64,
+        scan_periods: [u64; 3],
     ) -> Vec<crate::par::Job<'a, ()>> {
         let Senses { field, fungal, film, .. } = self;
         let mut jobs: Vec<crate::par::Job<'a, ()>> = Vec::with_capacity(3);
         for (k, f) in [field, fungal, film].into_iter().enumerate() {
             if due[k] {
+                let period = scan_periods[k];
                 jobs.push(Box::new(move || {
-                    f.update_with_threads(view, fv, threads, steps);
+                    f.update_in(view, fv, threads, Some(period));
                 }));
             }
         }
@@ -1142,10 +1154,13 @@ impl Senses {
     }
 
     /// The three cue fields' bit-exact text (detritus, fungal, film), for a test that tells
-    /// which of them a tick updated.
+    /// which of them a tick updated. The held sources are left out (SIM3X-SMELL): they are a
+    /// cache of the field's inputs, which a field reading its sources at every update
+    /// ([`Senses::update`]) holds under no period, and they change only in an update.
     #[cfg(test)]
     pub(crate) fn fields_text(&self) -> [String; 3] {
-        [format!("{:?}", self.field), format!("{:?}", self.fungal), format!("{:?}", self.film)]
+        let text = |f: &DetritusField| format!("{:?}", DetritusField { held: Vec::new(), held_period: None, ..f.clone() });
+        [text(&self.field), text(&self.fungal), text(&self.film)]
     }
 
     /// Settle the field against a layout: at most [`SETTLE_MAX_UPDATES`] updates, stopping
@@ -3093,6 +3108,7 @@ mod tests {
         let source = |level| SavedCue {
             terrain: Some(view.terrain_version),
             levels: vec![(view.config.index(2, 2, 2), level)],
+            held: None,
         };
         let saved = SavedSenses {
             cue: config.cue,
@@ -3730,7 +3746,7 @@ pub(crate) fn film_emission(view: &VoxelView<'_>, fv: &FloraView<'_>, site: Site
 mod record_tests;
 
 crate::memory::owner!(Connectivity { vectors [col_start, cell, y, neighbors] maps [] fields [] });
-crate::memory::owner!(DetritusField { vectors [value, active, seen, emit, prime, work, sources] maps [] fields [graph] });
+crate::memory::owner!(DetritusField { vectors [value, active, seen, emit, prime, work] maps [] fields [graph] });
 crate::memory::owner!(Senses { vectors [] maps [chem_trend] fields [field, fungal, film, cone, light] });
 crate::memory::owner!(LightMemo { vectors [col_start, faces] maps [] fields [] });
 crate::memory::owner!(ConeOccupancy { vectors [cells, pools, bodies] maps [] fields [] });
@@ -3739,8 +3755,3 @@ crate::memory::owner!(HeldCone { vectors [stands, ground, claims] maps [] fields
 #[cfg(test)]
 #[path = "field_split_tests.rs"]
 mod field_split_tests;
-
-// SIM3X-SMELL: the smell fields' period and steps.
-#[cfg(test)]
-#[path = "smell_period_tests.rs"]
-mod smell_period_tests;

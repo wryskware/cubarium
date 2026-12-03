@@ -473,7 +473,7 @@ impl Sim {
     /// here — a caller that has one settled for this exact source layout should not pay
     /// twice, and the static entry points below settle for their own reasons). With one,
     /// the fauna leg steps through [`Fauna::step_with_senses`], so the litter field
-    /// updates at its own [`cubarium_voxel_fauna::field_period_ticks`] cadence from the *live*
+    /// updates at its own [`cubarium_voxel_fauna::UPDATE_TICKS`] cadence from the *live*
     /// flora — which grows, drops litter, decomposes it and has it eaten. With `None`,
     /// the fauna leg is exactly what it was: senses-free, `Chem` reading zero with
     /// validity 0 for any founder body.

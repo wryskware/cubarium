@@ -27,7 +27,7 @@ use cubarium_voxel_flora::{
 };
 
 use crate::Pose;
-use crate::senses::{CUE_STEP_S as UPDATE_S, DetritusField, Senses};
+use crate::senses::{DetritusField, Senses, UPDATE_S};
 
 const V: f64 = 0.25;
 const W: u32 = 32;

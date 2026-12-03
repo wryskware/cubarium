@@ -1177,7 +1177,12 @@ fn removing_the_source_stops_emission_and_the_residue_decays_at_the_stated_half_
     let (_, converged) = senses.settle(&world.view(), &flora.view());
     assert!(converged, "the uniform fixture's field did not settle");
 
-    let (mut fauna, id) = one_founder(&world, Founder::Blind, 4, 0, EAST);
+    // The field reads its sources at every update (`fauna.cue.field_period_s` 0.5 s, the
+    // schedule this law was written for; SIM3X-SMELL holds them 2 s by default, so a removed
+    // source would emit until the next read): the law here is the residue's decay.
+    let mut config = FaunaConfig::default();
+    config.cue.field_period_s = 0.5;
+    let (mut fauna, id) = one_founder_with(&world, Founder::Blind, 4, 0, EAST, config);
     let (recorder, log) = Recorder::new(Actions::REST);
     assert!(fauna.set_controller(id, Box::new(recorder)));
 

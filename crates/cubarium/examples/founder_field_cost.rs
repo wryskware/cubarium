@@ -9,9 +9,8 @@
 //! 1. **The field's own work, directly.** `Senses::settle` on an already-settled field
 //!    returns after the eight consecutive sub-threshold updates its convergence rule
 //!    asks for, so timing it divided by eight is the cost of one field update against
-//!    this habitat's real sources. The tick runs one such step every `CUE_STEP_TICKS`
-//!    (since SIM3X-SMELL in updates of several steps, the sources scanned once an update), so
-//!    the per-tick charge is at most that divided by `CUE_STEP_TICKS`. Nothing about animal
+//!    this habitat's real sources. The tick fires one update every `UPDATE_TICKS`, so
+//!    the per-tick charge is that divided by `UPDATE_TICKS`. Nothing about animal
 //!    behaviour enters this number.
 //! 2. **The whole tick, with and without the field.** The honest end-to-end figure, and
 //!    it carries a caveat that is stated rather than hidden: the two arms *diverge*. A
@@ -29,7 +28,7 @@
 
 use std::time::Instant;
 
-use cubarium_voxel_fauna::{CUE_STEP_TICKS, Fauna, FaunaConfig, Founder, Senses};
+use cubarium_voxel_fauna::{Fauna, FaunaConfig, Founder, Senses, UPDATE_TICKS};
 use cubarium_voxel_flora::{Flora, FloraConfig};
 use cubarium_voxel_sim::{Sim, SimConfig};
 
@@ -134,10 +133,10 @@ fn main() {
         100.0 * (with - without) / with,
     );
     println!(
-        "  one field step        {update_us:9.1} us, one every {CUE_STEP_TICKS} ticks \
-         = at most {:.1} us/tick ({:.2} % of the sensing tick)",
-        update_us / CUE_STEP_TICKS as f64,
-        100.0 * (update_us / CUE_STEP_TICKS as f64) / with,
+        "  one field update      {update_us:9.1} us, fired every {UPDATE_TICKS} ticks \
+         = {:.1} us/tick ({:.2} % of the sensing tick)",
+        update_us / UPDATE_TICKS as f64,
+        100.0 * (update_us / UPDATE_TICKS as f64) / with,
     );
     println!("  census (with field): {census}");
 }

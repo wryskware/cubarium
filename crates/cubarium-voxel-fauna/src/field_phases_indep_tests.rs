@@ -1,14 +1,13 @@
 //! SCHEDULE-TESTS: the independent tests of FIELD-PHASES (the four cue fields each on its own
-//! tick of their period: 10 ticks then, 40 since SIM3X-SMELL, `fauna.cue.field_period_s`).
+//! tick of their 10-tick period).
 //!
 //! The laws, from Wrysk's approval (2026-11-30: "re-phasing the water map and four cue fields
 //! across ticks (same rules and period)"):
 //! - each field updates exactly once a period, by the same rule as before: with inputs that
 //!   do not change, a field after `m` whole periods equals `m` of the old one-tick updates
-//!   ([`Senses::update`], the three cue fields' update as the old tick ran it) for each step of
-//!   the period (SIM3X-SMELL: an update runs the period's 0.5 s steps);
+//!   ([`Senses::update`], the three cue fields' update as the old tick ran it);
 //! - each field on its own tick, as the cadence table assigns it (detritus, fungal, film,
-//!   scent = [`cubarium_voxel::cadence::fauna_field_phases`]); no tick updates two;
+//!   scent = [`cubarium_voxel::cadence::FAUNA_FIELDS`]); no tick updates two;
 //! - the same ticks after a load at any tick of the period, and at 1 and 8 threads.
 //! Which tick of the fauna clock carries which field is read relative to the detritus field,
 //! so a test does not pin the clocks' numbering, only the table's spacing.
@@ -20,7 +19,7 @@ mod fixture;
 use crate::{Fauna, FaunaConfig, Founder, Senses, StartingStores};
 use cubarium_voxel::World;
 use cubarium_voxel_flora::{Flora, Site};
-use cubarium_voxel::cadence::fauna_field_phases;
+use cubarium_voxel::cadence::FAUNA_FIELDS;
 use cubarium_voxel_flora::{Deposit, DepositKind};
 use fixture::*;
 
@@ -49,8 +48,7 @@ fn arena() -> (World, Flora) {
 /// updated by another field's rule fails it.
 #[test]
 fn field_phases_after_whole_periods_equal_the_old_update_once_a_period() {
-    let period = crate::field_period_ticks(&FaunaConfig::placeholder().cue);
-    let steps = period / crate::CUE_STEP_TICKS;
+    let period = crate::UPDATE_TICKS;
     for s0 in [0u64, 3, 8] {
         let (world, mut flora) = arena();
         let mut fauna = Fauna::new(FaunaConfig::placeholder());
@@ -64,9 +62,8 @@ fn field_phases_after_whole_periods_equal_the_old_update_once_a_period() {
             fauna.step_with_senses(&world, &mut flora, 1, &mut senses);
         }
         let (view, fv) = (world.view(), flora.view());
-        for _ in 0..2 * steps {
-            oracle.update(&view, &fv);
-        }
+        oracle.update(&view, &fv);
+        oracle.update(&view, &fv);
         let (got, want) = (senses.fields_text(), oracle.fields_text());
         for (k, name) in ["detritus", "fungal", "film"].iter().enumerate() {
             assert_eq!(got[k], want[k], "start {s0}: the {name} field after two periods is not two of the old updates");
@@ -82,8 +79,7 @@ type Row = (u64, [bool; 4]);
 
 fn texts(fauna: &Fauna, senses: &Senses) -> [String; 4] {
     let [a, b, c] = senses.fields_text();
-    // The scent's levels: SIM3X-SMELL's layings between its updates are not the field.
-    [a, b, c, fauna.core().scent.levels_text()]
+    [a, b, c, format!("{:?}", fauna.core().scent)]
 }
 
 fn step(fauna: &mut Fauna, world: &World, flora: &mut Flora, senses: &mut Senses, threads: usize) -> Row {
@@ -117,14 +113,13 @@ fn lively() -> (World, Flora, Fauna, Senses) {
 /// on one tick; the same ticks at 8 threads and after a load on any tick of the period.**
 /// With animals moving (the inputs change between the fields' ticks, the approved change):
 /// over seven periods each field that changes at all changes on one residue of the period
-/// only; the residues sit apart as `fauna_field_phases` puts them (detritus, fungal, film, scent); no
+/// only; the residues sit apart as `FAUNA_FIELDS` does (detritus, fungal, film, scent); no
 /// tick changes two fields. At 8 threads every field is bit-identical tick by tick. A layer
 /// saved and loaded after 10 + L ticks, for every L of the period, changes the same fields on
 /// the same ticks as the unbroken layer.
 #[test]
 fn field_phases_each_field_on_its_own_tick_as_the_table_spaces_them() {
-    let period = crate::field_period_ticks(&FaunaConfig::placeholder().cue);
-    let phases = fauna_field_phases(period);
+    let period = crate::UPDATE_TICKS;
     let total = 7 * period;
     let (world, mut flora, mut fauna, mut senses) = lively();
     let (_, mut flora8, mut fauna8, mut senses8) = lively();
@@ -151,8 +146,8 @@ fn field_phases_each_field_on_its_own_tick_as_the_table_spaces_them() {
         let r = residues(k);
         assert!(r.len() <= 1, "the {} field changes on one tick of the period: {r:?}", names[k]);
         if let Some(&rk) = r.iter().next() {
-            let want = (r0 + phases[k] + period - phases[0]) % period;
-            assert_eq!(rk, want, "the {} field's tick sits {} ticks after the detritus field's, as the cadence table has it", names[k], (phases[k] + period - phases[0]) % period);
+            let want = (r0 + FAUNA_FIELDS[k] + period - FAUNA_FIELDS[0]) % period;
+            assert_eq!(rk, want, "the {} field's tick sits {} ticks after the detritus field's, as the cadence table has it", names[k], (FAUNA_FIELDS[k] + period - FAUNA_FIELDS[0]) % period);
         }
     }
     for l in 0..period {
@@ -163,10 +158,7 @@ fn field_phases_each_field_on_its_own_tick_as_the_table_spaces_them() {
         }
         let mut loaded = Fauna::load_in_world(&fauna.save(), &world).expect("the layer loads");
         assert_eq!(loaded.core().tick, fauna.core().tick, "the fauna's tick is saved");
-        // Two periods after the load (seven before SIM3X-SMELL's 40-tick period, when the
-        // whole run was seven 10-tick periods).
-        let end = at + 2 * period as usize;
-        let after: Vec<Row> = (at..end).map(|_| step(&mut loaded, &world, &mut flora, &mut senses, 1)).collect();
-        assert_eq!(after, run[at..end], "loaded after {at} ticks: the fields change on other ticks than the unbroken layer's");
+        let after: Vec<Row> = (at..total as usize).map(|_| step(&mut loaded, &world, &mut flora, &mut senses, 1)).collect();
+        assert_eq!(after, run[at..], "loaded after {at} ticks: the fields change on other ticks than the unbroken layer's");
     }
 }

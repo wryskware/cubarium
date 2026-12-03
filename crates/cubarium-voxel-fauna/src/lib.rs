@@ -297,7 +297,7 @@ pub use knobs::{CueConfig, FoundingConfig, HuntConfig, LifeConfig, LightConfig, 
 pub use hunt::{FruitlessPatch, HuntMemory, HuntMode, accepts, attack_chance, attack_preference, encounter_share, profitability, FRUITLESS_SLOTS};
 pub use pose::Pose;
 pub use flight::{flyer_fits_on_face, flyer_sheltered};
-pub use senses::{CUE_STEP_S, CUE_STEP_TICKS, SavedSenses, Senses, field_period_ticks};
+pub use senses::{SavedSenses, Senses, UPDATE_TICKS, source_scan_ticks};
 pub use snapshot::{SCHEMA, read_trailer, trailer};
 
 /// **A founding mother id** (CONTRACTS, behaviour-AI §11.6): the high bit set over a family's
@@ -5213,7 +5213,7 @@ impl Fauna {
     /// [`Senses`] handle threaded into the tick, so the controller stage reads the settled
     /// litter field its caller prepared (`design/voxel-senses-phase1-plan.md`, "Initial cue
     /// field settings"). The field updates itself inside the tick at its own cadence
-    /// ([`field_period_ticks`]); a caller never calls this for the live world. [`Fauna::step`] and
+    /// ([`UPDATE_TICKS`]); a caller never calls this for the live world. [`Fauna::step`] and
     /// [`Fauna::step_with`] keep the live signature and stay senses-free.
     pub fn step_with_senses(
         &mut self,

@@ -232,7 +232,7 @@ pub(crate) fn step(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, world: &W
 }
 
 /// The static arena's tick: [`step`] with the per-arena [`Senses`] handle. The camera-free
-/// side effect is the field update, which the tick fires once every [`crate::field_period_ticks`]
+/// side effect is the field update, which the tick fires at [`UPDATE_TICKS`] cadence
 /// before any controller samples, per the frozen arena's tick order.
 pub(crate) fn step_with_senses(
     fauna: &mut FaunaCore,

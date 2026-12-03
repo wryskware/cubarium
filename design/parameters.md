@@ -8161,10 +8161,10 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.cue.emit_reference` | 0.05 | organic units | (0, inf) |  | C | placeholder | detritus stock at which a scent source emits at full strength |
 | `fauna.cue.half_life_s` | 2.0 | s | (0, inf) | 0.5–60 log | C | placeholder | cue half-life |
 | `fauna.cue.fungal_half_life_s` | 2.0 | s | (0, inf) | 2–1200 log | - | placeholder | the fungal field's half-life (the capgnawer's Chem(fungal)): a longer scent reaches farther groves |
-| `fauna.cue.diffuse_fraction` | 0.4 | fraction per 0.5 s step | [0, 1] | 0.05–0.9 | C | placeholder | convex nearest-neighbour diffusion mix |
+| `fauna.cue.diffuse_fraction` | 0.4 | fraction per update | [0, 1] | 0.05–0.9 | C | placeholder | convex nearest-neighbour diffusion mix |
 | `fauna.cue.threshold` | 0.00001 | cue units | [0, inf) |  | N | placeholder | cue values below this are dropped after an update |
 | `fauna.cue.pool_bulk_density` | 80.0 | organic units/m^3 | (0, inf) |  | D | placeholder, digest | bulk density a ground pool's physical height is computed with |
-| `fauna.cue.field_period_s` | 2.0 | s | (0, inf) |  | - | placeholder | how often each smell field (detritus, fungal, film, animal scent) updates; an update runs the elapsed time in whole 0.5 s steps, so reach and fade do not change, only how stale a reading may be (rounded to whole steps) |
+| `fauna.cue.field_period_s` | 2.0 | s | (0, inf) |  | - | placeholder | how often each smell field (detritus, fungal, film, animal scent) re-reads its sources (ground detritus, film, carrion, fungal stands); the fields still update every 0.5 s from the sources last read, so a source is smelled at most this late (rounded to whole 0.5 s updates; 0.5 reads them every update) |
 | `fauna.teachers.motor_refused` | 0.5 | fraction | [0, 1] | 0.1–0.9 | - | placeholder | Self.motor_delivery below this is a refused motor |
 | `fauna.teachers.escape_samples` | 3 | samples | [0, inf) | 1–12 | - | placeholder | controller samples an escape lasts |
 | `fauna.teachers.escape_creep` | 0.3 | effort | [0, 1] | 0–1 | - | placeholder | forward effort while turning away |
@@ -8260,7 +8260,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.perception.lame_wound` | 0.3 | wound | [0, 1] |  | - | placeholder | CONTRACTS: a body seen with at least this wound reads lame (a visible limp) on a sight track |
 | `fauna.scent.cell_m` | 0.5 | m | (0, inf) | 0.25–2 | - | placeholder | the scent field's cell (rounded to whole voxels): the connected surface faces in a cell are one node |
 | `fauna.scent.half_life_s` | 60.0 | s | (0, inf) | 5–1200 log | - | placeholder | scent's half-life |
-| `fauna.scent.diffuse_fraction` | 0.5 | fraction per 0.5 s step | [0, 1] | 0.05–1 | - | placeholder | the share of a node's difference to its neighbours mixed in per 0.5 s step |
+| `fauna.scent.diffuse_fraction` | 0.5 | fraction per update | [0, 1] | 0.05–1 | - | placeholder | the share of a node's difference to its neighbours mixed in per 0.5 s update |
 | `fauna.scent.threshold` | 0.000001 | scent units | [0, inf) |  | - | placeholder | levels below this are dropped after an update |
 | `fauna.scent.deposit_per_s` | 1.0 | scent units per organic unit per s | [0, inf) | 0.1–10 log | - | placeholder | what a standing body lays, by its organic matter |
 | `fauna.scent.carrion_per_s` | 1.0 | scent units per organic unit per s | [0, inf) | 0.1–10 log | - | placeholder | what carrion lays, by its stock |
