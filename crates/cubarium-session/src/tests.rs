@@ -537,7 +537,9 @@ fn cancel_stops_the_draws_and_the_founding() {
     let hopeless = WorldSpec {
         config: Some(tiny_config(&scratch.0)),
         seed: None,
-        sets: vec!["fauna.founders.frondgrazer.founding_count=100000".into()],
+        // The founders placed at founding (by name, ARRIVAL-2), so their count can refuse a
+        // draw: arrival by capacity places none and would refuse nothing.
+        sets: vec!["fauna.founding.arrival.mode=at_founding".into(), "fauna.founders.frondgrazer.founding_count=100000".into()],
         ..WorldSpec::default()
     };
     session.generate_candidates(&hopeless, 2).expect("starts");
@@ -585,7 +587,9 @@ fn stopping_a_session_stops_its_draws_its_founding_and_its_loop() {
     let hopeless = WorldSpec {
         config: Some(tiny_config(&scratch.0)),
         seed: None,
-        sets: vec!["fauna.founders.frondgrazer.founding_count=100000".into()],
+        // The founders placed at founding (by name, ARRIVAL-2), so their count can refuse a
+        // draw: arrival by capacity places none and would refuse nothing.
+        sets: vec!["fauna.founding.arrival.mode=at_founding".into(), "fauna.founders.frondgrazer.founding_count=100000".into()],
         ..WorldSpec::default()
     };
     session.generate_candidates(&hopeless, 2).expect("starts");
@@ -677,7 +681,9 @@ fn candidates_of_two_sizes_drawn_side_by_side_through_refusals() {
         config: Some(tiny_config(&scratch.0)),
         size: Some(size),
         seed: None,
-        sets: vec!["fauna.founders.frondgrazer.founding_count=100000".into()],
+        // The founders placed at founding (by name, ARRIVAL-2), so their count can refuse a
+        // draw: arrival by capacity places none and would refuse nothing.
+        sets: vec!["fauna.founding.arrival.mode=at_founding".into(), "fauna.founders.frondgrazer.founding_count=100000".into()],
         ..WorldSpec::default()
     };
     session.generate_candidates(&drawn([64, 24, 8]), 4).expect("starts");

@@ -54,7 +54,9 @@ fn tiny_spec(dir: &Path, seed: u64) -> WorldSpec {
          [world.founding]\nwater_preroll = \"simulate\" # a mechanism fixture, founded as before FOUNDING-FAST-B\n",
     )
     .unwrap();
-    WorldSpec { config: Some(path), seed: Some(seed), ..WorldSpec::default() }
+    // Founders standing from founding (the at-founding mode by name, ARRIVAL-2): the fixture
+    // removes a founded body and compares bodies, so it needs them at once.
+    WorldSpec { config: Some(path), seed: Some(seed), sets: vec!["fauna.founding.arrival.mode=at_founding".into()], ..WorldSpec::default() }
 }
 
 fn exec() -> SimParams {

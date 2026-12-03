@@ -244,6 +244,9 @@ fn saved_map_corrupt_terrain_and_rejected_founders_are_named_and_install_nothing
     let scratch = Scratch::new();
     let (_, mut spec) = founding_fixture(&scratch);
     let s = session();
+    // The founders placed at founding (by name, ARRIVAL-2), so their count can be rejected:
+    // arrival by capacity places none at founding and rejects no world for them.
+    spec.sets.push("fauna.founding.arrival.mode=at_founding".into());
     spec.sets.push("fauna.founders.frondgrazer.founding_count=100000".into());
     s.found_map_into(&scratch.map(), &spec, None).unwrap();
     let f = join_founding(&s);

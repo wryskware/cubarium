@@ -47,6 +47,10 @@ use crate::vitals::{VitalsMinute, VitalsRing, VitalsRun};
 #[path = "map_session.rs"]
 mod map_session;
 use map_session::{Editor, EditorInstall, EditorSnapshot};
+
+/// The session loop thread's stack: the main thread's 8 MiB (see its spawn).
+const LOOP_STACK_BYTES: usize = 8 << 20;
+
 #[path = "map_water.rs"]
 pub(crate) mod map_water;
 
@@ -703,8 +707,14 @@ impl Session {
         let sim = {
             let cpus = placement.clone();
             let shared = shared.clone();
+            // The loop decodes whole saves and grown caches (a load decodes the animal layer,
+            // building the default animal config inside the decoder, `store::load_grown`), and
+            // its unoptimised frames came to just over the 2 MiB a spawned thread gets by default:
+            // a grown cache's load overflowed it (ARRIVAL-2, measured under gdb: 2.09 MB deep).
+            // The main thread's 8 MiB.
             std::thread::Builder::new()
                 .name("cubarium-session-loop".into())
+                .stack_size(LOOP_STACK_BYTES)
                 .spawn(move || {
                     options.worker_reserve = cpus.place_loop(options.worker_reserve);
                     Loop::new(options, to_reader, shared).main(sim_rx)

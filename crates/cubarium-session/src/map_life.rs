@@ -196,10 +196,17 @@ pub(crate) fn life_edit(e: &mut Editor, cmd: &Value) -> Result<Value, String> {
 }
 
 /// The layers and founder counts the editor map's run parameters give, at `voxel_m`.
+/// The layers the editor's life operations place with. **Their animals are placed at
+/// once** (the at-founding mode by name, ARRIVAL-2): Populate, Fill around and re-apply
+/// make the map's authored life, which the author sees, the checks judge and the intent
+/// freezes, and authored life counts as arrived. Arrival by capacity is for the world the
+/// map founds when it is played (`found_map_into`), not for authoring it.
 fn layers_for(e: &Editor, voxel_m: f64) -> Result<(LayerConfig, [usize; Founder::COUNT]), String> {
     let exec = e.exec.clone().ok_or_else(|| "map_none: no editor map is installed".to_string())?;
     let params = exec.resolve_sets(&[]).map_err(|e| format!("map_layers: {e:#}"))?;
-    Ok((LayerConfig::new(&params, voxel_m), params.fauna.founder_counts()))
+    let mut layers = LayerConfig::new(&params, voxel_m);
+    layers.fauna.founding.arrival.mode = cubarium_voxel_fauna::ArrivalMode::AtFounding;
+    Ok((layers, params.fauna.founder_counts()))
 }
 
 /// Progress for an editor operation from the founding's watcher, and its stop.
