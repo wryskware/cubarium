@@ -27,6 +27,7 @@
 //! | 5 | the walking graphs' water read | [`ROUTE_WATER`] = 6, fauna tick | 20 |
 //! | 7 | the observer's publication | [`PUBLISH`] = 8, the tick after the step | 20 |
 //! | 9 | the colonists' terrain flush | [`COLONY_FLUSH`] = 9, world tick | 20 |
+//! | 13 | lake floor seepage | [`LAKE_SEEPAGE`] = 13, world tick | 20 water steps |
 //! | 15 | the colonists' scavenge pass | [`SCAVENGE`] = 15, world tick | 100 |
 //! | 17 | the colonists' wall wear | [`WEAR`] = 17, world tick | 200 |
 //! | 19 | the larva field and the colony phase ([`LARVA`] = 0, fauna tick), the session's vitals | | 200, 20 |
@@ -63,6 +64,8 @@ pub const FAUNA_FIELDS: [u64; 4] = [FAUNA_FIELD, 5, 7, 9];
 /// The slow water phases, drainage and the water table ([`crate::World::slow_water_due`]), in
 /// water steps.
 pub const SLOW_WATER: u64 = 3;
+/// Lake floor seepage shares the slow water period, with its own phase in water steps.
+pub const LAKE_SEEPAGE: u64 = 13;
 /// The walking graphs' shared water read (`route_water_every_s`).
 pub const ROUTE_WATER: u64 = 6;
 /// The observer's publication (`cubarium-observatory`'s `Cadence::sim_s`).
@@ -155,12 +158,13 @@ mod tests {
         // clock each piece reads: the world's tick as it is, the fauna's tick and the
         // publication one lower than their constants.
         let fauna = |phase: u64| (phase + 19) % 20;
-        let pieces: [(u64, u64); 11] = [
+        let pieces: [(u64, u64); 12] = [
             (10, fauna(FAUNA_FIELDS[0])),
             (10, fauna(FAUNA_FIELDS[1])),
             (10, fauna(FAUNA_FIELDS[2])),
             (10, fauna(FAUNA_FIELDS[3])),
             (20, SLOW_WATER),
+            (20, LAKE_SEEPAGE),
             (20, fauna(ROUTE_WATER)),
             (20, fauna(PUBLISH)),
             (20, COLONY_FLUSH),

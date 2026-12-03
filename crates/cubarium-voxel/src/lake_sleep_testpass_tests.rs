@@ -260,10 +260,10 @@ fn a_pool_on_a_step_rises_as_one_level_surface() {
 
 /// **A pool never takes a member below its retention and held film.** The same step, the
 /// shallow end (columns 4..=5, floor row 3) only 0.018 deep: 0.003 over its retention (0.01)
-/// and held film (0.005). A floor drain under the deep end (column 1) takes water every tick;
-/// shared over the five members it would draw the shallow end down a fifth of it a tick, and
-/// after a few ticks under its floor. The shallow members must keep 0.015 at every substep
-/// (asleep, the share must stop at it and wake them instead; awake, the face from their floor
+/// and held film (0.005). A floor drain under the deep end (column 1) takes water on its phase;
+/// shared over the five members it would draw the shallow end below its floor. The shallow
+/// members must keep 0.015 at every substep (asleep, the share must stop at it and wake them
+/// instead; awake, the face from their floor
 /// carries nothing at the held film), while the deep end keeps draining. Defects caught: a
 /// share clamped at zero water or at the retention alone, a share with no floor at all
 /// (negative fills, a column emptied by its lake's drain).
@@ -285,7 +285,7 @@ fn a_draining_pool_never_takes_a_member_under_its_retention_and_film() {
     let deep0: f64 = (1..=3).map(|x| column(&w, x, 0)).sum();
     let floor = RET + HOLD;
     for t in 0..40 {
-        step(&mut w, 1);
+        w.step_with(1);
         for x in 4..=5 {
             let d = column(&w, x, 0);
             assert!(d >= floor - 1e-12, "tick {t}: shallow column {x} holds {d}, under its retention and film {floor}");
@@ -540,7 +540,7 @@ fn a_slow_floor_drain_empties_a_sleeping_lake_on_time() {
         // against a table holding all the drained water).
         let allowed_ticks = (WAKE * still_head / LAKE_DEPTH * area * depth / (min_flow * crate::DT)).ceil() as usize;
         for tick in 1usize..=300 {
-            step(&mut w, 1);
+            w.step_with(1);
             residual_ok(&w, "slow floor drain");
             if free_total(&w) == 0.0 {
                 return (tick, allowed_ticks);
