@@ -127,9 +127,9 @@ mod tests {
         assert!(knob > 0.0 && (frames[0][8][0] - knob).abs() < 1e-5);
         for tiers in &frames {
             assert_eq!(tiers[0][0], 0.0);
-            for &[base, top, crown, _] in *tiers {
+            for (tier, &[base, top, crown, _]) in tiers.iter().enumerate() {
                 assert_eq!(base, top, "all corners of a near tier move together");
-                assert!(base.abs() <= knob && crown.abs() <= 0.25);
+                assert!(base.abs() <= knob && crown.abs() <= tier as f32 / 8.0);
             }
             assert!(tiers.windows(2).all(|w| w[0][0].abs() <= w[1][0].abs()));
         }

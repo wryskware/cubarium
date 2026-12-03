@@ -241,8 +241,10 @@ fn fineCorner(instanceIndex: u32, vertexIndex: u32) -> FineCorner {
 const MEADOW_TIP_TRAVEL = 0.5;
 fn fineMeadowBend(tier: f32, h: f32, size: f32, wind: f32) -> f32 {
     let t = min(tier*size, 1.0);
-    let travel = select(min(MEADOW_TIP_TRAVEL*h, size), MEADOW_TIP_TRAVEL*t*t, size < 0.25);
-    return select(min(travel*wind, size), travel*wind, size < 0.25);
+    // A crown stands several cells tall. Lean its whole height, including
+    // single-cell tufts, by at most its own height at the strongest setting.
+    let slope = clamp(MEADOW_TIP_TRAVEL*wind, -1.0, 1.0);
+    return select(min(h, 1.0)*slope, MEADOW_TIP_TRAVEL*t*t*wind, size < 0.25);
 }
 
 @vertex
