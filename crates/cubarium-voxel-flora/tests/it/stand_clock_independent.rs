@@ -502,3 +502,69 @@ fn equal_period_knobs_visit_every_body_once_a_period_at_any_speed() {
         assert!(v.windows(2).all(|w| w[1] - w[0] == e), "stand at x={}: visits {v:?} not one period apart", sim.stands[i].x);
     }
 }
+
+/// CLOCK-3X: the slices follow the period. A stand on every column; 1x period 4 over 4
+/// slices (one slice a tick, three columns a slice), 3x period 12, so the 3x clock cuts the
+/// 12 columns into 12 slices and still steps one slice, one stand, on every tick. Through
+/// 1x -> 3x -> 1x every stand is charged exactly the ticks since its own last visit
+/// (`Sim::tick` checks every ledger against every stamp), each is visited once a period once
+/// a schedule has settled, and at the end, on a one-tick clock, each has been charged every
+/// tick it has lived.
+#[test]
+fn slices_follow_the_period_through_one_three_one_x() {
+    let mut c = layer(4, 4, 0, false);
+    c.step_every_2x = 4;
+    c.step_every_3x = 12;
+    let mut sim = Sim::new(c);
+    for x in NURSERY {
+        sim.born(x);
+    }
+    assert_eq!(sim.stands.len(), WIDTH as usize, "fixture: a stand on every column");
+    let bound = 2 * 12 - 1;
+    // (speed, from tick, to tick): each phase long enough to settle and then take three periods.
+    let phases = [(1.0, 1u64, 24u64), (3.0, 25, 84), (1.0, 85, 120)];
+    let mut visits: Vec<Vec<u64>> = vec![Vec::new(); sim.stands.len()];
+    for (speed, from, to) in phases {
+        sim.flora.apply_play_speed(speed);
+        let period = if speed >= 3.0 { 12 } else { 4 };
+        let mut idle = Vec::new();
+        for t in from..=to {
+            let before: Vec<u64> = sim.stands.iter().map(|s| s.stamp).collect();
+            sim.tick(bound, &format!("{speed}x"));
+            let moved: Vec<usize> = (0..before.len()).filter(|&i| sim.stands[i].stamp != before[i]).collect();
+            for &i in &moved {
+                visits[i].push(t);
+            }
+            // The old schedule finishes its traversal (at most 12 ticks) before the new one lands.
+            if t >= from + 12 && moved.is_empty() {
+                idle.push(t);
+            }
+        }
+        assert!(idle.is_empty(), "{speed}x: no plant visited on ticks {idle:?}");
+        // Settled: the last 3 periods of the phase visit each stand once a period.
+        for (i, v) in visits.iter().enumerate() {
+            let tail: Vec<u64> = v.iter().copied().filter(|&t| t > to - 3 * period).collect();
+            assert_eq!(tail.len(), 3, "{speed}x: stand at x={} visited on {tail:?} in the last three periods of {period}", sim.stands[i].x);
+            assert!(tail.windows(2).all(|w| w[1] - w[0] == period), "{speed}x: stand at x={} visits {tail:?} not {period} apart", sim.stands[i].x);
+        }
+    }
+    // At 3x one slice is one column: exactly one stand a tick once settled.
+    let at3: Vec<u64> = visits.iter().flatten().copied().filter(|&t| (61..=84).contains(&t)).collect();
+    let mut sorted = at3.clone();
+    sorted.sort_unstable();
+    sorted.dedup();
+    assert_eq!((sorted.len(), at3.len()), (24, 24), "3x: one stand on each tick of 61..=84, got {sorted:?}");
+    sim.change(|c| {
+        c.step_every = 1;
+        c.step_every_2x = 1;
+        c.step_every_3x = 1;
+        c.plant_slices = 1;
+    });
+    let end = 120 + 2 * 4;
+    for _ in 121..=end {
+        sim.tick(bound, "settle");
+    }
+    for s in &sim.stands {
+        assert_eq!(s.stamp, end, "stand at x={} not visited on the last tick of a one-tick clock", s.x);
+    }
+}

@@ -48,8 +48,26 @@ impl Schedule {
             PlaySpeed::Two => config.step_every_2x,
             PlaySpeed::Three => config.step_every_3x,
         }.max(1);
-        Self { every, slices: config.plant_slices.clamp(1, every.min(u16::MAX.into())), tile: config.plant_slice_tile }
+        Self { every, slices: slices_at(config.plant_slices, config.step_every, every), tile: config.plant_slice_tile }
     }
+}
+
+/// **The slices at a speed's period** (CLOCK-3X, 2026-12-03): `plant_slices` is the count at
+/// the 1x period `step_every`, and a speed with period `every` takes that count scaled by
+/// `every / step_every`, rounded to nearest, so each tick carries the same share of the
+/// plants at every speed (40 slices over 40 ticks at 1x, 120 over 120 at 3x: one slice every
+/// tick at both). The 1x count is first held to `1..=step_every`, the result to
+/// `1..=every`. `1` stays the whole step at every speed: it is a mode, not a share.
+/// With equal periods this is the 1x count unchanged.
+fn slices_at(base: u32, base_every: u32, every: u32) -> u32 {
+    let cap = every.min(u16::MAX.into());
+    let base_every = base_every.max(1);
+    let base = base.clamp(1, base_every);
+    if base == 1 {
+        return 1;
+    }
+    let scaled = (u64::from(base) * u64::from(every) + u64::from(base_every) / 2) / u64::from(base_every);
+    (scaled.min(u64::from(u32::MAX)) as u32).clamp(1, cap)
 }
 
 /// The world's columns split into slices ([`SliceMap::slice_of`]).
@@ -887,7 +905,7 @@ fn partition(n: usize, below: impl Fn(usize) -> bool) -> usize {
     lo
 }
 
-/// The slices a config spreads over: `plant_slices`, at least 1 and at most `step_every`.
+/// The slices a config spreads over at 1x: `plant_slices`, at least 1 and at most `step_every`.
 /// The ground-cover field ([`FloraConfig::groundcover_field`]) is spread with the rest
 /// (GC-SLICE): its cells step with their own column's slice.
 pub(crate) fn slices_of(config: &FloraConfig) -> u32 {
@@ -1174,5 +1192,47 @@ mod tests {
             assert_eq!(covered, sites.len(), "every site in exactly one slice");
         }
         assert_eq!(Active::all().sorted(5, |i| sites[i]), vec![0, 1, 2, 3, 4]);
+    }
+
+    fn clocks(every: u32, e2: u32, e3: u32, slices: u32) -> [Schedule; 3] {
+        let c = FloraConfig { step_every: every, step_every_2x: e2, step_every_3x: e3, plant_slices: slices, plant_slice_tile: 0, ..FloraConfig::default() };
+        [PlaySpeed::One, PlaySpeed::Two, PlaySpeed::Three].map(|s| Schedule::of(&c, s))
+    }
+
+    /// CLOCK-3X: the slices follow the period, so a tick carries the same share of the
+    /// plants at every speed. Hand-worked: 40 slices over 40 ticks is one slice a tick, so 120
+    /// ticks take 120; 20 over 40 is one every other tick, so 120 take 60.
+    #[test]
+    fn slices_scale_with_the_speeds_period() {
+        let slices = |c: [Schedule; 3]| c.map(|s| (s.every, s.slices));
+        assert_eq!(slices(clocks(40, 40, 120, 40)), [(40, 40), (40, 40), (120, 120)]);
+        assert_eq!(slices(clocks(40, 60, 120, 20)), [(40, 20), (60, 30), (120, 60)]);
+        // Shorter periods scale down: 40 over 40 at a period of 10 is 10.
+        assert_eq!(slices(clocks(40, 10, 20, 40)), [(40, 40), (10, 10), (20, 20)]);
+        // Rounded to nearest: 3 · 6 / 4 = 4.5 -> 5; 3 · 5 / 4 = 3.75 -> 4; 3 · 2 / 4 = 1.5 -> 2.
+        assert_eq!(slices(clocks(4, 6, 5, 3)), [(4, 3), (6, 5), (5, 4)]);
+        assert_eq!(slices(clocks(4, 2, 2, 3)), [(4, 3), (2, 2), (2, 2)]);
+        // A 1x count over its period counts as the period, then scales: one slice a tick.
+        assert_eq!(slices(clocks(4, 8, 12, 50)), [(4, 4), (8, 8), (12, 12)]);
+        // A share that rounds below one slice still steps: at least 1, at most the period.
+        assert_eq!(slices(clocks(100, 1, 3, 2)), [(100, 2), (1, 1), (3, 1)]);
+        // 1 is the whole step at every speed.
+        assert_eq!(slices(clocks(40, 80, 120, 1)), [(40, 1), (80, 1), (120, 1)]);
+        // Equal periods: the 1x count unchanged.
+        for n in [1, 2, 7, 40, 41, 500] {
+            let c = clocks(40, 40, 40, n);
+            assert!(c.iter().all(|s| s.slices == n.clamp(1, 40)), "{n} slices at equal periods: {c:?}");
+        }
+    }
+
+    /// At 3x with period 120 and 40 slices at 1x (period 40), some slice is due on every tick,
+    /// as at 1x: no tick in a run of three periods goes without plant work.
+    #[test]
+    fn at_three_x_some_slice_is_due_on_every_tick() {
+        let [one, _, three] = clocks(40, 40, 120, 40);
+        for s in [one, three] {
+            let idle: Vec<u64> = (0..3 * u64::from(s.every)).filter(|&t| due(t, s.every, s.slices).is_none()).collect();
+            assert!(idle.is_empty(), "{s:?}: no slice due on ticks {idle:?}");
+        }
     }
 }
