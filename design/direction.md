@@ -558,6 +558,11 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   - Who else eats rimlings (same review; all four accepted): seedporters take young attached under leaves;
     the tree-guard colony takes young on its own tree; lanternjaws take fliers at night at the lure (and keep
     catching bellwings at flowers); littershredders eat the dead. Bellwings do not eat them.
+  - After the design note (`design/rimling-bird-bellwing-2026-12-03.md`), same night: the rimlings' share of leaf:
+    "2% is fine" (about 26 new birds on a wide world by the note's budget). Bellwings and lanternjaws: "maybe
+    bellwings need to be able to eat more nectar and therfore have more young so they still feed lanternjaw"
+    (a suggestion; other proposals invited). Pesticide: "pesticide should harm bellwing too. they might even be
+    more sensitive since they consume the nectar directly and have small bodies with fast metabolism."
 - **Veilhound breeding follows the dry season** (2026-12-02, a leaning, asked while reviewing neon's clock
   package `eco-c2-clocks`, which moved the breeding window onto a fixed 8-hour year unrelated to the Core's dry
   season): "probably after dry season. its roughly the same timeframe?" It is not the same timeframe in that
