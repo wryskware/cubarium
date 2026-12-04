@@ -266,7 +266,15 @@ use crate::{Fauna, FaunaCore, FaunaConfig};
 //     lineage until it arrives. A schema-99 world has every lineage placed at founding and no
 //     roster, so it is refused: no conversion, no dual-version code (no conversion: fauna
 //     schema 100 refuses 99 saves).
-pub const SCHEMA: u32 = 100;
+// 101: BONDS stage 1 — bonds replace the stored Veilhound pack (the bond plan of 2026-12-04):
+//     no `Animal::pack` and no pack records; each body carries its bond table and pedigree
+//     (side kinds `bonds`, `kin`), its own den in its place memory, its last litter
+//     (`ReproductionState::last_litter_tick`); a gestation names its sire (`Escrow::sire`); a
+//     hound's own feast (`Hound::{feast, feast_eaten}`); a kill's first judgment
+//     (`Remains::judged`); the layer holds the identified scent marks. A schema-100 world's
+//     packs, breeders and pack dens have no reading here, so it is refused (no conversion:
+//     fauna schema 101 refuses 100 saves).
+pub const SCHEMA: u32 = 101;
 
 #[derive(Serialize)]
 struct EnvelopeOut<'a> {
@@ -454,10 +462,7 @@ pub(crate) fn decode_over(
             // (its entities spawn from them); the stocks' float dust cleared first.
             let mut rows = Vec::with_capacity(env.bodies.len());
             let mut table = crate::side::SideTable::default();
-            for (a, mut sides) in env.bodies {
-                if sides.lying_up.is_none() {
-                    crate::pack::tactics::seed_lying_up(&core.config, &a, &mut sides);
-                }
+            for (a, sides) in env.bodies {
                 table.put_saved(a.id, sides);
                 rows.push(a);
             }
@@ -482,6 +487,11 @@ pub(crate) fn decode_over(
             }
             fauna
         }
+        Some(Head::Named(100)) => bail!(
+            "voxel fauna snapshot schema 100 is not {SCHEMA}: it stores the Veilhound packs as records \
+             (a pack id on each body, one breeder and one den per pack), which bonds replaced in \
+             schema 101; it has no conversion. Start a fresh world"
+        ),
         Some(Head::Named(found)) => bail!(
             "voxel fauna snapshot schema {found} is not {SCHEMA}: made by another version of \
              Cubarium whose animal state means something else; start a fresh world"

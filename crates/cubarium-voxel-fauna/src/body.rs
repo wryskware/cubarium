@@ -875,8 +875,6 @@ pub struct Pack {
     pub provision_rate_per_s: f64,
     /// The share of a transfer the pup receives; the rest is respired. 0.7.
     pub provision_efficiency: f64,
-    /// A pack's heuristic never paths within this of another pack's den, metres. 10.
-    pub territory_radius_m: f64,
     /// Flankers go to points this far either side of the pack target, metres. A
     /// placeholder.
     pub flank_offset_m: f64,
@@ -960,20 +958,9 @@ pub struct Pack {
     /// ...or when a member's reserve falls under this fraction of its reserve cap. A
     /// placeholder.
     pub chase_reserve_floor: f64,
-    /// A member's `calling` flag stays set this long after the pack target changes or it
-    /// strikes, seconds. 1.
-    pub call_s: f64,
     /// Search radius around the founding point or current range, metres. Dry, reachable
     /// roofed sites beat open ground; glowcap darkness then sky visibility break ties.
     pub den_search_m: f64,
-    /// **DEN-REACH**: the share of a pack's grown members standing on its route graph that
-    /// must be able to walk to its den on that graph (the den's walking component holds
-    /// them), fraction. A den fewer reach is re-chosen in the component that holds the most
-    /// of them (the breeder's first on a tie), when that component holds more than the
-    /// den's does. 1: every member on the graph. 0: the breeder's reach alone, the rule
-    /// before DEN-REACH.
-    #[serde(default = "pack_den_reach_share")]
-    pub den_reach_share: f64,
     /// An idle adult that is not the breeder walks back to within this of the breeder,
     /// metres: the pack keeps together between hunts. A placeholder.
     pub follow_radius_m: f64,
@@ -1151,10 +1138,6 @@ fn pack_rest_radius_m() -> f64 {
     Pack::CHORISTER.rest_radius_m
 }
 
-fn pack_den_reach_share() -> f64 {
-    Pack::CHORISTER.den_reach_share
-}
-
 fn pack_home_reserve_share() -> f64 {
     Pack::CHORISTER.home_reserve_share
 }
@@ -1241,7 +1224,6 @@ impl Pack {
         provision_reserve_fraction: 0.6,
         provision_rate_per_s: 1.5 * DAILY_CHORISTER / DAY_S,
         provision_efficiency: 0.7,
-        territory_radius_m: 10.0,
         flank_offset_m: 1.5,
         chase_give_up_s: 20.0,
         chase_progress_m: 0.5,
@@ -1268,9 +1250,7 @@ impl Pack {
         den_flood_wade_fraction: 0.1,
         route_reach_fraction: 0.8,
         chase_reserve_floor: 0.3,
-        call_s: 1.0,
         den_search_m: 8.0,
-        den_reach_share: 1.0,
         follow_radius_m: 3.0,
         rest_radius_m: 0.5,
         home_reserve_share: 0.5,

@@ -21,18 +21,19 @@
 //!   body not of its lineage and not itself riding, within `parasite_attach_radius_m`, with
 //!   fewer than `parasite_max_per_host` riders, that bears the rider ([`crate::host_bears`]).
 //!
-//! **Social ties.** Only a pack lineage keeps a group record ([`PackRecord`]); the herds,
-//! troops and the loftstrider calf's family are kin each body senses, with nothing to join.
-//! - `Group::Auto` on a pack lineage joins the nearest pack of the lineage whose den is within
-//!   its `territory_radius_m`; with none, an adult founds a new pack (its den the face it is
-//!   placed on) and a juvenile joins the nearest pack of the lineage anywhere (refused when
-//!   there is none: a pup needs a pack).
-//! - `Group::New` founds a pack on the placed face with the body its breeder (adults only);
-//!   `Group::Join(id)` joins that pack (same lineage only). A juvenile joins as a pup.
-//! - On a lineage with no group record, `Auto` is accepted and `New`/`Join` refused.
-//! - Removing or lifting a member runs the pack's succession at once (a missing breeder
-//!   gives way to the oldest adult; a pack with no member left is dropped). A lift that empties
-//!   a pack keeps its record with the body, and setting the body down restores it.
+//! **Social ties** (BONDS stage 1). No lineage keeps a group record: a pack lineage's groups
+//! are read out of its bonds ([`crate::social::groups`]), labelled by their pair's lower id;
+//! the herds, troops and the loftstrider calf's family are kin each body senses.
+//! - `Group::Auto` on a pack lineage joins the nearest group of the lineage whose den is within
+//!   half its `social.found_den_spacing_m`; with none, an adult founds a new group (its den the
+//!   face it is placed on) and a juvenile joins the nearest group of the lineage anywhere
+//!   (refused when there is none: a dependent needs carers).
+//! - `Group::New` founds a group on the placed face (adults only); `Group::Join(label)` joins
+//!   that group (same lineage only). A juvenile joins as the dependent young of the group's
+//!   pair; a grown body as a newcomer tied to every grown member.
+//! - On a lineage with no pack or social table, `Auto` is accepted and `New`/`Join` refused.
+//! - Removing a body makes the others forget it, as a death does; a lift keeps its bonds,
+//!   pedigree and den with it, and setting it down restores them.
 //! - Lifting a host carries its riders; lifting a rider detaches it (booked `riders_freed`).
 //!   Removing a host frees its riders where it stood, as [`Command::Remove`] does.
 //!
@@ -48,8 +49,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::body::WaterRule;
 use crate::{
-    Animal, Attachment, BirthMode, Clutch, Controller, Founder, MobilityMode, PackMember, PackRecord,
-    Pose, Season, Species,
+    Animal, Attachment, BirthMode, Clutch, Controller, Founder, MobilityMode, Pose, Species,
 };
 use crate::{FaunaCore, flight};
 #[cfg(test)]
@@ -164,12 +164,10 @@ pub enum Placed {
 
 /// **The bodies a set-down hands back** (ECS-S8b): a lifted body and its riders, with the
 /// ids they had, to re-enter the layer at the edit's sync point ([`Fauna::set_down_body`],
-/// [`Fauna::restore`], [`Fauna::restore_copy`]); `pack` when the body is a pack member, whose
-/// pack runs its succession after.
+/// [`Fauna::restore`], [`Fauna::restore_copy`]).
 #[must_use]
 pub(crate) struct Reentry {
     bodies: Vec<Animal>,
-    pack: bool,
     /// The extensions' state of the bodies ([`Lifted`]), back on their entities once they exist.
     exts: Vec<(String, Vec<u8>)>,
 }
@@ -193,7 +191,6 @@ pub struct Lifted {
     controllers: Vec<(u64, Box<dyn Controller>)>,
     sides: Vec<(u64, crate::side::Sides)>,
     exts: Vec<(String, Vec<u8>)>,
-    pack: Option<PackRecord>,
 }
 
 impl std::fmt::Debug for Lifted {
@@ -202,7 +199,6 @@ impl std::fmt::Debug for Lifted {
             .field("id", &self.animal.id)
             .field("founder", &self.animal.founder)
             .field("riders", &self.riders.iter().map(|r| r.id).collect::<Vec<_>>())
-            .field("pack", &self.pack.map(|p| p.id))
             .finish()
     }
 }
@@ -328,10 +324,21 @@ impl FaunaCore {
             }
         }
     }
+}
 
-    /// The pack a body of `founder` at `stage` placed on `site` would belong to, by its
-    /// group: `Ok(None)` for no pack, `Ok(Some(None))` to found a new one, `Ok(Some(Some(id)))`
-    /// to join `id`.
+/// **The edits' body writes** (ECS-S8a): in a lane (`crate::live`); the layer's edit API
+/// ([`crate::Fauna::place_body`] and the rest, below) runs each in a lane between ticks.
+impl crate::live::Cx<'_> {
+    fn index_of(&self, id: u64) -> Option<usize> {
+        self.animals.binary_search_by_key(&id, |a| a.id).ok()
+    }
+
+    /// **The group a body of `founder` at `stage` placed on `site` would join** (BONDS stage
+    /// 1: a read-out group, [`crate::social::groups`]; no record is made): `Ok(None)` for none,
+    /// `Ok(Some(None))` to found a new one (a grown body alone, its den on its face),
+    /// `Ok(Some(Some(label)))` to join the group labelled `label`. `Auto` joins the group
+    /// whose den lies nearest within half `social.found_den_spacing_m` (a juvenile the nearest
+    /// anywhere), else founds one.
     fn resolve_group(
         &self,
         view: &VoxelView<'_>,
@@ -340,55 +347,85 @@ impl FaunaCore {
         site: Site,
         group: Group,
     ) -> Result<Option<Option<u64>>, String> {
-        let Some(t) = self.config.founder(founder).pack else {
+        let (Some(_), Some(social)) = (self.config.founder(founder).pack, self.config.founder(founder).social) else {
             return match group {
                 Group::Auto => Ok(None),
                 _ => Err(format!(
-                    "the {} lineage keeps no group record: its herds and families are kin it senses",
+                    "the {} lineage keeps no group: its herds and families are kin it senses",
                     founder.name()
                 )),
             };
         };
         let young = stage != BodyStage::Adult;
+        let see = crate::live::AsSee::see(self);
+        let groups = crate::pack::read_out_of(&see);
+        let of_lineage = |g: &&crate::social::Group| g.grown.first().and_then(|&m| see.animal_by_id(m)).is_some_and(|a| a.founder == Some(founder));
         match group {
-            Group::Join(id) => match self.pack(id) {
-                Some(p) if p.lineage == founder => Ok(Some(Some(id))),
-                Some(p) => Err(format!("pack {id} is a {} pack", p.lineage.name())),
-                None => Err(format!("no pack {id}")),
+            Group::Join(label) => match groups.groups.iter().find(|g| g.label == label) {
+                Some(g) if of_lineage(&g) => Ok(Some(Some(label))),
+                Some(_) => Err(format!("group {label} is another lineage's")),
+                None => Err(format!("no group {label}")),
             },
-            Group::New if young => Err("a pack is founded by an adult; a juvenile joins one as a pup".into()),
+            Group::New if young => Err("a group is founded by an adult; a juvenile joins one as a dependent".into()),
             Group::New => Ok(Some(None)),
             Group::Auto => {
                 let v = view.config.voxel_m;
                 let ring = view.config.wrap_m();
                 let (sx, sz) = crate::pack_centre(site, v);
                 let mut best: Option<(f64, u64)> = None;
-                for p in self.packs.iter().filter(|p| p.lineage == founder) {
-                    let (dx, dz) = {
-                        let (px, pz) = crate::pack_centre(p.den, v);
-                        ring.delta((sx, sz), (px, pz))
-                    };
+                for g in groups.groups.iter().filter(of_lineage) {
+                    let Some(den) = g.grown.iter().find_map(|&m| crate::pack::den_of(&see, m)) else { continue };
+                    let (px, pz) = crate::pack_centre(den, v);
+                    let (dx, dz) = ring.delta((sx, sz), (px, pz));
                     let d = dx.hypot(dz);
-                    if best.is_none_or(|(b, bid)| d < b || (d == b && p.id < bid)) {
-                        best = Some((d, p.id));
+                    if best.is_none_or(|(b, bl)| d < b || (d == b && g.label < bl)) {
+                        best = Some((d, g.label));
                     }
                 }
                 match best {
-                    Some((d, id)) if d <= t.territory_radius_m || young => Ok(Some(Some(id))),
-                    _ if young => Err(format!("no {} pack anywhere for a pup to join", founder.name())),
+                    Some((d, label)) if d <= 0.5 * social.found_den_spacing_m || young => Ok(Some(Some(label))),
+                    _ if young => Err(format!("no {} group anywhere for a juvenile to join", founder.name())),
                     _ => Ok(Some(None)),
                 }
             }
         }
     }
 
-}
-
-/// **The edits' body writes** (ECS-S8a): in a lane (`crate::live`); the layer's edit API
-/// ([`crate::Fauna::place_body`] and the rest, below) runs each in a lane between ticks.
-impl crate::live::Cx<'_> {
-    fn index_of(&self, id: u64) -> Option<usize> {
-        self.animals.binary_search_by_key(&id, |a| a.id).ok()
+    /// **Body `id` placed into a group** (BONDS stage 1, [`Cx::resolve_group`]'s answer): a new
+    /// group's founder gets its own den on `site` and a founder's pedigree. A body joining
+    /// group `label`: a juvenile is born to the group's carrier (its pair's lower id, else its
+    /// label) and that carrier's mate ([`crate::step::born_social`]: pedigree, den, care
+    /// ties), its recorded mother the carrier, so it is a dependent; a grown body is an
+    /// unrelated newcomer tied at full strength both ways to every grown member and given the
+    /// carrier's den. Returns the group's label.
+    fn seat_in_group(&mut self, id: u64, site: Site, group: Option<u64>, juvenile: bool) -> Option<u64> {
+        let now = self.tick;
+        let i = self.index_of(id)?;
+        let r = crate::bonds::Rules::of_body(&self.config, &self.animals[i])?;
+        let Some(label) = group else {
+            self.side.kin.insert(id, crate::kin::Kin::founder(id));
+            self.side.place_memory.entry(id).or_default().set_den(Some(site), now);
+            return Some(id);
+        };
+        let g = {
+            let see = crate::live::AsSee::see(self);
+            crate::pack::read_out_of(&see).groups.into_iter().find(|g| g.label == label)?
+        };
+        let carrier = g.pair.map_or(label, |p| p.0);
+        let den = crate::pack::den_of(self, carrier).or_else(|| g.grown.iter().find_map(|&m| crate::pack::den_of(self, m)));
+        if juvenile {
+            self.animals[i].mother = Some(carrier);
+            let sire = crate::bonded::living_mate(self, carrier).map(|m| (m, self.side.kin.get(&m).copied().unwrap_or(crate::kin::Kin::founder(m))));
+            crate::step::born_social(self, den, carrier, sire, &[id]);
+        } else {
+            self.side.kin.insert(id, crate::kin::Kin::founder(id));
+            self.side.place_memory.entry(id).or_default().set_den(den, now);
+            for &m in &g.grown {
+                self.side.bonds.entry(id).or_default().note(m, crate::bonds::BondKind::Companion, 1.0, now, &r, 0);
+                self.side.bonds.entry(m).or_default().note(id, crate::bonds::BondKind::Companion, 1.0, now, &r, 0);
+            }
+        }
+        Some(label)
     }
 
     /// **The host a rider placed near `(x, z)` would hold** (the hatching rule, module note).
@@ -500,21 +537,7 @@ impl crate::live::Cx<'_> {
             a.pose = pose;
             self.ledger_mut().riders_attached += 1;
         }
-        let pack_id = match pack {
-            None => None,
-            Some(Some(p)) => Some(p),
-            Some(None) => {
-                let p = self.next_pack;
-                self.next_pack += 1;
-                self.packs.push(new_pack(p, founder, stance.site, id));
-                Some(p)
-            }
-        };
-        if let Some(p) = pack_id {
-            let i = self.index_of(id).expect("just placed");
-            self.animals[i].pack = Some(PackMember { pack: p, pup: spec.stage != BodyStage::Adult, calling_ticks: 0 });
-            crate::pack::succession(self);
-        }
+        let pack_id = pack.and_then(|g| self.seat_in_group(id, stance.site, g, spec.stage != BodyStage::Adult));
         self.install_founder_controller(id, founder);
         Ok(Placed::Body { id, pack: pack_id })
     }
@@ -553,9 +576,9 @@ impl crate::live::Cx<'_> {
         if m.body < core.birth_body {
             return Err(format!("animal {mother} is not grown ({:.1} of {:.1} birth body)", m.body, core.birth_body));
         }
-        let group = match m.pack {
-            Some(p) => Group::Join(p.pack),
-            None => Group::Auto,
+        let group = {
+            let see = crate::live::AsSee::see(self);
+            crate::pack::read_out_of(&see).group_of(mother).map_or(Group::Auto, Group::Join)
         };
         let spec = BodySpec { stage: BodyStage::Juvenile, fullness, stomach: None, group, heading_rad: m.pose.heading_rad, age: ArrivalAge::Mixed, juvenile_body: None };
         let Placed::Body { id, .. } = self.place_body(world, flora, founder, spot, spec)? else {
@@ -596,14 +619,7 @@ impl crate::live::Cx<'_> {
         if rule.litters_per_year > 0
             && let Some(year) = conception_year(view, age_ticks, rule.gestation_ticks())
         {
-            match self.animals[i].pack.map(|p| p.pack) {
-                Some(p) if self.pack(p).is_some() => {
-                    if let Some(rec) = self.pack_mut(p) {
-                        rec.season.count(year);
-                    }
-                }
-                _ => self.animals[i].reproduction.season.count(year),
-            }
+            self.animals[i].reproduction.season.count(year);
         }
         true
     }
@@ -673,9 +689,8 @@ impl crate::live::Cx<'_> {
         self.free_riders(&a, None);
         self.forget_body(id);
         self.side.place_memory.remove(&id);
-        if a.pack.is_some() {
-            crate::pack::succession(self);
-        }
+        // BONDS stage 1: the others forget it, as they forget the dead.
+        crate::bonded::forget_dead(self, &[a.id]);
         Ok(())
     }
 
@@ -740,7 +755,7 @@ impl crate::live::Cx<'_> {
             }
         });
         let mut lifted =
-            Lifted { animal, riders, controllers: Vec::new(), sides: Vec::new(), exts: Vec::new(), pack: None };
+            Lifted { animal, riders, controllers: Vec::new(), sides: Vec::new(), exts: Vec::new() };
         for a in std::iter::once(lifted.animal).chain(lifted.riders.iter().copied()) {
             if let Some(c) = self.controllers.take(a.id) {
                 lifted.controllers.push((a.id, c));
@@ -751,13 +766,6 @@ impl crate::live::Cx<'_> {
             self.ledger_mut().removed_organic_out += a.stored_organic();
             self.ledger_mut().removed_mineral_out += a.stored_mineral();
             self.ledger_mut().removed_energy_out += a.stored_energy();
-        }
-        if let Some(m) = animal.pack {
-            let record = self.pack(m.pack).copied();
-            crate::pack::succession(self);
-            if self.pack(m.pack).is_none() {
-                lifted.pack = record;
-            }
         }
         Ok(lifted)
     }
@@ -788,8 +796,8 @@ impl crate::live::Cx<'_> {
     /// **A lifted body back where it was lifted**, unchecked: the body, its riders and
     /// records reinserted and booked `introduced_*_in`. Its id, and the bodies to re-enter.
     pub(crate) fn restore(&mut self, lifted: Lifted) -> (u64, Reentry) {
-        let Lifted { animal, riders, controllers, sides, exts, pack } = lifted;
-        let mut back = self.restore_parts(animal, &riders, &sides, pack);
+        let Lifted { animal, riders, controllers, sides, exts } = lifted;
+        let mut back = self.restore_parts(animal, &riders, &sides);
         back.exts = exts;
         for (id, c) in controllers {
             self.controllers.set(id, c);
@@ -800,7 +808,7 @@ impl crate::live::Cx<'_> {
     /// **A copy of a lifted body put back at its lift spot** (a save while it is held): the
     /// layer gets the body as it was, with no controller. Meant for a clone being saved.
     pub(crate) fn restore_copy(&mut self, lifted: &Lifted) -> Reentry {
-        let mut back = self.restore_parts(lifted.animal, &lifted.riders, &lifted.sides, lifted.pack);
+        let mut back = self.restore_parts(lifted.animal, &lifted.riders, &lifted.sides);
         back.exts = lifted.exts.clone();
         back
     }
@@ -810,14 +818,7 @@ impl crate::live::Cx<'_> {
         animal: Animal,
         riders: &[Animal],
         sides: &[(u64, crate::side::Sides)],
-        pack: Option<PackRecord>,
     ) -> Reentry {
-        if let Some(p) = pack
-            && self.pack(p.id).is_none()
-        {
-            let at = self.packs.partition_point(|q| q.id < p.id);
-            self.packs.insert(at, p);
-        }
         for a in std::iter::once(animal).chain(riders.iter().copied()) {
             if let (Some(r), Some(f)) = (self.census_readout_mut(), a.founder) {
                 r.introduced[f.index()] += 1;
@@ -832,11 +833,10 @@ impl crate::live::Cx<'_> {
             self.side.put_all(*id, s.clone());
         }
         // ECS-S8b: the bodies keep the ids they had, below the newest, which a lane does not
-        // take (only a new body enters one): they re-enter at the edit's sync point, and the
-        // pack's succession runs after, over every body ([`Reentry`]).
+        // take (only a new body enters one): they re-enter at the edit's sync point
+        // ([`Reentry`]).
         Reentry {
             bodies: std::iter::once(animal).chain(riders.iter().copied()).collect(),
-            pack: animal.pack.is_some(),
             exts: Vec::new(),
         }
     }
@@ -983,13 +983,10 @@ impl crate::Fauna {
     /// the set-down wrote for it; then, for a pack member, the pack's succession over every
     /// body, as the set-down ran it after the bodies were back.
     fn reenter(&mut self, back: Reentry) {
-        let Reentry { bodies, pack, exts } = back;
+        let Reentry { bodies, exts } = back;
         self.with_parts(|core, b| b.reenter(core, bodies));
         // ASTRA-FIX-2 D2: the extensions' state back on the new entities.
         self.reenter_exts(exts);
-        if pack {
-            self.lane(|cx| crate::pack::succession(cx));
-        }
     }
 
     /// **Move body `id` to `spot`** (a lift and a set-down in one): its riders go with it,
@@ -1087,30 +1084,6 @@ fn place_at(a: &mut Animal, s: &Stance) {
     a.pose = s.pose;
     a.mobility = crate::Mobility { mode: s.mode, perch: s.perch, ..crate::Mobility::default() };
     a.speed_m_s = 0.0;
-}
-
-/// A pack founded by an edit on `den`, with `breeder` its first member.
-fn new_pack(id: u64, lineage: Founder, den: Site, breeder: u64) -> PackRecord {
-    PackRecord {
-        id,
-        lineage,
-        den,
-        breeder: Some(breeder),
-        den_choice: None,
-        last_litter_tick: None,
-        target: None,
-        chase_since_tick: 0,
-        chase_progress_tick: 0,
-        chase_best_m: f64::INFINITY,
-        chase_work: 0.0,
-        feast: None,
-        feast_eaten: 0.0,
-        abandoned: None,
-        shunned: [(0, 0); 4],
-        drawn: None,
-        drawn_scent: false,
-        season: Season::default(),
-    }
 }
 
 #[cfg(test)]

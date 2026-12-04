@@ -1740,14 +1740,14 @@ pub(crate) fn pry(fauna: &mut crate::live::Cx<'_>, ring: impl Into<cubarium_voxe
                 continue;
             }
             let hunts = fauna.config.founder(of).active_hunter().is_some_and(|h| h.hunts(f));
-            if !hunts || o.pack.is_some_and(|m| m.pup) || (hk.herd_enabled && !(o.eating || o.emergency)) {
+            if !hunts || (crate::pack::hound(&fauna.config, o) && crate::social::dependent(&fauna.config, o)) || (hk.herd_enabled && !(o.eating || o.emergency)) {
                 continue;
             }
             let Some(ol) = crate::body_of(&fauna.config, o).map(|b| b.length_m) else { continue };
             // HERD: work belongs to the pack's selected prey. Passing a grazer on the
             // way to another prey, or resting at its feast, must not pry that grazer.
             // VH-TACTICS (§11.6): read from the hound's own attack state, not the pack target.
-            if hk.herd_enabled && o.pack.is_some() && !crate::pack::tactics::attacks(fauna, o, p.id) {
+            if hk.herd_enabled && crate::pack::hound(&fauna.config, o) && !crate::pack::tactics::attacks(fauna, o, p.id) {
                 continue;
             }
             if d <= 0.5 * (pl + ol) + hk.pry_reach_m {

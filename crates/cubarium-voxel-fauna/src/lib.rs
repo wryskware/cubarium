@@ -325,10 +325,6 @@ pub use snapshot::{SCHEMA, read_trailer, trailer};
 /// [`Animal::mother`] for a body (nursing, the mother pull, the census) treats it as no mother.
 pub const FOUNDING_MOTHER_BIT: u64 = 1 << 63;
 
-/// A pack's founding group: this bit over its pack id (a family's group is its first
-/// founder's id, which never reaches it).
-pub const FOUNDING_PACK_TAG: u64 = 1 << 40;
-
 /// A bonded group's founding group ([`Fauna::found_group`]): this bit over its label, the
 /// founding pair's lower id.
 pub const FOUNDING_GROUP_TAG: u64 = 1 << 41;
@@ -1357,11 +1353,6 @@ pub struct Animal {
     /// stored totals and laid with the corpse at death. Empty for every other lineage.
     #[serde(default)]
     pub gut_seeds: GutSeedLots,
-    /// **Pack membership** (roster R3, a lineage with [`FounderPhysiology::pack`]): the
-    /// pack it belongs to ([`PackRecord`]), whether it is a pup, and its call. `None` for
-    /// every body outside a pack.
-    #[serde(default)]
-    pub pack: Option<PackMember>,
     /// **Walking home to rest** (roster R3, a pack adult driven by its pack heuristic):
     /// ticks it has wanted a rest (satiated, or out of its activity phase) while away from
     /// its den. Rest begins at [`Pack::rest_radius_m`], or in the field if the route is
@@ -1567,28 +1558,6 @@ pub struct Bout {
     pub kind: BoutKind,
 }
 
-/// A body's place in a pack (roster R3).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PackMember {
-    /// The pack's id ([`PackRecord::id`]).
-    pub pack: u64,
-    /// **A pup**: born into the pack and younger than its lineage's
-    /// [`Pack::independence_age_s`]. It cannot strike and stays within
-    /// [`Pack::den_radius_m`] of the den; at its independence age this clears and it joins
-    /// the pack's hunts. A founded adult is never a pup.
-    pub pup: bool,
-    /// Ticks its **call** has left: set to [`Pack::call_s`] when the pack target changes or
-    /// it strikes, counted down each tick. Saved, and read by the presenter.
-    pub calling_ticks: u32,
-}
-
-impl PackMember {
-    /// Whether it is calling now.
-    pub fn calling(&self) -> bool {
-        self.calling_ticks > 0
-    }
-}
-
 /// The shelter of a pack's den, chosen at founding or after it becomes unusable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DenChoice {
@@ -1599,85 +1568,6 @@ pub enum DenChoice {
     MostOverhead,
     /// Open ground: no reachable dry roofed site in the search range.
     FoundingPoint,
-}
-
-/// An unbounded distance (a serde default).
-fn far() -> f64 {
-    f64::INFINITY
-}
-
-/// A pack (roster R3): its den, its breeder, and the scripted pack tactic's state (its
-/// target, its chase clock, its carcass). Saved with the layer.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct PackRecord {
-    /// Its id, never reused.
-    pub id: u64,
-    /// The lineage whose pack this is.
-    pub lineage: Founder,
-    /// The den's dry reachable support face, chosen at founding and replaced when
-    /// flooded or disconnected. Dark roofed sites are preferred to open ground.
-    pub den: Site,
-    /// The one member that conceives; `None` only while no adult is left. When it dies the
-    /// oldest adult in the pack takes its place.
-    pub breeder: Option<u64>,
-    /// How the den was chosen; `None` for a pack founded on a given face
-    /// ([`Command::FoundPack`] directly).
-    #[serde(default)]
-    pub den_choice: Option<DenChoice>,
-    /// The tick its last litter was born: the next is conceived no sooner than
-    /// [`Pack::litter_interval_s`] after it.
-    #[serde(default)]
-    pub last_litter_tick: Option<u64>,
-    /// **The pack target**: the prey every adult member is driving or flanking now.
-    #[serde(default)]
-    pub target: Option<u64>,
-    /// The tick the chase on `target` began.
-    #[serde(default)]
-    pub chase_since_tick: u64,
-    /// **CHURN, the chase's progress** ([`Pack::chase_give_up_s`]): the last tick the pack
-    /// made progress on `target`, its nearest member's distance to it so far, and the work
-    /// done on it (its wound plus its pry, plus 1 while it is turned over) last read.
-    #[serde(default)]
-    pub chase_progress_tick: u64,
-    #[serde(default = "far")]
-    pub chase_best_m: f64,
-    #[serde(default)]
-    pub chase_work: f64,
-    /// **The pack's carcass**: the kill it is eating, by remains id ([`Remains::id`], the dead
-    /// body's own id; REMAINS), until the dead body is gone (eaten, or its record ended at
-    /// `fauna.remains.spent_fraction`). Pups eat at it too when it lies within
-    /// [`Pack::den_radius_m`] of the den. Saved under a new name: an older save's feast face is
-    /// a field removed, ignored.
-    #[serde(default, rename = "feast_id")]
-    pub feast: Option<u64>,
-    /// Carrion the pack's members have eaten at its current feast, organic (the minimal
-    /// gut's repair 3 measure): reset when the feast changes.
-    #[serde(default)]
-    pub feast_eaten: f64,
-    /// The last target the pack gave up on (late, spent, or into another territory): not
-    /// taken again until the pack has taken another.
-    #[serde(default)]
-    pub abandoned: Option<u64>,
-    /// **Shunned targets** (PACK-TUNE): bodies the pack dropped alive (broken off, late, lost,
-    /// spent, trespassing), each with the tick until which it is not taken again
-    /// (`Pack::shun_s`); `(0, 0)` is an empty slot. The oldest slot is reused.
-    #[serde(default)]
-    pub shunned: [(u64, u64); 4],
-    /// **The draw** (VEILHOUND-SEARCH, the lineage's [`SenseTable`]): the prey the
-    /// pack's leader is walking to by route — sensed by the pack, on its route component,
-    /// not yet its target. Remade at each of the leader's samples; cleared when the pack
-    /// takes a target.
-    #[serde(default)]
-    pub drawn: Option<u64>,
-    /// **The scent draw** (SENSES-CORE): the leader is walking up its prey's scent, with no
-    /// prey sensed on its component. Set and cleared at each of the leader's samples, as
-    /// [`PackRecord::drawn`] is.
-    #[serde(default)]
-    pub drawn_scent: bool,
-    /// **The pack's breeding season** (LIFE-HISTORY): the year of its last litter's
-    /// conception and the conceptions in it ([`Reproduction::litters_per_year`] per pack).
-    #[serde(default)]
-    pub season: Season,
 }
 
 /// Where a gut seed came from (F3): a stand's fruit (its species, e.g. lanternberry) or a
@@ -4902,13 +4792,13 @@ pub enum Command {
         founder: Founder,
         stores: StartingStores,
     },
-    /// **Found a pack** (roster R3) of a lineage with a [`FounderPhysiology::pack`] table:
-    /// a new [`PackRecord`] with its den on the support face `den`, and its `pack_size`
-    /// adults introduced on that face (as [`Command::IntroduceFounderOnFace`] with
-    /// `stores` and `heading_rad`), each a member of it and none a pup; the first is the
-    /// breeder. Refused off a support face, for a lineage with no pack table, and when the
-    /// stores are refused. The caller (the habitat seeder, `--introduce chorister:N`)
-    /// picks the covered den.
+    /// **Found a pack** (roster R3; BONDS stage 1: a bonded group, [`Fauna::found_group`]) of
+    /// a lineage with a [`FounderPhysiology::pack`] and a social table: its `pack_size` adults
+    /// introduced on the support face `den` (as [`Command::IntroduceFounderOnFace`] with
+    /// `stores` and `heading_rad`), the first two a mated pair and the rest their grown young,
+    /// each with `den` as its own den. No pack record is made. Refused off a support face, for
+    /// a lineage with no pack or social table, and when the stores are refused. The caller
+    /// (the habitat seeder, `--introduce chorister:N`) picks the covered den.
     FoundPack {
         den: Site,
         founder: Founder,
@@ -5871,13 +5761,7 @@ pub struct FaunaCore {
     #[serde(skip)]
     pup_den_paths: FxHashMap<u64, PupPath>,
 
-    // S8 (ROSTER-RO/CORE-SPLIT): the core — config, clock, roster, ledger, tallies, caches, packs.
-    /// The packs standing in the world (roster R3), by id.
-    #[serde(default)]
-    packs: Vec<PackRecord>,
-    /// The next pack's id: ids are never reused.
-    #[serde(default)]
-    next_pack: u64,
+    // S8 (ROSTER-RO/CORE-SPLIT): the core — config, clock, roster, ledger, tallies, caches.
     /// **The pending roster** (arrival by capacity, [`arrival::Arrivals`]): which lineages
     /// wait for the level below to carry them, which have arrived and when.
     #[serde(default)]
@@ -6615,6 +6499,7 @@ impl PupWater {
 }
 
 /// One pack hunt or feast event (the minimal gut's repair 3 measure); not world state.
+/// BONDS stage 1: each names the hound (`hound`) whose bookkeeping logged it, not a pack.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PackEvent {
     /// A pack took a target, with this many participants (the taker and its
@@ -6622,12 +6507,12 @@ pub enum PackEvent {
     /// `taker` is the member that chose `target` and `score` its choice score; `prev` is the
     /// pack's last target dropped alive with the score the taker gave it now (`None` when it
     /// does not sense it), the re-target's comparison (CHURN's readout).
-    ChaseStart { tick: u64, pack: u64, participants: u32, taker: u64, target: u64, score: f64, prev: Option<u64>, prev_score: Option<f64> },
+    ChaseStart { tick: u64, hound: u64, participants: u32, taker: u64, target: u64, score: f64, prev: Option<u64>, prev_score: Option<f64> },
     /// A pack's target was dropped, and why; `by` is the member whose sampling dropped it.
-    ChaseEnd { tick: u64, pack: u64, why: ChaseEnd, target: u64, by: u64 },
+    ChaseEnd { tick: u64, hound: u64, why: ChaseEnd, target: u64, by: u64 },
     /// A pack's feast, dead body `remains`, ended, with the carrion its members ate there, and
     /// why.
-    FeastEnd { tick: u64, pack: u64, remains: u64, eaten: f64, why: FeastEnd },
+    FeastEnd { tick: u64, hound: u64, remains: u64, eaten: f64, why: FeastEnd },
 }
 
 /// Why a chase ended ([`PackEvent::ChaseEnd`]).
@@ -7575,8 +7460,6 @@ impl FaunaCore {
             beacons: light::Beacons::default(),
             light_bodies: light::BodyLights::default(),
             blooms: flight::BloomCache::default(),
-            packs: Vec::new(),
-            next_pack: 0,
             arrivals: arrival::Arrivals::default(),
             face_sky: (None, FxHashMap::default()),
             dry: Default::default(),
@@ -7845,11 +7728,6 @@ impl FaunaCore {
         self.tick
     }
 
-    /// The packs standing in the world (roster R3), by id.
-    pub fn packs(&self) -> &[PackRecord] {
-        &self.packs
-    }
-
     /// **The pending roster** (arrival by capacity): read by the census and the arrival rule.
     pub fn arrivals(&self) -> &arrival::Arrivals {
         &self.arrivals
@@ -7861,30 +7739,9 @@ impl FaunaCore {
         &mut self.arrivals
     }
 
-    /// One pack, by id.
-    pub fn pack(&self, id: u64) -> Option<&PackRecord> {
-        self.packs.iter().find(|p| p.id == id)
-    }
-
-    pub(crate) fn pack_mut(&mut self, id: u64) -> Option<&mut PackRecord> {
-        self.packs.iter_mut().find(|p| p.id == id)
-    }
-
-    pub(crate) fn packs_mut(&mut self) -> &mut Vec<PackRecord> {
-        &mut self.packs
-    }
 
 
 
-    /// The breeder's den pick (the habitat seeder's founding search): the pack's den, and
-    /// how it was chosen. The pack may have been founded on a face beside it (a covered
-    /// pocket its adults cannot stand in); it lives within `den_radius_m` of it.
-    pub fn set_den(&mut self, pack: u64, den: Site, choice: DenChoice) {
-        if let Some(p) = self.pack_mut(pack) {
-            p.den = den;
-            p.den_choice = Some(choice);
-        }
-    }
 
 
 
@@ -8369,21 +8226,6 @@ impl Fauna {
         true
     }
 
-    /// [`Command::FoundPack`]: a new pack on `den`, its `pack_size` adults introduced on
-    /// that face, the first the breeder. The new pack's id, or `None` (nothing changed)
-    /// for a lineage with no pack table, a face that is not one, or refused stores.
-    fn found_pack(
-        &mut self,
-        world: &World,
-        den: Site,
-        founder: Founder,
-        stores: StartingStores,
-        heading_rad: f64,
-    ) -> Option<u64> {
-        let size = self.config.founder(founder).pack?.pack_size;
-        self.found_pack_sized(world, den, founder, stores, heading_rad, size)
-    }
-
     /// **Put one colony on `host`** (COLONY C1, colony plan §2): a native-false, motherless
     /// colony body anchored to `host` — at a vaulttree's column centre, mid-crown; at a vine's
     /// root — its body `start.workers × worker_organic`, its tissue at the colony's
@@ -8448,7 +8290,6 @@ impl Fauna {
             attached: None,
             last_bloom: None,
             gut_seeds: GutSeedLots::default(),
-            pack: None,
             homing_ticks: 0,
             rest_ticks: 0,
             doze: sleep::Doze::default(),
@@ -8767,77 +8608,6 @@ impl Fauna {
         })
     }
 
-    /// [`Command::FoundPack`] with `size` adults instead of the table's `pack_size`: a
-    /// constructed start's pack sized to the prey present
-    /// (`design/handoffs/assembly-step1-2026-10-03.md`). Booked as every introduced adult
-    /// is; `None` (nothing changed) as [`Command::FoundPack`] refuses, or for size 0.
-    pub fn found_pack_sized(
-        &mut self,
-        world: &World,
-        den: Site,
-        founder: Founder,
-        stores: StartingStores,
-        heading_rad: f64,
-        size: usize,
-    ) -> Option<u64> {
-        self.config.founder(founder).pack?;
-        let id = self.next_pack;
-        let mut members = Vec::new();
-        for _ in 0..size {
-            if !self.apply(
-                world,
-                Command::IntroduceFounderOnFace {
-                    site: den,
-                    founder,
-                    stores,
-                    heading_rad,
-                },
-            ) {
-                break;
-            }
-            members.push(self.ledger.births - 1);
-        }
-        if members.is_empty() {
-            return None;
-        }
-        // ECS-S8a: between ticks, an out-of-tick lane.
-        self.lane(|cx| {
-            for &m in &members {
-                if let Ok(i) = cx.animals.binary_search_by_key(&m, |a| a.id) {
-                    cx.animals[i].pack = Some(PackMember {
-                        pack: id,
-                        pup: false,
-                        calling_ticks: 0,
-                    });
-                }
-            }
-        });
-        // CONTRACTS (§11.6): one pack's founders are littermates of a founding mother.
-        self.record_founding_family(&members, FOUNDING_PACK_TAG | id);
-        self.next_pack += 1;
-        self.packs.push(PackRecord {
-            id,
-            lineage: founder,
-            den,
-            breeder: members.first().copied(),
-            den_choice: None,
-            last_litter_tick: None,
-            target: None,
-            chase_since_tick: 0,
-            chase_progress_tick: 0,
-            chase_best_m: f64::INFINITY,
-            chase_work: 0.0,
-            feast: None,
-            feast_eaten: 0.0,
-            abandoned: None,
-            shunned: [(0, 0); 4],
-            drawn: None,
-            drawn_scent: false,
-            season: Season::default(),
-        });
-        Some(id)
-    }
-
     /// **Record founders as one family** (CONTRACTS, behaviour-AI §11.6): `ids` share the
     /// founding mother id of `group` ([`founding_mother`]), so they are sisters (a family) or
     /// littermates (a pack) from the first generation; nothing reads it as a living mother.
@@ -9011,7 +8781,10 @@ impl Fauna {
                 founder,
                 stores,
                 heading_rad,
-            } => self.found_pack(world, den, founder, stores, heading_rad).is_some(),
+            } => {
+                let size = self.config.founder(founder).pack.map_or(0, |t| t.pack_size);
+                !self.found_group(world, den, founder, stores, heading_rad, size).is_empty()
+            }
             Command::IntroduceAloft {
                 pose,
                 founder,
@@ -9430,7 +9203,6 @@ impl live::Apply<'_> {
             attached: None,
             last_bloom: None,
             gut_seeds: GutSeedLots::default(),
-            pack: None,
             homing_ticks: 0,
             rest_ticks: 0,
             doze: sleep::Doze::default(),
@@ -9494,7 +9266,7 @@ cubarium_voxel::heap_struct!(colony::ColonyEvent {});
 cubarium_voxel::heap_struct!(FaunaConfig {});
 cubarium_voxel::heap_struct!(Founder {});
 crate::memory::owner!(FaunaCore {
-    vectors [anchored_aside, seed_voids, pack_events, calls, packs, remains]
+    vectors [anchored_aside, seed_voids, pack_events, calls, remains]
     maps [last_call]
     fields [config, larvae, colony_events, clutches, census_readout, larva_laying, controllers, grid_scratch, factories,
         tap, open_air, pack_routes, route_l0, route_water, place_queries, scent, marks,

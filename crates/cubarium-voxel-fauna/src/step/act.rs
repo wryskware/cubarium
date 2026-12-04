@@ -803,7 +803,7 @@ pub(super) fn founder_tail(
             // §2.3), and a mouthful of carrion otherwise.
             // R3: a pup's strike is refused, whatever its controller asks; and a hunter strikes
             // only while it wants food (repair 2 item 7).
-            let pup = fauna.animals[i].pack.is_some_and(|m| m.pup);
+            let pup = crate::pack::hound(&fauna.config, &fauna.animals[i]) && crate::social::dependent(&fauna.config, &fauna.animals[i]);
             let wants = fauna.animals[i].eating;
             let target = match phys.active_hunter() {
                 Some(h) if fauna.animals[i].strike.is_none() && !pup && wants => {
@@ -2153,7 +2153,7 @@ pub(super) fn kill(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, j: usize,
 pub(super) fn kill_into(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, j: usize, cause: Departure, view: Option<&VoxelView<'_>>, eater: Option<u64>) {
     let rule = body::effective_config(&fauna.config, &fauna.animals[j]).reproduction;
     fail_gestation(fauna, j, &rule);
-    if fauna.animals[j].pack.is_some_and(|m| m.pup) {
+    if crate::pack::hound(&fauna.config, &fauna.animals[j]) && crate::social::dependent(&fauna.config, &fauna.animals[j]) {
         fauna.ledger_mut().pups_lost_other += 1;
     }
     // S3: a kill of a prey drawn to a lure.
@@ -2175,6 +2175,8 @@ pub(super) fn kill_into(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, j: u
     }
     sp_miss_depart(fauna, &fauna.animals[j], cause);
     let a = fauna.animals.remove(j);
+    // BONDS stage 1: the survivors forget the dead (a widowed mate may pair again).
+    crate::bonded::forget_dead(fauna, &[a.id]);
     fauna.controllers.take(a.id);
     fauna.side.trapped.remove(&a.id);
     fauna.side.drop_plans.remove(&a.id);
@@ -2285,6 +2287,7 @@ fn lay_remains(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, a: &Animal, c
         held: at_death,
         at_death,
         rot: 0.0,
+        judged: false,
     };
     if let Some(i) = eater.and_then(|id| fauna.animals.binary_search_by_key(&id, |a| a.id).ok()) {
         let f = fauna.animals[i].founder.expect("a corpse eater");
@@ -3034,10 +3037,12 @@ pub(super) fn bite_take(
             let id = fauna.animals[i].id;
             crate::perception::eaten(fauna, id, founder, prey, site);
         }
-        // A pack member eating at its pack's feast, that dead body (repair 3's measure).
-        if let (body::Meal::Remains { id: c }, Some(m)) = (meal, fauna.animals[i].pack) {
-            if let Some(p) = fauna.pack_mut(m.pack).filter(|p| p.feast == Some(c)) {
-                p.feast_eaten += taken.organic;
+        // A hound eating at its own feast, that dead body (repair 3's measure; BONDS stage 1:
+        // the hound's own bookkeeping, not a pack's).
+        if let body::Meal::Remains { id: c } = meal {
+            let id = fauna.animals[i].id;
+            if let Some(h) = fauna.side.hounds.get_mut(&id).filter(|h| h.feast == Some(c)) {
+                h.feast_eaten += taken.organic;
             }
         }
     }
@@ -3319,8 +3324,6 @@ pub(crate) fn start_strike(fauna: &mut crate::live::Cx<'_>, i: usize, prey: u64)
             eprintln!("SPMISS start tick={} hunter={} prey={} lure={} ax={} az={} ay={} px={} pz={} py={} mode={:?} hbody={} pbody={}", fauna.tick, a.id, p.id, lure, a.pose.x, a.pose.z, a.pose.y_m, p.pose.x, p.pose.z, p.pose.y_m, p.mobility.mode, a.body, p.body);
         }
     }
-    // R3: a pack member calls as it strikes.
-    crate::pack::call(fauna, i);
 }
 
 pub(super) fn sp_miss_tap(a: &Animal, p: &Animal) -> bool {

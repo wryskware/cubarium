@@ -72,6 +72,11 @@ pub struct Remains {
     /// How far it has rotted: its decay steps so far kept `exp(-rot)` of its tissue, whatever
     /// mouths took meanwhile (at small steps, the decomposition rate times its time dead).
     pub rot: f64,
+    /// **Judged** (BONDS stage 1, VH-DRAG): a hound has made the first judgment of this kill
+    /// (drag it home, or leave it), which the pack record's feast held before. By name; a save
+    /// without it reads unjudged.
+    #[serde(default)]
+    pub judged: bool,
 }
 
 impl Remains {
@@ -353,6 +358,7 @@ impl crate::Fauna {
                 held,
                 at_death: held,
                 rot: 0.0,
+                judged: false,
             };
             insert(&mut cx.remains, r);
             // Laid without the ground at hand: the next settle reads it where it lies.

@@ -329,7 +329,7 @@ pub(super) fn gestate_in(
     if let (Some(r), Some(f)) = (core.census_readout_mut(), a.founder) {
         r.organic_given[f.index()] += e.organic;
     }
-    let (site, species, pose, founder, pack, mother) = (a.site, a.species, a.pose, a.founder, a.pack, a.id);
+    let (site, species, pose, founder, mother) = (a.site, a.species, a.pose, a.founder, a.id);
     let dials = a.temperament;
     // A litter's parcel is split evenly; the last young takes what division left, so the
     // parcels sum to the escrow exactly.
@@ -364,21 +364,7 @@ pub(super) fn gestate_in(
         );
         // SP-NURSE: the young knows its mother ([`crate::nurse`]).
         n.mother = Some(mother);
-        // Born into the parent's pack, a pup.
-        if let Some(m) = pack {
-            n.pack = Some(crate::PackMember {
-                pack: m.pack,
-                pup: true,
-                calling_ticks: 0,
-            });
-        }
         newborns.push(n);
-    }
-    if let Some(m) = pack {
-        let tick = fauna.tick;
-        if let Some(p) = fauna.pack_mut(m.pack) {
-            p.last_litter_tick = Some(tick);
-        }
     }
     if founder.is_some_and(|f| fauna.config.founder(f).pack.is_some()) {
         let litter: Vec<u64> = newborns[newborns.len() - young as usize..].iter().map(|n| n.id).collect();
@@ -479,7 +465,7 @@ pub(crate) fn whelp(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, carri
     if let (Some(r), Some(f)) = (core.census_readout_mut(), a.founder) {
         r.organic_given[f.index()] += paid.organic;
     }
-    let (species, founder, mut pose, dials, pack) = (a.species, a.founder, a.pose, a.temperament, a.pack);
+    let (species, founder, mut pose, dials) = (a.species, a.founder, a.pose, a.temperament);
     let v = view.config.voxel_m;
     let (x, z) = crate::pack::centre(den, v);
     pose.x = x;
@@ -491,7 +477,6 @@ pub(crate) fn whelp(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, carri
     for _ in 0..young {
         let share = Taken { organic: paid.organic * f, mineral: paid.mineral * f, energy: paid.energy * f };
         let mut n = newborn(fauna, (species, founder), (den, pose), sc.body_min, share, sc.lifespan_median_s, Some(dials));
-        n.pack = pack.map(|m| crate::PackMember { pack: m.pack, pup: true, calling_ticks: 0 });
         n.mother = Some(carrier);
         ids.push(n.id);
         born.push(n);
@@ -660,7 +645,6 @@ pub(crate) fn newborn(
         attached: None,
         last_bloom: None,
         gut_seeds: crate::GutSeedLots::default(),
-        pack: None,
         homing_ticks: 0,
         rest_ticks: 0,
         doze: crate::sleep::Doze::default(),

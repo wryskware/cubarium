@@ -278,7 +278,7 @@ pub(super) fn death_check(config: &crate::FaunaConfig, view: &VoxelView<'_>, me:
     let a = &*me;
     // PUP: a pup of a lineage whose pups live on their reserve starves when it is
     // spent and its stomach is empty.
-    let pup_spent = a.pack.is_some_and(|m| m.pup)
+    let pup_spent = crate::social::dependent(config, a)
         && a.founder.and_then(|f| config.founder(f).pack).is_some_and(|t| t.pup_starves_on_empty)
         && !(a.reserve > 0.0)
         && !(a.fuel > 0.0)
@@ -330,7 +330,7 @@ pub(super) fn depart(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flor
     }
     for (a, cause) in &dead {
         sp_miss_depart(fauna, a, *cause);
-        if a.pack.is_some_and(|m| m.pup) {
+        if crate::pack::hound(&fauna.config, a) && crate::social::dependent(&fauna.config, a) {
             if *cause == Departure::Starved {
                 fauna.ledger_mut().pups_starved += 1;
             } else {
