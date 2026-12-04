@@ -2782,8 +2782,10 @@ fn meeting(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac:
     }
     let other: f64 = opp.iter().map(|(_, o)| tac.resolve_ally * o.size_m / len).sum();
 
-    // Yield, at any step.
-    if resolve < tac.yield_ratio * other {
+    // Yield, at any step; and a hound that has yielded stays yielded for this meeting (its
+    // resolve moves tick to tick as packmates pass in and out of its senses: it does not turn
+    // back and forth with it).
+    if mem.meet.phase == MeetPhase::Yield || resolve < tac.yield_ratio * other {
         mem.meet.contest = true;
         if mem.meet.phase != MeetPhase::Yield {
             mem.meet.phase = MeetPhase::Yield;
