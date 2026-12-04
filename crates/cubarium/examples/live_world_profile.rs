@@ -43,6 +43,8 @@ fn arg<T: std::str::FromStr>(args: &[String], key: &str, default: T) -> T {
 }
 
 fn main() {
+    // FAUNA-TRIM: this tool reads the fine clocks (spots, rules, act stages), which are opt-in.
+    cubarium_voxel::profile::set_fine(true);
     let args: Vec<String> = std::env::args().collect();
     let ticks: u64 = arg(&args, "ticks=", 6000);
     let warm: u64 = arg(&args, "warm=", 0);

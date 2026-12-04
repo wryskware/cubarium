@@ -116,14 +116,16 @@ impl Drop for Context {
     }
 }
 
+/// FAUNA-TRIM: off, and no clock read, unless the fine clocks are on
+/// (`cubarium_voxel::profile::set_fine`).
 pub struct Timer {
     slot: usize,
-    at: Instant,
+    at: Option<Instant>,
 }
 fn timer(stage: Stage, k: usize) -> Timer {
     Timer {
         slot: stage as usize * WIDTH + k,
-        at: Instant::now(),
+        at: cubarium_voxel::profile::now(),
     }
 }
 pub fn start(stage: Stage, f: Option<Founder>) -> Timer {
@@ -138,14 +140,18 @@ pub fn nested(stage: Stage) -> Option<Timer> {
 }
 impl Drop for Timer {
     fn drop(&mut self) {
+        let Some(at) = self.at else { return };
         TIMES[self.slot]
             .nanos
-            .fetch_add(self.at.elapsed().as_nanos() as u64, Relaxed);
+            .fetch_add(at.elapsed().as_nanos() as u64, Relaxed);
         TIMES[self.slot].calls.fetch_add(1, Relaxed);
     }
 }
 
 pub(crate) fn body(a: &Animal, config: &FaunaConfig, held: bool) {
+    if !cubarium_voxel::profile::fine() {
+        return;
+    }
     let lane = if a.attached.is_some() {
         3
     } else if held {

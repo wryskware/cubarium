@@ -169,7 +169,7 @@ pub(super) fn observe_and_decide<'s>(
                     }
                     if menu_body && (brain || tap) {
                         #[cfg(feature = "profile")]
-                        let _intent = cubarium_voxel::profile::start(cubarium_voxel::profile::Phase::FaunaIntent);
+                        let _intent = cubarium_voxel::profile::start_fine(cubarium_voxel::profile::Phase::FaunaIntent);
                         prep = Some(crate::subjects::decision_prep(fauna, i, founder));
                     }
                     #[cfg(feature = "profile")]
@@ -285,7 +285,7 @@ pub(super) fn observe_and_decide<'s>(
     // pass wrote them): the side entries, the claims (which may write any body) and the
     // serial lane.
     #[cfg(feature = "profile")]
-    let apply_at = std::time::Instant::now();
+    let apply_at = cubarium_voxel::profile::now();
     let mut bailed = Vec::new();
     let mut writes = Vec::with_capacity(decided.len());
     for (k, d) in decided.into_iter().enumerate() {
@@ -304,7 +304,7 @@ pub(super) fn observe_and_decide<'s>(
         cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::Apply, apply_at, !bailed.is_empty());
         for k in bailed {
             #[cfg(feature = "profile")]
-            let at = std::time::Instant::now();
+            let at = cubarium_voxel::profile::now();
             crate::own::Own::run(cx, due[k], |o| decide(o, &stage, &sensed[k]));
             #[cfg(feature = "profile")]
             cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::Serial, at, true);
@@ -443,7 +443,7 @@ pub(super) fn decide(fauna: &mut crate::own::Own<'_>, stage: &Stage<'_, '_>, got
     }
     if driven && !heuristic {
         #[cfg(feature = "profile")]
-        let _at = std::time::Instant::now();
+        let _at = cubarium_voxel::profile::now();
         let body = got.body;
         let top = crate::gait::sprint_forward(&fauna.config, founder);
         if fauna.me.mobility.mode == crate::MobilityMode::Ground && fauna.me.mobility.climb.is_none() {
@@ -841,7 +841,7 @@ pub(super) fn decide(fauna: &mut crate::own::Own<'_>, stage: &Stage<'_, '_>, got
     }
     if lure > 0.0 && sky.clock_on && !fauna.config.founder(founder).lure_daylight {
         #[cfg(feature = "profile")]
-        let _at = std::time::Instant::now();
+        let _at = cubarium_voxel::profile::now();
         let a = &fauna.me;
         let v = view.config.voxel_m;
         let face_sky = a.pose.column_in(v, view.config.wrap()).map_or(1.0, |(cx, cz)| {
@@ -879,7 +879,7 @@ pub(super) fn decide(fauna: &mut crate::own::Own<'_>, stage: &Stage<'_, '_>, got
     if driven && !fled && (prey || pack) {
         let period = manifest.cadence_ticks().max(1);
         #[cfg(feature = "profile")]
-        let (at, asked) = (std::time::Instant::now(), actions);
+        let (at, asked) = (cubarium_voxel::profile::now(), actions);
         actions = pace(fauna, i, view.config.seed, src, actions, period);
         #[cfg(feature = "profile")]
         cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::Pace, at, (asked.forward, asked.turn) != (actions.forward, actions.turn));
@@ -894,7 +894,7 @@ pub(super) fn decide(fauna: &mut crate::own::Own<'_>, stage: &Stage<'_, '_>, got
     });
     // CONTRACTS: the intent record (records only; no rule reads it).
     #[cfg(feature = "profile")]
-    let intent_at = std::time::Instant::now();
+    let intent_at = cubarium_voxel::profile::now();
     if driven {
         let held_before = fauna.me.intent;
         match (got.decision, got.prep.as_ref()) {
@@ -926,7 +926,7 @@ pub(super) fn decide(fauna: &mut crate::own::Own<'_>, stage: &Stage<'_, '_>, got
             }
             _ => {
                 #[cfg(feature = "profile")]
-                let _intent = cubarium_voxel::profile::start(cubarium_voxel::profile::Phase::FaunaIntent);
+                let _intent = cubarium_voxel::profile::start_fine(cubarium_voxel::profile::Phase::FaunaIntent);
                 let teach = if heuristic {
                     {
                         let me = *fauna.me;
@@ -976,7 +976,7 @@ pub(super) fn decide(fauna: &mut crate::own::Own<'_>, stage: &Stage<'_, '_>, got
     #[cfg(feature = "profile")]
     cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::Intent, intent_at, driven);
     #[cfg(feature = "profile")]
-    let hold_at = std::time::Instant::now();
+    let hold_at = cubarium_voxel::profile::now();
     let a = &mut fauna.me;
     a.founder_state.held = actions;
     a.founder_state.lure = if lure.is_finite() { lure.clamp(0.0, 1.0) } else { 0.0 };

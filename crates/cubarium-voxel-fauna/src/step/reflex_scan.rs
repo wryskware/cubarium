@@ -193,6 +193,8 @@ mod tests {
         for &(_, f, ..) in &queries { fauna.routes(&view, f); }
         let at = Instant::now();
         #[cfg(feature = "profile")]
+        cubarium_voxel::profile::set_fine(true);
+        #[cfg(feature = "profile")]
         let mut profile = crate::act_profile::Window::default();
         let mut took = 0;
         for (i, _f, reach, ashore, food, banks) in &queries {

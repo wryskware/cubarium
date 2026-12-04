@@ -273,6 +273,8 @@ fn grown_cache(args: &[String], seed: u64, hours: f64) -> Result<cubarium_voxel_
 }
 
 fn main() {
+    // FAUNA-TRIM: this tool reads the fine clocks (spots, rules, act stages), which are opt-in.
+    cubarium_voxel::profile::set_fine(true);
     let raw: Vec<String> = std::env::args().collect();
     // FAUNA-GROW: `CUB_ORACLE=1` runs the indexed queries' equality checks (measurement).
     cubarium_voxel::profile::oracle::set(std::env::var("CUB_ORACLE").is_ok_and(|v| v == "1"));

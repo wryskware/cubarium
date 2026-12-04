@@ -6207,7 +6207,7 @@ fn read_route_water(w: &mut RouteWaterCache, config: &FaunaConfig, stats: &mut R
         // PATH-S4: depths summed only past the deepest finite wade.
         let cap = wades().filter(|d| d.is_finite()).fold(if wade.is_finite() { wade } else { 0.0 }, f64::max);
         #[cfg(feature = "profile")]
-        let at = std::time::Instant::now();
+        let at = cubarium_voxel::profile::now();
         std::sync::Arc::make_mut(&mut w.water).read(view, over, cap);
         #[cfg(feature = "profile")]
         cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::WarmWater, at, false);
@@ -6235,7 +6235,7 @@ pub(crate) struct RouteL0Cache {
 
 /// FAUNA-GROW: books its rule's time when dropped (a profile slot over a block with early exits).
 #[cfg(feature = "profile")]
-struct RuleTimer(cubarium_voxel::profile::rules::Rule, std::time::Instant);
+struct RuleTimer(cubarium_voxel::profile::rules::Rule, Option<std::time::Instant>);
 
 #[cfg(feature = "profile")]
 impl Drop for RuleTimer {
@@ -6672,7 +6672,7 @@ impl FaunaCore {
         // terrain graph and its live graph, rebound to the new terrain's water read.
         if let Some(was) = self.pack_routes.get(&founder.index()).map(|c| c.terrain_key).filter(|&k| k != key) {
             #[cfg(feature = "profile")]
-            let _kept_timer = RuleTimer(cubarium_voxel::profile::rules::Rule::WarmKept, std::time::Instant::now());
+            let _kept_timer = RuleTimer(cubarium_voxel::profile::rules::Rule::WarmKept, cubarium_voxel::profile::now());
             self.sync_route_l0(view, founder, key);
             let l = self.route_l0.as_ref().expect("synced above");
             if l.slots[founder.index()].is_some_and(|s| l.l0.unchanged_since(s, was)) {
@@ -6730,7 +6730,7 @@ impl FaunaCore {
                 if resolve {
                     c.water_seen = Some(w.epoch);
                     #[cfg(feature = "profile")]
-                    let at = std::time::Instant::now();
+                    let at = cubarium_voxel::profile::now();
                     std::sync::Arc::make_mut(&mut c.terrain).resolve(&w.water);
                     c.terrain.deep_nodes(&w.water, &mut deep);
                     #[cfg(feature = "profile")]
@@ -6782,7 +6782,7 @@ impl FaunaCore {
                 }
                 c.graph = std::sync::Arc::new(graph);
                 #[cfg(feature = "profile")]
-                cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::WarmRewet, t1, !how.local);
+                cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::WarmRewet, cubarium_voxel::profile::fine().then_some(t1), !how.local);
                 stats.derives += 1;
                 stats.derive_s += t1.elapsed().as_secs_f64();
                 stats.flips += how.flips as u64;
@@ -6863,7 +6863,7 @@ impl FaunaCore {
         let terrain = std::sync::Arc::new(terrain);
         self.pack_routes.insert(founder.index(), RouteCache { terrain_key: key, terrain, deep, checked: now, water_seen: self.route_water.as_ref().map(|w| w.epoch), graph: graph.clone(), shaped, prev: None });
         #[cfg(feature = "profile")]
-        cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::WarmBuild, t0, false);
+        cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::WarmBuild, cubarium_voxel::profile::fine().then_some(t0), false);
         graph
     }
 
@@ -7006,7 +7006,7 @@ impl FaunaCore {
         let terrain = std::sync::Arc::new(terrain);
         self.pack_routes.insert(founder.index(), RouteCache { terrain_key: key, terrain, deep, checked: now, water_seen: self.route_water.as_ref().map(|w| w.epoch), graph: graph.clone(), shaped, prev: None });
         #[cfg(feature = "profile")]
-        cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::WarmBuild, t0, false);
+        cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::WarmBuild, cubarium_voxel::profile::fine().then_some(t0), false);
         graph
     }
 
