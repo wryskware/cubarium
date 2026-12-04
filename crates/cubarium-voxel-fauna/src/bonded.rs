@@ -164,6 +164,23 @@ pub(crate) fn dens(fauna: &mut crate::live::Cx<'_>, view: &cubarium_voxel::Voxel
     let mut writes: Vec<(u64, Option<Site>, bool)> = Vec::new();
     {
         let see = crate::live::AsSee::see(fauna);
+        // Body `a`'s adoption this pass, read from the state before any write: its partner and
+        // the partner's den, when it sleeps beside the partner near that den and holds another.
+        let adopts = |a: &Animal| -> Option<(u64, Site)> {
+            if a.state != crate::State::Asleep {
+                return None;
+            }
+            let r = Rules::of_body(&see.config, a)?;
+            let t = a.founder.and_then(|f| see.config.founder(f).pack)?;
+            let p = partner(&see, a, &r)?;
+            let o = see.animal_by_id(p)?;
+            let pd = crate::pack::den_of(&see, p)?;
+            let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (o.pose.x, o.pose.z));
+            let (x, z) = crate::pack::centre(pd, v);
+            let (ex, ez) = ring.delta((a.pose.x, a.pose.z), (x, z));
+            let mine = crate::pack::den_of(&see, a.id);
+            ((dx * dx + dz * dz).sqrt() <= t.rest_radius_m && (ex * ex + ez * ez).sqrt() <= t.den_radius_m && mine != Some(pd)).then_some((p, pd))
+        };
         for a in see.animals.iter() {
             let Some(r) = Rules::of_body(&see.config, a) else { continue };
             let Some(t) = a.founder.and_then(|f| see.config.founder(f).pack) else { continue };
@@ -174,14 +191,15 @@ pub(crate) fn dens(fauna: &mut crate::live::Cx<'_>, view: &cubarium_voxel::Voxel
                 (dx * dx + dz * dz).sqrt() <= m
             };
             if a.state == crate::State::Asleep {
-                // Adoption beside its partner, at the partner's den.
-                let adopt = partner(&see, a, &r).and_then(|p| {
-                    let o = see.animal_by_id(p)?;
-                    let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (o.pose.x, o.pose.z));
-                    let pd = crate::pack::den_of(&see, p)?;
-                    ((dx * dx + dz * dz).sqrt() <= t.rest_radius_m && near(pd, t.den_radius_m) && mem.den != Some(pd)).then_some(pd)
+                // Adoption beside its partner, at the partner's den. Two partners that would
+                // each take the other's den in the same pass would only swap them: the lower
+                // id keeps its own and the other takes it (as a settling pair's mate follows
+                // its lower id).
+                let adopt = adopts(a).filter(|&(p, _)| {
+                    let mutual = see.animal_by_id(p).and_then(|o| adopts(o)).is_some_and(|(q, d)| q == a.id && mem.den == Some(d));
+                    !(mutual && a.id < p)
                 });
-                if let Some(d) = adopt {
+                if let Some((_, d)) = adopt {
                     writes.push((a.id, Some(d), true));
                     continue;
                 }

@@ -246,6 +246,37 @@ fn a_loner_never_marks_and_a_grouped_hound_does() {
     }
 }
 
+/// **Two mates asleep side by side end up on one den** (plan §2 "Home and den": a hound that
+/// sleeps within `rest_radius_m` of its mate, near the mate's den, adopts it; BONDS-SPLIT, the
+/// stage check's square world counted 2,678 dens taken in four hours). A founded pair, each
+/// holding its own den, the two dens 1 m apart; both asleep 0.25 m apart (inside the 0.5 m
+/// `rest_radius_m`) beside them, so each is within `den_radius_m` (4 m) of the other's den.
+/// After the adoption pass both hold the same den, and a second pass takes no den: adoption
+/// joins the two, it does not swap them.
+#[test]
+fn mates_asleep_side_by_side_share_one_den_after_adoption() {
+    let (w, mut f, a, b) = pair();
+    let (da, db) = (Site { x: 16, y: SURFACE_Y, z: 12 }, Site { x: 24, y: SURFACE_Y, z: 12 });
+    set_den(&mut f, a, Some(da));
+    set_den(&mut f, b, Some(db));
+    place(&mut f, a, 2.5, 1.625, EAST);
+    place(&mut f, b, 2.75, 1.625, EAST);
+    for id in [a, b] {
+        let mut x = animal_mut(&mut f, id);
+        x.state = crate::State::Asleep;
+    }
+    let view = w.view();
+    f.lane(|cx| crate::bonded::dens(cx, &view));
+    let (na, nb) = (f.den_of(a), f.den_of(b));
+    assert!(na.is_some() && na == nb, "one den for the two: {na:?} and {nb:?}");
+    assert!(na == Some(da) || na == Some(db), "one of their own dens: {na:?}");
+    let taken = f.ledger.dens_taken;
+    f.tick += 1;
+    f.lane(|cx| crate::bonded::dens(cx, &view));
+    assert_eq!((f.den_of(a), f.den_of(b)), (na, nb), "settled: the next pass keeps it");
+    assert_eq!(f.ledger.dens_taken, taken, "no den taken on the next pass");
+}
+
 // ------------------------------------------------------------------ provisioning
 
 /// **Provisioning by place: an unrelated dependant at the den is fed, after the giver's own**
