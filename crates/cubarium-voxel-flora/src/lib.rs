@@ -3724,15 +3724,19 @@ pub struct FloraConfig {
     /// under 2 % of it; a paired 8-seed, 2 h check against 4 kept every population, with
     /// standing foliage about 2 % lower.
     pub step_every: u32,
-    /// Plant period from 2x play speed up to 3x.
+    /// Plant period from 2x play speed up to 3x. Its slices follow it: `plant_slices` scaled
+    /// by this period over `step_every` (CLOCK-3X).
     pub step_every_2x: u32,
-    /// Plant period at 3x play speed and above.
+    /// Plant period at 3x play speed and above. Its slices follow it as the 2x period's do.
     pub step_every_3x: u32,
     /// **The plant step spread** (PLANT-SPREAD, [`spread`]): the world's columns are split
     /// into this many slices and each tick of the plant clock steps one of them, with the
     /// full step's `dt`, so the plant work is spread over the clock instead of landing on one
     /// tick. Every site still steps once per `step_every` ticks. `1` steps the whole layer
     /// on one tick (as before 2026-11-02); more than `step_every` counts as `step_every`.
+    /// This is the count at 1x: the 2x and 3x periods scale it by their period over
+    /// `step_every`, rounded, so every speed puts the same share of plants on each tick
+    /// (CLOCK-3X, 2026-12-03); `1` is whole at every speed.
     /// **40** (PLANT-EVERY-TICK, 2026-11-30; Wrysk: "half-size plant slices every tick (40
     /// slices per 2 s instead of 20 on alternating ticks, same 2 s period)"): one half-size
     /// slice on every tick of the default clock, so no tick carries the plant work alone
@@ -3985,6 +3989,8 @@ fn default_groundcover_founder_cover() -> f64 {
 }
 
 const DEFAULT_STEP_EVERY: u32 = 40;
+/// 3x play speed: 120 ticks (Wrysk, 2026-12-03); 1x and 2x stay at 40.
+const DEFAULT_STEP_EVERY_3X: u32 = 120;
 
 impl Default for FloraConfig {
     fn default() -> FloraConfig {
@@ -4018,7 +4024,7 @@ impl Default for FloraConfig {
             seed_check_s: 30.0,
             step_every: DEFAULT_STEP_EVERY,
             step_every_2x: DEFAULT_STEP_EVERY,
-            step_every_3x: DEFAULT_STEP_EVERY,
+            step_every_3x: DEFAULT_STEP_EVERY_3X,
             plant_slices: 40,
             plant_slice_tile: 16,
             sprout_after_arming: true,
