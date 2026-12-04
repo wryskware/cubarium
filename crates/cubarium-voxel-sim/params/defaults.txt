@@ -7647,6 +7647,12 @@ render.fine.rigs.littershredder.walk_rate_max	2.0
 render.fine.rigs.littershredder.walk_rate_min	0.75
 render.fine.speed_smooth_s	0.25
 render.fine.walk_min_bl_s	0.05
+render.meadow.sheen	0.6499999761581421
+render.meadow.sheen_desaturate	0.30000001192092896
+render.meadow.sheen_lift	0.5
+render.meadow.strength_breezy	1.0
+render.meadow.strength_calm	0.4000000059604645
+render.meadow.strength_lively	2.0
 water.water_film_darken	0.30000001192092896
 water.water_film_full_mm	30.0
 water.water_film_skin_from_mm	2.0

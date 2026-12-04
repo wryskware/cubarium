@@ -8518,3 +8518,14 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `water.weather.wind_gain` | 1.0 | factor | [0, inf) | gain on sustained weather wind plus plant gusts |
 | `water.weather.wind_lake` | 0.5 | dry peak | (0, inf) | lake anchor breeze strength |
 | `water.weather.wind_lively` | 1.0 | dry peak | (0, inf) | lively anchor breeze strength; clamp above this |
+
+**`render.meadow.*`** (the painted meadow's wind and sheen, free camera)
+
+| path | value | unit | range | what |
+| --- | --- | --- | --- | --- |
+| `render.meadow.sheen` | 0.6499999761581421 | per displacement | [0, inf) | light sheen of a bent blade per unit of its lean (a unit-strength gust crest); 0 off |
+| `render.meadow.sheen_desaturate` | 0.30000001192092896 | fraction | [0, 1] | the sheen's tone: this share toward the colour's grey |
+| `render.meadow.sheen_lift` | 0.5 | fraction | [0, inf) | the sheen's tone: the grass colour this much lighter |
+| `render.meadow.strength_breezy` | 1.0 | x gust | [0, inf) | grass wind strength at the lake (breezy) weather anchor |
+| `render.meadow.strength_calm` | 0.4000000059604645 | x gust | [0, inf) | grass wind strength in calm weather (idle sway) |
+| `render.meadow.strength_lively` | 2.0 | x gust | [0, inf) | grass wind strength in the liveliest weather; eased with water.weather.wind_ease_s |
