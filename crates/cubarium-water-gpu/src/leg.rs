@@ -204,7 +204,8 @@ impl GpuLeg {
     /// Run a frozen-world reader after submission and before joining the device. Even a
     /// refused or failed submission gives the reader exactly one turn on the original world.
     pub fn step_with(&mut self, w: &mut World, threads: usize, reader: Option<&mut dyn FnMut(&World)>) -> Result<Tick> {
-        let mut frozen = FrozenReader { before: reader.as_ref().map(|_| bridge::BeforeWater::new(w)), reader };
+        let before = cubarium_voxel::voxel_spot!("gpu.before", { reader.as_ref().map(|_| bridge::BeforeWater::new(w)) });
+        let mut frozen = FrozenReader { before, reader };
         let result = self.step_inner(w, threads, &mut frozen);
         frozen.run(w);
         result
@@ -214,10 +215,15 @@ impl GpuLeg {
         if let Some(why) = bridge::unsupported(w) {
             bail!(Unsupported(why));
         }
+        // GPU-BOOKENDS: every piece the tick's thread runs before the reader starts has a
+        // `gpu.*` spot (before, follow, audit, rooms, weather, sources, upload, encode, finish_enc,
+        // submit, map, frozen_swap), and so has the join after it (wait).
         let (groups, pairs) = cubarium_voxel::voxel_spot!("gpu.follow", { self.follow(w, frozen.before.as_mut()) })?;
         // The audit's check of the mirror and the journal: the world's water as it goes up.
-        let world = self.water.as_ref().is_some_and(|g| g.options().audit).then(|| {
-            w.view().free.iter().map(|&f| u64::from(bridge::units(f))).sum::<u64>()
+        let world = cubarium_voxel::voxel_spot!("gpu.audit", {
+            self.water.as_ref().is_some_and(|g| g.options().audit).then(|| {
+                w.view().free.iter().map(|&f| u64::from(bridge::units(f))).sum::<u64>()
+            })
         });
         let room_entries = cubarium_voxel::voxel_spot!("gpu.rooms", { self.rooms.refresh(w, &self.infil, threads) });
         let (mut plan, pending) = cubarium_voxel::voxel_spot!("gpu.weather", { bridge::begin(w) });
@@ -292,6 +298,7 @@ impl GpuLeg {
     /// sources past the layout's room are left out (placed 0, so refunded) and the next state is
     /// laid out for them.
     fn run(&mut self, plan: &bridge::Plan, groups: &[[u32; 3]], pairs: &[[u32; 2]], read: impl FnOnce()) -> Result<(crate::Readback, Vec<u64>)> {
+        cubarium_voxel::voxel_seq!(seq, "gpu.sources");
         let water = self.water.as_mut().expect("a state");
         let room = water.options().sources;
         let n = plan.n_sources;
@@ -312,6 +319,8 @@ impl GpuLeg {
             groups,
             pairs,
         };
+        #[cfg(feature = "profile")]
+        drop(seq);
         let result = water.tick_while(&self.gpu, &input, true, read)?;
         // Kept on the tick too (small): the audit books the spring against it.
         let got = &result.tick.placed;

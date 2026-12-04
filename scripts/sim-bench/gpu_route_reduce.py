@@ -193,7 +193,10 @@ def main():
             if "gpu.follow" in a:
                 # Weather contains Rain/Begin/SkyTops. Follow contains write_journal.
                 # Scatter and leg_wall span multiple rows and are excluded from this sum.
-                leaves = ("gpu.follow", "gpu.rooms", "gpu.weather", "gpu.submit_map", "gpu.frozen_swap",
+                # GPU-BOOKENDS: submit_map split into finish_enc, submit and map; upload and
+                # encode are inside upload_ms, wait inside readback_wait_ms.
+                leaves = ("gpu.before", "gpu.audit", "gpu.sources", "gpu.follow", "gpu.rooms", "gpu.weather",
+                          "gpu.finish_enc", "gpu.submit", "gpu.map", "gpu.frozen_swap",
                           "gpu.unpack", "gpu.infil_columns", "gpu.mirror", "gpu.seal", "gpu.receipts", "gpu.settle",
                           "Drain", "WaterTable", "Spring", "Outlet")
                 gpu_phases = phase_means([t for t in ticks if t["gpu"]], (*leaves, "WaterLeg"))

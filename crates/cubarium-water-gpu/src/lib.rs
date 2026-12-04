@@ -1306,6 +1306,7 @@ impl GpuWater {
         let write_words = 3 * input.groups.len() + 2 * input.pairs.len();
         ensure!(write_words <= self.opts.wcap as usize, "the CPU's writes outgrew their region: upload everything instead");
         let mut t = Tick::default();
+        cubarium_voxel::voxel_seq!(seq, "gpu.upload");
 
         // Uploads: the uniform, the writes, the rooms (and a cleared got), the spring.
         let pw = self.params_words(input, n_groups);
@@ -1334,6 +1335,7 @@ impl GpuWater {
             t.upload_bytes += words.len() as u64 * 4;
         }
 
+        cubarium_voxel::voxel_seq_next!(seq, "gpu.encode");
         let mut steps = self.record_steps(input, n_groups);
         let checkpoint = defer_q && self.checkpoints.is_some();
         if checkpoint {
@@ -1415,9 +1417,11 @@ impl GpuWater {
             enc.copy_buffer_to_buffer(resolve, 0, read, 0, u64::from(n) * 8);
         }
         t.upload_ms = start.elapsed().as_secs_f64() * 1e3;
-        #[cfg(feature = "profile")]
-        let submit = cubarium_voxel::profile::spot::start("gpu.submit_map");
-        let sub = self.queue.submit([enc.finish()]);
+        cubarium_voxel::voxel_seq_next!(seq, "gpu.finish_enc");
+        let commands = enc.finish();
+        cubarium_voxel::voxel_seq_next!(seq, "gpu.submit");
+        let sub = self.queue.submit([commands]);
+        cubarium_voxel::voxel_seq_next!(seq, "gpu.map");
         self.staging.slice(..span).map_async(wgpu::MapMode::Read, |_| {});
         if let Some((_, _, read)) = stamps {
             read.slice(..u64::from(q_used + 2) * 8).map_async(wgpu::MapMode::Read, |_| {});
@@ -1427,12 +1431,12 @@ impl GpuWater {
             slot.buffer.slice(..).map_async(wgpu::MapMode::Read, |_| {});
         }
         #[cfg(feature = "profile")]
-        drop(submit);
+        drop(seq);
         let read_start = Instant::now();
         read();
         let read_time = read_start.elapsed();
         let joined = Instant::now();
-        gpu.wait(sub)?;
+        cubarium_voxel::voxel_spot!("gpu.wait", { gpu.wait(sub) })?;
         gpu.check()?;
         t.wait_ms = joined.elapsed().as_secs_f64() * 1e3;
         #[cfg(feature = "profile")]
