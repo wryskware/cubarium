@@ -1045,6 +1045,11 @@ ambient piece stays a mode.
   close): four samples 13.1 | 10.2, smooth at 100 % 6.6 | 5.4, smooth at 67 % 4.1 | 3.3
   (`runs/sim-bench/2026-12-03-aa-timing/table.txt`). Asked which should be the default: "keep the default"
   (smooth at 100 %); four samples is Wrysk's own setting.
+- **Plant clock at 3x is 120 ticks** (2026-12-03): desktop timing on World 5 gave 22.7 ms a tick at the
+  normal 40-tick clock, 18.7 at 80 and 18.1 at 120 (3x needs 16.7; 2x needs 25 and already fits). On
+  "keep 2x at 40 and set 3x to 120": "sure, although we might want headroom on other cpus". At 3x a
+  plant is then refreshed every 2 real seconds, as at 1x. Wardian (Ryzen 5 5600, water on the CPU) ran
+  the same world at 42.9 ms, so it holds 1x only.
 - **Colonist party mode** (2026-10-26, "for much later"): "one of them can DJ and they have a party with a
   bunch of cool LED lights (we do the lighting to animate it too) and music and dancing, and like even the
   animals can get involved if theyre on friendly terms with the colonists. like loftstriders wander over and
