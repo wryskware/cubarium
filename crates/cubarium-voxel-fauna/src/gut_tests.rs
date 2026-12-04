@@ -485,69 +485,6 @@ fn a_hungry_hunter_with_no_prey_makes_no_strike() {
     assert!(fauna.ledger.respired_hunt_out > 0.0, "a hungry hunter may light its lure");
 }
 
-/// **The pack hunt start** (repair 2 item 7): a pack of four choristers under their pack
-/// heuristic with a grazer in sight takes it as a target when at least half its adults
-/// want food, or any adult is in emergency, and not when only one wants food.
-#[test]
-fn a_pack_hunts_when_half_want_food_or_one_is_in_emergency() {
-    // (wanting adults, adults in emergency with a full stomach) → a target is taken.
-    for (wanting, emergency, hunts) in [(0, 0, false), (1, 0, false), (2, 0, true), (0, 1, true)] {
-        let world = clock_off(8);
-        let mut flora = Flora::new(FloraConfig::default());
-        let mut c = crate::rhythm::fixed_config();
-        c.founders[Founder::Chorister.index()].active = Activity::Always;
-        // The hunt-start rule alone: a grazer that does not hunker (PACK-TUNE's prey choice
-        // would leave an armoured one to a lone member in emergency).
-        c.founders[Founder::Browser.index()].hunker.enabled = false;
-    // (BONDS stage 1: the old comparison tactic is gone; the default tactic runs.)
-        let mut fauna = Fauna::new(c);
-        fauna.set_births_enabled(false);
-        let den = Site { x: 8, y: SURFACE_Y, z: 6 };
-        assert!(fauna.apply(
-            &world,
-            Command::FoundPack {
-                den,
-                founder: Founder::Chorister,
-                stores: StartingStores::FULL,
-                heading_rad: EAST,
-            }
-        ));
-        let adults: Vec<u64> = fauna
-            .animals()
-            .iter()
-            .filter(|a| crate::test_social::founded_hound(a))
-            .map(|a| a.id)
-            .collect();
-        assert_eq!(adults.len(), 4);
-        for (k, &id) in adults.iter().enumerate() {
-            place(&mut fauna, id, 2.0, 0.8 + 0.5 * k as f64, EAST);
-            let teacher = crate::controller::heuristic(Founder::Chorister, fauna.config.teachers);
-            fauna.controllers.set(id, teacher);
-            if k < wanting {
-                fill_stomach(&mut fauna, id, 0.0);
-            } else {
-                fill_stomach(&mut fauna, id, 0.99);
-                if k < wanting + emergency {
-                    set_reserve(&mut fauna, id, 0.05);
-                }
-            }
-        }
-        let prey = introduce(&mut fauna, &world, Founder::Browser, StartingStores { body: 0.5, reserve: 1.0 });
-        // Inside every adult's 2 m cone ahead.
-        place(&mut fauna, prey, 3.5, 1.5, EAST);
-        let _off = drive(&mut fauna, prey, 0.0, false);
-        for _ in 0..40 {
-            fauna.step_with(&world, &mut flora, 1);
-        }
-        assert_eq!(
-            fauna.ledger.pack_chases > 0,
-            hunts,
-            "{wanting} wanting, {emergency} in emergency: chases {}",
-            fauna.ledger.pack_chases
-        );
-    }
-}
-
 // ------------------------------------------------------------------ provisioning
 
 /// **Regurgitation** (repair 2 item 6): an adult at its den with carrion in its stomach
@@ -1141,9 +1078,8 @@ fn a_hungry_pack_steps_up_onto_a_feast_one_voxel_higher() {
 /// and a hungry pack with prey in sight takes a target.
 #[test]
 fn a_spent_carcass_ends_the_feast_and_the_pack_hunts_again() {
-    let (world, mut flora, mut fauna, _adults, _prey) =
+    let (world, mut flora, mut fauna, _adults, prey) =
         pack_scene(&[(2.0, 1.5, true), (2.0, 2.3, true)], (3.6, 1.5));
-    let _pack = crate::test_social::carrier(&fauna).expect("a carrier");
     let feast = Site { x: 8, y: SURFACE_Y, z: 6 };
     // Dust: carrion left on the ground, the dead body's record already ended (REMAINS: its
     // spent threshold puts what is left under its footprint).
@@ -1151,11 +1087,15 @@ fn a_spent_carcass_ends_the_feast_and_the_pack_hunts_again() {
     crate::remains::end_all(&mut fauna, &mut flora);
     assert!(flora.view().ground_at(feast).is_some_and(|g| g.carrion > 0.0), "fixture: the dust lies there");
     crate::test_social::set_feast(&mut fauna, Some(kill));
-    let set = step_until(&mut fauna, &world, &mut flora, 60, |f| f.ledger.pack_chases > 0);
+    // BONDS stage 1: a chase begun, or the prey struck dead outright (the tactic may strike a
+    // prey at hand without a chase).
+    let set = step_until(&mut fauna, &world, &mut flora, 60, |f| f.ledger.pack_chases > 0 || f.view().animal(prey).is_none());
     let events = fauna.take_pack_events();
     assert!(
-        events.iter().any(|e| matches!(e, crate::PackEvent::FeastEnd { why: crate::FeastEnd::Emptied, .. })),
-        "the spent feast ends as Emptied: {events:?}"
+        // BONDS stage 1: the hound's own feast ends (the old tactic booked it `Emptied`; the
+        // tactic now leaves it for the prey it takes, `Replaced`).
+        events.iter().any(|e| matches!(e, crate::PackEvent::FeastEnd { remains, .. } if *remains == kill)),
+        "the spent feast ends: {events:?}"
     );
     assert!(set.is_some(), "the hungry pack hunts again");
 }

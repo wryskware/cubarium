@@ -364,7 +364,12 @@ impl crate::live::Cx<'_> {
             Group::Join(label) => match groups.groups.iter().find(|g| g.label == label) {
                 Some(g) if of_lineage(&g) => Ok(Some(Some(label))),
                 Some(_) => Err(format!("group {label} is another lineage's")),
-                None => Err(format!("no group {label}")),
+                // A grown body of the lineage in no group of that label (a loner, or a member
+                // named by its own id): a juvenile joins it as its young, an adult beside it.
+                None => match see.animal_by_id(label) {
+                    Some(b) if b.founder == Some(founder) && !crate::social::dependent(&see.config, b) => Ok(Some(Some(label))),
+                    _ => Err(format!("no group {label}")),
+                },
             },
             Group::New if young => Err("a group is founded by an adult; a juvenile joins one as a dependent".into()),
             Group::New => Ok(Some(None)),
@@ -407,12 +412,21 @@ impl crate::live::Cx<'_> {
             self.side.place_memory.entry(id).or_default().set_den(Some(site), now);
             return Some(id);
         };
-        let g = {
+        // The group of that label; else the body `label` itself (a loner, or a member named by
+        // its own id), which is then the carrier.
+        let (carrier, grown) = {
             let see = crate::live::AsSee::see(self);
-            crate::pack::read_out_of(&see).groups.into_iter().find(|g| g.label == label)?
+            let ro = crate::pack::read_out_of(&see);
+            match ro.groups.iter().find(|g| g.label == label) {
+                Some(g) => (g.pair.map_or(label, |p| p.0), g.grown.clone()),
+                None => {
+                    see.animal_by_id(label)?;
+                    let grown = ro.group_of(label).and_then(|l| ro.groups.iter().find(|g| g.label == l)).map_or_else(|| vec![label], |g| g.grown.clone());
+                    (label, grown)
+                }
+            }
         };
-        let carrier = g.pair.map_or(label, |p| p.0);
-        let den = crate::pack::den_of(self, carrier).or_else(|| g.grown.iter().find_map(|&m| crate::pack::den_of(self, m)));
+        let den = crate::pack::den_of(self, carrier).or_else(|| grown.iter().find_map(|&m| crate::pack::den_of(self, m)));
         if juvenile {
             self.animals[i].mother = Some(carrier);
             let sire = crate::bonded::living_mate(self, carrier).map(|m| (m, self.side.kin.get(&m).copied().unwrap_or(crate::kin::Kin::founder(m))));
@@ -420,7 +434,7 @@ impl crate::live::Cx<'_> {
         } else {
             self.side.kin.insert(id, crate::kin::Kin::founder(id));
             self.side.place_memory.entry(id).or_default().set_den(den, now);
-            for &m in &g.grown {
+            for &m in &grown {
                 self.side.bonds.entry(id).or_default().note(m, crate::bonds::BondKind::Companion, 1.0, now, &r, 0);
                 self.side.bonds.entry(m).or_default().note(id, crate::bonds::BondKind::Companion, 1.0, now, &r, 0);
             }
@@ -578,7 +592,8 @@ impl crate::live::Cx<'_> {
         }
         let group = {
             let see = crate::live::AsSee::see(self);
-            crate::pack::read_out_of(&see).group_of(mother).map_or(Group::Auto, Group::Join)
+            // BONDS stage 1: a pack mother's calf is her own young, in her group or beside her.
+            if crate::pack::hound(&see.config, &m) { Group::Join(mother) } else { crate::pack::read_out_of(&see).group_of(mother).map_or(Group::Auto, Group::Join) }
         };
         let spec = BodySpec { stage: BodyStage::Juvenile, fullness, stomach: None, group, heading_rad: m.pose.heading_rad, age: ArrivalAge::Mixed, juvenile_body: None };
         let Placed::Body { id, .. } = self.place_body(world, flora, founder, spot, spec)? else {

@@ -141,3 +141,17 @@ pub(crate) fn set_feast(fauna: &mut Fauna, kill: Option<u64>) {
 pub(crate) fn feast_eaten(fauna: &Fauna) -> f64 {
     fauna.side().hounds.values().map(|h| h.feast_eaten).sum()
 }
+
+/// Every dependent young of a pack lineage brought to its independence age (a test that
+/// jumps the world's clock moves no body's age).
+pub(crate) fn come_of_age(fauna: &mut Fauna) {
+    let ids: Vec<(u64, u64)> = fauna
+        .animals()
+        .iter()
+        .filter(|a| crate::pack::hound(fauna.config(), a) && crate::social::dependent(fauna.config(), a))
+        .filter_map(|a| Some((a.id, (fauna.config().founder(a.founder?).pack?.independence_age_s / crate::DT).ceil() as u64)))
+        .collect();
+    for (id, age) in ids {
+        fauna.body_mut(id).age_ticks = age;
+    }
+}

@@ -533,6 +533,9 @@ mod sim_small_indep_tests;
 #[path = "../diet_tests.rs"]
 mod diet_tests;
 #[cfg(test)]
+#[path = "../bonds_p2_tests.rs"]
+mod bonds_p2_tests;
+#[cfg(test)]
 #[path = "../chorister_tests.rs"]
 mod chorister_tests;
 #[cfg(test)]
@@ -675,9 +678,6 @@ mod door_route_tests;
 #[cfg(test)]
 #[path = "../door_route_indep_tests.rs"]
 mod door_route_indep_tests;
-#[cfg(test)]
-#[path = "../strike_tests.rs"]
-mod strike_tests;
 #[cfg(test)]
 #[path = "../testpass_light_tests.rs"]
 mod testpass_light_tests;

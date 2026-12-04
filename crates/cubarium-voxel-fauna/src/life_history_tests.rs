@@ -176,6 +176,9 @@ fn a_breeder_conceives_only_inside_its_window_and_at_most_litters_per_year() {
         }
         // The next year's window.
         jump(&mut world, yt + w0 - 20);
+        // BONDS stage 1: one litter per den; the jump moves no body's age, so the litter is
+        // brought to its independence here.
+        crate::test_social::come_of_age(&mut fauna);
         let second = run(&mut fauna, &mut world, &mut flora, w1 - w0 + 120);
         assert!(second.iter().all(|&t| open(t)), "{second:?}");
         assert_eq!(second.len() as u32, lpy, "lpy {lpy}: the next year breeds again: {second:?}");

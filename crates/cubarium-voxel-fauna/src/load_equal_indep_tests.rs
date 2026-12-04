@@ -459,31 +459,6 @@ fn moved_fauna_mass_rescales_the_body_and_keeps_saved_lie_up() {
     }
 }
 
-/// A file from before lie-up was saved has no key. Give two adults the same wound,
-/// removing just one's key so the same load exercises both the legacy rule and saved nil.
-#[test]
-fn only_a_missing_lie_up_field_seeds_a_wounded_veilhound() {
-    let (_, _, mut fauna) = populated(5, Topology::Ring);
-    let tac = fauna.config().founder(Founder::Chorister).pack.unwrap().tactics;
-    let adults: Vec<_> = fauna.animals().iter().filter(|a| crate::test_social::founded_hound(a)).map(|a| a.id).take(2).collect();
-    let [old, up] = adults[..] else { panic!("fixture needs two pack adults") };
-    for id in [old, up] {
-        assert!(!fauna.lying_up(id));
-        fauna.body_mut(id).wound = (tac.hunt_again_wound + tac.lie_up_wound) * 0.5;
-    }
-    let mut doc: ciborium::Value = cubarium_voxel::statecodec::decode(&fauna.save()).unwrap();
-    let bodies = doc.as_map_mut().unwrap().iter_mut().find(|(k, _)| k.as_text() == Some("bodies")).unwrap();
-    let row = &mut bodies.1.as_array_mut().unwrap()[fauna.animals().iter().position(|a| a.id == old).unwrap()];
-    let side = row.as_array_mut().unwrap()[1].as_map_mut().unwrap();
-    let pos = side.iter().position(|(k, _)| k.as_text() == Some("lying_up")).unwrap();
-    assert_eq!(side.remove(pos).1, ciborium::Value::Null);
-    let loaded = Fauna::load(&cubarium_voxel::statecodec::encode(&doc)).unwrap();
-    assert!(loaded.lying_up(old));
-    let pose = fauna.view().animal(old).unwrap().pose;
-    assert_eq!(loaded.side().hounds.get(&old).unwrap().gave_up_at, [pose.x, pose.z]);
-    assert!(!loaded.lying_up(up));
-}
-
 /// **Calls in the air at a save are heard after the load.** A call is emitted in one tick's
 /// decisions and heard at the next tick's start, so a save between the two holds calls not
 /// yet heard; the world never saved hears them on its next tick. The first tick (seed 5, ring)

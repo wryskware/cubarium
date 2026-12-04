@@ -490,7 +490,7 @@ pub(crate) fn decode_over(
         Some(Head::Named(100)) => bail!(
             "voxel fauna snapshot schema 100 is not {SCHEMA}: it stores the Veilhound packs as records \
              (a pack id on each body, one breeder and one den per pack), which bonds replaced in \
-             schema 101; it has no conversion. Start a fresh world"
+             schema 101; it has no conversion: start a fresh world"
         ),
         Some(Head::Named(found)) => bail!(
             "voxel fauna snapshot schema {found} is not {SCHEMA}: made by another version of \

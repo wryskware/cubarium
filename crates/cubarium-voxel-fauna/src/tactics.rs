@@ -3,16 +3,16 @@
 //! brief `design/handoffs/vh-tactics-2026-10-12.md`).
 //!
 //! A child of [`crate::pack`]: it reuses the pack's walking, routing and strike-approach rules
-//! (`route_go`, `route_step`, `close_in`, `way_home`, `keep_out`). With [`Tactics::enabled`]
-//! (the Veilhound's default) [`crate::pack::steer`] runs [`tactic`] in place of the old pack
-//! tactic, which stays behind the switch as the comparison arm.
+//! (`route_go`, `route_step`, `close_in`, `way_home`). [`crate::pack::steer`] always runs
+//! [`tactic`] (BONDS stage 1 removed the old pack tactic and its switch).
 //!
 //! # What a hound reads (§2.1, §11.2)
 //!
 //! Its own body (pose, size, wound, reserve, stamina), its own percept record (prey, kin and
 //! threat tracks with what sight saw of them, the carcasses it scanned, the scent), the calls
-//! it heard ([`crate::calls`]), its den (a home place it always knows), the other packs' dens
-//! (their scent-marked territories) and its own tactical memory ([`Hound`]). Never another
+//! it heard ([`crate::calls`]), its den (a home place it always knows), the ground under it as
+//! its marks read ([`crate::marks::Ground`]; BONDS stage 1) and its own tactical memory
+//! ([`Hound`]). Never another
 //! body's record or hunger, a packmate it does not sense, a true position, the pack's target
 //! or feast. What it sees of a sensed body is read off the track (size, lame, posture,
 //! heading, moving) or, for a visible act, off that body only while a sight track of it is
@@ -1648,14 +1648,17 @@ fn packmates_of(fauna: &(impl crate::live::AsSee + ?Sized), me: u64) -> Vec<u64>
 
 /// **Bookkeeping, a chase begins** (census and harness readouts; read by no rule; BONDS stage
 /// 1: the hound's own, not a pack record's): counted and logged as
-/// [`crate::PackEvent::ChaseStart`] when neither the hound nor a packmate already holds the
-/// target; `prev` is the hound's own last target.
+/// [`crate::PackEvent::ChaseStart`] when neither the hound nor a packmate already chases the
+/// target (holds it committed); `prev` is the hound's own last target.
 fn bookkeep_start(fauna: &mut crate::live::Cx<'_>, i: usize, pick: &Pick) {
     let a = fauna.animals[i];
     let now = fauna.tick;
     let tid = pick.track.id;
     let prev = fauna.side.hounds.get(&a.id).and_then(|h| h.target);
-    let held = prev == Some(tid) || packmates_of(fauna, a.id).into_iter().any(|m| fauna.side.hounds.get(&m).and_then(|h| h.target) == Some(tid));
+    // A chase already held: the hound's or a packmate's committed target (a test's target is
+    // not a chase).
+    let chasing = |id: u64| fauna.side.hounds.get(&id).filter(|h| h.committed).and_then(|h| h.target);
+    let held = chasing(a.id) == Some(tid) || packmates_of(fauna, a.id).into_iter().any(|m| chasing(m) == Some(tid));
     if !held {
         fauna.ledger_mut().pack_chases += 1;
         for (k, bit) in crate::perception::MODALITIES.iter().enumerate() {

@@ -809,11 +809,11 @@ fn a_checkpoint_between_drag_decisions_preserves_the_next_carry() {
         a.pose = pose;
         a.site = CENTRE;
     }
-    fauna.side_mut(|s| { s.hounds.entry(hound).or_default().feast = Some(id); });
     fauna.side_mut(|s| {
         s.hounds.insert(
             hound,
             Hound {
+                feast: Some(id),
                 carcass: Some(id),
                 drag: Some(id),
                 dragging: true,
@@ -943,7 +943,6 @@ fn saved_carcass_memories_do_not_retarget_a_new_body_at_the_same_site() {
     let old = fauna
         .lay_remains(CENTRE, Founder::Browser, 1.0, 0.25, VOXEL_M)
         .unwrap();
-    fauna.side_mut(|s| { s.hounds.entry(hound).or_default().feast = Some(old); });
     let now = fauna.tick();
     // The high bit distinguishes a remains shun from a shun of the animal while alive.
     let carcass_tag = 1_u64 << 63;
@@ -952,6 +951,7 @@ fn saved_carcass_memories_do_not_retarget_a_new_body_at_the_same_site() {
         s.hounds.insert(
             hound,
             Hound {
+                feast: Some(old),
                 carcass: Some(old),
                 drag: Some(old),
                 dragging: true,

@@ -758,13 +758,15 @@ fn a_second_litter_waits_for_the_litter_interval() {
 /// **A widowed hound re-pairs and the new pair breeds** (BONDS stage 1 rewrite of the
 /// succession; owner's decisions 1 and 3): when the carrier dies its mate's slot is cleared at
 /// once, the survivor pairs with another adult of the den by the pairing check, and that pair
-/// then conceives while the fourth adult does not.
+/// then conceives.
 #[test]
 fn a_widowed_hound_re_pairs_and_the_new_pair_breeds() {
     let world = lane(48, 10);
     let mut flora = Flora::new(FloraConfig::default());
     let mut c = breeding_config(4, 1000.0);
     c.founders[C.index()].social.as_mut().expect("a social lineage").pair_check_s = 0.25;
+    // Three adults: the pair and one unpaired (four would pair the other two at once).
+    c.founders[C.index()].pack.as_mut().unwrap().pack_size = 3;
     let mut fauna = Fauna::new(c);
     fauna.set_births_enabled(false);
     let pack = found_pack(
@@ -774,7 +776,7 @@ fn a_widowed_hound_re_pairs_and_the_new_pair_breeds() {
         StartingStores::FULL,
     );
     let adults = members(&fauna, pack);
-    assert_eq!(adults.len(), 4);
+    assert_eq!(adults.len(), 3);
     let survivor = crate::bonded::living_mate(&fauna, pack).expect("the pair");
     crate::predation::apply_hit(&mut fauna, &mut flora, pack, 1.0, Founder::Lanternjaw);
     assert!(fauna.view().animal(pack).is_none(), "the carrier is dead");

@@ -170,7 +170,7 @@ fn a_re_paired_survivor_does_not_breed_again_in_its_year() {
     let first = run(&mut fauna, &mut world, &mut flora, 200);
     assert_eq!(first.len(), 1, "fixture: one conception early in the window: {first:?}");
     let _ = pack;
-    let old = fauna.animals().iter().find(|a| a.reproduction.escrow.is_some()).expect("the carrier").id;
+    let old = fauna.animals().iter().find(|a| a.reproduction.escrow.is_some() || a.reproduction.given > 0.0).expect("the carrier").id;
     let mate = crate::bonded::living_mate(&fauna, old).expect("its mate");
     let next = fauna.animals().iter().find(|a| crate::test_social::founded_hound(a) && a.id != old && a.id != mate).unwrap().id;
     fauna.remove_body(old).expect("the carrier dies");
@@ -179,6 +179,9 @@ fn a_re_paired_survivor_does_not_breed_again_in_its_year() {
     let rest = run(&mut fauna, &mut world, &mut flora, yt / 2 - 220);
     assert!(rest.is_empty(), "the re-paired survivor conceived again in its year: {rest:?}");
     jump(&mut world, yt + 5);
+    // BONDS stage 1: one litter per den; the jump moves no body's age, so the litter is
+    // brought to its independence here.
+    crate::test_social::come_of_age(&mut fauna);
     let again = run(&mut fauna, &mut world, &mut flora, 200);
     assert_eq!(again.len(), 1, "the next year's window: {again:?}");
 }
@@ -206,6 +209,9 @@ fn a_failed_gestation_uses_the_years_litter() {
     let rest = run(&mut fauna, &mut world, &mut flora, yt / 2 - 220);
     assert!(rest.is_empty(), "conceived again in the year of a failed gestation: {rest:?}");
     jump(&mut world, yt + 5);
+    // BONDS stage 1: one litter per den; the jump moves no body's age, so the litter is
+    // brought to its independence here.
+    crate::test_social::come_of_age(&mut fauna);
     let again = run(&mut fauna, &mut world, &mut flora, 200);
     assert_eq!(again.len(), 1, "the next year's window: {again:?}");
 }
@@ -597,3 +603,4 @@ fn a_layers_clutch_wait_counts_only_inside_its_season() {
     assert!(t >= w0 + wait - 1, "laid at tick {t}: the window opened at {w0} and the wait is {wait} ticks");
     assert!(fauna.ledger.eggs_laid >= 1 && fauna.ledger.eggs_laid < 4, "a short clutch: {} eggs", fauna.ledger.eggs_laid);
 }
+

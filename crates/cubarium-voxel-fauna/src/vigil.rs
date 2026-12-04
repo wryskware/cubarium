@@ -1747,7 +1747,8 @@ pub(crate) fn pry(fauna: &mut crate::live::Cx<'_>, ring: impl Into<cubarium_voxe
             // HERD: work belongs to the pack's selected prey. Passing a grazer on the
             // way to another prey, or resting at its feast, must not pry that grazer.
             // VH-TACTICS (§11.6): read from the hound's own attack state, not the pack target.
-            if hk.herd_enabled && crate::pack::hound(&fauna.config, o) && !crate::pack::tactics::attacks(fauna, o, p.id) {
+            // BONDS stage 1: a hound of a group (one holding a den), as a pack member was.
+            if hk.herd_enabled && crate::pack::hound(&fauna.config, o) && crate::pack::den_of(fauna, o.id).is_some() && !crate::pack::tactics::attacks(fauna, o, p.id) {
                 continue;
             }
             if d <= 0.5 * (pl + ol) + hk.pry_reach_m {

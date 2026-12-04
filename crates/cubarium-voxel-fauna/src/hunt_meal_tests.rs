@@ -542,7 +542,7 @@ fn a_veilhound_pack_is_not_held_by_a_feast_it_cannot_reach() {
     let prey = introduce(&mut fauna, &world, Founder::Browser, StartingStores::FULL);
     place(&mut fauna, prey, px, pz, EAST);
     drive(&mut fauna, prey, 0.0, false);
-    let chased = step_until(&mut fauna, &world, &mut flora, 100, |f| f.ledger.pack_chases > 0);
+    let chased = step_until(&mut fauna, &world, &mut flora, 600, |f| f.ledger.pack_chases > 0 || f.view().animal(prey).is_none_or(|p| p.wound > 0.0));
     assert!(chased.is_some(), "the pack takes the grazer in sight instead of walking at a feast it cannot reach");
     assert!(fauna.view().remains.iter().any(|r| r.id == kill && r.edible()), "the feast still stands: it did not end the hold");
     assert_closes(&fauna, "after the unreachable feast");

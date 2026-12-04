@@ -67,7 +67,8 @@ fn shared(x: [u64; 2], y: [u64; 2]) -> usize {
 
 /// **Relatedness** of bodies `a` and `b` from their pedigrees (§2's table): parent and young,
 /// or full siblings, 0.5; half siblings, grandparent and grandchild, aunt or uncle and nephew
-/// or niece, 0.25; first cousins 0.125; half cousins 0.0625; anything else 0 (a body and itself
+/// or niece, 0.25; first cousins, and half aunt or uncle and nephew or niece, 0.125; half
+/// cousins 0.0625; anything else 0 (a body and itself
 /// 1). Where two of these hold (a pedigree with inbreeding), the closest counts.
 pub fn relatedness(a: u64, ka: &Kin, b: u64, kb: &Kin) -> f64 {
     if a == b {
@@ -88,10 +89,15 @@ pub fn relatedness(a: u64, ka: &Kin, b: u64, kb: &Kin) -> f64 {
     if ka.grandparents.contains(&b) || kb.grandparents.contains(&a) {
         r = r.max(0.25);
     }
-    // Aunt or uncle: a full sibling of the other's parent (its parents are that parent's).
+    // Aunt or uncle: a full sibling of the other's parent (its parents are that parent's), or
+    // a half sibling (one parent shared with that parent's).
     for (x, y) in [(ka, kb), (kb, ka)] {
-        if (0..2).any(|i| shared(x.parents, y.side(i)) == 2) {
-            r = r.max(0.25);
+        for i in 0..2 {
+            match shared(x.parents, y.side(i)) {
+                2 => r = r.max(0.25),
+                1 => r = r.max(0.125),
+                _ => {}
+            }
         }
     }
     // Cousins: a parent of each are full siblings (first) or half siblings (half).
@@ -130,6 +136,8 @@ mod tests {
         assert_eq!(relatedness(10, &k10, 12, &k12), 0.25, "half siblings");
         assert_eq!(relatedness(20, &k20, 1, &k1), 0.25, "grandparent");
         assert_eq!(relatedness(11, &k11, 20, &k20), 0.25, "aunt or uncle");
+        assert_eq!(relatedness(12, &k12, 20, &k20), 0.125, "half aunt or uncle (12 is 10's half sibling)");
+        assert_eq!(relatedness(20, &k20, 12, &k12), 0.125, "half nephew or niece, either way round");
         assert_eq!(relatedness(20, &k20, 21, &k21), 0.125, "first cousins");
         assert_eq!(relatedness(20, &k20, 22, &k22), 0.0625, "half cousins");
         assert_eq!(relatedness(4, &k4, 21, &k21), 0.0, "unrelated");
