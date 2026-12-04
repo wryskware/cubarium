@@ -857,58 +857,88 @@ struct Shade {
     bands: u32,
 }
 
-// AG-8 fronts move along +x. Whole cycles around both wrapped axes and over
-// eight seconds keep the root field continuous across world and clock seams.
-fn rcMeadowGust(uv: vec2f, cycles: vec2f, seconds: f32) -> f32 {
-    let phase = uv.x * cycles.x + 0.22*sin(6.2831853*uv.y*cycles.y) - seconds/8.0;
-    let wave = cos(6.2831853*phase);
-    let crest = smoothstep(-0.15, 0.96, wave);
-    return 0.96*crest + 0.04*cos(12.5663706*phase);
+// GRASS-6: the meadow's wind (Wrysk, 2026-12-04: "the motion being uniform looks weird.. if
+// the motion is not quite uniform, and sheen folows from how much displacement is made, then
+// it falls out naturally"). Layers of gradient noise drifting downwind (+x) at different
+// speeds. Each layer's lattice makes whole cells around both wrapped axes and its drift whole
+// laps of the world in the clock word's MEADOW_CLOCK_S (word 27 wraps there), so the field is
+// continuous across the world's and the clock's seams and repeats only after 68 minutes.
+const MEADOW_CLOCK_S = 4096.0;
+
+fn rcMeadowHash(i: vec2u, seed: u32) -> f32 {
+    var h = i.x*0x8da6b343u ^ i.y*0xd8163841u ^ seed*0xcb1ab31fu;
+    h = (h ^ (h >> 15u))*0x2c1b3c6du;
+    h = (h ^ (h >> 12u))*0x297a2d39u;
+    h = h ^ (h >> 15u);
+    return f32(h & 0xffffu) * (6.2831853/65536.0);
 }
 
-fn rcMeadowWind(p: vec2<f32>) -> f32 {
-    if (rcExtra[28] == 0u) { return 0.0; }
-    // The fine vertex stage also samples this wave, before terrain's rcSetup.
-    let extent = vec2<f32>(vec2u(rcExtra[29], rcExtra[30]));
-    if (rcExtra[31] != 0u) {
-        let cycles = max(vec2(1.0), round(extent / vec2(28.0, 54.0)));
-        return rcMeadowGust(p / extent, cycles, rxF(27u)) * rxF(28u);
+fn rcMeadowGrad(i: vec2f, n: vec2f, f: vec2f, seed: u32) -> f32 {
+    // The lattice wraps in integers, exactly at the world's seams.
+    let m = vec2i(n);
+    let a = rcMeadowHash(vec2u((vec2i(i) % m + m) % m), seed);
+    return dot(vec2(cos(a), sin(a)), f);
+}
+
+// One periodic gradient-noise layer, about -1..1: lattice cells about `cell` world cells
+// (x along the wind, y across), drifting `velocity` cells a second.
+fn rcMeadowNoise(p: vec2f, extent: vec2f, t: f32, cell: vec2f, velocity: vec2f, seed: u32) -> f32 {
+    let n = max(vec2(1.0), round(extent/cell));
+    let laps = round(velocity*MEADOW_CLOCK_S/extent);
+    let q = p*n/extent - n*fract(laps*(t/MEADOW_CLOCK_S));
+    let i = floor(q);
+    let f = q - i;
+    let u = f*f*f*(f*(f*6.0 - 15.0) + 10.0);
+    let a = mix(rcMeadowGrad(i, n, f, seed), rcMeadowGrad(i + vec2(1.0, 0.0), n, f - vec2(1.0, 0.0), seed), u.x);
+    let b = mix(rcMeadowGrad(i + vec2(0.0, 1.0), n, f - vec2(0.0, 1.0), seed), rcMeadowGrad(i + 1.0, n, f - 1.0, seed), u.x);
+    return 1.41*mix(a, b, u.y);
+}
+
+// The lean at unit strength, a vector in the ground plane (x downwind), 0 (still) to 1. Gust
+// patches: two layers of different size and speed (lattice longer across the wind, so a
+// patch reads as a broken front) whose sum forms, drifts and fades patches at uneven
+// intervals; a broad slow layer decides where gusts run strong and adds a little steady lean
+// there; a fine layer is the idle sway between gusts; the broad layers turn the lean up to
+// about 15 degrees off downwind.
+fn rcMeadowField(p: vec2f, extent: vec2f, t: f32) -> vec2f {
+    let front = rcMeadowNoise(p, extent, t, vec2(26.0, 44.0), vec2(7.0, 0.75), 1u);
+    let quick = rcMeadowNoise(p, extent, t, vec2(14.0, 23.0), vec2(9.5, -1.0), 2u);
+    let broad = rcMeadowNoise(p, extent, t, vec2(71.0, 97.0), vec2(4.0, 0.5), 3u);
+    let idle = rcMeadowNoise(p, extent, t, vec2(6.0, 7.0), vec2(3.0, 0.0), 4u);
+    let gust = smoothstep(-0.12, 0.5, 0.65*front + 0.35*quick) * smoothstep(-0.55, 0.35, broad);
+    let s = 0.10*(0.5 + 0.5*idle) + 0.15*smoothstep(-0.6, 0.6, broad) + 0.75*gust;
+    let heading = 0.18*broad - 0.12*quick;
+    return s*vec2(cos(heading), sin(heading));
+}
+
+// This frame's lean at `p`: the field times the weather's strength (word 28). The painted
+// specimens before AG-8 (word 31 clear) keep their single regular wave along +x.
+fn rcMeadowWind(p: vec2<f32>) -> vec2<f32> {
+    var w = vec2(0.0);
+    if (rcExtra[28] != 0u) {
+        // The fine vertex stage also samples this field, before terrain's rcSetup.
+        let extent = vec2<f32>(vec2u(rcExtra[29], rcExtra[30]));
+        if (rcExtra[31] != 0u) {
+            w = rcMeadowField(p, extent, rxF(27u)) * rxF(28u);
+        } else {
+            let cycles = max(vec2(1.0), round(extent / vec2(29.0, 71.0)));
+            let phase = dot(p / extent, cycles) + 0.24*sin(6.2831853*p.y/extent.y*3.0) - rxF(27u)*0.125;
+            w = vec2(smoothstep(-0.45, 0.85, cos(6.2831853*phase)) * rxF(28u), 0.0);
+        }
     }
-    let cycles = max(vec2(1.0), round(extent / vec2(29.0, 71.0)));
-    let uv = p / extent;
-    let phase = dot(uv, cycles) + 0.24*sin(6.2831853*uv.y*3.0) - rxF(27u)*0.125;
-    return smoothstep(-0.45, 0.85, cos(6.2831853*phase)) * rxF(28u);
+    return w;
 }
 
-// GRASS-5: the light sheen (Wrysk, 2026-12-04: "the lightness sheen that we observed from
-// zelda"). The lean's own travelling phase (rcMeadowGust, rcMeadowWind), so the band rides
-// the gust front; a soft band, 1 at the crest and 0 beyond `sheen_width` (word 35) of a
-// wavelength; no per-blade term. Its share grows with the weather's strength (word 28)
-// times `sheen` (word 32), and it tints toward the grass's own colour made paler (word 34)
-// and lighter (word 33).
-fn rcMeadowPhase(p: vec2<f32>) -> f32 {
-    let extent = vec2<f32>(vec2u(rcExtra[29], rcExtra[30]));
-    let uv = p / extent;
-    var phase = 0.0;
-    if (rcExtra[31] != 0u) {
-        let cycles = max(vec2(1.0), round(extent / vec2(28.0, 54.0)));
-        phase = uv.x * cycles.x + 0.22*sin(6.2831853*uv.y*cycles.y) - rxF(27u)/8.0;
-    } else {
-        let cycles = max(vec2(1.0), round(extent / vec2(29.0, 71.0)));
-        phase = dot(uv, cycles) + 0.24*sin(6.2831853*uv.y*3.0) - rxF(27u)*0.125;
-    }
-    return phase;
+// GRASS-6: the sheen falls out of the displacement. A blade's lean (tip travel per unit of
+// height) is MEADOW_TIP_TRAVEL times |wind|, so |wind| measures how far it is bent; the sheen
+// is that times the gain `sheen` (word 32), at most 1: none where the grass stands upright,
+// most where a gust bends it furthest, and more in livelier weather with no other term.
+fn rcMeadowSheen(wind: vec2<f32>) -> f32 {
+    return clamp(rxF(32u) * length(wind), 0.0, 1.0);
 }
 
-fn rcMeadowSheen(p: vec2<f32>) -> f32 {
-    var s = 0.0;
-    if (rcExtra[28] != 0u && rxF(32u) > 0.0) {
-        let band = smoothstep(1.0 - 2.0*rxF(35u), 1.0, cos(6.2831853*rcMeadowPhase(p)));
-        s = clamp(rxF(32u) * rxF(28u) * band, 0.0, 1.0);
-    }
-    return s;
-}
-
+// The lean shows the blade's lighter side: its OWN colour lifted (word 33) and paled a little
+// toward its own grey (word 34) by the sheen, so differently coloured patches keep their hues.
 fn rcMeadowSheenColour(rgb: vec3<f32>, s: f32) -> vec3<f32> {
     let grey = vec3(dot(rgb, vec3(0.2126, 0.7152, 0.0722)));
     return mix(rgb, mix(rgb, grey, rxF(34u)) * (1.0 + rxF(33u)), s);
@@ -928,7 +958,7 @@ fn rcMeadowGround(body: vec3<f32>, c: vec3<i32>, surface: vec2<f32>) -> vec3<f32
         let layered = rcExtra[31] != 0u;
         let at = select(vec2<f32>(c.xz) + 0.5, surface, layered);
         let wind = rcMeadowWind(at);
-        let paint = rcMeadowSheenColour(rcLinear(rgb) * (1.0 + select(0.19, 0.10, layered)*wind), rcMeadowSheen(at));
+        let paint = rcMeadowSheenColour(rcLinear(rgb) * (1.0 + select(0.19, 0.10, layered)*length(wind)), rcMeadowSheen(wind));
         result = mix(body, paint, f32(rgba >> 24u)/255.0);
     }
     return result;

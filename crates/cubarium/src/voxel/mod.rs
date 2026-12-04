@@ -601,7 +601,7 @@ impl RenderConfig {
         cubarium_voxel::registry::meadow_wind().check(&std::collections::BTreeMap::from([("meadow", k)])).map_err(anyhow::Error::msg)?;
         look.meadow = cubarium_gpu::wgpu_backend::render_core::meadow::MeadowLook {
             strength: [k.strength_calm, k.strength_breezy, k.strength_lively],
-            sheen: k.sheen, sheen_lift: k.sheen_lift, sheen_desaturate: k.sheen_desaturate, sheen_width: k.sheen_width,
+            sheen: k.sheen, sheen_lift: k.sheen_lift, sheen_desaturate: k.sheen_desaturate,
         };
         Ok(())
     }

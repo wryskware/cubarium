@@ -285,19 +285,21 @@ fn rcFineVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index
                 footprint = mix(source + corner, footprint, smoothstep(1.5, 4.5, px));
             }
             let xz = mix(foot, footprint, cap);
+            // GRASS-6: the lean is a vector; each axis bends as the gust did along x.
             let wind = rcMeadowWind(foot);
-            let bend = weight * fineMeadowBend(f32(tag & 15u), h, e.pos.w, wind);
-            q = vec3(xz.x + bend, meadowRoot.y + weight*h, xz.y);
-            gain = (1.0 + 0.10*wind) * select(1.0, 0.79 + 0.21*max(fc.n.y, 0.0), e.pos.w >= 0.25);
-            sheen = rcMeadowSheen(foot);
+            let tier = f32(tag & 15u);
+            let bend = weight * vec2(fineMeadowBend(tier, h, e.pos.w, wind.x), fineMeadowBend(tier, h, e.pos.w, wind.y));
+            q = vec3(xz.x + bend.x, meadowRoot.y + weight*h, xz.y + bend.y);
+            gain = (1.0 + 0.10*length(wind)) * select(1.0, 0.79 + 0.21*max(fc.n.y, 0.0), e.pos.w >= 0.25);
+            sheen = rcMeadowSheen(wind);
         } else {
             let wind = rcMeadowWind(q.xz);
-            sheen = rcMeadowSheen(q.xz);
+            sheen = rcMeadowSheen(wind);
             let centre = fc.mid - fc.n*(0.5*e.pos.w);
-            q.x = mix(centre.x, q.x, e.sway.x) + e.sway.x*0.18*h*h*wind;
-            q.z = mix(centre.z, q.z, e.sway.x);
+            q.x = mix(centre.x, q.x, e.sway.x) + e.sway.x*0.18*h*h*wind.x;
+            q.z = mix(centre.z, q.z, e.sway.x) + e.sway.x*0.18*h*h*wind.y;
             q.y -= (1.0-e.sway.x)*h;
-            gain += 0.19*wind;
+            gain += 0.19*length(wind);
         }
     }
     let w = fc.w;

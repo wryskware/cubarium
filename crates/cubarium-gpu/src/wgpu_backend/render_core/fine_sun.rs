@@ -262,15 +262,15 @@ impl FineSun {
         Ok(resize)
     }
 
-    /// GRASS-5: this frame's meadow wind strength and sheen knobs (words 28, 32..36).
+    /// GRASS-5: this frame's meadow wind strength and sheen knobs (words 28, 32..35).
     pub(super) fn set_meadow_wind(&mut self, strength: f32, look: &super::meadow::MeadowLook) {
         if self.header[26] == 0 { return; }
-        let words = [look.sheen.max(0.0), look.sheen_lift.max(0.0), look.sheen_desaturate.clamp(0.0, 1.0),
-            look.sheen_width.clamp(0.05, 1.0)].map(f32::to_bits);
+        let words = [look.sheen.max(0.0), look.sheen_lift.max(0.0), look.sheen_desaturate.clamp(0.0, 1.0)]
+            .map(f32::to_bits);
         let strength = strength.clamp(0.0, 4.0).to_bits();
-        if self.header[28] != strength || self.header[32..36] != words {
+        if self.header[28] != strength || self.header[32..35] != words {
             self.header[28] = strength;
-            self.header[32..36].copy_from_slice(&words);
+            self.header[32..35].copy_from_slice(&words);
             self.header_written = false;
         }
     }
@@ -281,7 +281,8 @@ impl FineSun {
 
     pub(super) fn meadow_clock(&mut self, seconds: f64) {
         if self.header[26] != 0 && self.header[28] != 0 {
-            let time = (seconds.rem_euclid(8.0) as f32).to_bits();
+            // GRASS-6: the gust field turns whole times in this period (`MEADOW_CLOCK_S`).
+            let time = (seconds.rem_euclid(super::meadow::CLOCK_S) as f32).to_bits();
             if self.header[27] != time { self.header[27] = time; self.header_written = false; }
         }
     }
