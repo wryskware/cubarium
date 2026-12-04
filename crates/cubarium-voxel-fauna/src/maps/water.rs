@@ -1269,3 +1269,7 @@ mod tests {
         assert_eq!(f.maps.water.0.as_ref().unwrap().nodes, fresh(&f, &w, &flora).nodes);
     }
 }
+
+#[cfg(test)]
+#[path = "water_trim_indep_tests.rs"]
+mod water_trim_indep_tests;

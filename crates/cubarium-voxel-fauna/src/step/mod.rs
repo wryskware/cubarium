@@ -533,6 +533,9 @@ mod sim_small_indep_tests;
 #[path = "../trim_ab_tests.rs"]
 mod trim_ab_tests;
 #[cfg(test)]
+#[path = "../trim_indep_tests.rs"]
+mod trim_indep_tests;
+#[cfg(test)]
 #[path = "../diet_tests.rs"]
 mod diet_tests;
 #[cfg(test)]

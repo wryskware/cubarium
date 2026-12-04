@@ -634,3 +634,7 @@ impl Near<'_> {
 #[cfg(test)]
 #[path = "forage_tests.rs"]
 mod forage_tests;
+
+#[cfg(test)]
+#[path = "forage_trim_indep_tests.rs"]
+mod forage_trim_indep_tests;
