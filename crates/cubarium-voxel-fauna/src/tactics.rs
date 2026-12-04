@@ -630,7 +630,10 @@ pub struct Meeting {
     /// Its chase began (once a meeting), and where.
     pub chased: bool,
     pub chase_from: [f64; 2],
-    /// The other was last seen moving away from it.
+    /// Where it last sensed the other.
+    pub seen: [f64; 2],
+    /// The other was last seen turned away from it (heading within `flee_deg` of straight
+    /// away): breaking off.
     pub away: bool,
 }
 
@@ -2642,16 +2645,18 @@ pub(crate) fn tactic(
 /// - **The other side**: `resolve_ally` per grown opponent it senses, × that one's length over
 ///   its own (their apparent number and size).
 /// - **Yield**, at every step: resolve under `yield_ratio` × the other side. It writes the
-///   other as a rival it lost to (its own slot) and breaks off home ([`yield_home`]).
+///   other as a rival it lost to (its own slot) and breaks off home ([`yield_home`]); with
+///   the other out of its senses (turned away), on until `meet_m` from where it last sensed it.
 /// - **Display**: for `display_s` from the start it stands facing the other, with a regroup
 ///   howl as it starts. With no stake it does not display: it carries on (`None`).
 /// - **Chase**: after the display, with a stake, while it stands on its own ground and within
 ///   `chase_max_m` of where its chase began, it runs at the other.
-/// - **Fight**: after the display, the other within `close_in_m` (touch) and neither yielded:
-///   it closes and strikes ([`close_in`]); the strike rule lets it strike only that body
+/// - **Fight**: after the display, the other within `close_in_m` (touch), neither yielded (the
+///   other not seen turned away from it: one breaking off is chased, never struck): it closes
+///   and strikes ([`close_in`]); the strike rule lets it strike only that body
 ///   ([`strike_rule`], [`contest_rival`]) and the strike and its wound go the normal path.
 /// - **The end**: the other out of `meet_m` (out of the chase), or out of its senses. A hound
-///   that did not yield and last saw the other moving away from it, or saw its dead body,
+///   that did not yield and last saw the other turned away from it, or saw its dead body,
 ///   writes it as a rival it beat.
 ///
 /// A hunt in hand on its own ground is not broken: the meeting waits for it to end. Any other
@@ -2709,8 +2714,18 @@ fn meeting(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac:
     let held = mem.meet.rival.and_then(|rv| opp.iter().find(|(_, t)| t.id == rv).copied()).filter(|&(d, _)| d <= tac.meet_m || chasing);
     let (d, t) = match held {
         Some(x) => x,
+        // Breaking off, the other out of its senses (turned away, it no longer sees it): on
+        // until it is `meet_m` from where it last sensed it.
+        None if mem.meet.phase == MeetPhase::Yield
+            && mem.meet.rival.is_some_and(|rv| !opp.iter().any(|(_, t)| t.id == rv))
+            && gap(a.pose.x, a.pose.z, mem.meet.seen[0], mem.meet.seen[1], ring).2 <= tac.meet_m =>
+        {
+            drop_hunt(fauna, i, crate::ChaseEnd::Trespass);
+            return Some(yield_home(fauna, i, view, pk, h, geometry, den, mem.meet.seen));
+        }
         None => {
-            // Over: the other went, seen leaving or dead, and it did not yield: a rival it beat.
+            // Over: the other went, seen turned away or dead, and it did not yield: a rival it
+            // beat.
             if let Some(rv) = mem.meet.rival {
                 let dead = fauna.percept(id).is_some_and(|p| p.carcass_ids().any(|c| c == rv));
                 if mem.meet.phase != MeetPhase::Yield && (mem.meet.away || dead) {
@@ -2729,9 +2744,10 @@ fn meeting(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac:
             (d, t)
         }
     };
+    mem.meet.seen = [t.x, t.z];
     {
         let (dx, dz, dd) = gap(a.pose.x, a.pose.z, t.x, t.z, ring);
-        mem.meet.away = t.modes & SIGHT != 0 && t.moving && dd > 1e-9 && angle_between(t.heading, dx.atan2(dz)) < tac.flee_deg.to_radians();
+        mem.meet.away = t.modes & SIGHT != 0 && dd > 1e-9 && angle_between(t.heading, dx.atan2(dz)) < tac.flee_deg.to_radians();
     }
     // Its resolve, and the other side as it sees it.
     let home = ground.is_own();
@@ -2762,11 +2778,12 @@ fn meeting(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac:
         }
         fauna.side.hounds.insert(id, mem);
         drop_hunt(fauna, i, crate::ChaseEnd::Trespass);
-        return Some(yield_home(fauna, i, view, pk, h, geometry, den, &t));
+        return Some(yield_home(fauna, i, view, pk, h, geometry, den, [t.x, t.z]));
     }
     let shown = now.saturating_sub(mem.meet.since) as f64 * DT >= tac.display_s;
-    // Fight: in touch after the display, neither yielding.
-    if shown && d <= pk.close_in_m {
+    // Fight: in touch after the display, neither yielding (the other not seen turned away:
+    // one that breaks off is chased, not struck).
+    if shown && d <= pk.close_in_m && !mem.meet.away {
         if mem.meet.phase != MeetPhase::Fight {
             fauna.ledger_mut().meeting_fights += 1;
         }
@@ -2814,9 +2831,10 @@ fn meeting(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac:
 }
 
 /// **A yield** ([`meeting`]): home to its den by its way home, else (no den, or at it) off the
-/// other along its route graph ([`walk_off`]), else straight away from it.
+/// point `from` (where it sensed the other) along its route graph ([`walk_off`]), else
+/// straight away from it.
 #[allow(clippy::too_many_arguments)]
-fn yield_home(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, pk: &Pack, h: &crate::Hunter, geometry: &crate::Body, den: Option<Site>, t: &Track) -> Actions {
+fn yield_home(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, pk: &Pack, h: &crate::Hunter, geometry: &crate::Body, den: Option<Site>, from: [f64; 2]) -> Actions {
     let a = fauna.animals[i];
     let founder = a.founder.expect("a pack lineage");
     let ring = view.config.wrap_m();
@@ -2827,22 +2845,22 @@ fn yield_home(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, p
             return if routed { route_go(fauna, view, &a, founder, to, ring, 0.0) } else { go_to(&a, to.0, to.1, ring, 0.0, 0.0) };
         }
     }
-    if let Some(act) = walk_off(fauna, view, founder, &a, [t.x, t.z], ring) {
+    if let Some(act) = walk_off(fauna, view, founder, &a, from, ring) {
         return act;
     }
-    let (dx, dz, d) = gap(t.x, t.z, a.pose.x, a.pose.z, ring);
+    let (dx, dz, d) = gap(from[0], from[1], a.pose.x, a.pose.z, ring);
     let (ux, uz) = if d > 1e-9 { (dx / d, dz / d) } else { (a.pose.heading_rad.sin(), a.pose.heading_rad.cos()) };
     go_to(&a, a.pose.x + ux * pk.den_radius_m.max(1.0), a.pose.z + uz * pk.den_radius_m.max(1.0), ring, 0.0, 0.0)
 }
 
 /// **The grown hound a contest lets body `i` strike** (BONDS P4): the one its meeting holds
 /// while it stands at the fight ([`MeetPhase::Fight`]), when that body is alive, of a pack
-/// lineage and grown — never a dependent young, whatever the meeting holds. `None` otherwise,
-/// and for a body not on its heuristic.
+/// lineage and grown — never a dependent young, whatever the meeting holds. `None` otherwise
+/// (only the heuristic's tactic writes a meeting).
 pub(crate) fn contest_rival(fauna: &(impl crate::live::AsSee + ?Sized), i: usize) -> Option<u64> {
     let fauna = &fauna.see();
     let a = &fauna.animals[i];
-    if !crate::pack::grown_hound(&fauna.config, a) || fauna.controllers.layer(a.id) != crate::Layer::Heuristic {
+    if !crate::pack::grown_hound(&fauna.config, a) {
         return None;
     }
     let m = fauna.side.hounds().get(&a.id)?.meet;
