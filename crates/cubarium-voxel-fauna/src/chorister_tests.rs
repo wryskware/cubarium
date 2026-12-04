@@ -254,11 +254,14 @@ fn the_chorister_table_scales_the_lanternjaws_and_hunts_its_list() {
             lunge_blocks: h.lunge_blocks,
             // ARRIVAL-2: the smallest prey worth its while is its own.
             prey_min_body_ratio: h.prey_min_body_ratio,
+            // BONDS stage 1 (Wrysk 2026-12-04, "hounds dont eat hounds"): its own.
+            leaves_own_dead: h.leaves_own_dead,
             ..Hunter::LANTERNJAW
         },
         h,
         "the lanternjaw's strike table"
     );
+    assert!(h.leaves_own_dead, "a Veilhound leaves its own lineage's dead");
     for f in Founder::ALL {
         let want = matches!(
             f,
