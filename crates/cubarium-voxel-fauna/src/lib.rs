@@ -280,6 +280,11 @@ pub mod marks;
 pub mod social;
 #[cfg(test)]
 mod bonds_core_tests;
+// BONDS-T1: independent tests of stage 1's social core.
+#[cfg(test)]
+mod bonds_indep_tests;
+#[cfg(test)]
+mod bonds_layer_indep_tests;
 mod edit;
 pub use edit::{ArrivalAge, BodySpec, BodyStage, Group, Lifted, Placed, Spot};
 
