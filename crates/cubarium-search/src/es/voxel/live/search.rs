@@ -1374,12 +1374,10 @@ fn outcomes(
                     o.free_progress = o.free_progress.max(p.min(1.0));
                 }
             }
-            if let Some(m) = a.pack {
-                if m.pup {
-                    o.pups_alive += 1;
-                } else if a.id > first_id {
-                    o.pups_independent += 1;
-                }
+            if cubarium_voxel_fauna::social::dependent(fauna.config(), a) {
+                o.pups_alive += 1;
+            } else if f == Founder::Chorister && a.reproduction.native && a.id >= first_id {
+                o.pups_independent += 1;
             }
         }
         if o.riders_now > 0 {

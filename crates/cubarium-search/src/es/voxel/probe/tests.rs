@@ -85,7 +85,7 @@ fn a_branch_with_the_baselines_choice_reproduces_the_parent() {
     let id = focal(&trunk);
     let start = SimStart::capture(&trunk, &[F]);
     // The parent: the trunk itself runs on, read as a branch is.
-    let records: Vec<KinRecord> = trunk.fauna().view().animals.iter().filter(|a| a.founder.is_some()).map(KinRecord::of).collect();
+    let records: Vec<KinRecord> = Roster::records(trunk.fauna());
     let roster = Roster::fixed(&records);
     let log = l.put_probe(&mut trunk, id, Arm::Baseline, &k, 0).unwrap();
     let mut rec = Recorder::observe(&mut trunk, F, false);
@@ -148,7 +148,7 @@ fn a_forced_intent_is_the_one_the_body_holds() {
 fn the_probe_reads_a_branch_as_the_trainer_reads_its_window() {
     let l = lineage();
     let mut sim = world(&l);
-    let records: Vec<KinRecord> = sim.fauna().view().animals.iter().filter(|a| a.founder.is_some()).map(KinRecord::of).collect();
+    let records: Vec<KinRecord> = Roster::records(sim.fauna());
     let roster = Roster::fixed(&records);
     let arbitration = sim.fauna().config().founder(F).brain;
     // The trainer's exploring recorder drives and logs; the probe's reads the same run.

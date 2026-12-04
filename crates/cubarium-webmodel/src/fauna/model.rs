@@ -243,13 +243,12 @@ pub struct Census {
     pub reserve: f64,
 }
 
-/// **One pack** of a pack lineage (`PackRecord`, the sim's `pack.rs`): when its breeder last
-/// littered. The pack's adults are the lineage's; a pack is dropped when the lineage has
-/// fewer adults than packs (the sim drops a pack with no adult left).
+/// One group in the food-web approximation. Its adults are counted with the lineage,
+/// and the model drops groups once there are fewer adults than groups.
 #[derive(Clone, Copy, Debug)]
 pub struct PackState {
     pub last_litter_s: f64,
-    /// Its breeding season's count (LIFE-HISTORY, `PackRecord::season`).
+    /// The group's count for the current breeding season.
     pub season: cubarium_voxel_fauna::Season,
 }
 

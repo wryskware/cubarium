@@ -374,13 +374,13 @@ fn undo_restores_the_materials_and_the_intent_exactly_and_redo_gives_the_after_s
 
 // ---- 4. Fill around a designated Veilhound den ----------------------------------------
 
-/// The pack lineage's parameter table with its territory set to 3 m (den spacing 6 m), an
+/// The lineage's founding den spacing set to 6 m, an
 /// explicit test setting so a 24 m ring has room for more than one den.
-fn small_territories() -> toml::Table {
+fn close_dens() -> toml::Table {
     let mut pack = toml::Table::new();
-    pack.insert("territory_radius_m".into(), toml::Value::Float(3.0));
+    pack.insert("found_den_spacing_m".into(), toml::Value::Float(6.0));
     let mut lineage = toml::Table::new();
-    lineage.insert("pack".into(), toml::Value::Table(pack));
+    lineage.insert("social".into(), toml::Value::Table(pack));
     let mut founders = toml::Table::new();
     founders.insert(Founder::Chorister.name().into(), toml::Value::Table(lineage));
     let mut fauna = toml::Table::new();
@@ -403,7 +403,7 @@ fn fill_around_den(want: usize) -> Filled {
     let vh = Founder::Chorister;
     let mut s = session();
     s.accept = Some(|_| true);
-    wait(&s, s.install_editor(staged(96, 24, small_territories()))).expect("staged ring installed");
+    wait(&s, s.install_editor(staged(96, 24, close_dens()))).expect("staged ring installed");
     wait(&s, s.map_add_water(&json!({}))).expect("Add water");
 
     // The first dry candidate face mid-ring, at least 6 m (24 columns) from where the
@@ -433,7 +433,7 @@ fn fill_around_den(want: usize) -> Filled {
     let got = wait(&s, s.map_populate(&json!({"fill": true, "counts": {vh.name(): want}}))).expect("Populate, Fill around");
     assert_eq!(got["ok"], true, "{got}");
     let w = snap(&s);
-    let packs = w.fauna.packs().iter().filter(|p| p.lineage == vh).map(|p| p.den).collect();
+    let packs = cubarium_voxel_fauna::social::groups(&w.fauna).groups.iter().filter_map(|g| w.fauna.den_of(g.label)).collect();
     Filled { den_id, face, members, intent: intent_of(&s), packs }
 }
 

@@ -2702,6 +2702,7 @@ fn print_header() {
         let n = f.name();
         header.push_str(&format!(",arrival_{n},arrival_min_{n},arrival_bodies_{n},arrival_supply_{n},arrival_need_{n}"));
     }
+    header.push_str(",veilhound_packs,veilhound_pairs,veilhound_loners,veilhound_strays,veilhound_dependants_by_group");
     println!("{header}");
 }
 
@@ -3210,10 +3211,11 @@ fn print_row(
         }
         let voxel_m = sim.world().config().voxel_m;
         let dens: Vec<(f64, f64)> = fa
-            .packs()
+            .animals()
             .iter()
-            .filter(|p| p.lineage == Founder::Chorister)
-            .map(|p| ((f64::from(p.den.x) + 0.5) * voxel_m, (f64::from(p.den.z) + 0.5) * voxel_m))
+            .filter(|a| a.founder == Some(Founder::Chorister))
+            .filter_map(|a| fa.den_of(a.id))
+            .map(|den| ((f64::from(den.x) + 0.5) * voxel_m, (f64::from(den.z) + 0.5) * voxel_m))
             .collect();
         let (mut asleep, mut den_sum, mut den_min) = (0usize, 0.0f64, f64::INFINITY);
         for a in av.animals.iter().filter(|a| {
@@ -3452,6 +3454,9 @@ fn print_row(
             row.push(if checked { format!("{:.3}", r.need_kg_yr) } else { "nan".to_string() });
         }
     }
+    let groups = cubarium_voxel_fauna::social::groups(sim.fauna());
+    row.extend([groups.groups.len(), groups.pairs(), groups.loners.len(), groups.strays.len()].map(|n| n.to_string()));
+    row.push(groups.groups.iter().map(|g| format!("{}:{}", g.label, g.dependants.len())).collect::<Vec<_>>().join(";"));
     println!("{}", row.join(","));
 }
 
@@ -4755,7 +4760,7 @@ struct PupFeeds {
     out: std::io::BufWriter<std::fs::File>,
     before: std::collections::BTreeMap<u64, f64>,
     at: std::collections::BTreeMap<u64, cubarium_voxel_flora::Site>,
-    minute: std::collections::BTreeMap<u64, (u64, u64, f64)>,
+    minute: std::collections::BTreeMap<u64, (u64, f64)>,
 }
 
 impl PupFeeds {
@@ -4773,7 +4778,7 @@ impl PupFeeds {
     fn before(&mut self, sim: &Sim) {
         self.before.clear();
         for a in sim.fauna().view().animals {
-            if a.pack.is_some_and(|m| m.pup) {
+            if cubarium_voxel_fauna::social::dependent(sim.fauna().config(), a) {
                 self.before.insert(a.id, a.stomach.pools[cubarium_voxel_fauna::Food::Carrion.index()].organic);
             }
         }
@@ -4783,24 +4788,27 @@ impl PupFeeds {
         let fauna = sim.fauna();
         let mut here = std::collections::BTreeMap::new();
         for a in fauna.view().animals {
-            let Some(m) = a.pack.filter(|m| m.pup) else { continue };
-            // REMAINS: the pack's feast is a dead body; the pup is at it on the face it lies on.
-            let kill = fauna.packs().iter().find(|p| p.id == m.pack).and_then(|p| p.feast).and_then(|c| fauna.view().remains.iter().find(|r| r.id == c).map(|r| r.site));
+            if !cubarium_voxel_fauna::social::dependent(fauna.config(), a) { continue; }
+            let kill = fauna.hound(a.id).and_then(|h| h.carcass)
+                .or_else(|| a.mother.and_then(|id| fauna.hound(id)).and_then(|h| h.carcass))
+                .and_then(|id| fauna.view().remains.iter().find(|r| r.id == id).map(|r| r.site));
             let at = kill == Some(a.site);
             let visit = at && self.at.get(&a.id) != Some(&a.site);
             if at { here.insert(a.id, a.site); }
             let stomach = a.stomach.pools[cubarium_voxel_fauna::Food::Carrion.index()].organic;
             let intake = self.before.get(&a.id).map_or(0.0, |old| (stomach - old).max(0.0));
             if visit || intake > 0.0 {
-                let row = self.minute.entry(a.id).or_insert((m.pack, 0, 0.0));
-                row.1 += u64::from(visit);
-                row.2 += intake;
+                let row = self.minute.entry(a.id).or_default();
+                row.0 += u64::from(visit);
+                row.1 += intake;
             }
         }
         self.at = here;
         if tick % TICKS_PER_MIN == 0 {
-            for (id, (pack, visits, intake)) in std::mem::take(&mut self.minute) {
-                writeln!(self.out, "{:.6},{},{},{},{:.9}", tick as f64 / TICKS_PER_MIN as f64, id, pack, visits, intake).unwrap();
+            let groups = cubarium_voxel_fauna::social::groups(fauna);
+            for (id, (visits, intake)) in std::mem::take(&mut self.minute) {
+                let group = groups.group_of(id).map_or(String::new(), |g| g.to_string());
+                writeln!(self.out, "{:.6},{id},{group},{visits},{intake:.9}", tick as f64 / TICKS_PER_MIN as f64).unwrap();
             }
             self.out.flush().unwrap();
         }

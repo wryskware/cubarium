@@ -457,13 +457,7 @@ impl Window {
                 .collect(),
             memory: Memory::default(),
             roster: crate::es::voxel::kin::Roster::fixed(
-                &sim.fauna()
-                    .view()
-                    .animals
-                    .iter()
-                    .filter(|a| a.founder.is_some())
-                    .map(crate::es::voxel::kin::KinRecord::of)
-                    .collect::<Vec<_>>(),
+                &crate::es::voxel::kin::Roster::records(sim.fauna()),
             ),
             pg: Vec::new(),
         };
@@ -674,7 +668,8 @@ impl Window {
                 self.memory
                     .observe(id, &self.geometry[fi], x.rem_euclid(self.ring_m), a.pose.z);
                 // A newborn joins its mother's roster at birth (§11.7).
-                self.roster.join(crate::es::voxel::kin::KinRecord::of(a));
+                let groups = cubarium_voxel_fauna::social::groups(sim.fauna());
+                self.roster.join(crate::es::voxel::kin::KinRecord::of(a, &groups));
             }
             self.index.insert(id, self.tracked.len());
             self.tracked.push(Tracked {

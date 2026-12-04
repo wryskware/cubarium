@@ -33,23 +33,24 @@ fn main() -> Result<(), String> {
     let every: u64 = get("every=").unwrap_or("60").parse().map_err(|e| format!("{e}"))?;
     let s = cubarium_voxel_sim::saved::load(Path::new(get("load=").ok_or("load= required")?), &[])?;
     let mut sim = Sim::ambient(s.world, s.flora, s.fauna, SimConfig::experiment());
+    let social = cubarium_voxel_fauna::social::groups(sim.fauna());
     let pack_id: u64 = if let Some(p) = get("pack=") {
         p.parse().map_err(|e| format!("{e}"))?
     } else {
         let mother: u64 = get("mother=").unwrap_or("176").parse().map_err(|e| format!("{e}"))?;
-        sim.fauna().view().animal(mother).and_then(|a| a.pack).ok_or("mother not in a pack")?.pack
+        social.group_of(mother).ok_or("mother has no group")?
     };
-    let rec = *sim.fauna().pack(pack_id).ok_or("no such pack")?;
-    let founder = rec.lineage;
+    let founder = sim.fauna().view().animal(pack_id).and_then(|a| a.founder).ok_or("no such group")?;
+    let mut den = sim.fauna().den_of(pack_id).ok_or("group anchor has no den")?;
     let phys = *sim.fauna().config().founder(founder);
     let t = phys.pack.ok_or("no pack table")?;
-    eprintln!("PACK {pack_id} den {:?} breeder {:?} choice {:?}", rec.den, rec.breeder, rec.den_choice);
+    eprintln!("PACK {pack_id} den {den:?}");
     eprintln!("TABLE {t:?}");
     eprintln!("NURSING {:?}", phys.nursing);
     eprintln!("GUT {:?}", phys.gut);
     let v = sim.world().config().voxel_m;
     let ring = f64::from(sim.world().config().width) * v;
-    let (mut cx, mut cz) = cubarium_voxel_fauna::pack_centre(rec.den, v);
+    let (mut cx, mut cz) = cubarium_voxel_fauna::pack_centre(den, v);
     let hz = u64::from(TICK_HZ);
     let mut members = std::fs::File::create(out.join("members.csv")).map_err(|e| e.to_string())?;
     writeln!(
@@ -63,23 +64,23 @@ fn main() -> Result<(), String> {
     let led0 = led(sim.fauna(), founder.index());
     let mut last = led0;
     write_rows(sim.fauna(), pack_id, cx, cz, ring, &t, &tally, &mut members, 0)?;
-    let mut den = rec.den;
     let trace_id: Option<u64> = get("trace=").map(|x| x.parse().unwrap());
     let mut tr = std::fs::File::create(out.join("trace.csv")).map_err(|e| e.to_string())?;
     writeln!(tr, "t_s,x,y,z,px,pz,heading,state,speed,eating,rest_ticks,den_m").map_err(|e| e.to_string())?;
     {
         let f = sim.fauna();
+        let groups = cubarium_voxel_fauna::social::groups(f);
         let wv = sim.world().view();
         let g = f.config().walking_graph(&wv, &phys);
         let field = g.face(den).map(|k| g.distances(k, u32::MAX));
         eprintln!("START den {den:?} on graph {:?} component {:?}", g.face(den).is_some(), g.face(den).map(|k| g.components[k]));
-        for a in f.view().animals.iter().filter(|a| a.pack.is_some_and(|m| m.pack == pack_id)) {
+        for a in f.view().animals.iter().filter(|a| groups.group_of(a.id) == Some(pack_id)) {
             let r = phys.body_at(a.body).footprint_radius();
             let cols = (r / v).ceil().max(0.0) as u32;
             let n = g.node_near(a.site, (a.pose.x, a.pose.z), cols);
             eprintln!(
                 "  member {} pup {} site {:?} den_m {:.2} node component {:?} steps home {:?}",
-                a.id, a.pack.unwrap().pup, a.site, dist(a, cx, cz, ring), n.map(|n| g.components[n]),
+                a.id, cubarium_voxel_fauna::social::dependent(f.config(), a), a.site, dist(a, cx, cz, ring), n.map(|n| g.components[n]),
                 n.and_then(|n| field.as_ref().and_then(|fl| fl.get(&n).copied()))
             );
         }
@@ -89,16 +90,17 @@ fn main() -> Result<(), String> {
     for i in 0..seconds * hz {
         sim.step();
         let f = sim.fauna();
-        let pups_now = f.view().animals.iter().filter(|a| a.pack.is_some_and(|m| m.pack == pack_id && m.pup)).count();
+        let groups = cubarium_voxel_fauna::social::groups(f);
+        let pups_now = f.view().animals.iter().filter(|a| groups.group_of(a.id) == Some(pack_id) && cubarium_voxel_fauna::social::dependent(f.config(), a)).count();
         if pups_now != pups_seen {
             eprintln!("PUPS tick {} t {:.1}s: {pups_seen} -> {pups_now}", f.tick(), (i + 1) as f64 / hz as f64);
-            for a in f.view().animals.iter().filter(|a| a.pack.is_some_and(|m| m.pack == pack_id && m.pup)) {
+            for a in f.view().animals.iter().filter(|a| groups.group_of(a.id) == Some(pack_id) && cubarium_voxel_fauna::social::dependent(f.config(), a)) {
                 eprintln!("  pup {} site {:?} den_m {:.2}", a.id, a.site, dist(a, cx, cz, ring));
             }
             pups_seen = pups_now;
             had_pups |= pups_now > 0;
         }
-        let now_den = f.pack(pack_id).map(|p| p.den);
+        let now_den = f.den_of(pack_id);
         if now_den.is_some_and(|d| d != den) {
             let new = now_den.unwrap();
             let wv = sim.world().view();
@@ -111,25 +113,22 @@ fn main() -> Result<(), String> {
                 g.face(den).is_some(), g.face(den).map(|k| g.components[k]),
                 g.face(new).is_some(), g.face(new).map(|k| g.components[k]),
             );
-            for a in f.view().animals.iter().filter(|a| a.pack.is_some_and(|m| m.pack == pack_id)) {
+            for a in f.view().animals.iter().filter(|a| groups.group_of(a.id) == Some(pack_id)) {
                 let r = phys.body_at(a.body).footprint_radius();
                 let cols = (r / v).ceil().max(0.0) as u32;
                 let n = g.node_near(a.site, (a.pose.x, a.pose.z), cols);
-                eprintln!("  member {} pup {} site {:?} node component {:?}", a.id, a.pack.unwrap().pup, a.site, n.map(|n| g.components[n]));
-            }
-            for l in cubarium_voxel_fauna::den_reach_map(f, &wv, 0) {
-                eprintln!("  MAP {l}");
+                eprintln!("  member {} pup {} site {:?} node component {:?}", a.id, cubarium_voxel_fauna::social::dependent(f.config(), a), a.site, n.map(|n| g.components[n]));
             }
             den = new;
             (cx, cz) = cubarium_voxel_fauna::pack_centre(den, v);
         }
         for a in f.view().animals {
-            let Some(m) = a.pack.filter(|m| m.pack == pack_id) else { continue };
+            if groups.group_of(a.id) != Some(pack_id) { continue; }
             let e = tally.entry(a.id).or_default();
             if a.eating {
                 e.eating += 1;
             }
-            if m.pup || dist(a, cx, cz, ring) > t.den_radius_m {
+            if cubarium_voxel_fauna::social::dependent(f.config(), a) || dist(a, cx, cz, ring) > t.den_radius_m {
                 continue;
             }
             e.at_den += 1;
@@ -243,8 +242,9 @@ fn write_rows(
     w: &mut std::fs::File,
     ts: u64,
 ) -> Result<(), String> {
+    let groups = cubarium_voxel_fauna::social::groups(f);
     for a in f.view().animals {
-        let Some(m) = a.pack.filter(|m| m.pack == pack_id) else { continue };
+        if groups.group_of(a.id) != Some(pack_id) { continue; }
         let cap = a.founder.map_or(0.0, |fo| f.config().founder(fo).gut.capacity(a.body));
         let e = tally.get(&a.id).copied().unwrap_or_default();
         let h = f.hound(a.id);
@@ -252,7 +252,7 @@ fn write_rows(
             w,
             "{ts},{},{},{},{},{},{:.2},{:?},{},{},{},{:.4},{:.5},{:.4},{:.4},{},{},{},{},{},{:?},{:?}",
             a.id,
-            m.pup,
+            cubarium_voxel_fauna::social::dependent(f.config(), a),
             a.site.x,
             a.site.y,
             a.site.z,

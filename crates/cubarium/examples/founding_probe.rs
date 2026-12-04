@@ -45,8 +45,8 @@ fn main() {
     let vh = Founder::Chorister;
     {
         let f = sim.fauna();
-        for p in f.packs() {
-            println!("pack{} den=({},{},{})", p.id, p.den.x, p.den.y, p.den.z);
+        for group in cubarium_voxel_fauna::social::groups(f).groups {
+            println!("pack{} den={:?}", group.label, f.den_of(group.label));
         }
     }
     report(&sim, 0, true);
