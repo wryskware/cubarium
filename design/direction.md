@@ -640,6 +640,14 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
     spoontip which is shit and flag hand thing would be fine but i meant remove the "hand" pads altogether."
     Spoon tips is out. Still in as models: tail-pad, Flag-hands without the paddle arms (accent at the wingtips),
     Frillray, Slat-throat.
+- **The bellwing is drawn too big; bring it down** (Wrysk, 2026-12-04, seeing today's bellwing model beside the
+  bird candidates at one scale, `/build/scratch/BIRD/models/compare/bird-models-compare.png`): "bring bellwing
+  down. its drawn size would make it extremeley not-dense. which like it is made of mostly membranes, but yeah i
+  dont thin its right at 33cm wide." Also asked for a high-detail bellwing model this pass, "but adjust its size
+  first". The size to draw it at is not yet given a number by Wrysk (my working target for the candidate model:
+  bell about 10 cm, vanes spanning 22 to 25 cm). On the bird: "the tail-pad seems smaller than the others btw? is
+  the 3 voxel wingspang something that is fixed or can we make these guys a little bigger?" (a leaning toward a
+  somewhat bigger bird; the 3 to 5 voxel span was never Wrysk's number).
 - **Veilhound breeding follows the dry season** (2026-12-02, a leaning, asked while reviewing neon's clock
   package `eco-c2-clocks`, which moved the breeding window onto a fixed 8-hour year unrelated to the Core's dry
   season): "probably after dry season. its roughly the same timeframe?" It is not the same timeframe in that
