@@ -667,6 +667,15 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
     (3) for the throats. but ugh we needa keep reminding gpt to not do fucking outter glow. these should be
     transparent pngs.." Take 1 is the looser, fluffier bib; take 3 the larger flatter scales with pale rims.
     Concept images: no outer glow, transparent background.
+  - Throat direction chosen (same day, on the clean redraws): "yeah i like mine the best so lets go with that
+    direction. i think keep the pronounced throat bulbous but the floof can go down its chest a bit like a bib."
+    So: the soft feather-scale throat; the throat stays a pronounced bulb; the fluff continues down the chest
+    as a bib.
+- **Bellwing: redo the palette, do not lighten it** (Wrysk, 2026-12-04, on three lightness steps of the same
+  hues): "no all these lightenings of the bellwing are no good. they just look desaturated and greyed out. we
+  need to actually redo the bellwing's palette. also the proboscusy thing was always a bit too pale for me but
+  i couldnt get the right color theory balanced on the older pass." New palettes to be shown as options; the
+  siphon gets a stronger colour the palette is balanced around.
 - **Veilhound breeding follows the dry season** (2026-12-02, a leaning, asked while reviewing neon's clock
   package `eco-c2-clocks`, which moved the breeding window onto a fixed 8-hour year unrelated to the Core's dry
   season): "probably after dry season. its roughly the same timeframe?" It is not the same timeframe in that
