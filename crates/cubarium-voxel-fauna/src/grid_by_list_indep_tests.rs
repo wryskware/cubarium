@@ -222,12 +222,15 @@ fn law(r: Run, seen: &mut Seen) {
             continue;
         }
         let (view, fv) = (world.view(), flora.view());
-        // What the change list itself says since the grid's last read (its contract).
+        // What the change list itself says since the grid's last read (its contract). A list
+        // at a new address with no spread step since is still read from the log when it is
+        // the address the log recorded after its last listed ground write (SIGHT-PUSH: a
+        // first deposit on a new face moves the list and is read from its push).
         let since = held.and_then(|(c, _)| fv.touched_since(c));
         let moved = held.is_some_and(|(_, at)| at != fv.ground.as_ptr() as usize);
         let must_compare_whole = match &since {
             None => true,
-            Some(t) => t.ground_all || (moved && t.splices.is_none()),
+            Some(t) => t.ground_all || (moved && t.splices.is_none() && !fv.ground_logged()),
         };
         let what = format!("seed {} {:?} slices {} threads {} every {} field {} tick {tick}", r.seed, r.topology, r.slices, r.threads, r.every, r.field);
         grid.refresh(&view, &fv, &fauna.view(), r.threads, (false, false));

@@ -5754,7 +5754,7 @@ pub(crate) fn observation(
     cone_occupancy: Option<crate::senses::Occ<'_>>,
 ) -> Vec<f64> {
     let fauna = &fauna.see();
-    let (obs, writes) = observation_read(fauna, i, view, fv, manifest, senses.as_deref(), cone_occupancy, true, None, None);
+    let (obs, writes) = observation_read(fauna, i, view, fv, manifest, senses.as_deref(), cone_occupancy, true, true, None, None);
     if let Some(s) = senses {
         writes.apply(s, view);
     }
@@ -5779,12 +5779,13 @@ pub(crate) fn observation_read(
     senses: Option<&crate::Senses>,
     cone_occupancy: Option<crate::senses::Occ<'_>>,
     full_observation: bool,
+    fan: bool,
     blooms: Option<&crate::flight::Blooms>,
     tail: Option<crate::observe_v3::Clock>,
 ) -> (Vec<f64>, crate::senses::SenseWrites) {
     let fauna = &fauna.see();
     let (mut obs, writes) =
-        observation_v2(fauna, i, view, fv, manifest, senses, cone_occupancy, full_observation, blooms);
+        observation_v2(fauna, i, view, fv, manifest, senses, cone_occupancy, full_observation, fan, blooms);
     if let Some(clock) = tail {
         crate::observe_v3::encode(fauna, i, view, fv, manifest, clock, &mut obs);
     }
@@ -5803,6 +5804,7 @@ fn observation_v2(
     senses: Option<&crate::Senses>,
     cone_occupancy: Option<crate::senses::Occ<'_>>,
     full_observation: bool,
+    fan: bool,
     blooms: Option<&crate::flight::Blooms>,
 ) -> (Vec<f64>, crate::senses::SenseWrites) {
     let fauna = &fauna.see();
@@ -5813,7 +5815,7 @@ fn observation_v2(
         .expect("an observation is built for a founder body");
     let phys = fauna.config.founder(founder);
     if let Some(flight) = phys.flight {
-        return (flyer_observation(fauna, i, view, fv, manifest, cone_occupancy, &flight, full_observation, blooms), writes);
+        return (flyer_observation(fauna, i, view, fv, manifest, cone_occupancy, &flight, full_observation, fan, blooms), writes);
     }
     // The body this animal actually has right now: the anchors below are fractions of
     // it, so a growing founder's eye, mouth and receptors rise with it (decisions §1).
@@ -6006,6 +6008,26 @@ fn observation_v2(
     (obs, writes)
 }
 
+/// BELLWING-T1: the flyer observations that cast their fan, on this thread (tests only: a
+/// one-thread stage observes on the caller's thread).
+#[cfg(test)]
+pub(crate) mod fan_casts {
+    use std::cell::Cell;
+
+    thread_local! {
+        static CASTS: Cell<u64> = const { Cell::new(0) };
+    }
+
+    pub(crate) fn count() {
+        CASTS.with(|c| c.set(c.get() + 1));
+    }
+
+    /// The casts since the last call.
+    pub(crate) fn take() -> u64 {
+        CASTS.with(|c| c.replace(0))
+    }
+}
+
 /// **A flyer's observation** (F1, predation-and-flight §3.6; [`Manifest::bellwing`]'s
 /// layout): `Self` as every lineage's, plus `altitude` (the base's height over the support
 /// face below, over `band_max_m`) and `ceiling` (the clear height over the base to the
@@ -6015,6 +6037,7 @@ fn observation_v2(
 /// bloom's nectar in the mouth's reach; and the downward fan, sector by sector, with
 /// `bloom` beside foliage and bodies. Without a prepared occupancy (a diagnostic) it
 /// builds its own window.
+#[allow(clippy::too_many_arguments)]
 fn flyer_observation(
     fauna: &(impl crate::live::AsSee + ?Sized),
     i: usize,
@@ -6024,6 +6047,7 @@ fn flyer_observation(
     cone_occupancy: Option<crate::senses::Occ<'_>>,
     flight: &crate::Flight,
     full_observation: bool,
+    fan: bool,
     blooms: Option<&crate::flight::Blooms>,
 ) -> Vec<f64> {
     let fauna = &fauna.see();
@@ -6088,7 +6112,13 @@ fn flyer_observation(
         view.weather.mode == cubarium_voxel::weather::RainMode::Downpour || a.mobility.rain_grounded,
     );
 
-    if let Some(fm) = module_opt(manifest, "Fan(3, bloom/foliage/body)") {
+    // BELLWING-T1: a perched body whose controller never reads its fan while perched
+    // ([`crate::Controller::fanless_when_perched`]) casts none; the channels read zero.
+    #[cfg(test)]
+    if fan {
+        fan_casts::count();
+    }
+    if fan && let Some(fm) = module_opt(manifest, "Fan(3, bloom/foliage/body)") {
         let owned;
         let occupancy = match cone_occupancy {
             Some(o) => o,

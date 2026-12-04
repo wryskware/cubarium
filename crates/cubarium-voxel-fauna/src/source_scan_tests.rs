@@ -236,6 +236,50 @@ fn the_scent_carrion_is_the_last_read_and_survives_a_save() {
     assert!(laid, "non-vacuous: the carrion is smelled");
 }
 
+/// The three fields' saved levels and held sources (the save's `cue` copy left out: it is
+/// the config the field ran under, compared through what the fields hold after it).
+fn saved_fields(senses: &Senses) -> Vec<u8> {
+    let s = senses.snapshot();
+    encode(&(s.detritus, s.fungal, s.film))
+}
+
+/// **A cue knob changed while the world runs is the cue the fields update under**: the
+/// animals' layer stepped with its senses, its `fauna.cue` decay, diffusion and threshold
+/// changed between ticks, then stepped on, updates as a world loaded at that tick under the
+/// new config (the senses restored from their save with the loaded layer's cue); and that
+/// differs from the world that kept the old knobs (non-vacuous: the knobs move the fields).
+#[test]
+fn a_live_cue_change_updates_as_a_world_loaded_under_the_new_config() {
+    let (world, mut flora) = ground();
+    let config = crate::FaunaConfig::default();
+    let mut fauna = crate::Fauna::new(config.clone());
+    let mut senses = Senses::with_cue(config.cue);
+    for _ in 0..30 {
+        fauna.step_with_senses(&world, &mut flora, 1, &mut senses);
+    }
+    let (mut kept_fauna, mut kept_flora, mut kept_senses) = (fauna.clone(), flora.clone(), senses.clone());
+    {
+        let cue = &mut fauna.config_mut().cue;
+        cue.half_life_s *= 0.25;
+        cue.fungal_half_life_s *= 0.25;
+        cue.diffuse_fraction *= 0.5;
+        cue.threshold *= 4.0;
+    }
+    let mut loaded_fauna = fauna.clone();
+    let mut loaded_flora = flora.clone();
+    let saved: SavedSenses = decode(&encode(&senses.snapshot())).expect("the senses decode");
+    let mut loaded = Senses::restore(saved, &world.view(), fauna.config().cue);
+    let mut differs = false;
+    for t in 0..60 {
+        fauna.step_with_senses(&world, &mut flora, 1, &mut senses);
+        loaded_fauna.step_with_senses(&world, &mut loaded_flora, 1, &mut loaded);
+        kept_fauna.step_with_senses(&world, &mut kept_flora, 1, &mut kept_senses);
+        assert!(saved_fields(&senses) == saved_fields(&loaded), "tick {t} after the change: the live fields are not the loaded world's");
+        differs |= saved_fields(&senses) != saved_fields(&kept_senses);
+    }
+    assert!(differs, "non-vacuous: the changed knobs move the fields");
+}
+
 /// The independent test pass's cases (SIM3X-SMELL).
 #[path = "smell_scan_indep_tests.rs"]
 mod indep;

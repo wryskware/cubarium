@@ -1710,7 +1710,7 @@ impl Default for ShadeCapConfig {
             taa_cut_angle: 20.0,
             image_aa: 0,
             shadow_hold_tiles: true,
-            shadow_swap_painted: false,
+            shadow_swap_painted: true,
         }
     }
 }

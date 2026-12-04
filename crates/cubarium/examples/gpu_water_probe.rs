@@ -8,8 +8,12 @@
 //! ```text
 //! gpu_water_probe save=DIR arm=NAME backend=cpu|gpu [threads=10] [rain=dry|steady|none]
 //!     [warm_ticks=600] [ticks=2400] [window=300] [max_wall_s=180] [pulse_m3=2621.44]
-//!     [save_out=DIR] [per_tick=0|1] [set=KNOB=VALUE ...]
+//!     [save_out=DIR] [per_tick=0|1] [fine=0|1] [set=KNOB=VALUE ...]
 //! ```
+//!
+//! FAUNA-TRIM: `fine=1` turns on the fine clocks (`profile::set_fine`: the named spots, the
+//! write-side rules, the animal act's stages and the per-body phases), off by default as in
+//! play; the coarse phases, the `gpu.*` spots and the tick's wall time are there either way.
 //!
 //! JSONL to stdout: `start`, one `window` per `window` ticks, `summary`. SIM-BENCH: each
 //! `window` and the `summary` carry `tick_ms` (one tick's wall time: p50, p95, p99, max, by
@@ -227,6 +231,8 @@ fn main() -> Result<()> {
     let pulse_m3 = get("pulse_m3", 2621.44);
     let rain = arg(&args, "rain").unwrap_or_else(|| "dry".into());
     let per_tick = get("per_tick", 0.0) != 0.0;
+    let fine = get("fine", 0.0) != 0.0;
+    profile::set_fine(fine);
     ensure!(matches!(rain.as_str(), "none" | "dry" | "steady"), "rain=none|dry|steady");
 
     cubarium_voxel::set_thread_override(threads);
@@ -265,7 +271,7 @@ fn main() -> Result<()> {
     let c = sim.world().config().clone();
     println!(
         "{}",
-        json!({"kind": "start", "arm": arm, "backend": format!("{backend:?}"), "save": save, "threads": threads,
+        json!({"kind": "start", "arm": arm, "backend": format!("{backend:?}"), "save": save, "threads": threads, "fine": fine,
             "sim_threads": sim.config().threads, "overlap": sim.config().overlap,
             "size": [c.width, c.height, c.depth], "tick": sim.world().tick(), "load_s": load_s, "rain": rain,
             "substeps": c.water_substeps, "slow_water_every": c.slow_water_every,

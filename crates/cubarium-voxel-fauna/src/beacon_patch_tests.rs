@@ -305,6 +305,61 @@ fn run(seed: u64, step_every: u32, ticks: u32, events: &[(u32, Event)]) -> (Beac
     (cached, (start, flora.view().stands.len()))
 }
 
+/// **A knob changed while the world runs: the held beacons are a fresh build's under the new
+/// config.** The animals' `scent.nectar_full` halved between two ticks, then the plants'
+/// config replaced with another bloom size (`latticevine.faces_per_bloom`); after each tick,
+/// and right after each change before any step, the held beacons equal a fresh build from the
+/// new numbers. Non-vacuous for the nectar knob: right after it, the new numbers build another
+/// list. (The bloom knob reaches the beacons only once the plants' step re-cuts the blooms, so
+/// for it the test is the equality at every tick after.)
+#[test]
+fn the_held_beacons_follow_a_live_config_change() {
+    let (mut world, mut flora, faces, flowering, glowcaps) = spread_scene(3, 14);
+    // An explicit "full" far above any flower's stock, so no flower in the scene is saturated
+    // and halving it must move every flower's power. The shipped default is a tuned number: on
+    // a world whose flowers hold more than it, halving it changes nothing and the non-vacuity
+    // check below would fail for a reason that has nothing to do with the beacons.
+    let mut nf = 1.0;
+    let mut rng = Rng(3 ^ 0x5eed);
+    let mut cached = Beacons::default();
+    cached.refresh_clocked(&world.view(), &flora.view(), nf, true);
+    let mut nectar_moved = false;
+    for tick in 0..120u32 {
+        if tick == 40 || tick == 80 {
+            let before = {
+                let mut b = Beacons::default();
+                b.refresh_clocked(&world.view(), &flora.view(), nf, true);
+                b.list.iter().map(bits).collect::<Vec<_>>()
+            };
+            if tick == 40 {
+                nf *= 0.5;
+            } else {
+                let mut config = flora.config().clone();
+                config.latticevine.faces_per_bloom = 4.0;
+                flora.replace_config(config).expect("the config validates");
+            }
+            let (view, fv) = (world.view(), flora.view());
+            cached.refresh_clocked(&view, &fv, nf, true);
+            let mut fresh = Beacons::default();
+            fresh.refresh_clocked(&view, &fv, nf, true);
+            assert_full_build(&cached, &fresh, &world, &mut rng, &format!("tick {tick}: right after the change"));
+            let after = fresh.list.iter().map(bits).collect::<Vec<_>>();
+            if tick == 40 {
+                nectar_moved = before != after;
+            }
+        }
+        withdraw(&mut rng, &mut flora, &faces, &flowering, &glowcaps);
+        world.step();
+        flora.step_clocked(&mut world, 1);
+        let (view, fv) = (world.view(), flora.view());
+        cached.refresh_clocked(&view, &fv, nf, true);
+        let mut fresh = Beacons::default();
+        fresh.refresh_clocked(&view, &fv, nf, true);
+        assert_full_build(&cached, &fresh, &world, &mut rng, &format!("tick {tick}"));
+    }
+    assert!(nectar_moved, "non-vacuous: the nectar knob moves the beacons' power");
+}
+
 /// **Plain growth and withdrawals: the patched list is the full build's at every tick, and a
 /// full build is not needed after the first.** Stands grow (their wood moves, their heads may
 /// rise), flowers fill, empty and refill, glowcaps are grazed bare and grow caps again, the
@@ -415,3 +470,7 @@ fn colony_batches_match_every_beacon_and_sky_sample() {
 /// SIM3X-EDITS (independent pass): colony edits on a torus, on both plant clocks.
 #[path = "colony_edit_beacon_indep_tests.rs"]
 mod colony_edit_indep;
+
+/// SMALLS live config (independent pass): the held beacons under a running fauna step.
+#[path = "beacon_live_config_indep_tests.rs"]
+mod live_config_indep;

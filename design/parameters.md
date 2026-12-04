@@ -2030,10 +2030,10 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.spoil_seeds` | "ride" | ride / rot / vanish | (-inf, inf) |  | - | placeholder | seed banks returned with colony spoil: sprout, become litter, or leave the world |
 | `flora.initial_mineral` | 1.0 | mineral per site | [0, inf) | yes | D | placeholder | mineral a site is provisioned with |
 | `flora.seed_check_s` | 30.0 | s | [0, inf) |  | N | numerics | how often a banked site is tested |
-| `flora.step_every` | 40 | ticks | [1, inf) |  | N | numerics | world ticks per plant step below 2x play speed (also the headless default) |
-| `flora.step_every_2x` | 40 | ticks | [1, inf) |  | N | numerics | world ticks per plant step from 2x to below 3x play speed |
-| `flora.step_every_3x` | 40 | ticks | [1, inf) |  | N | numerics | world ticks per plant step at 3x play speed and above |
-| `flora.plant_slices` | 40 | slices | [1, inf) |  | N | numerics | the plant step spread: slices of the world stepped one per clock tick (1 = whole) |
+| `flora.step_every` | 40 | ticks | [1, inf) |  | N | numerics | world ticks per plant step below 2x play speed (also the headless default); the period flora.plant_slices is counted at |
+| `flora.step_every_2x` | 40 | ticks | [1, inf) |  | N | numerics | world ticks per plant step from 2x to below 3x play speed; its slices are flora.plant_slices scaled by this over flora.step_every |
+| `flora.step_every_3x` | 120 | ticks | [1, inf) |  | N | numerics | world ticks per plant step at 3x play speed and above; its slices are flora.plant_slices scaled by this over flora.step_every |
+| `flora.plant_slices` | 40 | slices | [1, inf) |  | N | numerics | the plant step spread at 1x: slices of the world stepped one per clock tick (1 = whole at every speed); other speeds scale it by their period over flora.step_every, so each tick carries the same share |
 | `flora.plant_slice_tile` | 16 | columns | [0, inf) |  | N | numerics | the slices' shape: 0 = bands of x, n = n x n tiles dealt in a shuffle |
 | `flora.upkeep_q10` | 2.0 | x per 10 C | (0, inf) | 1–4 | - | placeholder | Q10 of plant upkeep around the climate's mean |
 | `flora.wind_tries` | 4 | tries | [1, inf) | 1–16 | - | placeholder | a wind seed's draws before the donor keeps its package |
@@ -8740,7 +8740,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `light.antialiasing` | "smooth" | mode (smooth, four_samples) | (-inf, inf) | free camera: temporal resolve at the selected render scale or four samples at full size |
 | `light.sun_shadows` | "map" | mode (map, traced) | (-inf, inf) | direct sun: filtered cached shadow map or traced shadows (software march without ray queries) |
 | `light.shadow_hold_tiles` | true | bool | [0, 1] | true keeps a dirty cached plant tile's last depths until repaint. False clears the tile at once and leaves a hole until repaint |
-| `light.shadow_swap_painted` | false | bool | [0, 1] | true swaps a replacement sun projection in once every visible tile is painted for it. False waits until it owes nothing, which growing plants can postpone for good |
+| `light.shadow_swap_painted` | true | bool | [0, 1] | true swaps a replacement sun projection in once every visible tile is painted for it. False waits until it owes nothing, which growing plants can postpone for good |
 | `light.figure_sun_per_cube` | false | bool | [0, 1] | free camera: share one direct-sun sample across each animal body cube |
 
 **`water.*`** (thin-water depth fade, both GPU cameras)

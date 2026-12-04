@@ -546,6 +546,205 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   bond. like they should be very eusocial." Corrected the same day: "i guess i meant prosocial or something if
   theres another word for it". So: a highly social (gregarious) animal in which every loftstrider bonds with
   the others it lives beside, with no defended ground; not castes or a single breeder.
+- **Pest review, first answers** (Wrysk, 2026-12-03 evening, reviewing the rimling against the latchmote; the
+  rimling is the concept being carried forward, its details still under review): "i still think we'll benefit from
+  implementing the new simulation approach in the long run. idk if we really need to use the "tender leaves"
+  notion or just any leaves will be fine. 0.1g seems.. small. like iirc veilhound are "7.5kg" so i guess the
+  scale we use is much smaller and not actually kg, although it would be nice to show like real kg units in player
+  facing dociers, etc." So: the count-per-host simulation (the latchmote proposal's approach) is wanted for the
+  pest; any leaf may do as its food; its size is open; player-facing dossiers should show real weights.
+  - Rimling size (same review): "yeah closer to 1g seems right. though possibly going larger like 2g depending on
+    look and feel". Live weight; about 0.3 g dry in the sim's units (dry mass is roughly 30 % of live weight).
+  - Bellwing size (same review): "blue jay are aparently around 80g too so i guess that size works. we might add
+    larger birds like hawk/eagle later depending (i think wed need more prey species like small mammals or sneks)".
+    About 80 g live, about 24 g dry.
+  - A flavor line for the player dossier, offered tentatively ("omg idk if we should put this in ... if they
+    indeed are called Rimlings"): *"A rumor circulates among the colonists about finding these stuck in some
+    unpleasant places, though it could just be evoked from the somewhat tone deaf name the AI has assigned to the
+    research file."*
+  - The name (same review): "keep rimling for now".
+  - The rimling keeps its three stages (same review: "keep the stages"): eggs in damp soil that hatch after rain,
+    young attached under a leaf, flying adults.
+  - **The bellwing stays the pollinator; the rimling hunter is a new bird species** (same review, changing the
+    earlier "rework the bellwing as bird-like" leaning): "maybe bellwing isnt the right thing to rework here. the
+    body type is really meant to be a pollinator. maybe bellwing are not birds and are more like large bees? or
+    they stay as hummingbirds. we just need to do something about their population control. maybe we have a new
+    species / art for the bluejays. also i think we need to keep the pollinator niche intact." So the about-80 g
+    territorial pair that hunts rimlings is a new, unnamed species with its own art; what the bellwing is (large
+    bee or hummingbird) and how its numbers are held are open.
+  - Bellwing numbers (same review, choosing among a hummingbird life, a bee colony and today's insect life with
+    a predator): "lets do A. makes the most sense to me." A = a hummingbird life: a female holds a patch of
+    flowering plants, builds one small nest and raises one or two young at a time; no crown larvae; numbers
+    follow the count of flower patches. Rimling young on leaves replace the larvae as food for seedporters and
+    tree-guards.
+  - The swarm trigger (same review; accepted: "yeah this sounds good"): feeders that have eaten a plant down lift
+    off together; in mixed wild growth a lifted group scatters and is hunted, on a dense bed of one crop it lands
+    together on the next row and repeats. A swarm needs both enough surviving rimlings (fewer birds, or a
+    rain-timed hatch) and dense planting. Nothing watches the colony. "i like something about naively farming
+    makes the plants more attractive to pests."
+  - Crops, an idea and not a decision ("we also havent decided anything about what the crops are"): "maybe they
+    are invasive non-native plants (or you have that option) and the pests love them / get extra nutrient density
+    so they swarm -- which kindof makes an interesting tradeoff. gmo plants that are super efficient to grow for
+    food but clearly hurt the environment unless you are like very careful with how they are planted
+    (greenhouses, hydroponics, etc)."
+  - The new bird's diet (same review; choosing rimlings plus fruit as a fallback, young fed rimlings only): "B is
+    fine. if they have other animal sources, it would be like worms or other bugs. unhosted lanterjaw larvae are
+    the only things that really fit this niche. littershredders work too if the population supports it (fully
+    grown littershredders are probably too big though)".
+  - Who else eats rimlings (same review; all four accepted): seedporters take young attached under leaves;
+    the tree-guard colony takes young on its own tree; lanternjaws take fliers at night at the lure (and keep
+    catching bellwings at flowers); littershredders eat the dead. Bellwings do not eat them.
+  - After the design note (`design/rimling-bird-bellwing-2026-12-03.md`), same night: the rimlings' share of leaf:
+    "2% is fine" (about 26 new birds on a wide world by the note's budget). Bellwings and lanternjaws: "maybe
+    bellwings need to be able to eat more nectar and therfore have more young so they still feed lanternjaw"
+    (a suggestion; other proposals invited). Pesticide: "pesticide should harm bellwing too. they might even be
+    more sensitive since they consume the nectar directly and have small bodies with fast metabolism."
+  - Lanternjaws (same night; on splitting rimling control between the new bird by day and the lanternjaw at
+    night, so that hunting lanternjaws for glow orbs still leads to a crop-eating outbreak): "eh idk. its fine i
+    guess but i do still want them to eat bellwing with the lure. i guess the lure also attracts capgnawers. i do
+    think theres possibly more that needs work wrt/ lanterjaw's niche in the web". A lukewarm acceptance, not a
+    decision; the lanternjaw's place in the web is an open design item. Wrysk's concern, in their words: "one
+    crash we had planned before was going to be like that if lanternjaw are hunted for their glow orbs, then
+    bellwing population explodes and something bad happens. with this change, lanternjaw are just a another
+    generalist predator and idk what real consequence hunting them would have."
+- **The new bird's look, first reactions** (Wrysk, 2026-12-04, on the first concept sheets at
+  `/build/scratch/BIRD/gpt/gpt-bird-sheet.png` (A Forkjaw, B Frillray, C Slat-throat, D Hooktail) and
+  `/build/scratch/BIRD/gemini/gemini-bird-sheet.png`; nothing chosen): "ehh idk how i feel about these concepts. i
+  do think it should be blue and have a warm accent though. the way birds are pretty and decorated. i do think gpt
+  b,c,d are all cute though. gemini a is okay but the others arent so good. have astra and fable do a round of text
+  based description proposals".
+- **Bonded groups review, decision 1: marks and calls carry identity** (Wrysk, 2026-12-04, reviewing the two
+  proposals at `/build/scratch/BONDS/proposal-astra.md` and `proposal-fable.md`). Asked "why do scent marks have
+  to be anonymous? same for calls." Accepted ("yes lets go with this version"): Veilhounds leave scent marks, the
+  new bird and the bellwing call, and both carry the individual that made them, recognised only by animals that
+  hold a bond to that individual (packmate, known neighbour or stranger). No guessing "ours" by distance from
+  home.
+  - Decision 2, young that leave (same review): "loners stay. i mean they should be able to form their own pack if
+    theres a bunch of them and enough space, no?" Grown young that leave stay in the world as loners and can form
+    a new pack where there is room; none is removed from the world.
+  - Decision 2, follow-up on mates (same review): "what exactly does two unrelated loners mean? because the
+    population is so limited i think theyre gonna have to mate incestually no matter what lol. maybe they prefer
+    more distantly related individuals.." Relatedness is a preference, not a ban: an animal prefers a more
+    distantly related mate and still pairs with a relative when there is no one else.
+  - Decision 3, fights and pups (same review): accepted ("your suggestion sounds fine") that territory fights can
+    wound and occasionally kill adults through the normal wound system, with no special rule making them deadly
+    or safe. On pups: "i think even in the wild, some carnivore species will take care of abandoned unrelated
+    young, so we can do this as well (which kinda fits with the "open slot" reading anyway)". Pups are not
+    attacked; abandoned or orphaned young, related or not, can be taken in and raised.
+  - Decision 4, build order (same review): "build order makes sense, lets start". Stage 1 is Veilhounds (bonds
+    replace the stored pack; identified scent marks, boundary meetings, loners and new packs); then the new
+    bird's pairs and calls once the bird exists; then loose groups (frondgrazer herds, seedporter tribes,
+    loftstriders).
+  - Stage 1 plan question 1, sexes (same review; plan at `/build/scratch/BONDS/plan-stage1.md`): "any two adults
+    is fine btw". Veilhounds have no sexes in stage 1: any two adults may pair, and the better-fed one carries.
+    Sexes stay a separate, later question.
+  - Stage 1 plan question 2, parent and young (same review): parent and its own young never pair. "never is fine
+    as long as arrival by capacity is turned on and also only activates when the current population cant breed.
+    and tbh idk if we even want to turn it on because its like oops you extincted the veilhound, good job.. as
+    part of a regular game scenario." So: a population that cannot breed may die out, and that extinction is a
+    leaning toward being a real outcome of a regular game. If animals ever re-arrive after the first arrival, it
+    is only when the population present cannot breed (re-arrival is off by default today,
+    `fauna.founding.arrival.rearrive`).
+  - Stage 1 plan question 3, widowed breeder (same review): "yes". A Veilhound conceives only with a living mate
+    it has been with recently; a widowed breeder has no new litter until it pairs again, and the litter already
+    born is still raised.
+  - Stage 1 plan question 4, litters and dens (same review): "yes one litter per den". A den holds one litter at
+    a time; a second pair settles its own den on unmarked ground, which is how a new pack forms.
+  - Stage 1 plan question 5, pack size (same review): "yes no limit". No stored maximum for a Veilhound pack;
+    size follows from one litter per den, mate choice and food (this replaces the fixed maximum behind the
+    2026-10-26 "until a place opens").
+  - Stage 1 plan question 6, the dead (same review): "hounds dont eat hounds". A Veilhound's body is remains for
+    every other eater, and Veilhounds leave it, so killing a neighbour never feeds a pack.
+- **The new bird's look, round 2 reactions** (Wrysk, 2026-12-04, on the ten written looks rendered at
+  `/build/scratch/BIRD/r2-gpt/` and `/build/scratch/BIRD/r2-gemini/`; nothing chosen): "OMG why are gpt images all
+  so derpy looking. its hilarious. the gemini ones kinda are too. tbh i have no idea now." Back-pocket is out:
+  "yah backpocket is a no. looks like a weird vagina slot." Flag-hands: "flag hands is weird. like its was okay
+  maybe overall but would prefer the accent at the wingtips or something. flag hands dont make biological sense
+  unless its like using them as semaphores.."
+  - Later the same day, on the shortlist sheet `/build/scratch/BIRD/bird-shortlist-2026-12-04.png`: "no medalion
+    tail or pod cloak. peephole could maybe be changed so that it is a flat accented tail pad instead of one with a
+    hole." Out so far: Back-pocket, Folded neck, Medallion-tail, Pod-cloak. Peephole continues as a variant with a
+    solid tail pad that carries the accent.
+  - On the tail-pad variant (`/build/scratch/BIRD/r3/gpt-r3-tail-pad-sheet.png`): "id make the head more bird like
+    but im not opposed to four legs since we have a lot of hexapod animals already". Four legs plus wings is
+    acceptable for the bird; the head should read as a bird's.
+  - On the bird-head rendering (`/build/scratch/BIRD/r3/gpt-r3-tail-pad-birdhead-sheet.png`): "yeah that raelyl did
+    a bad job. it took bird and made the rest of the body more bird and changed the wings. maybe lets just skip to
+    seeing what a voxel model at the highest detail looks like for this one. id also like to see models for the
+    (wingtipped accented) flag-hands, the spoon tips, frill-ray, and slat-throat".
+  - On the five voxel models (`/build/scratch/BIRD/models/bird-models-all-sheet.png`): "all look good except
+    spoontip which is shit and flag hand thing would be fine but i meant remove the "hand" pads altogether."
+    Spoon tips is out. Still in as models: tail-pad, Flag-hands without the paddle arms (accent at the wingtips),
+    Frillray, Slat-throat.
+- **The bellwing is drawn too big; bring it down** (Wrysk, 2026-12-04, seeing today's bellwing model beside the
+  bird candidates at one scale, `/build/scratch/BIRD/models/compare/bird-models-compare.png`): "bring bellwing
+  down. its drawn size would make it extremeley not-dense. which like it is made of mostly membranes, but yeah i
+  dont thin its right at 33cm wide." Also asked for a high-detail bellwing model this pass, "but adjust its size
+  first". The size to draw it at is not yet given a number by Wrysk (my working target for the candidate model:
+  bell about 10 cm, vanes spanning 22 to 25 cm). On the bird: "the tail-pad seems smaller than the others btw? is
+  the 3 voxel wingspang something that is fixed or can we make these guys a little bigger?" (a leaning toward a
+  somewhat bigger bird; the 3 to 5 voxel span was never Wrysk's number).
+- **Bird candidates kept; Slat-throat the favourite, its throat to be reworked in concept art** (Wrysk,
+  2026-12-04, on the four jay-size models): "so i think we should save all of these as other potential bird
+  candidates, maybe recolored or slightly modified. the slat jaw is kindof my favorite though not because its
+  necessarily the best but because its so endearingly derpy. the offset pupils and tongue hanging out are so
+  great. i do think its worth reworking the throat thing though so its not just like a perfect ball thats
+  attached in front. like give it some shape and some texture, maybe ridges? probably better to do in concept
+  art first than on the model". The four are kept in `art/gen/runs/bird-candidates-2026-12-04/` (untracked).
+  A favourite, not a final pick. Keep: the offset pupils and the tongue hanging out.
+  - On the throat (same day, from the word "pleated" in the list of concept variants, before seeing pictures):
+    "pleated made me think of like that dragonscale texture you can make with crochet, or maybe im thinking of
+    dragon eggs. where its that like wedged scales look, although these would be soft more like feathers". An
+    idea to see drawn: overlapping wedge-shaped scales, soft like feathers.
+- **Bellwing model: lighter colours, iridescent wings** (Wrysk, 2026-12-04, on the high-detail bellwing model
+  at the smaller size): "i forgot how dark the original bellwing concept are was. can we lighten the colors on
+  the model? and the wings should read as irridescant". How much lighter is not given; options to be shown.
+  - On the three feather-scale takes (`/build/scratch/BIRD/r4/gpt-r4-slat-throat-scaled-strip.png`): "(1) or
+    (3) for the throats. but ugh we needa keep reminding gpt to not do fucking outter glow. these should be
+    transparent pngs.." Take 1 is the looser, fluffier bib; take 3 the larger flatter scales with pale rims.
+    Concept images: no outer glow, transparent background.
+  - Throat direction chosen (same day, on the clean redraws): "yeah i like mine the best so lets go with that
+    direction. i think keep the pronounced throat bulbous but the floof can go down its chest a bit like a bib."
+    So: the soft feather-scale throat; the throat stays a pronounced bulb; the fluff continues down the chest
+    as a bib.
+- **Bellwing: redo the palette, do not lighten it** (Wrysk, 2026-12-04, on three lightness steps of the same
+  hues): "no all these lightenings of the bellwing are no good. they just look desaturated and greyed out. we
+  need to actually redo the bellwing's palette. also the proboscusy thing was always a bit too pale for me but
+  i couldnt get the right color theory balanced on the older pass." New palettes to be shown as options; the
+  siphon gets a stronger colour the palette is balanced around.
+  - On the four bib concepts (`/build/scratch/BIRD/r4/gpt-r5-slat-throat-bib-sheet.png`): "i dont like how any
+    of the most recent generations make two separate sections- the throat and the bib. i kinda wanted one
+    oblong piece." Wrysk also meant to show a picture of the scale pattern they had in mind; only a screenshot
+    of the model arrived, so the pattern reference is still to come.
+  - Bellwing palettes (`/build/scratch/BIRD/models/bellwing/bellwing-palette-sheet.png`): "vivid plum or
+    cobalt-cyan. we could even have both maybe or a mix? dimorphism? lineages?" Two palettes in play; how both
+    might be used is an open question Wrysk raised, not a decision.
+  - With the pattern reference (crocheted "dragon eggs", raised cupped wedge scales in overlapping rows; kept
+    at `art/gen/runs/bird-candidates-2026-12-04/concept/wrysk-scale-pattern-reference.png`), on the one-piece
+    concepts E to H (`/build/scratch/BIRD/r4/gpt-r6-slat-throat-oblong-sheet.png`): "i guess g is the closest
+    shape because i like the tapered point end going into the body although this particular image it just looks
+    copy-pasted on top.. in any case, we can move forward with the model changes without the art being perfect
+    as long as we have a clear description. maybe one more round."
+  - Bellwing colours (same message): "inherited is fine. i actually like cobalt cyan and cobalt magenta-lip as
+    the two choices, dropping the other contender. and maybe the cyan->magenta depends on something like tis
+    health or how well fed it is, the way flamingos turn pink. like they drink from mostly pink flowers so its
+    plausible the color comes from those." Vivid-plum is out. The two forms are cobalt-cyan and cobalt with a
+    magenta lip. Colour from diet is a "maybe", not decided.
+  - Bellwing colour comes from diet only (Wrysk, 2026-12-04, asked "diet instead of inherited, or both?":
+    "diet only"). One scale from cobalt with a cyan lip (no pigment) to cobalt with a magenta lip (full
+    pigment); no inherited colour lines. How the pigment shows on the body is still to be picked from options.
+  - Picks (Wrysk, 2026-12-04): throat concept "probably J" (`/build/scratch/BIRD/r4/gpt-r7-slat-throat-crochet-1.png`:
+    pointed shingle-like raised scales, the piece tapering to a sharp point); bellwing pigment shows as
+    "blush lip, the first row" (`/build/scratch/BIRD/models/bellwing/bellwing-blush-sheet.png`: lip, underside,
+    the band above the lip and the vane edges shift cyan to magenta; the bell stays cobalt).
+  - On my remark that the lip-only pigment is subtle from straight above: "i mean we'll litearlly almost never
+    be viewing anything from straight above.." Looks are judged at the game's own camera angle (it opens at a
+    45 degree pitch), not top-down.
+  - On the scaled throat built on the model (`/build/scratch/BIRD/models/slat-throat/slat-throat-throat-closeup.png`):
+    "yeah it looks good. its pretty uniform, like if i made a python script to make a pinecone and then
+    intersected it with the body. but other than that its basically there. im also not sure we need to nitpick
+    too much further on the model at this point before an artist does their own pass". The rough models stop
+    here; an artist's pass comes later. The uniformity of the scales is the known flaw to hand to that pass.
 - **Veilhound breeding follows the dry season** (2026-12-02, a leaning, asked while reviewing neon's clock
   package `eco-c2-clocks`, which moved the breeding window onto a fixed 8-hour year unrelated to the Core's dry
   season): "probably after dry season. its roughly the same timeframe?" It is not the same timeframe in that
@@ -1019,6 +1218,39 @@ ambient piece stays a mode.
   only if booms are still a problem after the rebalance"): "yah your suggestion sounds fine. we probably dont
   even need podding now given the bellwing and locust rework i just proposed to the other thread." The two
   pod proposals stay as reference in /build/scratch/SIM-3X/pods-astra/ and pods-neon/.
+- **Shadows follow the sun; smooth stays the default** (2026-12-03): on the side-by-side shadow film
+  Wrysk said "i litearlly cant tell the difference. both sides have weird flickering going on in places",
+  so `light.shadow_swap_painted` is on by default with no cross-fade. The flicker was smooth mode itself
+  (the film was at 100 %): "lets pin the flickering stuff for next time im focusing on graphical
+  performance or if i ask about it again". On antialiasing: "when im playing, id prefer to just use msaa
+  anyway and have it look nicer". Measured on the RTX 5090 at 4K (World 5, GPU ms a frame, whole face |
+  close): four samples 13.1 | 10.2, smooth at 100 % 6.6 | 5.4, smooth at 67 % 4.1 | 3.3
+  (`runs/sim-bench/2026-12-03-aa-timing/table.txt`). Asked which should be the default: "keep the default"
+  (smooth at 100 %); four samples is Wrysk's own setting.
+- **Plant clock at 3x is 120 ticks** (2026-12-03): desktop timing on World 5 gave 22.7 ms a tick at the
+  normal 40-tick clock, 18.7 at 80 and 18.1 at 120 (3x needs 16.7; 2x needs 25 and already fits). On
+  "keep 2x at 40 and set 3x to 120": "sure, although we might want headroom on other cpus". At 3x a
+  plant is then refreshed every 2 real seconds, as at 1x. Wardian (Ryzen 5 5600, water on the CPU) ran
+  the same world at 42.9 ms, so it holds 1x only.
+- **The game should run on Macs, eventually** (2026-12-03): asked after the first build on the MacBook
+  (M3: 28 to 33 ms a tick on World 5 with the water on the CPU), "yes i do want it to run on mac
+  eventually". Known gaps from that run: the GPU crate needs naga's SPIR-V writer switched on to compile
+  on macOS, and the water asks for a Vulkan device only, so it fell back to the CPU.
+- **Grass wind follows the weather, and wants the light sheen** (2026-12-04, on the AG-9 wind films at
+  strengths 1 and 2): "i think wind strength should vary based on weather. the ranges shown seem fine.
+  only comment would be that they dont have the lightness sheen that we observed from zelda."
+  On the AG-10 sheen films (subtle, medium, strong; one travelling band): "medium or strong. possible
+  controlled by wind strength. definitely should not be uniformly colored. also the motion being uniform
+  looks weird.. less like wind and more like im on acid getting visuals lol. if the motion is not quite
+  uniform, and sheen folows from how much displacement is made, then it falls out naturally."
+  On the AG-11 films (drifting gust layers; each blade lightens by how far it bends, in its own colour;
+  wind strength 0.4 / 1 / 2 for calm / breezy / lively, sheen gain 0.65): "looks really good."
+  On the sheen gain (0.5, 0.65, 0.8 shown at breezy): "in mid weather id opt for the highest gain
+  probably".
+- **Speed work may change behaviour** (2026-12-04, when a water-facts speed-up was being designed around
+  keeping animals' 20-tick-stale water data exactly as it is): "omg i really dont care if animal behavior
+  changes because it was already looking at stale water data... jfc i keep saying this isnt a scientific
+  experiement we need precise data from."
 - **Colonist party mode** (2026-10-26, "for much later"): "one of them can DJ and they have a party with a
   bunch of cool LED lights (we do the lighting to animate it too) and music and dancing, and like even the
   animals can get involved if theyre on friendly terms with the colonists. like loftstriders wander over and
