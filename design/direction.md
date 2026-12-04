@@ -660,6 +660,9 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
     "pleated made me think of like that dragonscale texture you can make with crochet, or maybe im thinking of
     dragon eggs. where its that like wedged scales look, although these would be soft more like feathers". An
     idea to see drawn: overlapping wedge-shaped scales, soft like feathers.
+- **Bellwing model: lighter colours, iridescent wings** (Wrysk, 2026-12-04, on the high-detail bellwing model
+  at the smaller size): "i forgot how dark the original bellwing concept are was. can we lighten the colors on
+  the model? and the wings should read as irridescant". How much lighter is not given; options to be shown.
 - **Veilhound breeding follows the dry season** (2026-12-02, a leaning, asked while reviewing neon's clock
   package `eco-c2-clocks`, which moved the breeding window onto a fixed 8-hour year unrelated to the Core's dry
   season): "probably after dry season. its roughly the same timeframe?" It is not the same timeframe in that
