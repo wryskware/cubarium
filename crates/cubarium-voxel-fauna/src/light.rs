@@ -1819,7 +1819,7 @@ const MAX_LIGHT_RAYS: usize = 4;
 /// the clock off).
 pub(crate) fn refresh_light(fauna: &mut Own<'_>, view: &VoxelView<'_>, fv: &FloraView<'_>, daylight: f64) {
     #[cfg(feature = "profile")]
-    let _timer = cubarium_voxel::profile::start(cubarium_voxel::profile::Phase::FaunaLight);
+    let _timer = cubarium_voxel::profile::start_fine(cubarium_voxel::profile::Phase::FaunaLight);
     let a = *fauna.me;
     let Some(founder) = a.founder else { return };
     let table = fauna.config.founder(founder).senses;
@@ -1868,7 +1868,7 @@ pub(crate) fn warm_beacons(fauna: &mut FaunaCore, view: &VoxelView<'_>, fv: &Flo
     });
     if reads {
         #[cfg(feature = "profile")]
-        let at = std::time::Instant::now();
+        let at = cubarium_voxel::profile::now();
         let (full, clock) = (fauna.config.scent.nectar_full, fauna.config.maps.plant_clock);
         fauna.beacons.refresh_clocked(view, fv, full, clock);
         #[cfg(feature = "profile")]
@@ -2328,7 +2328,7 @@ fn scent_from_marked_of(fauna: &(impl crate::live::AsSee + ?Sized), record: Opti
 /// from the bloom; nothing under `floor`.
 pub(crate) fn smell_nectar(fauna: &mut crate::live::Cx<'_>, a: &Animal, view: &VoxelView<'_>, fv: &FloraView<'_>, floor: f64) -> crate::scent::Plume {
     #[cfg(feature = "profile")]
-    let _timer = cubarium_voxel::profile::start(cubarium_voxel::profile::Phase::FaunaNectar);
+    let _timer = cubarium_voxel::profile::start_fine(cubarium_voxel::profile::Phase::FaunaNectar);
     let v = view.config.voxel_m;
     let Some(eye) = eye_of(&fauna.config, a, v) else { return crate::scent::Plume::default() };
     let (full, clock) = (fauna.config.scent.nectar_full, fauna.config.maps.plant_clock);
@@ -2349,7 +2349,7 @@ fn smell_nectar_own(fauna: &mut Own<'_>, a: &Animal, view: &VoxelView<'_>, fv: &
         }
     }
     #[cfg(feature = "profile")]
-    let _timer = cubarium_voxel::profile::start(cubarium_voxel::profile::Phase::FaunaNectar);
+    let _timer = cubarium_voxel::profile::start_fine(cubarium_voxel::profile::Phase::FaunaNectar);
     let v = view.config.voxel_m;
     let Some(eye) = eye_of(&fauna.config, a, v) else { return Some(crate::scent::Plume::default()) };
     // FAUNA-MAPS M2: a frozen decision's lures are the stage's, laid from the same frozen

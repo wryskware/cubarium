@@ -76,6 +76,8 @@ fn moved<T: Copy>(names: &[T], name: impl Fn(T) -> String, a: &[u64], b: &[u64],
 }
 
 fn main() -> anyhow::Result<()> {
+    // FAUNA-TRIM: this tool reads the fine clocks (spots, rules, act stages), which are opt-in.
+    cubarium_voxel::profile::set_fine(true);
     let args: Vec<String> = std::env::args().skip(1).collect();
     let ring = arg(&args, "ring").is_some_and(|v| v == "1");
     let ticks: u64 = arg(&args, "ticks").map_or(2500, |s| s.parse().unwrap());

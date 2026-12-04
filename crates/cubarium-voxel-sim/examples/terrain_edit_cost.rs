@@ -55,6 +55,8 @@ use cubarium_voxel_sim::{Sim, SimConfig};
 use std::time::Instant;
 
 fn main() -> Result<(), String> {
+    // FAUNA-TRIM: this tool reads the fine clocks (spots, rules, act stages), which are opt-in.
+    cubarium_voxel::profile::set_fine(true);
     let args: Vec<String> = std::env::args().skip(1).collect();
     let get = |key: &str| args.iter().find_map(|a| a.strip_prefix(key));
     let num = |key: &str, d: f64| get(key).map_or(Ok(d), |v| v.parse::<f64>().map_err(|e| format!("{key}{e}")));

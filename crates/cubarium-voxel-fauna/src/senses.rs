@@ -1507,12 +1507,12 @@ impl<O: CellOccupancy> CellOccupancy for FeedingCone<'_, O> {
             // covers this one is the one the lay let claim it.
             let mut first: Option<Fine> = None;
             #[cfg(feature = "profile")]
-            cubarium_voxel::profile::add(cubarium_voxel::profile::Count::ConeFieldClaims, 1);
+            cubarium_voxel::profile::add_fine(cubarium_voxel::profile::Count::ConeFieldClaims, 1);
             let mut memo = self.shown.borrow_mut();
             crate::body::each_field_cell_near_column_in(self.flora, self.wrap, x as i64, z, |c| {
                 let shown = *memo.entry(c.site).or_insert_with(|| {
                     #[cfg(feature = "profile")]
-                    cubarium_voxel::profile::add(cubarium_voxel::profile::Count::ConeFieldShown, 1);
+                    cubarium_voxel::profile::add_fine(cubarium_voxel::profile::Count::ConeFieldShown, 1);
                     cubarium_voxel_flora::GroundCover::shown_of(self.flora.config, c)
                 });
                 let Some(shown) = shown else {
@@ -2949,7 +2949,7 @@ pub(crate) fn cone_readings_in<O: CellOccupancy>(
         .cone_banded_to_mouth
         .then(|| body.mouth_layers(standing_y, view.config.voxel_m));
     #[cfg(feature = "profile")]
-    let _cone = cubarium_voxel::profile::start(cubarium_voxel::profile::Phase::FaunaCone);
+    let _cone = cubarium_voxel::profile::start_fine(cubarium_voxel::profile::Phase::FaunaCone);
     let mut stats = MarchStats::default();
     for (si, &centre_deg) in manifest.sector_centres_deg.iter().enumerate() {
         let (mut clear, mut hit, mut hit_prox) = (0u32, 0u32, 0.0f64);
@@ -2966,7 +2966,7 @@ pub(crate) fn cone_readings_in<O: CellOccupancy>(
                             let terrain = fine == Fine::Terrain;
                             if class == Class::Foliage || terrain {
                                 #[cfg(feature = "profile")]
-                                let _fruit = cubarium_voxel::profile::start(
+                                let _fruit = cubarium_voxel::profile::start_fine(
                                     cubarium_voxel::profile::Phase::FaunaConeFruit,
                                 );
                                 class = if crate::flight::fruit_at_hit(view, fv, cell, terrain, origin, dir, dist) {

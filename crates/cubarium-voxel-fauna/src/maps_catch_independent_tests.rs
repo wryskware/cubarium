@@ -238,6 +238,8 @@ fn maps_catch_route_field_statistics_are_claimed_once_per_hunter() {
 #[test]
 fn maps_catch_due_hungry_seedporter_has_zero_serial_bails_in_a_real_tick() {
     use cubarium_voxel::profile::rules::{read, Rule};
+    // FAUNA-TRIM: the rule counters are fine clocks, off unless turned on.
+    cubarium_voxel::profile::set_fine(true);
     let (world, mut flora, mut fauna, ids, _) = scene(1);
     let teachers = fauna.config.teachers;
     fauna.controllers.set(ids[0], crate::controller::heuristic(SP, teachers));

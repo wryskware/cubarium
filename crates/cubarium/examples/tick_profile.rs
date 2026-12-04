@@ -139,6 +139,8 @@ fn seed_dir(dir: &Path, seed: u64, loading: bool) -> PathBuf {
 }
 
 fn main() -> Result<()> {
+    // FAUNA-TRIM: this tool reads the fine clocks (spots, rules, act stages), which are opt-in.
+    cubarium_voxel::profile::set_fine(true);
     let args = Args::parse();
     if let Some(dir) = &args.found_save {
         anyhow::ensure!(

@@ -161,7 +161,7 @@ impl<A, B> Took for (A, B) {
 macro_rules! timed {
     ($rule:ident, $e:expr) => {{
         #[cfg(feature = "profile")]
-        let at = std::time::Instant::now();
+        let at = cubarium_voxel::profile::now();
         let out = $e;
         #[cfg(feature = "profile")]
         cubarium_voxel::profile::rules::book(
@@ -529,6 +529,12 @@ mod parasite_tests;
 #[cfg(test)]
 #[path = "../sim_small_indep_tests.rs"]
 mod sim_small_indep_tests;
+#[cfg(test)]
+#[path = "../trim_ab_tests.rs"]
+mod trim_ab_tests;
+#[cfg(test)]
+#[path = "../trim_indep_tests.rs"]
+mod trim_indep_tests;
 #[cfg(test)]
 #[path = "../diet_tests.rs"]
 mod diet_tests;

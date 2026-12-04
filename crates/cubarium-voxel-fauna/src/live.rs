@@ -196,6 +196,25 @@ impl<'w> Comps<'w> {
         set.sort_unstable_by_key(|c| c.id);
         Comps { rows, pending, aside: set, wrote: false, wrote_rows: false, left: Vec::new() }
     }
+
+    /// FAUNA-TRIM: [`Comps::new`] over `items` already in rising id order ([`crate::ecs::IdIndex`]'s
+    /// walk): the same lane, without sorting it again.
+    pub(crate) fn in_id_order<I>(items: I, pending: &'w mut Vec<Animal>, aside: &[u64]) -> Comps<'w>
+    where
+        I: Iterator<Item = (u64, Mut<'w, Body>, Mut<'w, Listed>)>,
+    {
+        let mut rows = Vec::with_capacity(items.size_hint().1.unwrap_or(0));
+        let mut set = Vec::new();
+        for (id, body, listed) in items {
+            if listed.0 {
+                rows.push(Comp { id, body, listed });
+            } else if !aside.is_empty() && aside.binary_search(&id).is_ok() {
+                set.push(Comp { id, body, listed });
+            }
+        }
+        debug_assert!(rows.windows(2).all(|w| w[0].id < w[1].id), "FAUNA-TRIM: the lane's bodies come in rising id order");
+        Comps { rows, pending, aside: set, wrote: false, wrote_rows: false, left: Vec::new() }
+    }
 }
 
 impl Store for Comps<'_> {

@@ -78,6 +78,8 @@ const WATER_PHASES: [Phase; 9] = [
 ];
 
 fn main() {
+    // FAUNA-TRIM: this tool reads the fine clocks (spots, rules, act stages), which are opt-in.
+    cubarium_voxel::profile::set_fine(true);
     let args: Vec<String> = std::env::args().skip(1).collect();
     let rest: Vec<String> = match args.first().map(String::as_str) {
         Some("bench") => args[1..].to_vec(),
