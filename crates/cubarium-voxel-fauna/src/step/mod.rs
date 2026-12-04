@@ -536,6 +536,9 @@ mod diet_tests;
 #[path = "../bonds_p2_tests.rs"]
 mod bonds_p2_tests;
 #[cfg(test)]
+#[path = "../bonds_p4_tests.rs"]
+mod bonds_p4_tests;
+#[cfg(test)]
 #[path = "../chorister_tests.rs"]
 mod chorister_tests;
 #[cfg(test)]
