@@ -586,6 +586,15 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   - Decision 2, young that leave (same review): "loners stay. i mean they should be able to form their own pack if
     theres a bunch of them and enough space, no?" Grown young that leave stay in the world as loners and can form
     a new pack where there is room; none is removed from the world.
+  - Decision 2, follow-up on mates (same review): "what exactly does two unrelated loners mean? because the
+    population is so limited i think theyre gonna have to mate incestually no matter what lol. maybe they prefer
+    more distantly related individuals.." Relatedness is a preference, not a ban: an animal prefers a more
+    distantly related mate and still pairs with a relative when there is no one else.
+  - Decision 3, fights and pups (same review): accepted ("your suggestion sounds fine") that territory fights can
+    wound and occasionally kill adults through the normal wound system, with no special rule making them deadly
+    or safe. On pups: "i think even in the wild, some carnivore species will take care of abandoned unrelated
+    young, so we can do this as well (which kinda fits with the "open slot" reading anyway)". Pups are not
+    attacked; abandoned or orphaned young, related or not, can be taken in and raised.
 - **Veilhound breeding follows the dry season** (2026-12-02, a leaning, asked while reviewing neon's clock
   package `eco-c2-clocks`, which moved the breeding window onto a fixed 8-hour year unrelated to the Core's dry
   season): "probably after dry season. its roughly the same timeframe?" It is not the same timeframe in that
