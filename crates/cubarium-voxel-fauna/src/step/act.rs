@@ -1921,8 +1921,18 @@ pub(super) fn prey_in_capsule_as(
     let mut best: Option<(f64, u64)> = None;
     let mut chosen: Option<(f64, u64)> = None;
     let mut projected = None;
+    // ACT-LANE: no body farther from the jaw's reach than `far` meets the capsule (the first
+    // test of [`meets_capsule`], with the widest body any lineage grows: a body is its adult
+    // width scaled down), so the far ones are passed over before the table's tests. The same
+    // answer, for a scan that reads every body.
+    let widest = Founder::ALL.iter().map(|&f| fauna.config.founder(f).adult_width_m).fold(0.0_f64, |m, w| if w.is_nan() { f64::INFINITY } else { m.max(w) });
+    let far = geometry.footprint_radius() + widest / 2.0;
     for o in &fauna.animals {
+        let far_off = segment_distance(jaw, tip, (o.pose.x, o.pose.z), ring) > far;
+        #[cfg(test)]
+        assert!(!far_off || !meets_capsule(&fauna.config, view, a, geometry, h, jaw, tip, o), "ACT-LANE: a body past the scan's bound meets the capsule");
         if o.id == a.id
+            || far_off
             || o.mobility.climb.is_some()
             || !crate::predation::is_prey_in_window(&fauna.config, a, o, window)
             || !meets_capsule(&fauna.config, view, a, geometry, h, jaw, tip, o)
