@@ -609,6 +609,9 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
     leaning toward being a real outcome of a regular game. If animals ever re-arrive after the first arrival, it
     is only when the population present cannot breed (re-arrival is off by default today,
     `fauna.founding.arrival.rearrive`).
+  - Stage 1 plan question 3, widowed breeder (same review): "yes". A Veilhound conceives only with a living mate
+    it has been with recently; a widowed breeder has no new litter until it pairs again, and the litter already
+    born is still raised.
 - **The new bird's look, round 2 reactions** (Wrysk, 2026-12-04, on the ten written looks rendered at
   `/build/scratch/BIRD/r2-gpt/` and `/build/scratch/BIRD/r2-gemini/`; nothing chosen): "OMG why are gpt images all
   so derpy looking. its hilarious. the gemini ones kinda are too. tbh i have no idea now." Back-pocket is out:
