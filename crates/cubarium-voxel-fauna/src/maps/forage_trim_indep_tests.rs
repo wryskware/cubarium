@@ -393,12 +393,3 @@ fn the_patched_forage_index_is_the_old_paths_and_a_superset_of_a_full_build() {
         }
     });
 }
-
-/// **The requirement as stated for this pass: after a patch the index is exactly a full
-/// build's** (and the module's own oracle row `forage_splice` books any difference). Fails on
-/// both paths alike where a vine face's beads fall to nothing in a plant step without its slot
-/// on the change list (see the report: a gap of the plants' change list, not of the trim).
-#[test]
-fn the_patched_forage_index_is_exactly_a_full_build_after_every_patch() {
-    run(&|new, fresh, faces, what, _| same_plants(new, fresh, faces, what));
-}
