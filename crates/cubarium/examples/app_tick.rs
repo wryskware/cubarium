@@ -145,6 +145,25 @@ struct Args {
     film: Option<PathBuf>,
     #[arg(long, default_value_t = 0.0)]
     film_from: f64,
+    /// SUN-FLASH: every full-size free frame's mean luma (Rec. 601, 0-255, the whole picture)
+    /// as one line `window_s solar_hour tick luma` in this file, from the window's start.
+    #[arg(long)]
+    luma: Option<PathBuf>,
+    /// The free camera's sampling (`smooth` or `four_samples`); unset keeps the config's.
+    #[arg(long)]
+    antialiasing: Option<cubarium_voxel::registry::Antialiasing>,
+    /// Smooth sampling's scene reduction, 1 (native) to 2 (half size); unset keeps the config's.
+    #[arg(long)]
+    render_ratio: Option<f32>,
+}
+
+/// SUN-FLASH: the mean Rec. 601 luma of an RGBA picture, 0-255.
+fn mean_luma(rgba: &[u8]) -> f64 {
+    let mut sum = 0u64;
+    for p in rgba.chunks_exact(4) {
+        sum += 299 * u64::from(p[0]) + 587 * u64::from(p[1]) + 114 * u64::from(p[2]);
+    }
+    sum as f64 / 1000.0 / (rgba.len() / 4).max(1) as f64
 }
 
 /// SUNMAP-STALE: the free camera's latest full-size picture, and the film being written.
@@ -317,6 +336,8 @@ struct Drawn {
     last: Option<cubarium::sink::gpu::voxel::hosted::HostedFrame>,
     film: Option<Film>,
     paused: bool,
+    /// SUN-FLASH: the luma log and the window's start, once the window opens.
+    luma: Option<(String, Instant)>,
 }
 
 fn is_cached_sun_frame(frame: &cubarium::sink::gpu::voxel::hosted::HostedFrame, size: (u32, u32)) -> bool {
@@ -430,6 +451,13 @@ fn main() -> Result<()> {
         if let Some(choice) = args.sun_shadows {
             host.set_sun_shadows(choice);
         }
+        if let Some(mode) = args.antialiasing {
+            host.set_antialiasing(mode);
+        }
+        if let Some(ratio) = args.render_ratio {
+            ensure!((1.0..=2.0).contains(&ratio), "--render-ratio must be between 1 and 2");
+            host.set_render_ratio(ratio);
+        }
         if let Some(name) = &args.fine_detail {
             host.set_fine_detail(cubarium::voxel::FineDetail::from_name(name).context("--fine-detail takes normal or fine")?);
         }
@@ -459,7 +487,7 @@ fn main() -> Result<()> {
     if args.start_hour.is_none() {
         session.console("p off");
     }
-    let mut drawn = Drawn { frames: 0, cached_sun: false, last: None, film: None, paused: false };
+    let mut drawn = Drawn { frames: 0, cached_sun: false, last: None, film: None, paused: false, luma: None };
     let orbiting = std::cell::Cell::new(true);
     let check = |host: &Option<Hosted>| -> Result<()> {
         if let Some(e) = host.as_ref().and_then(|h| h.error()) {
@@ -477,6 +505,10 @@ fn main() -> Result<()> {
                     drawn.frames += u64::from(frame.free);
                     drawn.cached_sun |= is_cached_sun_frame(&frame, size);
                     if frame.free && (frame.width, frame.height) == size && !frame.rgba.is_empty() {
+                        if let Some((log, at)) = &mut drawn.luma {
+                            let hour = h.rendered_solar_hour().unwrap_or(-1.0);
+                            *log += &format!("{:.4} {hour:.5} {} {:.4}\n", at.elapsed().as_secs_f64(), frame.tick, mean_luma(&frame.rgba));
+                        }
                         drawn.last = Some(frame);
                     }
                 }
@@ -527,6 +559,9 @@ fn main() -> Result<()> {
     let solar_hour_start = host.as_ref().and_then(Hosted::rendered_solar_hour);
     let (wall_start, at) = (now_s(), Instant::now());
     eprintln!("APP_TICK_WINDOW start {wall_start}");
+    if args.luma.is_some() {
+        drawn.luma = Some((String::new(), at));
+    }
     if args.start_hour.is_some() {
         session.command(Command::Resume);
     }
@@ -588,6 +623,9 @@ fn main() -> Result<()> {
     }
     if let Some(f) = &drawn.film {
         std::fs::write(f.dir.join("index.txt"), &f.index)?;
+    }
+    if let (Some(path), Some((log, _))) = (&args.luma, &drawn.luma) {
+        std::fs::write(path, log)?;
     }
     let wall = at.elapsed().as_secs_f64();
     let wall_end = now_s();

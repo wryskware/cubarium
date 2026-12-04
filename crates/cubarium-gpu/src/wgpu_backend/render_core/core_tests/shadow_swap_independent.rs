@@ -322,3 +322,6 @@ fn night_stops_rebuilds_and_day_resumes_with_current_casters() {
     assert!(d.bytes == f.rebuild_depths(look).bytes, "dawn map differs from cold map");
     f.rig.no_errors();
 }
+
+#[path = "shadow_swap_continuity.rs"]
+mod shadow_swap_continuity;
