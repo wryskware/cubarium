@@ -704,6 +704,11 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   - On my remark that the lip-only pigment is subtle from straight above: "i mean we'll litearlly almost never
     be viewing anything from straight above.." Looks are judged at the game's own camera angle (it opens at a
     45 degree pitch), not top-down.
+  - On the scaled throat built on the model (`/build/scratch/BIRD/models/slat-throat/slat-throat-throat-closeup.png`):
+    "yeah it looks good. its pretty uniform, like if i made a python script to make a pinecone and then
+    intersected it with the body. but other than that its basically there. im also not sure we need to nitpick
+    too much further on the model at this point before an artist does their own pass". The rough models stop
+    here; an artist's pass comes later. The uniformity of the scales is the known flaw to hand to that pass.
 - **Veilhound breeding follows the dry season** (2026-12-02, a leaning, asked while reviewing neon's clock
   package `eco-c2-clocks`, which moved the breeding window onto a fixed 8-hour year unrelated to the Core's dry
   season): "probably after dry season. its roughly the same timeframe?" It is not the same timeframe in that
