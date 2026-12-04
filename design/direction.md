@@ -527,6 +527,15 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
     unpleasant places, though it could just be evoked from the somewhat tone deaf name the AI has assigned to the
     research file."*
   - The name (same review): "keep rimling for now".
+  - The rimling keeps its three stages (same review: "keep the stages"): eggs in damp soil that hatch after rain,
+    young attached under a leaf, flying adults.
+  - **The bellwing stays the pollinator; the rimling hunter is a new bird species** (same review, changing the
+    earlier "rework the bellwing as bird-like" leaning): "maybe bellwing isnt the right thing to rework here. the
+    body type is really meant to be a pollinator. maybe bellwing are not birds and are more like large bees? or
+    they stay as hummingbirds. we just need to do something about their population control. maybe we have a new
+    species / art for the bluejays. also i think we need to keep the pollinator niche intact." So the about-80 g
+    territorial pair that hunts rimlings is a new, unnamed species with its own art; what the bellwing is (large
+    bee or hummingbird) and how its numbers are held are open.
 - **Veilhound breeding follows the dry season** (2026-12-02, a leaning, asked while reviewing neon's clock
   package `eco-c2-clocks`, which moved the breeding window onto a fixed 8-hour year unrelated to the Core's dry
   season): "probably after dry season. its roughly the same timeframe?" It is not the same timeframe in that
