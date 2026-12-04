@@ -18,6 +18,10 @@ use std::cell::Cell;
 #[path = "act_tails_law.rs"]
 pub(super) mod law;
 
+/// BELLWING-T1's independent tests (a child here for the plan counter).
+#[path = "bellwing_t1_indep_tests.rs"]
+mod bellwing_t1_indep;
+
 use crate::{Command, Fauna, FaunaConfig, Founder, StartingStores};
 use cubarium_voxel::weather::DayClock;
 use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, Material, World};

@@ -29,6 +29,8 @@ const PRINT: [Phase; 15] = [
 ];
 
 fn main() {
+    // FAUNA-TRIM: this tool reads the fine clocks (spots, rules, act stages), which are opt-in.
+    cubarium_voxel::profile::set_fine(true);
     let args: Vec<String> = std::env::args().collect();
     let dir = std::path::Path::new(&args[1]);
     let ticks: u64 = args.get(2).map_or(200, |a| a.parse().expect("ticks"));

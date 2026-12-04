@@ -46,6 +46,8 @@ use cubarium_voxel_flora::Flora;
 use cubarium_voxel_sim::Sim;
 
 fn main() -> Result<()> {
+    // FAUNA-TRIM: this tool reads the fine clocks (spots, rules, act stages), which are opt-in.
+    cubarium_voxel::profile::set_fine(true);
     let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let mut config = PathBuf::from("config/desktop/terrarium.toml");
     let mut set: Vec<String> = Vec::new();

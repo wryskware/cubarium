@@ -646,6 +646,51 @@ pub fn add(count: Count, n: u64) {
     COUNTS[count.index()].fetch_add(n, Ordering::Relaxed);
 }
 
+/// FAUNA-TRIM: **fine attribution is opt-in.** The phase clocks above ([`start`] and
+/// [`add`]) are coarse: one clock read per phase per tick, what the app's running summary and
+/// `gpu_water_probe`'s phase table report, and they always run with the feature on. The
+/// fine clocks run per body, per rule evaluation or per item, often on the pool's workers
+/// with shared atomics or the spot list's lock between them: the named spots ([`spot`]; the
+/// GPU water leg's `gpu.*` spots excepted, they are per tick and the bench reads them), the
+/// write-side rules ([`rules`]), the animal act's stages (`cubarium-voxel-fauna`'s
+/// `act_profile`) and the phases and counts booked through [`start_fine`] and [`add_fine`].
+/// They book nothing, and read no clock, until a measuring tool calls `set_fine(true)`.
+/// Measurement only, like the rest: no rule reads it.
+static FINE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Turn the fine clocks on or off for the whole process ([`FINE`]).
+pub fn set_fine(on: bool) {
+    FINE.store(on, Ordering::Relaxed);
+}
+
+/// Whether the fine clocks are on ([`FINE`]).
+#[inline]
+pub fn fine() -> bool {
+    FINE.load(Ordering::Relaxed)
+}
+
+/// The time now when the fine clocks are on, else `None`: the start of a fine measurement
+/// booked later ([`rules::book`]).
+#[inline]
+pub fn now() -> Option<Instant> {
+    fine().then(Instant::now)
+}
+
+/// [`start`] for a phase timed per body or per item: `None`, and no clock read, while the
+/// fine clocks are off.
+#[inline]
+pub fn start_fine(phase: Phase) -> Option<Timer> {
+    fine().then(|| start(phase))
+}
+
+/// [`add`] for a count made per body or per item: nothing while the fine clocks are off.
+#[inline]
+pub fn add_fine(count: Count, n: u64) {
+    if fine() {
+        add(count, n);
+    }
+}
+
 pub fn nanos(phase: Phase) -> u64 {
     NANOS[phase.index()].load(Ordering::Relaxed)
 }
@@ -666,19 +711,32 @@ pub mod spot {
 
     static SPOTS: Mutex<Vec<(&'static str, u64, u64)>> = Mutex::new(Vec::new());
 
+    /// The GPU water leg's per-tick spots: coarse, kept with the fine clocks off
+    /// (`scripts/sim-bench/reduce.py` requires `gpu.follow`).
+    const COARSE: &str = "gpu.";
+
+    /// Whether spot `name` books now: always for the coarse `gpu.*` spots, otherwise only
+    /// with the fine clocks on ([`super::FINE`]).
+    #[inline]
+    fn on(name: &str) -> bool {
+        super::fine() || name.starts_with(COARSE)
+    }
+
     /// One spot's timing, booked on drop.
     pub struct SpotTimer {
         name: &'static str,
-        at: Instant,
+        at: Option<Instant>,
     }
 
     pub fn start(name: &'static str) -> SpotTimer {
-        SpotTimer { name, at: Instant::now() }
+        SpotTimer { name, at: on(name).then(Instant::now) }
     }
 
     impl Drop for SpotTimer {
         fn drop(&mut self) {
-            book(self.name, self.at.elapsed().as_nanos() as u64);
+            if let Some(at) = self.at {
+                book(self.name, at.elapsed().as_nanos() as u64);
+            }
         }
     }
 
@@ -689,6 +747,9 @@ pub mod spot {
     /// Book `calls` timings of spot `name` that took `ns` between them at once: work timed
     /// across a pool's tasks and booked once (`water.rs`'s sky bands).
     pub fn book_many(name: &'static str, ns: u64, calls: u64) {
+        if !on(name) {
+            return;
+        }
         let mut spots = SPOTS.lock().unwrap_or_else(|e| e.into_inner());
         match spots.iter_mut().find(|s| s.0 == name) {
             Some(s) => {
@@ -704,28 +765,33 @@ pub mod spot {
         book_many(name, 0, n);
     }
 
-    /// Consecutive spots with one clock read between them ([`crate::voxel_seq!`]).
+    /// Consecutive spots with one clock read between them ([`crate::voxel_seq!`]). A sequence
+    /// is on or off as a whole, by its first spot when it starts.
     pub struct Seq {
         name: &'static str,
-        at: Instant,
+        at: Option<Instant>,
     }
 
     pub fn seq(name: &'static str) -> Seq {
-        Seq { name, at: Instant::now() }
+        Seq { name, at: on(name).then(Instant::now) }
     }
 
     impl Seq {
         pub fn next(&mut self, name: &'static str) {
-            let now = Instant::now();
-            book(self.name, now.duration_since(self.at).as_nanos() as u64);
+            if let Some(at) = self.at {
+                let now = Instant::now();
+                book(self.name, now.duration_since(at).as_nanos() as u64);
+                self.at = Some(now);
+            }
             self.name = name;
-            self.at = now;
         }
     }
 
     impl Drop for Seq {
         fn drop(&mut self) {
-            book(self.name, self.at.elapsed().as_nanos() as u64);
+            if let Some(at) = self.at {
+                book(self.name, at.elapsed().as_nanos() as u64);
+            }
         }
     }
 
@@ -1012,8 +1078,10 @@ pub mod rules {
     static RAN: [AtomicU64; Rule::COUNT] = [ZERO; Rule::COUNT];
     static TOOK: [AtomicU64; Rule::COUNT] = [ZERO; Rule::COUNT];
 
-    /// Book one evaluation of `rule` that started at `at`, and whether it took the body over.
-    pub fn book(rule: Rule, at: Instant, took: bool) {
+    /// Book one evaluation of `rule` that started at `at` ([`super::now`]: `None` while the
+    /// fine clocks are off, and then nothing is booked), and whether it took the body over.
+    pub fn book(rule: Rule, at: Option<Instant>, took: bool) {
+        let Some(at) = at else { return };
         let ns = at.elapsed().as_nanos() as u64;
         NANOS[rule.index()].fetch_add(ns, Ordering::Relaxed);
         RAN[rule.index()].fetch_add(1, Ordering::Relaxed);
@@ -1617,9 +1685,34 @@ mod tests {
 
     /// A spot booked by count (REVIEW-SIM-FIX) adds its items to the spot's calls and nothing
     /// to its time; a timed call beside it still adds one call.
+    ///
+    /// FAUNA-TRIM: with the fine clocks off, a spot, a fine count and a rule book nothing,
+    /// the GPU leg's coarse `gpu.*` spots and the coarse phases still book; turned on, the fine
+    /// ones book again. One test, because the switch is process-wide.
     #[test]
     fn a_counted_spot_adds_its_items_untimed() {
+        use super::{Count, Phase, rules::Rule};
         let calls = |name| super::spot::read().into_iter().find(|s| s.0 == name).map(|s| (s.1, s.2));
+        super::set_fine(false);
+        let (count, rule, phase) = (super::count(Count::ConeFieldShown), super::rules::read(Rule::Hold)[1], super::calls(Phase::FaunaStep));
+        super::spot::count("fauna_trim.off", 3);
+        drop(super::spot::start("fauna_trim.off"));
+        drop(super::spot::seq("fauna_trim.off"));
+        super::spot::count("gpu.fauna_trim", 3);
+        super::add_fine(Count::ConeFieldShown, 4);
+        super::rules::book(Rule::Hold, super::now(), true);
+        assert!(super::start_fine(Phase::FaunaCone).is_none());
+        drop(super::start(Phase::FaunaStep));
+        assert_eq!(calls("fauna_trim.off"), None);
+        assert_eq!(calls("gpu.fauna_trim"), Some((0, 3)));
+        assert_eq!(super::count(Count::ConeFieldShown), count);
+        assert_eq!(super::rules::read(Rule::Hold)[1], rule);
+        assert_eq!(super::calls(Phase::FaunaStep), phase + 1);
+        super::set_fine(true);
+        super::add_fine(Count::ConeFieldShown, 4);
+        super::rules::book(Rule::Hold, super::now(), true);
+        assert_eq!(super::count(Count::ConeFieldShown), count + 4);
+        assert_eq!(super::rules::read(Rule::Hold)[1], rule + 1);
         super::spot::count("review_sim_fix.counted", 5);
         super::spot::count("review_sim_fix.counted", 2);
         assert_eq!(calls("review_sim_fix.counted"), Some((0, 7)));

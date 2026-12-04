@@ -24,18 +24,18 @@ use cubarium_voxel::{Command as Terrain, Config, DT, Material, World};
 use cubarium_voxel_flora::{Command, Face, FaceDir, Flora, FloraConfig, Site, Species, VineSeed};
 
 /// The defence half-life, in ticks.
-const HALF: f64 = 64.0;
+pub(crate) const HALF: f64 = 64.0;
 /// The bloomcrown's propagule rate: small enough that no package is ever filled.
 const RATE: f64 = 1e-6;
-const WIDTH: u32 = 12;
+pub(crate) const WIDTH: u32 = 12;
 /// Vines root on (x, 2, 1) under a rock at (x + 1, 3, 1).
-const VINE_ROOTS: [u32; 2] = [2, 8];
+pub(crate) const VINE_ROOTS: [u32; 2] = [2, 8];
 /// Founder stands on (x, 2, 0) at tick 0, and the sites left for births between ticks.
-const FOUNDERS: [u32; 5] = [0, 3, 5, 6, 11];
-const NURSERY: [u32; 7] = [1, 2, 4, 7, 8, 9, 10];
+pub(crate) const FOUNDERS: [u32; 5] = [0, 3, 5, 6, 11];
+pub(crate) const NURSERY: [u32; 7] = [1, 2, 4, 7, 8, 9, 10];
 /// Field cells on (x, 2, 1), each in the column of a founder.
-const FIELD: [u32; 2] = [0, 5];
-const TURF: Species = Species::Springturf;
+pub(crate) const FIELD: [u32; 2] = [0, 5];
+pub(crate) const TURF: Species = Species::Springturf;
 const SPEEDS: [f64; 9] = [0.25, 1.0, 1.5, 1.999, 2.0, 2.5, 2.999, 3.0, 4.0];
 
 fn plot() -> World {
@@ -59,7 +59,7 @@ fn plot() -> World {
     world
 }
 
-fn layer(every: u32, slices: u32, tile: u32, field: bool) -> FloraConfig {
+pub(crate) fn layer(every: u32, slices: u32, tile: u32, field: bool) -> FloraConfig {
     let mut c = FloraConfig {
         step_every: every,
         step_every_2x: every,
@@ -112,11 +112,11 @@ fn stand_site(x: u32) -> Site {
     Site { x, y: 2, z: 0 }
 }
 
-fn decayed(ticks: u64) -> f64 {
+pub(crate) fn decayed(ticks: u64) -> f64 {
     0.5 * 0.5_f64.powf(ticks as f64 / HALF)
 }
 
-fn near(got: f64, want: f64, rel: f64) -> bool {
+pub(crate) fn near(got: f64, want: f64, rel: f64) -> bool {
     (got - want).abs() <= rel * want.abs().max(1e-300) + 1e-12 * DT
 }
 
@@ -141,23 +141,23 @@ impl Rng {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct Tracked {
-    x: u32,
-    born: u64,
-    stamp: u64,
+pub(crate) struct Tracked {
+    pub(crate) x: u32,
+    pub(crate) born: u64,
+    pub(crate) stamp: u64,
 }
 
 /// One layer and its world, with what this test has made in it.
-struct Sim {
-    world: World,
-    flora: Flora,
-    stands: Vec<Tracked>,
+pub(crate) struct Sim {
+    pub(crate) world: World,
+    pub(crate) flora: Flora,
+    pub(crate) stands: Vec<Tracked>,
     /// (vine id, birth tick, last stamp seen).
-    vines: Vec<(u64, u64, u64)>,
+    pub(crate) vines: Vec<(u64, u64, u64)>,
 }
 
 impl Sim {
-    fn new(config: FloraConfig) -> Sim {
+    pub(crate) fn new(config: FloraConfig) -> Sim {
         let world = plot();
         let mut sim = Sim { world, flora: Flora::new(config), stands: Vec::new(), vines: Vec::new() };
         for x in FOUNDERS {
@@ -178,7 +178,7 @@ impl Sim {
     }
 
     /// A bloomcrown born between ticks, bitten to a defence of 0.5.
-    fn born(&mut self, x: u32) {
+    pub(crate) fn born(&mut self, x: u32) {
         let site = stand_site(x);
         let wood = self.flora.config().bloomcrown.wood_max;
         assert!(self.flora.apply(&self.world, Command::SeedOnFace { site, species: Species::Bloomcrown, wood }), "fixture: seed at {site:?}");
@@ -190,7 +190,7 @@ impl Sim {
         self.stands.push(Tracked { x, born, stamp: born });
     }
 
-    fn root_vine(&mut self, x: u32) {
+    pub(crate) fn root_vine(&mut self, x: u32) {
         let seed = VineSeed {
             root: Site { x, y: 2, z: 1 },
             first: Face::new(x + 1, 3, 1, FaceDir::NegX),
@@ -202,13 +202,13 @@ impl Sim {
         self.vines.push((id, born, born));
     }
 
-    fn change(&mut self, edit: impl Fn(&mut FloraConfig)) {
+    pub(crate) fn change(&mut self, edit: impl Fn(&mut FloraConfig)) {
         let mut c = self.flora.config().clone();
         edit(&mut c);
         self.flora.replace_config(c).expect("a valid live change");
     }
 
-    fn reload(&mut self) {
+    pub(crate) fn reload(&mut self) {
         let bytes = cubarium_voxel_flora::snapshot::encode(&self.flora);
         self.flora = cubarium_voxel_flora::snapshot::decode_in_world(&bytes, &self.world).expect("the layer loads");
     }
@@ -218,7 +218,7 @@ impl Sim {
     }
 
     /// One tick, then every ledger against every stamp. Returns the stamps, for the twin.
-    fn tick(&mut self, bound: u64, what: &str) -> Vec<u64> {
+    pub(crate) fn tick(&mut self, bound: u64, what: &str) -> Vec<u64> {
         let before = self.requested();
         self.world.advance_tick();
         self.flora.step_clocked(&mut self.world, 1);
@@ -469,16 +469,15 @@ fn play_speed_selects_the_tier_at_or_below_it_and_clamps_to_the_ends() {
     }
 }
 
-/// With the three period knobs at their defaults (which the requirement makes one value) and
-/// nothing changed, every stand is visited once a period, on the same phase each time, and a
+/// With the three period knobs set to one value (the default period and slices) and nothing
+/// else changed, every stand is visited once a period, on the same phase each time, and a
 /// play-speed change moves nothing.
 #[test]
-fn default_knobs_visit_every_body_once_a_period_at_any_speed() {
+fn equal_period_knobs_visit_every_body_once_a_period_at_any_speed() {
     let d = FloraConfig::default();
-    assert_eq!((d.step_every_2x, d.step_every_3x), (d.step_every, d.step_every), "the three periods default to one value");
     let mut c = layer(d.step_every, d.plant_slices, d.plant_slice_tile, false);
-    c.step_every_2x = d.step_every_2x;
-    c.step_every_3x = d.step_every_3x;
+    c.step_every_2x = d.step_every;
+    c.step_every_3x = d.step_every;
     let e = u64::from(d.step_every);
     let mut sim = Sim::new(c);
     let mut visits: Vec<Vec<u64>> = vec![Vec::new(); sim.stands.len()];
@@ -501,5 +500,71 @@ fn default_knobs_visit_every_body_once_a_period_at_any_speed() {
         assert_eq!(v.len(), 4, "stand at x={}: visited on {v:?} in four periods of {e}", sim.stands[i].x);
         assert!(v[0] <= e, "stand at x={}: first visit {} after the first period", sim.stands[i].x, v[0]);
         assert!(v.windows(2).all(|w| w[1] - w[0] == e), "stand at x={}: visits {v:?} not one period apart", sim.stands[i].x);
+    }
+}
+
+/// CLOCK-3X: the slices follow the period. A stand on every column; 1x period 4 over 4
+/// slices (one slice a tick, three columns a slice), 3x period 12, so the 3x clock cuts the
+/// 12 columns into 12 slices and still steps one slice, one stand, on every tick. Through
+/// 1x -> 3x -> 1x every stand is charged exactly the ticks since its own last visit
+/// (`Sim::tick` checks every ledger against every stamp), each is visited once a period once
+/// a schedule has settled, and at the end, on a one-tick clock, each has been charged every
+/// tick it has lived.
+#[test]
+fn slices_follow_the_period_through_one_three_one_x() {
+    let mut c = layer(4, 4, 0, false);
+    c.step_every_2x = 4;
+    c.step_every_3x = 12;
+    let mut sim = Sim::new(c);
+    for x in NURSERY {
+        sim.born(x);
+    }
+    assert_eq!(sim.stands.len(), WIDTH as usize, "fixture: a stand on every column");
+    let bound = 2 * 12 - 1;
+    // (speed, from tick, to tick): each phase long enough to settle and then take three periods.
+    let phases = [(1.0, 1u64, 24u64), (3.0, 25, 84), (1.0, 85, 120)];
+    let mut visits: Vec<Vec<u64>> = vec![Vec::new(); sim.stands.len()];
+    for (speed, from, to) in phases {
+        sim.flora.apply_play_speed(speed);
+        let period = if speed >= 3.0 { 12 } else { 4 };
+        let mut idle = Vec::new();
+        for t in from..=to {
+            let before: Vec<u64> = sim.stands.iter().map(|s| s.stamp).collect();
+            sim.tick(bound, &format!("{speed}x"));
+            let moved: Vec<usize> = (0..before.len()).filter(|&i| sim.stands[i].stamp != before[i]).collect();
+            for &i in &moved {
+                visits[i].push(t);
+            }
+            // The old schedule finishes its traversal (at most 12 ticks) before the new one lands.
+            if t >= from + 12 && moved.is_empty() {
+                idle.push(t);
+            }
+        }
+        assert!(idle.is_empty(), "{speed}x: no plant visited on ticks {idle:?}");
+        // Settled: the last 3 periods of the phase visit each stand once a period.
+        for (i, v) in visits.iter().enumerate() {
+            let tail: Vec<u64> = v.iter().copied().filter(|&t| t > to - 3 * period).collect();
+            assert_eq!(tail.len(), 3, "{speed}x: stand at x={} visited on {tail:?} in the last three periods of {period}", sim.stands[i].x);
+            assert!(tail.windows(2).all(|w| w[1] - w[0] == period), "{speed}x: stand at x={} visits {tail:?} not {period} apart", sim.stands[i].x);
+        }
+    }
+    // At 3x one slice is one column: exactly one stand a tick once settled.
+    let at3: Vec<u64> = visits.iter().flatten().copied().filter(|&t| (61..=84).contains(&t)).collect();
+    let mut sorted = at3.clone();
+    sorted.sort_unstable();
+    sorted.dedup();
+    assert_eq!((sorted.len(), at3.len()), (24, 24), "3x: one stand on each tick of 61..=84, got {sorted:?}");
+    sim.change(|c| {
+        c.step_every = 1;
+        c.step_every_2x = 1;
+        c.step_every_3x = 1;
+        c.plant_slices = 1;
+    });
+    let end = 120 + 2 * 4;
+    for _ in 121..=end {
+        sim.tick(bound, "settle");
+    }
+    for s in &sim.stands {
+        assert_eq!(s.stamp, end, "stand at x={} not visited on the last tick of a one-tick clock", s.x);
     }
 }

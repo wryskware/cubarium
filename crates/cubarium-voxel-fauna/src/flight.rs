@@ -903,6 +903,8 @@ pub(crate) fn vine_faces_within(
     if fv.cover.face_count() == 0 || !(reach >= 0.0) || !reach.is_finite() {
         return out;
     }
+    #[cfg(test)]
+    sip_work::vine_scan();
     let c = view.config;
     let v = c.voxel_m;
     let lo = |q: f64| ((q - reach) / v).floor() as i64;
@@ -916,6 +918,8 @@ pub(crate) fn vine_faces_within(
             let wz = c.wrap().z(sz).expect("a row inside the world") as i64;
             for sx in x0..=x1 {
                 let wx = wrap(sx, c.width);
+                #[cfg(test)]
+                sip_work::vine_cell();
                 if !view.is_solid(wx, sy as u32, wz as u32) {
                     continue;
                 }
@@ -1214,27 +1218,54 @@ pub(crate) fn bloom_in_reach(view: &VoxelView<'_>, fv: &FloraView<'_>, p: (f64, 
 /// bloomcrown's flowers under a springturf sward tasted nectar it could never take, and
 /// hovered there sipping nothing until it starved.
 pub(crate) fn sip_in_reach(view: &VoxelView<'_>, fv: &FloraView<'_>, p: (f64, f64, f64), reach: f64) -> Option<(Bloom, f64, FaceLayer)> {
-    match bloom_candidates(view, fv, p, reach) {
-        Some(near) => bloom_in_reach_among(view, fv, p, reach, near.into_iter().map(|i| &fv.stands[i as usize])),
-        None => bloom_in_reach_among(view, fv, p, reach, fv.stands.iter()),
+    sip_scan(view, fv, p, reach, bloom_candidates(view, fv, p, reach).as_deref()).found
+}
+
+/// **One sip search's reading of the plants** (BELLWING-T1): the bloom it found, as
+/// [`sip_in_reach`] names it; the vine faces in flower holding nectar in the mouth's reach
+/// (the patch, [`vine_patch`]); and, when the patch is not empty, the flowers of every bloom it
+/// touches ([`bloom_flowers`]). Read once, it serves the winner, the sip's withdrawal (the
+/// flowers) and a planned sip's guard (the patch's blooms): the search read the patch up to
+/// three times.
+pub(crate) struct SipScan {
+    pub found: Option<(Bloom, f64, FaceLayer)>,
+    pub patch: Vec<VineReach>,
+    pub flowers: Vec<(VineFace, f64)>,
+}
+
+/// [`SipScan`] at the mouth's point `p` among `candidates` (stand indices in ascending order,
+/// [`bloom_candidates`]), or every stand when the reach index is missing (`None`).
+pub(crate) fn sip_scan(view: &VoxelView<'_>, fv: &FloraView<'_>, p: (f64, f64, f64), reach: f64, candidates: Option<&[u32]>) -> SipScan {
+    match candidates {
+        Some(near) => sip_among(view, fv, p, reach, near.iter().map(|&i| &fv.stands[i as usize])),
+        None => sip_among(view, fv, p, reach, fv.stands.iter()),
     }
 }
 
-/// Every crown touching a column the mouth could reach. Keep the original stand order
-/// so equal-distance flowers still resolve the same way. A hand-built/unindexed view
-/// falls back to the complete scan.
-fn bloom_candidates(view: &VoxelView<'_>, fv: &FloraView<'_>, p: (f64, f64, f64), reach: f64) -> Option<Vec<u32>> {
-    let c = view.config;
+/// The columns [`bloom_candidates`] reads: `(x0, x1)` unwrapped, at most the width of them,
+/// and the rows `(z0, z1)` ([`rows_reached`]).
+pub(crate) fn candidate_span(c: &cubarium_voxel::Config, p: (f64, f64, f64), reach: f64) -> ((i64, i64), (i64, i64)) {
     let v = c.voxel_m;
     // Include the cell just below an exact lower boundary: touching its upper face is
     // within reach too. The upper boundary already includes its touching cell.
     let x0 = ((p.0 - reach) / v).ceil() as i64 - 1;
     let x1 = ((p.0 + reach) / v).floor() as i64;
-    let (z0, z1) = rows_reached(c, ((p.2 - reach) / v).ceil() as i64 - 1, ((p.2 + reach) / v).floor() as i64);
+    let rows = rows_reached(c, ((p.2 - reach) / v).ceil() as i64 - 1, ((p.2 + reach) / v).floor() as i64);
+    ((x0, x1.min(x0 + i64::from(c.width) - 1)), rows)
+}
+
+/// Every crown touching a column the mouth could reach. Keep the original stand order
+/// so equal-distance flowers still resolve the same way. A hand-built/unindexed view
+/// falls back to the complete scan.
+pub(crate) fn bloom_candidates(view: &VoxelView<'_>, fv: &FloraView<'_>, p: (f64, f64, f64), reach: f64) -> Option<Vec<u32>> {
+    let c = view.config;
+    let ((x0, x1), (z0, z1)) = candidate_span(c, p, reach);
     let mut near = Vec::new();
     for z in z0..=z1 {
         let z = c.wrap().z(z).expect("a row inside the world");
-        for x in x0..=x1.min(x0 + i64::from(c.width) - 1) {
+        for x in x0..=x1 {
+            #[cfg(test)]
+            sip_work::column();
             near.extend(fv.stands_near(wrap(x, c.width), z, c.width, c.depth)?);
         }
     }
@@ -1245,10 +1276,72 @@ fn bloom_candidates(view: &VoxelView<'_>, fv: &FloraView<'_>, p: (f64, f64, f64)
 
 #[cfg(test)]
 pub(crate) fn bloom_in_reach_scan(view: &VoxelView<'_>, fv: &FloraView<'_>, p: (f64, f64, f64), reach: f64) -> Option<(Bloom, f64)> {
-    bloom_in_reach_among(view, fv, p, reach, fv.stands.iter()).map(|(b, n, _)| (b, n))
+    sip_among(view, fv, p, reach, fv.stands.iter()).found.map(|(b, n, _)| (b, n))
 }
 
-fn bloom_in_reach_among<'a>(view: &VoxelView<'_>, fv: &FloraView<'_>, p: (f64, f64, f64), reach: f64, stands: impl Iterator<Item = &'a cubarium_voxel_flora::Stand>) -> Option<(Bloom, f64, FaceLayer)> {
+/// BELLWING-T1: the sip search's work, on this thread (tests only): reach-index columns
+/// looked up, vine patch scans and the cells they visited.
+#[cfg(test)]
+pub(crate) mod sip_work {
+    use std::cell::Cell;
+
+    thread_local! {
+        static WORK: Cell<(u64, u64, u64)> = const { Cell::new((0, 0, 0)) };
+    }
+
+    pub(crate) fn column() {
+        WORK.with(|w| {
+            let (a, b, c) = w.get();
+            w.set((a + 1, b, c));
+        });
+    }
+
+    pub(crate) fn vine_scan() {
+        WORK.with(|w| {
+            let (a, b, c) = w.get();
+            w.set((a, b + 1, c));
+        });
+    }
+
+    pub(crate) fn vine_cell() {
+        WORK.with(|w| {
+            let (a, b, c) = w.get();
+            w.set((a, b, c + 1));
+        });
+    }
+
+    /// `(columns, vine scans, vine cells)` since the last call.
+    pub(crate) fn take() -> (u64, u64, u64) {
+        WORK.with(|w| w.replace((0, 0, 0)))
+    }
+}
+
+/// The search before BELLWING-T1 (tests only, the oracle the planned search is held to): the
+/// stands among `stands`, then the patch read for its stock.
+#[cfg(test)]
+pub(crate) fn sip_in_reach_unfused(view: &VoxelView<'_>, fv: &FloraView<'_>, p: (f64, f64, f64), reach: f64) -> Option<(Bloom, f64, FaceLayer)> {
+    match bloom_candidates(view, fv, p, reach) {
+        Some(near) => bloom_in_reach_among_unfused(view, fv, p, reach, near.into_iter().map(|i| &fv.stands[i as usize])),
+        None => bloom_in_reach_among_unfused(view, fv, p, reach, fv.stands.iter()),
+    }
+}
+
+#[cfg(test)]
+fn bloom_in_reach_among_unfused<'a>(view: &VoxelView<'_>, fv: &FloraView<'_>, p: (f64, f64, f64), reach: f64, stands: impl Iterator<Item = &'a cubarium_voxel_flora::Stand>) -> Option<(Bloom, f64, FaceLayer)> {
+    let mut best = best_stand(view, fv, p, reach, stands);
+    // VINE-C (Wrysk 2026-10-09, option C): a mouth at a vine takes in every face in reach,
+    // so the stock it reads is their sum, named by the nearest.
+    if let Some((face, d, total)) = vine_patch_stock(view, fv, p, reach, SpurPhase::Flower) {
+        if best.as_ref().is_none_or(|b| d < b.0) {
+            best = Some((d, Bloom::Vine(face), total, FaceLayer::Plant));
+        }
+    }
+    best.map(|(_, b, n, place)| (b, n, place))
+}
+
+/// The nearest nectar-holding crown cell among `stands` within `reach` of `p`: `(its
+/// distance, the bloom, its nectar, its place)`; the first in `stands` wins a tie.
+fn best_stand<'a>(view: &VoxelView<'_>, fv: &FloraView<'_>, p: (f64, f64, f64), reach: f64, stands: impl Iterator<Item = &'a cubarium_voxel_flora::Stand>) -> Option<(f64, Bloom, f64, FaceLayer)> {
     let c = view.config;
     let v = c.voxel_m;
     let wrap_m = c.wrap_m();
@@ -1282,14 +1375,32 @@ fn bloom_in_reach_among<'a>(view: &VoxelView<'_>, fv: &FloraView<'_>, p: (f64, f
             }
         }
     }
+    best
+}
+
+/// [`SipScan`] among `stands`: the nearest crown cell ([`best_stand`]), then the patch, read
+/// once (as [`vine_patch_stock`] reads it: the nearest face, the first scanned winning a tie,
+/// and the whole pool of every bloom the patch touches, summed in [`bloom_flowers`]' order).
+fn sip_among<'a>(view: &VoxelView<'_>, fv: &FloraView<'_>, p: (f64, f64, f64), reach: f64, stands: impl Iterator<Item = &'a cubarium_voxel_flora::Stand>) -> SipScan {
+    let mut best = best_stand(view, fv, p, reach, stands);
     // VINE-C (Wrysk 2026-10-09, option C): a mouth at a vine takes in every face in reach,
     // so the stock it reads is their sum, named by the nearest.
-    if let Some((face, d, total)) = vine_patch_stock(view, fv, p, reach, SpurPhase::Flower) {
+    let patch = vine_patch(view, fv, p, reach, SpurPhase::Flower);
+    let mut nearest: Option<(VineFace, f64)> = None;
+    for r in &patch {
+        if nearest.is_none_or(|n| r.d < n.1) {
+            nearest = Some((r.face, r.d));
+        }
+    }
+    let mut flowers = Vec::new();
+    if let Some((face, d)) = nearest {
+        flowers = bloom_flowers(fv, patch.iter().map(|r| r.face));
+        let total: f64 = flowers.iter().map(|f| f.1).sum();
         if best.as_ref().is_none_or(|b| d < b.0) {
             best = Some((d, Bloom::Vine(face), total, FaceLayer::Plant));
         }
     }
-    best.map(|(_, b, n, place)| (b, n, place))
+    SipScan { found: best.map(|(_, b, n, place)| (b, n, place)), patch, flowers }
 }
 
 /// Every nectar-holding stand's flower head as a fan reads it, `(x, z, cell layer,

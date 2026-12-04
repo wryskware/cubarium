@@ -186,9 +186,11 @@ fn fm2_body_light_lures_give_the_full_roster_nectar_plume() {
             a.attached = None;
             a.founder_state.lure = power;
         }
+        // Built under the layer's own nectar_full, as the warm check reads it.
+        let full = fauna.config.scent.nectar_full;
         fauna
             .beacons
-            .refresh_clocked(&w.view(), &f.view(), 1.0, true);
+            .refresh_clocked(&w.view(), &f.view(), full, true);
         for pass in 0..2 {
             let lights = BodyLights::new(&fauna.config, fauna.animals(), &w.view(), pass);
             assert_eq!(lights.lures, lures(&fauna, &w.view()));

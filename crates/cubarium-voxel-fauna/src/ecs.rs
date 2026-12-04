@@ -70,10 +70,27 @@ pub struct Listed(pub bool);
 /// The deterministic order (bevy's table order is insertion order with swap-remove), the
 /// id-ordered gathers and scatters, and lookup by id for serial systems. Maintained only at
 /// the barrier ([`reconcile`], [`settle`]): births append, because ids only rise.
-#[derive(Resource, Clone, Debug, Default, PartialEq, Eq)]
-pub struct IdIndex(Vec<(u64, Entity)>);
+///
+/// FAUNA-TRIM: beside the pairs, the same entities as a unique set in id order, made with
+/// them, which a lane walks for its bodies in id order instead of sorting them each time.
+#[derive(Resource, Clone, Debug, Default)]
+pub struct IdIndex(Vec<(u64, Entity)>, bevy_ecs::entity::index_set::EntityIndexSet);
+
+impl PartialEq for IdIndex {
+    fn eq(&self, other: &IdIndex) -> bool {
+        self.0 == other.0
+    }
+}
+
+impl Eq for IdIndex {}
 
 impl IdIndex {
+    /// The index of `entries` (id order, one per entity).
+    fn of(entries: Vec<(u64, Entity)>) -> IdIndex {
+        let order = entries.iter().map(|&(_, e)| e).collect();
+        IdIndex(entries, order)
+    }
+
     /// Every `(id, entity)`, in id order.
     pub fn entries(&self) -> &[(u64, Entity)] {
         &self.0
@@ -201,8 +218,18 @@ impl Bodies<'_, '_> {
         let aside: Vec<u64> = core.anchored_aside.iter().map(|a| a.id).collect();
         let mut over = Overlay::default();
         let (out, wrote, wrote_rows, mut left) = {
-            let items = self.query.iter_mut().map(|(id, body, listed, _)| (id.0, body, listed));
-            let mut store = Comps::new(items, &mut self.pending.0, &aside);
+            let mut store = cubarium_voxel::voxel_spot!("ecs.lane_setup", {
+                if crate::old_path(crate::Trim::Order) {
+                    let items = self.query.iter_mut().map(|(id, body, listed, _)| (id.0, body, listed));
+                    Comps::new(items, &mut self.pending.0, &aside)
+                } else {
+                    // FAUNA-TRIM: the bodies walked in the index's id order, so not sorted again.
+                    let items = self.query.iter_many_unique_mut(&self.index.1).map(|(id, body, listed, _)| (id.0, body, listed));
+                    Comps::in_id_order(items, &mut self.pending.0, &aside)
+                }
+            });
+            #[cfg(feature = "profile")]
+            cubarium_voxel::profile::spot::count("ecs.lane_rows", crate::live::Store::len(&store) as u64);
             let side = LiveSide::over(self.roster.side(), &mut over);
             let out = f(&mut Cx::new(core, &mut store, side));
             (out, store.wrote, store.wrote_rows, std::mem::take(&mut store.left))
@@ -677,6 +704,7 @@ impl FaunaParam<'_, '_> {
 
     /// [`Fauna::step_with_senses`] on this world.
     pub fn step_with_senses(&mut self, world: &World, flora: &mut Flora, threads: usize, senses: &mut Senses) {
+        senses.follow_cue(self.core.config.cue);
         crate::step::step_with_senses(&mut self.core, &mut self.bodies, world, flora, senses, threads);
     }
 
@@ -694,9 +722,13 @@ impl FaunaParam<'_, '_> {
         tick: &FaunaTick,
         world: &World,
         flora: &Flora,
-        senses: Option<&mut Senses>,
+        mut senses: Option<&mut Senses>,
         threads: usize,
     ) {
+        // A cue knob changed between ticks is the one this tick's field update runs under.
+        if let Some(s) = senses.as_deref_mut() {
+            s.follow_cue(self.core.config.cue);
+        }
         cubarium_voxel::voxel_phase!(FaunaStep, {
             crate::step::read(&mut self.core, &mut self.bodies, world, flora, senses, &tick.0, threads)
         });
@@ -1072,7 +1104,7 @@ fn reconcile_inner(world: &mut EcsWorld) -> bool {
         world.despawn(e);
         gone.push(id);
     }
-    world.resource_mut::<IdIndex>().0 = index;
+    *world.resource_mut::<IdIndex>() = IdIndex::of(index);
     // ECS-S8b (S8a's open item): a body set aside (`FaunaCore::anchored_aside`, unlisted) is
     // still a body; a sync point that finds it out of the roster has dropped its entity, and the
     // lane that puts it back would find no component. Set aside and put back within one tick or
@@ -1140,7 +1172,7 @@ pub(crate) fn world_of(core: FaunaCore, roster: Roster) -> EcsWorld {
         roster.iter().map(|a| (AnimalId(a.id), Body(*a), Listed(true), roster.side().sides_of(a.id))).collect();
     let ids: Vec<u64> = roster.iter().map(|a| a.id).collect();
     let entities: Vec<Entity> = world.spawn_batch(bodies).collect();
-    world.insert_resource(IdIndex(ids.into_iter().zip(entities).collect()));
+    world.insert_resource(IdIndex::of(ids.into_iter().zip(entities).collect()));
     world.insert_resource(core);
     world.insert_resource(roster);
     world.insert_resource(RosterSync::Fresh);
