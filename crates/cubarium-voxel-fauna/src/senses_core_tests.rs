@@ -117,7 +117,12 @@ fn open(seed: u64) -> World {
 #[test]
 fn range_is_three_dimensional() {
     let world = open(1);
-    let mut fauna = Fauna::new(config(table(4.0, 180.0, 0.0, 0.0)));
+    // The range mechanism on a bellwing: the Veilhound's prey minimum (ARRIVAL-2, which keeps
+    // the bellwing off its list and so out of its record) set to 0 by name, as the strike
+    // fixtures do.
+    let mut c = config(table(4.0, 180.0, 0.0, 0.0));
+    c.founders[CH.index()].hunter.as_mut().expect("the Veilhound hunts").prey_min_body_ratio = 0.0;
+    let mut fauna = Fauna::new(c);
     let me = observer(&mut fauna, &world, 2.0);
     let bw = body(&mut fauna, &world, Founder::Bellwing, 5.0, LANE_Z, 0.0);
     {
@@ -239,6 +244,36 @@ fn the_candidate_cap_weighs_the_nearest() {
         let want: Vec<u64> = ids.iter().take(cap as usize).map(|&(_, id)| id).collect();
         assert_eq!(got, want, "the {cap} nearest, nearest first");
         assert!(fauna.ledger.percept_pairs - pairs0 <= u64::from(cap), "at most {cap} rays");
+    }
+}
+
+/// BONDS-FEED: a lineage under the hunter's prey minimum by its grown size (ARRIVAL-2's
+/// `prey_min_body_ratio`: "not prey") is no prey to the record and takes none of the
+/// candidate cap, so bodies of it nearer than a prey the hunter takes do not hide that prey.
+/// The minimum is set between the two lineages' grown sizes, read from the config.
+#[test]
+fn a_lineage_under_the_prey_minimum_takes_no_candidate_slot() {
+    let world = open(7);
+    let mut c = config(table(5.0, 180.0, 0.0, 0.0));
+    c.perception.max_candidates = 2;
+    let size = |c: &FaunaConfig, f: Founder| {
+        let p = c.founder(f);
+        p.size(p.core.body_max)
+    };
+    let (own, small, big) = (size(&c, CH), size(&c, Founder::Bellwing), size(&c, PREY));
+    assert!(small < big, "the case needs the bellwing smaller than the grazer");
+    let h = c.founders[CH.index()].hunter.as_mut().expect("the Veilhound hunts");
+    assert!(h.hunts(Founder::Bellwing) && h.hunts(PREY), "both lineages on the Veilhound's list");
+    h.prey_min_body_ratio = 0.5 * (small + big) / own;
+    let mut fauna = Fauna::new(c);
+    let me = observer(&mut fauna, &world, 1.0);
+    // Three under the minimum, nearer than the grazer; the cap is two.
+    let small_ids: Vec<u64> = (0..3).map(|k| body(&mut fauna, &world, Founder::Bellwing, 1.5 + 0.3 * k as f64, LANE_Z, 0.0)).collect();
+    let grazer = body(&mut fauna, &world, PREY, 3.5, LANE_Z, 0.0);
+    sense(&mut fauna, &world);
+    assert!(track(&fauna, me, grazer).is_some_and(|t| t.class == class::PREY), "the grazer behind them is tracked as prey");
+    for id in small_ids {
+        assert!(track(&fauna, me, id).is_none(), "a body under the minimum is not weighed");
     }
 }
 

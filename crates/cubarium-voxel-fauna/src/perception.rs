@@ -378,13 +378,16 @@ impl Percept {
 
 /// What one body is to another, for the record: prey on the observer's list, threat when
 /// the observer is on the other's, kin of its own lineage; `None` for anything else (S1
-/// weighs no other body).
+/// weighs no other body). BONDS-FEED: a lineage whose grown body is not worth the observer's
+/// while ([`crate::Hunter::worth_hunting`], ARRIVAL-2: "the bellwing is off its list") is no
+/// prey to it, so a swarm of them takes none of its `max_candidates` from the prey it hunts.
 pub(crate) fn class_of(config: &FaunaConfig, observer: &Animal, o: &Animal) -> Option<u8> {
     let (bf, of) = (observer.founder?, o.founder?);
     if bf == of {
         return Some(class::KIN);
     }
-    if config.founder(bf).active_hunter().is_some_and(|h| h.hunts(of)) {
+    let (hp, pp) = (config.founder(bf), config.founder(of));
+    if hp.active_hunter().is_some_and(|h| h.hunts(of) && h.worth_hunting(pp.size(pp.core.body_max), hp.size(hp.core.body_max))) {
         return Some(class::PREY);
     }
     if config.founder(of).active_hunter().is_some_and(|h| h.hunts(bf)) {
