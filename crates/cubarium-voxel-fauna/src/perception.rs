@@ -54,7 +54,7 @@
 //!   `hunt.sight_m` ahead on that ray, or whose tremor reaches it within `tremor_radius_m`;
 //! - tremor: every moving body within `tremor_radius_m` ([`crate::FaunaView::tremor`]).
 
-use cubarium_voxel::VoxelView;
+use cubarium_voxel::{DT, VoxelView};
 use serde::{Deserialize, Serialize};
 
 use crate::scent::{ScentChannel, ScentReading};
@@ -299,6 +299,12 @@ pub struct Percept {
     pub expect_tick: u64,
     /// The tick of its last sip (0: none yet): a sip bout teaches once.
     pub last_sip: u64,
+    /// **The ground it stands on** (BONDS stage 1, [`crate::marks::MarkField::classify`]): the
+    /// freshest identified scent mark per class in its own mark cell at its last sensing, read
+    /// through its own bonds. All zero for a lineage with no social table. By name; a save
+    /// without it reads unmarked ground.
+    #[serde(default)]
+    pub ground: crate::marks::Ground,
 }
 
 impl Percept {
@@ -656,11 +662,13 @@ fn sense_one(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>, b
     // SP-FOLLOW: a dependent young weighs its mother over its kin cap
     // ([`crate::nurse::weighs_as_mother`]); `None` when it has none to weigh, or once weighed.
     let mut mother = crate::mother_body(b).filter(|&m| crate::nurse::weighs_as_mother(fauna, i, m) && cand.iter().any(|c| c.1 == m));
+    // BONDS stage 1: the kin it weighs, its strongest bonds in range first (`kin_bonded_share`).
+    let kin_chosen = bonded_kin(fauna, b, &table, &cand, mother);
     for &(_, oid, k, c) in &cand {
         if c == class::KIN && mother == Some(oid) {
             mother = None;
         } else if c == class::KIN {
-            if kin >= kin_cap {
+            if kin >= kin_cap || kin_chosen.as_ref().is_some_and(|ch| !ch.contains(&oid)) {
                 continue;
             }
             kin += 1;
@@ -681,6 +689,43 @@ fn sense_one(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>, b
     }
     out.sort_by(|p, q| p.d_m.total_cmp(&q.d_m).then(p.id.cmp(&q.id)));
     out
+}
+
+/// **The kin body `b` weighs** this sensing (BONDS stage 1, `kin_bonded_share`): `None` for a
+/// lineage with no social table or no share (nearest first, as before). Else the ids chosen:
+/// first up to `ceil(share × kin_tracks)` of the kin candidates it holds a live bond to, its
+/// dependent young first, then the strongest (the lower id on a tie); then the nearest of
+/// the rest up to `kin_tracks`. `mother` (weighed over the cap) is left out.
+fn bonded_kin(fauna: &crate::live::See<'_>, b: &Animal, table: &crate::SenseTable, cand: &[(f64, u64, usize, u8)], mother: Option<u64>) -> Option<Vec<u64>> {
+    if !(table.kin_bonded_share > 0.0) {
+        return None;
+    }
+    let r = crate::bonds::Rules::of_body(&fauna.config, b)?;
+    let cap = table.kin_tracks as usize;
+    let keep = ((table.kin_bonded_share.min(1.0) * cap as f64).ceil() as usize).min(cap);
+    let kin: Vec<u64> = cand.iter().filter(|c| c.3 == class::KIN && Some(c.1) != mother).map(|c| c.1).collect();
+    let now = fauna.tick;
+    let mut chosen: Vec<u64> = Vec::with_capacity(cap);
+    if let Some(t) = fauna.side.bonds().get(&b.id) {
+        let mut ranked: Vec<(bool, f64, u64)> = kin
+            .iter()
+            .filter_map(|&o| {
+                let s = t.get(o, now, &r)?;
+                Some((!(s.kind == crate::bonds::BondKind::Young && s.dependent_care(now)), s.read(now, &r), o))
+            })
+            .collect();
+        ranked.sort_by(|x, y| x.0.cmp(&y.0).then(y.1.total_cmp(&x.1)).then(x.2.cmp(&y.2)));
+        chosen.extend(ranked.iter().take(keep).map(|x| x.2));
+    }
+    for o in kin {
+        if chosen.len() >= cap {
+            break;
+        }
+        if !chosen.contains(&o) {
+            chosen.push(o);
+        }
+    }
+    Some(chosen)
 }
 
 /// A body's emission factor (S2): its lineage's [`crate::Vigilance::run_noise`] while it runs
@@ -798,12 +843,85 @@ pub(crate) fn sense_pass(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, 
     for (i, tracks, cost) in results {
         let (id, founder) = (fauna.animals[i].id, fauna.animals[i].founder.expect("a live lineage"));
         fold(fauna, id, founder, &tracks, None);
+        // BONDS stage 1: time together grows its bonds; it reads and lays the marks where it stands.
+        social_sense(fauna, i, view, &tracks);
         // CALLS-REST step 2: the sensed calls (the frondgrazer's bolt alarm) are heard here.
         crate::calls::sense_alarms(fauna, id, founder);
         let l = fauna.ledger_mut();
         l.percept_sensings += 1;
         l.percept_pairs += cost.pairs;
         l.percept_ray_cells += cost.cells;
+    }
+}
+
+/// Whether body `a` is calm for its bonds (BONDS stage 1): its flight is not running and it
+/// is in no emergency.
+fn calm(fauna: &crate::live::Cx<'_>, a: &Animal, now: u64) -> bool {
+    !a.emergency && !fauna.side.percepts.get(&a.id).is_some_and(|p| p.vigil.running(now))
+}
+
+/// **A sensing's bonds and marks** (BONDS stage 1, the bond plan §2), for body `i` of a
+/// lineage with a social table, in the sense pass's serial fold (body order):
+/// - **Bond growth**: every kin track of this sensing within `bond_near_m`, both calm (no
+///   flight running, no emergency), adds the sensing's interval as time together to its own
+///   slot ([`crate::bonds::Bonds::grow`]), at `together_rest_weight` when both rest (asleep)
+///   or both are in a feeding bout. Its own table only.
+/// - **Reading the ground**: its own mark cell classed through its own slots into
+///   [`Percept::ground`].
+/// - **Laying** (a grown body holding a den, awake): on ground that is not foreign it lays a
+///   mark in its cell when its own there is older than `mark_refresh` or missing, and at once
+///   over a fresh mark of a non-packmate (over-marking). It never marks foreign ground (fresh
+///   marks of others and none of its own or its packmates'). The shared field, written here
+///   in body order.
+fn social_sense(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tracks: &[Track]) {
+    let a = fauna.animals[i];
+    let Some(r) = crate::bonds::Rules::of_body(&fauna.config, &a) else { return };
+    let now = fauna.tick;
+    let s = r.social;
+    // Bond growth.
+    if let Some(fa) = crate::bonds::familiar_after_s(&fauna.config, &a) {
+        let dt_s = fauna.config.perception.stagger_ticks() as f64 * DT;
+        let me_calm = calm(fauna, &a, now);
+        let near: Vec<(u64, f64)> = if me_calm {
+            tracks
+                .iter()
+                .filter(|t| t.class == class::KIN && t.d_m <= s.bond_near_m)
+                .filter_map(|t| {
+                    let o = fauna.animals.binary_search_by_key(&t.id, |b| b.id).ok().map(|k| fauna.animals[k])?;
+                    if !calm(fauna, &o, now) {
+                        return None;
+                    }
+                    let resting = a.state == crate::State::Asleep && o.state == crate::State::Asleep;
+                    let eating = a.bout.is_some() && o.bout.is_some();
+                    Some((o.id, if resting || eating { s.together_rest_weight } else { 1.0 }))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if !near.is_empty() {
+            let t = fauna.side.bonds.entry(a.id).or_default();
+            for (o, w) in near {
+                t.grow(o, now, &r, dt_s, w, fa);
+            }
+        }
+    }
+    // The ground it stands on.
+    let width_m = f64::from(view.config.width) * view.config.voxel_m;
+    let cell = crate::marks::MarkCell::at(a.pose.x, a.pose.z, width_m, s.mark_cell_m);
+    let ground = fauna.marks.classify(&r, cell, now, a.id, fauna.side.bonds.get(&a.id));
+    crate::own::Rules::percept_mut(fauna, a.id).ground = ground;
+    // Laying.
+    let den = fauna.side.place_memory.get(&a.id).and_then(|m| m.den);
+    if den.is_none() || a.state == crate::State::Asleep || crate::social::dependent(&fauna.config, &a) || ground.is_foreign() {
+        return;
+    }
+    let refresh = (s.mark_refresh_days * r.day_s / DT) as u64;
+    let stale = fauna.marks.laid_by(&r, cell, a.id).is_none_or(|t| now.saturating_sub(t) >= refresh);
+    let intruder = ground.neighbour > 0.0 || ground.stranger > 0.0;
+    if stale || intruder {
+        fauna.marks.lay(&r, cell, a.id, now);
+        fauna.ledger_mut().marks_laid += 1;
     }
 }
 

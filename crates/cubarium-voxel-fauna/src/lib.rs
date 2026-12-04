@@ -277,6 +277,7 @@ pub use den::{DenQuality, den_quality};
 pub mod bonds;
 pub mod kin;
 pub mod marks;
+pub(crate) mod bonded;
 pub mod social;
 #[cfg(test)]
 mod bonds_core_tests;
@@ -1938,10 +1939,16 @@ pub struct ReproductionState {
     #[serde(default)]
     pub brood: f64,
     /// **This body's breeding season** (LIFE-HISTORY, [`Reproduction::litters_per_year`]):
-    /// the year of its last conception and how many it has had in it. A pack lineage counts
-    /// on its [`PackRecord::season`] instead.
+    /// the year of its last conception and how many it has had in it. BONDS stage 1: a
+    /// pair's conception counts on both partners' seasons, so a new mate brings no second
+    /// litter that year.
     #[serde(default)]
     pub season: Season,
+    /// **Its last litter's birth tick** (BONDS stage 1, a lineage with a pack table; it was the
+    /// pack's): a carrier and its mate conceive no sooner than [`Pack::litter_interval_s`]
+    /// after either's last litter. By name; a save without it reads none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_litter_tick: Option<u64>,
 }
 
 /// **A breeding season's count** (LIFE-HISTORY): the Cubarium year of the last conception and
@@ -1989,6 +1996,11 @@ pub struct Escrow {
     /// The young it carries (roster R3, a pack breeder's litter); 0 reads as one.
     #[serde(default)]
     pub young: u32,
+    /// **The sire** (BONDS stage 1): the carrier's mate at conception and its pedigree then,
+    /// so the young's pedigree holds even if the sire dies before the birth. `None` for a
+    /// lineage with no social table.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sire: Option<(u64, kin::Kin)>,
 }
 
 /// A clutch of eggs: a **stationary paid package in the world**, on the support face
@@ -4338,6 +4350,18 @@ pub struct FaunaLedger {
     /// pack (LIFE-HISTORY).
     #[serde(default)]
     pub pups_independent: u64,
+    /// BONDS stage 1: identified scent marks laid ([`marks::MarkField::lay`]).
+    #[serde(default)]
+    pub marks_laid: u64,
+    /// BONDS stage 1: pairings made (two mate slots written by the pairing claim).
+    #[serde(default)]
+    pub pairings: u64,
+    /// BONDS stage 1: dens a body adopted, chose or settled (its own den set or moved).
+    #[serde(default)]
+    pub dens_taken: u64,
+    /// BONDS stage 1: dens forgotten (not slept at for `social.den_forget_days`).
+    #[serde(default)]
+    pub dens_forgotten: u64,
     /// Conceptions a breeding season refused (outside the window, or the year's litters
     /// used), counted once per refused tick a ready body waited (LIFE-HISTORY).
     #[serde(default)]
@@ -8697,16 +8721,16 @@ impl Fauna {
         })
     }
 
-    /// **A litter born now** (PUP, a scenario control): pack `pack`'s breeder pays the
-    /// lineage's package for `young` pups out of its reserve, exactly as a gestation would
-    /// have paid it, and they are born at the den, each with an even share; the litter counts
-    /// against the breeder's interval and the year's season as a born litter would. Refused
-    /// (`Err`) for a pack with no breeder, or a breeder whose reserve cannot pay. Returns the
-    /// pups' ids.
-    pub fn whelp(&mut self, view: &VoxelView<'_>, pack: u64, young: u32) -> Result<Vec<u64>, String> {
+    /// **A litter born now** (PUP, a scenario control): body `carrier` pays the lineage's
+    /// package for `young` pups out of its reserve, exactly as a gestation would have paid it,
+    /// and they are born at its den, each with an even share, sired by its living mate if any
+    /// (BONDS stage 1: keyed by the carrier); the litter counts against both partners'
+    /// interval and season as a born litter would. Refused (`Err`) for a carrier with no den,
+    /// or whose reserve cannot pay. Returns the pups' ids.
+    pub fn whelp(&mut self, view: &VoxelView<'_>, carrier: u64, young: u32) -> Result<Vec<u64>, String> {
         // ECS-S8a: between ticks, an out-of-tick lane (crate::live).
         self.lane(|cx| {
-            step::whelp(cx, view, pack, young)
+            step::whelp(cx, view, carrier, young)
         })
     }
 

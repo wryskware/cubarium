@@ -729,14 +729,15 @@ fn sizes_est(config: &crate::FaunaConfig, t: &Track) -> (f64, f64) {
 }
 
 /// The kin tracks a hound reads as its grown packmates: own lineage, not young-looking,
-/// fresh within the subject's expiry.
+/// fresh within the subject's expiry, and (BONDS stage 1) a packmate by its own bonds
+/// ([`crate::pack::packmate`]), so two groups that meet never hunt as one.
 fn mates_of(fauna: &(impl crate::live::AsSee + ?Sized), me: u64, tac: &Tactics, lost_s: f64) -> Vec<Track> {
     let fauna = &fauna.see();
     let now = fauna.tick;
     fauna.percept(me).map_or_else(Vec::new, |p| {
         p.tracks()
             .iter()
-            .filter(|t| t.known && t.class == class::KIN && !looks_young(&fauna.config, tac, t) && age_s(t, now) <= lost_s)
+            .filter(|t| t.known && t.class == class::KIN && !looks_young(&fauna.config, tac, t) && age_s(t, now) <= lost_s && crate::pack::packmate(fauna, me, t.id))
             .copied()
             .collect()
     })
@@ -1601,13 +1602,14 @@ fn carrion_trail(fauna: &mut crate::live::Cx<'_>, i: usize, ring: impl Into<cuba
     Some(to)
 }
 
-/// **A hunt cue heard** (§11.2): the freshest one's point, if any.
+/// **A hunt cue heard** (§11.2): the freshest one's point, if any. BONDS stage 1: only a
+/// packmate's cue (or its mother's or young's) is heeded ([`crate::calls::from_own`]).
 fn cue_heard(fauna: &(impl crate::live::AsSee + ?Sized), me: u64, keep_s: f64) -> Option<crate::calls::CallRecord> {
     let fauna = &fauna.see();
     let now = fauna.tick;
     crate::calls::heard(fauna, me)
         .iter()
-        .filter(|r| usize::from(r.kind) == HUNT_CUE && now.saturating_sub(r.tick) as f64 * DT <= keep_s)
+        .filter(|r| usize::from(r.kind) == HUNT_CUE && crate::calls::from_own(r) && now.saturating_sub(r.tick) as f64 * DT <= keep_s)
         .max_by_key(|r| r.tick)
         .copied()
 }
@@ -2068,6 +2070,22 @@ pub(crate) fn tactic(
     // A hungry pup keeps its den-radius path, or follows a visible feeding adult out.
     if m.pup {
         label(fauna, id, "den", Subject::None);
+        // BONDS stage 1, the orphan rule: a dependent that has met no carer for `orphan_days`
+        // follows the nearest grown hound it sees (any group's), so it reaches a den and is fed.
+        if crate::bonded::orphan(fauna, &a) {
+            let lost = phys.intent.subject_lost_s;
+            let lead = fauna.percept(id).and_then(|p| {
+                p.tracks()
+                    .iter()
+                    .filter(|t| t.known && t.class == class::KIN && t.modes & SIGHT != 0 && age_s(t, now) <= lost && !looks_young(&fauna.config, &tac, t))
+                    .min_by(|x, y| x.d_m.total_cmp(&y.d_m).then(x.id.cmp(&y.id)))
+                    .copied()
+            });
+            if let Some(t) = lead {
+                label(fauna, id, "follow", Subject::None);
+                return Some(go_to(&a, t.x, t.z, ring, pk.rest_radius_m.max(geometry.length_m), 0.0));
+            }
+        }
         if a.eating {
             crate::perception::refresh(fauna, i, view, None, crate::perception::Want { carcasses: true, ..Default::default() });
             // Seeing an adult feed reveals that carcass even beyond the pup's own scan.
@@ -2110,7 +2128,7 @@ pub(crate) fn tactic(
     let lost_s = phys.intent.subject_lost_s;
     observe_kicks(fauna, id);
     // A regroup howl it hears is remembered with where it came from.
-    if let Some(r) = crate::calls::heard(fauna, id).iter().filter(|r| usize::from(r.kind) == REGROUP_HOWL).max_by_key(|r| r.tick).copied() {
+    if let Some(r) = crate::calls::heard(fauna, id).iter().filter(|r| usize::from(r.kind) == REGROUP_HOWL && crate::calls::from_own(r)).max_by_key(|r| r.tick).copied() {
         let mm = fauna.side.hounds.entry(id).or_default();
         if r.tick > mm.howl_tick {
             mm.howl = [r.x, r.z];

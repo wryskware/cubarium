@@ -384,6 +384,7 @@ fn founder_rows() -> Vec<Row> {
         r("senses.loom_m", "m", nonneg, "a moving body of another lineage within this (3D) looms: a shadow falling on it (0: none)"),
         r("senses.feeding_sight_fraction", "fraction", nonneg, "S2: head down cropping between scans, sight reaches this fraction of its range (1: no change)"),
         r("senses.kin_tracks", "bodies", nonneg, "S2: at most this many of its own lineage weighed per remote sensing, nearest first"),
+        r("senses.kin_bonded_share", "fraction", fraction, "BONDS: this share of kin_tracks (rounded up) goes first to the strongest bonds in range, dependent young first; the rest nearest first"),
         r("senses.still_gain", "factor", nonneg, "RHYTHMS-CADENCE: still for still_settle_s, its sight, hearing and tremor reach this x farther and hear and feel this x fainter (1: no change)"),
         r("senses.still_settle_s", "s", nonneg, "RHYTHMS-CADENCE: still this long before still_gain applies"),
         // S2's ground response (`Vigilance`); `vigilance.mode` is a switch: no row.

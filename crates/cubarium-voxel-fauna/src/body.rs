@@ -7655,6 +7655,11 @@ pub struct SenseTable {
     /// At most this many of its own lineage are weighed per remote sensing, nearest first
     /// (S2: a herd hears its neighbours bolt). 1.
     pub kin_tracks: u32,
+    /// **Kin kept for its bonds** (BONDS stage 1): of its `kin_tracks`, this share (rounded
+    /// up) goes first to the bodies in range it holds the strongest bonds to, its dependent
+    /// young first, so strangers met do not crowd its packmates out; the rest go nearest
+    /// first. A lineage with no social table weighs them all nearest first. 0.
+    pub kin_bonded_share: f64,
     /// **Still, it senses farther** (RHYTHMS-CADENCE, [`crate::rhythm`]): while the body itself
     /// has been still for `still_settle_s`, its sight and hearing and tremor ranges are this ×
     /// theirs and its hearing and tremor floors this ÷ theirs (saltatory search: a pause to look
@@ -7687,6 +7692,7 @@ impl Default for SenseTable {
             loom_m: 0.0,
             feeding_sight_fraction: 1.0,
             kin_tracks: 1,
+            kin_bonded_share: 0.0,
             still_gain: 1.0,
             still_settle_s: 0.0,
         }
@@ -7894,11 +7900,13 @@ pub fn senses_of(founder: Founder) -> SenseTable {
         // far as a moving one; 9 m at night (Astra's 8–10; it stays a day hunter, D4); hearing
         // 10 m, the territory radius, of a frondgrazer moving at 0.05 m/s (the branch's
         // threshold for its main prey: 0.05 × 0.75 / 10); ~1 m of footfall; smell ~6 m.
-        // CALLS-REST (behaviour-AI §2.1): it weighs four of its pack (kin 1 -> 4), so a pack
-        // member can see its group.
+        // CALLS-REST (behaviour-AI §2.1): it weighs its pack (kin 1 -> 4; BONDS stage 1: 4 -> 6),
+        // so a pack member can see its group.
         Founder::Chorister => SenseTable {
             live: true,
-            kin_tracks: 4,
+            // BONDS stage 1: six kin, half kept for its strongest bonds in range.
+            kin_tracks: 6,
+            kin_bonded_share: 0.5,
             sight_m: 16.0,
             sight_night_m: 9.0,
             sight_still_fraction: 1.0,

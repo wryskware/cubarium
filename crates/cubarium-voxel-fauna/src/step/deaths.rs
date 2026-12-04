@@ -320,6 +320,8 @@ pub(super) fn depart(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flor
         .collect();
     let ids: Vec<u64> = dead.iter().map(|(a, _)| a.id).collect();
     fauna.animals.retain(|a| !ids.contains(&a.id));
+    // BONDS stage 1: the survivors forget the dead (a widowed mate may pair again).
+    crate::bonded::forget_dead(fauna, &ids);
     for id in &ids {
         // A dead body's controller goes with it. Ids are never reused, so a table that
         // only ever grows is a leak once the world breeds and buries.

@@ -50,6 +50,25 @@ fn distance(a: &Animal, x: f64, z: f64, ring: cubarium_voxel::WrapM) -> f64 {
     delta(a, x, z, ring).2
 }
 
+/// **Whether `peer` is body `me`'s packmate** (BONDS stage 1): a tie of `me`'s own, not a
+/// rival's, at `group_level` or above ([`crate::marks::class_of`]), read at the layer's tick.
+/// Never for a body of a lineage with no social table, or for itself.
+pub(crate) fn packmate(fauna: &(impl crate::live::AsSee + ?Sized), me: u64, peer: u64) -> bool {
+    let fauna = &fauna.see();
+    if me == peer {
+        return false;
+    }
+    let Some(a) = fauna.animal_by_id(me) else { return false };
+    let Some(r) = crate::bonds::Rules::of_body(&fauna.config, a) else { return false };
+    crate::marks::class_of(&r, fauna.tick, me, fauna.side.bonds().get(&me), peer) == crate::marks::MarkClass::Packmate
+}
+
+/// **Body `id`'s den** (BONDS stage 1): its own, from its place memory ([`crate::Fauna::den_of`]).
+pub(crate) fn den_of(fauna: &(impl crate::live::AsSee + ?Sized), id: u64) -> Option<Site> {
+    let fauna = &fauna.see();
+    fauna.side.place_memory().get(&id).and_then(|m| m.den)
+}
+
 /// The pack table of a body's lineage.
 fn table(fauna: &(impl crate::live::AsSee + ?Sized), a: &Animal) -> Option<Pack> {
     let fauna = &fauna.see();
@@ -134,6 +153,9 @@ pub(crate) fn upkeep(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>) {
         }
     }
     succession(fauna);
+    // BONDS stage 1: mate choice, then the dens beside partners.
+    crate::bonded::pair_up(fauna);
+    crate::bonded::dens(fauna, view);
     provision(fauna, view);
     // VH-TACTICS: the dead's tactical memories go at the barrier, with their entities (ECS-S7b).
 }

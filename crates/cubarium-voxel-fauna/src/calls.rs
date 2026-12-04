@@ -14,8 +14,9 @@
 //!   footfall too.
 //! - **The record** ([`CallRecord`]) holds the kind, where the call came from (bearing and
 //!   proximity are encoded from it), its age, and the caller's relation when the hearer
-//!   recognises the voice (`recognise_voice`: its mother or its own young); never the
-//!   caller's id. A hearer keeps at most `records`, a call of a kind from within `dedup_m` of a
+//!   recognises the voice (`recognise_voice`: its mother or its own young; BONDS stage 1, a
+//!   lineage with a social table: also packmate or neighbour by the hearer's bonds); never
+//!   the caller's id. A hearer keeps at most `records`, a call of a kind from within `dedup_m` of a
 //!   record refreshes that record (ignored within `refractory_s` of it), and a record older than
 //!   `keep_s` is dropped. Saved with the world (harmless to lose; simpler than not saving).
 
@@ -230,7 +231,8 @@ pub struct CallRecord {
     pub loudness: f64,
     pub proximity: f64,
     pub tick: u64,
-    /// 0 not recognised, 1 its mother, 2 its own young.
+    /// 0 not recognised, 1 its mother, 2 its own young; BONDS stage 1, by the hearer's bonds:
+    /// 3 a packmate, 4 a known neighbour ([`STRANGER`] .. [`NEIGHBOUR`]).
     pub relation: u8,
     /// Heard asleep.
     pub asleep: bool,
@@ -334,15 +336,42 @@ pub(crate) fn emit_own(fauna: &mut crate::own::Own<'_>, kind: usize) -> bool {
     true
 }
 
-fn relation(t: &CallTable, hearer: &Animal, caller: &Animal) -> u8 {
-    if !t.recognise_voice {
-        0
+/// [`CallRecord::relation`]: not recognised (a stranger's voice).
+pub const STRANGER: u8 = 0;
+/// [`CallRecord::relation`]: its mother.
+pub const MOTHER: u8 = 1;
+/// [`CallRecord::relation`]: its own young.
+pub const YOUNG: u8 = 2;
+/// [`CallRecord::relation`] (BONDS stage 1): a packmate by its bonds.
+pub const PACKMATE: u8 = 3;
+/// [`CallRecord::relation`] (BONDS stage 1): a known neighbour by its bonds.
+pub const NEIGHBOUR: u8 = 4;
+
+/// Whether a call is heeded as its group's (BONDS stage 1): its mother's, its own young's, or
+/// a packmate's. A hunt cue or regroup howl is acted on only from these.
+pub fn from_own(r: &CallRecord) -> bool {
+    matches!(r.relation, MOTHER | YOUNG | PACKMATE)
+}
+
+/// The caller's relation to the hearer (module note). A lineage with a social table knows
+/// every voice through the hearer's own bonds (BONDS stage 1, decision 1: calls carry
+/// identity): its mother and young as before, then packmate, neighbour or stranger
+/// ([`crate::marks::class_of`]).
+fn relation(t: &CallTable, social: Option<(&crate::bonds::Rules, Option<&crate::bonds::Bonds>)>, now: u64, hearer: &Animal, caller: &Animal) -> u8 {
+    if !t.recognise_voice && social.is_none() {
+        STRANGER
     } else if crate::mother_body(hearer) == Some(caller.id) {
-        1
+        MOTHER
     } else if crate::mother_body(caller) == Some(hearer.id) {
-        2
+        YOUNG
+    } else if let Some((r, bonds)) = social {
+        match crate::marks::class_of(r, now, hearer.id, bonds, caller.id) {
+            crate::marks::MarkClass::Packmate => PACKMATE,
+            crate::marks::MarkClass::Neighbour => NEIGHBOUR,
+            _ => STRANGER,
+        }
     } else {
-        0
+        STRANGER
     }
 }
 
@@ -377,6 +406,7 @@ pub(crate) fn hear(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>) {
         }
         let Ok(c) = fauna.animals.binary_search_by_key(&e.caller, |a| a.id) else { continue };
         let caller = fauna.animals[c];
+        let social = crate::bonds::Rules::of(&fauna.config, e.lineage);
         let mut got: Vec<(u64, CallRecord)> = Vec::new();
         for h in fauna.animals.iter() {
             if h.id == e.caller || h.founder != Some(e.lineage) || h.attached.is_some() {
@@ -410,7 +440,7 @@ pub(crate) fn hear(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>) {
                     loudness: heard_loud,
                     proximity: if reach > 0.0 { (1.0 - d / reach).clamp(0.0, 1.0) } else { 0.0 },
                     tick: e.tick,
-                    relation: relation(&t, h, &caller),
+                    relation: relation(&t, social.as_ref().map(|r| (r, fauna.side.bonds.get(&h.id))), now, h, &caller),
                     asleep,
                     heading: 0.0,
                 },
