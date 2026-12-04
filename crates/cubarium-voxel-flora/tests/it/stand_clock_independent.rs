@@ -469,16 +469,15 @@ fn play_speed_selects_the_tier_at_or_below_it_and_clamps_to_the_ends() {
     }
 }
 
-/// With the three period knobs at their defaults (which the requirement makes one value) and
-/// nothing changed, every stand is visited once a period, on the same phase each time, and a
+/// With the three period knobs set to one value (the default period and slices) and nothing
+/// else changed, every stand is visited once a period, on the same phase each time, and a
 /// play-speed change moves nothing.
 #[test]
-fn default_knobs_visit_every_body_once_a_period_at_any_speed() {
+fn equal_period_knobs_visit_every_body_once_a_period_at_any_speed() {
     let d = FloraConfig::default();
-    assert_eq!((d.step_every_2x, d.step_every_3x), (d.step_every, d.step_every), "the three periods default to one value");
     let mut c = layer(d.step_every, d.plant_slices, d.plant_slice_tile, false);
-    c.step_every_2x = d.step_every_2x;
-    c.step_every_3x = d.step_every_3x;
+    c.step_every_2x = d.step_every;
+    c.step_every_3x = d.step_every;
     let e = u64::from(d.step_every);
     let mut sim = Sim::new(c);
     let mut visits: Vec<Vec<u64>> = vec![Vec::new(); sim.stands.len()];

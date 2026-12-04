@@ -3985,6 +3985,8 @@ fn default_groundcover_founder_cover() -> f64 {
 }
 
 const DEFAULT_STEP_EVERY: u32 = 40;
+/// 3x play speed: 120 ticks (Wrysk, 2026-12-03); 1x and 2x stay at 40.
+const DEFAULT_STEP_EVERY_3X: u32 = 120;
 
 impl Default for FloraConfig {
     fn default() -> FloraConfig {
@@ -4018,7 +4020,7 @@ impl Default for FloraConfig {
             seed_check_s: 30.0,
             step_every: DEFAULT_STEP_EVERY,
             step_every_2x: DEFAULT_STEP_EVERY,
-            step_every_3x: DEFAULT_STEP_EVERY,
+            step_every_3x: DEFAULT_STEP_EVERY_3X,
             plant_slices: 40,
             plant_slice_tile: 16,
             sprout_after_arming: true,
