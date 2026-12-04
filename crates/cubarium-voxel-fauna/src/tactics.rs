@@ -317,6 +317,33 @@ pub struct Tactics {
     /// heading within `whelp_leave_deg` of straight away from it. Degrees.
     pub whelp_join_hunt: bool,
     pub whelp_leave_deg: f64,
+    /// **BONDS P4, the meeting ladder** ([`meeting`]): a grown hound that senses a grown
+    /// Veilhound it does not hold as a packmate (a neighbour or a stranger, by its own slots)
+    /// within this starts a meeting with the nearest. Metres.
+    pub meet_m: f64,
+    /// ...it displays (stands facing it; a regroup howl as it starts) for this long before it
+    /// may chase or strike. Seconds.
+    pub display_s: f64,
+    /// ...at every step it yields (breaks off home and writes the other as a rival it lost to)
+    /// while its resolve is under this × the other side's apparent strength
+    /// (`resolve_ally` per grown opponent it senses, × that one's length over its own). Ratio.
+    pub yield_ratio: f64,
+    /// ...one that does not yield chases the other only while it stands on its own ground,
+    /// and no farther than this from where the chase began. Metres.
+    pub chase_max_m: f64,
+    /// **Resolve**, added: on its own ground (a fresh mark of its own or a packmate's), its den
+    /// within 2 × `den_radius_m`, its own dependent young sensed, and per grown packmate
+    /// sensed. A hound with none of the first three has no stake: it yields when weaker, and
+    /// otherwise neither displays nor chases (it only strikes back in touch). Resolve.
+    pub resolve_home: f64,
+    pub resolve_den: f64,
+    pub resolve_young: f64,
+    pub resolve_ally: f64,
+    /// ...× 0.5^(its own wound / this): a wounded hound yields sooner. Wound.
+    pub resolve_wound_half: f64,
+    /// ...× (1 + this) against a rival it beat, × (1 − this) against one it lost to (its own
+    /// rival slot), so the same two settle at display next time. Fraction.
+    pub rival_factor: f64,
 }
 
 impl Default for Tactics {
@@ -454,6 +481,20 @@ impl Tactics {
         whelp_leave_hunger: 0.5,
         whelp_join_hunt: true,
         whelp_leave_deg: 90.0,
+        // BONDS P4 (placeholders, the bond plan's §6): a meeting from 8 m, ten seconds of
+        // display, a yield under 0.8 of the other side, a chase of at most 15 m; own ground
+        // and own young count a whole unit, the den and each packmate half; resolve halves at
+        // a wound of a half; a rival met before moves it by half.
+        meet_m: 8.0,
+        display_s: 10.0,
+        yield_ratio: 0.8,
+        chase_max_m: 15.0,
+        resolve_home: 1.0,
+        resolve_den: 0.5,
+        resolve_young: 1.0,
+        resolve_ally: 0.5,
+        resolve_wound_half: 0.5,
+        rival_factor: 0.5,
     };
 }
 
@@ -556,6 +597,41 @@ pub struct Hound {
     pub feast: Option<u64>,
     #[serde(default)]
     pub feast_eaten: f64,
+    /// **Its meeting** (BONDS P4, [`meeting`]): the grown non-packmate it faces and the step
+    /// it stands at. By name; a save without it reads no meeting.
+    #[serde(default)]
+    pub meet: Meeting,
+}
+
+/// The step a hound stands at in a meeting ([`meeting`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MeetPhase {
+    #[default]
+    None,
+    /// Standing, facing the other (and, with no stake, carrying on as before).
+    Display,
+    /// Running at the other on its own ground, within `chase_max_m`.
+    Chase,
+    /// In touch after the display: striking it.
+    Fight,
+    /// Breaking off home.
+    Yield,
+}
+
+/// **A hound's meeting** (BONDS P4): its own, in its tactical memory.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Meeting {
+    /// The one it faces.
+    pub rival: Option<u64>,
+    pub phase: MeetPhase,
+    /// The tick the meeting began (its display's start).
+    pub since: u64,
+    /// Its chase began (once a meeting), and where.
+    pub chased: bool,
+    pub chase_from: [f64; 2],
+    /// The other was last seen moving away from it.
+    pub away: bool,
 }
 
 impl Hound {
@@ -2034,7 +2110,8 @@ pub(crate) fn tactic(
     let h = phys.active_hunter()?;
     // BONDS stage 1: its own den; a hound with none hunts alone and rests in the field (its
     // own face stands for the den: it is always home).
-    let den = crate::pack::den_of(fauna, a.id).unwrap_or(a.site);
+    let den_held = crate::pack::den_of(fauna, a.id);
+    let den = den_held.unwrap_or(a.site);
     let own = a.id;
     let v = view.config.voxel_m;
     let ring = view.config.wrap_m();
@@ -2172,6 +2249,11 @@ pub(crate) fn tactic(
             return Some(act);
         }
         label(fauna, id, "give_up", Subject::of_track(&k));
+        return Some(act);
+    }
+
+    // BONDS P4: a grown hound it does not hold as a packmate, near: the meeting ladder.
+    if let Some(act) = meeting(fauna, i, view, &tac, &pk, &h, &geometry, den_held, lost_s) {
         return Some(act);
     }
 
@@ -2544,6 +2626,228 @@ pub(crate) fn tactic(
     // ---- search.
     let act = search(fauna, i, view, fv, &tac, &pk, &h, &geometry, held, occupancy, den);
     Some(act)
+}
+
+// ------------------------------------------------------------------ meetings (BONDS P4)
+
+/// **The meeting ladder** (BONDS P4; the bond plan §2 "Meeting ladder") of the grown hound at
+/// `i`, from its own senses, its own slots and its own memory ([`Hound::meet`]):
+/// - **Who**: the grown Veilhounds it senses (fresh within `lost_s`, not young-looking) that
+///   it does not hold as packmates ([`crate::marks::class_of`]: a neighbour or a stranger). A
+///   meeting starts with the nearest within `meet_m` and holds that one.
+/// - **Resolve**: `resolve_home` on its own ground, `resolve_den` with its den within 2 ×
+///   `den_radius_m`, `resolve_young` with its own dependent young sensed, `resolve_ally` per
+///   grown packmate sensed; × the bold dial; × 0.5^(wound / `resolve_wound_half`); × (1 ±
+///   `rival_factor`) against a rival it beat or lost to. The first three are its **stake**.
+/// - **The other side**: `resolve_ally` per grown opponent it senses, × that one's length over
+///   its own (their apparent number and size).
+/// - **Yield**, at every step: resolve under `yield_ratio` × the other side. It writes the
+///   other as a rival it lost to (its own slot) and breaks off home ([`yield_home`]).
+/// - **Display**: for `display_s` from the start it stands facing the other, with a regroup
+///   howl as it starts. With no stake it does not display: it carries on (`None`).
+/// - **Chase**: after the display, with a stake, while it stands on its own ground and within
+///   `chase_max_m` of where its chase began, it runs at the other.
+/// - **Fight**: after the display, the other within `close_in_m` (touch) and neither yielded:
+///   it closes and strikes ([`close_in`]); the strike rule lets it strike only that body
+///   ([`strike_rule`], [`contest_rival`]) and the strike and its wound go the normal path.
+/// - **The end**: the other out of `meet_m` (out of the chase), or out of its senses. A hound
+///   that did not yield and last saw the other moving away from it, or saw its dead body,
+///   writes it as a rival it beat.
+///
+/// A hunt in hand on its own ground is not broken: the meeting waits for it to end. Any other
+/// step it takes drops the hunt ([`crate::ChaseEnd::Trespass`]). `None`: no meeting, or one it
+/// carries on through; the tactic goes on.
+#[allow(clippy::too_many_arguments)]
+fn meeting(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac: &Tactics, pk: &Pack, h: &crate::Hunter, geometry: &crate::Body, den: Option<Site>, lost_s: f64) -> Option<Actions> {
+    let a = fauna.animals[i];
+    let founder = a.founder?;
+    let id = a.id;
+    let now = fauna.tick;
+    let ring = view.config.wrap_m();
+    let r = crate::bonds::Rules::of_body(&fauna.config, &a)?;
+    let mut mem = memory(fauna, id);
+    let before = mem.meet;
+    let ground = fauna.percept(id).map(|p| p.ground).unwrap_or_default();
+    // A hunt in hand on its own ground runs on by the hunt's own rules.
+    if mem.committed && ground.is_own() {
+        if before != Meeting::default() {
+            mem.meet = Meeting::default();
+            fauna.side.hounds.insert(id, mem);
+        }
+        return None;
+    }
+    // What it senses: the grown others (nearest first, the lower id on a tie), its grown
+    // packmates, its own dependent young.
+    let len = geometry.length_m.max(1e-9);
+    let lineage = founder.index() as u8;
+    let (opp, allies, young) = {
+        let bonds = fauna.side.bonds.get(&id);
+        let mut opp: Vec<(f64, Track)> = Vec::new();
+        let (mut allies, mut young) = (0u32, false);
+        if let Some(p) = fauna.percept(id) {
+            for t in p.tracks().iter().filter(|t| t.known && t.class == class::KIN && t.lineage == lineage && t.id != id && age_s(t, now) <= lost_s) {
+                if bonds.and_then(|b| b.get(t.id, now, &r)).is_some_and(|b| b.kind == crate::bonds::BondKind::Young && b.dependent_care(now)) {
+                    young = true;
+                    continue;
+                }
+                if looks_young(&fauna.config, tac, t) {
+                    continue;
+                }
+                match crate::marks::class_of(&r, now, id, bonds, t.id) {
+                    crate::marks::MarkClass::Packmate => allies += 1,
+                    crate::marks::MarkClass::Neighbour | crate::marks::MarkClass::Stranger => opp.push((gap(a.pose.x, a.pose.z, t.x, t.z, ring).2, *t)),
+                    crate::marks::MarkClass::Own => {}
+                }
+            }
+        }
+        opp.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.1.id.cmp(&q.1.id)));
+        (opp, allies, young)
+    };
+    // The meeting it holds goes on while the other is within `meet_m`, or it chases it.
+    let from_chase = gap(a.pose.x, a.pose.z, mem.meet.chase_from[0], mem.meet.chase_from[1], ring).2;
+    let chasing = mem.meet.phase == MeetPhase::Chase && ground.is_own() && from_chase <= tac.chase_max_m;
+    let held = mem.meet.rival.and_then(|rv| opp.iter().find(|(_, t)| t.id == rv).copied()).filter(|&(d, _)| d <= tac.meet_m || chasing);
+    let (d, t) = match held {
+        Some(x) => x,
+        None => {
+            // Over: the other went, seen leaving or dead, and it did not yield: a rival it beat.
+            if let Some(rv) = mem.meet.rival {
+                let dead = fauna.percept(id).is_some_and(|p| p.carcass_ids().any(|c| c == rv));
+                if mem.meet.phase != MeetPhase::Yield && (mem.meet.away || dead) {
+                    fauna.side.bonds.entry(id).or_default().note(rv, crate::bonds::BondKind::Rival { won: true }, r.social.familiar_level, now, &r, 0);
+                }
+            }
+            mem.meet = Meeting::default();
+            let Some(&(d, t)) = opp.first().filter(|(d, _)| *d <= tac.meet_m) else {
+                if before != mem.meet {
+                    fauna.side.hounds.insert(id, mem);
+                }
+                return None;
+            };
+            mem.meet = Meeting { rival: Some(t.id), phase: MeetPhase::Display, since: now, ..Meeting::default() };
+            fauna.ledger_mut().meetings += 1;
+            (d, t)
+        }
+    };
+    {
+        let (dx, dz, dd) = gap(a.pose.x, a.pose.z, t.x, t.z, ring);
+        mem.meet.away = t.modes & SIGHT != 0 && t.moving && dd > 1e-9 && angle_between(t.heading, dx.atan2(dz)) < tac.flee_deg.to_radians();
+    }
+    // Its resolve, and the other side as it sees it.
+    let home = ground.is_own();
+    let near_den = den.is_some_and(|s| {
+        let (x, z) = centre(s, view.config.voxel_m);
+        gap(a.pose.x, a.pose.z, x, z, ring).2 <= 2.0 * pk.den_radius_m
+    });
+    let stake = home || near_den || young;
+    let on = |b: bool, w: f64| if b { w } else { 0.0 };
+    let mut resolve = on(home, tac.resolve_home) + on(near_den, tac.resolve_den) + on(young, tac.resolve_young) + tac.resolve_ally * f64::from(allies);
+    resolve = crate::temperament::Dials::of(&fauna.config, &a).mul(crate::temperament::Trait::Bold, crate::temperament::Sign::Up, resolve);
+    if tac.resolve_wound_half > 0.0 {
+        resolve *= 0.5f64.powf(a.wound.max(0.0) / tac.resolve_wound_half);
+    }
+    match fauna.side.bonds.get(&id).and_then(|b| b.get(t.id, now, &r)).map(|b| b.kind) {
+        Some(crate::bonds::BondKind::Rival { won: true }) => resolve *= 1.0 + tac.rival_factor,
+        Some(crate::bonds::BondKind::Rival { won: false }) => resolve *= (1.0 - tac.rival_factor).max(0.0),
+        _ => {}
+    }
+    let other: f64 = opp.iter().map(|(_, o)| tac.resolve_ally * o.size_m / len).sum();
+
+    // Yield, at any step.
+    if resolve < tac.yield_ratio * other {
+        if mem.meet.phase != MeetPhase::Yield {
+            mem.meet.phase = MeetPhase::Yield;
+            fauna.side.bonds.entry(id).or_default().note(t.id, crate::bonds::BondKind::Rival { won: false }, r.social.familiar_level, now, &r, 0);
+            fauna.ledger_mut().meeting_yields += 1;
+        }
+        fauna.side.hounds.insert(id, mem);
+        drop_hunt(fauna, i, crate::ChaseEnd::Trespass);
+        return Some(yield_home(fauna, i, view, pk, h, geometry, den, &t));
+    }
+    let shown = now.saturating_sub(mem.meet.since) as f64 * DT >= tac.display_s;
+    // Fight: in touch after the display, neither yielding.
+    if shown && d <= pk.close_in_m {
+        if mem.meet.phase != MeetPhase::Fight {
+            fauna.ledger_mut().meeting_fights += 1;
+        }
+        mem.meet.phase = MeetPhase::Fight;
+        fauna.side.hounds.insert(id, mem);
+        drop_hunt(fauna, i, crate::ChaseEnd::Trespass);
+        return Some(close_in(fauna, view, founder, &a, &t, geometry, h, pk, ring).unwrap_or_else(|| go_to(&a, t.x, t.z, ring, 0.0, 0.0)));
+    }
+    // No stake: it does not contest; it carries on.
+    if !stake {
+        mem.meet.phase = MeetPhase::Display;
+        if before != mem.meet {
+            fauna.side.hounds.insert(id, mem);
+        }
+        return None;
+    }
+    // Chase, on its own ground, once, as far as `chase_max_m`.
+    if shown && home {
+        if !mem.meet.chased {
+            mem.meet.chased = true;
+            mem.meet.chase_from = [a.pose.x, a.pose.z];
+            fauna.ledger_mut().meeting_chases += 1;
+        }
+        let far = gap(a.pose.x, a.pose.z, mem.meet.chase_from[0], mem.meet.chase_from[1], ring).2;
+        if far <= tac.chase_max_m {
+            mem.meet.phase = MeetPhase::Chase;
+            fauna.side.hounds.insert(id, mem);
+            drop_hunt(fauna, i, crate::ChaseEnd::Trespass);
+            let cruise = fauna.config.manifest(founder).cruise_m_per_s;
+            let act = match route_step(fauna, view, founder, id, pk, cruise, &a, &t, geometry, h, (t.x, t.z)) {
+                Some(p) => route_go(fauna, view, &a, founder, p, ring, 0.0),
+                None => go_to(&a, t.x, t.z, ring, 0.5 * geometry.length_m, 0.0),
+            };
+            return Some(act);
+        }
+    }
+    // Display: stand facing it; a regroup howl as it starts.
+    mem.meet.phase = MeetPhase::Display;
+    fauna.side.hounds.insert(id, mem);
+    drop_hunt(fauna, i, crate::ChaseEnd::Trespass);
+    if mem.meet.since == now {
+        let _ = call_kind(fauna, i, REGROUP_HOWL);
+    }
+    Some(face_point(&a, t.x, t.z, ring, 0.0))
+}
+
+/// **A yield** ([`meeting`]): home to its den by its way home, else (no den, or at it) off the
+/// other along its route graph ([`walk_off`]), else straight away from it.
+#[allow(clippy::too_many_arguments)]
+fn yield_home(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, pk: &Pack, h: &crate::Hunter, geometry: &crate::Body, den: Option<Site>, t: &Track) -> Actions {
+    let a = fauna.animals[i];
+    let founder = a.founder.expect("a pack lineage");
+    let ring = view.config.wrap_m();
+    if let Some(den) = den {
+        let (x, z) = centre(den, view.config.voxel_m);
+        if gap(a.pose.x, a.pose.z, x, z, ring).2 > pk.den_radius_m {
+            let (to, routed) = way_home(fauna, view, founder, &a, geometry, h, den);
+            return if routed { route_go(fauna, view, &a, founder, to, ring, 0.0) } else { go_to(&a, to.0, to.1, ring, 0.0, 0.0) };
+        }
+    }
+    if let Some(act) = walk_off(fauna, view, founder, &a, [t.x, t.z], ring) {
+        return act;
+    }
+    let (dx, dz, d) = gap(t.x, t.z, a.pose.x, a.pose.z, ring);
+    let (ux, uz) = if d > 1e-9 { (dx / d, dz / d) } else { (a.pose.heading_rad.sin(), a.pose.heading_rad.cos()) };
+    go_to(&a, a.pose.x + ux * pk.den_radius_m.max(1.0), a.pose.z + uz * pk.den_radius_m.max(1.0), ring, 0.0, 0.0)
+}
+
+/// **The grown hound a contest lets body `i` strike** (BONDS P4): the one its meeting holds
+/// while it stands at the fight ([`MeetPhase::Fight`]), when that body is alive, of a pack
+/// lineage and grown — never a dependent young, whatever the meeting holds. `None` otherwise,
+/// and for a body not on its heuristic.
+pub(crate) fn contest_rival(fauna: &(impl crate::live::AsSee + ?Sized), i: usize) -> Option<u64> {
+    let fauna = &fauna.see();
+    let a = &fauna.animals[i];
+    if !crate::pack::grown_hound(&fauna.config, a) || fauna.controllers.layer(a.id) != crate::Layer::Heuristic {
+        return None;
+    }
+    let m = fauna.side.hounds().get(&a.id)?.meet;
+    let rv = m.rival.filter(|_| m.phase == MeetPhase::Fight)?;
+    fauna.animal_by_id(rv).filter(|o| crate::pack::grown_hound(&fauna.config, o)).map(|o| o.id)
 }
 
 /// **VH-HOLD, the breeder's release** from its den hold (hungry, carrying a litter, not in an
@@ -3259,11 +3563,14 @@ fn search(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, fv: &
 pub(crate) struct StrikeRule {
     pub target: Option<u64>,
     pub substitutes: Vec<u64>,
+    /// BONDS P4: the grown hound its meeting's fight lets it strike ([`contest_rival`]),
+    /// whatever its prey list says.
+    pub rival: Option<u64>,
 }
 
 impl StrikeRule {
     pub(crate) fn allows(&self, id: u64) -> bool {
-        self.target == Some(id) || self.substitutes.contains(&id)
+        self.target == Some(id) || self.substitutes.contains(&id) || self.rival == Some(id)
     }
 }
 
@@ -3292,7 +3599,7 @@ pub(crate) fn strike_rule(fauna: &(impl crate::live::AsSee + ?Sized), i: usize) 
         .filter(|t| assess_of(fauna, i, t.id).is_some_and(|p| p.assess.p_one >= tac.substitute_p_kill))
         .map(|t| t.id)
         .collect();
-    Some(StrikeRule { target, substitutes })
+    Some(StrikeRule { target, substitutes, rival: contest_rival(fauna, i) })
 }
 
 /// **The last metres** (the pack's [`super::close_in`]) for a tactics hound: with

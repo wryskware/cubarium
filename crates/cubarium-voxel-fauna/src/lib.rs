@@ -146,7 +146,7 @@ pub use pack::den_reach_census;
 pub use pack::den_reach_components;
 pub use pack::den_reach_map;
 pub use pack::den_reach_member_components;
-pub use pack::tactics::{Assess, Hound, HoundTeach, Tactics, TestPhase};
+pub use pack::tactics::{Assess, Hound, HoundTeach, MeetPhase, Meeting, Tactics, TestPhase};
 mod registry;
 pub use registry::registry;
 mod senses;
@@ -4261,6 +4261,17 @@ pub struct FaunaLedger {
     /// BONDS stage 1: dens forgotten (not slept at for `social.den_forget_days`).
     #[serde(default)]
     pub dens_forgotten: u64,
+    /// BONDS P4: meetings begun ([`pack::tactics::Meeting`]: a hound facing a grown non-packmate
+    /// within `meet_m`), yields, chases begun and fights begun (in touch after the display),
+    /// each counted by the hound that took the step.
+    #[serde(default)]
+    pub meetings: u64,
+    #[serde(default)]
+    pub meeting_yields: u64,
+    #[serde(default)]
+    pub meeting_chases: u64,
+    #[serde(default)]
+    pub meeting_fights: u64,
     /// Conceptions a breeding season refused (outside the window, or the year's litters
     /// used), counted once per refused tick a ready body waited (LIFE-HISTORY).
     #[serde(default)]

@@ -804,7 +804,8 @@ pub(super) fn founder_tail(
             // R3: a pup's strike is refused, whatever its controller asks; and a hunter strikes
             // only while it wants food (repair 2 item 7).
             let pup = crate::pack::hound(&fauna.config, &fauna.animals[i]) && crate::social::dependent(&fauna.config, &fauna.animals[i]);
-            let wants = fauna.animals[i].eating;
+            // BONDS P4: a hound at a meeting's fight strikes its rival hungry or not.
+            let wants = fauna.animals[i].eating || crate::pack::tactics::contest_rival(fauna, i).is_some();
             let target = match phys.active_hunter() {
                 Some(h) if fauna.animals[i].strike.is_none() && !pup && wants => {
                     prey_in_capsule(fauna, i, view, &geometry, &h)
@@ -824,7 +825,7 @@ pub(super) fn founder_tail(
                 t => t,
             };
             if let Some(prey) = target {
-                if crate::pack::tactics::strike_rule(fauna, i).is_some_and(|r| r.target != Some(prey)) {
+                if crate::pack::tactics::strike_rule(fauna, i).is_some_and(|r| r.target != Some(prey) && r.rival != Some(prey)) {
                     fauna.ledger_mut().hound_substitutions += 1;
                 }
                 start_strike(fauna, i, prey);
@@ -1677,11 +1678,14 @@ pub(crate) fn prey_in_capsule(
     let mut chosen: Option<(f64, u64)> = None;
     let mut projected = None;
     for o in &fauna.animals {
+        // BONDS P4: a meeting's rival (a grown hound, [`crate::pack::tactics::contest_rival`])
+        // is struck whatever the prey list and window say.
+        let rival = rule.as_ref().is_some_and(|r| r.rival == Some(o.id));
         if o.id == a.id
             || o.mobility.climb.is_some()
-            || !crate::predation::is_prey_in_window(&fauna.config, a, o, window)
+            || !(rival || crate::predation::is_prey_in_window(&fauna.config, a, o, window))
             || !meets_capsule(&fauna.config, view, a, geometry, h, jaw, tip, o)
-            || (choosy && fauna.config.hunt.strike_chosen_only && !crate::hunt::accepts(&fauna.config, a, o, fauna.tick))
+            || (!rival && choosy && fauna.config.hunt.strike_chosen_only && !crate::hunt::accepts(&fauna.config, a, o, fauna.tick))
             || rule.as_ref().is_some_and(|r| !r.allows(o.id))
         {
             continue;
@@ -1703,7 +1707,7 @@ pub(crate) fn prey_in_capsule(
         }
         let (dx, dz) = ring.delta((jaw.0, jaw.1), (o.pose.x, o.pose.z));
         let d = dx * dx + dz * dz;
-        if rule.as_ref().is_some_and(|r| r.target == Some(o.id)) {
+        if rule.as_ref().is_some_and(|r| r.target == Some(o.id) || r.rival == Some(o.id)) {
             chosen = Some((d, o.id));
         }
         if best.is_none_or(|(b, _)| d < b) {
