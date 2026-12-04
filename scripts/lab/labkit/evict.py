@@ -15,6 +15,7 @@ RELEASE_INTERVAL_S = 60
 GPU_HANDOFF_S = 7
 GPU_POLL_S = 5
 GPU_STEP_S = 0.25
+SEEN_MAX_S = 90   # how long a queue/memory reading may stand for ComfyUI's state (labd's 5080 move)
 FREE = {"unload_models": True, "free_memory": True}
 
 
@@ -67,6 +68,7 @@ class Result:
     accepted: bool = False
     before: int | None = None
     after: int | None = None
+    seen: dict | None = None     # what this call read: at, running, pending, held (bytes ComfyUI keeps on its card)
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -85,6 +87,7 @@ class ComfyUI:
         self.retry_at = float("-inf")
         self.settle_until = float("-inf")
         self.last_release = Result()
+        self.held = None
 
     def _state(self, path, error=None):
         old = self.errors.pop(path, None)
@@ -125,6 +128,9 @@ class ComfyUI:
     def _vram(self, response):
         for device in json.load(response)["devices"]:
             if f"RTX {self.config.gpu}" in device["name"]:
+                # torch_vram_total: what ComfyUI's own process holds reserved on this card.
+                held = device.get("torch_vram_total")
+                self.held = held if type(held) is int and 0 <= held <= device["vram_total"] else None
                 free = device["vram_free"]
                 if type(free) is int and 0 <= free <= device["vram_total"]:
                     return free
@@ -165,14 +171,16 @@ class ComfyUI:
                 self.settle_until = float("-inf")
             return Result(note=self.last_release.note)
         name = self.config.name
+        self.held = None
         before = self._get("/system_stats", deadline, self._vram) if gpu else None
         # Check the queue immediately before posting, including after a VRAM probe.
         counts = self._get("/queue", deadline, self._queue)
         if counts is None:
             return Result(note=f"{name} unavailable")
         running, pending = counts
+        seen = dict(at=self.clock(), running=running, pending=pending, held=self.held)
         if running or pending:
-            return Result(note=f"{name} is busy ({running} running, {pending} pending)")
+            return Result(note=f"{name} is busy ({running} running, {pending} pending)", seen=seen)
         now = self.clock()
         if now >= deadline:
             return Result()
@@ -187,7 +195,9 @@ class ComfyUI:
                 after = self._poll(min(deadline, self.clock() + GPU_POLL_S), before, budget)
             else:
                 self.settle_until = self.clock() + GPU_POLL_S
-        self.last_release = Result(note, requested=True, accepted=bool(ok), before=before, after=after)
+        # After a release poll, what ComfyUI still holds is the last reading's.
+        seen = dict(seen, held=self.held if after is not None else (None if ok else seen["held"]))
+        self.last_release = Result(note, requested=True, accepted=bool(ok), before=before, after=after, seen=seen)
         return self.last_release
 
 
@@ -206,6 +216,7 @@ class Evictions:
         self.clients = {}
         self.pending = {}
         self.notes = {}
+        self.seen = {}
         self.launch_deadline = None
 
     def begin(self):
@@ -222,6 +233,8 @@ class Evictions:
             return
         del self.pending[key]
         self.notes[key] = result.note
+        if result.seen is not None:
+            self.seen[key] = result.seen
         if result.requested:
             vram = dict(before=result.before, after=result.after) if fields["gpu"] else None
             self.emit("evict-release", **fields, request=FREE, accepted=result.accepted, vram_free_bytes=vram)
@@ -256,6 +269,19 @@ class Evictions:
                     self.submit(key, job, task, trigger, lane, vram_gb, deadline)
                     self.collect(key, max(0, deadline - self.clock()))
         return "".join(f"; {self.notes.get(key) or f'checking {key[1].name}'}" for key in keys)
+
+    def holder(self, host_name, lane, shortfall_gb):
+        """Why an evictor on `lane` is what keeps a task off it, from its latest fresh reading, or None:
+        its queue is busy, or it holds at least the missing memory on that card. Nothing read: None."""
+        now = self.clock()
+        for (name, config), seen in self.seen.items():
+            if name != host_name or config.gpu != lane or not 0 <= now - seen["at"] <= SEEN_MAX_S:
+                continue
+            if seen["running"] or seen["pending"]:
+                return f"{config.name} is busy ({seen['running']} running, {seen['pending']} pending)"
+            if seen["held"] is not None and seen["held"] / 1024**3 >= shortfall_gb:
+                return f"{config.name} holds {seen['held'] / 1024**3:.1f} GiB of the {lane}"
+        return None
 
     def submit(self, key, job, task, trigger, lane, vram_gb, deadline):
         host, config = key

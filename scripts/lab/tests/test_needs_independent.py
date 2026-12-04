@@ -211,7 +211,10 @@ class IndependentNeedsTests(unittest.TestCase):
         occupied = Usage()
         occupied.add(Task(name="holder", argv=["true"], gpu="5090"), -1)
         automatic = Task(name="run", argv=["true"], gpu=True, vram_gb=2)
-        self.assertIsNone(fits(automatic, self.desktop, occupied), "free 5080 is not a fallback")
+        # The slot rule never falls back: an exclusive task waits for the 5090. The only way onto the
+        # 5080 for a 5090 request is the shared-task move while ComfyUI holds the 5090 and the app is
+        # closed (labkit/gpuguard.py GpuGuard.fallback; tests/test_gpu_fallback.py).
+        self.assertIsNone(fits(automatic, self.desktop, occupied), "free 5080 is not a fallback for an exclusive task")
         self.assertFalse(could_ever_fit(automatic, self.eidolon))
         self.assertIsNone(fits(automatic, self.eidolon, Usage()))
         self.assertIsNotNone(fits(automatic, self.desktop, Usage()))

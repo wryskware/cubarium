@@ -35,7 +35,7 @@ from .staging import file_inputs
 FIELDS = ("threads", "mem_gb", "l3", "instances", "arch", "hosts", "local_only", "done_marker", "fail_marker", "cwd", "env", "stdout",
           "stderr", "hidden", "liveness", "timeout_h", "est_h", "retries", "resume_argv", "produces",
           "rlimit_as_gb", "inputs", "quick", "fetch_checkpoints", "gpu", "gpu_share", "vram_gb", "files",
-          "needs")
+          "needs", "gpu_fallback")
 WINDOWED = ("window",)
 
 

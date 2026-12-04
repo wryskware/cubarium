@@ -83,6 +83,8 @@ class Task:
                                      # a small task may pass CPU-only reservations (labkit/hosts.py)
     gpu_share: bool = False          # opt-in on 5090; always enabled on 3070
     vram_gb: float | None = None     # peak budget required for shared tasks and guarded lanes
+    gpu_fallback: bool = True        # a shared 5090 task may move to the 5080 while ComfyUI holds the
+                                     # 5090 (labkit/gpuguard.py, GpuGuard.fallback); false pins the 5090
     cwd: str | None = None
     env: dict = field(default_factory=dict)
     stdout: str | None = None        # default {out}/stdout.log
@@ -102,6 +104,8 @@ class Task:
 
     def __post_init__(self):
         validate_gpu(self.gpu, self.vram_gb, self.env, self.gpu_share)
+        if not isinstance(self.gpu_fallback, bool):
+            raise ValueError(f"task {self.name}: gpu_fallback must be true or false")
         if gpu_lane(self.gpu) == "3070":
             self.gpu_share = True
         if not SAFE.fullmatch(self.name):

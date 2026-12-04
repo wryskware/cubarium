@@ -454,6 +454,9 @@ def print_gpu_lanes(store, paths):
                     shared_count += 1
                     shared_budget += spec["vram_gb"]
                     detail += f" (shared {spec['vram_gb']:g} GiB)"
+                moved = spec.get("meta", {}).get("gpu_moved")
+                if moved:
+                    detail += f" (moved from the 5090: {moved['why']})"
                 mine.append(detail)
             line = f"{label}: open" + (f"; running {', '.join(mine)}" if mine else "")
             if shared_count:
