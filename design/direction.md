@@ -629,6 +629,9 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
     tail or pod cloak. peephole could maybe be changed so that it is a flat accented tail pad instead of one with a
     hole." Out so far: Back-pocket, Folded neck, Medallion-tail, Pod-cloak. Peephole continues as a variant with a
     solid tail pad that carries the accent.
+  - On the tail-pad variant (`/build/scratch/BIRD/r3/gpt-r3-tail-pad-sheet.png`): "id make the head more bird like
+    but im not opposed to four legs since we have a lot of hexapod animals already". Four legs plus wings is
+    acceptable for the bird; the head should read as a bird's.
 - **Veilhound breeding follows the dry season** (2026-12-02, a leaning, asked while reviewing neon's clock
   package `eco-c2-clocks`, which moved the breeding window onto a fixed 8-hour year unrelated to the Core's dry
   season): "probably after dry season. its roughly the same timeframe?" It is not the same timeframe in that
