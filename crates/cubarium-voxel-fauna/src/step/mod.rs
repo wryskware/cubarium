@@ -538,6 +538,10 @@ mod bonds_p2_tests;
 #[cfg(test)]
 #[path = "../bonds_p4_tests.rs"]
 mod bonds_p4_tests;
+// BONDS-T3: the independent pass over Veilhound meetings.
+#[cfg(test)]
+#[path = "../bonds_meet_indep_tests.rs"]
+mod bonds_meet_indep_tests;
 #[cfg(test)]
 #[path = "../chorister_tests.rs"]
 mod chorister_tests;
