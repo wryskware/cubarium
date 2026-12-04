@@ -525,6 +525,25 @@ impl BeforeWater {
         read(w);
         crate::voxel_spot!("gpu.frozen_swap", { self.swap(w) });
     }
+
+    /// [`BeforeWater::read`] with `beside` run on its own thread (`water-submit`) meanwhile, on
+    /// the same frozen world, shared: what the device needs that only reads the world (the
+    /// soil's rooms) and the device's submission, kept off the reader's thread. Both have
+    /// finished before the world is swapped back; a panic in `beside` is raised here.
+    pub fn read_beside<R: Send>(&mut self, w: &mut World, read: impl FnOnce(&World), beside: impl FnOnce(&World) -> R + Send) -> R {
+        crate::voxel_spot!("gpu.frozen_swap", { self.swap(w) });
+        let frozen: &World = w;
+        let out = std::thread::scope(|s| {
+            let side = std::thread::Builder::new()
+                .name("water-submit".into())
+                .spawn_scoped(s, move || beside(frozen))
+                .expect("spawn the water's submit thread");
+            read(frozen);
+            side.join()
+        });
+        crate::voxel_spot!("gpu.frozen_swap", { self.swap(w) });
+        out.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    }
 }
 
 fn remember(before: &mut Option<&mut BeforeWater>, i: usize, old: f64, units: u32) {
@@ -1060,6 +1079,49 @@ mod tests {
         assert_eq!(w.free[i], 0.0);
         assert!(!w.wet.contains(i));
         assert_eq!(w.weather, prepared);
+    }
+
+    /// GPU-BOOKENDS: what runs beside the reader runs on another thread, at the same time as
+    /// the reader, on the same frozen world; the world is swapped back only after both.
+    #[test]
+    fn water_beside_runs_on_its_own_thread_with_the_reader_on_the_frozen_world() {
+        use std::sync::Barrier;
+        let mut w = World::empty(Config { width: 8, depth: 4, height: 8, ..Config::default() });
+        let i = w.config.index(1, 2, 1);
+        let film = 0.25 / f64::from(ONE);
+        w.free.set(i, film);
+        w.wet.set(i, true);
+        let mut start = BeforeWater::new(&w);
+        fills_for_upload(&mut w, Some(&mut start));
+        let (_plan, _pending) = begin(&mut w);
+        let prepared = w.weather.clone();
+        let reader = std::thread::current().id();
+        // Each side waits for the other: this returns only if both run at once.
+        let met = Barrier::new(2);
+        let side = start.read_beside(
+            &mut w,
+            |w| {
+                assert_eq!(w.free[i], film);
+                met.wait();
+            },
+            |w| {
+                met.wait();
+                (std::thread::current().id(), w.free[i], w.wet.contains(i))
+            },
+        );
+        assert_ne!(side.0, reader, "beside ran on the reader's thread");
+        assert_eq!((side.1, side.2), (film, true), "beside saw the frozen world");
+        assert_eq!(w.free[i], 0.0);
+        assert!(!w.wet.contains(i));
+        assert_eq!(w.weather, prepared);
+    }
+
+    #[test]
+    #[should_panic(expected = "the device side failed")]
+    fn water_a_panic_beside_the_reader_reaches_the_caller() {
+        let mut w = World::empty(Config { width: 8, depth: 4, height: 8, ..Config::default() });
+        let mut start = BeforeWater::new(&w);
+        start.read_beside(&mut w, |_| {}, |_| -> () { panic!("the device side failed") });
     }
 
     #[test]
