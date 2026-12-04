@@ -157,9 +157,9 @@ fn two_packs_each_breed_once_in_one_window() {
 
 /// **A re-paired survivor does not breed again in its year** (BONDS stage 1 rewrite of the
 /// successor breeder; one litter a year counted on both partners): the pair conceives once in
-/// the window (`litters_per_year` 1); the carrier dies and its mate pairs with a third adult of
-/// the den — the new pair does not conceive in the rest of that window, and does in the next
-/// year's.
+/// the window (`litters_per_year` 1); the carrier dies and its mate pairs with an unrelated
+/// newcomer at the den (a founded group's other members are the pair's young) — the new pair
+/// does not conceive in the rest of that window, and does in the next year's.
 #[test]
 fn a_re_paired_survivor_does_not_breed_again_in_its_year() {
     let mut world = year_world(32, 48);
@@ -172,10 +172,13 @@ fn a_re_paired_survivor_does_not_breed_again_in_its_year() {
     let _ = pack;
     let old = fauna.animals().iter().find(|a| a.reproduction.escrow.is_some() || a.reproduction.given > 0.0).expect("the carrier").id;
     let mate = crate::bonded::living_mate(&fauna, old).expect("its mate");
-    let next = fauna.animals().iter().find(|a| crate::test_social::founded_hound(a) && a.id != old && a.id != mate).unwrap().id;
+    let next = introduce(&mut fauna, &world, C, StartingStores::FULL);
+    let home = fauna.den_of(mate);
+    crate::test_social::set_den(&mut fauna, next, home);
     fauna.remove_body(old).expect("the carrier dies");
     assert_eq!(crate::bonded::living_mate(&fauna, mate), None, "fixture: a dead mate's slot is cleared");
     crate::test_social::tie(&mut fauna, mate, next, crate::bonds::BondKind::Mate);
+    assert_eq!(crate::bonded::living_mate(&fauna, mate), Some(next), "fixture: re-paired");
     let rest = run(&mut fauna, &mut world, &mut flora, yt / 2 - 220);
     assert!(rest.is_empty(), "the re-paired survivor conceived again in its year: {rest:?}");
     jump(&mut world, yt + 5);

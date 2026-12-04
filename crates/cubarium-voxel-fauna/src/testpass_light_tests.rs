@@ -431,7 +431,7 @@ fn every_new_state_field_round_trips_through_the_snapshot() {
     let mut c = FaunaConfig::default();
     c.founders[Founder::Browser.index()].hunker.pry_per_member_s = 0.123;
     c.founders[Founder::Chorister.index()].sprint.endurance_s = 17.0;
-    c.founders[Founder::Chorister.index()].pack.as_mut().unwrap().select_kin_factor = 0.77;
+    c.founders[Founder::Chorister.index()].pack.as_mut().unwrap().close_in_m = 0.77;
     c.founders[Founder::Chorister.index()].pack.as_mut().unwrap().shun_s = 33.0;
     c.founders[Founder::RippleSnail.index()].amphibious.as_mut().unwrap().roam_search_m = 1.25;
     c.light.learn_rate = 0.21;

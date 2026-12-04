@@ -302,8 +302,7 @@ fn the_chorister_table_scales_the_lanternjaws_and_hunts_its_list() {
     let p = ch.pack.expect("a pack lineage");
     assert!(p.pack_size > 0 && p.litter_size_max > 0);
     assert!(p.pack_radius_m > 0.0 && p.den_radius_m > 0.0);
-    assert!(p.provision_rate_per_s > 0.0 && p.flank_offset_m > 0.0);
-    assert!((0.0..1.0).contains(&p.chase_reserve_floor) && p.chase_reserve_floor > 0.0);
+    assert!(p.provision_rate_per_s > 0.0);
     for f in Founder::ALL.into_iter().filter(|&f| f != C) {
         assert!(
             FounderPhysiology::placeholder(f).pack.is_none(),
@@ -757,16 +756,16 @@ fn a_second_litter_waits_for_the_litter_interval() {
 
 /// **A widowed hound re-pairs and the new pair breeds** (BONDS stage 1 rewrite of the
 /// succession; owner's decisions 1 and 3): when the carrier dies its mate's slot is cleared at
-/// once, the survivor pairs with another adult of the den by the pairing check, and that pair
-/// then conceives.
+/// once, the survivor pairs with an unrelated adult of its den by the pairing check (a founded
+/// group's other members are the pair's grown young, which a parent never takes), and that
+/// pair then conceives.
 #[test]
 fn a_widowed_hound_re_pairs_and_the_new_pair_breeds() {
     let world = lane(48, 10);
     let mut flora = Flora::new(FloraConfig::default());
     let mut c = breeding_config(4, 1000.0);
     c.founders[C.index()].social.as_mut().expect("a social lineage").pair_check_s = 0.25;
-    // Three adults: the pair and one unpaired (four would pair the other two at once).
-    c.founders[C.index()].pack.as_mut().unwrap().pack_size = 3;
+    c.founders[C.index()].pack.as_mut().unwrap().pack_size = 2;
     let mut fauna = Fauna::new(c);
     fauna.set_births_enabled(false);
     let pack = found_pack(
@@ -775,16 +774,21 @@ fn a_widowed_hound_re_pairs_and_the_new_pair_breeds() {
         face_at(STRIKER_X, LANE_Z),
         StartingStores::FULL,
     );
-    let adults = members(&fauna, pack);
-    assert_eq!(adults.len(), 3);
     let survivor = crate::bonded::living_mate(&fauna, pack).expect("the pair");
+    // An unrelated grown newcomer at the den, known to both.
+    let newcomer = introduce(&mut fauna, &world, C, StartingStores::FULL);
+    let home = fauna.den_of(pack);
+    crate::test_social::set_den(&mut fauna, newcomer, home);
+    crate::test_social::tie(&mut fauna, survivor, newcomer, crate::bonds::BondKind::Companion);
+    let adults = vec![pack, survivor, newcomer];
     crate::predation::apply_hit(&mut fauna, &mut flora, pack, 1.0, Founder::Lanternjaw);
     assert!(fauna.view().animal(pack).is_none(), "the carrier is dead");
     assert_eq!(crate::bonded::living_mate(&fauna, survivor), None, "its slot is cleared at death");
     let paired = step_until(&mut fauna, &world, &mut flora, 40, |f| crate::bonded::living_mate(f, survivor).is_some());
     assert!(paired.is_some(), "the survivor re-pairs");
     let new_mate = crate::bonded::living_mate(&fauna, survivor).unwrap();
-    assert!(adults.contains(&new_mate) && new_mate != pack);
+    assert_eq!(new_mate, newcomer);
+    assert!(adults.contains(&new_mate));
     assert_eq!(crate::bonded::living_mate(&fauna, new_mate), Some(survivor), "mutual");
     fauna.set_births_enabled(true);
     litters(&mut fauna, &world, &mut flora, 150, |_| vec![survivor, new_mate]);

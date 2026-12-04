@@ -2639,6 +2639,8 @@ fn commit(fauna: &mut crate::live::Cx<'_>, i: usize, p: &Pick, tac: &Tactics) {
     let a = fauna.animals[i];
     let now = fauna.tick;
     let ring = fauna.geometry_wrap();
+    // Bookkeeping reads the chase state before this commitment (BONDS stage 1: the hound's own).
+    bookkeep_start(fauna, i, p);
     bookkeep_take(fauna, i, p.track.id);
     let mm = fauna.side.hounds.entry(a.id).or_default();
     let fresh = mm.target != Some(p.track.id);
@@ -2660,7 +2662,6 @@ fn commit(fauna: &mut crate::live::Cx<'_>, i: usize, p: &Pick, tac: &Tactics) {
     if call > 0 {
         fauna.side.hound_teach.entry(a.id).or_default().call = call;
     }
-    bookkeep_start(fauna, i, p);
 }
 
 /// Drop hound `i`'s hunt (fed, resting, whelping): bookkeeping with `why`.

@@ -1089,8 +1089,16 @@ fn a_spent_carcass_ends_the_feast_and_the_pack_hunts_again() {
     crate::test_social::set_feast(&mut fauna, Some(kill));
     // BONDS stage 1: a chase begun, or the prey struck dead outright (the tactic may strike a
     // prey at hand without a chase).
-    let set = step_until(&mut fauna, &world, &mut flora, 60, |f| f.ledger.pack_chases > 0 || f.view().animal(prey).is_none());
-    let events = fauna.take_pack_events();
+    assert!(fauna.view().animal(prey).is_some(), "fixture: the prey lives");
+    let mut events = Vec::new();
+    let mut set = None;
+    for t in 0..60 {
+        fauna.step_with(&world, &mut flora, 1);
+        events.extend(fauna.take_pack_events());
+        if set.is_none() && (fauna.ledger.pack_chases > 0 || fauna.view().animal(prey).is_none()) {
+            set = Some(t);
+        }
+    }
     assert!(
         // BONDS stage 1: the hound's own feast ends (the old tactic booked it `Emptied`; the
         // tactic now leaves it for the prey it takes, `Replaced`).
