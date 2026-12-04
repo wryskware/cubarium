@@ -119,20 +119,39 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
         let falloff = select(5.0, 10.0, u.flags.x != 0.0);
         confidence = max(1.0 / 255.0, exp(-falloff * dot(delta, delta)));
     }
-    let cur = textureLoad(scene, low, 0);
     let s = textureLoad(ids, low, 0);
     let z = depthOf(s);
     let sky = z >= SKY_SEEN;
     let kind = (s.y >> 11u) & 3u;
     let water = (s.w >> 24u) != 0u;
-    let lifeMoves = u.flags.y != 0.0;
-    var touched = false;
+    var figure = 0.0;
     if (u.jitter.z != 0.0) {
-        touched = textureLoad(coverage, low, 0).r != 0.0;
+        figure = textureLoad(coverage, low, 0).r;
         tally(2u, 1u);
     }
+    var touched = figure > 0.75;
+    var meadow = figure > 0.0 && !touched;
+    let uv = (vec2f(p) + 0.5) / vec2f(size) - u.jitter.xy / vec2f(lowSize);
+    if (u.dir.w != 0.0 && u.jitter.z != 0.0 && figure == 0.0 && kind == 1u && !water) {
+        // At a terrace lip a jitter step can uncover the rock behind a blade.
+        // If the reconstructed pixel still includes meadow, keep its plant
+        // history through that step. An isolated terrain footprint stays still.
+        let taps = textureGather(0, coverage, linear, uv);
+        meadow = any((taps > vec4f(0.0)) & (taps < vec4f(0.75)));
+        tally(2u, 1u);
+    }
+    let lifeMoves = select(u.flags.y != 0.0, u.dir.w != 0.0, meadow);
+    // Fine figures already resolve four spatial samples per scene texel. A
+    // short history cannot average away the jitter of high-contrast blade edges.
+    // Reconstruct this live meadow sample at the output centre before blending.
+    var cur: vec4f;
+    if (meadow && lifeMoves) {
+        cur = textureSampleLevel(scene, linear, uv, 0.0);
+    } else {
+        cur = textureLoad(scene, low, 0);
+    }
     let animal = lifeMoves && touched;
-    var plant = kind == 2u;
+    var plant = kind == 2u || meadow;
     if (u.jitter.w != 0.0 && !plant && !touched) {
         // Plant shading lowers the occluder for any covered sample, including
         // fractional coverage that leaves the original pick beneath the canopy.

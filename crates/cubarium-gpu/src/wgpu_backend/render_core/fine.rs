@@ -76,6 +76,10 @@ pub enum FinePlace {
     Plant { root: [f32; 3], quarter: u8, plant: Option<u32>, exponent: f32, top: f32 },
     /// Anchor (world voxels) and heading (radians from +z toward +x), upright.
     Free { pos: [f32; 3], heading: f32 },
+    /// A brick of stationary grass roots. The unrigged bone byte is height above the root in that level's cells.
+    /// COVER-MERGE: `still` (moss) takes the layered levels' distance blend but no wind or
+    /// sheen, and is lit by its own faces like any model.
+    Meadow { pos: [f32; 3], layered: bool, still: bool },
     /// MODELS-WORLD: a building or beacon, placed as `Free`, that eases in over the pass's
     /// appear time ([`FinePass::set_appear`]) when its key is first seen.
     Building { pos: [f32; 3], heading: f32 },
@@ -718,6 +722,11 @@ impl FinePass {
         &self.scene.models
     }
 
+    /// The instances and look drawn.
+    pub(super) fn instances(&self) -> (&[FineInstance], LodLook) {
+        (&self.scene.instances, self.scene.look)
+    }
+
     /// MODELS-WORLD: seconds a [`FinePlace::Building`] eases in over when first seen (0: at once).
     pub(super) fn set_appear(&mut self, seconds: f32) {
         self.appear_s = seconds;
@@ -905,6 +914,7 @@ impl FinePass {
                 cast,
             }
         };
+        let mut meadow_projection = None;
         for inst in &self.scene.instances {
             if self.scene.models.get(inst.model).is_none() {
                 continue;
@@ -953,6 +963,9 @@ impl FinePass {
                     let pos = [root[0] + 0.5, root[1], root[2] + 0.5];
                     (pos, [ax, [0.0, 1.0, 0.0], az], None, 1.0, 0.0, -1, sway)
                 }
+                FinePlace::Meadow { pos, .. } => {
+                    (pos, [[1.,0.,0.], [0.,1.,0.], [0.,0.,1.]], None, 1.0, 0.0, -1, [1.0, 0.0, -1.0, 0.0])
+                }
                 FinePlace::Free { pos, heading } | FinePlace::Building { pos, heading } => {
                     building = matches!(inst.place, FinePlace::Building { .. });
                     let fwd = [heading.sin(), 0.0, heading.cos()];
@@ -986,7 +999,9 @@ impl FinePass {
             // The level, from the voxel the instance's anchor sees; held while a switch fades.
             let anchor_px = px_per_voxel(view, lod_size, pos);
             let ideal = ideal_level(anchor_px, model.finest, look.target_px);
+            let layered = matches!(inst.place, FinePlace::Meadow { layered: true, .. });
             let (a, b) = match self.scene.level {
+                _ if layered => (0, None),
                 Some(l) => (l.min(levels.saturating_sub(1)), None),
                 None if style_fading || swap_fading => (self.book.get(inst.key).unwrap_or_else(|| LodState::new(ideal, levels)).level(), None),
                 None => {
@@ -1005,15 +1020,23 @@ impl FinePass {
             let shift0 = base_x - pos[0];
             let shift_z = if p.wrap_z { -(pos[2] / d as f32).floor() * d as f32 } else { 0.0 };
             // (lap index, shift x, shift z) of the laps in view.
-            let in_laps: Vec<(usize, f32, f32)> = laps.iter().enumerate()
+            let mut in_laps: Vec<(usize, f32, f32)> = laps.iter().enumerate()
                 .map(|(i, &(x, z))| (i, shift0 + x as f32 * wf, shift_z + z as f32 * d as f32))
                 .filter(|&(_, dx, dz)| {
                     let (x, z) = (centre[0] + dx, centre[2] + dz);
                     super::super::mesh_core::in_view(&view.view_proj, [x - r, centre[1] - r, z - r], [x + r, centre[1] + r, z + r])
                 }).collect();
+            let meadow_scale = |dx: f32, dz: f32| {
+                let px = px_per_voxel(view, lod_size, [centre[0] + dx, centre[1], centre[2] + dz]);
+                super::meadow::relief(px)
+            };
+            if matches!(inst.place, FinePlace::Meadow { layered: false, .. }) {
+                in_laps.retain(|&(_, dx, dz)| meadow_scale(dx, dz) > 0.0);
+            }
+
             // MODELS-SHADOW: whether its shadow can fall in view on some lap (its sphere's box
             // swept down its sun rays to the ground).
-            let casts_kind = sun_up && (self.shadow_plants || !matches!(inst.place, FinePlace::Plant { .. }));
+            let casts_kind = sun_up && !matches!(inst.place, FinePlace::Meadow { .. }) && (self.shadow_plants || !matches!(inst.place, FinePlace::Plant { .. }));
             let shadow_seen = casts_kind && (raster.is_some() || laps.iter().any(|&(lx, lz)| {
                 let c = [centre[0] + shift0 + lx as f32 * wf, centre[1], centre[2] + shift_z + lz as f32 * d as f32];
                 let drop = c[1] + r;
@@ -1104,7 +1127,9 @@ impl FinePass {
             let drawn_live = layers.iter().any(|l| l.3 == FineStyle::Live);
             if frame_index >= 0 { hidden[frame_index as usize] = true; }
             stats.instances += 1;
-            stats.per_level[(layers.last().map_or(a, |l| l.1) as usize).min(7)] += 1;
+            if !layered {
+                stats.per_level[(layers.last().map_or(a, |l| l.1) as usize).min(7)] += 1;
+            }
             let ndc = transform(&view.view_proj, pos, 1.0);
             self.picks.push(FinePick {
                 key: inst.key, model: model_a, level: layers.last().map_or(a, |l| l.1), ideal, px: anchor_px,
@@ -1122,7 +1147,7 @@ impl FinePass {
                 (-1i32) as u32,
                 (-1i32) as u32,
                 frame_index as u32,
-                0,
+                u32::from(layered), // tiles.w: AG-8 shares the figure layers
                 highlight.to_bits(),
                 0,
                 0,
@@ -1259,6 +1284,36 @@ impl FinePass {
                 }
             }
             for (_, dx, dz) in in_laps {
+                if layered {
+                    let p = [centre[0]+dx, centre[1], centre[2]+dz];
+                    let depth = transform(&view.view_proj, p, 1.0)[3];
+                    // For either an orthographic or perspective view px * clip.w is constant.
+                    let (focal, depth_scale) = *meadow_projection.get_or_insert_with(|| {
+                        let probe = [0, 1, 2].map(|i| view.eye[i] + 8.0 * view.forward[i]);
+                        let focal = px_per_voxel(view, lod_size, probe) * transform(&view.view_proj, probe, 1.0)[3];
+                        let scale = (0..3).map(|i| view.view_proj[i][3].powi(2)).sum::<f32>().sqrt();
+                        (focal, scale)
+                    });
+                    let span = r * depth_scale;
+                    let min_px = focal / (depth + span).max(1e-5);
+                    let max_px = focal / (depth - span).max(1e-5);
+                    let at = [pos[0] + dx, pos[1], pos[2] + dz];
+                    let model = &self.scene.models[inst.model];
+                    for (index, lv) in model.levels.iter().enumerate() {
+                        if !super::meadow::visible(lv.size, min_px, max_px) { continue; }
+                        let level = index as u8;
+                        let band = if lv.size < 0.25 { 0 } else if lv.size < 0.5 { 1 } else { 2 };
+                        stats.per_level[band] += 1;
+                        let debug = if self.debug_levels { band as i32 + 1 } else { 0 };
+                        let still = matches!(inst.place, FinePlace::Meadow { still: true, .. });
+                        let entry = entry_of(model, level, at, axes, [focal, f32::from(u8::from(still)), -2.0, 0.0],
+                            -1, local, pal_of[inst.model], debug, super::meadow::BANDS);
+                        keyed.push(((inst.model, level, false), entry));
+                    }
+                    continue;
+                }
+                let mut sway = sway;
+                if matches!(inst.place, FinePlace::Meadow { layered: false, .. }) { sway[0] = meadow_scale(dx, dz); }
                 for &(m, level, layer_b, _) in layers.iter().filter(|l| l.3 == FineStyle::Skin) {
                     let lm = &self.scene.models[m];
                     let lv = &lm.levels[level as usize];

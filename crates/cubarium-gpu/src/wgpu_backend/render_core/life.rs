@@ -1320,6 +1320,12 @@ impl Life {
         ])
     }
 
+    pub(super) fn set_scene_words(&mut self, gpu: &Gpu, cells: &wgpu::Buffer, generation: u64, extra: &wgpu::Buffer) {
+        self.extra = extra.clone();
+        self.cam_group = Self::cam_group_of(gpu, &self.cam_layout, &self.core_cam, &self.bricks, &self.life_buffer, cells, &self.counts, extra);
+        self.sky_cut_gen = generation;
+    }
+
     /// RF-VRAM: the camera group made again with the sky cut's cells of generation `generation`
     /// when it holds an older one (the first cut makes them, [`super::skycut::SkyCut::cells`]).
     pub(super) fn follow_sky_cut(&mut self, gpu: &Gpu, cells: &wgpu::Buffer, generation: u64) {

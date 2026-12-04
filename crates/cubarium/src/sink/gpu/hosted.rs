@@ -2063,6 +2063,9 @@ impl Shared {
         if let Err(e) = self.cfg.water.apply(&mut look) {
             eprintln!("cubarium: [water]: {e:#}; the free camera draws today's water");
         }
+        if let Err(e) = self.cfg.render.apply_meadow(&mut look) {
+            eprintln!("cubarium: [render.meadow]: {e:#}; the meadow keeps its default wind");
+        }
         look
     }
 

@@ -102,6 +102,7 @@ struct FineV {
     @location(2) @interpolate(flat) vInfo: vec4<i32>,
     @location(3) @interpolate(flat) vN: vec3<f32>,
     @location(4) @interpolate(flat) vLevel: i32,
+    @location(5) @interpolate(flat) vMeadowRoot: vec3<f32>,
 }
 
 fn fineCull() -> FineV {
@@ -235,12 +236,76 @@ fn fineCorner(instanceIndex: u32, vertexIndex: u32) -> FineCorner {
     return out;
 }
 
+// World voxels of near-tip travel at unit wind. A near tier slides as one
+// cube. Coarser silhouettes shear continuously from their planted base.
+const MEADOW_TIP_TRAVEL = 0.5;
+fn fineMeadowBend(tier: f32, h: f32, size: f32, wind: f32) -> f32 {
+    let t = min(tier*size, 1.0);
+    // A crown stands several cells tall. Lean its whole height, including
+    // single-cell tufts, by at most its own height at the strongest setting.
+    let slope = clamp(MEADOW_TIP_TRAVEL*wind, -1.0, 1.0);
+    return select(min(h, 1.0)*slope, MEADOW_TIP_TRAVEL*t*t*wind, size < 0.25);
+}
+
 @vertex
 fn rcFineVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index) vertexIndex: u32) -> FineV {
     let e = fineEntries[instanceIndex];
     let fc = fineCorner(instanceIndex, vertexIndex);
     if (!lifeFacing(fc.n, fc.mid)) { return fineCull(); }
-    let q = fc.q;
+    var q = fc.q;
+    var gain = 1.0;
+    var sheen = 0.0;
+    var meadowRoot = vec3(0.0);
+    if (e.sway.z < -0.5) {
+        // Height above the root travels in the unrigged voxel's bone byte.
+        // Each corner measures its height from the same support as its column.
+        let tag = (fc.w.y >> 12u) & 63u;
+        let y = f32(select(tag, tag & 15u, e.sway.z < -1.5)) + FV_O[fc.face].y
+            + fc.ab.x*FV_U[fc.face].y + fc.ab.y*FV_V[fc.face].y;
+        let h = y * e.pos.w;
+        if (e.sway.z < -1.5) {
+            // COVER-MERGE: a still layered entry (moss, sway.y 1) blends its levels by distance
+            // as the meadow does, but takes no wind and keeps its own faces' light.
+            let still = e.sway.y > 0.5;
+            let cell = fc.mid - fc.n*(0.5*e.pos.w);
+            let spill = vec2<f32>(vec2u(tag >> 4u, tag >> 5u) & vec2u(1u));
+            let source = floor(cell.xz) + spill*select(vec2(-1.0), vec2(1.0), fract(cell.xz) > vec2(0.5));
+            let foot = source + 0.5;
+            meadowRoot = vec3(foot.x, q.y-h, foot.y);
+            let px = e.sway.x / max(0.0001, (life.viewProj * vec4(meadowRoot, 1.0)).w);
+            let mid = smoothstep(e.sunCast.x, e.sunCast.y, px);
+            let near = smoothstep(e.sunCast.z, e.sunCast.w, px);
+            let weight = select(select(1.0-mid, mid-near, e.pos.w < 0.5), near, e.pos.w < 0.25);
+            // Scale contiguous columns from the support. Only in their final
+            // fraction of height do their caps contract, about a common tuft centre.
+            let cap = smoothstep(0.0, 0.30, weight);
+            var footprint = q.xz;
+            if (e.pos.w == 0.5) {
+                // Foreshortening makes a half-cell cap narrower than a pixel
+                // before its world voxel reaches two pixels. Widen it gradually
+                // inside its own support while it is still resolvable.
+                let corner = (q.xz - (cell.xz - 0.25)) * 2.0;
+                footprint = mix(source + corner, footprint, smoothstep(1.5, 4.5, px));
+            }
+            let xz = mix(foot, footprint, cap);
+            // GRASS-6: the lean is a vector; each axis bends as the gust did along x.
+            var wind = vec2(0.0);
+            if (!still) { wind = rcMeadowWind(foot); }
+            let tier = f32(tag & 15u);
+            let bend = weight * vec2(fineMeadowBend(tier, h, e.pos.w, wind.x), fineMeadowBend(tier, h, e.pos.w, wind.y));
+            q = vec3(xz.x + bend.x, meadowRoot.y + weight*h, xz.y + bend.y);
+            gain = (1.0 + 0.10*length(wind)) * select(1.0, 0.79 + 0.21*max(fc.n.y, 0.0), e.pos.w >= 0.25);
+            sheen = rcMeadowSheen(wind);
+        } else {
+            let wind = rcMeadowWind(q.xz);
+            sheen = rcMeadowSheen(wind);
+            let centre = fc.mid - fc.n*(0.5*e.pos.w);
+            q.x = mix(centre.x, q.x, e.sway.x) + e.sway.x*0.18*h*h*wind.x;
+            q.z = mix(centre.z, q.z, e.sway.x) + e.sway.x*0.18*h*h*wind.y;
+            q.y -= (1.0-e.sway.x)*h;
+            gain += 0.19*length(wind);
+        }
+    }
     let w = fc.w;
     let ab = fc.ab;
     var out: FineV;
@@ -249,7 +314,13 @@ fn rcFineVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index
     out.vFace = vec2(ab.x, 1.0 - ab.y);
     out.vInfo = vec4(e.k.z + i32(w.y & 4095u), i32((w.y >> 18u) & 255u), fc.face, pc.k.y + e.k.y + 1);
     out.vN = fc.n;
+    if (e.sway.z < -0.5 && !(e.sway.z < -1.5 && e.sway.y > 0.5)) {
+        // A meadow face is lit as the ground it grows from; x carries its sheen.
+        out.vN = vec3(sheen, gain, 0.0);
+        out.vInfo.y = select(-1, -2, e.sway.z < -1.5);
+    }
     out.vLevel = e.k.w;
+    out.vMeadowRoot = meadowRoot;
     return out;
 }
 
@@ -335,10 +406,13 @@ fn rcFineFrag(f: FineV) -> FineOut {
         debug.emit = vec4(0.0);
         return debug;
     }
-    let n = normalize(f.vN);
+    let n = select(normalize(f.vN), vec3(0.0, 1.0, 0.0), f.vInfo.y < 0);
     let du = clamp(i32(floor(f.vFace.x * f32(FV_CREASE))), 0, FV_CREASE - 1);
     let dv = clamp(i32(floor(f.vFace.y * f32(FV_CREASE))), 0, FV_CREASE - 1);
-    let ao = modelCrease(u32(f.vInfo.y), du, dv, vec2(FV_CREASE, FV_CREASE));
+    var ao = 1.0;
+    var base = pe.base.rgb;
+    if (f.vInfo.y < 0) { base = rcMeadowSheenColour(base * f.vN.y, f.vN.x); }
+    else { ao = modelCrease(u32(f.vInfo.y), du, dv, vec2(FV_CREASE, FV_CREASE)); }
     RC_DEPTH = lifeDepth(f.vWorld);
     let hz = rcHaze(f.vWorld.z);
     var out: FineOut;
@@ -350,6 +424,9 @@ fn rcFineFrag(f: FineV) -> FineOut {
         out.emit = vec4(rcEmitted(drawn, hz), 1.0);
         return out;
     }
-    out.colour = vec4(hazed(fineLit(pe.base.rgb, f.vWorld, n, ao), hz), 1.0);
+    // Moving tips keep the light of their support instead of crossing a discrete
+    // sky, canopy or shadow lookup boundary on the way through a wind crest.
+    let lightingPoint = select(f.vWorld, f.vMeadowRoot + vec3(0.0, 0.45, 0.0), f.vInfo.y == -2);
+    out.colour = vec4(hazed(fineLit(base, lightingPoint, n, ao), hz), 1.0);
     return out;
 }

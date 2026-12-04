@@ -102,6 +102,15 @@ const TIP_HELPERS: &[(&str, &str, Option<&str>)] = &[
     // FINE-VINES (2026-12-02): msShade's fine vine branch decodes its sRGB swatch (pure; no
     // existing case reaches it, the fixture's MsHit has vine 0).
     ("rcLinear", shader!("rcore"), None),
+    // GRASS (fad0da974): rcFaceMaterial paints a meadow support's top from the scene words,
+    // lit by the gust field's wind and sheen (pure functions of rcExtra and the position).
+    ("rcMeadowGround", shader!("rcore"), None),
+    ("rcMeadowWind", shader!("rcore"), None),
+    ("rcMeadowField", shader!("rcore"), None),
+    ("rcMeadowNoise", shader!("rcore"), None),
+    ("rcMeadowHash", shader!("rcore"), None),
+    ("rcMeadowSheen", shader!("rcore"), None),
+    ("rcMeadowSheenColour", shader!("rcore"), None),
 ];
 /// Private globals only the rewrite's helpers use, declared verbatim from their shader in the
 /// tip arm when its assembled module names them.
@@ -127,6 +136,8 @@ const TIP_CONSTANTS: &[(&str, &str, &str)] = &[
     ("RC_FIXED_FILTER_BIAS", "const RC_FIXED_FILTER_BIAS ", shader!("rcore")),
     // VINE-CELLS (2026-12-01): stylePigment uses the render core's pass selector.
     ("PLANT_PASS", "const PLANT_PASS ", shader!("rcore")),
+    // GRASS (fad0da974): the meadow gust field's clock period.
+    ("MEADOW_CLOCK_S", "const MEADOW_CLOCK_S ", shader!("rcore")),
 ];
 /// WATER-RQ: structs the rewrite changed. types.wgsl holds main's; the tip arm swaps in the
 /// rewrite's verbatim. Every other types.wgsl struct must equal the rewrite's (checked).

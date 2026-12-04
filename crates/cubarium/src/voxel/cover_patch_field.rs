@@ -1,0 +1,102 @@
+//! COVER-MERGE: the ONE octave colour sampler for ground-cover patch variation, shared by the
+//! painted grass (`cover_looks_meadow`) and both mosses (`cover_looks_cushions`): wrap-aware
+//! value noise in up to three octaves, the same function for every species, each with its own
+//! wavelengths, weights and contrast curve. Wavelengths and sample positions are in world voxels.
+use super::{mix, unit};
+
+/// How the weighted octave sum (0..1) is turned into the patch value (0..1).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Contrast {
+    /// Smoothstep: the finer patches survive at either end of a broad drift (the grass).
+    Smooth,
+    /// Linear stretch about the middle by this gain, clamped (the mosses: 1.7).
+    Linear(f32),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct PatchField {
+    /// Wavelengths, broad to fine.
+    pub scales: [f32; 3],
+    /// Relative amplitudes; zero omits an octave.
+    pub weights: [f32; 3],
+    /// Circumferences; zero denotes an open axis.
+    pub periods: [u32; 2],
+    pub contrast: Contrast,
+}
+
+impl PatchField {
+    /// One octave's value noise at `p`, 0..1, on a lattice of about `scale` voxels that closes
+    /// exactly around each wrapped axis. `octave` (0..3) picks the lattice's offset and salt.
+    pub fn octave(&self, p: [f32; 2], scale: f32, octave: usize) -> f32 {
+        let axis = |k: usize| {
+            let period = self.periods[k] as f32;
+            let count = (period / scale).round().max(1.0);
+            let u = if period > 0.0 { p[k].rem_euclid(period) * count / period } else { p[k] / scale };
+            let u = u + [[0.17, 0.63], [0.52, 0.21], [0.76, 0.38]][octave][k];
+            let n = u.floor() as i32;
+            let key = |i: i32| if period > 0.0 { i.rem_euclid(count as i32) } else { i };
+            let t = u - u.floor();
+            (key(n), key(n + 1), t * t * (3.0 - 2.0 * t))
+        };
+        let (x0, x1, u) = axis(0);
+        let (z0, z1, v) = axis(1);
+        let value = |x: i32, z: i32| unit(mix((((x as u32 as u64) << 32) | z as u32 as u64)
+            ^ [0x37fe, 0x51cd, 0x9d42][octave]));
+        let row = |z| value(x0, z) * (1.0 - u) + value(x1, z) * u;
+        row(z0) * (1.0 - v) + row(z1) * v
+    }
+
+    /// The patch value at world `(x, z)`, 0..1: the weighted octaves through the contrast curve
+    /// (0.5 when every weight is zero).
+    pub fn field(&self, x: f32, z: f32) -> f32 {
+        let mut sum = 0.0;
+        let mut weight = 0.0;
+        for (i, (&scale, &amp)) in self.scales.iter().zip(&self.weights).enumerate() {
+            if amp > 0.0 {
+                sum += amp * self.octave([x, z], scale, i);
+                weight += amp;
+            }
+        }
+        if weight <= 0.0 { return 0.5; }
+        let t = sum / weight;
+        match self.contrast {
+            Contrast::Smooth => t * t * (3.0 - 2.0 * t),
+            Contrast::Linear(gain) => (0.5 + gain * (t - 0.5)).clamp(0.0, 1.0),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn field(contrast: Contrast, periods: [u32; 2]) -> PatchField {
+        PatchField { scales: [12.0, 2.8, 0.6], weights: [0.47, 0.34, 0.19], periods, contrast }
+    }
+
+    /// The same octaves under either curve: both stay in 0..1, agree at the middle, and the
+    /// smooth curve is the smoothstep of the linear curve's input (gain 1).
+    #[test]
+    fn one_sampler_two_contrast_curves() {
+        let s = field(Contrast::Smooth, [0; 2]);
+        let l = field(Contrast::Linear(1.0), [0; 2]);
+        for i in 0..400 {
+            let (x, z) = (i as f32 * 0.37, i as f32 * 0.91);
+            let (a, t) = (s.field(x, z), l.field(x, z));
+            assert!((0.0..=1.0).contains(&a) && (0.0..=1.0).contains(&t));
+            assert!((a - t * t * (3.0 - 2.0 * t)).abs() < 1e-6);
+        }
+        let off = PatchField { weights: [0.0; 3], ..s };
+        assert_eq!(off.field(3.0, 4.0), 0.5);
+    }
+
+    /// Around a wrapped axis the field closes: one circumference over, the same value.
+    #[test]
+    fn wrapped_axes_close() {
+        let f = field(Contrast::Linear(1.7), [512, 384]);
+        for i in 0..64 {
+            let (x, z) = (i as f32 * 7.3 + 0.25, i as f32 * 5.1 + 0.5);
+            assert!((f.field(x, z) - f.field(x + 512.0, z - 384.0)).abs() < 1e-4);
+        }
+    }
+}

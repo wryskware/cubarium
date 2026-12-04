@@ -40,6 +40,7 @@ pub mod fine;
 pub mod vine;
 pub mod fine_live;
 pub mod fine_sun;
+pub mod meadow;
 pub mod life;
 mod layer_b;
 mod vine_bounds;
@@ -222,6 +223,8 @@ pub struct CoreLook {
     pub shadow_swap_painted: bool,
     /// How the body-cube raster samples direct sun. Fine models have their own raster.
     pub figure_sun: FigureSun,
+    /// GRASS-5: the painted meadow's weather-driven wind strength and light sheen.
+    pub meadow: meadow::MeadowLook,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -375,6 +378,7 @@ impl CoreLook {
             shadow_hold_tiles: true,
             shadow_swap_painted: false,
             figure_sun: FigureSun::March,
+            meadow: meadow::MeadowLook::DEFAULT,
         }
     }
 }
@@ -933,6 +937,11 @@ pub struct RenderCore {
     water_weather: screen_water::weather::WeatherState,
     water_weather_wind: Option<f32>,
     presentation_clock: screen_water::weather::PresentationClock,
+    /// GRASS-5: the meadow's own eased weather, its fixed strength when a capture gives one
+    /// ([`RenderCore::set_meadow`]), and the strength the last frame drew.
+    meadow_weather: screen_water::weather::WeatherState,
+    meadow_wind: Option<f32>,
+    meadow_strength: f32,
 }
 
 /// RTX-APP: the hardware sun's pipelines once handed in, the acceleration structures over
@@ -1837,6 +1846,9 @@ impl RenderCore {
             water_weather: Default::default(),
             water_weather_wind: None,
             presentation_clock: Default::default(),
+            meadow_weather: Default::default(),
+            meadow_wind: None,
+            meadow_strength: 0.0,
         };
         core.rebuild_bricks(gpu)?;
         Ok(core)
@@ -2637,6 +2649,12 @@ impl RenderCore {
         self.fine.as_ref().map(|f| f.models())
     }
 
+    /// The fine pass's instances and look as last set (`None`: no fine pass). LOOK-GRASS: a
+    /// specimen adds its own instances to the app's and puts them back.
+    pub fn fine_instances(&self) -> Option<(&[FineInstance], crate::fine::LodLook)> {
+        self.fine.as_ref().map(|f| f.instances())
+    }
+
     /// MODELS-SHADOW: whether fine plants cast into the fine sun map too (off by default: the
     /// plant's cells in the volume cast its shadow, as before).
     pub fn set_fine_shadow_plants(&mut self, on: bool) {
@@ -2744,6 +2762,7 @@ impl RenderCore {
     /// FINE-VOXEL trial: the frame clock (seconds) the next frame's level picks and fades run on.
     pub fn set_fine_clock(&mut self, seconds: f64) {
         self.fine_clock = seconds;
+        self.fine_sun.meadow_clock(seconds);
         if let Some(f) = &mut self.fine {
             f.set_clock(seconds);
         }
@@ -2879,6 +2898,7 @@ impl RenderCore {
     /// Capture-only: start an independent weather arm without inheriting the last arm.
     pub fn reset_water_weather(&mut self) {
         self.water_weather = Default::default();
+        self.meadow_weather = Default::default();
     }
 
     /// VRAM: draw the motion output (`outputs().motion`) from the next frame (off by
@@ -3097,6 +3117,7 @@ impl RenderCore {
         timing: Option<&super::timing::Frame>,
     ) -> Result<()> {
         let look = self.ready_look(look);
+        self.meadow_frame(renderer, view, &look);
         self.life.cap_plant_aa(if look.temporal.is_some() { Some(1) } else { self.fit_plant_cap });
         self.scene_draws = 0;
         // TAA-2: the plan view keeps today's single centred draw (its passes read the surface).
@@ -3120,9 +3141,11 @@ impl RenderCore {
         let fine_moves = self.fine.as_mut().is_some_and(|f| f.take_moved());
         let life_moves = self.life_clock.is_some_and(|(frame, fine, figures)|
             frame != clock.0 || figures != clock.2 || (fine != clock.1 && fine_moves));
+        let meadow_moves = self.fine_sun.layered_wind()
+            && self.life_clock.is_some_and(|(_, fine, _)| fine != clock.1);
         self.life_clock = Some(clock);
         let laps = [self.world_size.0 as f32, if self.wrap_z { self.world_size.2 as f32 } else { 0.0 }];
-        let facts = temporal::FrameFacts { size, settings, epoch: look.camera_epoch, sun: look.sun, laps, life_moves, life_drawn: look.life };
+        let facts = temporal::FrameFacts { size, settings, epoch: look.camera_epoch, sun: look.sun, laps, life_moves, meadow_moves, life_drawn: look.life };
         let jittered = taa.begin(*view, facts);
         let drawn = self.record_world(gpu, encoder, renderer, &jittered, look, scene, timing, Some((&mut taa, view)));
         self.temporal = drawn.is_ok().then_some(taa);

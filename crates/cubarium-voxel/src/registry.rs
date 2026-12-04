@@ -120,6 +120,55 @@ pub fn water_weather() -> &'static Registry {
     ], vec![], vec![]))
 }
 
+/// The painted meadow's wind, `[render.meadow]` (GRASS-5). Presentation only, never saved.
+/// Wrysk, 2026-12-04: "wind strength should vary based on weather" and the meadow should
+/// show "the lightness sheen that we observed from zelda".
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MeadowWindConfig {
+    /// Grass wind strength at the weather's calm anchor (`[water.weather] wind_calm`): an
+    /// idle sway, above zero so a calm meadow still breathes.
+    pub strength_calm: f32,
+    /// Strength at the lake anchor (a breezy day).
+    pub strength_breezy: f32,
+    /// Strength at the lively anchor and beyond.
+    pub strength_lively: f32,
+    /// The sheen: how far a bent blade lifts toward its own lighter, paler tone, per unit
+    /// of its displacement (the lean of a unit-strength gust crest), so it follows the gusts
+    /// and grows with the weather through the displacement alone. `0`: no sheen.
+    pub sheen: f32,
+    /// The sheen's lighter tone: the grass's own colour times `1 + sheen_lift`.
+    pub sheen_lift: f32,
+    /// The sheen's paleness: the share of the way toward the colour's own grey.
+    pub sheen_desaturate: f32,
+    /// COVER-MERGE: the sheen's soft ceiling. Up to a unit lean (a breezy gust crest) the
+    /// sheen is exactly `sheen` times the lean; beyond, it eases toward this with no step, so
+    /// lively gusts saturate instead of clipping to near-white. Wrysk, 2026-12-04, on gains
+    /// 0.5 | 0.65 | 0.8 at breezy: "in mid weather id opt for the highest gain probably".
+    pub sheen_ceiling: f32,
+}
+
+impl Default for MeadowWindConfig {
+    fn default() -> Self {
+        Self { strength_calm: 0.4, strength_breezy: 1.0, strength_lively: 2.0,
+            sheen: 0.8, sheen_lift: 0.5, sheen_desaturate: 0.3, sheen_ceiling: 0.9 }
+    }
+}
+
+/// `[render.meadow]`.
+pub fn meadow_wind() -> &'static Registry {
+    static TABLE: std::sync::OnceLock<Registry> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| Registry::new("render", vec![
+        Row::new("render.meadow.strength_calm", "x gust", Range::nonneg(), "grass wind strength in calm weather (idle sway)"),
+        Row::new("render.meadow.strength_breezy", "x gust", Range::nonneg(), "grass wind strength at the lake (breezy) weather anchor"),
+        Row::new("render.meadow.strength_lively", "x gust", Range::nonneg(), "grass wind strength in the liveliest weather; eased with water.weather.wind_ease_s"),
+        Row::new("render.meadow.sheen", "per displacement", Range::nonneg(), "light sheen of a bent blade per unit of its lean (a unit-strength gust crest); 0 off"),
+        Row::new("render.meadow.sheen_lift", "fraction", Range::nonneg(), "the sheen's tone: the grass colour this much lighter"),
+        Row::new("render.meadow.sheen_desaturate", "fraction", Range::fraction(), "the sheen's tone: this share toward the colour's grey"),
+        Row::new("render.meadow.sheen_ceiling", "fraction", Range::fraction(), "the most sheen a lean past a unit-strength gust crest eases toward (soft knee)"),
+    ], vec![], vec![]))
+}
+
 /// How a field follows the world's voxel size ([`Registry::rescale`]). The presets are
 /// authored on the reference 0.25 m voxel; `ratio` below is `0.25 / voxel_m`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

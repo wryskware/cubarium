@@ -76,6 +76,8 @@ mod sparse_model_tests;
 pub mod stand;
 pub mod textures;
 pub mod tufts;
+/// LOOK-GRASS: ground-cover look candidates for the specimen (prototype, no app path).
+pub mod cover_looks;
 pub mod vine;
 pub mod vine_fine;
 
@@ -587,6 +589,23 @@ pub struct RenderConfig {
     /// REMAINS-DRAW: how a dead body's colour (and, switched on, its size) follows its decay
     /// (`[render.remains]`, [`remains_look::RemainsLook`]).
     pub remains: remains_look::RemainsLook,
+    /// GRASS-5: the painted meadow's weather-driven wind and its light sheen
+    /// (`[render.meadow]`, [`cubarium_voxel::registry::meadow_wind`]).
+    pub meadow: cubarium_voxel::registry::MeadowWindConfig,
+}
+
+impl RenderConfig {
+    /// The painted meadow's wind and sheen knobs for the free camera's look.
+    pub fn apply_meadow(&self, look: &mut cubarium_gpu::wgpu_backend::render_core::CoreLook) -> Result<()> {
+        let k = self.meadow;
+        cubarium_voxel::registry::meadow_wind().check(&std::collections::BTreeMap::from([("meadow", k)])).map_err(anyhow::Error::msg)?;
+        look.meadow = cubarium_gpu::wgpu_backend::render_core::meadow::MeadowLook {
+            strength: [k.strength_calm, k.strength_breezy, k.strength_lively],
+            sheen: k.sheen, sheen_lift: k.sheen_lift, sheen_desaturate: k.sheen_desaturate,
+            sheen_ceiling: k.sheen_ceiling,
+        };
+        Ok(())
+    }
 }
 
 impl Default for RenderConfig {
@@ -597,6 +616,7 @@ impl Default for RenderConfig {
             buildings: buildings::BuildingsConfig::default(),
             fit: FitSchedule::default(),
             remains: remains_look::RemainsLook::default(),
+            meadow: Default::default(),
         }
     }
 }
