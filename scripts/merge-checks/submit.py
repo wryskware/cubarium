@@ -85,6 +85,8 @@ def specs(repo, sha, label, base, render, godot_tree, out, card="5090"):
     # plus 3 GiB free, one task at a time (no sharing on that lane).
     lane = {"gpu": "5090", "gpu_share": True} if card == "5090" else {"gpu": card}
     select = {"5090": "10de:2b85!", "5080": "10de:2c02!"}[card]
+    # Hosted device fixtures refuse the display card unless the test lane is named as well.
+    lane_env = {"MESA_VK_DEVICE_SELECT": select, **({"CUBARIUM_TEST_GPU_LANE": card} if card == "5080" else {})}
     cargo_test = {"kind": "cargo-test", "repo": str(repo), "commit": sha, "profile": "debug", "gpu": False,
                   "threads": 8, "mem_gb": 10, "timeout_h": 1.5}
     s = {}
@@ -105,11 +107,11 @@ def specs(repo, sha, label, base, render, godot_tree, out, card="5090"):
         "kind": "command", **lane, "vram_gb": 4,
         "threads": 8, "mem_gb": 16, "l3": True, "local_only": True, "cwd": str(godot_tree),
         "timeout_h": 1, "est_h": 0.4, "priority": 10, "done_marker": "DONE", "fail_marker": "FAILED",
-        "env": {"LIBGL_ALWAYS_SOFTWARE": "1", "CARGO_BUILD_JOBS": "8", "MESA_VK_DEVICE_SELECT": select},
+        "env": {"LIBGL_ALWAYS_SOFTWARE": "1", "CARGO_BUILD_JOBS": "8", **lane_env},
         "prebuild": ["bash", str(script), "build", sha, "{out}"],
         "argv": ["bash", str(script), "test", sha, "{out}"],
     }
-    gpu_test = dict(cargo_test, **lane, vram_gb=4, mem_gb=24, env={"MESA_VK_DEVICE_SELECT": select})
+    gpu_test = dict(cargo_test, **lane, vram_gb=4, mem_gb=24, env=lane_env)
     render_hits = changed(repo, base, sha, RENDER_PATHS)
     water_hits = changed(repo, base, sha, WATER_PATHS)
     notes = {}

@@ -622,7 +622,8 @@ def may_move(task, job_spec=None):
 def moved_task(task, why):
     """The task as the 5080 runs it: that lane's exclusive contract and selector, the original kept."""
     select = task.env.get("MESA_VK_DEVICE_SELECT")
-    env = dict(task.env, MESA_VK_DEVICE_SELECT=GPU_DEVICES[FALLBACK_TO])
+    # Hosted device fixtures refuse the display card unless the test lane is named as well.
+    env = dict(task.env, MESA_VK_DEVICE_SELECT=GPU_DEVICES[FALLBACK_TO], CUBARIUM_TEST_GPU_LANE=FALLBACK_TO)
     record = dict(gpu=task.gpu, gpu_share=task.gpu_share, select=select, why=why)
     return replace(task, gpu=FALLBACK_TO, gpu_share=False, env=env, meta=dict(task.meta, gpu_moved=record))
 
@@ -632,6 +633,7 @@ def unmoved_task(task):
     record = task.meta["gpu_moved"]
     env = dict(task.env)
     env.pop("MESA_VK_DEVICE_SELECT", None)
+    env.pop("CUBARIUM_TEST_GPU_LANE", None)
     if record.get("select") is not None:
         env["MESA_VK_DEVICE_SELECT"] = record["select"]
     meta = {k: v for k, v in task.meta.items() if k != "gpu_moved"}
