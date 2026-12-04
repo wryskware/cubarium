@@ -563,6 +563,14 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
     bellwings need to be able to eat more nectar and therfore have more young so they still feed lanternjaw"
     (a suggestion; other proposals invited). Pesticide: "pesticide should harm bellwing too. they might even be
     more sensitive since they consume the nectar directly and have small bodies with fast metabolism."
+  - Lanternjaws (same night; on splitting rimling control between the new bird by day and the lanternjaw at
+    night, so that hunting lanternjaws for glow orbs still leads to a crop-eating outbreak): "eh idk. its fine i
+    guess but i do still want them to eat bellwing with the lure. i guess the lure also attracts capgnawers. i do
+    think theres possibly more that needs work wrt/ lanterjaw's niche in the web". A lukewarm acceptance, not a
+    decision; the lanternjaw's place in the web is an open design item. Wrysk's concern, in their words: "one
+    crash we had planned before was going to be like that if lanternjaw are hunted for their glow orbs, then
+    bellwing population explodes and something bad happens. with this change, lanternjaw are just a another
+    generalist predator and idk what real consequence hunting them would have."
 - **Veilhound breeding follows the dry season** (2026-12-02, a leaning, asked while reviewing neon's clock
   package `eco-c2-clocks`, which moved the breeding window onto a fixed 8-hour year unrelated to the Core's dry
   season): "probably after dry season. its roughly the same timeframe?" It is not the same timeframe in that
