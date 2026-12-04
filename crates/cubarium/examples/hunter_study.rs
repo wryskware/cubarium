@@ -88,9 +88,10 @@
 //!   by source (own bites, regurgitation from givers above and below
 //!   `provision_reserve_fraction`, the reserve fallback), their upkeep, and ticks a giver kept
 //!   its meal. `run ... litter=N [keep_grazers=K] [pack_reserve=F]` is PUP's scenario: on the
-//!   loaded save, every frondgrazer but K is taken off, every pack's breeder whelps N pups at
-//!   its den, and the pack adults' reserves are cut to at most F of their caps (a lean year),
-//!   before the run.
+//!   loaded save, every frondgrazer but K is taken off, each mated pair's carrier (the better
+//!   fed, the lower id on a tie: BONDS stage 1) whelps N pups at its den (`Fauna::whelp`, keyed
+//!   by the carrier), and the grown Veilhounds' reserves are cut to at most F of their caps (a
+//!   lean year), before the run.
 //! - At the end, `sum,` lines over the whole run.
 
 use std::path::Path;
@@ -1147,8 +1148,8 @@ fn run(args: &[String]) {
     eprintln!("{arm}: loaded {} at minute {minute0}: {}", dir.display(), counts(&fauna));
     // PUP's scenario, on the loaded save before the run (dropped on a resume: the checkpoint
     // carries it): `keep_grazers=N` takes every frondgrazer but the first N off the world
-    // (`Command::Remove` at its column: a lean world), and `litter=N` has every pack's breeder
-    // whelp N pups at its den now (`Fauna::whelp`).
+    // (`Command::Remove` at its column: a lean world), and `litter=N` has each mated pair's
+    // carrier whelp N pups at its den now (`Fauna::whelp`, keyed by the carrier).
     if let Some(keep) = arg(args, "keep_grazers=").and_then(|n| n.parse::<usize>().ok()) {
         let cols: Vec<(i64, u32)> = fauna.view().animals.iter().filter(|a| a.founder == Some(GRAZER)).skip(keep).map(|a| (i64::from(a.site.x), a.site.z)).collect();
         for (x, z) in cols {
