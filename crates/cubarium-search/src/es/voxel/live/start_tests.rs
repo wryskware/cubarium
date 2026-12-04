@@ -100,6 +100,19 @@ fn spec_on(lib: &Path, burn_in: u64) -> EvalSpec {
 /// is repaired. A difference in a rate-only parameter is not an incompatibility.
 #[test]
 fn an_incompatible_start_is_rejected() {
+    // Plumbing (BONDS-INT): this one frame holds about a dozen expectations (65 KB each) and
+    // load results (29 KB each) by value, and on the merged bonds branch it overflows the
+    // 2 MiB of libtest's test thread (it passes on a 2 MiB thread of its own: the margin is
+    // thin). Run on a main thread's 8 MiB instead; the checks are unchanged.
+    std::thread::Builder::new()
+        .stack_size(8 << 20)
+        .spawn(incompatible_starts_are_rejected)
+        .expect("a test thread")
+        .join()
+        .expect("the checks pass");
+}
+
+fn incompatible_starts_are_rejected() {
     let lib = library("reject");
     let dir = seed_dir(&lib, 1);
     let cfg = tiny();
