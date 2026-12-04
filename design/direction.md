@@ -519,6 +519,13 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   pest; any leaf may do as its food; its size is open; player-facing dossiers should show real weights.
   - Rimling size (same review): "yeah closer to 1g seems right. though possibly going larger like 2g depending on
     look and feel". Live weight; about 0.3 g dry in the sim's units (dry mass is roughly 30 % of live weight).
+  - Bellwing size (same review): "blue jay are aparently around 80g too so i guess that size works. we might add
+    larger birds like hawk/eagle later depending (i think wed need more prey species like small mammals or sneks)".
+    About 80 g live, about 24 g dry.
+  - A flavor line for the player dossier, offered tentatively ("omg idk if we should put this in ... if they
+    indeed are called Rimlings"): *"A rumor circulates among the colonists about finding these stuck in some
+    unpleasant places, though it could just be evoked from the somewhat tone deaf name the AI has assigned to the
+    research file."*
 - **Veilhound breeding follows the dry season** (2026-12-02, a leaning, asked while reviewing neon's clock
   package `eco-c2-clocks`, which moved the breeding window onto a fixed 8-hour year unrelated to the Core's dry
   season): "probably after dry season. its roughly the same timeframe?" It is not the same timeframe in that
