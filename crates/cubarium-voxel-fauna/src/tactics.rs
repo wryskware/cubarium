@@ -1106,6 +1106,54 @@ pub(crate) fn values(fauna: &(impl crate::live::AsSee + ?Sized), id: u64) -> Vec
     prey_of(fauna, id, phys.intent.subject_lost_s).iter().filter_map(|t| assess_of(fauna, i, t.id).map(|p| (t.id, p.assess))).collect()
 }
 
+/// **The prey hound `id` would choose now** ([`choose`], before the route check) and the grown
+/// packmates it holds (a readout: the BONDS-FEED trace; no rule reads it).
+pub(crate) fn choice(fauna: &(impl crate::live::AsSee + ?Sized), id: u64) -> (Option<(u64, Assess)>, usize) {
+    let see = fauna.see();
+    let Ok(i) = see.animals.binary_search_by_key(&id, |a| a.id) else { return (None, 0) };
+    let mates = see.animals.iter().filter(|b| crate::pack::packmate(&see, id, b.id) && !crate::social::dependent(&see.config, b)).count();
+    (choose(fauna, i, &[]).map(|p| (p.track.id, p.assess)), mates)
+}
+
+/// **Why hound `id` passes over each prey it senses** (a readout: the BONDS-FEED trace; no
+/// rule reads it): per fresh prey track, `(id, lineage, estimated size, window, reason)`,
+/// the reason the first of [`choose`]'s and [`takes`]' gates that refuses it (`shun`, `list`,
+/// `reach`, `juv_only`, `small`, `big`), or `ok`.
+pub(crate) fn refusals(fauna: &(impl crate::live::AsSee + ?Sized), id: u64) -> Vec<(u64, u8, f64, f64, &'static str)> {
+    let see = fauna.see();
+    let fauna = &see;
+    let Ok(i) = fauna.animals.binary_search_by_key(&id, |a| a.id) else { return Vec::new() };
+    let a = &fauna.animals[i];
+    let Some(f) = a.founder else { return Vec::new() };
+    let phys = fauna.config.founder(f);
+    let (Some(pk), Some(h)) = (phys.pack, phys.active_hunter()) else { return Vec::new() };
+    let tac = crate::temperament::Dials::of(&fauna.config, a).tactics(&pk.tactics);
+    let lost = phys.intent.subject_lost_s;
+    let ring = fauna.geometry_wrap();
+    let mem = memory(fauna, id);
+    let mates = mates_of(fauna, id, &tac, lost);
+    let window = sensed_window(fauna, a, &mates, &pk, ring);
+    let own_adult = phys.size(phys.core.body_max);
+    let ratio = crate::temperament::Dials::of(&fauna.config, a).hunter(&h).prey_max_ratio;
+    prey_of(fauna, id, lost)
+        .iter()
+        .map(|t| {
+            let (size, top) = sizes_est(&fauna.config, t);
+            let why = match crate::Founder::ALL.get(usize::from(t.lineage)) {
+                None => "list",
+                Some(_) if mem.shuns(t.id, fauna.tick) => "shun",
+                Some(&pf) if !h.hunts(pf) => "list",
+                Some(_) if !crate::pack::takeable(fauna, i, t) => "reach",
+                Some(&pf) if h.prey_juveniles_only[pf.index()] && body_est(&fauna.config, t) >= fauna.config.founder(pf).core.birth_body => "juv_only",
+                Some(_) if !h.worth_hunting(size, own_adult) => "small",
+                Some(_) if top > ratio * window => "big",
+                Some(_) => "ok",
+            };
+            (t.id, t.lineage, size, window, why)
+        })
+        .collect()
+}
+
 /// Why a hound gives a hunt up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GiveUp {

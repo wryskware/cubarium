@@ -343,9 +343,37 @@ fn pack_probe(args: &[String]) {
                     near_ahead = near_ahead.min(d);
                 }
             }
+            // BONDS-FEED: what its tactic did and why it does not hunt (its label, memory,
+            // meeting, the prey it would choose and the packmates it holds), and a carrier's
+            // escrow against the instalment its reserve must pay each tick.
+            let mem = fa.hound(a.id).copied().unwrap_or_default();
+            let (pick, mates) = fa.hound_choice(a.id);
+            let pick = pick.map_or("-".to_string(), |(t, s)| {
+                format!("{t}:v={:.2}/meat={:.2}/use={:.2}/pk={:.2}/grp={}/n={}/risk={:.2}/cost={:.2}", s.value, s.meat, s.usable, s.p_kill, s.in_group, s.hounds, s.risk, s.chase_cost)
+            });
+            let gave_up_s = if mem.gave_up_tick > 0 { (view.tick.saturating_sub(mem.gave_up_tick)) as f64 / f64::from(TICK_HZ) } else { f64::NAN };
+            let sc = cubarium_voxel_fauna::effective_config(&params.fauna, a);
+            let rule = sc.reproduction;
+            let instal = rule.package_cost(&sc) / rule.gestation_ticks().max(1) as f64;
+            let escrow = a.reproduction.escrow.map_or("-".to_string(), |e| {
+                format!("{}/{}:young={}:paid={:.3}:instal={:.6}", e.ticks, rule.gestation_ticks(), e.young, e.organic, instal * f64::from(e.young.max(1)))
+            });
             println!(
-                "A,{sec},id={},pack={pk},pup={pup},body={:.3},state={:?},rest={:?},eating={},emerg={},fullness={:.3},stomach/K={:.3},d_den={:.1},homing={},speed={:.2},site=({},{},{}),near_browser={:.1},ahead={:.1},hunt={:?},strike={}",
-                a.id, a.body, a.state, a.rest, a.eating, a.emergency, a.reserve / cap, a.stomach.organic() / k, dden, a.homing_ticks, a.speed_m_s, a.site.x, a.site.y, a.site.z, near, near_ahead, a.hunt.mode, a.strike.is_some(),
+                "A,{sec},id={},pack={pk},pup={pup},body={:.3},state={:?},rest={:?},eating={},emerg={},fullness={:.3},reserve={:.4},stomach/K={:.3},d_den={:.1},homing={},speed={:.2},site=({},{},{}),near_browser={:.1},ahead={:.1},hunt={:?},strike={},held={},still={},steer={:?},target={:?},committed={},meet={:?},gave_up_s={:.0},carcass={:?},mates={mates},choice={pick},escrow={escrow},sensed={}",
+                a.id, a.body, a.state, a.rest, a.eating, a.emergency, a.reserve / cap, a.reserve, a.stomach.organic() / k, dden, a.homing_ticks, a.speed_m_s, a.site.x, a.site.y, a.site.z, near, near_ahead, a.hunt.mode, a.strike.is_some(),
+                fa.hound_held(a.id).unwrap_or("-"),
+                cubarium_voxel_fauna::still_reason(fa, a).unwrap_or("-"),
+                fa.steer_of(a.id),
+                mem.target,
+                mem.committed,
+                mem.meet.phase,
+                gave_up_s,
+                mem.carcass,
+                fa.hound_refusals(a.id)
+                    .iter()
+                    .map(|(t, l, s, w, why)| format!("{t}/{}/{s:.2}/{w:.2}/{why}", Founder::ALL.get(usize::from(*l)).map_or("?", |f| f.name())))
+                    .collect::<Vec<_>>()
+                    .join(";"),
             );
         }
     }

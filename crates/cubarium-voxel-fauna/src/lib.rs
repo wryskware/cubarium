@@ -8396,6 +8396,27 @@ impl Fauna {
         crate::pack::tactics::values(self, id)
     }
 
+    /// BONDS-FEED's readout (the per-hound trace): the label Veilhound `id`'s tactic gave its
+    /// last decision (its held intent's name), `None` when that decision set none (a meeting,
+    /// a drag, a chase step). Bookkeeping: no rule reads it.
+    pub fn hound_held(&self, id: u64) -> Option<&'static str> {
+        self.side().hound_teach.get(&id).map(|t| t.held)
+    }
+
+    /// BONDS-FEED's readout: the prey Veilhound `id` would choose now if it chose
+    /// ([`crate::pack::tactics::choose`], before the route check), with its assessment; and
+    /// the grown packmates it holds by its own bonds. Bookkeeping: no rule reads it.
+    pub fn hound_choice(&self, id: u64) -> (Option<(u64, Assess)>, usize) {
+        crate::pack::tactics::choice(self, id)
+    }
+
+    /// BONDS-FEED's readout: why Veilhound `id` passes over each prey it senses, `(prey id,
+    /// lineage index, estimated size, its window, the first gate that refuses it or "ok")`.
+    /// Bookkeeping: no rule reads it.
+    pub fn hound_refusals(&self, id: u64) -> Vec<(u64, u8, f64, f64, &'static str)> {
+        crate::pack::tactics::refusals(self, id)
+    }
+
     /// EDGE's readout: which layer set the founder `id`'s held actions on its last
     /// controller sample, `None` before its first.
     pub fn steer_of(&self, id: u64) -> Option<Steer> {
