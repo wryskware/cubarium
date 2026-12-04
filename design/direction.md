@@ -663,6 +663,10 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
 - **Bellwing model: lighter colours, iridescent wings** (Wrysk, 2026-12-04, on the high-detail bellwing model
   at the smaller size): "i forgot how dark the original bellwing concept are was. can we lighten the colors on
   the model? and the wings should read as irridescant". How much lighter is not given; options to be shown.
+  - On the three feather-scale takes (`/build/scratch/BIRD/r4/gpt-r4-slat-throat-scaled-strip.png`): "(1) or
+    (3) for the throats. but ugh we needa keep reminding gpt to not do fucking outter glow. these should be
+    transparent pngs.." Take 1 is the looser, fluffier bib; take 3 the larger flatter scales with pale rims.
+    Concept images: no outer glow, transparent background.
 - **Veilhound breeding follows the dry season** (2026-12-02, a leaning, asked while reviewing neon's clock
   package `eco-c2-clocks`, which moved the breeding window onto a fixed 8-hour year unrelated to the Core's dry
   season): "probably after dry season. its roughly the same timeframe?" It is not the same timeframe in that
