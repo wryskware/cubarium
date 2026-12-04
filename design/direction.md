@@ -676,6 +676,13 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   need to actually redo the bellwing's palette. also the proboscusy thing was always a bit too pale for me but
   i couldnt get the right color theory balanced on the older pass." New palettes to be shown as options; the
   siphon gets a stronger colour the palette is balanced around.
+  - On the four bib concepts (`/build/scratch/BIRD/r4/gpt-r5-slat-throat-bib-sheet.png`): "i dont like how any
+    of the most recent generations make two separate sections- the throat and the bib. i kinda wanted one
+    oblong piece." Wrysk also meant to show a picture of the scale pattern they had in mind; only a screenshot
+    of the model arrived, so the pattern reference is still to come.
+  - Bellwing palettes (`/build/scratch/BIRD/models/bellwing/bellwing-palette-sheet.png`): "vivid plum or
+    cobalt-cyan. we could even have both maybe or a mix? dimorphism? lineages?" Two palettes in play; how both
+    might be used is an open question Wrysk raised, not a decision.
 - **Veilhound breeding follows the dry season** (2026-12-02, a leaning, asked while reviewing neon's clock
   package `eco-c2-clocks`, which moved the breeding window onto a fixed 8-hour year unrelated to the Core's dry
   season): "probably after dry season. its roughly the same timeframe?" It is not the same timeframe in that
