@@ -632,6 +632,10 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   - On the tail-pad variant (`/build/scratch/BIRD/r3/gpt-r3-tail-pad-sheet.png`): "id make the head more bird like
     but im not opposed to four legs since we have a lot of hexapod animals already". Four legs plus wings is
     acceptable for the bird; the head should read as a bird's.
+  - On the bird-head rendering (`/build/scratch/BIRD/r3/gpt-r3-tail-pad-birdhead-sheet.png`): "yeah that raelyl did
+    a bad job. it took bird and made the rest of the body more bird and changed the wings. maybe lets just skip to
+    seeing what a voxel model at the highest detail looks like for this one. id also like to see models for the
+    (wingtipped accented) flag-hands, the spoon tips, frill-ray, and slat-throat".
 - **Veilhound breeding follows the dry season** (2026-12-02, a leaning, asked while reviewing neon's clock
   package `eco-c2-clocks`, which moved the breeding window onto a fixed 8-hour year unrelated to the Core's dry
   season): "probably after dry season. its roughly the same timeframe?" It is not the same timeframe in that
