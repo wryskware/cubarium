@@ -1362,3 +1362,101 @@ impl Default for LightConfig {
         }
     }
 }
+
+/// **A lineage's social memory** (BONDS stage 1, `fauna.founders.<lineage>.social`): the bond
+/// table each body keeps of the others it knows, the pedigree it reads relatedness from, and the
+/// identified scent marks it lays on its ground. `None` for a lineage that keeps no bonds; the
+/// Veilhound's are [`Social::VEILHOUND`]. Time knobs are in world days
+/// ([`LifeConfig::ecological_day_s`]), so they follow the world's day as the pack's times do.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+// A knob a saved or authored config lacks takes its default (SAVE-EXTENSIBLE).
+#[serde(default)]
+pub struct Social {
+    /// The most bodies one remembers, slots: a capacity and the cost bound. 8.
+    pub bond_slots: u32,
+    /// A sensed relative this near, both calm, counts as time together, metres. 4.
+    pub bond_near_m: f64,
+    /// Time together that takes a stranger's tie towards `group_level`, world days. 5.
+    pub familiar_after_days: f64,
+    /// Half-life of a tie while apart, world days. 20.
+    pub half_fade_days: f64,
+    /// Resting or eating within `bond_near_m` counts this many times plain time together. 2.
+    pub together_rest_weight: f64,
+    /// Each tick of a food transfer counts this many times time together, on both care ties. 2.
+    pub care_weight: f64,
+    /// A tie at or above this is no longer a stranger's, strength 0-1. 0.25.
+    pub familiar_level: f64,
+    /// A tie at or above this, both ways, makes a packmate (the read-out's edge, a mark's
+    /// class), strength 0-1. 0.5.
+    pub group_level: f64,
+    /// A tie faded under this frees its slot, strength 0-1. 0.05.
+    pub bond_drop: f64,
+    /// The carrier's and the newborn's tie at birth, strength 0-1. 1.
+    pub birth_bond: f64,
+    /// The newborn's tie with its carrier's mate and the grown resting at the den, strength. 0.5.
+    pub birth_bond_others: f64,
+    /// Littermates' tie at birth, strength. 0.5.
+    pub littermate_bond: f64,
+    /// A companion's tie needed to court it, strength. 0.5.
+    pub pair_level: f64,
+    /// How often an unpaired grown adult weighs its candidates, seconds. 10.
+    pub pair_check_s: f64,
+    /// A candidate this related or more waits for `kin_patience_days`, relatedness. 0.25.
+    pub kin_close_r: f64,
+    /// Time unpaired as an adult before a close relative is accepted, world days. 10.
+    pub kin_patience_days: f64,
+    /// A conception needs the mate met within this, world days. 2.
+    pub mate_recent_days: f64,
+    /// A dependent that met no carer this long follows any grown body of its lineage, world
+    /// days. 0.5.
+    pub orphan_days: f64,
+    /// A den not slept at this long is forgotten, world days. 10.
+    pub den_forget_days: f64,
+    /// Side of a mark cell, metres (columns; height ignored). 2.
+    pub mark_cell_m: f64,
+    /// Read-time half-life of a mark, world days. 2.
+    pub mark_half_life_days: f64,
+    /// A mark counts while its fade is above this fraction. 0.25 (about two half-lives).
+    pub mark_fresh: f64,
+    /// A body re-marks its own cell no sooner than this, world days. 0.5.
+    pub mark_refresh_days: f64,
+    /// Founding and arrival place a new group's den at least this far from the dens living
+    /// bodies remember, metres. 20.
+    pub found_den_spacing_m: f64,
+}
+
+impl Social {
+    /// The Veilhound's table (the stage-1 bond plan, 2026-12-04).
+    pub const VEILHOUND: Social = Social {
+        bond_slots: 8,
+        bond_near_m: 4.0,
+        familiar_after_days: 5.0,
+        half_fade_days: 20.0,
+        together_rest_weight: 2.0,
+        care_weight: 2.0,
+        familiar_level: 0.25,
+        group_level: 0.5,
+        bond_drop: 0.05,
+        birth_bond: 1.0,
+        birth_bond_others: 0.5,
+        littermate_bond: 0.5,
+        pair_level: 0.5,
+        pair_check_s: 10.0,
+        kin_close_r: 0.25,
+        kin_patience_days: 10.0,
+        mate_recent_days: 2.0,
+        orphan_days: 0.5,
+        den_forget_days: 10.0,
+        mark_cell_m: 2.0,
+        mark_half_life_days: 2.0,
+        mark_fresh: 0.25,
+        mark_refresh_days: 0.5,
+        found_den_spacing_m: 20.0,
+    };
+}
+
+impl Default for Social {
+    fn default() -> Social {
+        Social::VEILHOUND
+    }
+}

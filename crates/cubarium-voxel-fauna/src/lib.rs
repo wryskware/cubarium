@@ -274,6 +274,12 @@ pub use body::{
 };
 mod den;
 pub use den::{DenQuality, den_quality};
+pub mod bonds;
+pub mod kin;
+pub mod marks;
+pub mod social;
+#[cfg(test)]
+mod bonds_core_tests;
 mod edit;
 pub use edit::{ArrivalAge, BodySpec, BodyStage, Group, Lifted, Placed, Spot};
 
@@ -304,7 +310,7 @@ pub use manifest::{
     BLIND_INPUTS, BLIND_OUTPUTS, BROWSER_INPUTS, BROWSER_OUTPUTS, SCENT_REFERENCE, TREMOR_REFERENCE,
     HEIGHT_REFERENCE_M,
 };
-pub use knobs::{ArrivalConfig, ArrivalMode, CueConfig, FoundingConfig, HuntConfig, LifeConfig, LightConfig, PerceptionConfig, PredationConfig, ScentConfig, TeacherConfig};
+pub use knobs::{ArrivalConfig, ArrivalMode, CueConfig, FoundingConfig, HuntConfig, LifeConfig, LightConfig, PerceptionConfig, PredationConfig, ScentConfig, Social, TeacherConfig};
 pub use hunt::{FruitlessPatch, HuntMemory, HuntMode, accepts, attack_chance, attack_preference, encounter_share, profitability, FRUITLESS_SLOTS};
 pub use pose::Pose;
 pub use flight::{flyer_fits_on_face, flyer_sheltered};
@@ -321,6 +327,10 @@ pub const FOUNDING_MOTHER_BIT: u64 = 1 << 63;
 /// A pack's founding group: this bit over its pack id (a family's group is its first
 /// founder's id, which never reaches it).
 pub const FOUNDING_PACK_TAG: u64 = 1 << 40;
+
+/// A bonded group's founding group ([`Fauna::found_group`]): this bit over its label, the
+/// founding pair's lower id.
+pub const FOUNDING_GROUP_TAG: u64 = 1 << 41;
 
 /// The founding mother id of founding group `group` ([`FOUNDING_MOTHER_BIT`]).
 pub const fn founding_mother(group: u64) -> u64 {
@@ -5737,6 +5747,10 @@ pub struct FaunaCore {
     /// saved (the graph is rebuilt from the loaded terrain); a save from before has none.
     #[serde(default)]
     pub(crate) scent: scent::ScentField,
+    /// **The identified scent marks** (BONDS stage 1, [`marks::MarkField`]): who marked each
+    /// column cell and when. Saved by name with its cell size; a save from before has none.
+    #[serde(default, skip_serializing_if = "marks::MarkField::is_empty")]
+    pub(crate) marks: marks::MarkField,
     /// **The static beacons** (S3, [`light::Beacons`]): flowers and glowcaps, rebuilt on the
     /// plant clock. Not saved.
     #[serde(skip)]
@@ -7533,6 +7547,7 @@ impl FaunaCore {
             pup_den_paths: FxHashMap::default(),
             place_queries: places::QueryCaches::default(),
             scent: scent::ScentField::default(),
+            marks: marks::MarkField::default(),
             beacons: light::Beacons::default(),
             light_bodies: light::BodyLights::default(),
             blooms: flight::BloomCache::default(),
@@ -8817,6 +8832,75 @@ impl Fauna {
         })
     }
 
+    /// **Body `id`'s den** (BONDS stage 1): the face its place memory calls home, if any. Its
+    /// own, not a pack's.
+    pub fn den_of(&self, id: u64) -> Option<Site> {
+        self.side().place_memory.get(&id).and_then(|m| m.den)
+    }
+
+    /// **A bonded group founded at `den`** (BONDS stage 1, the bond plan §2 "Founding"):
+    /// `size` grown adults of `founder` introduced on the den's face as
+    /// [`Command::IntroduceFounderOnFace`] introduces them (booked as every introduced adult
+    /// is). The first two are an unrelated mated pair, each with fresh synthetic parents and
+    /// grandparents ([`kin::Kin::founder`]); the rest are helpers, the pair's grown young
+    /// (their pedigree's parents are the pair). Every tie among them starts at full strength
+    /// (mates; parent and young; siblings as companions), and every member's den is `den`.
+    /// [`Animal::mother`] keeps a synthetic founding mother shared by the group, so no founder
+    /// reads as dependent. Returns the members in id order: empty for a lineage with no social
+    /// table, or when none could be placed. No pack record is made.
+    pub fn found_group(
+        &mut self,
+        world: &World,
+        den: Site,
+        founder: Founder,
+        stores: StartingStores,
+        heading_rad: f64,
+        size: usize,
+    ) -> Vec<u64> {
+        let Some(rules) = bonds::Rules::of(self.config(), founder) else { return Vec::new() };
+        let mut members = Vec::new();
+        for _ in 0..size {
+            if !self.apply(world, Command::IntroduceFounderOnFace { site: den, founder, stores, heading_rad }) {
+                break;
+            }
+            members.push(self.ledger.births - 1);
+        }
+        let Some(&label) = members.first() else { return members };
+        self.record_founding_family(&members, FOUNDING_GROUP_TAG | label);
+        let now = self.tick;
+        let pair: Vec<u64> = members.iter().copied().take(2).collect();
+        let kin_of = |id: u64| -> kin::Kin {
+            if pair.contains(&id) {
+                kin::Kin::founder(id)
+            } else {
+                let (a, b) = (pair[0], pair[1]);
+                let (ka, kb) = (kin::Kin::founder(a), kin::Kin::founder(b));
+                kin::Kin { parents: [a, b], grandparents: [ka.parents[0], ka.parents[1], kb.parents[0], kb.parents[1]] }
+            }
+        };
+        let kind = |holder: u64, peer: u64| -> bonds::BondKind {
+            match (pair.contains(&holder), pair.contains(&peer)) {
+                (true, true) => bonds::BondKind::Mate,
+                (true, false) => bonds::BondKind::Young,
+                (false, true) => bonds::BondKind::Parent,
+                (false, false) => bonds::BondKind::Companion,
+            }
+        };
+        // ECS-S8a: between ticks, an out-of-tick lane.
+        self.lane(|cx| {
+            for &m in &members {
+                cx.side.kin.insert(m, kin_of(m));
+                let mut t = bonds::Bonds::default();
+                for &p in members.iter().filter(|&&p| p != m) {
+                    t.note(p, kind(m, p), 1.0, now, &rules, 0);
+                }
+                cx.side.bonds.insert(m, t);
+                cx.side.place_memory.entry(m).or_default().set_den(Some(den), now);
+            }
+        });
+        members
+    }
+
     pub fn view(&self) -> FaunaView<'_> {
         self.core().view_of(self.roster())
     }
@@ -9389,7 +9473,7 @@ crate::memory::owner!(FaunaCore {
     vectors [anchored_aside, seed_voids, pack_events, calls, packs, remains]
     maps [last_call]
     fields [config, larvae, colony_events, clutches, census_readout, larva_laying, controllers, grid_scratch, factories,
-        tap, open_air, pack_routes, route_l0, route_water, place_queries, scent,
+        tap, open_air, pack_routes, route_l0, route_water, place_queries, scent, marks,
         beacons, face_sky, dry, ledges, nest, pack_paths, den_paths, pup_den_paths]
 });
 crate::memory::owner!(CensusReadout { vectors [predation] maps [] fields [] });

@@ -2081,7 +2081,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.groundcover_founder_cover` | 1.0 | fraction of a face | [0, 1] | 0.25–1 | - | placeholder | ground-cover field: cover one founder fills on its face, its stocks at a founder stand's per-face fill |
 | `flora.productivity_scale` | 1.0 | x | [0, inf) | 0.25–10 log | - | decision | explicit primary-production multiplier (P_world): scales photosynthetic assimilation, foliage/wood regrowth caps, fruit/nectar output, vine growth/flowers/fruit, and film growth without changing LAI, shading, or transpiration |
 
-**`fauna.*`** (6303 rows)
+**`fauna.*`** (6567 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -2649,6 +2649,30 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.littershredder.pack.tactics.whelp_leave_hunger` | (absent) | fraction | [0, 1] |  | - | placeholder | VH-HOLD: a hungry breeder carrying a litter leaves its den hold to hunt once its own hunger (1 - reserve fraction) is at least this (1: only an emergency releases it) |
 | `fauna.founders.littershredder.pack.tactics.whelp_join_hunt` | (absent) | switch | [0, 1] |  | - | placeholder | VH-HOLD: a hungry breeder carrying a litter leaves with a hunt it senses: a hunt cue heard, one in hand, or a packmate seen walking away from the den outside its radius (false: hunger only) |
 | `fauna.founders.littershredder.pack.tactics.whelp_leave_deg` | (absent) | deg | [0, inf) |  | - | placeholder | VH-HOLD: ...a packmate heading within this of straight away from the den is leaving |
+| `fauna.founders.littershredder.social.bond_slots` | (absent) | slots | [0, inf) |  | - | placeholder | BONDS: the most bodies one remembers (a capacity and the cost bound) |
+| `fauna.founders.littershredder.social.bond_near_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS: a sensed relative this near, both calm, counts as time together |
+| `fauna.founders.littershredder.social.familiar_after_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: time together that takes a stranger's tie towards group_level (s <- s + dt / this x w x (1 - s)); the social dial scales it by at most its amplitude |
+| `fauna.founders.littershredder.social.half_fade_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: half-life of a tie while apart, applied when the slot is read |
+| `fauna.founders.littershredder.social.together_rest_weight` | (absent) | x time together | [0, inf) |  | - | placeholder | BONDS: resting or eating within bond_near_m counts this many times plain time together |
+| `fauna.founders.littershredder.social.care_weight` | (absent) | x time together | [0, inf) |  | - | placeholder | BONDS: each tick of a food transfer counts this many times time together, on both care ties |
+| `fauna.founders.littershredder.social.familiar_level` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a tie at or above this is not a stranger's; a full table replaces its weakest slot only below this |
+| `fauna.founders.littershredder.social.group_level` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a tie at or above this both ways makes a packmate (the read-out's edge, a mark's class); a dependent's care tie never fades below it |
+| `fauna.founders.littershredder.social.bond_drop` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a tie faded under this frees its slot |
+| `fauna.founders.littershredder.social.birth_bond` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: the carrier's and the newborn's tie at birth |
+| `fauna.founders.littershredder.social.birth_bond_others` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: the newborn's tie with its carrier's mate and the grown resting at the den |
+| `fauna.founders.littershredder.social.littermate_bond` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: littermates' tie at birth |
+| `fauna.founders.littershredder.social.pair_level` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a companion's tie needed to court it |
+| `fauna.founders.littershredder.social.pair_check_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS: how often an unpaired grown adult weighs its candidates |
+| `fauna.founders.littershredder.social.kin_close_r` | (absent) | relatedness | [0, 1] |  | - | placeholder | BONDS: a candidate this related or more waits for kin_patience_days |
+| `fauna.founders.littershredder.social.kin_patience_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: time unpaired as an adult before a close relative is accepted |
+| `fauna.founders.littershredder.social.mate_recent_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a conception needs the mate met within this |
+| `fauna.founders.littershredder.social.orphan_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a dependent that met no carer this long follows any grown body of its lineage |
+| `fauna.founders.littershredder.social.den_forget_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a den not slept at this long is forgotten |
+| `fauna.founders.littershredder.social.mark_cell_m` | (absent) | m | (0, inf) |  | - | placeholder | BONDS: side of a scent-mark cell (columns, x wraps, height ignored); a changed value drops the laid marks |
+| `fauna.founders.littershredder.social.mark_half_life_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: read-time half-life of a scent mark; marks never diffuse |
+| `fauna.founders.littershredder.social.mark_fresh` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS: a mark counts while its fade is above this |
+| `fauna.founders.littershredder.social.mark_refresh_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a body re-marks its own cell no sooner than this |
+| `fauna.founders.littershredder.social.found_den_spacing_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS: founding and arrival place a new group's den at least this far from the dens living bodies remember |
 | `fauna.founders.littershredder.temperament.amplitude.bold` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a bold-shy score of +-1 shifts each knob it maps (flight and calm distances, the defence's weights, a hound's test, commitment and give-up) by up to this share of itself (0: inert) |
 | `fauna.founders.littershredder.temperament.amplitude.social` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a social-loner score of +-1 shifts each knob it maps (herd comfort and pull, the young's roam and excursions, the nursing leash, curiosity) by up to this share of itself (0: inert) |
 | `fauna.founders.littershredder.temperament.amplitude.restless` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a restless-patient score of +-1 shifts each knob it maps (rest bouts, pauses, deep sleep, ambush waits, commitment, patch leaving) by up to this share of itself (0: inert) |
@@ -3185,6 +3209,30 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.frondgrazer.pack.tactics.whelp_leave_hunger` | (absent) | fraction | [0, 1] |  | - | placeholder | VH-HOLD: a hungry breeder carrying a litter leaves its den hold to hunt once its own hunger (1 - reserve fraction) is at least this (1: only an emergency releases it) |
 | `fauna.founders.frondgrazer.pack.tactics.whelp_join_hunt` | (absent) | switch | [0, 1] |  | - | placeholder | VH-HOLD: a hungry breeder carrying a litter leaves with a hunt it senses: a hunt cue heard, one in hand, or a packmate seen walking away from the den outside its radius (false: hunger only) |
 | `fauna.founders.frondgrazer.pack.tactics.whelp_leave_deg` | (absent) | deg | [0, inf) |  | - | placeholder | VH-HOLD: ...a packmate heading within this of straight away from the den is leaving |
+| `fauna.founders.frondgrazer.social.bond_slots` | (absent) | slots | [0, inf) |  | - | placeholder | BONDS: the most bodies one remembers (a capacity and the cost bound) |
+| `fauna.founders.frondgrazer.social.bond_near_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS: a sensed relative this near, both calm, counts as time together |
+| `fauna.founders.frondgrazer.social.familiar_after_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: time together that takes a stranger's tie towards group_level (s <- s + dt / this x w x (1 - s)); the social dial scales it by at most its amplitude |
+| `fauna.founders.frondgrazer.social.half_fade_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: half-life of a tie while apart, applied when the slot is read |
+| `fauna.founders.frondgrazer.social.together_rest_weight` | (absent) | x time together | [0, inf) |  | - | placeholder | BONDS: resting or eating within bond_near_m counts this many times plain time together |
+| `fauna.founders.frondgrazer.social.care_weight` | (absent) | x time together | [0, inf) |  | - | placeholder | BONDS: each tick of a food transfer counts this many times time together, on both care ties |
+| `fauna.founders.frondgrazer.social.familiar_level` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a tie at or above this is not a stranger's; a full table replaces its weakest slot only below this |
+| `fauna.founders.frondgrazer.social.group_level` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a tie at or above this both ways makes a packmate (the read-out's edge, a mark's class); a dependent's care tie never fades below it |
+| `fauna.founders.frondgrazer.social.bond_drop` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a tie faded under this frees its slot |
+| `fauna.founders.frondgrazer.social.birth_bond` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: the carrier's and the newborn's tie at birth |
+| `fauna.founders.frondgrazer.social.birth_bond_others` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: the newborn's tie with its carrier's mate and the grown resting at the den |
+| `fauna.founders.frondgrazer.social.littermate_bond` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: littermates' tie at birth |
+| `fauna.founders.frondgrazer.social.pair_level` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a companion's tie needed to court it |
+| `fauna.founders.frondgrazer.social.pair_check_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS: how often an unpaired grown adult weighs its candidates |
+| `fauna.founders.frondgrazer.social.kin_close_r` | (absent) | relatedness | [0, 1] |  | - | placeholder | BONDS: a candidate this related or more waits for kin_patience_days |
+| `fauna.founders.frondgrazer.social.kin_patience_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: time unpaired as an adult before a close relative is accepted |
+| `fauna.founders.frondgrazer.social.mate_recent_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a conception needs the mate met within this |
+| `fauna.founders.frondgrazer.social.orphan_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a dependent that met no carer this long follows any grown body of its lineage |
+| `fauna.founders.frondgrazer.social.den_forget_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a den not slept at this long is forgotten |
+| `fauna.founders.frondgrazer.social.mark_cell_m` | (absent) | m | (0, inf) |  | - | placeholder | BONDS: side of a scent-mark cell (columns, x wraps, height ignored); a changed value drops the laid marks |
+| `fauna.founders.frondgrazer.social.mark_half_life_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: read-time half-life of a scent mark; marks never diffuse |
+| `fauna.founders.frondgrazer.social.mark_fresh` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS: a mark counts while its fade is above this |
+| `fauna.founders.frondgrazer.social.mark_refresh_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a body re-marks its own cell no sooner than this |
+| `fauna.founders.frondgrazer.social.found_den_spacing_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS: founding and arrival place a new group's den at least this far from the dens living bodies remember |
 | `fauna.founders.frondgrazer.temperament.amplitude.bold` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a bold-shy score of +-1 shifts each knob it maps (flight and calm distances, the defence's weights, a hound's test, commitment and give-up) by up to this share of itself (0: inert) |
 | `fauna.founders.frondgrazer.temperament.amplitude.social` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a social-loner score of +-1 shifts each knob it maps (herd comfort and pull, the young's roam and excursions, the nursing leash, curiosity) by up to this share of itself (0: inert) |
 | `fauna.founders.frondgrazer.temperament.amplitude.restless` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a restless-patient score of +-1 shifts each knob it maps (rest bouts, pauses, deep sleep, ambush waits, commitment, patch leaving) by up to this share of itself (0: inert) |
@@ -3721,6 +3769,30 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.lanternjaw.pack.tactics.whelp_leave_hunger` | (absent) | fraction | [0, 1] |  | - | placeholder | VH-HOLD: a hungry breeder carrying a litter leaves its den hold to hunt once its own hunger (1 - reserve fraction) is at least this (1: only an emergency releases it) |
 | `fauna.founders.lanternjaw.pack.tactics.whelp_join_hunt` | (absent) | switch | [0, 1] |  | - | placeholder | VH-HOLD: a hungry breeder carrying a litter leaves with a hunt it senses: a hunt cue heard, one in hand, or a packmate seen walking away from the den outside its radius (false: hunger only) |
 | `fauna.founders.lanternjaw.pack.tactics.whelp_leave_deg` | (absent) | deg | [0, inf) |  | - | placeholder | VH-HOLD: ...a packmate heading within this of straight away from the den is leaving |
+| `fauna.founders.lanternjaw.social.bond_slots` | (absent) | slots | [0, inf) |  | - | placeholder | BONDS: the most bodies one remembers (a capacity and the cost bound) |
+| `fauna.founders.lanternjaw.social.bond_near_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS: a sensed relative this near, both calm, counts as time together |
+| `fauna.founders.lanternjaw.social.familiar_after_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: time together that takes a stranger's tie towards group_level (s <- s + dt / this x w x (1 - s)); the social dial scales it by at most its amplitude |
+| `fauna.founders.lanternjaw.social.half_fade_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: half-life of a tie while apart, applied when the slot is read |
+| `fauna.founders.lanternjaw.social.together_rest_weight` | (absent) | x time together | [0, inf) |  | - | placeholder | BONDS: resting or eating within bond_near_m counts this many times plain time together |
+| `fauna.founders.lanternjaw.social.care_weight` | (absent) | x time together | [0, inf) |  | - | placeholder | BONDS: each tick of a food transfer counts this many times time together, on both care ties |
+| `fauna.founders.lanternjaw.social.familiar_level` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a tie at or above this is not a stranger's; a full table replaces its weakest slot only below this |
+| `fauna.founders.lanternjaw.social.group_level` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a tie at or above this both ways makes a packmate (the read-out's edge, a mark's class); a dependent's care tie never fades below it |
+| `fauna.founders.lanternjaw.social.bond_drop` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a tie faded under this frees its slot |
+| `fauna.founders.lanternjaw.social.birth_bond` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: the carrier's and the newborn's tie at birth |
+| `fauna.founders.lanternjaw.social.birth_bond_others` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: the newborn's tie with its carrier's mate and the grown resting at the den |
+| `fauna.founders.lanternjaw.social.littermate_bond` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: littermates' tie at birth |
+| `fauna.founders.lanternjaw.social.pair_level` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a companion's tie needed to court it |
+| `fauna.founders.lanternjaw.social.pair_check_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS: how often an unpaired grown adult weighs its candidates |
+| `fauna.founders.lanternjaw.social.kin_close_r` | (absent) | relatedness | [0, 1] |  | - | placeholder | BONDS: a candidate this related or more waits for kin_patience_days |
+| `fauna.founders.lanternjaw.social.kin_patience_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: time unpaired as an adult before a close relative is accepted |
+| `fauna.founders.lanternjaw.social.mate_recent_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a conception needs the mate met within this |
+| `fauna.founders.lanternjaw.social.orphan_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a dependent that met no carer this long follows any grown body of its lineage |
+| `fauna.founders.lanternjaw.social.den_forget_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a den not slept at this long is forgotten |
+| `fauna.founders.lanternjaw.social.mark_cell_m` | (absent) | m | (0, inf) |  | - | placeholder | BONDS: side of a scent-mark cell (columns, x wraps, height ignored); a changed value drops the laid marks |
+| `fauna.founders.lanternjaw.social.mark_half_life_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: read-time half-life of a scent mark; marks never diffuse |
+| `fauna.founders.lanternjaw.social.mark_fresh` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS: a mark counts while its fade is above this |
+| `fauna.founders.lanternjaw.social.mark_refresh_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a body re-marks its own cell no sooner than this |
+| `fauna.founders.lanternjaw.social.found_den_spacing_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS: founding and arrival place a new group's den at least this far from the dens living bodies remember |
 | `fauna.founders.lanternjaw.temperament.amplitude.bold` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a bold-shy score of +-1 shifts each knob it maps (flight and calm distances, the defence's weights, a hound's test, commitment and give-up) by up to this share of itself (0: inert) |
 | `fauna.founders.lanternjaw.temperament.amplitude.social` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a social-loner score of +-1 shifts each knob it maps (herd comfort and pull, the young's roam and excursions, the nursing leash, curiosity) by up to this share of itself (0: inert) |
 | `fauna.founders.lanternjaw.temperament.amplitude.restless` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a restless-patient score of +-1 shifts each knob it maps (rest bouts, pauses, deep sleep, ambush waits, commitment, patch leaving) by up to this share of itself (0: inert) |
@@ -4257,6 +4329,30 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.capgnawer.pack.tactics.whelp_leave_hunger` | (absent) | fraction | [0, 1] |  | - | placeholder | VH-HOLD: a hungry breeder carrying a litter leaves its den hold to hunt once its own hunger (1 - reserve fraction) is at least this (1: only an emergency releases it) |
 | `fauna.founders.capgnawer.pack.tactics.whelp_join_hunt` | (absent) | switch | [0, 1] |  | - | placeholder | VH-HOLD: a hungry breeder carrying a litter leaves with a hunt it senses: a hunt cue heard, one in hand, or a packmate seen walking away from the den outside its radius (false: hunger only) |
 | `fauna.founders.capgnawer.pack.tactics.whelp_leave_deg` | (absent) | deg | [0, inf) |  | - | placeholder | VH-HOLD: ...a packmate heading within this of straight away from the den is leaving |
+| `fauna.founders.capgnawer.social.bond_slots` | (absent) | slots | [0, inf) |  | - | placeholder | BONDS: the most bodies one remembers (a capacity and the cost bound) |
+| `fauna.founders.capgnawer.social.bond_near_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS: a sensed relative this near, both calm, counts as time together |
+| `fauna.founders.capgnawer.social.familiar_after_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: time together that takes a stranger's tie towards group_level (s <- s + dt / this x w x (1 - s)); the social dial scales it by at most its amplitude |
+| `fauna.founders.capgnawer.social.half_fade_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: half-life of a tie while apart, applied when the slot is read |
+| `fauna.founders.capgnawer.social.together_rest_weight` | (absent) | x time together | [0, inf) |  | - | placeholder | BONDS: resting or eating within bond_near_m counts this many times plain time together |
+| `fauna.founders.capgnawer.social.care_weight` | (absent) | x time together | [0, inf) |  | - | placeholder | BONDS: each tick of a food transfer counts this many times time together, on both care ties |
+| `fauna.founders.capgnawer.social.familiar_level` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a tie at or above this is not a stranger's; a full table replaces its weakest slot only below this |
+| `fauna.founders.capgnawer.social.group_level` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a tie at or above this both ways makes a packmate (the read-out's edge, a mark's class); a dependent's care tie never fades below it |
+| `fauna.founders.capgnawer.social.bond_drop` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a tie faded under this frees its slot |
+| `fauna.founders.capgnawer.social.birth_bond` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: the carrier's and the newborn's tie at birth |
+| `fauna.founders.capgnawer.social.birth_bond_others` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: the newborn's tie with its carrier's mate and the grown resting at the den |
+| `fauna.founders.capgnawer.social.littermate_bond` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: littermates' tie at birth |
+| `fauna.founders.capgnawer.social.pair_level` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a companion's tie needed to court it |
+| `fauna.founders.capgnawer.social.pair_check_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS: how often an unpaired grown adult weighs its candidates |
+| `fauna.founders.capgnawer.social.kin_close_r` | (absent) | relatedness | [0, 1] |  | - | placeholder | BONDS: a candidate this related or more waits for kin_patience_days |
+| `fauna.founders.capgnawer.social.kin_patience_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: time unpaired as an adult before a close relative is accepted |
+| `fauna.founders.capgnawer.social.mate_recent_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a conception needs the mate met within this |
+| `fauna.founders.capgnawer.social.orphan_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a dependent that met no carer this long follows any grown body of its lineage |
+| `fauna.founders.capgnawer.social.den_forget_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a den not slept at this long is forgotten |
+| `fauna.founders.capgnawer.social.mark_cell_m` | (absent) | m | (0, inf) |  | - | placeholder | BONDS: side of a scent-mark cell (columns, x wraps, height ignored); a changed value drops the laid marks |
+| `fauna.founders.capgnawer.social.mark_half_life_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: read-time half-life of a scent mark; marks never diffuse |
+| `fauna.founders.capgnawer.social.mark_fresh` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS: a mark counts while its fade is above this |
+| `fauna.founders.capgnawer.social.mark_refresh_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a body re-marks its own cell no sooner than this |
+| `fauna.founders.capgnawer.social.found_den_spacing_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS: founding and arrival place a new group's den at least this far from the dens living bodies remember |
 | `fauna.founders.capgnawer.temperament.amplitude.bold` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a bold-shy score of +-1 shifts each knob it maps (flight and calm distances, the defence's weights, a hound's test, commitment and give-up) by up to this share of itself (0: inert) |
 | `fauna.founders.capgnawer.temperament.amplitude.social` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a social-loner score of +-1 shifts each knob it maps (herd comfort and pull, the young's roam and excursions, the nursing leash, curiosity) by up to this share of itself (0: inert) |
 | `fauna.founders.capgnawer.temperament.amplitude.restless` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a restless-patient score of +-1 shifts each knob it maps (rest bouts, pauses, deep sleep, ambush waits, commitment, patch leaving) by up to this share of itself (0: inert) |
@@ -4793,6 +4889,30 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.loftstrider.pack.tactics.whelp_leave_hunger` | (absent) | fraction | [0, 1] |  | - | placeholder | VH-HOLD: a hungry breeder carrying a litter leaves its den hold to hunt once its own hunger (1 - reserve fraction) is at least this (1: only an emergency releases it) |
 | `fauna.founders.loftstrider.pack.tactics.whelp_join_hunt` | (absent) | switch | [0, 1] |  | - | placeholder | VH-HOLD: a hungry breeder carrying a litter leaves with a hunt it senses: a hunt cue heard, one in hand, or a packmate seen walking away from the den outside its radius (false: hunger only) |
 | `fauna.founders.loftstrider.pack.tactics.whelp_leave_deg` | (absent) | deg | [0, inf) |  | - | placeholder | VH-HOLD: ...a packmate heading within this of straight away from the den is leaving |
+| `fauna.founders.loftstrider.social.bond_slots` | (absent) | slots | [0, inf) |  | - | placeholder | BONDS: the most bodies one remembers (a capacity and the cost bound) |
+| `fauna.founders.loftstrider.social.bond_near_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS: a sensed relative this near, both calm, counts as time together |
+| `fauna.founders.loftstrider.social.familiar_after_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: time together that takes a stranger's tie towards group_level (s <- s + dt / this x w x (1 - s)); the social dial scales it by at most its amplitude |
+| `fauna.founders.loftstrider.social.half_fade_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: half-life of a tie while apart, applied when the slot is read |
+| `fauna.founders.loftstrider.social.together_rest_weight` | (absent) | x time together | [0, inf) |  | - | placeholder | BONDS: resting or eating within bond_near_m counts this many times plain time together |
+| `fauna.founders.loftstrider.social.care_weight` | (absent) | x time together | [0, inf) |  | - | placeholder | BONDS: each tick of a food transfer counts this many times time together, on both care ties |
+| `fauna.founders.loftstrider.social.familiar_level` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a tie at or above this is not a stranger's; a full table replaces its weakest slot only below this |
+| `fauna.founders.loftstrider.social.group_level` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a tie at or above this both ways makes a packmate (the read-out's edge, a mark's class); a dependent's care tie never fades below it |
+| `fauna.founders.loftstrider.social.bond_drop` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a tie faded under this frees its slot |
+| `fauna.founders.loftstrider.social.birth_bond` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: the carrier's and the newborn's tie at birth |
+| `fauna.founders.loftstrider.social.birth_bond_others` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: the newborn's tie with its carrier's mate and the grown resting at the den |
+| `fauna.founders.loftstrider.social.littermate_bond` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: littermates' tie at birth |
+| `fauna.founders.loftstrider.social.pair_level` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a companion's tie needed to court it |
+| `fauna.founders.loftstrider.social.pair_check_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS: how often an unpaired grown adult weighs its candidates |
+| `fauna.founders.loftstrider.social.kin_close_r` | (absent) | relatedness | [0, 1] |  | - | placeholder | BONDS: a candidate this related or more waits for kin_patience_days |
+| `fauna.founders.loftstrider.social.kin_patience_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: time unpaired as an adult before a close relative is accepted |
+| `fauna.founders.loftstrider.social.mate_recent_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a conception needs the mate met within this |
+| `fauna.founders.loftstrider.social.orphan_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a dependent that met no carer this long follows any grown body of its lineage |
+| `fauna.founders.loftstrider.social.den_forget_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a den not slept at this long is forgotten |
+| `fauna.founders.loftstrider.social.mark_cell_m` | (absent) | m | (0, inf) |  | - | placeholder | BONDS: side of a scent-mark cell (columns, x wraps, height ignored); a changed value drops the laid marks |
+| `fauna.founders.loftstrider.social.mark_half_life_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: read-time half-life of a scent mark; marks never diffuse |
+| `fauna.founders.loftstrider.social.mark_fresh` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS: a mark counts while its fade is above this |
+| `fauna.founders.loftstrider.social.mark_refresh_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a body re-marks its own cell no sooner than this |
+| `fauna.founders.loftstrider.social.found_den_spacing_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS: founding and arrival place a new group's den at least this far from the dens living bodies remember |
 | `fauna.founders.loftstrider.temperament.amplitude.bold` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a bold-shy score of +-1 shifts each knob it maps (flight and calm distances, the defence's weights, a hound's test, commitment and give-up) by up to this share of itself (0: inert) |
 | `fauna.founders.loftstrider.temperament.amplitude.social` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a social-loner score of +-1 shifts each knob it maps (herd comfort and pull, the young's roam and excursions, the nursing leash, curiosity) by up to this share of itself (0: inert) |
 | `fauna.founders.loftstrider.temperament.amplitude.restless` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a restless-patient score of +-1 shifts each knob it maps (rest bouts, pauses, deep sleep, ambush waits, commitment, patch leaving) by up to this share of itself (0: inert) |
@@ -5329,6 +5449,30 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.ripple-snail.pack.tactics.whelp_leave_hunger` | (absent) | fraction | [0, 1] |  | - | placeholder | VH-HOLD: a hungry breeder carrying a litter leaves its den hold to hunt once its own hunger (1 - reserve fraction) is at least this (1: only an emergency releases it) |
 | `fauna.founders.ripple-snail.pack.tactics.whelp_join_hunt` | (absent) | switch | [0, 1] |  | - | placeholder | VH-HOLD: a hungry breeder carrying a litter leaves with a hunt it senses: a hunt cue heard, one in hand, or a packmate seen walking away from the den outside its radius (false: hunger only) |
 | `fauna.founders.ripple-snail.pack.tactics.whelp_leave_deg` | (absent) | deg | [0, inf) |  | - | placeholder | VH-HOLD: ...a packmate heading within this of straight away from the den is leaving |
+| `fauna.founders.ripple-snail.social.bond_slots` | (absent) | slots | [0, inf) |  | - | placeholder | BONDS: the most bodies one remembers (a capacity and the cost bound) |
+| `fauna.founders.ripple-snail.social.bond_near_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS: a sensed relative this near, both calm, counts as time together |
+| `fauna.founders.ripple-snail.social.familiar_after_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: time together that takes a stranger's tie towards group_level (s <- s + dt / this x w x (1 - s)); the social dial scales it by at most its amplitude |
+| `fauna.founders.ripple-snail.social.half_fade_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: half-life of a tie while apart, applied when the slot is read |
+| `fauna.founders.ripple-snail.social.together_rest_weight` | (absent) | x time together | [0, inf) |  | - | placeholder | BONDS: resting or eating within bond_near_m counts this many times plain time together |
+| `fauna.founders.ripple-snail.social.care_weight` | (absent) | x time together | [0, inf) |  | - | placeholder | BONDS: each tick of a food transfer counts this many times time together, on both care ties |
+| `fauna.founders.ripple-snail.social.familiar_level` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a tie at or above this is not a stranger's; a full table replaces its weakest slot only below this |
+| `fauna.founders.ripple-snail.social.group_level` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a tie at or above this both ways makes a packmate (the read-out's edge, a mark's class); a dependent's care tie never fades below it |
+| `fauna.founders.ripple-snail.social.bond_drop` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a tie faded under this frees its slot |
+| `fauna.founders.ripple-snail.social.birth_bond` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: the carrier's and the newborn's tie at birth |
+| `fauna.founders.ripple-snail.social.birth_bond_others` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: the newborn's tie with its carrier's mate and the grown resting at the den |
+| `fauna.founders.ripple-snail.social.littermate_bond` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: littermates' tie at birth |
+| `fauna.founders.ripple-snail.social.pair_level` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a companion's tie needed to court it |
+| `fauna.founders.ripple-snail.social.pair_check_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS: how often an unpaired grown adult weighs its candidates |
+| `fauna.founders.ripple-snail.social.kin_close_r` | (absent) | relatedness | [0, 1] |  | - | placeholder | BONDS: a candidate this related or more waits for kin_patience_days |
+| `fauna.founders.ripple-snail.social.kin_patience_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: time unpaired as an adult before a close relative is accepted |
+| `fauna.founders.ripple-snail.social.mate_recent_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a conception needs the mate met within this |
+| `fauna.founders.ripple-snail.social.orphan_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a dependent that met no carer this long follows any grown body of its lineage |
+| `fauna.founders.ripple-snail.social.den_forget_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a den not slept at this long is forgotten |
+| `fauna.founders.ripple-snail.social.mark_cell_m` | (absent) | m | (0, inf) |  | - | placeholder | BONDS: side of a scent-mark cell (columns, x wraps, height ignored); a changed value drops the laid marks |
+| `fauna.founders.ripple-snail.social.mark_half_life_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: read-time half-life of a scent mark; marks never diffuse |
+| `fauna.founders.ripple-snail.social.mark_fresh` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS: a mark counts while its fade is above this |
+| `fauna.founders.ripple-snail.social.mark_refresh_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a body re-marks its own cell no sooner than this |
+| `fauna.founders.ripple-snail.social.found_den_spacing_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS: founding and arrival place a new group's den at least this far from the dens living bodies remember |
 | `fauna.founders.ripple-snail.temperament.amplitude.bold` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a bold-shy score of +-1 shifts each knob it maps (flight and calm distances, the defence's weights, a hound's test, commitment and give-up) by up to this share of itself (0: inert) |
 | `fauna.founders.ripple-snail.temperament.amplitude.social` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a social-loner score of +-1 shifts each knob it maps (herd comfort and pull, the young's roam and excursions, the nursing leash, curiosity) by up to this share of itself (0: inert) |
 | `fauna.founders.ripple-snail.temperament.amplitude.restless` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a restless-patient score of +-1 shifts each knob it maps (rest bouts, pauses, deep sleep, ambush waits, commitment, patch leaving) by up to this share of itself (0: inert) |
@@ -5865,6 +6009,30 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.bellwing.pack.tactics.whelp_leave_hunger` | (absent) | fraction | [0, 1] |  | - | placeholder | VH-HOLD: a hungry breeder carrying a litter leaves its den hold to hunt once its own hunger (1 - reserve fraction) is at least this (1: only an emergency releases it) |
 | `fauna.founders.bellwing.pack.tactics.whelp_join_hunt` | (absent) | switch | [0, 1] |  | - | placeholder | VH-HOLD: a hungry breeder carrying a litter leaves with a hunt it senses: a hunt cue heard, one in hand, or a packmate seen walking away from the den outside its radius (false: hunger only) |
 | `fauna.founders.bellwing.pack.tactics.whelp_leave_deg` | (absent) | deg | [0, inf) |  | - | placeholder | VH-HOLD: ...a packmate heading within this of straight away from the den is leaving |
+| `fauna.founders.bellwing.social.bond_slots` | (absent) | slots | [0, inf) |  | - | placeholder | BONDS: the most bodies one remembers (a capacity and the cost bound) |
+| `fauna.founders.bellwing.social.bond_near_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS: a sensed relative this near, both calm, counts as time together |
+| `fauna.founders.bellwing.social.familiar_after_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: time together that takes a stranger's tie towards group_level (s <- s + dt / this x w x (1 - s)); the social dial scales it by at most its amplitude |
+| `fauna.founders.bellwing.social.half_fade_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: half-life of a tie while apart, applied when the slot is read |
+| `fauna.founders.bellwing.social.together_rest_weight` | (absent) | x time together | [0, inf) |  | - | placeholder | BONDS: resting or eating within bond_near_m counts this many times plain time together |
+| `fauna.founders.bellwing.social.care_weight` | (absent) | x time together | [0, inf) |  | - | placeholder | BONDS: each tick of a food transfer counts this many times time together, on both care ties |
+| `fauna.founders.bellwing.social.familiar_level` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a tie at or above this is not a stranger's; a full table replaces its weakest slot only below this |
+| `fauna.founders.bellwing.social.group_level` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a tie at or above this both ways makes a packmate (the read-out's edge, a mark's class); a dependent's care tie never fades below it |
+| `fauna.founders.bellwing.social.bond_drop` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a tie faded under this frees its slot |
+| `fauna.founders.bellwing.social.birth_bond` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: the carrier's and the newborn's tie at birth |
+| `fauna.founders.bellwing.social.birth_bond_others` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: the newborn's tie with its carrier's mate and the grown resting at the den |
+| `fauna.founders.bellwing.social.littermate_bond` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: littermates' tie at birth |
+| `fauna.founders.bellwing.social.pair_level` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a companion's tie needed to court it |
+| `fauna.founders.bellwing.social.pair_check_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS: how often an unpaired grown adult weighs its candidates |
+| `fauna.founders.bellwing.social.kin_close_r` | (absent) | relatedness | [0, 1] |  | - | placeholder | BONDS: a candidate this related or more waits for kin_patience_days |
+| `fauna.founders.bellwing.social.kin_patience_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: time unpaired as an adult before a close relative is accepted |
+| `fauna.founders.bellwing.social.mate_recent_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a conception needs the mate met within this |
+| `fauna.founders.bellwing.social.orphan_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a dependent that met no carer this long follows any grown body of its lineage |
+| `fauna.founders.bellwing.social.den_forget_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a den not slept at this long is forgotten |
+| `fauna.founders.bellwing.social.mark_cell_m` | (absent) | m | (0, inf) |  | - | placeholder | BONDS: side of a scent-mark cell (columns, x wraps, height ignored); a changed value drops the laid marks |
+| `fauna.founders.bellwing.social.mark_half_life_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: read-time half-life of a scent mark; marks never diffuse |
+| `fauna.founders.bellwing.social.mark_fresh` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS: a mark counts while its fade is above this |
+| `fauna.founders.bellwing.social.mark_refresh_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a body re-marks its own cell no sooner than this |
+| `fauna.founders.bellwing.social.found_den_spacing_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS: founding and arrival place a new group's den at least this far from the dens living bodies remember |
 | `fauna.founders.bellwing.temperament.amplitude.bold` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a bold-shy score of +-1 shifts each knob it maps (flight and calm distances, the defence's weights, a hound's test, commitment and give-up) by up to this share of itself (0: inert) |
 | `fauna.founders.bellwing.temperament.amplitude.social` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a social-loner score of +-1 shifts each knob it maps (herd comfort and pull, the young's roam and excursions, the nursing leash, curiosity) by up to this share of itself (0: inert) |
 | `fauna.founders.bellwing.temperament.amplitude.restless` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a restless-patient score of +-1 shifts each knob it maps (rest bouts, pauses, deep sleep, ambush waits, commitment, patch leaving) by up to this share of itself (0: inert) |
@@ -6401,6 +6569,30 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.seedporter.pack.tactics.whelp_leave_hunger` | (absent) | fraction | [0, 1] |  | - | placeholder | VH-HOLD: a hungry breeder carrying a litter leaves its den hold to hunt once its own hunger (1 - reserve fraction) is at least this (1: only an emergency releases it) |
 | `fauna.founders.seedporter.pack.tactics.whelp_join_hunt` | (absent) | switch | [0, 1] |  | - | placeholder | VH-HOLD: a hungry breeder carrying a litter leaves with a hunt it senses: a hunt cue heard, one in hand, or a packmate seen walking away from the den outside its radius (false: hunger only) |
 | `fauna.founders.seedporter.pack.tactics.whelp_leave_deg` | (absent) | deg | [0, inf) |  | - | placeholder | VH-HOLD: ...a packmate heading within this of straight away from the den is leaving |
+| `fauna.founders.seedporter.social.bond_slots` | (absent) | slots | [0, inf) |  | - | placeholder | BONDS: the most bodies one remembers (a capacity and the cost bound) |
+| `fauna.founders.seedporter.social.bond_near_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS: a sensed relative this near, both calm, counts as time together |
+| `fauna.founders.seedporter.social.familiar_after_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: time together that takes a stranger's tie towards group_level (s <- s + dt / this x w x (1 - s)); the social dial scales it by at most its amplitude |
+| `fauna.founders.seedporter.social.half_fade_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: half-life of a tie while apart, applied when the slot is read |
+| `fauna.founders.seedporter.social.together_rest_weight` | (absent) | x time together | [0, inf) |  | - | placeholder | BONDS: resting or eating within bond_near_m counts this many times plain time together |
+| `fauna.founders.seedporter.social.care_weight` | (absent) | x time together | [0, inf) |  | - | placeholder | BONDS: each tick of a food transfer counts this many times time together, on both care ties |
+| `fauna.founders.seedporter.social.familiar_level` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a tie at or above this is not a stranger's; a full table replaces its weakest slot only below this |
+| `fauna.founders.seedporter.social.group_level` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a tie at or above this both ways makes a packmate (the read-out's edge, a mark's class); a dependent's care tie never fades below it |
+| `fauna.founders.seedporter.social.bond_drop` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a tie faded under this frees its slot |
+| `fauna.founders.seedporter.social.birth_bond` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: the carrier's and the newborn's tie at birth |
+| `fauna.founders.seedporter.social.birth_bond_others` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: the newborn's tie with its carrier's mate and the grown resting at the den |
+| `fauna.founders.seedporter.social.littermate_bond` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: littermates' tie at birth |
+| `fauna.founders.seedporter.social.pair_level` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a companion's tie needed to court it |
+| `fauna.founders.seedporter.social.pair_check_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS: how often an unpaired grown adult weighs its candidates |
+| `fauna.founders.seedporter.social.kin_close_r` | (absent) | relatedness | [0, 1] |  | - | placeholder | BONDS: a candidate this related or more waits for kin_patience_days |
+| `fauna.founders.seedporter.social.kin_patience_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: time unpaired as an adult before a close relative is accepted |
+| `fauna.founders.seedporter.social.mate_recent_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a conception needs the mate met within this |
+| `fauna.founders.seedporter.social.orphan_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a dependent that met no carer this long follows any grown body of its lineage |
+| `fauna.founders.seedporter.social.den_forget_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a den not slept at this long is forgotten |
+| `fauna.founders.seedporter.social.mark_cell_m` | (absent) | m | (0, inf) |  | - | placeholder | BONDS: side of a scent-mark cell (columns, x wraps, height ignored); a changed value drops the laid marks |
+| `fauna.founders.seedporter.social.mark_half_life_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: read-time half-life of a scent mark; marks never diffuse |
+| `fauna.founders.seedporter.social.mark_fresh` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS: a mark counts while its fade is above this |
+| `fauna.founders.seedporter.social.mark_refresh_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a body re-marks its own cell no sooner than this |
+| `fauna.founders.seedporter.social.found_den_spacing_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS: founding and arrival place a new group's den at least this far from the dens living bodies remember |
 | `fauna.founders.seedporter.temperament.amplitude.bold` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a bold-shy score of +-1 shifts each knob it maps (flight and calm distances, the defence's weights, a hound's test, commitment and give-up) by up to this share of itself (0: inert) |
 | `fauna.founders.seedporter.temperament.amplitude.social` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a social-loner score of +-1 shifts each knob it maps (herd comfort and pull, the young's roam and excursions, the nursing leash, curiosity) by up to this share of itself (0: inert) |
 | `fauna.founders.seedporter.temperament.amplitude.restless` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a restless-patient score of +-1 shifts each knob it maps (rest bouts, pauses, deep sleep, ambush waits, commitment, patch leaving) by up to this share of itself (0: inert) |
@@ -6937,6 +7129,30 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.chorister.pack.tactics.whelp_leave_hunger` | 0.5 | fraction | [0, 1] |  | - | placeholder | VH-HOLD: a hungry breeder carrying a litter leaves its den hold to hunt once its own hunger (1 - reserve fraction) is at least this (1: only an emergency releases it) |
 | `fauna.founders.chorister.pack.tactics.whelp_join_hunt` | true | switch | [0, 1] |  | - | placeholder | VH-HOLD: a hungry breeder carrying a litter leaves with a hunt it senses: a hunt cue heard, one in hand, or a packmate seen walking away from the den outside its radius (false: hunger only) |
 | `fauna.founders.chorister.pack.tactics.whelp_leave_deg` | 90.0 | deg | [0, inf) |  | - | placeholder | VH-HOLD: ...a packmate heading within this of straight away from the den is leaving |
+| `fauna.founders.chorister.social.bond_slots` | 8 | slots | [0, inf) |  | - | placeholder | BONDS: the most bodies one remembers (a capacity and the cost bound) |
+| `fauna.founders.chorister.social.bond_near_m` | 4.0 | m | [0, inf) |  | - | placeholder | BONDS: a sensed relative this near, both calm, counts as time together |
+| `fauna.founders.chorister.social.familiar_after_days` | 5.0 | world days | (0, inf) |  | - | placeholder | BONDS: time together that takes a stranger's tie towards group_level (s <- s + dt / this x w x (1 - s)); the social dial scales it by at most its amplitude |
+| `fauna.founders.chorister.social.half_fade_days` | 20.0 | world days | (0, inf) |  | - | placeholder | BONDS: half-life of a tie while apart, applied when the slot is read |
+| `fauna.founders.chorister.social.together_rest_weight` | 2.0 | x time together | [0, inf) |  | - | placeholder | BONDS: resting or eating within bond_near_m counts this many times plain time together |
+| `fauna.founders.chorister.social.care_weight` | 2.0 | x time together | [0, inf) |  | - | placeholder | BONDS: each tick of a food transfer counts this many times time together, on both care ties |
+| `fauna.founders.chorister.social.familiar_level` | 0.25 | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a tie at or above this is not a stranger's; a full table replaces its weakest slot only below this |
+| `fauna.founders.chorister.social.group_level` | 0.5 | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a tie at or above this both ways makes a packmate (the read-out's edge, a mark's class); a dependent's care tie never fades below it |
+| `fauna.founders.chorister.social.bond_drop` | 0.05 | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a tie faded under this frees its slot |
+| `fauna.founders.chorister.social.birth_bond` | 1.0 | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: the carrier's and the newborn's tie at birth |
+| `fauna.founders.chorister.social.birth_bond_others` | 0.5 | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: the newborn's tie with its carrier's mate and the grown resting at the den |
+| `fauna.founders.chorister.social.littermate_bond` | 0.5 | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: littermates' tie at birth |
+| `fauna.founders.chorister.social.pair_level` | 0.5 | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a companion's tie needed to court it |
+| `fauna.founders.chorister.social.pair_check_s` | 10.0 | s | [0, inf) |  | - | placeholder | BONDS: how often an unpaired grown adult weighs its candidates |
+| `fauna.founders.chorister.social.kin_close_r` | 0.25 | relatedness | [0, 1] |  | - | placeholder | BONDS: a candidate this related or more waits for kin_patience_days |
+| `fauna.founders.chorister.social.kin_patience_days` | 10.0 | world days | [0, inf) |  | - | placeholder | BONDS: time unpaired as an adult before a close relative is accepted |
+| `fauna.founders.chorister.social.mate_recent_days` | 2.0 | world days | [0, inf) |  | - | placeholder | BONDS: a conception needs the mate met within this |
+| `fauna.founders.chorister.social.orphan_days` | 0.5 | world days | [0, inf) |  | - | placeholder | BONDS: a dependent that met no carer this long follows any grown body of its lineage |
+| `fauna.founders.chorister.social.den_forget_days` | 10.0 | world days | [0, inf) |  | - | placeholder | BONDS: a den not slept at this long is forgotten |
+| `fauna.founders.chorister.social.mark_cell_m` | 2.0 | m | (0, inf) |  | - | placeholder | BONDS: side of a scent-mark cell (columns, x wraps, height ignored); a changed value drops the laid marks |
+| `fauna.founders.chorister.social.mark_half_life_days` | 2.0 | world days | (0, inf) |  | - | placeholder | BONDS: read-time half-life of a scent mark; marks never diffuse |
+| `fauna.founders.chorister.social.mark_fresh` | 0.25 | fraction | [0, 1] |  | - | placeholder | BONDS: a mark counts while its fade is above this |
+| `fauna.founders.chorister.social.mark_refresh_days` | 0.5 | world days | [0, inf) |  | - | placeholder | BONDS: a body re-marks its own cell no sooner than this |
+| `fauna.founders.chorister.social.found_den_spacing_m` | 20.0 | m | [0, inf) |  | - | placeholder | BONDS: founding and arrival place a new group's den at least this far from the dens living bodies remember |
 | `fauna.founders.chorister.temperament.amplitude.bold` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a bold-shy score of +-1 shifts each knob it maps (flight and calm distances, the defence's weights, a hound's test, commitment and give-up) by up to this share of itself (0: inert) |
 | `fauna.founders.chorister.temperament.amplitude.social` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a social-loner score of +-1 shifts each knob it maps (herd comfort and pull, the young's roam and excursions, the nursing leash, curiosity) by up to this share of itself (0: inert) |
 | `fauna.founders.chorister.temperament.amplitude.restless` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a restless-patient score of +-1 shifts each knob it maps (rest bouts, pauses, deep sleep, ambush waits, commitment, patch leaving) by up to this share of itself (0: inert) |
@@ -7473,6 +7689,30 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colony.pack.tactics.whelp_leave_hunger` | (absent) | fraction | [0, 1] |  | - | placeholder | VH-HOLD: a hungry breeder carrying a litter leaves its den hold to hunt once its own hunger (1 - reserve fraction) is at least this (1: only an emergency releases it) |
 | `fauna.founders.colony.pack.tactics.whelp_join_hunt` | (absent) | switch | [0, 1] |  | - | placeholder | VH-HOLD: a hungry breeder carrying a litter leaves with a hunt it senses: a hunt cue heard, one in hand, or a packmate seen walking away from the den outside its radius (false: hunger only) |
 | `fauna.founders.colony.pack.tactics.whelp_leave_deg` | (absent) | deg | [0, inf) |  | - | placeholder | VH-HOLD: ...a packmate heading within this of straight away from the den is leaving |
+| `fauna.founders.colony.social.bond_slots` | (absent) | slots | [0, inf) |  | - | placeholder | BONDS: the most bodies one remembers (a capacity and the cost bound) |
+| `fauna.founders.colony.social.bond_near_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS: a sensed relative this near, both calm, counts as time together |
+| `fauna.founders.colony.social.familiar_after_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: time together that takes a stranger's tie towards group_level (s <- s + dt / this x w x (1 - s)); the social dial scales it by at most its amplitude |
+| `fauna.founders.colony.social.half_fade_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: half-life of a tie while apart, applied when the slot is read |
+| `fauna.founders.colony.social.together_rest_weight` | (absent) | x time together | [0, inf) |  | - | placeholder | BONDS: resting or eating within bond_near_m counts this many times plain time together |
+| `fauna.founders.colony.social.care_weight` | (absent) | x time together | [0, inf) |  | - | placeholder | BONDS: each tick of a food transfer counts this many times time together, on both care ties |
+| `fauna.founders.colony.social.familiar_level` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a tie at or above this is not a stranger's; a full table replaces its weakest slot only below this |
+| `fauna.founders.colony.social.group_level` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a tie at or above this both ways makes a packmate (the read-out's edge, a mark's class); a dependent's care tie never fades below it |
+| `fauna.founders.colony.social.bond_drop` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a tie faded under this frees its slot |
+| `fauna.founders.colony.social.birth_bond` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: the carrier's and the newborn's tie at birth |
+| `fauna.founders.colony.social.birth_bond_others` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: the newborn's tie with its carrier's mate and the grown resting at the den |
+| `fauna.founders.colony.social.littermate_bond` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: littermates' tie at birth |
+| `fauna.founders.colony.social.pair_level` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a companion's tie needed to court it |
+| `fauna.founders.colony.social.pair_check_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS: how often an unpaired grown adult weighs its candidates |
+| `fauna.founders.colony.social.kin_close_r` | (absent) | relatedness | [0, 1] |  | - | placeholder | BONDS: a candidate this related or more waits for kin_patience_days |
+| `fauna.founders.colony.social.kin_patience_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: time unpaired as an adult before a close relative is accepted |
+| `fauna.founders.colony.social.mate_recent_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a conception needs the mate met within this |
+| `fauna.founders.colony.social.orphan_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a dependent that met no carer this long follows any grown body of its lineage |
+| `fauna.founders.colony.social.den_forget_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a den not slept at this long is forgotten |
+| `fauna.founders.colony.social.mark_cell_m` | (absent) | m | (0, inf) |  | - | placeholder | BONDS: side of a scent-mark cell (columns, x wraps, height ignored); a changed value drops the laid marks |
+| `fauna.founders.colony.social.mark_half_life_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: read-time half-life of a scent mark; marks never diffuse |
+| `fauna.founders.colony.social.mark_fresh` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS: a mark counts while its fade is above this |
+| `fauna.founders.colony.social.mark_refresh_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a body re-marks its own cell no sooner than this |
+| `fauna.founders.colony.social.found_den_spacing_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS: founding and arrival place a new group's den at least this far from the dens living bodies remember |
 | `fauna.founders.colony.temperament.amplitude.bold` | 0.0 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a bold-shy score of +-1 shifts each knob it maps (flight and calm distances, the defence's weights, a hound's test, commitment and give-up) by up to this share of itself (0: inert) |
 | `fauna.founders.colony.temperament.amplitude.social` | 0.0 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a social-loner score of +-1 shifts each knob it maps (herd comfort and pull, the young's roam and excursions, the nursing leash, curiosity) by up to this share of itself (0: inert) |
 | `fauna.founders.colony.temperament.amplitude.restless` | 0.0 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a restless-patient score of +-1 shifts each knob it maps (rest bouts, pauses, deep sleep, ambush waits, commitment, patch leaving) by up to this share of itself (0: inert) |
@@ -8009,6 +8249,30 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colonist.pack.tactics.whelp_leave_hunger` | (absent) | fraction | [0, 1] |  | - | placeholder | VH-HOLD: a hungry breeder carrying a litter leaves its den hold to hunt once its own hunger (1 - reserve fraction) is at least this (1: only an emergency releases it) |
 | `fauna.founders.colonist.pack.tactics.whelp_join_hunt` | (absent) | switch | [0, 1] |  | - | placeholder | VH-HOLD: a hungry breeder carrying a litter leaves with a hunt it senses: a hunt cue heard, one in hand, or a packmate seen walking away from the den outside its radius (false: hunger only) |
 | `fauna.founders.colonist.pack.tactics.whelp_leave_deg` | (absent) | deg | [0, inf) |  | - | placeholder | VH-HOLD: ...a packmate heading within this of straight away from the den is leaving |
+| `fauna.founders.colonist.social.bond_slots` | (absent) | slots | [0, inf) |  | - | placeholder | BONDS: the most bodies one remembers (a capacity and the cost bound) |
+| `fauna.founders.colonist.social.bond_near_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS: a sensed relative this near, both calm, counts as time together |
+| `fauna.founders.colonist.social.familiar_after_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: time together that takes a stranger's tie towards group_level (s <- s + dt / this x w x (1 - s)); the social dial scales it by at most its amplitude |
+| `fauna.founders.colonist.social.half_fade_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: half-life of a tie while apart, applied when the slot is read |
+| `fauna.founders.colonist.social.together_rest_weight` | (absent) | x time together | [0, inf) |  | - | placeholder | BONDS: resting or eating within bond_near_m counts this many times plain time together |
+| `fauna.founders.colonist.social.care_weight` | (absent) | x time together | [0, inf) |  | - | placeholder | BONDS: each tick of a food transfer counts this many times time together, on both care ties |
+| `fauna.founders.colonist.social.familiar_level` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a tie at or above this is not a stranger's; a full table replaces its weakest slot only below this |
+| `fauna.founders.colonist.social.group_level` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a tie at or above this both ways makes a packmate (the read-out's edge, a mark's class); a dependent's care tie never fades below it |
+| `fauna.founders.colonist.social.bond_drop` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a tie faded under this frees its slot |
+| `fauna.founders.colonist.social.birth_bond` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: the carrier's and the newborn's tie at birth |
+| `fauna.founders.colonist.social.birth_bond_others` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: the newborn's tie with its carrier's mate and the grown resting at the den |
+| `fauna.founders.colonist.social.littermate_bond` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: littermates' tie at birth |
+| `fauna.founders.colonist.social.pair_level` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a companion's tie needed to court it |
+| `fauna.founders.colonist.social.pair_check_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS: how often an unpaired grown adult weighs its candidates |
+| `fauna.founders.colonist.social.kin_close_r` | (absent) | relatedness | [0, 1] |  | - | placeholder | BONDS: a candidate this related or more waits for kin_patience_days |
+| `fauna.founders.colonist.social.kin_patience_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: time unpaired as an adult before a close relative is accepted |
+| `fauna.founders.colonist.social.mate_recent_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a conception needs the mate met within this |
+| `fauna.founders.colonist.social.orphan_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a dependent that met no carer this long follows any grown body of its lineage |
+| `fauna.founders.colonist.social.den_forget_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a den not slept at this long is forgotten |
+| `fauna.founders.colonist.social.mark_cell_m` | (absent) | m | (0, inf) |  | - | placeholder | BONDS: side of a scent-mark cell (columns, x wraps, height ignored); a changed value drops the laid marks |
+| `fauna.founders.colonist.social.mark_half_life_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: read-time half-life of a scent mark; marks never diffuse |
+| `fauna.founders.colonist.social.mark_fresh` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS: a mark counts while its fade is above this |
+| `fauna.founders.colonist.social.mark_refresh_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a body re-marks its own cell no sooner than this |
+| `fauna.founders.colonist.social.found_den_spacing_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS: founding and arrival place a new group's den at least this far from the dens living bodies remember |
 | `fauna.founders.colonist.temperament.amplitude.bold` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a bold-shy score of +-1 shifts each knob it maps (flight and calm distances, the defence's weights, a hound's test, commitment and give-up) by up to this share of itself (0: inert) |
 | `fauna.founders.colonist.temperament.amplitude.social` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a social-loner score of +-1 shifts each knob it maps (herd comfort and pull, the young's roam and excursions, the nursing leash, curiosity) by up to this share of itself (0: inert) |
 | `fauna.founders.colonist.temperament.amplitude.restless` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a restless-patient score of +-1 shifts each knob it maps (rest bouts, pauses, deep sleep, ambush waits, commitment, patch leaving) by up to this share of itself (0: inert) |

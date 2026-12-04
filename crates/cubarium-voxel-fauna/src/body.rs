@@ -813,6 +813,10 @@ pub struct FounderPhysiology {
     /// numbers ([`Pack`]). `None` for every other lineage.
     #[serde(default)]
     pub pack: Option<Pack>,
+    /// `Some` for a lineage whose bodies keep **bonds, a pedigree and scent marks** (BONDS
+    /// stage 1, [`crate::Social`]): the Veilhound. `None` for every other lineage.
+    #[serde(default)]
+    pub social: Option<crate::Social>,
     /// **Its temperament table** (TEMPERAMENT, [`crate::temperament`]): the dial strengths and
     /// the inheritance knobs. Every lineage ships the same calls.
     #[serde(default)]
@@ -2631,6 +2635,7 @@ impl FounderPhysiology {
                 rhythm: crate::Rhythm::default(),
                 cadence: crate::Cadence::default(),
                 pack: None,
+                social: None,
                 temperament: crate::TemperamentTable::default(),
             }
             }
@@ -2758,6 +2763,7 @@ impl FounderPhysiology {
                 rhythm: crate::Rhythm::default(),
                 cadence: crate::Cadence::default(),
                 pack: None,
+                social: None,
                 temperament: crate::TemperamentTable::default(),
             }
             }
@@ -2913,6 +2919,7 @@ impl FounderPhysiology {
                 rhythm: crate::Rhythm::default(),
                 cadence: crate::Cadence::default(),
                 pack: None,
+                social: None,
                 temperament: crate::TemperamentTable::default(),
             }
             }
@@ -3361,6 +3368,7 @@ impl FounderPhysiology {
                     arrival_group: 0,
                     arrival_effort: DEFAULT_ARRIVAL_EFFORT,
                     pack: Some(Pack::chorister_derived(clocks, maint)),
+                    social: Some(crate::Social::VEILHOUND),
                     // Built on the lanternjaw, but no formidable adult (LANTERNJAW-LIFE)
                     // and no counter-strike (HUNT-ESCAPE).
                     adult_size_window_factor: 1.0,

@@ -621,6 +621,10 @@ side_table! {
         host_quests: u64,
         pit_escape: u64,
         hatch_quests: crate::side::On,
+        // BONDS stage 1: a body's bond table and its two-generation pedigree. By name; a save
+        // without them reads none.
+        bonds: crate::bonds::Bonds,
+        kin: crate::kin::Kin,
     }
     saved_latch { lying_up: crate::side::On }
     session {
@@ -689,7 +693,8 @@ impl SideTable {
             wading,
             rove,
             brain_memory,
-            hunt_paths
+            hunt_paths,
+            bonds
         );
         for value in self.kickers_seen.values() {
             r.vec(&child(p, "kickers_seen"), value);
@@ -711,7 +716,8 @@ impl cubarium_voxel::memory::HeapBytes for Sides {
             wading,
             rove,
             brain_memory,
-            hunt_paths
+            hunt_paths,
+            bonds
         );
         if let Some(value) = &self.kickers_seen {
             r.vec(&child(p, "kickers_seen"), value);

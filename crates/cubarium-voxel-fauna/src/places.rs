@@ -73,6 +73,27 @@ pub(crate) struct Remembered {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Memory {
     homes: [Option<Remembered>; 4],
+    /// **The body's own den** (BONDS stage 1): the support face it calls home, set at
+    /// founding, at birth (its carrier's), when a pair settles, and by adoption. No pack record
+    /// holds it. By name; a save without it reads none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) den: Option<Site>,
+    /// The tick it last slept at [`Memory::den`] (or the den was set), for the den's forgetting
+    /// (`social.den_forget_days`). Meaningless while `den` is none.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub(crate) den_slept: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
+impl Memory {
+    /// The den set to `den` (none forgets it), slept at `tick`.
+    pub(crate) fn set_den(&mut self, den: Option<Site>, tick: u64) {
+        self.den = den;
+        self.den_slept = if den.is_some() { tick } else { 0 };
+    }
 }
 
 impl Memory {
