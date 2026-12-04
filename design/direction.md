@@ -983,6 +983,15 @@ ambient piece stays a mode.
   only if booms are still a problem after the rebalance"): "yah your suggestion sounds fine. we probably dont
   even need podding now given the bellwing and locust rework i just proposed to the other thread." The two
   pod proposals stay as reference in /build/scratch/SIM-3X/pods-astra/ and pods-neon/.
+- **Shadows follow the sun; smooth stays the default** (2026-12-03): on the side-by-side shadow film
+  Wrysk said "i litearlly cant tell the difference. both sides have weird flickering going on in places",
+  so `light.shadow_swap_painted` is on by default with no cross-fade. The flicker was smooth mode itself
+  (the film was at 100 %): "lets pin the flickering stuff for next time im focusing on graphical
+  performance or if i ask about it again". On antialiasing: "when im playing, id prefer to just use msaa
+  anyway and have it look nicer". Measured on the RTX 5090 at 4K (World 5, GPU ms a frame, whole face |
+  close): four samples 13.1 | 10.2, smooth at 100 % 6.6 | 5.4, smooth at 67 % 4.1 | 3.3
+  (`runs/sim-bench/2026-12-03-aa-timing/table.txt`). Asked which should be the default: "keep the default"
+  (smooth at 100 %); four samples is Wrysk's own setting.
 - **Colonist party mode** (2026-10-26, "for much later"): "one of them can DJ and they have a party with a
   bunch of cool LED lights (we do the lighting to animate it too) and music and dancing, and like even the
   animals can get involved if theyre on friendly terms with the colonists. like loftstriders wander over and
