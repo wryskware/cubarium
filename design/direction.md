@@ -614,6 +614,9 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
     born is still raised.
   - Stage 1 plan question 4, litters and dens (same review): "yes one litter per den". A den holds one litter at
     a time; a second pair settles its own den on unmarked ground, which is how a new pack forms.
+  - Stage 1 plan question 5, pack size (same review): "yes no limit". No stored maximum for a Veilhound pack;
+    size follows from one litter per den, mate choice and food (this replaces the fixed maximum behind the
+    2026-10-26 "until a place opens").
 - **The new bird's look, round 2 reactions** (Wrysk, 2026-12-04, on the ten written looks rendered at
   `/build/scratch/BIRD/r2-gpt/` and `/build/scratch/BIRD/r2-gemini/`; nothing chosen): "OMG why are gpt images all
   so derpy looking. its hilarious. the gemini ones kinda are too. tbh i have no idea now." Back-pocket is out:
