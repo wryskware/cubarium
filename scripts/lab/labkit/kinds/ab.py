@@ -218,6 +218,7 @@ class AB(Kind):
                                   mem_gb=spec["mem_gb"], l3=True, arch=job.state.get("arch", ctx.arch),
                                   hosts=spec.get("hosts"), needs=list(spec.get("needs", [])), files=files,
                                   gpu="5090" if gpu else False, gpu_share=gpu,
+                                  gpu_fallback=False,  # both arms on one card: never moved to the 5080
                                   vram_gb=1 if gpu else None,
                                   env={"MESA_VK_DEVICE_SELECT": GPU_DEVICES["5090"], "CUBARIUM_GPU": "5090",
                                        "CUBARIUM_WATER_GPU": "on"} if gpu else {},

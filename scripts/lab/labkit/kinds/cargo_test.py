@@ -50,7 +50,7 @@ class CargoTest(Kind):
         return [Task(name="test", argv=argv, remote_argv=remote, inputs=[source],
                      hosts=spec.get("hosts"), needs=list(spec.get("needs", [])), arch=ctx.arch, threads=spec["threads"], mem_gb=spec["mem_gb"],
                      est_h=spec.get("est_h", 0.25), timeout_h=spec.get("timeout_h", 1), gpu=spec.get("gpu", False), vram_gb=spec.get("vram_gb"),
-                     gpu_share=spec.get("gpu_share", False),
+                     gpu_share=spec.get("gpu_share", False), gpu_fallback=spec.get("gpu_fallback", True),
                      env={"CARGO_BUILD_JOBS": str(spec["threads"])},
                      meta=dict(meta, kind="cargo-test"))]
 

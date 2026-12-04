@@ -162,7 +162,7 @@ class NeedsTests(unittest.TestCase):
         self.assertEqual(self.d.store.one("SELECT grp FROM tasks WHERE job='pair' AND name='tip2'")["grp"], 1)
 
     # ------------------------------------------------------------------ GPU
-    def test_gpu_true_only_places_on_the_5090_and_nothing_auto_places_on_the_5080(self):
+    def test_gpu_true_only_places_on_the_5090_and_an_exclusive_task_never_moves_to_the_5080(self):
         desktop, far = self.hosts()
         desktop.gpu_lanes = ["5090", "5080"]
         far.gpu_lanes = ["3070"]
@@ -170,7 +170,9 @@ class NeedsTests(unittest.TestCase):
         self.d.store.update("tasks", dict(job="holder", name="run"), state="running", host="desktop", grp=-1)
         self.insert("compute", Task(name="run", argv=["true"], gpu=True))
         self.d.schedule()
-        # The 5090 is taken: the task waits rather than take the free 5080 or eidolon's 3070.
+        # The 5090 is taken: an exclusive task waits rather than take the free 5080 or eidolon's 3070.
+        # Only a shared 5090 task may move to the 5080, and only while ComfyUI holds the 5090 and the
+        # Godot app is closed (labkit/gpuguard.py GpuGuard.fallback; tests/test_gpu_fallback.py).
         self.assertEqual(self.launched, [])
         self.assertIn("GPU", self.state("compute")["reason"])
         usage = self.d.usage()["desktop"]

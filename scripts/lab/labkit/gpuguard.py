@@ -34,6 +34,15 @@ device-loss lines. Faults stop tasks on the affected named device and hold that 
 running. Holds live in the store (kv `gpu-hold`), so they survive a labd restart. The display
 5080 also has admission probes (Godot app absent, declared VRAM plus 3 GiB free) and a 2 s
 free-VRAM watchdog that kills its unit below 1.5 GiB.
+
+5080 fallback (`GpuGuard.fallback`, Wrysk 2026-12-04: "labd needs to stop banning the 5080 because
+some bs from comfyui"; asked whether labd should move GPU tests there by itself: "yes, as long as the
+app is closed"). A shared 5090 task the 5090 refuses for VRAM while ComfyUI holds that card (its queue
+is busy, or it keeps at least the missing memory) starts on the 5080 instead, if the Godot app is
+closed, nothing else holds the 5080 lane and the 5080 admits it like any named 5080 task (declared
+VRAM plus 3 GiB free, no hold). Never moved: exclusive tasks, anything in a timing job, tasks that opt
+out with `gpu_fallback = false`. The moved task's spec says `gpu = "5080"` from launch on, so every
+5080 guard applies to it unchanged; `meta.gpu_moved` records where it came from and why.
 """
 
 from collections import deque
@@ -45,7 +54,9 @@ import shlex
 import shutil
 import subprocess
 
-from .core import Task, gpu_lane, validate_gpu
+from dataclasses import replace
+
+from .core import GPU_DEVICES, Task, gpu_lane, validate_gpu
 
 DEFAULT_GPU_PACKAGES = ("cubarium-gpu", "cubarium", "cubarium-godot")  # the latter two run GPU tests when a device is present
 XID = re.compile(r"NVRM: Xid")
@@ -596,6 +607,42 @@ IDLE_SAMPLE_S = 30
 IDLE_WINDOW_S = 10 * 60
 
 
+FALLBACK_FROM, FALLBACK_TO = "5090", "5080"
+
+
+def may_move(task, job_spec=None):
+    """The fixed half of the 5080 fallback: a shared 5090 task outside any timing job that did not opt out."""
+    kind = str(task.meta.get("kind") or (job_spec or {}).get("kind") or "")
+    return bool(task.gpu and gpu_lane(task.gpu) == FALLBACK_FROM and task.gpu_share and task.gpu_fallback
+                and not task.meta.get("gpu_moved")
+                and not task.meta.get("timing") and not task.meta.get("timing_for")
+                and "timing" not in (job_spec or {}) and "timing" not in kind)
+
+
+def moved_task(task, why):
+    """The task as the 5080 runs it: that lane's exclusive contract and selector, the original kept."""
+    select = task.env.get("MESA_VK_DEVICE_SELECT")
+    env = dict(task.env, MESA_VK_DEVICE_SELECT=GPU_DEVICES[FALLBACK_TO])
+    record = dict(gpu=task.gpu, gpu_share=task.gpu_share, select=select, why=why)
+    return replace(task, gpu=FALLBACK_TO, gpu_share=False, env=env, meta=dict(task.meta, gpu_moved=record))
+
+
+def unmoved_task(task):
+    """A moved task back on its own request (a requeued attempt decides again)."""
+    record = task.meta["gpu_moved"]
+    env = dict(task.env)
+    env.pop("MESA_VK_DEVICE_SELECT", None)
+    if record.get("select") is not None:
+        env["MESA_VK_DEVICE_SELECT"] = record["select"]
+    meta = {k: v for k, v in task.meta.items() if k != "gpu_moved"}
+    return replace(task, gpu=record["gpu"], gpu_share=record["gpu_share"], env=env, meta=meta)
+
+
+def moved_note(task):
+    moved = task.meta.get("gpu_moved")
+    return f"moved from the {FALLBACK_FROM} to the {FALLBACK_TO}: {moved['why']}" if moved else None
+
+
 def idle_exclusive_reason(store, host, lane, now):
     """A fresh diagnostic for the same running attempt, never an admission policy."""
     for key, sample in store.kv_get(IDLE_KEY, {}).items():
@@ -671,6 +718,7 @@ class GpuGuard:
         self.remote_sources = {}
         self.idle_samples = {}
         self.last_idle = None
+        self.vram_short = {}   # (host, lane) -> GiB the last VRAM refusal there lacked
 
     def idle_reason(self, task, host):
         return idle_exclusive_reason(self.d.store, host.name, gpu_lane(task.gpu), self.d.clock())
@@ -851,10 +899,30 @@ class GpuGuard:
                 return "waiting for the Godot app to exit (5080 display GPU)"
             free = self.host_free_vram(host, lane)
             if free - budget < 3:
+                self.vram_short[(host.name, lane)] = budget + 3 - free
                 return f"waiting for {lane} VRAM: {free:.2f} GiB free; {budget:g} GiB budget + 3 GiB reserve"
         except (OSError, ValueError, subprocess.TimeoutExpired) as error:
             return f"waiting for {lane} guard probes: {error}"
         return None
+
+    def fallback(self, task, host, usage, refusal, job_spec=None):
+        """May a shared 5090 task the 5090 just refused (`refusal`, from `admission`) start on the 5080?
+        Returns (moved task or None, note). A note without a task says why a move ComfyUI made
+        worth trying did not happen; (None, None) when the rule does not apply at all."""
+        if not (refusal or "").startswith(f"waiting for {FALLBACK_FROM} VRAM:") or not may_move(task, job_spec) \
+                or host.kind != "local" or FALLBACK_TO not in host.gpu_names:
+            return None, None
+        holder = self.d.evictions.holder(host.name, FALLBACK_FROM,
+                                         self.vram_short.get((host.name, FALLBACK_FROM), 0))
+        if not holder:
+            return None, None
+        if any(gpu_lane(t.gpu) == FALLBACK_TO for t, _ in usage.gpu_tasks):
+            return None, f"not moved to the {FALLBACK_TO}: its lane is busy"
+        moved = moved_task(task, f"{holder} on the {FALLBACK_FROM}")
+        reason = self.admission(moved, host, usage)
+        if reason:
+            return None, f"not moved to the {FALLBACK_TO}: {reason}"
+        return moved, None
 
     def watchdog(self):
         now = self.d.clock()

@@ -42,7 +42,7 @@ from .store import TERMINAL, Events, Store, atomic_write, new_id, read_events
 from . import budget
 from .ec2 import Ec2Pool, estimate
 from .evict import Evictions
-from .gpuguard import GpuGuard, apply_spec, task_signals
+from .gpuguard import GpuGuard, apply_spec, moved_note, task_signals, unmoved_task
 from .history import History
 from .learn import Learner, task_out
 from . import providers
@@ -81,9 +81,10 @@ def running_phase_reason(task):
         return f"timing phase: exclusive GPU; {task.timeout_h * 60:g} min cap"
     if task.meta.get("timing"):
         return "GPU phase: running shared work before timing"
+    moved = moved_note(task)   # the 5080 fallback (labkit/gpuguard.py): where it runs and why
     if task.meta.get("prebuild"):
-        return "GPU phase: running"
-    return None
+        return "GPU phase: running" + (f"; {moved}" if moved else "")
+    return moved
 
 
 def timing_limit_reason(task):
@@ -1692,6 +1693,13 @@ class Daemon:
             "WHERE t.state='pending' AND j.state='running' ORDER BY j.submitted, t.seq, j.id")
         # Stable sorting preserves FIFO when job + task priorities are equal.
         rows = [(row, Task.from_dict(json.loads(row["spec"]))) for row in rows]
+        for index, (row, task) in enumerate(rows):
+            # A task moved to the 5080 that is pending again (a retry) asks for its own lane again.
+            if task.meta.get("gpu_moved") and (row["job"], row["name"]) not in self.staging \
+                    and not (row["reason"] or "").startswith(UNCERTAIN_START):
+                task = unmoved_task(task)
+                self.store.update("tasks", dict(job=row["job"], name=row["name"]), spec=json.dumps(task.to_dict()))
+                rows[index] = (row, task)
         # Tasks planned before kinds marked themselves (build lane) take their job's kind.
         quick_min = self.inv.get("quick_timeout_min", 15)
         specs = {}
@@ -1769,6 +1777,8 @@ class Daemon:
             guard_reasons = {}
             idle_reasons = {}
             causes = {}  # host -> why a thread wait was refused there (the reason only; nothing reads it)
+            moved = moved_host = None   # the 5080 fallback: this pass's moved task and its host
+            requested = task
             if task.gpu:
                 for h in candidates:
                     if could_ever_fit(task, h):
@@ -1778,10 +1788,22 @@ class Daemon:
                                   else self.gpu.admission(task, h, usage[h.name]))
                         if not task.gpu_share:
                             exclusive_waiters.add(lane_key)
+                        if reason and moved is None:
+                            # The 5090 refused it for VRAM while ComfyUI holds that card (labkit/gpuguard.py).
+                            option, note = self.gpu.fallback(task, h, usage[h.name], reason, specs[row["job"]])
+                            if option is not None and fits(option, h, usage[h.name],
+                                                           live_mem if h.kind == "local" else None) is None:
+                                option, note = None, f"not moved to the 5080: no room for it on {h.name} now"
+                            if option is not None:
+                                moved, moved_host = option, h
+                            elif note:
+                                reason = f"{reason}; {note}"
                         if reason:
                             closed.append(h)
                             guard_reasons[h.name] = reason
                 candidates = [h for h in candidates if h not in closed]
+                if moved is not None:
+                    task, candidates = moved, [moved_host]
             # A local build or test needs a build slot: one per distinct commit (jobs at one commit share
             # a slot). With every slot taken by other commits it waits here, holding no reservation,
             # rather than waiting inside snaprun on threads it was charged for.
@@ -1869,6 +1891,12 @@ class Daemon:
                         self.preempt.adopt(host, priority, (row["job"], row["name"]))
                 break
             else:
+                if moved is not None:
+                    # A move holds no reservation: unplaced this pass, it waits for the 5090 as before.
+                    reason = f"{guard_reasons[moved_host.name]}; not moved to the 5080: no room for it on {moved_host.name} now"
+                    self.store.update("tasks", key, reason=reason + self.gpu_evict_note(
+                        row, requested, moved_host, usage[moved_host.name], live_mem, reason))
+                    continue
                 note = refusal or None
                 if idle_reasons:
                     note = "; ".join(f"{name}: {reason}" for name, reason in idle_reasons.items())
@@ -2300,6 +2328,10 @@ class Daemon:
                           launcher=launcher.name, started=now, attempts=attempts + 1,
                           reason=running_phase_reason(task), exec_id=exec_id, wait=None,
                           live=json.dumps(dict(since=now)), spec=json.dumps(task.to_dict()))
+        if task.meta.get("gpu_moved"):
+            self.events.emit("gpu-moved", job=job_id, task=task.name, host=host.name,
+                             lane=gpu_lane(task.gpu), why=task.meta["gpu_moved"]["why"])
+            self.log(f"{job_id}/{task.name}: {moved_note(task)}")
         if task.gpu and host.kind == "local":
             job_out = self.store.one("SELECT out FROM jobs WHERE id=?", job_id)["out"]
             self.gpu.launched(job_id, task.name, spec, task.outputs or f"{job_out}/{task.name}")
@@ -2498,7 +2530,10 @@ class Daemon:
             # whatever the spec names (a spec naming the display card on the 5090 lane would
             # otherwise open the 5080). The display card's lane keeps the water on the CPU unless
             # the spec asks for it (CUBARIUM_WATER_GPU=on): its vram_gb budgets never counted the water's.
-            if gpu_lane(task.gpu) == "5080" and task.env.get("CUBARIUM_WATER_GPU") != "on":
+            # A task moved off the 5090 (gpu_moved) keeps that lane's water: its vram_gb was declared
+            # for the 5090, where the water opens, and the merge checks' water job tests that device.
+            if gpu_lane(task.gpu) == "5080" and task.env.get("CUBARIUM_WATER_GPU") != "on" \
+                    and not task.meta.get("gpu_moved"):
                 env["CUBARIUM_WATER_GPU"] = "off"
             env["CUBARIUM_GPU"] = gpu_lane(task.gpu)
         else:
