@@ -526,6 +526,7 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
     indeed are called Rimlings"): *"A rumor circulates among the colonists about finding these stuck in some
     unpleasant places, though it could just be evoked from the somewhat tone deaf name the AI has assigned to the
     research file."*
+  - The name (same review): "keep rimling for now".
 - **Veilhound breeding follows the dry season** (2026-12-02, a leaning, asked while reviewing neon's clock
   package `eco-c2-clocks`, which moved the breeding window onto a fixed 8-hour year unrelated to the Core's dry
   season): "probably after dry season. its roughly the same timeframe?" It is not the same timeframe in that
