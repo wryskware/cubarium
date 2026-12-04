@@ -536,6 +536,11 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
     species / art for the bluejays. also i think we need to keep the pollinator niche intact." So the about-80 g
     territorial pair that hunts rimlings is a new, unnamed species with its own art; what the bellwing is (large
     bee or hummingbird) and how its numbers are held are open.
+  - Bellwing numbers (same review, choosing among a hummingbird life, a bee colony and today's insect life with
+    a predator): "lets do A. makes the most sense to me." A = a hummingbird life: a female holds a patch of
+    flowering plants, builds one small nest and raises one or two young at a time; no crown larvae; numbers
+    follow the count of flower patches. Rimling young on leaves replace the larvae as food for seedporters and
+    tree-guards.
 - **Veilhound breeding follows the dry season** (2026-12-02, a leaning, asked while reviewing neon's clock
   package `eco-c2-clocks`, which moved the breeding window onto a fixed 8-hour year unrelated to the Core's dry
   season): "probably after dry season. its roughly the same timeframe?" It is not the same timeframe in that
